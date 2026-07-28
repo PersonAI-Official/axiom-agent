@@ -282,7 +282,7 @@ export const mockChatSessions: ChatSession[] = [
   {
     id: "s1",
     title: "prod-db-01 内存排查",
-    serverId: "srv-02",
+    serverIds: ["srv-02"],
     updatedAt: Date.now() - 600_000,
     messages: [
       {

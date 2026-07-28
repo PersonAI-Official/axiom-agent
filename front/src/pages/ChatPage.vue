@@ -3,13 +3,12 @@ import { ref, computed, nextTick, watch } from "vue"
 import {
   Send,
   Plus,
-  Server as ServerIcon,
   MessageSquare,
   Zap,
   CornerDownLeft,
 } from "lucide-vue-next"
 import ChatMessage from "@/components/ChatMessage.vue"
-import Badge from "@/components/Badge.vue"
+import ServerMultiSelect from "@/components/ServerMultiSelect.vue"
 import { useChatStore } from "@/stores/chat"
 import { useServersStore } from "@/stores/servers"
 import { mockQuickTemplates } from "@/mock"
@@ -23,9 +22,27 @@ const input = ref("")
 const sending = ref(false)
 const scrollRef = ref<HTMLElement | null>(null)
 
-const currentServer = computed(() =>
-  chat.current ? servers.servers.find((s) => s.id === chat.current.serverId) : undefined
+// 目标服务器多选（绑定到当前会话）
+const selectedServerIds = computed<string[]>({
+  get: () => chat.current?.serverIds ?? [],
+  set: (v) => {
+    if (chat.current) chat.current.serverIds = v
+  },
+})
+
+const selectedServers = computed(() =>
+  selectedServerIds.value
+    .map((id) => servers.servers.find((s) => s.id === id))
+    .filter(Boolean) as { id: string; name: string }[]
 )
+
+// 消息上展示的目标标签
+const targetLabel = computed(() => {
+  const n = selectedServers.value.length
+  if (n === 0) return undefined
+  if (n === 1) return selectedServers.value[0].name
+  return `${selectedServers.value[0].name} +${n - 1}`
+})
 
 const riskDot: Record<RiskLevel, string> = {
   readonly: "bg-info",
@@ -46,7 +63,7 @@ async function send(text?: string) {
 
 function newSession() {
   const first = servers.servers[0]
-  if (first) chat.newSession(first.id, first.name)
+  chat.newSession(first ? [first.id] : [], "新会话")
 }
 
 async function scrollToBottom() {
@@ -64,21 +81,6 @@ watch(
   <div class="flex h-[calc(100vh-4rem)] gap-4">
     <!-- 上下文侧栏 -->
     <aside class="hidden w-64 shrink-0 flex-col gap-4 lg:flex">
-      <!-- 当前服务器 -->
-      <div class="card p-3">
-        <div class="mono-tag mb-2 text-ink-muted">目标服务器</div>
-        <div class="flex items-center gap-2.5 rounded-md bg-base-600/50 px-2.5 py-2">
-          <div class="grid h-7 w-7 place-items-center rounded-md bg-teal/10 text-teal ring-1 ring-teal/25">
-            <ServerIcon :size="14" />
-          </div>
-          <div class="min-w-0 flex-1">
-            <div class="truncate font-mono text-xs text-ink">{{ currentServer?.name ?? '未选择' }}</div>
-            <div class="mono-tag text-ink-faint">{{ currentServer?.ip ?? '—' }}</div>
-          </div>
-          <Badge v-if="currentServer" kind="status" :value="currentServer.status" />
-        </div>
-      </div>
-
       <!-- 会话历史 -->
       <div class="card flex flex-1 flex-col overflow-hidden">
         <div class="flex items-center justify-between border-b border-base-400 px-3 py-2">
@@ -126,12 +128,13 @@ watch(
     <!-- 对话主区 -->
     <section class="card flex min-w-0 flex-1 flex-col overflow-hidden">
       <!-- 对话头 -->
-      <div class="flex h-12 shrink-0 items-center justify-between border-b border-base-400 px-4">
+      <div class="flex h-auto shrink-0 flex-wrap items-center justify-between gap-2 border-b border-base-400 px-4 py-2.5">
         <div class="flex items-center gap-2">
           <span class="font-mono text-sm font-semibold text-ink">{{ chat.current?.title ?? '新会话' }}</span>
-          <span v-if="currentServer" class="mono-tag text-ink-faint">· {{ currentServer.name }}</span>
+          <span class="mono-tag text-ink-faint">{{ chat.current?.messages.length ?? 0 }} 条消息</span>
         </div>
-        <span class="mono-tag text-ink-faint">{{ chat.current?.messages.length ?? 0 }} 条消息</span>
+        <!-- 目标服务器多选 -->
+        <ServerMultiSelect v-model="selectedServerIds" :servers="servers.servers" />
       </div>
 
       <!-- 消息流 -->
@@ -160,7 +163,7 @@ watch(
           v-for="m in chat.current?.messages"
           :key="m.id"
           :message="m"
-          :server-name="currentServer?.name"
+          :server-name="targetLabel"
         />
       </div>
 

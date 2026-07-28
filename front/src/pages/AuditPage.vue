@@ -2,12 +2,10 @@
 import { ref, computed } from "vue"
 import {
   Search,
-  ScrollText,
   Filter,
   Eye,
   ShieldCheck,
   Terminal,
-  Clock,
   User,
 } from "lucide-vue-next"
 import PageHeader from "@/components/PageHeader.vue"
@@ -32,28 +30,6 @@ function openDetail(id: string) {
   activeId.value = id
   detailOpen.value = true
 }
-
-// 执行链路回放
-const timeline = computed(() => {
-  if (!active.value) return []
-  const r = active.value
-  const steps = [
-    { label: "用户发起", ts: r.ts, detail: `用户 ${r.user} 通过对话运维发起请求` },
-    { label: "意图识别", ts: r.ts + 80, detail: "解析为运维意图并生成候选命令" },
-    { label: "安全审查", ts: r.ts + 200, detail: `风险分级：${riskMeta[r.risk].label}` },
-  ]
-  if (r.status === "blocked") {
-    steps.push({ label: "命令拦截", ts: r.ts + 260, detail: "命中安全黑名单，已阻止执行" })
-  } else {
-    steps.push({ label: "执行命令", ts: r.ts + 320, detail: `在 ${r.server} 上执行，耗时 ${r.duration}ms` })
-    steps.push({
-      label: r.status === "success" ? "执行成功" : "执行失败",
-      ts: r.ts + 320 + r.duration,
-      detail: r.status === "success" ? `退出码 ${r.exitCode}` : `退出码 ${r.exitCode ?? 1}，请排查`,
-    })
-  }
-  return steps
-})
 </script>
 
 <template>
@@ -208,28 +184,6 @@ const timeline = computed(() => {
             <span class="mono-tag text-ink-muted">执行命令</span>
           </div>
           <pre class="cursor-block overflow-x-auto px-3 py-2.5 font-mono text-[13px] leading-relaxed text-teal-soft">{{ active.command }}</pre>
-        </div>
-
-        <!-- 执行链路 -->
-        <div>
-          <div class="mono-tag mb-3 flex items-center gap-1.5 text-ink-muted">
-            <ScrollText :size="12" class="text-teal" /> 执行链路
-          </div>
-          <div class="relative space-y-3 border-l border-base-400 pl-5">
-            <div v-for="(step, i) in timeline" :key="i" class="relative">
-              <span
-                class="absolute -left-[26px] top-1 h-2.5 w-2.5 rounded-full ring-4 ring-base-700"
-                :class="i === timeline.length - 1
-                  ? (active.status === 'success' ? 'bg-ok' : active.status === 'blocked' ? 'bg-amber' : 'bg-danger')
-                  : 'bg-teal'"
-              />
-              <div class="flex items-center gap-2">
-                <span class="font-mono text-xs font-semibold text-ink">{{ step.label }}</span>
-                <span class="mono-tag text-ink-faint">{{ formatFullTime(step.ts) }}</span>
-              </div>
-              <p class="mt-0.5 text-xs text-ink-muted">{{ step.detail }}</p>
-            </div>
-          </div>
         </div>
 
         <!-- 安全说明 -->

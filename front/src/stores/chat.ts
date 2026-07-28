@@ -119,11 +119,11 @@ export const useChatStore = defineStore("chat", () => {
     () => sessions.value.find((s) => s.id === currentId.value) ?? sessions.value[0]
   )
 
-  function newSession(serverId: string, serverName: string) {
+  function newSession(serverIds: string[], title: string) {
     const s: ChatSession = {
       id: "s-" + Date.now(),
-      title: serverName + " · 新会话",
-      serverId,
+      title: title || "新会话",
+      serverIds,
       messages: [],
       updatedAt: Date.now(),
     }

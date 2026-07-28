@@ -61,7 +61,7 @@ export interface ChatMessage {
 export interface ChatSession {
   id: string
   title: string
-  serverId: string
+  serverIds: string[]
   messages: ChatMessage[]
   updatedAt: number
 }
