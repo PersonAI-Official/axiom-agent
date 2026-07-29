@@ -2,8 +2,21 @@ import { defineStore } from "pinia"
 import { ref, computed } from "vue"
 import type { ChatMessage, ChatSession, ChatCommand, RiskLevel } from "@/types"
 import { mockChatSessions } from "@/mock"
+import { isDesktop } from "@/api/env"
+import {
+  listChatSessions,
+  createChatSession,
+  deleteChatSession,
+  chatSend,
+  confirmCommand as ipcConfirmCommand,
+  cancelCommand as ipcCancelCommand,
+  onChatEvent,
+} from "@/api"
 
-// 简易 mock 意图匹配引擎
+// Tauri 桌面环境走 IPC，纯浏览器（yarn dev）走本地 mock 规则引擎
+const desktop = isDesktop()
+
+// ---- 简易 mock 意图匹配引擎（仅浏览器模式使用） ----
 interface Rule {
   match: string[]
   intent: string
@@ -26,7 +39,7 @@ const rules: Rule[] = [
     explanation: "采集各分区使用率并定位 /var 下占用最大的目录。",
     impact: "仅读取，不修改任何文件。",
     output:
-      "Filesystem      Size  Used Avail Use% Mounted on\n/dev/vda1        99G   71G   24G  71% /\ntmpfs            16G     0   16G   0% /dev/shm\n4.2G\t/var/log\n2.1G\t/var/lib/postgresql\n980M\t/var/cache",
+      "Filesystem      Size  Used Avail Use% Mounted on\n/dev/vda1        99G   71G   24G  71% /\ntmpfs            16G     0   16G  0% /dev/shm\n4.2G\t/var/log\n2.1G\t/var/lib/postgresql\n980M\t/var/cache",
     exitCode: 0,
     duration: 740,
     summary: "根分区使用 71%，其中 /var/log 占用 4.2G 最多。建议清理旧日志。",
@@ -111,22 +124,60 @@ function matchRule(input: string): Rule {
   }
 }
 
+function delay(ms: number) {
+  return new Promise<void>((r) => setTimeout(r, ms))
+}
+
+// chat-event 监听只注册一次（store 为单例，防 HMR 重复绑定）
+let chatEventBound = false
+
 export const useChatStore = defineStore("chat", () => {
-  const sessions = ref<ChatSession[]>([...mockChatSessions])
-  const currentId = ref<string>(sessions.value[0]?.id ?? "")
+  const sessions = ref<ChatSession[]>(
+    desktop ? [] : [...mockChatSessions]
+  )
+  const currentId = ref<string>(desktop ? "" : sessions.value[0]?.id ?? "")
 
   const current = computed(
     () => sessions.value.find((s) => s.id === currentId.value) ?? sessions.value[0]
   )
 
-  function newSession(serverIds: string[], title: string) {
-    const s: ChatSession = {
-      id: "s-" + Date.now(),
-      title: title || "新会话",
-      serverIds,
-      messages: [],
-      updatedAt: Date.now(),
+  async function load() {
+    if (!desktop) return
+    sessions.value = await listChatSessions()
+    if (!currentId.value) currentId.value = sessions.value[0]?.id ?? ""
+  }
+  load().catch(() => {})
+
+  // 后端分阶段推送：同一 message.id 跨阶段稳定，按 sessionId + message.id upsert
+  // 仅桌面环境注册（浏览器 mock 无事件源）
+  if (desktop && !chatEventBound) {
+    chatEventBound = true
+    onChatEvent(({ sessionId, message }) => {
+      const s = sessions.value.find((x) => x.id === sessionId)
+      if (!s) return
+      const i = s.messages.findIndex((m) => m.id === message.id)
+      if (i >= 0) s.messages[i] = message
+      else s.messages.push(message)
+      s.updatedAt = Date.now()
+    }).catch(() => {
+      chatEventBound = false
+    })
+  }
+
+  async function newSession(serverIds: string[], title: string) {
+    if (!desktop) {
+      const s: ChatSession = {
+        id: "s-" + Date.now(),
+        title: title || "新会话",
+        serverIds,
+        messages: [],
+        updatedAt: Date.now(),
+      }
+      sessions.value.unshift(s)
+      currentId.value = s.id
+      return s
     }
+    const s = await createChatSession(title || "新会话", serverIds)
     sessions.value.unshift(s)
     currentId.value = s.id
     return s
@@ -141,8 +192,8 @@ export const useChatStore = defineStore("chat", () => {
     return "m" + ++seq
   }
 
-  // 发送用户消息并模拟 Agent 多阶段响应
-  async function send(text: string) {
+  // 浏览器 mock：规则引擎 + 模拟延迟的多阶段响应
+  async function mockSend(text: string) {
     const session = current.value
     if (!session) return
     session.messages.push({
@@ -190,9 +241,48 @@ export const useChatStore = defineStore("chat", () => {
     session.updatedAt = Date.now()
   }
 
-  function delay(ms: number) {
-    return new Promise<void>((r) => setTimeout(r, ms))
+  // 桌面：乐观插入用户消息后调 IPC，agent 消息由 chat-event 推送
+  async function send(text: string) {
+    if (!desktop) return mockSend(text)
+    const session = current.value
+    if (!session) return
+    session.messages.push({
+      id: uid(),
+      role: "user",
+      content: text,
+      ts: Date.now(),
+    })
+    session.updatedAt = Date.now()
+    await chatSend(session.id, text)
   }
 
-  return { sessions, currentId, current, newSession, select, send }
+  async function removeSession(id: string) {
+    if (desktop) await deleteChatSession(id)
+    sessions.value = sessions.value.filter((s) => s.id !== id)
+    if (currentId.value === id) {
+      currentId.value = sessions.value[0]?.id ?? ""
+    }
+  }
+
+  async function confirmCommand(messageId: string) {
+    if (!desktop) return
+    await ipcConfirmCommand(messageId)
+  }
+
+  async function cancelCommand(messageId: string) {
+    if (!desktop) return
+    await ipcCancelCommand(messageId)
+  }
+
+  return {
+    sessions,
+    currentId,
+    current,
+    newSession,
+    select,
+    send,
+    removeSession,
+    confirmCommand,
+    cancelCommand,
+  }
 })

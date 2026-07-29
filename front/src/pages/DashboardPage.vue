@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue"
+import { ref, computed, onMounted } from "vue"
 import { useRouter } from "vue-router"
 import {
   Server as ServerIcon,
@@ -19,17 +19,37 @@ import StatCard from "@/components/StatCard.vue"
 import Badge from "@/components/Badge.vue"
 import ResourceBar from "@/components/ResourceBar.vue"
 import { useServersStore } from "@/stores/servers"
+import { listAlerts, getMetricSeries } from "@/api"
+import { isDesktop } from "@/api/env"
 import { mockAlerts, mockMetrics } from "@/mock"
 import { formatTime } from "@/composables/useMeta"
-import type { Alert } from "@/types"
+import type { Alert, MetricPoint } from "@/types"
 
 const router = useRouter()
 const servers = useServersStore()
 const s = servers.stats
 
-const cpuTrend = mockMetrics.map((m) => m.cpu)
-const memTrend = mockMetrics.map((m) => m.memory)
-const netTrend = mockMetrics.map((m) => m.net)
+// 非桌面（纯浏览器）直接用 mock 数据，桌面走 IPC
+const desktop = isDesktop()
+const alerts = ref<Alert[]>(desktop ? [] : mockAlerts)
+const metrics = ref<MetricPoint[]>(desktop ? [] : mockMetrics)
+
+onMounted(async () => {
+  if (!desktop) return
+  // 触发后端指标采集（失败静默），再拉取告警与监控序列
+  servers.refresh().catch(() => {})
+  try {
+    const [a, m] = await Promise.all([listAlerts(), getMetricSeries()])
+    alerts.value = a
+    metrics.value = m
+  } catch {
+    /* 后端不可用时静默 */
+  }
+})
+
+const cpuTrend = computed(() => metrics.value.map((m) => m.cpu))
+const memTrend = computed(() => metrics.value.map((m) => m.memory))
+const netTrend = computed(() => metrics.value.map((m) => m.net))
 const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
 
 const topServers = computed(() =>
@@ -125,7 +145,7 @@ function goto(path: string) {
         <!-- 条形图（弹性高度） -->
         <div class="flex min-h-0 flex-1 flex-col p-5">
           <div class="flex min-h-0 flex-1 items-end gap-2">
-            <div v-for="(m, i) in mockMetrics" :key="i" class="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
+            <div v-for="(m, i) in metrics" :key="i" class="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
               <div class="flex w-full flex-1 items-end justify-center gap-0.5">
                 <div class="w-1.5 rounded-t bg-teal/70 transition-all hover:bg-teal" :style="{ height: m.cpu + '%' }" :title="`CPU ${m.cpu}%`" />
                 <div class="w-1.5 rounded-t bg-amber/70 transition-all hover:bg-amber" :style="{ height: m.memory + '%' }" :title="`内存 ${m.memory}%`" />
@@ -159,11 +179,11 @@ function goto(path: string) {
             <TriangleAlert :size="15" class="text-amber" />
             <span class="font-mono text-sm font-semibold text-ink">最近告警</span>
           </div>
-          <span class="mono-tag text-ink-faint">{{ mockAlerts.length }} 条</span>
+          <span class="mono-tag text-ink-faint">{{ alerts.length }} 条</span>
         </div>
         <div class="min-h-0 flex-1 divide-y divide-base-400/60 overflow-y-auto">
           <div
-            v-for="a in mockAlerts"
+            v-for="a in alerts"
             :key="a.id"
             class="group flex cursor-pointer items-start gap-3 px-5 py-3 transition-colors hover:bg-base-600/50"
             @click="goto('/chat')"

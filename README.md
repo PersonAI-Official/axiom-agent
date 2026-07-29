@@ -1,23 +1,33 @@
 # Axiom-agent
 
 #### 介绍
-linux服务维护智能体
+Linux 服务维护智能体（桌面端）。用户通过自然语言对话驱动 Linux 服务器运维：意图识别 → 命令生成 → 安全分级审查 → SSH 执行 → 结果解读，辅以资产看板、监控与审计。
 
 #### 软件架构
-软件架构说明
 
+- `front/` —— 前端：Vue 3 + TypeScript + Vite + Pinia + Tailwind CSS。
+  - 纯浏览器启动（`yarn dev`）时使用内置 Mock 数据（`front/src/mock/`），无需后端即可预览全部页面样式。
+  - 在 Tauri 桌面环境中自动切换为 IPC 调用 Rust 后端（`front/src/api/`）。
+- `src-tauri/` —— 桌面后端：Tauri 2 + Rust。
+  - `commands/` IPC 命令层（servers / chat / audit / dashboard / settings）
+  - `db/` SQLite（rusqlite bundled）本地持久化（服务器资产、会话、审计、设置、监控采样）
+  - `ssh.rs` SSH 连接与命令执行（ssh2）
+  - `safety.rs` 命令风险分级（forbidden / high / low / readonly）
+  - `llm/` OpenAI 兼容大模型客户端（未配置 API Key 时回退本地规则引擎）
+- 移动端：复用 person-ai-rust 项目的 uni-app 移动端，本仓库不涉及。
 
 #### 安装教程
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+1. 安装依赖：Node.js + yarn、Rust 工具链（1.77+）、Windows 需 WebView2（Win11 自带）。
+2. `cd front && yarn install`
+3. 桌面端首次编译：`cd src-tauri && cargo build`
 
 #### 使用说明
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+1. **纯前端预览（Mock 数据）**：`cd front && yarn dev`，浏览器访问 http://localhost:5173
+2. **桌面端开发**：`cd src-tauri && cargo tauri dev`（自动拉起前端 dev server 并打开桌面窗口）
+3. **桌面端打包**：`cd src-tauri && cargo tauri build`（产出 NSIS 安装包）
+4. 配置大模型（可选）：桌面端设置中填入 OpenAI 兼容接口的 Base URL / API Key / Model；不配置则使用内置规则引擎生成命令。
 
 #### 参与贡献
 

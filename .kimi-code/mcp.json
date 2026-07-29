@@ -1,0 +1,26 @@
+{
+  "mcpServers": {
+    "mempalace": {
+      "command": "C:/Users/90688/IdeaProjects/axiom-agent/.venv-mempalace/Scripts/mempalace-mcp.exe",
+      "args": [
+        "--palace",
+        "C:/Users/90688/IdeaProjects/axiom-agent/data/mempalace"
+      ],
+      "enabled": true,
+      "startupTimeoutMs": 30000,
+      "toolTimeoutMs": 60000
+    },
+    "codegraph": {
+      "command": "cmd",
+      "args": [
+        "/c",
+        "codegraph",
+        "serve",
+        "--mcp"
+      ],
+      "enabled": true,
+      "startupTimeoutMs": 30000,
+      "toolTimeoutMs": 60000
+    }
+  }
+}

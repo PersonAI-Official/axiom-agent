@@ -24,7 +24,7 @@ import Drawer from "@/components/Drawer.vue"
 import Modal from "@/components/Modal.vue"
 import { useServersStore } from "@/stores/servers"
 import { formatTime } from "@/composables/useMeta"
-import type { Server, ServerStatus } from "@/types"
+import type { Server, ServerDetail } from "@/types"
 
 const router = useRouter()
 const store = useServersStore()
@@ -34,16 +34,20 @@ const activeId = ref<string | null>(null)
 const modalOpen = ref(false)
 const menuId = ref<string | null>(null)
 
-const activeDetail = computed(() =>
-  activeId.value ? store.detail(activeId.value) : undefined
-)
+const activeDetail = ref<ServerDetail | undefined>(undefined)
 const activeServer = computed(() =>
   activeId.value ? store.servers.find((s) => s.id === activeId.value) : undefined
 )
 
-function openDetail(id: string) {
+async function openDetail(id: string) {
   activeId.value = id
   drawerOpen.value = true
+  activeDetail.value = undefined
+  try {
+    activeDetail.value = await store.detail(id)
+  } catch {
+    /* 后端不可用时仅展示概览 */
+  }
 }
 
 const form = ref({
@@ -57,26 +61,33 @@ const form = ref({
   location: "北京-A",
 })
 
-function submitAdd() {
-  const id = "srv-" + Math.random().toString(36).slice(2, 6)
-  const srv: Server = {
-    id,
-    name: form.value.name || "new-host",
-    host: form.value.host || form.value.ip,
-    ip: form.value.ip || "10.20.0.1",
-    port: form.value.port,
-    username: form.value.username,
-    status: "online",
-    distro: form.value.distro,
-    tags: form.value.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
-    cpu: Math.floor(Math.random() * 40),
-    memory: Math.floor(Math.random() * 50),
-    disk: Math.floor(Math.random() * 60),
-    uptime: "0d 0h",
-    location: form.value.location,
+async function submitAdd() {
+  try {
+    await store.add({
+      name: form.value.name || "new-host",
+      host: form.value.host || form.value.ip,
+      port: form.value.port,
+      username: form.value.username,
+      tags: form.value.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+      location: form.value.location,
+    })
+    modalOpen.value = false
+  } catch {
+    /* 保存失败保持弹窗 */
   }
-  store.add(srv)
-  modalOpen.value = false
+}
+
+async function removeServer(s: Server) {
+  menuId.value = null
+  try {
+    await store.remove(s.id)
+  } catch {
+    /* ignore */
+  }
+}
+
+function refreshAll() {
+  store.refresh().catch(() => {})
 }
 
 function reconnect(s: Server) {
@@ -93,7 +104,7 @@ function reconnect(s: Server) {
       subtitle="管理集群主机资产、连接状态与资源水位"
     >
       <template #actions>
-        <button class="btn-ghost h-9 px-3 text-xs">
+        <button class="btn-ghost h-9 px-3 text-xs" @click="refreshAll">
           <RefreshCw :size="14" />
           刷新状态
         </button>
@@ -200,7 +211,7 @@ function reconnect(s: Server) {
                     <Terminal :size="13" /> 对话运维
                   </button>
                   <div class="my-1 h-px bg-base-400" />
-                  <button class="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-danger hover:bg-danger/10">
+                  <button class="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-danger hover:bg-danger/10" @click="removeServer(srv)">
                     <Trash2 :size="13" /> 删除
                   </button>
                 </div>

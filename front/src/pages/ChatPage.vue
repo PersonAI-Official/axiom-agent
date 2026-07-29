@@ -11,9 +11,18 @@ import ChatMessage from "@/components/ChatMessage.vue"
 import ServerMultiSelect from "@/components/ServerMultiSelect.vue"
 import { useChatStore } from "@/stores/chat"
 import { useServersStore } from "@/stores/servers"
-import { mockQuickTemplates } from "@/mock"
 import { formatTime } from "@/composables/useMeta"
-import type { RiskLevel } from "@/types"
+import type { QuickTemplate, RiskLevel } from "@/types"
+
+// 快捷指令模板（原 mock 数据内联为页面常量）
+const quickTemplates: QuickTemplate[] = [
+  { id: "q1", label: "磁盘占用", prompt: "查看磁盘占用情况", risk: "readonly" },
+  { id: "q2", label: "内存状态", prompt: "看一下内存使用情况", risk: "readonly" },
+  { id: "q3", label: "重启 Nginx", prompt: "重启 nginx 服务", risk: "high" },
+  { id: "q4", label: "查慢日志", prompt: "检查最近的慢查询日志", risk: "readonly" },
+  { id: "q5", label: "清理日志", prompt: "清理 7 天前的日志文件", risk: "high" },
+  { id: "q6", label: "进程 TOP", prompt: "查看 CPU 占用最高的进程", risk: "readonly" },
+]
 
 const chat = useChatStore()
 const servers = useServersStore()
@@ -113,7 +122,7 @@ watch(
         </div>
         <div class="flex flex-wrap gap-1.5">
           <button
-            v-for="t in mockQuickTemplates"
+            v-for="t in quickTemplates"
             :key="t.id"
             class="flex items-center gap-1.5 rounded border border-base-400 bg-base-600 px-2 py-1 font-mono text-[11px] text-ink-soft transition-colors hover:border-teal/40 hover:text-teal"
             @click="send(t.prompt)"
@@ -149,7 +158,7 @@ watch(
           </p>
           <div class="mt-4 flex flex-wrap justify-center gap-1.5">
             <button
-              v-for="t in mockQuickTemplates.slice(0, 3)"
+              v-for="t in quickTemplates.slice(0, 3)"
               :key="t.id"
               class="rounded border border-base-400 bg-base-700 px-2.5 py-1 font-mono text-[11px] text-ink-soft hover:border-teal/40 hover:text-teal"
               @click="send(t.prompt)"

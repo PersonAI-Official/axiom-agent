@@ -49,6 +49,8 @@ interface ExecMeta {
   label: string
   text: string
   dot: string
+  bg?: string
+  border?: string
 }
 
 export const execMeta: Record<ExecStatus, ExecMeta> = {
@@ -62,6 +64,8 @@ interface ServerStatusMeta {
   label: string
   text: string
   dot: string
+  bg?: string
+  border?: string
 }
 
 export const serverStatusMeta: Record<ServerStatus, ServerStatusMeta> = {

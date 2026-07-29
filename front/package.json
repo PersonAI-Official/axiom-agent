@@ -12,6 +12,7 @@
     "lint:fix": "eslint . --ext .ts,.vue --fix"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2",
     "clsx": "^2.1.1",
     "lucide-vue-next": "^0.511.0",
     "pinia": "^2.1.7",
