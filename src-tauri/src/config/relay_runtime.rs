@@ -485,7 +485,12 @@ impl RelayListener for RelayRuntimeListener {
         }
         // 通过注册表停止 ReAct 循环
         self.run_data.chat_agent_registry.stop_agent(&quest_id).await;
-        crab_chatagent::stop_all_sub_agents();
+        // 定向停止当前 quest 的子智能体与后置维护链，避免误杀其他运行中 quest
+        if let Some(holder) = self.run_data.chat_agent_registry.get_holder(&quest_id).await {
+            if let Some(manager) = holder.sub_agent_manager {
+                manager.stop_all_react_loops();
+            }
+        }
 
         // 清理元数据 + 发送 quest.done
         {
@@ -744,6 +749,7 @@ async fn handle_quest_new(
             agent: chat_agent.clone(),
             agent_id: agent_id.clone(),
             conversation_id: conversation_id.clone(),
+            sub_agent_manager: runtime.sub_agent_manager(),
         },
     ).await;
 
@@ -987,6 +993,7 @@ async fn handle_chat_send(
             agent: chat_agent.clone(),
             agent_id: agent_id.clone(),
             conversation_id: conversation_id.clone(),
+            sub_agent_manager: runtime.sub_agent_manager(),
         },
     ).await;
 
@@ -1225,7 +1232,7 @@ async fn handle_ask_user_answer(
     });
 
     // 构建智能体
-    let (chat_agent, _runtime, _cid) = match build_chat_agent_only(
+    let (chat_agent, runtime, _cid) = match build_chat_agent_only(
         app,
         &run_data,
         &req,
@@ -1249,6 +1256,7 @@ async fn handle_ask_user_answer(
             agent: chat_agent.clone(),
             agent_id: agent_id.clone(),
             conversation_id: conversation_id.clone(),
+            sub_agent_manager: runtime.sub_agent_manager(),
         },
     ).await;
 

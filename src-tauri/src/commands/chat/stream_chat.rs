@@ -139,6 +139,7 @@ async fn build_and_run_agent(
             agent: chat_agent.clone(),
             agent_id: agent_id.clone(),
             conversation_id: conversation_id.clone(),
+            sub_agent_manager: runtime.sub_agent_manager(),
         },
     ).await;
 

@@ -84,10 +84,6 @@ fn sub_agent_prompt_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     SUB_AGENT_PROMPT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-static ACTIVE_SUB_AGENT_REGISTRY: OnceLock<Arc<ActiveSubAgentRegistry>> = OnceLock::new();
-
-static MAINTENANCE_TASK_SLOT: OnceLock<Arc<Mutex<Option<JoinHandle<()>>>>> = OnceLock::new();
-
 static LONG_MEMORY_SUMMARY_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 /// 长期记忆维护「查未摘要记录 → 写摘要图谱 → 标记已摘要」段的全局串行锁
@@ -97,27 +93,6 @@ static LONG_MEMORY_SUMMARY_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::ne
 /// 不串行化会在并发窗口内重复建点
 fn long_memory_summary_lock() -> &'static tokio::sync::Mutex<()> {
     LONG_MEMORY_SUMMARY_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-/// 全局共享的活跃子智能体注册表（跨请求复用，停止命令据此终止子智能体）
-pub fn shared_active_sub_agent_registry() -> Arc<ActiveSubAgentRegistry> {
-    ACTIVE_SUB_AGENT_REGISTRY
-        .get_or_init(|| Arc::new(ActiveSubAgentRegistry::default()))
-        .clone()
-}
-
-fn maintenance_task_slot() -> Arc<Mutex<Option<JoinHandle<()>>>> {
-    MAINTENANCE_TASK_SLOT
-        .get_or_init(|| Arc::new(Mutex::new(None)))
-        .clone()
-}
-
-/// 停止全部子智能体执行与后置维护链（供停止命令调用）
-pub fn stop_all_sub_agents() {
-    if let Some(handle) = maintenance_task_slot().lock().take() {
-        handle.abort();
-    }
-    shared_active_sub_agent_registry().stop_all();
 }
 
 // ─── 子智能体管理器 trait ─────────────────────────────────────
@@ -916,7 +891,8 @@ impl SubAgentManagerDefault {
     ) -> Self {
         let main_agent_name = Self::resolve_main_agent_name(handler_context.as_ref());
         let main_agent_description = Self::resolve_main_agent_description(handler_context.as_ref());
-        let active_agents = shared_active_sub_agent_registry();
+        let active_agents = Arc::new(ActiveSubAgentRegistry::default());
+        let maintenance_task = Arc::new(Mutex::new(None));
 
         let search_context_handler = Self::build_search_context_handler(
             chat_ai_model_config,
@@ -952,7 +928,7 @@ impl SubAgentManagerDefault {
             long_memory_handler,
             ontology_handler,
             active_agents,
-            maintenance_task: maintenance_task_slot(),
+            maintenance_task,
             handler_context,
             chat_ai_model_config: chat_ai_model_config.clone(),
             agui_event_handler,

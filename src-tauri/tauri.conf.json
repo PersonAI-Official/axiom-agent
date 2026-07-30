@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "cn.com.pucong.axiom.agent",
   "build": {
-    "beforeDevCommand": "cd front || cd ../front && yarn dev",
+    "beforeDevCommand": "yarn --cwd ../front dev",
     "devUrl": "http://localhost:8083",
-    "beforeBuildCommand": "cd front || cd ../front && yarn build",
+    "beforeBuildCommand": "yarn --cwd ../front build",
     "frontendDist": "../front/dist"
   },
   "app": {

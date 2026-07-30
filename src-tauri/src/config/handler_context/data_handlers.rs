@@ -20,10 +20,10 @@ impl ScheduleHandler for TauriScheduleHandler {
         let po = ScheduleTaskPo {
             id: id.clone(),
             agent_id: self.agent_id.clone(),
-            name: request.name,
+            name: request.name.unwrap_or_default(),
             description: None,
-            cron_expression: request.cron_expression,
-            task_content: Some(request.task_content),
+            cron_expression: request.cron_expression.unwrap_or_default(),
+            task_content: request.task_content,
             workspace_id: None,
             quest_id: None,
             create_time: None,
@@ -52,9 +52,9 @@ impl ScheduleHandler for TauriScheduleHandler {
             _ => return false,
         };
         let po = ScheduleTaskPo {
-            name: request.name,
-            cron_expression: request.cron_expression,
-            task_content: Some(request.task_content),
+            name: request.name.unwrap_or(existing.name),
+            cron_expression: request.cron_expression.unwrap_or(existing.cron_expression),
+            task_content: request.task_content.or(existing.task_content),
             ..existing
         };
         block_on_async(self.schedule_task_mapper.update(&po)).is_ok()

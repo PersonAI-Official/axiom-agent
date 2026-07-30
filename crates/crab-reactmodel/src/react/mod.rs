@@ -388,7 +388,7 @@ impl ReactFunctionCallText {
             return Some("用户拒绝执行该工具".to_string());
         }
 
-        let results = self.execute_actions_async(vec![action]).await;
+        let results = self.execute_actions_async(vec![action.clone()]).await;
         if let Some(first) = results.first() {
             if !first.images.is_empty() {
                 let cm = self.ai_model.context_manager();
@@ -396,8 +396,20 @@ impl ReactFunctionCallText {
                     .await
                     .add_tool_result_images(&first.tool_name, &first.images);
             }
+            let cm = self.ai_model.context_manager();
+            cm.write().await.add_tool_result_message(
+                &action.tool_call_id,
+                &first.result,
+                Some(&first.tool_name),
+            );
             Some(first.result.clone())
         } else {
+            let cm = self.ai_model.context_manager();
+            cm.write().await.add_tool_result_message(
+                &action.tool_call_id,
+                "工具执行完成，无返回结果",
+                None,
+            );
             Some("工具执行完成，无返回结果".to_string())
         }
     }

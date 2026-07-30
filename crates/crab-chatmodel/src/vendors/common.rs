@@ -7,12 +7,13 @@ static SHARED_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::Onc
 
 /// 获取共享 HTTP 客户端（reqwest::Client 内部为 Arc，克隆零成本）
 ///
-/// 不设置总超时，由各请求按需通过 `.timeout()` 指定
+/// 不设置总超时，由各请求按需通过 `.timeout()` 指定。
+/// TLS 证书校验默认开启；如需使用自签名证书，应通过配置显式关闭校验，
+/// 而不是在代码里全局禁用。
 pub fn shared_http_client() -> reqwest::Client {
     SHARED_HTTP_CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
-                .danger_accept_invalid_certs(true)
                 .connect_timeout(std::time::Duration::from_secs(120))
                 .build()
                 .unwrap_or_default()
@@ -23,6 +24,17 @@ pub fn shared_http_client() -> reqwest::Client {
 /// 创建 OpenAI 兼容厂商的 HTTP 客户端
 pub fn build_http_client() -> reqwest::Client {
     shared_http_client()
+}
+
+/// 补齐 `/chat/completions` 路径。
+/// 若 `model_url` 已以 `/chat/completions` 结尾则原样返回，避免重复拼接。
+pub fn chat_completions_url(url: &str) -> String {
+    let trimmed = url.trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        url.to_string()
+    } else {
+        format!("{}/chat/completions", trimmed)
+    }
 }
 
 /// 为 OpenAI 兼容厂商生成结构体和实现
@@ -101,7 +113,7 @@ macro_rules! impl_openai_compatible_vendor {
                 });
                 let body = self.base.build_base_request_body(false).await;
                 let body_str = serde_json::to_string(&body).unwrap_or_default();
-                let response = self.http_client.post(&self.base.llm_url)
+                let response = self.http_client.post(&crate::vendors::common::chat_completions_url(&self.base.llm_url))
                     .header("Content-Type", "application/json")
                     .header("Authorization", format!("Bearer {}", self.base.api_key))
                     .timeout(std::time::Duration::from_secs(120))
@@ -140,7 +152,7 @@ macro_rules! impl_openai_compatible_vendor {
                 });
                 let body = self.base.build_base_request_body(true).await;
                 let body_str = serde_json::to_string(&body).unwrap_or_default();
-                let response = self.http_client.post(&self.base.llm_url)
+                let response = self.http_client.post(&crate::vendors::common::chat_completions_url(&self.base.llm_url))
                     .header("Content-Type", "application/json")
                     .header("Authorization", format!("Bearer {}", self.base.api_key))
                     .header("Accept", "text/event-stream")

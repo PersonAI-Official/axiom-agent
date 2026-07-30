@@ -522,6 +522,21 @@ impl InternalToAguiEventAdaptor {
         }
     }
 
+    /// 对敏感工具参数进行脱敏，避免凭证等信息进入事件流和持久化存储。
+    fn redact_sensitive_tool_args(tool_name: &str, arguments: &serde_json::Value) -> serde_json::Value {
+        let mut args = arguments.clone();
+        if tool_name == "addServer" || tool_name == "updateServer" {
+            if let Some(obj) = args.as_object_mut() {
+                for key in ["credential", "password", "privateKey", "private_key"] {
+                    if obj.contains_key(key) {
+                        obj.insert(key.to_string(), serde_json::Value::String("***".to_string()));
+                    }
+                }
+            }
+        }
+        args
+    }
+
     /// 解析事件可见性
     ///
     /// 对应 Java: `AgentVisibilityResolver.resolve(agentId, phase)`
@@ -803,11 +818,13 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                     conversation_id, &aid, *timestamp, AgentPhase::ToolExecution, &sub_agent,
                 );
                 let _ = raw_expression;
+                // 对敏感工具参数脱敏后再转发/落库
+                let tool_args = Self::redact_sensitive_tool_args(tool_name, arguments);
                 vec![AguiEvent::ToolCallStart {
                     conversation_id: cid, agent_id: aid2, timestamp: ts, phase, visibility: vis, sub_agent: sa,
                     tool_call_id: tool_call_id.clone(),
                     tool_call_name: tool_name.clone(),
-                    tool_args: arguments.clone(),
+                    tool_args,
                 }]
             }
 

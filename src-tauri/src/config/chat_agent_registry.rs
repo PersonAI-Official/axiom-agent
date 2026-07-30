@@ -11,9 +11,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use crab_chatagent::ChatAgent;
+use crab_chatagent::{ChatAgent, SubAgentManager};
 
 /// 智能体运行时持有者
+#[derive(Clone)]
 pub struct ChatAgentHolder {
     /// ChatAgent 实例
     pub agent: Arc<ChatAgent>,
@@ -22,6 +23,8 @@ pub struct ChatAgentHolder {
     /// 会话 ID
     #[allow(dead_code)]
     pub conversation_id: String,
+    /// 该 quest 的子智能体管理器（按 quest 维度定向停止）
+    pub sub_agent_manager: Option<Arc<dyn SubAgentManager>>,
 }
 
 /// ChatAgent 注册表
@@ -54,6 +57,12 @@ impl ChatAgentRegistry {
     pub async fn get(&self, quest_id: &str) -> Option<Arc<ChatAgent>> {
         let map = self.inner.lock().await;
         map.get(quest_id).map(|h| h.agent.clone())
+    }
+
+    /// 获取完整的 ChatAgentHolder 副本（含子智能体管理器）
+    pub async fn get_holder(&self, quest_id: &str) -> Option<ChatAgentHolder> {
+        let map = self.inner.lock().await;
+        map.get(quest_id).cloned()
     }
 
     /// 停止智能体的 ReAct 循环

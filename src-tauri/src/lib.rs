@@ -289,47 +289,39 @@ pub fn run() {
             // 确保数据目录存在
             let _ = fs::create_dir_all(&data_dir);
 
-            // 2. 打开数据库（只建立连接，扩展加载与迁移异步执行）
+            // 2. 打开数据库（只建立连接，扩展加载与迁移在 setup 中同步等待完成）
             let db_path = data_dir.join("person-ai.db");
             app_log(&format!("数据库路径: {:?}", db_path));
 
-            let db = match crab_storage::DbPool::open(&db_path) {
-                Ok(db) => {
-                    app_log("数据库打开成功");
-                    db
-                }
-                Err(e) => {
-                    app_log(&format!("数据库打开失败: {}，使用内存数据库", e));
-                    crab_storage::DbPool::open_in_memory()
-                        .expect("内存数据库创建失败")
-                }
-            };
+            let db = crab_storage::DbPool::open(&db_path).map_err(|e| {
+                let msg = format!("数据库打开失败: {}", e);
+                app_log(&msg);
+                msg
+            })?;
+            app_log("数据库打开成功");
 
-            // 2.1 异步初始化数据库（加载扩展 + 执行迁移），不阻塞 setup 与事件循环，
-            // 此期间的 IPC 查询会在 DbPool::query 中等待就绪信号
+            // 2.1 初始化数据库（加载扩展 + 执行迁移）并执行重启恢复。
+            // 数据库是后续所有功能的基础，初始化失败作为致命错误返回，
+            // 避免以未建表/未加载扩展状态继续运行。
             {
-                let init_db = db.clone();
                 let db_arc = Arc::new(db.clone());
                 let stm_mapper = Arc::new(crab_storage::ShortTermMemoryMapperImpl::new(db_arc.clone()))
                     as Arc<dyn crab_storage::ShortTermMemoryMapper>;
                 let event_mapper = Arc::new(crab_storage::EventRecordMapperImpl::new(db_arc))
                     as Arc<dyn crab_storage::EventRecordMapper>;
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = init_db.initialize(run_migrations).await {
-                        app_log(&format!("数据库异步初始化失败: {}", e));
-                        return;
-                    }
+                if let Err(e) = tauri::async_runtime::block_on(async {
+                    db.initialize(run_migrations).await?;
                     // 重启恢复（§7 跨重启恢复）：迁移完成后扫描被进程终止打断的委派会话，
                     // 补「执行被应用重启中断」tool 结果，不自动重建续跑
-                    if let Err(e) = commands::chat::resume::recover_interrupted_delegations(
-                        &stm_mapper,
-                        &event_mapper,
-                    )
-                    .await
-                    {
-                        tracing::warn!("重启恢复扫描失败: {}", e);
-                    }
-                });
+                    commands::chat::resume::recover_interrupted_delegations(&stm_mapper, &event_mapper)
+                        .await
+                        .map_err(|e| crab_storage::StorageError::Other(e.to_string()))?;
+                    Ok::<(), crab_storage::StorageError>(())
+                }) {
+                    let msg = format!("数据库初始化失败，应用无法启动: {}", e);
+                    app_log(&msg);
+                    return Err(msg.into());
+                }
             }
 
             // 3. 构建 AppState（依赖注入容器）

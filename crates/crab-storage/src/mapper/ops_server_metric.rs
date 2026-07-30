@@ -19,7 +19,8 @@ pub trait OpsServerMetricMapper: Send + Sync {
         end_time: &str,
     ) -> Result<Vec<OpsServerMetricPo>>;
     async fn select_latest_all(&self) -> Result<Vec<OpsServerMetricPo>>;
-    async fn delete_expired(&self) -> Result<u64>;
+    /// 删除超过 retention_hours 小时的旧指标记录
+    async fn delete_expired(&self, retention_hours: i64) -> Result<u64>;
     async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
 }
 
@@ -130,12 +131,13 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
             .await
     }
 
-    async fn delete_expired(&self) -> Result<u64> {
+    async fn delete_expired(&self, retention_hours: i64) -> Result<u64> {
+        let retention_hours = retention_hours.max(1);
         self.db
             .query(move |conn| {
                 let deleted = conn.execute(
-                    "DELETE FROM ops_server_metric WHERE create_time < datetime('now', '-1 day')",
-                    [],
+                    "DELETE FROM ops_server_metric WHERE create_time < datetime('now', ?)",
+                    [format!("-{} hours", retention_hours)],
                 )?;
                 Ok(deleted as u64)
             })
@@ -287,7 +289,7 @@ mod tests {
             .unwrap();
         mapper.insert(&metric_po("new", "srv-1", 2.0, None)).await.unwrap();
 
-        let deleted = mapper.delete_expired().await.unwrap();
+        let deleted = mapper.delete_expired(24).await.unwrap();
         assert_eq!(deleted, 1);
 
         let rows = mapper

@@ -117,6 +117,38 @@ pub struct AppState {
     pub update_status: Arc<Mutex<crate::updater::UpdateStatus>>,
 }
 
+fn read_i64_config(
+    mapper: &Arc<dyn SystemConfigMapper>,
+    key: &str,
+    min: i64,
+    max: i64,
+    default: i64,
+) -> i64 {
+    tauri::async_runtime::block_on(mapper.select_by_key(key))
+        .ok()
+        .flatten()
+        .and_then(|po| po.config_value)
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|&v| (min..=max).contains(&v))
+        .unwrap_or(default)
+}
+
+fn read_usize_config(
+    mapper: &Arc<dyn SystemConfigMapper>,
+    key: &str,
+    min: usize,
+    max: usize,
+    default: usize,
+) -> usize {
+    tauri::async_runtime::block_on(mapper.select_by_key(key))
+        .ok()
+        .flatten()
+        .and_then(|po| po.config_value)
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&v| (min..=max).contains(&v))
+        .unwrap_or(default)
+}
+
 impl AppState {
     /// 构建 AppState
     pub fn new(db: DbPool, data_dir: std::path::PathBuf, resource_dir: std::path::PathBuf) -> Self {
@@ -128,6 +160,7 @@ impl AppState {
             Arc::new(OpsServerMapperImpl::new(db.clone()));
         let ssh_connection_pool = Arc::new(SshConnectionPool::new(
             ops_server_mapper.clone(),
+            data_dir.join("known_hosts"),
         ));
         let ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper> =
             Arc::new(OpsServerMetricMapperImpl::new(db.clone()));
@@ -146,6 +179,8 @@ impl AppState {
             event_record_mapper.clone(),
             chat_stop_flags.clone(),
             chat_agent_registry.clone(),
+            read_usize_config(&system_config_mapper, "opsAnalyzeConcurrency", 1, 50, 2),
+            read_i64_config(&system_config_mapper, "opsAnalyzeDebounceMin", 1, 10080, 30),
         ));
         let ops_metric_collector = Arc::new(OpsMetricCollector::new(
             ssh_connection_pool.clone(),

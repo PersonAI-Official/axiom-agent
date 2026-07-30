@@ -6,15 +6,10 @@ use crate::config::AppState;
 use crate::error::{AppError, Res};
 use crate::updater::{self, UpdateStatus};
 
-/// 获取当前系统版本号（维护在 system_config 表 appVersion，缺省回退编译期版本）
+/// 获取当前系统版本号（以编译期版本号为准）
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_app_version(state: State<'_, AppState>) -> Result<Res<String>, AppError> {
-    let version = state
-        .get_config_value("appVersion")
-        .await
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-    Ok(Res::ok(version))
+pub async fn get_app_version(_state: State<'_, AppState>) -> Result<Res<String>, AppError> {
+    Ok(Res::ok(env!("CARGO_PKG_VERSION").to_string()))
 }
 
 /// 检查新版本

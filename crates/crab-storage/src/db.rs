@@ -86,9 +86,9 @@ impl DbPool {
 
     /// 异步初始化数据库：依次加载 sqlite-vec、libsimple 扩展，然后执行迁移
     ///
-    /// 在 `tokio::task::spawn_blocking` 中持锁执行，完成后唤醒所有等待中的
-    /// 异步查询。即使初始化失败也会标记就绪并唤醒等待者（降级为无扩展/
-    /// 未迁移状态放行查询），避免全应用死等。
+    /// 在 `tokio::task::spawn_blocking` 中持锁执行，成功后标记就绪并唤醒
+    /// 等待中的异步查询。初始化失败时返回 `Err`，**不**标记就绪，避免在
+    /// 未建表/未加载扩展的状态下继续执行查询导致静默全功能失效。
     ///
     /// # 参数
     /// - `migrations`: 迁移闭包，在扩展加载完成后持锁调用
@@ -110,11 +110,16 @@ impl DbPool {
         })
         .await
         .map_err(|e| StorageError::Other(e.to_string()))?;
-        if let Err(e) = &result {
-            tracing::error!("数据库初始化失败: {}，降级为无扩展状态放行查询", e);
+        match result {
+            Ok(()) => {
+                self.mark_ready();
+                Ok(())
+            }
+            Err(e) => {
+                tracing::error!("数据库初始化失败: {}，查询将继续阻塞等待", e);
+                Err(e)
+            }
         }
-        self.mark_ready();
-        result
     }
 
     /// 标记初始化完成并唤醒所有等待中的查询
@@ -256,18 +261,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_failure_still_releases_waiters() {
+    async fn initialize_failure_keeps_waiters_blocked() {
         let path = temp_db_path("fail");
         let pool = DbPool::open(&path).unwrap();
         let result = pool
             .initialize(|_| Err(StorageError::other("迁移失败")))
             .await;
         assert!(result.is_err());
-        let value = tokio::time::timeout(Duration::from_secs(10), pool.query(|_| Ok(1)))
-            .await
-            .expect("initialize 失败后 query 应放行")
-            .unwrap();
-        assert_eq!(value, 1);
+        // 初始化失败时不应放行查询，避免应用在未建表状态下继续运行
+        let timeout_result = tokio::time::timeout(Duration::from_millis(200), pool.query(|_| Ok(1)))
+            .await;
+        assert!(
+            timeout_result.is_err(),
+            "initialize 失败后 query 应继续阻塞"
+        );
         drop(pool);
         let _ = std::fs::remove_file(&path);
     }

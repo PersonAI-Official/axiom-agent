@@ -39,9 +39,6 @@ const MEMORY_THRESHOLD: f64 = 85.0;
 /// 磁盘告警阈值 %
 const DISK_THRESHOLD: f64 = 85.0;
 
-/// 失联告警文案（resolve/touch 以「主机失联」为关键字匹配）
-const LOST_MESSAGE: &str = "主机失联，健康检查连续失败 3 次";
-
 /// 采样命令：一次 exec 顺序执行，@@标记@@ 分段
 const COLLECT_COMMAND: &str = concat!(
     "echo '@@CPU@@'; top -bn1 | grep 'Cpu(s)'; ",
@@ -121,15 +118,76 @@ impl OpsMetricCollector {
     }
 
     async fn read_interval_secs(&self) -> u64 {
+        self.read_u64_config("opsCollectIntervalSec", 10, 3600, DEFAULT_INTERVAL_SECS)
+            .await
+    }
+
+    async fn read_thresholds(&self) -> (f64, f64, f64, u32, i64) {
+        let cpu = self.read_f64_config("opsAlertCpuThreshold", 0.0, 100.0, CPU_THRESHOLD).await;
+        let memory = self.read_f64_config("opsAlertMemoryThreshold", 0.0, 100.0, MEMORY_THRESHOLD).await;
+        let disk = self.read_f64_config("opsAlertDiskThreshold", 0.0, 100.0, DISK_THRESHOLD).await;
+        let fail_count = self.read_u32_config("opsAlertOfflineFailCount", 1, 100, MAX_FAIL_COUNT).await;
+        let retention_hours = self.read_i64_config("opsMetricRetentionHours", 1, 8760, 24).await;
+        (cpu, memory, disk, fail_count, retention_hours)
+    }
+
+    async fn read_auto_analyze_enabled(&self) -> bool {
         self.system_config_mapper
-            .select_by_key("opsCollectIntervalSec")
+            .select_by_key("opsInspectionAutoAlert")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .map(|v| v.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(true)
+    }
+
+    async fn read_u64_config(&self, key: &str, min: u64, max: u64, default: u64) -> u64 {
+        self.system_config_mapper
+            .select_by_key(key)
             .await
             .ok()
             .flatten()
             .and_then(|po| po.config_value)
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|&secs| (10..=3600).contains(&secs))
-            .unwrap_or(DEFAULT_INTERVAL_SECS)
+            .filter(|&v| (min..=max).contains(&v))
+            .unwrap_or(default)
+    }
+
+    async fn read_u32_config(&self, key: &str, min: u32, max: u32, default: u32) -> u32 {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&v| (min..=max).contains(&v))
+            .unwrap_or(default)
+    }
+
+    async fn read_i64_config(&self, key: &str, min: i64, max: i64, default: i64) -> i64 {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&v| (min..=max).contains(&v))
+            .unwrap_or(default)
+    }
+
+    async fn read_f64_config(&self, key: &str, min: f64, max: f64, default: f64) -> f64 {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|&v| v >= min && v <= max)
+            .unwrap_or(default)
     }
 
     /// 采集全部非离线服务器（信号量限流 8 并发）；
@@ -195,6 +253,9 @@ impl OpsMetricCollector {
     }
 
     async fn collect_targets(self: &Arc<Self>, targets: Vec<OpsServerPo>) {
+        let (cpu_threshold, memory_threshold, disk_threshold, max_fail_count, retention_hours) =
+            self.read_thresholds().await;
+        let auto_analyze = self.read_auto_analyze_enabled().await;
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
         for server in targets {
@@ -202,9 +263,21 @@ impl OpsMetricCollector {
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                if let Err(e) = collector.collect_server(&server).await {
+                if let Err(e) = collector
+                    .collect_server(
+                        &server,
+                        cpu_threshold,
+                        memory_threshold,
+                        disk_threshold,
+                        retention_hours,
+                        auto_analyze,
+                    )
+                    .await
+                {
                     tracing::warn!(server_id = %server.id, error = %e, "[ops] 采样失败");
-                    collector.on_collect_failure(&server.id).await;
+                    collector
+                        .on_collect_failure(&server.id, max_fail_count, auto_analyze)
+                        .await;
                 }
             }));
         }
@@ -214,7 +287,15 @@ impl OpsMetricCollector {
     }
 
     /// 采集单台服务器：SSH exec → 解析 → 落库 → 阈值告警 → 状态流转
-    async fn collect_server(self: &Arc<Self>, server: &OpsServerPo) -> Result<(), String> {
+    async fn collect_server(
+        self: &Arc<Self>,
+        server: &OpsServerPo,
+        cpu_threshold: f64,
+        memory_threshold: f64,
+        disk_threshold: f64,
+        retention_hours: i64,
+        auto_analyze: bool,
+    ) -> Result<(), String> {
         let result = self
             .ssh_connection_pool
             .exec(&server.id, COLLECT_COMMAND)
@@ -255,7 +336,10 @@ impl OpsMetricCollector {
             .insert(&po)
             .await
             .map_err(|e| format!("写入指标失败: {e}"))?;
-        let _ = self.ops_server_metric_mapper.delete_expired().await;
+        let _ = self
+            .ops_server_metric_mapper
+            .delete_expired(retention_hours)
+            .await;
 
         // 连通恢复：清失败计数 + 恢复失联告警
         {
@@ -268,12 +352,33 @@ impl OpsMetricCollector {
             .await;
 
         // 阈值告警
-        self.check_threshold(&server.id, "CPU 使用率", sample.cpu, CPU_THRESHOLD, "critical")
-            .await;
-        self.check_threshold(&server.id, "内存使用率", sample.memory, MEMORY_THRESHOLD, "critical")
-            .await;
-        self.check_threshold(&server.id, "磁盘使用率", sample.disk, DISK_THRESHOLD, "warning")
-            .await;
+        self.check_threshold(
+            &server.id,
+            "CPU 使用率",
+            sample.cpu,
+            cpu_threshold,
+            "critical",
+            auto_analyze,
+        )
+        .await;
+        self.check_threshold(
+            &server.id,
+            "内存使用率",
+            sample.memory,
+            memory_threshold,
+            "critical",
+            auto_analyze,
+        )
+        .await;
+        self.check_threshold(
+            &server.id,
+            "磁盘使用率",
+            sample.disk,
+            disk_threshold,
+            "warning",
+            auto_analyze,
+        )
+        .await;
 
         // 状态流转：有未恢复告警 → warning，无 → online
         let has_unresolved = self
@@ -298,7 +403,15 @@ impl OpsMetricCollector {
 
     /// 阈值检查：超阈值 → 未恢复告警已存在只 touch，否则插入（analyze_status=pending）；
     /// 回落至阈值以下 → 自动恢复
-    async fn check_threshold(&self, server_id: &str, keyword: &str, value: f64, threshold: f64, level: &str) {
+    async fn check_threshold(
+        &self,
+        server_id: &str,
+        keyword: &str,
+        value: f64,
+        threshold: f64,
+        level: &str,
+        auto_analyze: bool,
+    ) {
         if value >= threshold {
             let touched = self
                 .ops_alert_mapper
@@ -319,7 +432,7 @@ impl OpsMetricCollector {
                 };
                 if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
                     tracing::warn!(server_id, error = %e, "[ops] 插入告警失败");
-                } else {
+                } else if auto_analyze {
                     let analyzer = self.ops_alert_analyzer.clone();
                     let alert_id = alert.id.clone();
                     tokio::spawn(async move {
@@ -336,15 +449,20 @@ impl OpsMetricCollector {
         }
     }
 
-    /// 采样失败：连续 3 次 → 置离线 + critical 失联告警（已有未恢复失联告警只 touch）
-    async fn on_collect_failure(self: &Arc<Self>, server_id: &str) {
+    /// 采样失败：连续 max_fail_count 次 → 置离线 + critical 失联告警（已有未恢复失联告警只 touch）
+    async fn on_collect_failure(
+        self: &Arc<Self>,
+        server_id: &str,
+        max_fail_count: u32,
+        auto_analyze: bool,
+    ) {
         let count = {
             let mut fail_counts = self.fail_counts.lock().await;
             let count = fail_counts.entry(server_id.to_string()).or_insert(0);
             *count += 1;
             *count
         };
-        if count < MAX_FAIL_COUNT {
+        if count < max_fail_count {
             return;
         }
         if let Err(e) = self
@@ -354,6 +472,7 @@ impl OpsMetricCollector {
         {
             tracing::warn!(server_id, error = %e, "[ops] 置服务器离线失败");
         }
+        let lost_message = format!("主机失联，健康检查连续失败 {} 次", max_fail_count);
         let touched = self
             .ops_alert_mapper
             .touch_unresolved(server_id, "主机失联")
@@ -364,7 +483,7 @@ impl OpsMetricCollector {
                 id: uuid::Uuid::new_v4().to_string(),
                 server_id: server_id.to_string(),
                 level: "critical".to_string(),
-                message: LOST_MESSAGE.to_string(),
+                message: lost_message,
                 resolved: 0,
                 analyze_status: "pending".to_string(),
                 analysis: None,
@@ -373,7 +492,7 @@ impl OpsMetricCollector {
             };
             if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
                 tracing::warn!(server_id, error = %e, "[ops] 插入失联告警失败");
-            } else {
+            } else if auto_analyze {
                 let analyzer = self.ops_alert_analyzer.clone();
                 let alert_id = alert.id.clone();
                 tokio::spawn(async move {

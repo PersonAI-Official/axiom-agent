@@ -817,4 +817,36 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
             ));
         }
     }
+
+    fn replace_short_term_memory(&self, agent_type: &str, dtos: &[ShortChatRecordSaveDto]) -> bool {
+        let quest_id = if self.quest_id.is_empty() {
+            None
+        } else {
+            Some(self.quest_id.as_str())
+        };
+        let pos: Vec<crab_storage::entity::ShortTermMemoryPo> = dtos
+            .iter()
+            .map(|dto| crab_storage::entity::ShortTermMemoryPo {
+                id: uuid::Uuid::new_v4().to_string(),
+                agent_id: self.agent_id.clone(),
+                role: dto.role.clone(),
+                content: Some(dto.content.clone()),
+                agent_type: dto.agent_type.clone(),
+                conversation_id: Some(dto.conversation_id.clone()),
+                parent_conversation_id: dto.parent_conversation_id.clone(),
+                input_token: dto.input_token.map(|v| v as i32).unwrap_or(0),
+                cached_input_token: dto.cached_input_token.map(|v| v as i32).unwrap_or(0),
+                output_token: dto.output_token.map(|v| v as i32).unwrap_or(0),
+                sequence_no: dto.sequence_no as i32,
+                workspace_id: dto.workspace_id.clone(),
+                quest_id: dto.quest_id.clone(),
+                create_time: Some(dto.create_time.to_rfc3339()),
+            })
+            .collect();
+        block_on_async(
+            self.short_term_memory_mapper
+                .replace_by_agent_type(&self.agent_id, quest_id, agent_type, &pos),
+        )
+        .is_ok()
+    }
 }

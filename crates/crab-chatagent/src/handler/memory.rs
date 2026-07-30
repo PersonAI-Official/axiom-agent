@@ -478,6 +478,16 @@ pub trait MemoryShortHandler: Send + Sync {
     /// # 参数
     /// - `agent_type` - 智能体类型（如 main）
     fn delete_by_agent_type(&self, agent_type: &str);
+
+    /// 在事务中原子替换指定智能体类型的短期记忆。
+    ///
+    /// 先删除匹配的记录，再批量写入 `dtos`，避免“删除后写入失败”导致数据丢失。
+    /// 返回是否成功。
+    ///
+    /// # 参数
+    /// - `agent_type` - 智能体类型（如 main）
+    /// - `dtos` - 替换后的短期记忆记录
+    fn replace_short_term_memory(&self, agent_type: &str, dtos: &[ShortChatRecordSaveDto]) -> bool;
 }
 
 /// 短期记忆视图对象

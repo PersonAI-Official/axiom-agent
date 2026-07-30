@@ -19,6 +19,7 @@ use crate::entity::{AiAnswer, AiTextAnswer, AiToolsAnswer};
 use crate::event::ChatModelEvent;
 use crate::model::{ChatAiModel, ChatModelBase, ChatModelError, ChatResult};
 use crate::tool::FunctionTool;
+use crate::vendors::common::chat_completions_url;
 
 /// OpenAI 标准对话模型
 ///
@@ -126,7 +127,7 @@ impl ChatAiModel for OpenChatAiChat {
         // 3. 发送 POST 请求
         let response = self
             .http_client
-            .post(&self.base.llm_url)
+            .post(&chat_completions_url(&self.base.llm_url))
             .header("Content-Type", "application/json")
             .header("Authorization", format!("Bearer {}", self.base.api_key))
             .body(body_str.clone())
@@ -188,7 +189,7 @@ impl ChatAiModel for OpenChatAiChat {
         // 3. 发送 POST 请求
         let response = self
             .http_client
-            .post(&self.base.llm_url)
+            .post(&chat_completions_url(&self.base.llm_url))
             .header("Content-Type", "application/json")
             .header("Authorization", format!("Bearer {}", self.base.api_key))
             .header("Accept", "text/event-stream")

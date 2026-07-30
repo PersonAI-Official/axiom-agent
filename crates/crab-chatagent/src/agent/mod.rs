@@ -623,8 +623,6 @@ impl ChatAgent {
             let organizer = ShortTermMemoryOrganizer::new(config);
             let result = organizer.organize_short_memory_records(&conversation_id, short_records);
 
-            memory_short.delete_by_agent_type(&agent_type);
-
             let dtos: Vec<ShortChatRecordSaveDto> = result
                 .records_to_save
                 .into_iter()
@@ -646,15 +644,22 @@ impl ChatAgent {
                 })
                 .collect();
 
-            memory_short.save_instance_memory(&dtos);
-
-            info!(
-                "短期记忆表压缩完成: conversation_id={}, kept_conversations={}, removed_conversations={}, records={}",
-                conversation_id,
-                result.kept_conversation_ids.len(),
-                result.removed_conversation_ids.len(),
-                dtos.len()
-            );
+            // 在事务中原子替换：删除旧记录 + 写入压缩结果，避免中间状态丢数据
+            if memory_short.replace_short_term_memory(&agent_type, &dtos) {
+                info!(
+                    "短期记忆表压缩完成: conversation_id={}, kept_conversations={}, removed_conversations={}, records={}",
+                    conversation_id,
+                    result.kept_conversation_ids.len(),
+                    result.removed_conversation_ids.len(),
+                    dtos.len()
+                );
+            } else {
+                error!(
+                    "短期记忆表压缩替换失败: conversation_id={}, records={}",
+                    conversation_id,
+                    dtos.len()
+                );
+            }
         });
     }
 }

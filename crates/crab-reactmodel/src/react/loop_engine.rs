@@ -113,6 +113,7 @@ impl ReactFunctionCallText {
     pub(super) async fn process_structured_loop(&self, initial_answer: AiAnswer, ai_result: &mut AiResultFunctionCall) {
         let mut current_think_count: usize = 0;
         let mut current_ai_answer = Some(initial_answer);
+        let mut iteration_exhausted = false;
 
         while current_think_count < self.max_time
             && current_ai_answer.is_some()
@@ -184,6 +185,7 @@ impl ReactFunctionCallText {
                 }
             }
             if remaining == 0 {
+                iteration_exhausted = true;
                 break;
             }
             if self.is_stop_requested() {
@@ -227,7 +229,7 @@ impl ReactFunctionCallText {
             return;
         }
 
-        if current_think_count >= self.max_time {
+        if iteration_exhausted {
             ai_result.content = format!("已超过最大调用次数 {} 次，请重新提问", self.max_time);
             ai_result.body_json = Some(self.ai_model.get_request_body());
             error!("AI 请求内容: {}", self.ai_model.get_request_body());
@@ -553,19 +555,29 @@ fn trim_end_code_fence(input: &str) -> String {
 }
 
 /// 修复 markdown 标题缺少空格 (#标题 -> # 标题)
+/// 注意：跳过 fenced code block 内的行，避免破坏代码内容。
 fn fix_markdown_headings(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
+    let mut in_code_block = false;
     for line in input.lines() {
-        let trimmed = line.trim_start_matches(' ');
-        if trimmed.starts_with('#') {
-            let hashes: String = trimmed.chars().take_while(|&c| c == '#').collect();
-            let rest = &trimmed[hashes.len()..];
-            if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('#') {
-                result.push_str(&hashes);
-                result.push(' ');
-                result.push_str(rest);
-                result.push('\n');
-                continue;
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            in_code_block = !in_code_block;
+            result.push_str(line);
+            result.push('\n');
+            continue;
+        }
+        if !in_code_block {
+            let trimmed = line.trim_start_matches(' ');
+            if trimmed.starts_with('#') {
+                let hashes: String = trimmed.chars().take_while(|&c| c == '#').collect();
+                let rest = &trimmed[hashes.len()..];
+                if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('#') {
+                    result.push_str(&hashes);
+                    result.push(' ');
+                    result.push_str(rest);
+                    result.push('\n');
+                    continue;
+                }
             }
         }
         result.push_str(line);

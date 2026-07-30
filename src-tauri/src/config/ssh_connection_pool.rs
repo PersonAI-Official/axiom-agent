@@ -10,12 +10,13 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use crab_storage::{OpsServerMapper, OpsServerPo};
 use serde::Serialize;
-use ssh2::Session;
+use ssh2::{CheckResult, KnownHostFileKind, Session};
 use tokio::sync::Mutex;
 
 /// 空闲超时时间（10 分钟）
@@ -53,15 +54,18 @@ struct SshSessionHolder {
 pub struct SshConnectionPool {
     sessions: Arc<Mutex<HashMap<String, Arc<SshSessionHolder>>>>,
     ops_server_mapper: Arc<dyn OpsServerMapper>,
+    known_hosts_path: PathBuf,
 }
 
 impl SshConnectionPool {
     pub fn new(
         ops_server_mapper: Arc<dyn OpsServerMapper>,
+        known_hosts_path: impl Into<PathBuf>,
     ) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             ops_server_mapper,
+            known_hosts_path: known_hosts_path.into(),
         }
     }
 
@@ -96,9 +100,12 @@ impl SshConnectionPool {
         }
 
         let (po, credential) = self.resolve(server_id).await?;
-        let session = tokio::task::spawn_blocking(move || establish_session(&po, &credential))
-            .await
-            .map_err(|e| format!("SSH 连接任务异常: {e}"))??;
+        let known_hosts_path = self.known_hosts_path.clone();
+        let session = tokio::task::spawn_blocking(move || {
+            establish_session(&po, &credential, &known_hosts_path)
+        })
+        .await
+        .map_err(|e| format!("SSH 连接任务异常: {e}"))??;
 
         let holder = Arc::new(SshSessionHolder {
             session: StdMutex::new(session),
@@ -176,9 +183,58 @@ impl SshConnectionPool {
     }
 }
 
+/// 校验/记录 SSH 主机密钥（TOFU：首次连接自动记录，变更则拒绝）
+fn verify_host_key(
+    session: &Session,
+    host: &str,
+    port: u16,
+    known_hosts_path: &std::path::Path,
+) -> Result<(), String> {
+    let mut known_hosts = session
+        .known_hosts()
+        .map_err(|e| format!("无法创建 known_hosts: {e}"))?;
+
+    if let Some(parent) = known_hosts_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if known_hosts_path.exists() {
+        known_hosts
+            .read_file(known_hosts_path, KnownHostFileKind::OpenSSH)
+            .map_err(|e| format!("读取 known_hosts 失败: {e}"))?;
+    }
+
+    let (key, key_type) = session
+        .host_key()
+        .ok_or_else(|| "服务器未返回主机密钥".to_string())?;
+
+    match known_hosts.check_port(host, port, key) {
+        CheckResult::Match => Ok(()),
+        CheckResult::NotFound => {
+            tracing::info!(host, port, "首次连接 SSH 服务器，记录主机密钥");
+            known_hosts
+                .add(host, key, "", key_type.into())
+                .map_err(|e| format!("记录主机密钥失败: {e}"))?;
+            known_hosts
+                .write_file(known_hosts_path, KnownHostFileKind::OpenSSH)
+                .map_err(|e| format!("写入 known_hosts 失败: {e}"))?;
+            Ok(())
+        }
+        CheckResult::Mismatch => Err(format!(
+            "{}:{} 主机密钥与 known_hosts 中记录不一致，可能存在中间人攻击",
+            host, port
+        )),
+        CheckResult::Failure => Err("主机密钥校验内部失败".to_string()),
+    }
+}
+
 /// 建立 SSH 会话（阻塞，须在 spawn_blocking 中调用）
-fn establish_session(po: &OpsServerPo, credential: &str) -> Result<Session, String> {
-    let addr = format!("{}:{}", po.host, po.port);
+fn establish_session(
+    po: &OpsServerPo,
+    credential: &str,
+    known_hosts_path: &std::path::Path,
+) -> Result<Session, String> {
+    let port = po.port as u16;
+    let addr = format!("{}:{}", po.host, port);
     let socket_addr = addr
         .to_socket_addrs()
         .map_err(|e| format!("地址解析失败 {addr}: {e}"))?
@@ -190,6 +246,9 @@ fn establish_session(po: &OpsServerPo, credential: &str) -> Result<Session, Stri
     let mut session = Session::new().map_err(|e| format!("SSH 会话创建失败: {e}"))?;
     session.set_tcp_stream(tcp);
     session.handshake().map_err(|e| format!("SSH 握手失败: {e}"))?;
+
+    verify_host_key(&session, &po.host, port, known_hosts_path)
+        .map_err(|e| format!("主机密钥校验失败: {e}"))?;
 
     match po.auth_type.as_str() {
         "password" => session

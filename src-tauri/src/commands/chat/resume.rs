@@ -489,6 +489,7 @@ async fn resume_main_agent(
                 agent: chat_agent.clone(),
                 agent_id: agent_id.to_string(),
                 conversation_id: conversation_id.to_string(),
+                sub_agent_manager: runtime.sub_agent_manager(),
             },
         )
         .await;

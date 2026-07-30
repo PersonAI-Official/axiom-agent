@@ -17,9 +17,10 @@ use crab_reactmodel::{ReactModel, ToolPermissionChecker, ToolPermissionType};
 ///
 /// 对应 Java: `ReactModelAdapter` (Java 中通过抽象类直接实现)
 ///
-/// 使用 `std::sync::RwLock` 提供内部可变性，
-/// sync setter 方法使用 write lock，async `send_to_ai_stream` 使用 read lock。
-/// `std::sync::RwLockReadGuard` 在 `T: Sync` 时为 `Send`，可跨 await 持有。
+/// 使用 `tokio::sync::RwLock` 提供内部可变性；
+/// setter/getter 使用 `blocking_write` / `blocking_read` 而非 `try_write` / `try_read`，
+/// 避免在并发场景下因锁被占用而 `expect` panic。
+/// 注意：这些方法在 tokio 多线程 runtime 的异步上下文中调用，若 runtime 为单线程可能死锁。
 pub enum ReactModelAdapter {
     /// OpenAI 标准接口模式
     OpenAi(TokioRwLock<OpenChatAiChat>),
@@ -44,10 +45,10 @@ impl ReactModel for ReactModelAdapter {
     fn set_system(&self, system: String) {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().system = Some(system);
+                lock.blocking_write().base_mut().system = Some(system);
             }
             Self::ServerRemote(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().system = Some(system);
+                lock.blocking_write().base_mut().system = Some(system);
             }
         }
     }
@@ -55,10 +56,10 @@ impl ReactModel for ReactModelAdapter {
     fn set_event_dispatcher(&self, dispatcher: ChatModelEventDispatcher) {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().event_dispatcher = dispatcher;
+                lock.blocking_write().base_mut().event_dispatcher = dispatcher;
             }
             Self::ServerRemote(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().event_dispatcher = dispatcher;
+                lock.blocking_write().base_mut().event_dispatcher = dispatcher;
             }
         }
     }
@@ -66,10 +67,10 @@ impl ReactModel for ReactModelAdapter {
     fn set_enable_function_call(&self, enable: bool) {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().enable_function_call = enable;
+                lock.blocking_write().base_mut().enable_function_call = enable;
             }
             Self::ServerRemote(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().enable_function_call = enable;
+                lock.blocking_write().base_mut().enable_function_call = enable;
             }
         }
     }
@@ -77,10 +78,10 @@ impl ReactModel for ReactModelAdapter {
     fn set_enable_thinking(&self, enable: bool) {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().enable_thinking = enable;
+                lock.blocking_write().base_mut().enable_thinking = enable;
             }
             Self::ServerRemote(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().enable_thinking = enable;
+                lock.blocking_write().base_mut().enable_thinking = enable;
             }
         }
     }
@@ -88,10 +89,10 @@ impl ReactModel for ReactModelAdapter {
     fn set_enable_json_return(&self, enable: bool) {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().enable_json_return = enable;
+                lock.blocking_write().base_mut().enable_json_return = enable;
             }
             Self::ServerRemote(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().enable_json_return = enable;
+                lock.blocking_write().base_mut().enable_json_return = enable;
             }
         }
     }
@@ -99,10 +100,10 @@ impl ReactModel for ReactModelAdapter {
     fn set_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>) {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().function_tools = tools;
+                lock.blocking_write().base_mut().function_tools = tools;
             }
             Self::ServerRemote(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().function_tools = tools;
+                lock.blocking_write().base_mut().function_tools = tools;
             }
         }
     }
@@ -110,10 +111,10 @@ impl ReactModel for ReactModelAdapter {
     fn get_tmp_function_tools(&self) -> Vec<Arc<dyn FunctionTool>> {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_read().expect("模型锁被占用").base().tmp_function_tools.clone()
+                lock.blocking_read().base().tmp_function_tools.clone()
             }
             Self::ServerRemote(lock) => {
-                lock.try_read().expect("模型锁被占用").base().tmp_function_tools.clone()
+                lock.blocking_read().base().tmp_function_tools.clone()
             }
         }
     }
@@ -121,10 +122,10 @@ impl ReactModel for ReactModelAdapter {
     fn set_tmp_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>) {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().tmp_function_tools = tools;
+                lock.blocking_write().base_mut().tmp_function_tools = tools;
             }
             Self::ServerRemote(lock) => {
-                lock.try_write().expect("模型锁被占用").base_mut().tmp_function_tools = tools;
+                lock.blocking_write().base_mut().tmp_function_tools = tools;
             }
         }
     }
@@ -132,10 +133,10 @@ impl ReactModel for ReactModelAdapter {
     fn tmp_tools_merge_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_read().expect("模型锁被占用").base().tmp_tools_merge_lock.clone()
+                lock.blocking_read().base().tmp_tools_merge_lock.clone()
             }
             Self::ServerRemote(lock) => {
-                lock.try_read().expect("模型锁被占用").base().tmp_tools_merge_lock.clone()
+                lock.blocking_read().base().tmp_tools_merge_lock.clone()
             }
         }
     }
@@ -143,10 +144,10 @@ impl ReactModel for ReactModelAdapter {
     fn context_manager(&self) -> Arc<TokioRwLock<ChatContextManager>> {
         match self {
             Self::OpenAi(lock) => {
-                lock.try_read().expect("模型锁被占用").base().context_manager.clone()
+                lock.blocking_read().base().context_manager.clone()
             }
             Self::ServerRemote(lock) => {
-                lock.try_read().expect("模型锁被占用").base().context_manager.clone()
+                lock.blocking_read().base().context_manager.clone()
             }
         }
     }

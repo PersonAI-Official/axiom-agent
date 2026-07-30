@@ -64,6 +64,14 @@ pub trait ShortTermMemoryMapper: Send + Sync {
     ) -> Result<u64>;
     /// 删除某 quest 下 create_time >= since 的记录，返回删除行数
     async fn delete_since(&self, agent_id: &str, quest_id: &str, since: &str) -> Result<u64>;
+    /// 在事务中删除指定智能体类型的短期记忆并批量写入新记录
+    async fn replace_by_agent_type(
+        &self,
+        agent_id: &str,
+        quest_id: Option<&str>,
+        agent_type: &str,
+        pos: &[ShortTermMemoryPo],
+    ) -> Result<()>;
 }
 
 /// 短期记忆 Mapper 实现
@@ -277,6 +285,73 @@ impl ShortTermMemoryMapper for ShortTermMemoryMapperImpl {
                     rusqlite::params![agent_id, quest_id, since],
                 )?;
                 Ok(rows as u64)
+            })
+            .await
+    }
+
+    async fn replace_by_agent_type(
+        &self,
+        agent_id: &str,
+        quest_id: Option<&str>,
+        agent_type: &str,
+        pos: &[ShortTermMemoryPo],
+    ) -> Result<()> {
+        let agent_id = agent_id.to_string();
+        let quest_id = quest_id.map(|s| s.to_string());
+        let agent_type = agent_type.to_string();
+        let pos: Vec<ShortTermMemoryPo> = pos.to_vec();
+        self.db
+            .query(move |conn| {
+                conn.execute_batch("BEGIN IMMEDIATE;")?;
+
+                let rows = if let Some(ref qid) = quest_id {
+                    conn.execute(
+                        "DELETE FROM short_term_memory WHERE agent_id = ? AND agent_type = ? AND quest_id = ?",
+                        rusqlite::params![agent_id, agent_type, qid],
+                    )?
+                } else {
+                    conn.execute(
+                        "DELETE FROM short_term_memory WHERE agent_id = ? AND agent_type = ?",
+                        rusqlite::params![agent_id, agent_type],
+                    )?
+                };
+
+                let mut stmt = conn.prepare(
+                    "INSERT INTO short_term_memory (id, agent_id, role, \
+                     content, agent_type, conversation_id, parent_conversation_id, input_token, \
+                     cached_input_token, output_token, sequence_no, workspace_id, \
+                     quest_id, create_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )?;
+                for po in &pos {
+                    stmt.execute(rusqlite::params![
+                        po.id,
+                        po.agent_id,
+                        po.role,
+                        po.content,
+                        po.agent_type,
+                        po.conversation_id,
+                        po.parent_conversation_id,
+                        po.input_token,
+                        po.cached_input_token,
+                        po.output_token,
+                        po.sequence_no,
+                        po.workspace_id,
+                        po.quest_id,
+                        po.create_time,
+                    ])?;
+                }
+                drop(stmt);
+
+                conn.execute_batch("COMMIT;")?;
+                tracing::info!(
+                    "短期记忆替换完成: agent_id={}, agent_type={}, deleted={}, inserted={}",
+                    agent_id,
+                    agent_type,
+                    rows,
+                    pos.len()
+                );
+                Ok(())
             })
             .await
     }

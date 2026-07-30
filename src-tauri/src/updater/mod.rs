@@ -126,11 +126,9 @@ pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
         .get_config_value("serverUrl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
-    let current_version = state
-        .get_config_value("appVersion")
-        .await
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    // 以编译期版本号为当前版本基准；system_config 中的 appVersion 种子值
+    // 不随构建更新，若以此为基准会导致版本比较结果错误。
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
     let token = state
         .get_config_value("serverAuthToken")
         .await

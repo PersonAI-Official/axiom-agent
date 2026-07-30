@@ -28,12 +28,8 @@ use super::app_state::AppState;
 use super::chat_agent_registry::ChatAgentRegistry;
 use crate::commands::ops::run_ops_agent_quest;
 
-/// 同时进行的自动排查上限（其余排队）
-const MAX_CONCURRENT: usize = 2;
 /// 单会话排查超时（秒）
 const ANALYZE_TIMEOUT_SECS: u64 = 300;
-/// 防抖窗口（分钟）：同服务器同指标已有排查记录则跳过
-const DEBOUNCE_MINUTES: i64 = 30;
 /// 排查消息携带的指标序列条数（最近 30 分钟）
 const METRIC_SERIES_LIMIT: usize = 6;
 /// 失联告警指标关键字
@@ -49,7 +45,9 @@ pub struct OpsAlertAnalyzer {
     event_record_mapper: Arc<dyn EventRecordMapper>,
     chat_stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     chat_agent_registry: Arc<ChatAgentRegistry>,
-    /// 并发上限 2，超限的排查在此排队
+    /// 同服务器同指标防抖窗口（分钟）
+    debounce_minutes: i64,
+    /// 并发信号量
     semaphore: Arc<Semaphore>,
     /// setup 时注入，驱动运维智能体需要 AppHandle
     app_handle: StdMutex<Option<AppHandle>>,
@@ -63,6 +61,8 @@ impl OpsAlertAnalyzer {
         event_record_mapper: Arc<dyn EventRecordMapper>,
         chat_stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
         chat_agent_registry: Arc<ChatAgentRegistry>,
+        max_concurrent: usize,
+        debounce_minutes: i64,
     ) -> Self {
         Self {
             ops_alert_mapper,
@@ -71,7 +71,8 @@ impl OpsAlertAnalyzer {
             event_record_mapper,
             chat_stop_flags,
             chat_agent_registry,
-            semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            debounce_minutes,
+            semaphore: Arc::new(Semaphore::new(max_concurrent.max(1))),
             app_handle: StdMutex::new(None),
         }
     }
@@ -111,7 +112,7 @@ impl OpsAlertAnalyzer {
         let keyword = extract_keyword(&alert.message).to_string();
         let recent = self
             .ops_alert_mapper
-            .count_recent_by_message(&alert.server_id, &keyword, DEBOUNCE_MINUTES)
+            .count_recent_by_message(&alert.server_id, &keyword, self.debounce_minutes)
             .await
             .unwrap_or(0);
         if debounce_should_skip(recent) {

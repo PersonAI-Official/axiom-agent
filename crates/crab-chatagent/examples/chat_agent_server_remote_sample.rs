@@ -343,6 +343,7 @@ impl MemoryShortHandler for NoOpMemoryShortHandler {
     fn save_instance_memory(&self, _: &[crab_chatagent::handler::ShortChatRecordSaveDto]) {}
     fn delete_sub_agent_memory(&self) {}
     fn delete_by_agent_type(&self, _: &str) {}
+    fn replace_short_term_memory(&self, _: &str, _: &[crab_chatagent::handler::ShortChatRecordSaveDto]) -> bool { true }
 }
 
 struct NoOpToolLocalExecHandler;

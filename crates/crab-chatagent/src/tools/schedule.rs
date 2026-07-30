@@ -85,9 +85,9 @@ impl FunctionTool for AddScheduleTaskTool {
         }
 
         let dto = ScheduleTaskSaveDto {
-            name,
-            cron_expression,
-            task_content,
+            name: Some(name),
+            cron_expression: Some(cron_expression),
+            task_content: Some(task_content),
         };
         let id = self.handler.add(dto);
         FunctionToolResult::success(
@@ -154,21 +154,21 @@ impl FunctionTool for UpdateScheduleTaskTool {
             return FunctionToolResult::failure("id is required", EXECUTOR_ID);
         }
 
-        // 未提供的字段使用空字符串
+        // 未提供的字段保持 None，避免覆盖既有值
         let name = arguments
             .get("name")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
         let task_content = arguments
             .get("taskContent")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
 
         let dto = ScheduleTaskSaveDto {
             name,
-            cron_expression: String::new(),
+            cron_expression: None,
             task_content,
         };
         if self.handler.update(&id, dto) {
@@ -244,11 +244,11 @@ impl FunctionTool for UpdateScheduleTaskCronTool {
             return FunctionToolResult::failure("cronExpression is required", EXECUTOR_ID);
         }
 
-        // 仅更新 cron 表达式，其余字段留空
+        // 仅更新 cron 表达式，其余字段不修改
         let dto = ScheduleTaskSaveDto {
-            name: String::new(),
-            cron_expression,
-            task_content: String::new(),
+            name: None,
+            cron_expression: Some(cron_expression),
+            task_content: None,
         };
         if self.handler.update(&id, dto) {
             FunctionToolResult::success(

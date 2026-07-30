@@ -35,6 +35,6 @@ pub use schedule::{ScheduleEngine, ScheduleTask};
 pub use system_prompt::SystemPromptHandler;
 pub use sub_agent_manager::{
     ActiveSubAgentRegistry, ConfiguredDelegationHandler, SubAgentChatRouter, SubAgentManager, SubAgentManagerDefault,
-    SubAgentChatHandlerImpl, SUB_AGENT_SUSPENDED_MARKER, shared_active_sub_agent_registry, stop_all_sub_agents,
+    SubAgentChatHandlerImpl, SUB_AGENT_SUSPENDED_MARKER,
 };
 pub use util::{CommandExecutor, ContentTreeExtractor, ContentTreeNode, ContentTreeProcessor, ExecResult, ShellSession, ShortTermMemoryOrganizer};

@@ -8,13 +8,23 @@ use crab_storage::{AppMetadataMapper, SystemConfigMapper};
 
 const EMBEDDER_IDENTITY_KEY: &str = "embeddingModelIdentity";
 
-/// 从系统配置构建 EmbeddingModel（复用对话模型的 vendor/apiKey/modelUrl）
+/// 从系统配置构建 EmbeddingModel。
+/// 优先读取 `embedding*` 独立配置；未配置时回退到对话模型配置，保持旧行为兼容。
 pub async fn build_embedding_model(
     system_config_mapper: &Arc<dyn SystemConfigMapper>,
 ) -> Option<EmbeddingModel> {
-    let vendor = get_config_value(system_config_mapper, "modelVendor").await.unwrap_or_default();
-    let model_url = get_config_value(system_config_mapper, "modelUrl").await.unwrap_or_default();
-    let api_key = get_config_value(system_config_mapper, "apiKey").await.unwrap_or_default();
+    let vendor = match get_config_value(system_config_mapper, "embeddingVendor").await {
+        Some(v) if !v.is_empty() => v,
+        _ => get_config_value(system_config_mapper, "modelVendor").await.unwrap_or_default(),
+    };
+    let model_url = match get_config_value(system_config_mapper, "embeddingModelUrl").await {
+        Some(v) if !v.is_empty() => v,
+        _ => get_config_value(system_config_mapper, "modelUrl").await.unwrap_or_default(),
+    };
+    let api_key = match get_config_value(system_config_mapper, "embeddingApiKey").await {
+        Some(v) if !v.is_empty() => v,
+        _ => get_config_value(system_config_mapper, "apiKey").await.unwrap_or_default(),
+    };
 
     if vendor.is_empty() && model_url.is_empty() {
         return None;

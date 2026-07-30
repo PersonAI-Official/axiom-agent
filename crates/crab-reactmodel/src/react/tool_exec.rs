@@ -145,6 +145,24 @@ impl ReactFunctionCallText {
             }
         }
 
+        // 对超时/异常导致未返回结果的工具调用，补失败结果并派发 ToolCompleted，
+        // 避免上下文中出现“有 tool_calls 无 tool 响应”的悬挂调用
+        let completed_indices: HashSet<usize> = results.iter().map(|(i, _)| *i).collect();
+        for (i, action) in actions.iter().enumerate() {
+            if !completed_indices.contains(&i) {
+                let failure = build_tool_execution_request(
+                    &action.tool_call_id,
+                    &action.tool_name,
+                    &action.tool_params,
+                    "工具执行超时或异常，未返回结果",
+                    false,
+                    None,
+                );
+                self.dispatch_tool_completed(&failure);
+                results.push((i, failure));
+            }
+        }
+
         // 按原始 tool_calls 顺序排序
         results.sort_by_key(|(i, _)| *i);
 
