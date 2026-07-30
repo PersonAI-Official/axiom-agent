@@ -116,6 +116,19 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
             .await
     }
 
+    async fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_chat_session SET archived = ?, update_time = CURRENT_TIMESTAMP WHERE id = ?",
+                    rusqlite::params![archived, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
     async fn delete(&self, id: &str) -> Result<()> {
         let id = id.to_string();
         self.db
@@ -139,6 +152,7 @@ mod tests {
             `id` VARCHAR(60) PRIMARY KEY,
             `title` VARCHAR(300) NOT NULL DEFAULT '新会话',
             `server_ids` VARCHAR(2000) NOT NULL DEFAULT '',
+            `archived` INTEGER NOT NULL DEFAULT 0,
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
@@ -149,6 +163,7 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             server_ids: server_ids.to_string(),
+            archived: false,
             create_time: None,
             update_time: None,
         }
@@ -197,6 +212,20 @@ mod tests {
         assert_eq!(found.server_ids, "srv-1,srv-3");
 
         assert_eq!(mapper.select_all().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_set_archived() {
+        let db = test_db().await;
+        let mapper = OpsChatSessionMapperImpl::new(db);
+        mapper.insert(&session_po("q1", "会话一", "srv-1")).await.unwrap();
+        assert!(!mapper.get_by_id("q1").await.unwrap().unwrap().archived);
+
+        mapper.set_archived("q1", true).await.unwrap();
+        assert!(mapper.get_by_id("q1").await.unwrap().unwrap().archived);
+
+        mapper.set_archived("q1", false).await.unwrap();
+        assert!(!mapper.get_by_id("q1").await.unwrap().unwrap().archived);
     }
 
     #[tokio::test]

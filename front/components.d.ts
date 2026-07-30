@@ -37,7 +37,6 @@ declare module 'vue' {
     ParticlesBg: typeof import('./src/components/particles-bg/ParticlesBg.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
-    TitleBar: typeof import('./src/components/TitleBar.vue')['default']
   }
   export interface GlobalDirectives {
     vLoading: typeof import('element-plus/es')['ElLoadingDirective']

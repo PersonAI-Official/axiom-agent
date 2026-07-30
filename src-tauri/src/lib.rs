@@ -449,7 +449,7 @@ pub fn run() {
                                         .and_then(|v| v.parse::<i32>().ok())
                                         .unwrap_or(30)
                                         .max(1) as u64;
-                                    if let Err(e) = tokio::time::timeout(
+                                    match tokio::time::timeout(
                                         std::time::Duration::from_secs(timeout_min * 60),
                                         commands::ops::run_ops_agent_quest(
                                             app.clone(),
@@ -462,21 +462,20 @@ pub fn run() {
                                     )
                                     .await
                                     {
-                                        match e {
-                                            Ok(inner_err) => {
-                                                tracing::warn!(
-                                                    "定时巡检任务 {} 驱动失败: {}",
-                                                    task_id,
-                                                    inner_err
-                                                );
-                                            }
-                                            Err(_) => {
-                                                tracing::warn!(
-                                                    "定时巡检任务 {} 执行超时（{} 分钟），已终止",
-                                                    task_id,
-                                                    timeout_min
-                                                );
-                                            }
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(inner_err)) => {
+                                            tracing::warn!(
+                                                "定时巡检任务 {} 驱动失败: {}",
+                                                task_id,
+                                                inner_err
+                                            );
+                                        }
+                                        Err(_) => {
+                                            tracing::warn!(
+                                                "定时巡检任务 {} 执行超时（{} 分钟），已终止",
+                                                task_id,
+                                                timeout_min
+                                            );
                                         }
                                     }
                                 });
@@ -656,6 +655,7 @@ pub fn run() {
             commands::ops::ops_chat_session_list,
             commands::ops::ops_chat_session_create,
             commands::ops::ops_chat_session_delete,
+            commands::ops::ops_chat_session_archive,
             commands::ops::ops_chat_session_bind_servers,
             commands::ops::ops_chat_send,
             commands::ops::ops_chat_confirm,

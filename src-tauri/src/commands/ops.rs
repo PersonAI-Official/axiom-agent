@@ -303,6 +303,7 @@ pub struct OpsChatSessionVo {
     pub id: String,
     pub title: String,
     pub server_ids: Vec<String>,
+    pub archived: bool,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
@@ -321,6 +322,7 @@ fn session_to_vo(po: &crab_storage::OpsChatSessionPo, quest: Option<&crab_storag
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect(),
+        archived: po.archived,
         create_time: po
             .create_time
             .clone()
@@ -411,6 +413,7 @@ pub async fn ops_chat_session_create(
         id: quest.id.clone(),
         title,
         server_ids: server_ids.join(","),
+        archived: false,
         create_time: Some(now.clone()),
         update_time: Some(now),
     };
@@ -426,6 +429,27 @@ pub async fn ops_chat_session_delete(
 ) -> Result<Res<bool>, AppError> {
     state.ops_chat_session_mapper.delete(&id).await?;
     Ok(Res::ok(true))
+}
+
+/// 归档/恢复运维会话（归档后列表默认隐藏，数据保留）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_chat_session_archive(
+    state: State<'_, AppState>,
+    id: String,
+    archived: bool,
+) -> Result<Res<OpsChatSessionVo>, AppError> {
+    let mut po = state
+        .ops_chat_session_mapper
+        .get_by_id(&id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
+    state
+        .ops_chat_session_mapper
+        .set_archived(&id, archived)
+        .await?;
+    po.archived = archived;
+    let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+    Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
 }
 
 /// 重新绑定运维会话的目标服务器
@@ -597,6 +621,7 @@ pub(crate) async fn run_ops_agent_quest(
                 id: quest_id.clone(),
                 title,
                 server_ids: String::new(),
+                archived: false,
                 create_time: Some(now.clone()),
                 update_time: Some(now),
             })
