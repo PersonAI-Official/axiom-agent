@@ -3,7 +3,6 @@
 
 pub mod browser;
 pub mod chat;
-pub mod code_graph;
 pub mod config;
 pub mod agent;
 pub mod agent_config;
@@ -17,9 +16,6 @@ pub mod file;
 pub mod relay;
 pub mod server_auth;
 pub mod sub_agent;
-pub mod a2a;
-pub mod channel;
-pub mod mcp;
 pub mod backup;
 pub mod ops;
 pub mod skin;

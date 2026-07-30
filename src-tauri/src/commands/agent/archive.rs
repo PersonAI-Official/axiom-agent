@@ -339,8 +339,8 @@ pub async fn import_agent_archive(
             }
         }
 
-        // 插入 ai_agent_config (跳过 workspacePath 和 a2aApiKey)
-        let skip_keys = ["workspacePath", "a2aApiKey"];
+        // 插入 ai_agent_config (跳过 workspacePath)
+        let skip_keys = ["workspacePath"];
         if let Some(configs) = graph_data["configs"].as_array() {
             for config in configs {
                 let key = config["configKey"].as_str()

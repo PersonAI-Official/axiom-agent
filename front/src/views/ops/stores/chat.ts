@@ -65,16 +65,16 @@ interface MsgRef {
 
 function mapExecStatus(status: string): ExecStatus {
     switch (status) {
-        case 'completed':
-            return 'success'
-        case 'failed':
-            return 'failed'
-        case 'blocked':
-            return 'blocked'
-        case 'cancelled':
-            return 'cancelled'
-        default:
-            return 'pending'
+    case 'completed':
+        return 'success'
+    case 'failed':
+        return 'failed'
+    case 'blocked':
+        return 'blocked'
+    case 'cancelled':
+        return 'cancelled'
+    default:
+        return 'pending'
     }
 }
 
@@ -167,64 +167,64 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         if (!session) return
 
         switch (type) {
-            case 'TEXT_MESSAGE_START': {
-                const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
-                ensureTextMessage(session, messageId)
-                break
-            }
-            case 'TEXT_MESSAGE_CHUNK': {
-                const messageId =
+        case 'TEXT_MESSAGE_START': {
+            const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
+            ensureTextMessage(session, messageId)
+            break
+        }
+        case 'TEXT_MESSAGE_CHUNK': {
+            const messageId =
           typeof payload.messageId === 'string' && payload.messageId
               ? payload.messageId
               : lastTextMsgId.get(session.id) ?? uid()
-                const msg = ensureTextMessage(session, messageId)
-                const delta = payload.delta ?? payload.content
-                if (typeof delta === 'string') msg.content += delta
-                break
-            }
-            case 'TEXT_MESSAGE_CONTENT': {
-                // 完整内容事件：流式 CHUNK 已累积，仅在内容为空时兜底填充
-                const messageId =
+            const msg = ensureTextMessage(session, messageId)
+            const delta = payload.delta ?? payload.content
+            if (typeof delta === 'string') msg.content += delta
+            break
+        }
+        case 'TEXT_MESSAGE_CONTENT': {
+            // 完整内容事件：流式 CHUNK 已累积，仅在内容为空时兜底填充
+            const messageId =
           typeof payload.messageId === 'string' && payload.messageId
               ? payload.messageId
               : lastTextMsgId.get(session.id) ?? uid()
-                const msg = ensureTextMessage(session, messageId)
-                if (!msg.content && typeof payload.content === 'string') {
-                    msg.content = payload.content
-                }
-                break
+            const msg = ensureTextMessage(session, messageId)
+            if (!msg.content && typeof payload.content === 'string') {
+                msg.content = payload.content
             }
-            case 'TEXT_MESSAGE_END': {
-                const messageId =
+            break
+        }
+        case 'TEXT_MESSAGE_END': {
+            const messageId =
           typeof payload.messageId === 'string' && payload.messageId
               ? payload.messageId
               : lastTextMsgId.get(session.id)
-                const msg = messageId
-                    ? session.messages.find((m) => m.id === messageId)
-                    : undefined
-                if (msg) msg.ts = Date.now()
-                break
-            }
-            case 'RUN_FINISHED':
-                settlePending(session)
-                break
-            case 'RUN_ERROR': {
-                settlePending(session)
-                session.messages.push({
-                    id: uid(),
-                    role: 'agent',
-                    content:
+            const msg = messageId
+                ? session.messages.find((m) => m.id === messageId)
+                : undefined
+            if (msg) msg.ts = Date.now()
+            break
+        }
+        case 'RUN_FINISHED':
+            settlePending(session)
+            break
+        case 'RUN_ERROR': {
+            settlePending(session)
+            session.messages.push({
+                id: uid(),
+                role: 'agent',
+                content:
               typeof payload.message === 'string' && payload.message
                   ? `执行失败：${payload.message}`
                   : '执行失败，请稍后重试',
-                    ts: Date.now(),
-                })
-                session.updatedAt = Date.now()
-                break
-            }
-            default:
-                // TOOL_CALL_* / REASONING_* 等不在运维对话页渲染
-                break
+                ts: Date.now(),
+            })
+            session.updatedAt = Date.now()
+            break
+        }
+        default:
+            // TOOL_CALL_* / REASONING_* 等不在运维对话页渲染
+            break
         }
     }
 

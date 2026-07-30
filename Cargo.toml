@@ -7,10 +7,7 @@ members = [
     "crates/crab-reactmodel",
     "crates/crab-chatagent",
     "crates/crab-skin",
-    "crates/crab-channels",
-    "crates/crab-codegraph",
     "crates/crab-embedding",
-    "crates/crab-mcp",
 ]
 
 [workspace.package]

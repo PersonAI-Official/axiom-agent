@@ -1,0 +1,214 @@
+:root {
+  --el-color-primary: #2b2b2f;
+  --el-color-primary-rgb: 43, 43, 47;
+  --el-color-primary-light-3: #4a4a50;
+  --el-color-primary-light-5: #6a6a71;
+  --el-color-primary-light-7: #96969c;
+  --el-color-primary-light-8: #b8b8bd;
+  --el-color-primary-light-9: #d7d7db;
+  --el-color-primary-dark-2: #232327;
+  --el-bg-color: #f8f8fa;
+  --el-bg-color-page: #e7e7eb;
+  --el-bg-color-overlay: #ffffff;
+  --el-fill-color-blank: #ffffff;
+  --el-fill-color-light: #f2f2f6;
+  --el-fill-color-lighter: #f6f6f8;
+  --el-fill-color-dark: rgba(29, 29, 31, 0.08);
+  --el-text-color-primary: #1d1d1f;
+  --el-text-color-regular: rgba(29, 29, 31, 0.78);
+  --el-text-color-secondary: rgba(29, 29, 31, 0.56);
+  --el-text-color-placeholder: rgba(29, 29, 31, 0.36);
+  --el-border-color: #e8e8e8;
+  --el-border-color-light: #e8e8e8;
+  --el-border-color-lighter: #f0f0f0;
+  --el-border-radius-base: 8px;
+  --el-border-radius-round: 8px;
+  --el-box-shadow: none;
+  --el-box-shadow-light: none;
+  --el-box-shadow-lighter: none;
+  --el-box-shadow-dark: none;
+  --el-mask-color: rgba(34, 34, 38, 0.18);
+}
+
+.el-image-viewer__wrapper {
+  z-index: 10001 !important;
+}
+
+.el-dialog,
+.el-drawer,
+.el-message-box {
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-card);
+  box-shadow: none;
+}
+
+.el-loading-mask {
+  background: var(--app-loading-mask) !important;
+}
+
+.el-loading-spinner .path {
+  stroke: rgba(var(--app-text-rgb), 0.72);
+}
+
+.el-message,
+.el-notification {
+  border: 1px solid var(--app-line-dark) !important;
+  background: var(--app-white) !important;
+  color: var(--app-text) !important;
+  box-shadow: none !important;
+}
+
+.el-message {
+  border-radius: var(--app-radius-sm) !important;
+}
+
+.el-notification {
+  border-radius: var(--app-radius-card) !important;
+}
+
+.el-message .el-message__content,
+.el-notification__content,
+.el-message-box__content {
+  color: rgba(var(--app-text-rgb), 0.8) !important;
+}
+
+.el-message .el-message__icon,
+.el-notification__icon,
+.el-message-box__status {
+  color: rgba(var(--app-text-rgb), 0.62) !important;
+}
+
+.el-popper.is-light,
+.el-select__popper.el-popper,
+.el-select-dropdown.el-popper,
+.el-popover.el-popper,
+.el-picker-panel,
+.el-dropdown__popper .el-dropdown-menu,
+.el-cascader__dropdown,
+.el-autocomplete-suggestion,
+.el-mention__popper.el-popper {
+  border: 1px solid var(--app-line-dark) !important;
+  background: var(--app-white) !important;
+  box-shadow: none !important;
+}
+
+.el-popper.is-light .el-popper__arrow::before,
+.el-select__popper.el-popper .el-popper__arrow::before,
+.el-popover.el-popper .el-popper__arrow::before {
+  background: var(--app-white) !important;
+  border: 1px solid var(--app-line-dark) !important;
+}
+
+.el-dropdown-menu,
+.el-select-dropdown__list,
+.el-cascader-menu,
+.el-autocomplete-suggestion__list {
+  padding: 6px;
+}
+
+.el-dropdown-menu__item,
+.el-select-dropdown__item,
+.el-cascader-node,
+.el-autocomplete-suggestion li,
+.el-mention-dropdown__item {
+  min-height: 32px;
+  border-radius: var(--app-radius-xs);
+  color: rgba(var(--app-text-rgb), 0.76) !important;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.el-dropdown-menu__item:not(.is-disabled):hover,
+.el-dropdown-menu__item:not(.is-disabled):focus,
+.el-select-dropdown__item.hover,
+.el-select-dropdown__item:hover,
+.el-cascader-node:not(.is-disabled):hover,
+.el-autocomplete-suggestion li:hover,
+.el-mention-dropdown__item:hover {
+  background: rgba(var(--app-text-rgb), 0.05) !important;
+  color: var(--app-text) !important;
+}
+
+.el-select-dropdown__item.is-selected,
+.el-cascader-node.is-active,
+.el-dropdown-menu__item.is-active,
+.el-mention-dropdown__item.is-hovering {
+  background: rgba(var(--app-text-rgb), 0.08) !important;
+  color: var(--app-text) !important;
+  font-weight: 600;
+}
+
+.el-select-dropdown__empty,
+.el-empty__description,
+.el-picker-panel__footer,
+.el-date-table th,
+.el-month-table td .cell,
+.el-year-table td .cell {
+  color: rgba(var(--app-text-rgb), 0.52) !important;
+}
+
+.el-picker-panel__content,
+.el-date-picker__time-header,
+.el-date-range-picker__header,
+.el-picker-panel__footer {
+  border-color: var(--app-line) !important;
+}
+
+.el-time-panel,
+.el-time-spinner__item,
+.el-date-table td.available:hover,
+.el-month-table td .cell:hover,
+.el-year-table td .cell:hover {
+  color: var(--app-text) !important;
+}
+
+.el-date-table td.today .el-date-table-cell__text,
+.el-month-table td.today .cell,
+.el-year-table td.today .cell {
+  color: var(--app-text) !important;
+  font-weight: 700;
+}
+
+.el-date-table td.current:not(.disabled) .el-date-table-cell__text,
+.el-month-table td.current:not(.disabled) .cell,
+.el-year-table td.current:not(.disabled) .cell {
+  background: var(--app-primary) !important;
+  color: var(--app-white) !important;
+}
+
+.el-pagination button,
+.el-pagination .btn-next,
+.el-pagination .btn-prev,
+.el-pagination .el-pager li {
+  border-radius: var(--app-radius-sm);
+}
+
+.el-sender {
+  background: var(--app-white);
+  border: 1px solid var(--app-line-dark);
+  box-shadow: none !important;
+}
+
+.el-sender .el-sender-header {
+  border-bottom-width: 0 !important;
+}
+
+.el-bubble-content-wrapper {
+  --el-padding-sm: 4px;
+  --el-text-color-primary: var(--app-bubble-text);
+}
+
+.el-bubble-content-wrapper .el-bubble-content {
+  max-width: 80% !important;
+  padding: 9px 12px !important;
+}
+
+.el-bubble-content-wrapper .el-bubble-content-outlined,
+.el-bubble-content-wrapper .el-bubble-content-filled {
+  background-color: var(--app-bubble-bg) !important;
+}
+
+.el-tooltip__trigger:focus-visible,
+.el-dropdown:hover {
+  outline: unset;
+  border: unset;
+}

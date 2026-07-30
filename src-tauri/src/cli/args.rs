@@ -150,38 +150,7 @@ pub enum QuestAction {
     },
 }
 
-// ==================== CodeGraph 管理命令 ====================
-
-#[derive(Parser)]
-pub struct CodeGraphCommand {
-    #[command(subcommand)]
-    pub action: CodeGraphAction,
-}
-
-#[derive(Subcommand)]
-pub enum CodeGraphAction {
-    /// 重建工作空间代码图谱（全量）
-    Reindex {
-        #[arg(long, help = "工作空间 ID（必填）")]
-        workspace_id: String,
-    },
-    /// 查看代码图谱索引状态
-    Status {
-        #[arg(long, help = "工作空间 ID（必填）")]
-        workspace_id: String,
-    },
-    /// 搜索符号（FTS 全文检索）
-    Search {
-        #[arg(long, help = "工作空间 ID（必填）")]
-        workspace_id: String,
-        #[arg(long, help = "搜索关键字")]
-        query: String,
-        #[arg(long, help = "符号类型过滤（function/method/class/field/module/file）")]
-        symbol_type: Option<String>,
-        #[arg(long, help = "返回数量上限", default_value = "20")]
-        limit: usize,
-    },
-}
+// ==================== Chat / Resume 参数 ====================
 
 #[derive(Parser, Clone)]
 pub struct ChatArgs {

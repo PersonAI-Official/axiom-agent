@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use crab_chatagent::tools::{build_tool_categories, ToolBuildContext};
 use crab_chatagent::{
     AguiEvent, AguiEventHandler, ChatAgentOptionBuilder, ChatAgentRuntime,
-    HandlerContext, PersonAgentEngineBuilder, SubAgentChatRouter, SubAgentManagerDefault,
+    PersonAgentEngineBuilder, SubAgentChatRouter, SubAgentManagerDefault,
 };
 
 use crate::browser::HeadlessBrowserHandler;
@@ -441,9 +441,6 @@ async fn build_and_run_agent_cli(
     .workspace(&workspace)
     .conversation_id(conversation_id)
     .permission_map(permissions_map.clone())
-    .mcp_handler(data.mcp_runtime.clone())
-    .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone())
-    .code_graph_service(data.code_graph_service.clone())
     .search_client(server_url.clone(), server_token.clone(), server_client_id.clone(), server_public_key)
     .network_handlers()
     .multimedia_handler(server_url, server_token, server_client_id)
@@ -465,7 +462,6 @@ async fn build_and_run_agent_cli(
         data.ai_agent_relation_mapper.clone(),
         data.workspace_info_mapper.clone(),
         data.shell_session_pool.clone(),
-        data.channel_runtime.clone(),
     )
     .build();
 
@@ -491,7 +487,6 @@ async fn build_and_run_agent_cli(
         workspace: workspace.clone(),
         workspace_id: workspace_id.clone(),
         local_tool_exec_handler: handler_context.tool_local_exec_handler_arc(),
-        multi_channel_handler: handler_context.multi_channel_handler_arc(),
         schedule_handler: handler_context.schedule_handler_arc(),
         skill_handler: handler_context.skill_handler_arc(),
         sub_agent_handler: handler_context.sub_agent_handler_arc(),
@@ -505,14 +500,11 @@ async fn build_and_run_agent_cli(
         web_fetch_handler: handler_context.web_fetch_handler_arc(),
         sub_agent_chat_handler: Some(sub_agent_router.clone()),
         embedding_provider: None,
-        mcp_handler: handler_context.mcp_handler(),
-        mcp_server_config_handler: handler_context.mcp_server_config_handler_arc(),
         skin_manager: Some(data.skin_manager.clone()),
         skin_event_handler: None,
         computer_use_handler: data.computer_use_handler.clone(),
         command_safety_judge: None,
         file_backup_handler: handler_context.file_backup_handler_arc(),
-        code_graph_handler: handler_context.code_graph_handler_arc(),
         multimedia_handler: handler_context.multimedia_handler_arc(),
         ops_server_handler: ops_handlers.as_ref().map(|h| h.server_handler()),
         ops_monitor_handler: ops_handlers.as_ref().map(|h| h.monitor_handler()),

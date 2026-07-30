@@ -267,21 +267,6 @@ pub async fn run_workspace_action(action: WorkspaceAction) {
                 Ok(po) => {
                     tracing::info!("[CLI] workspace create 成功, id={}", po.id);
                     print_json_ok(&po);
-
-                    if let Some(ref abs_path) = po.absolute_path {
-                        if !abs_path.is_empty() && std::path::Path::new(abs_path).is_dir() {
-                            eprintln!("[CLI] 触发代码图谱全量索引...");
-                            match app_state.code_graph_service.rebuild_workspace(&po.id).await {
-                                Ok(()) => {
-                                    let status = app_state.code_graph_service.workspace_status(&po.id).await;
-                                    eprintln!("[CLI] 代码图谱索引完成: 已索引 {} 个文件, {} 个待重建", status.indexed_files, status.dirty_files);
-                                }
-                                Err(e) => {
-                                    eprintln!("[CLI] 代码图谱索引失败: {}", e);
-                                }
-                            }
-                        }
-                    }
                 }
                 Err(e) => {
                     tracing::error!("[CLI] workspace create 失败: {}", e);

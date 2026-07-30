@@ -1,0 +1,88 @@
+/**
+ * Tauri 桌面环境工具
+ *
+ * 提供 Tauri 环境检测、systemId 管理和窗口操作能力。
+ * 不启动任何 HTTP 服务，所有后端通信通过 Tauri IPC (invoke/listen) 完成。
+ *
+ * Mock 模式：VITE_MOCK=true 时强制视为浏览器环境，跳过 Tauri 检测。
+ */
+
+import { isMock } from '@/mock'
+
+// 检测是否在 Tauri 桌面环境中运行（Mock 模式下强制为 false）
+export const isTauri = !isMock && '__TAURI_INTERNALS__' in window
+
+/**
+ * 桌面端运行时就绪 Promise。
+ *
+ * - Tauri 环境：在获取到 systemId 后 resolve；
+ * - 浏览器环境：立即 resolve。
+ *
+ * 供 App 等待页与路由守卫使用，确保后端就绪后再渲染页面或发起 API 请求。
+ */
+let desktopReadyResolve!: () => void
+export const desktopReadyPromise: Promise<void> = new Promise((resolve) => {
+    desktopReadyResolve = resolve
+})
+if (!isTauri) {
+    // 浏览器环境无需等待后端启动，直接就绪
+    desktopReadyResolve()
+}
+
+/** 标记桌面端运行时就绪 */
+export function markDesktopReady(): void {
+    desktopReadyResolve()
+}
+
+/** 缓存的 systemId（避免重复 invoke） */
+let cachedSystemId = ''
+
+/**
+ * 获取 systemId（通过 Tauri invoke 从 Rust 端读取）
+ *
+ * @returns systemId 字符串
+ */
+export async function getSystemId(): Promise<string> {
+    if (cachedSystemId) return cachedSystemId
+
+    if (isTauri) {
+        const { invokeCommand } = await import('@/utils/invoke')
+        cachedSystemId = await invokeCommand<string>('get_system_id')
+    }
+    return cachedSystemId
+}
+
+/**
+ * 获取已缓存的 systemId（同步）
+ *
+ * 需在 `getSystemId()` 完成后调用。未初始化时返回空字符串。
+ */
+export function getCachedSystemId(): string {
+    return cachedSystemId
+}
+
+/**
+ * 设置缓存的 systemId（供新窗口从主窗口 URL 参数快速初始化）
+ */
+export function setCachedSystemId(id: string): void {
+    cachedSystemId = id
+}
+
+/**
+ * 打开外部 URL
+ *
+ * - Tauri 环境：通过 `tauri-plugin-opener` 调用系统默认浏览器打开
+ * - 浏览器环境：使用 `window.open` 打开新标签页
+ *
+ * @param url 要打开的 URL
+ * @param windowName 浏览器环境下传给 `window.open` 的窗口名
+ * @returns 浏览器环境返回 `Window` 引用；Tauri 环境返回 `null`
+ */
+export async function openExternalUrl(url: string, windowName?: string): Promise<Window | null> {
+    if (isTauri) {
+        const { openUrl } = await import('@tauri-apps/plugin-opener')
+        await openUrl(url)
+        return null
+    }
+    return window.open(url, windowName)
+}

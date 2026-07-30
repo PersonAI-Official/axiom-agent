@@ -1,0 +1,62 @@
+/**
+ * Mock 静态数据
+ *
+ * 为保留的 Tauri IPC 命令提供静态返回数据，供 mock 模式使用。
+ * 数据结构与 Rust 端 Res<T>.data 一致（invokeCommand 会自动解包）。
+ */
+
+// ============================================================
+// 系统配置相关
+// ============================================================
+
+export const mockConfigList = [
+    { id: '1', configKey: 'baseUrl', configValue: 'http://127.0.0.1:12738' },
+    { id: '2', configKey: 'reactMaxIterations', configValue: '50' },
+    { id: '3', configKey: 'sessionShortSize', configValue: '12' },
+    { id: '4', configKey: 'sessionWindowSize', configValue: '3' },
+    { id: '5', configKey: 'sessionMaxWindowToken', configValue: '10000' },
+    { id: '6', configKey: 'modelVendor', configValue: 'server_remote' },
+    { id: '7', configKey: 'embeddingVendor', configValue: 'server_remote' },
+    { id: '8', configKey: 'systemId', configValue: 'mock-system-id' },
+]
+
+export const mockChatModels = [
+    { vendor: 'openai', desc: 'OpenAI', defaultModel: 'gpt-4o' },
+    { vendor: 'doubao', desc: '豆包', defaultModel: 'doubao-pro-32k' },
+    { vendor: 'glm', desc: '智谱 GLM', defaultModel: 'glm-4' },
+]
+
+export const mockEmbeddingVendors = [
+    { code: 'openai', desc: 'OpenAI', embeddingModel: 'text-embedding-3-small' },
+    { code: 'doubao', desc: '豆包', embeddingModel: 'doubao-embedding' },
+    { code: 'glm', desc: '智谱 GLM', embeddingModel: 'embedding-3' },
+]
+
+// ============================================================
+// 认证相关
+// ============================================================
+
+export const mockServerAuthStatus = {
+    configured: true,
+    loggedIn: true,
+    baseUrl: 'http://127.0.0.1:12738',
+    clientName: 'mock-client',
+    authorizedClientId: 'mock-client-id',
+    authorizedClientName: 'Mock 用户',
+}
+
+export const mockTokenStatus = {
+    hasToken: true,
+    valid: true,
+    expired: false,
+    expiresAt: '2027-01-01T00:00:00',
+    expiresIn: 86400 * 365,
+    subject: 'mock-user',
+    role: 'admin',
+}
+
+export const mockAccountInfo = {
+    username: 'Mock 用户',
+    vipLevel: 1,
+    remainingTokens: 999999,
+}

@@ -5,13 +5,11 @@
 
 mod args;
 mod chat;
-mod codegraph;
 mod crud;
 mod init;
 
 pub use args::*;
 pub use chat::{run_cli_chat, run_cli_resume};
-pub use codegraph::run_codegraph_action;
 pub use crud::{run_agent_action, run_quest_action, run_workspace_action};
 
 use clap::{Parser, Subcommand};
@@ -35,6 +33,4 @@ pub enum Commands {
     Workspace(WorkspaceCommand),
     /// 任务管理
     Quest(QuestCommand),
-    /// 代码图谱管理
-    CodeGraph(CodeGraphCommand),
 }

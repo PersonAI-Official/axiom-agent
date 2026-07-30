@@ -5,17 +5,15 @@ use std::sync::Arc;
 use crab_reactmodel::ToolPermissionType;
 use crab_storage::*;
 
-use crate::config::code_graph_service::CodeGraphService;
 use crate::config::file_backup::FileBackupManager;
 use crate::config::shell_session_pool::ShellSessionPool;
 
 use super::data_handlers::{
-    TauriAgentConfigHandler, TauriMultiChannelHandler, TauriScheduleHandler, TauriSkillHandler,
+    TauriAgentConfigHandler, TauriScheduleHandler, TauriSkillHandler,
     TauriSubAgentHandler, TauriTodoHandler,
 };
-use super::integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriCodeGraphHandler, TauriHttpExecHandler, TauriMcpHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
+use super::integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriHttpExecHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
 use super::local_exec_handler::TauriToolLocalExecHandler;
-use super::mcp_server_config_handler::TauriMcpServerConfigHandler;
 use super::memory_handlers::{TauriMemoryGraphHandler, TauriMemoryOriHandler, TauriMemoryShortHandler};
 use super::TauriHandlerContext;
 
@@ -28,9 +26,6 @@ pub struct TauriHandlerContextBuilder {
     workspace: String,
     conversation_id: String,
     permission_map: HashMap<String, ToolPermissionType>,
-    mcp_handler: Option<Arc<TauriMcpHandler>>,
-    mcp_server_config_handler: Option<Arc<TauriMcpServerConfigHandler>>,
-    code_graph_service: Option<Arc<CodeGraphService>>,
     search_client: Option<Arc<TauriSearchClient>>,
     http_handler: Option<Arc<TauriHttpExecHandler>>,
     web_fetch_handler: Option<Arc<TauriWebFetchHandler>>,
@@ -63,7 +58,6 @@ struct MapperRefs {
     ai_agent_relation_mapper: Arc<dyn AiAgentRelationMapper>,
     workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
     shell_session_pool: Arc<ShellSessionPool>,
-    channel_runtime: Arc<crab_channels::ChannelRuntime>,
 }
 
 impl TauriHandlerContextBuilder {
@@ -76,9 +70,6 @@ impl TauriHandlerContextBuilder {
             workspace: String::new(),
             conversation_id: String::new(),
             permission_map: HashMap::new(),
-            mcp_handler: None,
-            mcp_server_config_handler: None,
-            code_graph_service: None,
             search_client: None,
             http_handler: None,
             web_fetch_handler: None,
@@ -105,30 +96,6 @@ impl TauriHandlerContextBuilder {
 
     pub fn permission_map(mut self, map: HashMap<String, ToolPermissionType>) -> Self {
         self.permission_map = map;
-        self
-    }
-
-    pub fn mcp_handler(mut self, mcp_runtime: Arc<crab_mcp::McpRuntime>) -> Self {
-        self.mcp_handler = Some(Arc::new(TauriMcpHandler::new(mcp_runtime)));
-        self
-    }
-
-    /// 注入 MCP 服务器配置处理器，启用 mcpServerConfig 工具分类
-    pub fn mcp_server_config_handler(
-        mut self,
-        mcp_server_mapper: Arc<dyn McpServerMapper>,
-        mcp_runtime: Arc<crab_mcp::McpRuntime>,
-    ) -> Self {
-        self.mcp_server_config_handler = Some(Arc::new(TauriMcpServerConfigHandler::new(
-            mcp_server_mapper,
-            mcp_runtime,
-        )));
-        self
-    }
-
-    /// 注入代码图谱索引服务，启用 codeGraph 工具分类
-    pub fn code_graph_service(mut self, service: Arc<CodeGraphService>) -> Self {
-        self.code_graph_service = Some(service);
         self
     }
 
@@ -180,7 +147,6 @@ impl TauriHandlerContextBuilder {
         ai_agent_relation_mapper: Arc<dyn AiAgentRelationMapper>,
         workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
         shell_session_pool: Arc<ShellSessionPool>,
-        channel_runtime: Arc<crab_channels::ChannelRuntime>,
     ) -> Self {
         self.mappers = Some(MapperRefs {
             kg_entities_mapper,
@@ -200,7 +166,6 @@ impl TauriHandlerContextBuilder {
             ai_agent_relation_mapper,
             workspace_info_mapper,
             shell_session_pool,
-            channel_runtime,
         });
         self
     }
@@ -248,7 +213,6 @@ impl TauriHandlerContextBuilder {
                 agent_id: agent_id.clone(),
                 workspace_id: workspace_id.clone(),
                 quest_id: quest_id.clone(),
-                workspace: workspace.clone(),
                 raw_memory_mapper: m.raw_memory_mapper,
                 event_record_mapper: m.event_record_mapper,
             }),
@@ -265,9 +229,6 @@ impl TauriHandlerContextBuilder {
                 shell_session_pool: m.shell_session_pool,
                 executions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 foreground_timeout: super::local_exec_handler::FOREGROUND_MAX_WAIT,
-            }),
-            multi_channel: Arc::new(TauriMultiChannelHandler {
-                channel_runtime: m.channel_runtime,
             }),
             schedule: Arc::new(TauriScheduleHandler {
                 agent_id: agent_id.clone(),
@@ -294,12 +255,7 @@ impl TauriHandlerContextBuilder {
                 ai_agent_mapper: m.ai_agent_mapper,
                 ai_agent_config_mapper: m.ai_agent_config_mapper,
             }),
-            mcp: self.mcp_handler,
-            mcp_server_config: self.mcp_server_config_handler,
             file_backup,
-            code_graph: self
-                .code_graph_service
-                .map(|service| Arc::new(TauriCodeGraphHandler::new(service))),
             search_client: self.search_client,
             http_handler: self.http_handler,
             web_fetch_handler: self.web_fetch_handler,

@@ -4,8 +4,8 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
 import Layout from '@/components/layout/Index.vue'
-import HomePageHeader from '@/views/home/HomePageHeader.vue'
-import SettingsDialog from '@/views/home/setting/SettingsDialog.vue'
+import OpsHeader from './components/OpsHeader.vue'
+import SettingsDialog from './setting/SettingsDialog.vue'
 import OpsShell from './components/OpsShell.vue'
 import './style/ops.scss'
 
@@ -27,7 +27,7 @@ const handleLogoutClientAuth = async () => {
 <template>
   <Layout>
     <div class="ops-page">
-      <HomePageHeader @open-settings="isSettingsVisible = true" />
+      <OpsHeader @open-settings="isSettingsVisible = true" />
       <main class="ops-main">
         <OpsShell />
       </main>

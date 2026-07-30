@@ -632,7 +632,6 @@ pub(super) struct TauriMemoryOriHandler {
     pub(super) agent_id: String,
     pub(super) workspace_id: String,
     pub(super) quest_id: String,
-    pub(super) workspace: String,
     pub(super) raw_memory_mapper: Arc<dyn RawMemoryMapper>,
     pub(super) event_record_mapper: Arc<dyn EventRecordMapper>,
 }

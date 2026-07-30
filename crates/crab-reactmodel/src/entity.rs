@@ -2,7 +2,6 @@
 //!
 //! 对应 Java: `core/entity/` 包
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crab_chatmodel::AgentUploadFile;
@@ -258,92 +257,5 @@ impl ToolRunResultExecutionRequest {
     pub fn with_images(mut self, images: Vec<String>) -> Self {
         self.images = images;
         self
-    }
-}
-
-// ─── A2A 智能体名片 ──────────────────────────────────────────
-
-/// A2A Agent Card (智能体名片)
-///
-/// 对应 Java: `A2aAgentCard`
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct A2aAgentCard {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub url: String,
-    pub provider: Option<Provider>,
-    pub version: Option<String>,
-    pub api_key: Option<String>,
-    pub capabilities: Option<Capabilities>,
-    pub default_input_modes: Vec<String>,
-    pub default_output_modes: Vec<String>,
-    pub skills: Vec<AgentSkill>,
-}
-
-/// 智能体服务提供方信息
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Provider {
-    /// 提供方组织名称
-    pub organization: String,
-    /// 提供方主页或服务地址
-    pub url: String,
-}
-
-/// A2A 能力声明
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Capabilities {
-    /// 是否支持流式输出
-    pub streaming: bool,
-    /// 是否支持推送通知
-    pub push_notifications: bool,
-    /// 是否支持状态变更历史
-    pub state_transition_history: bool,
-}
-
-/// 智能体技能描述
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AgentSkill {
-    /// 技能 ID
-    pub id: String,
-    /// 技能名称
-    pub name: String,
-    /// 技能说明
-    pub description: String,
-    /// 标签
-    pub tags: Vec<String>,
-    /// 示例输入
-    pub examples: Vec<String>,
-    /// 输入媒体类型
-    pub input_modes: Vec<String>,
-    /// 输出媒体类型
-    pub output_modes: Vec<String>,
-}
-
-impl A2aAgentCard {
-    /// 从工具映射构建技能列表
-    ///
-    /// 对应 Java: `A2aAgentCard.buildAgentSkills(Map<String, FunctionTool>)`
-    pub fn build_agent_skills(&mut self, tool_map: &std::collections::HashMap<String, std::sync::Arc<dyn crab_chatmodel::FunctionTool>>) {
-        if tool_map.is_empty() {
-            return;
-        }
-        let mut skills = Vec::new();
-        for tool in tool_map.values() {
-            let name = tool.name();
-            if name.is_empty() {
-                continue;
-            }
-            skills.push(AgentSkill {
-                id: name.to_string(),
-                name: name.to_string(),
-                description: tool.description().to_string(),
-                tags: Vec::new(),
-                examples: Vec::new(),
-                input_modes: vec!["text".to_string()],
-                output_modes: vec!["text".to_string()],
-            });
-        }
-        self.skills = skills;
     }
 }

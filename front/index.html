@@ -1,25 +1,72 @@
 <!doctype html>
-<html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0A0D12" />
-    <title>AXIOM · 运维控制台</title>
-    <script type="module">
-      if (import.meta.hot?.on) {
-        import.meta.hot.on('vite:error', (error) => {
-          if (error.err) {
-            console.error(
-              [error.err.message, error.err.frame].filter(Boolean).join('\n'),
-            )
-          }
-        })
-      }
-    </script>
-  </head>
-  <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <link rel="icon" href="/logo.png"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>person-ai</title>
+    <style>
+        html {
+            font-size: 14px;
+            background: #f4f5f7;
+        }
+
+        html,
+        body,
+        #app {
+            height: 100%;
+        }
+
+        body {
+            margin: 0;
+            background:
+                radial-gradient(circle at top left, rgba(168, 199, 250, 0.34), transparent 32%),
+                radial-gradient(circle at top right, rgba(255, 214, 102, 0.18), transparent 26%),
+                linear-gradient(180deg, #f8f9fb 0%, #eef1f5 100%);
+        }
+
+        /* 内联启动占位：JS bundle 下载/解析/执行期间显示，mount 后由 Vue 替换，
+           样式与 App.vue 的 startup-loading 保持一致，避免视觉跳变 */
+        .startup-splash {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 18px;
+        }
+
+        .startup-splash__spinner {
+            width: 42px;
+            height: 42px;
+            border: 4px solid rgba(94, 23, 235, 0.18);
+            border-top-color: #5e17eb;
+            border-radius: 50%;
+            animation: startup-splash-spin 0.9s linear infinite;
+        }
+
+        .startup-splash__text {
+            color: #6b6b78;
+            font-size: 14px;
+            letter-spacing: 0.5px;
+            font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Microsoft YaHei', Arial, sans-serif;
+        }
+
+        @keyframes startup-splash-spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+    </style>
+</head>
+<body>
+<div id="app">
+    <div class="startup-splash">
+        <div class="startup-splash__spinner"></div>
+        <div class="startup-splash__text">正在启动服务，请稍候…</div>
+    </div>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
 </html>

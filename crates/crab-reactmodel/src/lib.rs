@@ -20,7 +20,7 @@ pub mod tools;
 
 pub use adaptor::ChatModelEventAdapter;
 pub use entity::{
-    A2aAgentCard, AiResultFunctionCall, CommonToolRunRequest, CommonToolRunResponse,
+    AiResultFunctionCall, CommonToolRunRequest, CommonToolRunResponse,
     QuestionStartExecutionRequest, ToolRunExecutionRequest, ToolRunResultExecutionRequest,
 };
 pub use event::{EventDispatcher, EventListener, InternalEventDispatcher, InternalEventListener};

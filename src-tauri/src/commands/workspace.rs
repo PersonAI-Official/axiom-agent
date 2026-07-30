@@ -94,15 +94,6 @@ pub async fn list_workspace_files(
 pub async fn create_workspace(state: State<'_, AppState>, agent_id: String, name: Option<String>, absolute_path: String) -> Result<Res<crab_storage::WorkspaceInfoPo>, AppError> {
     let po = crate::service::workspace::create_workspace(&state, agent_id, name, absolute_path).await?;
 
-    let service = state.code_graph_service.clone();
-    let workspace_id = po.id.clone();
-    tauri::async_runtime::spawn(async move {
-        tracing::info!(workspace_id = %workspace_id, "codegraph: 新建工作区，派发后台全量索引");
-        if let Err(e) = service.rebuild_workspace(&workspace_id).await {
-            tracing::warn!(workspace_id = %workspace_id, error = %e, "codegraph: 新建工作区全量索引失败");
-        }
-    });
-
     Ok(Res::ok(po))
 }
 

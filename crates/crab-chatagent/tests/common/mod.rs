@@ -1,6 +1,8 @@
 //! 共享 Mock handler 实现
 //!
 //! 为工具测试提供所有 handler trait 的 Mock 实现。
+// 各测试二进制只用到部分 Mock，统一允许 dead_code
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -264,14 +266,6 @@ impl SkillHandler for MockSkillHandler {
         }]
     }
     fn install_remote_skill(&self, _skill_id: &str) -> String { "installed successfully".to_string() }
-}
-
-// ─── MockMultiChannelHandler ──────────────────────────────────
-
-pub struct MockMultiChannelHandler;
-
-impl MultiChannelHandler for MockMultiChannelHandler {
-    fn send_message(&self, _channel_name: &str, _message: &str) -> bool { true }
 }
 
 // ─── MockHttpExecHandler ──────────────────────────────────────
@@ -545,135 +539,6 @@ impl FileBackupHandler for MockFileBackupHandler {
     }
 }
 
-// ─── MockCodeGraphHandler ─────────────────────────────────────
-
-pub struct MockCodeGraphHandler {
-    pub search_results: Vec<CodeGraphSymbolVo>,
-    pub file_symbols: Vec<CodeGraphSymbolVo>,
-    pub symbol: Option<CodeGraphSymbolVo>,
-    pub rebuild_result: Result<(), String>,
-    pub index_result: Result<(), String>,
-    pub calls: std::sync::Mutex<Vec<String>>,
-}
-
-impl MockCodeGraphHandler {
-    pub fn new(search_results: Vec<CodeGraphSymbolVo>) -> Self {
-        Self {
-            search_results,
-            file_symbols: vec![],
-            symbol: None,
-            rebuild_result: Ok(()),
-            index_result: Ok(()),
-            calls: std::sync::Mutex::new(vec![]),
-        }
-    }
-
-    pub fn recorded_calls(&self) -> Vec<String> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl CodeGraphHandler for MockCodeGraphHandler {
-    fn search_symbols_fts(
-        &self,
-        workspace_id: &str,
-        query: &str,
-        symbol_type: Option<&str>,
-        limit: usize,
-    ) -> Vec<CodeGraphSymbolVo> {
-        self.calls.lock().unwrap().push(format!(
-            "search:{}:{}:{:?}:{}",
-            workspace_id, query, symbol_type, limit
-        ));
-        self.search_results.clone()
-    }
-
-    fn get_symbol(&self, workspace_id: &str, symbol_id: &str) -> Option<CodeGraphSymbolVo> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("get:{}:{}", workspace_id, symbol_id));
-        self.symbol.clone()
-    }
-
-    fn get_file_symbols(&self, workspace_id: &str, file_path: &str) -> Vec<CodeGraphSymbolVo> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("file:{}:{}", workspace_id, file_path));
-        self.file_symbols.clone()
-    }
-
-    fn rebuild_graph(&self, workspace_id: &str) -> Result<(), String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("rebuild:{}", workspace_id));
-        self.rebuild_result.clone()
-    }
-
-    fn index_workspace(&self, workspace_id: &str) -> Result<(), String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("index:{}", workspace_id));
-        self.index_result.clone()
-    }
-}
-
-// ─── MockMcpServerConfigHandler ───────────────────────────────
-
-pub struct MockMcpServerConfigHandler {
-    pub servers: Vec<McpServerConfigVo>,
-    pub save_result: Option<Result<McpServerConfigVo, String>>,
-    pub delete_result: Result<(), String>,
-}
-
-impl MockMcpServerConfigHandler {
-    pub fn new(servers: Vec<McpServerConfigVo>) -> Self {
-        Self {
-            servers,
-            save_result: None,
-            delete_result: Ok(()),
-        }
-    }
-}
-
-impl McpServerConfigHandler for MockMcpServerConfigHandler {
-    fn list(&self) -> Vec<McpServerConfigVo> {
-        self.servers.clone()
-    }
-
-    fn get_by_id(&self, id: &str) -> Option<McpServerConfigVo> {
-        self.servers.iter().find(|s| s.id == id).cloned()
-    }
-
-    fn save(&self, dto: McpServerConfigSaveDto) -> Result<McpServerConfigVo, String> {
-        if let Some(result) = &self.save_result {
-            return result.clone();
-        }
-        Ok(McpServerConfigVo {
-            id: dto.id.clone().unwrap_or_else(|| "mock-mcp-id".to_string()),
-            name: dto.name.clone(),
-            description: dto.description.clone(),
-            transport_type: dto.transport_type.clone(),
-            command: dto.command.clone(),
-            args: dto.args.clone().unwrap_or_default(),
-            env: dto.env.clone().unwrap_or_default(),
-            url: dto.url.clone(),
-            headers: dto.headers.clone().unwrap_or_default(),
-            enabled: dto.enabled.unwrap_or(true),
-            timeout_secs: dto.timeout_secs.unwrap_or(60),
-            connected: false,
-            tool_count: 0,
-        })
-    }
-
-    fn delete(&self, _id: &str) -> Result<(), String> {
-        self.delete_result.clone()
-    }
-}
-
 // ─── Mock ToolBuildContext ────────────────────────────────────
 
 pub fn build_mock_context() -> ToolBuildContext {
@@ -681,7 +546,6 @@ pub fn build_mock_context() -> ToolBuildContext {
         workspace: "/mock/workspace".to_string(),
         workspace_id: "mock-workspace-id".to_string(),
         local_tool_exec_handler: Arc::new(MockToolLocalExecHandler),
-        multi_channel_handler: Arc::new(MockMultiChannelHandler),
         schedule_handler: Arc::new(MockScheduleHandler),
         skill_handler: Arc::new(MockSkillHandler),
         sub_agent_handler: Arc::new(MockSubAgentHandler),
@@ -696,13 +560,10 @@ pub fn build_mock_context() -> ToolBuildContext {
         sub_agent_chat_handler: Some(Arc::new(MockSubAgentChatHandler)),
         embedding_provider: Some(Arc::new(MockEmbeddingProvider)),
         command_safety_judge: None,
-        mcp_handler: None,
         computer_use_handler: None,
         skin_manager: None,
         skin_event_handler: None,
         file_backup_handler: None,
-        code_graph_handler: None,
-        mcp_server_config_handler: None,
         multimedia_handler: None,
         ops_server_handler: None,
         ops_monitor_handler: None,

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crab_chatagent::{
     AgentInfoVo, AguiEventHandler, ChatAgentOptionBuilder, HandlerContext,
     MemoryGraphHandler, MemoryOriHandler, MemoryOrganization, MemoryShortHandler,
-    MultiChannelHandler, PersonAgentEngineBuilder, ScheduleHandler, SkillHandler,
+    PersonAgentEngineBuilder, ScheduleHandler, SkillHandler,
     SubAgentHandler, TodoHandler, ToolLocalExecHandler,
 };
 use crab_chatmodel::{ChatAiModelConfig, FunctionTool, FunctionToolParam, FunctionToolResult};
@@ -272,10 +272,6 @@ impl HandlerContext for PlaceholderHandlerContext {
         &NoOpToolLocalExecHandler
     }
 
-    fn multi_channel_handler(&self) -> &dyn MultiChannelHandler {
-        &NoOpMultiChannelHandler
-    }
-
     fn schedule_handler(&self) -> &dyn ScheduleHandler {
         &NoOpScheduleHandler
     }
@@ -381,14 +377,6 @@ impl ToolLocalExecHandler for NoOpToolLocalExecHandler {
     fn get_directory_tree(&self, _: &str, _: Option<usize>) -> String { String::new() }
     fn get_content_tree(&self, _: &str) -> String { String::new() }
     fn secret_key_list(&self) -> Vec<crab_chatagent::handler::SecretKeyInfo> { vec![] }
-}
-
-struct NoOpMultiChannelHandler;
-
-impl MultiChannelHandler for NoOpMultiChannelHandler {
-    fn send_message(&self, _channel_name: &str, _message: &str) -> bool {
-        false
-    }
 }
 
 struct NoOpScheduleHandler;

@@ -15,7 +15,7 @@ use crate::config::chat_agent_registry::ChatAgentHolder;
 use crate::config::{AgentRunData, AppState};
 
 use crab_chatagent::tools::{ToolBuildContext, build_tool_categories};
-use crab_chatagent::{AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOptionBuilder, ChatAgentRuntime, HandlerContext, PersonAgentEngineBuilder, SubAgentChatRouter, SubAgentManagerDefault};
+use crab_chatagent::{AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOptionBuilder, ChatAgentRuntime, PersonAgentEngineBuilder, SubAgentChatRouter, SubAgentManagerDefault};
 use crab_chatagent::handler::{EmbeddingProvider, SubAgentChatHandler};
 use crab_chatmodel::ChatAiModelConfig;
 use crab_chatmodel::ChatContextManager;
@@ -262,7 +262,7 @@ pub async fn build_chat_agent_only(
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("工作空间 {} 未配置绝对地址", workspace_id))?;
 
-    // 读取 A2A 基础 URL
+    // 读取智能体基础 URL（ChatAgentOption 必填，供子智能体委派使用）
     let agent_base_url = data
         .ai_agent_config_mapper
         .get_by_key(agent_id, "agentBaseUrl")
@@ -322,9 +322,6 @@ pub async fn build_chat_agent_only(
     .workspace(&workspace)
     .conversation_id(&conversation_id)
     .permission_map(permissions_map.clone())
-    .mcp_handler(data.mcp_runtime.clone())
-    .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone())
-    .code_graph_service(data.code_graph_service.clone())
     .search_client(server_url.clone(), server_token.clone(), server_client_id.clone(), server_public_key)
     .network_handlers()
     .multimedia_handler(server_url, server_token, server_client_id)
@@ -351,7 +348,6 @@ pub async fn build_chat_agent_only(
         data.ai_agent_relation_mapper.clone(),
         data.workspace_info_mapper.clone(),
         data.shell_session_pool.clone(),
-        data.channel_runtime.clone(),
     )
     .build();
 
@@ -425,7 +421,6 @@ pub async fn build_chat_agent_only(
         workspace: workspace.clone(),
         workspace_id: workspace_id.clone(),
         local_tool_exec_handler: handler_context.tool_local_exec_handler_arc(),
-        multi_channel_handler: handler_context.multi_channel_handler_arc(),
         schedule_handler: handler_context.schedule_handler_arc(),
         skill_handler: handler_context.skill_handler_arc(),
         sub_agent_handler: handler_context.sub_agent_handler_arc(),
@@ -439,14 +434,11 @@ pub async fn build_chat_agent_only(
         web_fetch_handler: handler_context.web_fetch_handler_arc(),
         sub_agent_chat_handler: Some(sub_agent_router.clone()),
         embedding_provider: embedding_provider.clone(),
-        mcp_handler: handler_context.mcp_handler(),
-        mcp_server_config_handler: handler_context.mcp_server_config_handler_arc(),
         skin_manager: Some(data.skin_manager.clone()),
         skin_event_handler: Some(Arc::new(crate::handler::skin_event::TauriSkinEventHandler::new(app.clone()))),
         computer_use_handler: data.computer_use_handler.clone(),
         command_safety_judge,
         file_backup_handler: handler_context.file_backup_handler_arc(),
-        code_graph_handler: handler_context.code_graph_handler_arc(),
         multimedia_handler: handler_context.multimedia_handler_arc(),
         ops_server_handler: ops_handlers.as_ref().map(|h| h.server_handler()),
         ops_monitor_handler: ops_handlers.as_ref().map(|h| h.monitor_handler()),

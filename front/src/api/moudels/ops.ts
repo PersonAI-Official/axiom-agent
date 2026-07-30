@@ -260,14 +260,6 @@ const ops = {
     backupRestore(fileUuid: string, version: 'old' | 'new', intent?: string) {
         return invokeCommand<boolean>('ops_backup_restore', { fileUuid, version, intent })
     },
-    /** 读取场景模式（system_config.scene_mode，默认 free） */
-    getSceneMode() {
-        return invokeCommand<string>('get_scene_mode')
-    },
-    /** 写入场景模式（free / ops） */
-    setSceneMode(mode: 'free' | 'ops') {
-        return invokeCommand<boolean>('set_scene_mode', { mode })
-    },
     /** 网关状态卡：在线数/总数 + 最近采样时间 */
     gatewayStatus() {
         return invokeCommand<OpsGatewayStatus>('ops_gateway_status')

@@ -17,7 +17,6 @@ pub mod commands;
 mod config;
 mod error;
 mod handler;
-mod a2a_server;
 pub mod browser;
 pub mod computer_use;
 pub mod cli;
@@ -509,27 +508,6 @@ pub fn run() {
                 });
             }
 
-            // 5. 启动 A2A HTTP 服务器 (仅在系统配置开启 A2A 功能时启动)
-            {
-                let a2a_shared = Arc::new(a2a_server::A2aSharedState {
-                    ai_agent_mapper: app_state.ai_agent_mapper.clone(),
-                    system_config_mapper: app_state.system_config_mapper.clone(),
-                });
-                let sys_mapper = app_state.system_config_mapper.clone();
-                tauri::async_runtime::spawn(async move {
-                    let a2a_enabled = sys_mapper.select_by_key("a2aEnabled").await
-                        .ok().flatten()
-                        .map(|p| p.config_value.as_deref() == Some("true") || p.config_value.as_deref() == Some("1"))
-                        .unwrap_or(false);
-                    if a2a_enabled {
-                        tracing::info!("A2A 功能已开启，启动 A2A HTTP 服务器 (端口 8090)");
-                        a2a_server::start_a2a_server(a2a_shared, 8090).await;
-                    } else {
-                        tracing::info!("A2A 功能未开启，跳过 A2A HTTP 服务器启动");
-                    }
-                });
-            }
-
             app.manage(app_state);
             app_log("AppState 初始化完成");
 
@@ -560,32 +538,6 @@ pub fn run() {
                 };
                 *state.browser_handler.lock().unwrap() = Some(handler);
                 app_log("浏览器处理器初始化完成");
-            }
-
-            // 3.2 后台连接所有已启用的 MCP Server，失败仅记日志，不阻塞启动
-            {
-                let state = app.state::<config::AppState>();
-                state
-                    .mcp_runtime
-                    .set_event_handler(Arc::new(config::McpEventBridge::new(app.handle().clone())));
-                let app_handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let state = app_handle.state::<config::AppState>();
-                    if let Ok(servers) = state.mcp_server_mapper.list_enabled().await {
-                        for po in servers {
-                            match crate::commands::mcp::po_to_config(&po) {
-                                Ok(config) => {
-                                    if let Err(e) = state.mcp_runtime.connect(&config).await {
-                                        tracing::warn!(server = %po.name, error = %e, "MCP 服务器启动连接失败");
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!(server = %po.name, error = %e, "MCP 服务器配置无效");
-                                }
-                            }
-                        }
-                    }
-                });
             }
 
             // 3.3 若已启用移动端中继且已登录服务端，后台自动连接
@@ -714,33 +666,13 @@ pub fn run() {
             commands::agent_config::update_agent_api_key,
             commands::agent_config::get_agent_soul_content,
             commands::agent_config::update_agent_soul_content,
-            commands::agent_config::get_wecom_config,
-            commands::agent_config::update_wecom_config,
-            commands::agent_config::get_feishu_config,
-            commands::agent_config::update_feishu_config,
-            commands::agent_config::get_weixin_config,
-            commands::agent_config::update_weixin_config,
             commands::agent_config::get_tool_categories,
             commands::agent_config::get_tool_permissions,
             commands::agent_config::update_tool_permissions,
-            commands::agent_config::get_a2a_api_key,
-            commands::agent_config::start_weixin_qr_login,
-            commands::agent_config::get_weixin_qr_login_status,
-            commands::agent_config::get_weixin_qr_login_image,
             // 技能管理 (SkillController: 3 端点)
             commands::skill::get_skill_by_id,
             commands::skill::list_skills,
             commands::skill::page_skills,
-            // MCP Server 管理
-            commands::mcp::list_mcp_servers,
-            commands::mcp::add_mcp_server,
-            commands::mcp::update_mcp_server,
-            commands::mcp::delete_mcp_server,
-            commands::mcp::set_mcp_server_enabled,
-            commands::mcp::test_mcp_connection,
-            commands::mcp::refresh_mcp_server,
-            commands::mcp::authorize_mcp_server,
-            commands::mcp::list_mcp_server_tools,
             // 定时任务 (ScheduleTaskController: 6 端点)
             commands::schedule::get_schedule_task_by_id,
             commands::schedule::list_schedule_tasks,
@@ -783,9 +715,6 @@ pub fn run() {
             commands::workspace::create_quest,
             commands::workspace::delete_quest,
             commands::workspace::list_workspace_files,
-            // 代码知识图谱
-            commands::code_graph::reindex_workspace,
-            commands::code_graph::get_code_graph_status,
             // 记忆管理
             commands::memory::list_raw_memories,
             commands::memory::list_short_term_memories,
@@ -821,12 +750,6 @@ pub fn run() {
             commands::server_auth::get_account_info,
             // 子智能体 (SubAgentController: 1 端点)
             commands::sub_agent::list_sub_agents,
-            // A2A 协议 (A2aController + A2aAgentInfoController: 2 端点)
-            commands::a2a::list_a2a_agent_infos,
-            commands::a2a::get_a2a_card_info,
-            // 渠道 (ChannelController: 2 端点)
-            commands::channel::get_channel_by_id,
-            commands::channel::list_channels,
             // 备份管理 (BackupController: 5 端点)
             commands::backup::list_backup_conversations,
             commands::backup::list_backup_files,

@@ -479,7 +479,7 @@ mod tests {
     use crate::agent::{AguiEventHandler, ChatAgentOption, PersonAgentEngineBuilder};
     use crate::handler::{
         AgentConfigHandler, MemoryGraphHandler, MemoryOriHandler, MemoryOrganization,
-        MemoryShortHandler, MultiChannelHandler, ScheduleHandler, SearchClient, SkillHandler,
+        MemoryShortHandler, ScheduleHandler, SearchClient, SkillHandler,
         SubAgentHandler, TodoHandler, ToolLocalExecHandler,
     };
 
@@ -498,7 +498,6 @@ mod tests {
         fn memory_ori_handler(&self) -> &dyn MemoryOriHandler { unimplemented!() }
         fn memory_short_handler(&self) -> &dyn MemoryShortHandler { unimplemented!() }
         fn local_tool_exec_handler(&self) -> &dyn ToolLocalExecHandler { unimplemented!() }
-        fn multi_channel_handler(&self) -> &dyn MultiChannelHandler { unimplemented!() }
         fn schedule_handler(&self) -> &dyn ScheduleHandler { unimplemented!() }
         fn skill_handler(&self) -> &dyn SkillHandler { unimplemented!() }
         fn sub_agent_handler(&self) -> &dyn SubAgentHandler { unimplemented!() }

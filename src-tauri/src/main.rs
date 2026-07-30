@@ -16,7 +16,6 @@ fn main() {
         Some(Commands::Agent(cmd)) => block_on(person_ai_desktop_lib::cli::run_agent_action(cmd.action)),
         Some(Commands::Workspace(cmd)) => block_on(person_ai_desktop_lib::cli::run_workspace_action(cmd.action)),
         Some(Commands::Quest(cmd)) => block_on(person_ai_desktop_lib::cli::run_quest_action(cmd.action)),
-        Some(Commands::CodeGraph(cmd)) => block_on(person_ai_desktop_lib::cli::run_codegraph_action(cmd.action)),
         None => person_ai_desktop_lib::run(),
     }
 }

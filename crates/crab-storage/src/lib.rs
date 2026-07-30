@@ -22,9 +22,8 @@ pub use rusqlite::Connection;
 
 // 重新导出实体类型
 pub use entity::{
-    A2aAgentInfoPo, AiAgentConfigPo, AiAgentPo, AiAgentRelationPo, ChannelPo, CodeGraphFilePo,
-    CodeGraphRefPo, CodeGraphSymbolPo, EntitiesVecPo, EventRecordPo, KgEntityContentPo,
-    KgEntityPo, KgRelationPo, McpServerPo, OpsAlertPo, OpsAuditLogPo, OpsChatSessionPo,
+    AiAgentConfigPo, AiAgentPo, AiAgentRelationPo, EntitiesVecPo, EventRecordPo,
+    KgEntityContentPo, KgEntityPo, KgRelationPo, OpsAlertPo, OpsAuditLogPo, OpsChatSessionPo,
     OpsServerMetricPo, OpsServerPo, QuestInfoPo, RawMemoryPo, ScheduleTaskPo, SecretKeyPo,
     ShortTermMemoryPo, SkillPo, SkillResourcePo, SkillVecPo, SubAgentPo, SystemConfigPo,
     TodoItemPo, VectorSearchResult, WorkspaceInfoPo,
@@ -32,10 +31,9 @@ pub use entity::{
 
 // 重新导出 Mapper trait
 pub use mapper::{
-    A2aAgentInfoMapper, AiAgentConfigMapper, AiAgentMapper, AiAgentRelationMapper,
-    AppMetadataMapper, ChannelMapper, CodeGraphFilesMapper, CodeGraphRefsMapper,
-    CodeGraphSymbolsMapper, EntitiesVecMapper, EventRecordMapper, KgEntitiesMapper,
-    KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper, McpServerMapper,
+    AiAgentConfigMapper, AiAgentMapper, AiAgentRelationMapper,
+    AppMetadataMapper, EntitiesVecMapper, EventRecordMapper, KgEntitiesMapper,
+    KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper,
     OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsChatSessionMapper,
     OpsServerMapper, OpsServerMetricMapper, QuestInfoMapper, RawMemoryMapper, ScheduleTaskMapper,
     SecretKeyMapper, ShortTermMemoryMapper, SkillMapper, SkillResourceMapper, SkillVecMapper,
@@ -44,10 +42,9 @@ pub use mapper::{
 
 // 重新导出 Mapper 实现
 pub use mapper::{
-    A2aAgentInfoMapperImpl, AiAgentConfigMapperImpl, AiAgentMapperImpl, AiAgentRelationMapperImpl,
-    AppMetadataMapperImpl, ChannelMapperImpl, CodeGraphFilesMapperImpl, CodeGraphRefsMapperImpl,
-    CodeGraphSymbolsMapperImpl, EntitiesVecMapperImpl, EventRecordMapperImpl,
-    KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl, McpServerMapperImpl,
+    AiAgentConfigMapperImpl, AiAgentMapperImpl, AiAgentRelationMapperImpl,
+    AppMetadataMapperImpl, EntitiesVecMapperImpl, EventRecordMapperImpl,
+    KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl,
     OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsChatSessionMapperImpl, OpsServerMapperImpl,
     OpsServerMetricMapperImpl, QuestInfoMapperImpl, RawMemoryMapperImpl, ScheduleTaskMapperImpl,
     SecretKeyMapperImpl, ShortTermMemoryMapperImpl, SkillMapperImpl, SkillResourceMapperImpl,

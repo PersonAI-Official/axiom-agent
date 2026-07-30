@@ -40,22 +40,22 @@ export interface AddServerInput {
 
 /** 后端资产 PO → 前端 Server（ip 映射 host；latest 存在时合并最新指标水位，无数据保持 0） */
 function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
-  return {
-    id: po.id,
-    name: po.name,
-    host: po.host,
-    ip: po.host,
-    port: po.port,
-    username: po.username,
-    status: po.status,
-    distro: po.distro,
-    tags: po.tags ? po.tags.split(',').filter(Boolean) : [],
-    cpu: latest ? Math.round(latest.cpu) : 0,
-    memory: latest ? Math.round(latest.memory) : 0,
-    disk: latest ? Math.round(latest.disk) : 0,
-    uptime: '-',
-    location: po.location,
-  }
+    return {
+        id: po.id,
+        name: po.name,
+        host: po.host,
+        ip: po.host,
+        port: po.port,
+        username: po.username,
+        status: po.status,
+        distro: po.distro,
+        tags: po.tags ? po.tags.split(',').filter(Boolean) : [],
+        cpu: latest ? Math.round(latest.cpu) : 0,
+        memory: latest ? Math.round(latest.memory) : 0,
+        disk: latest ? Math.round(latest.disk) : 0,
+        uptime: '-',
+        location: po.location,
+    }
 }
 
 // 服务器运维模式：服务器资产对接 ops_server_* 命令

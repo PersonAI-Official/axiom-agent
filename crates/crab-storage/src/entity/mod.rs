@@ -46,24 +46,6 @@ pub struct AiAgentRelationPo {
     pub create_time: Option<String>,
 }
 
-// ─── Table 4: a2a_agent_info ─────────────────────────────────
-
-/// A2A 智能体信息 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct A2aAgentInfoPo {
-    pub id: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub skills: Option<String>,
-    pub source_type: String,
-    pub agent_card_url: Option<String>,
-    pub chat_url: Option<String>,
-    pub api_key: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
 // ─── Table 5: raw_memory ─────────────────────────────────────
 
 /// 原始记忆 PO
@@ -285,23 +267,6 @@ pub struct SkillResourcePo {
     pub update_time: Option<String>,
 }
 
-// ─── Table 17: channel ───────────────────────────────────────
-
-/// 多通道 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelPo {
-    pub id: String,
-    pub agent_id: String,
-    pub name: String,
-    pub r#type: String,
-    pub description: Option<String>,
-    pub config: Option<String>,
-    pub enabled: i32,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
 // ─── Table 18: workspace_info ────────────────────────────────
 
 /// 工作空间信息 PO
@@ -368,95 +333,6 @@ pub struct SkillVecPo {
     pub id: String,
     /// JSON 数组格式的向量数据
     pub embedding: String,
-}
-
-// ─── Table 23: mcp_server ────────────────────────────────────
-
-/// MCP Server 配置 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerPo {
-    pub id: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub transport_type: String,
-    pub command: Option<String>,
-    pub args_json: Option<String>,
-    pub env_json: Option<String>,
-    pub url: Option<String>,
-    pub headers_json: Option<String>,
-    pub enabled: i32,
-    pub oauth_enabled: i32,
-    pub timeout_secs: i32,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
-// ─── Table 24: code_graph_files ──────────────────────────────
-
-/// 代码知识图谱文件索引 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodeGraphFilePo {
-    pub id: String,
-    pub workspace_id: String,
-    pub file_path: String,
-    pub language: Option<String>,
-    pub content_hash: Option<String>,
-    pub mtime: Option<i64>,
-    pub symbol_count: Option<i64>,
-    pub status: Option<String>,
-    pub error_msg: Option<String>,
-    pub indexed_at: Option<String>,
-    pub updated_at: Option<String>,
-}
-
-// ─── Table 25: code_graph_symbols ────────────────────────────
-
-/// 代码知识图谱符号节点 PO
-///
-/// id 为确定性哈希（sha256(workspace_id:file_path:qualified_name:symbol_type) 前 32 位 hex），
-/// 由调用方（crab-codegraph）生成，保证增量重解析后 id 稳定。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodeGraphSymbolPo {
-    pub id: String,
-    pub workspace_id: String,
-    pub file_id: String,
-    pub file_path: String,
-    pub symbol_type: String,
-    pub name: String,
-    pub qualified_name: String,
-    pub start_line: i64,
-    pub end_line: i64,
-    pub start_col: Option<i64>,
-    pub end_col: Option<i64>,
-    pub signature: Option<String>,
-    pub doc: Option<String>,
-    pub fts_content: Option<String>,
-    pub embedding: Option<String>,
-    pub updated_at: Option<String>,
-}
-
-// ─── Table 26: code_graph_refs ───────────────────────────────
-
-/// 代码知识图谱关系边 PO
-///
-/// id 为确定性哈希（sha256(workspace_id:source_symbol_id:ref_type:target_name:line) 前 32 位 hex），
-/// 由调用方（crab-codegraph）生成，避免重复索引产生重复边。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodeGraphRefPo {
-    pub id: String,
-    pub workspace_id: String,
-    pub source_symbol_id: String,
-    pub target_symbol_id: Option<String>,
-    pub target_name: String,
-    pub ref_type: String,
-    pub file_path: String,
-    pub line: i64,
-    pub col: Option<i64>,
-    pub updated_at: Option<String>,
 }
 
 // ─── Table 27: ops_server ────────────────────────────────────

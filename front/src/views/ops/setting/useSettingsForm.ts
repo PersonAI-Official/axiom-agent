@@ -1,0 +1,369 @@
+import { ref, computed, watch, type Ref } from 'vue'
+import { ElLoading, ElMessage } from 'element-plus'
+import apiList from '@/api/apiList'
+
+export type ChatModelOption = { code: string; vendor: string; label?: string }
+
+export type EmbeddingVendor = { code: string; desc?: string; embeddingModel?: string }
+
+export type SettingsForm = {
+    modelVendor: string
+    modelUrl: string
+    modelName: string
+    apiKey: string
+    modelMultimodal: boolean
+    embeddingVendor: string
+    embeddingUrl: string
+    embeddingModelName: string
+    embeddingApiKey: string
+    embeddingDimension: number
+    systemId: string
+    baseUrl: string
+    reactMaxIterations: number
+    sessionMinOriWindowSize: number
+    sessionShortSize: number
+    sessionMaxWindowToken: number
+    reactMaxLoopToken: number
+}
+
+export interface UseSettingsFormOptions {
+    modelValue: Ref<boolean>
+    onClose: () => void
+    onSaved: () => void
+}
+
+export const useSettingsForm = (options: UseSettingsFormOptions) => {
+    const { modelValue, onClose, onSaved } = options
+    const $api = apiList as any
+
+    const settingsForm = ref<SettingsForm>({
+        modelVendor: 'server_remote',
+        modelUrl: '',
+        modelName: '',
+        apiKey: '',
+        modelMultimodal: false,
+        embeddingVendor: 'server_remote',
+        embeddingUrl: '',
+        embeddingModelName: '',
+        embeddingApiKey: '',
+        embeddingDimension: 1024,
+        systemId: '',
+        baseUrl: '',
+        reactMaxIterations: 100,
+        sessionMinOriWindowSize: 3,
+        sessionShortSize: 12,
+        sessionMaxWindowToken: 10000,
+        reactMaxLoopToken: 10000,
+    })
+
+    const applySettingsFormPatch = (patch: Partial<SettingsForm>) => {
+        Object.assign(settingsForm.value, patch)
+    }
+
+    const chatModels = ref<ChatModelOption[]>([])
+    const activeTab = ref('system')
+    const selectedChatModelKey = ref('server_remote:server_remote')
+    const embeddingVendors = ref<EmbeddingVendor[]>([])
+    const modelApiKeyConfigured = ref(false)
+    const embeddingApiKeyConfigured = ref(false)
+    const saving = ref(false)
+
+    const isOpenAiVendor = computed(() => settingsForm.value.modelVendor === 'openai')
+    const isServerRemoteVendor = computed(() => settingsForm.value.modelVendor === 'server_remote')
+    const needsModelConfig = computed(() => !isServerRemoteVendor.value)
+    const isOpenAiEmbeddingVendor = computed(() => settingsForm.value.embeddingVendor === 'openai')
+    const isServerRemoteEmbeddingVendor = computed(() => settingsForm.value.embeddingVendor === 'server_remote')
+    const needsEmbeddingConfig = computed(() => !isServerRemoteEmbeddingVendor.value)
+    const hasSettingsFooter = computed(() => ['system', 'model'].includes(activeTab.value))
+
+    const chatModelKey = (opt: ChatModelOption) => `${opt.vendor}:${opt.code}`
+
+    const ensureCustomChatOption = (list: ChatModelOption[]) => {
+        if (!list.some((x) => x.vendor === 'server_remote')) {
+            list.unshift({ vendor: 'server_remote', code: 'server_remote', label: '远程服务接口' })
+        }
+        if (!list.some((x) => x.vendor === 'openai')) {
+            list.push({ vendor: 'openai', code: 'openai', label: 'OpenAI 标准对话接口' })
+        }
+    }
+
+    const cleanUrl = (url: string) => {
+        if (!url) return ''
+        return url.replace(/\/chat\/completions\/?$/, '').replace(/\/embeddings\/?$/, '').replace(/\/$/, '')
+    }
+
+    const syncSelectedChatModel = () => {
+        if (!chatModels.value.length) return
+        const targetKey = `${settingsForm.value.modelVendor}:${settingsForm.value.modelName || settingsForm.value.modelVendor}`
+        const matched = chatModels.value.find((x) => chatModelKey(x) === targetKey)
+        if (matched) {
+            selectedChatModelKey.value = targetKey
+        } else {
+            const byVendor = chatModels.value.find((x) => x.vendor === settingsForm.value.modelVendor)
+            selectedChatModelKey.value = byVendor ? chatModelKey(byVendor) : chatModelKey(chatModels.value[0])
+        }
+    }
+
+    const loadChatModels = async () => {
+        try {
+            const res = await $api.config.getChatModels()
+            const list = (res || []).map((m: any) => ({
+                code: String(m.code ?? m.defaultModel ?? ''),
+                vendor: String(m.vendor ?? ''),
+                label: m.label ? String(m.label) : (m.desc ? String(m.desc) : undefined)
+            }))
+            ensureCustomChatOption(list)
+            chatModels.value = list
+        } catch (error) {
+            chatModels.value = [
+                { vendor: 'server_remote', code: 'server_remote', label: '远程服务接口' },
+                { vendor: 'openai', code: 'openai', label: 'OpenAI 标准对话接口' }
+            ]
+        }
+        syncSelectedChatModel()
+    }
+
+    const applySelectedChatModel = () => {
+        const opt = chatModels.value.find((x) => chatModelKey(x) === selectedChatModelKey.value)
+        if (!opt) return
+        const oldVendor = settingsForm.value.modelVendor
+        settingsForm.value.modelVendor = opt.vendor
+        if (opt.vendor === 'server_remote') {
+            if (oldVendor !== 'server_remote') {
+                settingsForm.value.modelUrl = ''
+                settingsForm.value.modelName = ''
+            }
+            return
+        }
+        if (opt.vendor === 'openai') {
+            if (oldVendor !== 'openai') {
+                settingsForm.value.modelUrl = ''
+                settingsForm.value.modelName = ''
+            }
+            return
+        }
+        settingsForm.value.modelUrl = ''
+        settingsForm.value.modelName = opt.code
+    }
+
+    const loadEmbeddingVendors = async () => {
+        try {
+            const res = await $api.config.getEmbeddingVendors()
+            const list = (res || []).map((v: any) => ({
+                code: String(v.code ?? ''),
+                desc: v.desc ? String(v.desc) : undefined,
+                embeddingModel: v.embeddingModel ? String(v.embeddingModel) : undefined
+            }))
+            if (!list.some((x: { code: string }) => x.code === 'server_remote')) {
+                list.unshift({ code: 'server_remote', desc: '远程服务嵌入接口' })
+            }
+            if (!list.some((x: { code: string }) => x.code === 'openai')) {
+                list.push({ code: 'openai', desc: 'OpenAI 标准嵌入接口' })
+            }
+            embeddingVendors.value = list
+        } catch (error) {
+            embeddingVendors.value = [
+                { code: 'server_remote', desc: '远程服务嵌入接口' },
+                { code: 'openai', desc: 'OpenAI 标准嵌入接口' }
+            ]
+        }
+    }
+
+    const applyEmbeddingVendor = () => {
+        const opt = embeddingVendors.value.find((x) => x.code === settingsForm.value.embeddingVendor)
+        if (!opt) return
+        if (settingsForm.value.embeddingVendor === 'openai') {
+            return
+        }
+        if (settingsForm.value.embeddingVendor === 'server_remote') {
+            settingsForm.value.embeddingUrl = ''
+            return
+        }
+        settingsForm.value.embeddingUrl = ''
+        settingsForm.value.embeddingModelName = opt.embeddingModel || settingsForm.value.embeddingModelName
+    }
+
+    const fetchConfig = async () => {
+        const res = await $api.config.getConfigList()
+        if (res && Array.isArray(res)) {
+            const configMap: Record<string, string> = {}
+            res.forEach((item: any) => {
+                configMap[item.configKey] = item.configValue
+            })
+            modelApiKeyConfigured.value = configMap['apiKey'] === '******'
+            embeddingApiKeyConfigured.value = configMap['embeddingApiKey'] === '******'
+            settingsForm.value = {
+                modelVendor: configMap['modelVendor'] || 'server_remote',
+                modelUrl: cleanUrl(configMap['modelUrl'] || ''),
+                modelName: configMap['modelName'] || '',
+                apiKey: configMap['apiKey'] === '******' ? '' : (configMap['apiKey'] || ''),
+                modelMultimodal: configMap['modelMultimodal'] === 'true',
+                embeddingVendor: configMap['embeddingVendor'] || 'server_remote',
+                embeddingUrl: cleanUrl(configMap['embeddingModelUrl'] || ''),
+                embeddingModelName: configMap['embeddingModelCode'] || '',
+                embeddingApiKey: configMap['embeddingApiKey'] === '******' ? '' : (configMap['embeddingApiKey'] || ''),
+                embeddingDimension: Number(configMap['embeddingDimension']) || 1024,
+                systemId: configMap['systemId'] || '',
+                baseUrl: configMap['baseUrl'] || '',
+                reactMaxIterations: Number(configMap['reactMaxIterations']) || 100,
+                sessionMinOriWindowSize: Number(configMap['sessionMinOriWindowSize']) || 3,
+                sessionShortSize: Number(configMap['sessionShortSize']) || 12,
+                sessionMaxWindowToken: Number(configMap['sessionMaxWindowToken']) || 10000,
+                reactMaxLoopToken: Number(configMap['reactMaxLoopToken']) || 10000,
+            }
+            syncSelectedChatModel()
+            applyEmbeddingVendor()
+        }
+    }
+
+    const saveSettings = async () => {
+        if (saving.value) {
+            return
+        }
+        let loading: ReturnType<typeof ElLoading.service> | null = null
+        try {
+            const currentTab = activeTab.value
+            if (currentTab === 'model') {
+                if (!selectedChatModelKey.value) {
+                    ElMessage.warning('请选择对话模型')
+                    return
+                }
+                if (isOpenAiVendor.value && !settingsForm.value.modelUrl.trim()) {
+                    ElMessage.warning('请输入模型 API 地址')
+                    return
+                }
+                if (needsModelConfig.value && !settingsForm.value.modelName.trim()) {
+                    ElMessage.warning('请输入模型名称')
+                    return
+                }
+                if (needsModelConfig.value && !settingsForm.value.apiKey.trim() && !modelApiKeyConfigured.value) {
+                    ElMessage.warning('请输入 API Key')
+                    return
+                }
+                if (isOpenAiEmbeddingVendor.value && !settingsForm.value.embeddingUrl.trim()) {
+                    ElMessage.warning('请输入嵌入模型 API 地址')
+                    return
+                }
+                if (needsEmbeddingConfig.value && !settingsForm.value.embeddingModelName.trim()) {
+                    ElMessage.warning('请输入嵌入模型名称')
+                    return
+                }
+                if (needsEmbeddingConfig.value && !settingsForm.value.embeddingApiKey.trim() && !embeddingApiKeyConfigured.value) {
+                    ElMessage.warning('请输入嵌入模型 API Key')
+                    return
+                }
+            }
+            if (currentTab === 'system') {
+                if (!settingsForm.value.sessionMinOriWindowSize || settingsForm.value.sessionMinOriWindowSize < 1) {
+                    ElMessage.warning('会话历史窗口原始记录最小值必须大于 0')
+                    return
+                }
+                if (!settingsForm.value.sessionShortSize || settingsForm.value.sessionShortSize < 1) {
+                    ElMessage.warning('短期记忆会话个数必须大于 0')
+                    return
+                }
+                if (!settingsForm.value.sessionMaxWindowToken || settingsForm.value.sessionMaxWindowToken < 1) {
+                    ElMessage.warning('会话最大 Token 数必须大于 0')
+                    return
+                }
+                if (!settingsForm.value.reactMaxLoopToken || settingsForm.value.reactMaxLoopToken < 1) {
+                    ElMessage.warning('ReAct 循环最大 Token 数必须大于 0')
+                    return
+                }
+            }
+
+            saving.value = true
+            loading = ElLoading.service({
+                lock: true,
+                text: '正在保存配置并等待客户端初始化...',
+                background: 'rgba(244, 246, 249, 0.78)'
+            })
+
+            if (currentTab === 'model') {
+                if (!isServerRemoteVendor.value) {
+                    await $api.config.updateModelConfig({
+                        modelVendor: settingsForm.value.modelVendor,
+                        modelUrl: settingsForm.value.modelUrl,
+                        modelName: settingsForm.value.modelName,
+                        apiKey: settingsForm.value.apiKey,
+                        modelMultimodal: settingsForm.value.modelMultimodal
+                    })
+                } else {
+                    await $api.config.updateModelConfig({
+                        modelVendor: settingsForm.value.modelVendor,
+                        modelUrl: '',
+                        modelName: '',
+                        apiKey: ''
+                    })
+                }
+
+                if (!isServerRemoteEmbeddingVendor.value) {
+                    await $api.config.updateEmbeddingConfig({
+                        vendor: settingsForm.value.embeddingVendor,
+                        customUrl: settingsForm.value.embeddingUrl,
+                        modelCode: settingsForm.value.embeddingModelName,
+                        apiKey: settingsForm.value.embeddingApiKey,
+                        dimension: Number(settingsForm.value.embeddingDimension) || 1024
+                    })
+                } else {
+                    await $api.config.updateEmbeddingConfig({
+                        vendor: settingsForm.value.embeddingVendor,
+                        customUrl: '',
+                        modelCode: '',
+                        apiKey: '',
+                        dimension: 1024
+                    })
+                }
+            }
+
+            if (currentTab === 'system') {
+                await $api.config.updateSystemConfig({
+                    baseUrl: settingsForm.value.baseUrl,
+                    reactMaxIterations: settingsForm.value.reactMaxIterations,
+                    sessionMinOriWindowSize: settingsForm.value.sessionMinOriWindowSize,
+                    sessionShortSize: settingsForm.value.sessionShortSize,
+                    sessionMaxWindowToken: settingsForm.value.sessionMaxWindowToken,
+                    reactMaxLoopToken: settingsForm.value.reactMaxLoopToken
+                })
+            }
+
+            ElMessage.success('配置已保存')
+            onClose()
+            onSaved()
+        } catch (error: any) {
+            ElMessage.error(error?.msg || error?.message || '保存配置失败')
+        } finally {
+            loading?.close()
+            saving.value = false
+        }
+    }
+
+    watch(modelValue, async (newVal) => {
+        if (newVal) {
+            await Promise.allSettled([loadChatModels(), loadEmbeddingVendors(), fetchConfig()])
+        }
+    })
+
+    watch(selectedChatModelKey, () => {
+        applySelectedChatModel()
+    })
+
+    watch(() => settingsForm.value.embeddingVendor, () => {
+        applyEmbeddingVendor()
+    })
+
+    return {
+        settingsForm,
+        activeTab,
+        chatModels,
+        selectedChatModelKey,
+        embeddingVendors,
+        saving,
+        hasSettingsFooter,
+        fetchConfig,
+        saveSettings,
+        loadChatModels,
+        loadEmbeddingVendors,
+        applySettingsFormPatch,
+    }
+}

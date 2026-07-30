@@ -14,19 +14,17 @@ use crab_chatagent::{HandlerContext, MemoryOrganization};
 use crab_reactmodel::ToolPermissionType;
 
 use data_handlers::{
-    TauriAgentConfigHandler, TauriMultiChannelHandler, TauriScheduleHandler, TauriSkillHandler,
+    TauriAgentConfigHandler, TauriScheduleHandler, TauriSkillHandler,
     TauriSubAgentHandler, TauriTodoHandler,
 };
-use integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriCodeGraphHandler, TauriHttpExecHandler, TauriMcpHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
+use integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriHttpExecHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
 use local_exec_handler::TauriToolLocalExecHandler;
-use mcp_server_config_handler::TauriMcpServerConfigHandler;
 use memory_handlers::{TauriMemoryGraphHandler, TauriMemoryOriHandler, TauriMemoryShortHandler};
 
 mod builder;
 mod data_handlers;
 mod integration_handlers;
 mod local_exec_handler;
-mod mcp_server_config_handler;
 mod memory_handlers;
 pub mod ops_handlers;
 
@@ -55,16 +53,12 @@ pub struct TauriHandlerContext {
     memory_ori: Arc<TauriMemoryOriHandler>,
     memory_short: Arc<TauriMemoryShortHandler>,
     tool_local_exec: Arc<TauriToolLocalExecHandler>,
-    multi_channel: Arc<TauriMultiChannelHandler>,
     schedule: Arc<TauriScheduleHandler>,
     skill: Arc<TauriSkillHandler>,
     sub_agent: Arc<TauriSubAgentHandler>,
     todo: Arc<TauriTodoHandler>,
     agent_config: Arc<TauriAgentConfigHandler>,
-    mcp: Option<Arc<TauriMcpHandler>>,
-    mcp_server_config: Option<Arc<TauriMcpServerConfigHandler>>,
     file_backup: Option<Arc<FileBackupHandlerImpl>>,
-    code_graph: Option<Arc<TauriCodeGraphHandler>>,
     search_client: Option<Arc<TauriSearchClient>>,
     http_handler: Option<Arc<TauriHttpExecHandler>>,
     web_fetch_handler: Option<Arc<TauriWebFetchHandler>>,
@@ -122,10 +116,6 @@ impl HandlerContext for TauriHandlerContext {
         &*self.tool_local_exec
     }
 
-    fn multi_channel_handler(&self) -> &dyn MultiChannelHandler {
-        &*self.multi_channel
-    }
-
     fn schedule_handler(&self) -> &dyn ScheduleHandler {
         &*self.schedule
     }
@@ -166,16 +156,6 @@ impl HandlerContext for TauriHandlerContext {
         self.search_client.as_ref().map(|c| c.as_ref() as &dyn SearchClient)
     }
 
-    fn mcp_handler(&self) -> Option<Arc<dyn McpHandler>> {
-        self.mcp.clone().map(|m| m as Arc<dyn McpHandler>)
-    }
-
-    fn mcp_server_config_handler(&self) -> Option<Arc<dyn McpServerConfigHandler>> {
-        self.mcp_server_config
-            .clone()
-            .map(|h| h as Arc<dyn McpServerConfigHandler>)
-    }
-
     fn memory_organization(&self) -> &dyn MemoryOrganization {
         &*self.memory_org
     }
@@ -191,9 +171,6 @@ impl HandlerContext for TauriHandlerContext {
 impl TauriHandlerContext {
     pub fn tool_local_exec_handler_arc(&self) -> Arc<dyn ToolLocalExecHandler> {
         self.tool_local_exec.clone()
-    }
-    pub fn multi_channel_handler_arc(&self) -> Arc<dyn MultiChannelHandler> {
-        self.multi_channel.clone()
     }
     pub fn schedule_handler_arc(&self) -> Arc<dyn ScheduleHandler> {
         self.schedule.clone()
@@ -216,12 +193,6 @@ impl TauriHandlerContext {
     pub fn file_backup_handler_arc(&self) -> Option<Arc<dyn FileBackupHandler>> {
         self.file_backup.clone().map(|h| h as Arc<dyn FileBackupHandler>)
     }
-    /// 获取代码图谱处理器的 Arc 引用（供 ToolBuildContext.code_graph_handler 使用）
-    pub fn code_graph_handler_arc(&self) -> Option<Arc<dyn CodeGraphHandler>> {
-        self.code_graph
-            .clone()
-            .map(|h| h as Arc<dyn CodeGraphHandler>)
-    }
     /// 获取互联网搜索客户端的 Arc 引用
     pub fn search_client_arc(&self) -> Option<Arc<dyn SearchClient>> {
         self.search_client.clone().map(|c| c as Arc<dyn SearchClient>)
@@ -237,11 +208,5 @@ impl TauriHandlerContext {
     /// 获取多媒体生成处理器的 Arc 引用
     pub fn multimedia_handler_arc(&self) -> Option<Arc<dyn MultimediaHandler>> {
         self.multimedia_handler.clone().map(|h| h as Arc<dyn MultimediaHandler>)
-    }
-    /// 获取 MCP 服务器配置处理器的 Arc 引用（供 ToolBuildContext.mcp_server_config_handler 使用）
-    pub fn mcp_server_config_handler_arc(&self) -> Option<Arc<dyn McpServerConfigHandler>> {
-        self.mcp_server_config
-            .clone()
-            .map(|h| h as Arc<dyn McpServerConfigHandler>)
     }
 }

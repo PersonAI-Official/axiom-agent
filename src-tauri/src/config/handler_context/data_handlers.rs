@@ -7,20 +7,6 @@ use chrono::Utc;
 
 use super::block_on_async;
 
-// ==================== MultiChannelHandler ====================
-
-pub(super) struct TauriMultiChannelHandler {
-    #[allow(dead_code)]
-    pub(super) channel_runtime: Arc<crab_channels::ChannelRuntime>,
-}
-
-impl MultiChannelHandler for TauriMultiChannelHandler {
-    fn send_message(&self, channel_name: &str, message: &str) -> bool {
-        tracing::info!("[MultiChannelHandler] send_message: channel={}, len={}", channel_name, message.len());
-        false
-    }
-}
-
 // ==================== ScheduleHandler ====================
 
 pub(super) struct TauriScheduleHandler {

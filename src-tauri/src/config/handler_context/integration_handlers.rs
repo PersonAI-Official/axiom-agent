@@ -1,11 +1,8 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crab_chatagent::handler::*;
 use crab_chatagent::MemoryOrganization;
-use crab_storage::CodeGraphSymbolPo;
 
-use crate::config::code_graph_service::CodeGraphService;
 use crate::config::file_backup::{self, BackupIndexReader};
 
 use super::block_on_async;
@@ -99,132 +96,6 @@ pub(super) struct NoOpMemoryOrganization;
 
 impl MemoryOrganization for NoOpMemoryOrganization {
     fn organization_short(&self, _conversation_id: &str) {}
-}
-
-// ==================== McpHandler ====================
-
-/// MCP 处理器实现，直接委托给 [`crab_mcp::McpRuntime`] 的连接缓存
-pub(super) struct TauriMcpHandler {
-    mcp_runtime: Arc<crab_mcp::McpRuntime>,
-}
-
-impl TauriMcpHandler {
-    pub fn new(mcp_runtime: Arc<crab_mcp::McpRuntime>) -> Self {
-        Self { mcp_runtime }
-    }
-}
-
-#[async_trait::async_trait]
-impl McpHandler for TauriMcpHandler {
-    fn list_connected_servers(&self) -> Vec<McpServerMeta> {
-        self.mcp_runtime
-            .list_connected_servers()
-            .into_iter()
-            .map(|s| McpServerMeta {
-                id: s.id,
-                name: s.name,
-                description: s.description,
-            })
-            .collect()
-    }
-
-    fn list_server_tools(&self, server_id: &str) -> Vec<McpToolMeta> {
-        self.mcp_runtime
-            .list_tools(server_id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| McpToolMeta {
-                name: t.name,
-                description: t.description,
-                input_schema: t.input_schema,
-            })
-            .collect()
-    }
-
-    async fn call_tool(
-        &self,
-        server_id: &str,
-        tool_name: &str,
-        arguments: serde_json::Value,
-    ) -> std::result::Result<String, String> {
-        self.mcp_runtime
-            .call_tool(server_id, tool_name, arguments)
-            .await
-            .map_err(|e| e.to_string())
-    }
-}
-
-// ==================== TauriCodeGraphHandler ====================
-
-/// 代码知识图谱处理器实现
-///
-/// 桥接 `crab-chatagent` 的同步 `CodeGraphHandler` trait 到异步 `CodeGraphService`。
-/// 读操作经 `block_in_place` 同步等待；构建操作（rebuild/index）异步派发、立即返回，
-/// 由 `CodeGraphService` 内部 per-workspace 互斥锁保证串行化。
-pub(super) struct TauriCodeGraphHandler {
-    service: Arc<CodeGraphService>,
-}
-
-impl TauriCodeGraphHandler {
-    pub fn new(service: Arc<CodeGraphService>) -> Self {
-        Self { service }
-    }
-}
-
-fn symbol_po_to_vo(po: &CodeGraphSymbolPo) -> CodeGraphSymbolVo {
-    CodeGraphSymbolVo {
-        id: po.id.clone(),
-        file_path: po.file_path.clone(),
-        symbol_type: po.symbol_type.clone(),
-        name: po.name.clone(),
-        qualified_name: po.qualified_name.clone(),
-        start_line: po.start_line,
-        end_line: po.end_line,
-        signature: po.signature.clone(),
-        doc: po.doc.clone(),
-    }
-}
-
-impl CodeGraphHandler for TauriCodeGraphHandler {
-    fn search_symbols_fts(
-        &self,
-        workspace_id: &str,
-        query: &str,
-        symbol_type: Option<&str>,
-        limit: usize,
-    ) -> Vec<CodeGraphSymbolVo> {
-        let hits = block_on_async(
-            self.service
-                .search_symbols_fts(workspace_id, query, symbol_type, limit),
-        );
-        hits.iter().map(symbol_po_to_vo).collect()
-    }
-
-    fn get_symbol(&self, workspace_id: &str, symbol_id: &str) -> Option<CodeGraphSymbolVo> {
-        block_on_async(self.service.get_symbol(workspace_id, symbol_id)).map(|po| symbol_po_to_vo(&po))
-    }
-
-    fn get_file_symbols(&self, workspace_id: &str, file_path: &str) -> Vec<CodeGraphSymbolVo> {
-        let pos = block_on_async(self.service.get_file_symbols(workspace_id, file_path));
-        pos.iter().map(symbol_po_to_vo).collect()
-    }
-
-    fn rebuild_graph(&self, workspace_id: &str) -> std::result::Result<(), String> {
-        let service = self.service.clone();
-        let workspace_id = workspace_id.to_string();
-        // 异步派发、立即返回；service 内部 per-workspace 互斥锁串行化
-        tokio::spawn(async move {
-            if let Err(e) = service.rebuild_workspace(&workspace_id).await {
-                tracing::error!(workspace_id = %workspace_id, error = %e, "codegraph: 全量重建失败");
-            }
-        });
-        Ok(())
-    }
-
-    fn index_workspace(&self, workspace_id: &str) -> std::result::Result<(), String> {
-        // Phase 1：增量索引复用全量重建路径（差异检测在 Phase 2 引入）
-        self.rebuild_graph(workspace_id)
-    }
 }
 
 // ==================== FileBackupHandler ====================
