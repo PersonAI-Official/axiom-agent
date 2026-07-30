@@ -15,6 +15,7 @@ pub trait OpsChatSessionMapper: Send + Sync {
     async fn get_by_id(&self, id: &str) -> Result<Option<OpsChatSessionPo>>;
     async fn insert(&self, po: &OpsChatSessionPo) -> Result<()>;
     async fn update(&self, po: &OpsChatSessionPo) -> Result<()>;
+    async fn set_archived(&self, id: &str, archived: bool) -> Result<()>;
     async fn delete(&self, id: &str) -> Result<()>;
 }
 
@@ -35,7 +36,7 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, title, server_ids, create_time, update_time \
+                    "SELECT id, title, server_ids, archived, create_time, update_time \
                      FROM ops_chat_session ORDER BY create_time DESC",
                 )?;
                 let rows = stmt.query_map([], |row| {
@@ -43,8 +44,9 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
                         id: row.get(0)?,
                         title: row.get(1)?,
                         server_ids: row.get(2)?,
-                        create_time: row.get(3)?,
-                        update_time: row.get(4)?,
+                        archived: row.get(3)?,
+                        create_time: row.get(4)?,
+                        update_time: row.get(5)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -57,7 +59,7 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, title, server_ids, create_time, update_time \
+                    "SELECT id, title, server_ids, archived, create_time, update_time \
                      FROM ops_chat_session WHERE id = ?",
                 )?;
                 let mut rows = stmt.query_map(rusqlite::params![id], |row| {
@@ -65,8 +67,9 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
                         id: row.get(0)?,
                         title: row.get(1)?,
                         server_ids: row.get(2)?,
-                        create_time: row.get(3)?,
-                        update_time: row.get(4)?,
+                        archived: row.get(3)?,
+                        create_time: row.get(4)?,
+                        update_time: row.get(5)?,
                     })
                 })?;
                 match rows.next() {
@@ -82,13 +85,14 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO ops_chat_session (id, title, server_ids, create_time, update_time) \
-                     VALUES (?, ?, ?, \
+                    "INSERT INTO ops_chat_session (id, title, server_ids, archived, create_time, update_time) \
+                     VALUES (?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
                         po.id,
                         po.title,
                         po.server_ids,
+                        po.archived,
                         po.create_time,
                         po.update_time,
                     ],
@@ -103,9 +107,9 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "UPDATE ops_chat_session SET title = ?, server_ids = ?, \
+                    "UPDATE ops_chat_session SET title = ?, server_ids = ?, archived = ?, \
                      update_time = CURRENT_TIMESTAMP WHERE id = ?",
-                    rusqlite::params![po.title, po.server_ids, po.id],
+                    rusqlite::params![po.title, po.server_ids, po.archived, po.id],
                 )?;
                 Ok(())
             })

@@ -261,6 +261,8 @@ pub struct OpsChatSessionPo {
     pub id: String,
     pub title: String,
     pub server_ids: String,
+    /// 是否已归档（列表默认隐藏，双击归档/恢复）
+    pub archived: bool,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }

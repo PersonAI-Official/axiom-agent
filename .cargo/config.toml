@@ -1,0 +1,38 @@
+# ============ 编译性能优化配置 ============
+
+[build]
+# 并行编译任务数（4核CPU，全部使用）
+jobs = 4
+
+# 使用国内镜像源（科大 + 字节跳动），加速 crates.io 下载
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[source.rsproxy]
+registry = "https://rsproxy.cn/crates.io-index"
+
+[source.ustc]
+registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"
+
+[registries.rsproxy]
+index = "https://rsproxy.cn/crates.io-index"
+
+# 网络配置：增加重试次数和超时
+[net]
+retry = 5
+git-fetch-with-cli = true
+
+# Windows MSVC：使用 Rust 自带的 LLD 链接器，加速链接阶段
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
+# Linux：使用 mold 链接器（需先安装 mold 和 clang）
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# 编译优化标志（仅用于开发编译加速）
+# 注意：profile 配置请放在 Cargo.toml 中

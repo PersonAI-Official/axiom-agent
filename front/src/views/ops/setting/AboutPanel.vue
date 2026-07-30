@@ -65,14 +65,14 @@ async function startDownload() {
 <template>
     <div class="about-section">
         <div class="about-header">
-            <img src="/person-ai-logo.png" alt="Person-ai Logo" class="about-logo" />
-            <h2 class="about-title">Person-ai</h2>
-            <p class="about-subtitle">个人智能助手系统 (v{{ appVersion || '-' }})</p>
+            <img src="/logo.png" alt="Axiom-agent Logo" class="about-logo" />
+            <h2 class="about-title">Axiom-agent</h2>
+            <p class="about-subtitle">Linux 服务器运维智能体 (v{{ appVersion || '-' }})</p>
         </div>
 
         <div class="about-content">
             <p class="about-description">
-                旨在通过深度的思考链与完善的记忆闭环，为您打造私有、安全且全能的数字助理。
+                通过自然语言对话驱动 Linux 服务器运维：意图识别 → 命令生成 → 安全分级审查 → SSH 执行 → 结果解读，让运维工作更安全、更高效。
             </p>
 
             <section class="section-card about-card update-card">
@@ -128,52 +128,52 @@ async function startDownload() {
                 <div class="section-title">核心能力</div>
                 <div class="capability-list">
                     <div class="capability-item">
-                        <div class="capability-icon">🤖</div>
+                        <div class="capability-icon">💬</div>
                         <div class="capability-info">
-                            <div class="capability-name">ReactAgent 架构</div>
-                            <div class="capability-desc">真正的“思考-行动-观察”思维链，支持 AI 根据任务自主决策与工具调用。</div>
+                            <div class="capability-name">自然语言运维</div>
+                            <div class="capability-desc">用日常语言描述运维需求，AI 自动识别意图并生成对应 Linux 命令。</div>
                         </div>
                     </div>
                     <div class="capability-item">
-                        <div class="capability-icon">🧠</div>
+                        <div class="capability-icon">🛡️</div>
                         <div class="capability-info">
-                            <div class="capability-name">多层记忆体系</div>
-                            <div class="capability-desc">整合原始、短期、长期记忆（摘要/抽象）与知识图谱，无感留存对话上下文。</div>
+                            <div class="capability-name">安全分级审查</div>
+                            <div class="capability-desc">命令执行前自动进行 forbidden / high / low / readonly 风险分级，高危操作需人工确认。</div>
                         </div>
                     </div>
                     <div class="capability-item">
-                        <div class="capability-icon">🛠️</div>
+                        <div class="capability-icon">🔐</div>
                         <div class="capability-info">
-                            <div class="capability-name">动态技能管理</div>
-                            <div class="capability-desc">通过 Markdown 定义与配套脚本轻松扩展 AI 技能，实现跨领域专业能力。</div>
+                            <div class="capability-name">SSH 安全执行</div>
+                            <div class="capability-desc">基于 SSH2 连接远程服务器，命令执行、结果回传全程可追溯。</div>
                         </div>
                     </div>
                     <div class="capability-item">
-                        <div class="capability-icon">🤝</div>
+                        <div class="capability-icon">📊</div>
                         <div class="capability-info">
-                            <div class="capability-name">多智能体协同</div>
-                            <div class="capability-desc">支持创建多个智能体实例与数据隔离，按场景切换并协同完成复杂任务。</div>
+                            <div class="capability-name">资产看板与监控</div>
+                            <div class="capability-desc">集中管理服务器资产，实时展示运行状态、监控采样与关键指标。</div>
                         </div>
                     </div>
                     <div class="capability-item">
-                        <div class="capability-icon">🔌</div>
+                        <div class="capability-icon">📝</div>
                         <div class="capability-info">
-                            <div class="capability-name">全场景场景接入</div>
-                            <div class="capability-desc">原生支持 Web、企业微信、微信扫码及飞书等多平台消息互联互通。</div>
+                            <div class="capability-name">全链路审计</div>
+                            <div class="capability-desc">会话、命令、执行结果与操作人全程记录，满足运维合规与回溯需求。</div>
                         </div>
                     </div>
                     <div class="capability-item">
-                        <div class="capability-icon">📅</div>
+                        <div class="capability-icon">⚙️</div>
                         <div class="capability-info">
-                            <div class="capability-name">自主全时运行</div>
-                            <div class="capability-desc">AI 可自主维护备忘录、定时任务及记忆库自动整理，全天候响应。</div>
+                            <div class="capability-name">灵活模型配置</div>
+                            <div class="capability-desc">支持 OpenAI 兼容大模型接口；未配置 API Key 时自动回退本地规则引擎。</div>
                         </div>
                     </div>
                 </div>
             </section>
 
             <div class="about-footer-info">
-                <p>© 2026 Person-ai Open Source Team. Distributed under AGPL v3 License.</p>
+                <p>© 2026 Axiom-agent Open Source Team. Distributed under AGPL v3 License.</p>
             </div>
             <div class="about-actions">
                 <el-button type="danger" plain @click="emit('logout')">

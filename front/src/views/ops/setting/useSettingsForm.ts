@@ -24,6 +24,9 @@ export type SettingsForm = {
     sessionShortSize: number
     sessionMaxWindowToken: number
     reactMaxLoopToken: number
+    opsInspectionEnabled: boolean
+    opsInspectionTimeoutMin: number
+    opsInspectionAutoAlert: boolean
 }
 
 export interface UseSettingsFormOptions {
@@ -54,6 +57,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         sessionShortSize: 12,
         sessionMaxWindowToken: 10000,
         reactMaxLoopToken: 10000,
+        opsInspectionEnabled: true,
+        opsInspectionTimeoutMin: 30,
+        opsInspectionAutoAlert: true,
     })
 
     const applySettingsFormPatch = (patch: Partial<SettingsForm>) => {
@@ -210,6 +216,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 sessionShortSize: Number(configMap['sessionShortSize']) || 12,
                 sessionMaxWindowToken: Number(configMap['sessionMaxWindowToken']) || 10000,
                 reactMaxLoopToken: Number(configMap['reactMaxLoopToken']) || 10000,
+                opsInspectionEnabled: configMap['opsInspectionEnabled'] !== 'false',
+                opsInspectionTimeoutMin: Number(configMap['opsInspectionTimeoutMin']) || 30,
+                opsInspectionAutoAlert: configMap['opsInspectionAutoAlert'] !== 'false',
             }
             syncSelectedChatModel()
             applyEmbeddingVendor()
@@ -270,6 +279,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     ElMessage.warning('ReAct 循环最大 Token 数必须大于 0')
                     return
                 }
+                if (!settingsForm.value.opsInspectionTimeoutMin || settingsForm.value.opsInspectionTimeoutMin < 1) {
+                    ElMessage.warning('巡检任务执行超时时间必须大于 0')
+                    return
+                }
             }
 
             saving.value = true
@@ -323,7 +336,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     sessionMinOriWindowSize: settingsForm.value.sessionMinOriWindowSize,
                     sessionShortSize: settingsForm.value.sessionShortSize,
                     sessionMaxWindowToken: settingsForm.value.sessionMaxWindowToken,
-                    reactMaxLoopToken: settingsForm.value.reactMaxLoopToken
+                    reactMaxLoopToken: settingsForm.value.reactMaxLoopToken,
+                    opsInspectionEnabled: settingsForm.value.opsInspectionEnabled,
+                    opsInspectionTimeoutMin: settingsForm.value.opsInspectionTimeoutMin,
+                    opsInspectionAutoAlert: settingsForm.value.opsInspectionAutoAlert,
                 })
             }
 

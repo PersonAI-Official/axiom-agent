@@ -18,6 +18,9 @@ export const mockConfigList = [
     { id: '6', configKey: 'modelVendor', configValue: 'server_remote' },
     { id: '7', configKey: 'embeddingVendor', configValue: 'server_remote' },
     { id: '8', configKey: 'systemId', configValue: 'mock-system-id' },
+    { id: '29', configKey: 'opsInspectionEnabled', configValue: 'true' },
+    { id: '30', configKey: 'opsInspectionTimeoutMin', configValue: '30' },
+    { id: '31', configKey: 'opsInspectionAutoAlert', configValue: 'true' },
 ]
 
 export const mockChatModels = [

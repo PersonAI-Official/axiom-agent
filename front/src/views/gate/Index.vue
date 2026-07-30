@@ -34,16 +34,16 @@ const router = useRouter()
 
 const brandPoints = [
     {
-        title: '多智能体协同',
-        text : '在图形化画布上自由编排多个智能体的角色、关系与协作方式。'
+        title: '自然语言运维',
+        text : '用对话描述运维意图，自动识别并生成对应的 Linux 命令，无需记忆复杂指令。'
     },
     {
-        title: '分层记忆系统',
-        text : '原始 / 即时 / 短期 / 长期四级记忆，本地化持久存储，确保信息可追溯。'
+        title: '安全分级审查',
+        text : '命令按只读 / 低风险 / 高风险 / 禁止四级风险审查，危险操作先确认再执行。'
     },
     {
-        title: '技能与定时任务',
-        text : '自定义技能动态扩展能力，配合计划任务，让智能体主动思考。'
+        title: '资产监控与审计',
+        text : '服务器资产看板、运行状态监控与全程操作审计，运维过程清晰可追溯。'
     }
 ]
 
@@ -178,7 +178,7 @@ const loadClientAuthConfig = async () => {
     try {
         const serverAuthStatus = await $api.serverAuth.getStatus()
         const rawBaseUrl = String(serverAuthStatus?.baseUrl || '')
-        const missingConfigFields = rawBaseUrl ? [] : ['server_auth_base_url']
+        const missingConfigFields = rawBaseUrl ? [] : ['serverUrl']
 
         clientAuthConfig.value = {
             configured: missingConfigFields.length === 0,
@@ -205,7 +205,7 @@ const loadClientAuthConfig = async () => {
             clientName: '',
             authorizedClientId: '',
             authorizedClientName: '',
-            missingConfigFields: ['server_auth_base_url']
+            missingConfigFields: ['serverUrl']
         }
     } finally {
         authLoading.value = false
@@ -294,7 +294,7 @@ const handleStartClientAuth = async () => {
         clientSessionId.value = session.sessionId
         pollingClientSession.value = true
 
-        const win = await openExternalUrl(loginUrl, 'person-ai-client-auth')
+        const win = await openExternalUrl(loginUrl, 'axiom-agent-client-auth')
         if (!win) {
             // Tauri 环境下 openExternalUrl 返回 null（系统浏览器无法获取窗口引用），属正常情况
             // 浏览器环境下返回 null 表示被弹窗拦截器拦截
@@ -382,10 +382,10 @@ onBeforeUnmount(() => {
         <div class="gate-shell">
             <section class="brand-panel">
                 <div class="brand-header">
-                    <img class="brand-logo" src="/person-ai-logo.png" alt="Person-Ai" />
+                    <img class="brand-logo" src="/logo.png" alt="Axiom Agent" />
                     <div>
-                        <div class="brand-name">Person-Ai</div>
-                        <div class="brand-tagline">基于 ReactAgent 架构的个人 AI 助手系统，让智能体真正成为你的数字分身。</div>
+                        <div class="brand-name">Axiom Agent</div>
+                        <div class="brand-tagline">Linux 服务器运维智能体，用自然语言对话驱动运维：意图识别、命令生成、安全审查、SSH 执行与结果解读一气呵成。</div>
                     </div>
                 </div>
                 <div class="brand-points">
@@ -418,8 +418,7 @@ onBeforeUnmount(() => {
                     <div class="gate-meta-item">服务端地址：{{ clientAuthConfig.baseUrl || '未配置' }}</div>
                 </div>
                 <div v-if="missingConfigLabel" class="gate-warning">
-                    缺少配置项：{{ missingConfigLabel }}。请先在 Spring Boot 配置文件中补充
-                    `person.ai.server-auth.base-url` 或环境变量 `PERSON_AI_SERVER_AUTH_BASE_URL`，其值应指向授权服务根地址或 `/api/v1`。
+                    缺少配置项：{{ missingConfigLabel }}。请先在后端系统配置中补充服务端地址（配置键 `serverUrl`），其值应指向授权服务根地址或 `/api/v1`。
                 </div>
                 <div class="gate-agreement">
                     <el-checkbox v-model="agreementChecked">我已阅读并同意</el-checkbox>

@@ -9,8 +9,8 @@ defineEmits<{
 <template>
     <header class="ops-header">
         <div class="header-brand">
-            <span class="brand-mark">P</span>
-            <h1 class="title">Person-AI 服务器运维</h1>
+            <span class="brand-mark">A</span>
+            <h1 class="title">Axiom Agent 服务器运维</h1>
         </div>
         <div class="header-actions">
             <ElButton @click="$emit('open-settings')">

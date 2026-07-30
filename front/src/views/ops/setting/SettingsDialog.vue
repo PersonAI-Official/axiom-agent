@@ -366,6 +366,8 @@ const close = () => {
 
     .inline-hint {
         margin-top: 0;
+        font-size: 12px;
+        color: rgba(var(--app-text-rgb), 0.48);
     }
 
     .el-form-item {

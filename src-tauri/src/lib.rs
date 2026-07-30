@@ -66,10 +66,19 @@ fn days_to_date(days: u64) -> (u64, u64, u64) {
     (y, m as u64 + 1, remaining + 1)
 }
 
-fn get_project_root() -> std::path::PathBuf {
+/// 解析安装/项目根目录：系统生成文件（db、皮肤、工作空间、日志等）统一放在其 `data/` 下。
+///
+/// - exe 同级已存在 `resources/` 或 `data/` → exe 目录（打包/安装环境）
+/// - exe 位于 cargo `target/` 构建输出内（target/{debug,release}[/deps]）→ 项目根（开发环境）
+/// - 其余情况一律以 exe 所在目录为安装目录，绝不回退到编译期路径
+///   （`CARGO_MANIFEST_DIR` 是构建机路径，在安装包用户机器上不存在）
+pub(crate) fn get_project_root() -> std::path::PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             if exe_dir.join("resources").exists() || exe_dir.join("data").exists() {
+                return exe_dir.to_path_buf();
+            }
+            if !is_cargo_target_dir(exe_dir) {
                 return exe_dir.to_path_buf();
             }
         }
@@ -78,6 +87,20 @@ fn get_project_root() -> std::path::PathBuf {
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// 判断目录是否位于 cargo `target/` 构建输出内（向上最多查两级，
+/// 覆盖 target/debug、target/release、target/debug/deps 等布局）
+fn is_cargo_target_dir(dir: &std::path::Path) -> bool {
+    let mut current = Some(dir);
+    for _ in 0..2 {
+        match current {
+            Some(p) if p.file_name() == Some(std::ffi::OsStr::new("target")) => return true,
+            Some(p) => current = p.parent(),
+            None => return false,
+        }
+    }
+    false
 }
 
 fn get_log_dir() -> Option<std::path::PathBuf> {
@@ -188,6 +211,30 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         app_log("数据库初始化完成，user_version=12");
     }
 
+    // 存量库幂等补列（init.sql 为单一基线，新增字段在此对老库生效）
+    ensure_column(conn, "ops_chat_session", "archived", "INTEGER NOT NULL DEFAULT 0")?;
+
+    Ok(())
+}
+
+/// 幂等为已存在的表补列：列缺失时 ALTER TABLE ADD COLUMN，已存在则跳过
+fn ensure_column(
+    conn: &crab_storage::Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> crab_storage::Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .any(|name| name.map(|n| n == column).unwrap_or(false));
+    if !exists {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {} ADD COLUMN {} {}",
+            table, column, definition
+        ))?;
+        app_log(&format!("表 {} 补充列 {} 完成", table, column));
+    }
     Ok(())
 }
 
@@ -344,6 +391,20 @@ pub fn run() {
                                         tracing::info!("触发 AI 自维护任务: {}", task_name);
                                         return;
                                     }
+                                    // 读取全局巡检开关（默认开启）
+                                    let state = app.state::<config::AppState>();
+                                    let inspection_enabled = state
+                                        .get_config_value("opsInspectionEnabled")
+                                        .await
+                                        .map(|v| v == "true")
+                                        .unwrap_or(true);
+                                    if !inspection_enabled {
+                                        tracing::info!(
+                                            "定时巡检全局开关已关闭，跳过任务: {}",
+                                            task_name
+                                        );
+                                        return;
+                                    }
                                     let content = match schedule_task_mapper
                                         .get_by_id(&task_id)
                                         .await
@@ -382,22 +443,41 @@ pub fn run() {
                                         task_name,
                                         quest_id
                                     );
-                                    let state = app.state::<config::AppState>();
-                                    if let Err(e) = commands::ops::run_ops_agent_quest(
-                                        app.clone(),
-                                        state.inner(),
-                                        quest_id,
-                                        title,
-                                        content,
-                                        "agent-cron",
+                                    let timeout_min = state
+                                        .get_config_value("opsInspectionTimeoutMin")
+                                        .await
+                                        .and_then(|v| v.parse::<i32>().ok())
+                                        .unwrap_or(30)
+                                        .max(1) as u64;
+                                    if let Err(e) = tokio::time::timeout(
+                                        std::time::Duration::from_secs(timeout_min * 60),
+                                        commands::ops::run_ops_agent_quest(
+                                            app.clone(),
+                                            state.inner(),
+                                            quest_id,
+                                            title,
+                                            content,
+                                            "agent-cron",
+                                        ),
                                     )
                                     .await
                                     {
-                                        tracing::warn!(
-                                            "定时巡检任务 {} 驱动失败: {}",
-                                            task_id,
-                                            e
-                                        );
+                                        match e {
+                                            Ok(inner_err) => {
+                                                tracing::warn!(
+                                                    "定时巡检任务 {} 驱动失败: {}",
+                                                    task_id,
+                                                    inner_err
+                                                );
+                                            }
+                                            Err(_) => {
+                                                tracing::warn!(
+                                                    "定时巡检任务 {} 执行超时（{} 分钟），已终止",
+                                                    task_id,
+                                                    timeout_min
+                                                );
+                                            }
+                                        }
                                     }
                                 });
                             }

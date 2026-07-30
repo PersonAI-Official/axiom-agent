@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { isTauri, desktopReadyPromise } from '@/utils/tauri'
-import TitleBar from '@/components/TitleBar.vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 
 // Tauri 模式下后端未就绪时显示旋转等待页；浏览器模式直接就绪
@@ -38,7 +37,6 @@ const startResize = async (direction: string) => {
             <div class="resize-corner resize-corner--bl" @mousedown="startResize('south-west')" />
             <div class="resize-corner resize-corner--br" @mousedown="startResize('south-east')" />
         </template>
-        <TitleBar v-if="isTauri" />
         <!-- Tauri 模式后端启动中显示旋转等待页 -->
         <div v-if="isTauri && !ready" class="startup-loading">
             <div class="startup-spinner" />
@@ -59,7 +57,7 @@ body {
 }
 
 body:has(#app.app-desktop) {
-    --title-bar-height: 32px;
+    --title-bar-height: 0px;
 }
 
 html,
@@ -113,9 +111,9 @@ body,
     flex-direction: column;
     height: 100vh;
     overflow: hidden;
-    --title-bar-height: 32px;
+    --title-bar-height: 0px;
 
-    :deep(> *:not(.title-bar)) {
+    :deep(> *) {
         flex: 1;
         overflow: hidden;
         min-height: 0;

@@ -260,6 +260,7 @@ CREATE TABLE IF NOT EXISTS `ops_chat_session` (
     `id` VARCHAR(60) PRIMARY KEY,              -- 与 quest_info.id 一致
     `title` VARCHAR(300) NOT NULL DEFAULT '新会话',
     `server_ids` VARCHAR(2000) NOT NULL DEFAULT '', -- 目标服务器 id，逗号分隔
+    `archived` INTEGER NOT NULL DEFAULT 0,       -- 是否已归档：0 否 / 1 是
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -336,6 +337,7 @@ INSERT INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, 
 ('9', 'embeddingModelUrl', '', '嵌入模型模型API基础地址', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('10', 'baseUrl', '', '项目基础访问地址', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('11', 'reactMaxIterations', '100', 'ReAct迭代次数上限', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('14', 'userAgreementAccepted', 'false', '是否已同意用户协议', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('16', 'sessionMinOriWindowSize', '3', '会话历史窗口原始记录最小值', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('17', 'sessionShortSize', '10', '短期记忆会话个数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('18', 'sessionMaxWindowToken', '50000', '会话最大 token 数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
@@ -346,4 +348,11 @@ INSERT INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, 
 ('25', 'opsCollectIntervalSec', '60', '运维指标采集间隔（秒，10-3600）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('26', 'workspacePath', '', '运维助手工作空间路径（启动初始化时填充）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('27', 'soulContent', '', '运维助手灵魂内容（启动初始化时从 resources/ai/ops/soul.txt 填充）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('28', 'agentInitialized', 'false', '运维助手是否已完成初始化', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+('28', 'agentInitialized', 'false', '运维助手是否已完成初始化', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('29', 'opsMetricRetentionHours', '24', '服务器指标明细保留时长（小时）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('30', 'opsAlertCpuThreshold', '90', 'CPU告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('31', 'opsAlertMemoryThreshold', '85', '内存告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('32', 'opsAlertDiskThreshold', '85', '磁盘告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('33', 'opsAlertOfflineFailCount', '3', '连续采样失败次数，达到判定主机失联', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('34', 'opsAnalyzeDebounceMin', '30', '告警自动排查防抖窗口（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('35', 'opsAnalyzeConcurrency', '2', '告警自动排查并发上限', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);

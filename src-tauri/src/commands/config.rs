@@ -22,6 +22,9 @@ pub struct UpdateSystemConfigVo {
     pub session_max_window_token: Option<i32>,
     pub react_max_loop_token: Option<i32>,
     pub user_agreement: Option<String>,
+    pub ops_inspection_enabled: Option<bool>,
+    pub ops_inspection_timeout_min: Option<i32>,
+    pub ops_inspection_auto_alert: Option<bool>,
 }
 
 /// 嵌入模型配置（对应 Java `EmbeddingConfigVo`）
@@ -130,6 +133,15 @@ pub async fn update_system_config(
     }
     if let Some(val) = config.user_agreement {
         upsert_config(&state, "userAgreement", &val).await?;
+    }
+    if let Some(val) = config.ops_inspection_enabled {
+        upsert_config(&state, "opsInspectionEnabled", if val { "true" } else { "false" }).await?;
+    }
+    if let Some(val) = config.ops_inspection_timeout_min {
+        upsert_config(&state, "opsInspectionTimeoutMin", &val.to_string()).await?;
+    }
+    if let Some(val) = config.ops_inspection_auto_alert {
+        upsert_config(&state, "opsInspectionAutoAlert", if val { "true" } else { "false" }).await?;
     }
     // 刷新缓存
     state.refresh_config_cache().await;

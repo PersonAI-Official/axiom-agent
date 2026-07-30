@@ -8,14 +8,10 @@ use crab_storage::DbPool;
 use crate::config::AppState;
 
 pub fn get_project_root() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            if exe_dir.join("resources").exists() || exe_dir.join("data").exists() {
-                return exe_dir.to_path_buf();
-            }
-        }
-    }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    // 与 GUI 入口共用同一份解析逻辑：安装环境下始终以 exe 所在目录为安装目录，
+    // 系统生成文件（db、皮肤、工作空间、日志等）统一落在其 `data/` 下，
+    // 不再回退到当前工作目录（CLI 可从任意目录调用）
+    crate::get_project_root()
 }
 
 pub fn init_cli_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {

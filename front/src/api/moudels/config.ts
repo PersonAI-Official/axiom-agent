@@ -68,6 +68,9 @@ const config = {
         sessionMaxWindowToken,
         reactMaxLoopToken,
         userAgreementAccepted,
+        opsInspectionEnabled,
+        opsInspectionTimeoutMin,
+        opsInspectionAutoAlert,
         params = {},
         config: _config = {}
     } = {}) {
@@ -80,6 +83,9 @@ const config = {
                 sessionMaxWindowToken,
                 reactMaxLoopToken,
                 userAgreement: userAgreementAccepted,
+                opsInspectionEnabled,
+                opsInspectionTimeoutMin,
+                opsInspectionAutoAlert,
             },
             ...params,
         })
