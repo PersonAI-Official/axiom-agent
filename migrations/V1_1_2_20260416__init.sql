@@ -1,3 +1,11 @@
+-- ============================================================
+-- 纯服务器运维（ops）转型基线
+-- 本迁移为转型后的基线 schema：A2A / 多通道 / MCP / CodeGraph /
+-- 技能 / 待办 等非运维功能的表与种子已移除。
+-- 由旧版本（free 模式）升级的数据库不在本基线兼容范围内，
+-- 请使用全新数据目录初始化。
+-- ============================================================
+
 -- 智能体基础信息表
 CREATE TABLE IF NOT EXISTS `ai_agent` (
     `id` VARCHAR(60) PRIMARY KEY,
@@ -28,21 +36,6 @@ CREATE TABLE IF NOT EXISTS `ai_agent_relation` (
 );
 
 CREATE INDEX IF NOT EXISTS `idx_ai_agent_relation_source` ON `ai_agent_relation` (`source_agent_id`);
-
--- A2A 智能体信息表
--- 用于存储智能体的基础信息与接入信息（本地/naocs/remote）。
-CREATE TABLE IF NOT EXISTS `a2a_agent_info` (
-    `id` VARCHAR(60) PRIMARY KEY, -- 智能体ID
-    `name` VARCHAR(300) NOT NULL, -- 智能体名称
-    `description` VARCHAR(1000), -- 智能体描述
-    `skills` TEXT, -- 技能信息(JSON)
-    `source_type` VARCHAR(30) NOT NULL DEFAULT 'local', -- 来源类型(local、naocs、remote)
-    `agent_card_url` VARCHAR(1000), -- 智能体卡片URL
-    `chat_url` VARCHAR(1000), -- 对话URL
-    `api_key` TEXT, -- API Key
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP, -- 创建时间
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 修改时间
-);
 
 -- 原始记忆表 (Raw Memory)
 -- 存储未经处理的原始对话记录，包含完整的对话信息和元数据。
@@ -181,8 +174,8 @@ CREATE TABLE IF NOT EXISTS `sub_agent` (
     `chat_url` VARCHAR(1000), -- 对话URL（远程使用）
     `agent_card_url` VARCHAR(1000), -- 智能体卡片URL（远程使用）
     `friend_impression` VARCHAR(1000), -- 好友印象
-    `skills_content` TEXT, -- 技能内容
-    `tool_categories` TEXT, -- 工具集编码(JSON数组格式，如 ["SKILL_READ", "GRAPH_READ"])
+    `skills_content` TEXT, -- 技能内容（历史字段，保留兼容）
+    `tool_categories` TEXT, -- 工具集编码(JSON数组格式，如 ["GRAPH_READ", "OPS_SERVER"])
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP, -- 创建时间
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 更新时间
 );
@@ -199,25 +192,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS `entities_vec` USING vec0(
     id TEXT PRIMARY KEY,
     embedding float[1024]
 );
-
--- 待办事项表 (Todo Item)
--- 存储智能体的待办事项信息
-CREATE TABLE IF NOT EXISTS `todo_item` (
-    `id` VARCHAR(60) PRIMARY KEY, -- 主键ID
-    `agent_id` VARCHAR(60) NOT NULL DEFAULT 'default', -- 智能体ID
-    `title` VARCHAR(300) NOT NULL, -- 待办标题
-    `description` VARCHAR(1000), -- 描述
-    `status` VARCHAR(20) NOT NULL DEFAULT 'pending', -- 状态：pending/in_progress/completed
-    `sort_order` INTEGER DEFAULT 0, -- 排序号
-    `workspace_id` VARCHAR(60) DEFAULT NULL, -- 工作空间ID
-    `quest_id` VARCHAR(60) DEFAULT NULL, -- 任务ID
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP, -- 创建时间
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 更新时间
-);
-
-CREATE INDEX IF NOT EXISTS `idx_todo_item_agent_id` ON `todo_item` (`agent_id`);
-CREATE INDEX IF NOT EXISTS `idx_todo_item_workspace_id` ON `todo_item` (`workspace_id`);
-CREATE INDEX IF NOT EXISTS `idx_todo_item_quest_id` ON `todo_item` (`quest_id`);
 
 -- 定时任务表 (Schedule Task)
 -- 存储智能体的定时任务信息
@@ -237,65 +211,6 @@ CREATE TABLE IF NOT EXISTS `schedule_task` (
 CREATE INDEX IF NOT EXISTS `idx_schedule_task_agent_id` ON `schedule_task` (`agent_id`);
 CREATE INDEX IF NOT EXISTS `idx_schedule_task_workspace_id` ON `schedule_task` (`workspace_id`);
 CREATE INDEX IF NOT EXISTS `idx_schedule_task_quest_id` ON `schedule_task` (`quest_id`);
-
--- 技能表 (Skill)
--- 存储智能体可用的技能信息
-CREATE TABLE IF NOT EXISTS `skill` (
-    `id` VARCHAR(60) PRIMARY KEY, -- 主键ID
-    `agent_id` VARCHAR(60) NOT NULL DEFAULT 'default', -- 智能体ID
-    `name` VARCHAR(300) NOT NULL, -- 技能名称
-    `description` VARCHAR(1000), -- 技能描述
-    `content` TEXT, -- 技能内容
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP, -- 创建时间
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 更新时间
-);
-
-CREATE INDEX IF NOT EXISTS `idx_skill_agent_id` ON `skill` (`agent_id`);
-
--- 技能全文检索虚拟表（trigram，运行时由 libsimple jieba 增强中文分词）
-CREATE VIRTUAL TABLE IF NOT EXISTS `skill_fts` USING fts5(
-    id UNINDEXED, agent_id UNINDEXED, fts_content,
-    tokenize = 'trigram'
-);
-
--- 技能资源表 (Skill Resource)
--- 存储技能关联的资源文件信息
-CREATE TABLE IF NOT EXISTS `skill_resource` (
-    `id` VARCHAR(60) PRIMARY KEY, -- 主键ID
-    `skill_id` VARCHAR(60) NOT NULL, -- 关联技能ID
-    `name` VARCHAR(300) NOT NULL, -- 资源名称（如果type=1，需包含文件后缀）
-    `type` INTEGER DEFAULT 0, -- 资源类型(0-目录, 1-文件)
-    `content` TEXT, -- 资源内容（小型资源可直接存储）
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP, -- 创建时间
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 更新时间
-);
-
-CREATE INDEX IF NOT EXISTS `idx_skill_resource_skill_id` ON `skill_resource` (`skill_id`);
-CREATE INDEX IF NOT EXISTS `idx_skill_resource_type` ON `skill_resource` (`skill_id`, `type`);
-
--- 技能向量表
-CREATE VIRTUAL TABLE IF NOT EXISTS `skill_vec` USING vec0(
-    id TEXT PRIMARY KEY,
-    embedding float[1024]
-);
-
--- 多通道表 (Channel)
--- 存储智能体的多通道配置信息
-CREATE TABLE IF NOT EXISTS `channel` (
-    `id` VARCHAR(60) PRIMARY KEY, -- 主键ID
-    `agent_id` VARCHAR(60) NOT NULL DEFAULT 'default', -- 智能体ID
-    `name` VARCHAR(300) NOT NULL, -- 通道名称
-    `type` VARCHAR(100) NOT NULL, -- 通道类型(web/wechat/discord/telegram/slack/email/sms)
-    `description` VARCHAR(1000), -- 通道描述
-    `config` TEXT, -- 通道配置(JSON格式)
-    `enabled` INTEGER DEFAULT 1, -- 是否启用(0-禁用, 1-启用)
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP, -- 创建时间
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 更新时间
-);
-
-CREATE INDEX IF NOT EXISTS `idx_channel_agent_id` ON `channel` (`agent_id`);
-CREATE INDEX IF NOT EXISTS `idx_channel_type` ON `channel` (`agent_id`, `type`);
-CREATE INDEX IF NOT EXISTS `idx_channel_enabled` ON `channel` (`agent_id`, `enabled`);
 
 -- ============================================
 -- 工作空间信息表
@@ -345,114 +260,6 @@ CREATE INDEX IF NOT EXISTS `idx_event_record_workspace_id` ON `event_record` (`w
 CREATE INDEX IF NOT EXISTS `idx_event_record_quest_id` ON `event_record` (`quest_id`);
 
 -- ============================================
--- MCP Server 配置表
--- 存储 MCP (Model Context Protocol) 外部服务器连接配置
--- ============================================
-CREATE TABLE IF NOT EXISTS `mcp_server` (
-    `id` VARCHAR(60) PRIMARY KEY, -- 主键ID
-    `name` VARCHAR(300) NOT NULL, -- 服务器名称
-    `description` VARCHAR(1000), -- 服务器描述
-    `transport_type` VARCHAR(20) NOT NULL DEFAULT 'stdio', -- 传输类型(stdio/http)
-    `command` VARCHAR(1000), -- 启动命令(stdio 类型)
-    `args_json` TEXT, -- 命令参数(JSON 数组, stdio 类型)
-    `env_json` TEXT, -- 环境变量(JSON 对象, stdio 类型)
-    `url` VARCHAR(1000), -- 服务地址(http 类型)
-    `headers_json` TEXT, -- 请求头(JSON 对象, http 类型)
-    `enabled` INTEGER DEFAULT 1, -- 是否启用(0-禁用, 1-启用)
-    `oauth_enabled` INTEGER NOT NULL DEFAULT 0, -- 是否启用 OAuth 授权(0-否, 1-是, http 类型)
-    `timeout_secs` INTEGER DEFAULT 60, -- 调用超时时间(秒)
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP, -- 创建时间
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 更新时间
-);
-
-CREATE INDEX IF NOT EXISTS `idx_mcp_server_enabled` ON `mcp_server` (`enabled`);
-
--- ============================================
--- 代码知识图谱（CodeGraph）表结构
--- 设计文档：docs/代码知识图谱实施计划.md v1.3 第 4.1 / 4.2 节
--- 表名前缀 code_graph_；符号/关系 id 为确定性 sha256 哈希（由调用方生成，见文档 4.0）
--- 依赖扩展：FTS5（内置）、sqlite-vec（vec0）、libsimple（jieba 分词），须在扩展加载后执行
--- ============================================
-
--- 文件索引：记录每个文件的解析状态与指纹
-CREATE TABLE IF NOT EXISTS `code_graph_files` (
-    `id`            TEXT PRIMARY KEY,
-    `workspace_id`  TEXT NOT NULL,
-    `file_path`     TEXT NOT NULL,          -- 相对 workspace 的路径
-    `language`      TEXT,                   -- rust/typescript/vue/...
-    `content_hash`  TEXT,                   -- 文件内容 sha256，增量去重
-    `mtime`         INTEGER,                -- 文件修改时间（秒；低精度仅用于粗筛，最终以 content_hash 为准）
-    `symbol_count`  INTEGER DEFAULT 0,
-    `status`        TEXT DEFAULT 'indexed',  -- indexed / dirty / stale / failed
-    `error_msg`     TEXT,
-    `indexed_at`    TEXT,
-    `updated_at`    TEXT,
-    UNIQUE(`workspace_id`, `file_path`)
-);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_files_workspace` ON `code_graph_files` (`workspace_id`);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_files_dirty` ON `code_graph_files` (`workspace_id`, `status`);
-
--- 符号节点：函数/类/方法/字段/模块/文件
--- id 为确定性哈希：sha256(workspace_id : file_path : qualified_name : symbol_type) 前 32 位 hex
-CREATE TABLE IF NOT EXISTS `code_graph_symbols` (
-    `id`             TEXT PRIMARY KEY,
-    `workspace_id`   TEXT NOT NULL,
-    `file_id`        TEXT NOT NULL,
-    `file_path`      TEXT NOT NULL,
-    `symbol_type`    TEXT NOT NULL,          -- file/module/class/function/method/field
-    `name`           TEXT NOT NULL,          -- 短名
-    `qualified_name` TEXT NOT NULL,          -- 全限定名（含模块/类路径）
-    `start_line`     INTEGER NOT NULL,
-    `end_line`       INTEGER NOT NULL,
-    `start_col`      INTEGER,
-    `end_col`        INTEGER,
-    `signature`      TEXT,                   -- 函数签名 / 类声明头
-    `doc`            TEXT,                   -- 文档注释
-    `fts_content`    TEXT,                   -- 供 FTS 索引的拼接文本
-    `embedding`      TEXT,                   -- JSON 数组字符串，异步回填，触发器同步到 vec
-    `updated_at`     TEXT,
-    FOREIGN KEY (`file_id`) REFERENCES `code_graph_files`(`id`) ON DELETE CASCADE,
-    UNIQUE(`workspace_id`, `file_path`, `qualified_name`, `symbol_type`)
-);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_symbols_workspace` ON `code_graph_symbols` (`workspace_id`);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_symbols_file` ON `code_graph_symbols` (`workspace_id`, `file_path`);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_symbols_name` ON `code_graph_symbols` (`workspace_id`, `name`);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_symbols_qualified` ON `code_graph_symbols` (`workspace_id`, `qualified_name`);
-
--- 关系边：调用/引用/导入/实现/包含
--- contain 仅表示 module→class→method 这类结构嵌套；文件→符号的归属直接用 code_graph_symbols.file_id，不写 contain 边
--- id 为确定性哈希：sha256(workspace_id : source_symbol_id : ref_type : target_name : line) 前 32 位 hex
-CREATE TABLE IF NOT EXISTS `code_graph_refs` (
-    `id`                 TEXT PRIMARY KEY,
-    `workspace_id`       TEXT NOT NULL,
-    `source_symbol_id`   TEXT NOT NULL,       -- 引用发起方符号
-    `target_symbol_id`   TEXT,                -- 解析后的目标符号（可空=未解析，回填机制见设计文档 4.0 / 5.2）
-    `target_name`        TEXT NOT NULL,       -- 原始引用名（用于回填解析）
-    `ref_type`           TEXT NOT NULL,       -- call/import/use/implement/contain
-    `file_path`          TEXT NOT NULL,
-    `line`               INTEGER NOT NULL,
-    `col`                INTEGER,
-    `updated_at`         TEXT,
-    FOREIGN KEY (`source_symbol_id`) REFERENCES `code_graph_symbols`(`id`) ON DELETE CASCADE,
-    UNIQUE(`workspace_id`, `source_symbol_id`, `ref_type`, `target_name`, `line`)
-);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_refs_source` ON `code_graph_refs` (`workspace_id`, `source_symbol_id`);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_refs_target` ON `code_graph_refs` (`workspace_id`, `target_symbol_id`);
-CREATE INDEX IF NOT EXISTS `idx_code_graph_refs_type` ON `code_graph_refs` (`workspace_id`, `ref_type`);
-
--- 全文检索虚拟表（trigram，运行时由 libsimple jieba 增强中文分词）
-CREATE VIRTUAL TABLE IF NOT EXISTS `code_graph_symbols_fts` USING fts5(
-    id UNINDEXED, workspace_id UNINDEXED, fts_content,
-    tokenize = 'trigram'
-);
-
--- 向量检索虚拟表（1024 维，id 拼接 workspace_id:symbol_id）
--- 注意：维度与 system_config 的 embeddingDimension 耦合，见设计文档 10.2 风险表
-CREATE VIRTUAL TABLE IF NOT EXISTS `code_graph_symbols_vec` USING vec0(
-    id TEXT PRIMARY KEY, embedding FLOAT[1024]
-);
-
--- ============================================
 -- Triggers for FTS Synchronization
 -- ============================================
 
@@ -486,52 +293,6 @@ WHEN new.embedding IS NOT NULL BEGIN
     INSERT INTO `entities_vec` (id, embedding) VALUES (new.agent_id || ':' || new.id, vec_f32(new.embedding));
 END;
 
--- 技能 FTS 同步触发器
-CREATE TRIGGER IF NOT EXISTS `skill_fts_ai` AFTER INSERT ON `skill` BEGIN
-    INSERT INTO `skill_fts` (id, agent_id, fts_content)
-    VALUES (new.id, new.agent_id, new.name || ' ' || IFNULL(new.description, ''));
-END;
-
-CREATE TRIGGER IF NOT EXISTS `skill_fts_ad` AFTER DELETE ON `skill` BEGIN
-    DELETE FROM `skill_fts` WHERE id = old.id AND agent_id = old.agent_id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS `skill_fts_au` AFTER UPDATE ON `skill` BEGIN
-    DELETE FROM `skill_fts` WHERE id = old.id AND agent_id = old.agent_id;
-    INSERT INTO `skill_fts` (id, agent_id, fts_content)
-    VALUES (new.id, new.agent_id, new.name || ' ' || IFNULL(new.description, ''));
-END;
-
--- FTS 同步触发器（对齐 kg_*）
-CREATE TRIGGER IF NOT EXISTS `code_graph_symbols_fts_ai` AFTER INSERT ON `code_graph_symbols` BEGIN
-    INSERT INTO `code_graph_symbols_fts` (id, workspace_id, fts_content)
-    VALUES (new.id, new.workspace_id, new.fts_content);
-END;
-CREATE TRIGGER IF NOT EXISTS `code_graph_symbols_fts_ad` AFTER DELETE ON `code_graph_symbols` BEGIN
-DELETE FROM `code_graph_symbols_fts` WHERE id = old.id AND workspace_id = old.workspace_id;
-END;
-CREATE TRIGGER IF NOT EXISTS `code_graph_symbols_fts_au` AFTER UPDATE ON `code_graph_symbols` BEGIN
-DELETE FROM `code_graph_symbols_fts` WHERE id = old.id AND workspace_id = old.workspace_id;
-INSERT INTO `code_graph_symbols_fts` (id, workspace_id, fts_content)
-VALUES (new.id, new.workspace_id, new.fts_content);
-END;
-
--- vec 同步触发器（含 NULL 守卫：embedding 为解析入库后异步回填，INSERT 时必为 NULL）
-CREATE TRIGGER IF NOT EXISTS `code_graph_symbols_vec_ai` AFTER INSERT ON `code_graph_symbols`
-WHEN new.embedding IS NOT NULL BEGIN
-    INSERT INTO `code_graph_symbols_vec` (id, embedding)
-    VALUES (new.workspace_id || ':' || new.id, vec_f32(new.embedding));
-END;
-CREATE TRIGGER IF NOT EXISTS `code_graph_symbols_vec_ad` AFTER DELETE ON `code_graph_symbols` BEGIN
-DELETE FROM `code_graph_symbols_vec` WHERE id = old.workspace_id || ':' || old.id;
-END;
-CREATE TRIGGER IF NOT EXISTS `code_graph_symbols_vec_au` AFTER UPDATE ON `code_graph_symbols`
-                                                                   WHEN new.embedding IS NOT NULL BEGIN
-DELETE FROM `code_graph_symbols_vec` WHERE id = old.workspace_id || ':' || old.id;
-INSERT INTO `code_graph_symbols_vec` (id, embedding)
-VALUES (new.workspace_id || ':' || new.id, vec_f32(new.embedding));
-END;
-
 -- ============================================
 -- 系统配置初始数据 (System Config)
 -- ============================================
@@ -552,7 +313,6 @@ INSERT INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, 
 ('17', 'sessionShortSize', '10', '短期记忆会话个数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('18', 'sessionMaxWindowToken', '50000', '会话最大 token 数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('19', 'serverurl', 'https://personai.chat/person-ai-index', '服务端基础地址', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('21', 'a2aEnabled', 'false', '是否启用A2A功能', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('22', 'reactMaxLoopToken', '10000', 'ReAct 循环中上下文最大 token 数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('23', 'modelMultimodal', 'false', '自定义模型是否支持多模态（图片理解）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('24', 'appVersion', '1.0.0', '当前系统版本号', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);

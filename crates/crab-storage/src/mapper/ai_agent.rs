@@ -217,19 +217,7 @@ impl AiAgentMapper for AiAgentMapperImpl {
                     rusqlite::params![agent_id],
                 )?;
                 conn.execute(
-                    "DELETE FROM skill WHERE agent_id = ?",
-                    rusqlite::params![agent_id],
-                )?;
-                conn.execute(
-                    "DELETE FROM todo_item WHERE agent_id = ?",
-                    rusqlite::params![agent_id],
-                )?;
-                conn.execute(
                     "DELETE FROM schedule_task WHERE agent_id = ?",
-                    rusqlite::params![agent_id],
-                )?;
-                conn.execute(
-                    "DELETE FROM channel WHERE agent_id = ?",
                     rusqlite::params![agent_id],
                 )?;
                 conn.execute(

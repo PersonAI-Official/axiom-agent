@@ -1,6 +1,6 @@
 -- 服务器运维模式（ops）数据层迁移
 -- 新增 5 张 ops_ 前缀表：服务器资产、指标采样、告警、运维会话绑定、审计日志
--- 另初始化 system_config 运维模式配置项（sceneMode 与采集/告警/排查参数）
+-- 另初始化 system_config 运维模式配置项（采集/告警/排查参数）
 -- 详见 docs/2026-07-29-服务器运维模式实施方案/02-数据库设计.md
 
 -- ─── ops_server（服务器资产表）───────────────────────────────
@@ -85,10 +85,9 @@ CREATE TABLE IF NOT EXISTS `ops_audit_log` (
 CREATE INDEX IF NOT EXISTS `idx_ops_audit_server` ON `ops_audit_log` (`server_id`, `create_time`);
 CREATE INDEX IF NOT EXISTS `idx_ops_audit_risk` ON `ops_audit_log` (`risk`, `status`);
 
--- ─── system_config 运维模式配置项（id 接续现有最大值 24）─────────
+-- ─── system_config 运维模式配置项（id 接续现有最大值 24；原 25 sceneMode 已随场景切换功能移除，应用固定 ops 模式）─────────
 -- INSERT OR IGNORE：重复迁移或用户已改过值时不覆盖（对标 V1_1_5）
 INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
-('25', 'sceneMode', 'free', '当前场景模式(free自由/ops服务器运维)', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('26', 'opsMetricIntervalSec', '60', '服务器指标采集间隔（秒）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('27', 'opsMetricRetentionHours', '24', '服务器指标明细保留时长（小时）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('28', 'opsAlertCpuThreshold', '90', 'CPU告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
