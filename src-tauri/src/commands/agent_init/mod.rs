@@ -2,9 +2,10 @@
 //!
 //! 对应 Java: `ChatAgent` 构造函数中的初始化流程：
 //! - 图谱初始化（固定节点 + 关系边 + embedding 向量）
-//! - 已存在智能体的默认配置补全（迁移兼容）
+//! - 默认配置补全（system_config 的 workspacePath）
 //!
-//! 注意：运维助手灵魂内容在创建时已从 resources/ai/ops/soul.txt 加载到配置表
+//! 注意：运维助手灵魂内容在 `ops::ensure_ops_assistant` 中从 resources/ai/ops/soul.txt
+//! 加载到 system_config 的 `soulContent`
 
 pub(crate) mod embedding;
 pub(crate) mod graph;
@@ -21,7 +22,7 @@ pub use embedding::{TauriEmbeddingProvider, ensure_embedder_identity};
 /// 初始化上下文，聚合所有初始化所需的 mapper 和路径
 pub struct AgentInitContext {
     pub agent_id: String,
-    pub ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
+    pub system_config_mapper: Arc<dyn SystemConfigMapper>,
     pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
     pub kg_entities_mapper: Arc<dyn KgEntitiesMapper>,
     pub kg_entity_content_mapper: Arc<dyn KgEntityContentMapper>,

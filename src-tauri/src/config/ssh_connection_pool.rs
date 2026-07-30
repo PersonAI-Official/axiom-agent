@@ -4,8 +4,8 @@
 //! `ssh2` 为同步 crate，所有 SSH 调用均通过 `tokio::task::spawn_blocking` 执行，
 //! 避免阻塞 tokio 运行时。
 //!
-//! 凭证流：`server_id` → `OpsServerMapper` 查连接信息 → `secret_key_id` →
-//! `SecretKeyMapper` 取密码/私钥（仅内存使用，不写日志、不落 ops_server 表）。
+//! 凭证流：`server_id` → `OpsServerMapper` 查连接信息 → `ops_server.credential`
+//! 直取密码/私钥（仅内存使用，不写日志）。
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -13,7 +13,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use crab_storage::{OpsServerMapper, OpsServerPo, SecretKeyMapper};
+use crab_storage::{OpsServerMapper, OpsServerPo};
 use serde::Serialize;
 use ssh2::Session;
 use tokio::sync::Mutex;
@@ -53,22 +53,19 @@ struct SshSessionHolder {
 pub struct SshConnectionPool {
     sessions: Arc<Mutex<HashMap<String, Arc<SshSessionHolder>>>>,
     ops_server_mapper: Arc<dyn OpsServerMapper>,
-    secret_key_mapper: Arc<dyn SecretKeyMapper>,
 }
 
 impl SshConnectionPool {
     pub fn new(
         ops_server_mapper: Arc<dyn OpsServerMapper>,
-        secret_key_mapper: Arc<dyn SecretKeyMapper>,
     ) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             ops_server_mapper,
-            secret_key_mapper,
         }
     }
 
-    /// 解析 server_id → (服务器连接信息, 凭证)
+    /// 解析 server_id → (服务器连接信息, 凭证)（凭证直存 ops_server.credential）
     async fn resolve(&self, server_id: &str) -> Result<(OpsServerPo, String), String> {
         let po = self
             .ops_server_mapper
@@ -76,16 +73,11 @@ impl SshConnectionPool {
             .await
             .map_err(|e| format!("查询服务器失败: {e}"))?
             .ok_or_else(|| "服务器不存在".to_string())?;
-        let secret_key_id = po
-            .secret_key_id
+        let credential = po
+            .credential
             .clone()
+            .filter(|c| !c.is_empty())
             .ok_or_else(|| "服务器未配置凭证".to_string())?;
-        let credential = self
-            .secret_key_mapper
-            .get_content_by_id(&secret_key_id)
-            .await
-            .map_err(|e| format!("查询凭证失败: {e}"))?
-            .ok_or_else(|| "凭证不存在或已被删除".to_string())?;
         Ok((po, credential))
     }
 

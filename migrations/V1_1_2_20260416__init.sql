@@ -1,32 +1,3 @@
--- ============================================================
--- 纯服务器运维（ops）模式基线 schema
--- 本迁移为唯一基线：包含全部业务表、ops 表、FTS/向量触发器与种子数据。
--- 历史功能（A2A / 多通道 / MCP / CodeGraph / 技能 / 待办 /
--- 多智能体关系）的表与字段已移除；由旧版本升级的数据库不在
--- 兼容范围内，请使用全新数据目录初始化。
--- ============================================================
-
--- 智能体基础信息表
-CREATE TABLE IF NOT EXISTS `ai_agent` (
-    `id` VARCHAR(60) PRIMARY KEY,
-    `name` VARCHAR(300) NOT NULL DEFAULT '',
-    `role_name` VARCHAR(300) NOT NULL,
-    `description` VARCHAR(1000),
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-
--- 智能体配置表
-CREATE TABLE IF NOT EXISTS `ai_agent_config` (
-    `id` VARCHAR(60) PRIMARY KEY,
-    `agent_id` VARCHAR(60) NOT NULL,
-    `config_key` VARCHAR(300) NOT NULL,
-    `config_value` TEXT,
-    `config_desc` VARCHAR(500),
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-
 -- 原始记忆表 (Raw Memory)
 -- 存储未经处理的原始对话记录，包含完整的对话信息和元数据。
 CREATE TABLE IF NOT EXISTS `raw_memory` (
@@ -149,21 +120,6 @@ CREATE TABLE IF NOT EXISTS `system_config` (
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 更新时间
 );
 
--- 多工作密钥表
-CREATE TABLE IF NOT EXISTS `mutil_work_secret_key` (
-    `id` VARCHAR(60) PRIMARY KEY,
-    `agent_id` VARCHAR(60) NOT NULL DEFAULT 'default',
-    `name` VARCHAR(300) NOT NULL,
-    `content` TEXT NOT NULL,
-    `description` VARCHAR(500),
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (`agent_id`, `name`)
-);
-
-CREATE INDEX IF NOT EXISTS `idx_mutil_work_secret_key_name` ON `mutil_work_secret_key` (`name`);
-CREATE INDEX IF NOT EXISTS `idx_mutil_work_secret_key_agent_id` ON `mutil_work_secret_key` (`agent_id`);
-
 -- 子智能体表 (Sub Agent)
 -- 存储虚拟子智能体信息（运维模式仅使用 virtual 类型）
 CREATE TABLE IF NOT EXISTS `sub_agent` (
@@ -209,19 +165,6 @@ CREATE TABLE IF NOT EXISTS `schedule_task` (
 CREATE INDEX IF NOT EXISTS `idx_schedule_task_agent_id` ON `schedule_task` (`agent_id`);
 CREATE INDEX IF NOT EXISTS `idx_schedule_task_workspace_id` ON `schedule_task` (`workspace_id`);
 CREATE INDEX IF NOT EXISTS `idx_schedule_task_quest_id` ON `schedule_task` (`quest_id`);
-
--- ============================================
--- 工作空间信息表
--- 存储智能体的工作空间信息，支持多工作空间隔离
--- ============================================
-CREATE TABLE IF NOT EXISTS `workspace_info` (
-    `id` VARCHAR(60) PRIMARY KEY,
-    `agent_id` VARCHAR(60) NOT NULL,
-    `name` VARCHAR(300) NOT NULL,
-    `absolute_path` VARCHAR(1000),
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS `idx_workspace_info_agent_id` ON `workspace_info` (`agent_id`);
 
 -- ============================================
 -- 任务信息表
@@ -270,7 +213,7 @@ CREATE TABLE IF NOT EXISTS `ops_server` (
     `port` INTEGER NOT NULL DEFAULT 22,        -- SSH 端口
     `username` VARCHAR(100) NOT NULL,          -- SSH 登录用户
     `auth_type` VARCHAR(20) NOT NULL DEFAULT 'password', -- password / private_key
-    `secret_key_id` VARCHAR(60),               -- 凭证引用 mutil_work_secret_key.id，密码/私钥不落本表
+    `credential` TEXT,                       -- SSH 凭证（密码或私钥明文，按 auth_type 解释；对外接口返回前脱敏置空）
     `distro` VARCHAR(200) NOT NULL DEFAULT '', -- 系统发行版（连接后自动识别）
     `tags` VARCHAR(500) NOT NULL DEFAULT '',   -- 标签，逗号分隔
     `location` VARCHAR(200) NOT NULL DEFAULT '',
@@ -399,4 +342,8 @@ INSERT INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, 
 ('19', 'serverUrl', 'https://personai.chat/person-ai-index', '服务端基础地址', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('22', 'reactMaxLoopToken', '10000', 'ReAct 循环中上下文最大 token 数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('23', 'modelMultimodal', 'false', '自定义模型是否支持多模态（图片理解）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('24', 'appVersion', '1.0.0', '当前系统版本号', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+('24', 'appVersion', '1.0.0', '当前系统版本号', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('25', 'opsCollectIntervalSec', '60', '运维指标采集间隔（秒，10-3600）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('26', 'workspacePath', '', '运维助手工作空间路径（启动初始化时填充）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('27', 'soulContent', '', '运维助手灵魂内容（启动初始化时从 resources/ai/ops/soul.txt 填充）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('28', 'agentInitialized', 'false', '运维助手是否已完成初始化', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);

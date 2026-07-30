@@ -22,7 +22,7 @@ use crab_serverapi::relay::{
     QuestSummary, RelayListener, ToolConfirmMessage, WorkspacesListMessage,
     WorkspaceSummary,
 };
-use crab_storage::{AiAgentPo, SystemConfigMapper};
+use crab_storage::SystemConfigMapper;
 use serde::Serialize;
 use tauri::Emitter;
 use tokio::sync::{mpsc, Mutex};
@@ -268,16 +268,11 @@ async fn relay_run_loop(
             inner.outbound_tx = Some(tx.clone());
         }
 
-        // 4. 发送 register
-        let agents = run_data
-            .ai_agent_mapper
-            .select_all()
-            .await
-            .unwrap_or_default();
-        let agent_pairs: Vec<(String, String)> = agents
-            .iter()
-            .map(|a: &AiAgentPo| (a.id.clone(), a.name.clone()))
-            .collect();
+        // 4. 发送 register（单智能体：内置「运维助手」常量）
+        let agent_pairs: Vec<(String, String)> = vec![(
+            crate::constants::OPS_AGENT_ID.to_string(),
+            crate::constants::OPS_AGENT_NAME.to_string(),
+        )];
         let register_json = relay::build_register(&device_name, &agent_pairs);
         let _ = tx.send(register_json).await;
 
@@ -502,38 +497,13 @@ impl RelayListener for RelayRuntimeListener {
     }
 
     async fn on_workspaces_list(&self, msg: WorkspacesListMessage) {
-        let workspaces = match &msg.agent_id {
-            Some(aid) if !aid.is_empty() => {
-                self.run_data
-                    .workspace_info_mapper
-                    .select_by_agent_id(aid)
-                    .await
-            }
-            _ => self.run_data.workspace_info_mapper.select_all().await,
-        }
-        .unwrap_or_default();
-
-        // 查询智能体名称映射
-        let agents = self
-            .run_data
-            .ai_agent_mapper
-            .select_all()
-            .await
-            .unwrap_or_default();
-        let agent_name_map: std::collections::HashMap<String, String> = agents
-            .iter()
-            .map(|a| (a.id.clone(), a.name.clone()))
-            .collect();
-
-        let summaries: Vec<WorkspaceSummary> = workspaces
-            .iter()
-            .map(|w| WorkspaceSummary {
-                workspace_id: w.id.clone(),
-                name: w.name.clone(),
-                agent_id: w.agent_id.clone(),
-                agent_name: agent_name_map.get(&w.agent_id).cloned().unwrap_or_default(),
-            })
-            .collect();
+        // 单工作空间：常量 id/名称（workspace_info 表已移除）
+        let summaries: Vec<WorkspaceSummary> = vec![WorkspaceSummary {
+            workspace_id: crate::constants::OPS_WORKSPACE_ID.to_string(),
+            name: crate::constants::OPS_WORKSPACE_NAME.to_string(),
+            agent_id: crate::constants::OPS_AGENT_ID.to_string(),
+            agent_name: crate::constants::OPS_AGENT_NAME.to_string(),
+        }];
         let result = relay::build_workspaces_list_result(&msg.req_id, &summaries);
         let _ = self.tx.send(result).await;
     }
@@ -757,7 +727,7 @@ async fn handle_quest_new(
             .await;
     let init_ctx = AgentInitContext {
         agent_id: agent_id.clone(),
-        ai_agent_config_mapper: run_data.ai_agent_config_mapper.clone(),
+        system_config_mapper: run_data.system_config_mapper.clone(),
         app_metadata_mapper: run_data.app_metadata_mapper.clone(),
         kg_entities_mapper: run_data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: run_data.kg_entity_content_mapper.clone(),
@@ -1000,7 +970,7 @@ async fn handle_chat_send(
             .await;
     let init_ctx = AgentInitContext {
         agent_id: agent_id.clone(),
-        ai_agent_config_mapper: run_data.ai_agent_config_mapper.clone(),
+        system_config_mapper: run_data.system_config_mapper.clone(),
         app_metadata_mapper: run_data.app_metadata_mapper.clone(),
         kg_entities_mapper: run_data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: run_data.kg_entity_content_mapper.clone(),
@@ -1322,16 +1292,9 @@ async fn resolve_quest_workspace(run_data: &AgentRunData, quest_id: &str) -> Str
         .unwrap_or_default()
 }
 
-/// 解析智能体的首个工作空间
-async fn resolve_default_workspace(run_data: &AgentRunData, agent_id: &str) -> String {
-    run_data
-        .workspace_info_mapper
-        .select_by_agent_id(agent_id)
-        .await
-        .ok()
-        .and_then(|list| list.into_iter().next())
-        .map(|ws| ws.id)
-        .unwrap_or_default()
+/// 默认工作空间（单工作空间常量；workspace_info 表已移除）
+async fn resolve_default_workspace(_run_data: &AgentRunData, _agent_id: &str) -> String {
+    crate::constants::OPS_WORKSPACE_ID.to_string()
 }
 
 /// 确保 quest_info 记录存在（不存在则插入）

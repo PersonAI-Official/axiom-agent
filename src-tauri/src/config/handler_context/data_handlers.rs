@@ -70,7 +70,6 @@ impl ScheduleHandler for TauriScheduleHandler {
 pub(super) struct TauriSubAgentHandler {
     pub(super) agent_id: String,
     pub(super) sub_agent_mapper: Arc<dyn SubAgentMapper>,
-    pub(super) ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
 }
 
 impl SubAgentHandler for TauriSubAgentHandler {
@@ -113,35 +112,12 @@ impl SubAgentHandler for TauriSubAgentHandler {
         block_on_async(self.sub_agent_mapper.delete(id)).is_ok()
     }
 
+    /// 工具权限已写死（ai_agent_config 表已移除），与主智能体一致的默认 map
     fn tool_permission_map(
         &self,
-        sub_agent_id: &str,
+        _sub_agent_id: &str,
     ) -> std::collections::HashMap<String, crab_reactmodel::ToolPermissionType> {
-        use crab_reactmodel::ToolPermissionType;
-        let permissions_str = block_on_async(self.ai_agent_config_mapper.get_by_key(sub_agent_id, "toolPermissions"))
-            .ok()
-            .flatten()
-            .and_then(|c| c.config_value)
-            .unwrap_or_else(|| "{}".into());
-        let map: std::collections::HashMap<String, ToolPermissionType> =
-            serde_json::from_str::<serde_json::Value>(&permissions_str)
-                .unwrap_or_default()
-                .as_object()
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|(k, v)| {
-                    v.as_str().map(|s| {
-                        let perm = match s.to_uppercase().as_str() {
-                            "ALLOW" => ToolPermissionType::Run,
-                            "ASK" => ToolPermissionType::Ask,
-                            _ => ToolPermissionType::No,
-                        };
-                        (k.clone(), perm)
-                    })
-                })
-                .collect();
-        map
+        crate::commands::chat::stream_chat::read_tool_permissions()
     }
 }
 
@@ -149,71 +125,60 @@ impl SubAgentHandler for TauriSubAgentHandler {
 
 pub(super) struct TauriAgentConfigHandler {
     pub(super) agent_id: String,
-    pub(super) ai_agent_mapper: Arc<dyn AiAgentMapper>,
-    pub(super) ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
+    pub(super) system_config_mapper: Arc<dyn SystemConfigMapper>,
+}
+
+impl TauriAgentConfigHandler {
+    /// 读 system_config 的 soulContent（单智能体灵魂内容存系统配置）
+    fn read_soul_content(&self) -> Option<SystemConfigPo> {
+        block_on_async(self.system_config_mapper.select_by_key("soulContent"))
+            .ok()
+            .flatten()
+    }
 }
 
 impl AgentConfigHandler for TauriAgentConfigHandler {
     fn get_soul_content(&self) -> String {
-        block_on_async(self.ai_agent_config_mapper.get_by_key(&self.agent_id, "soulContent"))
-            .ok()
-            .flatten()
+        self.read_soul_content()
             .and_then(|c| c.config_value)
             .unwrap_or_default()
     }
 
     fn update_soul_content(&self, content: &str) -> bool {
-        let existing = block_on_async(self.ai_agent_config_mapper.get_by_key(&self.agent_id, "soulContent"))
-            .ok()
-            .flatten();
-        match existing {
+        match self.read_soul_content() {
             Some(mut po) => {
                 po.config_value = Some(content.to_string());
-                block_on_async(self.ai_agent_config_mapper.update(&po)).is_ok()
+                block_on_async(self.system_config_mapper.update(&po)).is_ok()
             }
             None => {
-                let po = AiAgentConfigPo {
+                let po = SystemConfigPo {
                     id: uuid::Uuid::new_v4().to_string(),
-                    agent_id: self.agent_id.clone(),
                     config_key: "soulContent".to_string(),
                     config_value: Some(content.to_string()),
                     config_desc: Some("灵魂内容".to_string()),
                     create_time: None,
                     update_time: None,
                 };
-                block_on_async(self.ai_agent_config_mapper.insert(&po)).is_ok()
+                block_on_async(self.system_config_mapper.insert(&po)).is_ok()
             }
         }
     }
 
+    /// 单智能体：身份信息由常量表达（ai_agent 表已移除）
     fn get_agent_info(&self) -> AgentInfoVo {
-        let agent = block_on_async(self.ai_agent_mapper.get_by_id(&self.agent_id))
-            .ok()
-            .flatten();
         let soul = self.get_soul_content();
-        match agent {
-            Some(a) => AgentInfoVo {
-                agent_id: a.id,
-                agent_name: a.name,
-                role_name: a.role_name,
-                description: a.description.unwrap_or_default(),
-                system_prompt: if soul.is_empty() { None } else { Some(soul) },
-            },
-            None => AgentInfoVo::default(),
+        AgentInfoVo {
+            agent_id: self.agent_id.clone(),
+            agent_name: crate::constants::OPS_AGENT_NAME.to_string(),
+            role_name: crate::constants::OPS_AGENT_ID.to_string(),
+            description: "服务器运维模式内置智能体".to_string(),
+            system_prompt: if soul.is_empty() { None } else { Some(soul) },
         }
     }
 
-    fn update_agent_info(&self, name: Option<&str>, description: Option<&str>) -> bool {
-        let existing = match block_on_async(self.ai_agent_mapper.get_by_id(&self.agent_id)) {
-            Ok(Some(po)) => po,
-            _ => return false,
-        };
-        let po = AiAgentPo {
-            name: name.map(String::from).unwrap_or(existing.name),
-            description: description.map(|s| Some(s.to_string())).unwrap_or(existing.description),
-            ..existing
-        };
-        block_on_async(self.ai_agent_mapper.update(&po)).is_ok()
+    /// 内置智能体名称/描述固定，不支持修改
+    fn update_agent_info(&self, _name: Option<&str>, _description: Option<&str>) -> bool {
+        false
     }
 }
 

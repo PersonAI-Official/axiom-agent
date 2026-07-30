@@ -1,19 +1,11 @@
 import { invokeCommand } from '@/utils/invoke'
-import router from '@/config/router'
-
-const resolveAgentId = () => {
-    const routeParam = router.currentRoute.value?.params?.agentId
-    if (Array.isArray(routeParam)) {
-        return routeParam[0] ? String(routeParam[0]) : ''
-    }
-    if (routeParam) {
-        return String(routeParam)
-    }
-    return ''
-}
 
 /**
  * 系统配置接口（Tauri IPC 版本）
+ *
+ * 单智能体（内置「运维助手」）：agentId 参数已移除，
+ * workspacePath / soulContent / agentInitialized 均由后端读写 system_config；
+ * 工具权限已写死，不再提供 toolPermissions / toolCategories API。
  */
 const config = {
     /**
@@ -25,9 +17,8 @@ const config = {
     /**
      * 查询智能体初始化状态
      */
-    getAgentInitializedStatus({agentId, params = {}, config: _config = {}}: {agentId?: string, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
-        return invokeCommand<boolean>('get_agent_initialized_status', { agentId: resolvedAgentId, ...params })
+    getAgentInitializedStatus({params = {}, config: _config = {}}: {params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
+        return invokeCommand<boolean>('get_agent_initialized_status', { ...params })
     },
     getConfigList({params = {}, config: _config = {}} = {}) {
         return invokeCommand('get_config_list', params)
@@ -42,34 +33,26 @@ const config = {
             ...params,
         })
     },
-    async updateWorkspaceConfig({agentId, workspacePath, params = {}, config: _config = {}} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
+    async updateWorkspaceConfig({workspacePath, params = {}, config: _config = {}} = {}) {
         return await invokeCommand('update_workspace_config', {
-            agentId: resolvedAgentId,
             workspacePath,
             ...params,
         })
     },
-    getWorkspaceConfig({agentId, params = {}, config: _config = {}}: {agentId?: string, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
-        return invokeCommand('get_workspace_config', { agentId: resolvedAgentId, ...params })
+    getWorkspaceConfig({params = {}, config: _config = {}}: {params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
+        return invokeCommand('get_workspace_config', { ...params })
     },
-    getSoulContent({agentId, params = {}, config: _config = {}}: {agentId?: string, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
-        return invokeCommand('get_agent_soul_content', { agentId: resolvedAgentId, ...params })
+    getSoulContent({params = {}, config: _config = {}}: {params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
+        return invokeCommand('get_agent_soul_content', { ...params })
     },
-    async updateSoulContent({agentId, content, params = {}, config: _config = {}}: {agentId?: string, content: string, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
+    async updateSoulContent({content, params = {}, config: _config = {}}: {content: string, params?: Record<string, unknown>, config?: Record<string, unknown>}) {
         return await invokeCommand('update_agent_soul_content', {
-            agentId: resolvedAgentId,
             content,
             ...params,
         })
     },
-    async setInitialized(initialized: boolean, {agentId, params = {}, config: _config = {}}: {agentId?: string, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
+    async setInitialized(initialized: boolean, {params = {}, config: _config = {}}: {params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
         return await invokeCommand('set_agent_initialized', {
-            agentId: resolvedAgentId,
             initialized,
             ...params,
         })
@@ -125,31 +108,6 @@ const config = {
                 apiKey,
                 dimension,
             },
-            ...params,
-        })
-    },
-    /**
-     * 获取工具分类树（大类-工具），供前端渲染权限配置树
-     */
-    getToolCategories({agentId, params = {}, config: _config = {}}: {agentId?: string, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
-        return invokeCommand('get_tool_categories', { agentId: resolvedAgentId, ...params })
-    },
-    /**
-     * 获取工具权限配置
-     */
-    getToolPermissions({agentId, params = {}, config: _config = {}}: {agentId?: string, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
-        return invokeCommand('get_tool_permissions', { agentId: resolvedAgentId, ...params })
-    },
-    /**
-     * 更新工具权限配置（整体覆盖）
-     */
-    async updateToolPermissions({agentId, permissions, params = {}, config: _config = {}} = {}) {
-        const resolvedAgentId = agentId || resolveAgentId()
-        return await invokeCommand('update_tool_permissions', {
-            agentId: resolvedAgentId,
-            permissions,
             ...params,
         })
     },

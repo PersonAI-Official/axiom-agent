@@ -60,19 +60,18 @@ fn ext_suffix_of(file_extension: &str) -> String {
     }
 }
 
-/// 按 quest_id 解析所属工作空间绝对路径（quest -> workspace），解析失败返回空串
+/// 按 quest_id 解析所属工作空间绝对路径（单工作空间：读 system_config 的 workspacePath），解析失败返回空串
 async fn resolve_workspace_path(state: &AppState, quest_id: &str) -> String {
-    let workspace_id = match state.quest_info_mapper.get_by_id(quest_id).await {
-        Ok(Some(quest)) => quest.workspace_id,
-        _ => return String::new(),
-    };
+    if state.quest_info_mapper.get_by_id(quest_id).await.ok().flatten().is_none() {
+        return String::new();
+    }
     state
-        .workspace_info_mapper
-        .get_by_id(&workspace_id)
+        .system_config_mapper
+        .select_by_key("workspacePath")
         .await
         .ok()
         .flatten()
-        .and_then(|w| w.absolute_path)
+        .and_then(|c| c.config_value)
         .unwrap_or_default()
 }
 

@@ -15,6 +15,7 @@ use tracing_subscriber::prelude::*;
 
 pub mod commands;
 mod config;
+pub mod constants;
 mod error;
 pub mod cli;
 mod service;
@@ -302,7 +303,6 @@ pub fn run() {
                 let schedule_engine = app_state.schedule_engine.clone();
                 let schedule_task_mapper = app_state.schedule_task_mapper.clone();
                 let short_term_memory_mapper = app_state.short_term_memory_mapper.clone();
-                let ai_agent_mapper = app_state.ai_agent_mapper.clone();
                 let app_handle = app.handle().clone();
 
                 tauri::async_runtime::spawn(async move {
@@ -331,23 +331,14 @@ pub fn run() {
                                 // AI 自维护任务；agent 为运维助手时为定时巡检（§4.7），
                                 // 驱动运维智能体跑巡检会话（operator='agent-cron'）
                                 let app = app_handle.clone();
-                                let ai_agent_mapper = ai_agent_mapper.clone();
                                 let schedule_task_mapper = schedule_task_mapper.clone();
                                 let task_id = task.id.clone();
                                 let agent_id = task.agent_id.clone();
                                 let task_name = task.description.clone();
                                 tokio::spawn(async move {
-                                    let is_ops_assistant = ai_agent_mapper
-                                        .get_by_id(&agent_id)
-                                        .await
-                                        .map(|a| {
-                                            a.map(|a| {
-                                                a.role_name
-                                                    == commands::ops::OPS_ASSISTANT_ROLE
-                                            })
-                                            .unwrap_or(false)
-                                        })
-                                        .unwrap_or(false);
+                                    // 单智能体：agent_id 与内置运维助手常量比较
+                                    let is_ops_assistant =
+                                        agent_id == constants::OPS_AGENT_ID;
                                     if !is_ops_assistant {
                                         // 非运维助手保持原逻辑：仅记录日志
                                         tracing::info!("触发 AI 自维护任务: {}", task_name);
@@ -555,16 +546,13 @@ pub fn run() {
             commands::config::update_embedding_config,
             commands::config::get_chat_models,
             commands::config::get_embedding_vendors,
-            // 智能体配置（运维助手：soul / 工具权限 / 工作空间）
+            // 智能体配置（运维助手：soul / 工作空间；工具权限已写死）
             commands::agent_config::get_agent_initialized_status,
             commands::agent_config::set_agent_initialized,
             commands::agent_config::update_workspace_config,
             commands::agent_config::get_workspace_config,
             commands::agent_config::get_agent_soul_content,
             commands::agent_config::update_agent_soul_content,
-            commands::agent_config::get_tool_categories,
-            commands::agent_config::get_tool_permissions,
-            commands::agent_config::update_tool_permissions,
             // 定时任务
             commands::schedule::get_schedule_task_by_id,
             commands::schedule::list_schedule_tasks,
@@ -672,8 +660,6 @@ mod migration_tests {
         super::run_migrations(&conn).unwrap();
 
         for table in [
-            "ai_agent",
-            "ai_agent_config",
             "raw_memory",
             "short_term_memory",
             "kg_entities",
@@ -682,11 +668,9 @@ mod migration_tests {
             "kg_relations",
             "app_metadata",
             "system_config",
-            "mutil_work_secret_key",
             "sub_agent",
             "entities_vec",
             "schedule_task",
-            "workspace_info",
             "quest_info",
             "event_record",
             "ops_server",
@@ -705,15 +689,23 @@ mod migration_tests {
             assert_eq!(n, 1, "表 {table} 应存在");
         }
 
-        // 已删除的表/列不应存在
-        let n: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ai_agent_relation'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(n, 0, "ai_agent_relation 应已移除");
+        // 已删除的表不应存在（单智能体转型移除 + 历史移除）
+        for table in [
+            "ai_agent_relation",
+            "ai_agent",
+            "ai_agent_config",
+            "mutil_work_secret_key",
+            "workspace_info",
+        ] {
+            let n: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "{table} 应已移除");
+        }
         for (table, column) in [
             ("raw_memory", "upload_file_content"),
             ("short_term_memory", "upload_file_content"),
@@ -722,6 +714,7 @@ mod migration_tests {
             ("sub_agent", "agent_card_url"),
             ("sub_agent", "friend_impression"),
             ("sub_agent", "skills_content"),
+            ("ops_server", "secret_key_id"),
         ] {
             let n: i64 = conn
                 .query_row(
@@ -734,6 +727,16 @@ mod migration_tests {
                 .unwrap();
             assert_eq!(n, 0, "{table}.{column} 应已移除");
         }
+
+        // ops_server 凭证直存列应存在
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('ops_server') WHERE name = 'credential'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "ops_server.credential 应存在");
 
         // kg_entities 生命周期列齐全
         for column in [

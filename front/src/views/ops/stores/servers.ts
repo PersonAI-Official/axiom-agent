@@ -133,7 +133,7 @@ export const useOpsServersStore = defineStore('opsServers', () => {
     }
 
     async function add(input: AddServerInput): Promise<Server> {
-        // 凭证仅存后端密钥表，前端不落库、不回显
+        // 凭证直存后端 ops_server.credential，前端不落库、接口返回已脱敏
         const po = await $api.ops.serverAdd({
             name: input.name,
             host: input.host,

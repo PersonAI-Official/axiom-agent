@@ -20,7 +20,7 @@ pub struct AddOpsServerRequest {
     pub username: String,
     /// password / privateKey（落库前归一化为 private_key）
     pub auth_type: String,
-    /// 密码或私钥内容，仅存密钥表，不回显
+    /// 密码或私钥内容，直存 ops_server.credential，对外返回前脱敏置空
     pub credential: String,
     pub tags: Option<Vec<String>>,
     pub location: Option<String>,
@@ -35,7 +35,7 @@ pub struct UpdateOpsServerRequest {
     pub port: Option<i64>,
     pub username: Option<String>,
     pub auth_type: Option<String>,
-    /// 提供时更新密钥表中的凭证
+    /// 非空时更新 ops_server.credential；空字符串表示不变更凭证
     pub credential: Option<String>,
     pub tags: Option<Vec<String>>,
     pub location: Option<String>,
@@ -81,12 +81,16 @@ pub async fn ops_server_list(
     state: State<'_, AppState>,
     keyword: Option<String>,
 ) -> Result<Res<Vec<crab_storage::OpsServerPo>>, AppError> {
-    let servers = match keyword {
+    let mut servers = match keyword {
         Some(kw) if !kw.trim().is_empty() => {
             state.ops_server_mapper.select_by_keyword(kw.trim()).await?
         }
         _ => state.ops_server_mapper.select_all().await?,
     };
+    // 凭证直存 ops_server.credential，返回前统一脱敏置空
+    for po in servers.iter_mut() {
+        po.credential = None;
+    }
     Ok(Res::ok(servers))
 }
 
@@ -96,29 +100,17 @@ pub async fn ops_server_add(
     req: AddOpsServerRequest,
 ) -> Result<Res<crab_storage::OpsServerPo>, AppError> {
     let server_id = uuid::Uuid::new_v4().to_string();
-    let secret_key_id = uuid::Uuid::new_v4().to_string();
     let now = now_string();
 
-    // 凭证写入密钥表，ops_server 只留 secret_key_id 引用
-    let secret = crab_storage::SecretKeyPo {
-        id: secret_key_id.clone(),
-        agent_id: "ops".to_string(),
-        name: format!("ops-server-{server_id}"),
-        content: req.credential,
-        description: Some(format!("服务器 {} 的 SSH 凭证", req.name)),
-        create_time: Some(now.clone()),
-        update_time: Some(now.clone()),
-    };
-    state.secret_key_mapper.insert(&secret).await?;
-
-    let po = crab_storage::OpsServerPo {
+    // 凭证直存 ops_server.credential（单机桌面应用，与原密钥表明文等价）
+    let mut po = crab_storage::OpsServerPo {
         id: server_id.clone(),
         name: req.name,
         host: req.host,
         port: req.port.unwrap_or(22),
         username: req.username,
         auth_type: normalize_auth_type(&req.auth_type),
-        secret_key_id: Some(secret_key_id),
+        credential: Some(req.credential),
         distro: String::new(),
         tags: req.tags.unwrap_or_default().join(","),
         location: req.location.unwrap_or_default(),
@@ -140,6 +132,8 @@ pub async fn ops_server_add(
         }
     });
 
+    // 返回前脱敏：凭证不下发前端
+    po.credential = None;
     Ok(Res::ok(po))
 }
 
@@ -176,44 +170,18 @@ pub async fn ops_server_update(
         po.location = location;
     }
 
-    // 凭证变更：更新密钥表
+    // 凭证变更：非空时直写 ops_server.credential；空字符串表示不变更
     if let Some(credential) = req.credential {
         if !credential.is_empty() {
-            let now = now_string();
-            let secret_key_id = match po.secret_key_id.clone() {
-                Some(id) => id,
-                None => {
-                    let id = uuid::Uuid::new_v4().to_string();
-                    po.secret_key_id = Some(id.clone());
-                    id
-                }
-            };
-            let secret = crab_storage::SecretKeyPo {
-                id: secret_key_id,
-                agent_id: "ops".to_string(),
-                name: format!("ops-server-{}", po.id),
-                content: credential,
-                description: Some(format!("服务器 {} 的 SSH 凭证", po.name)),
-                create_time: Some(now.clone()),
-                update_time: Some(now),
-            };
-            // 已存在则更新，不存在则插入
-            if state
-                .secret_key_mapper
-                .get_content_by_id(&secret.id)
-                .await?
-                .is_some()
-            {
-                state.secret_key_mapper.update(&secret).await?;
-            } else {
-                state.secret_key_mapper.insert(&secret).await?;
-            }
+            po.credential = Some(credential);
         }
     }
 
     state.ops_server_mapper.update(&po).await?;
     // 连接信息可能已变更，断开缓存会话强制重连
     state.ssh_connection_pool.disconnect(&req.id).await;
+    // 返回前脱敏：凭证不下发前端
+    po.credential = None;
     Ok(Res::ok(po))
 }
 
@@ -222,18 +190,13 @@ pub async fn ops_server_delete(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Res<bool>, AppError> {
-    let po = state
-        .ops_server_mapper
-        .get_by_id(&id)
-        .await?
-        .ok_or_else(|| AppError::NotFound("服务器不存在".into()))?;
+    if state.ops_server_mapper.get_by_id(&id).await?.is_none() {
+        return Err(AppError::NotFound("服务器不存在".into()));
+    }
 
     state.ssh_connection_pool.disconnect(&id).await;
     state.ops_server_mapper.delete(&id).await?;
-    // 关联密钥、指标、告警一并清理（审计日志保留）
-    if let Some(secret_key_id) = po.secret_key_id {
-        state.secret_key_mapper.delete(&secret_key_id).await?;
-    }
+    // 凭证随 ops_server 行一并删除；关联指标、告警清理（审计日志保留）
     state.ops_server_metric_mapper.delete_by_server(&id).await?;
     state.ops_alert_mapper.delete_by_server(&id).await?;
     Ok(Res::ok(true))
@@ -325,9 +288,6 @@ use serde::Serialize;
 
 use crate::commands::chat::{stream_chat, ChatRequest};
 
-/// 内置「运维助手」智能体的 role_name
-pub const OPS_ASSISTANT_ROLE: &str = "ops-assistant";
-
 /// 运维助手智能体信息
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -369,68 +329,39 @@ fn session_to_vo(po: &crab_storage::OpsChatSessionPo, quest: Option<&crab_storag
     }
 }
 
-/// 确保内置「运维助手」智能体存在（幂等）：无则创建 ai_agent 记录 + 默认工作空间
-/// + 默认配置（参照 service/agent.rs create_agent），场景提示词读 resources/ai/ops/soul.txt
+/// 确保内置「运维助手」的运行时初始化完成（幂等）：
+/// 智能体身份由常量 [`OPS_AGENT_ID`] / [`OPS_AGENT_NAME`] 表达（ai_agent 表已移除）。
+/// 初始化内容：创建工作空间目录；system_config 的 `workspacePath` 为空时写入该路径；
+/// `soulContent` 为空时读 resources/ai/ops/soul.txt 写入 system_config。
 pub(crate) async fn ensure_ops_assistant(state: &AppState) -> Result<OpsAgentInfoVo, AppError> {
-    if let Some(po) = state
-        .ai_agent_mapper
-        .select_all()
-        .await?
-        .into_iter()
-        .find(|a| a.role_name == OPS_ASSISTANT_ROLE)
-    {
-        return Ok(OpsAgentInfoVo { id: po.id, name: po.name });
-    }
+    use crate::constants::{OPS_AGENT_ID, OPS_AGENT_NAME};
 
-    let agent_id = uuid::Uuid::new_v4().to_string().replace("-", "");
-    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let po = crab_storage::AiAgentPo {
-        id: agent_id.clone(),
-        name: "运维助手".to_string(),
-        role_name: OPS_ASSISTANT_ROLE.to_string(),
-        description: Some("服务器运维模式内置智能体".to_string()),
-        create_time: Some(now.clone()),
-        update_time: Some(now.clone()),
-    };
-    state.ai_agent_mapper.insert(&po).await?;
-
-    let workspace_dir = state.data_dir.join("workspaces").join(&agent_id);
+    let workspace_dir = state.data_dir.join("workspaces").join(OPS_AGENT_ID);
     std::fs::create_dir_all(&workspace_dir)?;
     if cfg!(debug_assertions) {
         std::fs::create_dir_all(state.data_dir.join("chatLog"))?;
     }
-    let workspace_path = workspace_dir.to_string_lossy().to_string();
-    let ws_po = crab_storage::WorkspaceInfoPo {
-        id: uuid::Uuid::new_v4().to_string().replace("-", ""),
-        agent_id: agent_id.clone(),
-        name: "默认工作空间".to_string(),
-        absolute_path: Some(workspace_path.clone()),
-        create_time: Some(now.clone()),
-    };
-    state.workspace_info_mapper.insert(&ws_po).await?;
 
-    crate::service::agent::ensure_agent_default_configs(state, &agent_id, &workspace_path, &now).await?;
+    crate::service::agent::ensure_agent_default_configs(state).await?;
 
-    let soul_path = state.resource_dir.join("ai").join("ops").join("soul.txt");
-    if let Ok(default_soul) = std::fs::read_to_string(&soul_path) {
-        if !default_soul.trim().is_empty() {
-            crate::commands::agent_config::upsert_agent_config(state, &agent_id, "soulContent", &default_soul).await?;
+    let soul_empty = state
+        .get_config_value("soulContent")
+        .await
+        .map(|v| v.trim().is_empty())
+        .unwrap_or(true);
+    if soul_empty {
+        let soul_path = state.resource_dir.join("ai").join("ops").join("soul.txt");
+        if let Ok(default_soul) = std::fs::read_to_string(&soul_path) {
+            if !default_soul.trim().is_empty() {
+                crate::commands::agent_config::upsert_system_config(state, "soulContent", &default_soul).await?;
+            }
         }
     }
 
-    Ok(OpsAgentInfoVo { id: agent_id, name: po.name })
-}
-
-/// 运维助手默认工作空间 ID
-async fn ops_assistant_workspace_id(state: &AppState, agent_id: &str) -> Result<String, AppError> {
-    state
-        .workspace_info_mapper
-        .select_by_agent_id(agent_id)
-        .await?
-        .into_iter()
-        .next()
-        .map(|w| w.id)
-        .ok_or_else(|| AppError::Business("运维助手默认工作空间不存在".into()))
+    Ok(OpsAgentInfoVo {
+        id: OPS_AGENT_ID.to_string(),
+        name: OPS_AGENT_NAME.to_string(),
+    })
 }
 
 /// 首次进入运维模式时初始化/获取内置运维助手
@@ -466,9 +397,14 @@ pub async fn ops_chat_session_create(
         .unwrap_or_else(|| "新会话".to_string());
     let server_ids = server_ids.unwrap_or_default();
 
-    let agent = ensure_ops_assistant(&state).await?;
-    let workspace_id = ops_assistant_workspace_id(&state, &agent.id).await?;
-    let quest = crate::service::workspace::create_quest(&state, workspace_id, title.clone()).await?;
+    // 幂等初始化（工作空间目录 / workspacePath / soulContent）
+    ensure_ops_assistant(&state).await?;
+    let quest = crate::service::workspace::create_quest(
+        &state,
+        crate::constants::OPS_WORKSPACE_ID.to_string(),
+        title.clone(),
+    )
+    .await?;
 
     let now = now_string();
     let po = crab_storage::OpsChatSessionPo {
@@ -643,16 +579,13 @@ pub(crate) async fn run_ops_agent_quest(
         .map_err(|e| e.to_string())?
         .is_some();
     if !exists {
-        let agent = ensure_ops_assistant(state).await.map_err(|e| e.to_string())?;
-        let workspace_id = ops_assistant_workspace_id(state, &agent.id)
-            .await
-            .map_err(|e| e.to_string())?;
+        ensure_ops_assistant(state).await.map_err(|e| e.to_string())?;
         let now = now_string();
         state
             .quest_info_mapper
             .insert(&crab_storage::QuestInfoPo {
                 id: quest_id.clone(),
-                workspace_id,
+                workspace_id: crate::constants::OPS_WORKSPACE_ID.to_string(),
                 name: title.clone(),
                 create_time: Some(now.clone()),
             })

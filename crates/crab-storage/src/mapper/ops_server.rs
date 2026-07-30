@@ -38,7 +38,7 @@ impl OpsServerMapperImpl {
 }
 
 const SELECT_COLUMNS: &str =
-    "id, name, host, port, username, auth_type, secret_key_id, distro, tags, location, \
+    "id, name, host, port, username, auth_type, credential, distro, tags, location, \
      status, last_connected_at, create_time, update_time";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsServerPo> {
@@ -49,7 +49,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsServerPo> {
         port: row.get(3)?,
         username: row.get(4)?,
         auth_type: row.get(5)?,
-        secret_key_id: row.get(6)?,
+        credential: row.get(6)?,
         distro: row.get(7)?,
         tags: row.get(8)?,
         location: row.get(9)?,
@@ -114,7 +114,7 @@ impl OpsServerMapper for OpsServerMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "INSERT INTO ops_server (id, name, host, port, username, auth_type, \
-                     secret_key_id, distro, tags, location, status, last_connected_at, \
+                     credential, distro, tags, location, status, last_connected_at, \
                      create_time, update_time) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
@@ -125,7 +125,7 @@ impl OpsServerMapper for OpsServerMapperImpl {
                         po.port,
                         po.username,
                         po.auth_type,
-                        po.secret_key_id,
+                        po.credential,
                         po.distro,
                         po.tags,
                         po.location,
@@ -146,7 +146,7 @@ impl OpsServerMapper for OpsServerMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "UPDATE ops_server SET name = ?, host = ?, port = ?, username = ?, \
-                     auth_type = ?, secret_key_id = ?, distro = ?, tags = ?, location = ?, \
+                     auth_type = ?, credential = ?, distro = ?, tags = ?, location = ?, \
                      status = ?, last_connected_at = ?, update_time = CURRENT_TIMESTAMP \
                      WHERE id = ?",
                     rusqlite::params![
@@ -155,7 +155,7 @@ impl OpsServerMapper for OpsServerMapperImpl {
                         po.port,
                         po.username,
                         po.auth_type,
-                        po.secret_key_id,
+                        po.credential,
                         po.distro,
                         po.tags,
                         po.location,
@@ -230,7 +230,7 @@ mod tests {
             `port` INTEGER NOT NULL DEFAULT 22,
             `username` VARCHAR(100) NOT NULL,
             `auth_type` VARCHAR(20) NOT NULL DEFAULT 'password',
-            `secret_key_id` VARCHAR(60),
+            `credential` TEXT,
             `distro` VARCHAR(200) NOT NULL DEFAULT '',
             `tags` VARCHAR(500) NOT NULL DEFAULT '',
             `location` VARCHAR(200) NOT NULL DEFAULT '',
@@ -249,7 +249,7 @@ mod tests {
             port: 22,
             username: "root".to_string(),
             auth_type: "password".to_string(),
-            secret_key_id: None,
+            credential: None,
             distro: "Ubuntu 22.04".to_string(),
             tags: "prod,web".to_string(),
             location: "机房A".to_string(),

@@ -8,7 +8,8 @@ export interface OpsServer {
     port: number
     username: string
     authType: string
-    secretKeyId?: string
+    /** SSH 凭证直存后端 ops_server.credential，接口返回前已脱敏置空 */
+    credential?: string
     distro: string
     /** 标签，逗号分隔 */
     tags: string

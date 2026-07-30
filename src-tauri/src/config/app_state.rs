@@ -21,7 +21,6 @@ use super::ssh_connection_pool::SshConnectionPool;
 /// 避免在异步任务中借用 `State<'_, AppState>`。
 #[derive(Clone)]
 pub struct AgentRunData {
-    pub ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
     pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
     pub kg_entities_mapper: Arc<dyn KgEntitiesMapper>,
@@ -33,9 +32,6 @@ pub struct AgentRunData {
     pub short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
     pub schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
     pub sub_agent_mapper: Arc<dyn SubAgentMapper>,
-    pub secret_key_mapper: Arc<dyn SecretKeyMapper>,
-    pub ai_agent_mapper: Arc<dyn AiAgentMapper>,
-    pub workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
     pub quest_info_mapper: Arc<dyn QuestInfoMapper>,
     pub skin_manager: Arc<crab_skin::SkinManager>,
     pub chat_stop_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
@@ -53,8 +49,6 @@ pub struct AppState {
     pub db: Arc<DbPool>,
 
     // ==================== Mapper 实例 ====================
-    pub ai_agent_mapper: Arc<dyn AiAgentMapper>,
-    pub ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
     pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
     pub entities_vec_mapper: Arc<dyn EntitiesVecMapper>,
     pub event_record_mapper: Arc<dyn EventRecordMapper>,
@@ -64,11 +58,9 @@ pub struct AppState {
     pub quest_info_mapper: Arc<dyn QuestInfoMapper>,
     pub raw_memory_mapper: Arc<dyn RawMemoryMapper>,
     pub schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
-    pub secret_key_mapper: Arc<dyn SecretKeyMapper>,
     pub short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
     pub sub_agent_mapper: Arc<dyn SubAgentMapper>,
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
-    pub workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
 
     // ==================== 运维模式 Mapper ====================
     pub ops_server_mapper: Arc<dyn OpsServerMapper>,
@@ -131,17 +123,11 @@ impl AppState {
         let db = Arc::new(db);
         let skin_manager = Arc::new(crab_skin::SkinManager::new(data_dir.join("skin")));
 
-        let workspace_info_mapper: Arc<dyn WorkspaceInfoMapper> =
-            Arc::new(WorkspaceInfoMapperImpl::new(db.clone()));
-
         // 运维模式 mapper 提前构造，供 SshConnectionPool 解析 server_id → 连接信息 + 凭证
         let ops_server_mapper: Arc<dyn OpsServerMapper> =
             Arc::new(OpsServerMapperImpl::new(db.clone()));
-        let secret_key_mapper: Arc<dyn SecretKeyMapper> =
-            Arc::new(SecretKeyMapperImpl::new(db.clone()));
         let ssh_connection_pool = Arc::new(SshConnectionPool::new(
             ops_server_mapper.clone(),
-            secret_key_mapper.clone(),
         ));
         let ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper> =
             Arc::new(OpsServerMetricMapperImpl::new(db.clone()));
@@ -184,7 +170,6 @@ impl AppState {
                 ops_server_metric_mapper.clone(),
                 ops_alert_mapper.clone(),
                 ops_audit_log_mapper.clone(),
-                secret_key_mapper.clone(),
                 system_config_mapper.clone(),
                 ops_confirm_manager.clone(),
                 ops_executor_registry.clone(),
@@ -198,8 +183,6 @@ impl AppState {
         ));
 
         Self {
-            ai_agent_mapper: Arc::new(AiAgentMapperImpl::new(db.clone())),
-            ai_agent_config_mapper: Arc::new(AiAgentConfigMapperImpl::new(db.clone())),
             app_metadata_mapper: Arc::new(AppMetadataMapperImpl::new(db.clone())),
             entities_vec_mapper: Arc::new(EntitiesVecMapperImpl::new(db.clone())),
             event_record_mapper,
@@ -209,11 +192,9 @@ impl AppState {
             quest_info_mapper: Arc::new(QuestInfoMapperImpl::new(db.clone())),
             raw_memory_mapper: Arc::new(RawMemoryMapperImpl::new(db.clone())),
             schedule_task_mapper: Arc::new(ScheduleTaskMapperImpl::new(db.clone())),
-            secret_key_mapper,
             short_term_memory_mapper: Arc::new(ShortTermMemoryMapperImpl::new(db.clone())),
             sub_agent_mapper: Arc::new(SubAgentMapperImpl::new(db.clone())),
             system_config_mapper,
-            workspace_info_mapper,
 
             ops_server_mapper,
             ops_server_metric_mapper,
@@ -277,7 +258,6 @@ impl AppState {
     /// 和 `answer_ask_user` 在后台任务中复用，避免借用 `State<'_, AppState>`。
     pub fn extract_run_data(&self) -> AgentRunData {
         AgentRunData {
-            ai_agent_config_mapper: self.ai_agent_config_mapper.clone(),
             app_metadata_mapper: self.app_metadata_mapper.clone(),
             system_config_mapper: self.system_config_mapper.clone(),
             kg_entities_mapper: self.kg_entities_mapper.clone(),
@@ -289,9 +269,6 @@ impl AppState {
             short_term_memory_mapper: self.short_term_memory_mapper.clone(),
             schedule_task_mapper: self.schedule_task_mapper.clone(),
             sub_agent_mapper: self.sub_agent_mapper.clone(),
-            secret_key_mapper: self.secret_key_mapper.clone(),
-            ai_agent_mapper: self.ai_agent_mapper.clone(),
-            workspace_info_mapper: self.workspace_info_mapper.clone(),
             quest_info_mapper: self.quest_info_mapper.clone(),
             skin_manager: self.skin_manager.clone(),
             chat_stop_flags: self.chat_stop_flags.clone(),

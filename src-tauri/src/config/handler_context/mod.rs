@@ -50,7 +50,7 @@ pub struct TauriHandlerContext {
     workspace_id: String,
     quest_id: String,
     workspace: String,
-    workspace_info_mapper: Arc<dyn crab_storage::WorkspaceInfoMapper>,
+    system_config_mapper: Arc<dyn crab_storage::SystemConfigMapper>,
     memory_graph: Arc<TauriMemoryGraphHandler>,
     memory_ori: Arc<TauriMemoryOriHandler>,
     memory_short: Arc<TauriMemoryShortHandler>,
@@ -80,15 +80,19 @@ impl HandlerContext for TauriHandlerContext {
         &self.workspace
     }
 
-    fn get_workspace_info(&self, workspace_id: &str) -> Option<WorkspaceInfoVo> {
-        block_on_async(self.workspace_info_mapper.get_by_id(workspace_id))
+    /// 单工作空间：由常量 id/name + system_config 的 workspacePath 构造
+    /// （workspace_info 表已移除）；路径未配置时返回 None
+    fn get_workspace_info(&self, _workspace_id: &str) -> Option<WorkspaceInfoVo> {
+        let path = block_on_async(self.system_config_mapper.select_by_key("workspacePath"))
             .ok()
             .flatten()
-            .map(|po| WorkspaceInfoVo {
-                id: po.id,
-                name: po.name,
-                absolute_path: po.absolute_path,
-            })
+            .and_then(|c| c.config_value)
+            .filter(|p| !p.is_empty())?;
+        Some(WorkspaceInfoVo {
+            id: crate::constants::OPS_WORKSPACE_ID.to_string(),
+            name: crate::constants::OPS_WORKSPACE_NAME.to_string(),
+            absolute_path: Some(path),
+        })
     }
 
     fn quest_id(&self) -> &str {

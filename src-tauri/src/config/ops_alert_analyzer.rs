@@ -452,7 +452,7 @@ mod tests {
             port: 22,
             username: "root".to_string(),
             auth_type: "password".to_string(),
-            secret_key_id: None,
+            credential: None,
             distro: "Ubuntu 22.04".to_string(),
             tags: "web,prod".to_string(),
             location: String::new(),

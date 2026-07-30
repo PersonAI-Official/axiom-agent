@@ -5,7 +5,7 @@
 //! 基于 SQLite + sqlite-vec + libsimple 实现，提供：
 //!
 //! - **数据库连接池** ([`db::DbPool`]): 封装 SQLite 连接，支持异步查询和扩展加载
-//! - **实体对象** ([`entity`]): 26 张表的 PO (Persistent Object) 结构体
+//! - **实体对象** ([`entity`]): 各业务表的 PO (Persistent Object) 结构体
 //! - **数据映射器** ([`mapper`]): 各表的 CRUD 操作 trait 及实现
 //! - **FFI 扩展** ([`ffi`]): sqlite-vec (向量检索) 和 libsimple (中文分词) 扩展加载
 
@@ -22,29 +22,26 @@ pub use rusqlite::Connection;
 
 // 重新导出实体类型
 pub use entity::{
-    AiAgentConfigPo, AiAgentPo, EntitiesVecPo, EventRecordPo,
+    EntitiesVecPo, EventRecordPo,
     KgEntityContentPo, KgEntityPo, KgRelationPo, OpsAlertPo, OpsAuditLogPo, OpsChatSessionPo,
-    OpsServerMetricPo, OpsServerPo, QuestInfoPo, RawMemoryPo, ScheduleTaskPo, SecretKeyPo,
-    ShortTermMemoryPo, SubAgentPo, SystemConfigPo, VectorSearchResult, WorkspaceInfoPo,
+    OpsServerMetricPo, OpsServerPo, QuestInfoPo, RawMemoryPo, ScheduleTaskPo,
+    ShortTermMemoryPo, SubAgentPo, SystemConfigPo, VectorSearchResult,
 };
 
 // 重新导出 Mapper trait
 pub use mapper::{
-    AiAgentConfigMapper, AiAgentMapper,
     AppMetadataMapper, EntitiesVecMapper, EventRecordMapper, KgEntitiesMapper,
     KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper,
     OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsChatSessionMapper,
     OpsServerMapper, OpsServerMetricMapper, QuestInfoMapper, RawMemoryMapper, ScheduleTaskMapper,
-    SecretKeyMapper, ShortTermMemoryMapper, SubAgentMapper, SystemConfigMapper, WorkspaceInfoMapper,
+    ShortTermMemoryMapper, SubAgentMapper, SystemConfigMapper,
 };
 
 // 重新导出 Mapper 实现
 pub use mapper::{
-    AiAgentConfigMapperImpl, AiAgentMapperImpl,
     AppMetadataMapperImpl, EntitiesVecMapperImpl, EventRecordMapperImpl,
     KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl,
     OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsChatSessionMapperImpl, OpsServerMapperImpl,
     OpsServerMetricMapperImpl, QuestInfoMapperImpl, RawMemoryMapperImpl, ScheduleTaskMapperImpl,
-    SecretKeyMapperImpl, ShortTermMemoryMapperImpl, SubAgentMapperImpl, SystemConfigMapperImpl,
-    WorkspaceInfoMapperImpl,
+    ShortTermMemoryMapperImpl, SubAgentMapperImpl, SystemConfigMapperImpl,
 };

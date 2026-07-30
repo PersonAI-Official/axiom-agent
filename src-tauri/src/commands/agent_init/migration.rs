@@ -1,37 +1,54 @@
-//! 为已存在但缺少默认配置的智能体补全配置（迁移兼容）
+//! 默认配置补全：确保 system_config 的 workspacePath 存在
 
 use crab_storage::*;
 
 use super::AgentInitContext;
 
-/// 为已存在但缺少默认配置的智能体补全配置（迁移兼容）
+/// 确保 `system_config` 的 `workspacePath` 存在（值为 data_dir/workspaces/ops-assistant）
 pub async fn ensure_existing_agent_default_configs(ctx: &AgentInitContext, now: &str) {
-    let agent_id = &ctx.agent_id;
-
-    let configs_to_check: Vec<(&str, &str, &str)> = vec![
-        ("workspacePath", "", "工作空间路径"),
-        ("apiKey", "", "API密钥"),
-    ];
-
-    for (key, default_val, desc) in &configs_to_check {
-        let exists = ctx.ai_agent_config_mapper.get_by_key(agent_id, key).await.ok().flatten().is_some();
-        if !exists {
-            let value = if key == &"workspacePath" {
-                ctx.data_dir.join("workspaces").join(agent_id).to_string_lossy().to_string()
-            } else {
-                default_val.to_string()
-            };
-            let po = AiAgentConfigPo {
+    let existing = ctx
+        .system_config_mapper
+        .select_by_key("workspacePath")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|c| c.config_value)
+        .unwrap_or_default();
+    if !existing.is_empty() {
+        return;
+    }
+    let workspace_path = ctx
+        .data_dir
+        .join("workspaces")
+        .join(&ctx.agent_id)
+        .to_string_lossy()
+        .to_string();
+    // 基线迁移已种子空值，存在则更新，否则插入
+    let existing_po = ctx
+        .system_config_mapper
+        .select_by_key("workspacePath")
+        .await
+        .ok()
+        .flatten();
+    let result = match existing_po {
+        Some(mut po) => {
+            po.config_value = Some(workspace_path);
+            po.update_time = Some(now.to_string());
+            ctx.system_config_mapper.update(&po).await
+        }
+        None => {
+            let po = SystemConfigPo {
                 id: uuid::Uuid::new_v4().to_string(),
-                agent_id: agent_id.to_string(),
-                config_key: key.to_string(),
-                config_value: Some(value),
-                config_desc: Some(desc.to_string()),
+                config_key: "workspacePath".to_string(),
+                config_value: Some(workspace_path),
+                config_desc: Some("工作空间路径".to_string()),
                 create_time: Some(now.to_string()),
                 update_time: Some(now.to_string()),
             };
-            let _ = ctx.ai_agent_config_mapper.insert(&po).await;
-            tracing::info!("[init] 补全缺失配置: {} = {}", key, desc);
+            ctx.system_config_mapper.insert(&po).await
         }
+    };
+    if result.is_ok() {
+        tracing::info!("[init] 补全缺失配置: workspacePath = 工作空间路径");
     }
 }

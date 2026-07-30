@@ -393,24 +393,11 @@ async fn build_and_run_agent_cli(
     let model_name = get_config_value(&data.system_config_mapper, "modelName").await.unwrap_or_default();
     let system_api_key = get_config_value(&data.system_config_mapper, "apiKey").await.unwrap_or_default();
 
-    let agent_api_key = data
-        .ai_agent_config_mapper
-        .get_by_key(agent_id, "apiKey")
+    // 工作空间路径：单工作空间，读取 system_config 的 workspacePath
+    let workspace = get_config_value(&data.system_config_mapper, "workspacePath")
         .await
-        .ok()
-        .flatten()
-        .and_then(|c| c.config_value)
-        .unwrap_or_default();
-
-    // 工作空间路径：必须通过 workspaceId 查 workspace_info 表获取关联的绝对地址
-    let workspace = data
-        .workspace_info_mapper
-        .get_by_id(workspace_id)
-        .await
-        .map_err(|e| format!("读取工作空间信息失败: {}", e))?
-        .and_then(|w| w.absolute_path)
         .filter(|p| !p.is_empty())
-        .ok_or_else(|| format!("工作空间 {} 未配置绝对地址", workspace_id))?;
+        .ok_or_else(|| "工作空间路径未配置（system_config.workspacePath 为空）".to_string())?;
 
     if model_name.is_empty() {
         return Err("AI 模型未配置，请先在系统配置中设置 modelName".to_string());
@@ -418,11 +405,11 @@ async fn build_and_run_agent_cli(
 
     let chat_ai_model_config = build_chat_ai_model_config(
         &model_vendor, &model_name, &model_url,
-        &system_api_key, &agent_api_key,
+        &system_api_key,
         &data.system_config_mapper,
     ).await;
 
-    let permissions_map = read_tool_permissions(&data.ai_agent_config_mapper, agent_id).await;
+    let permissions_map = read_tool_permissions();
 
     let handler_context = TauriHandlerContextBuilder::new(
         agent_id.clone(),
@@ -441,24 +428,14 @@ async fn build_and_run_agent_cli(
         data.short_term_memory_mapper.clone(),
         data.schedule_task_mapper.clone(),
         data.sub_agent_mapper.clone(),
-        data.ai_agent_mapper.clone(),
-        data.ai_agent_config_mapper.clone(),
-        data.workspace_info_mapper.clone(),
+        data.system_config_mapper.clone(),
     )
     .build();
 
     let sub_agent_router = Arc::new(SubAgentChatRouter::new());
 
-    // 运维助手（ai_agent.role_name = ops-assistant）挂载 6 个运维工具分类；
-    // 其余智能体保持 None，运维分类按 handler 可用性自动隐藏（§5.2.7）
-    let is_ops_agent = data
-        .ai_agent_mapper
-        .get_by_id(agent_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|a| a.role_name == crate::commands::ops::OPS_ASSISTANT_ROLE)
-        .unwrap_or(false);
+    // 单智能体即内置「运维助手」，始终挂载 6 个运维工具分类（§5.2.7）
+    let is_ops_agent = agent_id.as_str() == crate::constants::OPS_AGENT_ID;
     let ops_handlers = if is_ops_agent {
         Some(data.ops_handlers.clone())
     } else {
@@ -508,7 +485,7 @@ async fn build_and_run_agent_cli(
         .workspace(&workspace)
         .data_dir(data.data_dir.to_string_lossy().to_string())
         .agent_base_url("http://localhost".to_string())
-        .agent_apikey(if !agent_api_key.is_empty() { agent_api_key } else if !system_api_key.is_empty() { system_api_key.clone() } else if model_vendor.eq_ignore_ascii_case("server_remote") { "server_remote".to_string() } else { String::new() })
+        .agent_apikey(if !system_api_key.is_empty() { system_api_key.clone() } else if model_vendor.eq_ignore_ascii_case("server_remote") { "server_remote".to_string() } else { String::new() })
         .workspace_id(workspace_id.clone())
         .quest_id(quest_id.clone());
 
@@ -557,7 +534,7 @@ async fn build_and_run_agent_cli(
     let embedding_model = build_embedding_model(&data.system_config_mapper).await;
     let init_ctx = AgentInitContext {
         agent_id: agent_id.clone(),
-        ai_agent_config_mapper: data.ai_agent_config_mapper.clone(),
+        system_config_mapper: data.system_config_mapper.clone(),
         app_metadata_mapper: data.app_metadata_mapper.clone(),
         kg_entities_mapper: data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: data.kg_entity_content_mapper.clone(),

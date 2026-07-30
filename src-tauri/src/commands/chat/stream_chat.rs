@@ -122,7 +122,7 @@ async fn build_and_run_agent(
     // 10. 首次启动初始化（图谱固定节点 + 默认配置补全）
     let init_ctx = AgentInitContext {
         agent_id: agent_id.to_string(),
-        ai_agent_config_mapper: data.ai_agent_config_mapper.clone(),
+        system_config_mapper: data.system_config_mapper.clone(),
         app_metadata_mapper: data.app_metadata_mapper.clone(),
         kg_entities_mapper: data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: data.kg_entity_content_mapper.clone(),
@@ -210,17 +210,7 @@ pub async fn build_chat_agent_only(
     let model_name = get_config_value(&data.system_config_mapper, "modelName").await.unwrap_or_default();
     let system_api_key = get_config_value(&data.system_config_mapper, "apiKey").await.unwrap_or_default();
 
-    // 读取智能体专属 apiKey
-    let agent_api_key = data
-        .ai_agent_config_mapper
-        .get_by_key(agent_id, "apiKey")
-        .await
-        .ok()
-        .flatten()
-        .and_then(|c| c.config_value)
-        .unwrap_or_default();
-
-    // workspace_id 为空时通过 quest_id 查 quest_info 表补全
+    // workspace_id 为空时通过 quest_id 查 quest_info 表补全；仍为空则回退到默认工作空间常量
     let workspace_id = if workspace_id.is_empty() && !quest_id.is_empty() {
         data.quest_info_mapper
             .get_by_id(quest_id)
@@ -229,30 +219,18 @@ pub async fn build_chat_agent_only(
             .flatten()
             .map(|q| q.workspace_id)
             .filter(|id| !id.is_empty())
-            .unwrap_or_default()
+            .unwrap_or_else(|| crate::constants::OPS_WORKSPACE_ID.to_string())
+    } else if workspace_id.is_empty() {
+        crate::constants::OPS_WORKSPACE_ID.to_string()
     } else {
         workspace_id.clone()
     };
 
-    // 工作空间路径：必须通过 workspaceId 查 workspace_info 表获取关联的绝对地址
-    let workspace = data
-        .workspace_info_mapper
-        .get_by_id(&workspace_id)
+    // 工作空间路径：单工作空间，读取 system_config 的 workspacePath
+    let workspace = get_config_value(&data.system_config_mapper, "workspacePath")
         .await
-        .map_err(|e| format!("读取工作空间信息失败: {}", e))?
-        .and_then(|w| w.absolute_path)
         .filter(|p| !p.is_empty())
-        .ok_or_else(|| format!("工作空间 {} 未配置绝对地址", workspace_id))?;
-
-    // 读取智能体基础 URL（ChatAgentOption 必填，供子智能体委派使用）
-    let agent_base_url = data
-        .ai_agent_config_mapper
-        .get_by_key(agent_id, "agentBaseUrl")
-        .await
-        .ok()
-        .flatten()
-        .and_then(|c| c.config_value)
-        .unwrap_or_default();
+        .ok_or_else(|| "工作空间路径未配置（system_config.workspacePath 为空）".to_string())?;
 
     if model_name.is_empty() {
         return Err("AI 模型未配置，请先在系统配置中设置 modelName".to_string());
@@ -261,7 +239,7 @@ pub async fn build_chat_agent_only(
     // 构建 ChatAiModelConfig
     let chat_ai_model_config = build_chat_ai_model_config(
         &model_vendor, &model_name, &model_url,
-        &system_api_key, &agent_api_key,
+        &system_api_key,
         &data.system_config_mapper,
     ).await;
 
@@ -274,8 +252,8 @@ pub async fn build_chat_agent_only(
         }
     }
 
-    // 2. 读取工具权限配置
-    let permissions_map = read_tool_permissions(&data.ai_agent_config_mapper, agent_id).await;
+    // 2. 工具权限配置（ai_agent_config 表已移除，写死默认值）
+    let permissions_map = read_tool_permissions();
 
     // 3. 构建 HandlerContext
     let conversation_id = match conversation_id_override {
@@ -311,9 +289,7 @@ pub async fn build_chat_agent_only(
         data.short_term_memory_mapper.clone(),
         data.schedule_task_mapper.clone(),
         data.sub_agent_mapper.clone(),
-        data.ai_agent_mapper.clone(),
-        data.ai_agent_config_mapper.clone(),
-        data.workspace_info_mapper.clone(),
+        data.system_config_mapper.clone(),
     )
     .build();
 
@@ -355,16 +331,8 @@ pub async fn build_chat_agent_only(
 
     // 5. 构建工具分类（委派路由器先注入，子智能体管理器构建完成后晚绑定）
     let sub_agent_router = Arc::new(SubAgentChatRouter::new());
-    // 运维助手（ai_agent.role_name = ops-assistant）挂载 6 个运维工具分类；
-    // 其余智能体保持 None，运维分类按 handler 可用性自动隐藏（§5.2.7）
-    let is_ops_agent = data
-        .ai_agent_mapper
-        .get_by_id(agent_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|a| a.role_name == crate::commands::ops::OPS_ASSISTANT_ROLE)
-        .unwrap_or(false);
+    // 单智能体即内置「运维助手」，始终挂载 6 个运维工具分类（§5.2.7）
+    let is_ops_agent = agent_id == crate::constants::OPS_AGENT_ID;
     let ops_handlers = if is_ops_agent {
         Some(data.ops_handlers.clone())
     } else {
@@ -439,8 +407,8 @@ pub async fn build_chat_agent_only(
         .agent_id(agent_id.clone())
         .workspace(&workspace)
         .data_dir(data.data_dir.to_string_lossy().to_string())
-        .agent_base_url(if agent_base_url.is_empty() { "http://localhost".to_string() } else { agent_base_url })
-        .agent_apikey(if !agent_api_key.is_empty() { agent_api_key } else if !system_api_key.is_empty() { system_api_key.clone() } else if model_vendor.eq_ignore_ascii_case("server_remote") { "server_remote".to_string() } else { String::new() })
+        .agent_base_url("http://localhost".to_string())
+        .agent_apikey(if !system_api_key.is_empty() { system_api_key.clone() } else if model_vendor.eq_ignore_ascii_case("server_remote") { "server_remote".to_string() } else { String::new() })
         .workspace_id(workspace_id.clone())
         .quest_id(quest_id.clone());
     if let Some(v) = read_usize_config("reactMaxIterations").await {
@@ -515,7 +483,6 @@ pub async fn build_chat_ai_model_config(
     model_name: &str,
     model_url: &str,
     system_api_key: &str,
-    agent_api_key: &str,
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
 ) -> ChatAiModelConfig {
     let use_server_remote = model_vendor.eq_ignore_ascii_case("server_remote");
@@ -540,7 +507,7 @@ pub async fn build_chat_ai_model_config(
             multimodal: Some(true),
         }
     } else {
-        let api_key = if !agent_api_key.is_empty() { agent_api_key } else { system_api_key };
+        let api_key = system_api_key;
         let multimodal = get_config_value(system_config_mapper, "modelMultimodal")
             .await
             .map(|v| v.eq_ignore_ascii_case("true"))
@@ -571,34 +538,12 @@ fn is_image_file(file_name: &str, file_type: Option<&str>) -> bool {
         .any(|ext| name.ends_with(&format!(".{}", ext)))
 }
 
-/// 读取工具权限配置
-pub async fn read_tool_permissions(
-    ai_agent_config_mapper: &Arc<dyn crab_storage::AiAgentConfigMapper>,
-    agent_id: &str,
-) -> HashMap<String, ToolPermissionType> {
-    let permissions_str = ai_agent_config_mapper
-        .get_by_key(agent_id, "toolPermissions")
-        .await
-        .ok()
-        .flatten()
-        .and_then(|c| c.config_value)
-        .unwrap_or_else(|| "{}".into());
-    let map: HashMap<String, ToolPermissionType> = serde_json::from_str::<serde_json::Value>(&permissions_str)
-        .unwrap_or_default()
-        .as_object()
-        .unwrap_or(&serde_json::Map::new())
-        .iter()
-        .filter_map(|(k, v)| {
-            v.as_str().map(|s| {
-                let perm = match s.to_uppercase().as_str() {
-                    "ALLOW" => ToolPermissionType::Run,
-                    "ASK" => ToolPermissionType::Ask,
-                    _ => ToolPermissionType::No,
-                };
-                (k.clone(), perm)
-            })
-        })
-        .collect();
+/// 工具权限配置（ai_agent_config 表已移除，写死默认）
+///
+/// 默认语义：空配置时引擎默认生效；`restoreFileBackup` 固定为 `Run`。
+pub fn read_tool_permissions() -> HashMap<String, ToolPermissionType> {
+    let mut map = HashMap::new();
+    map.insert("restoreFileBackup".to_string(), ToolPermissionType::Run);
     map
 }
 

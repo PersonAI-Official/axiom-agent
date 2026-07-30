@@ -201,16 +201,12 @@ pub async fn save_auth_result(state: State<'_, AppState>, req: SaveServerAuthRes
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn logout_server_auth(state: State<'_, AppState>) -> Result<Res<bool>, AppError> {
-    // 删除授权相关的 system_config
+    // 删除授权相关的 system_config（clientName 存于 system_config 的 serverAuthClientName）
     state.system_config_mapper.delete_by_key("serverAuthToken").await?;
     state.system_config_mapper.delete_by_key("serverAuthRefreshToken").await?;
     state.system_config_mapper.delete_by_key("serverAuthPublicKey").await?;
     state.system_config_mapper.delete_by_key("serverAuthClientId").await?;
-
-    // 删除 secret_key 中的 clientName
-    let system_id = state.get_config_value("systemId").await
-        .ok_or_else(|| AppError::Business("systemId未配置".into()))?;
-    state.secret_key_mapper.delete_by_name(&system_id, "ServerClientName").await?;
+    state.system_config_mapper.delete_by_key("serverAuthClientName").await?;
 
     state.refresh_config_cache().await;
     tracing::info!("[server_auth] logout completed");

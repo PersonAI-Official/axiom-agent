@@ -83,42 +83,25 @@ pub fn build_app_state(db: DbPool) -> AppState {
     AppState::new(db, data_dir, resource_dir)
 }
 
-pub async fn resolve_agent_id(app_state: &AppState, requested: Option<&str>) -> String {
+pub async fn resolve_agent_id(_app_state: &AppState, requested: Option<&str>) -> String {
+    use crate::constants::{OPS_AGENT_ID, OPS_AGENT_NAME};
+    // 单智能体：仅内置「运维助手」（ai_agent 表已移除，身份用常量表达）
     if let Some(id) = requested {
-        match app_state.ai_agent_mapper.get_by_id(id).await {
-            Ok(Some(agent)) => {
-                eprintln!("[CLI] 使用智能体: {} ({})", agent.name, agent.id);
-                return agent.id;
-            }
-            Ok(None) => {
-                eprintln!("[CLI] 智能体不存在: {}", id);
-                std::process::exit(1);
-            }
-            Err(e) => {
-                eprintln!("[CLI] 查询智能体失败: {}", e);
-                std::process::exit(1);
-            }
-        }
-    }
-    match app_state.ai_agent_mapper.select_all().await {
-        Ok(agents) if !agents.is_empty() => {
-            let agent = &agents[0];
-            eprintln!("[CLI] 使用智能体: {} ({})", agent.name, agent.id);
-            agent.id.clone()
-        }
-        _ => {
-            eprintln!("[CLI] 未找到智能体，请先创建智能体（agent create）");
+        if id != OPS_AGENT_ID {
+            eprintln!("[CLI] 智能体不存在: {}（仅内置 {}）", id, OPS_AGENT_ID);
             std::process::exit(1);
         }
     }
+    eprintln!("[CLI] 使用智能体: {} ({})", OPS_AGENT_NAME, OPS_AGENT_ID);
+    OPS_AGENT_ID.to_string()
 }
 
 pub async fn resolve_workspace_id(app_state: &AppState, quest_id: &str) -> String {
     match app_state.quest_info_mapper.get_by_id(quest_id).await {
         Ok(Some(quest)) => quest.workspace_id,
         _ => {
-            eprintln!("[CLI] 任务 {} 不存在或查询失败，使用默认工作空间 cli-workspace", quest_id);
-            "cli-workspace".to_string()
+            eprintln!("[CLI] 任务 {} 不存在或查询失败，使用默认工作空间 {}", quest_id, crate::constants::OPS_WORKSPACE_ID);
+            crate::constants::OPS_WORKSPACE_ID.to_string()
         }
     }
 }

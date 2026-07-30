@@ -37,9 +37,7 @@ struct MapperRefs {
     short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
     schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
     sub_agent_mapper: Arc<dyn SubAgentMapper>,
-    ai_agent_mapper: Arc<dyn AiAgentMapper>,
-    ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
-    workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
+    system_config_mapper: Arc<dyn SystemConfigMapper>,
 }
 
 impl TauriHandlerContextBuilder {
@@ -88,9 +86,7 @@ impl TauriHandlerContextBuilder {
         short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
         schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
         sub_agent_mapper: Arc<dyn SubAgentMapper>,
-        ai_agent_mapper: Arc<dyn AiAgentMapper>,
-        ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
-        workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
+        system_config_mapper: Arc<dyn SystemConfigMapper>,
     ) -> Self {
         self.mappers = Some(MapperRefs {
             kg_entities_mapper,
@@ -101,9 +97,7 @@ impl TauriHandlerContextBuilder {
             short_term_memory_mapper,
             schedule_task_mapper,
             sub_agent_mapper,
-            ai_agent_mapper,
-            ai_agent_config_mapper,
-            workspace_info_mapper,
+            system_config_mapper,
         });
         self
     }
@@ -122,7 +116,7 @@ impl TauriHandlerContextBuilder {
             workspace_id: self.workspace_id,
             quest_id: self.quest_id,
             workspace: self.workspace,
-            workspace_info_mapper: m.workspace_info_mapper,
+            system_config_mapper: m.system_config_mapper.clone(),
             memory_graph: Arc::new(TauriMemoryGraphHandler {
                 agent_id: agent_id.clone(),
                 kg_entities_mapper: m.kg_entities_mapper,
@@ -154,12 +148,10 @@ impl TauriHandlerContextBuilder {
             sub_agent: Arc::new(TauriSubAgentHandler {
                 agent_id: agent_id.clone(),
                 sub_agent_mapper: m.sub_agent_mapper,
-                ai_agent_config_mapper: m.ai_agent_config_mapper.clone(),
             }),
             agent_config: Arc::new(TauriAgentConfigHandler {
                 agent_id: agent_id.clone(),
-                ai_agent_mapper: m.ai_agent_mapper,
-                ai_agent_config_mapper: m.ai_agent_config_mapper,
+                system_config_mapper: m.system_config_mapper,
             }),
             permission_map: self.permission_map,
             memory_org: Arc::new(NoOpMemoryOrganization),

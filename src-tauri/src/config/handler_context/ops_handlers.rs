@@ -3,7 +3,7 @@
 //! 对应设计文档: `docs/2026-07-29-服务器运维模式实施方案.md` §4.4 / §4.5 / §4.6 / §5.2
 //!
 //! 实现 crab-chatagent `handler::ops` 的六个 trait：
-//! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证密钥表 + 审计）
+//! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证直存 ops_server.credential + 审计）
 //! - [`TauriOpsMonitorHandler`]   监控告警（查询只读；reportAlert 落库告警并触发联动排查）
 //! - [`TauriOpsExecHandler`]      远程执行（风险分级 → 人工确认 → SSH 执行 → 审计）
 //! - [`TauriOpsFileHandler`]      远程文件（写/删前自动备份 → 确认流 → SSH → 审计）
@@ -29,8 +29,7 @@ use crab_chatagent::handler::{
 };
 use crab_storage::{
     OpsAlertMapper, OpsAlertPo, OpsAuditLogMapper, OpsAuditLogPo, OpsAuditQueryFilter,
-    OpsServerMapper, OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo, SecretKeyMapper,
-    SecretKeyPo, SystemConfigMapper,
+    OpsServerMapper, OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo, SystemConfigMapper,
 };
 
 use super::block_on_async;
@@ -163,7 +162,6 @@ pub struct OpsSharedDeps {
     pub ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
     pub ops_alert_mapper: Arc<dyn OpsAlertMapper>,
     pub ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
-    pub secret_key_mapper: Arc<dyn SecretKeyMapper>,
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
     pub confirm_manager: Arc<OpsConfirmManager>,
     pub executor_registry: Arc<OpsExecutorRegistry>,
@@ -184,7 +182,6 @@ impl OpsSharedDeps {
         ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
-        secret_key_mapper: Arc<dyn SecretKeyMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
         confirm_manager: Arc<OpsConfirmManager>,
         executor_registry: Arc<OpsExecutorRegistry>,
@@ -197,7 +194,6 @@ impl OpsSharedDeps {
             ops_server_metric_mapper,
             ops_alert_mapper,
             ops_audit_log_mapper,
-            secret_key_mapper,
             system_config_mapper,
             confirm_manager,
             executor_registry,
@@ -304,7 +300,7 @@ impl OpsSharedDeps {
                 return None;
             }
             let config =
-                build_chat_ai_model_config(&vendor, &name, &url, &api_key, "", &mapper).await;
+                build_chat_ai_model_config(&vendor, &name, &url, &api_key, &mapper).await;
             let chat_log_dir = if cfg!(debug_assertions) {
                 Some(format!("{}/chatLog/ops-risk-judge", self.data_dir.to_string_lossy()))
             } else {
@@ -716,23 +712,10 @@ impl OpsServerHandler for TauriOpsServerHandler {
         }
 
         let server_id = uuid::Uuid::new_v4().to_string();
-        let secret_key_id = uuid::Uuid::new_v4().to_string();
         let now = now_string();
 
-        // 凭证写入密钥表，ops_server 只留 secret_key_id 引用（同 commands/ops.rs ops_server_add）
-        let secret = SecretKeyPo {
-            id: secret_key_id.clone(),
-            agent_id: "ops".to_string(),
-            name: format!("ops-server-{server_id}"),
-            content: request.credential,
-            description: Some(format!("服务器 {} 的 SSH 凭证", request.name)),
-            create_time: Some(now.clone()),
-            update_time: Some(now.clone()),
-        };
-        block_on_async(self.deps.secret_key_mapper.insert(&secret))
-            .map_err(|e| format!("写入凭证失败: {e}"))?;
-
         let port = request.port.unwrap_or(22) as i64;
+        // 凭证直存 ops_server.credential（同 commands/ops.rs ops_server_add）
         let po = OpsServerPo {
             id: server_id.clone(),
             name: request.name.trim().to_string(),
@@ -740,7 +723,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
             port,
             username: request.username.trim().to_string(),
             auth_type: normalize_auth_type(&request.auth_type),
-            secret_key_id: Some(secret_key_id),
+            credential: Some(request.credential),
             distro: String::new(),
             tags: request.tags.unwrap_or_default(),
             location: request.location.unwrap_or_default(),
@@ -852,12 +835,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
         block_on_async(self.deps.ssh_pool.disconnect(server_id));
         block_on_async(self.deps.ops_server_mapper.delete(server_id))
             .map_err(|e| format!("删除服务器失败: {e}"))?;
-        // 关联密钥、指标、告警一并清理（审计保留）
-        if let Some(secret_key_id) = &po.secret_key_id {
-            if let Err(e) = block_on_async(self.deps.secret_key_mapper.delete(secret_key_id)) {
-                tracing::warn!(error = %e, "[ops] 清理服务器凭证失败");
-            }
-        }
+        // 凭证随 ops_server 行一并删除；关联指标、告警清理（审计保留）
         let _ = block_on_async(self.deps.ops_server_metric_mapper.delete_by_server(server_id));
         let _ = block_on_async(self.deps.ops_alert_mapper.delete_by_server(server_id));
 
@@ -1997,7 +1975,7 @@ mod tests {
     use std::path::Path;
     use crab_storage::{
         DbPool, OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsServerMapperImpl,
-        OpsServerMetricMapperImpl, SecretKeyMapperImpl, SystemConfigMapperImpl,
+        OpsServerMetricMapperImpl, SystemConfigMapperImpl,
     };
 
     const OPS_DDL: &str = r#"
@@ -2008,7 +1986,7 @@ mod tests {
             `port` INTEGER NOT NULL DEFAULT 22,
             `username` VARCHAR(100) NOT NULL,
             `auth_type` VARCHAR(20) NOT NULL DEFAULT 'password',
-            `secret_key_id` VARCHAR(60),
+            `credential` TEXT,
             `distro` VARCHAR(200) NOT NULL DEFAULT '',
             `tags` VARCHAR(500) NOT NULL DEFAULT '',
             `location` VARCHAR(200) NOT NULL DEFAULT '',
@@ -2069,14 +2047,11 @@ mod tests {
             Arc::new(OpsAlertMapperImpl::new(db.clone()));
         let ops_audit_log_mapper: Arc<dyn crab_storage::OpsAuditLogMapper> =
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
-        let secret_key_mapper: Arc<dyn crab_storage::SecretKeyMapper> =
-            Arc::new(SecretKeyMapperImpl::new(db.clone()));
         let system_config_mapper: Arc<dyn crab_storage::SystemConfigMapper> =
             Arc::new(SystemConfigMapperImpl::new(db.clone()));
 
         let ssh_pool = Arc::new(SshConnectionPool::new(
             ops_server_mapper.clone(),
-            secret_key_mapper.clone(),
         ));
         let deps = Arc::new(OpsSharedDeps::new(
             ssh_pool,
@@ -2084,7 +2059,6 @@ mod tests {
             ops_server_metric_mapper,
             ops_alert_mapper,
             ops_audit_log_mapper.clone(),
-            secret_key_mapper,
             system_config_mapper,
             Arc::new(OpsConfirmManager::new()),
             Arc::new(OpsExecutorRegistry::new()),
@@ -2103,7 +2077,7 @@ mod tests {
             port: 22,
             username: "root".to_string(),
             auth_type: "password".to_string(),
-            secret_key_id: None,
+            credential: None,
             distro: "Ubuntu 22.04".to_string(),
             tags: tags.to_string(),
             location: String::new(),

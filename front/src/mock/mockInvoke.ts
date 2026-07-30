@@ -156,7 +156,7 @@ export async function handleMockCommand<T = unknown>(
         return delay(items as unknown as T)
     }
     case 'ops_agent_ensure':
-        return delay({ id: 'mock-ops-agent', name: '运维助手' } as unknown as T)
+        return delay({ id: 'ops-assistant', name: '运维助手' } as unknown as T)
     case 'ops_chat_session_list':
         return delay([] as unknown as T)
     case 'ops_chat_session_create':

@@ -5,35 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-// ─── Table 1: ai_agent ───────────────────────────────────────
-
-/// 智能体基础信息 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiAgentPo {
-    pub id: String,
-    pub name: String,
-    pub role_name: String,
-    pub description: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
-// ─── Table 2: ai_agent_config ────────────────────────────────
-
-/// 智能体配置 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiAgentConfigPo {
-    pub id: String,
-    pub agent_id: String,
-    pub config_key: String,
-    pub config_value: Option<String>,
-    pub config_desc: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
 // ─── Table 5: raw_memory ─────────────────────────────────────
 
 /// 原始记忆 PO
@@ -145,21 +116,6 @@ pub struct SystemConfigPo {
     pub update_time: Option<String>,
 }
 
-// ─── Table 11: mutil_work_secret_key ─────────────────────────
-
-/// 多工作密钥 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SecretKeyPo {
-    pub id: String,
-    pub agent_id: String,
-    pub name: String,
-    pub content: String,
-    pub description: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
 // ─── Table 12: sub_agent ─────────────────────────────────────
 
 /// 子智能体 PO
@@ -193,19 +149,6 @@ pub struct ScheduleTaskPo {
     pub quest_id: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
-}
-
-// ─── Table 18: workspace_info ────────────────────────────────
-
-/// 工作空间信息 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceInfoPo {
-    pub id: String,
-    pub agent_id: String,
-    pub name: String,
-    pub absolute_path: Option<String>,
-    pub create_time: Option<String>,
 }
 
 // ─── Table 19: quest_info ────────────────────────────────────
@@ -264,7 +207,8 @@ pub struct OpsServerPo {
     pub port: i64,
     pub username: String,
     pub auth_type: String,
-    pub secret_key_id: Option<String>,
+    /// SSH 凭证（密码或私钥明文，按 auth_type 解释；对外返回前须置空脱敏）
+    pub credential: Option<String>,
     pub distro: String,
     pub tags: String,
     pub location: String,
