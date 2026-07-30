@@ -1,0 +1,299 @@
+//! 应用更新模块 — 检查新版本 + 后台静默下载
+//!
+//! 基于 crab-serverapi `version` 模块：
+//! `GET /api/v1/versions/latest` 查询最新版本及各平台安装包，
+//! `GET /api/v1/versions/{versionId}/download?os_type=...` 获取签名下载地址（自动计数 +1）。
+//! 签名下载地址为临时地址，下载时实时获取，不缓存复用。
+
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+use crab_serverapi::version::{os_type, VersionClient};
+use crab_serverapi::{AuthorizedClientContext, ServerApiError};
+use futures_util::StreamExt;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex;
+
+use crate::config::AppState;
+use crate::error::AppError;
+
+/// 更新状态变更事件名
+pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
+
+/// 更新状态机
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    UpdateAvailable {
+        version: String,
+        version_id: String,
+        release_date: String,
+    },
+    Downloading {
+        version: String,
+        progress: f64,
+    },
+    Downloaded {
+        version: String,
+        file_path: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// 当前平台 os_type 编码（编译期确定，见 crab-serverapi `version::os_type`）
+pub fn current_os_type() -> i32 {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        os_type::WINDOWS_X64
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86"))]
+    {
+        os_type::WINDOWS_X86
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        os_type::WINDOWS_ARM64
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        os_type::MACOS_X64
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        os_type::MACOS_ARM64
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        os_type::LINUX_X64
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        os_type::LINUX_ARM64
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        os_type::GENERIC
+    }
+}
+
+/// 更新共享状态并向前端推送事件
+pub async fn update_shared_status(
+    shared: &Arc<Mutex<UpdateStatus>>,
+    status: UpdateStatus,
+    app_handle: &AppHandle,
+) {
+    *shared.lock().await = status.clone();
+    if let Err(e) = app_handle.emit(UPDATE_STATUS_EVENT, &status) {
+        tracing::warn!(error = %e, "更新状态事件推送失败");
+    }
+}
+
+/// 宽松版本号比较：v1.2.0 / 1.2 / 1. 均可解析，逐段取数字比较，缺段按 0
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    fn segments(s: &str) -> Vec<u64> {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .split('.')
+            .map(|seg| {
+                let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse().unwrap_or(0)
+            })
+            .collect()
+    }
+    let pa = segments(a);
+    let pb = segments(b);
+    for i in 0..pa.len().max(pb.len()) {
+        let x = pa.get(i).copied().unwrap_or(0);
+        let y = pb.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    Ordering::Equal
+}
+
+/// 检查新版本
+pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
+    let server_url = state
+        .get_config_value("serverurl")
+        .await
+        .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
+    let current_version = state
+        .get_config_value("appVersion")
+        .await
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let token = state
+        .get_config_value("serverAuthToken")
+        .await
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
+
+    let context = AuthorizedClientContext::new().with_token(&token);
+    let client = VersionClient::new(&server_url)?;
+    let latest = match client.latest(&context).await {
+        Ok(latest) => latest,
+        Err(ServerApiError::Business { code: 404, .. }) => return Ok(UpdateStatus::UpToDate),
+        Err(e) => return Err(AppError::from(e)),
+    };
+
+    let version_number = latest
+        .version_number
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    if version_number.is_empty() {
+        return Err(AppError::Business("服务端版本信息缺少版本号".into()));
+    }
+    if compare_versions(&version_number, &current_version) != Ordering::Greater {
+        return Ok(UpdateStatus::UpToDate);
+    }
+
+    let os = current_os_type();
+    let packages = latest.packages.unwrap_or_default();
+    if !packages.iter().any(|p| p.os_type == Some(os)) {
+        return Err(AppError::Business("当前平台暂无更新包".into()));
+    }
+    let version_id = latest
+        .id
+        .ok_or_else(|| AppError::Business("服务端版本信息缺少版本ID".into()))?;
+
+    Ok(UpdateStatus::UpdateAvailable {
+        version: version_number,
+        version_id,
+        release_date: latest.release_date.unwrap_or_default(),
+    })
+}
+
+/// 后台下载更新包到 `{data_dir}/updates/`，过程更新共享状态并推送进度事件
+pub async fn download(
+    shared: Arc<Mutex<UpdateStatus>>,
+    data_dir: std::path::PathBuf,
+    server_url: String,
+    token: String,
+    app_handle: AppHandle,
+) -> Result<(), AppError> {
+    let current = shared.lock().await.clone();
+    let (version, version_id) = match current {
+        UpdateStatus::UpdateAvailable {
+            version, version_id, ..
+        } => (version, version_id),
+        _ => return Err(AppError::Validation("当前没有可下载的更新".into())),
+    };
+
+    update_shared_status(
+        &shared,
+        UpdateStatus::Downloading {
+            version: version.clone(),
+            progress: 0.0,
+        },
+        &app_handle,
+    )
+    .await;
+
+    let result = do_download(
+        &shared, &data_dir, &server_url, &token, &app_handle, &version, &version_id,
+    )
+    .await;
+
+    if let Err(e) = &result {
+        update_shared_status(
+            &shared,
+            UpdateStatus::Error {
+                message: e.to_string(),
+            },
+            &app_handle,
+        )
+        .await;
+    }
+    result
+}
+
+async fn do_download(
+    shared: &Arc<Mutex<UpdateStatus>>,
+    data_dir: &std::path::Path,
+    server_url: &str,
+    token: &str,
+    app_handle: &AppHandle,
+    version: &str,
+    version_id: &str,
+) -> Result<(), AppError> {
+    let context = AuthorizedClientContext::new().with_token(token);
+    let client = VersionClient::new(server_url)?;
+    let download_url = client
+        .download(&context, version_id, current_os_type())
+        .await?
+        .download_url
+        .ok_or_else(|| AppError::Business("服务端未返回下载地址".into()))?;
+
+    // 对象存储签名直链，无需鉴权头
+    let response = reqwest::Client::new()
+        .get(&download_url)
+        .send()
+        .await
+        .map_err(|e| AppError::Business(format!("下载更新失败: {}", e)))?;
+    if !response.status().is_success() {
+        return Err(AppError::Business(format!(
+            "下载更新失败: HTTP {}",
+            response.status()
+        )));
+    }
+    let total = response.content_length();
+
+    let updates_dir = data_dir.join("updates");
+    tokio::fs::create_dir_all(&updates_dir).await?;
+    let ext = match std::env::consts::OS {
+        "windows" => "exe",
+        "macos" => "dmg",
+        _ => "AppImage",
+    };
+    let file_path = updates_dir.join(format!("person-ai_{}.{}", version, ext));
+    let mut file = tokio::fs::File::create(&file_path).await?;
+
+    let mut downloaded: u64 = 0;
+    let mut last_emitted: f64 = 0.0;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| AppError::Business(format!("下载更新中断: {}", e)))?;
+        file.write_all(&chunk).await?;
+        downloaded += chunk.len() as u64;
+        if let Some(total) = total {
+            if total > 0 {
+                let progress = (downloaded as f64 / total as f64 * 100.0).min(100.0);
+                if progress - last_emitted >= 1.0 || progress >= 100.0 {
+                    last_emitted = progress;
+                    update_shared_status(
+                        shared,
+                        UpdateStatus::Downloading {
+                            version: version.to_string(),
+                            progress,
+                        },
+                        app_handle,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+    file.flush().await?;
+
+    update_shared_status(
+        shared,
+        UpdateStatus::Downloaded {
+            version: version.to_string(),
+            file_path: file_path.to_string_lossy().to_string(),
+        },
+        app_handle,
+    )
+    .await;
+    Ok(())
+}

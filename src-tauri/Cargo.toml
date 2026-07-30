@@ -6,14 +6,14 @@ authors = ["pucong"]
 edition = "2021"
 
 [lib]
-name = "axiom_agent_desktop_lib"
+name = "person_ai_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.11", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2.7"
 serde = { version = "1", features = ["derive"] }
@@ -41,10 +41,41 @@ clap = { version = "4", features = ["derive"] }
 headless_chrome = "1"
 thiserror = "2"
 cron = "0.14"
+# A2A HTTP 服务器
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors"] }
+webview2-com = "0.38"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # 内部 crate
 crab-storage = { path = "../crates/crab-storage" }
 crab-chatagent = { path = "../crates/crab-chatagent" }
 crab-chatmodel = { path = "../crates/crab-chatmodel" }
 crab-reactmodel = { path = "../crates/crab-reactmodel" }
 crab-skin = { path = "../crates/crab-skin" }
+crab-channels = { path = "../crates/crab-channels" }
+crab-codegraph = { path = "../crates/crab-codegraph" }
+crab-embedding = { path = "../crates/crab-embedding" }
+crab-mcp = { path = "../crates/crab-mcp" }
 crab-serverapi = { git = "https://gitee.com/pucong/person-ai-index-rust-sdk.git" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+    "Win32_Foundation",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-graphics = "0.24"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+serde_repr = "0.1"
