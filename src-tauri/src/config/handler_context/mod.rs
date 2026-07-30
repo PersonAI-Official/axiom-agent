@@ -13,17 +13,12 @@ use crab_chatagent::handler::*;
 use crab_chatagent::{HandlerContext, MemoryOrganization};
 use crab_reactmodel::ToolPermissionType;
 
-use data_handlers::{
-    TauriAgentConfigHandler, TauriScheduleHandler, TauriSkillHandler,
-    TauriSubAgentHandler, TauriTodoHandler,
-};
-use integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriHttpExecHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
+use data_handlers::{TauriAgentConfigHandler, TauriScheduleHandler, TauriSubAgentHandler};
 use local_exec_handler::TauriToolLocalExecHandler;
 use memory_handlers::{TauriMemoryGraphHandler, TauriMemoryOriHandler, TauriMemoryShortHandler};
 
 mod builder;
 mod data_handlers;
-mod integration_handlers;
 mod local_exec_handler;
 mod memory_handlers;
 pub mod ops_handlers;
@@ -36,6 +31,13 @@ where
     F: std::future::Future,
 {
     tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut))
+}
+
+/// MemoryOrganization 空实现（短期记忆整理由引擎内部调度，桌面端无需额外动作）
+pub(crate) struct NoOpMemoryOrganization;
+
+impl MemoryOrganization for NoOpMemoryOrganization {
+    fn organization_short(&self, _conversation_id: &str) {}
 }
 
 /// Tauri HandlerContext 实现
@@ -54,15 +56,8 @@ pub struct TauriHandlerContext {
     memory_short: Arc<TauriMemoryShortHandler>,
     tool_local_exec: Arc<TauriToolLocalExecHandler>,
     schedule: Arc<TauriScheduleHandler>,
-    skill: Arc<TauriSkillHandler>,
     sub_agent: Arc<TauriSubAgentHandler>,
-    todo: Arc<TauriTodoHandler>,
     agent_config: Arc<TauriAgentConfigHandler>,
-    file_backup: Option<Arc<FileBackupHandlerImpl>>,
-    search_client: Option<Arc<TauriSearchClient>>,
-    http_handler: Option<Arc<TauriHttpExecHandler>>,
-    web_fetch_handler: Option<Arc<TauriWebFetchHandler>>,
-    multimedia_handler: Option<Arc<TauriMultimediaClient>>,
     permission_map: HashMap<String, ToolPermissionType>,
     memory_org: Arc<NoOpMemoryOrganization>,
     shared_seq: AtomicI64,
@@ -120,16 +115,8 @@ impl HandlerContext for TauriHandlerContext {
         &*self.schedule
     }
 
-    fn skill_handler(&self) -> &dyn SkillHandler {
-        &*self.skill
-    }
-
     fn sub_agent_handler(&self) -> &dyn SubAgentHandler {
         &*self.sub_agent
-    }
-
-    fn todo_handler(&self) -> &dyn TodoHandler {
-        &*self.todo
     }
 
     fn agent_config_handler(&self) -> &dyn AgentConfigHandler {
@@ -140,20 +127,12 @@ impl HandlerContext for TauriHandlerContext {
         self.agent_config.clone()
     }
 
-    fn skill_handler_arc(&self) -> Arc<dyn SkillHandler> {
-        self.skill.clone()
-    }
-
     fn sub_agent_handler_arc(&self) -> Arc<dyn SubAgentHandler> {
         self.sub_agent.clone()
     }
 
     fn tool_permission_map(&self) -> &HashMap<String, ToolPermissionType> {
         &self.permission_map
-    }
-
-    fn search_client(&self) -> Option<&dyn SearchClient> {
-        self.search_client.as_ref().map(|c| c.as_ref() as &dyn SearchClient)
     }
 
     fn memory_organization(&self) -> &dyn MemoryOrganization {
@@ -169,14 +148,8 @@ impl HandlerContext for TauriHandlerContext {
 
 /// 为 ToolBuildContext 提供 Arc 引用
 impl TauriHandlerContext {
-    pub fn tool_local_exec_handler_arc(&self) -> Arc<dyn ToolLocalExecHandler> {
-        self.tool_local_exec.clone()
-    }
     pub fn schedule_handler_arc(&self) -> Arc<dyn ScheduleHandler> {
         self.schedule.clone()
-    }
-    pub fn skill_handler_arc(&self) -> Arc<dyn SkillHandler> {
-        self.skill.clone()
     }
     pub fn sub_agent_handler_arc(&self) -> Arc<dyn SubAgentHandler> {
         self.sub_agent.clone()
@@ -186,27 +159,5 @@ impl TauriHandlerContext {
     }
     pub fn memory_ori_handler_arc(&self) -> Arc<dyn MemoryOriHandler> {
         self.memory_ori.clone()
-    }
-    pub fn todo_handler_arc(&self) -> Arc<dyn TodoHandler> {
-        self.todo.clone()
-    }
-    pub fn file_backup_handler_arc(&self) -> Option<Arc<dyn FileBackupHandler>> {
-        self.file_backup.clone().map(|h| h as Arc<dyn FileBackupHandler>)
-    }
-    /// 获取互联网搜索客户端的 Arc 引用
-    pub fn search_client_arc(&self) -> Option<Arc<dyn SearchClient>> {
-        self.search_client.clone().map(|c| c as Arc<dyn SearchClient>)
-    }
-    /// 获取 HTTP 请求处理器的 Arc 引用
-    pub fn http_handler_arc(&self) -> Option<Arc<dyn HttpExecHandler>> {
-        self.http_handler.clone().map(|h| h as Arc<dyn HttpExecHandler>)
-    }
-    /// 获取网页抓取处理器的 Arc 引用
-    pub fn web_fetch_handler_arc(&self) -> Option<Arc<dyn WebFetchHandler>> {
-        self.web_fetch_handler.clone().map(|h| h as Arc<dyn WebFetchHandler>)
-    }
-    /// 获取多媒体生成处理器的 Arc 引用
-    pub fn multimedia_handler_arc(&self) -> Option<Arc<dyn MultimediaHandler>> {
-        self.multimedia_handler.clone().map(|h| h as Arc<dyn MultimediaHandler>)
     }
 }

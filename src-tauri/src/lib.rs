@@ -16,9 +16,6 @@ use tracing_subscriber::prelude::*;
 pub mod commands;
 mod config;
 mod error;
-mod handler;
-pub mod browser;
-pub mod computer_use;
 pub mod cli;
 mod service;
 pub mod updater;
@@ -527,19 +524,6 @@ pub fn run() {
                 state.ops_confirm_manager.cancel_all();
             }
 
-            // 初始化浏览器处理器（应用启动即完成，避免未发起对话时浏览器面板不可用）
-            {
-                let state = app.state::<config::AppState>();
-                let handler: Arc<dyn crab_chatagent::handler::BrowserHandler> = {
-                    #[cfg(target_os = "windows")]
-                    { Arc::new(crate::browser::EmbeddedBrowserHandler::new(app.handle().clone())) }
-                    #[cfg(not(target_os = "windows"))]
-                    { Arc::new(crate::browser::ExternalBrowserHandler::new(app.handle().clone())) }
-                };
-                *state.browser_handler.lock().unwrap() = Some(handler);
-                app_log("浏览器处理器初始化完成");
-            }
-
             // 3.3 若已启用移动端中继且已登录服务端，后台自动连接
             {
                 let app_handle = app.handle().clone();
@@ -614,26 +598,13 @@ pub fn run() {
                 }
             }
         })
-        // 5. 注册所有 command（对应原 19 个 Controller 的 78 个端点）
+        // 5. 注册所有 command（纯服务器运维转型后的保留集合）
         .invoke_handler(tauri::generate_handler![
             // 基础命令
             select_directory,
             write_app_log,
             read_desktop_log,
-            // 对话 (ChatController: 10 端点)
-            commands::chat::stream_chat_agui,
-            commands::chat::get_chat_history,
-            commands::chat::get_chat_history_event,
-            commands::chat::clear_short_memory,
-            commands::chat::delete_chat_messages,
-            commands::chat::start_new_session,
-            commands::chat::stop_answering,
-            commands::chat::answer_ask_user,
-            commands::chat::confirm_tool_execution,
-            commands::chat::get_console_output,
-            commands::chat::stop_command,
-            commands::chat::get_answering_status,
-            // 系统配置 (ConfigController: 10 端点)
+            // 系统配置
             commands::config::get_initialized_status,
             commands::config::get_system_id,
             commands::config::update_system_config,
@@ -642,38 +613,17 @@ pub fn run() {
             commands::config::update_embedding_config,
             commands::config::get_chat_models,
             commands::config::get_embedding_vendors,
-            // 智能体管理 (AiAgentController: 12 端点)
-            commands::agent::create::create_agent,
-            commands::agent::update_agent,
-            commands::agent::delete_agent,
-            commands::agent::get_agent,
-            commands::agent::list_agents,
-            commands::agent::get_memory_graph_node,
-            commands::agent::get_memory_graph_all,
-            commands::agent::list_extend_roles,
-            commands::agent::get_extend_role_detail,
-            commands::agent::generate_description,
-            commands::agent::archive::export_agent_archive,
-            commands::agent::archive::import_agent_archive,
-            commands::agent::list_agent_relations,
-            commands::agent::batch_save_agent_relations,
-            // 智能体配置 (AiAgentConfigController + ToolPermissionController: 18 端点)
+            // 智能体配置（运维助手：soul / 工具权限 / 工作空间）
             commands::agent_config::get_agent_initialized_status,
             commands::agent_config::set_agent_initialized,
             commands::agent_config::update_workspace_config,
             commands::agent_config::get_workspace_config,
-            commands::agent_config::get_agent_api_key,
-            commands::agent_config::update_agent_api_key,
             commands::agent_config::get_agent_soul_content,
             commands::agent_config::update_agent_soul_content,
             commands::agent_config::get_tool_categories,
             commands::agent_config::get_tool_permissions,
             commands::agent_config::update_tool_permissions,
-            // 技能管理 (SkillController: 3 端点)
-            commands::skill::get_skill_by_id,
-            commands::skill::list_skills,
-            commands::skill::page_skills,
-            // 定时任务 (ScheduleTaskController: 6 端点)
+            // 定时任务
             commands::schedule::get_schedule_task_by_id,
             commands::schedule::list_schedule_tasks,
             commands::schedule::page_schedule_tasks,
@@ -701,43 +651,13 @@ pub fn run() {
             commands::ops::ops_chat_confirm,
             commands::ops::ops_chat_cancel,
             commands::ops::ops_get_exec_output,
-            // 服务器运维模式 (ops: 审计 / 备份 / 场景模式 / 网关状态)
+            // 服务器运维模式 (ops: 审计 / 备份 / 网关状态)
             commands::ops::ops_audit_list,
             commands::ops::ops_backup_list,
             commands::ops::ops_backup_content,
             commands::ops::ops_backup_restore,
-            commands::ops::get_scene_mode,
-            commands::ops::set_scene_mode,
             commands::ops::ops_gateway_status,
-            // 工作空间+任务 (WorkspaceInfoController + QuestInfoController: 4 端点)
-            commands::workspace::create_workspace,
-            commands::workspace::get_workspace_tree,
-            commands::workspace::create_quest,
-            commands::workspace::delete_quest,
-            commands::workspace::list_workspace_files,
-            // 记忆管理
-            commands::memory::list_raw_memories,
-            commands::memory::list_short_term_memories,
-            commands::memory::backfill_fts_content,
-            // 待办事项 (TodoItemController: 6 端点)
-            commands::todo_item::add_todo_item,
-            commands::todo_item::update_todo_item,
-            commands::todo_item::delete_todo_item,
-            commands::todo_item::get_todo_item_by_id,
-            commands::todo_item::list_todo_items,
-            commands::todo_item::page_todo_items,
-            // 密钥管理 (SecretKeyController: 5 端点)
-            commands::secret_key::add_secret_key,
-            commands::secret_key::update_secret_key_basic,
-            commands::secret_key::update_secret_key_content,
-            commands::secret_key::delete_secret_key,
-            commands::secret_key::list_secret_keys,
-            // 文件操作 (FileController: 4 端点)
-            commands::file::upload_and_read_file,
-            commands::file::get_file_content,
-            commands::file::update_file_content,
-            commands::file::save_file_to,
-            // 授权认证 (ServerAuthController: 9 端点)
+            // 授权认证
             commands::server_auth::get_server_auth_status,
             commands::server_auth::get_bootstrap_status,
             commands::server_auth::get_token_status,
@@ -748,9 +668,7 @@ pub fn run() {
             commands::server_auth::get_auth_session,
             commands::server_auth::cancel_auth_session,
             commands::server_auth::get_account_info,
-            // 子智能体 (SubAgentController: 1 端点)
-            commands::sub_agent::list_sub_agents,
-            // 备份管理 (BackupController: 5 端点)
+            // 备份管理
             commands::backup::list_backup_conversations,
             commands::backup::list_backup_files,
             commands::backup::list_backup_versions,
@@ -774,23 +692,6 @@ pub fn run() {
             commands::skin::save_skin,
             commands::skin::create_skin,
             commands::skin::ai_generate_skin,
-            // 浏览器操作
-            commands::browser::browser_open_tab,
-            commands::browser::browser_close_tab,
-            commands::browser::browser_list_tabs,
-            commands::browser::browser_activate_tab,
-            commands::browser::browser_relocate,
-            commands::browser::browser_navigate_to,
-            commands::browser::browser_click_element,
-            commands::browser::browser_type_text,
-            commands::browser::browser_get_page_text,
-            commands::browser::browser_execute_script,
-            commands::browser::browser_take_screenshot,
-            commands::browser::browser_enter_pick_mode,
-            commands::browser::browser_exit_pick_mode,
-            commands::browser::browser_get_element_info,
-            commands::browser::browser_get_type,
-            commands::browser::browser_stop_screencast,
             // 移动端中继
             commands::relay::get_relay_config,
             commands::relay::update_relay_config,

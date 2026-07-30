@@ -132,9 +132,6 @@ pub trait SubAgentManager: Send + Sync {
     /// 获取背景知识检索处理器
     fn search_context_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>>;
 
-    /// 获取技能管理处理器
-    fn skill_manager_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>>;
-
     /// 获取长期记忆维护处理器
     fn long_memory_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>>;
 
@@ -149,7 +146,7 @@ pub trait SubAgentManager: Send + Sync {
 
     /// 按子智能体 ID 路由委派调用
     ///
-    /// 内置 ID（search_context/skill_manager/long_memory/ontology）路由到对应处理器；
+    /// 内置 ID（search_context/long_memory/ontology）路由到对应处理器；
     /// 数据库 local/virtual 类型按 DB 配置动态构建执行；remote 暂不支持；
     /// 未知 ID 返回明确错误文本。
     ///
@@ -303,7 +300,7 @@ pub struct SubAgentChatHandlerImpl {
     system_prompt: String,
     sub_agent_id: String,
     sub_agent_name: String,
-    /// 写入 event_record 的 agent_type（对应 DB 枚举：search/skill/memory/ontology）
+    /// 写入 event_record 的 agent_type（对应 DB 枚举：search/memory/ontology）
     agent_type: String,
     chat_ai_model_config: ChatAiModelConfig,
     handler_context: Arc<dyn HandlerContext>,
@@ -893,7 +890,6 @@ impl SubAgentChatHandler for ConfiguredDelegationHandler {
 /// 统一初始化与管理设计文档中定义的全部子智能体处理器。
 pub struct SubAgentManagerDefault {
     search_context_handler: Option<Arc<dyn SubAgentChatHandler>>,
-    skill_manager_handler: Option<Arc<dyn SubAgentChatHandler>>,
     long_memory_handler: Option<Arc<dyn SubAgentChatHandler>>,
     ontology_handler: Option<Arc<dyn SubAgentChatHandler>>,
     active_agents: Arc<ActiveSubAgentRegistry>,
@@ -932,16 +928,6 @@ impl SubAgentManagerDefault {
             all_tool_categories.clone(),
             active_agents.clone(),
         );
-        let skill_manager_handler = Self::build_skill_manager_handler(
-            chat_ai_model_config,
-            handler_context.clone(),
-            embedding_provider.clone(),
-            &main_agent_name,
-            &main_agent_description,
-            agui_event_handler.clone(),
-            all_tool_categories.clone(),
-            active_agents.clone(),
-        );
         let long_memory_handler = Self::build_long_memory_handler(
             chat_ai_model_config,
             handler_context.clone(),
@@ -963,7 +949,6 @@ impl SubAgentManagerDefault {
 
         Self {
             search_context_handler,
-            skill_manager_handler,
             long_memory_handler,
             ontology_handler,
             active_agents,
@@ -1046,7 +1031,6 @@ impl SubAgentManagerDefault {
     fn builtin_handler(&self, sub_agent_id: &str) -> Option<Arc<dyn SubAgentChatHandler>> {
         match sub_agent_id {
             "search_context" => self.search_context_handler.clone(),
-            "skill_manager" => self.skill_manager_handler.clone(),
             "long_memory" => self.long_memory_handler.clone(),
             "ontology" => self.ontology_handler.clone(),
             _ => None,
@@ -1207,57 +1191,7 @@ impl SubAgentManagerDefault {
             agent_option,
             vec![
                 "graphRead".to_string(),
-                "skillRead".to_string(),
-                "todoItemManager".to_string(),
                 "scheduleTaskManager".to_string(),
-                "localFile".to_string(),
-            ],
-            all_tool_categories,
-            agui_event_handler,
-            active_agents,
-        )))
-    }
-
-    /// 构建技能管理处理器
-    fn build_skill_manager_handler(
-        chat_ai_model_config: &ChatAiModelConfig,
-        handler_context: Arc<dyn HandlerContext>,
-        _embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
-        main_agent_name: &str,
-        main_agent_description: &str,
-        agui_event_handler: AguiEventHandler,
-        all_tool_categories: Vec<ToolCategory>,
-        active_agents: Arc<ActiveSubAgentRegistry>,
-    ) -> Option<Arc<dyn SubAgentChatHandler>> {
-        let prompt = Self::load_sub_agent_prompt_cached("skillManagerAgentPrompt")
-            .unwrap_or_default();
-        let prompt = Self::replace_prompt_vars(&prompt, main_agent_name, main_agent_description);
-
-        let agent_option = ChatAgentOptionBuilder::new()
-            .agent_id(handler_context.agent_id())
-            .data_dir(handler_context.data_dir())
-            .workspace(handler_context.workspace())
-            .agent_base_url("http://localhost")
-            .agent_apikey("internal")
-            .workspace_id(handler_context.workspace_id())
-            .quest_id(handler_context.quest_id())
-            .react_max_iterations(20)
-            .build()
-            .ok()?;
-
-        Some(Arc::new(SubAgentChatHandlerImpl::new(
-            prompt,
-            "skill_manager".to_string(),
-            "技能管理".to_string(),
-            "skill".to_string(),
-            chat_ai_model_config.clone(),
-            handler_context,
-            agent_option,
-            vec![
-                "skillRead".to_string(),
-                "skillWrite".to_string(),
-                "scriptExecute".to_string(),
-                "localFile".to_string(),
             ],
             all_tool_categories,
             agui_event_handler,
@@ -1303,7 +1237,6 @@ impl SubAgentManagerDefault {
             agent_option,
             vec![
                 "graphRead".to_string(),
-                "graphWrite".to_string(),
             ],
             all_tool_categories,
             agui_handle,
@@ -1349,7 +1282,6 @@ impl SubAgentManagerDefault {
             agent_option,
             vec![
                 "graphRead".to_string(),
-                "graphWrite".to_string(),
             ],
             all_tool_categories,
             agui_handle,
@@ -1428,10 +1360,6 @@ impl SubAgentManagerDefault {
 impl SubAgentManager for SubAgentManagerDefault {
     fn search_context_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> {
         self.search_context_handler.clone()
-    }
-
-    fn skill_manager_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> {
-        self.skill_manager_handler.clone()
     }
 
     fn long_memory_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> {
@@ -1580,8 +1508,7 @@ mod tests {
     use crab_reactmodel::ToolPermissionType;
     use crate::handler::{
         AgentConfigHandler, MemoryGraphHandler, MemoryOriHandler, MemoryOrganization,
-        MemoryShortHandler, ScheduleHandler, SearchClient, SkillHandler,
-        SubAgentHandler, TodoHandler, ToolLocalExecHandler,
+        MemoryShortHandler, ScheduleHandler, SubAgentHandler, ToolLocalExecHandler,
     };
 
     #[test]
@@ -1595,7 +1522,7 @@ mod tests {
 
     #[test]
     fn whitespace_only_system_prompt_returns_error() {
-        assert!(resolve_system_prompt_override("  \n\t ", "skill_manager").is_err());
+        assert!(resolve_system_prompt_override("  \n\t ", "long_memory").is_err());
     }
 
     #[test]
@@ -1662,15 +1589,11 @@ mod tests {
         fn memory_short_handler(&self) -> &dyn MemoryShortHandler { unimplemented!() }
         fn local_tool_exec_handler(&self) -> &dyn ToolLocalExecHandler { unimplemented!() }
         fn schedule_handler(&self) -> &dyn ScheduleHandler { unimplemented!() }
-        fn skill_handler(&self) -> &dyn SkillHandler { unimplemented!() }
         fn sub_agent_handler(&self) -> &dyn SubAgentHandler { &self.sub_agent_handler }
-        fn todo_handler(&self) -> &dyn TodoHandler { unimplemented!() }
         fn agent_config_handler(&self) -> &dyn AgentConfigHandler { unimplemented!() }
         fn agent_config_handler_arc(&self) -> Arc<dyn AgentConfigHandler> { unimplemented!() }
-        fn skill_handler_arc(&self) -> Arc<dyn SkillHandler> { unimplemented!() }
         fn sub_agent_handler_arc(&self) -> Arc<dyn SubAgentHandler> { unimplemented!() }
         fn tool_permission_map(&self) -> &HashMap<String, ToolPermissionType> { &self.permission_map }
-        fn search_client(&self) -> Option<&dyn SearchClient> { None }
         fn memory_organization(&self) -> &dyn MemoryOrganization { unimplemented!() }
         fn set_memory_organization(&self, _org: Box<dyn MemoryOrganization>) { unimplemented!() }
         fn shared_sequence(&self) -> &AtomicI64 { unimplemented!() }
@@ -1761,7 +1684,6 @@ mod tests {
     ) -> SubAgentManagerDefault {
         SubAgentManagerDefault {
             search_context_handler: None,
-            skill_manager_handler: None,
             long_memory_handler: None,
             ontology_handler: None,
             active_agents: Arc::new(ActiveSubAgentRegistry::default()),
@@ -2004,7 +1926,6 @@ mod tests {
     #[async_trait::async_trait]
     impl SubAgentManager for MockManager {
         fn search_context_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
-        fn skill_manager_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn long_memory_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn ontology_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn stop_all_react_loops(&self) {}
@@ -2251,7 +2172,6 @@ mod tests {
     #[async_trait::async_trait]
     impl SubAgentManager for CtxCapturingManager {
         fn search_context_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
-        fn skill_manager_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn long_memory_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn ontology_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn stop_all_react_loops(&self) {}

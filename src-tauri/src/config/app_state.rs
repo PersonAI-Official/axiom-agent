@@ -4,8 +4,6 @@
 //! 通过 `app.manage(app_state)` 托管到 Tauri，command 中通过 `State<'_, AppState>` 获取。
 
 use crab_storage::*;
-use crab_chatagent::handler::BrowserHandler;
-use crab_chatagent::handler::ComputerUseHandler;
 use crab_chatagent::schedule::ScheduleEngine;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +13,6 @@ use super::chat_agent_registry::ChatAgentRegistry;
 use super::ops_alert_analyzer::OpsAlertAnalyzer;
 use super::ops_metric_collector::OpsMetricCollector;
 use super::relay_runtime::RelayRuntime;
-use super::shell_session_pool::ShellSessionPool;
 use super::ssh_connection_pool::SshConnectionPool;
 
 /// 从 AppState 中提取的运行时数据
@@ -36,20 +33,14 @@ pub struct AgentRunData {
     pub event_record_mapper: Arc<dyn EventRecordMapper>,
     pub short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
     pub schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
-    pub todo_item_mapper: Arc<dyn TodoItemMapper>,
-    pub skill_mapper: Arc<dyn SkillMapper>,
-    pub skill_resource_mapper: Arc<dyn SkillResourceMapper>,
     pub sub_agent_mapper: Arc<dyn SubAgentMapper>,
     pub secret_key_mapper: Arc<dyn SecretKeyMapper>,
     pub ai_agent_mapper: Arc<dyn AiAgentMapper>,
-    pub shell_session_pool: Arc<super::shell_session_pool::ShellSessionPool>,
     pub workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
     pub quest_info_mapper: Arc<dyn QuestInfoMapper>,
     pub skin_manager: Arc<crab_skin::SkinManager>,
     pub chat_stop_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     pub chat_agent_registry: Arc<ChatAgentRegistry>,
-    pub browser_handler: Arc<std::sync::Mutex<Option<Arc<dyn BrowserHandler>>>>,
-    pub computer_use_handler: Option<Arc<dyn ComputerUseHandler>>,
     /// 运维模式 6 个 Handler 集合体（ToolBuildContext 按 agent role 注入）
     pub ops_handlers: Arc<super::handler_context::ops_handlers::OpsHandlers>,
     pub data_dir: std::path::PathBuf,
@@ -77,12 +68,8 @@ pub struct AppState {
     pub schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
     pub secret_key_mapper: Arc<dyn SecretKeyMapper>,
     pub short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
-    pub skill_mapper: Arc<dyn SkillMapper>,
-    pub skill_resource_mapper: Arc<dyn SkillResourceMapper>,
-    pub skill_vec_mapper: Arc<dyn SkillVecMapper>,
     pub sub_agent_mapper: Arc<dyn SubAgentMapper>,
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
-    pub todo_item_mapper: Arc<dyn TodoItemMapper>,
     pub workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
 
     // ==================== 运维模式 Mapper ====================
@@ -106,9 +93,6 @@ pub struct AppState {
     /// 系统配置缓存 (config_key -> config_value)
     pub system_config_cache: Arc<Mutex<HashMap<String, String>>>,
 
-    /// Shell 命令会话池 (executorId -> ShellSessionHolder)
-    pub shell_session_pool: Arc<ShellSessionPool>,
-
     /// SSH 连接池 (serverId -> SshSessionHolder)
     pub ssh_connection_pool: Arc<SshConnectionPool>,
 
@@ -129,12 +113,6 @@ pub struct AppState {
 
     /// ChatAgent 运行时注册表 (agentId -> ChatAgentHolder)
     pub chat_agent_registry: Arc<ChatAgentRegistry>,
-
-    /// 浏览器处理器（全局共享）
-    pub browser_handler: Arc<std::sync::Mutex<Option<Arc<dyn BrowserHandler>>>>,
-
-    /// 桌面控制处理器
-    pub computer_use_handler: Option<Arc<dyn ComputerUseHandler>>,
 
     /// 定时任务引擎
     pub schedule_engine: Arc<ScheduleEngine>,
@@ -236,12 +214,8 @@ impl AppState {
             schedule_task_mapper: Arc::new(ScheduleTaskMapperImpl::new(db.clone())),
             secret_key_mapper,
             short_term_memory_mapper: Arc::new(ShortTermMemoryMapperImpl::new(db.clone())),
-            skill_mapper: Arc::new(SkillMapperImpl::new(db.clone())),
-            skill_resource_mapper: Arc::new(SkillResourceMapperImpl::new(db.clone())),
-            skill_vec_mapper: Arc::new(SkillVecMapperImpl::new(db.clone())),
             sub_agent_mapper: Arc::new(SubAgentMapperImpl::new(db.clone())),
             system_config_mapper,
-            todo_item_mapper: Arc::new(TodoItemMapperImpl::new(db.clone())),
             workspace_info_mapper,
 
             ops_server_mapper,
@@ -258,22 +232,10 @@ impl AppState {
             resource_dir,
             chat_stop_flags,
             system_config_cache: Arc::new(Mutex::new(HashMap::new())),
-            shell_session_pool: Arc::new(ShellSessionPool::new()),
             ssh_connection_pool,
             ops_metric_collector,
             ops_alert_analyzer,
             chat_agent_registry,
-            browser_handler: Arc::new(std::sync::Mutex::new(None)),
-            computer_use_handler: {
-                #[cfg(target_os = "windows")]
-                { Some(Arc::new(crate::computer_use::WindowsComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
-                #[cfg(target_os = "macos")]
-                { Some(Arc::new(crate::computer_use::MacComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
-                #[cfg(target_os = "linux")]
-                { Some(Arc::new(crate::computer_use::LinuxComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
-                #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-                { None }
-            },
             schedule_engine: Arc::new(ScheduleEngine::new()),
             skin_manager,
             relay_runtime: Arc::new(RelayRuntime::new()),
@@ -330,20 +292,14 @@ impl AppState {
             event_record_mapper: self.event_record_mapper.clone(),
             short_term_memory_mapper: self.short_term_memory_mapper.clone(),
             schedule_task_mapper: self.schedule_task_mapper.clone(),
-            todo_item_mapper: self.todo_item_mapper.clone(),
-            skill_mapper: self.skill_mapper.clone(),
-            skill_resource_mapper: self.skill_resource_mapper.clone(),
             sub_agent_mapper: self.sub_agent_mapper.clone(),
             secret_key_mapper: self.secret_key_mapper.clone(),
             ai_agent_mapper: self.ai_agent_mapper.clone(),
-            shell_session_pool: self.shell_session_pool.clone(),
             workspace_info_mapper: self.workspace_info_mapper.clone(),
             quest_info_mapper: self.quest_info_mapper.clone(),
             skin_manager: self.skin_manager.clone(),
             chat_stop_flags: self.chat_stop_flags.clone(),
             chat_agent_registry: self.chat_agent_registry.clone(),
-            browser_handler: self.browser_handler.clone(),
-            computer_use_handler: self.computer_use_handler.clone(),
             ops_handlers: self.ops_handlers.clone(),
             data_dir: self.data_dir.clone(),
             resource_dir: self.resource_dir.clone(),

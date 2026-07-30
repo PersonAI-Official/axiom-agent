@@ -342,17 +342,10 @@ impl ChatAgent {
     /// 2. 设置了 `system_prompt_override`（内置后台子智能体）→ 以覆盖内容为基础，
     ///    追加工作空间地址说明（覆盖提示词为静态文本，不含运行时工作空间信息）；
     /// 3. 否则 → 主智能体 `SystemPromptHandler` 多段组装。
-    ///
-    /// `question` 为当前用户消息，用于技能数量超限时检索相关技能注入提示词；
-    /// 恢复会话等无新消息的场景传 None，退化为使用短期记忆中的历史用户消息。
-    pub(super) fn build_system_prompt(&self, question: Option<&str>) -> String {
+    pub(super) fn build_system_prompt(&self, _question: Option<&str>) -> String {
         if let Some(identity) = &self.sub_agent_prompt_identity {
-            let short_term_memory = self.handler_context
-                .memory_short_handler()
-                .get_short_term_memory_list(Some(self.agent_type.as_str()));
             let handler = SystemPromptHandler::new(
                 Some(self.handler_context.agent_config_handler_arc()),
-                Some(self.handler_context.skill_handler_arc()),
                 Some(self.handler_context.sub_agent_handler_arc()),
                 Some(self.handler_context.workspace().to_string()),
                 Some(self.prompt_permission_map.clone().unwrap_or_default()),
@@ -360,7 +353,7 @@ impl ChatAgent {
             .with_sub_agent_identity(identity.clone())
             .with_available_tools(self.tool_map.keys().cloned().collect())
             .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));
-            return handler.build_system_prompt(&short_term_memory, question);
+            return handler.build_system_prompt();
         }
         if let Some(prompt) = &self.system_prompt_override {
             let workspace = self.handler_context.workspace().trim();
@@ -374,20 +367,15 @@ impl ChatAgent {
             );
         }
 
-        let short_term_memory = self.handler_context
-            .memory_short_handler()
-            .get_short_term_memory_list(Some(self.agent_type.as_str()));
-
         let handler = SystemPromptHandler::new(
             Some(self.handler_context.agent_config_handler_arc()),
-            Some(self.handler_context.skill_handler_arc()),
             Some(self.handler_context.sub_agent_handler_arc()),
             Some(self.handler_context.workspace().to_string()),
             Some(self.handler_context.tool_permission_map().clone()),
         )
         .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));
 
-        handler.build_system_prompt(&short_term_memory, question)
+        handler.build_system_prompt()
     }
 
     /// 从短期记忆表加载历史记录，构建 `ChatContextManager`
@@ -479,8 +467,7 @@ mod tests {
     use crate::agent::{AguiEventHandler, ChatAgentOption, PersonAgentEngineBuilder};
     use crate::handler::{
         AgentConfigHandler, MemoryGraphHandler, MemoryOriHandler, MemoryOrganization,
-        MemoryShortHandler, ScheduleHandler, SearchClient, SkillHandler,
-        SubAgentHandler, TodoHandler, ToolLocalExecHandler,
+        MemoryShortHandler, ScheduleHandler, SubAgentHandler, ToolLocalExecHandler,
     };
 
     struct MockHandlerContext {
@@ -499,15 +486,11 @@ mod tests {
         fn memory_short_handler(&self) -> &dyn MemoryShortHandler { unimplemented!() }
         fn local_tool_exec_handler(&self) -> &dyn ToolLocalExecHandler { unimplemented!() }
         fn schedule_handler(&self) -> &dyn ScheduleHandler { unimplemented!() }
-        fn skill_handler(&self) -> &dyn SkillHandler { unimplemented!() }
         fn sub_agent_handler(&self) -> &dyn SubAgentHandler { unimplemented!() }
-        fn todo_handler(&self) -> &dyn TodoHandler { unimplemented!() }
         fn agent_config_handler(&self) -> &dyn AgentConfigHandler { unimplemented!() }
         fn agent_config_handler_arc(&self) -> Arc<dyn AgentConfigHandler> { unimplemented!() }
-        fn skill_handler_arc(&self) -> Arc<dyn SkillHandler> { unimplemented!() }
         fn sub_agent_handler_arc(&self) -> Arc<dyn SubAgentHandler> { unimplemented!() }
         fn tool_permission_map(&self) -> &HashMap<String, ToolPermissionType> { &self.permission_map }
-        fn search_client(&self) -> Option<&dyn SearchClient> { None }
         fn memory_organization(&self) -> &dyn MemoryOrganization { unimplemented!() }
         fn set_memory_organization(&self, _org: Box<dyn MemoryOrganization>) { unimplemented!() }
         fn shared_sequence(&self) -> &AtomicI64 { unimplemented!() }

@@ -196,29 +196,6 @@ pub struct SubAgentPo {
     pub update_time: Option<String>,
 }
 
-// ─── Table 13: todo_item ─────────────────────────────────────
-
-/// 待办事项 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TodoItemPo {
-    pub id: String,
-    pub agent_id: String,
-    pub title: String,
-    pub description: Option<String>,
-    #[serde(default = "default_todo_status")]
-    pub status: String,
-    pub sort_order: i32,
-    pub workspace_id: Option<String>,
-    pub quest_id: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
-fn default_todo_status() -> String {
-    "pending".to_string()
-}
-
 // ─── Table 14: schedule_task ─────────────────────────────────
 
 /// 定时任务 PO
@@ -233,36 +210,6 @@ pub struct ScheduleTaskPo {
     pub task_content: Option<String>,
     pub workspace_id: Option<String>,
     pub quest_id: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
-// ─── Table 15: skill ─────────────────────────────────────────
-
-/// 技能 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillPo {
-    pub id: String,
-    pub agent_id: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub content: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
-// ─── Table 16: skill_resource ────────────────────────────────
-
-/// 技能资源 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillResourcePo {
-    pub id: String,
-    pub skill_id: String,
-    pub name: String,
-    pub r#type: i32,
-    pub content: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
@@ -319,17 +266,6 @@ pub struct EventRecordPo {
 #[serde(rename_all = "camelCase")]
 pub struct EntitiesVecPo {
     /// 格式: "agentId:entityId"
-    pub id: String,
-    /// JSON 数组格式的向量数据
-    pub embedding: String,
-}
-
-// ─── Table 22: skill_vec (vec0 虚拟表) ──────────────────────
-
-/// 技能向量 PO（vec0 虚拟表）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillVecPo {
     pub id: String,
     /// JSON 数组格式的向量数据
     pub embedding: String,

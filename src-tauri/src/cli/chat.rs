@@ -11,7 +11,6 @@ use crab_chatagent::{
     PersonAgentEngineBuilder, SubAgentChatRouter, SubAgentManagerDefault,
 };
 
-use crate::browser::HeadlessBrowserHandler;
 use crate::commands::agent_init::{self, AgentInitContext, build_embedding_model};
 use crate::commands::chat::stream_chat::{
     build_chat_ai_model_config, get_config_value, read_tool_permissions,
@@ -427,11 +426,6 @@ async fn build_and_run_agent_cli(
 
     let permissions_map = read_tool_permissions(&data.ai_agent_config_mapper, agent_id).await;
 
-    let server_url = get_config_value(&data.system_config_mapper, "serverurl").await.unwrap_or_default();
-    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken").await.unwrap_or_default();
-    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
-    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
-
     let handler_context = TauriHandlerContextBuilder::new(
         agent_id.clone(),
         workspace_id.clone(),
@@ -439,11 +433,7 @@ async fn build_and_run_agent_cli(
     )
     .data_dir(data.data_dir.to_string_lossy().to_string())
     .workspace(&workspace)
-    .conversation_id(conversation_id)
     .permission_map(permissions_map.clone())
-    .search_client(server_url.clone(), server_token.clone(), server_client_id.clone(), server_public_key)
-    .network_handlers()
-    .multimedia_handler(server_url, server_token, server_client_id)
     .with_mappers(
         data.kg_entities_mapper.clone(),
         data.kg_entity_content_mapper.clone(),
@@ -452,16 +442,11 @@ async fn build_and_run_agent_cli(
         data.event_record_mapper.clone(),
         data.short_term_memory_mapper.clone(),
         data.schedule_task_mapper.clone(),
-        data.todo_item_mapper.clone(),
-        data.skill_mapper.clone(),
-        data.skill_resource_mapper.clone(),
         data.sub_agent_mapper.clone(),
-        data.secret_key_mapper.clone(),
         data.ai_agent_mapper.clone(),
         data.ai_agent_config_mapper.clone(),
         data.ai_agent_relation_mapper.clone(),
         data.workspace_info_mapper.clone(),
-        data.shell_session_pool.clone(),
     )
     .build();
 
@@ -486,26 +471,12 @@ async fn build_and_run_agent_cli(
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
         workspace_id: workspace_id.clone(),
-        local_tool_exec_handler: handler_context.tool_local_exec_handler_arc(),
         schedule_handler: handler_context.schedule_handler_arc(),
-        skill_handler: handler_context.skill_handler_arc(),
         sub_agent_handler: handler_context.sub_agent_handler_arc(),
         memory_graph_handler: handler_context.memory_graph_handler_arc(),
         memory_ori_handler: Some(handler_context.memory_ori_handler_arc()),
-        todo_handler: handler_context.todo_handler_arc(),
-        search_client: handler_context.search_client_arc(),
-        browser_handler: Some(Arc::new(HeadlessBrowserHandler::new())),
-        browser_window_label: "main".to_string(),
-        http_handler: handler_context.http_handler_arc(),
-        web_fetch_handler: handler_context.web_fetch_handler_arc(),
         sub_agent_chat_handler: Some(sub_agent_router.clone()),
         embedding_provider: None,
-        skin_manager: Some(data.skin_manager.clone()),
-        skin_event_handler: None,
-        computer_use_handler: data.computer_use_handler.clone(),
-        command_safety_judge: None,
-        file_backup_handler: handler_context.file_backup_handler_arc(),
-        multimedia_handler: handler_context.multimedia_handler_arc(),
         ops_server_handler: ops_handlers.as_ref().map(|h| h.server_handler()),
         ops_monitor_handler: ops_handlers.as_ref().map(|h| h.monitor_handler()),
         ops_exec_handler: ops_handlers.as_ref().map(|h| h.exec_handler()),
@@ -594,8 +565,6 @@ async fn build_and_run_agent_cli(
         kg_entities_mapper: data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: data.kg_relations_mapper.clone(),
-        skill_mapper: data.skill_mapper.clone(),
-        skill_resource_mapper: data.skill_resource_mapper.clone(),
         data_dir: data.data_dir.clone(),
         resource_dir: data.resource_dir.clone(),
     };

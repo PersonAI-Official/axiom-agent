@@ -133,7 +133,7 @@ impl FunctionTool for AddVirtualSubAgentTool {
             FunctionToolParam::new("name", "string", Some(true), "子智能体名称"),
             FunctionToolParam::new("role", "string", Some(true), "子智能体角色（如：代码审查员、翻译专家）"),
             FunctionToolParam::new("description", "string", Some(true), "子智能体职责描述，用于委派时匹配任务"),
-            FunctionToolParam::new("categories", "string", Some(false), "子智能体可用的工具分类编码 JSON 数组，如 [\"graphRead\", \"localFile\"]；只能分配你当前可用的分类，缺省表示不限制（全部可用分类）"),
+            FunctionToolParam::new("categories", "string", Some(false), "子智能体可用的工具分类编码 JSON 数组，如 [\"graphRead\"]；只能分配你当前可用的分类，缺省表示不限制（全部可用分类）"),
         ]
     }
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -157,7 +157,7 @@ impl FunctionTool for AddVirtualSubAgentTool {
                 Ok(list) => list,
                 Err(_) => {
                     return FunctionToolResult::failure(
-                        "categories 必须是工具分类编码的 JSON 数组，如 [\"graphRead\", \"localFile\"]",
+                        "categories 必须是工具分类编码的 JSON 数组，如 [\"graphRead\"]",
                         EXECUTOR_ID,
                     )
                 }
@@ -168,7 +168,7 @@ impl FunctionTool for AddVirtualSubAgentTool {
                 .collect(),
             _ => {
                 return FunctionToolResult::failure(
-                    "categories 必须是工具分类编码的 JSON 数组，如 [\"graphRead\", \"localFile\"]",
+                    "categories 必须是工具分类编码的 JSON 数组，如 [\"graphRead\"]",
                     EXECUTOR_ID,
                 )
             }
@@ -276,7 +276,7 @@ impl SearchContextTool {
 impl FunctionTool for SearchContextTool {
     fn name(&self) -> &str { "searchContext" }
     fn description(&self) -> &str {
-        "从长期记忆、技能、待办事项、定时任务和本地文件中搜索对当前任务有帮助的背景信息"
+        "从长期记忆和定时任务中搜索对当前任务有帮助的背景信息"
     }
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![FunctionToolParam::new(
@@ -587,13 +587,13 @@ mod tests {
             .execute(json!({
                 "name": "a",
                 "role": "r",
-                "categories": ["graphRead", "localFile"]
+                "categories": ["graphRead"]
             }))
             .await;
         assert!(result.success);
         assert_eq!(
             handler.added.lock().unwrap()[0].tool_categories,
-            "[\"graphRead\",\"localFile\"]"
+            "[\"graphRead\"]"
         );
     }
 

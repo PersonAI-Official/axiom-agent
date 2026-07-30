@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use tracing::{debug, error, info};
+use tracing::{error, info};
 
 use crab_chatmodel::AgentUploadFile;
 
@@ -13,26 +13,6 @@ use super::ChatAgent;
 /// 与 `resources/ai/subAgent/longMemoryManagerAgentPrompt.txt` 的输出契约一致：
 /// 本次对话无需变更时，子智能体直接输出该固定文本。
 const NO_LONG_MEMORY_CHANGE_MARKER: &str = "no long memory change";
-
-/// 技能相关工具名（skillRead / skillWrite / scriptExecute 分类）
-///
-/// 过渡方案：仅当本轮对话实际出现这些工具调用时才触发技能维护子智能体。
-const SKILL_RELATED_TOOL_NAMES: &[&str] = &[
-    "searchSkill",
-    "getSkill",
-    "getSkillResource",
-    "loadSkillToFiles",
-    "queryRemoteSkills",
-    "installRemoteSkill",
-    "addSkill",
-    "updateSkillInfo",
-    "updateSkillContent",
-    "updateSkillResource",
-    "deleteSkill",
-    "runCommand",
-    "getCurrentConsoleOutput",
-    "stopCurrentCommand",
-];
 
 /// 判断子智能体输出是否命中「无变更」契约标记
 fn is_no_change_output(output: &str, marker: &str) -> bool {
@@ -47,16 +27,6 @@ fn is_no_change_output(output: &str, marker: &str) -> bool {
 /// 判断子智能体输出是否为错误文本（子智能体执行链路返回的错误均以「子智能体」开头）
 fn is_sub_agent_error_output(output: &str) -> bool {
     output.trim_start().starts_with("子智能体")
-}
-
-/// 检测对话记录中是否出现技能相关工具调用（工具结果记录为含 toolName 字段的 JSON）
-fn contains_skill_tool_call(contents: &[String]) -> bool {
-    contents.iter().any(|content| {
-        serde_json::from_str::<serde_json::Value>(content)
-            .ok()
-            .and_then(|v| v.get("toolName").and_then(|n| n.as_str()).map(|s| s.to_string()))
-            .map_or(false, |name| SKILL_RELATED_TOOL_NAMES.contains(&name.as_str()))
-    })
 }
 
 /// 记录子智能体返回结果：失败 error 级，成功 info 级（长度 + 摘要预览）
@@ -76,7 +46,7 @@ fn log_sub_agent_result(task_name: &str, result: &str) {
 /// 对应 Java: `ChatAgentRuntime`
 ///
 /// 封装 ChatAgent 的高级运行时功能，包括：
-/// - 后置维护链（长期记忆维护、本体论维护、技能维护）
+/// - 后置维护链（长期记忆维护、本体论维护）
 /// - 工具预加载
 pub struct ChatAgentRuntime {
     /// 处理器上下文
@@ -107,7 +77,7 @@ impl ChatAgentRuntime {
     /// 对应 Java: `ChatAgentRuntime.runInternal()` 的后半段编排逻辑
     ///
     /// 1. 执行 ReAct 循环
-    /// 2. 异步触发后置维护链（长期记忆 -> 本体论 -> 技能维护）
+    /// 2. 异步触发后置维护链（长期记忆 -> 本体论）
     pub async fn run_agent(
         &self,
         chat_agent: &ChatAgent,
@@ -134,7 +104,7 @@ impl ChatAgentRuntime {
     ///
     /// 对应 Java: `ChatAgentRuntime.triggerPostMaintenance()`
     ///
-    /// 任务完成后异步触发：长期记忆维护 -> 本体论维护 -> 技能维护。
+    /// 任务完成后异步触发：长期记忆维护 -> 本体论维护。
     /// 不阻塞主流程返回，失败仅记录日志。
     pub fn trigger_post_maintenance(&self, conversation_id: &str) {
         let sub_agent_manager = match &self.sub_agent_manager {
@@ -196,15 +166,6 @@ impl ChatAgentRuntime {
                 }
             }
 
-            // 技能维护（接收原始对话记录作为输入；本轮无技能相关工具调用时跳过）
-            if let Some(handler) = manager_in_task.skill_manager_handler() {
-                if !record_contents.is_empty() && !contains_skill_tool_call(&record_contents) {
-                    debug!("本轮对话无技能相关工具调用，跳过技能维护");
-                } else {
-                    let result = handler.chat_with_sub_agent("skill_manager", &conversation_text).await;
-                    log_sub_agent_result("技能维护", &result);
-                }
-            }
         });
         sub_agent_manager.register_maintenance_task(handle);
     }
@@ -268,42 +229,4 @@ mod tests {
         assert!(!is_sub_agent_error_output("我更新了 FactMemory 下的两个节点。"));
     }
 
-    fn tool_result_content(tool_name: &str) -> String {
-        serde_json::json!({
-            "toolCallId": "call-1",
-            "toolName": tool_name,
-            "result": "ok",
-        })
-        .to_string()
-    }
-
-    #[test]
-    fn skill_tool_call_detected() {
-        let contents = vec![
-            "{\"question\":\"你好\"}".to_string(),
-            tool_result_content("runCommand"),
-        ];
-        assert!(contains_skill_tool_call(&contents));
-    }
-
-    #[test]
-    fn skill_read_tool_call_detected() {
-        let contents = vec![tool_result_content("getSkill")];
-        assert!(contains_skill_tool_call(&contents));
-    }
-
-    #[test]
-    fn non_skill_tool_call_not_detected() {
-        let contents = vec![
-            tool_result_content("readFileRange"),
-            tool_result_content("searchWeb"),
-            "not json".to_string(),
-        ];
-        assert!(!contains_skill_tool_call(&contents));
-    }
-
-    #[test]
-    fn empty_contents_not_detected() {
-        assert!(!contains_skill_tool_call(&[]));
-    }
 }

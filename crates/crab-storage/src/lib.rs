@@ -25,8 +25,7 @@ pub use entity::{
     AiAgentConfigPo, AiAgentPo, AiAgentRelationPo, EntitiesVecPo, EventRecordPo,
     KgEntityContentPo, KgEntityPo, KgRelationPo, OpsAlertPo, OpsAuditLogPo, OpsChatSessionPo,
     OpsServerMetricPo, OpsServerPo, QuestInfoPo, RawMemoryPo, ScheduleTaskPo, SecretKeyPo,
-    ShortTermMemoryPo, SkillPo, SkillResourcePo, SkillVecPo, SubAgentPo, SystemConfigPo,
-    TodoItemPo, VectorSearchResult, WorkspaceInfoPo,
+    ShortTermMemoryPo, SubAgentPo, SystemConfigPo, VectorSearchResult, WorkspaceInfoPo,
 };
 
 // 重新导出 Mapper trait
@@ -36,8 +35,7 @@ pub use mapper::{
     KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper,
     OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsChatSessionMapper,
     OpsServerMapper, OpsServerMetricMapper, QuestInfoMapper, RawMemoryMapper, ScheduleTaskMapper,
-    SecretKeyMapper, ShortTermMemoryMapper, SkillMapper, SkillResourceMapper, SkillVecMapper,
-    SubAgentMapper, SystemConfigMapper, TodoItemMapper, WorkspaceInfoMapper,
+    SecretKeyMapper, ShortTermMemoryMapper, SubAgentMapper, SystemConfigMapper, WorkspaceInfoMapper,
 };
 
 // 重新导出 Mapper 实现
@@ -47,7 +45,6 @@ pub use mapper::{
     KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl,
     OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsChatSessionMapperImpl, OpsServerMapperImpl,
     OpsServerMetricMapperImpl, QuestInfoMapperImpl, RawMemoryMapperImpl, ScheduleTaskMapperImpl,
-    SecretKeyMapperImpl, ShortTermMemoryMapperImpl, SkillMapperImpl, SkillResourceMapperImpl,
-    SkillVecMapperImpl, SubAgentMapperImpl, SystemConfigMapperImpl, TodoItemMapperImpl,
+    SecretKeyMapperImpl, ShortTermMemoryMapperImpl, SubAgentMapperImpl, SystemConfigMapperImpl,
     WorkspaceInfoMapperImpl,
 };

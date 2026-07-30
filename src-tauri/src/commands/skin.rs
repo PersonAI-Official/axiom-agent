@@ -461,8 +461,6 @@ pub async fn ai_generate_skin(
         return Err(AppError::Business("请先配置AI模型".into()));
     }
 
-    let skill_rules = include_str!("../../../resources/skills/skin-designer/SKILL.md");
-
     let system_prompt = format!(
         r##"你是一个皮肤设计器。根据用户的风格描述，生成一份合法的 skin.json。
 
@@ -481,10 +479,6 @@ pub async fn ai_generate_skin(
 ## 默认皮肤模板参考（colors 结构）
 
 {DEFAULT_SKIN_JSON}
-
-## 完整技能文档
-
-{skill_rules}
 
 请只输出 JSON 对象，不要包含 markdown 代码块标记（如 ```json）。"##
     );

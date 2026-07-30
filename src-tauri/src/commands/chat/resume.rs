@@ -22,10 +22,9 @@ use crab_chatagent::SUB_AGENT_SUSPENDED_MARKER;
 use crab_chatmodel::AiAnswer;
 use crab_storage::ShortTermMemoryPo;
 
-use super::{message_convert, stream_chat, ChatRequest, ConfirmToolExecutionRequest};
+use super::{message_convert, stream_chat, ChatRequest};
 use crate::config::chat_agent_registry::ChatAgentHolder;
-use crate::config::{AgentRunData, AppState};
-use crate::error::AppError;
+use crate::config::AgentRunData;
 
 // ─── 未决集合推导（设计 §5.1） ────────────────────────────────
 
@@ -481,7 +480,6 @@ async fn resume_main_agent(
         Some(context_manager),
         Some(conversation_id),
         None,
-        None,
     )
     .await?;
 
@@ -541,7 +539,7 @@ async fn resume_sub_agent(
         workspace_path: None,
     };
     let (_agent, runtime, _cid) =
-        stream_chat::build_chat_agent_only(app.clone(), run_data, &chat_req, None, Some(conversation_id), None, None)
+        stream_chat::build_chat_agent_only(app.clone(), run_data, &chat_req, None, Some(conversation_id), None)
             .await?;
     let manager = runtime
         .sub_agent_manager()
@@ -775,162 +773,6 @@ pub async fn recover_interrupted_delegations(
         tracing::info!("[resume] 重启恢复完成：共处理 {} 个被中断的委派会话", recovered);
     }
     Ok(recovered)
-}
-
-// ─── confirm_tool_execution 无状态分支（设计 §5.5） ──────────
-
-/// 挂起会话的工具确认（registry 查不到活 agent 时进入）
-///
-/// 流程：未决集合校验 → 确认则重建工具集执行该工具 / 拒绝则生成拒绝文本 →
-/// 结果落库 → 互斥重算未决集合 → 空则重建该级续跑（后台任务）。
-pub async fn confirm_suspended_tool(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    req: &ConfirmToolExecutionRequest,
-) -> Result<(), AppError> {
-    let quest_id = req.quest_id.clone().unwrap_or_default();
-
-    // 并发占位（与 answer_ask_user 同语义：flags → registry 锁序）
-    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    {
-        let mut flags = state.chat_stop_flags.lock().await;
-        if flags.contains_key(&quest_id) {
-            return Err(AppError::Business("智能体正在运行中，请等待完成".into()));
-        }
-        flags.insert(quest_id.clone(), stop_flag);
-    }
-
-    // 1. 读取挂起会话记录
-    let records = match state
-        .short_term_memory_mapper
-        .select_by_conversation_id(&req.agent_id, &req.conversation_id)
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            state.chat_stop_flags.lock().await.remove(&quest_id);
-            return Err(e.into());
-        }
-    };
-    if records.is_empty() {
-        state.chat_stop_flags.lock().await.remove(&quest_id);
-        return Err(AppError::Business("对话上下文丢失，无法恢复".into()));
-    }
-
-    // 2. 未决集合校验（重复提交/未知 toolCallId 拒绝）
-    let pending = derive_pending_tool_calls(&records);
-    let Some(call) = pending.iter().find(|p| p.tool_call_id == req.tool_call_id) else {
-        state.chat_stop_flags.lock().await.remove(&quest_id);
-        return Err(AppError::Business(
-            "该工具调用已处理或不处于待确认状态，请勿重复提交".into(),
-        ));
-    };
-    let call = call.clone();
-
-    let agent_type = records
-        .first()
-        .map(|r| r.agent_type.clone())
-        .unwrap_or_else(|| "main".to_string());
-    let parent_conversation_id = records
-        .first()
-        .and_then(|r| r.parent_conversation_id.clone());
-    let max_seq = records.iter().map(|r| r.sequence_no).max().unwrap_or(0);
-
-    // 3. 确认：重建工具集执行该工具；拒绝：生成拒绝文本
-    let (result_text, success) = if req.confirmed {
-        match execute_confirmed_tool(app, state, req, &call).await {
-            Ok(text) => (text, true),
-            Err(text) => (text, false),
-        }
-    } else {
-        ("用户拒绝执行该工具".to_string(), true)
-    };
-
-    // 4. 结果落库（short_term_memory + ToolCompleted 事件 + 前端推送）
-    let run_data = state.extract_run_data();
-    let sub_ref = fetch_sub_agent_ref(&run_data.event_record_mapper, &req.agent_id, &req.conversation_id).await;
-    persist_tool_result(
-        Some(app),
-        &run_data.short_term_memory_mapper,
-        &run_data.event_record_mapper,
-        &req.agent_id,
-        &req.conversation_id,
-        &agent_type,
-        parent_conversation_id,
-        max_seq + 1,
-        &call.tool_call_id,
-        &call.tool_name,
-        &result_text,
-        success,
-        Some(quest_id.clone()),
-        req.workspace_id.clone(),
-        sub_ref,
-    )
-    .await;
-
-    // 5. 后台互斥重算未决集合：空则重建该级续跑；非空仅落库等待
-    let app_clone = app.clone();
-    let agent_id = req.agent_id.clone();
-    let conversation_id = req.conversation_id.clone();
-    let workspace_id = req.workspace_id.clone();
-    let quest_id_clone = quest_id.clone();
-    tokio::spawn(async move {
-        if let Err(e) = try_resume_if_pending_empty(
-            &app_clone,
-            &run_data,
-            &agent_id,
-            &conversation_id,
-            &quest_id_clone,
-            workspace_id,
-        )
-        .await
-        {
-            tracing::warn!("[resume] 确认后重建续跑失败: {}", e);
-        }
-        run_data.chat_stop_flags.lock().await.remove(&quest_id_clone);
-    });
-
-    Ok(())
-}
-
-/// 重建工具集并执行已确认的工具调用（`_conversationId` 注入该会话 ID）
-async fn execute_confirmed_tool(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    req: &ConfirmToolExecutionRequest,
-    call: &PendingToolCall,
-) -> Result<String, String> {
-    let run_data = state.extract_run_data();
-    let chat_req = ChatRequest {
-        agent_id: req.agent_id.clone(),
-        content: String::new(),
-        files: None,
-        workspace_id: req.workspace_id.clone().unwrap_or_default(),
-        quest_id: req.quest_id.clone().unwrap_or_default(),
-        workspace_path: None,
-    };
-    let (chat_agent, _runtime, _cid) = stream_chat::build_chat_agent_only(
-        app.clone(),
-        &run_data,
-        &chat_req,
-        None,
-        Some(&req.conversation_id),
-        None,
-        None,
-    )
-    .await
-    .map_err(|e| format!("重建工具集失败: {}", e))?;
-
-    let tool = chat_agent
-        .get_tool(&call.tool_name)
-        .ok_or_else(|| format!("错误，未知工具: {}", call.tool_name))?;
-    let params: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| serde_json::json!({}));
-    let result = crab_reactmodel::execute_tool_action(&tool, &req.conversation_id, params).await;
-    if result.success {
-        Ok(result.result)
-    } else {
-        Err(result.result)
-    }
 }
 
 // ─── 测试 ────────────────────────────────────────────────────

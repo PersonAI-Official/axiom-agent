@@ -724,7 +724,6 @@ async fn handle_quest_new(
         None,
         None,
         Some(agui_handler),
-        None,
     )
     .await
     {
@@ -763,8 +762,6 @@ async fn handle_quest_new(
         kg_entities_mapper: run_data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: run_data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: run_data.kg_relations_mapper.clone(),
-        skill_mapper: run_data.skill_mapper.clone(),
-        skill_resource_mapper: run_data.skill_resource_mapper.clone(),
         data_dir: run_data.data_dir.clone(),
         resource_dir: run_data.resource_dir.clone(),
     };
@@ -970,7 +967,6 @@ async fn handle_chat_send(
         None,
         None,
         Some(agui_handler),
-        None,
     )
     .await
     {
@@ -1009,8 +1005,6 @@ async fn handle_chat_send(
         kg_entities_mapper: run_data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: run_data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: run_data.kg_relations_mapper.clone(),
-        skill_mapper: run_data.skill_mapper.clone(),
-        skill_resource_mapper: run_data.skill_resource_mapper.clone(),
         data_dir: run_data.data_dir.clone(),
         resource_dir: run_data.resource_dir.clone(),
     };
@@ -1270,7 +1264,6 @@ async fn handle_ask_user_answer(
         Some(context_manager),
         Some(&conversation_id),
         Some(agui_handler),
-        None,
     ).await {
         Ok(v) => v,
         Err(e) => {

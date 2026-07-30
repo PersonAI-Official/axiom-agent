@@ -65,160 +65,6 @@ impl ScheduleHandler for TauriScheduleHandler {
     }
 }
 
-// ==================== SkillHandler ====================
-
-pub(super) struct TauriSkillHandler {
-    pub(super) agent_id: String,
-    pub(super) skill_mapper: Arc<dyn SkillMapper>,
-    pub(super) skill_resource_mapper: Arc<dyn SkillResourceMapper>,
-}
-
-impl SkillHandler for TauriSkillHandler {
-    fn add(&self, request: SkillSaveDto) -> String {
-        let id = uuid::Uuid::new_v4().to_string();
-        let po = SkillPo {
-            id: id.clone(),
-            agent_id: self.agent_id.clone(),
-            name: request.name,
-            description: Some(request.description),
-            content: None,
-            create_time: None,
-            update_time: None,
-        };
-        let _ = block_on_async(self.skill_mapper.insert(&po));
-        id
-    }
-
-    fn get_by_id(&self, id: &str) -> Option<SkillDetailVo> {
-        let po = block_on_async(self.skill_mapper.get_by_id(id)).ok()??;
-        let resources = block_on_async(self.skill_resource_mapper.select_by_skill_id(id))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| r.name)
-            .collect();
-        Some(SkillDetailVo {
-            id: po.id,
-            name: po.name,
-            description: po.description.unwrap_or_default(),
-            content: po.content.unwrap_or_default(),
-            resources,
-        })
-    }
-
-    fn search(&self, query: &str, _embedding: Option<&[f32]>) -> Vec<SkillVo> {
-        block_on_async(self.skill_mapper.search_by_keyword(&self.agent_id, query, 10))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|po| SkillVo {
-                id: po.id,
-                name: po.name,
-                description: po.description.unwrap_or_default(),
-                score: 1.0,
-            })
-            .collect()
-    }
-
-    fn count(&self) -> usize {
-        block_on_async(self.skill_mapper.count_by_condition(&self.agent_id, ""))
-            .unwrap_or(0) as usize
-    }
-
-    fn update_basic_info(&self, id: &str, request: SkillSaveDto) -> bool {
-        let existing = match block_on_async(self.skill_mapper.get_by_id(id)) {
-            Ok(Some(po)) => po,
-            _ => return false,
-        };
-        let po = SkillPo {
-            name: request.name,
-            description: Some(request.description),
-            ..existing
-        };
-        block_on_async(self.skill_mapper.update(&po)).is_ok()
-    }
-
-    fn update_content(&self, id: &str, content: &str) -> bool {
-        let existing = match block_on_async(self.skill_mapper.get_by_id(id)) {
-            Ok(Some(po)) => po,
-            _ => return false,
-        };
-        let po = SkillPo {
-            content: Some(content.to_string()),
-            ..existing
-        };
-        block_on_async(self.skill_mapper.update(&po)).is_ok()
-    }
-
-    fn update_resource(&self, skill_id: &str, resource_id: &str, content: &str) -> bool {
-        let resources = block_on_async(self.skill_resource_mapper.select_by_skill_id(skill_id))
-            .unwrap_or_default();
-        if let Some(mut res) = resources.into_iter().find(|r| r.name == resource_id) {
-            res.content = Some(content.to_string());
-            block_on_async(self.skill_resource_mapper.insert(&res)).is_ok()
-        } else {
-            let po = SkillResourcePo {
-                id: uuid::Uuid::new_v4().to_string(),
-                skill_id: skill_id.to_string(),
-                name: resource_id.to_string(),
-                r#type: 1,
-                content: Some(content.to_string()),
-                create_time: None,
-                update_time: None,
-            };
-            block_on_async(self.skill_resource_mapper.insert(&po)).is_ok()
-        }
-    }
-
-    fn delete(&self, id: &str) -> bool {
-        let _ = block_on_async(self.skill_resource_mapper.delete_by_skill_id(id));
-        block_on_async(self.skill_mapper.delete(id)).is_ok()
-    }
-
-    fn get_resource(&self, skill_id: &str, resource_id: &str) -> Option<String> {
-        let resources = block_on_async(self.skill_resource_mapper.select_by_skill_id(skill_id))
-            .unwrap_or_default();
-        resources.into_iter()
-            .find(|r| r.name == resource_id)
-            .and_then(|r| r.content)
-    }
-
-    fn load_skill_to_files(&self, skill_id: &str, target_dir: &str) -> bool {
-        let detail = match self.get_by_id(skill_id) {
-            Some(d) => d,
-            None => return false,
-        };
-        let dir = std::path::PathBuf::from(target_dir);
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("SKILL.md"), &detail.content);
-        for res_name in &detail.resources {
-            if let Some(content) = self.get_resource(skill_id, res_name) {
-                let _ = std::fs::write(dir.join(res_name), content);
-            }
-        }
-        true
-    }
-
-    fn query_remote_skills(&self, _keyword: &str) -> Vec<RemoteSkillVo> {
-        Vec::new()
-    }
-
-    fn list_all(&self) -> Vec<SkillVo> {
-        block_on_async(self.skill_mapper.select_by_agent_id(&self.agent_id))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|po| SkillVo {
-                id: po.id,
-                name: po.name,
-                description: po.description.unwrap_or_default(),
-                score: 0.0,
-            })
-            .collect()
-    }
-
-    fn install_remote_skill(&self, _skill_id: &str) -> String {
-        "远程技能安装功能未实现".to_string()
-    }
-}
-
 // ==================== SubAgentHandler ====================
 
 pub(super) struct TauriSubAgentHandler {
@@ -346,7 +192,7 @@ impl SubAgentHandler for TauriSubAgentHandler {
             .flatten()
             .and_then(|c| c.config_value)
             .unwrap_or_else(|| "{}".into());
-        let mut map: std::collections::HashMap<String, ToolPermissionType> =
+        let map: std::collections::HashMap<String, ToolPermissionType> =
             serde_json::from_str::<serde_json::Value>(&permissions_str)
                 .unwrap_or_default()
                 .as_object()
@@ -364,71 +210,7 @@ impl SubAgentHandler for TauriSubAgentHandler {
                     })
                 })
                 .collect();
-        // 恢复备份默认自动执行（与主智能体 read_tool_permissions 一致）
-        map.entry("restoreFileBackup".to_string())
-            .or_insert(ToolPermissionType::Run);
         map
-    }
-}
-
-// ==================== TodoHandler ====================
-
-pub(super) struct TauriTodoHandler {
-    pub(super) agent_id: String,
-    pub(super) todo_item_mapper: Arc<dyn TodoItemMapper>,
-}
-
-impl TodoHandler for TauriTodoHandler {
-    fn add(&self, request: TodoItemSaveDto) -> String {
-        let id = uuid::Uuid::new_v4().to_string();
-        let po = TodoItemPo {
-            id: id.clone(),
-            agent_id: self.agent_id.clone(),
-            title: request.title,
-            description: Some(request.content),
-            status: "pending".to_string(),
-            sort_order: 0,
-            workspace_id: None,
-            quest_id: None,
-            create_time: None,
-            update_time: None,
-        };
-        let _ = block_on_async(self.todo_item_mapper.insert(&po));
-        id
-    }
-
-    fn get_by_id(&self, id: &str) -> Option<TodoItemVo> {
-        let po = block_on_async(self.todo_item_mapper.get_by_id(id)).ok()??;
-        Some(todo_po_to_vo(&po))
-    }
-
-    fn list(&self) -> Vec<TodoItemVo> {
-        block_on_async(self.todo_item_mapper.select_by_agent_id(&self.agent_id))
-            .unwrap_or_default()
-            .iter()
-            .map(todo_po_to_vo)
-            .collect()
-    }
-
-    fn update(&self, id: &str, request: TodoItemSaveDto) -> bool {
-        let existing = match block_on_async(self.todo_item_mapper.get_by_id(id)) {
-            Ok(Some(po)) => po,
-            _ => return false,
-        };
-        let po = TodoItemPo {
-            title: request.title,
-            description: Some(request.content),
-            ..existing
-        };
-        block_on_async(self.todo_item_mapper.update(&po)).is_ok()
-    }
-
-    fn delete(&self, id: &str) -> bool {
-        block_on_async(self.todo_item_mapper.delete(id)).is_ok()
-    }
-
-    fn complete(&self, id: &str) -> bool {
-        block_on_async(self.todo_item_mapper.update_status(id, "completed")).is_ok()
     }
 }
 
@@ -512,24 +294,6 @@ fn schedule_po_to_vo(po: &ScheduleTaskPo) -> ScheduleTaskVo {
         name: po.name.clone(),
         cron_expression: po.cron_expression.clone(),
         task_content: po.task_content.clone().unwrap_or_default(),
-        create_time: po.create_time.as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(Utc::now),
-        update_time: po.update_time.as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(Utc::now),
-    }
-}
-
-fn todo_po_to_vo(po: &TodoItemPo) -> TodoItemVo {
-    TodoItemVo {
-        id: po.id.clone(),
-        title: po.title.clone(),
-        content: po.description.clone().unwrap_or_default(),
-        priority: "normal".to_string(),
-        completed: po.status == "completed",
         create_time: po.create_time.as_deref()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.with_timezone(&Utc))

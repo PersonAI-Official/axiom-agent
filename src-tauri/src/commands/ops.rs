@@ -545,7 +545,7 @@ async fn drive_ops_chat(
         quest_id: session_id.to_string(),
         workspace_path: None,
     };
-    stream_chat::handle_stream_chat(app, state, req, "main".to_string()).await?;
+    stream_chat::handle_stream_chat(app, state, req).await?;
 
     // handle_stream_chat 返回时 stop_flag 已占位；守护任务轮询其移除（运行结束）后清理上下文
     {
@@ -730,50 +730,6 @@ pub async fn ops_backup_restore(
         .ops_handlers
         .restore_remote_backup_direct(&file_uuid, &version, intent.as_deref().unwrap_or(""))
         .map_err(AppError::Business)?;
-    Ok(Res::ok(true))
-}
-
-// ─── 场景模式（system_config.scene_mode，默认 free） ──────────
-
-const SCENE_MODE_KEY: &str = "scene_mode";
-const SCENE_MODE_DEFAULT: &str = "free";
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn get_scene_mode(state: State<'_, AppState>) -> Result<Res<String>, AppError> {
-    let mode = state
-        .get_config_value(SCENE_MODE_KEY)
-        .await
-        .filter(|m| m == "free" || m == "ops")
-        .unwrap_or_else(|| SCENE_MODE_DEFAULT.to_string());
-    Ok(Res::ok(mode))
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn set_scene_mode(state: State<'_, AppState>, mode: String) -> Result<Res<bool>, AppError> {
-    if mode != "free" && mode != "ops" {
-        return Err(AppError::Validation("mode 只能为 free / ops".into()));
-    }
-    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    if let Some(mut po) = state.system_config_mapper.select_by_key(SCENE_MODE_KEY).await? {
-        po.config_value = Some(mode.clone());
-        po.update_time = Some(now);
-        state.system_config_mapper.update(&po).await?;
-    } else {
-        let po = crab_storage::SystemConfigPo {
-            id: uuid::Uuid::new_v4().to_string(),
-            config_key: SCENE_MODE_KEY.to_string(),
-            config_value: Some(mode.clone()),
-            config_desc: Some("场景模式：free 自由模式 / ops 服务器运维模式".to_string()),
-            create_time: Some(now.clone()),
-            update_time: Some(now),
-        };
-        state.system_config_mapper.insert(&po).await?;
-    }
-    state
-        .system_config_cache
-        .lock()
-        .await
-        .insert(SCENE_MODE_KEY.to_string(), mode);
     Ok(Res::ok(true))
 }
 

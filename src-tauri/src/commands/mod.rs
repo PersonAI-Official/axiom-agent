@@ -1,23 +1,15 @@
 // Tauri commands 模块
-// 各子模块的 command 在此统一导出，对应 Java 层 19 个 Controller
+// 纯服务器运维（ops）转型后的保留集合：系统配置 / 智能体配置 / 定时任务 /
+// 服务器运维 / 移动端中继 / 服务端授权 / 备份 / 皮肤 / 更新
 
-pub mod browser;
 pub mod chat;
 pub mod config;
-pub mod agent;
-pub mod agent_config;
-pub mod skill;
 pub mod schedule;
-pub mod workspace;
-pub mod memory;
-pub mod todo_item;
-pub mod secret_key;
-pub mod file;
 pub mod relay;
 pub mod server_auth;
-pub mod sub_agent;
 pub mod backup;
 pub mod ops;
 pub mod skin;
 pub mod updater;
+pub mod agent_config;
 pub mod agent_init;

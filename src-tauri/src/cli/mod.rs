@@ -1,16 +1,14 @@
 //! CLI 命令行模式
 //!
-//! 支持 `chat` 和 `resume` 子命令，直接在终端与智能体对话。
+//! 支持 `chat` 和 `resume` 子命令，直接在终端与运维助手对话。
 //! 不启动 Tauri GUI，输出到 stdout。
 
 mod args;
 mod chat;
-mod crud;
 mod init;
 
 pub use args::*;
 pub use chat::{run_cli_chat, run_cli_resume};
-pub use crud::{run_agent_action, run_quest_action, run_workspace_action};
 
 use clap::{Parser, Subcommand};
 
@@ -27,10 +25,4 @@ pub enum Commands {
     Chat(ChatArgs),
     /// 恢复对话（回答 askUser）
     Resume(ResumeArgs),
-    /// 智能体管理
-    Agent(AgentCommand),
-    /// 工作空间管理
-    Workspace(WorkspaceCommand),
-    /// 任务管理
-    Quest(QuestCommand),
 }

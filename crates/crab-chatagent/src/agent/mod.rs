@@ -49,7 +49,7 @@ pub(crate) use model_adapter::HashMapPermissionChecker;
 /// 维护一个持久的对话会话，驱动 ReAct 循环，
 /// 通过事件监听器将过程和结果推送给前端。
 pub struct ChatAgent {
-    /// 处理器上下文（记忆、工具、技能等）
+    /// 处理器上下文（记忆、工具、定时任务等）
     handler_context: Arc<dyn HandlerContext>,
     /// 智能体类型（"main"）
     agent_type: String,

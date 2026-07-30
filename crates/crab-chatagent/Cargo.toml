@@ -8,7 +8,6 @@ description = "Person-Ai 智能体层，对应 Java 模块 crab-ai-engine-chatAg
 # 内部依赖
 crab-chatmodel = { path = "../crab-chatmodel" }
 crab-reactmodel = { path = "../crab-reactmodel" }
-crab-skin = { path = "../crab-skin" }
 # 序列化
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,10 +25,6 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 # 并发锁
 parking_lot = "0.12"
-# 数学表达式求值
-evalexpr = "11"
-# Base64 编解码（皮肤预览图）
-base64 = "0.22"
 
 [dev-dependencies]
 crab-serverapi = { git = "https://gitee.com/pucong/person-ai-index-rust-sdk.git" }

@@ -2,15 +2,13 @@
 //!
 //! 对应 Java: `ChatAgent` 构造函数中的初始化流程：
 //! - 图谱初始化（固定节点 + 关系边 + embedding 向量）
-//! - 内置技能加载（SKILL.md 解析 + 资源文件入库）
 //! - 已存在智能体的默认配置补全（迁移兼容）
 //!
-//! 注意：灵魂内容在创建智能体时已从 resources/ai/soul.txt 加载到配置表
+//! 注意：运维助手灵魂内容在创建时已从 resources/ai/ops/soul.txt 加载到配置表
 
 pub(crate) mod embedding;
 pub(crate) mod graph;
 pub(crate) mod migration;
-pub(crate) mod skills;
 
 use std::sync::Arc;
 
@@ -28,15 +26,13 @@ pub struct AgentInitContext {
     pub kg_entities_mapper: Arc<dyn KgEntitiesMapper>,
     pub kg_entity_content_mapper: Arc<dyn KgEntityContentMapper>,
     pub kg_relations_mapper: Arc<dyn KgRelationsMapper>,
-    pub skill_mapper: Arc<dyn SkillMapper>,
-    pub skill_resource_mapper: Arc<dyn SkillResourceMapper>,
     pub data_dir: std::path::PathBuf,
     pub resource_dir: std::path::PathBuf,
 }
 
 /// 智能体首次启动初始化入口
 ///
-/// 对应 Java: `ChatAgent` 构造函数中的 4 个 initialize 调用
+/// 对应 Java: `ChatAgent` 构造函数中的 initialize 调用
 pub async fn initialize_agent(ctx: &AgentInitContext, embedding_model: Option<&EmbeddingModel>) {
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
@@ -49,6 +45,5 @@ pub async fn initialize_agent(ctx: &AgentInitContext, embedding_model: Option<&E
     }
 
     graph::initialize_graph(ctx, &now, embedding_model).await;
-    skills::initialize_builtin_skills(ctx, &now).await;
     migration::ensure_existing_agent_default_configs(ctx, &now).await;
 }
