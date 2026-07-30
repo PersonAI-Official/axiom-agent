@@ -5,7 +5,7 @@
   "identifier": "cn.com.pucong.axiom.agent",
   "build": {
     "beforeDevCommand": "cd ../front && yarn dev",
-    "devUrl": "http://localhost:5173",
+    "devUrl": "http://localhost:8083",
     "beforeBuildCommand": "cd ../front && yarn build",
     "frontendDist": "../front/dist"
   },
