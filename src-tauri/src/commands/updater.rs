@@ -57,7 +57,7 @@ pub async fn start_download_update(
     }
 
     let server_url = state
-        .get_config_value("serverurl")
+        .get_config_value("serverUrl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
     let token = state

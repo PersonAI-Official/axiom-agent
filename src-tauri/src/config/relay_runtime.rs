@@ -156,7 +156,7 @@ impl RelayRuntime {
     /// 查询当前状态
     pub async fn status(&self, run_data: &AgentRunData) -> RelayStatusVo {
         let inner = self.inner.lock().await;
-        let server_url = get_config(&run_data.system_config_mapper, "serverurl").await;
+        let server_url = get_config(&run_data.system_config_mapper, "serverUrl").await;
         let client_id = get_config(&run_data.system_config_mapper, "serverAuthClientId").await;
         RelayStatusVo {
             enabled: inner.enabled,
@@ -200,7 +200,7 @@ async fn relay_run_loop(
         }
 
         // 1. 读取服务端授权配置
-        let server_url = get_config(&run_data.system_config_mapper, "serverurl").await;
+        let server_url = get_config(&run_data.system_config_mapper, "serverUrl").await;
         let token = get_config(&run_data.system_config_mapper, "serverAuthToken").await;
         let client_id = get_config(&run_data.system_config_mapper, "serverAuthClientId").await;
 

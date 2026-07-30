@@ -123,7 +123,7 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
 /// 检查新版本
 pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
     let server_url = state
-        .get_config_value("serverurl")
+        .get_config_value("serverUrl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
     let current_version = state

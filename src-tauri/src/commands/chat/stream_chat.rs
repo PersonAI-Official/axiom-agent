@@ -526,8 +526,8 @@ pub async fn build_chat_ai_model_config(
         };
         let client_id_val = get_config_value(system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
         let public_key = get_config_value(system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
-        // server_remote 模式下使用 serverurl 作为模型地址（对齐 Java 的 serverAuthBaseUrl）
-        let server_url = get_config_value(system_config_mapper, "serverurl").await.unwrap_or_default();
+        // server_remote 模式下使用 serverUrl 作为模型地址（对齐 Java 的 serverAuthBaseUrl）
+        let server_url = get_config_value(system_config_mapper, "serverUrl").await.unwrap_or_default();
         let effective_url = if !model_url.is_empty() { model_url.to_string() } else { server_url };
         ChatAiModelConfig {
             vendor: Some(model_vendor.to_string()),

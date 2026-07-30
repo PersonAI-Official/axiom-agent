@@ -61,7 +61,7 @@ pub struct SaveServerAuthResultVo {
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_server_auth_status(state: State<'_, AppState>) -> Result<Res<ServerAuthConfigVo>, AppError> {
-    let base_url = state.get_config_value("serverurl").await;
+    let base_url = state.get_config_value("serverUrl").await;
     let configured = base_url.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
     let token = state.get_config_value("serverAuthToken").await;
     let logged_in = token.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
@@ -101,9 +101,9 @@ pub async fn get_bootstrap_status(state: State<'_, AppState>) -> Result<Res<Boot
     }))
 }
 
-/// 从 system_config 读取 serverurl，构建 LoginClient
+/// 从 system_config 读取 serverUrl，构建 LoginClient
 async fn build_login_client(state: &AppState) -> Result<LoginClient, AppError> {
-    let server_url = state.get_config_value("serverurl").await
+    let server_url = state.get_config_value("serverUrl").await
         .ok_or_else(|| AppError::Validation("服务端基础地址未配置".into()))?;
     let login_client = LoginClient::new(&server_url)
         .map_err(|e| AppError::Validation(format!("创建登录客户端失败: {}", e)))?;
@@ -241,7 +241,7 @@ pub async fn refresh_auth_token(state: State<'_, AppState>) -> Result<Res<bool>,
 /// 获取账户信息
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAuthAccountInfoVo>, AppError> {
-    let base_url = state.get_config_value("serverurl").await
+    let base_url = state.get_config_value("serverUrl").await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
 
     let token = state.get_config_value("serverAuthToken").await

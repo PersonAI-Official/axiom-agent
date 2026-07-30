@@ -6,7 +6,7 @@ use crab_chatagent::handler::EmbeddingProvider;
 use crab_embedding::{EmbeddingConfig, EmbeddingModel};
 use crab_storage::{AppMetadataMapper, SystemConfigMapper};
 
-const EMBEDDER_IDENTITY_KEY: &str = "embedding_model_identity";
+const EMBEDDER_IDENTITY_KEY: &str = "embeddingModelIdentity";
 
 /// 从系统配置构建 EmbeddingModel（复用对话模型的 vendor/apiKey/modelUrl）
 pub async fn build_embedding_model(

@@ -98,7 +98,7 @@ async fn build_market_client(
     AppError,
 > {
     let base_url = state
-        .get_config_value("serverurl")
+        .get_config_value("serverUrl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
     let token = state
@@ -491,7 +491,7 @@ pub async fn ai_generate_skin(
     let mut ctx = crab_chatmodel::ChatContextManager::new();
     ctx.add_user_message(&format!("{}\n\n{}", system_prompt, user_prompt));
 
-    // server_remote 模式下需要补充远程授权参数，并用 serverurl 兜底模型地址（对齐 stream_chat 的构建逻辑）
+    // server_remote 模式下需要补充远程授权参数，并用 serverUrl 兜底模型地址（对齐 stream_chat 的构建逻辑）
     let mut builder = crab_chatmodel::ChatAiModelBuilder::new()
         .vendor(&effective_vendor)
         .model_code(&model_name)
@@ -515,7 +515,7 @@ pub async fn ai_generate_skin(
             .get_config_value("serverAuthPublicKey")
             .await
             .unwrap_or_default();
-        let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
+        let server_url = state.get_config_value("serverUrl").await.unwrap_or_default();
         builder = builder
             .remote_server_api_key(&remote_key)
             .client_id(&client_id)

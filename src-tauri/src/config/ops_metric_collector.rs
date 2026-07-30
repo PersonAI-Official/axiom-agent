@@ -1,6 +1,6 @@
 //! 运维指标采集定时任务（服务器运维模式 §4.2）
 //!
-//! tokio interval 周期采集（默认 60s，`system_config` 的 `ops_collect_interval_sec` 可配），
+//! tokio interval 周期采集（默认 60s，`system_config` 的 `opsCollectIntervalSec` 可配），
 //! 对 `status != 'offline'` 的服务器并发采样（信号量上限 8），一次 SSH exec 顺序执行
 //! 全部只读采样命令（`@@XXX@@` 标记分段），解析文本后写入 `ops_server_metric`。
 //!
@@ -122,7 +122,7 @@ impl OpsMetricCollector {
 
     async fn read_interval_secs(&self) -> u64 {
         self.system_config_mapper
-            .select_by_key("ops_collect_interval_sec")
+            .select_by_key("opsCollectIntervalSec")
             .await
             .ok()
             .flatten()
