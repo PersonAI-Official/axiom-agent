@@ -369,8 +369,6 @@ impl SubAgentHandler for NoOpSubAgentHandler {
     fn add_virtual_sub_agent(&self, _: crab_chatagent::handler::SubAgentInfo) -> String { String::new() }
     fn delete_virtual_sub_agent(&self, _: &str) -> bool { false }
     fn list_configured_children(&self, _: &str) -> Vec<String> { vec![] }
-    fn get_sub_agent_skill(&self, _: &str) -> Option<String> { None }
-    fn get_sub_agent_impression(&self, _: &str) -> Option<String> { None }
     fn tool_permission_map(
         &self,
         _: &str,

@@ -131,8 +131,6 @@ impl SubAgentHandler for MockSubAgentHandler {
     fn add_virtual_sub_agent(&self, _info: SubAgentInfo) -> String { "mock-virtual-id".to_string() }
     fn delete_virtual_sub_agent(&self, _id: &str) -> bool { true }
     fn list_configured_children(&self, _source_agent_id: &str) -> Vec<String> { Vec::new() }
-    fn get_sub_agent_skill(&self, _id: &str) -> Option<String> { None }
-    fn get_sub_agent_impression(&self, _id: &str) -> Option<String> { None }
     fn tool_permission_map(
         &self,
         _sub_agent_id: &str,

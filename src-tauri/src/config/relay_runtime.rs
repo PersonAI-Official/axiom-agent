@@ -1144,7 +1144,6 @@ async fn handle_ask_user_answer(
         let po = crab_storage::ShortTermMemoryPo {
             id: uuid::Uuid::new_v4().to_string(),
             agent_id: agent_id.clone(),
-            upload_file_content: None,
             role: "tool".into(),
             content: Some(content_json),
             agent_type: "main".into(),
@@ -1153,7 +1152,6 @@ async fn handle_ask_user_answer(
             input_token: 0,
             cached_input_token: 0,
             output_token: 0,
-            answer_score: None,
             sequence_no: base_seq + idx as i32,
             workspace_id: Some(workspace_id.clone()),
             quest_id: Some(quest_id.clone()),

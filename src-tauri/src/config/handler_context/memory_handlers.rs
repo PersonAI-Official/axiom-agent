@@ -642,7 +642,6 @@ impl MemoryOriHandler for TauriMemoryOriHandler {
         let po = RawMemoryPo {
             id: id.clone(),
             agent_id: self.agent_id.clone(),
-            upload_file_content: None,
             role: request.role,
             content: Some(request.content),
             agent_type: request.agent_type,
@@ -781,7 +780,6 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
             let po = ShortTermMemoryPo {
                 id: uuid::Uuid::new_v4().to_string(),
                 agent_id: self.agent_id.clone(),
-                upload_file_content: None,
                 role: dto.role.clone(),
                 content: Some(dto.content.clone()),
                 agent_type: dto.agent_type.clone(),
@@ -790,7 +788,6 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
                 input_token: dto.input_token.map(|v| v as i32).unwrap_or(0),
                 cached_input_token: dto.cached_input_token.map(|v| v as i32).unwrap_or(0),
                 output_token: dto.output_token.map(|v| v as i32).unwrap_or(0),
-                answer_score: None,
                 sequence_no: dto.sequence_no as i32,
                 workspace_id: dto.workspace_id.clone(),
                 quest_id: dto.quest_id.clone(),

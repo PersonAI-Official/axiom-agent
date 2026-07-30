@@ -8,28 +8,26 @@ use crate::db::DbPool;
 use crate::entity::ShortTermMemoryPo;
 use crate::error::{Result, StorageError};
 
-const SELECT_COLUMNS: &str = "id, agent_id, upload_file_content, role, content, agent_type, \
+const SELECT_COLUMNS: &str = "id, agent_id, role, content, agent_type, \
      conversation_id, parent_conversation_id, input_token, cached_input_token, output_token, \
-     answer_score, sequence_no, workspace_id, quest_id, create_time";
+     sequence_no, workspace_id, quest_id, create_time";
 
 fn row_to_po(row: &rusqlite::Row) -> rusqlite::Result<ShortTermMemoryPo> {
     Ok(ShortTermMemoryPo {
         id: row.get(0)?,
         agent_id: row.get(1)?,
-        upload_file_content: row.get(2)?,
-        role: row.get(3)?,
-        content: row.get(4)?,
-        agent_type: row.get(5)?,
-        conversation_id: row.get(6)?,
-        parent_conversation_id: row.get(7)?,
-        input_token: row.get(8)?,
-        cached_input_token: row.get(9)?,
-        output_token: row.get(10)?,
-        answer_score: row.get(11)?,
-        sequence_no: row.get(12)?,
-        workspace_id: row.get(13)?,
-        quest_id: row.get(14)?,
-        create_time: row.get(15)?,
+        role: row.get(2)?,
+        content: row.get(3)?,
+        agent_type: row.get(4)?,
+        conversation_id: row.get(5)?,
+        parent_conversation_id: row.get(6)?,
+        input_token: row.get(7)?,
+        cached_input_token: row.get(8)?,
+        output_token: row.get(9)?,
+        sequence_no: row.get(10)?,
+        workspace_id: row.get(11)?,
+        quest_id: row.get(12)?,
+        create_time: row.get(13)?,
     })
 }
 
@@ -86,15 +84,14 @@ impl ShortTermMemoryMapper for ShortTermMemoryMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO short_term_memory (id, agent_id, upload_file_content, role, \
+                    "INSERT INTO short_term_memory (id, agent_id, role, \
                      content, agent_type, conversation_id, parent_conversation_id, input_token, \
-                     cached_input_token, output_token, answer_score, sequence_no, workspace_id, \
+                     cached_input_token, output_token, sequence_no, workspace_id, \
                      quest_id, create_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     rusqlite::params![
                         po.id,
                         po.agent_id,
-                        po.upload_file_content,
                         po.role,
                         po.content,
                         po.agent_type,
@@ -103,7 +100,6 @@ impl ShortTermMemoryMapper for ShortTermMemoryMapperImpl {
                         po.input_token,
                         po.cached_input_token,
                         po.output_token,
-                        po.answer_score,
                         po.sequence_no,
                         po.workspace_id,
                         po.quest_id,
@@ -298,7 +294,6 @@ mod tests {
                 "CREATE TABLE short_term_memory (
                     id VARCHAR(60) PRIMARY KEY,
                     agent_id VARCHAR(60) NOT NULL DEFAULT 'default',
-                    upload_file_content TEXT,
                     role VARCHAR(30) NOT NULL DEFAULT 'ai',
                     content TEXT,
                     agent_type VARCHAR(30) NOT NULL DEFAULT 'main',
@@ -307,7 +302,6 @@ mod tests {
                     input_token INTEGER DEFAULT 0,
                     cached_input_token INTEGER DEFAULT 0,
                     output_token INTEGER DEFAULT 0,
-                    answer_score DECIMAL(4, 2),
                     sequence_no INTEGER DEFAULT 0,
                     workspace_id VARCHAR(60),
                     quest_id VARCHAR(60),
@@ -325,7 +319,6 @@ mod tests {
         ShortTermMemoryPo {
             id: id.to_string(),
             agent_id: agent_id.to_string(),
-            upload_file_content: None,
             role: "user".to_string(),
             content: Some(format!("content-{id}")),
             agent_type: agent_type.to_string(),
@@ -334,7 +327,6 @@ mod tests {
             input_token: 0,
             cached_input_token: 0,
             output_token: 0,
-            answer_score: None,
             sequence_no: seq,
             workspace_id: Some("ws1".to_string()),
             quest_id: quest_id.map(|s| s.to_string()),

@@ -437,12 +437,6 @@ mod tests {
             self.deleted.lock().unwrap().push(id.to_string());
             self.delete_ok
         }
-        fn get_sub_agent_skill(&self, _id: &str) -> Option<String> {
-            None
-        }
-        fn get_sub_agent_impression(&self, _id: &str) -> Option<String> {
-            None
-        }
         fn tool_permission_map(
             &self,
             _sub_agent_id: &str,

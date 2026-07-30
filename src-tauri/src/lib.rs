@@ -167,7 +167,10 @@ fn read_desktop_log() -> Result<String, String> {
 /// 数据库迁移：首启建表 + systemId 初始化
 ///
 /// 在 `DbPool::initialize` 中于扩展（sqlite-vec/libsimple）加载完成后执行——
-/// 首启的 init.sql 含 FTS5 jieba 分词器虚拟表，必须在 libsimple 加载之后执行。
+/// 首启的 init.sql 含 FTS5 分词器虚拟表，必须在 libsimple 加载之后执行。
+///
+/// 纯运维（ops）模式仅支持全新数据目录：单一基线 `V1_1_2__init.sql`
+/// 包含全部表结构与种子数据，不提供历史版本升级路径。
 pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
     let table_count: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='system_config'",
@@ -180,69 +183,8 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         conn.execute_batch(init_sql)?;
         app_log("数据库表结构初始化完成");
         init_system_id(conn)?;
-        conn.execute_batch("PRAGMA user_version = 8")?;
-        app_log("数据库初始化完成，user_version=8");
-    }
-
-    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if user_version < 9 {
-        let upgrade_sql = include_str!("../../migrations/V1_1_3_20260724__memory_upgrade.sql");
-        conn.execute_batch(upgrade_sql)?;
-        conn.execute_batch("PRAGMA user_version = 9")?;
-        app_log("数据库迁移完成，user_version=9");
-    }
-
-    let has_source_ref: bool = conn.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('kg_entities') WHERE name = 'source_ref'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_source_ref {
-        conn.execute_batch("ALTER TABLE kg_entities ADD COLUMN source_ref TEXT")?;
-        app_log("kg_entities 补充 source_ref 列");
-    }
-
-    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if user_version < 10 {
-        let upgrade_sql = include_str!("../../migrations/V1_1_4_20260724__memory_lifecycle.sql");
-        conn.execute_batch(upgrade_sql)?;
-        conn.execute_batch("PRAGMA user_version = 10")?;
-        app_log("数据库迁移完成，user_version=10");
-    }
-
-    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if user_version < 11 {
-        let upgrade_sql = include_str!("../../migrations/V1_1_5_20260729__app_version.sql");
-        conn.execute_batch(upgrade_sql)?;
-        conn.execute_batch("PRAGMA user_version = 11")?;
-        app_log("数据库迁移完成，user_version=11");
-    }
-
-    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if user_version < 12 {
-        let upgrade_sql = include_str!("../../migrations/V1_1_6_20260729__ops_mode.sql");
-        conn.execute_batch(upgrade_sql)?;
         conn.execute_batch("PRAGMA user_version = 12")?;
-        app_log("数据库迁移完成，user_version=12");
-    }
-
-    for (column, ddl) in [
-        ("valid_from", "ALTER TABLE kg_entities ADD COLUMN valid_from TEXT"),
-        ("valid_to", "ALTER TABLE kg_entities ADD COLUMN valid_to TEXT"),
-        ("deleted_at", "ALTER TABLE kg_entities ADD COLUMN deleted_at TEXT"),
-        ("strength", "ALTER TABLE kg_entities ADD COLUMN strength REAL DEFAULT 1.0"),
-        ("access_count", "ALTER TABLE kg_entities ADD COLUMN access_count INTEGER DEFAULT 0"),
-        ("last_accessed_at", "ALTER TABLE kg_entities ADD COLUMN last_accessed_at TEXT"),
-    ] {
-        let has_column: bool = conn.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('kg_entities') WHERE name = ?",
-            [column],
-            |row| row.get(0),
-        )?;
-        if !has_column {
-            conn.execute_batch(ddl)?;
-            app_log(&format!("kg_entities 补充 {} 列", column));
-        }
+        app_log("数据库初始化完成，user_version=12");
     }
 
     Ok(())
@@ -715,4 +657,128 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod migration_tests {
+    /// 全新数据库执行基线迁移：所有表/索引/触发器/vec 虚拟表创建成功，
+    /// kg_entities 含生命周期列，user_version=12，重复执行幂等。
+    #[test]
+    fn fresh_db_baseline_migration_succeeds() {
+        let conn = crab_storage::Connection::open_in_memory().unwrap();
+        crab_storage::ffi::sqlite_vec::load_sqlite_vec(&conn).unwrap();
+        crab_storage::ffi::libsimple::load_libsimple(&conn).unwrap();
+
+        super::run_migrations(&conn).unwrap();
+
+        for table in [
+            "ai_agent",
+            "ai_agent_config",
+            "raw_memory",
+            "short_term_memory",
+            "kg_entities",
+            "kg_entity_content",
+            "kg_entities_fts",
+            "kg_relations",
+            "app_metadata",
+            "system_config",
+            "mutil_work_secret_key",
+            "sub_agent",
+            "entities_vec",
+            "schedule_task",
+            "workspace_info",
+            "quest_info",
+            "event_record",
+            "ops_server",
+            "ops_server_metric",
+            "ops_alert",
+            "ops_chat_session",
+            "ops_audit_log",
+        ] {
+            let n: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "表 {table} 应存在");
+        }
+
+        // 已删除的表/列不应存在
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ai_agent_relation'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "ai_agent_relation 应已移除");
+        for (table, column) in [
+            ("raw_memory", "upload_file_content"),
+            ("short_term_memory", "upload_file_content"),
+            ("short_term_memory", "answer_score"),
+            ("sub_agent", "chat_url"),
+            ("sub_agent", "agent_card_url"),
+            ("sub_agent", "friend_impression"),
+            ("sub_agent", "skills_content"),
+        ] {
+            let n: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT count(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "{table}.{column} 应已移除");
+        }
+
+        // kg_entities 生命周期列齐全
+        for column in [
+            "source_ref",
+            "valid_from",
+            "valid_to",
+            "deleted_at",
+            "strength",
+            "access_count",
+            "last_accessed_at",
+        ] {
+            let n: i64 = conn
+                .query_row(
+                    &format!("SELECT count(*) FROM pragma_table_info('kg_entities') WHERE name = '{column}'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "kg_entities.{column} 应存在");
+        }
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 12);
+
+        // 种子数据：appVersion 存在，userAgreementAccepted 已移除
+        let seeded: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM system_config WHERE config_key = 'appVersion'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(seeded, 1);
+        let removed: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM system_config WHERE config_key = 'userAgreementAccepted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(removed, 0);
+
+        // 幂等：重复执行不报错
+        super::run_migrations(&conn).unwrap();
+    }
 }

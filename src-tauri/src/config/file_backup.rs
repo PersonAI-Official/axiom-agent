@@ -420,30 +420,6 @@ mod tests {
         std::env::temp_dir().join(format!("backup-reader-test-{}", uuid::Uuid::new_v4()))
     }
 
-    fn make_entry(conversation_id: &str, file_uuid: &str, path: &str, last_backup_time: &str) -> BackupIndexEntry {
-        BackupIndexEntry {
-            conversation_id: conversation_id.to_string(),
-            file_uuid: file_uuid.to_string(),
-            original_file_path: path.to_string(),
-            file_extension: "txt".to_string(),
-            change_type: CHANGE_MODIFIED.to_string(),
-            first_backup_time: last_backup_time.to_string(),
-            last_backup_time: last_backup_time.to_string(),
-            modify_count: 1,
-            server_id: None,
-        }
-    }
-
-    fn write_index(quest_dir: &Path, entries: Vec<BackupIndexEntry>) {
-        std::fs::create_dir_all(quest_dir).unwrap();
-        let index = BackupIndex { backups: entries };
-        std::fs::write(
-            quest_dir.join("backup-index.json"),
-            serde_json::to_string_pretty(&index).unwrap(),
-        )
-        .unwrap();
-    }
-
     #[test]
     fn read_content_missing_version_returns_none() {
         let dir = temp_data_dir();

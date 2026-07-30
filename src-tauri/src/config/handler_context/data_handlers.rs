@@ -70,81 +70,26 @@ impl ScheduleHandler for TauriScheduleHandler {
 pub(super) struct TauriSubAgentHandler {
     pub(super) agent_id: String,
     pub(super) sub_agent_mapper: Arc<dyn SubAgentMapper>,
-    pub(super) ai_agent_mapper: Arc<dyn AiAgentMapper>,
     pub(super) ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
-    pub(super) ai_agent_relation_mapper: Arc<dyn AiAgentRelationMapper>,
-}
-
-impl TauriSubAgentHandler {
-    /// local 子智能体的系统提示词来自 ai_agent_config（agent_id = 子智能体 ID，key = soulContent，创建时写入默认灵魂）
-    fn load_system_prompt(&self, agent_id: &str) -> Option<String> {
-        block_on_async(self.ai_agent_config_mapper.get_by_key(agent_id, "soulContent"))
-            .ok()
-            .flatten()
-            .and_then(|c| c.config_value)
-            .filter(|v| !v.trim().is_empty())
-    }
-
-    /// local 子智能体的工具分类来自 ai_agent_config（key = toolCategories，JSON 数组）；
-    /// 未配置时返回空串（语义：全量工具分类，与主智能体一致）
-    fn load_tool_categories(&self, agent_id: &str) -> String {
-        block_on_async(self.ai_agent_config_mapper.get_by_key(agent_id, "toolCategories"))
-            .ok()
-            .flatten()
-            .and_then(|c| c.config_value)
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_default()
-    }
-
-    /// 由 ai_agent 行组装 local 类型子智能体信息
-    fn local_agent_to_info(&self, po: &AiAgentPo) -> SubAgentInfo {
-        SubAgentInfo {
-            sub_agent_id: po.id.clone(),
-            sub_agent_name: po.name.clone(),
-            sub_agent_role: po.role_name.clone(),
-            sub_agent_description: po.description.clone().unwrap_or_default(),
-            r#type: "local".to_string(),
-            tool_categories: self.load_tool_categories(&po.id),
-            system_prompt: self.load_system_prompt(&po.id),
-        }
-    }
 }
 
 impl SubAgentHandler for TauriSubAgentHandler {
     fn list_sub_agents(&self) -> Vec<SubAgentInfo> {
-        // local 子智能体：ai_agent_relation JOIN ai_agent 实时查询
-        let mut list: Vec<SubAgentInfo> =
-            block_on_async(self.ai_agent_relation_mapper.select_children_agents(&self.agent_id))
-                .unwrap_or_default()
-                .iter()
-                .map(|po| self.local_agent_to_info(po))
-                .collect();
-        // remote/virtual：仍来自 sub_agent 表（过滤掉存量 local 镜像行）
-        list.extend(
-            block_on_async(self.sub_agent_mapper.select_by_agent_id(&self.agent_id))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|po| po.r#type != "local")
-                .map(|po| sub_agent_po_to_info(&po, None)),
-        );
-        list
+        block_on_async(self.sub_agent_mapper.select_by_agent_id(&self.agent_id))
+            .unwrap_or_default()
+            .iter()
+            .map(|po| sub_agent_po_to_info(po, None))
+            .collect()
     }
 
     fn get_sub_agent(&self, id: &str) -> Option<SubAgentInfo> {
-        // local 子智能体即 ai_agent，命中则直接组装
-        if let Ok(Some(po)) = block_on_async(self.ai_agent_mapper.get_by_id(id)) {
-            return Some(self.local_agent_to_info(&po));
-        }
         let po = block_on_async(self.sub_agent_mapper.get_by_id(id)).ok()??;
-        if po.r#type == "local" {
-            return None;
-        }
         Some(sub_agent_po_to_info(&po, None))
     }
 
-    fn list_configured_children(&self, source_agent_id: &str) -> Vec<String> {
-        block_on_async(self.ai_agent_relation_mapper.select_children(source_agent_id))
-            .unwrap_or_default()
+    fn list_configured_children(&self, _source_agent_id: &str) -> Vec<String> {
+        // 纯运维模式无多智能体委派配置，始终为空（不注入 callSubAgent 委派工具）
+        Vec::new()
     }
 
     fn add_virtual_sub_agent(&self, info: SubAgentInfo) -> String {
@@ -156,10 +101,6 @@ impl SubAgentHandler for TauriSubAgentHandler {
             sub_agent_name: Some(info.sub_agent_name),
             sub_agent_role: Some(info.sub_agent_role),
             sub_agent_description: Some(info.sub_agent_description),
-            chat_url: None,
-            agent_card_url: None,
-            friend_impression: None,
-            skills_content: None,
             tool_categories: Some(info.tool_categories),
             create_time: None,
             update_time: None,
@@ -170,16 +111,6 @@ impl SubAgentHandler for TauriSubAgentHandler {
 
     fn delete_virtual_sub_agent(&self, id: &str) -> bool {
         block_on_async(self.sub_agent_mapper.delete(id)).is_ok()
-    }
-
-    fn get_sub_agent_skill(&self, id: &str) -> Option<String> {
-        let po = block_on_async(self.sub_agent_mapper.get_by_id(id)).ok()??;
-        po.skills_content
-    }
-
-    fn get_sub_agent_impression(&self, id: &str) -> Option<String> {
-        let po = block_on_async(self.sub_agent_mapper.get_by_id(id)).ok()??;
-        po.friend_impression
     }
 
     fn tool_permission_map(

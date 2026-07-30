@@ -279,7 +279,6 @@ pub async fn run_cli_resume(args: ResumeArgs) {
     let po = crab_storage::ShortTermMemoryPo {
         id: uuid::Uuid::new_v4().to_string(),
         agent_id: agent_id.clone(),
-        upload_file_content: None,
         role: "tool".into(),
         content: Some(content_json),
         agent_type: "main".into(),
@@ -288,7 +287,6 @@ pub async fn run_cli_resume(args: ResumeArgs) {
         input_token: 0,
         cached_input_token: 0,
         output_token: 0,
-        answer_score: None,
         sequence_no: max_seq + 1,
         workspace_id: Some(workspace_id.clone()),
         quest_id: Some(quest_id.clone()),
@@ -445,7 +443,6 @@ async fn build_and_run_agent_cli(
         data.sub_agent_mapper.clone(),
         data.ai_agent_mapper.clone(),
         data.ai_agent_config_mapper.clone(),
-        data.ai_agent_relation_mapper.clone(),
         data.workspace_info_mapper.clone(),
     )
     .build();

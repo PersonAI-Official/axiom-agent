@@ -157,7 +157,6 @@ async fn persist_tool_result(
     let po = ShortTermMemoryPo {
         id: uuid::Uuid::new_v4().to_string(),
         agent_id: agent_id.to_string(),
-        upload_file_content: None,
         role: "tool".into(),
         content: Some(content_json),
         agent_type: agent_type.to_string(),
@@ -166,7 +165,6 @@ async fn persist_tool_result(
         input_token: 0,
         cached_input_token: 0,
         output_token: 0,
-        answer_score: None,
         sequence_no: base_seq,
         workspace_id: workspace_id.clone(),
         quest_id: quest_id.clone(),
@@ -804,7 +802,6 @@ mod tests {
         ShortTermMemoryPo {
             id: format!("a{}", seq),
             agent_id: "a1".to_string(),
-            upload_file_content: None,
             role: "assistant".to_string(),
             content: Some(serde_json::to_string(&answer).unwrap()),
             agent_type: "main".to_string(),
@@ -813,7 +810,6 @@ mod tests {
             input_token: 0,
             cached_input_token: 0,
             output_token: 0,
-            answer_score: None,
             sequence_no: seq,
             workspace_id: None,
             quest_id: None,
@@ -825,7 +821,6 @@ mod tests {
         ShortTermMemoryPo {
             id: format!("t{}", seq),
             agent_id: "a1".to_string(),
-            upload_file_content: None,
             role: "tool".to_string(),
             content: Some(
                 serde_json::json!({
@@ -841,7 +836,6 @@ mod tests {
             input_token: 0,
             cached_input_token: 0,
             output_token: 0,
-            answer_score: None,
             sequence_no: seq,
             workspace_id: None,
             quest_id: None,
@@ -939,7 +933,6 @@ mod tests {
                 "CREATE TABLE short_term_memory (
                     id VARCHAR(60) PRIMARY KEY,
                     agent_id VARCHAR(60) NOT NULL DEFAULT 'default',
-                    upload_file_content TEXT,
                     role VARCHAR(30) NOT NULL DEFAULT 'ai',
                     content TEXT,
                     agent_type VARCHAR(30) NOT NULL DEFAULT 'main',
@@ -948,7 +941,6 @@ mod tests {
                     input_token INTEGER DEFAULT 0,
                     cached_input_token INTEGER DEFAULT 0,
                     output_token INTEGER DEFAULT 0,
-                    answer_score DECIMAL(4, 2),
                     sequence_no INTEGER DEFAULT 0,
                     workspace_id VARCHAR(60),
                     quest_id VARCHAR(60),
@@ -983,7 +975,6 @@ mod tests {
         ShortTermMemoryPo {
             id: id.to_string(),
             agent_id: agent_id.to_string(),
-            upload_file_content: None,
             role: "user".to_string(),
             content: Some("content".to_string()),
             agent_type: "main".to_string(),
@@ -992,7 +983,6 @@ mod tests {
             input_token: 0,
             cached_input_token: 0,
             output_token: 0,
-            answer_score: None,
             sequence_no: seq,
             workspace_id: None,
             quest_id: None,

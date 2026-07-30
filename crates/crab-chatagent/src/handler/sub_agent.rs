@@ -138,7 +138,6 @@ pub trait SubAgentHandler: Send + Sync {
 
     /// 查询指定智能体配置的下级子智能体 ID 列表
     ///
-    /// 数据来自 ai_agent_relation 表（source_agent_id → target_agent_id）。
     /// 返回空列表表示未配置下级，调用方据此不注入委派工具（callSubAgent）。
     fn list_configured_children(&self, source_agent_id: &str) -> Vec<String>;
 
@@ -163,28 +162,6 @@ pub trait SubAgentHandler: Send + Sync {
     /// # 返回
     /// 删除是否成功
     fn delete_virtual_sub_agent(&self, id: &str) -> bool;
-
-    /// 获取子智能体技能内容
-    ///
-    /// 对应 Java: `getSubAgentSkill`
-    ///
-    /// # 参数
-    /// - `id` - 子智能体 ID
-    ///
-    /// # 返回
-    /// 技能内容，未找到时返回 None
-    fn get_sub_agent_skill(&self, id: &str) -> Option<String>;
-
-    /// 获取子智能体好友印象
-    ///
-    /// 对应 Java: `getSubAgentImpression`
-    ///
-    /// # 参数
-    /// - `id` - 子智能体 ID
-    ///
-    /// # 返回
-    /// 好友印象，未找到时返回 None
-    fn get_sub_agent_impression(&self, id: &str) -> Option<String>;
 
     /// 获取子智能体自己的工具权限 map（ai_agent_config 的 toolPermissions 配置项，
     /// agent_id = 子智能体 ID；local 子智能体的生效权限来源，不继承主智能体）

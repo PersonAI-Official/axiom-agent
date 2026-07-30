@@ -8,6 +8,30 @@ use crate::db::DbPool;
 use crate::entity::RawMemoryPo;
 use crate::error::{Result, StorageError};
 
+/// 原始记忆 SELECT 列（与 [`row_to_po`] 的下标一一对应）
+const SELECT_COLUMNS: &str = "id, agent_id, role, content, agent_type, \
+     conversation_id, input_token, cached_input_token, output_token, is_summary, \
+     sequence_no, workspace_id, quest_id, create_time";
+
+fn row_to_po(row: &rusqlite::Row) -> rusqlite::Result<RawMemoryPo> {
+    Ok(RawMemoryPo {
+        id: row.get(0)?,
+        agent_id: row.get(1)?,
+        role: row.get(2)?,
+        content: row.get(3)?,
+        agent_type: row.get(4)?,
+        conversation_id: row.get(5)?,
+        input_token: row.get(6)?,
+        cached_input_token: row.get(7)?,
+        output_token: row.get(8)?,
+        is_summary: row.get(9)?,
+        sequence_no: row.get(10)?,
+        workspace_id: row.get(11)?,
+        quest_id: row.get(12)?,
+        create_time: row.get(13)?,
+    })
+}
+
 /// 原始记忆 Mapper trait
 #[async_trait]
 pub trait RawMemoryMapper: Send + Sync {
@@ -43,14 +67,13 @@ impl RawMemoryMapper for RawMemoryMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO raw_memory (id, agent_id, upload_file_content, role, content, \
+                    "INSERT INTO raw_memory (id, agent_id, role, content, \
                      agent_type, conversation_id, input_token, cached_input_token, output_token, \
                      is_summary, sequence_no, workspace_id, quest_id, create_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     rusqlite::params![
                         po.id,
                         po.agent_id,
-                        po.upload_file_content,
                         po.role,
                         po.content,
                         po.agent_type,
@@ -74,31 +97,11 @@ impl RawMemoryMapper for RawMemoryMapperImpl {
         let agent_id = agent_id.to_string();
         self.db
             .query(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT id, agent_id, upload_file_content, role, content, agent_type, \
-                     conversation_id, input_token, cached_input_token, output_token, is_summary, \
-                     sequence_no, workspace_id, quest_id, create_time \
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} \
                      FROM raw_memory WHERE agent_id = ? ORDER BY sequence_no DESC LIMIT ?",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![agent_id, limit], |row| {
-                    Ok(RawMemoryPo {
-                        id: row.get(0)?,
-                        agent_id: row.get(1)?,
-                        upload_file_content: row.get(2)?,
-                        role: row.get(3)?,
-                        content: row.get(4)?,
-                        agent_type: row.get(5)?,
-                        conversation_id: row.get(6)?,
-                        input_token: row.get(7)?,
-                        cached_input_token: row.get(8)?,
-                        output_token: row.get(9)?,
-                        is_summary: row.get(10)?,
-                        sequence_no: row.get(11)?,
-                        workspace_id: row.get(12)?,
-                        quest_id: row.get(13)?,
-                        create_time: row.get(14)?,
-                    })
-                })?;
+                ))?;
+                let rows = stmt.query_map(rusqlite::params![agent_id, limit], row_to_po)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
@@ -108,31 +111,11 @@ impl RawMemoryMapper for RawMemoryMapperImpl {
         let conversation_id = conversation_id.to_string();
         self.db
             .query(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT id, agent_id, upload_file_content, role, content, agent_type, \
-                     conversation_id, input_token, cached_input_token, output_token, is_summary, \
-                     sequence_no, workspace_id, quest_id, create_time \
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} \
                      FROM raw_memory WHERE conversation_id = ? ORDER BY sequence_no DESC LIMIT 1",
-                )?;
-                let mut rows = stmt.query_map(rusqlite::params![conversation_id], |row| {
-                    Ok(RawMemoryPo {
-                        id: row.get(0)?,
-                        agent_id: row.get(1)?,
-                        upload_file_content: row.get(2)?,
-                        role: row.get(3)?,
-                        content: row.get(4)?,
-                        agent_type: row.get(5)?,
-                        conversation_id: row.get(6)?,
-                        input_token: row.get(7)?,
-                        cached_input_token: row.get(8)?,
-                        output_token: row.get(9)?,
-                        is_summary: row.get(10)?,
-                        sequence_no: row.get(11)?,
-                        workspace_id: row.get(12)?,
-                        quest_id: row.get(13)?,
-                        create_time: row.get(14)?,
-                    })
-                })?;
+                ))?;
+                let mut rows = stmt.query_map(rusqlite::params![conversation_id], row_to_po)?;
                 match rows.next() {
                     Some(row) => Ok(Some(row?)),
                     None => Ok(None),
@@ -151,9 +134,7 @@ impl RawMemoryMapper for RawMemoryMapperImpl {
             .query(move |conn| {
                 let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
                 let sql = format!(
-                    "SELECT id, agent_id, upload_file_content, role, content, agent_type, \
-                     conversation_id, input_token, cached_input_token, output_token, is_summary, \
-                     sequence_no, workspace_id, quest_id, create_time \
+                    "SELECT {SELECT_COLUMNS} \
                      FROM raw_memory WHERE agent_id = ? AND id IN ({}) ORDER BY sequence_no ASC",
                     placeholders
                 );
@@ -164,25 +145,7 @@ impl RawMemoryMapper for RawMemoryMapperImpl {
                     params.push(Box::new(id.clone()));
                 }
                 let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| &**p).collect();
-                let rows = stmt.query_map(param_refs.as_slice(), |row| {
-                    Ok(RawMemoryPo {
-                        id: row.get(0)?,
-                        agent_id: row.get(1)?,
-                        upload_file_content: row.get(2)?,
-                        role: row.get(3)?,
-                        content: row.get(4)?,
-                        agent_type: row.get(5)?,
-                        conversation_id: row.get(6)?,
-                        input_token: row.get(7)?,
-                        cached_input_token: row.get(8)?,
-                        output_token: row.get(9)?,
-                        is_summary: row.get(10)?,
-                        sequence_no: row.get(11)?,
-                        workspace_id: row.get(12)?,
-                        quest_id: row.get(13)?,
-                        create_time: row.get(14)?,
-                    })
-                })?;
+                let rows = stmt.query_map(param_refs.as_slice(), row_to_po)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
@@ -193,31 +156,11 @@ impl RawMemoryMapper for RawMemoryMapperImpl {
         let agent_type = agent_type.to_string();
         self.db
             .query(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT id, agent_id, upload_file_content, role, content, agent_type, \
-                     conversation_id, input_token, cached_input_token, output_token, is_summary, \
-                     sequence_no, workspace_id, quest_id, create_time \
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} \
                      FROM raw_memory WHERE conversation_id = ? AND agent_type = ? ORDER BY sequence_no ASC",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![conversation_id, agent_type], |row| {
-                    Ok(RawMemoryPo {
-                        id: row.get(0)?,
-                        agent_id: row.get(1)?,
-                        upload_file_content: row.get(2)?,
-                        role: row.get(3)?,
-                        content: row.get(4)?,
-                        agent_type: row.get(5)?,
-                        conversation_id: row.get(6)?,
-                        input_token: row.get(7)?,
-                        cached_input_token: row.get(8)?,
-                        output_token: row.get(9)?,
-                        is_summary: row.get(10)?,
-                        sequence_no: row.get(11)?,
-                        workspace_id: row.get(12)?,
-                        quest_id: row.get(13)?,
-                        create_time: row.get(14)?,
-                    })
-                })?;
+                ))?;
+                let rows = stmt.query_map(rusqlite::params![conversation_id, agent_type], row_to_po)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
@@ -241,32 +184,12 @@ impl RawMemoryMapper for RawMemoryMapperImpl {
         let agent_type = agent_type.to_string();
         self.db
             .query(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT id, agent_id, upload_file_content, role, content, agent_type, \
-                     conversation_id, input_token, cached_input_token, output_token, is_summary, \
-                     sequence_no, workspace_id, quest_id, create_time \
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} \
                      FROM raw_memory WHERE agent_id = ? AND agent_type = ? AND is_summary = 0 \
                      ORDER BY sequence_no ASC LIMIT ?",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![agent_id, agent_type, limit], |row| {
-                    Ok(RawMemoryPo {
-                        id: row.get(0)?,
-                        agent_id: row.get(1)?,
-                        upload_file_content: row.get(2)?,
-                        role: row.get(3)?,
-                        content: row.get(4)?,
-                        agent_type: row.get(5)?,
-                        conversation_id: row.get(6)?,
-                        input_token: row.get(7)?,
-                        cached_input_token: row.get(8)?,
-                        output_token: row.get(9)?,
-                        is_summary: row.get(10)?,
-                        sequence_no: row.get(11)?,
-                        workspace_id: row.get(12)?,
-                        quest_id: row.get(13)?,
-                        create_time: row.get(14)?,
-                    })
-                })?;
+                ))?;
+                let rows = stmt.query_map(rusqlite::params![agent_id, agent_type, limit], row_to_po)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await

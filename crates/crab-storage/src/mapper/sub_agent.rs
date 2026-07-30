@@ -37,8 +37,7 @@ impl SubAgentMapper for SubAgentMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, type, agent_id, sub_agent_name, sub_agent_role, \
-                     sub_agent_description, chat_url, agent_card_url, friend_impression, \
-                     skills_content, tool_categories, create_time, update_time \
+                     sub_agent_description, tool_categories, create_time, update_time \
                      FROM sub_agent WHERE agent_id = ? ORDER BY create_time DESC",
                 )?;
                 let rows = stmt.query_map(rusqlite::params![agent_id], |row| {
@@ -49,13 +48,9 @@ impl SubAgentMapper for SubAgentMapperImpl {
                         sub_agent_name: row.get(3)?,
                         sub_agent_role: row.get(4)?,
                         sub_agent_description: row.get(5)?,
-                        chat_url: row.get(6)?,
-                        agent_card_url: row.get(7)?,
-                        friend_impression: row.get(8)?,
-                        skills_content: row.get(9)?,
-                        tool_categories: row.get(10)?,
-                        create_time: row.get(11)?,
-                        update_time: row.get(12)?,
+                        tool_categories: row.get(6)?,
+                        create_time: row.get(7)?,
+                        update_time: row.get(8)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -69,8 +64,7 @@ impl SubAgentMapper for SubAgentMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, type, agent_id, sub_agent_name, sub_agent_role, \
-                     sub_agent_description, chat_url, agent_card_url, friend_impression, \
-                     skills_content, tool_categories, create_time, update_time \
+                     sub_agent_description, tool_categories, create_time, update_time \
                      FROM sub_agent WHERE id = ?",
                 )?;
                 let mut rows = stmt.query_map(rusqlite::params![id], |row| {
@@ -81,13 +75,9 @@ impl SubAgentMapper for SubAgentMapperImpl {
                         sub_agent_name: row.get(3)?,
                         sub_agent_role: row.get(4)?,
                         sub_agent_description: row.get(5)?,
-                        chat_url: row.get(6)?,
-                        agent_card_url: row.get(7)?,
-                        friend_impression: row.get(8)?,
-                        skills_content: row.get(9)?,
-                        tool_categories: row.get(10)?,
-                        create_time: row.get(11)?,
-                        update_time: row.get(12)?,
+                        tool_categories: row.get(6)?,
+                        create_time: row.get(7)?,
+                        update_time: row.get(8)?,
                     })
                 })?;
                 match rows.next() {
@@ -104,9 +94,8 @@ impl SubAgentMapper for SubAgentMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "INSERT INTO sub_agent (id, type, agent_id, sub_agent_name, sub_agent_role, \
-                     sub_agent_description, chat_url, agent_card_url, friend_impression, \
-                     skills_content, tool_categories, create_time, update_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     sub_agent_description, tool_categories, create_time, update_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     rusqlite::params![
                         po.id,
                         po.r#type,
@@ -114,10 +103,6 @@ impl SubAgentMapper for SubAgentMapperImpl {
                         po.sub_agent_name,
                         po.sub_agent_role,
                         po.sub_agent_description,
-                        po.chat_url,
-                        po.agent_card_url,
-                        po.friend_impression,
-                        po.skills_content,
                         po.tool_categories,
                         po.create_time,
                         po.update_time,
@@ -134,8 +119,7 @@ impl SubAgentMapper for SubAgentMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "UPDATE sub_agent SET type = ?, agent_id = ?, sub_agent_name = ?, \
-                     sub_agent_role = ?, sub_agent_description = ?, chat_url = ?, \
-                     agent_card_url = ?, friend_impression = ?, skills_content = ?, \
+                     sub_agent_role = ?, sub_agent_description = ?, \
                      tool_categories = ?, update_time = ? WHERE id = ?",
                     rusqlite::params![
                         po.r#type,
@@ -143,10 +127,6 @@ impl SubAgentMapper for SubAgentMapperImpl {
                         po.sub_agent_name,
                         po.sub_agent_role,
                         po.sub_agent_description,
-                        po.chat_url,
-                        po.agent_card_url,
-                        po.friend_impression,
-                        po.skills_content,
                         po.tool_categories,
                         po.update_time,
                         po.id,

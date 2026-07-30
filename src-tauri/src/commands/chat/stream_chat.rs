@@ -313,7 +313,6 @@ pub async fn build_chat_agent_only(
         data.sub_agent_mapper.clone(),
         data.ai_agent_mapper.clone(),
         data.ai_agent_config_mapper.clone(),
-        data.ai_agent_relation_mapper.clone(),
         data.workspace_info_mapper.clone(),
     )
     .build();

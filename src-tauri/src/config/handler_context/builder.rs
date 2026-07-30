@@ -39,7 +39,6 @@ struct MapperRefs {
     sub_agent_mapper: Arc<dyn SubAgentMapper>,
     ai_agent_mapper: Arc<dyn AiAgentMapper>,
     ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
-    ai_agent_relation_mapper: Arc<dyn AiAgentRelationMapper>,
     workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
 }
 
@@ -91,7 +90,6 @@ impl TauriHandlerContextBuilder {
         sub_agent_mapper: Arc<dyn SubAgentMapper>,
         ai_agent_mapper: Arc<dyn AiAgentMapper>,
         ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
-        ai_agent_relation_mapper: Arc<dyn AiAgentRelationMapper>,
         workspace_info_mapper: Arc<dyn WorkspaceInfoMapper>,
     ) -> Self {
         self.mappers = Some(MapperRefs {
@@ -105,7 +103,6 @@ impl TauriHandlerContextBuilder {
             sub_agent_mapper,
             ai_agent_mapper,
             ai_agent_config_mapper,
-            ai_agent_relation_mapper,
             workspace_info_mapper,
         });
         self
@@ -157,9 +154,7 @@ impl TauriHandlerContextBuilder {
             sub_agent: Arc::new(TauriSubAgentHandler {
                 agent_id: agent_id.clone(),
                 sub_agent_mapper: m.sub_agent_mapper,
-                ai_agent_mapper: m.ai_agent_mapper.clone(),
                 ai_agent_config_mapper: m.ai_agent_config_mapper.clone(),
-                ai_agent_relation_mapper: m.ai_agent_relation_mapper,
             }),
             agent_config: Arc::new(TauriAgentConfigHandler {
                 agent_id: agent_id.clone(),

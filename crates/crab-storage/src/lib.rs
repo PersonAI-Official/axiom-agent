@@ -22,7 +22,7 @@ pub use rusqlite::Connection;
 
 // 重新导出实体类型
 pub use entity::{
-    AiAgentConfigPo, AiAgentPo, AiAgentRelationPo, EntitiesVecPo, EventRecordPo,
+    AiAgentConfigPo, AiAgentPo, EntitiesVecPo, EventRecordPo,
     KgEntityContentPo, KgEntityPo, KgRelationPo, OpsAlertPo, OpsAuditLogPo, OpsChatSessionPo,
     OpsServerMetricPo, OpsServerPo, QuestInfoPo, RawMemoryPo, ScheduleTaskPo, SecretKeyPo,
     ShortTermMemoryPo, SubAgentPo, SystemConfigPo, VectorSearchResult, WorkspaceInfoPo,
@@ -30,7 +30,7 @@ pub use entity::{
 
 // 重新导出 Mapper trait
 pub use mapper::{
-    AiAgentConfigMapper, AiAgentMapper, AiAgentRelationMapper,
+    AiAgentConfigMapper, AiAgentMapper,
     AppMetadataMapper, EntitiesVecMapper, EventRecordMapper, KgEntitiesMapper,
     KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper,
     OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsChatSessionMapper,
@@ -40,7 +40,7 @@ pub use mapper::{
 
 // 重新导出 Mapper 实现
 pub use mapper::{
-    AiAgentConfigMapperImpl, AiAgentMapperImpl, AiAgentRelationMapperImpl,
+    AiAgentConfigMapperImpl, AiAgentMapperImpl,
     AppMetadataMapperImpl, EntitiesVecMapperImpl, EventRecordMapperImpl,
     KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl,
     OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsChatSessionMapperImpl, OpsServerMapperImpl,

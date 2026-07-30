@@ -377,7 +377,7 @@ impl SystemPromptHandler {
     /// 构建子智能体能力描述
     ///
     /// 列出所有可用子智能体及其工具分类，帮助主智能体准确委派任务；
-    /// 同时加载 ai_agent_relation 中各智能体配置的下级，展示多级委派链路。
+    /// 同时加载各智能体配置的下级（list_configured_children），展示多级委派链路。
     fn build_sub_agent_capabilities(&self) -> String {
         let mut section = String::new();
 

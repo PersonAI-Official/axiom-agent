@@ -34,18 +34,6 @@ pub struct AiAgentConfigPo {
     pub update_time: Option<String>,
 }
 
-// ─── Table 3: ai_agent_relation ──────────────────────────────
-
-/// 智能体关系 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiAgentRelationPo {
-    pub id: String,
-    pub source_agent_id: String,
-    pub target_agent_id: String,
-    pub create_time: Option<String>,
-}
-
 // ─── Table 5: raw_memory ─────────────────────────────────────
 
 /// 原始记忆 PO
@@ -54,7 +42,6 @@ pub struct AiAgentRelationPo {
 pub struct RawMemoryPo {
     pub id: String,
     pub agent_id: String,
-    pub upload_file_content: Option<String>,
     pub role: String,
     pub content: Option<String>,
     pub agent_type: String,
@@ -77,7 +64,6 @@ pub struct RawMemoryPo {
 pub struct ShortTermMemoryPo {
     pub id: String,
     pub agent_id: String,
-    pub upload_file_content: Option<String>,
     pub role: String,
     pub content: Option<String>,
     pub agent_type: String,
@@ -86,7 +72,6 @@ pub struct ShortTermMemoryPo {
     pub input_token: i32,
     pub cached_input_token: i32,
     pub output_token: i32,
-    pub answer_score: Option<f64>,
     pub sequence_no: i32,
     pub workspace_id: Option<String>,
     pub quest_id: Option<String>,
@@ -187,10 +172,6 @@ pub struct SubAgentPo {
     pub sub_agent_name: Option<String>,
     pub sub_agent_role: Option<String>,
     pub sub_agent_description: Option<String>,
-    pub chat_url: Option<String>,
-    pub agent_card_url: Option<String>,
-    pub friend_impression: Option<String>,
-    pub skills_content: Option<String>,
     pub tool_categories: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,

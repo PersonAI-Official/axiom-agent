@@ -152,8 +152,7 @@ mod tests {
     fn make_record(role: &str, content: &str) -> ShortTermMemoryPo {
         ShortTermMemoryPo {
             id: format!("id-{}", role),
-            agent_id: "agent-1".into(),
-            upload_file_content: None,
+            agent_id: "agent-1".into(),
             role: role.into(),
             content: Some(content.into()),
             agent_type: "main".into(),
@@ -161,8 +160,7 @@ mod tests {
             parent_conversation_id: None,
             input_token: 0,
             cached_input_token: 0,
-            output_token: 0,
-            answer_score: None,
+            output_token: 0,
             sequence_no: 0,
             workspace_id: None,
             quest_id: None,

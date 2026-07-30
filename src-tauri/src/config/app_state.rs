@@ -22,7 +22,6 @@ use super::ssh_connection_pool::SshConnectionPool;
 #[derive(Clone)]
 pub struct AgentRunData {
     pub ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
-    pub ai_agent_relation_mapper: Arc<dyn AiAgentRelationMapper>,
     pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
     pub kg_entities_mapper: Arc<dyn KgEntitiesMapper>,
@@ -56,7 +55,6 @@ pub struct AppState {
     // ==================== Mapper 实例 ====================
     pub ai_agent_mapper: Arc<dyn AiAgentMapper>,
     pub ai_agent_config_mapper: Arc<dyn AiAgentConfigMapper>,
-    pub ai_agent_relation_mapper: Arc<dyn AiAgentRelationMapper>,
     pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
     pub entities_vec_mapper: Arc<dyn EntitiesVecMapper>,
     pub event_record_mapper: Arc<dyn EventRecordMapper>,
@@ -202,7 +200,6 @@ impl AppState {
         Self {
             ai_agent_mapper: Arc::new(AiAgentMapperImpl::new(db.clone())),
             ai_agent_config_mapper: Arc::new(AiAgentConfigMapperImpl::new(db.clone())),
-            ai_agent_relation_mapper: Arc::new(AiAgentRelationMapperImpl::new(db.clone())),
             app_metadata_mapper: Arc::new(AppMetadataMapperImpl::new(db.clone())),
             entities_vec_mapper: Arc::new(EntitiesVecMapperImpl::new(db.clone())),
             event_record_mapper,
@@ -281,7 +278,6 @@ impl AppState {
     pub fn extract_run_data(&self) -> AgentRunData {
         AgentRunData {
             ai_agent_config_mapper: self.ai_agent_config_mapper.clone(),
-            ai_agent_relation_mapper: self.ai_agent_relation_mapper.clone(),
             app_metadata_mapper: self.app_metadata_mapper.clone(),
             system_config_mapper: self.system_config_mapper.clone(),
             kg_entities_mapper: self.kg_entities_mapper.clone(),

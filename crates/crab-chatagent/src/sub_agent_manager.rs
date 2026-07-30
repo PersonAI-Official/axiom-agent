@@ -786,7 +786,7 @@ impl SubAgentChatHandler for SubAgentChatHandlerImpl {
 
 /// 配置驱动的子智能体委派处理器
 ///
-/// 绑定 ai_agent_relation 配置的下级 ID 集合与本级调用链上下文：
+/// 绑定配置的下级 ID 集合（list_configured_children）与本级调用链上下文：
 /// - 集合外 ID 直接返回错误文本；
 /// - 目标命中祖先序列（含自身）返回「禁止循环委派」；
 /// - 委派深度超过 [`MAX_DELEGATION_DEPTH`] 返回「已达到最大委派深度」；
@@ -1061,7 +1061,7 @@ impl SubAgentManagerDefault {
         let allowed_tool_categories: Vec<String> =
             serde_json::from_str(&info.tool_categories).unwrap_or_default();
 
-        // 配置驱动的委派例外：仅当该 local 子智能体在 ai_agent_relation 中配置了下级时，
+        // 配置驱动的委派例外：仅当该 local 子智能体配置了下级时，
         // 才为其注入绑定下级 ID 集合的 subAgentWork 分类
         let children = self
             .handler_context
@@ -1421,7 +1421,7 @@ impl SubAgentManager for SubAgentManagerDefault {
                 sub_agent_id
             )),
             Some(info) => match SubAgentTypeEnum::from_code(&info.r#type) {
-                // local 子智能体即 ai_agent，仅允许委派当前智能体在 ai_agent_relation 中配置的下级
+                // local 子智能体即 ai_agent，仅允许委派当前智能体配置的下级
                 SubAgentTypeEnum::Local => {
                     let children = self
                         .handler_context
@@ -1547,8 +1547,6 @@ mod tests {
         }
         fn add_virtual_sub_agent(&self, _info: SubAgentInfo) -> String { "id".to_string() }
         fn delete_virtual_sub_agent(&self, _id: &str) -> bool { true }
-        fn get_sub_agent_skill(&self, _id: &str) -> Option<String> { None }
-        fn get_sub_agent_impression(&self, _id: &str) -> Option<String> { None }
         fn tool_permission_map(
             &self,
             sub_agent_id: &str,

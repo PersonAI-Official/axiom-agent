@@ -500,9 +500,6 @@ mod tests {
     use crate::ffi;
 
     const INIT_DDL: &str = include_str!("../../../../migrations/V1_1_2_20260416__init.sql");
-    const V1_1_3_DDL: &str = include_str!("../../../../migrations/V1_1_3_20260724__memory_upgrade.sql");
-    const V1_1_4_DDL: &str =
-        include_str!("../../../../migrations/V1_1_4_20260724__memory_lifecycle.sql");
 
     async fn test_db() -> Arc<DbPool> {
         let db = Arc::new(DbPool::open_in_memory().unwrap());
@@ -510,8 +507,6 @@ mod tests {
             ffi::sqlite_vec::load_sqlite_vec(conn)?;
             ffi::libsimple::load_libsimple(conn)?;
             conn.execute_batch(INIT_DDL)?;
-            conn.execute_batch(V1_1_3_DDL)?;
-            conn.execute_batch(V1_1_4_DDL)?;
             Ok(())
         })
         .await

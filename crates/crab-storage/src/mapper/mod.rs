@@ -5,7 +5,6 @@
 
 pub mod ai_agent;
 pub mod ai_agent_config;
-pub mod ai_agent_relation;
 pub mod app_metadata;
 pub mod entities_vec;
 pub mod event_record;
@@ -29,7 +28,6 @@ pub mod workspace_info;
 // 重新导出 Mapper trait
 pub use ai_agent::AiAgentMapper;
 pub use ai_agent_config::AiAgentConfigMapper;
-pub use ai_agent_relation::AiAgentRelationMapper;
 pub use app_metadata::AppMetadataMapper;
 pub use entities_vec::EntitiesVecMapper;
 pub use event_record::EventRecordMapper;
@@ -53,7 +51,6 @@ pub use workspace_info::WorkspaceInfoMapper;
 // 重新导出 Mapper 实现
 pub use ai_agent::AiAgentMapperImpl;
 pub use ai_agent_config::AiAgentConfigMapperImpl;
-pub use ai_agent_relation::AiAgentRelationMapperImpl;
 pub use app_metadata::AppMetadataMapperImpl;
 pub use entities_vec::EntitiesVecMapperImpl;
 pub use event_record::EventRecordMapperImpl;
