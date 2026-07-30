@@ -1,0 +1,53 @@
+import { defineStore } from 'pinia'
+import { ref, watch } from 'vue'
+import { useDebounceFn } from '@vueuse/core'
+import apiList from '@/api/apiList'
+import type opsApi from '@/api/moudels/ops'
+import type { OpsAuditLog } from '@/api/moudels/ops'
+import type { AuditLog, ExecStatus, RiskLevel } from '../types'
+import { parseMetricTime } from './servers'
+
+const $api = apiList as { ops: typeof opsApi }
+
+/** 后端审计 PO → 前端 AuditLog（createTime 为 UTC "YYYY-MM-DD HH:MM:SS"） */
+function toAuditLog(po: OpsAuditLog): AuditLog {
+    return {
+        id: po.id,
+        ts: parseMetricTime(po.createTime),
+        server: po.serverName,
+        command: po.command,
+        explanation: po.explanation || '',
+        risk: (po.risk || 'safe') as RiskLevel,
+        status: (po.status || 'failed') as ExecStatus,
+        duration: po.duration,
+        exitCode: po.exitCode ?? undefined,
+    }
+}
+
+// 审计日志：ops_audit_list 服务端分页（kw/risk/status 变更 200ms 防抖重新查询，单页 limit 100）
+export const useOpsAuditStore = defineStore('opsAudit', () => {
+    const logs = ref<AuditLog[]>([])
+    const total = ref(0)
+    const kw = ref('')
+    const risk = ref<RiskLevel | null>(null)
+    const status = ref<ExecStatus | null>(null)
+
+    async function load() {
+        const page = await $api.ops.auditList({
+            keyword: kw.value.trim() || undefined,
+            risk: risk.value || undefined,
+            status: status.value || undefined,
+            page: 1,
+            size: 100,
+        })
+        logs.value = page.records.map(toAuditLog)
+        total.value = page.total
+    }
+
+    const debouncedLoad = useDebounceFn(() => {
+        load().catch(() => {})
+    }, 200)
+    watch([kw, risk, status], () => debouncedLoad())
+
+    return { logs, total, kw, risk, status, filtered: logs, load }
+})

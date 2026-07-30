@@ -1,0 +1,230 @@
+//! 远程执行工具模块（运维模式）
+//!
+//! 对应设计文档 §5.2.3。所有命令的五级风险分级（4.4）、人工确认流（4.5）、
+//! 审计落库与 AGUI 事件推送全部在 src-tauri 侧 handler 实现内部完成，
+//! 本模块只做参数校验与透传。
+
+use std::sync::Arc;
+
+use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::handler::{OpsExecHandler, OpsExecRequestDto};
+use crate::tools::{require_str, ToolBuildContext};
+
+/// 执行器标识
+const EXECUTOR_ID: &str = "opsExec";
+
+fn to_json_text<T: Serialize>(v: &T) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_else(|e| format!("序列化失败: {}", e))
+}
+
+// ─── execCommand ─────────────────────────────────────────────
+
+/// 在目标服务器执行 shell 命令工具
+pub struct ExecCommandTool {
+    handler: Arc<dyn OpsExecHandler>,
+}
+
+impl ExecCommandTool {
+    pub fn new(handler: Arc<dyn OpsExecHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for ExecCommandTool {
+    fn name(&self) -> &str {
+        "execCommand"
+    }
+
+    fn description(&self) -> &str {
+        "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。每条命令执行前必经 low 档模型生成命令解释与五级危险等级并展示在命令审查卡：非常危险直接拦截；其余所有等级（含无风险）一律经用户人工确认后才执行，等级与解释仅供确认决策参考。执行超过约 2 分钟转入后台并返回 executorId"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new(
+                "serverIds",
+                "string",
+                Some(true),
+                "目标服务器 ID JSON 数组，如 [\"srv-01\"]",
+            ),
+            FunctionToolParam::new(
+                "command",
+                "string",
+                Some(true),
+                "要执行的命令，禁止拼接未校验的用户输入",
+            ),
+            FunctionToolParam::new(
+                "intent",
+                "string",
+                Some(true),
+                "命令意图说明，写入审计与确认卡片",
+            ),
+            FunctionToolParam::new(
+                "timeoutSec",
+                "integer",
+                Some(false),
+                "单台超时秒数，默认 120",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let server_ids = match parse_server_ids(&arguments["serverIds"]) {
+            Ok(ids) => ids,
+            Err(e) => return FunctionToolResult::failure(e, EXECUTOR_ID),
+        };
+        let command = match require_str(&arguments, "command", EXECUTOR_ID) {
+            Ok(s) => s.to_string(),
+            Err(e) => return e,
+        };
+        let intent = match require_str(&arguments, "intent", EXECUTOR_ID) {
+            Ok(s) => s.to_string(),
+            Err(e) => return e,
+        };
+        let timeout_sec = arguments["timeoutSec"].as_u64();
+
+        let request = OpsExecRequestDto {
+            server_ids,
+            command,
+            intent,
+            timeout_sec,
+        };
+        match self.handler.exec_command(request) {
+            Ok(accepted) => FunctionToolResult::success(to_json_text(&accepted), EXECUTOR_ID),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
+/// 解析 serverIds 参数（string 形式的 JSON 数组，兼容直接传数组）
+fn parse_server_ids(value: &Value) -> Result<Vec<String>, String> {
+    let parsed = match value {
+        Value::String(s) => serde_json::from_str::<Value>(s)
+            .map_err(|_| "error: serverIds 参数非法，应为服务器 ID JSON 数组，如 [\"srv-01\"]".to_string())?,
+        other => other.clone(),
+    };
+    match parsed {
+        Value::Array(items) => {
+            let ids: Vec<String> = items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+            if ids.is_empty() || ids.len() != items.len() {
+                return Err("error: serverIds 参数非法，数组元素必须为非空服务器 ID 字符串".to_string());
+            }
+            Ok(ids)
+        }
+        _ => Err("error: serverIds 参数非法，应为服务器 ID JSON 数组，如 [\"srv-01\"]".to_string()),
+    }
+}
+
+// ─── getExecOutput ───────────────────────────────────────────
+
+/// 获取命令执行输出工具
+pub struct GetExecOutputTool {
+    handler: Arc<dyn OpsExecHandler>,
+}
+
+impl GetExecOutputTool {
+    pub fn new(handler: Arc<dyn OpsExecHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GetExecOutputTool {
+    fn name(&self) -> &str {
+        "getExecOutput"
+    }
+
+    fn description(&self) -> &str {
+        "获取后台执行中/已完成命令的输出（对标本地 getCurrentConsoleOutput）"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![FunctionToolParam::new(
+            "executorId",
+            "string",
+            Some(true),
+            "执行 ID",
+        )]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let executor_id = match require_str(&arguments, "executorId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+
+        match self.handler.get_exec_output(executor_id) {
+            Ok(output) => FunctionToolResult::success(to_json_text(&output), EXECUTOR_ID),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
+// ─── stopExec ────────────────────────────────────────────────
+
+/// 停止后台执行命令工具
+pub struct StopExecTool {
+    handler: Arc<dyn OpsExecHandler>,
+}
+
+impl StopExecTool {
+    pub fn new(handler: Arc<dyn OpsExecHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for StopExecTool {
+    fn name(&self) -> &str {
+        "stopExec"
+    }
+
+    fn description(&self) -> &str {
+        "停止指定后台执行中的命令（远程发送 SIGTERM）"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![FunctionToolParam::new(
+            "executorId",
+            "string",
+            Some(true),
+            "执行 ID",
+        )]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let executor_id = match require_str(&arguments, "executorId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+
+        match self.handler.stop_exec(executor_id) {
+            Ok(()) => FunctionToolResult::success(
+                format!("已发送停止信号: {}", executor_id),
+                EXECUTOR_ID,
+            ),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
+// ─── 工具构建 ────────────────────────────────────────────────
+
+/// 构建远程执行分类的全部工具；handler 缺失时返回空（分类由外层隐藏）
+pub fn build_ops_exec_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
+    match &ctx.ops_exec_handler {
+        Some(handler) => vec![
+            Arc::new(ExecCommandTool::new(handler.clone())),
+            Arc::new(GetExecOutputTool::new(handler.clone())),
+            Arc::new(StopExecTool::new(handler.clone())),
+        ],
+        None => vec![],
+    }
+}

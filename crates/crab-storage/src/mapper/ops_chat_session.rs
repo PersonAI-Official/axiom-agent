@@ -1,0 +1,207 @@
+//! 运维会话绑定 Mapper
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::db::DbPool;
+use crate::entity::OpsChatSessionPo;
+use crate::error::{Result, StorageError};
+
+/// 运维会话绑定 Mapper trait
+#[async_trait]
+pub trait OpsChatSessionMapper: Send + Sync {
+    async fn select_all(&self) -> Result<Vec<OpsChatSessionPo>>;
+    async fn get_by_id(&self, id: &str) -> Result<Option<OpsChatSessionPo>>;
+    async fn insert(&self, po: &OpsChatSessionPo) -> Result<()>;
+    async fn update(&self, po: &OpsChatSessionPo) -> Result<()>;
+    async fn delete(&self, id: &str) -> Result<()>;
+}
+
+/// 运维会话绑定 Mapper 实现
+pub struct OpsChatSessionMapperImpl {
+    db: Arc<DbPool>,
+}
+
+impl OpsChatSessionMapperImpl {
+    pub fn new(db: Arc<DbPool>) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
+    async fn select_all(&self) -> Result<Vec<OpsChatSessionPo>> {
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, title, server_ids, create_time, update_time \
+                     FROM ops_chat_session ORDER BY create_time DESC",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok(OpsChatSessionPo {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        server_ids: row.get(2)?,
+                        create_time: row.get(3)?,
+                        update_time: row.get(4)?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn get_by_id(&self, id: &str) -> Result<Option<OpsChatSessionPo>> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, title, server_ids, create_time, update_time \
+                     FROM ops_chat_session WHERE id = ?",
+                )?;
+                let mut rows = stmt.query_map(rusqlite::params![id], |row| {
+                    Ok(OpsChatSessionPo {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        server_ids: row.get(2)?,
+                        create_time: row.get(3)?,
+                        update_time: row.get(4)?,
+                    })
+                })?;
+                match rows.next() {
+                    Some(row) => Ok(Some(row?)),
+                    None => Ok(None),
+                }
+            })
+            .await
+    }
+
+    async fn insert(&self, po: &OpsChatSessionPo) -> Result<()> {
+        let po = po.clone();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "INSERT INTO ops_chat_session (id, title, server_ids, create_time, update_time) \
+                     VALUES (?, ?, ?, \
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
+                    rusqlite::params![
+                        po.id,
+                        po.title,
+                        po.server_ids,
+                        po.create_time,
+                        po.update_time,
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn update(&self, po: &OpsChatSessionPo) -> Result<()> {
+        let po = po.clone();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_chat_session SET title = ?, server_ids = ?, \
+                     update_time = CURRENT_TIMESTAMP WHERE id = ?",
+                    rusqlite::params![po.title, po.server_ids, po.id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn delete(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "DELETE FROM ops_chat_session WHERE id = ?",
+                    rusqlite::params![id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OPS_CHAT_SESSION_TABLE_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_chat_session` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `title` VARCHAR(300) NOT NULL DEFAULT '新会话',
+            `server_ids` VARCHAR(2000) NOT NULL DEFAULT '',
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    "#;
+
+    fn session_po(id: &str, title: &str, server_ids: &str) -> OpsChatSessionPo {
+        OpsChatSessionPo {
+            id: id.to_string(),
+            title: title.to_string(),
+            server_ids: server_ids.to_string(),
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    async fn test_db() -> Arc<DbPool> {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(OPS_CHAT_SESSION_TABLE_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn test_insert_and_get_by_id() {
+        let db = test_db().await;
+        let mapper = OpsChatSessionMapperImpl::new(db);
+        mapper
+            .insert(&session_po("q1", "[自动排查] prod-web-01 CPU超阈值", "srv-1,srv-2"))
+            .await
+            .unwrap();
+
+        let found = mapper.get_by_id("q1").await.unwrap().unwrap();
+        assert_eq!(found.title, "[自动排查] prod-web-01 CPU超阈值");
+        assert_eq!(found.server_ids, "srv-1,srv-2");
+        assert!(found.create_time.is_some());
+        assert!(mapper.get_by_id("missing").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_update_and_select_all() {
+        let db = test_db().await;
+        let mapper = OpsChatSessionMapperImpl::new(db);
+        mapper.insert(&session_po("q1", "会话一", "srv-1")).await.unwrap();
+        mapper.insert(&session_po("q2", "会话二", "srv-2")).await.unwrap();
+
+        mapper
+            .update(&session_po("q1", "会话一(改名)", "srv-1,srv-3"))
+            .await
+            .unwrap();
+        let found = mapper.get_by_id("q1").await.unwrap().unwrap();
+        assert_eq!(found.title, "会话一(改名)");
+        assert_eq!(found.server_ids, "srv-1,srv-3");
+
+        assert_eq!(mapper.select_all().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_delete() {
+        let db = test_db().await;
+        let mapper = OpsChatSessionMapperImpl::new(db);
+        mapper.insert(&session_po("q1", "会话一", "srv-1")).await.unwrap();
+        mapper.delete("q1").await.unwrap();
+        assert!(mapper.get_by_id("q1").await.unwrap().is_none());
+        assert!(mapper.select_all().await.unwrap().is_empty());
+    }
+}

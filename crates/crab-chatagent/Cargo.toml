@@ -1,0 +1,36 @@
+[package]
+name = "crab-chatagent"
+version = "0.1.0"
+edition = "2021"
+description = "Person-Ai 智能体层，对应 Java 模块 crab-ai-engine-chatAgent"
+
+[dependencies]
+# 内部依赖
+crab-chatmodel = { path = "../crab-chatmodel" }
+crab-reactmodel = { path = "../crab-reactmodel" }
+crab-skin = { path = "../crab-skin" }
+# 序列化
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 异步运行时
+tokio = { version = "1", features = ["full"] }
+# 异步 trait
+async-trait = "0.1"
+# 日志
+tracing = "0.1"
+# 错误处理
+thiserror = "2"
+# UUID
+uuid = { version = "1", features = ["v4"] }
+# 时间
+chrono = { version = "0.4", features = ["serde"] }
+# 并发锁
+parking_lot = "0.12"
+# 数学表达式求值
+evalexpr = "11"
+# Base64 编解码（皮肤预览图）
+base64 = "0.22"
+
+[dev-dependencies]
+crab-serverapi = { git = "https://gitee.com/pucong/person-ai-index-rust-sdk.git" }
+tracing-subscriber = "0.3"

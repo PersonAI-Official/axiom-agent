@@ -1,0 +1,349 @@
+//! 运维服务器资产 Mapper
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::db::DbPool;
+use crate::entity::OpsServerPo;
+use crate::error::{Result, StorageError};
+
+/// 运维服务器资产 Mapper trait
+#[async_trait]
+pub trait OpsServerMapper: Send + Sync {
+    async fn select_all(&self) -> Result<Vec<OpsServerPo>>;
+    async fn select_by_keyword(&self, keyword: &str) -> Result<Vec<OpsServerPo>>;
+    async fn get_by_id(&self, id: &str) -> Result<Option<OpsServerPo>>;
+    async fn insert(&self, po: &OpsServerPo) -> Result<()>;
+    async fn update(&self, po: &OpsServerPo) -> Result<()>;
+    async fn update_status(
+        &self,
+        id: &str,
+        status: &str,
+        last_connected_at: Option<String>,
+    ) -> Result<()>;
+    async fn delete(&self, id: &str) -> Result<()>;
+    async fn count_group_by_status(&self) -> Result<Vec<(String, i64)>>;
+}
+
+/// 运维服务器资产 Mapper 实现
+pub struct OpsServerMapperImpl {
+    db: Arc<DbPool>,
+}
+
+impl OpsServerMapperImpl {
+    pub fn new(db: Arc<DbPool>) -> Self {
+        Self { db }
+    }
+}
+
+const SELECT_COLUMNS: &str =
+    "id, name, host, port, username, auth_type, secret_key_id, distro, tags, location, \
+     status, last_connected_at, create_time, update_time";
+
+fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsServerPo> {
+    Ok(OpsServerPo {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        host: row.get(2)?,
+        port: row.get(3)?,
+        username: row.get(4)?,
+        auth_type: row.get(5)?,
+        secret_key_id: row.get(6)?,
+        distro: row.get(7)?,
+        tags: row.get(8)?,
+        location: row.get(9)?,
+        status: row.get(10)?,
+        last_connected_at: row.get(11)?,
+        create_time: row.get(12)?,
+        update_time: row.get(13)?,
+    })
+}
+
+#[async_trait]
+impl OpsServerMapper for OpsServerMapperImpl {
+    async fn select_all(&self) -> Result<Vec<OpsServerPo>> {
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_server ORDER BY create_time DESC"
+                ))?;
+                let rows = stmt.query_map([], map_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn select_by_keyword(&self, keyword: &str) -> Result<Vec<OpsServerPo>> {
+        let keyword = format!("%{}%", keyword);
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_server \
+                     WHERE name LIKE ? OR host LIKE ? OR distro LIKE ? OR tags LIKE ? \
+                     ORDER BY create_time DESC"
+                ))?;
+                let rows = stmt.query_map(
+                    rusqlite::params![keyword, keyword, keyword, keyword],
+                    map_row,
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn get_by_id(&self, id: &str) -> Result<Option<OpsServerPo>> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_server WHERE id = ?"
+                ))?;
+                let mut rows = stmt.query_map(rusqlite::params![id], map_row)?;
+                match rows.next() {
+                    Some(row) => Ok(Some(row?)),
+                    None => Ok(None),
+                }
+            })
+            .await
+    }
+
+    async fn insert(&self, po: &OpsServerPo) -> Result<()> {
+        let po = po.clone();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "INSERT INTO ops_server (id, name, host, port, username, auth_type, \
+                     secret_key_id, distro, tags, location, status, last_connected_at, \
+                     create_time, update_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
+                    rusqlite::params![
+                        po.id,
+                        po.name,
+                        po.host,
+                        po.port,
+                        po.username,
+                        po.auth_type,
+                        po.secret_key_id,
+                        po.distro,
+                        po.tags,
+                        po.location,
+                        po.status,
+                        po.last_connected_at,
+                        po.create_time,
+                        po.update_time,
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn update(&self, po: &OpsServerPo) -> Result<()> {
+        let po = po.clone();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_server SET name = ?, host = ?, port = ?, username = ?, \
+                     auth_type = ?, secret_key_id = ?, distro = ?, tags = ?, location = ?, \
+                     status = ?, last_connected_at = ?, update_time = CURRENT_TIMESTAMP \
+                     WHERE id = ?",
+                    rusqlite::params![
+                        po.name,
+                        po.host,
+                        po.port,
+                        po.username,
+                        po.auth_type,
+                        po.secret_key_id,
+                        po.distro,
+                        po.tags,
+                        po.location,
+                        po.status,
+                        po.last_connected_at,
+                        po.id,
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn update_status(
+        &self,
+        id: &str,
+        status: &str,
+        last_connected_at: Option<String>,
+    ) -> Result<()> {
+        let id = id.to_string();
+        let status = status.to_string();
+        self.db
+            .query(move |conn| {
+                match last_connected_at {
+                    Some(connected_at) => conn.execute(
+                        "UPDATE ops_server SET status = ?, last_connected_at = ?, \
+                         update_time = CURRENT_TIMESTAMP WHERE id = ?",
+                        rusqlite::params![status, connected_at, id],
+                    )?,
+                    None => conn.execute(
+                        "UPDATE ops_server SET status = ?, update_time = CURRENT_TIMESTAMP \
+                         WHERE id = ?",
+                        rusqlite::params![status, id],
+                    )?,
+                };
+                Ok(())
+            })
+            .await
+    }
+
+    async fn delete(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute("DELETE FROM ops_server WHERE id = ?", rusqlite::params![id])?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn count_group_by_status(&self) -> Result<Vec<(String, i64)>> {
+        self.db
+            .query(move |conn| {
+                let mut stmt =
+                    conn.prepare("SELECT status, COUNT(*) FROM ops_server GROUP BY status")?;
+                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OPS_SERVER_TABLE_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_server` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `name` VARCHAR(300) NOT NULL,
+            `host` VARCHAR(300) NOT NULL,
+            `port` INTEGER NOT NULL DEFAULT 22,
+            `username` VARCHAR(100) NOT NULL,
+            `auth_type` VARCHAR(20) NOT NULL DEFAULT 'password',
+            `secret_key_id` VARCHAR(60),
+            `distro` VARCHAR(200) NOT NULL DEFAULT '',
+            `tags` VARCHAR(500) NOT NULL DEFAULT '',
+            `location` VARCHAR(200) NOT NULL DEFAULT '',
+            `status` VARCHAR(20) NOT NULL DEFAULT 'offline',
+            `last_connected_at` DATETIME,
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    "#;
+
+    fn server_po(id: &str, name: &str, status: &str) -> OpsServerPo {
+        OpsServerPo {
+            id: id.to_string(),
+            name: name.to_string(),
+            host: "192.168.1.10".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            auth_type: "password".to_string(),
+            secret_key_id: None,
+            distro: "Ubuntu 22.04".to_string(),
+            tags: "prod,web".to_string(),
+            location: "机房A".to_string(),
+            status: status.to_string(),
+            last_connected_at: None,
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    async fn test_db() -> Arc<DbPool> {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(OPS_SERVER_TABLE_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn test_insert_and_get_by_id() {
+        let db = test_db().await;
+        let mapper = OpsServerMapperImpl::new(db);
+        mapper.insert(&server_po("srv-1", "prod-web-01", "online")).await.unwrap();
+
+        let found = mapper.get_by_id("srv-1").await.unwrap().unwrap();
+        assert_eq!(found.name, "prod-web-01");
+        assert_eq!(found.port, 22);
+        assert_eq!(found.status, "online");
+        assert!(found.create_time.is_some());
+
+        assert!(mapper.get_by_id("missing").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_update_and_keyword_search() {
+        let db = test_db().await;
+        let mapper = OpsServerMapperImpl::new(db);
+        mapper.insert(&server_po("srv-1", "prod-web-01", "online")).await.unwrap();
+        mapper.insert(&server_po("srv-2", "prod-db-01", "offline")).await.unwrap();
+
+        let mut po = server_po("srv-1", "prod-web-02", "warning");
+        po.tags = "prod,nginx".to_string();
+        mapper.update(&po).await.unwrap();
+        let found = mapper.get_by_id("srv-1").await.unwrap().unwrap();
+        assert_eq!(found.name, "prod-web-02");
+        assert_eq!(found.status, "warning");
+
+        let hits = mapper.select_by_keyword("nginx").await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "srv-1");
+        assert_eq!(mapper.select_all().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_update_status_and_delete() {
+        let db = test_db().await;
+        let mapper = OpsServerMapperImpl::new(db);
+        mapper.insert(&server_po("srv-1", "prod-web-01", "offline")).await.unwrap();
+
+        mapper
+            .update_status("srv-1", "online", Some("2026-07-29 10:00:00".to_string()))
+            .await
+            .unwrap();
+        let found = mapper.get_by_id("srv-1").await.unwrap().unwrap();
+        assert_eq!(found.status, "online");
+        assert_eq!(found.last_connected_at.as_deref(), Some("2026-07-29 10:00:00"));
+
+        mapper.update_status("srv-1", "warning", None).await.unwrap();
+        let found = mapper.get_by_id("srv-1").await.unwrap().unwrap();
+        assert_eq!(found.status, "warning");
+        assert_eq!(found.last_connected_at.as_deref(), Some("2026-07-29 10:00:00"));
+
+        mapper.delete("srv-1").await.unwrap();
+        assert!(mapper.get_by_id("srv-1").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_count_group_by_status() {
+        let db = test_db().await;
+        let mapper = OpsServerMapperImpl::new(db);
+        mapper.insert(&server_po("srv-1", "a", "online")).await.unwrap();
+        mapper.insert(&server_po("srv-2", "b", "online")).await.unwrap();
+        mapper.insert(&server_po("srv-3", "c", "warning")).await.unwrap();
+        mapper.insert(&server_po("srv-4", "d", "offline")).await.unwrap();
+
+        let counts = mapper.count_group_by_status().await.unwrap();
+        let get = |status: &str| {
+            counts.iter().find(|(s, _)| s == status).map(|(_, c)| *c).unwrap_or(0)
+        };
+        assert_eq!(get("online"), 2);
+        assert_eq!(get("warning"), 1);
+        assert_eq!(get("offline"), 1);
+    }
+}

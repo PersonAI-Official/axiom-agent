@@ -1,0 +1,157 @@
+{
+  "systemd": {
+    "status": [
+      { "cmd": "systemctl status <unit>", "desc": "查看指定 systemd 单元的运行状态与最近日志摘要" },
+      { "cmd": "systemctl is-active <unit>", "desc": "检查单元是否处于 active 状态" },
+      { "cmd": "systemctl is-enabled <unit>", "desc": "检查单元是否开机自启" },
+      { "cmd": "systemctl list-units --type=service --state=running", "desc": "列出所有运行中的服务" },
+      { "cmd": "systemctl --failed", "desc": "列出所有失败状态的单元" }
+    ],
+    "log": [
+      { "cmd": "journalctl -u <unit> -n 100 --no-pager", "desc": "查看指定单元最近 100 行日志" },
+      { "cmd": "journalctl -u <unit> --since '1 hour ago' --no-pager", "desc": "查看指定单元近 1 小时日志" },
+      { "cmd": "journalctl -p err -b --no-pager", "desc": "查看本次启动以来 err 级别以上的系统日志" }
+    ],
+    "port": [
+      { "cmd": "ss -tlnp", "desc": "列出所有 TCP 监听端口及所属进程" },
+      { "cmd": "ss -tlnp | grep <port>", "desc": "检查指定端口是否被监听及占用进程" }
+    ],
+    "config": [
+      { "cmd": "systemctl cat <unit>", "desc": "查看单元的完整配置（含所有 drop-in 覆盖）" },
+      { "cmd": "systemd-analyze verify <unit-file>", "desc": "校验 unit 文件语法是否正确" }
+    ],
+    "process": [
+      { "cmd": "systemd-cgls --no-page", "desc": "按 cgroup 层级查看进程与服务归属关系" },
+      { "cmd": "ps aux | grep <unit>", "desc": "查找服务相关进程" }
+    ]
+  },
+  "nginx": {
+    "status": [
+      { "cmd": "systemctl status nginx", "desc": "查看 nginx 服务运行状态" },
+      { "cmd": "nginx -v", "desc": "查看 nginx 版本" }
+    ],
+    "log": [
+      { "cmd": "tail -n 100 /var/log/nginx/error.log", "desc": "查看 nginx 错误日志末尾 100 行" },
+      { "cmd": "tail -n 100 /var/log/nginx/access.log", "desc": "查看 nginx 访问日志末尾 100 行" }
+    ],
+    "port": [
+      { "cmd": "ss -tlnp | grep nginx", "desc": "查看 nginx 监听的端口" }
+    ],
+    "config": [
+      { "cmd": "nginx -t", "desc": "校验 nginx 配置语法（只校验不加载）" },
+      { "cmd": "nginx -T", "desc": "dump 当前生效的完整 nginx 配置" }
+    ],
+    "process": [
+      { "cmd": "ps aux | grep nginx", "desc": "查看 nginx master 与 worker 进程" }
+    ]
+  },
+  "mysql": {
+    "status": [
+      { "cmd": "systemctl status mysqld", "desc": "查看 MySQL 服务运行状态（部分发行版单元名为 mysql）" },
+      { "cmd": "mysqladmin status", "desc": "查看 MySQL 运行摘要（需本机认证配置）" }
+    ],
+    "log": [
+      { "cmd": "tail -n 100 /var/log/mysqld.log", "desc": "查看 MySQL 错误日志末尾 100 行（路径以实际配置为准）" },
+      { "cmd": "journalctl -u mysqld -n 100 --no-pager", "desc": "经 journald 查看 MySQL 最近日志" }
+    ],
+    "port": [
+      { "cmd": "ss -tlnp | grep 3306", "desc": "检查 MySQL 默认端口 3306 监听状态" }
+    ],
+    "config": [
+      { "cmd": "mysqld --verbose --help 2>/dev/null | grep -A1 'Default options'", "desc": "查看 mysqld 读取的配置文件顺序" },
+      { "cmd": "cat /etc/my.cnf", "desc": "查看 MySQL 主配置文件（路径以实际安装为准）" }
+    ],
+    "process": [
+      { "cmd": "ps aux | grep mysqld", "desc": "查看 mysqld 进程" }
+    ]
+  },
+  "postgresql": {
+    "status": [
+      { "cmd": "systemctl status postgresql", "desc": "查看 PostgreSQL 服务运行状态" },
+      { "cmd": "pg_isready", "desc": "检查 PostgreSQL 是否接受连接" }
+    ],
+    "log": [
+      { "cmd": "journalctl -u postgresql -n 100 --no-pager", "desc": "经 journald 查看 PostgreSQL 最近日志" },
+      { "cmd": "tail -n 100 /var/lib/pgsql/data/log/postgresql-*.log", "desc": "查看 PostgreSQL 日志文件末尾 100 行（路径以实际配置为准）" }
+    ],
+    "port": [
+      { "cmd": "ss -tlnp | grep 5432", "desc": "检查 PostgreSQL 默认端口 5432 监听状态" }
+    ],
+    "config": [
+      { "cmd": "cat /var/lib/pgsql/data/postgresql.conf", "desc": "查看 PostgreSQL 主配置（路径以实际安装为准）" }
+    ],
+    "process": [
+      { "cmd": "ps aux | grep postgres", "desc": "查看 postgres 主进程与后台进程" }
+    ]
+  },
+  "redis": {
+    "status": [
+      { "cmd": "systemctl status redis", "desc": "查看 Redis 服务运行状态" },
+      { "cmd": "redis-cli ping", "desc": "探测 Redis 是否存活（期望返回 PONG）" },
+      { "cmd": "redis-cli info server | head -20", "desc": "查看 Redis 服务器基本信息" }
+    ],
+    "log": [
+      { "cmd": "journalctl -u redis -n 100 --no-pager", "desc": "经 journald 查看 Redis 最近日志" },
+      { "cmd": "tail -n 100 /var/log/redis/redis.log", "desc": "查看 Redis 日志文件末尾 100 行（路径以实际配置为准）" }
+    ],
+    "port": [
+      { "cmd": "ss -tlnp | grep 6379", "desc": "检查 Redis 默认端口 6379 监听状态" }
+    ],
+    "config": [
+      { "cmd": "redis-cli config get '*'", "desc": "查看 Redis 当前全部运行时配置" },
+      { "cmd": "cat /etc/redis/redis.conf", "desc": "查看 Redis 配置文件（路径以实际安装为准）" }
+    ],
+    "process": [
+      { "cmd": "ps aux | grep redis-server", "desc": "查看 redis-server 进程" }
+    ]
+  },
+  "docker": {
+    "status": [
+      { "cmd": "systemctl status docker", "desc": "查看 Docker 守护进程状态" },
+      { "cmd": "docker info", "desc": "查看 Docker 引擎整体信息" },
+      { "cmd": "docker ps", "desc": "列出运行中的容器" },
+      { "cmd": "docker ps -a --filter status=exited", "desc": "列出已退出的容器" }
+    ],
+    "log": [
+      { "cmd": "docker logs --tail 100 <container>", "desc": "查看指定容器最近 100 行日志" },
+      { "cmd": "journalctl -u docker -n 100 --no-pager", "desc": "经 journald 查看 Docker 守护进程日志" }
+    ],
+    "port": [
+      { "cmd": "docker ps --format '{{.Names}} {{.Ports}}'", "desc": "查看各容器端口映射" }
+    ],
+    "config": [
+      { "cmd": "cat /etc/docker/daemon.json", "desc": "查看 Docker 守护进程配置" },
+      { "cmd": "docker inspect <container>", "desc": "查看容器完整配置与运行参数" }
+    ],
+    "process": [
+      { "cmd": "docker stats --no-stream", "desc": "查看各容器实时资源占用（单次快照）" },
+      { "cmd": "docker top <container>", "desc": "查看容器内进程列表" }
+    ]
+  },
+  "k8s": {
+    "status": [
+      { "cmd": "kubectl get nodes -o wide", "desc": "查看集群节点状态" },
+      { "cmd": "kubectl get pods -A", "desc": "查看全部命名空间的 Pod 状态" },
+      { "cmd": "kubectl get pods -A --field-selector=status.phase!=Running", "desc": "筛选非 Running 状态的 Pod" },
+      { "cmd": "kubectl get svc -A", "desc": "查看全部 Service" }
+    ],
+    "log": [
+      { "cmd": "kubectl logs <pod> -n <namespace> --tail=100", "desc": "查看指定 Pod 最近 100 行日志" },
+      { "cmd": "kubectl logs <pod> -n <namespace> -c <container> --tail=100", "desc": "多容器 Pod 指定容器查看日志" },
+      { "cmd": "kubectl get events -n <namespace> --sort-by=.lastTimestamp", "desc": "查看命名空间内事件（按时间排序）" }
+    ],
+    "port": [
+      { "cmd": "kubectl get svc -A -o wide", "desc": "查看 Service 端口与 ClusterIP/NodePort 映射" },
+      { "cmd": "kubectl get endpoints -A", "desc": "查看各 Service 的后端端点" }
+    ],
+    "config": [
+      { "cmd": "kubectl describe pod <pod> -n <namespace>", "desc": "查看 Pod 详细配置与事件" },
+      { "cmd": "kubectl get configmap -n <namespace>", "desc": "列出命名空间内 ConfigMap" },
+      { "cmd": "kubectl get deploy <name> -n <namespace> -o yaml", "desc": "导出 Deployment 当前配置" }
+    ],
+    "process": [
+      { "cmd": "kubectl top nodes", "desc": "查看节点资源占用（需 metrics-server）" },
+      { "cmd": "kubectl top pods -A", "desc": "查看 Pod 资源占用（需 metrics-server）" }
+    ]
+  }
+}

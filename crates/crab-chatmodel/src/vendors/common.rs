@@ -1,0 +1,274 @@
+//! OpenAI 兼容厂商共享实现
+//!
+//! 所有兼容 OpenAI 协议的厂商共用此宏生成结构体和实现。
+
+/// 进程内共享的 HTTP 客户端（连接池/TLS 状态复用，避免每个模型实例各建一个）
+static SHARED_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+/// 获取共享 HTTP 客户端（reqwest::Client 内部为 Arc，克隆零成本）
+///
+/// 不设置总超时，由各请求按需通过 `.timeout()` 指定
+pub fn shared_http_client() -> reqwest::Client {
+    SHARED_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .danger_accept_invalid_certs(true)
+                .connect_timeout(std::time::Duration::from_secs(120))
+                .build()
+                .unwrap_or_default()
+        })
+        .clone()
+}
+
+/// 创建 OpenAI 兼容厂商的 HTTP 客户端
+pub fn build_http_client() -> reqwest::Client {
+    shared_http_client()
+}
+
+/// 为 OpenAI 兼容厂商生成结构体和实现
+///
+/// 调用方需确保以下类型已在作用域中:
+/// ChatModelBase, ChatAiModel, ChatResult, ChatModelError,
+/// AiAnswer, AiTextAnswer, AiToolsAnswer, ChatModelEvent,
+/// FunctionTool, ChatContextManager, Arc, Duration, BTreeMap,
+/// Utc, StreamExt, Value, RwLock
+#[macro_export]
+macro_rules! impl_openai_compatible_vendor {
+    ($struct_name:ident) => {
+        pub struct $struct_name {
+            base: ChatModelBase,
+            http_client: reqwest::Client,
+        }
+
+        impl $struct_name {
+            pub fn new(
+                system: Option<String>,
+                llm_url: impl Into<String>,
+                llm_code: impl Into<String>,
+                api_key: impl Into<String>,
+                agent_name: impl Into<String>,
+                context_manager: ChatContextManager,
+            ) -> Self {
+                Self {
+                    base: ChatModelBase {
+                        system,
+                        llm_url: llm_url.into(),
+                        llm_code: llm_code.into(),
+                        api_key: api_key.into(),
+                        agent_name: agent_name.into(),
+                        context_manager: Arc::new(RwLock::new(context_manager)),
+                        enable_function_call: false,
+                        enable_json_return: false,
+                        enable_thinking: false,
+                        function_tools: Vec::new(),
+                        tmp_function_tools: Vec::new(),
+                        event_dispatcher: crate::core::event::EventDispatcher::new(),
+                        chat_log_dir: None,
+                        tmp_tools_merge_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+                    },
+                    http_client: crate::vendors::common::build_http_client(),
+                }
+            }
+
+            pub fn base(&self) -> &ChatModelBase { &self.base }
+            pub fn base_mut(&mut self) -> &mut ChatModelBase { &mut self.base }
+
+            pub fn add_function_tool(&mut self, tool: Arc<dyn FunctionTool>) -> &mut Self {
+                self.base.function_tools.push(tool); self
+            }
+            pub fn add_tmp_function_tool(&mut self, tool: Arc<dyn FunctionTool>) -> &mut Self {
+                self.base.tmp_function_tools.push(tool); self
+            }
+            pub fn enable_function_call(&mut self, enable: bool) -> &mut Self {
+                self.base.enable_function_call = enable; self
+            }
+            pub fn enable_json_return(&mut self, enable: bool) -> &mut Self {
+                self.base.enable_json_return = enable; self
+            }
+            pub fn enable_thinking(&mut self, enable: bool) -> &mut Self {
+                self.base.enable_thinking = enable; self
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl ChatAiModel for $struct_name {
+            async fn send_to_ai(&self, conversation_id: &str) -> ChatResult<AiAnswer> {
+                let message_id = uuid::Uuid::new_v4().to_string();
+                self.base.dispatch_event(&ChatModelEvent::RunStarted {
+                    conversation_id: conversation_id.to_string(),
+                    message_id: message_id.clone(),
+                    timestamp: Utc::now(),
+                });
+                let body = self.base.build_base_request_body(false).await;
+                let body_str = serde_json::to_string(&body).unwrap_or_default();
+                let response = self.http_client.post(&self.base.llm_url)
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {}", self.base.api_key))
+                    .timeout(std::time::Duration::from_secs(120))
+                    .body(body_str.clone())
+                    .send().await?;
+                if !response.status().is_success() {
+                    let status = response.status();
+                    let error_body = response.text().await.unwrap_or_default();
+                    let error_msg = format!("HTTP {status}: {error_body}");
+                    self.base.dispatch_event(&ChatModelEvent::RunError {
+                        conversation_id: conversation_id.to_string(),
+                        message_id: message_id.clone(),
+                        code: status.as_u16() as i32,
+                        message: error_msg.clone(),
+                        timestamp: Utc::now(),
+                    });
+                    self.base.write_chat_log(conversation_id, &body, None, Some(&error_msg), (None, None, None)).await;
+                    return Err(ChatModelError::Model(error_msg));
+                }
+                let response_json: Value = response.json().await?;
+                let answer = self.base.build_ai_answer_from_response(&response_json, &body_str);
+                let (input_token, output_token, cached_input_token) = ChatModelBase::extract_tokens(&response_json);
+                self.base.dispatch_event(&ChatModelEvent::RunFinished {
+                    conversation_id: conversation_id.to_string(),
+                    message_id, result: answer.clone(), timestamp: Utc::now(),
+                });
+                self.base.write_chat_log(conversation_id, &body, Some(&response_json), None, (input_token, output_token, cached_input_token)).await;
+                Ok(answer)
+            }
+
+            async fn send_to_ai_stream(&self, conversation_id: &str) -> ChatResult<AiAnswer> {
+                let message_id = uuid::Uuid::new_v4().to_string();
+                self.base.dispatch_event(&ChatModelEvent::RunStarted {
+                    conversation_id: conversation_id.to_string(),
+                    message_id: message_id.clone(), timestamp: Utc::now(),
+                });
+                let body = self.base.build_base_request_body(true).await;
+                let body_str = serde_json::to_string(&body).unwrap_or_default();
+                let response = self.http_client.post(&self.base.llm_url)
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {}", self.base.api_key))
+                    .header("Accept", "text/event-stream")
+                    .timeout(std::time::Duration::from_secs(120))
+                    .body(body_str).send().await?;
+                if !response.status().is_success() {
+                    let status = response.status();
+                    let error_body = response.text().await.unwrap_or_default();
+                    let error_msg = format!("HTTP {status}: {error_body}");
+                    self.base.dispatch_event(&ChatModelEvent::RunError {
+                        conversation_id: conversation_id.to_string(),
+                        message_id: message_id.clone(),
+                        code: status.as_u16() as i32,
+                        message: error_msg.clone(), timestamp: Utc::now(),
+                    });
+                    self.base.write_chat_log(conversation_id, &body, None, Some(&error_msg), (None, None, None)).await;
+                    return Err(ChatModelError::Model(error_msg));
+                }
+                let mut full_content = String::new();
+                let mut full_reasoning = String::new();
+                let mut tool_call_accumulator: BTreeMap<i64, Value> = BTreeMap::new();
+                let mut input_token: Option<i64> = None;
+                let mut output_token: Option<i64> = None;
+                let mut cached_input_token: Option<i64> = None;
+                let mut message_started = false;
+                let mut reasoning_started = false;
+                let mut stream = response.bytes_stream();
+                // 按字节缓冲，仅在遇到 '\n'（ASCII，必落在 UTF-8 字符边界）后整行解码，
+                // 避免 chunk 边界切断多字节字符产生 U+FFFD 乱码
+                let mut buffer: Vec<u8> = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk?;
+                    buffer.extend_from_slice(&chunk);
+                    while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+                        let line_bytes: Vec<u8> = buffer.drain(..pos + 1).collect();
+                        let line = String::from_utf8_lossy(&line_bytes);
+                        let line = line.trim();
+                        if line.is_empty() { continue; }
+                        let data = if line.starts_with("data: ") { &line[6..] }
+                            else if line.starts_with("data:") { &line[5..] }
+                            else { continue; };
+                        let data = data.trim();
+                        if data == "[DONE]" { break; }
+                        let chunk_json: Value = match serde_json::from_str(data) {
+                            Ok(v) => v, Err(_) => continue,
+                        };
+                        if let Some(usage) = chunk_json.get("usage").filter(|v| !v.is_null()) {
+                            input_token = usage.get("prompt_tokens").and_then(|v| v.as_i64());
+                            output_token = usage.get("completion_tokens").and_then(|v| v.as_i64());
+                            cached_input_token = usage.get("prompt_tokens_details")
+                                .and_then(|d| d.get("cached_tokens"))
+                                .or_else(|| usage.get("input_tokens_details").and_then(|d| d.get("cached_tokens")))
+                                .and_then(|v| v.as_i64());
+                        }
+                        let delta = &chunk_json["choices"][0]["delta"];
+                        let reasoning_delta = ["reasoning_content", "reasoning", "thinking"]
+                            .iter().find_map(|field| delta.get(*field).and_then(|v| v.as_str()))
+                            .filter(|s| !s.is_empty());
+                        if let Some(reasoning_text) = reasoning_delta {
+                            if !reasoning_started {
+                                reasoning_started = true;
+                                self.base.dispatch_event(&ChatModelEvent::ReasoningStarted {
+                                    conversation_id: conversation_id.to_string(),
+                                    message_id: message_id.clone(), timestamp: Utc::now(),
+                                });
+                            }
+                            full_reasoning.push_str(reasoning_text);
+                            self.base.dispatch_event(&ChatModelEvent::ReasoningDelta {
+                                conversation_id: conversation_id.to_string(),
+                                message_id: message_id.clone(),
+                                delta: reasoning_text.to_string(), timestamp: Utc::now(),
+                            });
+                        }
+                        if let Some(content) = delta.get("content").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            if !message_started {
+                                message_started = true;
+                                self.base.dispatch_event(&ChatModelEvent::MessageStarted {
+                                    conversation_id: conversation_id.to_string(),
+                                    message_id: message_id.clone(), timestamp: Utc::now(),
+                                });
+                            }
+                            full_content.push_str(content);
+                            self.base.dispatch_event(&ChatModelEvent::MessageDelta {
+                                conversation_id: conversation_id.to_string(),
+                                message_id: message_id.clone(),
+                                delta: content.to_string(), timestamp: Utc::now(),
+                            });
+                        }
+                        if let Some(tool_calls) = delta.get("tool_calls") {
+                            ChatModelBase::merge_delta_tool_calls(tool_calls, &mut tool_call_accumulator);
+                        }
+                    }
+                }
+                if message_started {
+                    self.base.dispatch_event(&ChatModelEvent::MessageCompleted {
+                        conversation_id: conversation_id.to_string(),
+                        message_id: message_id.clone(),
+                        content: full_content.clone(), timestamp: Utc::now(),
+                    });
+                }
+                if reasoning_started {
+                    self.base.dispatch_event(&ChatModelEvent::ReasoningCompleted {
+                        conversation_id: conversation_id.to_string(),
+                        message_id: message_id.clone(),
+                        content: full_reasoning.clone(), timestamp: Utc::now(),
+                    });
+                }
+                let reasoning_content = if full_reasoning.is_empty() { None } else { Some(full_reasoning) };
+                let tool_calls = ChatModelBase::build_merged_tool_calls(&tool_call_accumulator);
+                let log_response = serde_json::json!({
+                    "content": full_content,
+                    "tool_calls": tool_calls,
+                    "input_token": input_token,
+                    "output_token": output_token,
+                    "cached_input_token": cached_input_token,
+                });
+                let answer = if !tool_calls.is_empty() {
+                    AiAnswer::Tools(AiToolsAnswer { content: full_content, reasoning_content, tool_calls, input_token, output_token, cached_input_token })
+                } else {
+                    AiAnswer::Text(AiTextAnswer { content: full_content, reasoning_content, input_token, output_token, cached_input_token })
+                };
+                self.base.dispatch_event(&ChatModelEvent::RunFinished {
+                    conversation_id: conversation_id.to_string(),
+                    message_id, result: answer.clone(), timestamp: Utc::now(),
+                });
+                self.base.write_chat_log(conversation_id, &body, Some(&log_response), None, (input_token, output_token, cached_input_token)).await;
+                Ok(answer)
+            }
+        }
+    };
+}

@@ -1,0 +1,181 @@
+import { defineStore } from 'pinia'
+import { ref, computed } from 'vue'
+import apiList from '@/api/apiList'
+import type opsApi from '@/api/moudels/ops'
+import type { OpsMetricPoint, OpsServer } from '@/api/moudels/ops'
+import type { MetricPoint, Server, ServerDetail } from '../types'
+import { mockServerDetails } from '../mock'
+
+const $api = apiList as { ops: typeof opsApi }
+
+/** 采样时间（UTC "YYYY-MM-DD HH:MM:SS"）→ 前端 ms */
+export function parseMetricTime(createTime?: string): number {
+    if (!createTime) return Date.now()
+    const ms = Date.parse(createTime.replace(' ', 'T') + 'Z')
+    return Number.isNaN(ms) ? Date.now() : ms
+}
+
+/** 后端采样 PO → 前端图表序列点 */
+export function toMetricPoint(p: OpsMetricPoint): MetricPoint {
+    const d = new Date(parseMetricTime(p.createTime))
+    const t = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    return {
+        t,
+        cpu: Math.round(p.cpu),
+        memory: Math.round(p.memory),
+        net: Math.round(p.netIn),
+    }
+}
+
+export interface AddServerInput {
+  name: string
+  host: string
+  port: number
+  username: string
+  authType: 'password' | 'privateKey'
+  credential: string
+  tags: string[]
+  location?: string
+}
+
+/** 后端资产 PO → 前端 Server（ip 映射 host；latest 存在时合并最新指标水位，无数据保持 0） */
+function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
+  return {
+    id: po.id,
+    name: po.name,
+    host: po.host,
+    ip: po.host,
+    port: po.port,
+    username: po.username,
+    status: po.status,
+    distro: po.distro,
+    tags: po.tags ? po.tags.split(',').filter(Boolean) : [],
+    cpu: latest ? Math.round(latest.cpu) : 0,
+    memory: latest ? Math.round(latest.memory) : 0,
+    disk: latest ? Math.round(latest.disk) : 0,
+    uptime: '-',
+    location: po.location,
+  }
+}
+
+// 服务器运维模式：服务器资产对接 ops_server_* 命令
+export const useOpsServersStore = defineStore('opsServers', () => {
+    const servers = ref<Server[]>([])
+    const keyword = ref('')
+    const activeTag = ref<string | null>(null)
+
+    const tags = computed(() => {
+        const set = new Set<string>()
+        servers.value.forEach((s) => s.tags.forEach((t) => set.add(t)))
+        return [...set]
+    })
+
+    const filtered = computed(() => {
+        const kw = keyword.value.trim().toLowerCase()
+        return servers.value.filter((s) => {
+            const matchKw =
+        !kw ||
+        s.name.toLowerCase().includes(kw) ||
+        s.ip.includes(kw) ||
+        s.distro.toLowerCase().includes(kw)
+            const matchTag = !activeTag.value || s.tags.includes(activeTag.value)
+            return matchKw && matchTag
+        })
+    })
+
+    const stats = computed(() => {
+        const total = servers.value.length
+        const online = servers.value.filter((s) => s.status === 'online').length
+        const warning = servers.value.filter((s) => s.status === 'warning').length
+        const offline = servers.value.filter((s) => s.status === 'offline').length
+        const avgCpu = Math.round(
+            servers.value.reduce((a, s) => a + s.cpu, 0) / (total || 1)
+        )
+        const avgMem = Math.round(
+            servers.value.reduce((a, s) => a + s.memory, 0) / (total || 1)
+        )
+        const avgDisk = Math.round(
+            servers.value.reduce((a, s) => a + s.disk, 0) / (total || 1)
+        )
+        return { total, online, warning, offline, avgCpu, avgMem, avgDisk }
+    })
+
+    async function load() {
+        const [list, latest] = await Promise.all([
+            $api.ops.serverList(),
+            $api.ops.metricLatest().catch(() => [] as OpsMetricPoint[]),
+        ])
+        const latestByServer = new Map(latest.map((m) => [m.serverId, m]))
+        servers.value = list.map((po) => toServer(po, latestByServer.get(po.id)))
+    }
+
+    async function detail(id: string): Promise<ServerDetail | undefined> {
+        const server = servers.value.find((s) => s.id === id)
+        if (!server) return undefined
+        // 指标：近 60 分钟真实采样序列；最近操作：审计日志（ops_audit_list 按 serverId 取前 5）
+        const [series, auditPage] = await Promise.all([
+            $api.ops.metricSeries(id, 60).catch(() => [] as OpsMetricPoint[]),
+            $api.ops.auditList({ serverId: id, page: 1, size: 5 }).catch(() => null),
+        ])
+        const mock = mockServerDetails[id]
+        return {
+            ...server,
+            services: mock?.services ?? [],
+            recentOps: auditPage
+                ? auditPage.records.map((r) => ({
+                    ts: parseMetricTime(r.createTime),
+                    action: r.command,
+                    user: r.operator,
+                }))
+                : (mock?.recentOps ?? []),
+            metrics: series.map(toMetricPoint),
+        }
+    }
+
+    async function add(input: AddServerInput): Promise<Server> {
+        // 凭证仅存后端密钥表，前端不落库、不回显
+        const po = await $api.ops.serverAdd({
+            name: input.name,
+            host: input.host,
+            port: input.port,
+            username: input.username,
+            authType: input.authType,
+            credential: input.credential,
+            tags: input.tags,
+            location: input.location,
+        })
+        await load()
+        return toServer(po)
+    }
+
+    async function remove(id: string) {
+        await $api.ops.serverDelete(id)
+        await load()
+    }
+
+    async function testConnection(id: string) {
+        const result = await $api.ops.serverTestConnection(id)
+        await load()
+        return result
+    }
+
+    function setStatus(id: string, status: Server['status']) {
+        const s = servers.value.find((x) => x.id === id)
+        if (s) s.status = status
+    }
+
+    return {
+        servers,
+        keyword,
+        activeTag,
+        tags,
+        filtered,
+        stats,
+        load,
+        detail,
+        add,
+        remove,
+        testConnection,
+        setStatus,
+    }
+})

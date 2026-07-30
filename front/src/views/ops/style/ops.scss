@@ -1,0 +1,187 @@
+/*
+ * 服务器运维模式公共样式
+ * 直接引用 app-vars.scss 的 --app-* 皮肤变量，切换皮肤时运维页面同步生效
+ */
+
+.ops-root {
+  background: var(--app-bg);
+  color: var(--app-text);
+  font-family: var(--app-font-stack);
+}
+
+/* ---------- 通用类 ---------- */
+
+.ops-root .ops-card {
+  background: var(--app-white);
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-card);
+}
+
+.ops-root .ops-mono {
+  font-family: var(--app-code-font-family);
+}
+
+.ops-root .ops-mono-tag {
+  font-family: var(--app-code-font-family);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* 文字色 */
+.ops-root .ops-text { color: var(--app-text); }
+.ops-root .ops-text-soft { color: var(--app-text-soft); }
+.ops-root .ops-text-muted { color: var(--app-text-secondary); }
+.ops-root .ops-text-faint { color: var(--app-text-tertiary); }
+.ops-root .ops-tone-accent { color: var(--app-accent); }
+.ops-root .ops-tone-info { color: var(--app-info); }
+.ops-root .ops-tone-warn { color: var(--app-warning); }
+.ops-root .ops-tone-danger { color: var(--app-danger); }
+.ops-root .ops-tone-ok { color: var(--app-success); }
+
+/* 状态圆点 */
+.ops-root .ops-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ops-root .ops-dot--accent { background: var(--app-accent); }
+.ops-root .ops-dot--info { background: var(--app-info); }
+.ops-root .ops-dot--warn { background: var(--app-warning); }
+.ops-root .ops-dot--danger { background: var(--app-danger); }
+.ops-root .ops-dot--ok { background: var(--app-success); }
+.ops-root .ops-dot--faint { background: var(--app-gray-3); }
+
+/* 主按钮 */
+.ops-root .ops-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none;
+  border-radius: var(--app-radius-sm);
+  background: var(--app-accent);
+  color: var(--app-white);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.ops-root .ops-btn-primary:hover {
+  background: var(--app-accent-dark);
+}
+.ops-root .ops-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 次级描边按钮 */
+.ops-root .ops-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-bg-muted);
+  color: var(--app-text-soft);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+}
+.ops-root .ops-btn-ghost:hover {
+  background: var(--app-bg-hover);
+  color: var(--app-text);
+}
+
+/* 输入框 */
+.ops-root .ops-input {
+  width: 100%;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  padding: 8px 12px;
+  color: var(--app-text);
+  outline: none;
+  transition: border-color 0.2s;
+}
+.ops-root .ops-input::placeholder {
+  color: var(--app-text-placeholder);
+}
+.ops-root .ops-input:focus {
+  border-color: rgba(var(--app-accent-rgb), 0.6);
+}
+
+/* 细网格背景 */
+.ops-root .ops-bg-grid {
+  background-image: linear-gradient(var(--app-border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--app-border) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-position: -1px -1px;
+}
+
+/* 点阵背景 */
+.ops-root .ops-bg-dots {
+  background-image: radial-gradient(var(--app-border) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* 扫描线 */
+.ops-root .ops-scanline {
+  position: relative;
+  overflow: hidden;
+}
+.ops-root .ops-scanline::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(var(--app-accent-rgb), 0.08), transparent);
+  transform: translateX(-100%);
+  animation: ops-sweep 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* 终端光标 */
+.ops-root .ops-cursor-block::after {
+  content: "";
+  display: inline-block;
+  width: 0.6em;
+  height: 1.05em;
+  margin-left: 2px;
+  transform: translateY(0.15em);
+  background: var(--app-accent);
+  animation: ops-blink 1.1s step-end infinite;
+}
+
+/* ---------- 动画 ---------- */
+
+.ops-root .ops-animate-breathe {
+  animation: ops-breathe 2.2s ease-in-out infinite;
+}
+.ops-root .ops-animate-floatIn {
+  animation: ops-floatIn 0.4s ease-out both;
+}
+.ops-root .ops-animate-spin {
+  animation: ops-spin 1s linear infinite;
+}
+
+@keyframes ops-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.82); }
+}
+@keyframes ops-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+@keyframes ops-sweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(200%); }
+}
+@keyframes ops-floatIn {
+  0% { opacity: 0; transform: translateY(8px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+@keyframes ops-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

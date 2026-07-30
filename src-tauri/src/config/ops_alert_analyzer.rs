@@ -1,0 +1,606 @@
+//! 超阈值告警联动智能体排查（服务器运维模式 §4.3）
+//!
+//! 采集器每次「新插入」告警后调用 `on_alert_created`（touch 刷新旧告警不触发）：
+//! 置 analyzing → 防抖（同服务器同指标 30 分钟内已有排查记录则置 skipped）→
+//! 信号量并发上限 2（其余排队）→ 按文档模板组装排查消息 → `run_ops_agent_quest`
+//! 驱动运维智能体（operator='agent-auto'）→ 轮询 quest 运行结束（5 分钟超时置 failed）
+//! → 取最后一条 agent 文本消息回写 `ops_alert.analysis`（analyze_status=done）。
+//!
+//! 应用启动恢复：`recover_on_startup` 扫描 pending/analyzing 告警，
+//! analyzing 补录「排查被应用重启中断」置 failed，pending 重新走完整排查流程。
+//!
+//! 只读约束：排查消息模板已声明只读要求（§4.3 模板），工具层不改；
+//! 智能体若生成变更类 execCommand 会走人工确认流，无人在线时 5 分钟超时自动取消（已知保护）。
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use crab_storage::{
+    EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAlertPo, OpsServerMapper,
+    OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo,
+};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::{Mutex, Semaphore};
+
+use super::app_state::AppState;
+use super::chat_agent_registry::ChatAgentRegistry;
+use crate::commands::ops::run_ops_agent_quest;
+
+/// 同时进行的自动排查上限（其余排队）
+const MAX_CONCURRENT: usize = 2;
+/// 单会话排查超时（秒）
+const ANALYZE_TIMEOUT_SECS: u64 = 300;
+/// 防抖窗口（分钟）：同服务器同指标已有排查记录则跳过
+const DEBOUNCE_MINUTES: i64 = 30;
+/// 排查消息携带的指标序列条数（最近 30 分钟）
+const METRIC_SERIES_LIMIT: usize = 6;
+/// 失联告警指标关键字
+pub const LOST_KEYWORD: &str = "主机失联";
+/// 已知指标告警关键字（message 前缀 / 防抖 LIKE 匹配键）
+const KNOWN_KEYWORDS: [&str; 4] = ["CPU 使用率", "内存使用率", "磁盘使用率", LOST_KEYWORD];
+
+/// 告警联动排查器
+pub struct OpsAlertAnalyzer {
+    ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+    ops_server_mapper: Arc<dyn OpsServerMapper>,
+    ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
+    event_record_mapper: Arc<dyn EventRecordMapper>,
+    chat_stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    chat_agent_registry: Arc<ChatAgentRegistry>,
+    /// 并发上限 2，超限的排查在此排队
+    semaphore: Arc<Semaphore>,
+    /// setup 时注入，驱动运维智能体需要 AppHandle
+    app_handle: StdMutex<Option<AppHandle>>,
+}
+
+impl OpsAlertAnalyzer {
+    pub fn new(
+        ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+        ops_server_mapper: Arc<dyn OpsServerMapper>,
+        ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
+        event_record_mapper: Arc<dyn EventRecordMapper>,
+        chat_stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+        chat_agent_registry: Arc<ChatAgentRegistry>,
+    ) -> Self {
+        Self {
+            ops_alert_mapper,
+            ops_server_mapper,
+            ops_server_metric_mapper,
+            event_record_mapper,
+            chat_stop_flags,
+            chat_agent_registry,
+            semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            app_handle: StdMutex::new(None),
+        }
+    }
+
+    /// lib.rs setup 注入 AppHandle（驱动运维智能体 / AGUI 事件推送）
+    pub fn set_app_handle(&self, app: AppHandle) {
+        let mut guard = self.app_handle.lock().unwrap();
+        *guard = Some(app);
+    }
+
+    fn app_handle(&self) -> Option<AppHandle> {
+        self.app_handle.lock().unwrap().clone()
+    }
+
+    /// 新插入告警入口：读告警 → analyzing → 防抖 → 排队 → 排查 → 回写
+    pub async fn on_alert_created(self: &Arc<Self>, alert_id: String) {
+        let alert = match self.ops_alert_mapper.get_by_id(&alert_id).await {
+            Ok(Some(a)) => a,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(alert_id, error = %e, "[ops] 读取告警失败，取消自动排查");
+                return;
+            }
+        };
+        if alert.analyze_status != "pending" {
+            return;
+        }
+        if let Err(e) = self
+            .ops_alert_mapper
+            .update_analyze(&alert.id, "analyzing", None)
+            .await
+        {
+            tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 置告警 analyzing 失败");
+            return;
+        }
+
+        let keyword = extract_keyword(&alert.message).to_string();
+        let recent = self
+            .ops_alert_mapper
+            .count_recent_by_message(&alert.server_id, &keyword, DEBOUNCE_MINUTES)
+            .await
+            .unwrap_or(0);
+        if debounce_should_skip(recent) {
+            tracing::info!(alert_id = %alert.id, keyword, recent, "[ops] 防抖跳过自动排查");
+            let _ = self
+                .ops_alert_mapper
+                .update_analyze(&alert.id, "skipped", None)
+                .await;
+            return;
+        }
+
+        let analyzer = self.clone();
+        let permit = analyzer.semaphore.clone().acquire_owned().await;
+        let permit = match permit {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        analyzer.analyze(alert, &keyword).await;
+        drop(permit);
+    }
+
+    /// 应用启动恢复（§4.3）：analyzing 补录中断说明置 failed，pending 重新排查
+    pub async fn recover_on_startup(self: &Arc<Self>) {
+        let alerts = match self.ops_alert_mapper.select_analyzing().await {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!(error = %e, "[ops] 启动恢复扫描告警失败");
+                return;
+            }
+        };
+        if alerts.is_empty() {
+            return;
+        }
+        tracing::info!(count = alerts.len(), "[ops] 启动恢复扫描到未完成排查的告警");
+        for alert in alerts {
+            if alert.analyze_status == "analyzing" {
+                let _ = self
+                    .ops_alert_mapper
+                    .update_analyze(
+                        &alert.id,
+                        "failed",
+                        Some("排查被应用重启中断，可重新触发".to_string()),
+                    )
+                    .await;
+            } else {
+                let analyzer = self.clone();
+                tokio::spawn(async move {
+                    analyzer.on_alert_created(alert.id).await;
+                });
+            }
+        }
+    }
+
+    async fn analyze(self: &Arc<Self>, alert: OpsAlertPo, keyword: &str) {
+        let result = self.do_analyze(&alert, keyword).await;
+        let (status, analysis) = match result {
+            Ok(text) => ("done", Some(text)),
+            Err(e) => ("failed", Some(e)),
+        };
+        if let Err(e) = self
+            .ops_alert_mapper
+            .update_analyze(&alert.id, status, analysis)
+            .await
+        {
+            tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 回写排查结论失败");
+            return;
+        }
+        if let Some(app) = self.app_handle() {
+            if let Err(e) = app.emit(
+                "ops_alert_analyzed",
+                serde_json::json!({"alertId": alert.id, "analyzeStatus": status}),
+            ) {
+                tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 排查完成事件推送失败");
+            }
+        }
+    }
+
+    async fn do_analyze(&self, alert: &OpsAlertPo, keyword: &str) -> Result<String, String> {
+        let server = self
+            .ops_server_mapper
+            .get_by_id(&alert.server_id)
+            .await
+            .map_err(|e| format!("查询服务器失败: {e}"))?;
+        let server_name = server
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| alert.server_id.clone());
+
+        let metrics = if keyword == LOST_KEYWORD {
+            Vec::new()
+        } else {
+            let end = chrono::Utc::now();
+            let start = end - chrono::Duration::minutes(30);
+            let mut list = self
+                .ops_server_metric_mapper
+                .select_by_server_time_range(
+                    &alert.server_id,
+                    &start.format("%Y-%m-%d %H:%M:%S").to_string(),
+                    &end.format("%Y-%m-%d %H:%M:%S").to_string(),
+                )
+                .await
+                .map_err(|e| format!("查询指标序列失败: {e}"))?;
+            if list.len() > METRIC_SERIES_LIMIT {
+                list = list.split_off(list.len() - METRIC_SERIES_LIMIT);
+            }
+            list
+        };
+
+        let content = build_analysis_content(alert, server.as_ref(), &metrics);
+        let title = build_quest_title(&server_name, keyword);
+        let quest_id = uuid::Uuid::new_v4().to_string();
+
+        let app = self
+            .app_handle()
+            .ok_or_else(|| "AppHandle 未注入，无法驱动运维智能体".to_string())?;
+        let state = app.state::<AppState>();
+        run_ops_agent_quest(
+            app.clone(),
+            state.inner(),
+            quest_id.clone(),
+            title,
+            content,
+            "agent-auto",
+        )
+        .await?;
+
+        if !self.wait_quest_finished(&quest_id).await {
+            self.stop_quest(&quest_id).await;
+            return Err(format!("排查超时（{} 分钟），已终止", ANALYZE_TIMEOUT_SECS / 60));
+        }
+
+        let events = self
+            .event_record_mapper
+            .select_by_quest_id(&quest_id, 500)
+            .await
+            .map_err(|e| format!("查询排查会话事件失败: {e}"))?;
+        extract_last_assistant_text(&events)
+            .ok_or_else(|| "排查会话未产出文本结论".to_string())
+    }
+
+    /// 轮询 quest 运行结束（stop_flag 移除 + registry 不再运行），超时返回 false
+    async fn wait_quest_finished(&self, quest_id: &str) -> bool {
+        for _ in 0..ANALYZE_TIMEOUT_SECS {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let running = {
+                let flags = self.chat_stop_flags.lock().await;
+                flags.contains_key(quest_id)
+            } || self.chat_agent_registry.is_running(quest_id).await;
+            if !running {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn stop_quest(&self, quest_id: &str) {
+        let flag = {
+            let flags = self.chat_stop_flags.lock().await;
+            flags.get(quest_id).cloned()
+        };
+        if let Some(flag) = flag {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// 从告警文案提取指标关键字（防抖 LIKE 匹配键），未知类型回退整条文案
+fn extract_keyword(message: &str) -> &str {
+    for keyword in KNOWN_KEYWORDS {
+        if message.contains(keyword) {
+            return keyword;
+        }
+    }
+    message.trim()
+}
+
+/// 防抖判定：count_recent_by_message 含本次告警，>1 说明 30 分钟内已有排查记录
+fn debounce_should_skip(recent_count: i64) -> bool {
+    recent_count > 1
+}
+
+/// 排查会话标题：失联走独立文案，其余「[自动排查] {server} {指标}超阈值」
+fn build_quest_title(server_name: &str, keyword: &str) -> String {
+    if keyword == LOST_KEYWORD {
+        format!("[自动排查] {server_name} 主机失联")
+    } else {
+        format!("[自动排查] {server_name} {keyword}超阈值")
+    }
+}
+
+fn short_time(create_time: Option<&str>) -> &str {
+    let s = create_time.unwrap_or("");
+    if s.len() > 16 {
+        &s[..16]
+    } else {
+        s
+    }
+}
+
+fn format_metric_line(metric: &OpsServerMetricPo) -> String {
+    format!(
+        "{}  cpu={:.0}%  mem={:.0}%  disk={:.0}%  load={}",
+        short_time(metric.create_time.as_deref()),
+        metric.cpu,
+        metric.memory,
+        metric.disk,
+        metric.load_avg,
+    )
+}
+
+/// 按 §4.3 模板组装排查消息；失联告警省略指标序列段，排查要求改连通性推断
+fn build_analysis_content(
+    alert: &OpsAlertPo,
+    server: Option<&OpsServerPo>,
+    metrics: &[OpsServerMetricPo],
+) -> String {
+    let server_name = server.map(|s| s.name.as_str()).unwrap_or(alert.server_id.as_str());
+    let host_line = match server {
+        Some(s) => format!(
+            "- 主机：{}（{}:{}，{}，标签：{}）",
+            s.name, s.host, s.port, s.distro, s.tags
+        ),
+        None => format!("- 主机：{}（服务器记录不存在）", alert.server_id),
+    };
+
+    let mut content = format!(
+        "[自动排查] 服务器 {}({}) 触发告警，请排查原因。\n\n\
+         ## 告警信息\n\
+         - 级别：{}\n\
+         - 内容：{}\n\
+         - 首次触发：{}\n\
+         {}\n",
+        server_name,
+        alert.server_id,
+        alert.level,
+        alert.message,
+        alert.create_time.as_deref().unwrap_or(""),
+        host_line,
+    );
+
+    if alert.message.contains(LOST_KEYWORD) {
+        content.push_str(
+            "\n## 排查要求\n\
+             1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
+             2. 先用 execCommand 只读命令（如 uptime）验证连通性（预期失败），再结合最近审计与历史指标推断失联原因\n\
+             3. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
+             4. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
+             5. 5 分钟内给出结论\n",
+        );
+    } else {
+        content.push_str("\n## 最近 30 分钟指标序列（每 5 分钟一条）\n");
+        if metrics.is_empty() {
+            content.push_str("（近 30 分钟无采样数据）\n");
+        } else {
+            for metric in metrics {
+                content.push_str(&format_metric_line(metric));
+                content.push('\n');
+            }
+        }
+        content.push_str(
+            "\n## 排查要求\n\
+             1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
+             2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
+             3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
+             4. 5 分钟内给出结论\n",
+        );
+    }
+    content
+}
+
+/// 从 quest 事件记录（create_time DESC）提取最后一条主智能体文本消息的完整内容
+fn extract_last_assistant_text(events: &[EventRecordPo]) -> Option<String> {
+    let mut target_message_id: Option<String> = None;
+    let mut chunks: Vec<String> = Vec::new();
+    for record in events {
+        let Some(payload) = record.payload.as_ref() else {
+            continue;
+        };
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(payload) else {
+            continue;
+        };
+        if event.get("subAgent").is_some() {
+            continue;
+        }
+        let event_type = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if !matches!(event_type, "TEXT_MESSAGE_CONTENT" | "TEXT_MESSAGE_END") {
+            continue;
+        }
+        let message_id = event
+            .get("messageId")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .to_string();
+        match &target_message_id {
+            None => target_message_id = Some(message_id),
+            Some(id) if *id != message_id => break,
+            _ => {}
+        }
+        if event_type == "TEXT_MESSAGE_CONTENT" {
+            if let Some(text) = event.get("content").and_then(|c| c.as_str()) {
+                chunks.push(text.to_string());
+            }
+        }
+    }
+    chunks.reverse();
+    let text = chunks.concat();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alert_po(message: &str) -> OpsAlertPo {
+        OpsAlertPo {
+            id: "a1".to_string(),
+            server_id: "srv-1".to_string(),
+            level: "critical".to_string(),
+            message: message.to_string(),
+            resolved: 0,
+            analyze_status: "pending".to_string(),
+            analysis: None,
+            create_time: Some("2026-07-29 10:30:00".to_string()),
+            update_time: None,
+        }
+    }
+
+    fn server_po() -> OpsServerPo {
+        OpsServerPo {
+            id: "srv-1".to_string(),
+            name: "prod-web-01".to_string(),
+            host: "10.0.0.1".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            auth_type: "password".to_string(),
+            secret_key_id: None,
+            distro: "Ubuntu 22.04".to_string(),
+            tags: "web,prod".to_string(),
+            location: String::new(),
+            status: "warning".to_string(),
+            last_connected_at: None,
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    fn metric_po(time: &str, cpu: f64, memory: f64, disk: f64) -> OpsServerMetricPo {
+        OpsServerMetricPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            server_id: "srv-1".to_string(),
+            cpu,
+            memory,
+            disk,
+            net_in: 0.0,
+            net_out: 0.0,
+            load_avg: "0.42, 0.58, 0.71".to_string(),
+            create_time: Some(time.to_string()),
+        }
+    }
+
+    #[test]
+    fn test_extract_keyword() {
+        assert_eq!(extract_keyword("CPU 使用率 96% 超过阈值 90%"), "CPU 使用率");
+        assert_eq!(extract_keyword("内存使用率 91% 超过阈值 85%"), "内存使用率");
+        assert_eq!(extract_keyword("磁盘使用率 88% 超过阈值 85%"), "磁盘使用率");
+        assert_eq!(extract_keyword("主机失联，健康检查连续失败 3 次"), LOST_KEYWORD);
+        assert_eq!(extract_keyword("  未知告警类型 "), "未知告警类型");
+    }
+
+    #[test]
+    fn test_debounce_should_skip() {
+        // count 含本次告警：仅自己 1 条 → 不跳过；已有历史记录（>1）→ 跳过
+        assert!(!debounce_should_skip(1));
+        assert!(!debounce_should_skip(0));
+        assert!(debounce_should_skip(2));
+        assert!(debounce_should_skip(5));
+    }
+
+    #[test]
+    fn test_build_quest_title() {
+        assert_eq!(
+            build_quest_title("prod-web-01", "CPU 使用率"),
+            "[自动排查] prod-web-01 CPU 使用率超阈值"
+        );
+        assert_eq!(
+            build_quest_title("prod-web-01", LOST_KEYWORD),
+            "[自动排查] prod-web-01 主机失联"
+        );
+    }
+
+    #[test]
+    fn test_build_analysis_content_with_metrics() {
+        let metrics = vec![
+            metric_po("2026-07-29 10:00:00", 70.0, 60.0, 50.0),
+            metric_po("2026-07-29 10:05:00", 96.0, 62.0, 51.0),
+        ];
+        let content = build_analysis_content(
+            &alert_po("CPU 使用率 96% 超过阈值 90%"),
+            Some(&server_po()),
+            &metrics,
+        );
+        assert!(content.starts_with("[自动排查] 服务器 prod-web-01(srv-1) 触发告警"));
+        assert!(content.contains("- 级别：critical"));
+        assert!(content.contains("- 内容：CPU 使用率 96% 超过阈值 90%"));
+        assert!(content.contains("- 首次触发：2026-07-29 10:30:00"));
+        assert!(content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）"));
+        assert!(content.contains("## 最近 30 分钟指标序列（每 5 分钟一条）"));
+        assert!(content.contains("2026-07-29 10:00  cpu=70%  mem=60%  disk=50%  load=0.42, 0.58, 0.71"));
+        assert!(content.contains("2026-07-29 10:05  cpu=96%  mem=62%  disk=51%  load=0.42, 0.58, 0.71"));
+        assert!(content.contains("4. 5 分钟内给出结论"));
+    }
+
+    #[test]
+    fn test_build_analysis_content_lost_variant() {
+        let content = build_analysis_content(
+            &alert_po("主机失联，健康检查连续失败 3 次"),
+            Some(&server_po()),
+            &[],
+        );
+        assert!(!content.contains("最近 30 分钟指标序列"));
+        assert!(content.contains("验证连通性（预期失败）"));
+        assert!(content.contains("推断失联原因"));
+    }
+
+    #[test]
+    fn test_build_analysis_content_no_metrics_and_no_server() {
+        let content = build_analysis_content(
+            &alert_po("磁盘使用率 88% 超过阈值 85%"),
+            None,
+            &[],
+        );
+        assert!(content.contains("（近 30 分钟无采样数据）"));
+        assert!(content.contains("- 主机：srv-1（服务器记录不存在）"));
+    }
+
+    fn event_po(seq: i64, payload: &str) -> EventRecordPo {
+        EventRecordPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            agent_id: "agent-1".to_string(),
+            event_type: "TEXT".to_string(),
+            agent_type: "main".to_string(),
+            conversation_id: Some("conv-1".to_string()),
+            agent_phase: None,
+            visibility: None,
+            payload: Some(payload.to_string()),
+            sequence_no: seq,
+            workspace_id: None,
+            quest_id: Some("q1".to_string()),
+            create_time: None,
+        }
+    }
+
+    #[test]
+    fn test_extract_last_assistant_text() {
+        // create_time DESC（最新在前）：最后一条消息 m2 分两段，前面是旧消息 m1
+        let events = vec![
+            event_po(5, r#"{"type":"TEXT_MESSAGE_END","messageId":"m2"}"#),
+            event_po(4, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m2","content":"建议重启服务"}"#),
+            event_po(3, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m2","content":"原因：内存泄漏；"}"#),
+            event_po(2, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"旧消息"}"#),
+            event_po(1, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"更旧"}"#),
+        ];
+        assert_eq!(
+            extract_last_assistant_text(&events).as_deref(),
+            Some("原因：内存泄漏；建议重启服务")
+        );
+    }
+
+    #[test]
+    fn test_extract_last_assistant_text_skips_sub_agent() {
+        let events = vec![
+            event_po(3, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"sub","content":"子智能体","subAgent":{"id":"s1"}}"#),
+            event_po(2, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"主智能体结论"}"#),
+        ];
+        assert_eq!(
+            extract_last_assistant_text(&events).as_deref(),
+            Some("主智能体结论")
+        );
+    }
+
+    #[test]
+    fn test_extract_last_assistant_text_empty() {
+        assert_eq!(extract_last_assistant_text(&[]), None);
+        let events = vec![event_po(1, r#"{"type":"RUN_STARTED"}"#)];
+        assert_eq!(extract_last_assistant_text(&events), None);
+    }
+}

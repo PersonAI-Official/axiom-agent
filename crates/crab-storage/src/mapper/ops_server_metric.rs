@@ -1,0 +1,300 @@
+//! 运维服务器指标采样 Mapper
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::db::DbPool;
+use crate::entity::OpsServerMetricPo;
+use crate::error::{Result, StorageError};
+
+/// 运维服务器指标采样 Mapper trait
+#[async_trait]
+pub trait OpsServerMetricMapper: Send + Sync {
+    async fn insert(&self, po: &OpsServerMetricPo) -> Result<()>;
+    async fn select_by_server_time_range(
+        &self,
+        server_id: &str,
+        start_time: &str,
+        end_time: &str,
+    ) -> Result<Vec<OpsServerMetricPo>>;
+    async fn select_latest_all(&self) -> Result<Vec<OpsServerMetricPo>>;
+    async fn delete_expired(&self) -> Result<u64>;
+    async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
+}
+
+/// 运维服务器指标采样 Mapper 实现
+pub struct OpsServerMetricMapperImpl {
+    db: Arc<DbPool>,
+}
+
+impl OpsServerMetricMapperImpl {
+    pub fn new(db: Arc<DbPool>) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
+    async fn insert(&self, po: &OpsServerMetricPo) -> Result<()> {
+        let po = po.clone();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "INSERT INTO ops_server_metric (id, server_id, cpu, memory, disk, \
+                     net_in, net_out, load_avg, create_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+                    rusqlite::params![
+                        po.id,
+                        po.server_id,
+                        po.cpu,
+                        po.memory,
+                        po.disk,
+                        po.net_in,
+                        po.net_out,
+                        po.load_avg,
+                        po.create_time,
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn select_by_server_time_range(
+        &self,
+        server_id: &str,
+        start_time: &str,
+        end_time: &str,
+    ) -> Result<Vec<OpsServerMetricPo>> {
+        let server_id = server_id.to_string();
+        let start_time = start_time.to_string();
+        let end_time = end_time.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, server_id, cpu, memory, disk, net_in, net_out, load_avg, create_time \
+                     FROM ops_server_metric \
+                     WHERE server_id = ? AND create_time >= ? AND create_time <= ? \
+                     ORDER BY create_time ASC",
+                )?;
+                let rows = stmt.query_map(
+                    rusqlite::params![server_id, start_time, end_time],
+                    |row| {
+                        Ok(OpsServerMetricPo {
+                            id: row.get(0)?,
+                            server_id: row.get(1)?,
+                            cpu: row.get(2)?,
+                            memory: row.get(3)?,
+                            disk: row.get(4)?,
+                            net_in: row.get(5)?,
+                            net_out: row.get(6)?,
+                            load_avg: row.get(7)?,
+                            create_time: row.get(8)?,
+                        })
+                    },
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn select_latest_all(&self) -> Result<Vec<OpsServerMetricPo>> {
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT m.id, m.server_id, m.cpu, m.memory, m.disk, \
+                     m.net_in, m.net_out, m.load_avg, m.create_time \
+                     FROM ops_server_metric m \
+                     INNER JOIN ( \
+                         SELECT server_id, MAX(create_time) AS max_time \
+                         FROM ops_server_metric GROUP BY server_id \
+                     ) latest ON m.server_id = latest.server_id \
+                     AND m.create_time = latest.max_time",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok(OpsServerMetricPo {
+                        id: row.get(0)?,
+                        server_id: row.get(1)?,
+                        cpu: row.get(2)?,
+                        memory: row.get(3)?,
+                        disk: row.get(4)?,
+                        net_in: row.get(5)?,
+                        net_out: row.get(6)?,
+                        load_avg: row.get(7)?,
+                        create_time: row.get(8)?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn delete_expired(&self) -> Result<u64> {
+        self.db
+            .query(move |conn| {
+                let deleted = conn.execute(
+                    "DELETE FROM ops_server_metric WHERE create_time < datetime('now', '-1 day')",
+                    [],
+                )?;
+                Ok(deleted as u64)
+            })
+            .await
+    }
+
+    async fn delete_by_server(&self, server_id: &str) -> Result<u64> {
+        let server_id = server_id.to_string();
+        self.db
+            .query(move |conn| {
+                let deleted = conn.execute(
+                    "DELETE FROM ops_server_metric WHERE server_id = ?",
+                    rusqlite::params![server_id],
+                )?;
+                Ok(deleted as u64)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OPS_SERVER_METRIC_TABLE_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_server_metric` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `server_id` VARCHAR(60) NOT NULL,
+            `cpu` REAL NOT NULL DEFAULT 0,
+            `memory` REAL NOT NULL DEFAULT 0,
+            `disk` REAL NOT NULL DEFAULT 0,
+            `net_in` REAL NOT NULL DEFAULT 0,
+            `net_out` REAL NOT NULL DEFAULT 0,
+            `load_avg` VARCHAR(50) NOT NULL DEFAULT '',
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    "#;
+
+    fn metric_po(id: &str, server_id: &str, cpu: f64, create_time: Option<&str>) -> OpsServerMetricPo {
+        OpsServerMetricPo {
+            id: id.to_string(),
+            server_id: server_id.to_string(),
+            cpu,
+            memory: 50.0,
+            disk: 60.0,
+            net_in: 100.0,
+            net_out: 200.0,
+            load_avg: "0.42, 0.58, 0.71".to_string(),
+            create_time: create_time.map(|t| t.to_string()),
+        }
+    }
+
+    async fn test_db() -> Arc<DbPool> {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(OPS_SERVER_METRIC_TABLE_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn test_insert_and_time_range_query_ascending() {
+        let db = test_db().await;
+        let mapper = OpsServerMetricMapperImpl::new(db);
+        mapper
+            .insert(&metric_po("m1", "srv-1", 10.0, Some("2026-07-29 10:00:00")))
+            .await
+            .unwrap();
+        mapper
+            .insert(&metric_po("m2", "srv-1", 20.0, Some("2026-07-29 10:05:00")))
+            .await
+            .unwrap();
+        mapper
+            .insert(&metric_po("m3", "srv-1", 30.0, Some("2026-07-29 10:10:00")))
+            .await
+            .unwrap();
+        mapper
+            .insert(&metric_po("m4", "srv-2", 99.0, Some("2026-07-29 10:05:00")))
+            .await
+            .unwrap();
+
+        let rows = mapper
+            .select_by_server_time_range("srv-1", "2026-07-29 09:00:00", "2026-07-29 11:00:00")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "m1");
+        assert_eq!(rows[1].id, "m2");
+        assert_eq!(rows[2].id, "m3");
+
+        let rows = mapper
+            .select_by_server_time_range("srv-1", "2026-07-29 10:01:00", "2026-07-29 11:00:00")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "m2");
+    }
+
+    #[tokio::test]
+    async fn test_insert_defaults_create_time() {
+        let db = test_db().await;
+        let mapper = OpsServerMetricMapperImpl::new(db);
+        mapper.insert(&metric_po("m1", "srv-1", 42.5, None)).await.unwrap();
+
+        let rows = mapper
+            .select_by_server_time_range("srv-1", "2000-01-01 00:00:00", "2100-01-01 00:00:00")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cpu, 42.5);
+        assert!(rows[0].create_time.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_select_latest_all() {
+        let db = test_db().await;
+        let mapper = OpsServerMetricMapperImpl::new(db);
+        mapper
+            .insert(&metric_po("m1", "srv-1", 10.0, Some("2026-07-29 10:00:00")))
+            .await
+            .unwrap();
+        mapper
+            .insert(&metric_po("m2", "srv-1", 20.0, Some("2026-07-29 10:05:00")))
+            .await
+            .unwrap();
+        mapper
+            .insert(&metric_po("m3", "srv-2", 30.0, Some("2026-07-29 10:01:00")))
+            .await
+            .unwrap();
+
+        let latest = mapper.select_latest_all().await.unwrap();
+        assert_eq!(latest.len(), 2);
+        let by_server: std::collections::HashMap<_, _> =
+            latest.iter().map(|m| (m.server_id.as_str(), m)).collect();
+        assert_eq!(by_server["srv-1"].id, "m2");
+        assert_eq!(by_server["srv-2"].id, "m3");
+    }
+
+    #[tokio::test]
+    async fn test_delete_expired() {
+        let db = test_db().await;
+        let mapper = OpsServerMetricMapperImpl::new(db);
+        mapper
+            .insert(&metric_po("old", "srv-1", 1.0, Some("2020-01-01 00:00:00")))
+            .await
+            .unwrap();
+        mapper.insert(&metric_po("new", "srv-1", 2.0, None)).await.unwrap();
+
+        let deleted = mapper.delete_expired().await.unwrap();
+        assert_eq!(deleted, 1);
+
+        let rows = mapper
+            .select_by_server_time_range("srv-1", "2000-01-01 00:00:00", "2100-01-01 00:00:00")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "new");
+    }
+}

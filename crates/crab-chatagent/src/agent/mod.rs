@@ -1,0 +1,731 @@
+//! 聊天智能体
+//!
+//! 对应 Java: `agent/` 包
+//!
+//! 实现 ReAct (思考-行动-观察) 架构的聊天智能体，负责：
+//! - 构建 ReAct 执行器并驱动循环
+//! - 桥接 chatmodel 与 reactmodel
+//! - 事件分发（内部事件持久化 + AGUI 事件转发前端）
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use tokio::sync::RwLock as TokioRwLock;
+use tracing::{debug, error, info};
+
+use crab_chatmodel::{
+    AgentUploadFile, ChatAiModelConfig, ChatContextManager, FunctionTool,
+};
+use crab_reactmodel::{
+    ReactFunctionCallText, ReactFunctionCallTextBuilder, ToolCategory,
+    ToolPermissionChecker,
+};
+
+use crate::handler::{EmbeddingProvider, HandlerContext, ShortChatRecordSaveDto};
+use crate::protocol::AguiEvent;
+use crate::util::short_term_memory_organizer::ShortMemoryRecord;
+use crate::util::{ShortTermMemoryConfig, ShortTermMemoryOrganizer};
+
+mod builder;
+mod context_build;
+mod model_adapter;
+mod option;
+mod runtime;
+
+pub use builder::PersonAgentEngineBuilder;
+pub use model_adapter::ReactModelAdapter;
+pub use option::{ChatAgentOption, ChatAgentOptionBuilder, SubAgentTypeEnum};
+pub use runtime::ChatAgentRuntime;
+
+pub(crate) use model_adapter::HashMapPermissionChecker;
+
+// ─── 聊天智能体 ──────────────────────────────────────────────
+
+/// 聊天智能体
+///
+/// 对应 Java: `ChatAgent`
+///
+/// 维护一个持久的对话会话，驱动 ReAct 循环，
+/// 通过事件监听器将过程和结果推送给前端。
+pub struct ChatAgent {
+    /// 处理器上下文（记忆、工具、技能等）
+    handler_context: Arc<dyn HandlerContext>,
+    /// 智能体类型（"main"）
+    agent_type: String,
+    /// 工具映射（工具名 -> 工具实例）
+    tool_map: HashMap<String, Arc<dyn FunctionTool>>,
+    /// 工具分类列表
+    tool_categories: Vec<ToolCategory>,
+    /// 运行配置
+    chat_agent_option: ChatAgentOption,
+    /// AI 模型配置
+    chat_ai_model_config: ChatAiModelConfig,
+    /// AGUI 事件回调（前端消费）
+    agui_event_handler: Arc<dyn Fn(AguiEvent) + Send + Sync>,
+    /// 活跃的 ReAct 引擎（用于停止和权限解析）
+    active_react: Arc<Mutex<Option<Arc<ReactFunctionCallText>>>>,
+    /// 初始上下文管理器（由 `answer_ask_user` 重建路径注入）
+    ///
+    /// `build_react_model` 会优先使用此值；为 `None` 时创建新的 `ChatContextManager::new()`。
+    /// 取出后置为 `None`，避免重复使用。
+    initial_context_manager: Arc<Mutex<Option<ChatContextManager>>>,
+    sub_agent_ref: Option<crate::handler::SubAgentRef>,
+    /// 系统提示词覆盖（内置后台子智能体专属提示词）
+    ///
+    /// 设置后 `build_system_prompt` 直接返回该内容，
+    /// 不再走 `SystemPromptHandler` 的多段组装。
+    system_prompt_override: Option<String>,
+    /// 子智能体提示词身份（local 子智能体：设置后走 SystemPromptHandler 全量组装的子智能体模式）
+    sub_agent_prompt_identity: Option<crate::system_prompt::SubAgentPromptIdentity>,
+    /// 提示词组装用的生效权限 map（子智能体模式，与 HashMapPermissionChecker 同源）
+    prompt_permission_map: Option<HashMap<String, crab_reactmodel::ToolPermissionType>>,
+    /// 工具权限检查器覆盖（子智能体使用，注入后不再读取主智能体的用户权限配置）
+    tool_permission_checker: Option<Arc<dyn ToolPermissionChecker>>,
+    /// 短期记忆写入模式覆盖（子智能体使用；None 时按 agent_type 推导，兼容既有行为）
+    short_term_memory_mode: Option<ShortTermMemoryMode>,
+    /// 无状态挂起模式（delegated 子智能体：Ask 工具派发确认事件后直接挂起退出）
+    stateless_suspend: bool,
+    /// 委派工具名集合（命中即进入 Delegate 组：派生独立任务后本级挂起退出）
+    delegate_tool_names: std::collections::HashSet<String>,
+    /// 委派调用校验器（派生前过滤，校验失败的调用同步执行且不挂起）
+    delegate_validator: Option<crab_reactmodel::DelegateValidator>,
+    /// 委派任务完成回调（完成冒泡挂载点）
+    delegate_completion_handler: Option<crab_reactmodel::DelegateCompletionHandler>,
+    /// 最近一次运行是否以挂起退出结束
+    last_run_suspended: std::sync::atomic::AtomicBool,
+    /// 向量嵌入处理器（背景知识检索：长期记忆向量召回；None 时退化为纯 FTS）
+    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+}
+
+/// 短期记忆写入模式
+///
+/// 决定该智能体的 RunStarted / ToolCompleted / ModelRunFinished 事件
+/// 是否写入 `short_term_memory` 以及 `parent_conversation_id` 的取值。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShortTermMemoryMode {
+    /// 不写 short_term_memory（后台子智能体：前置检索、后置维护链）
+    Disabled,
+    /// 写入，parent_conversation_id 为 NULL（主智能体）
+    Main,
+    /// 写入，parent_conversation_id 为父级会话 ID（交互式子智能体）
+    Child {
+        /// 父级会话 ID（委派工具链路注入；缺失时退化为 NULL）
+        parent_conversation_id: Option<String>,
+    },
+}
+
+/// 推导短期记忆写入范围：(是否写入, parent_conversation_id)
+///
+/// mode 为 None 时保持既有行为：仅 agent_type == "main" 写入、父会话 ID 为 NULL。
+pub(crate) fn resolve_short_memory_scope(
+    mode: &Option<ShortTermMemoryMode>,
+    agent_type: &str,
+) -> (bool, Option<String>) {
+    match mode {
+        Some(ShortTermMemoryMode::Disabled) => (false, None),
+        Some(ShortTermMemoryMode::Main) => (true, None),
+        Some(ShortTermMemoryMode::Child { parent_conversation_id }) => {
+            (true, parent_conversation_id.clone())
+        }
+        None => (agent_type == ChatAgent::AGENT_TYPE_MAIN, None),
+    }
+}
+
+/// AGUI 事件回调类型
+pub type AguiEventHandler = Arc<dyn Fn(AguiEvent) + Send + Sync>;
+
+/// 背景知识检索：长期记忆召回条数上限
+const BACKGROUND_MEMORY_LIMIT: usize = 5;
+/// 背景知识检索：工作空间内容命中条数上限
+const BACKGROUND_WORKSPACE_LIMIT: usize = 3;
+/// 背景知识检索：单条工作空间片段的字符预算
+const BACKGROUND_SNIPPET_CHAR_BUDGET: usize = 500;
+
+impl ChatAgent {
+    /// 智能体类型常量
+    pub const AGENT_TYPE_MAIN: &'static str = "main";
+
+    /// 获取静态工厂构建器
+    pub fn builder() -> PersonAgentEngineBuilder {
+        PersonAgentEngineBuilder::new()
+    }
+
+    /// 运行对话（自动生成 conversationId）
+    pub async fn run(&self, question: &str) -> String {
+        let conversation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
+        self.run_internal(&conversation_id, question, Vec::new()).await
+    }
+
+    /// 运行对话（带上传文件，自动生成 conversationId）
+    pub async fn run_with_files(&self, question: &str, upload_files: Vec<AgentUploadFile>) -> String {
+        let conversation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
+        self.run_internal(&conversation_id, question, upload_files).await
+    }
+
+    /// 运行对话（指定 conversationId）
+    pub async fn run_with_conversation(&self, conversation_id: &str, question: &str) -> String {
+        self.run_internal(conversation_id, question, Vec::new()).await
+    }
+
+    /// 运行对话（指定 conversationId + 上传文件）
+    pub async fn run_with_conversation_and_files(
+        &self,
+        conversation_id: &str,
+        question: &str,
+        upload_files: Vec<AgentUploadFile>,
+    ) -> String {
+        self.run_internal(conversation_id, question, upload_files).await
+    }
+
+    /// 停止 ReAct 循环
+    pub fn stop_react_loop(&self) {
+        let guard = self.active_react.lock();
+        if let Some(react) = guard.as_ref() {
+            react.request_stop();
+            info!("已请求停止 ReAct 循环");
+        }
+    }
+
+    /// 获取上下文管理器（用于在恢复前添加用户答案）
+    pub fn context_manager(&self) -> Option<Arc<TokioRwLock<ChatContextManager>>> {
+        let guard = self.active_react.lock();
+        guard.as_ref().map(|r| r.context_manager())
+    }
+
+    /// 检查 ReAct 循环是否正在等待用户输入（askUser 暂停状态）
+    pub fn is_awaiting_user_input(&self) -> bool {
+        let guard = self.active_react.lock();
+        guard.as_ref().map_or(false, |r| r.is_awaiting_user_input())
+    }
+
+    /// 按名称获取工具实例（无状态确认重建路径执行已确认的工具调用）
+    pub fn get_tool(&self, name: &str) -> Option<Arc<dyn FunctionTool>> {
+        self.tool_map.get(name).cloned()
+    }
+
+    /// 最近一次运行是否以挂起退出结束（委派即挂起 / 无状态确认等待）
+    ///
+    /// 挂起时本级对象随即销毁：调用方应跳过后置维护链与上下文压缩，
+    /// 主智能体还需从 chat_agent_registry 注销。
+    pub fn is_suspended(&self) -> bool {
+        self.last_run_suspended.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_suspended_for_test(&self) {
+        self.last_run_suspended.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 恢复 ReAct 循环（askUser / 权限确认后继续）
+    ///
+    /// 对应 Java: `ChatAgent.resumeReactLoop()`
+    pub async fn resume(&self) -> String {
+        let react = {
+            let guard = self.active_react.lock();
+            match guard.as_ref() {
+                Some(r) => r.clone(),
+                None => {
+                    error!("恢复失败: 无活跃的 ReAct 引擎");
+                    return "恢复失败: 无活跃的 ReAct 引擎".to_string();
+                }
+            }
+        };
+
+        let result = react.resume_react_loop().await;
+        let awaiting_user_input = result.as_ref().map(|r| r.awaiting_user_input).unwrap_or(false);
+
+        // 运行结束后清除活跃引擎引用（仅在非等待用户输入状态时清除）
+        if !awaiting_user_input {
+            let mut guard = self.active_react.lock();
+            *guard = None;
+        }
+
+        match result {
+            Ok(ai_result) => {
+                if ai_result.awaiting_user_input {
+                    debug!("ReAct 循环再次暂停，等待用户输入");
+                }
+                ai_result.content
+            }
+            Err(e) => {
+                error!("ReAct 恢复循环错误: {}", e);
+                // 出错时也清除活跃引擎引用
+                let mut guard = self.active_react.lock();
+                *guard = None;
+                format!("恢复执行错误: {}", e)
+            }
+        }
+    }
+
+    /// 解析待确认的工具权限调用
+    pub async fn resolve_pending_permission_tool_call(
+        &self,
+        tool_call_id: &str,
+        confirmed: bool,
+    ) -> Option<String> {
+        let react = {
+            let guard = self.active_react.lock();
+            guard.as_ref().cloned()?
+        };
+        react.resolve_pending_permission_tool_call(tool_call_id, confirmed).await
+    }
+
+    /// 构建背景知识（主智能体收到用户问题后的前置检索）
+    ///
+    /// 检索长期记忆（分词 + 向量混合召回）和工作空间内容（语义搜索），
+    /// 拼装为一段文本，由 ReAct 循环作为 assistant 消息注入到用户问题之前。
+    /// 检索结果均为空时返回空串（循环侧跳过注入）。
+    async fn build_background_knowledge(&self, question: &str) -> String {
+        if question.trim().is_empty() {
+            return String::new();
+        }
+
+        // 长期记忆：生成查询向量供向量召回使用，embed 失败降级为纯 FTS
+        let query_embedding = match &self.embedding_provider {
+            Some(provider) => match provider.embed(question).await {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    debug!("背景知识检索：查询向量生成失败，降级为纯 FTS: {}", e);
+                    None
+                }
+            },
+            None => None,
+        };
+        let memory_nodes = self.handler_context.memory_graph_handler().query_nodes(
+            &crate::handler::GraphQueryDto {
+                parent_id: None,
+                query: Some(question.to_string()),
+                query_embedding,
+                limit: Some(BACKGROUND_MEMORY_LIMIT),
+                expand_neighbors: None,
+                include_expired: None,
+                as_of: None,
+            },
+        );
+
+        // 工作空间内容：语义搜索
+        let workspace_results = self
+            .handler_context
+            .local_tool_exec_handler()
+            .search_code(question, self.handler_context.workspace());
+        let workspace_results: Vec<_> = workspace_results
+            .into_iter()
+            .take(BACKGROUND_WORKSPACE_LIMIT)
+            .collect();
+
+        if memory_nodes.is_empty() && workspace_results.is_empty() {
+            return String::new();
+        }
+
+        let mut output = String::from("背景知识：");
+        if !memory_nodes.is_empty() {
+            output.push_str("\n【长期记忆】");
+            for node in &memory_nodes {
+                output.push_str(&format!("\n- {}：{}", node.name, node.content));
+            }
+        }
+        if !workspace_results.is_empty() {
+            output.push_str("\n【工作空间内容】");
+            for result in &workspace_results {
+                let snippet: String = result
+                    .snippet
+                    .chars()
+                    .take(BACKGROUND_SNIPPET_CHAR_BUDGET)
+                    .collect();
+                output.push_str(&format!(
+                    "\n- {}:{}-{}\n{}",
+                    result.file_path, result.line_start, result.line_end, snippet
+                ));
+            }
+        }
+        output
+    }
+
+    /// 内部运行方法
+    ///
+    /// 对应 Java: `ChatAgentRuntime.runInternal()`
+    async fn run_internal(
+        &self,
+        conversation_id: &str,
+        question: &str,
+        upload_files: Vec<AgentUploadFile>,
+    ) -> String {
+        // 1. 构建 AI 模型
+        let model = match self.build_react_model(conversation_id) {
+            Ok(m) => m,
+            Err(e) => {
+                error!("构建 AI 模型失败: {}", e);
+                return format!("构建 AI 模型失败: {}", e);
+            }
+        };
+
+        // 2. 构建事件分发器
+        let dispatcher = self.build_event_dispatcher(conversation_id);
+
+        // 3. 构建工具解析器
+        let tool_map = self.tool_map.clone();
+        let tool_resolver = Arc::new(move |name: &str| tool_map.get(name).cloned())
+            as Arc<dyn Fn(&str) -> Option<Arc<dyn FunctionTool>> + Send + Sync>;
+
+        // 4. 构建权限检查器（子智能体注入的覆盖值优先，否则继承用户权限配置）
+        let checker = select_permission_checker(
+            &self.tool_permission_checker,
+            self.handler_context.tool_permission_map().clone(),
+        );
+
+        // 5. 构建 ReAct 执行器
+        let mut react_builder = ReactFunctionCallTextBuilder::new()
+            .max_time(self.chat_agent_option.react_max_iterations)
+            .system_prompt(self.build_system_prompt(Some(question)))
+            .ai_model(model)
+            .tool_categories(self.tool_categories.clone())
+            .tool_resolver(tool_resolver)
+            .conversation_id(conversation_id)
+            .agent_id(self.chat_agent_option.agent_id.clone())
+            .event_dispatcher(dispatcher)
+            .tool_permission_checker(checker)
+            .stateless_suspend(self.stateless_suspend)
+            .delegate_tool_names(self.delegate_tool_names.clone());
+        if let Some(validator) = &self.delegate_validator {
+            react_builder = react_builder.delegate_validator(validator.clone());
+        }
+        if let Some(handler) = &self.delegate_completion_handler {
+            react_builder = react_builder.delegate_completion_handler(handler.clone());
+        }
+        let react = react_builder.build();
+
+        let react = match react {
+            Ok(r) => Arc::new(r),
+            Err(e) => {
+                error!("构建 ReAct 执行器失败: {}", e);
+                return format!("构建 ReAct 执行器失败: {}", e);
+            }
+        };
+
+        // 6. 存储活跃引擎引用（供停止/权限解析使用）
+        {
+            let mut guard = self.active_react.lock();
+            *guard = Some(react.clone());
+        }
+
+        // 6.5 检索背景知识（仅主智能体）：长期记忆 + 工作空间内容，
+        // 作为 assistant 消息注入到用户问题之前，ReAct 循环内不再重复设置
+        if self.agent_type == Self::AGENT_TYPE_MAIN {
+            let background_know = self.build_background_knowledge(question).await;
+            if !background_know.trim().is_empty() {
+                react.set_background_know(background_know).await;
+            }
+        }
+
+        // 7. 执行 ReAct 循环
+        let result = react.run_react(question, upload_files).await;
+
+        // 7.5 运行结束后压缩上下文与短期记忆表
+        // （askUser 暂停 / 挂起退出时跳过，避免恢复路径丢失上下文与未决记录）
+        let awaiting_user_input = result.as_ref().map(|r| r.awaiting_user_input).unwrap_or(false);
+        let suspended = result.as_ref().map(|r| r.suspended).unwrap_or(false);
+        self.last_run_suspended
+            .store(suspended, std::sync::atomic::Ordering::Relaxed);
+        if !awaiting_user_input && !suspended {
+            let before = react.context_manager().read().await.context_record_count();
+            react.context_manager().write().await.compress_context();
+            let after = react.context_manager().read().await.context_record_count();
+            info!(
+                "上下文压缩完成: conversation_id={}, before={}, after={}",
+                conversation_id, before, after
+            );
+            self.compress_short_term_memory_async(conversation_id);
+        }
+
+        // 8. 清除活跃引擎引用（仅在非等待用户输入状态时清除）
+        // - askUser / 权限确认暂停时保留，供 answer_ask_user / confirm_tool_execution 有状态恢复
+        if !awaiting_user_input {
+            let mut guard = self.active_react.lock();
+            *guard = None;
+        }
+
+        match result {
+            Ok(ai_result) => {
+                if ai_result.awaiting_user_input {
+                    debug!("ReAct 循环暂停，等待用户输入");
+                }
+                ai_result.content
+            }
+            Err(e) => {
+                error!("ReAct 循环错误: {}", e);
+                format!("执行错误: {}", e)
+            }
+        }
+    }
+
+    /// 从已重建的上下文继续 ReAct 循环
+    ///
+    /// 对应 `answer_ask_user` 无状态恢复路径：调用方通过构建器注入
+    /// `context_manager`（含从 `short_term_memory` 重建的消息 + 用户答案），
+    /// 本方法跳过 `send_structured_agent`，直接走 `resume_react_loop`。
+    ///
+    /// 与 `run_internal` 的区别：
+    /// - 不注入 `background_know`
+    /// - 不添加新 user 消息
+    /// - 不派发 `RunStarted` 事件（避免重复持久化）
+    /// - 不触发后置维护链
+    /// - 直接走 `resume_react_loop` 路径
+    pub async fn run_with_existing_context(&self, conversation_id: &str) -> String {
+        // 1. 构建 AI 模型（context_manager 已通过构建器注入，build_react_model 会取用）
+        let model = match self.build_react_model(conversation_id) {
+            Ok(m) => m,
+            Err(e) => {
+                error!("[run_with_existing_context] 构建 AI 模型失败: {}", e);
+                return format!("构建 AI 模型失败: {}", e);
+            }
+        };
+
+        // 2. 构建事件分发器
+        let dispatcher = self.build_event_dispatcher(conversation_id);
+
+        // 3. 构建工具解析器
+        let tool_map = self.tool_map.clone();
+        let tool_resolver = Arc::new(move |name: &str| tool_map.get(name).cloned())
+            as Arc<dyn Fn(&str) -> Option<Arc<dyn FunctionTool>> + Send + Sync>;
+
+        // 4. 构建权限检查器（子智能体注入的覆盖值优先，否则继承用户权限配置）
+        let checker = select_permission_checker(
+            &self.tool_permission_checker,
+            self.handler_context.tool_permission_map().clone(),
+        );
+
+        // 5. 构建 ReAct 执行器
+        let mut react_builder = ReactFunctionCallTextBuilder::new()
+            .max_time(self.chat_agent_option.react_max_iterations)
+            .system_prompt(self.build_system_prompt(None))
+            .ai_model(model)
+            .tool_categories(self.tool_categories.clone())
+            .tool_resolver(tool_resolver)
+            .conversation_id(conversation_id)
+            .agent_id(self.chat_agent_option.agent_id.clone())
+            .event_dispatcher(dispatcher)
+            .tool_permission_checker(checker)
+            .stateless_suspend(self.stateless_suspend)
+            .delegate_tool_names(self.delegate_tool_names.clone());
+        if let Some(validator) = &self.delegate_validator {
+            react_builder = react_builder.delegate_validator(validator.clone());
+        }
+        if let Some(handler) = &self.delegate_completion_handler {
+            react_builder = react_builder.delegate_completion_handler(handler.clone());
+        }
+        let react = react_builder.build();
+
+        let react = match react {
+            Ok(r) => Arc::new(r),
+            Err(e) => {
+                error!("[run_with_existing_context] 构建 ReAct 执行器失败: {}", e);
+                return format!("构建 ReAct 执行器失败: {}", e);
+            }
+        };
+
+        // 6. 初始化系统提示词（run_react 内部会设置，但 resume_react_loop 不会）
+        react.init_runtime_system_prompt();
+
+        // 7. 存储活跃引擎引用
+        {
+            let mut guard = self.active_react.lock();
+            *guard = Some(react.clone());
+        }
+
+        // 8. 直接调用 resume_react_loop（跳过 send_structured_agent）
+        let result = react.resume_react_loop().await;
+
+        // 8.5 运行结束后压缩上下文与短期记忆表（askUser 暂停 / 挂起退出时跳过）
+        let awaiting_user_input = result.as_ref().map(|r| r.awaiting_user_input).unwrap_or(false);
+        let suspended = result.as_ref().map(|r| r.suspended).unwrap_or(false);
+        self.last_run_suspended
+            .store(suspended, std::sync::atomic::Ordering::Relaxed);
+        if !awaiting_user_input && !suspended {
+            let before = react.context_manager().read().await.context_record_count();
+            react.context_manager().write().await.compress_context();
+            let after = react.context_manager().read().await.context_record_count();
+            info!(
+                "[run_with_existing_context] 上下文压缩完成: conversation_id={}, before={}, after={}",
+                conversation_id, before, after
+            );
+            self.compress_short_term_memory_async(conversation_id);
+        }
+
+        // 9. 清除活跃引擎引用（仅在非等待用户输入状态时清除）
+        if !awaiting_user_input {
+            let mut guard = self.active_react.lock();
+            *guard = None;
+        }
+
+        match result {
+            Ok(ai_result) => {
+                if ai_result.awaiting_user_input {
+                    debug!("[run_with_existing_context] ReAct 循环再次暂停，等待用户输入");
+                }
+                ai_result.content
+            }
+            Err(e) => {
+                error!("[run_with_existing_context] ReAct 恢复循环错误: {}", e);
+                format!("恢复执行错误: {}", e)
+            }
+        }
+    }
+
+    /// 异步压缩短期记忆表并更新数据库
+    ///
+    /// 读取当前智能体类型的全部短期记忆，用 `ShortTermMemoryOrganizer` 压缩后
+    /// 删除旧记录并写入压缩结果。失败仅记录日志，不影响主流程。
+    pub fn compress_short_term_memory_async(&self, conversation_id: &str) {
+        // 仅主会话做短期记忆压缩：后台子智能体不写表（records 为空本就早退）；
+        // 交互式子智能体的行是销毁-重建素材且需保留 parent_conversation_id，不做压缩改写
+        let (write_short_memory, parent_conversation_id) =
+            resolve_short_memory_scope(&self.short_term_memory_mode, &self.agent_type);
+        if !write_short_memory || parent_conversation_id.is_some() {
+            return;
+        }
+
+        let handler_context = self.handler_context.clone();
+        let agent_type = self.agent_type.clone();
+        let conversation_id = conversation_id.to_string();
+        let chat_agent_option = self.chat_agent_option.clone();
+
+        tokio::spawn(async move {
+            let memory_short = handler_context.memory_short_handler();
+            let records = memory_short.get_short_term_memory_list(Some(&agent_type));
+
+            if records.is_empty() {
+                return;
+            }
+
+            let short_records: Vec<ShortMemoryRecord> = records
+                .into_iter()
+                .map(|r| ShortMemoryRecord {
+                    role: r.role,
+                    content: r.content,
+                    agent_type: r.agent_type,
+                    conversation_id: r.conversation_id,
+                    input_token: r.input_token.unwrap_or(0),
+                    output_token: r.output_token.unwrap_or(0),
+                    create_time: r.create_time.timestamp_millis(),
+                    sequence_no: r.sequence_no,
+                    workspace_id: r.workspace_id.unwrap_or_default(),
+                    quest_id: r.quest_id.unwrap_or_default(),
+                })
+                .collect();
+
+            let config = ShortTermMemoryConfig {
+                max_short_term_content_length: chat_agent_option.session_max_window_token,
+                min_recent_original_record_count: chat_agent_option.session_min_ori_window_size,
+                keep_recent_session_count: chat_agent_option.session_short_size,
+                ..ShortTermMemoryConfig::default()
+            };
+            let organizer = ShortTermMemoryOrganizer::new(config);
+            let result = organizer.organize_short_memory_records(&conversation_id, short_records);
+
+            memory_short.delete_by_agent_type(&agent_type);
+
+            let dtos: Vec<ShortChatRecordSaveDto> = result
+                .records_to_save
+                .into_iter()
+                .map(|r| ShortChatRecordSaveDto {
+                    role: r.role,
+                    content: r.content,
+                    agent_type: r.agent_type,
+                    conversation_id: r.conversation_id,
+                    parent_conversation_id: None,
+                    input_token: Some(r.input_token),
+                    output_token: Some(r.output_token),
+                    cached_input_token: Some(0),
+                    upload_file_list: Vec::new(),
+                    create_time: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(r.create_time)
+                        .unwrap_or_else(chrono::Utc::now),
+                    sequence_no: r.sequence_no,
+                    workspace_id: Some(r.workspace_id).filter(|s| !s.is_empty()),
+                    quest_id: Some(r.quest_id).filter(|s| !s.is_empty()),
+                })
+                .collect();
+
+            memory_short.save_instance_memory(&dtos);
+
+            info!(
+                "短期记忆表压缩完成: conversation_id={}, kept_conversations={}, removed_conversations={}, records={}",
+                conversation_id,
+                result.kept_conversation_ids.len(),
+                result.removed_conversation_ids.len(),
+                dtos.len()
+            );
+        });
+    }
+}
+
+/// 选择工具权限检查器：注入的覆盖值优先（子智能体），否则按用户权限配置构建
+fn select_permission_checker(
+    override_checker: &Option<Arc<dyn ToolPermissionChecker>>,
+    permission_map: HashMap<String, crab_reactmodel::ToolPermissionType>,
+) -> Arc<dyn ToolPermissionChecker> {
+    override_checker
+        .clone()
+        .unwrap_or_else(|| Arc::new(HashMapPermissionChecker { map: permission_map }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crab_reactmodel::ToolPermissionType;
+
+    #[test]
+    fn override_checker_ignores_user_permission_map() {
+        let mut map = HashMap::new();
+        map.insert("graphAddNode".to_string(), ToolPermissionType::Ask);
+        let override_checker: Arc<dyn ToolPermissionChecker> =
+            Arc::new(HashMapPermissionChecker { map: HashMap::new() });
+
+        let checker = select_permission_checker(&Some(override_checker), map);
+        assert_eq!(checker.get_permission("graphAddNode"), None);
+    }
+
+    #[test]
+    fn fallback_checker_uses_user_permission_map() {
+        let mut map = HashMap::new();
+        map.insert("graphAddNode".to_string(), ToolPermissionType::Ask);
+
+        let checker = select_permission_checker(&None, map);
+        assert_eq!(
+            checker.get_permission("graphAddNode"),
+            Some(ToolPermissionType::Ask)
+        );
+    }
+
+    #[test]
+    fn short_memory_scope_default_main_writes_without_parent() {
+        assert_eq!(resolve_short_memory_scope(&None, "main"), (true, None));
+    }
+
+    #[test]
+    fn short_memory_scope_default_sub_agent_skips() {
+        assert_eq!(resolve_short_memory_scope(&None, "local"), (false, None));
+        assert_eq!(resolve_short_memory_scope(&None, "search"), (false, None));
+    }
+
+    #[test]
+    fn short_memory_scope_explicit_modes() {
+        assert_eq!(
+            resolve_short_memory_scope(&Some(ShortTermMemoryMode::Disabled), "main"),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_short_memory_scope(&Some(ShortTermMemoryMode::Main), "local"),
+            (true, None)
+        );
+        assert_eq!(
+            resolve_short_memory_scope(
+                &Some(ShortTermMemoryMode::Child {
+                    parent_conversation_id: Some("conv-p".to_string()),
+                }),
+                "local",
+            ),
+            (true, Some("conv-p".to_string()))
+        );
+    }
+}

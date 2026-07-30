@@ -1,0 +1,444 @@
+//! 运维告警 Mapper
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::db::DbPool;
+use crate::entity::OpsAlertPo;
+use crate::error::{Result, StorageError};
+
+/// 运维告警 Mapper trait
+#[async_trait]
+pub trait OpsAlertMapper: Send + Sync {
+    async fn insert(&self, po: &OpsAlertPo) -> Result<()>;
+    async fn get_by_id(&self, id: &str) -> Result<Option<OpsAlertPo>>;
+    async fn select_unresolved(&self, server_id: Option<&str>) -> Result<Vec<OpsAlertPo>>;
+    async fn select_resolved(&self, server_id: Option<&str>, limit: i64) -> Result<Vec<OpsAlertPo>>;
+    async fn mark_resolved(&self, id: &str) -> Result<()>;
+    async fn resolve_by_server_message(&self, server_id: &str, keyword: &str) -> Result<u64>;
+    async fn touch_unresolved(&self, server_id: &str, keyword: &str) -> Result<u64>;
+    async fn update_analyze(
+        &self,
+        id: &str,
+        analyze_status: &str,
+        analysis: Option<String>,
+    ) -> Result<()>;
+    async fn count_recent_by_message(
+        &self,
+        server_id: &str,
+        keyword: &str,
+        minutes: i64,
+    ) -> Result<i64>;
+    /// 启动恢复扫描：analyze_status 为 pending / analyzing 的告警（按触发时间正序）
+    async fn select_analyzing(&self) -> Result<Vec<OpsAlertPo>>;
+    async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
+}
+
+/// 运维告警 Mapper 实现
+pub struct OpsAlertMapperImpl {
+    db: Arc<DbPool>,
+}
+
+impl OpsAlertMapperImpl {
+    pub fn new(db: Arc<DbPool>) -> Self {
+        Self { db }
+    }
+}
+
+const SELECT_COLUMNS: &str =
+    "id, server_id, level, message, resolved, analyze_status, analysis, create_time, update_time";
+
+fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
+    Ok(OpsAlertPo {
+        id: row.get(0)?,
+        server_id: row.get(1)?,
+        level: row.get(2)?,
+        message: row.get(3)?,
+        resolved: row.get(4)?,
+        analyze_status: row.get(5)?,
+        analysis: row.get(6)?,
+        create_time: row.get(7)?,
+        update_time: row.get(8)?,
+    })
+}
+
+#[async_trait]
+impl OpsAlertMapper for OpsAlertMapperImpl {
+    async fn insert(&self, po: &OpsAlertPo) -> Result<()> {
+        let po = po.clone();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "INSERT INTO ops_alert (id, server_id, level, message, resolved, \
+                     analyze_status, analysis, create_time, update_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, \
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
+                    rusqlite::params![
+                        po.id,
+                        po.server_id,
+                        po.level,
+                        po.message,
+                        po.resolved,
+                        po.analyze_status,
+                        po.analysis,
+                        po.create_time,
+                        po.update_time,
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn get_by_id(&self, id: &str) -> Result<Option<OpsAlertPo>> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_alert WHERE id = ?"
+                ))?;
+                let mut rows = stmt.query_map(rusqlite::params![id], map_row)?;
+                match rows.next() {
+                    Some(row) => Ok(Some(row?)),
+                    None => Ok(None),
+                }
+            })
+            .await
+    }
+
+    async fn select_unresolved(&self, server_id: Option<&str>) -> Result<Vec<OpsAlertPo>> {
+        let server_id = server_id.map(|s| s.to_string());
+        self.db
+            .query(move |conn| {
+                let sql = match server_id {
+                    Some(_) => format!(
+                        "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                         WHERE resolved = 0 AND server_id = ? ORDER BY create_time DESC"
+                    ),
+                    None => format!(
+                        "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                         WHERE resolved = 0 ORDER BY create_time DESC"
+                    ),
+                };
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = match server_id {
+                    Some(sid) => stmt.query_map(rusqlite::params![sid], map_row)?,
+                    None => stmt.query_map([], map_row)?,
+                };
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn select_resolved(&self, server_id: Option<&str>, limit: i64) -> Result<Vec<OpsAlertPo>> {
+        let server_id = server_id.map(|s| s.to_string());
+        self.db
+            .query(move |conn| {
+                let sql = match server_id {
+                    Some(_) => format!(
+                        "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                         WHERE resolved = 1 AND server_id = ? ORDER BY update_time DESC LIMIT ?"
+                    ),
+                    None => format!(
+                        "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                         WHERE resolved = 1 ORDER BY update_time DESC LIMIT ?"
+                    ),
+                };
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = match server_id {
+                    Some(sid) => stmt.query_map(rusqlite::params![sid, limit], map_row)?,
+                    None => stmt.query_map(rusqlite::params![limit], map_row)?,
+                };
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn mark_resolved(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_alert SET resolved = 1, update_time = CURRENT_TIMESTAMP \
+                     WHERE id = ?",
+                    rusqlite::params![id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn resolve_by_server_message(&self, server_id: &str, keyword: &str) -> Result<u64> {
+        let server_id = server_id.to_string();
+        let keyword = format!("%{}%", keyword);
+        self.db
+            .query(move |conn| {
+                let updated = conn.execute(
+                    "UPDATE ops_alert SET resolved = 1, update_time = CURRENT_TIMESTAMP \
+                     WHERE server_id = ? AND resolved = 0 AND message LIKE ?",
+                    rusqlite::params![server_id, keyword],
+                )?;
+                Ok(updated as u64)
+            })
+            .await
+    }
+
+    async fn touch_unresolved(&self, server_id: &str, keyword: &str) -> Result<u64> {
+        let server_id = server_id.to_string();
+        let keyword = format!("%{}%", keyword);
+        self.db
+            .query(move |conn| {
+                let updated = conn.execute(
+                    "UPDATE ops_alert SET update_time = CURRENT_TIMESTAMP \
+                     WHERE server_id = ? AND resolved = 0 AND message LIKE ?",
+                    rusqlite::params![server_id, keyword],
+                )?;
+                Ok(updated as u64)
+            })
+            .await
+    }
+
+    async fn update_analyze(
+        &self,
+        id: &str,
+        analyze_status: &str,
+        analysis: Option<String>,
+    ) -> Result<()> {
+        let id = id.to_string();
+        let analyze_status = analyze_status.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_alert SET analyze_status = ?, analysis = ?, \
+                     update_time = CURRENT_TIMESTAMP WHERE id = ?",
+                    rusqlite::params![analyze_status, analysis, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn count_recent_by_message(
+        &self,
+        server_id: &str,
+        keyword: &str,
+        minutes: i64,
+    ) -> Result<i64> {
+        let server_id = server_id.to_string();
+        let keyword = format!("%{}%", keyword);
+        let since = format!("-{} minutes", minutes);
+        self.db
+            .query(move |conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM ops_alert \
+                     WHERE server_id = ? AND message LIKE ? \
+                     AND analyze_status IN ('pending', 'analyzing', 'done') \
+                     AND create_time >= datetime('now', ?)",
+                    rusqlite::params![server_id, keyword, since],
+                    |row| row.get(0),
+                )?;
+                Ok(count)
+            })
+            .await
+    }
+
+    async fn select_analyzing(&self) -> Result<Vec<OpsAlertPo>> {
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                     WHERE analyze_status IN ('pending', 'analyzing') ORDER BY create_time ASC"
+                ))?;
+                let rows = stmt.query_map([], map_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn delete_by_server(&self, server_id: &str) -> Result<u64> {
+        let server_id = server_id.to_string();
+        self.db
+            .query(move |conn| {
+                let deleted = conn.execute(
+                    "DELETE FROM ops_alert WHERE server_id = ?",
+                    rusqlite::params![server_id],
+                )?;
+                Ok(deleted as u64)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OPS_ALERT_TABLE_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_alert` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `server_id` VARCHAR(60) NOT NULL,
+            `level` VARCHAR(20) NOT NULL,
+            `message` VARCHAR(1000) NOT NULL,
+            `resolved` INTEGER NOT NULL DEFAULT 0,
+            `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
+            `analysis` TEXT,
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    "#;
+
+    fn alert_po(id: &str, server_id: &str, message: &str) -> OpsAlertPo {
+        OpsAlertPo {
+            id: id.to_string(),
+            server_id: server_id.to_string(),
+            level: "critical".to_string(),
+            message: message.to_string(),
+            resolved: 0,
+            analyze_status: "pending".to_string(),
+            analysis: None,
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    async fn test_db() -> Arc<DbPool> {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(OPS_ALERT_TABLE_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn test_insert_get_and_unresolved_list() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
+        mapper.insert(&alert_po("a3", "srv-2", "磁盘使用率 88% 超过阈值 85%")).await.unwrap();
+
+        let found = mapper.get_by_id("a1").await.unwrap().unwrap();
+        assert_eq!(found.level, "critical");
+        assert_eq!(found.resolved, 0);
+        assert_eq!(found.analyze_status, "pending");
+
+        assert_eq!(mapper.select_unresolved(None).await.unwrap().len(), 3);
+        assert_eq!(mapper.select_unresolved(Some("srv-1")).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_mark_resolved_and_resolve_by_message() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
+
+        mapper.mark_resolved("a1").await.unwrap();
+        assert_eq!(mapper.get_by_id("a1").await.unwrap().unwrap().resolved, 1);
+
+        let updated = mapper.resolve_by_server_message("srv-1", "内存使用率").await.unwrap();
+        assert_eq!(updated, 1);
+        assert_eq!(mapper.get_by_id("a2").await.unwrap().unwrap().resolved, 1);
+        assert!(mapper.select_unresolved(Some("srv-1")).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_select_resolved() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
+        mapper.insert(&alert_po("a3", "srv-2", "磁盘使用率 88% 超过阈值 85%")).await.unwrap();
+
+        mapper.mark_resolved("a1").await.unwrap();
+        mapper.mark_resolved("a3").await.unwrap();
+
+        let all = mapper.select_resolved(None, 50).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|a| a.resolved == 1));
+
+        let srv1 = mapper.select_resolved(Some("srv-1"), 50).await.unwrap();
+        assert_eq!(srv1.len(), 1);
+        assert_eq!(srv1[0].id, "a1");
+
+        let limited = mapper.select_resolved(None, 1).await.unwrap();
+        assert_eq!(limited.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_update_analyze() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+
+        mapper.update_analyze("a1", "analyzing", None).await.unwrap();
+        assert_eq!(mapper.get_by_id("a1").await.unwrap().unwrap().analyze_status, "analyzing");
+
+        mapper
+            .update_analyze("a1", "done", Some("java 进程 CPU 占用过高".to_string()))
+            .await
+            .unwrap();
+        let found = mapper.get_by_id("a1").await.unwrap().unwrap();
+        assert_eq!(found.analyze_status, "done");
+        assert_eq!(found.analysis.as_deref(), Some("java 进程 CPU 占用过高"));
+    }
+
+    #[tokio::test]
+    async fn test_touch_unresolved_and_debounce_count() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+
+        // 同服务器同指标 30 分钟内已有 pending 记录 → 防抖命中
+        let count = mapper.count_recent_by_message("srv-1", "CPU 使用率", 30).await.unwrap();
+        assert_eq!(count, 1);
+
+        // 不同服务器 / 不同指标关键字 → 不命中
+        assert_eq!(mapper.count_recent_by_message("srv-2", "CPU 使用率", 30).await.unwrap(), 0);
+        assert_eq!(mapper.count_recent_by_message("srv-1", "内存使用率", 30).await.unwrap(), 0);
+
+        // 重复告警只更新 update_time，不新增
+        let touched = mapper.touch_unresolved("srv-1", "CPU 使用率").await.unwrap();
+        assert_eq!(touched, 1);
+        assert_eq!(mapper.select_unresolved(None).await.unwrap().len(), 1);
+
+        // 防抖按排查记录判定，不过滤 resolved，恢复后 30 分钟内仍命中
+        mapper.mark_resolved("a1").await.unwrap();
+        assert_eq!(mapper.count_recent_by_message("srv-1", "CPU 使用率", 30).await.unwrap(), 1);
+        // resolved 后 touch 不到
+        assert_eq!(mapper.touch_unresolved("srv-1", "CPU 使用率").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_debounce_ignores_old_records() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        let mut old = alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%");
+        old.create_time = Some("2020-01-01 00:00:00".to_string());
+        old.update_time = Some("2020-01-01 00:00:00".to_string());
+        mapper.insert(&old).await.unwrap();
+
+        assert_eq!(mapper.count_recent_by_message("srv-1", "CPU 使用率", 30).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_select_analyzing() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
+        mapper.insert(&alert_po("a3", "srv-2", "磁盘使用率 88% 超过阈值 85%")).await.unwrap();
+
+        mapper.update_analyze("a2", "analyzing", None).await.unwrap();
+        mapper.update_analyze("a3", "done", Some("结论".to_string())).await.unwrap();
+
+        let list = mapper.select_analyzing().await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "a1");
+        assert_eq!(list[1].id, "a2");
+    }
+}
