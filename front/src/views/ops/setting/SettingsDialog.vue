@@ -4,6 +4,8 @@ import SkinSettingsPanel from './SkinSettingsPanel.vue'
 import AboutPanel from './AboutPanel.vue'
 import ModelSettingsPanel from './ModelSettingsPanel.vue'
 import SystemSettingsPanel from './SystemSettingsPanel.vue'
+import OpsSettingsPanel from './OpsSettingsPanel.vue'
+import SoulSettingsPanel from './SoulSettingsPanel.vue'
 import { useSettingsForm } from './useSettingsForm'
 
 const props = defineProps<{
@@ -89,6 +91,20 @@ const close = () => {
                 </div>
                 <div
                     class="sidebar-item"
+                    :class="{ active: activeTab === 'ops' }"
+                    @click="activeTab = 'ops'"
+                >
+                    运维配置
+                </div>
+                <div
+                    class="sidebar-item"
+                    :class="{ active: activeTab === 'soul' }"
+                    @click="activeTab = 'soul'"
+                >
+                    灵魂内容
+                </div>
+                <div
+                    class="sidebar-item"
                     :class="{ active: activeTab === 'model' }"
                     @click="activeTab = 'model'"
                 >
@@ -124,6 +140,20 @@ const close = () => {
 
                     <div v-show="activeTab === 'system'">
                         <SystemSettingsPanel
+                            :form="settingsForm"
+                            @update:form="applySettingsFormPatch"
+                        />
+                    </div>
+
+                    <div v-show="activeTab === 'ops'">
+                        <OpsSettingsPanel
+                            :form="settingsForm"
+                            @update:form="applySettingsFormPatch"
+                        />
+                    </div>
+
+                    <div v-show="activeTab === 'soul'">
+                        <SoulSettingsPanel
                             :form="settingsForm"
                             @update:form="applySettingsFormPatch"
                         />

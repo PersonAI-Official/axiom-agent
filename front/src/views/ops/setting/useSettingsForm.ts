@@ -27,6 +27,11 @@ export type SettingsForm = {
     opsInspectionEnabled: boolean
     opsInspectionTimeoutMin: number
     opsInspectionAutoAlert: boolean
+    opsAlertCpuThreshold: number
+    opsAlertMemoryThreshold: number
+    opsAlertDiskThreshold: number
+    opsAlertOfflineFailCount: number
+    soulContent: string
 }
 
 export interface UseSettingsFormOptions {
@@ -60,6 +65,11 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsInspectionEnabled: true,
         opsInspectionTimeoutMin: 30,
         opsInspectionAutoAlert: true,
+        opsAlertCpuThreshold: 90,
+        opsAlertMemoryThreshold: 85,
+        opsAlertDiskThreshold: 85,
+        opsAlertOfflineFailCount: 3,
+        soulContent: '',
     })
 
     const applySettingsFormPatch = (patch: Partial<SettingsForm>) => {
@@ -80,7 +90,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
     const isOpenAiEmbeddingVendor = computed(() => settingsForm.value.embeddingVendor === 'openai')
     const isServerRemoteEmbeddingVendor = computed(() => settingsForm.value.embeddingVendor === 'server_remote')
     const needsEmbeddingConfig = computed(() => !isServerRemoteEmbeddingVendor.value)
-    const hasSettingsFooter = computed(() => ['system', 'model'].includes(activeTab.value))
+    const hasSettingsFooter = computed(() => ['system', 'ops', 'soul', 'model'].includes(activeTab.value))
 
     const chatModelKey = (opt: ChatModelOption) => `${opt.vendor}:${opt.code}`
 
@@ -219,6 +229,11 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsInspectionEnabled: configMap['opsInspectionEnabled'] !== 'false',
                 opsInspectionTimeoutMin: Number(configMap['opsInspectionTimeoutMin']) || 30,
                 opsInspectionAutoAlert: configMap['opsInspectionAutoAlert'] !== 'false',
+                opsAlertCpuThreshold: Number(configMap['opsAlertCpuThreshold']) || 90,
+                opsAlertMemoryThreshold: Number(configMap['opsAlertMemoryThreshold']) || 85,
+                opsAlertDiskThreshold: Number(configMap['opsAlertDiskThreshold']) || 85,
+                opsAlertOfflineFailCount: Number(configMap['opsAlertOfflineFailCount']) || 3,
+                soulContent: configMap['soulContent'] || '',
             }
             syncSelectedChatModel()
             applyEmbeddingVendor()
@@ -279,8 +294,26 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     ElMessage.warning('ReAct 循环最大 Token 数必须大于 0')
                     return
                 }
+            }
+            if (currentTab === 'ops') {
                 if (!settingsForm.value.opsInspectionTimeoutMin || settingsForm.value.opsInspectionTimeoutMin < 1) {
                     ElMessage.warning('巡检任务执行超时时间必须大于 0')
+                    return
+                }
+                const thresholdFields = [
+                    { key: 'opsAlertCpuThreshold', label: 'CPU 告警阈值' },
+                    { key: 'opsAlertMemoryThreshold', label: '内存告警阈值' },
+                    { key: 'opsAlertDiskThreshold', label: '磁盘告警阈值' },
+                ] as const
+                for (const { key, label } of thresholdFields) {
+                    const value = settingsForm.value[key]
+                    if (value === undefined || value === null || Number.isNaN(value) || value < 0 || value > 100) {
+                        ElMessage.warning(`${label}必须在 0-100 之间`)
+                        return
+                    }
+                }
+                if (!settingsForm.value.opsAlertOfflineFailCount || settingsForm.value.opsAlertOfflineFailCount < 1) {
+                    ElMessage.warning('主机失联判定失败次数必须大于 0')
                     return
                 }
             }
@@ -337,9 +370,22 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     sessionShortSize: settingsForm.value.sessionShortSize,
                     sessionMaxWindowToken: settingsForm.value.sessionMaxWindowToken,
                     reactMaxLoopToken: settingsForm.value.reactMaxLoopToken,
+                })
+            }
+            if (currentTab === 'ops') {
+                await $api.config.updateSystemConfig({
                     opsInspectionEnabled: settingsForm.value.opsInspectionEnabled,
                     opsInspectionTimeoutMin: settingsForm.value.opsInspectionTimeoutMin,
                     opsInspectionAutoAlert: settingsForm.value.opsInspectionAutoAlert,
+                    opsAlertCpuThreshold: settingsForm.value.opsAlertCpuThreshold,
+                    opsAlertMemoryThreshold: settingsForm.value.opsAlertMemoryThreshold,
+                    opsAlertDiskThreshold: settingsForm.value.opsAlertDiskThreshold,
+                    opsAlertOfflineFailCount: settingsForm.value.opsAlertOfflineFailCount,
+                })
+            }
+            if (currentTab === 'soul') {
+                await $api.config.updateSystemConfig({
+                    soulContent: settingsForm.value.soulContent,
                 })
             }
 

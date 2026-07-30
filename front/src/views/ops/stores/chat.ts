@@ -90,6 +90,7 @@ function toSession(vo: OpsChatSession): ChatSession {
         id: vo.id,
         title: vo.title,
         serverIds: vo.serverIds ?? [],
+        archived: vo.archived ?? false,
         messages: [],
         updatedAt: parseSessionTime(vo.updateTime ?? vo.createTime),
     }
@@ -101,10 +102,24 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     const currentId = ref('')
     const agentId = ref('')
     const ready = ref(false)
+    /** 会话标题检索关键词 */
+    const keyword = ref('')
+    /** 是否展示已归档会话 */
+    const showArchived = ref(false)
 
     const current = computed(
         () => sessions.value.find((s) => s.id === currentId.value) ?? sessions.value[0]
     )
+
+    /** 会话历史列表：归档默认隐藏，关键词按标题过滤 */
+    const visibleSessions = computed(() => {
+        const kw = keyword.value.trim().toLowerCase()
+        return sessions.value.filter((s) => {
+            if (!showArchived.value && s.archived) return false
+            if (kw && !s.title.toLowerCase().includes(kw)) return false
+            return true
+        })
+    })
 
     let initPromise: Promise<void> | null = null
     let listenersStarted = false
@@ -112,6 +127,16 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     /** 最近一次 send 的会话：ops_command_* 事件不带 sessionId，新卡片路由到它 */
     let activeSessionId = ''
+
+    /**
+     * 正在等待运行开始的会话：AGUI 事件的 conversationId 是后端每次运行
+     * 随机生成的 UUID（非会话 ID），在首个事件到达时绑定到该会话。
+     * 告警联动 / 定时巡检的自动运行（agent-auto / agent-cron）不经过 send，
+     * 因此不会被误绑到聊天页。
+     */
+    let expectingSessionId = ''
+    /** AGUI conversationId → 会话 ID（RUN 结束时解除绑定） */
+    const convToSession = new Map<string, string>()
 
     /** messageId（确认流）→ 消息 */
     const byConfirmId = new Map<string, MsgRef>()
@@ -150,7 +175,38 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     function settlePending(session: ChatSession) {
         session.messages.forEach((m) => {
             if (m.pending) m.pending = false
+            if (m.streaming) m.streaming = false
         })
+    }
+
+    /**
+     * 事件 → 会话路由：conversationId 是每次运行随机生成的 UUID，
+     * 命中已知绑定直接用；未命中且正处于 send 后的等待窗口则绑定到该会话；
+     * 无 conversationId（如 stream_chat 兜底的 RUN_ERROR）路由到等待中的会话。
+     */
+    function resolveSession(payload: AguiPayload): ChatSession | undefined {
+        const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+        if (convId) {
+            const bound = convToSession.get(convId)
+            if (bound) return findSession(bound)
+            if (expectingSessionId) {
+                const session = findSession(expectingSessionId)
+                if (session) {
+                    convToSession.set(convId, session.id)
+                    return session
+                }
+            }
+            return undefined
+        }
+        return expectingSessionId ? findSession(expectingSessionId) : undefined
+    }
+
+    /** RUN 收尾：解绑 conversationId + 清除等待窗口 */
+    function settleRun(payload: AguiPayload, session: ChatSession) {
+        settlePending(session)
+        const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+        if (convId) convToSession.delete(convId)
+        if (expectingSessionId === session.id) expectingSessionId = ''
     }
 
     function onAguiEvent(payload: AguiPayload) {
@@ -161,15 +217,15 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         const visibility =
       typeof payload.visibility === 'string' ? payload.visibility.toUpperCase() : ''
         if (visibility === 'HIDDEN') return
-        // 自由模式对话共用 agui-event 频道：conversationId 匹配不到运维会话则忽略
-        const sessionId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
-        const session = findSession(sessionId)
+        // 自动排查/定时巡检的运行共用 agui-event 频道：未经过 send 的运行无法路由，忽略
+        const session = resolveSession(payload)
         if (!session) return
 
         switch (type) {
         case 'TEXT_MESSAGE_START': {
             const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
-            ensureTextMessage(session, messageId)
+            const msg = ensureTextMessage(session, messageId)
+            msg.streaming = true
             break
         }
         case 'TEXT_MESSAGE_CHUNK': {
@@ -179,7 +235,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
               : lastTextMsgId.get(session.id) ?? uid()
             const msg = ensureTextMessage(session, messageId)
             const delta = payload.delta ?? payload.content
-            if (typeof delta === 'string') msg.content += delta
+            if (typeof delta === 'string') {
+                // 防御：delta 为累计快照时直接替换，避免重复追加
+                msg.content = delta.startsWith(msg.content) ? delta : msg.content + delta
+            }
+            msg.streaming = true
             break
         }
         case 'TEXT_MESSAGE_CONTENT': {
@@ -192,6 +252,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             if (!msg.content && typeof payload.content === 'string') {
                 msg.content = payload.content
             }
+            msg.streaming = true
             break
         }
         case 'TEXT_MESSAGE_END': {
@@ -202,21 +263,29 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             const msg = messageId
                 ? session.messages.find((m) => m.id === messageId)
                 : undefined
-            if (msg) msg.ts = Date.now()
+            if (msg) {
+                msg.streaming = false
+                msg.ts = Date.now()
+            }
             break
         }
         case 'RUN_FINISHED':
-            settlePending(session)
+            settleRun(payload, session)
             break
         case 'RUN_ERROR': {
-            settlePending(session)
+            settleRun(payload, session)
+            // 兼容 stream_chat 兜底形状 { type: 'RUN_ERROR', data: { message } }
+            const data = payload.data as { message?: unknown } | undefined
+            const errMsg =
+          typeof payload.message === 'string' && payload.message
+              ? payload.message
+              : typeof data?.message === 'string'
+                  ? data.message
+                  : ''
             session.messages.push({
                 id: uid(),
                 role: 'agent',
-                content:
-              typeof payload.message === 'string' && payload.message
-                  ? `执行失败：${payload.message}`
-                  : '执行失败，请稍后重试',
+                content: errMsg ? `执行失败：${errMsg}` : '执行失败，请稍后重试',
                 ts: Date.now(),
             })
             session.updatedAt = Date.now()
@@ -398,9 +467,25 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         sessions.value = sessions.value.filter((s) => s.id !== id)
         for (const [k, v] of byConfirmId) if (v.sessionId === id) byConfirmId.delete(k)
         for (const [k, v] of byExecutorId) if (v.sessionId === id) byExecutorId.delete(k)
+        for (const [k, v] of convToSession) if (v === id) convToSession.delete(k)
         lastTextMsgId.delete(id)
+        if (expectingSessionId === id) expectingSessionId = ''
         if (currentId.value === id) {
             currentId.value = sessions.value[0]?.id ?? ''
+        }
+    }
+
+    /** 双击归档/恢复：归档后若当前会话被隐藏，切到第一个未归档会话 */
+    async function toggleArchive(id: string) {
+        const session = findSession(id)
+        if (!session) return
+        const archived = !session.archived
+        const vo = await $api.ops.chatSessionArchive(id, archived)
+        session.archived = vo.archived ?? archived
+        session.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
+        if (session.archived && !showArchived.value && currentId.value === id) {
+            currentId.value =
+                sessions.value.find((s) => !s.archived)?.id ?? ''
         }
     }
 
@@ -425,7 +510,14 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         })
         session.updatedAt = Date.now()
         activeSessionId = session.id
-        await $api.ops.chatSend(session.id, text)
+        // 标记等待运行：首个携带随机 conversationId 的 AGUI 事件将绑定到本会话
+        expectingSessionId = session.id
+        try {
+            await $api.ops.chatSend(session.id, text)
+        } catch (e) {
+            if (expectingSessionId === session.id) expectingSessionId = ''
+            throw e
+        }
     }
 
     async function confirm(messageId: string) {
@@ -448,6 +540,9 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         currentId,
         current,
         ready,
+        keyword,
+        showArchived,
+        visibleSessions,
         init,
         newSession,
         select,
@@ -455,6 +550,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         confirm,
         cancel,
         removeSession,
+        toggleArchive,
         bindServers,
     }
 })

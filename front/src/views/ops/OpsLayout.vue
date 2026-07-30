@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
 import Layout from '@/components/layout/Index.vue'
-import OpsHeader from './components/OpsHeader.vue'
 import SettingsDialog from './setting/SettingsDialog.vue'
 import OpsShell from './components/OpsShell.vue'
 import './style/ops.scss'
@@ -27,10 +26,7 @@ const handleLogoutClientAuth = async () => {
 <template>
   <Layout>
     <div class="ops-page">
-      <OpsHeader @open-settings="isSettingsVisible = true" />
-      <main class="ops-main">
-        <OpsShell />
-      </main>
+      <OpsShell @open-settings="isSettingsVisible = true" />
     </div>
 
     <SettingsDialog
@@ -47,14 +43,6 @@ const handleLogoutClientAuth = async () => {
   background: var(--app-white);
   color: var(--app-text);
   display: flex;
-  flex-direction: column;
   overflow: hidden;
-}
-
-.ops-main {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
 }
 </style>

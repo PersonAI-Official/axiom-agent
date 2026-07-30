@@ -99,6 +99,7 @@ export interface OpsChatSession {
     id: string
     title: string
     serverIds: string[]
+    archived?: boolean
     createTime?: string
     updateTime?: string
 }
@@ -224,6 +225,10 @@ const ops = {
     /** 删除运维会话绑定（quest 与对话记录保留） */
     chatSessionDelete(id: string) {
         return invokeCommand<boolean>('ops_chat_session_delete', { id })
+    },
+    /** 归档/恢复运维会话（归档后列表默认隐藏，数据保留） */
+    chatSessionArchive(id: string, archived: boolean) {
+        return invokeCommand<OpsChatSession>('ops_chat_session_archive', { id, archived })
     },
     /** 重新绑定运维会话的目标服务器 */
     chatSessionBindServers(id: string, serverIds: string[]) {

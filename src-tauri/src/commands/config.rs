@@ -25,6 +25,11 @@ pub struct UpdateSystemConfigVo {
     pub ops_inspection_enabled: Option<bool>,
     pub ops_inspection_timeout_min: Option<i32>,
     pub ops_inspection_auto_alert: Option<bool>,
+    pub ops_alert_cpu_threshold: Option<i32>,
+    pub ops_alert_memory_threshold: Option<i32>,
+    pub ops_alert_disk_threshold: Option<i32>,
+    pub ops_alert_offline_fail_count: Option<i32>,
+    pub soul_content: Option<String>,
 }
 
 /// 嵌入模型配置（对应 Java `EmbeddingConfigVo`）
@@ -142,6 +147,21 @@ pub async fn update_system_config(
     }
     if let Some(val) = config.ops_inspection_auto_alert {
         upsert_config(&state, "opsInspectionAutoAlert", if val { "true" } else { "false" }).await?;
+    }
+    if let Some(val) = config.ops_alert_cpu_threshold {
+        upsert_config(&state, "opsAlertCpuThreshold", &val.to_string()).await?;
+    }
+    if let Some(val) = config.ops_alert_memory_threshold {
+        upsert_config(&state, "opsAlertMemoryThreshold", &val.to_string()).await?;
+    }
+    if let Some(val) = config.ops_alert_disk_threshold {
+        upsert_config(&state, "opsAlertDiskThreshold", &val.to_string()).await?;
+    }
+    if let Some(val) = config.ops_alert_offline_fail_count {
+        upsert_config(&state, "opsAlertOfflineFailCount", &val.to_string()).await?;
+    }
+    if let Some(val) = config.soul_content {
+        upsert_config(&state, "soulContent", &val).await?;
     }
     // 刷新缓存
     state.refresh_config_cache().await;

@@ -8,6 +8,7 @@ import {
     Archive,
     ScrollText,
     CircleDot,
+    Settings,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
@@ -15,6 +16,10 @@ import type { OpsGatewayStatus } from '@/api/moudels/ops'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { parseMetricTime } from '../stores/servers'
 import { formatFullTime } from '../meta'
+
+const emit = defineEmits<{
+    (e: 'open-settings'): void
+}>()
 
 const opsNav = useOpsNavStore()
 const $api = apiList as { ops: typeof opsApi }
@@ -58,6 +63,12 @@ const nav = [
   <div class="ops-root ops-shell">
     <!-- 侧边栏 -->
     <aside class="sidebar">
+      <!-- 品牌 -->
+      <div class="sidebar-brand">
+        <span class="brand-mark">A</span>
+        <h1 class="brand-title">Axiom Agent</h1>
+      </div>
+
       <!-- 导航 -->
       <nav class="nav">
         <div class="ops-mono-tag nav-label">导航</div>
@@ -74,15 +85,21 @@ const nav = [
         </button>
       </nav>
 
-      <!-- 网关状态 -->
-      <div class="gateway-card">
-        <div class="gateway-status">
-          <CircleDot :size="13" class="ops-tone-ok ops-animate-breathe" />
-          <span class="ops-mono-tag ops-text-soft">
-            在线 {{ gateway ? `${gateway.onlineServers}/${gateway.totalServers}` : '-/-' }} 台
-          </span>
+      <!-- 底部：网关状态 + 系统配置 -->
+      <div class="sidebar-foot">
+        <div class="gateway-card">
+          <div class="gateway-status">
+            <CircleDot :size="13" class="ops-tone-ok ops-animate-breathe" />
+            <span class="ops-mono-tag ops-text-soft">
+              在线 {{ gateway ? `${gateway.onlineServers}/${gateway.totalServers}` : '-/-' }} 台
+            </span>
+          </div>
+          <div class="ops-mono gateway-addr">{{ lastSampleText }}</div>
         </div>
-        <div class="ops-mono gateway-addr">{{ lastSampleText }}</div>
+        <button class="settings-btn" @click="emit('open-settings')">
+          <Settings :size="16" :stroke-width="1.75" />
+          <span>系统配置</span>
+        </button>
       </div>
     </aside>
 
@@ -113,12 +130,50 @@ const nav = [
   background: var(--app-white);
 }
 
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 56px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--app-line-dark);
+  flex-shrink: 0;
+}
+
+.brand-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-text);
+  color: var(--app-white);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 0;
+}
+
 .nav {
   flex: 1;
+  min-height: 0;
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  overflow-y: auto;
 }
 
 .nav-label {
@@ -161,8 +216,16 @@ const nav = [
   background: var(--app-accent);
 }
 
+.sidebar-foot {
+  flex-shrink: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--app-line-dark);
+}
+
 .gateway-card {
-  margin: 0 12px 12px;
   border-radius: var(--app-radius-xs);
   border: 1px solid var(--app-line-dark);
   background: var(--app-bg-muted);
@@ -179,6 +242,26 @@ const nav = [
   margin-top: 6px;
   font-size: 11px;
   color: var(--app-text-tertiary);
+}
+
+.settings-btn {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid transparent;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  padding: 8px 12px;
+  font-size: 14px;
+  color: var(--app-text-soft);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
 }
 
 .main {

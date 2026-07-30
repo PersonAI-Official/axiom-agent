@@ -1,0 +1,171 @@
+<script setup lang="ts">
+// 流式 Markdown 渲染：x-markdown-vue + 打字机增量层（移植自 person-ai-rust MarkdownContent）
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { MarkdownRenderer } from 'x-markdown-vue'
+import 'x-markdown-vue/style'
+import 'katex/dist/katex.min.css'
+
+const props = defineProps<{
+    markdown: string
+    animate?: boolean
+    streamChunkSize?: number
+    streamIntervalMs?: number
+}>()
+
+const sourceMarkdown = ref('')
+const renderedMarkdown = ref('')
+const isStreaming = ref(false)
+
+const chunkSize = computed(() => {
+    const value = Number(props.streamChunkSize)
+    if (!Number.isFinite(value) || value <= 0) return 12
+    return Math.floor(value)
+})
+
+const intervalMs = computed(() => {
+    const value = Number(props.streamIntervalMs)
+    if (!Number.isFinite(value) || value <= 0) return 60
+    return Math.floor(value)
+})
+
+let cursor = 0
+let timer: number | undefined
+let lastSourceMarkdown = ''
+
+const stopStreaming = () => {
+    if (timer != null) {
+        window.clearInterval(timer)
+        timer = undefined
+    }
+    isStreaming.value = false
+}
+
+const resetStreaming = () => {
+    stopStreaming()
+    cursor = 0
+    renderedMarkdown.value = ''
+}
+
+const appendNextChunk = () => {
+    if (cursor >= sourceMarkdown.value.length) {
+        stopStreaming()
+        return
+    }
+    const nextCursor = Math.min(cursor + chunkSize.value, sourceMarkdown.value.length)
+    renderedMarkdown.value += sourceMarkdown.value.slice(cursor, nextCursor)
+    cursor = nextCursor
+    if (cursor >= sourceMarkdown.value.length) {
+        stopStreaming()
+    }
+}
+
+const startStreaming = () => {
+    if (isStreaming.value) return
+    if (cursor >= sourceMarkdown.value.length) resetStreaming()
+    isStreaming.value = true
+    timer = window.setInterval(appendNextChunk, intervalMs.value)
+}
+
+const applyStaticMarkdown = (value: string) => {
+    stopStreaming()
+    sourceMarkdown.value = value
+    lastSourceMarkdown = value
+    renderedMarkdown.value = value
+    cursor = value.length
+}
+
+const syncAnimatedMarkdown = (next: string) => {
+    const normalized = next || ''
+    const previous = lastSourceMarkdown
+    const isAppendOnlyUpdate = normalized.startsWith(previous) && cursor <= previous.length
+
+    sourceMarkdown.value = normalized
+    lastSourceMarkdown = normalized
+
+    if (!normalized) {
+        resetStreaming()
+        return
+    }
+    if (!isAppendOnlyUpdate) {
+        resetStreaming()
+    }
+    if (cursor >= sourceMarkdown.value.length) {
+        renderedMarkdown.value = sourceMarkdown.value
+        stopStreaming()
+        return
+    }
+    startStreaming()
+}
+
+watch(
+    () => props.markdown,
+    (next) => {
+        if (!props.animate) {
+            applyStaticMarkdown(next || '')
+            return
+        }
+        syncAnimatedMarkdown(next || '')
+    },
+    { immediate: true }
+)
+
+watch(
+    () => props.animate,
+    (next) => {
+        if (!next) {
+            applyStaticMarkdown(sourceMarkdown.value)
+            return
+        }
+        syncAnimatedMarkdown(sourceMarkdown.value)
+    }
+)
+
+onBeforeUnmount(() => {
+    stopStreaming()
+})
+</script>
+
+<template>
+  <div class="markdown-content">
+    <MarkdownRenderer
+      class="markdown-body"
+      :markdown="animate ? renderedMarkdown : (markdown || '')"
+      :allow-html="false"
+      :enable-latex="true"
+      :sanitize="true"
+      :enable-breaks="true"
+      :enable-animate="Boolean(animate)"
+      :show-code-block-header="true"
+      :enable-shiki="true"
+      :shiki-theme="['github-light', 'github-dark']"
+      :enable-mermaid="true"
+    />
+  </div>
+</template>
+
+<style scoped lang="scss">
+.markdown-content {
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.6;
+
+  :deep(.markdown-body) {
+    background: transparent;
+    color: inherit;
+    font-size: inherit;
+
+    pre,
+    code {
+      font-family: var(--app-code-font-family);
+    }
+
+    > :first-child {
+      margin-top: 0;
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+  }
+}
+</style>

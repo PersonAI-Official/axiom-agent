@@ -123,52 +123,6 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
         </div>
     </section>
-    <section class="section-card">
-        <div class="section-title">巡检配置</div>
-        <div class="section-grid">
-            <el-form-item class="span-2 compact-switch">
-                <template #label>
-                    <span>启用定时巡检</span>
-                    <el-tooltip content="关闭后，所有定时巡检任务触发时将被跳过。" placement="top">
-                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                </template>
-                <el-switch
-                    :model-value="props.form.opsInspectionEnabled"
-                    @update:model-value="(value) => updateForm('opsInspectionEnabled', Boolean(value))"
-                />
-                <span class="inline-hint">关闭后定时巡检任务将不再执行</span>
-            </el-form-item>
-            <el-form-item>
-                <template #label>
-                    <span>巡检超时时间（分钟）</span>
-                    <el-tooltip content="单次巡检任务的最大执行时间，超过后自动终止，默认 30 分钟。" placement="top">
-                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                </template>
-                <el-input-number
-                    :model-value="props.form.opsInspectionTimeoutMin"
-                    :min="1"
-                    :step="5"
-                    style="width: 100%"
-                    @update:model-value="(value) => updateForm('opsInspectionTimeoutMin', value)"
-                />
-            </el-form-item>
-            <el-form-item class="span-2 compact-switch">
-                <template #label>
-                    <span>巡检异常自动告警</span>
-                    <el-tooltip content="开启后，巡检发现服务/主机异常时会自动写入告警表。" placement="top">
-                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                </template>
-                <el-switch
-                    :model-value="props.form.opsInspectionAutoAlert"
-                    @update:model-value="(value) => updateForm('opsInspectionAutoAlert', Boolean(value))"
-                />
-                <span class="inline-hint">发现异常自动写入 ops_alert 并联动排查</span>
-            </el-form-item>
-        </div>
-    </section>
 </template>
 
 <style scoped>

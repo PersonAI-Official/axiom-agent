@@ -71,6 +71,11 @@ const config = {
         opsInspectionEnabled,
         opsInspectionTimeoutMin,
         opsInspectionAutoAlert,
+        opsAlertCpuThreshold,
+        opsAlertMemoryThreshold,
+        opsAlertDiskThreshold,
+        opsAlertOfflineFailCount,
+        soulContent,
         params = {},
         config: _config = {}
     } = {}) {
@@ -86,6 +91,11 @@ const config = {
                 opsInspectionEnabled,
                 opsInspectionTimeoutMin,
                 opsInspectionAutoAlert,
+                opsAlertCpuThreshold,
+                opsAlertMemoryThreshold,
+                opsAlertDiskThreshold,
+                opsAlertOfflineFailCount,
+                soulContent,
             },
             ...params,
         })

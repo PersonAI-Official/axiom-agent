@@ -1,0 +1,142 @@
+<script setup lang="ts">
+import { QuestionFilled } from '@element-plus/icons-vue'
+import type { SettingsForm } from './useSettingsForm'
+
+const props = defineProps<{
+    form: SettingsForm
+}>()
+
+const emit = defineEmits<{
+    (e: 'update:form', patch: Partial<SettingsForm>): void
+}>()
+
+const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]) => {
+    emit('update:form', { [key]: value } as Partial<SettingsForm>)
+}
+</script>
+
+<template>
+    <section class="section-card">
+        <div class="section-title">巡检配置</div>
+        <div class="section-grid">
+            <el-form-item class="span-2 compact-switch">
+                <template #label>
+                    <span>启用定时巡检</span>
+                    <el-tooltip content="关闭后，所有定时巡检任务触发时将被跳过。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-switch
+                    :model-value="props.form.opsInspectionEnabled"
+                    @update:model-value="(value) => updateForm('opsInspectionEnabled', Boolean(value))"
+                />
+                <span class="inline-hint">关闭后定时巡检任务将不再执行</span>
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>巡检超时时间（分钟）</span>
+                    <el-tooltip content="单次巡检任务的最大执行时间，超过后自动终止，默认 30 分钟。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsInspectionTimeoutMin"
+                    :min="1"
+                    :step="5"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsInspectionTimeoutMin', value)"
+                />
+            </el-form-item>
+            <el-form-item class="span-2 compact-switch">
+                <template #label>
+                    <span>巡检异常自动告警</span>
+                    <el-tooltip content="开启后，巡检发现服务/主机异常时会自动写入告警表。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-switch
+                    :model-value="props.form.opsInspectionAutoAlert"
+                    @update:model-value="(value) => updateForm('opsInspectionAutoAlert', Boolean(value))"
+                />
+                <span class="inline-hint">发现异常自动写入 ops_alert 并联动排查</span>
+            </el-form-item>
+        </div>
+    </section>
+    <section class="section-card">
+        <div class="section-title">告警配置</div>
+        <div class="section-grid">
+            <el-form-item>
+                <template #label>
+                    <span>CPU 告警阈值（%）</span>
+                    <el-tooltip content="CPU 单次采样达到该百分比时触发 critical 告警，默认 90%。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertCpuThreshold"
+                    :min="0"
+                    :max="100"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertCpuThreshold', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>内存告警阈值（%）</span>
+                    <el-tooltip content="内存单次采样达到该百分比时触发 critical 告警，默认 85%。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertMemoryThreshold"
+                    :min="0"
+                    :max="100"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertMemoryThreshold', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>磁盘告警阈值（%）</span>
+                    <el-tooltip content="磁盘根分区采样达到该百分比时触发 warning 告警，默认 85%。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertDiskThreshold"
+                    :min="0"
+                    :max="100"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertDiskThreshold', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>主机失联判定失败次数</span>
+                    <el-tooltip content="连续采样失败达到该次数时判定主机失联（critical），默认 3 次。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertOfflineFailCount"
+                    :min="1"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertOfflineFailCount', value)"
+                />
+            </el-form-item>
+        </div>
+    </section>
+</template>
+
+<style scoped>
+.label-tip-icon {
+    margin-left: 4px;
+    color: var(--el-text-color-secondary);
+    cursor: help;
+    vertical-align: -2px;
+}
+</style>

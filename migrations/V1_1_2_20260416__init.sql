@@ -356,3 +356,18 @@ INSERT INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, 
 ('33', 'opsAlertOfflineFailCount', '3', '连续采样失败次数，达到判定主机失联', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('34', 'opsAnalyzeDebounceMin', '30', '告警自动排查防抖窗口（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('35', 'opsAnalyzeConcurrency', '2', '告警自动排查并发上限', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- 运维模式巡检配置项（合并自 V1_1_3_20260730__ops_inspection_config.sql）
+-- 新增定时巡检全局开关、执行超时、异常自动告警开关
+INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+('36', 'opsInspectionEnabled', 'true', '是否启用定时巡检', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('37', 'opsInspectionTimeoutMin', '30', '巡检任务执行超时时间（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('38', 'opsInspectionAutoAlert', 'true', '巡检发现异常时是否自动写入告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- 运维模式告警阈值配置项（合并自 V1_1_4_20260730__ops_alert_thresholds.sql）
+-- 注意：以上阈值配置键已存在于前面的初始数据中，此处 INSERT OR IGNORE 不会重复写入
+INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+('39', 'opsAlertCpuThreshold', '90', 'CPU告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('40', 'opsAlertMemoryThreshold', '85', '内存告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('41', 'opsAlertDiskThreshold', '85', '磁盘告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('42', 'opsAlertOfflineFailCount', '3', '连续采样失败次数，达到判定主机失联', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);

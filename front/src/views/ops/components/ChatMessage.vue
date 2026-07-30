@@ -11,6 +11,7 @@ import {
     ChevronRight,
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
+import MarkdownContent from './MarkdownContent.vue'
 import { riskMeta, execMeta, formatTime } from '../meta'
 import type { ChatMessage } from '../types'
 
@@ -77,9 +78,14 @@ async function copyCmd() {
         <span class="ops-mono-tag ops-text-faint">{{ formatTime(message.ts) }}</span>
       </div>
 
-      <!-- 文本内容 -->
+      <!-- 文本内容（助手消息按 Markdown 流式渲染，用户消息纯文本） -->
       <div class="bubble" :class="isUser ? 'bubble--user' : 'bubble--agent'">
-        {{ message.content }}
+        <MarkdownContent
+          v-if="!isUser"
+          :markdown="message.content"
+          :animate="!!message.streaming"
+        />
+        <template v-else>{{ message.content }}</template>
       </div>
 
       <!-- 命令审查卡 -->

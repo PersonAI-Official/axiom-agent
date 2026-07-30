@@ -167,6 +167,13 @@ export async function handleMockCommand<T = unknown>(
         } as unknown as T)
     case 'ops_chat_session_delete':
         return delay(true as unknown as T)
+    case 'ops_chat_session_archive':
+        return delay({
+            id: args?.id,
+            title: '新会话',
+            serverIds: [],
+            archived: (args?.archived as boolean) ?? false,
+        } as unknown as T)
     case 'ops_chat_session_bind_servers':
         return delay({
             id: args?.id,

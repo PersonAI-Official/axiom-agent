@@ -65,7 +65,6 @@ const form = ref({
     authType: 'password' as 'password' | 'privateKey',
     password: '',
     privateKey: '',
-    distro: 'Ubuntu 22.04 LTS',
     tags: '生产',
     location: '北京-A',
 })
@@ -394,16 +393,12 @@ async function reconnect(s: Server) {
           />
         </div>
         <div>
-          <label class="ops-mono-tag form-label">操作系统</label>
-          <input v-model="form.distro" class="ops-input ops-mono form-input" />
-        </div>
-        <div>
           <label class="ops-mono-tag form-label">标签（逗号分隔）</label>
           <input v-model="form.tags" class="ops-input ops-mono form-input" placeholder="生产,web,nginx" />
         </div>
         <div class="form-tip">
           <Plug :size="13" class="tip-icon" />
-          提交后将自动进行 SSH 连接测试与健康检查；密码/私钥仅存密钥表，不回显。
+          提交后将自动进行 SSH 连接测试，并自动识别操作系统与架构；密码/私钥仅存密钥表，不回显。
         </div>
         <div class="form-actions">
           <button class="ops-btn-ghost header-btn" @click="modalOpen = false">取消</button>

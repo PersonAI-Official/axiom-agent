@@ -6,6 +6,8 @@ import {
     MessageSquare,
     Zap,
     CornerDownLeft,
+    Search,
+    Archive,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -93,24 +95,53 @@ onMounted(() => {
       <div class="ops-card session-card">
         <div class="session-head">
           <span class="ops-mono-tag ops-text-muted">会话历史</span>
-          <button class="new-session-btn" @click="newSession">
-            <Plus :size="13" />
-          </button>
+          <div class="session-head-actions">
+            <button
+              class="head-icon-btn"
+              :class="{ 'head-icon-btn--active': chat.showArchived }"
+              :title="chat.showArchived ? '隐藏已归档' : '显示已归档'"
+              @click="chat.showArchived = !chat.showArchived"
+            >
+              <Archive :size="13" />
+            </button>
+            <button class="head-icon-btn head-icon-btn--accent" title="新建会话" @click="newSession">
+              <Plus :size="13" />
+            </button>
+          </div>
+        </div>
+        <div class="session-search">
+          <div class="session-search-inner">
+            <Search :size="12" class="session-search-icon" />
+            <input
+              v-model="chat.keyword"
+              class="ops-input ops-mono session-search-input"
+              placeholder="搜索会话…"
+            />
+          </div>
         </div>
         <div class="session-list">
           <button
-            v-for="s in chat.sessions"
+            v-for="s in chat.visibleSessions"
             :key="s.id"
             class="session-item"
-            :class="{ 'session-item--active': s.id === chat.currentId }"
+            :class="{
+              'session-item--active': s.id === chat.currentId,
+              'session-item--archived': s.archived,
+            }"
+            :title="s.archived ? '双击恢复会话' : '双击归档会话'"
             @click="chat.select(s.id)"
+            @dblclick="chat.toggleArchive(s.id)"
           >
             <div class="session-title-row">
               <MessageSquare :size="11" class="ops-text-faint" />
               <span class="ops-mono session-title">{{ s.title }}</span>
+              <Archive v-if="s.archived" :size="11" class="session-archive-icon" />
             </div>
             <span class="ops-mono-tag session-time">{{ formatTime(s.updatedAt) }}</span>
           </button>
+          <div v-if="!chat.visibleSessions.length" class="ops-mono-tag session-empty">
+            {{ chat.keyword ? '无匹配会话' : '暂无会话' }}
+          </div>
         </div>
       </div>
 
@@ -243,7 +274,13 @@ onMounted(() => {
   padding: 8px 12px;
 }
 
-.new-session-btn {
+.session-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.head-icon-btn {
   display: grid;
   place-items: center;
   width: 24px;
@@ -251,12 +288,51 @@ onMounted(() => {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--app-accent);
+  color: var(--app-text-tertiary);
   cursor: pointer;
 
   &:hover {
     background: var(--app-bg-hover);
   }
+
+  &--accent {
+    color: var(--app-accent);
+  }
+
+  &--active {
+    color: var(--app-accent);
+    background: rgba(var(--app-accent-rgb), 0.1);
+  }
+}
+
+.session-search {
+  padding: 8px 8px 0;
+}
+
+.session-search-inner {
+  position: relative;
+}
+
+.session-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--app-text-tertiary);
+  pointer-events: none;
+}
+
+.session-search-input {
+  height: 28px;
+  padding: 0 10px 0 28px;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.session-empty {
+  padding: 16px 0;
+  text-align: center;
+  color: var(--app-text-tertiary);
 }
 
 .session-list {
@@ -293,6 +369,15 @@ onMounted(() => {
       color: var(--app-accent);
     }
   }
+
+  &--archived {
+    opacity: 0.55;
+  }
+}
+
+.session-archive-icon {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
 }
 
 .session-title-row {

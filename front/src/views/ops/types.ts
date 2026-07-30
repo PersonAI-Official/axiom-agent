@@ -65,6 +65,8 @@ export interface ChatMessage {
   pending?: boolean
   /** 用户已确认，命令执行中 */
   confirmed?: boolean
+  /** 文本流式输出中（TEXT_MESSAGE_END 后清除） */
+  streaming?: boolean
   ts: number
 }
 
@@ -73,6 +75,8 @@ export interface ChatSession {
   id: string
   title: string
   serverIds: string[]
+  /** 已归档（列表默认隐藏，双击归档/恢复） */
+  archived?: boolean
   messages: ChatMessage[]
   updatedAt: number
 }

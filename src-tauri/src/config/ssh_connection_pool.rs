@@ -129,19 +129,17 @@ impl SshConnectionPool {
         })
     }
 
-    /// 连接测试：建立连接并识别系统发行版
+    /// 连接测试：建立连接并识别操作系统发行版与架构
     ///
     /// 连接/执行失败不返回 Err，而是 `ok=false` + `error`，便于调用方统一回写状态。
     pub async fn test_connection(&self, server_id: &str) -> Result<TestConnectionResult, String> {
         let started = Instant::now();
         match self
-            .exec(server_id, "uname -a; cat /etc/os-release 2>/dev/null")
+            .exec(server_id, "uname -sm; cat /etc/os-release 2>/dev/null")
             .await
         {
             Ok(result) if result.exit_code == 0 => {
-                let distro = parse_pretty_name(&result.stdout).unwrap_or_else(|| {
-                    result.stdout.lines().next().unwrap_or("").trim().to_string()
-                });
+                let distro = parse_os_info(&result.stdout);
                 Ok(TestConnectionResult {
                     ok: true,
                     latency_ms: started.elapsed().as_millis() as u64,
@@ -235,6 +233,23 @@ fn exec_on_session(session: &Session, command: &str) -> Result<(String, String, 
     Ok((stdout, stderr, exit_code))
 }
 
+/// 从 `uname -sm; cat /etc/os-release` 输出解析「发行版 + 架构」
+///
+/// 首行为 `uname -sm` 输出（如 `Linux x86_64`），其后为 os-release 内容；
+/// 系统名优先取 PRETTY_NAME，缺失时回退 uname 首行。
+fn parse_os_info(probe_output: &str) -> String {
+    let first_line = probe_output.lines().next().unwrap_or("").trim();
+    let arch = first_line.split_whitespace().nth(1).unwrap_or("");
+    let name = parse_pretty_name(probe_output)
+        .unwrap_or_else(|| first_line.split_whitespace().next().unwrap_or("").to_string());
+    match (name.is_empty(), arch.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => name,
+        (true, false) => arch.to_string(),
+        (false, false) => format!("{name} {arch}"),
+    }
+}
+
 /// 从 `cat /etc/os-release` 输出中解析 PRETTY_NAME
 fn parse_pretty_name(os_release: &str) -> Option<String> {
     for line in os_release.lines() {
@@ -257,5 +272,14 @@ mod tests {
         let output = "Linux prod-web-01 5.15.0 x86_64\nPRETTY_NAME=\"Ubuntu 22.04.3 LTS\"\nNAME=\"Ubuntu\"\n";
         assert_eq!(parse_pretty_name(output).as_deref(), Some("Ubuntu 22.04.3 LTS"));
         assert_eq!(parse_pretty_name("NAME=Debian"), None);
+    }
+
+    #[test]
+    fn test_parse_os_info() {
+        let output = "Linux x86_64\nPRETTY_NAME=\"Ubuntu 22.04.3 LTS\"\nNAME=\"Ubuntu\"\n";
+        assert_eq!(parse_os_info(output), "Ubuntu 22.04.3 LTS x86_64");
+        // 无 os-release（如 macOS / BSD）时回退 uname 首行
+        assert_eq!(parse_os_info("Darwin arm64"), "Darwin arm64");
+        assert_eq!(parse_os_info(""), "");
     }
 }
