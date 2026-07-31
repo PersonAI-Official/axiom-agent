@@ -5,7 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { OpsChatSession } from '@/api/moudels/ops'
 import { isMock } from '@/mock'
-import type { ChatMessage, ChatSession, ExecStatus, RiskLevel } from '../types'
+import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
 
@@ -85,6 +85,17 @@ function parseSessionTime(t?: string): number {
     return Number.isNaN(ms) ? Date.now() : ms
 }
 
+/** 工具调用参数 → 可读 JSON 字符串（渲染用，失败兜底为 String） */
+function formatToolArgs(args: unknown): string | undefined {
+    if (args === undefined || args === null) return undefined
+    if (typeof args === 'string') return args || undefined
+    try {
+        return JSON.stringify(args, null, 2)
+    } catch {
+        return String(args)
+    }
+}
+
 function toSession(vo: OpsChatSession): ChatSession {
     return {
         id: vo.id,
@@ -142,6 +153,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     const byConfirmId = new Map<string, MsgRef>()
     /** executorId（后台执行）→ 消息 */
     const byExecutorId = new Map<string, MsgRef>()
+    /** toolCallId（AGUI TOOL_CALL_*）→ 消息 */
+    const byToolCallId = new Map<string, MsgRef>()
     /** 每个会话最近一条文本消息 id（CHUNK/END 缺 messageId 时兜底） */
     const lastTextMsgId = new Map<string, string>()
 
@@ -167,6 +180,23 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             session.messages.push(msg)
         }
         lastTextMsgId.set(session.id, messageId)
+        session.updatedAt = Date.now()
+        return msg
+    }
+
+    /**
+     * 工具调用宿主消息：复用最近一条 agent 消息（当它已承载工具调用，
+     * 或是尚未收到文本的空占位），否则新建。避免把工具卡片塞到已有
+     * 文本总结下面，同时让连续多次工具调用聚合到同一条消息。
+     */
+    function ensureToolHostMessage(session: ChatSession): ChatMessage {
+        const last = session.messages[session.messages.length - 1]
+        if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content)) {
+            session.updatedAt = Date.now()
+            return last
+        }
+        const msg: ChatMessage = { id: uid(), role: 'agent', content: '', ts: Date.now() }
+        session.messages.push(msg)
         session.updatedAt = Date.now()
         return msg
     }
@@ -293,8 +323,55 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             session.updatedAt = Date.now()
             break
         }
+        case 'TOOL_CALL_START': {
+            const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : ''
+            if (!toolCallId) break
+            // 防御：同一 toolCallId 重复 START 不重复 push
+            const existing = byToolCallId.get(toolCallId)
+            if (existing) {
+                const existMsg = findMessage(existing)
+                if (existMsg?.toolCalls?.some((t) => t.id === toolCallId)) break
+            }
+            const name = typeof payload.toolCallName === 'string' ? payload.toolCallName : ''
+            const args = payload.toolArgs
+            const msg = ensureToolHostMessage(session)
+            if (!msg.toolCalls) msg.toolCalls = []
+            const tool: ToolCallInfo = {
+                id: toolCallId,
+                name,
+                args,
+                argsText: formatToolArgs(args),
+                status: 'running',
+                ts: Date.now(),
+            }
+            msg.toolCalls.push(tool)
+            byToolCallId.set(toolCallId, { sessionId: session.id, messageId: msg.id })
+            break
+        }
+        case 'TOOL_CALL_CHUNK': {
+            const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : ''
+            const ref_ = byToolCallId.get(toolCallId)
+            const msg = ref_ ? findMessage(ref_) : undefined
+            const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
+            if (tool) {
+                const delta = typeof payload.delta === 'string' ? payload.delta : ''
+                if (delta) tool.stream = (tool.stream ?? '') + delta
+            }
+            break
+        }
+        case 'TOOL_CALL_END': {
+            const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : ''
+            const ref_ = byToolCallId.get(toolCallId)
+            const msg = ref_ ? findMessage(ref_) : undefined
+            const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
+            if (tool) {
+                tool.result = typeof payload.result === 'string' ? payload.result : ''
+                tool.status = payload.success === false ? 'failed' : 'success'
+            }
+            break
+        }
         default:
-            // TOOL_CALL_* / REASONING_* 等不在运维对话页渲染
+            // REASONING_* 等不在运维对话页渲染
             break
         }
     }
@@ -469,6 +546,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         sessions.value = sessions.value.filter((s) => s.id !== id)
         for (const [k, v] of byConfirmId) if (v.sessionId === id) byConfirmId.delete(k)
         for (const [k, v] of byExecutorId) if (v.sessionId === id) byExecutorId.delete(k)
+        for (const [k, v] of byToolCallId) if (v.sessionId === id) byToolCallId.delete(k)
         for (const [k, v] of convToSession) if (v === id) convToSession.delete(k)
         lastTextMsgId.delete(id)
         if (expectingSessionId === id) expectingSessionId = ''

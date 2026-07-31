@@ -9,11 +9,13 @@ import {
     Check,
     Loader2,
     ChevronRight,
+    ChevronDown,
+    Wrench,
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
-import { riskMeta, execMeta, formatTime } from '../meta'
-import type { ChatMessage } from '../types'
+import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
+import type { ChatMessage, ToolCallStatus } from '../types'
 
 const props = defineProps<{
   message: ChatMessage
@@ -59,6 +61,35 @@ async function copyCmd() {
     /* ignore */
     }
 }
+
+// ---- 工具调用卡片 ----
+const toolStatusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> = {
+    running: { label: '执行中', tone: 'info' },
+    success: { label: '成功', tone: 'ok' },
+    failed: { label: '失败', tone: 'danger' },
+}
+
+const expandedTools = ref<number[]>([])
+function toggleTool(idx: number) {
+    const i = expandedTools.value.indexOf(idx)
+    if (i >= 0) expandedTools.value.splice(i, 1)
+    else expandedTools.value.push(idx)
+}
+function isToolExpanded(idx: number) {
+    return expandedTools.value.includes(idx)
+}
+
+const copiedTool = ref<number>(-1)
+async function copyToolResult(idx: number, text: string) {
+    if (!text) return
+    try {
+        await navigator.clipboard.writeText(text)
+        copiedTool.value = idx
+        setTimeout(() => (copiedTool.value = -1), 1500)
+    } catch {
+    /* ignore */
+    }
+}
 </script>
 
 <template>
@@ -79,13 +110,79 @@ async function copyCmd() {
       </div>
 
       <!-- 文本内容（助手消息按 Markdown 流式渲染，用户消息纯文本） -->
-      <div class="bubble" :class="isUser ? 'bubble--user' : 'bubble--agent'">
+      <div
+        v-if="message.content || isUser"
+        class="bubble"
+        :class="isUser ? 'bubble--user' : 'bubble--agent'"
+      >
         <MarkdownContent
           v-if="!isUser"
           :markdown="message.content"
           :animate="!!message.streaming"
         />
         <template v-else>{{ message.content }}</template>
+      </div>
+
+      <!-- 工具调用卡（AGUI TOOL_CALL_* 事件聚合：工具名 / 参数 / 结果） -->
+      <div v-if="message.toolCalls?.length" class="tool-calls">
+        <div
+          v-for="(tool, idx) in message.toolCalls"
+          :key="tool.id"
+          class="tool-card"
+          :class="`tool-card--${tool.status}`"
+        >
+          <button class="tool-head" type="button" @click="toggleTool(idx)">
+            <component
+              :is="isToolExpanded(idx) ? ChevronDown : ChevronRight"
+              :size="12"
+              class="tool-chev"
+            />
+            <Wrench :size="12" class="ops-tone-accent" />
+            <span class="ops-mono tool-name">{{ tool.name }}</span>
+            <span
+              class="ops-dot"
+              :class="[
+                `ops-dot--${toolStatusMeta[tool.status].tone}`,
+                { 'ops-animate-breathe': tool.status === 'running' },
+              ]"
+            />
+            <span
+              class="ops-mono-tag"
+              :class="`ops-tone-${toolStatusMeta[tool.status].tone}`"
+            >{{ toolStatusMeta[tool.status].label }}</span>
+          </button>
+          <div v-if="isToolExpanded(idx)" class="tool-body">
+            <div v-if="tool.argsText" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">参数</div>
+              <pre class="ops-mono tool-pre tool-pre--args">{{ tool.argsText }}</pre>
+            </div>
+            <div v-if="tool.result" class="tool-section">
+              <div class="tool-section-head">
+                <span class="ops-mono-tag ops-text-faint tool-section-label">结果</span>
+                <button
+                  class="copy-btn tool-copy-btn"
+                  type="button"
+                  @click="copyToolResult(idx, tool.result ?? '')"
+                >
+                  <component :is="copiedTool === idx ? Check : Copy" :size="11" />
+                  {{ copiedTool === idx ? '已复制' : '复制' }}
+                </button>
+              </div>
+              <pre class="ops-mono tool-pre">{{ tool.result }}</pre>
+            </div>
+            <div v-if="!tool.result && tool.stream" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">输出</div>
+              <pre class="ops-mono tool-pre tool-stream">{{ tool.stream }}</pre>
+            </div>
+            <div
+              v-if="tool.status === 'running' && !tool.stream && !tool.result"
+              class="tool-running"
+            >
+              <Loader2 :size="12" class="ops-animate-spin" />
+              正在执行…
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- 命令审查卡 -->
@@ -219,6 +316,122 @@ async function copyCmd() {
     color: var(--app-text-soft);
     border: 1px solid var(--app-line-dark);
   }
+}
+
+.tool-calls {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-card {
+  overflow: hidden;
+  border-radius: var(--app-radius-sm);
+  border: 1px solid var(--app-line-dark);
+  border-left: 3px solid var(--app-text-tertiary);
+  background: var(--app-white);
+
+  &--running {
+    border-left-color: var(--app-accent);
+  }
+
+  &--success {
+    border-left-color: var(--app-success, var(--app-accent));
+  }
+
+  &--failed {
+    border-left-color: var(--app-danger);
+  }
+}
+
+.tool-head {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: var(--app-bg-muted);
+  padding: 7px 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
+}
+
+.tool-chev {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+}
+
+.tool-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-accent);
+}
+
+.tool-body {
+  border-top: 1px solid var(--app-line);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tool-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tool-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tool-section-label {
+  font-size: 10px;
+}
+
+.tool-pre {
+  overflow-x: auto;
+  margin: 0;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--app-text-soft);
+  white-space: pre-wrap;
+  word-break: break-all;
+
+  &--args {
+    color: var(--app-text-secondary);
+  }
+}
+
+.tool-stream {
+  color: var(--app-text-tertiary);
+}
+
+.tool-running {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+}
+
+.tool-copy-btn {
+  padding: 2px 6px;
 }
 
 .cmd-card {

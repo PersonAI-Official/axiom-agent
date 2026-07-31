@@ -55,12 +55,33 @@ export interface ChatResult {
   status: ExecStatus
 }
 
+// 工具调用状态（AGUI TOOL_CALL_* 事件聚合）
+export type ToolCallStatus = "running" | "success" | "failed"
+
+// 工具调用信息（对应后端 crab-chatagent protocol.rs 的 TOOL_CALL_* 事件）
+export interface ToolCallInfo {
+  id: string // toolCallId
+  name: string // toolCallName
+  /** 原始参数（已脱敏 credential/password/privateKey） */
+  args?: unknown
+  /** 格式化后的参数 JSON 字符串（渲染用） */
+  argsText?: string
+  /** TOOL_CALL_END.result */
+  result?: string
+  status: ToolCallStatus
+  /** TOOL_CALL_CHUNK delta 累积的流式输出（END 之前展示） */
+  stream?: string
+  ts: number
+}
+
 export interface ChatMessage {
   id: string
   role: "user" | "agent"
   content: string
   command?: ChatCommand
   result?: ChatResult
+  /** AGUI TOOL_CALL_* 事件聚合的工具调用列表 */
+  toolCalls?: ToolCallInfo[]
   /** 命令待处理中（等待确认或执行中） */
   pending?: boolean
   /** 用户已确认，命令执行中 */
