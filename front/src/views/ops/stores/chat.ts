@@ -210,6 +210,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     function onAguiEvent(payload: AguiPayload) {
+        // 调试：控制台打印收到的 AGUI 事件原始内容
+        console.log('[agui-event]', payload)
         const type = typeof payload.type === 'string' ? payload.type : ''
         if (!type) return
         // 子智能体事件不在运维对话页展示

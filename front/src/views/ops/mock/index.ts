@@ -8,6 +8,7 @@ import type {
     QuickTemplate,
     ScheduleTask,
     BackupEntry,
+    KnowledgeGraph,
 } from '../types'
 
 // 服务器资产
@@ -418,3 +419,234 @@ export const mockBackupEntries: BackupEntry[] = [
       'maxmemory 12gb\nmaxmemory-policy allkeys-lru\nsave 900 1\nsave 300 10\nappendonly yes',
     },
 ]
+
+// 知识图谱记忆：智能体对运维环境的结构化记忆
+// 节点 = 实体（服务器/服务/问题/命令/配置/用户/概念），边 = 语义关系
+export const mockKnowledgeGraph: KnowledgeGraph = {
+    nodes: [
+        {
+            id: 'srv-web',
+            label: 'prod-web-01',
+            type: 'server',
+            description: '生产 Web 服务器，承载 nginx 反向代理与静态资源。',
+            properties: [
+                { key: 'IP', value: '10.20.3.11' },
+                { key: '系统', value: 'Ubuntu 22.04 LTS' },
+                { key: '位置', value: '北京-A' },
+                { key: '运行时长', value: '42d 6h' },
+            ],
+        },
+        {
+            id: 'srv-db',
+            label: 'prod-db-01',
+            type: 'server',
+            description: '生产数据库服务器，运行 PostgreSQL 主库。',
+            properties: [
+                { key: 'IP', value: '10.20.3.21' },
+                { key: '系统', value: 'Debian 12' },
+                { key: '位置', value: '北京-A' },
+                { key: '运行时长', value: '18d 2h' },
+            ],
+        },
+        {
+            id: 'srv-cache',
+            label: 'prod-cache-02',
+            type: 'server',
+            description: '生产缓存服务器，提供 Redis 热点缓存。',
+            properties: [
+                { key: 'IP', value: '10.20.3.31' },
+                { key: '系统', value: 'CentOS Stream 9' },
+                { key: '位置', value: '上海-B' },
+                { key: '运行时长', value: '62d 11h' },
+            ],
+        },
+        {
+            id: 'srv-k8s',
+            label: 'prod-k8s-node-03',
+            type: 'server',
+            description: '生产 Kubernetes 计算节点，承载容器化工作负载。',
+            properties: [
+                { key: 'IP', value: '10.20.4.23' },
+                { key: '系统', value: 'Rocky Linux 9' },
+                { key: '位置', value: '上海-B' },
+                { key: '运行时长', value: '31d 19h' },
+            ],
+        },
+        {
+            id: 'svc-nginx',
+            label: 'nginx',
+            type: 'service',
+            description: '反向代理与 Web 服务器，负责流量入口与负载均衡。',
+            properties: [
+                { key: '端口', value: '80 / 443' },
+                { key: '状态', value: 'running' },
+            ],
+        },
+        {
+            id: 'svc-pg',
+            label: 'PostgreSQL',
+            type: 'service',
+            description: '关系型数据库主服务，存储业务核心数据。',
+            properties: [
+                { key: '版本', value: '14' },
+                { key: '端口', value: '5432' },
+                { key: '状态', value: 'running' },
+            ],
+        },
+        {
+            id: 'svc-redis',
+            label: 'Redis',
+            type: 'service',
+            description: '内存缓存与键值存储，承接热点查询。',
+            properties: [
+                { key: '端口', value: '6379' },
+                { key: '策略', value: 'allkeys-lru' },
+                { key: '状态', value: 'running' },
+            ],
+        },
+        {
+            id: 'issue-mem',
+            label: '内存使用率过高',
+            type: 'issue',
+            description: 'prod-db-01 内存使用 88%，持续超阈值，Swap 已占用。',
+            properties: [
+                { key: '级别', value: 'critical' },
+                { key: '触发时间', value: '10 分钟前' },
+                { key: '当前值', value: '88%' },
+            ],
+        },
+        {
+            id: 'issue-disk',
+            label: '磁盘水位告警',
+            type: 'issue',
+            description: 'prod-k8s-node-03 的 /var 分区使用率达 82%。',
+            properties: [
+                { key: '级别', value: 'warning' },
+                { key: '触发时间', value: '1 小时前' },
+                { key: '当前值', value: '82%' },
+            ],
+        },
+        {
+            id: 'issue-slow',
+            label: '慢查询上升',
+            type: 'issue',
+            description: 'PostgreSQL 慢查询数量上升，超过 200/s。',
+            properties: [
+                { key: '级别', value: 'warning' },
+                { key: '触发时间', value: '30 分钟前' },
+                { key: '当前值', value: '>200/s' },
+            ],
+        },
+        {
+            id: 'cmd-vacuum',
+            label: 'VACUUM ANALYZE',
+            type: 'command',
+            description: '回收数据库死元组并更新统计信息，缓解膨胀与慢查询。',
+            properties: [
+                { key: '风险', value: 'medium' },
+                { key: '目标', value: 'prod-db-01' },
+                { key: '最近执行', value: '30 分钟前' },
+            ],
+        },
+        {
+            id: 'cmd-reload',
+            label: 'systemctl reload nginx',
+            type: 'command',
+            description: '平滑重载 nginx 配置，不中断现有连接。',
+            properties: [
+                { key: '风险', value: 'medium' },
+                { key: '目标', value: 'prod-web-01' },
+                { key: '最近执行', value: '2 小时前' },
+            ],
+        },
+        {
+            id: 'cfg-nginx',
+            label: 'nginx.conf',
+            type: 'config',
+            description: 'nginx 主配置，定义 worker、事件与 http 块。',
+            properties: [
+                { key: '路径', value: '/etc/nginx/nginx.conf' },
+                { key: '修改次数', value: '3' },
+            ],
+        },
+        {
+            id: 'cfg-pg',
+            label: 'postgresql.conf',
+            type: 'config',
+            description: 'PostgreSQL 主配置，含内存与连接参数。',
+            properties: [
+                { key: '路径', value: '/etc/postgresql/14/main/postgresql.conf' },
+                { key: 'shared_buffers', value: '8GB' },
+                { key: 'max_connections', value: '300' },
+            ],
+        },
+        {
+            id: 'cfg-redis',
+            label: 'redis.conf',
+            type: 'config',
+            description: 'Redis 配置，定义内存上限与淘汰策略。',
+            properties: [
+                { key: '路径', value: '/etc/redis/redis.conf' },
+                { key: 'maxmemory', value: '12gb' },
+                { key: '淘汰策略', value: 'allkeys-lru' },
+            ],
+        },
+        {
+            id: 'user-ops',
+            label: 'ops',
+            type: 'user',
+            description: '运维账号，拥有生产服务器 SSH 与执行权限。',
+            properties: [
+                { key: '角色', value: '运维工程师' },
+                { key: '权限', value: 'ssh / sudo' },
+            ],
+        },
+        {
+            id: 'concept-connpool',
+            label: '连接池 pgbouncer',
+            type: 'concept',
+            description: 'PostgreSQL 连接池中间件，复用连接以降低内存与慢查询压力。',
+            properties: [
+                { key: '关联服务', value: 'PostgreSQL' },
+                { key: '状态', value: 'running' },
+            ],
+        },
+        {
+            id: 'concept-slowopt',
+            label: '慢查询优化',
+            type: 'concept',
+            description: '通过 VACUUM、索引与连接池治理慢查询的知识沉淀。',
+            properties: [
+                { key: '手段', value: 'VACUUM / 索引 / 连接池' },
+                { key: '关联问题', value: '慢查询上升' },
+            ],
+        },
+    ],
+    edges: [
+        { source: 'srv-web', target: 'svc-nginx', type: 'runs', label: '运行' },
+        { source: 'srv-db', target: 'svc-pg', type: 'runs', label: '运行' },
+        { source: 'srv-cache', target: 'svc-redis', type: 'runs', label: '运行' },
+        { source: 'srv-k8s', target: 'svc-nginx', type: 'runs', label: '运行' },
+        { source: 'svc-nginx', target: 'svc-pg', type: 'depends', label: '依赖' },
+        { source: 'svc-nginx', target: 'svc-redis', type: 'depends', label: '依赖' },
+        { source: 'srv-db', target: 'issue-mem', type: 'triggers', label: '触发' },
+        { source: 'svc-pg', target: 'issue-slow', type: 'triggers', label: '触发' },
+        { source: 'srv-k8s', target: 'issue-disk', type: 'triggers', label: '触发' },
+        { source: 'issue-mem', target: 'issue-slow', type: 'relates', label: '相关' },
+        { source: 'user-ops', target: 'srv-web', type: 'owns', label: '归属' },
+        { source: 'user-ops', target: 'srv-db', type: 'owns', label: '归属' },
+        { source: 'user-ops', target: 'srv-cache', type: 'owns', label: '归属' },
+        { source: 'user-ops', target: 'srv-k8s', type: 'owns', label: '归属' },
+        { source: 'user-ops', target: 'cmd-vacuum', type: 'executes', label: '执行' },
+        { source: 'user-ops', target: 'cmd-reload', type: 'executes', label: '执行' },
+        { source: 'cmd-vacuum', target: 'srv-db', type: 'executes', label: '作用于' },
+        { source: 'cmd-reload', target: 'srv-web', type: 'executes', label: '作用于' },
+        { source: 'cfg-nginx', target: 'svc-nginx', type: 'configures', label: '配置' },
+        { source: 'cfg-pg', target: 'svc-pg', type: 'configures', label: '配置' },
+        { source: 'cfg-redis', target: 'svc-redis', type: 'configures', label: '配置' },
+        { source: 'concept-connpool', target: 'svc-pg', type: 'relates', label: '关联' },
+        { source: 'concept-connpool', target: 'issue-mem', type: 'relates', label: '关联' },
+        { source: 'concept-slowopt', target: 'issue-slow', type: 'relates', label: '关联' },
+        { source: 'concept-slowopt', target: 'cmd-vacuum', type: 'relates', label: '关联' },
+    ],
+}

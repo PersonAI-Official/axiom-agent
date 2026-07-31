@@ -137,6 +137,50 @@ export interface ScheduleTask {
 // 备份变更类型
 export type BackupChangeType = "added" | "modified" | "deleted"
 
+// 知识图谱节点类型
+export type KGNodeType =
+    | 'server'
+    | 'service'
+    | 'issue'
+    | 'command'
+    | 'config'
+    | 'user'
+    | 'concept'
+
+// 知识图谱边类型（语义关系）
+export type KGEdgeType =
+    | 'runs' // 服务器运行服务
+    | 'depends' // 服务依赖服务
+    | 'triggers' // 触发告警/问题
+    | 'executes' // 执行命令（用户→命令 / 命令→服务器）
+    | 'owns' // 归属（用户→服务器）
+    | 'configures' // 配置作用于服务/服务器
+    | 'relates' // 关联
+
+// 知识图谱节点
+export interface KGNode {
+    id: string
+    label: string
+    type: KGNodeType
+    description: string
+    /** 关联属性，详情面板以键值对展示 */
+    properties?: { key: string; value: string }[]
+}
+
+// 知识图谱边
+export interface KGEdge {
+    source: string
+    target: string
+    type: KGEdgeType
+    label?: string
+}
+
+// 知识图谱
+export interface KnowledgeGraph {
+    nodes: KGNode[]
+    edges: KGEdge[]
+}
+
 // 远程文件备份条目
 export interface BackupEntry {
   id: string // fileUuid

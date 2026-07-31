@@ -9,28 +9,42 @@ import {
     ScrollText,
     CircleDot,
     Settings,
+    Network,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
+import type serverAuthApi from '@/api/moudels/serverAuth'
 import type { OpsGatewayStatus } from '@/api/moudels/ops'
+import type { ServerAuthAccountInfo } from '@/api/moudels/serverAuth'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { parseMetricTime } from '../stores/servers'
 import { formatFullTime } from '../meta'
+import KnowledgeGraphDialog from './KnowledgeGraphDialog.vue'
 
 const emit = defineEmits<{
     (e: 'open-settings'): void
 }>()
 
 const opsNav = useOpsNavStore()
-const $api = apiList as { ops: typeof opsApi }
+const isGraphVisible = ref(false)
+const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi }
 
 const gateway = ref<OpsGatewayStatus | null>(null)
+const account = ref<ServerAuthAccountInfo | null>(null)
 
 const lastSampleText = computed(() =>
     gateway.value?.lastSampleTime
         ? `最近采样 ${formatFullTime(parseMetricTime(gateway.value.lastSampleTime))}`
         : '暂无采样数据'
 )
+
+// 当前登录用户名与头像首字母
+const userName = computed(() => account.value?.username || '未登录')
+const userInitial = computed(() => {
+    const name = account.value?.username?.trim()
+    if (!name) return 'U'
+    return name.charAt(0).toUpperCase()
+})
 
 async function refreshGateway() {
     try {
@@ -40,9 +54,19 @@ async function refreshGateway() {
     }
 }
 
+async function refreshAccount() {
+    try {
+        account.value = await $api.serverAuth.getAccountInfo()
+    } catch {
+        // 未登录或查询失败保持上一次状态
+        account.value = null
+    }
+}
+
 let gatewayTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
     refreshGateway()
+    refreshAccount()
     gatewayTimer = setInterval(refreshGateway, 60_000)
 })
 onUnmounted(() => {
@@ -85,8 +109,18 @@ const nav = [
         </button>
       </nav>
 
-      <!-- 底部：网关状态 + 系统配置 -->
+      <!-- 底部：当前用户 + 网关状态 + 图谱记忆 + 系统配置 -->
       <div class="sidebar-foot">
+        <div class="user-card">
+          <span class="user-avatar">{{ userInitial }}</span>
+          <div class="user-meta">
+            <span class="ops-mono user-name">{{ userName }}</span>
+            <span class="ops-mono-tag user-status">
+              <CircleDot :size="11" class="ops-tone-ok ops-animate-breathe" />
+              已登录
+            </span>
+          </div>
+        </div>
         <div class="gateway-card">
           <div class="gateway-status">
             <CircleDot :size="13" class="ops-tone-ok ops-animate-breathe" />
@@ -96,6 +130,10 @@ const nav = [
           </div>
           <div class="ops-mono gateway-addr">{{ lastSampleText }}</div>
         </div>
+        <button class="settings-btn" @click="isGraphVisible = true">
+          <Network :size="16" :stroke-width="1.75" />
+          <span>图谱记忆</span>
+        </button>
         <button class="settings-btn" @click="emit('open-settings')">
           <Settings :size="16" :stroke-width="1.75" />
           <span>系统配置</span>
@@ -109,6 +147,9 @@ const nav = [
         <router-view />
       </div>
     </main>
+
+    <!-- 图谱记忆弹窗 -->
+    <KnowledgeGraphDialog :open="isGraphVisible" @close="isGraphVisible = false" />
   </div>
 </template>
 
@@ -223,6 +264,56 @@ const nav = [
   flex-direction: column;
   gap: 8px;
   border-top: 1px solid var(--app-line-dark);
+}
+
+.user-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid var(--app-line-dark);
+  background: var(--app-bg-muted);
+  padding: 8px 10px;
+}
+
+.user-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: rgba(var(--app-accent-rgb), 0.12);
+  border: 1px solid rgba(var(--app-accent-rgb), 0.3);
+  color: var(--app-accent);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  user-select: none;
+}
+
+.user-meta {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.user-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--app-text-tertiary);
 }
 
 .gateway-card {
