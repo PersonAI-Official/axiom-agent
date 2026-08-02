@@ -459,7 +459,6 @@ async fn build_and_run_agent_cli(
         ops_exec_handler: ops_handlers.as_ref().map(|h| h.exec_handler()),
         ops_file_handler: ops_handlers.as_ref().map(|h| h.file_handler()),
         ops_backup_handler: ops_handlers.as_ref().map(|h| h.backup_handler()),
-        ops_service_cmd_handler: ops_handlers.as_ref().map(|h| h.service_cmd_handler()),
         skill_handler: None,
         permission_map: permissions_map.clone(),
     };
@@ -543,6 +542,8 @@ async fn build_and_run_agent_cli(
         kg_entities_mapper: data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: data.kg_relations_mapper.clone(),
+        skill_mapper: data.skill_mapper.clone(),
+        skill_resource_mapper: data.skill_resource_mapper.clone(),
         data_dir: data.data_dir.clone(),
         resource_dir: data.resource_dir.clone(),
     };

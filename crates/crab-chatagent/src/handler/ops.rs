@@ -477,27 +477,3 @@ pub struct OpsRemoteBackupEntryVo {
     /// 最近备份时间
     pub last_backup_time: String,
 }
-
-// ─── serviceCmd（常用系统命令） ───────────────────────────────
-
-/// 常用系统命令处理器（全部只读）
-///
-/// 提供常用只读系统命令（ls/ps/top/df/free/uptime/ss）的直接 SSH 执行能力，
-/// 不走 execCommand 的风险分级与确认流，适合简单常用的查询场景。
-pub trait OpsServiceCmdHandler: Send + Sync {
-    /// 在目标服务器执行只读系统命令，返回文本输出
-    ///
-    /// 实现方负责：服务器绑定校验 -> 服务器存在校验 -> SSH 执行 -> 输出截断。
-    ///
-    /// # 参数
-    /// - `server_id` - 目标服务器 ID
-    /// - `command` - 要执行的只读命令
-    ///
-    /// # 返回
-    /// 命令输出文本（截断至 64KB）
-    fn exec_readonly_command(
-        &self,
-        server_id: &str,
-        command: &str,
-    ) -> Result<String, String>;
-}

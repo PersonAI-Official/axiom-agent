@@ -31,6 +31,7 @@ use crab_storage::{
 use super::channel::{
     DesktopNotifier, NotifyChannel, NotifyChannelType, NotifyMessage, RelayNotifier,
 };
+use crate::config::relay_runtime::RelayRuntime;
 
 /// 事件 sink 类型（与 OpsHandlers 共用同一 app.emit 闭包）
 pub type NotifyEventSink = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
@@ -81,17 +82,21 @@ impl NotifyDispatcher {
         }
     }
 
-    /// 注入事件 sink（app.emit 闭包），同时下发到桌面与 Relay 渠道
+    /// 注入事件 sink（app.emit 闭包），下发到桌面渠道
     pub async fn set_event_sink(&self, sink: NotifyEventSink) {
-        self.desktop_notifier.set_event_sink(sink.clone()).await;
-        self.relay_notifier.set_event_sink(sink).await;
+        self.desktop_notifier.set_event_sink(sink).await;
+    }
+
+    /// 注入中继运行时（relay 渠道推送通道）
+    pub async fn set_relay_runtime(&self, runtime: Arc<RelayRuntime>) {
+        self.relay_notifier.set_relay_runtime(runtime).await;
     }
 
     /// 测试指定渠道（绕过限流/静默/聚合，直接发送一条测试通知）
     ///
     /// 供「通知设置」页面的测试按钮调用：按 `channel_type` 取已注册的渠道实现，
     /// 用传入的 `config_json` 发送一条测试消息，返回发送结果。
-    pub fn test_channel(
+    pub async fn test_channel(
         &self,
         channel_type: &str,
         config_json: &str,
@@ -115,7 +120,7 @@ impl NotifyDispatcher {
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string(),
         };
-        channel.send(config_json, &test_msg)
+        channel.send(config_json, &test_msg).await
     }
 
     /// 分发告警通知
@@ -255,7 +260,7 @@ impl NotifyDispatcher {
             match channel_impl {
                 Some(impl_arc) => {
                     let config_json = ch.config.as_deref().unwrap_or("");
-                    match impl_arc.send(config_json, &notify_msg) {
+                    match impl_arc.send(config_json, &notify_msg).await {
                         Ok(()) => {
                             self.write_log(
                                 Some(alert_id),
@@ -386,7 +391,7 @@ impl NotifyDispatcher {
     async fn should_suppress(
         &self,
         level: &str,
-        _server_id: &str,
+        server_id: &str,
         message: &str,
         channels: &[OpsNotifyChannelPo],
     ) -> Result<bool, String> {
@@ -411,7 +416,7 @@ impl NotifyDispatcher {
                 for ch in channels {
                     let count = self
                         .log_mapper
-                        .count_recent_critical_by_keyword(&ch.id, &keyword, suppress_min)
+                        .count_recent_critical_by_keyword(&ch.id, server_id, &keyword, suppress_min)
                         .await
                         .map_err(|e| e.to_string())?;
                     if count > 0 {
@@ -434,7 +439,7 @@ impl NotifyDispatcher {
                 for ch in channels {
                     let count = self
                         .log_mapper
-                        .count_recent_warning_by_channel(&ch.id, agg_min)
+                        .count_recent_warning_by_channel(&ch.id, server_id, agg_min)
                         .await
                         .map_err(|e| e.to_string())?;
                     if count > 0 {

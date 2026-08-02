@@ -7,6 +7,7 @@
  */
 
 import * as mock from './mockData'
+import { mockKnowledgeGraph } from '../views/ops/mock'
 
 /** 模拟异步延迟（ms），让 UI 有加载感 */
 const MOCK_DELAY = 150
@@ -280,6 +281,72 @@ export async function handleMockCommand<T = unknown>(
             totalServers: 3,
             lastSampleTime: mockUtcTime(Date.now()),
         } as unknown as T)
+
+        // ---- 知识图谱 ----
+    case 'ops_kg_graph': {
+        // 前端 mock → 后端 KgGraph 格式（properties → attributes）
+        const nodes = mockKnowledgeGraph.nodes.map((n) => ({
+            id: n.id,
+            label: n.label,
+            description: n.description,
+            type: n.type,
+            attributes: n.properties?.reduce(
+                (acc, p) => { acc[p.key] = p.value; return acc },
+                {} as Record<string, unknown>,
+            ),
+            createTime: mockUtcTime(Date.now() - Math.random() * 86400000),
+            updateTime: mockUtcTime(Date.now()),
+        }))
+        const edges = mockKnowledgeGraph.edges.map((e, i) => ({
+            id: `edge-${i}`,
+            source: e.source,
+            target: e.target,
+            label: e.label ?? e.type,
+        }))
+        return delay({ nodes, edges } as unknown as T)
+    }
+    case 'ops_kg_node_detail': {
+        const id = args?.id as string
+        const node = mockKnowledgeGraph.nodes.find((n) => n.id === id)
+        if (!node) return delay(null as unknown as T)
+        const neighbors = mockKnowledgeGraph.edges
+            .filter((e) => e.source === id || e.target === id)
+            .map((e) => {
+                const otherId = e.source === id ? e.target : e.source
+                const other = mockKnowledgeGraph.nodes.find((n) => n.id === otherId)
+                return other
+                    ? {
+                        node: {
+                            id: other.id,
+                            label: other.label,
+                            description: other.description,
+                            type: other.type,
+                            attributes: other.properties?.reduce(
+                                (acc, p) => { acc[p.key] = p.value; return acc },
+                                {} as Record<string, unknown>,
+                            ),
+                        },
+                        relationLabel: e.label ?? e.type,
+                        direction: e.source === id ? 'outgoing' : 'incoming',
+                    }
+                    : null
+            })
+            .filter(Boolean)
+        return delay({
+            node: {
+                id: node.id,
+                label: node.label,
+                description: node.description,
+                type: node.type,
+                attributes: node.properties?.reduce(
+                    (acc, p) => { acc[p.key] = p.value; return acc },
+                    {} as Record<string, unknown>,
+                ),
+            },
+            content: `${node.description}\n\n这是 ${node.label} 的完整排查记录全文（mock 数据）。`,
+            neighbors,
+        } as unknown as T)
+    }
 
         // ---- 兜底 ----
     default:

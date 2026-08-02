@@ -22,6 +22,7 @@ use crab_storage::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
+use super::notify::NotifyDispatcher;
 use super::ops_alert_analyzer::OpsAlertAnalyzer;
 use super::ssh_connection_pool::SshConnectionPool;
 
@@ -81,6 +82,8 @@ pub struct OpsMetricCollector {
     fail_counts: Mutex<HashMap<String, u32>>,
     /// 上次网络计数（server_id -> (rx_bytes, tx_bytes, 采样时刻)），用于差值算速率
     prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
+    /// 通知调度器（延迟注入：app_state 构造 notify_dispatcher 后回填）
+    notify_dispatcher: std::sync::Mutex<Option<Arc<NotifyDispatcher>>>,
 }
 
 impl OpsMetricCollector {
@@ -101,6 +104,43 @@ impl OpsMetricCollector {
             ops_alert_analyzer,
             fail_counts: Mutex::new(HashMap::new()),
             prev_net: Mutex::new(HashMap::new()),
+            notify_dispatcher: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// 注入通知调度器（app_state 构造 notify_dispatcher 后回填）
+    pub fn set_notify_dispatcher(&self, dispatcher: Arc<NotifyDispatcher>) {
+        let mut guard = self.notify_dispatcher.lock().unwrap();
+        *guard = Some(dispatcher);
+    }
+
+    /// 尝试分发告警通知（如果已注入调度器）
+    fn try_dispatch_alert(
+        &self,
+        alert_id: &str,
+        server_id: &str,
+        level: &str,
+        title: &str,
+        message: &str,
+    ) {
+        let dispatcher = {
+            let guard = self.notify_dispatcher.lock().unwrap();
+            guard.clone()
+        };
+        if let Some(dispatcher) = dispatcher {
+            let alert_id = alert_id.to_string();
+            let server_id = server_id.to_string();
+            let level = level.to_string();
+            let title = title.to_string();
+            let message = message.to_string();
+            let triggered_at = chrono::Local::now()
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            tokio::spawn(async move {
+                dispatcher
+                    .dispatch_alert(&alert_id, &server_id, &level, &title, &message, &triggered_at)
+                    .await;
+            });
         }
     }
 
@@ -434,12 +474,15 @@ impl OpsMetricCollector {
                 };
                 if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
                     tracing::warn!(server_id, error = %e, "[ops] 插入告警失败");
-                } else if auto_analyze {
-                    let analyzer = self.ops_alert_analyzer.clone();
-                    let alert_id = alert.id.clone();
-                    tokio::spawn(async move {
-                        analyzer.on_alert_created(alert_id).await;
-                    });
+                } else {
+                    self.try_dispatch_alert(&alert.id, server_id, level, keyword, &alert.message);
+                    if auto_analyze {
+                        let analyzer = self.ops_alert_analyzer.clone();
+                        let alert_id = alert.id.clone();
+                        tokio::spawn(async move {
+                            analyzer.on_alert_created(alert_id).await;
+                        });
+                    }
                 }
             }
         } else if let Err(e) = self
@@ -495,12 +538,15 @@ impl OpsMetricCollector {
             };
             if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
                 tracing::warn!(server_id, error = %e, "[ops] 插入失联告警失败");
-            } else if auto_analyze {
-                let analyzer = self.ops_alert_analyzer.clone();
-                let alert_id = alert.id.clone();
-                tokio::spawn(async move {
-                    analyzer.on_alert_created(alert_id).await;
-                });
+            } else {
+                self.try_dispatch_alert(&alert.id, server_id, "critical", "主机失联", &alert.message);
+                if auto_analyze {
+                    let analyzer = self.ops_alert_analyzer.clone();
+                    let alert_id = alert.id.clone();
+                    tokio::spawn(async move {
+                        analyzer.on_alert_created(alert_id).await;
+                    });
+                }
             }
         }
     }

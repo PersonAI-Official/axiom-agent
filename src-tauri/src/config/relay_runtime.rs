@@ -88,6 +88,24 @@ impl RelayRuntime {
         }
     }
 
+    /// 推送告警通知到已连接的移动端（通过 outbound 通道发送 JSON 消息）
+    pub async fn push_notification(&self, payload: serde_json::Value) -> Result<(), String> {
+        let tx = {
+            let inner = self.inner.lock().await;
+            if !inner.connected {
+                return Err("中继未连接".to_string());
+            }
+            inner
+                .outbound_tx
+                .clone()
+                .ok_or_else(|| "中继出站通道不可用".to_string())?
+        };
+        let json = serde_json::json!({ "type": "alert_notify", "data": payload }).to_string();
+        tx.send(json)
+            .await
+            .map_err(|e| format!("中继消息发送失败: {e}"))
+    }
+
     /// 启动中继连接（若已启用且已登录）
     pub async fn start(&self, app: tauri::AppHandle, run_data: AgentRunData) {
         let mut inner = self.inner.lock().await;
@@ -737,6 +755,8 @@ async fn handle_quest_new(
         kg_entities_mapper: run_data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: run_data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: run_data.kg_relations_mapper.clone(),
+        skill_mapper: run_data.skill_mapper.clone(),
+        skill_resource_mapper: run_data.skill_resource_mapper.clone(),
         data_dir: run_data.data_dir.clone(),
         resource_dir: run_data.resource_dir.clone(),
     };
@@ -981,6 +1001,8 @@ async fn handle_chat_send(
         kg_entities_mapper: run_data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: run_data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: run_data.kg_relations_mapper.clone(),
+        skill_mapper: run_data.skill_mapper.clone(),
+        skill_resource_mapper: run_data.skill_resource_mapper.clone(),
         data_dir: run_data.data_dir.clone(),
         resource_dir: run_data.resource_dir.clone(),
     };

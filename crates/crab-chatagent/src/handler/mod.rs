@@ -34,7 +34,7 @@ pub use ops::{
     OpsAlertVo, OpsAuditBriefVo, OpsBackupHandler, OpsClusterOverviewVo, OpsExecAcceptedVo,
     OpsExecHandler, OpsExecOutputVo, OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo,
     OpsMonitorHandler, OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsServerAddDto,
-    OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsServiceCmdHandler, OpsTestConnectionVo,
+    OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsTestConnectionVo,
     OpsTopConsumerVo,
 };
 pub use schedule::{ScheduleHandler, ScheduleTaskSaveDto, ScheduleTaskVo};

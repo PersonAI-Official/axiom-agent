@@ -200,7 +200,6 @@ pub fn build_mock_context() -> ToolBuildContext {
         ops_exec_handler: None,
         ops_file_handler: None,
         ops_backup_handler: None,
-        ops_service_cmd_handler: None,
         skill_handler: None,
         permission_map: HashMap::new(),
     }

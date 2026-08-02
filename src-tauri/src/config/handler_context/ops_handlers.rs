@@ -8,7 +8,6 @@
 //! - [`TauriOpsExecHandler`]      远程执行（风险分级 → 人工确认 → SSH 执行 → 审计）
 //! - [`TauriOpsFileHandler`]      远程文件（写/删前自动备份 → 确认流 → SSH → 审计）
 //! - [`TauriOpsBackupHandler`]    备份管理（本地索引查询 + 确认流恢复）
-//! - [`TauriOpsServiceCmdHandler`] 服务查询命令（静态 JSON 过滤）
 //!
 //! 所有方法为 sync 签名，内部经 `super::block_on_async` 桥接 async mapper 与 SSH 层。
 //! AGUI 事件经 [`OpsEventSink`] 抽象推送，4b2 注入真正的 app.emit 闭包；为 None 时跳过。
@@ -24,7 +23,7 @@ use crab_chatagent::handler::{
     OpsAlertVo, OpsAuditBriefVo, OpsBackupHandler, OpsClusterOverviewVo, OpsExecAcceptedVo,
     OpsExecHandler, OpsExecOutputVo, OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo,
     OpsMonitorHandler, OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsServerAddDto,
-    OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsServiceCmdHandler, OpsTestConnectionVo,
+    OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsTestConnectionVo,
     OpsTopConsumerVo,
 };
 use crab_storage::{
@@ -1899,34 +1898,6 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
     }
 }
 
-// ─── serviceCmd（常用系统命令，全部只读） ────────────────────
-
-pub struct TauriOpsServiceCmdHandler {
-    deps: Arc<OpsSharedDeps>,
-}
-
-impl TauriOpsServiceCmdHandler {
-    pub fn new(deps: Arc<OpsSharedDeps>) -> Self {
-        Self { deps }
-    }
-}
-
-impl OpsServiceCmdHandler for TauriOpsServiceCmdHandler {
-    fn exec_readonly_command(&self, server_id: &str, command: &str) -> Result<String, String> {
-        self.deps.authorize_server_id(server_id)?;
-        self.deps.server_po(server_id)?;
-        let result = block_on_async(self.deps.ssh_pool.exec(server_id, command))?;
-        if result.exit_code != 0 {
-            return Err(format!(
-                "远程命令执行失败 (exit={}): {}",
-                result.exit_code,
-                truncate_chars(result.stderr.trim(), 300)
-            ));
-        }
-        Ok(truncate_output(&result.stdout))
-    }
-}
-
 // ─── 集合体（挂 AppState，供 4b2 注入 ToolBuildContext） ─────
 
 pub struct OpsHandlers {
@@ -1936,7 +1907,6 @@ pub struct OpsHandlers {
     exec: Arc<TauriOpsExecHandler>,
     file: Arc<TauriOpsFileHandler>,
     backup: Arc<TauriOpsBackupHandler>,
-    service_cmd: Arc<TauriOpsServiceCmdHandler>,
 }
 
 impl OpsHandlers {
@@ -1947,7 +1917,6 @@ impl OpsHandlers {
             exec: Arc::new(TauriOpsExecHandler::new(deps.clone())),
             file: Arc::new(TauriOpsFileHandler::new(deps.clone())),
             backup: Arc::new(TauriOpsBackupHandler::new(deps.clone())),
-            service_cmd: Arc::new(TauriOpsServiceCmdHandler::new(deps.clone())),
             deps,
         }
     }
@@ -2006,9 +1975,6 @@ impl OpsHandlers {
         self.backup.restore_remote_backup_direct(file_uuid, version, intent)
     }
 
-    pub fn service_cmd_handler(&self) -> Arc<dyn OpsServiceCmdHandler> {
-        self.service_cmd.clone()
-    }
 }
 
 // ─── 测试 ────────────────────────────────────────────────────
@@ -2374,29 +2340,6 @@ mod tests {
         assert!(handler.query_logs("srv-1", "/var/log/a.log", None, Some("x | ls")).is_err());
         assert!(handler.list_remote_dir("srv-1", "/var/log > /tmp/x").is_err());
         assert!(handler.read_remote_file("no-such", "/etc/passwd").is_err());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ─── serviceCmd handler ─────────────────────────────────
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn service_cmd_exec_readonly_validates_server() {
-        let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
-        let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-        server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
-
-        let handler = TauriOpsServiceCmdHandler::new(deps.clone());
-
-        // 服务器不存在
-        let err = handler.exec_readonly_command("no-such", "ls").unwrap_err();
-        assert!(err.contains("服务器不存在"));
-
-        // 绑定校验：未绑定服务器时拒绝
-        deps.set_context(Some("q1".to_string()), "agent", Some(HashSet::new()));
-        let err = handler.exec_readonly_command("srv-1", "ls").unwrap_err();
-        assert!(err.contains("未绑定"));
-        deps.clear_context_if("q1");
-
         std::fs::remove_dir_all(&dir).ok();
     }
 

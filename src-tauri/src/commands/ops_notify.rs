@@ -66,13 +66,38 @@ pub async fn ops_notify_channel_create(
     state: State<'_, AppState>,
     req: CreateNotifyChannelRequest,
 ) -> Result<Res<crab_storage::OpsNotifyChannelPo>, AppError> {
+    // 输入校验
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::Business("渠道名称不能为空".into()));
+    }
+    let channel_type = req.channel_type.trim().to_string();
+    if !matches!(
+        channel_type.as_str(),
+        "desktop" | "webhook" | "email" | "relay"
+    ) {
+        return Err(AppError::Business(format!(
+            "未知渠道类型: {channel_type}（仅支持 desktop/webhook/email/relay）"
+        )));
+    }
+    if let Some(config) = &req.config {
+        if !config.trim().is_empty() {
+            serde_json::from_str::<serde_json::Value>(config)
+                .map_err(|e| AppError::Business(format!("配置 JSON 解析失败: {e}")))?;
+        }
+    }
+    let rate_limit = req.rate_limit_per_min.unwrap_or(10);
+    if rate_limit <= 0 {
+        return Err(AppError::Business("每分钟限流必须大于 0".into()));
+    }
+
     let po = crab_storage::OpsNotifyChannelPo {
         id: uuid::Uuid::new_v4().to_string(),
-        name: req.name.trim().to_string(),
-        channel_type: req.channel_type,
+        name,
+        channel_type,
         config: req.config,
         enabled: req.enabled.unwrap_or(true),
-        rate_limit_per_min: req.rate_limit_per_min.unwrap_or(10),
+        rate_limit_per_min: rate_limit,
         silent_periods: req.silent_periods,
         create_time: None,
         update_time: None,
@@ -145,6 +170,7 @@ pub async fn ops_notify_channel_test(
     state
         .notify_dispatcher
         .test_channel(&req.channel_type, config_json)
+        .await
         .map_err(AppError::Business)?;
     Ok(Res::ok(true))
 }

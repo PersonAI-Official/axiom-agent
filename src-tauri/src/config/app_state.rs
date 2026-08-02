@@ -281,6 +281,8 @@ impl AppState {
             ops_server_mapper.clone(),
             system_config_mapper.clone(),
         ));
+        // 回填通知调度器到指标采集器（告警产生时触发 dispatch_alert）
+        ops_metric_collector.set_notify_dispatcher(notify_dispatcher.clone());
         let ops_metric_aggregator = Arc::new(OpsMetricAggregator::new(
             ops_server_metric_mapper.clone(),
             ops_metric_hourly_mapper.clone(),
@@ -314,6 +316,9 @@ impl AppState {
             schedule_task_mapper: Arc::new(ScheduleTaskMapperImpl::new(db.clone())),
             short_term_memory_mapper: Arc::new(ShortTermMemoryMapperImpl::new(db.clone())),
             sub_agent_mapper: Arc::new(SubAgentMapperImpl::new(db.clone())),
+            skill_mapper: Arc::new(SkillMapperImpl::new(db.clone())),
+            skill_resource_mapper: Arc::new(SkillResourceMapperImpl::new(db.clone())),
+            skill_vec_mapper: Arc::new(SkillVecMapperImpl::new(db.clone())),
             system_config_mapper,
 
             ops_server_mapper,

@@ -127,6 +127,8 @@ async fn build_and_run_agent(
         kg_entities_mapper: data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: data.kg_relations_mapper.clone(),
+        skill_mapper: data.skill_mapper.clone(),
+        skill_resource_mapper: data.skill_resource_mapper.clone(),
         data_dir: data.data_dir.clone(),
         resource_dir: data.resource_dir.clone(),
     };
@@ -322,6 +324,10 @@ pub async fn build_chat_agent_only(
         app_metadata_mapper: data.app_metadata_mapper.clone(),
         embedding_model: embedding_model.clone(),
     })
+    .skill_extras(SkillExtras {
+        app_metadata_mapper: data.app_metadata_mapper.clone(),
+        embedding_model: embedding_model.clone(),
+    })
     .with_mappers(
         data.kg_entities_mapper.clone(),
         data.kg_entity_content_mapper.clone(),
@@ -332,6 +338,9 @@ pub async fn build_chat_agent_only(
         data.schedule_task_mapper.clone(),
         data.sub_agent_mapper.clone(),
         data.system_config_mapper.clone(),
+        data.skill_mapper.clone(),
+        data.skill_resource_mapper.clone(),
+        data.skill_vec_mapper.clone(),
     )
     .build();
 
@@ -394,8 +403,7 @@ pub async fn build_chat_agent_only(
         ops_exec_handler: ops_handlers.as_ref().map(|h| h.exec_handler()),
         ops_file_handler: ops_handlers.as_ref().map(|h| h.file_handler()),
         ops_backup_handler: ops_handlers.as_ref().map(|h| h.backup_handler()),
-        ops_service_cmd_handler: ops_handlers.as_ref().map(|h| h.service_cmd_handler()),
-        skill_handler: None,
+        skill_handler: Some(handler_context.skill_handler_arc()),
         permission_map: permissions_map,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);

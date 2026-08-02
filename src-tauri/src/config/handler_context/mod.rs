@@ -13,7 +13,7 @@ use crab_chatagent::handler::*;
 use crab_chatagent::{HandlerContext, MemoryOrganization};
 use crab_reactmodel::ToolPermissionType;
 
-use data_handlers::{TauriAgentConfigHandler, TauriScheduleHandler, TauriSubAgentHandler};
+use data_handlers::{TauriAgentConfigHandler, TauriScheduleHandler, TauriSkillHandler, TauriSubAgentHandler};
 use local_exec_handler::TauriToolLocalExecHandler;
 use memory_handlers::{TauriMemoryGraphHandler, TauriMemoryOriHandler, TauriMemoryShortHandler};
 

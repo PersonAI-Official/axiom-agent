@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crab_reactmodel::ToolPermissionType;
 use crab_storage::*;
 
-use super::data_handlers::{TauriAgentConfigHandler, TauriScheduleHandler, TauriSubAgentHandler};
+use super::data_handlers::{TauriAgentConfigHandler, TauriScheduleHandler, TauriSkillHandler, TauriSubAgentHandler};
 use super::local_exec_handler::TauriToolLocalExecHandler;
 use super::memory_handlers::{TauriMemoryGraphHandler, TauriMemoryOriHandler, TauriMemoryShortHandler};
 use super::{NoOpMemoryOrganization, TauriHandlerContext};
@@ -19,6 +19,7 @@ pub struct TauriHandlerContextBuilder {
     workspace: String,
     permission_map: HashMap<String, ToolPermissionType>,
     memory_graph_extras: Option<MemoryGraphExtras>,
+    skill_extras: Option<SkillExtras>,
     mappers: Option<MapperRefs>,
 }
 
@@ -58,6 +59,7 @@ impl TauriHandlerContextBuilder {
             workspace: String::new(),
             permission_map: HashMap::new(),
             memory_graph_extras: None,
+            skill_extras: None,
             mappers: None,
         }
     }
@@ -80,6 +82,11 @@ impl TauriHandlerContextBuilder {
     /// 注入记忆图谱的向量检索与 embedding 生成依赖
     pub fn memory_graph_extras(mut self, extras: MemoryGraphExtras) -> Self {
         self.memory_graph_extras = Some(extras);
+        self
+    }
+
+    pub fn skill_extras(mut self, extras: SkillExtras) -> Self {
+        self.skill_extras = Some(extras);
         self
     }
 

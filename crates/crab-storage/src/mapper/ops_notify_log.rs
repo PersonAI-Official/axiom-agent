@@ -23,17 +23,19 @@ pub trait OpsNotifyLogMapper: Send + Sync {
     async fn select_by_alert(&self, alert_id: &str) -> Result<Vec<OpsNotifyLogPo>>;
     /// 查询指定服务器同指标近 N 分钟内已发送的 critical 通知（抑制判定用）
     ///
-    /// 通过 alert_id 关联 ops_alert.message LIKE keyword 匹配同指标
+    /// 通过 alert_id 关联 ops_alert.message LIKE keyword 匹配同指标，按 server_id 隔离
     async fn count_recent_critical_by_keyword(
         &self,
         channel_id: &str,
+        server_id: &str,
         keyword: &str,
         minutes: i64,
     ) -> Result<i64>;
-    /// 查询指定渠道近 N 分钟内 warning 聚合窗口已发送的通知数
+    /// 查询指定服务器近 N 分钟内 warning 聚合窗口已发送的通知数（按 server_id 隔离）
     async fn count_recent_warning_by_channel(
         &self,
         channel_id: &str,
+        server_id: &str,
         minutes: i64,
     ) -> Result<i64>;
 }
@@ -126,10 +128,12 @@ impl OpsNotifyLogMapper for OpsNotifyLogMapperImpl {
     async fn count_recent_critical_by_keyword(
         &self,
         channel_id: &str,
+        server_id: &str,
         keyword: &str,
         minutes: i64,
     ) -> Result<i64> {
         let channel_id = channel_id.to_string();
+        let server_id = server_id.to_string();
         let keyword = format!("%{}%", keyword);
         let since = format!("-{} minutes", minutes);
         self.db
@@ -138,9 +142,9 @@ impl OpsNotifyLogMapper for OpsNotifyLogMapperImpl {
                     "SELECT COUNT(*) FROM ops_notify_log l \
                      LEFT JOIN ops_alert a ON l.alert_id = a.id \
                      WHERE l.channel_id = ? AND l.level = 'critical' AND l.status = 'success' \
-                     AND a.message LIKE ? \
+                     AND a.server_id = ? AND a.message LIKE ? \
                      AND l.send_time >= datetime('now', ?)",
-                    rusqlite::params![channel_id, keyword, since],
+                    rusqlite::params![channel_id, server_id, keyword, since],
                     |row| row.get(0),
                 )?;
                 Ok(count)
@@ -151,17 +155,21 @@ impl OpsNotifyLogMapper for OpsNotifyLogMapperImpl {
     async fn count_recent_warning_by_channel(
         &self,
         channel_id: &str,
+        server_id: &str,
         minutes: i64,
     ) -> Result<i64> {
         let channel_id = channel_id.to_string();
+        let server_id = server_id.to_string();
         let since = format!("-{} minutes", minutes);
         self.db
             .query(move |conn| {
                 let count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM ops_notify_log \
-                     WHERE channel_id = ? AND level = 'warning' AND status = 'success' \
-                     AND send_time >= datetime('now', ?)",
-                    rusqlite::params![channel_id, since],
+                    "SELECT COUNT(*) FROM ops_notify_log l \
+                     LEFT JOIN ops_alert a ON l.alert_id = a.id \
+                     WHERE l.channel_id = ? AND l.level = 'warning' AND l.status = 'success' \
+                     AND a.server_id = ? \
+                     AND l.send_time >= datetime('now', ?)",
+                    rusqlite::params![channel_id, server_id, since],
                     |row| row.get(0),
                 )?;
                 Ok(count)
@@ -283,10 +291,13 @@ mod tests {
         mapper.insert(&log_po("l3", "c1", "a1", "critical", "failed")).await.unwrap();
 
         // 关键字匹配 CPU 使用率的 critical 已发送通知
-        let count = mapper.count_recent_critical_by_keyword("c1", "CPU 使用率", 5).await.unwrap();
+        let count = mapper.count_recent_critical_by_keyword("c1", "srv-1", "CPU 使用率", 5).await.unwrap();
         assert_eq!(count, 1);
         // 不匹配的关键字
-        let count = mapper.count_recent_critical_by_keyword("c1", "内存使用率", 5).await.unwrap();
+        let count = mapper.count_recent_critical_by_keyword("c1", "srv-1", "内存使用率", 5).await.unwrap();
+        assert_eq!(count, 0);
+        // 不同服务器不匹配
+        let count = mapper.count_recent_critical_by_keyword("c1", "srv-2", "CPU 使用率", 5).await.unwrap();
         assert_eq!(count, 0);
     }
 }

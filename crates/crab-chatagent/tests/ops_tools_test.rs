@@ -7,7 +7,7 @@ use crab_chatagent::handler::{
     OpsAlertVo, OpsBackupHandler, OpsClusterOverviewVo, OpsExecAcceptedVo, OpsExecHandler,
     OpsExecOutputVo, OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo, OpsMonitorHandler,
     OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsServerAddDto, OpsServerDetailVo,
-    OpsServerHandler, OpsServerVo, OpsServiceCmdHandler, OpsTestConnectionVo,
+    OpsServerHandler, OpsServerVo, OpsTestConnectionVo,
 };
 use crab_chatagent::tools::*;
 use crab_chatmodel::FunctionTool;
@@ -343,35 +343,6 @@ impl OpsBackupHandler for MockOpsBackupHandler {
             intent.to_string(),
         ));
         Ok(())
-    }
-}
-
-struct MockOpsServiceCmdHandler {
-    calls: Mutex<Vec<(String, String)>>,
-}
-
-impl MockOpsServiceCmdHandler {
-    fn new() -> Self {
-        Self {
-            calls: Mutex::new(vec![]),
-        }
-    }
-}
-
-impl OpsServiceCmdHandler for MockOpsServiceCmdHandler {
-    fn exec_readonly_command(
-        &self,
-        server_id: &str,
-        command: &str,
-    ) -> Result<String, String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((server_id.to_string(), command.to_string()));
-        if server_id == "not-exist" {
-            return Err(format!("服务器不存在: {}", server_id));
-        }
-        Ok(format!("output of: {}", command))
     }
 }
 
@@ -797,90 +768,9 @@ async fn test_restore_remote_backup_passthrough() {
     assert_eq!(calls[0].2, "回滚误改配置");
 }
 
-// ─── serviceCmd 分类 ─────────────────────────────────────────
-
-#[tokio::test]
-async fn test_ls_tool_validates_and_passes_path() {
-    let handler = Arc::new(MockOpsServiceCmdHandler::new());
-    let tool = LsTool::new(handler.clone());
-
-    // 缺必填
-    assert!(!tool.execute(json!({})).await.success);
-
-    // 正常调用，默认 path=/
-    let result = tool.execute(json!({"serverId": "srv-01"})).await;
-    assert!(result.success);
-    assert!(result.result.contains("ls -la"));
-    let calls = handler.calls.lock().unwrap();
-    assert_eq!(calls[0].0, "srv-01");
-    assert!(calls[0].1.contains("/"));
-    drop(calls);
-
-    // 指定 path
-    let result = tool.execute(json!({"serverId": "srv-01", "path": "/var/log"})).await;
-    assert!(result.success);
-    assert!(handler.calls.lock().unwrap()[1].1.contains("/var/log"));
-
-    // 路径注入校验
-    let result = tool.execute(json!({"serverId": "srv-01", "path": "/etc;a"})).await;
-    assert!(!result.success);
-    assert!(result.result.contains("非法字符"));
-}
-
-#[tokio::test]
-async fn test_fixed_command_tools_pass_server_id() {
-    let handler = Arc::new(MockOpsServiceCmdHandler::new());
-
-    // ps
-    let tool = PsTool::new(handler.clone());
-    assert!(!tool.execute(json!({})).await.success);
-    let result = tool.execute(json!({"serverId": "srv-01"})).await;
-    assert!(result.success);
-    assert!(handler.calls.lock().unwrap()[0].1.contains("ps aux"));
-
-    // top
-    let tool = TopTool::new(handler.clone());
-    let result = tool.execute(json!({"serverId": "srv-01"})).await;
-    assert!(result.success);
-    assert!(handler.calls.lock().unwrap()[1].1.contains("top"));
-
-    // df
-    let tool = DfTool::new(handler.clone());
-    let result = tool.execute(json!({"serverId": "srv-01"})).await;
-    assert!(result.success);
-    assert!(handler.calls.lock().unwrap()[2].1.contains("df -h"));
-
-    // free
-    let tool = FreeTool::new(handler.clone());
-    let result = tool.execute(json!({"serverId": "srv-01"})).await;
-    assert!(result.success);
-    assert!(handler.calls.lock().unwrap()[3].1.contains("free -h"));
-
-    // uptime
-    let tool = UptimeTool::new(handler.clone());
-    let result = tool.execute(json!({"serverId": "srv-01"})).await;
-    assert!(result.success);
-    assert!(handler.calls.lock().unwrap()[4].1.contains("uptime"));
-
-    // ss
-    let tool = SsTool::new(handler.clone());
-    let result = tool.execute(json!({"serverId": "srv-01"})).await;
-    assert!(result.success);
-    assert!(handler.calls.lock().unwrap()[5].1.contains("ss -tlnp"));
-}
-
-#[tokio::test]
-async fn test_service_cmd_handler_error_passthrough() {
-    let handler = Arc::new(MockOpsServiceCmdHandler::new());
-    let tool = DfTool::new(handler.clone());
-    let result = tool.execute(json!({"serverId": "not-exist"})).await;
-    assert!(!result.success);
-    assert!(result.result.contains("服务器不存在"));
-}
-
 // ─── 分类装配 ────────────────────────────────────────────────
 
-const OPS_CATEGORY_IDS: [&str; 6] = ["server", "monitor", "exec", "file", "backup", "serviceCmd"];
+const OPS_CATEGORY_IDS: [&str; 5] = ["server", "monitor", "exec", "file", "backup"];
 
 fn fill_ops_handlers(ctx: &mut crab_chatagent::tools::ToolBuildContext) {
     ctx.ops_server_handler = Some(Arc::new(MockOpsServerHandler::default()));
@@ -888,19 +778,17 @@ fn fill_ops_handlers(ctx: &mut crab_chatagent::tools::ToolBuildContext) {
     ctx.ops_exec_handler = Some(Arc::new(MockOpsExecHandler::default()));
     ctx.ops_file_handler = Some(Arc::new(MockOpsFileHandler::default()));
     ctx.ops_backup_handler = Some(Arc::new(MockOpsBackupHandler::new(None)));
-    ctx.ops_service_cmd_handler = Some(Arc::new(MockOpsServiceCmdHandler::new()));
 }
 
 #[tokio::test]
 async fn test_metadata_contains_six_ops_categories() {
     let metadata = get_tool_categories_metadata();
-    let expected_tools: [(&str, &str, Vec<&str>); 6] = [
+    let expected_tools: [(&str, &str, Vec<&str>); 5] = [
         ("server", "服务器资产", vec!["listServers", "getServer", "addServer", "updateServer", "removeServer", "testConnection"]),
         ("monitor", "监控告警", vec!["queryMetrics", "getClusterOverview", "listAlerts", "reportAlert"]),
         ("exec", "远程执行", vec!["execCommand", "getExecOutput", "stopExec"]),
         ("file", "远程文件", vec!["readRemoteFile", "queryLogs", "listRemoteDir", "writeRemoteFile", "deleteRemoteFile"]),
         ("backup", "远程备份管理", vec!["listRemoteBackups", "getRemoteBackupContent", "restoreRemoteBackup"]),
-        ("serviceCmd", "常用系统命令", vec!["ls", "ps", "top", "df", "free", "uptime", "ss"]),
     ];
     for (id, name, tools) in expected_tools {
         let category = metadata
@@ -933,13 +821,12 @@ async fn test_build_categories_exposes_ops_with_handlers() {
     let mut ctx = build_mock_context();
     fill_ops_handlers(&mut ctx);
     let categories = build_tool_categories(&ctx);
-    let expected: [(&str, usize); 6] = [
+    let expected: [(&str, usize); 5] = [
         ("server", 6),
         ("monitor", 4),
         ("exec", 3),
         ("file", 5),
         ("backup", 3),
-        ("serviceCmd", 7),
     ];
     for (id, tool_count) in expected {
         let category = categories
@@ -956,7 +843,7 @@ async fn test_build_categories_partial_handler_only_exposes_that_category() {
     ctx.ops_exec_handler = Some(Arc::new(MockOpsExecHandler::default()));
     let categories = build_tool_categories(&ctx);
     assert!(categories.iter().any(|c| c.category_id == "exec"));
-    for id in ["server", "monitor", "file", "backup", "serviceCmd"] {
+    for id in ["server", "monitor", "file", "backup"] {
         assert!(
             !categories.iter().any(|c| c.category_id == id),
             "仅装配 exec handler 时不应暴露 {} 分类",

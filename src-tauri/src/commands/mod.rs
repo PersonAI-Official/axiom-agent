@@ -20,3 +20,4 @@ pub mod skin;
 pub mod updater;
 pub mod agent_config;
 pub mod agent_init;
+pub mod skill;

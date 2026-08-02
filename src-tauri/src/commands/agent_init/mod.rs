@@ -10,6 +10,7 @@
 pub(crate) mod embedding;
 pub(crate) mod graph;
 pub(crate) mod migration;
+pub(crate) mod skills;
 
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use crab_storage::*;
 
 pub use embedding::build_embedding_model;
 pub use embedding::{TauriEmbeddingProvider, ensure_embedder_identity};
+pub use skills::{SkillInitContext, initialize_builtin_skills, parse_skill_front_matter};
 
 /// 初始化上下文，聚合所有初始化所需的 mapper 和路径
 pub struct AgentInitContext {
@@ -27,6 +29,8 @@ pub struct AgentInitContext {
     pub kg_entities_mapper: Arc<dyn KgEntitiesMapper>,
     pub kg_entity_content_mapper: Arc<dyn KgEntityContentMapper>,
     pub kg_relations_mapper: Arc<dyn KgRelationsMapper>,
+    pub skill_mapper: Arc<dyn SkillMapper>,
+    pub skill_resource_mapper: Arc<dyn SkillResourceMapper>,
     pub data_dir: std::path::PathBuf,
     pub resource_dir: std::path::PathBuf,
 }
@@ -47,4 +51,13 @@ pub async fn initialize_agent(ctx: &AgentInitContext, embedding_model: Option<&E
 
     graph::initialize_graph(ctx, &now, embedding_model).await;
     migration::ensure_existing_agent_default_configs(ctx, &now).await;
+
+    // 内置技能初始化
+    let skill_ctx = SkillInitContext {
+        agent_id: &ctx.agent_id,
+        skill_mapper: &ctx.skill_mapper,
+        skill_resource_mapper: &ctx.skill_resource_mapper,
+        resource_dir: &ctx.resource_dir,
+    };
+    initialize_builtin_skills(&skill_ctx, &now).await;
 }

@@ -568,9 +568,10 @@ pub fn run() {
                 )));
                 state.ops_confirm_manager.cancel_all();
 
-                // 通知调度器注入事件 sink（桌面 / 中继渠道推送前端通知事件）
+                // 通知调度器注入事件 sink（桌面渠道）+ 中继运行时（relay 渠道）
                 let notify_app_handle = app.handle().clone();
                 let dispatcher = state.notify_dispatcher.clone();
+                let relay_runtime = state.relay_runtime.clone();
                 tauri::async_runtime::spawn(async move {
                     dispatcher
                         .set_event_sink(Arc::new(
@@ -581,6 +582,7 @@ pub fn run() {
                             },
                         ))
                         .await;
+                    dispatcher.set_relay_runtime(relay_runtime).await;
                 });
             }
 
@@ -809,6 +811,14 @@ pub fn run() {
             commands::relay::get_relay_config,
             commands::relay::update_relay_config,
             commands::relay::get_relay_status,
+            // 技能管理
+            commands::skill::page_skills,
+            commands::skill::list_skills,
+            commands::skill::get_skill_by_id,
+            commands::skill::create_skill,
+            commands::skill::update_skill,
+            commands::skill::update_skill_content,
+            commands::skill::delete_skill,
             // 检查更新
             commands::updater::get_app_version,
             commands::updater::check_update,

@@ -6,7 +6,7 @@
 //! - 记忆图谱只读检索（[`graph`]）
 //! - 定时任务管理（[`schedule`]）
 //! - 子智能体管理（[`sub_agent`]）
-//! - 服务器运维（[`ops_server`] / [`ops_monitor`] / [`ops_exec`] / [`ops_file`] / [`ops_backup`] / [`ops_service_cmd`]）
+//! - 服务器运维（[`ops_server`] / [`ops_monitor`] / [`ops_exec`] / [`ops_file`] / [`ops_backup`]）
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::handler::{
     EmbeddingProvider, MemoryGraphHandler, MemoryOriHandler, OpsBackupHandler, OpsExecHandler,
-    OpsFileHandler, OpsMonitorHandler, OpsServerHandler, OpsServiceCmdHandler, ScheduleHandler,
+    OpsFileHandler, OpsMonitorHandler, OpsServerHandler, ScheduleHandler,
     SubAgentChatHandler, SubAgentHandler,
 };
 
@@ -27,7 +27,6 @@ pub mod ops_exec;
 pub mod ops_file;
 pub mod ops_monitor;
 pub mod ops_server;
-pub mod ops_service_cmd;
 pub mod schedule;
 pub mod skill;
 pub mod sub_agent;
@@ -47,7 +46,6 @@ pub use ops_server::{
     AddServerTool, GetServerTool, ListServersTool, RemoveServerTool, TestConnectionTool,
     UpdateServerTool,
 };
-pub use ops_service_cmd::{DfTool, FreeTool, LsTool, PsTool, SsTool, TopTool, UptimeTool};
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
     UpdateScheduleTaskCronTool, UpdateScheduleTaskTool,
@@ -127,12 +125,6 @@ impl ToolCategoryType {
         description: "查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（listRemoteBackups, getRemoteBackupContent, restoreRemoteBackup）",
     };
 
-    pub const OPS_SERVICE_CMD: Self = Self {
-        category_id: "serviceCmd",
-        display_name: "常用系统命令",
-        description: "在目标服务器执行常用只读系统命令（ls/ps/top/df/free/uptime/ss），直接返回输出，不走风险分级与确认流",
-    };
-
     pub const SKILL_READ: Self = Self {
         category_id: "skillRead",
         display_name: "技能读取",
@@ -152,7 +144,6 @@ impl ToolCategoryType {
         Self::OPS_EXEC,
         Self::OPS_FILE,
         Self::OPS_BACKUP,
-        Self::OPS_SERVICE_CMD,
         Self::GRAPH_READ,
         Self::SUB_AGENT_WORK,
         Self::SCHEDULE_TASK_MANAGER,
@@ -168,7 +159,6 @@ impl ToolCategoryType {
             "exec" => 3,
             "file" => 4,
             "backup" => 5,
-            "serviceCmd" => 6,
             "graphRead" => 7,
             "subAgentWork" => 8,
             "scheduleTaskManager" => 9,
@@ -189,7 +179,6 @@ impl ToolCategoryType {
         "exec",
         "file",
         "backup",
-        "serviceCmd",
     ];
 }
 
@@ -277,8 +266,6 @@ pub struct ToolBuildContext {
     pub ops_file_handler: Option<Arc<dyn OpsFileHandler>>,
     /// 远程备份处理器（可选，运维模式备份管理工具）
     pub ops_backup_handler: Option<Arc<dyn OpsBackupHandler>>,
-    /// 服务查询命令处理器（可选，运维模式服务查询命令工具）
-    pub ops_service_cmd_handler: Option<Arc<dyn OpsServiceCmdHandler>>,
     /// 技能处理器（可选，技能管理工具）
     pub skill_handler: Option<Arc<dyn crate::handler::SkillHandler>>,
     /// 工具权限配置 Map
@@ -340,15 +327,6 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         categories.push(build_category(
             &ToolCategoryType::OPS_BACKUP,
             ops_backup::build_ops_backup_tools(ctx),
-            permission_map,
-        ));
-    }
-
-    // 服务查询命令工具
-    if ctx.ops_service_cmd_handler.is_some() {
-        categories.push(build_category(
-            &ToolCategoryType::OPS_SERVICE_CMD,
-            ops_service_cmd::build_ops_service_cmd_tools(ctx),
             permission_map,
         ));
     }
@@ -539,20 +517,6 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "listRemoteBackups", description: "查询远程文件备份历史（变更类型/时间/累计修改次数）；回答「这个文件之前改过吗、改过几次」类问题时使用" },
                 ToolMeta { name: "getRemoteBackupContent", description: "读取指定备份版本的内容（old = 变更前，new = 变更后；超过 200 行截断）" },
                 ToolMeta { name: "restoreRemoteBackup", description: "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆），经 4.5 人工确认流执行" },
-            ],
-        },
-        ToolCategoryMeta {
-            category_id: "serviceCmd",
-            category_name: "常用系统命令",
-            description: "在目标服务器执行常用只读系统命令（ls/ps/top/df/free/uptime/ss），直接返回输出，不走风险分级与确认流",
-            tools: vec![
-                ToolMeta { name: "ls", description: "列出远程服务器指定目录的内容（ls -la），查看文件与子目录列表" },
-                ToolMeta { name: "ps", description: "查看远程服务器进程列表（按 CPU 占用降序，前 30 条）" },
-                ToolMeta { name: "top", description: "查看远程服务器进程资源占用快照（top 快照模式前 20 行）" },
-                ToolMeta { name: "df", description: "查看远程服务器各挂载点磁盘使用情况（df -h）" },
-                ToolMeta { name: "free", description: "查看远程服务器内存与交换分区使用情况（free -h）" },
-                ToolMeta { name: "uptime", description: "查看远程服务器运行时间与平均负载" },
-                ToolMeta { name: "ss", description: "查看远程服务器 TCP 监听端口及所属进程（ss -tlnp）" },
             ],
         },
         ToolCategoryMeta {
