@@ -348,7 +348,7 @@ function setupCanvas() {
     if (!el) return
     width.value = el.clientWidth || 900
     height.value = el.clientHeight || 620
-    if (!simNodes.value.length) initLayout()
+    if (store.nodes.length) initLayout()
     ensureRunning()
     ro = new ResizeObserver(() => {
         const e = canvasRef.value
@@ -393,6 +393,17 @@ watch(selectedId, (id) => {
     if (id) store.loadNodeDetail(id)
     else store.clearDetail()
 })
+
+// 图谱数据变化时（搜索/重新加载）重新初始化布局
+watch(
+    () => store.nodes,
+    (nodes) => {
+        if (props.open && nodes.length) {
+            initLayout()
+            ensureRunning()
+        }
+    },
+)
 
 onBeforeUnmount(teardownCanvas)
 
@@ -546,6 +557,22 @@ function badgeStyle(type: string) {
                     <span class="kg-node-label">{{ item.kg.label }}</span>
                   </div>
                 </div>
+
+                <!-- 图谱加载遮罩 -->
+                <div v-if="store.loading" class="kg-canvas-loading">
+                  <Loader2 :size="20" class="ops-spin" />
+                  <span class="ops-text-faint">加载知识图谱…</span>
+                </div>
+
+                <!-- 空数据 / 错误提示 -->
+                <div v-else-if="!store.nodes.length && store.error" class="kg-canvas-loading">
+                  <TriangleAlert :size="20" class="ops-tone-danger" />
+                  <span class="ops-text-faint">{{ store.error }}</span>
+                </div>
+                <div v-else-if="!store.nodes.length" class="kg-canvas-loading">
+                  <Network :size="20" class="ops-text-faint" />
+                  <span class="ops-text-faint">暂无图谱数据</span>
+                </div>
               </div>
             </section>
 
@@ -572,6 +599,19 @@ function badgeStyle(type: string) {
                       <dd class="ops-mono">{{ p.value }}</dd>
                     </div>
                   </dl>
+                </div>
+
+                <!-- 节点全文（异步加载） -->
+                <div v-if="store.detailLoading" class="kg-section">
+                  <div class="ops-mono-tag kg-section-label">详情加载中…</div>
+                  <div class="kg-loading-row">
+                    <Loader2 :size="14" class="ops-spin" />
+                    <span class="ops-text-faint">正在拉取节点全文</span>
+                  </div>
+                </div>
+                <div v-else-if="store.nodeDetail?.content" class="kg-section">
+                  <div class="ops-mono-tag kg-section-label">全文内容</div>
+                  <div class="kg-content">{{ store.nodeDetail.content }}</div>
                 </div>
 
                 <div class="kg-section">
@@ -603,11 +643,11 @@ function badgeStyle(type: string) {
                   <p class="kg-empty-desc">节点表示运维环境中的实体，连线表示它们之间的语义关系</p>
                   <div class="kg-stats">
                     <div class="kg-stat">
-                      <span class="ops-mono kg-stat-num">{{ graph.nodes.length }}</span>
+                      <span class="ops-mono kg-stat-num">{{ store.nodes.length }}</span>
                       <span class="ops-mono-tag ops-text-faint">节点</span>
                     </div>
                     <div class="kg-stat">
-                      <span class="ops-mono kg-stat-num">{{ graph.edges.length }}</span>
+                      <span class="ops-mono kg-stat-num">{{ store.edges.length }}</span>
                       <span class="ops-mono-tag ops-text-faint">关系</span>
                     </div>
                   </div>
@@ -762,6 +802,29 @@ function badgeStyle(type: string) {
 
   &:active {
     cursor: grabbing;
+  }
+}
+
+.kg-canvas-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--app-bg-overlay, rgba(0, 0, 0, 0.2));
+  font-size: 12px;
+  z-index: 10;
+}
+
+.ops-spin {
+  animation: ops-spin 1s linear infinite;
+}
+
+@keyframes ops-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
@@ -1037,6 +1100,27 @@ function badgeStyle(type: string) {
   font-size: 20px;
   font-weight: 700;
   color: var(--app-accent);
+}
+
+.kg-loading-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.kg-content {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  background: var(--app-bg-soft, rgba(0, 0, 0, 0.04));
+  border-radius: 6px;
 }
 
 .ops-fade-enter-active,
