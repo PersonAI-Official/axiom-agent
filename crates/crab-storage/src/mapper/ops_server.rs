@@ -24,6 +24,14 @@ pub trait OpsServerMapper: Send + Sync {
     ) -> Result<()>;
     async fn delete(&self, id: &str) -> Result<()>;
     async fn count_group_by_status(&self) -> Result<Vec<(String, i64)>>;
+    /// 更新服务器通知渠道配置（channel_ids_json 为 JSON 数组字符串，空串表示继承全局）
+    async fn update_notify_channels(&self, id: &str, channel_ids_json: &str) -> Result<()>;
+    /// 批量移动服务器到指定分组，返回受影响行数
+    async fn batch_update_group(&self, server_ids: &[String], group_id: &str) -> Result<u64>;
+    /// 更新服务器环境标签
+    async fn update_env(&self, server_id: &str, env: &str) -> Result<()>;
+    /// 更新单个服务器所属分组
+    async fn update_group(&self, server_id: &str, group_id: &str) -> Result<()>;
 }
 
 /// 运维服务器资产 Mapper 实现
@@ -39,7 +47,7 @@ impl OpsServerMapperImpl {
 
 const SELECT_COLUMNS: &str =
     "id, name, host, port, username, auth_type, credential, distro, tags, location, \
-     status, last_connected_at, create_time, update_time";
+     status, last_connected_at, create_time, update_time, group_id, env, notify_channel_ids";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsServerPo> {
     Ok(OpsServerPo {
@@ -57,6 +65,9 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsServerPo> {
         last_connected_at: row.get(11)?,
         create_time: row.get(12)?,
         update_time: row.get(13)?,
+        group_id: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
+        env: row.get::<_, Option<String>>(15)?.unwrap_or_else(|| "unknown".to_string()),
+        notify_channel_ids: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
     })
 }
 
@@ -115,9 +126,9 @@ impl OpsServerMapper for OpsServerMapperImpl {
                 conn.execute(
                     "INSERT INTO ops_server (id, name, host, port, username, auth_type, \
                      credential, distro, tags, location, status, last_connected_at, \
-                     create_time, update_time) \
+                     create_time, update_time, group_id, env, notify_channel_ids) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?, ?, ?)",
                     rusqlite::params![
                         po.id,
                         po.name,
@@ -133,6 +144,9 @@ impl OpsServerMapper for OpsServerMapperImpl {
                         po.last_connected_at,
                         po.create_time,
                         po.update_time,
+                        po.group_id,
+                        po.env,
+                        po.notify_channel_ids,
                     ],
                 )?;
                 Ok(())
@@ -147,7 +161,8 @@ impl OpsServerMapper for OpsServerMapperImpl {
                 conn.execute(
                     "UPDATE ops_server SET name = ?, host = ?, port = ?, username = ?, \
                      auth_type = ?, credential = ?, distro = ?, tags = ?, location = ?, \
-                     status = ?, last_connected_at = ?, update_time = CURRENT_TIMESTAMP \
+                     status = ?, last_connected_at = ?, group_id = ?, env = ?, \
+                     notify_channel_ids = ?, update_time = CURRENT_TIMESTAMP \
                      WHERE id = ?",
                     rusqlite::params![
                         po.name,
@@ -161,6 +176,9 @@ impl OpsServerMapper for OpsServerMapperImpl {
                         po.location,
                         po.status,
                         po.last_connected_at,
+                        po.group_id,
+                        po.env,
+                        po.notify_channel_ids,
                         po.id,
                     ],
                 )?;
@@ -216,6 +234,68 @@ impl OpsServerMapper for OpsServerMapperImpl {
             })
             .await
     }
+
+    async fn update_notify_channels(&self, id: &str, channel_ids_json: &str) -> Result<()> {
+        let id = id.to_string();
+        let json = channel_ids_json.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_server SET notify_channel_ids = ?, update_time = CURRENT_TIMESTAMP \
+                     WHERE id = ?",
+                    rusqlite::params![json, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn batch_update_group(&self, server_ids: &[String], group_id: &str) -> Result<u64> {
+        let group_id = group_id.to_string();
+        let ids = server_ids.to_vec();
+        self.db
+            .query(move |conn| {
+                let mut total = 0u64;
+                for id in &ids {
+                    total += conn.execute(
+                        "UPDATE ops_server SET group_id = ?, update_time = CURRENT_TIMESTAMP \
+                         WHERE id = ?",
+                        rusqlite::params![group_id, id],
+                    )? as u64;
+                }
+                Ok(total)
+            })
+            .await
+    }
+
+    async fn update_env(&self, server_id: &str, env: &str) -> Result<()> {
+        let id = server_id.to_string();
+        let env = env.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_server SET env = ?, update_time = CURRENT_TIMESTAMP WHERE id = ?",
+                    rusqlite::params![env, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn update_group(&self, server_id: &str, group_id: &str) -> Result<()> {
+        let id = server_id.to_string();
+        let group_id = group_id.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_server SET group_id = ?, update_time = CURRENT_TIMESTAMP \
+                     WHERE id = ?",
+                    rusqlite::params![group_id, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -237,7 +317,10 @@ mod tests {
             `status` VARCHAR(20) NOT NULL DEFAULT 'offline',
             `last_connected_at` DATETIME,
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `group_id` VARCHAR(60) NOT NULL DEFAULT '',
+            `env` VARCHAR(20) NOT NULL DEFAULT 'unknown',
+            `notify_channel_ids` TEXT NOT NULL DEFAULT ''
         );
     "#;
 
@@ -257,6 +340,9 @@ mod tests {
             last_connected_at: None,
             create_time: None,
             update_time: None,
+            notify_channel_ids: String::new(),
+            group_id: String::new(),
+            env: "unknown".to_string(),
         }
     }
 
@@ -345,5 +431,29 @@ mod tests {
         assert_eq!(get("online"), 2);
         assert_eq!(get("warning"), 1);
         assert_eq!(get("offline"), 1);
+    }
+
+    #[tokio::test]
+    async fn test_update_group_and_env() {
+        let db = test_db().await;
+        let mapper = OpsServerMapperImpl::new(db);
+        mapper.insert(&server_po("srv-1", "web", "online")).await.unwrap();
+        mapper.insert(&server_po("srv-2", "db", "online")).await.unwrap();
+
+        let n = mapper
+            .batch_update_group(&["srv-1".to_string(), "srv-2".to_string()], "g1")
+            .await
+            .unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(mapper.get_by_id("srv-1").await.unwrap().unwrap().group_id, "g1");
+
+        mapper.update_env("srv-1", "prod").await.unwrap();
+        assert_eq!(mapper.get_by_id("srv-1").await.unwrap().unwrap().env, "prod");
+
+        mapper.update_notify_channels("srv-1", r#"["c1"]"#).await.unwrap();
+        assert_eq!(
+            mapper.get_by_id("srv-1").await.unwrap().unwrap().notify_channel_ids,
+            r#"["c1"]"#
+        );
     }
 }

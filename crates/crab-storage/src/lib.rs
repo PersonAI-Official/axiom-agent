@@ -22,26 +22,34 @@ pub use rusqlite::Connection;
 
 // 重新导出实体类型
 pub use entity::{
-    EntitiesVecPo, EventRecordPo,
-    KgEntityContentPo, KgEntityPo, KgRelationPo, OpsAlertPo, OpsAuditLogPo, OpsChatSessionPo,
-    OpsServerMetricPo, OpsServerPo, QuestInfoPo, RawMemoryPo, ScheduleTaskPo,
-    ShortTermMemoryPo, SubAgentPo, SystemConfigPo, VectorSearchResult,
+    EntitiesVecPo, EventRecordPo, KgEntityContentPo, KgEntityPo, KgRelationPo, OpsAlertPo,
+    OpsAuditLogPo, OpsChatSessionPo, OpsDynamicGroupRulePo, OpsFileSnapshotPo, OpsFileVersionPo,
+    OpsMetricDailyPo, OpsMetricHourlyPo, OpsNotifyChannelPo, OpsNotifyLogPo, OpsPredictionResultPo,
+    OpsReportPo, OpsServerGroupPo, OpsServerMetricPo, OpsServerPo, OpsServerStatusLogPo,
+    QuestInfoPo, RawMemoryPo, ScheduleTaskPo, ShortTermMemoryPo, SubAgentPo, SystemConfigPo,
+    VectorSearchResult,
 };
 
 // 重新导出 Mapper trait
 pub use mapper::{
     AppMetadataMapper, EntitiesVecMapper, EventRecordMapper, KgEntitiesMapper,
-    KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper,
-    OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsChatSessionMapper,
-    OpsServerMapper, OpsServerMetricMapper, QuestInfoMapper, RawMemoryMapper, ScheduleTaskMapper,
+    KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper, OpsAlertMapper,
+    OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsChatSessionMapper,
+    OpsDynamicGroupRuleMapper, OpsFileSnapshotMapper, OpsFileVersionMapper, OpsMetricDailyMapper,
+    OpsMetricHourlyMapper, OpsNotifyChannelMapper, OpsNotifyLogMapper, OpsPredictionResultMapper,
+    OpsReportMapper, OpsServerGroupMapper, OpsServerMapper, OpsServerMetricMapper,
+    OpsServerStatusLogMapper, QuestInfoMapper, RawMemoryMapper, ScheduleTaskMapper,
     ShortTermMemoryMapper, SubAgentMapper, SystemConfigMapper,
 };
 
 // 重新导出 Mapper 实现
 pub use mapper::{
-    AppMetadataMapperImpl, EntitiesVecMapperImpl, EventRecordMapperImpl,
-    KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl,
-    OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsChatSessionMapperImpl, OpsServerMapperImpl,
-    OpsServerMetricMapperImpl, QuestInfoMapperImpl, RawMemoryMapperImpl, ScheduleTaskMapperImpl,
+    AppMetadataMapperImpl, EntitiesVecMapperImpl, EventRecordMapperImpl, KgEntitiesMapperImpl,
+    KgEntityContentMapperImpl, KgRelationsMapperImpl, OpsAlertMapperImpl, OpsAuditLogMapperImpl,
+    OpsChatSessionMapperImpl, OpsDynamicGroupRuleMapperImpl, OpsFileSnapshotMapperImpl,
+    OpsFileVersionMapperImpl, OpsMetricDailyMapperImpl, OpsMetricHourlyMapperImpl,
+    OpsNotifyChannelMapperImpl, OpsNotifyLogMapperImpl, OpsPredictionResultMapperImpl,
+    OpsReportMapperImpl, OpsServerGroupMapperImpl, OpsServerMapperImpl, OpsServerMetricMapperImpl,
+    OpsServerStatusLogMapperImpl, QuestInfoMapperImpl, RawMemoryMapperImpl, ScheduleTaskMapperImpl,
     ShortTermMemoryMapperImpl, SubAgentMapperImpl, SystemConfigMapperImpl,
 };

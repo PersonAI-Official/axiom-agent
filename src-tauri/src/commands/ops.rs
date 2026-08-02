@@ -119,6 +119,9 @@ pub async fn ops_server_add(
         last_connected_at: None,
         create_time: Some(now.clone()),
         update_time: Some(now),
+        notify_channel_ids: String::new(),
+        group_id: String::new(),
+        env: "unknown".to_string(),
     };
     state.ops_server_mapper.insert(&po).await?;
 
@@ -305,6 +308,7 @@ pub struct OpsChatSessionVo {
     pub title: String,
     pub server_ids: Vec<String>,
     pub archived: bool,
+    pub is_favorite: bool,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
@@ -324,6 +328,7 @@ fn session_to_vo(po: &crab_storage::OpsChatSessionPo, quest: Option<&crab_storag
             .filter(|s| !s.is_empty())
             .collect(),
         archived: po.archived,
+        is_favorite: po.is_favorite,
         create_time: po
             .create_time
             .clone()
@@ -415,6 +420,7 @@ pub async fn ops_chat_session_create(
         title,
         server_ids: server_ids.join(","),
         archived: false,
+        is_favorite: false,
         create_time: Some(now.clone()),
         update_time: Some(now),
     };
@@ -470,6 +476,159 @@ pub async fn ops_chat_session_bind_servers(
     state.ops_chat_session_mapper.update(&po).await?;
     let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
     Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
+}
+
+/// 按关键词搜索运维会话（标题模糊匹配，收藏会话优先置顶）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_chat_session_search(
+    state: State<'_, AppState>,
+    keyword: String,
+) -> Result<Res<Vec<OpsChatSessionVo>>, AppError> {
+    let sessions = state.ops_chat_session_mapper.search(&keyword).await?;
+    let mut vos = Vec::with_capacity(sessions.len());
+    for po in &sessions {
+        let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+        vos.push(session_to_vo(po, quest.as_ref()));
+    }
+    Ok(Res::ok(vos))
+}
+
+/// 收藏/取消收藏运维会话（收藏会话在列表中置顶）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_session_set_favorite(
+    state: State<'_, AppState>,
+    id: String,
+    is_favorite: bool,
+) -> Result<Res<bool>, AppError> {
+    state
+        .ops_chat_session_mapper
+        .get_by_id(&id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
+    state
+        .ops_chat_session_mapper
+        .set_favorite(&id, is_favorite)
+        .await?;
+    Ok(Res::ok(true))
+}
+
+/// 导出运维会话为 Markdown（会话元数据 + 绑定服务器清单）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_chat_session_export(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Res<String>, AppError> {
+    let po = state
+        .ops_chat_session_mapper
+        .get_by_id(&id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
+    let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+
+    let title = if po.title.is_empty() {
+        quest.as_ref().map(|q| q.name.clone()).unwrap_or_default()
+    } else {
+        po.title.clone()
+    };
+
+    // 查询绑定服务器名称
+    let server_names: Vec<String> = po
+        .server_ids
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|sid| sid.clone())
+        .collect();
+    let mut server_lines = Vec::new();
+    for sid in &server_names {
+        let name = state
+            .ops_server_mapper
+            .get_by_id(sid)
+            .await
+            .ok()
+            .flatten()
+            .map(|s| s.name)
+            .unwrap_or_else(|| sid.clone());
+        server_lines.push(format!("- {} ({})", name, sid));
+    }
+
+    let create_time = po
+        .create_time
+        .clone()
+        .or_else(|| quest.and_then(|q| q.create_time.clone()))
+        .unwrap_or_default();
+    let archived = if po.archived { "已归档" } else { "正常" };
+    let favorite = if po.is_favorite { "⭐ 是" } else { "否" };
+
+    let mut md = String::new();
+    md.push_str(&format!("# {}\n\n", title));
+    md.push_str("| 属性 | 值 |\n");
+    md.push_str("| --- | --- |\n");
+    md.push_str(&format!("| 会话 ID | {} |\n", po.id));
+    md.push_str(&format!("| 创建时间 | {} |\n", create_time));
+    md.push_str(&format!("| 更新时间 | {} |\n", po.update_time.clone().unwrap_or_default()));
+    md.push_str(&format!("| 归档状态 | {} |\n", archived));
+    md.push_str(&format!("| 收藏 | {} |\n\n", favorite));
+
+    md.push_str("## 绑定服务器\n\n");
+    if server_lines.is_empty() {
+        md.push_str("_未绑定服务器_\n\n");
+    } else {
+        for line in &server_lines {
+            md.push_str(line);
+            md.push('\n');
+        }
+        md.push('\n');
+    }
+
+    md.push_str("---\n\n");
+    md.push_str("> 消息记录请于应用内查看\n");
+
+    Ok(Res::ok(md))
+}
+
+/// 加载运维会话历史事件（从 event_record 重放 AGUI 事件）
+///
+/// 返回按 sequence_no 正序的事件 payload 列表（已过滤子智能体事件），
+/// 前端据此重放 TEXT_MESSAGE_* / TOOL_CALL_* / REASONING_* 重建消息流。
+///
+/// - 用户输入：从 `RUN_STARTED.input.question` 提取（USER_MESSAGE 不作为独立
+///   AGUI 事件持久化，引擎仅把用户问题放入 RUN_STARTED.input）
+/// - CHUNK 类事件（TEXT_MESSAGE_CHUNK / REASONING_MESSAGE_CHUNK / TOOL_CALL_CHUNK）
+///   落库时已被过滤，完整内容由 CONTENT / END 承载
+/// - `ops_command_*` 确认卡事件经 Tauri emit 直推前端，不落 event_record，
+///   历史回放不含命令审查卡片
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_chat_history(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Res<Vec<serde_json::Value>>, AppError> {
+    state
+        .ops_chat_session_mapper
+        .get_by_id(&session_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
+    // select_by_quest_id 按 create_time DESC + sequence_no DESC 返回，反转为正序重放
+    let mut events = state
+        .event_record_mapper
+        .select_by_quest_id(&session_id, 5000)
+        .await?;
+    events.reverse();
+    let mut payloads = Vec::with_capacity(events.len());
+    for record in events {
+        let Some(json) = record.payload.as_ref() else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+            continue;
+        };
+        // 过滤子智能体事件（运维对话页仅展示主智能体消息）
+        if value.get("subAgent").is_some() {
+            continue;
+        }
+        payloads.push(value);
+    }
+    Ok(Res::ok(payloads))
 }
 
 /// 以运维助手驱动一次对话（复用 stream_chat 管线）：
@@ -682,6 +841,7 @@ pub(crate) async fn run_ops_agent_quest(
                 title,
                 server_ids: String::new(),
                 archived: false,
+                is_favorite: false,
                 create_time: Some(now.clone()),
                 update_time: Some(now),
             })

@@ -787,6 +787,9 @@ impl OpsServerHandler for TauriOpsServerHandler {
             last_connected_at: None,
             create_time: Some(now.clone()),
             update_time: Some(now),
+            notify_channel_ids: String::new(),
+            group_id: String::new(),
+            env: "unknown".to_string(),
         };
         block_on_async(self.deps.ops_server_mapper.insert(&po))
             .map_err(|e| format!("写入服务器资产失败: {e}"))?;
@@ -1097,6 +1100,7 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
             analysis: None,
             create_time: None,
             update_time: None,
+            resolved_at: None,
         };
         block_on_async(self.deps.ops_alert_mapper.insert(&alert))
             .map_err(|e| format!("插入告警失败: {e}"))?;
@@ -2167,6 +2171,9 @@ mod tests {
             last_connected_at: None,
             create_time: None,
             update_time: None,
+            notify_channel_ids: String::new(),
+            group_id: String::new(),
+            env: "unknown".to_string(),
         }
     }
 

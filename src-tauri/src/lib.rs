@@ -213,6 +213,17 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
 
     // 存量库幂等补列（init.sql 为单一基线，新增字段在此对老库生效）
     ensure_column(conn, "ops_chat_session", "archived", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "ops_chat_session", "is_favorite", "INTEGER NOT NULL DEFAULT 0")?;
+
+    // Sprint 1~3 运维增强：11 张新表（新库/老库均幂等执行）
+    let enhance_sql = include_str!("../../migrations/V1_1_3__ops_enhance.sql");
+    conn.execute_batch(enhance_sql)?;
+
+    // 存量库幂等补列（ops_server / ops_alert 新增字段）
+    ensure_column(conn, "ops_server", "group_id", "VARCHAR(60) NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "ops_server", "env", "VARCHAR(20) NOT NULL DEFAULT 'unknown'")?;
+    ensure_column(conn, "ops_server", "notify_channel_ids", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "ops_alert", "resolved_at", "DATETIME")?;
 
     Ok(())
 }
@@ -509,6 +520,22 @@ pub fn run() {
                 });
             }
 
+            // 3.2.2 Sprint 2~3 运维增强引擎：指标聚合 / 预测 / 报表（后台循环）
+            {
+                let aggregator = app_state.ops_metric_aggregator.clone();
+                tauri::async_runtime::spawn(async move {
+                    aggregator.run().await;
+                });
+                let prediction = app_state.ops_prediction_engine.clone();
+                tauri::async_runtime::spawn(async move {
+                    prediction.run().await;
+                });
+                let report = app_state.ops_report_engine.clone();
+                tauri::async_runtime::spawn(async move {
+                    report.run().await;
+                });
+            }
+
             app.manage(app_state);
             app_log("AppState 初始化完成");
 
@@ -526,6 +553,21 @@ pub fn run() {
                     },
                 )));
                 state.ops_confirm_manager.cancel_all();
+
+                // 通知调度器注入事件 sink（桌面 / 中继渠道推送前端通知事件）
+                let notify_app_handle = app.handle().clone();
+                let dispatcher = state.notify_dispatcher.clone();
+                tauri::async_runtime::spawn(async move {
+                    dispatcher
+                        .set_event_sink(Arc::new(
+                            move |name: &str, payload: serde_json::Value| {
+                                if let Err(e) = notify_app_handle.emit(name, &payload) {
+                                    tracing::warn!(event = name, error = %e, "[notify] 事件推送失败");
+                                }
+                            },
+                        ))
+                        .await;
+                });
             }
 
             // 3.3 若已启用移动端中继且已登录服务端，后台自动连接
@@ -649,6 +691,11 @@ pub fn run() {
             commands::ops::ops_chat_session_delete,
             commands::ops::ops_chat_session_archive,
             commands::ops::ops_chat_session_bind_servers,
+            commands::ops::ops_chat_session_search,
+            commands::ops::ops_session_set_favorite,
+            commands::ops::ops_chat_session_export,
+            // 会话历史回放（从 event_record 重放 AGUI 事件重建消息流）
+            commands::ops::ops_chat_history,
             commands::ops::ops_chat_send,
             commands::ops::ops_chat_confirm,
             commands::ops::ops_chat_cancel,
@@ -660,6 +707,52 @@ pub fn run() {
             commands::ops::ops_backup_content,
             commands::ops::ops_backup_restore,
             commands::ops::ops_gateway_status,
+            // 服务器运维模式 (ops: 通知通道 Sprint 1)
+            commands::ops_notify::ops_notify_channel_list,
+            commands::ops_notify::ops_notify_channel_create,
+            commands::ops_notify::ops_notify_channel_update,
+            commands::ops_notify::ops_notify_channel_set_enabled,
+            commands::ops_notify::ops_notify_channel_delete,
+            commands::ops_notify::ops_notify_channel_test,
+            commands::ops_notify::ops_notify_log_list,
+            commands::ops_notify::ops_notify_log_by_alert,
+            commands::ops_notify::ops_server_update_notify_channels,
+            // 服务器运维模式 (ops: 快捷操作面板 Sprint 1)
+            commands::ops_quick_action::ops_quick_action_list,
+            commands::ops_quick_action::ops_quick_action_save,
+            commands::ops_quick_action::ops_quick_action_delete,
+            commands::ops_quick_action::ops_quick_action_run,
+            commands::ops_quick_action::ops_quick_diagnose,
+            // 服务器运维模式 (ops: 服务器分组 Sprint 2)
+            commands::ops_server_group::ops_group_tree,
+            commands::ops_server_group::ops_group_save,
+            commands::ops_server_group::ops_group_delete,
+            commands::ops_server_group::ops_server_move_group,
+            commands::ops_server_group::ops_server_update_env,
+            commands::ops_server_group::ops_dynamic_rule_list,
+            commands::ops_server_group::ops_dynamic_rule_save,
+            commands::ops_server_group::ops_dynamic_rule_delete,
+            commands::ops_server_group::ops_dynamic_rule_refresh,
+            // 服务器运维模式 (ops: 预测分析 Sprint 2)
+            commands::ops_prediction::ops_prediction_list_by_metric,
+            commands::ops_prediction::ops_prediction_get,
+            commands::ops_prediction::ops_prediction_all,
+            commands::ops_prediction::ops_metric_hourly_series,
+            commands::ops_prediction::ops_metric_daily_series,
+            commands::ops_prediction::ops_prediction_run,
+            commands::ops_prediction::ops_metric_aggregate_now,
+            commands::ops_prediction::ops_analysis_capacity,
+            // 服务器运维模式 (ops: 文件版本控制 Sprint 3)
+            commands::ops_file_version::ops_file_snapshot,
+            commands::ops_file_version::ops_file_history,
+            commands::ops_file_version::ops_file_version_content,
+            commands::ops_file_version::ops_file_diff,
+            commands::ops_file_version::ops_file_rollback,
+            // 服务器运维模式 (ops: 报表与运营统计 Sprint 3)
+            commands::ops_report::ops_report_list,
+            commands::ops_report::ops_report_get,
+            commands::ops_report::ops_report_generate,
+            commands::ops_report::ops_report_export_excel,
             // 授权认证
             commands::server_auth::get_server_auth_status,
             commands::server_auth::get_bootstrap_status,

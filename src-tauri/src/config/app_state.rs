@@ -10,8 +10,12 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use super::chat_agent_registry::ChatAgentRegistry;
+use super::notify::NotifyDispatcher;
 use super::ops_alert_analyzer::OpsAlertAnalyzer;
+use super::ops_metric_aggregator::OpsMetricAggregator;
 use super::ops_metric_collector::OpsMetricCollector;
+use super::ops_prediction_engine::OpsPredictionEngine;
+use super::ops_report_engine::OpsReportEngine;
 use super::relay_runtime::RelayRuntime;
 use super::ssh_connection_pool::SshConnectionPool;
 
@@ -71,6 +75,19 @@ pub struct AppState {
     pub ops_chat_session_mapper: Arc<dyn OpsChatSessionMapper>,
     pub ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
 
+    // ==================== 运维增强 Mapper（Sprint 1~3）====================
+    pub ops_notify_channel_mapper: Arc<dyn OpsNotifyChannelMapper>,
+    pub ops_notify_log_mapper: Arc<dyn OpsNotifyLogMapper>,
+    pub ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
+    pub ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
+    pub ops_prediction_result_mapper: Arc<dyn OpsPredictionResultMapper>,
+    pub ops_report_mapper: Arc<dyn OpsReportMapper>,
+    pub ops_server_group_mapper: Arc<dyn OpsServerGroupMapper>,
+    pub ops_dynamic_group_rule_mapper: Arc<dyn OpsDynamicGroupRuleMapper>,
+    pub ops_file_version_mapper: Arc<dyn OpsFileVersionMapper>,
+    pub ops_file_snapshot_mapper: Arc<dyn OpsFileSnapshotMapper>,
+    pub ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
+
     // ==================== 运行时状态 ====================
 
     /// 应用数据根目录 (data/)
@@ -93,6 +110,15 @@ pub struct AppState {
 
     /// 告警联动排查器（§4.3：超阈值告警自动驱动运维智能体排查并回写结论）
     pub ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
+
+    /// 通知调度器（告警多渠道推送：桌面 / Webhook / 邮件 / 中继）
+    pub notify_dispatcher: Arc<NotifyDispatcher>,
+    /// 指标聚合器（小时级 / 日级聚合，预测与报表的数据源）
+    pub ops_metric_aggregator: Arc<OpsMetricAggregator>,
+    /// 预测引擎（趋势预测 + 异常检测 + 预测告警联动）
+    pub ops_prediction_engine: Arc<OpsPredictionEngine>,
+    /// 报表引擎（日报 / 周报 / 月报 + SLA + 操作热度）
+    pub ops_report_engine: Arc<OpsReportEngine>,
 
     /// 运维命令人工确认管理器（messageId -> 待确认命令，5 分钟超时自动取消）
     pub ops_confirm_manager: Arc<super::ops_confirm::OpsConfirmManager>,
@@ -219,6 +245,57 @@ impl AppState {
             ops_shared_deps,
         ));
 
+        // ─── Sprint 1~3 运维增强 mapper / 引擎 ───
+        let ops_notify_channel_mapper: Arc<dyn OpsNotifyChannelMapper> =
+            Arc::new(OpsNotifyChannelMapperImpl::new(db.clone()));
+        let ops_notify_log_mapper: Arc<dyn OpsNotifyLogMapper> =
+            Arc::new(OpsNotifyLogMapperImpl::new(db.clone()));
+        let ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper> =
+            Arc::new(OpsMetricHourlyMapperImpl::new(db.clone()));
+        let ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper> =
+            Arc::new(OpsMetricDailyMapperImpl::new(db.clone()));
+        let ops_prediction_result_mapper: Arc<dyn OpsPredictionResultMapper> =
+            Arc::new(OpsPredictionResultMapperImpl::new(db.clone()));
+        let ops_report_mapper: Arc<dyn OpsReportMapper> =
+            Arc::new(OpsReportMapperImpl::new(db.clone()));
+        let ops_server_group_mapper: Arc<dyn OpsServerGroupMapper> =
+            Arc::new(OpsServerGroupMapperImpl::new(db.clone()));
+        let ops_dynamic_group_rule_mapper: Arc<dyn OpsDynamicGroupRuleMapper> =
+            Arc::new(OpsDynamicGroupRuleMapperImpl::new(db.clone()));
+        let ops_file_version_mapper: Arc<dyn OpsFileVersionMapper> =
+            Arc::new(OpsFileVersionMapperImpl::new(db.clone()));
+        let ops_file_snapshot_mapper: Arc<dyn OpsFileSnapshotMapper> =
+            Arc::new(OpsFileSnapshotMapperImpl::new(db.clone()));
+        let ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper> =
+            Arc::new(OpsServerStatusLogMapperImpl::new(db.clone()));
+
+        let notify_dispatcher = Arc::new(NotifyDispatcher::new(
+            ops_notify_channel_mapper.clone(),
+            ops_notify_log_mapper.clone(),
+            ops_server_mapper.clone(),
+            system_config_mapper.clone(),
+        ));
+        let ops_metric_aggregator = Arc::new(OpsMetricAggregator::new(
+            ops_server_metric_mapper.clone(),
+            ops_metric_hourly_mapper.clone(),
+            ops_metric_daily_mapper.clone(),
+        ));
+        let ops_prediction_engine = Arc::new(OpsPredictionEngine::new(
+            ops_server_mapper.clone(),
+            ops_metric_daily_mapper.clone(),
+            ops_metric_hourly_mapper.clone(),
+            ops_prediction_result_mapper.clone(),
+            ops_alert_mapper.clone(),
+        ));
+        let ops_report_engine = Arc::new(OpsReportEngine::new(
+            ops_server_mapper.clone(),
+            ops_alert_mapper.clone(),
+            ops_audit_log_mapper.clone(),
+            ops_server_status_log_mapper.clone(),
+            ops_metric_daily_mapper.clone(),
+            ops_report_mapper.clone(),
+        ));
+
         Self {
             app_metadata_mapper: Arc::new(AppMetadataMapperImpl::new(db.clone())),
             entities_vec_mapper: Arc::new(EntitiesVecMapperImpl::new(db.clone())),
@@ -238,9 +315,24 @@ impl AppState {
             ops_alert_mapper,
             ops_chat_session_mapper: Arc::new(OpsChatSessionMapperImpl::new(db.clone())),
             ops_audit_log_mapper,
+            ops_notify_channel_mapper,
+            ops_notify_log_mapper,
+            ops_metric_hourly_mapper,
+            ops_metric_daily_mapper,
+            ops_prediction_result_mapper,
+            ops_report_mapper,
+            ops_server_group_mapper,
+            ops_dynamic_group_rule_mapper,
+            ops_file_version_mapper,
+            ops_file_snapshot_mapper,
+            ops_server_status_log_mapper,
             ops_confirm_manager,
             ops_executor_registry,
             ops_handlers,
+            notify_dispatcher,
+            ops_metric_aggregator,
+            ops_prediction_engine,
+            ops_report_engine,
 
             db,
             data_dir: data_dir.clone(),

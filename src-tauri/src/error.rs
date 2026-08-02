@@ -99,6 +99,12 @@ impl From<serde_json::Error> for AppError {
     }
 }
 
+impl From<rust_xlsxwriter::XlsxError> for AppError {
+    fn from(e: rust_xlsxwriter::XlsxError) -> Self {
+        AppError::Business(format!("Excel 导出失败: {e}"))
+    }
+}
+
 impl From<String> for AppError {
     fn from(s: String) -> Self {
         AppError::Business(s)

@@ -41,6 +41,9 @@ crab-reactmodel = { path = "../crates/crab-reactmodel" }
 crab-skin = { path = "../crates/crab-skin" }
 crab-embedding = { path = "../crates/crab-embedding" }
 crab-serverapi = { git = "https://gitee.com/pucong/person-ai-index-rust-sdk.git" }
+# Sprint 1~3 运维增强依赖
+sha2 = "0.10"
+rust_xlsxwriter = "0.79"
 
 [target.'cfg(windows)'.dependencies]
 # 仅 CLI 子命令附着父控制台（main.rs AttachConsole）使用

@@ -442,6 +442,7 @@ mod tests {
             analysis: None,
             create_time: Some("2026-07-29 10:30:00".to_string()),
             update_time: None,
+            resolved_at: None,
         }
     }
 
@@ -461,6 +462,9 @@ mod tests {
             last_connected_at: None,
             create_time: None,
             update_time: None,
+            notify_channel_ids: String::new(),
+            group_id: String::new(),
+            env: "unknown".to_string(),
         }
     }
 

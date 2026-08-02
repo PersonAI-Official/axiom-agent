@@ -68,8 +68,8 @@ fn map_version(row: &rusqlite::Row) -> rusqlite::Result<OpsFileVersionPo> {
         version: row.get(3)?,
         snapshot_id: row.get(4)?,
         size: row.get(5)?,
-        checksum: row.get(6)?,
-        message: row.get(7)?,
+        checksum: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+        message: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
         created_by: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
         created_at: row.get(9)?,
     })

@@ -18,6 +18,12 @@ export interface OpsServer {
     lastConnectedAt?: string
     createTime?: string
     updateTime?: string
+    /** 所属分组 ID（空=未分组） */
+    groupId: string
+    /** 环境标签 dev / staging / prod / unknown */
+    env: string
+    /** 通知渠道 ID 列表（JSON 数组字符串，空=继承全局） */
+    notifyChannelIds: string
 }
 
 /** SSH 连接测试结果 */
@@ -68,6 +74,8 @@ export interface OpsAlert {
     analysis?: string
     createTime?: string
     updateTime?: string
+    /** 恢复时间（SLA / MTTR 统计） */
+    resolvedAt?: string
 }
 
 export interface AddOpsServerPayload {
@@ -100,6 +108,7 @@ export interface OpsChatSession {
     title: string
     serverIds: string[]
     archived?: boolean
+    isFavorite?: boolean
     createTime?: string
     updateTime?: string
 }
@@ -178,6 +187,163 @@ export interface OpsGatewayStatus {
     lastSampleTime?: string
 }
 
+// ─── Sprint 1~3 运维增强类型 ─────────────────────────────────
+
+/** 通知渠道（与后端 OpsNotifyChannelPo 一致） */
+export interface OpsNotifyChannel {
+    id: string
+    name: string
+    /** desktop / webhook / email / relay */
+    channelType: string
+    /** 渠道配置 JSON 字符串 */
+    config?: string
+    enabled: boolean
+    rateLimitPerMin: number
+    /** 静默时段 JSON 字符串 */
+    silentPeriods?: string
+    createTime?: string
+    updateTime?: string
+}
+
+/** 创建通知渠道请求 */
+export interface CreateNotifyChannelPayload {
+    name: string
+    channelType: string
+    config?: string
+    enabled?: boolean
+    rateLimitPerMin?: number
+    silentPeriods?: string
+}
+
+/** 更新通知渠道请求 */
+export interface UpdateNotifyChannelPayload {
+    id: string
+    name?: string
+    channelType?: string
+    config?: string
+    enabled?: boolean
+    rateLimitPerMin?: number
+    silentPeriods?: string
+}
+
+/** 文件版本（与后端 FileVersionVo 一致） */
+export interface FileVersionVo {
+    id: string
+    serverId: string
+    filePath: string
+    version: number
+    snapshotId: string
+    size: number
+    checksum: string
+    message: string
+    createdBy: string
+    createdAt?: string
+}
+
+/** 文件快照请求 */
+export interface FileSnapshotRequest {
+    serverId: string
+    filePath: string
+    /** Base64 编码文件内容 */
+    contentBase64: string
+    message?: string
+    createdBy?: string
+}
+
+/** 文件 diff 请求 */
+export interface FileDiffRequest {
+    serverId: string
+    filePath: string
+    versionA: number
+    versionB: number
+}
+
+/** 文件 diff 结果 */
+export interface FileDiffResult {
+    versionA: number
+    versionB: number
+    diff: string
+    changed: boolean
+}
+
+/** 报表（与后端 ReportVo 一致） */
+export interface ReportVo {
+    id: string
+    type: string
+    periodStart: string
+    periodEnd: string
+    data?: ReportData
+    createdAt?: string
+}
+
+/** 报表数据（序列化进 data_json 的结构） */
+export interface ReportData {
+    overview: {
+        serverTotal: number
+        onlineCount: number
+        onlineRate: number
+        alertTotal: number
+        operationTotal: number
+    }
+    alertTrend: Record<string, number>
+    sla: Array<{
+        serverId: string
+        serverName: string
+        availability: number
+        alertCount: number
+        mttrMin?: number | null
+    }>
+    operationHeat: {
+        topCommands: Array<{ command: string; count: number }>
+        topAlertServers: Array<{ serverName: string; alertCount: number }>
+    }
+    healthRanking?: Array<{
+        serverId: string
+        serverName: string
+        healthScore: number
+        alertCount: number
+    }>
+}
+
+/** 指标序列点（小时/日聚合） */
+export interface MetricSeriesPoint {
+    label: string
+    avg: number
+    min: number
+    max: number
+    p95: number
+    sampleCount: number
+}
+
+/** 预测结果（与后端 OpsPredictionResultPo 一致） */
+export interface OpsPredictionResult {
+    id: string
+    serverId: string
+    metric: string
+    predictedAt?: string
+    trend: string
+    forecastDays?: number | null
+    confidence: number
+    detail?: string
+    createTime?: string
+}
+
+/** 容量建议项 */
+export interface CapacityItem {
+    serverId: string
+    serverName: string
+    metric: string
+    forecastDays: number
+    trend: string
+    confidence: number
+    suggestion: string
+}
+
+/** 容量建议 */
+export interface CapacityAdvice {
+    items: CapacityItem[]
+}
+
 const ops = {
     serverList(keyword?: string) {
         return invokeCommand<OpsServer[]>('ops_server_list', { keyword })
@@ -234,6 +400,22 @@ const ops = {
     chatSessionBindServers(id: string, serverIds: string[]) {
         return invokeCommand<OpsChatSession>('ops_chat_session_bind_servers', { id, serverIds })
     },
+    /** 按关键词搜索会话（标题模糊匹配，收藏置顶） */
+    async chatSessionSearch(keyword: string) {
+        return invokeCommand<OpsChatSession[]>('ops_chat_session_search', { keyword })
+    },
+    /** 收藏/取消收藏会话 */
+    async sessionSetFavorite(id: string, isFavorite: boolean) {
+        return invokeCommand<boolean>('ops_session_set_favorite', { id, isFavorite })
+    },
+    /** 导出会话为 Markdown */
+    async chatSessionExport(id: string) {
+        return invokeCommand<string>('ops_chat_session_export', { id })
+    },
+    /** 加载运维会话历史事件（按 sequence_no 正序，前端重放重建消息流） */
+    chatHistory(sessionId: string) {
+        return invokeCommand<unknown[]>('ops_chat_history', { sessionId })
+    },
     /** 发送运维对话消息（AGUI 事件流回推，listen 'agui-event' / 'ops_command_*'） */
     chatSend(sessionId: string, content: string) {
         return invokeCommand<void>('ops_chat_send', { sessionId, content })
@@ -274,6 +456,73 @@ const ops = {
     gatewayStatus() {
         return invokeCommand<OpsGatewayStatus>('ops_gateway_status')
     },
+    // ─── 通知渠道（Sprint 1）───
+    async notifyChannelList() {
+        return invokeCommand<OpsNotifyChannel[]>('ops_notify_channel_list')
+    },
+    async notifyChannelCreate(req: CreateNotifyChannelPayload) {
+        return invokeCommand<OpsNotifyChannel>('ops_notify_channel_create', { req })
+    },
+    async notifyChannelUpdate(req: UpdateNotifyChannelPayload) {
+        return invokeCommand<OpsNotifyChannel>('ops_notify_channel_update', { req })
+    },
+    async notifyChannelSetEnabled(id: string, enabled: boolean) {
+        return invokeCommand<boolean>('ops_notify_channel_set_enabled', { id, enabled })
+    },
+    async notifyChannelDelete(id: string) {
+        return invokeCommand<boolean>('ops_notify_channel_delete', { id })
+    },
+    async notifyChannelTest(req: { channelType: string; config?: string }) {
+        return invokeCommand<boolean>('ops_notify_channel_test', { req })
+    },
+    async serverUpdateNotifyChannels(id: string, channelIds: string[]) {
+        return invokeCommand<boolean>('ops_server_update_notify_channels', { id, channelIds })
+    },
+    // ─── 文件版本控制（Sprint 3）───
+    async fileSnapshot(req: FileSnapshotRequest) {
+        return invokeCommand<FileVersionVo>('ops_file_snapshot', { req })
+    },
+    async fileHistory(serverId: string, filePath: string, limit?: number) {
+        return invokeCommand<FileVersionVo[]>('ops_file_history', { serverId, filePath, limit })
+    },
+    async fileDiff(req: FileDiffRequest) {
+        return invokeCommand<FileDiffResult>('ops_file_diff', { req })
+    },
+    async fileRollback(versionId: string, message?: string) {
+        return invokeCommand<FileVersionVo>('ops_file_rollback', { versionId, message })
+    },
+    // ─── 报表（Sprint 3）───
+    async reportList(reportType: string, limit?: number) {
+        return invokeCommand<ReportVo[]>('ops_report_list', { reportType, limit })
+    },
+    async reportGet(id: string) {
+        return invokeCommand<ReportVo>('ops_report_get', { id })
+    },
+    async reportGenerate(reportType: string, date: string) {
+        return invokeCommand<ReportVo>('ops_report_generate', { reportType, date })
+    },
+    async reportExportExcel(id: string) {
+        return invokeCommand<string>('ops_report_export_excel', { id })
+    },
+    // ─── 预测分析（Sprint 2）───
+    async metricHourlySeries(serverId: string, metric: string, fromHour: string, toHour: string) {
+        return invokeCommand<MetricSeriesPoint[]>('ops_metric_hourly_series', { serverId, metric, fromHour, toHour })
+    },
+    async metricDailySeries(serverId: string, metric: string, fromDay: string, toDay: string) {
+        return invokeCommand<MetricSeriesPoint[]>('ops_metric_daily_series', { serverId, metric, fromDay, toDay })
+    },
+    async metricAggregateNow() {
+        return invokeCommand<boolean>('ops_metric_aggregate_now')
+    },
+    async predictionAll() {
+        return invokeCommand<OpsPredictionResult[]>('ops_prediction_all')
+    },
+    async predictionRun() {
+        return invokeCommand<boolean>('ops_prediction_run')
+    },
+    async analysisCapacity() {
+        return invokeCommand<CapacityAdvice>('ops_analysis_capacity')
+    }
 }
 
 export default ops

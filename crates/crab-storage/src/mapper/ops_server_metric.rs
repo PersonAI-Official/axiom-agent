@@ -22,6 +22,8 @@ pub trait OpsServerMetricMapper: Send + Sync {
     /// 删除超过 retention_hours 小时的旧指标记录
     async fn delete_expired(&self, retention_hours: i64) -> Result<u64>;
     async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
+    /// 查询全部服务器指定时间范围内的指标采样（聚合用，按 create_time 正序）
+    async fn select_all_time_range(&self, from: &str, to: &str) -> Result<Vec<OpsServerMetricPo>>;
 }
 
 /// 运维服务器指标采样 Mapper 实现
@@ -153,6 +155,34 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     rusqlite::params![server_id],
                 )?;
                 Ok(deleted as u64)
+            })
+            .await
+    }
+
+    async fn select_all_time_range(&self, from: &str, to: &str) -> Result<Vec<OpsServerMetricPo>> {
+        let from = from.to_string();
+        let to = to.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, server_id, cpu, memory, disk, net_in, net_out, load_avg, create_time \
+                     FROM ops_server_metric \
+                     WHERE create_time >= ? AND create_time <= ? ORDER BY create_time ASC",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![from, to], |row| {
+                    Ok(OpsServerMetricPo {
+                        id: row.get(0)?,
+                        server_id: row.get(1)?,
+                        cpu: row.get(2)?,
+                        memory: row.get(3)?,
+                        disk: row.get(4)?,
+                        net_in: row.get(5)?,
+                        net_out: row.get(6)?,
+                        load_avg: row.get(7)?,
+                        create_time: row.get(8)?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
     }

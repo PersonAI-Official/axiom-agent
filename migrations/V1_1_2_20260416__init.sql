@@ -220,7 +220,10 @@ CREATE TABLE IF NOT EXISTS `ops_server` (
     `status` VARCHAR(20) NOT NULL DEFAULT 'offline', -- online / warning / offline
     `last_connected_at` DATETIME,              -- 最近连接成功时间
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `group_id` VARCHAR(60) NOT NULL DEFAULT '',       -- 所属分组（空=未分组）
+    `env` VARCHAR(20) NOT NULL DEFAULT 'unknown',     -- 环境标签 dev/staging/prod/unknown
+    `notify_channel_ids` TEXT NOT NULL DEFAULT ''    -- 通知渠道ID列表(JSON数组字符串，空=继承全局)
 );
 
 CREATE INDEX IF NOT EXISTS `idx_ops_server_status` ON `ops_server` (`status`);
@@ -250,7 +253,8 @@ CREATE TABLE IF NOT EXISTS `ops_alert` (
     `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending', -- 智能体排查状态：pending / analyzing / done / failed / skipped（防抖跳过）
     `analysis` TEXT,                           -- 智能体排查结论（原因分析与建议）
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `resolved_at` DATETIME                            -- 恢复时间（SLA/MTTR 统计）
 );
 
 CREATE INDEX IF NOT EXISTS `idx_ops_alert_server` ON `ops_alert` (`server_id`, `resolved`);
@@ -261,6 +265,7 @@ CREATE TABLE IF NOT EXISTS `ops_chat_session` (
     `title` VARCHAR(300) NOT NULL DEFAULT '新会话',
     `server_ids` VARCHAR(2000) NOT NULL DEFAULT '', -- 目标服务器 id，逗号分隔
     `archived` INTEGER NOT NULL DEFAULT 0,       -- 是否已归档：0 否 / 1 是
+    `is_favorite` INTEGER NOT NULL DEFAULT 0,     -- 是否收藏：0 否 / 1 是
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );

@@ -3,7 +3,7 @@ export default [
         path: '/ops',
         name: 'ops',
         component: () => import('@/views/ops/OpsLayout.vue'),
-        redirect: '/ops/dashboard',
+        redirect: '/ops/chat',
         meta: {
             title: '服务器运维'
         },

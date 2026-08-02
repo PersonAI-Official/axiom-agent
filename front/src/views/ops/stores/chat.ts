@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
@@ -102,6 +102,7 @@ function toSession(vo: OpsChatSession): ChatSession {
         title: vo.title,
         serverIds: vo.serverIds ?? [],
         archived: vo.archived ?? false,
+        isFavorite: vo.isFavorite ?? false,
         messages: [],
         updatedAt: parseSessionTime(vo.updateTime ?? vo.createTime),
     }
@@ -122,19 +123,31 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         () => sessions.value.find((s) => s.id === currentId.value) ?? sessions.value[0]
     )
 
-    /** 会话历史列表：归档默认隐藏，关键词按标题过滤 */
+    /** 会话历史列表：归档默认隐藏，关键词按标题过滤，收藏置顶 */
     const visibleSessions = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
-        return sessions.value.filter((s) => {
-            if (!showArchived.value && s.archived) return false
-            if (kw && !s.title.toLowerCase().includes(kw)) return false
-            return true
-        })
+        return sessions.value
+            .filter((s) => {
+                if (!showArchived.value && s.archived) return false
+                if (kw && !s.title.toLowerCase().includes(kw)) return false
+                return true
+            })
+            .sort((a, b) => {
+                // 收藏置顶
+                const fa = a.isFavorite ? 1 : 0
+                const fb = b.isFavorite ? 1 : 0
+                if (fa !== fb) return fb - fa
+                // 其次按更新时间倒序
+                return b.updatedAt - a.updatedAt
+            })
     })
 
     let initPromise: Promise<void> | null = null
     let listenersStarted = false
     const unlisteners: UnlistenFn[] = []
+
+    /** 已加载历史消息的会话 ID（避免重复回放覆盖进行中的实时消息） */
+    const loadedSessions = new Set<string>()
 
     /** 最近一次 send 的会话：ops_command_* 事件不带 sessionId，新卡片路由到它 */
     let activeSessionId = ''
@@ -238,6 +251,163 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
         if (convId) convToSession.delete(convId)
         if (expectingSessionId === session.id) expectingSessionId = ''
+    }
+
+    /**
+     * 重放持久化的 AGUI 事件，重建会话消息流。
+     *
+     * 事件来源：event_record 表（CHUNK 类事件落库时已过滤），按 sequence_no 正序处理。
+     * - 用户消息：从 RUN_STARTED.input.question 提取（USER_MESSAGE 不作为独立
+     *   AGUI 事件持久化，引擎仅把用户问题放入 RUN_STARTED.input）
+     * - 助手文本：TEXT_MESSAGE_START/CONTENT/END 合并为单条消息
+     * - 思考：REASONING_START/END，纯思考占位在后续文本消息到来时合并（同 live 路径）
+     * - 工具调用：TOOL_CALL_START/END 聚合到宿主消息
+     * - ops_command_* 确认卡事件不落库，历史回放不含命令审查卡片
+     *
+     * 与 onAguiEvent 的区别：不设置 streaming/pending/isResponding 等运行态标志，
+     * 所有消息均为终态；不触碰 live 路由表（byToolCallId 等），避免影响进行中的运行。
+     */
+    function replayHistory(session: ChatSession, events: AguiPayload[]) {
+        const messages: ChatMessage[] = []
+        const textById = new Map<string, ChatMessage>()
+        const reasoningById = new Map<string, ChatMessage>()
+        const toolHostById = new Map<string, ChatMessage>()
+
+        const tsOf = (p: AguiPayload): number => {
+            const t = typeof p.timestamp === 'string' ? p.timestamp : ''
+            if (t) {
+                const ms = Date.parse(t)
+                if (!Number.isNaN(ms)) return ms
+            }
+            return Date.now()
+        }
+        const strVal = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+        for (const p of events) {
+            if (p.subAgent) continue
+            const vis = typeof p.visibility === 'string' ? p.visibility.toUpperCase() : ''
+            if (vis === 'HIDDEN') continue
+            const type = typeof p.type === 'string' ? p.type : ''
+            switch (type) {
+            case 'RUN_STARTED': {
+                const input = p.input as { question?: unknown } | undefined
+                const q = typeof input?.question === 'string' ? input.question : ''
+                if (q) {
+                    messages.push({ id: uid(), role: 'user', content: q, ts: tsOf(p) })
+                }
+                break
+            }
+            case 'REASONING_START': {
+                const messageId = strVal(p.messageId) || uid()
+                const msg: ChatMessage = {
+                    id: messageId,
+                    role: 'agent',
+                    content: '',
+                    reasoning: '',
+                    ts: tsOf(p),
+                }
+                messages.push(msg)
+                reasoningById.set(messageId, msg)
+                break
+            }
+            case 'REASONING_END': {
+                const messageId = strVal(p.messageId)
+                const msg = messageId ? reasoningById.get(messageId) : undefined
+                if (msg) {
+                    const c = strVal(p.content)
+                    if (c) msg.reasoning = c
+                }
+                break
+            }
+            case 'TEXT_MESSAGE_START': {
+                const messageId = strVal(p.messageId) || uid()
+                // 合并纯思考占位：与 live 路径 onAguiEvent 语义一致
+                const last = messages[messages.length - 1]
+                if (
+                    last &&
+                    last.role === 'agent' &&
+                    last.reasoning &&
+                    !last.content &&
+                    !last.toolCalls?.length
+                ) {
+                    textById.set(messageId, last)
+                } else {
+                    const msg: ChatMessage = { id: messageId, role: 'agent', content: '', ts: tsOf(p) }
+                    messages.push(msg)
+                    textById.set(messageId, msg)
+                }
+                break
+            }
+            case 'TEXT_MESSAGE_CONTENT': {
+                const messageId = strVal(p.messageId)
+                const msg = messageId ? textById.get(messageId) : undefined
+                if (msg) {
+                    const c = strVal(p.content)
+                    if (c && !msg.content) msg.content = c
+                }
+                break
+            }
+            case 'TEXT_MESSAGE_END': {
+                const messageId = strVal(p.messageId)
+                const msg = messageId ? textById.get(messageId) : undefined
+                if (msg) {
+                    const c = strVal(p.content)
+                    if (c && !msg.content) msg.content = c
+                }
+                break
+            }
+            case 'TOOL_CALL_START': {
+                const toolCallId = strVal(p.toolCallId)
+                if (!toolCallId) break
+                // 复用最近一条 agent 消息作为宿主（同 ensureToolHostMessage 语义）
+                const last = messages[messages.length - 1]
+                let host: ChatMessage
+                if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content)) {
+                    host = last
+                } else {
+                    host = { id: uid(), role: 'agent', content: '', ts: tsOf(p) }
+                    messages.push(host)
+                }
+                if (!host.toolCalls) host.toolCalls = []
+                const args = p.toolArgs
+                host.toolCalls.push({
+                    id: toolCallId,
+                    name: strVal(p.toolCallName),
+                    args,
+                    argsText: formatToolArgs(args),
+                    status: 'success',
+                    ts: tsOf(p),
+                })
+                toolHostById.set(toolCallId, host)
+                break
+            }
+            case 'TOOL_CALL_END': {
+                const toolCallId = strVal(p.toolCallId)
+                const host = toolHostById.get(toolCallId)
+                const tool = host?.toolCalls?.find((t) => t.id === toolCallId)
+                if (tool) {
+                    tool.result = strVal(p.result)
+                    tool.status = p.success === false ? 'failed' : 'success'
+                }
+                break
+            }
+            case 'RUN_ERROR': {
+                const data = p.data as { message?: unknown } | undefined
+                const errMsg = strVal(p.message) || strVal(data?.message)
+                messages.push({
+                    id: uid(),
+                    role: 'agent',
+                    content: errMsg ? `执行失败：${errMsg}` : '执行失败，请稍后重试',
+                    ts: tsOf(p),
+                })
+                break
+            }
+            default:
+                // MODEL_RUN_* / RAW / CUSTOM / RUN_FINISHED 等不在运维对话页渲染
+                break
+            }
+        }
+        session.messages = messages
     }
 
     function onAguiEvent(payload: AguiPayload) {
@@ -514,6 +684,28 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     // ---- 会话管理 ----
 
+    /**
+     * 加载会话历史消息（从 event_record 重放 AGUI 事件）。
+     *
+     * 仅在首次进入该会话时拉取一次并标记 `loadedSessions`，避免重复回放覆盖
+     * 进行中的实时消息；切换会话再切回时保留内存中已有的消息（含刚发送的）。
+     * mock 模式下无后端事件，跳过。
+     */
+    async function loadHistory(sessionId: string) {
+        if (!sessionId || loadedSessions.has(sessionId) || isMock) return
+        loadedSessions.add(sessionId)
+        const session = findSession(sessionId)
+        if (!session) return
+        try {
+            const events = await $api.ops.chatHistory(sessionId)
+            replayHistory(session, (events ?? []) as AguiPayload[])
+        } catch (e) {
+            // 拉取失败允许重试：移除标记，下次进入再加载
+            loadedSessions.delete(sessionId)
+            console.warn('[ops-chat] 加载会话历史失败', sessionId, e)
+        }
+    }
+
     async function init() {
         if (initPromise) return initPromise
         initPromise = (async () => {
@@ -528,6 +720,9 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             sessions.value = list.map(toSession)
             currentId.value = sessions.value[0]?.id ?? ''
             ready.value = true
+            // 回放当前会话历史，避免新进入页面时空白
+            const id = currentId.value
+            if (id) await loadHistory(id)
         })()
         return initPromise
     }
@@ -539,16 +734,20 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         sessions.value.unshift(s)
         currentId.value = s.id
         activeSessionId = s.id
+        // 新会话无历史，标记已加载避免后续重复拉取
+        loadedSessions.add(s.id)
         return s
     }
 
-    function select(id: string) {
+    async function select(id: string) {
         currentId.value = id
+        await loadHistory(id)
     }
 
     async function removeSession(id: string) {
         await $api.ops.chatSessionDelete(id)
         sessions.value = sessions.value.filter((s) => s.id !== id)
+        loadedSessions.delete(id)
         for (const [k, v] of byConfirmId) if (v.sessionId === id) byConfirmId.delete(k)
         for (const [k, v] of byExecutorId) if (v.sessionId === id) byExecutorId.delete(k)
         for (const [k, v] of byToolCallId) if (v.sessionId === id) byToolCallId.delete(k)
@@ -580,6 +779,60 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         const vo = await $api.ops.chatSessionBindServers(session.id, serverIds)
         session.serverIds = vo.serverIds ?? []
     }
+
+    // ---- 搜索 / 收藏 / 导出 ----
+
+    /** 按关键词搜索会话（后端标题模糊匹配 + 收藏置顶），合并结果保留内存消息 */
+    async function searchSessions(kw: string) {
+        const trimmed = kw.trim()
+        let list: OpsChatSession[]
+        if (trimmed) {
+            list = await $api.ops.chatSessionSearch(trimmed)
+        } else {
+            list = await $api.ops.chatSessionList()
+        }
+        // 合并：已存在的会话仅刷新元数据（保留消息），新会话加入列表
+        const existingMap = new Map(sessions.value.map((s) => [s.id, s]))
+        for (const vo of list) {
+            const existing = existingMap.get(vo.id)
+            if (existing) {
+                existing.title = vo.title
+                existing.serverIds = vo.serverIds ?? []
+                existing.archived = vo.archived ?? false
+                existing.isFavorite = vo.isFavorite ?? false
+                existing.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
+                existingMap.delete(vo.id)
+            } else {
+                sessions.value.push(toSession(vo))
+            }
+        }
+        // 关键词为空时（完整列表），移除后端已不存在的会话
+        if (!trimmed) {
+            const backendIds = new Set(list.map((vo) => vo.id))
+            sessions.value = sessions.value.filter((s) => backendIds.has(s.id))
+        }
+    }
+
+    /** 收藏/取消收藏会话 */
+    async function setFavorite(id: string, isFavorite: boolean) {
+        await $api.ops.sessionSetFavorite(id, isFavorite)
+        const session = findSession(id)
+        if (session) session.isFavorite = isFavorite
+    }
+
+    /** 导出会话为 Markdown */
+    async function exportSession(id: string) {
+        return await $api.ops.chatSessionExport(id)
+    }
+
+    // 关键词变更时防抖调用后端搜索（空输入恢复完整列表）
+    let searchTimer: ReturnType<typeof setTimeout> | null = null
+    watch(keyword, (kw) => {
+        if (searchTimer) clearTimeout(searchTimer)
+        searchTimer = setTimeout(() => {
+            void searchSessions(kw)
+        }, 300)
+    })
 
     // ---- 对话 ----
 
@@ -645,9 +898,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         session.updatedAt = Date.now()
     }
 
-    // TODO: 会话历史回放--quest 的 event_record 仅持久化 AGUI 文本事件，
-    // ops_command_* 确认卡事件不落库，回放会丢失命令卡片；且会话 VO 未暴露
-    // workspaceId（get_chat_history_event 必需）。本阶段切换会话仅保留内存消息。
+    // 会话历史回放：ops_chat_history 从 event_record 拉取持久化的 AGUI 事件，
+    // 前端 replayHistory 重放为消息流（用户输入取自 RUN_STARTED.input.question）。
+    // 已知限制：ops_command_* 确认卡事件经 Tauri emit 直推前端、不落 event_record，
+    // 历史回放不含命令审查卡片（仅恢复文本 / 思考 / 工具调用）。
 
     return {
         sessions,
@@ -667,5 +921,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         removeSession,
         toggleArchive,
         bindServers,
+        setFavorite,
+        exportSession,
+        loadHistory,
     }
 })

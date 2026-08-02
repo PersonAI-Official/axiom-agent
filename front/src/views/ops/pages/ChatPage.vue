@@ -2,19 +2,15 @@
 import { ref, computed, nextTick, watch, onMounted } from 'vue'
 import {
     Send,
-    Plus,
     MessageSquare,
-    Zap,
     CornerDownLeft,
-    Search,
-    Archive,
     Square,
+    Download,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore } from '../stores/servers'
-import { formatTime, riskMeta } from '../meta'
 import type { QuickTemplate } from '../types'
 
 const quickTemplates: QuickTemplate[] = [
@@ -32,6 +28,7 @@ const servers = useOpsServersStore()
 const input = ref('')
 const sending = ref(false)
 const stopping = ref(false)
+const exporting = ref(false)
 const scrollRef = ref<HTMLElement | null>(null)
 
 const isResponding = computed(() => !!chat.current?.isResponding)
@@ -82,9 +79,24 @@ async function stop() {
     await scrollToBottom()
 }
 
-async function newSession() {
-    const first = servers.servers[0]
-    await chat.newSession(first ? [first.id] : [], '新会话')
+async function exportCurrentSession() {
+    const session = chat.current
+    if (!session || exporting.value) return
+    exporting.value = true
+    try {
+        const md = await chat.exportSession(session.id)
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `${session.title || '会话'}.md`
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+        URL.revokeObjectURL(url)
+    } finally {
+        exporting.value = false
+    }
 }
 
 async function scrollToBottom() {
@@ -104,81 +116,6 @@ onMounted(() => {
 
 <template>
   <div class="chat-page">
-    <!-- 上下文侧栏 -->
-    <aside class="chat-aside">
-      <!-- 会话历史 -->
-      <div class="ops-card session-card">
-        <div class="session-head">
-          <span class="ops-mono-tag ops-text-muted">会话历史</span>
-          <div class="session-head-actions">
-            <button
-              class="head-icon-btn"
-              :class="{ 'head-icon-btn--active': chat.showArchived }"
-              :title="chat.showArchived ? '隐藏已归档' : '显示已归档'"
-              @click="chat.showArchived = !chat.showArchived"
-            >
-              <Archive :size="13" />
-            </button>
-            <button class="head-icon-btn head-icon-btn--accent" title="新建会话" @click="newSession">
-              <Plus :size="13" />
-            </button>
-          </div>
-        </div>
-        <div class="session-search">
-          <div class="session-search-inner">
-            <Search :size="12" class="session-search-icon" />
-            <input
-              v-model="chat.keyword"
-              class="ops-input ops-mono session-search-input"
-              placeholder="搜索会话…"
-            />
-          </div>
-        </div>
-        <div class="session-list">
-          <button
-            v-for="s in chat.visibleSessions"
-            :key="s.id"
-            class="session-item"
-            :class="{
-              'session-item--active': s.id === chat.currentId,
-              'session-item--archived': s.archived,
-            }"
-            :title="s.archived ? '双击恢复会话' : '双击归档会话'"
-            @click="chat.select(s.id)"
-            @dblclick="chat.toggleArchive(s.id)"
-          >
-            <div class="session-title-row">
-              <MessageSquare :size="11" class="ops-text-faint" />
-              <span class="ops-mono session-title">{{ s.title }}</span>
-              <Archive v-if="s.archived" :size="11" class="session-archive-icon" />
-            </div>
-            <span class="ops-mono-tag session-time">{{ formatTime(s.updatedAt) }}</span>
-          </button>
-          <div v-if="!chat.visibleSessions.length" class="ops-mono-tag session-empty">
-            {{ chat.keyword ? '无匹配会话' : '暂无会话' }}
-          </div>
-        </div>
-      </div>
-
-      <!-- 快捷指令 -->
-      <div class="ops-card quick-card">
-        <div class="ops-mono-tag quick-label">
-          <Zap :size="12" class="ops-tone-warn" /> 快捷指令
-        </div>
-        <div class="quick-list">
-          <button
-            v-for="t in quickTemplates"
-            :key="t.id"
-            class="quick-chip"
-            @click="send(t.prompt)"
-          >
-            <span class="ops-dot" :class="`ops-dot--${riskMeta[t.risk].tone}`" />
-            {{ t.label }}
-          </button>
-        </div>
-      </div>
-    </aside>
-
     <!-- 对话主区 -->
     <section class="ops-card chat-main">
       <!-- 对话头 -->
@@ -187,7 +124,17 @@ onMounted(() => {
           <span class="ops-mono chat-title">{{ chat.current?.title ?? '新会话' }}</span>
           <span class="ops-mono-tag ops-text-faint">{{ chat.current?.messages.length ?? 0 }} 条消息</span>
         </div>
-        <ServerMultiSelect v-model="selectedServerIds" :servers="servers.servers" />
+        <div class="chat-head-right">
+          <button
+            class="head-icon-btn"
+            title="导出会话"
+            :disabled="exporting"
+            @click="exportCurrentSession()"
+          >
+            <Download :size="13" />
+          </button>
+          <ServerMultiSelect v-model="selectedServerIds" :servers="servers.servers" />
+        </div>
       </div>
 
       <!-- 消息流 -->
@@ -268,198 +215,7 @@ onMounted(() => {
 <style scoped lang="scss">
 .chat-page {
   display: flex;
-  gap: 16px;
   height: 100%;
-}
-
-.chat-aside {
-  display: none;
-  width: 256px;
-  flex-shrink: 0;
-  flex-direction: column;
-  gap: 16px;
-
-  @media (min-width: 1024px) {
-    display: flex;
-  }
-}
-
-.session-card {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.session-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--app-line-dark);
-  padding: 8px 12px;
-}
-
-.session-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.head-icon-btn {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--app-text-tertiary);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--app-bg-hover);
-  }
-
-  &--accent {
-    color: var(--app-accent);
-  }
-
-  &--active {
-    color: var(--app-accent);
-    background: rgba(var(--app-accent-rgb), 0.1);
-  }
-}
-
-.session-search {
-  padding: 8px 8px 0;
-}
-
-.session-search-inner {
-  position: relative;
-}
-
-.session-search-icon {
-  position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--app-text-tertiary);
-  pointer-events: none;
-}
-
-.session-search-input {
-  height: 28px;
-  padding: 0 10px 0 28px;
-  font-size: 12px;
-  box-sizing: border-box;
-}
-
-.session-empty {
-  padding: 16px 0;
-  text-align: center;
-  color: var(--app-text-tertiary);
-}
-
-.session-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.session-item {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-  gap: 4px;
-  border: 1px solid transparent;
-  border-radius: var(--app-radius-xs);
-  background: transparent;
-  padding: 8px 10px;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.2s;
-
-  &:hover {
-    background: var(--app-bg-hover);
-  }
-
-  &--active {
-    background: rgba(var(--app-accent-rgb), 0.1);
-    border-color: rgba(var(--app-accent-rgb), 0.25);
-
-    .session-title {
-      color: var(--app-accent);
-    }
-  }
-
-  &--archived {
-    opacity: 0.55;
-  }
-}
-
-.session-archive-icon {
-  flex-shrink: 0;
-  color: var(--app-text-tertiary);
-}
-
-.session-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.session-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--app-text-soft);
-}
-
-.session-time {
-  padding-left: 17px;
-  color: var(--app-text-tertiary);
-}
-
-.quick-card {
-  padding: 12px;
-}
-
-.quick-label {
-  margin-bottom: 8px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--app-text-secondary);
-}
-
-.quick-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.quick-chip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: 4px;
-  border: 1px solid var(--app-line-dark);
-  background: var(--app-bg-muted);
-  padding: 4px 8px;
-  font-family: var(--app-code-font-family);
-  font-size: 11px;
-  color: var(--app-text-soft);
-  cursor: pointer;
-  transition: border-color 0.2s, color 0.2s;
-
-  &:hover {
-    border-color: rgba(var(--app-accent-rgb), 0.4);
-    color: var(--app-accent);
-  }
 }
 
 .chat-main {
@@ -487,10 +243,32 @@ onMounted(() => {
   gap: 8px;
 }
 
+.chat-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .chat-title {
   font-size: 14px;
   font-weight: 600;
   color: var(--app-text);
+}
+
+.head-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
 }
 
 .message-flow {

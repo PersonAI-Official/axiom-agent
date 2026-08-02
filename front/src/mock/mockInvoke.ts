@@ -173,6 +173,7 @@ export async function handleMockCommand<T = unknown>(
             title: '新会话',
             serverIds: [],
             archived: (args?.archived as boolean) ?? false,
+            isFavorite: false,
         } as unknown as T)
     case 'ops_chat_session_bind_servers':
         return delay({
@@ -180,6 +181,12 @@ export async function handleMockCommand<T = unknown>(
             title: '新会话',
             serverIds: (args?.serverIds as string[]) || [],
         } as unknown as T)
+    case 'ops_chat_session_search':
+        return delay([] as unknown as T)
+    case 'ops_session_set_favorite':
+        return delay(true as unknown as T)
+    case 'ops_chat_session_export':
+        return delay('# 新会话\n\n> 消息记录请于应用内查看\n' as unknown as T)
     case 'ops_chat_send':
         return delay(null as unknown as T)
     case 'ops_chat_confirm':

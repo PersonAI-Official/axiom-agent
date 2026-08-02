@@ -98,6 +98,8 @@ export interface ChatSession {
   serverIds: string[]
   /** 已归档（列表默认隐藏，双击归档/恢复） */
   archived?: boolean
+  /** 是否收藏（收藏会话置顶） */
+  isFavorite?: boolean
   messages: ChatMessage[]
   updatedAt: number
   /** AI 正在回复中（RUN_STARTED -> RUN_FINISHED 全周期） */

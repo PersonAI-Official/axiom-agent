@@ -47,7 +47,8 @@ impl OpsAlertMapperImpl {
 }
 
 const SELECT_COLUMNS: &str =
-    "id, server_id, level, message, resolved, analyze_status, analysis, create_time, update_time";
+    "id, server_id, level, message, resolved, analyze_status, analysis, create_time, update_time, \
+     resolved_at";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
     Ok(OpsAlertPo {
@@ -60,6 +61,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
         analysis: row.get(6)?,
         create_time: row.get(7)?,
         update_time: row.get(8)?,
+        resolved_at: row.get::<_, Option<String>>(9)?,
     })
 }
 
@@ -71,9 +73,9 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "INSERT INTO ops_alert (id, server_id, level, message, resolved, \
-                     analyze_status, analysis, create_time, update_time) \
+                     analyze_status, analysis, create_time, update_time, resolved_at) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, \
-                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?)",
                     rusqlite::params![
                         po.id,
                         po.server_id,
@@ -84,6 +86,7 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
                         po.analysis,
                         po.create_time,
                         po.update_time,
+                        po.resolved_at,
                     ],
                 )?;
                 Ok(())
@@ -160,8 +163,8 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "UPDATE ops_alert SET resolved = 1, update_time = CURRENT_TIMESTAMP \
-                     WHERE id = ?",
+                    "UPDATE ops_alert SET resolved = 1, resolved_at = CURRENT_TIMESTAMP, \
+                     update_time = CURRENT_TIMESTAMP WHERE id = ?",
                     rusqlite::params![id],
                 )?;
                 Ok(())
@@ -175,7 +178,8 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
         self.db
             .query(move |conn| {
                 let updated = conn.execute(
-                    "UPDATE ops_alert SET resolved = 1, update_time = CURRENT_TIMESTAMP \
+                    "UPDATE ops_alert SET resolved = 1, resolved_at = CURRENT_TIMESTAMP, \
+                     update_time = CURRENT_TIMESTAMP \
                      WHERE server_id = ? AND resolved = 0 AND message LIKE ?",
                     rusqlite::params![server_id, keyword],
                 )?;
@@ -284,7 +288,8 @@ mod tests {
             `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
             `analysis` TEXT,
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `resolved_at` DATETIME
         );
     "#;
 
@@ -299,6 +304,7 @@ mod tests {
             analysis: None,
             create_time: None,
             update_time: None,
+            resolved_at: None,
         }
     }
 
@@ -338,7 +344,9 @@ mod tests {
         mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
 
         mapper.mark_resolved("a1").await.unwrap();
-        assert_eq!(mapper.get_by_id("a1").await.unwrap().unwrap().resolved, 1);
+        let resolved = mapper.get_by_id("a1").await.unwrap().unwrap();
+        assert_eq!(resolved.resolved, 1);
+        assert!(resolved.resolved_at.is_some());
 
         let updated = mapper.resolve_by_server_message("srv-1", "内存使用率").await.unwrap();
         assert_eq!(updated, 1);
@@ -393,11 +401,11 @@ mod tests {
         let mapper = OpsAlertMapperImpl::new(db);
         mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
 
-        // 同服务器同指标 30 分钟内已有 pending 记录 → 防抖命中
+        // 同服务器同指标 30 分钟内已有 pending 记录 -> 防抖命中
         let count = mapper.count_recent_by_message("srv-1", "CPU 使用率", 30).await.unwrap();
         assert_eq!(count, 1);
 
-        // 不同服务器 / 不同指标关键字 → 不命中
+        // 不同服务器 / 不同指标关键字 -> 不命中
         assert_eq!(mapper.count_recent_by_message("srv-2", "CPU 使用率", 30).await.unwrap(), 0);
         assert_eq!(mapper.count_recent_by_message("srv-1", "内存使用率", 30).await.unwrap(), 0);
 

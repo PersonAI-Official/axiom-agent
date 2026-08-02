@@ -429,6 +429,7 @@ impl OpsMetricCollector {
                     analysis: None,
                     create_time: None,
                     update_time: None,
+                    resolved_at: None,
                 };
                 if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
                     tracing::warn!(server_id, error = %e, "[ops] 插入告警失败");
@@ -489,6 +490,7 @@ impl OpsMetricCollector {
                 analysis: None,
                 create_time: None,
                 update_time: None,
+                resolved_at: None,
             };
             if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
                 tracing::warn!(server_id, error = %e, "[ops] 插入失联告警失败");
