@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
-use crate::config::handler_context::{MemoryGraphExtras, TauriHandlerContextBuilder};
+use crate::config::handler_context::{MemoryGraphExtras, SkillExtras, TauriHandlerContextBuilder};
 use crate::config::chat_agent_registry::ChatAgentHolder;
 use crate::config::{AgentRunData, AppState};
 
@@ -499,6 +499,7 @@ pub async fn build_chat_agent_only(
         ));
     }
     builder = builder.delegate_completion_handler(completion_handler);
+    builder = builder.skill_handler(handler_context.skill_handler_arc());
     if let Some(provider) = embedding_provider {
         builder = builder.embedding_provider(provider);
     }

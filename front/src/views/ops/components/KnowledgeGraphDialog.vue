@@ -407,13 +407,14 @@ const layerStyle = computed(() => ({
 
 const nodeList = computed(() =>
     simNodes.value.map((sim) => {
-        const kg = nodeById.get(sim.id)!
-        return { sim, kg, vis: typeVisual[kg.type] }
-    }),
+        const kg = nodeById.value.get(sim.id)
+        if (!kg) return null
+        return { sim, kg, vis: vis(kg.type) }
+    }).filter(Boolean) as { sim: SimNode; kg: KGNode; vis: ReturnType<typeof vis> }[],
 )
 
 const edgeList = computed(() =>
-    graph.edges.map((e, i) => {
+    graph.value.edges.map((e, i) => {
         const s = simMap.value.get(e.source)
         const t = simMap.value.get(e.target)
         const active = !!selectedId.value && (e.source === selectedId.value || e.target === selectedId.value)
@@ -485,11 +486,11 @@ function badgeStyle(type: string) {
               <div class="kg-toolbar">
                 <div class="kg-legend">
                   <span
-                    v-for="(tm, key) in typeMeta"
+                    v-for="(tm, key) in knownTypeMeta"
                     :key="key"
                     class="kg-legend-item"
                   >
-                    <span class="kg-legend-dot" :style="{ background: vis(key as KGNodeType).color }" />
+                    <span class="kg-legend-dot" :style="{ background: vis(key).color }" />
                     {{ tm.label }}
                   </span>
                 </div>
