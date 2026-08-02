@@ -1,0 +1,241 @@
+//! 指标聚合引擎（Sprint 2 任务 2.2 数据基建）
+//!
+//! - 每小时从 `ops_server_metric` 聚合到 `ops_metric_hourly`（avg/min/max/p95）
+//! - 每天从 `ops_metric_hourly` 聚合到 `ops_metric_daily`
+//! - 保留策略：明细 24h（采集器维护）、hourly 30 天、daily 1 年
+//!
+//! 聚合按 (server_id, metric, hour/day) 维度计算，p95 采用线性插值近似。
+
+use std::sync::Arc;
+
+use chrono::Timelike;
+
+use crab_storage::{
+    OpsMetricDailyMapper, OpsMetricDailyPo, OpsMetricHourlyMapper, OpsMetricHourlyPo,
+    OpsServerMetricMapper, OpsServerMetricPo,
+};
+
+/// 聚合的指标维度
+const METRICS: &[&str] = &["cpu", "memory", "disk", "net_in", "net_out"];
+
+/// 指标聚合引擎
+pub struct OpsMetricAggregator {
+    ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
+    ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
+    ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
+}
+
+impl OpsMetricAggregator {
+    pub fn new(
+        ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
+        ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
+        ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
+    ) -> Self {
+        Self {
+            ops_server_metric_mapper,
+            ops_metric_hourly_mapper,
+            ops_metric_daily_mapper,
+        }
+    }
+
+    /// 后台周期运行：每小时聚合一次小时数据，每天 00:05 聚合日数据 + 保留清理
+    pub async fn run(self: &Arc<Self>) {
+        tracing::info!("[ops] 指标聚合引擎已启动");
+        // 启动时先跑一次，避免等待整个周期
+        if let Err(e) = self.aggregate_hourly().await {
+            tracing::warn!(error = %e, "[ops] 启动小时聚合失败");
+        }
+        if let Err(e) = self.aggregate_daily().await {
+            tracing::warn!(error = %e, "[ops] 启动日聚合失败");
+        }
+        if let Err(e) = self.cleanup_retention().await {
+            tracing::warn!(error = %e, "[ops] 启动保留清理失败");
+        }
+
+        let mut hourly_tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        let mut daily_tick = tokio::time::interval(std::time::Duration::from_secs(86400));
+        loop {
+            tokio::select! {
+                _ = hourly_tick.tick() => {
+                    if let Err(e) = self.aggregate_hourly().await {
+                        tracing::warn!(error = %e, "[ops] 周期小时聚合失败");
+                    }
+                }
+                _ = daily_tick.tick() => {
+                    if let Err(e) = self.aggregate_daily().await {
+                        tracing::warn!(error = %e, "[ops] 周期日聚合失败");
+                    }
+                    if let Err(e) = self.cleanup_retention().await {
+                        tracing::warn!(error = %e, "[ops] 保留清理失败");
+                    }
+                }
+            }
+        }
+    }
+
+    /// 聚合上一完整小时的数据：对每个 (server_id, metric) 计算 avg/min/max/p95
+    pub async fn aggregate_hourly(&self) -> crab_storage::Result<()> {
+        // 时间窗口：上一整小时 [HH:00:00, HH+1:00:00)
+        let now = chrono::Local::now().naive_local();
+        let hour_start = now
+            .date()
+            .and_hms_opt(now.hour(), 0, 0)
+            .unwrap()
+            - chrono::Duration::hours(1);
+        let hour_end = hour_start + chrono::Duration::hours(1);
+        let hour_label = hour_start.format("%Y-%m-%d %H:00:00").to_string();
+        let from = hour_start.format("%Y-%m-%d %H:%M:%S").to_string();
+        let to = hour_end.format("%Y-%m-%d %H:%M:%S").to_string();
+
+        let samples = self
+            .ops_server_metric_mapper
+            .select_all_time_range(&from, &to)
+            .await?;
+        if samples.is_empty() {
+            return Ok(());
+        }
+
+        // 按 server_id 分组
+        let mut by_server: std::collections::HashMap<String, Vec<OpsServerMetricPo>> =
+            std::collections::HashMap::new();
+        for s in samples {
+            by_server.entry(s.server_id.clone()).or_default().push(s);
+        }
+
+        for (server_id, srv_samples) in by_server {
+            for metric in METRICS {
+                let values: Vec<f64> = srv_samples
+                    .iter()
+                    .map(|s| metric_value(s, metric))
+                    .collect();
+                if values.is_empty() {
+                    continue;
+                }
+                let po = OpsMetricHourlyPo {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    server_id: server_id.clone(),
+                    metric: metric.to_string(),
+                    hour: hour_label.clone(),
+                    avg: mean(&values),
+                    min: values.iter().cloned().fold(f64::INFINITY, f64::min),
+                    max: values.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+                    p95: percentile(&values, 95.0),
+                    sample_count: values.len() as i64,
+                    create_time: None,
+                };
+                if let Err(e) = self.ops_metric_hourly_mapper.insert(&po).await {
+                    tracing::warn!(error = %e, server_id = %server_id, metric, "[ops] 小时聚合写入失败");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 聚合上一完整日的数据：从 hourly 聚合到 daily
+    pub async fn aggregate_daily(&self) -> crab_storage::Result<()> {
+        let now = chrono::Local::now().naive_local();
+        let day = now.date() - chrono::Duration::days(1);
+        let day_label = day.format("%Y-%m-%d").to_string();
+        // hourly.hour 格式 'YYYY-MM-DD HH:00:00'，按日 BETWEEN 查询
+        let from_hour = format!("{} 00:00:00", day_label);
+        let to_hour = format!("{} 23:59:59", day_label);
+
+        let hourly_records = self
+            .ops_metric_hourly_mapper
+            .select_all_by_hour_range(&from_hour, &to_hour)
+            .await?;
+        if hourly_records.is_empty() {
+            return Ok(());
+        }
+
+        // 按 (server_id, metric) 分组后聚合为一条日记录
+        let mut groups: std::collections::HashMap<(String, String), Vec<OpsMetricHourlyPo>> =
+            std::collections::HashMap::new();
+        for h in hourly_records {
+            groups
+                .entry((h.server_id.clone(), h.metric.clone()))
+                .or_default()
+                .push(h);
+        }
+
+        for ((server_id, metric), hourly) in groups {
+            let po = aggregate_hourly_to_daily(&server_id, &metric, &day_label, &hourly);
+            if let Err(e) = self.ops_metric_daily_mapper.insert(&po).await {
+                tracing::warn!(
+                    error = %e,
+                    server_id = %server_id,
+                    metric = %metric,
+                    "[ops] 日聚合写入失败"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// 保留策略清理：hourly 保留 30 天，daily 保留 365 天
+    pub async fn cleanup_retention(&self) -> crab_storage::Result<()> {
+        // hourly 30 天
+        let hourly_cutoff = (chrono::Local::now().naive_local() - chrono::Duration::days(30))
+            .format("%Y-%m-%d %H:00:00")
+            .to_string();
+        self.ops_metric_hourly_mapper.delete_before(&hourly_cutoff).await?;
+        // daily 365 天
+        let daily_cutoff = (chrono::Local::now().naive_local() - chrono::Duration::days(365))
+            .format("%Y-%m-%d")
+            .to_string();
+        self.ops_metric_daily_mapper.delete_before(&daily_cutoff).await?;
+        Ok(())
+    }
+}
+
+/// 从采样记录取指标值
+fn metric_value(s: &OpsServerMetricPo, metric: &str) -> f64 {
+    match metric {
+        "cpu" => s.cpu,
+        "memory" => s.memory,
+        "disk" => s.disk,
+        "net_in" => s.net_in,
+        "net_out" => s.net_out,
+        _ => 0.0,
+    }
+}
+
+fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
+/// 简化 p95：排序后取下标 (count * 0.95)
+fn percentile(values: &[f64], p: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted: Vec<f64> = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let idx = ((p / 100.0) * (sorted.len() as f64 - 1.0)).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+/// 日聚合辅助：将一组 hourly 聚合为 daily（供 prediction/report 复用）
+pub fn aggregate_hourly_to_daily(
+    server_id: &str,
+    metric: &str,
+    day: &str,
+    hourly: &[OpsMetricHourlyPo],
+) -> OpsMetricDailyPo {
+    let values: Vec<f64> = hourly.iter().map(|h| h.avg).collect();
+    OpsMetricDailyPo {
+        id: uuid::Uuid::new_v4().to_string(),
+        server_id: server_id.to_string(),
+        metric: metric.to_string(),
+        day: day.to_string(),
+        avg: mean(&values),
+        min: hourly.iter().map(|h| h.min).fold(f64::INFINITY, f64::min),
+        max: hourly.iter().map(|h| h.max).fold(f64::NEG_INFINITY, f64::max),
+        p95: percentile(&values, 95.0),
+        sample_count: hourly.iter().map(|h| h.sample_count).sum(),
+        create_time: None,
+    }
+}

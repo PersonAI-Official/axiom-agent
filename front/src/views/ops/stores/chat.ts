@@ -234,6 +234,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     /** RUN 收尾：解绑 conversationId + 清除等待窗口 */
     function settleRun(payload: AguiPayload, session: ChatSession) {
         settlePending(session)
+        session.isResponding = false
         const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
         if (convId) convToSession.delete(convId)
         if (expectingSessionId === session.id) expectingSessionId = ''
@@ -254,6 +255,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         if (!session) return
 
         switch (type) {
+        case 'RUN_STARTED': {
+            session.isResponding = true
+            break
+        }
         case 'TEXT_MESSAGE_START': {
             const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
             const msg = ensureTextMessage(session, messageId)
@@ -590,6 +595,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         })
         session.updatedAt = Date.now()
         activeSessionId = session.id
+        session.isResponding = true
         // 标记等待运行：首个携带随机 conversationId 的 AGUI 事件将绑定到本会话
         expectingSessionId = session.id
         try {
@@ -607,11 +613,39 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         if (msg) msg.confirmed = true
     }
 
-    async function cancel(messageId: string) {
-        await $api.ops.chatCancel(messageId)
+    async function cancel(messageId: string, reason?: string) {
+        await $api.ops.chatCancel(messageId, reason)
     }
 
-    // TODO: 会话历史回放——quest 的 event_record 仅持久化 AGUI 文本事件，
+    /** 停止当前对话运行（双层兜底：后端 emit RUN_FINISHED + 前端主动复位） */
+    async function stop() {
+        const session = current.value
+        if (!session) return
+        try {
+            await $api.ops.chatStop(session.id)
+        } catch {
+            /* 停止失败不阻塞前端复位 */
+        }
+        // 前端主动复位（后端兜底 emit 可能因路由未命中而丢失）
+        session.isResponding = false
+        session.messages.forEach((m) => {
+            if (m.pending && !m.result) {
+                m.pending = false
+                m.result = { output: '已停止运行', status: 'cancelled' }
+            }
+            if (m.streaming) m.streaming = false
+        })
+        if (expectingSessionId === session.id) expectingSessionId = ''
+        session.messages.push({
+            id: uid(),
+            role: 'agent',
+            content: '已停止运行',
+            ts: Date.now(),
+        })
+        session.updatedAt = Date.now()
+    }
+
+    // TODO: 会话历史回放--quest 的 event_record 仅持久化 AGUI 文本事件，
     // ops_command_* 确认卡事件不落库，回放会丢失命令卡片；且会话 VO 未暴露
     // workspaceId（get_chat_history_event 必需）。本阶段切换会话仅保留内存消息。
 
@@ -627,6 +661,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         newSession,
         select,
         send,
+        stop,
         confirm,
         cancel,
         removeSession,

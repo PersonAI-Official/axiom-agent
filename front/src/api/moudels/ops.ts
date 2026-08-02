@@ -242,9 +242,13 @@ const ops = {
     chatConfirm(messageId: string) {
         return invokeCommand<boolean>('ops_chat_confirm', { messageId })
     },
-    /** 取消待确认命令 */
-    chatCancel(messageId: string) {
-        return invokeCommand<boolean>('ops_chat_cancel', { messageId })
+    /** 取消待确认命令（可选携带取消原因，透传给 AI） */
+    chatCancel(messageId: string, reason?: string) {
+        return invokeCommand<boolean>('ops_chat_cancel', { messageId, reason })
+    },
+    /** 停止当前运维对话运行（中断 ReAct 循环 + 解除 pending 确认） */
+    chatStop(sessionId: string) {
+        return invokeCommand<boolean>('ops_chat_stop', { sessionId })
     },
     /** 查询后台执行输出/退出码（finished 事件 output 缺失时补拉） */
     getExecOutput(executorId: string) {

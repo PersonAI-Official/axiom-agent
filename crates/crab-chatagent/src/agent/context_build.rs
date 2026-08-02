@@ -373,7 +373,8 @@ impl ChatAgent {
             Some(self.handler_context.workspace().to_string()),
             Some(self.handler_context.tool_permission_map().clone()),
         )
-        .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));
+        .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"))
+        .with_bound_servers_prompt(self.bound_servers_prompt.clone());
 
         handler.build_system_prompt()
     }

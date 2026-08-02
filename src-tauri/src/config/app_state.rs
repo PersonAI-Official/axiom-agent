@@ -38,6 +38,8 @@ pub struct AgentRunData {
     pub chat_agent_registry: Arc<ChatAgentRegistry>,
     /// 运维模式 6 个 Handler 集合体（ToolBuildContext 按 agent role 注入）
     pub ops_handlers: Arc<super::handler_context::ops_handlers::OpsHandlers>,
+    /// 运维会话 Mapper（系统提示词注入绑定服务器清单用）
+    pub ops_chat_session_mapper: Arc<dyn OpsChatSessionMapper>,
     pub data_dir: std::path::PathBuf,
     pub resource_dir: std::path::PathBuf,
 }
@@ -309,6 +311,7 @@ impl AppState {
             chat_stop_flags: self.chat_stop_flags.clone(),
             chat_agent_registry: self.chat_agent_registry.clone(),
             ops_handlers: self.ops_handlers.clone(),
+            ops_chat_session_mapper: self.ops_chat_session_mapper.clone(),
             data_dir: self.data_dir.clone(),
             resource_dir: self.resource_dir.clone(),
         }

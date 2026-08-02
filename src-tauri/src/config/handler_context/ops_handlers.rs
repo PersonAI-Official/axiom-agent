@@ -13,7 +13,7 @@
 //! 所有方法为 sync 签名，内部经 `super::block_on_async` 桥接 async mapper 与 SSH 层。
 //! AGUI 事件经 [`OpsEventSink`] 抽象推送，4b2 注入真正的 app.emit 闭包；为 None 时跳过。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -153,6 +153,11 @@ struct OpsDriveContext {
     session_id: Option<String>,
     /// 审计操作人：对话 'agent'，自动排查 'agent-auto'，定时巡检 'agent-cron'
     operator: String,
+    /// 当前 quest 绑定的服务器 ID 白名单：
+    /// - `None`：不启用绑定校验（auto/cron、页面直连、未设置上下文）
+    /// - `Some(set)`：仅允许操作集合内的服务器；`Some(空)` 表示会话未绑定任何服务器，拒绝全部
+    ///   仅交互式会话（operator='agent'）注入；由 `authorize_server_id` 在工具执行前校验。
+    allowed_server_ids: Option<HashSet<String>>,
 }
 
 /// 六个 handler 共享的依赖集合
@@ -201,6 +206,7 @@ impl OpsSharedDeps {
             drive_context: Mutex::new(OpsDriveContext {
                 session_id: None,
                 operator: "agent".to_string(),
+                allowed_server_ids: None,
             }),
             alert_analyzer: RwLock::new(None),
             data_dir,
@@ -231,10 +237,20 @@ impl OpsSharedDeps {
     }
 
     /// 设置当前驱动上下文（4b2 ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
-    pub fn set_context(&self, session_id: Option<String>, operator: &str) {
+    ///
+    /// `allowed_server_ids`：当前 quest 绑定的服务器白名单。
+    /// - `None`：不启用绑定校验（自动排查 / 定时巡检）
+    /// - `Some(set)`：仅允许操作集合内服务器（交互式会话注入；`Some(空)` 拒绝全部）
+    pub fn set_context(
+        &self,
+        session_id: Option<String>,
+        operator: &str,
+        allowed_server_ids: Option<HashSet<String>>,
+    ) {
         let mut ctx = self.drive_context.lock().unwrap();
         ctx.session_id = session_id;
         ctx.operator = operator.to_string();
+        ctx.allowed_server_ids = allowed_server_ids;
     }
 
     /// 清理驱动上下文（仅当当前上下文仍属于该会话时；运行结束的守护任务调用）
@@ -243,7 +259,38 @@ impl OpsSharedDeps {
         if ctx.session_id.as_deref() == Some(session_id) {
             ctx.session_id = None;
             ctx.operator = "agent".to_string();
+            ctx.allowed_server_ids = None;
         }
+    }
+
+    /// 校验单个目标服务器是否在当前 quest 绑定的白名单内。
+    ///
+    /// - 上下文未设置白名单（`None`，如 auto/cron、页面直连、未驱动）-> 放行
+    /// - 白名单为空集（会话未绑定任何服务器）-> 拒绝，提示先绑定服务器
+    /// - 不在白名单内 -> 拒绝，提示仅能操作已绑定服务器
+    ///
+    /// 在 exec_command / 文件类工具 / 备份恢复执行前调用，与命令空值校验同级，
+    /// 失败直接返回 Err，不进入风险判定 / 确认流 / 审计。
+    pub fn authorize_server_id(&self, server_id: &str) -> Result<(), String> {
+        let ctx = self.drive_context.lock().unwrap();
+        match &ctx.allowed_server_ids {
+            None => Ok(()),
+            Some(set) if set.is_empty() => Err(
+                "当前会话未绑定任何服务器，请先在会话右上角绑定目标服务器后再执行操作".to_string(),
+            ),
+            Some(set) if set.contains(server_id) => Ok(()),
+            Some(_) => Err(format!(
+                "服务器 {server_id} 未绑定到当前会话，仅能操作会话已绑定的服务器"
+            )),
+        }
+    }
+
+    /// 批量校验目标服务器（首个失败即返回）
+    pub fn authorize_server_ids(&self, server_ids: &[String]) -> Result<(), String> {
+        for id in server_ids {
+            self.authorize_server_id(id)?;
+        }
+        Ok(())
     }
 
     /// 查询服务器资产，不存在返回 Err
@@ -325,16 +372,20 @@ impl OpsSharedDeps {
     /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）
     fn await_confirmation(&self, message_id: &str, pending_payload: Value) -> ConfirmOutcome {
         self.emit(OPS_EVENT_PENDING, pending_payload);
-        let rx = self.confirm_manager.register(message_id);
+        let session_id = self.drive_context.lock().unwrap().session_id.clone();
+        let rx = self.confirm_manager.register(message_id, session_id);
         let outcome = block_on_async(OpsConfirmManager::wait(rx));
         match outcome {
             ConfirmOutcome::Confirmed => {
                 self.emit(OPS_EVENT_CONFIRMED, json!({ "messageId": message_id }));
             }
-            ConfirmOutcome::Cancelled => {
+            ConfirmOutcome::Cancelled { ref reason } => {
                 self.emit(
                     OPS_EVENT_CANCELLED,
-                    json!({ "messageId": message_id, "reason": "用户取消" }),
+                    json!({
+                        "messageId": message_id,
+                        "reason": reason.clone().unwrap_or_else(|| "用户取消".to_string())
+                    }),
                 );
             }
             ConfirmOutcome::Timeout => {
@@ -581,8 +632,13 @@ fn confirmed_remote_mutation(
         ConfirmOutcome::Confirmed => {}
         outcome => {
             let reason = match outcome {
-                ConfirmOutcome::Cancelled => "用户取消，操作未执行",
-                _ => "确认超时自动取消，操作未执行",
+                ConfirmOutcome::Cancelled { reason } => match reason {
+                    Some(r) if !r.trim().is_empty() => {
+                        format!("操作失败，原因：{}", r.trim())
+                    }
+                    _ => "用户取消，操作未执行".to_string(),
+                },
+                _ => "确认超时自动取消，操作未执行".to_string(),
             };
             deps.write_audit(OpsAuditEntry {
                 session_id: None,
@@ -594,12 +650,12 @@ fn confirmed_remote_mutation(
                 command: tool_command.to_string(),
                 risk: verdict.level.clone(),
                 status: AUDIT_BLOCKED.to_string(),
-                output: None,
+                output: Some(reason.clone()),
                 exit_code: None,
                 duration_ms: 0,
                 confirmed_by: None,
             });
-            return Err(reason.to_string());
+            return Err(reason);
         }
     }
 
@@ -1212,6 +1268,9 @@ impl OpsExecHandler for TauriOpsExecHandler {
             .unwrap_or(DEFAULT_EXEC_TIMEOUT_SEC)
             .max(1);
 
+        // 绑定校验：目标服务器必须全部在当前 quest 绑定的白名单内（未启用校验时放行）
+        self.deps.authorize_server_ids(&request.server_ids)?;
+
         // 目标服务器逐台校验（serverId 必须为库中存在的资产）
         let mut servers = Vec::with_capacity(request.server_ids.len());
         for id in &request.server_ids {
@@ -1289,8 +1348,13 @@ impl OpsExecHandler for TauriOpsExecHandler {
             ConfirmOutcome::Confirmed => {}
             outcome => {
                 let reason = match outcome {
-                    ConfirmOutcome::Cancelled => "用户取消，命令未执行",
-                    _ => "确认超时（5 分钟）自动取消，命令未执行",
+                    ConfirmOutcome::Cancelled { reason } => match reason {
+                        Some(r) if !r.trim().is_empty() => {
+                            format!("执行失败，原因：{}", r.trim())
+                        }
+                        _ => "执行失败，原因：用户取消执行".to_string(),
+                    },
+                    _ => "确认超时（5 分钟）自动取消，命令未执行".to_string(),
                 };
                 for po in &servers {
                     self.deps.write_audit(OpsAuditEntry {
@@ -1303,7 +1367,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
                         command: request.command.clone(),
                         risk: verdict.level.clone(),
                         status: AUDIT_BLOCKED.to_string(),
-                        output: None,
+                        output: Some(reason.clone()),
                         exit_code: None,
                         duration_ms: 0,
                         confirmed_by: None,
@@ -1311,11 +1375,11 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 }
                 let mut h = holder.lock().unwrap();
                 h.status = "cancelled".to_string();
-                h.output = reason.to_string();
+                h.output = reason.clone();
                 return Ok(OpsExecAcceptedVo {
                     executor_id,
                     status: "cancelled".to_string(),
-                    message: Some(reason.to_string()),
+                    message: Some(reason),
                     output: None,
                 });
             }
@@ -1453,6 +1517,7 @@ impl TauriOpsFileHandler {
 impl OpsFileHandler for TauriOpsFileHandler {
     fn read_remote_file(&self, server_id: &str, path: &str) -> Result<String, String> {
         validate_remote_path(path)?;
+        self.deps.authorize_server_id(server_id)?;
         self.deps.server_po(server_id)?;
         self.exec_readonly(server_id, &format!("cat -- \"{}\"", path))
     }
@@ -1483,6 +1548,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         path: &str,
     ) -> Result<Vec<OpsRemoteDirEntryVo>, String> {
         validate_remote_path(path)?;
+        self.deps.authorize_server_id(server_id)?;
         self.deps.server_po(server_id)?;
         let output = self.exec_readonly(
             server_id,
@@ -1540,6 +1606,9 @@ impl OpsFileHandler for TauriOpsFileHandler {
         }
         let po = self.deps.server_po(server_id)?;
 
+        // 0. 绑定校验：目标服务器必须在当前 quest 绑定的白名单内
+        self.deps.authorize_server_id(server_id)?;
+
         // 1. 拉取原文件（§4.6 写前快照；拉取失败中止）
         let (exists, old) = self.fetch_remote(server_id, path)?;
         if exists && old.len() > REMOTE_BACKUP_MAX_BYTES {
@@ -1581,6 +1650,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
 
     fn delete_remote_file(&self, server_id: &str, path: &str, intent: &str) -> Result<(), String> {
         validate_remote_path(path)?;
+        self.deps.authorize_server_id(server_id)?;
         let po = self.deps.server_po(server_id)?;
 
         // 1. 拉取原文件（必须存在；§4.6 删除前快照）
@@ -1817,8 +1887,10 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
         intent: &str,
     ) -> Result<(), String> {
         let (po, remote_cmd, tool_command) = self.prepare_restore(file_uuid, version)?;
+        // 绑定校验：恢复目标服务器必须在当前 quest 绑定的白名单内
+        self.deps.authorize_server_id(&po.id)?;
         let verdict = self.restore_verdict(&remote_cmd, intent);
-        // 对话确认流（固定 high）→ SSH 写回 + 审计
+        // 对话确认流（固定 high）-> SSH 写回 + 审计
         confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd)
     }
 }
@@ -1923,8 +1995,17 @@ impl OpsHandlers {
     }
 
     /// 设置当前驱动上下文（ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
-    pub fn set_context(&self, session_id: Option<String>, operator: &str) {
-        self.deps.set_context(session_id, operator);
+    ///
+    /// `allowed_server_ids`：当前 quest 绑定的服务器白名单（`None` 不启用校验，
+    /// 仅交互式会话传 `Some(set)`）。
+    pub fn set_context(
+        &self,
+        session_id: Option<String>,
+        operator: &str,
+        allowed_server_ids: Option<HashSet<String>>,
+    ) {
+        self.deps
+            .set_context(session_id, operator, allowed_server_ids);
     }
 
     /// 清理驱动上下文（仅当当前上下文仍属于该会话时）
@@ -2187,6 +2268,98 @@ mod tests {
             })
             .unwrap_err();
         assert!(err.contains("服务器不存在"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ─── exec handler：quest 绑定服务器白名单授权 ─────────────
+
+    fn allowed_set(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_command_rejects_unbound_server() {
+        let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+        let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+        server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+        server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
+        deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+
+        let handler = TauriOpsExecHandler::new(deps.clone());
+        let err = handler
+            .exec_command(OpsExecRequestDto {
+                server_ids: vec!["srv-2".to_string()],
+                command: "df -h".to_string(),
+                intent: "查看磁盘".to_string(),
+                timeout_sec: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("未绑定到当前会话"));
+        deps.clear_context_if("q1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_command_blocks_all_when_quest_unbound() {
+        let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+        let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+        server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+        deps.set_context(Some("q1".to_string()), "agent", Some(HashSet::new()));
+
+        let handler = TauriOpsExecHandler::new(deps.clone());
+        let err = handler
+            .exec_command(OpsExecRequestDto {
+                server_ids: vec!["srv-1".to_string()],
+                command: "df -h".to_string(),
+                intent: "查看磁盘".to_string(),
+                timeout_sec: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("未绑定任何服务器"));
+        deps.clear_context_if("q1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn authorize_allows_bound_and_unset_context() {
+        let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+        let (deps, _, _) = test_deps(&dir, &dir, None).await;
+        assert!(deps.authorize_server_id("any").is_ok());
+        assert!(deps.authorize_server_ids(&["a".to_string(), "b".to_string()]).is_ok());
+        deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+        assert!(deps.authorize_server_id("srv-1").is_ok());
+        assert!(deps.authorize_server_id("srv-2").is_err());
+        deps.clear_context_if("q1");
+        assert!(deps.authorize_server_id("srv-2").is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn file_handler_rejects_unbound_server() {
+        let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+        let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+        server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+        server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
+        deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+
+        let handler = TauriOpsFileHandler::new(deps.clone());
+        let err = handler.read_remote_file("srv-2", "/etc/hosts").unwrap_err();
+        assert!(err.contains("未绑定到当前会话"));
+        deps.clear_context_if("q1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_cron_operator_exempts_restriction() {
+        let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+        let (deps, _, _) = test_deps(&dir, &dir, None).await;
+        deps.set_context(Some("q1".to_string()), "agent-auto", None);
+        assert!(deps.authorize_server_id("srv-1").is_ok());
+        assert!(deps.authorize_server_id("any-other").is_ok());
+        deps.clear_context_if("q1");
+        deps.set_context(Some("q2".to_string()), "agent-cron", None);
+        assert!(deps.authorize_server_id("srv-1").is_ok());
+        deps.clear_context_if("q2");
         std::fs::remove_dir_all(&dir).ok();
     }
 

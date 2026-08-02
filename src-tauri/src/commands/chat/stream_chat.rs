@@ -182,6 +182,47 @@ async fn build_and_run_agent(
     Ok(())
 }
 
+/// 读取运维会话（quest）绑定的目标服务器，生成系统提示词片段
+///
+/// 仅注入连接与资产信息（名称/地址/端口/SSH 用户/系统/状态/ID），绝不包含凭证；
+/// 会话未绑定服务器或会话不存在时返回 None（跳过注入）。
+/// 注入后由 `SystemPromptHandler::build_bound_servers_section` 包装为「仅能操作」硬限制文案。
+async fn load_bound_servers_prompt(data: &AgentRunData, quest_id: &str) -> Option<String> {
+    let session = data
+        .ops_chat_session_mapper
+        .get_by_id(quest_id)
+        .await
+        .ok()
+        .flatten()?;
+    let ids: Vec<&str> = session
+        .server_ids
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(ids.len());
+    for id in ids {
+        match data.ops_handlers.deps.ops_server_mapper.get_by_id(id).await {
+            Ok(Some(po)) => {
+                let distro = if po.distro.trim().is_empty() {
+                    "未知系统"
+                } else {
+                    po.distro.trim()
+                };
+                lines.push(format!(
+                    "- {}（{}:{}）：SSH 用户 {}，{}，状态 {}，服务器ID {}",
+                    po.name, po.host, po.port, po.username, distro, po.status, po.id
+                ));
+            }
+            _ => lines.push(format!("- 服务器ID {}（资产信息缺失，可能已删除）", id)),
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 /// 仅构建 ChatAgent（不执行 initialize_agent、不注册到 Registry、不运行）
 ///
 /// 复用 `build_and_run_agent` 的步骤 1-8、13（runtime 创建），跳过步骤 9-12。
@@ -459,6 +500,10 @@ pub async fn build_chat_agent_only(
     builder = builder.delegate_completion_handler(completion_handler);
     if let Some(provider) = embedding_provider {
         builder = builder.embedding_provider(provider);
+    }
+    // 运维会话（quest）绑定的目标服务器 -> 系统提示词（未绑定或非运维会话时跳过）
+    if let Some(servers_prompt) = load_bound_servers_prompt(data, quest_id).await {
+        builder = builder.bound_servers_prompt(servers_prompt);
     }
     if let Some(cm) = context_manager {
         builder = builder.context_manager(cm);

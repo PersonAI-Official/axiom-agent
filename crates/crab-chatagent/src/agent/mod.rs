@@ -96,6 +96,8 @@ pub struct ChatAgent {
     last_run_suspended: std::sync::atomic::AtomicBool,
     /// 向量嵌入处理器（背景知识检索：长期记忆向量召回；None 时退化为纯 FTS）
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    /// 会话绑定的目标服务器提示词（运维会话：注入系统提示词，约束仅能操作已绑定服务器）
+    bound_servers_prompt: Option<String>,
 }
 
 /// 短期记忆写入模式

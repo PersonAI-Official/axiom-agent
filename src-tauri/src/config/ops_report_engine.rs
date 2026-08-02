@@ -1,0 +1,333 @@
+//! 报表引擎（Sprint 3 任务 3.2）
+//!
+//! - 报表类型：daily / weekly / monthly
+//! - 报表数据结构（JSON）：概览 / 告警趋势 / SLA 统计 / 操作热度 / 服务器健康度排名
+//! - 定时生成：日报每日 00:05、周报每周一 00:10、月报每月 1 日 00:15
+//! - 存储：`ops_report` 表（type + period_start 幂等）
+//! - 数据来源：聚合表 / 告警 / 审计 / 状态日志，统一口径
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use chrono::Datelike;
+
+use crab_storage::{
+    OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsMetricDailyMapper,
+    OpsReportMapper, OpsReportPo, OpsServerMapper, OpsServerPo, OpsServerStatusLogMapper,
+};
+
+/// 报表类型
+pub const TYPE_DAILY: &str = "daily";
+pub const TYPE_WEEKLY: &str = "weekly";
+pub const TYPE_MONTHLY: &str = "monthly";
+
+/// 报表引擎
+pub struct OpsReportEngine {
+    ops_server_mapper: Arc<dyn OpsServerMapper>,
+    ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+    ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
+    ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
+    ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
+    ops_report_mapper: Arc<dyn OpsReportMapper>,
+}
+
+impl OpsReportEngine {
+    pub fn new(
+        ops_server_mapper: Arc<dyn OpsServerMapper>,
+        ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+        ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
+        ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
+        ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
+        ops_report_mapper: Arc<dyn OpsReportMapper>,
+    ) -> Self {
+        Self {
+            ops_server_mapper,
+            ops_alert_mapper,
+            ops_audit_log_mapper,
+            ops_server_status_log_mapper,
+            ops_metric_daily_mapper,
+            ops_report_mapper,
+        }
+    }
+
+    /// 后台周期运行：每小时检查一次是否到生成时间点
+    pub async fn run(self: &Arc<Self>) {
+        tracing::info!("[ops] 报表引擎已启动");
+        // 启动时补生成最近一份日报（避免当日定时点已过）
+        let today = chrono::Local::now().date_naive() - chrono::Duration::days(1);
+        let _ = self.generate_daily(today).await;
+        loop {
+            // 每 10 分钟检查一次是否到达生成时点
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            let now = chrono::Local::now();
+            let hhmm = now.format("%H:%M").to_string();
+            let weekday = now.weekday();
+            let day = now.day();
+            let yesterday = now.date_naive() - chrono::Duration::days(1);
+            // 日报 00:05
+            if hhmm == "00:05" {
+                let _ = self.generate_daily(yesterday).await;
+            }
+            // 周报 周一 00:10
+            if hhmm == "00:10" && weekday == chrono::Weekday::Mon {
+                let week_start = yesterday - chrono::Duration::days(6);
+                let _ = self.generate_period(TYPE_WEEKLY, week_start, yesterday).await;
+            }
+            // 月报 每月 1 日 00:15
+            if hhmm == "00:15" && day == 1 {
+                let prev = now.date_naive() - chrono::Duration::days(1);
+                let month_start = prev
+                    .with_day(1)
+                    .unwrap_or(prev);
+                let _ = self.generate_period(TYPE_MONTHLY, month_start, prev).await;
+            }
+        }
+    }
+
+    /// 生成单日日报（幂等：同日重复生成覆盖）
+    pub async fn generate_daily(&self, day: chrono::NaiveDate) -> crab_storage::Result<OpsReportPo> {
+        self.generate_period(TYPE_DAILY, day, day).await
+    }
+
+    /// 生成指定类型与周期区间的报表
+    pub async fn generate_period(
+        &self,
+        report_type: &str,
+        start: chrono::NaiveDate,
+        end: chrono::NaiveDate,
+    ) -> crab_storage::Result<OpsReportPo> {
+        let period_start = start.format("%Y-%m-%d").to_string();
+        let period_end = end.format("%Y-%m-%d").to_string();
+        let from_ts = format!("{} 00:00:00", period_start);
+        let to_ts = format!("{} 23:59:59", period_end);
+
+        let servers = self.ops_server_mapper.select_all().await?;
+        let status_logs = self
+            .ops_server_status_log_mapper
+            .select_all_range(&from_ts, &to_ts)
+            .await
+            .unwrap_or_default();
+
+        // 告警：通过未解析 + 已解析列表获取（按时间段）；审计获取操作数
+        let mut all_alerts = Vec::new();
+        for srv in &servers {
+            let unresolved = self
+                .ops_alert_mapper
+                .select_unresolved(Some(&srv.id))
+                .await
+                .unwrap_or_default();
+            let resolved = self
+                .ops_alert_mapper
+                .select_resolved(Some(&srv.id), 500)
+                .await
+                .unwrap_or_default();
+            all_alerts.extend(unresolved);
+            all_alerts.extend(resolved);
+        }
+        // 按时间段过滤告警（create_time 落在区间内）
+        let period_alerts: Vec<_> = all_alerts
+            .iter()
+            .filter(|a| {
+                a.create_time
+                    .as_deref()
+                    .map(|t| t >= from_ts.as_str() && t <= to_ts.as_str())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+
+        // 审计：按时间段分页取（用于操作热度 + 计数）
+        let filter = OpsAuditQueryFilter {
+            start_time: Some(from_ts.clone()),
+            end_time: Some(to_ts.clone()),
+            page: 1,
+            size: 5000,
+            ..Default::default()
+        };
+        let audit_page: OpsAuditLogPage = self.ops_audit_log_mapper.select_page(&filter).await?;
+
+        let data = build_report_data(
+            &servers,
+            &period_alerts,
+            &audit_page,
+            &status_logs,
+            &period_start,
+            &period_end,
+        );
+        let data_json = serde_json::to_string(&data)
+            .map_err(|e| crab_storage::StorageError::Other(format!("序列化报表失败: {e}")))?;
+
+        // 幂等：同 type + period_start 已存在则覆盖（INSERT OR REPLACE）
+        let po = OpsReportPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            r#type: report_type.to_string(),
+            period_start: period_start.clone(),
+            period_end: period_end.clone(),
+            data_json: Some(data_json),
+            created_at: None,
+        };
+        self.ops_report_mapper.insert(&po).await?;
+        Ok(po)
+    }
+}
+
+/// 构建报表数据结构
+fn build_report_data(
+    servers: &[OpsServerPo],
+    alerts: &[crab_storage::OpsAlertPo],
+    audit: &OpsAuditLogPage,
+    status_logs: &[crab_storage::OpsServerStatusLogPo],
+    period_start: &str,
+    period_end: &str,
+) -> serde_json::Value {
+    let total = servers.len() as i64;
+    let online = servers.iter().filter(|s| s.status == "online").count() as i64;
+    let online_rate = if total > 0 {
+        online as f64 / total as f64 * 100.0
+    } else {
+        0.0
+    };
+    let alert_total = alerts.len() as i64;
+    let op_total = audit.total;
+
+    // 告警趋势：按日期分组计数
+    let mut alert_trend: HashMap<String, i64> = HashMap::new();
+    for a in alerts {
+        if let Some(t) = &a.create_time {
+            let day = t.get(..10).unwrap_or(t).to_string();
+            *alert_trend.entry(day).or_insert(0) += 1;
+        }
+    }
+
+    // SLA：每服务器可用率 + MTTR（基于状态日志在线时长 + 告警恢复时长）
+    let mut sla_list = Vec::new();
+    for srv in servers {
+        let logs: Vec<_> = status_logs
+            .iter()
+            .filter(|l| l.server_id == srv.id)
+            .collect();
+        let availability = compute_availability(&logs, period_start, period_end);
+        // MTTR：该服务器告警 resolved_at - create_time 的均值
+        let srv_alerts: Vec<_> = alerts.iter().filter(|a| a.server_id == srv.id).collect();
+        let mttr_min = compute_mttr(&srv_alerts);
+        sla_list.push(serde_json::json!({
+            "serverId": srv.id,
+            "serverName": srv.name,
+            "availability": availability,
+            "alertCount": srv_alerts.len(),
+            "mttrMin": mttr_min,
+        }));
+    }
+
+    // 操作热度：TOP 10 命令 + TOP 10 告警最多服务器
+    let mut cmd_count: HashMap<String, i64> = HashMap::new();
+    for r in &audit.records {
+        if !r.command.is_empty() {
+            *cmd_count.entry(r.command.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut top_commands: Vec<(String, i64)> = cmd_count.into_iter().collect();
+    top_commands.sort_by(|a, b| b.1.cmp(&a.1));
+    let top_commands: Vec<_> = top_commands
+        .into_iter()
+        .take(10)
+        .map(|(cmd, n)| serde_json::json!({ "command": cmd, "count": n }))
+        .collect();
+
+    let mut alert_count_by_server: HashMap<String, i64> = HashMap::new();
+    for a in alerts {
+        *alert_count_by_server.entry(a.server_id.clone()).or_insert(0) += 1;
+    }
+    let mut top_alert_servers: Vec<(String, i64)> = alert_count_by_server.into_iter().collect();
+    top_alert_servers.sort_by(|a, b| b.1.cmp(&a.1));
+    let top_alert_servers: Vec<_> = top_alert_servers
+        .into_iter()
+        .take(10)
+        .map(|(sid, n)| {
+            let name = servers
+                .iter()
+                .find(|s| s.id == sid)
+                .map(|s| s.name.as_str())
+                .unwrap_or("");
+            serde_json::json!({ "serverId": sid, "serverName": name, "alertCount": n })
+        })
+        .collect();
+
+    // 服务器健康度排名：综合告警数与状态（告警越少越健康）
+    let mut health: Vec<_> = sla_list
+        .iter()
+        .map(|s| {
+            let score = s["availability"].as_f64().unwrap_or(0.0) - s["alertCount"].as_f64().unwrap_or(0.0) * 2.0;
+            serde_json::json!({
+                "serverId": s["serverId"],
+                "serverName": s["serverName"],
+                "healthScore": score.max(0.0),
+                "alertCount": s["alertCount"],
+            })
+        })
+        .collect();
+    health.sort_by(|a, b| {
+        b["healthScore"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&a["healthScore"].as_f64().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    serde_json::json!({
+        "periodStart": period_start,
+        "periodEnd": period_end,
+        "overview": {
+            "serverTotal": total,
+            "onlineCount": online,
+            "onlineRate": online_rate,
+            "alertTotal": alert_total,
+            "operationTotal": op_total,
+        },
+        "alertTrend": alert_trend,
+        "sla": sla_list,
+        "operationHeat": {
+            "topCommands": top_commands,
+            "topAlertServers": top_alert_servers,
+        },
+        "healthRanking": health,
+    })
+}
+
+/// 计算单服务器可用率（基于状态日志：离线时长 / 总时长）
+fn compute_availability(
+    logs: &[&crab_storage::OpsServerStatusLogPo],
+    _period_start: &str,
+    _period_end: &str,
+) -> f64 {
+    if logs.is_empty() {
+        return 100.0; // 无状态变更视为全程在线
+    }
+    let total_minutes = 1440.0; // 简化：单日 1440 分钟；多日报表按近似处理
+    let offline_minutes: f64 = logs
+        .iter()
+        .filter(|l| l.to_status == "offline")
+        .count() as f64
+        * 30.0; // 估算每次离线 30 分钟（精确计算需区间累加，此处近似）
+    ((total_minutes - offline_minutes) / total_minutes * 100.0).max(0.0).min(100.0)
+}
+
+/// 计算单服务器 MTTR（分钟）：已恢复告警的 resolved_at - create_time 均值
+fn compute_mttr(alerts: &[&crab_storage::OpsAlertPo]) -> Option<f64> {
+    let durations: Vec<f64> = alerts
+        .iter()
+        .filter_map(|a| {
+            let created = a.create_time.as_deref()?;
+            let resolved = a.resolved_at.as_deref()?;
+            let c = chrono::NaiveDateTime::parse_from_str(created, "%Y-%m-%d %H:%M:%S").ok()?;
+            let r = chrono::NaiveDateTime::parse_from_str(resolved, "%Y-%m-%d %H:%M:%S").ok()?;
+            Some((r - c).num_minutes() as f64)
+        })
+        .filter(|m| *m >= 0.0)
+        .collect();
+    if durations.is_empty() {
+        None
+    } else {
+        Some(durations.iter().sum::<f64>() / durations.len() as f64)
+    }
+}

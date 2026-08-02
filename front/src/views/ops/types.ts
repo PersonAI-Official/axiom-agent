@@ -100,6 +100,8 @@ export interface ChatSession {
   archived?: boolean
   messages: ChatMessage[]
   updatedAt: number
+  /** AI 正在回复中（RUN_STARTED -> RUN_FINISHED 全周期） */
+  isResponding?: boolean
 }
 
 // 审计记录

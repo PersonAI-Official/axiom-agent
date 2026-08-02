@@ -8,6 +8,7 @@ import {
     CornerDownLeft,
     Search,
     Archive,
+    Square,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -30,7 +31,10 @@ const servers = useOpsServersStore()
 
 const input = ref('')
 const sending = ref(false)
+const stopping = ref(false)
 const scrollRef = ref<HTMLElement | null>(null)
+
+const isResponding = computed(() => !!chat.current?.isResponding)
 
 // 目标服务器多选（绑定到当前会话，持久化到后端）
 const selectedServerIds = computed<string[]>({
@@ -63,6 +67,17 @@ async function send(text?: string) {
         await chat.send(content)
     } finally {
         sending.value = false
+    }
+    await scrollToBottom()
+}
+
+async function stop() {
+    if (stopping.value) return
+    stopping.value = true
+    try {
+        await chat.stop()
+    } finally {
+        stopping.value = false
     }
     await scrollToBottom()
 }
@@ -203,7 +218,7 @@ onMounted(() => {
           :message="m"
           :server-name="targetLabel"
           @confirm="chat.confirm"
-          @cancel="chat.cancel"
+          @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
         />
       </div>
 
@@ -218,10 +233,20 @@ onMounted(() => {
             @keydown.enter.exact.prevent="send()"
           />
           <div class="input-actions">
-            <span class="ops-mono send-hint">
+            <span v-if="!isResponding" class="ops-mono send-hint">
               <CornerDownLeft :size="11" /> 发送
             </span>
             <button
+              v-if="isResponding"
+              class="stop-btn"
+              :disabled="stopping"
+              @click="stop()"
+            >
+              <Square :size="13" />
+              {{ stopping ? '正在停止…' : '停止' }}
+            </button>
+            <button
+              v-else
               class="ops-btn-primary send-btn"
               :disabled="!input.trim() || sending"
               @click="send()"
@@ -598,6 +623,30 @@ onMounted(() => {
   height: 32px;
   padding: 0 12px;
   font-size: 12px;
+}
+
+.stop-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--app-danger);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-danger);
+  font-size: 12px;
+  color: var(--app-white);
+  cursor: pointer;
+  transition: opacity 0.2s;
+
+  &:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
 }
 
 .input-foot {

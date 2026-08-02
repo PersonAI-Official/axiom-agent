@@ -46,6 +46,8 @@ pub struct PersonAgentEngineBuilder {
     delegate_completion_handler: Option<crab_reactmodel::DelegateCompletionHandler>,
     /// 向量嵌入处理器（背景知识检索的长期记忆向量召回；None 时退化为纯 FTS）
     embedding_provider: Option<Arc<dyn crate::handler::EmbeddingProvider>>,
+    /// 会话绑定的目标服务器提示词（运维会话：注入系统提示词，约束仅能操作已绑定服务器）
+    bound_servers_prompt: Option<String>,
 }
 
 impl PersonAgentEngineBuilder {
@@ -70,6 +72,7 @@ impl PersonAgentEngineBuilder {
             delegate_validator: None,
             delegate_completion_handler: None,
             embedding_provider: None,
+            bound_servers_prompt: None,
         }
     }
 
@@ -208,6 +211,12 @@ impl PersonAgentEngineBuilder {
         self
     }
 
+    /// 设置会话绑定的目标服务器提示词（运维会话注入系统提示词，约束仅能操作已绑定服务器）
+    pub fn bound_servers_prompt(mut self, prompt: String) -> Self {
+        self.bound_servers_prompt = Some(prompt);
+        self
+    }
+
     /// 构建智能体
     ///
     /// 对应 Java: `PersonAgentEngineBuilder.build()`
@@ -272,6 +281,7 @@ impl PersonAgentEngineBuilder {
             delegate_completion_handler: self.delegate_completion_handler,
             last_run_suspended: std::sync::atomic::AtomicBool::new(false),
             embedding_provider: self.embedding_provider,
+            bound_servers_prompt: self.bound_servers_prompt,
         })
     }
 }

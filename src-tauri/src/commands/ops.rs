@@ -3,8 +3,9 @@
 //! 阶段 7：审计分页 / 远程备份查询与直连恢复 / 场景模式读写 / 网关状态
 
 use serde::Deserialize;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::config::ops_metric_collector::OpsRefreshResult;
 use crate::config::ssh_connection_pool::TestConnectionResult;
@@ -481,7 +482,7 @@ async fn drive_ops_chat(
     operator: &str,
     content: &str,
 ) -> Result<(), AppError> {
-    state
+    let session = state
         .ops_chat_session_mapper
         .get_by_id(session_id)
         .await?
@@ -493,9 +494,24 @@ async fn drive_ops_chat(
         .ok_or_else(|| AppError::NotFound("运维会话对应的 quest 不存在".into()))?;
     let agent = ensure_ops_assistant(state).await?;
 
+    // 脚本/文件工具仅允许操作当前 quest 绑定的服务器：
+    // 交互式会话（operator='agent'）注入白名单（空集表示未绑定，全部拒绝）；
+    // 自动排查 / 定时巡检（operator='agent-auto'/'agent-cron'）豁免（其 quest 可能无绑定服务器）。
+    let allowed = if operator == "agent" {
+        Some(
+            session
+                .server_ids
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<std::collections::HashSet<String>>(),
+        )
+    } else {
+        None
+    };
     state
         .ops_handlers
-        .set_context(Some(session_id.to_string()), operator);
+        .set_context(Some(session_id.to_string()), operator, allowed);
 
     let req = ChatRequest {
         agent_id: agent.id.clone(),
@@ -550,24 +566,68 @@ pub async fn ops_chat_confirm(
     state: State<'_, AppState>,
     message_id: String,
 ) -> Result<Res<bool>, AppError> {
-    if state.ops_confirm_manager.resolve(&message_id, true) {
+    if state.ops_confirm_manager.resolve(&message_id, true, None) {
         Ok(Res::ok(true))
     } else {
         Err(AppError::Business("确认已超时或已处理".into()))
     }
 }
 
-/// 取消待确认命令
+/// 取消待确认命令（可选携带取消原因，透传给 AI）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_chat_cancel(
     state: State<'_, AppState>,
     message_id: String,
+    reason: Option<String>,
 ) -> Result<Res<bool>, AppError> {
-    if state.ops_confirm_manager.resolve(&message_id, false) {
+    if state
+        .ops_confirm_manager
+        .resolve(&message_id, false, reason)
+    {
         Ok(Res::ok(true))
     } else {
         Err(AppError::Business("确认已超时或已处理".into()))
     }
+}
+
+/// 停止当前运维对话运行（中断 ReAct 循环 + 解除 pending 确认 + 兜底 emit RUN_FINISHED）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_chat_stop(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Res<bool>, AppError> {
+    let mut stopped = false;
+
+    // 1. 设置停止标志
+    {
+        let flags = state.chat_stop_flags.lock().await;
+        if let Some(flag) = flags.get(&session_id) {
+            flag.store(true, Ordering::Relaxed);
+            stopped = true;
+        }
+    }
+
+    // 2. 取消该会话的 pending 确认（解除 await_confirmation 的 oneshot 等待，避免 5 分钟死锁）
+    state.ops_confirm_manager.cancel_for_session(&session_id);
+
+    // 3. 停止 ReAct 循环
+    state.chat_agent_registry.stop_agent(&session_id).await;
+
+    // 4. 定向停止子智能体
+    if let Some(holder) = state.chat_agent_registry.get_holder(&session_id).await {
+        if let Some(manager) = holder.sub_agent_manager {
+            manager.stop_all_react_loops();
+        }
+    }
+
+    // 5. 兜底 emit RUN_FINISHED（loop_engine 早退路径不派发，前端会卡死）
+    let _ = app.emit(
+        "agui-event",
+        serde_json::json!({ "type": "RUN_FINISHED" }),
+    );
+
+    Ok(Res::ok(stopped))
 }
 
 /// 查询后台执行输出/退出码（ops_command_finished 事件 output 缺失时前端补拉）

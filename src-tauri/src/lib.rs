@@ -590,7 +590,7 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            app_log("Person-Ai 桌面应用启动完成");
+            app_log("Axiom Agent 桌面应用启动完成");
 
             Ok(())
         })
@@ -652,6 +652,7 @@ pub fn run() {
             commands::ops::ops_chat_send,
             commands::ops::ops_chat_confirm,
             commands::ops::ops_chat_cancel,
+            commands::ops::ops_chat_stop,
             commands::ops::ops_get_exec_output,
             // 服务器运维模式 (ops: 审计 / 备份 / 网关状态)
             commands::ops::ops_audit_list,

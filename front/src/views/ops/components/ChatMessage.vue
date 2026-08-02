@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import {
     User,
     Bot,
@@ -24,7 +25,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   confirm: [messageId: string]
-  cancel: [messageId: string]
+  cancel: [messageId: string, reason?: string]
 }>()
 
 const isUser = computed(() => props.message.role === 'user')
@@ -45,9 +46,31 @@ function onConfirm() {
     if (id) emit('confirm', id)
 }
 
-function onCancel() {
+async function onCancel() {
     const id = props.message.command?.messageId
-    if (id) emit('cancel', id)
+    if (!id) return
+    try {
+        const result = await ElMessageBox.prompt(
+            '选填：请输入取消原因（不填则默认「用户取消执行」）',
+            '取消执行确认',
+            {
+                confirmButtonText: '确认取消',
+                cancelButtonText: '不填写，直接取消',
+                distinguishCancelAndClose: true,
+                inputType: 'textarea',
+                inputPlaceholder: '例如：参数有误、时机不对…（可不填）',
+                inputValidator: () => true,
+            }
+        )
+        const reason = (result.value ?? '').trim()
+        emit('cancel', id, reason || undefined)
+    } catch (action) {
+        if (action === 'cancel') {
+            // 用户点击「不填写，直接取消」
+            emit('cancel', id, undefined)
+        }
+        // action === 'close'（X / ESC）：用户放弃取消，不 emit
+    }
 }
 
 const copied = ref(false)

@@ -167,7 +167,7 @@ impl ChatAiModel for ServerRemoteChat {
         let context = self.build_context();
 
         let response = match client
-            .create(&context, &raw_json, Some(self.quality_type))
+            .create(&context, &raw_json, Some(self.quality_type), Some(conversation_id))
             .await
         {
             Ok(r) => r,
@@ -247,6 +247,7 @@ impl ChatAiModel for ServerRemoteChat {
                 &context,
                 &raw_json,
                 self.quality_type,
+                Some(conversation_id),
                 |data: &str| -> crab_serverapi::Result<()> {
                     let chunk_json: Value = match serde_json::from_str(data) {
                         Ok(v) => v,

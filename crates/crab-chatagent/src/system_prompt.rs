@@ -60,6 +60,8 @@ pub struct SystemPromptHandler {
     sub_agent_identity: Option<SubAgentPromptIdentity>,
     /// 实际注册工具集（子智能体模式裁剪提示词中点名的工具；主智能体为 None 不裁剪）
     available_tools: Option<HashSet<String>>,
+    /// 会话绑定的目标服务器提示词（运维会话多选绑定后的服务器清单文本）
+    bound_servers_prompt: Option<String>,
 }
 
 impl SystemPromptHandler {
@@ -78,6 +80,7 @@ impl SystemPromptHandler {
             sub_agent_delegation_enabled: false,
             sub_agent_identity: None,
             available_tools: None,
+            bound_servers_prompt: None,
         }
     }
 
@@ -99,6 +102,12 @@ impl SystemPromptHandler {
     /// 设置实际注册工具集（子智能体模式裁剪提示词中点名的工具）
     pub fn with_available_tools(mut self, tools: HashSet<String>) -> Self {
         self.available_tools = Some(tools);
+        self
+    }
+
+    /// 设置会话绑定的目标服务器提示词（空内容自动跳过组装）
+    pub fn with_bound_servers_prompt(mut self, prompt: Option<String>) -> Self {
+        self.bound_servers_prompt = prompt;
         self
     }
 
@@ -156,6 +165,7 @@ impl SystemPromptHandler {
         self.append_section(&mut prompt, self.build_workflow_section());
         self.append_section(&mut prompt, self.build_action_guidelines_section());
         self.append_section(&mut prompt, self.build_workspace_env_section());
+        self.append_section(&mut prompt, self.build_bound_servers_section());
         self.append_section(&mut prompt, self.build_schedule_task_section());
         self.append_section(&mut prompt, self.build_agent_info_management_section());
         self.append_section(&mut prompt, self.build_multi_agent_collaboration_section());
@@ -260,6 +270,21 @@ impl SystemPromptHandler {
             section.push_str(&workspace_prompt_lines(workspace));
         }
         Some(section)
+    }
+
+    /// 构建会话绑定目标服务器提示词片段
+    ///
+    /// 运维会话绑定的服务器与 quest 绑定，驱动时注入系统提示词，
+    /// 明确告知模型【仅能】对下列已绑定服务器发起任何操作，禁止越权调用未列出服务器。
+    fn build_bound_servers_section(&self) -> Option<String> {
+        let servers = self.bound_servers_prompt.as_deref()?.trim();
+        if servers.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "## 目标服务器\n\n用户在当前会话中绑定了以下目标服务器。你【仅能】对以下已绑定服务器发起任何操作（execCommand、远程文件读/写/删、备份恢复等），【严禁】对未在下列中列出的服务器发起任何工具调用；未明确指定目标时，默认在以下全部绑定服务器上执行查询与操作，不再追问选择哪台：\n{}",
+            servers
+        ))
     }
 
     /// 操作系统与命令行环境提示，帮助模型生成符合目标 shell 语法的命令
