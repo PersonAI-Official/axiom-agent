@@ -98,6 +98,8 @@ pub struct ChatAgent {
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     /// 会话绑定的目标服务器提示词（运维会话：注入系统提示词，约束仅能操作已绑定服务器）
     bound_servers_prompt: Option<String>,
+    /// 技能处理器（可选，技能检索与系统提示词注入）
+    skill_handler: Option<Arc<dyn crate::handler::SkillHandler>>,
 }
 
 /// 短期记忆写入模式

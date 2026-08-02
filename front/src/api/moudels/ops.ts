@@ -102,6 +102,15 @@ export interface UpdateOpsServerPayload {
     location?: string
 }
 
+/** 上传文件信息（与后端 AgentUploadFile serde camelCase 一致） */
+export interface ChatUploadFile {
+    fileName: string
+    /** 图片为 base64 编码（不含 data: 前缀），文本文件为原始内容 */
+    fileContent: string
+    /** MIME 类型，如 image/png / text/plain */
+    fileType?: string
+}
+
 /** 运维会话（ops_chat_session join quest_info） */
 export interface OpsChatSession {
     id: string
@@ -466,8 +475,8 @@ const ops = {
         return invokeCommand<unknown[]>('ops_chat_history', { sessionId })
     },
     /** 发送运维对话消息（AGUI 事件流回推，listen 'agui-event' / 'ops_command_*'） */
-    chatSend(sessionId: string, content: string) {
-        return invokeCommand<void>('ops_chat_send', { sessionId, content })
+    chatSend(sessionId: string, content: string, files?: ChatUploadFile[]) {
+        return invokeCommand<void>('ops_chat_send', { sessionId, content, files })
     },
     /** 确认执行待确认命令 */
     chatConfirm(messageId: string) {

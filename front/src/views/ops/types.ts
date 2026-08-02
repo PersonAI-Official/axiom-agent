@@ -80,10 +80,23 @@ export interface ToolCallInfo {
   ts: number
 }
 
+/** 用户消息附件（文件/图片上传展示用） */
+export interface ChatAttachment {
+  name: string
+  type: string
+  isImage: boolean
+  /** 图片缩略图 data URL（仅图片） */
+  url?: string
+  /** 文件大小（字节） */
+  size?: number
+}
+
 export interface ChatMessage {
   id: string
   role: "user" | "agent"
   content: string
+  /** 用户消息附带的文件/图片 */
+  attachments?: ChatAttachment[]
   command?: ChatCommand
   result?: ChatResult
   /** AGUI TOOL_CALL_* 事件聚合的工具调用列表 */

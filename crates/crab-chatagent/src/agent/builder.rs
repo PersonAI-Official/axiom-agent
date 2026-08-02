@@ -48,6 +48,8 @@ pub struct PersonAgentEngineBuilder {
     embedding_provider: Option<Arc<dyn crate::handler::EmbeddingProvider>>,
     /// 会话绑定的目标服务器提示词（运维会话：注入系统提示词，约束仅能操作已绑定服务器）
     bound_servers_prompt: Option<String>,
+    /// 技能处理器（技能检索与系统提示词注入）
+    skill_handler: Option<Arc<dyn crate::handler::SkillHandler>>,
 }
 
 impl PersonAgentEngineBuilder {
@@ -73,6 +75,7 @@ impl PersonAgentEngineBuilder {
             delegate_completion_handler: None,
             embedding_provider: None,
             bound_servers_prompt: None,
+            skill_handler: None,
         }
     }
 
@@ -217,6 +220,12 @@ impl PersonAgentEngineBuilder {
         self
     }
 
+    /// 设置技能处理器（技能检索与系统提示词注入）
+    pub fn skill_handler(mut self, handler: Arc<dyn crate::handler::SkillHandler>) -> Self {
+        self.skill_handler = Some(handler);
+        self
+    }
+
     /// 构建智能体
     ///
     /// 对应 Java: `PersonAgentEngineBuilder.build()`
@@ -282,6 +291,7 @@ impl PersonAgentEngineBuilder {
             last_run_suspended: std::sync::atomic::AtomicBool::new(false),
             embedding_provider: self.embedding_provider,
             bound_servers_prompt: self.bound_servers_prompt,
+            skill_handler: self.skill_handler,
         })
     }
 }

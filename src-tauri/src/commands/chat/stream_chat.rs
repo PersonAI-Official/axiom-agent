@@ -39,7 +39,7 @@ pub async fn handle_stream_chat(
     if req.quest_id.is_empty() {
         return Err(crate::error::AppError::Validation("questId不能为空".into()));
     }
-    if req.content.is_empty() {
+    if req.content.is_empty() && req.files.as_ref().map(|f| f.is_empty()).unwrap_or(true) {
         return Err(crate::error::AppError::Validation("content不能为空".into()));
     }
 
@@ -395,6 +395,7 @@ pub async fn build_chat_agent_only(
         ops_file_handler: ops_handlers.as_ref().map(|h| h.file_handler()),
         ops_backup_handler: ops_handlers.as_ref().map(|h| h.backup_handler()),
         ops_service_cmd_handler: ops_handlers.as_ref().map(|h| h.service_cmd_handler()),
+        skill_handler: None,
         permission_map: permissions_map,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);

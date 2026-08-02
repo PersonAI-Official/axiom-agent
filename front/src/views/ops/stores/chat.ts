@@ -5,7 +5,8 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { OpsChatSession } from '@/api/moudels/ops'
 import { isMock } from '@/mock'
-import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo } from '../types'
+import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo, ChatAttachment } from '../types'
+import type { ChatUploadFile } from '@/api/moudels/ops'
 
 const $api = apiList as { ops: typeof opsApi }
 
@@ -923,7 +924,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     // ---- 对话 ----
 
-    async function send(text: string) {
+    async function send(text: string, files?: ChatUploadFile[], attachments?: ChatAttachment[]) {
         await init()
         const session = current.value
         if (!session) return
@@ -931,6 +932,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             id: uid(),
             role: 'user',
             content: text,
+            attachments,
             ts: Date.now(),
         })
         session.updatedAt = Date.now()
@@ -939,7 +941,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         // 标记等待运行：首个携带随机 conversationId 的 AGUI 事件将绑定到本会话
         expectingSessionId = session.id
         try {
-            await $api.ops.chatSend(session.id, text)
+            await $api.ops.chatSend(session.id, text, files)
         } catch (e) {
             if (expectingSessionId === session.id) expectingSessionId = ''
             throw e

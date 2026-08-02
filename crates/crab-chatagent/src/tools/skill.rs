@@ -547,7 +547,7 @@ impl FunctionTool for UpdateSkillResourceTool {
 
 /// 构建技能读取工具
 pub fn build_read_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
-    let h = ctx.skill_handler.clone();
+    let h = ctx.skill_handler.clone().expect("skill_handler 必须存在");
     let emb = ctx.embedding_provider.clone();
     let workspace = ctx.workspace.clone();
     vec![
@@ -568,7 +568,7 @@ pub fn build_read_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
 
 /// 构建技能写入工具
 pub fn build_write_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
-    let h = ctx.skill_handler.clone();
+    let h = ctx.skill_handler.clone().expect("skill_handler 必须存在");
     vec![
         Arc::new(AddSkillTool { handler: h.clone() }),
         Arc::new(UpdateSkillInfoTool { handler: h.clone() }),

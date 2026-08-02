@@ -457,6 +457,7 @@ async fn build_and_run_agent_cli(
         ops_file_handler: ops_handlers.as_ref().map(|h| h.file_handler()),
         ops_backup_handler: ops_handlers.as_ref().map(|h| h.backup_handler()),
         ops_service_cmd_handler: ops_handlers.as_ref().map(|h| h.service_cmd_handler()),
+        skill_handler: None,
         permission_map: permissions_map.clone(),
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);

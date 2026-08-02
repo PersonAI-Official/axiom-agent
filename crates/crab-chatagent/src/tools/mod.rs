@@ -29,6 +29,7 @@ pub mod ops_monitor;
 pub mod ops_server;
 pub mod ops_service_cmd;
 pub mod schedule;
+pub mod skill;
 pub mod sub_agent;
 
 pub use graph::{
@@ -50,6 +51,11 @@ pub use ops_service_cmd::{DfTool, FreeTool, LsTool, PsTool, SsTool, TopTool, Upt
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
     UpdateScheduleTaskCronTool, UpdateScheduleTaskTool,
+};
+pub use skill::{
+    AddSkillTool, DeleteSkillTool, GetSkillResourceTool, GetSkillTool, InstallRemoteSkillTool,
+    LoadSkillToFilesTool, QueryRemoteSkillsTool, SearchSkillTool, UpdateSkillContentTool,
+    UpdateSkillInfoTool, UpdateSkillResourceTool,
 };
 pub use sub_agent::{
     AddVirtualSubAgentTool, CallSubAgentTool, DeleteVirtualSubAgentTool, SearchContextTool,
@@ -127,6 +133,18 @@ impl ToolCategoryType {
         description: "在目标服务器执行常用只读系统命令（ls/ps/top/df/free/uptime/ss），直接返回输出，不走风险分级与确认流",
     };
 
+    pub const SKILL_READ: Self = Self {
+        category_id: "skillRead",
+        display_name: "技能读取",
+        description: "检索、获取技能详情与资源文件，同步技能到本地文件，查询/安装远程技能（searchSkill, getSkill, getSkillResource, loadSkillToFiles, queryRemoteSkills, installRemoteSkill）",
+    };
+
+    pub const SKILL_WRITE: Self = Self {
+        category_id: "skillWrite",
+        display_name: "技能管理",
+        description: "创建、更新、删除技能及其资源文件（addSkill, updateSkillInfo, updateSkillContent, deleteSkill, updateSkillResource）",
+    };
+
     /// 所有分类类型（按提示词优先级排序，最常用的排在最前面）
     pub const ALL: &[Self] = &[
         Self::OPS_SERVER,
@@ -138,6 +156,8 @@ impl ToolCategoryType {
         Self::GRAPH_READ,
         Self::SUB_AGENT_WORK,
         Self::SCHEDULE_TASK_MANAGER,
+        Self::SKILL_READ,
+        Self::SKILL_WRITE,
     ];
 
     /// 分类在提示词中的显示优先级（值越小越靠前）
@@ -152,6 +172,8 @@ impl ToolCategoryType {
             "graphRead" => 7,
             "subAgentWork" => 8,
             "scheduleTaskManager" => 9,
+            "skillRead" => 10,
+            "skillWrite" => 11,
             _ => 99,
         }
     }
@@ -257,6 +279,8 @@ pub struct ToolBuildContext {
     pub ops_backup_handler: Option<Arc<dyn OpsBackupHandler>>,
     /// 服务查询命令处理器（可选，运维模式服务查询命令工具）
     pub ops_service_cmd_handler: Option<Arc<dyn OpsServiceCmdHandler>>,
+    /// 技能处理器（可选，技能管理工具）
+    pub skill_handler: Option<Arc<dyn crate::handler::SkillHandler>>,
     /// 工具权限配置 Map
     pub permission_map: HashMap<String, ToolPermissionType>,
 }
@@ -351,6 +375,20 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         schedule::build_tools(ctx),
         permission_map,
     ));
+
+    // 技能读取/写入工具
+    if ctx.skill_handler.is_some() {
+        categories.push(build_category(
+            &ToolCategoryType::SKILL_READ,
+            skill::build_read_tools(ctx),
+            permission_map,
+        ));
+        categories.push(build_category(
+            &ToolCategoryType::SKILL_WRITE,
+            skill::build_write_tools(ctx),
+            permission_map,
+        ));
+    }
 
     // 过滤掉没有工具的空分类
     categories.retain(|c| !c.tools.is_empty());
@@ -551,6 +589,31 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "addVirtualSubAgent", description: "创建一个临时（虚拟）子智能体，指定名称、角色、描述和可用的工具分类；创建后可通过 callSubAgent 委派任务给它，任务完成后用 deleteVirtualSubAgent 删除" },
                 ToolMeta { name: "deleteVirtualSubAgent", description: "根据 ID 删除临时（虚拟）子智能体；任务完成后用于清理不再需要的子智能体" },
                 ToolMeta { name: "searchContext", description: "从长期记忆和定时任务中搜索对当前任务有帮助的背景信息" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "skillRead",
+            category_name: "技能读取",
+            description: "检索、获取技能详情与资源文件，同步技能到本地文件，查询/安装远程技能（searchSkill, getSkill, getSkillResource, loadSkillToFiles, queryRemoteSkills, installRemoteSkill）",
+            tools: vec![
+                ToolMeta { name: "searchSkill", description: "混合检索本地技能（分词检索 + 向量检索）；不确定技能 ID、按需求查找可用技能时使用" },
+                ToolMeta { name: "getSkill", description: "根据技能 ID 获取技能概要（名称、描述、资源文件清单）；调用后技能正文会在下一步自动注入上下文" },
+                ToolMeta { name: "getSkillResource", description: "获取指定技能资源文件的内容；读取技能正文之外的资源文件（脚本、模板等）时使用" },
+                ToolMeta { name: "loadSkillToFiles", description: "将数据库中的技能资源同步到本地文件目录" },
+                ToolMeta { name: "queryRemoteSkills", description: "按关键字模糊搜索远程技能仓库中的可用技能" },
+                ToolMeta { name: "installRemoteSkill", description: "下载并安装远程技能到本地" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "skillWrite",
+            category_name: "技能管理",
+            description: "创建、更新、删除技能及其资源文件（addSkill, updateSkillInfo, updateSkillContent, deleteSkill, updateSkillResource）",
+            tools: vec![
+                ToolMeta { name: "addSkill", description: "创建新技能（名称、描述）；技能正文需再用 updateSkillContent 写入" },
+                ToolMeta { name: "updateSkillInfo", description: "更新技能基本信息（名称和描述）" },
+                ToolMeta { name: "updateSkillContent", description: "更新技能正文内容（SKILL.md）" },
+                ToolMeta { name: "deleteSkill", description: "根据 ID 删除技能及其资源" },
+                ToolMeta { name: "updateSkillResource", description: "更新技能资源文件内容" },
             ],
         },
     ]

@@ -291,7 +291,7 @@ pub async fn ops_alert_list(
 use serde::Serialize;
 
 use crab_chatmodel::{ChatAiModelBuilder, ChatContextManager};
-use crate::commands::chat::{stream_chat, ChatRequest};
+use crate::commands::chat::{stream_chat, AgentUploadFile, ChatRequest};
 
 /// 默认会话标题（创建时占位，首条消息后自动替换）
 const DEFAULT_SESSION_TITLE: &str = "新会话";
@@ -707,6 +707,7 @@ async fn drive_ops_chat(
     session_id: &str,
     operator: &str,
     content: &str,
+    files: Option<Vec<AgentUploadFile>>,
 ) -> Result<(), AppError> {
     let session = state
         .ops_chat_session_mapper
@@ -777,7 +778,7 @@ async fn drive_ops_chat(
     let req = ChatRequest {
         agent_id: agent.id.clone(),
         content: content.to_string(),
-        files: None,
+        files,
         workspace_id: quest.workspace_id.clone(),
         quest_id: session_id.to_string(),
         workspace_path: None,
@@ -812,12 +813,13 @@ pub async fn ops_chat_send(
     state: State<'_, AppState>,
     session_id: String,
     content: String,
+    files: Option<Vec<AgentUploadFile>>,
 ) -> Result<Res<()>, AppError> {
     let content = content.trim().to_string();
-    if content.is_empty() {
+    if content.is_empty() && files.as_ref().map(|f| f.is_empty()).unwrap_or(true) {
         return Err(AppError::Validation("content不能为空".into()));
     }
-    drive_ops_chat(app, &state, &session_id, "agent", &content).await?;
+    drive_ops_chat(app, &state, &session_id, "agent", &content, files).await?;
     Ok(Res::ok(()))
 }
 
@@ -950,7 +952,7 @@ pub(crate) async fn run_ops_agent_quest(
             .await
             .map_err(|e| e.to_string())?;
     }
-    drive_ops_chat(app, state, &quest_id, operator, &content)
+    drive_ops_chat(app, state, &quest_id, operator, &content, None)
         .await
         .map_err(|e| e.to_string())
 }

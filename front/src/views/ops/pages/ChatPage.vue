@@ -15,12 +15,18 @@ import {
     ScrollText,
     Search,
     Bot,
+    Paperclip,
+    X,
+    ImageIcon,
+    FileText,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore } from '../stores/servers'
 import type { QuickTemplate } from '../types'
+import type { ChatUploadFile } from '@/api/moudels/ops'
+import type { ChatAttachment } from '../types'
 
 const quickTemplates: QuickTemplate[] = [
     { id: 'q1', label: '磁盘占用', prompt: '查看磁盘占用情况', risk: 'safe' },
@@ -39,6 +45,122 @@ const sending = ref(false)
 const stopping = ref(false)
 const exporting = ref(false)
 const scrollRef = ref<HTMLElement | null>(null)
+
+// ---- 文件上传 ----
+interface PendingFile {
+    name: string
+    type: string
+    size: number
+    isImage: boolean
+    /** 图片预览 data URL */
+    previewUrl?: string
+    /** 发送给后端的 base64 内容（图片）或文本内容（文本文件） */
+    uploadContent: string
+}
+
+const pendingFiles = ref<PendingFile[]>([])
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB
+const ACCEPTED_TYPES = 'image/*,.txt,.md,.json,.yaml,.yml,.xml,.csv,.log,.conf,.cfg,.ini,.sh,.py,.js,.ts,.rs,.go,.java,.c,.cpp,.h'
+
+function isImageType(type: string, name: string): boolean {
+    if (type.startsWith('image/')) return true
+    const ext = name.toLowerCase().split('.').pop() ?? ''
+    return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)
+}
+
+function formatFileSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes}B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`
+    return `${(bytes / 1024 / 1024).toFixed(1)}MB`
+}
+
+async function addFiles(fileList: FileList | File[]) {
+    const files = Array.from(fileList)
+    for (const file of files) {
+        if (file.size > MAX_FILE_SIZE) {
+            console.warn(`[chat] 文件 ${file.name} 超过 10MB 限制，已跳过`)
+            continue
+        }
+        const isImage = isImageType(file.type, file.name)
+        if (isImage) {
+            // 图片：读取为 data URL，提取 base64 部分
+            const dataUrl = await readFileAsDataURL(file)
+            const base64 = dataUrl.split(',')[1] ?? ''
+            pendingFiles.value.push({
+                name: file.name,
+                type: file.type || 'image/png',
+                size: file.size,
+                isImage: true,
+                previewUrl: dataUrl,
+                uploadContent: base64,
+            })
+        } else {
+            // 文本文件：读取为文本
+            const text = await readFileAsText(file)
+            pendingFiles.value.push({
+                name: file.name,
+                type: file.type || 'text/plain',
+                size: file.size,
+                isImage: false,
+                uploadContent: text,
+            })
+        }
+    }
+}
+
+function readFileAsDataURL(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result as string)
+        reader.onerror = () => reject(reader.error)
+        reader.readAsDataURL(file)
+    })
+}
+
+function readFileAsText(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result as string)
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(file)
+    })
+}
+
+function removePendingFile(idx: number) {
+    pendingFiles.value.splice(idx, 1)
+}
+
+function triggerFileInput() {
+    fileInputRef.value?.click()
+}
+
+async function onFileSelect(e: Event) {
+    const target = e.target as HTMLInputElement
+    if (target.files?.length) {
+        await addFiles(target.files)
+    }
+    // 清空 input，允许重复选择同一文件
+    target.value = ''
+}
+
+async function onPaste(e: ClipboardEvent) {
+    const items = e.clipboardData?.items
+    if (!items) return
+    const imageFiles: File[] = []
+    for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile()
+            if (file) imageFiles.push(file)
+        }
+    }
+    if (imageFiles.length) {
+        e.preventDefault()
+        await addFiles(imageFiles)
+    }
+}
+
+const canSend = computed(() => !!input.value.trim() || pendingFiles.value.length > 0)
 
 const isResponding = computed(() => !!chat.current?.isResponding)
 
@@ -132,11 +254,30 @@ const targetLabel = computed(() => {
 
 async function send(text?: string) {
     const content = (text ?? input.value).trim()
-    if (!content || sending.value) return
+    const files = pendingFiles.value.slice()
+    if ((!content && files.length === 0) || sending.value) return
     input.value = ''
+    pendingFiles.value = []
     sending.value = true
     try {
-        await chat.send(content)
+        // 构建上传文件列表 + 附件展示信息
+        const uploadFiles: ChatUploadFile[] | undefined = files.length
+            ? files.map((f) => ({
+                fileName: f.name,
+                fileContent: f.uploadContent,
+                fileType: f.type,
+            }))
+            : undefined
+        const attachments: ChatAttachment[] | undefined = files.length
+            ? files.map((f) => ({
+                name: f.name,
+                type: f.type,
+                isImage: f.isImage,
+                url: f.previewUrl,
+                size: f.size,
+            }))
+            : undefined
+        await chat.send(content, uploadFiles, attachments)
     } finally {
         sending.value = false
     }
@@ -297,6 +438,27 @@ onMounted(() => {
 
       <!-- 输入区 -->
       <div class="input-area">
+        <!-- 待发送文件预览 -->
+        <div v-if="pendingFiles.length" class="pending-files">
+          <div
+            v-for="(f, idx) in pendingFiles"
+            :key="idx"
+            class="pending-file-chip"
+          >
+            <img
+              v-if="f.isImage && f.previewUrl"
+              :src="f.previewUrl"
+              class="pending-file-thumb"
+              :alt="f.name"
+            />
+            <FileText v-else :size="14" class="pending-file-icon" />
+            <span class="ops-mono pending-file-name" :title="f.name">{{ f.name }}</span>
+            <span class="ops-mono-tag ops-text-faint pending-file-size">{{ formatFileSize(f.size) }}</span>
+            <button class="pending-file-remove" type="button" @click="removePendingFile(idx)">
+              <X :size="12" />
+            </button>
+          </div>
+        </div>
         <div class="input-box">
           <textarea
             v-model="input"
@@ -304,9 +466,26 @@ onMounted(() => {
             class="chat-textarea"
             placeholder="描述你要执行的操作，如「重启 nginx」「看一下磁盘占用」…"
             @keydown.enter.exact.prevent="send()"
+            @paste="onPaste"
+          />
+          <input
+            ref="fileInputRef"
+            type="file"
+            multiple
+            :accept="ACCEPTED_TYPES"
+            class="file-input-hidden"
+            @change="onFileSelect"
           />
           <div class="input-actions">
-            <span v-if="!isResponding" class="ops-mono send-hint">
+            <button
+              class="attach-btn"
+              type="button"
+              title="上传文件/图片"
+              @click="triggerFileInput"
+            >
+              <Paperclip :size="14" />
+            </button>
+            <span v-if="!isResponding && canSend" class="ops-mono send-hint">
               <CornerDownLeft :size="11" /> 发送
             </span>
             <button
@@ -321,7 +500,7 @@ onMounted(() => {
             <button
               v-else
               class="ops-btn-primary send-btn"
-              :disabled="!input.trim() || sending"
+              :disabled="!canSend || sending"
               @click="send()"
             >
               <Send :size="13" />
@@ -330,7 +509,7 @@ onMounted(() => {
           </div>
         </div>
         <div class="input-foot">
-          <span class="ops-mono-tag ops-text-faint">高风险命令将要求二次确认</span>
+          <span class="ops-mono-tag ops-text-faint">支持上传图片和文本文件，图片可直接粘贴</span>
           <span class="ops-mono-tag ops-text-faint">powered by person-ai</span>
         </div>
       </div>
@@ -669,6 +848,91 @@ onMounted(() => {
   flex-shrink: 0;
   border-top: 1px solid var(--app-line-dark);
   padding: 12px;
+}
+
+/* 待发送文件预览 */
+.pending-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.pending-file-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  padding: 4px 8px;
+  max-width: 220px;
+}
+
+.pending-file-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 3px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.pending-file-icon {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+}
+
+.pending-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--app-text-soft);
+}
+
+.pending-file-size {
+  flex-shrink: 0;
+  font-size: 10px;
+}
+
+.pending-file-remove {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-danger);
+  }
+}
+
+.file-input-hidden {
+  display: none;
+}
+
+.attach-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s;
+
+  &:hover {
+    border-color: rgba(var(--app-accent-rgb), 0.4);
+    color: var(--app-accent);
+  }
 }
 
 .input-box {

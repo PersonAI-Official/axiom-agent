@@ -15,6 +15,7 @@ pub mod ops_prediction;
 pub mod ops_quick_action;
 pub mod ops_report;
 pub mod ops_server_group;
+pub mod ops_graph;
 pub mod skin;
 pub mod updater;
 pub mod agent_config;

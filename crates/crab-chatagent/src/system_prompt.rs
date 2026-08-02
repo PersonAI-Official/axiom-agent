@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crab_reactmodel::ToolPermissionType;
 
-use crate::handler::{AgentConfigHandler, SubAgentHandler};
+use crate::handler::{AgentConfigHandler, EmbeddingProvider, ShortChatRecordVo, SkillHandler, SubAgentHandler};
 use crate::tools::ToolCategoryType;
 
 // ─── 子智能体提示词身份 ──────────────────────────────────────
@@ -32,6 +32,17 @@ pub struct SubAgentPromptIdentity {
 
 /// 固定身份说明（不可被智能体自身修改）
 const IDENTITY_SECTION: &str = "你是运行在桌面应用中的 Axiom Agent，是用户的专属服务器运维助手。";
+
+/// getSkill 工具名称，用于检测短期记忆中是否调用了获取技能详情
+const GET_SKILL_TOOL_NAME: &str = "getSkill";
+/// 系统提示词中最多包含的技能详情数量
+pub const MAX_SKILL_CONTENT_COUNT: usize = 5;
+/// 技能数量不超过该值时全量注入系统提示词；超过时改为按当前请求检索 Top-N 注入
+pub const MAX_FULL_SKILL_LIST_COUNT: usize = 20;
+/// 检索注入系统提示词的技能数量上限
+pub const MAX_RETRIEVED_SKILL_COUNT: usize = 20;
+/// 拼接技能检索词时携带的最近历史用户消息条数
+const SKILL_QUERY_CONTEXT_MESSAGE_COUNT: usize = 2;
 
 /// 工作空间提示词片段
 ///
@@ -62,6 +73,10 @@ pub struct SystemPromptHandler {
     available_tools: Option<HashSet<String>>,
     /// 会话绑定的目标服务器提示词（运维会话多选绑定后的服务器清单文本）
     bound_servers_prompt: Option<String>,
+    /// 技能处理器（可选，提供技能检索与详情注入）
+    skill_handler: Option<Arc<dyn SkillHandler>>,
+    /// 向量嵌入处理器（可选，技能检索向量召回）
+    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
 }
 
 impl SystemPromptHandler {
@@ -81,6 +96,8 @@ impl SystemPromptHandler {
             sub_agent_identity: None,
             available_tools: None,
             bound_servers_prompt: None,
+            skill_handler: None,
+            embedding_provider: None,
         }
     }
 
@@ -108,6 +125,18 @@ impl SystemPromptHandler {
     /// 设置会话绑定的目标服务器提示词（空内容自动跳过组装）
     pub fn with_bound_servers_prompt(mut self, prompt: Option<String>) -> Self {
         self.bound_servers_prompt = prompt;
+        self
+    }
+
+    /// 设置技能处理器（技能检索与详情注入）
+    pub fn with_skill_handler(mut self, handler: Arc<dyn SkillHandler>) -> Self {
+        self.skill_handler = Some(handler);
+        self
+    }
+
+    /// 设置向量嵌入处理器（技能检索向量召回）
+    pub fn with_embedding_provider(mut self, provider: Arc<dyn EmbeddingProvider>) -> Self {
+        self.embedding_provider = Some(provider);
         self
     }
 
@@ -140,7 +169,7 @@ impl SystemPromptHandler {
     /// 对应 Java: `SystemPromptHandler.buildSystemPrompt(...)`
     ///
     /// 将智能体基本信息（名称、角色、描述）、灵魂内容与工具提示词组装为完整的系统提示词。
-    pub fn build_system_prompt(&self) -> String {
+    pub fn build_system_prompt(&self, short_term_memory: &[ShortChatRecordVo], question: Option<&str>) -> String {
         let mut prompt = String::new();
 
         // 固定身份说明（最优先，确保模型首先明确自身身份）
@@ -154,13 +183,15 @@ impl SystemPromptHandler {
             self.append_section(&mut prompt, Some(handler.get_soul_content()));
         }
         // 工具提示词
-        self.append_section(&mut prompt, self.build_tool_prompt());
+        self.append_section(&mut prompt, self.build_tool_prompt(short_term_memory, question));
+        // 已获取的技能详情内容
+        self.append_section(&mut prompt, self.build_skill_content_section(short_term_memory));
 
         prompt
     }
 
     /// 构建工具提示词
-    fn build_tool_prompt(&self) -> Option<String> {
+    fn build_tool_prompt(&self, short_term_memory: &[ShortChatRecordVo], question: Option<&str>) -> Option<String> {
         let mut prompt = String::new();
         self.append_section(&mut prompt, self.build_workflow_section());
         self.append_section(&mut prompt, self.build_action_guidelines_section());
@@ -169,6 +200,7 @@ impl SystemPromptHandler {
         self.append_section(&mut prompt, self.build_schedule_task_section());
         self.append_section(&mut prompt, self.build_agent_info_management_section());
         self.append_section(&mut prompt, self.build_multi_agent_collaboration_section());
+        self.append_section(&mut prompt, self.build_skill_user_section(short_term_memory, question));
         self.append_section(&mut prompt, self.build_output_spec_section());
 
         if prompt.is_empty() {
@@ -561,6 +593,260 @@ impl SystemPromptHandler {
         } else {
             Some(section)
         }
+    }
+
+    /// 构建技能详情内容提示词片段
+    ///
+    /// 从短期记忆中检测是否调用了 getSkill 工具获取技能详情，若存在则查询对应技能的详情内容
+    /// 并组装到系统提示词中，避免模型重复调用工具获取已访问过的技能内容。
+    fn build_skill_content_section(&self, short_term_memory: &[ShortChatRecordVo]) -> Option<String> {
+        let skill_handler = self.skill_handler.as_ref()?;
+
+        let skill_ids = self.extract_skill_ids(short_term_memory);
+        if skill_ids.is_empty() {
+            return None;
+        }
+
+        let mut section = String::new();
+        let mut count = 0;
+        for skill_id in skill_ids {
+            if count >= MAX_SKILL_CONTENT_COUNT {
+                break;
+            }
+            let skill = match skill_handler.get_by_id(&skill_id) {
+                Some(s) => s,
+                None => continue,
+            };
+
+            if !section.is_empty() {
+                section.push_str("\n\n");
+            }
+            section.push_str("### 技能：");
+            section.push_str(&skill.name);
+            section.push('\n');
+            section.push_str("ID：");
+            section.push_str(&skill.id);
+            section.push('\n');
+            if !skill.description.is_empty() {
+                section.push_str("描述：");
+                section.push_str(&skill.description);
+                section.push('\n');
+            }
+            if !skill.content.is_empty() {
+                section.push_str(&skill.content);
+            }
+            count += 1;
+        }
+
+        if section.is_empty() {
+            return None;
+        }
+        Some(format!("## 已获取的技能详情\n\n{}", section))
+    }
+
+    /// 从短期记忆列表中提取通过 getSkill 工具调用的技能ID集合
+    pub fn extract_skill_ids(&self, short_term_memory: &[ShortChatRecordVo]) -> Vec<String> {
+        let mut skill_ids = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if short_term_memory.is_empty() {
+            return skill_ids;
+        }
+
+        'outer: for vo in short_term_memory.iter().rev() {
+            if vo.role != "assistant" {
+                continue;
+            }
+            let content = vo.content.trim();
+            if content.is_empty() {
+                continue;
+            }
+
+            let payload: serde_json::Value = match serde_json::from_str(content) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+
+            let tool_calls = match payload
+                .get("Tools")
+                .and_then(|v| v.get("tool_calls"))
+                .and_then(|v| v.as_array())
+            {
+                Some(arr) if !arr.is_empty() => arr,
+                _ => continue,
+            };
+
+            for tool_call in tool_calls {
+                let function = match tool_call.get("function") {
+                    Some(f) => f,
+                    None => continue,
+                };
+                let tool_name = function.get("name").and_then(|v| v.as_str());
+                if tool_name != Some(GET_SKILL_TOOL_NAME) {
+                    continue;
+                }
+                let arguments_str = match function.get("arguments").and_then(|v| v.as_str()) {
+                    Some(s) if !s.trim().is_empty() => s,
+                    _ => continue,
+                };
+                let arguments: serde_json::Value = match serde_json::from_str(arguments_str) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                if let Some(skill_id) = arguments.get("id").and_then(|v| v.as_str()) {
+                    if !skill_id.is_empty() && seen.insert(skill_id.to_string()) {
+                        skill_ids.push(skill_id.to_string());
+                        if skill_ids.len() >= MAX_SKILL_CONTENT_COUNT {
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        skill_ids
+    }
+
+    /// 构建技能使用指引提示词片段
+    fn build_skill_user_section(&self, short_term_memory: &[ShortChatRecordVo], question: Option<&str>) -> Option<String> {
+        if !self.tool_allowed("getSkill") {
+            return None;
+        }
+
+        // 无已安装技能时不注入强制执行块
+        if let Some(handler) = &self.skill_handler {
+            if handler.list_all().is_empty() {
+                if self.tool_allowed("queryRemoteSkills") {
+                    return Some("## 技能使用\n\n当前无已安装技能；需要新能力时可用 `queryRemoteSkills` 搜索远程技能仓库、`installRemoteSkill` 安装。".to_string());
+                }
+                return None;
+            }
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+        lines.push("- 凡下方技能列表中存在与当前任务相关的技能，必须先获取并按指导执行，不得跳过或用其他工具替代。".to_string());
+        if self.tool_allowed("searchSkill") {
+            if self.search_context_available() {
+                lines.push("- 先 `searchContext` 粗筛，需精确匹配时用 `searchSkill` 补全；命中则 `getSkill`。".to_string());
+            } else {
+                lines.push("- 先 `searchSkill` 检索；命中则 `getSkill`。".to_string());
+            }
+        } else {
+            lines.push("- 先根据下方技能列表判断；命中则 `getSkill`。".to_string());
+        }
+        let mut resource_line = String::from("- `getSkill` 后 SKILL.md 自动注入上下文");
+        if self.tool_allowed("getSkillResource") {
+            resource_line.push_str("；额外资源用 `getSkillResource` 读取");
+        }
+        if self.tool_allowed("loadSkillToFiles") {
+            if self.tool_allowed("getSkillResource") {
+                resource_line.push_str("，需落地用 `loadSkillToFiles`");
+            } else {
+                resource_line.push_str("；需落地用 `loadSkillToFiles`");
+            }
+        }
+        resource_line.push('。');
+        lines.push(resource_line);
+        lines.push("- 不加载无关技能；已加载的不重复获取。".to_string());
+
+        let mut prompt = format!("## 技能使用\n\n{}", lines.join("\n"));
+
+        if let Some(handler) = &self.skill_handler {
+            let skills = handler.list_all();
+            if skills.len() <= MAX_FULL_SKILL_LIST_COUNT {
+                if !skills.is_empty() {
+                    prompt.push_str("\n\n### 已注册技能列表\n");
+                    for skill in &skills {
+                        Self::push_skill_line(&mut prompt, &skill.name, &skill.description);
+                    }
+                }
+            } else {
+                // 技能数量超限时按当前请求检索相关技能注入
+                let query = Self::build_skill_search_query(short_term_memory, question);
+                let mut results = if query.is_empty() {
+                    Vec::new()
+                } else {
+                    let embedding = self.embed_skill_query(&query);
+                    handler.search(&query, embedding.as_deref())
+                };
+                if results.is_empty() {
+                    results = skills.iter().take(MAX_RETRIEVED_SKILL_COUNT).cloned().collect();
+                }
+                let fetched: std::collections::HashSet<String> = self
+                    .extract_skill_ids(short_term_memory)
+                    .into_iter()
+                    .collect();
+                results.retain(|s| !fetched.contains(&s.id));
+                results.truncate(MAX_RETRIEVED_SKILL_COUNT);
+
+                if results.is_empty() {
+                    prompt.push_str(&format!(
+                        "\n\n共注册 {} 个技能，未列出与当前请求相关的技能。",
+                        skills.len()
+                    ));
+                } else {
+                    prompt.push_str(&format!(
+                        "\n\n### 与当前请求相关的技能（共注册 {} 个）\n",
+                        skills.len()
+                    ));
+                    for skill in &results {
+                        Self::push_skill_line(&mut prompt, &skill.name, &skill.description);
+                    }
+                }
+                if self.tool_allowed("searchSkill") {
+                    prompt.push_str("\n需要其他技能时用 `searchSkill` 检索。");
+                }
+            }
+        }
+
+        Some(prompt)
+    }
+
+    /// 追加一行技能条目（名称 + 描述）
+    fn push_skill_line(prompt: &mut String, name: &str, description: &str) {
+        prompt.push_str("- **");
+        prompt.push_str(name);
+        prompt.push_str("**: ");
+        prompt.push_str(description);
+        prompt.push('\n');
+    }
+
+    /// 生成技能检索词的查询向量
+    fn embed_skill_query(&self, query: &str) -> Option<Vec<f32>> {
+        let provider = self.embedding_provider.as_ref()?;
+        match tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(provider.embed(query))
+        }) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::warn!("技能检索查询向量生成失败，降级为纯分词检索: {}", e);
+                None
+            }
+        }
+    }
+
+    /// 构建技能检索词：当前用户消息 + 最近若干条历史用户消息
+    fn build_skill_search_query(
+        short_term_memory: &[ShortChatRecordVo],
+        question: Option<&str>,
+    ) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(q) = question.map(str::trim).filter(|q| !q.is_empty()) {
+            parts.push(q.to_string());
+        }
+        let mut count = 0;
+        for vo in short_term_memory.iter().rev() {
+            if count >= SKILL_QUERY_CONTEXT_MESSAGE_COUNT {
+                break;
+            }
+            if vo.role != "user" {
+                continue;
+            }
+            let text = vo.content.trim();
+            if !text.is_empty() {
+                parts.push(text.to_string());
+                count += 1;
+            }
+        }
+        parts.join("\n")
     }
 
     /// 追加提示词片段

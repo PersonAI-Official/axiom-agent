@@ -17,4 +17,5 @@
 | [07-皮肤管理功能设计](07-皮肤管理功能设计.md) | 皮肤包结构与校验约束、crab-skin 生命周期管理、17 个 Tauri 命令、前端皮肤引擎与设置面板、与运维模式的对接要求 |
 | [08-系统配置功能设计](08-系统配置功能设计.md) | `system_config` 配置体系（表结构、配置项清单、缓存通道）、配置与智能体配置 Tauri 命令、前端设置面板（6 Tab）、与运维模式的对接要求 |
 | [09-移动端接入设计](09-移动端接入设计.md) | 手机端远程对话链路（App ↔ 服务端中继 ↔ 桌面端）、RelayRuntime 连接生命周期、入站消息处理与事件上行、运维确认流移动端支持、前端设置面板设计 |
+| [10-子智能体设计](10-子智能体设计.md) | 子智能体类型体系（local/remote/virtual）、核心基础设施（SubAgentHandler / SubAgentChatHandler / SubAgentManager）、subAgentWork 工具分类、委派机制（DelegationContext / 循环防护 / 深度限制）、上下文隔离（独立 conversation_id / ShortTermMemoryMode）、内置子智能体（search_context / long_memory / ontology）、生命周期管理（创建执行 / 按 quest_id 定向停止 / 会话级清理 / 无状态挂起续跑） |
 | [11-知识图谱设计](11-知识图谱设计.md) | 运维知识的本体建模（Server / Service / Incident / Solution）、存储结构（4 表 + 向量表）、读写链路（`graphRead` 工具 + 统一记忆写入链路）、检索策略（FTS5 + sqlite-vec 双路召回）、与运维流程的集成点 |

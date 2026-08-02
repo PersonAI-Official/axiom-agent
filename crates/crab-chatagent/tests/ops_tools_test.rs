@@ -347,7 +347,7 @@ impl OpsBackupHandler for MockOpsBackupHandler {
 }
 
 struct MockOpsServiceCmdHandler {
-    calls: Mutex<Vec<(String, Option<String>)>>,
+    calls: Mutex<Vec<(String, String)>>,
 }
 
 impl MockOpsServiceCmdHandler {
@@ -359,19 +359,19 @@ impl MockOpsServiceCmdHandler {
 }
 
 impl OpsServiceCmdHandler for MockOpsServiceCmdHandler {
-    fn get_service_query_commands(
+    fn exec_readonly_command(
         &self,
-        service: &str,
-        purpose: Option<&str>,
+        server_id: &str,
+        command: &str,
     ) -> Result<String, String> {
         self.calls
             .lock()
             .unwrap()
-            .push((service.to_string(), purpose.map(|s| s.to_string())));
-        if service == "unknown-svc" {
-            return Err(format!("未收录的服务类型: {}", service));
+            .push((server_id.to_string(), command.to_string()));
+        if server_id == "not-exist" {
+            return Err(format!("服务器不存在: {}", server_id));
         }
-        Ok("## status\n- systemctl status nginx：查看 nginx 运行状态".to_string())
+        Ok(format!("output of: {}", command))
     }
 }
 
@@ -800,25 +800,82 @@ async fn test_restore_remote_backup_passthrough() {
 // ─── serviceCmd 分类 ─────────────────────────────────────────
 
 #[tokio::test]
-async fn test_get_service_query_commands() {
+async fn test_ls_tool_validates_and_passes_path() {
     let handler = Arc::new(MockOpsServiceCmdHandler::new());
-    let tool = GetServiceQueryCommandsTool::new(handler.clone());
+    let tool = LsTool::new(handler.clone());
 
+    // 缺必填
     assert!(!tool.execute(json!({})).await.success);
 
-    let result = tool
-        .execute(json!({"service": "nginx", "purpose": "status"}))
-        .await;
+    // 正常调用，默认 path=/
+    let result = tool.execute(json!({"serverId": "srv-01"})).await;
     assert!(result.success);
-    assert!(result.result.contains("systemctl status nginx"));
-    assert_eq!(
-        handler.calls.lock().unwrap()[0],
-        ("nginx".to_string(), Some("status".to_string()))
-    );
+    assert!(result.result.contains("ls -la"));
+    let calls = handler.calls.lock().unwrap();
+    assert_eq!(calls[0].0, "srv-01");
+    assert!(calls[0].1.contains("/"));
+    drop(calls);
 
-    let result = tool.execute(json!({"service": "unknown-svc"})).await;
+    // 指定 path
+    let result = tool.execute(json!({"serverId": "srv-01", "path": "/var/log"})).await;
+    assert!(result.success);
+    assert!(handler.calls.lock().unwrap()[1].1.contains("/var/log"));
+
+    // 路径注入校验
+    let result = tool.execute(json!({"serverId": "srv-01", "path": "/etc;a"})).await;
     assert!(!result.success);
-    assert!(result.result.contains("未收录"));
+    assert!(result.result.contains("非法字符"));
+}
+
+#[tokio::test]
+async fn test_fixed_command_tools_pass_server_id() {
+    let handler = Arc::new(MockOpsServiceCmdHandler::new());
+
+    // ps
+    let tool = PsTool::new(handler.clone());
+    assert!(!tool.execute(json!({})).await.success);
+    let result = tool.execute(json!({"serverId": "srv-01"})).await;
+    assert!(result.success);
+    assert!(handler.calls.lock().unwrap()[0].1.contains("ps aux"));
+
+    // top
+    let tool = TopTool::new(handler.clone());
+    let result = tool.execute(json!({"serverId": "srv-01"})).await;
+    assert!(result.success);
+    assert!(handler.calls.lock().unwrap()[1].1.contains("top"));
+
+    // df
+    let tool = DfTool::new(handler.clone());
+    let result = tool.execute(json!({"serverId": "srv-01"})).await;
+    assert!(result.success);
+    assert!(handler.calls.lock().unwrap()[2].1.contains("df -h"));
+
+    // free
+    let tool = FreeTool::new(handler.clone());
+    let result = tool.execute(json!({"serverId": "srv-01"})).await;
+    assert!(result.success);
+    assert!(handler.calls.lock().unwrap()[3].1.contains("free -h"));
+
+    // uptime
+    let tool = UptimeTool::new(handler.clone());
+    let result = tool.execute(json!({"serverId": "srv-01"})).await;
+    assert!(result.success);
+    assert!(handler.calls.lock().unwrap()[4].1.contains("uptime"));
+
+    // ss
+    let tool = SsTool::new(handler.clone());
+    let result = tool.execute(json!({"serverId": "srv-01"})).await;
+    assert!(result.success);
+    assert!(handler.calls.lock().unwrap()[5].1.contains("ss -tlnp"));
+}
+
+#[tokio::test]
+async fn test_service_cmd_handler_error_passthrough() {
+    let handler = Arc::new(MockOpsServiceCmdHandler::new());
+    let tool = DfTool::new(handler.clone());
+    let result = tool.execute(json!({"serverId": "not-exist"})).await;
+    assert!(!result.success);
+    assert!(result.result.contains("服务器不存在"));
 }
 
 // ─── 分类装配 ────────────────────────────────────────────────
@@ -843,7 +900,7 @@ async fn test_metadata_contains_six_ops_categories() {
         ("exec", "远程执行", vec!["execCommand", "getExecOutput", "stopExec"]),
         ("file", "远程文件", vec!["readRemoteFile", "queryLogs", "listRemoteDir", "writeRemoteFile", "deleteRemoteFile"]),
         ("backup", "远程备份管理", vec!["listRemoteBackups", "getRemoteBackupContent", "restoreRemoteBackup"]),
-        ("serviceCmd", "服务查询命令", vec!["getServiceQueryCommands"]),
+        ("serviceCmd", "常用系统命令", vec!["ls", "ps", "top", "df", "free", "uptime", "ss"]),
     ];
     for (id, name, tools) in expected_tools {
         let category = metadata
@@ -882,7 +939,7 @@ async fn test_build_categories_exposes_ops_with_handlers() {
         ("exec", 3),
         ("file", 5),
         ("backup", 3),
-        ("serviceCmd", 1),
+        ("serviceCmd", 7),
     ];
     for (id, tool_count) in expected {
         let category = categories

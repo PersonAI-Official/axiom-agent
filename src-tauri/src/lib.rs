@@ -743,6 +743,9 @@ pub fn run() {
             commands::ops_server_group::ops_dynamic_rule_save,
             commands::ops_server_group::ops_dynamic_rule_delete,
             commands::ops_server_group::ops_dynamic_rule_refresh,
+            // 服务器运维模式 (ops: 知识图谱查询)
+            commands::ops_graph::ops_kg_graph,
+            commands::ops_graph::ops_kg_node_detail,
             // 服务器运维模式 (ops: 预测分析 Sprint 2)
             commands::ops_prediction::ops_prediction_list_by_metric,
             commands::ops_prediction::ops_prediction_get,

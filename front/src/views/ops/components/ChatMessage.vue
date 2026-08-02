@@ -13,6 +13,7 @@ import {
     ChevronDown,
     Wrench,
     Brain,
+    FileText,
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
@@ -188,6 +189,23 @@ async function copyToolResult(idx: number, text: string) {
           :animate="!!message.streaming"
         />
         <template v-else>{{ message.content }}</template>
+      </div>
+
+      <!-- 用户消息附件（图片/文件） -->
+      <div v-if="isUser && message.attachments?.length" class="attachments">
+        <template v-for="(att, idx) in message.attachments" :key="idx">
+          <img
+            v-if="att.isImage && att.url"
+            :src="att.url"
+            class="attachment-image"
+            :alt="att.name"
+            loading="lazy"
+          />
+          <div v-else class="attachment-file">
+            <FileText :size="14" class="attachment-file-icon" />
+            <span class="ops-mono attachment-file-name" :title="att.name">{{ att.name }}</span>
+          </div>
+        </template>
       </div>
 
       <!-- 工具调用卡（AGUI TOOL_CALL_* 事件聚合：工具名 / 参数 / 结果） -->
@@ -383,6 +401,52 @@ async function copyToolResult(idx: number, text: string) {
     color: var(--app-text-soft);
     border: 1px solid var(--app-line-dark);
   }
+}
+
+/* 用户消息附件 */
+.attachments {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.attachment-image {
+  max-width: 200px;
+  max-height: 200px;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid var(--app-line-dark);
+  object-fit: contain;
+  cursor: pointer;
+  transition: opacity 0.2s;
+
+  &:hover {
+    opacity: 0.88;
+  }
+}
+
+.attachment-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  padding: 5px 10px;
+  max-width: 220px;
+}
+
+.attachment-file-icon {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+}
+
+.attachment-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--app-text-soft);
 }
 
 // 思考过程面板（REASONING_* 事件聚合）

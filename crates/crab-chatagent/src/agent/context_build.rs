@@ -342,9 +342,15 @@ impl ChatAgent {
     /// 2. 设置了 `system_prompt_override`（内置后台子智能体）→ 以覆盖内容为基础，
     ///    追加工作空间地址说明（覆盖提示词为静态文本，不含运行时工作空间信息）；
     /// 3. 否则 → 主智能体 `SystemPromptHandler` 多段组装。
-    pub(super) fn build_system_prompt(&self, _question: Option<&str>) -> String {
+    pub(super) fn build_system_prompt(&self, question: Option<&str>) -> String {
+        // 加载短期记忆（供技能详情注入与技能检索使用）
+        let short_term_memory: Vec<crate::handler::ShortChatRecordVo> = self
+            .handler_context
+            .memory_short_handler()
+            .get_short_term_memory_list(Some("main"));
+
         if let Some(identity) = &self.sub_agent_prompt_identity {
-            let handler = SystemPromptHandler::new(
+            let mut handler = SystemPromptHandler::new(
                 Some(self.handler_context.agent_config_handler_arc()),
                 Some(self.handler_context.sub_agent_handler_arc()),
                 Some(self.handler_context.workspace().to_string()),
@@ -353,7 +359,13 @@ impl ChatAgent {
             .with_sub_agent_identity(identity.clone())
             .with_available_tools(self.tool_map.keys().cloned().collect())
             .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));
-            return handler.build_system_prompt();
+            if let Some(h) = &self.skill_handler {
+                handler = handler.with_skill_handler(h.clone());
+            }
+            if let Some(p) = &self.embedding_provider {
+                handler = handler.with_embedding_provider(p.clone());
+            }
+            return handler.build_system_prompt(&short_term_memory, question);
         }
         if let Some(prompt) = &self.system_prompt_override {
             let workspace = self.handler_context.workspace().trim();
@@ -367,7 +379,7 @@ impl ChatAgent {
             );
         }
 
-        let handler = SystemPromptHandler::new(
+        let mut handler = SystemPromptHandler::new(
             Some(self.handler_context.agent_config_handler_arc()),
             Some(self.handler_context.sub_agent_handler_arc()),
             Some(self.handler_context.workspace().to_string()),
@@ -375,8 +387,14 @@ impl ChatAgent {
         )
         .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"))
         .with_bound_servers_prompt(self.bound_servers_prompt.clone());
+        if let Some(h) = &self.skill_handler {
+            handler = handler.with_skill_handler(h.clone());
+        }
+        if let Some(p) = &self.embedding_provider {
+            handler = handler.with_embedding_provider(p.clone());
+        }
 
-        handler.build_system_prompt()
+        handler.build_system_prompt(&short_term_memory, question)
     }
 
     /// 从短期记忆表加载历史记录，构建 `ChatContextManager`

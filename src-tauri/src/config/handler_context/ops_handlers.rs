@@ -1914,54 +1914,16 @@ impl TauriOpsServiceCmdHandler {
 impl OpsServiceCmdHandler for TauriOpsServiceCmdHandler {
     fn exec_readonly_command(&self, server_id: &str, command: &str) -> Result<String, String> {
         self.deps.authorize_server_id(server_id)?;
-        let path = self
-            .deps
-            .resource_dir
-            .join("ai/ops/service_commands.json");
-        let content = std::fs::read_to_string(&path)
-            .map_err(|e| format!("读取服务命令清单失败 {}: {}", path.display(), e))?;
-        let json: Value =
-            serde_json::from_str(&content).map_err(|e| format!("服务命令清单格式错误: {e}"))?;
-
-        let service_key = service.trim().to_lowercase();
-        let root = json.as_object().ok_or("服务命令清单格式错误")?;
-        let groups = root.get(&service_key).ok_or_else(|| {
-            format!(
-                "不支持的服务类型: {}（可用：{}）",
-                service,
-                root.keys().cloned().collect::<Vec<_>>().join(" / ")
-            )
-        })?;
-        let groups = groups.as_object().ok_or("服务命令清单格式错误")?;
-
-        let purpose_filter = purpose.map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty());
-        let mut out = format!("# {} 常用只读查询命令\n", service_key);
-        let mut matched = false;
-        for (purpose_key, cmds) in groups {
-            if let Some(pf) = &purpose_filter {
-                if purpose_key != pf {
-                    continue;
-                }
-            }
-            matched = true;
-            out.push_str(&format!("\n## {}\n", purpose_key));
-            if let Some(list) = cmds.as_array() {
-                for c in list {
-                    let cmd = c.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
-                    let desc = c.get("desc").and_then(|v| v.as_str()).unwrap_or("");
-                    out.push_str(&format!("- `{}` — {}\n", cmd, desc));
-                }
-            }
-        }
-        if !matched {
+        self.deps.server_po(server_id)?;
+        let result = block_on_async(self.deps.ssh_pool.exec(server_id, command))?;
+        if result.exit_code != 0 {
             return Err(format!(
-                "服务 {} 无 {} 用途的命令（可用用途：{}）",
-                service_key,
-                purpose_filter.unwrap_or_default(),
-                groups.keys().cloned().collect::<Vec<_>>().join(" / ")
+                "远程命令执行失败 (exit={}): {}",
+                result.exit_code,
+                truncate_chars(result.stderr.trim(), 300)
             ));
         }
-        Ok(out)
+        Ok(truncate_output(&result.stdout))
     }
 }
 
@@ -2074,6 +2036,9 @@ mod tests {
             `location` VARCHAR(200) NOT NULL DEFAULT '',
             `status` VARCHAR(20) NOT NULL DEFAULT 'offline',
             `last_connected_at` DATETIME,
+            `notify_channel_ids` VARCHAR(500) NOT NULL DEFAULT '',
+            `group_id` VARCHAR(60) NOT NULL DEFAULT '',
+            `env` VARCHAR(50) NOT NULL DEFAULT 'unknown',
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
@@ -2415,45 +2380,22 @@ mod tests {
     // ─── serviceCmd handler ─────────────────────────────────
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn service_cmd_filters_by_service_and_purpose() {
+    async fn service_cmd_exec_readonly_validates_server() {
         let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
-        let resource_dir = dir.join("resources");
-        std::fs::create_dir_all(resource_dir.join("ai/ops")).unwrap();
-        std::fs::write(
-            resource_dir.join("ai/ops/service_commands.json"),
-            r#"{
-                "nginx": {
-                    "status": [{"cmd": "systemctl status nginx", "desc": "查看状态"}],
-                    "log": [{"cmd": "tail -n 100 /var/log/nginx/error.log", "desc": "错误日志"}]
-                },
-                "redis": {
-                    "status": [{"cmd": "redis-cli ping", "desc": "探测存活"}]
-                }
-            }"#,
-        )
-        .unwrap();
+        let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+        server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
 
-        let (deps, _, _) = test_deps(&dir, &resource_dir, None).await;
-        let handler = TauriOpsServiceCmdHandler::new(deps);
+        let handler = TauriOpsServiceCmdHandler::new(deps.clone());
 
-        let all = handler.get_service_query_commands("nginx", None).unwrap();
-        assert!(all.contains("systemctl status nginx"));
-        assert!(all.contains("tail -n 100 /var/log/nginx/error.log"));
-        assert!(all.contains("## status"));
-        assert!(all.contains("## log"));
+        // 服务器不存在
+        let err = handler.exec_readonly_command("no-such", "ls").unwrap_err();
+        assert!(err.contains("服务器不存在"));
 
-        let status_only = handler.get_service_query_commands("nginx", Some("status")).unwrap();
-        assert!(status_only.contains("systemctl status nginx"));
-        assert!(!status_only.contains("error.log"));
-
-        let err = handler.get_service_query_commands("mysql", None).unwrap_err();
-        assert!(err.contains("不支持的服务类型"));
-        assert!(err.contains("nginx"));
-
-        let err = handler
-            .get_service_query_commands("redis", Some("config"))
-            .unwrap_err();
-        assert!(err.contains("无 config 用途"));
+        // 绑定校验：未绑定服务器时拒绝
+        deps.set_context(Some("q1".to_string()), "agent", Some(HashSet::new()));
+        let err = handler.exec_readonly_command("srv-1", "ls").unwrap_err();
+        assert!(err.contains("未绑定"));
+        deps.clear_context_if("q1");
 
         std::fs::remove_dir_all(&dir).ok();
     }
