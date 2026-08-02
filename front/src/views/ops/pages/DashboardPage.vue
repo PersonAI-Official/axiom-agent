@@ -100,6 +100,13 @@ function analysisSummary(a: Alert): string {
 const cpuTrend = computed(() => metrics.value.map((m) => m.cpu))
 const memTrend = computed(() => metrics.value.map((m) => m.memory))
 const netTrend = computed(() => metrics.value.map((m) => m.net))
+const diskTrend = computed(() => metrics.value.map((m) => m.disk))
+
+/** 网络值归一化（KB/s → 相对百分比，以系列最大值为 100%），避免与 CPU/内存百分比混排时超高 */
+const netMax = computed(() => Math.max(1, ...metrics.value.map((m) => m.net)))
+function netHeight(v: number): number {
+    return Math.round((v / netMax.value) * 100)
+}
 const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
 
 const topServers = computed(() =>
@@ -171,7 +178,7 @@ function goto(page: OpsPage) {
         unit="%"
         :icon="HardDrive"
         :tone="s.avgDisk >= 75 ? 'warn' : 'accent'"
-        :trend="netTrend"
+        :trend="diskTrend"
         foot="近 1 小时趋势"
       />
     </div>
@@ -199,7 +206,7 @@ function goto(page: OpsPage) {
               <div class="bar-group">
                 <div class="bar bar--accent" :style="{ height: m.cpu + '%' }" :title="`CPU ${m.cpu}%`" />
                 <div class="bar bar--warn" :style="{ height: m.memory + '%' }" :title="`内存 ${m.memory}%`" />
-                <div class="bar bar--info" :style="{ height: m.net + '%' }" :title="`网络 ${m.net}%`" />
+                <div class="bar bar--info" :style="{ height: netHeight(m.net) + '%' }" :title="`网络 ${m.net} KB/s`" />
               </div>
               <span class="ops-mono-tag bar-label">{{ m.t }}</span>
             </div>
@@ -339,6 +346,7 @@ function goto(page: OpsPage) {
 
 .monitor-card {
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex-direction: column;
 }
@@ -457,6 +465,7 @@ function goto(page: OpsPage) {
 
 .top-host-name {
   display: flex;
+  flex-shrink: 0;
   width: 160px;
   align-items: center;
   gap: 8px;
@@ -471,6 +480,7 @@ function goto(page: OpsPage) {
 }
 
 .top-host-bar {
+  min-width: 0;
   flex: 1;
 }
 

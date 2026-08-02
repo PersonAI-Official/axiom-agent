@@ -23,6 +23,7 @@ export function toMetricPoint(p: OpsMetricPoint): MetricPoint {
         t,
         cpu: Math.round(p.cpu),
         memory: Math.round(p.memory),
+        disk: Math.round(p.disk),
         net: Math.round(p.netIn),
     }
 }
@@ -55,6 +56,9 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         disk: latest ? Math.round(latest.disk) : 0,
         uptime: '-',
         location: po.location,
+        groupId: po.groupId || '',
+        env: po.env || 'unknown',
+        notifyChannelIds: po.notifyChannelIds || '',
     }
 }
 
@@ -63,6 +67,7 @@ export const useOpsServersStore = defineStore('opsServers', () => {
     const servers = ref<Server[]>([])
     const keyword = ref('')
     const activeTag = ref<string | null>(null)
+    const activeGroupId = ref<string | null>(null)
 
     const tags = computed(() => {
         const set = new Set<string>()
@@ -79,7 +84,10 @@ export const useOpsServersStore = defineStore('opsServers', () => {
         s.ip.includes(kw) ||
         s.distro.toLowerCase().includes(kw)
             const matchTag = !activeTag.value || s.tags.includes(activeTag.value)
-            return matchKw && matchTag
+            const gid = activeGroupId.value
+            const matchGroup = !gid
+                || (gid === '__ungrouped__' ? !s.groupId : s.groupId === gid)
+            return matchKw && matchTag && matchGroup
         })
     })
 
@@ -168,6 +176,7 @@ export const useOpsServersStore = defineStore('opsServers', () => {
         servers,
         keyword,
         activeTag,
+        activeGroupId,
         tags,
         filtered,
         stats,

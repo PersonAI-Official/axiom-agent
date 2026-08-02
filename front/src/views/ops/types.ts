@@ -23,6 +23,12 @@ export interface Server {
   uptime: string
   location: string
   ip: string
+  /** 所属分组 ID（空=未分组） */
+  groupId: string
+  /** 环境标签 dev / staging / prod / unknown */
+  env: string
+  /** 通知渠道 ID 列表（JSON 数组字符串，空=继承全局配置） */
+  notifyChannelIds: string
 }
 
 // 服务器详情扩展
@@ -88,6 +94,10 @@ export interface ChatMessage {
   confirmed?: boolean
   /** 文本流式输出中（TEXT_MESSAGE_END 后清除） */
   streaming?: boolean
+  /** AGUI REASONING_* 事件聚合的思考内容（Thinking 阶段） */
+  reasoning?: string
+  /** 思考流式输出中（REASONING_END 后清除） */
+  reasoningStreaming?: boolean
   ts: number
 }
 
@@ -137,6 +147,7 @@ export interface MetricPoint {
   t: string
   cpu: number
   memory: number
+  disk: number
   net: number
 }
 

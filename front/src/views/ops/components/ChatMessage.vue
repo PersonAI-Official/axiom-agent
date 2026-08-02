@@ -12,6 +12,7 @@ import {
     ChevronRight,
     ChevronDown,
     Wrench,
+    Brain,
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
@@ -92,13 +93,32 @@ const toolStatusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> =
     failed: { label: '失败', tone: 'danger' },
 }
 
+// ---- 思考过程面板（REASONING_* 事件聚合） ----
+/** 用户手动展开标记；流式输出中强制展开，结束后自动折叠，用户可手动展开 */
+const reasoningExpanded = ref(false)
+const showReasoning = computed(() => !isUser.value && !!props.message.reasoning)
+const reasoningOpen = computed(
+    () => !!props.message.reasoningStreaming || reasoningExpanded.value
+)
+function toggleReasoning() {
+    // 流式输出中不允许折叠，避免内容抖动
+    if (props.message.reasoningStreaming) return
+    reasoningExpanded.value = !reasoningExpanded.value
+}
+
 const expandedTools = ref<number[]>([])
 function toggleTool(idx: number) {
+    // 执行中默认展开，不允许折叠
+    const tool = props.message.toolCalls?.[idx]
+    if (tool?.status === 'running') return
     const i = expandedTools.value.indexOf(idx)
     if (i >= 0) expandedTools.value.splice(i, 1)
     else expandedTools.value.push(idx)
 }
 function isToolExpanded(idx: number) {
+    // 执行中强制展开；完成后默认折叠，由用户手动展开
+    const tool = props.message.toolCalls?.[idx]
+    if (tool?.status === 'running') return true
     return expandedTools.value.includes(idx)
 }
 
@@ -130,6 +150,30 @@ async function copyToolResult(idx: number, text: string) {
         </span>
         <span v-if="!isUser && serverName" class="ops-mono-tag ops-text-faint">on {{ serverName }}</span>
         <span class="ops-mono-tag ops-text-faint">{{ formatTime(message.ts) }}</span>
+      </div>
+
+      <!-- 思考过程（AGUI REASONING_* 事件聚合，可折叠） -->
+      <div v-if="showReasoning" class="reasoning-card" :class="{ 'reasoning-card--streaming': message.reasoningStreaming }">
+        <button class="reasoning-head" type="button" @click="toggleReasoning">
+          <component
+            :is="reasoningOpen ? ChevronDown : ChevronRight"
+            :size="12"
+            class="reasoning-chev"
+          />
+          <Brain :size="12" class="ops-tone-info" />
+          <span class="ops-mono-tag reasoning-label">思考过程</span>
+          <Loader2
+            v-if="message.reasoningStreaming"
+            :size="11"
+            class="ops-animate-spin reasoning-spin"
+          />
+        </button>
+        <div v-if="reasoningOpen" class="reasoning-body">
+          <MarkdownContent
+            :markdown="message.reasoning ?? ''"
+            :animate="!!message.reasoningStreaming"
+          />
+        </div>
       </div>
 
       <!-- 文本内容（助手消息按 Markdown 流式渲染，用户消息纯文本） -->
@@ -339,6 +383,62 @@ async function copyToolResult(idx: number, text: string) {
     color: var(--app-text-soft);
     border: 1px solid var(--app-line-dark);
   }
+}
+
+// 思考过程面板（REASONING_* 事件聚合）
+.reasoning-card {
+  margin-bottom: 8px;
+  overflow: hidden;
+  border-radius: var(--app-radius-sm);
+  border: 1px solid var(--app-line-dark);
+  border-left: 3px solid rgba(var(--app-info-rgb), 0.55);
+  background: rgba(var(--app-info-rgb), 0.04);
+
+  &--streaming {
+    border-left-color: var(--app-info);
+  }
+}
+
+.reasoning-head {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 7px 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
+}
+
+.reasoning-chev {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+}
+
+.reasoning-label {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--app-info);
+}
+
+.reasoning-spin {
+  flex-shrink: 0;
+  color: var(--app-info);
+}
+
+.reasoning-body {
+  border-top: 1px solid var(--app-line);
+  padding: 8px 12px 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--app-text-tertiary);
 }
 
 .tool-calls {

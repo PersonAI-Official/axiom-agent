@@ -119,9 +119,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     /** 是否展示已归档会话 */
     const showArchived = ref(false)
 
-    const current = computed(
-        () => sessions.value.find((s) => s.id === currentId.value) ?? sessions.value[0]
-    )
+    const current = computed(() => {
+        // 仅考虑未归档的会话；全部归档时 current 为空，页面展示欢迎页
+        const activeSessions = sessions.value.filter((s) => !s.archived)
+        return (
+            activeSessions.find((s) => s.id === currentId.value) ?? activeSessions[0]
+        )
+    })
 
     /** 会话历史列表：归档默认隐藏，关键词按标题过滤，收藏置顶 */
     const visibleSessions = computed(() => {
@@ -166,8 +170,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     const byConfirmId = new Map<string, MsgRef>()
     /** executorId（后台执行）→ 消息 */
     const byExecutorId = new Map<string, MsgRef>()
-    /** toolCallId（AGUI TOOL_CALL_*）→ 消息 */
+    /** toolCallId（AGUI TOOL_CALL_*）-> 消息 */
     const byToolCallId = new Map<string, MsgRef>()
+    /** reasoning messageId（AGUI REASONING_*）-> 消息 */
+    const byReasoningId = new Map<string, MsgRef>()
     /** 每个会话最近一条文本消息 id（CHUNK/END 缺 messageId 时兜底） */
     const lastTextMsgId = new Map<string, string>()
 
@@ -198,6 +204,28 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     /**
+     * 思考消息：REASONING_* 事件用独立的 messageId 创建 agent 占位，
+     * content 留空，思考内容写入 reasoning 字段。TEXT_MESSAGE_START
+     * 到来时会尝试把纯思考占位合并到后续文本消息上（见 onAguiEvent）。
+     */
+    function ensureReasoningMessage(session: ChatSession, messageId: string): ChatMessage {
+        let msg = session.messages.find((m) => m.id === messageId)
+        if (!msg) {
+            msg = {
+                id: messageId,
+                role: 'agent',
+                content: '',
+                reasoning: '',
+                ts: Date.now(),
+            }
+            session.messages.push(msg)
+        }
+        byReasoningId.set(messageId, { sessionId: session.id, messageId })
+        session.updatedAt = Date.now()
+        return msg
+    }
+
+    /**
      * 工具调用宿主消息：复用最近一条 agent 消息（当它已承载工具调用，
      * 或是尚未收到文本的空占位），否则新建。避免把工具卡片塞到已有
      * 文本总结下面，同时让连续多次工具调用聚合到同一条消息。
@@ -219,6 +247,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         session.messages.forEach((m) => {
             if (m.pending) m.pending = false
             if (m.streaming) m.streaming = false
+            if (m.reasoningStreaming) m.reasoningStreaming = false
         })
     }
 
@@ -431,6 +460,26 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         }
         case 'TEXT_MESSAGE_START': {
             const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
+            // 若前一条是纯思考占位（有 reasoning、无正文、无工具调用），
+            // 将思考内容迁移到即将出现的文本消息上，合并为同一条消息展示。
+            const last = session.messages[session.messages.length - 1]
+            if (
+                last &&
+                last.role === 'agent' &&
+                last.reasoning &&
+                !last.content &&
+                !last.toolCalls?.length
+            ) {
+                const reasoning = last.reasoning
+                const reasoningStreaming = last.reasoningStreaming
+                session.messages.pop()
+                byReasoningId.delete(last.id)
+                const msg = ensureTextMessage(session, messageId)
+                msg.reasoning = reasoning
+                msg.reasoningStreaming = reasoningStreaming
+                msg.streaming = true
+                break
+            }
             const msg = ensureTextMessage(session, messageId)
             msg.streaming = true
             break
@@ -545,8 +594,43 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             }
             break
         }
+        case 'REASONING_START': {
+            const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
+            const msg = ensureReasoningMessage(session, messageId)
+            msg.reasoningStreaming = true
+            break
+        }
+        case 'REASONING_MESSAGE_CHUNK': {
+            const messageId = typeof payload.messageId === 'string' ? payload.messageId : ''
+            const ref_ = byReasoningId.get(messageId)
+            const msg = ref_ ? findMessage(ref_) : undefined
+            if (msg) {
+                const delta = typeof payload.delta === 'string' ? payload.delta : ''
+                // 防御：delta 为累计快照时直接替换，避免重复追加
+                if (delta) {
+                    msg.reasoning = delta.startsWith(msg.reasoning ?? '')
+                        ? delta
+                        : (msg.reasoning ?? '') + delta
+                }
+                msg.reasoningStreaming = true
+            }
+            break
+        }
+        case 'REASONING_END': {
+            const messageId = typeof payload.messageId === 'string' ? payload.messageId : ''
+            const ref_ = byReasoningId.get(messageId)
+            const msg = ref_ ? findMessage(ref_) : undefined
+            if (msg) {
+                msg.reasoningStreaming = false
+                // END 携带完整 content，CHUNK 缺失时兜底填充
+                if (!msg.reasoning && typeof payload.content === 'string') {
+                    msg.reasoning = payload.content
+                }
+            }
+            break
+        }
         default:
-            // REASONING_* 等不在运维对话页渲染
+            // MODEL_RUN_* / RAW / CUSTOM 等不在运维对话页渲染
             break
         }
     }
@@ -678,6 +762,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             ),
             await listen<OpsCommandFinishedPayload>('ops_command_finished', (e) => {
                 void onCommandFinished(e.payload)
+            }),
+            await listen<{ sessionId: string; title: string }>('ops_session_title_updated', (e) => {
+                const { sessionId, title } = e.payload
+                const session = findSession(sessionId)
+                if (session) session.title = title
             })
         )
     }
@@ -712,13 +801,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             await ensureListeners()
             const agent = await $api.ops.agentEnsure()
             agentId.value = agent.id
-            let list = await $api.ops.chatSessionList()
-            if (list.length === 0) {
-                const created = await $api.ops.chatSessionCreate([], '默认会话')
-                list = [created]
-            }
+            const list = await $api.ops.chatSessionList()
             sessions.value = list.map(toSession)
-            currentId.value = sessions.value[0]?.id ?? ''
+            // 默认选中第一个未归档的会话；无未归档会话时留空，由页面展示功能说明
+            currentId.value = sessions.value.find((s) => !s.archived)?.id ?? ''
             ready.value = true
             // 回放当前会话历史，避免新进入页面时空白
             const id = currentId.value
@@ -751,11 +837,12 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         for (const [k, v] of byConfirmId) if (v.sessionId === id) byConfirmId.delete(k)
         for (const [k, v] of byExecutorId) if (v.sessionId === id) byExecutorId.delete(k)
         for (const [k, v] of byToolCallId) if (v.sessionId === id) byToolCallId.delete(k)
+        for (const [k, v] of byReasoningId) if (v.sessionId === id) byReasoningId.delete(k)
         for (const [k, v] of convToSession) if (v === id) convToSession.delete(k)
         lastTextMsgId.delete(id)
         if (expectingSessionId === id) expectingSessionId = ''
         if (currentId.value === id) {
-            currentId.value = sessions.value[0]?.id ?? ''
+            currentId.value = sessions.value.find((s) => !s.archived)?.id ?? ''
         }
     }
 
@@ -887,6 +974,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 m.result = { output: '已停止运行', status: 'cancelled' }
             }
             if (m.streaming) m.streaming = false
+            if (m.reasoningStreaming) m.reasoningStreaming = false
         })
         if (expectingSessionId === session.id) expectingSessionId = ''
         session.messages.push({

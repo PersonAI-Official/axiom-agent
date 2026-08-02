@@ -50,6 +50,7 @@ const barStyle = computed(() => ({
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 
   &.compact {
     gap: 6px;
@@ -72,10 +73,12 @@ const barStyle = computed(() => ({
 }
 
 .label {
+  flex-shrink: 0;
   color: var(--app-text-secondary);
 }
 
 .value {
+  flex-shrink: 0;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import apiList from '@/api/apiList'
+import type opsApi from '@/api/moudels/ops'
+import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
 import {
     Search,
@@ -16,6 +19,10 @@ import {
     Trash2,
     Plug,
     Terminal,
+    Folder,
+    Activity,
+    Play,
+    Zap,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
@@ -26,12 +33,16 @@ import { useOpsServersStore } from '../stores/servers'
 import { formatTime } from '../meta'
 import type { Server, ServerDetail } from '../types'
 
+const $api = apiList as { ops: typeof opsApi }
 const opsNav = useOpsNavStore()
 const store = useOpsServersStore()
 
 onMounted(() => {
     store.load().catch(() => {
         /* invokeCommand 已统一弹错 */
+    })
+    loadGroups().catch(() => {
+        /* 分组树加载失败不阻塞主流程 */
     })
 })
 
@@ -45,10 +56,51 @@ const activeServer = computed(() =>
     activeId.value ? store.servers.find((s) => s.id === activeId.value) : undefined
 )
 
+const notifyChannels = ref<OpsNotifyChannel[]>([])
+const selectedChannelIds = ref<string[]>([])
+
+function parseChannelIds(json?: string): string[] {
+    if (!json) return []
+    try {
+        return JSON.parse(json)
+    } catch {
+        return []
+    }
+}
+
+async function loadNotifyChannels() {
+    try {
+        notifyChannels.value = await $api.ops.notifyChannelList()
+    } catch {
+        /* 通知渠道加载失败不阻塞详情 */
+    }
+}
+
+async function updateNotifyChannels() {
+    if (!activeServer.value) return
+    try {
+        await $api.ops.serverUpdateNotifyChannels(
+            activeServer.value.id,
+            selectedChannelIds.value,
+        )
+        ElMessage.success('通知渠道已更新')
+    } catch {
+        ElMessage.error('更新通知渠道失败')
+    }
+}
+
 async function openDetail(id: string) {
     activeId.value = id
     drawerOpen.value = true
     activeDetail.value = undefined
+    quickActions.value = []
+    loadQuickActions().catch(() => {
+        /* 快捷操作加载失败不阻塞详情 */
+    })
+    loadNotifyChannels().catch(() => {
+        /* 通知渠道加载失败不阻塞详情 */
+    })
+    selectedChannelIds.value = parseChannelIds(activeServer.value?.notifyChannelIds)
     try {
         activeDetail.value = await store.detail(id)
     } catch {
@@ -120,6 +172,196 @@ async function reconnect(s: Server) {
     /* invokeCommand 已统一弹错 */
     }
 }
+
+// ─── 服务器分组树导航 ─────────────────────────────────
+const groupTree = ref<GroupTreeNode[]>([])
+
+/** 扁平化分组树（带缩进层级），便于用简单列表渲染 */
+const flatGroups = computed(() => {
+    const result: { node: GroupTreeNode; depth: number }[] = []
+    function walk(nodes: GroupTreeNode[], depth: number) {
+        nodes.forEach((n) => {
+            result.push({ node: n, depth })
+            if (n.children?.length) walk(n.children, depth + 1)
+        })
+    }
+    walk(groupTree.value, 0)
+    return result
+})
+
+async function loadGroups() {
+    groupTree.value = await $api.ops.groupTree()
+}
+
+async function createGroup() {
+    let name = ''
+    try {
+        const result = await ElMessageBox.prompt('请输入分组名称', '新建分组', {
+            confirmButtonText: '创建',
+            cancelButtonText: '取消',
+            inputPlaceholder: '例如：生产-Web',
+            inputValidator: (value) => (value && value.trim() ? true : '请输入分组名称'),
+        })
+        name = result.value.trim()
+    } catch {
+        return
+    }
+    try {
+        await $api.ops.groupSave({ name })
+        await loadGroups()
+        ElMessage.success('分组已创建')
+    } catch {
+    /* invokeCommand 已统一弹错 */
+    }
+}
+
+async function deleteGroup(g: GroupTreeNode) {
+    try {
+        await ElMessageBox.confirm(
+            `确定删除分组「${g.name}」吗？该分组下的服务器不会被删除。`,
+            '删除确认',
+            { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+        )
+    } catch {
+        return
+    }
+    try {
+        await $api.ops.groupDelete(g.id)
+        await loadGroups()
+        if (store.activeGroupId === g.id) store.activeGroupId = null
+        ElMessage.success('分组已删除')
+    } catch {
+    /* invokeCommand 已统一弹错 */
+    }
+}
+
+function selectGroup(gid: string | null) {
+    store.activeGroupId = gid
+}
+
+/** 环境标签 el-tag type 映射：prod 红 / staging 黄 / dev 绿 / unknown 灰 */
+function envTagType(env: string): 'danger' | 'warning' | 'success' | 'info' {
+    switch (env) {
+    case 'prod':
+        return 'danger'
+    case 'staging':
+        return 'warning'
+    case 'dev':
+        return 'success'
+    default:
+        return 'info'
+    }
+}
+
+// ─── 快捷操作面板 ─────────────────────────────────
+const quickActions = ref<QuickAction[]>([])
+const quickRunning = ref(false)
+const quickActionModalOpen = ref(false)
+const quickActionForm = ref({ name: '', command: '' })
+
+/** 结果抽屉（单次执行 / 诊断结果共用） */
+const resultOpen = ref(false)
+const resultTitle = ref('')
+const resultSingle = ref<QuickActionResult | null>(null)
+const resultList = ref<QuickActionResult[]>([])
+
+async function loadQuickActions() {
+    const list = await $api.ops.quickActionList()
+    quickActions.value = (list ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder)
+}
+
+async function runQuickAction(a: QuickAction) {
+    if (!activeId.value) return
+    quickRunning.value = true
+    resultTitle.value = a.name
+    resultSingle.value = null
+    resultList.value = []
+    resultOpen.value = true
+    try {
+        resultSingle.value = await $api.ops.quickActionRun(a.id, activeId.value)
+    } catch (e) {
+        resultSingle.value = {
+            actionId: a.id,
+            actionName: a.name,
+            serverId: activeId.value,
+            stdout: '',
+            stderr: '',
+            exitCode: -1,
+            durationMs: 0,
+            ok: false,
+            error: e instanceof Error ? e.message : String(e),
+        }
+    } finally {
+        quickRunning.value = false
+    }
+}
+
+async function runDiagnose() {
+    if (!activeId.value) return
+    quickRunning.value = true
+    resultTitle.value = '一键诊断'
+    resultSingle.value = null
+    resultList.value = []
+    resultOpen.value = true
+    try {
+        resultList.value = await $api.ops.quickDiagnose(activeId.value)
+    } catch (e) {
+        resultList.value = [{
+            actionId: '',
+            actionName: '诊断失败',
+            serverId: activeId.value,
+            stdout: '',
+            stderr: e instanceof Error ? e.message : String(e),
+            exitCode: -1,
+            durationMs: 0,
+            ok: false,
+            error: e instanceof Error ? e.message : String(e),
+        }]
+    } finally {
+        quickRunning.value = false
+    }
+}
+
+async function saveQuickAction() {
+    const name = quickActionForm.value.name.trim()
+    const command = quickActionForm.value.command.trim()
+    if (!name) {
+        ElMessage.warning('请填写操作名称')
+        return
+    }
+    if (!command) {
+        ElMessage.warning('请填写命令模板')
+        return
+    }
+    try {
+        await $api.ops.quickActionSave({ name, command })
+        quickActionModalOpen.value = false
+        quickActionForm.value = { name: '', command: '' }
+        await loadQuickActions()
+        ElMessage.success('快捷操作已添加')
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
+
+async function removeQuickAction(a: QuickAction) {
+    try {
+        await ElMessageBox.confirm(`确定删除快捷操作「${a.name}」吗？`, '删除确认', {
+            confirmButtonText: '删除',
+            cancelButtonText: '取消',
+            type: 'warning',
+        })
+    } catch {
+        return
+    }
+    try {
+        await $api.ops.quickActionDelete(a.id)
+        await loadQuickActions()
+        ElMessage.success('快捷操作已删除')
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
 </script>
 
 <template>
@@ -141,6 +383,53 @@ async function reconnect(s: Server) {
       </template>
     </PageHeader>
 
+    <!-- 分组 + 列表布局 -->
+    <div class="server-layout">
+      <!-- 分组树侧栏 -->
+      <aside class="ops-card group-sidebar">
+        <div class="group-sidebar-head">
+          <span class="ops-mono-tag">分组导航</span>
+          <button class="icon-btn" title="新建分组" @click.stop="createGroup">
+            <Plus :size="14" />
+          </button>
+        </div>
+        <div class="group-list">
+          <button
+            class="group-item"
+            :class="!store.activeGroupId ? 'group-item--active' : ''"
+            @click.stop="selectGroup(null)"
+          >
+            <Folder :size="13" />
+            <span class="group-item-name">全部分组</span>
+            <span class="group-count">{{ store.servers.length }}</span>
+          </button>
+          <button
+            v-for="item in flatGroups"
+            :key="item.node.id"
+            class="group-item"
+            :class="store.activeGroupId === item.node.id ? 'group-item--active' : ''"
+            :style="{ paddingLeft: 12 + item.depth * 16 + 'px' }"
+            @click.stop="selectGroup(item.node.id)"
+          >
+            <Folder :size="13" />
+            <span class="group-item-name">{{ item.node.name }}</span>
+            <span class="group-delete" title="删除分组" @click.stop="deleteGroup(item.node)">
+              <Trash2 :size="12" />
+            </span>
+          </button>
+          <button
+            class="group-item"
+            :class="store.activeGroupId === '__ungrouped__' ? 'group-item--active' : ''"
+            @click.stop="selectGroup('__ungrouped__')"
+          >
+            <Folder :size="13" />
+            <span class="group-item-name">未分组</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- 列表主区 -->
+      <div class="server-main">
     <!-- 过滤栏 -->
     <div class="ops-card filter-bar">
       <div class="search-box">
@@ -199,6 +488,7 @@ async function reconnect(s: Server) {
                   <ServerIcon :size="13" />
                 </div>
                 <span class="ops-mono host-name">{{ srv.name }}</span>
+                <el-tag :type="envTagType(srv.env)" size="small" effect="dark">{{ srv.env }}</el-tag>
               </div>
             </td>
             <td class="ops-mono addr-cell">{{ srv.ip }}:{{ srv.port }}</td>
@@ -247,7 +537,9 @@ async function reconnect(s: Server) {
       </div>
       <div class="table-foot">
         <span>共 {{ store.filtered.length }} 台主机</span>
-        <span class="ops-mono-tag">click row → 详情</span>
+        <span class="ops-mono-tag">click row -> 详情</span>
+      </div>
+    </div>
       </div>
     </div>
 
@@ -277,6 +569,30 @@ async function reconnect(s: Server) {
               <div class="detail-label">位置</div>
               <div class="detail-value">{{ activeServer.location }}</div>
             </div>
+          </div>
+        </div>
+
+        <!-- 通知渠道 -->
+        <div class="ops-card detail-card">
+          <div class="ops-mono-tag detail-section-label">通知渠道</div>
+          <el-select
+            v-model="selectedChannelIds"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="留空继承全局配置"
+            style="width: 100%"
+            @change="updateNotifyChannels"
+          >
+            <el-option
+              v-for="ch in notifyChannels.filter((c) => c.enabled)"
+              :key="ch.id"
+              :label="`${ch.name}（${ch.channelType}）`"
+              :value="ch.id"
+            />
+          </el-select>
+          <div class="ops-text-faint" style="margin-top: 6px; font-size: 12px">
+            为该服务器单独配置告警通知渠道，留空则使用全局默认路由。
           </div>
         </div>
 
@@ -325,6 +641,32 @@ async function reconnect(s: Server) {
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- 快捷操作 -->
+        <div class="ops-card detail-card">
+          <div class="quick-action-head">
+            <span class="ops-mono-tag"><Zap :size="13" /> 快捷操作</span>
+            <button class="icon-btn" title="新增快捷操作" @click="quickActionModalOpen = true">
+              <Plus :size="14" />
+            </button>
+          </div>
+          <button class="ops-btn-ghost quick-diagnose-btn" :disabled="quickRunning" @click="runDiagnose">
+            <Activity :size="13" /> 一键诊断
+          </button>
+          <div v-if="quickActions.length" class="quick-action-grid">
+            <div v-for="a in quickActions" :key="a.id" class="quick-action-item">
+              <button class="quick-action-run" :disabled="quickRunning" @click="runQuickAction(a)">
+                <Play :size="12" />
+                <span class="ops-mono">{{ a.name }}</span>
+                <el-tag v-if="a.builtin" size="small" type="info" effect="plain">内置</el-tag>
+              </button>
+              <button v-if="!a.builtin" class="icon-btn quick-action-del" title="删除" @click="removeQuickAction(a)">
+                <Trash2 :size="12" />
+              </button>
+            </div>
+          </div>
+          <div v-else class="quick-action-empty">暂无快捷操作</div>
         </div>
 
         <!-- 操作 -->
@@ -406,6 +748,81 @@ async function reconnect(s: Server) {
         </div>
       </div>
     </Modal>
+
+    <!-- 新增快捷操作弹窗 -->
+    <Modal :open="quickActionModalOpen" title="新增快捷操作" width="480px" @close="quickActionModalOpen = false">
+      <div class="form-stack">
+        <div>
+          <label class="ops-mono-tag form-label">操作名称</label>
+          <input v-model="quickActionForm.name" class="ops-input ops-mono form-input" placeholder="例如：查看磁盘占用" />
+        </div>
+        <div>
+          <label class="ops-mono-tag form-label">命令模板</label>
+          <textarea
+            v-model="quickActionForm.command"
+            class="ops-input ops-mono form-input form-textarea"
+            placeholder="df -h /  支持 ${host} ${server_id} ${server_name} 变量"
+          />
+        </div>
+        <div class="form-tip">
+          <Zap :size="13" class="tip-icon" />
+          命令支持变量替换：${host}、${server_id}、${server_name}。自定义操作可随时编辑/删除。
+        </div>
+        <div class="form-actions">
+          <button class="ops-btn-ghost header-btn" @click="quickActionModalOpen = false">取消</button>
+          <button class="ops-btn-primary header-btn" @click="saveQuickAction">保存</button>
+        </div>
+      </div>
+    </Modal>
+
+    <!-- 快捷操作执行结果抽屉 -->
+    <Drawer :open="resultOpen" :title="resultTitle" width="480px" @close="resultOpen = false">
+      <div class="result-stack">
+        <!-- 加载中 -->
+        <div v-if="quickRunning" class="result-loading">
+          <RefreshCw :size="16" class="ops-animate-spin" /> 执行中…
+        </div>
+
+        <!-- 单次执行结果 -->
+        <template v-else-if="resultSingle">
+          <div class="result-meta">
+            <el-tag :type="resultSingle.ok ? 'success' : 'danger'" size="small" effect="dark">
+              {{ resultSingle.ok ? '成功' : '失败' }}
+            </el-tag>
+            <span class="ops-mono-tag">退出码 {{ resultSingle.exitCode }}</span>
+            <span class="ops-mono-tag">{{ resultSingle.durationMs }}ms</span>
+          </div>
+          <div v-if="resultSingle.error" class="result-error">{{ resultSingle.error }}</div>
+          <div v-if="resultSingle.stdout" class="result-section">
+            <div class="ops-mono-tag result-section-label">stdout</div>
+            <pre class="result-pre">{{ resultSingle.stdout }}</pre>
+          </div>
+          <div v-if="resultSingle.stderr" class="result-section">
+            <div class="ops-mono-tag result-section-label">stderr</div>
+            <pre class="result-pre result-pre--err">{{ resultSingle.stderr }}</pre>
+          </div>
+          <div v-if="!resultSingle.stdout && !resultSingle.stderr && !resultSingle.error" class="result-empty">
+            (无输出)
+          </div>
+        </template>
+
+        <!-- 诊断结果（多项） -->
+        <template v-else-if="resultList.length">
+          <div v-for="r in resultList" :key="r.actionId || r.actionName" class="result-diag-item">
+            <div class="result-diag-head">
+              <el-tag :type="r.ok ? 'success' : 'danger'" size="small" effect="dark">
+                {{ r.ok ? '✓' : '✗' }}
+              </el-tag>
+              <span class="ops-mono result-diag-name">{{ r.actionName }}</span>
+              <span class="ops-mono-tag">{{ r.durationMs }}ms</span>
+            </div>
+            <pre v-if="r.stdout" class="result-pre result-pre--compact">{{ r.stdout }}</pre>
+            <pre v-if="r.stderr" class="result-pre result-pre--err result-pre--compact">{{ r.stderr }}</pre>
+            <div v-if="r.error" class="result-error">{{ r.error }}</div>
+          </div>
+        </template>
+      </div>
+    </Drawer>
   </div>
 </template>
 
@@ -852,5 +1269,261 @@ async function reconnect(s: Server) {
   gap: 8px;
   border-top: 1px solid var(--app-line-dark);
   padding-top: 16px;
+}
+
+/* ---------- 分组侧栏布局 ---------- */
+
+.server-layout {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.group-sidebar {
+  width: 200px;
+  flex-shrink: 0;
+  padding: 12px;
+}
+
+.group-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.group-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--app-text-soft);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+  text-align: left;
+  width: 100%;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
+
+  &--active {
+    background: rgba(var(--app-accent-rgb), 0.1);
+    color: var(--app-accent);
+  }
+}
+
+.group-item-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-count {
+  font-family: var(--app-code-font-family);
+  font-size: 10px;
+  color: var(--app-text-tertiary);
+}
+
+.group-delete {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s, color 0.2s;
+
+  &:hover {
+    color: var(--app-danger);
+  }
+
+  .group-item:hover & {
+    opacity: 1;
+  }
+}
+
+.server-main {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- 快捷操作面板 ---------- */
+
+.quick-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.quick-diagnose-btn {
+  width: 100%;
+  height: 32px;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+
+.quick-action-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quick-action-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.quick-action-run {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--app-text-soft);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, border-color 0.2s;
+
+  &:hover:not(:disabled) {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+    border-color: rgba(var(--app-accent-rgb), 0.3);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.quick-action-del {
+  flex-shrink: 0;
+}
+
+.quick-action-empty {
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+  text-align: center;
+  padding: 12px 0;
+}
+
+/* ---------- 执行结果抽屉 ---------- */
+
+.result-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.result-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--app-text-secondary);
+}
+
+.result-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.result-error {
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-danger-rgb), 0.3);
+  background: rgba(var(--app-danger-rgb), 0.06);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--app-danger);
+  word-break: break-all;
+}
+
+.result-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.result-section-label {
+  color: var(--app-text-tertiary);
+}
+
+.result-pre {
+  margin: 0;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid var(--app-line-dark);
+  background: var(--app-bg-muted);
+  padding: 10px 12px;
+  font-family: var(--app-code-font-family);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--app-text-soft);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 320px;
+  overflow-y: auto;
+
+  &--err {
+    border-color: rgba(var(--app-danger-rgb), 0.2);
+    color: var(--app-danger);
+  }
+
+  &--compact {
+    max-height: 160px;
+    margin-top: 6px;
+  }
+}
+
+.result-empty {
+  font-size: 13px;
+  color: var(--app-text-tertiary);
+  text-align: center;
+  padding: 24px 0;
+}
+
+.result-diag-item {
+  border-bottom: 1px solid var(--app-line);
+  padding-bottom: 12px;
+
+  &:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+}
+
+.result-diag-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.result-diag-name {
+  flex: 1;
+  font-size: 12px;
+  color: var(--app-text);
 }
 </style>

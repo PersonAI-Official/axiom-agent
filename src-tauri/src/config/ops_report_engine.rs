@@ -55,7 +55,10 @@ impl OpsReportEngine {
         tracing::info!("[ops] 报表引擎已启动");
         // 启动时补生成最近一份日报（避免当日定时点已过）
         let today = chrono::Local::now().date_naive() - chrono::Duration::days(1);
-        let _ = self.generate_daily(today).await;
+        match self.generate_daily(today).await {
+            Ok(report) => tracing::info!(report_id = %report.id, "[ops] 启动补生成日报完成"),
+            Err(e) => tracing::warn!(error = %e, "[ops] 启动补生成日报失败"),
+        }
         loop {
             // 每 10 分钟检查一次是否到达生成时点
             tokio::time::sleep(std::time::Duration::from_secs(600)).await;
@@ -66,12 +69,18 @@ impl OpsReportEngine {
             let yesterday = now.date_naive() - chrono::Duration::days(1);
             // 日报 00:05
             if hhmm == "00:05" {
-                let _ = self.generate_daily(yesterday).await;
+                match self.generate_daily(yesterday).await {
+                    Ok(report) => tracing::info!(report_id = %report.id, "[ops] 日报生成完成"),
+                    Err(e) => tracing::warn!(error = %e, "[ops] 日报生成失败"),
+                }
             }
             // 周报 周一 00:10
             if hhmm == "00:10" && weekday == chrono::Weekday::Mon {
                 let week_start = yesterday - chrono::Duration::days(6);
-                let _ = self.generate_period(TYPE_WEEKLY, week_start, yesterday).await;
+                match self.generate_period(TYPE_WEEKLY, week_start, yesterday).await {
+                    Ok(report) => tracing::info!(report_id = %report.id, "[ops] 周报生成完成"),
+                    Err(e) => tracing::warn!(error = %e, "[ops] 周报生成失败"),
+                }
             }
             // 月报 每月 1 日 00:15
             if hhmm == "00:15" && day == 1 {
@@ -79,7 +88,10 @@ impl OpsReportEngine {
                 let month_start = prev
                     .with_day(1)
                     .unwrap_or(prev);
-                let _ = self.generate_period(TYPE_MONTHLY, month_start, prev).await;
+                match self.generate_period(TYPE_MONTHLY, month_start, prev).await {
+                    Ok(report) => tracing::info!(report_id = %report.id, "[ops] 月报生成完成"),
+                    Err(e) => tracing::warn!(error = %e, "[ops] 月报生成失败"),
+                }
             }
         }
     }

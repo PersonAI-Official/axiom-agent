@@ -64,8 +64,9 @@ impl OpsPredictionEngine {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(86400));
         loop {
             tick.tick().await;
-            if let Err(e) = self.predict_all().await {
-                tracing::warn!(error = %e, "[ops] 周期预测失败");
+            match self.predict_all().await {
+                Ok(()) => tracing::info!("[ops] 周期预测完成"),
+                Err(e) => tracing::warn!(error = %e, "[ops] 周期预测失败"),
             }
         }
     }

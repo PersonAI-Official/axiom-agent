@@ -56,6 +56,32 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     @update:model-value="(value) => updateForm('reactMaxIterations', value)"
                 />
             </el-form-item>
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>服务端地址</span>
+                    <el-tooltip content="授权服务根地址或 /api/v1，用于客户端鉴权与回调。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input
+                    :model-value="props.form.serverUrl"
+                    placeholder="例如: https://personai.chat/person-ai-index"
+                    @update:model-value="(value) => updateForm('serverUrl', value)"
+                />
+            </el-form-item>
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>工作空间路径</span>
+                    <el-tooltip content="运维助手工作空间路径，启动初始化时自动填充，也可手动指定。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input
+                    :model-value="props.form.workspacePath"
+                    placeholder="例如: /home/user/axiom-agent/workspace"
+                    @update:model-value="(value) => updateForm('workspacePath', value)"
+                />
+            </el-form-item>
         </div>
     </section>
     <section class="section-card">

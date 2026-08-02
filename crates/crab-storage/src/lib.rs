@@ -26,8 +26,8 @@ pub use entity::{
     OpsAuditLogPo, OpsChatSessionPo, OpsDynamicGroupRulePo, OpsFileSnapshotPo, OpsFileVersionPo,
     OpsMetricDailyPo, OpsMetricHourlyPo, OpsNotifyChannelPo, OpsNotifyLogPo, OpsPredictionResultPo,
     OpsReportPo, OpsServerGroupPo, OpsServerMetricPo, OpsServerPo, OpsServerStatusLogPo,
-    QuestInfoPo, RawMemoryPo, ScheduleTaskPo, ShortTermMemoryPo, SubAgentPo, SystemConfigPo,
-    VectorSearchResult,
+    QuestInfoPo, RawMemoryPo, ScheduleTaskPo, ShortTermMemoryPo, SkillPo, SkillResourcePo,
+    SubAgentPo, SystemConfigPo, VectorSearchResult,
 };
 
 // 重新导出 Mapper trait
@@ -39,7 +39,8 @@ pub use mapper::{
     OpsMetricHourlyMapper, OpsNotifyChannelMapper, OpsNotifyLogMapper, OpsPredictionResultMapper,
     OpsReportMapper, OpsServerGroupMapper, OpsServerMapper, OpsServerMetricMapper,
     OpsServerStatusLogMapper, QuestInfoMapper, RawMemoryMapper, ScheduleTaskMapper,
-    ShortTermMemoryMapper, SubAgentMapper, SystemConfigMapper,
+    ShortTermMemoryMapper, SkillMapper, SkillResourceMapper, SkillVecMapper, SubAgentMapper,
+    SystemConfigMapper,
 };
 
 // 重新导出 Mapper 实现
@@ -51,5 +52,6 @@ pub use mapper::{
     OpsNotifyChannelMapperImpl, OpsNotifyLogMapperImpl, OpsPredictionResultMapperImpl,
     OpsReportMapperImpl, OpsServerGroupMapperImpl, OpsServerMapperImpl, OpsServerMetricMapperImpl,
     OpsServerStatusLogMapperImpl, QuestInfoMapperImpl, RawMemoryMapperImpl, ScheduleTaskMapperImpl,
-    ShortTermMemoryMapperImpl, SubAgentMapperImpl, SystemConfigMapperImpl,
+    ShortTermMemoryMapperImpl, SkillMapperImpl, SkillResourceMapperImpl, SkillVecMapperImpl,
+    SubAgentMapperImpl, SystemConfigMapperImpl,
 };

@@ -25,7 +25,7 @@ pub use agent::{
 pub use agent::AguiEventHandler;
 pub use handler::{
     AgentConfigHandler, AgentInfoVo, HandlerContext, MemoryGraphHandler, MemoryOriHandler, MemoryOrganization,
-    MemoryShortHandler, ScheduleHandler, SubAgentHandler,
+    MemoryShortHandler, ScheduleHandler, SkillHandler, SubAgentHandler,
     SubAgentInfo, SubAgentRef, ToolLocalExecHandler,
 };
 pub use protocol::{

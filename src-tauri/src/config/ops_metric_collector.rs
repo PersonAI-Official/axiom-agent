@@ -111,8 +111,9 @@ impl OpsMetricCollector {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         loop {
             interval.tick().await;
-            if let Err(e) = self.collect_all().await {
-                tracing::warn!(error = %e, "[ops] 周期采集失败");
+            match self.collect_all().await {
+                Ok(()) => tracing::info!("[ops] 周期采集完成"),
+                Err(e) => tracing::warn!(error = %e, "[ops] 周期采集失败"),
             }
         }
     }

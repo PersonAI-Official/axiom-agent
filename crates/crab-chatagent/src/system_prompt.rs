@@ -31,7 +31,7 @@ pub struct SubAgentPromptIdentity {
 // ─── 常量 ────────────────────────────────────────────────────
 
 /// 固定身份说明（不可被智能体自身修改）
-const IDENTITY_SECTION: &str = "你是运行在Person-AI构建的智能体-桌面应用中，是用户的专属服务器运维助手。";
+const IDENTITY_SECTION: &str = "你是运行在桌面应用中的 Axiom Agent，是用户的专属服务器运维助手。";
 
 /// 工作空间提示词片段
 ///

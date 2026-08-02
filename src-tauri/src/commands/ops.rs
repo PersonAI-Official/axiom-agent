@@ -290,7 +290,74 @@ pub async fn ops_alert_list(
 
 use serde::Serialize;
 
+use crab_chatmodel::{ChatAiModelBuilder, ChatContextManager};
 use crate::commands::chat::{stream_chat, ChatRequest};
+
+/// 默认会话标题（创建时占位，首条消息后自动替换）
+const DEFAULT_SESSION_TITLE: &str = "新会话";
+
+/// 标题生成 prompt：根据用户首条问题生成简短会话标题
+const TITLE_GEN_PROMPT: &str = "请根据用户的问题生成一个简短的会话标题（不超过10个字，只输出标题文字，不要加引号或标点符号）：\n\n用户问题：{content}";
+
+/// 根据用户首条消息生成会话标题
+///
+/// - 消息不超过 5 个字：直接用作标题
+/// - 消息超过 5 个字：调用 low 档大模型生成简短标题
+async fn generate_quest_title(
+    content: &str,
+    config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+) -> Option<String> {
+    let char_count = content.chars().count();
+    if char_count <= 5 {
+        return Some(content.to_string());
+    }
+
+    let model_vendor = stream_chat::get_config_value(config_mapper, "modelVendor").await.unwrap_or_default();
+    let model_name = stream_chat::get_config_value(config_mapper, "modelName").await.unwrap_or_default();
+    let model_url = stream_chat::get_config_value(config_mapper, "modelUrl").await.unwrap_or_default();
+    let system_api_key = stream_chat::get_config_value(config_mapper, "apiKey").await.unwrap_or_default();
+
+    if model_name.is_empty() {
+        tracing::warn!("[ops] AI 模型未配置，会话标题生成跳过");
+        return None;
+    }
+
+    let config = stream_chat::build_chat_ai_model_config(
+        &model_vendor, &model_name, &model_url, &system_api_key, config_mapper,
+    ).await;
+
+    let mut ctx = ChatContextManager::new();
+    let prompt = TITLE_GEN_PROMPT.replace("{content}", content);
+    ctx.add_user_message(&prompt);
+
+    let mut builder = ChatAiModelBuilder::new()
+        .vendor(config.vendor.clone().unwrap_or_else(|| "openai".to_string()))
+        .model_code(config.model_code.clone().unwrap_or_default())
+        .context_manager(ctx)
+        .quality(crab_serverapi::gateway::QualityType::Low);
+
+    if let Some(v) = &config.api_key {
+        builder = builder.api_key(v.clone());
+    }
+    if let Some(v) = &config.model_url {
+        builder = builder.model_url(v.clone());
+    }
+    if let Some(v) = &config.remote_server_api_key {
+        builder = builder.remote_server_api_key(v.clone());
+    }
+    if let Some(v) = &config.client_id {
+        builder = builder.client_id(v.clone());
+    }
+    if let Some(v) = &config.public_key {
+        builder = builder.public_key(v.clone());
+    }
+
+    let instance = builder.build().ok()?;
+    let answer = instance.send_to_ai("quest-title-gen").await.ok()?;
+    let title = answer.text_content().trim().to_string();
+
+    if title.is_empty() { None } else { Some(title) }
+}
 
 /// 运维助手智能体信息
 #[derive(Debug, Serialize, Clone)]
@@ -402,7 +469,7 @@ pub async fn ops_chat_session_create(
     let title = title
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "新会话".to_string());
+        .unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_string());
     let server_ids = server_ids.unwrap_or_default();
 
     // 幂等初始化（工作空间目录 / workspacePath / soulContent）
@@ -652,6 +719,41 @@ async fn drive_ops_chat(
         .await?
         .ok_or_else(|| AppError::NotFound("运维会话对应的 quest 不存在".into()))?;
     let agent = ensure_ops_assistant(state).await?;
+
+    // 首条消息自动生成会话标题（仅交互式会话，标题仍为默认"新会话"时触发）
+    if operator == "agent" && session.title == DEFAULT_SESSION_TITLE {
+        let app_clone = app.clone();
+        let session_mapper = state.ops_chat_session_mapper.clone();
+        let quest_mapper = state.quest_info_mapper.clone();
+        let config_mapper = state.system_config_mapper.clone();
+        let sid = session_id.to_string();
+        let content_owned = content.to_string();
+        tokio::spawn(async move {
+            match generate_quest_title(&content_owned, &config_mapper).await {
+                Some(title) => {
+                    if let Err(e) = quest_mapper.update_name(&sid, &title).await {
+                        tracing::warn!(error = %e, "[ops] 更新 quest_info 名称失败");
+                        return;
+                    }
+                    if let Ok(Some(mut po)) = session_mapper.get_by_id(&sid).await {
+                        po.title = title.clone();
+                        if let Err(e) = session_mapper.update(&po).await {
+                            tracing::warn!(error = %e, "[ops] 更新 ops_chat_session 标题失败");
+                            return;
+                        }
+                    }
+                    let _ = app_clone.emit(
+                        "ops_session_title_updated",
+                        serde_json::json!({ "sessionId": &sid, "title": &title }),
+                    );
+                    tracing::info!(session_id = %sid, title = %title, "[ops] 会话标题已自动生成");
+                }
+                None => {
+                    tracing::debug!("[ops] 会话标题生成跳过（模型未配置或生成失败）");
+                }
+            }
+        });
+    }
 
     // 脚本/文件工具仅允许操作当前 quest 绑定的服务器：
     // 交互式会话（operator='agent'）注入白名单（空集表示未绑定，全部拒绝）；

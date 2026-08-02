@@ -1899,7 +1899,7 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
     }
 }
 
-// ─── serviceCmd（服务查询命令，全部只读） ────────────────────
+// ─── serviceCmd（常用系统命令，全部只读） ────────────────────
 
 pub struct TauriOpsServiceCmdHandler {
     deps: Arc<OpsSharedDeps>,
@@ -1912,11 +1912,8 @@ impl TauriOpsServiceCmdHandler {
 }
 
 impl OpsServiceCmdHandler for TauriOpsServiceCmdHandler {
-    fn get_service_query_commands(
-        &self,
-        service: &str,
-        purpose: Option<&str>,
-    ) -> Result<String, String> {
+    fn exec_readonly_command(&self, server_id: &str, command: &str) -> Result<String, String> {
+        self.deps.authorize_server_id(server_id)?;
         let path = self
             .deps
             .resource_dir

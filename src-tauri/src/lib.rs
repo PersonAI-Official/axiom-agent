@@ -488,8 +488,18 @@ pub fn run() {
                                 let mapper = short_term_memory_mapper.clone();
                                 let agent_id = task.agent_id.clone();
                                 tokio::spawn(async move {
-                                    let _ = mapper.delete_by_agent_id(&agent_id).await;
-                                    tracing::info!("已清空智能体 {} 的短期记忆", agent_id);
+                                    match mapper.delete_by_agent_id(&agent_id).await {
+                                        Ok(n) => tracing::info!(
+                                            "已清空智能体 {} 的短期记忆 (删除 {} 条)",
+                                            agent_id,
+                                            n
+                                        ),
+                                        Err(e) => tracing::warn!(
+                                            "清空智能体 {} 的短期记忆失败: {}",
+                                            agent_id,
+                                            e
+                                        ),
+                                    }
                                 });
                             }
                             _ => {

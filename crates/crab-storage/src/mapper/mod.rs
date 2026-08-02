@@ -27,6 +27,9 @@ pub mod quest_info;
 pub mod raw_memory;
 pub mod schedule_task;
 pub mod short_term_memory;
+pub mod skill;
+pub mod skill_resource;
+pub mod skill_vec;
 pub mod sub_agent;
 pub mod system_config;
 
@@ -55,6 +58,9 @@ pub use quest_info::QuestInfoMapper;
 pub use raw_memory::RawMemoryMapper;
 pub use schedule_task::ScheduleTaskMapper;
 pub use short_term_memory::ShortTermMemoryMapper;
+pub use skill::{SkillMapper, SkillMapperImpl};
+pub use skill_resource::{SkillResourceMapper, SkillResourceMapperImpl};
+pub use skill_vec::{SkillVecMapper, SkillVecMapperImpl};
 pub use sub_agent::SubAgentMapper;
 pub use system_config::SystemConfigMapper;
 

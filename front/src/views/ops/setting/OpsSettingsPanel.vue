@@ -130,6 +130,73 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
         </div>
     </section>
+    <section class="section-card">
+        <div class="section-title">采集与排查配置</div>
+        <div class="section-grid">
+            <el-form-item>
+                <template #label>
+                    <span>指标采集间隔（秒）</span>
+                    <el-tooltip content="运维指标采集的间隔时间（秒），范围 10-3600，默认 60。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsCollectIntervalSec"
+                    :min="10"
+                    :max="3600"
+                    :step="10"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsCollectIntervalSec', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>指标明细保留时长（小时）</span>
+                    <el-tooltip content="服务器指标明细数据的保留时长（小时），超过后自动清理，默认 24。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsMetricRetentionHours"
+                    :min="1"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsMetricRetentionHours', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>告警排查防抖窗口（分钟）</span>
+                    <el-tooltip content="告警自动排查的防抖窗口时间（分钟），同一主机在该窗口内仅触发一次排查，默认 30。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAnalyzeDebounceMin"
+                    :min="1"
+                    :step="5"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAnalyzeDebounceMin', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>告警排查并发上限</span>
+                    <el-tooltip content="告警自动排查的最大并发数，范围 1-50，默认 2。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAnalyzeConcurrency"
+                    :min="1"
+                    :max="50"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAnalyzeConcurrency', value)"
+                />
+            </el-form-item>
+        </div>
+    </section>
 </template>
 
 <style scoped>

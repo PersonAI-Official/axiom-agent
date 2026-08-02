@@ -2,9 +2,28 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import router from '@/config/router'
 
-export type OpsPage = 'dashboard' | 'servers' | 'chat' | 'schedule' | 'backup' | 'audit'
+export type OpsPage =
+    | 'dashboard'
+    | 'servers'
+    | 'chat'
+    | 'schedule'
+    | 'backup'
+    | 'audit'
+    | 'reports'
+    | 'trends'
+    | 'fileVersion'
 
-const opsPages: OpsPage[] = ['dashboard', 'servers', 'chat', 'schedule', 'backup', 'audit']
+const opsPages: OpsPage[] = [
+    'dashboard',
+    'servers',
+    'chat',
+    'schedule',
+    'backup',
+    'audit',
+    'reports',
+    'trends',
+    'fileVersion',
+]
 
 // 运维场景导航：对话运维为主界面，其余页面以 80% 弹窗形式展示
 export const useOpsNavStore = defineStore('opsNav', () => {

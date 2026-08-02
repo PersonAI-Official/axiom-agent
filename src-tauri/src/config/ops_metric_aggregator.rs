@@ -57,16 +57,19 @@ impl OpsMetricAggregator {
         loop {
             tokio::select! {
                 _ = hourly_tick.tick() => {
-                    if let Err(e) = self.aggregate_hourly().await {
-                        tracing::warn!(error = %e, "[ops] 周期小时聚合失败");
+                    match self.aggregate_hourly().await {
+                        Ok(()) => tracing::info!("[ops] 周期小时聚合完成"),
+                        Err(e) => tracing::warn!(error = %e, "[ops] 周期小时聚合失败"),
                     }
                 }
                 _ = daily_tick.tick() => {
-                    if let Err(e) = self.aggregate_daily().await {
-                        tracing::warn!(error = %e, "[ops] 周期日聚合失败");
+                    match self.aggregate_daily().await {
+                        Ok(()) => tracing::info!("[ops] 周期日聚合完成"),
+                        Err(e) => tracing::warn!(error = %e, "[ops] 周期日聚合失败"),
                     }
-                    if let Err(e) = self.cleanup_retention().await {
-                        tracing::warn!(error = %e, "[ops] 保留清理失败");
+                    match self.cleanup_retention().await {
+                        Ok(()) => tracing::info!("[ops] 保留清理完成"),
+                        Err(e) => tracing::warn!(error = %e, "[ops] 保留清理失败"),
                     }
                 }
             }

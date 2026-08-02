@@ -24,6 +24,8 @@ export type SettingsForm = {
     sessionShortSize: number
     sessionMaxWindowToken: number
     reactMaxLoopToken: number
+    serverUrl: string
+    workspacePath: string
     opsInspectionEnabled: boolean
     opsInspectionTimeoutMin: number
     opsInspectionAutoAlert: boolean
@@ -31,6 +33,10 @@ export type SettingsForm = {
     opsAlertMemoryThreshold: number
     opsAlertDiskThreshold: number
     opsAlertOfflineFailCount: number
+    opsCollectIntervalSec: number
+    opsMetricRetentionHours: number
+    opsAnalyzeDebounceMin: number
+    opsAnalyzeConcurrency: number
     soulContent: string
 }
 
@@ -62,6 +68,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         sessionShortSize: 12,
         sessionMaxWindowToken: 10000,
         reactMaxLoopToken: 10000,
+        serverUrl: '',
+        workspacePath: '',
         opsInspectionEnabled: true,
         opsInspectionTimeoutMin: 30,
         opsInspectionAutoAlert: true,
@@ -69,6 +77,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertMemoryThreshold: 85,
         opsAlertDiskThreshold: 85,
         opsAlertOfflineFailCount: 3,
+        opsCollectIntervalSec: 60,
+        opsMetricRetentionHours: 24,
+        opsAnalyzeDebounceMin: 30,
+        opsAnalyzeConcurrency: 2,
         soulContent: '',
     })
 
@@ -226,6 +238,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 sessionShortSize: Number(configMap['sessionShortSize']) || 12,
                 sessionMaxWindowToken: Number(configMap['sessionMaxWindowToken']) || 10000,
                 reactMaxLoopToken: Number(configMap['reactMaxLoopToken']) || 10000,
+                serverUrl: configMap['serverUrl'] || '',
+                workspacePath: configMap['workspacePath'] || '',
                 opsInspectionEnabled: configMap['opsInspectionEnabled'] !== 'false',
                 opsInspectionTimeoutMin: Number(configMap['opsInspectionTimeoutMin']) || 30,
                 opsInspectionAutoAlert: configMap['opsInspectionAutoAlert'] !== 'false',
@@ -233,6 +247,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsAlertMemoryThreshold: Number(configMap['opsAlertMemoryThreshold']) || 85,
                 opsAlertDiskThreshold: Number(configMap['opsAlertDiskThreshold']) || 85,
                 opsAlertOfflineFailCount: Number(configMap['opsAlertOfflineFailCount']) || 3,
+                opsCollectIntervalSec: Number(configMap['opsCollectIntervalSec']) || 60,
+                opsMetricRetentionHours: Number(configMap['opsMetricRetentionHours']) || 24,
+                opsAnalyzeDebounceMin: Number(configMap['opsAnalyzeDebounceMin']) || 30,
+                opsAnalyzeConcurrency: Number(configMap['opsAnalyzeConcurrency']) || 2,
                 soulContent: configMap['soulContent'] || '',
             }
             syncSelectedChatModel()
@@ -316,6 +334,22 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     ElMessage.warning('主机失联判定失败次数必须大于 0')
                     return
                 }
+                if (!settingsForm.value.opsCollectIntervalSec || settingsForm.value.opsCollectIntervalSec < 10 || settingsForm.value.opsCollectIntervalSec > 3600) {
+                    ElMessage.warning('运维指标采集间隔必须在 10-3600 秒之间')
+                    return
+                }
+                if (!settingsForm.value.opsMetricRetentionHours || settingsForm.value.opsMetricRetentionHours < 1) {
+                    ElMessage.warning('指标明细保留时长必须大于 0')
+                    return
+                }
+                if (!settingsForm.value.opsAnalyzeDebounceMin || settingsForm.value.opsAnalyzeDebounceMin < 1) {
+                    ElMessage.warning('告警排查防抖窗口必须大于 0')
+                    return
+                }
+                if (!settingsForm.value.opsAnalyzeConcurrency || settingsForm.value.opsAnalyzeConcurrency < 1) {
+                    ElMessage.warning('告警排查并发上限必须大于 0')
+                    return
+                }
             }
 
             saving.value = true
@@ -370,6 +404,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     sessionShortSize: settingsForm.value.sessionShortSize,
                     sessionMaxWindowToken: settingsForm.value.sessionMaxWindowToken,
                     reactMaxLoopToken: settingsForm.value.reactMaxLoopToken,
+                    serverUrl: settingsForm.value.serverUrl,
+                    workspacePath: settingsForm.value.workspacePath,
                 })
             }
             if (currentTab === 'ops') {
@@ -381,6 +417,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsAlertMemoryThreshold: settingsForm.value.opsAlertMemoryThreshold,
                     opsAlertDiskThreshold: settingsForm.value.opsAlertDiskThreshold,
                     opsAlertOfflineFailCount: settingsForm.value.opsAlertOfflineFailCount,
+                    opsCollectIntervalSec: settingsForm.value.opsCollectIntervalSec,
+                    opsMetricRetentionHours: settingsForm.value.opsMetricRetentionHours,
+                    opsAnalyzeDebounceMin: settingsForm.value.opsAnalyzeDebounceMin,
+                    opsAnalyzeConcurrency: settingsForm.value.opsAnalyzeConcurrency,
                 })
             }
             if (currentTab === 'soul') {

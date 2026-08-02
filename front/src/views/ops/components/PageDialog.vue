@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, type Component } from 'vue'
+import { computed, watch, onBeforeUnmount, defineAsyncComponent, type Component } from 'vue'
 import { X } from 'lucide-vue-next'
 import type { OpsPage } from '../stores/nav'
 
@@ -8,6 +8,20 @@ export type DialogPage = Exclude<OpsPage, 'chat'>
 
 const props = defineProps<{ open: boolean; page: DialogPage | null }>()
 const emit = defineEmits<{ close: [] }>()
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') emit('close')
+}
+
+watch(
+  () => props.open,
+  (val) => {
+    if (val) window.addEventListener('keydown', onKeydown)
+    else window.removeEventListener('keydown', onKeydown)
+  },
+)
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 const pageMeta: Record<DialogPage, { title: string; component: Component }> = {
     dashboard: {

@@ -478,25 +478,26 @@ pub struct OpsRemoteBackupEntryVo {
     pub last_backup_time: String,
 }
 
-// ─── serviceCmd（服务查询命令） ───────────────────────────────
+// ─── serviceCmd（常用系统命令） ───────────────────────────────
 
-/// 服务查询命令处理器（全部只读）
+/// 常用系统命令处理器（全部只读）
 ///
-/// 命令清单由后端静态维护（`resources/ai/ops/service_commands.json`），
-/// 返回的只是命令文本与用途说明，不直接执行；
-/// 执行仍走 execCommand 的风险分级与确认流。
+/// 提供常用只读系统命令（ls/ps/top/df/free/uptime/ss）的直接 SSH 执行能力，
+/// 不走 execCommand 的风险分级与确认流，适合简单常用的查询场景。
 pub trait OpsServiceCmdHandler: Send + Sync {
-    /// 获取指定服务类型的常用只读查询命令清单，按用途分组返回
+    /// 在目标服务器执行只读系统命令，返回文本输出
+    ///
+    /// 实现方负责：服务器绑定校验 -> 服务器存在校验 -> SSH 执行 -> 输出截断。
     ///
     /// # 参数
-    /// - `service` - 服务类型：nginx / mysql / postgresql / redis / docker / k8s / systemd
-    /// - `purpose` - 查询目的过滤：status / log / port / config / process（可选，默认全部）
+    /// - `server_id` - 目标服务器 ID
+    /// - `command` - 要执行的只读命令
     ///
     /// # 返回
-    /// 命令清单文本（命令 + 用途说明）
-    fn get_service_query_commands(
+    /// 命令输出文本（截断至 64KB）
+    fn exec_readonly_command(
         &self,
-        service: &str,
-        purpose: Option<&str>,
+        server_id: &str,
+        command: &str,
     ) -> Result<String, String>;
 }

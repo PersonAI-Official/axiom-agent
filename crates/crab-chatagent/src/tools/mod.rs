@@ -46,7 +46,7 @@ pub use ops_server::{
     AddServerTool, GetServerTool, ListServersTool, RemoveServerTool, TestConnectionTool,
     UpdateServerTool,
 };
-pub use ops_service_cmd::GetServiceQueryCommandsTool;
+pub use ops_service_cmd::{DfTool, FreeTool, LsTool, PsTool, SsTool, TopTool, UptimeTool};
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
     UpdateScheduleTaskCronTool, UpdateScheduleTaskTool,
@@ -123,8 +123,8 @@ impl ToolCategoryType {
 
     pub const OPS_SERVICE_CMD: Self = Self {
         category_id: "serviceCmd",
-        display_name: "服务查询命令",
-        description: "获取常见服务（nginx/mysql/redis/docker/k8s 等）的只读查询命令清单，配合 execCommand 诊断服务（getServiceQueryCommands）",
+        display_name: "常用系统命令",
+        description: "在目标服务器执行常用只读系统命令（ls/ps/top/df/free/uptime/ss），直接返回输出，不走风险分级与确认流",
     };
 
     /// 所有分类类型（按提示词优先级排序，最常用的排在最前面）
@@ -505,10 +505,16 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         },
         ToolCategoryMeta {
             category_id: "serviceCmd",
-            category_name: "服务查询命令",
-            description: "获取常见服务（nginx/mysql/redis/docker/k8s 等）的只读查询命令清单，配合 execCommand 诊断服务（getServiceQueryCommands）",
+            category_name: "常用系统命令",
+            description: "在目标服务器执行常用只读系统命令（ls/ps/top/df/free/uptime/ss），直接返回输出，不走风险分级与确认流",
             tools: vec![
-                ToolMeta { name: "getServiceQueryCommands", description: "获取指定服务类型的常用只读查询命令清单（状态/进程/端口/日志/配置校验），按用途分组返回；诊断某服务前先取命令备选，再经 execCommand 逐条执行" },
+                ToolMeta { name: "ls", description: "列出远程服务器指定目录的内容（ls -la），查看文件与子目录列表" },
+                ToolMeta { name: "ps", description: "查看远程服务器进程列表（按 CPU 占用降序，前 30 条）" },
+                ToolMeta { name: "top", description: "查看远程服务器进程资源占用快照（top 快照模式前 20 行）" },
+                ToolMeta { name: "df", description: "查看远程服务器各挂载点磁盘使用情况（df -h）" },
+                ToolMeta { name: "free", description: "查看远程服务器内存与交换分区使用情况（free -h）" },
+                ToolMeta { name: "uptime", description: "查看远程服务器运行时间与平均负载" },
+                ToolMeta { name: "ss", description: "查看远程服务器 TCP 监听端口及所属进程（ss -tlnp）" },
             ],
         },
         ToolCategoryMeta {

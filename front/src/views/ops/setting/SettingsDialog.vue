@@ -5,6 +5,7 @@ import AboutPanel from './AboutPanel.vue'
 import ModelSettingsPanel from './ModelSettingsPanel.vue'
 import SystemSettingsPanel from './SystemSettingsPanel.vue'
 import OpsSettingsPanel from './OpsSettingsPanel.vue'
+import NotifySettingsPanel from './NotifySettingsPanel.vue'
 import SoulSettingsPanel from './SoulSettingsPanel.vue'
 import { useSettingsForm } from './useSettingsForm'
 
@@ -98,6 +99,13 @@ const close = () => {
                 </div>
                 <div
                     class="sidebar-item"
+                    :class="{ active: activeTab === 'notify' }"
+                    @click="activeTab = 'notify'"
+                >
+                    通知设置
+                </div>
+                <div
+                    class="sidebar-item"
                     :class="{ active: activeTab === 'soul' }"
                     @click="activeTab = 'soul'"
                 >
@@ -150,6 +158,10 @@ const close = () => {
                             :form="settingsForm"
                             @update:form="applySettingsFormPatch"
                         />
+                    </div>
+
+                    <div v-show="activeTab === 'notify'">
+                        <NotifySettingsPanel />
                     </div>
 
                     <div v-show="activeTab === 'soul'">

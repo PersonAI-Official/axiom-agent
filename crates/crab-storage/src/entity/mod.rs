@@ -311,6 +311,34 @@ pub struct VectorSearchResult {
     pub distance: f64,
 }
 
+// ─── skill / skill_resource ─────────────────────────────────
+
+/// 技能 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillPo {
+    pub id: String,
+    pub agent_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub content: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+/// 技能资源 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillResourcePo {
+    pub id: String,
+    pub skill_id: String,
+    pub name: String,
+    pub r#type: i32,
+    pub content: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
 // ─── Sprint 1: 通知通道 ──────────────────────────────────────
 
 /// 通知渠道 PO

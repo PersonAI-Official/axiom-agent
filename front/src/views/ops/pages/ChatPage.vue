@@ -6,6 +6,15 @@ import {
     CornerDownLeft,
     Square,
     Download,
+    Plus,
+    ShieldCheck,
+    Server,
+    LayoutDashboard,
+    Network,
+    CalendarClock,
+    ScrollText,
+    Search,
+    Bot,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -32,6 +41,72 @@ const exporting = ref(false)
 const scrollRef = ref<HTMLElement | null>(null)
 
 const isResponding = computed(() => !!chat.current?.isResponding)
+
+/**
+ * AI 正在回复中指示器：RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止。
+ * 仅在 AI 尚未开始输出（无流式思考/文本）的空窗期显示，避免与流式气泡重复。
+ */
+const showResponding = computed(() => {
+    const session = chat.current
+    if (!session?.isResponding) return false
+    const last = session.messages[session.messages.length - 1]
+    if (last && last.role === 'agent' && (last.streaming || last.reasoningStreaming)) {
+        return false
+    }
+    return true
+})
+
+// 系统核心功能说明
+const coreFeatures = [
+    {
+        icon: MessageSquare,
+        title: '自然语言运维',
+        desc: '用日常语言描述操作意图，AI 自动生成命令、审查风险并执行，无需记忆复杂语法。',
+    },
+    {
+        icon: Server,
+        title: '多服务器批量执行',
+        desc: '选择目标服务器，一条指令批量下发，实时聚合多机执行结果。',
+    },
+    {
+        icon: ShieldCheck,
+        title: '风险审查与二次确认',
+        desc: '高风险命令自动拦截并要求人工确认，保障生产环境安全。',
+    },
+    {
+        icon: LayoutDashboard,
+        title: '运维仪表盘',
+        desc: '服务器在线状态、网关采样指标一目了然，异常实时感知。',
+    },
+    {
+        icon: Network,
+        title: '图谱记忆',
+        desc: '知识图谱关联分析，沉淀运维经验，辅助智能决策。',
+    },
+    {
+        icon: CalendarClock,
+        title: '定时任务',
+        desc: '周期性巡检、自动巡检按计划执行，无需人工干预。',
+    },
+    {
+        icon: ScrollText,
+        title: '审计日志',
+        desc: '全量操作留痕，可追溯每一次命令的执行者与结果。',
+    },
+    {
+        icon: Search,
+        title: '会话管理',
+        desc: '支持会话搜索、收藏、导出与归档，快速复用历史运维上下文。',
+    },
+]
+
+async function createSession() {
+    if (!servers.servers.length) {
+        await servers.load().catch(() => {})
+    }
+    const first = servers.servers[0]
+    await chat.newSession(first ? [first.id] : [], '新会话')
+}
 
 // 目标服务器多选（绑定到当前会话，持久化到后端）
 const selectedServerIds = computed<string[]>({
@@ -109,6 +184,9 @@ watch(
     () => scrollToBottom()
 )
 
+// AI 回复指示器出现/消失时滚动到底部，避免遮挡最新消息
+watch(showResponding, () => scrollToBottom())
+
 onMounted(() => {
     void chat.init()
 })
@@ -116,8 +194,41 @@ onMounted(() => {
 
 <template>
   <div class="chat-page">
+    <!-- 无会话：系统核心功能说明页 -->
+    <section v-if="chat.ready && !chat.current" class="ops-card welcome-page">
+      <div class="welcome-inner">
+        <div class="welcome-hero">
+          <div class="welcome-brand">
+            <span class="welcome-mark">A</span>
+            <span class="ops-mono welcome-brand-text">Axiom Agent</span>
+          </div>
+          <h2 class="welcome-title">智能运维对话平台</h2>
+          <p class="welcome-subtitle">
+            用自然语言驱动运维——AI 自动生成命令、审查风险、批量执行，
+            让服务器管理像对话一样简单。
+          </p>
+          <button class="ops-btn-primary welcome-cta" @click="createSession">
+            <Plus :size="14" />
+            开始新会话
+          </button>
+        </div>
+
+        <div class="feature-grid">
+          <div v-for="f in coreFeatures" :key="f.title" class="feature-card">
+            <div class="feature-icon">
+              <component :is="f.icon" :size="18" />
+            </div>
+            <div class="feature-body">
+              <div class="ops-mono feature-title">{{ f.title }}</div>
+              <p class="feature-desc">{{ f.desc }}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- 对话主区 -->
-    <section class="ops-card chat-main">
+    <section v-else-if="chat.current" class="ops-card chat-main">
       <!-- 对话头 -->
       <div class="chat-head">
         <div class="chat-head-left">
@@ -167,6 +278,21 @@ onMounted(() => {
           @confirm="chat.confirm"
           @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
         />
+
+        <!-- AI 正在回复中（RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止，输出空窗期展示） -->
+        <div v-if="showResponding" class="ops-animate-floatIn responding-row">
+          <div class="responding-avatar">
+            <Bot :size="15" :stroke-width="1.75" />
+          </div>
+          <div class="responding-content">
+            <div class="responding-dots">
+              <span class="responding-dot" />
+              <span class="responding-dot" />
+              <span class="responding-dot" />
+            </div>
+            <span class="ops-mono-tag responding-text">AI 正在回复中…</span>
+          </div>
+        </div>
       </div>
 
       <!-- 输入区 -->
@@ -217,6 +343,137 @@ onMounted(() => {
   display: flex;
   height: 100%;
 }
+
+/* ---- 无会话：系统核心功能说明页 ---- */
+.welcome-page {
+  display: flex;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.welcome-inner {
+  margin: auto;
+  max-width: 860px;
+  width: 100%;
+  padding: 48px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+}
+
+.welcome-hero {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.welcome-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.welcome-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-text);
+  color: var(--app-white);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  user-select: none;
+}
+
+.welcome-brand-text {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--app-text-secondary);
+  letter-spacing: -0.01em;
+}
+
+.welcome-title {
+  margin: 4px 0 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--app-text);
+}
+
+.welcome-subtitle {
+  margin: 0;
+  max-width: 560px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--app-text-secondary);
+}
+
+.welcome-cta {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 20px;
+  font-size: 14px;
+}
+
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 12px;
+}
+
+.feature-card {
+  display: flex;
+  gap: 12px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-card);
+  background: var(--app-white);
+  padding: 16px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+
+  &:hover {
+    border-color: rgba(var(--app-accent-rgb), 0.35);
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+  }
+}
+
+.feature-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--app-radius-xs);
+  background: rgba(var(--app-accent-rgb), 0.1);
+  color: var(--app-accent);
+  border: 1px solid rgba(var(--app-accent-rgb), 0.2);
+}
+
+.feature-body {
+  min-width: 0;
+}
+
+.feature-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.feature-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+}
+
+/* ---- 对话主区 ---- */
 
 .chat-main {
   display: flex;
@@ -278,6 +535,74 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+// AI 正在回复中指示器（RUN_STARTED 起到 RUN_FINISHED 止）
+.responding-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.responding-avatar {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-accent-rgb), 0.25);
+  background: rgba(var(--app-accent-rgb), 0.1);
+  color: var(--app-accent);
+}
+
+.responding-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 4px;
+}
+
+.responding-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.responding-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--app-accent);
+  opacity: 0.4;
+  animation: responding-bounce 1.2s infinite ease-in-out;
+
+  &:nth-child(2) {
+    animation-delay: 0.18s;
+  }
+
+  &:nth-child(3) {
+    animation-delay: 0.36s;
+  }
+}
+
+@keyframes responding-bounce {
+  0%,
+  80%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.responding-text {
+  color: var(--app-text-tertiary);
 }
 
 .empty-chat {

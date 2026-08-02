@@ -16,6 +16,7 @@ pub mod embedding;
 pub mod memory;
 pub mod ops;
 pub mod schedule;
+pub mod skill;
 pub mod sub_agent;
 pub mod tool;
 
@@ -37,6 +38,7 @@ pub use ops::{
     OpsTopConsumerVo,
 };
 pub use schedule::{ScheduleHandler, ScheduleTaskSaveDto, ScheduleTaskVo};
+pub use skill::{RemoteSkillVo, SkillDetailVo, SkillHandler, SkillSaveDto, SkillVo};
 pub use sub_agent::{DelegationContext, SubAgentChatHandler, SubAgentHandler, SubAgentInfo, SubAgentRef};
 pub use tool::{CodeSearchResult, ToolLocalExecHandler};
 

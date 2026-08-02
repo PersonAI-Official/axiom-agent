@@ -344,6 +344,55 @@ export interface CapacityAdvice {
     items: CapacityItem[]
 }
 
+/** 快捷操作定义（后端 QuickAction，rename_all=camelCase） */
+export interface QuickAction {
+    id: string
+    name: string
+    icon?: string | null
+    command: string
+    builtin: boolean
+    sortOrder: number
+}
+
+/** 快捷操作执行结果（后端 QuickActionResult） */
+export interface QuickActionResult {
+    actionId: string
+    actionName: string
+    serverId: string
+    stdout: string
+    stderr: string
+    exitCode: number
+    durationMs: number
+    ok: boolean
+    error?: string | null
+}
+
+/** 保存快捷操作请求（后端 SaveQuickActionRequest） */
+export interface SaveQuickActionRequest {
+    id?: string
+    name: string
+    icon?: string
+    command: string
+    sortOrder?: number
+}
+
+/** 服务器分组（后端 OpsServerGroupPo） */
+export interface OpsServerGroup {
+    id: string
+    name: string
+    parentId: string
+    env: string
+    sort: number
+    createTime?: string
+    updateTime?: string
+}
+
+/** 分组树节点（后端 GroupTreeNode，flatten 了 group 字段） */
+export interface GroupTreeNode extends OpsServerGroup {
+    children: GroupTreeNode[]
+    serverCount: number
+}
+
 const ops = {
     serverList(keyword?: string) {
         return invokeCommand<OpsServer[]>('ops_server_list', { keyword })
@@ -522,6 +571,50 @@ const ops = {
     },
     async analysisCapacity() {
         return invokeCommand<CapacityAdvice>('ops_analysis_capacity')
+    },
+    // ─── 服务器分组（Sprint 2）───
+    async groupTree() {
+        return invokeCommand<GroupTreeNode[]>('ops_group_tree')
+    },
+    async groupSave(req: { id?: string; name: string; parentId?: string; env?: string; sort?: number }) {
+        return invokeCommand<OpsServerGroup>('ops_group_save', { req })
+    },
+    async groupDelete(id: string) {
+        return invokeCommand<boolean>('ops_group_delete', { id })
+    },
+    async serverMoveGroup(serverIds: string[], groupId: string) {
+        return invokeCommand<boolean>('ops_server_move_group', { serverIds, groupId })
+    },
+    async serverUpdateEnv(serverId: string, env: string) {
+        return invokeCommand<boolean>('ops_server_update_env', { serverId, env })
+    },
+    async dynamicRuleList(groupId: string) {
+        return invokeCommand<unknown[]>('ops_dynamic_rule_list', { groupId })
+    },
+    async dynamicRuleSave(req: unknown) {
+        return invokeCommand<unknown>('ops_dynamic_rule_save', { req })
+    },
+    async dynamicRuleDelete(id: string) {
+        return invokeCommand<boolean>('ops_dynamic_rule_delete', { id })
+    },
+    async dynamicRuleRefresh(groupId: string) {
+        return invokeCommand<number>('ops_dynamic_rule_refresh', { groupId })
+    },
+    // ─── 快捷操作面板（Sprint 1）───
+    async quickActionList() {
+        return invokeCommand<QuickAction[]>('ops_quick_action_list')
+    },
+    async quickActionSave(req: SaveQuickActionRequest) {
+        return invokeCommand<QuickAction>('ops_quick_action_save', { req })
+    },
+    async quickActionDelete(id: string) {
+        return invokeCommand<boolean>('ops_quick_action_delete', { id })
+    },
+    async quickActionRun(actionId: string, serverId: string) {
+        return invokeCommand<QuickActionResult>('ops_quick_action_run', { actionId, serverId })
+    },
+    async quickDiagnose(serverId: string) {
+        return invokeCommand<QuickActionResult[]>('ops_quick_diagnose', { serverId })
     }
 }
 

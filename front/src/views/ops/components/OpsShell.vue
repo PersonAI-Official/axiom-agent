@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import {
     LayoutDashboard,
     Server,
     CalendarClock,
     Archive,
     ScrollText,
+    BarChart3,
+    TrendingUp,
+    FileClock,
     CircleDot,
     Settings,
     Network,
@@ -75,6 +78,9 @@ const moreMenuItems = [
     { key: 'schedule', label: '定时任务', icon: CalendarClock },
     { key: 'backup', label: '文件备份', icon: Archive },
     { key: 'audit', label: '审计日志', icon: ScrollText },
+    { key: 'trends', label: '趋势分析', icon: TrendingUp },
+    { key: 'reports', label: '报表中心', icon: BarChart3 },
+    { key: 'fileVersion', label: '配置版本', icon: FileClock },
     { key: 'graph', label: '图谱记忆', icon: Network },
     { key: 'settings', label: '系统配置', icon: Settings },
 ]
@@ -86,6 +92,9 @@ const pageComponents: Record<string, any> = {
     schedule: defineAsyncComponent(() => import('../pages/SchedulePage.vue')),
     backup: defineAsyncComponent(() => import('../pages/BackupPage.vue')),
     audit: defineAsyncComponent(() => import('../pages/AuditPage.vue')),
+    trends: defineAsyncComponent(() => import('../pages/TrendsPage.vue')),
+    reports: defineAsyncComponent(() => import('../pages/ReportsPage.vue')),
+    fileVersion: defineAsyncComponent(() => import('../pages/FileVersionPage.vue')),
 }
 
 const modalTitle = computed(() => {
@@ -121,6 +130,8 @@ async function newSession() {
 
 async function quickSend(prompt: string) {
     if (chat.current?.isResponding) return
+    // 点击快捷指令时始终创建新会话，再发送
+    await newSession()
     await chat.send(prompt)
 }
 
@@ -159,6 +170,21 @@ onUnmounted(() => {
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
 })
+
+// 页面弹窗：按 ESC 关闭
+function onPageKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') opsNav.closeModal()
+}
+
+watch(
+    () => opsNav.modalPage,
+    (val) => {
+        if (val) window.addEventListener('keydown', onPageKeydown)
+        else window.removeEventListener('keydown', onPageKeydown)
+    },
+)
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
 </script>
 
 <template>
@@ -452,10 +478,11 @@ onUnmounted(() => {
   pointer-events: none;
 }
 
-.session-search-input {
+.session-search-inner .session-search-input {
   height: 28px;
   padding: 0 10px 0 28px;
   font-size: 12px;
+  line-height: 28px;
   box-sizing: border-box;
   width: 100%;
 }
