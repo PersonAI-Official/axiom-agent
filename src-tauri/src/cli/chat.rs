@@ -429,6 +429,9 @@ async fn build_and_run_agent_cli(
         data.schedule_task_mapper.clone(),
         data.sub_agent_mapper.clone(),
         data.system_config_mapper.clone(),
+        data.skill_mapper.clone(),
+        data.skill_resource_mapper.clone(),
+        data.skill_vec_mapper.clone(),
     )
     .build();
 

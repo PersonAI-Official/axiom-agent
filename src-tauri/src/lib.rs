@@ -219,6 +219,10 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     let enhance_sql = include_str!("../../migrations/V1_1_3__ops_enhance.sql");
     conn.execute_batch(enhance_sql)?;
 
+    // 技能管理表结构（skill / skill_fts / skill_resource / skill_vec）
+    let skills_sql = include_str!("../../migrations/V1_1_4__skills.sql");
+    conn.execute_batch(skills_sql)?;
+
     // 存量库幂等补列（ops_server / ops_alert 新增字段）
     ensure_column(conn, "ops_server", "group_id", "VARCHAR(60) NOT NULL DEFAULT ''")?;
     ensure_column(conn, "ops_server", "env", "VARCHAR(20) NOT NULL DEFAULT 'unknown'")?;
