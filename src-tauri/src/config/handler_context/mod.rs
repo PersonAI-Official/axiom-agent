@@ -23,7 +23,7 @@ mod local_exec_handler;
 mod memory_handlers;
 pub mod ops_handlers;
 
-pub use builder::{MemoryGraphExtras, TauriHandlerContextBuilder};
+pub use builder::{MemoryGraphExtras, SkillExtras, TauriHandlerContextBuilder};
 
 /// 在 sync 上下文中执行 async future
 fn block_on_async<F>(fut: F) -> F::Output
@@ -58,6 +58,7 @@ pub struct TauriHandlerContext {
     schedule: Arc<TauriScheduleHandler>,
     sub_agent: Arc<TauriSubAgentHandler>,
     agent_config: Arc<TauriAgentConfigHandler>,
+    skill: Arc<TauriSkillHandler>,
     permission_map: HashMap<String, ToolPermissionType>,
     memory_org: Arc<NoOpMemoryOrganization>,
     shared_seq: AtomicI64,
@@ -163,5 +164,9 @@ impl TauriHandlerContext {
     }
     pub fn memory_ori_handler_arc(&self) -> Arc<dyn MemoryOriHandler> {
         self.memory_ori.clone()
+    }
+
+    pub fn skill_handler_arc(&self) -> Arc<dyn crab_chatagent::handler::SkillHandler> {
+        self.skill.clone()
     }
 }

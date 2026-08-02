@@ -1424,16 +1424,6 @@ impl SubAgentManager for SubAgentManagerDefault {
                 return format!("子智能体委派失败：未找到 ID 为 {} 的子智能体", sub_agent_id);
             }
         };
-        if !matches!(
-            SubAgentTypeEnum::from_code(&info.r#type),
-            SubAgentTypeEnum::Local | SubAgentTypeEnum::Virtual
-        ) {
-            return format!(
-                "子智能体 {}（类型 {}）暂不支持委派执行",
-                info.sub_agent_name, info.r#type
-            );
-        }
-
         // 重建调用链上下文：祖先序列降级为 [主 agent_id, 本级 ID]，深度按 1 级起算
         let child_context = DelegationContext {
             parent_conversation_id: context.parent_conversation_id.clone(),

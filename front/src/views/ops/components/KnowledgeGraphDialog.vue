@@ -11,30 +11,37 @@ import {
     UserRound,
     Lightbulb,
     RotateCcw,
+    Loader2,
 } from 'lucide-vue-next'
-import { mockKnowledgeGraph } from '../mock'
-import type { KGNode, KGNodeType } from '../types'
+import { useOpsKgStore } from '../stores/kg'
+import type { KGNode } from '../types'
 import type { OpsTone } from '../meta'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 
-const graph = mockKnowledgeGraph
+const store = useOpsKgStore()
+
+// 图谱数据（从 store 派生，异步加载后响应式更新）
+const graph = computed(() => ({ nodes: store.nodes, edges: store.edges }))
 
 // 节点数据查表
-const nodeById = new Map<string, KGNode>(graph.nodes.map((n) => [n.id, n]))
+const nodeById = computed(() => store.nodeById)
 
 // 邻接表（无向），用于弹簧力与详情面板的关联节点
-const adjacency = new Map<string, string[]>()
-for (const e of graph.edges) {
-    if (!adjacency.has(e.source)) adjacency.set(e.source, [])
-    if (!adjacency.has(e.target)) adjacency.set(e.target, [])
-    adjacency.get(e.source)!.push(e.target)
-    adjacency.get(e.target)!.push(e.source)
-}
+const adjacency = computed(() => {
+    const m = new Map<string, string[]>()
+    for (const e of store.edges) {
+        if (!m.has(e.source)) m.set(e.source, [])
+        if (!m.has(e.target)) m.set(e.target, [])
+        m.get(e.source)!.push(e.target)
+        m.get(e.target)!.push(e.source)
+    }
+    return m
+})
 
-// 节点类型元数据：标签、色调、图标
-const typeMeta: Record<KGNodeType, { label: string; tone: OpsTone; icon: any }> = {
+// 已知节点类型元数据：标签、色调、图标（后端 type 为自由字符串，未知类型回退默认）
+const knownTypeMeta: Record<string, { label: string; tone: OpsTone; icon: any }> = {
     server: { label: '服务器', tone: 'accent', icon: Server },
     service: { label: '服务', tone: 'info', icon: Boxes },
     issue: { label: '问题', tone: 'danger', icon: TriangleAlert },
@@ -54,26 +61,29 @@ const toneVar: Record<OpsTone, { rgb: string; color: string }> = {
     faint: { rgb: 'var(--app-text-rgb)', color: 'var(--app-text-secondary)' },
 }
 
-// 预计算每种类型的可视样式
-const typeVisual = (Object.keys(typeMeta) as KGNodeType[]).reduce(
-    (acc, k) => {
-        const tm = typeMeta[k]
-        const v = toneVar[tm.tone]
-        acc[k] = {
-            label: tm.label,
-            tone: tm.tone,
-            icon: tm.icon,
-            color: v.color,
-            bg: `rgba(${v.rgb}, 0.14)`,
-            border: `rgba(${v.rgb}, 0.5)`,
-        }
-        return acc
-    },
-    {} as Record<KGNodeType, { label: string; tone: OpsTone; icon: any; color: string; bg: string; border: string }>,
-)
+function buildVisual(tm: { label: string; tone: OpsTone; icon: any }) {
+    const v = toneVar[tm.tone]
+    return {
+        label: tm.label,
+        tone: tm.tone,
+        icon: tm.icon,
+        color: v.color,
+        bg: `rgba(${v.rgb}, 0.14)`,
+        border: `rgba(${v.rgb}, 0.5)`,
+    }
+}
 
-function vis(type: KGNodeType) {
-    return typeVisual[type]
+// 已知类型的可视样式表
+const typeVisualMap: Record<string, ReturnType<typeof buildVisual>> = {}
+for (const [k, tm] of Object.entries(knownTypeMeta)) {
+    typeVisualMap[k] = buildVisual(tm)
+}
+
+// 未知类型默认样式
+const defaultVisual = buildVisual({ label: '节点', tone: 'info', icon: Network })
+
+function vis(type: string) {
+    return typeVisualMap[type] ?? defaultVisual
 }
 
 // ---------- 力导向仿真 ----------
@@ -108,8 +118,9 @@ function initLayout() {
     const cx = width.value / 2
     const cy = height.value / 2
     const r = Math.min(width.value, height.value) * 0.3
-    simNodes.value = graph.nodes.map((nd, i) => {
-        const angle = (i / graph.nodes.length) * Math.PI * 2
+    const nodes = graph.value.nodes
+    simNodes.value = nodes.map((nd, i) => {
+        const angle = (i / nodes.length) * Math.PI * 2
         return {
             id: nd.id,
             x: cx + Math.cos(angle) * r + (Math.random() - 0.5) * 30,
@@ -365,14 +376,23 @@ function teardownCanvas() {
 
 watch(
     () => props.open,
-    (val) => {
+    async (val) => {
         if (val) {
+            await store.load()
             nextTick(setupCanvas)
         } else {
             teardownCanvas()
+            selectedId.value = null
+            store.clearDetail()
         }
     },
 )
+
+// 选中节点变化时异步加载详情（content 全文 + 带方向的邻居）
+watch(selectedId, (id) => {
+    if (id) store.loadNodeDetail(id)
+    else store.clearDetail()
+})
 
 onBeforeUnmount(teardownCanvas)
 
@@ -412,31 +432,31 @@ const highlightIds = computed(() => {
     const id = selectedId.value
     if (!id) return new Set<string>()
     const s = new Set<string>([id])
-    const neighbors = adjacency.get(id)
+    const neighbors = adjacency.value.get(id)
     if (neighbors) neighbors.forEach((nb) => s.add(nb))
     return s
 })
 
-const selectedNode = computed(() => (selectedId.value ? nodeById.get(selectedId.value) ?? null : null))
+const selectedNode = computed(() => (selectedId.value ? nodeById.value.get(selectedId.value) ?? null : null))
 
 const neighbors = computed(() => {
     const id = selectedId.value
     if (!id) return [] as { node: KGNode; label: string }[]
     const result: { node: KGNode; label: string }[] = []
-    for (const e of graph.edges) {
+    for (const e of store.edges) {
         if (e.source === id) {
-            const n = nodeById.get(e.target)
+            const n = nodeById.value.get(e.target)
             if (n) result.push({ node: n, label: e.label ?? e.type })
         } else if (e.target === id) {
-            const n = nodeById.get(e.source)
+            const n = nodeById.value.get(e.source)
             if (n) result.push({ node: n, label: e.label ?? e.type })
         }
     }
     return result
 })
 
-function badgeStyle(type: KGNodeType) {
-    const v = typeVisual[type]
+function badgeStyle(type: string) {
+    const v = vis(type)
     return { color: v.color, background: v.bg, borderColor: v.border }
 }
 </script>

@@ -28,6 +28,11 @@ pub struct MemoryGraphExtras {
     pub embedding_model: Option<Arc<crab_embedding::EmbeddingModel>>,
 }
 
+pub struct SkillExtras {
+    pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
+    pub embedding_model: Option<Arc<crab_embedding::EmbeddingModel>>,
+}
+
 struct MapperRefs {
     kg_entities_mapper: Arc<dyn KgEntitiesMapper>,
     kg_entity_content_mapper: Arc<dyn KgEntityContentMapper>,
@@ -38,6 +43,9 @@ struct MapperRefs {
     schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
     sub_agent_mapper: Arc<dyn SubAgentMapper>,
     system_config_mapper: Arc<dyn SystemConfigMapper>,
+    skill_mapper: Arc<dyn SkillMapper>,
+    skill_resource_mapper: Arc<dyn SkillResourceMapper>,
+    skill_vec_mapper: Arc<dyn SkillVecMapper>,
 }
 
 impl TauriHandlerContextBuilder {
@@ -87,6 +95,9 @@ impl TauriHandlerContextBuilder {
         schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
         sub_agent_mapper: Arc<dyn SubAgentMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
+        skill_mapper: Arc<dyn SkillMapper>,
+        skill_resource_mapper: Arc<dyn SkillResourceMapper>,
+        skill_vec_mapper: Arc<dyn SkillVecMapper>,
     ) -> Self {
         self.mappers = Some(MapperRefs {
             kg_entities_mapper,
@@ -98,6 +109,9 @@ impl TauriHandlerContextBuilder {
             schedule_task_mapper,
             sub_agent_mapper,
             system_config_mapper,
+            skill_mapper,
+            skill_resource_mapper,
+            skill_vec_mapper,
         });
         self
     }
@@ -110,6 +124,7 @@ impl TauriHandlerContextBuilder {
         let workspace = self.workspace.clone();
 
         let extras = self.memory_graph_extras;
+        let skill_extras = self.skill_extras;
         Arc::new(TauriHandlerContext {
             agent_id: self.agent_id,
             data_dir: self.data_dir,
@@ -152,6 +167,14 @@ impl TauriHandlerContextBuilder {
             agent_config: Arc::new(TauriAgentConfigHandler {
                 agent_id: agent_id.clone(),
                 system_config_mapper: m.system_config_mapper,
+            }),
+            skill: Arc::new(TauriSkillHandler {
+                agent_id: agent_id.clone(),
+                skill_mapper: m.skill_mapper,
+                skill_resource_mapper: m.skill_resource_mapper,
+                skill_vec_mapper: Some(m.skill_vec_mapper),
+                app_metadata_mapper: skill_extras.as_ref().map(|e| e.app_metadata_mapper.clone()),
+                embedding_model: skill_extras.and_then(|e| e.embedding_model),
             }),
             permission_map: self.permission_map,
             memory_org: Arc::new(NoOpMemoryOrganization),
