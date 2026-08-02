@@ -167,7 +167,7 @@ function step(): boolean {
             fy += (dy / dist) * f
         }
         // 边的弹簧力
-        const neighbors = adjacency.get(a.id)
+        const neighbors = adjacency.value.get(a.id)
         if (neighbors) {
             for (const otherId of neighbors) {
                 const b = map.get(otherId)
