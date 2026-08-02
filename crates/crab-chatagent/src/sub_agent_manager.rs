@@ -122,7 +122,7 @@ pub trait SubAgentManager: Send + Sync {
     /// 按子智能体 ID 路由委派调用
     ///
     /// 内置 ID（search_context/long_memory/ontology）路由到对应处理器；
-    /// 数据库 local/virtual 类型按 DB 配置动态构建执行；remote 暂不支持；
+    /// 数据库 local/virtual 类型按 DB 配置动态构建执行；
     /// 未知 ID 返回明确错误文本。
     ///
     /// `context` 为委派调用上下文（父级会话信息），仅 DB local/virtual 类型的交互式执行消费；
@@ -136,7 +136,7 @@ pub trait SubAgentManager: Send + Sync {
 
     /// 校验委派目标是否存在且可委派（委派即挂起的派生前过滤）
     ///
-    /// 内置 ID 与 DB local/virtual 类型通过；未知 ID、remote 类型返回错误文本。
+    /// 内置 ID 与 DB local/virtual 类型通过；未知 ID 返回错误文本。
     /// 默认实现不校验（直接通过）。
     fn validate_delegation_target(&self, sub_agent_id: &str) -> Result<(), String> {
         let _ = sub_agent_id;
@@ -1741,21 +1741,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chat_by_id_remote_type_returns_unsupported() {
-        let manager = build_test_manager_with_records(vec![SubAgentInfo {
-            sub_agent_id: "remote-1".to_string(),
-            sub_agent_name: "远程智能体".to_string(),
-            r#type: "remote".to_string(),
-            ..Default::default()
-        }]);
-        let reply = manager
-            .chat_with_sub_agent_by_id("remote-1", "task", &DelegationContext::default())
-            .await;
-        assert!(reply.starts_with("子智能体"));
-        assert!(reply.contains("暂不支持"));
-    }
-
-    #[tokio::test]
     async fn chat_by_id_db_local_with_empty_prompt_skips_early_exit() {
         let manager = build_test_manager_with_records(vec![SubAgentInfo {
             sub_agent_id: "local-1".to_string(),
@@ -2209,12 +2194,6 @@ mod tests {
                     r#type: "local".to_string(),
                     ..Default::default()
                 },
-                SubAgentInfo {
-                    sub_agent_id: "remote-1".to_string(),
-                    sub_agent_name: "远程智能体".to_string(),
-                    r#type: "remote".to_string(),
-                    ..Default::default()
-                },
             ],
             vec!["local-1".to_string()],
         );
@@ -2223,7 +2202,6 @@ mod tests {
             manager.validate_delegation_target("local-2").unwrap_err().contains("未配置为当前智能体的下级"),
             "local 类型但未配置为下级时应拒绝委派"
         );
-        assert!(manager.validate_delegation_target("remote-1").unwrap_err().contains("暂不支持"));
         assert!(manager.validate_delegation_target("no-such").unwrap_err().contains("未找到"));
     }
 

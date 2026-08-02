@@ -206,18 +206,29 @@ export type KGEdgeType =
     | 'configures' // 配置作用于服务/服务器
     | 'relates' // 关联
 
-// 知识图谱节点
+// 知识图谱节点（type 为字符串以兼容后端自由类型；properties 由 attributes 派生）
 export interface KGNode {
     id: string
     label: string
-    type: KGNodeType
+    type: string
     description: string
-    /** 关联属性，详情面板以键值对展示 */
+    /** 关联属性，详情面板以键值对展示（由后端 attributes JSON 派生） */
     properties?: { key: string; value: string }[]
+    /** 后端原始 attributes（JSON 对象），可选展示 */
+    attributes?: Record<string, unknown>
+    sourceRef?: string
+    validFrom?: string
+    validTo?: string
+    strength?: number
+    accessCount?: number
+    lastAccessedAt?: string
+    createTime?: string
+    updateTime?: string
 }
 
 // 知识图谱边
 export interface KGEdge {
+    id?: string
     source: string
     target: string
     type: KGEdgeType

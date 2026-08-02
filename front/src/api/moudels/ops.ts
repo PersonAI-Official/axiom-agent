@@ -402,6 +402,47 @@ export interface GroupTreeNode extends OpsServerGroup {
     serverCount: number
 }
 
+// ─── 知识图谱 PO（与后端 ops_graph.rs VO serde camelCase 一致）───
+export interface KgNode {
+    id: string
+    label: string
+    description: string
+    type: string
+    attributes?: Record<string, unknown>
+    sourceRef?: string
+    validFrom?: string
+    validTo?: string
+    strength?: number
+    accessCount?: number
+    lastAccessedAt?: string
+    createTime?: string
+    updateTime?: string
+}
+
+export interface KgEdge {
+    id: string
+    source: string
+    target: string
+    label: string
+}
+
+export interface KgGraph {
+    nodes: KgNode[]
+    edges: KgEdge[]
+}
+
+export interface KgNeighbor {
+    node: KgNode
+    relationLabel: string
+    direction: 'outgoing' | 'incoming'
+}
+
+export interface KgNodeDetail {
+    node: KgNode
+    content?: string
+    neighbors: KgNeighbor[]
+}
+
 const ops = {
     serverList(keyword?: string) {
         return invokeCommand<OpsServer[]>('ops_server_list', { keyword })
@@ -624,7 +665,15 @@ const ops = {
     },
     async quickDiagnose(serverId: string) {
         return invokeCommand<QuickActionResult[]>('ops_quick_diagnose', { serverId })
-    }
+    },
+
+    // ─── 知识图谱 ───
+    async kgGraph(query?: string) {
+        return invokeCommand<KgGraph>('ops_kg_graph', { query })
+    },
+    async kgNodeDetail(id: string) {
+        return invokeCommand<KgNodeDetail>('ops_kg_node_detail', { id })
+    },
 }
 
 export default ops

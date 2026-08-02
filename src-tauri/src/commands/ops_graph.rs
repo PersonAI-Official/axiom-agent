@@ -10,7 +10,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use crab_storage::{KgEntityContentMapper, KgEntitiesMapper, KgEntityQueryFilter, KgRelationsMapper};
+use crab_storage::KgEntityQueryFilter;
 
 use crate::config::AppState;
 use crate::constants::OPS_AGENT_ID;

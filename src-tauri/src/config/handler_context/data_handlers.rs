@@ -2,10 +2,12 @@ use std::sync::Arc;
 
 use crab_chatagent::handler::*;
 use crab_chatagent::AgentInfoVo;
+use crab_chatagent::util::hybrid_rank::{RankCandidate, hybrid_rank};
 use crab_storage::*;
 use chrono::Utc;
 
 use super::block_on_async;
+use crate::commands::agent_init::ensure_embedder_identity;
 
 // ==================== ScheduleHandler ====================
 

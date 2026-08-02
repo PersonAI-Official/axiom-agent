@@ -32,7 +32,7 @@ fn build_fts_content(label: &str, description: Option<&str>, attributes: Option<
         .join(" ")
 }
 
-fn parse_timestamp_millis(s: Option<&str>) -> i64 {
+pub(super) fn parse_timestamp_millis(s: Option<&str>) -> i64 {
     let s = match s {
         Some(s) => s,
         None => return 0,

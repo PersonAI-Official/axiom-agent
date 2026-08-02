@@ -101,7 +101,7 @@ pub struct SubAgentInfo {
     pub sub_agent_role: String,
     /// 子智能体描述
     pub sub_agent_description: String,
-    /// 子智能体类型（local / remote / virtual）
+    /// 子智能体类型（local / virtual）
     pub r#type: String,
     /// 工具集编码（JSON 数组格式，如 ["SKILL_READ", "GRAPH_READ"]）
     pub tool_categories: String,

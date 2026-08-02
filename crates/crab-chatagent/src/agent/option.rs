@@ -6,7 +6,6 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubAgentTypeEnum {
     Local,
-    Remote,
     Virtual,
 }
 
@@ -14,14 +13,12 @@ impl SubAgentTypeEnum {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Local => "local",
-            Self::Remote => "remote",
             Self::Virtual => "virtual",
         }
     }
 
     pub fn from_code(code: &str) -> Self {
         match code.trim().to_lowercase().as_str() {
-            "remote" => Self::Remote,
             "virtual" => Self::Virtual,
             _ => Self::Local,
         }
