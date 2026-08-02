@@ -1376,15 +1376,7 @@ impl SubAgentManager for SubAgentManagerDefault {
                 return format!("子智能体委派失败：未找到 ID 为 {} 的子智能体", sub_agent_id);
             }
         };
-        match SubAgentTypeEnum::from_code(&info.r#type) {
-            SubAgentTypeEnum::Local | SubAgentTypeEnum::Virtual => {
-                self.run_db_sub_agent(&info, content, context).await
-            }
-            _ => format!(
-                "子智能体 {}（类型 {}）暂不支持委派执行",
-                info.sub_agent_name, info.r#type
-            ),
-        }
+        self.run_db_sub_agent(&info, content, context).await
     }
 
     fn validate_delegation_target(&self, sub_agent_id: &str) -> Result<(), String> {
@@ -1414,10 +1406,6 @@ impl SubAgentManager for SubAgentManagerDefault {
                 }
                 // virtual 子智能体由当前智能体经 addVirtualSubAgent 创建，直接放行
                 SubAgentTypeEnum::Virtual => Ok(()),
-                _ => Err(format!(
-                    "子智能体 {}（类型 {}）暂不支持委派执行",
-                    info.sub_agent_name, info.r#type
-                )),
             },
         }
     }

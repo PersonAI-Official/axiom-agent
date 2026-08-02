@@ -184,6 +184,275 @@ impl AgentConfigHandler for TauriAgentConfigHandler {
     }
 }
 
+// ==================== SkillHandler ====================
+
+pub(super) struct TauriSkillHandler {
+    pub(super) agent_id: String,
+    pub(super) skill_mapper: Arc<dyn SkillMapper>,
+    pub(super) skill_resource_mapper: Arc<dyn SkillResourceMapper>,
+    pub(super) skill_vec_mapper: Option<Arc<dyn SkillVecMapper>>,
+    pub(super) app_metadata_mapper: Option<Arc<dyn AppMetadataMapper>>,
+    pub(super) embedding_model: Option<Arc<crab_embedding::EmbeddingModel>>,
+}
+
+impl TauriSkillHandler {
+    fn embed_text(name: &str, description: &str) -> String {
+        [name, description]
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn generate_embedding(&self, text: &str) -> Option<Vec<f32>> {
+        let model = self.embedding_model.as_ref()?;
+        let metadata_mapper = self.app_metadata_mapper.as_ref()?;
+        if text.trim().is_empty() {
+            return None;
+        }
+        if let Err(e) = block_on_async(ensure_embedder_identity(metadata_mapper, model)) {
+            tracing::error!("embedder 身份校验失败，跳过技能向量写入: {}", e);
+            return None;
+        }
+        block_on_async(model.embed(text))
+    }
+
+    fn sync_skill_vec(&self, id: &str, name: &str, description: &str) {
+        let Some(vec_mapper) = &self.skill_vec_mapper else { return; };
+        let Some(embedding) = self.generate_embedding(&Self::embed_text(name, description)) else { return; };
+        let _ = block_on_async(vec_mapper.delete(id));
+        if let Err(e) = block_on_async(vec_mapper.insert(id, &embedding)) {
+            tracing::warn!("技能向量写入失败: {}", e);
+        }
+    }
+
+    fn spawn_vec_backfill(&self) {
+        let (Some(vec_mapper), Some(model), Some(metadata_mapper)) = (
+            self.skill_vec_mapper.clone(),
+            self.embedding_model.clone(),
+            self.app_metadata_mapper.clone(),
+        ) else { return; };
+        let skill_mapper = self.skill_mapper.clone();
+        let agent_id = self.agent_id.clone();
+        tokio::spawn(async move {
+            let skills = match skill_mapper.select_by_agent_id(&agent_id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!("技能向量回填：读取技能列表失败: {}", e);
+                    return;
+                }
+            };
+            if let Err(e) = ensure_embedder_identity(&metadata_mapper, &model).await {
+                tracing::error!("技能向量回填：embedder 身份校验失败: {}", e);
+                return;
+            }
+            for po in skills {
+                let text = Self::embed_text(&po.name, po.description.as_deref().unwrap_or_default());
+                if let Some(embedding) = model.embed(&text).await {
+                    let _ = vec_mapper.delete(&po.id).await;
+                    if let Err(e) = vec_mapper.insert(&po.id, &embedding).await {
+                        tracing::warn!("技能向量回填写入失败: id={}, {}", po.id, e);
+                    }
+                }
+            }
+            tracing::info!("技能向量回填完成");
+        });
+    }
+}
+
+impl SkillHandler for TauriSkillHandler {
+    fn add(&self, request: SkillSaveDto) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let po = SkillPo {
+            id: id.clone(),
+            agent_id: self.agent_id.clone(),
+            name: request.name,
+            description: Some(request.description),
+            content: None,
+            create_time: None,
+            update_time: None,
+        };
+        let _ = block_on_async(self.skill_mapper.insert(&po));
+        self.sync_skill_vec(&id, &po.name, po.description.as_deref().unwrap_or_default());
+        id
+    }
+
+    fn get_by_id(&self, id: &str) -> Option<SkillDetailVo> {
+        let po = block_on_async(self.skill_mapper.get_by_id(id)).ok()??;
+        let resources = block_on_async(self.skill_resource_mapper.select_by_skill_id(id))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        Some(SkillDetailVo {
+            id: po.id,
+            name: po.name,
+            description: po.description.unwrap_or_default(),
+            content: po.content.unwrap_or_default(),
+            resources,
+        })
+    }
+
+    fn search(&self, query: &str, embedding: Option<&[f32]>) -> Vec<SkillVo> {
+        const LIMIT: i64 = 10;
+        let fetch = LIMIT.saturating_mul(3);
+        let fts_skills =
+            block_on_async(self.skill_mapper.search_by_keyword(&self.agent_id, query, fetch))
+                .unwrap_or_default();
+        let vec_results = match (embedding, &self.skill_vec_mapper) {
+            (Some(v), Some(m)) => block_on_async(m.knn_search(v, fetch)).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if embedding.is_some() && vec_results.is_empty() {
+            self.spawn_vec_backfill();
+        }
+
+        let mut skills_by_id: std::collections::HashMap<String, SkillPo> =
+            std::collections::HashMap::new();
+        let mut distances: std::collections::HashMap<String, f64> =
+            std::collections::HashMap::new();
+        for po in fts_skills {
+            skills_by_id.insert(po.id.clone(), po);
+        }
+        for r in vec_results {
+            distances.insert(r.id.clone(), r.distance);
+            if !skills_by_id.contains_key(&r.id) {
+                if let Ok(Some(po)) = block_on_async(self.skill_mapper.get_by_id(&r.id)) {
+                    skills_by_id.insert(r.id.clone(), po);
+                }
+            }
+        }
+
+        let candidates: Vec<RankCandidate> = skills_by_id
+            .values()
+            .map(|po| RankCandidate {
+                text: Self::embed_text(&po.name, po.description.as_deref().unwrap_or_default()),
+                vector_distance: distances.get(&po.id).copied(),
+                timestamp: super::memory_handlers::parse_timestamp_millis(po.create_time.as_deref()),
+                strength: None,
+                id: po.id.clone(),
+            })
+            .collect();
+        hybrid_rank(query, candidates, LIMIT as usize)
+            .into_iter()
+            .filter_map(|id| skills_by_id.get(&id))
+            .map(|po| SkillVo {
+                id: po.id.clone(),
+                name: po.name.clone(),
+                description: po.description.clone().unwrap_or_default(),
+                score: 1.0,
+            })
+            .collect()
+    }
+
+    fn count(&self) -> usize {
+        block_on_async(self.skill_mapper.count_by_condition(&self.agent_id, ""))
+            .unwrap_or(0) as usize
+    }
+
+    fn update_basic_info(&self, id: &str, request: SkillSaveDto) -> bool {
+        let existing = match block_on_async(self.skill_mapper.get_by_id(id)) {
+            Ok(Some(po)) => po,
+            _ => return false,
+        };
+        let po = SkillPo {
+            name: request.name,
+            description: Some(request.description),
+            ..existing
+        };
+        let ok = block_on_async(self.skill_mapper.update(&po)).is_ok();
+        if ok {
+            self.sync_skill_vec(id, &po.name, po.description.as_deref().unwrap_or_default());
+        }
+        ok
+    }
+
+    fn update_content(&self, id: &str, content: &str) -> bool {
+        let existing = match block_on_async(self.skill_mapper.get_by_id(id)) {
+            Ok(Some(po)) => po,
+            _ => return false,
+        };
+        let po = SkillPo {
+            content: Some(content.to_string()),
+            ..existing
+        };
+        block_on_async(self.skill_mapper.update(&po)).is_ok()
+    }
+
+    fn update_resource(&self, skill_id: &str, resource_id: &str, content: &str) -> bool {
+        let resources = block_on_async(self.skill_resource_mapper.select_by_skill_id(skill_id))
+            .unwrap_or_default();
+        if let Some(mut res) = resources.into_iter().find(|r| r.name == resource_id) {
+            res.content = Some(content.to_string());
+            block_on_async(self.skill_resource_mapper.insert(&res)).is_ok()
+        } else {
+            let po = SkillResourcePo {
+                id: uuid::Uuid::new_v4().to_string(),
+                skill_id: skill_id.to_string(),
+                name: resource_id.to_string(),
+                r#type: 1,
+                content: Some(content.to_string()),
+                create_time: None,
+                update_time: None,
+            };
+            block_on_async(self.skill_resource_mapper.insert(&po)).is_ok()
+        }
+    }
+
+    fn delete(&self, id: &str) -> bool {
+        let _ = block_on_async(self.skill_resource_mapper.delete_by_skill_id(id));
+        if let Some(vec_mapper) = &self.skill_vec_mapper {
+            let _ = block_on_async(vec_mapper.delete(id));
+        }
+        block_on_async(self.skill_mapper.delete(id)).is_ok()
+    }
+
+    fn get_resource(&self, skill_id: &str, resource_id: &str) -> Option<String> {
+        let resources = block_on_async(self.skill_resource_mapper.select_by_skill_id(skill_id))
+            .unwrap_or_default();
+        resources.into_iter()
+            .find(|r| r.name == resource_id)
+            .and_then(|r| r.content)
+    }
+
+    fn load_skill_to_files(&self, skill_id: &str, target_dir: &str) -> bool {
+        let detail = match self.get_by_id(skill_id) {
+            Some(d) => d,
+            None => return false,
+        };
+        let dir = std::path::PathBuf::from(target_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("SKILL.md"), &detail.content);
+        for res_name in &detail.resources {
+            if let Some(content) = self.get_resource(skill_id, res_name) {
+                let _ = std::fs::write(dir.join(res_name), content);
+            }
+        }
+        true
+    }
+
+    fn query_remote_skills(&self, _keyword: &str) -> Vec<RemoteSkillVo> {
+        Vec::new()
+    }
+
+    fn list_all(&self) -> Vec<SkillVo> {
+        block_on_async(self.skill_mapper.select_by_agent_id(&self.agent_id))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|po| SkillVo {
+                id: po.id,
+                name: po.name,
+                description: po.description.unwrap_or_default(),
+                score: 0.0,
+            })
+            .collect()
+    }
+
+    fn install_remote_skill(&self, _skill_id: &str) -> String {
+        "远程技能安装功能未实现".to_string()
+    }
+}
+
 // ==================== PO -> VO 转换函数 ====================
 
 fn schedule_po_to_vo(po: &ScheduleTaskPo) -> ScheduleTaskVo {
