@@ -1674,7 +1674,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             change_type,
         )?;
 
-        // 3. 确认流（文件写固定按 high 处理，解释取 intent，影响取模型判定）
+        // 3. 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）
         let b64 = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             content.as_bytes(),
@@ -1682,7 +1682,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let remote_cmd = format!("echo '{}' | base64 -d > \"{}\"", b64, path);
         let judged = self.deps.judge_risk(&remote_cmd, intent);
         let verdict = OpsRiskVerdict {
-            level: LEVEL_HIGH.to_string(),
+            level: judged.level.clone(),
             explanation: if intent.is_empty() {
                 judged.explanation.clone()
             } else {
@@ -1720,11 +1720,11 @@ impl OpsFileHandler for TauriOpsFileHandler {
             CHANGE_DELETED,
         )?;
 
-        // 3. 确认流（固定 high）
+        // 3. 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）
         let remote_cmd = format!("rm -f -- \"{}\"", path);
         let judged = self.deps.judge_risk(&remote_cmd, intent);
         let verdict = OpsRiskVerdict {
-            level: LEVEL_HIGH.to_string(),
+            level: judged.level.clone(),
             explanation: if intent.is_empty() {
                 judged.explanation.clone()
             } else {
@@ -1833,11 +1833,11 @@ impl TauriOpsBackupHandler {
         Ok((po, remote_cmd, tool_command))
     }
 
-    /// 恢复操作的风险裁定（固定 high，explanation 优先取 intent）
+    /// 恢复操作的风险裁定（explanation 优先取 intent）
     fn restore_verdict(&self, remote_cmd: &str, intent: &str) -> OpsRiskVerdict {
         let judged = self.deps.judge_risk(remote_cmd, intent);
         OpsRiskVerdict {
-            level: LEVEL_HIGH.to_string(),
+            level: judged.level.clone(),
             explanation: if intent.is_empty() {
                 judged.explanation.clone()
             } else {
@@ -1938,7 +1938,7 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
         // 绑定校验：恢复目标服务器必须在当前 quest 绑定的白名单内
         self.deps.authorize_server_id(&po.id)?;
         let verdict = self.restore_verdict(&remote_cmd, intent);
-        // 对话确认流（固定 high）-> SSH 写回 + 审计
+        // 风险判定 + 确认流（根据配置阈值决定是否需要确认）-> SSH 写回 + 审计
         confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd)
     }
 }

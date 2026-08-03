@@ -76,15 +76,23 @@ impl OpsMetricAggregator {
         }
     }
 
-    /// 聚合上一完整小时的数据：对每个 (server_id, metric) 计算 avg/min/max/p95
+    /// 聚合小时数据：上一完整小时 + 当前小时（部分），确保手动触发后能立即看到趋势
     pub async fn aggregate_hourly(&self) -> crab_storage::Result<()> {
-        // 时间窗口：上一整小时 [HH:00:00, HH+1:00:00)
         let now = chrono::Local::now().naive_local();
-        let hour_start = now
-            .date()
-            .and_hms_opt(now.hour(), 0, 0)
-            .unwrap()
-            - chrono::Duration::hours(1);
+        let current_hour = now.date().and_hms_opt(now.hour(), 0, 0).unwrap();
+        // 上一完整小时
+        self.aggregate_hour_window(current_hour - chrono::Duration::hours(1))
+            .await?;
+        // 当前小时（部分，到当前时刻）
+        self.aggregate_hour_window(current_hour).await?;
+        Ok(())
+    }
+
+    /// 聚合指定小时窗口 [hour_start, hour_start+1h) 的采样数据
+    async fn aggregate_hour_window(
+        &self,
+        hour_start: chrono::NaiveDateTime,
+    ) -> crab_storage::Result<()> {
         let hour_end = hour_start + chrono::Duration::hours(1);
         let hour_label = hour_start.format("%Y-%m-%d %H:00:00").to_string();
         let from = hour_start.format("%Y-%m-%d %H:%M:%S").to_string();

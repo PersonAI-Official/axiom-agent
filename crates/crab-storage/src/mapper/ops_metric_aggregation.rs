@@ -88,7 +88,11 @@ impl OpsMetricHourlyMapper for OpsMetricHourlyMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT OR REPLACE INTO ops_metric_hourly \
+                    "DELETE FROM ops_metric_hourly WHERE server_id = ? AND metric = ? AND hour = ?",
+                    rusqlite::params![po.server_id, po.metric, po.hour],
+                )?;
+                conn.execute(
+                    "INSERT INTO ops_metric_hourly \
                      (id, server_id, metric, hour, avg, min, max, p95, sample_count, create_time) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
@@ -204,7 +208,11 @@ impl OpsMetricDailyMapper for OpsMetricDailyMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT OR REPLACE INTO ops_metric_daily \
+                    "DELETE FROM ops_metric_daily WHERE server_id = ? AND metric = ? AND day = ?",
+                    rusqlite::params![po.server_id, po.metric, po.day],
+                )?;
+                conn.execute(
+                    "INSERT INTO ops_metric_daily \
                      (id, server_id, metric, day, avg, min, max, p95, sample_count, create_time) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![

@@ -19,6 +19,7 @@ import {
     Star,
     Zap,
     X,
+    Sparkles,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
@@ -82,6 +83,7 @@ const moreMenuItems = [
     { key: 'reports', label: '报表中心', icon: BarChart3 },
     { key: 'fileVersion', label: '配置版本', icon: FileClock },
     { key: 'graph', label: '图谱记忆', icon: Network },
+    { key: 'skill', label: '技能管理', icon: Sparkles },
     { key: 'settings', label: '系统配置', icon: Settings },
 ]
 
@@ -95,6 +97,7 @@ const pageComponents: Record<string, any> = {
     trends: defineAsyncComponent(() => import('../pages/TrendsPage.vue')),
     reports: defineAsyncComponent(() => import('../pages/ReportsPage.vue')),
     fileVersion: defineAsyncComponent(() => import('../pages/FileVersionPage.vue')),
+    skill: defineAsyncComponent(() => import('../pages/SkillPage.vue')),
 }
 
 const modalTitle = computed(() => {
