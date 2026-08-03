@@ -5,7 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { OpsChatSession } from '@/api/moudels/ops'
 import { isMock } from '@/mock'
-import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo, ChatAttachment } from '../types'
+import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo, ChatAttachment, SubAgentRef, SubAgentExecution } from '../types'
 import type { ChatUploadFile } from '@/api/moudels/ops'
 
 const $api = apiList as { ops: typeof opsApi }
@@ -106,10 +106,10 @@ function formatBytes(bytes: number): string {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
-/** 后端会话时间（"YYYY-MM-DD HH:MM:SS"）→ 前端 ms */
+/** 后端会话时间（UTC "YYYY-MM-DD HH:MM:SS"）→ 前端 ms */
 function parseSessionTime(t?: string): number {
     if (!t) return Date.now()
-    const ms = Date.parse(t.replace(' ', 'T'))
+    const ms = Date.parse(t.replace(' ', 'T') + 'Z')
     return Number.isNaN(ms) ? Date.now() : ms
 }
 
@@ -202,6 +202,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     const byToolCallId = new Map<string, MsgRef>()
     /** reasoning messageId（AGUI REASONING_*）-> 消息 */
     const byReasoningId = new Map<string, MsgRef>()
+    /** 子智能体 invocationId -> 执行节点（子智能体卡片，含嵌套 children） */
+    const bySubAgentInvocation = new Map<string, { sessionId: string; node: SubAgentExecution }>()
+    /** 最近一次主智能体事件命中的会话：子智能体事件无独立会话绑定，按此路由 */
+    let lastRunSessionId = ''
     /** 每个会话最近一条文本消息 id（CHUNK/END 缺 messageId 时兜底） */
     const lastTextMsgId = new Map<string, string>()
 
@@ -283,22 +287,204 @@ export const useOpsChatStore = defineStore('opsChat', () => {
      * 事件 → 会话路由：conversationId 是每次运行随机生成的 UUID，
      * 命中已知绑定直接用；未命中且正处于 send 后的等待窗口则绑定到该会话；
      * 无 conversationId（如 stream_chat 兜底的 RUN_ERROR）路由到等待中的会话。
+     * 命中后记录 lastRunSessionId，供子智能体事件（独立 conversationId）路由。
      */
     function resolveSession(payload: AguiPayload): ChatSession | undefined {
+        const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+        let session: ChatSession | undefined
+        if (convId) {
+            const bound = convToSession.get(convId)
+            if (bound) {
+                session = findSession(bound)
+            } else if (expectingSessionId) {
+                const s = findSession(expectingSessionId)
+                if (s) {
+                    convToSession.set(convId, s.id)
+                    session = s
+                }
+            }
+        } else {
+            session = expectingSessionId ? findSession(expectingSessionId) : undefined
+        }
+        if (session) lastRunSessionId = session.id
+        return session
+    }
+
+    /**
+     * 子智能体事件 → 会话路由：子智能体运行携带独立的 conversationId（随机 UUID）
+     * 且无独立会话，命中已知绑定直接用；否则路由到最近一次主智能体事件命中的会话。
+     */
+    function resolveSubAgentSession(payload: AguiPayload): ChatSession | undefined {
         const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
         if (convId) {
             const bound = convToSession.get(convId)
             if (bound) return findSession(bound)
-            if (expectingSessionId) {
-                const session = findSession(expectingSessionId)
-                if (session) {
-                    convToSession.set(convId, session.id)
-                    return session
-                }
-            }
-            return undefined
         }
-        return expectingSessionId ? findSession(expectingSessionId) : undefined
+        const session = lastRunSessionId ? findSession(lastRunSessionId) : undefined
+        if (session && convId) convToSession.set(convId, session.id)
+        return session
+    }
+
+    // ---- 子智能体执行卡片（AGUI 事件 subAgent 字段路由聚合） ----
+
+    function findSubAgentNode(sessionId: string, invocationId: string): SubAgentExecution | undefined {
+        const entry = bySubAgentInvocation.get(invocationId)
+        if (entry && entry.sessionId === sessionId) return entry.node
+        return undefined
+    }
+
+    /**
+     * 创建子智能体执行节点：有父级（parentInvocationId）挂到父卡片 children，
+     * 否则作为独立消息推入消息流（父级卡片按事件顺序已先出现）。
+     */
+    function ensureSubAgentNode(session: ChatSession, sub: SubAgentRef): SubAgentExecution {
+        const existing = findSubAgentNode(session.id, sub.invocationId)
+        if (existing) return existing
+        const node: SubAgentExecution = {
+            subAgentId: sub.subAgentId,
+            subAgentName: sub.subAgentName,
+            invocationId: sub.invocationId,
+            parentInvocationId: sub.parentInvocationId,
+            question: '',
+            reasoning: '',
+            toolCalls: [],
+            content: '',
+            running: true,
+            children: [],
+            ts: Date.now(),
+        }
+        const parent = sub.parentInvocationId
+            ? findSubAgentNode(session.id, sub.parentInvocationId)
+            : undefined
+        if (parent) {
+            parent.children.push(node)
+        } else {
+            session.messages.push({
+                id: `sub-${sub.invocationId}`,
+                role: 'agent',
+                content: '',
+                subAgent: node,
+                ts: Date.now(),
+            })
+        }
+        bySubAgentInvocation.set(sub.invocationId, { sessionId: session.id, node })
+        session.updatedAt = Date.now()
+        return node
+    }
+
+    /** 子智能体事件聚合：按 invocationId 更新执行卡片（思考/执行/执行结果/最终回答） */
+    function handleSubAgentEvent(session: ChatSession, payload: AguiPayload) {
+        const sub = payload.subAgent as SubAgentRef | undefined
+        const invocationId = typeof sub?.invocationId === 'string' ? sub.invocationId : ''
+        if (!invocationId || !sub) return
+        const node = ensureSubAgentNode(session, sub)
+        const type = typeof payload.type === 'string' ? payload.type : ''
+        switch (type) {
+        case 'RUN_STARTED': {
+            const input = payload.input as { question?: unknown } | undefined
+            const q = typeof input?.question === 'string' ? input.question : ''
+            if (q) node.question = q
+            node.running = true
+            break
+        }
+        case 'REASONING_START':
+            node.reasoningStreaming = true
+            break
+        case 'REASONING_MESSAGE_CHUNK': {
+            const delta = typeof payload.delta === 'string' ? payload.delta : ''
+            // 防御：delta 为累计快照时直接替换，避免重复追加
+            if (delta) {
+                node.reasoning = delta.startsWith(node.reasoning)
+                    ? delta
+                    : node.reasoning + delta
+            }
+            node.reasoningStreaming = true
+            break
+        }
+        case 'REASONING_END': {
+            node.reasoningStreaming = false
+            // END 携带完整 content，CHUNK 缺失时兜底填充
+            if (!node.reasoning && typeof payload.content === 'string') {
+                node.reasoning = payload.content
+            }
+            break
+        }
+        case 'TOOL_CALL_START': {
+            const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : ''
+            if (!toolCallId || node.toolCalls.some((t) => t.id === toolCallId)) break
+            node.toolCalls.push({
+                id: toolCallId,
+                name: typeof payload.toolCallName === 'string' ? payload.toolCallName : '',
+                args: payload.toolArgs,
+                argsText: formatToolArgs(payload.toolArgs),
+                status: 'running',
+                ts: Date.now(),
+            })
+            break
+        }
+        case 'TOOL_CALL_CHUNK': {
+            const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : ''
+            const tool = node.toolCalls.find((t) => t.id === toolCallId)
+            if (tool) {
+                const delta = typeof payload.delta === 'string' ? payload.delta : ''
+                if (delta) tool.stream = (tool.stream ?? '') + delta
+            }
+            break
+        }
+        case 'TOOL_CALL_END': {
+            const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : ''
+            const tool = node.toolCalls.find((t) => t.id === toolCallId)
+            if (tool) {
+                tool.result = typeof payload.result === 'string' ? payload.result : ''
+                tool.status = payload.success === false ? 'failed' : 'success'
+            }
+            break
+        }
+        case 'TEXT_MESSAGE_START':
+            node.streaming = true
+            break
+        case 'TEXT_MESSAGE_CHUNK': {
+            const delta = typeof payload.delta === 'string' ? payload.delta : ''
+            // 防御：delta 为累计快照时直接替换，避免重复追加
+            if (delta) {
+                node.content = delta.startsWith(node.content) ? delta : node.content + delta
+            }
+            node.streaming = true
+            break
+        }
+        case 'TEXT_MESSAGE_CONTENT': {
+            // 完整内容事件：流式 CHUNK 已累积，仅在内容为空时兜底填充
+            if (!node.content && typeof payload.content === 'string') {
+                node.content = payload.content
+            }
+            node.streaming = true
+            break
+        }
+        case 'TEXT_MESSAGE_END':
+            node.streaming = false
+            break
+        case 'RUN_FINISHED': {
+            node.running = false
+            // 子智能体运行结束，解绑其 conversationId，避免绑定泄漏
+            const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+            if (convId) convToSession.delete(convId)
+            break
+        }
+        case 'RUN_ERROR': {
+            node.running = false
+            // 兼容 stream_chat 兜底形状 { type: 'RUN_ERROR', data: { message } }
+            const data = payload.data as { message?: unknown } | undefined
+            node.error =
+                (typeof payload.message === 'string' && payload.message
+                    ? payload.message
+                    : typeof data?.message === 'string'
+                        ? data.message
+                        : '') || '执行失败'
+            const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+            if (convId) convToSession.delete(convId)
+            break
+        }
+        }
     }
 
     /** RUN 收尾：解绑 conversationId + 清除等待窗口 */
@@ -331,6 +517,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         const toolHostById = new Map<string, ChatMessage>()
         const commandByMsgId = new Map<string, ChatMessage>()
         const commandByExecId = new Map<string, ChatMessage>()
+        /** 子智能体 invocationId -> 执行卡片（回放本地聚合，children 按 parentInvocationId 挂载） */
+        const subAgentByInvocation = new Map<string, SubAgentExecution>()
 
         const tsOf = (p: AguiPayload): number => {
             const t = typeof p.timestamp === 'string' ? p.timestamp : ''
@@ -342,11 +530,149 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         }
         const strVal = (v: unknown): string => (typeof v === 'string' ? v : '')
 
+        /**
+         * 回放子智能体事件：聚合到对应执行卡片（与 live 路径 handleSubAgentEvent 语义一致）。
+         * 卡片按事件流位置插入：父级已出现则挂到其 children 下，否则作为独立消息。
+         */
+        const replaySubAgentEvent = (p: AguiPayload) => {
+            const sub = p.subAgent as SubAgentRef | undefined
+            const invocationId = typeof sub?.invocationId === 'string' ? sub.invocationId : ''
+            if (!invocationId || !sub) return
+            let node = subAgentByInvocation.get(invocationId)
+            if (!node) {
+                node = {
+                    subAgentId: strVal(sub.subAgentId),
+                    subAgentName: strVal(sub.subAgentName) || invocationId,
+                    invocationId,
+                    parentInvocationId:
+                        typeof sub.parentInvocationId === 'string'
+                            ? sub.parentInvocationId
+                            : undefined,
+                    question: '',
+                    reasoning: '',
+                    toolCalls: [],
+                    content: '',
+                    running: true,
+                    children: [],
+                    ts: tsOf(p),
+                }
+                subAgentByInvocation.set(invocationId, node)
+                const parent = node.parentInvocationId
+                    ? subAgentByInvocation.get(node.parentInvocationId)
+                    : undefined
+                if (parent) {
+                    parent.children.push(node)
+                } else {
+                    messages.push({
+                        id: `sub-${invocationId}`,
+                        role: 'agent',
+                        content: '',
+                        subAgent: node,
+                        ts: node.ts,
+                    })
+                }
+            }
+            const subType = typeof p.type === 'string' ? p.type : ''
+            switch (subType) {
+            case 'RUN_STARTED': {
+                const input = p.input as { question?: unknown } | undefined
+                const q = typeof input?.question === 'string' ? input.question : ''
+                if (q) node.question = q
+                node.running = true
+                break
+            }
+            case 'REASONING_START':
+                node.reasoningStreaming = true
+                break
+            case 'REASONING_MESSAGE_CHUNK': {
+                const delta = strVal(p.delta)
+                if (delta) {
+                    node.reasoning = delta.startsWith(node.reasoning)
+                        ? delta
+                        : node.reasoning + delta
+                }
+                node.reasoningStreaming = true
+                break
+            }
+            case 'REASONING_END': {
+                node.reasoningStreaming = false
+                const c = strVal(p.content)
+                if (c && !node.reasoning) node.reasoning = c
+                break
+            }
+            case 'TOOL_CALL_START': {
+                const toolCallId = strVal(p.toolCallId)
+                if (!toolCallId || node.toolCalls.some((t) => t.id === toolCallId)) break
+                const args = p.toolArgs
+                node.toolCalls.push({
+                    id: toolCallId,
+                    name: strVal(p.toolCallName),
+                    args,
+                    argsText: formatToolArgs(args),
+                    status: 'running',
+                    ts: tsOf(p),
+                })
+                break
+            }
+            case 'TOOL_CALL_CHUNK': {
+                const toolCallId = strVal(p.toolCallId)
+                const tool = node.toolCalls.find((t) => t.id === toolCallId)
+                if (tool) {
+                    const delta = strVal(p.delta)
+                    if (delta) tool.stream = (tool.stream ?? '') + delta
+                }
+                break
+            }
+            case 'TOOL_CALL_END': {
+                const toolCallId = strVal(p.toolCallId)
+                const tool = node.toolCalls.find((t) => t.id === toolCallId)
+                if (tool) {
+                    tool.result = strVal(p.result)
+                    tool.status = p.success === false ? 'failed' : 'success'
+                }
+                break
+            }
+            case 'TEXT_MESSAGE_START':
+                node.streaming = true
+                break
+            case 'TEXT_MESSAGE_CHUNK': {
+                const delta = strVal(p.delta)
+                if (delta) {
+                    node.content = delta.startsWith(node.content) ? delta : node.content + delta
+                }
+                node.streaming = true
+                break
+            }
+            case 'TEXT_MESSAGE_CONTENT': {
+                const c = strVal(p.content)
+                if (c && !node.content) node.content = c
+                node.streaming = true
+                break
+            }
+            case 'TEXT_MESSAGE_END':
+                node.streaming = false
+                break
+            case 'RUN_FINISHED':
+                node.running = false
+                break
+            case 'RUN_ERROR': {
+                node.running = false
+                const data = p.data as { message?: unknown } | undefined
+                node.error =
+                    strVal(p.message) || strVal(data?.message) || '执行失败'
+                break
+            }
+            }
+        }
+
         for (const p of events) {
-            if (p.subAgent) continue
             const vis = typeof p.visibility === 'string' ? p.visibility.toUpperCase() : ''
             if (vis === 'HIDDEN') continue
             const type = typeof p.type === 'string' ? p.type : ''
+            if (p.subAgent) {
+                replaySubAgentEvent(p)
+                continue
+            }
             switch (type) {
             case 'RUN_STARTED': {
                 const input = p.input as { question?: unknown } | undefined
@@ -611,11 +937,16 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         console.log('[agui-event]', payload)
         const type = typeof payload.type === 'string' ? payload.type : ''
         if (!type) return
-        // 子智能体事件不在运维对话页展示
-        if (payload.subAgent) return
         const visibility =
       typeof payload.visibility === 'string' ? payload.visibility.toUpperCase() : ''
         if (visibility === 'HIDDEN') return
+        // 子智能体事件：路由到最近主会话并聚合到嵌套执行卡片
+        if (payload.subAgent) {
+            const subSession = resolveSubAgentSession(payload)
+            if (!subSession) return
+            handleSubAgentEvent(subSession, payload)
+            return
+        }
         // 自动排查/定时巡检的运行共用 agui-event 频道：未经过 send 的运行无法路由，忽略
         const session = resolveSession(payload)
         if (!session) return

@@ -566,7 +566,7 @@ fn normalize_auth_type(auth_type: &str) -> String {
 }
 
 fn now_string() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// 数据库 status → VO status：warning → alerting

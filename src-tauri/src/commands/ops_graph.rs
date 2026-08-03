@@ -121,7 +121,7 @@ fn to_edge_vo(po: &crab_storage::KgRelationPo) -> KgEdgeVo {
 
 /// 当前时间（UTC "YYYY-MM-DD HH:MM:SS"），用于 KgEntityQueryFilter 的生命周期过滤
 fn now_string() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 // ─── Tauri commands ──────────────────────────────────────────

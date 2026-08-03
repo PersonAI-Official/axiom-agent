@@ -140,7 +140,7 @@ pub async fn create_skill(
     req: CreateSkillRequest,
 ) -> Result<Res<String>, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let po = crab_storage::SkillPo {
         id: id.clone(),
         agent_id: OPS_AGENT_ID.to_string(),
@@ -167,7 +167,7 @@ pub async fn update_skill(
     let po = crab_storage::SkillPo {
         name: req.name.unwrap_or(existing.name),
         description: req.description.map(Some).unwrap_or(existing.description),
-        update_time: Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
+        update_time: Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
         ..existing
     };
     state.skill_mapper.update(&po).await?;
@@ -186,7 +186,7 @@ pub async fn update_skill_content(
         .ok_or_else(|| AppError::NotFound("技能不存在".into()))?;
     let po = crab_storage::SkillPo {
         content: Some(req.content),
-        update_time: Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
+        update_time: Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
         ..existing
     };
     state.skill_mapper.update(&po).await?;

@@ -133,7 +133,7 @@ impl OpsMetricCollector {
             let level = level.to_string();
             let title = title.to_string();
             let message = message.to_string();
-            let triggered_at = chrono::Local::now()
+            let triggered_at = chrono::Utc::now()
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string();
             tokio::spawn(async move {
@@ -430,7 +430,7 @@ impl OpsMetricCollector {
             .unwrap_or(false);
         let status = if has_unresolved { "warning" } else { "online" };
         if server.status != status {
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
             if let Err(e) = self
                 .ops_server_mapper
                 .update_status(&server.id, status, Some(now))

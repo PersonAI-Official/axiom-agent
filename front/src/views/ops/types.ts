@@ -91,6 +91,43 @@ export interface ChatAttachment {
   size?: number
 }
 
+/** 子智能体引用（AGUI 事件 subAgent 字段，后端 crab-chatagent handler/SubAgentRef） */
+export interface SubAgentRef {
+  subAgentId: string
+  subAgentName: string
+  /** 每次子智能体调用生成新 UUID，事件按此聚合 */
+  invocationId: string
+  /** 父级调用的 invocationId（多级委派场景，主智能体直接委派时为 undefined） */
+  parentInvocationId?: string
+}
+
+/** 子智能体单次执行卡片（一次 invocation 对应一张卡片，按 思考→执行→执行结果→最终回答 顺序展示） */
+export interface SubAgentExecution {
+  subAgentId: string
+  subAgentName: string
+  invocationId: string
+  parentInvocationId?: string
+  /** 任务输入（RUN_STARTED.input.question） */
+  question: string
+  /** 思考过程（REASONING_* 聚合） */
+  reasoning: string
+  /** 思考流式输出中（REASONING_END 后清除） */
+  reasoningStreaming?: boolean
+  /** 工具执行（TOOL_CALL_* 聚合，每个工具含参数与执行结果） */
+  toolCalls: ToolCallInfo[]
+  /** 最终回答（TEXT_MESSAGE_* 聚合） */
+  content: string
+  /** 最终回答流式输出中（TEXT_MESSAGE_END 后清除） */
+  streaming?: boolean
+  /** 运行中（RUN_STARTED ~ RUN_FINISHED） */
+  running?: boolean
+  /** 执行错误（RUN_ERROR） */
+  error?: string
+  /** 下级子智能体卡片（多级委派，按 parentInvocationId 挂载） */
+  children: SubAgentExecution[]
+  ts: number
+}
+
 export interface ChatMessage {
   id: string
   role: "user" | "agent"
@@ -111,6 +148,8 @@ export interface ChatMessage {
   reasoning?: string
   /** 思考流式输出中（REASONING_END 后清除） */
   reasoningStreaming?: boolean
+  /** 子智能体执行卡片（AGUI 事件 subAgent 字段路由聚合，替代常规气泡渲染） */
+  subAgent?: SubAgentExecution
   ts: number
 }
 

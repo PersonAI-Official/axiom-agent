@@ -95,7 +95,7 @@ pub async fn resolve_system_id(state: &AppState) -> String {
     }
     // 缓存未命中或为空，自动生成 UUID 并持久化
     let new_uuid = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let po = SystemConfigPo {
         id: String::new(),
         config_key: "systemId".to_string(),

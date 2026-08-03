@@ -81,7 +81,7 @@ pub async fn create_schedule_task(
     req: CreateScheduleTaskRequest,
 ) -> Result<Res<String>, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let agent_id = req.agent_id.unwrap_or_else(|| "default".into());
 
     let po = crab_storage::ScheduleTaskPo {
@@ -119,7 +119,7 @@ pub async fn update_schedule_task(
     req: UpdateScheduleTaskRequest,
 ) -> Result<Res<bool>, AppError> {
     let existing = state.schedule_task_mapper.get_by_id(&req.id).await?.ok_or_else(|| AppError::NotFound("定时任务不存在".into()))?;
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     let po = crab_storage::ScheduleTaskPo {
         id: req.id.clone(),

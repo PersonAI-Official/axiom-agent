@@ -50,8 +50,9 @@ fn normalize_auth_type(auth_type: &str) -> String {
     }
 }
 
+/// 当前时间（UTC "YYYY-MM-DD HH:MM:SS"，与 ops_* 表 CURRENT_TIMESTAMP 默认值一致）
 fn now_string() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// 连接测试结果回写：成功更新 distro + status=online + last_connected_at，失败置 offline
@@ -656,13 +657,15 @@ pub async fn ops_chat_session_export(
 
 /// 加载运维会话历史事件（从 event_record 重放 AGUI 事件 + ops_command_* 命令审查卡事件）
 ///
-/// 返回按 sequence_no 正序的事件 payload 列表（已过滤子智能体事件），
+/// 返回按 sequence_no 正序的事件 payload 列表（含子智能体事件，前端据此重建嵌套执行卡片），
 /// 前端据此重放 TEXT_MESSAGE_* / TOOL_CALL_* / REASONING_* / ops_command_* 重建消息流。
 ///
 /// - 用户输入：从 `RUN_STARTED.input.question` 提取（USER_MESSAGE 不作为独立
 ///   AGUI 事件持久化，引擎仅把用户问题放入 RUN_STARTED.input）
 /// - CHUNK 类事件（TEXT_MESSAGE_CHUNK / REASONING_MESSAGE_CHUNK / TOOL_CALL_CHUNK）
 ///   落库时已被过滤，完整内容由 CONTENT / END 承载
+/// - 子智能体事件（携带 subAgent 字段）随主会话同 quest_id 落库，
+///   按 invocationId / parentInvocationId 聚合成嵌套的执行卡片
 /// - `ops_command_*` 确认卡事件在 `OpsSharedDeps::emit` 中持久化到 event_record，
 ///   历史回放可重放命令审查卡片（pending / confirmed / cancelled / blocked / finished）
 #[tauri::command(rename_all = "camelCase")]
@@ -689,10 +692,6 @@ pub async fn ops_chat_history(
         let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
             continue;
         };
-        // 过滤子智能体事件（运维对话页仅展示主智能体消息）
-        if value.get("subAgent").is_some() {
-            continue;
-        }
         payloads.push(value);
     }
     Ok(Res::ok(payloads))
