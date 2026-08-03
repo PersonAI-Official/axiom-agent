@@ -2,7 +2,7 @@
 //! 阶段 3：指标采集刷新 / 指标序列查询 / 告警列表
 //! 阶段 7：审计分页 / 远程备份查询与直连恢复 / 场景模式读写 / 网关状态
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{Emitter, State};
@@ -288,8 +288,6 @@ pub async fn ops_alert_list(
 }
 
 // ==================== 阶段 4b2：运维助手 + 对话运维 ====================
-
-use serde::Serialize;
 
 use crab_chatmodel::{ChatAiModelBuilder, ChatContextManager};
 use crate::commands::chat::{stream_chat, AgentUploadFile, ChatRequest};
@@ -657,15 +655,15 @@ pub async fn ops_chat_session_export(
 
 /// 加载运维会话历史事件（从 event_record 重放 AGUI 事件 + ops_command_* 命令审查卡事件）
 ///
-/// 返回按 sequence_no 正序的事件 payload 列表（含子智能体事件，前端据此重建嵌套执行卡片），
-/// 前端据此重放 TEXT_MESSAGE_* / TOOL_CALL_* / REASONING_* / ops_command_* 重建消息流。
+/// 仅返回主智能体事件（排除子智能体事件），按 sequence_no 正序。
+/// 子智能体执行记录经 `ops_sub_agent_history` 分页加载，避免一次性加载过多事件
+/// 拖慢主智能体历史回放；前端据此重放 TEXT_MESSAGE_* / TOOL_CALL_* / REASONING_* /
+/// ops_command_* 重建消息流。
 ///
 /// - 用户输入：从 `RUN_STARTED.input.question` 提取（USER_MESSAGE 不作为独立
 ///   AGUI 事件持久化，引擎仅把用户问题放入 RUN_STARTED.input）
 /// - CHUNK 类事件（TEXT_MESSAGE_CHUNK / REASONING_MESSAGE_CHUNK / TOOL_CALL_CHUNK）
 ///   落库时已被过滤，完整内容由 CONTENT / END 承载
-/// - 子智能体事件（携带 subAgent 字段）随主会话同 quest_id 落库，
-///   按 invocationId / parentInvocationId 聚合成嵌套的执行卡片
 /// - `ops_command_*` 确认卡事件在 `OpsSharedDeps::emit` 中持久化到 event_record，
 ///   历史回放可重放命令审查卡片（pending / confirmed / cancelled / blocked / finished）
 #[tauri::command(rename_all = "camelCase")]
@@ -678,10 +676,10 @@ pub async fn ops_chat_history(
         .get_by_id(&session_id)
         .await?
         .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
-    // select_by_quest_id 按 create_time DESC + sequence_no DESC 返回，反转为正序重放
+    // select_main_by_quest_id 按 create_time DESC + sequence_no DESC 返回，反转为正序重放
     let mut events = state
         .event_record_mapper
-        .select_by_quest_id(&session_id, 5000)
+        .select_main_by_quest_id(&session_id, 5000)
         .await?;
     events.reverse();
     let mut payloads = Vec::with_capacity(events.len());
@@ -695,6 +693,69 @@ pub async fn ops_chat_history(
         payloads.push(value);
     }
     Ok(Res::ok(payloads))
+}
+
+/// 子智能体历史事件分页结果（游标分页，events 按 sequence_no 正序）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsSubAgentHistoryVo {
+    /// 本页子智能体事件 payload（前端按 invocationId 聚合执行卡片）
+    pub events: Vec<serde_json::Value>,
+    /// 下一页游标（本页最小 sequence_no；无更早事件时为 None）
+    pub next_seq: Option<i64>,
+    /// 是否还有更早的子智能体事件
+    pub has_more: bool,
+}
+
+/// 分页加载子智能体执行记录（游标分页，before_seq 之前更旧的事件）
+///
+/// 子智能体事件随主会话同 quest_id 落库（payload 携带 subAgent 字段），
+/// 与主智能体历史（ops_chat_history）分离加载，避免一次性加载过多事件。
+/// 每页默认 200 条，多取一条判断 has_more；前端以 next_seq 作为下一页游标。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_sub_agent_history(
+    state: State<'_, AppState>,
+    session_id: String,
+    before_seq: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Res<OpsSubAgentHistoryVo>, AppError> {
+    state
+        .ops_chat_session_mapper
+        .get_by_id(&session_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
+    let page_size = limit.unwrap_or(200).clamp(1, 1000);
+    // 多取一条判断是否有更早的事件
+    let mut events = state
+        .event_record_mapper
+        .select_sub_agent_by_quest_id_before(
+            &session_id,
+            before_seq.unwrap_or(i64::MAX),
+            page_size + 1,
+        )
+        .await?;
+    let has_more = events.len() as i64 > page_size;
+    if has_more {
+        events.pop();
+    }
+    // 反转为 sequence_no 正序（前端按事件流顺序聚合执行卡片）
+    events.reverse();
+    let next_seq = events.first().map(|e| e.sequence_no);
+    let mut payloads = Vec::with_capacity(events.len());
+    for record in events {
+        let Some(json) = record.payload.as_ref() else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+            continue;
+        };
+        payloads.push(value);
+    }
+    Ok(Res::ok(OpsSubAgentHistoryVo {
+        events: payloads,
+        next_seq,
+        has_more,
+    }))
 }
 
 /// 以运维助手驱动一次对话（复用 stream_chat 管线）：

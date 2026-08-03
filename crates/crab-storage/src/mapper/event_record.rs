@@ -46,6 +46,27 @@ pub trait EventRecordMapper: Send + Sync {
         limit: i64,
     ) -> Result<Vec<EventRecordPo>>;
 
+    /// 按 quest_id 查询主智能体事件（排除子智能体事件）
+    ///
+    /// 过滤 memory / ontology / skill 类事件，并按 payload 是否携带 subAgent 字段
+    /// 排除子智能体事件（子智能体执行记录经 ops_sub_agent_history 分页加载，
+    /// 避免一次性加载过多事件拖慢主智能体历史回放）。
+    /// 按 create_time DESC + sequence_no DESC 排序，调用方需反转为正序后重放 AGUI 事件。
+    async fn select_main_by_quest_id(&self, quest_id: &str, limit: i64) -> Result<Vec<EventRecordPo>>;
+
+    /// 按 quest_id 游标查询子智能体事件（分页加载子智能体执行记录）
+    ///
+    /// 只返回 payload 携带 subAgent 字段的事件，sequence_no < before_seq 的更旧事件，
+    /// 按 sequence_no DESC 排序（调用方反转为正序后按 invocationId 聚合成执行卡片）。
+    /// 排除后置维护链（long_memory/ontology/skill_refiner，会话结束后台任务，
+    /// 不展示到对话页面）。调用方可传 limit+1 判断是否有更多页（返回行数 > limit 即 has_more）。
+    async fn select_sub_agent_by_quest_id_before(
+        &self,
+        quest_id: &str,
+        before_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<EventRecordPo>>;
+
     /// 查询存在 RUN_SUSPENDED 事件的会话（agent_id, conversation_id）去重列表
     ///
     /// 重启恢复扫描的候选定位：RUN_SUSPENDED 的 Custom 事件 payload 含 `"name":"RUN_SUSPENDED"`。
@@ -259,6 +280,81 @@ impl EventRecordMapper for EventRecordMapperImpl {
                         create_time: row.get(11)?,
                     })
                 })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn select_main_by_quest_id(&self, quest_id: &str, limit: i64) -> Result<Vec<EventRecordPo>> {
+        let quest_id = quest_id.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, agent_id, event_type, agent_type, conversation_id, agent_phase, \
+                     visibility, payload, sequence_no, workspace_id, quest_id, create_time \
+                     FROM event_record WHERE quest_id = ? \
+                     AND agent_type NOT IN ('memory', 'ontology', 'skill') \
+                     AND json_extract(payload, '$.subAgent') IS NULL \
+                     ORDER BY create_time DESC, sequence_no DESC LIMIT ?",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![quest_id, limit], |row| {
+                    Ok(EventRecordPo {
+                        id: row.get(0)?,
+                        agent_id: row.get(1)?,
+                        event_type: row.get(2)?,
+                        agent_type: row.get(3)?,
+                        conversation_id: row.get(4)?,
+                        agent_phase: row.get(5)?,
+                        visibility: row.get(6)?,
+                        payload: row.get(7)?,
+                        sequence_no: row.get(8)?,
+                        workspace_id: row.get(9)?,
+                        quest_id: row.get(10)?,
+                        create_time: row.get(11)?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn select_sub_agent_by_quest_id_before(
+        &self,
+        quest_id: &str,
+        before_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<EventRecordPo>> {
+        let quest_id = quest_id.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, agent_id, event_type, agent_type, conversation_id, agent_phase, \
+                     visibility, payload, sequence_no, workspace_id, quest_id, create_time \
+                     FROM event_record WHERE quest_id = ? AND sequence_no < ? \
+                     AND json_extract(payload, '$.subAgent') IS NOT NULL \
+                     AND COALESCE(json_extract(payload, '$.subAgent.subAgentId'), '') \
+                         NOT IN ('long_memory', 'ontology', 'skill_refiner') \
+                     ORDER BY sequence_no DESC LIMIT ?",
+                )?;
+                let rows = stmt.query_map(
+                    rusqlite::params![quest_id, before_seq, limit],
+                    |row| {
+                        Ok(EventRecordPo {
+                            id: row.get(0)?,
+                            agent_id: row.get(1)?,
+                            event_type: row.get(2)?,
+                            agent_type: row.get(3)?,
+                            conversation_id: row.get(4)?,
+                            agent_phase: row.get(5)?,
+                            visibility: row.get(6)?,
+                            payload: row.get(7)?,
+                            sequence_no: row.get(8)?,
+                            workspace_id: row.get(9)?,
+                            quest_id: row.get(10)?,
+                            create_time: row.get(11)?,
+                        })
+                    },
+                )?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await

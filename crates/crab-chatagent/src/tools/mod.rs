@@ -197,13 +197,6 @@ impl ToolCategoryType {
     pub const SUB_AGENT_FORBIDDEN: &[&str] = &[
         "scheduleTaskManager",
         "subAgentWork",
-        "server",
-        "monitor",
-        "exec",
-        "file",
-        "backup",
-        "localExec",
-        "localFile",
     ];
 }
 

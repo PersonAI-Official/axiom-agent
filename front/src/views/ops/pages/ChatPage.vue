@@ -19,6 +19,8 @@ import {
     X,
     ImageIcon,
     FileText,
+    History,
+    Loader2,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -411,6 +413,23 @@ onMounted(() => {
           </div>
         </div>
 
+        <!-- 子智能体执行记录分页加载（更早记录独立于主历史，游标分页） -->
+        <div v-if="chat.subAgentMore?.hasMore" class="sub-more-row">
+          <button
+            v-if="!chat.subAgentMore.loading"
+            class="sub-more-btn"
+            type="button"
+            @click="chat.loadMoreSubAgents()"
+          >
+            <History :size="12" />
+            加载更早的子智能体执行记录
+          </button>
+          <div v-else class="sub-more-loading">
+            <Loader2 :size="12" class="ops-animate-spin" />
+            正在加载子智能体执行记录…
+          </div>
+        </div>
+
         <ChatMessage
           v-for="m in chat.current?.messages"
           :key="m.id"
@@ -714,6 +733,42 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+// 子智能体执行记录分页加载（更早记录）
+.sub-more-row {
+  display: flex;
+  justify-content: center;
+}
+
+.sub-more-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px dashed var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  padding: 6px 14px;
+  font-family: var(--app-code-font-family);
+  font-size: 11px;
+  color: var(--app-text-secondary);
+  cursor: pointer;
+  transition: all 0.2s;
+
+  &:hover {
+    border-color: var(--app-accent);
+    color: var(--app-accent);
+    background: rgba(var(--app-accent-rgb), 0.05);
+  }
+}
+
+.sub-more-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  font-size: 11px;
+  color: var(--app-text-tertiary);
 }
 
 // AI 正在回复中指示器（RUN_STARTED 起到 RUN_FINISHED 止）

@@ -17,6 +17,7 @@ import {
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
+import SubAgentCard from './SubAgentCard.vue'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
 import type { ChatMessage, ToolCallStatus } from '../types'
 
@@ -207,6 +208,9 @@ async function copyToolResult(idx: number, text: string) {
           </div>
         </template>
       </div>
+
+      <!-- 子智能体执行卡片（思考/执行/执行结果/最终回答按序展示，支持多级委派嵌套） -->
+      <SubAgentCard v-if="message.subAgent" :execution="message.subAgent" />
 
       <!-- 工具调用卡（AGUI TOOL_CALL_* 事件聚合：工具名 / 参数 / 结果） -->
       <div v-if="message.toolCalls?.length" class="tool-calls">

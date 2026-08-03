@@ -41,6 +41,21 @@ pub const SUB_AGENT_SUSPENDED_MARKER: &str = "[[SUB_AGENT_SUSPENDED]]";
 /// 长期记忆维护子智能体 ID（触发时先维护对话记录节点再进入 ReAct 循环）
 const LONG_MEMORY_SUB_AGENT_ID: &str = "long_memory";
 
+/// 后置维护链子智能体（长期记忆 / 本体论 / 技能提炼）
+///
+/// 会话结束后的后台维护任务，执行过程不推送到对话页面：
+/// 构建 ChatAgent 时使用事件丢弃器，既不向前端推送 AGUI 事件，也不落 event_record。
+const POST_MAINTENANCE_SUB_AGENT_IDS: [&str; 3] = [
+    LONG_MEMORY_SUB_AGENT_ID,
+    "ontology",
+    "skill_refiner",
+];
+
+/// 事件丢弃器：后置维护链子智能体不向对话页面推送 AGUI 事件
+fn noop_agui_event_handler() -> AguiEventHandler {
+    Arc::new(|_| {})
+}
+
 /// 长期记忆维护最终输出最大长度（对应 Java: `LongMemoryManagerAgent.MAX_OUTPUT_LENGTH`）
 const LONG_MEMORY_MAX_OUTPUT_LENGTH: usize = 200;
 
@@ -482,7 +497,13 @@ impl SubAgentChatHandlerImpl {
             .chat_ai_model_config(self.chat_ai_model_config.clone())
             .tools(tool_map)
             .tool_categories(tool_categories)
-            .agui_event_handler(self.agui_event_handler.clone())
+            .agui_event_handler(if POST_MAINTENANCE_SUB_AGENT_IDS.contains(&self.sub_agent_id.as_str()) {
+                // 后置维护链（长期记忆/本体论/技能提炼）是会话结束后的后台任务，
+                // 事件不推送对话页面、不落 event_record
+                noop_agui_event_handler()
+            } else {
+                self.agui_event_handler.clone()
+            })
             .agent_type(self.agent_type.clone())
             .sub_agent_ref(sub_agent_ref)
             .tool_permission_checker(Arc::new(crate::agent::HashMapPermissionChecker {

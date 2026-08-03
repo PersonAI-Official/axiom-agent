@@ -124,6 +124,214 @@ function formatToolArgs(args: unknown): string | undefined {
     }
 }
 
+/** 子智能体历史分页大小（事件条数，约合 10~20 次子智能体执行） */
+const SUB_AGENT_PAGE_SIZE = 200
+
+/** 子智能体历史事件时间戳 → ms（无有效时间戳时回退 Date.now） */
+function subEventTs(p: AguiPayload): number {
+    const t = typeof p.timestamp === 'string' ? p.timestamp : ''
+    if (t) {
+        const ms = Date.parse(t)
+        if (!Number.isNaN(ms)) return ms
+    }
+    return Date.now()
+}
+
+function subEventStr(v: unknown): string {
+    return typeof v === 'string' ? v : ''
+}
+
+/** 按时间戳把子智能体卡片消息插入消息流（保持与主消息的时序交错） */
+function insertCardByTs(messages: ChatMessage[], msg: ChatMessage) {
+    const idx = messages.findIndex((m) => m.ts > msg.ts)
+    if (idx < 0) messages.push(msg)
+    else messages.splice(idx, 0, msg)
+}
+
+/**
+ * 聚合一条子智能体事件到执行卡片（历史回放路径，与 live 路径 handleSubAgentEvent 语义一致）。
+ *
+ * @param messages     目标消息流（session.messages）
+ * @param byInvocation invocationId -> 执行卡片（本页本地聚合，children 按 parentInvocationId 挂载）
+ * @param p            AGUI 事件 payload（携带 subAgent）
+ */
+function applySubAgentEvent(
+    messages: ChatMessage[],
+    byInvocation: Map<string, SubAgentExecution>,
+    p: AguiPayload
+) {
+    const sub = p.subAgent as SubAgentRef | undefined
+    const invocationId = typeof sub?.invocationId === 'string' ? sub.invocationId : ''
+    if (!invocationId || !sub) return
+    let node = byInvocation.get(invocationId)
+    if (!node) {
+        // 跨页/重试防御：消息流已有同 invocationId 卡片则复用，避免重复创建
+        node = messages.find((m) => m.subAgent?.invocationId === invocationId)?.subAgent
+        if (node) {
+            byInvocation.set(invocationId, node)
+        }
+    }
+    if (!node) {
+        node = {
+            subAgentId: subEventStr(sub.subAgentId),
+            subAgentName: subEventStr(sub.subAgentName) || invocationId,
+            invocationId,
+            parentInvocationId:
+                typeof sub.parentInvocationId === 'string'
+                    ? sub.parentInvocationId
+                    : undefined,
+            question: '',
+            reasoning: '',
+            toolCalls: [],
+            content: '',
+            running: true,
+            children: [],
+            ts: subEventTs(p),
+        }
+        byInvocation.set(invocationId, node)
+        const parent = node.parentInvocationId
+            ? byInvocation.get(node.parentInvocationId)
+            : undefined
+        if (parent) {
+            parent.children.push(node)
+        } else {
+            insertCardByTs(messages, {
+                id: `sub-${invocationId}`,
+                role: 'agent',
+                content: '',
+                subAgent: node,
+                ts: node.ts,
+            })
+        }
+    }
+    const subType = typeof p.type === 'string' ? p.type : ''
+    switch (subType) {
+    case 'RUN_STARTED': {
+        const input = p.input as { question?: unknown } | undefined
+        const q = typeof input?.question === 'string' ? input.question : ''
+        if (q) node.question = q
+        node.running = true
+        break
+    }
+    case 'REASONING_START':
+        node.reasoningStreaming = true
+        break
+    case 'REASONING_MESSAGE_CHUNK': {
+        const delta = subEventStr(p.delta)
+        if (delta) {
+            node.reasoning = delta.startsWith(node.reasoning)
+                ? delta
+                : node.reasoning + delta
+        }
+        node.reasoningStreaming = true
+        break
+    }
+    case 'REASONING_END': {
+        node.reasoningStreaming = false
+        const c = subEventStr(p.content)
+        if (c && !node.reasoning) node.reasoning = c
+        break
+    }
+    case 'TOOL_CALL_START': {
+        const toolCallId = subEventStr(p.toolCallId)
+        if (!toolCallId || node.toolCalls.some((t) => t.id === toolCallId)) break
+        const args = p.toolArgs
+        node.toolCalls.push({
+            id: toolCallId,
+            name: subEventStr(p.toolCallName),
+            args,
+            argsText: formatToolArgs(args),
+            status: 'running',
+            ts: subEventTs(p),
+        })
+        break
+    }
+    case 'TOOL_CALL_CHUNK': {
+        const toolCallId = subEventStr(p.toolCallId)
+        const tool = node.toolCalls.find((t) => t.id === toolCallId)
+        if (tool) {
+            const delta = subEventStr(p.delta)
+            if (delta) tool.stream = (tool.stream ?? '') + delta
+        }
+        break
+    }
+    case 'TOOL_CALL_END': {
+        const toolCallId = subEventStr(p.toolCallId)
+        const tool = node.toolCalls.find((t) => t.id === toolCallId)
+        if (tool) {
+            tool.result = subEventStr(p.result)
+            tool.status = p.success === false ? 'failed' : 'success'
+        }
+        break
+    }
+    case 'TEXT_MESSAGE_START':
+        node.streaming = true
+        break
+    case 'TEXT_MESSAGE_CHUNK': {
+        const delta = subEventStr(p.delta)
+        if (delta) {
+            node.content = delta.startsWith(node.content) ? delta : node.content + delta
+        }
+        node.streaming = true
+        break
+    }
+    case 'TEXT_MESSAGE_CONTENT': {
+        const c = subEventStr(p.content)
+        if (c && !node.content) node.content = c
+        node.streaming = true
+        break
+    }
+    case 'TEXT_MESSAGE_END':
+        node.streaming = false
+        break
+    case 'RUN_FINISHED':
+        node.running = false
+        break
+    case 'RUN_ERROR': {
+        node.running = false
+        const data = p.data as { message?: unknown } | undefined
+        node.error = subEventStr(p.message) || subEventStr(data?.message) || '执行失败'
+        break
+    }
+    }
+}
+
+/**
+ * 回放一页子智能体历史事件：聚合执行卡片并入消息流（按 ts 归位），
+ * 并做跨页父子关系校正（父卡片晚于子卡片加载时挂到父卡片 children 下）。
+ */
+function replaySubAgentPage(session: ChatSession, events: AguiPayload[]) {
+    const byInvocation = new Map<string, SubAgentExecution>()
+    for (const p of events) {
+        if (!p.subAgent) continue
+        applySubAgentEvent(session.messages, byInvocation, p)
+    }
+    // 跨页父子校正：父卡片已就位时，把作为独立消息出现的子卡片挂到其 children 下
+    let changed = false
+    for (const m of session.messages) {
+        const node = m.subAgent
+        if (!node?.parentInvocationId) continue
+        const parent = session.messages.find(
+            (x) => x.subAgent?.invocationId === node.parentInvocationId
+        )?.subAgent
+        if (parent && !parent.children.includes(node)) {
+            parent.children.push(node)
+            changed = true
+        }
+    }
+    if (changed) {
+        session.messages = session.messages.filter((m) => {
+            const node = m.subAgent
+            if (!node?.parentInvocationId) return true
+            // 父卡片已存在则移除（已挂到 children）；父卡片未加载则保持独立消息
+            return !session.messages.some(
+                (x) => x.subAgent?.invocationId === node.parentInvocationId
+            )
+        })
+    }
+    session.updatedAt = Date.now()
+}
+
 function toSession(vo: OpsChatSession): ChatSession {
     return {
         id: vo.id,
@@ -208,6 +416,16 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     let lastRunSessionId = ''
     /** 每个会话最近一条文本消息 id（CHUNK/END 缺 messageId 时兜底） */
     const lastTextMsgId = new Map<string, string>()
+
+    /** 子智能体历史分页状态：sessionId -> 游标（nextSeq 为空=最新一页的起点） */
+    interface SubAgentPageState {
+        /** 下一页游标（本页最早事件的 sequence_no） */
+        nextSeq?: number
+        /** 是否还有更早的子智能体事件 */
+        hasMore: boolean
+        loading: boolean
+    }
+    const subAgentHistory = new Map<string, SubAgentPageState>()
 
     let seq = 0
     function uid() {
@@ -517,9 +735,6 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         const toolHostById = new Map<string, ChatMessage>()
         const commandByMsgId = new Map<string, ChatMessage>()
         const commandByExecId = new Map<string, ChatMessage>()
-        /** 子智能体 invocationId -> 执行卡片（回放本地聚合，children 按 parentInvocationId 挂载） */
-        const subAgentByInvocation = new Map<string, SubAgentExecution>()
-
         const tsOf = (p: AguiPayload): number => {
             const t = typeof p.timestamp === 'string' ? p.timestamp : ''
             if (t) {
@@ -530,149 +745,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         }
         const strVal = (v: unknown): string => (typeof v === 'string' ? v : '')
 
-        /**
-         * 回放子智能体事件：聚合到对应执行卡片（与 live 路径 handleSubAgentEvent 语义一致）。
-         * 卡片按事件流位置插入：父级已出现则挂到其 children 下，否则作为独立消息。
-         */
-        const replaySubAgentEvent = (p: AguiPayload) => {
-            const sub = p.subAgent as SubAgentRef | undefined
-            const invocationId = typeof sub?.invocationId === 'string' ? sub.invocationId : ''
-            if (!invocationId || !sub) return
-            let node = subAgentByInvocation.get(invocationId)
-            if (!node) {
-                node = {
-                    subAgentId: strVal(sub.subAgentId),
-                    subAgentName: strVal(sub.subAgentName) || invocationId,
-                    invocationId,
-                    parentInvocationId:
-                        typeof sub.parentInvocationId === 'string'
-                            ? sub.parentInvocationId
-                            : undefined,
-                    question: '',
-                    reasoning: '',
-                    toolCalls: [],
-                    content: '',
-                    running: true,
-                    children: [],
-                    ts: tsOf(p),
-                }
-                subAgentByInvocation.set(invocationId, node)
-                const parent = node.parentInvocationId
-                    ? subAgentByInvocation.get(node.parentInvocationId)
-                    : undefined
-                if (parent) {
-                    parent.children.push(node)
-                } else {
-                    messages.push({
-                        id: `sub-${invocationId}`,
-                        role: 'agent',
-                        content: '',
-                        subAgent: node,
-                        ts: node.ts,
-                    })
-                }
-            }
-            const subType = typeof p.type === 'string' ? p.type : ''
-            switch (subType) {
-            case 'RUN_STARTED': {
-                const input = p.input as { question?: unknown } | undefined
-                const q = typeof input?.question === 'string' ? input.question : ''
-                if (q) node.question = q
-                node.running = true
-                break
-            }
-            case 'REASONING_START':
-                node.reasoningStreaming = true
-                break
-            case 'REASONING_MESSAGE_CHUNK': {
-                const delta = strVal(p.delta)
-                if (delta) {
-                    node.reasoning = delta.startsWith(node.reasoning)
-                        ? delta
-                        : node.reasoning + delta
-                }
-                node.reasoningStreaming = true
-                break
-            }
-            case 'REASONING_END': {
-                node.reasoningStreaming = false
-                const c = strVal(p.content)
-                if (c && !node.reasoning) node.reasoning = c
-                break
-            }
-            case 'TOOL_CALL_START': {
-                const toolCallId = strVal(p.toolCallId)
-                if (!toolCallId || node.toolCalls.some((t) => t.id === toolCallId)) break
-                const args = p.toolArgs
-                node.toolCalls.push({
-                    id: toolCallId,
-                    name: strVal(p.toolCallName),
-                    args,
-                    argsText: formatToolArgs(args),
-                    status: 'running',
-                    ts: tsOf(p),
-                })
-                break
-            }
-            case 'TOOL_CALL_CHUNK': {
-                const toolCallId = strVal(p.toolCallId)
-                const tool = node.toolCalls.find((t) => t.id === toolCallId)
-                if (tool) {
-                    const delta = strVal(p.delta)
-                    if (delta) tool.stream = (tool.stream ?? '') + delta
-                }
-                break
-            }
-            case 'TOOL_CALL_END': {
-                const toolCallId = strVal(p.toolCallId)
-                const tool = node.toolCalls.find((t) => t.id === toolCallId)
-                if (tool) {
-                    tool.result = strVal(p.result)
-                    tool.status = p.success === false ? 'failed' : 'success'
-                }
-                break
-            }
-            case 'TEXT_MESSAGE_START':
-                node.streaming = true
-                break
-            case 'TEXT_MESSAGE_CHUNK': {
-                const delta = strVal(p.delta)
-                if (delta) {
-                    node.content = delta.startsWith(node.content) ? delta : node.content + delta
-                }
-                node.streaming = true
-                break
-            }
-            case 'TEXT_MESSAGE_CONTENT': {
-                const c = strVal(p.content)
-                if (c && !node.content) node.content = c
-                node.streaming = true
-                break
-            }
-            case 'TEXT_MESSAGE_END':
-                node.streaming = false
-                break
-            case 'RUN_FINISHED':
-                node.running = false
-                break
-            case 'RUN_ERROR': {
-                node.running = false
-                const data = p.data as { message?: unknown } | undefined
-                node.error =
-                    strVal(p.message) || strVal(data?.message) || '执行失败'
-                break
-            }
-            }
-        }
-
         for (const p of events) {
             const vis = typeof p.visibility === 'string' ? p.visibility.toUpperCase() : ''
             if (vis === 'HIDDEN') continue
             const type = typeof p.type === 'string' ? p.type : ''
-            if (p.subAgent) {
-                replaySubAgentEvent(p)
-                continue
-            }
+            // 子智能体事件不随主记录返回（ops_chat_history 已排除），
+            // 由 ops_sub_agent_history 分页加载后经 replaySubAgentPage 聚合到执行卡片
+            if (p.subAgent) continue
             switch (type) {
             case 'RUN_STARTED': {
                 const input = p.input as { question?: unknown } | undefined
@@ -1326,10 +1405,50 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     // ---- 会话管理 ----
 
     /**
+     * 加载子智能体历史下一页（游标分页，nextSeq 为上一页最早事件的 sequence_no）。
+     * 独立于主记录加载，避免一次性加载过多事件；失败可重试。
+     */
+    async function loadSubAgentHistoryPage(session: ChatSession) {
+        const st = subAgentHistory.get(session.id) ?? { hasMore: true, loading: false }
+        if (st.loading || !st.hasMore) return
+        st.loading = true
+        subAgentHistory.set(session.id, st)
+        try {
+            const page = await $api.ops.subAgentHistory(session.id, st.nextSeq, SUB_AGENT_PAGE_SIZE)
+            const events = (page?.events ?? []) as AguiPayload[]
+            if (events.length) replaySubAgentPage(session, events)
+            st.hasMore = page?.hasMore ?? false
+            st.nextSeq = page?.nextSeq ?? undefined
+        } catch (e) {
+            // 加载失败保留 hasMore=true，下次触发时重试
+            console.warn('[ops-chat] 加载子智能体执行记录失败', session.id, e)
+        } finally {
+            st.loading = false
+            subAgentHistory.set(session.id, st)
+        }
+    }
+
+    /** 当前会话子智能体历史分页状态（未加载/无更多时返回 null，UI 据此展示加载按钮） */
+    const subAgentMore = computed(() => {
+        const s = current.value
+        if (!s) return null
+        return subAgentHistory.get(s.id) ?? null
+    })
+
+    /** 加载更早的子智能体执行记录（分页） */
+    async function loadMoreSubAgents() {
+        const session = current.value
+        if (!session) return
+        await loadSubAgentHistoryPage(session)
+    }
+
+    /**
      * 加载会话历史消息（从 event_record 重放 AGUI 事件）。
      *
      * 仅在首次进入该会话时拉取一次并标记 `loadedSessions`，避免重复回放覆盖
      * 进行中的实时消息；切换会话再切回时保留内存中已有的消息（含刚发送的）。
+     * 主记录（ops_chat_history）与子智能体执行记录（ops_sub_agent_history 分页）
+     * 分开加载，首屏仅加载子智能体最新一页。
      * mock 模式下无后端事件，跳过。
      */
     async function loadHistory(sessionId: string) {
@@ -1345,6 +1464,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             loadedSessions.delete(sessionId)
             console.warn('[ops-chat] 加载会话历史失败', sessionId, e)
         }
+        // 子智能体执行记录独立分页加载（失败不阻塞主记录，内部已捕获）
+        await loadSubAgentHistoryPage(session)
     }
 
     async function init() {
@@ -1390,8 +1511,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         for (const [k, v] of byExecutorId) if (v.sessionId === id) byExecutorId.delete(k)
         for (const [k, v] of byToolCallId) if (v.sessionId === id) byToolCallId.delete(k)
         for (const [k, v] of byReasoningId) if (v.sessionId === id) byReasoningId.delete(k)
+        for (const [k, v] of bySubAgentInvocation) if (v.sessionId === id) bySubAgentInvocation.delete(k)
         for (const [k, v] of convToSession) if (v === id) convToSession.delete(k)
         lastTextMsgId.delete(id)
+        subAgentHistory.delete(id)
+        if (lastRunSessionId === id) lastRunSessionId = ''
         if (expectingSessionId === id) expectingSessionId = ''
         if (currentId.value === id) {
             currentId.value = sessions.value.find((s) => !s.archived)?.id ?? ''
@@ -1565,5 +1689,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         setFavorite,
         exportSession,
         loadHistory,
+        subAgentMore,
+        loadMoreSubAgents,
     }
 })

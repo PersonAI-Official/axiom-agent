@@ -122,6 +122,16 @@ export interface OpsChatSession {
     updateTime?: string
 }
 
+/** 子智能体历史事件分页结果（ops_sub_agent_history，游标分页） */
+export interface OpsSubAgentHistoryPage {
+    /** 本页子智能体事件（按 sequence_no 正序，前端按 invocationId 聚合执行卡片） */
+    events: unknown[]
+    /** 下一页游标（本页最早事件的 sequence_no；无更早事件时为 null） */
+    nextSeq?: number | null
+    /** 是否还有更早的子智能体事件 */
+    hasMore: boolean
+}
+
 /** 内置「运维助手」智能体信息 */
 export interface OpsAgentInfo {
     id: string
@@ -471,9 +481,17 @@ const ops = {
     async chatSessionExport(id: string) {
         return invokeCommand<string>('ops_chat_session_export', { id })
     },
-    /** 加载运维会话历史事件（按 sequence_no 正序，前端重放重建消息流） */
+    /** 加载运维会话历史事件（按 sequence_no 正序，仅主智能体事件；子智能体记录经 subAgentHistory 分页加载） */
     chatHistory(sessionId: string) {
         return invokeCommand<unknown[]>('ops_chat_history', { sessionId })
+    },
+    /** 分页加载子智能体执行记录（游标分页，events 按 sequence_no 正序） */
+    subAgentHistory(sessionId: string, beforeSeq?: number, limit?: number) {
+        return invokeCommand<OpsSubAgentHistoryPage>('ops_sub_agent_history', {
+            sessionId,
+            beforeSeq,
+            limit,
+        })
     },
     /** 发送运维对话消息（AGUI 事件流回推，listen 'agui-event' / 'ops_command_*'） */
     chatSend(sessionId: string, content: string, files?: ChatUploadFile[]) {

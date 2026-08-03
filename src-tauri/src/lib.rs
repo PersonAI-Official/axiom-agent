@@ -704,6 +704,8 @@ pub fn run() {
             commands::ops::ops_chat_session_export,
             // 会话历史回放（从 event_record 重放 AGUI 事件重建消息流）
             commands::ops::ops_chat_history,
+            // 子智能体执行记录分页加载（与主记录分离，游标分页）
+            commands::ops::ops_sub_agent_history,
             commands::ops::ops_chat_send,
             commands::ops::ops_chat_confirm,
             commands::ops::ops_chat_cancel,
