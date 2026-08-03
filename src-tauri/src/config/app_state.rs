@@ -90,8 +90,6 @@ pub struct AppState {
     pub ops_report_mapper: Arc<dyn OpsReportMapper>,
     pub ops_server_group_mapper: Arc<dyn OpsServerGroupMapper>,
     pub ops_dynamic_group_rule_mapper: Arc<dyn OpsDynamicGroupRuleMapper>,
-    pub ops_file_version_mapper: Arc<dyn OpsFileVersionMapper>,
-    pub ops_file_snapshot_mapper: Arc<dyn OpsFileSnapshotMapper>,
     pub ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
 
     // ==================== 运行时状态 ====================
@@ -269,10 +267,6 @@ impl AppState {
             Arc::new(OpsServerGroupMapperImpl::new(db.clone()));
         let ops_dynamic_group_rule_mapper: Arc<dyn OpsDynamicGroupRuleMapper> =
             Arc::new(OpsDynamicGroupRuleMapperImpl::new(db.clone()));
-        let ops_file_version_mapper: Arc<dyn OpsFileVersionMapper> =
-            Arc::new(OpsFileVersionMapperImpl::new(db.clone()));
-        let ops_file_snapshot_mapper: Arc<dyn OpsFileSnapshotMapper> =
-            Arc::new(OpsFileSnapshotMapperImpl::new(db.clone()));
         let ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper> =
             Arc::new(OpsServerStatusLogMapperImpl::new(db.clone()));
 
@@ -336,8 +330,6 @@ impl AppState {
             ops_report_mapper,
             ops_server_group_mapper,
             ops_dynamic_group_rule_mapper,
-            ops_file_version_mapper,
-            ops_file_snapshot_mapper,
             ops_server_status_log_mapper,
             ops_confirm_manager,
             ops_executor_registry,

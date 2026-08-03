@@ -453,31 +453,6 @@ CREATE TABLE IF NOT EXISTS `ops_dynamic_group_rule` (
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- ─── 文件版本 / 快照（Sprint 3 配置文件版本控制）──────────────
-CREATE TABLE IF NOT EXISTS `ops_file_version` (
-    `id` VARCHAR(60) PRIMARY KEY,
-    `server_id` VARCHAR(60) NOT NULL,
-    `file_path` VARCHAR(1000) NOT NULL,
-    `version` INTEGER NOT NULL,
-    `snapshot_id` VARCHAR(60) NOT NULL,
-    `size` INTEGER NOT NULL DEFAULT 0,
-    `checksum` VARCHAR(64),
-    `message` VARCHAR(500),
-    `created_by` VARCHAR(100) NOT NULL DEFAULT '',
-    `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS `idx_ops_file_version` ON `ops_file_version` (`server_id`, `file_path`, `version`);
-
-CREATE TABLE IF NOT EXISTS `ops_file_snapshot` (
-    `id` VARCHAR(60) PRIMARY KEY,
-    `server_id` VARCHAR(60) NOT NULL,
-    `file_path` VARCHAR(1000) NOT NULL,
-    `content` BLOB,                                   -- 文件内容（二进制）
-    `size` INTEGER NOT NULL DEFAULT 0,
-    `checksum` VARCHAR(64) NOT NULL DEFAULT '',
-    `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-
 -- ─── 报表（Sprint 3）──────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS `ops_report` (
     `id` VARCHAR(60) PRIMARY KEY,

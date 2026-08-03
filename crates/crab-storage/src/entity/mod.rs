@@ -445,37 +445,7 @@ pub struct OpsDynamicGroupRulePo {
     pub update_time: Option<String>,
 }
 
-// ─── Sprint 3: 文件版本 / 报表 / 状态日志 ────────────────────
-
-/// 文件版本记录 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsFileVersionPo {
-    pub id: String,
-    pub server_id: String,
-    pub file_path: String,
-    pub version: i64,
-    pub snapshot_id: String,
-    pub size: i64,
-    pub checksum: String,
-    pub message: String,
-    pub created_by: String,
-    pub created_at: Option<String>,
-}
-
-/// 文件快照内容 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsFileSnapshotPo {
-    pub id: String,
-    pub server_id: String,
-    pub file_path: String,
-    /// 文件内容（二进制，BLOB 存储）
-    pub content: Vec<u8>,
-    pub size: i64,
-    pub checksum: String,
-    pub created_at: Option<String>,
-}
+// ─── Sprint 3: 报表 / 状态日志 ───────────────────────────────
 
 /// 报表 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]

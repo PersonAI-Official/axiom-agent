@@ -235,54 +235,6 @@ export interface UpdateNotifyChannelPayload {
     silentPeriods?: string
 }
 
-/** 文件版本（与后端 FileVersionVo 一致） */
-export interface FileVersionVo {
-    id: string
-    serverId: string
-    filePath: string
-    version: number
-    snapshotId: string
-    size: number
-    checksum: string
-    message: string
-    createdBy: string
-    createdAt?: string
-}
-
-/** 文件快照请求 */
-export interface FileSnapshotRequest {
-    serverId: string
-    filePath: string
-    /** Base64 编码文件内容 */
-    contentBase64: string
-    message?: string
-    createdBy?: string
-}
-
-/** 文件 diff 请求 */
-export interface FileDiffRequest {
-    serverId: string
-    filePath: string
-    versionA: number
-    versionB: number
-}
-
-/** 文件 diff 结果 */
-export interface FileDiffResult {
-    versionA: number
-    versionB: number
-    diff: string
-    changed: boolean
-}
-
-/** 远程目录条目（与后端 OpsRemoteDirEntryVo 一致） */
-export interface OpsRemoteDirEntryVo {
-    name: string
-    entryType: string
-    size?: number | null
-    modifyTime?: string | null
-}
-
 /** 报表（与后端 ReportVo 一致） */
 export interface ReportVo {
     id: string
@@ -584,22 +536,6 @@ const ops = {
     },
     async serverUpdateNotifyChannels(id: string, channelIds: string[]) {
         return invokeCommand<boolean>('ops_server_update_notify_channels', { id, channelIds })
-    },
-    // ─── 文件版本控制（Sprint 3）───
-    async fileSnapshot(req: FileSnapshotRequest) {
-        return invokeCommand<FileVersionVo>('ops_file_snapshot', { req })
-    },
-    async fileHistory(serverId: string, filePath: string, limit?: number) {
-        return invokeCommand<FileVersionVo[]>('ops_file_history', { serverId, filePath, limit })
-    },
-    async fileDiff(req: FileDiffRequest) {
-        return invokeCommand<FileDiffResult>('ops_file_diff', { req })
-    },
-    async fileRollback(versionId: string, message?: string) {
-        return invokeCommand<FileVersionVo>('ops_file_rollback', { versionId, message })
-    },
-    async listRemoteDir(serverId: string, path: string) {
-        return invokeCommand<OpsRemoteDirEntryVo[]>('ops_list_remote_dir', { serverId, path })
     },
     // ─── 报表（Sprint 3）───
     async reportList(reportType: string, limit?: number) {

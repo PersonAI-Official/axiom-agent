@@ -44,10 +44,6 @@ const pageMeta: Record<DialogPage, { title: string; component: Component }> = {
         title: '文件备份',
         component: defineAsyncComponent(() => import('../pages/BackupPage.vue')),
     },
-    fileVersion: {
-        title: '配置版本',
-        component: defineAsyncComponent(() => import('../pages/FileVersionPage.vue')),
-    },
     reports: {
         title: '报表中心',
         component: defineAsyncComponent(() => import('../pages/ReportsPage.vue')),

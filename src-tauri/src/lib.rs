@@ -761,6 +761,7 @@ pub fn run() {
             commands::ops_file_version::ops_file_diff,
             commands::ops_file_version::ops_file_rollback,
             commands::ops_file_version::ops_list_remote_dir,
+            commands::ops_file_version::ops_read_remote_file,
             // 服务器运维模式 (ops: 报表与运营统计 Sprint 3)
             commands::ops_report::ops_report_list,
             commands::ops_report::ops_report_get,
@@ -872,8 +873,6 @@ mod migration_tests {
             "ops_prediction_result",
             "ops_server_group",
             "ops_dynamic_group_rule",
-            "ops_file_version",
-            "ops_file_snapshot",
             "ops_report",
             "ops_server_status_log",
             "skill",

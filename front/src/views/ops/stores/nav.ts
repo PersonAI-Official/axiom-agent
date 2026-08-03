@@ -11,7 +11,6 @@ export type OpsPage =
     | 'audit'
     | 'reports'
     | 'trends'
-    | 'fileVersion'
     | 'skill'
 
 const opsPages: OpsPage[] = [
@@ -23,7 +22,6 @@ const opsPages: OpsPage[] = [
     'audit',
     'reports',
     'trends',
-    'fileVersion',
     'skill',
 ]
 
