@@ -339,7 +339,7 @@ impl OpsMetricCollector {
     ) -> Result<(), String> {
         let result = self
             .ssh_connection_pool
-            .exec(&server.id, COLLECT_COMMAND)
+            .exec(&server.id, COLLECT_COMMAND, None)
             .await?;
         if result.exit_code != 0 {
             return Err(format!("采样命令执行失败 (exit={}): {}", result.exit_code, result.stderr));

@@ -187,6 +187,9 @@ pub struct GraphNodeVo {
     pub r#type: String,
     /// 原文回溯指针（可选）
     pub source_ref: Option<String>,
+    /// 节点扩展属性（可选，JSON 字符串）
+    #[serde(default)]
+    pub attributes: Option<String>,
 }
 
 /// 图谱边保存 DTO

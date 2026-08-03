@@ -4,7 +4,7 @@
 
 ## 6. Tauri 命令清单
 
-命令统一 `Res<T>` 响应包装，命名 snake_case，在 `lib.rs` 的 `generate_handler!` 宏中注册（共 131 个命令）。按功能分组如下：
+命令统一 `Res<T>` 响应包装，命名 snake_case，在 `lib.rs` 的 `generate_handler!` 宏中注册（共 138 个命令）。按功能分组如下：
 
 ### 6.1 系统配置（8 命令，commands/config.rs）
 
@@ -181,6 +181,20 @@
 | `select_directory` | 选择目录 |
 | `write_app_log` / `read_desktop_log` | 应用日志 |
 
+### 6.21 技能管理（7 命令，commands/skill.rs）
+
+| 命令 | 说明 |
+|------|------|
+| `page_skills` | 技能分页查询 |
+| `list_skills` | 全量技能列表（名称 + 描述） |
+| `get_skill_by_id` | 技能详情（含正文 SKILL.md 与资源文件清单） |
+| `create_skill` | 创建技能（名称 + 描述） |
+| `update_skill` | 更新技能基本信息 |
+| `update_skill_content` | 更新技能正文内容（SKILL.md） |
+| `delete_skill` | 删除技能及其资源 |
+
+> **注**：本地文件操作（`localFile` 分类）与本地脚本执行（`localExec` 分类）为智能体工具，由 src-tauri 侧 handler 内部处理，不暴露独立 Tauri 命令。
+
 ## 7. 前端对接设计
 
 ### 7.1 API 封装
@@ -193,6 +207,7 @@
 | schedule | `api/moudels/schedule.ts` | 定时任务命令 |
 | serverAuth | `api/moudels/serverAuth.ts` | 服务端认证命令 |
 | updater | `api/moudels/updater.ts` | 版本更新命令 |
+| skill | `api/moudels/skill.ts` | 技能管理命令（分页/列表/详情/创建/更新/删除） |
 
 ### 7.2 运维类型与元数据
 

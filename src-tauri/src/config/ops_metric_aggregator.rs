@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use chrono::Timelike;
+use chrono::{Timelike, Utc};
 
 use crab_storage::{
     OpsMetricDailyMapper, OpsMetricDailyPo, OpsMetricHourlyMapper, OpsMetricHourlyPo,
@@ -76,9 +76,12 @@ impl OpsMetricAggregator {
         }
     }
 
-    /// 聚合小时数据：上一完整小时 + 当前小时（部分），确保手动触发后能立即看到趋势
+    /// 聚合小时数据：上一完整小时 + 当前小时（部分），确保手动触发后能立即看到趋势。
+    ///
+    /// 时间基准用 UTC，与 `ops_server_metric.create_time`（SQLite CURRENT_TIMESTAMP = UTC）一致；
+    /// 若用本地时间（UTC+8）算窗口会超前于 UTC 采样时间，导致采样查询恒为空、hourly 永不写入。
     pub async fn aggregate_hourly(&self) -> crab_storage::Result<()> {
-        let now = chrono::Local::now().naive_local();
+        let now = Utc::now().naive_utc();
         let current_hour = now.date().and_hms_opt(now.hour(), 0, 0).unwrap();
         // 上一完整小时
         self.aggregate_hour_window(current_hour - chrono::Duration::hours(1))
@@ -142,10 +145,25 @@ impl OpsMetricAggregator {
         Ok(())
     }
 
-    /// 聚合上一完整日的数据：从 hourly 聚合到 daily
+    /// 聚合日级数据：上一完整日 + 当前日（部分），确保手动触发后能立即看到当日趋势。
+    ///
+    /// 时间基准用 UTC，与 hourly.hour（UTC）一致。原实现只聚合昨天，当天采样永远进不了
+    /// daily 表，导致趋势图表在新部署当天恒为空。
     pub async fn aggregate_daily(&self) -> crab_storage::Result<()> {
-        let now = chrono::Local::now().naive_local();
-        let day = now.date() - chrono::Duration::days(1);
+        let now = Utc::now().naive_utc();
+        // 上一完整日
+        self.aggregate_day_window(now.date() - chrono::Duration::days(1))
+            .await?;
+        // 当前日（部分，到当前时刻）
+        self.aggregate_day_window(now.date()).await?;
+        Ok(())
+    }
+
+    /// 聚合指定日窗口的 hourly 数据为一条 daily 记录
+    async fn aggregate_day_window(
+        &self,
+        day: chrono::NaiveDate,
+    ) -> crab_storage::Result<()> {
         let day_label = day.format("%Y-%m-%d").to_string();
         // hourly.hour 格式 'YYYY-MM-DD HH:00:00'，按日 BETWEEN 查询
         let from_hour = format!("{} 00:00:00", day_label);
@@ -183,15 +201,18 @@ impl OpsMetricAggregator {
         Ok(())
     }
 
-    /// 保留策略清理：hourly 保留 30 天，daily 保留 365 天
+    /// 保留策略清理：hourly 保留 30 天，daily 保留 365 天。
+    ///
+    /// 时间基准用 UTC，与 hourly.hour / daily.day（UTC）一致。
     pub async fn cleanup_retention(&self) -> crab_storage::Result<()> {
+        let now = Utc::now().naive_utc();
         // hourly 30 天
-        let hourly_cutoff = (chrono::Local::now().naive_local() - chrono::Duration::days(30))
+        let hourly_cutoff = (now - chrono::Duration::days(30))
             .format("%Y-%m-%d %H:00:00")
             .to_string();
         self.ops_metric_hourly_mapper.delete_before(&hourly_cutoff).await?;
         // daily 365 天
-        let daily_cutoff = (chrono::Local::now().naive_local() - chrono::Duration::days(365))
+        let daily_cutoff = (now - chrono::Duration::days(365))
             .format("%Y-%m-%d")
             .to_string();
         self.ops_metric_daily_mapper.delete_before(&daily_cutoff).await?;

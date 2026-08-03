@@ -754,14 +754,6 @@ pub fn run() {
             commands::ops_prediction::ops_prediction_run,
             commands::ops_prediction::ops_metric_aggregate_now,
             commands::ops_prediction::ops_analysis_capacity,
-            // 服务器运维模式 (ops: 文件版本控制 Sprint 3)
-            commands::ops_file_version::ops_file_snapshot,
-            commands::ops_file_version::ops_file_history,
-            commands::ops_file_version::ops_file_version_content,
-            commands::ops_file_version::ops_file_diff,
-            commands::ops_file_version::ops_file_rollback,
-            commands::ops_file_version::ops_list_remote_dir,
-            commands::ops_file_version::ops_read_remote_file,
             // 服务器运维模式 (ops: 报表与运营统计 Sprint 3)
             commands::ops_report::ops_report_list,
             commands::ops_report::ops_report_get,

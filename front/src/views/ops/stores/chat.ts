@@ -55,6 +55,25 @@ interface OpsCommandFinishedPayload {
     output?: string
 }
 
+/** ops_command_risk（风险判定结果，无论是否需要确认都推送） */
+interface OpsCommandRiskPayload {
+    executorId: string
+    command: string
+    intent: string
+    risk: RiskLevel
+    explanation: string
+    impact?: string
+}
+
+/** ops_command_progress（执行中每 3s 推送的进度输出 / 上传进度） */
+interface OpsCommandProgressPayload {
+    executorId: string
+    output?: string
+    bytesUploaded?: number
+    totalBytes?: number
+    percent?: number
+}
+
 /** agui-event 扁平 payload（AguiEvent #[serde(tag = "type")] camelCase） */
 type AguiPayload = Record<string, unknown>
 
@@ -77,6 +96,14 @@ function mapExecStatus(status: string): ExecStatus {
     default:
         return 'pending'
     }
+}
+
+/** 字节数格式化（KB/MB/GB） */
+function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 /** 后端会话时间（"YYYY-MM-DD HH:MM:SS"）→ 前端 ms */
@@ -292,7 +319,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
      * - 助手文本：TEXT_MESSAGE_START/CONTENT/END 合并为单条消息
      * - 思考：REASONING_START/END，纯思考占位在后续文本消息到来时合并（同 live 路径）
      * - 工具调用：TOOL_CALL_START/END 聚合到宿主消息
-     * - 命令审查卡：ops_command_pending/confirmed/cancelled/blocked/finished 重建卡片状态
+     * - 命令审查卡：ops_command_risk/progress/pending/confirmed/cancelled/blocked/finished 重建卡片状态
      *
      * 与 onAguiEvent 的区别：不设置 streaming/pending/isResponding 等运行态标志，
      * 所有消息均为终态；不触碰 live 路由表（byToolCallId 等），避免影响进行中的运行。
@@ -523,6 +550,50 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                     msg.result = {
                         output: strVal(p.output),
                         status: mapExecStatus(strVal(p.status)),
+                    }
+                }
+                break
+            }
+            case 'ops_command_risk': {
+                const executorId = strVal(p.executorId)
+                if (!executorId) break
+                let msg = commandByExecId.get(executorId)
+                if (!msg) {
+                    msg = {
+                        id: `risk-${executorId}`,
+                        role: 'agent',
+                        content: `风险判定：${strVal(p.explanation)}`,
+                        pending: true,
+                        ts: tsOf(p),
+                    }
+                    messages.push(msg)
+                    commandByExecId.set(executorId, msg)
+                }
+                msg.command = {
+                    text: strVal(p.command),
+                    risk: strVal(p.risk) as RiskLevel,
+                    intent: strVal(p.intent),
+                    explanation: strVal(p.explanation),
+                    impact: strVal(p.impact) || undefined,
+                    executorId,
+                }
+                break
+            }
+            case 'ops_command_progress': {
+                const executorId = strVal(p.executorId)
+                const msg = commandByExecId.get(executorId)
+                if (msg) {
+                    const output = strVal(p.output)
+                    const bytesUploaded = typeof p.bytesUploaded === 'number' ? p.bytesUploaded : undefined
+                    const totalBytes = typeof p.totalBytes === 'number' ? p.totalBytes : undefined
+                    if (output) {
+                        msg.result = { output, status: 'pending' }
+                    } else if (bytesUploaded !== undefined && totalBytes !== undefined) {
+                        const pct = typeof p.percent === 'number' ? p.percent : (totalBytes > 0 ? Math.round((bytesUploaded / totalBytes) * 100) : 0)
+                        msg.result = {
+                            output: `上传中 ${pct}% (${formatBytes(bytesUploaded)} / ${formatBytes(totalBytes)})`,
+                            status: 'pending',
+                        }
                     }
                 }
                 break
@@ -811,6 +882,54 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         session.updatedAt = Date.now()
     }
 
+    /** 风险判定结果（无论是否需要确认，都推送此事件以展示风险等级） */
+    function onCommandRisk(p: OpsCommandRiskPayload) {
+        const ref_ = byExecutorId.get(p.executorId)
+        const session = ref_ ? findSession(ref_.sessionId) : findSession(activeSessionId) ?? current.value
+        if (!session) return
+        let msg = ref_ ? findMessage(ref_) : undefined
+        if (!msg) {
+            msg = {
+                id: `risk-${p.executorId}`,
+                role: 'agent',
+                content: `风险判定：${p.explanation}`,
+                pending: true,
+                ts: Date.now(),
+            }
+            session.messages.push(msg)
+            byExecutorId.set(p.executorId, { sessionId: session.id, messageId: msg.id })
+        }
+        // 写入/更新命令卡片的风险信息（不改变 pending 状态）
+        msg.command = {
+            text: p.command,
+            risk: p.risk,
+            intent: p.intent,
+            explanation: p.explanation,
+            impact: p.impact,
+            executorId: p.executorId,
+        }
+        session.updatedAt = Date.now()
+    }
+
+    /** 执行中进度推送（每 3s 刷新输出 / 上传进度） */
+    function onCommandProgress(p: OpsCommandProgressPayload) {
+        const ref_ = byExecutorId.get(p.executorId)
+        const msg = ref_ ? findMessage(ref_) : undefined
+        if (!msg) return
+        // 保持 pending=true，仅更新输出/进度
+        if (typeof p.output === 'string' && p.output) {
+            // 脚本执行进度：直接替换为最新快照输出
+            msg.result = { output: p.output, status: 'pending' }
+        } else if (typeof p.bytesUploaded === 'number' && typeof p.totalBytes === 'number') {
+            // 文件上传进度
+            const pct = typeof p.percent === 'number' ? p.percent : (p.totalBytes > 0 ? Math.round((p.bytesUploaded / p.totalBytes) * 100) : 0)
+            msg.result = {
+                output: `上传中 ${pct}% (${formatBytes(p.bytesUploaded)} / ${formatBytes(p.totalBytes)})`,
+                status: 'pending',
+            }
+        }
+    }
+
     async function onCommandFinished(p: OpsCommandFinishedPayload) {
         const ref_ = byExecutorId.get(p.executorId)
         const msg = ref_ ? findMessage(ref_) : undefined
@@ -855,6 +974,12 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             ),
             await listen<OpsCommandBlockedPayload>('ops_command_blocked', (e) =>
                 onCommandBlocked(e.payload)
+            ),
+            await listen<OpsCommandRiskPayload>('ops_command_risk', (e) =>
+                onCommandRisk(e.payload)
+            ),
+            await listen<OpsCommandProgressPayload>('ops_command_progress', (e) =>
+                onCommandProgress(e.payload)
             ),
             await listen<OpsCommandFinishedPayload>('ops_command_finished', (e) => {
                 void onCommandFinished(e.payload)

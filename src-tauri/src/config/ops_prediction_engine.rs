@@ -92,7 +92,8 @@ impl OpsPredictionEngine {
             3650,
             DEFAULT_PREDICTION_RETENTION_DAYS,
         ).await;
-        let cutoff = (chrono::Local::now().naive_local() - chrono::Duration::days(retention_days))
+        // 时间基准用 UTC，与 create_time（CURRENT_TIMESTAMP = UTC）一致
+        let cutoff = (chrono::Utc::now().naive_utc() - chrono::Duration::days(retention_days))
             .format("%Y-%m-%d %H:%M:%S")
             .to_string();
         let deleted = self.ops_prediction_result_mapper.delete_before(&cutoff).await?;
@@ -117,7 +118,8 @@ impl OpsPredictionEngine {
     /// 全量预测：遍历全部服务器，对趋势型/波动型指标分别预测
     pub async fn predict_all(&self) -> crab_storage::Result<()> {
         let servers = self.ops_server_mapper.select_all().await?;
-        let today = chrono::Local::now().date_naive();
+        // 时间基准用 UTC，与 ops_metric_daily.day（UTC）一致
+        let today = chrono::Utc::now().date_naive();
         let from_day = (today - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
         let to_day = today.format("%Y-%m-%d").to_string();
         for srv in &servers {

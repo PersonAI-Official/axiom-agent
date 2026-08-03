@@ -236,7 +236,7 @@ pub async fn ops_quick_action_run(
     // 执行
     let result = state
         .ssh_connection_pool
-        .exec(&server_id, &command)
+        .exec(&server_id, &command, None)
         .await
         .map_err(AppError::Business)?;
 
@@ -275,7 +275,7 @@ pub async fn ops_quick_diagnose(
     let mut results = Vec::with_capacity(checks.len());
 
     for (name, command) in checks {
-        let result = state.ssh_connection_pool.exec(&server_id, command).await;
+        let result = state.ssh_connection_pool.exec(&server_id, command, None).await;
         match result {
             Ok(r) => {
                 let ok = r.exit_code == 0;

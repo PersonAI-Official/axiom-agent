@@ -409,6 +409,7 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             }),
             r#type: entity.r#type.unwrap_or_default(),
             source_ref: entity.source_ref,
+            attributes: entity.attributes,
         })
     }
 

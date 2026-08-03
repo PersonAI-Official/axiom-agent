@@ -31,11 +31,12 @@ pub use memory::{
     ShortChatRecordSaveDto, ShortChatRecordVo, UploadFileBo,
 };
 pub use ops::{
-    OpsAlertVo, OpsAuditBriefVo, OpsBackupHandler, OpsClusterOverviewVo, OpsExecAcceptedVo,
-    OpsExecHandler, OpsExecOutputVo, OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo,
-    OpsMonitorHandler, OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsServerAddDto,
-    OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsTestConnectionVo,
-    OpsTopConsumerVo,
+    LocalDirEntryVo, LocalExecAcceptedVo, LocalExecHandler, LocalExecOutputVo,
+    LocalExecRequestDto, LocalFileHandler, LocalGrepMatchVo, OpsAlertVo, OpsAuditBriefVo,
+    OpsBackupHandler, OpsClusterOverviewVo, OpsExecAcceptedVo, OpsExecHandler, OpsExecOutputVo,
+    OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo, OpsMonitorHandler,
+    OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsServerAddDto, OpsServerDetailVo,
+    OpsServerHandler, OpsServerVo, OpsTestConnectionVo, OpsTopConsumerVo,
 };
 pub use schedule::{ScheduleHandler, ScheduleTaskSaveDto, ScheduleTaskVo};
 pub use skill::{RemoteSkillVo, SkillDetailVo, SkillHandler, SkillSaveDto, SkillVo};

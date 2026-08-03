@@ -79,6 +79,7 @@ impl MemoryGraphHandler for MockMemoryGraphHandler {
             parent_id: None,
             r#type: "concept".to_string(),
             source_ref: None,
+            attributes: None,
         })
     }
     fn query_nodes(&self, _query: &memory::GraphQueryDto) -> Vec<memory::GraphNodeVo> {
@@ -89,6 +90,7 @@ impl MemoryGraphHandler for MockMemoryGraphHandler {
             parent_id: None,
             r#type: "concept".to_string(),
             source_ref: None,
+            attributes: None,
         }]
     }
     fn add_edge(&self, _edge: memory::GraphEdgeSaveDto) -> String { "mock-edge-id".to_string() }
@@ -200,6 +202,8 @@ pub fn build_mock_context() -> ToolBuildContext {
         ops_exec_handler: None,
         ops_file_handler: None,
         ops_backup_handler: None,
+        local_exec_handler: None,
+        local_file_handler: None,
         skill_handler: None,
         permission_map: HashMap::new(),
     }

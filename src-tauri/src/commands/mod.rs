@@ -9,7 +9,6 @@ pub mod relay;
 pub mod server_auth;
 pub mod backup;
 pub mod ops;
-pub mod ops_metric_aggregation;
 pub mod ops_notify;
 pub mod ops_prediction;
 pub mod ops_quick_action;

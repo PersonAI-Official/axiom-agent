@@ -8,12 +8,13 @@
 //! 直取密码/私钥（仅内存使用，不写日志）。
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+use crab_chatmodel::ToolOutputEmitter;
 use crab_storage::{OpsServerMapper, OpsServerPo};
 use serde::Serialize;
 use ssh2::{CheckResult, KnownHostFileKind, Session};
@@ -117,14 +118,22 @@ impl SshConnectionPool {
     }
 
     /// 在指定服务器上执行命令
-    pub async fn exec(&self, server_id: &str, command: &str) -> Result<SshExecResult, String> {
+    ///
+    /// `on_output` 可选：命令执行期间 stdout/stderr 增量实时回调（TOOL_CALL_CHUNK 通道），
+    /// 参数为 `(增量, 流类型)`，流类型约定 `stdout` / `stderr`。
+    pub async fn exec(
+        &self,
+        server_id: &str,
+        command: &str,
+        on_output: Option<ToolOutputEmitter>,
+    ) -> Result<SshExecResult, String> {
         let holder = self.get_or_connect(server_id).await?;
         let command = command.to_string();
         let started = Instant::now();
         let (stdout, stderr, exit_code) =
             tokio::task::spawn_blocking(move || {
                 let session = holder.session.lock().unwrap();
-                exec_on_session(&session, &command)
+                exec_on_session(&session, &command, on_output)
             })
             .await
             .map_err(|e| format!("SSH 执行任务异常: {e}"))??;
@@ -142,7 +151,7 @@ impl SshConnectionPool {
     pub async fn test_connection(&self, server_id: &str) -> Result<TestConnectionResult, String> {
         let started = Instant::now();
         match self
-            .exec(server_id, "uname -sm; cat /etc/os-release 2>/dev/null")
+            .exec(server_id, "uname -sm; cat /etc/os-release 2>/dev/null", None)
             .await
         {
             Ok(result) if result.exit_code == 0 => {
@@ -173,6 +182,56 @@ impl SshConnectionPool {
     pub async fn disconnect(&self, server_id: &str) {
         let mut sessions = self.sessions.lock().await;
         sessions.remove(server_id);
+    }
+
+    /// 通过 SFTP 上传本地文件到远程服务器
+    ///
+    /// 同步阻塞执行（内部 `spawn_blocking`），通过 `progress` 回调上报已传输字节数与总字节数。
+    pub async fn upload_file(
+        &self,
+        server_id: &str,
+        local_path: &str,
+        remote_path: &str,
+        progress: Option<Arc<dyn Fn(u64, u64) + Send + Sync>>,
+    ) -> Result<(), String> {
+        let holder = self.get_or_connect(server_id).await?;
+        let local_path = local_path.to_string();
+        let remote_path = remote_path.to_string();
+        tokio::task::spawn_blocking(move || {
+            let session = holder.session.lock().unwrap();
+            let sftp = session
+                .sftp()
+                .map_err(|e| format!("创建 SFTP 通道失败: {e}"))?;
+            let mut file = sftp
+                .open_mode(
+                    std::path::Path::new(&remote_path),
+                    ssh2::OpenFlags::CREATE | ssh2::OpenFlags::WRITE | ssh2::OpenFlags::TRUNCATE,
+                    0o644,
+                    ssh2::OpenType::File,
+                )
+                .map_err(|e| format!("打开远程文件失败 {remote_path}: {e}"))?;
+
+            let local_data = std::fs::read(&local_path)
+                .map_err(|e| format!("读取本地文件失败 {local_path}: {e}"))?;
+            let total = local_data.len() as u64;
+
+            // 分块写入（64KB / 块），每块后回调进度
+            const CHUNK: usize = 64 * 1024;
+            let mut sent: u64 = 0;
+            for chunk in local_data.chunks(CHUNK) {
+                file.write_all(chunk)
+                    .map_err(|e| format!("写入远程文件失败: {e}"))?;
+                sent += chunk.len() as u64;
+                if let Some(ref cb) = progress {
+                    cb(sent, total);
+                }
+            }
+            file.flush().map_err(|e| format!("刷新远程文件失败: {e}"))?;
+            *holder.last_used.lock().unwrap() = Instant::now();
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|e| format!("SFTP 上传任务异常: {e}"))?
     }
 
     /// 断开全部连接
@@ -272,21 +331,52 @@ fn establish_session(
 }
 
 /// 在已建立的会话上执行命令（阻塞，须在 spawn_blocking 中调用）
-fn exec_on_session(session: &Session, command: &str) -> Result<(String, String, i32), String> {
+///
+/// stdout/stderr 逐块读取并实时回调增量（`on_output` 为 None 时静默），
+/// 返回完整输出与退出码。
+fn exec_on_session(
+    session: &Session,
+    command: &str,
+    on_output: Option<ToolOutputEmitter>,
+) -> Result<(String, String, i32), String> {
     let mut channel = session
         .channel_session()
         .map_err(|e| format!("打开 SSH 通道失败: {e}"))?;
     channel.exec(command).map_err(|e| format!("命令下发失败: {e}"))?;
 
     let mut stdout = String::new();
-    channel
-        .read_to_string(&mut stdout)
-        .map_err(|e| format!("读取 stdout 失败: {e}"))?;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = channel
+            .read(&mut buf)
+            .map_err(|e| format!("读取 stdout 失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&buf[..n]).to_string();
+        stdout.push_str(&text);
+        if let Some(cb) = &on_output {
+            cb(&text, "stdout");
+        }
+    }
+
     let mut stderr = String::new();
-    channel
-        .stderr()
-        .read_to_string(&mut stderr)
-        .map_err(|e| format!("读取 stderr 失败: {e}"))?;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = channel
+            .stderr()
+            .read(&mut buf)
+            .map_err(|e| format!("读取 stderr 失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&buf[..n]).to_string();
+        stderr.push_str(&text);
+        if let Some(cb) = &on_output {
+            cb(&text, "stderr");
+        }
+    }
+
     channel.wait_close().map_err(|e| format!("通道关闭失败: {e}"))?;
     let exit_code = channel.exit_status().unwrap_or(-1);
     Ok((stdout, stderr, exit_code))

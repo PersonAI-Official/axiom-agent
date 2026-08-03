@@ -114,6 +114,7 @@ mod tests {
             parent_id: None,
             r#type: "t".to_string(),
             source_ref: None,
+            attributes: None,
         }
     }
 

@@ -411,9 +411,21 @@ fn ensure_workspace_node(
     node_id
 }
 
-/// 判断图谱节点是否对应指定工作空间：路径已知时以内容（路径）为稳定标识（工作空间可能重命名导致名称漂移），
-/// 路径未知时退化为名称匹配
+/// 判断图谱节点是否对应指定工作空间：
+/// 优先用节点 attributes 中的 workspaceId 匹配（最稳定的标识符，不受路径/名称变更影响），
+/// workspaceId 不可用时退化为路径匹配（工作空间可能重命名导致名称漂移），
+/// 路径未知时再退化为名称匹配
 fn workspace_node_matches(node: &GraphNodeVo, workspace: &WorkspaceInfoVo) -> bool {
+    if !workspace.id.is_empty() {
+        if let Some(node_ws_id) = node
+            .attributes
+            .as_deref()
+            .and_then(|a| serde_json::from_str::<serde_json::Value>(a).ok())
+            .and_then(|v| v.get("workspaceId").and_then(|w| w.as_str()).map(String::from))
+        {
+            return node_ws_id == workspace.id;
+        }
+    }
     match &workspace.absolute_path {
         Some(path) => node.content == *path,
         None => node.name == workspace.name,
@@ -537,6 +549,7 @@ mod tests {
                 parent_id: None,
                 r#type: node.r#type,
                 source_ref: node.source_ref,
+                attributes: node.attributes,
             });
             id
         }
@@ -703,6 +716,32 @@ mod tests {
         };
         save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &renamed);
 
+        assert_eq!(graph.node_count(), count_after_first + 1);
+        let workspace_nodes = graph
+            .nodes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| n.r#type == DIALOGUE_WORKSPACE_NODE_TYPE)
+            .count();
+        assert_eq!(workspace_nodes, 1);
+    }
+
+    #[test]
+    fn workspace_node_reused_after_path_change() {
+        let graph = MockGraphHandler::default();
+        let records = vec![make_record("对话内容")];
+        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace());
+        let count_after_first = graph.node_count();
+
+        // 模拟用户修改工作空间路径：id 与名称不变，仅路径变更
+        let path_changed = WorkspaceInfoVo {
+            absolute_path: Some("/data/ws-b-new".to_string()),
+            ..make_workspace()
+        };
+        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &path_changed);
+
+        // workspaceId 一致应复用既有节点，不重复创建
         assert_eq!(graph.node_count(), count_after_first + 1);
         let workspace_nodes = graph
             .nodes

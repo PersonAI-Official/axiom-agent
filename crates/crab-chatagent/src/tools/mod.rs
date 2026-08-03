@@ -16,12 +16,14 @@ use crab_reactmodel::{ToolCategory, ToolDefinition, ToolPermissionType};
 use serde_json::Value;
 
 use crate::handler::{
-    EmbeddingProvider, MemoryGraphHandler, MemoryOriHandler, OpsBackupHandler, OpsExecHandler,
-    OpsFileHandler, OpsMonitorHandler, OpsServerHandler, ScheduleHandler,
-    SubAgentChatHandler, SubAgentHandler,
+    EmbeddingProvider, LocalExecHandler, LocalFileHandler, MemoryGraphHandler, MemoryOriHandler,
+    OpsBackupHandler, OpsExecHandler, OpsFileHandler, OpsMonitorHandler, OpsServerHandler,
+    ScheduleHandler, SubAgentChatHandler, SubAgentHandler,
 };
 
 pub mod graph;
+pub mod local_exec;
+pub mod local_file;
 pub mod ops_backup;
 pub mod ops_exec;
 pub mod ops_file;
@@ -40,6 +42,11 @@ pub use ops_exec::{ExecCommandTool, GetExecOutputTool, StopExecTool};
 pub use ops_file::{
     DeleteRemoteFileTool, ListRemoteDirTool, QueryLogsTool, ReadRemoteFileTool,
     WriteRemoteFileTool,
+};
+pub use local_exec::{GetLocalExecOutputTool, LocalExecCommandTool, StopLocalExecTool};
+pub use local_file::{
+    DeleteLocalFileTool, ListLocalDirTool, LocalGrepTool, ReadLocalFileTool, UploadLocalFileTool,
+    WriteLocalFileTool,
 };
 pub use ops_monitor::{GetClusterOverviewTool, ListAlertsTool, QueryMetricsTool, ReportAlertTool};
 pub use ops_server::{
@@ -125,6 +132,18 @@ impl ToolCategoryType {
         description: "查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（listRemoteBackups, getRemoteBackupContent, restoreRemoteBackup）",
     };
 
+    pub const LOCAL_EXEC: Self = Self {
+        category_id: "localExec",
+        display_name: "本地执行",
+        description: "在本机执行/停止 shell 命令并获取输出；所有命令经五级风险分级与人工确认流，全部写入审计（localExecCommand, getLocalExecOutput, stopLocalExec）",
+    };
+
+    pub const LOCAL_FILE: Self = Self {
+        category_id: "localFile",
+        display_name: "本地文件",
+        description: "读取本地文件、列出本地目录、写入/删除本地文件、搜索文件内容、上传本地文件到远程服务器；写删前自动备份原文件（readLocalFile, listLocalDir, writeLocalFile, deleteLocalFile, localGrep, uploadLocalFile）",
+    };
+
     pub const SKILL_READ: Self = Self {
         category_id: "skillRead",
         display_name: "技能读取",
@@ -144,6 +163,8 @@ impl ToolCategoryType {
         Self::OPS_EXEC,
         Self::OPS_FILE,
         Self::OPS_BACKUP,
+        Self::LOCAL_EXEC,
+        Self::LOCAL_FILE,
         Self::GRAPH_READ,
         Self::SUB_AGENT_WORK,
         Self::SCHEDULE_TASK_MANAGER,
@@ -159,6 +180,8 @@ impl ToolCategoryType {
             "exec" => 3,
             "file" => 4,
             "backup" => 5,
+            "localExec" => 6,
+            "localFile" => 6,
             "graphRead" => 7,
             "subAgentWork" => 8,
             "scheduleTaskManager" => 9,
@@ -179,6 +202,8 @@ impl ToolCategoryType {
         "exec",
         "file",
         "backup",
+        "localExec",
+        "localFile",
     ];
 }
 
@@ -266,6 +291,10 @@ pub struct ToolBuildContext {
     pub ops_file_handler: Option<Arc<dyn OpsFileHandler>>,
     /// 远程备份处理器（可选，运维模式备份管理工具）
     pub ops_backup_handler: Option<Arc<dyn OpsBackupHandler>>,
+    /// 本地执行处理器（可选，本地脚本执行工具）
+    pub local_exec_handler: Option<Arc<dyn LocalExecHandler>>,
+    /// 本地文件处理器（可选，本地文件操作工具）
+    pub local_file_handler: Option<Arc<dyn LocalFileHandler>>,
     /// 技能处理器（可选，技能管理工具）
     pub skill_handler: Option<Arc<dyn crate::handler::SkillHandler>>,
     /// 工具权限配置 Map
@@ -327,6 +356,24 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         categories.push(build_category(
             &ToolCategoryType::OPS_BACKUP,
             ops_backup::build_ops_backup_tools(ctx),
+            permission_map,
+        ));
+    }
+
+    // 本地执行工具
+    if ctx.local_exec_handler.is_some() {
+        categories.push(build_category(
+            &ToolCategoryType::LOCAL_EXEC,
+            local_exec::build_local_exec_tools(ctx),
+            permission_map,
+        ));
+    }
+
+    // 本地文件工具
+    if ctx.local_file_handler.is_some() {
+        categories.push(build_category(
+            &ToolCategoryType::LOCAL_FILE,
+            local_file::build_local_file_tools(ctx),
             permission_map,
         ));
     }
@@ -517,6 +564,29 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "listRemoteBackups", description: "查询远程文件备份历史（变更类型/时间/累计修改次数）；回答「这个文件之前改过吗、改过几次」类问题时使用" },
                 ToolMeta { name: "getRemoteBackupContent", description: "读取指定备份版本的内容（old = 变更前，new = 变更后；超过 200 行截断）" },
                 ToolMeta { name: "restoreRemoteBackup", description: "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆），经 4.5 人工确认流执行" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "localExec",
+            category_name: "本地执行",
+            description: "在本机执行/停止 shell 命令并获取输出；所有命令经五级风险分级与人工确认流，全部写入审计（localExecCommand, getLocalExecOutput, stopLocalExec）",
+            tools: vec![
+                ToolMeta { name: "localExecCommand", description: "在本机执行 shell 命令（用于本地打包、构建、文件操作等）；每条命令执行前必经 low 档模型生成命令解释与五级危险等级并展示在命令审查卡：非常危险直接拦截；其余所有等级（含无风险）一律经用户人工确认后才执行。设置 asyncMode=true 时立即返回 executorId 不等待完成；同步执行时每 3s 推送进度输出到页面，执行超过约 2 分钟转入后台并返回 executorId" },
+                ToolMeta { name: "getLocalExecOutput", description: "获取本地后台执行中/已完成命令的输出" },
+                ToolMeta { name: "stopLocalExec", description: "停止指定本地后台执行中的命令" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "localFile",
+            category_name: "本地文件",
+            description: "读取本地文件、列出本地目录、写入/删除本地文件、搜索文件内容、上传本地文件到远程服务器；写删前自动备份原文件（readLocalFile, listLocalDir, writeLocalFile, deleteLocalFile, localGrep, uploadLocalFile）",
+            tools: vec![
+                ToolMeta { name: "readLocalFile", description: "读取本地文本文件内容（单次最大返回 64KB，超出截断）" },
+                ToolMeta { name: "listLocalDir", description: "列出本地目录内容（名称/类型/大小/修改时间）" },
+                ToolMeta { name: "writeLocalFile", description: "写入本地文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件，备份失败中止写入；经人工确认流执行" },
+                ToolMeta { name: "deleteLocalFile", description: "删除本地单个文件（目录删除走 localExecCommand）；删除前自动备份原文件，备份失败中止删除；经人工确认流执行" },
+                ToolMeta { name: "localGrep", description: "在本地目录中递归搜索文件内容（大小写不敏感），返回包含关键字的文件路径、行号与行内容" },
+                ToolMeta { name: "uploadLocalFile", description: "通过 SFTP 上传本地文件到远程服务器；经五级风险判定与人工确认流后执行，同步等待完成但每 3s 推送上传进度到页面" },
             ],
         },
         ToolCategoryMeta {

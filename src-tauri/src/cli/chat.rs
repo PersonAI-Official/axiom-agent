@@ -459,6 +459,8 @@ async fn build_and_run_agent_cli(
         ops_exec_handler: ops_handlers.as_ref().map(|h| h.exec_handler()),
         ops_file_handler: ops_handlers.as_ref().map(|h| h.file_handler()),
         ops_backup_handler: ops_handlers.as_ref().map(|h| h.backup_handler()),
+        local_exec_handler: ops_handlers.as_ref().map(|h| h.local_exec_handler()),
+        local_file_handler: ops_handlers.as_ref().map(|h| h.local_file_handler()),
         skill_handler: None,
         permission_map: permissions_map.clone(),
     };

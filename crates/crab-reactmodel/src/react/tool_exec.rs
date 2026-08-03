@@ -611,14 +611,64 @@ async fn handle_load_tool_category_tools_static(
         category.name.trim()
     };
 
-    if newly_loaded.is_empty() {
-        CommonToolRunResponse::success(format!("分类 {} 的工具此前已全部加载，无新增工具", resolved_id))
+    let message = if newly_loaded.is_empty() {
+        format!("分类 {} 的工具此前已全部加载，无新增工具", resolved_id)
     } else {
-        CommonToolRunResponse::success(format!(
+        format!(
             "已加载分类 {} 下工具：{}",
             resolved_id,
             newly_loaded.join(", ")
-        ))
+        )
+    };
+
+    // 本地执行分类：附加当前执行环境信息，避免首次命令语法错误
+    let message = if normalized == "localExec" {
+        format!("{}\n\n{}", message, local_exec_env_info())
+    } else {
+        message
+    };
+
+    CommonToolRunResponse::success(message)
+}
+
+/// 获取本地执行环境信息（OS、架构、Shell 语法提示、当前目录）
+fn local_exec_env_info() -> String {
+    let os = if cfg!(target_os = "windows") {
+        "Windows"
+    } else if cfg!(target_os = "linux") {
+        "Linux"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        std::env::consts::OS
+    };
+    let arch = std::env::consts::ARCH;
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "(未知)".to_string());
+
+    if cfg!(target_os = "windows") {
+        format!(
+            "当前执行环境:\n\
+             - 操作系统: {}\n\
+             - 架构: {}\n\
+             - Shell: PowerShell（请使用 PowerShell 语法）\n\
+             - 当前目录: {}\n\
+             - 语法提示: 环境变量用 $env:NAME；路径分隔用 \\ 或 /；\
+             命令链接用 ; 而非 &&；列出文件用 Get-ChildItem 或 dir",
+            os, arch, cwd
+        )
+    } else {
+        format!(
+            "当前执行环境:\n\
+             - 操作系统: {}\n\
+             - 架构: {}\n\
+             - Shell: sh（请使用 bash/sh 语法）\n\
+             - 当前目录: {}\n\
+             - 语法提示: 环境变量用 $NAME；路径分隔用 /；\
+             命令链接用 && 或 ;；列出文件用 ls",
+            os, arch, cwd
+        )
     }
 }
 

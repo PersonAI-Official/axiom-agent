@@ -1701,6 +1701,7 @@ mod tests {
             search_context_handler: None,
             long_memory_handler: None,
             ontology_handler: None,
+            skill_refiner_handler: None,
             active_agents: Arc::new(ActiveSubAgentRegistry::default()),
             maintenance_task: Arc::new(Mutex::new(None)),
             handler_context: Arc::new(MockHandlerContext {

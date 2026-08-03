@@ -19,6 +19,9 @@ use tokio::sync::Mutex;
 use crate::config::AppState;
 use crate::error::AppError;
 
+/// 产品编码（服务端按此查询对应产品的最新版本）
+pub const PRODUCT_CODE: &str = "axiom-agent";
+
 /// 更新状态变更事件名
 pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
 
@@ -137,7 +140,10 @@ pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
 
     let context = AuthorizedClientContext::new().with_token(&token);
     let client = VersionClient::new(&server_url)?;
-    let latest = match client.latest(&context).await {
+    let latest = match client
+        .latest_with_product_code(&context, Some(PRODUCT_CODE))
+        .await
+    {
         Ok(latest) => latest,
         Err(ServerApiError::Business { code: 404, .. }) => return Ok(UpdateStatus::UpToDate),
         Err(e) => return Err(AppError::from(e)),
