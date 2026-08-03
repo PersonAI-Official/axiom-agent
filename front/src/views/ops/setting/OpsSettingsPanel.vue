@@ -166,6 +166,21 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
             <el-form-item>
                 <template #label>
+                    <span>预测结果保留天数</span>
+                    <el-tooltip content="预测结果数据的保留天数，超过后自动清理，默认 90。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsPredictionRetentionDays"
+                    :min="1"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsPredictionRetentionDays', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
                     <span>告警排查防抖窗口（分钟）</span>
                     <el-tooltip content="告警自动排查的防抖窗口时间（分钟），同一主机在该窗口内仅触发一次排查，默认 30。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>

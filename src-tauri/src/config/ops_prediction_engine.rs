@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crab_storage::{
     OpsAlertMapper, OpsAlertPo, OpsMetricDailyMapper, OpsMetricDailyPo, OpsMetricHourlyMapper,
     OpsPredictionResultMapper, OpsPredictionResultPo, OpsServerMapper, OpsServerPo,
+    SystemConfigMapper,
 };
 
 /// 趋势型指标（线性回归预测耗尽天数）
@@ -26,6 +27,8 @@ const DISK_FULL_THRESHOLD: f64 = 100.0;
 const MIN_HISTORY_DAYS: usize = 7;
 /// 预测告警去重窗口（分钟）：结论未显著变化时不重复告警
 const PREDICT_ALERT_DEDUP_MIN: i64 = 1440;
+/// 预测结果默认保留天数
+const DEFAULT_PREDICTION_RETENTION_DAYS: i64 = 90;
 
 /// 智能预测引擎
 pub struct OpsPredictionEngine {
@@ -34,6 +37,7 @@ pub struct OpsPredictionEngine {
     ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
     ops_prediction_result_mapper: Arc<dyn OpsPredictionResultMapper>,
     ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+    system_config_mapper: Arc<dyn SystemConfigMapper>,
 }
 
 impl OpsPredictionEngine {
@@ -43,6 +47,7 @@ impl OpsPredictionEngine {
         ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
         ops_prediction_result_mapper: Arc<dyn OpsPredictionResultMapper>,
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+        system_config_mapper: Arc<dyn SystemConfigMapper>,
     ) -> Self {
         Self {
             ops_server_mapper,
@@ -50,6 +55,7 @@ impl OpsPredictionEngine {
             ops_metric_hourly_mapper,
             ops_prediction_result_mapper,
             ops_alert_mapper,
+            system_config_mapper,
         }
     }
 
@@ -60,6 +66,9 @@ impl OpsPredictionEngine {
         if let Err(e) = self.predict_all().await {
             tracing::warn!(error = %e, "[ops] 启动预测失败");
         }
+        if let Err(e) = self.cleanup_retention().await {
+            tracing::warn!(error = %e, "[ops] 启动预测结果保留清理失败");
+        }
         // 每天一次
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(86400));
         loop {
@@ -68,7 +77,41 @@ impl OpsPredictionEngine {
                 Ok(()) => tracing::info!("[ops] 周期预测完成"),
                 Err(e) => tracing::warn!(error = %e, "[ops] 周期预测失败"),
             }
+            match self.cleanup_retention().await {
+                Ok(()) => tracing::info!("[ops] 预测结果保留清理完成"),
+                Err(e) => tracing::warn!(error = %e, "[ops] 预测结果保留清理失败"),
+            }
         }
+    }
+
+    /// 保留策略清理：读取 system_config 中的 opsPredictionRetentionDays，删除超过该天数的旧预测结果
+    pub async fn cleanup_retention(&self) -> crab_storage::Result<()> {
+        let retention_days = self.read_i64_config(
+            "opsPredictionRetentionDays",
+            1,
+            3650,
+            DEFAULT_PREDICTION_RETENTION_DAYS,
+        ).await;
+        let cutoff = (chrono::Local::now().naive_local() - chrono::Duration::days(retention_days))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let deleted = self.ops_prediction_result_mapper.delete_before(&cutoff).await?;
+        if deleted > 0 {
+            tracing::info!(deleted, retention_days, "[ops] 预测结果保留清理：删除 {} 条过期记录", deleted);
+        }
+        Ok(())
+    }
+
+    async fn read_i64_config(&self, key: &str, min: i64, max: i64, default: i64) -> i64 {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&v| (min..=max).contains(&v))
+            .unwrap_or(default)
     }
 
     /// 全量预测：遍历全部服务器，对趋势型/波动型指标分别预测

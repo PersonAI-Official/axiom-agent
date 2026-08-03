@@ -295,6 +295,7 @@ impl AppState {
             ops_metric_hourly_mapper.clone(),
             ops_prediction_result_mapper.clone(),
             ops_alert_mapper.clone(),
+            system_config_mapper.clone(),
         ));
         let ops_report_engine = Arc::new(OpsReportEngine::new(
             ops_server_mapper.clone(),

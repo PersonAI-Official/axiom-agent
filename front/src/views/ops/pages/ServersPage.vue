@@ -776,7 +776,7 @@ async function removeQuickAction(a: QuickAction) {
     </Modal>
 
     <!-- 快捷操作执行结果抽屉 -->
-    <Drawer :open="resultOpen" :title="resultTitle" width="480px" @close="resultOpen = false">
+    <Drawer :open="resultOpen" :title="resultTitle" width="640px" @close="resultOpen = false">
       <div class="result-stack">
         <!-- 加载中 -->
         <div v-if="quickRunning" class="result-loading">

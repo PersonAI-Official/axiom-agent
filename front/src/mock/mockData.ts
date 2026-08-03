@@ -33,6 +33,7 @@ export const mockConfigList = [
     { id: '34', configKey: 'opsAlertDiskThreshold', configValue: '85' },
     { id: '35', configKey: 'opsAlertOfflineFailCount', configValue: '3' },
     { id: '36', configKey: 'opsMetricRetentionHours', configValue: '24' },
+    { id: '44', configKey: 'opsPredictionRetentionDays', configValue: '90' },
     { id: '37', configKey: 'opsAnalyzeDebounceMin', configValue: '30' },
     { id: '38', configKey: 'opsAnalyzeConcurrency', configValue: '2' },
     { id: '39', configKey: 'soulContent', configValue: '' },

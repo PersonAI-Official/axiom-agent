@@ -193,18 +193,20 @@ fn read_desktop_log() -> Result<String, String> {
 /// 在 `DbPool::initialize` 中于扩展（sqlite-vec/libsimple）加载完成后执行——
 /// 首启的 init.sql 含 FTS5 分词器虚拟表，必须在 libsimple 加载之后执行。
 ///
-/// 纯运维（ops）模式仅支持全新数据目录：单一基线 `V1_1_2__init.sql`
-/// 包含全部表结构与种子数据，不提供历史版本升级路径。
+/// 单一基线 `V1_1_2_20260416__init.sql` 包含全部表结构与种子数据（含运维增强 + 技能表）。
+/// 新库执行完整建表 + 种子；老库幂等执行（CREATE TABLE IF NOT EXISTS + INSERT OR IGNORE）。
 pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
     let table_count: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='system_config'",
         [],
         |row| row.get(0),
     )?;
+    let is_fresh = table_count == 0;
 
-    if table_count == 0 {
-        let init_sql = include_str!("../../migrations/V1_1_2_20260416__init.sql");
-        conn.execute_batch(init_sql)?;
+    // 执行基线 SQL（新库建表+种子，老库幂等补表）
+    let init_sql = include_str!("../../migrations/V1_1_2_20260416__init.sql");
+    conn.execute_batch(init_sql)?;
+    if is_fresh {
         app_log("数据库表结构初始化完成");
         init_system_id(conn)?;
         conn.execute_batch("PRAGMA user_version = 12")?;
@@ -214,16 +216,6 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 存量库幂等补列（init.sql 为单一基线，新增字段在此对老库生效）
     ensure_column(conn, "ops_chat_session", "archived", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "ops_chat_session", "is_favorite", "INTEGER NOT NULL DEFAULT 0")?;
-
-    // Sprint 1~3 运维增强：11 张新表（新库/老库均幂等执行）
-    let enhance_sql = include_str!("../../migrations/V1_1_3__ops_enhance.sql");
-    conn.execute_batch(enhance_sql)?;
-
-    // 技能管理表结构（skill / skill_fts / skill_resource / skill_vec）
-    let skills_sql = include_str!("../../migrations/V1_1_4__skills.sql");
-    conn.execute_batch(skills_sql)?;
-
-    // 存量库幂等补列（ops_server / ops_alert 新增字段）
     ensure_column(conn, "ops_server", "group_id", "VARCHAR(60) NOT NULL DEFAULT ''")?;
     ensure_column(conn, "ops_server", "env", "VARCHAR(20) NOT NULL DEFAULT 'unknown'")?;
     ensure_column(conn, "ops_server", "notify_channel_ids", "TEXT NOT NULL DEFAULT ''")?;
@@ -873,6 +865,21 @@ mod migration_tests {
             "ops_alert",
             "ops_chat_session",
             "ops_audit_log",
+            "ops_notify_channel",
+            "ops_notify_log",
+            "ops_metric_hourly",
+            "ops_metric_daily",
+            "ops_prediction_result",
+            "ops_server_group",
+            "ops_dynamic_group_rule",
+            "ops_file_version",
+            "ops_file_snapshot",
+            "ops_report",
+            "ops_server_status_log",
+            "skill",
+            "skill_fts",
+            "skill_resource",
+            "skill_vec",
         ] {
             let n: i64 = conn
                 .query_row(

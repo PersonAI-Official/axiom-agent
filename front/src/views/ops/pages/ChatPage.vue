@@ -31,7 +31,7 @@ import type { ChatAttachment } from '../types'
 const quickTemplates: QuickTemplate[] = [
     { id: 'q1', label: '磁盘占用', prompt: '查看磁盘占用情况', risk: 'safe' },
     { id: 'q2', label: '内存状态', prompt: '看一下内存使用情况', risk: 'safe' },
-    { id: 'q3', label: '重启 Nginx', prompt: '重启 nginx 服务', risk: 'high' },
+    { id: 'q3', label: 'CPU 占用', prompt: '查看 CPU 占用情况', risk: 'safe' },
     { id: 'q4', label: '查慢日志', prompt: '检查最近的慢查询日志', risk: 'safe' },
     { id: 'q5', label: '清理日志', prompt: '清理 7 天前的日志文件', risk: 'high' },
     { id: 'q6', label: '进程 TOP', prompt: '查看 CPU 占用最高的进程', risk: 'safe' },
@@ -464,7 +464,7 @@ onMounted(() => {
             v-model="input"
             rows="2"
             class="chat-textarea"
-            placeholder="描述你要执行的操作，如「重启 nginx」「看一下磁盘占用」…"
+            placeholder="描述你要执行的操作，如「看一下 CPU 占用」「看一下磁盘占用」…"
             @keydown.enter.exact.prevent="send()"
             @paste="onPaste"
           />

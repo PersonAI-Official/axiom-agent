@@ -35,6 +35,7 @@ export type SettingsForm = {
     opsAlertOfflineFailCount: number
     opsCollectIntervalSec: number
     opsMetricRetentionHours: number
+    opsPredictionRetentionDays: number
     opsAnalyzeDebounceMin: number
     opsAnalyzeConcurrency: number
     opsScriptConfirmLevel: string
@@ -80,6 +81,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertOfflineFailCount: 3,
         opsCollectIntervalSec: 60,
         opsMetricRetentionHours: 24,
+        opsPredictionRetentionDays: 90,
         opsAnalyzeDebounceMin: 30,
         opsAnalyzeConcurrency: 2,
         opsScriptConfirmLevel: 'low',
@@ -251,6 +253,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsAlertOfflineFailCount: Number(configMap['opsAlertOfflineFailCount']) || 3,
                 opsCollectIntervalSec: Number(configMap['opsCollectIntervalSec']) || 60,
                 opsMetricRetentionHours: Number(configMap['opsMetricRetentionHours']) || 24,
+                opsPredictionRetentionDays: Number(configMap['opsPredictionRetentionDays']) || 90,
                 opsAnalyzeDebounceMin: Number(configMap['opsAnalyzeDebounceMin']) || 30,
                 opsAnalyzeConcurrency: Number(configMap['opsAnalyzeConcurrency']) || 2,
                 opsScriptConfirmLevel: configMap['opsScriptConfirmLevel'] || 'low',
@@ -345,6 +348,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     ElMessage.warning('指标明细保留时长必须大于 0')
                     return
                 }
+                if (!settingsForm.value.opsPredictionRetentionDays || settingsForm.value.opsPredictionRetentionDays < 1) {
+                    ElMessage.warning('预测结果保留天数必须大于 0')
+                    return
+                }
                 if (!settingsForm.value.opsAnalyzeDebounceMin || settingsForm.value.opsAnalyzeDebounceMin < 1) {
                     ElMessage.warning('告警排查防抖窗口必须大于 0')
                     return
@@ -422,6 +429,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsAlertOfflineFailCount: settingsForm.value.opsAlertOfflineFailCount,
                     opsCollectIntervalSec: settingsForm.value.opsCollectIntervalSec,
                     opsMetricRetentionHours: settingsForm.value.opsMetricRetentionHours,
+                    opsPredictionRetentionDays: settingsForm.value.opsPredictionRetentionDays,
                     opsAnalyzeDebounceMin: settingsForm.value.opsAnalyzeDebounceMin,
                     opsAnalyzeConcurrency: settingsForm.value.opsAnalyzeConcurrency,
                     opsScriptConfirmLevel: settingsForm.value.opsScriptConfirmLevel,

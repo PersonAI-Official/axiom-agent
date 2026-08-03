@@ -65,7 +65,7 @@ async function startDownload() {
 <template>
     <div class="about-section">
         <div class="about-header">
-            <img src="/logo.png" alt="Axiom-agent Logo" class="about-logo" />
+            <img src="/logo.ico" alt="Axiom-agent Logo" class="about-logo" />
             <h2 class="about-title">Axiom-agent</h2>
             <p class="about-subtitle">Linux 服务器运维智能体 (v{{ appVersion || '-' }})</p>
         </div>

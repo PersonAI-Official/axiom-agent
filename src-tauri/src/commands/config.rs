@@ -31,6 +31,7 @@ pub struct UpdateSystemConfigVo {
     pub ops_alert_offline_fail_count: Option<i32>,
     pub ops_collect_interval_sec: Option<i32>,
     pub ops_metric_retention_hours: Option<i32>,
+    pub ops_prediction_retention_days: Option<i32>,
     pub ops_analyze_debounce_min: Option<i32>,
     pub ops_analyze_concurrency: Option<i32>,
     pub ops_script_confirm_level: Option<String>,
@@ -174,6 +175,9 @@ pub async fn update_system_config(
     }
     if let Some(val) = config.ops_metric_retention_hours {
         upsert_config(&state, "opsMetricRetentionHours", &val.to_string()).await?;
+    }
+    if let Some(val) = config.ops_prediction_retention_days {
+        upsert_config(&state, "opsPredictionRetentionDays", &val.to_string()).await?;
     }
     if let Some(val) = config.ops_analyze_debounce_min {
         upsert_config(&state, "opsAnalyzeDebounceMin", &val.to_string()).await?;

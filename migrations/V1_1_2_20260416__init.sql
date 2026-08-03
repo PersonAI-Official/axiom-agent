@@ -1,3 +1,7 @@
+-- axiom-agent 数据库初始化脚本（单一基线）
+-- 合并自 V1_1_2__init + V1_1_3__ops_enhance + V1_1_4__skills
+-- 全部 CREATE TABLE IF NOT EXISTS，新库老库幂等执行。
+
 -- 原始记忆表 (Raw Memory)
 -- 存储未经处理的原始对话记录，包含完整的对话信息和元数据。
 CREATE TABLE IF NOT EXISTS `raw_memory` (
@@ -201,6 +205,66 @@ CREATE INDEX IF NOT EXISTS `idx_event_record_workspace_id` ON `event_record` (`w
 CREATE INDEX IF NOT EXISTS `idx_event_record_quest_id` ON `event_record` (`quest_id`);
 
 -- ============================================
+-- 技能管理表结构（skill / skill_fts / skill_resource / skill_vec）
+-- 全部 CREATE TABLE IF NOT EXISTS / CREATE VIRTUAL TABLE IF NOT EXISTS，幂等执行。
+-- ============================================
+
+-- ─── skill：技能主表 ──────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `skill` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `agent_id` VARCHAR(60) NOT NULL DEFAULT 'default',
+    `name` VARCHAR(300) NOT NULL,
+    `description` VARCHAR(1000),
+    `content` TEXT,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─── skill_fts：FTS5 全文检索虚拟表（trigram 分词） ──────────
+CREATE VIRTUAL TABLE IF NOT EXISTS `skill_fts` USING fts5(
+    id UNINDEXED, agent_id UNINDEXED, fts_content,
+    tokenize = 'trigram'
+);
+
+-- 存量回填：迁移前已存在的 skill 行同步写入 FTS 索引
+INSERT INTO `skill_fts` (id, agent_id, fts_content)
+SELECT id, agent_id, name || ' ' || IFNULL(description, '') FROM `skill`
+WHERE id NOT IN (SELECT id FROM `skill_fts`);
+
+-- 触发器：INSERT/DELETE/UPDATE 自动同步 FTS 索引
+CREATE TRIGGER IF NOT EXISTS `skill_fts_ai` AFTER INSERT ON `skill` BEGIN
+    INSERT INTO `skill_fts` (id, agent_id, fts_content)
+    VALUES (new.id, new.agent_id, new.name || ' ' || IFNULL(new.description, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS `skill_fts_ad` AFTER DELETE ON `skill` BEGIN
+    DELETE FROM `skill_fts` WHERE id = old.id AND agent_id = old.agent_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS `skill_fts_au` AFTER UPDATE ON `skill` BEGIN
+    DELETE FROM `skill_fts` WHERE id = old.id AND agent_id = old.agent_id;
+    INSERT INTO `skill_fts` (id, agent_id, fts_content)
+    VALUES (new.id, new.agent_id, new.name || ' ' || IFNULL(new.description, ''));
+END;
+
+-- ─── skill_resource：技能资源文件表 ──────────────────────────
+CREATE TABLE IF NOT EXISTS `skill_resource` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `skill_id` VARCHAR(60) NOT NULL,
+    `name` VARCHAR(300) NOT NULL,
+    `type` INTEGER DEFAULT 0,
+    `content` TEXT,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─── skill_vec：vec0 向量检索虚拟表（1024 维） ───────────────
+CREATE VIRTUAL TABLE IF NOT EXISTS `skill_vec` USING vec0(
+    id TEXT PRIMARY KEY,
+    embedding float[1024]
+);
+
+-- ============================================
 -- 服务器运维（ops）表
 -- 服务器资产、指标采样、告警、运维会话绑定、审计日志
 -- ============================================
@@ -294,6 +358,148 @@ CREATE INDEX IF NOT EXISTS `idx_ops_audit_server` ON `ops_audit_log` (`server_id
 CREATE INDEX IF NOT EXISTS `idx_ops_audit_risk` ON `ops_audit_log` (`risk`, `status`);
 
 -- ============================================
+-- 服务器运维增强表结构（Sprint 1~3）
+-- 通知通道 / 指标聚合 / 预测 / 服务器分组 / 文件版本 / 报表 / 状态日志
+-- 全部 CREATE TABLE IF NOT EXISTS，幂等执行。
+-- ============================================
+
+-- ─── 通知渠道 / 通知记录（Sprint 1）──────────────────────────
+CREATE TABLE IF NOT EXISTS `ops_notify_channel` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `name` VARCHAR(300) NOT NULL,
+    `channel_type` VARCHAR(30) NOT NULL,              -- desktop / webhook / email / relay
+    `config` TEXT,                                     -- 渠道配置 JSON（URL/密钥/SMTP 等）
+    `enabled` INTEGER NOT NULL DEFAULT 1,
+    `rate_limit_per_min` INTEGER NOT NULL DEFAULT 10, -- 每分钟限流阈值
+    `silent_periods` TEXT,                             -- 静默时段 JSON
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS `ops_notify_log` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `alert_id` VARCHAR(60),
+    `channel_id` VARCHAR(60) NOT NULL,
+    `channel_type` VARCHAR(30) NOT NULL,
+    `level` VARCHAR(20) NOT NULL,                     -- critical / warning / info
+    `status` VARCHAR(20) NOT NULL,                    -- success / failed
+    `error` TEXT,
+    `send_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_notify_log_channel` ON `ops_notify_log` (`channel_id`, `send_time`);
+
+-- ─── 指标聚合（Sprint 2：小时级保留30天 / 日级保留1年）─────────
+CREATE TABLE IF NOT EXISTS `ops_metric_hourly` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `server_id` VARCHAR(60) NOT NULL,
+    `metric` VARCHAR(30) NOT NULL,                    -- cpu / memory / disk / net_in / net_out
+    `hour` VARCHAR(20) NOT NULL,                      -- "yyyy-MM-dd HH:00:00"
+    `avg` REAL NOT NULL DEFAULT 0,
+    `min` REAL NOT NULL DEFAULT 0,
+    `max` REAL NOT NULL DEFAULT 0,
+    `p95` REAL NOT NULL DEFAULT 0,
+    `sample_count` INTEGER NOT NULL DEFAULT 0,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_metric_hourly` ON `ops_metric_hourly` (`server_id`, `metric`, `hour`);
+
+CREATE TABLE IF NOT EXISTS `ops_metric_daily` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `server_id` VARCHAR(60) NOT NULL,
+    `metric` VARCHAR(30) NOT NULL,
+    `day` VARCHAR(20) NOT NULL,                       -- "yyyy-MM-dd"
+    `avg` REAL NOT NULL DEFAULT 0,
+    `min` REAL NOT NULL DEFAULT 0,
+    `max` REAL NOT NULL DEFAULT 0,
+    `p95` REAL NOT NULL DEFAULT 0,
+    `sample_count` INTEGER NOT NULL DEFAULT 0,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_metric_daily` ON `ops_metric_daily` (`server_id`, `metric`, `day`);
+
+-- ─── 预测结果（Sprint 2）──────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `ops_prediction_result` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `server_id` VARCHAR(60) NOT NULL,
+    `metric` VARCHAR(30) NOT NULL,
+    `predicted_at` DATETIME,
+    `trend` VARCHAR(30) NOT NULL,                     -- rising / falling / stable / anomaly
+    `forecast_days` REAL,                             -- 预计耗尽天数（趋势型指标，NULL 表示不适用）
+    `confidence` REAL NOT NULL DEFAULT 0,             -- 置信度 0~1
+    `detail` TEXT,                                    -- 详细参数 JSON
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_prediction_result` ON `ops_prediction_result` (`server_id`, `metric`, `create_time`);
+
+-- ─── 服务器分组 / 动态分组规则（Sprint 2）─────────────────────
+CREATE TABLE IF NOT EXISTS `ops_server_group` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `name` VARCHAR(300) NOT NULL,
+    `parent_id` VARCHAR(60) NOT NULL DEFAULT '',      -- 父分组ID（空=根分组）
+    `env` VARCHAR(20) NOT NULL DEFAULT 'unknown',     -- 环境标签
+    `sort` INTEGER NOT NULL DEFAULT 0,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_server_group_parent` ON `ops_server_group` (`parent_id`);
+
+CREATE TABLE IF NOT EXISTS `ops_dynamic_group_rule` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `group_id` VARCHAR(60) NOT NULL,
+    `rule_json` TEXT NOT NULL,                        -- 规则定义 JSON
+    `last_match_count` INTEGER NOT NULL DEFAULT 0,
+    `last_match_at` DATETIME,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─── 文件版本 / 快照（Sprint 3 配置文件版本控制）──────────────
+CREATE TABLE IF NOT EXISTS `ops_file_version` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `server_id` VARCHAR(60) NOT NULL,
+    `file_path` VARCHAR(1000) NOT NULL,
+    `version` INTEGER NOT NULL,
+    `snapshot_id` VARCHAR(60) NOT NULL,
+    `size` INTEGER NOT NULL DEFAULT 0,
+    `checksum` VARCHAR(64),
+    `message` VARCHAR(500),
+    `created_by` VARCHAR(100) NOT NULL DEFAULT '',
+    `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_file_version` ON `ops_file_version` (`server_id`, `file_path`, `version`);
+
+CREATE TABLE IF NOT EXISTS `ops_file_snapshot` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `server_id` VARCHAR(60) NOT NULL,
+    `file_path` VARCHAR(1000) NOT NULL,
+    `content` BLOB,                                   -- 文件内容（二进制）
+    `size` INTEGER NOT NULL DEFAULT 0,
+    `checksum` VARCHAR(64) NOT NULL DEFAULT '',
+    `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─── 报表（Sprint 3）──────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `ops_report` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `type` VARCHAR(20) NOT NULL,                      -- daily / weekly / monthly
+    `period_start` VARCHAR(20) NOT NULL,
+    `period_end` VARCHAR(20) NOT NULL,
+    `data_json` TEXT,
+    `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_report_type` ON `ops_report` (`type`, `period_start`);
+
+-- ─── 服务器状态变更日志（Sprint 3 SLA 依赖）──────────────────
+CREATE TABLE IF NOT EXISTS `ops_server_status_log` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `server_id` VARCHAR(60) NOT NULL,
+    `from_status` VARCHAR(20),
+    `to_status` VARCHAR(20) NOT NULL,
+    `change_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_server_status_log` ON `ops_server_status_log` (`server_id`, `change_time`);
+
+-- ============================================
 -- Triggers for FTS Synchronization
 -- ============================================
 
@@ -330,7 +536,7 @@ END;
 -- ============================================
 -- 系统配置初始数据 (System Config)
 -- ============================================
-INSERT INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
 ('1', 'apiKey', '', 'OpenAI API密钥', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('2', 'modelVendor', 'server_remote', '模型厂商(kimi, qwen, openai等)', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('3', 'modelName', 'default', '使用的AI模型名称', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
@@ -382,3 +588,8 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 -- critical=仅非常危险需要确认 / high=高及以上 / medium=中及以上 / low=低及以上 / safe=无风险（所有自动执行）
 INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
 ('43', 'opsScriptConfirmLevel', 'low', '脚本确认执行等级（critical/high/medium/low/safe，safe=所有等级自动执行）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- 预测结果保留天数配置项
+-- 预测引擎每天跑完全量预测后，自动清理超过该天数的旧预测结果，默认 90 天
+INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+('44', 'opsPredictionRetentionDays', '90', '预测结果保留天数，超过后自动清理，默认90', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);

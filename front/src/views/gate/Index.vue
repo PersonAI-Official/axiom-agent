@@ -382,7 +382,7 @@ onBeforeUnmount(() => {
         <div class="gate-shell">
             <section class="brand-panel">
                 <div class="brand-header">
-                    <img class="brand-logo" src="/logo.png" alt="Axiom Agent" />
+                    <img class="brand-logo" src="/logo.ico" alt="Axiom Agent" />
                     <div>
                         <div class="brand-name">Axiom Agent</div>
                         <div class="brand-tagline">Linux 服务器运维智能体，用自然语言对话驱动运维：意图识别、命令生成、安全审查、SSH 执行与结果解读一气呵成。</div>
