@@ -188,7 +188,11 @@ impl ChatAgentRuntime {
                     None => conversation_text.clone(),
                 };
                 let result = handler.chat_with_sub_agent("skill_refiner", &skill_input).await;
-                log_sub_agent_result("技能提炼", &result);
+                if is_no_change_output(&result, NO_SKILL_CHANGE_MARKER) {
+                    info!("技能提炼无变更（{}）", NO_SKILL_CHANGE_MARKER);
+                } else {
+                    log_sub_agent_result("技能提炼", &result);
+                }
             }
 
         });
