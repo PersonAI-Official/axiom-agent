@@ -45,7 +45,7 @@ pub use ops_audit_log::{OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter}
 pub use ops_chat_session::OpsChatSessionMapper;
 pub use ops_dynamic_group_rule::OpsDynamicGroupRuleMapper;
 pub use ops_file_version::{OpsFileSnapshotMapper, OpsFileVersionMapper};
-pub use ops_metric_aggregation::{OpsMetricDailyMapper, OpsMetricHourlyMapper};
+pub use ops_metric_aggregation::{MetricAggRow, OpsMetricDailyMapper, OpsMetricHourlyMapper};
 pub use ops_notify_channel::OpsNotifyChannelMapper;
 pub use ops_notify_log::OpsNotifyLogMapper;
 pub use ops_prediction_result::OpsPredictionResultMapper;

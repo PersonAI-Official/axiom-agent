@@ -33,7 +33,7 @@ pub use entity::{
 // 重新导出 Mapper trait
 pub use mapper::{
     AppMetadataMapper, EntitiesVecMapper, EventRecordMapper, KgEntitiesMapper,
-    KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper, OpsAlertMapper,
+    KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper, MetricAggRow, OpsAlertMapper,
     OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsChatSessionMapper,
     OpsDynamicGroupRuleMapper, OpsFileSnapshotMapper, OpsFileVersionMapper, OpsMetricDailyMapper,
     OpsMetricHourlyMapper, OpsNotifyChannelMapper, OpsNotifyLogMapper, OpsPredictionResultMapper,

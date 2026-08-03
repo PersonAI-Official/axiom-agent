@@ -10,6 +10,17 @@ use crate::db::DbPool;
 use crate::entity::{OpsMetricDailyPo, OpsMetricHourlyPo};
 use crate::error::{Result, StorageError};
 
+/// 月级/年级聚合结果行（从 daily 表动态聚合）
+#[derive(Debug, Clone)]
+pub struct MetricAggRow {
+    pub label: String,
+    pub avg: f64,
+    pub min: f64,
+    pub max: f64,
+    pub p95: f64,
+    pub sample_count: i64,
+}
+
 /// 小时级聚合 Mapper trait
 #[async_trait]
 pub trait OpsMetricHourlyMapper: Send + Sync {
@@ -50,6 +61,22 @@ pub trait OpsMetricDailyMapper: Send + Sync {
         metric: &str,
         days: i64,
     ) -> Result<Vec<OpsMetricDailyPo>>;
+    /// 月级聚合：从 daily 表按月 GROUP BY 聚合
+    async fn select_monthly_series(
+        &self,
+        server_id: &str,
+        metric: &str,
+        from_day: &str,
+        to_day: &str,
+    ) -> Result<Vec<MetricAggRow>>;
+    /// 年级聚合：从 daily 表按年 GROUP BY 聚合
+    async fn select_yearly_series(
+        &self,
+        server_id: &str,
+        metric: &str,
+        from_day: &str,
+        to_day: &str,
+    ) -> Result<Vec<MetricAggRow>>;
 }
 
 // ─── 小时级聚合实现 ──────────────────────────────────────────
@@ -286,6 +313,78 @@ impl OpsMetricDailyMapper for OpsMetricDailyMapperImpl {
                     days
                 ))?;
                 let rows = stmt.query_map(rusqlite::params![metric], map_daily)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn select_monthly_series(
+        &self,
+        server_id: &str,
+        metric: &str,
+        from_day: &str,
+        to_day: &str,
+    ) -> Result<Vec<MetricAggRow>> {
+        let server_id = server_id.to_string();
+        let metric = metric.to_string();
+        let from = from_day.to_string();
+        let to = to_day.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT strftime('%Y-%m', day) AS label, \
+                     AVG(avg), MIN(min), MAX(max), AVG(p95), SUM(sample_count) \
+                     FROM ops_metric_daily \
+                     WHERE server_id = ? AND metric = ? AND day BETWEEN ? AND ? \
+                     GROUP BY label ORDER BY label ASC",
+                )?;
+                let rows = stmt.query_map(
+                    rusqlite::params![server_id, metric, from, to],
+                    |row| Ok(MetricAggRow {
+                        label: row.get(0)?,
+                        avg: row.get(1)?,
+                        min: row.get(2)?,
+                        max: row.get(3)?,
+                        p95: row.get(4)?,
+                        sample_count: row.get(5)?,
+                    }),
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn select_yearly_series(
+        &self,
+        server_id: &str,
+        metric: &str,
+        from_day: &str,
+        to_day: &str,
+    ) -> Result<Vec<MetricAggRow>> {
+        let server_id = server_id.to_string();
+        let metric = metric.to_string();
+        let from = from_day.to_string();
+        let to = to_day.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT strftime('%Y', day) AS label, \
+                     AVG(avg), MIN(min), MAX(max), AVG(p95), SUM(sample_count) \
+                     FROM ops_metric_daily \
+                     WHERE server_id = ? AND metric = ? AND day BETWEEN ? AND ? \
+                     GROUP BY label ORDER BY label ASC",
+                )?;
+                let rows = stmt.query_map(
+                    rusqlite::params![server_id, metric, from, to],
+                    |row| Ok(MetricAggRow {
+                        label: row.get(0)?,
+                        avg: row.get(1)?,
+                        min: row.get(2)?,
+                        max: row.get(3)?,
+                        p95: row.get(4)?,
+                        sample_count: row.get(5)?,
+                    }),
+                )?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
