@@ -26,6 +26,8 @@ pub const LEVEL_LOW: &str = "low";
 pub const LEVEL_MEDIUM: &str = "medium";
 pub const LEVEL_HIGH: &str = "high";
 pub const LEVEL_CRITICAL: &str = "critical";
+/// 所有等级自动执行（确认执行等级的哨兵值，非风险等级）
+pub const LEVEL_AUTO: &str = "auto";
 
 /// 五级风险判定结论（等级 + 命令解释 + 影响说明，三者绑定）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,9 +195,10 @@ fn risk_level_rank(level: &str) -> u8 {
 /// - `high`：高及其以上需要确认
 /// - `medium`：中及其以上需要确认
 /// - `low`：低及其以上需要确认
-/// - `safe`（无风险）：所有等级自动执行，无需确认
+/// - `safe`（无风险）：无风险及其以上需要确认（即所有等级均需确认）
+/// - `auto`（所有等级自动执行）：任何等级均无需确认
 pub fn needs_confirmation(risk_level: &str, confirm_level: &str) -> bool {
-    if confirm_level == LEVEL_SAFE {
+    if confirm_level == LEVEL_AUTO {
         return false;
     }
     risk_level_rank(risk_level) >= risk_level_rank(confirm_level)
@@ -484,12 +487,22 @@ mod tests {
     }
 
     #[test]
-    fn needs_confirmation_threshold_safe_all_auto() {
-        // safe（无风险）：所有等级自动执行
-        assert!(!needs_confirmation(LEVEL_SAFE, LEVEL_SAFE));
-        assert!(!needs_confirmation(LEVEL_LOW, LEVEL_SAFE));
-        assert!(!needs_confirmation(LEVEL_MEDIUM, LEVEL_SAFE));
-        assert!(!needs_confirmation(LEVEL_HIGH, LEVEL_SAFE));
-        assert!(!needs_confirmation(LEVEL_CRITICAL, LEVEL_SAFE));
+    fn needs_confirmation_threshold_safe() {
+        // safe（无风险）：无风险及其以上需要确认 → 所有等级均需确认
+        assert!(needs_confirmation(LEVEL_SAFE, LEVEL_SAFE));
+        assert!(needs_confirmation(LEVEL_LOW, LEVEL_SAFE));
+        assert!(needs_confirmation(LEVEL_MEDIUM, LEVEL_SAFE));
+        assert!(needs_confirmation(LEVEL_HIGH, LEVEL_SAFE));
+        assert!(needs_confirmation(LEVEL_CRITICAL, LEVEL_SAFE));
+    }
+
+    #[test]
+    fn needs_confirmation_threshold_auto() {
+        // auto（所有等级自动执行）：任何等级均无需确认
+        assert!(!needs_confirmation(LEVEL_SAFE, LEVEL_AUTO));
+        assert!(!needs_confirmation(LEVEL_LOW, LEVEL_AUTO));
+        assert!(!needs_confirmation(LEVEL_MEDIUM, LEVEL_AUTO));
+        assert!(!needs_confirmation(LEVEL_HIGH, LEVEL_AUTO));
+        assert!(!needs_confirmation(LEVEL_CRITICAL, LEVEL_AUTO));
     }
 }

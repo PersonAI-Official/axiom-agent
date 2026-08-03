@@ -1178,6 +1178,15 @@
     padding: 0.2em 0.4em !important;
 }
 
+/* 行内代码 - x-markdown-vue 会内联注入 shiki 浅色主题的文字颜色（如 rgb(36,41,46)），
+   在暗夜皮肤下深色文字不可读，这里强制跟随皮肤文本色，token 颜色统一继承 */
+.markdown-body .x-md-inline-code code {
+    color: var(--app-text, #1f2328) !important;
+}
+.markdown-body .x-md-inline-code code span {
+    color: inherit !important;
+}
+
 .markdown-body pre {
     background-color: transparent !important;
     border-radius: 0 !important;

@@ -218,7 +218,7 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             <el-form-item class="span-2">
                 <template #label>
                     <span>确认执行等级</span>
-                    <el-tooltip content="系统判断脚本风险等级后，根据此配置自动决定是否需要人工确认执行。选择&quot;无风险&quot;则所有等级自动执行。" placement="top">
+                    <el-tooltip content="系统判断脚本风险等级后，根据此配置自动决定是否需要人工确认执行。选择&quot;无风险&quot;则所有等级都需要确认执行；选择&quot;所有等级自动执行&quot;则任何等级都不需要确认。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>
@@ -231,7 +231,8 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     <el-option label="高（及其之上的等级需要确认执行）" value="high" />
                     <el-option label="中（及其之上的等级需要确认执行）" value="medium" />
                     <el-option label="低（及其之上的等级需要确认执行）" value="low" />
-                    <el-option label="无风险（所有等级自动执行）" value="safe" />
+                    <el-option label="无风险（及其之上的等级需要确认执行）" value="safe" />
+                    <el-option label="所有等级自动执行" value="auto" />
                 </el-select>
             </el-form-item>
         </div>

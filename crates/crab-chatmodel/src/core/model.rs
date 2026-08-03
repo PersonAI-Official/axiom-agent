@@ -100,7 +100,7 @@ impl ChatModelBase {
 
         // 工具调用
         if self.enable_function_call {
-            let tools = self.build_tool_definitions();
+            let tools = self.build_tool_definitions(&context.chat_record_list());
             if !tools.is_empty() {
                 body["tools"] = Value::Array(tools);
                 body["tool_choice"] = json!("auto");
@@ -220,7 +220,11 @@ impl ChatModelBase {
     /// 构建工具定义 JSON 数组
     ///
     /// 对应 Java: `AbstractChatAiModel.buildToolDefinitions()`
-    pub fn build_tool_definitions(&self) -> Vec<Value> {
+    ///
+    /// `messages` 用于兜底补全：请求 messages 中历史 tool_calls 引用的工具，
+    /// 若不在当前可见工具列表（如跨轮次引擎重建后临时工具丢失），
+    /// 需补声明占位定义，否则 AI 接口会因 tools 缺失该工具而拒绝请求。
+    pub fn build_tool_definitions(&self, messages: &[&AiMessage]) -> Vec<Value> {
         let tools = self.collect_visible_function_tools();
         let mut seen_names = std::collections::HashSet::new();
         let mut result = Vec::new();
@@ -241,6 +245,32 @@ impl ChatModelBase {
                     "parameters": parameters,
                 }
             }));
+        }
+
+        // 兜底补全：历史 tool_calls 引用的工具必须出现在 tools 中
+        for msg in messages {
+            if let AiMessage::Tools(m) = msg {
+                for tool_call in &m.tool_calls {
+                    let name = tool_call.function.name.trim();
+                    if name.is_empty() || seen_names.contains(name) {
+                        continue;
+                    }
+                    seen_names.insert(name.to_string());
+                    result.push(json!({
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "description": "该工具已在历史对话中使用，加载对应工具分类后将补全完整定义",
+                            "parameters": {
+                                "type": "object",
+                                "additionalProperties": true,
+                                "properties": {},
+                                "required": []
+                            }
+                        }
+                    }));
+                }
+            }
         }
 
         result

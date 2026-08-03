@@ -434,29 +434,62 @@ impl OpsSharedDeps {
         })
     }
 
-    /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）
+    /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）。
+    /// 落库事件统一携带 risk（风险等级）+ execStrategy（confirm/cancel）+ cancelReason（取消原因）。
     fn await_confirmation(&self, message_id: &str, pending_payload: Value) -> ConfirmOutcome {
-        self.emit(OPS_EVENT_PENDING, pending_payload);
+        let risk = pending_payload
+            .get("risk")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        self.emit(
+            OPS_EVENT_PENDING,
+            command_event_payload(pending_payload, &risk, "confirm", None),
+        );
         let session_id = self.drive_context.lock().unwrap().session_id.clone();
         let rx = self.confirm_manager.register(message_id, session_id);
         let outcome = block_on_async(OpsConfirmManager::wait(rx));
         match outcome {
             ConfirmOutcome::Confirmed => {
-                self.emit(OPS_EVENT_CONFIRMED, json!({ "messageId": message_id }));
+                self.emit(
+                    OPS_EVENT_CONFIRMED,
+                    command_event_payload(
+                        json!({ "messageId": message_id }),
+                        &risk,
+                        "confirm",
+                        None,
+                    ),
+                );
             }
             ConfirmOutcome::Cancelled { ref reason } => {
+                let reason_text = reason
+                    .clone()
+                    .unwrap_or_else(|| "用户取消".to_string());
                 self.emit(
                     OPS_EVENT_CANCELLED,
-                    json!({
-                        "messageId": message_id,
-                        "reason": reason.clone().unwrap_or_else(|| "用户取消".to_string())
-                    }),
+                    command_event_payload(
+                        json!({
+                            "messageId": message_id,
+                            "reason": reason_text.clone(),
+                        }),
+                        &risk,
+                        "cancel",
+                        Some(&reason_text),
+                    ),
                 );
             }
             ConfirmOutcome::Timeout => {
                 self.emit(
                     OPS_EVENT_CANCELLED,
-                    json!({ "messageId": message_id, "reason": "确认超时（5 分钟）自动取消" }),
+                    command_event_payload(
+                        json!({
+                            "messageId": message_id,
+                            "reason": "确认超时（5 分钟）自动取消"
+                        }),
+                        &risk,
+                        "cancel",
+                        Some("确认超时（5 分钟）自动取消"),
+                    ),
                 );
             }
         }
@@ -485,6 +518,43 @@ fn truncate_chars(s: &str, max: usize) -> String {
     } else {
         s.chars().take(max).collect()
     }
+}
+
+/// 执行策略：auto 自动执行 / confirm 确认执行 / cancel 取消执行。
+/// confirmed_by == "user" 表示经过人工确认后执行；status == "cancelled" 表示中途取消。
+fn exec_strategy(confirmed_by: &str, status: &str) -> &'static str {
+    if status == "cancelled" {
+        "cancel"
+    } else if confirmed_by == "user" {
+        "confirm"
+    } else {
+        "auto"
+    }
+}
+
+/// 为命令事件 payload 补充公共字段并返回新 payload：
+/// - `risk`：风险等级（safe / low / medium / high / critical）
+/// - `execStrategy`：执行策略（auto 自动执行 / confirm 确认执行 / cancel 取消执行）
+/// - `cancelReason`：取消原因（仅取消事件携带）
+fn command_event_payload(
+    base: Value,
+    risk: &str,
+    strategy: &str,
+    cancel_reason: Option<&str>,
+) -> Value {
+    let mut map = match base {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    map.insert("risk".to_string(), Value::String(risk.to_string()));
+    map.insert(
+        "execStrategy".to_string(),
+        Value::String(strategy.to_string()),
+    );
+    if let Some(r) = cancel_reason {
+        map.insert("cancelReason".to_string(), Value::String(r.to_string()));
+    }
+    Value::Object(map)
 }
 
 /// 前端 authType 归一化：privateKey → private_key（与 commands/ops.rs 一致）
@@ -1342,9 +1412,15 @@ async fn run_exec_all(
         h.output = output.clone();
         h.exit_code = last_exit;
     }
+    let strategy = exec_strategy(&confirmed_by, &status);
     deps.emit(
         OPS_EVENT_FINISHED,
-        json!({ "executorId": executor_id, "status": status, "output": output }),
+        command_event_payload(
+            json!({ "executorId": executor_id, "status": status, "output": output }),
+            &verdict.level,
+            strategy,
+            None,
+        ),
     );
     (status.to_string(), output, last_exit)
 }
@@ -2197,7 +2273,12 @@ fn finalize_local_exec(
     });
     deps.emit(
         OPS_EVENT_FINISHED,
-        json!({ "executorId": executor_id, "status": status, "output": output_truncated }),
+        command_event_payload(
+            json!({ "executorId": executor_id, "status": status, "output": output_truncated }),
+            &verdict.level,
+            exec_strategy(confirmed_by, status),
+            None,
+        ),
     );
 }
 
@@ -2208,17 +2289,22 @@ fn emit_risk(
     command: &str,
     intent: &str,
     verdict: &OpsRiskVerdict,
+    strategy: &str,
 ) {
     deps.emit(
         OPS_EVENT_RISK,
-        json!({
-            "executorId": executor_id,
-            "command": command,
-            "intent": intent,
-            "risk": verdict.level,
-            "explanation": verdict.explanation,
-            "impact": verdict.impact,
-        }),
+        command_event_payload(
+            json!({
+                "executorId": executor_id,
+                "command": command,
+                "intent": intent,
+                "explanation": verdict.explanation,
+                "impact": verdict.impact,
+            }),
+            &verdict.level,
+            strategy,
+            None,
+        ),
     );
 }
 
@@ -2254,14 +2340,22 @@ impl LocalExecHandler for TauriLocalExecHandler {
         // 五级风险判定
         let verdict = self.deps.judge_risk(&request.command, &request.intent);
 
-        // 推送风险判定结果到页面（无论是否需要确认）
-        emit_risk(&self.deps, &executor_id, &request.command, &request.intent, &verdict);
-
         // 确认流
         let confirm_level = self.deps.get_confirm_level();
         let mut confirmed_by = "auto".to_string();
+        let needs_confirm = needs_confirmation(&verdict.level, &confirm_level);
 
-        if needs_confirmation(&verdict.level, &confirm_level) {
+        // 推送风险判定结果到页面（无论是否需要确认），附执行策略
+        emit_risk(
+            &self.deps,
+            &executor_id,
+            &request.command,
+            &request.intent,
+            &verdict,
+            if needs_confirm { "confirm" } else { "auto" },
+        );
+
+        if needs_confirm {
             let message_id = uuid::Uuid::new_v4().to_string();
             let payload = json!({
                 "messageId": message_id,
@@ -2643,8 +2737,19 @@ impl LocalFileHandler for TauriLocalFileHandler {
         let verdict = self.local_verdict(&tool_command, intent);
         let executor_id = uuid::Uuid::new_v4().to_string();
 
-        // 推送风险判定结果到页面
-        emit_risk(&self.deps, &executor_id, &tool_command, intent, &verdict);
+        // 推送风险判定结果到页面（附执行策略）
+        emit_risk(
+            &self.deps,
+            &executor_id,
+            &tool_command,
+            intent,
+            &verdict,
+            if needs_confirmation(&verdict.level, &self.deps.get_confirm_level()) {
+                "confirm"
+            } else {
+                "auto"
+            },
+        );
 
         // 4. 确认流 + 写入 + 审计
         let path_owned = path.to_string();
@@ -2681,8 +2786,19 @@ impl LocalFileHandler for TauriLocalFileHandler {
         let verdict = self.local_verdict(&tool_command, intent);
         let executor_id = uuid::Uuid::new_v4().to_string();
 
-        // 推送风险判定结果到页面
-        emit_risk(&self.deps, &executor_id, &tool_command, intent, &verdict);
+        // 推送风险判定结果到页面（附执行策略）
+        emit_risk(
+            &self.deps,
+            &executor_id,
+            &tool_command,
+            intent,
+            &verdict,
+            if needs_confirmation(&verdict.level, &self.deps.get_confirm_level()) {
+                "confirm"
+            } else {
+                "auto"
+            },
+        );
 
         // 4. 确认流 + 删除 + 审计
         let path_owned = path.to_string();
@@ -2830,14 +2946,24 @@ impl LocalFileHandler for TauriLocalFileHandler {
         let verdict = self.local_verdict(&tool_command, intent);
         let executor_id = uuid::Uuid::new_v4().to_string();
 
-        // 推送风险判定结果到页面
-        emit_risk(&self.deps, &executor_id, &tool_command, intent, &verdict);
+        // 确认流
+        let confirm_level = self.deps.get_confirm_level();
+        let needs_confirm = needs_confirmation(&verdict.level, &confirm_level);
+
+        // 推送风险判定结果到页面（附执行策略）
+        emit_risk(
+            &self.deps,
+            &executor_id,
+            &tool_command,
+            intent,
+            &verdict,
+            if needs_confirm { "confirm" } else { "auto" },
+        );
 
         // 4. 确认流
-        let confirm_level = self.deps.get_confirm_level();
         let mut confirmed_by = "auto".to_string();
 
-        if needs_confirmation(&verdict.level, &confirm_level) {
+        if needs_confirm {
             let message_id = uuid::Uuid::new_v4().to_string();
             let payload = json!({
                 "messageId": message_id,
@@ -3224,10 +3350,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ─── exec handler：confirm_level=safe 时黑名单命令自动执行 ───
+    // ─── exec handler：confirm_level=auto 时黑名单命令自动执行 ───
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn exec_command_blacklisted_auto_executes_when_confirm_level_safe() {
+    async fn exec_command_blacklisted_auto_executes_when_confirm_level_auto() {
         let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
         let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
         let events_clone = events.clone();
@@ -3236,12 +3362,12 @@ mod tests {
         });
         let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
 
-        // 设置确认执行等级为 safe（无风险：所有等级自动执行）
+        // 设置确认执行等级为 auto（所有等级自动执行）
         deps.system_config_mapper
             .insert(&crab_storage::SystemConfigPo {
                 id: "test-cfg-1".to_string(),
                 config_key: "opsScriptConfirmLevel".to_string(),
-                config_value: Some("safe".to_string()),
+                config_value: Some("auto".to_string()),
                 config_desc: Some("脚本确认执行等级".to_string()),
                 create_time: Some("2026-01-01 00:00:00".to_string()),
                 update_time: Some("2026-01-01 00:00:00".to_string()),

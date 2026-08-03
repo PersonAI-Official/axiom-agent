@@ -559,9 +559,9 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 
 -- 脚本确认执行等级配置项
 -- 根据风险等级阈值自动决定是否需要人工确认执行：
--- critical=仅非常危险需要确认 / high=高及以上 / medium=中及以上 / low=低及以上 / safe=无风险（所有自动执行）
+-- critical=仅非常危险需要确认 / high=高及以上 / medium=中及以上 / low=低及以上 / safe=无风险及其以上（所有等级均需确认） / auto=所有等级自动执行
 INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
-('43', 'opsScriptConfirmLevel', 'low', '脚本确认执行等级（critical/high/medium/low/safe，safe=所有等级自动执行）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+('43', 'opsScriptConfirmLevel', 'low', '脚本确认执行等级（critical/high/medium/low/safe/auto，auto=所有等级自动执行）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 
 -- 预测结果保留天数配置项
 -- 预测引擎每天跑完全量预测后，自动清理超过该天数的旧预测结果，默认 90 天

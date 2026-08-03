@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, RwLock};
 use tracing::warn;
 
 use crab_chatmodel::{
-    AiAnswer, AgentUploadFile, ChatContextManager, ChatModelError,
+    AiAnswer, AiMessage, AgentUploadFile, ChatContextManager, ChatModelError,
     EventDispatcher as ChatModelEventDispatcher, FunctionTool,
 };
 
@@ -266,12 +266,48 @@ impl ReactFunctionCallText {
         let default_tools: Vec<Arc<dyn FunctionTool>> = vec![load_tool_arc.clone()];
         ai_model.set_function_tools(default_tools.clone());
 
-        let loaded_tool_names = Arc::new(Mutex::new(
-            default_tools
-                .iter()
-                .map(|t| t.name().trim().to_string())
-                .collect::<HashSet<String>>(),
-        ));
+        // 跨轮次引擎重建后，临时工具与已加载工具名集合会丢失；
+        // 从历史消息的 tool_calls 恢复此前使用过的工具（真实定义），
+        // 避免请求 tools 缺失历史引用的工具导致 AI 接口拒绝请求。
+        let mut loaded_names: HashSet<String> = default_tools
+            .iter()
+            .map(|t| t.name().trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect();
+        let mut restored_tmp_tools: Vec<Arc<dyn FunctionTool>> = Vec::new();
+        {
+            let cm = ai_model.context_manager();
+            let referenced_names: HashSet<String> = tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    let guard = cm.read().await;
+                    guard
+                        .chat_record_list()
+                        .iter()
+                        .filter_map(|m| match m {
+                            AiMessage::Tools(t) => Some(&t.tool_calls),
+                            _ => None,
+                        })
+                        .flatten()
+                        .map(|tc| tc.function.name.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                })
+            });
+            for name in &referenced_names {
+                if loaded_names.contains(name) {
+                    continue;
+                }
+                if let Some(tool) = all_tool_map.get(name) {
+                    loaded_names.insert(name.clone());
+                    restored_tmp_tools.push(tool.clone());
+                }
+            }
+        }
+        if !restored_tmp_tools.is_empty() {
+            ai_model.set_tmp_function_tools(restored_tmp_tools);
+        }
+
+        let loaded_tool_names = Arc::new(Mutex::new(loaded_names));
 
         Self {
             max_time,
