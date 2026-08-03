@@ -615,11 +615,14 @@ const ops = {
         return invokeCommand<string>('ops_report_export_excel', { id })
     },
     // ─── 预测分析（Sprint 2）───
-    async metricHourlySeries(serverId: string, metric: string, fromHour: string, toHour: string) {
-        return invokeCommand<MetricSeriesPoint[]>('ops_metric_hourly_series', { serverId, metric, fromHour, toHour })
-    },
     async metricDailySeries(serverId: string, metric: string, fromDay: string, toDay: string) {
         return invokeCommand<MetricSeriesPoint[]>('ops_metric_daily_series', { serverId, metric, fromDay, toDay })
+    },
+    async metricMonthlySeries(serverId: string, metric: string, fromDay: string, toDay: string) {
+        return invokeCommand<MetricSeriesPoint[]>('ops_metric_monthly_series', { serverId, metric, fromDay, toDay })
+    },
+    async metricYearlySeries(serverId: string, metric: string, fromDay: string, toDay: string) {
+        return invokeCommand<MetricSeriesPoint[]>('ops_metric_yearly_series', { serverId, metric, fromDay, toDay })
     },
     async metricAggregateNow() {
         return invokeCommand<boolean>('ops_metric_aggregate_now')

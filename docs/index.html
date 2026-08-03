@@ -462,12 +462,10 @@ body {
   <div class="nav-inner">
     <a href="#top" class="nav-logo">Axiom Agent</a>
     <div class="nav-links">
-      <a href="#features">核心卖点</a>
+      <a href="#features">核心能力</a>
       <a href="#pipeline">运维流程</a>
       <a href="#safety">安全设计</a>
       <a href="#functions">功能矩阵</a>
-      <a href="#scenarios">使用场景</a>
-      <a href="#start">快速开始</a>
     </div>
   </div>
 </nav>
@@ -475,12 +473,8 @@ body {
 <!-- ==================== Hero ==================== -->
 <section class="hero" id="top">
   <div class="hero-badge">Linux 运维智能体</div>
-  <h1>用自然语言<br>驱动服务器运维</h1>
-  <p class="subtitle">从意图识别到命令执行，全程安全可控。让非专业用户也能安全运维 Linux 服务器。</p>
-  <div class="hero-cta">
-    <a href="#start" class="btn btn-primary">快速开始</a>
-    <a href="#features" class="btn btn-secondary">了解功能</a>
-  </div>
+  <h1>AI驱动服务器运维</h1>
+  <p class="subtitle">智能体运维 · 安全审计——从意图到执行，全程安全可控。</p>
   <div class="hero-mockup fade-up">
 <pre><span class="prompt">用户</span>："检查一下 web-prod-01 的磁盘占用情况"
 
@@ -498,88 +492,100 @@ body {
 <!-- ==================== Core Features ==================== -->
 <section class="section" id="features">
   <div class="section-center">
-    <div class="section-tag">核心卖点</div>
-    <h2 class="section-title">六个理由，选择 Axiom Agent</h2>
-    <p class="section-desc">将大模型推理能力与运维实战流程深度融合，构建从对话到执行的安全闭环。</p>
+    <div class="section-tag">核心能力</div>
+    <h2 class="section-title">七大能力，覆盖智能运维全链路</h2>
+    <p class="section-desc">围绕智能体运维、安全审计、文件备份、运维自动化、资源监控、资源预测、预警通道构建安全闭环。</p>
   </div>
 
   <div class="features">
-    <!-- 卖点一 -->
+    <!-- 智能体运维 -->
     <div class="feature-card fade-up reveal">
-      <div class="icon-wrap icon-blue">💬</div>
-      <h3>自然语言驱动运维全流程</h3>
-      <p class="desc">告别命令行记忆负担。用大白话描述需求，智能体自动完成从意图到执行的全链路闭环。</p>
+      <div class="icon-wrap icon-blue">🤖</div>
+      <h3>智能体运维：自然语言驱动 + 多智能体协同</h3>
+      <p class="desc">用大白话描述需求，主智能体拆解任务并委派子智能体并行执行，权限不放大，覆盖运维全场景。</p>
       <ul>
         <li>6 大运维工具分类 + 3 个共享分类，覆盖运维全场景</li>
-        <li>服务器资产、监控告警、远程执行、文件操作、备份管理</li>
-        <li>定时任务、知识图谱检索、子智能体委派、技能管理</li>
+        <li>三种子智能体：local（跨会话复用）/ remote / virtual（会话级临时）</li>
+        <li>三层委派防护：循环防护 + 深度限制（3 层）+ 集合校验</li>
+        <li>虚拟子智能体禁用运维工具，仅承担分析 / 检索 / 汇总</li>
       </ul>
     </div>
 
-    <!-- 卖点二 -->
+    <!-- 安全审计 -->
     <div class="feature-card fade-up reveal">
       <div class="icon-wrap icon-red">🛡️</div>
-      <h3>五级风险分级 + 人工确认双重安全</h3>
-      <p class="desc">安全是运维的生命线。多层纵深防御体系，确保每一条命令都经得起审视。</p>
+      <h3>安全审计：五级风险分级 + 全链路落库</h3>
+      <p class="desc">多层纵深防御，每一条命令都经得起审视，每一次操作都可追溯。</p>
       <ul>
         <li>本地黑名单正则拦截 rm -rf /、mkfs、fork 炸弹等</li>
         <li>low 档模型五级风险分级：非常危险 / 高 / 中 / 低 / 无风险</li>
-        <li>变更前自动备份原文件，备份失败中止（宁停勿删）</li>
+        <li>全链路落库，支持关键字 / 风险 / 状态 / 服务器多条件查询</li>
         <li>参数注入防护，禁止 ; | ` $() > 等注入字符</li>
+      </ul>
+    </div>
+
+    <!-- 文件备份 -->
+    <div class="feature-card fade-up reveal">
+      <div class="icon-wrap icon-green">💾</div>
+      <h3>文件备份：变更前自动备份 + 版本快照</h3>
+      <p class="desc">写入 / 删除操作前自动备份原文件，备份失败即中止，宁停勿删，支持一键回滚。</p>
+      <ul>
+        <li>变更前自动备份原文件，备份失败中止操作（宁停勿删）</li>
+        <li>远程文件操作，版本快照，diff 对比</li>
+        <li>一键回滚到任意历史版本</li>
         <li>多台服务器逐台串行执行，避免批量操作失控</li>
       </ul>
     </div>
 
-    <!-- 卖点三 -->
+    <!-- 运维自动化 -->
     <div class="feature-card fade-up reveal">
-      <div class="icon-wrap icon-purple">🧠</div>
-      <h3>记忆先行 + 知识图谱长期记忆</h3>
-      <p class="desc">智能体不是健忘的。每次诊断前，先检索历史经验，让知识在故障之间流转。</p>
+      <div class="icon-wrap icon-orange">⚙️</div>
+      <h3>运维自动化：流程闭环 + 定时巡检 + 告警联动</h3>
+      <p class="desc">ReAct 智能体引擎驱动从对话到执行的全链路闭环，定时任务自动巡检，告警自动联动排查。</p>
       <ul>
-        <li>FTS5 关键字 + sqlite-vec 向量双路召回，覆盖同义不同词</li>
-        <li>四类本体：Server / Service / Incident / Solution，可溯源</li>
-        <li>人工诊断 / 自动排查 / 审计沉淀三时机自动经验回写</li>
-        <li>事实带时效，服务器重装后旧事实关闭不删除，可对比</li>
-        <li>摘要全文分离，检索只注入摘要控制 token，按需拉取全文</li>
-      </ul>
-    </div>
-
-    <!-- 卖点四 -->
-    <div class="feature-card fade-up reveal">
-      <div class="icon-wrap icon-green">🤝</div>
-      <h3>多智能体协同 + 任务分治</h3>
-      <p class="desc">主智能体可将复杂任务拆解为子任务，委派给子智能体并行执行，权限不放大。</p>
-      <ul>
-        <li>三种类型：local（跨会话复用）/ remote / virtual（会话级临时）</li>
-        <li>上下文隔离，独立会话与工具集</li>
-        <li>三层委派防护：循环防护 + 深度限制（3 层）+ 集合校验</li>
-        <li>内置 search_context / long_memory / ontology 三个子智能体</li>
-        <li>虚拟子智能体禁用全部运维工具，仅承担分析 / 检索 / 汇总</li>
-      </ul>
-    </div>
-
-    <!-- 卖点五 -->
-    <div class="feature-card fade-up reveal">
-      <div class="icon-wrap icon-orange">📊</div>
-      <h3>全链路审计 + 可视化</h3>
-      <p class="desc">每一次操作都可追溯。谁在何时、在哪台机器、执行了什么、结果如何——完整记录。</p>
-      <ul>
-        <li>全链路落库，支持关键字 / 风险 / 状态 / 服务器多条件查询</li>
+        <li>意图识别 → 命令生成 → 风险分级 → 人工确认 → SSH 执行 → 结果解读</li>
+        <li>Cron 驱动周期巡检，异常自动告警联动排查</li>
         <li>告警自动联动智能体排查原因，结论回写告警</li>
-        <li>小时级 / 日级指标聚合，容量耗尽天数预测</li>
-        <li>daily / weekly / monthly 报表自动生成，Excel 导出</li>
+        <li>连接池模式执行命令，挂起续跑，上下文压缩</li>
       </ul>
     </div>
 
-    <!-- 卖点六 -->
+    <!-- 资源监控 -->
     <div class="feature-card fade-up reveal">
-      <div class="icon-wrap icon-teal">📱</div>
-      <h3>桌面 + 移动端双端协同</h3>
-      <p class="desc">手机 App 远程驱动桌面端智能体，双端执行过程完全一致，运维不受地点限制。</p>
+      <div class="icon-wrap icon-purple">📈</div>
+      <h3>资源监控：全维度采集 + 指标聚合</h3>
+      <p class="desc">CPU / 内存 / 磁盘 / 网络全维度实时采集，小时级 / 日级指标聚合，仪表盘可视化。</p>
       <ul>
+        <li>CPU / 内存 / 磁盘 / 网络指标实时采集</li>
+        <li>阈值告警，超限自动触发排查会话</li>
+        <li>小时级 / 日级指标聚合，仪表盘可视化</li>
+        <li>多服务器分组巡检，状态汇总报告</li>
+      </ul>
+    </div>
+
+    <!-- 资源预测 -->
+    <div class="feature-card fade-up reveal">
+      <div class="icon-wrap icon-teal">🔮</div>
+      <h3>资源预测：趋势分析 + 容量预警</h3>
+      <p class="desc">基于历史指标预测容量耗尽天数，提前识别资源瓶颈，支撑容量规划。</p>
+      <ul>
+        <li>容量耗尽天数预测，提前预警资源瓶颈</li>
+        <li>磁盘 / 内存增长趋势可视化分析</li>
+        <li>daily / weekly / monthly 报表自动生成，Excel 导出</li>
+        <li>趋势数据沉淀，便于长期容量规划</li>
+      </ul>
+    </div>
+
+    <!-- 预警通道 -->
+    <div class="feature-card fade-up reveal">
+      <div class="icon-wrap icon-blue">🔔</div>
+      <h3>预警通道：四渠道推送 + 全状态管理</h3>
+      <p class="desc">桌面 / Webhook / 邮件 / 移动端四渠道告警推送，双通道同步，全状态管理。</p>
+      <ul>
+        <li>四渠道推送：桌面 / Webhook / 邮件 / 移动端中继</li>
         <li>双通道推送：同一执行过程同时推送桌面与移动端</li>
         <li>移动端高危确认与桌面等价，不绕过风险审查</li>
-        <li>单任务并发控制，移动端与桌面端互斥避免冲突</li>
+        <li>告警全状态管理：待处理 / 处理中 / 已解决</li>
       </ul>
     </div>
   </div>
@@ -694,7 +700,7 @@ body {
   <div class="section-center">
     <div class="section-tag">功能矩阵</div>
     <h2 class="section-title">覆盖运维全生命周期</h2>
-    <p class="section-desc">9 个页面 + 6 个弹窗 + 6 Tab 设置面板，131 个 Tauri 命令，20 个功能分组。</p>
+    <p class="section-desc">围绕七大核心能力构建的功能矩阵，从对话运维到告警推送全链路贯通。</p>
   </div>
 
   <div class="feature-grid reveal">
@@ -710,8 +716,8 @@ body {
     </div>
     <div class="feature-item">
       <span class="item-icon">📈</span>
-      <h4>监控告警</h4>
-      <p>CPU/内存/磁盘/网络采集，阈值告警，自动排查，指标聚合与趋势预测</p>
+      <h4>资源监控</h4>
+      <p>CPU/内存/磁盘/网络采集，阈值告警，自动排查，指标聚合</p>
     </div>
     <div class="feature-item">
       <span class="item-icon">⏰</span>
@@ -724,163 +730,14 @@ body {
       <p>远程文件操作，版本快照，diff 对比，一键回滚</p>
     </div>
     <div class="feature-item">
-      <span class="item-icon">🕸️</span>
-      <h4>知识图谱</h4>
-      <p>四类实体可视化，双路检索，经验自动回写，事实带时效</p>
-    </div>
-    <div class="feature-item">
       <span class="item-icon">⚡</span>
       <h4>智能体引擎</h4>
       <p>ReAct 循环，工具权限三级分级，上下文压缩，挂起续跑</p>
     </div>
     <div class="feature-item">
       <span class="item-icon">🔔</span>
-      <h4>通知告警</h4>
+      <h4>预警通道</h4>
       <p>桌面/Webhook/邮件/移动端中继四渠道，全状态管理</p>
-    </div>
-    <div class="feature-item">
-      <span class="item-icon">🎨</span>
-      <h4>皮肤系统</h4>
-      <p>5 套内置皮肤 + 皮肤市场 + AI 生成 + 编辑器，对话中切换</p>
-    </div>
-    <div class="feature-item">
-      <span class="item-icon">🧩</span>
-      <h4>技能市场</h4>
-      <p>远程技能检索/安装，自动注入系统提示词</p>
-    </div>
-    <div class="feature-item">
-      <span class="item-icon">🔧</span>
-      <h4>系统配置</h4>
-      <p>单表配置体系，6 Tab 面板，缓存通道，敏感值掩码</p>
-    </div>
-    <div class="feature-item">
-      <span class="item-icon">🤖</span>
-      <h4>多厂商模型</h4>
-      <p>OpenAI/DeepSeek/豆包/智谱/Kimi/MiniMax/通义/OpenRouter</p>
-    </div>
-  </div>
-</section>
-
-<!-- ==================== Tech Stack ==================== -->
-<section class="section" id="tech">
-  <div class="section-center">
-    <div class="section-tag">技术架构</div>
-    <h2 class="section-title">模块化 Rust Crate 设计</h2>
-    <p class="section-desc">Tauri 2 + Rust 桌面端，SQLite 单库部署，无需外部依赖。</p>
-  </div>
-
-  <div class="tech-grid reveal">
-    <div class="tech-item">
-      <div class="tech-name">crab-reactmodel</div>
-      <div class="tech-desc">ReAct 循环引擎 · 工具三组分组 · 权限检查</div>
-    </div>
-    <div class="tech-item">
-      <div class="tech-name">crab-chatagent</div>
-      <div class="tech-desc">聊天框架 · 11 工具分类 · 子智能体管理</div>
-    </div>
-    <div class="tech-item">
-      <div class="tech-name">crab-chatmodel</div>
-      <div class="tech-desc">9 厂商对话模型适配层</div>
-    </div>
-    <div class="tech-item">
-      <div class="tech-name">crab-embedding</div>
-      <div class="tech-desc">多厂商向量嵌入模型适配</div>
-    </div>
-    <div class="tech-item">
-      <div class="tech-name">crab-storage</div>
-      <div class="tech-desc">SQLite · 25 Mapper · FTS5 + sqlite-vec</div>
-    </div>
-    <div class="tech-item">
-      <div class="tech-name">crab-skin</div>
-      <div class="tech-desc">皮肤全生命周期 · 安全校验 · 热更新</div>
-    </div>
-    <div class="tech-item">
-      <div class="tech-name">Vue 3 + Vite</div>
-      <div class="tech-desc">前端 · TypeScript · Pinia · Tailwind</div>
-    </div>
-    <div class="tech-item">
-      <div class="tech-name">Tauri 2</div>
-      <div class="tech-desc">桌面端 · 131 IPC 命令 · 跨平台</div>
-    </div>
-  </div>
-</section>
-
-<!-- ==================== Scenarios ==================== -->
-<section class="section" id="scenarios">
-  <div class="section-center">
-    <div class="section-tag">使用场景</div>
-    <h2 class="section-title">真实运维场景</h2>
-    <p class="section-desc">从日常巡检到移动端应急响应，Axiom Agent 覆盖运维的每一个时刻。</p>
-  </div>
-
-  <div class="grid-2 reveal" style="gap:16px;">
-    <div class="scenario-card">
-      <div class="scenario-num">场景 01</div>
-      <div class="scenario-quote">"检查所有 web 服务器组的磁盘和内存状态"</div>
-      <p class="scenario-desc">智能体自动连接组内服务器，逐台执行只读巡检命令，汇总状态报告。</p>
-    </div>
-    <div class="scenario-card">
-      <div class="scenario-num">场景 02</div>
-      <div class="scenario-quote">"web-prod-01 的 CPU 突然飙到 95%，帮我排查原因"</div>
-      <p class="scenario-desc">先检索知识图谱历史故障记录，再用只读工具排查进程与日志，输出原因分析 + 关键证据 + 处理建议。</p>
-    </div>
-    <div class="scenario-card">
-      <div class="scenario-num">场景 03</div>
-      <div class="scenario-quote">"把 Nginx 配置里的 worker_connections 改成 10240"</div>
-      <p class="scenario-desc">生成 sed 命令，风险分级为"中"，确认前自动备份原配置，确认后执行，结果回传并审计落库。</p>
-    </div>
-    <div class="scenario-card">
-      <div class="scenario-num">场景 04</div>
-      <div class="scenario-quote">告警自动排查</div>
-      <p class="scenario-desc">指标超阈值 → 自动创建排查会话 → 智能体只用只读工具排查 → 结论回写告警 → 仪表盘展示分析摘要。</p>
-    </div>
-    <div class="scenario-card" style="grid-column: 1 / -1;">
-      <div class="scenario-num">场景 05</div>
-      <div class="scenario-quote">"出差途中收到告警推送，手机远程排查"</div>
-      <p class="scenario-desc">手机打开 App 远程驱动桌面端智能体 → 对话排查问题 → 高危命令在手机上确认执行 → 全程与桌面端审计一致。双通道推送确保双端信息同步。</p>
-    </div>
-  </div>
-</section>
-
-<!-- ==================== Quick Start ==================== -->
-<section class="section" id="start">
-  <div class="section-center">
-    <div class="section-tag">快速开始</div>
-    <h2 class="section-title">三步启程</h2>
-    <p class="section-desc">纯前端 Mock 预览无需后端，桌面端全功能开箱即用。</p>
-  </div>
-
-  <div class="reveal" style="max-width:680px; margin:0 auto;">
-    <div style="margin-bottom:32px;">
-      <h4 style="font-size:16px; font-weight:600; margin-bottom:8px;">环境要求</h4>
-      <p style="font-size:14px; color:var(--text-secondary);">Node.js + yarn · Rust 1.77+ · Windows 需 WebView2</p>
-    </div>
-
-    <div style="margin-bottom:32px;">
-      <h4 style="font-size:16px; font-weight:600; margin-bottom:12px;">纯前端预览（Mock 数据）</h4>
-      <div class="code-block">
-        <code><span class="cmd">cd</span> front<br><span class="cmd">yarn</span> install<br><span class="cmd">yarn</span> dev<br><span class="comment"># 浏览器访问 http://localhost:5173</span></code>
-      </div>
-    </div>
-
-    <div style="margin-bottom:32px;">
-      <h4 style="font-size:16px; font-weight:600; margin-bottom:12px;">桌面端开发</h4>
-      <div class="code-block">
-        <code><span class="cmd">cd</span> src-tauri<br><span class="cmd">cargo</span> tauri dev<br><span class="comment"># 自动拉起前端 dev server 并打开桌面窗口</span></code>
-      </div>
-    </div>
-
-    <div>
-      <h4 style="font-size:16px; font-weight:600; margin-bottom:12px;">桌面端打包</h4>
-      <div class="code-block">
-        <code><span class="cmd">cd</span> src-tauri<br><span class="cmd">cargo</span> tauri build<br><span class="comment"># 产出 NSIS 安装包（Windows）</span></code>
-      </div>
-    </div>
-
-    <div style="margin-top:32px; padding:20px 24px; background:rgba(0,113,227,0.06); border-radius:var(--radius-sm);">
-      <p style="font-size:14px; color:var(--text-secondary);">
-        <strong style="color:var(--blue);">配置大模型（可选）</strong>：设置面板填入 OpenAI 兼容接口的 Base URL / API Key / Model；不配置则使用内置规则引擎生成命令。
-      </p>
     </div>
   </div>
 </section>
@@ -890,13 +747,10 @@ body {
   <div class="footer-tagline">让每一次运维操作都可理解、可确认、可追溯。</div>
   <p class="footer-desc">Axiom Agent — Linux 服务器运维智能体桌面端应用</p>
   <div class="footer-links">
-    <a href="#features">核心卖点</a>
+    <a href="#features">核心能力</a>
     <a href="#pipeline">运维流程</a>
     <a href="#safety">安全设计</a>
     <a href="#functions">功能矩阵</a>
-    <a href="#tech">技术架构</a>
-    <a href="#scenarios">使用场景</a>
-    <a href="#start">快速开始</a>
   </div>
   <div class="footer-copy">
     © 2026 Axiom Agent · Tauri 2 + Rust · Vue 3 + TypeScript · SQLite

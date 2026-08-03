@@ -113,6 +113,9 @@ pub trait SubAgentManager: Send + Sync {
     /// 获取本体论维护处理器
     fn ontology_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>>;
 
+    /// 获取技能提炼处理器
+    fn skill_refiner_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>>;
+
     /// 停止所有子智能体正在执行的 ReAct 循环
     fn stop_all_react_loops(&self);
 
@@ -867,6 +870,7 @@ pub struct SubAgentManagerDefault {
     search_context_handler: Option<Arc<dyn SubAgentChatHandler>>,
     long_memory_handler: Option<Arc<dyn SubAgentChatHandler>>,
     ontology_handler: Option<Arc<dyn SubAgentChatHandler>>,
+    skill_refiner_handler: Option<Arc<dyn SubAgentChatHandler>>,
     active_agents: Arc<ActiveSubAgentRegistry>,
     maintenance_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     handler_context: Arc<dyn HandlerContext>,
@@ -922,11 +926,20 @@ impl SubAgentManagerDefault {
             all_tool_categories.clone(),
             active_agents.clone(),
         );
+        let skill_refiner_handler = Self::build_skill_refiner_handler(
+            chat_ai_model_config,
+            handler_context.clone(),
+            &main_agent_name,
+            &main_agent_description,
+            all_tool_categories.clone(),
+            active_agents.clone(),
+        );
 
         Self {
             search_context_handler,
             long_memory_handler,
             ontology_handler,
+            skill_refiner_handler,
             active_agents,
             maintenance_task,
             handler_context,
@@ -1009,6 +1022,7 @@ impl SubAgentManagerDefault {
             "search_context" => self.search_context_handler.clone(),
             "long_memory" => self.long_memory_handler.clone(),
             "ontology" => self.ontology_handler.clone(),
+            "skill_refiner" => self.skill_refiner_handler.clone(),
             _ => None,
         }
     }
@@ -1265,6 +1279,51 @@ impl SubAgentManagerDefault {
         )))
     }
 
+    /// 构建技能提炼处理器
+    fn build_skill_refiner_handler(
+        chat_ai_model_config: &ChatAiModelConfig,
+        handler_context: Arc<dyn HandlerContext>,
+        main_agent_name: &str,
+        main_agent_description: &str,
+        all_tool_categories: Vec<ToolCategory>,
+        active_agents: Arc<ActiveSubAgentRegistry>,
+    ) -> Option<Arc<dyn SubAgentChatHandler>> {
+        let prompt = Self::load_sub_agent_prompt_cached("skillRefinerAgentPrompt")
+            .unwrap_or_default();
+        let prompt = Self::replace_prompt_vars(&prompt, main_agent_name, main_agent_description);
+
+        let agent_option = ChatAgentOptionBuilder::new()
+            .agent_id(handler_context.agent_id())
+            .data_dir(handler_context.data_dir())
+            .workspace(handler_context.workspace())
+            .agent_base_url("http://localhost")
+            .agent_apikey("internal")
+            .workspace_id(handler_context.workspace_id())
+            .quest_id(handler_context.quest_id())
+            .react_max_iterations(20)
+            .build()
+            .ok()?;
+
+        let agui_handle: AguiEventHandler = Arc::new(|_event| {});
+
+        Some(Arc::new(SubAgentChatHandlerImpl::new(
+            prompt,
+            "skill_refiner".to_string(),
+            "技能提炼".to_string(),
+            "skill_refiner".to_string(),
+            chat_ai_model_config.clone(),
+            handler_context,
+            agent_option,
+            vec![
+                "skillRead".to_string(),
+                "skillWrite".to_string(),
+            ],
+            all_tool_categories,
+            agui_handle,
+            active_agents,
+        )))
+    }
+
     /// 加载子智能体提示词文件（带缓存：原始文件内容只读一次，变量替换在调用方进行）
     fn load_sub_agent_prompt_cached(name: &str) -> Option<String> {
         if let Some(cached) = sub_agent_prompt_cache().lock().get(name) {
@@ -1344,6 +1403,10 @@ impl SubAgentManager for SubAgentManagerDefault {
 
     fn ontology_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> {
         self.ontology_handler.clone()
+    }
+
+    fn skill_refiner_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> {
+        self.skill_refiner_handler.clone()
     }
 
     fn stop_all_react_loops(&self) {
@@ -1865,6 +1928,7 @@ mod tests {
         fn search_context_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn long_memory_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn ontology_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
+        fn skill_refiner_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn stop_all_react_loops(&self) {}
         async fn chat_with_sub_agent_by_id(
             &self,
@@ -2111,6 +2175,7 @@ mod tests {
         fn search_context_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn long_memory_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn ontology_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
+        fn skill_refiner_handler(&self) -> Option<Arc<dyn SubAgentChatHandler>> { None }
         fn stop_all_react_loops(&self) {}
         async fn chat_with_sub_agent_by_id(
             &self,

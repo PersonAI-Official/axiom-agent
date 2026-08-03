@@ -40,9 +40,9 @@ const metricMeta: Record<
 }
 const metricOptions = ['cpu', 'memory', 'disk']
 
-/** 粒度：hourly / daily */
-type Granularity = 'hourly' | 'daily'
-const granularity = ref<Granularity>('hourly')
+/** 粒度：daily / monthly / yearly */
+type Granularity = 'daily' | 'monthly' | 'yearly'
+const granularity = ref<Granularity>('daily')
 
 const selectedServerId = ref<string>('')
 const selectedMetric = ref<string>('disk')
@@ -57,21 +57,22 @@ const serverNameMap = computed(() => new Map(servers.servers.map((s) => [s.id, s
 /** 计算时间范围 */
 function rangeLabel(g: Granularity): { from: string; to: string } {
     const now = new Date()
-    if (g === 'hourly') {
-        // 近 24 小时
-        const to = new Date(now)
-        const from = new Date(now.getTime() - 24 * 3600_000)
-        const fmt = (d: Date) => {
-            const p = (n: number) => String(n).padStart(2, '0')
-            return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:00:00`
-        }
-        return { from: fmt(from), to: fmt(to) }
+    const p = (n: number) => String(n).padStart(2, '0')
+    const to = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`
+    if (g === 'daily') {
+        // 近 30 天
+        const fromD = new Date(now.getTime() - 30 * 86400_000)
+        const from = `${fromD.getFullYear()}-${p(fromD.getMonth() + 1)}-${p(fromD.getDate())}`
+        return { from, to }
     }
-    // daily：近 14 天
-    const to = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-    const fromD = new Date(now.getTime() - 14 * 86400_000)
-    const from = `${fromD.getFullYear()}-${String(fromD.getMonth() + 1).padStart(2, '0')}-${String(fromD.getDate()).padStart(2, '0')}`
-    return { from, to }
+    if (g === 'monthly') {
+        // 近 12 个月
+        const fromD = new Date(now.getFullYear(), now.getMonth() - 11, 1)
+        const from = `${fromD.getFullYear()}-${p(fromD.getMonth() + 1)}-01`
+        return { from, to }
+    }
+    // yearly：近 5 年
+    return { from: `${now.getFullYear() - 4}-01-01`, to }
 }
 
 async function loadSeries() {
@@ -82,10 +83,15 @@ async function loadSeries() {
     loading.value = true
     try {
         const { from, to } = rangeLabel(granularity.value)
-        series.value =
-            granularity.value === 'hourly'
-                ? await $api.ops.metricHourlySeries(selectedServerId.value, selectedMetric.value, from, to)
-                : await $api.ops.metricDailySeries(selectedServerId.value, selectedMetric.value, from, to)
+        const sid = selectedServerId.value
+        const m = selectedMetric.value
+        if (granularity.value === 'daily') {
+            series.value = await $api.ops.metricDailySeries(sid, m, from, to)
+        } else if (granularity.value === 'monthly') {
+            series.value = await $api.ops.metricMonthlySeries(sid, m, from, to)
+        } else {
+            series.value = await $api.ops.metricYearlySeries(sid, m, from, to)
+        }
     } catch {
         series.value = []
     } finally {
@@ -265,14 +271,19 @@ watch([selectedServerId, selectedMetric, granularity], () => loadSeries())
           <div class="granularity-toggle">
             <button
               class="gran-btn"
-              :class="{ 'gran-btn--active': granularity === 'hourly' }"
-              @click="granularity = 'hourly'"
-            >小时</button>
-            <button
-              class="gran-btn"
               :class="{ 'gran-btn--active': granularity === 'daily' }"
               @click="granularity = 'daily'"
             >日</button>
+            <button
+              class="gran-btn"
+              :class="{ 'gran-btn--active': granularity === 'monthly' }"
+              @click="granularity = 'monthly'"
+            >月</button>
+            <button
+              class="gran-btn"
+              :class="{ 'gran-btn--active': granularity === 'yearly' }"
+              @click="granularity = 'yearly'"
+            >年</button>
           </div>
         </div>
       </div>
@@ -285,7 +296,7 @@ watch([selectedServerId, selectedMetric, granularity], () => loadSeries())
               <div class="bar bar--avg" :style="{ height: (p.avg / seriesMax * 100) + '%' }" />
               <div class="bar bar--max" :style="{ height: (p.max / seriesMax * 100) + '%' }" />
             </div>
-            <span class="ops-mono-tag bar-label">{{ p.label.slice(granularity === 'hourly' ? 11 : 5) }}</span>
+            <span class="ops-mono-tag bar-label">{{ p.label.slice(granularity === 'daily' ? 5 : 0) }}</span>
           </div>
         </div>
         <div v-if="series.length" class="chart-legend">

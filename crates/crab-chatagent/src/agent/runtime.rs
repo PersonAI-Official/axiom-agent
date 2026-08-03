@@ -14,6 +14,9 @@ use super::ChatAgent;
 /// 本次对话无需变更时，子智能体直接输出该固定文本。
 const NO_LONG_MEMORY_CHANGE_MARKER: &str = "no long memory change";
 
+/// 技能提炼子智能体无变更时的契约标记
+const NO_SKILL_CHANGE_MARKER: &str = "no skill change";
+
 /// 判断子智能体输出是否命中「无变更」契约标记
 fn is_no_change_output(output: &str, marker: &str) -> bool {
     output
@@ -77,7 +80,7 @@ impl ChatAgentRuntime {
     /// 对应 Java: `ChatAgentRuntime.runInternal()` 的后半段编排逻辑
     ///
     /// 1. 执行 ReAct 循环
-    /// 2. 异步触发后置维护链（长期记忆 -> 本体论）
+    /// 2. 异步触发后置维护链（长期记忆 -> 本体论 -> 技能提炼）
     pub async fn run_agent(
         &self,
         chat_agent: &ChatAgent,
@@ -104,7 +107,7 @@ impl ChatAgentRuntime {
     ///
     /// 对应 Java: `ChatAgentRuntime.triggerPostMaintenance()`
     ///
-    /// 任务完成后异步触发：长期记忆维护 -> 本体论维护。
+    /// 任务完成后异步触发：长期记忆维护 -> 本体论维护 -> 技能提炼。
     /// 不阻塞主流程返回，失败仅记录日志。
     pub fn trigger_post_maintenance(&self, conversation_id: &str) {
         let sub_agent_manager = match &self.sub_agent_manager {
@@ -143,7 +146,7 @@ impl ChatAgentRuntime {
             };
 
             // 本体论维护（输入为长期记忆维护的变更摘要；命中「无变更」契约标记或执行失败时跳过）
-            if let Some(handler) = manager_in_task.ontology_handler() {
+            let ontology_summary = if let Some(handler) = manager_in_task.ontology_handler() {
                 let ontology_input = match &long_memory_summary {
                     Some(summary) if summary.trim().is_empty() => {
                         info!("长期记忆维护无输出（无未摘要记录），跳过本体论维护");
@@ -163,7 +166,29 @@ impl ChatAgentRuntime {
                 if let Some(input) = ontology_input {
                     let result = handler.chat_with_sub_agent("ontology", &input).await;
                     log_sub_agent_result("本体论维护", &result);
+                    Some(result)
+                } else {
+                    None
                 }
+            } else {
+                None
+            };
+
+            // 技能提炼（始终触发：ontology 有有效摘要时用摘要，否则用对话原文）
+            if let Some(handler) = manager_in_task.skill_refiner_handler() {
+                let skill_input = match &ontology_summary {
+                    Some(summary) if summary.trim().is_empty() => conversation_text.clone(),
+                    Some(summary) if is_no_change_output(summary, "no ontology change") => {
+                        conversation_text.clone()
+                    }
+                    Some(summary) if is_sub_agent_error_output(summary) => {
+                        conversation_text.clone()
+                    }
+                    Some(summary) => summary.clone(),
+                    None => conversation_text.clone(),
+                };
+                let result = handler.chat_with_sub_agent("skill_refiner", &skill_input).await;
+                log_sub_agent_result("技能提炼", &result);
             }
 
         });

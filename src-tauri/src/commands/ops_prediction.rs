@@ -72,34 +72,7 @@ pub async fn ops_prediction_all(
 
 // ─── 聚合时序查询（趋势图表用）──────────────────────────────
 
-/// 查询小时级聚合时序（趋势标签页近期数据）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_metric_hourly_series(
-    state: State<'_, AppState>,
-    server_id: String,
-    metric: String,
-    from_hour: String,
-    to_hour: String,
-) -> Result<Res<Vec<MetricSeriesPoint>>, AppError> {
-    let rows = state
-        .ops_metric_hourly_mapper
-        .select_series(&server_id, &metric, &from_hour, &to_hour)
-        .await?;
-    let points = rows
-        .into_iter()
-        .map(|h| MetricSeriesPoint {
-            label: h.hour,
-            avg: h.avg,
-            min: h.min,
-            max: h.max,
-            p95: h.p95,
-            sample_count: h.sample_count,
-        })
-        .collect();
-    Ok(Res::ok(points))
-}
-
-/// 查询日级聚合时序（趋势标签页长周期数据 + 预测曲线）
+/// 查询日级聚合时序（趋势标签页日粒度数据）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_metric_daily_series(
     state: State<'_, AppState>,
@@ -121,6 +94,60 @@ pub async fn ops_metric_daily_series(
             max: d.max,
             p95: d.p95,
             sample_count: d.sample_count,
+        })
+        .collect();
+    Ok(Res::ok(points))
+}
+
+/// 查询月级聚合时序（从 daily 表按月动态聚合）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_monthly_series(
+    state: State<'_, AppState>,
+    server_id: String,
+    metric: String,
+    from_day: String,
+    to_day: String,
+) -> Result<Res<Vec<MetricSeriesPoint>>, AppError> {
+    let rows = state
+        .ops_metric_daily_mapper
+        .select_monthly_series(&server_id, &metric, &from_day, &to_day)
+        .await?;
+    let points = rows
+        .into_iter()
+        .map(|r| MetricSeriesPoint {
+            label: r.label,
+            avg: r.avg,
+            min: r.min,
+            max: r.max,
+            p95: r.p95,
+            sample_count: r.sample_count,
+        })
+        .collect();
+    Ok(Res::ok(points))
+}
+
+/// 查询年级聚合时序（从 daily 表按年动态聚合）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_yearly_series(
+    state: State<'_, AppState>,
+    server_id: String,
+    metric: String,
+    from_day: String,
+    to_day: String,
+) -> Result<Res<Vec<MetricSeriesPoint>>, AppError> {
+    let rows = state
+        .ops_metric_daily_mapper
+        .select_yearly_series(&server_id, &metric, &from_day, &to_day)
+        .await?;
+    let points = rows
+        .into_iter()
+        .map(|r| MetricSeriesPoint {
+            label: r.label,
+            avg: r.avg,
+            min: r.min,
+            max: r.max,
+            p95: r.p95,
+            sample_count: r.sample_count,
         })
         .collect();
     Ok(Res::ok(points))
