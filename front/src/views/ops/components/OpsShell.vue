@@ -165,6 +165,8 @@ onMounted(() => {
     if (!servers.servers.length) {
         servers.load().catch(() => {})
     }
+    // 初次打开默认展示运维仪表盘
+    opsNav.go('dashboard')
 })
 onUnmounted(() => {
     if (gatewayTimer) clearInterval(gatewayTimer)

@@ -8,8 +8,6 @@ import {
     MemoryStick,
     HardDrive,
     TriangleAlert,
-    MessagesSquare,
-    PlusCircle,
     Activity,
     ArrowUpRight,
     CircleAlert,
@@ -109,6 +107,115 @@ function netHeight(v: number): number {
 }
 const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
 
+// ─── 堆叠面积图 ──────────────────────────────────────────────
+const VB_W = 1000
+const VB_H = 200
+
+interface StackPoint {
+    i: number
+    t: string
+    cpu: number
+    mem: number
+    net: number
+    netRaw: number
+    cpuBase: number
+    cpuTop: number
+    memBase: number
+    memTop: number
+    netBase: number
+    netTop: number
+}
+
+const stackedData = computed<StackPoint[]>(() => {
+    if (!metrics.value.length) return []
+    return metrics.value.map((m, i) => {
+        const cpu = m.cpu
+        const mem = m.memory
+        const net = netHeight(m.net)
+        return {
+            i,
+            t: m.t,
+            cpu,
+            mem,
+            net,
+            netRaw: m.net,
+            cpuBase: 0,
+            cpuTop: cpu,
+            memBase: cpu,
+            memTop: cpu + mem,
+            netBase: cpu + mem,
+            netTop: cpu + mem + net,
+        }
+    })
+})
+
+/** 堆叠总高的最大值（含 10% 顶部留白），用于 Y 轴缩放 */
+const stackMax = computed(() => {
+    if (!stackedData.value.length) return 100
+    const max = Math.max(...stackedData.value.map((d) => d.netTop))
+    return Math.max(100, max * 1.1)
+})
+
+function xAt(i: number, count: number): number {
+    if (count <= 1) return 0
+    return (i / (count - 1)) * VB_W
+}
+
+function yAt(value: number): number {
+    return VB_H - (value / stackMax.value) * VB_H
+}
+
+function buildAreaPath(
+    data: StackPoint[],
+    baseKey: 'cpuBase' | 'memBase' | 'netBase',
+    topKey: 'cpuTop' | 'memTop' | 'netTop',
+): string {
+    if (!data.length) return ''
+    const count = data.length
+    let path = `M ${xAt(0, count)} ${yAt(data[0][topKey])}`
+    for (let i = 1; i < count; i++) {
+        path += ` L ${xAt(i, count)} ${yAt(data[i][topKey])}`
+    }
+    for (let i = count - 1; i >= 0; i--) {
+        path += ` L ${xAt(i, count)} ${yAt(data[i][baseKey])}`
+    }
+    return path + ' Z'
+}
+
+const cpuAreaPath = computed(() => buildAreaPath(stackedData.value, 'cpuBase', 'cpuTop'))
+const memAreaPath = computed(() => buildAreaPath(stackedData.value, 'memBase', 'memTop'))
+const netAreaPath = computed(() => buildAreaPath(stackedData.value, 'netBase', 'netTop'))
+
+// ─── hover 交互 ──────────────────────────────────────────────
+const hoverIndex = ref<number | null>(null)
+const tooltipLeft = ref(0)
+const chartRef = ref<HTMLElement | null>(null)
+
+function onChartMove(e: MouseEvent) {
+    const el = chartRef.value
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const count = stackedData.value.length
+    if (!count) return
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    hoverIndex.value = Math.round(ratio * (count - 1))
+    tooltipLeft.value = (hoverIndex.value / Math.max(1, count - 1)) * rect.width
+}
+
+function onChartLeave() {
+    hoverIndex.value = null
+}
+
+const hoverData = computed(() => {
+    if (hoverIndex.value === null) return null
+    return stackedData.value[hoverIndex.value] ?? null
+})
+
+const hoverLineX = computed(() => {
+    if (hoverIndex.value === null) return null
+    return xAt(hoverIndex.value, stackedData.value.length)
+})
+
 const topServers = computed(() =>
     [...servers.servers].sort((a, b) => b.memory - a.memory).slice(0, 4)
 )
@@ -130,18 +237,7 @@ function goto(page: OpsPage) {
       eyebrow="// overview"
       title="运维仪表盘"
       subtitle="实时掌控服务器集群状态、资源水位与告警事件"
-    >
-      <template #actions>
-        <button class="ops-btn-ghost header-btn" @click="goto('servers')">
-          <ServerIcon :size="14" />
-          服务器管理
-        </button>
-        <button class="ops-btn-primary header-btn" @click="goto('chat')">
-          <MessagesSquare :size="14" />
-          对话运维
-        </button>
-      </template>
-    </PageHeader>
+    />
 
     <!-- 统计卡 -->
     <div class="stat-grid">
@@ -199,17 +295,52 @@ function goto(page: OpsPage) {
             <span class="legend-item"><span class="ops-dot ops-dot--info" />网络</span>
           </div>
         </div>
-        <!-- 条形图 -->
-        <div class="chart-area">
-          <div class="chart-bars">
-            <div v-for="(m, i) in metrics" :key="i" class="bar-col">
-              <div class="bar-group">
-                <div class="bar bar--accent" :style="{ height: m.cpu + '%' }" :title="`CPU ${m.cpu}%`" />
-                <div class="bar bar--warn" :style="{ height: m.memory + '%' }" :title="`内存 ${m.memory}%`" />
-                <div class="bar bar--info" :style="{ height: netHeight(m.net) + '%' }" :title="`网络 ${m.net} KB/s`" />
-              </div>
-              <span class="ops-mono-tag bar-label">{{ m.t }}</span>
+        <!-- 堆叠面积图 -->
+        <div
+          ref="chartRef"
+          class="chart-area"
+          @mousemove="onChartMove"
+          @mouseleave="onChartLeave"
+        >
+          <svg class="area-chart" viewBox="0 0 1000 200" preserveAspectRatio="none">
+            <path :d="cpuAreaPath" class="area area--cpu" />
+            <path :d="memAreaPath" class="area area--mem" />
+            <path :d="netAreaPath" class="area area--net" />
+            <line
+              v-if="hoverLineX !== null"
+              :x1="hoverLineX"
+              :y1="0"
+              :x2="hoverLineX"
+              :y2="200"
+              class="hover-line"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+          <!-- hover tooltip -->
+          <div
+            v-if="hoverData"
+            class="chart-tooltip ops-card"
+            :style="{ left: tooltipLeft + 'px' }"
+          >
+            <div class="ops-mono-tag tooltip-time">{{ hoverData.t }}</div>
+            <div class="tooltip-row">
+              <span class="ops-dot ops-dot--accent" />
+              <span>CPU</span>
+              <span class="tooltip-val">{{ hoverData.cpu }}%</span>
             </div>
+            <div class="tooltip-row">
+              <span class="ops-dot ops-dot--warn" />
+              <span>内存</span>
+              <span class="tooltip-val">{{ hoverData.mem }}%</span>
+            </div>
+            <div class="tooltip-row">
+              <span class="ops-dot ops-dot--info" />
+              <span>网络</span>
+              <span class="tooltip-val">{{ hoverData.netRaw }} KB/s</span>
+            </div>
+          </div>
+          <div v-if="!metrics.length" class="ops-mono-tag chart-empty">
+            暂无监控数据
           </div>
         </div>
         <!-- Top 主机 -->
@@ -268,42 +399,6 @@ function goto(page: OpsPage) {
         </div>
       </div>
     </div>
-
-    <!-- 快捷入口 -->
-    <div class="quick-grid">
-      <button class="ops-card ops-scanline quick-card quick-card--accent" @click="goto('chat')">
-        <div class="quick-top">
-          <div class="quick-icon quick-icon--accent">
-            <MessagesSquare :size="17" />
-          </div>
-          <ArrowUpRight :size="16" class="quick-arrow" />
-        </div>
-        <div class="ops-mono quick-title">对话运维</div>
-        <p class="quick-desc">用自然语言指挥服务器，自动生成安全命令</p>
-      </button>
-
-      <button class="ops-card quick-card quick-card--warn" @click="goto('servers')">
-        <div class="quick-top">
-          <div class="quick-icon quick-icon--warn">
-            <PlusCircle :size="17" />
-          </div>
-          <ArrowUpRight :size="16" class="quick-arrow" />
-        </div>
-        <div class="ops-mono quick-title">新增服务器</div>
-        <p class="quick-desc">接入主机、配置 SSH 凭证、连接测试</p>
-      </button>
-
-      <button class="ops-card quick-card quick-card--info" @click="goto('servers')">
-        <div class="quick-top">
-          <div class="quick-icon quick-icon--info">
-            <ServerIcon :size="17" />
-          </div>
-          <ArrowUpRight :size="16" class="quick-arrow" />
-        </div>
-        <div class="ops-mono quick-title">资产清单</div>
-        <p class="quick-desc">查看全部主机状态、分组与资源水位</p>
-      </button>
-    </div>
   </div>
 </template>
 
@@ -312,12 +407,6 @@ function goto(page: OpsPage) {
   display: flex;
   flex-direction: column;
   min-height: 100%;
-}
-
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
 }
 
 .stat-grid {
@@ -387,6 +476,7 @@ function goto(page: OpsPage) {
 }
 
 .chart-area {
+  position: relative;
   display: flex;
   min-height: 0;
   flex: 1;
@@ -394,49 +484,68 @@ function goto(page: OpsPage) {
   padding: 20px;
 }
 
-.chart-bars {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.bar-col {
-  display: flex;
-  height: 100%;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-}
-
-.bar-group {
-  display: flex;
+.area-chart {
   width: 100%;
-  flex: 1;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 2px;
+  height: 100%;
 }
 
-.bar {
-  width: 6px;
-  border-radius: 3px 3px 0 0;
-  transition: opacity 0.2s;
-
-  &--accent { background: rgba(var(--app-accent-rgb), 0.7); }
-  &--accent:hover { background: var(--app-accent); }
-  &--warn { background: rgba(var(--app-warning-rgb), 0.7); }
-  &--warn:hover { background: var(--app-warning); }
-  &--info { background: rgba(var(--app-info-rgb), 0.7); }
-  &--info:hover { background: var(--app-info); }
+.area {
+  &--cpu {
+    fill: var(--app-accent);
+    fill-opacity: 0.45;
+  }
+  &--mem {
+    fill: var(--app-warning);
+    fill-opacity: 0.4;
+  }
+  &--net {
+    fill: var(--app-info);
+    fill-opacity: 0.35;
+  }
 }
 
-.bar-label {
-  flex-shrink: 0;
+.hover-line {
+  stroke: var(--app-text);
+  stroke-opacity: 0.3;
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+.chart-tooltip {
+  position: absolute;
+  top: 24px;
+  transform: translateX(-50%);
+  z-index: 10;
+  min-width: 140px;
+  padding: 8px 12px;
+  pointer-events: none;
+  white-space: nowrap;
+
+  .tooltip-time {
+    margin-bottom: 6px;
+    color: var(--app-text-tertiary);
+  }
+}
+
+.tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--app-text-soft);
+
+  .tooltip-val {
+    margin-left: auto;
+    font-family: var(--app-code-font-family);
+    color: var(--app-text);
+  }
+}
+
+.chart-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
   color: var(--app-text-tertiary);
 }
 
@@ -586,83 +695,5 @@ function goto(page: OpsPage) {
   height: 32px;
   width: 100%;
   font-size: 12px;
-}
-
-.quick-grid {
-  margin-top: 16px;
-  display: grid;
-  flex-shrink: 0;
-  grid-template-columns: 1fr;
-  gap: 16px;
-
-  @media (min-width: 640px) {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-
-.quick-card {
-  position: relative;
-  overflow: hidden;
-  padding: 16px;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.2s;
-
-  &--accent:hover { border-color: rgba(var(--app-accent-rgb), 0.4); }
-  &--warn:hover { border-color: rgba(var(--app-warning-rgb), 0.4); }
-  &--info:hover { border-color: rgba(var(--app-info-rgb), 0.4); }
-}
-
-.quick-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.quick-icon {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--app-radius-xs);
-  border: 1px solid;
-
-  &--accent {
-    background: rgba(var(--app-accent-rgb), 0.1);
-    color: var(--app-accent);
-    border-color: rgba(var(--app-accent-rgb), 0.25);
-  }
-  &--warn {
-    background: rgba(var(--app-warning-rgb), 0.1);
-    color: var(--app-warning);
-    border-color: rgba(var(--app-warning-rgb), 0.25);
-  }
-  &--info {
-    background: rgba(var(--app-info-rgb), 0.1);
-    color: var(--app-info);
-    border-color: rgba(var(--app-info-rgb), 0.25);
-  }
-}
-
-.quick-arrow {
-  color: var(--app-text-tertiary);
-  transition: color 0.2s;
-}
-
-.quick-card--accent:hover .quick-arrow { color: var(--app-accent); }
-.quick-card--warn:hover .quick-arrow { color: var(--app-warning); }
-.quick-card--info:hover .quick-arrow { color: var(--app-info); }
-
-.quick-title {
-  margin-top: 12px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--app-text);
-}
-
-.quick-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--app-text-secondary);
 }
 </style>

@@ -59,10 +59,10 @@ pub struct SaveQuickActionRequest {
 fn builtin_actions() -> Vec<QuickAction> {
     vec![
         QuickAction {
-            id: "builtin:restart_docker".to_string(),
-            name: "重启 Docker 服务".to_string(),
-            icon: Some("docker".to_string()),
-            command: "systemctl restart docker && systemctl status docker --no-pager".to_string(),
+            id: "builtin:memory_usage".to_string(),
+            name: "查看内存使用".to_string(),
+            icon: Some("memory".to_string()),
+            command: "free -h && echo '---' && cat /proc/meminfo | head -10".to_string(),
             builtin: true,
             sort_order: 1,
         },
