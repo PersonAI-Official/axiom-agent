@@ -767,6 +767,7 @@ pub fn run() {
             commands::ops_file_version::ops_file_version_content,
             commands::ops_file_version::ops_file_diff,
             commands::ops_file_version::ops_file_rollback,
+            commands::ops_file_version::ops_list_remote_dir,
             // 服务器运维模式 (ops: 报表与运营统计 Sprint 3)
             commands::ops_report::ops_report_list,
             commands::ops_report::ops_report_get,

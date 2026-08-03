@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
     FileClock,
@@ -10,12 +10,15 @@ import {
     Server as ServerIcon,
     FileText,
     History,
+    Folder,
+    ChevronDown,
+    ChevronRight,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
-import type { FileVersionVo } from '@/api/moudels/ops'
+import type { FileVersionVo, OpsRemoteDirEntryVo } from '@/api/moudels/ops'
 import { useOpsServersStore } from '../stores/servers'
 
 const $api = apiList as { ops: typeof opsApi }
@@ -25,6 +28,84 @@ const selectedServerId = ref('')
 const filePath = ref('/etc/nginx/nginx.conf')
 const versions = ref<FileVersionVo[]>([])
 const loading = ref(false)
+
+/* ---------- 文件路径下拉（懒加载） ---------- */
+const dropdownOpen = ref(false)
+const currentDir = ref('/')
+const dirEntries = ref<OpsRemoteDirEntryVo[]>([])
+const dirLoading = ref(false)
+const dropdownRef = ref<HTMLElement>()
+
+const pathSegments = computed(() => {
+    const parts = currentDir.value.split('/').filter(Boolean)
+    const segments: { name: string; path: string }[] = []
+    let acc = ''
+    for (const part of parts) {
+        acc += '/' + part
+        segments.push({ name: part, path: acc })
+    }
+    return segments
+})
+
+function deriveDirFromPath(path: string): string {
+    if (!path) return '/'
+    const lastSlash = path.lastIndexOf('/')
+    if (lastSlash === 0) return '/'
+    return path.substring(0, lastSlash)
+}
+
+function toggleDropdown() {
+    if (!selectedServerId.value) {
+        ElMessage.warning('请先选择服务器')
+        return
+    }
+    dropdownOpen.value = !dropdownOpen.value
+    if (dropdownOpen.value) {
+        currentDir.value = deriveDirFromPath(filePath.value)
+        loadDirEntries()
+    }
+}
+
+async function loadDirEntries() {
+    if (!selectedServerId.value) return
+    dirLoading.value = true
+    try {
+        dirEntries.value = await $api.ops.listRemoteDir(selectedServerId.value, currentDir.value)
+    } catch {
+        dirEntries.value = []
+    } finally {
+        dirLoading.value = false
+    }
+}
+
+function navigateTo(path: string) {
+    currentDir.value = path || '/'
+    loadDirEntries()
+}
+
+function onEntryClick(entry: OpsRemoteDirEntryVo) {
+    const fullPath = currentDir.value === '/'
+        ? '/' + entry.name
+        : currentDir.value + '/' + entry.name
+    if (entry.entryType === 'dir') {
+        navigateTo(fullPath)
+    } else {
+        filePath.value = fullPath
+        dropdownOpen.value = false
+    }
+}
+
+function handleClickOutside(e: MouseEvent) {
+    if (dropdownRef.value && !dropdownRef.value.contains(e.target as Node)) {
+        dropdownOpen.value = false
+    }
+}
+
+watch(selectedServerId, () => {
+    dropdownOpen.value = false
+    dirEntries.value = []
+    currentDir.value = '/'
+})
 
 /** 服务器名称映射 */
 const serverNameMap = computed(() => new Map(servers.servers.map((s) => [s.id, s.name])))
@@ -159,6 +240,11 @@ function formatSize(bytes: number): string {
 onMounted(async () => {
     if (!servers.servers.length) await servers.load().catch(() => {})
     if (servers.servers.length) selectedServerId.value = servers.servers[0].id
+    document.addEventListener('click', handleClickOutside)
+})
+
+onBeforeUnmount(() => {
+    document.removeEventListener('click', handleClickOutside)
 })
 </script>
 
@@ -190,14 +276,40 @@ onMounted(async () => {
           <option v-for="s in servers.servers" :key="s.id" :value="s.id">{{ s.name }}</option>
         </select>
       </div>
-      <div class="search-box">
+      <div ref="dropdownRef" class="search-box file-path-selector">
         <FileText :size="14" class="search-icon" />
         <input
-          v-model="filePath"
-          class="ops-input ops-mono search-input"
-          placeholder="文件路径，如 /etc/nginx/nginx.conf"
-          @keyup.enter="loadHistory"
+          :value="filePath"
+          class="ops-input ops-mono search-input path-display-input"
+          placeholder="选择文件路径…"
+          readonly
+          @click="toggleDropdown"
         />
+        <ChevronDown :size="14" class="path-arrow" :class="{ 'path-arrow--open': dropdownOpen }" />
+        <div v-if="dropdownOpen" class="dir-dropdown">
+          <div class="dir-breadcrumb">
+            <span class="crumb" @click="navigateTo('/')">/</span>
+            <template v-for="seg in pathSegments" :key="seg.path">
+              <ChevronRight :size="11" class="crumb-sep" />
+              <span class="crumb" @click="navigateTo(seg.path)">{{ seg.name }}</span>
+            </template>
+          </div>
+          <div v-if="dirLoading" class="dir-status">加载中…</div>
+          <div v-else class="dir-entries">
+            <div
+              v-for="entry in dirEntries"
+              :key="entry.name"
+              class="dir-entry"
+              :class="{ 'is-dir': entry.entryType === 'dir' }"
+              @click="onEntryClick(entry)"
+            >
+              <Folder v-if="entry.entryType === 'dir'" :size="14" class="entry-icon" />
+              <FileText v-else :size="14" class="entry-icon" />
+              <span class="entry-name ops-mono">{{ entry.name }}</span>
+            </div>
+            <div v-if="!dirEntries.length && !dirLoading" class="dir-status">空目录</div>
+          </div>
+        </div>
       </div>
       <button class="ops-btn-primary header-btn" @click="loadHistory">
         <Search :size="14" />
@@ -343,6 +455,110 @@ onMounted(async () => {
 .search-input {
   padding-left: 36px;
   font-size: 14px;
+}
+
+/* 文件路径下拉选择器 */
+.file-path-selector {
+  position: relative;
+}
+
+.path-arrow {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--app-text-tertiary);
+  transition: transform 0.2s;
+  pointer-events: none;
+
+  &--open {
+    transform: translateY(-50%) rotate(180deg);
+  }
+}
+
+.path-display-input {
+  cursor: pointer;
+  padding-right: 36px;
+}
+
+.dir-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 100;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  box-shadow: var(--app-shadow-card);
+  max-height: 320px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dir-breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--app-line-dark);
+  font-size: 12px;
+}
+
+.crumb {
+  color: var(--app-accent);
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+.crumb-sep {
+  color: var(--app-text-tertiary);
+}
+
+.dir-entries {
+  overflow-y: auto;
+  flex: 1;
+}
+
+.dir-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+  font-size: 13px;
+
+  &:hover {
+    background: var(--app-bg-muted);
+  }
+
+  &.is-dir .entry-icon {
+    color: var(--app-accent);
+  }
+}
+
+.entry-icon {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+}
+
+.entry-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dir-status {
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--app-text-secondary);
 }
 
 .card-head {

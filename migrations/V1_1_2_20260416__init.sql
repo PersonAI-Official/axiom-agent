@@ -376,3 +376,9 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 ('40', 'opsAlertMemoryThreshold', '85', '内存告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('41', 'opsAlertDiskThreshold', '85', '磁盘告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('42', 'opsAlertOfflineFailCount', '3', '连续采样失败次数，达到判定主机失联', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- 脚本确认执行等级配置项
+-- 根据风险等级阈值自动决定是否需要人工确认执行：
+-- critical=仅非常危险需要确认 / high=高及以上 / medium=中及以上 / low=低及以上 / safe=无风险（所有自动执行）
+INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+('43', 'opsScriptConfirmLevel', 'low', '脚本确认执行等级（critical/high/medium/low/safe，safe=所有等级自动执行）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);

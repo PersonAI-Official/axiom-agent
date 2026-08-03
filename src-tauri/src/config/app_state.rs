@@ -244,6 +244,7 @@ impl AppState {
                 ops_executor_registry.clone(),
                 data_dir.clone(),
                 resource_dir.clone(),
+                event_record_mapper.clone(),
             ));
         // reportAlert 插告警后触发 §4.3 联动排查
         ops_shared_deps.set_alert_analyzer(ops_alert_analyzer.clone());

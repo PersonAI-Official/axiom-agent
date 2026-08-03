@@ -654,17 +654,17 @@ pub async fn ops_chat_session_export(
     Ok(Res::ok(md))
 }
 
-/// 加载运维会话历史事件（从 event_record 重放 AGUI 事件）
+/// 加载运维会话历史事件（从 event_record 重放 AGUI 事件 + ops_command_* 命令审查卡事件）
 ///
 /// 返回按 sequence_no 正序的事件 payload 列表（已过滤子智能体事件），
-/// 前端据此重放 TEXT_MESSAGE_* / TOOL_CALL_* / REASONING_* 重建消息流。
+/// 前端据此重放 TEXT_MESSAGE_* / TOOL_CALL_* / REASONING_* / ops_command_* 重建消息流。
 ///
 /// - 用户输入：从 `RUN_STARTED.input.question` 提取（USER_MESSAGE 不作为独立
 ///   AGUI 事件持久化，引擎仅把用户问题放入 RUN_STARTED.input）
 /// - CHUNK 类事件（TEXT_MESSAGE_CHUNK / REASONING_MESSAGE_CHUNK / TOOL_CALL_CHUNK）
 ///   落库时已被过滤，完整内容由 CONTENT / END 承载
-/// - `ops_command_*` 确认卡事件经 Tauri emit 直推前端，不落 event_record，
-///   历史回放不含命令审查卡片
+/// - `ops_command_*` 确认卡事件在 `OpsSharedDeps::emit` 中持久化到 event_record，
+///   历史回放可重放命令审查卡片（pending / confirmed / cancelled / blocked / finished）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_chat_history(
     state: State<'_, AppState>,

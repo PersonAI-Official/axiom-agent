@@ -284,7 +284,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     /**
-     * 重放持久化的 AGUI 事件，重建会话消息流。
+     * 重放持久化的 AGUI 事件 + ops_command_* 事件，重建会话消息流。
      *
      * 事件来源：event_record 表（CHUNK 类事件落库时已过滤），按 sequence_no 正序处理。
      * - 用户消息：从 RUN_STARTED.input.question 提取（USER_MESSAGE 不作为独立
@@ -292,7 +292,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
      * - 助手文本：TEXT_MESSAGE_START/CONTENT/END 合并为单条消息
      * - 思考：REASONING_START/END，纯思考占位在后续文本消息到来时合并（同 live 路径）
      * - 工具调用：TOOL_CALL_START/END 聚合到宿主消息
-     * - ops_command_* 确认卡事件不落库，历史回放不含命令审查卡片
+     * - 命令审查卡：ops_command_pending/confirmed/cancelled/blocked/finished 重建卡片状态
      *
      * 与 onAguiEvent 的区别：不设置 streaming/pending/isResponding 等运行态标志，
      * 所有消息均为终态；不触碰 live 路由表（byToolCallId 等），避免影响进行中的运行。
@@ -302,6 +302,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         const textById = new Map<string, ChatMessage>()
         const reasoningById = new Map<string, ChatMessage>()
         const toolHostById = new Map<string, ChatMessage>()
+        const commandByMsgId = new Map<string, ChatMessage>()
+        const commandByExecId = new Map<string, ChatMessage>()
 
         const tsOf = (p: AguiPayload): number => {
             const t = typeof p.timestamp === 'string' ? p.timestamp : ''
@@ -430,6 +432,99 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                     content: errMsg ? `执行失败：${errMsg}` : '执行失败，请稍后重试',
                     ts: tsOf(p),
                 })
+                break
+            }
+            case 'ops_command_pending': {
+                const messageId = strVal(p.messageId)
+                if (!messageId) break
+                let msg = commandByMsgId.get(messageId)
+                if (!msg) {
+                    msg = {
+                        id: messageId,
+                        role: 'agent',
+                        content: `已识别意图：${strVal(p.intent)}，请确认是否执行。`,
+                        pending: true,
+                        confirmed: false,
+                        ts: tsOf(p),
+                    }
+                    messages.push(msg)
+                    commandByMsgId.set(messageId, msg)
+                }
+                msg.command = {
+                    text: strVal(p.command),
+                    risk: strVal(p.risk) as RiskLevel,
+                    intent: strVal(p.intent),
+                    explanation: strVal(p.explanation),
+                    impact: strVal(p.impact) || undefined,
+                    serverNames: Array.isArray(p.serverNames)
+                        ? (p.serverNames as string[])
+                        : undefined,
+                    messageId,
+                    executorId: strVal(p.executorId) || undefined,
+                }
+                msg.pending = true
+                if (msg.command.executorId) {
+                    commandByExecId.set(msg.command.executorId, msg)
+                }
+                break
+            }
+            case 'ops_command_confirmed': {
+                const msg = commandByMsgId.get(strVal(p.messageId))
+                if (msg) msg.confirmed = true
+                break
+            }
+            case 'ops_command_cancelled': {
+                const msg = commandByMsgId.get(strVal(p.messageId))
+                if (msg) {
+                    msg.pending = false
+                    msg.result = {
+                        output: strVal(p.reason) || '已取消，命令未执行',
+                        status: 'cancelled',
+                    }
+                }
+                break
+            }
+            case 'ops_command_blocked': {
+                const executorId = strVal(p.executorId)
+                if (!executorId) break
+                let msg = commandByExecId.get(executorId)
+                if (!msg) {
+                    msg = {
+                        id: `blocked-${executorId}`,
+                        role: 'agent',
+                        content:
+                            strVal(p.message) ||
+                            `命令被判定为非常危险，已直接拦截：${strVal(p.explanation)}`,
+                        ts: tsOf(p),
+                    }
+                    messages.push(msg)
+                    commandByExecId.set(executorId, msg)
+                }
+                msg.command = {
+                    text: strVal(p.command),
+                    risk: strVal(p.risk) as RiskLevel,
+                    intent: strVal(p.intent),
+                    explanation: strVal(p.explanation),
+                    impact: strVal(p.impact) || undefined,
+                    executorId,
+                }
+                msg.pending = false
+                msg.result = {
+                    output: strVal(p.message) || strVal(p.explanation),
+                    status: 'blocked',
+                }
+                break
+            }
+            case 'ops_command_finished': {
+                const executorId = strVal(p.executorId)
+                const msg = commandByExecId.get(executorId)
+                if (msg) {
+                    msg.pending = false
+                    msg.result = {
+                        output: strVal(p.output),
+                        status: mapExecStatus(strVal(p.status)),
+                    }
+                }
                 break
             }
             default:
@@ -988,10 +1083,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         session.updatedAt = Date.now()
     }
 
-    // 会话历史回放：ops_chat_history 从 event_record 拉取持久化的 AGUI 事件，
+    // 会话历史回放：ops_chat_history 从 event_record 拉取持久化的 AGUI 事件 + ops_command_* 事件，
     // 前端 replayHistory 重放为消息流（用户输入取自 RUN_STARTED.input.question）。
-    // 已知限制：ops_command_* 确认卡事件经 Tauri emit 直推前端、不落 event_record，
-    // 历史回放不含命令审查卡片（仅恢复文本 / 思考 / 工具调用）。
+    // ops_command_* 事件在 OpsSharedDeps::emit 中持久化到 event_record，
+    // 历史回放可恢复命令审查卡片（pending / confirmed / cancelled / blocked / finished）。
 
     return {
         sessions,

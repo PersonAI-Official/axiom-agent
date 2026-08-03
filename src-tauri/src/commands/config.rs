@@ -33,6 +33,7 @@ pub struct UpdateSystemConfigVo {
     pub ops_metric_retention_hours: Option<i32>,
     pub ops_analyze_debounce_min: Option<i32>,
     pub ops_analyze_concurrency: Option<i32>,
+    pub ops_script_confirm_level: Option<String>,
     pub server_url: Option<String>,
     pub workspace_path: Option<String>,
     pub app_version: Option<String>,
@@ -179,6 +180,9 @@ pub async fn update_system_config(
     }
     if let Some(val) = config.ops_analyze_concurrency {
         upsert_config(&state, "opsAnalyzeConcurrency", &val.to_string()).await?;
+    }
+    if let Some(val) = config.ops_script_confirm_level {
+        upsert_config(&state, "opsScriptConfirmLevel", &val).await?;
     }
     if let Some(val) = config.server_url {
         upsert_config(&state, "serverUrl", &val).await?;

@@ -58,12 +58,14 @@ pub async fn ops_prediction_all(
 ) -> Result<Res<Vec<crab_storage::OpsPredictionResultPo>>, AppError> {
     let mut all = Vec::new();
     for metric in ["disk", "cpu", "memory", "net_in", "net_out"] {
-        let list = state
+        match state
             .ops_prediction_result_mapper
             .select_latest_by_metric(metric)
             .await
-            .unwrap_or_default();
-        all.extend(list);
+        {
+            Ok(list) => all.extend(list),
+            Err(e) => tracing::warn!(metric, error = %e, "[ops] 查询预测结果失败"),
+        }
     }
     Ok(Res::ok(all))
 }

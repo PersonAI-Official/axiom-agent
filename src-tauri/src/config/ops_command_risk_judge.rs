@@ -174,6 +174,33 @@ pub fn fallback_verdict(command: &str, intent: &str) -> OpsRiskVerdict {
     }
 }
 
+/// 风险等级数值（越大越危险），用于阈值比较
+fn risk_level_rank(level: &str) -> u8 {
+    match level {
+        LEVEL_SAFE => 0,
+        LEVEL_LOW => 1,
+        LEVEL_MEDIUM => 2,
+        LEVEL_HIGH => 3,
+        LEVEL_CRITICAL => 4,
+        _ => 0,
+    }
+}
+
+/// 根据确认执行等级阈值判断脚本是否需要人工确认
+///
+/// `confirm_level` 为用户配置的确认执行等级：
+/// - `critical`：仅非常危险需要确认
+/// - `high`：高及其以上需要确认
+/// - `medium`：中及其以上需要确认
+/// - `low`：低及其以上需要确认
+/// - `safe`（无风险）：所有等级自动执行，无需确认
+pub fn needs_confirmation(risk_level: &str, confirm_level: &str) -> bool {
+    if confirm_level == LEVEL_SAFE {
+        return false;
+    }
+    risk_level_rank(risk_level) >= risk_level_rank(confirm_level)
+}
+
 /// 基于 low 档快速对话模型的运维命令风险判定器
 ///
 /// 判定结果按命令文本缓存；模型配置不完整时 `try_new` 返回 `None`，
@@ -422,5 +449,47 @@ mod tests {
     #[test]
     fn command_summary_flattens_newlines() {
         assert_eq!(command_summary("a\nb"), "a ; b");
+    }
+
+    // ─── 确认执行等级阈值 ────────────────────────────────────
+
+    #[test]
+    fn needs_confirmation_threshold_critical() {
+        // critical：仅非常危险需要确认
+        assert!(needs_confirmation(LEVEL_CRITICAL, LEVEL_CRITICAL));
+        assert!(!needs_confirmation(LEVEL_HIGH, LEVEL_CRITICAL));
+        assert!(!needs_confirmation(LEVEL_MEDIUM, LEVEL_CRITICAL));
+        assert!(!needs_confirmation(LEVEL_LOW, LEVEL_CRITICAL));
+        assert!(!needs_confirmation(LEVEL_SAFE, LEVEL_CRITICAL));
+    }
+
+    #[test]
+    fn needs_confirmation_threshold_high() {
+        // high：高及其以上需要确认
+        assert!(needs_confirmation(LEVEL_HIGH, LEVEL_HIGH));
+        assert!(needs_confirmation(LEVEL_CRITICAL, LEVEL_HIGH));
+        assert!(!needs_confirmation(LEVEL_MEDIUM, LEVEL_HIGH));
+        assert!(!needs_confirmation(LEVEL_LOW, LEVEL_HIGH));
+        assert!(!needs_confirmation(LEVEL_SAFE, LEVEL_HIGH));
+    }
+
+    #[test]
+    fn needs_confirmation_threshold_low() {
+        // low：低及其以上需要确认
+        assert!(needs_confirmation(LEVEL_LOW, LEVEL_LOW));
+        assert!(needs_confirmation(LEVEL_MEDIUM, LEVEL_LOW));
+        assert!(needs_confirmation(LEVEL_HIGH, LEVEL_LOW));
+        assert!(needs_confirmation(LEVEL_CRITICAL, LEVEL_LOW));
+        assert!(!needs_confirmation(LEVEL_SAFE, LEVEL_LOW));
+    }
+
+    #[test]
+    fn needs_confirmation_threshold_safe_all_auto() {
+        // safe（无风险）：所有等级自动执行
+        assert!(!needs_confirmation(LEVEL_SAFE, LEVEL_SAFE));
+        assert!(!needs_confirmation(LEVEL_LOW, LEVEL_SAFE));
+        assert!(!needs_confirmation(LEVEL_MEDIUM, LEVEL_SAFE));
+        assert!(!needs_confirmation(LEVEL_HIGH, LEVEL_SAFE));
+        assert!(!needs_confirmation(LEVEL_CRITICAL, LEVEL_SAFE));
     }
 }

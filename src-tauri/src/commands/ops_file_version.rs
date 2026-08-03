@@ -14,6 +14,8 @@ use tauri::State;
 
 use base64::Engine as _;
 
+use crab_chatagent::handler::ops::OpsRemoteDirEntryVo;
+
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
@@ -251,6 +253,20 @@ pub async fn ops_file_rollback(
     };
     state.ops_file_version_mapper.insert(&version).await?;
     Ok(Res::ok(version.into()))
+}
+
+/// 列出远程服务器目录内容（供前端文件路径下拉选择懒加载）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_list_remote_dir(
+    state: State<'_, AppState>,
+    server_id: String,
+    path: String,
+) -> Result<Res<Vec<OpsRemoteDirEntryVo>>, AppError> {
+    let handler = state.ops_handlers.file_handler();
+    let entries = handler
+        .list_remote_dir(&server_id, &path)
+        .map_err(AppError::Business)?;
+    Ok(Res::ok(entries))
 }
 
 // ─── 辅助函数 ────────────────────────────────────────────────

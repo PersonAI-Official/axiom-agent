@@ -348,7 +348,7 @@ export async function handleMockCommand<T = unknown>(
         } as unknown as T)
     }
 
-        // ---- 兜底 ----
+    // ---- 兜底 ----
     default:
 
         console.warn('[Mock] 未处理的命令:', command)

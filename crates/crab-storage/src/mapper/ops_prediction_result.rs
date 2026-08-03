@@ -79,14 +79,14 @@ impl OpsPredictionResultMapper for OpsPredictionResultMapperImpl {
         let metric = metric.to_string();
         self.db
             .query(move |conn| {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {SELECT_COLUMNS} FROM ops_prediction_result p \
-                     INNER JOIN (SELECT server_id, MAX(create_time) AS max_t \
-                                 FROM ops_prediction_result WHERE metric = ? GROUP BY server_id) m \
-                     ON p.server_id = m.server_id AND p.create_time = m.max_t \
-                     WHERE p.metric = ?"
-                ))?;
-                let rows = stmt.query_map(rusqlite::params![metric, metric], map_row)?;
+                let mut stmt = conn.prepare(
+                    "SELECT id, server_id, metric, predicted_at, trend, forecast_days, \
+                     confidence, detail, create_time FROM ( \
+                         SELECT *, ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY create_time DESC) AS rn \
+                         FROM ops_prediction_result WHERE metric = ? \
+                     ) WHERE rn = 1",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![metric], map_row)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await

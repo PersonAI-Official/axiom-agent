@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::{json, Value};
@@ -27,8 +27,9 @@ use crab_chatagent::handler::{
     OpsTopConsumerVo,
 };
 use crab_storage::{
-    OpsAlertMapper, OpsAlertPo, OpsAuditLogMapper, OpsAuditLogPo, OpsAuditQueryFilter,
-    OpsServerMapper, OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo, SystemConfigMapper,
+    EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAlertPo, OpsAuditLogMapper,
+    OpsAuditLogPo, OpsAuditQueryFilter, OpsServerMapper, OpsServerMetricMapper, OpsServerMetricPo,
+    OpsServerPo, SystemConfigMapper,
 };
 
 use super::block_on_async;
@@ -39,11 +40,12 @@ use crate::config::file_backup::{
 };
 use crate::config::ops_alert_analyzer::OpsAlertAnalyzer;
 use crate::config::ops_command_risk_judge::{
-    blacklist_verdict, fallback_verdict, OpsCommandRiskJudge, OpsRiskVerdict, LEVEL_CRITICAL,
+    blacklist_verdict, fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskVerdict,
     LEVEL_HIGH, LEVEL_LOW,
 };
 use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
 use crate::config::ssh_connection_pool::{SshConnectionPool, TestConnectionResult};
+use crate::constants::{OPS_AGENT_ID, OPS_WORKSPACE_ID};
 
 // ─── 常量 ────────────────────────────────────────────────────
 
@@ -64,6 +66,7 @@ const OPS_BACKUP_CONVERSATION_ID: &str = "ops-remote";
 pub const OPS_EVENT_PENDING: &str = "ops_command_pending";
 pub const OPS_EVENT_CONFIRMED: &str = "ops_command_confirmed";
 pub const OPS_EVENT_CANCELLED: &str = "ops_command_cancelled";
+#[allow(dead_code)]
 pub const OPS_EVENT_BLOCKED: &str = "ops_command_blocked";
 pub const OPS_EVENT_FINISHED: &str = "ops_command_finished";
 
@@ -176,6 +179,10 @@ pub struct OpsSharedDeps {
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
     risk_judge: tokio::sync::OnceCell<Option<Arc<OpsCommandRiskJudge>>>,
+    /// 事件记录 Mapper（ops_command_* 事件持久化，历史回放用）
+    event_record_mapper: Arc<dyn EventRecordMapper>,
+    /// ops_command_* 事件持久化序号（与 AGUI 事件 sequence_no 独立计数）
+    event_seq: AtomicI64,
 }
 
 impl OpsSharedDeps {
@@ -191,6 +198,7 @@ impl OpsSharedDeps {
         executor_registry: Arc<OpsExecutorRegistry>,
         data_dir: PathBuf,
         resource_dir: PathBuf,
+        event_record_mapper: Arc<dyn EventRecordMapper>,
     ) -> Self {
         Self {
             ssh_pool,
@@ -211,13 +219,56 @@ impl OpsSharedDeps {
             data_dir,
             resource_dir,
             risk_judge: tokio::sync::OnceCell::new(),
+            event_record_mapper,
+            event_seq: AtomicI64::new(0),
         }
     }
 
-    /// 推送 AGUI 事件；未注入 sink 时跳过
+    /// 推送 AGUI 事件并持久化到 event_record（历史回放用）；未注入 sink 时仅持久化
     pub fn emit(&self, event: &str, payload: Value) {
+        self.persist_event(event, &payload);
         if let Some(sink) = self.event_sink.read().unwrap().as_ref() {
             sink(event, payload);
+        }
+    }
+
+    /// 将 ops_command_* 事件持久化到 event_record 表，供历史回放重放命令审查卡片。
+    ///
+    /// payload 原始字段不含 `type`/`timestamp`，此处补充后存入 event_record.payload，
+    /// 前端 replayHistory 据此重放命令卡片。无会话上下文（自动流程）时跳过。
+    fn persist_event(&self, event: &str, payload: &Value) {
+        let session_id = self.drive_context.lock().unwrap().session_id.clone();
+        let Some(session_id) = session_id else {
+            return;
+        };
+        let seq = self.event_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut enriched = match payload {
+            Value::Object(ref map) => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        enriched.insert("type".to_string(), Value::String(event.to_string()));
+        enriched.insert(
+            "timestamp".to_string(),
+            Value::String(chrono::Utc::now().to_rfc3339()),
+        );
+        let now = chrono::Utc::now().to_rfc3339();
+        let po = EventRecordPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            agent_id: OPS_AGENT_ID.to_string(),
+            event_type: event.to_string(),
+            agent_type: "main".to_string(),
+            conversation_id: Some(session_id.clone()),
+            agent_phase: None,
+            visibility: Some("SHOW".to_string()),
+            payload: serde_json::to_string(&Value::Object(enriched)).ok(),
+            sequence_no: seq,
+            workspace_id: Some(OPS_WORKSPACE_ID.to_string()),
+            quest_id: Some(session_id),
+            create_time: Some(now),
+        };
+        let mapper = self.event_record_mapper.clone();
+        if let Err(e) = block_on_async(mapper.insert(&po)) {
+            tracing::warn!(event = event, error = %e, "[ops] ops_command 事件持久化失败");
         }
     }
 
@@ -366,6 +417,15 @@ impl OpsSharedDeps {
             Some(judge) => block_on_async(judge.judge(command, intent)),
             None => fallback_verdict(command, intent),
         }
+    }
+
+    /// 读取脚本确认执行等级配置（默认 low：低及其以上需要确认）
+    pub fn get_confirm_level(&self) -> String {
+        block_on_async(async {
+            get_config_value(&self.system_config_mapper, "opsScriptConfirmLevel")
+                .await
+                .unwrap_or_else(|| "low".to_string())
+        })
     }
 
     /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）
@@ -605,7 +665,11 @@ fn exec_remote_and_audit(
 
 /// 文件类变更的确认流 + 审计公共骨架
 ///
-/// 返回 Ok(()) 表示已确认并执行成功；任何阶段失败/取消均写好审计后返回 Err。
+/// 读取 `opsScriptConfirmLevel` 配置，根据 `verdict.level` 与阈值比较：
+/// - 无需确认 → 直接 SSH 执行 + 审计（confirmed_by = auto）
+/// - 需要确认 → 推送「待确认」事件 → 等待人工确认 → SSH 执行 + 审计（confirmed_by = user）
+///
+/// 任何阶段失败/取消均写好审计后返回 Err。
 #[allow(clippy::too_many_arguments)]
 fn confirmed_remote_mutation(
     deps: &Arc<OpsSharedDeps>,
@@ -615,6 +679,21 @@ fn confirmed_remote_mutation(
     verdict: &OpsRiskVerdict,
     remote_cmd: &str,
 ) -> Result<(), String> {
+    // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认
+    let confirm_level = deps.get_confirm_level();
+    if !needs_confirmation(&verdict.level, &confirm_level) {
+        return exec_remote_and_audit(
+            deps,
+            po,
+            tool_command,
+            intent,
+            verdict,
+            remote_cmd,
+            Some("auto"),
+        );
+    }
+
+    // 需要确认：推送「待确认」事件，等待人工确认
     let message_id = uuid::Uuid::new_v4().to_string();
     let payload = json!({
         "messageId": message_id,
@@ -1138,6 +1217,7 @@ async fn run_exec_all(
     intent: String,
     verdict: OpsRiskVerdict,
     per_server_timeout: u64,
+    confirmed_by: String,
 ) -> (String, String, Option<i32>) {
     let mut agg = String::new();
     let mut last_exit: Option<i32> = None;
@@ -1189,7 +1269,7 @@ async fn run_exec_all(
                     output: Some(output),
                     exit_code: Some(result.exit_code as i64),
                     duration_ms: result.duration_ms as i64,
-                    confirmed_by: Some("user".to_string()),
+                    confirmed_by: Some(confirmed_by.clone()),
                 });
             }
             Ok(Err(e)) => {
@@ -1208,7 +1288,7 @@ async fn run_exec_all(
                     output: Some(e),
                     exit_code: None,
                     duration_ms: 0,
-                    confirmed_by: Some("user".to_string()),
+                    confirmed_by: Some(confirmed_by.clone()),
                 });
             }
             Err(_) => {
@@ -1228,7 +1308,7 @@ async fn run_exec_all(
                     output: Some(msg),
                     exit_code: None,
                     duration_ms: per_server_timeout as i64 * 1000,
-                    confirmed_by: Some("user".to_string()),
+                    confirmed_by: Some(confirmed_by.clone()),
                 });
             }
         }
@@ -1290,105 +1370,69 @@ impl OpsExecHandler for TauriOpsExecHandler {
         // 五级风险判定（本地黑名单先行，不依赖模型可用性）
         let verdict = self.deps.judge_risk(&request.command, &request.intent);
 
-        // 非常危险：直接拦截，写审计(blocked)，不进入确认流
-        if verdict.level == LEVEL_CRITICAL {
-            for po in &servers {
-                self.deps.write_audit(OpsAuditEntry {
-                    session_id: None,
-                    server_id: po.id.clone(),
-                    server_name: po.name.clone(),
-                    operator: "agent".to_string(),
-                    intent: request.intent.clone(),
-                    explanation: Some(verdict.explanation.clone()),
-                    command: request.command.clone(),
-                    risk: verdict.level.clone(),
-                    status: AUDIT_BLOCKED.to_string(),
-                    output: None,
-                    exit_code: None,
-                    duration_ms: 0,
-                    confirmed_by: None,
-                });
-            }
-            let message = format!(
-                "命令被判定为非常危险，已直接拦截：{}（{}）",
-                verdict.explanation, verdict.impact
-            );
-            holder.lock().unwrap().status = "blocked".to_string();
-            self.deps.emit(
-                OPS_EVENT_BLOCKED,
-                json!({
-                    "executorId": executor_id,
-                    "command": request.command,
-                    "intent": request.intent,
-                    "risk": verdict.level,
-                    "explanation": verdict.explanation,
-                    "impact": verdict.impact,
-                    "message": message,
-                }),
-            );
-            return Ok(OpsExecAcceptedVo {
-                executor_id,
-                status: "blocked".to_string(),
-                message: Some(message),
-                output: None,
-            });
-        }
+        // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认
+        let confirm_level = self.deps.get_confirm_level();
+        let mut confirmed_by = "auto".to_string();
 
-        // 其余所有等级：推送「待确认」事件，等待人工确认（无自动放行）
-        let message_id = uuid::Uuid::new_v4().to_string();
-        let payload = json!({
-            "messageId": message_id,
-            "executorId": executor_id,
-            "serverIds": request.server_ids,
-            "serverNames": servers.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
-            "command": request.command,
-            "intent": request.intent,
-            "risk": verdict.level,
-            "explanation": verdict.explanation,
-            "impact": verdict.impact,
-        });
-        match self.deps.await_confirmation(&message_id, payload) {
-            ConfirmOutcome::Confirmed => {}
-            outcome => {
-                let reason = match outcome {
-                    ConfirmOutcome::Cancelled { reason } => match reason {
-                        Some(r) if !r.trim().is_empty() => {
-                            format!("执行失败，原因：{}", r.trim())
-                        }
-                        _ => "执行失败，原因：用户取消执行".to_string(),
-                    },
-                    _ => "确认超时（5 分钟）自动取消，命令未执行".to_string(),
-                };
-                for po in &servers {
-                    self.deps.write_audit(OpsAuditEntry {
-                        session_id: None,
-                        server_id: po.id.clone(),
-                        server_name: po.name.clone(),
-                        operator: "agent".to_string(),
-                        intent: request.intent.clone(),
-                        explanation: Some(verdict.explanation.clone()),
-                        command: request.command.clone(),
-                        risk: verdict.level.clone(),
-                        status: AUDIT_BLOCKED.to_string(),
-                        output: Some(reason.clone()),
-                        exit_code: None,
-                        duration_ms: 0,
-                        confirmed_by: None,
+        if needs_confirmation(&verdict.level, &confirm_level) {
+            // 需要确认：推送「待确认」事件，等待人工确认
+            let message_id = uuid::Uuid::new_v4().to_string();
+            let payload = json!({
+                "messageId": message_id,
+                "executorId": executor_id,
+                "serverIds": request.server_ids,
+                "serverNames": servers.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+                "command": request.command,
+                "intent": request.intent,
+                "risk": verdict.level,
+                "explanation": verdict.explanation,
+                "impact": verdict.impact,
+            });
+            match self.deps.await_confirmation(&message_id, payload) {
+                ConfirmOutcome::Confirmed => {
+                    confirmed_by = "user".to_string();
+                }
+                outcome => {
+                    let reason = match outcome {
+                        ConfirmOutcome::Cancelled { reason } => match reason {
+                            Some(r) if !r.trim().is_empty() => {
+                                format!("执行失败，原因：{}", r.trim())
+                            }
+                            _ => "执行失败，原因：用户取消执行".to_string(),
+                        },
+                        _ => "确认超时（5 分钟）自动取消，命令未执行".to_string(),
+                    };
+                    for po in &servers {
+                        self.deps.write_audit(OpsAuditEntry {
+                            session_id: None,
+                            server_id: po.id.clone(),
+                            server_name: po.name.clone(),
+                            operator: "agent".to_string(),
+                            intent: request.intent.clone(),
+                            explanation: Some(verdict.explanation.clone()),
+                            command: request.command.clone(),
+                            risk: verdict.level.clone(),
+                            status: AUDIT_BLOCKED.to_string(),
+                            output: Some(reason.clone()),
+                            exit_code: None,
+                            duration_ms: 0,
+                            confirmed_by: None,
+                        });
+                    }
+                    let mut h = holder.lock().unwrap();
+                    h.status = "cancelled".to_string();
+                    h.output = reason.clone();
+                    return Ok(OpsExecAcceptedVo {
+                        executor_id,
+                        status: "cancelled".to_string(),
+                        message: Some(reason),
+                        output: None,
                     });
                 }
-                let mut h = holder.lock().unwrap();
-                h.status = "cancelled".to_string();
-                h.output = reason.clone();
-                return Ok(OpsExecAcceptedVo {
-                    executor_id,
-                    status: "cancelled".to_string(),
-                    message: Some(reason),
-                    output: None,
-                });
             }
         }
 
-        // 确认后逐台串行执行；同步等待预算 timeout_sec，超过转后台
+        // 确认后（或无需确认）逐台串行执行；同步等待预算 timeout_sec，超过转后台
         holder.lock().unwrap().status = "running".to_string();
         // Box::pin：超时后整个 future 移入后台 spawn 继续执行（SSH 调用不中断）
         let mut fut = Box::pin(run_exec_all(
@@ -1400,6 +1444,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
             request.intent.clone(),
             verdict,
             timeout_sec,
+            confirmed_by,
         ));
         let budget = std::time::Duration::from_secs(timeout_sec);
         let outcome = block_on_async(async move {
@@ -1984,8 +2029,8 @@ mod tests {
     use super::*;
     use std::path::Path;
     use crab_storage::{
-        DbPool, OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsServerMapperImpl,
-        OpsServerMetricMapperImpl, SystemConfigMapperImpl,
+        DbPool, EventRecordMapperImpl, OpsAlertMapperImpl, OpsAuditLogMapperImpl,
+        OpsServerMapperImpl, OpsServerMetricMapperImpl, SystemConfigMapperImpl,
     };
 
     const OPS_DDL: &str = r#"
@@ -2037,6 +2082,28 @@ mod tests {
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS `system_config` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `config_key` VARCHAR(200) NOT NULL UNIQUE,
+            `config_value` TEXT,
+            `config_desc` VARCHAR(500),
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS `event_record` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `agent_id` VARCHAR(60) NOT NULL DEFAULT 'default',
+            `event_type` VARCHAR(60) NOT NULL,
+            `agent_type` VARCHAR(30) NOT NULL DEFAULT 'main',
+            `conversation_id` VARCHAR(60),
+            `agent_phase` VARCHAR(30),
+            `visibility` VARCHAR(30),
+            `payload` TEXT,
+            `sequence_no` INTEGER DEFAULT 0,
+            `workspace_id` VARCHAR(60),
+            `quest_id` VARCHAR(60),
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
     "#;
 
     async fn test_deps(
@@ -2062,6 +2129,8 @@ mod tests {
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
         let system_config_mapper: Arc<dyn crab_storage::SystemConfigMapper> =
             Arc::new(SystemConfigMapperImpl::new(db.clone()));
+        let event_record_mapper: Arc<dyn crab_storage::EventRecordMapper> =
+            Arc::new(EventRecordMapperImpl::new(db.clone()));
 
         let ssh_pool = Arc::new(SshConnectionPool::new(
             ops_server_mapper.clone(),
@@ -2078,6 +2147,7 @@ mod tests {
             Arc::new(OpsExecutorRegistry::new()),
             data_dir.to_path_buf(),
             resource_dir.to_path_buf(),
+            event_record_mapper,
         ));
         deps.set_event_sink(event_sink);
         (deps, ops_server_mapper, ops_audit_log_mapper)
@@ -2142,10 +2212,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ─── exec handler：critical 黑名单直接拦截 ───────────────
+    // ─── exec handler：confirm_level=safe 时黑名单命令自动执行 ───
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn exec_command_blacklisted_is_blocked_with_audit_and_event() {
+    async fn exec_command_blacklisted_auto_executes_when_confirm_level_safe() {
         let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
         let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
         let events_clone = events.clone();
@@ -2153,7 +2223,25 @@ mod tests {
             events_clone.lock().unwrap().push((name.to_string(), payload));
         });
         let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
-        server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+
+        // 设置确认执行等级为 safe（无风险：所有等级自动执行）
+        deps.system_config_mapper
+            .insert(&crab_storage::SystemConfigPo {
+                id: "test-cfg-1".to_string(),
+                config_key: "opsScriptConfirmLevel".to_string(),
+                config_value: Some("safe".to_string()),
+                config_desc: Some("脚本确认执行等级".to_string()),
+                create_time: Some("2026-01-01 00:00:00".to_string()),
+                update_time: Some("2026-01-01 00:00:00".to_string()),
+            })
+            .await
+            .unwrap();
+
+        // 使用不可达服务器（127.0.0.1:1），SSH 连接会立即失败
+        let mut srv = server_po("srv-1", "web-01", "online", "");
+        srv.host = "127.0.0.1".to_string();
+        srv.port = 1;
+        server_mapper.insert(&srv).await.unwrap();
 
         let handler = TauriOpsExecHandler::new(deps.clone());
         let vo = handler
@@ -2161,30 +2249,30 @@ mod tests {
                 server_ids: vec!["srv-1".to_string()],
                 command: "rm -rf /var/lib/mysql".to_string(),
                 intent: "清理数据库目录".to_string(),
-                timeout_sec: None,
+                timeout_sec: Some(10),
             })
             .unwrap();
 
-        assert_eq!(vo.status, "blocked");
-        assert!(vo.message.unwrap().contains("非常危险"));
+        // 自动执行（无需确认），SSH 失败
+        assert_eq!(vo.status, "failed");
 
-        // 审计写入 blocked / critical
+        // 审计写入 failed / critical
         let page = audit_mapper
             .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
             .await
             .unwrap();
         assert_eq!(page.total, 1);
-        assert_eq!(page.records[0].status, "blocked");
+        assert_eq!(page.records[0].status, "failed");
         assert_eq!(page.records[0].risk, "critical");
 
-        // 推送了 blocked 事件，未推送待确认事件
+        // 未推送 blocked / pending 事件
         let events = events.lock().unwrap();
-        assert!(events.iter().any(|(n, _)| n == OPS_EVENT_BLOCKED));
+        assert!(!events.iter().any(|(n, _)| n == OPS_EVENT_BLOCKED));
         assert!(!events.iter().any(|(n, _)| n == OPS_EVENT_PENDING));
 
-        // 注册表状态 blocked
+        // 注册表状态 failed
         let holder = deps.executor_registry.get(&vo.executor_id).unwrap();
-        assert_eq!(holder.lock().unwrap().status, "blocked");
+        assert_eq!(holder.lock().unwrap().status, "failed");
 
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -275,6 +275,14 @@ export interface FileDiffResult {
     changed: boolean
 }
 
+/** 远程目录条目（与后端 OpsRemoteDirEntryVo 一致） */
+export interface OpsRemoteDirEntryVo {
+    name: string
+    entryType: string
+    size?: number | null
+    modifyTime?: string | null
+}
+
 /** 报表（与后端 ReportVo 一致） */
 export interface ReportVo {
     id: string
@@ -589,6 +597,9 @@ const ops = {
     },
     async fileRollback(versionId: string, message?: string) {
         return invokeCommand<FileVersionVo>('ops_file_rollback', { versionId, message })
+    },
+    async listRemoteDir(serverId: string, path: string) {
+        return invokeCommand<OpsRemoteDirEntryVo[]>('ops_list_remote_dir', { serverId, path })
     },
     // ─── 报表（Sprint 3）───
     async reportList(reportType: string, limit?: number) {
