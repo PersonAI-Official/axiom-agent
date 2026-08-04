@@ -273,7 +273,7 @@ impl OpsSharedDeps {
     }
 
     /// 取告警联动排查器（未注入时为 None，reportAlert 跳过自动排查触发）
-    fn alert_analyzer(&self) -> Option<Arc<OpsAlertAnalyzer>> {
+    pub(crate) fn alert_analyzer(&self) -> Option<Arc<OpsAlertAnalyzer>> {
         self.alert_analyzer.read().unwrap().clone()
     }
 
@@ -335,7 +335,7 @@ impl OpsSharedDeps {
     }
 
     /// 查询服务器资产，不存在返回 Err
-    fn server_po(&self, server_id: &str) -> Result<OpsServerPo, String> {
+    pub(crate) fn server_po(&self, server_id: &str) -> Result<OpsServerPo, String> {
         block_on_async(self.ops_server_mapper.get_by_id(server_id))
             .map_err(|e| format!("查询服务器失败: {e}"))?
             .ok_or_else(|| format!("服务器不存在: {server_id}"))
@@ -343,7 +343,7 @@ impl OpsSharedDeps {
 
     /// 统一审计写入（失败只告警不阻断主流程）；
     /// session_id / operator 以当前驱动上下文为准（entry 中的对应字段被覆盖，默认为 None/'agent'）
-    fn write_audit(&self, entry: OpsAuditEntry) {
+    pub(crate) fn write_audit(&self, entry: OpsAuditEntry) {
         let entry = {
             let ctx = self.drive_context.lock().unwrap();
             OpsAuditEntry {
@@ -421,7 +421,7 @@ impl OpsSharedDeps {
 
     /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）。
     /// 落库事件统一携带 risk（风险等级）+ execStrategy（confirm/cancel）+ cancelReason（取消原因）。
-    fn await_confirmation(&self, message_id: &str, pending_payload: Value) -> ConfirmOutcome {
+    pub(crate) fn await_confirmation(&self, message_id: &str, pending_payload: Value) -> ConfirmOutcome {
         let risk = pending_payload
             .get("risk")
             .and_then(|v| v.as_str())

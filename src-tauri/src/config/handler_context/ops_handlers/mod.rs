@@ -31,7 +31,7 @@ pub use backup_handler::*;
 pub use local_handler::*;
 
 // Re-export block_on_async from parent module so sub-modules can use `super::block_on_async`
-pub use super::block_on_async;
+pub(crate) use super::block_on_async;
 
 use std::collections::HashSet;
 use std::sync::Arc;

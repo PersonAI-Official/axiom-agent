@@ -10,7 +10,7 @@ use crab_storage::{OpsServerMapper, OpsServerMetricPo, OpsServerPo};
 
 use super::block_on_async;
 use super::shared::{
-    truncate_chars, truncate_output, OpsAuditEntry, OpsSharedDeps,
+    OpsAuditEntry, OpsSharedDeps,
     AUDIT_BLOCKED, AUDIT_FAILED, AUDIT_SUCCESS,
     OPS_BACKUP_CONVERSATION_ID, OPS_BACKUP_QUEST_ID,
     OUTPUT_MAX_BYTES,

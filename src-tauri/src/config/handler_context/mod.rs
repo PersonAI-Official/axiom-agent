@@ -26,7 +26,7 @@ pub mod ops_handlers;
 pub use builder::{MemoryGraphExtras, SkillExtras, TauriHandlerContextBuilder};
 
 /// 在 sync 上下文中执行 async future
-fn block_on_async<F>(fut: F) -> F::Output
+pub(crate) fn block_on_async<F>(fut: F) -> F::Output
 where
     F: std::future::Future,
 {

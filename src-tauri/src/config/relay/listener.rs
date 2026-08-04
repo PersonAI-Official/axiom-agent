@@ -17,11 +17,11 @@ use super::handlers;
 use super::{current_millis, load_quest_chat_messages, RelayInner};
 
 pub(crate) struct RelayRuntimeListener {
-    app: tauri::AppHandle,
-    run_data: AgentRunData,
-    inner: Arc<Mutex<RelayInner>>,
-    tx: mpsc::Sender<String>,
-    last_pong_at: Arc<AtomicU64>,
+    pub(crate) app: tauri::AppHandle,
+    pub(crate) run_data: AgentRunData,
+    pub(crate) inner: Arc<Mutex<RelayInner>>,
+    pub(crate) tx: mpsc::Sender<String>,
+    pub(crate) last_pong_at: Arc<AtomicU64>,
 }
 
 #[async_trait]
