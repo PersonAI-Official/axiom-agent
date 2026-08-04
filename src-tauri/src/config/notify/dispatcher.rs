@@ -31,7 +31,7 @@ use crab_storage::{
 use super::channel::{
     DesktopNotifier, NotifyChannel, NotifyChannelType, NotifyMessage, RelayNotifier,
 };
-use crate::config::relay_runtime::RelayRuntime;
+use crate::config::relay::RelayRuntime;
 
 /// 事件 sink 类型（与 OpsHandlers 共用同一 app.emit 闭包）
 pub type NotifyEventSink = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;

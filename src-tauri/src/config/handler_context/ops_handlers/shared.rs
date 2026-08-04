@@ -1,0 +1,483 @@
+//! 运维模式 6 个 Handler 的 src-tauri 侧实现（阶段 4b1）
+//!
+//! 对应设计文档: `docs/2026-07-29-服务器运维模式实施方案.md` §4.4 / §4.5 / §4.6 / §5.2
+//!
+//! 实现 crab-chatagent `handler::ops` 的六个 trait：
+//! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证直存 ops_server.credential + 审计）
+//! - [`TauriOpsMonitorHandler`]   监控告警（查询只读；reportAlert 落库告警并触发联动排查）
+//! - [`TauriOpsExecHandler`]      远程执行（风险分级 → 人工确认 → SSH 执行 → 审计）
+//! - [`TauriOpsFileHandler`]      远程文件（写/删前自动备份 → 确认流 → SSH → 审计）
+//! - [`TauriOpsBackupHandler`]    备份管理（本地索引查询 + 确认流恢复）
+//!
+//! 所有方法为 sync 签名，内部经 `super::block_on_async` 桥接 async mapper 与 SSH 层。
+//! AGUI 事件经 [`OpsEventSink`] 抽象推送，4b2 注入真正的 app.emit 闭包；为 None 时跳过。
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde_json::{json, Value};
+
+use crab_storage::{
+    EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPo,
+    OpsServerMapper, OpsServerMetricMapper, OpsServerPo, SystemConfigMapper,
+};
+
+use super::block_on_async;
+use super::utils::{command_event_payload, truncate_chars, truncate_output};
+use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value};
+use crate::config::ops_alert_analyzer::OpsAlertAnalyzer;
+use crate::config::ops_command_risk_judge::{
+    blacklist_verdict, fallback_verdict, OpsCommandRiskJudge, OpsRiskVerdict,
+};
+pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
+use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
+use crate::config::ssh_connection_pool::SshConnectionPool;
+use crate::constants::{OPS_AGENT_ID, OPS_WORKSPACE_ID};
+
+// ─── 常量 ────────────────────────────────────────────────────
+
+/// 远程返回内容 / 审计 output 截断上限（64KB）
+pub const OUTPUT_MAX_BYTES: usize = 64 * 1024;
+/// writeRemoteFile 单次内容上限（64KB）
+pub const REMOTE_WRITE_MAX_BYTES: usize = 64 * 1024;
+/// 单文件自动备份内容上限（1MB），超限不允许走文件工具
+pub const REMOTE_BACKUP_MAX_BYTES: usize = 1024 * 1024;
+/// execCommand 默认单台超时（秒）
+pub const DEFAULT_EXEC_TIMEOUT_SEC: u64 = 120;
+
+/// 远程备份索引的固定 questId / conversationId（运维备份统一归档到 back/ops/）
+pub const OPS_BACKUP_QUEST_ID: &str = "ops";
+pub const OPS_BACKUP_CONVERSATION_ID: &str = "ops-remote";
+
+// AGUI 事件名（4b2 注入 sink 后生效）
+pub const OPS_EVENT_PENDING: &str = "ops_command_pending";
+pub const OPS_EVENT_CONFIRMED: &str = "ops_command_confirmed";
+pub const OPS_EVENT_CANCELLED: &str = "ops_command_cancelled";
+#[allow(dead_code)]
+pub const OPS_EVENT_BLOCKED: &str = "ops_command_blocked";
+pub const OPS_EVENT_FINISHED: &str = "ops_command_finished";
+pub const OPS_EVENT_PROGRESS: &str = "ops_command_progress";
+pub const OPS_EVENT_RISK: &str = "ops_command_risk";
+
+// 审计状态
+pub const AUDIT_SUCCESS: &str = "success";
+pub const AUDIT_FAILED: &str = "failed";
+pub const AUDIT_BLOCKED: &str = "blocked";
+
+/// AGUI 事件发射器抽象：参数为 (事件名, payload)；4b2 注入 app.emit 闭包
+pub type OpsEventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+// ─── 后台执行注册表 ──────────────────────────────────────────
+
+/// 单个后台/前台执行的持有状态
+pub struct ExecHolder {
+    pub status: String,
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub stop_flag: Arc<AtomicBool>,
+    /// 涉及的服务器（stopExec 尽力 SIGTERM 用）
+    pub server_ids: Vec<String>,
+    pub command: String,
+}
+
+/// executor 注册表（executorId -> ExecHolder）
+pub struct OpsExecutorRegistry {
+    executors: Mutex<HashMap<String, Arc<Mutex<ExecHolder>>>>,
+}
+
+impl OpsExecutorRegistry {
+    pub fn new() -> Self {
+        Self {
+            executors: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn register(&self, executor_id: &str, server_ids: Vec<String>, command: &str) -> Arc<Mutex<ExecHolder>> {
+        let holder = Arc::new(Mutex::new(ExecHolder {
+            status: "pending".to_string(),
+            output: String::new(),
+            exit_code: None,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            server_ids,
+            command: command.to_string(),
+        }));
+        self.executors
+            .lock()
+            .unwrap()
+            .insert(executor_id.to_string(), holder.clone());
+        holder
+    }
+
+    pub fn get(&self, executor_id: &str) -> Option<Arc<Mutex<ExecHolder>>> {
+        self.executors.lock().unwrap().get(executor_id).cloned()
+    }
+}
+
+// ─── 审计 ────────────────────────────────────────────────────
+
+/// 审计写入入参（统一助手，见 write_audit）
+pub struct OpsAuditEntry {
+    pub session_id: Option<String>,
+    pub server_id: String,
+    pub server_name: String,
+    /// 操作人：对话操作 'agent'，自动流程 'agent-auto'/'agent-cron'
+    pub operator: String,
+    pub intent: String,
+    pub explanation: Option<String>,
+    pub command: String,
+    /// safe / low / medium / high / critical
+    pub risk: String,
+    /// success / failed / blocked / pending
+    pub status: String,
+    pub output: Option<String>,
+    pub exit_code: Option<i64>,
+    pub duration_ms: i64,
+    /// 命令确认人（暂无用户体系，确认执行固定 'user'，未确认/自动流程 None）
+    pub confirmed_by: Option<String>,
+}
+
+// ─── 共享依赖 ────────────────────────────────────────────────
+
+/// 当前驱动上下文：由 ops 对话命令（4b2）在驱动智能体前设置，审计写入时取用
+struct OpsDriveContext {
+    /// 当前运维会话 ID（ops_chat_session.id）
+    session_id: Option<String>,
+    /// 审计操作人：对话 'agent'，自动排查 'agent-auto'，定时巡检 'agent-cron'
+    operator: String,
+    /// 当前 quest 绑定的服务器 ID 白名单：
+    /// - `None`：不启用绑定校验（auto/cron、页面直连、未设置上下文）
+    /// - `Some(set)`：仅允许操作集合内的服务器；`Some(空)` 表示会话未绑定任何服务器，拒绝全部
+    ///   仅交互式会话（operator='agent'）注入；由 `authorize_server_id` 在工具执行前校验。
+    allowed_server_ids: Option<HashSet<String>>,
+}
+
+/// 六个 handler 共享的依赖集合
+pub struct OpsSharedDeps {
+    pub ssh_pool: Arc<SshConnectionPool>,
+    pub ops_server_mapper: Arc<dyn OpsServerMapper>,
+    pub ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
+    pub ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+    pub ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
+    pub system_config_mapper: Arc<dyn SystemConfigMapper>,
+    pub confirm_manager: Arc<OpsConfirmManager>,
+    pub executor_registry: Arc<OpsExecutorRegistry>,
+    event_sink: RwLock<Option<OpsEventSink>>,
+    drive_context: Mutex<OpsDriveContext>,
+    /// 告警联动排查器（§4.3），app_state 构建后注入；reportAlert 插告警后触发
+    alert_analyzer: RwLock<Option<Arc<OpsAlertAnalyzer>>>,
+    pub data_dir: PathBuf,
+    pub resource_dir: PathBuf,
+    risk_judge: tokio::sync::OnceCell<Option<Arc<OpsCommandRiskJudge>>>,
+    /// 事件记录 Mapper（ops_command_* 事件持久化，历史回放用）
+    event_record_mapper: Arc<dyn EventRecordMapper>,
+    /// ops_command_* 事件持久化序号（与 AGUI 事件 sequence_no 独立计数）
+    event_seq: AtomicI64,
+}
+
+impl OpsSharedDeps {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        ssh_pool: Arc<SshConnectionPool>,
+        ops_server_mapper: Arc<dyn OpsServerMapper>,
+        ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
+        ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+        ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
+        system_config_mapper: Arc<dyn SystemConfigMapper>,
+        confirm_manager: Arc<OpsConfirmManager>,
+        executor_registry: Arc<OpsExecutorRegistry>,
+        data_dir: PathBuf,
+        resource_dir: PathBuf,
+        event_record_mapper: Arc<dyn EventRecordMapper>,
+    ) -> Self {
+        Self {
+            ssh_pool,
+            ops_server_mapper,
+            ops_server_metric_mapper,
+            ops_alert_mapper,
+            ops_audit_log_mapper,
+            system_config_mapper,
+            confirm_manager,
+            executor_registry,
+            event_sink: RwLock::new(None),
+            drive_context: Mutex::new(OpsDriveContext {
+                session_id: None,
+                operator: "agent".to_string(),
+                allowed_server_ids: None,
+            }),
+            alert_analyzer: RwLock::new(None),
+            data_dir,
+            resource_dir,
+            risk_judge: tokio::sync::OnceCell::new(),
+            event_record_mapper,
+            event_seq: AtomicI64::new(0),
+        }
+    }
+
+    /// 推送 AGUI 事件并持久化到 event_record（历史回放用）；未注入 sink 时仅持久化
+    pub fn emit(&self, event: &str, payload: Value) {
+        self.persist_event(event, &payload);
+        if let Some(sink) = self.event_sink.read().unwrap().as_ref() {
+            sink(event, payload);
+        }
+    }
+
+    /// 将 ops_command_* 事件持久化到 event_record 表，供历史回放重放命令审查卡片。
+    ///
+    /// payload 原始字段不含 `type`/`timestamp`，此处补充后存入 event_record.payload，
+    /// 前端 replayHistory 据此重放命令卡片。无会话上下文（自动流程）时跳过。
+    fn persist_event(&self, event: &str, payload: &Value) {
+        let session_id = self.drive_context.lock().unwrap().session_id.clone();
+        let Some(session_id) = session_id else {
+            return;
+        };
+        let seq = self.event_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut enriched = match payload {
+            Value::Object(ref map) => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        enriched.insert("type".to_string(), Value::String(event.to_string()));
+        enriched.insert(
+            "timestamp".to_string(),
+            Value::String(chrono::Utc::now().to_rfc3339()),
+        );
+        let now = chrono::Utc::now().to_rfc3339();
+        let po = EventRecordPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            agent_id: OPS_AGENT_ID.to_string(),
+            event_type: event.to_string(),
+            agent_type: "main".to_string(),
+            conversation_id: Some(session_id.clone()),
+            agent_phase: None,
+            visibility: Some("SHOW".to_string()),
+            payload: serde_json::to_string(&Value::Object(enriched)).ok(),
+            sequence_no: seq,
+            workspace_id: Some(OPS_WORKSPACE_ID.to_string()),
+            quest_id: Some(session_id),
+            create_time: Some(now),
+        };
+        let mapper = self.event_record_mapper.clone();
+        if let Err(e) = block_on_async(mapper.insert(&po)) {
+            tracing::warn!(event = event, error = %e, "[ops] ops_command 事件持久化失败");
+        }
+    }
+
+    pub fn set_event_sink(&self, sink: Option<OpsEventSink>) {
+        *self.event_sink.write().unwrap() = sink;
+    }
+
+    /// 注入告警联动排查器（app_state 构建 OpsAlertAnalyzer 后调用）
+    pub fn set_alert_analyzer(&self, analyzer: Arc<OpsAlertAnalyzer>) {
+        *self.alert_analyzer.write().unwrap() = Some(analyzer);
+    }
+
+    /// 取告警联动排查器（未注入时为 None，reportAlert 跳过自动排查触发）
+    fn alert_analyzer(&self) -> Option<Arc<OpsAlertAnalyzer>> {
+        self.alert_analyzer.read().unwrap().clone()
+    }
+
+    /// 设置当前驱动上下文（4b2 ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
+    ///
+    /// `allowed_server_ids`：当前 quest 绑定的服务器白名单。
+    /// - `None`：不启用绑定校验（自动排查 / 定时巡检）
+    /// - `Some(set)`：仅允许操作集合内服务器（交互式会话注入；`Some(空)` 拒绝全部）
+    pub fn set_context(
+        &self,
+        session_id: Option<String>,
+        operator: &str,
+        allowed_server_ids: Option<HashSet<String>>,
+    ) {
+        let mut ctx = self.drive_context.lock().unwrap();
+        ctx.session_id = session_id;
+        ctx.operator = operator.to_string();
+        ctx.allowed_server_ids = allowed_server_ids;
+    }
+
+    /// 清理驱动上下文（仅当当前上下文仍属于该会话时；运行结束的守护任务调用）
+    pub fn clear_context_if(&self, session_id: &str) {
+        let mut ctx = self.drive_context.lock().unwrap();
+        if ctx.session_id.as_deref() == Some(session_id) {
+            ctx.session_id = None;
+            ctx.operator = "agent".to_string();
+            ctx.allowed_server_ids = None;
+        }
+    }
+
+    /// 校验单个目标服务器是否在当前 quest 绑定的白名单内。
+    ///
+    /// - 上下文未设置白名单（`None`，如 auto/cron、页面直连、未驱动）-> 放行
+    /// - 白名单为空集（会话未绑定任何服务器）-> 拒绝，提示先绑定服务器
+    /// - 不在白名单内 -> 拒绝，提示仅能操作已绑定服务器
+    ///
+    /// 在 exec_command / 文件类工具 / 备份恢复执行前调用，与命令空值校验同级，
+    /// 失败直接返回 Err，不进入风险判定 / 确认流 / 审计。
+    pub fn authorize_server_id(&self, server_id: &str) -> Result<(), String> {
+        let ctx = self.drive_context.lock().unwrap();
+        match &ctx.allowed_server_ids {
+            None => Ok(()),
+            Some(set) if set.is_empty() => Err(
+                "当前会话未绑定任何服务器，请先在会话右上角绑定目标服务器后再执行操作".to_string(),
+            ),
+            Some(set) if set.contains(server_id) => Ok(()),
+            Some(_) => Err(format!(
+                "服务器 {server_id} 未绑定到当前会话，仅能操作会话已绑定的服务器"
+            )),
+        }
+    }
+
+    /// 批量校验目标服务器（首个失败即返回）
+    pub fn authorize_server_ids(&self, server_ids: &[String]) -> Result<(), String> {
+        for id in server_ids {
+            self.authorize_server_id(id)?;
+        }
+        Ok(())
+    }
+
+    /// 查询服务器资产，不存在返回 Err
+    fn server_po(&self, server_id: &str) -> Result<OpsServerPo, String> {
+        block_on_async(self.ops_server_mapper.get_by_id(server_id))
+            .map_err(|e| format!("查询服务器失败: {e}"))?
+            .ok_or_else(|| format!("服务器不存在: {server_id}"))
+    }
+
+    /// 统一审计写入（失败只告警不阻断主流程）；
+    /// session_id / operator 以当前驱动上下文为准（entry 中的对应字段被覆盖，默认为 None/'agent'）
+    fn write_audit(&self, entry: OpsAuditEntry) {
+        let entry = {
+            let ctx = self.drive_context.lock().unwrap();
+            OpsAuditEntry {
+                session_id: ctx.session_id.clone(),
+                operator: ctx.operator.clone(),
+                ..entry
+            }
+        };
+        let po = OpsAuditLogPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: entry.session_id,
+            server_id: entry.server_id,
+            server_name: entry.server_name,
+            operator: entry.operator,
+            intent: truncate_chars(&entry.intent, 300),
+            explanation: entry.explanation,
+            command: entry.command,
+            risk: entry.risk,
+            status: entry.status,
+            output: entry.output.map(|o| truncate_output(&o)),
+            exit_code: entry.exit_code,
+            duration: entry.duration_ms,
+            confirmed_by: entry.confirmed_by,
+            create_time: None,
+            update_time: None,
+        };
+        if let Err(e) = block_on_async(self.ops_audit_log_mapper.insert(&po)) {
+            tracing::warn!(error = %e, "[ops] 审计写入失败");
+        }
+    }
+
+    /// 懒构建风险判定器（try_new 模式，模型配置不完整返回 None 并缓存）
+    fn risk_judge(&self) -> Option<Arc<OpsCommandRiskJudge>> {
+        block_on_async(self.risk_judge.get_or_init(|| async {
+            let mapper = self.system_config_mapper.clone();
+            let vendor = get_config_value(&mapper, "modelVendor").await.unwrap_or_default();
+            let name = get_config_value(&mapper, "modelName").await.unwrap_or_default();
+            let url = get_config_value(&mapper, "modelUrl").await.unwrap_or_default();
+            let api_key = get_config_value(&mapper, "apiKey").await.unwrap_or_default();
+            if name.is_empty() {
+                tracing::warn!("[ops] AI 模型未配置，风险判定回退本地规则");
+                return None;
+            }
+            let config =
+                build_chat_ai_model_config(&vendor, &name, &url, &api_key, &mapper).await;
+            let chat_log_dir = if cfg!(debug_assertions) {
+                Some(format!("{}/chatLog/ops-risk-judge", self.data_dir.to_string_lossy()))
+            } else {
+                None
+            };
+            OpsCommandRiskJudge::try_new(config, chat_log_dir)
+        }))
+        .clone()
+    }
+
+    /// 五级风险判定：本地黑名单先行（不依赖模型）→ 模型判定 → 本地规则回退
+    pub fn judge_risk(&self, command: &str, intent: &str) -> OpsRiskVerdict {
+        if let Some(v) = blacklist_verdict(command, intent) {
+            return v;
+        }
+        match self.risk_judge() {
+            Some(judge) => block_on_async(judge.judge(command, intent)),
+            None => fallback_verdict(command, intent),
+        }
+    }
+
+    /// 读取脚本确认执行等级配置（默认 low：低及其以上需要确认）
+    pub fn get_confirm_level(&self) -> String {
+        block_on_async(async {
+            get_config_value(&self.system_config_mapper, "opsScriptConfirmLevel")
+                .await
+                .unwrap_or_else(|| "low".to_string())
+        })
+    }
+
+    /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）。
+    /// 落库事件统一携带 risk（风险等级）+ execStrategy（confirm/cancel）+ cancelReason（取消原因）。
+    fn await_confirmation(&self, message_id: &str, pending_payload: Value) -> ConfirmOutcome {
+        let risk = pending_payload
+            .get("risk")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        self.emit(
+            OPS_EVENT_PENDING,
+            command_event_payload(pending_payload, &risk, "confirm", None),
+        );
+        let session_id = self.drive_context.lock().unwrap().session_id.clone();
+        let rx = self.confirm_manager.register(message_id, session_id);
+        let outcome = block_on_async(OpsConfirmManager::wait(rx));
+        match outcome {
+            ConfirmOutcome::Confirmed => {
+                self.emit(
+                    OPS_EVENT_CONFIRMED,
+                    command_event_payload(
+                        json!({ "messageId": message_id }),
+                        &risk,
+                        "confirm",
+                        None,
+                    ),
+                );
+            }
+            ConfirmOutcome::Cancelled { ref reason } => {
+                let reason_text = reason
+                    .clone()
+                    .unwrap_or_else(|| "用户取消".to_string());
+                self.emit(
+                    OPS_EVENT_CANCELLED,
+                    command_event_payload(
+                        json!({
+                            "messageId": message_id,
+                            "reason": reason_text.clone(),
+                        }),
+                        &risk,
+                        "cancel",
+                        Some(&reason_text),
+                    ),
+                );
+            }
+            ConfirmOutcome::Timeout => {
+                self.emit(
+                    OPS_EVENT_CANCELLED,
+                    command_event_payload(
+                        json!({
+                            "messageId": message_id,
+                            "reason": "确认超时（5 分钟）自动取消"
+                        }),
+                        &risk,
+                        "cancel",
+                        Some("确认超时（5 分钟）自动取消"),
+                    ),
+                );
+            }
+        }
+        outcome
+    }
+}

@@ -24,7 +24,7 @@ use crab_reactmodel::{
 
 use crate::handler::{EmbeddingProvider, HandlerContext, ShortChatRecordSaveDto};
 use crate::protocol::AguiEvent;
-use crate::util::short_term_memory_organizer::ShortMemoryRecord;
+use crate::util::short_term_memory::ShortMemoryRecord;
 use crate::util::{ShortTermMemoryConfig, ShortTermMemoryOrganizer};
 
 mod builder;

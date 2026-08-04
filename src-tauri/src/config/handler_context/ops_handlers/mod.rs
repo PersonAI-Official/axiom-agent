@@ -1,0 +1,135 @@
+//! 运维模式 6 个 Handler 的 src-tauri 侧实现（阶段 4b1）
+//!
+//! 对应设计文档: `docs/2026-07-29-服务器运维模式实施方案.md` §4.4 / §4.5 / §4.6 / §5.2
+//!
+//! 实现 crab-chatagent `handler::ops` 的六个 trait：
+//! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证直存 ops_server.credential + 审计）
+//! - [`TauriOpsMonitorHandler`]   监控告警（查询只读；reportAlert 落库告警并触发联动排查）
+//! - [`TauriOpsExecHandler`]      远程执行（风险分级 → 人工确认 → SSH 执行 → 审计）
+//! - [`TauriOpsFileHandler`]      远程文件（写/删前自动备份 → 确认流 → SSH → 审计）
+//! - [`TauriOpsBackupHandler`]    备份管理（本地索引查询 + 确认流恢复）
+//!
+//! 所有方法为 sync 签名，内部经 `super::block_on_async` 桥接 async mapper 与 SSH 层。
+//! AGUI 事件经 [`OpsEventSink`] 抽象推送，4b2 注入真正的 app.emit 闭包；为 None 时跳过。
+
+pub mod shared;
+pub mod utils;
+pub mod server_handler;
+pub mod monitor_handler;
+pub mod exec_handler;
+pub mod file_handler;
+pub mod backup_handler;
+pub mod local_handler;
+
+pub use shared::*;
+pub use utils::*;
+pub use server_handler::*;
+pub use monitor_handler::*;
+pub use exec_handler::*;
+pub use file_handler::*;
+pub use backup_handler::*;
+pub use local_handler::*;
+
+// Re-export block_on_async from parent module so sub-modules can use `super::block_on_async`
+pub use super::block_on_async;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crab_chatagent::handler::{
+    LocalExecHandler, LocalFileHandler, OpsBackupHandler, OpsExecHandler,
+    OpsFileHandler, OpsMonitorHandler, OpsServerHandler,
+};
+
+#[cfg(test)]
+mod tests;
+
+// ─── 集合体（挂 AppState，供 4b2 注入 ToolBuildContext） ─────
+
+pub struct OpsHandlers {
+    pub deps: Arc<OpsSharedDeps>,
+    server: Arc<TauriOpsServerHandler>,
+    monitor: Arc<TauriOpsMonitorHandler>,
+    exec: Arc<TauriOpsExecHandler>,
+    file: Arc<TauriOpsFileHandler>,
+    backup: Arc<TauriOpsBackupHandler>,
+    local_exec: Arc<TauriLocalExecHandler>,
+    local_file: Arc<TauriLocalFileHandler>,
+}
+
+impl OpsHandlers {
+    pub fn new(deps: Arc<OpsSharedDeps>) -> Self {
+        Self {
+            server: Arc::new(TauriOpsServerHandler::new(deps.clone())),
+            monitor: Arc::new(TauriOpsMonitorHandler::new(deps.clone())),
+            exec: Arc::new(TauriOpsExecHandler::new(deps.clone())),
+            file: Arc::new(TauriOpsFileHandler::new(deps.clone())),
+            backup: Arc::new(TauriOpsBackupHandler::new(deps.clone())),
+            local_exec: Arc::new(TauriLocalExecHandler::new(deps.clone())),
+            local_file: Arc::new(TauriLocalFileHandler::new(deps.clone())),
+            deps,
+        }
+    }
+
+    /// 4b2 注入真正的 app.emit 闭包
+    pub fn set_event_sink(&self, sink: Option<OpsEventSink>) {
+        self.deps.set_event_sink(sink);
+    }
+
+    /// 设置当前驱动上下文（ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
+    ///
+    /// `allowed_server_ids`：当前 quest 绑定的服务器白名单（`None` 不启用校验，
+    /// 仅交互式会话传 `Some(set)`）。
+    pub fn set_context(
+        &self,
+        session_id: Option<String>,
+        operator: &str,
+        allowed_server_ids: Option<HashSet<String>>,
+    ) {
+        self.deps
+            .set_context(session_id, operator, allowed_server_ids);
+    }
+
+    /// 清理驱动上下文（仅当当前上下文仍属于该会话时）
+    pub fn clear_context_if(&self, session_id: &str) {
+        self.deps.clear_context_if(session_id);
+    }
+
+    pub fn server_handler(&self) -> Arc<dyn OpsServerHandler> {
+        self.server.clone()
+    }
+
+    pub fn monitor_handler(&self) -> Arc<dyn OpsMonitorHandler> {
+        self.monitor.clone()
+    }
+
+    pub fn exec_handler(&self) -> Arc<dyn OpsExecHandler> {
+        self.exec.clone()
+    }
+
+    pub fn file_handler(&self) -> Arc<dyn OpsFileHandler> {
+        self.file.clone()
+    }
+
+    pub fn backup_handler(&self) -> Arc<dyn OpsBackupHandler> {
+        self.backup.clone()
+    }
+
+    pub fn local_exec_handler(&self) -> Arc<dyn LocalExecHandler> {
+        self.local_exec.clone()
+    }
+
+    pub fn local_file_handler(&self) -> Arc<dyn LocalFileHandler> {
+        self.local_file.clone()
+    }
+
+    /// 页面直连恢复（阶段 7 `ops_backup_restore` 命令）：跳过确认流，仍保留再备份与审计
+    pub fn restore_remote_backup_direct(
+        &self,
+        file_uuid: &str,
+        version: &str,
+        intent: &str,
+    ) -> Result<(), String> {
+        self.backup.restore_remote_backup_direct(file_uuid, version, intent)
+    }
+}

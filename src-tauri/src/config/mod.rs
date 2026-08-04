@@ -12,7 +12,7 @@ pub mod ops_metric_aggregator;
 pub mod ops_metric_collector;
 pub mod ops_prediction_engine;
 pub mod ops_report_engine;
-pub mod relay_runtime;
+pub mod relay;
 pub mod ssh_connection_pool;
 
 pub use app_state::{AgentRunData, AppState};

@@ -16,7 +16,7 @@ use super::ops_metric_aggregator::OpsMetricAggregator;
 use super::ops_metric_collector::OpsMetricCollector;
 use super::ops_prediction_engine::OpsPredictionEngine;
 use super::ops_report_engine::OpsReportEngine;
-use super::relay_runtime::RelayRuntime;
+use super::relay::RelayRuntime;
 use super::ssh_connection_pool::SshConnectionPool;
 
 /// 从 AppState 中提取的运行时数据
