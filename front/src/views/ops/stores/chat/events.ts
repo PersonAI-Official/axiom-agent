@@ -432,14 +432,17 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     }
 }
 
-/** RUN 收尾：解绑 conversationId + 清除等待窗口 + 清除子智能体路由 */
+/** RUN 收尾：解绑 conversationId + 清除等待窗口 + 保留 lastRunSessionId 给子代理事件路由 */
 function settleRun(payload: AguiPayload, session: ChatSession, deps: EventHandlerDeps) {
     deps.settlePending(session)
     session.isResponding = false
     const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
     if (convId) deps.convToSession.delete(convId)
     if (deps.expectingSessionId === session.id) deps.setExpectingSessionId('')
-    if (deps.lastRunSessionId === session.id) deps.setLastRunSessionId('')
+    // 注意：lastRunSessionId 不在此清空——子代理事件可能因 IPC 队列延迟后到达，
+    // 它需要 lastRunSessionId 作为首条事件的路由兜底；
+    // 子代理自己的 RUN_FINISHED 会清除其 conversationId 绑定；
+    // 新一次主 RUN_STARTED 到来时会自然覆盖 lastRunSessionId。
 }
 
 // ---- 事件订阅（全局仅一次，按 messageId/executorId/conversationId 路由） ----

@@ -225,6 +225,8 @@ export function handleSubAgentEvent(
     const invocationId = typeof sub?.invocationId === 'string' ? sub.invocationId : ''
     if (!invocationId || !sub) return
     const node = ensureSubAgentNode(session, sub, deps.bySubAgentInvocation)
+    // 标记会话已更新，触发视图重渲染（子代理节点深层属性修改依赖会话级更新提示）
+    session.updatedAt = Date.now()
     const type = typeof payload.type === 'string' ? payload.type : ''
     switch (type) {
     case 'RUN_STARTED': {

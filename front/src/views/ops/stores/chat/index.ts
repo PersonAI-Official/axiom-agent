@@ -5,7 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { OpsChatSession } from '@/api/moudels/ops'
 import { isMock } from '@/mock'
-import type { ChatMessage, ChatSession, SubAgentExecution } from '../../types'
+import type { ChatMessage, ChatSession, SubAgentExecution, SubAgentRef } from '../../types'
 import type { ChatUploadFile, ChatAttachment } from '@/api/moudels/ops'
 import type { AguiPayload, MsgRef, SubAgentPageState } from './types'
 import { uid, formatToolArgs } from './types'
@@ -246,13 +246,37 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     /**
      * 子智能体事件 → 会话路由：子智能体运行携带独立的 conversationId（随机 UUID）
      * 且无独立会话，命中已知绑定直接用；否则路由到最近一次主智能体事件命名的会话。
+     *
+     * 路由兜底（优先级从高到低）：
+     *   1. convToSession 已有该 conversationId 的绑定 → 直接用
+     *   2. bySubAgentInvocation 已有该 invocationId 的节点 → 用其 sessionId（事件乱序兜底）
+     *   3. lastRunSessionId（最近一次主智能体事件命中的会话）→ 新建绑定
      */
     function resolveSubAgentSession(payload: AguiPayload): ChatSession | undefined {
         const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+        // 1) 已有会话绑定直接命中
         if (convId) {
             const bound = convToSession.get(convId)
-            if (bound) return findSession(bound)
+            if (bound) {
+                const s = findSession(bound)
+                if (s) return s
+            }
         }
+        // 2) 子代理节点已存在（事件乱序 / RUN_FINISHED 后到达），按节点归属路由
+        const sub = payload.subAgent as SubAgentRef | undefined
+        const invocationId = typeof sub?.invocationId === 'string' ? sub.invocationId : ''
+        if (invocationId) {
+            const entry = bySubAgentInvocation.get(invocationId)
+            if (entry) {
+                const s = findSession(entry.sessionId)
+                if (s) {
+                    // 顺带补绑 conversationId，避免后续事件再走兜底
+                    if (convId) convToSession.set(convId, s.id)
+                    return s
+                }
+            }
+        }
+        // 3) 回退到最近主会话
         const session = lastRunSessionId ? findSession(lastRunSessionId) : undefined
         if (session && convId) convToSession.set(convId, session.id)
         return session
