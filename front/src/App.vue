@@ -10,6 +10,20 @@ onMounted(async () => {
         await desktopReadyPromise
         ready.value = true
     }
+    // 延迟加载非关键资源（首屏渲染完成后加载，避免阻塞首次绘制）
+
+    // 1. Element Plus 脚本 API 样式（ElMessage/ElMessageBox/ElNotification/ElLoading）
+    //    这些组件通常在用户交互后才触发，无需在首屏同步加载
+    import('element-plus/es/components/message/style/css')
+    import('element-plus/es/components/message-box/style/css')
+    import('element-plus/es/components/notification/style/css')
+    import('element-plus/es/components/loading/style/css')
+
+    // 2. 字体文件合计约 13MB，异步加载不影响界面首次呈现
+    const fontLink = document.createElement('link')
+    fontLink.rel = 'stylesheet'
+    fontLink.href = new URL('@/assets/fonts/fonts.css', import.meta.url).href
+    document.head.appendChild(fontLink)
 })
 
 const startResize = async (direction: string) => {

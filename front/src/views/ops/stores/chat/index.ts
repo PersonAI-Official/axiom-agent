@@ -183,13 +183,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     /**
-     * 工具调用宿主消息：复用最近一条 agent 消息（当它已承载工具调用，
-     * 或是尚未收到文本的空占位），否则新建。避免把工具卡片塞到已有
-     * 文本总结下面，同时让连续多次工具调用聚合到同一条消息。
+     * 工具调用宿主消息：复用最近一条 agent 消息（当它已承载工具调用、
+     * 尚未收到文本的空占位、或有待确认的命令时），否则新建。
+     * 避免把工具卡片塞到已有文本总结下面，同时让命令卡片和工具卡片合并为同一条消息。
      */
     function ensureToolHostMessage(session: ChatSession): ChatMessage {
         const last = session.messages[session.messages.length - 1]
-        if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content)) {
+        if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content || last.command)) {
             session.updatedAt = Date.now()
             return last
         }

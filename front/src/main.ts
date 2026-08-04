@@ -3,17 +3,9 @@ import {createPinia} from 'pinia'
 import i18n from './config/i18n/index'
 import './assets/style/style.css'
 import App from './App.vue'
-// Element Plus 按需引入由 unplugin-vue-components/unplugin-auto-import 完成；
-// 以下为脚本 API 式调用（ElMessage/ElMessageBox/ElNotification/ElLoading、v-loading）所需的样式
-import 'element-plus/es/components/message/style/css'
-import 'element-plus/es/components/message-box/style/css'
-import 'element-plus/es/components/notification/style/css'
-import 'element-plus/es/components/loading/style/css'
 import router from './config/router'
 import api from '@/api/apiList'
 import 'virtual:svg-icons-register'
-// 加载字体
-import '@/assets/fonts/fonts.css';
 import '@/assets/style/index.scss';
 import config from '@/config/index'
 // Tauri 桌面环境工具

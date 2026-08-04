@@ -23,6 +23,11 @@ export default ({command, mode}) => {
             // Rust 原生后端通过 Tauri IPC 通信，无需 HTTP 代理
         },
         build: {
+            cssCodeSplit: true,
+            cssMinify: 'esbuild',
+            minify: 'esbuild',
+            chunkSizeWarningLimit: 600,
+            target: 'es2015',
             rollupOptions: {
                 output: {
                     // 打包后的 JS 文件路径

@@ -88,6 +88,12 @@ async function copyCmd() {
     }
 }
 
+// ---- 命令卡片展开/折叠（与工具卡片合并展示） ----
+const commandExpanded = ref(false)
+function toggleCommand() {
+    commandExpanded.value = !commandExpanded.value
+}
+
 // ---- 工具调用卡片 ----
 const toolStatusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> = {
     running: { label: '执行中', tone: 'info' },
@@ -212,8 +218,58 @@ async function copyToolResult(idx: number, text: string) {
       <!-- 子智能体执行卡片（思考/执行/执行结果/最终回答按序展示，支持多级委派嵌套） -->
       <SubAgentCard v-if="message.subAgent" :execution="message.subAgent" />
 
-      <!-- 工具调用卡（AGUI TOOL_CALL_* 事件聚合：工具名 / 参数 / 结果） -->
-      <div v-if="message.toolCalls?.length" class="tool-calls">
+      <!-- 工具调用卡 + 命令审查卡（合并展示，防止内容重复） -->
+      <div v-if="message.toolCalls?.length || message.command" class="tool-calls">
+        <!-- 命令卡片（以工具卡片形式展示，与工具执行卡片合并） -->
+        <div v-if="message.command" class="tool-card" :class="{ 'tool-card--running': awaitingConfirm }">
+          <button class="tool-head" type="button" @click="toggleCommand">
+            <component
+              :is="commandExpanded ? ChevronDown : ChevronRight"
+              :size="12"
+              class="tool-chev"
+            />
+            <Terminal :size="12" class="ops-tone-accent" />
+            <span class="ops-mono tool-name">{{ message.command.intent }}</span>
+            <Badge kind="risk" :value="message.command.risk" />
+          </button>
+          <div v-if="commandExpanded" class="tool-body">
+            <!-- 命令文本 -->
+            <div class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">命令</div>
+              <pre class="ops-mono tool-pre tool-pre--args">{{ message.command.text }}</pre>
+            </div>
+            <!-- 目标服务器 -->
+            <div v-if="message.command.serverNames?.length" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">目标</div>
+              <span class="ops-mono-tag">{{ message.command.serverNames.join('、') }}</span>
+            </div>
+            <!-- 风险说明 -->
+            <div v-if="risk" class="tool-section">
+              <div class="risk-line" style="font-size:12px;color:var(--app-text-secondary)">
+                <ShieldCheck :size="13" :class="`ops-tone-${risk.tone}`" />
+                <span>{{ risk.desc }} · {{ message.command.explanation }}</span>
+              </div>
+              <div v-if="message.command.impact" class="impact-line" style="margin-top:4px;font-size:12px;color:var(--app-warning)">
+                <ChevronRight :size="13" />
+                <span>{{ message.command.impact }}</span>
+              </div>
+            </div>
+            <!-- 确认/取消 + 复制 -->
+            <div class="tool-section">
+              <div class="tool-section-head" style="justify-content:flex-end;gap:8px">
+                <template v-if="awaitingConfirm">
+                  <button class="confirm-btn" @click="onConfirm">确认执行</button>
+                  <button class="cancel-btn" @click="onCancel">取消</button>
+                </template>
+                <button class="copy-btn" @click="copyCmd">
+                  <component :is="copied ? Check : Copy" :size="11" />
+                  {{ copied ? '已复制' : '复制命令' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- 工具调用卡片 -->
         <div
           v-for="(tool, idx) in message.toolCalls"
           :key="tool.id"
@@ -271,43 +327,6 @@ async function copyToolResult(idx: number, text: string) {
               正在执行…
             </div>
           </div>
-        </div>
-      </div>
-
-      <!-- 命令审查卡 -->
-      <div v-if="message.command" class="cmd-card">
-        <div class="cmd-head">
-          <div class="cmd-head-left">
-            <Terminal :size="13" class="ops-tone-accent" />
-            <span class="ops-mono-tag ops-text-muted">{{ message.command.intent }}</span>
-          </div>
-          <Badge kind="risk" :value="message.command.risk" />
-        </div>
-        <div class="cmd-body">
-          <pre class="ops-mono ops-cursor-block cmd-text">{{ message.command.text }}</pre>
-          <div v-if="message.command.serverNames?.length" class="ops-mono-tag cmd-servers">
-            目标：{{ message.command.serverNames.join('、') }}
-          </div>
-        </div>
-        <div v-if="risk" class="cmd-risk">
-          <div class="risk-line">
-            <ShieldCheck :size="13" class="risk-icon" :class="`ops-tone-${risk.tone}`" />
-            <span>{{ risk.desc }} · {{ message.command.explanation }}</span>
-          </div>
-          <div v-if="message.command.impact" class="impact-line">
-            <ChevronRight :size="13" class="risk-icon" />
-            <span>{{ message.command.impact }}</span>
-          </div>
-        </div>
-        <div class="cmd-actions">
-          <template v-if="awaitingConfirm">
-            <button class="confirm-btn" @click="onConfirm">确认执行</button>
-            <button class="cancel-btn" @click="onCancel">取消</button>
-          </template>
-          <button class="copy-btn" @click="copyCmd">
-            <component :is="copied ? Check : Copy" :size="11" />
-            {{ copied ? '已复制' : '复制命令' }}
-          </button>
         </div>
       </div>
 
@@ -626,48 +645,6 @@ async function copyToolResult(idx: number, text: string) {
   padding: 2px 6px;
 }
 
-.cmd-card {
-  margin-top: 8px;
-  overflow: hidden;
-  border-radius: var(--app-radius-sm);
-  border: 1px solid var(--app-line-dark);
-  background: var(--app-white);
-}
-
-.cmd-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--app-line-dark);
-  background: var(--app-bg-muted);
-  padding: 8px 12px;
-}
-
-.cmd-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.cmd-body {
-  padding: 10px 12px;
-}
-
-.cmd-text {
-  overflow-x: auto;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--app-accent);
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.cmd-risk {
-  border-top: 1px solid var(--app-line);
-  padding: 8px 12px;
-}
-
 .risk-line {
   display: flex;
   align-items: flex-start;
@@ -683,25 +660,6 @@ async function copyToolResult(idx: number, text: string) {
   gap: 8px;
   font-size: 12px;
   color: var(--app-warning);
-}
-
-.risk-icon {
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-
-.cmd-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  border-top: 1px solid var(--app-line);
-  padding: 6px 12px;
-}
-
-.cmd-servers {
-  margin-top: 6px;
-  color: var(--app-text-tertiary);
 }
 
 .confirm-btn {

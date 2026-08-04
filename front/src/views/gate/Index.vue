@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
-import { ParticlesBg } from '@/components/particles-bg'
 import { openExternalUrl, getSystemId } from '@/utils/tauri'
+
+const ParticlesBg = defineAsyncComponent(() => 
+    import('@/components/particles-bg').then(m => m.ParticlesBg)
+)
 
 type ClientAuthConfig = {
     configured: boolean

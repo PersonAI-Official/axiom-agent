@@ -232,6 +232,8 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     }
     case 'TEXT_MESSAGE_START': {
         const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
+        // 先刷新节流队列，确保 REASONING_MESSAGE_CHUNK 的延迟更新已写入
+        deps.chunkThrottle.flush()
         // 若前一条是纯思考占位（有 reasoning、无正文、无工具调用），
         // 且属于当前 RUN（ts 不早于 RUN_STARTED 时间），
         // 将思考内容迁移到即将出现的文本消息上，合并为同一条消息展示。
@@ -247,12 +249,17 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         ) {
             const reasoning = last.reasoning
             const reasoningStreaming = last.reasoningStreaming
+            const oldId = last.id
             session.messages.pop()
-            deps.byReasoningId.delete(last.id)
+            deps.byReasoningId.delete(oldId)
             const msg = deps.ensureTextMessage(session, messageId)
             msg.reasoning = reasoning
             msg.reasoningStreaming = reasoningStreaming
             msg.streaming = true
+            // 将新消息注册到 byReasoningId，使后续 REASONING_END 能清除 reasoningStreaming
+            if (messageId) {
+                deps.byReasoningId.set(messageId, { sessionId: session.id, messageId })
+            }
             break
         }
         const msg = deps.ensureTextMessage(session, messageId)

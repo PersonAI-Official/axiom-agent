@@ -151,7 +151,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             // 复用最近一条 agent 消息作为宿主（同 ensureToolHostMessage 语义）
             const last = messages[messages.length - 1]
             let host: ChatMessage
-            if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content)) {
+            if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content || last.command)) {
                 host = last
             } else {
                 host = { id: uid(), role: 'agent', content: '', ts: tsOf(p) }
