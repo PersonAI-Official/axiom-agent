@@ -1,0 +1,139 @@
+use super::*;
+use std::sync::Arc;
+
+use crate::commands::chat::stream_chat;
+use crate::config::ssh_connection_pool::TestConnectionResult;
+use crate::config::AppState;
+use crate::error::AppError;
+use crab_chatmodel::{ChatAiModelBuilder, ChatContextManager};
+
+/// 前端 authType 归一化：privateKey → private_key
+pub fn normalize_auth_type(auth_type: &str) -> String {
+    match auth_type {
+        "privateKey" => "private_key".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// 当前时间（UTC "YYYY-MM-DD HH:MM:SS"，与 ops_* 表 CURRENT_TIMESTAMP 默认值一致）
+pub fn now_string() -> String {
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// 连接测试结果回写：成功更新 distro + status=online + last_connected_at，失败置 offline
+pub async fn write_back_test_result(
+    ops_server_mapper: &Arc<dyn crab_storage::OpsServerMapper>,
+    server_id: &str,
+    result: &TestConnectionResult,
+) {
+    if result.ok {
+        if let Ok(Some(mut po)) = ops_server_mapper.get_by_id(server_id).await {
+            po.distro = result.distro.clone();
+            po.status = "online".to_string();
+            po.last_connected_at = Some(now_string());
+            if let Err(e) = ops_server_mapper.update(&po).await {
+                tracing::warn!(server_id, error = %e, "[ops] 回写服务器发行版失败");
+            }
+        }
+    } else if let Err(e) = ops_server_mapper
+        .update_status(server_id, "offline", None)
+        .await
+    {
+        tracing::warn!(server_id, error = %e, "[ops] 回写服务器离线状态失败");
+    }
+}
+
+/// 确保内置「运维助手」的运行时初始化完成（幂等）：
+/// 智能体身份由常量 [`OPS_AGENT_ID`] / [`OPS_AGENT_NAME`] 表达（ai_agent 表已移除）。
+/// 初始化内容：创建工作空间目录；system_config 的 `workspacePath` 为空时写入该路径；
+/// `soulContent` 为空时读 resources/ai/ops/soul.txt 写入 system_config。
+pub(crate) async fn ensure_ops_assistant(state: &AppState) -> Result<OpsAgentInfoVo, AppError> {
+    use crate::constants::{OPS_AGENT_ID, OPS_AGENT_NAME};
+
+    let workspace_dir = state.data_dir.join("workspaces").join(OPS_AGENT_ID);
+    std::fs::create_dir_all(&workspace_dir)?;
+    if cfg!(debug_assertions) {
+        std::fs::create_dir_all(state.data_dir.join("chatLog"))?;
+    }
+
+    crate::service::agent::ensure_agent_default_configs(state).await?;
+
+    let soul_empty = state
+        .get_config_value("soulContent")
+        .await
+        .map(|v| v.trim().is_empty())
+        .unwrap_or(true);
+    if soul_empty {
+        let soul_path = state.resource_dir.join("ai").join("ops").join("soul.txt");
+        if let Ok(default_soul) = std::fs::read_to_string(&soul_path) {
+            if !default_soul.trim().is_empty() {
+                crate::commands::agent_config::upsert_system_config(state, "soulContent", &default_soul).await?;
+            }
+        }
+    }
+
+    Ok(OpsAgentInfoVo {
+        id: OPS_AGENT_ID.to_string(),
+        name: OPS_AGENT_NAME.to_string(),
+    })
+}
+
+/// 根据用户首条消息生成会话标题
+///
+/// - 消息不超过 5 个字：直接用作标题
+/// - 消息超过 5 个字：调用 low 档大模型生成简短标题
+pub async fn generate_quest_title(
+    content: &str,
+    config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+) -> Option<String> {
+    let char_count = content.chars().count();
+    if char_count <= 5 {
+        return Some(content.to_string());
+    }
+
+    let model_vendor = stream_chat::get_config_value(config_mapper, "modelVendor").await.unwrap_or_default();
+    let model_name = stream_chat::get_config_value(config_mapper, "modelName").await.unwrap_or_default();
+    let model_url = stream_chat::get_config_value(config_mapper, "modelUrl").await.unwrap_or_default();
+    let system_api_key = stream_chat::get_config_value(config_mapper, "apiKey").await.unwrap_or_default();
+
+    if model_name.is_empty() {
+        tracing::warn!("[ops] AI 模型未配置，会话标题生成跳过");
+        return None;
+    }
+
+    let config = stream_chat::build_chat_ai_model_config(
+        &model_vendor, &model_name, &model_url, &system_api_key, config_mapper,
+    ).await;
+
+    let mut ctx = ChatContextManager::new();
+    let prompt = TITLE_GEN_PROMPT.replace("{content}", content);
+    ctx.add_user_message(&prompt);
+
+    let mut builder = ChatAiModelBuilder::new()
+        .vendor(config.vendor.clone().unwrap_or_else(|| "openai".to_string()))
+        .model_code(config.model_code.clone().unwrap_or_default())
+        .context_manager(ctx)
+        .quality(crab_serverapi::gateway::QualityType::Low);
+
+    if let Some(v) = &config.api_key {
+        builder = builder.api_key(v.clone());
+    }
+    if let Some(v) = &config.model_url {
+        builder = builder.model_url(v.clone());
+    }
+    if let Some(v) = &config.remote_server_api_key {
+        builder = builder.remote_server_api_key(v.clone());
+    }
+    if let Some(v) = &config.client_id {
+        builder = builder.client_id(v.clone());
+    }
+    if let Some(v) = &config.public_key {
+        builder = builder.public_key(v.clone());
+    }
+
+    let instance = builder.build().ok()?;
+    let answer = instance.send_to_ai("quest-title-gen").await.ok()?;
+    let title = answer.text_content().trim().to_string();
+
+    if title.is_empty() { None } else { Some(title) }
+}

@@ -1,0 +1,240 @@
+use super::*;
+use tauri::State;
+
+use crate::config::ops_metric_collector::OpsRefreshResult;
+use crate::config::ssh_connection_pool::TestConnectionResult;
+use crate::config::AppState;
+use crate::error::{AppError, Res};
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_list(
+    state: State<'_, AppState>,
+    keyword: Option<String>,
+) -> Result<Res<Vec<crab_storage::OpsServerPo>>, AppError> {
+    let mut servers = match keyword {
+        Some(kw) if !kw.trim().is_empty() => {
+            state.ops_server_mapper.select_by_keyword(kw.trim()).await?
+        }
+        _ => state.ops_server_mapper.select_all().await?,
+    };
+    // 凭证直存 ops_server.credential，返回前统一脱敏置空
+    for po in servers.iter_mut() {
+        po.credential = None;
+    }
+    Ok(Res::ok(servers))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_add(
+    state: State<'_, AppState>,
+    req: AddOpsServerRequest,
+) -> Result<Res<crab_storage::OpsServerPo>, AppError> {
+    let server_id = uuid::Uuid::new_v4().to_string();
+    let now = super::helpers::now_string();
+
+    // 凭证直存 ops_server.credential（单机桌面应用，与原密钥表明文等价）
+    let mut po = crab_storage::OpsServerPo {
+        id: server_id.clone(),
+        name: req.name,
+        host: req.host,
+        port: req.port.unwrap_or(22),
+        username: req.username,
+        auth_type: helpers::normalize_auth_type(&req.auth_type),
+        credential: Some(req.credential),
+        distro: String::new(),
+        tags: req.tags.unwrap_or_default().join(","),
+        location: req.location.unwrap_or_default(),
+        status: "offline".to_string(),
+        last_connected_at: None,
+        create_time: Some(now.clone()),
+        update_time: Some(now),
+        notify_channel_ids: String::new(),
+        group_id: String::new(),
+        env: "unknown".to_string(),
+    };
+    state.ops_server_mapper.insert(&po).await?;
+
+    // 后台自动连接测试并回写 distro/status
+    let pool = state.ssh_connection_pool.clone();
+    let mapper = state.ops_server_mapper.clone();
+    let sid = server_id.clone();
+    tokio::spawn(async move {
+        match pool.test_connection(&sid).await {
+            Ok(result) => helpers::write_back_test_result(&mapper, &sid, &result).await,
+            Err(e) => tracing::warn!(server_id = sid, error = %e, "[ops] 自动连接测试失败"),
+        }
+    });
+
+    // 返回前脱敏：凭证不下发前端
+    po.credential = None;
+    Ok(Res::ok(po))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_update(
+    state: State<'_, AppState>,
+    req: UpdateOpsServerRequest,
+) -> Result<Res<crab_storage::OpsServerPo>, AppError> {
+    let mut po = state
+        .ops_server_mapper
+        .get_by_id(&req.id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("服务器不存在".into()))?;
+
+    if let Some(name) = req.name {
+        po.name = name;
+    }
+    if let Some(host) = req.host {
+        po.host = host;
+    }
+    if let Some(port) = req.port {
+        po.port = port;
+    }
+    if let Some(username) = req.username {
+        po.username = username;
+    }
+    if let Some(auth_type) = req.auth_type {
+        po.auth_type = super::helpers::normalize_auth_type(&auth_type);
+    }
+    if let Some(tags) = req.tags {
+        po.tags = tags.join(",");
+    }
+    if let Some(location) = req.location {
+        po.location = location;
+    }
+
+    // 凭证变更：非空时直写 ops_server.credential；空字符串表示不变更
+    if let Some(credential) = req.credential {
+        if !credential.is_empty() {
+            po.credential = Some(credential);
+        }
+    }
+
+    state.ops_server_mapper.update(&po).await?;
+    // 连接信息可能已变更，断开缓存会话强制重连
+    state.ssh_connection_pool.disconnect(&req.id).await;
+    // 返回前脱敏：凭证不下发前端
+    po.credential = None;
+    Ok(Res::ok(po))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Res<bool>, AppError> {
+    if state.ops_server_mapper.get_by_id(&id).await?.is_none() {
+        return Err(AppError::NotFound("服务器不存在".into()));
+    }
+
+    state.ssh_connection_pool.disconnect(&id).await;
+    state.ops_server_mapper.delete(&id).await?;
+    // 凭证随 ops_server 行一并删除；关联指标、告警清理（审计日志保留）
+    state.ops_server_metric_mapper.delete_by_server(&id).await?;
+    state.ops_alert_mapper.delete_by_server(&id).await?;
+    Ok(Res::ok(true))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_test_connection(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Res<TestConnectionResult>, AppError> {
+    state
+        .ops_server_mapper
+        .get_by_id(&id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("服务器不存在".into()))?;
+
+    // 强制新建连接做测试
+    state.ssh_connection_pool.disconnect(&id).await;
+    let result = state.ssh_connection_pool.test_connection(&id).await?;
+    helpers::write_back_test_result(&state.ops_server_mapper, &id, &result).await;
+    Ok(Res::ok(result))
+}
+
+/// 手动触发单台（id 提供时）或全部服务器立即采集一次
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_refresh(
+    state: State<'_, AppState>,
+    id: Option<String>,
+) -> Result<Res<Vec<OpsRefreshResult>>, AppError> {
+    let results = state.ops_metric_collector.refresh(id).await?;
+    Ok(Res::ok(results))
+}
+
+/// 指定服务器近 N 分钟指标序列（默认 60 分钟，升序）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_series(
+    state: State<'_, AppState>,
+    server_id: String,
+    minutes: Option<i64>,
+) -> Result<Res<Vec<crab_storage::OpsServerMetricPo>>, AppError> {
+    let minutes = minutes.unwrap_or(60).clamp(1, 1440);
+    let end = chrono::Utc::now();
+    let start = end - chrono::Duration::minutes(minutes);
+    let fmt = "%Y-%m-%d %H:%M:%S";
+    let rows = state
+        .ops_server_metric_mapper
+        .select_by_server_time_range(
+            &server_id,
+            &start.format(fmt).to_string(),
+            &end.format(fmt).to_string(),
+        )
+        .await?;
+    Ok(Res::ok(rows))
+}
+
+/// 每台服务器最新一条采样（供列表页水位展示）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_latest(
+    state: State<'_, AppState>,
+) -> Result<Res<Vec<crab_storage::OpsServerMetricPo>>, AppError> {
+    let rows = state.ops_server_metric_mapper.select_latest_all().await?;
+    Ok(Res::ok(rows))
+}
+
+/// 告警列表：未恢复优先（按时间倒序），includeResolved 时追加最近 50 条已恢复
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_alert_list(
+    state: State<'_, AppState>,
+    server_id: Option<String>,
+    include_resolved: Option<bool>,
+) -> Result<Res<Vec<crab_storage::OpsAlertPo>>, AppError> {
+    let mut alerts = state
+        .ops_alert_mapper
+        .select_unresolved(server_id.as_deref())
+        .await?;
+    if include_resolved.unwrap_or(false) {
+        let mut resolved = state
+            .ops_alert_mapper
+            .select_resolved(server_id.as_deref(), 50)
+            .await?;
+        alerts.append(&mut resolved);
+    }
+    Ok(Res::ok(alerts))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_gateway_status(
+    state: State<'_, AppState>,
+) -> Result<Res<OpsGatewayStatusVo>, AppError> {
+    let counts = state.ops_server_mapper.count_group_by_status().await?;
+    let total_servers = counts.iter().map(|(_, c)| *c).sum();
+    let online_servers = counts
+        .iter()
+        .filter(|(s, _)| s == "online" || s == "warning")
+        .map(|(_, c)| *c)
+        .sum();
+    let latest = state
+        .ops_server_metric_mapper
+        .select_latest_all()
+        .await
+        .unwrap_or_default();
+    let last_sample_time = latest.iter().filter_map(|m| m.create_time.clone()).max();
+    Ok(Res::ok(OpsGatewayStatusVo {
+        online_servers,
+        total_servers,
+        last_sample_time,
+    }))
+}

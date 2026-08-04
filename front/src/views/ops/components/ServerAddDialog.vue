@@ -1,0 +1,186 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Plug } from 'lucide-vue-next'
+import Modal from '../components/Modal.vue'
+import type { AddServerInput } from '../stores/servers'
+
+defineProps<{
+    modelValue: boolean
+}>()
+
+const emit = defineEmits<{
+    'update:modelValue': [value: boolean]
+    'submit': [payload: AddServerInput]
+}>()
+
+const form = ref({
+    name: '',
+    host: '',
+    ip: '',
+    port: 22,
+    username: 'ops',
+    authType: 'password' as 'password' | 'privateKey',
+    password: '',
+    privateKey: '',
+    tags: '生产',
+    location: '北京-A',
+})
+
+function onSubmit() {
+    const credential = form.value.authType === 'password' ? form.value.password : form.value.privateKey
+    if (!credential.trim()) {
+        ElMessage.warning(form.value.authType === 'password' ? '请填写 SSH 登录密码' : '请填写私钥内容')
+        return
+    }
+    emit('submit', {
+        name: form.value.name || 'new-host',
+        host: form.value.host || form.value.ip,
+        port: form.value.port,
+        username: form.value.username,
+        authType: form.value.authType,
+        credential,
+        tags: form.value.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+        location: form.value.location,
+    })
+}
+</script>
+
+<template>
+  <Modal :open="modelValue" title="新增服务器" width="520px" @close="emit('update:modelValue', false)">
+    <div class="form-stack">
+      <div class="form-grid-2">
+        <div>
+          <label class="ops-mono-tag form-label">主机名</label>
+          <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="prod-web-01" />
+        </div>
+        <div>
+          <label class="ops-mono-tag form-label">IP 地址</label>
+          <input v-model="form.ip" class="ops-input ops-mono form-input" placeholder="10.20.0.1" />
+        </div>
+      </div>
+      <div class="form-grid-3">
+        <div>
+          <label class="ops-mono-tag form-label">端口</label>
+          <input v-model.number="form.port" type="number" class="ops-input ops-mono form-input" />
+        </div>
+        <div>
+          <label class="ops-mono-tag form-label">用户</label>
+          <input v-model="form.username" class="ops-input ops-mono form-input" />
+        </div>
+        <div>
+          <label class="ops-mono-tag form-label">位置</label>
+          <input v-model="form.location" class="ops-input ops-mono form-input" />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div>
+          <label class="ops-mono-tag form-label">认证方式</label>
+          <select v-model="form.authType" class="ops-input ops-mono form-input form-select">
+            <option value="password">密码</option>
+            <option value="privateKey">私钥</option>
+          </select>
+        </div>
+        <div v-if="form.authType === 'password'">
+          <label class="ops-mono-tag form-label">密码</label>
+          <input
+            v-model="form.password"
+            type="password"
+            class="ops-input ops-mono form-input"
+            placeholder="SSH 登录密码"
+          />
+        </div>
+      </div>
+      <div v-if="form.authType === 'privateKey'">
+        <label class="ops-mono-tag form-label">私钥内容</label>
+        <textarea
+          v-model="form.privateKey"
+          class="ops-input ops-mono form-input form-textarea"
+          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+        />
+      </div>
+      <div>
+        <label class="ops-mono-tag form-label">标签（逗号分隔）</label>
+        <input v-model="form.tags" class="ops-input ops-mono form-input" placeholder="生产,web,nginx" />
+      </div>
+      <div class="form-tip">
+        <Plug :size="13" class="tip-icon" />
+        提交后将自动进行 SSH 连接测试，并自动识别操作系统与架构；密码/私钥仅存密钥表，不回显。
+      </div>
+      <div class="form-actions">
+        <button class="ops-btn-ghost header-btn" @click="emit('update:modelValue', false)">取消</button>
+        <button class="ops-btn-primary header-btn" @click="onSubmit">连接测试并保存</button>
+      </div>
+    </div>
+  </Modal>
+</template>
+
+<style scoped lang="scss">
+.header-btn {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.form-label {
+  margin-bottom: 6px;
+  display: block;
+  color: var(--app-text-secondary);
+}
+
+.form-input {
+  font-size: 14px;
+}
+
+.form-select {
+  width: 100%;
+  appearance: none;
+}
+
+.form-textarea {
+  width: 100%;
+  min-height: 96px;
+  padding: 8px 12px;
+  resize: vertical;
+}
+
+.form-tip {
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-info-rgb), 0.3);
+  background: rgba(var(--app-info-rgb), 0.06);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--app-info);
+}
+
+.tip-icon {
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--app-line-dark);
+  padding-top: 16px;
+}
+</style>

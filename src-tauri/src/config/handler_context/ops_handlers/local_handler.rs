@@ -11,13 +11,13 @@ use crab_chatagent::handler::{
 
 use super::block_on_async;
 use super::shared::{
-    truncate_output, ExecHolder, OpsAuditEntry, OpsSharedDeps,
+    ExecHolder, OpsAuditEntry, OpsSharedDeps,
     AUDIT_BLOCKED, AUDIT_FAILED, AUDIT_SUCCESS, DEFAULT_EXEC_TIMEOUT_SEC,
     OPS_BACKUP_QUEST_ID, OPS_EVENT_FINISHED, OPS_EVENT_PROGRESS, OPS_EVENT_RISK,
     OUTPUT_MAX_BYTES, REMOTE_BACKUP_MAX_BYTES, REMOTE_WRITE_MAX_BYTES,
 };
 use super::utils::{
-    command_event_payload, exec_strategy, needs_confirmation, OpsRiskVerdict,
+    command_event_payload, exec_strategy, needs_confirmation, truncate_output, OpsRiskVerdict,
 };
 use crate::config::file_backup::{
     CHANGE_ADDED, CHANGE_DELETED, CHANGE_MODIFIED, FileBackupManager,

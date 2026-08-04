@@ -1,0 +1,503 @@
+import { defineStore } from 'pinia'
+import { ref, computed, watch } from 'vue'
+import type { UnlistenFn } from '@tauri-apps/api/event'
+import apiList from '@/api/apiList'
+import type opsApi from '@/api/moudels/ops'
+import type { OpsChatSession } from '@/api/moudels/ops'
+import { isMock } from '@/mock'
+import type { ChatMessage, ChatSession, SubAgentExecution } from '../../types'
+import type { ChatUploadFile, ChatAttachment } from '@/api/moudels/ops'
+import type { AguiPayload, MsgRef, SubAgentPageState } from './types'
+import { uid, formatToolArgs } from './types'
+import type { EventHandlerDeps } from './events'
+import { ensureListeners } from './events'
+import type { SessionDeps } from './session'
+import {
+    loadHistory as sessionLoadHistory,
+    init as sessionInit,
+    newSession as sessionNewSession,
+    select as sessionSelect,
+    removeSession as sessionRemoveSession,
+    toggleArchive as sessionToggleArchive,
+    bindServers as sessionBindServers,
+    searchSessions as sessionSearchSessions,
+    setFavorite as sessionSetFavorite,
+    exportSession as sessionExportSession,
+    loadMoreSubAgents as sessionLoadMoreSubAgents,
+} from './session'
+import type { SubAgentDeps } from './sub_agent'
+
+const $api = apiList as { ops: typeof opsApi }
+
+// 对话运维：ops_chat_send 驱动真实后端，AGUI + ops_command_* 事件流渲染
+export const useOpsChatStore = defineStore('opsChat', () => {
+    const sessions = ref<ChatSession[]>([])
+    const currentId = ref('')
+    const agentId = ref('')
+    const ready = ref(false)
+    /** 会话标题检索关键词 */
+    const keyword = ref('')
+    /** 是否展示已归档会话 */
+    const showArchived = ref(false)
+
+    const current = computed(() => {
+        // 仅考虑未归档的会话；全部归档时 current 为空，页面展示欢迎页
+        const activeSessions = sessions.value.filter((s) => !s.archived)
+        return (
+            activeSessions.find((s) => s.id === currentId.value) ?? activeSessions[0]
+        )
+    })
+
+    /** 会话历史列表：归档默认隐藏，关键词按标题过滤，收藏置顶 */
+    const visibleSessions = computed(() => {
+        const kw = keyword.value.trim().toLowerCase()
+        return sessions.value
+            .filter((s) => {
+                if (!showArchived.value && s.archived) return false
+                if (kw && !s.title.toLowerCase().includes(kw)) return false
+                return true
+            })
+            .sort((a, b) => {
+                // 收藏置顶
+                const fa = a.isFavorite ? 1 : 0
+                const fb = b.isFavorite ? 1 : 0
+                if (fa !== fb) return fb - fa
+                // 其次按更新时间倒序
+                return b.updatedAt - a.updatedAt
+            })
+    })
+
+    let initPromise: Promise<void> | null = null
+    let listenersStarted = false
+    const unlisteners: UnlistenFn[] = []
+
+    /** 已加载历史消息的会话 ID（避免重复回放覆盖进行中的实时消息） */
+    const loadedSessions = new Set<string>()
+
+    /** 最近一次 send 的会话：ops_command_* 事件不带 sessionId，新卡片路由到它 */
+    let activeSessionId = ''
+
+    /**
+     * 正在等待运行开始的会话：AGUI 事件的 conversationId 是后端每次运行
+     * 随机生成的 UUID（非会话 ID），在首个事件到达时绑定到该会话。
+     * 告警联动 / 定时巡检的自动运行（agent-auto / agent-cron）不经过 send，
+     * 因此不会被误绑到聊天页。
+     */
+    let expectingSessionId = ''
+    /** AGUI conversationId → 会话 ID（RUN 结束时解除绑定） */
+    const convToSession = new Map<string, string>()
+
+    /** messageId（确认流）→ 消息 */
+    const byConfirmId = new Map<string, MsgRef>()
+    /** executorId（后台执行）→ 消息 */
+    const byExecutorId = new Map<string, MsgRef>()
+    /** toolCallId（AGUI TOOL_CALL_*）-> 消息 */
+    const byToolCallId = new Map<string, MsgRef>()
+    /** reasoning messageId（AGUI REASONING_*）-> 消息 */
+    const byReasoningId = new Map<string, MsgRef>()
+    /** 子智能体 invocationId -> 执行节点（子智能体卡片，含嵌套 children） */
+    const bySubAgentInvocation = new Map<string, { sessionId: string; node: SubAgentExecution }>()
+    /** 最近一次主智能体事件命中的会话：子智能体事件无独立会话绑定，按此路由 */
+    let lastRunSessionId = ''
+    /** 每个会话最近一条文本消息 id（CHUNK/END 缺 messageId 时兜底） */
+    const lastTextMsgId = new Map<string, string>()
+    /** 每个会话当前 RUN 的开始时间戳（用于纯思考合并防跨 RUN） */
+    const runStartedAt = new Map<string, number>()
+
+    // ---- 高频事件节流 ----
+
+    /** 节流：将高频 chunk 事件合并为单次响应式更新，每帧至多一次 */
+    function createThrottledUpdater() {
+        let rafId: number | undefined
+        let pending: (() => void)[] = []
+        return {
+            schedule(fn: () => void) {
+                pending.push(fn)
+                if (rafId === undefined) {
+                    rafId = requestAnimationFrame(() => {
+                        rafId = undefined
+                        const batch = pending
+                        pending = []
+                        for (const f of batch) f()
+                    })
+                }
+            },
+            flush() {
+                if (rafId !== undefined) {
+                    cancelAnimationFrame(rafId)
+                    rafId = undefined
+                }
+                const batch = pending
+                pending = []
+                for (const f of batch) f()
+            },
+        }
+    }
+
+    const chunkThrottle = createThrottledUpdater()
+
+    /** 子智能体历史分页状态：sessionId -> 游标（nextSeq 为空=最新一页的起点） */
+    const subAgentHistory = new Map<string, SubAgentPageState>()
+
+    function findSession(sessionId: string) {
+        return sessions.value.find((s) => s.id === sessionId)
+    }
+
+    function findMessage(ref_: MsgRef): ChatMessage | undefined {
+        return findSession(ref_.sessionId)?.messages.find((m) => m.id === ref_.messageId)
+    }
+
+    // ---- agui-event：TEXT_MESSAGE_* upsert + RUN 收尾 ----
+
+    function ensureTextMessage(session: ChatSession, messageId: string): ChatMessage {
+        let msg = session.messages.find((m) => m.id === messageId)
+        if (!msg) {
+            msg = { id: messageId, role: 'agent', content: '', ts: Date.now() }
+            session.messages.push(msg)
+        }
+        lastTextMsgId.set(session.id, messageId)
+        session.updatedAt = Date.now()
+        return msg
+    }
+
+    /**
+     * 思考消息：REASONING_* 事件用独立的 messageId 创建 agent 占位，
+     * content 留空，思考内容写入 reasoning 字段。TEXT_MESSAGE_START
+     * 到来时会尝试把纯思考占位合并到后续文本消息上（见 onAguiEvent）。
+     */
+    function ensureReasoningMessage(session: ChatSession, messageId: string): ChatMessage {
+        let msg = session.messages.find((m) => m.id === messageId)
+        if (!msg) {
+            msg = {
+                id: messageId,
+                role: 'agent',
+                content: '',
+                reasoning: '',
+                ts: Date.now(),
+            }
+            session.messages.push(msg)
+        }
+        byReasoningId.set(messageId, { sessionId: session.id, messageId })
+        session.updatedAt = Date.now()
+        return msg
+    }
+
+    /**
+     * 工具调用宿主消息：复用最近一条 agent 消息（当它已承载工具调用，
+     * 或是尚未收到文本的空占位），否则新建。避免把工具卡片塞到已有
+     * 文本总结下面，同时让连续多次工具调用聚合到同一条消息。
+     */
+    function ensureToolHostMessage(session: ChatSession): ChatMessage {
+        const last = session.messages[session.messages.length - 1]
+        if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content)) {
+            session.updatedAt = Date.now()
+            return last
+        }
+        const msg: ChatMessage = { id: uid(), role: 'agent', content: '', ts: Date.now() }
+        session.messages.push(msg)
+        session.updatedAt = Date.now()
+        return msg
+    }
+
+    /** RUN 结束兜底：仍未 resolve 的卡片清掉 pending（结果由各自 ops_command_* 事件填充） */
+    function settlePending(session: ChatSession) {
+        session.messages.forEach((m) => {
+            if (m.pending) m.pending = false
+            if (m.streaming) m.streaming = false
+            if (m.reasoningStreaming) m.reasoningStreaming = false
+        })
+    }
+
+    /**
+     * 事件 → 会话路由：conversationId 是每次运行随机生成的 UUID，
+     * 命中已知绑定直接用；未命中且正处于 send 后的等待窗口则绑定到该会话；
+     * 无 conversationId（如 stream_chat 兜底的 RUN_ERROR）路由到等待中的会话。
+     * 命中后记录 lastRunSessionId，供子智能体事件（独立 conversationId）路由。
+     */
+    function resolveSession(payload: AguiPayload): ChatSession | undefined {
+        const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+        let session: ChatSession | undefined
+        if (convId) {
+            const bound = convToSession.get(convId)
+            if (bound) {
+                session = findSession(bound)
+            } else if (expectingSessionId) {
+                const s = findSession(expectingSessionId)
+                if (s) {
+                    convToSession.set(convId, s.id)
+                    session = s
+                }
+            }
+        } else {
+            session = expectingSessionId ? findSession(expectingSessionId) : undefined
+        }
+        if (session) lastRunSessionId = session.id
+        return session
+    }
+
+    /**
+     * 子智能体事件 → 会话路由：子智能体运行携带独立的 conversationId（随机 UUID）
+     * 且无独立会话，命中已知绑定直接用；否则路由到最近一次主智能体事件命名的会话。
+     */
+    function resolveSubAgentSession(payload: AguiPayload): ChatSession | undefined {
+        const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+        if (convId) {
+            const bound = convToSession.get(convId)
+            if (bound) return findSession(bound)
+        }
+        const session = lastRunSessionId ? findSession(lastRunSessionId) : undefined
+        if (session && convId) convToSession.set(convId, session.id)
+        return session
+    }
+
+    // ---- 构建子依赖对象 ----
+
+    const subAgentDeps: SubAgentDeps = {
+        bySubAgentInvocation,
+        byToolCallId,
+        convToSession,
+        findSession,
+        findMessage,
+        ensureToolHostMessage,
+        formatToolArgs,
+    }
+
+    // ---- 构建 deps 对象，供子模块函数调用 ----
+
+    const eventDeps: EventHandlerDeps = {
+        get sessions() { return sessions.value },
+        get current() { return current.value },
+        get activeSessionId() { return activeSessionId },
+        get expectingSessionId() { return expectingSessionId },
+        get lastRunSessionId() { return lastRunSessionId },
+        get listenersStarted() { return listenersStarted },
+        isMock,
+        byConfirmId,
+        byExecutorId,
+        byToolCallId,
+        byReasoningId,
+        bySubAgentInvocation,
+        convToSession,
+        lastTextMsgId,
+        runStartedAt,
+        unlisteners,
+        findSession,
+        findMessage,
+        ensureTextMessage,
+        ensureReasoningMessage,
+        ensureToolHostMessage,
+        settlePending,
+        resolveSession,
+        resolveSubAgentSession,
+        chunkThrottle,
+        $api: $api as unknown as EventHandlerDeps['$api'],
+        setActiveSessionId: (id: string) => { activeSessionId = id },
+        setExpectingSessionId: (id: string) => { expectingSessionId = id },
+        setLastRunSessionId: (id: string) => { lastRunSessionId = id },
+        setListenersStarted: (v: boolean) => { listenersStarted = v },
+        subAgentDeps,
+    }
+
+    const sessionDeps: SessionDeps = {
+        get sessions() { return sessions.value },
+        get currentId() { return currentId.value },
+        get showArchived() { return showArchived.value },
+        get agentId() { return agentId.value },
+        get ready() { return ready.value },
+        loadedSessions,
+        subAgentHistory,
+        byConfirmId,
+        byExecutorId,
+        byToolCallId,
+        byReasoningId,
+        bySubAgentInvocation,
+        convToSession,
+        lastTextMsgId,
+        runStartedAt,
+        get lastRunSessionId() { return lastRunSessionId },
+        get expectingSessionId() { return expectingSessionId },
+        get initPromise() { return initPromise },
+        get listenersStarted() { return listenersStarted },
+        isMock,
+        sessionsRef: sessions,
+        currentIdRef: currentId,
+        agentIdRef: agentId,
+        readyRef: ready,
+        findSession,
+        setCurrentId: (id: string) => { currentId.value = id },
+        setAgentId: (id: string) => { agentId.value = id },
+        setReady: (v: boolean) => { ready.value = v },
+        setActiveSessionId: (id: string) => { activeSessionId = id },
+        setExpectingSessionId: (id: string) => { expectingSessionId = id },
+        setLastRunSessionId: (id: string) => { lastRunSessionId = id },
+        setListenersStarted: (v: boolean) => { listenersStarted = v },
+        setInitPromise: (p: Promise<void> | null) => { initPromise = p },
+        addLoadedSession: (id: string) => { loadedSessions.add(id) },
+        removeLoadedSession: (id: string) => { loadedSessions.delete(id) },
+        ensureListeners: () => ensureListeners(eventDeps),
+        $api: $api as unknown as SessionDeps['$api'],
+    }
+
+    // ---- 当前会话子智能体历史分页状态 ----
+
+    /** 当前会话子智能体历史分页状态（未加载/无更多时返回 null，UI 据此展示加载按钮） */
+    const subAgentMore = computed(() => {
+        const s = current.value
+        if (!s) return null
+        return subAgentHistory.get(s.id) ?? null
+    })
+
+    /** 加载更早的子智能体执行记录（分页） */
+    async function loadMoreSubAgents() {
+        const session = current.value
+        if (!session) return
+        await sessionLoadMoreSubAgents(session.id, sessionDeps)
+    }
+
+    // ---- 会话管理 ----
+
+    async function loadHistory(sessionId: string) {
+        return sessionLoadHistory(sessionId, sessionDeps)
+    }
+
+    async function init() {
+        return sessionInit(sessionDeps)
+    }
+
+    async function newSession(serverIds: string[], title: string) {
+        return sessionNewSession(serverIds, title, sessionDeps)
+    }
+
+    async function select(id: string) {
+        return sessionSelect(id, sessionDeps)
+    }
+
+    async function removeSession(id: string) {
+        return sessionRemoveSession(id, sessionDeps)
+    }
+
+    async function toggleArchive(id: string) {
+        return sessionToggleArchive(id, sessionDeps)
+    }
+
+    async function bindServers(serverIds: string[]) {
+        return sessionBindServers(serverIds, sessionDeps)
+    }
+
+    async function searchSessions(kw: string) {
+        return sessionSearchSessions(kw, sessionDeps)
+    }
+
+    async function setFavorite(id: string, isFavorite: boolean) {
+        return sessionSetFavorite(id, isFavorite, sessionDeps)
+    }
+
+    async function exportSession(id: string) {
+        return sessionExportSession(id, sessionDeps)
+    }
+
+    // 关键词变更时防抖调用后端搜索（空输入恢复完整列表）
+    let searchTimer: ReturnType<typeof setTimeout> | null = null
+    watch(keyword, (kw) => {
+        if (searchTimer) clearTimeout(searchTimer)
+        searchTimer = setTimeout(() => {
+            void searchSessions(kw)
+        }, 300)
+    })
+
+    // ---- 对话 ----
+
+    async function send(text: string, files?: ChatUploadFile[], attachments?: ChatAttachment[]) {
+        await init()
+        const session = current.value
+        if (!session) return
+        session.messages.push({
+            id: uid(),
+            role: 'user',
+            content: text,
+            attachments,
+            ts: Date.now(),
+        })
+        session.updatedAt = Date.now()
+        activeSessionId = session.id
+        session.isResponding = true
+        // 标记等待运行：首个携带随机 conversationId 的 AGUI 事件将绑定到本会话
+        expectingSessionId = session.id
+        try {
+            await $api.ops.chatSend(session.id, text, files)
+        } catch (e) {
+            if (expectingSessionId === session.id) expectingSessionId = ''
+            throw e
+        }
+    }
+
+    async function confirm(messageId: string) {
+        await $api.ops.chatConfirm(messageId)
+        const ref_ = byConfirmId.get(messageId)
+        const msg = ref_ ? findMessage(ref_) : undefined
+        if (msg) msg.confirmed = true
+    }
+
+    async function cancel(messageId: string, reason?: string) {
+        await $api.ops.chatCancel(messageId, reason)
+    }
+
+    /** 停止当前对话运行（双层兜底：后端 emit RUN_FINISHED + 前端主动复位） */
+    async function stop() {
+        const session = current.value
+        if (!session) return
+        try {
+            await $api.ops.chatStop(session.id)
+        } catch {
+            /* 停止失败不阻塞前端复位 */
+        }
+        // 前端主动复位（后端兜底 emit 可能因路由未命中而丢失）
+        session.isResponding = false
+        session.messages.forEach((m) => {
+            if (m.pending && !m.result) {
+                m.pending = false
+                m.result = { output: '已停止运行', status: 'cancelled' }
+            }
+            if (m.streaming) m.streaming = false
+            if (m.reasoningStreaming) m.reasoningStreaming = false
+        })
+        if (expectingSessionId === session.id) expectingSessionId = ''
+        session.messages.push({
+            id: uid(),
+            role: 'agent',
+            content: '已停止运行',
+            ts: Date.now(),
+        })
+        session.updatedAt = Date.now()
+    }
+
+    // 会话历史回放：ops_chat_history 从 event_record 拉取持久化的 AGUI 事件 + ops_command_* 事件，
+    // 前端 replayHistory 重放为消息流（用户输入取自 RUN_STARTED.input.question）。
+    // ops_command_* 事件在 OpsSharedDeps::emit 中持久化到 event_record，
+    // 历史回放可恢复命令审查卡片（pending / confirmed / cancelled / blocked / finished）。
+
+    return {
+        sessions,
+        currentId,
+        current,
+        ready,
+        keyword,
+        showArchived,
+        visibleSessions,
+        init,
+        newSession,
+        select,
+        send,
+        stop,
+        confirm,
+        cancel,
+        removeSession,
+        toggleArchive,
+        bindServers,
+        setFavorite,
+        exportSession,
+        loadHistory,
+        subAgentMore,
+        loadMoreSubAgents,
+    }
+})

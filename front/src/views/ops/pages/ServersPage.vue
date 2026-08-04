@@ -5,32 +5,15 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
-import {
-    Search,
-    Plus,
-    Server as ServerIcon,
-    Eye,
-    MoreVertical,
-    Cpu,
-    MemoryStick,
-    HardDrive,
-    Clock,
-    RefreshCw,
-    Trash2,
-    Plug,
-    Terminal,
-    Folder,
-    Activity,
-    Play,
-    Zap,
-} from 'lucide-vue-next'
+import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash2, Plug, Terminal, Folder } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
-import Modal from '../components/Modal.vue'
-import { useOpsServersStore } from '../stores/servers'
-import { formatTime } from '../meta'
+import ServerDetailDrawer from '../components/ServerDetailDrawer.vue'
+import ServerAddDialog from '../components/ServerAddDialog.vue'
+import ServerQuickActionDialog from '../components/ServerQuickActionDialog.vue'
+import { useOpsServersStore, type AddServerInput } from '../stores/servers'
 import type { Server, ServerDetail } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
@@ -76,19 +59,6 @@ async function loadNotifyChannels() {
     }
 }
 
-async function updateNotifyChannels() {
-    if (!activeServer.value) return
-    try {
-        await $api.ops.serverUpdateNotifyChannels(
-            activeServer.value.id,
-            selectedChannelIds.value,
-        )
-        ElMessage.success('通知渠道已更新')
-    } catch {
-        ElMessage.error('更新通知渠道失败')
-    }
-}
-
 async function openDetail(id: string) {
     activeId.value = id
     drawerOpen.value = true
@@ -108,36 +78,9 @@ async function openDetail(id: string) {
     }
 }
 
-const form = ref({
-    name: '',
-    host: '',
-    ip: '',
-    port: 22,
-    username: 'ops',
-    authType: 'password' as 'password' | 'privateKey',
-    password: '',
-    privateKey: '',
-    tags: '生产',
-    location: '北京-A',
-})
-
-async function submitAdd() {
-    const credential = form.value.authType === 'password' ? form.value.password : form.value.privateKey
-    if (!credential.trim()) {
-        ElMessage.warning(form.value.authType === 'password' ? '请填写 SSH 登录密码' : '请填写私钥内容')
-        return
-    }
+async function submitAdd(payload: AddServerInput) {
     try {
-        await store.add({
-            name: form.value.name || 'new-host',
-            host: form.value.host || form.value.ip,
-            port: form.value.port,
-            username: form.value.username,
-            authType: form.value.authType,
-            credential,
-            tags: form.value.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
-            location: form.value.location,
-        })
+        await store.add(payload)
         modalOpen.value = false
     } catch {
     /* 保存失败保持弹窗 */
@@ -257,7 +200,7 @@ function envTagType(env: string): 'danger' | 'warning' | 'success' | 'info' {
 const quickActions = ref<QuickAction[]>([])
 const quickRunning = ref(false)
 const quickActionModalOpen = ref(false)
-const quickActionForm = ref({ name: '', command: '' })
+const quickActionDialogRef = ref<InstanceType<typeof ServerQuickActionDialog> | null>(null)
 
 /** 结果抽屉（单次执行 / 诊断结果共用） */
 const resultOpen = ref(false)
@@ -322,21 +265,11 @@ async function runDiagnose() {
     }
 }
 
-async function saveQuickAction() {
-    const name = quickActionForm.value.name.trim()
-    const command = quickActionForm.value.command.trim()
-    if (!name) {
-        ElMessage.warning('请填写操作名称')
-        return
-    }
-    if (!command) {
-        ElMessage.warning('请填写命令模板')
-        return
-    }
+async function saveQuickAction(payload: { name: string; command: string }) {
     try {
-        await $api.ops.quickActionSave({ name, command })
+        await $api.ops.quickActionSave(payload)
         quickActionModalOpen.value = false
-        quickActionForm.value = { name: '', command: '' }
+        quickActionDialogRef.value?.reset()
         await loadQuickActions()
         ElMessage.success('快捷操作已添加')
     } catch {
@@ -544,236 +477,27 @@ async function removeQuickAction(a: QuickAction) {
     </div>
 
     <!-- 详情抽屉 -->
-    <Drawer :open="drawerOpen" :title="activeServer?.name ?? '详情'" width="440px" @close="drawerOpen = false">
-      <div v-if="activeServer" class="detail-stack">
-        <!-- 概览 -->
-        <div class="ops-card detail-card">
-          <div class="detail-card-head">
-            <Badge kind="status" :value="activeServer.status" />
-            <span class="ops-mono-tag ops-text-faint">{{ activeServer.id }}</span>
-          </div>
-          <div class="ops-mono detail-grid">
-            <div>
-              <div class="detail-label">IP</div>
-              <div class="detail-value">{{ activeServer.ip }}:{{ activeServer.port }}</div>
-            </div>
-            <div>
-              <div class="detail-label">用户</div>
-              <div class="detail-value">{{ activeServer.username }}</div>
-            </div>
-            <div>
-              <div class="detail-label">系统</div>
-              <div class="detail-value">{{ activeServer.distro }}</div>
-            </div>
-            <div>
-              <div class="detail-label">位置</div>
-              <div class="detail-value">{{ activeServer.location }}</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 通知渠道 -->
-        <div class="ops-card detail-card">
-          <div class="ops-mono-tag detail-section-label">通知渠道</div>
-          <el-select
-            v-model="selectedChannelIds"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="留空继承全局配置"
-            style="width: 100%"
-            @change="updateNotifyChannels"
-          >
-            <el-option
-              v-for="ch in notifyChannels.filter((c) => c.enabled)"
-              :key="ch.id"
-              :label="`${ch.name}（${ch.channelType}）`"
-              :value="ch.id"
-            />
-          </el-select>
-          <div class="ops-text-faint" style="margin-top: 6px; font-size: 12px">
-            为该服务器单独配置告警通知渠道，留空则使用全局默认路由。
-          </div>
-        </div>
-
-        <!-- 资源 -->
-        <div class="ops-card detail-card">
-          <div class="ops-mono-tag detail-section-label">资源水位</div>
-          <div class="resource-stack">
-            <div>
-              <div class="resource-label"><Cpu :size="13" /> CPU</div>
-              <ResourceBar :value="activeServer.cpu" />
-            </div>
-            <div>
-              <div class="resource-label"><MemoryStick :size="13" /> 内存</div>
-              <ResourceBar :value="activeServer.memory" />
-            </div>
-            <div>
-              <div class="resource-label"><HardDrive :size="13" /> 磁盘</div>
-              <ResourceBar :value="activeServer.disk" />
-            </div>
-          </div>
-        </div>
-
-        <!-- 服务 -->
-        <div v-if="activeDetail" class="ops-card detail-card">
-          <div class="ops-mono-tag detail-section-label">服务状态</div>
-          <div class="service-stack">
-            <div v-for="svc in activeDetail.services" :key="svc.name" class="service-row">
-              <span class="ops-mono service-name">{{ svc.name }}</span>
-              <div class="service-right">
-                <span class="ops-mono service-uptime">{{ svc.uptime }}</span>
-                <span class="ops-dot" :class="svc.status === 'running' ? 'ops-dot--ok ops-animate-breathe' : 'ops-dot--danger'" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 最近操作 -->
-        <div v-if="activeDetail" class="ops-card detail-card">
-          <div class="ops-mono-tag detail-section-label">最近操作</div>
-          <div class="ops-stack">
-            <div v-for="(op, i) in activeDetail.recentOps" :key="i" class="op-row">
-              <Clock :size="12" class="op-icon" />
-              <div class="op-body">
-                <div class="ops-mono op-action">{{ op.action }}</div>
-                <div class="ops-mono-tag op-meta">{{ op.user }} · {{ formatTime(op.ts) }}</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 快捷操作 -->
-        <div class="ops-card detail-card">
-          <div class="quick-action-head">
-            <span class="ops-mono-tag"><Zap :size="13" /> 快捷操作</span>
-            <button class="icon-btn" title="新增快捷操作" @click="quickActionModalOpen = true">
-              <Plus :size="14" />
-            </button>
-          </div>
-          <button class="ops-btn-ghost quick-diagnose-btn" :disabled="quickRunning" @click="runDiagnose">
-            <Activity :size="13" /> 一键诊断
-          </button>
-          <div v-if="quickActions.length" class="quick-action-grid">
-            <div v-for="a in quickActions" :key="a.id" class="quick-action-item">
-              <button class="quick-action-run" :disabled="quickRunning" @click="runQuickAction(a)">
-                <Play :size="12" />
-                <span class="ops-mono">{{ a.name }}</span>
-                <el-tag v-if="a.builtin" size="small" type="info" effect="plain">内置</el-tag>
-              </button>
-              <button v-if="!a.builtin" class="icon-btn quick-action-del" title="删除" @click="removeQuickAction(a)">
-                <Trash2 :size="12" />
-              </button>
-            </div>
-          </div>
-          <div v-else class="quick-action-empty">暂无快捷操作</div>
-        </div>
-
-        <!-- 操作 -->
-        <div class="detail-actions">
-          <button class="ops-btn-primary detail-primary-btn" @click="opsNav.go('chat')">
-            <Terminal :size="13" /> 对话运维
-          </button>
-          <button class="ops-btn-ghost header-btn" @click="reconnect(activeServer)">
-            <Plug :size="13" /> 重连
-          </button>
-        </div>
-      </div>
-    </Drawer>
+    <ServerDetailDrawer
+      :server="drawerOpen ? activeServer : undefined"
+      :detail="activeDetail"
+      :notify-channels="notifyChannels"
+      v-model:selected-channel-ids="selectedChannelIds"
+      :quick-actions="quickActions"
+      :quick-running="quickRunning"
+      @close="drawerOpen = false"
+      @open-quick-action-add="quickActionModalOpen = true"
+      @run-quick-action="runQuickAction"
+      @run-diagnose="runDiagnose"
+      @remove-quick-action="removeQuickAction"
+      @reconnect="reconnect"
+      @open-chat="opsNav.go('chat')"
+    />
 
     <!-- 新增弹窗 -->
-    <Modal :open="modalOpen" title="新增服务器" width="520px" @close="modalOpen = false">
-      <div class="form-stack">
-        <div class="form-grid-2">
-          <div>
-            <label class="ops-mono-tag form-label">主机名</label>
-            <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="prod-web-01" />
-          </div>
-          <div>
-            <label class="ops-mono-tag form-label">IP 地址</label>
-            <input v-model="form.ip" class="ops-input ops-mono form-input" placeholder="10.20.0.1" />
-          </div>
-        </div>
-        <div class="form-grid-3">
-          <div>
-            <label class="ops-mono-tag form-label">端口</label>
-            <input v-model.number="form.port" type="number" class="ops-input ops-mono form-input" />
-          </div>
-          <div>
-            <label class="ops-mono-tag form-label">用户</label>
-            <input v-model="form.username" class="ops-input ops-mono form-input" />
-          </div>
-          <div>
-            <label class="ops-mono-tag form-label">位置</label>
-            <input v-model="form.location" class="ops-input ops-mono form-input" />
-          </div>
-        </div>
-        <div class="form-grid-2">
-          <div>
-            <label class="ops-mono-tag form-label">认证方式</label>
-            <select v-model="form.authType" class="ops-input ops-mono form-input form-select">
-              <option value="password">密码</option>
-              <option value="privateKey">私钥</option>
-            </select>
-          </div>
-          <div v-if="form.authType === 'password'">
-            <label class="ops-mono-tag form-label">密码</label>
-            <input
-              v-model="form.password"
-              type="password"
-              class="ops-input ops-mono form-input"
-              placeholder="SSH 登录密码"
-            />
-          </div>
-        </div>
-        <div v-if="form.authType === 'privateKey'">
-          <label class="ops-mono-tag form-label">私钥内容</label>
-          <textarea
-            v-model="form.privateKey"
-            class="ops-input ops-mono form-input form-textarea"
-            placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-          />
-        </div>
-        <div>
-          <label class="ops-mono-tag form-label">标签（逗号分隔）</label>
-          <input v-model="form.tags" class="ops-input ops-mono form-input" placeholder="生产,web,nginx" />
-        </div>
-        <div class="form-tip">
-          <Plug :size="13" class="tip-icon" />
-          提交后将自动进行 SSH 连接测试，并自动识别操作系统与架构；密码/私钥仅存密钥表，不回显。
-        </div>
-        <div class="form-actions">
-          <button class="ops-btn-ghost header-btn" @click="modalOpen = false">取消</button>
-          <button class="ops-btn-primary header-btn" @click="submitAdd">连接测试并保存</button>
-        </div>
-      </div>
-    </Modal>
+    <ServerAddDialog v-model="modalOpen" @submit="submitAdd" />
 
     <!-- 新增快捷操作弹窗 -->
-    <Modal :open="quickActionModalOpen" title="新增快捷操作" width="480px" @close="quickActionModalOpen = false">
-      <div class="form-stack">
-        <div>
-          <label class="ops-mono-tag form-label">操作名称</label>
-          <input v-model="quickActionForm.name" class="ops-input ops-mono form-input" placeholder="例如：查看磁盘占用" />
-        </div>
-        <div>
-          <label class="ops-mono-tag form-label">命令模板</label>
-          <textarea
-            v-model="quickActionForm.command"
-            class="ops-input ops-mono form-input form-textarea"
-            placeholder="df -h /  支持 ${host} ${server_id} ${server_name} 变量"
-          />
-        </div>
-        <div class="form-tip">
-          <Zap :size="13" class="tip-icon" />
-          命令支持变量替换：${host}、${server_id}、${server_name}。自定义操作可随时编辑/删除。
-        </div>
-        <div class="form-actions">
-          <button class="ops-btn-ghost header-btn" @click="quickActionModalOpen = false">取消</button>
-          <button class="ops-btn-primary header-btn" @click="saveQuickAction">保存</button>
-        </div>
-      </div>
-    </Modal>
+    <ServerQuickActionDialog ref="quickActionDialogRef" v-model="quickActionModalOpen" @save="saveQuickAction" />
 
     <!-- 快捷操作执行结果抽屉 -->
     <Drawer :open="resultOpen" :title="resultTitle" width="640px" @close="resultOpen = false">
@@ -1081,196 +805,6 @@ async function removeQuickAction(a: QuickAction) {
   color: var(--app-text-secondary);
 }
 
-.detail-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.detail-card {
-  padding: 16px;
-}
-
-.detail-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.detail-grid {
-  margin-top: 12px;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-  font-size: 12px;
-}
-
-.detail-label {
-  color: var(--app-text-tertiary);
-}
-
-.detail-value {
-  color: var(--app-text);
-}
-
-.detail-section-label {
-  margin-bottom: 12px;
-  color: var(--app-text-secondary);
-}
-
-.resource-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.resource-label {
-  margin-bottom: 4px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--app-text-soft);
-}
-
-.service-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.service-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-radius: var(--app-radius-xs);
-  background: var(--app-bg-muted);
-  padding: 8px 12px;
-}
-
-.service-name {
-  font-size: 12px;
-  color: var(--app-text);
-}
-
-.service-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.service-uptime {
-  font-size: 11px;
-  color: var(--app-text-tertiary);
-}
-
-.ops-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.op-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.op-icon {
-  margin-top: 2px;
-  color: var(--app-text-tertiary);
-}
-
-.op-body {
-  min-width: 0;
-  flex: 1;
-}
-
-.op-action {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--app-text-soft);
-}
-
-.op-meta {
-  color: var(--app-text-tertiary);
-}
-
-.detail-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.detail-primary-btn {
-  height: 36px;
-  flex: 1;
-  font-size: 12px;
-}
-
-.form-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.form-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-}
-
-.form-grid-3 {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-
-.form-label {
-  margin-bottom: 6px;
-  display: block;
-  color: var(--app-text-secondary);
-}
-
-.form-input {
-  font-size: 14px;
-}
-
-.form-select {
-  width: 100%;
-  appearance: none;
-}
-
-.form-textarea {
-  width: 100%;
-  min-height: 96px;
-  padding: 8px 12px;
-  resize: vertical;
-}
-
-.form-tip {
-  border-radius: var(--app-radius-xs);
-  border: 1px solid rgba(var(--app-info-rgb), 0.3);
-  background: rgba(var(--app-info-rgb), 0.06);
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--app-info);
-}
-
-.tip-icon {
-  margin-right: 6px;
-  vertical-align: -2px;
-}
-
-.form-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  border-top: 1px solid var(--app-line-dark);
-  padding-top: 16px;
-}
-
 /* ---------- 分组侧栏布局 ---------- */
 
 .server-layout {
@@ -1362,71 +896,6 @@ async function removeQuickAction(a: QuickAction) {
 .server-main {
   flex: 1;
   min-width: 0;
-}
-
-/* ---------- 快捷操作面板 ---------- */
-
-.quick-action-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-
-.quick-diagnose-btn {
-  width: 100%;
-  height: 32px;
-  margin-bottom: 12px;
-  font-size: 12px;
-}
-
-.quick-action-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.quick-action-item {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.quick-action-run {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--app-line-dark);
-  border-radius: var(--app-radius-xs);
-  background: var(--app-bg-muted);
-  padding: 6px 10px;
-  font-size: 12px;
-  color: var(--app-text-soft);
-  cursor: pointer;
-  transition: background 0.2s, color 0.2s, border-color 0.2s;
-
-  &:hover:not(:disabled) {
-    background: var(--app-bg-hover);
-    color: var(--app-text);
-    border-color: rgba(var(--app-accent-rgb), 0.3);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-}
-
-.quick-action-del {
-  flex-shrink: 0;
-}
-
-.quick-action-empty {
-  font-size: 12px;
-  color: var(--app-text-tertiary);
-  text-align: center;
-  padding: 12px 0;
 }
 
 /* ---------- 执行结果抽屉 ---------- */

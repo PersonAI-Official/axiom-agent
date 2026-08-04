@@ -1,0 +1,258 @@
+import type { ChatSession, ChatMessage } from '../../types'
+import type { OpsChatSession } from '@/api/moudels/ops'
+import type { AguiPayload, SubAgentPageState } from './types'
+import { parseSessionTime, SUB_AGENT_PAGE_SIZE } from './types'
+import { replayHistory, replaySubAgentPage } from './history'
+
+/** 会话 CRUD 所需依赖（由 store 提供） */
+export interface SessionDeps {
+    sessions: ChatSession[]
+    currentId: string
+    showArchived: boolean
+    agentId: string
+    ready: boolean
+    loadedSessions: Set<string>
+    subAgentHistory: Map<string, SubAgentPageState>
+    byConfirmId: Map<string, { sessionId: string; messageId: string }>
+    byExecutorId: Map<string, { sessionId: string; messageId: string }>
+    byToolCallId: Map<string, { sessionId: string; messageId: string }>
+    byReasoningId: Map<string, { sessionId: string; messageId: string }>
+    bySubAgentInvocation: Map<string, { sessionId: string; node: import('../../types').SubAgentExecution }>
+    convToSession: Map<string, string>
+    lastTextMsgId: Map<string, string>
+    runStartedAt: Map<string, number>
+    lastRunSessionId: string
+    expectingSessionId: string
+    initPromise: Promise<void> | null
+    listenersStarted: boolean
+    isMock: boolean
+    // Refs
+    sessionsRef: { value: ChatSession[] }
+    currentIdRef: { value: string }
+    agentIdRef: { value: string }
+    readyRef: { value: boolean }
+    // Methods
+    findSession: (id: string) => ChatSession | undefined
+    setCurrentId: (id: string) => void
+    setAgentId: (id: string) => void
+    setReady: (v: boolean) => void
+    setActiveSessionId: (id: string) => void
+    setExpectingSessionId: (id: string) => void
+    setLastRunSessionId: (id: string) => void
+    setListenersStarted: (v: boolean) => void
+    setInitPromise: (p: Promise<void> | null) => void
+    addLoadedSession: (id: string) => void
+    removeLoadedSession: (id: string) => void
+    ensureListeners: () => Promise<void>
+    $api: { ops: {
+        agentEnsure: () => Promise<{ id: string }>
+        chatSessionList: () => Promise<OpsChatSession[]>
+        chatSessionCreate: (serverIds: string[], title: string) => Promise<OpsChatSession>
+        chatSessionDelete: (id: string) => Promise<void>
+        chatSessionArchive: (id: string, archived: boolean) => Promise<OpsChatSession>
+        chatSessionBindServers: (id: string, serverIds: string[]) => Promise<OpsChatSession>
+        chatSessionSearch: (kw: string) => Promise<OpsChatSession[]>
+        chatSessionExport: (id: string) => Promise<string>
+        sessionSetFavorite: (id: string, isFavorite: boolean) => Promise<boolean>
+        chatHistory: (sessionId: string) => Promise<unknown[]>
+        subAgentHistory: (sessionId: string, nextSeq?: number, pageSize?: number) => Promise<{ events?: unknown[]; hasMore?: boolean; nextSeq?: number } | undefined>
+    } }
+}
+
+function toSession(vo: OpsChatSession): ChatSession {
+    return {
+        id: vo.id,
+        title: vo.title,
+        serverIds: vo.serverIds ?? [],
+        archived: vo.archived ?? false,
+        isFavorite: vo.isFavorite ?? false,
+        messages: [],
+        updatedAt: parseSessionTime(vo.updateTime ?? vo.createTime),
+    }
+}
+
+/**
+ * 加载会话历史消息（从 event_record 重放 AGUI 事件）。
+ *
+ * 仅在首次进入该会话时拉取一次并标记 `loadedSessions`，避免重复回放覆盖
+ * 进行中的实时消息；切换会话再切回时保留内存中已有的消息（含刚发送的）。
+ * 主记录（ops_chat_history）与子智能体执行记录（ops_sub_agent_history 分页）
+ * 分开加载，首屏仅加载子智能体最新一页。
+ * mock 模式下无后端事件，跳过。
+ */
+export async function loadHistory(sessionId: string, deps: SessionDeps) {
+    if (!sessionId || deps.loadedSessions.has(sessionId) || deps.isMock) return
+    deps.addLoadedSession(sessionId)
+    const session = deps.findSession(sessionId)
+    if (!session) return
+    try {
+        const events = await deps.$api.ops.chatHistory(sessionId)
+        replayHistory(session, (events ?? []) as AguiPayload[])
+    } catch (e) {
+        // 拉取失败允许重试：移除标记，下次进入再加载
+        deps.removeLoadedSession(sessionId)
+        console.warn('[ops-chat] 加载会话历史失败', sessionId, e)
+    }
+    // 子智能体执行记录独立分页加载（失败不阻塞主记录，内部已捕获）
+    await loadSubAgentHistoryPage(session, deps)
+}
+
+/**
+ * 加载子智能体历史下一页（游标分页，nextSeq 为上一页最早事件的 sequence_no）。
+ * 独立于主记录加载，避免一次性加载过多事件；失败可重试。
+ */
+async function loadSubAgentHistoryPage(session: ChatSession, deps: SessionDeps) {
+    const st = deps.subAgentHistory.get(session.id) ?? { hasMore: true, loading: false }
+    if (st.loading || !st.hasMore) return
+    st.loading = true
+    deps.subAgentHistory.set(session.id, st)
+    try {
+        const page = await deps.$api.ops.subAgentHistory(session.id, st.nextSeq, SUB_AGENT_PAGE_SIZE)
+        const events = (page?.events ?? []) as AguiPayload[]
+        if (events.length) replaySubAgentPage(session, events)
+        st.hasMore = page?.hasMore ?? false
+        st.nextSeq = page?.nextSeq ?? undefined
+    } catch (e) {
+        // 加载失败保留 hasMore=true，下次触发时重试
+        console.warn('[ops-chat] 加载子智能体执行记录失败', session.id, e)
+    } finally {
+        st.loading = false
+        deps.subAgentHistory.set(session.id, st)
+    }
+}
+
+export async function init(deps: SessionDeps) {
+    if (deps.initPromise) return deps.initPromise
+    const p = (async () => {
+        await deps.ensureListeners()
+        const agent = await deps.$api.ops.agentEnsure()
+        deps.setAgentId(agent.id)
+        const list = await deps.$api.ops.chatSessionList()
+        deps.sessionsRef.value = list.map(toSession)
+        // 默认选中第一个未归档的会话；无未归档会话时留空，由页面展示功能说明
+        deps.setCurrentId(deps.sessionsRef.value.find((s) => !s.archived)?.id ?? '')
+        deps.setReady(true)
+        // 回放当前会话历史，避免新进入页面时空白
+        const id = deps.currentIdRef.value
+        if (id) await loadHistory(id, deps)
+    })()
+    deps.setInitPromise(p)
+    return p
+}
+
+export async function newSession(serverIds: string[], title: string, deps: SessionDeps) {
+    await init(deps)
+    const vo = await deps.$api.ops.chatSessionCreate(serverIds, title || '新会话')
+    const s = toSession(vo)
+    deps.sessionsRef.value.unshift(s)
+    deps.setCurrentId(s.id)
+    deps.setActiveSessionId(s.id)
+    // 新会话无历史，标记已加载避免后续重复拉取
+    deps.addLoadedSession(s.id)
+    return s
+}
+
+export async function select(id: string, deps: SessionDeps) {
+    deps.setCurrentId(id)
+    await loadHistory(id, deps)
+}
+
+export async function removeSession(id: string, deps: SessionDeps) {
+    await deps.$api.ops.chatSessionDelete(id)
+    deps.sessionsRef.value = deps.sessionsRef.value.filter((s) => s.id !== id)
+    deps.removeLoadedSession(id)
+    for (const [k, v] of deps.byConfirmId) if (v.sessionId === id) deps.byConfirmId.delete(k)
+    for (const [k, v] of deps.byExecutorId) if (v.sessionId === id) deps.byExecutorId.delete(k)
+    for (const [k, v] of deps.byToolCallId) if (v.sessionId === id) deps.byToolCallId.delete(k)
+    for (const [k, v] of deps.byReasoningId) if (v.sessionId === id) deps.byReasoningId.delete(k)
+    for (const [k, v] of deps.bySubAgentInvocation) if (v.sessionId === id) deps.bySubAgentInvocation.delete(k)
+    for (const [k, v] of deps.convToSession) if (v === id) deps.convToSession.delete(k)
+    deps.lastTextMsgId.delete(id)
+    deps.runStartedAt.delete(id)
+    deps.subAgentHistory.delete(id)
+    if (deps.lastRunSessionId === id) deps.setLastRunSessionId('')
+    if (deps.expectingSessionId === id) deps.setExpectingSessionId('')
+    if (deps.currentIdRef.value === id) {
+        deps.setCurrentId(deps.sessionsRef.value.find((s) => !s.archived)?.id ?? '')
+    }
+}
+
+/** 双击归档/恢复：归档后若当前会话被隐藏，切到第一个未归档会话 */
+export async function toggleArchive(id: string, deps: SessionDeps) {
+    const session = deps.findSession(id)
+    if (!session) return
+    const archived = !session.archived
+    const vo = await deps.$api.ops.chatSessionArchive(id, archived)
+    session.archived = vo.archived ?? archived
+    session.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
+    if (session.archived && !deps.showArchived && deps.currentIdRef.value === id) {
+        deps.setCurrentId(
+            deps.sessionsRef.value.find((s) => !s.archived)?.id ?? ''
+        )
+    }
+}
+
+export async function bindServers(serverIds: string[], deps: SessionDeps) {
+    const current = deps.findSession(deps.currentIdRef.value)
+    if (!current) return
+    const vo = await deps.$api.ops.chatSessionBindServers(current.id, serverIds)
+    current.serverIds = vo.serverIds ?? []
+}
+
+// ---- 搜索 / 收藏 / 导出 ----
+
+/** 按关键词搜索会话（后端标题模糊匹配 + 收藏置顶），合并结果保留内存消息 */
+export async function searchSessions(kw: string, deps: SessionDeps) {
+    const trimmed = kw.trim()
+    let list: OpsChatSession[]
+    if (trimmed) {
+        list = await deps.$api.ops.chatSessionSearch(trimmed)
+    } else {
+        list = await deps.$api.ops.chatSessionList()
+    }
+    // 合并：已存在的会话仅刷新元数据（保留消息），新会话加入列表
+    const existingMap = new Map(deps.sessionsRef.value.map((s) => [s.id, s]))
+    for (const vo of list) {
+        const existing = existingMap.get(vo.id)
+        if (existing) {
+            existing.title = vo.title
+            existing.serverIds = vo.serverIds ?? []
+            existing.archived = vo.archived ?? false
+            existing.isFavorite = vo.isFavorite ?? false
+            existing.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
+            existingMap.delete(vo.id)
+        } else {
+            deps.sessionsRef.value.push(toSession(vo))
+        }
+    }
+    // 关键词为空时（完整列表），移除后端已不存在的会话
+    if (!trimmed) {
+        const backendIds = new Set(list.map((vo) => vo.id))
+        deps.sessionsRef.value = deps.sessionsRef.value.filter((s) => backendIds.has(s.id))
+    }
+}
+
+/** 收藏/取消收藏会话 */
+export async function setFavorite(id: string, isFavorite: boolean, deps: SessionDeps) {
+    await deps.$api.ops.sessionSetFavorite(id, isFavorite)
+    const session = deps.findSession(id)
+    if (session) session.isFavorite = isFavorite
+}
+
+/** 导出会话为 Markdown */
+export async function exportSession(id: string, deps: SessionDeps) {
+    return await deps.$api.ops.chatSessionExport(id)
+}
+
+/** 当前会话子智能体历史分页状态（未加载/无更多时返回 null，UI 据此展示加载按钮） */
+export function getSubAgentMore(currentId: string, subAgentHistory: Map<string, SubAgentPageState>): SubAgentPageState | null {
+    if (!currentId) return null
+    return subAgentHistory.get(currentId) ?? null
+}
+
+/** 加载更早的子智能体执行记录（分页） */
+export async function loadMoreSubAgents(currentId: string, deps: SessionDeps) {
+    const session = deps.findSession(currentId)
+    if (!session) return
+    await loadSubAgentHistoryPage(session, deps)
+}

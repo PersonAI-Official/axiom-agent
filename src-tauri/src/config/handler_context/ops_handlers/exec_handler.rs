@@ -11,12 +11,13 @@ use crab_storage::OpsServerPo;
 
 use super::block_on_async;
 use super::shared::{
-    truncate_chars, truncate_output, ExecHolder, OpsAuditEntry, OpsSharedDeps,
+    ExecHolder, OpsAuditEntry, OpsSharedDeps,
     AUDIT_BLOCKED, AUDIT_FAILED, AUDIT_SUCCESS, DEFAULT_EXEC_TIMEOUT_SEC,
     OPS_EVENT_FINISHED,
 };
 use super::utils::{
-    command_event_payload, exec_strategy, needs_confirmation, OpsRiskVerdict,
+    command_event_payload, exec_strategy, needs_confirmation, truncate_chars, truncate_output,
+    OpsRiskVerdict,
 };
 use crate::config::ops_confirm::ConfirmOutcome;
 
