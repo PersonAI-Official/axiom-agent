@@ -199,12 +199,20 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return msg
     }
 
+    /** 递归清除子智能体执行卡片的 running 标志 */
+    function clearSubAgentRunning(node: SubAgentExecution) {
+        node.running = false
+        node.children.forEach(clearSubAgentRunning)
+    }
+
     /** RUN 结束兜底：仍未 resolve 的卡片清掉 pending（结果由各自 ops_command_* 事件填充） */
     function settlePending(session: ChatSession) {
         session.messages.forEach((m) => {
             if (m.pending) m.pending = false
             if (m.streaming) m.streaming = false
             if (m.reasoningStreaming) m.reasoningStreaming = false
+            // 兜底清除子智能体 running 标志，防止 RUN_FINISHED 路由丢失导致状态残留
+            if (m.subAgent) clearSubAgentRunning(m.subAgent)
         })
     }
 
@@ -460,6 +468,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             }
             if (m.streaming) m.streaming = false
             if (m.reasoningStreaming) m.reasoningStreaming = false
+            // 停止时一并清除子智能体 running 标志
+            if (m.subAgent) clearSubAgentRunning(m.subAgent)
         })
         if (expectingSessionId === session.id) expectingSessionId = ''
         session.messages.push({
