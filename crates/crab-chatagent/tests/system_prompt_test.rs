@@ -20,7 +20,7 @@ fn make_handler_with_permissions(pairs: &[(&str, ToolPermissionType)]) -> System
 #[test]
 fn build_system_prompt_contains_action_guidelines() {
     let handler = make_handler();
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 行动准则"));
     assert!(prompt.contains("## 工作流程"));
     assert!(prompt.contains("## 输出规范"));
@@ -35,21 +35,21 @@ fn build_system_prompt_contains_action_guidelines() {
 #[test]
 fn build_system_prompt_is_deterministic() {
     let handler = make_handler();
-    assert_eq!(handler.build_system_prompt(), handler.build_system_prompt());
+    assert_eq!(handler.build_system_prompt(&[], None), handler.build_system_prompt(&[], None));
 }
 
 #[test]
 fn build_system_prompt_filters_denied_tools() {
     let handler = make_handler_with_permissions(&[("callSubAgent", ToolPermissionType::No)])
         .with_sub_agent_delegation_enabled(true);
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(!prompt.contains("## 多智能体协同"));
 }
 
 #[test]
 fn build_system_prompt_omits_collaboration_section_when_delegation_disabled() {
     let handler = make_handler();
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(!prompt.contains("## 多智能体协同"));
     assert!(!prompt.contains("callSubAgent"));
     assert!(!prompt.contains("searchContext"));
@@ -59,7 +59,7 @@ fn build_system_prompt_omits_collaboration_section_when_delegation_disabled() {
 #[test]
 fn build_system_prompt_includes_collaboration_section_when_delegation_enabled() {
     let handler = make_handler().with_sub_agent_delegation_enabled(true);
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 多智能体协同"));
     assert!(prompt.contains("searchContext"));
 }
@@ -67,7 +67,7 @@ fn build_system_prompt_includes_collaboration_section_when_delegation_enabled() 
 #[test]
 fn build_system_prompt_injects_workspace_path() {
     let handler = SystemPromptHandler::new(None, None, Some("D:/ws/test".to_string()), None);
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 工作环境"));
     assert!(prompt.contains("D:/ws/test"));
 }
@@ -75,7 +75,7 @@ fn build_system_prompt_injects_workspace_path() {
 #[test]
 fn build_system_prompt_omits_workspace_path_when_empty() {
     let handler = make_handler();
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 工作环境"));
     assert!(!prompt.contains("工作空间（绝对路径）"));
 }
@@ -89,7 +89,7 @@ fn workspace_prompt_lines_contains_workspace_path() {
 #[test]
 fn build_system_prompt_does_not_embed_current_time() {
     let handler = make_handler();
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     // 系统提示词不再注入具体日期时间，保证跨分钟构建结果一致、可命中前缀缓存
     assert!(!prompt.contains("- 当前时间："));
     let now = chrono::Local::now();
@@ -170,7 +170,7 @@ fn sub_agent_mode_identity_and_dedicated_prompt_replace_main_sections() {
         &[],
         &[],
     );
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("你的名字是：子代理X"), "人设段应为子智能体名称");
     assert!(prompt.contains("角色：测试员"), "人设段应为子智能体角色");
     assert!(prompt.contains("角色描述：负责测试工作"), "人设段应为子智能体描述");
@@ -188,7 +188,7 @@ fn sub_agent_mode_delegation_section_lists_only_own_children() {
         &["callSubAgent"],
         &[],
     );
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 多智能体协同"), "配置了下级应出现协同段");
     assert!(prompt.contains("测试下级(child-a)：负责单元测试"), "应列出下级名称与描述");
     assert!(prompt.contains("- ghost\n"), "查不到名称的下级应回退显示裸 ID");
@@ -200,7 +200,7 @@ fn sub_agent_mode_delegation_section_lists_only_own_children() {
         &["callSubAgent"],
         &[],
     );
-    let prompt = no_children.build_system_prompt();
+    let prompt = no_children.build_system_prompt(&[], None);
     assert!(!prompt.contains("## 多智能体协同"), "无下级时协同段不出现");
 }
 
@@ -211,7 +211,7 @@ fn sub_agent_mode_available_tools_prunes_sections() {
         &[],
         &[],
     );
-    let prompt = without_schedule.build_system_prompt();
+    let prompt = without_schedule.build_system_prompt(&[], None);
     assert!(!prompt.contains("## 定时任务管理"), "未注册 addScheduleTask 时对应段落不出现");
 
     let with_schedule = make_sub_agent_mode_handler(
@@ -219,7 +219,7 @@ fn sub_agent_mode_available_tools_prunes_sections() {
         &["addScheduleTask"],
         &[],
     );
-    let prompt = with_schedule.build_system_prompt();
+    let prompt = with_schedule.build_system_prompt(&[], None);
     assert!(prompt.contains("## 定时任务管理"), "已注册 addScheduleTask 时对应段落出现");
 }
 
@@ -230,6 +230,6 @@ fn sub_agent_mode_permission_no_prunes_section() {
         &["addScheduleTask"],
         &[("addScheduleTask", ToolPermissionType::No)],
     );
-    let prompt = handler.build_system_prompt();
+    let prompt = handler.build_system_prompt(&[], None);
     assert!(!prompt.contains("## 定时任务管理"), "权限 map 为 No 的工具对应段落不出现");
 }

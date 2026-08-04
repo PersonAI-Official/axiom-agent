@@ -327,6 +327,19 @@ watch(
     () => scrollToBottom()
 )
 
+// 流式输出中内容变化时滚动到底部（监听最后一条 agent 消息的 content/reasoning）
+watch(
+    () => {
+        const msgs = chat.current?.messages
+        if (!msgs?.length) return ''
+        const last = msgs[msgs.length - 1]
+        return last.role === 'agent' && (last.streaming || last.reasoningStreaming)
+            ? last.content + (last.reasoning ?? '')
+            : ''
+    },
+    () => scrollToBottom()
+)
+
 // AI 回复指示器出现/消失时滚动到底部，避免遮挡最新消息
 watch(showResponding, () => scrollToBottom())
 

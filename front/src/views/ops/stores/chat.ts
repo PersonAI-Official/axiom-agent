@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
@@ -416,6 +416,40 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     let lastRunSessionId = ''
     /** 每个会话最近一条文本消息 id（CHUNK/END 缺 messageId 时兜底） */
     const lastTextMsgId = new Map<string, string>()
+    /** 每个会话当前 RUN 的开始时间戳（用于纯思考合并防跨 RUN） */
+    const runStartedAt = new Map<string, number>()
+
+    // ---- 高频事件节流 ----
+
+    /** 节流：将高频 chunk 事件合并为单次响应式更新，每帧至多一次 */
+    function createThrottledUpdater() {
+        let rafId: number | undefined
+        let pending: (() => void)[] = []
+        return {
+            schedule(fn: () => void) {
+                pending.push(fn)
+                if (rafId === undefined) {
+                    rafId = requestAnimationFrame(() => {
+                        rafId = undefined
+                        const batch = pending
+                        pending = []
+                        for (const f of batch) f()
+                    })
+                }
+            },
+            flush() {
+                if (rafId !== undefined) {
+                    cancelAnimationFrame(rafId)
+                    rafId = undefined
+                }
+                const batch = pending
+                pending = []
+                for (const f of batch) f()
+            },
+        }
+    }
+
+    const chunkThrottle = createThrottledUpdater()
 
     /** 子智能体历史分页状态：sessionId -> 游标（nextSeq 为空=最新一页的起点） */
     interface SubAgentPageState {
@@ -558,7 +592,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     function ensureSubAgentNode(session: ChatSession, sub: SubAgentRef): SubAgentExecution {
         const existing = findSubAgentNode(session.id, sub.invocationId)
         if (existing) return existing
-        const node: SubAgentExecution = {
+        const node: SubAgentExecution = reactive({
             subAgentId: sub.subAgentId,
             subAgentName: sub.subAgentName,
             invocationId: sub.invocationId,
@@ -570,7 +604,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             running: true,
             children: [],
             ts: Date.now(),
-        }
+        })
         const parent = sub.parentInvocationId
             ? findSubAgentNode(session.id, sub.parentInvocationId)
             : undefined
@@ -705,13 +739,14 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         }
     }
 
-    /** RUN 收尾：解绑 conversationId + 清除等待窗口 */
+    /** RUN 收尾：解绑 conversationId + 清除等待窗口 + 清除子智能体路由 */
     function settleRun(payload: AguiPayload, session: ChatSession) {
         settlePending(session)
         session.isResponding = false
         const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
         if (convId) convToSession.delete(convId)
         if (expectingSessionId === session.id) expectingSessionId = ''
+        if (lastRunSessionId === session.id) lastRunSessionId = ''
     }
 
     /**
@@ -1033,19 +1068,23 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         switch (type) {
         case 'RUN_STARTED': {
             session.isResponding = true
+            runStartedAt.set(session.id, Date.now())
             break
         }
         case 'TEXT_MESSAGE_START': {
             const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
             // 若前一条是纯思考占位（有 reasoning、无正文、无工具调用），
+            // 且属于当前 RUN（ts 不早于 RUN_STARTED 时间），
             // 将思考内容迁移到即将出现的文本消息上，合并为同一条消息展示。
             const last = session.messages[session.messages.length - 1]
+            const runStart = runStartedAt.get(session.id) ?? 0
             if (
                 last &&
                 last.role === 'agent' &&
                 last.reasoning &&
                 !last.content &&
-                !last.toolCalls?.length
+                !last.toolCalls?.length &&
+                last.ts >= runStart
             ) {
                 const reasoning = last.reasoning
                 const reasoningStreaming = last.reasoningStreaming
@@ -1067,10 +1106,15 @@ export const useOpsChatStore = defineStore('opsChat', () => {
               ? payload.messageId
               : lastTextMsgId.get(session.id) ?? uid()
             const msg = ensureTextMessage(session, messageId)
-            const delta = payload.delta ?? payload.content
-            if (typeof delta === 'string') {
-                // 防御：delta 为累计快照时直接替换，避免重复追加
-                msg.content = delta.startsWith(msg.content) ? delta : msg.content + delta
+            const delta = typeof (payload.delta ?? payload.content) === 'string'
+                ? (payload.delta ?? payload.content) as string
+                : ''
+            if (delta) {
+                // 节流合并高频 chunk，避免过度触发 Vue 响应式更新
+                chunkThrottle.schedule(() => {
+                    // 防御：delta 为累计快照时直接替换，避免重复追加
+                    msg.content = delta.startsWith(msg.content) ? delta : msg.content + delta
+                })
             }
             msg.streaming = true
             break
@@ -1093,9 +1137,16 @@ export const useOpsChatStore = defineStore('opsChat', () => {
           typeof payload.messageId === 'string' && payload.messageId
               ? payload.messageId
               : lastTextMsgId.get(session.id)
-            const msg = messageId
+            let msg = messageId
                 ? session.messages.find((m) => m.id === messageId)
                 : undefined
+            // 兜底：找不到消息时回退到最后一条 agent 消息，确保 streaming 标志被清除
+            if (!msg) {
+                msg = session.messages
+                    .slice()
+                    .reverse()
+                    .find((m) => m.role === 'agent' && m.streaming)
+            }
             if (msg) {
                 msg.streaming = false
                 msg.ts = Date.now()
@@ -1183,11 +1234,14 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             const msg = ref_ ? findMessage(ref_) : undefined
             if (msg) {
                 const delta = typeof payload.delta === 'string' ? payload.delta : ''
-                // 防御：delta 为累计快照时直接替换，避免重复追加
                 if (delta) {
-                    msg.reasoning = delta.startsWith(msg.reasoning ?? '')
-                        ? delta
-                        : (msg.reasoning ?? '') + delta
+                    // 节流合并高频 chunk，避免过度触发 Vue 响应式更新
+                    chunkThrottle.schedule(() => {
+                        // 防御：delta 为累计快照时直接替换，避免重复追加
+                        msg.reasoning = delta.startsWith(msg.reasoning ?? '')
+                            ? delta
+                            : (msg.reasoning ?? '') + delta
+                    })
                 }
                 msg.reasoningStreaming = true
             }
@@ -1326,6 +1380,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         const ref_ = byExecutorId.get(p.executorId)
         const msg = ref_ ? findMessage(ref_) : undefined
         if (!msg) return
+        // 防御：结果已是终态时不再被 progress 覆盖
+        if (msg.result && msg.result.status !== 'pending') return
         // 保持 pending=true，仅更新输出/进度
         if (typeof p.output === 'string' && p.output) {
             // 脚本执行进度：直接替换为最新快照输出
@@ -1514,6 +1570,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         for (const [k, v] of bySubAgentInvocation) if (v.sessionId === id) bySubAgentInvocation.delete(k)
         for (const [k, v] of convToSession) if (v === id) convToSession.delete(k)
         lastTextMsgId.delete(id)
+        runStartedAt.delete(id)
         subAgentHistory.delete(id)
         if (lastRunSessionId === id) lastRunSessionId = ''
         if (expectingSessionId === id) expectingSessionId = ''

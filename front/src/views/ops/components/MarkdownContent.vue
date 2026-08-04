@@ -87,7 +87,11 @@ const syncAnimatedMarkdown = (next: string) => {
         return
     }
     if (!isAppendOnlyUpdate) {
-        resetStreaming()
+        // 非追加更新（如全量快照替换）：直接展示完整内容，避免重置动画导致闪烁
+        stopStreaming()
+        renderedMarkdown.value = normalized
+        cursor = normalized.length
+        return
     }
     if (cursor >= sourceMarkdown.value.length) {
         renderedMarkdown.value = sourceMarkdown.value

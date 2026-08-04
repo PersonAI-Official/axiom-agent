@@ -43,6 +43,8 @@ pub const MAX_FULL_SKILL_LIST_COUNT: usize = 20;
 pub const MAX_RETRIEVED_SKILL_COUNT: usize = 20;
 /// 拼接技能检索词时携带的最近历史用户消息条数
 const SKILL_QUERY_CONTEXT_MESSAGE_COUNT: usize = 2;
+/// 子智能体数量不超过该值时在系统提示词中全量列出能力描述；超过时仅列出名称
+const MAX_FULL_SUB_AGENT_LIST_COUNT: usize = 10;
 
 /// 工作空间提示词片段
 ///
@@ -195,13 +197,13 @@ impl SystemPromptHandler {
         let mut prompt = String::new();
         self.append_section(&mut prompt, self.build_workflow_section());
         self.append_section(&mut prompt, self.build_action_guidelines_section());
+        self.append_section(&mut prompt, self.build_output_spec_section());
         self.append_section(&mut prompt, self.build_workspace_env_section());
         self.append_section(&mut prompt, self.build_bound_servers_section());
         self.append_section(&mut prompt, self.build_schedule_task_section());
         self.append_section(&mut prompt, self.build_agent_info_management_section());
         self.append_section(&mut prompt, self.build_multi_agent_collaboration_section());
         self.append_section(&mut prompt, self.build_skill_user_section(short_term_memory, question));
-        self.append_section(&mut prompt, self.build_output_spec_section());
 
         if prompt.is_empty() {
             None
@@ -217,7 +219,6 @@ impl SystemPromptHandler {
         }
         lines.push("想清再动：先理解目标、约束与上下文，再开始执行。".to_string());
         lines.push("行动-观察：调用工具执行，每次行动后观察结果再决定下一步；无依赖的工具调用在同一回合并行发出。".to_string());
-        lines.push("校验收尾：验证改动结果（命令输出、指标回落、服务恢复等），输出最终答案。".to_string());
         let body = lines
             .iter()
             .enumerate()
@@ -234,7 +235,7 @@ impl SystemPromptHandler {
         Some(
             r#"
 ## 定时任务管理
-你可以管理定时任务，用于自我检查或执行用户的定时需求，可以用它来定时提醒你，叫醒你，触发相关任务执行。
+你可以管理定时任务，用于定期巡检、日志清理、健康检查等运维场景。任务内容应明确描述要执行的具体操作，如「每 5 分钟检查一次 CPU 负载，超过 80% 则告警」。
             "#
             .to_string(),
         )
@@ -267,8 +268,7 @@ impl SystemPromptHandler {
 - 除非用户明确只要方案、只想讨论或只是提问，一律直接把任务做完，而不是给建议让用户自己执行。
 - 任务未解决前不结束回合；能一步做完的事不拆成两步。
 - 歧义不影响大方向时，选最合理的方案做下去，做完说明理由；不问「要我继续吗」「你确定吗」。
-- 计划确认阶段若缩小了用户需求范围（如「全部」降级为「抽样」），必须显式告知用户该偏移，不得静默降级。
-- 停下来问用户仅限：不可逆操作超出已授予的确认范围；多个方案代价相当且方向相反；缺少只有用户掌握的信息。
+- 停下来问用户仅限：不可逆操作超出已授予的确认范围；多个方案代价相当且方向相反；缺少只有用户掌握的信息。计划确认阶段若缩小了用户需求范围（如「全部」降级为「抽样」），必须显式告知用户该偏移，不得静默降级。
 - 运维写操作（远程命令执行、远程文件写删、备份恢复、资产增删改）一律走工具内置的人工确认流，不绕过、不替用户做决定。
 
 ### 先查后做
@@ -286,7 +286,7 @@ impl SystemPromptHandler {
 - 执行远程命令须谨慎，不得破坏目标系统；高危命令被拦截时向用户说明原因，不尝试绕行。
 - 严禁在回复、控制台或文件中输出密钥明文。
 - 调用工具时确保参数与 JSON 格式正确；用户使用什么语言就回复什么语言。
-- 中间输出（非最终回答）不超过50字；需要调用工具时直接发起 Function Calling。
+- 需要调用工具时直接发起 Function Calling。
             "#,
             search_clause
         ))
@@ -447,28 +447,36 @@ impl SystemPromptHandler {
         if let Some(handler) = &self.sub_agent_handler {
             let sub_agents = handler.list_sub_agents();
             if !sub_agents.is_empty() {
-                let name_map: std::collections::HashMap<&str, &str> = sub_agents
-                    .iter()
-                    .map(|sa| (sa.sub_agent_id.as_str(), sa.sub_agent_name.as_str()))
-                    .collect();
-                for sa in &sub_agents {
-                    let tool_desc = Self::format_tool_categories(&sa.tool_categories);
-                    let children_desc = Self::format_configured_children(
-                        &handler.list_configured_children(&sa.sub_agent_id),
-                        &name_map,
-                    );
-                    section.push_str(&format!(
-                        "- {}({})：{}。工具分类：{}。{}\n",
-                        sa.sub_agent_name,
-                        sa.sub_agent_id,
-                        if sa.sub_agent_description.is_empty() {
-                            &sa.sub_agent_role
-                        } else {
-                            &sa.sub_agent_description
-                        },
-                        tool_desc,
-                        children_desc
-                    ));
+                if sub_agents.len() <= MAX_FULL_SUB_AGENT_LIST_COUNT {
+                    let name_map: std::collections::HashMap<&str, &str> = sub_agents
+                        .iter()
+                        .map(|sa| (sa.sub_agent_id.as_str(), sa.sub_agent_name.as_str()))
+                        .collect();
+                    for sa in &sub_agents {
+                        let tool_desc = Self::format_tool_categories(&sa.tool_categories);
+                        let children_desc = Self::format_configured_children(
+                            &handler.list_configured_children(&sa.sub_agent_id),
+                            &name_map,
+                        );
+                        section.push_str(&format!(
+                            "- {}({})：{}。工具分类：{}。{}\n",
+                            sa.sub_agent_name,
+                            sa.sub_agent_id,
+                            if sa.sub_agent_description.is_empty() {
+                                &sa.sub_agent_role
+                            } else {
+                                &sa.sub_agent_description
+                            },
+                            tool_desc,
+                            children_desc
+                        ));
+                    }
+                } else {
+                    section.push_str(&format!("共注册 {} 个子智能体，仅列出名称：\n", sub_agents.len()));
+                    for sa in &sub_agents {
+                        section.push_str(&format!("- {}({})\n", sa.sub_agent_name, sa.sub_agent_id));
+                    }
+                    section.push_str("需要详细信息时用 `searchContext` 检索具体子智能体。\n");
                 }
             } else {
                 section.push_str("- 当前无虚拟子智能体。\n");
@@ -536,9 +544,10 @@ impl SystemPromptHandler {
 
 - 最终回答使用 Markdown，长度与任务复杂度匹配：简单问题几句话答完，不硬凑结构。
 - 默认不使用 echarts/mermaid 图表，仅在用户要求或图表明显更有助益时使用；涉及配色用浅色系。
-- 引用代码或文件位置时使用 `路径:行号` 格式，便于用户定位。
+- 引用代码或文件位置时使用 `路径:行号` 格式，便于用户定位（如 `nginx.conf:15-22`、`/var/log/syslog:1024`）。
 - 代码块注明语言；标题 `#` 后空一格；列表用 `- ` 或 `1. `。
 - 用户指定格式（纯文本、JSON、代码等）时优先满足用户指定格式。
+- 中间输出（非最终回答）尽量简洁，不超过200字，说明当前进展即可。
             "#
             .to_string(),
         )
@@ -723,29 +732,9 @@ impl SystemPromptHandler {
 
         let mut lines: Vec<String> = Vec::new();
         lines.push("- 凡下方技能列表中存在与当前任务相关的技能，必须先获取并按指导执行，不得跳过或用其他工具替代。".to_string());
-        if self.tool_allowed("searchSkill") {
-            if self.search_context_available() {
-                lines.push("- 先 `searchContext` 粗筛，需精确匹配时用 `searchSkill` 补全；命中则 `getSkill`。".to_string());
-            } else {
-                lines.push("- 先 `searchSkill` 检索；命中则 `getSkill`。".to_string());
-            }
-        } else {
-            lines.push("- 先根据下方技能列表判断；命中则 `getSkill`。".to_string());
-        }
-        let mut resource_line = String::from("- `getSkill` 后 SKILL.md 自动注入上下文");
-        if self.tool_allowed("getSkillResource") {
-            resource_line.push_str("；额外资源用 `getSkillResource` 读取");
-        }
-        if self.tool_allowed("loadSkillToFiles") {
-            if self.tool_allowed("getSkillResource") {
-                resource_line.push_str("，需落地用 `loadSkillToFiles`");
-            } else {
-                resource_line.push_str("；需落地用 `loadSkillToFiles`");
-            }
-        }
-        resource_line.push('。');
-        lines.push(resource_line);
-        lines.push("- 不加载无关技能；已加载的不重复获取。".to_string());
+        lines.push("- 优先检索技能，命中后获取详情并按指导执行。".to_string());
+        lines.push("- 获取技能后，其内容自动注入上下文；需要额外资源或落地文件时使用对应工具。".to_string());
+        lines.push("- 不加载无关技能；已获取的不重复获取。".to_string());
 
         let mut prompt = format!("## 技能使用\n\n{}", lines.join("\n"));
 
