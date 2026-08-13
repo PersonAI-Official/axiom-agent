@@ -5,6 +5,7 @@
 //! `EventDispatcher` 为泛型事件分发器，将同一事件分发给多个监听器。
 //! `InternalEventDispatcher` 是 `EventDispatcher<InternalEvent>` 的类型别名。
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crate::protocol::InternalEvent;
@@ -43,10 +44,12 @@ impl<E> EventDispatcher<E> {
 
     /// 分发事件
     ///
-    /// 单个监听器异常不影响其他监听器
+    /// 单个监听器异常不影响其他监听器：panic 被捕获并记录日志后继续派发
     pub fn dispatch(&self, event: &E) {
         for listener in &self.listeners {
-            listener(event);
+            if catch_unwind(AssertUnwindSafe(|| listener(event))).is_err() {
+                tracing::error!("事件监听器 panic，已跳过并继续派发其余监听器");
+            }
         }
     }
 }

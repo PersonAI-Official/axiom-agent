@@ -21,25 +21,7 @@ pub struct UpdateSystemConfigVo {
     pub session_short_size: Option<i32>,
     pub session_max_window_token: Option<i32>,
     pub react_max_loop_token: Option<i32>,
-    pub user_agreement_accepted: Option<bool>,
-    pub ops_inspection_enabled: Option<bool>,
-    pub ops_inspection_timeout_min: Option<i32>,
-    pub ops_inspection_auto_alert: Option<bool>,
-    pub ops_alert_cpu_threshold: Option<i32>,
-    pub ops_alert_memory_threshold: Option<i32>,
-    pub ops_alert_disk_threshold: Option<i32>,
-    pub ops_alert_offline_fail_count: Option<i32>,
-    pub ops_collect_interval_sec: Option<i32>,
-    pub ops_metric_retention_hours: Option<i32>,
-    pub ops_prediction_retention_days: Option<i32>,
-    pub ops_analyze_debounce_min: Option<i32>,
-    pub ops_analyze_concurrency: Option<i32>,
-    pub ops_script_confirm_level: Option<String>,
-    pub server_url: Option<String>,
-    pub workspace_path: Option<String>,
-    pub app_version: Option<String>,
-    pub agent_initialized: Option<bool>,
-    pub soul_content: Option<String>,
+    pub user_agreement: Option<String>,
 }
 
 /// 嵌入模型配置（对应 Java `EmbeddingConfigVo`）
@@ -95,7 +77,7 @@ pub async fn resolve_system_id(state: &AppState) -> String {
     }
     // 缓存未命中或为空，自动生成 UUID 并持久化
     let new_uuid = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let po = SystemConfigPo {
         id: String::new(),
         config_key: "systemId".to_string(),
@@ -146,62 +128,8 @@ pub async fn update_system_config(
     if let Some(val) = config.react_max_loop_token {
         upsert_config(&state, "reactMaxLoopToken", &val.to_string()).await?;
     }
-    if let Some(val) = config.user_agreement_accepted {
-        upsert_config(&state, "userAgreementAccepted", if val { "true" } else { "false" }).await?;
-    }
-    if let Some(val) = config.ops_inspection_enabled {
-        upsert_config(&state, "opsInspectionEnabled", if val { "true" } else { "false" }).await?;
-    }
-    if let Some(val) = config.ops_inspection_timeout_min {
-        upsert_config(&state, "opsInspectionTimeoutMin", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_inspection_auto_alert {
-        upsert_config(&state, "opsInspectionAutoAlert", if val { "true" } else { "false" }).await?;
-    }
-    if let Some(val) = config.ops_alert_cpu_threshold {
-        upsert_config(&state, "opsAlertCpuThreshold", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_alert_memory_threshold {
-        upsert_config(&state, "opsAlertMemoryThreshold", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_alert_disk_threshold {
-        upsert_config(&state, "opsAlertDiskThreshold", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_alert_offline_fail_count {
-        upsert_config(&state, "opsAlertOfflineFailCount", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_collect_interval_sec {
-        upsert_config(&state, "opsCollectIntervalSec", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_metric_retention_hours {
-        upsert_config(&state, "opsMetricRetentionHours", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_prediction_retention_days {
-        upsert_config(&state, "opsPredictionRetentionDays", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_analyze_debounce_min {
-        upsert_config(&state, "opsAnalyzeDebounceMin", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_analyze_concurrency {
-        upsert_config(&state, "opsAnalyzeConcurrency", &val.to_string()).await?;
-    }
-    if let Some(val) = config.ops_script_confirm_level {
-        upsert_config(&state, "opsScriptConfirmLevel", &val).await?;
-    }
-    if let Some(val) = config.server_url {
-        upsert_config(&state, "serverUrl", &val).await?;
-    }
-    if let Some(val) = config.workspace_path {
-        upsert_config(&state, "workspacePath", &val).await?;
-    }
-    if let Some(val) = config.app_version {
-        upsert_config(&state, "appVersion", &val).await?;
-    }
-    if let Some(val) = config.agent_initialized {
-        upsert_config(&state, "agentInitialized", if val { "true" } else { "false" }).await?;
-    }
-    if let Some(val) = config.soul_content {
-        upsert_config(&state, "soulContent", &val).await?;
+    if let Some(val) = config.user_agreement {
+        upsert_config(&state, "userAgreement", &val).await?;
     }
     // 刷新缓存
     state.refresh_config_cache().await;

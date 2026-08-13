@@ -57,6 +57,16 @@ pub trait FunctionTool: Send + Sync {
     /// 工具参数定义
     fn parameters(&self) -> Vec<FunctionToolParam>;
 
+    /// 工具开始事件（TOOL_CALL_START）派发前的参数补充钩子
+    ///
+    /// 在工具执行前调用，返回的 JSON 对象字段会合并进工具参数，
+    /// 随 TOOL_CALL_START 的 tool_args 一并推送给前端，并作为执行参数传入
+    /// [`FunctionTool::execute`]；默认无补充。耗时操作（如风险评估）应在此完成，
+    /// 保证前端在开始事件中即可拿到完整展示信息。
+    async fn enrich_start_args(&self, _arguments: &serde_json::Value) -> Option<serde_json::Value> {
+        None
+    }
+
     /// 执行工具
     ///
     /// `arguments` 为 AI 解析的参数 JSON
@@ -72,6 +82,9 @@ pub struct FunctionToolParam {
     pub r#type: String,
     pub required: Option<bool>,
     pub description: String,
+    pub schema: Option<serde_json::Value>,
+    /// 必填字符串参数是否允许空串（默认 false，空串会被参数校验拒绝）
+    pub allow_empty: bool,
 }
 
 impl FunctionToolParam {
@@ -86,7 +99,20 @@ impl FunctionToolParam {
             r#type: r#type.into(),
             required,
             description: description.into(),
+            schema: None,
+            allow_empty: false,
         }
+    }
+
+    pub fn with_schema(mut self, schema: serde_json::Value) -> Self {
+        self.schema = Some(schema);
+        self
+    }
+
+    /// 允许该必填字符串参数传入空串（如写入空文件内容）
+    pub fn with_allow_empty(mut self) -> Self {
+        self.allow_empty = true;
+        self
     }
 }
 

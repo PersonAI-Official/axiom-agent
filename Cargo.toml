@@ -6,29 +6,39 @@ members = [
     "crates/crab-chatmodel",
     "crates/crab-reactmodel",
     "crates/crab-chatagent",
-    "crates/crab-skin",
     "crates/crab-embedding",
+    "crates/crab-channels",
+    "crates/crab-mcp",
+    "crates/crab-skin",
 ]
 
 [workspace.package]
 edition = "2021"
-version = "1.0.0"
+version = "1.2.0"
 authors = ["pucong"]
 
+# 开发模式：优先编译速度
 [profile.dev]
-debug = "line-tables-only"
-incremental = true
-codegen-units = 16
-opt-level = 0
-lto = false
+debug = "line-tables-only"      # 只保留行号信息，减少 debug 数据
+incremental = true               # 开启增量编译
+codegen-units = 128               # 并行代码生成单元数（越大越快，但优化越差）
+opt-level = 0                    # 不优化（最快编译）
+lto = false                      # 禁用 LTO（加快编译）
 
+# 依赖不生成 debug 信息（进一步加速）
 [profile.dev.package."*"]
 debug = false
-opt-level = 2
+opt-level = 2                    # 依赖用 opt-level=2，平衡编译速度和运行性能
 
+# 发布模式：高质量优化
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+panic = "abort"                  # panic 时直接终止，减少二进制体积
+
+# 临时：SDK 新增 client.online/client.offline 尚未推送到 gitee，先用本地路径。
+# 待 person-ai-index-rust-sdk 推送后删除本段，并执行 cargo update -p crab-serverapi
+[patch."https://gitee.com/pucong/person-ai-index-rust-sdk.git"]
+crab-serverapi = { path = "../person-ai-index-rust-sdk" }

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "forest-green",
   "name": "护眼绿",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Person-AI",
   "description": "低饱和护眼绿主题，米白底色搭配柔和绿色主色，适合长时间使用",
   "tags": ["浅色", "绿色", "护眼"],
@@ -31,7 +31,6 @@
     "--el-border-color-lighter": "rgba(38, 51, 43, 0.04)",
     "--el-border-radius-base": "14px",
     "--el-border-radius-round": "999px",
-    "--el-box-shadow": "0 18px 42px rgba(38, 51, 43, 0.10), 0 2px 8px rgba(38, 51, 43, 0.05)",
     "--el-mask-color": "rgba(45, 60, 50, 0.18)",
     "--app-text": "#26332b",
     "--app-text-rgb": "38, 51, 43",
@@ -39,13 +38,9 @@
     "--app-bg-rgb": "246, 247, 241",
     "--app-bg-page": "#e9ebdf",
     "--app-bg-muted": "#f1f2e9",
-    "--app-bg-muted-rgb": "241, 242, 233",
     "--app-bg-hover": "#eef0e6",
     "--app-bg-fill": "#e7e9db",
-    "--app-overlay-rgb": "243, 244, 236",
-    "--app-overlay-solid": "#f3f4ec",
     "--app-fill-rgb": "240, 242, 231",
-    "--app-fill-2-rgb": "231, 233, 219",
     "--app-divider": "#ebecdf",
     "--app-line": "#e3e5d5",
     "--app-line-dark": "#dde0cd",
@@ -54,10 +49,7 @@
     "--app-accent": "#40916c",
     "--app-accent-rgb": "64, 145, 108",
     "--app-accent-dark": "#357a5c",
-    "--app-accent-pale-rgb": "228, 240, 233",
     "--app-link": "#2f7a57",
-    "--app-link-rgb": "47, 122, 87",
-    "--app-link-hover": "#40916c",
-    "--app-link-hover-rgb": "64, 145, 108"
+    "--app-link-hover": "#40916c"
   }
 }

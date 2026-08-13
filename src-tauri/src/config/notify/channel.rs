@@ -1,7 +1,7 @@
 //! 通知渠道抽象与实现
 //!
 //! [`NotifyChannel`] 统一告警通知出口，由 [`dispatcher::NotifyDispatcher`] 调用。
-//! 每种渠道类型（desktop / webhook / email / relay）对应一个实现。
+//! 每种渠道类型（desktop / webhook / email）对应一个实现。
 //!
 //! 渠道配置以 JSON 字符串存储于 `ops_notify_channel.config`，由各实现自行解析。
 
@@ -14,7 +14,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufStream};
 
-use crate::config::relay::RelayRuntime;
 
 /// 渠道类型枚举
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -23,7 +22,6 @@ pub enum NotifyChannelType {
     Desktop,
     Webhook,
     Email,
-    Relay,
 }
 
 impl NotifyChannelType {
@@ -33,7 +31,6 @@ impl NotifyChannelType {
             "desktop" => Some(Self::Desktop),
             "webhook" => Some(Self::Webhook),
             "email" => Some(Self::Email),
-            "relay" => Some(Self::Relay),
             _ => None,
         }
     }
@@ -44,7 +41,6 @@ impl NotifyChannelType {
             Self::Desktop => "desktop",
             Self::Webhook => "webhook",
             Self::Email => "email",
-            Self::Relay => "relay",
         }
     }
 }
@@ -505,72 +501,6 @@ impl NotifyChannel for EmailNotifier {
     }
 }
 
-// ─── Relay 通知（移动端中继）──────────────────────────────
-
-/// Relay 配置
-#[derive(Debug, Deserialize)]
-#[allow(dead_code)]
-pub struct RelayConfig {
-    /// 中继消息类型（可选，默认 alert）
-    #[serde(default = "default_relay_type")]
-    pub message_type: String,
-}
-
-#[allow(dead_code)]
-fn default_relay_type() -> String {
-    "alert".to_string()
-}
-
-/// Relay 通知渠道
-///
-/// 复用 `RelayRuntime` 推送通道，将告警推送到已连接的移动端。
-pub struct RelayNotifier {
-    /// 中继运行时（注入后用于推送告警）
-    relay_runtime: tokio::sync::Mutex<Option<Arc<RelayRuntime>>>,
-}
-
-impl RelayNotifier {
-    pub fn new() -> Self {
-        Self {
-            relay_runtime: tokio::sync::Mutex::new(None),
-        }
-    }
-
-    /// 注入中继运行时
-    pub async fn set_relay_runtime(&self, runtime: Arc<RelayRuntime>) {
-        let mut guard = self.relay_runtime.lock().await;
-        *guard = Some(runtime);
-    }
-}
-
-impl Default for RelayNotifier {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait]
-impl NotifyChannel for RelayNotifier {
-    fn channel_type(&self) -> NotifyChannelType {
-        NotifyChannelType::Relay
-    }
-
-    async fn send(&self, _config_json: &str, message: &NotifyMessage) -> Result<(), String> {
-        let runtime = {
-            let guard = self.relay_runtime.lock().await;
-            guard
-                .clone()
-                .ok_or_else(|| "中继运行时未注入".to_string())?
-        };
-        let payload = serde_json::to_value(message)
-            .map_err(|e| format!("序列化 Relay 通知 payload 失败: {e}"))?;
-        runtime
-            .push_notification(payload)
-            .await
-            .map_err(|e| format!("中继推送失败: {e}"))
-    }
-}
-
 // ─── 辅助函数 ──────────────────────────────────────────────
 
 /// 级别标签（中文展示）
@@ -631,7 +561,6 @@ mod tests {
         assert_eq!(NotifyChannelType::from_str("webhook"), Some(NotifyChannelType::Webhook));
         assert_eq!(NotifyChannelType::from_str("email"), Some(NotifyChannelType::Email));
         assert_eq!(NotifyChannelType::from_str("desktop"), Some(NotifyChannelType::Desktop));
-        assert_eq!(NotifyChannelType::from_str("relay"), Some(NotifyChannelType::Relay));
         assert_eq!(NotifyChannelType::from_str("unknown"), None);
     }
 

@@ -131,7 +131,7 @@ async fn load_custom_actions(state: &AppState) -> Result<Vec<QuickAction>, AppEr
 async fn save_custom_actions(state: &AppState, actions: &[QuickAction]) -> Result<(), AppError> {
     let json = serde_json::to_string(actions)
         .map_err(|e| AppError::Business(format!("序列化快捷操作失败: {e}")))?;
-    crate::commands::agent_config::upsert_system_config(state, "opsQuickActions", &json).await
+    crate::commands::agent_config::upsert_agent_config(state, "opsQuickActions", &json).await
 }
 
 /// 查询全部快捷操作（内置 + 自定义，按 sort_order 排序）

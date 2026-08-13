@@ -33,6 +33,7 @@ pub struct BackupFileVo {
     pub file_type: String,
     pub file_size: i64,
     pub change_type: String,
+    pub conversation_id: String,
     pub create_time: Option<String>,
     pub last_backup_time: Option<String>,
     pub modify_count: u32,
@@ -60,18 +61,11 @@ fn ext_suffix_of(file_extension: &str) -> String {
     }
 }
 
-/// 按 quest_id 解析所属工作空间绝对路径（单工作空间：读 system_config 的 workspacePath），解析失败返回空串
-async fn resolve_workspace_path(state: &AppState, quest_id: &str) -> String {
-    if state.quest_info_mapper.get_by_id(quest_id).await.ok().flatten().is_none() {
-        return String::new();
-    }
+/// 解析默认工作空间绝对路径（system_config.workspacePath），未配置时返回空串
+async fn resolve_workspace_path(state: &AppState, _quest_id: &str) -> String {
     state
-        .system_config_mapper
-        .select_by_key("workspacePath")
+        .get_config_value("workspacePath")
         .await
-        .ok()
-        .flatten()
-        .and_then(|c| c.config_value)
         .unwrap_or_default()
 }
 
@@ -185,6 +179,7 @@ pub async fn list_backup_files(
                 file_type: entry.file_extension,
                 file_size,
                 change_type: entry.change_type,
+                conversation_id: entry.conversation_id,
                 create_time,
                 last_backup_time,
                 modify_count: entry.modify_count,
@@ -196,9 +191,9 @@ pub async fn list_backup_files(
     Ok(Res::ok(result))
 }
 
-/// 列出该会话下指定文件的所有历史备份版本
+/// 列出该 quest 下指定文件的所有历史备份版本
 ///
-/// 与 [`list_backup_files`] 不同，本命令按 `file_path` 精确匹配，
+/// 与 [`list_backup_files`] 不同，本命令按 `file_path` 精确匹配（跨会话），
 /// 返回该文件的所有索引条目（每次修改一条），按 `last_backup_time` 倒序排列。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn list_backup_versions(
@@ -223,7 +218,7 @@ pub async fn list_backup_versions(
     let mut result: Vec<BackupFileVo> = reader
         .read_index()
         .into_iter()
-        .filter(|e| e.conversation_id == conversation_id && e.original_file_path == file_path)
+        .filter(|e| e.original_file_path == file_path)
         .map(|entry| {
             let file_name = std::path::Path::new(&entry.original_file_path)
                 .file_name()
@@ -252,6 +247,7 @@ pub async fn list_backup_versions(
                 file_type: entry.file_extension,
                 file_size,
                 change_type: entry.change_type,
+                conversation_id: entry.conversation_id,
                 create_time,
                 last_backup_time,
                 modify_count: entry.modify_count,

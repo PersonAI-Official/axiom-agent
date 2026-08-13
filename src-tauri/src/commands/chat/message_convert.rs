@@ -152,7 +152,7 @@ mod tests {
     fn make_record(role: &str, content: &str) -> ShortTermMemoryPo {
         ShortTermMemoryPo {
             id: format!("id-{}", role),
-            agent_id: "agent-1".into(),
+            upload_file_content: None,
             role: role.into(),
             content: Some(content.into()),
             agent_type: "main".into(),
@@ -160,9 +160,9 @@ mod tests {
             parent_conversation_id: None,
             input_token: 0,
             cached_input_token: 0,
-            output_token: 0,
+            output_token: 0,
+            answer_score: None,
             sequence_no: 0,
-            workspace_id: None,
             quest_id: None,
             create_time: None,
         }
@@ -231,6 +231,8 @@ mod tests {
             input_token: Some(10),
             output_token: Some(5),
             cached_input_token: None,
+            finish_reason: None,
+
         });
         let content = serde_json::to_string(&answer).unwrap();
         let records = vec![make_record("assistant", &content)];
@@ -261,6 +263,8 @@ mod tests {
             input_token: Some(10),
             output_token: Some(5),
             cached_input_token: None,
+            finish_reason: None,
+
         });
         let content = serde_json::to_string(&answer).unwrap();
         let records = vec![make_record("assistant", &content)];
@@ -324,6 +328,8 @@ mod tests {
             input_token: None,
             output_token: None,
             cached_input_token: None,
+            finish_reason: None,
+
         });
         let assistant_tools = AiAnswer::Tools(AiToolsAnswer {
             content: "需要询问".into(),
@@ -339,6 +345,8 @@ mod tests {
             input_token: None,
             output_token: None,
             cached_input_token: None,
+            finish_reason: None,
+
         });
         let records = vec![
             make_record("user", "用户问题"),

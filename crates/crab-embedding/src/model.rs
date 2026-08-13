@@ -31,6 +31,7 @@ fn shared_http_client() -> reqwest::Client {
     SHARED_HTTP_CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
+                .danger_accept_invalid_certs(true)
                 .connect_timeout(Duration::from_secs(30))
                 .build()
                 .unwrap_or_default()

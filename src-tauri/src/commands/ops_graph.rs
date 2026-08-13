@@ -13,7 +13,6 @@ use tauri::State;
 use crab_storage::KgEntityQueryFilter;
 
 use crate::config::AppState;
-use crate::constants::OPS_AGENT_ID;
 use crate::error::{AppError, Res};
 
 // ─── 前端返回 VO ─────────────────────────────────────────────
@@ -127,14 +126,13 @@ fn now_string() -> String {
 // ─── Tauri commands ──────────────────────────────────────────
 
 /// 查询知识图谱：
-/// - `query` 为空：返回该 agent 下所有未失效、未删除的节点 + 全部关系
+/// - `query` 为空：返回所有未失效、未删除的节点 + 全部关系
 /// - `query` 非空：FTS 关键字检索命中节点 + 这些节点之间的关系（子图）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_kg_graph(
     state: State<'_, AppState>,
     query: Option<String>,
 ) -> Result<Res<KgGraphVo>, AppError> {
-    let agent_id = OPS_AGENT_ID;
     let filter = KgEntityQueryFilter::default(); // 默认排除已失效/已删除
     let now = now_string();
 
@@ -142,13 +140,13 @@ pub async fn ops_kg_graph(
         Some(q) if !q.trim().is_empty() => {
             state
                 .kg_entities_mapper
-                .search_fts(agent_id, q.trim(), 200, &filter)
+                .search_fts(q.trim(), 200, &filter)
                 .await?
         }
         _ => {
             state
                 .kg_entities_mapper
-                .select_by_agent_id(agent_id, &filter)
+                .select_all(&filter)
                 .await?
         }
     };
@@ -156,7 +154,7 @@ pub async fn ops_kg_graph(
     let node_ids: std::collections::HashSet<String> = entities.iter().map(|e| e.id.clone()).collect();
 
     // 关系：取全量后过滤到当前节点集合（query 检索时只保留命中节点之间的边）
-    let all_relations = state.kg_relations_mapper.select_by_agent_id(agent_id).await?;
+    let all_relations = state.kg_relations_mapper.select_all().await?;
     let edges: Vec<KgEdgeVo> = all_relations
         .iter()
         .filter(|r| node_ids.contains(&r.source_id) && node_ids.contains(&r.target_id))
@@ -168,7 +166,7 @@ pub async fn ops_kg_graph(
     if !ids.is_empty() {
         let _ = state
             .kg_entities_mapper
-            .record_access(agent_id, &ids, &now)
+            .record_access(&ids, &now)
             .await;
     }
 
@@ -182,24 +180,22 @@ pub async fn ops_kg_node_detail(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Res<KgNodeDetailVo>, AppError> {
-    let agent_id = OPS_AGENT_ID;
-
     let entity = state
         .kg_entities_mapper
-        .get_by_id(agent_id, &id)
+        .get_by_id(&id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("图谱节点 {} 不存在", id)))?;
 
     let content = state
         .kg_entity_content_mapper
-        .get_by_id(agent_id, &id)
+        .get_by_id(&id)
         .await?
         .and_then(|c| c.content);
 
     let node_vo = to_node_vo(&entity);
 
     // 邻居：遍历全量关系，找出与当前节点相连的边，再查对端节点
-    let all_relations = state.kg_relations_mapper.select_by_agent_id(agent_id).await?;
+    let all_relations = state.kg_relations_mapper.select_all().await?;
     let mut edge_dirs: Vec<(String, String, String)> = Vec::new(); // (other_id, relation_label, direction)
     for r in &all_relations {
         if r.source_id == id {
@@ -213,7 +209,7 @@ pub async fn ops_kg_node_detail(
     for (other_id, label, direction) in &edge_dirs {
         if let Some(other) = state
             .kg_entities_mapper
-            .get_by_id(agent_id, other_id)
+            .get_by_id(other_id)
             .await?
         {
             neighbors.push(KgNeighborVo {

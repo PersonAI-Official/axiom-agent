@@ -1,21 +1,21 @@
 # 服务器运维智能体设计文档
 
-> 日期：2026-07-29
-> 状态：已实施（本文档描述后端实现与前端对接设计）
+> 日期：2026-08-13
+> 状态：已实施。本套文档已按当前实际代码逐篇核对重写（数据库以 `migrations/V1_1_2_20260416__init.sql` 为准、命令清单以 `src-tauri/src/lib.rs` 的 `generate_handler!` 为准、工具清单以 `crates/crab-chatagent/src/tools/mod.rs` 为准）。文中如"已建表未使用""内存态不落库"等均是与代码核对后的如实标注。
 
-服务器运维模式（`ops`）为 Person-AI 的业务场景，前端对接真实后端：服务器资产管理（SSH 凭证）、指标监控与阈值告警（联动智能体排查）、对话运维（命令生成 -> 五级风险分级 -> 人工确认 -> SSH 执行 / 本地执行）、本地文件操作与备份、技能库管理与自动提炼、全链路审计日志、指标聚合与趋势预测、运维报表、通知多渠道、文件版本控制、移动端中继。
+本项目为 Tauri v2 桌面应用，单内置"服务器运维智能体"架构：服务器资产管理（SSH 凭证，ssh2 连接池）、指标采集与阈值告警（联动智能体排查）、对话运维（命令生成 → 五级风险判定 → `opsScriptConfirmLevel` 阈值确认流 → SSH 执行）、远程文件操作与备份（文件系统 FileBackupManager + backup-index.json）、技能库、全链路审计（ops_audit_log）、指标聚合与趋势预测、日/周/月运维报表、通知渠道（desktop/webhook/email）、定时巡检、会话绑定服务器白名单。
 
 本文档已按章节拆分为以下子文件：
 
 | 子文档 | 内容 |
 |--------|------|
-| [01-概述与架构](01-概述与架构.md) | 场景目标、约束（同库 `ops_` 前缀、共享基础设施）、总体架构图（含 8 个运维工具分类 + 5 个共享分类） |
-| [02-数据库设计](02-数据库设计.md) | `ops_` 表结构（含 V1_1_3 运维增强 11 表）、`system_config` 配置项设计、初始化数据设计（迁移期种子数据 + 运行期初始化）、25 个 Mapper、`sub_agent` 子代理表与知识图谱表（含 `entities_vec` 向量表）结构设计 |
-| [03-后端模块设计](03-后端模块设计.md) | SSH 连接层、指标采集定时任务、告警联动智能体排查、命令五级风险分级、人工确认流、远程文件备份、本地文件备份、定时巡检、指标聚合、趋势预测、运维报表、通知多渠道 |
-| [04-运维智能体设计](04-运维智能体设计.md) | 场景提示词、8 个运维工具分类（含 `localExec` / `localFile`）+ 5 个共享分类（`graphRead` / `scheduleTaskManager` / `subAgentWork` / `skillRead` / `skillWrite`）、参数/风险/执行权限明细、与智能体引擎的集成关系 |
-| [05-Tauri命令与前端对接](05-Tauri命令与前端对接.md) | 138 个 Tauri 命令清单（21 个功能分组，含技能管理）、前端 store/页面/组件设计要点 |
-| [07-皮肤管理功能设计](07-皮肤管理功能设计.md) | 皮肤包结构与校验约束、crab-skin 生命周期管理、17 个 Tauri 命令、前端皮肤引擎与设置面板、与运维模式的对接要求 |
-| [08-系统配置功能设计](08-系统配置功能设计.md) | `system_config` 配置体系（表结构、配置项清单、缓存通道）、配置与智能体配置 Tauri 命令、前端设置面板（6 Tab）、与运维模式的对接要求 |
-| [09-移动端接入设计](09-移动端接入设计.md) | 手机端远程对话链路（App ↔ 服务端中继 ↔ 桌面端）、RelayRuntime 连接生命周期、入站消息处理与事件上行、运维确认流移动端支持、前端设置面板设计 |
-| [10-子智能体设计](10-子智能体设计.md) | 子智能体类型体系（local/remote/virtual）、核心基础设施（SubAgentHandler / SubAgentChatHandler / SubAgentManager）、subAgentWork 工具分类、委派机制（DelegationContext / 循环防护 / 深度限制）、上下文隔离（独立 conversation_id / ShortTermMemoryMode）、内置子智能体（search_context / long_memory / ontology / skill_refiner）、生命周期管理（创建执行 / 按 quest_id 定向停止 / 会话级清理 / 无状态挂起续跑） |
-| [11-知识图谱设计](11-知识图谱设计.md) | 运维知识的本体建模（Server / Service / Incident / Solution）、存储结构（4 表 + 向量表）、读写链路（`graphRead` 工具 + 统一记忆写入链路）、检索策略（FTS5 + sqlite-vec 双路召回）、与运维流程的集成点 |
+| [01-概述与架构](01-概述与架构.md) | 单内置智能体 + 单默认工作空间架构定位、9 个 workspace crate 职责、207 个 Tauri 命令总览、33 张物理表 + 4 张 FTS5/vec0 虚拟表、5 分类 21 个运维工具、前端 6 路由页 + 弹窗页、启动流程 10 步、§8 与旧设计/理想形态的偏差汇总 |
+| [02-数据库设计](02-数据库设计.md) | 唯一合并基线迁移 `V1_1_2_20260416__init.sql`（user_version=14，首启一次性执行）、全部通用表与 16 张 `ops_*` 表逐表 DDL、FTS/vec 虚拟表与 10 个触发器、`system_config` 种子清单；如实标注 `ops_file_version`/`ops_file_snapshot` 已建表未使用（实际备份走文件系统）、`sub_agent` 表已删除 |
+| [03-后端模块设计](03-后端模块设计.md) | SSH 连接池（TOFU/SFTP）、指标采集器、告警分析器、五级风险判定 + `opsScriptConfirmLevel` 阈值确认流（critical 不硬拦截，如实标注）、远程/本地文件备份、定时巡检（task_type=2）、指标聚合（hourly 30 天/daily 1 年/明细 24h）、预测引擎、报表引擎、通知分发（desktop/webhook/email，无 relay 渠道） |
+| [04-运维智能体设计](04-运维智能体设计.md) | 系统提示词组装（soulContent 回填）、5 个运维工具分类 21 个工具逐一参数表（server 6/monitor 4/exec 3/file 5/backup 3）、阈值制确认流与 `ops_command_*` 事件（实际推送 4 个）、会话服务器白名单（`ops_chat_session.server_ids` → `authorize_server_ids`）、ops_audit_log 审计、子智能体（内存态）与运维安全机制的联动 |
+| [05-Tauri命令与前端对接](05-Tauri命令与前端对接.md) | 207 个 Tauri 命令按注册顺序分 30 组（含行号）、14 个前后端事件对照表、前端 IPC 适配层与 ops store/页面结构；如实标注"已注册但前端未调用"的命令组与前端死封装 |
+| [07-皮肤管理功能设计](07-皮肤管理功能设计.md) | 皮肤包结构与校验（preview 双轨制）、crab-skin 生命周期（原子替换/install_lock/内置集合）、17 个 Tauri 命令、6 个 LLM 皮肤工具、`ai_generate_skin` 本地模型直连生成、前端皮肤引擎（5 个背景槽位）与热更新链路 |
+| [08-系统配置功能设计](08-系统配置功能设计.md) | `system_config` 种子键清单与全部实际读取点、配置/智能体配置/密钥/工具权限/MCP/通知渠道命令、前端设置弹窗 11 个面板；§11.7 如实记录 `update_system_config` 键覆盖不全等 6 处已知偏差 |
+| [09-移动端接入设计](09-移动端接入设计.md) | RelayRuntime 实际实现（`serverurl` 小写键、`client.online` 后注册、按 quest_id 并发占位、rowid 游标）、§12.6.2 如实标注运维确认流移动端桥接未实现、§12.7 如实标注 relay 命令已注册但前端未接线 |
+| [10-子智能体设计](10-子智能体设计.md) | 内存态注册表（不落库、无 sub_agent 表）、local/virtual 类型体系、4 个内置处理器（search_context/long_memory/ontology/skill_refiner）与后置维护链、委派机制（循环防护/挂起续跑/完成冒泡）、`recover_interrupted_delegations` 重启恢复、§13.15 已知偏差（graphWrite 白名单缺失等 5 项） |
+| [11-知识图谱设计](11-知识图谱设计.md) | kg_entities/kg_entity_content/kg_relations + FTS/vec 触发器、5 个固定骨架节点（代码初始化非 SQL seed）、graphRead/graphWrite 各 7 个工具、双路召回 hybrid_rank（0.6 向量 + 0.4 BM25 + 强度加权）、命中强化、与运维流程的集成现状（告警/资产/审计均不回写图谱，如实标注）、前端自绘 SVG 力导向图谱弹窗 |

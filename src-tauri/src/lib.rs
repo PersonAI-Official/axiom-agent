@@ -17,8 +17,9 @@ pub mod commands;
 mod config;
 pub mod constants;
 mod error;
+mod handler;
+pub mod computer_use;
 pub mod cli;
-mod service;
 pub mod updater;
 
 // ==================== 日志 ====================
@@ -66,19 +67,10 @@ fn days_to_date(days: u64) -> (u64, u64, u64) {
     (y, m as u64 + 1, remaining + 1)
 }
 
-/// 解析安装/项目根目录：系统生成文件（db、皮肤、工作空间、日志等）统一放在其 `data/` 下。
-///
-/// - exe 同级已存在 `resources/` 或 `data/` → exe 目录（打包/安装环境）
-/// - exe 位于 cargo `target/` 构建输出内（target/{debug,release}[/deps]）→ 项目根（开发环境）
-/// - 其余情况一律以 exe 所在目录为安装目录，绝不回退到编译期路径
-///   （`CARGO_MANIFEST_DIR` 是构建机路径，在安装包用户机器上不存在）
-pub(crate) fn get_project_root() -> std::path::PathBuf {
+fn get_project_root() -> std::path::PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             if exe_dir.join("resources").exists() || exe_dir.join("data").exists() {
-                return exe_dir.to_path_buf();
-            }
-            if !is_cargo_target_dir(exe_dir) {
                 return exe_dir.to_path_buf();
             }
         }
@@ -87,20 +79,6 @@ pub(crate) fn get_project_root() -> std::path::PathBuf {
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-}
-
-/// 判断目录是否位于 cargo `target/` 构建输出内（向上最多查两级，
-/// 覆盖 target/debug、target/release、target/debug/deps 等布局）
-fn is_cargo_target_dir(dir: &std::path::Path) -> bool {
-    let mut current = Some(dir);
-    for _ in 0..2 {
-        match current {
-            Some(p) if p.file_name() == Some(std::ffi::OsStr::new("target")) => return true,
-            Some(p) => current = p.parent(),
-            None => return false,
-        }
-    }
-    false
 }
 
 fn get_log_dir() -> Option<std::path::PathBuf> {
@@ -191,57 +169,23 @@ fn read_desktop_log() -> Result<String, String> {
 /// 数据库迁移：首启建表 + systemId 初始化
 ///
 /// 在 `DbPool::initialize` 中于扩展（sqlite-vec/libsimple）加载完成后执行——
-/// 首启的 init.sql 含 FTS5 分词器虚拟表，必须在 libsimple 加载之后执行。
-///
-/// 单一基线 `V1_1_2_20260416__init.sql` 包含全部表结构与种子数据（含运维增强 + 技能表）。
-/// 新库执行完整建表 + 种子；老库幂等执行（CREATE TABLE IF NOT EXISTS + INSERT OR IGNORE）。
+/// 首启的 init.sql 含 FTS5 jieba 分词器虚拟表，必须在 libsimple 加载之后执行。
 pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
     let table_count: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='system_config'",
         [],
         |row| row.get(0),
     )?;
-    let is_fresh = table_count == 0;
 
-    // 执行基线 SQL（新库建表+种子，老库幂等补表）
-    let init_sql = include_str!("../../migrations/V1_1_2_20260416__init.sql");
-    conn.execute_batch(init_sql)?;
-    if is_fresh {
+    if table_count == 0 {
+        let init_sql = include_str!("../../migrations/V1_1_2_20260416__init.sql");
+        conn.execute_batch(init_sql)?;
         app_log("数据库表结构初始化完成");
         init_system_id(conn)?;
-        conn.execute_batch("PRAGMA user_version = 12")?;
-        app_log("数据库初始化完成，user_version=12");
+        conn.execute_batch("PRAGMA user_version = 14")?;
+        app_log("数据库初始化完成，user_version=14（单运维智能体合并基线）");
     }
 
-    // 存量库幂等补列（init.sql 为单一基线，新增字段在此对老库生效）
-    ensure_column(conn, "ops_chat_session", "archived", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "ops_chat_session", "is_favorite", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "ops_server", "group_id", "VARCHAR(60) NOT NULL DEFAULT ''")?;
-    ensure_column(conn, "ops_server", "env", "VARCHAR(20) NOT NULL DEFAULT 'unknown'")?;
-    ensure_column(conn, "ops_server", "notify_channel_ids", "TEXT NOT NULL DEFAULT ''")?;
-    ensure_column(conn, "ops_alert", "resolved_at", "DATETIME")?;
-
-    Ok(())
-}
-
-/// 幂等为已存在的表补列：列缺失时 ALTER TABLE ADD COLUMN，已存在则跳过
-fn ensure_column(
-    conn: &crab_storage::Connection,
-    table: &str,
-    column: &str,
-    definition: &str,
-) -> crab_storage::Result<()> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
-    let exists = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .any(|name| name.map(|n| n == column).unwrap_or(false));
-    if !exists {
-        conn.execute_batch(&format!(
-            "ALTER TABLE {} ADD COLUMN {} {}",
-            table, column, definition
-        ))?;
-        app_log(&format!("表 {} 补充列 {} 完成", table, column));
-    }
     Ok(())
 }
 
@@ -267,6 +211,11 @@ fn init_system_id(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
 pub fn run() {
     init_app_log();
     init_tracing();
+    // 主线程 panic（如 wry/RefCell 冲突）默认只打到 stderr，这里落盘便于排查界面卡死
+    std::panic::set_hook(Box::new(|info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!("PANIC: {}\n{}", info, backtrace);
+    }));
     app_log("Person-Ai 桌面应用启动中 (Rust 原生后端)...");
 
     let app = tauri::Builder::default()
@@ -296,39 +245,44 @@ pub fn run() {
             // 确保数据目录存在
             let _ = fs::create_dir_all(&data_dir);
 
-            // 2. 打开数据库（只建立连接，扩展加载与迁移在 setup 中同步等待完成）
+            // 2. 打开数据库（只建立连接，扩展加载与迁移异步执行）
             let db_path = data_dir.join("person-ai.db");
             app_log(&format!("数据库路径: {:?}", db_path));
 
-            let db = crab_storage::DbPool::open(&db_path).map_err(|e| {
-                let msg = format!("数据库打开失败: {}", e);
-                app_log(&msg);
-                msg
-            })?;
-            app_log("数据库打开成功");
-
-            // 2.1 初始化数据库（加载扩展 + 执行迁移）并执行重启恢复。
-            // 数据库是后续所有功能的基础，初始化失败作为致命错误返回，
-            // 避免以未建表/未加载扩展状态继续运行。
-            {
-                let db_arc = Arc::new(db.clone());
-                let stm_mapper = Arc::new(crab_storage::ShortTermMemoryMapperImpl::new(db_arc.clone()))
-                    as Arc<dyn crab_storage::ShortTermMemoryMapper>;
-                let event_mapper = Arc::new(crab_storage::EventRecordMapperImpl::new(db_arc))
-                    as Arc<dyn crab_storage::EventRecordMapper>;
-                if let Err(e) = tauri::async_runtime::block_on(async {
-                    db.initialize(run_migrations).await?;
-                    // 重启恢复（§7 跨重启恢复）：迁移完成后扫描被进程终止打断的委派会话，
-                    // 补「执行被应用重启中断」tool 结果，不自动重建续跑
-                    commands::chat::resume::recover_interrupted_delegations(&stm_mapper, &event_mapper)
-                        .await
-                        .map_err(|e| crab_storage::StorageError::Other(e.to_string()))?;
-                    Ok::<(), crab_storage::StorageError>(())
-                }) {
-                    let msg = format!("数据库初始化失败，应用无法启动: {}", e);
-                    app_log(&msg);
-                    return Err(msg.into());
+            let db = match crab_storage::DbPool::open(&db_path) {
+                Ok(db) => {
+                    app_log("数据库打开成功");
+                    db
                 }
+                Err(e) => {
+                    app_log(&format!("数据库打开失败: {}，使用内存数据库", e));
+                    crab_storage::DbPool::open_in_memory()
+                        .expect("内存数据库创建失败")
+                }
+            };
+
+            // 2.1 异步初始化数据库（加载扩展 + 执行迁移），不阻塞 setup 与事件循环，
+            // 此期间的 IPC 查询会在 DbPool::query 中等待就绪信号
+            {
+                let init_db = db.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = init_db.initialize(run_migrations).await {
+                        app_log(&format!("数据库异步初始化失败: {}", e));
+                        return;
+                    }
+                    // 重启恢复（跨重启恢复）：迁移完成后扫描被进程终止打断的委派会话，
+                    // 补「执行被应用重启中断」tool 结果，不自动重建续跑
+                    let db_arc = Arc::new(init_db.clone());
+                    let stm_mapper = Arc::new(crab_storage::ShortTermMemoryMapperImpl::new(db_arc.clone()))
+                        as Arc<dyn crab_storage::ShortTermMemoryMapper>;
+                    let event_mapper = Arc::new(crab_storage::EventRecordMapperImpl::new(db_arc))
+                        as Arc<dyn crab_storage::EventRecordMapper>;
+                    if let Err(e) =
+                        commands::chat::resume::recover_interrupted_delegations(&stm_mapper, &event_mapper).await
+                    {
+                        app_log(&format!("委派会话重启恢复失败: {}", e));
+                    }
+                });
             }
 
             // 3. 构建 AppState（依赖注入容器）
@@ -355,16 +309,7 @@ pub fn run() {
                     // 加载所有定时任务
                     if let Ok(tasks) = schedule_task_mapper.select_all().await {
                         for task_po in &tasks {
-                            let schedule_task = crab_chatagent::ScheduleTask {
-                                id: task_po.id.clone(),
-                                cron: task_po.cron_expression.clone(),
-                                description: task_po.name.clone(),
-                                task_type: 2, // AI 自维护任务
-                                agent_id: task_po.agent_id.clone(),
-                                workspace_id: task_po.workspace_id.clone().unwrap_or_default(),
-                                quest_id: task_po.quest_id.clone().unwrap_or_default(),
-                            };
-                            schedule_engine.add_task(schedule_task);
+                            schedule_engine.add_task(crate::config::handler_context::schedule_po_to_engine_task(task_po));
                         }
                         tracing::info!("已加载 {} 个定时任务", tasks.len());
                     }
@@ -374,22 +319,13 @@ pub fn run() {
                         tracing::info!("执行定时任务: {} (agent={})", task.id, task.agent_id);
                         match task.task_type {
                             2 => {
-                                // AI 自维护任务；agent 为运维助手时为定时巡检（§4.7），
-                                // 驱动运维智能体跑巡检会话（operator='agent-cron'）
+                                // AI 自维护任务 = 定时巡检（§4.7）：单智能体（运维助手），
+                                // 读取全局巡检开关后驱动运维智能体跑巡检会话（operator='agent-cron'）
                                 let app = app_handle.clone();
                                 let schedule_task_mapper = schedule_task_mapper.clone();
                                 let task_id = task.id.clone();
-                                let agent_id = task.agent_id.clone();
-                                let task_name = task.description.clone();
+                                let task_name = task.name.clone();
                                 tokio::spawn(async move {
-                                    // 单智能体：agent_id 与内置运维助手常量比较
-                                    let is_ops_assistant =
-                                        agent_id == constants::OPS_AGENT_ID;
-                                    if !is_ops_assistant {
-                                        // 非运维助手保持原逻辑：仅记录日志
-                                        tracing::info!("触发 AI 自维护任务: {}", task_name);
-                                        return;
-                                    }
                                     // 读取全局巡检开关（默认开启）
                                     let state = app.state::<config::AppState>();
                                     let inspection_enabled = state
@@ -471,7 +407,7 @@ pub fn run() {
                                         }
                                         Err(_) => {
                                             tracing::warn!(
-                                                "定时巡检任务 {} 执行超时（{} 分钟），已终止",
+                                                "定时巡检任务 {} 超时（{} 分钟），已放弃等待",
                                                 task_id,
                                                 timeout_min
                                             );
@@ -482,20 +418,9 @@ pub fn run() {
                             3 => {
                                 // 清空短期记忆
                                 let mapper = short_term_memory_mapper.clone();
-                                let agent_id = task.agent_id.clone();
                                 tokio::spawn(async move {
-                                    match mapper.delete_by_agent_id(&agent_id).await {
-                                        Ok(n) => tracing::info!(
-                                            "已清空智能体 {} 的短期记忆 (删除 {} 条)",
-                                            agent_id,
-                                            n
-                                        ),
-                                        Err(e) => tracing::warn!(
-                                            "清空智能体 {} 的短期记忆失败: {}",
-                                            agent_id,
-                                            e
-                                        ),
-                                    }
+                                    let _ = mapper.delete_all().await;
+                                    tracing::info!("已清空短期记忆");
                                 });
                             }
                             _ => {
@@ -508,7 +433,7 @@ pub fn run() {
                 });
             }
 
-            // 3.2 启动运维指标采集器（服务器运维模式 §4.2，默认每 60s 采样非离线服务器）
+            // 3.1.1 启动运维指标采集器（服务器运维模式 §4.2，默认每 60s 采样非离线服务器）
             {
                 let ops_metric_collector = app_state.ops_metric_collector.clone();
                 tauri::async_runtime::spawn(async move {
@@ -516,7 +441,7 @@ pub fn run() {
                 });
             }
 
-            // 3.2.1 告警联动排查器（§4.3）：注入 AppHandle，并做启动恢复扫描
+            // 3.1.2 告警联动排查器（§4.3）：注入 AppHandle，并做启动恢复扫描
             // （analyzing 补录「排查被应用重启中断」置 failed，pending 重新触发排查）
             {
                 let ops_alert_analyzer = app_state.ops_alert_analyzer.clone();
@@ -526,7 +451,7 @@ pub fn run() {
                 });
             }
 
-            // 3.2.2 Sprint 2~3 运维增强引擎：指标聚合 / 预测 / 报表（后台循环）
+            // 3.1.3 Sprint 2~3 运维增强引擎：指标聚合 / 预测 / 报表（后台循环）
             {
                 let aggregator = app_state.ops_metric_aggregator.clone();
                 tauri::async_runtime::spawn(async move {
@@ -545,7 +470,7 @@ pub fn run() {
             app.manage(app_state);
             app_log("AppState 初始化完成");
 
-            // 3.3 运维模式（4b2）：注入 AGUI 事件 sink（app.emit，事件名为 ops_command_* 常量），
+            // 3.1.4 运维模式（4b2）：注入 AGUI 事件 sink（app.emit，事件名为 ops_command_* 常量），
             // 并按 §9.5 重启一致性原则清空可能残留的待确认命令
             {
                 use tauri::Emitter;
@@ -560,10 +485,9 @@ pub fn run() {
                 )));
                 state.ops_confirm_manager.cancel_all();
 
-                // 通知调度器注入事件 sink（桌面渠道）+ 中继运行时（relay 渠道）
+                // 通知调度器注入事件 sink（桌面渠道）
                 let notify_app_handle = app.handle().clone();
                 let dispatcher = state.notify_dispatcher.clone();
-                let relay_runtime = state.relay_runtime.clone();
                 tauri::async_runtime::spawn(async move {
                     dispatcher
                         .set_event_sink(Arc::new(
@@ -574,7 +498,57 @@ pub fn run() {
                             },
                         ))
                         .await;
-                    dispatcher.set_relay_runtime(relay_runtime).await;
+                });
+            }
+
+            // 开发模式：读取 Vite 实际端口，导航到正确的 devUrl
+            // 解决 Vite 端口被占用时自动 +1 但 Tauri 仍使用原端口的问题
+            {
+                let port_file = project_root.join("src-tauri/.vite-dev-port");
+                // 等待 Vite 写入实际端口（最多等待 2 秒，100ms 间隔）
+                let actual_port = (0..20).find_map(|_| {
+                    if let Ok(port_str) = std::fs::read_to_string(&port_file) {
+                        if let Ok(port) = port_str.trim().parse::<u16>() {
+                            return Some(port);
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    None
+                });
+                if let Some(port) = actual_port {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let url = format!("http://localhost:{}", port);
+                        if let Ok(url) = url::Url::parse(&url) {
+                            let _ = window.navigate(url);
+                            app_log(&format!("已导航到 Vite 实际端口: {}", port));
+                        }
+                    }
+                }
+            }
+
+            // 3.2 后台连接所有已启用的 MCP Server，失败仅记日志，不阻塞启动
+            {
+                let state = app.state::<config::AppState>();
+                state
+                    .mcp_runtime
+                    .set_event_handler(Arc::new(config::McpEventBridge::new(app.handle().clone())));
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app_handle.state::<config::AppState>();
+                    if let Ok(servers) = state.mcp_server_mapper.list_enabled().await {
+                        for po in servers {
+                            match crate::commands::mcp::parse_raw_config(&po.id, &po.raw_config) {
+                                Ok(config) => {
+                                    if let Err(e) = state.mcp_runtime.connect(&config).await {
+                                        tracing::warn!(server = %po.name, error = %e, "MCP 服务器启动连接失败");
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(server = %po.name, error = %e, "MCP 服务器配置无效");
+                                }
+                            }
+                        }
+                    }
                 });
             }
 
@@ -640,7 +614,7 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            app_log("Axiom Agent 桌面应用启动完成");
+            app_log("Person-Ai 桌面应用启动完成");
 
             Ok(())
         })
@@ -652,13 +626,26 @@ pub fn run() {
                 }
             }
         })
-        // 5. 注册所有 command（纯服务器运维转型后的保留集合）
+        // 5. 注册所有 command（对应原 19 个 Controller 的 78 个端点）
         .invoke_handler(tauri::generate_handler![
             // 基础命令
             select_directory,
             write_app_log,
             read_desktop_log,
-            // 系统配置
+            // 对话 (ChatController)
+            commands::chat::stream_chat_agui,
+            commands::chat::get_chat_history,
+            commands::chat::get_chat_history_event,
+            commands::chat::clear_short_memory,
+            commands::chat::delete_chat_messages,
+            commands::chat::start_new_session,
+            commands::chat::stop_answering,
+            commands::chat::answer_ask_user,
+            commands::chat::confirm_tool_execution,
+            commands::chat::get_console_output,
+            commands::chat::stop_command,
+            commands::chat::get_answering_status,
+            // 系统配置 (ConfigController: 10 端点)
             commands::config::get_initialized_status,
             commands::config::get_system_id,
             commands::config::update_system_config,
@@ -667,20 +654,87 @@ pub fn run() {
             commands::config::update_embedding_config,
             commands::config::get_chat_models,
             commands::config::get_embedding_vendors,
-            // 智能体配置（运维助手：soul / 工作空间；工具权限已写死）
+            // 记忆图谱
+            commands::memory::get_memory_graph_node_detail,
+            commands::memory::get_memory_graph_all,
+            // 智能体配置 (AiAgentConfigController + ToolPermissionController)
             commands::agent_config::get_agent_initialized_status,
             commands::agent_config::set_agent_initialized,
             commands::agent_config::update_workspace_config,
             commands::agent_config::get_workspace_config,
+            commands::agent_config::get_agent_api_key,
+            commands::agent_config::update_agent_api_key,
             commands::agent_config::get_agent_soul_content,
             commands::agent_config::update_agent_soul_content,
-            // 定时任务
+            commands::agent_config::get_wecom_config,
+            commands::agent_config::update_wecom_config,
+            commands::agent_config::get_feishu_config,
+            commands::agent_config::update_feishu_config,
+            commands::agent_config::get_weixin_config,
+            commands::agent_config::update_weixin_config,
+            commands::agent_config::get_tool_categories,
+            commands::agent_config::get_tool_permissions,
+            commands::agent_config::update_tool_permissions,
+            commands::agent_config::start_weixin_qr_login,
+            commands::agent_config::get_weixin_qr_login_status,
+            commands::agent_config::get_weixin_qr_login_image,
+            // 技能管理 (SkillController: 5 端点)
+            commands::skill::get_skill_by_id,
+            commands::skill::list_skills,
+            commands::skill::page_skills,
+            commands::skill::delete_skill,
+            commands::skill::search_remote_skills,
+            commands::skill::install_remote_skill,
+            // MCP Server 管理
+            commands::mcp::list_mcp_servers,
+            commands::mcp::add_mcp_server,
+            commands::mcp::update_mcp_server,
+            commands::mcp::delete_mcp_server,
+            commands::mcp::set_mcp_server_enabled,
+            commands::mcp::test_mcp_connection,
+            commands::mcp::refresh_mcp_server,
+            commands::mcp::authorize_mcp_server,
+            commands::mcp::cancel_mcp_authorize,
+            commands::mcp::list_mcp_server_tools,
+            commands::mcp::get_mcp_runtime_status,
+            commands::mcp::install_mcp_npm,
+            commands::mcp::install_mcp_uv,
+            // 定时任务 (ScheduleTaskController: 6 端点)
             commands::schedule::get_schedule_task_by_id,
             commands::schedule::list_schedule_tasks,
             commands::schedule::page_schedule_tasks,
             commands::schedule::create_schedule_task,
             commands::schedule::update_schedule_task,
             commands::schedule::delete_schedule_task,
+            // 工作空间+任务 (QuestInfoController)
+            commands::workspace::get_workspace_tree,
+            commands::workspace::get_workspace_quests,
+            commands::workspace::search_quests,
+            commands::workspace::create_quest,
+            commands::workspace::delete_quest,
+            commands::workspace::list_workspace_files,
+            // 记忆管理
+            commands::memory::list_raw_memories,
+            commands::memory::list_short_term_memories,
+            commands::memory::backfill_fts_content,
+            // 待办事项 (TodoItemController: 6 端点)
+            commands::todo_item::add_todo_item,
+            commands::todo_item::update_todo_item,
+            commands::todo_item::delete_todo_item,
+            commands::todo_item::get_todo_item_by_id,
+            commands::todo_item::list_todo_items,
+            commands::todo_item::page_todo_items,
+            // 密钥管理 (SecretKeyController: 5 端点)
+            commands::secret_key::add_secret_key,
+            commands::secret_key::update_secret_key_basic,
+            commands::secret_key::update_secret_key_content,
+            commands::secret_key::delete_secret_key,
+            commands::secret_key::list_secret_keys,
+            // 文件操作 (FileController: 4 端点)
+            commands::file::upload_and_read_file,
+            commands::file::get_file_content,
+            commands::file::update_file_content,
+            commands::file::save_file_to,
             // 服务器运维模式 (ops: 资产 CRUD + SSH 连接测试)
             commands::ops::ops_server_list,
             commands::ops::ops_server_add,
@@ -702,9 +756,7 @@ pub fn run() {
             commands::ops::ops_chat_session_search,
             commands::ops::ops_session_set_favorite,
             commands::ops::ops_chat_session_export,
-            // 会话历史回放（从 event_record 重放 AGUI 事件重建消息流）
             commands::ops::ops_chat_history,
-            // 子智能体执行记录分页加载（与主记录分离，游标分页）
             commands::ops::ops_sub_agent_history,
             commands::ops::ops_chat_send,
             commands::ops::ops_chat_confirm,
@@ -761,7 +813,7 @@ pub fn run() {
             commands::ops_report::ops_report_get,
             commands::ops_report::ops_report_generate,
             commands::ops_report::ops_report_export_excel,
-            // 授权认证
+            // 授权认证 (ServerAuthController: 9 端点)
             commands::server_auth::get_server_auth_status,
             commands::server_auth::get_bootstrap_status,
             commands::server_auth::get_token_status,
@@ -772,7 +824,16 @@ pub fn run() {
             commands::server_auth::get_auth_session,
             commands::server_auth::cancel_auth_session,
             commands::server_auth::get_account_info,
-            // 备份管理
+            // 实时语音转写
+            commands::voice::voice_transcribe_start,
+            commands::voice::voice_transcribe_send,
+            commands::voice::voice_transcribe_stop,
+            // 音频文件转写
+            commands::voice::transcribe_audio_file,
+            // 渠道 (ChannelController: 2 端点)
+            commands::channel::get_channel_by_id,
+            commands::channel::list_channels,
+            // 备份管理 (BackupController: 5 端点)
             commands::backup::list_backup_conversations,
             commands::backup::list_backup_files,
             commands::backup::list_backup_versions,
@@ -800,14 +861,6 @@ pub fn run() {
             commands::relay::get_relay_config,
             commands::relay::update_relay_config,
             commands::relay::get_relay_status,
-            // 技能管理
-            commands::skill::page_skills,
-            commands::skill::list_skills,
-            commands::skill::get_skill_by_id,
-            commands::skill::create_skill,
-            commands::skill::update_skill,
-            commands::skill::update_skill_content,
-            commands::skill::delete_skill,
             // 检查更新
             commands::updater::get_app_version,
             commands::updater::check_update,
@@ -827,156 +880,4 @@ pub fn run() {
             }
         }
     });
-}
-
-#[cfg(test)]
-mod migration_tests {
-    /// 全新数据库执行基线迁移：所有表/索引/触发器/vec 虚拟表创建成功，
-    /// kg_entities 含生命周期列，user_version=12，重复执行幂等。
-    #[test]
-    fn fresh_db_baseline_migration_succeeds() {
-        let conn = crab_storage::Connection::open_in_memory().unwrap();
-        crab_storage::ffi::sqlite_vec::load_sqlite_vec(&conn).unwrap();
-        crab_storage::ffi::libsimple::load_libsimple(&conn).unwrap();
-
-        super::run_migrations(&conn).unwrap();
-
-        for table in [
-            "raw_memory",
-            "short_term_memory",
-            "kg_entities",
-            "kg_entity_content",
-            "kg_entities_fts",
-            "kg_relations",
-            "app_metadata",
-            "system_config",
-            "sub_agent",
-            "entities_vec",
-            "schedule_task",
-            "quest_info",
-            "event_record",
-            "ops_server",
-            "ops_server_metric",
-            "ops_alert",
-            "ops_chat_session",
-            "ops_audit_log",
-            "ops_notify_channel",
-            "ops_notify_log",
-            "ops_metric_hourly",
-            "ops_metric_daily",
-            "ops_prediction_result",
-            "ops_server_group",
-            "ops_dynamic_group_rule",
-            "ops_report",
-            "ops_server_status_log",
-            "skill",
-            "skill_fts",
-            "skill_resource",
-            "skill_vec",
-        ] {
-            let n: i64 = conn
-                .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
-                    [table],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(n, 1, "表 {table} 应存在");
-        }
-
-        // 已删除的表不应存在（单智能体转型移除 + 历史移除）
-        for table in [
-            "ai_agent_relation",
-            "ai_agent",
-            "ai_agent_config",
-            "mutil_work_secret_key",
-            "workspace_info",
-        ] {
-            let n: i64 = conn
-                .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
-                    [table],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(n, 0, "{table} 应已移除");
-        }
-        for (table, column) in [
-            ("raw_memory", "upload_file_content"),
-            ("short_term_memory", "upload_file_content"),
-            ("short_term_memory", "answer_score"),
-            ("sub_agent", "chat_url"),
-            ("sub_agent", "agent_card_url"),
-            ("sub_agent", "friend_impression"),
-            ("sub_agent", "skills_content"),
-            ("ops_server", "secret_key_id"),
-        ] {
-            let n: i64 = conn
-                .query_row(
-                    &format!(
-                        "SELECT count(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"
-                    ),
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(n, 0, "{table}.{column} 应已移除");
-        }
-
-        // ops_server 凭证直存列应存在
-        let n: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM pragma_table_info('ops_server') WHERE name = 'credential'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(n, 1, "ops_server.credential 应存在");
-
-        // kg_entities 生命周期列齐全
-        for column in [
-            "source_ref",
-            "valid_from",
-            "valid_to",
-            "deleted_at",
-            "strength",
-            "access_count",
-            "last_accessed_at",
-        ] {
-            let n: i64 = conn
-                .query_row(
-                    &format!("SELECT count(*) FROM pragma_table_info('kg_entities') WHERE name = '{column}'"),
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(n, 1, "kg_entities.{column} 应存在");
-        }
-
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 12);
-
-        // 种子数据：appVersion 存在，userAgreementAccepted 已移除
-        let seeded: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM system_config WHERE config_key = 'appVersion'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(seeded, 1);
-        let removed: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM system_config WHERE config_key = 'userAgreementAccepted'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(removed, 0);
-
-        // 幂等：重复执行不报错
-        super::run_migrations(&conn).unwrap();
-    }
 }

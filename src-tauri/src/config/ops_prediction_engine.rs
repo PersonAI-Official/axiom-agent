@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use crab_storage::{
-    OpsAlertMapper, OpsAlertPo, OpsMetricDailyMapper, OpsMetricDailyPo, OpsMetricHourlyMapper,
+    OpsAlertMapper, OpsAlertPo, OpsMetricDailyMapper, OpsMetricHourlyMapper,
     OpsPredictionResultMapper, OpsPredictionResultPo, OpsServerMapper, OpsServerPo,
     SystemConfigMapper,
 };

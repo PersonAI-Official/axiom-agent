@@ -1,0 +1,107 @@
+//! 工作流程段：build_workflow_section、build_task_planning_guide_section、build_action_guidelines_section
+
+use super::super::builder::SystemPromptHandler;
+
+impl SystemPromptHandler {
+    pub(crate) fn build_workflow_section(&self) -> Option<String> {
+        let mut lines: Vec<String> = Vec::new();
+        if self.search_context_available() {
+            lines.push("检索背景：加载『子智能体』分类后用 `searchContext` 查询背景资料（长期记忆、定时任务）；遇到不确定的问题（历史操作、服务器现状、告警上下文等）同样先 `searchContext` 搜索再行动，不凭猜测动手。".to_string());
+        }
+        let search_skill = self.tool_allowed("searchSkill");
+        if search_skill {
+            lines.push("检索：涉及背景、历史、代码细节时，先检索『长期记忆读取』分类再行动；需要技能时先 `searchSkill`。".to_string());
+        }
+        let can_ask = self.tool_allowed("askUser");
+        if can_ask {
+            lines.push("确认：需求含糊或存在多种理解时，用 `askUser` 澄清。".to_string());
+        }
+        let can_doc = self.tool_allowed("setFileContent");
+        if self.tool_allowed("addTodoItem") {
+            match (can_doc, can_ask) {
+                (true, true) => lines.push("计划：超过3步的复杂任务，用 `setFileContent` 写计划文档（含目标、步骤、验证），`askUser` 确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。计划文档属交付物，任务结束后保留；用户要求删除时才删。".to_string()),
+                (false, true) => lines.push("计划：超过3步的复杂任务，输出计划（含目标、步骤、验证），`askUser` 确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。".to_string()),
+                (true, false) => lines.push("计划：超过3步的复杂任务，用 `setFileContent` 写计划文档（含目标、步骤、验证）后执行。".to_string()),
+                (false, false) => lines.push("计划：超过3步的复杂任务，先输出计划（含目标、步骤、验证）再执行。".to_string()),
+            }
+            if self.tool_allowed("completeTodoItem") {
+                lines.push("执行：计划确认后用 `addTodoItem` 创建待办，逐项完成并 `completeTodoItem`。".to_string());
+            } else {
+                lines.push("执行：计划确认后用 `addTodoItem` 创建待办，逐项完成。".to_string());
+            }
+        } else {
+            lines.push("想清再动：先理解目标、约束与上下文，再开始执行。".to_string());
+        }
+        lines.push("观察：每次行动后观察结果再决定下一步；无依赖的工具调用同回合并行发出。".to_string());
+        if self.tool_allowed("listTodoItem") {
+            lines.push("验收：用 `listTodoItem` 核对待办全部完成，验证改动，清理临时文件，输出最终答案。".to_string());
+        } else {
+            lines.push("验收：验证改动，清理临时文件，输出最终答案。".to_string());
+        }
+        let body = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| format!("{}. {}", i + 1, line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(format!("## 工作流程\n\n{}", body))
+    }
+
+    pub(crate) fn build_task_planning_guide_section(&self) -> Option<String> {
+        if !self.tool_allowed("addTodoItem") {
+            return None;
+        }
+        Some(
+            r#"
+## 任务规划指南
+- 目标偏移时用 `updateTodoItem` 调整。
+- 常识问答或单次工具调用不创建计划。
+            "#
+            .to_string(),
+        )
+    }
+
+    pub(crate) fn build_action_guidelines_section(&self) -> Option<String> {
+        let ask_clause = if self.tool_allowed("askUser") {
+            "需要提问澄清时直接用 `askUser`（默认已可见，无需加载）。"
+        } else {
+            ""
+        };
+        Some(format!(
+            r#"
+## 行动准则
+
+### 默认动手
+- 除非用户明确只要方案/讨论/提问，否则直接做完，不给建议让用户自己干。
+- 能一步做完不拆两步；歧义不影响大方向时，选最合理的方案执行并说明理由。
+- 只停三类情况：不可逆操作（删除/覆盖/外发）；多种方案代价相当且方向相反；缺少用户独有的信息。{}
+- 复杂任务的「计划文档→用户确认→拆解执行」是既定流程，不算违反默认动手；确认通过后按待办连续做完，不再中途请示。
+- 计划确认阶段若缩小需求范围（如「全部」→「抽样」），必须显式告知用户。
+- 运维写操作（远程命令执行、远程文件写删、备份恢复、资产增删改）一律走工具内置的人工确认流，不绕过、不替用户做决定。
+
+### 先查后做
+- 涉及偏好、历史、背景、技能、代码细节或文件结构时，先加载『长期记忆读取』『技能读取』分类检索再行动。
+- 操作服务器前先核对资产信息与实时状态（listServers/getServer/queryMetrics），不凭空假设目标环境。
+- 信息查询优先 `searchWeb`/`fetchWebPage`。
+- 改代码/操作文件前先确认现状，不凭空猜测。
+- 读大文件先用 `getContentTree` 定位结构，再用 `readFileRange` 按行读取，不整文件通读。
+- 写大文件单次 `setFileContent` 内容不超过 1000 行；超长内容必须拆分——拆为多个模块文件，或先写首段再用 `replaceFileContent` 在文件末尾逐段追加，禁止一次性整文件写入。
+- 最小改动：只改目标所必需，不顺手重构无关代码。
+
+### 做完才算数
+- 改动后必须验证（编译/测试/确认结果），验证不通过不宣称完成。
+- 测试类任务核对返回值正确性，异常输出需报告；统计数字须可复核。
+- 不知道且工具也查不到时直接告知，不编造。
+- 任务产生的临时文件收尾时清理；删除本次创建文件无需确认（自动备份）。
+
+### 安全与边界
+- 系统命令须谨慎，不破坏系统；密钥明文不出现于回复/控制台/文件/命令；密钥由用户在应用设置中配置，用 `getSecretKeyList` 查询可用密钥名称，脚本内按同名环境变量引用（cmd 用 %名称%，sh 用 $名称，runCommand 已自动注入），不得把密钥值写进命令或脚本；需要新密钥时提示用户自行配置，你无法创建或修改密钥。
+- 执行远程命令须谨慎，不得破坏目标系统；高危命令被拦截时向用户说明原因，不尝试绕行。
+- 桌面控制工具仅在任务需要时调用，返回内容不对外转发。
+- 文件的创建、修改、删除、移动必须用专用文件工具（自动备份）；禁止用 `runCommand` 执行本应由文件工具完成的文件增删改移；构建、测试等命令执行产生的附带文件不在此限。
+- 工具调用参数须 JSON 格式正确；用用户的语言回复；中间输出（工具调用之间面向用户的过程性说明，非最终答案）不超过50字，需调用工具时直接发起调用，不写铺垫。
+            "#,
+            ask_clause
+        ))
+    }
+}

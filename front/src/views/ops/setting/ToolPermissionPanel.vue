@@ -1,0 +1,466 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import { ElMessage, ElLoading } from 'element-plus'
+import { ArrowDown, ArrowRight } from '@element-plus/icons-vue'
+import apiList from '@/api/apiList'
+
+const props = defineProps<{
+    visible: boolean
+    active: boolean
+}>()
+
+const $api = apiList as any
+
+interface ToolItem {
+    name: string
+    description: string
+}
+
+interface ToolCategory {
+    categoryId: string
+    categoryName: string
+    description: string
+    tools: ToolItem[]
+}
+
+const categories = ref<ToolCategory[]>([])
+const permissions = ref<Record<string, string>>({})
+const expandedCategories = ref<Record<string, boolean>>({})
+const loading = ref(false)
+const saving = ref(false)
+const loaded = ref(false)
+
+const PERMISSION_OPTIONS = [
+    { value: 'run', label: '直接执行', color: '#34c759' },
+    { value: 'ask', label: '每次询问', color: '#ff9500' },
+    { value: 'no', label: '无权限', color: '#ff3b30' }
+]
+
+const getPermission = (toolName: string): string => {
+    const value = permissions.value[toolName]
+    // 兼容旧词表：allow→run，deny→no
+    if (value === 'allow') return 'run'
+    if (value === 'deny') return 'no'
+    return value || 'run'
+}
+
+const setPermission = (toolName: string, value: string) => {
+    permissions.value[toolName] = value
+}
+
+const toggleCategory = (categoryId: string) => {
+    expandedCategories.value[categoryId] = !expandedCategories.value[categoryId]
+}
+
+const isExpanded = (categoryId: string) => !!expandedCategories.value[categoryId]
+
+const expandAll = () => {
+    categories.value.forEach(category => {
+        expandedCategories.value[category.categoryId] = true
+    })
+}
+
+const collapseAll = () => {
+    expandedCategories.value = {}
+}
+
+const getErrorMessage = (error: any, fallback: string) => {
+    return error?.msg || error?.message || fallback
+}
+
+const loadData = async (force = false) => {
+    if (loading.value) {
+        return
+    }
+    if (!force && loaded.value) {
+        return
+    }
+    loading.value = true
+    try {
+        const [cats, perms] = await Promise.all([
+            $api.config.getToolCategories({}),
+            $api.config.getToolPermissions({})
+        ])
+        categories.value = Array.isArray(cats) ? cats : []
+        permissions.value = (perms && typeof perms === 'object') ? perms : {}
+        // 默认展开第一个分类
+        if (categories.value.length > 0) {
+            expandedCategories.value[categories.value[0].categoryId] = true
+        }
+        loaded.value = true
+    } catch (error: any) {
+        categories.value = []
+        permissions.value = {}
+        ElMessage.error(getErrorMessage(error, '加载工具权限配置失败'))
+    } finally {
+        loading.value = false
+    }
+}
+
+const save = async () => {
+    if (saving.value) {
+        return
+    }
+    saving.value = true
+    const loadingInstance = ElLoading.service({
+        lock: true,
+        text: '正在保存...',
+        background: 'rgba(244, 246, 249, 0.78)'
+    })
+    try {
+        await $api.config.updateToolPermissions({ permissions: permissions.value })
+        ElMessage.success('工具权限配置已保存')
+        loaded.value = true
+    } catch (error: any) {
+        ElMessage.error(getErrorMessage(error, '保存失败'))
+    } finally {
+        loadingInstance.close()
+        saving.value = false
+    }
+}
+
+watch(() => [props.visible, props.active], ([visible, active]) => {
+    if (visible && active) {
+        loadData()
+    } else if (!visible) {
+        loaded.value = false
+    }
+}, { immediate: true })
+</script>
+
+<template>
+    <div class="tool-permission-panel">
+        <div class="panel-header">
+            <div>
+                <div class="section-title">工具权限</div>
+                <div class="hint">配置每个工具的执行权限。直接执行表示无需确认即可调用，每次询问表示调用前需用户确认，无权限表示禁止调用。</div>
+            </div>
+            <div class="panel-actions">
+                <el-button :disabled="loading || saving || !categories.length" @click="expandAll">全部展开</el-button>
+                <el-button :disabled="loading || saving || !categories.length" @click="collapseAll">全部收起</el-button>
+                <el-button :loading="loading" :disabled="saving" @click="loadData(true)">刷新</el-button>
+                <el-button type="primary" :loading="saving" :disabled="saving || loading" @click="save">保存权限配置</el-button>
+            </div>
+        </div>
+
+        <div v-loading="loading" class="tree-card">
+            <el-empty v-if="!loading && !categories.length" description="暂无工具分类" />
+
+            <div v-else class="category-list">
+                <div v-for="category in categories" :key="category.categoryId" class="category-item">
+                    <div
+                        class="category-header"
+                        :class="{ expanded: isExpanded(category.categoryId) }"
+                        @click="toggleCategory(category.categoryId)"
+                    >
+                        <el-icon class="toggle-icon">
+                            <ArrowDown v-if="isExpanded(category.categoryId)" />
+                            <ArrowRight v-else />
+                        </el-icon>
+                        <div class="category-info">
+                            <div class="category-name">{{ category.categoryName }}</div>
+                            <div class="category-desc">{{ category.description || `共 ${category.tools?.length || 0} 个工具` }}</div>
+                        </div>
+                        <div class="category-count">{{ category.tools?.length || 0 }}</div>
+                    </div>
+
+                    <transition name="collapse">
+                        <div v-show="isExpanded(category.categoryId)" class="tool-list">
+                            <div
+                                v-for="tool in category.tools"
+                                :key="tool.name"
+                                class="tool-row"
+                            >
+                                <div class="tool-info">
+                                    <div class="tool-name">{{ tool.name }}</div>
+                                    <div class="tool-desc">{{ tool.description || '-' }}</div>
+                                </div>
+                                <div class="permission-selector">
+                                    <button
+                                        v-for="option in PERMISSION_OPTIONS"
+                                        :key="option.value"
+                                        type="button"
+                                        class="permission-btn"
+                                        :class="{
+                                            active: getPermission(tool.name) === option.value,
+                                            [`perm-${option.value}`]: true
+                                        }"
+                                        :disabled="saving"
+                                        @click="setPermission(tool.name, option.value)"
+                                    >
+                                        {{ option.label }}
+                                    </button>
+                                </div>
+                            </div>
+                            <el-empty
+                                v-if="!category.tools || category.tools.length === 0"
+                                description="该分类下暂无工具"
+                                :image-size="60"
+                            />
+                        </div>
+                    </transition>
+                </div>
+            </div>
+        </div>
+    </div>
+</template>
+
+<style scoped lang="scss">
+.tool-permission-panel {
+    min-width: 0;
+
+    .panel-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 4px 24px 16px;
+        margin: 0 -24px;
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: var(--app-bg-muted);
+        border-bottom: 1px solid var(--app-line);
+
+        @media (max-width: 720px) {
+            flex-direction: column;
+        }
+    }
+
+    .panel-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+        flex-wrap: wrap;
+    }
+
+    .section-title {
+        color: var(--app-text);
+        font-size: 16px;
+        font-weight: 700;
+        margin: 0 0 6px;
+    }
+
+    .hint {
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--app-text-tertiary);
+        max-width: 560px;
+    }
+
+    .tree-card {
+        border-radius: var(--app-radius-card);
+        border: 1px solid var(--app-line);
+        background: var(--app-white);
+        min-height: 200px;
+        overflow: hidden;
+    }
+
+    .category-list {
+        padding: 8px;
+    }
+
+    .category-item {
+        border-radius: var(--app-radius-sm);
+        overflow: hidden;
+        margin-bottom: 6px;
+        background: var(--app-bg-subtle);
+
+        &:last-child {
+            margin-bottom: 0;
+        }
+    }
+
+    .category-header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+        cursor: pointer;
+        user-select: none;
+        transition: background 0.18s ease;
+
+        &:hover {
+            background: rgba(var(--app-text-rgb), 0.03);
+        }
+
+        &.expanded {
+            border-bottom: 1px solid var(--app-line);
+        }
+    }
+
+    .toggle-icon {
+        font-size: 14px;
+        color: var(--app-text-secondary);
+        flex-shrink: 0;
+        transition: transform 0.2s ease;
+    }
+
+    .category-info {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .category-name {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--app-text);
+        line-height: 1.4;
+    }
+
+    .category-desc {
+        font-size: 12px;
+        color: var(--app-text-tertiary);
+        margin-top: 2px;
+        line-height: 1.4;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .category-count {
+        flex-shrink: 0;
+        min-width: 24px;
+        height: 24px;
+        padding: 0 8px;
+        border-radius: var(--app-radius-xs);
+        background: rgba(var(--app-text-rgb), 0.08);
+        color: rgba(var(--app-text-rgb), 0.72);
+        font-size: 12px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .tool-list {
+        background: var(--app-white);
+    }
+
+    .tool-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 10px 14px 10px 38px;
+        border-bottom: 1px solid var(--app-line);
+        transition: background 0.18s ease;
+        min-width: 0;
+        max-width: 100%;
+
+        &:last-child {
+            border-bottom: none;
+        }
+
+        &:hover {
+            background: var(--app-bg-hover);
+        }
+    }
+
+    .tool-info {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+    }
+
+    .tool-name {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--app-text);
+        line-height: 1.4;
+        overflow-wrap: break-word;
+        word-break: break-all;
+    }
+
+    .tool-desc {
+        font-size: 12px;
+        color: var(--app-text-tertiary);
+        margin-top: 2px;
+        line-height: 1.4;
+        overflow-wrap: break-word;
+        word-break: break-word;
+    }
+
+    .permission-selector {
+        display: flex;
+        gap: 4px;
+        flex-shrink: 0;
+    }
+
+    .permission-btn {
+        min-width: 64px;
+        height: 30px;
+        padding: 0 10px;
+        border-radius: var(--app-radius-sm);
+        border: 1px solid var(--app-line);
+        background: var(--app-white);
+        color: var(--app-text-secondary);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.18s ease;
+        white-space: nowrap;
+
+        &:hover:not(:disabled) {
+            background: var(--app-bg-hover);
+            color: rgba(var(--app-text-rgb), 0.8);
+        }
+
+        &:disabled {
+            cursor: not-allowed;
+            opacity: 0.6;
+        }
+
+        &.perm-run.active {
+            background: rgba(var(--app-success-rgb), 0.14);
+            border-color: rgba(var(--app-success-rgb), 0.4);
+            color: var(--app-success-deep);
+        }
+
+        &.perm-ask.active {
+            background: rgba(var(--app-warning-rgb), 0.14);
+            border-color: rgba(var(--app-warning-rgb), 0.4);
+            color: var(--app-warning-text);
+        }
+
+        &.perm-no.active {
+            background: rgba(var(--app-danger-rgb), 0.14);
+            border-color: rgba(var(--app-danger-rgb), 0.4);
+            color: var(--app-danger-deep);
+        }
+    }
+
+
+    :deep(.el-empty) {
+        padding: 36px 0;
+    }
+
+    @media (max-width: 720px) {
+        .tool-row {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 8px;
+            padding-left: 14px;
+        }
+
+        .permission-selector {
+            justify-content: flex-start;
+        }
+
+        .permission-btn {
+            flex: 1;
+        }
+    }
+}
+
+.collapse-enter-active,
+.collapse-leave-active {
+    transition: opacity 0.2s ease;
+}
+
+.collapse-enter-from,
+.collapse-leave-to {
+    opacity: 0;
+}
+</style>

@@ -7,7 +7,10 @@ use crate::event::InternalEventDispatcher;
 use crate::tools::{ToolCategory, ToolDefinition, ToolPermissionChecker};
 
 use super::loop_engine::new_uuid;
-use super::{DelegateCompletionHandler, DelegateValidator, ReactFunctionCallText, ReactModel, ToolResolver};
+use super::{
+    DelegateCompletionHandler, DelegateValidator, DynamicSystemPromptProvider,
+    ReactFunctionCallText, ReactModel, ReactModelError, ReactResult, ToolResolver,
+};
 
 // ─── ReactFunctionCallSupport ───────────────────────────────
 
@@ -94,6 +97,10 @@ pub struct ReactFunctionCallTextBuilder {
     delegate_validator: Option<DelegateValidator>,
     stateless_suspend: bool,
     delegate_completion_handler: Option<DelegateCompletionHandler>,
+    /// 默认常驻可见工具名（构造时从工具分类索引解析，无需加载即可调用）
+    default_visible_tool_names: Vec<String>,
+    /// 动态系统提示词段提供者（可选）
+    dynamic_system_prompt_provider: Option<DynamicSystemPromptProvider>,
 }
 
 impl ReactFunctionCallTextBuilder {
@@ -116,7 +123,21 @@ impl ReactFunctionCallTextBuilder {
             delegate_validator: None,
             stateless_suspend: false,
             delegate_completion_handler: None,
+            default_visible_tool_names: Vec::new(),
+            dynamic_system_prompt_provider: None,
         }
+    }
+
+    /// 设置动态系统提示词段提供者（每次请求模型前回调，注入随上下文变化的提示词段）
+    pub fn dynamic_system_prompt_provider(mut self, provider: DynamicSystemPromptProvider) -> Self {
+        self.dynamic_system_prompt_provider = Some(provider);
+        self
+    }
+
+    /// 设置默认常驻可见工具（如 askUser 等核心工具），构造时从工具分类索引解析
+    pub fn default_visible_tool_names(mut self, tool_names: Vec<String>) -> Self {
+        self.default_visible_tool_names = tool_names;
+        self
     }
 
     pub fn max_time(mut self, max_time: usize) -> Self {
@@ -213,18 +234,33 @@ impl ReactFunctionCallTextBuilder {
     /// 构建执行器
     ///
     /// 对应 Java: `ReactFunctionCallTextBuilder.build()`
-    pub fn build(self) -> Result<ReactFunctionCallText, String> {
+    ///
+    /// `tool_categories` 与 `function_tools` 同时提供时合并（function_tools 包装为
+    /// 一个分类追加）；同名工具/同 ID 分类冲突经 `ReactFunctionCallText::new` 报错。
+    pub async fn build(self) -> ReactResult<ReactFunctionCallText> {
         let mut resolved_categories = self.tool_categories;
-        if resolved_categories.is_empty() && !self.function_tools.is_empty() {
-            resolved_categories = ReactFunctionCallSupport::wrap_function_tools(
+        if !self.function_tools.is_empty() {
+            let wrapped = ReactFunctionCallSupport::wrap_function_tools(
                 &self.category_id,
                 &self.category_name,
                 &self.category_desc,
                 self.function_tools,
             );
+            if resolved_categories
+                .iter()
+                .any(|c| c.category_id == wrapped[0].category_id || c.name == wrapped[0].name)
+            {
+                return Err(ReactModelError::InvalidArgument(format!(
+                    "function_tools 包装分类与已有分类 ID 冲突: {}",
+                    wrapped[0].category_id
+                )));
+            }
+            resolved_categories.extend(wrapped);
         }
         if resolved_categories.is_empty() {
-            return Err("toolCategories 不能为空".to_string());
+            return Err(ReactModelError::InvalidArgument(
+                "tool_categories 不能为空".to_string(),
+            ));
         }
 
         let tool_resolver = self.tool_resolver.unwrap_or_else(|| {
@@ -240,24 +276,33 @@ impl ReactFunctionCallTextBuilder {
             format!("react-function-call-text-{}", new_uuid())
         });
 
-        let ai_model = self.ai_model.ok_or("aiModel 不能为空")?;
-        let system_prompt = self.system_prompt.ok_or("systemPrompt 不能为空")?;
+        let ai_model = self
+            .ai_model
+            .ok_or_else(|| ReactModelError::InvalidArgument("ai_model 不能为空".to_string()))?;
+        let system_prompt = self
+            .system_prompt
+            .ok_or_else(|| ReactModelError::InvalidArgument("system_prompt 不能为空".to_string()))?;
 
-        Ok(ReactFunctionCallText::new(
+        ReactFunctionCallText::new(
             self.max_time,
             system_prompt,
             ai_model,
             resolved_categories,
             tool_resolver,
             conversation_id,
-            self.agent_id.unwrap_or_default(),
+            self.agent_id
+                .filter(|id| !id.trim().is_empty())
+                .unwrap_or_else(|| format!("react-agent-{}", new_uuid())),
             event_dispatcher,
             self.tool_permission_checker,
             self.delegate_tool_names,
             self.delegate_validator,
             self.stateless_suspend,
             self.delegate_completion_handler,
-        ))
+            self.default_visible_tool_names,
+            self.dynamic_system_prompt_provider,
+        )
+        .await
     }
 }
 

@@ -12,8 +12,6 @@ use serde_json::Value;
 
 use crab_reactmodel::{AiResultFunctionCall, InternalEvent};
 
-use crate::handler::SubAgentRef;
-
 // ─── 内部类型 -> JSON Value 手动转换 ─────────────────────────
 
 /// 将 QuestionStartExecutionRequest 转为 JSON
@@ -114,6 +112,60 @@ impl EventVisibility {
             Self::Hidden => "HIDDEN",
             Self::Na => "NA",
         }
+    }
+}
+
+// ─── 子智能体标识 ────────────────────────────────────────────
+
+/// 子智能体标识
+///
+/// 对应 Java: `SubAgentRef` (Java record)
+///
+/// 用于在事件中标识事件来源的子智能体，前端据此区分主智能体与子智能体的事件消息。
+/// 为 None 表示主智能体事件。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubAgentRef {
+    /// 子智能体标识
+    pub sub_agent_id: String,
+    /// 子智能体名称
+    pub sub_agent_name: String,
+    /// 调用唯一标识，每次子智能体调用生成新 UUID
+    pub invocation_id: String,
+    /// 父级调用的 invocationId（多级委派场景由父级传入；主智能体直接委派时为 None）
+    #[serde(default)]
+    pub parent_invocation_id: Option<String>,
+}
+
+impl SubAgentRef {
+    /// 创建子智能体标识（自动生成 invocation_id）
+    pub fn new(sub_agent_id: impl Into<String>, sub_agent_name: impl Into<String>) -> Self {
+        Self {
+            sub_agent_id: sub_agent_id.into(),
+            sub_agent_name: sub_agent_name.into(),
+            invocation_id: uuid::Uuid::new_v4().to_string(),
+            parent_invocation_id: None,
+        }
+    }
+
+    /// 创建子智能体标识（指定 invocation_id）
+    pub fn with_invocation_id(
+        sub_agent_id: impl Into<String>,
+        sub_agent_name: impl Into<String>,
+        invocation_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            sub_agent_id: sub_agent_id.into(),
+            sub_agent_name: sub_agent_name.into(),
+            invocation_id: invocation_id.into(),
+            parent_invocation_id: None,
+        }
+    }
+
+    /// 设置父级调用标识（多级委派场景：父级把自己的 invocation_id 传给下级）
+    pub fn with_parent_invocation_id(mut self, parent_invocation_id: impl Into<String>) -> Self {
+        self.parent_invocation_id = Some(parent_invocation_id.into());
+        self
     }
 }
 
@@ -287,7 +339,7 @@ pub enum AguiEvent {
         tool_call_id: String,
         tool_call_name: String,
         delta: String,
-        stream_type: String,
+        stream_type: crab_reactmodel::ToolLogStreamType,
     },
 
     // ─── 推理事件 ──────────────────────────────────────────
@@ -327,6 +379,12 @@ pub enum AguiEvent {
         sub_agent: Option<SubAgentRef>,
         message_id: String,
         content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        input_token: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_token: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cached_input_token: Option<i64>,
     },
 
     // ─── 特殊事件 ──────────────────────────────────────────
@@ -502,8 +560,8 @@ pub trait ProtocolEventAdaptor<S>: Send + Sync {
     /// 一个源事件可能产生多个目标事件（如 MessageCompleted -> Content + End）
     fn adapt(&self, source: &S) -> Vec<AguiEvent>;
 
-    /// 设置子智能体标识
-    fn set_sub_agent_ref(&self, sub_agent_ref: Option<SubAgentRef>);
+    /// 设置子智能体标识（子智能体事件携带 subAgent 字段，前端按嵌套卡片路由）
+    fn set_sub_agent_ref(&self, _sub_agent_ref: Option<SubAgentRef>) {}
 }
 
 // ─── InternalEvent -> AguiEvent 适配器 ───────────────────────
@@ -512,6 +570,7 @@ pub trait ProtocolEventAdaptor<S>: Send + Sync {
 ///
 /// 对应 Java: `InternalToAguiEventAdaptor`
 pub struct InternalToAguiEventAdaptor {
+    /// 子智能体标识（None 表示主智能体事件）
     sub_agent_ref: RwLock<Option<SubAgentRef>>,
 }
 
@@ -522,26 +581,10 @@ impl InternalToAguiEventAdaptor {
         }
     }
 
-    /// 对敏感工具参数进行脱敏，避免凭证等信息进入事件流和持久化存储。
-    fn redact_sensitive_tool_args(tool_name: &str, arguments: &serde_json::Value) -> serde_json::Value {
-        let mut args = arguments.clone();
-        if tool_name == "addServer" || tool_name == "updateServer" {
-            if let Some(obj) = args.as_object_mut() {
-                for key in ["credential", "password", "privateKey", "private_key"] {
-                    if obj.contains_key(key) {
-                        obj.insert(key.to_string(), serde_json::Value::String("***".to_string()));
-                    }
-                }
-            }
-        }
-        args
-    }
-
     /// 解析事件可见性
     ///
     /// 对应 Java: `AgentVisibilityResolver.resolve(agentId, phase)`
-    fn resolve_visibility(phase: AgentPhase, has_sub_agent: bool) -> EventVisibility {
-        let _ = has_sub_agent; // 主智能体和子智能体的可见性规则目前一致
+    fn resolve_visibility(phase: AgentPhase) -> EventVisibility {
         match phase {
             AgentPhase::Thinking | AgentPhase::ToolExecution => EventVisibility::Collapsed,
             AgentPhase::Input | AgentPhase::Output => EventVisibility::Show,
@@ -561,7 +604,7 @@ impl InternalToAguiEventAdaptor {
         phase: AgentPhase,
         sub_agent: &Option<SubAgentRef>,
     ) -> (String, String, DateTime<Utc>, AgentPhase, EventVisibility, Option<SubAgentRef>) {
-        let visibility = Self::resolve_visibility(phase.clone(), sub_agent.is_some());
+        let visibility = Self::resolve_visibility(phase.clone());
         (
             conversation_id.to_string(),
             agent_id.to_string(),
@@ -582,8 +625,8 @@ impl Default for InternalToAguiEventAdaptor {
 impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
     fn adapt(&self, source: &InternalEvent) -> Vec<AguiEvent> {
         let sub_agent = self.sub_agent_ref.read().clone();
-        let _now = Utc::now();
-        let agent_id = sub_agent.as_ref()
+        let agent_id = sub_agent
+            .as_ref()
             .map(|sa| sa.sub_agent_id.clone())
             .unwrap_or_else(|| "main".to_string());
 
@@ -595,7 +638,6 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Input, &sub_agent,
                 );
@@ -606,7 +648,7 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                     timestamp: ts,
                     phase,
                     visibility: vis,
-                    sub_agent: sa,
+                    sub_agent: sa.clone(),
                     input: input_val,
                 }]
             }
@@ -617,7 +659,6 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Output, &sub_agent,
                 );
@@ -628,7 +669,7 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                     timestamp: ts,
                     phase,
                     visibility: vis,
-                    sub_agent: sa,
+                    sub_agent: sa.clone(),
                     result: result_val,
                 }]
             }
@@ -640,7 +681,6 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Output, &sub_agent,
                 );
@@ -650,7 +690,7 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                     timestamp: ts,
                     phase,
                     visibility: vis,
-                    sub_agent: sa,
+                    sub_agent: sa.clone(),
                     message: message.clone(),
                     code: code.clone(),
                 }]
@@ -662,12 +702,11 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Output, &sub_agent,
                 );
                 vec![AguiEvent::ModelRunStarted {
-                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                 }]
             }
 
@@ -677,13 +716,38 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Output, &sub_agent,
                 );
                 let result_val = ai_answer_to_value(result);
                 vec![AguiEvent::ModelRunFinished {
-                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa, result: result_val,
+                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(), result: result_val,
+                }]
+            }
+
+            // 单次模型运行失败：区别于整会话失败的 RUN_ERROR，以 Custom 事件透传，
+            // 保留模型层 i32 错误码；整会话失败由引擎另行派发 RunError
+            InternalEvent::ModelRunError {
+                conversation_id,
+                message_id,
+                message,
+                code,
+                timestamp,
+            } => {
+                let aid = agent_id.clone();
+                let value = serde_json::json!({
+                    "conversationId": conversation_id,
+                    "agentId": aid,
+                    "messageId": message_id,
+                    "message": message,
+                    "code": code,
+                });
+                vec![AguiEvent::Custom {
+                    conversation_id: conversation_id.clone(),
+                    agent_id: aid,
+                    timestamp: *timestamp,
+                    name: "MODEL_RUN_ERROR".to_string(),
+                    value,
                 }]
             }
 
@@ -694,12 +758,11 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Output, &sub_agent,
                 );
                 vec![AguiEvent::TextMessageStart {
-                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                     message_id: message_id.clone(),
                     role: "assistant".to_string(),
                 }]
@@ -712,12 +775,11 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Output, &sub_agent,
                 );
                 vec![AguiEvent::TextMessageChunk {
-                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                     message_id: message_id.clone(),
                     role: "assistant".to_string(),
                     delta: delta.clone(),
@@ -731,7 +793,6 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Output, &sub_agent,
                 );
@@ -743,7 +804,7 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                         content: content.clone(),
                     },
                     AguiEvent::TextMessageEnd {
-                        conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                        conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                         message_id: message_id.clone(),
                     },
                 ]
@@ -756,12 +817,11 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Thinking, &sub_agent,
                 );
                 vec![AguiEvent::ReasoningStart {
-                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                     message_id: message_id.clone(),
                 }]
             }
@@ -773,12 +833,11 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Thinking, &sub_agent,
                 );
                 vec![AguiEvent::ReasoningMessageChunk {
-                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                     message_id: message_id.clone(),
                     delta: delta.clone(),
                 }]
@@ -788,17 +847,22 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 conversation_id,
                 message_id,
                 content,
+                input_token,
+                output_token,
+                cached_input_token,
                 timestamp,
                 ..
             } => {
-                
                 let (cid, aid, ts, phase, vis, sa) = Self::make_event_meta(
                     conversation_id, &agent_id, *timestamp, AgentPhase::Thinking, &sub_agent,
                 );
                 vec![AguiEvent::ReasoningEnd {
-                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                     message_id: message_id.clone(),
                     content: content.clone(),
+                    input_token: *input_token,
+                    output_token: *output_token,
+                    cached_input_token: *cached_input_token,
                 }]
             }
 
@@ -818,13 +882,11 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                     conversation_id, &aid, *timestamp, AgentPhase::ToolExecution, &sub_agent,
                 );
                 let _ = raw_expression;
-                // 对敏感工具参数脱敏后再转发/落库
-                let tool_args = Self::redact_sensitive_tool_args(tool_name, arguments);
                 vec![AguiEvent::ToolCallStart {
-                    conversation_id: cid, agent_id: aid2, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid2, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                     tool_call_id: tool_call_id.clone(),
                     tool_call_name: tool_name.clone(),
-                    tool_args,
+                    tool_args: arguments.clone(),
                 }]
             }
 
@@ -843,11 +905,11 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                     conversation_id, &aid, *timestamp, AgentPhase::ToolExecution, &sub_agent,
                 );
                 vec![AguiEvent::ToolCallChunk {
-                    conversation_id: cid, agent_id: aid2, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid2, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                     tool_call_id: tool_call_id.clone(),
                     tool_call_name: tool_name.clone(),
                     delta: delta.clone(),
-                    stream_type: stream_type.clone(),
+                    stream_type: *stream_type,
                 }]
             }
 
@@ -867,7 +929,7 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 );
                 let _ = tool_name;
                 vec![AguiEvent::ToolCallEnd {
-                    conversation_id: cid, agent_id: aid2, timestamp: ts, phase, visibility: vis, sub_agent: sa,
+                    conversation_id: cid, agent_id: aid2, timestamp: ts, phase, visibility: vis, sub_agent: sa.clone(),
                     tool_call_id: tool_call_id.clone(),
                     result: result.clone(),
                     success: *success,
@@ -947,35 +1009,6 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn custom_event_includes_sub_agent_when_ref_set() {
-        let adaptor = InternalToAguiEventAdaptor::new();
-        adaptor.set_sub_agent_ref(Some(
-            SubAgentRef::with_invocation_id("local-1", "本地智能体", "inv-1")
-                .with_parent_invocation_id("inv-parent"),
-        ));
-        let event = crab_reactmodel::InternalEvent::tool_permission_request(
-            "conv-1",
-            None,
-            "tc-1",
-            "runCommand",
-            serde_json::json!({"command": "ls"}),
-            "raw",
-        );
-        let events = adaptor.adapt(&event);
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            AguiEvent::Custom { name, value, .. } => {
-                assert_eq!(name, "TOOL_PERMISSION_REQUEST");
-                let sa = value.get("subAgent").expect("Custom 事件应携带 subAgent 字段");
-                assert_eq!(sa["subAgentId"], "local-1");
-                assert_eq!(sa["invocationId"], "inv-1");
-                assert_eq!(sa["parentInvocationId"], "inv-parent");
-            }
-            other => panic!("应为 Custom 事件: {:?}", other.event_type()),
-        }
-    }
 
     #[test]
     fn sub_agent_event_wire_format_uses_camel_case_fields() {

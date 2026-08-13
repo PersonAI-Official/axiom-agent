@@ -40,8 +40,6 @@ pub struct AiResultFunctionCall {
 /// 对应 Java: `CommonToolRunRequest`
 #[derive(Debug, Clone)]
 pub struct CommonToolRunRequest {
-    /// 请求类型标识
-    pub r#type: String,
     /// 工具名称
     pub tool_name: String,
     /// 工具参数
@@ -52,10 +50,14 @@ pub struct CommonToolRunRequest {
     pub execution_id: String,
 }
 
+impl CommonToolRunRequest {
+    /// 请求类型标识 (对应 Java 端固定字段值)
+    pub const REQUEST_TYPE: &'static str = "commonToolRunRequest";
+}
+
 impl Default for CommonToolRunRequest {
     fn default() -> Self {
         Self {
-            r#type: "commonToolRunRequest".to_string(),
             tool_name: String::new(),
             tool_params: Value::Object(Default::default()),
             ori_content: String::new(),
@@ -139,61 +141,6 @@ impl QuestionStartExecutionRequest {
     }
 }
 
-/// 工具执行请求
-///
-/// 对应 Java: `ToolRunExecutionRequest`
-#[derive(Debug, Clone)]
-pub struct ToolRunExecutionRequest {
-    /// 执行 ID
-    pub id: String,
-    /// 内容
-    pub content: String,
-    /// 工具名称
-    pub tool_name: String,
-    /// 来源技能 ID
-    pub source_skill_id: Option<String>,
-    /// 来源技能名称
-    pub source_skill_name: Option<String>,
-    /// 工具参数
-    pub params: Value,
-}
-
-impl ToolRunExecutionRequest {
-    pub fn new(
-        id: impl Into<String>,
-        content: impl Into<String>,
-        tool_name: impl Into<String>,
-        params: Value,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            content: content.into(),
-            tool_name: tool_name.into(),
-            source_skill_id: None,
-            source_skill_name: None,
-            params,
-        }
-    }
-
-    pub fn with_source(
-        id: impl Into<String>,
-        content: impl Into<String>,
-        tool_name: impl Into<String>,
-        source_skill_id: impl Into<String>,
-        source_skill_name: impl Into<String>,
-        params: Value,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            content: content.into(),
-            tool_name: tool_name.into(),
-            source_skill_id: Some(source_skill_id.into()),
-            source_skill_name: Some(source_skill_name.into()),
-            params,
-        }
-    }
-}
-
 /// 工具执行结果请求
 ///
 /// 对应 Java: `ToolRunResultExecutionRequest`
@@ -205,14 +152,8 @@ pub struct ToolRunResultExecutionRequest {
     pub tool_name: String,
     /// 工具参数
     pub params: Value,
-    /// 执行结果
-    pub result: String,
-    /// 是否成功
-    pub success: bool,
-    /// 执行器 ID
-    pub executor_id: Option<String>,
-    /// 图片结果（base64 或 data URL）
-    pub images: Vec<String>,
+    /// 执行响应 (结果/成功标志/执行器/图片)
+    pub response: CommonToolRunResponse,
 }
 
 impl ToolRunResultExecutionRequest {
@@ -227,10 +168,7 @@ impl ToolRunResultExecutionRequest {
             id: id.into(),
             tool_name: tool_name.into(),
             params,
-            result: result.into(),
-            success,
-            executor_id: None,
-            images: Vec::new(),
+            response: CommonToolRunResponse::new(result, success),
         }
     }
 
@@ -246,16 +184,29 @@ impl ToolRunResultExecutionRequest {
             id: id.into(),
             tool_name: tool_name.into(),
             params,
-            result: result.into(),
-            success,
-            executor_id: Some(executor_id.into()),
-            images: Vec::new(),
+            response: CommonToolRunResponse::with_executor(result, success, executor_id),
         }
     }
 
     /// 附带图片结果
     pub fn with_images(mut self, images: Vec<String>) -> Self {
-        self.images = images;
+        self.response = self.response.with_images(images);
         self
     }
+
+    /// 执行结果文本
+    pub fn result(&self) -> &str {
+        &self.response.result
+    }
+
+    /// 是否成功
+    pub fn success(&self) -> bool {
+        self.response.success
+    }
+
+    /// 图片结果
+    pub fn images(&self) -> &[String] {
+        &self.response.images
+    }
 }
+

@@ -1,6 +1,6 @@
 //! 工具框架 - 工具分类、定义、权限检查
 //!
-//! 对应 Java: `tools/` 包 + `handler/ToolOutputListener`
+//! 对应 Java: `tools/` 包
 
 use std::sync::Arc;
 
@@ -74,19 +74,6 @@ pub trait ToolPermissionChecker: Send + Sync {
     fn get_permission(&self, tool_name: &str) -> Option<ToolPermissionType>;
 }
 
-// ─── 工具输出监听器 ──────────────────────────────────────────
-
-/// 工具输出监听器
-///
-/// 对应 Java: `ToolOutputListener` 函数式接口
-pub trait ToolOutputListener: Send + Sync {
-    /// 输出增量
-    fn on_output(&self, delta: &str, stream_type: &str);
-
-    /// 后台运行的命令最终完成时回调
-    fn on_completed(&self, _output: &str, _success: bool, _error_message: Option<&str>) {}
-}
-
 // ─── 工具定义与分类 ──────────────────────────────────────────
 
 /// 工具定义信息
@@ -131,6 +118,8 @@ pub struct ToolCategory {
     pub name: String,
     /// 分类描述
     pub desc: String,
+    /// 加载该分类工具时随成功结果一并返回给模型的提示内容（如使用限制说明）
+    pub load_notice: Option<String>,
     /// 分类下的工具列表
     pub tools: Vec<ToolDefinition>,
 }
@@ -141,6 +130,7 @@ impl ToolCategory {
             category_id: category_id.into(),
             name: name.into(),
             desc: desc.into(),
+            load_notice: None,
             tools: Vec::new(),
         }
     }
@@ -159,6 +149,8 @@ pub struct ToolCallAction {
     pub tool_params: Value,
     /// 原始动作表达式
     pub raw_expression: String,
+    /// 参数 JSON 解析失败原因（模型输出的 arguments 非法时填充，执行期作为失败结果反馈）
+    pub parse_error: Option<String>,
 }
 
 impl ToolCallAction {
@@ -173,117 +165,13 @@ impl ToolCallAction {
             tool_name: tool_name.into(),
             tool_params,
             raw_expression: raw_expression.into(),
-        }
-    }
-}
-
-// ─── 技能初始化 ──────────────────────────────────────────────
-
-/// 技能初始化信息
-///
-/// 对应 Java: `SkillInit`
-#[derive(Debug, Clone)]
-pub struct SkillInit {
-    /// 技能唯一标识
-    pub skill_id: String,
-    /// 技能名称
-    pub name: String,
-    /// 技能描述
-    pub description: String,
-    /// 技能主体内容
-    pub skill_content: String,
-    /// 技能附带资源
-    pub resources: Vec<SkillResourceInit>,
-}
-
-/// 技能资源初始化信息
-///
-/// 对应 Java: `SkillResourceInit`
-#[derive(Debug, Clone)]
-pub struct SkillResourceInit {
-    /// 资源唯一标识
-    pub resource_id: String,
-    /// 资源相对路径
-    pub path_name: String,
-    /// 资源内容
-    pub content: String,
-}
-
-// ─── 抽象工具基类 ────────────────────────────────────────────
-
-/// 抽象函数工具基类
-///
-/// 对应 Java: `AbstractFunctionTool`
-///
-/// 提供工具名称、描述、参数定义的默认实现。
-/// 子类通过 [`AbstractFunctionTool::add_parameter`] 添加参数。
-pub struct AbstractFunctionTool {
-    name: String,
-    description: String,
-    parameters: Vec<FunctionToolParam>,
-    source_type_id: Option<String>,
-    source_type_name: Option<String>,
-    tool_output_listener: Option<Arc<dyn ToolOutputListener>>,
-}
-
-impl AbstractFunctionTool {
-    /// 创建工具
-    pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            description: description.into(),
-            parameters: Vec::new(),
-            source_type_id: None,
-            source_type_name: None,
-            tool_output_listener: None,
+            parse_error: None,
         }
     }
 
-    /// 设置来源技能
-    pub fn set_source_skill(&mut self, source_skill_id: &str, source_skill_name: &str) {
-        self.source_type_id = Some(source_skill_id.to_string());
-        self.source_type_name = Some(source_skill_name.to_string());
-    }
-
-    /// 添加参数定义
-    pub fn add_parameter(
-        &mut self,
-        name: &str,
-        type_name: &str,
-        required: bool,
-        description: &str,
-    ) {
-        self.parameters.push(FunctionToolParam::new(
-            name,
-            type_name,
-            Some(required),
-            description,
-        ));
-    }
-
-    /// 设置工具输出监听器
-    pub fn set_output_listener(&mut self, listener: Arc<dyn ToolOutputListener>) {
-        self.tool_output_listener = Some(listener);
-    }
-
-    /// 获取工具输出监听器
-    pub fn output_listener(&self) -> Option<&Arc<dyn ToolOutputListener>> {
-        self.tool_output_listener.as_ref()
-    }
-
-    /// 工具名称
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// 工具描述
-    pub fn description(&self) -> &str {
-        &self.description
-    }
-
-    /// 工具参数
-    pub fn parameters(&self) -> &[FunctionToolParam] {
-        &self.parameters
+    pub fn with_parse_error(mut self, parse_error: impl Into<String>) -> Self {
+        self.parse_error = Some(parse_error.into());
+        self
     }
 }
 
@@ -349,7 +237,10 @@ impl FunctionTool for LoadToolCategoryToolsTool {
 
     async fn execute(&self, _arguments: Value) -> FunctionToolResult {
         FunctionToolResult::failure(
-            format!("{} 由 ReactFunctionCallText 内部处理", Self::FUNCTION_NAME),
+            format!(
+                "{} 由 ReAct 引擎内部拦截处理，不应被直接调用",
+                Self::FUNCTION_NAME
+            ),
             "reactmodel",
         )
     }

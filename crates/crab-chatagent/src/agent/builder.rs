@@ -23,10 +23,11 @@ pub struct PersonAgentEngineBuilder {
     tool_categories: Vec<ToolCategory>,
     agui_event_handler: Option<AguiEventHandler>,
     agent_type: Option<String>,
+    /// 子智能体标识（子智能体事件携带 subAgent 字段）
     sub_agent_ref: Option<crate::handler::SubAgentRef>,
     /// 初始上下文管理器（用于无状态恢复路径注入重建后的上下文）
     context_manager: Option<ChatContextManager>,
-    /// 系统提示词覆盖（子智能体专属提示词，设置后跳过 SystemPromptHandler 组装）
+    /// 系统提示词覆盖（内置后台子智能体专属提示词，设置后跳过 SystemPromptHandler 组装）
     system_prompt_override: Option<String>,
     /// 子智能体提示词身份（local 子智能体：设置后走 SystemPromptHandler 全量组装的子智能体模式）
     sub_agent_prompt_identity: Option<crate::system_prompt::SubAgentPromptIdentity>,
@@ -46,10 +47,10 @@ pub struct PersonAgentEngineBuilder {
     delegate_completion_handler: Option<crab_reactmodel::DelegateCompletionHandler>,
     /// 向量嵌入处理器（背景知识检索的长期记忆向量召回；None 时退化为纯 FTS）
     embedding_provider: Option<Arc<dyn crate::handler::EmbeddingProvider>>,
-    /// 会话绑定的目标服务器提示词（运维会话：注入系统提示词，约束仅能操作已绑定服务器）
+    /// 默认常驻可见工具名列表（如 askUser 等核心工具），构造时从工具分类索引解析
+    default_visible_tool_names: Vec<String>,
+    /// 运维会话绑定的目标服务器提示词（None 时跳过注入）
     bound_servers_prompt: Option<String>,
-    /// 技能处理器（技能检索与系统提示词注入）
-    skill_handler: Option<Arc<dyn crate::handler::SkillHandler>>,
 }
 
 impl PersonAgentEngineBuilder {
@@ -74,8 +75,8 @@ impl PersonAgentEngineBuilder {
             delegate_validator: None,
             delegate_completion_handler: None,
             embedding_provider: None,
+            default_visible_tool_names: Vec::new(),
             bound_servers_prompt: None,
-            skill_handler: None,
         }
     }
 
@@ -119,24 +120,16 @@ impl PersonAgentEngineBuilder {
         self
     }
 
+    /// 设置子智能体标识（子智能体事件携带 subAgent 字段）
     pub fn sub_agent_ref(mut self, sub_agent_ref: crate::handler::SubAgentRef) -> Self {
         self.sub_agent_ref = Some(sub_agent_ref);
-        self
-    }
-
-    /// 注入初始上下文管理器
-    ///
-    /// 用于 `answer_ask_user` 无状态恢复路径：从 `short_term_memory` 重建上下文后，
-    /// 通过此方法注入到 ChatAgent，`build_react_model` 会优先使用它而非创建新的。
-    pub fn context_manager(mut self, cm: ChatContextManager) -> Self {
-        self.context_manager = Some(cm);
         self
     }
 
     /// 设置系统提示词覆盖
     ///
     /// 用于内置后台子智能体：设置后 `build_system_prompt` 直接返回该内容，
-    /// 跳过 `SystemPromptHandler` 的多段组装（含「多智能体协同编排」段）。
+    /// 跳过 `SystemPromptHandler` 的多段组装（含「多智能体协同」段）。
     pub fn system_prompt_override(mut self, prompt: impl Into<String>) -> Self {
         self.system_prompt_override = Some(prompt.into());
         self
@@ -205,6 +198,15 @@ impl PersonAgentEngineBuilder {
         self
     }
 
+    /// 注入初始上下文管理器
+    ///
+    /// 用于 `answer_ask_user` 无状态恢复路径：从 `short_term_memory` 重建上下文后，
+    /// 通过此方法注入到 ChatAgent，`build_react_model` 会优先使用它而非创建新的。
+    pub fn context_manager(mut self, cm: ChatContextManager) -> Self {
+        self.context_manager = Some(cm);
+        self
+    }
+
     /// 设置向量嵌入处理器（主智能体背景知识检索的长期记忆向量召回）
     pub fn embedding_provider(
         mut self,
@@ -214,15 +216,15 @@ impl PersonAgentEngineBuilder {
         self
     }
 
-    /// 设置会话绑定的目标服务器提示词（运维会话注入系统提示词，约束仅能操作已绑定服务器）
-    pub fn bound_servers_prompt(mut self, prompt: String) -> Self {
-        self.bound_servers_prompt = Some(prompt);
+    /// 设置默认常驻可见工具名列表（如 askUser 等核心工具），构造时从工具分类索引解析
+    pub fn default_visible_tool_names(mut self, tool_names: Vec<String>) -> Self {
+        self.default_visible_tool_names = tool_names;
         self
     }
 
-    /// 设置技能处理器（技能检索与系统提示词注入）
-    pub fn skill_handler(mut self, handler: Arc<dyn crate::handler::SkillHandler>) -> Self {
-        self.skill_handler = Some(handler);
+    /// 设置运维会话绑定的目标服务器提示词（注入系统提示词「仅能操作」硬限制段）
+    pub fn bound_servers_prompt(mut self, prompt: String) -> Self {
+        self.bound_servers_prompt = Some(prompt);
         self
     }
 
@@ -272,13 +274,6 @@ impl PersonAgentEngineBuilder {
             handler_context,
             agent_type: self.agent_type.unwrap_or_else(|| ChatAgent::AGENT_TYPE_MAIN.to_string()),
             sub_agent_ref: self.sub_agent_ref,
-            tool_map: self.tool_map,
-            tool_categories: self.tool_categories,
-            chat_agent_option,
-            chat_ai_model_config,
-            agui_event_handler,
-            active_react: Arc::new(Mutex::new(None)),
-            initial_context_manager: Arc::new(Mutex::new(self.context_manager)),
             system_prompt_override: self.system_prompt_override,
             sub_agent_prompt_identity: self.sub_agent_prompt_identity,
             prompt_permission_map: self.prompt_permission_map,
@@ -289,9 +284,16 @@ impl PersonAgentEngineBuilder {
             delegate_validator: self.delegate_validator,
             delegate_completion_handler: self.delegate_completion_handler,
             last_run_suspended: std::sync::atomic::AtomicBool::new(false),
+            tool_map: self.tool_map,
+            tool_categories: self.tool_categories,
+            chat_agent_option,
+            chat_ai_model_config,
+            agui_event_handler,
+            active_react: Arc::new(Mutex::new(None)),
+            initial_context_manager: Arc::new(Mutex::new(self.context_manager)),
             embedding_provider: self.embedding_provider,
+            default_visible_tool_names: self.default_visible_tool_names,
             bound_servers_prompt: self.bound_servers_prompt,
-            skill_handler: self.skill_handler,
         })
     }
 }

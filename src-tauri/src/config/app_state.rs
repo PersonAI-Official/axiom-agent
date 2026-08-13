@@ -4,6 +4,7 @@
 //! 通过 `app.manage(app_state)` 托管到 Tauri，command 中通过 `State<'_, AppState>` 获取。
 
 use crab_storage::*;
+use crab_chatagent::handler::ComputerUseHandler;
 use crab_chatagent::schedule::ScheduleEngine;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,8 +17,10 @@ use super::ops_metric_aggregator::OpsMetricAggregator;
 use super::ops_metric_collector::OpsMetricCollector;
 use super::ops_prediction_engine::OpsPredictionEngine;
 use super::ops_report_engine::OpsReportEngine;
-use super::relay::RelayRuntime;
+use super::relay_runtime::RelayRuntime;
+use super::shell_session_pool::ShellSessionPool;
 use super::ssh_connection_pool::SshConnectionPool;
+use super::weixin_qr_login::WeixinQrLoginManager;
 
 /// 从 AppState 中提取的运行时数据
 ///
@@ -35,20 +38,31 @@ pub struct AgentRunData {
     pub event_record_mapper: Arc<dyn EventRecordMapper>,
     pub short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
     pub schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
-    pub sub_agent_mapper: Arc<dyn SubAgentMapper>,
+    pub todo_item_mapper: Arc<dyn TodoItemMapper>,
     pub skill_mapper: Arc<dyn SkillMapper>,
     pub skill_resource_mapper: Arc<dyn SkillResourceMapper>,
     pub skill_vec_mapper: Arc<dyn SkillVecMapper>,
+    pub secret_key_mapper: Arc<dyn SecretKeyMapper>,
+    pub script_exec_record_mapper: Arc<dyn ScriptExecRecordMapper>,
+    pub shell_session_pool: Arc<super::shell_session_pool::ShellSessionPool>,
+    pub channel_runtime: Arc<crab_channels::ChannelRuntime>,
+    pub mcp_runtime: Arc<crab_mcp::McpRuntime>,
+    pub mcp_server_mapper: Arc<dyn McpServerMapper>,
     pub quest_info_mapper: Arc<dyn QuestInfoMapper>,
     pub skin_manager: Arc<crab_skin::SkinManager>,
     pub chat_stop_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     pub chat_agent_registry: Arc<ChatAgentRegistry>,
-    /// 运维模式 6 个 Handler 集合体（ToolBuildContext 按 agent role 注入）
+    /// 运维模式 5 个 Handler 集合体（ToolBuildContext 注入）
     pub ops_handlers: Arc<super::handler_context::ops_handlers::OpsHandlers>,
     /// 运维会话 Mapper（系统提示词注入绑定服务器清单用）
     pub ops_chat_session_mapper: Arc<dyn OpsChatSessionMapper>,
+    pub computer_use_handler: Option<Arc<dyn ComputerUseHandler>>,
     pub data_dir: std::path::PathBuf,
     pub resource_dir: std::path::PathBuf,
+    /// 定时任务调度引擎（智能体创建/更新/删除任务时同步注册）
+    pub schedule_engine: Arc<ScheduleEngine>,
+    /// 子智能体共享存储（内存态虚拟子智能体注册表）
+    pub sub_agent_store: super::handler_context::SubAgentStore,
 }
 
 /// 应用全局状态
@@ -59,20 +73,24 @@ pub struct AppState {
 
     // ==================== Mapper 实例 ====================
     pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
+    pub channel_mapper: Arc<dyn ChannelMapper>,
     pub entities_vec_mapper: Arc<dyn EntitiesVecMapper>,
     pub event_record_mapper: Arc<dyn EventRecordMapper>,
     pub kg_entities_mapper: Arc<dyn KgEntitiesMapper>,
     pub kg_entity_content_mapper: Arc<dyn KgEntityContentMapper>,
     pub kg_relations_mapper: Arc<dyn KgRelationsMapper>,
+    pub mcp_server_mapper: Arc<dyn McpServerMapper>,
     pub quest_info_mapper: Arc<dyn QuestInfoMapper>,
     pub raw_memory_mapper: Arc<dyn RawMemoryMapper>,
     pub schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
+    pub secret_key_mapper: Arc<dyn SecretKeyMapper>,
+    pub script_exec_record_mapper: Arc<dyn ScriptExecRecordMapper>,
     pub short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
-    pub sub_agent_mapper: Arc<dyn SubAgentMapper>,
     pub skill_mapper: Arc<dyn SkillMapper>,
     pub skill_resource_mapper: Arc<dyn SkillResourceMapper>,
     pub skill_vec_mapper: Arc<dyn SkillVecMapper>,
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
+    pub todo_item_mapper: Arc<dyn TodoItemMapper>,
 
     // ==================== 运维模式 Mapper ====================
     pub ops_server_mapper: Arc<dyn OpsServerMapper>,
@@ -106,6 +124,33 @@ pub struct AppState {
     /// 系统配置缓存 (config_key -> config_value)
     pub system_config_cache: Arc<Mutex<HashMap<String, String>>>,
 
+    /// Shell 命令会话池 (executorId -> ShellSessionHolder)
+    pub shell_session_pool: Arc<ShellSessionPool>,
+
+    /// 微信扫码登录会话管理器 (agentId -> QrLoginSession)
+    pub weixin_qr_login_manager: WeixinQrLoginManager,
+
+    /// 渠道运行时 (agentId:channelType -> Channel 实例)
+    pub channel_runtime: Arc<crab_channels::ChannelRuntime>,
+
+    /// ChatAgent 运行时注册表 (agentId -> ChatAgentHolder)
+    pub chat_agent_registry: Arc<ChatAgentRegistry>,
+
+    /// 桌面控制处理器
+    pub computer_use_handler: Option<Arc<dyn ComputerUseHandler>>,
+
+    /// 定时任务引擎
+    pub schedule_engine: Arc<ScheduleEngine>,
+
+    /// 子智能体共享存储（内存态虚拟子智能体注册表，跨对话共享）
+    pub sub_agent_store: super::handler_context::SubAgentStore,
+
+    /// 皮肤管理器 (data/skin/)
+    pub skin_manager: Arc<crab_skin::SkinManager>,
+
+    /// MCP 客户端运行时 (serverId -> MCP 连接)
+    pub mcp_runtime: Arc<crab_mcp::McpRuntime>,
+
     /// SSH 连接池 (serverId -> SshSessionHolder)
     pub ssh_connection_pool: Arc<SshConnectionPool>,
 
@@ -115,7 +160,7 @@ pub struct AppState {
     /// 告警联动排查器（§4.3：超阈值告警自动驱动运维智能体排查并回写结论）
     pub ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
 
-    /// 通知调度器（告警多渠道推送：桌面 / Webhook / 邮件 / 中继）
+    /// 通知调度器（告警多渠道推送：桌面 / Webhook / 邮件）
     pub notify_dispatcher: Arc<NotifyDispatcher>,
     /// 指标聚合器（小时级 / 日级聚合，预测与报表的数据源）
     pub ops_metric_aggregator: Arc<OpsMetricAggregator>,
@@ -130,17 +175,8 @@ pub struct AppState {
     /// 运维后台执行注册表（executorId -> 执行状态/输出，execCommand 转后台用）
     pub ops_executor_registry: Arc<super::handler_context::ops_handlers::OpsExecutorRegistry>,
 
-    /// 运维模式 6 个 Handler 实现集合体（4b2 注入 ToolBuildContext 与 AGUI 事件 sink）
+    /// 运维模式 5 个 Handler 实现集合体（注入 ToolBuildContext 与 AGUI 事件 sink）
     pub ops_handlers: Arc<super::handler_context::ops_handlers::OpsHandlers>,
-
-    /// ChatAgent 运行时注册表 (agentId -> ChatAgentHolder)
-    pub chat_agent_registry: Arc<ChatAgentRegistry>,
-
-    /// 定时任务引擎
-    pub schedule_engine: Arc<ScheduleEngine>,
-
-    /// 皮肤管理器 (data/skin/)
-    pub skin_manager: Arc<crab_skin::SkinManager>,
 
     /// 移动端中继运行时（WebSocket 连接手机端远程对话）
     pub relay_runtime: Arc<RelayRuntime>,
@@ -185,8 +221,73 @@ impl AppState {
     /// 构建 AppState
     pub fn new(db: DbPool, data_dir: std::path::PathBuf, resource_dir: std::path::PathBuf) -> Self {
         let db = Arc::new(db);
+        let channel_runtime = Arc::new(crab_channels::ChannelRuntime::new(db.clone()));
         let skin_manager = Arc::new(crab_skin::SkinManager::new(data_dir.join("skin")));
 
+        // 工具结果二进制落盘目录（data/mcp/content/<serverId>/）文件单调增长，
+        // 启动时后台清理修改时间早于 7 天的文件及清空后的 server 目录
+        {
+            let content_dir = data_dir.join("mcp").join("content");
+            tauri::async_runtime::spawn(async move {
+                let cutoff =
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 24 * 60 * 60);
+                let mut removed = 0usize;
+                if let Ok(entries) = std::fs::read_dir(&content_dir) {
+                    for server_dir in entries.flatten() {
+                        if let Ok(files) = std::fs::read_dir(server_dir.path()) {
+                            for file in files.flatten() {
+                                let path = file.path();
+                                let stale = path
+                                    .metadata()
+                                    .and_then(|m| m.modified())
+                                    .map(|m| m < cutoff)
+                                    .unwrap_or(false);
+                                if stale && std::fs::remove_file(&path).is_ok() {
+                                    removed += 1;
+                                }
+                            }
+                        }
+                        let _ = std::fs::remove_dir(server_dir.path());
+                    }
+                }
+                tracing::info!(removed, dir = %content_dir.display(), "MCP 工具内容目录清理完成");
+            });
+        }
+
+        // 启动时后台自检内置 MCP 运行时：node 存在但 npm 缺失时自动下载安装 npm
+        {
+            let runtime_dir = resource_dir.join("runtime");
+            tauri::async_runtime::spawn(async move {
+                let probe_dir = runtime_dir.clone();
+                let status = match tokio::task::spawn_blocking(move || {
+                    crab_mcp::check_runtime(&probe_dir)
+                })
+                .await
+                {
+                    Ok(status) => status,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "MCP 运行时状态检测失败");
+                        return;
+                    }
+                };
+                if status.node_version.is_some() && !status.npm_ready {
+                    tracing::info!("内置 node 运行时缺少 npm，开始自动安装");
+                    match crab_mcp::ensure_npm(&runtime_dir).await {
+                        Ok(()) => tracing::info!("MCP npm 运行时自动安装完成"),
+                        Err(e) => tracing::warn!(error = %e, "MCP npm 运行时自动安装失败"),
+                    }
+                }
+                if status.uv_version.is_none() {
+                    tracing::info!("内置 uv 运行时缺失，开始自动安装");
+                    match crab_mcp::ensure_uv(&runtime_dir).await {
+                        Ok(()) => tracing::info!("MCP uv 运行时自动安装完成"),
+                        Err(e) => tracing::warn!(error = %e, "MCP uv 运行时自动安装失败"),
+                    }
+                }
+            });
+        }
+
+        // ─── 运维模式基础设施 ───
         // 运维模式 mapper 提前构造，供 SshConnectionPool 解析 server_id → 连接信息 + 凭证
         let ops_server_mapper: Arc<dyn OpsServerMapper> =
             Arc::new(OpsServerMapperImpl::new(db.clone()));
@@ -223,7 +324,7 @@ impl AppState {
             ops_alert_analyzer.clone(),
         ));
 
-        // 运维模式：确认管理器 / 后台执行注册表 / 6 个 Handler 实现（阶段 4b1）
+        // 运维模式：确认管理器 / 后台执行注册表 / 5 个 Handler 实现
         let ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper> =
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
         let ops_confirm_manager =
@@ -302,20 +403,24 @@ impl AppState {
 
         Self {
             app_metadata_mapper: Arc::new(AppMetadataMapperImpl::new(db.clone())),
+            channel_mapper: Arc::new(ChannelMapperImpl::new(db.clone())),
             entities_vec_mapper: Arc::new(EntitiesVecMapperImpl::new(db.clone())),
             event_record_mapper,
             kg_entities_mapper: Arc::new(KgEntitiesMapperImpl::new(db.clone())),
             kg_entity_content_mapper: Arc::new(KgEntityContentMapperImpl::new(db.clone())),
             kg_relations_mapper: Arc::new(KgRelationsMapperImpl::new(db.clone())),
+            mcp_server_mapper: Arc::new(McpServerMapperImpl::new(db.clone())),
             quest_info_mapper: Arc::new(QuestInfoMapperImpl::new(db.clone())),
             raw_memory_mapper: Arc::new(RawMemoryMapperImpl::new(db.clone())),
             schedule_task_mapper: Arc::new(ScheduleTaskMapperImpl::new(db.clone())),
+            secret_key_mapper: Arc::new(SecretKeyMapperImpl::new(db.clone())),
+            script_exec_record_mapper: Arc::new(ScriptExecRecordMapperImpl::new(db.clone())),
             short_term_memory_mapper: Arc::new(ShortTermMemoryMapperImpl::new(db.clone())),
-            sub_agent_mapper: Arc::new(SubAgentMapperImpl::new(db.clone())),
             skill_mapper: Arc::new(SkillMapperImpl::new(db.clone())),
             skill_resource_mapper: Arc::new(SkillResourceMapperImpl::new(db.clone())),
             skill_vec_mapper: Arc::new(SkillVecMapperImpl::new(db.clone())),
             system_config_mapper,
+            todo_item_mapper: Arc::new(TodoItemMapperImpl::new(db.clone())),
 
             ops_server_mapper,
             ops_server_metric_mapper,
@@ -338,18 +443,39 @@ impl AppState {
             ops_metric_aggregator,
             ops_prediction_engine,
             ops_report_engine,
-
-            db,
-            data_dir: data_dir.clone(),
-            resource_dir,
-            chat_stop_flags,
-            system_config_cache: Arc::new(Mutex::new(HashMap::new())),
             ssh_connection_pool,
             ops_metric_collector,
             ops_alert_analyzer,
+
+            weixin_qr_login_manager: WeixinQrLoginManager::new(db.clone()),
+            db,
+            data_dir: data_dir.clone(),
+            resource_dir: resource_dir.clone(),
+            chat_stop_flags,
+            system_config_cache: Arc::new(Mutex::new(HashMap::new())),
+            shell_session_pool: Arc::new(ShellSessionPool::new().with_resource_dir(resource_dir.clone())),
+            channel_runtime,
             chat_agent_registry,
+            sub_agent_store: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            computer_use_handler: {
+                #[cfg(target_os = "windows")]
+                { Some(Arc::new(crate::computer_use::WindowsComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
+                #[cfg(target_os = "macos")]
+                { Some(Arc::new(crate::computer_use::MacComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
+                #[cfg(target_os = "linux")]
+                { Some(Arc::new(crate::computer_use::LinuxComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
+                #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+                { None }
+            },
             schedule_engine: Arc::new(ScheduleEngine::new()),
             skin_manager,
+            mcp_runtime: Arc::new(crab_mcp::McpRuntime::with_config(
+                crab_mcp::McpRuntimeConfig {
+                    oauth_credential_dir: Some(data_dir.join("mcp").join("oauth")),
+                    tool_content_dir: Some(data_dir.join("mcp").join("content")),
+                    runtime_dir: Some(resource_dir.join("runtime")),
+                },
+            )),
             relay_runtime: Arc::new(RelayRuntime::new()),
             update_status: Arc::new(Mutex::new(crate::updater::UpdateStatus::Idle)),
         }
@@ -402,19 +528,66 @@ impl AppState {
             event_record_mapper: self.event_record_mapper.clone(),
             short_term_memory_mapper: self.short_term_memory_mapper.clone(),
             schedule_task_mapper: self.schedule_task_mapper.clone(),
-            sub_agent_mapper: self.sub_agent_mapper.clone(),
+            todo_item_mapper: self.todo_item_mapper.clone(),
             skill_mapper: self.skill_mapper.clone(),
             skill_resource_mapper: self.skill_resource_mapper.clone(),
             skill_vec_mapper: self.skill_vec_mapper.clone(),
+            secret_key_mapper: self.secret_key_mapper.clone(),
+            script_exec_record_mapper: self.script_exec_record_mapper.clone(),
+            shell_session_pool: self.shell_session_pool.clone(),
+            channel_runtime: self.channel_runtime.clone(),
+            mcp_runtime: self.mcp_runtime.clone(),
+            mcp_server_mapper: self.mcp_server_mapper.clone(),
             quest_info_mapper: self.quest_info_mapper.clone(),
             skin_manager: self.skin_manager.clone(),
             chat_stop_flags: self.chat_stop_flags.clone(),
             chat_agent_registry: self.chat_agent_registry.clone(),
             ops_handlers: self.ops_handlers.clone(),
             ops_chat_session_mapper: self.ops_chat_session_mapper.clone(),
+            sub_agent_store: self.sub_agent_store.clone(),
+            computer_use_handler: self.computer_use_handler.clone(),
             data_dir: self.data_dir.clone(),
             resource_dir: self.resource_dir.clone(),
+            schedule_engine: self.schedule_engine.clone(),
         }
     }
 }
 
+/// MCP 运行时事件桥接：OAuth 授权链接自动打开浏览器并通知前端，工具变更通知前端刷新
+pub struct McpEventBridge {
+    app_handle: tauri::AppHandle,
+}
+
+impl McpEventBridge {
+    pub fn new(app_handle: tauri::AppHandle) -> Self {
+        Self { app_handle }
+    }
+}
+
+impl crab_mcp::McpEventHandler for McpEventBridge {
+    fn on_oauth_authorize_url(&self, server_id: &str, url: &str) {
+        use tauri::Emitter;
+        use tauri_plugin_opener::OpenerExt;
+
+        if let Err(e) = self.app_handle.opener().open_url(url, None::<&str>) {
+            tracing::warn!(server_id, error = %e, "自动打开 OAuth 授权链接失败");
+        }
+        if let Err(e) = self.app_handle.emit(
+            "mcp-oauth-authorize",
+            serde_json::json!({"serverId": server_id, "url": url}),
+        ) {
+            tracing::warn!(server_id, error = %e, "MCP OAuth 事件推送失败");
+        }
+    }
+
+    fn on_tools_changed(&self, server_id: &str) {
+        use tauri::Emitter;
+
+        if let Err(e) = self
+            .app_handle
+            .emit("mcp-tools-changed", serde_json::json!({"serverId": server_id}))
+        {
+            tracing::warn!(server_id, error = %e, "MCP 工具变更事件推送失败");
+        }
+    }
+}

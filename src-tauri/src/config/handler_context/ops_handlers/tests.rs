@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -72,7 +72,6 @@ const OPS_DDL: &str = r#"
     );
     CREATE TABLE IF NOT EXISTS `event_record` (
         `id` VARCHAR(60) PRIMARY KEY,
-        `agent_id` VARCHAR(60) NOT NULL DEFAULT 'default',
         `event_type` VARCHAR(60) NOT NULL,
         `agent_type` VARCHAR(30) NOT NULL DEFAULT 'main',
         `conversation_id` VARCHAR(60),
@@ -80,7 +79,6 @@ const OPS_DDL: &str = r#"
         `visibility` VARCHAR(30),
         `payload` TEXT,
         `sequence_no` INTEGER DEFAULT 0,
-        `workspace_id` VARCHAR(60),
         `quest_id` VARCHAR(60),
         `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
     );

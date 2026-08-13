@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ocean-blue",
   "name": "晴空蓝",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Person-AI",
   "description": "清爽明亮的海洋蓝主题，浅色底搭配通透蓝色主色",
   "tags": ["浅色", "蓝色", "清爽"],
@@ -31,7 +31,6 @@
     "--el-border-color-lighter": "rgba(28, 43, 58, 0.04)",
     "--el-border-radius-base": "14px",
     "--el-border-radius-round": "999px",
-    "--el-box-shadow": "0 18px 42px rgba(28, 43, 58, 0.10), 0 2px 8px rgba(28, 43, 58, 0.05)",
     "--el-mask-color": "rgba(30, 45, 62, 0.18)",
     "--app-text": "#1c2b3a",
     "--app-text-rgb": "28, 43, 58",
@@ -39,13 +38,9 @@
     "--app-bg-rgb": "242, 247, 253",
     "--app-bg-page": "#e3eef9",
     "--app-bg-muted": "#eef4fb",
-    "--app-bg-muted-rgb": "238, 244, 251",
     "--app-bg-hover": "#eaf1f9",
     "--app-bg-fill": "#e6eef8",
-    "--app-overlay-rgb": "240, 246, 252",
-    "--app-overlay-solid": "#f0f6fc",
     "--app-fill-rgb": "238, 244, 251",
-    "--app-fill-2-rgb": "228, 238, 248",
     "--app-divider": "#e8f0f7",
     "--app-line": "#dfeaf4",
     "--app-line-dark": "#d8e5f2",
@@ -53,7 +48,6 @@
     "--app-primary-rgb": "22, 119, 255",
     "--app-accent": "#1677ff",
     "--app-accent-rgb": "22, 119, 255",
-    "--app-accent-dark": "#0f63d8",
-    "--app-accent-pale-rgb": "224, 239, 255"
+    "--app-accent-dark": "#0f63d8"
   }
 }

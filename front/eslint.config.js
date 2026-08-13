@@ -61,6 +61,7 @@ export default [
             '.local',
             '/bin',
             'Dockerfile',
+            'src/mock',
         ],
     }
 ]

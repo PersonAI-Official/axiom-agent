@@ -49,7 +49,6 @@ pub(super) fn parse_timestamp_millis(s: Option<&str>) -> i64 {
 // ==================== MemoryGraphHandler ====================
 
 pub(super) struct TauriMemoryGraphHandler {
-    pub(super) agent_id: String,
     pub(super) kg_entities_mapper: Arc<dyn KgEntitiesMapper>,
     pub(super) kg_entity_content_mapper: Arc<dyn KgEntityContentMapper>,
     pub(super) kg_relations_mapper: Arc<dyn KgRelationsMapper>,
@@ -124,7 +123,6 @@ impl TauriMemoryGraphHandler {
         let now = Utc::now().to_rfc3339();
         let po = KgEntityPo {
             id: id.clone(),
-            agent_id: self.agent_id.clone(),
             label: node.name.clone(),
             description,
             r#type: Some(node.r#type.clone()),
@@ -146,7 +144,6 @@ impl TauriMemoryGraphHandler {
         } else {
             Some(KgEntityContentPo {
                 id: id.clone(),
-                agent_id: self.agent_id.clone(),
                 content: Some(content_clone),
                 create_time: None,
                 update_time: None,
@@ -156,16 +153,14 @@ impl TauriMemoryGraphHandler {
     }
 
     fn list_child_nodes(&self, parent_id: &str, limit: usize) -> Vec<GraphNodeVo> {
-        let _count = block_on_async(self.kg_relations_mapper.count_child_nodes(&self.agent_id, parent_id))
-            .unwrap_or(0);
         let relations = block_on_async(
-            self.kg_relations_mapper.select_child_nodes(&self.agent_id, parent_id, limit as i64, 0),
+            self.kg_relations_mapper.select_child_nodes(parent_id, limit as i64, 0),
         ).unwrap_or_default();
         relations
             .into_iter()
             .filter_map(|r| {
                 let entity = block_on_async(
-                    self.kg_entities_mapper.get_by_id(&self.agent_id, &r.target_id),
+                    self.kg_entities_mapper.get_by_id(&r.target_id),
                 )
                 .ok()??;
                 if !Self::entity_visible(&entity, None, false) {
@@ -180,14 +175,13 @@ impl TauriMemoryGraphHandler {
         let mut neighbor_ids = Vec::new();
         for hit_id in &hit_ids {
             let parent = block_on_async(
-                self.kg_relations_mapper.select_parent_relation(&self.agent_id, hit_id),
+                self.kg_relations_mapper.select_parent_relation(hit_id),
             )
             .ok()
             .flatten();
             let Some(parent) = parent else { continue };
             let siblings = block_on_async(
                 self.kg_relations_mapper.select_child_nodes(
-                    &self.agent_id,
                     &parent.source_id,
                     NEIGHBOR_SIBLING_FETCH_LIMIT,
                     0,
@@ -199,16 +193,76 @@ impl TauriMemoryGraphHandler {
         }
         merge_with_neighbors(&hit_ids, &neighbor_ids)
     }
+
+    /// 节点存在且未被逻辑删除时返回 true
+    fn node_live(&self, id: &str) -> bool {
+        matches!(
+            block_on_async(self.kg_entities_mapper.get_by_id(id)),
+            Ok(Some(e)) if e.deleted_at.is_none()
+        )
+    }
+
+    /// 收集指定节点的子树 ID 集合（含自身），沿出边逐层下钻
+    fn collect_subtree_ids(&self, root_id: &str) -> std::collections::HashSet<String> {
+        let mut visited = std::collections::HashSet::new();
+        let mut queue = vec![root_id.to_string()];
+        while let Some(current) = queue.pop() {
+            if !visited.insert(current.clone()) {
+                continue;
+            }
+            let children = block_on_async(
+                self.kg_relations_mapper.select_child_nodes(
+                    &current,
+                    NEIGHBOR_SIBLING_FETCH_LIMIT,
+                    0,
+                ),
+            )
+            .unwrap_or_default();
+            for child in children {
+                if !visited.contains(&child.target_id) {
+                    queue.push(child.target_id);
+                }
+            }
+        }
+        visited
+    }
 }
 
 impl MemoryGraphHandler for TauriMemoryGraphHandler {
     fn add_node(&self, node: GraphNodeSaveDto) -> String {
+        let parent_id = node.parent_id.clone().filter(|p| !p.is_empty());
+        if let Some(parent_id) = &parent_id {
+            if !self.node_live(parent_id) {
+                tracing::error!("图谱节点写入失败：父节点不存在或已删除: parent_id={}", parent_id);
+                return String::new();
+            }
+        }
         let (po, content_po) = self.build_new_node_po(&node);
         let id = po.id.clone();
-        if let Some(content_po) = content_po {
-            let _ = block_on_async(self.kg_entity_content_mapper.insert(&content_po));
+        // 先写实体再写内容：kg_entity_content 有指向 kg_entities 的外键，
+        // 顺序颠倒会触发 FOREIGN KEY constraint failed（rusqlite 默认启用外键）
+        if let Err(e) = block_on_async(self.kg_entities_mapper.insert(&po)) {
+            tracing::error!("图谱节点写入失败: id={}, 错误: {}", id, e);
+            return String::new();
         }
-        let _ = block_on_async(self.kg_entities_mapper.insert(&po));
+        if let Some(content_po) = content_po {
+            if let Err(e) = block_on_async(self.kg_entity_content_mapper.insert(&content_po)) {
+                tracing::error!("图谱节点内容写入失败: id={}, 错误: {}", id, e);
+            }
+        }
+        if let Some(parent_id) = parent_id {
+            let edge = KgRelationPo {
+                id: uuid::Uuid::new_v4().to_string(),
+                source_id: parent_id,
+                target_id: id.clone(),
+                relation_label: INCLUDE_RELATION_LABEL.to_string(),
+                path: None,
+                create_time: None,
+            };
+            if let Err(e) = block_on_async(self.kg_relations_mapper.insert(&edge)) {
+                tracing::error!("图谱父边写入失败: node_id={}, 错误: {}", id, e);
+            }
+        }
         id
     }
 
@@ -217,7 +271,7 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             tracing::error!("固定骨架节点禁止更新: id={}", id);
             return false;
         }
-        let existing = block_on_async(self.kg_entities_mapper.get_by_id(&self.agent_id, id));
+        let existing = block_on_async(self.kg_entities_mapper.get_by_id(id));
         let mut po = match existing {
             Ok(Some(p)) => p,
             _ => return false,
@@ -229,12 +283,13 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             po.description = Some(desc.clone());
             let content_po = KgEntityContentPo {
                 id: id.to_string(),
-                agent_id: self.agent_id.clone(),
                 content: Some(desc),
                 create_time: None,
                 update_time: None,
             };
-            let _ = block_on_async(self.kg_entity_content_mapper.update(&content_po));
+            if let Err(e) = block_on_async(self.kg_entity_content_mapper.update(&content_po)) {
+                tracing::error!("图谱节点内容更新失败: id={}, 错误: {}", id, e);
+            }
         }
         if let Some(t) = dto.r#type {
             po.r#type = Some(t);
@@ -260,8 +315,8 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             tracing::error!("固定骨架节点禁止删除: id={}", id);
             return false;
         }
-        block_on_async(self.kg_entities_mapper.delete(&self.agent_id, id)).is_ok()
-            && block_on_async(self.kg_entity_content_mapper.delete(&self.agent_id, id)).is_ok()
+        block_on_async(self.kg_entities_mapper.delete(id)).is_ok()
+            && block_on_async(self.kg_entity_content_mapper.delete(id)).is_ok()
     }
 
     fn logic_delete_node(&self, id: &str) -> bool {
@@ -270,20 +325,56 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             return false;
         }
         let now = Utc::now().to_rfc3339();
-        block_on_async(self.kg_entities_mapper.logic_delete(&self.agent_id, id, &now))
-            .unwrap_or(false)
+        let deleted = block_on_async(self.kg_entities_mapper.logic_delete(id, &now))
+            .unwrap_or(false);
+        if !deleted {
+            return false;
+        }
+        // 接续替代链：若被删节点是某个「替代」边的新节点，恢复旧节点的有效期，
+        // 避免旧节点永远失效却没有有效替代者
+        let edges = block_on_async(
+            self.kg_relations_mapper.select_by_node_id(id),
+        )
+        .unwrap_or_default();
+        for edge in edges {
+            if edge.source_id != id || edge.relation_label != SUPERSEDE_RELATION_LABEL {
+                continue;
+            }
+            let restored = block_on_async(
+                self.kg_entities_mapper.restore_validity(&edge.target_id, &now),
+            )
+            .unwrap_or(false);
+            if restored {
+                tracing::info!(
+                    "替代链接续：删除节点 {} 后恢复旧节点 {} 的有效期",
+                    id,
+                    edge.target_id
+                );
+            }
+        }
+        true
     }
 
     fn supersede_node(&self, old_id: &str, node: GraphNodeSaveDto) -> std::result::Result<String, String> {
         if is_fixed_node_id(old_id) {
             return Err(format!("固定骨架节点禁止替代: id={}", old_id));
         }
-        let old = block_on_async(self.kg_entities_mapper.get_by_id(&self.agent_id, old_id))
+        let old = block_on_async(self.kg_entities_mapper.get_by_id(old_id))
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("旧节点不存在: id={}", old_id))?;
         let mut node = node;
         if node.r#type.is_empty() {
             node.r#type = old.r#type.clone().unwrap_or_default();
+        }
+        // 未显式给出新内容时继承旧节点的完整内容，避免替代后原文丢失
+        if node.content.is_empty() {
+            node.content = block_on_async(
+                self.kg_entity_content_mapper.get_by_id(old_id),
+            )
+            .ok()
+            .flatten()
+            .and_then(|c| c.content)
+            .unwrap_or_default();
         }
         let (new_po, content_po) = self.build_new_node_po(&node);
         let new_id = new_po.id.clone();
@@ -291,14 +382,13 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
 
         let mut edges = Vec::new();
         let parent = block_on_async(
-            self.kg_relations_mapper.select_parent_relation(&self.agent_id, old_id),
+            self.kg_relations_mapper.select_parent_relation(old_id),
         )
         .ok()
         .flatten();
         if let Some(parent) = parent {
             edges.push(KgRelationPo {
                 id: uuid::Uuid::new_v4().to_string(),
-                agent_id: self.agent_id.clone(),
                 source_id: parent.source_id,
                 target_id: new_id.clone(),
                 relation_label: INCLUDE_RELATION_LABEL.to_string(),
@@ -308,7 +398,6 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
         }
         edges.push(KgRelationPo {
             id: uuid::Uuid::new_v4().to_string(),
-            agent_id: self.agent_id.clone(),
             source_id: new_id.clone(),
             target_id: old_id.to_string(),
             relation_label: SUPERSEDE_RELATION_LABEL.to_string(),
@@ -317,7 +406,6 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
         });
 
         block_on_async(self.kg_entities_mapper.supersede(
-            &self.agent_id,
             old_id,
             &now,
             &new_po,
@@ -330,7 +418,7 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
 
     fn near_duplicates(&self, node_id: &str, max_distance: f64) -> Vec<GraphNearDuplicateVo> {
         let entity = match block_on_async(
-            self.kg_entities_mapper.get_by_id(&self.agent_id, node_id),
+            self.kg_entities_mapper.get_by_id(node_id),
         ) {
             Ok(Some(e)) => e,
             _ => return Vec::new(),
@@ -344,14 +432,13 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             return Vec::new();
         }
         let parent = block_on_async(
-            self.kg_relations_mapper.select_parent_relation(&self.agent_id, node_id),
+            self.kg_relations_mapper.select_parent_relation(node_id),
         )
         .ok()
         .flatten();
         let Some(parent) = parent else { return Vec::new() };
         let siblings = block_on_async(
             self.kg_relations_mapper.select_child_nodes(
-                &self.agent_id,
                 &parent.source_id,
                 NEIGHBOR_SIBLING_FETCH_LIMIT,
                 0,
@@ -365,7 +452,7 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
                 continue;
             }
             let other = block_on_async(
-                self.kg_entities_mapper.get_by_id(&self.agent_id, &sibling.target_id),
+                self.kg_entities_mapper.get_by_id(&sibling.target_id),
             );
             let Ok(Some(other)) = other else { continue };
             if !Self::entity_visible(&other, None, false) {
@@ -389,11 +476,11 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
     }
 
     fn get_node_by_id(&self, id: &str) -> Option<GraphNodeVo> {
-        let entity = block_on_async(self.kg_entities_mapper.get_by_id(&self.agent_id, id)).ok()??;
+        let entity = block_on_async(self.kg_entities_mapper.get_by_id(id)).ok()??;
         if entity.deleted_at.is_some() {
             return None;
         }
-        let content = block_on_async(self.kg_entity_content_mapper.get_by_id(&self.agent_id, id))
+        let content = block_on_async(self.kg_entity_content_mapper.get_by_id(id))
             .ok()
             .flatten()
             .and_then(|c| c.content)
@@ -409,7 +496,8 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             }),
             r#type: entity.r#type.unwrap_or_default(),
             source_ref: entity.source_ref,
-            attributes: entity.attributes,
+            valid_from: entity.valid_from,
+            valid_to: entity.valid_to,
         })
     }
 
@@ -421,13 +509,26 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
         if let Some(q) = &query.query {
             let limit = query.limit.unwrap_or(10) as i64;
             let fetch = limit.saturating_mul(3).max(limit);
-            let fts_entities = block_on_async(
-                self.kg_entities_mapper.search_fts(&self.agent_id, q, fetch, &filter),
-            )
-            .unwrap_or_default();
+            // 传入 parentNodeId 时把检索范围限定在该节点的子树内
+            let scope = query
+                .parent_id
+                .as_deref()
+                .map(|pid| self.collect_subtree_ids(pid));
+            let fts_entities = match &scope {
+                Some(ids) => block_on_async(self.kg_entities_mapper.search_fts_in_scope(
+                    q,
+                    &ids.iter().cloned().collect::<Vec<_>>(),
+                    fetch,
+                ))
+                .unwrap_or_default(),
+                None => block_on_async(
+                    self.kg_entities_mapper.search_fts(q, fetch, &filter),
+                )
+                .unwrap_or_default(),
+            };
             let vec_results = match (&query.query_embedding, &self.entities_vec_mapper) {
                 (Some(embedding), Some(vec_mapper)) => match block_on_async(
-                    vec_mapper.knn_search(&self.agent_id, embedding, fetch),
+                    vec_mapper.knn_search(embedding, fetch),
                 ) {
                     Ok(results) => results,
                     Err(e) => {
@@ -441,6 +542,16 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             let mut candidates: std::collections::HashMap<String, RankCandidate> =
                 std::collections::HashMap::new();
             for e in fts_entities {
+                // search_fts_in_scope 不支持 as_of 过滤，子树检索时在此补齐可见性判断
+                if scope.is_some()
+                    && !Self::entity_visible(
+                        &e,
+                        filter.as_of.as_deref(),
+                        filter.include_expired,
+                    )
+                {
+                    continue;
+                }
                 let text = e.fts_content.clone().unwrap_or_else(|| {
                     build_fts_content(&e.label, e.description.as_deref(), e.attributes.as_deref())
                 });
@@ -455,15 +566,19 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
                     },
                 );
             }
-            let id_prefix = format!("{}:", self.agent_id);
             for r in vec_results {
-                let entity_id = r.id.strip_prefix(&id_prefix).unwrap_or(&r.id).to_string();
+                let entity_id = r.id.clone();
+                if let Some(ids) = &scope {
+                    if !ids.contains(&entity_id) {
+                        continue;
+                    }
+                }
                 if let Some(entry) = candidates.get_mut(&entity_id) {
                     entry.vector_distance = Some(r.distance);
                     continue;
                 }
                 let entity = block_on_async(
-                    self.kg_entities_mapper.get_by_id(&self.agent_id, &entity_id),
+                    self.kg_entities_mapper.get_by_id(&entity_id),
                 );
                 if let Ok(Some(e)) = entity {
                     if !Self::entity_visible(
@@ -502,11 +617,10 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             }
             {
                 let mapper = self.kg_entities_mapper.clone();
-                let agent_id = self.agent_id.clone();
                 let hit_ids = ranked_ids.clone();
                 tokio::spawn(async move {
                     let now = Utc::now().to_rfc3339();
-                    if let Err(e) = mapper.record_access(&agent_id, &hit_ids, &now).await {
+                    if let Err(e) = mapper.record_access(&hit_ids, &now).await {
                         tracing::warn!("检索命中强化失败: {}", e);
                     }
                 });
@@ -524,7 +638,7 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             self.list_child_nodes(parent_id, query.limit.unwrap_or(20))
         } else {
             let entities = block_on_async(
-                self.kg_entities_mapper.select_by_agent_id(&self.agent_id, &filter),
+                self.kg_entities_mapper.select_all(&filter),
             )
             .unwrap_or_default();
             entities.into_iter().filter_map(|e| self.get_node_by_id(&e.id)).collect()
@@ -532,22 +646,60 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
     }
 
     fn add_edge(&self, edge: GraphEdgeSaveDto) -> String {
+        // kg_relations 表无外键约束，写入前必须校验两端节点，防止产生孤儿边
+        for node_id in [&edge.source_id, &edge.target_id] {
+            if !self.node_live(node_id) {
+                tracing::error!("图谱边写入失败：节点不存在或已删除: id={}", node_id);
+                return String::new();
+            }
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let po = KgRelationPo {
             id: id.clone(),
-            agent_id: self.agent_id.clone(),
             source_id: edge.source_id,
             target_id: edge.target_id,
             relation_label: edge.relation_label,
             path: None,
             create_time: None,
         };
-        let _ = block_on_async(self.kg_relations_mapper.insert(&po));
+        if let Err(e) = block_on_async(self.kg_relations_mapper.insert(&po)) {
+            tracing::error!("图谱边写入失败: id={}, 错误: {}", id, e);
+            return String::new();
+        }
         id
     }
 
     fn delete_edge(&self, id: &str) -> bool {
         block_on_async(self.kg_relations_mapper.delete(id)).is_ok()
+    }
+
+    fn get_node_edges(&self, node_id: &str) -> Vec<GraphEdgeVo> {
+        block_on_async(self.kg_relations_mapper.select_by_node_id(node_id))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| GraphEdgeVo {
+                id: r.id,
+                source_id: r.source_id,
+                target_id: r.target_id,
+                relation_label: r.relation_label,
+            })
+            .collect()
+    }
+
+    fn query_edges(&self, relation_label: &str, limit: Option<usize>) -> Vec<GraphEdgeVo> {
+        block_on_async(self.kg_relations_mapper.select_by_relation_label(
+            relation_label,
+            limit.unwrap_or(50) as i64,
+        ))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| GraphEdgeVo {
+            id: r.id,
+            source_id: r.source_id,
+            target_id: r.target_id,
+            relation_label: r.relation_label,
+        })
+        .collect()
     }
 }
 
@@ -624,14 +776,12 @@ fn raw_po_to_vo(r: RawMemoryPo) -> OriChatRecordVo {
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(Utc::now),
         sequence_no: r.sequence_no as i64,
-        workspace_id: r.workspace_id,
+        workspace_id: None,
         quest_id: r.quest_id,
     }
 }
 
 pub(super) struct TauriMemoryOriHandler {
-    pub(super) agent_id: String,
-    pub(super) workspace_id: String,
     pub(super) quest_id: String,
     pub(super) raw_memory_mapper: Arc<dyn RawMemoryMapper>,
     pub(super) event_record_mapper: Arc<dyn EventRecordMapper>,
@@ -642,7 +792,7 @@ impl MemoryOriHandler for TauriMemoryOriHandler {
         let id = uuid::Uuid::new_v4().to_string();
         let po = RawMemoryPo {
             id: id.clone(),
-            agent_id: self.agent_id.clone(),
+            upload_file_content: None,
             role: request.role,
             content: Some(request.content),
             agent_type: request.agent_type,
@@ -652,7 +802,6 @@ impl MemoryOriHandler for TauriMemoryOriHandler {
             output_token: request.output_token.unwrap_or(0),
             is_summary: 0,
             sequence_no: request.sequence_no,
-            workspace_id: request.workspace_id.or(Some(self.workspace_id.clone())),
             quest_id: request.quest_id.or(Some(self.quest_id.clone())),
             create_time: Some(request.create_time.to_rfc3339()),
         };
@@ -667,12 +816,17 @@ impl MemoryOriHandler for TauriMemoryOriHandler {
         true
     }
 
-    fn get_by_id(&self, _id: &str) -> Option<OriChatRecordVo> {
-        None
+    fn get_by_id(&self, id: &str) -> Option<OriChatRecordVo> {
+        let records = block_on_async(
+            self.raw_memory_mapper
+                .select_by_ids(&[id.to_string()]),
+        )
+        .unwrap_or_default();
+        records.into_iter().next().map(raw_po_to_vo)
     }
 
     fn get_by_ids(&self, ids: &[String]) -> Vec<OriChatRecordVo> {
-        let records = block_on_async(self.raw_memory_mapper.select_by_ids(&self.agent_id, ids))
+        let records = block_on_async(self.raw_memory_mapper.select_by_ids(ids))
             .unwrap_or_default();
         records.into_iter().map(raw_po_to_vo).collect()
     }
@@ -689,7 +843,7 @@ impl MemoryOriHandler for TauriMemoryOriHandler {
     fn get_not_summary_records(&self, agent_type: &str) -> Vec<OriChatRecordVo> {
         let records = block_on_async(
             self.raw_memory_mapper
-                .select_not_summary(&self.agent_id, agent_type, 1000),
+                .select_not_summary(agent_type, 1000),
         )
         .unwrap_or_default();
         records.into_iter().map(raw_po_to_vo).collect()
@@ -705,7 +859,6 @@ impl MemoryOriHandler for TauriMemoryOriHandler {
         let id = uuid::Uuid::new_v4().to_string();
         let po = EventRecordPo {
             id: id.clone(),
-            agent_id: self.agent_id.clone(),
             event_type: request.event_type,
             agent_type: request.agent_type,
             conversation_id: Some(request.conversation_id),
@@ -713,7 +866,6 @@ impl MemoryOriHandler for TauriMemoryOriHandler {
             visibility: request.visibility,
             payload: Some(request.payload),
             sequence_no: request.sequence_no,
-            workspace_id: request.workspace_id.or(Some(self.workspace_id.clone())),
             quest_id: request.quest_id.or(Some(self.quest_id.clone())),
             create_time: Some(request.create_time.to_rfc3339()),
         };
@@ -732,7 +884,6 @@ impl MemoryOriHandler for TauriMemoryOriHandler {
 // ==================== MemoryShortHandler ====================
 
 pub(super) struct TauriMemoryShortHandler {
-    pub(super) agent_id: String,
     pub(super) quest_id: String,
     pub(super) short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
 }
@@ -740,12 +891,11 @@ pub(super) struct TauriMemoryShortHandler {
 impl MemoryShortHandler for TauriMemoryShortHandler {
     fn get_short_term_memory_list(&self, agent_type: Option<&str>) -> Vec<ShortChatRecordVo> {
         // 按 quest 隔离短期记忆，避免串入其他任务的历史记录；
-        // quest_id 为空（如定时任务场景）时回退到按 agent 查询
+        // quest_id 为空（如定时任务场景）时回退到全量最近记录
         let query_result = if self.quest_id.is_empty() {
-            block_on_async(self.short_term_memory_mapper.select_by_agent_id(&self.agent_id, 100))
+            block_on_async(self.short_term_memory_mapper.select_recent(100))
         } else {
-            block_on_async(self.short_term_memory_mapper.select_by_agent_id_and_quest_id(
-                &self.agent_id,
+            block_on_async(self.short_term_memory_mapper.select_by_quest_id(
                 &self.quest_id,
                 100,
             ))
@@ -770,7 +920,7 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
                     .map(|dt| dt.with_timezone(&Utc))
                     .unwrap_or_else(Utc::now),
                 sequence_no: r.sequence_no as i64,
-                workspace_id: r.workspace_id,
+                workspace_id: None,
                 quest_id: r.quest_id,
             })
             .collect()
@@ -780,7 +930,7 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
         for dto in dtos {
             let po = ShortTermMemoryPo {
                 id: uuid::Uuid::new_v4().to_string(),
-                agent_id: self.agent_id.clone(),
+                upload_file_content: None,
                 role: dto.role.clone(),
                 content: Some(dto.content.clone()),
                 agent_type: dto.agent_type.clone(),
@@ -789,8 +939,8 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
                 input_token: dto.input_token.map(|v| v as i32).unwrap_or(0),
                 cached_input_token: dto.cached_input_token.map(|v| v as i32).unwrap_or(0),
                 output_token: dto.output_token.map(|v| v as i32).unwrap_or(0),
+                answer_score: None,
                 sequence_no: dto.sequence_no as i32,
-                workspace_id: dto.workspace_id.clone(),
                 quest_id: dto.quest_id.clone(),
                 create_time: Some(dto.create_time.to_rfc3339()),
             };
@@ -800,7 +950,7 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
 
     fn delete_sub_agent_memory(&self) {
         let _ = block_on_async(
-            self.short_term_memory_mapper.delete_sub_agent_memory(&self.agent_id, "main"),
+            self.short_term_memory_mapper.delete_sub_agent_memory("main"),
         );
     }
 
@@ -808,46 +958,160 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
         // 压缩回写前的整批删除必须按 quest 限定范围，否则会误删其他任务的短期记忆
         if self.quest_id.is_empty() {
             let _ = block_on_async(
-                self.short_term_memory_mapper.delete_sub_agent_memory(&self.agent_id, agent_type),
+                self.short_term_memory_mapper.delete_sub_agent_memory(agent_type),
             );
         } else {
             let _ = block_on_async(self.short_term_memory_mapper.delete_by_agent_type_and_quest_id(
-                &self.agent_id,
                 agent_type,
                 &self.quest_id,
             ));
         }
     }
+}
 
-    fn replace_short_term_memory(&self, agent_type: &str, dtos: &[ShortChatRecordSaveDto]) -> bool {
-        let quest_id = if self.quest_id.is_empty() {
-            None
-        } else {
-            Some(self.quest_id.as_str())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crab_storage::{KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl};
+
+    async fn test_handler() -> TauriMemoryGraphHandler {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.initialize(crate::run_migrations).await.unwrap();
+        TauriMemoryGraphHandler {
+            kg_entities_mapper: Arc::new(KgEntitiesMapperImpl::new(db.clone())),
+            kg_entity_content_mapper: Arc::new(KgEntityContentMapperImpl::new(db.clone())),
+            kg_relations_mapper: Arc::new(KgRelationsMapperImpl::new(db)),
+            entities_vec_mapper: None,
+            app_metadata_mapper: None,
+            embedding_model: None,
+        }
+    }
+
+    fn save_dto(name: &str, content: &str) -> GraphNodeSaveDto {
+        GraphNodeSaveDto {
+            name: name.to_string(),
+            content: content.to_string(),
+            description: None,
+            attributes: None,
+            parent_id: None,
+            r#type: "FactMemory".to_string(),
+            source_ref: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn add_edge_rejects_missing_nodes() {
+        let h = test_handler().await;
+        let edge = GraphEdgeSaveDto {
+            source_id: "ghost-1".to_string(),
+            target_id: "ghost-2".to_string(),
+            relation_label: "依赖于".to_string(),
         };
-        let pos: Vec<crab_storage::entity::ShortTermMemoryPo> = dtos
-            .iter()
-            .map(|dto| crab_storage::entity::ShortTermMemoryPo {
-                id: uuid::Uuid::new_v4().to_string(),
-                agent_id: self.agent_id.clone(),
-                role: dto.role.clone(),
-                content: Some(dto.content.clone()),
-                agent_type: dto.agent_type.clone(),
-                conversation_id: Some(dto.conversation_id.clone()),
-                parent_conversation_id: dto.parent_conversation_id.clone(),
-                input_token: dto.input_token.map(|v| v as i32).unwrap_or(0),
-                cached_input_token: dto.cached_input_token.map(|v| v as i32).unwrap_or(0),
-                output_token: dto.output_token.map(|v| v as i32).unwrap_or(0),
-                sequence_no: dto.sequence_no as i32,
-                workspace_id: dto.workspace_id.clone(),
-                quest_id: dto.quest_id.clone(),
-                create_time: Some(dto.create_time.to_rfc3339()),
-            })
-            .collect();
-        block_on_async(
-            self.short_term_memory_mapper
-                .replace_by_agent_type(&self.agent_id, quest_id, agent_type, &pos),
-        )
-        .is_ok()
+        assert!(h.add_edge(edge).is_empty(), "不存在的节点不允许建边");
+
+        let n1 = h.add_node(save_dto("节点甲", "内容甲"));
+        let n2 = h.add_node(save_dto("节点乙", "内容乙"));
+        let edge = GraphEdgeSaveDto {
+            source_id: n1.clone(),
+            target_id: n2.clone(),
+            relation_label: "依赖于".to_string(),
+        };
+        assert!(!h.add_edge(edge).is_empty(), "真实节点应允许建边");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn add_node_creates_parent_edge() {
+        let h = test_handler().await;
+        let parent = h.add_node(save_dto("父节点", "父内容"));
+        let mut child_dto = save_dto("子节点", "子内容");
+        child_dto.parent_id = Some(parent.clone());
+        let child = h.add_node(child_dto);
+        assert!(!child.is_empty());
+
+        let edges = h.get_node_edges(&child);
+        assert!(edges.iter().any(|e| e.source_id == parent
+            && e.target_id == child
+            && e.relation_label == INCLUDE_RELATION_LABEL));
+
+        let mut orphan_dto = save_dto("孤儿", "内容");
+        orphan_dto.parent_id = Some("ghost".to_string());
+        assert!(h.add_node(orphan_dto).is_empty(), "父节点不存在应拒绝写入");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn query_nodes_respects_parent_scope() {
+        let h = test_handler().await;
+        let root = h.add_node(save_dto("饮食偏好", "根"));
+        let mut child_dto = save_dto("喜欢吃西红柿", "子树内命中");
+        child_dto.parent_id = Some(root.clone());
+        let in_tree = h.add_node(child_dto);
+        let outside = h.add_node(save_dto("西红柿炒鸡蛋做法", "子树外节点"));
+
+        let dto = GraphQueryDto {
+            parent_id: Some(root.clone()),
+            query: Some("西红柿".to_string()),
+            query_embedding: None,
+            limit: None,
+            expand_neighbors: None,
+            include_expired: None,
+            as_of: None,
+        };
+        let results = h.query_nodes(&dto);
+        let ids: Vec<&str> = results.iter().map(|n| n.id.as_str()).collect();
+        assert!(ids.contains(&in_tree.as_str()), "子树内节点应命中: {:?}", ids);
+        assert!(!ids.contains(&outside.as_str()), "子树外节点应被过滤: {:?}", ids);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supersede_inherits_old_content_and_marks_expired() {
+        let h = test_handler().await;
+        let old_id = h.add_node(save_dto("用户偏好", "用户最喜欢的语言是 Rust"));
+        let new_id = h
+            .supersede_node(&old_id, save_dto("用户偏好", ""))
+            .expect("替代应成功");
+
+        let new_node = h.get_node_by_id(&new_id).expect("新节点应存在");
+        assert_eq!(new_node.content, "用户最喜欢的语言是 Rust", "未传内容时应继承旧节点内容");
+
+        let old_node = h.get_node_by_id(&old_id).expect("旧节点应保留");
+        assert!(old_node.valid_to.is_some(), "旧节点应标记失效时间");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn logic_delete_restores_superseded_old_node() {
+        let h = test_handler().await;
+        let old_id = h.add_node(save_dto("用户偏好", "旧事实"));
+        let new_id = h.supersede_node(&old_id, save_dto("用户偏好", "新事实")).unwrap();
+        assert!(h.get_node_by_id(&old_id).unwrap().valid_to.is_some());
+
+        assert!(h.logic_delete_node(&new_id), "新节点应可删除");
+        let old_node = h.get_node_by_id(&old_id).expect("旧节点应保留");
+        assert!(old_node.valid_to.is_none(), "替代者被删后旧节点应恢复有效期");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn query_edges_by_relation_label() {
+        let h = test_handler().await;
+        let n1 = h.add_node(save_dto("节点甲", "内容甲"));
+        let n2 = h.add_node(save_dto("节点乙", "内容乙"));
+        let n3 = h.add_node(save_dto("节点丙", "内容丙"));
+        h.add_edge(GraphEdgeSaveDto {
+            source_id: n1.clone(),
+            target_id: n2.clone(),
+            relation_label: "依赖于".to_string(),
+        });
+        h.add_edge(GraphEdgeSaveDto {
+            source_id: n2.clone(),
+            target_id: n3.clone(),
+            relation_label: "包含".to_string(),
+        });
+
+        let edges = h.query_edges("依赖于", None);
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].source_id, n1);
+        assert_eq!(edges[0].target_id, n2);
+
+        let node_edges = h.get_node_edges(&n2);
+        assert_eq!(node_edges.len(), 2, "节点乙应有一出一入两条边");
     }
 }

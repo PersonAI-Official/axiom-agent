@@ -1,0 +1,19 @@
+//! 短期记忆整理器
+//!
+//! 对应 Java: `agent.util.shortTermMemoryOrganizer.ShortTermMemoryOrganizer`
+//!
+//! 根据配置整理当前会话原始记录和现有短期记忆，输出整理后的结果。
+//! 同时实现 `crab_chatmodel::ContextCompressor`，可直接接入 `ChatContextManager`。
+
+pub mod config;
+pub mod compressor;
+pub mod message_utils;
+pub mod organizer;
+pub mod record;
+
+#[cfg(test)]
+pub mod tests;
+
+pub use config::ShortTermMemoryConfig;
+pub use organizer::ShortTermMemoryOrganizer;
+pub use record::{OriMemoryRecord, ShortMemoryRecord, ShortMemorySaveDto, ShortTermMemoryOrganizeResult};

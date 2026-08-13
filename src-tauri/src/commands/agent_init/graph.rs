@@ -13,11 +13,9 @@ pub async fn initialize_graph(
     now: &str,
     embedding_model: Option<&EmbeddingModel>,
 ) {
-    let agent_id = &ctx.agent_id;
-
     let root_exists = ctx
         .kg_entities_mapper
-        .get_by_id(agent_id, "0")
+        .get_by_id("0")
         .await
         .ok()
         .flatten()
@@ -28,13 +26,13 @@ pub async fn initialize_graph(
         return;
     }
 
-    tracing::info!("[init] 未检测到图谱根节点，开始执行图谱初始化 agent_id={}", agent_id);
+    tracing::info!("[init] 未检测到图谱根节点，开始执行图谱初始化");
 
     let fixed_nodes: Vec<(&str, &str, &str, &str, Option<String>)> = vec![
-        ("0", "长期记忆", "LongTermMemory", "长期记忆根节点", load_graph_node_content(ctx, "long-term-memory")),
-        ("1", "对话记录", "DialogueRecord", "对话记录固定节点", load_graph_node_content(ctx, "dialogue-record")),
-        ("2", "用户画像", "UserProfile", "用户画像固定节点", load_graph_node_content(ctx, "user-profile")),
-        ("3", "事实记忆", "FactMemory", "事实记忆固定节点（本体论构建）", load_graph_node_content(ctx, "ontology")),
+        ("0", "长期记忆", "LongTermMemory", "长期记忆根节点", None),
+        ("1", "对话记录", "DialogueRecord", "对话记录固定节点", None),
+        ("2", "用户画像", "UserProfile", "用户画像固定节点", None),
+        ("3", "事实记忆", "FactMemory", "事实记忆固定节点（本体论构建）", None),
         ("4", "经验库", "ExperienceMemory", "经验库固定节点（解决方案模式与可复用处理经验）", None),
     ];
 
@@ -45,7 +43,6 @@ pub async fn initialize_graph(
         let embedding_str = embeddings.get(i).and_then(|e| e.as_ref()).map(|v| format!("{:?}", v));
         let po = KgEntityPo {
             id: id.to_string(),
-            agent_id: agent_id.to_string(),
             label: label.to_string(),
             description: Some(desc.to_string()),
             r#type: Some(node_type.to_string()),
@@ -69,7 +66,6 @@ pub async fn initialize_graph(
         if let Some(ref content_text) = content {
             let content_po = KgEntityContentPo {
                 id: id.to_string(),
-                agent_id: agent_id.to_string(),
                 content: Some(content_text.clone()),
                 create_time: Some(now.to_string()),
                 update_time: Some(now.to_string()),
@@ -82,7 +78,6 @@ pub async fn initialize_graph(
     for (source, target) in &edges {
         let rel_po = KgRelationPo {
             id: uuid::Uuid::new_v4().to_string().replace("-", ""),
-            agent_id: agent_id.to_string(),
             source_id: source.to_string(),
             target_id: target.to_string(),
             relation_label: "包含".to_string(),
@@ -94,7 +89,7 @@ pub async fn initialize_graph(
         }
     }
 
-    tracing::info!("[init] 图谱初始化完成 agent_id={}", agent_id);
+    tracing::info!("[init] 图谱初始化完成");
 }
 
 /// 补齐缺失的固定节点（根节点已存在时调用）
@@ -103,18 +98,17 @@ async fn backfill_missing_fixed_nodes(
     now: &str,
     embedding_model: Option<&EmbeddingModel>,
 ) {
-    let agent_id = &ctx.agent_id;
     let fixed_defs: Vec<(&str, &str, &str, &str, Option<String>)> = vec![
-        ("0", "长期记忆", "LongTermMemory", "长期记忆根节点", load_graph_node_content(ctx, "long-term-memory")),
-        ("1", "对话记录", "DialogueRecord", "对话记录固定节点", load_graph_node_content(ctx, "dialogue-record")),
-        ("2", "用户画像", "UserProfile", "用户画像固定节点", load_graph_node_content(ctx, "user-profile")),
-        ("3", "事实记忆", "FactMemory", "事实记忆固定节点", load_graph_node_content(ctx, "ontology")),
+        ("0", "长期记忆", "LongTermMemory", "长期记忆根节点", None),
+        ("1", "对话记录", "DialogueRecord", "对话记录固定节点", None),
+        ("2", "用户画像", "UserProfile", "用户画像固定节点", None),
+        ("3", "事实记忆", "FactMemory", "事实记忆固定节点", None),
         ("4", "经验库", "ExperienceMemory", "经验库固定节点", None),
     ];
 
     let mut missing: Vec<(&str, &str, &str, &str, Option<String>)> = Vec::new();
     for &(id, label, node_type, desc, ref content) in &fixed_defs {
-        let exists = ctx.kg_entities_mapper.get_by_id(agent_id, id).await.ok().flatten().is_some();
+        let exists = ctx.kg_entities_mapper.get_by_id(id).await.ok().flatten().is_some();
         if !exists {
             missing.push((id, label, node_type, desc, content.clone()));
         }
@@ -131,7 +125,6 @@ async fn backfill_missing_fixed_nodes(
         let embedding_str = embeddings.get(i).and_then(|e| e.as_ref()).map(|v| format!("{:?}", v));
         let po = KgEntityPo {
             id: id.to_string(),
-            agent_id: agent_id.to_string(),
             label: label.to_string(),
             description: Some(desc.to_string()),
             r#type: Some(node_type.to_string()),
@@ -152,7 +145,6 @@ async fn backfill_missing_fixed_nodes(
             if let Some(ref content_text) = content {
                 let content_po = KgEntityContentPo {
                     id: id.to_string(),
-                    agent_id: agent_id.to_string(),
                     content: Some(content_text.clone()),
                     create_time: Some(now.to_string()),
                     update_time: Some(now.to_string()),
@@ -172,7 +164,6 @@ async fn backfill_missing_fixed_nodes(
             }
             let rel_po = KgRelationPo {
                 id: uuid::Uuid::new_v4().to_string().replace("-", ""),
-                agent_id: agent_id.to_string(),
                 source_id: source.to_string(),
                 target_id: target.to_string(),
                 relation_label: "包含".to_string(),
@@ -197,10 +188,4 @@ async fn checked_embedding_model<'a>(
             None
         }
     }
-}
-
-/// 从 `resources/graphNode/{name}.md` 加载节点内容
-fn load_graph_node_content(ctx: &AgentInitContext, name: &str) -> Option<String> {
-    let path = ctx.resource_dir.join("graphNode").join(format!("{}.md", name));
-    std::fs::read_to_string(&path).ok()
 }

@@ -17,12 +17,10 @@ pub struct ScheduleTaskPageVo {
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateScheduleTaskRequest {
-    pub agent_id: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub cron_expression: String,
     pub task_content: Option<String>,
-    pub workspace_id: Option<String>,
     pub quest_id: Option<String>,
 }
 
@@ -34,7 +32,6 @@ pub struct UpdateScheduleTaskRequest {
     pub description: Option<String>,
     pub cron_expression: String,
     pub task_content: Option<String>,
-    pub workspace_id: Option<String>,
     pub quest_id: Option<String>,
 }
 
@@ -45,15 +42,13 @@ pub async fn get_schedule_task_by_id(state: State<'_, AppState>, id: String) -> 
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn list_schedule_tasks(state: State<'_, AppState>, agent_id: Option<String>) -> Result<Res<Vec<crab_storage::ScheduleTaskPo>>, AppError> {
-    let aid = agent_id.unwrap_or_else(|| "default".into());
-    let tasks = state.schedule_task_mapper.select_by_agent_id(&aid).await?;
+pub async fn list_schedule_tasks(state: State<'_, AppState>) -> Result<Res<Vec<crab_storage::ScheduleTaskPo>>, AppError> {
+    let tasks = state.schedule_task_mapper.select_all().await?;
     Ok(Res::ok(tasks))
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn page_schedule_tasks(state: State<'_, AppState>, agent_id: Option<String>, keyword: Option<String>, page: Option<i32>, size: Option<i32>) -> Result<Res<ScheduleTaskPageVo>, AppError> {
-    let aid = agent_id.unwrap_or_else(|| "default".into());
+pub async fn page_schedule_tasks(state: State<'_, AppState>, keyword: Option<String>, page: Option<i32>, size: Option<i32>) -> Result<Res<ScheduleTaskPageVo>, AppError> {
     let page = page.unwrap_or(1);
     let size = size.unwrap_or(20);
     let kw = keyword.unwrap_or_default();
@@ -62,13 +57,13 @@ pub async fn page_schedule_tasks(state: State<'_, AppState>, agent_id: Option<St
     let limit = size as i64;
 
     let (records, total) = if kw.is_empty() {
-        let all = state.schedule_task_mapper.select_by_agent_id(&aid).await?;
+        let all = state.schedule_task_mapper.select_all().await?;
         let total = all.len() as i64;
         let records = all.into_iter().skip(offset as usize).take(limit as usize).collect();
         (records, total)
     } else {
-        let total = state.schedule_task_mapper.count_by_condition(&aid, &kw).await?;
-        let records = state.schedule_task_mapper.select_page(&aid, &kw, offset, limit).await?;
+        let total = state.schedule_task_mapper.count_by_condition(&kw).await?;
+        let records = state.schedule_task_mapper.select_page(&kw, offset, limit).await?;
         (records, total)
     };
 
@@ -81,17 +76,14 @@ pub async fn create_schedule_task(
     req: CreateScheduleTaskRequest,
 ) -> Result<Res<String>, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let agent_id = req.agent_id.unwrap_or_else(|| "default".into());
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     let po = crab_storage::ScheduleTaskPo {
         id: id.clone(),
-        agent_id,
         name: req.name,
         description: req.description,
         cron_expression: req.cron_expression.clone(),
         task_content: req.task_content,
-        workspace_id: req.workspace_id.clone(),
         quest_id: req.quest_id.clone(),
         create_time: Some(now.clone()),
         update_time: Some(now),
@@ -99,16 +91,7 @@ pub async fn create_schedule_task(
     state.schedule_task_mapper.insert(&po).await?;
 
     // 同步到调度引擎
-    let engine_task = crab_chatagent::ScheduleTask {
-        id: id.clone(),
-        cron: req.cron_expression,
-        description: po.name.clone(),
-        task_type: 2,
-        agent_id: po.agent_id,
-        workspace_id: req.workspace_id.unwrap_or_default(),
-        quest_id: req.quest_id.unwrap_or_default(),
-    };
-    state.schedule_engine.add_task(engine_task);
+    state.schedule_engine.add_task(crate::config::handler_context::schedule_po_to_engine_task(&po));
 
     Ok(Res::ok(id))
 }
@@ -119,16 +102,14 @@ pub async fn update_schedule_task(
     req: UpdateScheduleTaskRequest,
 ) -> Result<Res<bool>, AppError> {
     let existing = state.schedule_task_mapper.get_by_id(&req.id).await?.ok_or_else(|| AppError::NotFound("定时任务不存在".into()))?;
-    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     let po = crab_storage::ScheduleTaskPo {
         id: req.id.clone(),
-        agent_id: existing.agent_id,
         name: req.name,
         description: req.description,
         cron_expression: req.cron_expression.clone(),
         task_content: req.task_content,
-        workspace_id: req.workspace_id.clone().or(existing.workspace_id),
         quest_id: req.quest_id.clone().or(existing.quest_id),
         create_time: existing.create_time,
         update_time: Some(now),
@@ -137,16 +118,7 @@ pub async fn update_schedule_task(
 
     // 同步到调度引擎：先移除再添加
     state.schedule_engine.remove_task(&req.id);
-    let engine_task = crab_chatagent::ScheduleTask {
-        id: req.id.clone(),
-        cron: req.cron_expression,
-        description: po.name.clone(),
-        task_type: 2,
-        agent_id: po.agent_id,
-        workspace_id: req.workspace_id.unwrap_or_default(),
-        quest_id: req.quest_id.unwrap_or_default(),
-    };
-    state.schedule_engine.add_task(engine_task);
+    state.schedule_engine.add_task(crate::config::handler_context::schedule_po_to_engine_task(&po));
 
     Ok(Res::ok(true))
 }

@@ -364,6 +364,11 @@ impl ChatContextManager {
             .collect();
     }
 
+    /// 截断消息条目到指定长度（用于请求失败时回滚本轮写入的消息）
+    pub fn truncate_records(&mut self, len: usize) {
+        self.entries.truncate(len);
+    }
+
     /// 深拷贝
     pub fn copy(&self) -> Self {
         Self {

@@ -34,7 +34,6 @@ use crate::config::ops_command_risk_judge::{
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
 use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
 use crate::config::ssh_connection_pool::SshConnectionPool;
-use crate::constants::{OPS_AGENT_ID, OPS_WORKSPACE_ID};
 
 // ─── 常量 ────────────────────────────────────────────────────
 
@@ -58,7 +57,9 @@ pub const OPS_EVENT_CANCELLED: &str = "ops_command_cancelled";
 #[allow(dead_code)]
 pub const OPS_EVENT_BLOCKED: &str = "ops_command_blocked";
 pub const OPS_EVENT_FINISHED: &str = "ops_command_finished";
+#[allow(dead_code)]
 pub const OPS_EVENT_PROGRESS: &str = "ops_command_progress";
+#[allow(dead_code)]
 pub const OPS_EVENT_RISK: &str = "ops_command_risk";
 
 // 审计状态
@@ -245,7 +246,6 @@ impl OpsSharedDeps {
         let now = chrono::Utc::now().to_rfc3339();
         let po = EventRecordPo {
             id: uuid::Uuid::new_v4().to_string(),
-            agent_id: OPS_AGENT_ID.to_string(),
             event_type: event.to_string(),
             agent_type: "main".to_string(),
             conversation_id: Some(session_id.clone()),
@@ -253,7 +253,6 @@ impl OpsSharedDeps {
             visibility: Some("SHOW".to_string()),
             payload: serde_json::to_string(&Value::Object(enriched)).ok(),
             sequence_no: seq,
-            workspace_id: Some(OPS_WORKSPACE_ID.to_string()),
             quest_id: Some(session_id),
             create_time: Some(now),
         };
@@ -388,7 +387,7 @@ impl OpsSharedDeps {
                 return None;
             }
             let config =
-                build_chat_ai_model_config(&vendor, &name, &url, &api_key, &mapper).await;
+                build_chat_ai_model_config(&vendor, &name, &url, &api_key, "", &mapper).await;
             let chat_log_dir = if cfg!(debug_assertions) {
                 Some(format!("{}/chatLog/ops-risk-judge", self.data_dir.to_string_lossy()))
             } else {

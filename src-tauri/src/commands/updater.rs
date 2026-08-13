@@ -6,10 +6,10 @@ use crate::config::AppState;
 use crate::error::{AppError, Res};
 use crate::updater::{self, UpdateStatus};
 
-/// 获取当前系统版本号（以编译期版本号为准）
+/// 获取当前系统版本号（写死在 config::app_config::APP_VERSION）
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_app_version(_state: State<'_, AppState>) -> Result<Res<String>, AppError> {
-    Ok(Res::ok(env!("CARGO_PKG_VERSION").to_string()))
+pub async fn get_app_version() -> Result<Res<String>, AppError> {
+    Ok(Res::ok(crate::config::app_config::APP_VERSION.to_string()))
 }
 
 /// 检查新版本
@@ -52,7 +52,7 @@ pub async fn start_download_update(
     }
 
     let server_url = state
-        .get_config_value("serverUrl")
+        .get_config_value("serverurl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
     let token = state

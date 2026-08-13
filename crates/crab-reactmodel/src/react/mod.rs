@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crab_chatmodel::{
@@ -55,44 +56,44 @@ pub type ReactResult<T> = std::result::Result<T, ReactModelError>;
 /// ReAct 引擎所需的对话模型接口
 ///
 /// 扩展 `ChatAiModel`，提供模型配置能力 (系统提示词、工具列表、事件分发器等)。
-/// 实现方需提供内部可变性 (通过 `RwLock` / `Mutex`)。
+/// 实现方需提供内部可变性 (通过 `tokio::sync::RwLock` / `Mutex`)。
 #[async_trait::async_trait]
 pub trait ReactModel: Send + Sync {
     /// 设置系统提示词
-    fn set_system(&self, system: String);
+    async fn set_system(&self, system: String);
 
     /// 设置事件分发器
-    fn set_event_dispatcher(&self, dispatcher: ChatModelEventDispatcher);
+    async fn set_event_dispatcher(&self, dispatcher: ChatModelEventDispatcher);
 
     /// 开启/关闭工具调用
-    fn set_enable_function_call(&self, enable: bool);
+    async fn set_enable_function_call(&self, enable: bool);
 
     /// 开启/关闭思考链
-    fn set_enable_thinking(&self, enable: bool);
+    async fn set_enable_thinking(&self, enable: bool);
 
     /// 开启/关闭 JSON 返回
-    fn set_enable_json_return(&self, enable: bool);
+    async fn set_enable_json_return(&self, enable: bool);
 
     /// 设置持久工具列表
-    fn set_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>);
+    async fn set_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>);
 
     /// 获取临时工具列表
-    fn get_tmp_function_tools(&self) -> Vec<Arc<dyn FunctionTool>>;
+    async fn get_tmp_function_tools(&self) -> Vec<Arc<dyn FunctionTool>>;
 
     /// 设置临时工具列表
-    fn set_tmp_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>);
+    async fn set_tmp_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>);
 
     /// 获取临时工具安装合并锁（避免并行 loadToolCategoryTools 读-改-写数据竞争）
-    fn tmp_tools_merge_lock(&self) -> Arc<Mutex<()>>;
+    async fn tmp_tools_merge_lock(&self) -> Arc<Mutex<()>>;
 
     /// 获取上下文管理器
-    fn context_manager(&self) -> Arc<RwLock<ChatContextManager>>;
+    async fn context_manager(&self) -> Arc<RwLock<ChatContextManager>>;
 
     /// 流式发送到 AI
     async fn send_to_ai_stream(&self, conversation_id: &str) -> std::result::Result<AiAnswer, ChatModelError>;
 
     /// 获取请求体 (用于日志)
-    fn get_request_body(&self) -> String;
+    async fn get_request_body(&self) -> String;
 }
 
 // ─── 工具解析器类型 ──────────────────────────────────────────
@@ -131,6 +132,12 @@ pub struct DelegateCompletion {
 /// crab-reactmodel 不依赖存储，仅回调。
 pub type DelegateCompletionHandler = Arc<dyn Fn(DelegateCompletion) + Send + Sync>;
 
+/// 动态系统提示词段提供者
+///
+/// 每次向模型发起请求前回调，入参为当前上下文消息快照，
+/// 返回追加到系统提示词末尾的动态段（如已获取的技能详情）；None 表示无动态段。
+pub type DynamicSystemPromptProvider = Arc<dyn Fn(&[AiMessage]) -> Option<String> + Send + Sync>;
+
 pub use tool_exec::execute_tool_action;
 
 // ─── ReactFunctionCallText ──────────────────────────────────
@@ -152,9 +159,9 @@ pub struct ReactFunctionCallText {
     /// AI 对话模型
     ai_model: Arc<dyn ReactModel>,
     /// 全部工具索引 (工具名 -> 工具实例)
-    all_tool_map: HashMap<String, Arc<dyn FunctionTool>>,
+    all_tool_map: Arc<HashMap<String, Arc<dyn FunctionTool>>>,
     /// 工具分类索引 (分类ID -> 分类)
-    tool_category_map: HashMap<String, ToolCategory>,
+    tool_category_map: Arc<HashMap<String, ToolCategory>>,
     /// 系统提示词提供者
     prompt: ReactFunctionCallTextPrompt,
     /// 已加载工具名集合
@@ -180,6 +187,9 @@ pub struct ReactFunctionCallText {
     tool_permission_checker: Option<Arc<dyn ToolPermissionChecker>>,
     /// 待确认的工具调用 (权限为 ASK 时暂存)
     pending_permission_tool_calls: Arc<Mutex<HashMap<String, ToolCallAction>>>,
+    /// 已确认但暂缓执行的工具调用：同批还有未处理的确认时先入队，
+    /// 待同批全部确认/取消完毕后统一执行（与 askUser 批量收集语义一致）
+    confirmed_permission_actions: Arc<Mutex<Vec<ToolCallAction>>>,
     /// 委派工具名集合（命中即进入 Delegate 组，派生独立任务后本级挂起退出）
     delegate_tool_names: HashSet<String>,
     /// 委派调用校验器（派生前过滤；为空表示不校验，全部派生）
@@ -191,6 +201,12 @@ pub struct ReactFunctionCallText {
     suspended: Arc<AtomicBool>,
     /// 委派任务完成回调（完成冒泡挂载点）
     delegate_completion_handler: Option<DelegateCompletionHandler>,
+    /// 动态系统提示词段提供者（每次请求模型前回调，注入随上下文变化的提示词段）
+    dynamic_system_prompt_provider: Option<DynamicSystemPromptProvider>,
+    /// 上次注入的动态段缓存（上下文消息数 + 动态段；未变化时跳过重设系统提示词与全量克隆）
+    last_dynamic_section: Mutex<(usize, Option<String>)>,
+    /// 停止取消令牌（request_stop 触发，取消在途流式请求与工具任务；每次运行重置）
+    stop_token: std::sync::RwLock<CancellationToken>,
 }
 
 /// 内部常量
@@ -199,6 +215,9 @@ const INTERNAL_TOOL_SOURCE_ID: &str = "reactFunctionCall";
 const INTERNAL_TOOL_SOURCE_NAME: &str = "reactFunctionCall";
 const ASK_USER_TOOL_NAME: &str = "askUser";
 const MAX_ASYNC_TOOL_EXECUTION_MILLIS: u64 = 10 * 60 * 1000;
+const MAX_DELEGATE_EXECUTION_MILLIS: u64 = 30 * 60 * 1000;
+/// 循环内压缩上下文的最小消息条数门槛（低于此数量压缩纯属开销）
+const COMPRESS_MIN_RECORDS: usize = 20;
 
 /// 内部对话 ID 参数名
 pub const INTERNAL_CONVERSATION_ID_PARAM: &str = "_conversationId";
@@ -208,7 +227,7 @@ impl ReactFunctionCallText {
     ///
     /// 对应 Java: `ReactFunctionCallText` 构造函数
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub async fn new(
         max_time: usize,
         system_prompt: String,
         ai_model: Arc<dyn ReactModel>,
@@ -222,17 +241,27 @@ impl ReactFunctionCallText {
         delegate_validator: Option<DelegateValidator>,
         stateless_suspend: bool,
         delegate_completion_handler: Option<DelegateCompletionHandler>,
-    ) -> Self {
-        assert!(max_time > 0, "maxTime 不能为空且必须大于 0");
-        assert!(!system_prompt.is_empty(), "systemPrompt 不能为空");
-        assert!(!tool_categories.is_empty(), "toolCategories 不能为空");
-        assert!(!conversation_id.is_empty(), "conversationId 不能为空");
+        default_visible_tool_names: Vec<String>,
+        dynamic_system_prompt_provider: Option<DynamicSystemPromptProvider>,
+    ) -> ReactResult<Self> {
+        if max_time == 0 {
+            return Err(ReactModelError::InvalidArgument("max_time 必须大于 0".to_string()));
+        }
+        if system_prompt.is_empty() {
+            return Err(ReactModelError::InvalidArgument("system_prompt 不能为空".to_string()));
+        }
+        if tool_categories.is_empty() {
+            return Err(ReactModelError::InvalidArgument("tool_categories 不能为空".to_string()));
+        }
+        if conversation_id.is_empty() {
+            return Err(ReactModelError::InvalidArgument("conversation_id 不能为空".to_string()));
+        }
 
         // 配置模型
-        ai_model.set_enable_function_call(true);
-        ai_model.set_enable_thinking(true);
-        ai_model.set_enable_json_return(false);
-        ai_model.set_event_dispatcher(ChatModelEventAdapter::wrap(event_dispatcher.clone()));
+        ai_model.set_enable_function_call(true).await;
+        ai_model.set_enable_thinking(true).await;
+        ai_model.set_enable_json_return(false).await;
+        ai_model.set_event_dispatcher(ChatModelEventAdapter::wrap(event_dispatcher.clone())).await;
 
         // 构建内置工具
         let mut load_tool = LoadToolCategoryToolsTool::new();
@@ -250,71 +279,47 @@ impl ReactFunctionCallText {
         );
 
         // 索引外部工具分类
-        Self::index_tool_categories(&mut all_tool_map, &mut tool_category_map, &tool_categories);
+        Self::index_tool_categories(&mut all_tool_map, &mut tool_category_map, &tool_categories)?;
 
-        // 构建提示词（保持输入 tool_categories 的原始顺序，即按使用频率优先级排列）
-        let mut sorted_categories: Vec<ToolCategory> = tool_category_map.values().cloned().collect();
-        let order_index: HashMap<&str, usize> = tool_categories
+        // 构建提示词（保持输入 tool_categories 的原始顺序，即按使用频率优先级排列；
+        // 与 index_tool_categories 一致：category_id 为空时回退 name，两者皆空的分类跳过）
+        let prompt_categories: Vec<ToolCategory> = tool_categories
             .iter()
-            .enumerate()
-            .map(|(i, c)| (c.category_id.as_str(), i))
+            .filter(|c| !c.category_id.trim().is_empty() || !c.name.trim().is_empty())
+            .cloned()
             .collect();
-        sorted_categories.sort_by_key(|c| order_index.get(c.category_id.as_str()).copied().unwrap_or(usize::MAX));
-        let prompt = ReactFunctionCallTextPrompt::new(&sorted_categories);
+        let prompt = ReactFunctionCallTextPrompt::new(&prompt_categories);
 
-        // 收集默认可见工具
-        let default_tools: Vec<Arc<dyn FunctionTool>> = vec![load_tool_arc.clone()];
-        ai_model.set_function_tools(default_tools.clone());
-
-        // 跨轮次引擎重建后，临时工具与已加载工具名集合会丢失；
-        // 从历史消息的 tool_calls 恢复此前使用过的工具（真实定义），
-        // 避免请求 tools 缺失历史引用的工具导致 AI 接口拒绝请求。
-        let mut loaded_names: HashSet<String> = default_tools
-            .iter()
-            .map(|t| t.name().trim().to_string())
-            .filter(|n| !n.is_empty())
-            .collect();
-        let mut restored_tmp_tools: Vec<Arc<dyn FunctionTool>> = Vec::new();
-        {
-            let cm = ai_model.context_manager();
-            let referenced_names: HashSet<String> = tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(async {
-                    let guard = cm.read().await;
-                    guard
-                        .chat_record_list()
-                        .iter()
-                        .filter_map(|m| match m {
-                            AiMessage::Tools(t) => Some(&t.tool_calls),
-                            _ => None,
-                        })
-                        .flatten()
-                        .map(|tc| tc.function.name.trim().to_string())
-                        .filter(|n| !n.is_empty())
-                        .collect()
-                })
-            });
-            for name in &referenced_names {
-                if loaded_names.contains(name) {
-                    continue;
-                }
-                if let Some(tool) = all_tool_map.get(name) {
-                    loaded_names.insert(name.clone());
-                    restored_tmp_tools.push(tool.clone());
-                }
+        // 收集默认可见工具：内置 loadToolCategoryTools + 构建方指定的常驻核心工具（如 askUser）
+        let mut default_tools: Vec<Arc<dyn FunctionTool>> = vec![load_tool_arc.clone()];
+        for tool_name in &default_visible_tool_names {
+            let normalized = tool_name.trim();
+            if normalized.is_empty() {
+                continue;
+            }
+            match all_tool_map.get(normalized) {
+                Some(tool) => default_tools.push(tool.clone()),
+                None => warn!(
+                    "默认可见工具未在工具分类索引中，已跳过: name={}",
+                    normalized
+                ),
             }
         }
-        if !restored_tmp_tools.is_empty() {
-            ai_model.set_tmp_function_tools(restored_tmp_tools);
-        }
+        ai_model.set_function_tools(default_tools.clone()).await;
 
-        let loaded_tool_names = Arc::new(Mutex::new(loaded_names));
+        let loaded_tool_names = Arc::new(Mutex::new(
+            default_tools
+                .iter()
+                .map(|t| t.name().trim().to_string())
+                .collect::<HashSet<String>>(),
+        ));
 
-        Self {
+        Ok(Self {
             max_time,
             system_prompt,
             ai_model,
-            all_tool_map,
-            tool_category_map,
+            all_tool_map: Arc::new(all_tool_map),
+            tool_category_map: Arc::new(tool_category_map),
             prompt,
             loaded_tool_names,
             load_tool_category_tool: load_tool_arc,
@@ -327,12 +332,16 @@ impl ReactFunctionCallText {
             awaiting_user_input: Arc::new(AtomicBool::new(false)),
             tool_permission_checker,
             pending_permission_tool_calls: Arc::new(Mutex::new(HashMap::new())),
+            confirmed_permission_actions: Arc::new(Mutex::new(Vec::new())),
             delegate_tool_names,
             delegate_validator,
             stateless_suspend,
             suspended: Arc::new(AtomicBool::new(false)),
             delegate_completion_handler,
-        }
+            dynamic_system_prompt_provider,
+            last_dynamic_section: Mutex::new((0, None)),
+            stop_token: std::sync::RwLock::new(CancellationToken::new()),
+        })
     }
 
     /// 设置背景知识
@@ -345,25 +354,11 @@ impl ReactFunctionCallText {
     /// 在调用 `resume_react_loop` 前调用，确保 AI 模型有正确的系统提示词
     /// （soul + 工具分类模板）。`run_react` 内部会自动设置，但
     /// `run_with_existing_context` 跳过了 `run_react`，需手动调用此方法。
-    pub fn init_runtime_system_prompt(&self) {
+    pub async fn init_runtime_system_prompt(&self) {
         let prompt_template = self.prompt.prompt();
         let runtime_prompt = self.build_runtime_system_prompt(prompt_template);
         let runtime_prompt = loop_engine::compress_whitespace(&runtime_prompt);
-        self.ai_model.set_system(runtime_prompt);
-    }
-
-    /// 预加载工具分类
-    ///
-    /// 对应 Java: `ReactFunctionCallText.preloadToolCategories(List<String>)`
-    pub async fn preload_tool_categories(&self, category_ids: &[String]) {
-        for category_id in category_ids {
-            if category_id.trim().is_empty() {
-                continue;
-            }
-            if let Err(e) = self.handle_load_tool_category_tools(category_id).await {
-                warn!("预加载工具分类失败: {}", e);
-            }
-        }
+        self.ai_model.set_system(runtime_prompt).await;
     }
 
     /// 请求停止
@@ -371,6 +366,9 @@ impl ReactFunctionCallText {
     /// 对应 Java: `ReactFunctionCallText.requestStop()`
     pub fn request_stop(&self) {
         self.external_stop_requested.store(true, Ordering::Relaxed);
+        if let Ok(token) = self.stop_token.read() {
+            token.cancel();
+        }
     }
 
     /// 是否正在等待用户输入
@@ -384,8 +382,8 @@ impl ReactFunctionCallText {
     }
 
     /// 获取上下文管理器
-    pub fn context_manager(&self) -> Arc<tokio::sync::RwLock<crab_chatmodel::ChatContextManager>> {
-        self.ai_model.context_manager()
+    pub async fn context_manager(&self) -> Arc<tokio::sync::RwLock<crab_chatmodel::ChatContextManager>> {
+        self.ai_model.context_manager().await
     }
 
     /// 获取待确认的工具调用
@@ -397,57 +395,126 @@ impl ReactFunctionCallText {
     }
 
     /// 清除所有待确认的工具调用
+    ///
+    /// 清空时为每个悬空的 tool_call_id 补一条取消占位的工具结果消息，
+    /// 保证上下文中 assistant tool_calls 消息与 tool 结果消息配对完整；
+    /// 已确认但未及执行的调用同样视为取消（不再执行）
     pub async fn clear_pending_permission_tool_calls(&self) {
-        self.pending_permission_tool_calls.lock().await.clear();
+        let pending: Vec<ToolCallAction> = {
+            let mut map = self.pending_permission_tool_calls.lock().await;
+            let mut confirmed = self.confirmed_permission_actions.lock().await;
+            let mut all: Vec<ToolCallAction> = map.drain().map(|(_, action)| action).collect();
+            all.append(&mut confirmed);
+            all
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let cm = self.ai_model.context_manager().await;
+        let mut guard = cm.write().await;
+        for action in pending {
+            guard.add_tool_result_message(
+                &action.tool_call_id,
+                "用户发起新问题，已取消该工具调用",
+                Some(&action.tool_name),
+            );
+        }
+    }
+
+    /// 同批待确认的工具调用是否已全部处理完（待确认为空且无存量的已确认待执行）
+    ///
+    /// 调用方据此判断是否可以恢复 ReAct 循环：全部确认收集完毕才 resume
+    pub async fn pending_permission_all_resolved(&self) -> bool {
+        let map = self.pending_permission_tool_calls.lock().await;
+        let confirmed = self.confirmed_permission_actions.lock().await;
+        map.is_empty() && confirmed.is_empty()
+    }
+
+    /// 统一执行已确认暂存的工具调用（同批确认全部收集完毕后触发），
+    /// 结果逐个写入上下文；返回合并的结果文本，无存量的已确认调用时返回 None
+    async fn flush_confirmed_permission_actions(&self) -> Option<String> {
+        let actions: Vec<ToolCallAction> = {
+            let mut confirmed = self.confirmed_permission_actions.lock().await;
+            std::mem::take(&mut *confirmed)
+        };
+        if actions.is_empty() {
+            return None;
+        }
+        let cm = self.ai_model.context_manager().await;
+        let results = self.execute_actions_async(actions).await;
+        let mut texts = Vec::with_capacity(results.len());
+        {
+            let mut guard = cm.write().await;
+            for result in &results {
+                guard.add_tool_result_message(&result.id, result.result(), Some(&result.tool_name));
+                if !result.images().is_empty() {
+                    guard.add_tool_result_images(&result.tool_name, result.images());
+                }
+                texts.push(result.result().to_string());
+            }
+        }
+        if texts.is_empty() {
+            Some("工具执行完成，无返回结果".to_string())
+        } else {
+            Some(texts.join("\n"))
+        }
     }
 
     /// 解析待确认的工具权限调用
     ///
     /// 对应 Java: `ReactFunctionCallText.resolvePendingPermissionToolCall(String, boolean)`
+    ///
+    /// 拒绝时 `reason` 作为取消原因写入工具结果文案（空则默认"用户取消执行"）；
+    /// 确认时不立即执行，先暂存到已确认队列，待同批其他待确认调用全部
+    /// 确认/取消完毕后统一执行（与 askUser 批量收集语义一致）；
+    /// 返回工具结果文本与被弹出的工具调用（供调用方落执行记录）
     pub async fn resolve_pending_permission_tool_call(
         &self,
         tool_call_id: &str,
         confirmed: bool,
-    ) -> Option<String> {
-        let action = {
+        reason: Option<&str>,
+    ) -> Option<(String, ToolCallAction)> {
+        let (action, batch_complete) = {
             let mut map = self.pending_permission_tool_calls.lock().await;
-            map.remove(tool_call_id)
-        }?;
+            let action = map.remove(tool_call_id)?;
+            if confirmed {
+                let mut confirmed_queue = self.confirmed_permission_actions.lock().await;
+                confirmed_queue.push(action.clone());
+            }
+            (action, map.is_empty())
+        };
+
+        let cm = self.ai_model.context_manager().await;
 
         if !confirmed {
-            let cm = self.ai_model.context_manager();
+            let reason = reason
+                .map(|r| r.trim())
+                .filter(|r| !r.is_empty())
+                .unwrap_or("用户取消执行");
+            let text = format!("用户取消执行该工具。取消原因：{}", reason);
             cm.write().await.add_tool_result_message(
                 tool_call_id,
-                "用户拒绝执行该工具",
+                &text,
                 None,
             );
-            return Some("用户拒绝执行该工具".to_string());
+            if batch_complete {
+                self.flush_confirmed_permission_actions().await;
+            }
+            return Some((text, action));
         }
 
-        let results = self.execute_actions_async(vec![action.clone()]).await;
-        if let Some(first) = results.first() {
-            if !first.images.is_empty() {
-                let cm = self.ai_model.context_manager();
-                cm.write()
-                    .await
-                    .add_tool_result_images(&first.tool_name, &first.images);
-            }
-            let cm = self.ai_model.context_manager();
-            cm.write().await.add_tool_result_message(
-                &action.tool_call_id,
-                &first.result,
-                Some(&first.tool_name),
-            );
-            Some(first.result.clone())
-        } else {
-            let cm = self.ai_model.context_manager();
-            cm.write().await.add_tool_result_message(
-                &action.tool_call_id,
-                "工具执行完成，无返回结果",
-                None,
-            );
-            Some("工具执行完成，无返回结果".to_string())
+        if !batch_complete {
+            return Some((
+                "已确认执行，等待同批其他工具确认完毕后统一执行".to_string(),
+                action,
+            ));
         }
+
+        let text = self
+            .flush_confirmed_permission_actions()
+            .await
+            .unwrap_or_else(|| "工具执行完成，无返回结果".to_string());
+        Some((text, action))
     }
 
     /// 运行 ReAct 循环
@@ -461,6 +528,7 @@ impl ReactFunctionCallText {
         self.external_stop_requested.store(false, Ordering::Relaxed);
         self.awaiting_user_input.store(false, Ordering::Relaxed);
         self.suspended.store(false, Ordering::Relaxed);
+        self.reset_cancel_token();
         self.clear_pending_permission_tool_calls().await;
 
         let prompt_template = self.prompt.prompt();
@@ -468,7 +536,7 @@ impl ReactFunctionCallText {
         // 缩减上下文大小：折叠多余换行与空白
         let runtime_prompt = loop_engine::compress_whitespace(&runtime_prompt);
 
-        self.ai_model.set_system(runtime_prompt);
+        self.ai_model.set_system(runtime_prompt).await;
 
         let result = self.send_structured_agent(question, upload_file_list).await;
 
@@ -486,21 +554,39 @@ impl ReactFunctionCallText {
         self.awaiting_user_input.store(false, Ordering::Relaxed);
         self.external_stop_requested.store(false, Ordering::Relaxed);
         self.suspended.store(false, Ordering::Relaxed);
+        self.reset_cancel_token();
 
         let mut ai_result = AiResultFunctionCall::default();
 
         // 请求下一轮 AI 回答（上下文已包含用户答案/工具结果）
-        let ai_answer = self
-            .request_next_ai_answer(None, true)
-            .await;
+        let ai_answer = match self.request_next_ai_answer(None).await {
+            Ok(answer) => answer,
+            Err(e) => {
+                if self.is_stop_requested() {
+                    self.finalize_stopped_result(&mut ai_result);
+                    ai_result.body_json = Some(self.ai_model.get_request_body().await);
+                    return Ok(ai_result);
+                }
+                self.dispatch_run_error(&e);
+                return Err(e);
+            }
+        };
 
         // 继续 process_structured_loop
-        self.process_structured_loop(ai_answer, &mut ai_result).await;
+        if let Err(e) = self.process_structured_loop(ai_answer, &mut ai_result).await {
+            if self.is_stop_requested() {
+                self.finalize_stopped_result(&mut ai_result);
+                ai_result.body_json = Some(self.ai_model.get_request_body().await);
+                return Ok(ai_result);
+            }
+            self.dispatch_run_error(&e);
+            return Err(e);
+        }
 
         // 处理循环结束后的状态
         if self.is_stop_requested() {
             self.finalize_stopped_result(&mut ai_result);
-            ai_result.body_json = Some(self.ai_model.get_request_body());
+            ai_result.body_json = Some(self.ai_model.get_request_body().await);
         } else if ai_result.content.is_empty() && !ai_result.awaiting_user_input && !ai_result.suspended {
             ai_result.content = "恢复执行完成".to_string();
         }
@@ -534,6 +620,45 @@ impl ReactFunctionCallText {
         builder
     }
 
+    /// 刷新动态系统提示词段
+    ///
+    /// 每次向模型发起请求前调用：将当前上下文消息快照交给 provider，
+    /// 返回段与上次注入一致时跳过，否则以"基础提示词 + 工具分类模板 + 动态段"
+    /// 重设系统提示词，使动态段（如已获取的技能详情）在下一轮请求生效。
+    /// 上下文消息数未变化时直接跳过，避免每轮全量克隆消息历史。
+    async fn refresh_dynamic_system_prompt(&self) {
+        let Some(provider) = &self.dynamic_system_prompt_provider else {
+            return;
+        };
+        let cm = self.ai_model.context_manager().await;
+        let (count, messages) = {
+            let guard = cm.read().await;
+            let count = guard.context_record_count();
+            let cache = self.last_dynamic_section.lock().await;
+            if cache.0 == count {
+                return;
+            }
+            drop(cache);
+            let messages: Vec<AiMessage> = guard.chat_record_list().into_iter().cloned().collect();
+            (count, messages)
+        };
+        let section = provider(&messages).filter(|s| !s.trim().is_empty());
+        let mut cache = self.last_dynamic_section.lock().await;
+        cache.0 = count;
+        if cache.1 == section {
+            return;
+        }
+        let prompt_template = self.prompt.prompt();
+        let mut runtime_prompt = self.build_runtime_system_prompt(prompt_template);
+        if let Some(ref section) = section {
+            runtime_prompt.push_str("\n\n");
+            runtime_prompt.push_str(section.trim());
+        }
+        let runtime_prompt = loop_engine::compress_whitespace(&runtime_prompt);
+        self.ai_model.set_system(runtime_prompt).await;
+        cache.1 = section;
+    }
+
     /// 索引工具分类
     ///
     /// 对应 Java: `ReactFunctionCallText.indexToolCategories()`
@@ -541,7 +666,7 @@ impl ReactFunctionCallText {
         all_tool_map: &mut HashMap<String, Arc<dyn FunctionTool>>,
         tool_category_map: &mut HashMap<String, ToolCategory>,
         tool_categories: &[ToolCategory],
-    ) {
+    ) -> ReactResult<()> {
         for category in tool_categories {
             let category_id = if !category.category_id.trim().is_empty() {
                 category.category_id.trim().to_string()
@@ -552,7 +677,10 @@ impl ReactFunctionCallText {
             };
 
             if tool_category_map.contains_key(&category_id) {
-                panic!("工具分类 ID 重复: {}", category_id);
+                return Err(ReactModelError::InvalidArgument(format!(
+                    "工具分类 ID 重复: {}",
+                    category_id
+                )));
             }
 
             tool_category_map.insert(category_id.clone(), category.clone());
@@ -563,16 +691,48 @@ impl ReactFunctionCallText {
                     continue;
                 }
                 if all_tool_map.contains_key(tool_name) {
-                    panic!("工具名称重复: name={}, categoryId={}", tool_name, category_id);
+                    return Err(ReactModelError::InvalidArgument(format!(
+                        "工具名称重复: name={}, categoryId={}",
+                        tool_name, category_id
+                    )));
                 }
                 all_tool_map.insert(tool_name.to_string(), definition.tool.clone());
             }
         }
+        Ok(())
     }
 
     /// 是否请求停止
     pub(super) fn is_stop_requested(&self) -> bool {
         self.external_stop_requested.load(Ordering::Relaxed)
+    }
+
+    /// 获取当前停止取消令牌的克隆（锁不可用时返回全新未取消令牌，退化为仅标志位停止）
+    pub(super) fn cancel_token(&self) -> CancellationToken {
+        self.stop_token
+            .read()
+            .map(|token| token.clone())
+            .unwrap_or_else(|_| CancellationToken::new())
+    }
+
+    /// 重置停止取消令牌（每次运行开始时调用，配合 external_stop_requested 复位）
+    fn reset_cancel_token(&self) {
+        if let Ok(mut token) = self.stop_token.write() {
+            *token = CancellationToken::new();
+        }
+    }
+
+    /// 派发运行失败事件（统一 run_error 出口，避免同一次运行重复派发）
+    pub(super) fn dispatch_run_error(&self, e: &ReactModelError) {
+        let error_msg = e.to_string();
+        tracing::error!("ReAct 执行失败: {}", error_msg);
+        let error_id = loop_engine::new_uuid();
+        self.event_dispatcher.dispatch(&InternalEvent::run_error(
+            &self.conversation_id,
+            &error_id,
+            error_msg,
+            Some("reActLoop".to_string()),
+        ));
     }
 
     /// 填充停止结果

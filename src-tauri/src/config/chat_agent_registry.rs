@@ -82,10 +82,10 @@ impl ChatAgentRegistry {
         map.contains_key(quest_id)
     }
 
-    /// 检查指定 agent 是否有任意 quest 在运行（仅用于记忆清空防护，不用于并发检查）
-    pub async fn is_agent_running(&self, agent_id: &str) -> bool {
+    /// 检查是否有任意 quest 在运行（仅用于记忆清空防护，不用于并发检查）
+    pub async fn is_any_running(&self) -> bool {
         let map = self.inner.lock().await;
-        map.values().any(|h| h.agent_id == agent_id)
+        !map.is_empty()
     }
 }
 

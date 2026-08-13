@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, onUnmounted, toRef } from 'vue'
+import { ref, computed, onUnmounted, toRef, watch } from 'vue'
+import { ElLoading, ElMessage } from 'element-plus'
+import apiList from '@/api/apiList'
 import SkinSettingsPanel from './SkinSettingsPanel.vue'
 import AboutPanel from './AboutPanel.vue'
 import ModelSettingsPanel from './ModelSettingsPanel.vue'
@@ -8,6 +10,10 @@ import OpsSettingsPanel from './OpsSettingsPanel.vue'
 import NotifySettingsPanel from './NotifySettingsPanel.vue'
 import SoulSettingsPanel from './SoulSettingsPanel.vue'
 import { useSettingsForm } from './useSettingsForm'
+import ChannelSettingsPanel from './ChannelSettingsPanel.vue'
+import SecretKeySettingsPanel from './SecretKeySettingsPanel.vue'
+import ToolPermissionPanel from './ToolPermissionPanel.vue'
+import McpSettingsPanel from './McpSettingsPanel.vue'
 
 const props = defineProps<{
     modelValue: boolean
@@ -36,6 +42,180 @@ const {
 })
 
 const isScrolling = ref(false)
+
+// ---- 扩展面板（渠道 / 密钥 / 工具权限 / MCP），移植自原 chat 设置 ----
+const $api = apiList as any
+
+const channelForm = ref({
+    wecomEnabled: false,
+    wecomBotId: '',
+    wecomSecret: '',
+    weixinEnabled: false,
+    feishuEnabled: false,
+    feishuAppId: '',
+    feishuAppSecret: '',
+    feishuVerificationToken: '',
+    feishuEncryptKey: '',
+    feishuReceiveIdType: 'chat_id',
+    feishuReceiveId: ''
+})
+
+const applyChannelFormPatch = (patch: Partial<typeof channelForm.value>) => {
+    Object.assign(channelForm.value, patch)
+}
+
+const wecomSecretConfigured = ref(false)
+const feishuAppSecretConfigured = ref(false)
+const feishuVerificationTokenConfigured = ref(false)
+const feishuEncryptKeyConfigured = ref(false)
+const channelPanelRef = ref<any>(null)
+const channelSaving = ref(false)
+
+const dialogSaving = computed(() => saving.value || channelSaving.value)
+const showSettingsFooter = computed(() => hasSettingsFooter.value || activeTab.value === 'channel')
+
+const loadWeComConfig = async () => {
+    try {
+        const res = await $api.config.getWeComConfig()
+        channelForm.value.wecomEnabled = Boolean(res?.enabled)
+        channelForm.value.wecomBotId = String(res?.botId || '')
+        channelForm.value.wecomSecret = ''
+        wecomSecretConfigured.value = Boolean(res?.secretConfigured)
+    } catch (error) {
+        channelForm.value.wecomEnabled = false
+        channelForm.value.wecomBotId = ''
+        channelForm.value.wecomSecret = ''
+        wecomSecretConfigured.value = false
+    }
+}
+
+const loadFeishuConfig = async () => {
+    try {
+        const res = await $api.config.getFeishuConfig()
+        channelForm.value.feishuEnabled = Boolean(res?.enabled)
+        channelForm.value.feishuAppId = String(res?.appId || '')
+        channelForm.value.feishuAppSecret = ''
+        feishuAppSecretConfigured.value = Boolean(res?.appSecretConfigured)
+        channelForm.value.feishuVerificationToken = ''
+        feishuVerificationTokenConfigured.value = Boolean(res?.verificationTokenConfigured)
+        channelForm.value.feishuEncryptKey = ''
+        feishuEncryptKeyConfigured.value = Boolean(res?.encryptKeyConfigured)
+        channelForm.value.feishuReceiveIdType = String(res?.receiveIdType || 'chat_id')
+        channelForm.value.feishuReceiveId = String(res?.receiveId || '')
+    } catch (error) {
+        channelForm.value.feishuEnabled = false
+        channelForm.value.feishuAppId = ''
+        channelForm.value.feishuAppSecret = ''
+        feishuAppSecretConfigured.value = false
+        channelForm.value.feishuVerificationToken = ''
+        feishuVerificationTokenConfigured.value = false
+        channelForm.value.feishuEncryptKey = ''
+        feishuEncryptKeyConfigured.value = false
+        channelForm.value.feishuReceiveIdType = 'chat_id'
+        channelForm.value.feishuReceiveId = ''
+    }
+}
+
+const saveChannelSettings = async () => {
+    if (channelSaving.value) {
+        return
+    }
+    let loading: ReturnType<typeof ElLoading.service> | null = null
+    try {
+        if (channelForm.value.wecomEnabled && !channelForm.value.wecomBotId.trim()) {
+            ElMessage.warning('启用企业微信时请输入 Bot ID')
+            return
+        }
+        if (channelForm.value.wecomEnabled && !channelForm.value.wecomSecret.trim() && !wecomSecretConfigured.value) {
+            ElMessage.warning('启用企业微信时请输入 Secret')
+            return
+        }
+        if (channelForm.value.feishuEnabled && !channelForm.value.feishuAppId.trim()) {
+            ElMessage.warning('启用飞书时请输入 App ID')
+            return
+        }
+        if (channelForm.value.feishuEnabled && !channelForm.value.feishuAppSecret.trim() && !feishuAppSecretConfigured.value) {
+            ElMessage.warning('启用飞书时请输入 App Secret')
+            return
+        }
+        if (channelForm.value.feishuEnabled && !channelForm.value.feishuVerificationToken.trim() && !feishuVerificationTokenConfigured.value) {
+            ElMessage.warning('启用飞书时请输入 Verification Token')
+            return
+        }
+        if (channelForm.value.feishuEnabled && !channelForm.value.feishuEncryptKey.trim() && !feishuEncryptKeyConfigured.value) {
+            ElMessage.warning('启用飞书时请输入 Encrypt Key')
+            return
+        }
+        const weixinValidationMessage = channelPanelRef.value?.validate?.()
+        if (weixinValidationMessage) {
+            ElMessage.warning(weixinValidationMessage)
+            return
+        }
+        channelSaving.value = true
+        loading = ElLoading.service({
+            lock: true,
+            text: '正在保存配置并等待客户端初始化...',
+            background: 'rgba(244, 246, 249, 0.78)'
+        })
+
+        await $api.config.updateWeComConfig({
+            enabled: channelForm.value.wecomEnabled,
+            botId: channelForm.value.wecomBotId,
+            secret: channelForm.value.wecomSecret
+        })
+
+        await $api.config.updateFeishuConfig({
+            enabled: channelForm.value.feishuEnabled,
+            appId: channelForm.value.feishuAppId,
+            appSecret: channelForm.value.feishuAppSecret,
+            verificationToken: channelForm.value.feishuVerificationToken,
+            encryptKey: channelForm.value.feishuEncryptKey,
+            receiveIdType: channelForm.value.feishuReceiveIdType,
+            receiveId: channelForm.value.feishuReceiveId
+        })
+
+        await $api.config.updateWeixinConfig(channelPanelRef.value?.getWeixinPayload?.() || {
+            enabled: false
+        })
+
+        ElMessage.success('配置已保存')
+        emit('update:modelValue', false)
+        emit('saved')
+    } catch (error: any) {
+        ElMessage.error(error?.msg || error?.message || '保存配置失败')
+    } finally {
+        loading?.close()
+        channelSaving.value = false
+    }
+}
+
+const handleSave = async () => {
+    if (activeTab.value === 'channel') {
+        await saveChannelSettings()
+        return
+    }
+    await saveSettings()
+}
+
+watch(() => props.modelValue, async (newVal) => {
+    if (newVal) {
+        await Promise.allSettled([loadWeComConfig(), loadFeishuConfig()])
+        if (activeTab.value === 'channel') {
+            await channelPanelRef.value?.load?.()
+        }
+    } else {
+        channelPanelRef.value?.stopPolling?.()
+    }
+})
+
+watch(activeTab, async (nextTab, prevTab) => {
+    if (prevTab === 'channel') {
+        channelPanelRef.value?.stopPolling?.()
+    }
+    if (props.modelValue && nextTab === 'channel') {
+        await channelPanelRef.value?.load?.()
+    }
+})
 let scrollHideTimer: number | null = null
 
 const handleScroll = () => {
@@ -55,14 +235,14 @@ onUnmounted(() => {
 })
 
 const updateVisible = (value: boolean) => {
-    if (saving.value) {
+    if (dialogSaving.value) {
         return
     }
     emit('update:modelValue', value)
 }
 
 const close = () => {
-    if (saving.value) {
+    if (dialogSaving.value) {
         return
     }
     emit('update:modelValue', false)
@@ -76,9 +256,9 @@ const close = () => {
         width="920px"
         class="settings-dialog"
         :append-to-body="true"
-        :close-on-click-modal="!saving"
-        :close-on-press-escape="!saving"
-        :show-close="!saving"
+        :close-on-click-modal="!dialogSaving"
+        :close-on-press-escape="!dialogSaving"
+        :show-close="!dialogSaving"
         top="10vh"
     >
         <div class="settings-layout">
@@ -103,6 +283,34 @@ const close = () => {
                     @click="activeTab = 'notify'"
                 >
                     通知设置
+                </div>
+                <div
+                    class="sidebar-item"
+                    :class="{ active: activeTab === 'channel' }"
+                    @click="activeTab = 'channel'"
+                >
+                    通道配置
+                </div>
+                <div
+                    class="sidebar-item"
+                    :class="{ active: activeTab === 'secretKey' }"
+                    @click="activeTab = 'secretKey'"
+                >
+                    密钥配置
+                </div>
+                <div
+                    class="sidebar-item"
+                    :class="{ active: activeTab === 'toolPermission' }"
+                    @click="activeTab = 'toolPermission'"
+                >
+                    工具权限
+                </div>
+                <div
+                    class="sidebar-item"
+                    :class="{ active: activeTab === 'mcp' }"
+                    @click="activeTab = 'mcp'"
+                >
+                    MCP 服务器
                 </div>
                 <div
                     class="sidebar-item"
@@ -171,6 +379,39 @@ const close = () => {
                         />
                     </div>
 
+                    <div v-show="activeTab === 'channel'">
+                        <ChannelSettingsPanel
+                            ref="channelPanelRef"
+                            :form="channelForm"
+                            :wecom-secret-configured="wecomSecretConfigured"
+                            :feishu-app-secret-configured="feishuAppSecretConfigured"
+                            :feishu-verification-token-configured="feishuVerificationTokenConfigured"
+                            :feishu-encrypt-key-configured="feishuEncryptKeyConfigured"
+                            @update:form="applyChannelFormPatch"
+                        />
+                    </div>
+
+                    <div v-show="activeTab === 'secretKey'">
+                        <SecretKeySettingsPanel
+                            :visible="modelValue"
+                            :active="activeTab === 'secretKey'"
+                        />
+                    </div>
+
+                    <div v-show="activeTab === 'toolPermission'">
+                        <ToolPermissionPanel
+                            :visible="modelValue"
+                            :active="activeTab === 'toolPermission'"
+                        />
+                    </div>
+
+                    <div v-show="activeTab === 'mcp'">
+                        <McpSettingsPanel
+                            :visible="modelValue"
+                            :active="activeTab === 'mcp'"
+                        />
+                    </div>
+
                     <div v-show="activeTab === 'skin'">
                         <SkinSettingsPanel />
                     </div>
@@ -183,10 +424,10 @@ const close = () => {
         </div>
         <template #footer>
             <div class="dialog-footer">
-                <template v-if="hasSettingsFooter">
-                    <span v-if="saving" class="save-hint">正在保存配置，等待客户端初始化...</span>
-                    <el-button :disabled="saving" @click="close">取消</el-button>
-                    <el-button type="primary" :loading="saving" :disabled="saving" @click="saveSettings">保存</el-button>
+                <template v-if="showSettingsFooter">
+                    <span v-if="dialogSaving" class="save-hint">正在保存配置，等待客户端初始化...</span>
+                    <el-button :disabled="dialogSaving" @click="close">取消</el-button>
+                    <el-button type="primary" :loading="dialogSaving" :disabled="dialogSaving" @click="handleSave">保存</el-button>
                 </template>
                 <template v-else>
                     <el-button @click="close">关闭</el-button>

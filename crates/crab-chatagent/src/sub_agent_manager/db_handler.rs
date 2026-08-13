@@ -59,6 +59,7 @@ impl SubAgentManagerDefault {
                 category_id: category_type.category_id.to_string(),
                 name: category_type.display_name.to_string(),
                 desc: category_type.description.to_string(),
+                load_notice: None,
                 tools: definitions,
             },
             handler,

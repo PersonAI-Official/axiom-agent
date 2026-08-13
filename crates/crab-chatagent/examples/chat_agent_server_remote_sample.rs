@@ -18,7 +18,8 @@ use std::sync::Arc;
 use crab_chatagent::{
     AgentInfoVo, AguiEventHandler, ChatAgentOptionBuilder, HandlerContext,
     MemoryGraphHandler, MemoryOriHandler, MemoryOrganization, MemoryShortHandler,
-    PersonAgentEngineBuilder, ScheduleHandler, SubAgentHandler, ToolLocalExecHandler,
+    MultiChannelHandler, PersonAgentEngineBuilder, ScheduleHandler, SkillHandler,
+    TodoHandler, ToolLocalExecHandler,
 };
 use crab_chatmodel::{ChatAiModelConfig, FunctionTool, FunctionToolParam, FunctionToolResult};
 use crab_reactmodel::{ToolCategory, ToolDefinition, ToolPermissionType};
@@ -271,12 +272,20 @@ impl HandlerContext for PlaceholderHandlerContext {
         &NoOpToolLocalExecHandler
     }
 
+    fn multi_channel_handler(&self) -> &dyn MultiChannelHandler {
+        &NoOpMultiChannelHandler
+    }
+
     fn schedule_handler(&self) -> &dyn ScheduleHandler {
         &NoOpScheduleHandler
     }
 
-    fn sub_agent_handler(&self) -> &dyn SubAgentHandler {
-        &NoOpSubAgentHandler
+    fn skill_handler(&self) -> &dyn SkillHandler {
+        &NoOpSkillHandler
+    }
+
+    fn todo_handler(&self) -> &dyn TodoHandler {
+        &NoOpTodoHandler
     }
 
     fn agent_config_handler(&self) -> &dyn crab_chatagent::handler::AgentConfigHandler {
@@ -287,12 +296,24 @@ impl HandlerContext for PlaceholderHandlerContext {
         Arc::new(NoOpAgentConfigHandler)
     }
 
-    fn sub_agent_handler_arc(&self) -> Arc<dyn SubAgentHandler> {
+    fn skill_handler_arc(&self) -> Arc<dyn SkillHandler> {
+        Arc::new(NoOpSkillHandler)
+    }
+
+    fn sub_agent_handler(&self) -> &dyn crab_chatagent::handler::SubAgentHandler {
+        &NoOpSubAgentHandler
+    }
+
+    fn sub_agent_handler_arc(&self) -> Arc<dyn crab_chatagent::handler::SubAgentHandler> {
         Arc::new(NoOpSubAgentHandler)
     }
 
     fn tool_permission_map(&self) -> &HashMap<String, ToolPermissionType> {
         &self.empty_permission_map
+    }
+
+    fn search_client(&self) -> Option<&dyn crab_chatagent::handler::SearchClient> {
+        None
     }
 
     fn memory_organization(&self) -> &dyn MemoryOrganization {
@@ -343,13 +364,31 @@ impl MemoryShortHandler for NoOpMemoryShortHandler {
     fn save_instance_memory(&self, _: &[crab_chatagent::handler::ShortChatRecordSaveDto]) {}
     fn delete_sub_agent_memory(&self) {}
     fn delete_by_agent_type(&self, _: &str) {}
-    fn replace_short_term_memory(&self, _: &str, _: &[crab_chatagent::handler::ShortChatRecordSaveDto]) -> bool { true }
 }
 
 struct NoOpToolLocalExecHandler;
 
 impl ToolLocalExecHandler for NoOpToolLocalExecHandler {
+    fn run_command(&self, _: &str, _: Option<&str>) -> String { String::new() }
+    fn stop_current_command(&self, _execution_id: &str) -> bool { false }
+    fn get_current_console_output(&self, _execution_id: &str) -> String { String::new() }
+    fn read_file_range(&self, _: &str, _: usize, _: usize) -> String { String::new() }
+    fn set_file_content(&self, _: &str, _: &str) -> Result<(), String> { Err("unsupported".to_string()) }
+    fn replace_file_content(&self, _: &str, _: &str, _: &str) -> bool { false }
+    fn grep(&self, _: &str, _: &str, _: Option<crab_chatagent::handler::GrepOptions>) -> Vec<crab_chatagent::handler::GrepResult> { vec![] }
+    fn glob(&self, _: &str, _: &str) -> Vec<String> { vec![] }
     fn search_code(&self, _: &str, _: &str) -> Vec<crab_chatagent::handler::CodeSearchResult> { vec![] }
+    fn get_directory_tree(&self, _: &str, _: Option<usize>) -> String { String::new() }
+    fn get_content_tree(&self, _: &str) -> String { String::new() }
+    fn secret_key_list(&self) -> Vec<crab_chatagent::handler::SecretKeyInfo> { vec![] }
+}
+
+struct NoOpMultiChannelHandler;
+
+impl MultiChannelHandler for NoOpMultiChannelHandler {
+    fn send_message(&self, _channel_name: &str, _message: &str) -> bool {
+        false
+    }
 }
 
 struct NoOpScheduleHandler;
@@ -362,19 +401,51 @@ impl ScheduleHandler for NoOpScheduleHandler {
     fn delete(&self, _: &str) -> bool { false }
 }
 
+struct NoOpSkillHandler;
+
+impl SkillHandler for NoOpSkillHandler {
+    fn add(&self, _: crab_chatagent::handler::SkillSaveDto) -> String { String::new() }
+    fn get_by_id(&self, _: &str) -> Option<crab_chatagent::handler::SkillDetailVo> { None }
+    fn get_by_name(&self, _: &str) -> Option<crab_chatagent::handler::SkillDetailVo> { None }
+    fn search(&self, _: &str, _: Option<&[f32]>) -> Vec<crab_chatagent::handler::SkillVo> { vec![] }
+    fn count(&self) -> usize { 0 }
+    fn update_basic_info(&self, _: &str, _: crab_chatagent::handler::SkillSaveDto) -> bool { false }
+    fn update_content(&self, _: &str, _: &str) -> bool { false }
+    fn update_resource(&self, _: &str, _: &str, _: &str) -> bool { false }
+    fn delete_resource(&self, _: &str, _: &str) -> bool { false }
+    fn delete(&self, _: &str) -> bool { false }
+    fn get_resource(&self, _: &str, _: &str) -> Option<String> { None }
+    fn load_skill_to_files(&self, _: &str, _: &str) -> bool { false }
+    fn list_all(&self) -> Vec<crab_chatagent::handler::SkillVo> { vec![] }
+    fn query_remote_skills(&self, _: &str) -> Vec<crab_chatagent::handler::RemoteSkillVo> { vec![] }
+    fn install_remote_skill(&self, _: &str) -> String { String::new() }
+}
+
+struct NoOpTodoHandler;
+
+impl TodoHandler for NoOpTodoHandler {
+    fn add(&self, _: crab_chatagent::handler::TodoItemSaveDto) -> String { String::new() }
+    fn get_by_id(&self, _: &str) -> Option<crab_chatagent::handler::TodoItemVo> { None }
+    fn list(&self) -> Vec<crab_chatagent::handler::TodoItemVo> { vec![] }
+    fn update(&self, _: &str, _: crab_chatagent::handler::TodoItemSaveDto) -> bool { false }
+    fn delete(&self, _: &str) -> bool { false }
+}
+
 struct NoOpSubAgentHandler;
 
-impl SubAgentHandler for NoOpSubAgentHandler {
-    fn list_sub_agents(&self) -> Vec<crab_chatagent::handler::SubAgentInfo> { vec![] }
-    fn get_sub_agent(&self, _: &str) -> Option<crab_chatagent::handler::SubAgentInfo> { None }
-    fn add_virtual_sub_agent(&self, _: crab_chatagent::handler::SubAgentInfo) -> String { String::new() }
-    fn delete_virtual_sub_agent(&self, _: &str) -> bool { false }
-    fn list_configured_children(&self, _: &str) -> Vec<String> { vec![] }
+impl crab_chatagent::handler::SubAgentHandler for NoOpSubAgentHandler {
+    fn list_sub_agents(&self) -> Vec<crab_chatagent::handler::SubAgentInfo> { Vec::new() }
+    fn get_sub_agent(&self, _id: &str) -> Option<crab_chatagent::handler::SubAgentInfo> { None }
+    fn list_configured_children(&self, _source_agent_id: &str) -> Vec<String> { Vec::new() }
+    fn add_virtual_sub_agent(&self, info: crab_chatagent::handler::SubAgentInfo) -> String {
+        info.sub_agent_id
+    }
+    fn delete_virtual_sub_agent(&self, _id: &str) -> bool { true }
     fn tool_permission_map(
         &self,
-        _: &str,
-    ) -> std::collections::HashMap<String, crab_reactmodel::ToolPermissionType> {
-        std::collections::HashMap::new()
+        _sub_agent_id: &str,
+    ) -> HashMap<String, ToolPermissionType> {
+        HashMap::new()
     }
 }
 

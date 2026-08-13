@@ -4,7 +4,7 @@
 //!
 //! 统一的告警通知出口：聚合告警 → 路由匹配渠道 → 限流/静默校验 → 渠道发送 → 记录日志。
 //!
-//! - 抽象 trait [`NotifyChannel`]，四种实现：desktop / webhook / email / relay
+//! - 抽象 trait [`NotifyChannel`]，三种实现：desktop / webhook / email
 //! - 告警聚合与抑制（critical 首报即时、warning 聚合、info 仅记录）
 //! - 告警路由（按级别匹配渠道）
 //! - 限流与静默时段

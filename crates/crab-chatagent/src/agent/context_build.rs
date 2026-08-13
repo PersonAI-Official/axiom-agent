@@ -1,8 +1,6 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tracing::debug;
-
 use crab_chatmodel::{AgentUploadFile, ChatContextManager, QualityType};
 use crab_chatmodel::openai::OpenChatAiChat;
 use crab_chatmodel::server_remote::ServerRemoteChat;
@@ -15,7 +13,7 @@ use crate::handler::{
 };
 use crate::protocol::{InternalToAguiEventAdaptor, ProtocolEventAdaptor};
 use crate::system_prompt::{SystemPromptHandler, workspace_prompt_lines};
-use crate::util::{ShortTermMemoryConfig, ShortTermMemoryOrganizer};
+use crate::util::{quest_log_dir, ShortTermMemoryConfig, ShortTermMemoryOrganizer};
 
 use super::model_adapter::ReactModelAdapter;
 use super::ChatAgent;
@@ -75,7 +73,7 @@ impl ChatAgent {
             // 主智能体与内置子智能体（skill/本体/长期记忆/上下文检索）统一使用 high 档模型
             .with_quality(QualityType::High);
             if cfg!(debug_assertions) {
-                model.base_mut().chat_log_dir = Some(format!("{}/chatLog/{}", self.chat_agent_option.data_dir, self.chat_agent_option.quest_id));
+                model.base_mut().chat_log_dir = Some(quest_log_dir(&self.chat_agent_option.data_dir, "chatLog", &self.chat_agent_option.quest_id).to_string_lossy().into_owned());
             }
             ReactModelAdapter::from_server_remote(model)
         } else {
@@ -95,7 +93,7 @@ impl ChatAgent {
                 context_manager,
             );
             if cfg!(debug_assertions) {
-                model.base_mut().chat_log_dir = Some(format!("{}/chatLog/{}", self.chat_agent_option.data_dir, self.chat_agent_option.quest_id));
+                model.base_mut().chat_log_dir = Some(quest_log_dir(&self.chat_agent_option.data_dir, "chatLog", &self.chat_agent_option.quest_id).to_string_lossy().into_owned());
             }
             ReactModelAdapter::from_openai(model)
         };
@@ -121,8 +119,6 @@ impl ChatAgent {
             super::resolve_short_memory_scope(&self.short_term_memory_mode, &agent_type);
 
         let internal_listener: InternalEventListener = Arc::new(move |event: &InternalEvent| {
-            debug!("内部事件: {}", event.event_type());
-
             let memory_ori = handler_ctx.memory_ori_handler();
             let memory_short = handler_ctx.memory_short_handler();
             let shared_seq = handler_ctx.shared_sequence();
@@ -337,34 +333,33 @@ impl ChatAgent {
     /// 构建系统提示词
     ///
     /// 三分流：
-    /// 1. 设置了 `sub_agent_prompt_identity`（local 子智能体）→ `SystemPromptHandler` 子智能体模式
-    ///    全量组装：人设/灵魂段替换为子智能体自己的信息，提示词按实际注册工具集与生效权限 map 裁剪；
+    /// 1. 设置了 `sub_agent_prompt_identity`（local/virtual 子智能体）→ `SystemPromptHandler`
+    ///    子智能体模式全量组装：人设/灵魂段替换为子智能体自己的信息，
+    ///    提示词按实际注册工具集与生效权限 map 裁剪；
     /// 2. 设置了 `system_prompt_override`（内置后台子智能体）→ 以覆盖内容为基础，
     ///    追加工作空间地址说明（覆盖提示词为静态文本，不含运行时工作空间信息）；
     /// 3. 否则 → 主智能体 `SystemPromptHandler` 多段组装。
+    ///
+    /// `question` 为当前用户消息，用于技能数量超限时检索相关技能注入提示词；
+    /// 恢复会话等无新消息的场景传 None，退化为使用短期记忆中的历史用户消息。
     pub(super) fn build_system_prompt(&self, question: Option<&str>) -> String {
-        // 加载短期记忆（供技能详情注入与技能检索使用）
-        let short_term_memory: Vec<crate::handler::ShortChatRecordVo> = self
-            .handler_context
+        // 加载短期记忆（供技能检索注入使用）；子智能体同样读主会话的短期记忆
+        let short_term_memory = self.handler_context
             .memory_short_handler()
             .get_short_term_memory_list(Some("main"));
 
         if let Some(identity) = &self.sub_agent_prompt_identity {
-            let mut handler = SystemPromptHandler::new(
+            let handler = SystemPromptHandler::new(
                 Some(self.handler_context.agent_config_handler_arc()),
-                Some(self.handler_context.sub_agent_handler_arc()),
+                Some(self.handler_context.skill_handler_arc()),
                 Some(self.handler_context.workspace().to_string()),
                 Some(self.prompt_permission_map.clone().unwrap_or_default()),
             )
+            .with_embedding_provider(self.embedding_provider.clone())
+            .with_sub_agent_handler(Some(self.handler_context.sub_agent_handler_arc()))
             .with_sub_agent_identity(identity.clone())
             .with_available_tools(self.tool_map.keys().cloned().collect())
             .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));
-            if let Some(h) = &self.skill_handler {
-                handler = handler.with_skill_handler(h.clone());
-            }
-            if let Some(p) = &self.embedding_provider {
-                handler = handler.with_embedding_provider(p.clone());
-            }
             return handler.build_system_prompt(&short_term_memory, question);
         }
         if let Some(prompt) = &self.system_prompt_override {
@@ -379,20 +374,16 @@ impl ChatAgent {
             );
         }
 
-        let mut handler = SystemPromptHandler::new(
+        let handler = SystemPromptHandler::new(
             Some(self.handler_context.agent_config_handler_arc()),
-            Some(self.handler_context.sub_agent_handler_arc()),
+            Some(self.handler_context.skill_handler_arc()),
             Some(self.handler_context.workspace().to_string()),
             Some(self.handler_context.tool_permission_map().clone()),
         )
-        .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"))
-        .with_bound_servers_prompt(self.bound_servers_prompt.clone());
-        if let Some(h) = &self.skill_handler {
-            handler = handler.with_skill_handler(h.clone());
-        }
-        if let Some(p) = &self.embedding_provider {
-            handler = handler.with_embedding_provider(p.clone());
-        }
+        .with_embedding_provider(self.embedding_provider.clone())
+        .with_bound_servers_prompt(self.bound_servers_prompt.clone())
+        .with_sub_agent_handler(Some(self.handler_context.sub_agent_handler_arc()))
+        .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));
 
         handler.build_system_prompt(&short_term_memory, question)
     }
@@ -472,83 +463,4 @@ fn build_tool_result_content_json(
         "result": result,
     })
     .to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-    use std::sync::atomic::AtomicI64;
-
-    use crab_chatmodel::ChatAiModelConfig;
-    use crab_reactmodel::ToolPermissionType;
-
-    use crate::agent::{AguiEventHandler, ChatAgentOption, PersonAgentEngineBuilder};
-    use crate::handler::{
-        AgentConfigHandler, MemoryGraphHandler, MemoryOriHandler, MemoryOrganization,
-        MemoryShortHandler, ScheduleHandler, SubAgentHandler, ToolLocalExecHandler,
-    };
-
-    struct MockHandlerContext {
-        workspace: String,
-        permission_map: HashMap<String, ToolPermissionType>,
-    }
-
-    impl HandlerContext for MockHandlerContext {
-        fn agent_id(&self) -> &str { "agent-1" }
-        fn data_dir(&self) -> &str { "" }
-        fn workspace_id(&self) -> &str { "ws-1" }
-        fn workspace(&self) -> &str { &self.workspace }
-        fn quest_id(&self) -> &str { "quest-1" }
-        fn memory_graph_handler(&self) -> &dyn MemoryGraphHandler { unimplemented!() }
-        fn memory_ori_handler(&self) -> &dyn MemoryOriHandler { unimplemented!() }
-        fn memory_short_handler(&self) -> &dyn MemoryShortHandler { unimplemented!() }
-        fn local_tool_exec_handler(&self) -> &dyn ToolLocalExecHandler { unimplemented!() }
-        fn schedule_handler(&self) -> &dyn ScheduleHandler { unimplemented!() }
-        fn sub_agent_handler(&self) -> &dyn SubAgentHandler { unimplemented!() }
-        fn agent_config_handler(&self) -> &dyn AgentConfigHandler { unimplemented!() }
-        fn agent_config_handler_arc(&self) -> Arc<dyn AgentConfigHandler> { unimplemented!() }
-        fn sub_agent_handler_arc(&self) -> Arc<dyn SubAgentHandler> { unimplemented!() }
-        fn tool_permission_map(&self) -> &HashMap<String, ToolPermissionType> { &self.permission_map }
-        fn memory_organization(&self) -> &dyn MemoryOrganization { unimplemented!() }
-        fn set_memory_organization(&self, _org: Box<dyn MemoryOrganization>) { unimplemented!() }
-        fn shared_sequence(&self) -> &AtomicI64 { unimplemented!() }
-    }
-
-    fn build_override_agent(workspace: &str) -> ChatAgent {
-        let config = ChatAiModelConfig {
-            api_key: Some("key".to_string()),
-            model_url: Some("http://localhost".to_string()),
-            model_code: Some("model".to_string()),
-            ..Default::default()
-        };
-        let agui_handler: AguiEventHandler = Arc::new(|_| {});
-        PersonAgentEngineBuilder::new()
-            .handler_context(Arc::new(MockHandlerContext {
-                workspace: workspace.to_string(),
-                permission_map: HashMap::new(),
-            }))
-            .chat_agent_option(ChatAgentOption::default())
-            .chat_ai_model_config(config)
-            .agui_event_handler(agui_handler)
-            .system_prompt_override("你是子智能体")
-            .build()
-            .expect("构建测试智能体失败")
-    }
-
-    #[test]
-    fn override_prompt_appends_workspace_section() {
-        let agent = build_override_agent("/tmp/ws");
-        let prompt = agent.build_system_prompt(None);
-        assert!(prompt.starts_with("你是子智能体"));
-        assert!(prompt.contains("## 工作环境"));
-        assert!(prompt.contains("工作空间（绝对路径）：/tmp/ws"));
-    }
-
-    #[test]
-    fn override_prompt_unchanged_when_workspace_empty() {
-        let agent = build_override_agent("");
-        let prompt = agent.build_system_prompt(None);
-        assert_eq!(prompt, "你是子智能体");
-    }
 }

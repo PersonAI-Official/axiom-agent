@@ -1,0 +1,12 @@
+[build]
+# 并行编译任务数（按 CPU 物理核数调整，建议留 2 核给编辑器/前端）
+jobs = 8
+
+# Windows 开发：使用 Rust 自带的 LLD 链接器，加速链接阶段
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
+# Linux 开发：使用 mold 链接器（需先安装 mold 和 clang）
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]

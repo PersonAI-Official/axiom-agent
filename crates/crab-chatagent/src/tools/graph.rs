@@ -2,20 +2,22 @@
 //!
 //! 对应 Java: `chatagent/agent/tools/graph/` 包
 //!
-//! 提供记忆图谱的只读检索工具：节点检索、按 ID 查看节点详情/内容/子节点列表、
-//! 对话摘要原文回溯。图谱写入由记忆系统内部维护链直接走 handler 完成，不对模型开放工具。
+//! 提供记忆图谱的读取和写入工具，包括图谱节点的增删改查、边的增删、节点检索等操作。
 
 use std::sync::Arc;
 
 use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
 use serde_json::Value;
 
-use crate::handler::memory::GraphQueryDto;
+use crate::handler::memory::{
+    GraphEdgeSaveDto, GraphNodeSaveDto, GraphNodeUpdateDto, GraphQueryDto,
+};
 use crate::handler::{EmbeddingProvider, MemoryGraphHandler, MemoryOriHandler};
 use crate::tools::ToolBuildContext;
 use crate::util::memory_text;
 
 const READ_EXECUTOR_ID: &str = "graphRead";
+const WRITE_EXECUTOR_ID: &str = "graphWrite";
 const RAW_MEMORY_CHAR_BUDGET: usize = 6000;
 
 // ─── 参数提取辅助函数 ────────────────────────────────────────
@@ -125,8 +127,14 @@ impl FunctionTool for GraphQueryTool {
         for node in &results {
             output.push_str(&format!(
                 "- id: {}\n  name: {}\n  type: {}\n  content: {}\n",
-                node.id, node.name, node.r#type, node.content
+                node.id,
+                node.name,
+                node.r#type,
+                node.content
             ));
+            if node.valid_to.is_some() {
+                output.push_str("  status: 已失效（已被替代，内容仅供历史参考）\n");
+            }
         }
         FunctionToolResult::success(output, READ_EXECUTOR_ID)
     }
@@ -163,13 +171,21 @@ impl FunctionTool for GraphGetNodeByIdTool {
         };
         match self.handler.get_node_by_id(&node_id) {
             Some(node) => {
+                let status = if node.valid_to.is_some() {
+                    "已失效（已被替代，内容仅供历史参考）"
+                } else {
+                    "有效"
+                };
                 let output = format!(
-                    "id: {}\nname: {}\ntype: {}\ncontent: {}\nparent_id: {}",
+                    "id: {}\nname: {}\ntype: {}\ncontent: {}\nparent_id: {}\nstatus: {}\nvalid_from: {}\nvalid_to: {}",
                     node.id,
                     node.name,
                     node.r#type,
                     node.content,
-                    node.parent_id.unwrap_or_default()
+                    node.parent_id.unwrap_or_default(),
+                    status,
+                    node.valid_from.unwrap_or_default(),
+                    node.valid_to.unwrap_or_default()
                 );
                 FunctionToolResult::success(output, READ_EXECUTOR_ID)
             }
@@ -293,12 +309,21 @@ impl FunctionTool for GraphGetRawMemoryTool {
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
-        vec![FunctionToolParam::new(
-            "nodeId",
-            "string",
-            Some(true),
-            "对话摘要节点 ID",
-        )]
+        vec![
+            FunctionToolParam::new("nodeId", "string", Some(true), "对话摘要节点 ID"),
+            FunctionToolParam::new(
+                "offset",
+                "number",
+                Some(false),
+                "起始记录偏移量（按记录条数，默认 0）；输出提示有剩余记录时用它继续翻页",
+            ),
+            FunctionToolParam::new(
+                "limit",
+                "number",
+                Some(false),
+                "本次读取的记录条数上限（默认 20）",
+            ),
+        ]
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -306,6 +331,14 @@ impl FunctionTool for GraphGetRawMemoryTool {
             Ok(v) => v,
             Err(r) => return r,
         };
+        let offset = arguments
+            .get("offset")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        let limit = arguments
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(20) as usize;
         let node = match self.graph_handler.get_node_by_id(&node_id) {
             Some(n) => n,
             None => {
@@ -323,13 +356,26 @@ impl FunctionTool for GraphGetRawMemoryTool {
                 READ_EXECUTOR_ID,
             );
         }
+        let total = record_ids.len();
+        if offset >= total {
+            return FunctionToolResult::success(
+                format!("该摘要节点共关联 {} 条原文记录，offset={} 已超出范围", total, offset),
+                READ_EXECUTOR_ID,
+            );
+        }
+        let page_ids: Vec<String> = record_ids
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect();
+        let page_end = offset + page_ids.len();
         let Some(ori_handler) = &self.ori_handler else {
             return FunctionToolResult::failure(
                 "原始记忆处理器不可用，无法拉取原文".to_string(),
                 READ_EXECUTOR_ID,
             );
         };
-        let records = ori_handler.get_by_ids(&record_ids);
+        let records = ori_handler.get_by_ids(&page_ids);
         if records.is_empty() {
             return FunctionToolResult::success(
                 "未找到对应的原文记录（可能已被清理）".to_string(),
@@ -337,8 +383,14 @@ impl FunctionTool for GraphGetRawMemoryTool {
             );
         }
 
-        let mut output = format!("该摘要节点关联 {} 条原文记录:\n", records.len());
+        let mut output = format!(
+            "该摘要节点关联 {} 条原文记录（当前第 {}-{} 条）:\n",
+            total,
+            offset + 1,
+            page_end
+        );
         let mut truncated = false;
+        let mut shown = 0usize;
         for record in &records {
             let block = format!(
                 "- [{}] {}：{}\n",
@@ -351,11 +403,541 @@ impl FunctionTool for GraphGetRawMemoryTool {
                 break;
             }
             output.push_str(&block);
+            shown += 1;
         }
-        if truncated {
-            output.push_str(memory_text::RAW_MEMORY_TRUNCATED_HINT);
+        let remaining = total - offset - shown;
+        if truncated || remaining > 0 {
+            output.push_str(&format!(
+                "剩余 {} 条未显示，使用 offset={} 继续读取",
+                remaining,
+                offset + shown
+            ));
         }
         FunctionToolResult::success(output, READ_EXECUTOR_ID)
+    }
+}
+
+/// 查看节点的全部出入关系边
+pub struct GraphGetNodeEdgesTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphGetNodeEdgesTool {
+    fn name(&self) -> &str {
+        "graphGetNodeEdges"
+    }
+
+    fn description(&self) -> &str {
+        "查看长期记忆知识图谱中一个节点的全部出入关系边，梳理该记忆与其他记忆的关联"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![FunctionToolParam::new(
+            "nodeId",
+            "string",
+            Some(true),
+            "节点 ID",
+        )]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let node_id = match require_str(&arguments, "nodeId", READ_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let edges = self.handler.get_node_edges(&node_id);
+        if edges.is_empty() {
+            return FunctionToolResult::success(
+                "该节点没有任何关系边".to_string(),
+                READ_EXECUTOR_ID,
+            );
+        }
+        let mut output = format!("节点 {} 共 {} 条关系边:\n", node_id, edges.len());
+        for edge in &edges {
+            let direction = if edge.source_id == node_id {
+                "出边"
+            } else {
+                "入边"
+            };
+            output.push_str(&format!(
+                "- id: {}\n  direction: {}\n  relation: {}\n  source_id: {}\n  target_id: {}\n",
+                edge.id, direction, edge.relation_label, edge.source_id, edge.target_id
+            ));
+        }
+        FunctionToolResult::success(output, READ_EXECUTOR_ID)
+    }
+}
+
+/// 按关系名检索边
+pub struct GraphQueryEdgesTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphQueryEdgesTool {
+    fn name(&self) -> &str {
+        "graphQueryEdges"
+    }
+
+    fn description(&self) -> &str {
+        "按关系名称检索长期记忆知识图谱中的边，如查找所有「依赖于」「替代」关系"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("relationName", "string", Some(true), "关系名称"),
+            FunctionToolParam::new(
+                "limit",
+                "number",
+                Some(false),
+                "返回条数上限（默认 50）",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let relation_name = match require_str(&arguments, "relationName", READ_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let limit = arguments
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+        let edges = self.handler.query_edges(&relation_name, limit);
+        if edges.is_empty() {
+            return FunctionToolResult::success(
+                format!("未找到关系为「{}」的边", relation_name),
+                READ_EXECUTOR_ID,
+            );
+        }
+        let mut output = format!("找到 {} 条「{}」关系边:\n", edges.len(), relation_name);
+        for edge in &edges {
+            output.push_str(&format!(
+                "- id: {}\n  source_id: {}\n  target_id: {}\n",
+                edge.id, edge.source_id, edge.target_id
+            ));
+        }
+        FunctionToolResult::success(output, READ_EXECUTOR_ID)
+    }
+}
+
+// ─── 写入工具 ────────────────────────────────────────────────
+/// 添加新节点到图谱
+pub struct GraphAddNodeTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphAddNodeTool {
+    fn name(&self) -> &str {
+        "graphAddNode"
+    }
+
+    fn description(&self) -> &str {
+        "在长期记忆知识图谱中新增节点，用于记住用户偏好、重要事实、经验教训等需要跨会话保留的信息"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("name", "string", Some(true), "节点名称"),
+            FunctionToolParam::new(
+                "description",
+                "string",
+                Some(false),
+                "节点描述（可选）",
+            ),
+            FunctionToolParam::new("type", "string", Some(true), "节点类型"),
+            FunctionToolParam::new(
+                "attributes",
+                "object",
+                Some(true),
+                "节点属性（JSON 对象）",
+            ),
+            FunctionToolParam::new(
+                "parentNodeId",
+                "string",
+                Some(false),
+                "父节点 ID（可选）；传入后自动在父节点与新节点之间建立「包含」边，无需再调 graphAddEdge",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let name = match require_str(&arguments, "name", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let description = get_str(&arguments, "description").unwrap_or_default();
+        let r#type = match require_str(&arguments, "type", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let attributes = match arguments.get("attributes") {
+            Some(v) => v.clone(),
+            None => {
+                return FunctionToolResult::failure(
+                    "缺少必填参数: attributes".to_string(),
+                    WRITE_EXECUTOR_ID,
+                )
+            }
+        };
+        let parent_id = get_str(&arguments, "parentNodeId");
+
+        // 将描述和属性组合为节点内容
+        let content = if description.is_empty() {
+            attributes.to_string()
+        } else {
+            format!("{}\n{}", description, attributes.to_string())
+        };
+
+        let dto = GraphNodeSaveDto {
+            name,
+            content,
+            description: None,
+            attributes: None,
+            parent_id,
+            r#type,
+            source_ref: None,
+        };
+        let id = self.handler.add_node(dto);
+        if id.is_empty() {
+            return FunctionToolResult::failure(
+                "图谱节点创建失败（父节点不存在或写入失败）".to_string(),
+                WRITE_EXECUTOR_ID,
+            );
+        }
+        FunctionToolResult::success(
+            format!("图谱节点创建成功，ID: {}", id),
+            WRITE_EXECUTOR_ID,
+        )
+    }
+}
+
+/// 更新图谱节点基础信息
+pub struct GraphUpdateNodeTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphUpdateNodeTool {
+    fn name(&self) -> &str {
+        "graphUpdateNode"
+    }
+
+    fn description(&self) -> &str {
+        "更新长期记忆中节点的基础信息（名称或描述），修改某条历史记忆的摘要"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("nodeId", "string", Some(true), "节点 ID"),
+            FunctionToolParam::new("name", "string", Some(true), "节点名称"),
+            FunctionToolParam::new(
+                "description",
+                "string",
+                Some(false),
+                "节点描述（可选）",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let node_id = match require_str(&arguments, "nodeId", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let name = match require_str(&arguments, "name", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let description = get_str(&arguments, "description");
+
+        let dto = GraphNodeUpdateDto {
+            name: Some(name),
+            content: description,
+            parent_id: None,
+            r#type: None,
+        };
+        let success = self.handler.update_node(&node_id, dto);
+        if success {
+            FunctionToolResult::success("图谱节点更新成功".to_string(), WRITE_EXECUTOR_ID)
+        } else {
+            FunctionToolResult::failure(
+                format!("图谱节点更新失败，ID: {}", node_id),
+                WRITE_EXECUTOR_ID,
+            )
+        }
+    }
+}
+
+/// 逻辑删除图谱节点
+pub struct GraphLogicDeleteNodeTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphLogicDeleteNodeTool {
+    fn name(&self) -> &str {
+        "graphLogicDeleteNode"
+    }
+
+    fn description(&self) -> &str {
+        "逻辑删除长期记忆中的节点，移除不再需要的历史记忆"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![FunctionToolParam::new(
+            "nodeId",
+            "string",
+            Some(true),
+            "节点 ID",
+        )]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let node_id = match require_str(&arguments, "nodeId", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let success = self.handler.logic_delete_node(&node_id);
+        if success {
+            FunctionToolResult::success("图谱节点删除成功".to_string(), WRITE_EXECUTOR_ID)
+        } else {
+            FunctionToolResult::failure(
+                format!("图谱节点删除失败（固定骨架节点不可删除），ID: {}", node_id),
+                WRITE_EXECUTOR_ID,
+            )
+        }
+    }
+}
+
+/// 替代图谱节点：关闭旧节点有效期并写入新节点（修正/更新事实用，不要删除重建）
+pub struct GraphSupersedeNodeTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphSupersedeNodeTool {
+    fn name(&self) -> &str {
+        "graphSupersedeNode"
+    }
+
+    fn description(&self) -> &str {
+        "用新内容替代长期记忆中的既有节点：旧节点自动标记失效并保留历史，新节点挂在同一父节点下并建立「替代」关系；修正或更新事实、偏好时使用，不要删除重建"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("oldNodeId", "string", Some(true), "被替代的旧节点 ID"),
+            FunctionToolParam::new("name", "string", Some(true), "新节点名称"),
+            FunctionToolParam::new(
+                "description",
+                "string",
+                Some(false),
+                "新节点描述（可选）",
+            ),
+            FunctionToolParam::new(
+                "content",
+                "string",
+                Some(false),
+                "新节点内容（可选，缺省时使用描述）",
+            ),
+            FunctionToolParam::new(
+                "type",
+                "string",
+                Some(false),
+                "新节点类型（可选，缺省时沿用旧节点类型）",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let old_node_id = match require_str(&arguments, "oldNodeId", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let name = match require_str(&arguments, "name", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let description = get_str(&arguments, "description");
+        let content = get_str(&arguments, "content")
+            .or_else(|| description.clone())
+            .unwrap_or_default();
+
+        let dto = GraphNodeSaveDto {
+            name,
+            content,
+            description,
+            attributes: None,
+            parent_id: None,
+            r#type: get_str(&arguments, "type").unwrap_or_default(),
+            source_ref: None,
+        };
+        match self.handler.supersede_node(&old_node_id, dto) {
+            Ok(new_id) => FunctionToolResult::success(
+                format!("节点替代成功，新节点 ID: {}（旧节点已标记失效并保留历史）", new_id),
+                WRITE_EXECUTOR_ID,
+            ),
+            Err(message) => FunctionToolResult::failure(
+                format!("节点替代失败: {}", message),
+                WRITE_EXECUTOR_ID,
+            ),
+        }
+    }
+}
+
+/// 添加两个节点之间的边（关系）
+pub struct GraphAddEdgeTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphAddEdgeTool {
+    fn name(&self) -> &str {
+        "graphAddEdge"
+    }
+
+    fn description(&self) -> &str {
+        "在长期记忆知识图谱中为两个节点添加边（关系），建立记忆之间的关联"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("sourceId", "string", Some(true), "源节点 ID"),
+            FunctionToolParam::new("targetId", "string", Some(true), "目标节点 ID"),
+            FunctionToolParam::new(
+                "relationName",
+                "string",
+                Some(true),
+                "关系名称",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let source_id = match require_str(&arguments, "sourceId", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let target_id = match require_str(&arguments, "targetId", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let relation_name = match require_str(&arguments, "relationName", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+
+        let dto = GraphEdgeSaveDto {
+            source_id,
+            target_id,
+            relation_label: relation_name,
+        };
+        let id = self.handler.add_edge(dto);
+        if id.is_empty() {
+            return FunctionToolResult::failure(
+                "图谱边创建失败（源节点或目标节点不存在/已删除）".to_string(),
+                WRITE_EXECUTOR_ID,
+            );
+        }
+        FunctionToolResult::success(
+            format!("图谱边创建成功，ID: {}", id),
+            WRITE_EXECUTOR_ID,
+        )
+    }
+}
+
+/// 删除图谱边
+pub struct GraphDeleteEdgeTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphDeleteEdgeTool {
+    fn name(&self) -> &str {
+        "graphDeleteEdge"
+    }
+
+    fn description(&self) -> &str {
+        "删除长期记忆中两个节点之间的边（关系），解除记忆关联"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![FunctionToolParam::new(
+            "edgeId",
+            "string",
+            Some(true),
+            "边 ID",
+        )]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let edge_id = match require_str(&arguments, "edgeId", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let success = self.handler.delete_edge(&edge_id);
+        if success {
+            FunctionToolResult::success("图谱边删除成功".to_string(), WRITE_EXECUTOR_ID)
+        } else {
+            FunctionToolResult::failure(
+                format!("图谱边删除失败，ID: {}", edge_id),
+                WRITE_EXECUTOR_ID,
+            )
+        }
+    }
+}
+
+/// 根据 ID 更新节点内容
+pub struct GraphUpdateNodeContentByIdTool {
+    handler: Arc<dyn MemoryGraphHandler>,
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GraphUpdateNodeContentByIdTool {
+    fn name(&self) -> &str {
+        "graphUpdateNodeContentById"
+    }
+
+    fn description(&self) -> &str {
+        "根据 ID 更新长期记忆节点的内容字段，修改某条记忆的具体内容"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("nodeId", "string", Some(true), "节点 ID"),
+            FunctionToolParam::new("content", "string", Some(true), "节点内容"),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let node_id = match require_str(&arguments, "nodeId", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let content = match require_str(&arguments, "content", WRITE_EXECUTOR_ID) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+
+        let dto = GraphNodeUpdateDto {
+            name: None,
+            content: Some(content),
+            parent_id: None,
+            r#type: None,
+        };
+        let success = self.handler.update_node(&node_id, dto);
+        if success {
+            FunctionToolResult::success("图谱节点内容更新成功".to_string(), WRITE_EXECUTOR_ID)
+        } else {
+            FunctionToolResult::failure(
+                format!("图谱节点内容更新失败，ID: {}", node_id),
+                WRITE_EXECUTOR_ID,
+            )
+        }
     }
 }
 
@@ -376,8 +958,26 @@ pub fn build_read_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
         Arc::new(GraphGetNodeContentByIdTool { handler: h.clone() }),
         Arc::new(GraphGetChildNodeListTool { handler: h.clone() }),
         Arc::new(GraphGetRawMemoryTool {
-            graph_handler: h,
+            graph_handler: h.clone(),
             ori_handler: ctx.memory_ori_handler.clone(),
         }),
+        Arc::new(GraphGetNodeEdgesTool { handler: h.clone() }),
+        Arc::new(GraphQueryEdgesTool { handler: h }),
+    ]
+}
+
+/// 构建图谱写入工具
+///
+/// 对应 Java: `GraphWriteToolCategory`
+pub fn build_write_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
+    let h = ctx.memory_graph_handler.clone();
+    vec![
+        Arc::new(GraphAddNodeTool { handler: h.clone() }),
+        Arc::new(GraphUpdateNodeTool { handler: h.clone() }),
+        Arc::new(GraphLogicDeleteNodeTool { handler: h.clone() }),
+        Arc::new(GraphSupersedeNodeTool { handler: h.clone() }),
+        Arc::new(GraphAddEdgeTool { handler: h.clone() }),
+        Arc::new(GraphDeleteEdgeTool { handler: h.clone() }),
+        Arc::new(GraphUpdateNodeContentByIdTool { handler: h }),
     ]
 }

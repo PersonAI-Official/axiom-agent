@@ -34,6 +34,17 @@ pub enum ChatModelError {
 
 pub type ChatResult<T> = std::result::Result<T, ChatModelError>;
 
+/// 拼接错误及其 source 链（reqwest 顶层 Display 会隐藏超时/连接重置等根因）
+pub fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        msg.push_str(&format!(" <- {cause}"));
+        source = cause.source();
+    }
+    msg
+}
+
 /// 对话模型接口
 ///
 /// 对应 Java: `ChatAiModel` 接口
@@ -68,6 +79,8 @@ pub struct ChatModelBase {
     pub enable_json_return: bool,
     /// 是否开启思考链
     pub enable_thinking: bool,
+    /// 最大输出 token 数（None 则不传 max_tokens，由服务端决定）
+    pub max_tokens: Option<usize>,
     /// 持久工具列表
     pub function_tools: Vec<Arc<dyn FunctionTool>>,
     /// 临时工具列表
@@ -100,7 +113,7 @@ impl ChatModelBase {
 
         // 工具调用
         if self.enable_function_call {
-            let tools = self.build_tool_definitions(&context.chat_record_list());
+            let tools = self.build_tool_definitions();
             if !tools.is_empty() {
                 body["tools"] = Value::Array(tools);
                 body["tool_choice"] = json!("auto");
@@ -118,6 +131,11 @@ impl ChatModelBase {
         // 思考链
         if self.enable_thinking {
             body["enable_thinking"] = json!(true);
+        }
+
+        // 最大输出 token 数
+        if let Some(max_tokens) = self.max_tokens {
+            body["max_tokens"] = json!(max_tokens);
         }
 
         body
@@ -220,14 +238,17 @@ impl ChatModelBase {
     /// 构建工具定义 JSON 数组
     ///
     /// 对应 Java: `AbstractChatAiModel.buildToolDefinitions()`
-    ///
-    /// `messages` 用于兜底补全：请求 messages 中历史 tool_calls 引用的工具，
-    /// 若不在当前可见工具列表（如跨轮次引擎重建后临时工具丢失），
-    /// 需补声明占位定义，否则 AI 接口会因 tools 缺失该工具而拒绝请求。
-    pub fn build_tool_definitions(&self, messages: &[&AiMessage]) -> Vec<Value> {
+    pub fn build_tool_definitions(&self) -> Vec<Value> {
         let tools = self.collect_visible_function_tools();
         let mut seen_names = std::collections::HashSet::new();
         let mut result = Vec::new();
+
+        let names_before_dedup: Vec<String> = tools.iter().map(|t| t.name().to_string()).collect();
+        tracing::info!(
+            "[build_tool_definitions] collect_visible_function_tools 返回 {} 个工具: {:?}",
+            tools.len(),
+            names_before_dedup,
+        );
 
         for tool in &tools {
             let name = tool.name();
@@ -247,31 +268,11 @@ impl ChatModelBase {
             }));
         }
 
-        // 兜底补全：历史 tool_calls 引用的工具必须出现在 tools 中
-        for msg in messages {
-            if let AiMessage::Tools(m) = msg {
-                for tool_call in &m.tool_calls {
-                    let name = tool_call.function.name.trim();
-                    if name.is_empty() || seen_names.contains(name) {
-                        continue;
-                    }
-                    seen_names.insert(name.to_string());
-                    result.push(json!({
-                        "type": "function",
-                        "function": {
-                            "name": name,
-                            "description": "该工具已在历史对话中使用，加载对应工具分类后将补全完整定义",
-                            "parameters": {
-                                "type": "object",
-                                "additionalProperties": true,
-                                "properties": {},
-                                "required": []
-                            }
-                        }
-                    }));
-                }
-            }
-        }
+        tracing::info!(
+            "[build_tool_definitions] 去重后生成 {} 个工具定义, 工具名列表: {:?}",
+            result.len(),
+            result.iter().map(|v| v["function"]["name"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>(),
+        );
 
         result
     }
@@ -284,17 +285,34 @@ impl ChatModelBase {
 
         for param in &params {
             let schema_type = Self::normalize_json_schema_type(&param.r#type);
-            let mut schema = json!({
-                "type": schema_type,
-                "description": param.description,
-            });
+            let schema = match param.schema.as_ref().and_then(|s| s.as_object()) {
+                Some(raw) => {
+                    let mut schema = raw.clone();
+                    schema
+                        .entry("type")
+                        .or_insert_with(|| json!(schema_type));
+                    if !param.description.is_empty() {
+                        schema
+                            .entry("description")
+                            .or_insert_with(|| json!(param.description.clone()));
+                    }
+                    Value::Object(schema)
+                }
+                None => {
+                    let mut schema = json!({
+                        "type": schema_type,
+                        "description": param.description,
+                    });
 
-            // 特殊类型处理
-            if schema_type == "object" {
-                schema["additionalProperties"] = json!(true);
-            } else if schema_type == "array" {
-                schema["items"] = json!({ "type": "string" });
-            }
+                    // 特殊类型处理
+                    if schema_type == "object" {
+                        schema["additionalProperties"] = json!(true);
+                    } else if schema_type == "array" {
+                        schema["items"] = json!({ "type": "string" });
+                    }
+                    schema
+                }
+            };
 
             properties.insert(param.name.clone(), schema);
 
@@ -355,6 +373,10 @@ impl ChatModelBase {
         let tool_calls = Self::extract_tool_calls(message);
 
         let (input_token, output_token, cached_input_token) = Self::extract_tokens(response);
+        let finish_reason = response["choices"][0]
+            .get("finish_reason")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
 
         if !tool_calls.is_empty() {
             AiAnswer::Tools(AiToolsAnswer {
@@ -364,6 +386,7 @@ impl ChatModelBase {
                 input_token,
                 output_token,
                 cached_input_token,
+                finish_reason,
             })
         } else {
             AiAnswer::Text(AiTextAnswer {
@@ -372,6 +395,7 @@ impl ChatModelBase {
                 input_token,
                 output_token,
                 cached_input_token,
+                finish_reason,
             })
         }
     }
@@ -505,7 +529,7 @@ impl ChatModelBase {
 
     /// 写入对话日志 JSON 文件
     ///
-    /// 文件路径: {chat_log_dir}/{conversation_id}/{timestamp}.json
+    /// 文件路径: {chat_log_dir}/{conversation_id}/{yyyyMMdd_HHmmss_fff}.json
     /// chat_log_dir 为 None 时跳过写入
     /// 写入失败仅记录警告，不影响主流程
     pub async fn write_chat_log(
@@ -525,9 +549,10 @@ impl ChatModelBase {
         let dir = format!("{}/{}", base_dir, conversation_id);
         let _ = tokio::fs::create_dir_all(&dir).await;
 
-        let timestamp = chrono::Local::now().to_rfc3339();
-        let safe_ts = timestamp.replace(':', "-").replace('+', "_");
-        let filename = format!("{}.json", safe_ts);
+        let now = chrono::Local::now();
+        let timestamp = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        // 文件名附加毫秒，避免同一秒内多次请求互相覆盖
+        let filename = format!("{}.json", now.format("%Y%m%d_%H%M%S_%3f"));
         let filepath = format!("{}/{}", dir, filename);
 
         let log_entry = json!({

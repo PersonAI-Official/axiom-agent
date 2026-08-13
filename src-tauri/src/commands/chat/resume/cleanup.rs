@@ -10,12 +10,11 @@ use std::sync::Arc;
 pub async fn cleanup_completed_child_memory(
     stm_mapper: &Arc<dyn crab_storage::ShortTermMemoryMapper>,
     event_mapper: &Arc<dyn crab_storage::EventRecordMapper>,
-    agent_id: &str,
     parent_cid: &str,
     sub_agent_id: Option<&str>,
 ) {
     let Ok(children) = stm_mapper
-        .select_by_parent_conversation_id(agent_id, parent_cid)
+        .select_by_parent_conversation_id(parent_cid)
         .await
     else {
         return;
@@ -34,7 +33,7 @@ pub async fn cleanup_completed_child_memory(
         Some(target) => {
             let mut matched = Vec::new();
             for cid in &candidate_cids {
-                if let Some(sub_ref) = super::fetch_sub_agent_ref(event_mapper, agent_id, cid).await {
+                if let Some(sub_ref) = super::fetch_sub_agent_ref(event_mapper, cid).await {
                     if sub_ref.sub_agent_id == target {
                         matched.push(cid.clone());
                     }
@@ -58,7 +57,7 @@ pub async fn cleanup_completed_child_memory(
     }
 
     for cid in candidate_cids {
-        match stm_mapper.delete_by_conversation_id(agent_id, &cid).await {
+        match stm_mapper.delete_by_conversation_id(&cid).await {
             Ok(deleted) => {
                 tracing::info!(
                     "[resume] 清理已完成下级会话短期记忆: conversation_id={}, deleted={}",
@@ -73,7 +72,7 @@ pub async fn cleanup_completed_child_memory(
     }
 }
 
-// ─── 级联清理（§5.8 第 3 条） ────────────────────────────────
+// ─── 级联清理 ───────────────────────────────────────────────
 
 /// 级联清理：从主会话出发逐级删除各级子智能体的 short_term_memory 行
 ///
@@ -82,7 +81,6 @@ pub async fn cleanup_completed_child_memory(
 /// 返回删除的总行数。
 pub async fn cascade_delete_sub_agent_memory(
     stm_mapper: &Arc<dyn crab_storage::ShortTermMemoryMapper>,
-    agent_id: &str,
     root_conversation_id: &str,
 ) -> Result<u64, String> {
     let mut total = 0u64;
@@ -94,7 +92,7 @@ pub async fn cascade_delete_sub_agent_memory(
             continue;
         }
         let children = stm_mapper
-            .select_by_parent_conversation_id(agent_id, &parent)
+            .select_by_parent_conversation_id(&parent)
             .await
             .map_err(|e| e.to_string())?;
         let child_cids: Vec<String> = children
@@ -105,7 +103,7 @@ pub async fn cascade_delete_sub_agent_memory(
             .collect();
         for cid in &child_cids {
             total += stm_mapper
-                .delete_by_conversation_id(agent_id, cid)
+                .delete_by_conversation_id(cid)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -122,9 +120,9 @@ pub async fn cascade_delete_sub_agent_memory(
     Ok(total)
 }
 
-// ─── 重启恢复（§7 跨重启恢复） ───────────────────────────────
+// ─── 重启恢复（跨重启恢复） ──────────────────────────────────
 
-/// 重启恢复扫描：补中断结果、不自动重建（实施记录的决策）
+/// 重启恢复扫描：补中断结果、不自动重建
 ///
 /// 扫描存在 RUN_SUSPENDED 事件的候选会话，筛出「末条 assistant Tools 消息存在
 /// 未决 callSubAgent」的主会话（parent_conversation_id 为 NULL）——这些是被进程
@@ -145,9 +143,9 @@ pub async fn recover_interrupted_delegations(
         .map_err(|e| e.to_string())?;
 
     let mut recovered = 0u32;
-    for (agent_id, conversation_id) in candidates {
+    for conversation_id in candidates {
         let records = match stm_mapper
-            .select_by_conversation_id(&agent_id, &conversation_id)
+            .select_by_conversation_id(&conversation_id)
             .await
         {
             Ok(r) => r,
@@ -176,7 +174,6 @@ pub async fn recover_interrupted_delegations(
             .map(|r| r.agent_type.clone())
             .unwrap_or_else(|| "main".to_string());
         let quest_id = records.first().and_then(|r| r.quest_id.clone());
-        let workspace_id = records.first().and_then(|r| r.workspace_id.clone());
         let max_seq = records.iter().map(|r| r.sequence_no).max().unwrap_or(0);
 
         for (idx, call) in delegate_pendings.iter().enumerate() {
@@ -184,7 +181,6 @@ pub async fn recover_interrupted_delegations(
                 None,
                 stm_mapper,
                 event_mapper,
-                &agent_id,
                 &conversation_id,
                 &agent_type,
                 None,
@@ -194,7 +190,6 @@ pub async fn recover_interrupted_delegations(
                 "子智能体执行被应用重启中断",
                 false,
                 quest_id.clone(),
-                workspace_id.clone(),
                 None,
             )
             .await;
@@ -206,7 +201,7 @@ pub async fn recover_interrupted_delegations(
         );
 
         // 级联删除该主会话下挂起的各级子智能体行（确认等待已不可恢复）
-        if let Err(e) = cascade_delete_sub_agent_memory(stm_mapper, &agent_id, &conversation_id).await {
+        if let Err(e) = cascade_delete_sub_agent_memory(stm_mapper, &conversation_id).await {
             tracing::warn!("[resume] 重启恢复级联清理失败: conversation_id={}, err={}", conversation_id, e);
         }
         recovered += 1;

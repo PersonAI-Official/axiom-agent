@@ -560,7 +560,6 @@ mod tests {
     fn event_po(seq: i64, payload: &str) -> EventRecordPo {
         EventRecordPo {
             id: uuid::Uuid::new_v4().to_string(),
-            agent_id: "agent-1".to_string(),
             event_type: "TEXT".to_string(),
             agent_type: "main".to_string(),
             conversation_id: Some("conv-1".to_string()),
@@ -568,7 +567,6 @@ mod tests {
             visibility: None,
             payload: Some(payload.to_string()),
             sequence_no: seq,
-            workspace_id: None,
             quest_id: Some("q1".to_string()),
             create_time: None,
         }

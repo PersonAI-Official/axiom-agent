@@ -61,7 +61,7 @@ pub struct SaveServerAuthResultVo {
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_server_auth_status(state: State<'_, AppState>) -> Result<Res<ServerAuthConfigVo>, AppError> {
-    let base_url = state.get_config_value("serverUrl").await;
+    let base_url = state.get_config_value("serverurl").await;
     let configured = base_url.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
     let token = state.get_config_value("serverAuthToken").await;
     let logged_in = token.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
@@ -101,9 +101,9 @@ pub async fn get_bootstrap_status(state: State<'_, AppState>) -> Result<Res<Boot
     }))
 }
 
-/// 从 system_config 读取 serverUrl，构建 LoginClient
+/// 从 system_config 读取 serverurl，构建 LoginClient
 async fn build_login_client(state: &AppState) -> Result<LoginClient, AppError> {
-    let server_url = state.get_config_value("serverUrl").await
+    let server_url = state.get_config_value("serverurl").await
         .ok_or_else(|| AppError::Validation("服务端基础地址未配置".into()))?;
     let login_client = LoginClient::new(&server_url)
         .map_err(|e| AppError::Validation(format!("创建登录客户端失败: {}", e)))?;
@@ -201,12 +201,14 @@ pub async fn save_auth_result(state: State<'_, AppState>, req: SaveServerAuthRes
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn logout_server_auth(state: State<'_, AppState>) -> Result<Res<bool>, AppError> {
-    // 删除授权相关的 system_config（clientName 存于 system_config 的 serverAuthClientName）
+    // 删除授权相关的 system_config
     state.system_config_mapper.delete_by_key("serverAuthToken").await?;
     state.system_config_mapper.delete_by_key("serverAuthRefreshToken").await?;
     state.system_config_mapper.delete_by_key("serverAuthPublicKey").await?;
     state.system_config_mapper.delete_by_key("serverAuthClientId").await?;
-    state.system_config_mapper.delete_by_key("serverAuthClientName").await?;
+
+    // 删除 secret_key 中的 clientName
+    state.secret_key_mapper.delete_by_name("ServerClientName").await?;
 
     state.refresh_config_cache().await;
     tracing::info!("[server_auth] logout completed");
@@ -237,7 +239,7 @@ pub async fn refresh_auth_token(state: State<'_, AppState>) -> Result<Res<bool>,
 /// 获取账户信息
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAuthAccountInfoVo>, AppError> {
-    let base_url = state.get_config_value("serverUrl").await
+    let base_url = state.get_config_value("serverurl").await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
 
     let token = state.get_config_value("serverAuthToken").await

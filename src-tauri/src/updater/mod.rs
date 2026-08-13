@@ -1,7 +1,7 @@
 //! 应用更新模块 — 检查新版本 + 后台静默下载
 //!
 //! 基于 crab-serverapi `version` 模块：
-//! `GET /api/v1/versions/latest` 查询最新版本及各平台安装包，
+//! `GET /api/v1/versions/latest?product_code=person-ai` 查询最新版本及各平台安装包，
 //! `GET /api/v1/versions/{versionId}/download?os_type=...` 获取签名下载地址（自动计数 +1）。
 //! 签名下载地址为临时地址，下载时实时获取，不缓存复用。
 
@@ -19,11 +19,11 @@ use tokio::sync::Mutex;
 use crate::config::AppState;
 use crate::error::AppError;
 
-/// 产品编码（服务端按此查询对应产品的最新版本）
-pub const PRODUCT_CODE: &str = "axiom-agent";
-
 /// 更新状态变更事件名
 pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
+
+/// 桌面端产品编码（版本查询按产品隔离）
+pub const PRODUCT_CODE: &str = "person-ai";
 
 /// 更新状态机
 #[derive(Debug, Clone, Serialize)]
@@ -126,12 +126,10 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
 /// 检查新版本
 pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
     let server_url = state
-        .get_config_value("serverUrl")
+        .get_config_value("serverurl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
-    // 以编译期版本号为当前版本基准；system_config 中的 appVersion 种子值
-    // 不随构建更新，若以此为基准会导致版本比较结果错误。
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let current_version = crate::config::app_config::APP_VERSION.to_string();
     let token = state
         .get_config_value("serverAuthToken")
         .await

@@ -147,7 +147,8 @@ async fn main() {
         ))
         .agent_id("react-sample-agent")
         .event_dispatcher(dispatcher)
-        .build();
+        .build()
+        .await;
 
     let react = match react {
         Ok(r) => r,
@@ -210,87 +211,44 @@ impl SimpleReactModel {
 
 #[async_trait::async_trait]
 impl ReactModel for SimpleReactModel {
-    fn set_system(&self, system: String) {
-        self.inner
-            .try_write()
-            .expect("模型锁被占用")
-            .base_mut()
-            .system = Some(system);
+    async fn set_system(&self, system: String) {
+        self.inner.write().await.base_mut().system = Some(system);
     }
 
-    fn set_event_dispatcher(&self, dispatcher: ChatModelEventDispatcher) {
-        self.inner
-            .try_write()
-            .expect("模型锁被占用")
-            .base_mut()
-            .event_dispatcher = dispatcher;
+    async fn set_event_dispatcher(&self, dispatcher: ChatModelEventDispatcher) {
+        self.inner.write().await.base_mut().event_dispatcher = dispatcher;
     }
 
-    fn set_enable_function_call(&self, enable: bool) {
-        self.inner
-            .try_write()
-            .expect("模型锁被占用")
-            .base_mut()
-            .enable_function_call = enable;
+    async fn set_enable_function_call(&self, enable: bool) {
+        self.inner.write().await.base_mut().enable_function_call = enable;
     }
 
-    fn set_enable_thinking(&self, enable: bool) {
-        self.inner
-            .try_write()
-            .expect("模型锁被占用")
-            .base_mut()
-            .enable_thinking = enable;
+    async fn set_enable_thinking(&self, enable: bool) {
+        self.inner.write().await.base_mut().enable_thinking = enable;
     }
 
-    fn set_enable_json_return(&self, enable: bool) {
-        self.inner
-            .try_write()
-            .expect("模型锁被占用")
-            .base_mut()
-            .enable_json_return = enable;
+    async fn set_enable_json_return(&self, enable: bool) {
+        self.inner.write().await.base_mut().enable_json_return = enable;
     }
 
-    fn set_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>) {
-        self.inner
-            .try_write()
-            .expect("模型锁被占用")
-            .base_mut()
-            .function_tools = tools;
+    async fn set_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>) {
+        self.inner.write().await.base_mut().function_tools = tools;
     }
 
-    fn get_tmp_function_tools(&self) -> Vec<Arc<dyn FunctionTool>> {
-        self.inner
-            .try_read()
-            .expect("模型锁被占用")
-            .base()
-            .tmp_function_tools
-            .clone()
+    async fn get_tmp_function_tools(&self) -> Vec<Arc<dyn FunctionTool>> {
+        self.inner.read().await.base().tmp_function_tools.clone()
     }
 
-    fn set_tmp_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>) {
-        self.inner
-            .try_write()
-            .expect("模型锁被占用")
-            .base_mut()
-            .tmp_function_tools = tools;
+    async fn set_tmp_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>) {
+        self.inner.write().await.base_mut().tmp_function_tools = tools;
     }
 
-    fn tmp_tools_merge_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
-        self.inner
-            .try_read()
-            .expect("模型锁被占用")
-            .base()
-            .tmp_tools_merge_lock
-            .clone()
+    async fn tmp_tools_merge_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner.read().await.base().tmp_tools_merge_lock.clone()
     }
 
-    fn context_manager(&self) -> Arc<RwLock<ChatContextManager>> {
-        self.inner
-            .try_read()
-            .expect("模型锁被占用")
-            .base()
-            .context_manager
-            .clone()
+    async fn context_manager(&self) -> Arc<RwLock<ChatContextManager>> {
+        self.inner.read().await.base().context_manager.clone()
     }
 
     async fn send_to_ai_stream(
@@ -301,7 +259,7 @@ impl ReactModel for SimpleReactModel {
         guard.send_to_ai_stream(conversation_id).await
     }
 
-    fn get_request_body(&self) -> String {
+    async fn get_request_body(&self) -> String {
         String::new()
     }
 }

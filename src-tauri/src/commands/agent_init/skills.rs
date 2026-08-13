@@ -4,17 +4,16 @@ use std::sync::Arc;
 
 use crab_storage::*;
 
-/// 内置技能初始化上下文
-pub struct SkillInitContext<'a> {
-    pub agent_id: &'a str,
-    pub skill_mapper: &'a Arc<dyn SkillMapper>,
-    pub skill_resource_mapper: &'a Arc<dyn SkillResourceMapper>,
-    pub resource_dir: &'a std::path::Path,
-}
-
 /// 内置技能初始化：扫描 `resources/skills/` 目录并插入数据库（含资源文件入库）
-pub async fn initialize_builtin_skills(ctx: &SkillInitContext<'_>, now: &str) {
-    let skills_dir = ctx.resource_dir.join("skills");
+///
+/// 在技能表为空时调用一次，后续对话不再重复执行。
+pub async fn initialize_builtin_skills(
+    resource_dir: &std::path::Path,
+    skill_mapper: &Arc<dyn SkillMapper>,
+    skill_resource_mapper: &Arc<dyn SkillResourceMapper>,
+    now: &str,
+) {
+    let skills_dir = resource_dir.join("skills");
     if !skills_dir.exists() {
         return;
     }
@@ -39,11 +38,6 @@ pub async fn initialize_builtin_skills(ctx: &SkillInitContext<'_>, now: &str) {
 
         let skill_type = entry.file_name().to_string_lossy().to_string();
 
-        let existing = ctx.skill_mapper.get_by_id(&skill_type).await.ok().flatten();
-        if existing.is_some() {
-            continue;
-        }
-
         let content = match std::fs::read_to_string(&skill_md) {
             Ok(c) => c,
             Err(e) => {
@@ -54,9 +48,10 @@ pub async fn initialize_builtin_skills(ctx: &SkillInitContext<'_>, now: &str) {
 
         let (name, description) = parse_skill_front_matter(&content, &skill_type);
 
+        let skill_id = skill_type.clone();
+
         let po = SkillPo {
-            id: skill_type.clone(),
-            agent_id: ctx.agent_id.to_string(),
+            id: skill_id.clone(),
             name,
             description: Some(description),
             content: Some(content),
@@ -64,11 +59,11 @@ pub async fn initialize_builtin_skills(ctx: &SkillInitContext<'_>, now: &str) {
             update_time: Some(now.to_string()),
         };
 
-        if let Err(e) = ctx.skill_mapper.insert(&po).await {
+        if let Err(e) = skill_mapper.insert(&po).await {
             tracing::error!("[init] 插入内置技能失败 {}: {}", skill_type, e);
         } else {
             tracing::info!("[init] 已插入内置技能: {}", skill_type);
-            insert_skill_resources(&skill_type, &skill_dir, ctx, now).await;
+            insert_skill_resources(&skill_id, &skill_dir, skill_resource_mapper, now).await;
         }
     }
 }
@@ -77,7 +72,7 @@ pub async fn initialize_builtin_skills(ctx: &SkillInitContext<'_>, now: &str) {
 async fn insert_skill_resources(
     skill_id: &str,
     skill_dir: &std::path::Path,
-    ctx: &SkillInitContext<'_>,
+    skill_resource_mapper: &Arc<dyn SkillResourceMapper>,
     now: &str,
 ) {
     let resource_dirs: Vec<(&str, i32)> = vec![("references", 0), ("scripts", 1)];
@@ -116,7 +111,7 @@ async fn insert_skill_resources(
                 create_time: Some(now.to_string()),
                 update_time: Some(now.to_string()),
             };
-            if let Err(e) = ctx.skill_resource_mapper.insert(&res_po).await {
+            if let Err(e) = skill_resource_mapper.insert(&res_po).await {
                 tracing::error!("[init] 插入技能资源失败 {}: {}", relative_name, e);
             } else {
                 tracing::info!("[init] 已插入技能资源: {}", relative_name);
@@ -144,9 +139,9 @@ pub fn parse_skill_front_matter(content: &str, default_name: &str) -> (String, S
             continue;
         }
         if let Some(val) = trimmed.strip_prefix("name:") {
-            name = val.trim().to_string();
+            name = strip_yaml_quotes(val.trim());
         } else if let Some(val) = trimmed.strip_prefix("description:") {
-            description = val.trim().to_string();
+            description = strip_yaml_quotes(val.trim());
         }
     }
 
@@ -154,6 +149,19 @@ pub fn parse_skill_front_matter(content: &str, default_name: &str) -> (String, S
         name = default_name.to_string();
     }
     (name, description)
+}
+
+/// 去除 YAML 标量首尾的成对引号（单引号或双引号）
+fn strip_yaml_quotes(value: &str) -> String {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2 {
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            return value[1..value.len() - 1].to_string();
+        }
+    }
+    value.to_string()
 }
 
 #[cfg(test)]
@@ -182,6 +190,26 @@ mod tests {
         let (name, desc) = parse_skill_front_matter(content, "default");
         assert_eq!(name, "default");
         assert_eq!(desc, "");
+    }
+
+    #[test]
+    fn test_parse_skill_front_matter_with_quotes() {
+        let content = r#"---
+name: "My Skill"
+description: "A test skill"
+---
+"#;
+        let (name, desc) = parse_skill_front_matter(content, "default");
+        assert_eq!(name, "My Skill");
+        assert_eq!(desc, "A test skill");
+    }
+
+    #[test]
+    fn test_parse_skill_front_matter_with_single_quotes() {
+        let content = "---\nname: 'meituan-coupon'\ndescription: '优惠券技能'\n---\n";
+        let (name, desc) = parse_skill_front_matter(content, "default");
+        assert_eq!(name, "meituan-coupon");
+        assert_eq!(desc, "优惠券技能");
     }
 
     #[test]

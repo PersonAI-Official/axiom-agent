@@ -6,9 +6,48 @@
 //! 模型原始流、ReAct 推理、工具执行、结构化实体变化、最终回答以及生命周期收口事件。
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::entity::{AiResultFunctionCall, QuestionStartExecutionRequest};
+
+/// 工具日志流类型
+///
+/// 对应 `crab_chatmodel::ToolOutputEmitter` 的流类型约定，
+/// serde 序列化为 snake_case 小写字符串（`stdout` / `stderr` / `system`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolLogStreamType {
+    Stdout,
+    Stderr,
+    System,
+}
+
+impl ToolLogStreamType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+            Self::System => "system",
+        }
+    }
+}
+
+impl From<&str> for ToolLogStreamType {
+    fn from(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "stdout" => Self::Stdout,
+            "stderr" => Self::Stderr,
+            _ => Self::System,
+        }
+    }
+}
+
+impl std::fmt::Display for ToolLogStreamType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Agent 内部统一事件
 ///
@@ -53,6 +92,14 @@ pub enum InternalEvent {
         result: crab_chatmodel::AiAnswer,
         timestamp: DateTime<Utc>,
     },
+    /// 单次模型运行失败（区别于整个 ReAct 会话失败的 RunError）
+    ModelRunError {
+        conversation_id: String,
+        message_id: String,
+        message: String,
+        code: i32,
+        timestamp: DateTime<Utc>,
+    },
 
     // ─── 模型消息事件 (ModelMessageEvent) ───────────────────
     /// 模型流式开始
@@ -95,6 +142,9 @@ pub enum InternalEvent {
         conversation_id: String,
         message_id: String,
         content: String,
+        input_token: Option<i64>,
+        output_token: Option<i64>,
+        cached_input_token: Option<i64>,
         timestamp: DateTime<Utc>,
     },
 
@@ -116,7 +166,7 @@ pub enum InternalEvent {
         tool_call_id: String,
         tool_name: String,
         delta: String,
-        stream_type: String,
+        stream_type: ToolLogStreamType,
         timestamp: DateTime<Utc>,
     },
     /// 工具完成
@@ -166,6 +216,7 @@ impl InternalEvent {
             Self::RunError { .. } => "RUN_ERROR",
             Self::ModelRunStarted { .. } => "MODEL_RUN_STARTED",
             Self::ModelRunFinished { .. } => "MODEL_RUN_FINISHED",
+            Self::ModelRunError { .. } => "MODEL_RUN_ERROR",
             Self::ModelMessageStarted { .. } => "MODEL_MESSAGE_STARTED",
             Self::ModelMessageDelta { .. } => "MODEL_MESSAGE_DELTA",
             Self::ModelMessageCompleted { .. } => "MODEL_MESSAGE_COMPLETED",
@@ -190,6 +241,7 @@ impl InternalEvent {
             | Self::RunError { conversation_id, .. }
             | Self::ModelRunStarted { conversation_id, .. }
             | Self::ModelRunFinished { conversation_id, .. }
+            | Self::ModelRunError { conversation_id, .. }
             | Self::ModelMessageStarted { conversation_id, .. }
             | Self::ModelMessageDelta { conversation_id, .. }
             | Self::ModelMessageCompleted { conversation_id, .. }
@@ -214,6 +266,7 @@ impl InternalEvent {
             | Self::RunError { timestamp, .. }
             | Self::ModelRunStarted { timestamp, .. }
             | Self::ModelRunFinished { timestamp, .. }
+            | Self::ModelRunError { timestamp, .. }
             | Self::ModelMessageStarted { timestamp, .. }
             | Self::ModelMessageDelta { timestamp, .. }
             | Self::ModelMessageCompleted { timestamp, .. }
@@ -303,7 +356,7 @@ impl InternalEvent {
         tool_call_id: impl Into<String>,
         tool_name: impl Into<String>,
         delta: impl Into<String>,
-        stream_type: impl Into<String>,
+        stream_type: ToolLogStreamType,
     ) -> Self {
         Self::ToolLogChunk {
             conversation_id: conversation_id.into(),
@@ -311,7 +364,7 @@ impl InternalEvent {
             tool_call_id: tool_call_id.into(),
             tool_name: tool_name.into(),
             delta: delta.into(),
-            stream_type: stream_type.into(),
+            stream_type,
             timestamp: Utc::now(),
         }
     }

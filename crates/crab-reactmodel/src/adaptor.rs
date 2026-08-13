@@ -31,9 +31,7 @@ impl ChatModelEventAdapter {
     pub fn wrap(target: Arc<InternalEventDispatcher>) -> ChatModelEventDispatcher {
         let mut wrapper = ChatModelEventDispatcher::new();
         wrapper.add_listener(Arc::new(move |model_event: &ChatModelEvent| {
-            if let Some(internal_event) = Self::to_internal_event(model_event) {
-                target.dispatch(&internal_event);
-            }
+            target.dispatch(&Self::to_internal_event(model_event));
         }));
         wrapper
     }
@@ -41,8 +39,8 @@ impl ChatModelEventAdapter {
     /// 将单个 `ChatModelEvent` 转换为 `InternalEvent`
     ///
     /// 对应 Java: `ChatModelEventAdapter.toInternalEvent(ChatModelEvent)`
-    pub fn to_internal_event(event: &ChatModelEvent) -> Option<InternalEvent> {
-        Some(match event {
+    pub fn to_internal_event(event: &ChatModelEvent) -> InternalEvent {
+        match event {
             ChatModelEvent::RunStarted {
                 conversation_id,
                 message_id,
@@ -71,11 +69,11 @@ impl ChatModelEventAdapter {
                 code,
                 message,
                 timestamp,
-            } => InternalEvent::RunError {
+            } => InternalEvent::ModelRunError {
                 conversation_id: conversation_id.clone(),
                 message_id: message_id.clone(),
                 message: message.clone(),
-                code: Some(code.to_string()),
+                code: *code,
                 timestamp: *timestamp,
             },
 
@@ -139,14 +137,19 @@ impl ChatModelEventAdapter {
                 conversation_id,
                 message_id,
                 content,
+                input_token,
+                output_token,
+                cached_input_token,
                 timestamp,
             } => InternalEvent::ModelThoughtCompleted {
                 conversation_id: conversation_id.clone(),
                 message_id: message_id.clone(),
                 content: content.clone(),
+                input_token: *input_token,
+                output_token: *output_token,
+                cached_input_token: *cached_input_token,
                 timestamp: *timestamp,
             },
-        })
+        }
     }
-
 }

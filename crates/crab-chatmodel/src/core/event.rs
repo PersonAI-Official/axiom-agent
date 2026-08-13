@@ -77,6 +77,9 @@ pub enum ChatModelEvent {
         conversation_id: String,
         message_id: String,
         content: String,
+        input_token: Option<i64>,
+        output_token: Option<i64>,
+        cached_input_token: Option<i64>,
         timestamp: DateTime<Utc>,
     },
 }

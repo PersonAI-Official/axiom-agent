@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crab_chatagent::util::content_tree::{render_tree, ContentTreeNode, ContentTreeProcessor, MarkdownTreeProcessor, RustTreeProcessor};
+use crab_chatagent::util::content_tree::{render_tree, ContentTreeNode, ContentTreeProcessor, HtmlTreeProcessor, JavaScriptTreeProcessor, JavaTreeProcessor, MarkdownTreeProcessor, PythonTreeProcessor, RustTreeProcessor, TypeScriptTreeProcessor, VueTreeProcessor};
 use crab_chatagent::ContentTreeExtractor;
 
 // ─── ContentTreeNode 基础测试 ─────────────────────────────
@@ -597,4 +597,256 @@ fn main() {
     assert_eq!(root.children[4].children[0].name, "validate");
     assert_eq!(root.children[5].name, "main");
     assert_eq!(root.children[5].node_type, "FUNCTION");
+}
+
+// ─── JavaScriptTreeProcessor 测试 ───────────────────────────
+
+#[test]
+fn test_js_supported_extensions() {
+    let p = JavaScriptTreeProcessor;
+    let exts = p.supported_extensions();
+    assert!(exts.contains(&"js".to_string()));
+    assert!(exts.contains(&"jsx".to_string()));
+}
+
+#[test]
+fn test_js_extract_function_and_arrow() {
+    let p = JavaScriptTreeProcessor;
+    let content = "function hello() {\n  return 1;\n}\n\nconst add = (a, b) => {\n  return a + b;\n};";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 2);
+    assert_eq!(root.children[0].name, "hello");
+    assert_eq!(root.children[0].node_type, "FUNCTION");
+    assert_eq!(root.children[0].line_number, 1);
+    assert_eq!(root.children[1].name, "add");
+    assert_eq!(root.children[1].node_type, "FUNCTION");
+    assert_eq!(root.children[1].line_number, 5);
+}
+
+#[test]
+fn test_js_extract_class_with_methods() {
+    let p = JavaScriptTreeProcessor;
+    let content = "export class App {\n  constructor() {\n    this.x = 1;\n  }\n  render() {\n    return null;\n  }\n}";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(root.children[0].name, "App");
+    assert_eq!(root.children[0].node_type, "CLASS");
+    assert_eq!(root.children[0].children.len(), 2);
+    assert_eq!(root.children[0].children[0].name, "constructor");
+    assert_eq!(root.children[0].children[1].name, "render");
+    assert_eq!(root.children[0].children[1].line_number, 5);
+}
+
+#[test]
+fn test_js_skip_control_keywords() {
+    let p = JavaScriptTreeProcessor;
+    let content = "if (ready) {\n  doSomething();\n}\nfunction real() {}";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(root.children[0].name, "real");
+}
+
+// ─── TypeScriptTreeProcessor 测试 ───────────────────────────
+
+#[test]
+fn test_ts_supported_extensions() {
+    let p = TypeScriptTreeProcessor;
+    let exts = p.supported_extensions();
+    assert!(exts.contains(&"ts".to_string()));
+    assert!(exts.contains(&"tsx".to_string()));
+}
+
+#[test]
+fn test_ts_extract_interface_and_type() {
+    let p = TypeScriptTreeProcessor;
+    let content = "export interface User {\n  name: string;\n  age: number;\n}\n\ntype Result = User | null;";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 2);
+    assert_eq!(root.children[0].name, "User");
+    assert_eq!(root.children[0].node_type, "INTERFACE");
+    assert_eq!(root.children[1].name, "Result");
+    assert_eq!(root.children[1].node_type, "TYPE_ALIAS");
+    assert_eq!(root.children[1].line_number, 6);
+}
+
+#[test]
+fn test_ts_extract_enum_and_typed_arrow() {
+    let p = TypeScriptTreeProcessor;
+    let content = "enum Color {\n  Red,\n  Green,\n}\n\nconst greet = (name: string): string => {\n  return name;\n};";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 2);
+    assert_eq!(root.children[0].name, "Color");
+    assert_eq!(root.children[0].node_type, "ENUM");
+    assert_eq!(root.children[1].name, "greet");
+    assert_eq!(root.children[1].node_type, "FUNCTION");
+    assert_eq!(root.children[1].line_number, 6);
+}
+
+// ─── VueTreeProcessor 测试 ──────────────────────────────────
+
+#[test]
+fn test_vue_extract_sections_and_script_symbols() {
+    let p = VueTreeProcessor;
+    let content = "<template>\n  <div>{{ msg }}</div>\n</template>\n\n<script setup lang=\"ts\">\nimport { ref } from 'vue';\n\nconst msg = ref('hi');\n\nfunction submit() {\n  console.log(msg.value);\n}\n</script>\n\n<style scoped>\n.app { color: red; }\n</style>";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 3);
+    assert_eq!(root.children[0].name, "template");
+    assert_eq!(root.children[0].node_type, "SECTION");
+    assert_eq!(root.children[0].line_number, 1);
+    assert_eq!(root.children[1].name, "script setup");
+    assert_eq!(root.children[1].line_number, 5);
+    assert_eq!(root.children[1].children.len(), 1);
+    assert_eq!(root.children[1].children[0].name, "submit");
+    assert_eq!(root.children[1].children[0].node_type, "FUNCTION");
+    assert_eq!(root.children[1].children[0].line_number, 10);
+    assert_eq!(root.children[2].name, "style");
+    assert_eq!(root.children[2].line_number, 15);
+}
+
+// ─── HtmlTreeProcessor 测试 ─────────────────────────────────
+
+#[test]
+fn test_html_extract_headings_nested() {
+    let p = HtmlTreeProcessor;
+    let content = "<html>\n<body>\n<h1>Main Title</h1>\n<p>text</p>\n<h2>Section A</h2>\n<h3>Sub A1</h3>\n<h2>Section B</h2>\n</body>\n</html>";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 1);
+    let h1 = &root.children[0];
+    assert_eq!(h1.name, "Main Title");
+    assert_eq!(h1.node_type, "H1");
+    assert_eq!(h1.line_number, 3);
+    assert_eq!(h1.children.len(), 2);
+    assert_eq!(h1.children[0].name, "Section A");
+    assert_eq!(h1.children[0].children.len(), 1);
+    assert_eq!(h1.children[0].children[0].name, "Sub A1");
+    assert_eq!(h1.children[1].name, "Section B");
+    assert_eq!(h1.children[1].line_number, 7);
+}
+
+#[test]
+fn test_html_extract_script_section() {
+    let p = HtmlTreeProcessor;
+    let content = "<html>\n<script src=\"app.js\"></script>\n</html>";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(root.children[0].name, "script");
+    assert_eq!(root.children[0].node_type, "SECTION");
+    assert_eq!(root.children[0].line_number, 2);
+}
+
+// ─── JavaTreeProcessor 测试 ─────────────────────────────────
+
+#[test]
+fn test_java_extract_class_and_methods() {
+    let p = JavaTreeProcessor;
+    let content = "package com.example;\n\npublic class UserService {\n    private String name;\n\n    public UserService(String name) {\n        this.name = name;\n    }\n\n    public String getName() {\n        return name;\n    }\n}";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 2);
+    assert_eq!(root.children[0].name, "com.example");
+    assert_eq!(root.children[0].node_type, "PACKAGE");
+    let class = &root.children[1];
+    assert_eq!(class.name, "UserService");
+    assert_eq!(class.node_type, "CLASS");
+    assert_eq!(class.line_number, 3);
+    assert_eq!(class.children.len(), 2);
+    assert_eq!(class.children[0].name, "UserService");
+    assert_eq!(class.children[0].node_type, "FUNCTION");
+    assert_eq!(class.children[0].line_number, 6);
+    assert_eq!(class.children[1].name, "getName");
+    assert_eq!(class.children[1].line_number, 10);
+}
+
+#[test]
+fn test_java_extract_interface_enum_record() {
+    let p = JavaTreeProcessor;
+    let content = "public interface Drawable {\n    void draw();\n}\n\nenum Color {\n    RED, GREEN\n}\n\npublic record Point(int x, int y) {}";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 3);
+    assert_eq!(root.children[0].name, "Drawable");
+    assert_eq!(root.children[0].node_type, "INTERFACE");
+    assert_eq!(root.children[0].children.len(), 1);
+    assert_eq!(root.children[0].children[0].name, "draw");
+    assert_eq!(root.children[1].name, "Color");
+    assert_eq!(root.children[1].node_type, "ENUM");
+    assert_eq!(root.children[2].name, "Point");
+    assert_eq!(root.children[2].node_type, "RECORD");
+}
+
+// ─── PythonTreeProcessor 测试 ───────────────────────────────
+
+#[test]
+fn test_python_extract_nested() {
+    let p = PythonTreeProcessor;
+    let content = "import os\n\nclass Animal:\n    def __init__(self, name):\n        self.name = name\n\n    def speak(self):\n        pass\n\ndef main():\n    print('hi')\n\nasync def fetch():\n    pass";
+    let root = p.extract(content);
+    assert_eq!(root.children.len(), 3);
+    let class = &root.children[0];
+    assert_eq!(class.name, "Animal");
+    assert_eq!(class.node_type, "CLASS");
+    assert_eq!(class.line_number, 3);
+    assert_eq!(class.children.len(), 2);
+    assert_eq!(class.children[0].name, "__init__");
+    assert_eq!(class.children[0].node_type, "FUNCTION");
+    assert_eq!(class.children[0].line_number, 4);
+    assert_eq!(class.children[1].name, "speak");
+    assert_eq!(class.children[1].line_number, 7);
+    assert_eq!(root.children[1].name, "main");
+    assert_eq!(root.children[1].line_number, 10);
+    assert_eq!(root.children[2].name, "fetch");
+    assert_eq!(root.children[2].node_type, "FUNCTION");
+    assert_eq!(root.children[2].line_number, 13);
+}
+
+// ─── 按后缀解析测试 ────────────────────────────────────────
+
+#[test]
+fn test_extractor_by_extension_markdown() {
+    let ext = ContentTreeExtractor::new();
+    let root = ext.extract_tree_by_extension("# Title\n## Sub", "md");
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(root.children[0].name, "Title");
+    assert_eq!(root.children[0].children.len(), 1);
+}
+
+#[test]
+fn test_extractor_by_extension_vue() {
+    let ext = ContentTreeExtractor::new();
+    let content = "<template>\n</template>\n<script setup>\nfunction go() {}\n</script>";
+    let root = ext.extract_tree_by_extension(content, "vue");
+    assert_eq!(root.children.len(), 2);
+    assert_eq!(root.children[1].name, "script setup");
+    assert_eq!(root.children[1].children[0].name, "go");
+}
+
+#[test]
+fn test_extractor_by_extension_ts_prefers_ts_over_js() {
+    let ext = ContentTreeExtractor::new();
+    let content = "interface Foo {\n  x: number;\n}";
+    let root = ext.extract_tree_by_extension(content, "ts");
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(root.children[0].node_type, "INTERFACE");
+}
+
+#[test]
+fn test_extractor_by_extension_case_and_dot() {
+    let ext = ContentTreeExtractor::new();
+    let root = ext.extract_tree_by_extension("def f():\n    pass", ".PY");
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(root.children[0].name, "f");
+}
+
+#[test]
+fn test_extractor_by_extension_unknown_fallback_to_score() {
+    let ext = ContentTreeExtractor::new();
+    let root = ext.extract_tree_by_extension("# Title", "txt");
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(root.children[0].name, "Title");
+}
+
+#[test]
+fn test_extractor_render_by_extension() {
+    let ext = ContentTreeExtractor::new();
+    let output = ext.extract_tree_and_render_by_extension("public class App {\n    void run() {}\n}", "java");
+    assert!(output.contains("App [CLASS] (line 1)"));
+    assert!(output.contains("run [FUNCTION] (line 2)"));
 }

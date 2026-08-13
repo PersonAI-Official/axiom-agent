@@ -23,6 +23,20 @@ const soundRegistry = new Map<string, HTMLAudioElement>()
 const iconRegistry = reactive<Record<string, string>>({})
 let savedBodyFontFamily: string | null = null
 
+export const skinState = reactive({ isDark: false })
+
+const probeIsDark = () => {
+    const probe = document.createElement('div')
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;background-color:var(--app-bg, #ffffff);'
+    document.body.appendChild(probe)
+    const color = getComputedStyle(probe).backgroundColor
+    probe.remove()
+    const match = color.match(/[\d.]+/g)
+    if (!match || match.length < 3) return false
+    const [r, g, b] = match.map(Number)
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 < 0.5
+}
+
 const mimeByExt: Record<string, string> = {
     png: 'image/png',
     jpg: 'image/jpeg',
@@ -86,10 +100,12 @@ export const injectCSSVariables = (colors?: Record<string, string>, layout?: Rec
     const entries = Object.entries(merged)
     if (!entries.length) {
         removeStyle(VARS_STYLE_ID)
+        skinState.isDark = probeIsDark()
         return
     }
     const body = entries.map(([key, value]) => `  ${key}: ${value};`).join('\n')
     upsertStyle(VARS_STYLE_ID, `:root {\n${body}\n}`)
+    skinState.isDark = probeIsDark()
 }
 
 export const loadBackgrounds = async (backgrounds: Record<string, string> | undefined, skinId: string) => {
@@ -107,7 +123,7 @@ export const loadBackgrounds = async (backgrounds: Record<string, string> | unde
                 rules.push(`${selector} { background-image: var(${varName}); background-size: cover; background-position: center; }`)
             }
         } catch (e) {
-            console.warn(`皮肤背景加载失败: ${key}`, e)
+            // ignore
         }
     }
     if (varLines.length) {
@@ -132,7 +148,7 @@ export const loadFonts = async (fonts: SkinFont[] | undefined, skinId: string) =
                 document.body.style.fontFamily = `"${font.name}", ${savedBodyFontFamily || 'sans-serif'}`
             }
         } catch (e) {
-            console.warn(`皮肤字体加载失败: ${font.name}`, e)
+            // ignore
         }
     }
 }
@@ -146,7 +162,7 @@ export const loadSounds = async (sounds: Record<string, string> | undefined, ski
             audio.preload = 'auto'
             soundRegistry.set(key, audio)
         } catch (e) {
-            console.warn(`皮肤音效加载失败: ${key}`, e)
+            // ignore
         }
     }
 }
@@ -164,7 +180,7 @@ export const loadIcons = async (icons: Record<string, string> | undefined, skinI
         try {
             iconRegistry[name] = await readResourceUrl(skinId, path)
         } catch (e) {
-            console.warn(`皮肤图标加载失败: ${name}`, e)
+            // ignore
         }
     }
 }
@@ -174,11 +190,12 @@ export const getSkinIconUrl = (name: string) => iconRegistry[name] || ''
 export const clearSkin = () => {
     removeStyle(VARS_STYLE_ID)
     removeStyle(BG_STYLE_ID)
+    skinState.isDark = probeIsDark()
     loadedFontFaces.forEach((face) => {
         try {
             document.fonts.delete(face)
         } catch (e) {
-            console.warn('移除皮肤字体失败:', e)
+            // ignore
         }
     })
     loadedFontFaces.length = 0

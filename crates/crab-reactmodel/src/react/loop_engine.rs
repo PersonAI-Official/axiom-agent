@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crab_chatmodel::{AiAnswer, AgentUploadFile};
 
@@ -59,17 +59,9 @@ impl ReactFunctionCallText {
                 Ok(ai_result)
             }
             Err(e) => {
-                let error_msg = e.to_string();
-                error!("ReAct 执行失败: {}", error_msg);
-                ai_result.content = format!("错误: {}", error_msg);
-
-                let error_id = new_uuid();
-                self.event_dispatcher.dispatch(&InternalEvent::run_error(
-                    &self.conversation_id,
-                    &error_id,
-                    error_msg,
-                    Some("reActLoop".to_string()),
-                ));
+                error!("ReAct 执行失败: {}", e);
+                ai_result.content = format!("错误: {}", e);
+                self.dispatch_run_error(&e);
                 Err(e)
             }
         }
@@ -82,55 +74,71 @@ impl ReactFunctionCallText {
         upload_file_list: Vec<AgentUploadFile>,
         ai_result: &mut AiResultFunctionCall,
     ) -> ReactResult<()> {
+        let cm = self.ai_model.context_manager().await;
+        // 记录写入前的消息数，首次请求失败时回滚本轮写入，避免重试时消息重复入栈
+        let rollback_len = cm.read().await.context_record_count();
+
         // 添加背景知识（空时跳过，避免产生空的 assistant 消息）
         let background_know = self.background_know.read().await.clone();
         if !background_know.trim().is_empty() {
-            let cm = self.ai_model.context_manager();
             cm.write().await.add_assistant_message(&background_know, None);
         }
 
         // 添加用户消息 (空 question 且无上传文件时跳过)
         if !question.trim().is_empty() || !upload_file_list.is_empty() {
-            let cm = self.ai_model.context_manager();
             cm.write().await.add_user_message_with_files(question, &upload_file_list);
         }
 
-        // 调用 AI 模型
-        let ai_answer = self
-            .ai_model
-            .send_to_ai_stream(&self.conversation_id)
-            .await?;
+        // 首次请求前刷新动态系统提示词段（覆盖历史上下文中已获取的技能详情）
+        self.refresh_dynamic_system_prompt().await;
+
+        // 调用 AI 模型（可被停止请求取消）
+        let ai_answer = match self.send_to_ai_stream_cancellable().await {
+            Ok(answer) => answer,
+            Err(e) => {
+                // 停止导致的取消：保留上下文，走停止收尾，不派发 run_error
+                if self.is_stop_requested() {
+                    self.finalize_stopped_result(ai_result);
+                    ai_result.body_json = Some(self.ai_model.get_request_body().await);
+                    return Ok(());
+                }
+                cm.write().await.truncate_records(rollback_len);
+                return Err(e);
+            }
+        };
 
         // 处理 ReAct 循环
-        self.process_structured_loop(ai_answer, ai_result).await;
-
-        Ok(())
+        self.process_structured_loop(ai_answer, ai_result).await
     }
 
     /// 处理结构化 ReAct 循环
     ///
     /// 对应 Java: `ReactFunctionCallText.processStructuredLoop()`
-    pub(super) async fn process_structured_loop(&self, initial_answer: AiAnswer, ai_result: &mut AiResultFunctionCall) {
+    ///
+    /// 每次迭代处理一条模型回答并计数；达到最大迭代次数时退出循环，
+    /// 由循环后的超限分支写入提示文本，保证 RunFinished 不携带空回答。
+    pub(super) async fn process_structured_loop(&self, initial_answer: AiAnswer, ai_result: &mut AiResultFunctionCall) -> ReactResult<()> {
         let mut current_think_count: usize = 0;
-        let mut current_ai_answer = Some(initial_answer);
-        let mut iteration_exhausted = false;
+        let mut current_ai_answer = initial_answer;
 
-        while current_think_count < self.max_time
-            && current_ai_answer.is_some()
-            && !self.is_stop_requested()
-            && !self.awaiting_user_input.load(std::sync::atomic::Ordering::Relaxed)
-            && !self.suspended.load(std::sync::atomic::Ordering::Relaxed)
-        {
-            let ai_answer = current_ai_answer.unwrap();
+        loop {
+            if self.is_stop_requested()
+                || self.awaiting_user_input.load(std::sync::atomic::Ordering::Relaxed)
+                || self.suspended.load(std::sync::atomic::Ordering::Relaxed)
+                || current_think_count >= self.max_time
+            {
+                break;
+            }
+            current_think_count += 1;
+
             let mut next_prompt: Option<String> = None;
-            let mut continue_with_tool_results = false;
 
-            match &ai_answer {
+            match &current_ai_answer {
                 AiAnswer::Tools(tools_answer) => {
                     match self.parse_tool_calls(&tools_answer.tool_calls).await {
                         Ok(tool_call_actions) => {
                             // 添加助手工具调用消息到上下文
-                            let cm = self.ai_model.context_manager();
+                            let cm = self.ai_model.context_manager().await;
                             cm.write().await.add_assistant_tool_call_message(
                                 &tools_answer.content,
                                 self.build_assistant_tool_calls(&tool_call_actions),
@@ -146,7 +154,6 @@ impl ReactFunctionCallText {
                             {
                                 break;
                             }
-                            continue_with_tool_results = true;
                         }
                         Err(e) => {
                             error!("工具执行失败: {}", e);
@@ -162,132 +169,163 @@ impl ReactFunctionCallText {
                     }
                 }
                 AiAnswer::Text(text_answer) => {
-                    // 添加助手消息到上下文
-                    let cm = self.ai_model.context_manager();
-                    cm.write().await.add_assistant_message(
-                        &text_answer.content,
-                        text_answer.reasoning_content.as_deref(),
-                    );
+                    // 输出被长度上限截断（finish_reason=length）或空文本回答：
+                    // 不作为最终回答结束，提示模型收敛思考后继续循环，
+                    // 避免残缺/空回答被当作最终答复静默结束
+                    let truncated = current_ai_answer.is_truncated();
+                    let empty_content = text_answer.content.trim().is_empty();
+                    if truncated || empty_content {
+                        warn!(
+                            "模型回答异常（truncated={}, empty={}, finish_reason={:?}），提示后继续循环, conversationId={}",
+                            truncated,
+                            empty_content,
+                            text_answer.finish_reason,
+                            self.conversation_id
+                        );
+                        // 截断时已流出的部分内容仍写入上下文；空回答跳过，避免产生空 assistant 消息
+                        if !text_answer.content.is_empty() {
+                            let cm = self.ai_model.context_manager().await;
+                            cm.write().await.add_assistant_message(
+                                &text_answer.content,
+                                text_answer.reasoning_content.as_deref(),
+                            );
+                        }
+                        next_prompt = Some(if truncated {
+                            "你的上一次回答因达到输出长度上限被截断。请收敛思考长度，直接给出后续行动（调用工具）或完整且简短的最终答复。".to_string()
+                        } else {
+                            "你的上一次回答内容为空。请直接给出后续行动（调用工具）或最终答复。".to_string()
+                        });
+                    } else {
+                        // 添加助手消息到上下文
+                        let cm = self.ai_model.context_manager().await;
+                        cm.write().await.add_assistant_message(
+                            &text_answer.content,
+                            text_answer.reasoning_content.as_deref(),
+                        );
 
-                    let ai_response = preprocess_ai_response(&text_answer.content);
+                        let ai_response = preprocess_ai_response(&text_answer.content);
 
-                    // 处理最终回答
-                    self.handle_structured_decision_response(text_answer, ai_result, &ai_response);
-                    return;
+                        // 处理最终回答
+                        self.handle_structured_decision_response(text_answer, ai_result, &ai_response).await;
+                        return Ok(());
+                    }
                 }
             }
 
-            // 检查剩余执行次数
-            let remaining = self.max_time.saturating_sub(current_think_count + 1);
-            if remaining <= 5 {
-                if let Some(np) = next_prompt.take() {
-                    next_prompt = Some(append_remaining_hint(np, remaining));
-                }
-            }
+            // 检查剩余执行次数：接近上限时把剩余次数提示带给模型
+            //（工具结果路径同样送达，作为追加用户消息注入下一轮请求）
+            let remaining = self.max_time.saturating_sub(current_think_count);
             if remaining == 0 {
-                iteration_exhausted = true;
                 break;
+            }
+            if remaining <= 5 {
+                let hint = remaining_hint_text(remaining);
+                next_prompt = Some(match next_prompt.take() {
+                    Some(prompt) => format!("{}\n{}", prompt, hint),
+                    None => hint,
+                });
             }
             if self.is_stop_requested() {
                 break;
             }
 
             // 循环中压缩上下文：防止长循环中工具结果无限累积撑爆上下文，
-            // 压缩结果经 rebuild_chat_record_list 自动进入下一次 LLM 请求
-            let cm = self.ai_model.context_manager();
-            cm.write().await.compress_context_in_loop();
+            // 压缩结果经 rebuild_chat_record_list 自动进入下一次 LLM 请求；
+            // 消息条数低于门槛时跳过，避免短会话每轮 O(n) 压缩开销
+            let cm = self.ai_model.context_manager().await;
+            if cm.read().await.context_record_count() >= super::COMPRESS_MIN_RECORDS {
+                cm.write().await.compress_context_in_loop();
+            }
 
             // 请求下一轮 AI 回答
-            current_ai_answer = Some(self.request_next_ai_answer(next_prompt, continue_with_tool_results).await);
-            current_think_count += 1;
+            current_ai_answer = match self.request_next_ai_answer(next_prompt).await {
+                Ok(answer) => answer,
+                Err(e) => {
+                    // 停止导致的取消：走循环后停止收尾，不派发 run_error
+                    if self.is_stop_requested() {
+                        break;
+                    }
+                    return Err(e);
+                }
+            };
         }
 
         // 循环结束后的处理
         if self.is_stop_requested() {
             self.finalize_stopped_result(ai_result);
-            ai_result.body_json = Some(self.ai_model.get_request_body());
-            return;
+            ai_result.body_json = Some(self.ai_model.get_request_body().await);
+            return Ok(());
         }
 
         if self.suspended.load(std::sync::atomic::Ordering::Relaxed) {
             ai_result.suspended = true;
-            ai_result.body_json = Some(self.ai_model.get_request_body());
+            ai_result.body_json = Some(self.ai_model.get_request_body().await);
             info!(
                 "ReAct 循环挂起退出（委派/无状态确认等待），conversationId={}",
                 self.conversation_id
             );
-            return;
+            return Ok(());
         }
 
         if self.awaiting_user_input.load(std::sync::atomic::Ordering::Relaxed) {
             ai_result.awaiting_user_input = true;
-            ai_result.body_json = Some(self.ai_model.get_request_body());
+            ai_result.body_json = Some(self.ai_model.get_request_body().await);
             info!(
                 "askUser 已触发，ReactAgent 循环已暂停，conversationId={}",
                 self.conversation_id
             );
-            return;
+            return Ok(());
         }
 
-        if iteration_exhausted {
+        if current_think_count >= self.max_time {
             ai_result.content = format!("已超过最大调用次数 {} 次，请重新提问", self.max_time);
-            ai_result.body_json = Some(self.ai_model.get_request_body());
-            error!("AI 请求内容: {}", self.ai_model.get_request_body());
+            let body_json = self.ai_model.get_request_body().await;
+            ai_result.body_json = Some(body_json.clone());
+            error!("AI 请求内容: {}", body_json);
         }
+        Ok(())
     }
 
     /// 请求下一轮 AI 回答
     ///
     /// 对应 Java: `ReactFunctionCallText.requestNextAiAnswer()`
+    ///
+    /// 失败时返回 Err（与首次请求一致的错误路径），由外层统一派发 run_error，
+    /// 不再伪装成最终文本回答；追加提示（如剩余次数警告）在工具结果路径同样送达。
     pub(super) async fn request_next_ai_answer(
         &self,
         next_prompt: Option<String>,
-        continue_with_tool_results: bool,
-    ) -> AiAnswer {
-        if continue_with_tool_results {
-            return self
-                .ai_model
-                .send_to_ai_stream(&self.conversation_id)
-                .await
-                .unwrap_or_else(|e| self.ai_request_failed(e));
-        }
+    ) -> ReactResult<AiAnswer> {
+        // 每轮迭代请求前刷新动态系统提示词段（如循环内新获取的技能详情）
+        self.refresh_dynamic_system_prompt().await;
 
         if let Some(prompt) = next_prompt {
-            let cm = self.ai_model.context_manager();
+            let cm = self.ai_model.context_manager().await;
             cm.write().await.add_user_message_to_current(&prompt);
         }
 
-        self.ai_model
-            .send_to_ai_stream(&self.conversation_id)
-            .await
-            .unwrap_or_else(|e| self.ai_request_failed(e))
+        self.send_to_ai_stream_cancellable().await
     }
 
-    /// 循环中 AI 请求失败：记录日志并派发 run_error 事件，
-    /// 错误文本作为最终回答返回，避免静默中断为空回答
-    fn ai_request_failed(&self, e: crab_chatmodel::ChatModelError) -> AiAnswer {
-        let error_msg = e.to_string();
-        error!("ReAct 循环中 AI 请求失败: {}", error_msg);
-        let error_id = new_uuid();
-        self.event_dispatcher.dispatch(&InternalEvent::run_error(
-            &self.conversation_id,
-            &error_id,
-            error_msg.clone(),
-            None,
-        ));
-        AiAnswer::Text(crab_chatmodel::AiTextAnswer {
-            content: format!("错误: {}", error_msg),
-            reasoning_content: None,
-            input_token: None,
-            output_token: None,
-            cached_input_token: None,
-        })
+    /// 发送到 AI（流式），可被停止请求取消：停止令牌触发时立即放弃在途请求
+    async fn send_to_ai_stream_cancellable(&self) -> ReactResult<AiAnswer> {
+        let cancel_token = self.cancel_token();
+        tokio::select! {
+            _ = cancel_token.cancelled() => {
+                Err(super::ReactModelError::Model(crab_chatmodel::ChatModelError::Model(
+                    "已停止执行".to_string(),
+                )))
+            }
+            result = self.ai_model.send_to_ai_stream(&self.conversation_id) => {
+                result.map_err(super::ReactModelError::Model)
+            }
+        }
     }
 
     /// 处理最终回答
     ///
     /// 对应 Java: `ReactFunctionCallText.handleStructuredDecisionResponse()`
-    fn handle_structured_decision_response(
+    async fn handle_structured_decision_response(
         &self,
         ai_answer: &crab_chatmodel::AiTextAnswer,
         ai_result: &mut AiResultFunctionCall,
@@ -295,7 +333,7 @@ impl ReactFunctionCallText {
     ) {
         ai_result.content = final_answer.to_string();
         ai_result.thought_content = ai_answer.reasoning_content.clone();
-        ai_result.body_json = Some(self.ai_model.get_request_body());
+        ai_result.body_json = Some(self.ai_model.get_request_body().await);
         ai_result.input_token = ai_answer.input_token;
         ai_result.output_token = ai_answer.output_token;
         ai_result.cached_input_token = ai_answer.cached_input_token;
@@ -344,27 +382,26 @@ impl ReactFunctionCallText {
 
         // 先执行 Run 组工具，结果立即写入上下文（askUser 工具特殊处理：不写上下文，只设标志）
         let results = self.execute_actions_async(run_actions).await;
+        let cm = self.ai_model.context_manager().await;
         for result in &results {
             if result.tool_name == ASK_USER_TOOL_NAME {
                 self.awaiting_user_input.store(true, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
-            let cm = self.ai_model.context_manager();
             cm.write()
                 .await
-                .add_tool_result_message(&result.id, &result.result, Some(&result.tool_name));
+                .add_tool_result_message(&result.id, result.result(), Some(&result.tool_name));
         }
 
         // 图片结果统一在所有工具结果消息之后写入图片上下文，
         // 避免多模态用户消息插入 tool 消息之间破坏 tool_calls 消息序列
         for result in &results {
-            if result.tool_name == ASK_USER_TOOL_NAME || result.images.is_empty() {
+            if result.tool_name == ASK_USER_TOOL_NAME || result.images().is_empty() {
                 continue;
             }
-            let cm = self.ai_model.context_manager();
             cm.write()
                 .await
-                .add_tool_result_images(&result.tool_name, &result.images);
+                .add_tool_result_images(&result.tool_name, result.images());
         }
 
         // 挂起判定：有待派生的 Delegate，或无状态挂起模式下的 Ask 批次
@@ -378,12 +415,14 @@ impl ReactFunctionCallText {
         if !ask_actions.is_empty() {
             if suspend {
                 for action in &ask_actions {
+                    // 确认事件派发前补充参数（如 runCommand 的风险等级），确认卡片可直接展示
+                    let params = self.enrich_action_params(action).await;
                     self.event_dispatcher.dispatch(&InternalEvent::tool_permission_request(
                         &self.conversation_id,
                         Some(self.agent_id.clone()),
                         &action.tool_call_id,
                         &action.tool_name,
-                        action.tool_params.clone(),
+                        params,
                         &action.raw_expression,
                     ));
                     pending_tool_call_ids.push(action.tool_call_id.clone());
@@ -391,7 +430,12 @@ impl ReactFunctionCallText {
             } else {
                 let mut pending = self.pending_permission_tool_calls.lock().await;
                 for action in &ask_actions {
-                    pending.insert(action.tool_call_id.clone(), action.clone());
+                    // 确认事件派发前补充参数（如 runCommand 的风险等级），确认卡片可直接展示；
+                    // 暂存的 action 同步更新参数，确认后执行可直接读取补充字段
+                    let params = self.enrich_action_params(action).await;
+                    let mut enriched_action = action.clone();
+                    enriched_action.tool_params = params.clone();
+                    pending.insert(action.tool_call_id.clone(), enriched_action);
 
                     // 派发权限确认请求事件
                     self.event_dispatcher.dispatch(&InternalEvent::tool_permission_request(
@@ -399,7 +443,7 @@ impl ReactFunctionCallText {
                         Some(self.agent_id.clone()),
                         &action.tool_call_id,
                         &action.tool_name,
-                        action.tool_params.clone(),
+                        params,
                         &action.raw_expression,
                     ));
                 }
@@ -514,70 +558,96 @@ fn preprocess_ai_response(ai_response: &str) -> String {
     let normalized = ai_response.replace("\r\n", "\n").replace('\r', "\n");
     let normalized = normalized.trim();
 
-    // 去除 markdown 代码块标记
-    let normalized = regex_first_replace(normalized, r"^(?:```|~~~)[^\n]*\n", "");
-    let normalized = trim_end_code_fence(&normalized);
+    // 剥离确属多余的外层代码块包裹（整个回答被一对裸围栏完整包住的情况）
+    let normalized = unwrap_outer_code_fence(normalized);
 
-    // 修复 markdown 标题缺少空格
+    // 修复 markdown 标题缺少空格（代码块内不改写）
     let normalized = fix_markdown_headings(&normalized);
+
+    // 修复 markdown 表格格式（代码块内不改写）
+    let normalized = fix_markdown_tables(&normalized);
 
     normalized.trim().to_string()
 }
 
-/// 简单的正则首匹配替换 (避免引入 regex 依赖)
-fn regex_first_replace(input: &str, _pattern: &str, replacement: &str) -> String {
-    // 简化实现：去除开头的 ``` 或 ~~~ 行
-    let trimmed = input.trim_start();
-    if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-        if let Some(pos) = trimmed.find('\n') {
-            return format!("{}{}", replacement, &trimmed[pos + 1..]);
-        }
-    }
-    input.to_string()
-}
-
-/// 去除结尾的 markdown 代码块闭合标记 (``` 或 ~~~)
-fn trim_end_code_fence(input: &str) -> String {
-    let trimmed = input.trim_end();
-    let fence = if trimmed.ends_with("```") {
+/// 剥离外层代码块包裹：仅当整个回答被一对裸围栏（``` 或 ~~~，无语言标记）
+/// 完整包裹（开围栏为首行、闭围栏为末行、中间无其他围栏行）时剥除外层；
+/// 其余情况（带语言标记、非整体包裹、围栏不配对）原样保留
+fn unwrap_outer_code_fence(input: &str) -> String {
+    let trimmed = input.trim();
+    let fence = if trimmed.starts_with("```") {
         "```"
-    } else if trimmed.ends_with("~~~") {
+    } else if trimmed.starts_with("~~~") {
         "~~~"
     } else {
         return input.to_string();
     };
 
-    let pattern = format!("\n{}", fence);
-    if let Some(pos) = trimmed.rfind(&pattern) {
-        return trimmed[..pos].to_string();
+    // 开围栏行必须是裸围栏（无语言标记等信息串）
+    let Some(open_end) = trimmed.find('\n') else {
+        return input.to_string();
+    };
+    if trimmed[..open_end].trim() != fence {
+        return input.to_string();
     }
-    input.to_string()
+
+    let body = &trimmed[open_end + 1..];
+    // 闭围栏必须独占末行，且中间无其他同种围栏行
+    let body_trimmed = body.trim_end();
+    if !body_trimmed.ends_with(fence) {
+        return input.to_string();
+    }
+    let inner = &body_trimmed[..body_trimmed.len() - fence.len()];
+    if !inner.ends_with('\n') {
+        return input.to_string();
+    }
+    if inner.lines().any(|line| line.trim_start().starts_with(fence)) {
+        return input.to_string();
+    }
+
+    inner.to_string()
 }
 
-/// 修复 markdown 标题缺少空格 (#标题 -> # 标题)
-/// 注意：跳过 fenced code block 内的行，避免破坏代码内容。
+/// 修复 markdown 标题缺少空格 (#标题 -> # 标题)，代码块（```/~~~ 围栏）内不改写
 fn fix_markdown_headings(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
-    let mut in_code_block = false;
+    let mut fence_marker: Option<&str> = None;
     for line in input.lines() {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            in_code_block = !in_code_block;
-            result.push_str(line);
-            result.push('\n');
-            continue;
-        }
-        if !in_code_block {
-            let trimmed = line.trim_start_matches(' ');
-            if trimmed.starts_with('#') {
-                let hashes: String = trimmed.chars().take_while(|&c| c == '#').collect();
-                let rest = &trimmed[hashes.len()..];
-                if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('#') {
-                    result.push_str(&hashes);
-                    result.push(' ');
-                    result.push_str(rest);
+        let trimmed_line = line.trim_start();
+        match fence_marker {
+            Some(marker) => {
+                if trimmed_line.starts_with(marker) {
+                    fence_marker = None;
+                }
+                result.push_str(line);
+                result.push('\n');
+                continue;
+            }
+            None => {
+                if trimmed_line.starts_with("```") {
+                    fence_marker = Some("```");
+                    result.push_str(line);
                     result.push('\n');
                     continue;
                 }
+                if trimmed_line.starts_with("~~~") {
+                    fence_marker = Some("~~~");
+                    result.push_str(line);
+                    result.push('\n');
+                    continue;
+                }
+            }
+        }
+        let trimmed = line.trim_start_matches(' ');
+        if trimmed.starts_with('#') {
+            let hashes: String = trimmed.chars().take_while(|&c| c == '#').collect();
+            let rest = &trimmed[hashes.len()..];
+            if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('#') {
+                result.push_str(&hashes);
+                result.push(' ');
+                result.push_str(rest);
+                result.push('\n');
+                continue;
             }
         }
         result.push_str(line);
@@ -590,22 +660,198 @@ fn fix_markdown_headings(input: &str) -> String {
     result
 }
 
-/// 追加剩余执行次数提示
+/// 修复 markdown 表格格式，代码块（```/~~~ 围栏）内不改写：
+/// 表头缺分隔行时自动补上；分隔行列数与表头不一致时按表头列数重建（保留对齐标记）；
+/// 表体行单元格不足时补空单元格；统一补齐行首尾 `|`；表格与前后正文之间留空行
+fn fix_markdown_tables(input: &str) -> String {
+    let lines: Vec<&str> = input.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut fence_marker: Option<&str> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence_marker {
+            if trimmed.starts_with(marker) {
+                fence_marker = None;
+            }
+            out.push(line.to_string());
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            fence_marker = Some("```");
+            out.push(line.to_string());
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            fence_marker = Some("~~~");
+            out.push(line.to_string());
+            i += 1;
+            continue;
+        }
+
+        if is_table_line(line) {
+            let mut j = i;
+            // 已识别出表格后，续行放宽为含至少 1 个未转义 `|`（兼容缺外侧管道的表体行）
+            while j < lines.len() && is_table_continuation_line(lines[j]) {
+                j += 1;
+            }
+            let run = &lines[i..j];
+            if run.len() >= 2 {
+                // 表格与前后正文之间留空行，避免被渲染器并入段落
+                if out.last().is_some_and(|prev| !prev.trim().is_empty()) {
+                    out.push(String::new());
+                }
+                out.extend(fix_table_run(run));
+                if j < lines.len() && !lines[j].trim().is_empty() {
+                    out.push(String::new());
+                }
+            } else {
+                out.push(line.to_string());
+            }
+            i = j;
+            continue;
+        }
+
+        out.push(line.to_string());
+        i += 1;
+    }
+    out.join("\n")
+}
+
+/// 判断是否为表格候选行：以 `|` 开头，或含至少 2 个未转义 `|`
+fn is_table_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('|') {
+        return true;
+    }
+    count_unescaped_pipes(trimmed) >= 2
+}
+
+/// 判断是否为表格续行（已识别表格后的放宽条件）：含至少 1 个未转义 `|`
+fn is_table_continuation_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty() && count_unescaped_pipes(trimmed) >= 1
+}
+
+fn count_unescaped_pipes(line: &str) -> usize {
+    let mut count = 0;
+    let mut prev_escape = false;
+    for ch in line.chars() {
+        if ch == '|' && !prev_escape {
+            count += 1;
+        }
+        prev_escape = ch == '\\' && !prev_escape;
+    }
+    count
+}
+
+/// 按未转义 `|` 切分表格行，去掉首尾外侧管道产生的空单元格
+fn split_table_row(line: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.trim().chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            current.push(ch);
+            current.push(chars.next().unwrap());
+            continue;
+        }
+        if ch == '|' {
+            cells.push(current.trim().to_string());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    cells.push(current.trim().to_string());
+    if cells.first().is_some_and(|c| c.is_empty()) {
+        cells.remove(0);
+    }
+    if cells.last().is_some_and(|c| c.is_empty()) {
+        cells.pop();
+    }
+    cells
+}
+
+/// 判断是否为分隔行：每个单元格形如 `:---`、`---:`、`:--:` 或 `---`
+fn is_separator_row(cells: &[String]) -> bool {
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let core = cell.strip_prefix(':').unwrap_or(cell);
+            let core = core.strip_suffix(':').unwrap_or(core);
+            !core.is_empty() && core.chars().all(|c| c == '-')
+        })
+}
+
+/// 按表头列数重建分隔行，保留原有列的对齐标记
+fn rebuild_separator(sep: &[String], column_count: usize) -> Vec<String> {
+    (0..column_count)
+        .map(|i| {
+            let cell = sep.get(i).map(|s| s.as_str()).unwrap_or("");
+            match (cell.starts_with(':'), cell.ends_with(':')) {
+                (true, true) => ":--:".to_string(),
+                (true, false) => ":--".to_string(),
+                (false, true) => "--:".to_string(),
+                (false, false) => "---".to_string(),
+            }
+        })
+        .collect()
+}
+
+fn format_table_row(cells: &[String]) -> String {
+    format!("| {} |", cells.join(" | "))
+}
+
+/// 修复一段连续表格行：补/重建分隔行、表体行补齐单元格、统一外侧管道
+fn fix_table_run(run: &[&str]) -> Vec<String> {
+    let rows: Vec<Vec<String>> = run.iter().map(|line| split_table_row(line)).collect();
+    let column_count = rows[0].len();
+    if column_count == 0 {
+        return run.iter().map(|line| line.to_string()).collect();
+    }
+
+    let has_separator = rows.len() > 1 && is_separator_row(&rows[1]);
+    let mut out = Vec::with_capacity(run.len() + 1);
+    out.push(format_table_row(&rows[0]));
+    let separator = if has_separator {
+        rebuild_separator(&rows[1], column_count)
+    } else {
+        rebuild_separator(&[], column_count)
+    };
+    out.push(format_table_row(&separator));
+
+    let body_start = if has_separator { 2 } else { 1 };
+    for row in &rows[body_start..] {
+        let mut cells = row.clone();
+        while cells.len() < column_count {
+            cells.push(String::new());
+        }
+        out.push(format_table_row(&cells));
+    }
+    out
+}
+
+/// 剩余执行次数提示文本
 ///
 /// 对应 Java: `ReactFunctionCallText.appendRemainingExecutionsHint()`
-fn append_remaining_hint(prompt: String, remaining: usize) -> String {
-    let warning = format!(
+fn remaining_hint_text(remaining: usize) -> String {
+    format!(
         "注意：行动次数还剩 {} 次，超过后将停止当前思维链执行。未完成的任务请立即记录到备忘录，后续可通过定时任务继续执行。",
         remaining
-    );
-    format!("{}\n{}", prompt, warning)
+    )
 }
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::Arc;
 
     use crab_chatmodel::{
@@ -623,53 +869,72 @@ mod tests {
 
     struct MockReactModel {
         context_manager: Arc<RwLock<ChatContextManager>>,
-        tmp_tools: std::sync::Mutex<Vec<Arc<dyn FunctionTool>>>,
+        tmp_tools: Mutex<Vec<Arc<dyn FunctionTool>>>,
         merge_lock: Arc<Mutex<()>>,
+        systems: Arc<Mutex<Vec<String>>>,
+        script: Mutex<VecDeque<Result<AiAnswer, ChatModelError>>>,
     }
 
     impl MockReactModel {
         fn new() -> Self {
             Self {
                 context_manager: Arc::new(RwLock::new(ChatContextManager::new())),
-                tmp_tools: std::sync::Mutex::new(Vec::new()),
+                tmp_tools: Mutex::new(Vec::new()),
                 merge_lock: Arc::new(Mutex::new(())),
+                systems: Arc::new(Mutex::new(Vec::new())),
+                script: Mutex::new(VecDeque::new()),
             }
+        }
+
+        fn with_script(answers: Vec<Result<AiAnswer, ChatModelError>>) -> Self {
+            let model = Self::new();
+            if let Ok(mut script) = model.script.try_lock() {
+                script.extend(answers);
+            }
+            model
         }
     }
 
     #[async_trait::async_trait]
     impl ReactModel for MockReactModel {
-        fn set_system(&self, _system: String) {}
-        fn set_event_dispatcher(&self, _dispatcher: ChatModelEventDispatcher) {}
-        fn set_enable_function_call(&self, _enable: bool) {}
-        fn set_enable_thinking(&self, _enable: bool) {}
-        fn set_enable_json_return(&self, _enable: bool) {}
-        fn set_function_tools(&self, _tools: Vec<Arc<dyn FunctionTool>>) {}
-        fn get_tmp_function_tools(&self) -> Vec<Arc<dyn FunctionTool>> {
-            self.tmp_tools.lock().unwrap().clone()
+        async fn set_system(&self, system: String) {
+            self.systems.lock().await.push(system);
         }
-        fn set_tmp_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>) {
-            *self.tmp_tools.lock().unwrap() = tools;
+        async fn set_event_dispatcher(&self, _dispatcher: ChatModelEventDispatcher) {}
+        async fn set_enable_function_call(&self, _enable: bool) {}
+        async fn set_enable_thinking(&self, _enable: bool) {}
+        async fn set_enable_json_return(&self, _enable: bool) {}
+        async fn set_function_tools(&self, _tools: Vec<Arc<dyn FunctionTool>>) {}
+        async fn get_tmp_function_tools(&self) -> Vec<Arc<dyn FunctionTool>> {
+            self.tmp_tools.lock().await.clone()
         }
-        fn tmp_tools_merge_lock(&self) -> Arc<Mutex<()>> {
+        async fn set_tmp_function_tools(&self, tools: Vec<Arc<dyn FunctionTool>>) {
+            *self.tmp_tools.lock().await = tools;
+        }
+        async fn tmp_tools_merge_lock(&self) -> Arc<Mutex<()>> {
             self.merge_lock.clone()
         }
-        fn context_manager(&self) -> Arc<RwLock<ChatContextManager>> {
+        async fn context_manager(&self) -> Arc<RwLock<ChatContextManager>> {
             self.context_manager.clone()
         }
         async fn send_to_ai_stream(
             &self,
             _conversation_id: &str,
         ) -> Result<AiAnswer, ChatModelError> {
+            if let Some(step) = self.script.lock().await.pop_front() {
+                return step;
+            }
             Ok(AiAnswer::Text(crab_chatmodel::AiTextAnswer {
                 content: "done".to_string(),
                 reasoning_content: None,
                 input_token: None,
                 output_token: None,
                 cached_input_token: None,
+                finish_reason: None,
+
             }))
         }
-        fn get_request_body(&self) -> String {
+        async fn get_request_body(&self) -> String {
             String::new()
         }
     }
@@ -718,7 +983,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build_engine(
+    async fn build_engine(
         tool_names: &[&str],
         checker: Option<Arc<dyn ToolPermissionChecker>>,
         delegate_tool_names: HashSet<String>,
@@ -740,6 +1005,7 @@ mod tests {
             category_id: "test".to_string(),
             name: "test".to_string(),
             desc: String::new(),
+            load_notice: None,
             tools: tools.into_iter().map(ToolDefinition::new).collect(),
         };
 
@@ -768,7 +1034,7 @@ mod tests {
         }
 
         EngineFixture {
-            engine: builder.build().expect("构建引擎失败"),
+            engine: builder.build().await.expect("构建引擎失败"),
             events,
             executed,
         }
@@ -790,6 +1056,7 @@ mod tests {
     async fn context_contents(engine: &ReactFunctionCallText) -> Vec<String> {
         engine
             .context_manager()
+            .await
             .read()
             .await
             .context_record_list()
@@ -810,7 +1077,7 @@ mod tests {
             std::iter::once("callSubAgent".to_string()).collect(),
             Some(Arc::new(|_action: &ToolCallAction| Ok(()))),
             false,
-        );
+        ).await;
 
         fixture
             .engine
@@ -872,7 +1139,7 @@ mod tests {
                 Err("子智能体委派失败：禁止循环委派".to_string())
             })),
             false,
-        );
+        ).await;
 
         fixture
             .engine
@@ -897,7 +1164,7 @@ mod tests {
             HashSet::new(),
             None,
             true,
-        );
+        ).await;
 
         fixture
             .engine
@@ -926,7 +1193,7 @@ mod tests {
             HashSet::new(),
             None,
             false,
-        );
+        ).await;
 
         fixture
             .engine
@@ -942,5 +1209,455 @@ mod tests {
             .await
             .is_some());
         assert!(!event_types(&fixture.events).contains(&"RUN_SUSPENDED".to_string()));
+    }
+
+    // ─── 动态系统提示词段 ─────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dynamic_system_prompt_section_injected_and_cached() {
+        use crab_chatmodel::entity::ToolCallFunction;
+        use crab_chatmodel::{AiMessage, ToolCall};
+
+        let model = Arc::new(MockReactModel::new());
+        let systems = model.systems.clone();
+
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let category = ToolCategory {
+            category_id: "test".to_string(),
+            name: "test".to_string(),
+            desc: String::new(),
+            load_notice: None,
+            tools: vec![ToolDefinition::new(Arc::new(RecordingTool {
+                tool_name: "probeTool".to_string(),
+                result: "probe-result".to_string(),
+                executed,
+            }) as Arc<dyn FunctionTool>)],
+        };
+
+        // 上下文含 probeTool 调用时返回动态段，否则 None
+        let provider: crate::react::DynamicSystemPromptProvider =
+            Arc::new(|messages: &[AiMessage]| {
+                let hit = messages.iter().any(|m| match m {
+                    AiMessage::Tools(t) => t
+                        .tool_calls
+                        .iter()
+                        .any(|tc| tc.function.name == "probeTool"),
+                    _ => false,
+                });
+                hit.then(|| "## 已获取的技能详情\n\n### 技能：probe\n正文内容".to_string())
+            });
+
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(5)
+            .system_prompt("test prompt")
+            .ai_model(model)
+            .tool_categories(vec![category])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .dynamic_system_prompt_provider(provider)
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        // 空上下文：无动态段且与缓存一致，不重设系统提示词
+        engine.refresh_dynamic_system_prompt().await;
+        assert!(systems.lock().await.is_empty());
+
+        // 模拟循环内发生 probeTool 调用：刷新后动态段进入系统提示词
+        engine.context_manager().await.write().await.add_assistant_tool_call_message(
+            "",
+            vec![ToolCall {
+                id: "call-1".to_string(),
+                r#type: "function".to_string(),
+                function: ToolCallFunction {
+                    name: "probeTool".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }],
+            None,
+        );
+        engine.refresh_dynamic_system_prompt().await;
+        {
+            let recorded = systems.lock().await;
+            assert_eq!(recorded.len(), 1);
+            assert!(recorded[0].starts_with("test prompt"));
+            assert!(recorded[0].contains("已获取的技能详情"));
+        }
+
+        // 段未变化：再次刷新不重复重设
+        engine.refresh_dynamic_system_prompt().await;
+        assert_eq!(systems.lock().await.len(), 1);
+    }
+
+    // ─── 高危修复行为回归 ─────────────────────────────────────
+
+    struct PanicTool;
+
+    #[async_trait::async_trait]
+    impl FunctionTool for PanicTool {
+        fn name(&self) -> &str {
+            "panicTool"
+        }
+        fn description(&self) -> &str {
+            "panic tool"
+        }
+        fn parameters(&self) -> Vec<FunctionToolParam> {
+            vec![]
+        }
+        async fn execute(&self, _arguments: Value) -> FunctionToolResult {
+            panic!("模拟工具 panic");
+        }
+    }
+
+    fn tools_answer(tool_name: &str, call_id: &str) -> AiAnswer {
+        use crab_chatmodel::entity::ToolCallFunction;
+        AiAnswer::Tools(crab_chatmodel::AiToolsAnswer {
+            content: String::new(),
+            reasoning_content: None,
+            tool_calls: vec![crab_chatmodel::ToolCall {
+                id: call_id.to_string(),
+                r#type: "function".to_string(),
+                function: ToolCallFunction {
+                    name: tool_name.to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }],
+            input_token: None,
+            output_token: None,
+            cached_input_token: None,
+            finish_reason: None,
+
+        })
+    }
+
+    fn recording_category(tool_names: &[&str], executed: Arc<std::sync::Mutex<Vec<String>>>) -> ToolCategory {
+        ToolCategory {
+            category_id: "test".to_string(),
+            name: "test".to_string(),
+            desc: String::new(),
+            load_notice: None,
+            tools: tool_names
+                .iter()
+                .map(|name| {
+                    ToolDefinition::new(Arc::new(RecordingTool {
+                        tool_name: name.to_string(),
+                        result: format!("{}-result", name),
+                        executed: executed.clone(),
+                    }) as Arc<dyn FunctionTool>)
+                })
+                .collect(),
+        }
+    }
+
+    fn recording_dispatcher(events: Arc<std::sync::Mutex<Vec<InternalEvent>>>) -> Arc<InternalEventDispatcher> {
+        let mut dispatcher = InternalEventDispatcher::new();
+        dispatcher.add_listener(Arc::new(move |event: &InternalEvent| {
+            events.lock().unwrap().push(event.clone());
+        }));
+        Arc::new(dispatcher)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn confirmed_permission_tool_result_written_to_context() {
+        let mut perms = HashMap::new();
+        perms.insert("askTool".to_string(), ToolPermissionType::Ask);
+        let fixture = build_engine(
+            &["askTool"],
+            Some(Arc::new(MapChecker { map: perms })),
+            HashSet::new(),
+            None,
+            false,
+        ).await;
+
+        fixture
+            .engine
+            .handle_tool_call_response(vec![action("tc-ask", "askTool")])
+            .await;
+        assert!(fixture.engine.is_awaiting_user_input());
+
+        let result = fixture
+            .engine
+            .resolve_pending_permission_tool_call("tc-ask", true, None)
+            .await
+            .map(|(text, _)| text)
+            .expect("确认分支应返回工具结果");
+        assert!(result.contains("askTool-result"));
+
+        let contents = context_contents(&fixture.engine).await;
+        assert!(
+            contents.iter().any(|c| c.contains("askTool-result")),
+            "确认分支的工具结果应写入上下文，避免悬空 tool_call"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn confirmed_permission_batch_executes_after_all_resolved() {
+        let mut perms = HashMap::new();
+        perms.insert("askToolA".to_string(), ToolPermissionType::Ask);
+        perms.insert("askToolB".to_string(), ToolPermissionType::Ask);
+        let fixture = build_engine(
+            &["askToolA", "askToolB"],
+            Some(Arc::new(MapChecker { map: perms })),
+            HashSet::new(),
+            None,
+            false,
+        ).await;
+
+        fixture
+            .engine
+            .handle_tool_call_response(vec![
+                action("tc-ask-a", "askToolA"),
+                action("tc-ask-b", "askToolB"),
+            ])
+            .await;
+        assert!(fixture.engine.is_awaiting_user_input());
+
+        // 第一个确认：仅暂存，不执行、不写上下文、批次未完成
+        fixture
+            .engine
+            .resolve_pending_permission_tool_call("tc-ask-a", true, None)
+            .await
+            .expect("确认分支应返回结果");
+        assert!(
+            fixture.executed.lock().unwrap().is_empty(),
+            "同批仍有待确认时不应执行已确认工具"
+        );
+        assert!(!fixture.engine.pending_permission_all_resolved().await);
+        let contents = context_contents(&fixture.engine).await;
+        assert!(
+            !contents.iter().any(|c| c.contains("askToolA-result")),
+            "同批仍有待确认时不应写入工具结果"
+        );
+
+        // 第二个确认：批次完成，两个工具统一执行且结果写入上下文
+        fixture
+            .engine
+            .resolve_pending_permission_tool_call("tc-ask-b", true, None)
+            .await
+            .expect("确认分支应返回结果");
+        assert!(fixture.engine.pending_permission_all_resolved().await);
+        {
+            let executed = fixture.executed.lock().unwrap();
+            assert!(executed.contains(&"askToolA".to_string()));
+            assert!(executed.contains(&"askToolB".to_string()));
+        }
+        let contents = context_contents(&fixture.engine).await;
+        assert!(contents.iter().any(|c| c.contains("askToolA-result")));
+        assert!(contents.iter().any(|c| c.contains("askToolB-result")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn confirmed_permission_batch_flushed_when_last_one_cancelled() {
+        let mut perms = HashMap::new();
+        perms.insert("askToolA".to_string(), ToolPermissionType::Ask);
+        perms.insert("askToolB".to_string(), ToolPermissionType::Ask);
+        let fixture = build_engine(
+            &["askToolA", "askToolB"],
+            Some(Arc::new(MapChecker { map: perms })),
+            HashSet::new(),
+            None,
+            false,
+        ).await;
+
+        fixture
+            .engine
+            .handle_tool_call_response(vec![
+                action("tc-ask-a", "askToolA"),
+                action("tc-ask-b", "askToolB"),
+            ])
+            .await;
+
+        // 先确认 A（暂存不执行），再取消 B：批次完成，A 统一执行、B 写取消占位
+        fixture
+            .engine
+            .resolve_pending_permission_tool_call("tc-ask-a", true, None)
+            .await;
+        assert!(fixture.executed.lock().unwrap().is_empty());
+
+        fixture
+            .engine
+            .resolve_pending_permission_tool_call("tc-ask-b", false, Some("不允许"))
+            .await;
+        assert!(fixture.engine.pending_permission_all_resolved().await);
+        {
+            let executed = fixture.executed.lock().unwrap();
+            assert!(executed.contains(&"askToolA".to_string()));
+            assert!(!executed.contains(&"askToolB".to_string()));
+        }
+        let contents = context_contents(&fixture.engine).await;
+        assert!(contents.iter().any(|c| c.contains("askToolA-result")));
+        assert!(contents.iter().any(|c| c.contains("不允许")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn panicking_tool_produces_synthesized_failure_result() {
+        let category = ToolCategory {
+            category_id: "test".to_string(),
+            name: "test".to_string(),
+            desc: String::new(),
+            load_notice: None,
+            tools: vec![ToolDefinition::new(Arc::new(PanicTool) as Arc<dyn FunctionTool>)],
+        };
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(5)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(MockReactModel::new()))
+            .tool_categories(vec![category])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .event_dispatcher(recording_dispatcher(events.clone()))
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let results = engine
+            .execute_actions_async(vec![action("tc-panic", "panicTool")])
+            .await;
+
+        assert_eq!(results.len(), 1, "panic 的任务必须合成失败结果，不允许静默丢失");
+        assert!(!results[0].success());
+        assert!(
+            results[0].result().contains("工具执行异常"),
+            "结果={}",
+            results[0].result()
+        );
+
+        let completed = events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, InternalEvent::ToolCompleted { success: false, .. }));
+        assert!(completed, "panic 路径应照常派发 ToolCompleted(success=false)");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reaching_max_iterations_returns_limit_message() {
+        let model = MockReactModel::with_script(vec![
+            Ok(tools_answer("normalTool", "call-1")),
+            Ok(tools_answer("normalTool", "call-2")),
+        ]);
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(2)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(&["normalTool"], executed)])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let result = engine
+            .run_react("测试问题", Vec::new())
+            .await
+            .expect("运行不应失败");
+        assert!(
+            result.content.contains("已超过最大调用次数 2 次"),
+            "达到最大迭代次数应返回超限提示而非空回答, content={}",
+            result.content
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mid_loop_ai_failure_returns_err_without_run_finished() {
+        let model = MockReactModel::with_script(vec![
+            Ok(tools_answer("normalTool", "call-1")),
+            Err(ChatModelError::Model("模拟模型故障".to_string())),
+        ]);
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(5)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(&["normalTool"], executed)])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .event_dispatcher(recording_dispatcher(events.clone()))
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let result = engine.run_react("测试问题", Vec::new()).await;
+        assert!(result.is_err(), "循环内 AI 请求失败应返回 Err，与首次请求一致");
+
+        let types = event_types(&events);
+        assert_eq!(
+            types.iter().filter(|t| *t == "RUN_ERROR").count(),
+            1,
+            "run_error 应恰好派发一次, events={:?}",
+            types
+        );
+        assert!(
+            !types.contains(&"RUN_FINISHED".to_string()),
+            "失败路径不应再派发 run_finished, events={:?}",
+            types
+        );
+    }
+
+    #[test]
+    fn fix_tables_rebuilds_separator_with_mismatched_columns() {
+        let input = "| 分类 | 用途 |\n|------|\n| 待办事项管理 | 新增/更新/删除待办 |";
+        let expected = "| 分类 | 用途 |\n| --- | --- |\n| 待办事项管理 | 新增/更新/删除待办 |";
+        assert_eq!(fix_markdown_tables(input), expected);
+    }
+
+    #[test]
+    fn fix_tables_inserts_missing_separator() {
+        let input = "| 名称 | 说明 |\n| foo | 第一个 |\n| bar | 第二个 |";
+        let expected = "| 名称 | 说明 |\n| --- | --- |\n| foo | 第一个 |\n| bar | 第二个 |";
+        assert_eq!(fix_markdown_tables(input), expected);
+    }
+
+    #[test]
+    fn fix_tables_pads_short_body_rows_and_adds_outer_pipes() {
+        let input = "名称 | 说明 | 备注\nfoo | 第一个";
+        let expected = "| 名称 | 说明 | 备注 |\n| --- | --- | --- |\n| foo | 第一个 |  |";
+        assert_eq!(fix_markdown_tables(input), expected);
+    }
+
+    #[test]
+    fn fix_tables_preserves_separator_alignment() {
+        let input = "| 左 | 中 | 右 |\n|:---|:---:|---:|\n| a | b | c |";
+        let expected = "| 左 | 中 | 右 |\n| :-- | :--: | --: |\n| a | b | c |";
+        assert_eq!(fix_markdown_tables(input), expected);
+    }
+
+    #[test]
+    fn fix_tables_adds_blank_lines_around_table() {
+        let input = "前文段落\n| 名称 | 说明 |\n| foo | 第一个 |\n后文段落";
+        let expected =
+            "前文段落\n\n| 名称 | 说明 |\n| --- | --- |\n| foo | 第一个 |\n\n后文段落";
+        assert_eq!(fix_markdown_tables(input), expected);
+    }
+
+    #[test]
+    fn fix_tables_ignores_code_fence_content() {
+        let input = "```\n| 分类 | 用途 |\n|------|\n| a | b |\n```";
+        assert_eq!(fix_markdown_tables(input), input);
+    }
+
+    #[test]
+    fn fix_tables_ignores_prose_with_single_pipe() {
+        let input = "使用 a | b 表示或者\n继续 c | d 的说明";
+        assert_eq!(fix_markdown_tables(input), input);
+    }
+
+    #[test]
+    fn fix_tables_keeps_escaped_pipes_in_cells() {
+        let input = "| 表达式 | 含义 |\n| --- | --- |\n| a \\| b | 或 |";
+        assert_eq!(fix_markdown_tables(input), input);
+    }
+
+    #[test]
+    fn preprocess_ai_response_fixes_tables() {
+        let input = "结论如下：\n| 分类 | 用途 |\n|------|\n| 待办 | 新增待办 |";
+        let result = preprocess_ai_response(input);
+        assert_eq!(
+            result,
+            "结论如下：\n\n| 分类 | 用途 |\n| --- | --- |\n| 待办 | 新增待办 |"
+        );
     }
 }

@@ -219,6 +219,9 @@ pub struct AiTextAnswer {
     pub input_token: Option<i64>,
     pub output_token: Option<i64>,
     pub cached_input_token: Option<i64>,
+    /// 模型结束原因（stop/length 等），None 表示上游未上报
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
 }
 
 /// 工具调用回答
@@ -230,9 +233,21 @@ pub struct AiToolsAnswer {
     pub input_token: Option<i64>,
     pub output_token: Option<i64>,
     pub cached_input_token: Option<i64>,
+    /// 模型结束原因（stop/length 等），None 表示上游未上报
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
 }
 
 impl AiAnswer {
+    /// 回答是否因输出长度上限被截断（finish_reason == "length"）
+    pub fn is_truncated(&self) -> bool {
+        let finish_reason = match self {
+            Self::Text(a) => &a.finish_reason,
+            Self::Tools(a) => &a.finish_reason,
+        };
+        finish_reason.as_deref() == Some("length")
+    }
+
     /// 获取文本内容
     pub fn text_content(&self) -> &str {
         match self {

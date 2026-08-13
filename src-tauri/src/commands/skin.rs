@@ -98,7 +98,7 @@ async fn build_market_client(
     AppError,
 > {
     let base_url = state
-        .get_config_value("serverUrl")
+        .get_config_value("serverurl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
     let token = state
@@ -461,6 +461,8 @@ pub async fn ai_generate_skin(
         return Err(AppError::Business("请先配置AI模型".into()));
     }
 
+    let skill_rules = include_str!("../../../resources/skills/skin-designer/SKILL.md");
+
     let system_prompt = format!(
         r##"你是一个皮肤设计器。根据用户的风格描述，生成一份合法的 skin.json。
 
@@ -480,6 +482,10 @@ pub async fn ai_generate_skin(
 
 {DEFAULT_SKIN_JSON}
 
+## 完整技能文档
+
+{skill_rules}
+
 请只输出 JSON 对象，不要包含 markdown 代码块标记（如 ```json）。"##
     );
 
@@ -491,7 +497,7 @@ pub async fn ai_generate_skin(
     let mut ctx = crab_chatmodel::ChatContextManager::new();
     ctx.add_user_message(&format!("{}\n\n{}", system_prompt, user_prompt));
 
-    // server_remote 模式下需要补充远程授权参数，并用 serverUrl 兜底模型地址（对齐 stream_chat 的构建逻辑）
+    // server_remote 模式下需要补充远程授权参数，并用 serverurl 兜底模型地址（对齐 stream_chat 的构建逻辑）
     let mut builder = crab_chatmodel::ChatAiModelBuilder::new()
         .vendor(&effective_vendor)
         .model_code(&model_name)
@@ -515,7 +521,7 @@ pub async fn ai_generate_skin(
             .get_config_value("serverAuthPublicKey")
             .await
             .unwrap_or_default();
-        let server_url = state.get_config_value("serverUrl").await.unwrap_or_default();
+        let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
         builder = builder
             .remote_server_api_key(&remote_key)
             .client_id(&client_id)

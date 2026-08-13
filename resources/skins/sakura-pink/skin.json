@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "sakura-pink",
   "name": "樱花粉",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Person-AI",
   "description": "温柔樱花粉主题，暖白底色搭配樱花粉主色，轻盈治愈",
   "tags": ["浅色", "粉色", "温柔"],
@@ -31,7 +31,6 @@
     "--el-border-color-lighter": "rgba(58, 37, 48, 0.04)",
     "--el-border-radius-base": "14px",
     "--el-border-radius-round": "999px",
-    "--el-box-shadow": "0 18px 42px rgba(58, 37, 48, 0.10), 0 2px 8px rgba(58, 37, 48, 0.05)",
     "--el-mask-color": "rgba(60, 40, 50, 0.18)",
     "--app-text": "#3a2530",
     "--app-text-rgb": "58, 37, 48",
@@ -39,13 +38,9 @@
     "--app-bg-rgb": "253, 246, 248",
     "--app-bg-page": "#f8eaee",
     "--app-bg-muted": "#fbf1f4",
-    "--app-bg-muted-rgb": "251, 241, 244",
     "--app-bg-hover": "#f9edf1",
     "--app-bg-fill": "#f5e4ea",
-    "--app-overlay-rgb": "251, 241, 244",
-    "--app-overlay-solid": "#fbf1f4",
     "--app-fill-rgb": "250, 238, 242",
-    "--app-fill-2-rgb": "246, 228, 234",
     "--app-divider": "#f6e9ee",
     "--app-line": "#f2dfe6",
     "--app-line-dark": "#edd6de",
@@ -54,10 +49,7 @@
     "--app-accent": "#e75480",
     "--app-accent-rgb": "231, 84, 128",
     "--app-accent-dark": "#d63e6d",
-    "--app-accent-pale-rgb": "253, 235, 240",
     "--app-link": "#c23a67",
-    "--app-link-rgb": "194, 58, 103",
-    "--app-link-hover": "#e75480",
-    "--app-link-hover-rgb": "231, 84, 128"
+    "--app-link-hover": "#e75480"
   }
 }

@@ -21,13 +21,13 @@ pub mod tools;
 pub use adaptor::ChatModelEventAdapter;
 pub use entity::{
     AiResultFunctionCall, CommonToolRunRequest, CommonToolRunResponse,
-    QuestionStartExecutionRequest, ToolRunExecutionRequest, ToolRunResultExecutionRequest,
+    QuestionStartExecutionRequest, ToolRunResultExecutionRequest,
 };
 pub use event::{EventDispatcher, EventListener, InternalEventDispatcher, InternalEventListener};
-pub use protocol::InternalEvent;
+pub use protocol::{InternalEvent, ToolLogStreamType};
 pub use prompt::ReactFunctionCallTextPrompt;
-pub use react::{DelegateCompletion, DelegateCompletionHandler, DelegateValidator, ReactFunctionCallText, ReactFunctionCallTextBuilder, ReactModel, execute_tool_action};
+pub use react::{DelegateCompletion, DelegateCompletionHandler, DelegateValidator, DynamicSystemPromptProvider, ReactFunctionCallText, ReactFunctionCallTextBuilder, ReactModel, execute_tool_action};
 pub use tools::{
-    AbstractFunctionTool, LoadToolCategoryToolsTool, SkillInit, SkillResourceInit, ToolCallAction,
-    ToolCategory, ToolDefinition, ToolPermissionChecker, ToolPermissionType,
+    LoadToolCategoryToolsTool, ToolCallAction, ToolCategory, ToolDefinition,
+    ToolPermissionChecker, ToolPermissionType,
 };

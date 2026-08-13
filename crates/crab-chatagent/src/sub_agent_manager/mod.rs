@@ -739,12 +739,17 @@ pub(super) mod tests {
         fn memory_ori_handler(&self) -> &dyn MemoryOriHandler { unimplemented!() }
         fn memory_short_handler(&self) -> &dyn MemoryShortHandler { unimplemented!() }
         fn local_tool_exec_handler(&self) -> &dyn ToolLocalExecHandler { unimplemented!() }
+        fn multi_channel_handler(&self) -> &dyn crate::handler::MultiChannelHandler { unimplemented!() }
         fn schedule_handler(&self) -> &dyn ScheduleHandler { unimplemented!() }
         fn sub_agent_handler(&self) -> &dyn SubAgentHandler { &self.sub_agent_handler }
+        fn skill_handler(&self) -> &dyn crate::handler::SkillHandler { unimplemented!() }
+        fn todo_handler(&self) -> &dyn crate::handler::TodoHandler { unimplemented!() }
         fn agent_config_handler(&self) -> &dyn AgentConfigHandler { unimplemented!() }
         fn agent_config_handler_arc(&self) -> Arc<dyn AgentConfigHandler> { unimplemented!() }
         fn sub_agent_handler_arc(&self) -> Arc<dyn SubAgentHandler> { unimplemented!() }
+        fn skill_handler_arc(&self) -> Arc<dyn crate::handler::SkillHandler> { unimplemented!() }
         fn tool_permission_map(&self) -> &HashMap<String, ToolPermissionType> { &self.permission_map }
+        fn search_client(&self) -> Option<&dyn crate::handler::SearchClient> { None }
         fn memory_organization(&self) -> &dyn MemoryOrganization { unimplemented!() }
         fn set_memory_organization(&self, _org: Box<dyn MemoryOrganization>) { unimplemented!() }
         fn shared_sequence(&self) -> &AtomicI64 { unimplemented!() }

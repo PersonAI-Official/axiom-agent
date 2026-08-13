@@ -5,10 +5,18 @@ use std::sync::Arc;
 use crab_reactmodel::ToolPermissionType;
 use crab_storage::*;
 
-use super::data_handlers::{TauriAgentConfigHandler, TauriScheduleHandler, TauriSkillHandler, TauriSubAgentHandler};
-use super::local_exec_handler::TauriToolLocalExecHandler;
+use crate::config::file_backup::FileBackupManager;
+use crate::config::shell_session_pool::ShellSessionPool;
+
+use super::data_handlers::{
+    SkillRepoClient, SubAgentStore, TauriAgentConfigHandler, TauriMultiChannelHandler,
+    TauriScheduleHandler, TauriSkillHandler, TauriSubAgentHandler, TauriTodoHandler,
+};
+use super::integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriAgentSiteHandler, TauriHttpExecHandler, TauriMcpHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
+use super::local_exec::TauriToolLocalExecHandler;
+use super::mcp_server_config_handler::TauriMcpServerConfigHandler;
 use super::memory_handlers::{TauriMemoryGraphHandler, TauriMemoryOriHandler, TauriMemoryShortHandler};
-use super::{NoOpMemoryOrganization, TauriHandlerContext};
+use super::TauriHandlerContext;
 
 /// TauriHandlerContext 构建器
 pub struct TauriHandlerContextBuilder {
@@ -17,21 +25,34 @@ pub struct TauriHandlerContextBuilder {
     workspace_id: String,
     quest_id: String,
     workspace: String,
+    conversation_id: String,
     permission_map: HashMap<String, ToolPermissionType>,
+    mcp_handler: Option<Arc<TauriMcpHandler>>,
+    mcp_server_config_handler: Option<Arc<TauriMcpServerConfigHandler>>,
+    search_client: Option<Arc<TauriSearchClient>>,
+    http_handler: Option<Arc<TauriHttpExecHandler>>,
+    web_fetch_handler: Option<Arc<TauriWebFetchHandler>>,
+    multimedia_handler: Option<Arc<TauriMultimediaClient>>,
+    /// 智能体页面发布处理器（需要服务端授权信息，未配置时发布工具不可用）
+    agent_site_handler: Option<Arc<TauriAgentSiteHandler>>,
     memory_graph_extras: Option<MemoryGraphExtras>,
-    skill_extras: Option<SkillExtras>,
     mappers: Option<MapperRefs>,
+    /// 定时任务调度引擎（可选，CLI 等无引擎场景不注入）
+    schedule_engine: Option<Arc<crab_chatagent::schedule::ScheduleEngine>>,
+    /// 子智能体共享存储（内存态虚拟子智能体注册表；缺省时创建独立空存储）
+    sub_agent_store: Option<SubAgentStore>,
+    /// bundled 运行时资源目录（node/python），用于注入 PATH 使智能体可直接调用
+    resource_dir: Option<std::path::PathBuf>,
+    /// 远程技能仓库客户端（需要服务端授权信息，未配置时远程技能工具不可用）
+    skill_repo: Option<Arc<SkillRepoClient>>,
 }
 
 pub struct MemoryGraphExtras {
     pub entities_vec_mapper: Arc<dyn EntitiesVecMapper>,
     pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
     pub embedding_model: Option<Arc<crab_embedding::EmbeddingModel>>,
-}
-
-pub struct SkillExtras {
-    pub app_metadata_mapper: Arc<dyn AppMetadataMapper>,
-    pub embedding_model: Option<Arc<crab_embedding::EmbeddingModel>>,
+    /// 技能向量 Mapper（技能混合检索与向量写入；None 时技能检索退化为纯分词）
+    pub skill_vec_mapper: Option<Arc<dyn SkillVecMapper>>,
 }
 
 struct MapperRefs {
@@ -42,11 +63,14 @@ struct MapperRefs {
     event_record_mapper: Arc<dyn EventRecordMapper>,
     short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
     schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
-    sub_agent_mapper: Arc<dyn SubAgentMapper>,
-    system_config_mapper: Arc<dyn SystemConfigMapper>,
+    todo_item_mapper: Arc<dyn TodoItemMapper>,
     skill_mapper: Arc<dyn SkillMapper>,
     skill_resource_mapper: Arc<dyn SkillResourceMapper>,
-    skill_vec_mapper: Arc<dyn SkillVecMapper>,
+    secret_key_mapper: Arc<dyn SecretKeyMapper>,
+    script_exec_record_mapper: Arc<dyn ScriptExecRecordMapper>,
+    system_config_mapper: Arc<dyn SystemConfigMapper>,
+    shell_session_pool: Arc<ShellSessionPool>,
+    channel_runtime: Arc<crab_channels::ChannelRuntime>,
 }
 
 impl TauriHandlerContextBuilder {
@@ -57,10 +81,21 @@ impl TauriHandlerContextBuilder {
             workspace_id,
             quest_id,
             workspace: String::new(),
+            conversation_id: String::new(),
             permission_map: HashMap::new(),
+            mcp_handler: None,
+            mcp_server_config_handler: None,
+            search_client: None,
+            http_handler: None,
+            web_fetch_handler: None,
+            multimedia_handler: None,
+            agent_site_handler: None,
             memory_graph_extras: None,
-            skill_extras: None,
             mappers: None,
+            schedule_engine: None,
+            sub_agent_store: None,
+            resource_dir: None,
+            skill_repo: None,
         }
     }
 
@@ -74,8 +109,69 @@ impl TauriHandlerContextBuilder {
         self
     }
 
+    pub fn conversation_id(mut self, conversation_id: impl Into<String>) -> Self {
+        self.conversation_id = conversation_id.into();
+        self
+    }
+
     pub fn permission_map(mut self, map: HashMap<String, ToolPermissionType>) -> Self {
         self.permission_map = map;
+        self
+    }
+
+    pub fn mcp_handler(
+        mut self,
+        mcp_runtime: Arc<crab_mcp::McpRuntime>,
+        mcp_server_mapper: Arc<dyn McpServerMapper>,
+    ) -> Self {
+        self.mcp_handler = Some(Arc::new(TauriMcpHandler::new(
+            mcp_runtime,
+            mcp_server_mapper,
+        )));
+        self
+    }
+
+    /// 注入 MCP 服务器配置处理器，启用 mcpServerConfig 工具分类
+    pub fn mcp_server_config_handler(
+        mut self,
+        mcp_server_mapper: Arc<dyn McpServerMapper>,
+        mcp_runtime: Arc<crab_mcp::McpRuntime>,
+    ) -> Self {
+        self.mcp_server_config_handler = Some(Arc::new(TauriMcpServerConfigHandler::new(
+            mcp_server_mapper,
+            mcp_runtime,
+        )));
+        self
+    }
+
+    /// 注入互联网搜索客户端（需要服务端授权信息）
+    pub fn search_client(mut self, server_url: String, token: String, client_id: String, public_key: String) -> Self {
+        if !server_url.is_empty() && !token.is_empty() {
+            self.search_client = Some(Arc::new(TauriSearchClient::new(server_url, token, client_id, public_key)));
+        }
+        self
+    }
+
+    /// 注入 HTTP 请求处理器和网页抓取处理器
+    pub fn network_handlers(mut self) -> Self {
+        self.http_handler = Some(Arc::new(TauriHttpExecHandler::new()));
+        self.web_fetch_handler = Some(Arc::new(TauriWebFetchHandler::new()));
+        self
+    }
+
+    /// 注入多媒体生成处理器（需要服务端授权信息）
+    pub fn multimedia_handler(mut self, server_url: String, token: String, client_id: String) -> Self {
+        if !server_url.is_empty() && !token.is_empty() {
+            self.multimedia_handler = Some(Arc::new(TauriMultimediaClient::new(server_url, token, client_id)));
+        }
+        self
+    }
+
+    /// 注入智能体页面发布处理器（需要服务端授权信息），启用静态资源在线发布工具
+    pub fn agent_site_handler(mut self, server_url: String, token: String, client_id: String, public_key: String) -> Self {
+        if !server_url.is_empty() && !token.is_empty() {
+            self.agent_site_handler = Some(Arc::new(TauriAgentSiteHandler::new(server_url, token, client_id, public_key)));
+        }
         self
     }
 
@@ -85,8 +181,38 @@ impl TauriHandlerContextBuilder {
         self
     }
 
-    pub fn skill_extras(mut self, extras: SkillExtras) -> Self {
-        self.skill_extras = Some(extras);
+    /// 注入定时任务调度引擎，智能体增删改定时任务时同步注册/移除
+    pub fn schedule_engine(mut self, engine: Arc<crab_chatagent::schedule::ScheduleEngine>) -> Self {
+        self.schedule_engine = Some(engine);
+        self
+    }
+
+    /// 注入子智能体共享存储（AppState 级内存注册表，跨会话共享虚拟子智能体）
+    pub fn sub_agent_store(mut self, store: SubAgentStore) -> Self {
+        self.sub_agent_store = Some(store);
+        self
+    }
+
+    /// 设置 bundled 运行时资源目录（node/python），注入 PATH 使智能体可直接调用
+    pub fn resource_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.resource_dir = Some(dir);
+        self
+    }
+
+    /// 注入远程技能仓库客户端（需要服务端授权信息），启用远程技能检索/安装
+    pub fn skill_repo_client(mut self, server_url: String, token: String) -> Self {
+        if !server_url.is_empty() && !token.is_empty() {
+            match crab_serverapi::skill::SkillRepositoryClient::new(server_url) {
+                Ok(client) => {
+                    let context =
+                        crab_serverapi::AuthorizedClientContext::new().with_token(&token);
+                    self.skill_repo = Some(Arc::new(SkillRepoClient { client, context }));
+                }
+                Err(e) => {
+                    tracing::warn!("[skill] 远程技能仓库客户端构建失败: {}", e);
+                }
+            }
+        }
         self
     }
 
@@ -100,11 +226,14 @@ impl TauriHandlerContextBuilder {
         event_record_mapper: Arc<dyn EventRecordMapper>,
         short_term_memory_mapper: Arc<dyn ShortTermMemoryMapper>,
         schedule_task_mapper: Arc<dyn ScheduleTaskMapper>,
-        sub_agent_mapper: Arc<dyn SubAgentMapper>,
-        system_config_mapper: Arc<dyn SystemConfigMapper>,
+        todo_item_mapper: Arc<dyn TodoItemMapper>,
         skill_mapper: Arc<dyn SkillMapper>,
         skill_resource_mapper: Arc<dyn SkillResourceMapper>,
-        skill_vec_mapper: Arc<dyn SkillVecMapper>,
+        secret_key_mapper: Arc<dyn SecretKeyMapper>,
+        script_exec_record_mapper: Arc<dyn ScriptExecRecordMapper>,
+        system_config_mapper: Arc<dyn SystemConfigMapper>,
+        shell_session_pool: Arc<ShellSessionPool>,
+        channel_runtime: Arc<crab_channels::ChannelRuntime>,
     ) -> Self {
         self.mappers = Some(MapperRefs {
             kg_entities_mapper,
@@ -114,11 +243,14 @@ impl TauriHandlerContextBuilder {
             event_record_mapper,
             short_term_memory_mapper,
             schedule_task_mapper,
-            sub_agent_mapper,
-            system_config_mapper,
+            todo_item_mapper,
             skill_mapper,
             skill_resource_mapper,
-            skill_vec_mapper,
+            secret_key_mapper,
+            script_exec_record_mapper,
+            system_config_mapper,
+            shell_session_pool,
+            channel_runtime,
         });
         self
     }
@@ -129,60 +261,94 @@ impl TauriHandlerContextBuilder {
         let workspace_id = self.workspace_id.clone();
         let quest_id = self.quest_id.clone();
         let workspace = self.workspace.clone();
+        let backup_manager = FileBackupManager::new(&self.data_dir, &self.quest_id, &self.conversation_id)
+            .map(Arc::new);
+        // 任一标识为空时不装配备份恢复 handler（与 FileBackupManager 空值语义一致）
+        let file_backup = if self.data_dir.is_empty()
+            || self.quest_id.is_empty()
+            || self.conversation_id.is_empty()
+        {
+            None
+        } else {
+            Some(Arc::new(FileBackupHandlerImpl::new(
+                &self.data_dir,
+                &self.quest_id,
+                &self.workspace,
+            )))
+        };
 
         let extras = self.memory_graph_extras;
-        let skill_extras = self.skill_extras;
+        let embedding_model = extras.as_ref().and_then(|e| e.embedding_model.clone());
         Arc::new(TauriHandlerContext {
             agent_id: self.agent_id,
             data_dir: self.data_dir,
-            workspace_id: self.workspace_id,
+            workspace_id,
             quest_id: self.quest_id,
             workspace: self.workspace,
-            system_config_mapper: m.system_config_mapper.clone(),
             memory_graph: Arc::new(TauriMemoryGraphHandler {
-                agent_id: agent_id.clone(),
                 kg_entities_mapper: m.kg_entities_mapper,
                 kg_entity_content_mapper: m.kg_entity_content_mapper,
                 kg_relations_mapper: m.kg_relations_mapper,
                 entities_vec_mapper: extras.as_ref().map(|e| e.entities_vec_mapper.clone()),
                 app_metadata_mapper: extras.as_ref().map(|e| e.app_metadata_mapper.clone()),
-                embedding_model: extras.and_then(|e| e.embedding_model),
+                embedding_model: embedding_model.clone(),
             }),
             memory_ori: Arc::new(TauriMemoryOriHandler {
-                agent_id: agent_id.clone(),
-                workspace_id: workspace_id.clone(),
                 quest_id: quest_id.clone(),
                 raw_memory_mapper: m.raw_memory_mapper,
                 event_record_mapper: m.event_record_mapper,
             }),
             memory_short: Arc::new(TauriMemoryShortHandler {
-                agent_id: agent_id.clone(),
                 quest_id: quest_id.clone(),
                 short_term_memory_mapper: m.short_term_memory_mapper,
             }),
             tool_local_exec: Arc::new(TauriToolLocalExecHandler {
+                quest_id: quest_id.clone(),
                 workspace,
+                backup_manager,
+                secret_key_mapper: m.secret_key_mapper,
+                script_exec_record_mapper: m.script_exec_record_mapper,
+                shell_session_pool: m.shell_session_pool,
+                executions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+                foreground_timeout: super::local_exec::FOREGROUND_MAX_WAIT,
+                resource_dir: self.resource_dir.clone(),
+            }),
+            multi_channel: Arc::new(TauriMultiChannelHandler {
+                agent_id: agent_id.clone(),
+                channel_runtime: m.channel_runtime,
             }),
             schedule: Arc::new(TauriScheduleHandler {
-                agent_id: agent_id.clone(),
                 schedule_task_mapper: m.schedule_task_mapper,
+                schedule_engine: self.schedule_engine.clone(),
             }),
             sub_agent: Arc::new(TauriSubAgentHandler {
-                agent_id: agent_id.clone(),
-                sub_agent_mapper: m.sub_agent_mapper,
-            }),
-            agent_config: Arc::new(TauriAgentConfigHandler {
-                agent_id: agent_id.clone(),
-                system_config_mapper: m.system_config_mapper,
+                store: self
+                    .sub_agent_store
+                    .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()))),
+                permission_map: self.permission_map.clone(),
             }),
             skill: Arc::new(TauriSkillHandler {
-                agent_id: agent_id.clone(),
                 skill_mapper: m.skill_mapper,
                 skill_resource_mapper: m.skill_resource_mapper,
-                skill_vec_mapper: Some(m.skill_vec_mapper),
-                app_metadata_mapper: skill_extras.as_ref().map(|e| e.app_metadata_mapper.clone()),
-                embedding_model: skill_extras.and_then(|e| e.embedding_model),
+                skill_vec_mapper: extras.as_ref().and_then(|e| e.skill_vec_mapper.clone()),
+                app_metadata_mapper: extras.as_ref().map(|e| e.app_metadata_mapper.clone()),
+                embedding_model,
+                skill_repo: self.skill_repo.clone(),
             }),
+            todo: Arc::new(TauriTodoHandler {
+                todo_item_mapper: m.todo_item_mapper,
+            }),
+            agent_config: Arc::new(TauriAgentConfigHandler {
+                system_config_mapper: m.system_config_mapper,
+            }),
+            mcp: self.mcp_handler,
+            mcp_server_config: self.mcp_server_config_handler,
+            file_backup,
+            search_client: self.search_client,
+            http_handler: self.http_handler,
+            web_fetch_handler: self.web_fetch_handler,
+            multimedia_handler: self.multimedia_handler,
+            agent_site_handler: self.agent_site_handler,
             permission_map: self.permission_map,
             memory_org: Arc::new(NoOpMemoryOrganization),
             shared_seq: AtomicI64::new(0),

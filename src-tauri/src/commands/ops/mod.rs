@@ -7,7 +7,6 @@ use tauri::Emitter;
 
 use crate::commands::chat::{stream_chat, AgentUploadFile, ChatRequest};
 use crate::config::AppState;
-use crate::constants::OPS_WORKSPACE_ID;
 use crate::error::AppError;
 
 mod helpers;
@@ -71,18 +70,6 @@ pub struct OpsChatSessionVo {
     pub update_time: Option<String>,
 }
 
-/// 子智能体历史事件分页结果（游标分页，events 按 sequence_no 正序）
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsSubAgentHistoryVo {
-    /// 本页子智能体事件 payload（前端按 invocationId 聚合执行卡片）
-    pub events: Vec<serde_json::Value>,
-    /// 下一页游标（本页最小 sequence_no；无更早事件时为 None）
-    pub next_seq: Option<i64>,
-    /// 是否还有更早的子智能体事件
-    pub has_more: bool,
-}
-
 /// 网关状态：在线数（online + warning，warning 仍可连接）/ 总数 / 最近采样时间
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,12 +125,13 @@ async fn drive_ops_chat(
         .get_by_id(session_id)
         .await?
         .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
-    let quest = state
+    // ops_chat_session.id == quest_info.id：会话对应的 quest 必须存在
+    state
         .quest_info_mapper
         .get_by_id(session_id)
         .await?
         .ok_or_else(|| AppError::NotFound("运维会话对应的 quest 不存在".into()))?;
-    let agent = helpers::ensure_ops_assistant(state).await?;
+    helpers::ensure_ops_assistant(state).await?;
 
     // 首条消息自动生成会话标题（仅交互式会话，标题仍为默认"新会话"时触发）
     if operator == "agent" && session.title == DEFAULT_SESSION_TITLE {
@@ -200,12 +188,9 @@ async fn drive_ops_chat(
         .set_context(Some(session_id.to_string()), operator, allowed);
 
     let req = ChatRequest {
-        agent_id: agent.id.clone(),
         content: content.to_string(),
         files,
-        workspace_id: quest.workspace_id.clone(),
         quest_id: session_id.to_string(),
-        workspace_path: None,
     };
     stream_chat::handle_stream_chat(app, state, req).await?;
 
@@ -255,7 +240,6 @@ pub(crate) async fn run_ops_agent_quest(
             .quest_info_mapper
             .insert(&crab_storage::QuestInfoPo {
                 id: quest_id.clone(),
-                workspace_id: OPS_WORKSPACE_ID.to_string(),
                 name: title.clone(),
                 create_time: Some(now.clone()),
             })

@@ -18,6 +18,14 @@
     "core:window:allow-set-focus",
     "core:webview:allow-create-webview-window",
     "opener:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "http://*" },
+        { "url": "https://*" },
+        { "url": "file://*" }
+      ]
+    },
     "dialog:default",
     "dialog:allow-open",
     "dialog:allow-save"

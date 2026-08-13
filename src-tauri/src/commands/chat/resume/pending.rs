@@ -1,4 +1,8 @@
-//! 未决集合推导：末条 assistant Tools 消息的 tool_calls − 已有 tool 结果记录
+//! 未决集合推导与委派恢复所需的持久化辅助
+//!
+//! 未决集合 = 该会话末条 assistant Tools 消息的 tool_calls − 已有 tool 结果记录。
+//! CLI resume 流程用其定位等待用户回答的 askUser 调用；
+//! 子智能体委派链路用其实现完成冒泡与跨重启恢复。
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -74,11 +78,10 @@ pub fn derive_pending_tool_calls(records: &[ShortTermMemoryPo]) -> Vec<PendingTo
 /// - 生命周期事件（RUN_STARTED 等）payload 顶层的 `subAgent` 字段。
 pub async fn fetch_sub_agent_ref(
     event_mapper: &Arc<dyn crab_storage::EventRecordMapper>,
-    agent_id: &str,
     conversation_id: &str,
 ) -> Option<SubAgentRef> {
     let events = event_mapper
-        .select_by_conversation_id(agent_id, conversation_id)
+        .select_by_conversation_id(conversation_id)
         .await
         .ok()?;
     events.iter().rev().find_map(|po| {
@@ -100,7 +103,6 @@ pub async fn persist_tool_result(
     app: Option<&tauri::AppHandle>,
     stm_mapper: &Arc<dyn crab_storage::ShortTermMemoryMapper>,
     event_mapper: &Arc<dyn crab_storage::EventRecordMapper>,
-    agent_id: &str,
     conversation_id: &str,
     agent_type: &str,
     parent_conversation_id: Option<String>,
@@ -110,7 +112,6 @@ pub async fn persist_tool_result(
     result: &str,
     success: bool,
     quest_id: Option<String>,
-    workspace_id: Option<String>,
     sub_agent: Option<SubAgentRef>,
 ) {
     let now = chrono::Utc::now();
@@ -123,7 +124,7 @@ pub async fn persist_tool_result(
 
     let po = ShortTermMemoryPo {
         id: uuid::Uuid::new_v4().to_string(),
-        agent_id: agent_id.to_string(),
+        upload_file_content: None,
         role: "tool".into(),
         content: Some(content_json),
         agent_type: agent_type.to_string(),
@@ -132,8 +133,8 @@ pub async fn persist_tool_result(
         input_token: 0,
         cached_input_token: 0,
         output_token: 0,
+        answer_score: None,
         sequence_no: base_seq,
-        workspace_id: workspace_id.clone(),
         quest_id: quest_id.clone(),
         create_time: Some(now.to_rfc3339()),
     };
@@ -144,7 +145,10 @@ pub async fn persist_tool_result(
     // ToolCompleted 事件：子智能体会话携带 subAgent ref，前端按嵌套卡片路由
     let event = AguiEvent::ToolCallEnd {
         conversation_id: conversation_id.to_string(),
-        agent_id: agent_id.to_string(),
+        agent_id: sub_agent
+            .as_ref()
+            .map(|sa| sa.sub_agent_id.clone())
+            .unwrap_or_else(|| "main".to_string()),
         timestamp: now,
         phase: crab_chatagent::protocol::AgentPhase::ToolExecution,
         visibility: crab_chatagent::protocol::EventVisibility::Collapsed,
@@ -155,7 +159,6 @@ pub async fn persist_tool_result(
     };
     let event_po = crab_storage::EventRecordPo {
         id: uuid::Uuid::new_v4().to_string(),
-        agent_id: agent_id.to_string(),
         event_type: event.event_type().to_string(),
         agent_type: agent_type.to_string(),
         conversation_id: Some(conversation_id.to_string()),
@@ -163,7 +166,6 @@ pub async fn persist_tool_result(
         visibility: event.visibility().map(|v| v.code().to_string()),
         payload: serde_json::to_string(&event).ok(),
         sequence_no: base_seq as i64,
-        workspace_id,
         quest_id,
         create_time: Some(now.to_rfc3339()),
     };
@@ -180,13 +182,12 @@ pub async fn persist_tool_result(
 /// 在父级会话未决集合中查找指向指定子智能体的 callSubAgent 调用
 pub async fn find_pending_delegate_call(
     run_data: &AgentRunData,
-    agent_id: &str,
     parent_cid: &str,
     sub_agent_id: &str,
 ) -> Option<String> {
     let records = run_data
         .short_term_memory_mapper
-        .select_by_conversation_id(agent_id, parent_cid)
+        .select_by_conversation_id(parent_cid)
         .await
         .ok()?;
     derive_pending_tool_calls(&records)

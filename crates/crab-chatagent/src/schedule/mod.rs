@@ -29,8 +29,12 @@ pub struct ScheduleTask {
     pub id: String,
     /// Cron 表达式 (标准 5 字段: 分 时 日 月 周)
     pub cron: String,
+    /// 任务名称
+    pub name: String,
     /// 任务描述
     pub description: String,
+    /// 任务内容（触发时作为智能体输入的指令）
+    pub task_content: String,
     /// 任务类型：2-AI自维护任务, 3-清空短期记忆
     pub task_type: i32,
     /// 智能体ID

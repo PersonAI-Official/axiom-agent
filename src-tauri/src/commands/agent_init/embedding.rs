@@ -6,29 +6,34 @@ use crab_chatagent::handler::EmbeddingProvider;
 use crab_embedding::{EmbeddingConfig, EmbeddingModel};
 use crab_storage::{AppMetadataMapper, SystemConfigMapper};
 
-const EMBEDDER_IDENTITY_KEY: &str = "embeddingModelIdentity";
+const EMBEDDER_IDENTITY_KEY: &str = "embedding_model_identity";
 
-/// 从系统配置构建 EmbeddingModel。
-/// 优先读取 `embedding*` 独立配置；未配置时回退到对话模型配置，保持旧行为兼容。
+/// 从系统配置构建 EmbeddingModel（复用对话模型的 vendor/apiKey/modelUrl）
 pub async fn build_embedding_model(
     system_config_mapper: &Arc<dyn SystemConfigMapper>,
 ) -> Option<EmbeddingModel> {
-    let vendor = match get_config_value(system_config_mapper, "embeddingVendor").await {
-        Some(v) if !v.is_empty() => v,
-        _ => get_config_value(system_config_mapper, "modelVendor").await.unwrap_or_default(),
-    };
-    let model_url = match get_config_value(system_config_mapper, "embeddingModelUrl").await {
-        Some(v) if !v.is_empty() => v,
-        _ => get_config_value(system_config_mapper, "modelUrl").await.unwrap_or_default(),
-    };
-    let api_key = match get_config_value(system_config_mapper, "embeddingApiKey").await {
-        Some(v) if !v.is_empty() => v,
-        _ => get_config_value(system_config_mapper, "apiKey").await.unwrap_or_default(),
-    };
+    let vendor = get_config_value(system_config_mapper, "modelVendor").await.unwrap_or_default();
+    let model_url = get_config_value(system_config_mapper, "modelUrl").await.unwrap_or_default();
+    let api_key = get_config_value(system_config_mapper, "apiKey").await.unwrap_or_default();
 
     if vendor.is_empty() && model_url.is_empty() {
         return None;
     }
+
+    // server_remote 模式与对话模型配置口径对齐（build_chat_ai_model_config）：
+    // 网关地址回退 serverurl，密钥回退 serverAuthToken
+    let is_server_remote = vendor.eq_ignore_ascii_case("server_remote");
+    let model_url = if is_server_remote && model_url.is_empty() {
+        get_config_value(system_config_mapper, "serverurl").await.unwrap_or_default()
+    } else {
+        model_url
+    };
+    let remote_server_api_key = match get_config_value(system_config_mapper, "serverAuthRemoteKey").await {
+        Some(v) if !v.is_empty() => Some(v),
+        _ => get_config_value(system_config_mapper, "serverAuthToken")
+            .await
+            .filter(|v| !v.is_empty()),
+    };
 
     let config = EmbeddingConfig {
         vendor: Some(if vendor.is_empty() { "openai".to_string() } else { vendor }),
@@ -37,7 +42,7 @@ pub async fn build_embedding_model(
         dimension: get_config_value(system_config_mapper, "embeddingDimension").await
             .and_then(|d| d.parse().ok()),
         custom_url: if model_url.is_empty() { None } else { Some(model_url) },
-        remote_server_api_key: get_config_value(system_config_mapper, "serverAuthRemoteKey").await,
+        remote_server_api_key,
         client_id: get_config_value(system_config_mapper, "serverAuthClientId").await,
         public_key: get_config_value(system_config_mapper, "serverAuthPublicKey").await,
     };

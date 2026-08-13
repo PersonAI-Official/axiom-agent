@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crab_chatmodel::{FunctionTool, ToolOutputEmitter};
 
@@ -16,24 +16,50 @@ use crate::protocol::InternalEvent;
 use crate::tools::{LoadToolCategoryToolsTool, ToolCallAction, ToolCategory};
 
 use super::{
-    INTERNAL_CONVERSATION_ID_PARAM, MAX_ASYNC_TOOL_EXECUTION_MILLIS, ReactFunctionCallText,
-    ReactModelError, ReactResult, ReactModel, ToolResolver,
+    INTERNAL_CONVERSATION_ID_PARAM, MAX_ASYNC_TOOL_EXECUTION_MILLIS, MAX_DELEGATE_EXECUTION_MILLIS,
+    ReactFunctionCallText, ReactModelError, ReactResult, ReactModel, ToolResolver,
 };
 use super::loop_engine::{new_uuid, preserve_tool_call_id};
 
 impl ReactFunctionCallText {
+    /// 工具开始/确认事件派发前的参数补充（如 runCommand 的脚本风险评估）
+    ///
+    /// 返回合并后的工具参数：补充字段随 TOOL_CALL_START / TOOL_PERMISSION_REQUEST
+    /// 的 tool_args 一并推送前端，并作为执行参数传入工具。
+    pub(super) async fn enrich_action_params(&self, action: &ToolCallAction) -> Value {
+        let mut params = action.tool_params.clone();
+        if action.parse_error.is_none() {
+            if let Some(tool) = resolve_tool(&self.all_tool_map, &self.tool_resolver, &action.tool_name) {
+                if let Some(extra) = tool.enrich_start_args(&params).await {
+                    if let (Some(obj), Some(extra_obj)) = (params.as_object_mut(), extra.as_object()) {
+                        for (k, v) in extra_obj {
+                            obj.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+        }
+        params
+    }
+
     /// 并行执行工具调用
     ///
     /// 对应 Java: `ReactFunctionCallText.executeActionsAsync()`
+    ///
+    /// 整批共享一个总超时与停止令牌：超时/停止/任务 panic 均为未能产出结果的
+    /// 调用合成失败结果并照常派发 ToolCompleted，保证上下文消息配对完整。
     pub(super) async fn execute_actions_async(&self, actions: Vec<ToolCallAction>) -> Vec<ToolRunResultExecutionRequest> {
         let mut results: Vec<(usize, ToolRunResultExecutionRequest)> = Vec::with_capacity(actions.len());
         let mut join_set: JoinSet<(usize, ToolRunResultExecutionRequest)> = JoinSet::new();
+        let mut task_indices: HashMap<tokio::task::Id, usize> = HashMap::new();
 
         for (i, action) in actions.iter().enumerate() {
             let exec_id = action.tool_call_id.clone();
             let tool_name = action.tool_name.clone();
             let raw_expression = action.raw_expression.clone();
-            let tool_params = action.tool_params.clone();
+            // 工具开始事件派发前的参数补充（如 runCommand 的脚本风险评估）：
+            // 补充字段随 ToolStarted 的 tool_args 一并推送前端，并作为执行参数传入工具
+            let tool_params = self.enrich_action_params(action).await;
 
             // 派发 ToolStarted 事件
             self.event_dispatcher.dispatch(&InternalEvent::tool_started(
@@ -44,6 +70,21 @@ impl ReactFunctionCallText {
                 tool_params.clone(),
                 &raw_expression,
             ));
+
+            // 参数 JSON 解析失败：不执行任务，直接合成失败结果反馈给模型
+            if let Some(parse_error) = &action.parse_error {
+                let result = build_tool_execution_request(
+                    &exec_id,
+                    &tool_name,
+                    &tool_params,
+                    &format!("参数 JSON 解析失败: {}", parse_error),
+                    false,
+                    None,
+                );
+                self.dispatch_tool_completed(&result);
+                results.push((i, result));
+                continue;
+            }
 
             // 准备 spawn 所需的数据
             let ai_model = self.ai_model.clone();
@@ -71,13 +112,12 @@ impl ReactFunctionCallText {
                     emitter_tool_call_id.clone(),
                     emitter_tool_name.clone(),
                     delta,
-                    stream_type,
+                    crate::protocol::ToolLogStreamType::from(stream_type),
                 ));
             });
 
-            join_set.spawn(async move {
+            let abort_handle = join_set.spawn(async move {
                 let tool_req = CommonToolRunRequest {
-                    r#type: "commonToolRunRequest".to_string(),
                     tool_name: tool_name_clone.clone(),
                     tool_params: tool_params_clone.clone(),
                     ori_content: raw_expression.clone(),
@@ -117,50 +157,77 @@ impl ReactFunctionCallText {
 
                 (i, result)
             });
+            task_indices.insert(abort_handle.id(), i);
         }
 
-        // 等待所有任务完成 (带超时)
+        // 等待所有任务完成：整批总超时 + 停止令牌取消
+        let cancel_token = self.cancel_token();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(MAX_ASYNC_TOOL_EXECUTION_MILLIS);
+        let mut timed_out = false;
+        let mut cancelled = false;
+        let mut panic_reasons: HashMap<usize, String> = HashMap::new();
+
         loop {
-            match tokio::time::timeout(
-                Duration::from_millis(MAX_ASYNC_TOOL_EXECUTION_MILLIS),
-                join_set.join_next(),
-            )
-            .await
-            {
-                Ok(Some(Ok((i, result)))) => {
-                    // 派发 ToolCompleted 事件
-                    self.dispatch_tool_completed(&result);
-                    results.push((i, result));
+            tokio::select! {
+                biased;
+                item = join_set.join_next_with_id() => {
+                    match item {
+                        Some(Ok((task_id, (i, result)))) => {
+                            task_indices.remove(&task_id);
+                            // 派发 ToolCompleted 事件
+                            self.dispatch_tool_completed(&result);
+                            results.push((i, result));
+                        }
+                        Some(Err(e)) => {
+                            error!("工具执行任务异常: {}", e);
+                            if let Some(i) = task_indices.remove(&e.id()) {
+                                panic_reasons.insert(i, e.to_string());
+                            }
+                        }
+                        None => break,
+                    }
                 }
-                Ok(Some(Err(e))) => {
-                    error!("工具执行任务异常: {}", e);
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    // 超时
+                _ = cancel_token.cancelled() => {
+                    cancelled = true;
                     join_set.abort_all();
-                    warn!("工具执行超时");
+                    warn!("工具执行被停止请求取消");
+                    break;
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    timed_out = true;
+                    join_set.abort_all();
+                    warn!("工具执行整批超时");
                     break;
                 }
             }
         }
 
-        // 对超时/异常导致未返回结果的工具调用，补失败结果并派发 ToolCompleted，
-        // 避免上下文中出现“有 tool_calls 无 tool 响应”的悬挂调用
-        let completed_indices: HashSet<usize> = results.iter().map(|(i, _)| *i).collect();
+        // 为未能产出结果的调用合成失败结果并照常派发事件，
+        // 保证 assistant tool_calls 消息与 tool 结果消息配对完整
+        let done: HashSet<usize> = results.iter().map(|(i, _)| *i).collect();
         for (i, action) in actions.iter().enumerate() {
-            if !completed_indices.contains(&i) {
-                let failure = build_tool_execution_request(
-                    &action.tool_call_id,
-                    &action.tool_name,
-                    &action.tool_params,
-                    "工具执行超时或异常，未返回结果",
-                    false,
-                    None,
-                );
-                self.dispatch_tool_completed(&failure);
-                results.push((i, failure));
+            if done.contains(&i) {
+                continue;
             }
+            let reason = if let Some(panic_reason) = panic_reasons.get(&i) {
+                format!("[{}] 工具执行异常: {}", action.tool_name, panic_reason)
+            } else if cancelled || self.is_stop_requested() {
+                format!("[{}] 已停止执行", action.tool_name)
+            } else if timed_out {
+                format!("[{}] 工具执行超时", action.tool_name)
+            } else {
+                format!("[{}] 工具执行异常", action.tool_name)
+            };
+            let result = build_tool_execution_request(
+                &action.tool_call_id,
+                &action.tool_name,
+                &action.tool_params,
+                &reason,
+                false,
+                None,
+            );
+            self.dispatch_tool_completed(&result);
+            results.push((i, result));
         }
 
         // 按原始 tool_calls 顺序排序
@@ -175,6 +242,9 @@ impl ReactFunctionCallText {
     /// 不借用本级任何栈上状态；结果不写本级上下文（完成冒泡路径负责落库，
     /// 本步骤任务完成后仅记日志）。`_conversationId` 参数由 `execute_tool_request`
     /// 注入本级会话 ID，作为子智能体的 parent_conversation_id 贯通。
+    ///
+    /// 兜底保障：启动前/运行中检查停止令牌，执行带总超时，panic 经监督任务捕获；
+    /// 任何失败路径都会合成为失败完成回调，保证已挂起的父会话必定被唤醒，不允许永久挂起。
     pub(super) fn spawn_delegate_action(&self, action: &ToolCallAction) {
         // 派发 ToolStarted 事件（ToolCompleted 由完成冒泡路径负责，此处不派发）
         self.event_dispatcher.dispatch(&InternalEvent::tool_started(
@@ -197,26 +267,74 @@ impl ReactFunctionCallText {
         let tool_params = action.tool_params.clone();
         let raw_expression = action.raw_expression.clone();
         let completion_handler = self.delegate_completion_handler.clone();
+        let cancel_token = self.cancel_token();
+        let stop_flag = self.external_stop_requested.clone();
+        let sub_agent_id = action
+            .tool_params
+            .get("sub_agent_id")
+            .or_else(|| action.tool_params.get("subAgentId"))
+            .and_then(|v| v.as_str())
+            .map(String::from);
 
-        tokio::spawn(async move {
+        let exec_tool_name = tool_name.clone();
+        let exec_tool_call_id = tool_call_id.clone();
+        let exec_conversation_id = conversation_id.clone();
+        let task = tokio::spawn(async move {
             let tool_req = CommonToolRunRequest {
-                r#type: "commonToolRunRequest".to_string(),
-                tool_name: tool_name.clone(),
+                tool_name: exec_tool_name.clone(),
                 tool_params,
                 ori_content: raw_expression,
-                execution_id: tool_call_id.clone(),
+                execution_id: exec_tool_call_id,
             };
 
-            let response = execute_tool_request(
-                &ai_model,
-                &all_tool_map,
-                &tool_resolver,
-                &conversation_id,
-                &loaded_tool_names,
-                &tool_category_map,
-                &tool_req,
-            )
-            .await;
+            // 启动前停止检查
+            if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return CommonToolRunResponse::error(format!("[{}] 已停止执行", exec_tool_name));
+            }
+
+            // 运行中停止取消 + 整次执行总超时
+            tokio::select! {
+                _ = cancel_token.cancelled() => {
+                    CommonToolRunResponse::error(format!("[{}] 已停止执行", exec_tool_name))
+                }
+                response = tokio::time::timeout(
+                    Duration::from_millis(MAX_DELEGATE_EXECUTION_MILLIS),
+                    execute_tool_request(
+                        &ai_model,
+                        &all_tool_map,
+                        &tool_resolver,
+                        &exec_conversation_id,
+                        &loaded_tool_names,
+                        &tool_category_map,
+                        &tool_req,
+                    ),
+                ) => {
+                    match response {
+                        Ok(r) => r,
+                        Err(_) => CommonToolRunResponse::error(format!(
+                            "[{}] 委派任务执行超时",
+                            exec_tool_name
+                        )),
+                    }
+                }
+            }
+        });
+
+        // 监督任务：捕获 panic/异常终止，任何路径都触发完成回调唤醒父会话
+        tokio::spawn(async move {
+            let response = match task.await {
+                Ok(response) => response,
+                Err(e) => {
+                    error!(
+                        "委派任务异常终止: toolCallId={}, tool={}, 原因={}",
+                        tool_call_id, tool_name, e
+                    );
+                    CommonToolRunResponse::error(format!(
+                        "[{}] 委派任务执行异常: {}",
+                        tool_name, e
+                    ))
+                }
+            };
 
             if response.success {
                 info!(
@@ -234,14 +352,8 @@ impl ReactFunctionCallText {
 
             // 完成冒泡回调（由上层实现：结果落父级会话 + 未决重算 + 父级重建）
             if let Some(handler) = completion_handler {
-                let sub_agent_id = tool_req
-                    .tool_params
-                    .get("sub_agent_id")
-                    .or_else(|| tool_req.tool_params.get("subAgentId"))
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
                 handler(super::DelegateCompletion {
-                    parent_conversation_id: conversation_id.clone(),
+                    parent_conversation_id: conversation_id,
                     tool_call_id,
                     tool_name,
                     sub_agent_id,
@@ -261,8 +373,8 @@ impl ReactFunctionCallText {
             &request.id,
             &request.tool_name,
             request.params.clone(),
-            &request.result,
-            request.success,
+            request.result(),
+            request.success(),
             &message_id,
         ));
     }
@@ -295,7 +407,16 @@ impl ReactFunctionCallText {
                 &tool_call.function.arguments
             };
 
-            let params: Value = serde_json::from_str(raw_arguments).unwrap_or_else(|_| json!({}));
+            let (params, parse_error) = match serde_json::from_str::<Value>(raw_arguments) {
+                Ok(value) => (value, None),
+                Err(e) => {
+                    warn!(
+                        "工具参数 JSON 解析失败: tool={}, arguments={}, 原因={}",
+                        tool_name, raw_arguments, e
+                    );
+                    (json!({}), Some(e.to_string()))
+                }
+            };
 
             let tool_call_id = preserve_tool_call_id(&tool_call.id, i, &mut used_tool_call_ids);
 
@@ -305,16 +426,20 @@ impl ReactFunctionCallText {
                 "type": "function",
                 "function": {
                     "name": tool_name,
-                    "arguments": params.to_string(),
+                    "arguments": raw_arguments,
                 }
             });
 
-            actions.push(ToolCallAction::new(
+            let action = ToolCallAction::new(
                 tool_call_id,
                 tool_name.clone(),
                 params,
                 normalized.to_string(),
-            ));
+            );
+            actions.push(match parse_error {
+                Some(err) => action.with_parse_error(err),
+                None => action,
+            });
         }
 
         if actions.is_empty() {
@@ -335,74 +460,6 @@ impl ReactFunctionCallText {
             })
             .collect()
     }
-
-    /// 处理加载分类工具
-    ///
-    /// 对应 Java: `ReactFunctionCallText.handleLoadToolCategoryTools()`
-    pub(super) async fn handle_load_tool_category_tools(&self, category_id: &str) -> Result<(), String> {
-        let category = self.resolve_category(category_id);
-        let category = category.ok_or_else(|| format!("未找到工具分类: categoryId={}", category_id))?;
-
-        for definition in &category.tools {
-            let tool_name = definition.tool_name.trim();
-            if tool_name.is_empty() {
-                continue;
-            }
-
-            let loaded = self.loaded_tool_names.lock().await;
-            if loaded.contains(tool_name) {
-                continue;
-            }
-            drop(loaded);
-
-            // 安装临时工具
-            self.install_tmp_tool(tool_name, &definition.tool).await;
-
-            let mut loaded = self.loaded_tool_names.lock().await;
-            loaded.insert(tool_name.to_string());
-        }
-
-        Ok(())
-    }
-
-    /// 安装临时工具到模型
-    ///
-    /// 对应 Java: `ReactFunctionCallText.installTmpTool()`
-    async fn install_tmp_tool(&self, tool_name: &str, tool: &Arc<dyn FunctionTool>) {
-        let merge_lock = self.ai_model.tmp_tools_merge_lock();
-        let _merge_lock = merge_lock.lock().await;
-
-        let mut merged: Vec<Arc<dyn FunctionTool>> = Vec::new();
-        let mut names: HashSet<String> = HashSet::new();
-
-        let tmp_tools = self.ai_model.get_tmp_function_tools();
-        for tmp_tool in &tmp_tools {
-            let name = tmp_tool.name().trim();
-            if name.is_empty() {
-                continue;
-            }
-            if names.insert(name.to_string()) {
-                merged.push(tmp_tool.clone());
-            }
-        }
-
-        if names.insert(tool_name.to_string()) {
-            merged.push(tool.clone());
-        }
-
-        self.ai_model.set_tmp_function_tools(merged);
-    }
-
-    /// 解析工具分类
-    ///
-    /// 对应 Java: `ReactFunctionCallText.resolveCategory()`
-    fn resolve_category(&self, category_id: &str) -> Option<ToolCategory> {
-        let normalized = category_id.trim();
-        if normalized.is_empty() {
-            return None;
-        }
-        self.tool_category_map.get(normalized).cloned()
-    }
 }
 
 // ─── 辅助函数 ────────────────────────────────────────────────
@@ -417,17 +474,25 @@ pub async fn execute_tool_action(
     conversation_id: &str,
     params: Value,
 ) -> crab_chatmodel::FunctionToolResult {
-    let mut scoped_params = if params.is_object() {
-        params
-    } else {
-        json!({})
-    };
+    if !params.is_object() {
+        warn!(
+            "工具参数不是 JSON 对象，按参数非法处理: tool={}, params={}",
+            tool.name(),
+            params
+        );
+        return crab_chatmodel::FunctionToolResult::failure(
+            "参数校验失败: 工具参数必须是 JSON 对象".to_string(),
+            "reactFunctionCall",
+        );
+    }
+    let mut scoped_params = params;
     if let Some(obj) = scoped_params.as_object_mut() {
         obj.insert(
             INTERNAL_CONVERSATION_ID_PARAM.to_string(),
             json!(conversation_id),
         );
     }
+    coerce_param_types(tool.as_ref(), &mut scoped_params);
     if let Err(e) = validate_params(tool.as_ref(), &scoped_params) {
         return crab_chatmodel::FunctionToolResult::failure(
             format!("参数校验失败: {}", e),
@@ -491,11 +556,17 @@ async fn execute_tool_request(
     };
 
     // 准备参数
-    let mut scoped_params = if tool_req.tool_params.is_object() {
-        tool_req.tool_params.clone()
-    } else {
-        json!({})
-    };
+    if !tool_req.tool_params.is_object() {
+        warn!(
+            "工具参数不是 JSON 对象，按参数非法处理: tool={}, params={}",
+            tool_name, tool_req.tool_params
+        );
+        return CommonToolRunResponse::error(format!(
+            "参数校验失败: 工具 {} 的参数必须是 JSON 对象",
+            tool_name
+        ));
+    }
+    let mut scoped_params = tool_req.tool_params.clone();
 
     // 添加 conversationId 参数
     if let Some(obj) = scoped_params.as_object_mut() {
@@ -504,6 +575,9 @@ async fn execute_tool_request(
             json!(conversation_id),
         );
     }
+
+    // 模型可能把数组/对象等参数以 JSON 字符串形式双重编码，先按声明类型矫正
+    coerce_param_types(tool.as_ref(), &mut scoped_params);
 
     // 参数校验
     if let Err(e) = validate_params(tool.as_ref(), &scoped_params) {
@@ -566,8 +640,15 @@ async fn handle_load_tool_category_tools_static(
     };
 
     // 循环外持锁，保证整个分类的工具安装原子性
-    let merge_lock = ai_model.tmp_tools_merge_lock();
+    let merge_lock = ai_model.tmp_tools_merge_lock().await;
     let _merge_lock = merge_lock.lock().await;
+
+    debug!(
+        "[loadToolCategoryTools] 开始加载分类: categoryId={}, 分类工具数={}, loaded_tool_names 已有数={}",
+        category_id,
+        category.tools.len(),
+        loaded_tool_names.lock().await.len(),
+    );
 
     let mut newly_loaded: Vec<String> = Vec::new();
     for definition in &category.tools {
@@ -578,6 +659,10 @@ async fn handle_load_tool_category_tools_static(
 
         let loaded = loaded_tool_names.lock().await;
         if loaded.contains(tool_name) {
+            debug!(
+                "[loadToolCategoryTools] 跳过已加载工具: tool={}, categoryId={}",
+                tool_name, category_id,
+            );
             continue;
         }
         drop(loaded);
@@ -586,7 +671,15 @@ async fn handle_load_tool_category_tools_static(
         let mut merged: Vec<Arc<dyn FunctionTool>> = Vec::new();
         let mut names: HashSet<String> = HashSet::new();
 
-        let tmp_tools = ai_model.get_tmp_function_tools();
+        let tmp_tools = ai_model.get_tmp_function_tools().await;
+        debug!(
+            "[loadToolCategoryTools] 安装前 tmp_function_tools 大小={}, 工具名={}, categoryId={}, 当前 tmp_tools={:?}",
+            tmp_tools.len(),
+            tool_name,
+            category_id,
+            tmp_tools.iter().map(|t| t.name().to_string()).collect::<Vec<_>>(),
+        );
+
         for tmp_tool in &tmp_tools {
             let name = tmp_tool.name().trim();
             if !name.is_empty() && names.insert(name.to_string()) {
@@ -598,12 +691,31 @@ async fn handle_load_tool_category_tools_static(
             merged.push(definition.tool.clone());
         }
 
-        ai_model.set_tmp_function_tools(merged);
+        debug!(
+            "[loadToolCategoryTools] 安装后 merged 大小={}, 新增工具={}, categoryId={}",
+            merged.len(),
+            tool_name,
+            category_id,
+        );
+
+        ai_model.set_tmp_function_tools(merged).await;
 
         let mut loaded = loaded_tool_names.lock().await;
         loaded.insert(tool_name.to_string());
         newly_loaded.push(tool_name.to_string());
     }
+
+    // 加载完成后，检查 tmp_function_tools 的内容
+    let final_tmp = ai_model.get_tmp_function_tools().await;
+    let final_names: Vec<String> = final_tmp.iter().map(|t| t.name().to_string()).collect();
+    let loaded_count = loaded_tool_names.lock().await.len();
+    debug!(
+        "[loadToolCategoryTools] 加载完成: categoryId={}, 新增工具数={}, loaded_tool_names 总数={}, tmp_function_tools 工具列表={:?}",
+        category_id,
+        newly_loaded.len(),
+        loaded_count,
+        final_names,
+    );
 
     let resolved_id = if !category.category_id.trim().is_empty() {
         category.category_id.trim()
@@ -611,64 +723,24 @@ async fn handle_load_tool_category_tools_static(
         category.name.trim()
     };
 
-    let message = if newly_loaded.is_empty() {
-        format!("分类 {} 的工具此前已全部加载，无新增工具", resolved_id)
+    if newly_loaded.is_empty() {
+        let mut msg = format!("分类 {} 的工具此前已全部加载，无新增工具", resolved_id);
+        if let Some(notice) = &category.load_notice {
+            msg.push_str("。\n");
+            msg.push_str(notice);
+        }
+        CommonToolRunResponse::success(msg)
     } else {
-        format!(
+        let mut msg = format!(
             "已加载分类 {} 下工具：{}",
             resolved_id,
             newly_loaded.join(", ")
-        )
-    };
-
-    // 本地执行分类：附加当前执行环境信息，避免首次命令语法错误
-    let message = if normalized == "localExec" {
-        format!("{}\n\n{}", message, local_exec_env_info())
-    } else {
-        message
-    };
-
-    CommonToolRunResponse::success(message)
-}
-
-/// 获取本地执行环境信息（OS、架构、Shell 语法提示、当前目录）
-fn local_exec_env_info() -> String {
-    let os = if cfg!(target_os = "windows") {
-        "Windows"
-    } else if cfg!(target_os = "linux") {
-        "Linux"
-    } else if cfg!(target_os = "macos") {
-        "macOS"
-    } else {
-        std::env::consts::OS
-    };
-    let arch = std::env::consts::ARCH;
-    let cwd = std::env::current_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "(未知)".to_string());
-
-    if cfg!(target_os = "windows") {
-        format!(
-            "当前执行环境:\n\
-             - 操作系统: {}\n\
-             - 架构: {}\n\
-             - Shell: PowerShell（请使用 PowerShell 语法）\n\
-             - 当前目录: {}\n\
-             - 语法提示: 环境变量用 $env:NAME；路径分隔用 \\ 或 /；\
-             命令链接用 ; 而非 &&；列出文件用 Get-ChildItem 或 dir",
-            os, arch, cwd
-        )
-    } else {
-        format!(
-            "当前执行环境:\n\
-             - 操作系统: {}\n\
-             - 架构: {}\n\
-             - Shell: sh（请使用 bash/sh 语法）\n\
-             - 当前目录: {}\n\
-             - 语法提示: 环境变量用 $NAME；路径分隔用 /；\
-             命令链接用 && 或 ;；列出文件用 ls",
-            os, arch, cwd
-        )
+        );
+        if let Some(notice) = &category.load_notice {
+            msg.push_str("。\n");
+            msg.push_str(notice);
+        }
+        CommonToolRunResponse::success(msg)
     }
 }
 
@@ -692,6 +764,49 @@ fn resolve_tool(
     tool_resolver(normalized)
 }
 
+/// 参数类型矫正
+///
+/// 部分模型会把数组/对象/数值参数以 JSON 字符串形式传递（双重编码），
+/// 导致类型校验失败且远端服务（如 MCP Server）也无法识别。
+/// 执行前按工具声明的参数类型尝试将字符串解析还原为目标类型；
+/// 解析失败或还原后类型仍不匹配时保持原值，交由校验报错反馈给模型。
+fn coerce_param_types(tool: &dyn FunctionTool, params: &mut Value) {
+    let Some(obj) = params.as_object_mut() else {
+        return;
+    };
+    for param in tool.parameters() {
+        let Some(value) = obj.get_mut(&param.name) else {
+            continue;
+        };
+        let Some(s) = value.as_str() else {
+            continue;
+        };
+        let normalized = param.r#type.trim().to_lowercase();
+        let parsed = match normalized.as_str() {
+            "array" | "list" | "object" | "map" => serde_json::from_str::<Value>(s).ok(),
+            "number" => s.trim().parse::<f64>().ok().map(|n| json!(n)),
+            "integer" | "int" | "long" => s.trim().parse::<i64>().ok().map(|n| json!(n)),
+            "boolean" | "bool" => match s.trim().to_lowercase().as_str() {
+                "true" => Some(json!(true)),
+                "false" => Some(json!(false)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(v) = parsed {
+            if is_param_type_compatible(&v, &param.r#type) {
+                debug!(
+                    "[coerce_param_types] 工具 {} 参数 {} 由字符串还原为 {}",
+                    tool.name(),
+                    param.name,
+                    param.r#type
+                );
+                *value = v;
+            }
+        }
+    }
+}
+
 /// 参数校验
 ///
 /// 对应 Java: `ReactFunctionCallText.validateParams()`
@@ -699,25 +814,22 @@ fn validate_params(tool: &dyn FunctionTool, params: &Value) -> Result<(), String
     let parameters = tool.parameters();
     for param in &parameters {
         let param_name = &param.name;
-        let contains = params
-            .get(param_name)
-            .map(|v| !v.is_null())
-            .unwrap_or(false);
 
-        if !contains {
-            if param.required == Some(true) {
-                return Err(format!(
-                    "{} 缺少必填参数 {}",
-                    tool.name(),
-                    param_name
-                ));
+        let actual_value = match params.get(param_name) {
+            Some(value) if !value.is_null() => value,
+            _ => {
+                if param.required == Some(true) {
+                    return Err(format!(
+                        "{} 缺少必填参数 {}",
+                        tool.name(),
+                        param_name
+                    ));
+                }
+                continue;
             }
-            continue;
-        }
+        };
 
-        let actual_value = params.get(param_name).unwrap();
-
-        if param.required == Some(true) {
+        if param.required == Some(true) && !param.allow_empty {
             if let Some(s) = actual_value.as_str() {
                 if s.trim().is_empty() {
                     return Err(format!(
@@ -754,10 +866,112 @@ fn is_param_type_compatible(value: &Value, expected_type: &str) -> bool {
     match normalized.as_str() {
         "string" => value.is_string(),
         "number" => value.is_number(),
-        "integer" | "int" | "long" => value.is_i64() || value.is_u64(),
+        "integer" | "int" | "long" => {
+            value.is_i64()
+                || value.is_u64()
+                || value.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false)
+        }
         "boolean" | "bool" => value.is_boolean(),
         "array" | "list" => value.is_array(),
         "object" | "map" => value.is_object(),
         _ => true,
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crab_chatmodel::{FunctionToolParam, FunctionToolResult};
+
+    struct StubTool {
+        params: Vec<FunctionToolParam>,
+    }
+
+    #[async_trait::async_trait]
+    impl FunctionTool for StubTool {
+        fn name(&self) -> &str {
+            "stub"
+        }
+
+        fn description(&self) -> &str {
+            "stub"
+        }
+
+        fn parameters(&self) -> Vec<FunctionToolParam> {
+            self.params.clone()
+        }
+
+        async fn execute(&self, _arguments: Value) -> FunctionToolResult {
+            FunctionToolResult::success("ok", "stub")
+        }
+    }
+
+    fn stub_tool(params: Vec<FunctionToolParam>) -> StubTool {
+        StubTool { params }
+    }
+
+    #[test]
+    fn test_coerce_stringified_array_and_object() {
+        let tool = stub_tool(vec![
+            FunctionToolParam::new("data", "array", Some(true), ""),
+            FunctionToolParam::new("options", "object", Some(false), ""),
+        ]);
+        let mut params = json!({
+            "data": "[{\"name\": \"Rust\", \"value\": 8}]",
+            "options": "{\"color\": \"red\"}",
+        });
+        coerce_param_types(&tool, &mut params);
+        assert!(params["data"].is_array());
+        assert_eq!(params["data"][0]["name"], "Rust");
+        assert!(params["options"].is_object());
+        assert_eq!(params["options"]["color"], "red");
+        assert!(validate_params(&tool, &params).is_ok());
+    }
+
+    #[test]
+    fn test_coerce_stringified_number_and_boolean() {
+        let tool = stub_tool(vec![
+            FunctionToolParam::new("count", "integer", Some(false), ""),
+            FunctionToolParam::new("ratio", "number", Some(false), ""),
+            FunctionToolParam::new("flag", "boolean", Some(false), ""),
+        ]);
+        let mut params = json!({
+            "count": "42",
+            "ratio": "0.5",
+            "flag": "true",
+        });
+        coerce_param_types(&tool, &mut params);
+        assert_eq!(params["count"], json!(42));
+        assert_eq!(params["ratio"], json!(0.5));
+        assert_eq!(params["flag"], json!(true));
+        assert!(validate_params(&tool, &params).is_ok());
+    }
+
+    #[test]
+    fn test_coerce_keeps_unparseable_or_mismatched_values() {
+        let tool = stub_tool(vec![
+            FunctionToolParam::new("data", "array", Some(true), ""),
+            FunctionToolParam::new("title", "string", Some(false), ""),
+        ]);
+        let mut params = json!({
+            "data": "not json at all",
+            "title": "[1, 2]",
+        });
+        coerce_param_types(&tool, &mut params);
+        // 无法解析为数组：保持原值，交由 validate_params 报错
+        assert_eq!(params["data"], json!("not json at all"));
+        assert!(validate_params(&tool, &params).is_err());
+        // string 类型参数即使内容像 JSON 也不做矫正
+        assert_eq!(params["title"], json!("[1, 2]"));
+    }
+
+    #[test]
+    fn test_coerce_mismatched_json_type_not_applied() {
+        let tool = stub_tool(vec![FunctionToolParam::new("data", "array", Some(true), "")]);
+        let mut params = json!({ "data": "{\"a\": 1}" });
+        coerce_param_types(&tool, &mut params);
+        // 字符串可解析为 JSON 但不是数组，不替换
+        assert_eq!(params["data"], json!("{\"a\": 1}"));
     }
 }

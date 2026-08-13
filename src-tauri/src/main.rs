@@ -13,6 +13,7 @@ fn main() {
     match cli.command {
         Some(Commands::Chat(args)) => block_on(person_ai_desktop_lib::cli::run_cli_chat(args)),
         Some(Commands::Resume(args)) => block_on(person_ai_desktop_lib::cli::run_cli_resume(args)),
+        Some(Commands::Quest(cmd)) => block_on(person_ai_desktop_lib::cli::run_quest_action(cmd.action)),
         None => person_ai_desktop_lib::run(),
     }
 }

@@ -13,15 +13,9 @@ use crate::error::{Result, StorageError};
 pub trait EntitiesVecMapper: Send + Sync {
     async fn insert(&self, id: &str, embedding: &[f32]) -> Result<()>;
     async fn delete(&self, id: &str) -> Result<()>;
-    async fn knn_search(
-        &self,
-        agent_id: &str,
-        query_vec: &[f32],
-        k: i64,
-    ) -> Result<Vec<VectorSearchResult>>;
+    async fn knn_search(&self, query_vec: &[f32], k: i64) -> Result<Vec<VectorSearchResult>>;
     async fn knn_search_in_scope(
         &self,
-        agent_id: &str,
         query_vec: &[f32],
         vector_ids: &[String],
         k: i64,
@@ -67,21 +61,19 @@ impl EntitiesVecMapper for EntitiesVecMapperImpl {
 
     async fn knn_search(
         &self,
-        agent_id: &str,
         query_vec: &[f32],
         k: i64,
     ) -> Result<Vec<VectorSearchResult>> {
-        let agent_id = agent_id.to_string();
         let embedding_str = serde_json::to_string(query_vec)?;
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, distance FROM entities_vec \
-                     WHERE id LIKE ? || ':%' AND embedding MATCH ? AND k = ? \
+                     WHERE embedding MATCH ? AND k = ? \
                      ORDER BY distance",
                 )?;
                 let rows = stmt.query_map(
-                    rusqlite::params![agent_id, embedding_str, k],
+                    rusqlite::params![embedding_str, k],
                     |row| {
                         Ok(VectorSearchResult {
                             id: row.get(0)?,
@@ -96,7 +88,6 @@ impl EntitiesVecMapper for EntitiesVecMapperImpl {
 
     async fn knn_search_in_scope(
         &self,
-        agent_id: &str,
         query_vec: &[f32],
         vector_ids: &[String],
         k: i64,
@@ -104,7 +95,6 @@ impl EntitiesVecMapper for EntitiesVecMapperImpl {
         if vector_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let agent_id = agent_id.to_string();
         let embedding_str = serde_json::to_string(query_vec)?;
         let vector_ids = vector_ids.to_vec();
         self.db
@@ -116,14 +106,13 @@ impl EntitiesVecMapper for EntitiesVecMapperImpl {
                     .join(",");
                 let sql = format!(
                     "SELECT id, distance FROM entities_vec \
-                     WHERE id LIKE ? || ':%' AND id IN ({}) \
+                     WHERE id IN ({}) \
                      AND embedding MATCH ? AND k = ? \
                      ORDER BY distance",
                     placeholders
                 );
                 let mut stmt = conn.prepare(&sql)?;
                 let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-                params.push(Box::new(agent_id.clone()));
                 for vid in &vector_ids {
                     params.push(Box::new(vid.clone()));
                 }

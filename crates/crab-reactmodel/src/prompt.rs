@@ -23,10 +23,11 @@ const PROMPT_TEMPLATE: &str = "
 
 ## 工具使用规则
 
-1. 你当前只能直接调用已可见的工具。
-2. 下方\"可用工具分类\"已列出全部工具分类与说明。
+1. 你只能调用当前 function calling 列表中已可见（已加载）的工具；严禁调用列表之外的任何工具，即使其名称出现在下方分类清单中。不得凭空捏造工具名或参数。
+2. 下方“可用工具分类”已列出全部工具分类与说明，仅用于了解可用能力，不会自动加载。
 3. 如需使用某个分类下的工具，先调用 loadToolCategoryTools 加载该分类下工具。
 4. 收到工具加载成功结果后，再继续调用目标工具。
+5. 加载为会话级一次生效：同一分类加载一次即可，重复加载会自动跳过已加载工具；加载成功后当前会话后续回合可直接调用，无需重新加载。
 
 ## 可用工具分类
 
@@ -49,8 +50,12 @@ impl ReactFunctionCallTextPrompt {
 
         let mut sb = String::new();
         for category in tool_categories {
-            let name = category.name.trim();
-            let category_id = category.category_id.trim();
+            let name = Self::sanitize_inline(&category.name);
+            // 与 index_tool_categories 一致：category_id 为空时回退 name 作标识
+            let category_id = {
+                let id = Self::sanitize_inline(&category.category_id);
+                if id.is_empty() { name.clone() } else { id }
+            };
             if name.is_empty() || category_id.is_empty() {
                 continue;
             }
@@ -59,15 +64,15 @@ impl ReactFunctionCallTextPrompt {
                 sb.push('\n');
             }
             sb.push_str("- **");
-            sb.push_str(name);
+            sb.push_str(&name);
             sb.push_str("**(`");
-            sb.push_str(category_id);
+            sb.push_str(&category_id);
             sb.push_str("`)");
 
-            let desc = category.desc.trim();
+            let desc = Self::sanitize_inline(&category.desc);
             if !desc.is_empty() {
                 sb.push_str("：");
-                sb.push_str(desc);
+                sb.push_str(&desc);
             }
         }
 
@@ -76,6 +81,17 @@ impl ReactFunctionCallTextPrompt {
         } else {
             sb
         }
+    }
+
+    /// 净化拼入提示词的低信任文本：去除换行与控制字符并折叠空白，
+    /// 避免破坏提示词结构
+    fn sanitize_inline(text: &str) -> String {
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// 获取 ReAct Function Call 文本执行器的系统提示词

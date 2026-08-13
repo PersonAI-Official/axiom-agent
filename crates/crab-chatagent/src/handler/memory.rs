@@ -132,6 +132,29 @@ pub trait MemoryGraphHandler: Send + Sync {
     /// # 返回
     /// 删除是否成功
     fn delete_edge(&self, id: &str) -> bool;
+
+    /// 查询与指定节点关联的全部边（出边 + 入边）
+    ///
+    /// # 参数
+    /// - `node_id` - 节点 ID
+    ///
+    /// # 返回
+    /// 关联边列表；默认实现返回空
+    fn get_node_edges(&self, _node_id: &str) -> Vec<GraphEdgeVo> {
+        Vec::new()
+    }
+
+    /// 按关系标签检索边
+    ///
+    /// # 参数
+    /// - `relation_label` - 关系标签（如"依赖于"）
+    /// - `limit` - 检索条数限制
+    ///
+    /// # 返回
+    /// 匹配的边列表；默认实现返回空
+    fn query_edges(&self, _relation_label: &str, _limit: Option<usize>) -> Vec<GraphEdgeVo> {
+        Vec::new()
+    }
 }
 
 /// 图谱节点保存 DTO
@@ -187,9 +210,23 @@ pub struct GraphNodeVo {
     pub r#type: String,
     /// 原文回溯指针（可选）
     pub source_ref: Option<String>,
-    /// 节点扩展属性（可选，JSON 字符串）
-    #[serde(default)]
-    pub attributes: Option<String>,
+    /// 事实生效时间（RFC3339，可选）
+    pub valid_from: Option<String>,
+    /// 事实失效时间（RFC3339，可选；非空表示已被替代/已失效）
+    pub valid_to: Option<String>,
+}
+
+/// 图谱边视图对象
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphEdgeVo {
+    /// 边唯一标识
+    pub id: String,
+    /// 源节点 ID
+    pub source_id: String,
+    /// 目标节点 ID
+    pub target_id: String,
+    /// 关系标签
+    pub relation_label: String,
 }
 
 /// 图谱边保存 DTO
@@ -481,16 +518,6 @@ pub trait MemoryShortHandler: Send + Sync {
     /// # 参数
     /// - `agent_type` - 智能体类型（如 main）
     fn delete_by_agent_type(&self, agent_type: &str);
-
-    /// 在事务中原子替换指定智能体类型的短期记忆。
-    ///
-    /// 先删除匹配的记录，再批量写入 `dtos`，避免“删除后写入失败”导致数据丢失。
-    /// 返回是否成功。
-    ///
-    /// # 参数
-    /// - `agent_type` - 智能体类型（如 main）
-    /// - `dtos` - 替换后的短期记忆记录
-    fn replace_short_term_memory(&self, agent_type: &str, dtos: &[ShortChatRecordSaveDto]) -> bool;
 }
 
 /// 短期记忆视图对象

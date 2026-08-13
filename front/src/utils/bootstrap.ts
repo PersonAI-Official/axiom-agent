@@ -37,8 +37,7 @@ export async function ensureBootstrapStatus(): Promise<BootstrapStatus | null> {
                 cache = status
                 return status
             })
-            .catch((err) => {
-                console.error('获取引导状态失败:', err)
+            .catch(() => {
                 return null
             })
             .finally(() => {

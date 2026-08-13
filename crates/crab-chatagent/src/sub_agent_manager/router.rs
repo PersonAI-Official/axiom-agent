@@ -635,6 +635,7 @@ mod tests {
             category_id: id.to_string(),
             name: id.to_string(),
             desc: String::new(),
+            load_notice: None,
             tools: vec![],
         };
         let handler = SubAgentChatHandlerImpl::new(
@@ -661,6 +662,7 @@ mod tests {
             category_id: id.to_string(),
             name: id.to_string(),
             desc: String::new(),
+            load_notice: None,
             tools: vec![],
         };
         let handler = SubAgentChatHandlerImpl::new(
@@ -691,6 +693,7 @@ mod tests {
             category_id: id.to_string(),
             name: id.to_string(),
             desc: String::new(),
+            load_notice: None,
             tools: vec![],
         };
         let handler = SubAgentChatHandlerImpl::new(

@@ -19,11 +19,12 @@ const EXECUTOR_ID: &str = "schedule";
 /// 添加定时任务工具
 pub struct AddScheduleTaskTool {
     handler: Arc<dyn ScheduleHandler>,
+    workspace_id: String,
 }
 
 impl AddScheduleTaskTool {
-    pub fn new(handler: Arc<dyn ScheduleHandler>) -> Self {
-        Self { handler }
+    pub fn new(handler: Arc<dyn ScheduleHandler>, workspace_id: String) -> Self {
+        Self { handler, workspace_id }
     }
 }
 
@@ -34,7 +35,7 @@ impl FunctionTool for AddScheduleTaskTool {
     }
 
     fn description(&self) -> &str {
-        "新增定时任务，按 cron 表达式周期触发执行；用户要求定时或周期性执行任务时使用"
+        "新增定时任务，按 cron 表达式周期触发执行；触发时 AI 会自动创建新对话(quest)并将任务内容作为指令发送给智能体执行；用户要求定时或周期性执行任务时使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -55,7 +56,7 @@ impl FunctionTool for AddScheduleTaskTool {
                 "taskContent",
                 "string",
                 Some(true),
-                "要执行的任务内容/指令",
+                "要执行的任务内容/指令，触发定时任务时会作为新对话的输入消息发送给智能体",
             ),
         ]
     }
@@ -85,9 +86,10 @@ impl FunctionTool for AddScheduleTaskTool {
         }
 
         let dto = ScheduleTaskSaveDto {
-            name: Some(name),
-            cron_expression: Some(cron_expression),
-            task_content: Some(task_content),
+            name,
+            cron_expression,
+            task_content,
+            workspace_id: self.workspace_id.clone(),
         };
         let id = self.handler.add(dto);
         FunctionToolResult::success(
@@ -154,22 +156,23 @@ impl FunctionTool for UpdateScheduleTaskTool {
             return FunctionToolResult::failure("id is required", EXECUTOR_ID);
         }
 
-        // 未提供的字段保持 None，避免覆盖既有值
+        // 未提供的字段使用空字符串
         let name = arguments
             .get("name")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
+            .unwrap_or("")
+            .to_string();
         let task_content = arguments
             .get("taskContent")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
+            .unwrap_or("")
+            .to_string();
 
         let dto = ScheduleTaskSaveDto {
             name,
-            cron_expression: None,
+            cron_expression: String::new(),
             task_content,
+            workspace_id: String::new(),
         };
         if self.handler.update(&id, dto) {
             FunctionToolResult::success(
@@ -244,11 +247,12 @@ impl FunctionTool for UpdateScheduleTaskCronTool {
             return FunctionToolResult::failure("cronExpression is required", EXECUTOR_ID);
         }
 
-        // 仅更新 cron 表达式，其余字段不修改
+        // 仅更新 cron 表达式，其余字段留空
         let dto = ScheduleTaskSaveDto {
-            name: None,
-            cron_expression: Some(cron_expression),
-            task_content: None,
+            name: String::new(),
+            cron_expression,
+            task_content: String::new(),
+            workspace_id: String::new(),
         };
         if self.handler.update(&id, dto) {
             FunctionToolResult::success(
@@ -426,7 +430,7 @@ impl FunctionTool for ListScheduleTaskTool {
 pub fn build_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
     let h = ctx.schedule_handler.clone();
     vec![
-        Arc::new(AddScheduleTaskTool::new(h.clone())),
+        Arc::new(AddScheduleTaskTool::new(h.clone(), ctx.workspace_id.clone())),
         Arc::new(UpdateScheduleTaskTool::new(h.clone())),
         Arc::new(UpdateScheduleTaskCronTool::new(h.clone())),
         Arc::new(DeleteScheduleTaskTool::new(h.clone())),

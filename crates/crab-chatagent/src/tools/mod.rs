@@ -2,28 +2,47 @@
 //!
 //! 对应 Java: `chatagent/agent/tools/` 包
 //!
-//! 纯服务器运维智能体挂载的工具分类：
-//! - 记忆图谱只读检索（[`graph`]）
-//! - 定时任务管理（[`schedule`]）
-//! - 子智能体管理（[`sub_agent`]）
-//! - 服务器运维（[`ops_server`] / [`ops_monitor`] / [`ops_exec`] / [`ops_file`] / [`ops_backup`]）
+//! 包含所有具体函数工具的实现，按分类组织：
+//! - 本地文件操作 ([`local`])
+//! - 待办事项管理 ([`todo`])
+//! - 定时任务管理 ([`schedule`])
+//! - 子智能体管理 ([`sub_agent`])
+//! - 技能管理 ([`skill`])
+//! - 记忆图谱操作 ([`graph`])
+//! - 用户交互与多通道消息 ([`interaction`])
+//! - 网络访问 ([`http`])
+//! - 数学计算 ([`calculator`])
+//! - 皮肤管理 ([`skin`])
+//! - MCP 服务器配置管理 ([`mcp_server`])
+//! - 服务器运维 ([`ops_server`] / [`ops_monitor`] / [`ops_exec`] / [`ops_file`] / [`ops_backup`])
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
+use crab_chatmodel::{ChatAiModelConfig, FunctionTool, FunctionToolParam, FunctionToolResult};
 use crab_reactmodel::{ToolCategory, ToolDefinition, ToolPermissionType};
 use serde_json::Value;
 
 use crate::handler::{
-    EmbeddingProvider, LocalExecHandler, LocalFileHandler, MemoryGraphHandler, MemoryOriHandler,
+    AgentSiteHandler, ComputerUseHandler,
+    EmbeddingProvider, FileBackupHandler, HttpExecHandler, McpHandler, McpServerConfigHandler,
+    MemoryGraphHandler, MemoryOriHandler, MultiChannelHandler, MultimediaHandler,
     OpsBackupHandler, OpsExecHandler, OpsFileHandler, OpsMonitorHandler, OpsServerHandler,
-    ScheduleHandler, SubAgentChatHandler, SubAgentHandler,
+    ScheduleHandler, SearchClient, SkillHandler, SkinEventHandler,
+    SubAgentChatHandler, SubAgentHandler,
+    TodoHandler, ToolLocalExecHandler, WebFetchHandler,
 };
 
+pub mod backup;
+pub mod calculator;
+pub mod computer_use;
 pub mod graph;
-pub mod local_exec;
-pub mod local_file;
+pub mod http;
+pub mod interaction;
+pub mod local;
+pub mod mcp;
+pub mod mcp_server;
+pub mod multimedia;
 pub mod ops_backup;
 pub mod ops_exec;
 pub mod ops_file;
@@ -31,27 +50,36 @@ pub mod ops_monitor;
 pub mod ops_server;
 pub mod schedule;
 pub mod skill;
+pub mod skin;
 pub mod sub_agent;
+pub mod time;
+pub mod todo;
 
+pub use backup::{GetFileBackupContentTool, ListFileBackupsTool, RestoreFileBackupTool};
+pub use calculator::CalculateTool;
+pub use computer_use::{
+    ClickUIElementTool, FindElementsTool, GetAccessibilityTreeTool, GetDesktopTreeTool,
+    KeyboardHotkeyTool, KeyboardKeyPressTool, ScrollElementTool, SetElementValueTool,
+    TypeUITextTool,
+};
 pub use graph::{
-    GraphGetChildNodeListTool, GraphGetNodeByIdTool, GraphGetNodeContentByIdTool,
-    GraphGetRawMemoryTool, GraphQueryTool,
+    GraphAddEdgeTool, GraphAddNodeTool, GraphDeleteEdgeTool, GraphGetChildNodeListTool,
+    GraphGetNodeByIdTool, GraphGetNodeContentByIdTool, GraphGetRawMemoryTool,
+    GraphLogicDeleteNodeTool, GraphQueryTool, GraphUpdateNodeContentByIdTool, GraphUpdateNodeTool,
 };
-pub use ops_backup::{GetRemoteBackupContentTool, ListRemoteBackupsTool, RestoreRemoteBackupTool};
-pub use ops_exec::{ExecCommandTool, GetExecOutputTool, StopExecTool};
-pub use ops_file::{
-    DeleteRemoteFileTool, ListRemoteDirTool, QueryLogsTool, ReadRemoteFileTool,
-    WriteRemoteFileTool,
+pub use http::{FetchWebPageTool, HttpRequestTool, SearchWebTool};
+pub use interaction::{AskUserTool, MultiChannelChatTool, OfferFileDownloadTool};
+pub use local::{
+    CopyFileTool, DeleteDirectoryTool, DeleteFileTool, GetCurrentConsoleOutputTool,
+    GetContentTreeTool, GetDirectoryTreeTool, GetFileStatTool, GetSecretKeyListTool, GlobTool,
+    GrepTool, MoveFileTool, ReadFileRangeTool, ReadPictureTool, RecognizeImageTool,
+    ReplaceFileContentTool, RunCommandTool, SearchCodeTool, SetFileContentTool,
+    StopCurrentCommandTool, WaitCurrentCommandTool,
 };
-pub use local_exec::{GetLocalExecOutputTool, LocalExecCommandTool, StopLocalExecTool};
-pub use local_file::{
-    DeleteLocalFileTool, ListLocalDirTool, LocalGrepTool, ReadLocalFileTool, UploadLocalFileTool,
-    WriteLocalFileTool,
-};
-pub use ops_monitor::{GetClusterOverviewTool, ListAlertsTool, QueryMetricsTool, ReportAlertTool};
-pub use ops_server::{
-    AddServerTool, GetServerTool, ListServersTool, RemoveServerTool, TestConnectionTool,
-    UpdateServerTool,
+pub use mcp::{McpToolProxy, dedup_display_name, mcp_display_name};
+pub use mcp_server::{
+    AddMcpServerTool, DeleteMcpServerTool, GetMcpServerTool, ListMcpServersTool,
+    UpdateMcpServerTool,
 };
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
@@ -62,8 +90,27 @@ pub use skill::{
     LoadSkillToFilesTool, QueryRemoteSkillsTool, SearchSkillTool, UpdateSkillContentTool,
     UpdateSkillInfoTool, UpdateSkillResourceTool,
 };
+pub use multimedia::GenerateImageTool;
+pub use ops_backup::{GetRemoteBackupContentTool, ListRemoteBackupsTool, RestoreRemoteBackupTool};
+pub use ops_exec::{ExecCommandTool, GetExecOutputTool, StopExecTool};
+pub use ops_file::{
+    DeleteRemoteFileTool, ListRemoteDirTool, QueryLogsTool, ReadRemoteFileTool,
+    WriteRemoteFileTool,
+};
+pub use ops_monitor::{GetClusterOverviewTool, ListAlertsTool, QueryMetricsTool, ReportAlertTool};
+pub use ops_server::{
+    AddServerTool, GetServerTool, ListServersTool, RemoveServerTool, TestConnectionTool,
+    UpdateServerTool,
+};
+pub use skin::{
+    ApplySkinTool, CreateSkinTool, DeleteSkinTool, GetSkinTool, ListSkinsTool, UpdateSkinTool,
+};
 pub use sub_agent::{
     AddVirtualSubAgentTool, CallSubAgentTool, DeleteVirtualSubAgentTool, SearchContextTool,
+};
+pub use time::GetCurrentTimeTool;
+pub use todo::{
+    AddTodoItemTool, CompleteTodoItemTool, GetTodoItemTool, ListTodoItemTool, UpdateTodoItemTool,
 };
 
 // ─── 工具分类类型 ────────────────────────────────────────────
@@ -84,24 +131,6 @@ pub struct ToolCategoryType {
 }
 
 impl ToolCategoryType {
-    pub const GRAPH_READ: Self = Self {
-        category_id: "graphRead",
-        display_name: "长期记忆读取",
-        description: "检索记忆图谱节点，按 ID 查看节点详情、内容与子节点列表，回溯对话摘要对应的原文记录（graphQuery, graphGetNodeById, graphGetNodeContentById, graphGetChildNodeList, graphGetRawMemory 等）",
-    };
-
-    pub const SUB_AGENT_WORK: Self = Self {
-        category_id: "subAgentWork",
-        display_name: "子智能体",
-        description: "调用子智能体处理特定任务，创建/删除临时子智能体，搜索任务相关背景信息（callSubAgent, addVirtualSubAgent, deleteVirtualSubAgent, searchContext 等）",
-    };
-
-    pub const SCHEDULE_TASK_MANAGER: Self = Self {
-        category_id: "scheduleTaskManager",
-        display_name: "定时任务管理",
-        description: "新增/更新/删除/查询定时任务，调整 cron 触发表达式（addScheduleTask, updateScheduleTask, updateScheduleTaskCron, listScheduleTask 等）",
-    };
-
     pub const OPS_SERVER: Self = Self {
         category_id: "server",
         display_name: "服务器资产",
@@ -132,28 +161,106 @@ impl ToolCategoryType {
         description: "查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（listRemoteBackups, getRemoteBackupContent, restoreRemoteBackup）",
     };
 
-    pub const LOCAL_EXEC: Self = Self {
-        category_id: "localExec",
-        display_name: "本地执行",
-        description: "在本机执行/停止 shell 命令并获取输出；所有命令经五级风险分级与人工确认流，全部写入审计（localExecCommand, getLocalExecOutput, stopLocalExec）",
-    };
-
-    pub const LOCAL_FILE: Self = Self {
-        category_id: "localFile",
-        display_name: "本地文件",
-        description: "读取本地文件、列出本地目录、写入/删除本地文件、搜索文件内容、上传本地文件到远程服务器；写删前自动备份原文件（readLocalFile, listLocalDir, writeLocalFile, deleteLocalFile, localGrep, uploadLocalFile）",
-    };
-
     pub const SKILL_READ: Self = Self {
         category_id: "skillRead",
         display_name: "技能读取",
-        description: "检索、获取技能详情与资源文件，同步技能到本地文件，查询/安装远程技能（searchSkill, getSkill, getSkillResource, loadSkillToFiles, queryRemoteSkills, installRemoteSkill）",
+        description: "查询/检索/安装远程技能，查看技能详情与资源，同步技能资源到本地目录（searchSkill, queryRemoteSkills, getSkill, getSkillResource, installRemoteSkill, loadSkillToFiles 等）",
     };
 
     pub const SKILL_WRITE: Self = Self {
         category_id: "skillWrite",
-        display_name: "技能管理",
-        description: "创建、更新、删除技能及其资源文件（addSkill, updateSkillInfo, updateSkillContent, deleteSkill, updateSkillResource）",
+        display_name: "技能写入",
+        description: "新增/删除技能，更新技能基本信息、正文内容与资源文件（addSkill, updateSkillInfo, updateSkillContent, deleteSkill, updateSkillResource, deleteSkillResource 等）",
+    };
+
+    pub const GRAPH_READ: Self = Self {
+        category_id: "graphRead",
+        display_name: "长期记忆读取",
+        description: "检索记忆图谱节点，按 ID 查看节点详情、内容与子节点列表，查看/检索节点关系边，回溯对话摘要对应的原文记录（graphQuery, graphGetNodeById, graphGetNodeContentById, graphGetChildNodeList, graphGetRawMemory, graphGetNodeEdges, graphQueryEdges 等）",
+    };
+
+    pub const GRAPH_WRITE: Self = Self {
+        category_id: "graphWrite",
+        display_name: "长期记忆写入",
+        description: "新增/更新/逻辑删除/替代图谱节点，添加/删除节点关系边，更新节点内容（graphAddNode, graphUpdateNode, graphLogicDeleteNode, graphSupersedeNode, graphAddEdge, graphDeleteEdge 等）",
+    };
+
+    pub const SCRIPT_EXECUTE: Self = Self {
+        category_id: "scriptExecute",
+        display_name: "脚本执行",
+        description: "执行/停止本地终端命令，阻塞等待后台命令完成，查看命令控制台输出（runCommand, waitCurrentCommand, getCurrentConsoleOutput, stopCurrentCommand 等）",
+    };
+
+    pub const LOCAL_FILE_READ: Self = Self {
+        category_id: "localFileRead",
+        display_name: "本地文件读取",
+        description: "搜索代码与文件，按行读取文件片段，读取/识别图片到上下文，查看目录树与文件内容树，查询文件大小/行数/修改时间（getContentTree, readFileRange, searchCode, readPicture, recognizeImage, glob, grep, getDirectoryTree, getFileStat 等）；读大文件先用 getContentTree 看结构定位行号，再用 readFileRange 按行读取",
+    };
+
+    pub const LOCAL_FILE_WRITE: Self = Self {
+        category_id: "localFileWrite",
+        display_name: "本地文件写入",
+        description: "写入/替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（setFileContent, replaceFileContent, moveFile, copyFile, deleteFile, deleteDirectory 等）",
+    };
+
+    pub const OTHER: Self = Self {
+        category_id: "other",
+        display_name: "其他",
+        description: "数学计算、密钥列表、当前时间、图片生成等辅助工具（calculate, getSecretKeyList, getCurrentTime, generateImage 等）",
+    };
+
+    pub const USER_COMMUNICATION: Self = Self {
+        category_id: "userCommunication",
+        display_name: "用户交互与消息",
+        description: "通过指定通道向用户发送消息，向用户提供文件下载，将本地静态资源发布为在线网页服务，查询/删除已发布的静态服务（multiChannelChat, offerFileDownload, publishStaticSite, listPublishedSites, deletePublishedSite 等）；publishStaticSite 传入含 index.html 入口的静态资源目录绝对路径，发布到 用户名.personai.chat 二级域名下并返回公网访问 URL，仅发布 html/css/js 等文本资源，图片等二进制资源会被跳过、请使用外链图片",
+    };
+
+    pub const TODO_ITEM_MANAGER: Self = Self {
+        category_id: "todoItemManager",
+        display_name: "待办事项管理",
+        description: "新增/更新/查询/完成待办（addTodoItem, updateTodoItem, listTodoItem, completeTodoItem 等）",
+    };
+
+    pub const SUB_AGENT_WORK: Self = Self {
+        category_id: "subAgentWork",
+        display_name: "子智能体",
+        description: "调用子智能体处理特定任务，创建/删除临时子智能体，搜索任务相关背景信息（callSubAgent, addVirtualSubAgent, deleteVirtualSubAgent, searchContext 等）",
+    };
+
+    pub const SCHEDULE_TASK_MANAGER: Self = Self {
+        category_id: "scheduleTaskManager",
+        display_name: "定时任务管理",
+        description: "新增/更新/删除/查询定时任务，调整 cron 触发表达式（addScheduleTask, updateScheduleTask, updateScheduleTaskCron, listScheduleTask 等）",
+    };
+
+    pub const NETWORK: Self = Self {
+        category_id: "network",
+        display_name: "网络访问",
+        description: "发送 HTTP 请求，抓取网页内容，搜索互联网信息；查询知识、新闻、文档等信息时优先使用本分类，比浏览器工具更轻量高效（httpRequest, fetchWebPage, searchWeb 等）",
+    };
+
+    pub const SKIN: Self = Self {
+        category_id: "skin",
+        display_name: "皮肤管理",
+        description: "新增/修改/删除/激活界面皮肤，列出与查看已安装皮肤，操作后前端即时热更新生效（createSkin, updateSkin, deleteSkin, applySkin, listSkins, getSkin）",
+    };
+
+    pub const COMPUTER_USE: Self = Self {
+        category_id: "computerUse",
+        display_name: "桌面控制",
+        description: "通过无障碍 API 读取桌面 UI 结构树，与窗口和元素交互（getDesktopTree, getAccessibilityTree, findElements, clickUIElement, typeUIText, keyboardHotkey 等）",
+    };
+
+    pub const FILE_BACKUP: Self = Self {
+        category_id: "fileBackup",
+        display_name: "文件备份恢复",
+        description: "查询文件操作备份历史，查看备份版本内容，将备份版本恢复到原路径（listFileBackups, getFileBackupContent, restoreFileBackup）",
+    };
+
+    pub const MCP_SERVER_CONFIG: Self = Self {
+        category_id: "mcpServerConfig",
+        display_name: "MCP 服务器管理",
+        description: "查询/新增/修改/删除 MCP 服务器配置，管理服务器启停；新增或启用的服务器其远程工具在下一次会话中可用（listMcpServers, getMcpServer, addMcpServer, updateMcpServer, deleteMcpServer 等）",
     };
 
     /// 所有分类类型（按提示词优先级排序，最常用的排在最前面）
@@ -163,13 +270,23 @@ impl ToolCategoryType {
         Self::OPS_EXEC,
         Self::OPS_FILE,
         Self::OPS_BACKUP,
-        Self::LOCAL_EXEC,
-        Self::LOCAL_FILE,
+        Self::TODO_ITEM_MANAGER,
+        Self::LOCAL_FILE_READ,
+        Self::LOCAL_FILE_WRITE,
+        Self::USER_COMMUNICATION,
         Self::GRAPH_READ,
+        Self::GRAPH_WRITE,
         Self::SUB_AGENT_WORK,
-        Self::SCHEDULE_TASK_MANAGER,
         Self::SKILL_READ,
         Self::SKILL_WRITE,
+        Self::SCHEDULE_TASK_MANAGER,
+        Self::NETWORK,
+        Self::SCRIPT_EXECUTE,
+        Self::FILE_BACKUP,
+        Self::SKIN,
+        Self::COMPUTER_USE,
+        Self::MCP_SERVER_CONFIG,
+        Self::OTHER,
     ];
 
     /// 分类在提示词中的显示优先级（值越小越靠前）
@@ -180,13 +297,22 @@ impl ToolCategoryType {
             "exec" => 3,
             "file" => 4,
             "backup" => 5,
-            "localExec" => 6,
-            "localFile" => 6,
-            "graphRead" => 7,
-            "subAgentWork" => 8,
-            "scheduleTaskManager" => 9,
-            "skillRead" => 10,
-            "skillWrite" => 11,
+            "todoItemManager" => 6,
+            "localFileRead" => 7,
+            "localFileWrite" => 8,
+            "userCommunication" => 9,
+            "graphRead" => 10,
+            "graphWrite" => 11,
+            "subAgentWork" => 11,
+            "skillRead" => 12,
+            "skillWrite" => 13,
+            "scheduleTaskManager" => 14,
+            "network" => 15,
+            "scriptExecute" => 17,
+            "fileBackup" => 18,
+            "skin" => 19,
+            "computerUse" => 20,
+            "mcpServerConfig" => 21,
             _ => 99,
         }
     }
@@ -202,7 +328,7 @@ impl ToolCategoryType {
 
 // ─── 来源技能工具包装器 ──────────────────────────────────────
 
-/// 带来源分类信息的工具包装器
+/// 带来源技能信息的工具包装器
 ///
 /// 对应 Java: `AbstractFunctionTool.setSourceSkill()`
 ///
@@ -246,6 +372,10 @@ impl FunctionTool for SourcedTool {
         self.inner.parameters()
     }
 
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        self.inner.enrich_start_args(arguments).await
+    }
+
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
         self.inner.execute(arguments).await
     }
@@ -262,18 +392,50 @@ pub struct ToolBuildContext {
     pub workspace: String,
     /// 工作空间 ID
     pub workspace_id: String,
+    /// 本地工具执行处理器
+    pub local_tool_exec_handler: Arc<dyn ToolLocalExecHandler>,
+    /// 多通道消息处理器
+    pub multi_channel_handler: Arc<dyn MultiChannelHandler>,
     /// 定时任务处理器
     pub schedule_handler: Arc<dyn ScheduleHandler>,
     /// 子智能体处理器
     pub sub_agent_handler: Arc<dyn SubAgentHandler>,
+    /// 子智能体对话处理器（可选；注入后注册 callSubAgent/searchContext 工具）
+    pub sub_agent_chat_handler: Option<Arc<dyn SubAgentChatHandler>>,
+    /// 技能处理器
+    pub skill_handler: Arc<dyn SkillHandler>,
     /// 记忆图谱处理器
     pub memory_graph_handler: Arc<dyn MemoryGraphHandler>,
     /// 原始记忆处理器（可选，提供摘要节点的原文回溯）
     pub memory_ori_handler: Option<Arc<dyn MemoryOriHandler>>,
-    /// 子智能体对话处理器（可选）
-    pub sub_agent_chat_handler: Option<Arc<dyn SubAgentChatHandler>>,
+    /// 待办事项处理器
+    pub todo_handler: Arc<dyn TodoHandler>,
+    /// 互联网检索客户端（可选）
+    pub search_client: Option<Arc<dyn SearchClient>>,
+    /// HTTP 请求处理器（可选）
+    pub http_handler: Option<Arc<dyn HttpExecHandler>>,
+    /// 网页抓取处理器（可选）
+    pub web_fetch_handler: Option<Arc<dyn WebFetchHandler>>,
     /// 向量嵌入处理器（可选）
     pub embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    /// MCP 处理器（可选，提供 MCP Server 工具）
+    pub mcp_handler: Option<Arc<dyn McpHandler>>,
+    /// MCP 服务器配置处理器（可选，提供 MCP 服务器增删改查工具）
+    pub mcp_server_config_handler: Option<Arc<dyn McpServerConfigHandler>>,
+    /// 桌面控制处理器（可选，提供无障碍 API 工具）
+    pub computer_use_handler: Option<Arc<dyn ComputerUseHandler>>,
+    /// 皮肤管理器（可选，提供皮肤安装/激活工具）
+    pub skin_manager: Option<Arc<crab_skin::SkinManager>>,
+    /// 皮肤事件处理器（可选，皮肤变更后通知前端热更新）
+    pub skin_event_handler: Option<Arc<dyn SkinEventHandler>>,
+    /// 文件备份恢复处理器（可选，提供备份查询/恢复工具）
+    pub file_backup_handler: Option<Arc<dyn FileBackupHandler>>,
+    /// 多媒体生成处理器（可选，提供图片生成工具）
+    pub multimedia_handler: Option<Arc<dyn MultimediaHandler>>,
+    /// 智能体页面发布处理器（可选，提供静态资源在线发布工具）
+    pub agent_site_handler: Option<Arc<dyn AgentSiteHandler>>,
+    /// AI 对话模型配置（可选，供图片识别等工具用 low 档模型独立调用）
+    pub chat_ai_model_config: Option<ChatAiModelConfig>,
     /// 服务器资产处理器（可选，运维模式服务器资产工具）
     pub ops_server_handler: Option<Arc<dyn OpsServerHandler>>,
     /// 监控告警处理器（可选，运维模式监控告警工具）
@@ -284,14 +446,10 @@ pub struct ToolBuildContext {
     pub ops_file_handler: Option<Arc<dyn OpsFileHandler>>,
     /// 远程备份处理器（可选，运维模式备份管理工具）
     pub ops_backup_handler: Option<Arc<dyn OpsBackupHandler>>,
-    /// 本地执行处理器（可选，本地脚本执行工具）
-    pub local_exec_handler: Option<Arc<dyn LocalExecHandler>>,
-    /// 本地文件处理器（可选，本地文件操作工具）
-    pub local_file_handler: Option<Arc<dyn LocalFileHandler>>,
-    /// 技能处理器（可选，技能管理工具）
-    pub skill_handler: Option<Arc<dyn crate::handler::SkillHandler>>,
     /// 工具权限配置 Map
     pub permission_map: HashMap<String, ToolPermissionType>,
+    /// 工具权限原始配置值（toolName → "ALLOW"/"ASK"/"DENY"）
+    pub tool_permissions: HashMap<String, String>,
 }
 
 // ─── 工具分类构建 ────────────────────────────────────────────
@@ -353,30 +511,59 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         ));
     }
 
-    // 本地执行工具
-    if ctx.local_exec_handler.is_some() {
-        categories.push(build_category(
-            &ToolCategoryType::LOCAL_EXEC,
-            local_exec::build_local_exec_tools(ctx),
-            permission_map,
-        ));
-    }
+    // ── 高频工具（提示词优先展示） ──────────────────────────
 
-    // 本地文件工具
-    if ctx.local_file_handler.is_some() {
-        categories.push(build_category(
-            &ToolCategoryType::LOCAL_FILE,
-            local_file::build_local_file_tools(ctx),
-            permission_map,
-        ));
-    }
+    // 待办事项工具
+    categories.push(build_category(
+        &ToolCategoryType::TODO_ITEM_MANAGER,
+        todo::build_tools(ctx),
+        permission_map,
+    ));
 
-    // ── 记忆与协同 ────────────────────────────────────────────
+    // 本地文件读取工具
+    let mut local_file_read = build_category(
+        &ToolCategoryType::LOCAL_FILE_READ,
+        local::build_local_file_read_tools(ctx),
+        permission_map,
+    );
+    local_file_read.load_notice = Some(format!(
+        "提示：本地文件读取/搜索不限于当前工作空间（{}）；path/filePath 参数缺省为工作空间，也可传入任意绝对路径读取工作空间外的文件",
+        ctx.workspace
+    ));
+    categories.push(local_file_read);
+
+    // 本地文件写入工具
+    let mut local_file_write = build_category(
+        &ToolCategoryType::LOCAL_FILE_WRITE,
+        local::build_local_file_write_tools(ctx),
+        permission_map,
+    );
+    local_file_write.load_notice = Some(format!(
+        "提示：本地文件写入/替换/删除仅限当前工作空间（{}）内的路径，工作空间外的写入或删除会被拒绝；相对路径按工作空间解析",
+        ctx.workspace
+    ));
+    categories.push(local_file_write);
+
+    // 用户交互工具
+    categories.push(build_category(
+        &ToolCategoryType::USER_COMMUNICATION,
+        interaction::build_tools(ctx),
+        permission_map,
+    ));
+
+    // ── 记忆与技能 ────────────────────────────────────────────
 
     // 图谱读取工具
     categories.push(build_category(
         &ToolCategoryType::GRAPH_READ,
         graph::build_read_tools(ctx),
+        permission_map,
+    ));
+
+    // 图谱写入工具
+    categories.push(build_category(
+        &ToolCategoryType::GRAPH_WRITE,
+        graph::build_write_tools(ctx),
         permission_map,
     ));
 
@@ -387,6 +574,22 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         permission_map,
     ));
 
+    // 技能读取工具
+    categories.push(build_category(
+        &ToolCategoryType::SKILL_READ,
+        skill::build_read_tools(ctx),
+        permission_map,
+    ));
+
+    // 技能写入工具
+    categories.push(build_category(
+        &ToolCategoryType::SKILL_WRITE,
+        skill::build_write_tools(ctx),
+        permission_map,
+    ));
+
+    // ── 协同与调度 ────────────────────────────────────────────
+
     // 定时任务工具
     categories.push(build_category(
         &ToolCategoryType::SCHEDULE_TASK_MANAGER,
@@ -394,19 +597,77 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         permission_map,
     ));
 
-    // 技能读取/写入工具
-    if ctx.skill_handler.is_some() {
-        categories.push(build_category(
-            &ToolCategoryType::SKILL_READ,
-            skill::build_read_tools(ctx),
+    // ── 网络与浏览器 ──────────────────────────────────────────
+
+    // 网络访问工具
+    categories.push(build_category(
+        &ToolCategoryType::NETWORK,
+        http::build_tools(ctx),
+        permission_map,
+    ));
+
+    // ── 脚本与文件 ────────────────────────────────────────────
+
+    // 脚本执行工具
+    categories.push(build_category(
+        &ToolCategoryType::SCRIPT_EXECUTE,
+        local::build_script_tools(ctx),
+        permission_map,
+    ));
+
+    // 文件备份恢复工具（handler 缺失时 build fn 返回空，由末尾 retain 兜底隐藏分类）
+    categories.push(build_category(
+        &ToolCategoryType::FILE_BACKUP,
+        backup::build_backup_tools(ctx),
+        permission_map,
+    ));
+
+    // ── 外观与设备 ────────────────────────────────────────────
+
+    // 皮肤工具（SkinManager 可用时才构建）
+    if ctx.skin_manager.is_some() {
+        let mut skin_category = build_category(
+            &ToolCategoryType::SKIN,
+            skin::build_tools(ctx),
             permission_map,
-        ));
+        );
+        skin_category.load_notice = Some(
+            "提示：如需新增或修改 Person-AI 桌面程序样式（颜色、布局等 CSS 变量），请先加载 skin-designer 技能（用 getSkill 工具，技能名 skin-designer）获取公共 CSS 类与变量说明".to_string(),
+        );
+        categories.push(skin_category);
+    }
+
+    // 桌面控制工具（ComputerUseHandler 可用时才构建）
+    if ctx.computer_use_handler.is_some() {
         categories.push(build_category(
-            &ToolCategoryType::SKILL_WRITE,
-            skill::build_write_tools(ctx),
+            &ToolCategoryType::COMPUTER_USE,
+            computer_use::build_tools(ctx),
             permission_map,
         ));
     }
+
+    // ── 扩展与辅助 ────────────────────────────────────────────
+
+    // MCP 服务器配置工具（handler 缺失时 build fn 返回空，由末尾 retain 兜底隐藏分类）
+    categories.push(build_category(
+        &ToolCategoryType::MCP_SERVER_CONFIG,
+        mcp_server::build_tools(ctx),
+        permission_map,
+    ));
+
+    // 其他工具（密钥列表 + 数学计算 + 当前时间 + 图片生成）
+    let mut other_tools = local::build_key_tools(ctx);
+    other_tools.extend(calculator::build_tools(ctx));
+    other_tools.extend(time::build_tools(ctx));
+    other_tools.extend(multimedia::build_tools(ctx));
+    categories.push(build_category(
+        &ToolCategoryType::OTHER,
+        other_tools,
+        permission_map,
+    ));
+
+    // MCP 工具（每个已连接的 MCP Server 一个分类）
+    categories.extend(mcp::build_categories(ctx));
 
     // 过滤掉没有工具的空分类
     categories.retain(|c| !c.tools.is_empty());
@@ -430,7 +691,10 @@ fn build_category(
     )
 }
 
-/// 构建动态工具分类（分类信息来自运行时数据）
+/// 不受权限过滤的工具（核心交互工具，始终可用）
+pub(crate) const PERMISSION_EXEMPT_TOOLS: &[&str] = &["askUser"];
+
+/// 构建动态工具分类（如 MCP Server 分类，分类信息来自运行时数据）
 pub(crate) fn build_dynamic_category(
     category_id: &str,
     display_name: &str,
@@ -441,6 +705,9 @@ pub(crate) fn build_dynamic_category(
     let definitions: Vec<ToolDefinition> = tools
         .into_iter()
         .filter(|tool| {
+            if PERMISSION_EXEMPT_TOOLS.contains(&tool.name()) {
+                return true;
+            }
             let permission = permission_map.get(tool.name());
             permission != Some(&ToolPermissionType::No)
         })
@@ -455,6 +722,7 @@ pub(crate) fn build_dynamic_category(
         category_id: category_id.to_string(),
         name: display_name.to_string(),
         desc: description.to_string(),
+        load_notice: None,
         tools: definitions,
     }
 }
@@ -560,51 +828,69 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             ],
         },
         ToolCategoryMeta {
-            category_id: "localExec",
-            category_name: "本地执行",
-            description: "在本机执行/停止 shell 命令并获取输出；所有命令经五级风险分级与人工确认流，全部写入审计（localExecCommand, getLocalExecOutput, stopLocalExec）",
+            category_id: "skillRead",
+            category_name: "技能读取",
+            description: "查询/检索/安装远程技能，查看技能详情与资源，同步技能资源到本地目录（searchSkill, queryRemoteSkills, getSkill, getSkillResource, installRemoteSkill, loadSkillToFiles 等）",
             tools: vec![
-                ToolMeta { name: "localExecCommand", description: "在本机执行 shell 命令（用于本地打包、构建、文件操作等）；每条命令执行前必经 low 档模型生成命令解释与五级危险等级并展示在命令审查卡：非常危险直接拦截；其余所有等级（含无风险）一律经用户人工确认后才执行。设置 asyncMode=true 时立即返回 executorId 不等待完成；同步执行时每 3s 推送进度输出到页面，执行超过约 2 分钟转入后台并返回 executorId" },
-                ToolMeta { name: "getLocalExecOutput", description: "获取本地后台执行中/已完成命令的输出" },
-                ToolMeta { name: "stopLocalExec", description: "停止指定本地后台执行中的命令" },
+                ToolMeta { name: "loadSkillToFiles", description: "将数据库中的技能资源同步到本地文件目录；需要直接在文件系统访问技能文件时使用" },
+                ToolMeta { name: "queryRemoteSkills", description: "按关键字模糊搜索远程技能仓库中的可用技能；需要引入新能力时先搜索是否已有现成技能" },
+                ToolMeta { name: "getSkill", description: "根据技能名称获取技能概要（名称、描述、资源文件清单）；调用后技能正文（SKILL.md）会在下一步自动注入上下文，届时按正文指导行动" },
+                ToolMeta { name: "getSkillResource", description: "获取指定技能资源文件的内容；读取技能正文（SKILL.md）之外的资源文件（脚本、模板等）时使用" },
+                ToolMeta { name: "installRemoteSkill", description: "下载并安装远程技能到本地；确认要使用某个远程技能后调用" },
+                ToolMeta { name: "searchSkill", description: "混合检索本地技能（分词检索 + 向量检索）；不确定技能 ID、按需求查找可用技能时使用" },
             ],
         },
         ToolCategoryMeta {
-            category_id: "localFile",
-            category_name: "本地文件",
-            description: "读取本地文件、列出本地目录、写入/删除本地文件、搜索文件内容、上传本地文件到远程服务器；写删前自动备份原文件（readLocalFile, listLocalDir, writeLocalFile, deleteLocalFile, localGrep, uploadLocalFile）",
+            category_id: "skillWrite",
+            category_name: "技能写入",
+            description: "新增/删除技能，更新技能基本信息、正文内容与资源文件（addSkill, updateSkillInfo, updateSkillContent, deleteSkill, updateSkillResource, deleteSkillResource 等）",
             tools: vec![
-                ToolMeta { name: "readLocalFile", description: "读取本地文本文件内容（单次最大返回 64KB，超出截断）" },
-                ToolMeta { name: "listLocalDir", description: "列出本地目录内容（名称/类型/大小/修改时间）" },
-                ToolMeta { name: "writeLocalFile", description: "写入本地文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件，备份失败中止写入；经人工确认流执行" },
-                ToolMeta { name: "deleteLocalFile", description: "删除本地单个文件（目录删除走 localExecCommand）；删除前自动备份原文件，备份失败中止删除；经人工确认流执行" },
-                ToolMeta { name: "localGrep", description: "在本地目录中递归搜索文件内容（大小写不敏感），返回包含关键字的文件路径、行号与行内容" },
-                ToolMeta { name: "uploadLocalFile", description: "通过 SFTP 上传本地文件到远程服务器；经五级风险判定与人工确认流后执行，同步等待完成但每 3s 推送上传进度到页面" },
+                ToolMeta { name: "addSkill", description: "创建新技能（名称、描述）；技能正文需再用 updateSkillContent 写入" },
+                ToolMeta { name: "updateSkillInfo", description: "更新技能基本信息（名称和描述）" },
+                ToolMeta { name: "updateSkillContent", description: "更新技能正文内容（SKILL.md）" },
+                ToolMeta { name: "deleteSkill", description: "根据 ID 删除技能及其资源" },
+                ToolMeta { name: "updateSkillResource", description: "更新技能资源文件内容；修改技能内具体资源文件时使用" },
+                ToolMeta { name: "deleteSkillResource", description: "删除指定技能的资源文件；移除技能内不再需要的脚本、模板等资源时使用" },
             ],
         },
         ToolCategoryMeta {
             category_id: "graphRead",
             category_name: "长期记忆读取",
-            description: "检索记忆图谱节点，按 ID 查看节点详情、内容与子节点列表，回溯对话摘要对应的原文记录（graphQuery, graphGetNodeById, graphGetNodeContentById, graphGetChildNodeList, graphGetRawMemory 等）",
+            description: "检索记忆图谱节点，按 ID 查看节点详情、内容与子节点列表，查看/检索节点关系边，回溯对话摘要对应的原文记录（graphQuery, graphGetNodeById, graphGetNodeContentById, graphGetChildNodeList, graphGetRawMemory, graphGetNodeEdges, graphQueryEdges 等）",
             tools: vec![
                 ToolMeta { name: "graphGetChildNodeList", description: "获取长期记忆中某节点的直接子节点列表，浏览分类下的子记忆" },
                 ToolMeta { name: "graphGetNodeById", description: "根据 ID 获取长期记忆中的节点详情，查看某条历史记忆的完整信息" },
                 ToolMeta { name: "graphGetNodeContentById", description: "根据 ID 获取长期记忆节点的内容字段，快速查看某条记忆的具体内容" },
                 ToolMeta { name: "graphQuery", description: "混合检索（分词+向量）长期记忆知识图谱中的节点，回忆与当前任务相关的历史信息；命中内容可能不完整时可开启 expandNeighbors 扩展相邻节点" },
-                ToolMeta { name: "graphGetRawMemory", description: "根据节点 ID 拉取对话摘要节点对应的原始对话记录；摘要不够详细、需要核对原文细节时使用" },
+                ToolMeta { name: "graphGetRawMemory", description: "根据节点 ID 分页拉取对话摘要节点对应的原始对话记录；摘要不够详细、需要核对原文细节时使用" },
+                ToolMeta { name: "graphGetNodeEdges", description: "查看一个节点的全部出入关系边，梳理该记忆与其他记忆的关联" },
+                ToolMeta { name: "graphQueryEdges", description: "按关系名称检索图谱中的边，如查找所有「依赖于」「替代」关系" },
             ],
         },
         ToolCategoryMeta {
-            category_id: "scheduleTaskManager",
-            category_name: "定时任务管理",
-            description: "新增/更新/删除/查询定时任务，调整 cron 触发表达式（addScheduleTask, updateScheduleTask, updateScheduleTaskCron, listScheduleTask 等）",
+            category_id: "graphWrite",
+            category_name: "长期记忆写入",
+            description: "新增/更新/逻辑删除/替代图谱节点，添加/删除节点关系边，更新节点内容（graphAddNode, graphUpdateNode, graphLogicDeleteNode, graphSupersedeNode, graphAddEdge, graphDeleteEdge 等）",
             tools: vec![
-                ToolMeta { name: "addScheduleTask", description: "新增定时任务，按 cron 表达式周期触发执行；用户要求定时或周期性执行任务时使用" },
-                ToolMeta { name: "updateScheduleTask", description: "更新定时任务的基本信息（名称、任务内容），不涉及触发时间" },
-                ToolMeta { name: "updateScheduleTaskCron", description: "仅更新定时任务的 cron 触发表达式，其余信息不变；只需调整触发时间时使用" },
-                ToolMeta { name: "deleteScheduleTask", description: "根据 ID 删除定时任务" },
-                ToolMeta { name: "getScheduleTask", description: "根据 ID 获取定时任务详情" },
-                ToolMeta { name: "listScheduleTask", description: "列出全部定时任务；新增或调整定时任务前先调用它核对已有任务，避免重复" },
+                ToolMeta { name: "graphAddNode", description: "在长期记忆知识图谱中新增节点，用于记住用户偏好、重要事实、经验教训等需要跨会话保留的信息" },
+                ToolMeta { name: "graphUpdateNode", description: "更新长期记忆中节点的基础信息（名称或描述），修改某条历史记忆的摘要" },
+                ToolMeta { name: "graphLogicDeleteNode", description: "逻辑删除长期记忆中的节点，移除不再需要的历史记忆" },
+                ToolMeta { name: "graphSupersedeNode", description: "用新内容替代既有节点：旧节点标记失效并保留历史，新节点挂在同一父节点下并建立「替代」关系；修正或更新事实时使用" },
+                ToolMeta { name: "graphAddEdge", description: "在长期记忆知识图谱中为两个节点添加边（关系），建立记忆之间的关联" },
+                ToolMeta { name: "graphDeleteEdge", description: "删除长期记忆中两个节点之间的边（关系），解除记忆关联" },
+                ToolMeta { name: "graphUpdateNodeContentById", description: "根据 ID 更新长期记忆节点的内容字段，修改某条记忆的具体内容" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "todoItemManager",
+            category_name: "待办事项管理",
+            description: "新增/更新/查询/完成待办（addTodoItem, updateTodoItem, listTodoItem, completeTodoItem 等）",
+            tools: vec![
+                ToolMeta { name: "addTodoItem", description: "新增一条待办事项；开始执行多步骤任务前，用它拆分并记录待办步骤" },
+                ToolMeta { name: "updateTodoItem", description: "根据 ID 更新待办事项的标题和内容" },
+                ToolMeta { name: "getTodoItem", description: "根据 ID 获取待办事项详情" },
+                ToolMeta { name: "listTodoItem", description: "列出全部待办事项；安排工作或核对进度时先调用它了解当前待办" },
+                ToolMeta { name: "completeTodoItem", description: "将指定待办标记为完成（同时移除该待办数据）；任务收尾前先用 listTodoItem 核对是否全部完成" },
             ],
         },
         ToolCategoryMeta {
@@ -619,29 +905,142 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             ],
         },
         ToolCategoryMeta {
-            category_id: "skillRead",
-            category_name: "技能读取",
-            description: "检索、获取技能详情与资源文件，同步技能到本地文件，查询/安装远程技能（searchSkill, getSkill, getSkillResource, loadSkillToFiles, queryRemoteSkills, installRemoteSkill）",
+            category_id: "scheduleTaskManager",
+            category_name: "定时任务管理",
+            description: "新增/更新/删除/查询定时任务，调整 cron 触发表达式（addScheduleTask, updateScheduleTask, updateScheduleTaskCron, listScheduleTask 等）",
             tools: vec![
-                ToolMeta { name: "searchSkill", description: "混合检索本地技能（分词检索 + 向量检索）；不确定技能 ID、按需求查找可用技能时使用" },
-                ToolMeta { name: "getSkill", description: "根据技能 ID 获取技能概要（名称、描述、资源文件清单）；调用后技能正文会在下一步自动注入上下文" },
-                ToolMeta { name: "getSkillResource", description: "获取指定技能资源文件的内容；读取技能正文之外的资源文件（脚本、模板等）时使用" },
-                ToolMeta { name: "loadSkillToFiles", description: "将数据库中的技能资源同步到本地文件目录" },
-                ToolMeta { name: "queryRemoteSkills", description: "按关键字模糊搜索远程技能仓库中的可用技能" },
-                ToolMeta { name: "installRemoteSkill", description: "下载并安装远程技能到本地" },
+                ToolMeta { name: "addScheduleTask", description: "新增定时任务，按 cron 表达式周期触发执行；触发时 AI 会自动创建新对话(quest)并将任务内容作为指令发送给智能体执行；用户要求定时或周期性执行任务时使用" },
+                ToolMeta { name: "updateScheduleTask", description: "更新定时任务的基本信息（名称、任务内容），不涉及触发时间" },
+                ToolMeta { name: "updateScheduleTaskCron", description: "仅更新定时任务的 cron 触发表达式，其余信息不变；只需调整触发时间时使用" },
+                ToolMeta { name: "deleteScheduleTask", description: "根据 ID 删除定时任务" },
+                ToolMeta { name: "getScheduleTask", description: "根据 ID 获取定时任务详情" },
+                ToolMeta { name: "listScheduleTask", description: "列出全部定时任务；新增或调整定时任务前先调用它核对已有任务，避免重复" },
             ],
         },
         ToolCategoryMeta {
-            category_id: "skillWrite",
-            category_name: "技能管理",
-            description: "创建、更新、删除技能及其资源文件（addSkill, updateSkillInfo, updateSkillContent, deleteSkill, updateSkillResource）",
+            category_id: "network",
+            category_name: "网络访问",
+            description: "发送 HTTP 请求，抓取网页内容，搜索互联网信息；查询知识、新闻、文档等信息时优先使用本分类，比浏览器工具更轻量高效（httpRequest, fetchWebPage, searchWeb 等）",
             tools: vec![
-                ToolMeta { name: "addSkill", description: "创建新技能（名称、描述）；技能正文需再用 updateSkillContent 写入" },
-                ToolMeta { name: "updateSkillInfo", description: "更新技能基本信息（名称和描述）" },
-                ToolMeta { name: "updateSkillContent", description: "更新技能正文内容（SKILL.md）" },
-                ToolMeta { name: "deleteSkill", description: "根据 ID 删除技能及其资源" },
-                ToolMeta { name: "updateSkillResource", description: "更新技能资源文件内容" },
+                ToolMeta { name: "httpRequest", description: "发送 HTTP 请求并返回响应结果" },
+                ToolMeta { name: "fetchWebPage", description: "抓取指定 URL 网页并转换为可读文本；已知网址、需要获取页面正文内容时优先使用，比浏览器工具更轻量高效" },
+                ToolMeta { name: "searchWeb", description: "在互联网上搜索信息；查询知识、新闻、技术文档等首选，无需打开浏览器，直接返回搜索结果摘要与链接" },
             ],
         },
+        ToolCategoryMeta {
+            category_id: "localFileRead",
+            category_name: "本地文件读取",
+            description: "搜索代码与文件，按行读取文件片段，读取/识别图片到上下文，查看目录树与文件内容树，查询文件大小/行数/修改时间（getContentTree, readFileRange, searchCode, readPicture, recognizeImage, glob, grep, getDirectoryTree, getFileStat 等）；读大文件先用 getContentTree 看结构定位行号，再用 readFileRange 按行读取",
+            tools: vec![
+                ToolMeta { name: "searchCode", description: "按关键字搜索代码（大小写不敏感子串匹配），每文件返回首条命中的代码片段；不确定确切关键字、需要查找代码位置时使用" },
+                ToolMeta { name: "readFileRange", description: "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；已知大致位置后读取具体内容时使用（位置可先用 getContentTree 看文件结构、或用 grep/searchCode 按关键字定位）" },
+                ToolMeta { name: "readPicture", description: "读取本地图片文件并加载到上下文，加载后即可直接看到并分析图片内容" },
+                ToolMeta { name: "recognizeImage", description: "识别图片内容：调用低档多模态模型，提取图片中的全部文字内容（OCR）并给出客观图像描述；需要从图片中读取文字或概括图片内容时使用" },
+                ToolMeta { name: "glob", description: "按 Glob 模式搜索文件（如 **/*.rs）；按文件名或扩展名定位文件时使用" },
+                ToolMeta { name: "grep", description: "递归搜索文件内容，返回 path:line:content 格式，支持正则表达式；按关键字或模式定位代码位置时使用" },
+                ToolMeta { name: "getDirectoryTree", description: "获取指定绝对路径的目录树结构；了解项目或目录布局时使用" },
+                ToolMeta { name: "getContentTree", description: "提取文件内容树结构（标题/类/函数/方法及所在行号），支持 md、html、rs、ts、js、vue、java、py 等；无需读取全文即可快速了解文件结构，处理大文件时优先使用，可配合 readFileRange 按行号读取" },
+                ToolMeta { name: "getFileStat", description: "获取文件元信息（大小/文本行数/最后修改时间）；按行读写文件前可用它确认总行数，避免行号越界" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "localFileWrite",
+            category_name: "本地文件写入",
+            description: "写入/替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（setFileContent, replaceFileContent, moveFile, copyFile, deleteFile, deleteDirectory 等）",
+            tools: vec![
+                ToolMeta { name: "setFileContent", description: "设置文件内容：不指定行号时整文件写入或覆盖（文件不存在时自动创建）；指定 startLine/endLine 时仅替换对应行范围，其余内容保持不变" },
+                ToolMeta { name: "replaceFileContent", description: "按文本匹配替换文件内容；局部修改已有文件时使用，oldText 需在文件中精确匹配" },
+                ToolMeta { name: "moveFile", description: "移动或重命名文件（仅文件，不支持目录）；目标已存在时报错不覆盖，移动前会自动备份可恢复" },
+                ToolMeta { name: "copyFile", description: "复制文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
+                ToolMeta { name: "deleteFile", description: "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；删除前会自动备份，仅限工作空间内的文件" },
+                ToolMeta { name: "deleteDirectory", description: "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部内容（删除前会自动备份）；仅限工作空间内的目录" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "scriptExecute",
+            category_name: "脚本执行",
+            description: "执行/停止本地终端命令，阻塞等待后台命令完成，查看命令控制台输出（runCommand, waitCurrentCommand, getCurrentConsoleOutput, stopCurrentCommand 等）",
+            tools: vec![
+                ToolMeta { name: "runCommand", description: "在本地执行终端命令；需要构建、运行脚本或执行系统命令时使用。禁止用于文件创建/修改/删除/移动（会被拦截），文件操作请用专用文件工具" },
+                ToolMeta { name: "waitCurrentCommand", description: "阻塞等待后台命令执行完成并返回最终状态与输出；等待后台命令结束时必须使用，不要反复调用 getCurrentConsoleOutput 轮询" },
+                ToolMeta { name: "getCurrentConsoleOutput", description: "获取指定执行器的控制台输出快照；仅需查看一次当前状态与输出时使用" },
+                ToolMeta { name: "stopCurrentCommand", description: "停止正在运行的命令；命令卡死或不再需要时调用" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "fileBackup",
+            category_name: "文件备份恢复",
+            description: "查询文件操作备份历史，查看备份版本内容，将备份版本恢复到原路径（listFileBackups, getFileBackupContent, restoreFileBackup）",
+            tools: vec![
+                ToolMeta { name: "listFileBackups", description: "列出文件操作备份历史；省略 conversationId 时返回当前任务下所有会话的备份条目，可用 filePath 子串过滤定位某文件" },
+                ToolMeta { name: "getFileBackupContent", description: "读取指定备份版本内容（old=变更前，new=变更后）；新增文件无 old、删除文件无 new" },
+                ToolMeta { name: "restoreFileBackup", description: "将指定备份版本恢复到原文件路径；恢复前会再备份一次当前内容，可二次撤销；恢复会覆盖现有文件，谨慎使用" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "mcpServerConfig",
+            category_name: "MCP 服务器管理",
+            description: "查询/新增/修改/删除 MCP 服务器配置，管理服务器启停；新增或启用的服务器其远程工具在下一次会话中可用（listMcpServers, getMcpServer, addMcpServer, updateMcpServer, deleteMcpServer 等）",
+            tools: vec![
+                ToolMeta { name: "listMcpServers", description: "列出全部 MCP 服务器配置（含启用状态、连接状态、工具数量）；新增或修改前先调用它核对已有服务器" },
+                ToolMeta { name: "getMcpServer", description: "根据 ID 获取 MCP 服务器配置详情" },
+                ToolMeta { name: "addMcpServer", description: "新增 MCP 服务器配置（stdio 本地命令或 http 远程服务）；enabled 为 true 时会自动触发连接，其远程工具在下一次会话中可用" },
+                ToolMeta { name: "updateMcpServer", description: "根据 ID 更新 MCP 服务器配置（含启停切换，更新会整体覆盖配置，先调用 getMcpServer 获取当前值）；启用时按新配置重连，禁用时断开连接，远程工具变更在下一次会话中生效" },
+                ToolMeta { name: "deleteMcpServer", description: "根据 ID 删除 MCP 服务器配置；会先断开连接再删除，属于破坏性操作，执行前请确认" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "other",
+            category_name: "其他",
+            description: "数学计算、密钥列表、当前时间、图片生成等辅助工具（calculate, getSecretKeyList, getCurrentTime, generateImage 等）",
+            tools: vec![
+                ToolMeta { name: "getSecretKeyList", description: "获取密钥列表（仅 ID、名称、描述），不包含密钥值" },
+                ToolMeta { name: "calculate", description: "计算数学表达式，支持 +、-、*、/、^（幂）和括号，如 \"(100+200)*3/4\"；需要精确数值计算时使用" },
+                ToolMeta { name: "getCurrentTime", description: "获取当前本地时间，返回年月日时分秒（格式：YYYY-MM-DD HH:MM:SS）" },
+                ToolMeta { name: "generateImage", description: "根据提示词生成图片，支持指定尺寸、数量和画质，返回生成的图片 URL" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "userCommunication",
+            category_name: "用户交互与消息",
+            description: "通过指定通道向用户发送消息，向用户提供文件下载，将本地静态资源发布为在线网页服务，查询/删除已发布的静态服务（multiChannelChat, offerFileDownload, publishStaticSite, listPublishedSites, deletePublishedSite 等）",
+            tools: vec![
+                ToolMeta { name: "multiChannelChat", description: "通过指定通道向用户发送消息；通道编码：weixin（微信）、wecom（企业微信）、feishu（飞书）；需要主动跨通道触达用户时使用，如定时提醒、任务完成通知" },
+                ToolMeta { name: "offerFileDownload", description: "当需要向用户提供一个可下载的文件时调用此工具。传入文件的绝对路径，系统会验证文件存在性并将文件信息展示给用户供其下载。" },
+                ToolMeta { name: "publishStaticSite", description: "将本地目录中的静态资源（HTML/CSS/JS 等文本文件）发布为在线可访问的网页服务，返回公网访问 URL；适用于把生成的网页、报告、演示页发布给用户在线访问/分享" },
+                ToolMeta { name: "listPublishedSites", description: "查询当前用户已发布的全部在线静态服务（网页）列表，返回每个项目的名称、访问地址和发布时间" },
+                ToolMeta { name: "deletePublishedSite", description: "按项目名删除当前用户已发布的在线静态服务（网页），删除后访问地址立即失效且不可恢复，删除前应先向用户确认" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "skin",
+            category_name: "皮肤管理",
+            description: "新增/修改/删除/激活界面皮肤，列出与查看已安装皮肤，操作后前端即时热更新生效（createSkin, updateSkin, deleteSkin, applySkin, listSkins, getSkin）",
+            tools: vec![
+                ToolMeta { name: "createSkin", description: "新增皮肤：传入名称创建新皮肤（id 自动生成），可选传入初始 skin.json 内容定义样式" },
+                ToolMeta { name: "updateSkin", description: "修改皮肤：传入皮肤 id 与新的 skin.json 内容，覆盖该皮肤的样式配置（id 保持不变）" },
+                ToolMeta { name: "deleteSkin", description: "删除皮肤：传入皮肤 id 删除该皮肤（内置皮肤不可删除）" },
+                ToolMeta { name: "applySkin", description: "激活皮肤：传入皮肤 id 设为当前皮肤，前端即时热更新生效" },
+                ToolMeta { name: "listSkins", description: "列出已安装的全部皮肤（id/name/version/是否为当前皮肤），用于查找目标皮肤" },
+                ToolMeta { name: "getSkin", description: "获取指定皮肤的完整 skin.json 内容，用于在现有皮肤基础上修改" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "computerUse",
+            category_name: "桌面控制",
+            description: "通过无障碍 API 读取桌面 UI 结构树，与窗口和元素交互（getDesktopTree, getAccessibilityTree, findElements, clickUIElement, typeUIText, keyboardHotkey 等）",
+            tools: vec![
+                ToolMeta { name: "getDesktopTree", description: "获取桌面顶层窗口列表，返回所有可见窗口的信息" },
+                ToolMeta { name: "getAccessibilityTree", description: "获取指定窗口的无障碍结构树，返回 UI 元素的角色、名称、值、位置等结构化信息" },
+                ToolMeta { name: "findElements", description: "按角色、名称或文本模糊搜索 UI 元素，返回匹配的元素列表" },
+                ToolMeta { name: "clickUIElement", description: "点击指定的无障碍元素（按钮、链接等）" },
+                ToolMeta { name: "typeUIText", description: "向当前焦点元素输入文字" },
+                ToolMeta { name: "keyboardHotkey", description: "按下组合键，如 Ctrl+C 复制、Ctrl+V 粘贴" },
+                ToolMeta { name: "keyboardKeyPress", description: "按下单个键，如 enter、tab、escape" },
+                ToolMeta { name: "scrollElement", description: "滚动指定的无障碍元素（列表、文本区域等）" },
+                ToolMeta { name: "setElementValue", description: "设置元素的值（如文本框内容、滑块位置等）" },
+            ],
+        },
+
     ]
 }

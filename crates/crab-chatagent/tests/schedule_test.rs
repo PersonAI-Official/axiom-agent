@@ -10,14 +10,14 @@ use serde_json::json;
 
 #[tokio::test]
 async fn test_add_schedule_task_missing_name() {
-    let tool = AddScheduleTaskTool::new(Arc::new(MockScheduleHandler));
+    let tool = AddScheduleTaskTool::new(Arc::new(MockScheduleHandler), "mock-workspace-id".to_string());
     let result = tool.execute(json!({"cronExpression": "0 0 * * *", "taskContent": "task"})).await;
     assert!(!result.success);
 }
 
 #[tokio::test]
 async fn test_add_schedule_task_success() {
-    let tool = AddScheduleTaskTool::new(Arc::new(MockScheduleHandler));
+    let tool = AddScheduleTaskTool::new(Arc::new(MockScheduleHandler), "mock-workspace-id".to_string());
     let result = tool.execute(json!({
         "name": "test task",
         "cronExpression": "0 0 * * *",

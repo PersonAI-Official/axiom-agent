@@ -11,6 +11,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock};
+use tracing;
 
 use crate::context::ChatContextManager;
 use crate::entity::{AiAnswer, AiTextAnswer, AiToolsAnswer};
@@ -59,6 +60,7 @@ impl ServerRemoteChat {
                 enable_function_call: false,
                 enable_json_return: false,
                 enable_thinking: false,
+                max_tokens: None,
                 function_tools: Vec::new(),
                 tmp_function_tools: Vec::new(),
                 event_dispatcher: crate::event::EventDispatcher::new(),
@@ -185,6 +187,21 @@ impl ChatAiModel for ServerRemoteChat {
             }
         };
 
+        // 网关可能以 HTTP 200 返回业务错误 JSON（{"error": ...}），显式识别为失败
+        if let Some(err) = response.get("error") {
+            let error_msg = format!("远程网关返回错误: {}", err);
+            tracing::error!("[send_to_ai/ServerRemote] {}", error_msg);
+            self.base.dispatch_event(&ChatModelEvent::RunError {
+                conversation_id: conversation_id.to_string(),
+                message_id: message_id.clone(),
+                code: 500,
+                message: error_msg.clone(),
+                timestamp: Utc::now(),
+            });
+            self.base.write_chat_log(conversation_id, &body, Some(&response), Some(&error_msg), (None, None, None)).await;
+            return Err(ChatModelError::Remote(error_msg));
+        }
+
         // 解析响应
         let answer = self.base.build_ai_answer_from_response(&response, &raw_json);
         let (input_token, output_token, cached_input_token) = ChatModelBase::extract_tokens(&response);
@@ -214,6 +231,28 @@ impl ChatAiModel for ServerRemoteChat {
 
         // 构建流式请求体
         let body = self.base.build_base_request_body(true).await;
+        if let Some(tools) = body.get("tools") {
+            let tool_names: Vec<String> = tools
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            v.get("function")
+                                .and_then(|f| f.get("name"))
+                                .and_then(|n| n.as_str())
+                                .map(|s| s.to_string())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            tracing::info!(
+                "[send_to_ai_stream/ServerRemote] 请求体 tools 包含 {} 个工具: {:?}",
+                tool_names.len(),
+                tool_names,
+            );
+        } else {
+            tracing::warn!("[send_to_ai_stream/ServerRemote] 请求体中没有 tools 参数!");
+        }
         let raw_json = serde_json::to_string(&body).unwrap_or_default();
 
         // 调用远程网关流式接口
@@ -227,6 +266,7 @@ impl ChatAiModel for ServerRemoteChat {
         let mut input_token: Option<i64> = None;
         let mut output_token: Option<i64> = None;
         let mut cached_input_token: Option<i64> = None;
+        let mut finish_reason: Option<String> = None;
         let mut message_started = false;
         let mut reasoning_started = false;
 
@@ -251,8 +291,23 @@ impl ChatAiModel for ServerRemoteChat {
                 |data: &str| -> crab_serverapi::Result<()> {
                     let chunk_json: Value = match serde_json::from_str(data) {
                         Ok(v) => v,
-                        Err(_) => return Ok(()),
+                        Err(_) => {
+                            let preview: String = data.chars().take(200).collect();
+                            tracing::warn!(
+                                "[send_to_ai_stream/ServerRemote] 忽略无法解析的 SSE 数据块: {}",
+                                preview
+                            );
+                            return Ok(());
+                        }
                     };
+
+                    // 网关会以 HTTP 200 + SSE data 块下发业务错误（如 invalid_parameter_error），
+                    // 不含 choices/delta，必须显式识别，否则错误被静默吞掉、表现为"成功但空响应"
+                    if let Some(err) = chunk_json.get("error") {
+                        let error_msg = format!("远程网关流式返回错误块: {}", err);
+                        tracing::error!("[send_to_ai_stream/ServerRemote] {}", error_msg);
+                        return Err(crab_serverapi::ServerApiError::Other(error_msg));
+                    }
 
                     // 提取 usage
                     if let Some(usage) = chunk_json.get("usage").filter(|v| !v.is_null()) {
@@ -267,6 +322,10 @@ impl ChatAiModel for ServerRemoteChat {
                                     .and_then(|d| d.get("cached_tokens"))
                             })
                             .and_then(|v| v.as_i64());
+                    }
+
+                    if let Some(reason) = chunk_json["choices"][0].get("finish_reason").and_then(|v| v.as_str()) {
+                        finish_reason = Some(reason.to_string());
                     }
 
                     let delta = &chunk_json["choices"][0]["delta"];
@@ -337,6 +396,27 @@ impl ChatAiModel for ServerRemoteChat {
             return Err(ChatModelError::Remote(error_msg));
         }
 
+        // 流正常结束但没有任何有效输出（无内容/推理/工具调用/usage），
+        // 属于网关侧异常断流，必须视为失败而非"成功的空回答"
+        if full_content.is_empty()
+            && full_reasoning.is_empty()
+            && tool_call_accumulator.is_empty()
+            && input_token.is_none()
+            && output_token.is_none()
+        {
+            let error_msg = "远程网关返回空流：未收到任何内容、推理、工具调用或 usage 数据块".to_string();
+            tracing::error!("[send_to_ai_stream/ServerRemote] {}", error_msg);
+            self.base.dispatch_event(&ChatModelEvent::RunError {
+                conversation_id: conversation_id.to_string(),
+                message_id: message_id.clone(),
+                code: 500,
+                message: error_msg.clone(),
+                timestamp: Utc::now(),
+            });
+            self.base.write_chat_log(conversation_id, &body, None, Some(&error_msg), (None, None, None)).await;
+            return Err(ChatModelError::Remote(error_msg));
+        }
+
         // 分发完成事件
         if message_started {
             self.base.dispatch_event(&ChatModelEvent::MessageCompleted {
@@ -352,6 +432,9 @@ impl ChatAiModel for ServerRemoteChat {
                 conversation_id: conversation_id_owned.clone(),
                 message_id: message_id_clone.clone(),
                 content: full_reasoning.clone(),
+                input_token,
+                output_token,
+                cached_input_token,
                 timestamp: Utc::now(),
             });
         }
@@ -381,6 +464,7 @@ impl ChatAiModel for ServerRemoteChat {
                 input_token,
                 output_token,
                 cached_input_token,
+                finish_reason,
             })
         } else {
             AiAnswer::Text(AiTextAnswer {
@@ -389,6 +473,7 @@ impl ChatAiModel for ServerRemoteChat {
                 input_token,
                 output_token,
                 cached_input_token,
+                finish_reason,
             })
         };
 

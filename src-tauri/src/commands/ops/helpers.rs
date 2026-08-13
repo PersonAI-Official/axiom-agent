@@ -47,6 +47,7 @@ pub async fn write_back_test_result(
 /// 智能体身份由常量 [`OPS_AGENT_ID`] / [`OPS_AGENT_NAME`] 表达（ai_agent 表已移除）。
 /// 初始化内容：创建工作空间目录；system_config 的 `workspacePath` 为空时写入该路径；
 /// `soulContent` 为空时读 resources/ai/ops/soul.txt 写入 system_config。
+/// （与 `agent_init::initialize_agent` 的步骤 1~2 同语义，均为幂等回填）
 pub(crate) async fn ensure_ops_assistant(state: &AppState) -> Result<OpsAgentInfoVo, AppError> {
     use crate::constants::{OPS_AGENT_ID, OPS_AGENT_NAME};
 
@@ -56,7 +57,19 @@ pub(crate) async fn ensure_ops_assistant(state: &AppState) -> Result<OpsAgentInf
         std::fs::create_dir_all(state.data_dir.join("chatLog"))?;
     }
 
-    crate::service::agent::ensure_agent_default_configs(state).await?;
+    // workspacePath 为空时回填默认工作空间目录
+    let workspace_path = state
+        .get_config_value("workspacePath")
+        .await
+        .unwrap_or_default();
+    if workspace_path.trim().is_empty() {
+        crate::commands::agent_config::upsert_agent_config(
+            state,
+            "workspacePath",
+            &workspace_dir.to_string_lossy(),
+        )
+        .await?;
+    }
 
     let soul_empty = state
         .get_config_value("soulContent")
@@ -67,7 +80,7 @@ pub(crate) async fn ensure_ops_assistant(state: &AppState) -> Result<OpsAgentInf
         let soul_path = state.resource_dir.join("ai").join("ops").join("soul.txt");
         if let Ok(default_soul) = std::fs::read_to_string(&soul_path) {
             if !default_soul.trim().is_empty() {
-                crate::commands::agent_config::upsert_system_config(state, "soulContent", &default_soul).await?;
+                crate::commands::agent_config::upsert_agent_config(state, "soulContent", &default_soul).await?;
             }
         }
     }
@@ -102,7 +115,7 @@ pub async fn generate_quest_title(
     }
 
     let config = stream_chat::build_chat_ai_model_config(
-        &model_vendor, &model_name, &model_url, &system_api_key, config_mapper,
+        &model_vendor, &model_name, &model_url, &system_api_key, "", config_mapper,
     ).await;
 
     let mut ctx = ChatContextManager::new();

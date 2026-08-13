@@ -2,27 +2,32 @@
 //!
 //! 对应 Java `POST /api/chat/agui/stream` SSE 端点，
 //! 入口命令在 `chat.rs` 中，本模块负责构建并运行智能体的业务逻辑。
+//!
+//! 单运维智能体收敛后：agentId/workspaceId 恒为 default，
+//! 工作空间绝对路径与 apiKey/工具权限/soulContent 均从 system_config 读取。
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
-use crate::config::handler_context::{MemoryGraphExtras, SkillExtras, TauriHandlerContextBuilder};
+use crate::config::handler_context::{MemoryGraphExtras, TauriHandlerContextBuilder};
 use crate::config::chat_agent_registry::ChatAgentHolder;
-use crate::config::{AgentRunData, AppState};
+use crate::config::{AgentRunData, AppState, DEFAULT_AGENT_ID, DEFAULT_WORKSPACE_ID};
 
 use crab_chatagent::tools::{ToolBuildContext, build_tool_categories};
-use crab_chatagent::{AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOptionBuilder, ChatAgentRuntime, PersonAgentEngineBuilder, SubAgentChatRouter, SubAgentManagerDefault};
-use crab_chatagent::handler::{EmbeddingProvider, SubAgentChatHandler};
+use crab_chatagent::{AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOptionBuilder, ChatAgentRuntime, HandlerContext, PersonAgentEngineBuilder, MAIN_AGENT_DEFAULT_VISIBLE_TOOLS};
+use crab_chatagent::handler::EmbeddingProvider;
 use crab_chatmodel::ChatAiModelConfig;
 use crab_chatmodel::ChatContextManager;
 use crab_reactmodel::ToolPermissionType;
 
 use super::ChatRequest;
 use crate::commands::agent_init::{self, AgentInitContext, TauriEmbeddingProvider, build_embedding_model};
+use crab_chatagent::{SubAgentChatRouter, SubAgentManagerDefault};
+use crab_chatagent::handler::SubAgentChatHandler;
 
 /// AGUI 协议流式对话业务处理
 ///
@@ -33,13 +38,20 @@ pub async fn handle_stream_chat(
     state: &AppState,
     req: ChatRequest,
 ) -> Result<(), crate::error::AppError> {
-    if req.agent_id.is_empty() {
-        return Err(crate::error::AppError::Validation("agentId不能为空".into()));
-    }
+    let run_data = state.extract_run_data();
+    run_chat_in_background(app, run_data, req).await
+}
+
+/// 校验 + 并发占位 + spawn 后台任务运行智能体（供 IPC 命令与定时任务触发复用）
+pub async fn run_chat_in_background(
+    app: tauri::AppHandle,
+    run_data: AgentRunData,
+    req: ChatRequest,
+) -> Result<(), crate::error::AppError> {
     if req.quest_id.is_empty() {
         return Err(crate::error::AppError::Validation("questId不能为空".into()));
     }
-    if req.content.is_empty() && req.files.as_ref().map(|f| f.is_empty()).unwrap_or(true) {
+    if req.content.is_empty() {
         return Err(crate::error::AppError::Validation("content不能为空".into()));
     }
 
@@ -47,19 +59,16 @@ pub async fn handle_stream_chat(
     // 锁顺序固定为 chat_stop_flags → chat_agent_registry，不得反向获取
     let stop_flag = Arc::new(AtomicBool::new(false));
     {
-        let mut flags = state.chat_stop_flags.lock().await;
-        if flags.contains_key(&req.quest_id) || state.chat_agent_registry.is_running(&req.quest_id).await {
+        let mut flags = run_data.chat_stop_flags.lock().await;
+        if flags.contains_key(&req.quest_id) || run_data.chat_agent_registry.is_running(&req.quest_id).await {
             return Err(crate::error::AppError::Business("智能体正在运行中，请等待完成或停止后再试".into()));
         }
         flags.insert(req.quest_id.clone(), stop_flag.clone());
     }
 
-    let agent_id = req.agent_id.clone();
+    let agent_id = DEFAULT_AGENT_ID.to_string();
     let quest_id = req.quest_id.clone();
     let app_clone = app.clone();
-
-    // 在 spawn 前提取所有需要的 owned 数据
-    let run_data = state.extract_run_data();
 
     // 在后台 tokio task 中构建并运行 ChatAgent
     tokio::spawn(async move {
@@ -90,7 +99,6 @@ pub async fn handle_stream_chat(
         // - askUser 暂停：保留在注册表（is_awaiting_user_input=true），
         //   answer_ask_user 会创建新 agent 覆盖旧值（无状态恢复）
         // - 权限确认暂停：保留在注册表，供 confirm_tool_execution 有状态恢复
-        // - 挂起退出（委派即挂起）：对象销毁即注销，等待无状态重建续跑
         // - 正常完成：注销
         if let Some(agent) = run_data.chat_agent_registry.get(&quest_id).await {
             if !agent.is_awaiting_user_input() {
@@ -104,13 +112,65 @@ pub async fn handle_stream_chat(
     Ok(())
 }
 
+/// 定时任务触发的智能体执行
+///
+/// 由调度引擎回调调用（同步上下文，内部 spawn 异步任务）：
+/// 1. 为本次执行创建新 quest（即执行记录，任务自带 quest_id 时复用）
+/// 2. 组装包含任务 ID/名称/描述/Cron 表达式的触发内容，运行智能体
+pub fn trigger_schedule_task(
+    app: tauri::AppHandle,
+    run_data: AgentRunData,
+    task: crab_chatagent::ScheduleTask,
+) {
+    tokio::spawn(async move {
+        // 1. quest：任务自带则复用，否则为本次执行创建新 quest（执行记录）
+        let quest_id = if !task.quest_id.is_empty() {
+            task.quest_id.clone()
+        } else {
+            let quest_name = format!(
+                "定时任务：{} {}",
+                task.name,
+                chrono::Local::now().format("%Y-%m-%d %H:%M")
+            );
+            let po = crab_storage::QuestInfoPo {
+                id: uuid::Uuid::new_v4().to_string().replace('-', ""),
+                name: quest_name,
+                create_time: Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
+            };
+            let quest_id = po.id.clone();
+            if let Err(e) = run_data.quest_info_mapper.insert(&po).await {
+                tracing::warn!("[schedule] 创建执行 quest 失败: {}，跳过定时任务 {}", e, task.id);
+                return;
+            }
+            quest_id
+        };
+
+        // 2. 组装触发内容（标明来源定时任务的 ID、名称、描述、表达式）
+        let description = if task.description.is_empty() { "无" } else { task.description.as_str() };
+        let content = format!(
+            "【定时任务触发】\n任务ID：{}\n任务名称：{}\n任务描述：{}\nCron表达式：{}\n\n任务内容：\n{}",
+            task.id, task.name, description, task.cron, task.task_content
+        );
+
+        let req = ChatRequest {
+            content,
+            files: None,
+            quest_id,
+        };
+
+        if let Err(e) = run_chat_in_background(app, run_data, req).await {
+            tracing::warn!("[schedule] 定时任务 {} 触发智能体失败: {}", task.id, e);
+        }
+    });
+}
+
 /// 构建并运行 ChatAgent
 async fn build_and_run_agent(
     app: tauri::AppHandle,
     data: &AgentRunData,
     req: &ChatRequest,
 ) -> Result<(), String> {
-    let agent_id = &req.agent_id;
+    let agent_id = DEFAULT_AGENT_ID;
 
     // 1-8 + 13（runtime）：构建 ChatAgent + Runtime（不执行 initialize_agent）
     let (chat_agent, runtime, conversation_id) =
@@ -119,11 +179,10 @@ async fn build_and_run_agent(
     // 9. 构建 EmbeddingModel（用于图谱节点向量生成）
     let embedding_model = build_embedding_model(&data.system_config_mapper).await;
 
-    // 10. 首次启动初始化（图谱固定节点 + 默认配置补全）
+    // 10. 首次启动初始化（图谱 + 内置技能 + 默认配置回填）
     let init_ctx = AgentInitContext {
-        agent_id: agent_id.to_string(),
-        system_config_mapper: data.system_config_mapper.clone(),
         app_metadata_mapper: data.app_metadata_mapper.clone(),
+        system_config_mapper: data.system_config_mapper.clone(),
         kg_entities_mapper: data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: data.kg_relations_mapper.clone(),
@@ -139,7 +198,7 @@ async fn build_and_run_agent(
         req.quest_id.clone(),
         ChatAgentHolder {
             agent: chat_agent.clone(),
-            agent_id: agent_id.clone(),
+            agent_id: agent_id.to_string(),
             conversation_id: conversation_id.clone(),
             sub_agent_manager: runtime.sub_agent_manager(),
         },
@@ -233,7 +292,7 @@ async fn load_bound_servers_prompt(data: &AgentRunData, quest_id: &str) -> Optio
 /// 参数：
 /// - `context_manager`：可选的初始上下文管理器（无状态恢复路径注入重建后的上下文）
 /// - `conversation_id_override`：可选的 conversation_id（无状态恢复路径需保持原 id）
-/// - `extra_handler`：可选的额外 AGUI 事件回调（移动端中继入口用于上行事件）
+/// - `extra_handler`：可选的额外 AGUI 事件回调（渠道入口用于转发事件到 IM 渠道）
 ///
 /// 返回：(chat_agent, runtime, conversation_id)
 pub async fn build_chat_agent_only(
@@ -244,8 +303,8 @@ pub async fn build_chat_agent_only(
     conversation_id_override: Option<&str>,
     extra_handler: Option<AguiEventHandler>,
 ) -> Result<(Arc<ChatAgent>, ChatAgentRuntime, String), String> {
-    let agent_id = &req.agent_id;
-    let workspace_id = &req.workspace_id;
+    let agent_id = DEFAULT_AGENT_ID;
+    let workspace_id = DEFAULT_WORKSPACE_ID;
     let quest_id = &req.quest_id;
 
     // 1. 读取模型配置
@@ -254,27 +313,11 @@ pub async fn build_chat_agent_only(
     let model_name = get_config_value(&data.system_config_mapper, "modelName").await.unwrap_or_default();
     let system_api_key = get_config_value(&data.system_config_mapper, "apiKey").await.unwrap_or_default();
 
-    // workspace_id 为空时通过 quest_id 查 quest_info 表补全；仍为空则回退到默认工作空间常量
-    let workspace_id = if workspace_id.is_empty() && !quest_id.is_empty() {
-        data.quest_info_mapper
-            .get_by_id(quest_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|q| q.workspace_id)
-            .filter(|id| !id.is_empty())
-            .unwrap_or_else(|| crate::constants::OPS_WORKSPACE_ID.to_string())
-    } else if workspace_id.is_empty() {
-        crate::constants::OPS_WORKSPACE_ID.to_string()
-    } else {
-        workspace_id.clone()
-    };
-
-    // 工作空间路径：单工作空间，读取 system_config 的 workspacePath
+    // 工作空间绝对路径：从 system_config.workspacePath 读取
     let workspace = get_config_value(&data.system_config_mapper, "workspacePath")
         .await
         .filter(|p| !p.is_empty())
-        .ok_or_else(|| "工作空间路径未配置（system_config.workspacePath 为空）".to_string())?;
+        .ok_or_else(|| "工作空间未配置（system_config.workspacePath 为空）".to_string())?;
 
     if model_name.is_empty() {
         return Err("AI 模型未配置，请先在系统配置中设置 modelName".to_string());
@@ -283,7 +326,7 @@ pub async fn build_chat_agent_only(
     // 构建 ChatAiModelConfig
     let chat_ai_model_config = build_chat_ai_model_config(
         &model_vendor, &model_name, &model_url,
-        &system_api_key,
+        &system_api_key, "",
         &data.system_config_mapper,
     ).await;
 
@@ -296,14 +339,21 @@ pub async fn build_chat_agent_only(
         }
     }
 
-    // 2. 工具权限配置（ai_agent_config 表已移除，写死默认值）
-    let permissions_map = read_tool_permissions();
+    // 2. 读取工具权限配置（system_config.toolPermissions）
+    let permissions_map = read_tool_permissions(&data.system_config_mapper).await;
+    let tool_permissions = raw_tool_permissions(&permissions_map);
 
     // 3. 构建 HandlerContext
     let conversation_id = match conversation_id_override {
         Some(cid) => cid.to_string(),
         None => uuid::Uuid::new_v4().to_string().replace('-', ""),
     };
+
+    // 读取服务端授权信息（用于 searchWeb）
+    let server_url = get_config_value(&data.system_config_mapper, "serverurl").await.unwrap_or_default();
+    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken").await.unwrap_or_default();
+    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
+    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
 
     // 构建 EmbeddingModel（图谱节点写入向量 + 查询向量）
     let embedding_model = build_embedding_model(&data.system_config_mapper).await.map(Arc::new);
@@ -312,21 +362,29 @@ pub async fn build_chat_agent_only(
         .map(|m| Arc::new(TauriEmbeddingProvider::new(m)) as Arc<dyn EmbeddingProvider>);
 
     let handler_context = TauriHandlerContextBuilder::new(
-        agent_id.clone(),
-        workspace_id.clone(),
+        agent_id.to_string(),
+        workspace_id.to_string(),
         quest_id.clone(),
     )
     .data_dir(data.data_dir.to_string_lossy().to_string())
     .workspace(&workspace)
+    .conversation_id(&conversation_id)
     .permission_map(permissions_map.clone())
+    .sub_agent_store(data.sub_agent_store.clone())
+    .schedule_engine(data.schedule_engine.clone())
+    .mcp_handler(data.mcp_runtime.clone(), data.mcp_server_mapper.clone())
+    .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone())
+    .search_client(server_url.clone(), server_token.clone(), server_client_id.clone(), server_public_key.clone())
+    .network_handlers()
+    .skill_repo_client(server_url.clone(), server_token.clone())
+    .multimedia_handler(server_url.clone(), server_token.clone(), server_client_id.clone())
+    .agent_site_handler(server_url, server_token, server_client_id, server_public_key)
+    .resource_dir(data.resource_dir.clone())
     .memory_graph_extras(MemoryGraphExtras {
         entities_vec_mapper: data.entities_vec_mapper.clone(),
         app_metadata_mapper: data.app_metadata_mapper.clone(),
         embedding_model: embedding_model.clone(),
-    })
-    .skill_extras(SkillExtras {
-        app_metadata_mapper: data.app_metadata_mapper.clone(),
-        embedding_model: embedding_model.clone(),
+        skill_vec_mapper: Some(data.skill_vec_mapper.clone()),
     })
     .with_mappers(
         data.kg_entities_mapper.clone(),
@@ -336,18 +394,21 @@ pub async fn build_chat_agent_only(
         data.event_record_mapper.clone(),
         data.short_term_memory_mapper.clone(),
         data.schedule_task_mapper.clone(),
-        data.sub_agent_mapper.clone(),
-        data.system_config_mapper.clone(),
+        data.todo_item_mapper.clone(),
         data.skill_mapper.clone(),
         data.skill_resource_mapper.clone(),
-        data.skill_vec_mapper.clone(),
+        data.secret_key_mapper.clone(),
+        data.script_exec_record_mapper.clone(),
+        data.system_config_mapper.clone(),
+        data.shell_session_pool.clone(),
+        data.channel_runtime.clone(),
     )
     .build();
 
-    // 4. 构建 AGUI 事件处理器（同时 emit 到前端 + 写入 {data_dir}/chatEvent/{quest_id}/{conversation_id}.log）
+    // 4. 构建 AGUI 事件处理器（同时 emit 到前端 + 写入 {data_dir}/chatEvent/{timestamp}_{quest_id}/{conversation_id}.log）
     // 事件日志文件仅在开发（debug）构建中写入，生产环境不落盘
     let chat_event_file: Option<Arc<Mutex<std::fs::File>>> = if cfg!(debug_assertions) {
-        let chat_event_dir = data.data_dir.join("chatEvent").join(quest_id);
+        let chat_event_dir = crab_chatagent::util::quest_log_dir(&data.data_dir.to_string_lossy(), "chatEvent", quest_id);
         let chat_event_path = chat_event_dir.join(format!("{}.log", conversation_id));
         match std::fs::create_dir_all(&chat_event_dir)
             .and_then(|_| OpenOptions::new().create(true).append(true).open(&chat_event_path))
@@ -369,7 +430,18 @@ pub async fn build_chat_agent_only(
     let agui_event_handler: AguiEventHandler = Arc::new(move |event: AguiEvent| {
         let _ = app_for_handler.emit("agui-event", &event);
         if let Some(file_arc) = &chat_event_file {
-            if let Ok(json) = serde_json::to_string(&event) {
+            if let Ok(mut json) = serde_json::to_value(&event) {
+                // 日志中的时间戳转为本地时间"年-月-日 时:分:秒"，便于阅读
+                if let Some(obj) = json.as_object_mut() {
+                    if obj.contains_key("timestamp") {
+                        let local_ts = event
+                            .timestamp()
+                            .with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M:%S")
+                            .to_string();
+                        obj.insert("timestamp".to_string(), serde_json::Value::String(local_ts));
+                    }
+                }
                 if let Ok(mut f) = file_arc.lock() {
                     let _ = writeln!(f, "{}", json);
                 }
@@ -382,35 +454,43 @@ pub async fn build_chat_agent_only(
 
     // 5. 构建工具分类（委派路由器先注入，子智能体管理器构建完成后晚绑定）
     let sub_agent_router = Arc::new(SubAgentChatRouter::new());
-    // 单智能体即内置「运维助手」，始终挂载 6 个运维工具分类（§5.2.7）
-    let is_ops_agent = agent_id == crate::constants::OPS_AGENT_ID;
-    let ops_handlers = if is_ops_agent {
-        Some(data.ops_handlers.clone())
-    } else {
-        None
-    };
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
-        workspace_id: workspace_id.clone(),
+        workspace_id: workspace_id.to_string(),
+        local_tool_exec_handler: handler_context.tool_local_exec_handler_arc(),
+        multi_channel_handler: handler_context.multi_channel_handler_arc(),
         schedule_handler: handler_context.schedule_handler_arc(),
         sub_agent_handler: handler_context.sub_agent_handler_arc(),
+        sub_agent_chat_handler: Some(sub_agent_router.clone()),
+        skill_handler: handler_context.skill_handler_arc(),
         memory_graph_handler: handler_context.memory_graph_handler_arc(),
         memory_ori_handler: Some(handler_context.memory_ori_handler_arc()),
-        sub_agent_chat_handler: Some(sub_agent_router.clone()),
+        todo_handler: handler_context.todo_handler_arc(),
+        search_client: handler_context.search_client_arc(),
+        http_handler: handler_context.http_handler_arc(),
+        web_fetch_handler: handler_context.web_fetch_handler_arc(),
         embedding_provider: embedding_provider.clone(),
-        ops_server_handler: ops_handlers.as_ref().map(|h| h.server_handler()),
-        ops_monitor_handler: ops_handlers.as_ref().map(|h| h.monitor_handler()),
-        ops_exec_handler: ops_handlers.as_ref().map(|h| h.exec_handler()),
-        ops_file_handler: ops_handlers.as_ref().map(|h| h.file_handler()),
-        ops_backup_handler: ops_handlers.as_ref().map(|h| h.backup_handler()),
-        local_exec_handler: ops_handlers.as_ref().map(|h| h.local_exec_handler()),
-        local_file_handler: ops_handlers.as_ref().map(|h| h.local_file_handler()),
-        skill_handler: Some(handler_context.skill_handler_arc()),
+        mcp_handler: handler_context.mcp_handler(),
+        mcp_server_config_handler: handler_context.mcp_server_config_handler_arc(),
+        skin_manager: Some(data.skin_manager.clone()),
+        skin_event_handler: Some(Arc::new(crate::handler::skin_event::TauriSkinEventHandler::new(app.clone()))),
+        computer_use_handler: data.computer_use_handler.clone(),
+        file_backup_handler: handler_context.file_backup_handler_arc(),
+        multimedia_handler: handler_context.multimedia_handler_arc(),
+        agent_site_handler: handler_context.agent_site_handler_arc(),
+        chat_ai_model_config: Some(chat_ai_model_config.clone()),
+        // 单智能体即内置「运维助手」，始终挂载 5 个运维工具分类（§5.2.7）
+        ops_server_handler: Some(data.ops_handlers.server_handler()),
+        ops_monitor_handler: Some(data.ops_handlers.monitor_handler()),
+        ops_exec_handler: Some(data.ops_handlers.exec_handler()),
+        ops_file_handler: Some(data.ops_handlers.file_handler()),
+        ops_backup_handler: Some(data.ops_handlers.backup_handler()),
         permission_map: permissions_map,
+        tool_permissions,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 
-    // 6. 创建子智能体管理器（传入工具分类），并绑定委派路由器
+    // 5.5 创建子智能体管理器（传入工具分类），并绑定委派路由器
     let sub_agent_manager = Arc::new(SubAgentManagerDefault::new(
         &chat_ai_model_config,
         handler_context.clone(),
@@ -425,16 +505,12 @@ pub async fn build_chat_agent_only(
     let completion_handler: crab_reactmodel::DelegateCompletionHandler = {
         let app_for_completion = app.clone();
         let run_data_for_completion = data.clone();
-        let agent_id_for_completion = agent_id.clone();
         let quest_id_for_completion = quest_id.clone();
-        let workspace_id_for_completion = workspace_id.clone();
         Arc::new(move |completion: crab_reactmodel::DelegateCompletion| {
             super::resume::handle_delegate_completion(
                 app_for_completion.clone(),
                 run_data_for_completion.clone(),
-                agent_id_for_completion.clone(),
                 quest_id_for_completion.clone(),
-                Some(workspace_id_for_completion.clone()),
                 completion,
             );
         })
@@ -449,7 +525,7 @@ pub async fn build_chat_agent_only(
         }
     }
 
-    // 7. 构建 ChatAgentOption（会话窗口与循环参数从系统配置读取，缺省或非法时使用默认值）
+    // 6. 构建 ChatAgentOption（会话窗口与循环参数从系统配置读取，缺省或非法时使用默认值）
     let read_usize_config = async |key: &str| -> Option<usize> {
         get_config_value(&data.system_config_mapper, key)
             .await
@@ -457,12 +533,12 @@ pub async fn build_chat_agent_only(
             .filter(|&v| v > 0)
     };
     let mut option_builder = ChatAgentOptionBuilder::new()
-        .agent_id(agent_id.clone())
+        .agent_id(agent_id.to_string())
         .workspace(&workspace)
         .data_dir(data.data_dir.to_string_lossy().to_string())
         .agent_base_url("http://localhost".to_string())
         .agent_apikey(if !system_api_key.is_empty() { system_api_key.clone() } else if model_vendor.eq_ignore_ascii_case("server_remote") { "server_remote".to_string() } else { String::new() })
-        .workspace_id(workspace_id.clone())
+        .workspace_id(workspace_id.to_string())
         .quest_id(quest_id.clone());
     if let Some(v) = read_usize_config("reactMaxIterations").await {
         option_builder = option_builder.react_max_iterations(v);
@@ -483,13 +559,19 @@ pub async fn build_chat_agent_only(
         .build()
         .map_err(|e| format!("构建智能体配置失败: {}", e))?;
 
-    // 8. 构建 ChatAgent（可选注入 context_manager）
+    // 7. 构建 ChatAgent（可选注入 context_manager）
     let mut builder = PersonAgentEngineBuilder::new()
         .handler_context(handler_context.clone() as Arc<dyn crab_chatagent::HandlerContext>)
         .chat_agent_option(chat_agent_option.clone())
         .chat_ai_model_config(chat_ai_model_config.clone())
         .tools(tool_map)
         .tool_categories(tool_categories.clone())
+        .default_visible_tool_names(
+            MAIN_AGENT_DEFAULT_VISIBLE_TOOLS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        )
         .agui_event_handler(agui_event_handler.clone())
         // 委派即挂起：callSubAgent 进入 Delegate 组，派生独立任务后主智能体挂起退出；
         // 派生前经路由器校验目标存在且可委派（校验失败同步执行、不挂起）
@@ -509,7 +591,6 @@ pub async fn build_chat_agent_only(
         ));
     }
     builder = builder.delegate_completion_handler(completion_handler);
-    builder = builder.skill_handler(handler_context.skill_handler_arc());
     if let Some(provider) = embedding_provider {
         builder = builder.embedding_provider(provider);
     }
@@ -526,7 +607,7 @@ pub async fn build_chat_agent_only(
 
     let chat_agent = Arc::new(chat_agent);
 
-    // 13. 构建 ChatAgentRuntime（不运行）
+    // 8. 构建 ChatAgentRuntime（不运行）
     let runtime = ChatAgentRuntime::new(
         handler_context,
         Some(sub_agent_manager),
@@ -541,6 +622,7 @@ pub async fn build_chat_ai_model_config(
     model_name: &str,
     model_url: &str,
     system_api_key: &str,
+    agent_api_key: &str,
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
 ) -> ChatAiModelConfig {
     let use_server_remote = model_vendor.eq_ignore_ascii_case("server_remote");
@@ -551,8 +633,8 @@ pub async fn build_chat_ai_model_config(
         };
         let client_id_val = get_config_value(system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
         let public_key = get_config_value(system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
-        // server_remote 模式下使用 serverUrl 作为模型地址（对齐 Java 的 serverAuthBaseUrl）
-        let server_url = get_config_value(system_config_mapper, "serverUrl").await.unwrap_or_default();
+        // server_remote 模式下使用 serverurl 作为模型地址（对齐 Java 的 serverAuthBaseUrl）
+        let server_url = get_config_value(system_config_mapper, "serverurl").await.unwrap_or_default();
         let effective_url = if !model_url.is_empty() { model_url.to_string() } else { server_url };
         ChatAiModelConfig {
             vendor: Some(model_vendor.to_string()),
@@ -565,7 +647,7 @@ pub async fn build_chat_ai_model_config(
             multimodal: Some(true),
         }
     } else {
-        let api_key = system_api_key;
+        let api_key = if !agent_api_key.is_empty() { agent_api_key } else { system_api_key };
         let multimodal = get_config_value(system_config_mapper, "modelMultimodal")
             .await
             .map(|v| v.eq_ignore_ascii_case("true"))
@@ -596,12 +678,47 @@ fn is_image_file(file_name: &str, file_type: Option<&str>) -> bool {
         .any(|ext| name.ends_with(&format!(".{}", ext)))
 }
 
-/// 工具权限配置（ai_agent_config 表已移除，写死默认）
-///
-/// 默认语义：空配置时引擎默认生效；`restoreFileBackup` 固定为 `Run`。
-pub fn read_tool_permissions() -> HashMap<String, ToolPermissionType> {
-    let mut map = HashMap::new();
-    map.insert("restoreFileBackup".to_string(), ToolPermissionType::Run);
+/// 由解析后的权限 Map 推导原始配置值 Map（toolName → "ALLOW"/"ASK"/"DENY"）
+pub fn raw_tool_permissions(map: &HashMap<String, ToolPermissionType>) -> HashMap<String, String> {
+    map.iter()
+        .map(|(k, v)| {
+            let raw = match v {
+                ToolPermissionType::Run => "ALLOW",
+                ToolPermissionType::Ask => "ASK",
+                ToolPermissionType::No => "DENY",
+            };
+            (k.clone(), raw.to_string())
+        })
+        .collect()
+}
+
+/// 读取工具权限配置（system_config.toolPermissions）
+pub async fn read_tool_permissions(
+    system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+) -> HashMap<String, ToolPermissionType> {
+    let permissions_str = get_config_value(system_config_mapper, "toolPermissions")
+        .await
+        .unwrap_or_else(|| "{}".into());
+    let mut map: HashMap<String, ToolPermissionType> = serde_json::from_str::<serde_json::Value>(&permissions_str)
+        .unwrap_or_default()
+        .as_object()
+        .unwrap_or(&serde_json::Map::new())
+        .iter()
+        .filter_map(|(k, v)| {
+            v.as_str().map(|s| {
+                // 兼容前端词表 run/ask/no 与旧词表 allow/ask/deny，未知值按无权限兜底
+                let perm = match s.to_uppercase().as_str() {
+                    "ALLOW" | "RUN" => ToolPermissionType::Run,
+                    "ASK" => ToolPermissionType::Ask,
+                    _ => ToolPermissionType::No,
+                };
+                (k.clone(), perm)
+            })
+        })
+        .collect();
+    // 恢复备份默认自动执行（恢复前会再备份一次，可二次撤销；用户显式配置则覆盖该默认值）
+    map.entry("restoreFileBackup".to_string())
+        .or_insert(ToolPermissionType::Run);
     map
 }
 
@@ -613,4 +730,3 @@ pub async fn get_config_value(
     mapper.select_by_key(key).await.ok().flatten()
         .and_then(|po| po.config_value)
 }
-

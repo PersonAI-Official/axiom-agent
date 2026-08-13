@@ -1,8 +1,8 @@
-//! 运维模式 6 个 Handler 的 src-tauri 侧实现（阶段 4b1）
+//! 运维模式 5 个 Handler 的 src-tauri 侧实现（阶段 4b1）
 //!
 //! 对应设计文档: `docs/2026-07-29-服务器运维模式实施方案.md` §4.4 / §4.5 / §4.6 / §5.2
 //!
-//! 实现 crab-chatagent `handler::ops` 的六个 trait：
+//! 实现 crab-chatagent `handler::ops` 的五个 trait：
 //! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证直存 ops_server.credential + 审计）
 //! - [`TauriOpsMonitorHandler`]   监控告警（查询只读；reportAlert 落库告警并触发联动排查）
 //! - [`TauriOpsExecHandler`]      远程执行（风险分级 → 人工确认 → SSH 执行 → 审计）
@@ -19,7 +19,6 @@ pub mod monitor_handler;
 pub mod exec_handler;
 pub mod file_handler;
 pub mod backup_handler;
-pub mod local_handler;
 
 pub use shared::*;
 pub use utils::*;
@@ -28,7 +27,6 @@ pub use monitor_handler::*;
 pub use exec_handler::*;
 pub use file_handler::*;
 pub use backup_handler::*;
-pub use local_handler::*;
 
 // Re-export block_on_async from parent module so sub-modules can use `super::block_on_async`
 pub(crate) use super::block_on_async;
@@ -37,8 +35,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crab_chatagent::handler::{
-    LocalExecHandler, LocalFileHandler, OpsBackupHandler, OpsExecHandler,
-    OpsFileHandler, OpsMonitorHandler, OpsServerHandler,
+    OpsBackupHandler, OpsExecHandler, OpsFileHandler, OpsMonitorHandler, OpsServerHandler,
 };
 
 #[cfg(test)]
@@ -53,8 +50,6 @@ pub struct OpsHandlers {
     exec: Arc<TauriOpsExecHandler>,
     file: Arc<TauriOpsFileHandler>,
     backup: Arc<TauriOpsBackupHandler>,
-    local_exec: Arc<TauriLocalExecHandler>,
-    local_file: Arc<TauriLocalFileHandler>,
 }
 
 impl OpsHandlers {
@@ -65,8 +60,6 @@ impl OpsHandlers {
             exec: Arc::new(TauriOpsExecHandler::new(deps.clone())),
             file: Arc::new(TauriOpsFileHandler::new(deps.clone())),
             backup: Arc::new(TauriOpsBackupHandler::new(deps.clone())),
-            local_exec: Arc::new(TauriLocalExecHandler::new(deps.clone())),
-            local_file: Arc::new(TauriLocalFileHandler::new(deps.clone())),
             deps,
         }
     }
@@ -113,14 +106,6 @@ impl OpsHandlers {
 
     pub fn backup_handler(&self) -> Arc<dyn OpsBackupHandler> {
         self.backup.clone()
-    }
-
-    pub fn local_exec_handler(&self) -> Arc<dyn LocalExecHandler> {
-        self.local_exec.clone()
-    }
-
-    pub fn local_file_handler(&self) -> Arc<dyn LocalFileHandler> {
-        self.local_file.clone()
     }
 
     /// 页面直连恢复（阶段 7 `ops_backup_restore` 命令）：跳过确认流，仍保留再备份与审计

@@ -76,12 +76,14 @@ pub trait ScheduleHandler: Send + Sync {
 /// 对应 Java: `ScheduleHandler.ScheduleTaskSaveDto`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleTaskSaveDto {
-    /// 任务名称；None 表示不修改
-    pub name: Option<String>,
-    /// Cron 表达式；None 表示不修改
-    pub cron_expression: Option<String>,
-    /// 任务内容；None 表示不修改
-    pub task_content: Option<String>,
+    /// 任务名称
+    pub name: String,
+    /// Cron 表达式
+    pub cron_expression: String,
+    /// 任务内容
+    pub task_content: String,
+    /// 工作空间 ID（创建任务时所在的工作空间，触发时往该工作空间发送消息）
+    pub workspace_id: String,
 }
 
 /// 定时任务视图 VO

@@ -202,7 +202,8 @@ mod tests {
             `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
             `analysis` TEXT,
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `resolved_at` DATETIME
         );
     "#;
 

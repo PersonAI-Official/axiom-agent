@@ -16,7 +16,7 @@ use crate::error::{AppError, Res};
 #[serde(rename_all = "camelCase")]
 pub struct CreateNotifyChannelRequest {
     pub name: String,
-    /// desktop / webhook / email / relay
+    /// desktop / webhook / email
     pub channel_type: String,
     /// JSON 配置字符串（按 channel_type 解释）
     pub config: Option<String>,
@@ -43,7 +43,7 @@ pub struct UpdateNotifyChannelRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestNotifyChannelRequest {
-    /// 渠道类型（desktop / webhook / email / relay）
+    /// 渠道类型（desktop / webhook / email）
     pub channel_type: String,
     /// JSON 配置字符串（使用前端表单当前值，不落库）
     pub config: Option<String>,
@@ -74,10 +74,10 @@ pub async fn ops_notify_channel_create(
     let channel_type = req.channel_type.trim().to_string();
     if !matches!(
         channel_type.as_str(),
-        "desktop" | "webhook" | "email" | "relay"
+        "desktop" | "webhook" | "email"
     ) {
         return Err(AppError::Business(format!(
-            "未知渠道类型: {channel_type}（仅支持 desktop/webhook/email/relay）"
+            "未知渠道类型: {channel_type}（仅支持 desktop/webhook/email）"
         )));
     }
     if let Some(config) = &req.config {

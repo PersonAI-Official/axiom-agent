@@ -19,7 +19,6 @@ use crate::entity::{AiAnswer, AiTextAnswer, AiToolsAnswer};
 use crate::event::ChatModelEvent;
 use crate::model::{ChatAiModel, ChatModelBase, ChatModelError, ChatResult};
 use crate::tool::FunctionTool;
-use crate::vendors::common::chat_completions_url;
 
 /// OpenAI 标准对话模型
 ///
@@ -54,6 +53,7 @@ impl OpenChatAiChat {
                 enable_function_call: false,
                 enable_json_return: false,
                 enable_thinking: false,
+                max_tokens: None,
                 function_tools: Vec::new(),
                 tmp_function_tools: Vec::new(),
                 event_dispatcher: crate::event::EventDispatcher::new(),
@@ -127,7 +127,7 @@ impl ChatAiModel for OpenChatAiChat {
         // 3. 发送 POST 请求
         let response = self
             .http_client
-            .post(&chat_completions_url(&self.base.llm_url))
+            .post(&self.base.llm_url)
             .header("Content-Type", "application/json")
             .header("Authorization", format!("Bearer {}", self.base.api_key))
             .body(body_str.clone())
@@ -153,7 +153,9 @@ impl ChatAiModel for OpenChatAiChat {
         }
 
         // 4. 解析响应
-        let response_json: Value = response.json().await?;
+        let response_body_str = response.text().await?;
+        let response_json: Value = serde_json::from_str(&response_body_str)
+            .map_err(|e| ChatModelError::Remote(format!("响应体解析失败: {} (原始响应体: {})", e, &response_body_str)))?;
         let answer = self.base.build_ai_answer_from_response(&response_json, &body_str);
         let (input_token, output_token, cached_input_token) = ChatModelBase::extract_tokens(&response_json);
 
@@ -184,17 +186,38 @@ impl ChatAiModel for OpenChatAiChat {
 
         // 2. 构建流式请求体
         let body = self.base.build_base_request_body(true).await;
+        if let Some(tools) = body.get("tools") {
+            let tool_names: Vec<String> = tools
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            v.get("function")
+                                .and_then(|f| f.get("name"))
+                                .and_then(|n| n.as_str())
+                                .map(|s| s.to_string())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            tracing::info!(
+                "[send_to_ai_stream] 请求体 tools 包含 {} 个工具: {:?}",
+                tool_names.len(),
+                tool_names,
+            );
+        } else {
+            tracing::warn!("[send_to_ai_stream] 请求体中没有 tools 参数!");
+        }
         let body_str = serde_json::to_string(&body).unwrap_or_default();
 
         // 3. 发送 POST 请求
         let response = self
             .http_client
-            .post(&chat_completions_url(&self.base.llm_url))
+            .post(&self.base.llm_url)
             .header("Content-Type", "application/json")
             .header("Authorization", format!("Bearer {}", self.base.api_key))
             .header("Accept", "text/event-stream")
             .body(body_str)
-            .timeout(Duration::from_secs(120))
             .send()
             .await?;
 
@@ -222,6 +245,7 @@ impl ChatAiModel for OpenChatAiChat {
         let mut input_token: Option<i64> = None;
         let mut output_token: Option<i64> = None;
         let mut cached_input_token: Option<i64> = None;
+        let mut finish_reason: Option<String> = None;
 
         let mut message_started = false;
         let mut reasoning_started = false;
@@ -231,8 +255,25 @@ impl ChatAiModel for OpenChatAiChat {
         // 避免 chunk 边界切断多字节字符产生 U+FFFD 乱码
         let mut buffer: Vec<u8> = Vec::new();
 
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
+        // 不设总超时（长生成会超过固定上限），仅限制单次读取的空闲等待
+        const SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+        loop {
+            let chunk = match tokio::time::timeout(SSE_IDLE_TIMEOUT, stream.next()).await {
+                Ok(Some(Ok(chunk))) => chunk,
+                Ok(Some(Err(e))) => {
+                    return Err(ChatModelError::Remote(format!(
+                        "流式响应读取失败: {}",
+                        crate::core::model::format_error_chain(&e)
+                    )));
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    return Err(ChatModelError::Remote(format!(
+                        "流式响应读取超时（{} 秒无数据）",
+                        SSE_IDLE_TIMEOUT.as_secs()
+                    )));
+                }
+            };
             buffer.extend_from_slice(&chunk);
 
             // 按行解析 SSE 事件
@@ -278,6 +319,10 @@ impl ChatAiModel for OpenChatAiChat {
                                 .and_then(|d| d.get("cached_tokens"))
                         })
                         .and_then(|v| v.as_i64());
+                }
+
+                if let Some(reason) = chunk_json["choices"][0].get("finish_reason").and_then(|v| v.as_str()) {
+                    finish_reason = Some(reason.to_string());
                 }
 
                 let delta = &chunk_json["choices"][0]["delta"];
@@ -351,6 +396,9 @@ impl ChatAiModel for OpenChatAiChat {
                 conversation_id: conversation_id.to_string(),
                 message_id: message_id.clone(),
                 content: full_reasoning.clone(),
+                input_token,
+                output_token,
+                cached_input_token,
                 timestamp: Utc::now(),
             });
         }
@@ -380,6 +428,7 @@ impl ChatAiModel for OpenChatAiChat {
                 input_token,
                 output_token,
                 cached_input_token,
+                finish_reason,
             })
         } else {
             AiAnswer::Text(AiTextAnswer {
@@ -388,6 +437,7 @@ impl ChatAiModel for OpenChatAiChat {
                 input_token,
                 output_token,
                 cached_input_token,
+                finish_reason,
             })
         };
 

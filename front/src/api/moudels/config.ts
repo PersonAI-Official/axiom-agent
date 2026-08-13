@@ -147,5 +147,89 @@ const config = {
             ...params,
         })
     },
+    // ---- 渠道配置（企微/飞书/微信），后端命令在 agent_config.rs ----
+    async getWeComConfig() {
+        const res: any = await invokeCommand('get_wecom_config')
+        return {
+            enabled: !!res?.enabled,
+            botId: res?.agentId || res?.corpId || '',
+            secretConfigured: !!res?.configured,
+        }
+    },
+    async updateWeComConfig({enabled, botId, secret}: {enabled?: boolean, botId?: string, secret?: string}) {
+        return await invokeCommand('update_wecom_config', {
+            config: { enabled, agentId: botId, secret },
+        })
+    },
+    async getFeishuConfig() {
+        const res: any = await invokeCommand('get_feishu_config')
+        return {
+            enabled: !!res?.enabled,
+            appId: res?.appId || '',
+            appSecretConfigured: !!res?.configured,
+            verificationTokenConfigured: false,
+            encryptKeyConfigured: false,
+            receiveIdType: res?.receiveIdType || 'chat_id',
+            receiveId: res?.receiveId || '',
+        }
+    },
+    async updateFeishuConfig({enabled, appId, appSecret}: {enabled?: boolean, appId?: string, appSecret?: string}) {
+        return await invokeCommand('update_feishu_config', {
+            config: { enabled, appId, appSecret },
+        })
+    },
+    async getWeixinConfig() {
+        const res: any = await invokeCommand('get_weixin_config')
+        return {
+            enabled: !!res?.enabled,
+            baseUrl: res?.baseUrl || '',
+            accountId: res?.accountId || '',
+            userId: res?.userId || '',
+            tokenConfigured: !!res?.configured,
+            runtimeError: '',
+        }
+    },
+    async updateWeixinConfig({enabled, baseUrl}: {enabled?: boolean, baseUrl?: string}) {
+        return await invokeCommand('update_weixin_config', {
+            config: { enabled, appId: baseUrl },
+        })
+    },
+    async startWeixinQrLogin() {
+        const res: any = await invokeCommand('start_weixin_qr_login')
+        return {
+            status: res?.uuid ? 'waiting' : 'idle',
+            qrcode: res?.qrUrl || '',
+            qrcodeUrl: res?.qrUrl || '',
+            tokenConfigured: false,
+        }
+    },
+    async getWeixinQrLoginStatus() {
+        const res: any = await invokeCommand('get_weixin_qr_login_status')
+        const statusMap: Record<string, string> = {
+            not_started: 'idle',
+            waiting: 'waiting',
+            scanned: 'scanned',
+            success: 'confirmed',
+            failed: 'failed',
+            cancelled: 'idle',
+        }
+        return {
+            status: statusMap[String(res?.status || 'not_started')] || 'idle',
+            tokenConfigured: String(res?.status) === 'success',
+        }
+    },
+    // ---- 工具权限 ----
+    getToolCategories({params = {}}: {params?: Record<string, unknown>} = {}) {
+        return invokeCommand('get_tool_categories', { ...params })
+    },
+    getToolPermissions({params = {}}: {params?: Record<string, unknown>} = {}) {
+        return invokeCommand('get_tool_permissions', { ...params })
+    },
+    async updateToolPermissions({permissions, params = {}}: {permissions: Record<string, unknown>, params?: Record<string, unknown>}) {
+        return await invokeCommand('update_tool_permissions', {
+            permissions,
+            ...params,
+        })
+    },
 }
 export default config

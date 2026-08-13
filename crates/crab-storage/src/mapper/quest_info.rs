@@ -12,8 +12,15 @@ use crate::error::{Result, StorageError};
 #[async_trait]
 pub trait QuestInfoMapper: Send + Sync {
     async fn select_all(&self) -> Result<Vec<QuestInfoPo>>;
-    async fn select_by_workspace_id(&self, workspace_id: &str) -> Result<Vec<QuestInfoPo>>;
+    /// 分页查询 quest（支持 keyset 游标分页：按 create_time DESC 排序）
+    async fn select_page(
+        &self,
+        before_create_time: Option<String>,
+        limit: i64,
+    ) -> Result<Vec<QuestInfoPo>>;
     async fn get_by_id(&self, id: &str) -> Result<Option<QuestInfoPo>>;
+    /// 关键词模糊检索 quest：匹配标题（quest_info.name）或对话内容（short_term_memory.content）
+    async fn search_by_keyword(&self, keyword: &str, limit: i64) -> Result<Vec<QuestInfoPo>>;
     async fn insert(&self, po: &QuestInfoPo) -> Result<()>;
     async fn update_name(&self, id: &str, name: &str) -> Result<()>;
     async fn delete(&self, id: &str) -> Result<()>;
@@ -36,15 +43,14 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, workspace_id, name, create_time \
+                    "SELECT id, name, create_time \
                      FROM quest_info ORDER BY create_time DESC",
                 )?;
                 let rows = stmt.query_map([], |row| {
                     Ok(QuestInfoPo {
                         id: row.get(0)?,
-                        workspace_id: row.get(1)?,
-                        name: row.get(2)?,
-                        create_time: row.get(3)?,
+                        name: row.get(1)?,
+                        create_time: row.get(2)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -52,23 +58,43 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
             .await
     }
 
-    async fn select_by_workspace_id(&self, workspace_id: &str) -> Result<Vec<QuestInfoPo>> {
-        let workspace_id = workspace_id.to_string();
+    async fn select_page(
+        &self,
+        before_create_time: Option<String>,
+        limit: i64,
+    ) -> Result<Vec<QuestInfoPo>> {
         self.db
             .query(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT id, workspace_id, name, create_time \
-                     FROM quest_info WHERE workspace_id = ? ORDER BY create_time DESC",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![workspace_id], |row| {
-                    Ok(QuestInfoPo {
-                        id: row.get(0)?,
-                        workspace_id: row.get(1)?,
-                        name: row.get(2)?,
-                        create_time: row.get(3)?,
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+                let sql = if before_create_time.is_some() {
+                    "SELECT id, name, create_time \
+                     FROM quest_info WHERE create_time < ? \
+                     ORDER BY create_time DESC LIMIT ?"
+                } else {
+                    "SELECT id, name, create_time \
+                     FROM quest_info \
+                     ORDER BY create_time DESC LIMIT ?"
+                };
+                let mut stmt = conn.prepare(sql)?;
+                let rows: Vec<QuestInfoPo> = if let Some(ct) = before_create_time.as_ref() {
+                    let mapped = stmt.query_map(rusqlite::params![ct, limit], |row| {
+                        Ok(QuestInfoPo {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            create_time: row.get(2)?,
+                        })
+                    })?;
+                    mapped.collect::<rusqlite::Result<Vec<_>>>()?
+                } else {
+                    let mapped = stmt.query_map(rusqlite::params![limit], |row| {
+                        Ok(QuestInfoPo {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            create_time: row.get(2)?,
+                        })
+                    })?;
+                    mapped.collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                Ok(rows)
             })
             .await
     }
@@ -78,14 +104,13 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, workspace_id, name, create_time FROM quest_info WHERE id = ?",
+                    "SELECT id, name, create_time FROM quest_info WHERE id = ?",
                 )?;
                 let mut rows = stmt.query_map(rusqlite::params![id], |row| {
                     Ok(QuestInfoPo {
                         id: row.get(0)?,
-                        workspace_id: row.get(1)?,
-                        name: row.get(2)?,
-                        create_time: row.get(3)?,
+                        name: row.get(1)?,
+                        create_time: row.get(2)?,
                     })
                 })?;
                 match rows.next() {
@@ -96,14 +121,39 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
             .await
     }
 
+    async fn search_by_keyword(&self, keyword: &str, limit: i64) -> Result<Vec<QuestInfoPo>> {
+        let kw = format!("%{}%", keyword);
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT q.id, q.name, q.create_time \
+                     FROM quest_info q \
+                     WHERE q.name LIKE ?1 OR EXISTS ( \
+                         SELECT 1 FROM short_term_memory s \
+                         WHERE s.quest_id = q.id AND s.content LIKE ?1 \
+                     ) \
+                     ORDER BY q.create_time DESC LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![kw, limit], |row| {
+                    Ok(QuestInfoPo {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        create_time: row.get(2)?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
     async fn insert(&self, po: &QuestInfoPo) -> Result<()> {
         let po = po.clone();
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO quest_info (id, workspace_id, name, create_time) \
-                     VALUES (?, ?, ?, ?)",
-                    rusqlite::params![po.id, po.workspace_id, po.name, po.create_time,],
+                    "INSERT INTO quest_info (id, name, create_time) \
+                     VALUES (?, ?, ?)",
+                    rusqlite::params![po.id, po.name, po.create_time,],
                 )?;
                 Ok(())
             })
@@ -135,5 +185,79 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                 Ok(())
             })
             .await
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn test_mapper() -> QuestInfoMapperImpl {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE quest_info (
+                    id VARCHAR(60) PRIMARY KEY,
+                    name VARCHAR(300) NOT NULL,
+                    create_time DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE short_term_memory (
+                    id VARCHAR(60) PRIMARY KEY,
+                    role VARCHAR(30),
+                    content TEXT,
+                    quest_id VARCHAR(60),
+                    create_time DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO quest_info (id, name, create_time) VALUES
+                    ('q1', '修复登录bug', '2026-08-01T10:00:00+00:00'),
+                    ('q2', '优化首页性能', '2026-08-02T10:00:00+00:00'),
+                    ('q3', '周报整理', '2026-08-03T10:00:00+00:00'),
+                    ('q4', '修复登录bug', '2026-08-04T10:00:00+00:00');
+                INSERT INTO short_term_memory (id, role, content, quest_id) VALUES
+                    ('m1', 'user', '帮我排查数据库连接超时问题', 'q3'),
+                    ('m2', 'user', '数据库无关内容', 'q4'),
+                    ('m3', 'assistant', '已给出性能优化建议', 'q1');",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        QuestInfoMapperImpl::new(db)
+    }
+
+    #[tokio::test]
+    async fn test_search_by_keyword_matches_title() {
+        let mapper = test_mapper().await;
+
+        let rows = mapper.search_by_keyword("登录", 50).await.unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["q4", "q1"], "标题命中的 quest 按 create_time 倒序返回");
+    }
+
+    #[tokio::test]
+    async fn test_search_by_keyword_matches_content() {
+        let mapper = test_mapper().await;
+
+        let rows = mapper.search_by_keyword("数据库", 50).await.unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["q4", "q3"], "对话内容命中时应返回对应 quest");
+    }
+
+    #[tokio::test]
+    async fn test_search_by_keyword_orders_by_create_time_desc() {
+        let mapper = test_mapper().await;
+
+        let rows = mapper.search_by_keyword("性能", 50).await.unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["q2", "q1"], "标题与内容同时命中时应按 create_time 倒序");
+    }
+
+    #[tokio::test]
+    async fn test_search_by_keyword_no_match() {
+        let mapper = test_mapper().await;
+
+        let rows = mapper.search_by_keyword("不存在的关键词", 50).await.unwrap();
+        assert!(rows.is_empty());
     }
 }

@@ -4,66 +4,13 @@
 //!
 //! 提供子智能体的管理能力，包括增删查等操作，
 //! 以及子智能体标识和基本信息数据模型。
+//!
+//! 单智能体架构适配：无 ai_agent 表与子智能体 DB 持久化，
+//! 虚拟子智能体由上层以内存态注册表实现（见 src-tauri 的 TauriSubAgentHandler）。
 
-use serde::{Deserialize, Serialize};
-
-// ─── 子智能体标识 ────────────────────────────────────────────
-
-/// 子智能体标识
-///
-/// 对应 Java: `SubAgentRef` (Java record)
-///
-/// 用于在事件中标识事件来源的子智能体，前端据此区分主智能体与子智能体的事件消息。
-/// 为 None 表示主智能体事件。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubAgentRef {
-    /// 子智能体标识
-    pub sub_agent_id: String,
-    /// 子智能体名称
-    pub sub_agent_name: String,
-    /// 调用唯一标识，每次子智能体调用生成新 UUID
-    pub invocation_id: String,
-    /// 父级调用的 invocationId（多级委派场景由父级传入；主智能体直接委派时为 None）
-    #[serde(default)]
-    pub parent_invocation_id: Option<String>,
-}
-
-impl SubAgentRef {
-    /// 创建子智能体标识（自动生成 invocation_id）
-    ///
-    /// 对应 Java: `new SubAgentRef(subAgentId, subAgentName)`
-    pub fn new(sub_agent_id: impl Into<String>, sub_agent_name: impl Into<String>) -> Self {
-        Self {
-            sub_agent_id: sub_agent_id.into(),
-            sub_agent_name: sub_agent_name.into(),
-            invocation_id: uuid::Uuid::new_v4().to_string(),
-            parent_invocation_id: None,
-        }
-    }
-
-    /// 创建子智能体标识（指定 invocation_id）
-    ///
-    /// 对应 Java: `new SubAgentRef(subAgentId, subAgentName, invocationId)`
-    pub fn with_invocation_id(
-        sub_agent_id: impl Into<String>,
-        sub_agent_name: impl Into<String>,
-        invocation_id: impl Into<String>,
-    ) -> Self {
-        Self {
-            sub_agent_id: sub_agent_id.into(),
-            sub_agent_name: sub_agent_name.into(),
-            invocation_id: invocation_id.into(),
-            parent_invocation_id: None,
-        }
-    }
-
-    /// 设置父级调用标识（多级委派场景：父级把自己的 invocation_id 传给下级）
-    pub fn with_parent_invocation_id(mut self, parent_invocation_id: impl Into<String>) -> Self {
-        self.parent_invocation_id = Some(parent_invocation_id.into());
-        self
-    }
-}
+// SubAgentRef 定义在 protocol 模块（事件 wire format 的一部分），此处再导出保持
+// `crate::handler::SubAgentRef` 路径可用
+pub use crate::protocol::SubAgentRef;
 
 // ─── 委派调用上下文 ──────────────────────────────────────────
 
@@ -91,9 +38,9 @@ pub struct DelegationContext {
 /// 对应 Java: `SubAgentInfo`
 ///
 /// 用于工具注册时获取子智能体元数据，生成动态工具名称和描述。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SubAgentInfo {
-    /// 子智能体标识（对应 sub_agent 表的 id）
+    /// 子智能体标识
     pub sub_agent_id: String,
     /// 子智能体名称
     pub sub_agent_name: String,
@@ -103,9 +50,9 @@ pub struct SubAgentInfo {
     pub sub_agent_description: String,
     /// 子智能体类型（local / virtual）
     pub r#type: String,
-    /// 工具集编码（JSON 数组格式，如 ["SKILL_READ", "GRAPH_READ"]）
+    /// 工具集编码（JSON 数组格式，如 ["graphRead", "scheduleTaskManager"]）
     pub tool_categories: String,
-    /// 系统提示词（来自 ai_agent_config 的 soulContent 配置项，agent_id = 子智能体 ID，仅 local 类型子智能体使用）
+    /// 系统提示词（仅 local 类型子智能体使用）
     pub system_prompt: Option<String>,
 }
 
@@ -163,8 +110,7 @@ pub trait SubAgentHandler: Send + Sync {
     /// 删除是否成功
     fn delete_virtual_sub_agent(&self, id: &str) -> bool;
 
-    /// 获取子智能体自己的工具权限 map（ai_agent_config 的 toolPermissions 配置项，
-    /// agent_id = 子智能体 ID；local 子智能体的生效权限来源，不继承主智能体）
+    /// 获取子智能体生效的工具权限 map
     ///
     /// 配置缺失或解析失败时返回空 map（默认全部允许）。
     fn tool_permission_map(

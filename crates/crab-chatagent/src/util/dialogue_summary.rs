@@ -16,6 +16,7 @@ use crab_chatmodel::{ChatAiModel, ChatAiModelBuilder, ChatAiModelConfig, ChatCon
 
 use crate::handler::memory::{GraphEdgeSaveDto, GraphNodeSaveDto, GraphNodeVo, GraphQueryDto};
 use crate::handler::{HandlerContext, MemoryGraphHandler, OriChatRecordVo, WorkspaceInfoVo};
+use crate::util::quest_log_dir::quest_log_dir;
 
 const INCLUDE_RELATION_LABEL: &str = "包含";
 const LONG_TERM_MEMORY_NODE_TYPE: &str = "LongTermMemory";
@@ -48,28 +49,45 @@ pub async fn process_batch_summary(
         .join("\n");
     let conversation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
     let chat_log_dir = if cfg!(debug_assertions) {
-        Some(format!(
-            "{}/chatLog/{}",
-            handler_context.data_dir(),
-            handler_context.quest_id()
-        ))
+        Some(
+            quest_log_dir(handler_context.data_dir(), "chatLog", handler_context.quest_id())
+                .to_string_lossy()
+                .into_owned(),
+        )
     } else {
         None
     };
 
-    let abstraction = match send_middle_text(
-        chat_ai_model_config,
-        agent_name,
-        "你是一个信息抽取助手。你的任务是生成用于检索的长期记忆抽象内容。",
-        &format!(
-            "任务：生成长期记忆抽象内容。\n要求：\n1) 仅输出一段抽象文本，不要标题、不要序号、不要多段；\n2) 中文；\n3) 内容不超过200字；\n4) 尽量包含：主题、关键实体（人/事/物）、关键结论/约束。\n5) 强制执行指代消解（Coreference Resolution）：将代词（如\"他\"、\"她\"、\"那里\"、\"那个\"）替换为具体的实体名称（如\"Bob\"、\"星巴克\"）。\n6) 强制执行时间归一化（Temporal Normalization）：将相对时间（如\"明天\"、\"下周\"）转换为绝对的 ISO-8601 时间戳（如\"2025-11-20\"），参考对话记录中的时间戳进行转换。\n\n对话记录：\n{}",
-            conversation_text
+    let abstraction_prompt = format!(
+        "任务：生成长期记忆抽象内容。\n要求：\n1) 仅输出一段抽象文本，不要标题、不要序号、不要多段；\n2) 中文；\n3) 内容不超过200字；\n4) 尽量包含：主题、关键实体（人/事/物）、关键结论/约束。\n5) 强制执行指代消解（Coreference Resolution）：将代词（如\"他\"、\"她\"、\"那里\"、\"那个\"）替换为具体的实体名称（如\"Bob\"、\"星巴克\"）。\n6) 强制执行时间归一化（Temporal Normalization）：将相对时间（如\"明天\"、\"下周\"）转换为绝对的 ISO-8601 时间戳（如\"2025-11-20\"），参考对话记录中的时间戳进行转换。\n\n对话记录：\n{}",
+        conversation_text
+    );
+    let summary_prompt = format!(
+        "任务：生成长期记忆摘要。\n要求：\n1) 中文；\n2) 长度不少于500字，尽量不超过800字；\n3) 仅输出摘要正文，不要标题、不要序号；\n4) 保留关键事实、决策、约束、待办事项（如果有），避免无关细节。\n5) 强制执行指代消解（Coreference Resolution）：将代词替换为具体实体名称，确保摘要在脱离上下文时依然清晰。\n6) 强制执行时间归一化（Temporal Normalization）：将相对时间转换为 ISO-8601 绝对时间戳，参考对话记录中的时间戳进行转换。\n\n对话记录：\n{}",
+        conversation_text
+    );
+
+    // 抽象与摘要互不依赖，并行生成以缩短维护链耗时
+    let (abstraction_result, summary_result) = tokio::join!(
+        send_middle_text(
+            chat_ai_model_config,
+            agent_name,
+            "你是一个信息抽取助手。你的任务是生成用于检索的长期记忆抽象内容。",
+            &abstraction_prompt,
+            &conversation_id,
+            chat_log_dir.as_deref(),
         ),
-        &conversation_id,
-        chat_log_dir.as_deref(),
-    )
-    .await
-    {
+        send_middle_text(
+            chat_ai_model_config,
+            agent_name,
+            "你是一个专业的对话摘要助手。你的任务是生成可读性强的长期记忆摘要。",
+            &summary_prompt,
+            &conversation_id,
+            chat_log_dir.as_deref(),
+        ),
+    );
+
+    let abstraction = match abstraction_result {
         Ok(text) => normalize_abstraction_content(&text),
         Err(e) => {
             error!("生成对话抽象文本失败: {}", e);
@@ -77,19 +95,7 @@ pub async fn process_batch_summary(
         }
     };
 
-    let summary = match send_middle_text(
-        chat_ai_model_config,
-        agent_name,
-        "你是一个专业的对话摘要助手。你的任务是生成可读性强的长期记忆摘要。",
-        &format!(
-            "任务：生成长期记忆摘要。\n要求：\n1) 中文；\n2) 长度不少于500字，尽量不超过800字；\n3) 仅输出摘要正文，不要标题、不要序号；\n4) 保留关键事实、决策、约束、待办事项（如果有），避免无关细节。\n5) 强制执行指代消解（Coreference Resolution）：将代词替换为具体实体名称，确保摘要在脱离上下文时依然清晰。\n6) 强制执行时间归一化（Temporal Normalization）：将相对时间转换为 ISO-8601 绝对时间戳，参考对话记录中的时间戳进行转换。\n\n对话记录：\n{}",
-            conversation_text
-        ),
-        &conversation_id,
-        chat_log_dir.as_deref(),
-    )
-    .await
-    {
+    let summary = match summary_result {
         Ok(text) => normalize_summary_content(&text, records),
         Err(e) => {
             error!("生成对话摘要失败: {}", e);
@@ -128,7 +134,7 @@ pub async fn process_batch_summary(
     }
 }
 
-/// 使用 middle 档模型生成文本（流式请求，SERVER_REMOTE 对话网关仅支持流式接口）
+/// 使用 low 档模型生成文本（流式请求，SERVER_REMOTE 对话网关仅支持流式接口）
 async fn send_middle_text(
     config: &ChatAiModelConfig,
     agent_name: &str,
@@ -145,7 +151,7 @@ async fn send_middle_text(
         .model_code(config.model_code.clone().unwrap_or_default())
         .system(system)
         .agent_name(agent_name)
-        .quality(QualityType::Middle)
+        .quality(QualityType::Low)
         .context_manager(context_manager);
     if let Some(api_key) = &config.api_key {
         builder = builder.api_key(api_key);
@@ -411,21 +417,9 @@ fn ensure_workspace_node(
     node_id
 }
 
-/// 判断图谱节点是否对应指定工作空间：
-/// 优先用节点 attributes 中的 workspaceId 匹配（最稳定的标识符，不受路径/名称变更影响），
-/// workspaceId 不可用时退化为路径匹配（工作空间可能重命名导致名称漂移），
-/// 路径未知时再退化为名称匹配
+/// 判断图谱节点是否对应指定工作空间：路径已知时以内容（路径）为稳定标识（工作空间可能重命名导致名称漂移），
+/// 路径未知时退化为名称匹配
 fn workspace_node_matches(node: &GraphNodeVo, workspace: &WorkspaceInfoVo) -> bool {
-    if !workspace.id.is_empty() {
-        if let Some(node_ws_id) = node
-            .attributes
-            .as_deref()
-            .and_then(|a| serde_json::from_str::<serde_json::Value>(a).ok())
-            .and_then(|v| v.get("workspaceId").and_then(|w| w.as_str()).map(String::from))
-        {
-            return node_ws_id == workspace.id;
-        }
-    }
     match &workspace.absolute_path {
         Some(path) => node.content == *path,
         None => node.name == workspace.name,
@@ -549,7 +543,8 @@ mod tests {
                 parent_id: None,
                 r#type: node.r#type,
                 source_ref: node.source_ref,
-                attributes: node.attributes,
+                valid_from: None,
+                valid_to: None,
             });
             id
         }
@@ -716,32 +711,6 @@ mod tests {
         };
         save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &renamed);
 
-        assert_eq!(graph.node_count(), count_after_first + 1);
-        let workspace_nodes = graph
-            .nodes
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|n| n.r#type == DIALOGUE_WORKSPACE_NODE_TYPE)
-            .count();
-        assert_eq!(workspace_nodes, 1);
-    }
-
-    #[test]
-    fn workspace_node_reused_after_path_change() {
-        let graph = MockGraphHandler::default();
-        let records = vec![make_record("对话内容")];
-        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace());
-        let count_after_first = graph.node_count();
-
-        // 模拟用户修改工作空间路径：id 与名称不变，仅路径变更
-        let path_changed = WorkspaceInfoVo {
-            absolute_path: Some("/data/ws-b-new".to_string()),
-            ..make_workspace()
-        };
-        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &path_changed);
-
-        // workspaceId 一致应复用既有节点，不重复创建
         assert_eq!(graph.node_count(), count_after_first + 1);
         let workspace_nodes = graph
             .nodes

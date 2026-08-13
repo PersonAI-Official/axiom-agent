@@ -18,13 +18,14 @@ use crab_chatmodel::{
     AgentUploadFile, ChatAiModelConfig, ChatContextManager, FunctionTool,
 };
 use crab_reactmodel::{
-    ReactFunctionCallText, ReactFunctionCallTextBuilder, ToolCategory,
-    ToolPermissionChecker,
+    ReactFunctionCallText, ReactFunctionCallTextBuilder, ToolCategory, ToolPermissionChecker,
 };
 
 use crate::handler::{EmbeddingProvider, HandlerContext, ShortChatRecordSaveDto};
 use crate::protocol::AguiEvent;
-use crate::util::short_term_memory::ShortMemoryRecord;
+use crate::system_prompt::build_skill_content_provider;
+use crate::system_prompt::types::GET_SKILL_TOOL_NAME;
+use crate::util::short_term_memory_organizer::ShortMemoryRecord;
 use crate::util::{ShortTermMemoryConfig, ShortTermMemoryOrganizer};
 
 mod builder;
@@ -49,27 +50,11 @@ pub(crate) use model_adapter::HashMapPermissionChecker;
 /// 维护一个持久的对话会话，驱动 ReAct 循环，
 /// 通过事件监听器将过程和结果推送给前端。
 pub struct ChatAgent {
-    /// 处理器上下文（记忆、工具、定时任务等）
+    /// 处理器上下文（记忆、工具、技能等）
     handler_context: Arc<dyn HandlerContext>,
     /// 智能体类型（"main"）
     agent_type: String,
-    /// 工具映射（工具名 -> 工具实例）
-    tool_map: HashMap<String, Arc<dyn FunctionTool>>,
-    /// 工具分类列表
-    tool_categories: Vec<ToolCategory>,
-    /// 运行配置
-    chat_agent_option: ChatAgentOption,
-    /// AI 模型配置
-    chat_ai_model_config: ChatAiModelConfig,
-    /// AGUI 事件回调（前端消费）
-    agui_event_handler: Arc<dyn Fn(AguiEvent) + Send + Sync>,
-    /// 活跃的 ReAct 引擎（用于停止和权限解析）
-    active_react: Arc<Mutex<Option<Arc<ReactFunctionCallText>>>>,
-    /// 初始上下文管理器（由 `answer_ask_user` 重建路径注入）
-    ///
-    /// `build_react_model` 会优先使用此值；为 `None` 时创建新的 `ChatContextManager::new()`。
-    /// 取出后置为 `None`，避免重复使用。
-    initial_context_manager: Arc<Mutex<Option<ChatContextManager>>>,
+    /// 子智能体标识（子智能体事件携带 subAgent 字段；主智能体为 None）
     sub_agent_ref: Option<crate::handler::SubAgentRef>,
     /// 系统提示词覆盖（内置后台子智能体专属提示词）
     ///
@@ -94,12 +79,29 @@ pub struct ChatAgent {
     delegate_completion_handler: Option<crab_reactmodel::DelegateCompletionHandler>,
     /// 最近一次运行是否以挂起退出结束
     last_run_suspended: std::sync::atomic::AtomicBool,
+    /// 工具映射（工具名 -> 工具实例）
+    tool_map: HashMap<String, Arc<dyn FunctionTool>>,
+    /// 工具分类列表
+    tool_categories: Vec<ToolCategory>,
+    /// 运行配置
+    chat_agent_option: ChatAgentOption,
+    /// AI 模型配置
+    chat_ai_model_config: ChatAiModelConfig,
+    /// AGUI 事件回调（前端消费）
+    agui_event_handler: Arc<dyn Fn(AguiEvent) + Send + Sync>,
+    /// 活跃的 ReAct 引擎（用于停止和权限解析）
+    active_react: Arc<Mutex<Option<Arc<ReactFunctionCallText>>>>,
+    /// 初始上下文管理器（由 `answer_ask_user` 重建路径注入）
+    ///
+    /// `build_react_model` 会优先使用此值；为 `None` 时创建新的 `ChatContextManager::new()`。
+    /// 取出后置为 `None`，避免重复使用。
+    initial_context_manager: Arc<Mutex<Option<ChatContextManager>>>,
     /// 向量嵌入处理器（背景知识检索：长期记忆向量召回；None 时退化为纯 FTS）
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
-    /// 会话绑定的目标服务器提示词（运维会话：注入系统提示词，约束仅能操作已绑定服务器）
+    /// 默认常驻可见工具名列表（如 askUser 等核心工具），构造时从工具分类索引解析
+    default_visible_tool_names: Vec<String>,
+    /// 运维会话绑定的目标服务器提示词（注入系统提示词「仅能操作」硬限制段；None 跳过）
     bound_servers_prompt: Option<String>,
-    /// 技能处理器（可选，技能检索与系统提示词注入）
-    skill_handler: Option<Arc<dyn crate::handler::SkillHandler>>,
 }
 
 /// 短期记忆写入模式
@@ -145,6 +147,9 @@ const BACKGROUND_MEMORY_LIMIT: usize = 5;
 const BACKGROUND_WORKSPACE_LIMIT: usize = 3;
 /// 背景知识检索：单条工作空间片段的字符预算
 const BACKGROUND_SNIPPET_CHAR_BUDGET: usize = 500;
+
+/// 主智能体默认常驻可见工具（无需加载即可调用）
+pub const MAIN_AGENT_DEFAULT_VISIBLE_TOOLS: &[&str] = &["askUser"];
 
 impl ChatAgent {
     /// 智能体类型常量
@@ -192,9 +197,12 @@ impl ChatAgent {
     }
 
     /// 获取上下文管理器（用于在恢复前添加用户答案）
-    pub fn context_manager(&self) -> Option<Arc<TokioRwLock<ChatContextManager>>> {
-        let guard = self.active_react.lock();
-        guard.as_ref().map(|r| r.context_manager())
+    pub async fn context_manager(&self) -> Option<Arc<TokioRwLock<ChatContextManager>>> {
+        let react = {
+            let guard = self.active_react.lock();
+            guard.as_ref().cloned()?
+        };
+        Some(react.context_manager().await)
     }
 
     /// 检查 ReAct 循环是否正在等待用户输入（askUser 暂停状态）
@@ -267,25 +275,40 @@ impl ChatAgent {
         &self,
         tool_call_id: &str,
         confirmed: bool,
-    ) -> Option<String> {
+        reason: Option<&str>,
+    ) -> Option<(String, crab_reactmodel::tools::ToolCallAction)> {
         let react = {
             let guard = self.active_react.lock();
             guard.as_ref().cloned()?
         };
-        react.resolve_pending_permission_tool_call(tool_call_id, confirmed).await
+        react
+            .resolve_pending_permission_tool_call(tool_call_id, confirmed, reason)
+            .await
+    }
+
+    /// 同批待确认的工具调用是否已全部处理完（全部确认收集完毕才允许恢复循环）
+    pub async fn pending_permission_all_resolved(&self) -> bool {
+        let react = {
+            let guard = self.active_react.lock();
+            guard.as_ref().cloned()
+        };
+        match react {
+            Some(react) => react.pending_permission_all_resolved().await,
+            None => true,
+        }
     }
 
     /// 构建背景知识（主智能体收到用户问题后的前置检索）
     ///
-    /// 检索长期记忆（分词 + 向量混合召回）和工作空间内容（语义搜索），
-    /// 拼装为一段文本，由 ReAct 循环作为 assistant 消息注入到用户问题之前。
-    /// 检索结果均为空时返回空串（循环侧跳过注入）。
+    /// 并发检索长期记忆（分词 + 向量混合召回）和工作空间内容（语义搜索），
+    /// 等待两路全部完成后拼装为一段文本，由 ReAct 循环作为 assistant 消息
+    /// 注入到用户问题之前。检索结果均为空时返回空串（循环侧跳过注入）。
     async fn build_background_knowledge(&self, question: &str) -> String {
         if question.trim().is_empty() {
             return String::new();
         }
 
-        // 长期记忆：生成查询向量供向量召回使用，embed 失败降级为纯 FTS
+        // 查询向量：长期记忆向量召回使用，embed 失败降级为纯 FTS
         let query_embedding = match &self.embedding_provider {
             Some(provider) => match provider.embed(question).await {
                 Ok(v) => Some(v),
@@ -296,27 +319,47 @@ impl ChatAgent {
             },
             None => None,
         };
-        let memory_nodes = self.handler_context.memory_graph_handler().query_nodes(
-            &crate::handler::GraphQueryDto {
-                parent_id: None,
-                query: Some(question.to_string()),
-                query_embedding,
-                limit: Some(BACKGROUND_MEMORY_LIMIT),
-                expand_neighbors: None,
-                include_expired: None,
-                as_of: None,
-            },
-        );
 
-        // 工作空间内容：语义搜索
-        let workspace_results = self
-            .handler_context
-            .local_tool_exec_handler()
-            .search_code(question, self.handler_context.workspace());
-        let workspace_results: Vec<_> = workspace_results
-            .into_iter()
-            .take(BACKGROUND_WORKSPACE_LIMIT)
-            .collect();
+        // 两路检索并发执行，等待全部完成后再汇总
+        let memory_task = {
+            let handler_context = self.handler_context.clone();
+            let question = question.to_string();
+            let query_embedding = query_embedding.clone();
+            tokio::spawn(async move {
+                handler_context.memory_graph_handler().query_nodes(
+                    &crate::handler::GraphQueryDto {
+                        parent_id: None,
+                        query: Some(question),
+                        query_embedding,
+                        limit: Some(BACKGROUND_MEMORY_LIMIT),
+                        expand_neighbors: None,
+                        include_expired: None,
+                        as_of: None,
+                    },
+                )
+            })
+        };
+        let workspace_task = {
+            let handler_context = self.handler_context.clone();
+            let question = question.to_string();
+            tokio::spawn(async move {
+                handler_context
+                    .local_tool_exec_handler()
+                    .search_code(&question, handler_context.workspace())
+                    .into_iter()
+                    .take(BACKGROUND_WORKSPACE_LIMIT)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let (memory_nodes, workspace_results) = tokio::join!(memory_task, workspace_task);
+        let memory_nodes = memory_nodes.unwrap_or_else(|e| {
+            debug!("背景知识检索：长期记忆召回任务失败: {}", e);
+            Vec::new()
+        });
+        let workspace_results = workspace_results.unwrap_or_else(|e| {
+            debug!("背景知识检索：工作空间检索任务失败: {}", e);
+            Vec::new()
+        });
 
         if memory_nodes.is_empty() && workspace_results.is_empty() {
             return String::new();
@@ -389,6 +432,7 @@ impl ChatAgent {
             .agent_id(self.chat_agent_option.agent_id.clone())
             .event_dispatcher(dispatcher)
             .tool_permission_checker(checker)
+            .default_visible_tool_names(self.default_visible_tool_names.clone())
             .stateless_suspend(self.stateless_suspend)
             .delegate_tool_names(self.delegate_tool_names.clone());
         if let Some(validator) = &self.delegate_validator {
@@ -397,7 +441,14 @@ impl ChatAgent {
         if let Some(handler) = &self.delegate_completion_handler {
             react_builder = react_builder.delegate_completion_handler(handler.clone());
         }
-        let react = react_builder.build();
+        // 注册了 getSkill 工具时挂载技能详情动态注入：每次请求模型前扫描实时上下文，
+        // 命中 getSkill 调用即将技能正文追加到系统提示词末尾（下一轮请求生效）
+        if self.tool_map.contains_key(GET_SKILL_TOOL_NAME) {
+            react_builder = react_builder.dynamic_system_prompt_provider(
+                build_skill_content_provider(self.handler_context.skill_handler_arc()),
+            );
+        }
+        let react = react_builder.build().await;
 
         let react = match react {
             Ok(r) => Arc::new(r),
@@ -432,9 +483,9 @@ impl ChatAgent {
         self.last_run_suspended
             .store(suspended, std::sync::atomic::Ordering::Relaxed);
         if !awaiting_user_input && !suspended {
-            let before = react.context_manager().read().await.context_record_count();
-            react.context_manager().write().await.compress_context();
-            let after = react.context_manager().read().await.context_record_count();
+            let before = react.context_manager().await.read().await.context_record_count();
+            react.context_manager().await.write().await.compress_context();
+            let after = react.context_manager().await.read().await.context_record_count();
             info!(
                 "上下文压缩完成: conversation_id={}, before={}, after={}",
                 conversation_id, before, after
@@ -510,6 +561,7 @@ impl ChatAgent {
             .agent_id(self.chat_agent_option.agent_id.clone())
             .event_dispatcher(dispatcher)
             .tool_permission_checker(checker)
+            .default_visible_tool_names(self.default_visible_tool_names.clone())
             .stateless_suspend(self.stateless_suspend)
             .delegate_tool_names(self.delegate_tool_names.clone());
         if let Some(validator) = &self.delegate_validator {
@@ -518,7 +570,14 @@ impl ChatAgent {
         if let Some(handler) = &self.delegate_completion_handler {
             react_builder = react_builder.delegate_completion_handler(handler.clone());
         }
-        let react = react_builder.build();
+        // 注册了 getSkill 工具时挂载技能详情动态注入：每次请求模型前扫描实时上下文，
+        // 命中 getSkill 调用即将技能正文追加到系统提示词末尾（下一轮请求生效）
+        if self.tool_map.contains_key(GET_SKILL_TOOL_NAME) {
+            react_builder = react_builder.dynamic_system_prompt_provider(
+                build_skill_content_provider(self.handler_context.skill_handler_arc()),
+            );
+        }
+        let react = react_builder.build().await;
 
         let react = match react {
             Ok(r) => Arc::new(r),
@@ -529,7 +588,7 @@ impl ChatAgent {
         };
 
         // 6. 初始化系统提示词（run_react 内部会设置，但 resume_react_loop 不会）
-        react.init_runtime_system_prompt();
+        react.init_runtime_system_prompt().await;
 
         // 7. 存储活跃引擎引用
         {
@@ -546,9 +605,9 @@ impl ChatAgent {
         self.last_run_suspended
             .store(suspended, std::sync::atomic::Ordering::Relaxed);
         if !awaiting_user_input && !suspended {
-            let before = react.context_manager().read().await.context_record_count();
-            react.context_manager().write().await.compress_context();
-            let after = react.context_manager().read().await.context_record_count();
+            let before = react.context_manager().await.read().await.context_record_count();
+            react.context_manager().await.write().await.compress_context();
+            let after = react.context_manager().await.read().await.context_record_count();
             info!(
                 "[run_with_existing_context] 上下文压缩完成: conversation_id={}, before={}, after={}",
                 conversation_id, before, after
@@ -627,6 +686,8 @@ impl ChatAgent {
             let organizer = ShortTermMemoryOrganizer::new(config);
             let result = organizer.organize_short_memory_records(&conversation_id, short_records);
 
+            memory_short.delete_by_agent_type(&agent_type);
+
             let dtos: Vec<ShortChatRecordSaveDto> = result
                 .records_to_save
                 .into_iter()
@@ -648,22 +709,15 @@ impl ChatAgent {
                 })
                 .collect();
 
-            // 在事务中原子替换：删除旧记录 + 写入压缩结果，避免中间状态丢数据
-            if memory_short.replace_short_term_memory(&agent_type, &dtos) {
-                info!(
-                    "短期记忆表压缩完成: conversation_id={}, kept_conversations={}, removed_conversations={}, records={}",
-                    conversation_id,
-                    result.kept_conversation_ids.len(),
-                    result.removed_conversation_ids.len(),
-                    dtos.len()
-                );
-            } else {
-                error!(
-                    "短期记忆表压缩替换失败: conversation_id={}, records={}",
-                    conversation_id,
-                    dtos.len()
-                );
-            }
+            memory_short.save_instance_memory(&dtos);
+
+            info!(
+                "短期记忆表压缩完成: conversation_id={}, kept_conversations={}, removed_conversations={}, records={}",
+                conversation_id,
+                result.kept_conversation_ids.len(),
+                result.removed_conversation_ids.len(),
+                dtos.len()
+            );
         });
     }
 }
@@ -700,6 +754,7 @@ mod tests {
         map.insert("graphAddNode".to_string(), ToolPermissionType::Ask);
 
         let checker = select_permission_checker(&None, map);
+        // 用户权限 map 命中（graphAddNode 非豁免工具）
         assert_eq!(
             checker.get_permission("graphAddNode"),
             Some(ToolPermissionType::Ask)

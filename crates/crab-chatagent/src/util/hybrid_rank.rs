@@ -27,6 +27,18 @@ pub struct RankCandidate {
 
 /// 混合重排：返回按最终得分降序的候选 ID（截到 limit）
 pub fn hybrid_rank(query: &str, candidates: Vec<RankCandidate>, limit: usize) -> Vec<String> {
+    hybrid_rank_scored(query, candidates, limit)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// 混合重排：返回按最终得分降序的 (候选 ID, 得分)（截到 limit）
+pub fn hybrid_rank_scored(
+    query: &str,
+    candidates: Vec<RankCandidate>,
+    limit: usize,
+) -> Vec<(String, f64)> {
     if candidates.is_empty() || limit == 0 {
         return Vec::new();
     }
@@ -53,7 +65,11 @@ pub fn hybrid_rank(query: &str, candidates: Vec<RankCandidate>, limit: usize) ->
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| a.2.cmp(&b.2))
     });
-    scored.into_iter().take(limit).map(|(_, _, id)| id).collect()
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(score, _, id)| (id, score))
+        .collect()
 }
 
 /// 分词：ASCII 字母数字按词切分（小写化），CJK 等非 ASCII 字符按 bigram 切分（单字保底）

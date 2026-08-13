@@ -7,13 +7,12 @@ static SHARED_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::Onc
 
 /// 获取共享 HTTP 客户端（reqwest::Client 内部为 Arc，克隆零成本）
 ///
-/// 不设置总超时，由各请求按需通过 `.timeout()` 指定。
-/// TLS 证书校验默认开启；如需使用自签名证书，应通过配置显式关闭校验，
-/// 而不是在代码里全局禁用。
+/// 不设置总超时，由各请求按需通过 `.timeout()` 指定
 pub fn shared_http_client() -> reqwest::Client {
     SHARED_HTTP_CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
+                .danger_accept_invalid_certs(true)
                 .connect_timeout(std::time::Duration::from_secs(120))
                 .build()
                 .unwrap_or_default()
@@ -24,17 +23,6 @@ pub fn shared_http_client() -> reqwest::Client {
 /// 创建 OpenAI 兼容厂商的 HTTP 客户端
 pub fn build_http_client() -> reqwest::Client {
     shared_http_client()
-}
-
-/// 补齐 `/chat/completions` 路径。
-/// 若 `model_url` 已以 `/chat/completions` 结尾则原样返回，避免重复拼接。
-pub fn chat_completions_url(url: &str) -> String {
-    let trimmed = url.trim_end_matches('/');
-    if trimmed.ends_with("/chat/completions") {
-        url.to_string()
-    } else {
-        format!("{}/chat/completions", trimmed)
-    }
 }
 
 /// 为 OpenAI 兼容厂商生成结构体和实现
@@ -72,6 +60,7 @@ macro_rules! impl_openai_compatible_vendor {
                         enable_function_call: false,
                         enable_json_return: false,
                         enable_thinking: false,
+                        max_tokens: None,
                         function_tools: Vec::new(),
                         tmp_function_tools: Vec::new(),
                         event_dispatcher: crate::core::event::EventDispatcher::new(),
@@ -113,7 +102,7 @@ macro_rules! impl_openai_compatible_vendor {
                 });
                 let body = self.base.build_base_request_body(false).await;
                 let body_str = serde_json::to_string(&body).unwrap_or_default();
-                let response = self.http_client.post(&crate::vendors::common::chat_completions_url(&self.base.llm_url))
+                let response = self.http_client.post(&self.base.llm_url)
                     .header("Content-Type", "application/json")
                     .header("Authorization", format!("Bearer {}", self.base.api_key))
                     .timeout(std::time::Duration::from_secs(120))
@@ -133,7 +122,9 @@ macro_rules! impl_openai_compatible_vendor {
                     self.base.write_chat_log(conversation_id, &body, None, Some(&error_msg), (None, None, None)).await;
                     return Err(ChatModelError::Model(error_msg));
                 }
-                let response_json: Value = response.json().await?;
+                let response_body_str = response.text().await?;
+                let response_json: Value = serde_json::from_str(&response_body_str)
+                    .map_err(|e| ChatModelError::Remote(format!("响应体解析失败: {} (原始响应体: {})", e, &response_body_str)))?;
                 let answer = self.base.build_ai_answer_from_response(&response_json, &body_str);
                 let (input_token, output_token, cached_input_token) = ChatModelBase::extract_tokens(&response_json);
                 self.base.dispatch_event(&ChatModelEvent::RunFinished {
@@ -151,12 +142,33 @@ macro_rules! impl_openai_compatible_vendor {
                     message_id: message_id.clone(), timestamp: Utc::now(),
                 });
                 let body = self.base.build_base_request_body(true).await;
+                if let Some(tools) = body.get("tools") {
+                    let tool_names: Vec<String> = tools
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| {
+                                    v.get("function")
+                                        .and_then(|f| f.get("name"))
+                                        .and_then(|n| n.as_str())
+                                        .map(|s| s.to_string())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    tracing::info!(
+                        "[send_to_ai_stream/Common] 请求体 tools 包含 {} 个工具: {:?}",
+                        tool_names.len(),
+                        tool_names,
+                    );
+                } else {
+                    tracing::warn!("[send_to_ai_stream/Common] 请求体中没有 tools 参数!");
+                }
                 let body_str = serde_json::to_string(&body).unwrap_or_default();
-                let response = self.http_client.post(&crate::vendors::common::chat_completions_url(&self.base.llm_url))
+                let response = self.http_client.post(&self.base.llm_url)
                     .header("Content-Type", "application/json")
                     .header("Authorization", format!("Bearer {}", self.base.api_key))
                     .header("Accept", "text/event-stream")
-                    .timeout(std::time::Duration::from_secs(120))
                     .body(body_str).send().await?;
                 if !response.status().is_success() {
                     let status = response.status();
@@ -177,14 +189,32 @@ macro_rules! impl_openai_compatible_vendor {
                 let mut input_token: Option<i64> = None;
                 let mut output_token: Option<i64> = None;
                 let mut cached_input_token: Option<i64> = None;
+                let mut finish_reason: Option<String> = None;
                 let mut message_started = false;
                 let mut reasoning_started = false;
                 let mut stream = response.bytes_stream();
                 // 按字节缓冲，仅在遇到 '\n'（ASCII，必落在 UTF-8 字符边界）后整行解码，
                 // 避免 chunk 边界切断多字节字符产生 U+FFFD 乱码
                 let mut buffer: Vec<u8> = Vec::new();
-                while let Some(chunk) = stream.next().await {
-                    let chunk = chunk?;
+                // 不设总超时（长生成会超过固定上限），仅限制单次读取的空闲等待
+                const SSE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+                loop {
+                    let chunk = match tokio::time::timeout(SSE_IDLE_TIMEOUT, stream.next()).await {
+                        Ok(Some(Ok(chunk))) => chunk,
+                        Ok(Some(Err(e))) => {
+                            return Err(ChatModelError::Remote(format!(
+                                "流式响应读取失败: {}",
+                                crate::core::model::format_error_chain(&e)
+                            )));
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            return Err(ChatModelError::Remote(format!(
+                                "流式响应读取超时（{} 秒无数据）",
+                                SSE_IDLE_TIMEOUT.as_secs()
+                            )));
+                        }
+                    };
                     buffer.extend_from_slice(&chunk);
                     while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
                         let line_bytes: Vec<u8> = buffer.drain(..pos + 1).collect();
@@ -206,6 +236,9 @@ macro_rules! impl_openai_compatible_vendor {
                                 .and_then(|d| d.get("cached_tokens"))
                                 .or_else(|| usage.get("input_tokens_details").and_then(|d| d.get("cached_tokens")))
                                 .and_then(|v| v.as_i64());
+                        }
+                        if let Some(reason) = chunk_json["choices"][0].get("finish_reason").and_then(|v| v.as_str()) {
+                            finish_reason = Some(reason.to_string());
                         }
                         let delta = &chunk_json["choices"][0]["delta"];
                         let reasoning_delta = ["reasoning_content", "reasoning", "thinking"]
@@ -257,7 +290,11 @@ macro_rules! impl_openai_compatible_vendor {
                     self.base.dispatch_event(&ChatModelEvent::ReasoningCompleted {
                         conversation_id: conversation_id.to_string(),
                         message_id: message_id.clone(),
-                        content: full_reasoning.clone(), timestamp: Utc::now(),
+                        content: full_reasoning.clone(),
+                        input_token,
+                        output_token,
+                        cached_input_token,
+                        timestamp: Utc::now(),
                     });
                 }
                 let reasoning_content = if full_reasoning.is_empty() { None } else { Some(full_reasoning) };
@@ -270,9 +307,9 @@ macro_rules! impl_openai_compatible_vendor {
                     "cached_input_token": cached_input_token,
                 });
                 let answer = if !tool_calls.is_empty() {
-                    AiAnswer::Tools(AiToolsAnswer { content: full_content, reasoning_content, tool_calls, input_token, output_token, cached_input_token })
+                    AiAnswer::Tools(AiToolsAnswer { content: full_content, reasoning_content, tool_calls, input_token, output_token, cached_input_token, finish_reason })
                 } else {
-                    AiAnswer::Text(AiTextAnswer { content: full_content, reasoning_content, input_token, output_token, cached_input_token })
+                    AiAnswer::Text(AiTextAnswer { content: full_content, reasoning_content, input_token, output_token, cached_input_token, finish_reason })
                 };
                 self.base.dispatch_event(&ChatModelEvent::RunFinished {
                     conversation_id: conversation_id.to_string(),

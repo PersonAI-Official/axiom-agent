@@ -8,20 +8,21 @@ use std::sync::{Arc, Mutex};
 use crab_chatagent::tools::{build_tool_categories, ToolBuildContext};
 use crab_chatagent::{
     AguiEvent, AguiEventHandler, ChatAgentOptionBuilder, ChatAgentRuntime,
-    PersonAgentEngineBuilder, SubAgentChatRouter, SubAgentManagerDefault,
+    HandlerContext, PersonAgentEngineBuilder,
 };
 
 use crate::commands::agent_init::{self, AgentInitContext, build_embedding_model};
+use crab_chatagent::{SubAgentChatRouter, SubAgentManagerDefault};
 use crate::commands::chat::stream_chat::{
-    build_chat_ai_model_config, get_config_value, read_tool_permissions,
+    build_chat_ai_model_config, get_config_value, raw_tool_permissions, read_tool_permissions,
 };
 use crate::commands::chat::ChatRequest;
 use crate::config::handler_context::TauriHandlerContextBuilder;
-use crate::config::AgentRunData;
+use crate::config::{AgentRunData, DEFAULT_AGENT_ID, DEFAULT_WORKSPACE_ID};
 
 use super::args::{ChatArgs, ResumeArgs};
 use super::init::{
-    build_app_state, init_cli_logging, init_db, open_db, resolve_agent_id, resolve_workspace_id,
+    build_app_state, init_cli_logging, init_db, open_db,
 };
 
 struct CliAguiFlags {
@@ -148,21 +149,16 @@ pub async fn run_cli_chat(args: ChatArgs) {
     let db = open_db();
     init_db(&db).await;
     let app_state = build_app_state(db);
-    let agent_id = resolve_agent_id(&app_state, args.agent_id.as_deref()).await;
 
     let run_data = app_state.extract_run_data();
 
-    let workspace_id = resolve_workspace_id(&app_state, &args.quest_id).await;
     let quest_id = args.quest_id.clone();
     let conversation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
 
     let req = ChatRequest {
-        agent_id: agent_id.clone(),
         content: args.question.clone(),
         files: None,
-        workspace_id: workspace_id.clone(),
         quest_id: quest_id.clone(),
-        workspace_path: None,
     };
 
     let (agui_handler, flags) = create_stdout_agui_handler();
@@ -203,7 +199,6 @@ pub async fn run_cli_resume(args: ResumeArgs) {
     let db = open_db();
     init_db(&db).await;
     let app_state = build_app_state(db);
-    let agent_id = resolve_agent_id(&app_state, args.agent_id.as_deref()).await;
 
     let run_data = app_state.extract_run_data();
     let quest_id = args.quest_id.clone();
@@ -214,7 +209,7 @@ pub async fn run_cli_resume(args: ResumeArgs) {
 
     let recent = match app_state
         .short_term_memory_mapper
-        .select_by_agent_id_and_quest_id(&agent_id, &quest_id, 1)
+        .select_by_quest_id(&quest_id, 1)
         .await
     {
         Ok(r) => r,
@@ -233,7 +228,7 @@ pub async fn run_cli_resume(args: ResumeArgs) {
 
     let records = match app_state
         .short_term_memory_mapper
-        .select_by_conversation_id(&agent_id, &conversation_id)
+        .select_by_conversation_id(&conversation_id)
         .await
     {
         Ok(r) if !r.is_empty() => r,
@@ -266,7 +261,6 @@ pub async fn run_cli_resume(args: ResumeArgs) {
         std::process::exit(1);
     }
 
-    let workspace_id = resolve_workspace_id(&app_state, &quest_id).await;
     let max_seq = records.iter().map(|r| r.sequence_no).max().unwrap_or(0);
     let mut messages = crate::commands::chat::message_convert::convert_to_ai_messages(records);
 
@@ -278,7 +272,7 @@ pub async fn run_cli_resume(args: ResumeArgs) {
     .to_string();
     let po = crab_storage::ShortTermMemoryPo {
         id: uuid::Uuid::new_v4().to_string(),
-        agent_id: agent_id.clone(),
+        upload_file_content: None,
         role: "tool".into(),
         content: Some(content_json),
         agent_type: "main".into(),
@@ -287,8 +281,8 @@ pub async fn run_cli_resume(args: ResumeArgs) {
         input_token: 0,
         cached_input_token: 0,
         output_token: 0,
+        answer_score: None,
         sequence_no: max_seq + 1,
-        workspace_id: Some(workspace_id.clone()),
         quest_id: Some(quest_id.clone()),
         create_time: Some(chrono::Utc::now().to_rfc3339()),
     };
@@ -308,7 +302,6 @@ pub async fn run_cli_resume(args: ResumeArgs) {
     };
     let event_po = crab_storage::EventRecordPo {
         id: uuid::Uuid::new_v4().to_string(),
-        agent_id: agent_id.clone(),
         event_type: "CUSTOM".to_string(),
         agent_type: "main".into(),
         conversation_id: Some(conversation_id.clone()),
@@ -316,7 +309,6 @@ pub async fn run_cli_resume(args: ResumeArgs) {
         visibility: None,
         payload: serde_json::to_string(&answered_event).ok(),
         sequence_no: (max_seq + 1) as i64,
-        workspace_id: Some(workspace_id.clone()),
         quest_id: Some(quest_id.clone()),
         create_time: Some(chrono::Utc::now().to_rfc3339()),
     };
@@ -339,12 +331,9 @@ pub async fn run_cli_resume(args: ResumeArgs) {
     );
 
     let req = ChatRequest {
-        agent_id: agent_id.clone(),
         content: String::new(),
         files: None,
-        workspace_id: workspace_id.clone(),
         quest_id: quest_id.clone(),
-        workspace_path: None,
     };
 
     let (agui_handler, flags) = create_stdout_agui_handler();
@@ -384,8 +373,8 @@ async fn build_and_run_agent_cli(
     conversation_id: &str,
     context_manager: Option<crab_chatmodel::ChatContextManager>,
 ) -> std::result::Result<String, String> {
-    let agent_id = &req.agent_id;
-    let workspace_id = &req.workspace_id;
+    let agent_id = DEFAULT_AGENT_ID;
+    let workspace_id = DEFAULT_WORKSPACE_ID;
     let quest_id = &req.quest_id;
 
     let model_vendor = get_config_value(&data.system_config_mapper, "modelVendor").await.unwrap_or_default();
@@ -393,11 +382,11 @@ async fn build_and_run_agent_cli(
     let model_name = get_config_value(&data.system_config_mapper, "modelName").await.unwrap_or_default();
     let system_api_key = get_config_value(&data.system_config_mapper, "apiKey").await.unwrap_or_default();
 
-    // 工作空间路径：单工作空间，读取 system_config 的 workspacePath
+    // 工作空间绝对路径：从 system_config.workspacePath 读取
     let workspace = get_config_value(&data.system_config_mapper, "workspacePath")
         .await
         .filter(|p| !p.is_empty())
-        .ok_or_else(|| "工作空间路径未配置（system_config.workspacePath 为空）".to_string())?;
+        .ok_or_else(|| "工作空间未配置（system_config.workspacePath 为空）".to_string())?;
 
     if model_name.is_empty() {
         return Err("AI 模型未配置，请先在系统配置中设置 modelName".to_string());
@@ -405,20 +394,36 @@ async fn build_and_run_agent_cli(
 
     let chat_ai_model_config = build_chat_ai_model_config(
         &model_vendor, &model_name, &model_url,
-        &system_api_key,
+        &system_api_key, "",
         &data.system_config_mapper,
     ).await;
 
-    let permissions_map = read_tool_permissions();
+    let permissions_map = read_tool_permissions(&data.system_config_mapper).await;
+    let tool_permissions = raw_tool_permissions(&permissions_map);
+
+    let server_url = get_config_value(&data.system_config_mapper, "serverurl").await.unwrap_or_default();
+    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken").await.unwrap_or_default();
+    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
+    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
 
     let handler_context = TauriHandlerContextBuilder::new(
-        agent_id.clone(),
-        workspace_id.clone(),
+        agent_id.to_string(),
+        workspace_id.to_string(),
         quest_id.clone(),
     )
     .data_dir(data.data_dir.to_string_lossy().to_string())
     .workspace(&workspace)
+    .conversation_id(conversation_id)
     .permission_map(permissions_map.clone())
+    .sub_agent_store(data.sub_agent_store.clone())
+    .mcp_handler(data.mcp_runtime.clone(), data.mcp_server_mapper.clone())
+    .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone())
+    .search_client(server_url.clone(), server_token.clone(), server_client_id.clone(), server_public_key.clone())
+    .network_handlers()
+    .skill_repo_client(server_url.clone(), server_token.clone())
+    .multimedia_handler(server_url.clone(), server_token.clone(), server_client_id.clone())
+    .agent_site_handler(server_url, server_token, server_client_id, server_public_key)
+    .resource_dir(data.resource_dir.clone())
     .with_mappers(
         data.kg_entities_mapper.clone(),
         data.kg_entity_content_mapper.clone(),
@@ -427,45 +432,54 @@ async fn build_and_run_agent_cli(
         data.event_record_mapper.clone(),
         data.short_term_memory_mapper.clone(),
         data.schedule_task_mapper.clone(),
-        data.sub_agent_mapper.clone(),
-        data.system_config_mapper.clone(),
+        data.todo_item_mapper.clone(),
         data.skill_mapper.clone(),
         data.skill_resource_mapper.clone(),
-        data.skill_vec_mapper.clone(),
+        data.secret_key_mapper.clone(),
+        data.script_exec_record_mapper.clone(),
+        data.system_config_mapper.clone(),
+        data.shell_session_pool.clone(),
+        data.channel_runtime.clone(),
     )
     .build();
 
     let sub_agent_router = Arc::new(SubAgentChatRouter::new());
-
-    // 单智能体即内置「运维助手」，始终挂载 6 个运维工具分类（§5.2.7）
-    let is_ops_agent = agent_id.as_str() == crate::constants::OPS_AGENT_ID;
-    let ops_handlers = if is_ops_agent {
-        Some(data.ops_handlers.clone())
-    } else {
-        None
-    };
-
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
-        workspace_id: workspace_id.clone(),
+        workspace_id: workspace_id.to_string(),
+        local_tool_exec_handler: handler_context.tool_local_exec_handler_arc(),
+        multi_channel_handler: handler_context.multi_channel_handler_arc(),
         schedule_handler: handler_context.schedule_handler_arc(),
         sub_agent_handler: handler_context.sub_agent_handler_arc(),
+        sub_agent_chat_handler: Some(sub_agent_router.clone()),
+        skill_handler: handler_context.skill_handler_arc(),
         memory_graph_handler: handler_context.memory_graph_handler_arc(),
         memory_ori_handler: Some(handler_context.memory_ori_handler_arc()),
-        sub_agent_chat_handler: Some(sub_agent_router.clone()),
+        todo_handler: handler_context.todo_handler_arc(),
+        search_client: handler_context.search_client_arc(),
+        http_handler: handler_context.http_handler_arc(),
+        web_fetch_handler: handler_context.web_fetch_handler_arc(),
         embedding_provider: None,
-        ops_server_handler: ops_handlers.as_ref().map(|h| h.server_handler()),
-        ops_monitor_handler: ops_handlers.as_ref().map(|h| h.monitor_handler()),
-        ops_exec_handler: ops_handlers.as_ref().map(|h| h.exec_handler()),
-        ops_file_handler: ops_handlers.as_ref().map(|h| h.file_handler()),
-        ops_backup_handler: ops_handlers.as_ref().map(|h| h.backup_handler()),
-        local_exec_handler: ops_handlers.as_ref().map(|h| h.local_exec_handler()),
-        local_file_handler: ops_handlers.as_ref().map(|h| h.local_file_handler()),
-        skill_handler: None,
+        mcp_handler: handler_context.mcp_handler(),
+        mcp_server_config_handler: handler_context.mcp_server_config_handler_arc(),
+        skin_manager: Some(data.skin_manager.clone()),
+        skin_event_handler: None,
+        computer_use_handler: data.computer_use_handler.clone(),
+        file_backup_handler: handler_context.file_backup_handler_arc(),
+        multimedia_handler: handler_context.multimedia_handler_arc(),
+        agent_site_handler: handler_context.agent_site_handler_arc(),
+        chat_ai_model_config: Some(chat_ai_model_config.clone()),
+        ops_server_handler: Some(data.ops_handlers.server_handler()),
+        ops_monitor_handler: Some(data.ops_handlers.monitor_handler()),
+        ops_exec_handler: Some(data.ops_handlers.exec_handler()),
+        ops_file_handler: Some(data.ops_handlers.file_handler()),
+        ops_backup_handler: Some(data.ops_handlers.backup_handler()),
         permission_map: permissions_map.clone(),
+        tool_permissions,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 
+    // 子智能体管理器（CLI 场景无完成冒泡回调：委派结果由引擎同步等待链路返回）
     let sub_agent_manager = Arc::new(SubAgentManagerDefault::new(
         &chat_ai_model_config,
         handler_context.clone(),
@@ -486,12 +500,12 @@ async fn build_and_run_agent_cli(
     let sys_config_mapper = data.system_config_mapper.clone();
 
     let mut option_builder = ChatAgentOptionBuilder::new()
-        .agent_id(agent_id.clone())
+        .agent_id(agent_id.to_string())
         .workspace(&workspace)
         .data_dir(data.data_dir.to_string_lossy().to_string())
         .agent_base_url("http://localhost".to_string())
         .agent_apikey(if !system_api_key.is_empty() { system_api_key.clone() } else if model_vendor.eq_ignore_ascii_case("server_remote") { "server_remote".to_string() } else { String::new() })
-        .workspace_id(workspace_id.clone())
+        .workspace_id(workspace_id.to_string())
         .quest_id(quest_id.clone());
 
     if let Some(v) = read_usize_cfg(&sys_config_mapper, "reactMaxIterations").await {
@@ -520,6 +534,12 @@ async fn build_and_run_agent_cli(
         .chat_ai_model_config(chat_ai_model_config.clone())
         .tools(tool_map)
         .tool_categories(tool_categories.clone())
+        .default_visible_tool_names(
+            crab_chatagent::MAIN_AGENT_DEFAULT_VISIBLE_TOOLS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        )
         .agui_event_handler(agui_event_handler.clone())
         .delegate_tool_names(std::iter::once("callSubAgent".to_string()).collect());
     if let Some(cm) = context_manager {
@@ -538,9 +558,8 @@ async fn build_and_run_agent_cli(
 
     let embedding_model = build_embedding_model(&data.system_config_mapper).await;
     let init_ctx = AgentInitContext {
-        agent_id: agent_id.clone(),
-        system_config_mapper: data.system_config_mapper.clone(),
         app_metadata_mapper: data.app_metadata_mapper.clone(),
+        system_config_mapper: data.system_config_mapper.clone(),
         kg_entities_mapper: data.kg_entities_mapper.clone(),
         kg_entity_content_mapper: data.kg_entity_content_mapper.clone(),
         kg_relations_mapper: data.kg_relations_mapper.clone(),
@@ -555,7 +574,7 @@ async fn build_and_run_agent_cli(
         quest_id.clone(),
         crate::config::chat_agent_registry::ChatAgentHolder {
             agent: chat_agent.clone(),
-            agent_id: agent_id.clone(),
+            agent_id: agent_id.to_string(),
             conversation_id: conversation_id.to_string(),
             sub_agent_manager: runtime.sub_agent_manager(),
         },

@@ -547,6 +547,8 @@ mod tests {
             "graphGetNodeContentById",
             "graphQuery",
             "graphGetRawMemory",
+            "graphGetNodeEdges",
+            "graphQueryEdges",
         ]
         .into_iter()
         .map(|name| (name.to_string(), ToolPermissionType::No))

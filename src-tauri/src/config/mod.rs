@@ -1,6 +1,8 @@
 //! 配置与模块声明
 
+pub mod app_config;
 pub mod app_state;
+pub mod channel_handler;
 pub mod chat_agent_registry;
 pub mod file_backup;
 pub mod handler_context;
@@ -12,7 +14,14 @@ pub mod ops_metric_aggregator;
 pub mod ops_metric_collector;
 pub mod ops_prediction_engine;
 pub mod ops_report_engine;
-pub mod relay;
+pub mod relay_runtime;
+pub mod shell_session_pool;
 pub mod ssh_connection_pool;
+pub mod weixin_qr_login;
 
-pub use app_state::{AgentRunData, AppState};
+/// 单运维智能体固定 ID（协议字段保留，恒为该值）
+pub const DEFAULT_AGENT_ID: &str = "default";
+/// 默认工作空间固定 ID（协议字段保留，恒为该值）
+pub const DEFAULT_WORKSPACE_ID: &str = "default";
+
+pub use app_state::{AgentRunData, AppState, McpEventBridge};

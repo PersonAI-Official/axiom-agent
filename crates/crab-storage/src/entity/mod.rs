@@ -5,14 +5,14 @@
 
 use serde::{Deserialize, Serialize};
 
-// ─── Table 5: raw_memory ─────────────────────────────────────
+// ─── Table: raw_memory ───────────────────────────────────────
 
 /// 原始记忆 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawMemoryPo {
     pub id: String,
-    pub agent_id: String,
+    pub upload_file_content: Option<String>,
     pub role: String,
     pub content: Option<String>,
     pub agent_type: String,
@@ -22,19 +22,18 @@ pub struct RawMemoryPo {
     pub output_token: i64,
     pub is_summary: i64,
     pub sequence_no: i64,
-    pub workspace_id: Option<String>,
     pub quest_id: Option<String>,
     pub create_time: Option<String>,
 }
 
-// ─── Table 6: short_term_memory ──────────────────────────────
+// ─── Table: short_term_memory ────────────────────────────────
 
 /// 短期记忆 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortTermMemoryPo {
     pub id: String,
-    pub agent_id: String,
+    pub upload_file_content: Option<String>,
     pub role: String,
     pub content: Option<String>,
     pub agent_type: String,
@@ -43,20 +42,19 @@ pub struct ShortTermMemoryPo {
     pub input_token: i32,
     pub cached_input_token: i32,
     pub output_token: i32,
+    pub answer_score: Option<f64>,
     pub sequence_no: i32,
-    pub workspace_id: Option<String>,
     pub quest_id: Option<String>,
     pub create_time: Option<String>,
 }
 
-// ─── Table 7: kg_entities ────────────────────────────────────
+// ─── Table: kg_entities ──────────────────────────────────────
 
-/// 知识图谱实体 PO（复合主键: agent_id + id）
+/// 知识图谱实体 PO（主键: id）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KgEntityPo {
     pub id: String,
-    pub agent_id: String,
     pub label: String,
     pub description: Option<String>,
     pub r#type: Option<String>,
@@ -74,27 +72,25 @@ pub struct KgEntityPo {
     pub update_time: Option<String>,
 }
 
-// ─── Table 8: kg_entity_content ──────────────────────────────
+// ─── Table: kg_entity_content ────────────────────────────────
 
-/// 知识图谱实体内容 PO（复合主键: agent_id + id）
+/// 知识图谱实体内容 PO（主键: id，外键指向 kg_entities.id）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KgEntityContentPo {
     pub id: String,
-    pub agent_id: String,
     pub content: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
 
-// ─── Table 9: kg_relations ───────────────────────────────────
+// ─── Table: kg_relations ─────────────────────────────────────
 
 /// 知识图谱关系 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KgRelationPo {
     pub id: String,
-    pub agent_id: String,
     pub source_id: String,
     pub target_id: String,
     pub relation_label: String,
@@ -102,7 +98,7 @@ pub struct KgRelationPo {
     pub create_time: Option<String>,
 }
 
-// ─── Table 10: system_config ─────────────────────────────────
+// ─── Table: system_config ────────────────────────────────────
 
 /// 系统配置 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,61 +112,120 @@ pub struct SystemConfigPo {
     pub update_time: Option<String>,
 }
 
-// ─── Table 12: sub_agent ─────────────────────────────────────
+// ─── Table: mutil_work_secret_key ────────────────────────────
 
-/// 子智能体 PO
+/// 多工作密钥 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SubAgentPo {
+pub struct SecretKeyPo {
     pub id: String,
-    pub r#type: String,
-    pub agent_id: String,
-    pub sub_agent_name: Option<String>,
-    pub sub_agent_role: Option<String>,
-    pub sub_agent_description: Option<String>,
-    pub tool_categories: Option<String>,
+    pub name: String,
+    pub content: String,
+    pub description: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
 
-// ─── Table 14: schedule_task ─────────────────────────────────
+// ─── Table: todo_item ────────────────────────────────────────
+
+/// 待办事项 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItemPo {
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    #[serde(default = "default_todo_status")]
+    pub status: String,
+    pub sort_order: i32,
+    pub quest_id: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+fn default_todo_status() -> String {
+    "pending".to_string()
+}
+
+// ─── Table: schedule_task ────────────────────────────────────
 
 /// 定时任务 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleTaskPo {
     pub id: String,
-    pub agent_id: String,
     pub name: String,
     pub description: Option<String>,
     pub cron_expression: String,
     pub task_content: Option<String>,
-    pub workspace_id: Option<String>,
     pub quest_id: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
 
-// ─── Table 19: quest_info ────────────────────────────────────
+// ─── Table: skill ────────────────────────────────────────────
+
+/// 技能 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillPo {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub content: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+// ─── Table: skill_resource ───────────────────────────────────
+
+/// 技能资源 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillResourcePo {
+    pub id: String,
+    pub skill_id: String,
+    pub name: String,
+    pub r#type: i32,
+    pub content: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+// ─── Table: channel ──────────────────────────────────────────
+
+/// 多通道 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelPo {
+    pub id: String,
+    pub name: String,
+    pub r#type: String,
+    pub description: Option<String>,
+    pub config: Option<String>,
+    pub enabled: i32,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+// ─── Table: quest_info ───────────────────────────────────────
 
 /// 任务信息 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestInfoPo {
     pub id: String,
-    pub workspace_id: String,
     pub name: String,
     pub create_time: Option<String>,
 }
 
-// ─── Table 20: event_record ──────────────────────────────────
+// ─── Table: event_record ─────────────────────────────────────
 
 /// 事件记录 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventRecordPo {
     pub id: String,
-    pub agent_id: String,
     pub event_type: String,
     pub agent_type: String,
     pub conversation_id: Option<String>,
@@ -178,24 +233,83 @@ pub struct EventRecordPo {
     pub visibility: Option<String>,
     pub payload: Option<String>,
     pub sequence_no: i64,
-    pub workspace_id: Option<String>,
     pub quest_id: Option<String>,
     pub create_time: Option<String>,
 }
 
-// ─── Table 21: entities_vec (vec0 虚拟表) ───────────────────
+// ─── Table: entities_vec (vec0 虚拟表) ──────────────────────
 
 /// 实体向量 PO（vec0 虚拟表）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntitiesVecPo {
-    /// 格式: "agentId:entityId"
+    /// 知识图谱实体 ID
     pub id: String,
     /// JSON 数组格式的向量数据
     pub embedding: String,
 }
 
-// ─── Table 27: ops_server ────────────────────────────────────
+// ─── Table: skill_vec (vec0 虚拟表) ─────────────────────────
+
+/// 技能向量 PO（vec0 虚拟表）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillVecPo {
+    pub id: String,
+    /// JSON 数组格式的向量数据
+    pub embedding: String,
+}
+
+// ─── Table: mcp_server ───────────────────────────────────────
+
+/// MCP Server 配置 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerPo {
+    pub id: String,
+    pub name: String,
+    pub raw_config: String,
+    pub enabled: i32,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+// ─── Table: script_exec_record ───────────────────────────────
+
+/// 脚本执行记录 PO（仅用于记录展示）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptExecRecordPo {
+    pub id: String,
+    pub quest_id: String,
+    /// 脚本内容
+    pub script_content: String,
+    /// 脚本说明
+    pub script_desc: String,
+    /// 风险等级（critical/high/medium/low/safe 或空）
+    pub risk_level: String,
+    /// 执行状态（running/success/failed/cancelled）
+    pub exec_status: String,
+    /// 执行权限（ALLOW/ASK）
+    pub exec_permission: String,
+    /// 失败报错内容
+    pub error_content: String,
+    /// 取消执行原因
+    pub cancel_reason: String,
+    pub create_time: Option<String>,
+}
+
+// ─── 向量检索结果 ────────────────────────────────────────────
+
+/// 向量检索结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VectorSearchResult {
+    pub id: String,
+    pub distance: f64,
+}
+
+// ─── Table: ops_server ───────────────────────────────────────
 
 /// 运维服务器资产 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,7 +338,7 @@ pub struct OpsServerPo {
     pub env: String,
 }
 
-// ─── Table 28: ops_server_metric ─────────────────────────────
+// ─── Table: ops_server_metric ────────────────────────────────
 
 /// 运维服务器指标采样 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,7 +355,7 @@ pub struct OpsServerMetricPo {
     pub create_time: Option<String>,
 }
 
-// ─── Table 29: ops_alert ─────────────────────────────────────
+// ─── Table: ops_alert ────────────────────────────────────────
 
 /// 运维告警 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,7 +374,7 @@ pub struct OpsAlertPo {
     pub resolved_at: Option<String>,
 }
 
-// ─── Table 30: ops_chat_session ──────────────────────────────
+// ─── Table: ops_chat_session ─────────────────────────────────
 
 /// 运维会话绑定 PO（id 与 quest_info.id 一致）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,7 +391,7 @@ pub struct OpsChatSessionPo {
     pub update_time: Option<String>,
 }
 
-// ─── Table 31: ops_audit_log ─────────────────────────────────
+// ─── Table: ops_audit_log ────────────────────────────────────
 
 /// 运维审计日志 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,45 +415,7 @@ pub struct OpsAuditLogPo {
     pub update_time: Option<String>,
 }
 
-// ─── 向量检索结果 ────────────────────────────────────────────
-
-/// 向量检索结果
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VectorSearchResult {
-    pub id: String,
-    pub distance: f64,
-}
-
-// ─── skill / skill_resource ─────────────────────────────────
-
-/// 技能 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillPo {
-    pub id: String,
-    pub agent_id: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub content: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
-/// 技能资源 PO
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillResourcePo {
-    pub id: String,
-    pub skill_id: String,
-    pub name: String,
-    pub r#type: i32,
-    pub content: Option<String>,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
-// ─── Sprint 1: 通知通道 ──────────────────────────────────────
+// ─── Table: ops_notify_channel ───────────────────────────────
 
 /// 通知渠道 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -356,6 +432,8 @@ pub struct OpsNotifyChannelPo {
     pub update_time: Option<String>,
 }
 
+// ─── Table: ops_notify_log ───────────────────────────────────
+
 /// 通知记录 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -370,7 +448,7 @@ pub struct OpsNotifyLogPo {
     pub send_time: Option<String>,
 }
 
-// ─── Sprint 2: 指标聚合 / 预测 / 分组 ─────────────────────────
+// ─── Table: ops_metric_hourly / ops_metric_daily ─────────────
 
 /// 指标小时级聚合 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,6 +482,8 @@ pub struct OpsMetricDailyPo {
     pub create_time: Option<String>,
 }
 
+// ─── Table: ops_prediction_result ────────────────────────────
+
 /// 预测结果 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -419,6 +499,8 @@ pub struct OpsPredictionResultPo {
     pub create_time: Option<String>,
 }
 
+// ─── Table: ops_server_group ─────────────────────────────────
+
 /// 服务器分组 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -431,6 +513,8 @@ pub struct OpsServerGroupPo {
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
+
+// ─── Table: ops_dynamic_group_rule ───────────────────────────
 
 /// 动态分组规则 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -445,7 +529,7 @@ pub struct OpsDynamicGroupRulePo {
     pub update_time: Option<String>,
 }
 
-// ─── Sprint 3: 报表 / 状态日志 ───────────────────────────────
+// ─── Table: ops_report ───────────────────────────────────────
 
 /// 报表 PO
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -458,6 +542,8 @@ pub struct OpsReportPo {
     pub data_json: Option<String>,
     pub created_at: Option<String>,
 }
+
+// ─── Table: ops_server_status_log ────────────────────────────
 
 /// 服务器状态变更日志 PO（SLA 依赖）
 #[derive(Debug, Clone, Serialize, Deserialize)]

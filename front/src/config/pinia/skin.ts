@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { listen } from '@tauri-apps/api/event'
 import skinApi from '@/api/moudels/skin'
 import type { MarketSkin, SkinData, SkinInfo } from '@/api/moudels/skin'
 import { invokeRaw } from '@/utils/invoke'
@@ -33,6 +34,14 @@ export const useSkinStore = defineStore('skin', () => {
 
     async function activate(id: string) {
         await skinApi.activate(id)
+        // 直接应用皮肤并刷新列表，不依赖 skin-changed 事件
+        // （生产环境下事件监听可能因动态 chunk 加载等问题未建立）
+        try {
+            await applySkinById(id)
+            await loadInstalledSkins()
+        } catch (e) {
+            // 应用失败时由 skin-changed 事件兜底
+        }
     }
 
     async function installFromZipBytes(zipBytes: number[], overwrite = false) {
@@ -127,7 +136,7 @@ export const useSkinStore = defineStore('skin', () => {
             await skinEngine.applySkin(res.data)
             activeSkinId.value = res.data.info.id
         } catch (e) {
-            console.warn('启动时应用皮肤失败，使用默认外观:', e)
+            // ignore
         }
     }
 
@@ -142,7 +151,6 @@ export const useSkinStore = defineStore('skin', () => {
 
     async function listenSkinChanged() {
         try {
-            const { listen } = await import('@tauri-apps/api/event')
             await listen('skin-changed', async () => {
                 // 皮肤可能已被重装/更新，先释放并清空本地预览缓存，避免沿用旧 blob URL
                 clearPreviewUrlCache()
@@ -150,7 +158,7 @@ export const useSkinStore = defineStore('skin', () => {
                 await initActiveSkin()
             })
         } catch (e) {
-            console.warn('监听皮肤变更事件失败:', e)
+            // ignore
         }
     }
 

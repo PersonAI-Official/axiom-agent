@@ -1,0 +1,550 @@
+<script setup lang="ts">
+import QRCode from 'qrcode'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import apiList from '@/api/apiList'
+
+const props = defineProps<{
+    modelValue: boolean
+}>()
+
+const emit = defineEmits<{
+    (e: 'update:modelValue', value: boolean): void
+}>()
+
+const $api = apiList as any
+
+const enabled = computed({
+    get: () => props.modelValue,
+    set: (value: boolean) => emit('update:modelValue', value)
+})
+
+const loading = ref(false)
+const starting = ref(false)
+const qrDialogVisible = ref(false)
+const tokenConfigured = ref(false)
+const clientRunning = ref(false)
+const baseUrl = ref('')
+const accountId = ref('')
+const userId = ref('')
+const runtimeError = ref('')
+const qrStatus = ref('idle')
+const qrcode = ref('')
+const qrcodeUrl = ref('')
+const qrImageDataUrl = ref('')
+const qrImageLoading = ref(false)
+const errorMessage = ref('')
+const updatedAt = ref<number | null>(null)
+
+let pollTimer: number | null = null
+const isPollingStatus = computed(() => ['pending', 'scanned', 'waiting_scan', 'waiting_confirm'].includes(qrStatus.value))
+const isQrPageUrl = computed(() => /^https?:\/\//i.test(qrcodeUrl.value))
+const qrPayload = computed(() => qrcodeUrl.value || qrcode.value)
+
+const statusText = computed(() => {
+    switch (qrStatus.value) {
+    case 'pending':
+        return '等待扫码'
+    case 'scanned':
+    case 'waiting_confirm':
+        return '等待确认'
+    case 'confirmed':
+        return '已绑定'
+    case 'expired':
+        return '二维码已过期'
+    case 'failed':
+        return '扫码失败'
+    default:
+        return tokenConfigured.value ? '已绑定' : '未绑定'
+    }
+})
+
+const statusClass = computed(() => {
+    if (qrStatus.value === 'confirmed' || tokenConfigured.value) {
+        return 'success'
+    }
+    if (qrStatus.value === 'failed' || qrStatus.value === 'expired') {
+        return 'danger'
+    }
+    if (isPollingStatus.value) {
+        return 'pending'
+    }
+    return 'idle'
+})
+
+const openQrDialog = () => {
+    if (!qrPayload.value) {
+        return
+    }
+    qrDialogVisible.value = true
+}
+
+const applyConfig = (res: any, syncEnabled = false) => {
+    if (syncEnabled) {
+        enabled.value = Boolean(res?.enabled)
+    }
+    tokenConfigured.value = Boolean(res?.tokenConfigured)
+    clientRunning.value = Boolean(res?.clientRunning)
+    baseUrl.value = String(res?.baseUrl || '')
+    accountId.value = String(res?.accountId || '')
+    userId.value = String(res?.userId || '')
+    runtimeError.value = String(res?.runtimeError || '')
+}
+
+const applyStatus = (res: any) => {
+    qrStatus.value = String(res?.status || (tokenConfigured.value ? 'confirmed' : 'idle'))
+    qrcode.value = String(res?.qrcode || '')
+    qrcodeUrl.value = String(res?.qrcodeUrl || '')
+    tokenConfigured.value = Boolean(res?.tokenConfigured ?? tokenConfigured.value)
+    baseUrl.value = String(res?.baseUrl || baseUrl.value || '')
+    accountId.value = String(res?.accountId || accountId.value || '')
+    userId.value = String(res?.userId || userId.value || '')
+    errorMessage.value = String(res?.errorMessage || '')
+    updatedAt.value = typeof res?.updatedAt === 'number' ? res.updatedAt : null
+}
+
+const loadConfigOnly = async (syncEnabled = false) => {
+    const res = await $api.config.getWeixinConfig()
+    applyConfig(res, syncEnabled)
+}
+
+const loadStatusOnly = async () => {
+    const res = await $api.config.getWeixinQrLoginStatus()
+    applyStatus(res)
+}
+
+const load = async () => {
+    loading.value = true
+    try {
+        await Promise.all([loadConfigOnly(true), loadStatusOnly()])
+        if (isPollingStatus.value) {
+            startPolling()
+        } else {
+            stopPolling()
+        }
+    } catch (error: any) {
+        errorMessage.value = error?.msg || error?.message || '加载微信配置失败'
+    } finally {
+        loading.value = false
+    }
+}
+
+let renderToken = 0
+
+const renderQrCode = async (payload: string) => {
+    const currentRenderToken = ++renderToken
+    if (!payload) {
+        qrImageDataUrl.value = ''
+        qrImageLoading.value = false
+        return
+    }
+    qrImageLoading.value = true
+    try {
+        const dataUrl = await QRCode.toDataURL(payload, {
+            width: 720,
+            margin: 2,
+            errorCorrectionLevel: 'M',
+            color: {
+                dark: '#111827',
+                light: '#ffffff'
+            }
+        })
+        if (currentRenderToken === renderToken) {
+            qrImageDataUrl.value = dataUrl
+        }
+    } catch (error: any) {
+        if (currentRenderToken === renderToken) {
+            qrImageDataUrl.value = ''
+            errorMessage.value = error?.message || '生成二维码图片失败'
+        }
+    } finally {
+        if (currentRenderToken === renderToken) {
+            qrImageLoading.value = false
+        }
+    }
+}
+
+const pollStatus = async () => {
+    try {
+        await loadStatusOnly()
+        if (!isPollingStatus.value) {
+            stopPolling()
+            if (qrStatus.value === 'confirmed') {
+                qrDialogVisible.value = false
+                ElMessage.success('微信扫码绑定成功')
+            }
+            await loadConfigOnly()
+        }
+    } catch (error: any) {
+        errorMessage.value = error?.msg || error?.message || '查询扫码状态失败'
+        stopPolling()
+    }
+}
+
+const startPolling = () => {
+    if (pollTimer !== null) {
+        return
+    }
+    pollTimer = window.setInterval(() => {
+        void pollStatus()
+    }, 2000)
+}
+
+const stopPolling = () => {
+    if (pollTimer !== null) {
+        window.clearInterval(pollTimer)
+        pollTimer = null
+    }
+}
+
+const startQrLogin = async () => {
+    starting.value = true
+    errorMessage.value = ''
+    try {
+        const res = await $api.config.startWeixinQrLogin()
+        applyStatus(res)
+        qrDialogVisible.value = true
+        startPolling()
+        ElMessage.success('二维码已生成，请使用微信扫码')
+    } catch (error: any) {
+        errorMessage.value = error?.msg || error?.message || '生成二维码失败'
+        ElMessage.error(errorMessage.value)
+    } finally {
+        starting.value = false
+    }
+}
+
+const validate = () => {
+    if (enabled.value && !tokenConfigured.value) {
+        return '启用微信通道前请先完成扫码绑定'
+    }
+    return ''
+}
+
+const getPayload = () => ({
+    enabled: enabled.value
+})
+
+defineExpose({
+    load,
+    validate,
+    getPayload,
+    stopPolling
+})
+
+onBeforeUnmount(() => {
+    stopPolling()
+})
+
+watch(qrPayload, (value) => {
+    void renderQrCode(String(value || ''))
+}, { immediate: true })
+</script>
+
+<template>
+    <div class="weixin-channel-panel">
+        <el-form-item label="启用微信">
+            <el-switch v-model="enabled" />
+            <span class="hint inline-hint">开启后使用扫码绑定的微信账号接收并回复消息</span>
+        </el-form-item>
+
+        <template v-if="enabled">
+            <div class="weixin-toolbar">
+                <el-button type="primary" plain size="small" :loading="starting || loading" @click="startQrLogin">
+                    {{ tokenConfigured ? '重新扫码' : '获取二维码' }}
+                </el-button>
+                <el-button
+                    v-if="qrPayload"
+                    plain
+                    size="small"
+                    :disabled="starting || loading"
+                    @click="openQrDialog"
+                >
+                    查看二维码
+                </el-button>
+                <span class="status-badge" :class="statusClass">{{ statusText }}</span>
+            </div>
+
+            <div v-if="errorMessage" class="hint error-text">{{ errorMessage }}</div>
+            <div v-if="runtimeError" class="hint error-text">运行异常：{{ runtimeError }}</div>
+            <div v-if="qrPayload && isPollingStatus" class="hint qr-entry-hint">二维码已生成，可点击“查看二维码”继续扫码</div>
+
+            <div class="meta-grid">
+                <div class="meta-item">
+                    <span class="meta-label">Token</span>
+                    <span class="meta-value">{{ tokenConfigured ? '已保存' : '未保存' }}</span>
+                </div>
+                <div class="meta-item">
+                    <span class="meta-label">客户端</span>
+                    <span class="meta-value">{{ clientRunning ? '运行中' : '未启动' }}</span>
+                </div>
+                <div class="meta-item">
+                    <span class="meta-label">账号 ID</span>
+                    <span class="meta-value">{{ accountId || '未绑定' }}</span>
+                </div>
+                <div class="meta-item">
+                    <span class="meta-label">用户 ID</span>
+                    <span class="meta-value">{{ userId || '未绑定' }}</span>
+                </div>
+                <div class="meta-item meta-item-full">
+                    <span class="meta-label">Base URL</span>
+                    <span class="meta-value">{{ baseUrl || '未返回' }}</span>
+                </div>
+                <div v-if="updatedAt" class="meta-item meta-item-full">
+                    <span class="meta-label">最近更新</span>
+                    <span class="meta-value">{{ new Date(updatedAt).toLocaleString() }}</span>
+                </div>
+            </div>
+        </template>
+    </div>
+
+    <el-dialog
+        v-model="qrDialogVisible"
+        title="微信扫码登录"
+        width="920px"
+        top="5vh"
+        append-to-body
+        class="weixin-qr-dialog"
+    >
+        <div class="qr-dialog-body">
+            <div class="qr-dialog-preview">
+                <img
+                    v-if="qrImageDataUrl"
+                    :src="qrImageDataUrl"
+                    alt="微信扫码二维码"
+                    class="qr-dialog-image"
+                >
+                <div v-else class="qr-dialog-placeholder">
+                    {{ qrImageLoading ? '二维码生成中...' : '二维码暂未生成' }}
+                </div>
+            </div>
+            <div class="qr-dialog-side">
+                <span class="status-badge" :class="statusClass">{{ statusText }}</span>
+                <div class="qr-dialog-title">请使用微信扫码，并在手机上确认登录</div>
+                <div class="hint">扫码成功后会自动保存 bot_token、账号 ID、用户 ID 等关键信息。</div>
+                <div v-if="errorMessage" class="hint error-text">{{ errorMessage }}</div>
+                <div v-if="runtimeError" class="hint error-text">运行异常：{{ runtimeError }}</div>
+                <div class="qr-dialog-meta">
+                    <div class="qr-dialog-meta-item">
+                        <span class="meta-label">账号 ID</span>
+                        <span class="meta-value">{{ accountId || '未绑定' }}</span>
+                    </div>
+                    <div class="qr-dialog-meta-item">
+                        <span class="meta-label">用户 ID</span>
+                        <span class="meta-value">{{ userId || '未绑定' }}</span>
+                    </div>
+                    <div class="qr-dialog-meta-item qr-dialog-meta-item-full">
+                        <span class="meta-label">Base URL</span>
+                        <span class="meta-value">{{ baseUrl || '未返回' }}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <template #footer>
+            <div class="qr-dialog-footer">
+                <el-link
+                    v-if="isQrPageUrl"
+                    :href="qrcodeUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    type="primary"
+                >
+                    新窗口打开扫码页
+                </el-link>
+                <el-button @click="qrDialogVisible = false">关闭</el-button>
+            </div>
+        </template>
+    </el-dialog>
+</template>
+
+<style scoped lang="scss">
+.weixin-channel-panel {
+    .hint {
+        font-size: 12px;
+        line-height: 1.5;
+        color: rgba(var(--app-text-rgb), 0.5);
+    }
+
+    .inline-hint {
+        margin-left: 12px;
+    }
+
+    .weixin-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 12px;
+    }
+
+    .status-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 10px;
+        border-radius: var(--app-radius-xs);
+        font-size: 12px;
+        line-height: 1;
+        border: 1px solid var(--app-line);
+        color: rgba(var(--app-text-rgb), 0.64);
+        background: rgba(var(--app-text-rgb), 0.05);
+
+        &.success {
+            color: rgba(var(--app-text-rgb), 0.76);
+            border-color: rgba(var(--app-text-rgb), 0.1);
+            background: rgba(var(--app-text-rgb), 0.08);
+        }
+
+        &.pending {
+            color: rgba(var(--app-text-rgb), 0.72);
+            border-color: rgba(var(--app-text-rgb), 0.1);
+            background: rgba(var(--app-text-rgb), 0.08);
+        }
+
+        &.danger {
+            color: rgba(var(--app-text-rgb), 0.76);
+            border-color: rgba(var(--app-text-rgb), 0.12);
+            background: rgba(var(--app-text-rgb), 0.1);
+        }
+    }
+
+    .meta-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 14px;
+
+        @media (max-width: 720px) {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    .qr-entry-hint {
+        margin-bottom: 12px;
+    }
+
+    .meta-item {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 10px 12px;
+        border-radius: var(--app-radius-sm);
+        background: var(--app-bg-subtle);
+        border: 1px solid var(--app-line);
+    }
+
+    .meta-item-full {
+        grid-column: 1 / -1;
+    }
+
+    .meta-label {
+        font-size: 12px;
+        color: rgba(var(--app-text-rgb), 0.44);
+    }
+
+    .meta-value {
+        font-size: 13px;
+        color: var(--app-text);
+        word-break: break-all;
+    }
+
+    .error-text {
+        color: rgba(var(--app-text-rgb), 0.72);
+        margin-bottom: 10px;
+    }
+}
+
+:deep(.weixin-qr-dialog) {
+    .el-dialog__body {
+        padding-top: 12px;
+    }
+}
+
+.qr-dialog-body {
+    display: grid;
+    grid-template-columns: minmax(420px, 1fr) minmax(300px, 360px);
+    gap: 20px;
+
+    @media (max-width: 900px) {
+        grid-template-columns: 1fr;
+    }
+}
+
+.qr-dialog-preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 520px;
+    padding: 28px;
+    border-radius: var(--app-radius-card);
+    background: var(--app-bg-subtle);
+    border: 1px solid var(--app-line);
+
+    @media (max-width: 900px) {
+        min-height: 360px;
+        padding: 20px;
+    }
+}
+
+.qr-dialog-image {
+    display: block;
+    width: min(100%, 520px);
+    aspect-ratio: 1 / 1;
+    object-fit: contain;
+}
+
+.qr-dialog-placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: min(100%, 520px);
+    aspect-ratio: 1 / 1;
+    border-radius: var(--app-radius-sm);
+    color: rgba(var(--app-text-rgb), 0.52);
+    background: var(--app-bg-muted);
+    border: 1px dashed rgba(var(--app-text-rgb), 0.18);
+}
+
+.qr-dialog-side {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.qr-dialog-title {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--app-text);
+}
+
+.qr-dialog-meta {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 6px;
+
+    @media (max-width: 900px) {
+        grid-template-columns: 1fr;
+    }
+}
+
+.qr-dialog-meta-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px;
+    border-radius: var(--app-radius-sm);
+    background: var(--app-bg-subtle);
+    border: 1px solid var(--app-line);
+}
+
+.qr-dialog-meta-item-full {
+    grid-column: 1 / -1;
+}
+
+.qr-dialog-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+}
+</style>

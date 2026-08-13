@@ -41,14 +41,17 @@ pub async fn ops_chat_session_create(
 
     // 幂等初始化（工作空间目录 / workspacePath / soulContent）
     super::helpers::ensure_ops_assistant(&state).await?;
-    let quest = crate::service::workspace::create_quest(
-        &state,
-        crate::constants::OPS_WORKSPACE_ID.to_string(),
-        title.clone(),
-    )
-    .await?;
 
+    // ops_chat_session.id == quest_info.id：同时插入 quest_info 行
+    let quest_id = uuid::Uuid::new_v4().to_string();
     let now = helpers::now_string();
+    let quest = crab_storage::QuestInfoPo {
+        id: quest_id,
+        name: title.clone(),
+        create_time: Some(now.clone()),
+    };
+    state.quest_info_mapper.insert(&quest).await?;
+
     let po = crab_storage::OpsChatSessionPo {
         id: quest.id.clone(),
         title,
@@ -223,7 +226,7 @@ pub async fn ops_chat_session_export(
 
 /// 加载运维会话历史事件（从 event_record 重放 AGUI 事件 + ops_command_* 命令审查卡事件）
 ///
-/// 仅返回主智能体事件（排除子智能体事件），按 sequence_no 正序。
+/// 仅返回主智能体事件（排除子智能体事件），按正序重放。
 /// 子智能体执行记录经 `ops_sub_agent_history` 分页加载，避免一次性加载过多事件
 /// 拖慢主智能体历史回放；前端据此重放 TEXT_MESSAGE_* / TOOL_CALL_* / REASONING_* /
 /// ops_command_* 重建消息流。
@@ -244,7 +247,7 @@ pub async fn ops_chat_history(
         .get_by_id(&session_id)
         .await?
         .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
-    // select_main_by_quest_id 按 create_time DESC + sequence_no DESC 返回，反转为正序重放
+    // select_main_by_quest_id 按 rowid DESC 返回（过滤 memory/ontology/skill 与子智能体事件），反转为正序重放
     let mut events = state
         .event_record_mapper
         .select_main_by_quest_id(&session_id, 5000)
@@ -261,57 +264,6 @@ pub async fn ops_chat_history(
         payloads.push(value);
     }
     Ok(Res::ok(payloads))
-}
-
-/// 分页加载子智能体执行记录（游标分页，before_seq 之前更旧的事件）
-///
-/// 子智能体事件随主会话同 quest_id 落库（payload 携带 subAgent 字段），
-/// 与主智能体历史（ops_chat_history）分离加载，避免一次性加载过多事件。
-/// 每页默认 200 条，多取一条判断 has_more；前端以 next_seq 作为下一页游标。
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_sub_agent_history(
-    state: State<'_, AppState>,
-    session_id: String,
-    before_seq: Option<i64>,
-    limit: Option<i64>,
-) -> Result<Res<OpsSubAgentHistoryVo>, AppError> {
-    state
-        .ops_chat_session_mapper
-        .get_by_id(&session_id)
-        .await?
-        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
-    let page_size = limit.unwrap_or(200).clamp(1, 1000);
-    // 多取一条判断是否有更早的事件
-    let mut events = state
-        .event_record_mapper
-        .select_sub_agent_by_quest_id_before(
-            &session_id,
-            before_seq.unwrap_or(i64::MAX),
-            page_size + 1,
-        )
-        .await?;
-    let has_more = events.len() as i64 > page_size;
-    if has_more {
-        events.pop();
-    }
-    // 反转为 sequence_no 正序（前端按事件流顺序聚合执行卡片）
-    events.reverse();
-    let next_seq = events.first().map(|e| e.sequence_no);
-    let mut payloads = Vec::with_capacity(events.len());
-    for record in events {
-        let Some(json) = record.payload.as_ref() else {
-            continue;
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-            continue;
-        };
-        payloads.push(value);
-    }
-    Ok(Res::ok(OpsSubAgentHistoryVo {
-        events: payloads,
-        next_seq,
-        has_more,
-    }))
 }
 
 /// 发送运维对话消息（AGUI 事件流回推）
@@ -423,4 +375,63 @@ pub async fn ops_audit_list(
 ) -> Result<Res<crab_storage::OpsAuditLogPage>, AppError> {
     let page = state.ops_audit_log_mapper.select_page(&filter).await?;
     Ok(Res::ok(page))
+}
+/// 子智能体执行记录 VO
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsSubAgentHistoryVo {
+    pub events: Vec<serde_json::Value>,
+    pub next_seq: Option<i64>,
+    pub has_more: bool,
+}
+
+/// 分页加载子智能体执行记录（游标分页，before_seq 之前更旧的事件）
+///
+/// 子智能体事件随主会话同 quest_id 落库（payload 携带 subAgent 字段），
+/// 与主智能体历史（ops_chat_history）分离加载，避免一次性加载过多事件。
+/// 每页默认 200 条，多取一条判断 has_more；前端以 next_seq 作为下一页游标。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_sub_agent_history(
+    state: State<'_, AppState>,
+    session_id: String,
+    before_seq: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Res<OpsSubAgentHistoryVo>, AppError> {
+    state
+        .ops_chat_session_mapper
+        .get_by_id(&session_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
+    let page_size = limit.unwrap_or(200).clamp(1, 1000);
+    // 多取一条判断是否有更早的事件
+    let mut events = state
+        .event_record_mapper
+        .select_sub_agent_by_quest_id_before(
+            &session_id,
+            before_seq.unwrap_or(i64::MAX),
+            page_size + 1,
+        )
+        .await?;
+    let has_more = events.len() as i64 > page_size;
+    if has_more {
+        events.pop();
+    }
+    // 反转为正序（前端按事件流顺序聚合执行卡片）
+    events.reverse();
+    let next_seq = events.first().map(|e| e.sequence_no);
+    let mut payloads = Vec::with_capacity(events.len());
+    for record in events {
+        let Some(json) = record.payload.as_ref() else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+            continue;
+        };
+        payloads.push(value);
+    }
+    Ok(Res::ok(OpsSubAgentHistoryVo {
+        events: payloads,
+        next_seq,
+        has_more,
+    }))
 }
