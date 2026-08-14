@@ -499,7 +499,7 @@ async function removeTask(t: ScheduleTask) {
 
 .tpl-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 12px;
 
   @media (max-width: 1100px) {
