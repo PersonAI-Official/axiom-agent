@@ -110,46 +110,44 @@ onMounted(() => {
 
     <RemoteSkillDialog v-model="remoteDialogVisible" @installed="handleRemoteInstalled" />
 
-    <!-- 技能卡片（样式与远程技能弹窗一致） -->
-    <div class="ops-card card-panel">
-      <div v-if="skills.length" class="card-grid">
-        <div v-for="s in skills" :key="s.id" class="skill-card">
-          <div class="skill-card-body">
-            <div class="skill-name" :title="s.name">
-              <Sparkles :size="14" class="ops-tone-accent name-icon" />
-              <span>{{ s.name }}</span>
-            </div>
-            <div class="skill-desc" :title="s.description || ''">{{ s.description || '暂无描述' }}</div>
-            <div class="skill-meta ops-mono">
-              <span>创建 {{ s.createTime || '—' }}</span>
-              <span>更新 {{ s.updateTime || '—' }}</span>
-            </div>
+    <!-- 技能卡片（样式与远程技能弹窗一致，直接展示，无外层框） -->
+    <div v-if="skills.length" class="card-grid">
+      <div v-for="s in skills" :key="s.id" class="skill-card">
+        <div class="skill-card-body">
+          <div class="skill-name" :title="s.name">
+            <Sparkles :size="14" class="ops-tone-accent name-icon" />
+            <span>{{ s.name }}</span>
           </div>
-          <div class="skill-card-footer">
-            <button class="icon-btn icon-btn--danger" title="删除" @click="removeSkill(s)">
-              <Trash2 :size="14" />
-            </button>
+          <div class="skill-desc" :title="s.description || ''">{{ s.description || '暂无描述' }}</div>
+          <div class="skill-meta ops-mono">
+            <span>创建 {{ s.createTime || '—' }}</span>
+            <span>更新 {{ s.updateTime || '—' }}</span>
           </div>
         </div>
-      </div>
-      <div v-if="!skills.length && !loading" class="empty-row">
-        {{ keyword ? '无匹配的技能' : '暂无技能' }}
-      </div>
-      <div class="table-foot">
-        <span>显示 {{ skills.length }} / {{ total }} 项</span>
-        <div class="pager" v-if="total > size">
-          <button
-            class="pager-btn"
-            :disabled="page <= 1"
-            @click="page--; loadList()"
-          >上一页</button>
-          <span class="ops-mono-tag">第 {{ page }} 页</span>
-          <button
-            class="pager-btn"
-            :disabled="skills.length < size"
-            @click="page++; loadList()"
-          >下一页</button>
+        <div class="skill-card-footer">
+          <button class="icon-btn icon-btn--danger" title="删除" @click="removeSkill(s)">
+            <Trash2 :size="14" />
+          </button>
         </div>
+      </div>
+    </div>
+    <div v-if="!skills.length && !loading" class="ops-card empty-row">
+      {{ keyword ? '无匹配的技能' : '暂无技能' }}
+    </div>
+    <div class="table-foot">
+      <span>显示 {{ skills.length }} / {{ total }} 项</span>
+      <div class="pager" v-if="total > size">
+        <button
+          class="pager-btn"
+          :disabled="page <= 1"
+          @click="page--; loadList()"
+        >上一页</button>
+        <span class="ops-mono-tag">第 {{ page }} 页</span>
+        <button
+          class="pager-btn"
+          :disabled="skills.length < size"
+          @click="page++; loadList()"
+        >下一页</button>
       </div>
     </div>
   </div>
@@ -194,15 +192,10 @@ onMounted(() => {
   font-size: 14px;
 }
 
-.card-panel {
-  overflow: hidden;
-}
-
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 12px;
-  padding: 16px;
 }
 
 .skill-card {
@@ -309,8 +302,8 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-top: 1px solid var(--app-line-dark);
-  padding: 12px 16px;
+  margin-top: 12px;
+  padding: 0 4px;
   font-size: 12px;
   color: var(--app-text-secondary);
 }

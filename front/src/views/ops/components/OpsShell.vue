@@ -32,13 +32,11 @@ import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore, parseMetricTime } from '../stores/servers'
 import { formatFullTime, formatTime, riskMeta } from '../meta'
 import type { QuickTemplate } from '../types'
-import KnowledgeGraphDialog from './KnowledgeGraphDialog.vue'
 
 const router = useRouter()
 const opsNav = useOpsNavStore()
 const chat = useOpsChatStore()
 const servers = useOpsServersStore()
-const isGraphVisible = ref(false)
 const showMoreMenu = ref(false)
 const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi }
 
@@ -130,11 +128,7 @@ async function selectSession(id: string) {
 // ---- 菜单 ----
 function handleMenuSelect(key: string) {
     showMoreMenu.value = false
-    if (key === 'graph') {
-        isGraphVisible.value = true
-    } else {
-        opsNav.go(key as OpsPage)
-    }
+    opsNav.go(key as OpsPage)
 }
 
 // 点击用户卡片打开系统配置路由页
@@ -344,9 +338,6 @@ onUnmounted(() => {
         </router-view>
       </div>
     </main>
-
-    <!-- 图谱记忆弹窗 -->
-    <KnowledgeGraphDialog :open="isGraphVisible" @close="isGraphVisible = false" />
   </div>
 </template>
 

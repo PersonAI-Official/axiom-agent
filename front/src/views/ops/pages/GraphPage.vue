@@ -582,8 +582,7 @@ function badgeStyle(type: string) {
   border-radius: var(--app-radius-xs);
   background: transparent;
   color: var(--app-text-tertiary);
-  font-size: 14px;
-  line-height: 1;
+  cursor: pointer;
 
   &:hover {
     background: var(--app-bg-hover);

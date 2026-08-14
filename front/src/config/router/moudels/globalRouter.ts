@@ -89,6 +89,14 @@ export default [
                 }
             },
             {
+                path: 'graph',
+                name: 'ops-graph',
+                component: () => import('@/views/ops/pages/GraphPage.vue'),
+                meta: {
+                    title: '图谱记忆'
+                }
+            },
+            {
                 path: 'settings',
                 name: 'ops-settings',
                 component: () => import('@/views/ops/setting/SettingsPage.vue'),

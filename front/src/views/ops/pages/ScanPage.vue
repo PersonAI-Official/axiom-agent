@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
     Plus,
@@ -15,13 +15,22 @@ import {
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
 import { useOpsScanStore, type ScanCategory, type FindingStatus } from '../stores/scan'
+import { useOpsServersStore } from '../stores/servers'
 import { formatFullTime } from '../meta'
 import type { OpsTone } from '../meta'
 
 const store = useOpsScanStore()
+const serversStore = useOpsServersStore()
+
+/** 打开任务弹窗时确保服务器列表已加载（用于目标服务器多选） */
+function ensureServersLoaded() {
+    if (serversStore.servers.length) return
+    serversStore.load().catch(() => ElMessage.error('服务器列表加载失败'))
+}
 
 onMounted(() => {
     store.init().catch(() => ElMessage.error('扫描数据加载失败'))
+    serversStore.load().catch(() => {})
 })
 
 // ─── 元数据 ───
@@ -56,6 +65,16 @@ function formatInterval(secs: number): string {
     return `每 ${secs} 秒`
 }
 
+/** serverScope（'all' 或逗号分隔 id）→ 可读的服务器名称 */
+function formatServerScope(scope: string): string {
+    if (scope === 'all') return '全部服务器'
+    return scope
+        .split(',')
+        .filter(Boolean)
+        .map((id) => serversStore.servers.find((s) => s.id === id)?.name ?? id)
+        .join('、')
+}
+
 // ─── 分区切换 ───
 type ScanSection = 'rules' | 'tasks' | 'findings'
 const section = ref<ScanSection>('tasks')
@@ -84,7 +103,8 @@ const taskModalOpen = ref(false)
 const editingTaskId = ref<string | null>(null)
 const form = ref({
     name: '',
-    serverScope: 'all',
+    /** 目标服务器 id 列表；空数组表示全部服务器（提交时映射为 serverScope 'all'） */
+    serverIds: [] as string[],
     ruleIds: [] as string[],
     intervalSecs: 3600,
     enabled: true,
@@ -92,7 +112,8 @@ const form = ref({
 
 function openCreate() {
     editingTaskId.value = null
-    form.value = { name: '', serverScope: 'all', ruleIds: [], intervalSecs: 3600, enabled: true }
+    form.value = { name: '', serverIds: [], ruleIds: [], intervalSecs: 3600, enabled: true }
+    ensureServersLoaded()
     taskModalOpen.value = true
 }
 
@@ -102,11 +123,12 @@ function openEdit(id: string) {
     editingTaskId.value = t.id
     form.value = {
         name: t.name,
-        serverScope: t.serverScope,
+        serverIds: t.serverScope === 'all' ? [] : t.serverScope.split(',').filter(Boolean),
         ruleIds: [...t.ruleIds],
         intervalSecs: t.intervalSecs,
         enabled: t.enabled,
     }
+    ensureServersLoaded()
     taskModalOpen.value = true
 }
 
@@ -115,6 +137,14 @@ function toggleFormRule(ruleId: string) {
     form.value.ruleIds = ids.includes(ruleId)
         ? ids.filter((x) => x !== ruleId)
         : [...ids, ruleId]
+}
+
+const allRulesSelected = computed(
+    () => store.rules.length > 0 && form.value.ruleIds.length === store.rules.length
+)
+
+function toggleSelectAllRules() {
+    form.value.ruleIds = allRulesSelected.value ? [] : store.rules.map((r) => r.id)
 }
 
 async function submitTask() {
@@ -134,7 +164,7 @@ async function submitTask() {
         await store.saveTask({
             id: editingTaskId.value ?? undefined,
             name: form.value.name.trim(),
-            serverScope: form.value.serverScope.trim() || 'all',
+            serverScope: form.value.serverIds.length ? form.value.serverIds.join(',') : 'all',
             ruleIds: form.value.ruleIds,
             intervalSecs: form.value.intervalSecs,
             enabled: form.value.enabled,
@@ -316,7 +346,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
             <tr v-for="t in store.tasks" :key="t.id" class="scan-row">
               <td class="ops-mono task-name-cell">{{ t.name }}</td>
               <td class="ops-mono cell-soft cell-nowrap">
-                {{ t.serverScope === 'all' ? '全部服务器' : t.serverScope }}
+                {{ formatServerScope(t.serverScope) }}
               </td>
               <td class="ops-mono cell-soft cell-nowrap">{{ formatInterval(t.intervalSecs) }}</td>
               <td class="ops-mono cell-soft">{{ t.ruleIds.length }}</td>
@@ -536,15 +566,33 @@ async function setFindingStatus(id: string, status: FindingStatus) {
           <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="每日安全基线扫描" />
         </div>
         <div>
-          <label class="ops-mono-tag form-label">目标范围</label>
-          <input
-            v-model="form.serverScope"
-            class="ops-input ops-mono form-input"
-            placeholder="all 或逗号分隔的服务器 ID，如 srv-01,srv-02"
-          />
+          <label class="ops-mono-tag form-label">目标服务器</label>
+          <el-select
+            v-model="form.serverIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="全部服务器（不选即扫描全部）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="s in serversStore.servers"
+              :key="s.id"
+              :label="`${s.name}（${s.ip}）`"
+              :value="s.id"
+            />
+          </el-select>
         </div>
         <div>
-          <label class="ops-mono-tag form-label">扫描规则（{{ form.ruleIds.length }}/{{ store.rules.length }}）</label>
+          <div class="rule-picker-head">
+            <label class="ops-mono-tag form-label form-label--inline">
+              扫描规则（{{ form.ruleIds.length }}/{{ store.rules.length }}）
+            </label>
+            <button class="ops-btn-ghost rule-select-all-btn" type="button" @click="toggleSelectAllRules">
+              {{ allRulesSelected ? '清空' : '全选' }}
+            </button>
+          </div>
           <div class="rule-picker">
             <button
               v-for="r in store.rules"
@@ -957,6 +1005,19 @@ async function setFindingStatus(id: string, status: FindingStatus) {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.rule-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.rule-select-all-btn {
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .form-actions {

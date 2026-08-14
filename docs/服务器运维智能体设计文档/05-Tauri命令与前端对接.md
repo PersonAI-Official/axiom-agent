@@ -119,7 +119,7 @@
 
 | 命令 | 说明 |
 |------|------|
-| `add_secret_key` / `update_secret_key_basic` / `update_secret_key_content` / `delete_secret_key` / `list_secret_keys` | 密钥 CRUD（设置弹窗"密钥配置"面板使用） |
+| `add_secret_key` / `update_secret_key_basic` / `update_secret_key_content` / `delete_secret_key` / `list_secret_keys` | 密钥 CRUD（设置页"密钥配置"面板使用） |
 
 ### 6.13 文件操作（4 个，commands/file.rs，lib.rs:788-791）
 
@@ -255,7 +255,7 @@
 |------|------|
 | `get_channel_by_id` / `list_channels` | 渠道查询 |
 
-> 前端未调用；设置弹窗"通道配置"面板实际走 6.5 的 wecom/feishu/weixin 配置命令。
+> 前端未调用；设置页"通道配置"面板实际走 6.5 的 wecom/feishu/weixin 配置命令。
 
 ### 6.28 本地备份管理（5 个，commands/backup.rs，lib.rs:902-906）
 
@@ -329,7 +329,7 @@
 
 ### 7.4 路由与页面
 
-路由（`front/src/config/router/moudels/globalRouter.ts`）：`/gate` 为门禁页（扫码授权），通过后直达 `/ops`（默认重定向 `/ops/dashboard`）。`/ops` 下 11 个子路由，外加 1 个弹窗：
+路由（`front/src/config/router/moudels/globalRouter.ts`）：`/gate` 为门禁页（扫码授权），通过后直达 `/ops`（默认重定向 `/ops/dashboard`）。`/ops` 下 12 个子路由，外加 1 个弹窗：
 
 | 页面 | 形态 | Store | 说明 |
 |------|------|-------|------|
@@ -344,7 +344,7 @@
 | 报表中心 | `/ops/reports` 路由（ReportsPage） | - | daily/weekly/monthly/alert 四类报表、Excel 导出（alert 除外） |
 | 技能与工具 | `/ops/skill-tools` 路由（SkillToolsPage） | - | 页内 Tab 切换 MCP 服务 / 技能管理（SkillPage 卡片式列表，含「远程技能」入口） |
 | 系统配置 | `/ops/settings` 路由（SettingsPage） | - | 见 7.5 |
-| 图谱记忆 | KnowledgeGraphDialog 弹窗（`OpsShell.vue:349`） | `stores/kg.ts` | 自绘 SVG 力导向图谱（`composables/useForceLayout.ts`），走 `ops_kg_graph` |
+| 图谱记忆 | `/ops/graph` 路由（GraphPage，已注册） | `stores/kg.ts` | 自绘 SVG 力导向图谱（`composables/useForceLayout.ts`），走 `ops_kg_graph`；注意 OpsShell 导航入口当前仍打开 KnowledgeGraphDialog 弹窗（`OpsShell.vue:131-132,347`），路由页与弹窗并存 |
 
 导航壳 `OpsShell.vue:73-88` 定义全部导航项：主菜单 5 项（仪表盘/服务器/自动化/自动扫描/技能与工具）+ 更多菜单 5 项（备份/审计/趋势/报表/图谱弹窗），系统配置经用户卡片进入 `/ops/settings`（`OpsShell.vue:141-144`）。
 
