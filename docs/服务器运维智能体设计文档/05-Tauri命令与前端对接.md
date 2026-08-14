@@ -329,43 +329,43 @@
 
 ### 7.4 路由与页面
 
-路由（`front/src/config/router/moudels/globalRouter.ts`）：`/gate` 为门禁页（扫码授权），通过后直达 `/ops`（默认 `/ops/chat`）。`/ops` 下 6 个子路由，外加 3 个全屏弹窗页（PageDialog）和 2 个弹窗：
+路由（`front/src/config/router/moudels/globalRouter.ts`）：`/gate` 为门禁页（扫码授权），通过后直达 `/ops`（默认重定向 `/ops/dashboard`）。`/ops` 下 11 个子路由，外加 1 个弹窗：
 
 | 页面 | 形态 | Store | 说明 |
 |------|------|-------|------|
-| 对话运维 | `/ops/chat` 路由（主区域） | `stores/chat/`（index/session/history/events/sub_agent） | 消息列表、快捷指令、输入框、Quest 会话侧栏、收藏/归档/导出 |
+| 对话运维 | `/ops/chat` 路由 | `stores/chat/`（index/session/history/events/sub_agent） | 消息列表、快捷指令、输入框、Quest 会话侧栏、收藏/归档/导出 |
 | 运维仪表盘 | `/ops/dashboard` 路由 | `stores/servers.ts` | 服务器统计、告警列表（60s 定时刷新，`DashboardPage.vue:68`；监听 `ops_alert_analyzed` 即时刷新，`DashboardPage.vue:70`） |
 | 服务器管理 | `/ops/servers` 路由 | `stores/servers.ts` | 资产列表、分组树、SSH 凭证、连接测试、详情抽屉 |
-| 定时任务 | `/ops/schedule` 路由 | `stores/schedule.ts` | 巡检任务 CRUD |
+| 自动化 | `/ops/schedule` 路由 | `stores/schedule.ts` | 巡检任务 CRUD |
+| 自动扫描 | `/ops/scan` 路由（name `ops-scan`） | `stores/scan.ts` | 三分区 Tab：规则 / 扫描任务 / 隐患列表（`ScanPage.vue:63-65`） |
 | 文件备份 | `/ops/backup` 路由 | `stores/backup.ts` | 远程备份列表/预览/恢复 |
 | 审计日志 | `/ops/audit` 路由 | `stores/audit.ts` | 服务端分页查询，风险/状态过滤 |
-| 趋势分析 | PageDialog 弹窗（TrendsPage） | - | 日/月/年聚合序列、预测结果、容量建议 |
-| 报表中心 | PageDialog 弹窗（ReportsPage） | - | daily/weekly/monthly 报表、Excel 导出 |
-| 技能管理 | PageDialog 弹窗（SkillPage） | - | 技能列表/详情/删除/远程市场安装 |
-| 图谱记忆 | KnowledgeGraphDialog 弹窗 | `stores/kg.ts` | 自绘 SVG 力导向图谱（`composables/useForceLayout.ts`），走 `ops_kg_graph` |
-| 系统配置 | SettingsDialog 弹窗 | - | 见 7.5 |
+| 趋势分析 | `/ops/trends` 路由（TrendsPage） | - | 日/月/年聚合序列、预测结果、容量建议 |
+| 报表中心 | `/ops/reports` 路由（ReportsPage） | - | daily/weekly/monthly/alert 四类报表、Excel 导出（alert 除外） |
+| 技能与工具 | `/ops/skill-tools` 路由（SkillToolsPage） | - | 页内 Tab 切换 MCP 服务 / 技能管理（SkillPage 卡片式列表，含「远程技能」入口） |
+| 系统配置 | `/ops/settings` 路由（SettingsPage） | - | 见 7.5 |
+| 图谱记忆 | KnowledgeGraphDialog 弹窗（`OpsShell.vue:349`） | `stores/kg.ts` | 自绘 SVG 力导向图谱（`composables/useForceLayout.ts`），走 `ops_kg_graph` |
 
-导航壳 `OpsShell.vue:76-85` 定义全部导航项：5 个路由页 + trends/reports/skill 弹窗页 + graph 图谱弹窗 + settings 设置弹窗。
+导航壳 `OpsShell.vue:73-88` 定义全部导航项：主菜单 5 项（仪表盘/服务器/自动化/自动扫描/技能与工具）+ 更多菜单 5 项（备份/审计/趋势/报表/图谱弹窗），系统配置经用户卡片进入 `/ops/settings`（`OpsShell.vue:141-144`）。
 
 ### 7.5 设置面板
 
-设置弹窗 `front/src/views/ops/setting/SettingsDialog.vue` 为左侧边栏布局，共 **11 个面板**（`SettingsDialog.vue:266-421`）：
+系统配置页 `front/src/views/ops/setting/SettingsPage.vue` 为左侧边栏布局，共 **10 个面板**（`SettingsPage.vue:333-399`）：
 
 | 面板 | 组件 | 说明 |
 |------|------|------|
 | 系统配置 | SystemSettingsPanel | System ID、ReAct 参数、会话窗口等 |
-| 运维配置 | OpsSettingsPanel | 采集间隔、确认阈值、CPU/内存/磁盘阈值、失联判定等 |
+| 运维配置 | OpsSettingsPanel | 采集间隔、确认阈值、CPU/内存/磁盘阈值、失联判定、「自动处理告警」开关（`opsAlertAutoHandle`，默认 true，关闭则定时报表仅分析不处理，`OpsSettingsPanel.vue:131-143`）等 |
 | 通知设置 | NotifySettingsPanel | 通知渠道管理 |
 | 通道配置 | ChannelSettingsPanel（+ WeixinChannelPanel） | 企业微信/飞书/微信渠道，微信扫码登录 |
 | 密钥配置 | SecretKeySettingsPanel | 密钥 CRUD |
 | 工具权限 | ToolPermissionPanel | 工具分类与按工具授权开关 |
-| MCP 服务器 | McpSettingsPanel | MCP CRUD、OAuth 授权、工具清单 |
 | 灵魂内容 | SoulSettingsPanel | 运维助手提示词（`soulContent`） |
 | 模型配置 | ModelSettingsPanel | 对话模型/嵌入模型 |
 | 皮肤 | SkinSettingsPanel（+ SkinMarketPanel + SkinEditorDialog） | 皮肤列表/市场/编辑器 |
 | 关于 | AboutPanel | 版本信息、检查更新、登出 |
 
-> **偏差**：NotifySettingsPanel 的渠道类型下拉仍提供"移动端中继（relay）"选项（`NotifySettingsPanel.vue:405`），但后端仅接受 desktop/webhook/email（`ops_notify.rs:76-80`），提交 relay 会被拒绝；`ops.ts:215` 的注释也残留 relay 字样。属前端未清理的残留项。
+> **注**：MCP 服务器管理（McpSettingsPanel）已移至「技能与工具」路由页的 Tab 中（`SkillToolsPage.vue:33`），不再是设置面板。原"移动端中继（relay）"渠道选项已随后端 relay 命令组一并移除，NotifySettingsPanel 渠道类型下拉仅剩 desktop/webhook/email（`NotifySettingsPanel.vue:29-31`），与后端校验（`ops_notify.rs:77-80`）一致；仅 `ops.ts:247` 的注释残留 relay 字样。
 
 ### 7.6 运维组件
 
@@ -378,7 +378,8 @@
 | SubAgentCard | 子智能体执行卡片（历史经 `ops_sub_agent_history` 分页加载） |
 | Badge | 通用徽标（status/exec/risk） |
 | Sparkline / StatCard / ResourceBar | 迷你图表 / 统计卡片 / 资源条 |
-| ServerMultiSelect / ServerAddDialog / ServerDetailDrawer / ServerQuickActionDialog | 服务器多选 / 新增 / 详情 / 快捷操作 |
+| ServerMultiSelect / ServerAddDialog / ServerDetailDrawer / ServerQuickActionDialog | 服务器多选 / 新增 / 详情 / 快捷操作；详情抽屉新增服务状态与容器卡片区块（`ServerDetailDrawer.vue:141-169`，数据来自 `ops_service_list`） |
+| RemoteSkillDialog | 远程技能仓库检索与安装（经 `search_remote_skills` / `install_remote_skill`），由 SkillPage 卡片式列表的「远程技能」按钮打开（`SkillPage.vue:107-111`） |
 | KnowledgeGraphDialog | 图谱可视化弹窗（SVG 力导向） |
 | MarkdownContent | 流式 Markdown 渲染 |
 | Drawer / Modal / PageDialog / PageHeader | 布局容器 |
@@ -397,6 +398,7 @@
 | `ops_command_blocked` / `ops_command_risk` / `ops_command_progress` | 常量已定义（`shared.rs:58,61,63`，均标 `#[allow(dead_code)]`） | `events.ts:464,467,470` | **后端当前未发射**，前端监听为预留 |
 | `ops_session_title_updated` | `commands/ops/mod.rs:159` | `events.ts:476` | 会话标题自动生成后更新侧栏 |
 | `ops_alert_analyzed` | `config/ops_alert_analyzer.rs:185` | `DashboardPage.vue:70` | 告警分析完成后刷新仪表盘 |
+| `ops_alert_report_generated` | `config/ops_alert_report.rs:256` | `ReportsPage.vue:160` | 告警分析报告后台生成完成，ReportsPage 监听并自动刷新报表列表 |
 | `ops_desktop_notify` | `config/notify/channel.rs:133`（sink 注入见 `lib.rs:493-500`） | **前端无订阅** | 桌面通知渠道事件，前端未监听，桌面通知实际不可见（已知缺口） |
 | `skin-changed` | `commands/skin.rs` 多处、`handler/skin_event.rs:23` | `config/pinia/skin.ts:154` | 皮肤热更新 |
 | `mcp-oauth-authorize` / `mcp-tools-changed` | MCP 授权/工具刷新 | `McpSettingsPanel.vue:225,229` | 打开授权 URL / 刷新工具列表 |
@@ -409,3 +411,4 @@
 - **审计查询**：kw/risk/status 变更 200ms 防抖重新查询（`stores/audit.ts:47-50`）。
 - **网关状态卡 / 仪表盘**：均 60s 定时刷新；仪表盘另监听 `ops_alert_analyzed` 即时刷新。
 - **皮肤热更新**：`skin-changed` 事件触发前端重新加载激活皮肤的 CSS 变量，无需重启。
+- **告警分析报告**：ReportsPage 的第 4 种报表类型 `alert`（`ReportsPage.vue:27`）——无需选择日期，点击生成即调 `ops_alert_report_generate` 后台执行，完成经 `ops_alert_report_generated` 事件自动刷新列表；正文 Markdown 渲染（MarkdownContent），summary 统计 total/handled/skipped/failed（`ReportsPage.vue:267`），不提供 Excel 导出（导出按钮仅 `type !== 'alert'` 时显示，`ReportsPage.vue:248`）。

@@ -9,13 +9,13 @@
 
 | 子文档 | 内容 |
 |--------|------|
-| [01-概述与架构](01-概述与架构.md) | 单内置智能体 + 单默认工作空间架构定位、9 个 workspace crate 职责、211 个 Tauri 命令总览、34 张物理表 + 4 张 FTS5/vec0 虚拟表、5 分类 21 个运维工具、前端 11 路由页、启动流程 10 步、§8 与旧设计/理想形态的偏差汇总 |
+| [01-概述与架构](01-概述与架构.md) | 单内置智能体 + 单默认工作空间架构定位、9 个 workspace crate 职责、214 个 Tauri 命令总览、34 张物理表 + 4 张 FTS5/vec0 虚拟表、5 分类 21 个运维工具、前端 11 路由页、启动流程 10 步、§8 与旧设计/理想形态的偏差汇总 |
 | [02-数据库设计](02-数据库设计.md) | 唯一合并基线迁移 `V1_1_2_20260416__init.sql`（user_version=14，首启一次性执行）、全部通用表与 17 张 `ops_*` 表逐表 DDL、FTS/vec 虚拟表与 10 个触发器、`system_config` 种子清单；如实标注 `ops_file_version`/`ops_file_snapshot` 已从基线删除（备份走文件系统）、`sub_agent` 表已删除 |
 | [03-后端模块设计](03-后端模块设计.md) | SSH 连接池（TOFU/SFTP）、指标采集器、告警分析器、五级风险判定 + `opsScriptConfirmLevel` 阈值确认流（critical 不硬拦截，如实标注）、远程/本地文件备份、定时巡检（task_type=2）、指标聚合（hourly 30 天/daily 1 年/明细 24h）、预测引擎、报表引擎、通知分发（desktop/webhook/email，无 relay 渠道） |
 | [04-运维智能体设计](04-运维智能体设计.md) | 系统提示词组装（soulContent 回填）、5 个运维工具分类 21 个工具逐一参数表（server 6/monitor 4/exec 3/file 5/backup 3）、阈值制确认流与 `ops_command_*` 事件（实际推送 4 个）、会话服务器白名单（`ops_chat_session.server_ids` → `authorize_server_ids`）、ops_audit_log 审计、子智能体（内存态）与运维安全机制的联动 |
-| [05-Tauri命令与前端对接](05-Tauri命令与前端对接.md) | 211 个 Tauri 命令按注册顺序分 30 组（含行号）、14 个前后端事件对照表、前端 IPC 适配层与 ops store/页面结构；如实标注"已注册但前端未调用"的命令组与前端死封装 |
+| [05-Tauri命令与前端对接](05-Tauri命令与前端对接.md) | 214 个 Tauri 命令按注册顺序分 30 组（含行号）、14 个前后端事件对照表、前端 IPC 适配层与 ops store/页面结构；如实标注"已注册但前端未调用"的命令组与前端死封装 |
 | [07-皮肤管理功能设计](07-皮肤管理功能设计.md) | 皮肤包结构与校验（preview 双轨制）、crab-skin 生命周期（原子替换/install_lock/内置集合）、17 个 Tauri 命令、6 个 LLM 皮肤工具、`ai_generate_skin` 本地模型直连生成、前端皮肤引擎（5 个背景槽位）与热更新链路 |
 | [08-系统配置功能设计](08-系统配置功能设计.md) | `system_config` 种子键清单与全部实际读取点、配置/智能体配置/密钥/工具权限/MCP/通知渠道命令、前端设置弹窗 11 个面板；§11.7 如实记录 `update_system_config` 键覆盖不全等 6 处已知偏差 |
-| [09-移动端接入设计](09-移动端接入设计.md) | RelayRuntime 实际实现（`serverurl` 小写键、`client.online` 后注册、按 quest_id 并发占位、rowid 游标）、§12.6.2 如实标注运维确认流移动端桥接未实现、§12.7 如实标注 relay 命令已注册但前端未接线 |
+| [09-移动端接入设计](09-移动端接入设计.md) | **该功能已于 2026-08-14 移除**（relay 命令层、RelayRuntime、自动连接逻辑全部删除，`crab-serverapi` 仅保留授权/皮肤市场/语音/版本检查等 REST 用途）；正文保留为移除前实现的历史记录，仅供追溯 |
 | [10-子智能体设计](10-子智能体设计.md) | 内存态注册表（不落库、无 sub_agent 表）、local/virtual 类型体系、4 个内置处理器（search_context/long_memory/ontology/skill_refiner）与后置维护链、委派机制（循环防护/挂起续跑/完成冒泡）、`recover_interrupted_delegations` 重启恢复、§13.15 已知偏差（graphWrite 白名单缺失等 5 项） |
 | [11-知识图谱设计](11-知识图谱设计.md) | kg_entities/kg_entity_content/kg_relations + FTS/vec 触发器、5 个固定骨架节点（代码初始化非 SQL seed）、graphRead/graphWrite 各 7 个工具、双路召回 hybrid_rank（0.6 向量 + 0.4 BM25 + 强度加权）、命中强化、与运维流程的集成现状（告警/资产/审计均不回写图谱，如实标注）、前端自绘 SVG 力导向图谱弹窗 |

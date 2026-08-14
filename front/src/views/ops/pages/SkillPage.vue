@@ -110,24 +110,26 @@ onMounted(() => {
 
     <RemoteSkillDialog v-model="remoteDialogVisible" @installed="handleRemoteInstalled" />
 
-    <!-- 技能卡片 -->
+    <!-- 技能卡片（样式与远程技能弹窗一致） -->
     <div class="ops-card card-panel">
-      <div class="card-list">
+      <div v-if="skills.length" class="card-grid">
         <div v-for="s in skills" :key="s.id" class="skill-card">
-          <div class="card-main">
-            <div class="name-cell">
-              <Sparkles :size="14" class="ops-tone-accent" />
-              <span class="skill-name">{{ s.name }}</span>
+          <div class="skill-card-body">
+            <div class="skill-name" :title="s.name">
+              <Sparkles :size="14" class="ops-tone-accent name-icon" />
+              <span>{{ s.name }}</span>
             </div>
-            <div class="desc-text" :title="s.description || ''">{{ s.description || '暂无描述' }}</div>
+            <div class="skill-desc" :title="s.description || ''">{{ s.description || '暂无描述' }}</div>
+            <div class="skill-meta ops-mono">
+              <span>创建 {{ s.createTime || '—' }}</span>
+              <span>更新 {{ s.updateTime || '—' }}</span>
+            </div>
           </div>
-          <div class="card-meta ops-mono">
-            <span class="meta-item"><span class="meta-label">创建</span>{{ s.createTime || '—' }}</span>
-            <span class="meta-item"><span class="meta-label">更新</span>{{ s.updateTime || '—' }}</span>
+          <div class="skill-card-footer">
+            <button class="icon-btn icon-btn--danger" title="删除" @click="removeSkill(s)">
+              <Trash2 :size="14" />
+            </button>
           </div>
-          <button class="icon-btn icon-btn--danger" title="删除" @click="removeSkill(s)">
-            <Trash2 :size="14" />
-          </button>
         </div>
       </div>
       <div v-if="!skills.length && !loading" class="empty-row">
@@ -196,76 +198,82 @@ onMounted(() => {
   overflow: hidden;
 }
 
-.card-list {
-  display: flex;
-  flex-direction: column;
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 12px;
   padding: 16px;
 }
 
 .skill-card {
   display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 14px 16px;
+  flex-direction: column;
   border: 1px solid var(--app-line);
-  border-radius: var(--app-radius-sm);
-  transition: border-color 0.2s, background 0.2s;
+  border-radius: var(--app-radius-card);
+  background: var(--app-white);
+  padding: 14px;
+  transition: border-color 0.2s;
 
   &:hover {
     border-color: rgba(var(--app-accent-rgb), 0.4);
-    background: var(--app-bg-hover);
   }
 }
 
-.card-main {
+.skill-card-body {
   flex: 1;
-  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.card-meta {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  flex-shrink: 0;
-  font-size: 12px;
-  color: var(--app-text-soft);
-}
-
-.meta-item {
-  white-space: nowrap;
-}
-
-.meta-label {
-  color: var(--app-text-tertiary);
-  margin-right: 6px;
-}
-
-.name-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
 }
 
-.skill-name {
-  font-size: 14px;
-  color: var(--app-text);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.skill-card-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
 }
 
-.desc-text {
+.skill-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--app-text);
+  line-height: 1.4;
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .name-icon {
+    flex-shrink: 0;
+  }
+}
+
+.skill-desc {
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+  line-height: 1.5;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  color: var(--app-text-soft);
+  min-height: 54px;
+}
+
+.skill-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--app-text-tertiary);
 }
 
 .icon-btn {

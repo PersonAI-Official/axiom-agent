@@ -291,37 +291,42 @@ const showTools = async (item: McpServerItem) => {
             <el-button type="primary" @click="openAddDialog">新增MCP服务</el-button>
         </div>
 
-        <div v-loading="loading" class="mcp-cards">
-            <el-empty v-if="!list.length" :description="emptyText" />
-            <div v-for="row in list" :key="row.id" class="mcp-card">
-                <div class="mcp-card-main">
-                    <div class="server-name" :title="row.name">{{ row.name }}</div>
-                    <el-tag size="small" :type="row.transportType === 'stdio' ? 'primary' : 'success'" effect="plain">
-                        {{ row.transportType }}
-                    </el-tag>
-                </div>
-                <div class="mcp-card-status">
-                    <span class="status-dot" :class="{ connected: row.connected }" />
-                    {{ row.connected ? `已连接 (${row.toolCount})` : '未连接' }}
-                </div>
-                <div class="mcp-card-side">
-                    <el-switch :model-value="row.enabled" @change="(v: boolean) => toggleEnabled(row, v)" />
-                    <div class="action-buttons">
-                        <el-button
-                            v-if="row.transportType === 'http' && row.connected"
-                            size="small"
-                            link
-                            type="primary"
-                            :loading="authorizingId === row.id"
-                            @click="authorizeServer(row)"
-                        >授权</el-button>
-                        <el-button size="small" link type="primary" @click="showTools(row)">工具</el-button>
-                        <el-button size="small" link type="primary" :loading="refreshingId === row.id" @click="refreshServer(row)">刷新</el-button>
-                        <el-button size="small" link type="primary" @click="openEditDialog(row)">编辑</el-button>
-                        <el-button size="small" link type="danger" @click="deleteServer(row)">删除</el-button>
+        <!-- 卡片样式与远程技能弹窗一致 -->
+        <div v-loading="loading" class="mcp-grid-wrap">
+            <div v-if="list.length" class="mcp-grid">
+                <div v-for="row in list" :key="row.id" class="mcp-card">
+                    <div class="mcp-card-body">
+                        <div class="mcp-card-title">
+                            <span class="server-name" :title="row.name">{{ row.name }}</span>
+                            <el-tag size="small" :type="row.transportType === 'stdio' ? 'primary' : 'success'" effect="plain">
+                                {{ row.transportType }}
+                            </el-tag>
+                        </div>
+                        <div class="mcp-card-status">
+                            <span class="status-dot" :class="{ connected: row.connected }" />
+                            {{ row.connected ? `已连接 (${row.toolCount})` : '未连接' }}
+                        </div>
+                    </div>
+                    <div class="mcp-card-footer">
+                        <el-switch :model-value="row.enabled" @change="(v: boolean) => toggleEnabled(row, v)" />
+                        <div class="action-buttons">
+                            <el-button
+                                v-if="row.transportType === 'http' && row.connected"
+                                size="small"
+                                link
+                                type="primary"
+                                :loading="authorizingId === row.id"
+                                @click="authorizeServer(row)"
+                            >授权</el-button>
+                            <el-button size="small" link type="primary" @click="showTools(row)">工具</el-button>
+                            <el-button size="small" link type="primary" :loading="refreshingId === row.id" @click="refreshServer(row)">刷新</el-button>
+                            <el-button size="small" link type="primary" @click="openEditDialog(row)">编辑</el-button>
+                            <el-button size="small" link type="danger" @click="deleteServer(row)">删除</el-button>
+                        </div>
                     </div>
                 </div>
             </div>
+            <el-empty v-if="!loading && !list.length" :description="emptyText" />
         </div>
 
         <!-- 新增/编辑对话框 -->
@@ -411,51 +416,63 @@ const showTools = async (item: McpServerItem) => {
     max-width: 560px;
 }
 
-.mcp-cards {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+.mcp-grid-wrap {
     min-height: 120px;
+}
+
+.mcp-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 12px;
 }
 
 .mcp-card {
     display: flex;
-    align-items: center;
-    gap: 16px;
-    flex-wrap: wrap;
-    padding: 14px 16px;
+    flex-direction: column;
     border: 1px solid var(--app-line);
-    border-radius: var(--app-radius-sm);
-    transition: border-color 0.2s, background 0.2s;
+    border-radius: var(--app-radius-card);
+    background: var(--app-white);
+    padding: 14px;
+    transition: border-color 0.2s;
 
     &:hover {
         border-color: rgba(var(--app-accent-rgb), 0.4);
-        background: var(--app-bg-hover);
     }
 }
 
-.mcp-card-main {
+.mcp-card-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.mcp-card-title {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex: 1;
-    min-width: 160px;
+    min-width: 0;
 }
 
 .mcp-card-status {
     display: flex;
     align-items: center;
-    flex-shrink: 0;
-    font-size: 13px;
-    color: var(--app-text-secondary);
+    font-size: 12px;
+    color: var(--app-text-tertiary);
 }
 
-.mcp-card-side {
+.mcp-card-footer {
     display: flex;
+    justify-content: flex-end;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     flex-wrap: wrap;
-    margin-left: auto;
+    margin-top: 12px;
+
+    .el-switch {
+        margin-right: auto;
+    }
 }
 
 .action-buttons {

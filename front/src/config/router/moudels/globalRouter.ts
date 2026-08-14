@@ -45,7 +45,7 @@ export default [
                 name: 'ops-scan',
                 component: () => import('@/views/ops/pages/ScanPage.vue'),
                 meta: {
-                    title: '自动扫描'
+                    title: '危险扫描'
                 }
             },
             {

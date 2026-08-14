@@ -203,7 +203,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
   <div>
     <PageHeader
       eyebrow="// scan"
-      title="自动扫描"
+      title="危险扫描"
       subtitle="规则驱动的服务器定期扫描，发现隐患可跟踪处置"
     >
       <template #actions>
@@ -595,6 +595,11 @@ async function setFindingStatus(id: string, status: FindingStatus) {
   margin-bottom: 16px;
   display: flex;
   gap: 6px;
+
+  .filter-chip {
+    padding: 8px 14px;
+    font-size: 13px;
+  }
 }
 
 .filter-bar {
