@@ -222,7 +222,7 @@ async fn download_bytes(urls: &[String], label: &str) -> Result<Vec<u8>, McpErro
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(120))
-        .user_agent(concat!("person-ai/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("axiom-agent/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| McpError::Connect(format!("HTTP 客户端构建失败: {e}")))?;
     let mut last_error = String::new();

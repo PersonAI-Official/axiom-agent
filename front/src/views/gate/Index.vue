@@ -294,7 +294,7 @@ const handleStartClientAuth = async () => {
         clientSessionId.value = session.sessionId
         pollingClientSession.value = true
 
-        const win = await openExternalUrl(loginUrl, 'person-ai-client-auth')
+        const win = await openExternalUrl(loginUrl, 'axiom-agent-client-auth')
         if (!win) {
             // Tauri 环境下 openExternalUrl 返回 null（系统浏览器无法获取窗口引用），属正常情况
             // 浏览器环境下返回 null 表示被弹窗拦截器拦截
@@ -323,7 +323,7 @@ const saveAgreementAcceptance = async () => {
     try {
         submittingAgreement.value = true
         await $api.config.updateSystemConfig({
-            userAgreementAccepted: true,
+            userAgreement: true,
         })
     } catch {
         // ignore - agreement save failure shouldn't block login
@@ -382,9 +382,9 @@ onBeforeUnmount(() => {
         <div class="gate-shell">
             <section class="brand-panel">
                 <div class="brand-header">
-                    <img class="brand-logo" src="/person-ai-logo.png" alt="Person-Ai" />
+                    <img class="brand-logo" src="/axiom-agent-logo.png" alt="Axiom-Agent" />
                     <div>
-                        <div class="brand-name">Person-Ai</div>
+                        <div class="brand-name">Axiom-Agent</div>
                         <div class="brand-tagline">基于 ReactAgent 架构的个人 AI 助手系统，让智能体真正成为你的数字分身。</div>
                     </div>
                 </div>
@@ -419,7 +419,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="missingConfigLabel" class="gate-warning">
                     缺少配置项：{{ missingConfigLabel }}。请先在 Spring Boot 配置文件中补充
-                    `person.ai.server-auth.base-url` 或环境变量 `PERSON_AI_SERVER_AUTH_BASE_URL`，其值应指向授权服务根地址或 `/api/v1`。
+                    `axiom.agent.server-auth.base-url` 或环境变量 `AXIOM_AGENT_SERVER_AUTH_BASE_URL`，其值应指向授权服务根地址或 `/api/v1`。
                 </div>
                 <div class="gate-agreement">
                     <el-checkbox v-model="agreementChecked">我已阅读并同意</el-checkbox>

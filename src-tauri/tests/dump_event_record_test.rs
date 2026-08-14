@@ -2,12 +2,12 @@
 //!
 //! 运行方式：
 //! ```bash
-//! cargo test -p person-ai-desktop --test dump_event_record_test -- --ignored --nocapture
+//! cargo test -p axiom-agent-desktop --test dump_event_record_test -- --ignored --nocapture
 //! ```
 //!
 //! 环境变量：
 //! - `DUMP_QUEST_ID`   - quest ID（默认 529eea6c68c54693941405380145820c）
-//! - `DUMP_DB_PATH`    - 数据库路径（默认 ../target/debug/data/person-ai.db）
+//! - `DUMP_DB_PATH`    - 数据库路径（默认 ../target/debug/data/axiom-agent.db）
 //! - `DUMP_OUT`        - 输出文件（默认 ../data/chatEvent/dump-{quest_id}.jsonl）
 
 use std::io::Write;
@@ -23,7 +23,7 @@ fn quest_id() -> String {
 #[ignore]
 async fn test_dump_event_record() {
     let db_path = std::env::var("DUMP_DB_PATH")
-        .unwrap_or_else(|_| "../target/debug/data/person-ai.db".to_string());
+        .unwrap_or_else(|_| "../target/debug/data/axiom-agent.db".to_string());
     let quest = quest_id();
     let out_path = std::env::var("DUMP_OUT")
         .unwrap_or_else(|_| format!("../data/chatEvent/dump-{}.jsonl", quest));

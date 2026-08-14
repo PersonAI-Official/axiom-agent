@@ -632,7 +632,7 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
             permission_map,
         );
         skin_category.load_notice = Some(
-            "提示：如需新增或修改 Person-AI 桌面程序样式（颜色、布局等 CSS 变量），请先加载 skin-designer 技能（用 getSkill 工具，技能名 skin-designer）获取公共 CSS 类与变量说明".to_string(),
+            "提示：如需新增或修改 Axiom-Agent 桌面程序样式（颜色、布局等 CSS 变量），请先加载 skin-designer 技能（用 getSkill 工具，技能名 skin-designer）获取公共 CSS 类与变量说明".to_string(),
         );
         categories.push(skin_category);
     }

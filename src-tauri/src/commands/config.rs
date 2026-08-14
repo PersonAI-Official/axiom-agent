@@ -21,7 +21,9 @@ pub struct UpdateSystemConfigVo {
     pub session_short_size: Option<i32>,
     pub session_max_window_token: Option<i32>,
     pub react_max_loop_token: Option<i32>,
-    pub user_agreement: Option<String>,
+    /// 兜底字段：前端传入的其他 key 原样透传落库，避免静默丢弃
+    #[serde(flatten)]
+    pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
 /// 嵌入模型配置（对应 Java `EmbeddingConfigVo`）
@@ -128,8 +130,14 @@ pub async fn update_system_config(
     if let Some(val) = config.react_max_loop_token {
         upsert_config(&state, "reactMaxLoopToken", &val.to_string()).await?;
     }
-    if let Some(val) = config.user_agreement {
-        upsert_config(&state, "userAgreement", &val).await?;
+    // 兜底字段：其余 key 直接按 camelCase 键名 upsert（Null 跳过）
+    for (key, value) in config.extra {
+        let val = match value {
+            serde_json::Value::Null => continue,
+            serde_json::Value::String(s) => s,
+            other => other.to_string(),
+        };
+        upsert_config(&state, &key, &val).await?;
     }
     // 刷新缓存
     state.refresh_config_cache().await;

@@ -54,13 +54,7 @@ pub const OPS_BACKUP_CONVERSATION_ID: &str = "ops-remote";
 pub const OPS_EVENT_PENDING: &str = "ops_command_pending";
 pub const OPS_EVENT_CONFIRMED: &str = "ops_command_confirmed";
 pub const OPS_EVENT_CANCELLED: &str = "ops_command_cancelled";
-#[allow(dead_code)]
-pub const OPS_EVENT_BLOCKED: &str = "ops_command_blocked";
 pub const OPS_EVENT_FINISHED: &str = "ops_command_finished";
-#[allow(dead_code)]
-pub const OPS_EVENT_PROGRESS: &str = "ops_command_progress";
-#[allow(dead_code)]
-pub const OPS_EVENT_RISK: &str = "ops_command_risk";
 
 // 审计状态
 pub const AUDIT_SUCCESS: &str = "success";

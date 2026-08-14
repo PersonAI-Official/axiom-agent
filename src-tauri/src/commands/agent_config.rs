@@ -36,6 +36,10 @@ pub struct FeishuConfigVo {
     pub enabled: Option<bool>,
     pub app_id: Option<String>,
     pub app_secret: Option<String>,
+    pub verification_token: Option<String>,
+    pub encrypt_key: Option<String>,
+    pub receive_id_type: Option<String>,
+    pub receive_id: Option<String>,
     pub configured: Option<bool>,
 }
 
@@ -45,6 +49,9 @@ pub struct WeixinConfigVo {
     pub enabled: Option<bool>,
     pub app_id: Option<String>,
     pub app_secret: Option<String>,
+    pub base_url: Option<String>,
+    pub account_id: Option<String>,
+    pub user_id: Option<String>,
     pub configured: Option<bool>,
 }
 
@@ -149,7 +156,8 @@ pub async fn get_wecom_config(
     state: State<'_, AppState>,
 ) -> Result<Res<WeComConfigVo>, AppError> {
     let attrs = get_channel_attributes(&state, "wecom").await;
-    let configured = attrs.get("corpId").map(|v| !v.is_empty()).unwrap_or(false);
+    let configured = attrs.get("agentId").map(|v| !v.is_empty()).unwrap_or(false)
+        || attrs.get("secret").map(|v| !v.is_empty()).unwrap_or(false);
     Ok(Res::ok(WeComConfigVo {
         enabled: attrs.get("enabled").map(|v| v == "true"),
         corp_id: attrs.get("corpId").cloned(),
@@ -189,7 +197,11 @@ pub async fn get_feishu_config(
     Ok(Res::ok(FeishuConfigVo {
         enabled: attrs.get("enabled").map(|v| v == "true"),
         app_id: attrs.get("appId").cloned(),
-        app_secret: Some(String::new()),
+        app_secret: Some(String::new()), // 敏感字段不返回
+        verification_token: Some(String::new()), // 敏感字段不返回
+        encrypt_key: Some(String::new()), // 敏感字段不返回
+        receive_id_type: attrs.get("receiveIdType").cloned(),
+        receive_id: attrs.get("receiveId").cloned(),
         configured: Some(configured),
     }))
 }
@@ -207,6 +219,14 @@ pub async fn update_feishu_config(
     if let Some(v) = &config.app_secret {
         if !v.is_empty() { attrs.insert("appSecret".into(), v.clone()); }
     }
+    if let Some(v) = &config.verification_token {
+        if !v.is_empty() { attrs.insert("verificationToken".into(), v.clone()); }
+    }
+    if let Some(v) = &config.encrypt_key {
+        if !v.is_empty() { attrs.insert("encryptKey".into(), v.clone()); }
+    }
+    if let Some(v) = &config.receive_id_type { attrs.insert("receiveIdType".into(), v.clone()); }
+    if let Some(v) = &config.receive_id { attrs.insert("receiveId".into(), v.clone()); }
     let json = serde_json::to_string(&attrs)?;
     upsert_agent_config(&state, "feishuConfig", &json).await?;
     refresh_channel_runtime(&app, &state, "feishu", &attrs).await;
@@ -219,11 +239,31 @@ pub async fn get_weixin_config(
     state: State<'_, AppState>,
 ) -> Result<Res<WeixinConfigVo>, AppError> {
     let attrs = get_channel_attributes(&state, "weixin").await;
-    let configured = attrs.get("appId").map(|v| !v.is_empty()).unwrap_or(false);
+    // 微信凭证由扫码登录写入 channel 表（snake_case），此处回读 account_id/user_id 与配置状态
+    let channel_config = state
+        .channel_mapper
+        .select_by_type("weixin")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|po| po.config)
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let get_str = |key: &str| {
+        channel_config
+            .as_ref()
+            .and_then(|c| c.get(key))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let configured = get_str("bot_token").is_some();
     Ok(Res::ok(WeixinConfigVo {
         enabled: attrs.get("enabled").map(|v| v == "true"),
         app_id: attrs.get("appId").cloned(),
         app_secret: Some(String::new()),
+        base_url: attrs.get("baseUrl").cloned(),
+        account_id: get_str("account_id"),
+        user_id: get_str("user_id"),
         configured: Some(configured),
     }))
 }
@@ -241,6 +281,7 @@ pub async fn update_weixin_config(
     if let Some(v) = &config.app_secret {
         if !v.is_empty() { attrs.insert("appSecret".into(), v.clone()); }
     }
+    if let Some(v) = &config.base_url { attrs.insert("baseUrl".into(), v.clone()); }
     let json = serde_json::to_string(&attrs)?;
     upsert_agent_config(&state, "weixinConfig", &json).await?;
     refresh_channel_runtime(&app, &state, "weixin", &attrs).await;

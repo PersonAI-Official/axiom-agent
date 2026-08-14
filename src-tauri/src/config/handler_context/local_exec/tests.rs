@@ -13,7 +13,7 @@ mod tests {
     use crab_storage::*;
 
     fn temp_workspace(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("person-ai-{}-{}", tag, uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("axiom-agent-{}-{}", tag, uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -266,6 +266,7 @@ mod tests {
             executions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             foreground_timeout,
             resource_dir: None,
+            ops_deps: None,
         }
     }
 
@@ -505,6 +506,44 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("c.txt")).unwrap(), "l1\nl2");
 
         assert!(handler.move_file("c.txt", "sub/b.txt").is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ─── 运维确认门：ops_deps 为 None 时维持无确认的旧行为 ─────
+
+    #[test]
+    fn file_mutations_run_directly_without_ops_deps() {
+        let root = temp_workspace("no-ops-deps");
+        let handler = test_handler(&root, std::time::Duration::from_secs(30));
+        assert!(handler.ops_deps.is_none());
+
+        // 写 / 改 / 删均直接生效，无任何确认交互
+        handler.set_file_content("a.txt", "hello").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "hello");
+
+        assert!(handler.replace_file_content("a.txt", "hello", "world"));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "world");
+
+        handler
+            .write_file_range("a.txt", 1, 1, "line1\nline2")
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "line1\nline2");
+
+        let results = handler.regex_replace_in_path("a.txt", "line", "row");
+        assert_eq!(results.len(), 1);
+        assert!(results[0].success);
+        assert_eq!(results[0].replace_count, 2);
+
+        handler.move_file("a.txt", "b.txt").unwrap();
+        assert!(root.join("b.txt").exists());
+
+        handler.delete_file("b.txt").unwrap();
+        assert!(!root.join("b.txt").exists());
+
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        handler.delete_directory("sub", true).unwrap();
+        assert!(!root.join("sub").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

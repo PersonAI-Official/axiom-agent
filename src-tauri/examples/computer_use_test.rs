@@ -1,8 +1,8 @@
 //! Windows 桌面控制集成测试 - 打开浏览器百度搜索、滚动、关闭
 //!
-//! 运行方式: cargo run --example computer_use_test -p person-ai-desktop
+//! 运行方式: cargo run --example computer_use_test -p axiom-agent-desktop
 
-use person_ai_desktop_lib::computer_use::windows_handler::WindowsComputerUseHandler;
+use axiom_agent_desktop_lib::computer_use::windows_handler::WindowsComputerUseHandler;
 use crab_chatagent::handler::computer_use::ComputerUseHandler;
 use std::process::Command;
 use std::thread;

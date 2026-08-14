@@ -1,4 +1,4 @@
-//! Person-Ai 桌面应用主库
+//! Axiom-Agent 桌面应用主库
 //!
 //! 对应 Java `PersonAiSpringBootApplication`，替代 Spring Boot HTTP 服务，
 //! 改造为 Tauri 桌面应用：前端 webview + Rust IPC，不启动任何 HTTP 服务。
@@ -216,7 +216,7 @@ pub fn run() {
         let backtrace = std::backtrace::Backtrace::force_capture();
         tracing::error!("PANIC: {}\n{}", info, backtrace);
     }));
-    app_log("Person-Ai 桌面应用启动中 (Rust 原生后端)...");
+    app_log("Axiom-Agent 桌面应用启动中 (Rust 原生后端)...");
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -246,7 +246,7 @@ pub fn run() {
             let _ = fs::create_dir_all(&data_dir);
 
             // 2. 打开数据库（只建立连接，扩展加载与迁移异步执行）
-            let db_path = data_dir.join("person-ai.db");
+            let db_path = data_dir.join("axiom-agent.db");
             app_log(&format!("数据库路径: {:?}", db_path));
 
             let db = match crab_storage::DbPool::open(&db_path) {
@@ -484,21 +484,6 @@ pub fn run() {
                     },
                 )));
                 state.ops_confirm_manager.cancel_all();
-
-                // 通知调度器注入事件 sink（桌面渠道）
-                let notify_app_handle = app.handle().clone();
-                let dispatcher = state.notify_dispatcher.clone();
-                tauri::async_runtime::spawn(async move {
-                    dispatcher
-                        .set_event_sink(Arc::new(
-                            move |name: &str, payload: serde_json::Value| {
-                                if let Err(e) = notify_app_handle.emit(name, &payload) {
-                                    tracing::warn!(event = name, error = %e, "[notify] 事件推送失败");
-                                }
-                            },
-                        ))
-                        .await;
-                });
             }
 
             // 开发模式：读取 Vite 实际端口，导航到正确的 devUrl
@@ -552,39 +537,6 @@ pub fn run() {
                 });
             }
 
-            // 3.3 若已启用移动端中继且已登录服务端，后台自动连接
-            {
-                let app_handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let state = app_handle.state::<config::AppState>();
-                    let enabled = state
-                        .get_config_value("relayEnabled")
-                        .await
-                        .map(|v| v == "true")
-                        .unwrap_or(false);
-                    if enabled {
-                        let run_data = state.extract_run_data();
-                        let device_name = state
-                            .get_config_value("relayDeviceName")
-                            .await
-                            .unwrap_or_default();
-                        // 预设设备名，再启动
-                        {
-                            let rt = state.relay_runtime.clone();
-                            let app_clone = app_handle.clone();
-                            let run_data_clone = run_data.clone();
-                            tauri::async_runtime::spawn(async move {
-                                // 先写入设备名到 inner，再 start
-                                // update_config 会处理启停
-                                rt.update_config(app_clone, run_data_clone, true, &device_name)
-                                    .await;
-                            });
-                        }
-                        tracing::info!("[relay] 应用启动时自动连接移动端中继");
-                    }
-                });
-            }
-
             // 4. 创建系统托盘
             let show_item = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
@@ -592,7 +544,7 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("Person-Ai")
+                .tooltip("Axiom-Agent")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => {
                         if let Some(window) = app.get_webview_window("main") {
@@ -614,7 +566,7 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            app_log("Person-Ai 桌面应用启动完成");
+            app_log("Axiom-Agent 桌面应用启动完成");
 
             Ok(())
         })
@@ -857,10 +809,6 @@ pub fn run() {
             commands::skin::save_skin,
             commands::skin::create_skin,
             commands::skin::ai_generate_skin,
-            // 移动端中继
-            commands::relay::get_relay_config,
-            commands::relay::update_relay_config,
-            commands::relay::get_relay_status,
             // 检查更新
             commands::updater::get_app_version,
             commands::updater::check_update,

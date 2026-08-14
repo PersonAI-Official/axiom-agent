@@ -5,14 +5,14 @@
 //!
 //! 运行方式（需要网络连接）：
 //! ```bash
-//! cargo test -p person-ai-desktop --test chat_event_log_test -- --ignored --nocapture
+//! cargo test -p axiom-agent-desktop --test chat_event_log_test -- --ignored --nocapture
 //! ```
 //!
 //! 可通过环境变量覆盖默认配置：
-//! - `PERSON_AI_SERVER_URL`  - 服务端地址（默认 https://personai.chat/person-ai-index）
-//! - `PERSON_AI_MODEL_CODE`  - 模型编码（默认 default）
-//! - `PERSON_AI_ACCOUNT`     - 登录账号（默认 testuser）
-//! - `PERSON_AI_PASSWORD`    - 登录密码（默认 test1234）
+//! - `AXIOM_AGENT_SERVER_URL`  - 服务端地址（默认 https://personai.chat/person-ai-index）
+//! - `AXIOM_AGENT_MODEL_CODE`  - 模型编码（默认 default）
+//! - `AXIOM_AGENT_ACCOUNT`     - 登录账号（默认 testuser）
+//! - `AXIOM_AGENT_PASSWORD`    - 登录密码（默认 test1234）
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -41,22 +41,22 @@ use crab_serverapi::base::AuthorizedClientContext;
 // ==================== 配置 ====================
 
 fn server_url() -> String {
-    std::env::var("PERSON_AI_SERVER_URL")
+    std::env::var("AXIOM_AGENT_SERVER_URL")
         .unwrap_or_else(|_| "https://personai.chat/person-ai-index".to_string())
 }
 
 fn model_code() -> String {
-    std::env::var("PERSON_AI_MODEL_CODE")
+    std::env::var("AXIOM_AGENT_MODEL_CODE")
         .unwrap_or_else(|_| "default".to_string())
 }
 
 fn account() -> String {
-    std::env::var("PERSON_AI_ACCOUNT")
+    std::env::var("AXIOM_AGENT_ACCOUNT")
         .unwrap_or_else(|_| "testuser".to_string())
 }
 
 fn password() -> String {
-    std::env::var("PERSON_AI_PASSWORD")
+    std::env::var("AXIOM_AGENT_PASSWORD")
         .unwrap_or_else(|_| "test1234".to_string())
 }
 

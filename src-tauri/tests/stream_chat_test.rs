@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use person_ai_desktop_lib::commands::chat::stream_chat::{
+use axiom_agent_desktop_lib::commands::chat::stream_chat::{
     build_chat_ai_model_config, get_config_value, read_tool_permissions,
 };
 use crab_reactmodel::ToolPermissionType;

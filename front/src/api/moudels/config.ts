@@ -67,7 +67,7 @@ const config = {
         sessionShortSize,
         sessionMaxWindowToken,
         reactMaxLoopToken,
-        userAgreementAccepted,
+        userAgreement,
         opsInspectionEnabled,
         opsInspectionTimeoutMin,
         opsInspectionAutoAlert,
@@ -81,6 +81,9 @@ const config = {
         opsAnalyzeDebounceMin,
         opsAnalyzeConcurrency,
         opsScriptConfirmLevel,
+        opsNotifyRouteCritical,
+        opsNotifyRouteWarning,
+        opsNotifyRouteInfo,
         serverUrl,
         workspacePath,
         appVersion,
@@ -97,7 +100,7 @@ const config = {
                 sessionShortSize,
                 sessionMaxWindowToken,
                 reactMaxLoopToken,
-                userAgreementAccepted,
+                userAgreement,
                 opsInspectionEnabled,
                 opsInspectionTimeoutMin,
                 opsInspectionAutoAlert,
@@ -111,6 +114,9 @@ const config = {
                 opsAnalyzeDebounceMin,
                 opsAnalyzeConcurrency,
                 opsScriptConfirmLevel,
+                opsNotifyRouteCritical,
+                opsNotifyRouteWarning,
+                opsNotifyRouteInfo,
                 serverUrl,
                 workspacePath,
                 appVersion,
@@ -167,15 +173,16 @@ const config = {
             enabled: !!res?.enabled,
             appId: res?.appId || '',
             appSecretConfigured: !!res?.configured,
-            verificationTokenConfigured: false,
-            encryptKeyConfigured: false,
+            // 敏感值后端不回显明文：优先专用标志位，其次按回显值非空判断
+            verificationTokenConfigured: !!(res?.verificationTokenConfigured ?? res?.verificationToken),
+            encryptKeyConfigured: !!(res?.encryptKeyConfigured ?? res?.encryptKey),
             receiveIdType: res?.receiveIdType || 'chat_id',
             receiveId: res?.receiveId || '',
         }
     },
-    async updateFeishuConfig({enabled, appId, appSecret}: {enabled?: boolean, appId?: string, appSecret?: string}) {
+    async updateFeishuConfig({enabled, appId, appSecret, verificationToken, encryptKey, receiveIdType, receiveId}: {enabled?: boolean, appId?: string, appSecret?: string, verificationToken?: string, encryptKey?: string, receiveIdType?: string, receiveId?: string}) {
         return await invokeCommand('update_feishu_config', {
-            config: { enabled, appId, appSecret },
+            config: { enabled, appId, appSecret, verificationToken, encryptKey, receiveIdType, receiveId },
         })
     },
     async getWeixinConfig() {
@@ -191,7 +198,7 @@ const config = {
     },
     async updateWeixinConfig({enabled, baseUrl}: {enabled?: boolean, baseUrl?: string}) {
         return await invokeCommand('update_weixin_config', {
-            config: { enabled, appId: baseUrl },
+            config: { enabled, baseUrl },
         })
     },
     async startWeixinQrLogin() {

@@ -26,42 +26,12 @@ export interface OpsCommandCancelledPayload {
     reason?: string
 }
 
-/** ops_command_blocked（critical 直接拦截，不经过 pending） */
-export interface OpsCommandBlockedPayload {
-    executorId: string
-    command: string
-    intent: string
-    risk: RiskLevel
-    explanation: string
-    impact?: string
-    message?: string
-}
-
 /** ops_command_finished（仅 execCommand 推送；文件类工具结果由后续 TEXT_MESSAGE 总结承担） */
 export interface OpsCommandFinishedPayload {
     executorId: string
     /** completed / failed / cancelled */
     status: string
     output?: string
-}
-
-/** ops_command_risk（风险判定结果，无论是否需要确认都推送） */
-export interface OpsCommandRiskPayload {
-    executorId: string
-    command: string
-    intent: string
-    risk: RiskLevel
-    explanation: string
-    impact?: string
-}
-
-/** ops_command_progress（执行中每 3s 推送的进度输出 / 上传进度） */
-export interface OpsCommandProgressPayload {
-    executorId: string
-    output?: string
-    bytesUploaded?: number
-    totalBytes?: number
-    percent?: number
 }
 
 /** agui-event 扁平 payload（AguiEvent #[serde(tag = "type")] camelCase） */
@@ -86,14 +56,6 @@ export function mapExecStatus(status: string): ExecStatus {
     default:
         return 'pending'
     }
-}
-
-/** 字节数格式化（KB/MB/GB） */
-export function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 /** 后端会话时间（UTC "YYYY-MM-DD HH:MM:SS"）→ 前端 ms */

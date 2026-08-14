@@ -1,6 +1,6 @@
 //! # crab-storage
 //!
-//! Person-Ai 数据层，对应 Java 模块 `person-ai-springboot` 中的 MyBatis-Plus 数据访问层。
+//! Axiom-Agent 数据层，对应 Java 模块 `person-ai-springboot` 中的 MyBatis-Plus 数据访问层。
 //!
 //! 基于 SQLite + sqlite-vec + libsimple 实现，提供：
 //!

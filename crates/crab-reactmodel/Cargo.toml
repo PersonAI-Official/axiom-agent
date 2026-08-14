@@ -2,7 +2,7 @@
 name = "crab-reactmodel"
 version = "0.1.0"
 edition = "2021"
-description = "Person-Ai ReAct 模型层，对应 Java 模块 crab-ai-engine-reactmodel"
+description = "Axiom-Agent ReAct 模型层，对应 Java 模块 crab-ai-engine-reactmodel"
 
 [dependencies]
 # 内部依赖

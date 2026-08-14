@@ -7,6 +7,9 @@ use crate::config::file_backup::{self, FileBackupManager};
 use crate::config::shell_session_pool::ShellSessionPool;
 
 use super::super::block_on_async;
+use super::super::ops_handlers::{
+    confirmed_local_mutation, truncate_chars, OpsRiskVerdict, OpsSharedDeps,
+};
 use super::command_types::{tail_capped, CommandExecution, CommandStatus};
 use super::console_utils::{new_shell_command, spawn_output_reader};
 use super::file_ops::{collect_files, resolve_path, slice_lines};
@@ -25,6 +28,9 @@ pub(crate) struct TauriToolLocalExecHandler {
     pub(crate) executions: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<CommandExecution>>>>,
     pub(crate) foreground_timeout: std::time::Duration,
     pub(crate) resource_dir: Option<std::path::PathBuf>,
+    /// 运维确认流共享依赖（五级风险判定 + 人工确认 + 审计）；
+    /// None 时（测试 / 无 ops 场景）本地工具维持无确认的旧行为
+    pub(crate) ops_deps: Option<Arc<OpsSharedDeps>>,
 }
 
 /// 将运行时目录注入到 PATH 环境变量中
@@ -53,6 +59,29 @@ fn inject_runtime_path(resource_dir: Option<&std::path::Path>, process: &mut std
 }
 
 impl TauriToolLocalExecHandler {
+    /// 本地变更确认门：注入 ops_deps 时走五级风险判定 + 人工确认 + 审计；
+    /// 未注入时直接执行（旧行为）。确认在闭包执行前完成，取消时闭包不会运行，
+    /// 因此不会产生任何变更与备份。
+    fn confirm_gate<T, F>(&self, tool_command: &str, intent: &str, execute: F) -> std::result::Result<T, String>
+    where
+        F: FnOnce() -> std::result::Result<T, String>,
+    {
+        let Some(deps) = &self.ops_deps else {
+            return execute();
+        };
+        let judged = deps.judge_risk(tool_command, intent);
+        let verdict = OpsRiskVerdict {
+            level: judged.level.clone(),
+            explanation: if intent.is_empty() {
+                judged.explanation.clone()
+            } else {
+                intent.to_string()
+            },
+            impact: judged.impact.clone(),
+        };
+        confirmed_local_mutation(deps, tool_command, intent, &verdict, execute)
+    }
+
     /// 记录一次文件变更备份，备份失败不阻断文件操作本身
     fn backup(&self, path: &std::path::Path, old: Option<&[u8]>, new: Option<&[u8]>, change_type: &str) {
         if let Some(mgr) = &self.backup_manager {
@@ -210,23 +239,18 @@ impl TauriToolLocalExecHandler {
             }
         });
     }
-}
 
-// ==================== ToolLocalExecHandler trait ====================
-
-impl ToolLocalExecHandler for TauriToolLocalExecHandler {
-    fn run_command(&self, command: &str, working_dir: Option<&str>) -> String {
-        self.run_command_streaming(command, working_dir, None, false, None)
-    }
-
-    fn run_command_streaming(
+    /// run_command_streaming 的执行体（确认门通过后才调用）；
+    /// 退出码非 0 / 进程启动失败返回 Err，由确认门记 failed 审计，
+    /// 外层 trait 方法把 Err 文本原样作为工具结果返回给智能体
+    fn run_command_streaming_exec(
         &self,
         command: &str,
         working_dir: Option<&str>,
         on_output: Option<crab_chatmodel::ToolOutputEmitter>,
         background: bool,
         record: Option<ScriptExecRecordMeta>,
-    ) -> String {
+    ) -> std::result::Result<String, String> {
         let dir = working_dir
             .map(|d| std::path::PathBuf::from(d))
             .or_else(|| {
@@ -268,7 +292,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
 
         let child = match process.spawn() {
             Ok(c) => c,
-            Err(e) => return format!("命令执行失败: {}", e),
+            Err(e) => return Err(format!("命令执行失败: {}", e)),
         };
 
         let execution_id = uuid::Uuid::new_v4().to_string();
@@ -307,10 +331,10 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         if background {
             self.register_pool_session(&execution_id, &execution);
             self.spawn_exec_watcher(&execution_id, &execution, has_record, stdout_reader, stderr_reader);
-            return format!(
+            return Ok(format!(
                 "命令已转入后台异步执行。\n执行ID: {}\n可通过 waitCurrentCommand(executorId=\"{}\") 阻塞等待命令执行完成（等待后台命令结束时必须用它，不要反复调用 getCurrentConsoleOutput 轮询），getCurrentConsoleOutput(executorId=\"{}\") 仅用于查看一次当前输出快照，stopCurrentCommand(executorId=\"{}\") 停止执行。",
                 execution_id, execution_id, execution_id, execution_id
-            );
+            ));
         }
 
         // 前台等待：进程在等待上限内退出则同步返回完整结果；
@@ -342,21 +366,52 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
                     );
                 }
                 return if code == 0 {
-                    if stdout.is_empty() { "(无输出)".to_string() } else { stdout }
+                    Ok(if stdout.is_empty() { "(无输出)".to_string() } else { stdout })
                 } else {
-                    format!("退出码: {}\nstdout: {}\nstderr: {}", code, stdout, stderr)
+                    Err(format!("退出码: {}\nstdout: {}\nstderr: {}", code, stdout, stderr))
                 };
             }
             if std::time::Instant::now() >= deadline {
                 self.register_pool_session(&execution_id, &execution);
                 let tail = tail_capped(&execution.stdout.lock().unwrap(), 2000);
                 self.spawn_exec_watcher(&execution_id, &execution, has_record, stdout_reader, stderr_reader);
-                return format!(
+                return Ok(format!(
                     "命令执行超过前台等待上限（约10分钟），已转入后台继续执行。\n执行ID: {}\n可通过 waitCurrentCommand(executorId=\"{}\") 阻塞等待命令执行完成（等待后台命令结束时必须用它，不要反复调用 getCurrentConsoleOutput 轮询），getCurrentConsoleOutput(executorId=\"{}\") 仅用于查看一次当前输出快照，stopCurrentCommand(executorId=\"{}\") 停止执行。\n--- 目前已产生的输出(尾部) ---\n{}",
                     execution_id, execution_id, execution_id, execution_id, tail
-                );
+                ));
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+// ==================== ToolLocalExecHandler trait ====================
+
+impl ToolLocalExecHandler for TauriToolLocalExecHandler {
+    fn run_command(&self, command: &str, working_dir: Option<&str>) -> String {
+        self.run_command_streaming(command, working_dir, None, false, None)
+    }
+
+    fn run_command_streaming(
+        &self,
+        command: &str,
+        working_dir: Option<&str>,
+        on_output: Option<crab_chatmodel::ToolOutputEmitter>,
+        background: bool,
+        record: Option<ScriptExecRecordMeta>,
+    ) -> String {
+        // 风险判定 + 人工确认门：取消/失败详情同样作为工具结果文本返回给智能体
+        let intent = record
+            .as_ref()
+            .map(|r| r.script_desc.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "执行本地命令".to_string());
+        let tool_command = format!("runCommand {}", truncate_chars(command, 500));
+        match self.confirm_gate(&tool_command, &intent, || {
+            self.run_command_streaming_exec(command, working_dir, on_output, background, record)
+        }) {
+            Ok(s) => s,
+            Err(e) => e,
         }
     }
 
@@ -470,20 +525,24 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             tracing::warn!("[local-tool] {}", e);
             return Err(e);
         }
-        let old = std::fs::read(&full_path).ok();
-        if let Some(parent) = full_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Err(e) = std::fs::write(&full_path, content) {
-            return Err(format!("写入文件失败: {} ({})", full_path.display(), e));
-        }
-        let change_type = if old.is_some() {
-            file_backup::CHANGE_MODIFIED
-        } else {
-            file_backup::CHANGE_ADDED
-        };
-        self.backup(&full_path, old.as_deref(), Some(content.as_bytes()), change_type);
-        Ok(())
+        let intent = format!("write file {}", full_path.display());
+        let tool_command = format!("setFileContent {}", full_path.display());
+        self.confirm_gate(&tool_command, &intent, || {
+            let old = std::fs::read(&full_path).ok();
+            if let Some(parent) = full_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = std::fs::write(&full_path, content) {
+                return Err(format!("写入文件失败: {} ({})", full_path.display(), e));
+            }
+            let change_type = if old.is_some() {
+                file_backup::CHANGE_MODIFIED
+            } else {
+                file_backup::CHANGE_ADDED
+            };
+            self.backup(&full_path, old.as_deref(), Some(content.as_bytes()), change_type);
+            Ok(())
+        })
     }
 
     fn replace_file_content(&self, path: &str, old_text: &str, new_text: &str) -> bool {
@@ -492,24 +551,37 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             tracing::warn!("[local-tool] {}", e);
             return false;
         }
-        match std::fs::read_to_string(&full_path) {
-            Ok(content) => {
-                if !content.contains(old_text) {
-                    return false;
+        let intent = format!("edit file {}", full_path.display());
+        let tool_command = format!("replaceFileContent {}", full_path.display());
+        let gated = self.confirm_gate(&tool_command, &intent, || {
+            Ok(match std::fs::read_to_string(&full_path) {
+                Ok(content) => {
+                    if !content.contains(old_text) {
+                        false
+                    } else {
+                        let new_content = content.replacen(old_text, new_text, 1);
+                        if std::fs::write(&full_path, &new_content).is_err() {
+                            false
+                        } else {
+                            self.backup(
+                                &full_path,
+                                Some(content.as_bytes()),
+                                Some(new_content.as_bytes()),
+                                file_backup::CHANGE_MODIFIED,
+                            );
+                            true
+                        }
+                    }
                 }
-                let new_content = content.replacen(old_text, new_text, 1);
-                if std::fs::write(&full_path, &new_content).is_err() {
-                    return false;
-                }
-                self.backup(
-                    &full_path,
-                    Some(content.as_bytes()),
-                    Some(new_content.as_bytes()),
-                    file_backup::CHANGE_MODIFIED,
-                );
-                true
+                Err(_) => false,
+            })
+        });
+        match gated {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("[local-tool] replaceFileContent 未执行: {}", e);
+                false
             }
-            Err(_) => false,
         }
     }
 
@@ -541,6 +613,9 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             }];
         }
 
+        let intent = format!("regex replace in {}", full_path.display());
+        let tool_command = format!("regexReplaceInPath {}", full_path.display());
+
         let mut files = Vec::new();
         if full_path.is_file() {
             files.push(full_path);
@@ -562,63 +637,74 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             }];
         }
 
-        let mut results = Vec::new();
-        for file in files {
-            if let Err(e) = self.ensure_write_in_workspace(&file) {
-                results.push(RegexReplaceResult {
-                    file_path: file.to_string_lossy().to_string(),
-                    replace_count: 0,
-                    success: false,
-                    error: Some(e),
-                });
-                continue;
-            }
-            let content = match std::fs::read_to_string(&file) {
-                Ok(c) => c,
-                Err(e) => {
+        let gated = self.confirm_gate(&tool_command, &intent, || {
+            let mut results = Vec::new();
+            for file in files {
+                if let Err(e) = self.ensure_write_in_workspace(&file) {
                     results.push(RegexReplaceResult {
                         file_path: file.to_string_lossy().to_string(),
                         replace_count: 0,
                         success: false,
-                        error: Some(format!("读取文件失败: {}", e)),
+                        error: Some(e),
                     });
                     continue;
                 }
-            };
-            let count = re.find_iter(&content).count();
-            if count == 0 {
+                let content = match std::fs::read_to_string(&file) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        results.push(RegexReplaceResult {
+                            file_path: file.to_string_lossy().to_string(),
+                            replace_count: 0,
+                            success: false,
+                            error: Some(format!("读取文件失败: {}", e)),
+                        });
+                        continue;
+                    }
+                };
+                let count = re.find_iter(&content).count();
+                if count == 0 {
+                    results.push(RegexReplaceResult {
+                        file_path: file.to_string_lossy().to_string(),
+                        replace_count: 0,
+                        success: true,
+                        error: None,
+                    });
+                    continue;
+                }
+                let new_content = re.replace_all(&content, replacement);
+                if std::fs::write(&file, new_content.as_bytes()).is_err() {
+                    results.push(RegexReplaceResult {
+                        file_path: file.to_string_lossy().to_string(),
+                        replace_count: 0,
+                        success: false,
+                        error: Some("写入文件失败".to_string()),
+                    });
+                    continue;
+                }
+                self.backup(
+                    &file,
+                    Some(content.as_bytes()),
+                    Some(new_content.as_bytes()),
+                    file_backup::CHANGE_MODIFIED,
+                );
                 results.push(RegexReplaceResult {
                     file_path: file.to_string_lossy().to_string(),
-                    replace_count: 0,
+                    replace_count: count,
                     success: true,
                     error: None,
                 });
-                continue;
             }
-            let new_content = re.replace_all(&content, replacement);
-            if std::fs::write(&file, new_content.as_bytes()).is_err() {
-                results.push(RegexReplaceResult {
-                    file_path: file.to_string_lossy().to_string(),
-                    replace_count: 0,
-                    success: false,
-                    error: Some("写入文件失败".to_string()),
-                });
-                continue;
-            }
-            self.backup(
-                &file,
-                Some(content.as_bytes()),
-                Some(new_content.as_bytes()),
-                file_backup::CHANGE_MODIFIED,
-            );
-            results.push(RegexReplaceResult {
-                file_path: file.to_string_lossy().to_string(),
-                replace_count: count,
-                success: true,
-                error: None,
-            });
+            Ok(results)
+        });
+        match gated {
+            Ok(results) => results,
+            Err(e) => vec![RegexReplaceResult {
+                file_path: path.to_string(),
+                replace_count: 0,
+                success: false,
+                error: Some(e),
+            }],
         }
-        results
     }
 
     fn write_file_range(&self, path: &str, start_line: usize, end_line: usize, content: &str) -> std::result::Result<(), String> {
@@ -627,56 +713,60 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             tracing::warn!("[local-tool] {}", e);
             return Err(e);
         }
-        let old_bytes = std::fs::read(&full_path).ok();
-        let old_content = match old_bytes.as_deref() {
-            Some(bytes) => match std::str::from_utf8(bytes) {
-                Ok(s) => s.to_string(),
-                Err(_) => return Err(format!("文件不是有效的 UTF-8 文本，无法按行写入: {}", full_path.display())),
-            },
-            None => {
-                if let Some(parent) = full_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+        let intent = format!("write file {} lines {}-{}", full_path.display(), start_line, end_line);
+        let tool_command = format!("writeFileRange {}", full_path.display());
+        self.confirm_gate(&tool_command, &intent, || {
+            let old_bytes = std::fs::read(&full_path).ok();
+            let old_content = match old_bytes.as_deref() {
+                Some(bytes) => match std::str::from_utf8(bytes) {
+                    Ok(s) => s.to_string(),
+                    Err(_) => return Err(format!("文件不是有效的 UTF-8 文本，无法按行写入: {}", full_path.display())),
+                },
+                None => {
+                    if let Some(parent) = full_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Err(e) = std::fs::write(&full_path, content) {
+                        return Err(format!("写入文件失败: {}: {}", full_path.display(), e));
+                    }
+                    self.backup(&full_path, None, Some(content.as_bytes()), file_backup::CHANGE_ADDED);
+                    return Ok(());
                 }
-                if let Err(e) = std::fs::write(&full_path, content) {
-                    return Err(format!("写入文件失败: {}: {}", full_path.display(), e));
-                }
-                self.backup(&full_path, None, Some(content.as_bytes()), file_backup::CHANGE_ADDED);
-                return Ok(());
+            };
+            let lines: Vec<&str> = old_content.lines().collect();
+            let total = lines.len();
+            // 允许 start_line == total + 1（等价于文件末尾追加），超出则报错，避免静默写到错误位置
+            if start_line > total + 1 {
+                return Err(format!(
+                    "起始行 {} 超出文件范围（共 {} 行），未执行写入；追加到文件末尾请使用 startLine={}",
+                    start_line,
+                    total,
+                    total + 1
+                ));
             }
-        };
-        let lines: Vec<&str> = old_content.lines().collect();
-        let total = lines.len();
-        // 允许 start_line == total + 1（等价于文件末尾追加），超出则报错，避免静默写到错误位置
-        if start_line > total + 1 {
-            return Err(format!(
-                "起始行 {} 超出文件范围（共 {} 行），未执行写入；追加到文件末尾请使用 startLine={}",
-                start_line,
-                total,
-                total + 1
-            ));
-        }
-        let s = start_line.saturating_sub(1).min(total);
-        let e = end_line.min(total).max(s);
-        let mut result = String::new();
-        if s > 0 {
-            result.push_str(&lines[..s].join("\n"));
-            result.push('\n');
-        }
-        result.push_str(content);
-        if e < total {
-            result.push('\n');
-            result.push_str(&lines[e..].join("\n"));
-        }
-        if let Err(e) = std::fs::write(&full_path, &result) {
-            return Err(format!("写入文件失败: {}: {}", full_path.display(), e));
-        }
-        self.backup(
-            &full_path,
-            Some(old_content.as_bytes()),
-            Some(result.as_bytes()),
-            file_backup::CHANGE_MODIFIED,
-        );
-        Ok(())
+            let s = start_line.saturating_sub(1).min(total);
+            let e = end_line.min(total).max(s);
+            let mut result = String::new();
+            if s > 0 {
+                result.push_str(&lines[..s].join("\n"));
+                result.push('\n');
+            }
+            result.push_str(content);
+            if e < total {
+                result.push('\n');
+                result.push_str(&lines[e..].join("\n"));
+            }
+            if let Err(e) = std::fs::write(&full_path, &result) {
+                return Err(format!("写入文件失败: {}: {}", full_path.display(), e));
+            }
+            self.backup(
+                &full_path,
+                Some(old_content.as_bytes()),
+                Some(result.as_bytes()),
+                file_backup::CHANGE_MODIFIED,
+            );
+            Ok(())
+        })
     }
 
     fn delete_file(&self, path: &str) -> std::result::Result<(), String> {
@@ -685,10 +775,14 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         if target.is_dir() {
             return Err(format!("目标是目录，请使用 deleteDirectory: {}", target.display()));
         }
-        let old = std::fs::read(&target).map_err(|e| format!("读取文件失败: {}", e))?;
-        std::fs::remove_file(&target).map_err(|e| format!("删除失败: {}", e))?;
-        self.backup(&target, Some(&old), None, file_backup::CHANGE_DELETED);
-        Ok(())
+        let intent = format!("delete file {}", target.display());
+        let tool_command = format!("deleteFile {}", target.display());
+        self.confirm_gate(&tool_command, &intent, || {
+            let old = std::fs::read(&target).map_err(|e| format!("读取文件失败: {}", e))?;
+            std::fs::remove_file(&target).map_err(|e| format!("删除失败: {}", e))?;
+            self.backup(&target, Some(&old), None, file_backup::CHANGE_DELETED);
+            Ok(())
+        })
     }
 
     fn delete_directory(&self, path: &str, recursive: bool) -> std::result::Result<(), String> {
@@ -702,26 +796,30 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         if target == ws {
             return Err("禁止删除工作空间根目录".to_string());
         }
-        if !recursive {
-            return std::fs::remove_dir(&target).map_err(|e| format!("删除失败: {}", e));
-        }
-
-        let mut files = Vec::new();
-        collect_files(&target, &mut files);
-        const MAX_BACKUP_FILES: usize = 200;
-        if files.len() > MAX_BACKUP_FILES {
-            return Err(format!(
-                "目录包含 {} 个文件，超过单次删除上限 {}，请拆分删除或使用 runCommand",
-                files.len(),
-                MAX_BACKUP_FILES
-            ));
-        }
-        for f in &files {
-            if let Ok(content) = std::fs::read(f) {
-                self.backup(f, Some(&content), None, file_backup::CHANGE_DELETED);
+        let intent = format!("delete directory {}", target.display());
+        let tool_command = format!("deleteDirectory {}", target.display());
+        self.confirm_gate(&tool_command, &intent, || {
+            if !recursive {
+                return std::fs::remove_dir(&target).map_err(|e| format!("删除失败: {}", e));
             }
-        }
-        std::fs::remove_dir_all(&target).map_err(|e| format!("删除失败: {}", e))
+
+            let mut files = Vec::new();
+            collect_files(&target, &mut files);
+            const MAX_BACKUP_FILES: usize = 200;
+            if files.len() > MAX_BACKUP_FILES {
+                return Err(format!(
+                    "目录包含 {} 个文件，超过单次删除上限 {}，请拆分删除或使用 runCommand",
+                    files.len(),
+                    MAX_BACKUP_FILES
+                ));
+            }
+            for f in &files {
+                if let Ok(content) = std::fs::read(f) {
+                    self.backup(f, Some(&content), None, file_backup::CHANGE_DELETED);
+                }
+            }
+            std::fs::remove_dir_all(&target).map_err(|e| format!("删除失败: {}", e))
+        })
     }
 
     fn move_file(&self, source: &str, target: &str) -> std::result::Result<(), String> {
@@ -734,14 +832,18 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         if dst.exists() {
             return Err(format!("目标路径已存在，未执行移动: {}", dst.display()));
         }
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {}", e))?;
-        }
-        let content = std::fs::read(&src).map_err(|e| format!("读取源文件失败: {}", e))?;
-        std::fs::rename(&src, &dst).map_err(|e| format!("移动文件失败: {}", e))?;
-        self.backup(&src, Some(&content), None, file_backup::CHANGE_DELETED);
-        self.backup(&dst, None, Some(&content), file_backup::CHANGE_ADDED);
-        Ok(())
+        let intent = format!("move file {} to {}", src.display(), dst.display());
+        let tool_command = format!("moveFile {} -> {}", src.display(), dst.display());
+        self.confirm_gate(&tool_command, &intent, || {
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {}", e))?;
+            }
+            let content = std::fs::read(&src).map_err(|e| format!("读取源文件失败: {}", e))?;
+            std::fs::rename(&src, &dst).map_err(|e| format!("移动文件失败: {}", e))?;
+            self.backup(&src, Some(&content), None, file_backup::CHANGE_DELETED);
+            self.backup(&dst, None, Some(&content), file_backup::CHANGE_ADDED);
+            Ok(())
+        })
     }
 
     fn copy_file(&self, source: &str, target: &str) -> std::result::Result<(), String> {

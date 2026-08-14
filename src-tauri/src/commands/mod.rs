@@ -11,7 +11,6 @@ pub mod memory;
 pub mod todo_item;
 pub mod secret_key;
 pub mod file;
-pub mod relay;
 pub mod server_auth;
 pub mod voice;
 pub mod channel;

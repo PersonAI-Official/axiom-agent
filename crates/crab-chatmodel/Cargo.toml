@@ -2,7 +2,7 @@
 name = "crab-chatmodel"
 version = "0.1.0"
 edition = "2021"
-description = "Person-Ai 对话模型，对应 Java 模块 crab-ai-engine-chatmodel"
+description = "Axiom-Agent 对话模型，对应 Java 模块 crab-ai-engine-chatmodel"
 
 [dependencies]
 # HTTP 客户端

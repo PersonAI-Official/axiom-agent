@@ -55,7 +55,7 @@ pub fn open_db() -> DbPool {
     let project_root = get_project_root();
     let data_dir = project_root.join("data");
     let _ = std::fs::create_dir_all(&data_dir);
-    let db_path = data_dir.join("person-ai.db");
+    let db_path = data_dir.join("axiom-agent.db");
 
     match DbPool::open(&db_path) {
         Ok(db) => {

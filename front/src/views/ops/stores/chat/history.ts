@@ -1,7 +1,7 @@
 import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
 import type { AguiPayload } from './types'
 import { applySubAgentEvent } from './sub_agent'
-import { formatToolArgs, formatBytes, mapExecStatus, uid } from './types'
+import { formatToolArgs, mapExecStatus, uid } from './types'
 
 /**
  * 回放一页子智能体历史事件：聚合执行卡片并入消息流（按 ts 归位），
@@ -48,7 +48,7 @@ export function replaySubAgentPage(session: ChatSession, events: AguiPayload[]) 
  * - 助手文本：TEXT_MESSAGE_START/CONTENT/END 合并为单条消息
  * - 思考：REASONING_START/END，纯思考占位在后续文本消息到来时合并（同 live 路径）
  * - 工具调用：TOOL_CALL_START/END 聚合到宿主消息
- * - 命令审查卡：ops_command_risk/progress/pending/confirmed/cancelled/blocked/finished 重建卡片状态
+ * - 命令审查卡：ops_command_pending/confirmed/cancelled/finished 重建卡片状态
  *
  * 与 onAguiEvent 的区别：不设置 streaming/pending/isResponding 等运行态标志，
  * 所有消息均为终态；不触碰 live 路由表（byToolCallId 等），避免影响进行中的运行。
@@ -241,37 +241,6 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             }
             break
         }
-        case 'ops_command_blocked': {
-            const executorId = strVal(p.executorId)
-            if (!executorId) break
-            let msg = commandByExecId.get(executorId)
-            if (!msg) {
-                msg = {
-                    id: `blocked-${executorId}`,
-                    role: 'agent',
-                    content:
-                        strVal(p.message) ||
-                        `命令被判定为非常危险，已直接拦截：${strVal(p.explanation)}`,
-                    ts: tsOf(p),
-                }
-                messages.push(msg)
-                commandByExecId.set(executorId, msg)
-            }
-            msg.command = {
-                text: strVal(p.command),
-                risk: strVal(p.risk) as RiskLevel,
-                intent: strVal(p.intent),
-                explanation: strVal(p.explanation),
-                impact: strVal(p.impact) || undefined,
-                executorId,
-            }
-            msg.pending = false
-            msg.result = {
-                output: strVal(p.message) || strVal(p.explanation),
-                status: 'blocked',
-            }
-            break
-        }
         case 'ops_command_finished': {
             const executorId = strVal(p.executorId)
             const msg = commandByExecId.get(executorId)
@@ -280,50 +249,6 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
                 msg.result = {
                     output: strVal(p.output),
                     status: mapExecStatus(strVal(p.status)),
-                }
-            }
-            break
-        }
-        case 'ops_command_risk': {
-            const executorId = strVal(p.executorId)
-            if (!executorId) break
-            let msg = commandByExecId.get(executorId)
-            if (!msg) {
-                msg = {
-                    id: `risk-${executorId}`,
-                    role: 'agent',
-                    content: `风险判定：${strVal(p.explanation)}`,
-                    pending: true,
-                    ts: tsOf(p),
-                }
-                messages.push(msg)
-                commandByExecId.set(executorId, msg)
-            }
-            msg.command = {
-                text: strVal(p.command),
-                risk: strVal(p.risk) as RiskLevel,
-                intent: strVal(p.intent),
-                explanation: strVal(p.explanation),
-                impact: strVal(p.impact) || undefined,
-                executorId,
-            }
-            break
-        }
-        case 'ops_command_progress': {
-            const executorId = strVal(p.executorId)
-            const msg = commandByExecId.get(executorId)
-            if (msg) {
-                const output = strVal(p.output)
-                const bytesUploaded = typeof p.bytesUploaded === 'number' ? p.bytesUploaded : undefined
-                const totalBytes = typeof p.totalBytes === 'number' ? p.totalBytes : undefined
-                if (output) {
-                    msg.result = { output, status: 'pending' }
-                } else if (bytesUploaded !== undefined && totalBytes !== undefined) {
-                    const pct = typeof p.percent === 'number' ? p.percent : (totalBytes > 0 ? Math.round((bytesUploaded / totalBytes) * 100) : 0)
-                    msg.result = {
-                        output: `上传中 ${pct}% (${formatBytes(bytesUploaded)} / ${formatBytes(totalBytes)})`,
-                        status: 'pending',
-                    }
                 }
             }
             break

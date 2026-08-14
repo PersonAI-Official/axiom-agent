@@ -542,7 +542,7 @@ onMounted(() => {
         </div>
         <div class="input-foot">
           <span class="ops-mono-tag ops-text-faint">支持上传图片和文本文件，图片可直接粘贴</span>
-          <span class="ops-mono-tag ops-text-faint">powered by person-ai</span>
+          <span class="ops-mono-tag ops-text-faint">powered by axiom-agent</span>
         </div>
       </div>
     </section>

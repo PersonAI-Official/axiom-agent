@@ -132,7 +132,7 @@ pub async fn create_auth_session(state: State<'_, AppState>) -> Result<Res<Serve
     let system_id = crate::commands::config::resolve_system_id(&state).await;
     let req = SessionRequest {
         client_id: None,
-        client_name: format!("person-ai-desktop-{system_id}"),
+        client_name: format!("axiom-agent-desktop-{system_id}"),
         callback_url: None,
     };
 

@@ -17,7 +17,6 @@ use super::ops_metric_aggregator::OpsMetricAggregator;
 use super::ops_metric_collector::OpsMetricCollector;
 use super::ops_prediction_engine::OpsPredictionEngine;
 use super::ops_report_engine::OpsReportEngine;
-use super::relay_runtime::RelayRuntime;
 use super::shell_session_pool::ShellSessionPool;
 use super::ssh_connection_pool::SshConnectionPool;
 use super::weixin_qr_login::WeixinQrLoginManager;
@@ -177,9 +176,6 @@ pub struct AppState {
 
     /// 运维模式 5 个 Handler 实现集合体（注入 ToolBuildContext 与 AGUI 事件 sink）
     pub ops_handlers: Arc<super::handler_context::ops_handlers::OpsHandlers>,
-
-    /// 移动端中继运行时（WebSocket 连接手机端远程对话）
-    pub relay_runtime: Arc<RelayRuntime>,
 
     /// 应用更新状态机（检查更新/下载进度）
     pub update_status: Arc<Mutex<crate::updater::UpdateStatus>>,
@@ -476,7 +472,6 @@ impl AppState {
                     runtime_dir: Some(resource_dir.join("runtime")),
                 },
             )),
-            relay_runtime: Arc::new(RelayRuntime::new()),
             update_status: Arc::new(Mutex::new(crate::updater::UpdateStatus::Idle)),
         }
     }

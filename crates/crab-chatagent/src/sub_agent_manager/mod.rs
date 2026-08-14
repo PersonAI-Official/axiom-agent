@@ -315,7 +315,6 @@ impl SubAgentManagerDefault {
             agent_option,
             vec![
                 "graphRead".to_string(),
-                "scheduleTaskManager".to_string(),
             ],
             all_tool_categories,
             agui_event_handler,
@@ -361,6 +360,7 @@ impl SubAgentManagerDefault {
             agent_option,
             vec![
                 "graphRead".to_string(),
+                "graphWrite".to_string(),
             ],
             all_tool_categories,
             agui_handle,
@@ -406,6 +406,7 @@ impl SubAgentManagerDefault {
             agent_option,
             vec![
                 "graphRead".to_string(),
+                "graphWrite".to_string(),
             ],
             all_tool_categories,
             agui_handle,

@@ -22,6 +22,10 @@ use crate::config::ops_confirm::ConfirmOutcome;
 pub use crate::config::ops_command_risk_judge::{needs_confirmation, OpsRiskVerdict};
 use crate::config::ssh_connection_pool::TestConnectionResult;
 
+/// 本地操作在审计/确认事件中的虚拟服务器标识与名称
+pub const LOCAL_SERVER_ID: &str = "local";
+pub const LOCAL_SERVER_NAME: &str = "本地";
+
 // ─── 工具函数 ────────────────────────────────────────────────
 
 /// 输出截断（64KB，超出标注 ...[truncated]）
@@ -339,4 +343,113 @@ pub fn confirmed_remote_mutation(
     }
 
     exec_remote_and_audit(deps, po, tool_command, intent, verdict, remote_cmd, Some("user"))
+}
+
+/// 本地变更执行 + 审计（confirmed_local_mutation 的执行段）
+///
+/// 审计 server_id/server_name 固定为 "local"/"本地"；闭包 Err 记 failed 审计并透传错误。
+pub fn exec_local_and_audit<T, F>(
+    deps: &Arc<OpsSharedDeps>,
+    tool_command: &str,
+    intent: &str,
+    verdict: &OpsRiskVerdict,
+    execute: F,
+    confirmed_by: Option<&str>,
+) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String>,
+{
+    let started = std::time::Instant::now();
+    let result = execute();
+    let (status, output) = match &result {
+        Ok(_) => (AUDIT_SUCCESS, None),
+        Err(e) => (AUDIT_FAILED, Some(e.clone())),
+    };
+    deps.write_audit(OpsAuditEntry {
+        session_id: None,
+        server_id: LOCAL_SERVER_ID.to_string(),
+        server_name: LOCAL_SERVER_NAME.to_string(),
+        operator: "agent".to_string(),
+        intent: intent.to_string(),
+        explanation: Some(verdict.explanation.clone()),
+        command: tool_command.to_string(),
+        risk: verdict.level.clone(),
+        status: status.to_string(),
+        output,
+        exit_code: None,
+        duration_ms: started.elapsed().as_millis() as i64,
+        confirmed_by: confirmed_by.map(|s| s.to_string()),
+    });
+    result
+}
+
+/// 本地命令/文件变更的确认流 + 审计公共骨架（confirmed_remote_mutation 的本地对偶）
+///
+/// 读取 `opsScriptConfirmLevel` 配置，根据 `verdict.level` 与阈值比较：
+/// - 无需确认 → 直接执行 + 审计（confirmed_by = auto）
+/// - 需要确认 → 推送「待确认」事件 → 等待人工确认 → 执行 + 审计（confirmed_by = user）
+///
+/// 确认事件 payload 与远程版一致，serverIds = ["local"]、serverNames = ["本地"]。
+/// 取消/超时不执行闭包（不产生任何变更与备份），写好 blocked 审计后返回 Err。
+pub fn confirmed_local_mutation<T, F>(
+    deps: &Arc<OpsSharedDeps>,
+    tool_command: &str,
+    intent: &str,
+    verdict: &OpsRiskVerdict,
+    execute: F,
+) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String>,
+{
+    // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认
+    let confirm_level = deps.get_confirm_level();
+    if !needs_confirmation(&verdict.level, &confirm_level) {
+        return exec_local_and_audit(deps, tool_command, intent, verdict, execute, Some("auto"));
+    }
+
+    // 需要确认：推送「待确认」事件，等待人工确认
+    let message_id = uuid::Uuid::new_v4().to_string();
+    let payload = json!({
+        "messageId": message_id,
+        "serverIds": [LOCAL_SERVER_ID],
+        "serverNames": [LOCAL_SERVER_NAME],
+        "command": tool_command,
+        "intent": intent,
+        "risk": verdict.level,
+        "explanation": verdict.explanation,
+        "impact": verdict.impact,
+    });
+
+    match deps.await_confirmation(&message_id, payload) {
+        ConfirmOutcome::Confirmed => {}
+        outcome => {
+            let reason = match outcome {
+                ConfirmOutcome::Cancelled { reason } => match reason {
+                    Some(r) if !r.trim().is_empty() => {
+                        format!("操作失败，原因：{}", r.trim())
+                    }
+                    _ => "用户取消，操作未执行".to_string(),
+                },
+                _ => "确认超时自动取消，操作未执行".to_string(),
+            };
+            deps.write_audit(OpsAuditEntry {
+                session_id: None,
+                server_id: LOCAL_SERVER_ID.to_string(),
+                server_name: LOCAL_SERVER_NAME.to_string(),
+                operator: "agent".to_string(),
+                intent: intent.to_string(),
+                explanation: Some(verdict.explanation.clone()),
+                command: tool_command.to_string(),
+                risk: verdict.level.clone(),
+                status: AUDIT_BLOCKED.to_string(),
+                output: Some(reason.clone()),
+                exit_code: None,
+                duration_ms: 0,
+                confirmed_by: None,
+            });
+            return Err(reason);
+        }
+    }
+
+    exec_local_and_audit(deps, tool_command, intent, verdict, execute, Some("user"))
 }

@@ -414,7 +414,7 @@ impl ComputerUseHandler for LinuxComputerUseHandler {
     }
 
     fn screenshot(&self, window_id: Option<&str>) -> Result<String, String> {
-        let path = std::env::temp_dir().join(format!("person-ai-screenshot-{}.png", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("axiom-agent-screenshot-{}.png", uuid::Uuid::new_v4()));
         let path_str = path.to_string_lossy().to_string();
         let origin = match window_id {
             Some(wid) => {

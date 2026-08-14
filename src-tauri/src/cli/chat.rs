@@ -182,7 +182,7 @@ pub async fn run_cli_chat(args: ChatArgs) {
                 let resume_id = flags.ask_user_call_id.lock().unwrap().clone().unwrap_or_default();
                 eprintln!();
                 eprintln!("[需要输入] AI 需要您的回答，请运行:");
-                eprintln!("  person-ai-desktop resume --quest-id \"{}\" --resume-id \"{}\" --answer \"你的回答\"", quest_id, resume_id);
+                eprintln!("  axiom-agent-desktop resume --quest-id \"{}\" --resume-id \"{}\" --answer \"你的回答\"", quest_id, resume_id);
             }
         }
         Err(e) => {
@@ -355,7 +355,7 @@ pub async fn run_cli_resume(args: ResumeArgs) {
                 let resume_id = flags.ask_user_call_id.lock().unwrap().clone().unwrap_or_default();
                 eprintln!();
                 eprintln!("[需要输入] AI 需要您的回答，请运行:");
-                eprintln!("  person-ai-desktop resume --quest-id \"{}\" --resume-id \"{}\" --answer \"你的回答\"", quest_id, resume_id);
+                eprintln!("  axiom-agent-desktop resume --quest-id \"{}\" --resume-id \"{}\" --answer \"你的回答\"", quest_id, resume_id);
             }
         }
         Err(e) => {
@@ -424,6 +424,7 @@ async fn build_and_run_agent_cli(
     .multimedia_handler(server_url.clone(), server_token.clone(), server_client_id.clone())
     .agent_site_handler(server_url, server_token, server_client_id, server_public_key)
     .resource_dir(data.resource_dir.clone())
+    .ops_deps(data.ops_handlers.deps.clone())
     .with_mappers(
         data.kg_entities_mapper.clone(),
         data.kg_entity_content_mapper.clone(),

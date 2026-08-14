@@ -15,7 +15,7 @@
 //!
 //! 按告警级别匹配渠道（来自 `opsNotifyRouteCritical/Warning/Info` 配置）：
 //! - critical → 全部启用渠道（配置为空时）
-//! - warning → 桌面渠道；配置为空时取 desktop
+//! - warning → 配置为空时不发任何渠道（仅记录）
 //! - info → 仅记录
 //!
 //! 服务器级覆盖：`ops_server.notify_channel_ids` 非空时按服务器配置，否则继承全局。
@@ -28,18 +28,13 @@ use crab_storage::{
     SystemConfigMapper,
 };
 
-use super::channel::{DesktopNotifier, NotifyChannel, NotifyChannelType, NotifyMessage};
-
-/// 事件 sink 类型（与 OpsHandlers 共用同一 app.emit 闭包）
-pub type NotifyEventSink = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+use super::channel::{NotifyChannel, NotifyChannelType, NotifyMessage};
 
 /// 通知调度器
 ///
 /// 聚合所有渠道实现与 mapper，提供 `dispatch_alert` 入口。
 pub struct NotifyDispatcher {
     channels: HashMap<NotifyChannelType, Arc<dyn NotifyChannel>>,
-    /// 桌面通知渠道（持有类型化引用，便于注入事件 sink）
-    desktop_notifier: Arc<DesktopNotifier>,
     channel_mapper: Arc<dyn OpsNotifyChannelMapper>,
     log_mapper: Arc<dyn OpsNotifyLogMapper>,
     server_mapper: Arc<dyn OpsServerMapper>,
@@ -53,9 +48,7 @@ impl NotifyDispatcher {
         server_mapper: Arc<dyn OpsServerMapper>,
         config_mapper: Arc<dyn SystemConfigMapper>,
     ) -> Self {
-        let desktop_notifier = Arc::new(DesktopNotifier::new());
         let mut channels: HashMap<NotifyChannelType, Arc<dyn NotifyChannel>> = HashMap::new();
-        channels.insert(desktop_notifier.channel_type(), desktop_notifier.clone());
         channels.insert(
             NotifyChannelType::Webhook,
             Arc::new(super::channel::WebhookNotifier::new()),
@@ -66,17 +59,11 @@ impl NotifyDispatcher {
         );
         Self {
             channels,
-            desktop_notifier,
             channel_mapper,
             log_mapper,
             server_mapper,
             config_mapper,
         }
-    }
-
-    /// 注入事件 sink（app.emit 闭包），下发到桌面渠道
-    pub async fn set_event_sink(&self, sink: NotifyEventSink) {
-        self.desktop_notifier.set_event_sink(sink).await;
     }
 
     /// 测试指定渠道（绕过限流/静默/聚合，直接发送一条测试通知）
@@ -365,10 +352,8 @@ impl NotifyDispatcher {
     ) -> Vec<OpsNotifyChannelPo> {
         match level {
             "critical" => channels, // 全部启用渠道
-            "warning" => channels
-                .into_iter()
-                .filter(|c| matches!(c.channel_type.as_str(), "desktop"))
-                .collect(),
+            // warning 无默认渠道：桌面渠道已移除，未配置路由时仅记录不发送
+            "warning" => Vec::new(),
             "info" => Vec::new(), // 仅记录，不发渠道
             _ => Vec::new(),
         }

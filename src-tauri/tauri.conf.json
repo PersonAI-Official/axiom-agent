@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "person-ai",
+  "productName": "axiom-agent",
   "version": "1.3.0",
-  "identifier": "cn.com.pucong.person.ai.desktop",
+  "identifier": "cn.com.pucong.axiom.agent.desktop",
   "build": {
     "beforeDevCommand": "cd ../front && npm run dev",
     "devUrl": "http://localhost:8083",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Person-Ai",
+        "title": "Axiom-Agent",
         "width": 1280,
         "height": 800,
         "minWidth": 800,

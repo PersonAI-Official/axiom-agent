@@ -751,7 +751,7 @@ impl ComputerUseHandler for MacComputerUseHandler {
     }
 
     fn screenshot(&self, window_id: Option<&str>) -> Result<String, String> {
-        let path = std::env::temp_dir().join(format!("person-ai-screenshot-{}.png", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("axiom-agent-screenshot-{}.png", uuid::Uuid::new_v4()));
         // -x 静音，-C 捕获光标
         let mut args = vec!["-x".to_string(), "-C".to_string()];
         if let Some(wid) = window_id {

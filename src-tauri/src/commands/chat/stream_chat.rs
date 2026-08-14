@@ -112,58 +112,6 @@ pub async fn run_chat_in_background(
     Ok(())
 }
 
-/// 定时任务触发的智能体执行
-///
-/// 由调度引擎回调调用（同步上下文，内部 spawn 异步任务）：
-/// 1. 为本次执行创建新 quest（即执行记录，任务自带 quest_id 时复用）
-/// 2. 组装包含任务 ID/名称/描述/Cron 表达式的触发内容，运行智能体
-pub fn trigger_schedule_task(
-    app: tauri::AppHandle,
-    run_data: AgentRunData,
-    task: crab_chatagent::ScheduleTask,
-) {
-    tokio::spawn(async move {
-        // 1. quest：任务自带则复用，否则为本次执行创建新 quest（执行记录）
-        let quest_id = if !task.quest_id.is_empty() {
-            task.quest_id.clone()
-        } else {
-            let quest_name = format!(
-                "定时任务：{} {}",
-                task.name,
-                chrono::Local::now().format("%Y-%m-%d %H:%M")
-            );
-            let po = crab_storage::QuestInfoPo {
-                id: uuid::Uuid::new_v4().to_string().replace('-', ""),
-                name: quest_name,
-                create_time: Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
-            };
-            let quest_id = po.id.clone();
-            if let Err(e) = run_data.quest_info_mapper.insert(&po).await {
-                tracing::warn!("[schedule] 创建执行 quest 失败: {}，跳过定时任务 {}", e, task.id);
-                return;
-            }
-            quest_id
-        };
-
-        // 2. 组装触发内容（标明来源定时任务的 ID、名称、描述、表达式）
-        let description = if task.description.is_empty() { "无" } else { task.description.as_str() };
-        let content = format!(
-            "【定时任务触发】\n任务ID：{}\n任务名称：{}\n任务描述：{}\nCron表达式：{}\n\n任务内容：\n{}",
-            task.id, task.name, description, task.cron, task.task_content
-        );
-
-        let req = ChatRequest {
-            content,
-            files: None,
-            quest_id,
-        };
-
-        if let Err(e) = run_chat_in_background(app, run_data, req).await {
-            tracing::warn!("[schedule] 定时任务 {} 触发智能体失败: {}", task.id, e);
-        }
-    });
-}
-
 /// 构建并运行 ChatAgent
 async fn build_and_run_agent(
     app: tauri::AppHandle,
@@ -380,6 +328,7 @@ pub async fn build_chat_agent_only(
     .multimedia_handler(server_url.clone(), server_token.clone(), server_client_id.clone())
     .agent_site_handler(server_url, server_token, server_client_id, server_public_key)
     .resource_dir(data.resource_dir.clone())
+    .ops_deps(data.ops_handlers.deps.clone())
     .memory_graph_extras(MemoryGraphExtras {
         entities_vec_mapper: data.entities_vec_mapper.clone(),
         app_metadata_mapper: data.app_metadata_mapper.clone(),

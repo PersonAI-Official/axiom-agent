@@ -495,7 +495,7 @@ impl WebFetchHandler for TauriWebFetchHandler {
 
         block_on_async(async move {
             let resp = client.get(&url)
-                .header("User-Agent", "Mozilla/5.0 (compatible; PersonAI/1.0)")
+                .header("User-Agent", "Mozilla/5.0 (compatible; AxiomAgent/1.0)")
                 .send()
                 .await
                 .map_err(|e| format!("请求失败: {}", e))?;

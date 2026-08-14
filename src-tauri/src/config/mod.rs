@@ -14,7 +14,6 @@ pub mod ops_metric_aggregator;
 pub mod ops_metric_collector;
 pub mod ops_prediction_engine;
 pub mod ops_report_engine;
-pub mod relay_runtime;
 pub mod shell_session_pool;
 pub mod ssh_connection_pool;
 pub mod weixin_qr_login;

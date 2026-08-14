@@ -1,12 +1,12 @@
 [package]
-name = "person-ai-desktop"
+name = "axiom-agent-desktop"
 version = "1.3.0"
-description = "Person-Ai 桌面应用 (Rust 原生后端)"
+description = "Axiom-Agent 桌面应用 (Rust 原生后端)"
 authors = ["pucong"]
 edition = "2021"
 
 [lib]
-name = "person_ai_desktop_lib"
+name = "axiom_agent_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -39,7 +39,6 @@ tokio-stream = "0.1"
 reqwest = { version = "0.12", features = ["json"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 clap = { version = "4", features = ["derive"] }
-headless_chrome = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # 内部 crate 依赖

@@ -2,7 +2,7 @@
 name = "crab-channels"
 version = "0.1.0"
 edition = "2021"
-description = "Person-Ai 多渠道集成 (微信/企微/飞书)"
+description = "Axiom-Agent 多渠道集成 (微信/企微/飞书)"
 
 [dependencies]
 # 内部依赖

@@ -243,9 +243,8 @@ async fn exec_command_blacklisted_auto_executes_when_confirm_level_auto() {
     assert_eq!(page.records[0].status, "failed");
     assert_eq!(page.records[0].risk, "critical");
 
-    // 未推送 blocked / pending 事件
+    // 未推送 pending 事件
     let events = events.lock().unwrap();
-    assert!(!events.iter().any(|(n, _)| n == OPS_EVENT_BLOCKED));
     assert!(!events.iter().any(|(n, _)| n == OPS_EVENT_PENDING));
 
     // 注册表状态 failed
@@ -430,4 +429,207 @@ fn validate_remote_path_rules() {
     assert!(validate_remote_path("/etc/a>b").is_err());
     assert!(validate_remote_path("/etc/a\"b").is_err());
     assert!(validate_remote_path("/etc/a\nb").is_err());
+}
+
+// ─── 本地变更确认门（confirmed_local_mutation） ─────────────
+
+fn local_verdict(level: &str) -> OpsRiskVerdict {
+    OpsRiskVerdict {
+        level: level.to_string(),
+        explanation: "删除本地文件".to_string(),
+        impact: "文件被删除，可从备份恢复".to_string(),
+    }
+}
+
+fn event_recorder() -> (Arc<Mutex<Vec<(String, Value)>>>, OpsEventSink) {
+    let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_clone = events.clone();
+    let sink: OpsEventSink = Arc::new(move |name, payload| {
+        events_clone.lock().unwrap().push((name.to_string(), payload));
+    });
+    (events, sink)
+}
+
+/// 轮询等待 ops_command_pending 事件并取出其 payload
+async fn wait_pending_payload(events: &Arc<Mutex<Vec<(String, Value)>>>) -> Value {
+    for _ in 0..100 {
+        let found = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(n, _)| n == OPS_EVENT_PENDING)
+            .map(|(_, p)| p.clone());
+        if let Some(p) = found {
+            return p;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("应推送待确认事件");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_mutation_below_threshold_executes_directly() {
+    let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
+    let (events, sink) = event_recorder();
+    let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+
+    // 默认确认等级 low；safe 低于阈值 → 不确认直接执行
+    let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let executed2 = executed.clone();
+    let res = confirmed_local_mutation(
+        &deps,
+        "deleteFile /ws/a.txt",
+        "delete file /ws/a.txt",
+        &local_verdict("safe"),
+        move || {
+            executed2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    assert!(res.is_ok());
+    assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
+
+    // 未推送 pending 事件
+    assert!(!events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_PENDING));
+
+    // 审计 success / confirmed_by=auto / server_id=local
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.records[0].status, "success");
+    assert_eq!(page.records[0].confirmed_by.as_deref(), Some("auto"));
+    assert_eq!(page.records[0].server_id, "local");
+    assert_eq!(page.records[0].server_name, "本地");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_mutation_failure_audits_failed() {
+    let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
+    let (deps, _, audit_mapper) = test_deps(&dir, &dir, None).await;
+
+    let res: Result<(), String> = confirmed_local_mutation(
+        &deps,
+        "setFileContent /ws/a.txt",
+        "write file /ws/a.txt",
+        &local_verdict("safe"),
+        || Err("写入文件失败: 磁盘已满".to_string()),
+    );
+    assert_eq!(res.unwrap_err(), "写入文件失败: 磁盘已满");
+
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.records[0].status, "failed");
+    assert_eq!(page.records[0].server_id, "local");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_mutation_executes_after_user_confirmation() {
+    let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
+    let (events, sink) = event_recorder();
+    let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+
+    // high >= 默认阈值 low → 需要人工确认
+    let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deps2 = deps.clone();
+    let executed2 = executed.clone();
+    let handle = tokio::spawn(async move {
+        confirmed_local_mutation(
+            &deps2,
+            "deleteDirectory /ws/logs",
+            "delete directory /ws/logs",
+            &local_verdict("high"),
+            move || {
+                executed2.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+        )
+    });
+
+    // pending payload 结构与远程版一致：serverIds=["local"]、serverNames=["本地"]
+    let payload = wait_pending_payload(&events).await;
+    assert_eq!(payload["serverIds"], serde_json::json!(["local"]));
+    assert_eq!(payload["serverNames"], serde_json::json!(["本地"]));
+    assert_eq!(payload["command"], "deleteDirectory /ws/logs");
+    assert_eq!(payload["risk"], "high");
+    let message_id = payload["messageId"].as_str().unwrap().to_string();
+
+    // 确认前闭包未执行
+    assert!(!executed.load(std::sync::atomic::Ordering::SeqCst));
+
+    assert!(deps.confirm_manager.resolve(&message_id, true, None));
+    let res = handle.await.unwrap();
+    assert!(res.is_ok());
+    assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
+
+    // confirmed 事件已推送
+    assert!(events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_CONFIRMED));
+
+    // 审计 success / confirmed_by=user
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.records[0].status, "success");
+    assert_eq!(page.records[0].confirmed_by.as_deref(), Some("user"));
+    assert_eq!(page.records[0].server_id, "local");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_mutation_cancelled_blocks_execution_and_audits_blocked() {
+    let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
+    let (events, sink) = event_recorder();
+    let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+
+    let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deps2 = deps.clone();
+    let executed2 = executed.clone();
+    let handle = tokio::spawn(async move {
+        confirmed_local_mutation(
+            &deps2,
+            "deleteFile /ws/a.txt",
+            "delete file /ws/a.txt",
+            &local_verdict("high"),
+            move || {
+                executed2.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+        )
+    });
+
+    let payload = wait_pending_payload(&events).await;
+    let message_id = payload["messageId"].as_str().unwrap().to_string();
+    assert!(deps.confirm_manager.resolve(&message_id, false, Some("路径有误".to_string())));
+
+    let res: Result<(), String> = handle.await.unwrap();
+    let err = res.unwrap_err();
+    assert!(err.contains("路径有误"), "unexpected: {}", err);
+    // 取消后闭包不执行（不产生任何变更与备份）
+    assert!(!executed.load(std::sync::atomic::Ordering::SeqCst));
+
+    // cancelled 事件已推送
+    assert!(events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_CANCELLED));
+
+    // 审计 blocked / 无确认人
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.records[0].status, "blocked");
+    assert_eq!(page.records[0].confirmed_by, None);
+    assert_eq!(page.records[0].server_id, "local");
+
+    std::fs::remove_dir_all(&dir).ok();
 }

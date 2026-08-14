@@ -15,6 +15,7 @@ use super::data_handlers::{
 use super::integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriAgentSiteHandler, TauriHttpExecHandler, TauriMcpHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
 use super::local_exec::TauriToolLocalExecHandler;
 use super::mcp_server_config_handler::TauriMcpServerConfigHandler;
+use super::ops_handlers::OpsSharedDeps;
 use super::memory_handlers::{TauriMemoryGraphHandler, TauriMemoryOriHandler, TauriMemoryShortHandler};
 use super::TauriHandlerContext;
 
@@ -45,6 +46,8 @@ pub struct TauriHandlerContextBuilder {
     resource_dir: Option<std::path::PathBuf>,
     /// 远程技能仓库客户端（需要服务端授权信息，未配置时远程技能工具不可用）
     skill_repo: Option<Arc<SkillRepoClient>>,
+    /// 运维确认流共享依赖（注入后本地命令/文件变更走五级风险确认流；None 维持旧行为）
+    ops_deps: Option<Arc<OpsSharedDeps>>,
 }
 
 pub struct MemoryGraphExtras {
@@ -96,6 +99,7 @@ impl TauriHandlerContextBuilder {
             sub_agent_store: None,
             resource_dir: None,
             skill_repo: None,
+            ops_deps: None,
         }
     }
 
@@ -216,6 +220,12 @@ impl TauriHandlerContextBuilder {
         self
     }
 
+    /// 注入运维确认流共享依赖，本地命令/文件变更接入五级风险确认流与审计
+    pub fn ops_deps(mut self, deps: Arc<OpsSharedDeps>) -> Self {
+        self.ops_deps = Some(deps);
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn with_mappers(
         mut self,
@@ -312,6 +322,7 @@ impl TauriHandlerContextBuilder {
                 executions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 foreground_timeout: super::local_exec::FOREGROUND_MAX_WAIT,
                 resource_dir: self.resource_dir.clone(),
+                ops_deps: self.ops_deps.clone(),
             }),
             multi_channel: Arc::new(TauriMultiChannelHandler {
                 agent_id: agent_id.clone(),

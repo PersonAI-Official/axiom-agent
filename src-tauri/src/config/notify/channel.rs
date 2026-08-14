@@ -1,7 +1,8 @@
 //! 通知渠道抽象与实现
 //!
 //! [`NotifyChannel`] 统一告警通知出口，由 [`dispatcher::NotifyDispatcher`] 调用。
-//! 每种渠道类型（desktop / webhook / email）对应一个实现。
+//! 每种渠道类型（webhook / email）对应一个实现。
+//! （`desktop` 类型枚举保留用于兼容历史数据，但已无渠道实现。）
 //!
 //! 渠道配置以 JSON 字符串存储于 `ops_notify_channel.config`，由各实现自行解析。
 
@@ -10,7 +11,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufStream};
 
@@ -82,57 +82,6 @@ pub trait NotifyChannel: Send + Sync {
     /// # 返回
     /// 成功返回 `Ok(())`，失败返回 `Err(错误描述)`
     async fn send(&self, config_json: &str, message: &NotifyMessage) -> Result<(), String>;
-}
-
-// ─── 桌面通知 ──────────────────────────────────────────────
-
-/// 桌面通知渠道
-///
-/// 通过 Tauri 事件推送到前端，前端调用 Notification API 展示系统通知。
-/// 不依赖 `config` 配置，事件名固定为 `ops_desktop_notify`。
-pub struct DesktopNotifier {
-    /// 事件 sink（注入 OpsHandlers 的 app.emit 闭包）
-    event_sink: tokio::sync::Mutex<Option<Arc<dyn Fn(&str, Value) + Send + Sync>>>,
-}
-
-impl DesktopNotifier {
-    pub fn new() -> Self {
-        Self {
-            event_sink: tokio::sync::Mutex::new(None),
-        }
-    }
-
-    /// 注入事件 sink（与 OpsHandlers 共用同一 app.emit）
-    pub async fn set_event_sink(&self, sink: Arc<dyn Fn(&str, Value) + Send + Sync>) {
-        let mut guard = self.event_sink.lock().await;
-        *guard = Some(sink);
-    }
-}
-
-impl Default for DesktopNotifier {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait]
-impl NotifyChannel for DesktopNotifier {
-    fn channel_type(&self) -> NotifyChannelType {
-        NotifyChannelType::Desktop
-    }
-
-    async fn send(&self, _config_json: &str, message: &NotifyMessage) -> Result<(), String> {
-        let sink = {
-            let guard = self.event_sink.lock().await;
-            guard
-                .clone()
-                .ok_or_else(|| "桌面通知事件 sink 未注入".to_string())?
-        };
-        let payload = serde_json::to_value(message)
-            .map_err(|e| format!("序列化桌面通知 payload 失败: {e}"))?;
-        sink("ops_desktop_notify", payload);
-        Ok(())
-    }
 }
 
 // ─── Webhook 通知 ──────────────────────────────────────────

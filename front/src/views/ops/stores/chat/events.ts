@@ -1,8 +1,8 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { ChatMessage, ChatSession, ToolCallInfo } from '../../types'
 import type { OpsChatSession } from '@/api/moudels/ops'
-import type { OpsCommandPendingPayload, OpsCommandConfirmedPayload, OpsCommandCancelledPayload, OpsCommandBlockedPayload, OpsCommandFinishedPayload, OpsCommandRiskPayload, OpsCommandProgressPayload, AguiPayload, MsgRef } from './types'
-import { mapExecStatus, formatToolArgs, formatBytes, uid } from './types'
+import type { OpsCommandPendingPayload, OpsCommandConfirmedPayload, OpsCommandCancelledPayload, OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
+import { mapExecStatus, formatToolArgs, uid } from './types'
 import type { SubAgentDeps } from './sub_agent'
 import { handleSubAgentEvent } from './sub_agent'
 
@@ -96,84 +96,6 @@ export function onCommandCancelled(p: OpsCommandCancelledPayload, deps: EventHan
     msg.result = {
         output: p.reason || '已取消，命令未执行',
         status: 'cancelled',
-    }
-}
-
-export function onCommandBlocked(p: OpsCommandBlockedPayload, deps: EventHandlerDeps) {
-    const ref_ = deps.byExecutorId.get(p.executorId)
-    const session = ref_ ? deps.findSession(ref_.sessionId) : deps.findSession(deps.activeSessionId) ?? deps.current
-    if (!session) return
-    let msg = ref_ ? deps.findMessage(ref_) : undefined
-    if (!msg) {
-        msg = {
-            id: `blocked-${p.executorId}`,
-            role: 'agent',
-            content: p.message || `命令被判定为非常危险，已直接拦截：${p.explanation}`,
-            ts: Date.now(),
-        }
-        session.messages.push(msg)
-        deps.byExecutorId.set(p.executorId, { sessionId: session.id, messageId: msg.id })
-    }
-    msg.command = {
-        text: p.command,
-        risk: p.risk,
-        intent: p.intent,
-        explanation: p.explanation,
-        impact: p.impact,
-        executorId: p.executorId,
-    }
-    msg.pending = false
-    msg.result = { output: p.message || p.explanation, status: 'blocked' }
-    session.updatedAt = Date.now()
-}
-
-/** 风险判定结果（无论是否需要确认，都推送此事件以展示风险等级） */
-export function onCommandRisk(p: OpsCommandRiskPayload, deps: EventHandlerDeps) {
-    const ref_ = deps.byExecutorId.get(p.executorId)
-    const session = ref_ ? deps.findSession(ref_.sessionId) : deps.findSession(deps.activeSessionId) ?? deps.current
-    if (!session) return
-    let msg = ref_ ? deps.findMessage(ref_) : undefined
-    if (!msg) {
-        msg = {
-            id: `risk-${p.executorId}`,
-            role: 'agent',
-            content: `风险判定：${p.explanation}`,
-            pending: true,
-            ts: Date.now(),
-        }
-        session.messages.push(msg)
-        deps.byExecutorId.set(p.executorId, { sessionId: session.id, messageId: msg.id })
-    }
-    // 写入/更新命令卡片的风险信息（不改变 pending 状态）
-    msg.command = {
-        text: p.command,
-        risk: p.risk,
-        intent: p.intent,
-        explanation: p.explanation,
-        impact: p.impact,
-        executorId: p.executorId,
-    }
-    session.updatedAt = Date.now()
-}
-
-/** 执行中进度推送（每 3s 刷新输出 / 上传进度） */
-export function onCommandProgress(p: OpsCommandProgressPayload, deps: EventHandlerDeps) {
-    const ref_ = deps.byExecutorId.get(p.executorId)
-    const msg = ref_ ? deps.findMessage(ref_) : undefined
-    if (!msg) return
-    // 防御：结果已是终态时不再被 progress 覆盖
-    if (msg.result && msg.result.status !== 'pending') return
-    // 保持 pending=true，仅更新输出/进度
-    if (typeof p.output === 'string' && p.output) {
-        // 脚本执行进度：直接替换为最新快照输出
-        msg.result = { output: p.output, status: 'pending' }
-    } else if (typeof p.bytesUploaded === 'number' && typeof p.totalBytes === 'number') {
-        // 文件上传进度
-        const pct = typeof p.percent === 'number' ? p.percent : (p.totalBytes > 0 ? Math.round((p.bytesUploaded / p.totalBytes) * 100) : 0)
-        msg.result = {
-            output: `上传中 ${pct}% (${formatBytes(p.bytesUploaded)} / ${formatBytes(p.totalBytes)})`,
-            status: 'pending',
-        }
     }
 }
 
@@ -460,15 +382,6 @@ export async function ensureListeners(deps: EventHandlerDeps) {
         ),
         await listen<OpsCommandCancelledPayload>('ops_command_cancelled', (e) =>
             onCommandCancelled(e.payload, deps)
-        ),
-        await listen<OpsCommandBlockedPayload>('ops_command_blocked', (e) =>
-            onCommandBlocked(e.payload, deps)
-        ),
-        await listen<OpsCommandRiskPayload>('ops_command_risk', (e) =>
-            onCommandRisk(e.payload, deps)
-        ),
-        await listen<OpsCommandProgressPayload>('ops_command_progress', (e) =>
-            onCommandProgress(e.payload, deps)
         ),
         await listen<OpsCommandFinishedPayload>('ops_command_finished', (e) => {
             void onCommandFinished(e.payload, deps)

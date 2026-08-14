@@ -29,14 +29,12 @@ const channelTypeLabel: Record<string, string> = {
     desktop: '桌面通知',
     webhook: 'Webhook',
     email: '邮件',
-    relay: '移动端中继',
 }
 
 const channelTypeTag: Record<string, string> = {
     desktop: 'info',
     webhook: 'success',
     email: 'warning',
-    relay: 'primary',
 }
 
 // ─── 启用/停用 ───────────────────────────────────────────────
@@ -292,11 +290,11 @@ async function saveRouteConfig() {
             ElMessage.warning('配置保存接口不可用')
             return
         }
-        await Promise.all([
-            saveKey('opsNotifyRouteCritical', JSON.stringify(routeCritical.value)),
-            saveKey('opsNotifyRouteWarning', JSON.stringify(routeWarning.value)),
-            saveKey('opsNotifyRouteInfo', JSON.stringify(routeInfo.value)),
-        ])
+        await saveKey({
+            opsNotifyRouteCritical: JSON.stringify(routeCritical.value),
+            opsNotifyRouteWarning: JSON.stringify(routeWarning.value),
+            opsNotifyRouteInfo: JSON.stringify(routeInfo.value),
+        })
         ElMessage.success('路由配置已保存')
     } catch {
         ElMessage.error('路由配置保存失败')
@@ -354,7 +352,7 @@ onMounted(async () => {
             <div class="section-title">告警路由</div>
             <el-button type="primary" size="small" @click="saveRouteConfig" :loading="routeLoading">保存路由</el-button>
         </div>
-        <div class="route-hint">为每个告警级别配置通知渠道（留空则使用级别默认：critical → 全部启用渠道，warning → 桌面+中继，info → 仅记录）</div>
+        <div class="route-hint">为每个告警级别配置通知渠道（留空则使用级别默认：critical → 全部启用渠道，info → 仅记录，不发送）</div>
         <div class="route-grid">
             <div class="route-item">
                 <div class="route-label">
@@ -370,7 +368,7 @@ onMounted(async () => {
                     <el-tag type="warning" size="small">警告</el-tag>
                     <span>Warning 告警</span>
                 </div>
-                <el-select v-model="routeWarning" multiple filterable placeholder="桌面 + 中继" style="width: 100%">
+                <el-select v-model="routeWarning" multiple filterable placeholder="留空使用级别默认" style="width: 100%">
                     <el-option v-for="ch in enabledChannels" :key="ch.id" :label="ch.name" :value="ch.id" />
                 </el-select>
             </div>
@@ -399,10 +397,8 @@ onMounted(async () => {
             </el-form-item>
             <el-form-item label="渠道类型" required>
                 <el-select v-model="form.channelType" :disabled="dialogMode === 'edit'" style="width: 100%">
-                    <el-option label="桌面通知" value="desktop" />
                     <el-option label="Webhook" value="webhook" />
                     <el-option label="邮件" value="email" />
-                    <el-option label="移动端中继" value="relay" />
                 </el-select>
             </el-form-item>
 
@@ -436,18 +432,6 @@ onMounted(async () => {
                 <el-form-item label="收件人" required>
                     <el-input v-model="form.emailTo" placeholder="ops@example.com（多个用逗号分隔）" />
                 </el-form-item>
-            </template>
-
-            <!-- 桌面通知 / 中继：无额外配置 -->
-            <template v-if="form.channelType === 'desktop'">
-                <el-alert type="info" :closable="false" show-icon>
-                    桌面通知通过系统通知 API 推送，无需额外配置。
-                </el-alert>
-            </template>
-            <template v-if="form.channelType === 'relay'">
-                <el-alert type="info" :closable="false" show-icon>
-                    移动端中继通过已连接的手机端推送，无需额外配置。
-                </el-alert>
             </template>
 
             <el-form-item label="启用">

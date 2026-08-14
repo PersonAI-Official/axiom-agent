@@ -19,7 +19,7 @@ export const mockConfigList = [
     { id: '7', configKey: 'embeddingVendor', configValue: 'server_remote' },
     { id: '8', configKey: 'systemId', configValue: 'mock-system-id' },
     { id: '10', configKey: 'reactMaxLoopToken', configValue: '10000' },
-    { id: '14', configKey: 'userAgreementAccepted', configValue: 'true' },
+    { id: '14', configKey: 'userAgreement', configValue: 'true' },
     { id: '19', configKey: 'serverUrl', configValue: 'https://personai.chat/person-ai-index' },
     { id: '24', configKey: 'appVersion', configValue: '1.0.0' },
     { id: '25', configKey: 'opsCollectIntervalSec', configValue: '60' },

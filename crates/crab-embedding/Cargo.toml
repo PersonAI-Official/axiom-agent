@@ -2,7 +2,7 @@
 name = "crab-embedding"
 version = "0.1.0"
 edition = "2021"
-description = "Person-Ai 向量嵌入模型，对应 Java 模块 crab-ai-engine-embeddingmodel"
+description = "Axiom-Agent 向量嵌入模型，对应 Java 模块 crab-ai-engine-embeddingmodel"
 
 [dependencies]
 # HTTP 客户端

@@ -1,7 +1,7 @@
 //! 应用更新模块 — 检查新版本 + 后台静默下载
 //!
 //! 基于 crab-serverapi `version` 模块：
-//! `GET /api/v1/versions/latest?product_code=person-ai` 查询最新版本及各平台安装包，
+//! `GET /api/v1/versions/latest?product_code=axiom-agent` 查询最新版本及各平台安装包，
 //! `GET /api/v1/versions/{versionId}/download?os_type=...` 获取签名下载地址（自动计数 +1）。
 //! 签名下载地址为临时地址，下载时实时获取，不缓存复用。
 
@@ -23,7 +23,7 @@ use crate::error::AppError;
 pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
 
 /// 桌面端产品编码（版本查询按产品隔离）
-pub const PRODUCT_CODE: &str = "person-ai";
+pub const PRODUCT_CODE: &str = "axiom-agent";
 
 /// 更新状态机
 #[derive(Debug, Clone, Serialize)]
@@ -258,7 +258,7 @@ async fn do_download(
         "macos" => "dmg",
         _ => "AppImage",
     };
-    let file_path = updates_dir.join(format!("person-ai_{}.{}", version, ext));
+    let file_path = updates_dir.join(format!("axiom-agent_{}.{}", version, ext));
     let mut file = tokio::fs::File::create(&file_path).await?;
 
     let mut downloaded: u64 = 0;

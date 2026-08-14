@@ -226,7 +226,7 @@ async fn test_run_command_defaults_working_dir_to_none() {
 // ─── deleteFile ───────────────────────────────────────────────
 
 fn make_temp_workspace() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("person-ai-test-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("axiom-agent-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

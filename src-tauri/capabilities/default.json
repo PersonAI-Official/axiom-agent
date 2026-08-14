@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Person-Ai 桌面应用默认权限",
+  "description": "Axiom-Agent 桌面应用默认权限",
   "windows": ["*"],
   "permissions": [
     "core:default",

@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use clap::Parser;
-use person_ai_desktop_lib::cli::{Cli, Commands};
+use axiom_agent_desktop_lib::cli::{Cli, Commands};
 
 fn main() {
     let cli = Cli::parse();
@@ -11,10 +11,10 @@ fn main() {
         attach_parent_console();
     }
     match cli.command {
-        Some(Commands::Chat(args)) => block_on(person_ai_desktop_lib::cli::run_cli_chat(args)),
-        Some(Commands::Resume(args)) => block_on(person_ai_desktop_lib::cli::run_cli_resume(args)),
-        Some(Commands::Quest(cmd)) => block_on(person_ai_desktop_lib::cli::run_quest_action(cmd.action)),
-        None => person_ai_desktop_lib::run(),
+        Some(Commands::Chat(args)) => block_on(axiom_agent_desktop_lib::cli::run_cli_chat(args)),
+        Some(Commands::Resume(args)) => block_on(axiom_agent_desktop_lib::cli::run_cli_resume(args)),
+        Some(Commands::Quest(cmd)) => block_on(axiom_agent_desktop_lib::cli::run_quest_action(cmd.action)),
+        None => axiom_agent_desktop_lib::run(),
     }
 }
 
