@@ -4,16 +4,16 @@
 
 ## 6. Tauri 命令清单
 
-命令统一 `Res<T>` 响应包装（`{code, msg, data}`），命名 snake_case，在 `src-tauri/src/lib.rs:630-869` 的 `generate_handler!` 宏中注册，**共 207 个命令**。按注册顺序分组如下（行号均为 `src-tauri/src/lib.rs` 中的注册位置）。
+命令统一 `Res<T>` 响应包装（`{code, msg, data}`），命名 snake_case，在 `src-tauri/src/lib.rs:684-930` 的 `generate_handler!` 宏中注册，**共 214 个命令**。按注册顺序分组如下（行号均为 `src-tauri/src/lib.rs` 中的注册位置）。
 
-### 6.1 基础命令（3 个，lib.rs:632-634）
+### 6.1 基础命令（3 个，lib.rs:686-688）
 
 | 命令 | 说明 |
 |------|------|
 | `select_directory` | 选择目录（前端 `front/src/utils/tauri.ts:83` 直接调用） |
 | `write_app_log` / `read_desktop_log` | 应用日志写入 / 桌面日志读取 |
 
-### 6.2 通用对话（12 个，commands/chat.rs + commands/chat/，lib.rs:636-647）
+### 6.2 通用对话（12 个，commands/chat.rs + commands/chat/，lib.rs:690-701）
 
 | 命令 | 说明 |
 |------|------|
@@ -27,7 +27,7 @@
 
 > **注意**：这组是通用对话通道。当前运维模式的对话走 `ops_chat_send`（见 6.16），前端 `front/src` 中没有任何对这组命令的调用，属于已注册但前端未使用的保留能力。
 
-### 6.3 系统配置（8 个，commands/config.rs，lib.rs:649-656）
+### 6.3 系统配置（8 个，commands/config.rs，lib.rs:703-710）
 
 | 命令 | 说明 |
 |------|------|
@@ -38,7 +38,7 @@
 | `update_model_config` / `update_embedding_config` | 模型 / 嵌入模型专用写入口（含连通性校验） |
 | `get_chat_models` / `get_embedding_vendors` | 可选模型与厂商列表 |
 
-### 6.4 记忆图谱（2 个，commands/memory.rs，lib.rs:658-659）
+### 6.4 记忆图谱（2 个，commands/memory.rs，lib.rs:712-713）
 
 | 命令 | 说明 |
 |------|------|
@@ -46,7 +46,7 @@
 
 > 前端未调用；运维侧的图谱弹窗实际使用 `ops_kg_graph` / `ops_kg_node_detail`（见 6.21）。
 
-### 6.5 智能体配置（19 个，commands/agent_config.rs，lib.rs:661-680）
+### 6.5 智能体配置（20 个，commands/agent_config.rs，lib.rs:715-734）
 
 | 命令 | 说明 |
 |------|------|
@@ -60,7 +60,7 @@
 | `get_tool_categories` / `get_tool_permissions` / `update_tool_permissions` | 工具分类与工具权限读写 |
 | `start_weixin_qr_login` / `get_weixin_qr_login_status` / `get_weixin_qr_login_image` | 微信扫码登录（`get_weixin_qr_login_image` 前端未调用） |
 
-### 6.6 技能管理（6 个，commands/skill.rs，lib.rs:682-687）
+### 6.6 技能管理（6 个，commands/skill.rs，lib.rs:736-741）
 
 | 命令 | 说明 |
 |------|------|
@@ -72,7 +72,7 @@
 
 > **偏差**：旧版文档中的 `create_skill` / `update_skill` / `update_skill_content` 在后端已不存在（`src-tauri/src/commands/skill.rs` 中无对应函数），但前端 `front/src/api/moudels/skill.ts` 仍封装了这 3 个调用——属于前端残留死代码，运行时调用会报"命令未注册"。
 
-### 6.7 MCP Server 管理（13 个，commands/mcp.rs，lib.rs:689-701）
+### 6.7 MCP Server 管理（13 个，commands/mcp.rs，lib.rs:743-755）
 
 | 命令 | 说明 |
 |------|------|
@@ -82,14 +82,14 @@
 | `list_mcp_server_tools` / `get_mcp_runtime_status` | 工具清单 / 运行时状态 |
 | `install_mcp_npm` / `install_mcp_uv` | 安装 npm / uv 运行环境 |
 
-### 6.8 定时任务（6 个，commands/schedule.rs，lib.rs:703-708）
+### 6.8 定时任务（6 个，commands/schedule.rs，lib.rs:757-762）
 
 | 命令 | 说明 |
 |------|------|
 | `get_schedule_task_by_id` / `list_schedule_tasks` / `page_schedule_tasks` | 详情 / 列表 / 分页 |
 | `create_schedule_task` / `update_schedule_task` / `delete_schedule_task` | 任务 CRUD（巡检任务为 `task_type=2`） |
 
-### 6.9 工作空间 + Quest（6 个，commands/workspace.rs，lib.rs:710-715）
+### 6.9 工作空间 + Quest（6 个，commands/workspace.rs，lib.rs:764-769）
 
 | 命令 | 说明 |
 |------|------|
@@ -98,7 +98,7 @@
 
 > 前端未调用。当前为"单工作空间 + Quest"形态，运维会话侧栏的"Quest 列表"实际由 `ops_chat_session_*` 命令驱动，与本组命令无关。
 
-### 6.10 记忆管理（3 个，commands/memory.rs，lib.rs:717-719）
+### 6.10 记忆管理（3 个，commands/memory.rs，lib.rs:771-773）
 
 | 命令 | 说明 |
 |------|------|
@@ -107,7 +107,7 @@
 
 > 前端未调用（保留的维护入口）。
 
-### 6.11 待办事项（6 个，commands/todo_item.rs，lib.rs:721-726）
+### 6.11 待办事项（6 个，commands/todo_item.rs，lib.rs:775-780）
 
 | 命令 | 说明 |
 |------|------|
@@ -115,13 +115,13 @@
 
 > 前端未调用。
 
-### 6.12 密钥管理（5 个，commands/secret_key.rs，lib.rs:728-732）
+### 6.12 密钥管理（5 个，commands/secret_key.rs，lib.rs:782-786）
 
 | 命令 | 说明 |
 |------|------|
 | `add_secret_key` / `update_secret_key_basic` / `update_secret_key_content` / `delete_secret_key` / `list_secret_keys` | 密钥 CRUD（设置弹窗"密钥配置"面板使用） |
 
-### 6.13 文件操作（4 个，commands/file.rs，lib.rs:734-737）
+### 6.13 文件操作（4 个，commands/file.rs，lib.rs:788-791）
 
 | 命令 | 说明 |
 |------|------|
@@ -129,14 +129,14 @@
 
 > 前端未直接调用。
 
-### 6.14 服务器资产与 SSH（5 个，commands/ops/，lib.rs:739-743）
+### 6.14 服务器资产与 SSH（5 个，commands/ops/，lib.rs:793-797）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_server_list` / `ops_server_add` / `ops_server_update` / `ops_server_delete` | 资产 CRUD（`add` 携带 `authType`/`credential`，凭证存 `ops_server.credential`） |
 | `ops_server_test_connection` | SSH 连接测试（新增/编辑时） |
 
-### 6.15 指标采集与告警（4 个，commands/ops/，lib.rs:745-748）
+### 6.15 指标采集与告警（5 个，commands/ops/，lib.rs:799-803）
 
 | 命令 | 说明 |
 |------|------|
@@ -144,8 +144,9 @@
 | `ops_metric_series` | 仪表盘监控序列（近 N 分钟明细） |
 | `ops_metric_latest` | 全部服务器最新采样 |
 | `ops_alert_list` | 告警列表（未恢复优先） |
+| `ops_service_list` | 服务/容器状态基线列表（采集器周期刷新，installType 区分 direct/docker/podman；`commands/ops/server_commands.rs:221`，供详情抽屉「服务状态」「容器」卡片） |
 
-### 6.16 运维助手与对话（16 个，commands/ops/，lib.rs:750-765）
+### 6.16 运维助手与对话（16 个，commands/ops/，lib.rs:805-820）
 
 | 命令 | 说明 |
 |------|------|
@@ -161,7 +162,7 @@
 | `ops_chat_stop` | 停止当前会话执行 |
 | `ops_get_exec_output` | 后台执行输出/退出码补拉（`ops_command_finished` 事件 output 缺失时补拉，`commands/ops/chat_commands.rs:356`） |
 
-### 6.17 审计 / 远程备份 / 网关状态（5 个，commands/ops/，lib.rs:767-771）
+### 6.17 审计 / 远程备份 / 网关状态（5 个，commands/ops/，lib.rs:822-826）
 
 | 命令 | 说明 |
 |------|------|
@@ -169,7 +170,7 @@
 | `ops_backup_list` / `ops_backup_content` / `ops_backup_restore` | 远程备份列表 / 版本内容 / 恢复（备份内容存文件系统 `backup-index.json`，非数据库） |
 | `ops_gateway_status` | 网关状态卡（在线数/总数 + 最近采样时间） |
 
-### 6.18 通知渠道（9 个，commands/ops_notify.rs，lib.rs:773-781）
+### 6.18 通知渠道（9 个，commands/ops_notify.rs，lib.rs:828-836）
 
 | 命令 | 说明 |
 |------|------|
@@ -179,7 +180,7 @@
 | `ops_notify_log_list` / `ops_notify_log_by_alert` | 通知日志查询（前端未调用） |
 | `ops_server_update_notify_channels` | 服务器绑定通知渠道 |
 
-### 6.19 快捷操作（5 个，commands/ops_quick_action.rs，lib.rs:783-787）
+### 6.19 快捷操作（5 个，commands/ops_quick_action.rs，lib.rs:838-842）
 
 | 命令 | 说明 |
 |------|------|
@@ -187,7 +188,7 @@
 | `ops_quick_action_run` | 执行快捷指令 |
 | `ops_quick_diagnose` | 一键诊断 |
 
-### 6.20 服务器分组（9 个，commands/ops_server_group.rs，lib.rs:789-797）
+### 6.20 服务器分组（9 个，commands/ops_server_group.rs，lib.rs:844-852）
 
 | 命令 | 说明 |
 |------|------|
@@ -195,13 +196,13 @@
 | `ops_server_move_group` / `ops_server_update_env` | 移动分组 / 更新环境标签 |
 | `ops_dynamic_rule_list` / `ops_dynamic_rule_save` / `ops_dynamic_rule_delete` / `ops_dynamic_rule_refresh` | 动态分组规则 |
 
-### 6.21 运维知识图谱（2 个，commands/ops_graph.rs，lib.rs:799-800）
+### 6.21 运维知识图谱（2 个，commands/ops_graph.rs，lib.rs:854-855）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_kg_graph` / `ops_kg_node_detail` | 图谱查询 / 节点详情（前端"图谱记忆"弹窗 KnowledgeGraphDialog 使用） |
 
-### 6.22 预测分析（9 个，commands/ops_prediction.rs，lib.rs:802-810）
+### 6.22 预测分析（9 个，commands/ops_prediction.rs，lib.rs:857-865）
 
 | 命令 | 说明 |
 |------|------|
@@ -213,15 +214,24 @@
 
 > 旧版文档中的 `ops_metric_hourly_series` 已不存在，聚合序列命令为日/月/年三档。
 
-### 6.23 运维报表（4 个，commands/ops_report.rs，lib.rs:812-815）
+### 6.23 运维报表（5 个，commands/ops_report.rs，lib.rs:867-871）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_report_list` / `ops_report_get` | 报表列表 / 详情 |
 | `ops_report_generate` | 手动生成报表（daily/weekly/monthly） |
 | `ops_report_export_excel` | 导出 Excel |
+| `ops_alert_report_generate` | 手动触发告警分析报告（无需日期，后台生成，完成后发 `ops_alert_report_generated` 事件；`commands/ops_report.rs:114`） |
 
-### 6.24 授权认证（10 个，commands/server_auth.rs，lib.rs:817-826）
+### 6.24 自动扫描（8 个，commands/ops_scan.rs，lib.rs:873-880）
+
+| 命令 | 说明 |
+|------|------|
+| `ops_scan_rule_list` / `ops_scan_rule_set_enabled` | 内置扫描规则目录 / 启停单条规则（heavy 重规则默认禁用） |
+| `ops_scan_task_list` / `ops_scan_task_save` / `ops_scan_task_delete` / `ops_scan_task_run` | 扫描任务列表 / 保存（无 id 为新建）/ 删除 / 立即触发一次扫描 |
+| `ops_finding_list` / `ops_finding_update_status` | 隐患（finding）分页查询 / 状态更新（open / resolved / ignored） |
+
+### 6.25 授权认证（10 个，commands/server_auth.rs，lib.rs:882-891）
 
 | 命令 | 说明 |
 |------|------|
@@ -230,7 +240,7 @@
 | `save_auth_result` / `logout_server_auth` / `refresh_auth_token` | 登录结果保存 / 登出 / token 刷新（`refresh_auth_token` 前端未调用） |
 | `get_account_info` | 账户信息 |
 
-### 6.25 语音转写（4 个，commands/voice.rs，lib.rs:828-832）
+### 6.26 语音转写（4 个，commands/voice.rs，lib.rs:893-897）
 
 | 命令 | 说明 |
 |------|------|
@@ -239,7 +249,7 @@
 
 > 前端未调用（保留能力）。
 
-### 6.26 渠道（2 个，commands/channel.rs，lib.rs:834-835）
+### 6.27 渠道（2 个，commands/channel.rs，lib.rs:899-900）
 
 | 命令 | 说明 |
 |------|------|
@@ -247,7 +257,7 @@
 
 > 前端未调用；设置弹窗"通道配置"面板实际走 6.5 的 wecom/feishu/weixin 配置命令。
 
-### 6.27 本地备份管理（5 个，commands/backup.rs，lib.rs:837-841）
+### 6.28 本地备份管理（5 个，commands/backup.rs，lib.rs:902-906）
 
 | 命令 | 说明 |
 |------|------|
@@ -256,7 +266,7 @@
 
 > 前端未调用。前端"文件备份"页（BackupPage）用的是 6.17 的 `ops_backup_*` 远程备份命令。
 
-### 6.28 皮肤管理（17 个，commands/skin.rs，lib.rs:843-859）
+### 6.29 皮肤管理（17 个，commands/skin.rs，lib.rs:908-924）
 
 | 命令 | 说明 |
 |------|------|
@@ -269,16 +279,9 @@
 
 > 皮肤变更后后端发射 `skin-changed` 事件（如 `commands/skin.rs:182`），前端 `front/src/config/pinia/skin.ts:154` 监听并热更新。
 
-### 6.29 移动端中继（3 个，commands/relay.rs，lib.rs:861-863）
+> 原「移动端中继」命令组（`get_relay_config` / `update_relay_config` / `get_relay_status`）已从后端整体移除，`src-tauri/src` 中已无 relay 相关代码与注册项。
 
-| 命令 | 说明 |
-|------|------|
-| `get_relay_config` / `update_relay_config` | 中继配置读写 |
-| `get_relay_status` | 连接状态 |
-
-> 前端未调用（无对应设置面板）。
-
-### 6.30 检查更新（4 个，commands/updater.rs，lib.rs:865-868）
+### 6.30 检查更新（4 个，commands/updater.rs，lib.rs:926-929）
 
 | 命令 | 说明 |
 |------|------|
@@ -302,7 +305,8 @@
 
 | 模块 | 路径 | 覆盖命令 |
 |------|------|----------|
-| ops | `api/moudels/ops.ts` | 运维全部命令：资产/指标/告警/对话/子智能体历史/审计/远程备份/网关/通知/快捷操作/分组/知识图谱/预测（日月年序列）/报表 |
+| ops | `api/moudels/ops.ts` | 运维全部命令：资产/指标/告警/对话/子智能体历史/审计/远程备份/网关/通知/快捷操作/分组/知识图谱/预测（日月年序列）/报表（含告警分析报告） |
+| opsScan | `api/moudels/opsScan.ts` | 自动扫描全部 8 个命令：规则列表/启停、任务列表/保存/删除/立即执行、隐患分页/状态更新（与 6.24 一一对应） |
 | config | `api/moudels/config.ts` | 系统配置 + 智能体配置 + 工具权限 + wecom/feishu/weixin 渠道配置 + 微信扫码登录 |
 | mcp | `api/moudels/mcp.ts` | MCP 服务器全部 13 个命令 |
 | schedule | `api/moudels/schedule.ts` | 定时任务命令 |
@@ -312,7 +316,7 @@
 | skin | `api/moudels/skin.ts` | 皮肤管理全部命令 |
 | updater | `api/moudels/updater.ts` | 版本更新命令 |
 
-无对应前端模块的命令组：通用对话（chat）、记忆（memory）、工作空间（workspace）、待办（todo_item）、文件（file）、语音（voice）、渠道（channel）、本地备份（backup）、中继（relay）——均为后端已注册、前端未使用的保留能力。
+无对应前端模块的命令组：通用对话（chat）、记忆（memory）、工作空间（workspace）、待办（todo_item）、文件（file）、语音（voice）、渠道（channel）、本地备份（backup）——均为后端已注册、前端未使用的保留能力（原移动端中继 relay 命令组已从后端移除，见第 6 节末注）。
 
 ### 7.3 运维类型与元数据
 

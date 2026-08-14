@@ -264,11 +264,6 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
          VALUES ('45', 'opsAlertAutoHandle', 'true', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
     )?;
 
-    // 增量迁移（幂等，新旧库均执行）：内置后台任务周期配置种子（各引擎每轮重读，修改即时生效）
-    let schedule_config_sql =
-        include_str!("../../migrations/V1_1_3_20260814__builtin_task_schedule_config.sql");
-    conn.execute_batch(schedule_config_sql)?;
-
     Ok(())
 }
 
