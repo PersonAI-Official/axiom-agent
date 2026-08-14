@@ -27,6 +27,7 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
         server_id: &str,
         minutes: u32,
     ) -> Result<Vec<OpsMetricSampleVo>, String> {
+        self.deps.authorize_server_id(server_id)?;
         let minutes = minutes.clamp(1, 1440) as i64;
         let end = chrono::Utc::now();
         let start = end - chrono::Duration::minutes(minutes);
@@ -117,6 +118,9 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
         level: Option<&str>,
         include_resolved: bool,
     ) -> Result<Vec<OpsAlertVo>, String> {
+        if let Some(id) = server_id {
+            self.deps.authorize_server_id(id)?;
+        }
         let mut alerts = block_on_async(self.deps.ops_alert_mapper.select_unresolved(server_id))
             .map_err(|e| format!("查询告警失败: {e}"))?;
         if include_resolved {
@@ -158,6 +162,7 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
                 "level 参数非法，仅支持 critical / warning / info: {level}"
             ));
         }
+        self.deps.authorize_server_id(server_id)?;
         self.deps.server_po(server_id)?;
 
         let alert = crab_storage::OpsAlertPo {

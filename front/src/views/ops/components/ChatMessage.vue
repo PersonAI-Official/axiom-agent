@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, reactive, computed } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import {
     User,
@@ -14,12 +14,14 @@ import {
     Wrench,
     Brain,
     FileText,
+    HelpCircle,
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
 import SubAgentCard from './SubAgentCard.vue'
+import RunCommandCard from './RunCommandCard.vue'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
-import type { ChatMessage, ToolCallStatus } from '../types'
+import type { ChatMessage, ToolCallInfo, ToolCallStatus } from '../types'
 
 const props = defineProps<{
   message: ChatMessage
@@ -29,6 +31,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   confirm: [messageId: string]
   cancel: [messageId: string, reason?: string]
+  answerAskUser: [messageId: string, toolCallId: string, answer: string]
 }>()
 
 const isUser = computed(() => props.message.role === 'user')
@@ -99,6 +102,8 @@ const toolStatusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> =
     running: { label: '执行中', tone: 'info' },
     success: { label: '成功', tone: 'ok' },
     failed: { label: '失败', tone: 'danger' },
+    // runCommand 超时/asyncRun 转后台（由 RunCommandCard 展示，此处仅为类型兜底）
+    detached_running: { label: '后台运行', tone: 'warn' },
 }
 
 // ---- 思考过程面板（REASONING_* 事件聚合） ----
@@ -115,17 +120,29 @@ function toggleReasoning() {
 }
 
 const expandedTools = ref<number[]>([])
+// searchContext 检索结果默认展开（含完成后），记录用户手动折叠的索引
+const collapsedSearchTools = ref<number[]>([])
 function toggleTool(idx: number) {
-    // 执行中默认展开，不允许折叠
     const tool = props.message.toolCalls?.[idx]
-    if (tool?.status === 'running') return
+    if (!tool) return
+    // searchContext：无流式日志，运行中也允许折叠
+    if (tool.name === 'searchContext') {
+        const i = collapsedSearchTools.value.indexOf(idx)
+        if (i >= 0) collapsedSearchTools.value.splice(i, 1)
+        else collapsedSearchTools.value.push(idx)
+        return
+    }
+    // 执行中默认展开，不允许折叠
+    if (tool.status === 'running') return
     const i = expandedTools.value.indexOf(idx)
     if (i >= 0) expandedTools.value.splice(i, 1)
     else expandedTools.value.push(idx)
 }
 function isToolExpanded(idx: number) {
-    // 执行中强制展开；完成后默认折叠，由用户手动展开
     const tool = props.message.toolCalls?.[idx]
+    // searchContext 默认展开，便于直接看到入参/检索结果
+    if (tool?.name === 'searchContext') return !collapsedSearchTools.value.includes(idx)
+    // 执行中强制展开；完成后默认折叠，由用户手动展开
     if (tool?.status === 'running') return true
     return expandedTools.value.includes(idx)
 }
@@ -140,6 +157,45 @@ async function copyToolResult(idx: number, text: string) {
     } catch {
     /* ignore */
     }
+}
+
+// ---- askUser 问答卡片（提问来自 TOOL_CALL_END.result 解析，提交经 answer-ask-user 冒泡到 store） ----
+interface AskUserDraft {
+    /** 已选选项（single 至多一项，multi 可多项） */
+    selected: string[]
+    /** 自由输入文本 */
+    text: string
+}
+const askDrafts = reactive<Record<string, AskUserDraft>>({})
+function askDraftOf(toolCallId: string): AskUserDraft {
+    if (!askDrafts[toolCallId]) askDrafts[toolCallId] = { selected: [], text: '' }
+    return askDrafts[toolCallId]
+}
+function toggleAskOption(tool: ToolCallInfo, opt: string) {
+    const draft = askDraftOf(tool.id)
+    if (tool.askUser?.selectMode === 'multi') {
+        const i = draft.selected.indexOf(opt)
+        if (i >= 0) draft.selected.splice(i, 1)
+        else draft.selected.push(opt)
+    } else {
+        // 单选：点击即选中填入
+        draft.selected = [opt]
+    }
+}
+function canSubmitAsk(toolCallId: string): boolean {
+    const draft = askDrafts[toolCallId]
+    return !!draft && (draft.selected.length > 0 || !!draft.text.trim())
+}
+function onAskInput(toolCallId: string, e: Event) {
+    askDraftOf(toolCallId).text = (e.target as HTMLTextAreaElement).value
+}
+function submitAskUser(tool: ToolCallInfo) {
+    const draft = askDraftOf(tool.id)
+    const text = draft.text.trim()
+    const parts = [...draft.selected]
+    if (text) parts.push(text)
+    if (!parts.length) return
+    emit('answerAskUser', props.message.id, tool.id, parts.join('；'))
 }
 </script>
 
@@ -270,9 +326,74 @@ async function copyToolResult(idx: number, text: string) {
           </div>
         </div>
         <!-- 工具调用卡片 -->
+        <template v-for="(tool, idx) in message.toolCalls" :key="tool.id">
+        <!-- askUser 提问卡片：未答展示选项+输入+提交，已答展示只读回显 -->
         <div
-          v-for="(tool, idx) in message.toolCalls"
-          :key="tool.id"
+          v-if="tool.askUser"
+          class="tool-card ask-card"
+          :class="{ 'tool-card--running': !tool.askUser.answered }"
+        >
+          <div class="tool-head ask-head">
+            <HelpCircle :size="12" class="ops-tone-accent" />
+            <span class="ops-mono tool-name">向你提问</span>
+            <span
+              class="ops-dot"
+              :class="[
+                tool.askUser.answered ? 'ops-dot--ok' : 'ops-dot--info',
+                { 'ops-animate-breathe': !tool.askUser.answered },
+              ]"
+            />
+            <span
+              class="ops-mono-tag"
+              :class="tool.askUser.answered ? 'ops-tone-ok' : 'ops-tone-info'"
+            >{{ tool.askUser.answered ? '已回答' : '待回答' }}</span>
+          </div>
+          <div class="tool-body">
+            <div class="tool-section">
+              <div class="ask-question">{{ tool.askUser.question }}</div>
+              <div v-if="tool.askUser.reason" class="ops-mono-tag ops-text-faint ask-reason">
+                {{ tool.askUser.reason }}
+              </div>
+            </div>
+            <template v-if="!tool.askUser.answered">
+              <div v-if="tool.askUser.options.length" class="ask-options">
+                <button
+                  v-for="opt in tool.askUser.options"
+                  :key="opt"
+                  type="button"
+                  class="ask-option"
+                  :class="{ 'ask-option--selected': askDraftOf(tool.id).selected.includes(opt) }"
+                  @click="toggleAskOption(tool, opt)"
+                >{{ opt }}</button>
+              </div>
+              <textarea
+                class="ask-input"
+                rows="2"
+                :value="askDraftOf(tool.id).text"
+                :placeholder="tool.askUser.selectMode === 'multi'
+                  ? '可点选多个选项，并补充自定义回答…'
+                  : '点选上方选项，或输入自定义回答…'"
+                @input="onAskInput(tool.id, $event)"
+              />
+              <div class="tool-section-head" style="justify-content:flex-end;gap:8px">
+                <button
+                  class="confirm-btn"
+                  :disabled="!canSubmitAsk(tool.id)"
+                  @click="submitAskUser(tool)"
+                >提交回答</button>
+              </div>
+            </template>
+            <div v-else class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">你的回答</div>
+              <div class="ask-answer">{{ tool.askUser.answerText }}</div>
+            </div>
+          </div>
+        </div>
+        <!-- runCommand 专用执行卡片（风险标签/脚本说明/控制台输出/后台轮询与停止） -->
+        <RunCommandCard v-else-if="tool.name === 'runCommand'" :tool="tool" />
+        <!-- 通用工具调用卡片 -->
+        <div
+          v-else
           class="tool-card"
           :class="`tool-card--${tool.status}`"
         >
@@ -315,7 +436,8 @@ async function copyToolResult(idx: number, text: string) {
               </div>
               <pre class="ops-mono tool-pre">{{ tool.result }}</pre>
             </div>
-            <div v-if="!tool.result && tool.stream" class="tool-section">
+            <!-- 流式输出（END 之前展示；searchContext 结果为纯文本上下文，不显示流式日志） -->
+            <div v-if="!tool.result && tool.stream && tool.name !== 'searchContext'" class="tool-section">
               <div class="ops-mono-tag ops-text-faint tool-section-label">输出</div>
               <pre class="ops-mono tool-pre tool-stream">{{ tool.stream }}</pre>
             </div>
@@ -328,6 +450,7 @@ async function copyToolResult(idx: number, text: string) {
             </div>
           </div>
         </div>
+        </template>
       </div>
 
       <!-- 执行结果 -->
@@ -643,6 +766,81 @@ async function copyToolResult(idx: number, text: string) {
 
 .tool-copy-btn {
   padding: 2px 6px;
+}
+
+// askUser 问答卡片
+.ask-head {
+  cursor: default;
+}
+
+.ask-question {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--app-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ask-reason {
+  margin-top: 2px;
+}
+
+.ask-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ask-option {
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--app-text-soft);
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
+
+  &--selected {
+    border-color: var(--app-accent);
+    background: rgba(var(--app-accent-rgb), 0.1);
+    color: var(--app-accent);
+  }
+}
+
+.ask-input {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--app-text);
+  outline: none;
+
+  &:focus {
+    border-color: var(--app-accent);
+  }
+}
+
+.ask-answer {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--app-text-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.confirm-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .risk-line {

@@ -1,10 +1,10 @@
 {
   "mcpServers": {
     "mempalace": {
-      "command": "C:/Users/pucong/AppData/Local/Programs/Python/Python314/Scripts/mempalace-mcp.exe",
+      "command": "C:/Users/90688/IdeaProjects/axiom-agent/.venv-mempalace/Scripts/mempalace-mcp.exe",
       "args": [
         "--palace",
-        "D:/workspace/axiom-agent/data/mempalace"
+        "C:/Users/90688/IdeaProjects/axiom-agent/data/mempalace"
       ],
       "enabled": true,
       "startupTimeoutMs": 30000,

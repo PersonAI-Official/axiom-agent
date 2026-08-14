@@ -2,7 +2,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { ChatMessage, ChatSession, ToolCallInfo } from '../../types'
 import type { OpsChatSession } from '@/api/moudels/ops'
 import type { OpsCommandPendingPayload, OpsCommandConfirmedPayload, OpsCommandCancelledPayload, OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
-import { mapExecStatus, formatToolArgs, uid } from './types'
+import { mapExecStatus, formatToolArgs, parseAskUserResult, parseExecutorId, detectDetachedRunning, uid } from './types'
 import type { SubAgentDeps } from './sub_agent'
 import { handleSubAgentEvent } from './sub_agent'
 
@@ -136,7 +136,15 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
       typeof payload.visibility === 'string' ? payload.visibility.toUpperCase() : ''
     if (visibility === 'HIDDEN') return
     // 子智能体事件：路由到最近主会话并聚合到嵌套执行卡片
-    if (payload.subAgent) {
+    // CUSTOM 事件的 subAgent 由后端注入 value 内（protocol.rs RunSuspended），其余事件在 payload 顶层
+    const subRef =
+        payload.subAgent ??
+        (type === 'CUSTOM'
+            ? (payload.value as Record<string, unknown> | undefined)?.subAgent
+            : undefined)
+    if (subRef) {
+        // 归一化到 payload.subAgent，供 resolveSubAgentSession 兜底路由与 handleSubAgentEvent 取引用
+        if (!payload.subAgent) payload.subAgent = subRef
         const subSession = deps.resolveSubAgentSession(payload)
         if (!subSession) return
         handleSubAgentEvent(subSession, payload, deps.subAgentDeps)
@@ -307,6 +315,25 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         if (tool) {
             tool.result = typeof payload.result === 'string' ? payload.result : ''
             tool.status = payload.success === false ? 'failed' : 'success'
+            tool.finishedAt = Date.now()
+            // askUser 工具：result 是提问 JSON，解析为问答卡片数据（问题/选项/选择模式）
+            if (tool.name === 'askUser') {
+                const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+                const askUser = parseAskUserResult(tool.result, convId)
+                if (askUser) tool.askUser = askUser
+            }
+            // runCommand 超时/asyncRun 转后台：解析执行 ID 并标记 detached_running（卡片据此轮询输出）
+            if (tool.name === 'runCommand') {
+                const executorId = parseExecutorId(tool.result)
+                if (executorId) tool.executorId = executorId
+                if (
+                    tool.status !== 'failed' &&
+                    tool.executorId &&
+                    detectDetachedRunning(tool.name, tool.result)
+                ) {
+                    tool.status = 'detached_running'
+                }
+            }
         }
         break
     }
@@ -348,8 +375,31 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         }
         break
     }
+    case 'CUSTOM': {
+        // CUSTOM 事件：RUN_SUSPENDED（挂起等待用户回答）/ ASK_USER_ANSWERED（已答回执）
+        const name = typeof payload.name === 'string' ? payload.name : ''
+        const value = payload.value as Record<string, unknown> | undefined
+        if (name === 'RUN_SUSPENDED') {
+            // 挂起期间不收 RUN_FINISHED：停下"正在回复"指示，等待用户回答；
+            // 恢复的流沿用同一 conversationId 绑定，无需重新订阅
+            session.isResponding = false
+            session.waitingAskUser = true
+        } else if (name === 'ASK_USER_ANSWERED') {
+            const toolCallId = typeof value?.toolCallId === 'string' ? value.toolCallId : ''
+            const answer = typeof value?.answer === 'string' ? value.answer : ''
+            const ref_ = deps.byToolCallId.get(toolCallId)
+            const msg = ref_ ? deps.findMessage(ref_) : undefined
+            const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
+            if (tool?.askUser) {
+                tool.askUser.answered = true
+                tool.askUser.answerText = answer
+            }
+            session.waitingAskUser = false
+        }
+        break
+    }
     default:
-        // MODEL_RUN_* / RAW / CUSTOM 等不在运维对话页渲染
+        // MODEL_RUN_* / RAW 等不在运维对话页渲染
         break
     }
 }
@@ -358,6 +408,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
 function settleRun(payload: AguiPayload, session: ChatSession, deps: EventHandlerDeps) {
     deps.settlePending(session)
     session.isResponding = false
+    session.waitingAskUser = false
     const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
     if (convId) deps.convToSession.delete(convId)
     if (deps.expectingSessionId === session.id) deps.setExpectingSessionId('')

@@ -477,6 +477,7 @@ async fn build_and_run_agent_cli(
         ops_backup_handler: Some(data.ops_handlers.backup_handler()),
         permission_map: permissions_map.clone(),
         tool_permissions,
+        cron_inspection: false,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 

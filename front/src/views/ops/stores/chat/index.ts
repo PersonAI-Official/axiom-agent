@@ -474,6 +474,37 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         await $api.ops.chatCancel(messageId, reason)
     }
 
+    /**
+     * 回答 askUser 提问：乐观标记已答，失败回滚。
+     * conversationId 取自事件（TOOL_CALL_END 携带，历史回放同样保留），
+     * questId 即会话 ID；回答后恢复的流由现有 agui-event 监听自然处理。
+     */
+    async function answerAskUser(messageId: string, toolCallId: string, answer: string) {
+        const session = current.value
+        if (!session) return
+        const msg = session.messages.find((m) => m.id === messageId)
+        const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
+        if (!tool?.askUser || tool.askUser.answered) return
+        const prevAnswer = tool.askUser.answerText
+        tool.askUser.answered = true
+        tool.askUser.answerText = answer
+        session.waitingAskUser = false
+        session.isResponding = true
+        try {
+            await $api.ops.answerAskUser(
+                tool.askUser.conversationId ?? '',
+                [{ toolCallId, answer }],
+                session.id
+            )
+        } catch (e) {
+            tool.askUser.answered = false
+            tool.askUser.answerText = prevAnswer
+            session.isResponding = false
+            session.waitingAskUser = true
+            throw e
+        }
+    }
+
     /** 停止当前对话运行（双层兜底：后端 emit RUN_FINISHED + 前端主动复位） */
     async function stop() {
         const session = current.value
@@ -485,6 +516,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         }
         // 前端主动复位（后端兜底 emit 可能因路由未命中而丢失）
         session.isResponding = false
+        session.waitingAskUser = false
         session.messages.forEach((m) => {
             if (m.pending && !m.result) {
                 m.pending = false
@@ -525,6 +557,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         stop,
         confirm,
         cancel,
+        answerAskUser,
         removeSession,
         toggleArchive,
         bindServers,

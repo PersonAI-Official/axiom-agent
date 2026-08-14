@@ -403,6 +403,9 @@ pub async fn build_chat_agent_only(
 
     // 5. 构建工具分类（委派路由器先注入，子智能体管理器构建完成后晚绑定）
     let sub_agent_router = Arc::new(SubAgentChatRouter::new());
+    // 定时巡检会话（operator='agent-cron'）只做远程服务端监控分析与指标采集，
+    // 工具构建时剔除本机工具分类（脚本执行/本地文件读写/桌面控制）
+    let cron_inspection = data.ops_handlers.current_operator() == "agent-cron";
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
         workspace_id: workspace_id.to_string(),
@@ -436,6 +439,7 @@ pub async fn build_chat_agent_only(
         ops_backup_handler: Some(data.ops_handlers.backup_handler()),
         permission_map: permissions_map,
         tool_permissions,
+        cron_inspection,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 

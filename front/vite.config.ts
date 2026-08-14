@@ -67,7 +67,7 @@ export default ({command, mode}) => {
                     // 其他静态资源（如图片、字体等）可以放到 assets/other/ 或保持默认
                     return 'assets/[ext]/[name]-[hash].[ext]'
                 },
-                // 大依赖独立 chunk：并行加载、利于缓存（@antv 判断须先于其它规则）。
+                // 大依赖独立 chunk：并行加载、利于缓存。
                 // 未匹配的 node_modules 交给 Rollup 默认策略（随入口/懒加载路由自然分组），
                 // 不设兜底 vendor：兜底会把 mermaid 的 d3/cytoscape 等懒加载依赖并入入口必载 chunk。
                 manualChunks(id) {
@@ -75,8 +75,6 @@ export default ({command, mode}) => {
                     // 手动 chunk，导致入口静态依赖整个 13MB markdown chunk
                     if (id.includes('preload-helper')) return 'preload-helper'
                     if (!id.includes('node_modules')) return
-                    if (id.includes('@antv/x6')) return 'x6'
-                    if (id.includes('@antv/g6')) return 'g6'
                     if (id.includes('exceljs')) return 'exceljs'
                     if (id.includes('element-plus') || id.includes('@element-plus')) return 'element-plus'
                     // shiki 的语言 grammar(@shikijs/langs) 和主题(@shikijs/themes) 采用动态 import 按需加载，

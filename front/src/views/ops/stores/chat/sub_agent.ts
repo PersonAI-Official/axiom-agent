@@ -59,6 +59,8 @@ export function applySubAgentEvent(
         }
     }
     const subType = typeof p.type === 'string' ? p.type : ''
+    // 恢复活动：任何非 CUSTOM 事件到达说明挂起已结束（含 RUN_FINISHED/RUN_ERROR 终态）
+    if (subType !== 'CUSTOM') node.suspended = false
     switch (subType) {
     case 'RUN_STARTED': {
         const input = p.input as { question?: unknown } | undefined
@@ -147,6 +149,11 @@ export function applySubAgentEvent(
         node.error = subEventStr(p.message) || subEventStr(data?.message) || '执行失败'
         break
     }
+    case 'CUSTOM': {
+        // 子智能体挂起（如内部 askUser 等待回答）：标记挂起态，不置完成/异常，恢复事件到来时清除
+        if (subEventStr(p.name) === 'RUN_SUSPENDED') node.suspended = true
+        break
+    }
     }
 }
 
@@ -228,6 +235,8 @@ export function handleSubAgentEvent(
     // 标记会话已更新，触发视图重渲染（子代理节点深层属性修改依赖会话级更新提示）
     session.updatedAt = Date.now()
     const type = typeof payload.type === 'string' ? payload.type : ''
+    // 恢复活动：任何非 CUSTOM 事件到达说明挂起已结束（含 RUN_FINISHED/RUN_ERROR 终态）
+    if (type !== 'CUSTOM') node.suspended = false
     switch (type) {
     case 'RUN_STARTED': {
         const input = payload.input as { question?: unknown } | undefined
@@ -331,6 +340,12 @@ export function handleSubAgentEvent(
                     : '') || '执行失败'
         const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
         if (convId) deps.convToSession.delete(convId)
+        break
+    }
+    case 'CUSTOM': {
+        // 子智能体挂起（如内部 askUser 等待回答）：标记挂起态，不置完成/异常，恢复事件到来时清除
+        const name = typeof payload.name === 'string' ? payload.name : ''
+        if (name === 'RUN_SUSPENDED') node.suspended = true
         break
     }
     }

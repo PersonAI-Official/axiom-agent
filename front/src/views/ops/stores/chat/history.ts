@@ -1,7 +1,7 @@
 import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
 import type { AguiPayload } from './types'
 import { applySubAgentEvent } from './sub_agent'
-import { formatToolArgs, mapExecStatus, uid } from './types'
+import { formatToolArgs, mapExecStatus, parseAskUserResult, parseExecutorId, detectDetachedRunning, uid } from './types'
 
 /**
  * 回放一页子智能体历史事件：聚合执行卡片并入消息流（按 ts 归位），
@@ -177,6 +177,37 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             if (tool) {
                 tool.result = strVal(p.result)
                 tool.status = p.success === false ? 'failed' : 'success'
+                tool.finishedAt = tsOf(p)
+                // askUser 工具：解析提问 JSON 为问答卡片数据（conversationId 供重启后恢复回答）
+                if (tool.name === 'askUser') {
+                    const askUser = parseAskUserResult(tool.result, strVal(p.conversationId))
+                    if (askUser) tool.askUser = askUser
+                }
+                // runCommand 转后台（超时/asyncRun）：恢复 executorId 与 detached_running，卡片可继续轮询
+                if (tool.name === 'runCommand') {
+                    const executorId = parseExecutorId(tool.result)
+                    if (executorId) tool.executorId = executorId
+                    if (
+                        tool.status !== 'failed' &&
+                        tool.executorId &&
+                        detectDetachedRunning(tool.name, tool.result)
+                    ) {
+                        tool.status = 'detached_running'
+                    }
+                }
+            }
+            break
+        }
+        case 'CUSTOM': {
+            // 已答回执落库回放：恢复问答卡片已回答状态（RUN_SUSPENDED 为运行态，回放无意义）
+            if (strVal(p.name) !== 'ASK_USER_ANSWERED') break
+            const value = p.value as Record<string, unknown> | undefined
+            const toolCallId = strVal(value?.toolCallId)
+            const host = toolHostById.get(toolCallId)
+            const tool = host?.toolCalls?.find((t) => t.id === toolCallId)
+            if (tool?.askUser) {
+                tool.askUser.answered = true
+                tool.askUser.answerText = strVal(value?.answer)
             }
             break
         }
@@ -254,7 +285,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             break
         }
         default:
-            // MODEL_RUN_* / RAW / CUSTOM / RUN_FINISHED 等不在运维对话页渲染
+            // MODEL_RUN_* / RAW / RUN_FINISHED 等不在运维对话页渲染
             break
         }
     }

@@ -61,8 +61,22 @@ export interface ChatResult {
   status: ExecStatus
 }
 
-// 工具调用状态（AGUI TOOL_CALL_* 事件聚合）
-export type ToolCallStatus = "running" | "success" | "failed"
+// 工具调用状态（AGUI TOOL_CALL_* 事件聚合；detached_running = runCommand 超时/异步转后台，可轮询输出）
+export type ToolCallStatus = "running" | "success" | "failed" | "detached_running"
+
+/** askUser 工具提问信息（TOOL_CALL_END.result 解析 + ASK_USER_ANSWERED 回执聚合） */
+export interface AskUserInfo {
+  question: string
+  reason?: string
+  options: string[]
+  selectMode: "single" | "multi"
+  /** 该次运行/会话的 AGUI conversationId（answer_ask_user 恢复上下文用，历史回放同样可恢复） */
+  conversationId?: string
+  /** 已回答（ASK_USER_ANSWERED 回执或提交成功乐观标记） */
+  answered: boolean
+  /** 用户答案回显文本 */
+  answerText?: string
+}
 
 // 工具调用信息（对应后端 crab-chatagent protocol.rs 的 TOOL_CALL_* 事件）
 export interface ToolCallInfo {
@@ -77,6 +91,12 @@ export interface ToolCallInfo {
   status: ToolCallStatus
   /** TOOL_CALL_CHUNK delta 累积的流式输出（END 之前展示） */
   stream?: string
+  /** askUser 工具提问卡片数据（仅 askUser 工具存在） */
+  askUser?: AskUserInfo
+  /** 后台执行 ID（runCommand 超时/asyncRun 转后台时从 result 解析，get_console_output/stop_command 轮询用） */
+  executorId?: string
+  /** TOOL_CALL_END 到达时间（耗时展示用；detached_running 轮询结束后刷新） */
+  finishedAt?: number
   ts: number
 }
 
@@ -121,6 +141,8 @@ export interface SubAgentExecution {
   streaming?: boolean
   /** 运行中（RUN_STARTED ~ RUN_FINISHED） */
   running?: boolean
+  /** 挂起等待中（CUSTOM RUN_SUSPENDED，如子智能体内部 askUser 提问；恢复事件到来时清除） */
+  suspended?: boolean
   /** 执行错误（RUN_ERROR） */
   error?: string
   /** 下级子智能体卡片（多级委派，按 parentInvocationId 挂载） */
@@ -166,6 +188,8 @@ export interface ChatSession {
   updatedAt: number
   /** AI 正在回复中（RUN_STARTED -> RUN_FINISHED 全周期） */
   isResponding?: boolean
+  /** 等待用户回答 askUser 提问（CUSTOM RUN_SUSPENDED -> ASK_USER_ANSWERED） */
+  waitingAskUser?: boolean
 }
 
 // 审计记录

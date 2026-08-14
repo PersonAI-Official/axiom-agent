@@ -37,7 +37,7 @@ const pageMeta: Record<DialogPage, { title: string; component: Component }> = {
         component: defineAsyncComponent(() => import('../pages/TrendsPage.vue')),
     },
     schedule: {
-        title: '定时任务',
+        title: '自动化',
         component: defineAsyncComponent(() => import('../pages/SchedulePage.vue')),
     },
     backup: {

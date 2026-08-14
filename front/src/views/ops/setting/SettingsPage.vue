@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onUnmounted, toRef, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElLoading, ElMessage } from 'element-plus'
+import { ArrowLeft } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import SkinSettingsPanel from './SkinSettingsPanel.vue'
 import AboutPanel from './AboutPanel.vue'
@@ -13,17 +14,15 @@ import { useSettingsForm } from './useSettingsForm'
 import ChannelSettingsPanel from './ChannelSettingsPanel.vue'
 import SecretKeySettingsPanel from './SecretKeySettingsPanel.vue'
 import ToolPermissionPanel from './ToolPermissionPanel.vue'
-import McpSettingsPanel from './McpSettingsPanel.vue'
-
-const props = defineProps<{
-    modelValue: boolean
-}>()
 
 const emit = defineEmits<{
-    (e: 'update:modelValue', value: boolean): void
+    (e: 'close'): void
     (e: 'saved'): void
     (e: 'logout'): void
 }>()
+
+// 路由页面：挂载后即视为可见，触发配置加载
+const visible = ref(false)
 
 const {
     settingsForm,
@@ -36,14 +35,18 @@ const {
     saveSettings,
     applySettingsFormPatch,
 } = useSettingsForm({
-    modelValue: toRef(props, 'modelValue'),
-    onClose: () => emit('update:modelValue', false),
+    modelValue: visible,
+    onClose: () => emit('close'),
     onSaved: () => emit('saved'),
+})
+
+onMounted(() => {
+    visible.value = true
 })
 
 const isScrolling = ref(false)
 
-// ---- 扩展面板（渠道 / 密钥 / 工具权限 / MCP），移植自原 chat 设置 ----
+// ---- 扩展面板（渠道 / 密钥 / 工具权限），移植自原 chat 设置 ----
 const $api = apiList as any
 
 const channelForm = ref({
@@ -71,7 +74,7 @@ const feishuEncryptKeyConfigured = ref(false)
 const channelPanelRef = ref<any>(null)
 const channelSaving = ref(false)
 
-const dialogSaving = computed(() => saving.value || channelSaving.value)
+const pageSaving = computed(() => saving.value || channelSaving.value)
 const showSettingsFooter = computed(() => hasSettingsFooter.value || activeTab.value === 'channel')
 
 const loadWeComConfig = async () => {
@@ -179,7 +182,7 @@ const saveChannelSettings = async () => {
         })
 
         ElMessage.success('配置已保存')
-        emit('update:modelValue', false)
+        emit('close')
         emit('saved')
     } catch (error: any) {
         ElMessage.error(error?.msg || error?.message || '保存配置失败')
@@ -197,7 +200,7 @@ const handleSave = async () => {
     await saveSettings()
 }
 
-watch(() => props.modelValue, async (newVal) => {
+watch(visible, async (newVal) => {
     if (newVal) {
         await Promise.allSettled([loadWeComConfig(), loadFeishuConfig()])
         if (activeTab.value === 'channel') {
@@ -212,7 +215,7 @@ watch(activeTab, async (nextTab, prevTab) => {
     if (prevTab === 'channel') {
         channelPanelRef.value?.stopPolling?.()
     }
-    if (props.modelValue && nextTab === 'channel') {
+    if (visible.value && nextTab === 'channel') {
         await channelPanelRef.value?.load?.()
     }
 })
@@ -234,33 +237,23 @@ onUnmounted(() => {
     }
 })
 
-const updateVisible = (value: boolean) => {
-    if (dialogSaving.value) {
-        return
-    }
-    emit('update:modelValue', value)
-}
-
 const close = () => {
-    if (dialogSaving.value) {
+    if (pageSaving.value) {
         return
     }
-    emit('update:modelValue', false)
+    emit('close')
 }
 </script>
 
 <template>
-    <el-dialog
-        :model-value="modelValue"
-        @update:model-value="updateVisible"
-        width="920px"
-        class="settings-dialog"
-        :append-to-body="true"
-        :close-on-click-modal="!dialogSaving"
-        :close-on-press-escape="!dialogSaving"
-        :show-close="!dialogSaving"
-        top="10vh"
-    >
+    <div class="settings-page">
+        <header class="settings-header">
+            <button class="back-btn" :disabled="pageSaving" @click="close">
+                <ArrowLeft :size="15" :stroke-width="1.75" />
+                <span>返回</span>
+            </button>
+            <span class="settings-title">系统配置</span>
+        </header>
         <div class="settings-layout">
             <aside class="settings-sidebar">
                 <div
@@ -269,6 +262,20 @@ const close = () => {
                     @click="activeTab = 'system'"
                 >
                     系统配置
+                </div>
+                <div
+                    class="sidebar-item"
+                    :class="{ active: activeTab === 'model' }"
+                    @click="activeTab = 'model'"
+                >
+                    模型配置
+                </div>
+                <div
+                    class="sidebar-item"
+                    :class="{ active: activeTab === 'soul' }"
+                    @click="activeTab = 'soul'"
+                >
+                    灵魂内容
                 </div>
                 <div
                     class="sidebar-item"
@@ -307,27 +314,6 @@ const close = () => {
                 </div>
                 <div
                     class="sidebar-item"
-                    :class="{ active: activeTab === 'mcp' }"
-                    @click="activeTab = 'mcp'"
-                >
-                    MCP 服务器
-                </div>
-                <div
-                    class="sidebar-item"
-                    :class="{ active: activeTab === 'soul' }"
-                    @click="activeTab = 'soul'"
-                >
-                    灵魂内容
-                </div>
-                <div
-                    class="sidebar-item"
-                    :class="{ active: activeTab === 'model' }"
-                    @click="activeTab = 'model'"
-                >
-                    模型配置
-                </div>
-                <div
-                    class="sidebar-item"
                     :class="{ active: activeTab === 'skin' }"
                     @click="activeTab = 'skin'"
                 >
@@ -341,8 +327,15 @@ const close = () => {
                     关于
                 </div>
             </aside>
-            <main class="settings-content" :class="{ 'is-scrolling': isScrolling }" @scroll="handleScroll" @wheel.stop>
+            <main class="settings-content" :class="{ 'is-scrolling': isScrolling }" @scroll="handleScroll">
                 <el-form :model="settingsForm" label-position="top" class="settings-form">
+                    <div v-show="activeTab === 'system'">
+                        <SystemSettingsPanel
+                            :form="settingsForm"
+                            @update:form="applySettingsFormPatch"
+                        />
+                    </div>
+
                     <div v-show="activeTab === 'model'">
                         <ModelSettingsPanel
                             :form="settingsForm"
@@ -354,8 +347,8 @@ const close = () => {
                         />
                     </div>
 
-                    <div v-show="activeTab === 'system'">
-                        <SystemSettingsPanel
+                    <div v-show="activeTab === 'soul'">
+                        <SoulSettingsPanel
                             :form="settingsForm"
                             @update:form="applySettingsFormPatch"
                         />
@@ -372,13 +365,6 @@ const close = () => {
                         <NotifySettingsPanel />
                     </div>
 
-                    <div v-show="activeTab === 'soul'">
-                        <SoulSettingsPanel
-                            :form="settingsForm"
-                            @update:form="applySettingsFormPatch"
-                        />
-                    </div>
-
                     <div v-show="activeTab === 'channel'">
                         <ChannelSettingsPanel
                             ref="channelPanelRef"
@@ -393,22 +379,15 @@ const close = () => {
 
                     <div v-show="activeTab === 'secretKey'">
                         <SecretKeySettingsPanel
-                            :visible="modelValue"
+                            :visible="visible"
                             :active="activeTab === 'secretKey'"
                         />
                     </div>
 
                     <div v-show="activeTab === 'toolPermission'">
                         <ToolPermissionPanel
-                            :visible="modelValue"
+                            :visible="visible"
                             :active="activeTab === 'toolPermission'"
-                        />
-                    </div>
-
-                    <div v-show="activeTab === 'mcp'">
-                        <McpSettingsPanel
-                            :visible="modelValue"
-                            :active="activeTab === 'mcp'"
                         />
                     </div>
 
@@ -422,44 +401,68 @@ const close = () => {
                 </el-form>
             </main>
         </div>
-        <template #footer>
-            <div class="dialog-footer">
-                <template v-if="showSettingsFooter">
-                    <span v-if="dialogSaving" class="save-hint">正在保存配置，等待客户端初始化...</span>
-                    <el-button :disabled="dialogSaving" @click="close">取消</el-button>
-                    <el-button type="primary" :loading="dialogSaving" :disabled="dialogSaving" @click="handleSave">保存</el-button>
-                </template>
-                <template v-else>
-                    <el-button @click="close">关闭</el-button>
-                </template>
-            </div>
-        </template>
-    </el-dialog>
+        <footer class="settings-footer">
+            <template v-if="showSettingsFooter">
+                <span v-if="pageSaving" class="save-hint">正在保存配置，等待客户端初始化...</span>
+                <el-button :disabled="pageSaving" @click="close">取消</el-button>
+                <el-button type="primary" :loading="pageSaving" :disabled="pageSaving" @click="handleSave">保存</el-button>
+            </template>
+            <template v-else>
+                <el-button @click="close">返回</el-button>
+            </template>
+        </footer>
+    </div>
 </template>
 
 <style lang="scss">
-.settings-dialog {
-    border-radius: var(--app-radius-card);
+.settings-page {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    height: 100%;
     overflow: hidden;
+    background: var(--app-white);
 
-    .el-dialog__header {
-        display: none;
-    }
-
-    .el-dialog__body {
-        padding: 0 !important;
-        overflow: hidden;
-    }
-
-    .el-dialog__footer {
+    .settings-header {
+        display: flex;
         flex-shrink: 0;
-        border-top: 1px solid var(--app-line);
-        padding: 16px 20px;
+        align-items: center;
+        gap: 12px;
+        height: 48px;
+        border-bottom: 1px solid var(--app-line);
+        padding: 0 20px;
+    }
+
+    .back-btn {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        border: none;
+        border-radius: var(--app-radius-xs);
+        background: transparent;
+        padding: 6px 10px;
+        font-size: 13px;
+        color: var(--app-text-secondary);
+        cursor: pointer;
+        transition: background 0.2s, color 0.2s;
+
+        &:hover {
+            background: var(--app-bg-hover);
+            color: var(--app-text);
+        }
+    }
+
+    .settings-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--app-text);
     }
 
     .settings-layout {
         display: flex;
-        height: 560px;
+        flex: 1;
+        min-height: 0;
     }
 
     .settings-sidebar {
@@ -468,6 +471,7 @@ const close = () => {
         padding: 20px 0;
         border-right: 1px solid var(--app-line);
         background: var(--app-bg-subtle);
+        overflow-y: auto;
     }
 
     .sidebar-item {
@@ -497,6 +501,7 @@ const close = () => {
         min-height: 0;
         padding: 20px 24px;
         overflow-y: auto;
+        overflow-x: hidden;
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
 
@@ -599,12 +604,14 @@ const close = () => {
         --el-switch-off-color: rgba(var(--app-text-rgb), 0.16);
     }
 
-    .dialog-footer {
+    .settings-footer {
         display: flex;
+        flex-shrink: 0;
         align-items: center;
         justify-content: flex-end;
         gap: 12px;
-        height: 40px;
+        border-top: 1px solid var(--app-line);
+        padding: 16px 20px;
     }
 
     .save-hint {
@@ -615,6 +622,10 @@ const close = () => {
     .settings-form {
         display: grid;
         gap: 16px;
+
+        > * {
+            min-width: 0;
+        }
     }
 
     .section-card {
@@ -658,8 +669,6 @@ const close = () => {
     }
 
     @media (max-width: 720px) {
-        width: calc(100vw - 20px) !important;
-
         .settings-layout {
             flex-direction: column;
         }
@@ -696,10 +705,9 @@ const close = () => {
             grid-column: auto;
         }
 
-        .dialog-footer {
+        .settings-footer {
             flex-direction: column;
             align-items: stretch;
-            height: auto;
         }
     }
 }

@@ -1,4 +1,4 @@
-import type { ChatMessage, ExecStatus, RiskLevel, SubAgentRef, SubAgentExecution } from '../../types'
+import type { AskUserInfo, ChatMessage, ExecStatus, RiskLevel, SubAgentRef, SubAgentExecution } from '../../types'
 
 // ---- 事件 payload 类型（与 src-tauri ops_handlers.rs 推送点一致） ----
 
@@ -76,8 +76,58 @@ export function formatToolArgs(args: unknown): string | undefined {
     }
 }
 
+/**
+ * 解析 askUser 工具的 TOOL_CALL_END.result（JSON 字符串）为提问卡片数据。
+ * 非 askUser 结果或解析失败返回 undefined；兼容 questions 数组的批量形式（取第一项）。
+ * conversationId 取自事件 payload，供 answer_ask_user 恢复上下文（历史回放同样携带）。
+ */
+export function parseAskUserResult(result: string, conversationId?: string): AskUserInfo | undefined {
+    if (!result) return undefined
+    try {
+        // 后端统一给工具结果加 "[工具名] " 前缀（tool_exec.rs build_tool_execution_request），先剥离再解析
+        const parsed = JSON.parse(result.replace(/^\[[^\]]*\]\s*/, '')) as Record<string, unknown>
+        if (!parsed || parsed.type !== 'askUser') return undefined
+        const first =
+            Array.isArray(parsed.questions) && parsed.questions.length
+                ? (parsed.questions[0] as Record<string, unknown>)
+                : parsed
+        const question = typeof first?.question === 'string' ? first.question : ''
+        if (!question) return undefined
+        const options = Array.isArray(first.options)
+            ? (first.options as unknown[]).filter((o): o is string => typeof o === 'string')
+            : []
+        return {
+            question,
+            reason: typeof first.reason === 'string' && first.reason ? first.reason : undefined,
+            options,
+            selectMode: first.selectMode === 'multi' ? 'multi' : 'single',
+            conversationId: conversationId || undefined,
+            answered: false,
+        }
+    } catch {
+        return undefined
+    }
+}
+
 /** 子智能体历史分页大小（事件条数，约合 10~20 次子智能体执行） */
 export const SUB_AGENT_PAGE_SIZE = 200
+
+/**
+ * 从 runCommand 的 result 文本解析后台执行 ID。
+ * 兼容中文“执行ID: xxx”与英文 executorId="xxx" 两种格式，
+ * 执行 ID 为 UUID（十六进制+连字符），避免把引号、右括号等尾部字符吃进结果。
+ */
+export function parseExecutorId(text: string): string | undefined {
+    const matched = text.match(/执行ID[:：]\s*([0-9a-fA-F-]{8,})/i)
+        || text.match(/executorId[:：=]\s*"?\s*([0-9a-fA-F-]{8,})/i)
+    return matched?.[1]
+}
+
+/** 判断 runCommand 结果是否为“转后台仍在运行”（超时或 asyncRun，result 内含拉取/停止提示语） */
+export function detectDetachedRunning(toolName: string, text: string): boolean {
+    if (toolName !== 'runCommand') return false
+    return /(仍在运行|getCurrentConsoleOutput|stopCurrentCommand|继续拉取|停止执行)/.test(text)
+}
 
 /** 子智能体历史事件时间戳 → ms（无有效时间戳时回退 Date.now） */
 export function subEventTs(p: AguiPayload): number {

@@ -633,3 +633,72 @@ async fn local_mutation_cancelled_blocks_execution_and_audits_blocked() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+// ─── 会话绑定白名单：server / monitor / file 查询类工具 ────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_handler_rejects_unbound_server() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+    server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
+    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+
+    let handler = TauriOpsServerHandler::new(deps.clone());
+    let err = handler.get_server("srv-2").unwrap_err();
+    assert!(err.contains("未绑定到当前会话"));
+    let err = handler
+        .update_server("srv-2", serde_json::json!({"name": "x"}))
+        .unwrap_err();
+    assert!(err.contains("未绑定到当前会话"));
+    let err = handler.remove_server("srv-2").unwrap_err();
+    assert!(err.contains("未绑定到当前会话"));
+    let err = handler.test_connection("srv-2").unwrap_err();
+    assert!(err.contains("未绑定到当前会话"));
+
+    // 绑定服务器正常放行
+    assert!(handler.get_server("srv-1").unwrap().is_some());
+    handler
+        .update_server("srv-1", serde_json::json!({"name": "web-01-renamed"}))
+        .unwrap();
+
+    deps.clear_context_if("q1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn monitor_handler_rejects_unbound_server() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+    server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
+    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+
+    let handler = TauriOpsMonitorHandler::new(deps.clone());
+    let err = handler.query_metrics("srv-2", 30).unwrap_err();
+    assert!(err.contains("未绑定到当前会话"));
+    let err = handler.report_alert("srv-2", "warning", "cpu 过高").unwrap_err();
+    assert!(err.contains("未绑定到当前会话"));
+    let err = handler.list_alerts(Some("srv-2"), None, false).unwrap_err();
+    assert!(err.contains("未绑定到当前会话"));
+
+    deps.clear_context_if("q1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn query_logs_rejects_unbound_server() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+    server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
+    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+
+    let handler = TauriOpsFileHandler::new(deps.clone());
+    let err = handler
+        .query_logs("srv-2", "/var/log/syslog", None, None)
+        .unwrap_err();
+    assert!(err.contains("未绑定到当前会话"));
+
+    deps.clear_context_if("q1");
+    std::fs::remove_dir_all(&dir).ok();
+}

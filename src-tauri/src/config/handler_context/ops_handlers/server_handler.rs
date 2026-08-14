@@ -67,6 +67,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
     }
 
     fn get_server(&self, server_id: &str) -> Result<Option<OpsServerDetailVo>, String> {
+        self.deps.authorize_server_id(server_id)?;
         let po = match block_on_async(self.deps.ops_server_mapper.get_by_id(server_id))
             .map_err(|e| format!("查询服务器失败: {e}"))?
         {
@@ -187,6 +188,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
     }
 
     fn update_server(&self, server_id: &str, fields: Value) -> Result<(), String> {
+        self.deps.authorize_server_id(server_id)?;
         let mut po = self.deps.server_po(server_id)?;
 
         let obj = fields
@@ -245,6 +247,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
     }
 
     fn remove_server(&self, server_id: &str) -> Result<(), String> {
+        self.deps.authorize_server_id(server_id)?;
         let po = self.deps.server_po(server_id)?;
 
         block_on_async(self.deps.ssh_pool.disconnect(server_id));
@@ -273,6 +276,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
     }
 
     fn test_connection(&self, server_id: &str) -> Result<OpsTestConnectionVo, String> {
+        self.deps.authorize_server_id(server_id)?;
         self.deps.server_po(server_id)?;
         // 强制新建连接做测试
         block_on_async(self.deps.ssh_pool.disconnect(server_id));

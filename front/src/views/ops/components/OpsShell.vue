@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
     LayoutDashboard,
     Server,
@@ -9,7 +9,6 @@ import {
     BarChart3,
     TrendingUp,
     CircleDot,
-    Settings,
     Network,
     Menu,
     Plus,
@@ -17,10 +16,12 @@ import {
     Search,
     Star,
     Zap,
-    X,
     Sparkles,
+    Settings,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
+import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
 import type opsApi from '@/api/moudels/ops'
 import type serverAuthApi from '@/api/moudels/serverAuth'
 import type { OpsGatewayStatus } from '@/api/moudels/ops'
@@ -31,12 +32,8 @@ import { useOpsServersStore, parseMetricTime } from '../stores/servers'
 import { formatFullTime, formatTime, riskMeta } from '../meta'
 import type { QuickTemplate } from '../types'
 import KnowledgeGraphDialog from './KnowledgeGraphDialog.vue'
-import ChatPage from '../pages/ChatPage.vue'
 
-const emit = defineEmits<{
-    (e: 'open-settings'): void
-}>()
-
+const router = useRouter()
 const opsNav = useOpsNavStore()
 const chat = useOpsChatStore()
 const servers = useOpsServersStore()
@@ -71,36 +68,22 @@ const quickTemplates: QuickTemplate[] = [
     { id: 'q6', label: '进程 TOP', prompt: '查看 CPU 占用最高的进程', risk: 'safe' },
 ]
 
-// 更多菜单项
-const moreMenuItems = [
+// 主菜单项（Quest 列表上方）
+const mainMenuItems = [
     { key: 'dashboard', label: '运维仪表盘', icon: LayoutDashboard },
     { key: 'servers', label: '服务器管理', icon: Server },
-    { key: 'schedule', label: '定时任务', icon: CalendarClock },
+    { key: 'schedule', label: '自动化', icon: CalendarClock },
+    { key: 'skillTools', label: '技能与工具', icon: Sparkles },
+]
+
+// 更多菜单项
+const moreMenuItems = [
     { key: 'backup', label: '文件备份', icon: Archive },
     { key: 'audit', label: '审计日志', icon: ScrollText },
     { key: 'trends', label: '趋势分析', icon: TrendingUp },
     { key: 'reports', label: '报表中心', icon: BarChart3 },
     { key: 'graph', label: '图谱记忆', icon: Network },
-    { key: 'skill', label: '技能管理', icon: Sparkles },
-    { key: 'settings', label: '系统配置', icon: Settings },
 ]
-
-// 弹窗页面组件（懒加载）
-const pageComponents: Record<string, any> = {
-    dashboard: defineAsyncComponent(() => import('../pages/DashboardPage.vue')),
-    servers: defineAsyncComponent(() => import('../pages/ServersPage.vue')),
-    schedule: defineAsyncComponent(() => import('../pages/SchedulePage.vue')),
-    backup: defineAsyncComponent(() => import('../pages/BackupPage.vue')),
-    audit: defineAsyncComponent(() => import('../pages/AuditPage.vue')),
-    trends: defineAsyncComponent(() => import('../pages/TrendsPage.vue')),
-    reports: defineAsyncComponent(() => import('../pages/ReportsPage.vue')),
-    skill: defineAsyncComponent(() => import('../pages/SkillPage.vue')),
-}
-
-const modalTitle = computed(() => {
-    const item = moreMenuItems.find((m) => m.key === opsNav.modalPage)
-    return item?.label ?? ''
-})
 
 async function refreshGateway() {
     try {
@@ -126,6 +109,7 @@ async function newSession() {
     }
     const first = servers.servers[0]
     await chat.newSession(first ? [first.id] : [], '新会话')
+    opsNav.go('chat')
 }
 
 async function quickSend(prompt: string) {
@@ -135,15 +119,35 @@ async function quickSend(prompt: string) {
     await chat.send(prompt)
 }
 
-// ---- 更多菜单 ----
+// 点击会话：选中并切换到对话运维页
+async function selectSession(id: string) {
+    await chat.select(id)
+    opsNav.go('chat')
+}
+
+// ---- 菜单 ----
 function handleMenuSelect(key: string) {
     showMoreMenu.value = false
     if (key === 'graph') {
         isGraphVisible.value = true
-    } else if (key === 'settings') {
-        emit('open-settings')
     } else {
         opsNav.go(key as OpsPage)
+    }
+}
+
+// 点击用户卡片打开系统配置路由页
+function openSettings() {
+    showMoreMenu.value = false
+    router.push({ name: 'ops-settings' })
+}
+
+const handleLogoutClientAuth = async () => {
+    try {
+        await $api.serverAuth.logout()
+        ElMessage.success('已退出客户端授权')
+        await router.replace('/gate')
+    } catch (error: any) {
+        ElMessage.error(error?.msg || error?.message || '退出客户端授权失败')
     }
 }
 
@@ -161,32 +165,17 @@ onMounted(() => {
     refreshAccount()
     gatewayTimer = setInterval(refreshGateway, 60_000)
     document.addEventListener('click', onDocClick)
+    // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
+    void chat.init().catch(() => {})
     // 预加载服务器列表，供新建会话使用
     if (!servers.servers.length) {
         servers.load().catch(() => {})
     }
-    // 初次打开默认展示运维仪表盘
-    opsNav.go('dashboard')
 })
 onUnmounted(() => {
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
 })
-
-// 页面弹窗：按 ESC 关闭
-function onPageKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') opsNav.closeModal()
-}
-
-watch(
-    () => opsNav.modalPage,
-    (val) => {
-        if (val) window.addEventListener('keydown', onPageKeydown)
-        else window.removeEventListener('keydown', onPageKeydown)
-    },
-)
-
-onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
 </script>
 
 <template>
@@ -198,6 +187,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
         <span class="brand-mark">A</span>
         <h1 class="brand-title">Axiom Agent</h1>
       </div>
+
+      <!-- 功能菜单 -->
+      <nav class="menu-nav">
+        <button
+          v-for="item in mainMenuItems"
+          :key="item.key"
+          class="menu-item"
+          :class="{ 'menu-item--active': opsNav.activePage === item.key }"
+          @click="handleMenuSelect(item.key)"
+        >
+          <component :is="item.icon" :size="15" :stroke-width="1.75" />
+          <span>{{ item.label }}</span>
+        </button>
+        <div class="more-menu-wrap">
+          <button class="menu-item" @click.stop="showMoreMenu = !showMoreMenu">
+            <Menu :size="15" :stroke-width="1.75" />
+            <span>更多菜单</span>
+          </button>
+          <Transition name="ops-fade">
+            <div v-if="showMoreMenu" class="more-dropdown">
+              <button
+                v-for="item in moreMenuItems"
+                :key="item.key"
+                class="dropdown-item"
+                @click="handleMenuSelect(item.key)"
+              >
+                <component :is="item.icon" :size="15" :stroke-width="1.75" />
+                <span>{{ item.label }}</span>
+              </button>
+            </div>
+          </Transition>
+        </div>
+      </nav>
 
       <!-- Quest 列表 -->
       <nav class="nav">
@@ -239,7 +261,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
               'session-item--archived': s.archived,
             }"
             :title="s.archived ? '双击恢复会话' : '双击归档会话'"
-            @click="chat.select(s.id)"
+            @click="selectSession(s.id)"
             @dblclick="chat.toggleArchive(s.id)"
           >
             <div class="session-title-row">
@@ -281,9 +303,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
         </div>
       </nav>
 
-      <!-- 底部：当前用户 + 网关状态 + 更多菜单 -->
+      <!-- 底部：当前用户 + 网关状态 -->
       <div class="sidebar-foot">
-        <div class="user-card">
+        <div class="user-card user-card--clickable" title="系统配置" @click="openSettings">
           <span class="user-avatar">{{ userInitial }}</span>
           <div class="user-meta">
             <span class="ops-mono user-name">{{ userName }}</span>
@@ -292,6 +314,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
               已登录
             </span>
           </div>
+          <Settings :size="15" class="user-settings-icon" />
         </div>
         <div class="gateway-card">
           <div class="gateway-status">
@@ -302,56 +325,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
           </div>
           <div class="ops-mono gateway-addr">{{ lastSampleText }}</div>
         </div>
-        <div class="more-menu-wrap">
-          <button class="settings-btn" @click.stop="showMoreMenu = !showMoreMenu">
-            <Menu :size="16" :stroke-width="1.75" />
-            <span>更多菜单</span>
-          </button>
-          <Transition name="ops-fade">
-            <div v-if="showMoreMenu" class="more-dropdown">
-              <button
-                v-for="item in moreMenuItems"
-                :key="item.key"
-                class="dropdown-item"
-                @click="handleMenuSelect(item.key)"
-              >
-                <component :is="item.icon" :size="15" :stroke-width="1.75" />
-                <span>{{ item.label }}</span>
-              </button>
-            </div>
-          </Transition>
-        </div>
       </div>
     </aside>
 
-    <!-- 主内容：对话运维 -->
+    <!-- 主内容：按路由切换页面 -->
     <main class="main ops-bg-grid">
-      <div class="main-inner">
-        <ChatPage />
+      <div class="main-inner" :class="{ 'main-inner--page': opsNav.activePage !== 'chat' }">
+        <router-view v-slot="{ Component }">
+          <keep-alive include="OpsChatPage">
+            <component
+              :is="Component"
+              @close="opsNav.go('chat')"
+              @logout="handleLogoutClientAuth"
+            />
+          </keep-alive>
+        </router-view>
       </div>
     </main>
 
     <!-- 图谱记忆弹窗 -->
     <KnowledgeGraphDialog :open="isGraphVisible" @close="isGraphVisible = false" />
-
-    <!-- 页面弹窗（80% 宽高） -->
-    <Teleport to="body">
-      <Transition name="ops-fade">
-        <div v-if="opsNav.modalPage" class="ops-root page-modal-mask" @click.self="opsNav.closeModal()">
-          <div class="ops-card page-modal">
-            <header class="page-modal-header">
-              <span class="ops-mono page-modal-title">{{ modalTitle }}</span>
-              <button class="close-btn" @click="opsNav.closeModal()">
-                <X :size="16" />
-              </button>
-            </header>
-            <div class="page-modal-body">
-              <component :is="pageComponents[opsNav.modalPage]" v-if="opsNav.modalPage" />
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
   </div>
 </template>
 
@@ -407,6 +400,40 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
   overflow: hidden;
   text-overflow: ellipsis;
   margin: 0;
+}
+
+.menu-nav {
+  flex-shrink: 0;
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-bottom: 1px solid var(--app-line-dark);
+}
+
+.menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid transparent;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--app-text-soft);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
+
+  &--active {
+    background: rgba(var(--app-accent-rgb), 0.1);
+    color: var(--app-accent);
+  }
 }
 
 .nav {
@@ -638,6 +665,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
   border: 1px solid var(--app-line-dark);
   background: var(--app-bg-muted);
   padding: 8px 10px;
+
+  &--clickable {
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s;
+
+    &:hover {
+      border-color: rgba(var(--app-accent-rgb), 0.4);
+      background: var(--app-bg-hover);
+    }
+  }
 }
 
 .user-avatar {
@@ -659,9 +696,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
 
 .user-meta {
   display: flex;
+  flex: 1;
   min-width: 0;
   flex-direction: column;
   gap: 2px;
+}
+
+.user-settings-icon {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+  transition: color 0.2s;
+
+  .user-card--clickable:hover & {
+    color: var(--app-accent);
+  }
 }
 
 .user-name {
@@ -703,31 +751,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
   position: relative;
 }
 
-.settings-btn {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 12px;
-  border: 1px solid transparent;
-  border-radius: var(--app-radius-xs);
-  background: transparent;
-  padding: 8px 12px;
-  font-size: 14px;
-  color: var(--app-text-soft);
-  cursor: pointer;
-  transition: background 0.2s, color 0.2s;
-
-  &:hover {
-    background: var(--app-bg-hover);
-    color: var(--app-text);
-  }
-}
-
 .more-dropdown {
   position: absolute;
-  bottom: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  top: 0;
+  left: calc(100% + 8px);
+  min-width: 160px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -770,64 +798,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKeydown))
   padding: 16px 24px;
   height: 100%;
   box-sizing: border-box;
-}
 
-/* 页面弹窗 */
-.page-modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 2000;
-  display: grid;
-  place-items: center;
-  background: var(--app-mask);
-}
-
-.page-modal {
-  display: flex;
-  flex-direction: column;
-  width: 80vw;
-  height: 80vh;
-  overflow: hidden;
-}
-
-.page-modal-header {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  height: 48px;
-  border-bottom: 1px solid var(--app-line-dark);
-  padding: 0 20px;
-}
-
-.page-modal-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--app-text);
-}
-
-.close-btn {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: var(--app-radius-xs);
-  background: transparent;
-  color: var(--app-text-secondary);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--app-bg-hover);
-    color: var(--app-text);
+  &--page {
+    overflow-y: auto;
   }
-}
-
-.page-modal-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 20px;
 }
 
 .ops-fade-enter-active,

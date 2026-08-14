@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import {
     Bot,
     Brain,
@@ -22,16 +22,44 @@ const props = defineProps<{
   execution: SubAgentExecution
 }>()
 
+// ---- 卡片展开/折叠：运行中默认展开，结束/出错后自动折叠，用户可手动切换 ----
+const expanded = ref(!!props.execution.running)
+watch(
+    () => props.execution.running,
+    (running) => {
+        expanded.value = !!running
+    }
+)
+function toggleExpanded() {
+    expanded.value = !expanded.value
+}
+
+/** 折叠时摘要：最后回答前 60 字 > 最后工具名/结果 > 思考占位 */
+const summary = computed(() => {
+    const content = props.execution.content.replace(/\s+/g, ' ').trim()
+    if (content) return content.length > 60 ? `${content.slice(0, 60)}…` : content
+    const tools = props.execution.toolCalls
+    if (tools.length) {
+        const last = tools[tools.length - 1]
+        if (last.status === 'running') return `正在执行 ${last.name}…`
+        const result = (last.result ?? '').replace(/\s+/g, ' ').trim()
+        return `${last.name} → ${result ? result.slice(0, 40) : '完成'}`
+    }
+    return '正在思考…'
+})
+
 // ---- 工具状态元数据（与 ChatMessage.vue 一致） ----
 const toolStatusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> = {
     running: { label: '执行中', tone: 'info' },
     success: { label: '成功', tone: 'ok' },
     failed: { label: '失败', tone: 'danger' },
+    detached_running: { label: '后台运行', tone: 'warn' },
 }
 
-/** 卡片整体状态：错误 > 运行中 > 已完成 */
+/** 卡片整体状态：错误 > 挂起等待 > 运行中 > 已完成 */
 const cardStatus = computed(() => {
     if (props.execution.error) return { label: '执行失败', tone: 'danger' as OpsTone }
+    if (props.execution.suspended) return { label: '等待确认', tone: 'warn' as OpsTone }
     if (props.execution.running) return { label: '执行中', tone: 'info' as OpsTone }
     return { label: '已完成', tone: 'ok' as OpsTone }
 })
@@ -77,18 +105,27 @@ async function copyToolResult(idx: number, text: string) {
 
 <template>
   <div class="sub-card" :class="`sub-card--${cardStatus.tone}`">
-    <!-- 卡片头部：子智能体名称 + 运行状态 -->
-    <div class="sub-head">
+    <!-- 卡片头部：子智能体名称 + 运行状态（点击展开/折叠） -->
+    <button class="sub-head" type="button" @click="toggleExpanded">
       <div class="sub-head-left">
+        <component
+          :is="expanded ? ChevronDown : ChevronRight"
+          :size="12"
+          class="ops-text-tertiary sub-head-chev"
+        />
         <Bot :size="13" class="ops-tone-accent sub-head-icon" />
         <span class="ops-mono sub-name">{{ execution.subAgentName }}</span>
         <span class="ops-mono-tag ops-text-faint">{{ formatTime(execution.ts) }}</span>
       </div>
       <div class="sub-status">
         <Loader2
-          v-if="execution.running"
+          v-if="execution.running && !execution.suspended"
           :size="11"
           class="ops-animate-spin ops-tone-info"
+        />
+        <span
+          v-else-if="execution.suspended"
+          class="ops-dot ops-dot--warn ops-animate-breathe"
         />
         <component
           v-else-if="execution.error"
@@ -101,8 +138,12 @@ async function copyToolResult(idx: number, text: string) {
           {{ cardStatus.label }}
         </span>
       </div>
-    </div>
+    </button>
 
+    <!-- 折叠时的摘要 -->
+    <div v-if="!expanded" class="sub-summary">{{ summary }}</div>
+
+    <template v-if="expanded">
     <!-- 任务输入（RUN_STARTED.input.question） -->
     <div v-if="execution.question" class="sub-question">
       <UserRound :size="11" class="ops-tone-info" />
@@ -229,6 +270,7 @@ async function copyToolResult(idx: number, text: string) {
     <div v-if="execution.children.length" class="sub-children">
       <SubAgentCard v-for="child in execution.children" :key="child.invocationId" :execution="child" />
     </div>
+    </template>
   </div>
 </template>
 
@@ -255,6 +297,10 @@ export default {
     border-left-color: var(--app-success, var(--app-accent));
   }
 
+  &--warn {
+    border-left-color: var(--app-warning);
+  }
+
   &--danger {
     border-left-color: var(--app-danger);
   }
@@ -262,12 +308,34 @@ export default {
 
 .sub-head {
   display: flex;
+  width: 100%;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  border: none;
   border-bottom: 1px solid var(--app-line);
   background: var(--app-bg-muted);
   padding: 7px 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
+}
+
+.sub-head-chev {
+  flex-shrink: 0;
+}
+
+.sub-summary {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--app-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sub-head-left {

@@ -760,5 +760,6 @@ pub fn build_mock_context() -> ToolBuildContext {
         ops_backup_handler: None,
         permission_map: HashMap::new(),
         tool_permissions: HashMap::new(),
+        cron_inspection: false,
     }
 }

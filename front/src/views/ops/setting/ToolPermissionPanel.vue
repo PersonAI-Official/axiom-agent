@@ -217,13 +217,17 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
         padding: 4px 24px 16px;
         margin: 0 -24px;
         position: sticky;
-        top: 0;
+        top: -20px;
         z-index: 10;
         background: var(--app-bg-muted);
         border-bottom: 1px solid var(--app-line);
 
         @media (max-width: 720px) {
             flex-direction: column;
+            top: -16px;
+            margin: 0 -16px;
+            padding-left: 16px;
+            padding-right: 16px;
         }
     }
 

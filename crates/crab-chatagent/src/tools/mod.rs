@@ -450,6 +450,9 @@ pub struct ToolBuildContext {
     pub permission_map: HashMap<String, ToolPermissionType>,
     /// 工具权限原始配置值（toolName → "ALLOW"/"ASK"/"DENY"）
     pub tool_permissions: HashMap<String, String>,
+    /// 定时巡检会话（operator='agent-cron'）：只做远程服务端监控分析与指标采集，
+    /// 剔除本机工具分类（脚本执行/本地文件读写/桌面控制），不监控本机服务
+    pub cron_inspection: bool,
 }
 
 // ─── 工具分类构建 ────────────────────────────────────────────
@@ -511,6 +514,10 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         ));
     }
 
+    // 定时巡检会话（agent-cron）只做远程服务端监控分析与指标采集：
+    // 剔除本机工具分类（本地文件读写/脚本执行/桌面控制），不监控本机服务
+    let cron = ctx.cron_inspection;
+
     // ── 高频工具（提示词优先展示） ──────────────────────────
 
     // 待办事项工具
@@ -521,28 +528,32 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
     ));
 
     // 本地文件读取工具
-    let mut local_file_read = build_category(
-        &ToolCategoryType::LOCAL_FILE_READ,
-        local::build_local_file_read_tools(ctx),
-        permission_map,
-    );
-    local_file_read.load_notice = Some(format!(
-        "提示：本地文件读取/搜索不限于当前工作空间（{}）；path/filePath 参数缺省为工作空间，也可传入任意绝对路径读取工作空间外的文件",
-        ctx.workspace
-    ));
-    categories.push(local_file_read);
+    if !cron {
+        let mut local_file_read = build_category(
+            &ToolCategoryType::LOCAL_FILE_READ,
+            local::build_local_file_read_tools(ctx),
+            permission_map,
+        );
+        local_file_read.load_notice = Some(format!(
+            "提示：本地文件读取/搜索不限于当前工作空间（{}）；path/filePath 参数缺省为工作空间，也可传入任意绝对路径读取工作空间外的文件",
+            ctx.workspace
+        ));
+        categories.push(local_file_read);
+    }
 
     // 本地文件写入工具
-    let mut local_file_write = build_category(
-        &ToolCategoryType::LOCAL_FILE_WRITE,
-        local::build_local_file_write_tools(ctx),
-        permission_map,
-    );
-    local_file_write.load_notice = Some(format!(
-        "提示：本地文件写入/替换/删除仅限当前工作空间（{}）内的路径，工作空间外的写入或删除会被拒绝；相对路径按工作空间解析",
-        ctx.workspace
-    ));
-    categories.push(local_file_write);
+    if !cron {
+        let mut local_file_write = build_category(
+            &ToolCategoryType::LOCAL_FILE_WRITE,
+            local::build_local_file_write_tools(ctx),
+            permission_map,
+        );
+        local_file_write.load_notice = Some(format!(
+            "提示：本地文件写入/替换/删除仅限当前工作空间（{}）内的路径，工作空间外的写入或删除会被拒绝；相对路径按工作空间解析",
+            ctx.workspace
+        ));
+        categories.push(local_file_write);
+    }
 
     // 用户交互工具
     categories.push(build_category(
@@ -609,11 +620,13 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
     // ── 脚本与文件 ────────────────────────────────────────────
 
     // 脚本执行工具
-    categories.push(build_category(
-        &ToolCategoryType::SCRIPT_EXECUTE,
-        local::build_script_tools(ctx),
-        permission_map,
-    ));
+    if !cron {
+        categories.push(build_category(
+            &ToolCategoryType::SCRIPT_EXECUTE,
+            local::build_script_tools(ctx),
+            permission_map,
+        ));
+    }
 
     // 文件备份恢复工具（handler 缺失时 build fn 返回空，由末尾 retain 兜底隐藏分类）
     categories.push(build_category(
@@ -637,8 +650,8 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         categories.push(skin_category);
     }
 
-    // 桌面控制工具（ComputerUseHandler 可用时才构建）
-    if ctx.computer_use_handler.is_some() {
+    // 桌面控制工具（ComputerUseHandler 可用时才构建；定时巡检会话不挂载）
+    if ctx.computer_use_handler.is_some() && !cron {
         categories.push(build_category(
             &ToolCategoryType::COMPUTER_USE,
             computer_use::build_tools(ctx),

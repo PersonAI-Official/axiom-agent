@@ -297,14 +297,22 @@ impl OpsSharedDeps {
         }
     }
 
+    /// 当前驱动上下文的操作人（'agent' / 'agent-auto' / 'agent-cron'）；
+    /// 驱动智能体前由 set_context 设置，stream_chat 构建工具分类时据此判断是否为定时巡检会话
+    pub fn current_operator(&self) -> String {
+        self.drive_context.lock().unwrap().operator.clone()
+    }
+
     /// 校验单个目标服务器是否在当前 quest 绑定的白名单内。
     ///
     /// - 上下文未设置白名单（`None`，如 auto/cron、页面直连、未驱动）-> 放行
     /// - 白名单为空集（会话未绑定任何服务器）-> 拒绝，提示先绑定服务器
     /// - 不在白名单内 -> 拒绝，提示仅能操作已绑定服务器
     ///
-    /// 在 exec_command / 文件类工具 / 备份恢复执行前调用，与命令空值校验同级，
+    /// 在所有带 serverId 参数的工具执行前调用（execCommand、远程文件读/写/删、日志查询、
+    /// 备份恢复、服务器资产详情/变更/删除/连接测试、指标/告警查询与上报），与命令空值校验同级，
     /// 失败直接返回 Err，不进入风险判定 / 确认流 / 审计。
+    /// listServers / getClusterOverview / listAlerts(无 serverId) 等无具体目标的清单/总览查询不校验。
     pub fn authorize_server_id(&self, server_id: &str) -> Result<(), String> {
         let ctx = self.drive_context.lock().unwrap();
         match &ctx.allowed_server_ids {

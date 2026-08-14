@@ -182,31 +182,6 @@
   border-radius: var(--app-radius-sm);
 }
 
-.el-sender {
-  background: var(--app-white);
-  border: 1px solid var(--app-line-dark);
-  box-shadow: none !important;
-}
-
-.el-sender .el-sender-header {
-  border-bottom-width: 0 !important;
-}
-
-.el-bubble-content-wrapper {
-  --el-padding-sm: 4px;
-  --el-text-color-primary: var(--app-bubble-text);
-}
-
-.el-bubble-content-wrapper .el-bubble-content {
-  max-width: 80% !important;
-  padding: 9px 12px !important;
-}
-
-.el-bubble-content-wrapper .el-bubble-content-outlined,
-.el-bubble-content-wrapper .el-bubble-content-filled {
-  background-color: var(--app-bubble-bg) !important;
-}
-
 .el-tooltip__trigger:focus-visible,
 .el-dropdown:hover {
   outline: unset;

@@ -3,7 +3,7 @@ export default [
         path: '/ops',
         name: 'ops',
         component: () => import('@/views/ops/OpsLayout.vue'),
-        redirect: '/ops/chat',
+        redirect: '/ops/dashboard',
         meta: {
             title: '服务器运维'
         },
@@ -37,7 +37,7 @@ export default [
                 name: 'ops-schedule',
                 component: () => import('@/views/ops/pages/SchedulePage.vue'),
                 meta: {
-                    title: '定时任务'
+                    title: '自动化'
                 }
             },
             {
@@ -54,6 +54,38 @@ export default [
                 component: () => import('@/views/ops/pages/AuditPage.vue'),
                 meta: {
                     title: '审计日志'
+                }
+            },
+            {
+                path: 'trends',
+                name: 'ops-trends',
+                component: () => import('@/views/ops/pages/TrendsPage.vue'),
+                meta: {
+                    title: '趋势分析'
+                }
+            },
+            {
+                path: 'reports',
+                name: 'ops-reports',
+                component: () => import('@/views/ops/pages/ReportsPage.vue'),
+                meta: {
+                    title: '报表中心'
+                }
+            },
+            {
+                path: 'skill-tools',
+                name: 'ops-skillTools',
+                component: () => import('@/views/ops/pages/SkillToolsPage.vue'),
+                meta: {
+                    title: '技能与工具'
+                }
+            },
+            {
+                path: 'settings',
+                name: 'ops-settings',
+                component: () => import('@/views/ops/setting/SettingsPage.vue'),
+                meta: {
+                    title: '系统配置'
                 }
             }
         ]

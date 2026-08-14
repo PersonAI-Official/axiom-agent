@@ -88,6 +88,11 @@ impl OpsHandlers {
         self.deps.clear_context_if(session_id);
     }
 
+    /// 当前驱动上下文的操作人（'agent' / 'agent-auto' / 'agent-cron'）
+    pub fn current_operator(&self) -> String {
+        self.deps.current_operator()
+    }
+
     pub fn server_handler(&self) -> Arc<dyn OpsServerHandler> {
         self.server.clone()
     }

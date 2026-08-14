@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch, onMounted } from 'vue'
+import { ref, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ElMessage } from 'element-plus'
+import XSender from 'x-sender'
+import type { Options as XSenderOptions, MentionItem, TriggerItem } from 'x-sender'
+import 'x-sender/lib/XSender.css'
 import {
     Send,
     MessageSquare,
@@ -29,6 +33,12 @@ import { useOpsServersStore } from '../stores/servers'
 import type { QuickTemplate } from '../types'
 import type { ChatUploadFile } from '@/api/moudels/ops'
 import type { ChatAttachment } from '../types'
+import skillApi from '@/api/moudels/skill'
+import mcpApi from '@/api/moudels/mcp'
+import type { McpServerItem } from '@/api/moudels/mcp'
+
+// keep-alive 按组件名缓存：切换路由时对话页不卸载，AG-UI 事件流保持接收
+defineOptions({ name: 'OpsChatPage' })
 
 const quickTemplates: QuickTemplate[] = [
     { id: 'q1', label: '磁盘占用', prompt: '查看磁盘占用情况', risk: 'safe' },
@@ -42,7 +52,152 @@ const quickTemplates: QuickTemplate[] = [
 const chat = useOpsChatStore()
 const servers = useOpsServersStore()
 
-const input = ref('')
+// ---- x-sender 输入框（/ 检索技能，@ 检索 MCP 服务器）----
+const senderMountRef = ref<HTMLElement | null>(null)
+const xsenderWrapperRef = ref<HTMLElement | null>(null)
+/** 输入框当前文本（由 EVENT_COMMON_CHANGE 维护），用于 canSend 判断 */
+const senderText = ref('')
+const skillOptions = ref<TriggerItem[]>([])
+const mcpServers = ref<McpServerItem[]>([])
+let senderInstance: XSender | null = null
+const SENDER_BUS_KEY = 'OpsChatPage'
+const SENDER_PLACEHOLDER = '描述你要执行的操作，Enter 发送，Shift+Enter 换行；/ 检索技能，@ 检索 MCP 服务器'
+
+async function loadSkillOptions() {
+    try {
+        const list = await skillApi.list()
+        skillOptions.value = list.map((s) => ({ id: s.id, name: s.name }))
+    } catch {
+        // mock 等环境下无对应命令，联想列表置空即可
+        skillOptions.value = []
+    }
+}
+
+async function loadMcpServers() {
+    try {
+        // 只联想已启用的服务器
+        mcpServers.value = (await mcpApi.list()).filter((s) => s.enabled)
+    } catch {
+        mcpServers.value = []
+    }
+}
+
+// @ 候选走本地过滤（进入页面预加载全量，避免每次击键发 IPC）；未连接的服务器在名称后标注
+function buildMentionConfig() {
+    return {
+        dialogTitle: '搜索 MCP 服务器',
+        asyncMatch: async (matchStr: string): Promise<MentionItem[]> => {
+            const kw = matchStr.trim().toLowerCase()
+            return mcpServers.value
+                .filter((s) => !kw || s.name.toLowerCase().includes(kw))
+                .map((s) => ({ id: s.id, name: s.connected ? s.name : `${s.name}（未连接）` }))
+        },
+        emptyText: '未找到匹配的 MCP 服务器',
+    }
+}
+
+const escapeHtml = (value: string) =>
+    value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+// x-sender 的 d.ts 中 `static Component = Component` 声明不规范，类型位取不到 XSender.Component，这里显式给出基类形状
+const ComponentBase = XSender.Component as unknown as new (...args: unknown[]) => {
+    data: Record<string, unknown>
+}
+
+// /技能 卡片：隐藏 span 携带技能名，使 getText()（取 textContent）把技能名带进发送文本
+class SkillTriggerComponent extends ComponentBase {
+    render(): string {
+        const data = this.data as unknown as { id: string; name: string }
+        return `<span style="display:inline-flex;align-items:center;gap:2px;border:1px solid rgba(var(--app-success-rgb),.4);background:rgba(var(--app-success-rgb),.08);border-radius:6px;padding:1px 8px;margin:0 2px;font-size:12px;line-height:1.6"><span style="color:var(--app-success-deep);font-weight:600">/技能: </span><span>${escapeHtml(data.name)}</span><span style="display:none">${escapeHtml(data.name)}</span></span>`
+    }
+}
+
+// @MCP 卡片：未连接的服务器用红点提示（不进文本），隐藏 span 携带服务器名
+class McpMentionComponent extends ComponentBase {
+    render(): string {
+        const data = this.data as unknown as { id: string; name: string; connected?: boolean }
+        const statusDot = data.connected === false
+            ? '<span style="width:6px;height:6px;border-radius:50%;background:var(--app-danger);flex-shrink:0" title="未连接"></span>'
+            : ''
+        return `<span style="display:inline-flex;align-items:center;gap:4px;border:1px solid rgba(var(--app-accent-rgb),.4);background:rgba(var(--app-accent-rgb),.08);border-radius:6px;padding:1px 8px;margin:0 2px;font-size:12px;line-height:1.6"><span style="color:var(--app-accent);font-weight:600">@MCP: </span><span>${escapeHtml(data.name)}</span>${statusDot}<span style="display:none">${escapeHtml(data.name)}</span></span>`
+    }
+}
+
+let senderInitPromise: Promise<void> | null = null
+
+// chat-main 区域随会话有无而销毁/重建（v-else-if），x-sender 实例需在挂载点可用时（重新）创建
+async function initSender() {
+    if (senderInstance) return
+    if (senderInitPromise) return senderInitPromise
+    senderInitPromise = (async () => {
+        await nextTick()
+        if (!senderMountRef.value) return
+        await Promise.all([loadSkillOptions(), loadMcpServers()])
+        if (!senderMountRef.value || senderInstance) return
+
+        const options: XSenderOptions = {
+            placeholder: SENDER_PLACEHOLDER,
+            autoFocus: true,
+            device: 'pc',
+            maxLength: 10000,
+            mentionConfig: buildMentionConfig(),
+            triggerConfig: [{ dialogTitle: '搜索技能', key: '/', options: skillOptions.value }],
+            // Enter 发送，Shift/Ctrl+Enter 换行
+            keyboardSendFun: (event: KeyboardEvent) =>
+                !event.shiftKey && !event.ctrlKey && (event.key === 'Enter' || event.code === 'NumpadEnter'),
+            keyboardWrapFun: (event: KeyboardEvent) =>
+                (event.shiftKey || event.ctrlKey) && (event.key === 'Enter' || event.code === 'NumpadEnter'),
+        }
+
+        senderInstance = new XSender(senderMountRef.value, options)
+        senderInstance.useComponent('skill-trigger', SkillTriggerComponent as unknown as typeof XSender.Component)
+        senderInstance.useComponent('mcp-mention', McpMentionComponent as unknown as typeof XSender.Component)
+
+        senderInstance.bus.on(SENDER_BUS_KEY, XSender.EventSet.EVENT_COMMON_SEND, () => {
+            void send()
+        })
+        senderInstance.bus.on(SENDER_BUS_KEY, XSender.EventSet.EVENT_COMMON_CHANGE, () => {
+            senderText.value = senderInstance?.getText() ?? ''
+        })
+        // 选中 /技能：移除默认标签，换成自定义卡片
+        senderInstance.bus.on(SENDER_BUS_KEY, XSender.EventSet.EVENT_EDITOR_INSERT_TRIGGER, async (data: { id: string; name: string; key: string }) => {
+            if (!senderInstance) return
+            await senderInstance.nextTick()
+            await senderInstance.removeTrigger(data.key, [data.id])
+            senderInstance.focus()
+            await senderInstance.setComponent('skill-trigger', { id: data.id, name: data.name })
+        })
+        // 选中 @MCP：同上，用干净的服务器名（下拉项可能带「（未连接）」后缀）
+        senderInstance.bus.on(SENDER_BUS_KEY, XSender.EventSet.EVENT_EDITOR_INSERT_MENTION, async (data: { id: string; name: string }) => {
+            if (!senderInstance) return
+            const server = mcpServers.value.find((s) => s.id === data.id)
+            await senderInstance.nextTick()
+            await senderInstance.removeMention([data.id])
+            senderInstance.focus()
+            await senderInstance.setComponent('mcp-mention', {
+                id: data.id,
+                name: server?.name ?? data.name,
+                connected: server?.connected ?? true,
+            })
+        })
+
+        // x-sender 内部只处理纯文本粘贴，文件/图片在捕获阶段提前拦截
+        xsenderWrapperRef.value?.addEventListener('paste', onPaste, true)
+    })().finally(() => {
+        senderInitPromise = null
+    })
+    return senderInitPromise
+}
+
+function destroySender() {
+    xsenderWrapperRef.value?.removeEventListener('paste', onPaste, true)
+    if (!senderInstance) return
+    senderInstance.bus.offKeyEvent(SENDER_BUS_KEY)
+    senderInstance.destroy()
+    senderInstance = null
+    senderText.value = ''
+}
+
 const sending = ref(false)
 const stopping = ref(false)
 const exporting = ref(false)
@@ -146,23 +301,16 @@ async function onFileSelect(e: Event) {
     target.value = ''
 }
 
+// x-sender 内部只处理纯文本粘贴：在 wrapper 捕获阶段拦截，文件/图片走 addFiles，纯文本放行
 async function onPaste(e: ClipboardEvent) {
-    const items = e.clipboardData?.items
-    if (!items) return
-    const imageFiles: File[] = []
-    for (const item of items) {
-        if (item.kind === 'file' && item.type.startsWith('image/')) {
-            const file = item.getAsFile()
-            if (file) imageFiles.push(file)
-        }
-    }
-    if (imageFiles.length) {
-        e.preventDefault()
-        await addFiles(imageFiles)
-    }
+    const files = e.clipboardData?.files
+    if (!files?.length) return
+    e.preventDefault()
+    e.stopPropagation()
+    await addFiles(Array.from(files))
 }
 
-const canSend = computed(() => !!input.value.trim() || pendingFiles.value.length > 0)
+const canSend = computed(() => !!senderText.value.trim() || pendingFiles.value.length > 0)
 
 const isResponding = computed(() => !!chat.current?.isResponding)
 
@@ -209,7 +357,7 @@ const coreFeatures = [
     },
     {
         icon: CalendarClock,
-        title: '定时任务',
+        title: '自动化',
         desc: '周期性巡检、自动巡检按计划执行，无需人工干预。',
     },
     {
@@ -255,10 +403,14 @@ const targetLabel = computed(() => {
 })
 
 async function send(text?: string) {
-    const content = (text ?? input.value).trim()
+    const content = (text ?? senderInstance?.getText() ?? '').trim()
     const files = pendingFiles.value.slice()
     if ((!content && files.length === 0) || sending.value) return
-    input.value = ''
+    // 直接传文本的调用（快捷模板）不走输入框，无需清空
+    if (text === undefined) {
+        senderInstance?.reset({ clearHistory: true })
+        senderText.value = ''
+    }
     pendingFiles.value = []
     sending.value = true
     try {
@@ -303,15 +455,34 @@ async function exportCurrentSession() {
     exporting.value = true
     try {
         const md = await chat.exportSession(session.id)
-        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `${session.title || '会话'}.md`
-        document.body.appendChild(a)
-        a.click()
-        document.body.removeChild(a)
-        URL.revokeObjectURL(url)
+        const fileName = `${session.title || '会话'}.md`
+        // Tauri WebView2 不处理 <a download> 下载，优先使用 File System Access API 保存
+        if (typeof window.showSaveFilePicker === 'function') {
+            try {
+                const handle = await window.showSaveFilePicker({
+                    suggestedName: fileName,
+                    types: [{ description: 'Markdown', accept: { 'text/markdown': ['.md'] } }],
+                })
+                const writable = await handle.createWritable()
+                await writable.write(md)
+                await writable.close()
+                ElMessage.success('会话已导出')
+            } catch (e) {
+                // 用户取消保存对话框，不视为错误
+                if (!(e instanceof DOMException && e.name === 'AbortError')) throw e
+            }
+        } else {
+            const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            a.download = fileName
+            document.body.appendChild(a)
+            a.click()
+            document.body.removeChild(a)
+            URL.revokeObjectURL(url)
+            ElMessage.success('会话已导出')
+        }
     } finally {
         exporting.value = false
     }
@@ -345,6 +516,20 @@ watch(showResponding, () => scrollToBottom())
 
 onMounted(() => {
     void chat.init()
+    void initSender()
+})
+
+// chat-main 随会话有无销毁/重建：会话出现时（重新）挂载 x-sender，消失时销毁
+watch(
+    () => !!chat.current,
+    (hasSession) => {
+        if (hasSession) void initSender()
+        else destroySender()
+    }
+)
+
+onBeforeUnmount(() => {
+    destroySender()
 })
 </script>
 
@@ -450,6 +635,7 @@ onMounted(() => {
           :server-name="targetLabel"
           @confirm="chat.confirm"
           @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
+          @answer-ask-user="(messageId: string, toolCallId: string, answer: string) => chat.answerAskUser(messageId, toolCallId, answer)"
         />
 
         <!-- AI 正在回复中（RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止，输出空窗期展示） -->
@@ -491,15 +677,8 @@ onMounted(() => {
             </button>
           </div>
         </div>
-        <div class="input-box">
-          <textarea
-            v-model="input"
-            rows="2"
-            class="chat-textarea"
-            placeholder="描述你要执行的操作，如「看一下 CPU 占用」「看一下磁盘占用」…"
-            @keydown.enter.exact.prevent="send()"
-            @paste="onPaste"
-          />
+        <div ref="xsenderWrapperRef" class="input-box xsender-box">
+          <div ref="senderMountRef" class="sender-mount"></div>
           <input
             ref="fileInputRef"
             type="file"
@@ -541,7 +720,7 @@ onMounted(() => {
           </div>
         </div>
         <div class="input-foot">
-          <span class="ops-mono-tag ops-text-faint">支持上传图片和文本文件，图片可直接粘贴</span>
+          <span class="ops-mono-tag ops-text-faint">/ 检索技能，@ 检索 MCP 服务器；支持上传图片和文本文件，可直接粘贴</span>
           <span class="ops-mono-tag ops-text-faint">powered by axiom-agent</span>
         </div>
       </div>
@@ -1015,22 +1194,80 @@ onMounted(() => {
   }
 }
 
-.chat-textarea {
-  display: block;
-  width: 100%;
-  resize: none;
-  border: none;
-  background: transparent;
-  padding: 10px 100px 10px 12px;
-  font-size: 14px;
-  color: var(--app-text);
-  outline: none;
-  font-family: inherit;
-  box-sizing: border-box;
+.xsender-box {
+  /* 将 x-sender 的 --chat-* 变量映射到皮肤公共变量 */
+  --chat-primary: var(--app-accent);
+  --chat-highlight: var(--app-accent);
+  --chat-text: var(--app-text);
+  --chat-text-secondary: var(--app-text-secondary);
+  --chat-text-placeholder: var(--app-text-placeholder);
+  --chat-box: var(--app-bg-muted);
+  --chat-box-shadow: none;
+  --chat-card: var(--app-white);
+  --chat-highlight-card: var(--app-bg-fill);
+  --chat-input: var(--app-bg-muted);
+  --chat-input-border: transparent;
+}
 
-  &::placeholder {
-    color: var(--app-text-placeholder);
-  }
+.sender-mount {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 100px 10px 12px;
+  box-sizing: border-box;
+  /* 不能 overflow 裁剪，否则 / 与 @ 弹窗（容器内绝对定位）会被裁掉；输入区滚动由 .chat-rich-text 自身承担 */
+  overflow: visible;
+}
+
+:deep(.chat-area-wrap) {
+  width: 100%;
+}
+
+:deep(.chat-rich-text) {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--app-text);
+  min-height: 24px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+:deep(.chat-placeholder-wrap) {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--app-text-placeholder);
+}
+
+/* / 与 @ 弹窗：去阴影，实色边线，跟随皮肤变量 */
+:deep(.chat-mention-dialog-wrap),
+:deep(.chat-trigger-dialog-wrap) {
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  box-shadow: none;
+}
+
+:deep(.chat-mention-dialog-item-avatar) {
+  background: rgba(var(--app-accent-rgb), 0.1);
+  color: var(--app-accent);
+}
+
+:deep(.chat-mention-dialog-item.active),
+:deep(.chat-trigger-dialog-item.active) {
+  background: var(--app-bg-fill);
+}
+
+:deep(.chat-mention-dialog-empty .empty-label) {
+  color: var(--app-text-tertiary);
+}
+
+:deep(.chat-rich-text::-webkit-scrollbar) {
+  width: 6px;
+}
+
+:deep(.chat-rich-text::-webkit-scrollbar-thumb) {
+  border-radius: 10px;
+  background: rgba(var(--app-text-rgb), 0.2);
 }
 
 .input-actions {

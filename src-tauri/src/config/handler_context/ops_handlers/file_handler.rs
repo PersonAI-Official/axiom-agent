@@ -66,6 +66,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         grep: Option<&str>,
     ) -> Result<String, String> {
         validate_remote_path(path)?;
+        self.deps.authorize_server_id(server_id)?;
         self.deps.server_po(server_id)?;
         let lines = lines.unwrap_or(100).clamp(1, 1000);
         let command = match grep {

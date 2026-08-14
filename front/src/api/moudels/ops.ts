@@ -147,6 +147,20 @@ export interface OpsExecOutput {
     exitCode?: number
 }
 
+/** 控制台输出（get_console_output，对应后端 ConsoleOutputVo） */
+export interface OpsConsoleOutput {
+    /** RUNNING / COMPLETED / NOT_FOUND */
+    status: string
+    output: string
+    exitCode?: number
+}
+
+/** 停止后台命令结果（stop_command，对应后端 StopCommandVo） */
+export interface OpsStopCommandResult {
+    success: boolean
+    message: string
+}
+
 /** 审计日志查询条件（与后端 OpsAuditQueryFilter 一致） */
 export interface OpsAuditQueryFilter {
     /** 匹配 command / explanation / serverName */
@@ -509,9 +523,25 @@ const ops = {
     chatStop(sessionId: string) {
         return invokeCommand<boolean>('ops_chat_stop', { sessionId })
     },
+    /** 回答 askUser 工具提问（恢复的流继续经 listen 'agui-event' 推送，无需重新订阅；questId 即会话 ID） */
+    answerAskUser(
+        conversationId: string,
+        answers: { toolCallId: string; answer: string }[],
+        questId?: string
+    ) {
+        return invokeCommand<void>('answer_ask_user', { req: { conversationId, answers, questId } })
+    },
     /** 查询后台执行输出/退出码（finished 事件 output 缺失时补拉） */
     getExecOutput(executorId: string) {
         return invokeCommand<OpsExecOutput>('ops_get_exec_output', { executorId })
+    },
+    /** 轮询 runCommand 转后台命令的控制台输出（RUNNING/COMPLETED/NOT_FOUND） */
+    getConsoleOutput(executorId: string) {
+        return invokeCommand<OpsConsoleOutput>('get_console_output', { executorId })
+    },
+    /** 停止后台运行的命令（runCommand 转后台后） */
+    stopCommand(executorId: string) {
+        return invokeCommand<OpsStopCommandResult>('stop_command', { executorId })
     },
     /** 审计日志分页查询（kw/risk/status 变更时前端防抖调用） */
     auditList(filter: OpsAuditQueryFilter) {
