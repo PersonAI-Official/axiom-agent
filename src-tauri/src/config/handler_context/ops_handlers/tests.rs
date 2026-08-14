@@ -182,6 +182,33 @@ async fn list_servers_maps_vo_and_filters_tag() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_servers_filtered_by_whitelist() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+    server_mapper.insert(&server_po("srv-1", "web-01", "online", "prod,web")).await.unwrap();
+    server_mapper.insert(&server_po("srv-2", "db-01", "warning", "prod,db")).await.unwrap();
+
+    // agent-report 白名单会话：仅能看到绑定的服务器
+    deps.set_context(Some("q1".to_string()), "agent-report", Some(allowed_set(&["srv-1"])));
+    let handler = TauriOpsServerHandler::new(deps.clone());
+    let list = handler.list_servers(None, None).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, "srv-1");
+
+    // 空白名单（会话未绑定服务器）：全部不可见
+    deps.set_context(Some("q1".to_string()), "agent-report", Some(HashSet::new()));
+    let handler = TauriOpsServerHandler::new(deps.clone());
+    assert!(handler.list_servers(None, None).unwrap().is_empty());
+
+    // 无白名单上下文（agent-auto / agent-cron）：不过滤
+    deps.set_context(Some("q2".to_string()), "agent-auto", None);
+    let handler = TauriOpsServerHandler::new(deps.clone());
+    assert_eq!(handler.list_servers(None, None).unwrap().len(), 2);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_server_returns_none_when_missing() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, _, _) = test_deps(&dir, &dir, None).await;

@@ -282,11 +282,8 @@ impl OpsAlertReportEngine {
             );
         };
         let state = app.state::<AppState>();
-        // 预创建会话并绑定告警所属服务器（run_ops_agent_quest 检测到已存在则跳过创建；
-        // agent-report 的白名单从会话 server_ids 读取，智能体仅能操作/看到该服务器）
-        if let Err(e) = create_bound_session(state.inner(), &quest_id, &title, &alert.server_id).await {
-            return ("failed".to_string(), format!("创建告警处理会话失败: {e}"));
-        }
+        // server_ids 传入告警所属服务器：创建会话时即绑定，
+        // agent-report 白名单从会话 server_ids 读取，智能体仅能操作/看到该服务器
         if let Err(e) = run_ops_agent_quest(
             app.clone(),
             state.inner(),
@@ -364,42 +361,6 @@ fn is_duplicate_alert(
 }
 
 /// 组装告警处理消息：auto_handle=true 允许执行修复性命令，false 仅分析禁止变更
-/// 预创建运维会话（quest_info + ops_chat_session）并绑定告警所属服务器，
-/// 使 agent-report 会话的白名单（drive_ops_chat 从会话 server_ids 读取）限定到该服务器
-async fn create_bound_session(
-    state: &AppState,
-    quest_id: &str,
-    title: &str,
-    server_id: &str,
-) -> Result<(), String> {
-    crate::commands::ops::ensure_ops_assistant(state)
-        .await
-        .map_err(|e| e.to_string())?;
-    let now = crate::commands::ops::now_string();
-    state
-        .quest_info_mapper
-        .insert(&crab_storage::QuestInfoPo {
-            id: quest_id.to_string(),
-            name: title.to_string(),
-            create_time: Some(now.clone()),
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    state
-        .ops_chat_session_mapper
-        .insert(&crab_storage::OpsChatSessionPo {
-            id: quest_id.to_string(),
-            title: title.to_string(),
-            server_ids: server_id.to_string(),
-            archived: false,
-            is_favorite: false,
-            create_time: Some(now.clone()),
-            update_time: Some(now),
-        })
-        .await
-        .map_err(|e| e.to_string())
-}
-
 fn build_handle_content(
     alert: &OpsAlertPo,
     server: Option<&OpsServerPo>,

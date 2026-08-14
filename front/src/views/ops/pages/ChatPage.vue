@@ -315,6 +315,42 @@ const canSend = computed(() => !!senderText.value.trim() || pendingFiles.value.l
 
 const isResponding = computed(() => !!chat.current?.isResponding)
 
+// ---- 上下文占用与缓存命中率（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
+
+/** 会话上下文允许的最大 token 数（系统配置 sessionMaxWindowToken，与后端默认值一致取 10000） */
+const contextWindowTokens = ref(10000)
+
+async function loadContextWindowTokens() {
+    try {
+        const res = await configApi.getConfigList()
+        const item = (res || []).find((i) => i.configKey === 'sessionMaxWindowToken')
+        const n = Number(item?.configValue)
+        if (n > 0) contextWindowTokens.value = n
+    } catch {
+        // 读取失败（如 mock 模式）沿用默认值
+    }
+}
+
+const tokenUsage = computed(() => chat.current?.tokenUsage)
+/** 上下文占用百分比 = 最近一次请求的输入 token / 系统配置的会话最大 token 数 */
+const contextPercent = computed(() => {
+    const usage = tokenUsage.value
+    if (!usage) return undefined
+    return Math.min(100, (usage.inputToken / contextWindowTokens.value) * 100)
+})
+/** 缓存命中率 = 命中缓存的输入 token / 总输入 token */
+const cacheHitPercent = computed(() => {
+    const usage = tokenUsage.value
+    if (!usage || usage.cachedInputToken === undefined || usage.inputToken <= 0) return undefined
+    return Math.min(100, (usage.cachedInputToken / usage.inputToken) * 100)
+})
+/** 上下文占用超过 80% 时警示色 */
+const contextWarn = computed(() => (contextPercent.value ?? 0) >= 80)
+
+function formatTokens(n: number): string {
+    return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+}
+
 /**
  * AI 正在回复中指示器：RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止。
  * 仅在 AI 尚未开始输出（无流式思考/文本）的空窗期显示，避免与流式气泡重复。
@@ -518,6 +554,7 @@ watch(showResponding, () => scrollToBottom())
 onMounted(() => {
     void chat.init()
     void initSender()
+    void loadContextWindowTokens()
 })
 
 // chat-main 随会话有无销毁/重建：会话出现时（重新）挂载 x-sender，消失时销毁
@@ -722,7 +759,19 @@ onBeforeUnmount(() => {
         </div>
         <div class="input-foot">
           <span class="ops-mono-tag ops-text-faint">/ 检索技能，@ 检索 MCP 服务器；支持上传图片和文本文件，可直接粘贴</span>
-          <span class="ops-mono-tag ops-text-faint">powered by axiom-agent</span>
+          <span v-if="tokenUsage" class="token-stats ops-mono-tag ops-text-faint">
+            <span
+              class="token-stat"
+              :class="{ 'token-stat--warn': contextWarn }"
+              :title="`上下文占用：${formatTokens(tokenUsage.inputToken)} / ${formatTokens(contextWindowTokens)} tokens`"
+            >上下文 {{ contextPercent?.toFixed(1) }}%</span>
+            <span
+              v-if="cacheHitPercent !== undefined"
+              class="token-stat"
+              :title="`缓存命中：${formatTokens(tokenUsage.cachedInputToken ?? 0)} / ${formatTokens(tokenUsage.inputToken)} tokens`"
+            >缓存命中 {{ cacheHitPercent.toFixed(0) }}%</span>
+          </span>
+          <span v-else class="ops-mono-tag ops-text-faint">powered by axiom-agent</span>
         </div>
       </div>
     </section>
@@ -1328,5 +1377,14 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   padding: 0 4px;
+}
+
+.token-stats {
+  display: inline-flex;
+  gap: 10px;
+}
+
+.token-stat--warn {
+  color: var(--app-danger, #e05252);
 }
 </style>

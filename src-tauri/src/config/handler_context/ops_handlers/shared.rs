@@ -298,10 +298,18 @@ impl OpsSharedDeps {
         }
     }
 
-    /// 当前驱动上下文的操作人（'agent' / 'agent-auto' / 'agent-cron'）；
+    /// 当前驱动上下文的操作人（'agent' / 'agent-auto' / 'agent-cron' / 'agent-report'）；
     /// 驱动智能体前由 set_context 设置，stream_chat 构建工具分类时据此判断是否为定时巡检会话
     pub fn current_operator(&self) -> String {
         self.drive_context.lock().unwrap().operator.clone()
+    }
+
+    /// 当前驱动上下文的服务器白名单（listServers / listAlerts / clusterOverview 等
+    /// 清单/总览查询据此过滤结果，使智能体只能看到白名单内的服务器）：
+    /// - `None`：未启用绑定校验（自动排查 / 定时巡检），不过滤
+    /// - `Some(set)`：仅保留集合内服务器（空集 = 全部不可见）
+    pub fn allowed_servers(&self) -> Option<HashSet<String>> {
+        self.drive_context.lock().unwrap().allowed_server_ids.clone()
     }
 
     /// 校验单个目标服务器是否在当前 quest 绑定的白名单内。

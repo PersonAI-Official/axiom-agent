@@ -52,8 +52,15 @@ impl OpsServerHandler for TauriOpsServerHandler {
             latest.iter().map(|m| (m.server_id.as_str(), m)).collect();
 
         let tag = tag.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        // 白名单会话（如 agent-report 告警处理）：仅返回绑定的服务器
+        let allowed = self.deps.allowed_servers();
         Ok(servers
             .iter()
+            .filter(|po| {
+                allowed
+                    .as_ref()
+                    .map_or(true, |set| set.contains(po.id.as_str()))
+            })
             .filter(|po| {
                 tag.as_ref().map_or(true, |t| {
                     po.tags

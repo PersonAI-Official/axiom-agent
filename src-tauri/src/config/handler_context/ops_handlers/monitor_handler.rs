@@ -44,21 +44,31 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
     }
 
     fn cluster_overview(&self) -> Result<OpsClusterOverviewVo, String> {
-        let counts = block_on_async(self.deps.ops_server_mapper.count_group_by_status())
-            .map_err(|e| format!("统计服务器状态失败: {e}"))?;
-        let count_of = |status: &str| {
-            counts
-                .iter()
-                .find(|(s, _)| s == status)
-                .map(|(_, c)| *c as u32)
-                .unwrap_or(0)
+        // 白名单会话（如 agent-report 告警处理）：统计口径限定在绑定的服务器内
+        let allowed = self.deps.allowed_servers();
+        let servers = block_on_async(self.deps.ops_server_mapper.select_all())
+            .map_err(|e| format!("查询服务器列表失败: {e}"))?;
+        let servers: Vec<_> = match &allowed {
+            Some(set) => servers
+                .into_iter()
+                .filter(|s| set.contains(s.id.as_str()))
+                .collect(),
+            None => servers,
         };
+        let count_of = |status: &str| servers.iter().filter(|s| s.status == status).count() as u32;
         let online = count_of("online");
         let alerting = count_of("warning");
         let offline = count_of("offline");
 
         let latest = block_on_async(self.deps.ops_server_metric_mapper.select_latest_all())
             .unwrap_or_default();
+        let latest: Vec<_> = match &allowed {
+            Some(set) => latest
+                .into_iter()
+                .filter(|m| set.contains(m.server_id.as_str()))
+                .collect(),
+            None => latest,
+        };
         let avg = |f: fn(&crab_storage::OpsServerMetricPo) -> f64| {
             if latest.is_empty() {
                 None
@@ -67,7 +77,6 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
             }
         };
 
-        let servers = block_on_async(self.deps.ops_server_mapper.select_all()).unwrap_or_default();
         let name_map: HashMap<&str, &str> =
             servers.iter().map(|s| (s.id.as_str(), s.name.as_str())).collect();
 
@@ -134,8 +143,15 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
         let name_map: HashMap<&str, &str> =
             servers.iter().map(|s| (s.id.as_str(), s.name.as_str())).collect();
 
+        // 白名单会话（如 agent-report 告警处理）：仅返回绑定服务器的告警
+        let allowed = self.deps.allowed_servers();
         Ok(alerts
             .iter()
+            .filter(|a| {
+                allowed
+                    .as_ref()
+                    .map_or(true, |set| set.contains(a.server_id.as_str()))
+            })
             .filter(|a| level.map_or(true, |l| a.level == l))
             .map(|a| OpsAlertVo {
                 id: a.id.clone(),
