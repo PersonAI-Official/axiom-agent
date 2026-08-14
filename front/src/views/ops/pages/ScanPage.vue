@@ -1,0 +1,964 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+    Plus,
+    Play,
+    Pencil,
+    Trash2,
+    EyeOff,
+    Check,
+    RotateCcw,
+    ChevronDown,
+    Loader2,
+} from 'lucide-vue-next'
+import PageHeader from '../components/PageHeader.vue'
+import Modal from '../components/Modal.vue'
+import { useOpsScanStore, type ScanCategory, type FindingStatus } from '../stores/scan'
+import { formatFullTime } from '../meta'
+import type { OpsTone } from '../meta'
+
+const store = useOpsScanStore()
+
+onMounted(() => {
+    store.init().catch(() => ElMessage.error('扫描数据加载失败'))
+})
+
+// ─── 元数据 ───
+const categoryMeta: Record<ScanCategory, { label: string; tone: OpsTone }> = {
+    fault: { label: '故障', tone: 'danger' },
+    anomaly: { label: '异常', tone: 'warn' },
+    security: { label: '安全', tone: 'accent' },
+}
+const levelMeta: Record<string, { label: string; tone: OpsTone }> = {
+    info: { label: '提示', tone: 'info' },
+    warning: { label: '警告', tone: 'warn' },
+    critical: { label: '严重', tone: 'danger' },
+}
+const findingStatusMeta: Record<FindingStatus, { label: string; tone: OpsTone }> = {
+    open: { label: '待处理', tone: 'warn' },
+    resolved: { label: '已解决', tone: 'ok' },
+    ignored: { label: '已忽略', tone: 'faint' },
+}
+const taskStatusMeta: Record<string, { label: string; tone: OpsTone }> = {
+    success: { label: '成功', tone: 'ok' },
+    failed: { label: '失败', tone: 'danger' },
+    running: { label: '扫描中', tone: 'info' },
+}
+
+const categoryOptions: ScanCategory[] = ['fault', 'anomaly', 'security']
+const findingStatusOptions: FindingStatus[] = ['open', 'resolved', 'ignored']
+
+function formatInterval(secs: number): string {
+    if (secs % 86400 === 0) return `每 ${secs / 86400} 天`
+    if (secs % 3600 === 0) return `每 ${secs / 3600} 小时`
+    if (secs % 60 === 0) return `每 ${secs / 60} 分钟`
+    return `每 ${secs} 秒`
+}
+
+// ─── 分区切换 ───
+type ScanSection = 'rules' | 'tasks' | 'findings'
+const section = ref<ScanSection>('tasks')
+const sections: { key: ScanSection; label: string }[] = [
+    { key: 'rules', label: '规则' },
+    { key: 'tasks', label: '扫描任务' },
+    { key: 'findings', label: '隐患列表' },
+]
+
+// ─── 规则启停 ───
+const ruleSwitching = ref<string[]>([])
+async function toggleRule(ruleId: string, enabled: boolean) {
+    if (ruleSwitching.value.includes(ruleId)) return
+    ruleSwitching.value = [...ruleSwitching.value, ruleId]
+    try {
+        await store.setRuleEnabled(ruleId, enabled)
+    } catch {
+        ElMessage.error('规则状态更新失败')
+    } finally {
+        ruleSwitching.value = ruleSwitching.value.filter((x) => x !== ruleId)
+    }
+}
+
+// ─── 任务表单（新建/编辑共用） ───
+const taskModalOpen = ref(false)
+const editingTaskId = ref<string | null>(null)
+const form = ref({
+    name: '',
+    serverScope: 'all',
+    ruleIds: [] as string[],
+    intervalSecs: 3600,
+    enabled: true,
+})
+
+function openCreate() {
+    editingTaskId.value = null
+    form.value = { name: '', serverScope: 'all', ruleIds: [], intervalSecs: 3600, enabled: true }
+    taskModalOpen.value = true
+}
+
+function openEdit(id: string) {
+    const t = store.tasks.find((x) => x.id === id)
+    if (!t) return
+    editingTaskId.value = t.id
+    form.value = {
+        name: t.name,
+        serverScope: t.serverScope,
+        ruleIds: [...t.ruleIds],
+        intervalSecs: t.intervalSecs,
+        enabled: t.enabled,
+    }
+    taskModalOpen.value = true
+}
+
+function toggleFormRule(ruleId: string) {
+    const ids = form.value.ruleIds
+    form.value.ruleIds = ids.includes(ruleId)
+        ? ids.filter((x) => x !== ruleId)
+        : [...ids, ruleId]
+}
+
+async function submitTask() {
+    if (!form.value.name.trim()) {
+        ElMessage.warning('请填写任务名称')
+        return
+    }
+    if (!form.value.ruleIds.length) {
+        ElMessage.warning('请至少选择一条扫描规则')
+        return
+    }
+    if (!form.value.intervalSecs || form.value.intervalSecs < 60) {
+        ElMessage.warning('扫描间隔不能小于 60 秒')
+        return
+    }
+    try {
+        await store.saveTask({
+            id: editingTaskId.value ?? undefined,
+            name: form.value.name.trim(),
+            serverScope: form.value.serverScope.trim() || 'all',
+            ruleIds: form.value.ruleIds,
+            intervalSecs: form.value.intervalSecs,
+            enabled: form.value.enabled,
+        })
+        taskModalOpen.value = false
+        ElMessage.success(editingTaskId.value ? '任务已更新' : '任务已创建')
+    } catch {
+        /* 保存失败保持弹窗 */
+    }
+}
+
+async function runTask(id: string) {
+    try {
+        await store.runTask(id)
+        ElMessage.success('扫描完成')
+    } catch {
+        ElMessage.error('扫描执行失败')
+    }
+}
+
+async function removeTask(id: string, name: string) {
+    try {
+        await ElMessageBox.confirm(`确定删除任务「${name}」吗？此操作不可恢复。`, '删除确认', {
+            type: 'warning',
+            confirmButtonText: '删除',
+            cancelButtonText: '取消',
+        })
+    } catch {
+        return // 用户取消
+    }
+    try {
+        await store.removeTask(id)
+    } catch {
+        /* ignore */
+    }
+}
+
+async function toggleTaskEnabled(id: string, enabled: boolean) {
+    const t = store.tasks.find((x) => x.id === id)
+    if (!t) return
+    try {
+        await store.toggleTask(t, enabled)
+    } catch {
+        ElMessage.error('任务状态更新失败')
+    }
+}
+
+// ─── 隐患展开 / 状态操作 ───
+const expandedIds = ref<string[]>([])
+function toggleExpand(id: string) {
+    expandedIds.value = expandedIds.value.includes(id)
+        ? expandedIds.value.filter((x) => x !== id)
+        : [...expandedIds.value, id]
+}
+
+async function setFindingStatus(id: string, status: FindingStatus) {
+    try {
+        await store.setFindingStatus(id, status)
+    } catch {
+        ElMessage.error('隐患状态更新失败')
+    }
+}
+</script>
+
+<template>
+  <div>
+    <PageHeader
+      eyebrow="// scan"
+      title="自动扫描"
+      subtitle="规则驱动的服务器定期扫描，发现隐患可跟踪处置"
+    >
+      <template #actions>
+        <span class="ops-mono-tag ops-text-faint">
+          {{ store.rules.filter((r) => r.enabled).length }}/{{ store.rules.length }} 规则启用
+        </span>
+        <button class="ops-btn-primary header-btn" @click="openCreate">
+          <Plus :size="14" />
+          新建任务
+        </button>
+      </template>
+    </PageHeader>
+
+    <!-- 分区切换 -->
+    <div class="section-tabs">
+      <button
+        v-for="s in sections"
+        :key="s.key"
+        class="filter-chip"
+        :class="section === s.key ? 'filter-chip--active' : ''"
+        @click="section = s.key"
+      >
+        {{ s.label }}
+      </button>
+    </div>
+
+    <!-- ─── 规则列表 ─── -->
+    <template v-if="section === 'rules'">
+      <div class="ops-card filter-bar">
+        <button
+          class="filter-chip"
+          :class="!store.ruleCategory ? 'filter-chip--active' : ''"
+          @click="store.ruleCategory = null"
+        >全部类别</button>
+        <button
+          v-for="c in categoryOptions"
+          :key="c"
+          class="filter-chip"
+          :class="store.ruleCategory === c ? 'filter-chip--active' : ''"
+          @click="store.ruleCategory = store.ruleCategory === c ? null : c"
+        >
+          <span class="ops-dot" :class="`ops-dot--${categoryMeta[c].tone}`" />
+          {{ categoryMeta[c].label }}
+        </button>
+      </div>
+
+      <div class="ops-card table-card">
+        <table class="scan-table">
+          <thead>
+            <tr>
+              <th class="ops-mono-tag">类别</th>
+              <th class="ops-mono-tag">级别</th>
+              <th class="ops-mono-tag">规则</th>
+              <th class="ops-mono-tag">说明</th>
+              <th class="ops-mono-tag th-right">启用</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in store.filteredRules" :key="r.id" class="scan-row">
+              <td>
+                <span class="scan-tag" :class="`scan-tag--${categoryMeta[r.category].tone}`">
+                  {{ categoryMeta[r.category].label }}
+                </span>
+              </td>
+              <td>
+                <span class="scan-tag" :class="`scan-tag--${levelMeta[r.level].tone}`">
+                  {{ levelMeta[r.level].label }}
+                </span>
+              </td>
+              <td>
+                <span class="rule-name">{{ r.title }}</span>
+                <span v-if="r.heavy" class="heavy-tag" title="扫描开销大，默认禁用">重规则</span>
+              </td>
+              <td class="cell-soft desc-cell">{{ r.description }}</td>
+              <td class="td-right">
+                <el-switch
+                  :model-value="r.enabled"
+                  :loading="ruleSwitching.includes(r.id)"
+                  @update:model-value="(v: boolean) => toggleRule(r.id, Boolean(v))"
+                />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="!store.filteredRules.length" class="empty-row">无匹配的扫描规则</div>
+        <div class="table-foot">
+          <span>显示 {{ store.filteredRules.length }} / {{ store.rules.length }} 条</span>
+          <span class="ops-mono-tag">heavy 规则默认禁用</span>
+        </div>
+      </div>
+    </template>
+
+    <!-- ─── 扫描任务 ─── -->
+    <template v-else-if="section === 'tasks'">
+      <div class="ops-card table-card">
+        <table class="scan-table">
+          <thead>
+            <tr>
+              <th class="ops-mono-tag">任务</th>
+              <th class="ops-mono-tag">目标范围</th>
+              <th class="ops-mono-tag">间隔</th>
+              <th class="ops-mono-tag">规则数</th>
+              <th class="ops-mono-tag">上次运行</th>
+              <th class="ops-mono-tag">状态</th>
+              <th class="ops-mono-tag">启用</th>
+              <th class="ops-mono-tag th-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="t in store.tasks" :key="t.id" class="scan-row">
+              <td class="ops-mono task-name-cell">{{ t.name }}</td>
+              <td class="ops-mono cell-soft cell-nowrap">
+                {{ t.serverScope === 'all' ? '全部服务器' : t.serverScope }}
+              </td>
+              <td class="ops-mono cell-soft cell-nowrap">{{ formatInterval(t.intervalSecs) }}</td>
+              <td class="ops-mono cell-soft">{{ t.ruleIds.length }}</td>
+              <td class="ops-mono cell-soft cell-nowrap">
+                {{ t.lastRunAt ? formatFullTime(t.lastRunAt) : '未运行' }}
+              </td>
+              <td>
+                <span
+                  v-if="t.lastStatus"
+                  class="scan-tag"
+                  :class="`scan-tag--${taskStatusMeta[t.lastStatus]?.tone ?? 'faint'}`"
+                >
+                  {{ taskStatusMeta[t.lastStatus]?.label ?? t.lastStatus }}
+                </span>
+                <span v-else class="ops-mono-tag ops-text-faint">—</span>
+              </td>
+              <td>
+                <el-switch
+                  :model-value="t.enabled"
+                  @update:model-value="(v: boolean) => toggleTaskEnabled(t.id, Boolean(v))"
+                />
+              </td>
+              <td class="td-right">
+                <button
+                  class="run-btn"
+                  :disabled="store.runningIds.includes(t.id)"
+                  title="立即扫描（同步等待扫描完成）"
+                  @click="runTask(t.id)"
+                >
+                  <Loader2 v-if="store.runningIds.includes(t.id)" :size="13" class="spin" />
+                  <Play v-else :size="13" />
+                  {{ store.runningIds.includes(t.id) ? '扫描中' : '立即扫描' }}
+                </button>
+                <button class="icon-btn" title="编辑" @click="openEdit(t.id)">
+                  <Pencil :size="14" />
+                </button>
+                <button class="icon-btn icon-btn--danger" title="删除" @click="removeTask(t.id, t.name)">
+                  <Trash2 :size="14" />
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="!store.tasks.length" class="empty-row">暂无扫描任务，点击右上角「新建任务」创建</div>
+        <div class="table-foot">
+          <span>共 {{ store.tasks.length }} 项</span>
+          <span class="ops-mono-tag">run → 立即触发一次扫描</span>
+        </div>
+      </div>
+    </template>
+
+    <!-- ─── 隐患列表 ─── -->
+    <template v-else>
+      <div class="ops-card filter-bar">
+        <div class="filter-group">
+          <button
+            class="filter-chip"
+            :class="!store.findingStatus ? 'filter-chip--active' : ''"
+            @click="store.findingStatus = null"
+          >全部状态</button>
+          <button
+            v-for="s in findingStatusOptions"
+            :key="s"
+            class="filter-chip"
+            :class="store.findingStatus === s ? 'filter-chip--active' : ''"
+            @click="store.findingStatus = store.findingStatus === s ? null : s"
+          >
+            <span class="ops-dot" :class="`ops-dot--${findingStatusMeta[s].tone}`" />
+            {{ findingStatusMeta[s].label }}
+          </button>
+        </div>
+        <div class="filter-group">
+          <button
+            class="filter-chip"
+            :class="!store.findingCategory ? 'filter-chip--active' : ''"
+            @click="store.findingCategory = null"
+          >全部类别</button>
+          <button
+            v-for="c in categoryOptions"
+            :key="c"
+            class="filter-chip"
+            :class="store.findingCategory === c ? 'filter-chip--active' : ''"
+            @click="store.findingCategory = store.findingCategory === c ? null : c"
+          >
+            {{ categoryMeta[c].label }}
+          </button>
+        </div>
+        <div class="search-box">
+          <input
+            v-model="store.findingServerId"
+            class="ops-input ops-mono search-input"
+            placeholder="按服务器 ID 过滤…"
+          />
+        </div>
+      </div>
+
+      <div class="ops-card table-card">
+        <table class="scan-table">
+          <thead>
+            <tr>
+              <th class="ops-mono-tag th-expand"></th>
+              <th class="ops-mono-tag">隐患</th>
+              <th class="ops-mono-tag">服务器</th>
+              <th class="ops-mono-tag">类别</th>
+              <th class="ops-mono-tag">级别</th>
+              <th class="ops-mono-tag">状态</th>
+              <th class="ops-mono-tag">最近出现</th>
+              <th class="ops-mono-tag th-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="f in store.findings" :key="f.id">
+              <tr class="scan-row finding-row" @click="toggleExpand(f.id)">
+                <td class="td-expand">
+                  <ChevronDown
+                    :size="13"
+                    class="expand-icon"
+                    :class="{ 'expand-icon--open': expandedIds.includes(f.id) }"
+                  />
+                </td>
+                <td class="finding-title-cell">{{ f.title }}</td>
+                <td class="ops-mono cell-soft">{{ f.serverId }}</td>
+                <td>
+                  <span class="scan-tag" :class="`scan-tag--${categoryMeta[f.category as ScanCategory]?.tone ?? 'faint'}`">
+                    {{ categoryMeta[f.category as ScanCategory]?.label ?? f.category }}
+                  </span>
+                </td>
+                <td>
+                  <span class="scan-tag" :class="`scan-tag--${levelMeta[f.level]?.tone ?? 'faint'}`">
+                    {{ levelMeta[f.level]?.label ?? f.level }}
+                  </span>
+                </td>
+                <td>
+                  <span class="scan-tag" :class="`scan-tag--${findingStatusMeta[f.status].tone}`">
+                    {{ findingStatusMeta[f.status].label }}
+                  </span>
+                </td>
+                <td class="ops-mono cell-soft cell-nowrap">
+                  {{ f.lastSeen ? formatFullTime(f.lastSeen) : '—' }}
+                </td>
+                <td class="td-right" @click.stop>
+                  <button
+                    v-if="f.status === 'open'"
+                    class="icon-btn"
+                    title="忽略"
+                    @click="setFindingStatus(f.id, 'ignored')"
+                  >
+                    <EyeOff :size="14" />
+                  </button>
+                  <button
+                    v-if="f.status === 'open'"
+                    class="icon-btn"
+                    title="标记已解决"
+                    @click="setFindingStatus(f.id, 'resolved')"
+                  >
+                    <Check :size="14" />
+                  </button>
+                  <button
+                    v-else
+                    class="icon-btn"
+                    title="重新打开"
+                    @click="setFindingStatus(f.id, 'open')"
+                  >
+                    <RotateCcw :size="14" />
+                  </button>
+                </td>
+              </tr>
+              <tr v-if="expandedIds.includes(f.id)" class="finding-detail-row">
+                <td colspan="8">
+                  <div class="finding-detail">
+                    <div v-if="f.detail" class="detail-block">
+                      <div class="ops-mono-tag detail-label">详情</div>
+                      <p class="detail-text">{{ f.detail }}</p>
+                    </div>
+                    <div v-if="f.evidence" class="detail-block">
+                      <div class="ops-mono-tag detail-label">证据</div>
+                      <pre class="ops-mono evidence-pre">{{ f.evidence }}</pre>
+                    </div>
+                    <div class="ops-mono detail-times">
+                      <span>首次出现 {{ f.firstSeen ? formatFullTime(f.firstSeen) : '—' }}</span>
+                      <span v-if="f.resolvedAt">解决于 {{ formatFullTime(f.resolvedAt) }}</span>
+                      <span class="ops-text-faint">{{ f.id }} · task {{ f.taskId }} · rule {{ f.ruleId }}</span>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <div v-if="!store.findings.length" class="empty-row">
+          {{ store.findingsLoading ? '加载中…' : '无匹配的隐患记录' }}
+        </div>
+        <div class="table-foot">
+          <span>显示 {{ store.findings.length }} / {{ store.findingsTotal }} 条</span>
+          <el-pagination
+            v-if="store.findingsTotal > store.findingPageSize"
+            layout="prev, pager, next"
+            :total="store.findingsTotal"
+            :page-size="store.findingPageSize"
+            :current-page="store.findingPage"
+            @current-change="(p: number) => (store.findingPage = p)"
+          />
+        </div>
+      </div>
+    </template>
+
+    <!-- 新建 / 编辑任务弹窗 -->
+    <Modal
+      :open="taskModalOpen"
+      :title="editingTaskId ? '编辑扫描任务' : '新建扫描任务'"
+      width="560px"
+      @close="taskModalOpen = false"
+    >
+      <div class="form-stack">
+        <div>
+          <label class="ops-mono-tag form-label">任务名称</label>
+          <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="每日安全基线扫描" />
+        </div>
+        <div>
+          <label class="ops-mono-tag form-label">目标范围</label>
+          <input
+            v-model="form.serverScope"
+            class="ops-input ops-mono form-input"
+            placeholder="all 或逗号分隔的服务器 ID，如 srv-01,srv-02"
+          />
+        </div>
+        <div>
+          <label class="ops-mono-tag form-label">扫描规则（{{ form.ruleIds.length }}/{{ store.rules.length }}）</label>
+          <div class="rule-picker">
+            <button
+              v-for="r in store.rules"
+              :key="r.id"
+              class="filter-chip"
+              :class="form.ruleIds.includes(r.id) ? 'filter-chip--active' : ''"
+              @click="toggleFormRule(r.id)"
+            >
+              <span class="ops-dot" :class="`ops-dot--${categoryMeta[r.category].tone}`" />
+              {{ r.title }}
+              <span v-if="r.heavy" class="heavy-tag">重</span>
+            </button>
+          </div>
+        </div>
+        <div>
+          <label class="ops-mono-tag form-label">扫描间隔（秒，≥ 60）</label>
+          <input
+            v-model.number="form.intervalSecs"
+            type="number"
+            min="60"
+            class="ops-input ops-mono form-input"
+          />
+        </div>
+        <div class="form-switch-row">
+          <label class="ops-mono-tag form-label form-label--inline">启用任务</label>
+          <el-switch v-model="form.enabled" />
+        </div>
+        <div class="form-actions">
+          <button class="ops-btn-ghost header-btn" @click="taskModalOpen = false">取消</button>
+          <button class="ops-btn-primary header-btn" @click="submitTask">保存</button>
+        </div>
+      </div>
+    </Modal>
+  </div>
+</template>
+
+<style scoped lang="scss">
+.header-btn {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-tabs {
+  margin-bottom: 16px;
+  display: flex;
+  gap: 6px;
+}
+
+.filter-bar {
+  margin-bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+}
+
+.filter-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid var(--app-line-dark);
+  background: transparent;
+  padding: 6px 10px;
+  font-family: var(--app-code-font-family);
+  font-size: 11px;
+  color: var(--app-text-secondary);
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+
+  &:hover {
+    color: var(--app-text);
+  }
+
+  &--active {
+    border-color: rgba(var(--app-accent-rgb), 0.4);
+    background: rgba(var(--app-accent-rgb), 0.1);
+    color: var(--app-accent);
+  }
+}
+
+.search-box {
+  min-width: 200px;
+  flex: 1;
+}
+
+.search-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 13px;
+}
+
+.table-card {
+  overflow: hidden;
+}
+
+.scan-table {
+  width: 100%;
+  font-size: 14px;
+  border-collapse: collapse;
+
+  th {
+    border-bottom: 1px solid var(--app-line-dark);
+    padding: 12px 16px;
+    text-align: left;
+    font-weight: 500;
+    color: var(--app-text-secondary);
+  }
+
+  td {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--app-line);
+    vertical-align: middle;
+  }
+
+  tbody tr:last-child td {
+    border-bottom: none;
+  }
+}
+
+.th-right {
+  text-align: right !important;
+}
+
+.th-expand {
+  width: 28px;
+}
+
+.td-right {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.td-expand {
+  padding-right: 0 !important;
+  color: var(--app-text-tertiary);
+}
+
+.scan-row {
+  transition: background 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
+}
+
+.finding-row {
+  cursor: pointer;
+}
+
+.finding-detail-row td {
+  border-bottom: 1px solid var(--app-line);
+  background: var(--app-bg-muted);
+  padding: 12px 16px 16px 44px;
+}
+
+.expand-icon {
+  transition: transform 0.2s;
+
+  &--open {
+    transform: rotate(180deg);
+  }
+}
+
+.scan-tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid;
+  padding: 2px 6px;
+  font-family: var(--app-code-font-family);
+  font-size: 11px;
+  white-space: nowrap;
+
+  &--accent {
+    color: var(--app-accent);
+    background: rgba(var(--app-accent-rgb), 0.1);
+    border-color: rgba(var(--app-accent-rgb), 0.3);
+  }
+  &--info {
+    color: var(--app-info);
+    background: rgba(var(--app-info-rgb), 0.1);
+    border-color: rgba(var(--app-info-rgb), 0.3);
+  }
+  &--warn {
+    color: var(--app-warning);
+    background: rgba(var(--app-warning-rgb), 0.1);
+    border-color: rgba(var(--app-warning-rgb), 0.4);
+  }
+  &--danger {
+    color: var(--app-danger);
+    background: rgba(var(--app-danger-rgb), 0.1);
+    border-color: rgba(var(--app-danger-rgb), 0.4);
+  }
+  &--ok {
+    color: var(--app-success);
+    background: rgba(var(--app-success-rgb), 0.1);
+    border-color: rgba(var(--app-success-rgb), 0.3);
+  }
+  &--faint {
+    color: var(--app-text-tertiary);
+    background: var(--app-bg-muted);
+    border-color: var(--app-line-dark);
+  }
+}
+
+.rule-name {
+  font-size: 13px;
+  color: var(--app-text);
+}
+
+.heavy-tag {
+  margin-left: 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(var(--app-warning-rgb), 0.4);
+  background: rgba(var(--app-warning-rgb), 0.1);
+  padding: 0 4px;
+  font-size: 10px;
+  color: var(--app-warning);
+  vertical-align: 1px;
+}
+
+.cell-soft {
+  font-size: 12px;
+  color: var(--app-text-soft);
+}
+
+.cell-nowrap {
+  white-space: nowrap;
+}
+
+.desc-cell {
+  max-width: 320px;
+}
+
+.task-name-cell {
+  font-size: 13px;
+  color: var(--app-text);
+  white-space: nowrap;
+}
+
+.finding-title-cell {
+  max-width: 320px;
+  font-size: 13px;
+  color: var(--app-text);
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  color: var(--app-text-secondary);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-accent);
+  }
+
+  &--danger:hover {
+    color: var(--app-danger);
+  }
+}
+
+.run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  margin-right: 4px;
+  border: 1px solid rgba(var(--app-accent-rgb), 0.35);
+  border-radius: var(--app-radius-xs);
+  background: rgba(var(--app-accent-rgb), 0.06);
+  padding: 0 8px;
+  font-family: var(--app-code-font-family);
+  font-size: 11px;
+  color: var(--app-accent);
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: rgba(var(--app-accent-rgb), 0.12);
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.7;
+  }
+}
+
+.spin {
+  animation: scan-spin 0.9s linear infinite;
+}
+
+@keyframes scan-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.empty-row {
+  padding: 48px 16px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--app-text-secondary);
+}
+
+.table-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--app-line-dark);
+  padding: 12px 16px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.finding-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-label {
+  color: var(--app-text-tertiary);
+}
+
+.detail-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--app-text);
+}
+
+.evidence-pre {
+  margin: 0;
+  overflow-x: auto;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-white);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-accent);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.detail-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 11px;
+  color: var(--app-text-secondary);
+}
+
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.form-label {
+  margin-bottom: 6px;
+  display: block;
+  color: var(--app-text-secondary);
+}
+
+.form-label--inline {
+  margin-bottom: 0;
+}
+
+.form-input {
+  font-size: 14px;
+}
+
+.form-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.rule-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--app-line-dark);
+  padding-top: 16px;
+}
+</style>

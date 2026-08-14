@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
-import type { OpsMetricPoint, OpsServer } from '@/api/moudels/ops'
+import type { OpsMetricPoint, OpsServer, OpsServerService } from '@/api/moudels/ops'
 import type { MetricPoint, Server, ServerDetail } from '../types'
 import { mockServerDetails } from '../mock'
 
@@ -120,15 +120,30 @@ export const useOpsServersStore = defineStore('opsServers', () => {
     async function detail(id: string): Promise<ServerDetail | undefined> {
         const server = servers.value.find((s) => s.id === id)
         if (!server) return undefined
-        // 指标：近 60 分钟真实采样序列；最近操作：审计日志（ops_audit_list 按 serverId 取前 5）
-        const [series, auditPage] = await Promise.all([
+        // 指标：近 60 分钟真实采样序列；服务/容器：采集器基线；最近操作：审计日志（ops_audit_list 按 serverId 取前 5）
+        const [series, serviceRows, auditPage] = await Promise.all([
             $api.ops.metricSeries(id, 60).catch(() => [] as OpsMetricPoint[]),
+            $api.ops.serviceList(id).catch(() => [] as OpsServerService[]),
             $api.ops.auditList({ serverId: id, page: 1, size: 5 }).catch(() => null),
         ])
         const mock = mockServerDetails[id]
         return {
             ...server,
-            services: mock?.services ?? [],
+            services: serviceRows
+                .filter((r) => r.installType === 'direct')
+                .map((r) => ({
+                    name: r.name,
+                    status: (r.status === 'running' || r.status === 'failed' ? r.status : 'stopped') as 'running' | 'stopped' | 'failed',
+                    uptime: r.statusText,
+                })),
+            containers: serviceRows
+                .filter((r) => r.installType !== 'direct')
+                .map((r) => ({
+                    name: r.name,
+                    runtime: r.installType,
+                    status: (r.status === 'running' || r.status === 'failed' ? r.status : 'stopped') as 'running' | 'stopped' | 'failed',
+                    statusText: r.statusText,
+                })),
             recentOps: auditPage
                 ? auditPage.records.map((r) => ({
                     ts: parseMetricTime(r.createTime),

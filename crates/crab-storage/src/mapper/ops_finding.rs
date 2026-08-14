@@ -1,0 +1,361 @@
+//! 统一隐患 Mapper（§3.2：扫描规则命中落库 + 指纹去重 + 自动恢复）
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::db::DbPool;
+use crate::entity::OpsFindingPo;
+use crate::error::{Result, StorageError};
+
+/// 统一隐患 Mapper trait
+#[async_trait]
+pub trait OpsFindingMapper: Send + Sync {
+    async fn insert(&self, po: &OpsFindingPo) -> Result<()>;
+    async fn get_by_id(&self, id: &str) -> Result<Option<OpsFindingPo>>;
+    /// 条件过滤 + 分页（server/status/category 任一可空表示不过滤）
+    async fn select_filtered(
+        &self,
+        server_id: Option<&str>,
+        status: Option<&str>,
+        category: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<OpsFindingPo>>;
+    /// 与 select_filtered 同条件的总数
+    async fn count_filtered(
+        &self,
+        server_id: Option<&str>,
+        status: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<i64>;
+    /// 指纹去重：同 server_id + rule_id 存在 open/ignored 记录时 touch last_seen，返回命中条数
+    async fn touch_open_by_fingerprint(&self, server_id: &str, rule_id: &str) -> Result<u64>;
+    /// 复扫验证：规则不再命中且记录仍 open → 自动置 resolved，返回恢复条数
+    async fn resolve_open_by_rule(&self, server_id: &str, rule_id: &str) -> Result<u64>;
+    /// 状态流转（open / resolved / ignored）：resolved 记 resolved_at，reopen 清 resolved_at
+    async fn update_status(&self, id: &str, status: &str) -> Result<()>;
+}
+
+/// 统一隐患 Mapper 实现
+pub struct OpsFindingMapperImpl {
+    db: Arc<DbPool>,
+}
+
+impl OpsFindingMapperImpl {
+    pub fn new(db: Arc<DbPool>) -> Self {
+        Self { db }
+    }
+}
+
+const SELECT_COLUMNS: &str = "id, server_id, task_id, rule_id, category, level, title, detail, \
+     evidence, status, first_seen, last_seen, resolved_at";
+
+fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsFindingPo> {
+    Ok(OpsFindingPo {
+        id: row.get(0)?,
+        server_id: row.get(1)?,
+        task_id: row.get(2)?,
+        rule_id: row.get(3)?,
+        category: row.get(4)?,
+        level: row.get(5)?,
+        title: row.get(6)?,
+        detail: row.get(7)?,
+        evidence: row.get(8)?,
+        status: row.get(9)?,
+        first_seen: row.get(10)?,
+        last_seen: row.get(11)?,
+        resolved_at: row.get(12)?,
+    })
+}
+
+#[async_trait]
+impl OpsFindingMapper for OpsFindingMapperImpl {
+    async fn insert(&self, po: &OpsFindingPo) -> Result<()> {
+        let po = po.clone();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "INSERT INTO ops_finding (id, server_id, task_id, rule_id, category, level, \
+                     title, detail, evidence, status, first_seen, last_seen, resolved_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?)",
+                    rusqlite::params![
+                        po.id,
+                        po.server_id,
+                        po.task_id,
+                        po.rule_id,
+                        po.category,
+                        po.level,
+                        po.title,
+                        po.detail,
+                        po.evidence,
+                        po.status,
+                        po.first_seen,
+                        po.last_seen,
+                        po.resolved_at,
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn get_by_id(&self, id: &str) -> Result<Option<OpsFindingPo>> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_finding WHERE id = ?"
+                ))?;
+                let mut rows = stmt.query_map(rusqlite::params![id], map_row)?;
+                match rows.next() {
+                    Some(row) => Ok(Some(row?)),
+                    None => Ok(None),
+                }
+            })
+            .await
+    }
+
+    async fn select_filtered(
+        &self,
+        server_id: Option<&str>,
+        status: Option<&str>,
+        category: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<OpsFindingPo>> {
+        let server_id = server_id.map(|s| s.to_string());
+        let status = status.map(|s| s.to_string());
+        let category = category.map(|s| s.to_string());
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_finding \
+                     WHERE (? IS NULL OR server_id = ?) \
+                     AND (? IS NULL OR status = ?) \
+                     AND (? IS NULL OR category = ?) \
+                     ORDER BY last_seen DESC LIMIT ? OFFSET ?"
+                ))?;
+                let rows = stmt.query_map(
+                    rusqlite::params![
+                        server_id, server_id,
+                        status, status,
+                        category, category,
+                        limit, offset,
+                    ],
+                    map_row,
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn count_filtered(
+        &self,
+        server_id: Option<&str>,
+        status: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<i64> {
+        let server_id = server_id.map(|s| s.to_string());
+        let status = status.map(|s| s.to_string());
+        let category = category.map(|s| s.to_string());
+        self.db
+            .query(move |conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM ops_finding \
+                     WHERE (? IS NULL OR server_id = ?) \
+                     AND (? IS NULL OR status = ?) \
+                     AND (? IS NULL OR category = ?)",
+                    rusqlite::params![
+                        server_id, server_id,
+                        status, status,
+                        category, category,
+                    ],
+                    |row| row.get(0),
+                )?;
+                Ok(count)
+            })
+            .await
+    }
+
+    async fn touch_open_by_fingerprint(&self, server_id: &str, rule_id: &str) -> Result<u64> {
+        let server_id = server_id.to_string();
+        let rule_id = rule_id.to_string();
+        self.db
+            .query(move |conn| {
+                let updated = conn.execute(
+                    "UPDATE ops_finding SET last_seen = CURRENT_TIMESTAMP \
+                     WHERE server_id = ? AND rule_id = ? AND status IN ('open', 'ignored')",
+                    rusqlite::params![server_id, rule_id],
+                )?;
+                Ok(updated as u64)
+            })
+            .await
+    }
+
+    async fn resolve_open_by_rule(&self, server_id: &str, rule_id: &str) -> Result<u64> {
+        let server_id = server_id.to_string();
+        let rule_id = rule_id.to_string();
+        self.db
+            .query(move |conn| {
+                let updated = conn.execute(
+                    "UPDATE ops_finding SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP \
+                     WHERE server_id = ? AND rule_id = ? AND status = 'open'",
+                    rusqlite::params![server_id, rule_id],
+                )?;
+                Ok(updated as u64)
+            })
+            .await
+    }
+
+    async fn update_status(&self, id: &str, status: &str) -> Result<()> {
+        let id = id.to_string();
+        let status = status.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_finding SET status = ?, \
+                     resolved_at = CASE \
+                         WHEN ? = 'resolved' THEN CURRENT_TIMESTAMP \
+                         WHEN ? = 'open' THEN NULL \
+                         ELSE resolved_at END \
+                     WHERE id = ?",
+                    rusqlite::params![status, status, status, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OPS_FINDING_TABLE_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_finding` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `server_id` VARCHAR(60) NOT NULL,
+            `task_id` VARCHAR(60),
+            `rule_id` VARCHAR(60) NOT NULL,
+            `category` VARCHAR(20) NOT NULL,
+            `level` VARCHAR(20) NOT NULL,
+            `title` VARCHAR(300) NOT NULL,
+            `detail` TEXT,
+            `evidence` TEXT,
+            `status` VARCHAR(20) NOT NULL DEFAULT 'open',
+            `first_seen` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `last_seen` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `resolved_at` DATETIME
+        );
+        CREATE INDEX IF NOT EXISTS `idx_ops_finding_server_status` ON `ops_finding` (`server_id`, `status`);
+        CREATE INDEX IF NOT EXISTS `idx_ops_finding_rule_server` ON `ops_finding` (`rule_id`, `server_id`);
+    "#;
+
+    fn finding_po(id: &str, server_id: &str, rule_id: &str, status: &str) -> OpsFindingPo {
+        OpsFindingPo {
+            id: id.to_string(),
+            server_id: server_id.to_string(),
+            task_id: Some("task-1".to_string()),
+            rule_id: rule_id.to_string(),
+            category: "security".to_string(),
+            level: "critical".to_string(),
+            title: "存在空密码账户".to_string(),
+            detail: Some("规则说明".to_string()),
+            evidence: Some("testuser".to_string()),
+            status: status.to_string(),
+            first_seen: None,
+            last_seen: None,
+            resolved_at: None,
+        }
+    }
+
+    async fn test_db() -> Arc<DbPool> {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(OPS_FINDING_TABLE_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn test_insert_get_and_filtered() {
+        let db = test_db().await;
+        let mapper = OpsFindingMapperImpl::new(db);
+        mapper.insert(&finding_po("f1", "srv-1", "sec_empty_password", "open")).await.unwrap();
+        mapper.insert(&finding_po("f2", "srv-1", "sec_uid0", "open")).await.unwrap();
+        mapper.insert(&finding_po("f3", "srv-2", "sec_empty_password", "resolved")).await.unwrap();
+
+        let found = mapper.get_by_id("f1").await.unwrap().unwrap();
+        assert_eq!(found.category, "security");
+        assert_eq!(found.status, "open");
+        assert!(found.first_seen.is_some());
+        assert!(found.last_seen.is_some());
+        assert!(found.resolved_at.is_none());
+
+        assert_eq!(mapper.count_filtered(None, None, None).await.unwrap(), 3);
+        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None).await.unwrap(), 2);
+        assert_eq!(mapper.count_filtered(None, Some("open"), None).await.unwrap(), 2);
+        assert_eq!(mapper.count_filtered(Some("srv-1"), Some("open"), Some("security")).await.unwrap(), 2);
+        assert_eq!(mapper.count_filtered(None, None, Some("fault")).await.unwrap(), 0);
+
+        let open = mapper.select_filtered(None, Some("open"), None, 50, 0).await.unwrap();
+        assert_eq!(open.len(), 2);
+        let paged = mapper.select_filtered(None, None, None, 1, 1).await.unwrap();
+        assert_eq!(paged.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_fingerprint_dedup_and_auto_resolve() {
+        let db = test_db().await;
+        let mapper = OpsFindingMapperImpl::new(db);
+        mapper.insert(&finding_po("f1", "srv-1", "sec_empty_password", "open")).await.unwrap();
+        mapper.insert(&finding_po("f2", "srv-1", "sec_uid0", "ignored")).await.unwrap();
+
+        // open 记录 touch 命中（去重），不新增
+        assert_eq!(mapper.touch_open_by_fingerprint("srv-1", "sec_empty_password").await.unwrap(), 1);
+        // ignored 记录也 touch（人工忽略的隐患不因复扫复活）
+        assert_eq!(mapper.touch_open_by_fingerprint("srv-1", "sec_uid0").await.unwrap(), 1);
+        // 其他服务器 / 规则不命中
+        assert_eq!(mapper.touch_open_by_fingerprint("srv-2", "sec_empty_password").await.unwrap(), 0);
+
+        // 规则不再命中 → open 自动恢复；ignored 不受影响
+        assert_eq!(mapper.resolve_open_by_rule("srv-1", "sec_empty_password").await.unwrap(), 1);
+        let f1 = mapper.get_by_id("f1").await.unwrap().unwrap();
+        assert_eq!(f1.status, "resolved");
+        assert!(f1.resolved_at.is_some());
+        let f2 = mapper.get_by_id("f2").await.unwrap().unwrap();
+        assert_eq!(f2.status, "ignored");
+        // 已恢复后 touch 不到（下次命中需重新插入）
+        assert_eq!(mapper.touch_open_by_fingerprint("srv-1", "sec_empty_password").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_update_status() {
+        let db = test_db().await;
+        let mapper = OpsFindingMapperImpl::new(db);
+        mapper.insert(&finding_po("f1", "srv-1", "sec_empty_password", "open")).await.unwrap();
+
+        // 人工忽略
+        mapper.update_status("f1", "ignored").await.unwrap();
+        let f = mapper.get_by_id("f1").await.unwrap().unwrap();
+        assert_eq!(f.status, "ignored");
+        assert!(f.resolved_at.is_none());
+
+        // 人工标记恢复 → 记 resolved_at
+        mapper.update_status("f1", "resolved").await.unwrap();
+        let f = mapper.get_by_id("f1").await.unwrap().unwrap();
+        assert_eq!(f.status, "resolved");
+        assert!(f.resolved_at.is_some());
+
+        // 重新打开 → 清 resolved_at
+        mapper.update_status("f1", "open").await.unwrap();
+        let f = mapper.get_by_id("f1").await.unwrap().unwrap();
+        assert_eq!(f.status, "open");
+        assert!(f.resolved_at.is_none());
+    }
+}

@@ -129,9 +129,10 @@ pub async fn ops_server_delete(
 
     state.ssh_connection_pool.disconnect(&id).await;
     state.ops_server_mapper.delete(&id).await?;
-    // 凭证随 ops_server 行一并删除；关联指标、告警清理（审计日志保留）
+    // 凭证随 ops_server 行一并删除；关联指标、告警、服务基线清理（审计日志保留）
     state.ops_server_metric_mapper.delete_by_server(&id).await?;
     state.ops_alert_mapper.delete_by_server(&id).await?;
+    state.ops_server_service_mapper.delete_by_server(&id).await?;
     Ok(Res::ok(true))
 }
 
@@ -213,6 +214,16 @@ pub async fn ops_alert_list(
         alerts.append(&mut resolved);
     }
     Ok(Res::ok(alerts))
+}
+
+/// 服务/容器状态基线列表（采集器周期刷新；installType 区分 direct 直接安装 / docker / podman）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_service_list(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Res<Vec<crab_storage::OpsServerServicePo>>, AppError> {
+    let rows = state.ops_server_service_mapper.select_by_server(&server_id).await?;
+    Ok(Res::ok(rows))
 }
 
 #[tauri::command(rename_all = "camelCase")]

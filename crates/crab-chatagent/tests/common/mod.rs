@@ -507,114 +507,6 @@ impl EmbeddingProvider for MockEmbeddingProvider {
     }
 }
 
-// ─── MockComputerUseHandler ───────────────────────────────────
-
-pub struct MockComputerUseHandler;
-
-impl ComputerUseHandler for MockComputerUseHandler {
-    fn get_desktop_tree(&self) -> Result<Vec<computer_use::WindowInfo>, String> {
-        Ok(vec![computer_use::WindowInfo {
-            window_id: "window-1".to_string(),
-            title: "Mock Window".to_string(),
-            app_name: "mock-app".to_string(),
-            bounds: computer_use::Rect { x: 0, y: 0, width: 800, height: 600 },
-            focused: true,
-        }])
-    }
-
-    fn get_accessibility_tree(
-        &self,
-        _window_id: &str,
-        _max_depth: Option<i32>,
-    ) -> Result<computer_use::AccessibilityNode, String> {
-        Ok(computer_use::AccessibilityNode {
-            path: "window[0]".to_string(),
-            role: "window".to_string(),
-            name: "Mock Window".to_string(),
-            value: None,
-            description: "mock window".to_string(),
-            bounds: Some(computer_use::Rect { x: 0, y: 0, width: 800, height: 600 }),
-            children: vec![],
-            actions: vec!["focus".to_string()],
-            focused: true,
-            enabled: true,
-        })
-    }
-
-    fn find_elements(
-        &self,
-        _query: &str,
-        _role: Option<&str>,
-        _window_id: Option<&str>,
-    ) -> Result<Vec<computer_use::AccessibilityNode>, String> {
-        Ok(vec![computer_use::AccessibilityNode {
-            path: "window[0]/button[0]".to_string(),
-            role: "button".to_string(),
-            name: "Mock Button".to_string(),
-            value: None,
-            description: "mock button".to_string(),
-            bounds: Some(computer_use::Rect { x: 100, y: 100, width: 80, height: 30 }),
-            children: vec![],
-            actions: vec!["click".to_string()],
-            focused: false,
-            enabled: true,
-        }])
-    }
-
-    fn click_element(&self, _element_path: &str, _offset: Option<(i32, i32)>) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn type_text(&self, _text: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn keyboard_hotkey(&self, _keys: &[String]) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn keyboard_key_press(&self, _key: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn scroll_element(
-        &self,
-        _element_path: &str,
-        _direction: &str,
-        _amount: i32,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn set_element_value(&self, _element_path: &str, _value: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn activate_window(&self, _window_id: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn right_click_element(&self, _element_path: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn double_click_element(&self, _element_path: &str, _offset: Option<(i32, i32)>) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn mouse_move(&self, _x: i32, _y: i32) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn mouse_drag(&self, _from_x: i32, _from_y: i32, _to_x: i32, _to_y: i32) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn screenshot(&self, _window_id: Option<&str>) -> Result<String, String> {
-        Ok("data:image/png;base64,bW9jaw==".to_string())
-    }
-}
-
 // ─── Mock FileBackupHandler ─────────────────────────────────
 
 pub struct MockFileBackupHandler {
@@ -745,7 +637,6 @@ pub fn build_mock_context() -> ToolBuildContext {
         web_fetch_handler: Some(Arc::new(MockWebFetchHandler)),
         embedding_provider: Some(Arc::new(MockEmbeddingProvider)),
         mcp_handler: None,
-        computer_use_handler: None,
         skin_manager: None,
         skin_event_handler: None,
         file_backup_handler: None,

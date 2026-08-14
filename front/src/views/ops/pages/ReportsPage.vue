@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { openPath } from '@tauri-apps/plugin-opener'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import {
     FileBarChart,
     FileSpreadsheet,
@@ -12,22 +13,25 @@ import {
     Flame,
     HeartPulse,
     Calendar,
+    BellRing,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
+import MarkdownContent from '../components/MarkdownContent.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { ReportVo, ReportData } from '@/api/moudels/ops'
 
 const $api = apiList as { ops: typeof opsApi }
 
-type ReportType = 'daily' | 'weekly' | 'monthly'
+type ReportType = 'daily' | 'weekly' | 'monthly' | 'alert'
 const reportType = ref<ReportType>('daily')
 
 const reportTypeMeta: Record<ReportType, { label: string; desc: string }> = {
     daily: { label: '日报', desc: '每日运营概览' },
     weekly: { label: '周报', desc: '近 7 天运营统计' },
     monthly: { label: '月报', desc: '当月运营统计' },
+    alert: { label: '告警分析', desc: '未处理告警分析/处理报告' },
 }
 
 const reports = ref<ReportVo[]>([])
@@ -65,9 +69,27 @@ const genDate = ref('')
 const genLoading = ref(false)
 
 function openGenerate() {
+    // 告警分析报告无需日期，直接后台生成
+    if (reportType.value === 'alert') {
+        generateAlertReport()
+        return
+    }
     const d = new Date()
     genDate.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     genOpen.value = true
+}
+
+/** 告警分析报告：后端返回提示消息，任务后台执行，完成事件到达后刷新列表 */
+async function generateAlertReport() {
+    genLoading.value = true
+    try {
+        const msg = await $api.ops.alertReportGenerate()
+        ElMessage.success(msg || '告警分析报告生成任务已启动')
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    } finally {
+        genLoading.value = false
+    }
 }
 
 async function submitGenerate() {
@@ -127,7 +149,21 @@ const slaSorted = computed(() =>
     [...(data.value?.sla ?? [])].sort((a, b) => a.availability - b.availability)
 )
 
-onMounted(() => loadList())
+/** 告警分析报告（type='alert'）统计摘要与模式文案 */
+const alertSummary = computed(() => data.value?.summary ?? null)
+const alertModeLabel = computed(() => (data.value?.mode === 'auto' ? '自动处理' : '仅分析'))
+
+let unlistenReportGenerated: UnlistenFn | undefined
+onMounted(async () => {
+    await loadList()
+    // 告警分析报告后台生成完成后刷新列表
+    unlistenReportGenerated = await listen('ops_alert_report_generated', () => {
+        loadList().catch(() => {})
+    })
+})
+onUnmounted(() => {
+    unlistenReportGenerated?.()
+})
 watch(reportType, () => loadList())
 
 function fmtPct(n: number): string {
@@ -147,9 +183,9 @@ function fmtPct(n: number): string {
           <RefreshCw :size="14" />
           刷新
         </button>
-        <button class="ops-btn-primary header-btn" @click="openGenerate">
+        <button class="ops-btn-primary header-btn" :disabled="genLoading" @click="openGenerate">
           <Plus :size="14" />
-          生成报表
+          {{ genLoading && reportType === 'alert' ? '生成中…' : '生成报表' }}
         </button>
       </template>
     </PageHeader>
@@ -209,6 +245,7 @@ function fmtPct(n: number): string {
               <span class="ops-mono-tag ops-text-faint">{{ activeReport.periodStart }} ~ {{ activeReport.periodEnd }}</span>
             </div>
             <button
+              v-if="activeReport.type !== 'alert'"
               class="ops-btn-primary header-btn"
               :disabled="exporting"
               @click="exportExcel(activeReport)"
@@ -220,8 +257,22 @@ function fmtPct(n: number): string {
 
           <div v-if="!data" class="empty-row">报表数据为空</div>
           <div v-else class="report-detail-body">
+            <!-- 告警分析报告内容 -->
+            <section v-if="activeReport.type === 'alert' && data.content" class="detail-section">
+              <div class="ops-mono-tag detail-section-label">
+                <BellRing :size="13" />
+                报告内容
+              </div>
+              <div v-if="alertSummary" class="ops-mono-tag alert-summary">
+                共 {{ alertSummary.total }} 条，已处理 {{ alertSummary.handled }} / 重复跳过 {{ alertSummary.skipped }} / 失败 {{ alertSummary.failed }}，模式：{{ alertModeLabel }}
+              </div>
+              <div class="alert-report-body">
+                <MarkdownContent :markdown="data.content" />
+              </div>
+            </section>
+
             <!-- 概览 -->
-            <section class="detail-section">
+            <section v-if="data.overview" class="detail-section">
               <div class="ops-mono-tag detail-section-label">
                 <Gauge :size="13" />
                 运营概览
@@ -552,6 +603,18 @@ function fmtPct(n: number): string {
   font-size: 13px;
   font-weight: 600;
   color: var(--app-text);
+}
+
+.alert-summary {
+  color: var(--app-text-secondary);
+  line-height: 1.6;
+}
+
+.alert-report-body {
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-bg-muted);
+  padding: 16px;
 }
 
 .overview-grid {

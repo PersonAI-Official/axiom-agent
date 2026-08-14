@@ -108,6 +108,25 @@ pub async fn ops_report_generate(
     Ok(Res::ok(po.into()))
 }
 
+/// 手动触发告警分析处理报告（后台执行；完成生成 ops_report(type='alert') 并推送
+/// `ops_alert_report_generated` 事件，前端据此自动刷新报表列表）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_alert_report_generate(
+    state: State<'_, AppState>,
+) -> Result<Res<String>, AppError> {
+    let engine = state.ops_alert_report_engine.clone();
+    tauri::async_runtime::spawn(async move {
+        match engine.run_job().await {
+            Ok(Some(po)) => {
+                tracing::info!(report_id = %po.id, "[ops] 手动触发告警分析处理报告完成")
+            }
+            Ok(None) => tracing::info!("[ops] 手动触发告警分析处理：无待处理告警"),
+            Err(e) => tracing::warn!(error = %e, "[ops] 手动触发告警分析处理失败"),
+        }
+    });
+    Ok(Res::ok("告警分析处理任务已启动，完成后报表列表自动刷新".to_string()))
+}
+
 /// 导出报表为 Excel 文件，返回文件路径（前端调用系统打开）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_report_export_excel(

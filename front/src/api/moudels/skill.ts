@@ -25,6 +25,24 @@ export interface SkillDetail {
     updateTime?: string
 }
 
+export interface RemoteSkillItem {
+    id: string
+    skillName: string
+    description?: string
+    tags?: string
+    sourceType?: string
+    sourceGitUrl?: string
+    downloadCount?: number
+    installed?: boolean
+}
+
+export interface RemoteSkillPage {
+    records: RemoteSkillItem[]
+    total: number
+    page: number
+    size: number
+}
+
 const skill = {
     page(params: { keyword?: string; page?: number; size?: number } = {}) {
         return invokeCommand<SkillPage>('page_skills', params)
@@ -37,6 +55,12 @@ const skill = {
     },
     remove(id: string) {
         return invokeCommand<void>('delete_skill', { id })
+    },
+    searchRemote(params: { keyword?: string; page?: number; size?: number } = {}) {
+        return invokeCommand<RemoteSkillPage>('search_remote_skills', params)
+    },
+    installRemote(skillId: string) {
+        return invokeCommand<string>('install_remote_skill', { skillId })
     },
 }
 

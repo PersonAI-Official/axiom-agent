@@ -500,8 +500,17 @@ fn parse_hhmm(s: &str) -> Option<chrono::NaiveTime> {
     chrono::NaiveTime::parse_from_str(s, "%H:%M").ok()
 }
 
-/// 从告警消息中提取指标关键字（用于同指标抑制判定）
+/// 从告警消息中提取指标关键字（用于同指标抑制判定）；
+/// 服务告警提取到「服务 {name}」粒度，避免不同服务互相抑制
 fn extract_metric_keyword(message: &str) -> String {
+    if let Some(rest) = message
+        .strip_prefix("服务 ")
+        .or_else(|| message.strip_prefix("容器 "))
+    {
+        if let Some(end) = rest.find(char::is_whitespace) {
+            return message[..message.len() - rest.len() + end].to_string();
+        }
+    }
     // 常见指标关键字：CPU / 内存 / 磁盘 / 网络 / 主机失联
     let indicators = ["CPU 使用率", "内存使用率", "磁盘使用率", "网络", "主机失联", "服务"];
     for ind in &indicators {
@@ -552,6 +561,11 @@ mod tests {
         assert_eq!(extract_metric_keyword("内存使用率 91% 超过阈值"), "内存使用率");
         assert_eq!(extract_metric_keyword("磁盘使用率 88%"), "磁盘使用率");
         assert_eq!(extract_metric_keyword("主机失联"), "主机失联");
+        // 服务告警提取到具体服务名，避免不同服务互相抑制
+        assert_eq!(
+            extract_metric_keyword("服务 nginx.service 已停止（此前为 running）"),
+            "服务 nginx.service"
+        );
         // 兜底
         let kw = extract_metric_keyword("自定义异常消息");
         assert_eq!(kw, "自定义异常消息");

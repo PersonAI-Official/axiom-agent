@@ -37,6 +37,12 @@ export const mockConfigList = [
     { id: '37', configKey: 'opsAnalyzeDebounceMin', configValue: '30' },
     { id: '38', configKey: 'opsAnalyzeConcurrency', configValue: '2' },
     { id: '39', configKey: 'soulContent', configValue: '' },
+    { id: '45', configKey: 'opsAggregateHourlyIntervalSec', configValue: '3600' },
+    { id: '46', configKey: 'opsAggregateDailyIntervalSec', configValue: '86400' },
+    { id: '47', configKey: 'opsPredictionIntervalSec', configValue: '86400' },
+    { id: '48', configKey: 'opsReportDailyTime', configValue: '00:05' },
+    { id: '49', configKey: 'opsReportWeeklyTime', configValue: '00:10' },
+    { id: '50', configKey: 'opsReportMonthlyTime', configValue: '00:15' },
 ]
 
 export const mockChatModels = [

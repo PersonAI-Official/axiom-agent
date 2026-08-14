@@ -169,9 +169,10 @@ async fn drive_ops_chat(
     }
 
     // 脚本/文件工具仅允许操作当前 quest 绑定的服务器：
-    // 交互式会话（operator='agent'）注入白名单（空集表示未绑定，全部拒绝）；
+    // 交互式会话（operator='agent'）与告警分析处理会话（operator='agent-report'）注入白名单
+    // （空集表示未绑定，全部拒绝；agent-report 在创建会话时已绑定告警所属服务器）；
     // 自动排查 / 定时巡检（operator='agent-auto'/'agent-cron'）豁免（其 quest 可能无绑定服务器）。
-    let allowed = if operator == "agent" {
+    let allowed = if operator == "agent" || operator == "agent-report" {
         Some(
             session
                 .server_ids
@@ -218,7 +219,9 @@ async fn drive_ops_chat(
 /// 驱动运维智能体完成一次任务（阶段 5 告警联动排查、阶段 6 定时巡检复用）
 ///
 /// - `quest_id`：会话 ID；若 `ops_chat_session` 无此记录则同时创建 quest_info + 绑定（标题取 `title`）
-/// - `operator`：审计操作人，自动排查传 'agent-auto'，定时巡检传 'agent-cron'
+/// - `operator`：审计操作人，自动排查传 'agent-auto'，定时巡检传 'agent-cron'，告警分析处理传 'agent-report'
+/// - `server_ids`：创建会话时绑定的服务器 ID 列表（逗号分隔，无绑定传空串）；
+///   'agent-report' 会话会以此作为白名单，智能体仅能操作/看到绑定的服务器
 pub(crate) async fn run_ops_agent_quest(
     app: tauri::AppHandle,
     state: &AppState,
@@ -226,6 +229,7 @@ pub(crate) async fn run_ops_agent_quest(
     title: String,
     content: String,
     operator: &str,
+    server_ids: String,
 ) -> Result<(), String> {
     let exists = state
         .ops_chat_session_mapper
@@ -250,7 +254,7 @@ pub(crate) async fn run_ops_agent_quest(
             .insert(&crab_storage::OpsChatSessionPo {
                 id: quest_id.clone(),
                 title,
-                server_ids: String::new(),
+                server_ids,
                 archived: false,
                 is_favorite: false,
                 create_time: Some(now.clone()),

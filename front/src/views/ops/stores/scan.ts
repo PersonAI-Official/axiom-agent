@@ -1,0 +1,180 @@
+import { defineStore } from 'pinia'
+import { ref, computed, watch } from 'vue'
+import apiList from '@/api/apiList'
+import type opsScanApi from '@/api/moudels/opsScan'
+import type { ScanRuleVo, ScanTaskVo, ScanTaskSavePayload, FindingVo } from '@/api/moudels/opsScan'
+import { parseMetricTime } from './servers'
+
+const $api = apiList as { opsScan: typeof opsScanApi }
+
+export type ScanCategory = 'fault' | 'anomaly' | 'security'
+export type FindingStatus = 'open' | 'resolved' | 'ignored'
+
+export interface ScanTask extends Omit<ScanTaskVo, 'lastRunAt'> {
+    /** 上次运行时间（ms 时间戳，由 UTC 字符串解析） */
+    lastRunAt?: number
+}
+
+export interface Finding extends Omit<FindingVo, 'firstSeen' | 'lastSeen' | 'resolvedAt'> {
+    firstSeen?: number
+    lastSeen?: number
+    resolvedAt?: number
+}
+
+// 自动扫描：规则目录 / 扫描任务 / 隐患列表（隐患走服务端过滤 + 分页）
+export const useOpsScanStore = defineStore('opsScan', () => {
+    // ─── 规则 ───
+    const rules = ref<ScanRuleVo[]>([])
+    const rulesLoading = ref(false)
+    const ruleCategory = ref<ScanCategory | null>(null)
+
+    const filteredRules = computed(() =>
+        rules.value.filter((r) => !ruleCategory.value || r.category === ruleCategory.value)
+    )
+
+    async function loadRules() {
+        rulesLoading.value = true
+        try {
+            rules.value = await $api.opsScan.scanRuleList()
+        } finally {
+            rulesLoading.value = false
+        }
+    }
+
+    async function setRuleEnabled(ruleId: string, enabled: boolean) {
+        await $api.opsScan.scanRuleSetEnabled(ruleId, enabled)
+        const rule = rules.value.find((r) => r.id === ruleId)
+        if (rule) rule.enabled = enabled
+    }
+
+    // ─── 任务 ───
+    const tasks = ref<ScanTask[]>([])
+    const tasksLoading = ref(false)
+    /** 正在执行「立即扫描」的任务 id 集合（scanTaskRun 同步等待扫描完成） */
+    const runningIds = ref<string[]>([])
+
+    async function loadTasks() {
+        tasksLoading.value = true
+        try {
+            const list = await $api.opsScan.scanTaskList()
+            tasks.value = list.map((t) => ({
+                ...t,
+                lastRunAt: t.lastRunAt ? parseMetricTime(t.lastRunAt) : undefined,
+            }))
+        } finally {
+            tasksLoading.value = false
+        }
+    }
+
+    async function saveTask(req: ScanTaskSavePayload) {
+        await $api.opsScan.scanTaskSave(req)
+        await loadTasks()
+    }
+
+    async function toggleTask(task: ScanTask, enabled: boolean) {
+        await $api.opsScan.scanTaskSave({
+            id: task.id,
+            name: task.name,
+            serverScope: task.serverScope,
+            ruleIds: task.ruleIds,
+            intervalSecs: task.intervalSecs,
+            enabled,
+        })
+        task.enabled = enabled
+    }
+
+    async function removeTask(id: string) {
+        await $api.opsScan.scanTaskDelete(id)
+        tasks.value = tasks.value.filter((t) => t.id !== id)
+    }
+
+    async function runTask(id: string) {
+        if (runningIds.value.includes(id)) return
+        runningIds.value = [...runningIds.value, id]
+        try {
+            await $api.opsScan.scanTaskRun(id)
+            await loadTasks()
+            await loadFindings()
+        } finally {
+            runningIds.value = runningIds.value.filter((x) => x !== id)
+        }
+    }
+
+    // ─── 隐患 ───
+    const findings = ref<Finding[]>([])
+    const findingsTotal = ref(0)
+    const findingsLoading = ref(false)
+    const findingStatus = ref<FindingStatus | null>(null)
+    const findingCategory = ref<ScanCategory | null>(null)
+    const findingServerId = ref('')
+    const findingPage = ref(1)
+    const findingPageSize = ref(10)
+
+    async function loadFindings() {
+        findingsLoading.value = true
+        try {
+            const page = await $api.opsScan.findingList({
+                serverId: findingServerId.value.trim() || undefined,
+                status: findingStatus.value || undefined,
+                category: findingCategory.value || undefined,
+                page: findingPage.value,
+                pageSize: findingPageSize.value,
+            })
+            findings.value = page.list.map((f) => ({
+                ...f,
+                firstSeen: f.firstSeen ? parseMetricTime(f.firstSeen) : undefined,
+                lastSeen: f.lastSeen ? parseMetricTime(f.lastSeen) : undefined,
+                resolvedAt: f.resolvedAt ? parseMetricTime(f.resolvedAt) : undefined,
+            }))
+            findingsTotal.value = page.total
+        } finally {
+            findingsLoading.value = false
+        }
+    }
+
+    async function setFindingStatus(id: string, status: FindingStatus) {
+        await $api.opsScan.findingUpdateStatus(id, status)
+        await loadFindings()
+    }
+
+    // 过滤条件变更时回到第一页并重新查询
+    watch([findingStatus, findingCategory, findingServerId], () => {
+        findingPage.value = 1
+        loadFindings().catch(() => {})
+    })
+    watch([findingPage, findingPageSize], () => {
+        loadFindings().catch(() => {})
+    })
+
+    async function init() {
+        await Promise.all([loadRules(), loadTasks(), loadFindings()])
+    }
+
+    return {
+        rules,
+        rulesLoading,
+        ruleCategory,
+        filteredRules,
+        loadRules,
+        setRuleEnabled,
+        tasks,
+        tasksLoading,
+        runningIds,
+        loadTasks,
+        saveTask,
+        toggleTask,
+        removeTask,
+        runTask,
+        findings,
+        findingsTotal,
+        findingsLoading,
+        findingStatus,
+        findingCategory,
+        findingServerId,
+        findingPage,
+        findingPageSize,
+        loadFindings,
+        setFindingStatus,
+        init,
+    }
+})

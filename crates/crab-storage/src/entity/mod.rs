@@ -367,6 +367,8 @@ pub struct OpsAlertPo {
     pub message: String,
     pub resolved: i64,
     pub analyze_status: String,
+    /// 定时报表处理状态：pending / handling / handled / failed / duplicate_skipped
+    pub handle_status: String,
     pub analysis: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
@@ -554,4 +556,77 @@ pub struct OpsServerStatusLogPo {
     pub from_status: String,
     pub to_status: String,
     pub change_time: Option<String>,
+}
+
+// ─── Table: ops_server_service ───────────────────────────────
+
+/// 运行软件/服务状态基线 PO（采集器周期对比，发现挂掉/异常/频繁变更）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsServerServicePo {
+    pub id: String,
+    pub server_id: String,
+    /// 服务名/容器名（systemd unit，如 nginx.service；容器如 my-app）
+    pub name: String,
+    /// 安装类型：direct 直接安装 / docker / podman
+    pub install_type: String,
+    /// running / failed / stopped
+    pub status: String,
+    /// 原始状态文案（active running / Up 2 hours / Exited (0) ...）
+    pub status_text: String,
+    /// 首次采集发现时间
+    pub first_seen_at: Option<String>,
+    /// 最近采集发现时间
+    pub last_seen_at: Option<String>,
+    /// 最近状态变更时间
+    pub last_change_at: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+
+// ─── Table: ops_scan_task ────────────────────────────────────
+
+/// 自动扫描任务 PO（§3.2）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsScanTaskPo {
+    pub id: String,
+    pub name: String,
+    /// 目标范围："all" 或逗号分隔 server_id 列表
+    pub server_scope: String,
+    /// 启用的规则 id 列表（逗号分隔，空串 = 全部内置规则）
+    pub rule_ids: String,
+    pub interval_secs: i64,
+    pub enabled: i64,
+    pub last_run_at: Option<String>,
+    /// 最近一次执行结果：ok / partial
+    pub last_status: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+// ─── Table: ops_finding ──────────────────────────────────────
+
+/// 统一隐患记录 PO（扫描规则命中落库，§3.2）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsFindingPo {
+    pub id: String,
+    pub server_id: String,
+    pub task_id: Option<String>,
+    pub rule_id: String,
+    /// security / fault / anomaly
+    pub category: String,
+    /// info / warning / critical
+    pub level: String,
+    pub title: String,
+    pub detail: Option<String>,
+    /// 命中证据（规则命令原始输出，截断存储）
+    pub evidence: Option<String>,
+    /// open / resolved / ignored
+    pub status: String,
+    pub first_seen: Option<String>,
+    pub last_seen: Option<String>,
+    pub resolved_at: Option<String>,
 }

@@ -149,6 +149,22 @@ async function updateNotifyChannels(channelIds: string[]) {
               <span class="ops-dot" :class="svc.status === 'running' ? 'ops-dot--ok ops-animate-breathe' : 'ops-dot--danger'" />
             </div>
           </div>
+          <div v-if="!detail.services.length" class="ops-mono-tag ops-text-faint">暂无采集数据（等待下一轮采集）</div>
+        </div>
+      </div>
+
+      <!-- 容器 -->
+      <div v-if="detail && detail.containers.length" class="ops-card detail-card">
+        <div class="ops-mono-tag detail-section-label">容器</div>
+        <div class="service-stack">
+          <div v-for="c in detail.containers" :key="c.runtime + ':' + c.name" class="service-row">
+            <span class="ops-mono service-name">{{ c.name }}</span>
+            <div class="service-right">
+              <span class="ops-mono-tag ops-text-faint">{{ c.runtime }}</span>
+              <span class="ops-mono service-uptime">{{ c.statusText }}</span>
+              <span class="ops-dot" :class="c.status === 'running' ? 'ops-dot--ok ops-animate-breathe' : 'ops-dot--danger'" />
+            </div>
+          </div>
         </div>
       </div>
 

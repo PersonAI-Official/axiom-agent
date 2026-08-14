@@ -236,6 +236,7 @@ impl OpsAlertAnalyzer {
             title,
             content,
             "agent-auto",
+            alert.server_id.clone(),
         )
         .await?;
 
@@ -279,11 +280,21 @@ impl OpsAlertAnalyzer {
     }
 }
 
-/// 从告警文案提取指标关键字（防抖 LIKE 匹配键），未知类型回退整条文案
-fn extract_keyword(message: &str) -> &str {
+/// 从告警文案提取指标关键字（防抖 LIKE 匹配键），未知类型回退整条文案；
+/// 服务/容器告警文案形如「服务 {name} ……」「容器 {name} ……」，提取「服务 {name}」/「容器 {name}」作为关键字
+/// （pub(crate)：定时告警分析处理报表 ops_alert_report 复用）
+pub(crate) fn extract_keyword(message: &str) -> &str {
     for keyword in KNOWN_KEYWORDS {
         if message.contains(keyword) {
             return keyword;
+        }
+    }
+    if let Some(rest) = message
+        .strip_prefix("服务 ")
+        .or_else(|| message.strip_prefix("容器 "))
+    {
+        if let Some(end) = rest.find(char::is_whitespace) {
+            return &message[..message.len() - rest.len() + end];
         }
     }
     message.trim()
@@ -294,10 +305,12 @@ fn debounce_should_skip(recent_count: i64) -> bool {
     recent_count > 1
 }
 
-/// 排查会话标题：失联走独立文案，其余「[自动排查] {server} {指标}超阈值」
+/// 排查会话标题：失联走独立文案，服务告警走「{keyword}告警」，其余「[自动排查] {server} {指标}超阈值」
 fn build_quest_title(server_name: &str, keyword: &str) -> String {
     if keyword == LOST_KEYWORD {
         format!("[自动排查] {server_name} 主机失联")
+    } else if keyword.starts_with("服务 ") || keyword.starts_with("容器 ") {
+        format!("[自动排查] {server_name} {keyword}告警")
     } else {
         format!("[自动排查] {server_name} {keyword}超阈值")
     }
@@ -384,7 +397,8 @@ fn build_analysis_content(
 }
 
 /// 从 quest 事件记录（create_time DESC）提取最后一条主智能体文本消息的完整内容
-fn extract_last_assistant_text(events: &[EventRecordPo]) -> Option<String> {
+/// （pub(crate)：定时告警分析处理报表 ops_alert_report 复用）
+pub(crate) fn extract_last_assistant_text(events: &[EventRecordPo]) -> Option<String> {
     let mut target_message_id: Option<String> = None;
     let mut chunks: Vec<String> = Vec::new();
     for record in events {
@@ -439,6 +453,7 @@ mod tests {
             message: message.to_string(),
             resolved: 0,
             analyze_status: "pending".to_string(),
+            handle_status: "pending".to_string(),
             analysis: None,
             create_time: Some("2026-07-29 10:30:00".to_string()),
             update_time: None,
@@ -488,6 +503,10 @@ mod tests {
         assert_eq!(extract_keyword("内存使用率 91% 超过阈值 85%"), "内存使用率");
         assert_eq!(extract_keyword("磁盘使用率 88% 超过阈值 85%"), "磁盘使用率");
         assert_eq!(extract_keyword("主机失联，健康检查连续失败 3 次"), LOST_KEYWORD);
+        assert_eq!(
+            extract_keyword("服务 nginx.service 已停止（此前为 running，当前进程已消失）"),
+            "服务 nginx.service"
+        );
         assert_eq!(extract_keyword("  未知告警类型 "), "未知告警类型");
     }
 
@@ -509,6 +528,10 @@ mod tests {
         assert_eq!(
             build_quest_title("prod-web-01", LOST_KEYWORD),
             "[自动排查] prod-web-01 主机失联"
+        );
+        assert_eq!(
+            build_quest_title("prod-web-01", "服务 nginx.service"),
+            "[自动排查] prod-web-01 服务 nginx.service告警"
         );
     }
 

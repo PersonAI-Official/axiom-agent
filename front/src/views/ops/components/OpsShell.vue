@@ -4,6 +4,7 @@ import {
     LayoutDashboard,
     Server,
     CalendarClock,
+    ScanSearch,
     Archive,
     ScrollText,
     BarChart3,
@@ -73,6 +74,7 @@ const mainMenuItems = [
     { key: 'dashboard', label: '运维仪表盘', icon: LayoutDashboard },
     { key: 'servers', label: '服务器管理', icon: Server },
     { key: 'schedule', label: '自动化', icon: CalendarClock },
+    { key: 'scan', label: '自动扫描', icon: ScanSearch },
     { key: 'skillTools', label: '技能与工具', icon: Sparkles },
 ]
 

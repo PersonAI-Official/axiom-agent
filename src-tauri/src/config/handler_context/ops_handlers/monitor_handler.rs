@@ -172,6 +172,7 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
             message: message.to_string(),
             resolved: 0,
             analyze_status: "pending".to_string(),
+            handle_status: "pending".to_string(),
             analysis: None,
             create_time: None,
             update_time: None,

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, Trash2, Sparkles } from 'lucide-vue-next'
+import { Search, Trash2, Sparkles, Download } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
+import RemoteSkillDialog from '../components/RemoteSkillDialog.vue'
 import skillApi from '@/api/moudels/skill'
 import type { SkillListItem } from '@/api/moudels/skill'
 
@@ -13,6 +14,7 @@ const keyword = ref('')
 const page = ref(1)
 const size = ref(20)
 const loading = ref(false)
+const remoteDialogVisible = ref(false)
 
 async function loadList() {
     loading.value = true
@@ -34,6 +36,15 @@ async function loadList() {
 function handleSearch() {
     page.value = 1
     loadList()
+}
+
+function openRemoteDialog() {
+    remoteDialogVisible.value = true
+}
+
+async function handleRemoteInstalled() {
+    // 远程安装成功后刷新本地列表
+    await loadList()
 }
 
 async function removeSkill(s: SkillListItem) {
@@ -91,41 +102,34 @@ onMounted(() => {
         <Search :size="14" />
         搜索
       </button>
+      <button class="ops-btn-ghost header-btn" @click="openRemoteDialog">
+        <Download :size="14" />
+        远程技能
+      </button>
     </div>
 
-    <!-- 技能表格 -->
-    <div class="ops-card table-card">
-      <table class="skill-table">
-        <thead>
-          <tr>
-            <th class="ops-mono-tag">技能名称</th>
-            <th class="ops-mono-tag">描述</th>
-            <th class="ops-mono-tag">创建时间</th>
-            <th class="ops-mono-tag">更新时间</th>
-            <th class="ops-mono-tag th-right">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="s in skills" :key="s.id" class="skill-row">
-            <td>
-              <div class="name-cell">
-                <Sparkles :size="14" class="ops-tone-accent" />
-                <span class="skill-name">{{ s.name }}</span>
-              </div>
-            </td>
-            <td class="desc-cell">
-              <span class="desc-text">{{ s.description || '—' }}</span>
-            </td>
-            <td class="ops-mono cell-nowrap cell-soft">{{ s.createTime || '—' }}</td>
-            <td class="ops-mono cell-nowrap cell-soft">{{ s.updateTime || '—' }}</td>
-            <td class="td-right">
-              <button class="icon-btn icon-btn--danger" title="删除" @click="removeSkill(s)">
-                <Trash2 :size="14" />
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <RemoteSkillDialog v-model="remoteDialogVisible" @installed="handleRemoteInstalled" />
+
+    <!-- 技能卡片 -->
+    <div class="ops-card card-panel">
+      <div class="card-list">
+        <div v-for="s in skills" :key="s.id" class="skill-card">
+          <div class="card-main">
+            <div class="name-cell">
+              <Sparkles :size="14" class="ops-tone-accent" />
+              <span class="skill-name">{{ s.name }}</span>
+            </div>
+            <div class="desc-text" :title="s.description || ''">{{ s.description || '暂无描述' }}</div>
+          </div>
+          <div class="card-meta ops-mono">
+            <span class="meta-item"><span class="meta-label">创建</span>{{ s.createTime || '—' }}</span>
+            <span class="meta-item"><span class="meta-label">更新</span>{{ s.updateTime || '—' }}</span>
+          </div>
+          <button class="icon-btn icon-btn--danger" title="删除" @click="removeSkill(s)">
+            <Trash2 :size="14" />
+          </button>
+        </div>
+      </div>
       <div v-if="!skills.length && !loading" class="empty-row">
         {{ keyword ? '无匹配的技能' : '暂无技能' }}
       </div>
@@ -188,83 +192,79 @@ onMounted(() => {
   font-size: 14px;
 }
 
-.table-card {
+.card-panel {
   overflow: hidden;
 }
 
-.skill-table {
-  width: 100%;
-  font-size: 14px;
-  border-collapse: collapse;
-
-  th {
-    border-bottom: 1px solid var(--app-line-dark);
-    padding: 12px 16px;
-    text-align: left;
-    font-weight: 500;
-    color: var(--app-text-secondary);
-  white-space: nowrap;
-  }
-
-  td {
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--app-line);
-    vertical-align: middle;
-  }
-
-  tbody tr:last-child td {
-    border-bottom: none;
-  }
+.card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
 }
 
-.th-right {
-  text-align: right !important;
-}
-
-.td-right {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.skill-row {
-  transition: background 0.2s;
+.skill-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius-sm);
+  transition: border-color 0.2s, background 0.2s;
 
   &:hover {
+    border-color: rgba(var(--app-accent-rgb), 0.4);
     background: var(--app-bg-hover);
   }
+}
+
+.card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-meta {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--app-text-soft);
+}
+
+.meta-item {
+  white-space: nowrap;
+}
+
+.meta-label {
+  color: var(--app-text-tertiary);
+  margin-right: 6px;
 }
 
 .name-cell {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .skill-name {
   font-size: 14px;
   color: var(--app-text);
   font-weight: 500;
-}
-
-.desc-cell {
-  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .desc-text {
-  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
-  color: var(--app-text-soft);
-}
-
-.cell-nowrap {
-  white-space: nowrap;
-}
-
-.cell-soft {
-  font-size: 12px;
   color: var(--app-text-soft);
 }
 

@@ -41,9 +41,27 @@ export interface OpsRefreshResult {
     error?: string
 }
 
-/** 指标采样点（与后端 OpsServerMetricPo serde camelCase 一致） */
-export interface OpsMetricPoint {
+/** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */
+export interface OpsServerService {
     id: string
+    serverId: string
+    /** 服务名/容器名 */
+    name: string
+    /** 安装类型：direct 直接安装 / docker / podman */
+    installType: string
+    /** running / failed / stopped */
+    status: string
+    /** 原始状态文案（active running / Up 2 hours / Exited (0) ...） */
+    statusText: string
+    firstSeenAt?: string
+    lastSeenAt?: string
+    lastChangeAt?: string
+    createTime?: string
+    updateTime?: string
+}
+
+/** 指标采样点（与后端 OpsServerMetricPo serde camelCase 一致） */
+export interface OpsMetricPoint {    id: string
     serverId: string
     /** CPU 使用率 % */
     cpu: number
@@ -296,6 +314,15 @@ export interface ReportData {
         healthScore: number
         alertCount: number
     }>
+    /** 告警分析报告（type='alert'）正文与统计 */
+    content?: string
+    mode?: 'auto' | 'analyze'
+    summary?: {
+        total: number
+        handled: number
+        skipped: number
+        failed: number
+    }
 }
 
 /** 指标序列点（小时/日聚合） */
@@ -455,6 +482,10 @@ const ops = {
     metricLatest() {
         return invokeCommand<OpsMetricPoint[]>('ops_metric_latest')
     },
+    /** 服务/容器状态基线列表（采集器周期刷新） */
+    serviceList(serverId: string) {
+        return invokeCommand<OpsServerService[]>('ops_service_list', { serverId })
+    },
     /** 告警列表（未恢复优先） */
     alertList(serverId?: string, includeResolved?: boolean) {
         return invokeCommand<OpsAlert[]>('ops_alert_list', { serverId, includeResolved })
@@ -597,6 +628,10 @@ const ops = {
     },
     async reportExportExcel(id: string) {
         return invokeCommand<string>('ops_report_export_excel', { id })
+    },
+    /** 告警分析报告：后台生成，完成后通过 ops_alert_report_generated 事件通知 */
+    async alertReportGenerate() {
+        return invokeCommand<string>('ops_alert_report_generate')
     },
     // ─── 预测分析（Sprint 2）───
     async metricDailySeries(serverId: string, metric: string, fromDay: string, toDay: string) {

@@ -41,6 +41,14 @@ export default [
                 }
             },
             {
+                path: 'scan',
+                name: 'ops-scan',
+                component: () => import('@/views/ops/pages/ScanPage.vue'),
+                meta: {
+                    title: '自动扫描'
+                }
+            },
+            {
                 path: 'backup',
                 name: 'ops-backup',
                 component: () => import('@/views/ops/pages/BackupPage.vue'),

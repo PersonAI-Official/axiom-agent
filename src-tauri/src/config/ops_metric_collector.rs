@@ -1,6 +1,7 @@
 //! 运维指标采集定时任务（服务器运维模式 §4.2）
 //!
-//! tokio interval 周期采集（默认 60s，`system_config` 的 `opsCollectIntervalSec` 可配），
+//! 周期采集（默认 60s，`system_config` 的 `opsCollectIntervalSec` 可配，每轮循环重读、
+//! 修改后即时生效无需重启），
 //! 对 `status != 'offline'` 的服务器并发采样（信号量上限 8），一次 SSH exec 顺序执行
 //! 全部只读采样命令（`@@XXX@@` 标记分段），解析文本后写入 `ops_server_metric`。
 //!
@@ -8,6 +9,12 @@
 //! 同服务器同指标已有未恢复告警时只 touch 刷 `update_time`，指标回落自动 resolve。
 //! 连续 3 次采样失败 → `status = 'offline'` + critical「主机失联」告警；恢复连通自动恢复。
 //! 「新插入」告警触发 OpsAlertAnalyzer 自动排查（§4.3，touch 刷新旧告警不触发）。
+//!
+//! 服务/容器监控：同次 SSH exec 附带采集 systemd 服务（running/failed）与
+//! docker / podman 容器（`ps -a`），与 `ops_server_service` 基线对比（install_type 区分
+//! direct/docker/podman）——此前 running 的对象停止或消失 → critical「已停止」；
+//! 状态变为 failed → critical「状态异常」；窗口内状态频繁翻转 → warning「状态频繁变更」；
+//! 恢复 running 自动 resolve 该对象的全部未恢复告警。无 systemd/容器运行时分别跳过。
 //!
 //! TODO(阶段 4)：采集脚本执行前需过 OpsCommandRiskJudge 风险判定（§4.2 末尾），
 //! 待阶段 4 风险判定器就绪后接入，预期评级为「无风险」。
@@ -18,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use crab_storage::{
     OpsAlertMapper, OpsAlertPo, OpsServerMapper, OpsServerMetricMapper, OpsServerMetricPo,
-    OpsServerPo, SystemConfigMapper,
+    OpsServerPo, OpsServerServiceMapper, OpsServerServicePo, SystemConfigMapper,
 };
 use tokio::sync::{Mutex, Semaphore};
 
@@ -40,12 +47,22 @@ const MEMORY_THRESHOLD: f64 = 85.0;
 /// 磁盘告警阈值 %
 const DISK_THRESHOLD: f64 = 85.0;
 
+/// 服务状态频繁变更默认窗口（分钟）
+const FLAP_WINDOW_MIN: i64 = 10;
+/// 服务状态频繁变更默认次数阈值（窗口内变更次数达到即告警）
+const FLAP_COUNT: u32 = 4;
+
 /// 采样命令：一次 exec 顺序执行，@@标记@@ 分段
+/// SVC/DOCKER/PODMAN 段放在 LOAD 前：无 systemd/docker/podman 的主机对应命令失败
+/// 也不影响整体 exit_code（由最后的 cat /proc/loadavg 决定）
 const COLLECT_COMMAND: &str = concat!(
     "echo '@@CPU@@'; top -bn1 | grep 'Cpu(s)'; ",
     "echo '@@MEM@@'; free -m; ",
     "echo '@@DISK@@'; df -h /; ",
     "echo '@@NET@@'; cat /proc/net/dev; ",
+    "echo '@@SVC@@'; (systemctl list-units --type=service --state=running,failed --no-legend --no-pager --plain 2>/dev/null || echo '__NO_SYSTEMD__'); ",
+    "echo '@@DOCKER@@'; (docker ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null || echo '__NO_DOCKER__'); ",
+    "echo '@@PODMAN@@'; (podman ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null || echo '__NO_PODMAN__'); ",
     "echo '@@LOAD@@'; cat /proc/loadavg",
 );
 
@@ -75,6 +92,7 @@ pub struct OpsMetricCollector {
     ops_server_mapper: Arc<dyn OpsServerMapper>,
     ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
     ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+    ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
     system_config_mapper: Arc<dyn SystemConfigMapper>,
     /// 告警联动排查器（§4.3）：新插入告警时 tokio::spawn 触发，不阻塞采集循环
     ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
@@ -82,6 +100,8 @@ pub struct OpsMetricCollector {
     fail_counts: Mutex<HashMap<String, u32>>,
     /// 上次网络计数（server_id -> (rx_bytes, tx_bytes, 采样时刻)），用于差值算速率
     prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
+    /// 服务状态变更时间戳（"serverId:service" -> 窗口内变更时刻），用于频繁变更（flapping）判定
+    service_transitions: Mutex<HashMap<String, Vec<Instant>>>,
     /// 通知调度器（延迟注入：app_state 构造 notify_dispatcher 后回填）
     notify_dispatcher: std::sync::Mutex<Option<Arc<NotifyDispatcher>>>,
 }
@@ -92,6 +112,7 @@ impl OpsMetricCollector {
         ops_server_mapper: Arc<dyn OpsServerMapper>,
         ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
+        ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
         ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
     ) -> Self {
@@ -100,10 +121,12 @@ impl OpsMetricCollector {
             ops_server_mapper,
             ops_server_metric_mapper,
             ops_alert_mapper,
+            ops_server_service_mapper,
             system_config_mapper,
             ops_alert_analyzer,
             fail_counts: Mutex::new(HashMap::new()),
             prev_net: Mutex::new(HashMap::new()),
+            service_transitions: Mutex::new(HashMap::new()),
             notify_dispatcher: std::sync::Mutex::new(None),
         }
     }
@@ -144,13 +167,13 @@ impl OpsMetricCollector {
         }
     }
 
-    /// 后台运行：周期采集全部非离线服务器
+    /// 后台运行：每轮先重读采集周期 sleep，再采集全部非离线服务器（周期修改即时生效）
     pub async fn run(self: &Arc<Self>) {
-        let interval_secs = self.read_interval_secs().await;
-        tracing::info!(interval_secs, "[ops] 指标采集器已启动");
-        let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
+        tracing::info!("[ops] 指标采集器已启动");
         loop {
-            interval.tick().await;
+            // tokio::time::interval 创建后周期不可变，改用 sleep 循环以便每轮重读配置
+            let interval_secs = self.read_interval_secs().await;
+            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
             match self.collect_all().await {
                 Ok(()) => tracing::info!("[ops] 周期采集完成"),
                 Err(e) => tracing::warn!(error = %e, "[ops] 周期采集失败"),
@@ -170,6 +193,17 @@ impl OpsMetricCollector {
         let fail_count = self.read_u32_config("opsAlertOfflineFailCount", 1, 100, MAX_FAIL_COUNT).await;
         let retention_hours = self.read_i64_config("opsMetricRetentionHours", 1, 8760, 24).await;
         (cpu, memory, disk, fail_count, retention_hours)
+    }
+
+    /// 服务状态频繁变更判定配置（窗口分钟数, 窗口内变更次数阈值）
+    async fn read_flap_config(&self) -> (i64, u32) {
+        let window_min = self
+            .read_i64_config("opsServiceFlapWindowMin", 1, 1440, FLAP_WINDOW_MIN)
+            .await;
+        let count = self
+            .read_u32_config("opsServiceFlapCount", 2, 100, FLAP_COUNT)
+            .await;
+        (window_min, count)
     }
 
     async fn read_auto_analyze_enabled(&self) -> bool {
@@ -297,6 +331,7 @@ impl OpsMetricCollector {
         let (cpu_threshold, memory_threshold, disk_threshold, max_fail_count, retention_hours) =
             self.read_thresholds().await;
         let auto_analyze = self.read_auto_analyze_enabled().await;
+        let flap_config = self.read_flap_config().await;
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
         for server in targets {
@@ -312,6 +347,7 @@ impl OpsMetricCollector {
                         disk_threshold,
                         retention_hours,
                         auto_analyze,
+                        flap_config,
                     )
                     .await
                 {
@@ -327,7 +363,7 @@ impl OpsMetricCollector {
         }
     }
 
-    /// 采集单台服务器：SSH exec → 解析 → 落库 → 阈值告警 → 状态流转
+    /// 采集单台服务器：SSH exec → 解析 → 落库 → 阈值告警 → 服务状态监控 → 状态流转
     async fn collect_server(
         self: &Arc<Self>,
         server: &OpsServerPo,
@@ -336,6 +372,7 @@ impl OpsMetricCollector {
         disk_threshold: f64,
         retention_hours: i64,
         auto_analyze: bool,
+        flap_config: (i64, u32),
     ) -> Result<(), String> {
         let result = self
             .ssh_connection_pool
@@ -421,6 +458,10 @@ impl OpsMetricCollector {
         )
         .await;
 
+        // 服务状态监控：与基线对比，挂掉/异常/频繁变更触发告警
+        self.check_services(&server.id, &result.stdout, flap_config, auto_analyze)
+            .await;
+
         // 状态流转：有未恢复告警 → warning，无 → online
         let has_unresolved = self
             .ops_alert_mapper
@@ -467,6 +508,7 @@ impl OpsMetricCollector {
                     message: format!("{keyword} {}% 超过阈值 {}%", value.round() as i64, threshold as i64),
                     resolved: 0,
                     analyze_status: "pending".to_string(),
+                    handle_status: "pending".to_string(),
                     analysis: None,
                     create_time: None,
                     update_time: None,
@@ -491,6 +533,255 @@ impl OpsMetricCollector {
             .await
         {
             tracing::warn!(server_id, error = %e, "[ops] 恢复告警失败");
+        }
+    }
+
+    /// 服务/容器状态监控：本次采样与 `ops_server_service` 基线对比
+    /// - 此前 running 的服务/容器停止或消失 → critical「已停止」告警
+    /// - 状态变为 failed（systemd failed / 容器 Restarting、Dead、Paused）→ critical「状态异常」告警
+    /// - 窗口内状态变更次数达阈值 → warning「状态频繁变更」告警
+    /// - 恢复 running 自动 resolve 该服务/容器的全部未恢复告警
+    /// 来源不可用时（无 systemd / 无 docker / 无 podman）跳过对应 install_type 的基线对比；
+    /// 新发现的服务/容器只入基线不告警
+    async fn check_services(
+        &self,
+        server_id: &str,
+        output: &str,
+        flap_config: (i64, u32),
+        auto_analyze: bool,
+    ) {
+        // 三类来源分别解析；某来源不可用时对应 install_type 的基线行不参与本轮对比
+        let mut current: Vec<ObservedService> = Vec::new();
+        let mut observed_types: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        if let Some(mut items) = parse_service_section(output) {
+            observed_types.insert("direct");
+            current.append(&mut items);
+        }
+        if let Some(mut items) = parse_container_section(output, "DOCKER", "__NO_DOCKER__", "docker") {
+            observed_types.insert("docker");
+            current.append(&mut items);
+        }
+        if let Some(mut items) = parse_container_section(output, "PODMAN", "__NO_PODMAN__", "podman") {
+            observed_types.insert("podman");
+            current.append(&mut items);
+        }
+        if observed_types.is_empty() {
+            return;
+        }
+        let baseline = match self
+            .ops_server_service_mapper
+            .select_by_server(server_id)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(server_id, error = %e, "[ops] 查询服务基线失败");
+                return;
+            }
+        };
+        let current_map: HashMap<(&str, &str), &ObservedService> = current
+            .iter()
+            .map(|item| ((item.install_type.as_str(), item.name.as_str()), item))
+            .collect();
+
+        // 1. 基线逐个对比（仅本轮观测到的 install_type）
+        for svc in &baseline {
+            if !observed_types.contains(svc.install_type.as_str()) {
+                continue;
+            }
+            let keyword = baseline_keyword(&svc.install_type, &svc.name);
+            match current_map.get(&(svc.install_type.as_str(), svc.name.as_str())) {
+                Some(item) if item.status != svc.status => {
+                    if let Err(e) = self
+                        .ops_server_service_mapper
+                        .update_status(&svc.id, &item.status, &item.status_text)
+                        .await
+                    {
+                        tracing::warn!(server_id, error = %e, "[ops] 更新服务状态失败");
+                    }
+                    self.record_transition(server_id, &keyword, flap_config, auto_analyze)
+                        .await;
+                    match item.status.as_str() {
+                        "failed" => {
+                            self.raise_service_alert(
+                                server_id,
+                                &keyword,
+                                "critical",
+                                format!("{keyword} 状态异常：failed（此前为 {}）", svc.status),
+                                auto_analyze,
+                            )
+                            .await;
+                        }
+                        "stopped" if svc.status == "running" => {
+                            self.raise_service_alert(
+                                server_id,
+                                &keyword,
+                                "critical",
+                                format!("{keyword} 已停止（{}）", item.status_text),
+                                auto_analyze,
+                            )
+                            .await;
+                        }
+                        "stopped" => {
+                            // failed → stopped（单元 reset / 容器删除前退出）：视为恢复
+                            let _ = self
+                                .ops_alert_mapper
+                                .resolve_by_server_message(server_id, &keyword)
+                                .await;
+                        }
+                        // running：恢复，解除该服务/容器的停止/异常/频繁变更告警
+                        _ => {
+                            let _ = self
+                                .ops_alert_mapper
+                                .resolve_by_server_message(server_id, &keyword)
+                                .await;
+                        }
+                    }
+                }
+                Some(item) => {
+                    let _ = self
+                        .ops_server_service_mapper
+                        .touch_seen(&svc.id, &item.status_text)
+                        .await;
+                }
+                None => match svc.status.as_str() {
+                    // 此前 running，本次未观测到 → 挂掉（服务 unloaded / 容器被删除）
+                    "running" => {
+                        if let Err(e) = self
+                            .ops_server_service_mapper
+                            .update_status(&svc.id, "stopped", "已消失")
+                            .await
+                        {
+                            tracing::warn!(server_id, error = %e, "[ops] 更新服务状态失败");
+                        }
+                        self.record_transition(server_id, &keyword, flap_config, auto_analyze)
+                            .await;
+                        self.raise_service_alert(
+                            server_id,
+                            &keyword,
+                            "critical",
+                            format!("{keyword} 已停止（此前为 running，当前已消失）"),
+                            auto_analyze,
+                        )
+                        .await;
+                    }
+                    // failed 单元被卸载/reset → 视为恢复
+                    "failed" => {
+                        let _ = self
+                            .ops_server_service_mapper
+                            .update_status(&svc.id, "stopped", "已消失")
+                            .await;
+                        let _ = self
+                            .ops_alert_mapper
+                            .resolve_by_server_message(server_id, &keyword)
+                            .await;
+                    }
+                    // stopped 保持 stopped
+                    _ => {}
+                },
+            }
+        }
+
+        // 2. 新发现的服务/容器入基线（不告警）
+        let known: std::collections::HashSet<(&str, &str)> = baseline
+            .iter()
+            .map(|s| (s.install_type.as_str(), s.name.as_str()))
+            .collect();
+        for item in &current {
+            if known.contains(&(item.install_type.as_str(), item.name.as_str())) {
+                continue;
+            }
+            let po = OpsServerServicePo {
+                id: uuid::Uuid::new_v4().to_string(),
+                server_id: server_id.to_string(),
+                name: item.name.clone(),
+                install_type: item.install_type.clone(),
+                status: item.status.clone(),
+                status_text: item.status_text.clone(),
+                first_seen_at: None,
+                last_seen_at: None,
+                last_change_at: None,
+                create_time: None,
+                update_time: None,
+            };
+            if let Err(e) = self.ops_server_service_mapper.insert(&po).await {
+                tracing::warn!(server_id, service = %item.name, error = %e, "[ops] 写入服务基线失败");
+            }
+        }
+    }
+
+    /// 记录一次服务/容器状态变更；窗口内变更次数达阈值时触发 warning「状态频繁变更」告警
+    async fn record_transition(
+        &self,
+        server_id: &str,
+        keyword: &str,
+        flap_config: (i64, u32),
+        auto_analyze: bool,
+    ) {
+        let (window_min, flap_count) = flap_config;
+        let key = format!("{server_id}:{keyword}");
+        let now = Instant::now();
+        let count = {
+            let mut map = self.service_transitions.lock().await;
+            let entries = map.entry(key).or_default();
+            entries.retain(|t| now.duration_since(*t) < Duration::from_secs(window_min as u64 * 60));
+            entries.push(now);
+            entries.len()
+        };
+        if (count as u32) >= flap_count {
+            self.raise_service_alert(
+                server_id,
+                keyword,
+                "warning",
+                format!("{keyword} 状态频繁变更（{window_min} 分钟内变更 {count} 次）"),
+                auto_analyze,
+            )
+            .await;
+        }
+    }
+
+    /// 服务/容器告警：同关键字已有未恢复告警只 touch，否则插入（analyze_status=pending）
+    /// 并触发通知与 §4.3 联动排查
+    async fn raise_service_alert(
+        &self,
+        server_id: &str,
+        keyword: &str,
+        level: &str,
+        message: String,
+        auto_analyze: bool,
+    ) {
+        let touched = self
+            .ops_alert_mapper
+            .touch_unresolved(server_id, keyword)
+            .await
+            .unwrap_or(0);
+        if touched > 0 {
+            return;
+        }
+        let alert = OpsAlertPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            server_id: server_id.to_string(),
+            level: level.to_string(),
+            message,
+            resolved: 0,
+            analyze_status: "pending".to_string(),
+            handle_status: "pending".to_string(),
+            analysis: None,
+            create_time: None,
+            update_time: None,
+            resolved_at: None,
+        };
+        if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
+            tracing::warn!(server_id, keyword, error = %e, "[ops] 插入服务告警失败");
+        } else {
+            self.try_dispatch_alert(&alert.id, server_id, level, keyword, &alert.message);
+            if auto_analyze {
+                let analyzer = self.ops_alert_analyzer.clone();
+                let alert_id = alert.id.clone();
+                tokio::spawn(async move {
+                    analyzer.on_alert_created(alert_id).await;
+                });
+            }
         }
     }
 
@@ -531,6 +822,7 @@ impl OpsMetricCollector {
                 message: lost_message,
                 resolved: 0,
                 analyze_status: "pending".to_string(),
+                handle_status: "pending".to_string(),
                 analysis: None,
                 create_time: None,
                 update_time: None,
@@ -634,6 +926,97 @@ fn parse_disk(output: &str) -> Option<f64> {
         }
     }
     None
+}
+
+/// 一次采样观测到的服务/容器
+#[derive(Debug, Clone, PartialEq)]
+struct ObservedService {
+    /// 服务名/容器名
+    name: String,
+    /// 安装类型：direct 直接安装（systemd）/ docker / podman
+    install_type: String,
+    /// running / failed / stopped
+    status: String,
+    /// 原始状态文案（active running / Up 2 hours / Exited (0) ...）
+    status_text: String,
+}
+
+/// 基线告警关键字：direct → 「服务 {name}」，docker/podman → 「容器 {name}」
+/// 同一对象三类告警共用，touch/resolve 按 LIKE 匹配
+fn baseline_keyword(install_type: &str, name: &str) -> String {
+    let label = if install_type == "direct" { "服务" } else { "容器" };
+    format!("{label} {name}")
+}
+
+/// 解析 `@@SVC@@` 段：`systemctl list-units --type=service --state=running,failed`
+/// 每行格式：`unit load active sub description...`
+/// 返回 `None` 表示主机无 systemd（段内含 `__NO_SYSTEMD__` 标记）或段缺失
+fn parse_service_section(output: &str) -> Option<Vec<ObservedService>> {
+    let sections = split_sections(output);
+    let svc = sections.get("SVC")?;
+    if svc.contains("__NO_SYSTEMD__") {
+        return None;
+    }
+    let mut services = Vec::new();
+    for line in svc.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // unit load active sub [description...]
+        if cols.len() < 4 || !cols[0].ends_with(".service") {
+            continue;
+        }
+        let status = if cols[2] == "failed" { "failed" } else { "running" };
+        services.push(ObservedService {
+            name: cols[0].to_string(),
+            install_type: "direct".to_string(),
+            status: status.to_string(),
+            status_text: format!("{} {}", cols[2], cols[3]),
+        });
+    }
+    Some(services)
+}
+
+/// 解析容器段（`@@DOCKER@@` / `@@PODMAN@@`）：`docker|podman ps -a --format '{{.Names}}|{{.Status}}'`
+/// 每行格式：`name|Status 文案`，如 `my-app|Up 2 hours`、`old-job|Exited (0) 3 days ago`
+/// 返回 `None` 表示对应容器运行时不可用（段内含 `__NO_XXX__` 标记）或段缺失
+fn parse_container_section(
+    output: &str,
+    section_key: &str,
+    marker: &str,
+    install_type: &str,
+) -> Option<Vec<ObservedService>> {
+    let sections = split_sections(output);
+    let section = sections.get(section_key)?;
+    if section.contains(marker) {
+        return None;
+    }
+    let mut containers = Vec::new();
+    for line in section.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (name, status_text) = line.split_once('|')?;
+        let status_text = status_text.trim();
+        // docker 状态文案：Up ... / Exited (...) / Created / Restarting / Paused / Dead
+        let status = if status_text.starts_with("Up") {
+            "running"
+        } else if status_text.starts_with("Restarting")
+            || status_text.starts_with("Dead")
+            || status_text.starts_with("Paused")
+        {
+            "failed"
+        } else {
+            // Exited / Created / 其他未知状态
+            "stopped"
+        };
+        containers.push(ObservedService {
+            name: name.trim().to_string(),
+            install_type: install_type.to_string(),
+            status: status.to_string(),
+            status_text: status_text.to_string(),
+        });
+    }
+    Some(containers)
 }
 
 /// 汇总 `/proc/net/dev` 全部接口（排除 lo）的收/发字节数
@@ -769,5 +1152,78 @@ mod tests {
         assert_eq!(tx, 1048576000 + 52428800);
         // 空输出
         assert_eq!(sum_net_dev(""), (0, 0));
+    }
+
+    const SAMPLE_SYSTEMCTL: &str = "\
+nginx.service       loaded active running The NGINX HTTP and reverse proxy server\n\
+redis-server.service loaded active running Advanced key-value store\n\
+myapp.service       loaded failed failed  My application\n";
+
+    fn observed(name: &str, install_type: &str, status: &str, status_text: &str) -> ObservedService {
+        ObservedService {
+            name: name.to_string(),
+            install_type: install_type.to_string(),
+            status: status.to_string(),
+            status_text: status_text.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_parse_service_section() {
+        let output = format!("@@CPU@@\n{}\n@@SVC@@\n{}\n@@LOAD@@\n{}", SAMPLE_TOP_UBUNTU, SAMPLE_SYSTEMCTL, SAMPLE_LOADAVG);
+        let services = parse_service_section(&output).unwrap();
+        assert_eq!(services.len(), 3);
+        assert_eq!(services[0], observed("nginx.service", "direct", "running", "active running"));
+        assert_eq!(services[2], observed("myapp.service", "direct", "failed", "failed failed"));
+    }
+
+    #[test]
+    fn test_parse_service_section_no_systemd() {
+        let output = "@@SVC@@\n__NO_SYSTEMD__\n@@LOAD@@\n0.42";
+        assert_eq!(parse_service_section(output), None);
+        // 段缺失同样跳过
+        assert_eq!(parse_service_section("@@CPU@@\nfoo"), None);
+    }
+
+    #[test]
+    fn test_parse_service_section_empty_and_garbage() {
+        // 空段（无匹配单元）→ 空列表而非 None
+        let output = "@@SVC@@\n@@LOAD@@\n0.42";
+        assert_eq!(parse_service_section(output), Some(vec![]));
+        // 非 service 行（如 mount/socket 单元误入）被过滤
+        let output = "@@SVC@@\nproc-sys-fs-binfmt_misc.automount loaded active waiting Arbitrary\n@@LOAD@@\n0.42";
+        assert_eq!(parse_service_section(output), Some(vec![]));
+    }
+
+    const SAMPLE_DOCKER_PS: &str = "\
+my-app|Up 2 hours\n\
+old-job|Exited (0) 3 days ago\n\
+flaky|Restarting (1) 5 seconds ago\n";
+
+    #[test]
+    fn test_parse_container_section() {
+        let output = format!("@@DOCKER@@\n{}\n@@LOAD@@\n0.42", SAMPLE_DOCKER_PS);
+        let containers =
+            parse_container_section(&output, "DOCKER", "__NO_DOCKER__", "docker").unwrap();
+        assert_eq!(containers.len(), 3);
+        assert_eq!(containers[0], observed("my-app", "docker", "running", "Up 2 hours"));
+        assert_eq!(containers[1], observed("old-job", "docker", "stopped", "Exited (0) 3 days ago"));
+        assert_eq!(containers[2], observed("flaky", "docker", "failed", "Restarting (1) 5 seconds ago"));
+    }
+
+    #[test]
+    fn test_parse_container_section_unavailable() {
+        let output = "@@DOCKER@@\n__NO_DOCKER__\n@@PODMAN@@\n__NO_PODMAN__\n@@LOAD@@\n0.42";
+        assert_eq!(parse_container_section(output, "DOCKER", "__NO_DOCKER__", "docker"), None);
+        assert_eq!(parse_container_section(output, "PODMAN", "__NO_PODMAN__", "podman"), None);
+        // 段缺失同样跳过
+        assert_eq!(parse_container_section("@@CPU@@\nfoo", "DOCKER", "__NO_DOCKER__", "docker"), None);
+    }
+
+    #[test]
+    fn test_baseline_keyword() {
+        assert_eq!(baseline_keyword("direct", "nginx.service"), "服务 nginx.service");
+        assert_eq!(baseline_keyword("docker", "my-app"), "容器 my-app");
+        assert_eq!(baseline_keyword("podman", "my-app"), "容器 my-app");
     }
 }

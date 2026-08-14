@@ -4,7 +4,6 @@
 //! 通过 `app.manage(app_state)` 托管到 Tauri，command 中通过 `State<'_, AppState>` 获取。
 
 use crab_storage::*;
-use crab_chatagent::handler::ComputerUseHandler;
 use crab_chatagent::schedule::ScheduleEngine;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,10 +12,12 @@ use tokio::sync::Mutex;
 use super::chat_agent_registry::ChatAgentRegistry;
 use super::notify::NotifyDispatcher;
 use super::ops_alert_analyzer::OpsAlertAnalyzer;
+use super::ops_alert_report::OpsAlertReportEngine;
 use super::ops_metric_aggregator::OpsMetricAggregator;
 use super::ops_metric_collector::OpsMetricCollector;
 use super::ops_prediction_engine::OpsPredictionEngine;
 use super::ops_report_engine::OpsReportEngine;
+use super::ops_scan_engine::OpsScanEngine;
 use super::shell_session_pool::ShellSessionPool;
 use super::ssh_connection_pool::SshConnectionPool;
 use super::weixin_qr_login::WeixinQrLoginManager;
@@ -55,7 +56,6 @@ pub struct AgentRunData {
     pub ops_handlers: Arc<super::handler_context::ops_handlers::OpsHandlers>,
     /// 运维会话 Mapper（系统提示词注入绑定服务器清单用）
     pub ops_chat_session_mapper: Arc<dyn OpsChatSessionMapper>,
-    pub computer_use_handler: Option<Arc<dyn ComputerUseHandler>>,
     pub data_dir: std::path::PathBuf,
     pub resource_dir: std::path::PathBuf,
     /// 定时任务调度引擎（智能体创建/更新/删除任务时同步注册）
@@ -97,6 +97,8 @@ pub struct AppState {
     pub ops_alert_mapper: Arc<dyn OpsAlertMapper>,
     pub ops_chat_session_mapper: Arc<dyn OpsChatSessionMapper>,
     pub ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
+    /// 运行软件/服务状态基线（采集器对比监控 + 删除服务器时清理）
+    pub ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
 
     // ==================== 运维增强 Mapper（Sprint 1~3）====================
     pub ops_notify_channel_mapper: Arc<dyn OpsNotifyChannelMapper>,
@@ -108,6 +110,10 @@ pub struct AppState {
     pub ops_server_group_mapper: Arc<dyn OpsServerGroupMapper>,
     pub ops_dynamic_group_rule_mapper: Arc<dyn OpsDynamicGroupRuleMapper>,
     pub ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
+    /// 自动扫描任务（§3.2）
+    pub ops_scan_task_mapper: Arc<dyn OpsScanTaskMapper>,
+    /// 统一隐患记录（§3.2）
+    pub ops_finding_mapper: Arc<dyn OpsFindingMapper>,
 
     // ==================== 运行时状态 ====================
 
@@ -134,9 +140,6 @@ pub struct AppState {
 
     /// ChatAgent 运行时注册表 (agentId -> ChatAgentHolder)
     pub chat_agent_registry: Arc<ChatAgentRegistry>,
-
-    /// 桌面控制处理器
-    pub computer_use_handler: Option<Arc<dyn ComputerUseHandler>>,
 
     /// 定时任务引擎
     pub schedule_engine: Arc<ScheduleEngine>,
@@ -167,6 +170,10 @@ pub struct AppState {
     pub ops_prediction_engine: Arc<OpsPredictionEngine>,
     /// 报表引擎（日报 / 周报 / 月报 + SLA + 操作热度）
     pub ops_report_engine: Arc<OpsReportEngine>,
+    /// 告警分析处理报表引擎（定时分析处理未处理告警 → ops_report type='alert'）
+    pub ops_alert_report_engine: Arc<OpsAlertReportEngine>,
+    /// 自动扫描引擎（§3.2：内置规则库周期扫描 → ops_finding 隐患落库）
+    pub ops_scan_engine: Arc<OpsScanEngine>,
 
     /// 运维命令人工确认管理器（messageId -> 待确认命令，5 分钟超时自动取消）
     pub ops_confirm_manager: Arc<super::ops_confirm::OpsConfirmManager>,
@@ -295,6 +302,8 @@ impl AppState {
             Arc::new(OpsServerMetricMapperImpl::new(db.clone()));
         let ops_alert_mapper: Arc<dyn OpsAlertMapper> =
             Arc::new(OpsAlertMapperImpl::new(db.clone()));
+        let ops_server_service_mapper: Arc<dyn OpsServerServiceMapper> =
+            Arc::new(OpsServerServiceMapperImpl::new(db.clone()));
         let system_config_mapper: Arc<dyn SystemConfigMapper> =
             Arc::new(SystemConfigMapperImpl::new(db.clone()));
         let event_record_mapper: Arc<dyn EventRecordMapper> =
@@ -316,6 +325,7 @@ impl AppState {
             ops_server_mapper.clone(),
             ops_server_metric_mapper.clone(),
             ops_alert_mapper.clone(),
+            ops_server_service_mapper.clone(),
             system_config_mapper.clone(),
             ops_alert_analyzer.clone(),
         ));
@@ -366,6 +376,11 @@ impl AppState {
             Arc::new(OpsDynamicGroupRuleMapperImpl::new(db.clone()));
         let ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper> =
             Arc::new(OpsServerStatusLogMapperImpl::new(db.clone()));
+        // 自动扫描（§3.2）：任务与隐患 mapper + 扫描引擎
+        let ops_scan_task_mapper: Arc<dyn OpsScanTaskMapper> =
+            Arc::new(OpsScanTaskMapperImpl::new(db.clone()));
+        let ops_finding_mapper: Arc<dyn OpsFindingMapper> =
+            Arc::new(OpsFindingMapperImpl::new(db.clone()));
 
         let notify_dispatcher = Arc::new(NotifyDispatcher::new(
             ops_notify_channel_mapper.clone(),
@@ -379,6 +394,7 @@ impl AppState {
             ops_server_metric_mapper.clone(),
             ops_metric_hourly_mapper.clone(),
             ops_metric_daily_mapper.clone(),
+            system_config_mapper.clone(),
         ));
         let ops_prediction_engine = Arc::new(OpsPredictionEngine::new(
             ops_server_mapper.clone(),
@@ -395,6 +411,27 @@ impl AppState {
             ops_server_status_log_mapper.clone(),
             ops_metric_daily_mapper.clone(),
             ops_report_mapper.clone(),
+            system_config_mapper.clone(),
+        ));
+        // 告警分析处理报表引擎：定时处理未处理告警并生成 ops_report(type='alert')
+        let ops_alert_report_engine = Arc::new(OpsAlertReportEngine::new(
+            ops_alert_mapper.clone(),
+            ops_server_mapper.clone(),
+            event_record_mapper.clone(),
+            ops_report_mapper.clone(),
+            system_config_mapper.clone(),
+            chat_stop_flags.clone(),
+            chat_agent_registry.clone(),
+        ));
+        let ops_scan_engine = Arc::new(OpsScanEngine::new(
+            ssh_connection_pool.clone(),
+            ops_scan_task_mapper.clone(),
+            ops_finding_mapper.clone(),
+            ops_server_mapper.clone(),
+            system_config_mapper.clone(),
+            ops_alert_mapper.clone(),
+            ops_alert_analyzer.clone(),
+            notify_dispatcher.clone(),
         ));
 
         Self {
@@ -423,6 +460,7 @@ impl AppState {
             ops_alert_mapper,
             ops_chat_session_mapper: Arc::new(OpsChatSessionMapperImpl::new(db.clone())),
             ops_audit_log_mapper,
+            ops_server_service_mapper,
             ops_notify_channel_mapper,
             ops_notify_log_mapper,
             ops_metric_hourly_mapper,
@@ -432,6 +470,8 @@ impl AppState {
             ops_server_group_mapper,
             ops_dynamic_group_rule_mapper,
             ops_server_status_log_mapper,
+            ops_scan_task_mapper,
+            ops_finding_mapper,
             ops_confirm_manager,
             ops_executor_registry,
             ops_handlers,
@@ -439,6 +479,8 @@ impl AppState {
             ops_metric_aggregator,
             ops_prediction_engine,
             ops_report_engine,
+            ops_alert_report_engine,
+            ops_scan_engine,
             ssh_connection_pool,
             ops_metric_collector,
             ops_alert_analyzer,
@@ -453,16 +495,6 @@ impl AppState {
             channel_runtime,
             chat_agent_registry,
             sub_agent_store: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            computer_use_handler: {
-                #[cfg(target_os = "windows")]
-                { Some(Arc::new(crate::computer_use::WindowsComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
-                #[cfg(target_os = "macos")]
-                { Some(Arc::new(crate::computer_use::MacComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
-                #[cfg(target_os = "linux")]
-                { Some(Arc::new(crate::computer_use::LinuxComputerUseHandler::new()) as Arc<dyn ComputerUseHandler>) }
-                #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-                { None }
-            },
             schedule_engine: Arc::new(ScheduleEngine::new()),
             skin_manager,
             mcp_runtime: Arc::new(crab_mcp::McpRuntime::with_config(
@@ -540,7 +572,6 @@ impl AppState {
             ops_handlers: self.ops_handlers.clone(),
             ops_chat_session_mapper: self.ops_chat_session_mapper.clone(),
             sub_agent_store: self.sub_agent_store.clone(),
-            computer_use_handler: self.computer_use_handler.clone(),
             data_dir: self.data_dir.clone(),
             resource_dir: self.resource_dir.clone(),
             schedule_engine: self.schedule_engine.clone(),

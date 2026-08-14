@@ -33,6 +33,7 @@ export type SettingsForm = {
     opsAlertMemoryThreshold: number
     opsAlertDiskThreshold: number
     opsAlertOfflineFailCount: number
+    opsAlertAutoHandle: boolean
     opsCollectIntervalSec: number
     opsMetricRetentionHours: number
     opsPredictionRetentionDays: number
@@ -79,6 +80,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertMemoryThreshold: 85,
         opsAlertDiskThreshold: 85,
         opsAlertOfflineFailCount: 3,
+        opsAlertAutoHandle: true,
         opsCollectIntervalSec: 60,
         opsMetricRetentionHours: 24,
         opsPredictionRetentionDays: 90,
@@ -251,6 +253,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsAlertMemoryThreshold: Number(configMap['opsAlertMemoryThreshold']) || 85,
                 opsAlertDiskThreshold: Number(configMap['opsAlertDiskThreshold']) || 85,
                 opsAlertOfflineFailCount: Number(configMap['opsAlertOfflineFailCount']) || 3,
+                opsAlertAutoHandle: configMap['opsAlertAutoHandle'] !== 'false',
                 opsCollectIntervalSec: Number(configMap['opsCollectIntervalSec']) || 60,
                 opsMetricRetentionHours: Number(configMap['opsMetricRetentionHours']) || 24,
                 opsPredictionRetentionDays: Number(configMap['opsPredictionRetentionDays']) || 90,
@@ -427,6 +430,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsAlertMemoryThreshold: settingsForm.value.opsAlertMemoryThreshold,
                     opsAlertDiskThreshold: settingsForm.value.opsAlertDiskThreshold,
                     opsAlertOfflineFailCount: settingsForm.value.opsAlertOfflineFailCount,
+                    opsAlertAutoHandle: settingsForm.value.opsAlertAutoHandle,
                     opsCollectIntervalSec: settingsForm.value.opsCollectIntervalSec,
                     opsMetricRetentionHours: settingsForm.value.opsMetricRetentionHours,
                     opsPredictionRetentionDays: settingsForm.value.opsPredictionRetentionDays,

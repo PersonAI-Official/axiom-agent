@@ -1,5 +1,13 @@
 import { invokeCommand } from '@/utils/invoke'
 
+/** 系统配置项（对应后端 SystemConfigItem） */
+export interface SystemConfigItem {
+    id: string
+    configKey: string
+    configValue: string
+    configDesc?: string
+}
+
 /**
  * 系统配置接口（Tauri IPC 版本）
  *
@@ -21,7 +29,7 @@ const config = {
         return invokeCommand<boolean>('get_agent_initialized_status', { ...params })
     },
     getConfigList({params = {}, config: _config = {}} = {}) {
-        return invokeCommand('get_config_list', params)
+        return invokeCommand<SystemConfigItem[]>('get_config_list', params)
     },
     async updateModelConfig({modelVendor, modelUrl, modelName, apiKey, modelMultimodal, params = {}, config: _config = {}} = {}) {
         return await invokeCommand('update_model_config', {
@@ -75,7 +83,14 @@ const config = {
         opsAlertMemoryThreshold,
         opsAlertDiskThreshold,
         opsAlertOfflineFailCount,
+        opsAlertAutoHandle,
         opsCollectIntervalSec,
+        opsAggregateHourlyIntervalSec,
+        opsAggregateDailyIntervalSec,
+        opsPredictionIntervalSec,
+        opsReportDailyTime,
+        opsReportWeeklyTime,
+        opsReportMonthlyTime,
         opsMetricRetentionHours,
         opsPredictionRetentionDays,
         opsAnalyzeDebounceMin,
@@ -108,7 +123,14 @@ const config = {
                 opsAlertMemoryThreshold,
                 opsAlertDiskThreshold,
                 opsAlertOfflineFailCount,
+                opsAlertAutoHandle,
                 opsCollectIntervalSec,
+                opsAggregateHourlyIntervalSec,
+                opsAggregateDailyIntervalSec,
+                opsPredictionIntervalSec,
+                opsReportDailyTime,
+                opsReportWeeklyTime,
+                opsReportMonthlyTime,
                 opsMetricRetentionHours,
                 opsPredictionRetentionDays,
                 opsAnalyzeDebounceMin,

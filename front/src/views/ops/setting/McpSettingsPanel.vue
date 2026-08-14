@@ -291,32 +291,21 @@ const showTools = async (item: McpServerItem) => {
             <el-button type="primary" @click="openAddDialog">新增MCP服务</el-button>
         </div>
 
-        <el-table :data="list" v-loading="loading" :empty-text="emptyText" class="mcp-table">
-            <el-table-column prop="name" label="名称" min-width="100">
-                <template #default="{ row }">
-                    <div class="server-name">{{ row.name }}</div>
-                </template>
-            </el-table-column>
-            <el-table-column label="类型" width="80" align="center">
-                <template #default="{ row }">
+        <div v-loading="loading" class="mcp-cards">
+            <el-empty v-if="!list.length" :description="emptyText" />
+            <div v-for="row in list" :key="row.id" class="mcp-card">
+                <div class="mcp-card-main">
+                    <div class="server-name" :title="row.name">{{ row.name }}</div>
                     <el-tag size="small" :type="row.transportType === 'stdio' ? 'primary' : 'success'" effect="plain">
                         {{ row.transportType }}
                     </el-tag>
-                </template>
-            </el-table-column>
-            <el-table-column label="状态" width="110" align="center">
-                <template #default="{ row }">
+                </div>
+                <div class="mcp-card-status">
                     <span class="status-dot" :class="{ connected: row.connected }" />
                     {{ row.connected ? `已连接 (${row.toolCount})` : '未连接' }}
-                </template>
-            </el-table-column>
-            <el-table-column label="启用" width="80" align="center">
-                <template #default="{ row }">
+                </div>
+                <div class="mcp-card-side">
                     <el-switch :model-value="row.enabled" @change="(v: boolean) => toggleEnabled(row, v)" />
-                </template>
-            </el-table-column>
-            <el-table-column label="操作" width="280" align="center">
-                <template #default="{ row }">
                     <div class="action-buttons">
                         <el-button
                             v-if="row.transportType === 'http' && row.connected"
@@ -331,9 +320,9 @@ const showTools = async (item: McpServerItem) => {
                         <el-button size="small" link type="primary" @click="openEditDialog(row)">编辑</el-button>
                         <el-button size="small" link type="danger" @click="deleteServer(row)">删除</el-button>
                     </div>
-                </template>
-            </el-table-column>
-        </el-table>
+                </div>
+            </div>
+        </div>
 
         <!-- 新增/编辑对话框 -->
         <el-dialog
@@ -422,19 +411,65 @@ const showTools = async (item: McpServerItem) => {
     max-width: 560px;
 }
 
-.mcp-table {
-    width: 100%;
+.mcp-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 120px;
+}
+
+.mcp-card {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 14px 16px;
+    border: 1px solid var(--app-line);
+    border-radius: var(--app-radius-sm);
+    transition: border-color 0.2s, background 0.2s;
+
+    &:hover {
+        border-color: rgba(var(--app-accent-rgb), 0.4);
+        background: var(--app-bg-hover);
+    }
+}
+
+.mcp-card-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 160px;
+}
+
+.mcp-card-status {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    font-size: 13px;
+    color: var(--app-text-secondary);
+}
+
+.mcp-card-side {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-left: auto;
 }
 
 .action-buttons {
     display: inline-flex;
     align-items: center;
-    white-space: nowrap;
+    flex-wrap: wrap;
 }
 
 .server-name {
     font-weight: 600;
     color: var(--app-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .status-dot {

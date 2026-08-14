@@ -12,17 +12,25 @@ use chrono::{Timelike, Utc};
 
 use crab_storage::{
     OpsMetricDailyMapper, OpsMetricDailyPo, OpsMetricHourlyMapper, OpsMetricHourlyPo,
-    OpsServerMetricMapper, OpsServerMetricPo,
+    OpsServerMetricMapper, OpsServerMetricPo, SystemConfigMapper,
 };
 
 /// 聚合的指标维度
 const METRICS: &[&str] = &["cpu", "memory", "disk", "net_in", "net_out"];
+
+/// 调度循环固定 tick（秒）：每轮醒来重读周期配置判断是否到期
+const TICK_SECS: u64 = 60;
+/// 默认小时聚合周期（秒）
+const DEFAULT_HOURLY_INTERVAL_SECS: u64 = 3600;
+/// 默认日聚合周期（秒）
+const DEFAULT_DAILY_INTERVAL_SECS: u64 = 86400;
 
 /// 指标聚合引擎
 pub struct OpsMetricAggregator {
     ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
     ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
     ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
+    system_config_mapper: Arc<dyn SystemConfigMapper>,
 }
 
 impl OpsMetricAggregator {
@@ -30,15 +38,19 @@ impl OpsMetricAggregator {
         ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
         ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
         ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
+        system_config_mapper: Arc<dyn SystemConfigMapper>,
     ) -> Self {
         Self {
             ops_server_metric_mapper,
             ops_metric_hourly_mapper,
             ops_metric_daily_mapper,
+            system_config_mapper,
         }
     }
 
-    /// 后台周期运行：每小时聚合一次小时数据，每天 00:05 聚合日数据 + 保留清理
+    /// 后台周期运行：固定 60s tick，每轮重读 `opsAggregateHourlyIntervalSec` /
+    /// `opsAggregateDailyIntervalSec`（修改即时生效），距上次执行到期则跑对应聚合；
+    /// 日聚合同时执行保留清理
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 指标聚合引擎已启动");
         // 启动时先跑一次，避免等待整个周期
@@ -52,28 +64,58 @@ impl OpsMetricAggregator {
             tracing::warn!(error = %e, "[ops] 启动保留清理失败");
         }
 
-        let mut hourly_tick = tokio::time::interval(std::time::Duration::from_secs(3600));
-        let mut daily_tick = tokio::time::interval(std::time::Duration::from_secs(86400));
+        let mut last_hourly = std::time::Instant::now();
+        let mut last_daily = std::time::Instant::now();
         loop {
-            tokio::select! {
-                _ = hourly_tick.tick() => {
-                    match self.aggregate_hourly().await {
-                        Ok(()) => tracing::info!("[ops] 周期小时聚合完成"),
-                        Err(e) => tracing::warn!(error = %e, "[ops] 周期小时聚合失败"),
-                    }
+            tokio::time::sleep(std::time::Duration::from_secs(TICK_SECS)).await;
+            let now = std::time::Instant::now();
+            let hourly_secs = self
+                .read_u64_config(
+                    "opsAggregateHourlyIntervalSec",
+                    300,
+                    86400,
+                    DEFAULT_HOURLY_INTERVAL_SECS,
+                )
+                .await;
+            let daily_secs = self
+                .read_u64_config(
+                    "opsAggregateDailyIntervalSec",
+                    3600,
+                    604800,
+                    DEFAULT_DAILY_INTERVAL_SECS,
+                )
+                .await;
+            if now.duration_since(last_hourly).as_secs() >= hourly_secs {
+                last_hourly = now;
+                match self.aggregate_hourly().await {
+                    Ok(()) => tracing::info!("[ops] 周期小时聚合完成"),
+                    Err(e) => tracing::warn!(error = %e, "[ops] 周期小时聚合失败"),
                 }
-                _ = daily_tick.tick() => {
-                    match self.aggregate_daily().await {
-                        Ok(()) => tracing::info!("[ops] 周期日聚合完成"),
-                        Err(e) => tracing::warn!(error = %e, "[ops] 周期日聚合失败"),
-                    }
-                    match self.cleanup_retention().await {
-                        Ok(()) => tracing::info!("[ops] 保留清理完成"),
-                        Err(e) => tracing::warn!(error = %e, "[ops] 保留清理失败"),
-                    }
+            }
+            if now.duration_since(last_daily).as_secs() >= daily_secs {
+                last_daily = now;
+                match self.aggregate_daily().await {
+                    Ok(()) => tracing::info!("[ops] 周期日聚合完成"),
+                    Err(e) => tracing::warn!(error = %e, "[ops] 周期日聚合失败"),
+                }
+                match self.cleanup_retention().await {
+                    Ok(()) => tracing::info!("[ops] 保留清理完成"),
+                    Err(e) => tracing::warn!(error = %e, "[ops] 保留清理失败"),
                 }
             }
         }
+    }
+
+    async fn read_u64_config(&self, key: &str, min: u64, max: u64, default: u64) -> u64 {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&v| (min..=max).contains(&v))
+            .unwrap_or(default)
     }
 
     /// 聚合小时数据：上一完整小时 + 当前小时（部分），确保手动触发后能立即看到趋势。

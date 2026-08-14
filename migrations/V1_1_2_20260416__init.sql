@@ -378,6 +378,7 @@ CREATE TABLE IF NOT EXISTS `ops_alert` (
     `message` VARCHAR(1000) NOT NULL,
     `resolved` INTEGER NOT NULL DEFAULT 0,
     `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending/analyzing/done/failed/skipped
+    `handle_status` VARCHAR(20) NOT NULL DEFAULT 'pending',  -- pending/handling/handled/failed/duplicate_skipped
     `analysis` TEXT,                           -- 智能体排查结论
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -481,6 +482,23 @@ CREATE TABLE IF NOT EXISTS `ops_server_status_log` (
 );
 CREATE INDEX IF NOT EXISTS `idx_ops_server_status_log` ON `ops_server_status_log` (`server_id`, `change_time`);
 
+-- ops_server_service（运行软件/服务状态基线表，采集器周期对比发现挂掉/异常/频繁变更）
+CREATE TABLE IF NOT EXISTS `ops_server_service` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `server_id` VARCHAR(60) NOT NULL,
+    `name` VARCHAR(300) NOT NULL,              -- 服务名/容器名（systemd unit 如 nginx.service，容器如 my-app）
+    `install_type` VARCHAR(20) NOT NULL DEFAULT 'direct', -- 安装类型：direct 直接安装 / docker / podman
+    `status` VARCHAR(20) NOT NULL,             -- running / failed / stopped
+    `status_text` VARCHAR(200) NOT NULL DEFAULT '', -- 原始状态文案（active running / Up 2 hours / Exited (0) ...）
+    `first_seen_at` DATETIME,                  -- 首次采集发现时间
+    `last_seen_at` DATETIME,                   -- 最近采集发现时间
+    `last_change_at` DATETIME,                 -- 最近状态变更时间
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (`server_id`, `name`, `install_type`)
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_server_service_server` ON `ops_server_service` (`server_id`);
+
 -- ============================================
 -- Triggers for FTS / Vector Synchronization
 -- ============================================
@@ -569,7 +587,8 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 ('37', 'opsInspectionTimeoutMin', '30', '巡检任务执行超时时间（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('38', 'opsInspectionAutoAlert', 'true', '巡检发现异常时是否自动写入告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('43', 'opsScriptConfirmLevel', 'low', '脚本执行确认等级阈值（auto/safe/low/medium/high/critical），达到该等级需人工确认', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('44', 'opsPredictionRetentionDays', '90', '预测结果保留时长（天）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+('44', 'opsPredictionRetentionDays', '90', '预测结果保留时长（天）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('45', 'opsAlertAutoHandle', 'true', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 
 -- 内置运维智能体与渠道默认配置
 INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
@@ -580,3 +599,43 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 ('56', 'wecomConfig', '{"enabled":"false","agentId":"","secret":""}', '企业微信渠道配置', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('57', 'feishuConfig', '{"enabled":"false","appId":"","appSecret":"","verificationToken":"","encryptKey":"","receiveIdType":"chat_id","receiveId":""}', '飞书渠道配置', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('58', 'weixinConfig', '{"enabled":"false","baseUrl":"https://ilinkai.weixin.qq.com","botToken":"","accountId":"","userId":"","cursor":""}', '微信渠道配置', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+
+-- ============================================
+-- 自动扫描：扫描任务 + 统一隐患（§3.2）
+-- ============================================
+CREATE TABLE IF NOT EXISTS `ops_scan_task` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `name` VARCHAR(200) NOT NULL,
+    -- 目标范围：all 或逗号分隔 server_id 列表
+    `server_scope` TEXT NOT NULL DEFAULT 'all',
+    -- 启用的规则 id 列表（逗号分隔，空串 = 全部内置规则）
+    `rule_ids` TEXT NOT NULL DEFAULT '',
+    `interval_secs` INTEGER NOT NULL DEFAULT 300,
+    `enabled` INTEGER NOT NULL DEFAULT 1,
+    `last_run_at` DATETIME,
+    `last_status` VARCHAR(20),
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS `ops_finding` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `server_id` VARCHAR(60) NOT NULL,
+    `task_id` VARCHAR(60),
+    `rule_id` VARCHAR(60) NOT NULL,
+    -- security / fault / anomaly
+    `category` VARCHAR(20) NOT NULL,
+    -- info / warning / critical
+    `level` VARCHAR(20) NOT NULL,
+    `title` VARCHAR(300) NOT NULL,
+    `detail` TEXT,
+    `evidence` TEXT,
+    -- open / resolved / ignored
+    `status` VARCHAR(20) NOT NULL DEFAULT 'open',
+    `first_seen` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `last_seen` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `resolved_at` DATETIME
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_finding_server_status` ON `ops_finding` (`server_id`, `status`);
+CREATE INDEX IF NOT EXISTS `idx_ops_finding_rule_server` ON `ops_finding` (`rule_id`, `server_id`);

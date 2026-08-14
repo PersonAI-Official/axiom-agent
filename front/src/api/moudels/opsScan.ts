@@ -1,0 +1,114 @@
+import { invokeCommand } from '@/utils/invoke'
+
+/** 扫描规则（与后端 ScanRuleVo serde camelCase 一致） */
+export interface ScanRuleVo {
+    id: string
+    /** fault / anomaly / security */
+    category: 'fault' | 'anomaly' | 'security'
+    /** info / warning / critical */
+    level: 'info' | 'warning' | 'critical'
+    title: string
+    description: string
+    /** 重规则（扫描开销大，默认禁用） */
+    heavy: boolean
+    /** 有效启停状态 */
+    enabled: boolean
+}
+
+/** 自动扫描任务（与后端 ScanTaskVo serde camelCase 一致） */
+export interface ScanTaskVo {
+    id: string
+    name: string
+    /** 目标服务器范围（如 'all' 或逗号分隔的服务器 ID） */
+    serverScope: string
+    ruleIds: string[]
+    /** 扫描间隔（秒） */
+    intervalSecs: number
+    enabled: boolean
+    lastRunAt?: string
+    lastStatus?: string
+    createTime?: string
+    updateTime?: string
+}
+
+/** 保存扫描任务请求（无 id 为新建） */
+export interface ScanTaskSavePayload {
+    id?: string
+    name: string
+    serverScope: string
+    ruleIds: string[]
+    intervalSecs: number
+    enabled: boolean
+}
+
+/** 扫描发现（与后端 FindingVo serde camelCase 一致） */
+export interface FindingVo {
+    id: string
+    serverId: string
+    taskId: string
+    ruleId: string
+    /** fault / anomaly / security */
+    category: string
+    /** info / warning / critical */
+    level: string
+    title: string
+    detail?: string
+    evidence?: string
+    /** open / resolved / ignored */
+    status: 'open' | 'resolved' | 'ignored'
+    firstSeen?: string
+    lastSeen?: string
+    resolvedAt?: string
+}
+
+/** 扫描发现查询条件 */
+export interface FindingQueryFilter {
+    serverId?: string
+    status?: string
+    category?: string
+    page?: number
+    pageSize?: number
+}
+
+/** 扫描发现分页结果 */
+export interface FindingPage {
+    total: number
+    list: FindingVo[]
+}
+
+const opsScan = {
+    /** 扫描规则列表（内置规则目录） */
+    scanRuleList() {
+        return invokeCommand<ScanRuleVo[]>('ops_scan_rule_list')
+    },
+    /** 启停单条扫描规则 */
+    scanRuleSetEnabled(ruleId: string, enabled: boolean) {
+        return invokeCommand<null>('ops_scan_rule_set_enabled', { ruleId, enabled })
+    },
+    /** 自动扫描任务列表 */
+    scanTaskList() {
+        return invokeCommand<ScanTaskVo[]>('ops_scan_task_list')
+    },
+    /** 保存扫描任务（无 id 为新建） */
+    scanTaskSave(req: ScanTaskSavePayload) {
+        return invokeCommand<ScanTaskVo>('ops_scan_task_save', { input: req })
+    },
+    /** 删除扫描任务 */
+    scanTaskDelete(id: string) {
+        return invokeCommand<boolean>('ops_scan_task_delete', { id })
+    },
+    /** 立即触发一次扫描 */
+    scanTaskRun(id: string) {
+        return invokeCommand<null>('ops_scan_task_run', { id })
+    },
+    /** 扫描发现分页查询 */
+    findingList(req: FindingQueryFilter) {
+        return invokeCommand<FindingPage>('ops_finding_list', { ...req })
+    },
+    /** 更新发现状态（open / resolved / ignored） */
+    findingUpdateStatus(id: string, status: string) {
+        return invokeCommand<null>('ops_finding_update_status', { id, status })
+    },
+}
+
+export default opsScan

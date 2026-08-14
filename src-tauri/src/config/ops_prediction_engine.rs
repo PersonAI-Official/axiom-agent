@@ -2,7 +2,8 @@
 //!
 //! - 线性回归预测：磁盘等单调趋势型指标 → 预计达到阈值（100%）的天数
 //! - 3σ 异常检测：CPU / 内存 / 网络等波动型指标 → 标记近期突增异常
-//! - 每日凌晨跑全量服务器预测，结果写入 `ops_prediction_result`
+//! - 周期运行全量服务器预测（默认每天一次，`opsPredictionIntervalSec` 可配、每轮重读即时生效），
+//!   结果写入 `ops_prediction_result`
 //! - 预测告警联动：磁盘将在阈值天数内耗尽时产生告警，结论未显著变化（< 1 天）不重复告警
 //!
 //! 冷启动说明：预测依赖 daily 聚合数据积累（≥ 7 天），不足时标注「数据积累中」。
@@ -29,6 +30,8 @@ const MIN_HISTORY_DAYS: usize = 7;
 const PREDICT_ALERT_DEDUP_MIN: i64 = 1440;
 /// 预测结果默认保留天数
 const DEFAULT_PREDICTION_RETENTION_DAYS: i64 = 90;
+/// 默认预测周期（秒）
+const DEFAULT_PREDICTION_INTERVAL_SECS: i64 = 86400;
 
 /// 智能预测引擎
 pub struct OpsPredictionEngine {
@@ -59,7 +62,8 @@ impl OpsPredictionEngine {
         }
     }
 
-    /// 后台周期运行：每天凌晨 01:17 跑一次全量预测（错峰避开 00:05 报表/聚合）
+    /// 后台周期运行：每轮先重读 `opsPredictionIntervalSec`（默认 86400s）sleep，
+    /// 再跑全量预测 + 保留清理（周期修改即时生效无需重启）
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 智能预测引擎已启动");
         // 启动时先跑一次，便于联调
@@ -69,10 +73,17 @@ impl OpsPredictionEngine {
         if let Err(e) = self.cleanup_retention().await {
             tracing::warn!(error = %e, "[ops] 启动预测结果保留清理失败");
         }
-        // 每天一次
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(86400));
         loop {
-            tick.tick().await;
+            // tokio::time::interval 创建后周期不可变，改用 sleep 循环以便每轮重读配置
+            let interval_secs = self
+                .read_i64_config(
+                    "opsPredictionIntervalSec",
+                    3600,
+                    604800,
+                    DEFAULT_PREDICTION_INTERVAL_SECS,
+                )
+                .await;
+            tokio::time::sleep(std::time::Duration::from_secs(interval_secs as u64)).await;
             match self.predict_all().await {
                 Ok(()) => tracing::info!("[ops] 周期预测完成"),
                 Err(e) => tracing::warn!(error = %e, "[ops] 周期预测失败"),
@@ -333,6 +344,7 @@ impl OpsPredictionEngine {
             message,
             resolved: 0,
             analyze_status: "done".to_string(),
+            handle_status: "pending".to_string(),
             analysis: Some(format!(
                 "线性回归预测 {} 将在约 {:.1} 天后耗尽",
                 metric, forecast_days

@@ -404,7 +404,7 @@ pub async fn build_chat_agent_only(
     // 5. 构建工具分类（委派路由器先注入，子智能体管理器构建完成后晚绑定）
     let sub_agent_router = Arc::new(SubAgentChatRouter::new());
     // 定时巡检会话（operator='agent-cron'）只做远程服务端监控分析与指标采集，
-    // 工具构建时剔除本机工具分类（脚本执行/本地文件读写/桌面控制）
+    // 工具构建时剔除本机工具分类（脚本执行/本地文件读写）
     let cron_inspection = data.ops_handlers.current_operator() == "agent-cron";
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
@@ -426,7 +426,6 @@ pub async fn build_chat_agent_only(
         mcp_server_config_handler: handler_context.mcp_server_config_handler_arc(),
         skin_manager: Some(data.skin_manager.clone()),
         skin_event_handler: Some(Arc::new(crate::handler::skin_event::TauriSkinEventHandler::new(app.clone()))),
-        computer_use_handler: data.computer_use_handler.clone(),
         file_backup_handler: handler_context.file_backup_handler_arc(),
         multimedia_handler: handler_context.multimedia_handler_arc(),
         agent_site_handler: handler_context.agent_site_handler_arc(),

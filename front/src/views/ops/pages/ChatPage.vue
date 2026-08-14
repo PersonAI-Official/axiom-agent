@@ -36,6 +36,7 @@ import type { ChatAttachment } from '../types'
 import skillApi from '@/api/moudels/skill'
 import mcpApi from '@/api/moudels/mcp'
 import type { McpServerItem } from '@/api/moudels/mcp'
+import configApi from '@/api/moudels/config'
 
 // keep-alive 按组件名缓存：切换路由时对话页不卸载，AG-UI 事件流保持接收
 defineOptions({ name: 'OpsChatPage' })

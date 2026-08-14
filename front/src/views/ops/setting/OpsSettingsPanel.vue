@@ -128,6 +128,19 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     @update:model-value="(value) => updateForm('opsAlertOfflineFailCount', value)"
                 />
             </el-form-item>
+            <el-form-item class="span-2 compact-switch">
+                <template #label>
+                    <span>自动处理告警</span>
+                    <el-tooltip content="开启后，定时报表任务在分析未处理告警的同时自动执行处理动作；关闭则仅输出分析报告。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-switch
+                    :model-value="props.form.opsAlertAutoHandle"
+                    @update:model-value="(value) => updateForm('opsAlertAutoHandle', Boolean(value))"
+                />
+                <span class="inline-hint">开启后定时报表任务自动分析并处理未处理告警；禁用则仅分析不处理</span>
+            </el-form-item>
         </div>
     </section>
     <section class="section-card">

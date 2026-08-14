@@ -24,8 +24,8 @@ use crab_reactmodel::{ToolCategory, ToolDefinition, ToolPermissionType};
 use serde_json::Value;
 
 use crate::handler::{
-    AgentSiteHandler, ComputerUseHandler,
-    EmbeddingProvider, FileBackupHandler, HttpExecHandler, McpHandler, McpServerConfigHandler,
+    AgentSiteHandler, EmbeddingProvider, FileBackupHandler, HttpExecHandler, McpHandler,
+    McpServerConfigHandler,
     MemoryGraphHandler, MemoryOriHandler, MultiChannelHandler, MultimediaHandler,
     OpsBackupHandler, OpsExecHandler, OpsFileHandler, OpsMonitorHandler, OpsServerHandler,
     ScheduleHandler, SearchClient, SkillHandler, SkinEventHandler,
@@ -35,7 +35,6 @@ use crate::handler::{
 
 pub mod backup;
 pub mod calculator;
-pub mod computer_use;
 pub mod graph;
 pub mod http;
 pub mod interaction;
@@ -57,11 +56,6 @@ pub mod todo;
 
 pub use backup::{GetFileBackupContentTool, ListFileBackupsTool, RestoreFileBackupTool};
 pub use calculator::CalculateTool;
-pub use computer_use::{
-    ClickUIElementTool, FindElementsTool, GetAccessibilityTreeTool, GetDesktopTreeTool,
-    KeyboardHotkeyTool, KeyboardKeyPressTool, ScrollElementTool, SetElementValueTool,
-    TypeUITextTool,
-};
 pub use graph::{
     GraphAddEdgeTool, GraphAddNodeTool, GraphDeleteEdgeTool, GraphGetChildNodeListTool,
     GraphGetNodeByIdTool, GraphGetNodeContentByIdTool, GraphGetRawMemoryTool,
@@ -245,12 +239,6 @@ impl ToolCategoryType {
         description: "新增/修改/删除/激活界面皮肤，列出与查看已安装皮肤，操作后前端即时热更新生效（createSkin, updateSkin, deleteSkin, applySkin, listSkins, getSkin）",
     };
 
-    pub const COMPUTER_USE: Self = Self {
-        category_id: "computerUse",
-        display_name: "桌面控制",
-        description: "通过无障碍 API 读取桌面 UI 结构树，与窗口和元素交互（getDesktopTree, getAccessibilityTree, findElements, clickUIElement, typeUIText, keyboardHotkey 等）",
-    };
-
     pub const FILE_BACKUP: Self = Self {
         category_id: "fileBackup",
         display_name: "文件备份恢复",
@@ -284,7 +272,6 @@ impl ToolCategoryType {
         Self::SCRIPT_EXECUTE,
         Self::FILE_BACKUP,
         Self::SKIN,
-        Self::COMPUTER_USE,
         Self::MCP_SERVER_CONFIG,
         Self::OTHER,
     ];
@@ -311,7 +298,6 @@ impl ToolCategoryType {
             "scriptExecute" => 17,
             "fileBackup" => 18,
             "skin" => 19,
-            "computerUse" => 20,
             "mcpServerConfig" => 21,
             _ => 99,
         }
@@ -422,8 +408,6 @@ pub struct ToolBuildContext {
     pub mcp_handler: Option<Arc<dyn McpHandler>>,
     /// MCP 服务器配置处理器（可选，提供 MCP 服务器增删改查工具）
     pub mcp_server_config_handler: Option<Arc<dyn McpServerConfigHandler>>,
-    /// 桌面控制处理器（可选，提供无障碍 API 工具）
-    pub computer_use_handler: Option<Arc<dyn ComputerUseHandler>>,
     /// 皮肤管理器（可选，提供皮肤安装/激活工具）
     pub skin_manager: Option<Arc<crab_skin::SkinManager>>,
     /// 皮肤事件处理器（可选，皮肤变更后通知前端热更新）
@@ -451,7 +435,7 @@ pub struct ToolBuildContext {
     /// 工具权限原始配置值（toolName → "ALLOW"/"ASK"/"DENY"）
     pub tool_permissions: HashMap<String, String>,
     /// 定时巡检会话（operator='agent-cron'）：只做远程服务端监控分析与指标采集，
-    /// 剔除本机工具分类（脚本执行/本地文件读写/桌面控制），不监控本机服务
+    /// 剔除本机工具分类（脚本执行/本地文件读写），不监控本机服务
     pub cron_inspection: bool,
 }
 
@@ -515,7 +499,7 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
     }
 
     // 定时巡检会话（agent-cron）只做远程服务端监控分析与指标采集：
-    // 剔除本机工具分类（本地文件读写/脚本执行/桌面控制），不监控本机服务
+    // 剔除本机工具分类（本地文件读写/脚本执行），不监控本机服务
     let cron = ctx.cron_inspection;
 
     // ── 高频工具（提示词优先展示） ──────────────────────────
@@ -648,15 +632,6 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
             "提示：如需新增或修改 Axiom-Agent 桌面程序样式（颜色、布局等 CSS 变量），请先加载 skin-designer 技能（用 getSkill 工具，技能名 skin-designer）获取公共 CSS 类与变量说明".to_string(),
         );
         categories.push(skin_category);
-    }
-
-    // 桌面控制工具（ComputerUseHandler 可用时才构建；定时巡检会话不挂载）
-    if ctx.computer_use_handler.is_some() && !cron {
-        categories.push(build_category(
-            &ToolCategoryType::COMPUTER_USE,
-            computer_use::build_tools(ctx),
-            permission_map,
-        ));
     }
 
     // ── 扩展与辅助 ────────────────────────────────────────────
@@ -1038,22 +1013,5 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "getSkin", description: "获取指定皮肤的完整 skin.json 内容，用于在现有皮肤基础上修改" },
             ],
         },
-        ToolCategoryMeta {
-            category_id: "computerUse",
-            category_name: "桌面控制",
-            description: "通过无障碍 API 读取桌面 UI 结构树，与窗口和元素交互（getDesktopTree, getAccessibilityTree, findElements, clickUIElement, typeUIText, keyboardHotkey 等）",
-            tools: vec![
-                ToolMeta { name: "getDesktopTree", description: "获取桌面顶层窗口列表，返回所有可见窗口的信息" },
-                ToolMeta { name: "getAccessibilityTree", description: "获取指定窗口的无障碍结构树，返回 UI 元素的角色、名称、值、位置等结构化信息" },
-                ToolMeta { name: "findElements", description: "按角色、名称或文本模糊搜索 UI 元素，返回匹配的元素列表" },
-                ToolMeta { name: "clickUIElement", description: "点击指定的无障碍元素（按钮、链接等）" },
-                ToolMeta { name: "typeUIText", description: "向当前焦点元素输入文字" },
-                ToolMeta { name: "keyboardHotkey", description: "按下组合键，如 Ctrl+C 复制、Ctrl+V 粘贴" },
-                ToolMeta { name: "keyboardKeyPress", description: "按下单个键，如 enter、tab、escape" },
-                ToolMeta { name: "scrollElement", description: "滚动指定的无障碍元素（列表、文本区域等）" },
-                ToolMeta { name: "setElementValue", description: "设置元素的值（如文本框内容、滑块位置等）" },
-            ],
-        },
-
     ]
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, type Component } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ref, computed, onMounted, type Component } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
     Search,
     Plus,
@@ -20,6 +20,7 @@ import {
     FileText,
     Cog,
     Eye,
+    Pencil,
     Lock,
     Gauge,
     BarChart3,
@@ -30,13 +31,18 @@ import Modal from '../components/Modal.vue'
 import CronPicker from '../components/CronPicker.vue'
 import { useOpsScheduleStore } from '../stores/schedule'
 import { formatTime, formatFullTime } from '../meta'
-import type { ScheduleTask } from '../types'
+import apiList from '@/api/apiList'
+import type configApi from '@/api/moudels/config'
+import type { ScheduleTask, BuiltinScheduleConfig } from '../types'
+
+const $api = apiList as { config: typeof configApi }
 
 const store = useOpsScheduleStore()
 const modalOpen = ref(false)
 
 onMounted(() => {
     store.init().catch(() => ElMessage.error('自动化任务加载失败'))
+    loadBuiltinConfig().catch(() => ElMessage.error('内置任务周期配置加载失败'))
 })
 
 const form = ref({
@@ -166,11 +172,10 @@ function applyTemplate(t: ScheduleTemplate) {
     modalOpen.value = true
 }
 
-// ─── 系统内置任务（后端引擎驱动，只读展示，不可编辑）────────────
+// ─── 系统内置任务（后端引擎驱动，周期可通过系统配置编辑）────────────
 interface BuiltinTask {
     id: string
     name: string
-    schedule: string
     description: string
     detail: string
     icon: Component
@@ -180,38 +185,183 @@ const builtinTasks: BuiltinTask[] = [
     {
         id: 'b1',
         name: '服务器指标采样',
-        schedule: '每 60 秒',
         description: '采集非离线服务器的 CPU、内存、磁盘等核心指标。',
-        detail: '由后端指标采集器驱动，采样结果写入时序库，作为仪表盘、趋势与告警的数据源；采样间隔可通过系统配置 opsCollectIntervalSec 调整（10–3600 秒）。',
+        detail: '由后端指标采集器驱动，采样结果写入时序库，作为仪表盘、趋势与告警的数据源；采样间隔对应配置键 opsCollectIntervalSec（10–3600 秒）。',
         icon: Gauge,
     },
     {
         id: 'b2',
         name: '指标聚合',
-        schedule: '每小时整点 + 每天 00:05',
         description: '采样明细聚合为小时级与日级数据，供趋势分析与报表使用。',
-        detail: '每小时将采样明细聚合为小时级数据，每天 00:05 聚合日级数据并执行保留清理：采样明细保留 24 小时、小时级数据保留 30 天、日级数据保留 1 年。',
+        detail: '按小时级与日级间隔聚合采样明细（opsAggregateHourlyIntervalSec / opsAggregateDailyIntervalSec），日级聚合时同时执行保留清理：采样明细保留 24 小时、小时级数据保留 30 天、日级数据保留 1 年。',
         icon: BarChart3,
     },
     {
         id: 'b3',
         name: '智能预测',
-        schedule: '每天一次',
         description: '基于聚合时序进行容量与趋势预测，输出容量建议。',
-        detail: '预测引擎每天运行一次，基于日级聚合数据输出磁盘容量等预测结果，并自动清理过期的预测数据。',
+        detail: '预测引擎按配置周期运行（opsPredictionIntervalSec），基于日级聚合数据输出磁盘容量等预测结果，并自动清理过期的预测数据。',
         icon: TrendingUp,
     },
     {
         id: 'b4',
         name: '运维报表生成',
-        schedule: '日报 00:05 / 周报 周一 00:10 / 月报 每月 1 日 00:15',
         description: '自动生成日、周、月运维报表，可在报表中心查看。',
-        detail: '报表引擎每 10 分钟检查一次生成时点，到点自动生成对应周期报表；应用启动时会自动补生成最近一份日报。',
+        detail: '报表引擎每 10 分钟检查一次生成时点（opsReportDailyTime / opsReportWeeklyTime / opsReportMonthlyTime），到点自动生成对应周期报表；应用启动时会自动补生成最近一份日报。',
         icon: FileText,
     },
 ]
 
 const detailTask = ref<BuiltinTask | null>(null)
+
+// 内置任务周期配置：进入页面时从系统配置读取，编辑保存后立即生效
+const builtinConfig = ref<BuiltinScheduleConfig>({
+    collectSec: 60,
+    aggregateHourlySec: 3600,
+    aggregateDailySec: 86400,
+    predictionSec: 86400,
+    reportDailyTime: '00:05',
+    reportWeeklyTime: '00:10',
+    reportMonthlyTime: '00:15',
+})
+
+async function loadBuiltinConfig() {
+    const list = await $api.config.getConfigList()
+    const map: Record<string, string> = {}
+    for (const item of list ?? []) map[item.configKey] = item.configValue
+    const numVal = (key: string, def: number) => {
+        const n = Number(map[key])
+        return Number.isFinite(n) && n > 0 ? n : def
+    }
+    const timeVal = (key: string, def: string) =>
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(map[key] ?? '') ? map[key] : def
+    builtinConfig.value = {
+        collectSec: numVal('opsCollectIntervalSec', 60),
+        aggregateHourlySec: numVal('opsAggregateHourlyIntervalSec', 3600),
+        aggregateDailySec: numVal('opsAggregateDailyIntervalSec', 86400),
+        predictionSec: numVal('opsPredictionIntervalSec', 86400),
+        reportDailyTime: timeVal('opsReportDailyTime', '00:05'),
+        reportWeeklyTime: timeVal('opsReportWeeklyTime', '00:10'),
+        reportMonthlyTime: timeVal('opsReportMonthlyTime', '00:15'),
+    }
+}
+
+// 秒数 → 可读间隔文案（能整除时归约到更大单位）
+function formatInterval(sec: number): string {
+    if (sec % 86400 === 0) return `${sec / 86400} 天`
+    if (sec % 3600 === 0) return `${sec / 3600} 小时`
+    if (sec % 60 === 0) return `${sec / 60} 分钟`
+    return `${sec} 秒`
+}
+
+// 内置任务周期展示文案，随配置实时变化
+const builtinSchedules = computed<Record<string, string>>(() => ({
+    b1: `每 ${formatInterval(builtinConfig.value.collectSec)}`,
+    b2: `每 ${formatInterval(builtinConfig.value.aggregateHourlySec)} + 每 ${formatInterval(builtinConfig.value.aggregateDailySec)}`,
+    b3: `每 ${formatInterval(builtinConfig.value.predictionSec)}`,
+    b4: `日报 ${builtinConfig.value.reportDailyTime} / 周报 周一 ${builtinConfig.value.reportWeeklyTime} / 月报 每月 1 日 ${builtinConfig.value.reportMonthlyTime}`,
+}))
+
+// ─── 内置任务周期编辑 ───
+type IntervalUnit = 'sec' | 'min' | 'hour' | 'day'
+
+const UNIT_SECONDS: Record<IntervalUnit, number> = { sec: 1, min: 60, hour: 3600, day: 86400 }
+
+interface IntervalEditField {
+    cfgKey: 'collectSec' | 'aggregateHourlySec' | 'aggregateDailySec' | 'predictionSec'
+    configKey: string
+    label: string
+    minSec: number
+    maxSec: number
+    value: number
+    unit: IntervalUnit
+}
+
+interface TimeEditField {
+    cfgKey: 'reportDailyTime' | 'reportWeeklyTime' | 'reportMonthlyTime'
+    configKey: string
+    label: string
+    value: string
+}
+
+const editingBuiltin = ref<BuiltinTask | null>(null)
+const editIntervals = ref<IntervalEditField[]>([])
+const editTimes = ref<TimeEditField[]>([])
+const editSaving = ref(false)
+
+// 秒数拆成「数值 + 最大可整除单位」，便于编辑
+function toIntervalValue(sec: number): { value: number; unit: IntervalUnit } {
+    if (sec % 86400 === 0) return { value: sec / 86400, unit: 'day' }
+    if (sec % 3600 === 0) return { value: sec / 3600, unit: 'hour' }
+    if (sec % 60 === 0) return { value: sec / 60, unit: 'min' }
+    return { value: sec, unit: 'sec' }
+}
+
+function openBuiltinEdit(t: BuiltinTask) {
+    const cfg = builtinConfig.value
+    const interval = (
+        cfgKey: IntervalEditField['cfgKey'],
+        configKey: string,
+        label: string,
+        minSec: number,
+        maxSec: number,
+    ): IntervalEditField => ({ cfgKey, configKey, label, minSec, maxSec, ...toIntervalValue(cfg[cfgKey]) })
+    if (t.id === 'b1') {
+        editIntervals.value = [interval('collectSec', 'opsCollectIntervalSec', '采样间隔', 10, 3600)]
+        editTimes.value = []
+    } else if (t.id === 'b2') {
+        editIntervals.value = [
+            interval('aggregateHourlySec', 'opsAggregateHourlyIntervalSec', '小时级聚合间隔', 300, 86400),
+            interval('aggregateDailySec', 'opsAggregateDailyIntervalSec', '日级聚合间隔', 3600, 604800),
+        ]
+        editTimes.value = []
+    } else if (t.id === 'b3') {
+        editIntervals.value = [interval('predictionSec', 'opsPredictionIntervalSec', '预测间隔', 3600, 604800)]
+        editTimes.value = []
+    } else {
+        editIntervals.value = []
+        editTimes.value = [
+            { cfgKey: 'reportDailyTime', configKey: 'opsReportDailyTime', label: '日报生成时刻', value: cfg.reportDailyTime },
+            { cfgKey: 'reportWeeklyTime', configKey: 'opsReportWeeklyTime', label: '周报生成时刻（周一）', value: cfg.reportWeeklyTime },
+            { cfgKey: 'reportMonthlyTime', configKey: 'opsReportMonthlyTime', label: '月报生成时刻（每月 1 日）', value: cfg.reportMonthlyTime },
+        ]
+    }
+    editingBuiltin.value = t
+}
+
+async function submitBuiltinEdit() {
+    const t = editingBuiltin.value
+    if (!t || editSaving.value) return
+    const payload: Record<string, string> = {}
+    for (const f of editIntervals.value) {
+        const total = f.value * UNIT_SECONDS[f.unit]
+        if (!Number.isFinite(total) || total < f.minSec || total > f.maxSec) {
+            ElMessage.warning(`${f.label}需在 ${formatInterval(f.minSec)} – ${formatInterval(f.maxSec)} 之间`)
+            return
+        }
+        payload[f.configKey] = String(total)
+    }
+    for (const f of editTimes.value) {
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(f.value)) {
+            ElMessage.warning(`${f.label}格式应为 HH:mm（24 小时制）`)
+            return
+        }
+        payload[f.configKey] = f.value
+    }
+    editSaving.value = true
+    try {
+        await $api.config.updateSystemConfig(payload)
+        // 写库成功后同步本地展示值
+        for (const f of editIntervals.value) builtinConfig.value[f.cfgKey] = f.value * UNIT_SECONDS[f.unit]
+        for (const f of editTimes.value) builtinConfig.value[f.cfgKey] = f.value
+        editingBuiltin.value = null
+        ElMessage.success('周期已更新，保存后立即生效')
+    } catch {
+        ElMessage.error('周期保存失败，请重试')
+    } finally {
+        editSaving.value = false
+    }
+}
 
 async function submitAdd() {
     if (!form.value.name.trim() || !form.value.cronExpression.trim() || !form.value.taskContent.trim()) {
@@ -228,6 +378,15 @@ async function submitAdd() {
 }
 
 async function removeTask(t: ScheduleTask) {
+    try {
+        await ElMessageBox.confirm(
+            `确定删除任务「${t.name}」吗？此操作不可恢复。`,
+            '删除确认',
+            { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+        )
+    } catch {
+        return // 用户取消
+    }
     try {
         await store.remove(t.id)
     } catch {
@@ -252,15 +411,15 @@ async function removeTask(t: ScheduleTask) {
       </template>
     </PageHeader>
 
-    <!-- 系统内置任务：只读展示，点击查看详情 -->
+    <!-- 系统内置任务：周期可编辑，点击查看详情 -->
     <div class="tpl-section builtin-section">
       <div class="tpl-head">
         <Cog :size="14" class="ops-tone-accent" />
         <span class="tpl-title">系统内置任务</span>
-        <span class="ops-mono-tag ops-text-faint">系统级周期任务，只读不可编辑</span>
+        <span class="ops-mono-tag ops-text-faint">系统级周期任务，周期可编辑，保存后立即生效</span>
       </div>
       <div class="tpl-grid">
-        <button
+        <div
           v-for="t in builtinTasks"
           :key="t.id"
           class="tpl-card tpl-card--builtin"
@@ -274,13 +433,19 @@ async function removeTask(t: ScheduleTask) {
               {{ t.name }}
               <span class="builtin-tag">内置</span>
             </span>
-            <span class="tpl-desc">{{ t.schedule }} · {{ t.description }}</span>
+            <span class="tpl-desc">{{ builtinSchedules[t.id] }} · {{ t.description }}</span>
           </span>
-          <span class="builtin-view">
-            <Eye :size="13" />
-            详情
+          <span class="builtin-actions">
+            <span class="builtin-view builtin-edit" title="编辑周期" @click.stop="openBuiltinEdit(t)">
+              <Pencil :size="13" />
+              编辑
+            </span>
+            <span class="builtin-view">
+              <Eye :size="13" />
+              详情
+            </span>
           </span>
-        </button>
+        </div>
       </div>
     </div>
 
@@ -417,12 +582,12 @@ async function removeTask(t: ScheduleTask) {
       </div>
     </Modal>
 
-    <!-- 系统内置任务详情弹窗（只读） -->
+    <!-- 系统内置任务详情弹窗 -->
     <Modal :open="!!detailTask" :title="detailTask?.name ?? '任务详情'" width="480px" @close="detailTask = null">
       <div v-if="detailTask" class="detail-stack">
         <div class="detail-row">
           <span class="ops-mono-tag detail-label">执行周期</span>
-          <span class="detail-value">{{ detailTask.schedule }}</span>
+          <span class="detail-value">{{ builtinSchedules[detailTask.id] }}</span>
         </div>
         <div class="detail-row">
           <span class="ops-mono-tag detail-label">任务说明</span>
@@ -434,7 +599,53 @@ async function removeTask(t: ScheduleTask) {
         </div>
         <div class="form-tip">
           <Lock :size="13" class="tip-icon" />
-          系统内置任务由后端引擎驱动，只读不可编辑、不可删除。
+          系统内置任务由后端引擎驱动，不可删除；执行周期可通过卡片上的「编辑」调整，保存后立即生效。
+        </div>
+      </div>
+    </Modal>
+
+    <!-- 系统内置任务周期编辑弹窗 -->
+    <Modal
+      :open="!!editingBuiltin"
+      :title="editingBuiltin ? `编辑周期 · ${editingBuiltin.name}` : '编辑周期'"
+      width="480px"
+      @close="editingBuiltin = null"
+    >
+      <div class="form-stack">
+        <div v-for="f in editIntervals" :key="f.cfgKey">
+          <label class="ops-mono-tag form-label">
+            {{ f.label }}（{{ formatInterval(f.minSec) }} – {{ formatInterval(f.maxSec) }}）
+          </label>
+          <div class="interval-row">
+            <el-input-number v-model="f.value" :min="1" :step="1" style="flex: 1" />
+            <el-select v-model="f.unit" style="width: 96px">
+              <el-option label="秒" value="sec" />
+              <el-option label="分钟" value="min" />
+              <el-option label="小时" value="hour" />
+              <el-option label="天" value="day" />
+            </el-select>
+          </div>
+        </div>
+        <div v-for="f in editTimes" :key="f.cfgKey">
+          <label class="ops-mono-tag form-label">{{ f.label }}</label>
+          <el-time-picker
+            v-model="f.value"
+            format="HH:mm"
+            value-format="HH:mm"
+            :clearable="false"
+            placeholder="选择时刻"
+            style="width: 100%"
+          />
+        </div>
+        <div class="form-tip">
+          <Cog :size="13" class="tip-icon" />
+          周期保存后写入系统配置并立即生效，无需重启应用。
+        </div>
+        <div class="form-actions">
+          <button class="ops-btn-ghost header-btn" @click="editingBuiltin = null">取消</button>
+          <button class="ops-btn-primary header-btn" :disabled="editSaving" @click="submitBuiltinEdit">
+            {{ editSaving ? '保存中…' : '保存' }}
+          </button>
         </div>
       </div>
     </Modal>
@@ -585,18 +796,35 @@ async function removeTask(t: ScheduleTask) {
   vertical-align: 1px;
 }
 
+.builtin-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
 .builtin-view {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  margin-left: auto;
   font-size: 12px;
   color: var(--app-text-tertiary);
 
   .tpl-card--builtin:hover & {
     color: var(--app-accent);
   }
+}
+
+.builtin-edit {
+  cursor: pointer;
+}
+
+.interval-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .detail-stack {

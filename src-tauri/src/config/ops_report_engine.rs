@@ -3,6 +3,8 @@
 //! - 报表类型：daily / weekly / monthly
 //! - 报表数据结构（JSON）：概览 / 告警趋势 / SLA 统计 / 操作热度 / 服务器健康度排名
 //! - 定时生成：日报每日 00:05、周报每周一 00:10、月报每月 1 日 00:15
+//!   （时刻分别由 `opsReportDailyTime` / `opsReportWeeklyTime` / `opsReportMonthlyTime`
+//!   可配，每轮检查重读、修改即时生效；周报固定周一、月报固定每月 1 日不变）
 //! - 存储：`ops_report` 表（type + period_start 幂等）
 //! - 数据来源：聚合表 / 告警 / 审计 / 状态日志，统一口径
 
@@ -14,12 +16,22 @@ use chrono::Datelike;
 use crab_storage::{
     OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsMetricDailyMapper,
     OpsReportMapper, OpsReportPo, OpsServerMapper, OpsServerPo, OpsServerStatusLogMapper,
+    SystemConfigMapper,
 };
 
 /// 报表类型
 pub const TYPE_DAILY: &str = "daily";
 pub const TYPE_WEEKLY: &str = "weekly";
 pub const TYPE_MONTHLY: &str = "monthly";
+
+/// 检查节拍（秒）：需小于 1 分钟粒度，避免目标分钟落在两次检查之间被错过
+const TICK_SECS: u64 = 60;
+/// 日报默认生成时刻
+const DEFAULT_DAILY_TIME: &str = "00:05";
+/// 周报默认生成时刻
+const DEFAULT_WEEKLY_TIME: &str = "00:10";
+/// 月报默认生成时刻
+const DEFAULT_MONTHLY_TIME: &str = "00:15";
 
 /// 报表引擎
 pub struct OpsReportEngine {
@@ -29,6 +41,7 @@ pub struct OpsReportEngine {
     ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
     ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
     ops_report_mapper: Arc<dyn OpsReportMapper>,
+    system_config_mapper: Arc<dyn SystemConfigMapper>,
 }
 
 impl OpsReportEngine {
@@ -39,6 +52,7 @@ impl OpsReportEngine {
         ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
         ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
         ops_report_mapper: Arc<dyn OpsReportMapper>,
+        system_config_mapper: Arc<dyn SystemConfigMapper>,
     ) -> Self {
         Self {
             ops_server_mapper,
@@ -47,10 +61,11 @@ impl OpsReportEngine {
             ops_server_status_log_mapper,
             ops_metric_daily_mapper,
             ops_report_mapper,
+            system_config_mapper,
         }
     }
 
-    /// 后台周期运行：每小时检查一次是否到生成时间点
+    /// 后台周期运行：每 60 秒检查一次是否到达生成时点（生成时刻每轮重读配置，即时生效）
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 报表引擎已启动");
         // 启动时补生成最近一份日报（避免当日定时点已过）
@@ -60,30 +75,40 @@ impl OpsReportEngine {
             Err(e) => tracing::warn!(error = %e, "[ops] 启动补生成日报失败"),
         }
         loop {
-            // 每 10 分钟检查一次是否到达生成时点
-            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            // 节拍需小于 1 分钟粒度，避免目标分钟落在两次检查之间被错过
+            tokio::time::sleep(std::time::Duration::from_secs(TICK_SECS)).await;
             let now = chrono::Local::now();
             let hhmm = now.format("%H:%M").to_string();
             let weekday = now.weekday();
             let day = now.day();
             let yesterday = now.date_naive() - chrono::Duration::days(1);
-            // 日报 00:05
-            if hhmm == "00:05" {
+            // 每轮重读生成时刻配置（HH:MM，解析失败回退默认）
+            let daily_time = self
+                .read_hhmm_config("opsReportDailyTime", DEFAULT_DAILY_TIME)
+                .await;
+            let weekly_time = self
+                .read_hhmm_config("opsReportWeeklyTime", DEFAULT_WEEKLY_TIME)
+                .await;
+            let monthly_time = self
+                .read_hhmm_config("opsReportMonthlyTime", DEFAULT_MONTHLY_TIME)
+                .await;
+            // 日报（默认 00:05）
+            if hhmm == daily_time {
                 match self.generate_daily(yesterday).await {
                     Ok(report) => tracing::info!(report_id = %report.id, "[ops] 日报生成完成"),
                     Err(e) => tracing::warn!(error = %e, "[ops] 日报生成失败"),
                 }
             }
-            // 周报 周一 00:10
-            if hhmm == "00:10" && weekday == chrono::Weekday::Mon {
+            // 周报 周一（默认 00:10）
+            if hhmm == weekly_time && weekday == chrono::Weekday::Mon {
                 let week_start = yesterday - chrono::Duration::days(6);
                 match self.generate_period(TYPE_WEEKLY, week_start, yesterday).await {
                     Ok(report) => tracing::info!(report_id = %report.id, "[ops] 周报生成完成"),
                     Err(e) => tracing::warn!(error = %e, "[ops] 周报生成失败"),
                 }
             }
-            // 月报 每月 1 日 00:15
-            if hhmm == "00:15" && day == 1 {
+            // 月报 每月 1 日（默认 00:15）
+            if hhmm == monthly_time && day == 1 {
                 let prev = now.date_naive() - chrono::Duration::days(1);
                 let month_start = prev
                     .with_day(1)
@@ -94,6 +119,19 @@ impl OpsReportEngine {
                 }
             }
         }
+    }
+
+    /// 读取 "HH:MM" 格式的时刻配置，缺失或解析失败回退默认值
+    async fn read_hhmm_config(&self, key: &str, default: &str) -> String {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .map(|v| v.trim().to_string())
+            .filter(|v| is_valid_hhmm(v))
+            .unwrap_or_else(|| default.to_string())
     }
 
     /// 生成单日日报（幂等：同日重复生成覆盖）
@@ -180,6 +218,21 @@ impl OpsReportEngine {
         };
         self.ops_report_mapper.insert(&po).await?;
         Ok(po)
+    }
+}
+
+/// 校验 "HH:MM" 24 小时制格式（需零填充两位，与 `format("%H:%M")` 输出对齐才能比对命中）
+fn is_valid_hhmm(v: &str) -> bool {
+    let (hh, mm) = match v.split_once(':') {
+        Some(parts) => parts,
+        None => return false,
+    };
+    if hh.len() != 2 || mm.len() != 2 {
+        return false;
+    }
+    match (hh.parse::<u32>(), mm.parse::<u32>()) {
+        (Ok(h), Ok(m)) => h < 24 && m < 60,
+        _ => false,
     }
 }
 

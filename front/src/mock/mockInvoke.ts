@@ -21,6 +21,70 @@ function uid(prefix = 'mock'): string {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+/** 自动扫描：内置规则目录（覆盖 fault / anomaly / security 三类；heavy 规则默认禁用） */
+const mockScanRules = [
+    { id: 'rule-f01', category: 'fault', level: 'critical', title: '进程崩溃未拉起', description: '检测关键进程崩溃后未被守护进程拉起', heavy: false, enabled: true },
+    { id: 'rule-f02', category: 'fault', level: 'warning', title: '文件句柄耗尽', description: '遍历 /proc 统计各进程打开文件句柄数，接近 ulimit 上限时报告', heavy: true, enabled: false },
+    { id: 'rule-a01', category: 'anomaly', level: 'warning', title: 'CPU 使用率异常波动', description: 'CPU 使用率较基线突增超过 50%', heavy: false, enabled: true },
+    { id: 'rule-a02', category: 'anomaly', level: 'info', title: '磁盘空间增长过快', description: '磁盘占用日增长率超过 5%', heavy: false, enabled: true },
+    { id: 'rule-a03', category: 'anomaly', level: 'critical', title: '内存泄漏嫌疑', description: '内存使用率连续 24 小时单调上升', heavy: true, enabled: false },
+    { id: 'rule-s01', category: 'security', level: 'critical', title: '异常 SSH 登录', description: '检测到非常用来源 IP 的 SSH 成功登录', heavy: false, enabled: true },
+    { id: 'rule-s02', category: 'security', level: 'warning', title: 'root 远程登录开启', description: 'sshd 配置允许 root 直接远程登录', heavy: false, enabled: true },
+    { id: 'rule-s03', category: 'security', level: 'info', title: '弱口令策略', description: '密码策略不满足最小长度/复杂度要求', heavy: false, enabled: true },
+]
+
+/** 自动扫描：任务（内存 mock，save/delete/run 直接变更该数组） */
+const mockScanTasks: Array<{
+    id: string
+    name: string
+    serverScope: string
+    ruleIds: string[]
+    intervalSecs: number
+    enabled: boolean
+    lastRunAt?: string
+    lastStatus?: string
+    createTime?: string
+    updateTime?: string
+}> = [
+    {
+        id: 'task-01',
+        name: '每日安全基线扫描',
+        serverScope: 'all',
+        ruleIds: ['rule-s01', 'rule-s02', 'rule-s03'],
+        intervalSecs: 86400,
+        enabled: true,
+        lastRunAt: mockUtcTime(Date.now() - 3600_000 * 5),
+        lastStatus: 'success',
+        createTime: mockUtcTime(Date.now() - 86400_000 * 7),
+        updateTime: mockUtcTime(Date.now() - 3600_000 * 5),
+    },
+    {
+        id: 'task-02',
+        name: '每小时性能异常扫描',
+        serverScope: 'srv-01,srv-02',
+        ruleIds: ['rule-a01', 'rule-a02', 'rule-a03', 'rule-f01'],
+        intervalSecs: 3600,
+        enabled: false,
+        lastRunAt: mockUtcTime(Date.now() - 86400_000),
+        lastStatus: 'failed',
+        createTime: mockUtcTime(Date.now() - 86400_000 * 14),
+        updateTime: mockUtcTime(Date.now() - 86400_000 * 2),
+    },
+]
+
+/** 自动扫描：发现列表（内存 mock，updateStatus 直接变更该数组） */
+const mockFindings = [
+    { id: 'find-01', serverId: 'srv-01', taskId: 'task-01', ruleId: 'rule-s01', category: 'security', level: 'critical', title: '异常 SSH 登录：103.21.244.15', detail: '来自非常用来源 IP 的成功登录', evidence: 'auth.log: Accepted password for deploy from 103.21.244.15 port 52134 ssh2', status: 'open', firstSeen: mockUtcTime(Date.now() - 3600_000 * 3), lastSeen: mockUtcTime(Date.now() - 600_000) },
+    { id: 'find-02', serverId: 'srv-01', taskId: 'task-02', ruleId: 'rule-a01', category: 'anomaly', level: 'warning', title: 'CPU 使用率较基线突增 72%', detail: '过去 1 小时平均 89%，基线 17%', status: 'open', firstSeen: mockUtcTime(Date.now() - 7200_000), lastSeen: mockUtcTime(Date.now() - 1200_000) },
+    { id: 'find-03', serverId: 'srv-02', taskId: 'task-01', ruleId: 'rule-s02', category: 'security', level: 'warning', title: 'sshd 允许 root 远程登录', detail: 'PermitRootLogin yes', evidence: '/etc/ssh/sshd_config: PermitRootLogin yes', status: 'resolved', firstSeen: mockUtcTime(Date.now() - 86400_000 * 5), lastSeen: mockUtcTime(Date.now() - 86400_000 * 2), resolvedAt: mockUtcTime(Date.now() - 86400_000 * 1) },
+    { id: 'find-04', serverId: 'srv-02', taskId: 'task-02', ruleId: 'rule-f01', category: 'fault', level: 'critical', title: '关键进程 nginx 崩溃未拉起', detail: '进程退出码 139，无 systemd 守护', status: 'open', firstSeen: mockUtcTime(Date.now() - 1800_000), lastSeen: mockUtcTime(Date.now() - 1800_000) },
+    { id: 'find-05', serverId: 'srv-03', taskId: 'task-02', ruleId: 'rule-a02', category: 'anomaly', level: 'info', title: '磁盘占用日增长率 6.2%', detail: '/var/log 增长贡献 80%', status: 'ignored', firstSeen: mockUtcTime(Date.now() - 86400_000 * 6), lastSeen: mockUtcTime(Date.now() - 86400_000 * 1) },
+    { id: 'find-06', serverId: 'srv-03', taskId: 'task-01', ruleId: 'rule-s03', category: 'security', level: 'info', title: '密码最小长度为 6', detail: '策略要求不低于 8', status: 'open', firstSeen: mockUtcTime(Date.now() - 86400_000 * 4), lastSeen: mockUtcTime(Date.now() - 86400_000) },
+    { id: 'find-07', serverId: 'srv-01', taskId: 'task-02', ruleId: 'rule-a03', category: 'anomaly', level: 'critical', title: '内存使用率连续 24h 单调上升', detail: '从 41% 升至 78%，疑似泄漏', status: 'resolved', firstSeen: mockUtcTime(Date.now() - 86400_000 * 3), lastSeen: mockUtcTime(Date.now() - 86400_000 * 2), resolvedAt: mockUtcTime(Date.now() - 86400_000) },
+    { id: 'find-08', serverId: 'srv-02', taskId: 'task-01', ruleId: 'rule-s01', category: 'security', level: 'critical', title: '异常 SSH 登录：45.142.120.9', detail: '非常用来源 IP', status: 'ignored', firstSeen: mockUtcTime(Date.now() - 86400_000 * 8), lastSeen: mockUtcTime(Date.now() - 86400_000 * 5) },
+    { id: 'find-09', serverId: 'srv-03', taskId: 'task-02', ruleId: 'rule-f02', category: 'fault', level: 'warning', title: '文件句柄使用达上限 92%', detail: 'pid 1234: 948/1024', status: 'open', firstSeen: mockUtcTime(Date.now() - 5400_000), lastSeen: mockUtcTime(Date.now() - 900_000) },
+]
+
 /** ms 时间戳 → UTC "YYYY-MM-DD HH:MM:SS"（与后端 createTime 格式一致） */
 function mockUtcTime(ms: number): string {
     const d = new Date(ms)
@@ -65,8 +129,17 @@ export async function handleMockCommand<T = unknown>(
         return delay('mock-system-id' as unknown as T)
     case 'get_config_list':
         return delay(mock.mockConfigList as unknown as T)
-    case 'update_system_config':
+    case 'update_system_config': {
+        // 按 key upsert 到 mockConfigList，保证再次读取时拿到更新后的值
+        const cfg = (args?.config || {}) as Record<string, unknown>
+        for (const [key, val] of Object.entries(cfg)) {
+            if (val === undefined || val === null) continue
+            const item = mock.mockConfigList.find((c) => c.configKey === key)
+            if (item) item.configValue = String(val)
+            else mock.mockConfigList.push({ id: uid('cfg'), configKey: key, configValue: String(val) })
+        }
         return delay(true as unknown as T)
+    }
     case 'update_model_config':
         return delay(true as unknown as T)
     case 'update_embedding_config':
@@ -346,6 +419,78 @@ export async function handleMockCommand<T = unknown>(
             content: `${node.description}\n\n这是 ${node.label} 的完整排查记录全文（mock 数据）。`,
             neighbors,
         } as unknown as T)
+    }
+
+        // ---- 自动扫描 ----
+    case 'ops_scan_rule_list':
+        return delay(mockScanRules as unknown as T)
+    case 'ops_scan_rule_set_enabled': {
+        const rule = mockScanRules.find((r) => r.id === args?.ruleId)
+        if (rule) rule.enabled = args?.enabled !== false
+        return delay(null as unknown as T)
+    }
+    case 'ops_scan_task_list':
+        return delay(mockScanTasks as unknown as T)
+    case 'ops_scan_task_save': {
+        const req = (args?.input || {}) as Record<string, unknown> & { id?: string }
+        const existing = req.id ? mockScanTasks.find((t) => t.id === req.id) : undefined
+        const now = mockUtcTime(Date.now())
+        if (existing) {
+            Object.assign(existing, req, { updateTime: now })
+            return delay(existing as unknown as T)
+        }
+        const created = {
+            id: uid('task'),
+            name: (req.name as string) || '',
+            serverScope: (req.serverScope as string) || 'all',
+            ruleIds: (req.ruleIds as string[]) || [],
+            intervalSecs: (req.intervalSecs as number) || 3600,
+            enabled: req.enabled !== false,
+            createTime: now,
+            updateTime: now,
+        }
+        mockScanTasks.push(created)
+        return delay(created as unknown as T)
+    }
+    case 'ops_scan_task_delete': {
+        const idx = mockScanTasks.findIndex((t) => t.id === args?.id)
+        if (idx >= 0) mockScanTasks.splice(idx, 1)
+        return delay(true as unknown as T)
+    }
+    case 'ops_scan_task_run': {
+        const task = mockScanTasks.find((t) => t.id === args?.id)
+        if (task) {
+            task.lastRunAt = mockUtcTime(Date.now())
+            task.lastStatus = 'running'
+        }
+        return delay(null as unknown as T)
+    }
+    case 'ops_finding_list': {
+        const req = (args || {}) as {
+            serverId?: string
+            status?: string
+            category?: string
+            page?: number
+            pageSize?: number
+        }
+        const matched = mockFindings
+            .filter((f) => !req.serverId || f.serverId === req.serverId)
+            .filter((f) => !req.status || f.status === req.status)
+            .filter((f) => !req.category || f.category === req.category)
+        const page = req.page || 1
+        const pageSize = req.pageSize || 10
+        return delay({
+            total: matched.length,
+            list: matched.slice((page - 1) * pageSize, page * pageSize),
+        } as unknown as T)
+    }
+    case 'ops_finding_update_status': {
+        const f = mockFindings.find((x) => x.id === args?.id)
+        if (f) {
+            f.status = args?.status as typeof f.status
+            if (f.status === 'resolved') f.resolvedAt = mockUtcTime(Date.now())
+        }
+        return delay(null as unknown as T)
     }
 
     // ---- 兜底 ----

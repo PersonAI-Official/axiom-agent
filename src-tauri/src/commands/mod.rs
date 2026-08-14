@@ -24,5 +24,6 @@ pub mod ops_notify;
 pub mod ops_prediction;
 pub mod ops_quick_action;
 pub mod ops_report;
+pub mod ops_scan;
 pub mod ops_server_group;
 pub mod ops_graph;

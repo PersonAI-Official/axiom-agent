@@ -120,6 +120,7 @@ export const mockServerDetails: Record<string, ServerDetail> = {
             { name: 'filebeat', status: 'running', uptime: '42d 5h' },
             { name: 'node-exporter', status: 'running', uptime: '42d 6h' },
         ],
+        containers: [],
         recentOps: [
             { ts: Date.now() - 3600_000, action: 'nginx -t', user: 'ops' },
             { ts: Date.now() - 7200_000, action: 'systemctl reload nginx', user: 'ops' },
@@ -133,6 +134,7 @@ export const mockServerDetails: Record<string, ServerDetail> = {
             { name: 'pgbouncer', status: 'running', uptime: '18d 2h' },
             { name: 'node-exporter', status: 'running', uptime: '18d 2h' },
         ],
+        containers: [],
         recentOps: [
             { ts: Date.now() - 1800_000, action: 'pg_stat_activity', user: 'ops' },
             { ts: Date.now() - 5400_000, action: 'vacuum analyze', user: 'ops' },

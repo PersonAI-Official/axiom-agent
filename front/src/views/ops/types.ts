@@ -33,7 +33,9 @@ export interface Server {
 
 // 服务器详情扩展
 export interface ServerDetail extends Server {
-  services: { name: string; status: "running" | "stopped"; uptime: string }[]
+  services: { name: string; status: "running" | "stopped" | "failed"; uptime: string }[]
+  /** 容器（docker / podman 采集） */
+  containers: { name: string; runtime: string; status: "running" | "stopped" | "failed"; statusText: string }[]
   recentOps: { ts: number; action: string; user: string }[]
   /** 近 60 分钟指标序列（阶段 3 起为真实采样数据） */
   metrics?: MetricPoint[]
@@ -175,6 +177,16 @@ export interface ChatMessage {
   ts: number
 }
 
+/** 最近一次模型调用的 token 消耗（AGUI REASONING_END / MODEL_RUN_FINISHED 事件携带） */
+export interface TokenUsage {
+  /** 输入 token 数（即当前上下文大小） */
+  inputToken: number
+  outputToken?: number
+  /** 命中缓存的输入 token 数 */
+  cachedInputToken?: number
+  ts: number
+}
+
 // 会话
 export interface ChatSession {
   id: string
@@ -190,6 +202,8 @@ export interface ChatSession {
   isResponding?: boolean
   /** 等待用户回答 askUser 提问（CUSTOM RUN_SUSPENDED -> ASK_USER_ANSWERED） */
   waitingAskUser?: boolean
+  /** 最近一次模型调用的 token 消耗 */
+  tokenUsage?: TokenUsage
 }
 
 // 审计记录
@@ -244,6 +258,24 @@ export interface ScheduleTask {
   taskContent: string
   lastRunAt?: number
   createdAt: number
+}
+
+// 系统内置任务周期配置（对应 system_config 中的 ops* 键）
+export interface BuiltinScheduleConfig {
+  /** 指标采样间隔（秒），opsCollectIntervalSec */
+  collectSec: number
+  /** 小时级聚合间隔（秒），opsAggregateHourlyIntervalSec */
+  aggregateHourlySec: number
+  /** 日级聚合间隔（秒），opsAggregateDailyIntervalSec */
+  aggregateDailySec: number
+  /** 智能预测间隔（秒），opsPredictionIntervalSec */
+  predictionSec: number
+  /** 日报生成时刻 HH:MM，opsReportDailyTime */
+  reportDailyTime: string
+  /** 周报生成时刻 HH:MM（周一），opsReportWeeklyTime */
+  reportWeeklyTime: string
+  /** 月报生成时刻 HH:MM（每月 1 日），opsReportMonthlyTime */
+  reportMonthlyTime: string
 }
 
 // 备份变更类型

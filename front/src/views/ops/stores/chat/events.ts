@@ -127,6 +127,21 @@ export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: Even
 
 // ---- agui-event 主处理 ----
 
+/** 从事件 payload 提取 token 消耗并记录到会话（REASONING_END 顶层字段 / MODEL_RUN_FINISHED result 内） */
+function captureTokenUsage(payload: AguiPayload, session: ChatSession) {
+    const result = payload.result as Record<string, unknown> | undefined
+    const inputToken = payload.inputToken ?? result?.inputToken
+    if (typeof inputToken !== 'number' || inputToken <= 0) return
+    const outputToken = payload.outputToken ?? result?.outputToken
+    const cachedInputToken = payload.cachedInputToken ?? result?.cachedInputToken
+    session.tokenUsage = {
+        inputToken,
+        outputToken: typeof outputToken === 'number' ? outputToken : undefined,
+        cachedInputToken: typeof cachedInputToken === 'number' ? cachedInputToken : undefined,
+        ts: Date.now(),
+    }
+}
+
 export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     // 调试：控制台打印收到的 AGUI 事件原始内容
     console.log('[agui-event]', payload)
@@ -363,6 +378,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         break
     }
     case 'REASONING_END': {
+        captureTokenUsage(payload, session)
         const messageId = typeof payload.messageId === 'string' ? payload.messageId : ''
         const ref_ = deps.byReasoningId.get(messageId)
         const msg = ref_ ? deps.findMessage(ref_) : undefined
@@ -398,8 +414,12 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         }
         break
     }
+    case 'MODEL_RUN_FINISHED':
+        // 不在运维对话页渲染，仅提取 token 消耗（无推理输出的模型不会发 REASONING_END，在此兜底）
+        captureTokenUsage(payload, session)
+        break
     default:
-        // MODEL_RUN_* / RAW 等不在运维对话页渲染
+        // MODEL_RUN_STARTED / RAW 等不在运维对话页渲染
         break
     }
 }

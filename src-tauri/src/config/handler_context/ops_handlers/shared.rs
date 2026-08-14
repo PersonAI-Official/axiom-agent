@@ -32,6 +32,7 @@ use crate::config::ops_command_risk_judge::{
     blacklist_verdict, fallback_verdict, OpsCommandRiskJudge, OpsRiskVerdict,
 };
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
+use crate::config::ops_command_risk_judge::LEVEL_CRITICAL;
 use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
 use crate::config::ssh_connection_pool::SshConnectionPool;
 
@@ -413,6 +414,11 @@ impl OpsSharedDeps {
 
     /// 读取脚本确认执行等级配置（默认 low：低及其以上需要确认）
     pub fn get_confirm_level(&self) -> String {
+        // 告警分析处理报表流程（operator='agent-report'）确认等级固定 critical：
+        // 仅非常危险的命令才需人工确认，其余自动执行
+        if self.current_operator() == "agent-report" {
+            return LEVEL_CRITICAL.to_string();
+        }
         block_on_async(async {
             get_config_value(&self.system_config_mapper, "opsScriptConfirmLevel")
                 .await

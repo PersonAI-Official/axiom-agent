@@ -90,6 +90,15 @@ async function submitAdd(payload: AddServerInput) {
 async function removeServer(s: Server) {
     menuId.value = null
     try {
+        await ElMessageBox.confirm(
+            `确定删除服务器「${s.name}」吗？此操作不可恢复。`,
+            '删除确认',
+            { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+        )
+    } catch {
+        return // 用户取消
+    }
+    try {
         await store.remove(s.id)
     } catch {
     /* ignore */

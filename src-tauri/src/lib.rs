@@ -18,7 +18,6 @@ mod config;
 pub mod constants;
 mod error;
 mod handler;
-pub mod computer_use;
 pub mod cli;
 pub mod updater;
 
@@ -81,8 +80,31 @@ fn get_project_root() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
+/// 数据目录（data/）的根：打包安装时用 exe 所在目录（安装目录），
+/// 开发运行时（exe 位于 target/debug 或 target/release）始终用 exe 所在目录，
+/// 保证开发数据固定在 target/<profile>/data，不依赖 data 目录是否已存在。
+fn get_data_root() -> std::path::PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let is_dev_profile = exe_dir
+                .file_name()
+                .map(|n| n == "debug" || n == "release")
+                .unwrap_or(false)
+                && exe_dir
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n == "target")
+                    .unwrap_or(false);
+            if exe_dir.join("resources").exists() || is_dev_profile {
+                return exe_dir.to_path_buf();
+            }
+        }
+    }
+    get_project_root()
+}
+
 fn get_log_dir() -> Option<std::path::PathBuf> {
-    Some(get_project_root().join("data").join("logs"))
+    Some(get_data_root().join("data").join("logs"))
 }
 
 const DESKTOP_LOG_MAX_BYTES: u64 = 50 * 1024 * 1024;
@@ -186,6 +208,67 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         app_log("数据库初始化完成，user_version=14（单运维智能体合并基线）");
     }
 
+    // 增量迁移（幂等，新旧库均执行）：ops_scan_task 扫描任务 + ops_finding 统一隐患（§3.2）
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS `ops_scan_task` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `name` VARCHAR(200) NOT NULL,
+            `server_scope` TEXT NOT NULL DEFAULT 'all',
+            `rule_ids` TEXT NOT NULL DEFAULT '',
+            `interval_secs` INTEGER NOT NULL DEFAULT 300,
+            `enabled` INTEGER NOT NULL DEFAULT 1,
+            `last_run_at` DATETIME,
+            `last_status` VARCHAR(20),
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS `ops_finding` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `server_id` VARCHAR(60) NOT NULL,
+            `task_id` VARCHAR(60),
+            `rule_id` VARCHAR(60) NOT NULL,
+            `category` VARCHAR(20) NOT NULL,
+            `level` VARCHAR(20) NOT NULL,
+            `title` VARCHAR(300) NOT NULL,
+            `detail` TEXT,
+            `evidence` TEXT,
+            `status` VARCHAR(20) NOT NULL DEFAULT 'open',
+            `first_seen` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `last_seen` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `resolved_at` DATETIME
+        );
+        CREATE INDEX IF NOT EXISTS `idx_ops_finding_server_status` ON `ops_finding` (`server_id`, `status`);
+        CREATE INDEX IF NOT EXISTS `idx_ops_finding_rule_server` ON `ops_finding` (`rule_id`, `server_id`);",
+    )?;
+
+    // 增量迁移（幂等）：ops_alert 增加 handle_status 处理状态列（定时告警分析处理报表）
+    // 列不存在时才 ALTER 并回填存量数据（done→handled，skipped→duplicate_skipped）
+    let has_handle_status = {
+        let mut stmt = conn.prepare("PRAGMA table_info(ops_alert)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<String>, _>>()?;
+        columns.iter().any(|c| c == "handle_status")
+    };
+    if !has_handle_status {
+        conn.execute_batch(
+            "ALTER TABLE `ops_alert` ADD COLUMN `handle_status` VARCHAR(20) NOT NULL DEFAULT 'pending';
+             UPDATE `ops_alert` SET `handle_status` = 'handled' WHERE `analyze_status` = 'done';
+             UPDATE `ops_alert` SET `handle_status` = 'duplicate_skipped' WHERE `analyze_status` = 'skipped';",
+        )?;
+        app_log("ops_alert 表新增 handle_status 列并回填存量数据");
+    }
+    // 增量迁移（幂等）：opsAlertAutoHandle 配置（false 时定时报表任务仅分析不处理）
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) \
+         VALUES ('45', 'opsAlertAutoHandle', 'true', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+    )?;
+
+    // 增量迁移（幂等，新旧库均执行）：内置后台任务周期配置种子（各引擎每轮重读，修改即时生效）
+    let schedule_config_sql =
+        include_str!("../../migrations/V1_1_3_20260814__builtin_task_schedule_config.sql");
+    conn.execute_batch(schedule_config_sql)?;
+
     Ok(())
 }
 
@@ -223,9 +306,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // 1. 初始化路径（对应 Java RuntimePathUtils.initializeSystemProperties）
-            // 打包后基于 exe 所在目录，开发时回退到 CARGO_MANIFEST_DIR 父目录
+            // resources 与 .vite-dev-port 基于项目根（打包=安装目录，开发=仓库根）；
+            // data 目录单独用 get_data_root()：打包=安装目录，开发固定 target/<profile>/data
             let project_root = get_project_root();
-            let data_dir = project_root.join("data");
+            let data_dir = get_data_root().join("data");
             let mut resource_dir = project_root.join("resources");
 
             // 打包后若 project_root 推算的 resources 目录不存在，回退到 Tauri 官方 resource_dir API
@@ -393,6 +477,7 @@ pub fn run() {
                                             title,
                                             content,
                                             "agent-cron",
+                                            String::new(),
                                         ),
                                     )
                                     .await
@@ -467,10 +552,28 @@ pub fn run() {
                 });
             }
 
+            // 3.1.4 自动扫描引擎（§3.2：内置规则库周期扫描 → ops_finding 隐患落库）
+            {
+                let scan_engine = app_state.ops_scan_engine.clone();
+                tauri::async_runtime::spawn(async move {
+                    scan_engine.run().await;
+                });
+            }
+
+            // 3.1.5 告警分析处理报表引擎：注入 AppHandle，启动后台循环
+            // （每日 00:20 定时处理未处理告警并生成 ops_report(type='alert')，启动时崩溃恢复 + 补跑）
+            {
+                let alert_report_engine = app_state.ops_alert_report_engine.clone();
+                alert_report_engine.set_app_handle(app.handle().clone());
+                tauri::async_runtime::spawn(async move {
+                    alert_report_engine.run().await;
+                });
+            }
+
             app.manage(app_state);
             app_log("AppState 初始化完成");
 
-            // 3.1.4 运维模式（4b2）：注入 AGUI 事件 sink（app.emit，事件名为 ops_command_* 常量），
+            // 3.1.6 运维模式（4b2）：注入 AGUI 事件 sink（app.emit，事件名为 ops_command_* 常量），
             // 并按 §9.5 重启一致性原则清空可能残留的待确认命令
             {
                 use tauri::Emitter;
@@ -698,6 +801,7 @@ pub fn run() {
             commands::ops::ops_metric_series,
             commands::ops::ops_metric_latest,
             commands::ops::ops_alert_list,
+            commands::ops::ops_service_list,
             // 服务器运维模式 (ops: 运维助手 + 对话运维)
             commands::ops::ops_agent_ensure,
             commands::ops::ops_chat_session_list,
@@ -765,6 +869,16 @@ pub fn run() {
             commands::ops_report::ops_report_get,
             commands::ops_report::ops_report_generate,
             commands::ops_report::ops_report_export_excel,
+            commands::ops_report::ops_alert_report_generate,
+            // 服务器运维模式 (ops: 自动扫描 §3.2)
+            commands::ops_scan::ops_scan_rule_list,
+            commands::ops_scan::ops_scan_rule_set_enabled,
+            commands::ops_scan::ops_scan_task_list,
+            commands::ops_scan::ops_scan_task_save,
+            commands::ops_scan::ops_scan_task_delete,
+            commands::ops_scan::ops_scan_task_run,
+            commands::ops_scan::ops_finding_list,
+            commands::ops_scan::ops_finding_update_status,
             // 授权认证 (ServerAuthController: 9 端点)
             commands::server_auth::get_server_auth_status,
             commands::server_auth::get_bootstrap_status,

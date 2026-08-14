@@ -465,7 +465,6 @@ async fn build_and_run_agent_cli(
         mcp_server_config_handler: handler_context.mcp_server_config_handler_arc(),
         skin_manager: Some(data.skin_manager.clone()),
         skin_event_handler: None,
-        computer_use_handler: data.computer_use_handler.clone(),
         file_backup_handler: handler_context.file_backup_handler_arc(),
         multimedia_handler: handler_context.multimedia_handler_arc(),
         agent_site_handler: handler_context.agent_site_handler_arc(),

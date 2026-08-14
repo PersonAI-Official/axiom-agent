@@ -13,7 +13,6 @@ use crab_reactmodel::ToolPermissionType;
 
 pub mod agent_config;
 pub mod agent_site;
-pub mod computer_use;
 pub mod embedding;
 pub mod http;
 pub mod mcp;
@@ -32,7 +31,6 @@ pub mod tool;
 
 pub use agent_config::{AgentConfigHandler, AgentInfoVo};
 pub use agent_site::{AgentSiteHandler, PublishSiteResultVo, SiteFileDto, SiteProjectListVo, SiteProjectVo};
-pub use computer_use::{AccessibilityNode, ComputerUseHandler, Rect, WindowInfo};
 pub use embedding::EmbeddingProvider;
 pub use http::{HttpExecHandler, HttpResponse, WebFetchHandler};
 pub use mcp::{McpHandler, McpServerMeta, McpToolMeta};
