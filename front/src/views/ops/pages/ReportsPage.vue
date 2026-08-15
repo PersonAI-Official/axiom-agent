@@ -618,6 +618,8 @@ function fmtPct(n: number): string {
 .detail-head {
   position: sticky;
   top: 0;
+  z-index: 1;
+  background: var(--app-white);
 }
 
 .report-detail-body {

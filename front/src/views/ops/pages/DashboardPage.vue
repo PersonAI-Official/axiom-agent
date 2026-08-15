@@ -19,11 +19,13 @@ import StatCard from '../components/StatCard.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
+import Modal from '../components/Modal.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
+import type { OpsMetricPoint } from '@/api/moudels/ops'
 import { useOpsServersStore, parseMetricTime, toMetricPoint } from '../stores/servers'
 import { formatTime } from '../meta'
-import type { Alert, AlertAnalyzeStatus, MetricPoint } from '../types'
+import type { Alert, AlertAnalyzeStatus, MetricPoint, Server } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
 
@@ -103,14 +105,60 @@ const memTrend = computed(() => metrics.value.map((m) => m.memory))
 const netTrend = computed(() => metrics.value.map((m) => m.net))
 const diskTrend = computed(() => metrics.value.map((m) => m.disk))
 
-/** 网络值归一化（KB/s → 相对百分比，以系列最大值为 100%），避免与 CPU/内存百分比混排时超高 */
-const netMax = computed(() => Math.max(1, ...metrics.value.map((m) => m.net)))
-function netHeight(v: number): number {
-    return Math.round((v / netMax.value) * 100)
-}
 const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
 
-// ─── 堆叠面积图 ──────────────────────────────────────────────
+// ─── 服务器资源行（每个服务器一行展示资源使用，过高红色高亮，点击弹窗堆叠图） ─────
+interface ServerMetrics {
+    series: MetricPoint[]
+    loading: boolean
+}
+
+const serverMetricsMap = ref<Map<string, ServerMetrics>>(new Map())
+
+const monitorServers = computed(() =>
+    [...servers.servers]
+        .filter((s) => s.status !== 'offline')
+        .sort((a, b) => b.memory - a.memory)
+        .slice(0, 10),
+)
+
+function isHigh(value: number): boolean {
+    return value >= 80
+}
+
+function serverIsHigh(srv: Server): boolean {
+    return srv.cpu >= 80 || srv.memory >= 80 || srv.disk >= 80
+}
+
+// 选中服务器的堆叠图弹窗
+const selectedServerId = ref<string | null>(null)
+const selectedMetrics = ref<MetricPoint[]>([])
+const selectedLoading = ref(false)
+
+const selectedServer = computed(() =>
+    servers.servers.find((s) => s.id === selectedServerId.value) ?? null,
+)
+
+async function openServerChart(srv: Server) {
+    selectedServerId.value = srv.id
+    const cached = serverMetricsMap.value.get(srv.id)
+    if (cached?.series.length) {
+        selectedMetrics.value = cached.series
+        return
+    }
+    selectedLoading.value = true
+    selectedMetrics.value = []
+    try {
+        const series = await $api.ops.metricSeries(srv.id, 60).catch(() => [] as OpsMetricPoint[])
+        const points = series.map(toMetricPoint)
+        serverMetricsMap.value.set(srv.id, { series: points, loading: false })
+        selectedMetrics.value = points
+    } finally {
+        selectedLoading.value = false
+    }
+}
+
+// ─── 堆叠面积图（弹窗详情用） ─────────────────────────────────
 const VB_W = 1000
 const VB_H = 200
 
@@ -130,11 +178,12 @@ interface StackPoint {
 }
 
 const stackedData = computed<StackPoint[]>(() => {
-    if (!metrics.value.length) return []
-    return metrics.value.map((m, i) => {
+    if (!selectedMetrics.value.length) return []
+    const netMax = Math.max(1, ...selectedMetrics.value.map((m) => m.net))
+    return selectedMetrics.value.map((m, i) => {
         const cpu = m.cpu
         const mem = m.memory
-        const net = netHeight(m.net)
+        const net = Math.round((m.net / netMax) * 100)
         return {
             i,
             t: m.t,
@@ -152,7 +201,6 @@ const stackedData = computed<StackPoint[]>(() => {
     })
 })
 
-/** 堆叠总高的最大值（含 10% 顶部留白），用于 Y 轴缩放 */
 const stackMax = computed(() => {
     if (!stackedData.value.length) return 100
     const max = Math.max(...stackedData.value.map((d) => d.netTop))
@@ -189,7 +237,7 @@ const cpuAreaPath = computed(() => buildAreaPath(stackedData.value, 'cpuBase', '
 const memAreaPath = computed(() => buildAreaPath(stackedData.value, 'memBase', 'memTop'))
 const netAreaPath = computed(() => buildAreaPath(stackedData.value, 'netBase', 'netTop'))
 
-// ─── hover 交互 ──────────────────────────────────────────────
+// hover
 const hoverIndex = ref<number | null>(null)
 const tooltipLeft = ref(0)
 const chartRef = ref<HTMLElement | null>(null)
@@ -298,54 +346,28 @@ function goto(page: OpsPage) {
             <span class="legend-item"><span class="ops-dot ops-dot--info" />网络</span>
           </div>
         </div>
-        <!-- 堆叠面积图 -->
-        <div
-          ref="chartRef"
-          class="chart-area"
-          @mousemove="onChartMove"
-          @mouseleave="onChartLeave"
-        >
-          <svg class="area-chart" viewBox="0 0 1000 200" preserveAspectRatio="none">
-            <path :d="cpuAreaPath" class="area area--cpu" />
-            <path :d="memAreaPath" class="area area--mem" />
-            <path :d="netAreaPath" class="area area--net" />
-            <line
-              v-if="hoverLineX !== null"
-              :x1="hoverLineX"
-              :y1="0"
-              :x2="hoverLineX"
-              :y2="200"
-              class="hover-line"
-              vector-effect="non-scaling-stroke"
-            />
-          </svg>
-          <!-- hover tooltip -->
+        <!-- 服务器资源行：每服务器一行，过高红色高亮，点击弹窗堆叠图 -->
+        <div v-if="monitorServers.length" class="server-list">
           <div
-            v-if="hoverData"
-            class="chart-tooltip ops-card"
-            :style="{ left: tooltipLeft + 'px' }"
+            v-for="srv in monitorServers"
+            :key="srv.id"
+            class="server-row"
+            :class="{ 'server-row--high': serverIsHigh(srv) }"
+            @click="openServerChart(srv)"
           >
-            <div class="ops-mono-tag tooltip-time">{{ hoverData.t }}</div>
-            <div class="tooltip-row">
-              <span class="ops-dot ops-dot--accent" />
-              <span>CPU</span>
-              <span class="tooltip-val">{{ hoverData.cpu }}%</span>
+            <div class="server-row-head">
+              <span class="ops-dot" :class="srv.status === 'online' ? 'ops-dot--ok' : srv.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
+              <span class="ops-mono server-name">{{ srv.name }}</span>
+              <span class="ops-mono-tag server-host">{{ srv.host }}</span>
             </div>
-            <div class="tooltip-row">
-              <span class="ops-dot ops-dot--warn" />
-              <span>内存</span>
-              <span class="tooltip-val">{{ hoverData.mem }}%</span>
+            <div class="server-bars">
+              <ResourceBar :value="srv.cpu" label="CPU" compact :class="{ 'bar-danger': isHigh(srv.cpu) }" />
+              <ResourceBar :value="srv.memory" label="MEM" compact :class="{ 'bar-danger': isHigh(srv.memory) }" />
+              <ResourceBar :value="srv.disk" label="DISK" compact :class="{ 'bar-danger': isHigh(srv.disk) }" />
             </div>
-            <div class="tooltip-row">
-              <span class="ops-dot ops-dot--info" />
-              <span>网络</span>
-              <span class="tooltip-val">{{ hoverData.netRaw }} KB/s</span>
-            </div>
-          </div>
-          <div v-if="!metrics.length" class="ops-mono-tag chart-empty">
-            暂无监控数据
           </div>
         </div>
+        <div v-else class="ops-mono-tag chart-empty">暂无在线服务器</div>
         <!-- Top 主机 -->
         <div class="top-hosts">
           <div class="ops-mono-tag top-hosts-label">资源占用 TOP 主机</div>
@@ -445,6 +467,81 @@ function goto(page: OpsPage) {
         </button>
       </div>
     </Drawer>
+
+    <!-- 服务器资源趋势弹窗 -->
+    <Modal
+      :open="!!selectedServerId"
+      :title="selectedServer ? `${selectedServer.name} · 资源趋势` : ''"
+      width="640px"
+      @close="selectedServerId = null"
+    >
+      <div class="server-detail">
+        <div v-if="selectedServer" class="server-detail-head">
+          <span class="ops-dot" :class="selectedServer.status === 'online' ? 'ops-dot--ok' : selectedServer.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
+          <span class="ops-mono server-detail-name">{{ selectedServer.name }}</span>
+          <span class="ops-mono-tag ops-text-faint">{{ selectedServer.host }}</span>
+          <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--accent" />CPU</span>
+          <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--warn" />内存</span>
+          <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--info" />网络</span>
+        </div>
+        <div
+          v-if="selectedLoading"
+          class="ops-mono-tag chart-empty"
+        >
+          加载中…
+        </div>
+        <div
+          v-else-if="!selectedMetrics.length"
+          class="ops-mono-tag chart-empty"
+        >
+          暂无监控数据
+        </div>
+        <div
+          v-else
+          ref="chartRef"
+          class="detail-chart-area"
+          @mousemove="onChartMove"
+          @mouseleave="onChartLeave"
+        >
+          <svg class="area-chart" viewBox="0 0 1000 200" preserveAspectRatio="none">
+            <path :d="cpuAreaPath" class="area area--cpu" />
+            <path :d="memAreaPath" class="area area--mem" />
+            <path :d="netAreaPath" class="area area--net" />
+            <line
+              v-if="hoverLineX !== null"
+              :x1="hoverLineX"
+              :y1="0"
+              :x2="hoverLineX"
+              :y2="200"
+              class="hover-line"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+          <div
+            v-if="hoverData"
+            class="chart-tooltip ops-card"
+            :style="{ left: tooltipLeft + 'px' }"
+          >
+            <div class="ops-mono-tag tooltip-time">{{ hoverData.t }}</div>
+            <div class="tooltip-row">
+              <span class="ops-dot ops-dot--accent" />
+              <span>CPU</span>
+              <span class="tooltip-val">{{ hoverData.cpu }}%</span>
+            </div>
+            <div class="tooltip-row">
+              <span class="ops-dot ops-dot--warn" />
+              <span>内存</span>
+              <span class="tooltip-val">{{ hoverData.mem }}%</span>
+            </div>
+            <div class="tooltip-row">
+              <span class="ops-dot ops-dot--info" />
+              <span>网络</span>
+              <span class="tooltip-val">{{ hoverData.netRaw }} KB/s</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Modal>
   </div>
 </template>
 
@@ -521,13 +618,111 @@ function goto(page: OpsPage) {
   color: var(--app-text-secondary);
 }
 
-.chart-area {
-  position: relative;
+.server-list {
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  padding: 20px;
+  gap: 8px;
+  overflow-y: auto;
+  padding: 16px 20px;
+}
+
+.server-row {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius-sm);
+  padding: 10px 14px;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    border-color: var(--app-line-dark);
+  }
+
+  &--high {
+    border-color: rgba(var(--app-danger-rgb), 0.5);
+
+    &:hover {
+      border-color: var(--app-danger);
+    }
+  }
+}
+
+.server-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.server-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.server-host {
+  color: var(--app-text-tertiary);
+}
+
+.server-bars {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+
+  .bar-danger :deep(.fill) {
+    background: linear-gradient(to right, var(--app-danger), rgba(var(--app-danger-rgb), 0.45)) !important;
+  }
+
+  .bar-danger :deep(.value) {
+    color: var(--app-danger) !important;
+  }
+}
+
+.chart-empty {
+  display: grid;
+  flex: 1;
+  min-height: 160px;
+  place-items: center;
+  color: var(--app-text-tertiary);
+}
+
+/* ---------- 服务器趋势弹窗 ---------- */
+
+.server-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.server-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.server-detail-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--app-text-secondary);
+}
+
+.detail-chart-area {
+  position: relative;
+  height: 200px;
 }
 
 .area-chart {
@@ -585,14 +780,6 @@ function goto(page: OpsPage) {
     font-family: var(--app-code-font-family);
     color: var(--app-text);
   }
-}
-
-.chart-empty {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  color: var(--app-text-tertiary);
 }
 
 .top-hosts {
