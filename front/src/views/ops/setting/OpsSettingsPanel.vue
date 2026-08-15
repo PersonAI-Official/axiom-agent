@@ -89,6 +89,52 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
             <el-form-item>
                 <template #label>
+                    <span>速率突增告警百分比（%）</span>
+                    <el-tooltip content="网络下载/上传、磁盘读/写速率相对近期基线（最近 10 次采样均值）上涨超过该百分比时触发 warning 告警，默认 300%。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertSpikePercent"
+                    :min="10"
+                    :max="10000"
+                    :step="50"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertSpikePercent', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>网络速率突增下限（KB/s）</span>
+                    <el-tooltip content="网络速率低于该值时不参与突增判定，避免低流量下的百分比误报，默认 1024 KB/s。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertNetSpikeFloorKbps"
+                    :min="0"
+                    :step="256"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertNetSpikeFloorKbps', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>磁盘 IO 速率突增下限（KB/s）</span>
+                    <el-tooltip content="磁盘读/写速率低于该值时不参与突增判定，避免低负载下的百分比误报，默认 5120 KB/s。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertDiskSpikeFloorKbps"
+                    :min="0"
+                    :step="1024"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertDiskSpikeFloorKbps', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
                     <span>主机失联判定失败次数</span>
                     <el-tooltip content="连续采样失败达到该次数时判定主机失联（critical），默认 3 次。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>

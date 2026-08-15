@@ -39,7 +39,16 @@ const METRIC_SERIES_LIMIT: usize = 6;
 /// 失联告警指标关键字
 pub const LOST_KEYWORD: &str = "主机失联";
 /// 已知指标告警关键字（message 前缀 / 防抖 LIKE 匹配键）
-const KNOWN_KEYWORDS: [&str; 4] = ["CPU 使用率", "内存使用率", "磁盘使用率", LOST_KEYWORD];
+const KNOWN_KEYWORDS: [&str; 8] = [
+    "CPU 使用率",
+    "内存使用率",
+    "磁盘使用率",
+    "网络下载速率",
+    "网络上传速率",
+    "磁盘读取速率",
+    "磁盘写入速率",
+    LOST_KEYWORD,
+];
 
 /// 告警联动排查器
 pub struct OpsAlertAnalyzer {
@@ -335,12 +344,15 @@ fn debounce_should_skip(recent_count: i64) -> bool {
     recent_count > 1
 }
 
-/// 排查会话标题：失联走独立文案，服务告警走「{keyword}告警」，其余「[自动排查] {server} {指标}超阈值」
+/// 排查会话标题：失联走独立文案，服务告警走「{keyword}告警」，速率类走「突增」，
+/// 其余「[自动排查] {server} {指标}超阈值」
 fn build_quest_title(server_name: &str, keyword: &str) -> String {
     if keyword == LOST_KEYWORD {
         format!("[自动排查] {server_name} 主机失联")
     } else if keyword.starts_with("服务 ") || keyword.starts_with("容器 ") {
         format!("[自动排查] {server_name} {keyword}告警")
+    } else if keyword.ends_with("速率") {
+        format!("[自动排查] {server_name} {keyword}突增")
     } else {
         format!("[自动排查] {server_name} {keyword}超阈值")
     }
@@ -538,6 +550,14 @@ mod tests {
         assert_eq!(extract_keyword("CPU 使用率 96% 超过阈值 90%"), "CPU 使用率");
         assert_eq!(extract_keyword("内存使用率 91% 超过阈值 85%"), "内存使用率");
         assert_eq!(extract_keyword("磁盘使用率 88% 超过阈值 85%"), "磁盘使用率");
+        assert_eq!(
+            extract_keyword("网络下载速率 12345 KB/s 突增（基线 2469 KB/s，涨幅阈值 300%）"),
+            "网络下载速率"
+        );
+        assert_eq!(
+            extract_keyword("磁盘写入速率 20480 KB/s 突增（基线 4096 KB/s，涨幅阈值 300%）"),
+            "磁盘写入速率"
+        );
         assert_eq!(extract_keyword("主机失联，健康检查连续失败 3 次"), LOST_KEYWORD);
         assert_eq!(
             extract_keyword("服务 nginx.service 已停止（此前为 running，当前进程已消失）"),
@@ -568,6 +588,10 @@ mod tests {
         assert_eq!(
             build_quest_title("prod-web-01", "服务 nginx.service"),
             "[自动排查] prod-web-01 服务 nginx.service告警"
+        );
+        assert_eq!(
+            build_quest_title("prod-web-01", "网络下载速率"),
+            "[自动排查] prod-web-01 网络下载速率突增"
         );
     }
 

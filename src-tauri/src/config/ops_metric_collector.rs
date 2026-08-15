@@ -9,6 +9,10 @@
 //! loadavg。
 //!
 //! 阈值告警（§4.2 表）：CPU ≥90 critical、内存 ≥85 critical、磁盘 ≥85 warning；
+//! 突增告警：网络入/出速率、磁盘读/写速率相对滑动窗口基线（最近 10 次采样均值，
+//! 样本 ≥3 才判定）上涨超过 `opsAlertSpikePercent`（默认 300%）且当前值不低于
+//! 下限（网络 `opsAlertNetSpikeFloorKbps` 默认 1024 KB/s、磁盘 IO
+//! `opsAlertDiskSpikeFloorKbps` 默认 5120 KB/s，防低基线噪音）→ warning；
 //! 同服务器同指标已有未恢复告警时只 touch 刷 `update_time`，指标回落自动 resolve。
 //! 连续 3 次采样失败 → `status = 'offline'` + critical「主机失联」告警；恢复连通自动恢复。
 //! 新插入告警 analyze_status=pending，由 OpsAlertAnalyzer 每 5 分钟轮询触发自动排查（§4.3）。
@@ -22,7 +26,7 @@
 //! TODO(阶段 4)：采集脚本执行前需过 OpsCommandRiskJudge 风险判定（§4.2 末尾），
 //! 待阶段 4 风险判定器就绪后接入，预期评级为「无风险」。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -48,6 +52,17 @@ const CPU_THRESHOLD: f64 = 90.0;
 const MEMORY_THRESHOLD: f64 = 85.0;
 /// 磁盘告警阈值 %
 const DISK_THRESHOLD: f64 = 85.0;
+
+/// 速率突增默认百分比阈值（当前速率相对基线上涨超过该百分比即告警）
+const SPIKE_PERCENT_DEFAULT: f64 = 300.0;
+/// 网络速率突增默认绝对下限 KB/s（低于该值不参与突增判定，防低基线噪音）
+const NET_SPIKE_FLOOR_DEFAULT: f64 = 1024.0;
+/// 磁盘 IO 速率突增默认绝对下限 KB/s
+const DISK_SPIKE_FLOOR_DEFAULT: f64 = 5120.0;
+/// 突增基线滑动窗口样本数
+const SPIKE_WINDOW_SIZE: usize = 10;
+/// 判定突增所需的最少基线样本数（窗口未满不判定）
+const SPIKE_MIN_SAMPLES: usize = 3;
 
 /// 服务状态频繁变更默认窗口（分钟）
 const FLAP_WINDOW_MIN: i64 = 10;
@@ -80,6 +95,11 @@ fn build_collect_command(ping_target: &str) -> String {
          echo '@@PING@@'; (ping -c 3 -W 2 {ping_target} 2>/dev/null | tail -n 2 || echo '__NO_PING__'); \
          echo '@@LOAD@@'; cat /proc/loadavg"
     )
+}
+
+/// 突增判定线 KB/s：基线 × (1 + 涨幅百分比/100) 与绝对下限取大者；≤0 视为不判定
+fn spike_threshold(baseline: f64, percent: f64, floor: f64) -> f64 {
+    (baseline * (1.0 + percent / 100.0)).max(floor)
 }
 
 /// 一次采样的解析结果
@@ -124,6 +144,9 @@ pub struct OpsMetricCollector {
     prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
     /// 上次磁盘计数（server_id -> (读扇区数, 写扇区数, 采样时刻)），用于差值算读写速率
     prev_disk: Mutex<HashMap<String, (u64, u64, Instant)>>,
+    /// 速率滑动窗口（server_id -> 最近 N 次 [net_in, net_out, disk_read, disk_write] KB/s），
+    /// 窗口均值作为突增判定的基线
+    rate_history: Mutex<HashMap<String, VecDeque<[f64; 4]>>>,
     /// 服务状态变更时间戳（"serverId:service" -> 窗口内变更时刻），用于频繁变更（flapping）判定
     service_transitions: Mutex<HashMap<String, Vec<Instant>>>,
     /// 通知调度器（延迟注入：app_state 构造 notify_dispatcher 后回填）
@@ -149,6 +172,7 @@ impl OpsMetricCollector {
             fail_counts: Mutex::new(HashMap::new()),
             prev_net: Mutex::new(HashMap::new()),
             prev_disk: Mutex::new(HashMap::new()),
+            rate_history: Mutex::new(HashMap::new()),
             service_transitions: Mutex::new(HashMap::new()),
             notify_dispatcher: std::sync::Mutex::new(None),
         }
@@ -227,6 +251,30 @@ impl OpsMetricCollector {
             .read_u32_config("opsServiceFlapCount", 2, 100, FLAP_COUNT)
             .await;
         (window_min, count)
+    }
+
+    /// 突增告警配置（突增百分比 %, 网络速率下限 KB/s, 磁盘 IO 速率下限 KB/s）
+    async fn read_spike_config(&self) -> (f64, f64, f64) {
+        let percent = self
+            .read_f64_config("opsAlertSpikePercent", 10.0, 10000.0, SPIKE_PERCENT_DEFAULT)
+            .await;
+        let net_floor = self
+            .read_f64_config(
+                "opsAlertNetSpikeFloorKbps",
+                0.0,
+                10_000_000.0,
+                NET_SPIKE_FLOOR_DEFAULT,
+            )
+            .await;
+        let disk_floor = self
+            .read_f64_config(
+                "opsAlertDiskSpikeFloorKbps",
+                0.0,
+                10_000_000.0,
+                DISK_SPIKE_FLOOR_DEFAULT,
+            )
+            .await;
+        (percent, net_floor, disk_floor)
     }
 
     async fn read_u64_config(&self, key: &str, min: u64, max: u64, default: u64) -> u64 {
@@ -361,6 +409,7 @@ impl OpsMetricCollector {
         let (cpu_threshold, memory_threshold, disk_threshold, max_fail_count, retention_hours) =
             self.read_thresholds().await;
         let flap_config = self.read_flap_config().await;
+        let spike_config = self.read_spike_config().await;
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
         for server in targets {
@@ -376,6 +425,7 @@ impl OpsMetricCollector {
                         disk_threshold,
                         retention_hours,
                         flap_config,
+                        spike_config,
                     )
                     .await
                 {
@@ -391,7 +441,7 @@ impl OpsMetricCollector {
         }
     }
 
-    /// 采集单台服务器：SSH exec → 解析 → 落库 → 阈值告警 → 服务状态监控 → 状态流转
+    /// 采集单台服务器：SSH exec → 解析 → 落库 → 阈值/突增告警 → 服务状态监控 → 状态流转
     async fn collect_server(
         self: &Arc<Self>,
         server: &OpsServerPo,
@@ -400,6 +450,7 @@ impl OpsMetricCollector {
         disk_threshold: f64,
         retention_hours: i64,
         flap_config: (i64, u32),
+        spike_config: (f64, f64, f64),
     ) -> Result<(), String> {
         let ping_target = self.read_ping_target().await;
         let result = self
@@ -441,6 +492,34 @@ impl OpsMetricCollector {
                     write_sectors.saturating_sub(prev_write) as f64 * 512.0 / 1024.0 / elapsed;
             }
         }
+
+        // 突增基线：当前样本入窗前的窗口均值（样本不足 SPIKE_MIN_SAMPLES 时为 None，不判定）
+        let rate_baseline = {
+            let mut history = self.rate_history.lock().await;
+            let window = history.entry(server.id.clone()).or_default();
+            let baseline = if window.len() >= SPIKE_MIN_SAMPLES {
+                let n = window.len() as f64;
+                let mut sums = [0.0f64; 4];
+                for rates in window.iter() {
+                    for (i, rate) in rates.iter().enumerate() {
+                        sums[i] += rate;
+                    }
+                }
+                Some(sums.map(|sum| sum / n))
+            } else {
+                None
+            };
+            window.push_back([
+                sample.net_in,
+                sample.net_out,
+                sample.disk_read,
+                sample.disk_write,
+            ]);
+            while window.len() > SPIKE_WINDOW_SIZE {
+                window.pop_front();
+            }
+            baseline
+        };
 
         // 落库 + 过期清理
         let po = OpsServerMetricPo {
@@ -503,6 +582,47 @@ impl OpsMetricCollector {
         )
         .await;
 
+        // 速率突增告警：相对基线涨幅超配置百分比且当前值不低于下限 → warning
+        if let Some(baseline) = rate_baseline {
+            let (spike_percent, net_floor, disk_floor) = spike_config;
+            self.check_spike(
+                &server.id,
+                "网络下载速率",
+                sample.net_in,
+                baseline[0],
+                spike_percent,
+                net_floor,
+            )
+            .await;
+            self.check_spike(
+                &server.id,
+                "网络上传速率",
+                sample.net_out,
+                baseline[1],
+                spike_percent,
+                net_floor,
+            )
+            .await;
+            self.check_spike(
+                &server.id,
+                "磁盘读取速率",
+                sample.disk_read,
+                baseline[2],
+                spike_percent,
+                disk_floor,
+            )
+            .await;
+            self.check_spike(
+                &server.id,
+                "磁盘写入速率",
+                sample.disk_write,
+                baseline[3],
+                spike_percent,
+                disk_floor,
+            )
+            .await;
+        }
+
         // 服务状态监控：与基线对比，挂掉/异常/频繁变更触发告警
         self.check_services(&server.id, &result.stdout, flap_config)
             .await;
@@ -562,6 +682,59 @@ impl OpsMetricCollector {
                     tracing::warn!(server_id, error = %e, "[ops] 插入告警失败");
                 } else {
                     self.try_dispatch_alert(&alert.id, server_id, level, keyword, &alert.message);
+                }
+            }
+        } else if let Err(e) = self
+            .ops_alert_mapper
+            .resolve_by_server_message(server_id, keyword)
+            .await
+        {
+            tracing::warn!(server_id, error = %e, "[ops] 恢复告警失败");
+        }
+    }
+
+    /// 突增检查：当前速率 ≥ 突增判定线（基线 × (1 + 百分比/100) 与绝对下限取大者）→
+    /// 未恢复告警已存在只 touch，否则插入 warning 告警（analyze_status=pending）；
+    /// 回落至判定线以下 → 自动恢复
+    async fn check_spike(
+        &self,
+        server_id: &str,
+        keyword: &str,
+        value: f64,
+        baseline: f64,
+        percent: f64,
+        floor: f64,
+    ) {
+        let threshold = spike_threshold(baseline, percent, floor);
+        if threshold > 0.0 && value >= threshold {
+            let touched = self
+                .ops_alert_mapper
+                .touch_unresolved(server_id, keyword)
+                .await
+                .unwrap_or(0);
+            if touched == 0 {
+                let alert = OpsAlertPo {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    server_id: server_id.to_string(),
+                    level: "warning".to_string(),
+                    message: format!(
+                        "{keyword} {} KB/s 突增（基线 {} KB/s，涨幅阈值 {}%）",
+                        value.round() as i64,
+                        baseline.round() as i64,
+                        percent as i64
+                    ),
+                    resolved: 0,
+                    analyze_status: "pending".to_string(),
+                    handle_status: "pending".to_string(),
+                    analysis: None,
+                    create_time: None,
+                    update_time: None,
+                    resolved_at: None,
+                };
+                if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
+                    tracing::warn!(server_id, error = %e, "[ops] 插入告警失败");
+                } else {
+                    self.try_dispatch_alert(&alert.id, server_id, "warning", keyword, &alert.message);
                 }
             }
         } else if let Err(e) = self
@@ -1384,5 +1557,15 @@ flaky|Restarting (1) 5 seconds ago\n";
         assert_eq!(baseline_keyword("direct", "nginx.service"), "服务 nginx.service");
         assert_eq!(baseline_keyword("docker", "my-app"), "容器 my-app");
         assert_eq!(baseline_keyword("podman", "my-app"), "容器 my-app");
+    }
+
+    #[test]
+    fn test_spike_threshold() {
+        // 基线 100 KB/s、涨幅 300% → 判定线 400 KB/s（高于下限 50）
+        assert_eq!(spike_threshold(100.0, 300.0, 50.0), 400.0);
+        // 低基线时绝对下限生效：基线 1 KB/s 也只按 1024 KB/s 判定
+        assert_eq!(spike_threshold(1.0, 300.0, 1024.0), 1024.0);
+        // 基线与下限均为 0 → 判定线 0，check_spike 中视为不判定
+        assert_eq!(spike_threshold(0.0, 300.0, 0.0), 0.0);
     }
 }

@@ -85,10 +85,10 @@ impl OpsAlertReportEngine {
         self.app_handle.lock().unwrap().clone()
     }
 
-    /// 后台周期运行：每 10 分钟检查一次，00:20 执行告警分析处理
+    /// 后台周期运行：每 10 分钟检查一次，00:20 执行告警分析汇总
     pub async fn run(self: &Arc<Self>) {
-        tracing::info!("[ops] 告警分析处理报表引擎已启动");
-        // 崩溃恢复：上次运行中断的 handling 记录重置回 pending
+        tracing::info!("[ops] 告警分析汇总报表引擎已启动");
+        // 崩溃恢复：历史版本运行中断遗留的 handling 记录重置回 pending（现行流程不再置 handling）
         match self.ops_alert_mapper.reset_handling().await {
             Ok(n) if n > 0 => {
                 tracing::info!(count = n, "[ops] 告警处理状态崩溃恢复：handling 重置回 pending")
@@ -96,13 +96,13 @@ impl OpsAlertReportEngine {
             Err(e) => tracing::warn!(error = %e, "[ops] 告警处理状态崩溃恢复失败"),
             _ => {}
         }
-        // 启动补跑：存在未处理告警则立即处理一批
+        // 启动补跑：存在未处理告警则立即汇总一批
         match self.ops_alert_mapper.select_unhandled(1).await {
             Ok(list) if !list.is_empty() => {
                 let engine = self.clone();
                 tokio::spawn(async move {
                     if let Err(e) = engine.run_job().await {
-                        tracing::warn!(error = %e, "[ops] 启动补跑告警分析处理失败");
+                        tracing::warn!(error = %e, "[ops] 启动补跑告警分析汇总失败");
                     }
                 });
             }
@@ -115,16 +115,16 @@ impl OpsAlertReportEngine {
             if hhmm == "00:20" {
                 match self.run_job().await {
                     Ok(Some(po)) => {
-                        tracing::info!(report_id = %po.id, "[ops] 定时告警分析处理报告生成完成")
+                        tracing::info!(report_id = %po.id, "[ops] 定时告警分析报告生成完成")
                     }
-                    Ok(None) => tracing::info!("[ops] 定时告警分析处理：无待处理告警"),
-                    Err(e) => tracing::warn!(error = %e, "[ops] 定时告警分析处理失败"),
+                    Ok(None) => tracing::info!("[ops] 定时告警分析汇总：无待收录告警"),
+                    Err(e) => tracing::warn!(error = %e, "[ops] 定时告警分析汇总失败"),
                 }
             }
         }
     }
 
-    /// 执行一批告警分析处理并生成报告（防重入；无待处理告警返回 Ok(None)）
+    /// 执行一批告警分析汇总并生成报告（防重入；无待收录告警返回 Ok(None)）
     pub async fn run_job(self: &Arc<Self>) -> Result<Option<OpsReportPo>, String> {
         if self.running.swap(true, Ordering::SeqCst) {
             return Err("告警分析处理任务进行中".to_string());

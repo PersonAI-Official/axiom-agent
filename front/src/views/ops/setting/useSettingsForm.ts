@@ -39,6 +39,9 @@ export type SettingsForm = {
     opsAlertCpuThreshold: number
     opsAlertMemoryThreshold: number
     opsAlertDiskThreshold: number
+    opsAlertSpikePercent: number
+    opsAlertNetSpikeFloorKbps: number
+    opsAlertDiskSpikeFloorKbps: number
     opsAlertOfflineFailCount: number
     opsAlertAutoHandle: boolean
     opsAlertAutoFixScope: string
@@ -85,6 +88,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertCpuThreshold: 90,
         opsAlertMemoryThreshold: 85,
         opsAlertDiskThreshold: 85,
+        opsAlertSpikePercent: 300,
+        opsAlertNetSpikeFloorKbps: 1024,
+        opsAlertDiskSpikeFloorKbps: 5120,
         opsAlertOfflineFailCount: 3,
         opsAlertAutoHandle: true,
         opsAlertAutoFixScope: DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
@@ -257,6 +263,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsAlertCpuThreshold: Number(configMap['opsAlertCpuThreshold']) || 90,
                 opsAlertMemoryThreshold: Number(configMap['opsAlertMemoryThreshold']) || 85,
                 opsAlertDiskThreshold: Number(configMap['opsAlertDiskThreshold']) || 85,
+                opsAlertSpikePercent: Number(configMap['opsAlertSpikePercent']) || 300,
+                opsAlertNetSpikeFloorKbps: Number(configMap['opsAlertNetSpikeFloorKbps']) || 1024,
+                opsAlertDiskSpikeFloorKbps: Number(configMap['opsAlertDiskSpikeFloorKbps']) || 5120,
                 opsAlertOfflineFailCount: Number(configMap['opsAlertOfflineFailCount']) || 3,
                 opsAlertAutoHandle: configMap['opsAlertAutoHandle'] !== 'false',
                 opsAlertAutoFixScope: configMap['opsAlertAutoFixScope'] || DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
@@ -344,6 +353,18 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                         ElMessage.warning(`${label}必须在 0-100 之间`)
                         return
                     }
+                }
+                if (!settingsForm.value.opsAlertSpikePercent || settingsForm.value.opsAlertSpikePercent < 10 || settingsForm.value.opsAlertSpikePercent > 10000) {
+                    ElMessage.warning('速率突增告警百分比必须在 10-10000 之间')
+                    return
+                }
+                if (settingsForm.value.opsAlertNetSpikeFloorKbps === undefined || settingsForm.value.opsAlertNetSpikeFloorKbps === null || settingsForm.value.opsAlertNetSpikeFloorKbps < 0) {
+                    ElMessage.warning('网络速率突增下限不能小于 0')
+                    return
+                }
+                if (settingsForm.value.opsAlertDiskSpikeFloorKbps === undefined || settingsForm.value.opsAlertDiskSpikeFloorKbps === null || settingsForm.value.opsAlertDiskSpikeFloorKbps < 0) {
+                    ElMessage.warning('磁盘 IO 速率突增下限不能小于 0')
+                    return
                 }
                 if (!settingsForm.value.opsAlertOfflineFailCount || settingsForm.value.opsAlertOfflineFailCount < 1) {
                     ElMessage.warning('主机失联判定失败次数必须大于 0')
@@ -433,6 +454,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsAlertCpuThreshold: settingsForm.value.opsAlertCpuThreshold,
                     opsAlertMemoryThreshold: settingsForm.value.opsAlertMemoryThreshold,
                     opsAlertDiskThreshold: settingsForm.value.opsAlertDiskThreshold,
+                    opsAlertSpikePercent: settingsForm.value.opsAlertSpikePercent,
+                    opsAlertNetSpikeFloorKbps: settingsForm.value.opsAlertNetSpikeFloorKbps,
+                    opsAlertDiskSpikeFloorKbps: settingsForm.value.opsAlertDiskSpikeFloorKbps,
                     opsAlertOfflineFailCount: settingsForm.value.opsAlertOfflineFailCount,
                     opsAlertAutoHandle: settingsForm.value.opsAlertAutoHandle,
                     opsAlertAutoFixScope: settingsForm.value.opsAlertAutoFixScope,
