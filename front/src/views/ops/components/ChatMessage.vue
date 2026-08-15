@@ -344,6 +344,11 @@ async function onRejectTool(tool: ToolCallInfo) {
             <Badge kind="risk" :value="message.command.risk" />
           </button>
           <div v-if="commandExpanded" class="tool-body">
+            <!-- 脚本说明（模型生成，向用户通俗说明本次要执行什么） -->
+            <div v-if="message.command.intent" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">脚本说明</div>
+              <div class="ask-question">{{ message.command.intent }}</div>
+            </div>
             <!-- 命令文本 -->
             <div class="tool-section">
               <div class="ops-mono-tag ops-text-faint tool-section-label">命令</div>
@@ -354,11 +359,22 @@ async function onRejectTool(tool: ToolCallInfo) {
               <div class="ops-mono-tag ops-text-faint tool-section-label">目标</div>
               <span class="ops-mono-tag">{{ message.command.serverNames.join('、') }}</span>
             </div>
-            <!-- 风险说明 -->
+            <!-- 危险等级 -->
             <div v-if="risk" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">危险等级</div>
               <div class="risk-line" style="font-size:12px;color:var(--app-text-secondary)">
                 <ShieldCheck :size="13" :class="`ops-tone-${risk.tone}`" />
-                <span>{{ risk.desc }} · {{ message.command.explanation }}</span>
+                <span>
+                  <Badge kind="risk" :value="message.command.risk" /> · {{ risk.desc }}
+                </span>
+              </div>
+              <div
+                v-if="message.command.explanation"
+                class="risk-line"
+                style="margin-top:4px;font-size:12px;color:var(--app-text-secondary)"
+              >
+                <ChevronRight :size="13" />
+                <span>{{ message.command.explanation }}</span>
               </div>
               <div v-if="message.command.impact" class="impact-line" style="margin-top:4px;font-size:12px;color:var(--app-warning)">
                 <ChevronRight :size="13" />
