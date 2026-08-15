@@ -25,7 +25,6 @@ export const mockConfigList = [
     { id: '25', configKey: 'opsCollectIntervalSec', configValue: '60' },
     { id: '26', configKey: 'workspacePath', configValue: '' },
     { id: '28', configKey: 'agentInitialized', configValue: 'false' },
-    { id: '29', configKey: 'opsInspectionEnabled', configValue: 'true' },
     { id: '30', configKey: 'opsInspectionTimeoutMin', configValue: '30' },
     { id: '32', configKey: 'opsAlertCpuThreshold', configValue: '90' },
     { id: '33', configKey: 'opsAlertMemoryThreshold', configValue: '85' },

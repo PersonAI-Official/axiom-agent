@@ -97,6 +97,11 @@ function formatServerScope(scope: string): string {
         .join('、')
 }
 
+/** 服务器 id → IP，找不到时回退显示 id */
+function serverIp(id: string): string {
+    return serversStore.servers.find((s) => s.id === id)?.ip ?? id
+}
+
 // ─── 分区切换 ───
 type ScanSection = 'rules' | 'tasks' | 'findings'
 const section = ref<ScanSection>('tasks')
@@ -499,7 +504,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
                   />
                 </td>
                 <td class="finding-title-cell">{{ f.title }}</td>
-                <td class="ops-mono cell-soft">{{ f.serverId }}</td>
+                <td class="ops-mono cell-soft">{{ serverIp(f.serverId) }}</td>
                 <td>
                   <span class="scan-tag" :class="`scan-tag--${categoryMeta[f.category as ScanCategory]?.tone ?? 'faint'}`">
                     {{ categoryMeta[f.category as ScanCategory]?.label ?? f.category }}
@@ -519,30 +524,30 @@ async function setFindingStatus(id: string, status: FindingStatus) {
                   {{ f.lastSeen ? formatFullTime(f.lastSeen) : '—' }}
                 </td>
                 <td class="td-right" @click.stop>
-                  <button
-                    v-if="f.status === 'open'"
-                    class="icon-btn"
-                    title="忽略"
-                    @click="setFindingStatus(f.id, 'ignored')"
-                  >
-                    <EyeOff :size="14" />
-                  </button>
-                  <button
-                    v-if="f.status === 'open'"
-                    class="icon-btn"
-                    title="标记已解决"
-                    @click="setFindingStatus(f.id, 'resolved')"
-                  >
-                    <Check :size="14" />
-                  </button>
-                  <button
-                    v-else
-                    class="icon-btn"
-                    title="重新打开"
-                    @click="setFindingStatus(f.id, 'open')"
-                  >
-                    <RotateCcw :size="14" />
-                  </button>
+                  <el-tooltip v-if="f.status === 'open'" content="忽略" placement="top">
+                    <button
+                      class="icon-btn"
+                      @click="setFindingStatus(f.id, 'ignored')"
+                    >
+                      <EyeOff :size="14" />
+                    </button>
+                  </el-tooltip>
+                  <el-tooltip v-if="f.status === 'open'" content="标记已解决" placement="top">
+                    <button
+                      class="icon-btn"
+                      @click="setFindingStatus(f.id, 'resolved')"
+                    >
+                      <Check :size="14" />
+                    </button>
+                  </el-tooltip>
+                  <el-tooltip v-else content="重新打开" placement="top">
+                    <button
+                      class="icon-btn"
+                      @click="setFindingStatus(f.id, 'open')"
+                    >
+                      <RotateCcw :size="14" />
+                    </button>
+                  </el-tooltip>
                 </td>
               </tr>
               <tr v-if="expandedIds.includes(f.id)" class="finding-detail-row">

@@ -410,15 +410,11 @@ impl AppState {
             ops_report_mapper.clone(),
             system_config_mapper.clone(),
         ));
-        // 告警分析处理报表引擎：定时处理未处理告警并生成 ops_report(type='alert')
+        // 告警分析汇总报表引擎：定时汇总未处理告警（复用联动排查结论）并生成 ops_report(type='alert')
         let ops_alert_report_engine = Arc::new(OpsAlertReportEngine::new(
             ops_alert_mapper.clone(),
             ops_server_mapper.clone(),
-            event_record_mapper.clone(),
             ops_report_mapper.clone(),
-            system_config_mapper.clone(),
-            chat_stop_flags.clone(),
-            chat_agent_registry.clone(),
         ));
         let ops_scan_engine = Arc::new(OpsScanEngine::new(
             ssh_connection_pool.clone(),

@@ -58,8 +58,12 @@ interface PipelineStage {
     title: string
     tagline: string
     icon: Component
+    substeps: string[]
     points: string[]
 }
+
+// 环节之间的数据流标注（显示在流程图箭头上）
+const pipelineLinks = ['命中生成隐患', '聚合并触发 AI', '结论驱动修复', '全程归档沉淀']
 
 // LLM 分析处理触发时机（防抖窗口与并发上限读取系统配置，见 loadBuiltinConfig）
 const analyzeConfig = ref({ debounceMin: 30, concurrency: 2 })
@@ -71,6 +75,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         title: '自动扫描',
         tagline: '规则引擎主动深度体检每台纳管服务器',
         icon: Radar,
+        substeps: ['扫描规则引擎', '指标采样 ' + formatInterval(builtinConfig.value.collectSec), 'Cron 巡检任务'],
         points: [
             '内置 40+ 条只读扫描规则，覆盖安全基线、故障征兆、异常隐患三大类',
             '新服务器接入自动创建三级分级扫描任务：高危每日 02:00 定点、中危每 8 小时、低危每 3 分钟',
@@ -85,6 +90,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         title: '隐患识别',
         tagline: '统一隐患模型，自动分级、去重与跟踪',
         icon: ScanSearch,
+        substeps: ['三类三级分级', '指纹去重', '聚合告警通知'],
         points: [
             '命中即生成隐患记录：安全 / 故障 / 异常三类，info / warning / critical 三级',
             '同服务器同规则指纹去重，重复命中只刷新时间，不产生告警噪音',
@@ -98,6 +104,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         title: '故障定位',
         tagline: 'LLM 智能体接管告警，多步推理定位根因',
         icon: Crosshair,
+        substeps: ['ReAct 多步推理', '21 个运维工具', '子智能体并行'],
         points: [
             '新告警写入即自动触发 AI 排查，无需人工派单',
             'ReAct 多步推理循环驱动 21 个运维工具，自主执行命令收集证据链',
@@ -111,6 +118,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         title: '自动修复',
         tagline: '风险分级管控下的安全自动化处置',
         icon: Wrench,
+        substeps: ['风险五级判定', '修复前自动备份', '失败一键回滚'],
         points: [
             '命令风险五级判定：黑名单正则 + LLM 语义判定 + 本地回退三道防线',
             '安全级修复动作自动放行执行，高危操作保留人工确认兜底',
@@ -124,6 +132,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         title: '生成完整报告',
         tagline: '处置成果自动沉淀，周期性报表不断档',
         icon: FileText,
+        substeps: ['排查报告回写', '日/周/月报', 'Excel 导出'],
         points: [
             '每次 AI 排查自动生成分析报告并回写告警，扫描命中同步归档隐患台账',
             `日报 ${builtinConfig.value.reportDailyTime}、周报 周一 ${builtinConfig.value.reportWeeklyTime}、月报 每月 1 日 ${builtinConfig.value.reportMonthlyTime} 自动生成`,
@@ -710,8 +719,14 @@ async function removeTask(t: ScheduleTask) {
               <span class="pipeline-no">0{{ i + 1 }}</span>
               <span class="flow-title">{{ s.title }}</span>
               <span class="flow-desc">{{ s.tagline }}</span>
+              <div class="pipeline-subs">
+                <span v-for="(sub, si) in s.substeps" :key="si" class="pipeline-sub">{{ sub }}</span>
+              </div>
             </div>
-            <ArrowRight v-if="i < pipelineStages.length - 1" :size="18" class="flow-arrow" />
+            <div v-if="i < pipelineStages.length - 1" class="pipeline-link">
+              <span class="pipeline-link-label">{{ pipelineLinks[i] }}</span>
+              <ArrowRight :size="18" class="flow-arrow" />
+            </div>
           </template>
         </div>
         <div class="pipeline-loop">
@@ -958,6 +973,43 @@ async function removeTask(t: ScheduleTask) {
   font-weight: 600;
   letter-spacing: 0.12em;
   color: var(--app-accent);
+}
+
+.pipeline-subs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 4px;
+  border-top: 1px solid var(--app-line);
+  padding-top: 10px;
+}
+
+.pipeline-sub {
+  border: 1px solid rgba(var(--app-accent-rgb), 0.25);
+  border-radius: var(--app-radius-xs);
+  background: rgba(var(--app-accent-rgb), 0.06);
+  padding: 2px 6px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--app-text-secondary);
+}
+
+.pipeline-link {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.pipeline-link-label {
+  max-width: 72px;
+  font-size: 10px;
+  line-height: 1.4;
+  text-align: center;
+  color: var(--app-text-tertiary);
 }
 
 .pipeline-loop {

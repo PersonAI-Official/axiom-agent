@@ -11,6 +11,7 @@ use crate::error::{Result, StorageError};
 /// 统一隐患 Mapper trait
 #[async_trait]
 pub trait OpsFindingMapper: Send + Sync {
+    /// 插入隐患（原子防重）：同 server_id + rule_id 已存在 open/ignored 记录时跳过插入
     async fn insert(&self, po: &OpsFindingPo) -> Result<()>;
     async fn get_by_id(&self, id: &str) -> Result<Option<OpsFindingPo>>;
     /// 条件过滤 + 分页（server/status/category 任一可空表示不过滤）
@@ -75,11 +76,17 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
         let po = po.clone();
         self.db
             .query(move |conn| {
+                // INSERT ... SELECT ... WHERE NOT EXISTS：单条语句原子完成"查重 + 插入"，
+                // 避免 touch 失败或并发复扫时同 server+rule 的 open/ignored 隐患被重复插入
                 conn.execute(
                     "INSERT INTO ops_finding (id, server_id, task_id, rule_id, category, level, \
                      title, detail, evidence, status, first_seen, last_seen, resolved_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?)",
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ? \
+                     WHERE NOT EXISTS ( \
+                         SELECT 1 FROM ops_finding \
+                         WHERE server_id = ? AND rule_id = ? AND status IN ('open', 'ignored') \
+                     )",
                     rusqlite::params![
                         po.id,
                         po.server_id,
@@ -94,6 +101,8 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
                         po.first_seen,
                         po.last_seen,
                         po.resolved_at,
+                        po.server_id,
+                        po.rule_id,
                     ],
                 )?;
                 Ok(())
@@ -332,6 +341,31 @@ mod tests {
         assert_eq!(f2.status, "ignored");
         // 已恢复后 touch 不到（下次命中需重新插入）
         assert_eq!(mapper.touch_open_by_fingerprint("srv-1", "sec_empty_password").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_insert_skips_duplicate_open_or_ignored() {
+        let db = test_db().await;
+        let mapper = OpsFindingMapperImpl::new(db);
+        mapper.insert(&finding_po("f1", "srv-1", "sec_empty_password", "open")).await.unwrap();
+
+        // 已有 open 记录：重复插入被跳过
+        mapper.insert(&finding_po("f1-dup", "srv-1", "sec_empty_password", "open")).await.unwrap();
+        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None).await.unwrap(), 1);
+
+        // 人工忽略后：复扫命中同样不重复插入
+        mapper.update_status("f1", "ignored").await.unwrap();
+        mapper.insert(&finding_po("f1-dup2", "srv-1", "sec_empty_password", "open")).await.unwrap();
+        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None).await.unwrap(), 1);
+
+        // 恢复后：再次命中允许重新插入
+        mapper.update_status("f1", "resolved").await.unwrap();
+        mapper.insert(&finding_po("f2", "srv-1", "sec_empty_password", "open")).await.unwrap();
+        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None).await.unwrap(), 2);
+
+        // 其他服务器同规则不受影响
+        mapper.insert(&finding_po("f3", "srv-2", "sec_empty_password", "open")).await.unwrap();
+        assert_eq!(mapper.count_filtered(Some("srv-2"), None, None).await.unwrap(), 1);
     }
 
     #[tokio::test]

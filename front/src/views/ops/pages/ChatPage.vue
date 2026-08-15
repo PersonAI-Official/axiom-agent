@@ -611,7 +611,9 @@ onBeforeUnmount(() => {
       <!-- 对话头 -->
       <div class="chat-head">
         <div class="chat-head-left">
-          <span class="ops-mono chat-title">{{ chat.current?.title ?? '新会话' }}</span>
+          <span class="ops-mono chat-title" :title="chat.current?.title ?? '新会话'">
+            {{ chat.current?.title ?? '新会话' }}
+          </span>
           <span class="ops-mono-tag ops-text-faint">{{ chat.current?.messages.length ?? 0 }} 条消息</span>
         </div>
         <div class="chat-head-right">
@@ -938,18 +940,29 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1;
+  min-width: 0;
+
+  .ops-mono-tag {
+    flex-shrink: 0;
+  }
 }
 
 .chat-head-right {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .chat-title {
   font-size: 14px;
   font-weight: 600;
   color: var(--app-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .head-icon-btn {

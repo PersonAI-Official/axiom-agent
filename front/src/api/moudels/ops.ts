@@ -632,6 +632,10 @@ const ops = {
     async reportExportExcel(id: string) {
         return invokeCommand<string>('ops_report_export_excel', { id })
     },
+    /** 导出告警分析报告内容为 Markdown 文件到指定路径，返回文件路径 */
+    async reportExportMarkdown(id: string, savePath: string) {
+        return invokeCommand<string>('ops_report_export_markdown', { id, savePath })
+    },
     /** 告警分析报告：后台生成，完成后通过 ops_alert_report_generated 事件通知 */
     async alertReportGenerate() {
         return invokeCommand<string>('ops_alert_report_generate')

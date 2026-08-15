@@ -257,3 +257,58 @@ pub async fn ops_report_export_excel(
 
     Ok(Res::ok(file_path.to_string_lossy().to_string()))
 }
+
+/// 导出告警分析报告内容为 Markdown 文件到用户指定路径，返回文件路径（前端调用系统打开）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_report_export_markdown(
+    state: State<'_, AppState>,
+    id: String,
+    save_path: String,
+) -> Result<Res<String>, AppError> {
+    let po = state
+        .ops_report_mapper
+        .get_by_id(&id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("报表不存在".into()))?;
+    let data: serde_json::Value = po
+        .data_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| AppError::Business("报表数据为空".into()))?;
+    let content = data
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Business("报表内容为空".into()))?;
+
+    let mut md = format!("# 告警分析报告（{} ~ {}）\n\n", po.period_start, po.period_end);
+    if let Some(summary) = data.get("summary") {
+        let total = summary["total"].as_i64().unwrap_or(0);
+        let handled = summary["handled"].as_i64().unwrap_or(0);
+        let skipped = summary["skipped"].as_i64().unwrap_or(0);
+        let failed = summary["failed"].as_i64().unwrap_or(0);
+        let mode = if data.get("mode").and_then(|v| v.as_str()) == Some("auto") {
+            "自动处理"
+        } else {
+            "仅分析"
+        };
+        md.push_str(&format!(
+            "> 共 {total} 条，已处理 {handled} / 重复跳过 {skipped} / 失败 {failed}，模式：{mode}\n\n"
+        ));
+    }
+    md.push_str(content);
+    md.push('\n');
+
+    let file_path = std::path::PathBuf::from(&save_path);
+    if let Some(parent) = file_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AppError::Internal(format!("创建导出目录失败: {e}")))?;
+        }
+    }
+    std::fs::write(&file_path, md)
+        .map_err(|e| AppError::Internal(format!("导出 Markdown 失败: {e}")))?;
+
+    Ok(Res::ok(file_path.to_string_lossy().to_string()))
+}

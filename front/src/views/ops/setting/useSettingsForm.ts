@@ -35,7 +35,6 @@ export type SettingsForm = {
     reactMaxLoopToken: number
     serverUrl: string
     workspacePath: string
-    opsInspectionEnabled: boolean
     opsInspectionTimeoutMin: number
     opsAlertCpuThreshold: number
     opsAlertMemoryThreshold: number
@@ -82,7 +81,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         reactMaxLoopToken: 10000,
         serverUrl: '',
         workspacePath: '',
-        opsInspectionEnabled: true,
         opsInspectionTimeoutMin: 30,
         opsAlertCpuThreshold: 90,
         opsAlertMemoryThreshold: 85,
@@ -255,7 +253,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 reactMaxLoopToken: Number(configMap['reactMaxLoopToken']) || 10000,
                 serverUrl: configMap['serverUrl'] || '',
                 workspacePath: configMap['workspacePath'] || '',
-                opsInspectionEnabled: configMap['opsInspectionEnabled'] !== 'false',
                 opsInspectionTimeoutMin: Number(configMap['opsInspectionTimeoutMin']) || 30,
                 opsAlertCpuThreshold: Number(configMap['opsAlertCpuThreshold']) || 90,
                 opsAlertMemoryThreshold: Number(configMap['opsAlertMemoryThreshold']) || 85,
@@ -432,7 +429,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
             }
             if (currentTab === 'ops') {
                 await $api.config.updateSystemConfig({
-                    opsInspectionEnabled: settingsForm.value.opsInspectionEnabled,
                     opsInspectionTimeoutMin: settingsForm.value.opsInspectionTimeoutMin,
                     opsAlertCpuThreshold: settingsForm.value.opsAlertCpuThreshold,
                     opsAlertMemoryThreshold: settingsForm.value.opsAlertMemoryThreshold,

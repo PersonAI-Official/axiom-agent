@@ -2,10 +2,12 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { openPath } from '@tauri-apps/plugin-opener'
+import { save } from '@tauri-apps/plugin-dialog'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import {
     FileBarChart,
     FileSpreadsheet,
+    FileText,
     Plus,
     RefreshCw,
     TrendingUp,
@@ -132,6 +134,33 @@ async function exportExcel(r: ReportVo) {
     }
 }
 
+/* ---------- 导出 Markdown（告警分析报告内容） ---------- */
+const exportingMd = ref(false)
+
+async function exportMarkdown(r: ReportVo) {
+    const savePath = await save({
+        title: '导出 Markdown',
+        defaultPath: `report_${r.type}_${r.periodStart}_${r.id.slice(0, 8)}.md`,
+        filters: [{ name: 'Markdown', extensions: ['md'] }],
+    })
+    if (!savePath) return // 用户取消
+    exportingMd.value = true
+    try {
+        const filePath = await $api.ops.reportExportMarkdown(r.id, savePath)
+        ElMessage.success('已导出 Markdown')
+        // 调用系统打开
+        try {
+            await openPath(filePath)
+        } catch {
+            ElMessage.info(`文件已保存：${filePath}`)
+        }
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    } finally {
+        exportingMd.value = false
+    }
+}
+
 /* ---------- 报表数据视图 ---------- */
 const data = computed<ReportData | null>(() => activeReport.value?.data ?? null)
 
@@ -252,6 +281,15 @@ function fmtPct(n: number): string {
             >
               <FileSpreadsheet :size="14" />
               导出 Excel
+            </button>
+            <button
+              v-else
+              class="ops-btn-primary header-btn"
+              :disabled="exportingMd"
+              @click="exportMarkdown(activeReport)"
+            >
+              <FileText :size="14" />
+              导出 Markdown
             </button>
           </div>
 

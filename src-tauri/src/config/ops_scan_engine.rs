@@ -560,11 +560,16 @@ impl OpsScanEngine {
     }
 
     /// 命中规则：同 server+rule 指纹已有 open/ignored 记录只 touch last_seen，否则新增隐患
+    /// （insert 内含原子防重，touch 失败或并发复扫也不会重复插入）
     async fn record_hit(&self, server_id: &str, task_id: &str, rule: &ScanRule, output: &str) {
         let touched = self
             .ops_finding_mapper
             .touch_open_by_fingerprint(server_id, rule.id)
             .await
+            .map_err(|e| {
+                tracing::warn!(server_id, rule_id = rule.id, error = %e, "[ops] 隐患指纹去重查询失败");
+                0
+            })
             .unwrap_or(0);
         if touched > 0 {
             return;

@@ -1,4 +1,4 @@
-import type { RiskLevel, ExecStatus, ServerStatus, BackupChangeType } from './types'
+import type { RiskLevel, ExecStatus, ServerStatus, BackupChangeType, AlertAnalyzeStatus } from './types'
 
 // 语义色标识，组件内直接引用 --app-* 皮肤变量（随皮肤切换）
 export type OpsTone = 'accent' | 'info' | 'warn' | 'danger' | 'ok' | 'faint'
@@ -24,6 +24,15 @@ export const execMeta: Record<ExecStatus, OpsMeta> = {
     blocked: { label: '已拦截', tone: 'warn' },
     cancelled: { label: '已取消', tone: 'faint' },
     pending: { label: '执行中', tone: 'info' },
+}
+
+// 告警排查状态元数据（ops_alert.analyze_status）
+export const alertStatusMeta: Record<AlertAnalyzeStatus, OpsMeta> = {
+    pending: { label: '待排查', tone: 'warn' },
+    analyzing: { label: '排查中', tone: 'info' },
+    done: { label: '已排查', tone: 'ok' },
+    failed: { label: '排查失败', tone: 'danger' },
+    skipped: { label: '已跳过', tone: 'faint' },
 }
 
 export const serverStatusMeta: Record<ServerStatus, OpsMeta> = {

@@ -217,6 +217,9 @@ export interface AuditLog {
   exitCode?: number
 }
 
+// 告警排查状态（ops_alert.analyze_status）
+export type AlertAnalyzeStatus = 'pending' | 'analyzing' | 'done' | 'failed' | 'skipped'
+
 // 告警
 export interface Alert {
   id: string
@@ -225,7 +228,7 @@ export interface Alert {
   server: string
   message: string
   /** pending / analyzing / done / failed / skipped */
-  analyzeStatus?: string
+  analyzeStatus?: AlertAnalyzeStatus
   /** 智能体排查结论（阶段 5 联动排查回写） */
   analysis?: string
 }

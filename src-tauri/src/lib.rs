@@ -957,6 +957,7 @@ pub fn run() {
             commands::ops_report::ops_report_get,
             commands::ops_report::ops_report_generate,
             commands::ops_report::ops_report_export_excel,
+            commands::ops_report::ops_report_export_markdown,
             commands::ops_report::ops_alert_report_generate,
             // 服务器运维模式 (ops: 自动扫描 §3.2)
             commands::ops_scan::ops_scan_rule_list,

@@ -21,7 +21,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import { useOpsServersStore, parseMetricTime, toMetricPoint } from '../stores/servers'
 import { formatTime } from '../meta'
-import type { Alert, MetricPoint } from '../types'
+import type { Alert, AlertAnalyzeStatus, MetricPoint } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
 
@@ -33,6 +33,11 @@ const s = servers.stats
 const alerts = ref<Alert[]>([])
 const metrics = ref<MetricPoint[]>([])
 
+// 后端 analyze_status 为自由字符串，非法值回退 pending，避免徽标映射失败
+function toAlertStatus(v: string | undefined): AlertAnalyzeStatus {
+    return v === 'analyzing' || v === 'done' || v === 'failed' || v === 'skipped' ? v : 'pending'
+}
+
 async function loadDashboard() {
     const alertPos = await $api.ops.alertList().catch(() => [])
     const nameByServerId = new Map(servers.servers.map((srv) => [srv.id, srv.name]))
@@ -42,7 +47,7 @@ async function loadDashboard() {
         level: a.level,
         server: nameByServerId.get(a.serverId) ?? a.serverId,
         message: a.message,
-        analyzeStatus: a.analyzeStatus,
+        analyzeStatus: toAlertStatus(a.analyzeStatus),
         analysis: a.analysis,
     }))
 
@@ -379,7 +384,7 @@ function goto(page: OpsPage) {
             <span class="ops-dot alert-dot" :class="`ops-dot--${alertMeta[a.level].tone}`" />
             <div class="alert-body">
               <div class="alert-head">
-                <Badge kind="exec" :value="a.level === 'critical' ? 'blocked' : 'pending'" />
+                <Badge kind="alert" :value="a.analyzeStatus ?? 'pending'" />
                 <span class="ops-mono alert-server">{{ a.server }}</span>
                 <span class="ops-mono-tag alert-time">{{ formatTime(a.ts) }}</span>
               </div>
