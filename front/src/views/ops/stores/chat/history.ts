@@ -1,6 +1,7 @@
 import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
 import type { AguiPayload } from './types'
 import { applySubAgentEvent } from './sub_agent'
+import { captureTokenUsage } from './events'
 import { formatToolArgs, mapExecStatus, parseAskUserResult, parseExecutorId, detectDetachedRunning, uid } from './types'
 
 /**
@@ -49,6 +50,8 @@ export function replaySubAgentPage(session: ChatSession, events: AguiPayload[]) 
  * - 思考：REASONING_START/END，纯思考占位在后续文本消息到来时合并（同 live 路径）
  * - 工具调用：TOOL_CALL_START/END 聚合到宿主消息
  * - 命令审查卡：ops_command_pending/confirmed/cancelled/finished 重建卡片状态
+ * - token 消耗：REASONING_END / MODEL_RUN_FINISHED 恢复 session.tokenUsage，
+ *   供对话页显示上下文占用与缓存命中率（同 live 路径 captureTokenUsage）
  *
  * 与 onAguiEvent 的区别：不设置 streaming/pending/isResponding 等运行态标志，
  * 所有消息均为终态；不触碰 live 路由表（byToolCallId 等），避免影响进行中的运行。
@@ -100,6 +103,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             break
         }
         case 'REASONING_END': {
+            // 回放 token 消耗（事件按正序处理，最后一次调用覆盖，与 live 路径"最近一次"语义一致）
+            captureTokenUsage(p, session, tsOf(p))
             const messageId = strVal(p.messageId)
             const msg = messageId ? reasoningById.get(messageId) : undefined
             if (msg) {
@@ -108,6 +113,10 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             }
             break
         }
+        case 'MODEL_RUN_FINISHED':
+            // 不在运维对话页渲染，仅提取 token 消耗（无推理输出的模型不发 REASONING_END，在此兜底）
+            captureTokenUsage(p, session, tsOf(p))
+            break
         case 'TEXT_MESSAGE_START': {
             const messageId = strVal(p.messageId) || uid()
             // 合并纯思考占位：与 live 路径 onAguiEvent 语义一致
@@ -148,6 +157,13 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
         case 'TOOL_CALL_START': {
             const toolCallId = strVal(p.toolCallId)
             if (!toolCallId) break
+            // 权限确认卡片已按 toolCallId 建好条目（CUSTOM TOOL_PERMISSION_REQUEST 先于执行落库），
+            // 确认后的执行事件复用该条目，避免重复卡片
+            const existTool = toolHostById.get(toolCallId)?.toolCalls?.find((t) => t.id === toolCallId)
+            if (existTool) {
+                existTool.status = 'success'
+                break
+            }
             // 复用最近一条 agent 消息作为宿主（同 ensureToolHostMessage 语义）
             const last = messages[messages.length - 1]
             let host: ChatMessage
@@ -199,15 +215,70 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             break
         }
         case 'CUSTOM': {
-            // 已答回执落库回放：恢复问答卡片已回答状态（RUN_SUSPENDED 为运行态，回放无意义）
-            if (strVal(p.name) !== 'ASK_USER_ANSWERED') break
+            const customName = strVal(p.name)
             const value = p.value as Record<string, unknown> | undefined
-            const toolCallId = strVal(value?.toolCallId)
-            const host = toolHostById.get(toolCallId)
-            const tool = host?.toolCalls?.find((t) => t.id === toolCallId)
-            if (tool?.askUser) {
-                tool.askUser.answered = true
-                tool.askUser.answerText = strVal(value?.answer)
+            // 已答回执落库回放：恢复问答卡片已回答状态（RUN_SUSPENDED 为运行态，回放无意义）
+            if (customName === 'ASK_USER_ANSWERED') {
+                const toolCallId = strVal(value?.toolCallId)
+                const host = toolHostById.get(toolCallId)
+                const tool = host?.toolCalls?.find((t) => t.id === toolCallId)
+                if (tool?.askUser) {
+                    tool.askUser.answered = true
+                    tool.askUser.answerText = strVal(value?.answer)
+                }
+                break
+            }
+            // 权限确认请求落库回放：重建权限卡片（TOOL_CALL_START 之前的待确认工具仅由此体现）
+            if (customName === 'TOOL_PERMISSION_REQUEST') {
+                const toolCallId = strVal(value?.toolCallId)
+                if (!toolCallId) break
+                const toolName = strVal(value?.toolName)
+                const args = value?.arguments
+                let host = toolHostById.get(toolCallId)
+                let tool = host?.toolCalls?.find((t) => t.id === toolCallId)
+                if (!tool) {
+                    // 复用最近一条 agent 消息作为宿主（同 TOOL_CALL_START 语义）
+                    const last = messages[messages.length - 1]
+                    if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content || last.command)) {
+                        host = last
+                    } else {
+                        host = { id: uid(), role: 'agent', content: '', ts: tsOf(p) }
+                        messages.push(host)
+                    }
+                    if (!host.toolCalls) host.toolCalls = []
+                    tool = {
+                        id: toolCallId,
+                        name: toolName,
+                        args,
+                        argsText: formatToolArgs(args),
+                        status: 'success',
+                        ts: tsOf(p),
+                    }
+                    host.toolCalls.push(tool)
+                    toolHostById.set(toolCallId, host)
+                }
+                tool.permission = {
+                    conversationId: strVal(value?.conversationId) || strVal(p.conversationId),
+                    toolName,
+                    args,
+                    argsText: formatToolArgs(args),
+                    decision: 'pending',
+                }
+                break
+            }
+            // 确认回执落库回放：恢复权限卡片已确认/已拒绝状态
+            if (customName === 'TOOL_PERMISSION_RESOLVED') {
+                const toolCallId = strVal(value?.toolCallId)
+                const host = toolHostById.get(toolCallId)
+                const tool = host?.toolCalls?.find((t) => t.id === toolCallId)
+                if (tool?.permission) {
+                    const confirmed = value?.confirmed === true
+                    tool.permission.decision = confirmed ? 'confirmed' : 'cancelled'
+                    tool.permission.cancelReason = confirmed
+                        ? undefined
+                        : strVal(value?.cancelReason) || undefined
+                }
+                break
             }
             break
         }
@@ -285,7 +356,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             break
         }
         default:
-            // MODEL_RUN_* / RAW / RUN_FINISHED 等不在运维对话页渲染
+            // MODEL_RUN_STARTED / RAW / RUN_FINISHED 等不在运维对话页渲染
             break
         }
     }

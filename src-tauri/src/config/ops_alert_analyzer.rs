@@ -1,18 +1,23 @@
-//! 超阈值告警联动智能体排查（服务器运维模式 §4.3）
+//! 超阈值告警联动智能体排查处理（服务器运维模式 §4.3）
 //!
 //! 后台轮询驱动：`run` 每 5 分钟扫描一次 analyze_status='pending' 的告警（写入不再即时触发，
 //! touch 刷新旧告警天然不触发），有则**串行**逐条排查——一条跑完（含超时置 failed）再取下一条，
 //! 一轮未跑完下一轮自然顺延，全程不并行。
 //! 单条告警流程：置 analyzing → 防抖（同服务器同指标 30 分钟内已有排查记录则置 skipped）→
-//! 按文档模板组装排查消息 → `run_ops_agent_quest`
-//! 驱动运维智能体（operator='agent-auto'）→ 轮询 quest 运行结束（5 分钟超时置 failed）
+//! 按文档模板组装排查处理消息 → `run_ops_agent_quest`
+//! 驱动运维智能体（operator='agent-auto'）→ 轮询 quest 运行结束（超时置 failed）
 //! → 取最后一条 agent 文本消息回写 `ops_alert.analysis`（analyze_status=done）。
+//! 告警 handle_status 保持 pending，由告警分析汇总报表引擎（ops_alert_report）每日 00:20
+//! 复用 analysis 结论汇总报告，不另行驱动智能体会话（一条告警只产生一个会话）。
+//!
+//! 修复能力：`opsAlertAutoHandle=true`（默认）时允许在 `opsAlertAutoFixScope` 场景范围内执行
+//! 修复性命令——agent-auto 会话无人值守（确认等级固定 critical：高危及以下自动执行，
+//! 非常危险命令由 `should_reject_critical` 直接拒绝并写 blocked 审计，不进人工确认流），
+//! 且仅能操作告警所属服务器（会话 server_ids 白名单，`commands/ops/mod.rs`）；
+//! `false` 时只读排查，变更类操作不执行。失联告警始终只读（目标主机不可达，修复无意义）。
 //!
 //! 应用启动恢复：`recover_on_startup` 扫描 pending/analyzing 告警，
 //! analyzing 补录「排查被应用重启中断」置 failed（pending 由轮询循环拾取，不再即时重跑）。
-//!
-//! 只读约束：排查消息模板已声明只读要求（§4.3 模板），工具层不改；
-//! 智能体若生成变更类 execCommand 会走人工确认流，无人在线时 5 分钟超时自动取消（已知保护）。
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -21,17 +26,21 @@ use std::time::Duration;
 
 use crab_storage::{
     EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAlertPo, OpsServerMapper,
-    OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo,
+    OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo, SystemConfigMapper,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Mutex, Semaphore};
 
 use super::app_state::AppState;
 use super::chat_agent_registry::ChatAgentRegistry;
+use super::ops_alert_report::DEFAULT_AUTO_FIX_SCOPE;
+use crate::commands::chat::stream_chat::get_config_value;
 use crate::commands::ops::run_ops_agent_quest;
 
-/// 单会话排查超时（秒）
+/// 单会话排查超时（秒，仅分析模式）
 const ANALYZE_TIMEOUT_SECS: u64 = 300;
+/// 单会话排查处理超时（秒，自动处理模式：修复命令耗时更长）
+const AUTO_HANDLE_TIMEOUT_SECS: u64 = 600;
 /// 待排查告警轮询间隔（秒）
 const POLL_INTERVAL_SECS: u64 = 300;
 /// 排查消息携带的指标序列条数（最近 30 分钟）
@@ -56,6 +65,7 @@ pub struct OpsAlertAnalyzer {
     ops_server_mapper: Arc<dyn OpsServerMapper>,
     ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
     event_record_mapper: Arc<dyn EventRecordMapper>,
+    system_config_mapper: Arc<dyn SystemConfigMapper>,
     chat_stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     chat_agent_registry: Arc<ChatAgentRegistry>,
     /// 同服务器同指标防抖窗口（分钟）
@@ -72,6 +82,7 @@ impl OpsAlertAnalyzer {
         ops_server_mapper: Arc<dyn OpsServerMapper>,
         ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper>,
         event_record_mapper: Arc<dyn EventRecordMapper>,
+        system_config_mapper: Arc<dyn SystemConfigMapper>,
         chat_stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
         chat_agent_registry: Arc<ChatAgentRegistry>,
         max_concurrent: usize,
@@ -82,6 +93,7 @@ impl OpsAlertAnalyzer {
             ops_server_mapper,
             ops_server_metric_mapper,
             event_record_mapper,
+            system_config_mapper,
             chat_stop_flags,
             chat_agent_registry,
             debounce_minutes,
@@ -260,7 +272,21 @@ impl OpsAlertAnalyzer {
             list
         };
 
-        let content = build_analysis_content(alert, server.as_ref(), &metrics);
+        // opsAlertAutoHandle=false 时仅只读排查（缺省 / 其他值均视为自动处理）；
+        // opsAlertAutoFixScope 注入允许自动修复的场景范围（空值回退默认文案）
+        let auto_handle = get_config_value(&self.system_config_mapper, "opsAlertAutoHandle")
+            .await
+            .map(|v| v.trim() != "false")
+            .unwrap_or(true);
+        let auto_fix_scope = get_config_value(&self.system_config_mapper, "opsAlertAutoFixScope")
+            .await
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_AUTO_FIX_SCOPE.to_string());
+        // 失联告警始终只读：目标主机不可达，修复无意义
+        let auto_handle = auto_handle && keyword != LOST_KEYWORD;
+
+        let content = build_analysis_content(alert, server.as_ref(), &metrics, auto_handle, &auto_fix_scope);
         let title = build_quest_title(&server_name, keyword);
         let quest_id = uuid::Uuid::new_v4().to_string();
 
@@ -279,9 +305,14 @@ impl OpsAlertAnalyzer {
         )
         .await?;
 
-        if !self.wait_quest_finished(&quest_id).await {
+        let timeout_secs = if auto_handle {
+            AUTO_HANDLE_TIMEOUT_SECS
+        } else {
+            ANALYZE_TIMEOUT_SECS
+        };
+        if !self.wait_quest_finished(&quest_id, timeout_secs).await {
             self.stop_quest(&quest_id).await;
-            return Err(format!("排查超时（{} 分钟），已终止", ANALYZE_TIMEOUT_SECS / 60));
+            return Err(format!("排查超时（{} 分钟），已终止", timeout_secs / 60));
         }
 
         let events = self
@@ -294,8 +325,8 @@ impl OpsAlertAnalyzer {
     }
 
     /// 轮询 quest 运行结束（stop_flag 移除 + registry 不再运行），超时返回 false
-    async fn wait_quest_finished(&self, quest_id: &str) -> bool {
-        for _ in 0..ANALYZE_TIMEOUT_SECS {
+    async fn wait_quest_finished(&self, quest_id: &str, timeout_secs: u64) -> bool {
+        for _ in 0..timeout_secs {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let running = {
                 let flags = self.chat_stop_flags.lock().await;
@@ -378,11 +409,14 @@ fn format_metric_line(metric: &OpsServerMetricPo) -> String {
     )
 }
 
-/// 按 §4.3 模板组装排查消息；失联告警省略指标序列段，排查要求改连通性推断
+/// 按 §4.3 模板组装排查消息；失联告警省略指标序列段，排查要求改连通性推断（始终只读）。
+/// auto_handle=true 时要求条款允许在 auto_fix_scope 场景范围内执行修复性命令
 fn build_analysis_content(
     alert: &OpsAlertPo,
     server: Option<&OpsServerPo>,
     metrics: &[OpsServerMetricPo],
+    auto_handle: bool,
+    auto_fix_scope: &str,
 ) -> String {
     let server_name = server.map(|s| s.name.as_str()).unwrap_or(alert.server_id.as_str());
     let host_line = match server {
@@ -428,14 +462,28 @@ fn build_analysis_content(
                 content.push('\n');
             }
         }
-        content.push_str(
-            "\n## 排查要求\n\
-             1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
-             2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
-             3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
-             4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
-             5. 5 分钟内给出结论\n",
-        );
+        if auto_handle {
+            content.push_str(&format!(
+                "\n## 排查与处理要求\n\
+                 1. 先分析告警原因，再在范围内尝试修复（可执行修复性命令）\n\
+                 2. 自动修复仅限以下场景范围，范围外的问题或故障只需分析原因并给出建议：\n\
+                 {auto_fix_scope}\n\
+                 3. 只能查询和操作本告警所属服务器（{server_name}），其他服务器对你不可见也不可操作\n\
+                 4. 非常危险（critical）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议\n\
+                 5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+                 6. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理动作与结果\n\
+                 7. 10 分钟内给出结论\n",
+            ));
+        } else {
+            content.push_str(
+                "\n## 排查要求\n\
+                 1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
+                 2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
+                 3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
+                 4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+                 5. 5 分钟内给出结论\n",
+            );
+        }
     }
     content
 }
@@ -605,6 +653,8 @@ mod tests {
             &alert_po("CPU 使用率 96% 超过阈值 90%"),
             Some(&server_po()),
             &metrics,
+            false,
+            DEFAULT_AUTO_FIX_SCOPE,
         );
         assert!(content.starts_with("[自动排查] 服务器 prod-web-01(srv-1) 触发告警"));
         assert!(content.contains("- 级别：critical"));
@@ -619,11 +669,33 @@ mod tests {
     }
 
     #[test]
+    fn test_build_analysis_content_auto_handle() {
+        let content = build_analysis_content(
+            &alert_po("磁盘使用率 88% 超过阈值 85%"),
+            Some(&server_po()),
+            &[],
+            true,
+            DEFAULT_AUTO_FIX_SCOPE,
+        );
+        assert!(content.contains("## 排查与处理要求"));
+        assert!(content.contains("可执行修复性命令"));
+        assert!(content.contains("自动修复仅限以下场景范围"));
+        assert!(content.contains("磁盘空间不足：自动清理过期日志、临时文件或回收站。"));
+        assert!(content.contains("只能查询和操作本告警所属服务器（prod-web-01）"));
+        assert!(content.contains("非常危险（critical）的操作会被直接拒绝执行"));
+        assert!(content.contains("③ 处理动作与结果"));
+        assert!(content.contains("7. 10 分钟内给出结论"));
+        assert!(!content.contains("只允许使用只读工具"));
+    }
+
+    #[test]
     fn test_build_analysis_content_lost_variant() {
         let content = build_analysis_content(
             &alert_po("主机失联，健康检查连续失败 3 次"),
             Some(&server_po()),
             &[],
+            false,
+            DEFAULT_AUTO_FIX_SCOPE,
         );
         assert!(!content.contains("最近 30 分钟指标序列"));
         assert!(content.contains("验证连通性（预期失败）"));
@@ -636,6 +708,8 @@ mod tests {
             &alert_po("磁盘使用率 88% 超过阈值 85%"),
             None,
             &[],
+            false,
+            DEFAULT_AUTO_FIX_SCOPE,
         );
         assert!(content.contains("（近 30 分钟无采样数据）"));
         assert!(content.contains("- 主机：srv-1（服务器记录不存在）"));

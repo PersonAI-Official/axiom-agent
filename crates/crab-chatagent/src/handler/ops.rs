@@ -314,10 +314,28 @@ pub trait OpsExecHandler: Send + Sync {
 
     /// 停止指定后台执行中的命令（远程发送 SIGTERM）
     fn stop_exec(&self, executor_id: &str) -> Result<(), String>;
+
+    /// 预评估命令风险（供 TOOL_CALL_START 参数补充，展示在命令执行卡片上）
+    ///
+    /// 与 [`OpsExecHandler::exec_command`] 内部判定保持一致（同一实现），
+    /// 实现方负责本地黑名单先行、模型判定与规则回退。
+    fn assess_command_risk(&self, command: &str, intent: &str) -> OpsRiskAssessVo;
+}
+
+/// 命令风险预评估结果 VO（五级风险 + 命令解释，用于执行卡片展示）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsRiskAssessVo {
+    /// safe / low / medium / high / critical
+    pub level: String,
+    /// 命令解释（一句大白话）
+    pub explanation: String,
+    /// 影响说明
+    pub impact: String,
 }
 
 /// 远程命令执行请求 DTO
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsExecRequestDto {
     /// 目标服务器 ID 列表（多台逐台串行执行）
@@ -328,6 +346,15 @@ pub struct OpsExecRequestDto {
     pub intent: String,
     /// 单台超时秒数（缺省由实现方按 120 处理）
     pub timeout_sec: Option<u64>,
+    /// 预评估风险等级（enrich_start_args 注入，随 TOOL_CALL_START 展示；为空时实现方自行评估）
+    #[serde(default)]
+    pub risk_level: Option<String>,
+    /// 预评估命令解释（enrich_start_args 注入）
+    #[serde(default)]
+    pub risk_explanation: Option<String>,
+    /// 预评估影响说明（enrich_start_args 注入）
+    #[serde(default)]
+    pub risk_impact: Option<String>,
 }
 
 /// 命令受理结果 VO

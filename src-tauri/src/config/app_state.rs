@@ -315,6 +315,7 @@ impl AppState {
             ops_server_mapper.clone(),
             ops_server_metric_mapper.clone(),
             event_record_mapper.clone(),
+            system_config_mapper.clone(),
             chat_stop_flags.clone(),
             chat_agent_registry.clone(),
             read_usize_config(&system_config_mapper, "opsAnalyzeConcurrency", 1, 50, 2),

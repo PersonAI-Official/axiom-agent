@@ -7,6 +7,9 @@ export type RiskLevel = "safe" | "low" | "medium" | "high" | "critical"
 // 执行结果状态
 export type ExecStatus = "success" | "failed" | "blocked" | "cancelled" | "pending"
 
+// 执行方式（由审计 status + confirmedBy 派生）
+export type ExecStrategy = "auto" | "confirm" | "cancel"
+
 // 服务器资产
 export interface Server {
   id: string
@@ -80,6 +83,21 @@ export interface AskUserInfo {
   answerText?: string
 }
 
+/** 工具权限确认信息（CUSTOM TOOL_PERMISSION_REQUEST 请求 + TOOL_PERMISSION_RESOLVED 回执聚合） */
+export interface ToolPermissionInfo {
+  /** 该次运行的 AGUI conversationId（confirm_tool_execution 恢复上下文用，历史回放同样保留） */
+  conversationId: string
+  toolName: string
+  /** 补充后的工具参数（runCommand 含 commandContent/scriptDesc/riskLevel/riskLevelDesc） */
+  args?: unknown
+  /** 格式化后的参数 JSON 字符串（渲染用） */
+  argsText?: string
+  /** 决策状态：pending 待确认 / confirmed 已确认 / cancelled 已拒绝 */
+  decision: 'pending' | 'confirmed' | 'cancelled'
+  /** 拒绝原因（decision=cancelled 时展示） */
+  cancelReason?: string
+}
+
 // 工具调用信息（对应后端 crab-chatagent protocol.rs 的 TOOL_CALL_* 事件）
 export interface ToolCallInfo {
   id: string // toolCallId
@@ -95,6 +113,8 @@ export interface ToolCallInfo {
   stream?: string
   /** askUser 工具提问卡片数据（仅 askUser 工具存在） */
   askUser?: AskUserInfo
+  /** 工具权限确认卡片数据（仅需用户确认的工具存在；确认后工具才真正执行） */
+  permission?: ToolPermissionInfo
   /** 后台执行 ID（runCommand 超时/asyncRun 转后台时从 result 解析，get_console_output/stop_command 轮询用） */
   executorId?: string
   /** TOOL_CALL_END 到达时间（耗时展示用；detached_running 轮询结束后刷新） */
@@ -213,8 +233,12 @@ export interface AuditLog {
   explanation: string // 命令解释（low 档模型生成）
   risk: RiskLevel
   status: ExecStatus
+  /** 执行方式：auto 自动执行 / confirm 用户确认执行 / cancel 用户取消执行 */
+  execStrategy: ExecStrategy
   duration: number
   exitCode?: number
+  /** 执行输出；failed 时为错误内容，cancelled 时为取消原因 */
+  output?: string
 }
 
 // 告警排查状态（ops_alert.analyze_status）

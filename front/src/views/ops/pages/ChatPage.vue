@@ -30,6 +30,7 @@ import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore } from '../stores/servers'
+import { riskMeta } from '../meta'
 import type { QuickTemplate } from '../types'
 import type { ChatUploadFile } from '@/api/moudels/ops'
 import type { ChatAttachment } from '../types'
@@ -641,11 +642,12 @@ onBeforeUnmount(() => {
           </p>
           <div class="empty-prompts">
             <button
-              v-for="t in quickTemplates.slice(0, 3)"
+              v-for="t in quickTemplates"
               :key="t.id"
               class="empty-prompt-chip"
               @click="send(t.prompt)"
             >
+              <span class="ops-dot" :class="`ops-dot--${riskMeta[t.risk].tone}`" />
               {{ t.prompt }}
             </button>
           </div>
@@ -676,6 +678,7 @@ onBeforeUnmount(() => {
           @confirm="chat.confirm"
           @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
           @answer-ask-user="(messageId: string, toolCallId: string, answer: string) => chat.answerAskUser(messageId, toolCallId, answer)"
+          @confirm-tool="(messageId: string, toolCallId: string, confirmed: boolean, reason?: string) => chat.confirmTool(messageId, toolCallId, confirmed, reason)"
         />
 
         <!-- AI 正在回复中（RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止，输出空窗期展示） -->
@@ -1138,6 +1141,9 @@ onBeforeUnmount(() => {
 }
 
 .empty-prompt-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   border-radius: 4px;
   border: 1px solid var(--app-line-dark);
   background: var(--app-white);

@@ -23,6 +23,9 @@ const isRunning = computed(
 )
 const canPoll = computed(() => Boolean(props.tool.executorId))
 
+// execCommand（远程执行）与 runCommand（本地脚本执行）共用本卡片，仅标题区分
+const isRemote = computed(() => props.tool.name === 'execCommand')
+
 const statusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> = {
     running: { label: '运行中', tone: 'info' },
     detached_running: { label: '后台运行', tone: 'warn' },
@@ -56,10 +59,10 @@ const workingDir = computed(() => {
 })
 // asyncRun=true 时命令立即转后台，秒回执行ID
 const isAsyncRun = computed(() => parsedArgs.value?.asyncRun === true)
-// 脚本说明（模型生成，向用户通俗说明脚本用途）
+// 脚本说明（runCommand 用 scriptDesc；execCommand 用模型生成的 intent 命令意图说明）
 const scriptDesc = computed(() => {
-    const desc = parsedArgs.value?.scriptDesc
-    return typeof desc === 'string' && desc.trim() ? desc.trim() : ''
+    const raw = parsedArgs.value?.scriptDesc ?? parsedArgs.value?.intent
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : ''
 })
 // 风险等级与描述（后端 low 档模型评估后随 toolArgs 下发：critical/high/medium/low/safe）
 const riskLevel = computed<RiskLevel | ''>(() => {
@@ -74,8 +77,22 @@ const riskDesc = computed(() => {
 })
 
 // ---- 控制台输出：轮询结果 > 流式输出 > END result ----
+// execCommand 的 END result 是受理 VO JSON（{executorId,status,message,output}），
+// 提取 output/message 展示，避免把原始 JSON 暴露给用户
+const resultText = computed(() => {
+    const r = props.tool.result
+    if (!r) return ''
+    try {
+        const obj = JSON.parse(r)
+        if (obj && typeof obj.output === 'string' && obj.output.trim()) return obj.output
+        if (obj && typeof obj.message === 'string' && obj.message.trim()) return obj.message
+    } catch {
+        /* 非 JSON（runCommand 等），原样展示 */
+    }
+    return r
+})
 const consoleText = computed(
-    () => localConsoleText.value || props.tool.stream || props.tool.result || ''
+    () => localConsoleText.value || props.tool.stream || resultText.value || ''
 )
 
 // ---- 周期轮询（detached_running 且拿到执行 ID 后每 2s 拉一次） ----
@@ -238,7 +255,7 @@ async function copyCommand() {
     <!-- 头部：图标 + 标题 + 异步/风险标签 + 状态 + 耗时 -->
     <div class="rcm-head">
       <Terminal :size="12" class="ops-tone-accent" />
-      <span class="ops-mono rcm-title">命令执行</span>
+      <span class="ops-mono rcm-title">{{ isRemote ? '远程命令执行' : '命令执行' }}</span>
       <span v-if="isAsyncRun" class="ops-mono-tag rcm-async-tag">异步</span>
       <Badge v-if="riskLevel" kind="risk" :value="riskLevel" />
       <span

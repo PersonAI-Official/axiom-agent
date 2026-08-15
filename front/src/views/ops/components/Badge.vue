@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { serverStatusMeta, execMeta, riskMeta, alertStatusMeta, type OpsTone } from '../meta'
-import type { ServerStatus, ExecStatus, RiskLevel, AlertAnalyzeStatus } from '../types'
+import { serverStatusMeta, execMeta, execStrategyMeta, riskMeta, alertStatusMeta, type OpsTone } from '../meta'
+import type { ServerStatus, ExecStatus, ExecStrategy, RiskLevel, AlertAnalyzeStatus } from '../types'
 
 const props = defineProps<{
-  kind: 'status' | 'exec' | 'risk' | 'alert'
-  value: ServerStatus | ExecStatus | RiskLevel | AlertAnalyzeStatus
+  kind: 'status' | 'exec' | 'strategy' | 'risk' | 'alert'
+  value: ServerStatus | ExecStatus | ExecStrategy | RiskLevel | AlertAnalyzeStatus
 }>()
 
 const tone = computed<OpsTone>(() => {
     if (props.kind === 'status') return serverStatusMeta[props.value as ServerStatus].tone
     if (props.kind === 'exec') return execMeta[props.value as ExecStatus].tone
+    if (props.kind === 'strategy') return execStrategyMeta[props.value as ExecStrategy].tone
     if (props.kind === 'alert') return alertStatusMeta[props.value as AlertAnalyzeStatus].tone
     return riskMeta[props.value as RiskLevel].tone
 })
@@ -18,6 +19,7 @@ const tone = computed<OpsTone>(() => {
 const label = computed(() => {
     if (props.kind === 'status') return serverStatusMeta[props.value as ServerStatus].label
     if (props.kind === 'exec') return execMeta[props.value as ExecStatus].label
+    if (props.kind === 'strategy') return execStrategyMeta[props.value as ExecStrategy].label
     if (props.kind === 'alert') return alertStatusMeta[props.value as AlertAnalyzeStatus].label
     return riskMeta[props.value as RiskLevel].label
 })

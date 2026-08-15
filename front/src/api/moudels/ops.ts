@@ -565,6 +565,17 @@ const ops = {
     ) {
         return invokeCommand<void>('answer_ask_user', { req: { conversationId, answers, questId } })
     },
+    /** 确认/拒绝工具执行权限（AGUI CUSTOM TOOL_PERMISSION_REQUEST 卡片；questId 即会话 ID） */
+    confirmToolExecution(req: {
+        conversationId: string
+        toolCallId: string
+        confirmed: boolean
+        questId?: string
+        toolName?: string
+        cancelReason?: string
+    }) {
+        return invokeCommand<void>('confirm_tool_execution', { req })
+    },
     /** 查询后台执行输出/退出码（finished 事件 output 缺失时补拉） */
     getExecOutput(executorId: string) {
         return invokeCommand<OpsExecOutput>('ops_get_exec_output', { executorId })

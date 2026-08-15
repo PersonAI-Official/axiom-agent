@@ -203,6 +203,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             if (m.pending) m.pending = false
             if (m.streaming) m.streaming = false
             if (m.reasoningStreaming) m.reasoningStreaming = false
+            // 运行真正结束时仍待确认的权限卡片按已拒绝收尾，避免永远悬在待确认态
+            m.toolCalls?.forEach((t) => {
+                if (t.permission?.decision === 'pending') {
+                    t.permission.decision = 'cancelled'
+                    t.permission.cancelReason = '运行已结束，未确认'
+                }
+            })
             // 兜底清除子智能体 running 标志，防止 RUN_FINISHED 路由丢失导致状态残留
             if (m.subAgent) clearSubAgentRunning(m.subAgent)
         })
@@ -493,6 +500,46 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         }
     }
 
+    /**
+     * 确认/拒绝工具执行权限（TOOL_PERMISSION_REQUEST 卡片）：乐观更新，失败回滚。
+     * conversationId 取自事件（历史回放同样保留），questId 即会话 ID；
+     * 确认后恢复的流由现有 agui-event 监听自然处理（conversationId 绑定在
+     * awaitingUserInput 的 RUN_FINISHED 时保留，见 events.ts settleRun）。
+     */
+    async function confirmTool(messageId: string, toolCallId: string, confirmed: boolean, cancelReason?: string) {
+        const session = current.value
+        if (!session) return
+        const msg = session.messages.find((m) => m.id === messageId)
+        const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
+        const permission = tool?.permission
+        if (!permission || permission.decision !== 'pending') return
+        permission.decision = confirmed ? 'confirmed' : 'cancelled'
+        permission.cancelReason = confirmed ? undefined : cancelReason
+        if (confirmed) session.isResponding = true
+        // 恢复的对话流沿用同一 conversationId：应用重启后无绑定，提前补绑
+        // 使确认后恢复的事件（TOOL_CALL_END / TEXT_MESSAGE_* / RUN_FINISHED）可路由到本会话
+        const hadBinding = convToSession.has(permission.conversationId)
+        if (!hadBinding && permission.conversationId) {
+            convToSession.set(permission.conversationId, session.id)
+        }
+        try {
+            await $api.ops.confirmToolExecution({
+                conversationId: permission.conversationId,
+                toolCallId,
+                confirmed,
+                questId: session.id,
+                toolName: permission.toolName,
+                cancelReason,
+            })
+        } catch (e) {
+            permission.decision = 'pending'
+            permission.cancelReason = undefined
+            if (confirmed) session.isResponding = false
+            if (!hadBinding) convToSession.delete(permission.conversationId)
+            throw e
+        }
+    }
+
     /** 停止当前对话运行（双层兜底：后端 emit RUN_FINISHED + 前端主动复位） */
     async function stop() {
         const session = current.value
@@ -510,6 +557,12 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 m.pending = false
                 m.result = { output: '已停止运行', status: 'cancelled' }
             }
+            m.toolCalls?.forEach((t) => {
+                if (t.permission?.decision === 'pending') {
+                    t.permission.decision = 'cancelled'
+                    t.permission.cancelReason = '已停止运行'
+                }
+            })
             if (m.streaming) m.streaming = false
             if (m.reasoningStreaming) m.reasoningStreaming = false
             // 停止时一并清除子智能体 running 标志
@@ -546,6 +599,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         confirm,
         cancel,
         answerAskUser,
+        confirmTool,
         removeSession,
         toggleArchive,
         bindServers,

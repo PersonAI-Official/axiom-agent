@@ -15,7 +15,6 @@ import {
     Plus,
     MessageSquare,
     Search,
-    Zap,
     Sparkles,
     Settings,
 } from 'lucide-vue-next'
@@ -29,8 +28,7 @@ import type { ServerAuthAccountInfo } from '@/api/moudels/serverAuth'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore, parseMetricTime } from '../stores/servers'
-import { formatFullTime, formatTime, riskMeta } from '../meta'
-import type { QuickTemplate } from '../types'
+import { formatFullTime, formatTime } from '../meta'
 
 const router = useRouter()
 const opsNav = useOpsNavStore()
@@ -56,27 +54,17 @@ const userInitial = computed(() => {
     return name.charAt(0).toUpperCase()
 })
 
-// 快捷指令模板
-const quickTemplates: QuickTemplate[] = [
-    { id: 'q1', label: '磁盘占用', prompt: '查看磁盘占用情况', risk: 'safe' },
-    { id: 'q2', label: '内存状态', prompt: '看一下内存使用情况', risk: 'safe' },
-    { id: 'q3', label: 'CPU 占用', prompt: '查看 CPU 占用情况', risk: 'safe' },
-    { id: 'q4', label: '查慢日志', prompt: '检查最近的慢查询日志', risk: 'safe' },
-    { id: 'q5', label: '清理日志', prompt: '清理 7 天前的日志文件', risk: 'high' },
-    { id: 'q6', label: '进程 TOP', prompt: '查看 CPU 占用最高的进程', risk: 'safe' },
-]
-
 // 主菜单项（Quest 列表上方）
 const mainMenuItems = [
     { key: 'dashboard', label: '运维仪表盘', icon: LayoutDashboard },
     { key: 'servers', label: '服务器管理', icon: Server },
     { key: 'schedule', label: '自动化', icon: CalendarClock },
-    { key: 'scan', label: '危险扫描', icon: ScanSearch },
     { key: 'skillTools', label: '技能与工具', icon: Sparkles },
 ]
 
 // 更多菜单项
 const moreMenuItems = [
+    { key: 'scan', label: '危险扫描', icon: ScanSearch },
     { key: 'backup', label: '文件备份', icon: Archive },
     { key: 'audit', label: '审计日志', icon: ScrollText },
     { key: 'trends', label: '趋势分析', icon: TrendingUp },
@@ -109,13 +97,6 @@ async function newSession() {
     const first = servers.servers[0]
     await chat.newSession(first ? [first.id] : [], '新会话')
     opsNav.go('chat')
-}
-
-async function quickSend(prompt: string) {
-    if (chat.current?.isResponding) return
-    // 点击快捷指令时始终创建新会话，再发送
-    await newSession()
-    await chat.send(prompt)
 }
 
 // 点击会话：选中并切换到对话运维页
@@ -268,24 +249,6 @@ onUnmounted(() => {
           </button>
           <div v-if="!chat.visibleSessions.length" class="ops-mono-tag session-empty">
             {{ chat.keyword ? '无匹配会话' : '暂无会话' }}
-          </div>
-        </div>
-
-        <!-- 快捷指令 -->
-        <div class="quick-section">
-          <div class="ops-mono-tag quick-label">
-            <Zap :size="12" class="ops-tone-warn" /> 快捷指令
-          </div>
-          <div class="quick-list">
-            <button
-              v-for="t in quickTemplates"
-              :key="t.id"
-              class="quick-chip"
-              @click="quickSend(t.prompt)"
-            >
-              <span class="ops-dot" :class="`ops-dot--${riskMeta[t.risk].tone}`" />
-              {{ t.label }}
-            </button>
           </div>
         </div>
       </nav>
@@ -570,46 +533,6 @@ onUnmounted(() => {
 .session-time {
   padding-left: 17px;
   color: var(--app-text-tertiary);
-}
-
-.quick-section {
-  flex-shrink: 0;
-  padding: 8px 4px 0;
-  border-top: 1px solid var(--app-line-dark);
-}
-
-.quick-label {
-  margin-bottom: 8px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--app-text-secondary);
-}
-
-.quick-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.quick-chip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: 4px;
-  border: 1px solid var(--app-line-dark);
-  background: var(--app-bg-muted);
-  padding: 4px 8px;
-  font-family: var(--app-code-font-family);
-  font-size: 11px;
-  color: var(--app-text-soft);
-  cursor: pointer;
-  transition: border-color 0.2s, color 0.2s;
-
-  &:hover {
-    border-color: rgba(var(--app-accent-rgb), 0.4);
-    color: var(--app-accent);
-  }
 }
 
 .sidebar-foot {

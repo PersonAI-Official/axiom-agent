@@ -349,10 +349,10 @@ export async function handleMockCommand<T = unknown>(
                 command: l.command,
                 risk: l.risk,
                 status: l.status,
-                output: null,
+                output: l.output ?? null,
                 exitCode: l.exitCode ?? null,
                 duration: l.duration,
-                confirmedBy: null,
+                confirmedBy: l.execStrategy === 'confirm' ? 'user' : l.execStrategy === 'auto' ? 'auto' : null,
                 createTime: mockUtcTime(l.ts),
                 updateTime: mockUtcTime(l.ts),
             }))

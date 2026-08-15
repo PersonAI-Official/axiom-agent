@@ -4,13 +4,17 @@ import { useDebounceFn } from '@vueuse/core'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { OpsAuditLog } from '@/api/moudels/ops'
-import type { AuditLog, ExecStatus, RiskLevel } from '../types'
+import type { AuditLog, ExecStatus, ExecStrategy, RiskLevel } from '../types'
 import { parseMetricTime } from './servers'
 
 const $api = apiList as { ops: typeof opsApi }
 
 /** 后端审计 PO → 前端 AuditLog（createTime 为 UTC "YYYY-MM-DD HH:MM:SS"） */
 function toAuditLog(po: OpsAuditLog): AuditLog {
+    const status = (po.status || 'failed') as ExecStatus
+    // 执行方式：取消状态 → cancel；confirmedBy=user → 用户确认执行；其余（auto/空/自动流程）→ 自动执行
+    const execStrategy: ExecStrategy =
+        status === 'cancelled' ? 'cancel' : po.confirmedBy === 'user' ? 'confirm' : 'auto'
     return {
         id: po.id,
         ts: parseMetricTime(po.createTime),
@@ -18,9 +22,11 @@ function toAuditLog(po: OpsAuditLog): AuditLog {
         command: po.command,
         explanation: po.explanation || '',
         risk: (po.risk || 'safe') as RiskLevel,
-        status: (po.status || 'failed') as ExecStatus,
+        status,
+        execStrategy,
         duration: po.duration,
         exitCode: po.exitCode ?? undefined,
+        output: po.output || undefined,
     }
 }
 

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 
 use crab_chatagent::handler::{
-    OpsExecAcceptedVo, OpsExecHandler, OpsExecOutputVo, OpsExecRequestDto,
+    OpsExecAcceptedVo, OpsExecHandler, OpsExecOutputVo, OpsExecRequestDto, OpsRiskAssessVo,
 };
 
 use crab_storage::OpsServerPo;
@@ -12,7 +12,7 @@ use crab_storage::OpsServerPo;
 use super::block_on_async;
 use super::shared::{
     ExecHolder, OpsAuditEntry, OpsSharedDeps,
-    AUDIT_BLOCKED, AUDIT_FAILED, AUDIT_SUCCESS, DEFAULT_EXEC_TIMEOUT_SEC,
+    AUDIT_BLOCKED, AUDIT_CANCELLED, AUDIT_FAILED, AUDIT_SUCCESS, DEFAULT_EXEC_TIMEOUT_SEC,
     OPS_EVENT_FINISHED,
 };
 use super::utils::{
@@ -209,8 +209,20 @@ impl OpsExecHandler for TauriOpsExecHandler {
         // 经 block_on_async / spawn 后 task_local 不可见，故在此同步上下文提前取出显式传递。
         let output_emitter = crab_chatmodel::current_tool_output_emitter();
 
-        // 五级风险判定（本地黑名单先行，不依赖模型可用性）
-        let verdict = self.deps.judge_risk(&request.command, &request.intent);
+        // 五级风险判定：优先复用 enrich_start_args 预评估结果（执行卡片与确认/审计保持一致），
+        // 缺失时（如挂起确认恢复路径未经过开始事件钩子）现场评估兜底
+        let verdict = match (
+            &request.risk_level,
+            &request.risk_explanation,
+            &request.risk_impact,
+        ) {
+            (Some(level), Some(explanation), Some(impact)) => OpsRiskVerdict {
+                level: level.clone(),
+                explanation: explanation.clone(),
+                impact: impact.clone(),
+            },
+            _ => self.deps.judge_risk(&request.command, &request.intent),
+        };
 
         // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认
         let confirm_level = self.deps.get_confirm_level();
@@ -289,7 +301,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
                             explanation: Some(verdict.explanation.clone()),
                             command: request.command.clone(),
                             risk: verdict.level.clone(),
-                            status: AUDIT_BLOCKED.to_string(),
+                            status: AUDIT_CANCELLED.to_string(),
                             output: Some(reason.clone()),
                             exit_code: None,
                             duration_ms: 0,
@@ -354,6 +366,15 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 )),
                 output: None,
             }),
+        }
+    }
+
+    fn assess_command_risk(&self, command: &str, intent: &str) -> OpsRiskAssessVo {
+        let v = self.deps.judge_risk(command, intent);
+        OpsRiskAssessVo {
+            level: v.level,
+            explanation: v.explanation,
+            impact: v.impact,
         }
     }
 

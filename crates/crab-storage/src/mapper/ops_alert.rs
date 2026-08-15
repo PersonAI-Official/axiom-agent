@@ -26,6 +26,13 @@ pub trait OpsAlertMapper: Send + Sync {
         level: &str,
         message: &str,
     ) -> Result<u64>;
+    /// 把 message 命中 keyword 但不含 exclude 段的未恢复告警置为 resolved，返回影响行数
+    /// （扫描聚合告警槽位升级为任务级后，一次性清理旧版不含任务 id 的遗留告警）
+    async fn resolve_unresolved_excluding(
+        &self,
+        keyword: &str,
+        exclude: &str,
+    ) -> Result<u64>;
     async fn update_analyze(
         &self,
         id: &str,
@@ -247,6 +254,26 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
                     "UPDATE ops_alert SET level = ?, message = ?, update_time = CURRENT_TIMESTAMP \
                      WHERE server_id = ? AND resolved = 0 AND message LIKE ?",
                     rusqlite::params![level, message, server_id, keyword],
+                )?;
+                Ok(updated as u64)
+            })
+            .await
+    }
+
+    async fn resolve_unresolved_excluding(
+        &self,
+        keyword: &str,
+        exclude: &str,
+    ) -> Result<u64> {
+        let keyword = format!("%{}%", keyword);
+        let exclude = format!("%{}%", exclude);
+        self.db
+            .query(move |conn| {
+                let updated = conn.execute(
+                    "UPDATE ops_alert SET resolved = 1, resolved_at = CURRENT_TIMESTAMP, \
+                     update_time = CURRENT_TIMESTAMP \
+                     WHERE resolved = 0 AND message LIKE ? AND message NOT LIKE ?",
+                    rusqlite::params![keyword, exclude],
                 )?;
                 Ok(updated as u64)
             })
@@ -589,6 +616,34 @@ mod tests {
         mapper.mark_resolved("a1").await.unwrap();
         assert_eq!(
             mapper.refresh_unresolved("srv-1", "[自动扫描]", "info", "x").await.unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn test_resolve_unresolved_excluding() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        // 旧格式扫描告警：按服务器聚合，不含任务 id 段
+        mapper.insert(&alert_po("a1", "srv-1", "[自动扫描] 发现 1 项隐患[warning×1]：存在空密码账户")).await.unwrap();
+        // 新格式扫描告警：任务级槽位
+        mapper.insert(&alert_po("a2", "srv-1", "[自动扫描][default-danger-scan-high] 发现 1 项隐患[critical×1]：OOM 记录")).await.unwrap();
+        // 阈值告警不含扫描前缀
+        mapper.insert(&alert_po("a3", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+
+        let updated = mapper
+            .resolve_unresolved_excluding("[自动扫描]", "[自动扫描][")
+            .await
+            .unwrap();
+        assert_eq!(updated, 1);
+        assert_eq!(mapper.get_by_id("a1").await.unwrap().unwrap().resolved, 1);
+        assert!(mapper.get_by_id("a1").await.unwrap().unwrap().resolved_at.is_some());
+        assert_eq!(mapper.get_by_id("a2").await.unwrap().unwrap().resolved, 0);
+        assert_eq!(mapper.get_by_id("a3").await.unwrap().unwrap().resolved, 0);
+
+        // 幂等：遗留清理完后再次执行影响 0 行
+        assert_eq!(
+            mapper.resolve_unresolved_excluding("[自动扫描]", "[自动扫描][").await.unwrap(),
             0
         );
     }

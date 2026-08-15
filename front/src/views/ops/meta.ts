@@ -1,4 +1,4 @@
-import type { RiskLevel, ExecStatus, ServerStatus, BackupChangeType, AlertAnalyzeStatus } from './types'
+import type { RiskLevel, ExecStatus, ExecStrategy, ServerStatus, BackupChangeType, AlertAnalyzeStatus } from './types'
 
 // 语义色标识，组件内直接引用 --app-* 皮肤变量（随皮肤切换）
 export type OpsTone = 'accent' | 'info' | 'warn' | 'danger' | 'ok' | 'faint'
@@ -24,6 +24,13 @@ export const execMeta: Record<ExecStatus, OpsMeta> = {
     blocked: { label: '已拦截', tone: 'warn' },
     cancelled: { label: '已取消', tone: 'faint' },
     pending: { label: '执行中', tone: 'info' },
+}
+
+// 执行方式元数据（自动执行 / 用户确认执行 / 用户取消执行）
+export const execStrategyMeta: Record<ExecStrategy, OpsMeta> = {
+    auto: { label: '自动执行', tone: 'info' },
+    confirm: { label: '用户确认执行', tone: 'accent' },
+    cancel: { label: '用户取消执行', tone: 'faint' },
 }
 
 // 告警排查状态元数据（ops_alert.analyze_status）

@@ -402,7 +402,7 @@ CREATE TABLE IF NOT EXISTS `ops_audit_log` (
     `explanation` TEXT,                          -- 命令解释（low 档模型生成，与风险等级同源）
     `command` TEXT NOT NULL,                     -- 实际执行命令
     `risk` VARCHAR(20) NOT NULL,               -- 五级风险：safe / low / medium / high / critical
-    `status` VARCHAR(20) NOT NULL,             -- success / failed / blocked / pending
+    `status` VARCHAR(20) NOT NULL,             -- success / failed / blocked（系统拦截） / cancelled（用户取消或确认超时） / pending
     `output` TEXT,                             -- 执行输出（截断存储，上限 64KB）
     `exit_code` INTEGER,
     `duration` INTEGER NOT NULL DEFAULT 0,     -- 耗时 ms

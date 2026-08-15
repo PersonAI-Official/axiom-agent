@@ -255,6 +255,7 @@ async fn exec_command_blacklisted_auto_executes_when_confirm_level_auto() {
             command: "rm -rf /var/lib/mysql".to_string(),
             intent: "清理数据库目录".to_string(),
             timeout_sec: Some(10),
+            ..Default::default()
         })
         .unwrap();
 
@@ -302,6 +303,7 @@ async fn exec_command_critical_rejected_in_agent_report() {
             command: "rm -rf /var/lib/mysql".to_string(),
             intent: "清理数据库目录".to_string(),
             timeout_sec: Some(10),
+            ..Default::default()
         })
         .unwrap();
 
@@ -340,6 +342,7 @@ async fn exec_command_unknown_server_rejected() {
             command: "df -h".to_string(),
             intent: "查看磁盘".to_string(),
             timeout_sec: None,
+            ..Default::default()
         })
         .unwrap_err();
     assert!(err.contains("服务器不存在"));
@@ -367,6 +370,7 @@ async fn exec_command_rejects_unbound_server() {
             command: "df -h".to_string(),
             intent: "查看磁盘".to_string(),
             timeout_sec: None,
+            ..Default::default()
         })
         .unwrap_err();
     assert!(err.contains("未绑定到当前会话"));
@@ -388,6 +392,7 @@ async fn exec_command_blocks_all_when_quest_unbound() {
             command: "df -h".to_string(),
             intent: "查看磁盘".to_string(),
             timeout_sec: None,
+            ..Default::default()
         })
         .unwrap_err();
     assert!(err.contains("未绑定任何服务器"));
@@ -662,7 +667,7 @@ async fn local_mutation_executes_after_user_confirmation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn local_mutation_cancelled_blocks_execution_and_audits_blocked() {
+async fn local_mutation_cancelled_blocks_execution_and_audits_cancelled() {
     let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
     let (events, sink) = event_recorder();
     let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
@@ -696,14 +701,15 @@ async fn local_mutation_cancelled_blocks_execution_and_audits_blocked() {
     // cancelled 事件已推送
     assert!(events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_CANCELLED));
 
-    // 审计 blocked / 无确认人
+    // 审计 cancelled / 无确认人，output 记录取消原因
     let page = audit_mapper
         .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
-    assert_eq!(page.records[0].status, "blocked");
+    assert_eq!(page.records[0].status, "cancelled");
     assert_eq!(page.records[0].confirmed_by, None);
+    assert!(page.records[0].output.as_deref().unwrap_or("").contains("路径有误"));
     assert_eq!(page.records[0].server_id, "local");
 
     std::fs::remove_dir_all(&dir).ok();

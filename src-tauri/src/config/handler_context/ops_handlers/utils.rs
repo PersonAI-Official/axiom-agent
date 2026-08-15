@@ -11,7 +11,7 @@ use crab_storage::{OpsServerMapper, OpsServerMetricPo, OpsServerPo};
 use super::block_on_async;
 use super::shared::{
     OpsAuditEntry, OpsSharedDeps,
-    AUDIT_BLOCKED, AUDIT_FAILED, AUDIT_SUCCESS,
+    AUDIT_BLOCKED, AUDIT_CANCELLED, AUDIT_FAILED, AUDIT_SUCCESS,
     OPS_BACKUP_CONVERSATION_ID, OPS_BACKUP_QUEST_ID,
     OUTPUT_MAX_BYTES,
 };
@@ -278,7 +278,7 @@ pub fn exec_remote_and_audit(
 /// - 无需确认 → 直接 SSH 执行 + 审计（confirmed_by = auto）
 /// - 需要确认 → 推送「待确认」事件 → 等待人工确认 → SSH 执行 + 审计（confirmed_by = user）
 ///
-/// 任何阶段失败/取消均写好审计后返回 Err。
+/// 任何阶段失败/取消均写好审计后返回 Err（取消/超时记 cancelled 状态，output 为取消原因）。
 #[allow(clippy::too_many_arguments)]
 pub fn confirmed_remote_mutation(
     deps: &Arc<OpsSharedDeps>,
@@ -288,10 +288,10 @@ pub fn confirmed_remote_mutation(
     verdict: &OpsRiskVerdict,
     remote_cmd: &str,
 ) -> Result<(), String> {
-    // 告警分析处理流程（agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
+    // 无人值守自动化流程（agent-auto / agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
     if deps.should_reject_critical(&verdict.level) {
         let reason = format!(
-            "操作风险等级为非常危险（{}），告警分析处理流程拒绝执行",
+            "操作风险等级为非常危险（{}），无人值守自动化流程拒绝执行",
             verdict.explanation
         );
         deps.write_audit(OpsAuditEntry {
@@ -360,7 +360,7 @@ pub fn confirmed_remote_mutation(
                 explanation: Some(verdict.explanation.clone()),
                 command: tool_command.to_string(),
                 risk: verdict.level.clone(),
-                status: AUDIT_BLOCKED.to_string(),
+                status: AUDIT_CANCELLED.to_string(),
                 output: Some(reason.clone()),
                 exit_code: None,
                 duration_ms: 0,
@@ -418,7 +418,7 @@ where
 /// - 需要确认 → 推送「待确认」事件 → 等待人工确认 → 执行 + 审计（confirmed_by = user）
 ///
 /// 确认事件 payload 与远程版一致，serverIds = ["local"]、serverNames = ["本地"]。
-/// 取消/超时不执行闭包（不产生任何变更与备份），写好 blocked 审计后返回 Err。
+/// 取消/超时不执行闭包（不产生任何变更与备份），写好 cancelled 审计（output 为取消原因）后返回 Err。
 pub fn confirmed_local_mutation<T, F>(
     deps: &Arc<OpsSharedDeps>,
     tool_command: &str,
@@ -429,10 +429,10 @@ pub fn confirmed_local_mutation<T, F>(
 where
     F: FnOnce() -> Result<T, String>,
 {
-    // 告警分析处理流程（agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
+    // 无人值守自动化流程（agent-auto / agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
     if deps.should_reject_critical(&verdict.level) {
         let reason = format!(
-            "操作风险等级为非常危险（{}），告警分析处理流程拒绝执行",
+            "操作风险等级为非常危险（{}），无人值守自动化流程拒绝执行",
             verdict.explanation
         );
         deps.write_audit(OpsAuditEntry {
@@ -493,7 +493,7 @@ where
                 explanation: Some(verdict.explanation.clone()),
                 command: tool_command.to_string(),
                 risk: verdict.level.clone(),
-                status: AUDIT_BLOCKED.to_string(),
+                status: AUDIT_CANCELLED.to_string(),
                 output: Some(reason.clone()),
                 exit_code: None,
                 duration_ms: 0,

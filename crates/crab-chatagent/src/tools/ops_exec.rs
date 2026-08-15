@@ -72,6 +72,19 @@ impl FunctionTool for ExecCommandTool {
         ]
     }
 
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        // 执行前用与确认/审计一致的判定器预评估风险，随 TOOL_CALL_START 的
+        // tool_args 一并推送给前端执行卡片（对标本地 runCommand 的 scriptDesc/riskLevel）
+        let command = arguments["command"].as_str()?;
+        let intent = arguments["intent"].as_str().unwrap_or("");
+        let verdict = self.handler.assess_command_risk(command, intent);
+        Some(serde_json::json!({
+            "riskLevel": verdict.level,
+            "riskLevelDesc": verdict.explanation,
+            "riskImpact": verdict.impact,
+        }))
+    }
+
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
         let server_ids = match parse_server_ids(&arguments["serverIds"]) {
             Ok(ids) => ids,
@@ -87,11 +100,19 @@ impl FunctionTool for ExecCommandTool {
         };
         let timeout_sec = arguments["timeoutSec"].as_u64();
 
+        // 预评估风险（enrich_start_args 注入）随 DTO 透传，执行内部优先复用，避免二次评估
+        let risk_level = arguments["riskLevel"].as_str().map(String::from);
+        let risk_explanation = arguments["riskLevelDesc"].as_str().map(String::from);
+        let risk_impact = arguments["riskImpact"].as_str().map(String::from);
+
         let request = OpsExecRequestDto {
             server_ids,
             command,
             intent,
             timeout_sec,
+            risk_level,
+            risk_explanation,
+            risk_impact,
         };
         match self.handler.exec_command(request) {
             Ok(accepted) => FunctionToolResult::success(to_json_text(&accepted), EXECUTOR_ID),

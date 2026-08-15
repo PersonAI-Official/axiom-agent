@@ -1,18 +1,24 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Plug } from 'lucide-vue-next'
+import { Plug, Pencil } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
-import type { AddServerInput } from '../stores/servers'
+import type { AddServerInput, EditServerInput } from '../stores/servers'
+import type { Server } from '../types'
 
-defineProps<{
+const props = defineProps<{
     modelValue: boolean
+    /** 传入时为编辑模式：凭证（密码/私钥）不可修改 */
+    server?: Server
 }>()
 
 const emit = defineEmits<{
     'update:modelValue': [value: boolean]
     'submit': [payload: AddServerInput]
+    'submit-edit': [payload: EditServerInput & { id: string }]
 }>()
+
+const isEdit = computed(() => !!props.server)
 
 const form = ref({
     name: '',
@@ -27,27 +33,60 @@ const form = ref({
     location: '北京-A',
 })
 
+// 每次打开弹窗时按模式初始化表单
+watch(
+    () => props.modelValue,
+    (open) => {
+        if (!open) return
+        const s = props.server
+        form.value = {
+            name: s?.name ?? '',
+            host: s?.host ?? '',
+            ip: s?.host ?? '',
+            port: s?.port ?? 22,
+            username: s?.username ?? 'ops',
+            authType: 'password',
+            password: '',
+            privateKey: '',
+            tags: s?.tags.join(',') ?? '生产',
+            location: s?.location ?? '北京-A',
+        }
+    },
+)
+
 function onSubmit() {
+    const base = {
+        name: form.value.name || 'new-host',
+        host: form.value.host || form.value.ip,
+        port: form.value.port,
+        username: form.value.username,
+        tags: form.value.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+        location: form.value.location,
+    }
+    if (isEdit.value) {
+        emit('submit-edit', { id: props.server!.id, ...base })
+        return
+    }
     const credential = form.value.authType === 'password' ? form.value.password : form.value.privateKey
     if (!credential.trim()) {
         ElMessage.warning(form.value.authType === 'password' ? '请填写 SSH 登录密码' : '请填写私钥内容')
         return
     }
     emit('submit', {
-        name: form.value.name || 'new-host',
-        host: form.value.host || form.value.ip,
-        port: form.value.port,
-        username: form.value.username,
+        ...base,
         authType: form.value.authType,
         credential,
-        tags: form.value.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
-        location: form.value.location,
     })
 }
 </script>
 
 <template>
-  <Modal :open="modelValue" title="新增服务器" width="520px" @close="emit('update:modelValue', false)">
+  <Modal
+    :open="modelValue"
+    :title="isEdit ? '编辑服务器' : '新增服务器'"
+    width="520px"
+    @close="emit('update:modelValue', false)"
+  >
     <div class="form-stack">
       <div class="form-grid-2">
         <div>
@@ -73,43 +112,48 @@ function onSubmit() {
           <input v-model="form.location" class="ops-input ops-mono form-input" />
         </div>
       </div>
-      <div class="form-grid-2">
-        <div>
-          <label class="ops-mono-tag form-label">认证方式</label>
-          <select v-model="form.authType" class="ops-input ops-mono form-input form-select">
-            <option value="password">密码</option>
-            <option value="privateKey">私钥</option>
-          </select>
+      <template v-if="!isEdit">
+        <div class="form-grid-2">
+          <div>
+            <label class="ops-mono-tag form-label">认证方式</label>
+            <select v-model="form.authType" class="ops-input ops-mono form-input form-select">
+              <option value="password">密码</option>
+              <option value="privateKey">私钥</option>
+            </select>
+          </div>
+          <div v-if="form.authType === 'password'">
+            <label class="ops-mono-tag form-label">密码</label>
+            <input
+              v-model="form.password"
+              type="password"
+              class="ops-input ops-mono form-input"
+              placeholder="SSH 登录密码"
+            />
+          </div>
         </div>
-        <div v-if="form.authType === 'password'">
-          <label class="ops-mono-tag form-label">密码</label>
-          <input
-            v-model="form.password"
-            type="password"
-            class="ops-input ops-mono form-input"
-            placeholder="SSH 登录密码"
+        <div v-if="form.authType === 'privateKey'">
+          <label class="ops-mono-tag form-label">私钥内容</label>
+          <textarea
+            v-model="form.privateKey"
+            class="ops-input ops-mono form-input form-textarea"
+            placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
           />
         </div>
-      </div>
-      <div v-if="form.authType === 'privateKey'">
-        <label class="ops-mono-tag form-label">私钥内容</label>
-        <textarea
-          v-model="form.privateKey"
-          class="ops-input ops-mono form-input form-textarea"
-          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-        />
-      </div>
+      </template>
       <div>
         <label class="ops-mono-tag form-label">标签（逗号分隔）</label>
         <input v-model="form.tags" class="ops-input ops-mono form-input" placeholder="生产,web,nginx" />
       </div>
       <div class="form-tip">
-        <Plug :size="13" class="tip-icon" />
-        提交后将自动进行 SSH 连接测试，并自动识别操作系统与架构；密码/私钥仅存密钥表，不回显。
+        <Plug v-if="!isEdit" :size="13" class="tip-icon" />
+        <Pencil v-else :size="13" class="tip-icon" />
+        {{ isEdit
+          ? '密码/私钥不可在此修改，仍使用原凭证；保存后连接会话将自动重建。'
+          : '提交后将自动进行 SSH 连接测试，并自动识别操作系统与架构；密码/私钥仅存密钥表，不回显。' }}
       </div>
       <div class="form-actions">
         <button class="ops-btn-ghost header-btn" @click="emit('update:modelValue', false)">取消</button>
-        <button class="ops-btn-primary header-btn" @click="onSubmit">连接测试并保存</button>
+        <button class="ops-btn-primary header-btn" @click="onSubmit">{{ isEdit ? '保存修改' : '连接测试并保存' }}</button>
       </div>
     </div>
   </Modal>

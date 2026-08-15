@@ -12,11 +12,13 @@ import {
     ArrowUpRight,
     CircleAlert,
     Info,
+    Terminal,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import StatCard from '../components/StatCard.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
+import Drawer from '../components/Drawer.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import { useOpsServersStore, parseMetricTime, toMetricPoint } from '../stores/servers'
@@ -27,7 +29,8 @@ const $api = apiList as { ops: typeof opsApi }
 
 const opsNav = useOpsNavStore()
 const servers = useOpsServersStore()
-const s = servers.stats
+// stats 是 store 的 computed，必须包一层保持响应式，否则初次加载时拿到的是空快照
+const s = computed(() => servers.stats)
 
 // 真实数据：告警列表 + 第一台在线服务器的近 60 分钟指标序列
 const alerts = ref<Alert[]>([])
@@ -43,7 +46,7 @@ async function loadDashboard() {
     const nameByServerId = new Map(servers.servers.map((srv) => [srv.id, srv.name]))
     alerts.value = alertPos.map((a) => ({
         id: a.id,
-        ts: parseMetricTime(a.updateTime ?? a.createTime),
+        ts: parseMetricTime(a.createTime ?? a.updateTime),
         level: a.level,
         server: nameByServerId.get(a.serverId) ?? a.serverId,
         message: a.message,
@@ -81,23 +84,18 @@ onUnmounted(() => {
     unlistenAnalyzed?.()
 })
 
-// 智能体分析摘要：截断 100 字，点击展开整段
-const expandedAnalysis = ref<Set<string>>(new Set())
-
-function toggleAnalysis(id: string) {
-    const next = new Set(expandedAnalysis.value)
-    if (next.has(id)) {
-        next.delete(id)
-    } else {
-        next.add(id)
-    }
-    expandedAnalysis.value = next
-}
+// 智能体分析摘要：列表内截断 100 字，完整内容在详情抽屉中查看
+const detailAlert = ref<Alert | null>(null)
 
 function analysisSummary(a: Alert): string {
     const text = a.analysis ?? ''
-    if (expandedAnalysis.value.has(a.id) || text.length <= 100) return text
+    if (text.length <= 100) return text
     return `${text.slice(0, 100)}…`
+}
+
+function openChatFromDetail() {
+    detailAlert.value = null
+    goto('chat')
 }
 
 const cpuTrend = computed(() => metrics.value.map((m) => m.cpu))
@@ -379,7 +377,7 @@ function goto(page: OpsPage) {
             v-for="a in alerts"
             :key="a.id"
             class="alert-item"
-            @click="goto('chat')"
+            @click="detailAlert = a"
           >
             <span class="ops-dot alert-dot" :class="`ops-dot--${alertMeta[a.level].tone}`" />
             <div class="alert-body">
@@ -392,7 +390,7 @@ function goto(page: OpsPage) {
               <p v-if="a.analyzeStatus === 'analyzing'" class="alert-analysis alert-analysis--running">
                 智能体排查中…
               </p>
-              <p v-else-if="a.analysis" class="alert-analysis" @click.stop="toggleAnalysis(a.id)">
+              <p v-else-if="a.analysis" class="alert-analysis">
                 智能体分析：{{ analysisSummary(a) }}
               </p>
             </div>
@@ -404,6 +402,49 @@ function goto(page: OpsPage) {
         </div>
       </div>
     </div>
+
+    <!-- 告警详情抽屉 -->
+    <Drawer :open="!!detailAlert" title="告警详情" width="420px" @close="detailAlert = null">
+      <div v-if="detailAlert" class="alert-detail">
+        <div class="alert-detail-head">
+          <Badge kind="alert" :value="detailAlert.analyzeStatus ?? 'pending'" />
+          <component
+            :is="alertMeta[detailAlert.level].icon"
+            :size="14"
+            :class="`ops-tone-${alertMeta[detailAlert.level].tone}`"
+          />
+        </div>
+        <div class="ops-mono alert-detail-grid">
+          <div>
+            <div class="alert-detail-label">服务器</div>
+            <div class="alert-detail-value">{{ detailAlert.server }}</div>
+          </div>
+          <div>
+            <div class="alert-detail-label">级别</div>
+            <div class="alert-detail-value">{{ detailAlert.level }}</div>
+          </div>
+          <div>
+            <div class="alert-detail-label">时间</div>
+            <div class="alert-detail-value">{{ formatTime(detailAlert.ts) }}</div>
+          </div>
+        </div>
+        <div>
+          <div class="ops-mono-tag alert-detail-section">告警内容</div>
+          <p class="alert-detail-message">{{ detailAlert.message }}</p>
+        </div>
+        <div>
+          <div class="ops-mono-tag alert-detail-section">智能体分析</div>
+          <p v-if="detailAlert.analyzeStatus === 'analyzing'" class="alert-detail-analysis alert-detail-analysis--running">
+            智能体排查中…
+          </p>
+          <p v-else-if="detailAlert.analysis" class="alert-detail-analysis">{{ detailAlert.analysis }}</p>
+          <p v-else class="alert-detail-analysis alert-detail-analysis--running">暂无分析结果</p>
+        </div>
+        <button class="ops-btn-primary alert-detail-chat-btn" @click="openChatFromDetail">
+          <Terminal :size="13" /> 对话运维
+        </button>
+      </div>
+    </Drawer>
   </div>
 </template>
 
@@ -673,12 +714,10 @@ function goto(page: OpsPage) {
   font-size: 11px;
   line-height: 1.6;
   color: var(--app-text-secondary);
-  cursor: pointer;
   white-space: pre-wrap;
   word-break: break-all;
 
   &--running {
-    cursor: default;
     color: var(--app-text-tertiary);
   }
 }
@@ -699,6 +738,69 @@ function goto(page: OpsPage) {
 .alert-all-btn {
   height: 32px;
   width: 100%;
+  font-size: 12px;
+}
+
+/* ---------- 告警详情抽屉 ---------- */
+
+.alert-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.alert-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  font-size: 12px;
+}
+
+.alert-detail-label {
+  color: var(--app-text-tertiary);
+}
+
+.alert-detail-value {
+  color: var(--app-text);
+}
+
+.alert-detail-section {
+  margin-bottom: 8px;
+  color: var(--app-text-secondary);
+}
+
+.alert-detail-message {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--app-text-soft);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.alert-detail-analysis {
+  margin: 0;
+  border-left: 2px solid var(--app-line-dark);
+  padding-left: 8px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--app-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-all;
+
+  &--running {
+    color: var(--app-text-tertiary);
+  }
+}
+
+.alert-detail-chat-btn {
+  height: 36px;
   font-size: 12px;
 }
 </style>

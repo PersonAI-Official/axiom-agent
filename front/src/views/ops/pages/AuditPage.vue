@@ -6,6 +6,8 @@ import {
     Eye,
     ShieldCheck,
     Terminal,
+    CircleAlert,
+    Ban,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
@@ -27,7 +29,7 @@ const active = computed<AuditLog | undefined>(() =>
 )
 
 const riskOptions: RiskLevel[] = ['safe', 'low', 'medium', 'high', 'critical']
-const statusOptions: ExecStatus[] = ['success', 'failed', 'blocked']
+const statusOptions: ExecStatus[] = ['success', 'failed', 'blocked', 'cancelled']
 
 function openDetail(id: string) {
     activeId.value = id
@@ -103,6 +105,7 @@ function openDetail(id: string) {
             <th class="ops-mono-tag">命令</th>
             <th class="ops-mono-tag">解释</th>
             <th class="ops-mono-tag">风险</th>
+            <th class="ops-mono-tag">执行方式</th>
             <th class="ops-mono-tag">结果</th>
             <th class="ops-mono-tag">耗时</th>
             <th class="ops-mono-tag th-right">详情</th>
@@ -124,9 +127,10 @@ function openDetail(id: string) {
               <span class="expl-text">{{ log.explanation }}</span>
             </td>
             <td><Badge kind="risk" :value="log.risk" /></td>
+            <td><Badge kind="strategy" :value="log.execStrategy" /></td>
             <td><Badge kind="exec" :value="log.status" /></td>
             <td class="ops-mono cell-nowrap cell-muted">
-              {{ log.status === 'blocked' ? '—' : log.duration + 'ms' }}
+              {{ log.status === 'blocked' || log.status === 'cancelled' ? '—' : log.duration + 'ms' }}
             </td>
             <td class="td-right">
               <button class="icon-btn" @click.stop="openDetail(log.id)">
@@ -153,6 +157,7 @@ function openDetail(id: string) {
           <div class="detail-card-head">
             <div class="badge-group">
               <Badge kind="risk" :value="active.risk" />
+              <Badge kind="strategy" :value="active.execStrategy" />
               <Badge kind="exec" :value="active.status" />
             </div>
             <span class="ops-mono-tag ops-text-faint">{{ active.id }}</span>
@@ -168,7 +173,7 @@ function openDetail(id: string) {
             </div>
             <div>
               <div class="detail-label">耗时</div>
-              <div class="detail-value">{{ active.status === 'blocked' ? '—' : active.duration + 'ms' }}</div>
+              <div class="detail-value">{{ active.status === 'blocked' || active.status === 'cancelled' ? '—' : active.duration + 'ms' }}</div>
             </div>
             <div>
               <div class="detail-label">解释</div>
@@ -184,6 +189,28 @@ function openDetail(id: string) {
             <span class="ops-mono-tag ops-text-muted">执行命令</span>
           </div>
           <pre class="ops-mono ops-cursor-block cmd-content">{{ active.command }}</pre>
+        </div>
+
+        <!-- 错误内容（执行失败） / 取消原因（用户取消执行） -->
+        <div
+          v-if="(active.status === 'failed' || active.status === 'cancelled') && active.output"
+          class="cmd-panel"
+        >
+          <div class="cmd-panel-head">
+            <CircleAlert v-if="active.status === 'failed'" :size="13" class="ops-tone-danger" />
+            <Ban v-else :size="13" class="ops-text-faint" />
+            <span class="ops-mono-tag ops-text-muted">
+              {{ active.status === 'failed' ? '错误内容' : '取消原因' }}
+            </span>
+            <span
+              v-if="active.status === 'failed' && active.exitCode !== undefined"
+              class="ops-mono-tag ops-text-faint"
+            >exit={{ active.exitCode }}</span>
+          </div>
+          <pre
+            class="ops-mono cmd-content"
+            :class="active.status === 'failed' ? 'output-content--error' : 'output-content--muted'"
+          >{{ active.output }}</pre>
         </div>
 
         <!-- 安全说明 -->
@@ -439,6 +466,18 @@ function openDetail(id: string) {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.output-content--error {
+  color: var(--app-danger);
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.output-content--muted {
+  color: var(--app-text-secondary);
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 .safety-note {

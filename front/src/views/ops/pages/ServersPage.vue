@@ -5,7 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
-import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash2, Plug, Terminal, Folder } from 'lucide-vue-next'
+import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash2, Plug, Terminal, Folder, Pencil } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
@@ -13,7 +13,7 @@ import Drawer from '../components/Drawer.vue'
 import ServerDetailDrawer from '../components/ServerDetailDrawer.vue'
 import ServerAddDialog from '../components/ServerAddDialog.vue'
 import ServerQuickActionDialog from '../components/ServerQuickActionDialog.vue'
-import { useOpsServersStore, type AddServerInput } from '../stores/servers'
+import { useOpsServersStore, type AddServerInput, type EditServerInput } from '../stores/servers'
 import type { Server, ServerDetail } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
@@ -33,6 +33,34 @@ const drawerOpen = ref(false)
 const activeId = ref<string | null>(null)
 const modalOpen = ref(false)
 const menuId = ref<string | null>(null)
+
+// 行内操作菜单通过 Teleport 挂到 body，用 fixed 定位，避免被表格卡片 overflow:hidden 裁剪
+const MENU_WIDTH = 144
+const MENU_HEIGHT = 150 // 4 个菜单项 + 分隔线的近似高度
+const menuPos = ref<{ left: number; top?: number; bottom?: number }>({ left: 0 })
+
+const menuStyle = computed(() => {
+    const style: Record<string, string> = { left: `${menuPos.value.left}px` }
+    if (menuPos.value.top !== undefined) style.top = `${menuPos.value.top}px`
+    if (menuPos.value.bottom !== undefined) style.bottom = `${menuPos.value.bottom}px`
+    return style
+})
+
+function toggleMenu(id: string, e: MouseEvent) {
+    if (menuId.value === id) {
+        menuId.value = null
+        return
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const left = Math.max(8, rect.right - MENU_WIDTH)
+    const spaceBelow = window.innerHeight - rect.bottom
+    if (spaceBelow >= MENU_HEIGHT + 8 || rect.top < MENU_HEIGHT + 8) {
+        menuPos.value = { left, top: rect.bottom + 4 }
+    } else {
+        menuPos.value = { left, bottom: window.innerHeight - rect.top + 4 }
+    }
+    menuId.value = id
+}
 
 const activeDetail = ref<ServerDetail | undefined>(undefined)
 const activeServer = computed(() =>
@@ -81,6 +109,24 @@ async function openDetail(id: string) {
 async function submitAdd(payload: AddServerInput) {
     try {
         await store.add(payload)
+        modalOpen.value = false
+    } catch {
+    /* 保存失败保持弹窗 */
+    }
+}
+
+/** 编辑目标：null 表示新增模式 */
+const editTarget = ref<Server | null>(null)
+
+function openEdit(s: Server) {
+    menuId.value = null
+    editTarget.value = s
+    modalOpen.value = true
+}
+
+async function submitEdit(payload: EditServerInput & { id: string }) {
+    try {
+        await store.update(payload.id, payload)
         modalOpen.value = false
     } catch {
     /* 保存失败保持弹窗 */
@@ -318,7 +364,7 @@ async function removeQuickAction(a: QuickAction) {
           <RefreshCw :size="14" />
           刷新状态
         </button>
-        <button class="ops-btn-primary header-btn" @click="modalOpen = true">
+        <button class="ops-btn-primary header-btn" @click="editTarget = null; modalOpen = true">
           <Plus :size="14" />
           新增服务器
         </button>
@@ -454,21 +500,30 @@ async function removeQuickAction(a: QuickAction) {
                 <button class="icon-btn icon-btn--accent" title="详情" @click="openDetail(srv.id)">
                   <Eye :size="14" />
                 </button>
-                <button class="icon-btn" @click="menuId = menuId === srv.id ? null : srv.id">
+                <button class="icon-btn" @click="toggleMenu(srv.id, $event)">
                   <MoreVertical :size="14" />
                 </button>
-                <div v-if="menuId === srv.id" class="ops-card context-menu">
-                  <button class="menu-item" @click="reconnect(srv)">
-                    <Plug :size="13" /> 连接测试
-                  </button>
-                  <button class="menu-item" @click="opsNav.go('chat')">
-                    <Terminal :size="13" /> 对话运维
-                  </button>
-                  <div class="menu-divider" />
-                  <button class="menu-item menu-item--danger" @click="removeServer(srv)">
-                    <Trash2 :size="13" /> 删除
-                  </button>
-                </div>
+                <Teleport to="body">
+                  <div
+                    v-if="menuId === srv.id"
+                    class="ops-card context-menu"
+                    :style="menuStyle"
+                  >
+                    <button class="menu-item" @click="openEdit(srv)">
+                      <Pencil :size="13" /> 编辑
+                    </button>
+                    <button class="menu-item" @click="reconnect(srv)">
+                      <Plug :size="13" /> 连接测试
+                    </button>
+                    <button class="menu-item" @click="menuId = null; opsNav.go('chat')">
+                      <Terminal :size="13" /> 对话运维
+                    </button>
+                    <div class="menu-divider" />
+                    <button class="menu-item menu-item--danger" @click="removeServer(srv)">
+                      <Trash2 :size="13" /> 删除
+                    </button>
+                  </div>
+                </Teleport>
               </div>
             </td>
           </tr>
@@ -502,8 +557,13 @@ async function removeQuickAction(a: QuickAction) {
       @open-chat="opsNav.go('chat')"
     />
 
-    <!-- 新增弹窗 -->
-    <ServerAddDialog v-model="modalOpen" @submit="submitAdd" />
+    <!-- 新增/编辑弹窗 -->
+    <ServerAddDialog
+      v-model="modalOpen"
+      :server="editTarget ?? undefined"
+      @submit="submitAdd"
+      @submit-edit="submitEdit"
+    />
 
     <!-- 新增快捷操作弹窗 -->
     <ServerQuickActionDialog ref="quickActionDialogRef" v-model="quickActionModalOpen" @save="saveQuickAction" />
@@ -755,13 +815,16 @@ async function removeQuickAction(a: QuickAction) {
 }
 
 .context-menu {
-  position: absolute;
-  right: 0;
-  top: 36px;
-  z-index: 10;
+  position: fixed;
+  z-index: 2000;
   width: 144px;
   overflow: hidden;
   padding: 4px 0;
+  /* teleport 到 body 后不在 .ops-root 内，卡片样式需自带 */
+  background: var(--app-white);
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-card);
+  box-shadow: 0 8px 24px rgba(var(--app-black-rgb), 0.12);
 }
 
 .menu-item {

@@ -625,11 +625,13 @@ pub async fn confirm_tool_execution(
 
     // 从注册表获取运行中的 ChatAgent（主智能体 Ask 确认走内存态恢复；
     // 子智能体 Ask 挂起走销毁-重建，由 resume 模块的未决集合推导驱动）
-    let agent = state
-        .chat_agent_registry
-        .get(&quest_id)
-        .await
-        .ok_or_else(|| AppError::Business("智能体未在运行或已结束，无法确认".into()))?;
+    let agent = state.chat_agent_registry.get(&quest_id).await;
+
+    // 注册表无运行中的智能体（应用重启/已回收，用户确认的是历史回放卡片）：
+    // 走无状态确认恢复——未决集合推导 + 独立执行/取消该工具调用 + 重建续跑
+    let Some(agent) = agent else {
+        return confirm_tool_execution_stateless(&_app, &state, req).await;
+    };
 
     // 解析待确认的工具权限调用
     let resolved = agent
@@ -696,6 +698,129 @@ pub async fn confirm_tool_execution(
             if !a.is_awaiting_user_input() {
                 registry.unregister(&quest_id).await;
             }
+        }
+    });
+
+    Ok(Res::ok(()))
+}
+
+/// 无状态确认恢复（应用重启/智能体已回收后，用户确认历史回放的权限卡片）：
+/// 从 short_term_memory 推导未决集合，独立执行/取消该工具调用并落库，
+/// 再按未决重算重建续跑（仿 answer_ask_user 销毁-重建模型 + bubble_completion 未决重算）。
+async fn confirm_tool_execution_stateless(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    req: ConfirmToolExecutionRequest,
+) -> Result<Res<()>, AppError> {
+    let quest_id = req.quest_id.clone().unwrap_or_default();
+    tracing::info!(
+        "[chat] confirm_tool_execution 走无状态恢复 tool_call_id={}, confirmed={}",
+        req.tool_call_id,
+        req.confirmed
+    );
+
+    // 1. 加载上下文 + 未决集合推导（末条 assistant Tools 消息 − 已有 tool 结果记录）
+    let records = state
+        .short_term_memory_mapper
+        .select_by_conversation_id(&req.conversation_id)
+        .await?;
+    if records.is_empty() {
+        return Err(AppError::Business("对话上下文丢失，无法恢复".into()));
+    }
+    let pending = resume::derive_pending_tool_calls(&records);
+    let Some(pending_call) = pending.iter().find(|p| p.tool_call_id == req.tool_call_id) else {
+        return Err(AppError::Business("该工具调用已处理或不存在".into()));
+    };
+    let tool_name = pending_call.tool_name.clone();
+    let arguments: serde_json::Value =
+        serde_json::from_str(&pending_call.arguments).unwrap_or_else(|_| serde_json::json!({}));
+    let max_seq = records.iter().map(|r| r.sequence_no).max().unwrap_or(0);
+    let reason = resolved_cancel_reason(&req);
+
+    // 拒绝 runCommand 时落一条 cancelled 脚本执行记录（与有状态路径一致）
+    if !req.confirmed && tool_name == "runCommand" {
+        insert_cancelled_script_record(&state.script_exec_record_mapper, &quest_id, &arguments, &reason).await;
+    }
+
+    // 2. 持久化 + 推送 TOOL_PERMISSION_RESOLVED（与有状态路径一致）
+    emit_tool_permission_resolved(
+        app,
+        &state.event_record_mapper,
+        &req.conversation_id,
+        "main",
+        &req.tool_call_id,
+        &tool_name,
+        req.confirmed,
+        if req.confirmed { "" } else { &reason },
+        (max_seq + 1) as i64,
+        Some(quest_id.clone()),
+    )
+    .await;
+
+    // 3. 产出工具结果：确认则独立执行该调用，拒绝则写取消占位（保证上下文 tool_calls 配对完整）
+    let run_data = state.extract_run_data();
+    let (result_text, success) = if req.confirmed {
+        let chat_req = ChatRequest {
+            content: String::new(),
+            files: None,
+            quest_id: quest_id.clone(),
+        };
+        // 仅需工具实例（execute_tool_action 注入 _conversationId，不依赖上下文），
+        // 上下文由后续 resume 重建
+        let (chat_agent, _runtime, _cid) = stream_chat::build_chat_agent_only(
+            app.clone(),
+            &run_data,
+            &chat_req,
+            None,
+            Some(&req.conversation_id),
+            None,
+        )
+        .await
+        .map_err(AppError::Business)?;
+        let Some(tool) = chat_agent.get_tool(&tool_name) else {
+            return Err(AppError::Business(format!("工具 {} 不存在或未加载", tool_name)));
+        };
+        // 补充参数（如 runCommand 的风险评估字段），与引擎确认前派发行为一致
+        let mut params = arguments.clone();
+        if let Some(extra) = tool.enrich_start_args(&params).await {
+            if let (Some(obj), Some(extra_obj)) = (params.as_object_mut(), extra.as_object()) {
+                for (k, v) in extra_obj {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let result = crab_reactmodel::execute_tool_action(&tool, &req.conversation_id, params).await;
+        (result.result.clone(), result.success)
+    } else {
+        (format!("用户取消执行该工具。取消原因：{}", reason), false)
+    };
+
+    // 4. 结果落库 + 推送 TOOL_CALL_END（前端权限卡片对应的工具条目据此填充结果）
+    resume::persist_tool_result(
+        Some(app),
+        &run_data.short_term_memory_mapper,
+        &run_data.event_record_mapper,
+        &req.conversation_id,
+        "main",
+        None,
+        max_seq + 1,
+        &req.tool_call_id,
+        &tool_name,
+        &result_text,
+        success,
+        Some(quest_id.clone()),
+        None,
+    )
+    .await;
+
+    // 5. 未决重算：同批全部解决后重建续跑（后台执行，与有状态路径的 spawn resume 一致）
+    let app_clone = app.clone();
+    let conversation_id = req.conversation_id.clone();
+    tokio::spawn(async move {
+        if let Err(e) =
+            resume::try_resume_if_pending_empty(&app_clone, &run_data, &conversation_id, &quest_id).await
+        {
+            tracing::warn!("[chat] confirm_tool_execution 无状态恢复失败: {}", e);
         }
     });
 

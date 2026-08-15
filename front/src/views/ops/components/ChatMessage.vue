@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, watch, nextTick } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import {
     User,
@@ -32,6 +32,7 @@ const emit = defineEmits<{
   confirm: [messageId: string]
   cancel: [messageId: string, reason?: string]
   answerAskUser: [messageId: string, toolCallId: string, answer: string]
+  confirmTool: [messageId: string, toolCallId: string, confirmed: boolean, cancelReason?: string]
 }>()
 
 const isUser = computed(() => props.message.role === 'user')
@@ -119,6 +120,21 @@ function toggleReasoning() {
     reasoningExpanded.value = !reasoningExpanded.value
 }
 
+// 思考内容区域：流式输出时始终将滚动条保持在底部
+const reasoningBodyEl = ref<HTMLElement | null>(null)
+function scrollReasoningToBottom() {
+    const el = reasoningBodyEl.value
+    if (el) el.scrollTop = el.scrollHeight
+}
+watch(
+    () => props.message.reasoning,
+    () => {
+        if (props.message.reasoningStreaming) {
+            nextTick(scrollReasoningToBottom)
+        }
+    }
+)
+
 const expandedTools = ref<number[]>([])
 // searchContext 检索结果默认展开（含完成后），记录用户手动折叠的索引
 const collapsedSearchTools = ref<number[]>([])
@@ -197,6 +213,45 @@ function submitAskUser(tool: ToolCallInfo) {
     if (!parts.length) return
     emit('answerAskUser', props.message.id, tool.id, parts.join('；'))
 }
+
+// ---- 工具权限确认卡片（TOOL_PERMISSION_REQUEST 事件建卡，决策经 confirm-tool 冒泡到 store） ----
+/** 取权限参数中的字符串字段（runCommand：commandContent/scriptDesc/riskLevelDesc） */
+function permArg(tool: ToolCallInfo, key: string): string {
+    const args = tool.permission?.args
+    if (args && typeof args === 'object') {
+        const v = (args as Record<string, unknown>)[key]
+        if (typeof v === 'string') return v
+    }
+    return ''
+}
+function onConfirmTool(tool: ToolCallInfo) {
+    emit('confirmTool', props.message.id, tool.id, true)
+}
+async function onRejectTool(tool: ToolCallInfo) {
+    // 复用命令取消的交互：选填取消原因，透传给 AI
+    try {
+        const result = await ElMessageBox.prompt(
+            '选填：请输入拒绝原因（不填则默认「用户取消执行」）',
+            '拒绝执行确认',
+            {
+                confirmButtonText: '确认拒绝',
+                cancelButtonText: '不填写，直接拒绝',
+                distinguishCancelAndClose: true,
+                inputType: 'textarea',
+                inputPlaceholder: '例如：命令有误、时机不对…（可不填）',
+                inputValidator: () => true,
+            }
+        )
+        const reason = (result.value ?? '').trim()
+        emit('confirmTool', props.message.id, tool.id, false, reason || undefined)
+    } catch (action) {
+        if (action === 'cancel') {
+            // 用户点击「不填写，直接拒绝」
+            emit('confirmTool', props.message.id, tool.id, false)
+        }
+        // action === 'close'（X / ESC）：用户放弃拒绝，不 emit
+    }
+}
 </script>
 
 <template>
@@ -232,7 +287,7 @@ function submitAskUser(tool: ToolCallInfo) {
             class="ops-animate-spin reasoning-spin"
           />
         </button>
-        <div v-if="reasoningOpen" class="reasoning-body">
+        <div v-if="reasoningOpen" ref="reasoningBodyEl" class="reasoning-body">
           <MarkdownContent
             :markdown="message.reasoning ?? ''"
             :animate="!!message.reasoningStreaming"
@@ -327,9 +382,57 @@ function submitAskUser(tool: ToolCallInfo) {
         </div>
         <!-- 工具调用卡片 -->
         <template v-for="(tool, idx) in message.toolCalls" :key="tool.id">
+        <!-- 工具权限确认卡片：待确认展示参数+确认/拒绝；已拒绝展示原因；已确认回落到工具执行卡片 -->
+        <div
+          v-if="tool.permission && tool.permission.decision !== 'confirmed'"
+          class="tool-card ask-card"
+          :class="{ 'tool-card--running': tool.permission.decision === 'pending' }"
+        >
+          <div class="tool-head ask-head">
+            <ShieldCheck :size="12" class="ops-tone-accent" />
+            <span class="ops-mono tool-name">权限确认：{{ tool.permission.toolName }}</span>
+            <span
+              class="ops-dot"
+              :class="[
+                tool.permission.decision === 'pending' ? 'ops-dot--warn' : 'ops-dot--danger',
+                { 'ops-animate-breathe': tool.permission.decision === 'pending' },
+              ]"
+            />
+            <span
+              class="ops-mono-tag"
+              :class="tool.permission.decision === 'pending' ? 'ops-tone-warn' : 'ops-tone-danger'"
+            >{{ tool.permission.decision === 'pending' ? '待确认' : '已拒绝' }}</span>
+          </div>
+          <div class="tool-body">
+            <div v-if="permArg(tool, 'scriptDesc')" class="tool-section">
+              <div class="ask-question">{{ permArg(tool, 'scriptDesc') }}</div>
+              <div v-if="permArg(tool, 'riskLevelDesc')" class="ops-mono-tag ops-text-faint ask-reason">
+                {{ permArg(tool, 'riskLevelDesc') }}
+              </div>
+            </div>
+            <div v-if="permArg(tool, 'commandContent') || tool.permission.argsText" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">
+                {{ permArg(tool, 'commandContent') ? '命令' : '参数' }}
+              </div>
+              <pre class="ops-mono tool-pre tool-pre--args">{{ permArg(tool, 'commandContent') || tool.permission.argsText }}</pre>
+            </div>
+            <div
+              v-if="tool.permission.decision === 'pending'"
+              class="tool-section-head"
+              style="justify-content:flex-end;gap:8px"
+            >
+              <button class="confirm-btn" @click="onConfirmTool(tool)">确认执行</button>
+              <button class="cancel-btn" @click="onRejectTool(tool)">拒绝</button>
+            </div>
+            <div v-else class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">拒绝原因</div>
+              <div class="ask-answer">{{ tool.permission.cancelReason || '用户取消执行' }}</div>
+            </div>
+          </div>
+        </div>
         <!-- askUser 提问卡片：未答展示选项+输入+提交，已答展示只读回显 -->
         <div
-          v-if="tool.askUser"
+          v-else-if="tool.askUser"
           class="tool-card ask-card"
           :class="{ 'tool-card--running': !tool.askUser.answered }"
         >
@@ -389,8 +492,8 @@ function submitAskUser(tool: ToolCallInfo) {
             </div>
           </div>
         </div>
-        <!-- runCommand 专用执行卡片（风险标签/脚本说明/控制台输出/后台轮询与停止） -->
-        <RunCommandCard v-else-if="tool.name === 'runCommand'" :tool="tool" />
+        <!-- runCommand / execCommand 专用执行卡片（风险标签/脚本说明/控制台输出/后台轮询与停止） -->
+        <RunCommandCard v-else-if="tool.name === 'runCommand' || tool.name === 'execCommand'" :tool="tool" />
         <!-- 通用工具调用卡片 -->
         <div
           v-else
@@ -647,6 +750,8 @@ function submitAskUser(tool: ToolCallInfo) {
 .reasoning-body {
   border-top: 1px solid var(--app-line);
   padding: 8px 12px 10px;
+  max-height: 320px;
+  overflow-y: auto;
   font-size: 13px;
   line-height: 1.6;
   color: var(--app-text-tertiary);

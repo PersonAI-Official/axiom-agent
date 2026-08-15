@@ -39,6 +39,16 @@ export interface AddServerInput {
   location?: string
 }
 
+/** 编辑服务器：凭证（密码/私钥）不可在此修改，其余信息可编辑 */
+export interface EditServerInput {
+  name: string
+  host: string
+  port: number
+  username: string
+  tags: string[]
+  location?: string
+}
+
 /** 后端资产 PO → 前端 Server（ip 映射 host；latest 存在时合并最新指标水位，无数据保持 0） */
 function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
     return {
@@ -176,6 +186,20 @@ export const useOpsServersStore = defineStore('opsServers', () => {
         await load()
     }
 
+    async function update(id: string, input: EditServerInput) {
+        // 后端部分更新：未传 credential 时保留原凭证
+        await $api.ops.serverUpdate({
+            id,
+            name: input.name,
+            host: input.host,
+            port: input.port,
+            username: input.username,
+            tags: input.tags,
+            location: input.location,
+        })
+        await load()
+    }
+
     async function testConnection(id: string) {
         const result = await $api.ops.serverTestConnection(id)
         await load()
@@ -199,6 +223,7 @@ export const useOpsServersStore = defineStore('opsServers', () => {
         detail,
         add,
         remove,
+        update,
         testConnection,
         setStatus,
     }

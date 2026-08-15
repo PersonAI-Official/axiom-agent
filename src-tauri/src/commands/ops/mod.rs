@@ -167,10 +167,11 @@ async fn drive_ops_chat(
     }
 
     // 脚本/文件工具仅允许操作当前 quest 绑定的服务器：
-    // 交互式会话（operator='agent'）与告警分析处理会话（operator='agent-report'）注入白名单
-    // （空集表示未绑定，全部拒绝；agent-report 在创建会话时已绑定告警所属服务器）；
-    // 自动排查 / 定时巡检（operator='agent-auto'/'agent-cron'）豁免（其 quest 可能无绑定服务器）。
-    let allowed = if operator == "agent" || operator == "agent-report" {
+    // 交互式会话（operator='agent'）、告警联动排查处理会话（operator='agent-auto'）与
+    // 告警分析处理会话（operator='agent-report'）注入白名单
+    // （空集表示未绑定，全部拒绝；agent-auto/agent-report 在创建会话时已绑定告警所属服务器）；
+    // 定时巡检（operator='agent-cron'）豁免（其 quest 可能无绑定服务器）。
+    let allowed = if matches!(operator, "agent" | "agent-report" | "agent-auto") {
         Some(
             session
                 .server_ids

@@ -128,7 +128,7 @@ export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: Even
 // ---- agui-event 主处理 ----
 
 /** 从事件 payload 提取 token 消耗并记录到会话（REASONING_END 顶层字段 / MODEL_RUN_FINISHED result 内） */
-function captureTokenUsage(payload: AguiPayload, session: ChatSession) {
+export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts: number = Date.now()) {
     const result = payload.result as Record<string, unknown> | undefined
     const inputToken = payload.inputToken ?? result?.inputToken
     if (typeof inputToken !== 'number' || inputToken <= 0) return
@@ -138,7 +138,7 @@ function captureTokenUsage(payload: AguiPayload, session: ChatSession) {
         inputToken,
         outputToken: typeof outputToken === 'number' ? outputToken : undefined,
         cachedInputToken: typeof cachedInputToken === 'number' ? cachedInputToken : undefined,
-        ts: Date.now(),
+        ts,
     }
 }
 
@@ -289,11 +289,25 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     case 'TOOL_CALL_START': {
         const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : ''
         if (!toolCallId) break
-        // 防御：同一 toolCallId 重复 START 不重复 push
+        // 防御：同一 toolCallId 重复 START 不重复 push；
+        // 例外：权限确认卡片已按 toolCallId 建好条目（TOOL_PERMISSION_REQUEST），
+        // 确认后的真正执行复用该条目，仅更新状态/参数
         const existing = deps.byToolCallId.get(toolCallId)
         if (existing) {
             const existMsg = deps.findMessage(existing)
-            if (existMsg?.toolCalls?.some((t) => t.id === toolCallId)) break
+            const existTool = existMsg?.toolCalls?.find((t) => t.id === toolCallId)
+            if (existTool) {
+                if (existTool.permission?.decision === 'confirmed') {
+                    existTool.status = 'running'
+                    const name = typeof payload.toolCallName === 'string' ? payload.toolCallName : ''
+                    if (name) existTool.name = name
+                    if (payload.toolArgs !== undefined) {
+                        existTool.args = payload.toolArgs
+                        existTool.argsText = formatToolArgs(payload.toolArgs)
+                    }
+                }
+                break
+            }
         }
         const name = typeof payload.toolCallName === 'string' ? payload.toolCallName : ''
         const args = payload.toolArgs
@@ -325,7 +339,13 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     case 'TOOL_CALL_END': {
         const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : ''
         const ref_ = deps.byToolCallId.get(toolCallId)
-        const msg = ref_ ? deps.findMessage(ref_) : undefined
+        let msg = ref_ ? deps.findMessage(ref_) : undefined
+        // 兜底：应用重启后 byToolCallId 为空（历史回放不注册路由），直接在消息流中查找
+        // （如无状态确认恢复路径推送的 TOOL_CALL_END）
+        if (!msg && toolCallId) {
+            msg = session.messages.find((m) => m.toolCalls?.some((t) => t.id === toolCallId))
+            if (msg) deps.byToolCallId.set(toolCallId, { sessionId: session.id, messageId: msg.id })
+        }
         const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
         if (tool) {
             tool.result = typeof payload.result === 'string' ? payload.result : ''
@@ -393,6 +413,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     }
     case 'CUSTOM': {
         // CUSTOM 事件：RUN_SUSPENDED（挂起等待用户回答）/ ASK_USER_ANSWERED（已答回执）
+        // TOOL_PERMISSION_REQUEST（工具权限确认请求）/ TOOL_PERMISSION_RESOLVED（确认回执）
         const name = typeof payload.name === 'string' ? payload.name : ''
         const value = payload.value as Record<string, unknown> | undefined
         if (name === 'RUN_SUSPENDED') {
@@ -411,6 +432,60 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                 tool.askUser.answerText = answer
             }
             session.waitingAskUser = false
+        } else if (name === 'TOOL_PERMISSION_REQUEST') {
+            const toolCallId = typeof value?.toolCallId === 'string' ? value.toolCallId : ''
+            if (!toolCallId) break
+            const toolName = typeof value?.toolName === 'string' ? value.toolName : ''
+            const args = value?.arguments
+            // 幂等：重复事件不重复建卡；权限请求先于 TOOL_CALL_START 到达，此处即创建工具条目
+            const existing = deps.byToolCallId.get(toolCallId)
+            const existMsg = existing ? deps.findMessage(existing) : undefined
+            let tool = existMsg?.toolCalls?.find((t) => t.id === toolCallId)
+            if (!tool) {
+                const msg = deps.ensureToolHostMessage(session)
+                if (!msg.toolCalls) msg.toolCalls = []
+                tool = {
+                    id: toolCallId,
+                    name: toolName,
+                    args,
+                    argsText: formatToolArgs(args),
+                    status: 'running',
+                    ts: Date.now(),
+                }
+                msg.toolCalls.push(tool)
+                deps.byToolCallId.set(toolCallId, { sessionId: session.id, messageId: msg.id })
+            }
+            tool.permission = {
+                conversationId:
+                    typeof value?.conversationId === 'string' && value.conversationId
+                        ? value.conversationId
+                        : typeof payload.conversationId === 'string'
+                            ? payload.conversationId
+                            : '',
+                toolName,
+                args,
+                argsText: formatToolArgs(args),
+                decision: 'pending',
+            }
+        } else if (name === 'TOOL_PERMISSION_RESOLVED') {
+            const toolCallId = typeof value?.toolCallId === 'string' ? value.toolCallId : ''
+            const confirmed = value?.confirmed === true
+            const ref_ = deps.byToolCallId.get(toolCallId)
+            const msg = ref_ ? deps.findMessage(ref_) : undefined
+            const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
+            if (tool?.permission) {
+                tool.permission.decision = confirmed ? 'confirmed' : 'cancelled'
+                tool.permission.cancelReason = confirmed
+                    ? undefined
+                    : typeof value?.cancelReason === 'string' && value.cancelReason
+                        ? value.cancelReason
+                        : undefined
+                if (confirmed) {
+                    // 确认后工具才真正执行，TOOL_CALL_START/END 随后到达
+                    tool.status = 'running'
+                    session.isResponding = true
+                }
+            }
         }
         break
     }
@@ -426,6 +501,14 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
 
 /** RUN 收尾：解绑 conversationId + 清除等待窗口 + 保留 lastRunSessionId 给子代理事件路由 */
 function settleRun(payload: AguiPayload, session: ChatSession, deps: EventHandlerDeps) {
+    // 权限确认等待（result.awaitingUserInput=true，如 ASK 工具的 TOOL_PERMISSION_REQUEST）：
+    // 运行未真正结束，保留 conversationId 绑定与等待窗口，
+    // 用户确认后恢复的流沿用同一 conversationId（仿 RUN_SUSPENDED 语义）
+    const result = payload.result as Record<string, unknown> | undefined
+    if (result?.awaitingUserInput === true) {
+        session.isResponding = false
+        return
+    }
     deps.settlePending(session)
     session.isResponding = false
     session.waitingAskUser = false

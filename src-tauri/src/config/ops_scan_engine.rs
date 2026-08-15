@@ -19,15 +19,18 @@
 //! 应用重启后 `recover_interrupted` 把停留在 running 的任务（即被重启中断的）重新补跑
 //!（扫描幂等：隐患按指纹去重，复扫自动恢复已修复项）。
 //!
-//! 单台扫描结束后把本轮全部命中聚合为**一条** `ops_alert` 告警（message 以 `[自动扫描]`
-//! 前缀与阈值告警区分，只 touch / resolve 自己产生的告警）：有命中 → 已有未恢复扫描告警
-//! 只刷新等级与内容，否则新插（analyze_status=pending）并触发通知与 AI 排查联动；
-//! 零命中 → 自动 resolve 未恢复的扫描告警。等级取命中项最高级（critical > warning > info）。
+//! 单台扫描结束后把本轮全部命中聚合为**一条** `ops_alert` 告警（message 以 `[自动扫描][task_id]`
+//! 任务级前缀与阈值告警及其他扫描任务的告警区分，只 refresh / resolve 本任务产生的告警）：
+//! 有命中 → 本任务已有未恢复扫描告警只刷新等级与内容，否则新插（analyze_status=pending）并触发
+//! 通知与 AI 排查联动；零命中 → 自动 resolve 本任务未恢复的扫描告警。等级取命中项最高级
+//!（critical > warning > info）。引擎启动时一次性恢复旧版按服务器聚合（不含任务 id）的遗留
+//! 扫描告警——任务级槽位不再触碰它们，避免永远滞留未恢复。
 //!
 //! 新服务器接入（`on_server_added`）：幂等创建默认的三级分级危险扫描任务
 //!（高等 critical 每日 02:00 / 中等 warning 每 8 小时 / 初等 info 每 3 分钟，固定 id
 //! `default-danger-scan-high|medium|low`），并在 5 分钟后对该服务器触发一次全量危险扫描
-//!（全局开关关闭或服务器仍离线时跳过）。应用启动时也会幂等补齐这三个默认任务。
+//!（全局开关关闭或服务器仍离线时跳过）。应用启动时也会幂等补齐这三个默认任务；
+//! 存量默认任务的规则集每次启动都会刷新为当前内置库对应等级的全集（内置库扩充自动生效）。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,8 +56,15 @@ const DEFAULT_INTERVAL_SECS: u64 = 300;
 const MAX_CONCURRENT: usize = 8;
 /// 隐患证据截断长度
 const MAX_EVIDENCE_LEN: usize = 2000;
-/// 扫描聚合告警的去抖关键字（message 前缀，与阈值告警隔离）
+/// 扫描聚合告警的 message 前缀（与阈值告警隔离）
 const SCAN_ALERT_KEYWORD: &str = "[自动扫描]";
+
+/// 扫描聚合告警的去抖关键字（任务级槽位）：`[自动扫描][task_id]`。
+/// 三级默认任务各扫各的规则子集，告警槽位必须按任务隔离——否则零命中的任务会把
+/// 其他任务产生的告警误恢复、有命中的任务会把告警内容覆盖成自己子集的命中
+fn scan_alert_keyword(task_id: &str) -> String {
+    format!("{SCAN_ALERT_KEYWORD}[{task_id}]")
+}
 /// 聚合告警标题列表最多列出的条数
 const MAX_ALERT_TITLES: usize = 8;
 /// 聚合告警 message 长度上限（ops_alert.message 为 VARCHAR(1000)，留余量）
@@ -175,6 +185,20 @@ impl OpsScanEngine {
     /// 后台运行：每轮先读调度周期 sleep，再按全局开关与任务到期情况执行
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 自动扫描引擎已启动");
+        // 告警槽位升级为任务级（`scan_alert_keyword`）后，旧版按服务器聚合的遗留扫描告警
+        // 不会再被任何任务 refresh/resolve，这里一次性恢复；新格式含 `[task_id]` 段不受影响，
+        // 无遗留时影响 0 行，幂等
+        match self
+            .ops_alert_mapper
+            .resolve_unresolved_excluding(SCAN_ALERT_KEYWORD, &format!("{SCAN_ALERT_KEYWORD}["))
+            .await
+        {
+            Ok(n) if n > 0 => {
+                tracing::info!(count = n, "[ops] 已恢复旧格式遗留扫描聚合告警")
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "[ops] 清理旧格式遗留扫描聚合告警失败"),
+        }
         loop {
             let interval_secs = self
                 .read_u64_config("opsScanIntervalSec", 60, 86400, DEFAULT_INTERVAL_SECS)
@@ -282,24 +306,34 @@ impl OpsScanEngine {
     }
 
     /// 确保默认的三级分级危险扫描任务存在（幂等，固定 id；规则 = 对应等级的全部内置规则，
-    /// 范围为全部服务器；新服务器接入与应用启动时各调用一次）
+    /// 范围为全部服务器；新服务器接入与应用启动时各调用一次）。
+    /// 存量任务的规则集会被刷新为当前内置库对应等级的全集——内置规则库扩充后老任务自动纳入新规则；
+    /// 如需裁剪规则请用规则启停开关（`opsScanRuleStates`）或新建自定义任务，不要直接改默认任务的规则集。
     pub async fn ensure_default_tasks(&self) -> Result<(), String> {
         for def in &DEFAULT_TASKS {
-            let exists = self
-                .ops_scan_task_mapper
-                .get_by_id(def.id)
-                .await
-                .map_err(|e| format!("查询扫描任务失败: {e}"))?
-                .is_some();
-            if exists {
-                continue;
-            }
             let rule_ids = builtin_rules()
                 .iter()
                 .filter(|r| r.level == def.level)
                 .map(|r| r.id)
                 .collect::<Vec<_>>()
                 .join(",");
+            let existing = self
+                .ops_scan_task_mapper
+                .get_by_id(def.id)
+                .await
+                .map_err(|e| format!("查询扫描任务失败: {e}"))?;
+            if let Some(mut po) = existing {
+                // 已存在：规则集落后于当前内置库时刷新，其余字段（名称/周期/启停）保留用户配置
+                if po.rule_ids != rule_ids {
+                    po.rule_ids = rule_ids;
+                    self.ops_scan_task_mapper
+                        .update(&po)
+                        .await
+                        .map_err(|e| format!("刷新默认危险扫描任务规则集失败: {e}"))?;
+                    tracing::info!(task_id = def.id, "[ops] 已刷新默认分级危险扫描任务的规则集");
+                }
+                continue;
+            }
             let po = OpsScanTaskPo {
                 id: def.id.to_string(),
                 name: def.name.to_string(),
@@ -489,26 +523,28 @@ impl OpsScanEngine {
                 }
             }
         }
-        self.upsert_scan_alert(server_id, &hits).await;
+        self.upsert_scan_alert(server_id, task_id, &hits).await;
         Ok(())
     }
 
-    /// 聚合告警：本轮有命中 → 已有未恢复扫描告警只刷新等级/内容，否则新插并触发通知与 AI 排查；
-    /// 零命中 → 自动 resolve。按 `[自动扫描]` 前缀匹配，绝不动阈值告警
-    async fn upsert_scan_alert(&self, server_id: &str, hits: &[(&str, &str)]) {
-        let Some((level, message)) = build_scan_alert(hits) else {
+    /// 聚合告警：本轮有命中 → 本任务已有未恢复扫描告警只刷新等级/内容，否则新插并触发通知与 AI 排查；
+    /// 零命中 → 自动 resolve 本任务的告警。按任务级关键字 `[自动扫描][task_id]` 匹配，
+    /// 既不动阈值告警，也不动其他扫描任务的告警
+    async fn upsert_scan_alert(&self, server_id: &str, task_id: &str, hits: &[(&str, &str)]) {
+        let keyword = scan_alert_keyword(task_id);
+        let Some((level, message)) = build_scan_alert(task_id, hits) else {
             if let Err(e) = self
                 .ops_alert_mapper
-                .resolve_by_server_message(server_id, SCAN_ALERT_KEYWORD)
+                .resolve_by_server_message(server_id, &keyword)
                 .await
             {
-                tracing::warn!(server_id, error = %e, "[ops] 恢复扫描聚合告警失败");
+                tracing::warn!(server_id, task_id, error = %e, "[ops] 恢复扫描聚合告警失败");
             }
             return;
         };
         let refreshed = self
             .ops_alert_mapper
-            .refresh_unresolved(server_id, SCAN_ALERT_KEYWORD, &level, &message)
+            .refresh_unresolved(server_id, &keyword, &level, &message)
             .await
             .unwrap_or(0);
         if refreshed > 0 {
@@ -610,9 +646,10 @@ fn level_rank(level: &str) -> u8 {
 }
 
 /// 把本轮命中项（(level, title) 列表）聚合为 (最高等级, 告警 message)；无命中返回 None。
-/// 形如 "[自动扫描] 发现 N 项隐患[critical×a warning×b]：标题1；标题2；…"，
-/// 标题最多列 MAX_ALERT_TITLES 条，超出补 "…等 N 项"；总长截断到 MAX_ALERT_MESSAGE_LEN
-fn build_scan_alert(hits: &[(&str, &str)]) -> Option<(String, String)> {
+/// 形如 "[自动扫描][task_id] 发现 N 项隐患[critical×a warning×b]：标题1；标题2；…"（任务级
+/// 槽位关键字见 `scan_alert_keyword`），标题最多列 MAX_ALERT_TITLES 条，超出补 "…等 N 项"；
+/// 总长截断到 MAX_ALERT_MESSAGE_LEN
+fn build_scan_alert(task_id: &str, hits: &[(&str, &str)]) -> Option<(String, String)> {
     if hits.is_empty() {
         return None;
     }
@@ -632,7 +669,8 @@ fn build_scan_alert(hits: &[(&str, &str)]) -> Option<(String, String)> {
     }
     let titles: Vec<&str> = hits.iter().take(MAX_ALERT_TITLES).map(|(_, t)| *t).collect();
     let mut message = format!(
-        "{SCAN_ALERT_KEYWORD} 发现 {} 项隐患[{}]：{}",
+        "{} 发现 {} 项隐患[{}]：{}",
+        scan_alert_keyword(task_id),
         hits.len(),
         summary.trim(),
         titles.join("；")
@@ -796,25 +834,28 @@ mod tests {
     #[test]
     fn test_build_scan_alert() {
         // 无命中 → None（调用方据此走自动恢复）
-        assert!(build_scan_alert(&[]).is_none());
+        assert!(build_scan_alert("t1", &[]).is_none());
 
-        // 等级取最高级；各级计数只列非零项；标题按序拼接
+        // 等级取最高级；各级计数只列非零项；标题按序拼接；message 含任务级槽位关键字
         let hits = [
             ("warning", "存在空密码账户"),
             ("critical", "检测到 OOM Killer 记录"),
             ("info", "时区非东八区"),
         ];
-        let (level, message) = build_scan_alert(&hits).unwrap();
+        let (level, message) = build_scan_alert("default-danger-scan-high", &hits).unwrap();
         assert_eq!(level, "critical");
         assert_eq!(
             message,
-            "[自动扫描] 发现 3 项隐患[critical×1 warning×1 info×1]：存在空密码账户；检测到 OOM Killer 记录；时区非东八区"
+            "[自动扫描][default-danger-scan-high] 发现 3 项隐患[critical×1 warning×1 info×1]：存在空密码账户；检测到 OOM Killer 记录；时区非东八区"
         );
 
-        // 单一等级只列该等级计数
-        let (level, message) = build_scan_alert(&[("warning", "a"), ("warning", "b")]).unwrap();
+        // 单一等级只列该等级计数；不同任务的槽位关键字不同（告警互不干扰的前提）
+        let (level, message) =
+            build_scan_alert("default-danger-scan-medium", &[("warning", "a"), ("warning", "b")])
+                .unwrap();
         assert_eq!(level, "warning");
-        assert_eq!(message, "[自动扫描] 发现 2 项隐患[warning×2]：a；b");
+        assert_eq!(message, "[自动扫描][default-danger-scan-medium] 发现 2 项隐患[warning×2]：a；b");
+        assert_ne!(scan_alert_keyword("t1"), scan_alert_keyword("t2"));
     }
 
     #[test]
@@ -822,7 +863,7 @@ mod tests {
         // 标题最多列 8 条，超出补 "…等 N 项"
         let hits: Vec<(&str, &str)> =
             (0..10).map(|i| ("info", if i % 2 == 0 { "甲" } else { "乙" })).collect();
-        let (_, message) = build_scan_alert(&hits).unwrap();
+        let (_, message) = build_scan_alert("t1", &hits).unwrap();
         assert!(message.contains("info×10"));
         assert!(message.ends_with("；…等 10 项"));
         assert_eq!(message.matches('；').count(), 8);
@@ -830,7 +871,7 @@ mod tests {
         // 超长标题列表整体截断到上限以内
         let long_title: String = "长".repeat(200);
         let long: Vec<(&str, &str)> = (0..8).map(|_| ("critical", long_title.as_str())).collect();
-        let (level, message) = build_scan_alert(&long).unwrap();
+        let (level, message) = build_scan_alert("t1", &long).unwrap();
         assert_eq!(level, "critical");
         assert!(message.chars().count() <= MAX_ALERT_MESSAGE_LEN + 1);
         assert!(message.ends_with('…'));

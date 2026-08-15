@@ -61,6 +61,7 @@ pub const OPS_EVENT_FINISHED: &str = "ops_command_finished";
 pub const AUDIT_SUCCESS: &str = "success";
 pub const AUDIT_FAILED: &str = "failed";
 pub const AUDIT_BLOCKED: &str = "blocked";
+pub const AUDIT_CANCELLED: &str = "cancelled";
 
 /// AGUI 事件发射器抽象：参数为 (事件名, payload)；4b2 注入 app.emit 闭包
 pub type OpsEventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
@@ -125,7 +126,7 @@ pub struct OpsAuditEntry {
     pub command: String,
     /// safe / low / medium / high / critical
     pub risk: String,
-    /// success / failed / blocked / pending
+    /// success / failed / blocked（系统拦截） / cancelled（用户取消或确认超时）
     pub status: String,
     pub output: Option<String>,
     pub exit_code: Option<i64>,
@@ -422,9 +423,9 @@ impl OpsSharedDeps {
 
     /// 读取脚本确认执行等级配置（默认 low：低及其以上需要确认）
     pub fn get_confirm_level(&self) -> String {
-        // 告警分析处理报表流程（operator='agent-report'）确认等级固定 critical：
-        // 高危及以下自动执行；非常危险命令由 should_reject_critical 直接拒绝（不进确认流）
-        if self.current_operator() == "agent-report" {
+        // 无人值守自动化流程（告警联动排查处理 agent-auto / 告警分析处理报表 agent-report）
+        // 确认等级固定 critical：高危及以下自动执行；非常危险命令由 should_reject_critical 直接拒绝（不进确认流）
+        if matches!(self.current_operator().as_str(), "agent-report" | "agent-auto") {
             return LEVEL_CRITICAL.to_string();
         }
         block_on_async(async {
@@ -434,10 +435,10 @@ impl OpsSharedDeps {
         })
     }
 
-    /// 告警分析处理流程（operator='agent-report'）对非常危险（critical）命令直接拒绝执行：
-    /// 该流程全程无人工参与，进确认流只会空等 5 分钟超时，阻塞后续告警处理与报告生成
+    /// 无人值守自动化流程（operator='agent-auto' / 'agent-report'）对非常危险（critical）命令直接拒绝执行：
+    /// 这些流程全程无人工参与，进确认流只会空等 5 分钟超时，阻塞后续告警处理与报告生成
     pub(crate) fn should_reject_critical(&self, level: &str) -> bool {
-        self.current_operator() == "agent-report" && level == LEVEL_CRITICAL
+        matches!(self.current_operator().as_str(), "agent-report" | "agent-auto") && level == LEVEL_CRITICAL
     }
 
     /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）。
