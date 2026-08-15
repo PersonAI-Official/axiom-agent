@@ -45,6 +45,7 @@ pub use multimedia::{ImageGenerationResult, MultimediaHandler};
 pub use ops::{
     OpsAlertVo, OpsAuditBriefVo, OpsBackupHandler, OpsClusterOverviewVo, OpsExecAcceptedVo,
     OpsExecHandler, OpsExecOutputVo, OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo,
+    OpsRiskAssessVo,
     OpsMonitorHandler, OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsServerAddDto,
     OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsTestConnectionVo, OpsTopConsumerVo,
 };

@@ -78,16 +78,17 @@ const riskDesc = computed(() => {
 
 // ---- 控制台输出：轮询结果 > 流式输出 > END result ----
 // execCommand 的 END result 是受理 VO JSON（{executorId,status,message,output}），
-// 提取 output/message 展示，避免把原始 JSON 暴露给用户
+// 提取 output/message 展示，避免把原始 JSON 暴露给用户（仅 execCommand 尝试解析）
 const resultText = computed(() => {
     const r = props.tool.result
     if (!r) return ''
+    if (!isRemote.value) return r
     try {
         const obj = JSON.parse(r)
         if (obj && typeof obj.output === 'string' && obj.output.trim()) return obj.output
         if (obj && typeof obj.message === 'string' && obj.message.trim()) return obj.message
     } catch {
-        /* 非 JSON（runCommand 等），原样展示 */
+        /* 非 JSON，原样展示 */
     }
     return r
 })
