@@ -58,6 +58,28 @@ const taskStatusMeta: Record<string, { label: string; tone: OpsTone }> = {
 const categoryOptions: ScanCategory[] = ['fault', 'anomaly', 'security']
 const findingStatusOptions: FindingStatus[] = ['open', 'resolved', 'ignored']
 
+/** 规则预估耗时（写死的经验值，未列出的规则默认为单条只读命令，<1s） */
+const RULE_COST_ESTIMATES: Record<string, string> = {
+    sec_failed_logins: '~1s',
+    sec_tmp_suid: '~2s',
+    sec_authorized_keys_changed: '~2s',
+    sec_rhosts_backdoor: '~1s',
+    sec_config_plaintext_password: '~3s',
+    sec_hidden_process: '~5s',
+    sec_pending_security_updates: '~30s',
+    sec_inactive_accounts: '~3s',
+    fault_oom_killer: '~2s',
+    fault_smart: '~5s',
+    anomaly_tmp_pileup: '~2s',
+    anomaly_proc_fd_leak: '~5s',
+    anomaly_deleted_open_files: '~5s',
+    heavy_large_files: '数分钟',
+}
+
+function estimateRuleCost(ruleId: string): string {
+    return RULE_COST_ESTIMATES[ruleId] ?? '<1s'
+}
+
 function formatInterval(secs: number): string {
     if (secs % 86400 === 0) return `每 ${secs / 86400} 天`
     if (secs % 3600 === 0) return `每 ${secs / 3600} 小时`
@@ -185,6 +207,13 @@ async function runTask(id: string) {
     }
 }
 
+/** 运行按钮文案：扫描中有进度事件时显示 已执行规则数/规则总数 */
+function runButtonLabel(id: string): string {
+    if (!store.runningIds.includes(id)) return '立即扫描'
+    const p = store.runProgress[id]
+    return p ? `扫描中 ${p.executed}/${p.total}` : '扫描中'
+}
+
 async function removeTask(id: string, name: string) {
     try {
         await ElMessageBox.confirm(`确定删除任务「${name}」吗？此操作不可恢复。`, '删除确认', {
@@ -230,7 +259,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
 </script>
 
 <template>
-  <div>
+  <div class="scan-page">
     <PageHeader
       eyebrow="// scan"
       title="危险扫描"
@@ -261,7 +290,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
     </div>
 
     <!-- ─── 规则列表 ─── -->
-    <template v-if="section === 'rules'">
+    <div v-if="section === 'rules'" class="section-body section-body--rules">
       <div class="ops-card filter-bar">
         <button
           class="filter-chip"
@@ -280,7 +309,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
         </button>
       </div>
 
-      <div class="ops-card table-card">
+      <div class="ops-card table-card table-card--scroll">
         <table class="scan-table">
           <thead>
             <tr>
@@ -288,6 +317,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
               <th class="ops-mono-tag">级别</th>
               <th class="ops-mono-tag">规则</th>
               <th class="ops-mono-tag">说明</th>
+              <th class="ops-mono-tag">预估耗时</th>
               <th class="ops-mono-tag th-right">启用</th>
             </tr>
           </thead>
@@ -308,6 +338,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
                 <span v-if="r.heavy" class="heavy-tag" title="扫描开销大，默认禁用">重规则</span>
               </td>
               <td class="cell-soft desc-cell">{{ r.description }}</td>
+              <td class="ops-mono cell-soft">{{ estimateRuleCost(r.id) }}</td>
               <td class="td-right">
                 <el-switch
                   :model-value="r.enabled"
@@ -324,7 +355,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
           <span class="ops-mono-tag">heavy 规则默认禁用</span>
         </div>
       </div>
-    </template>
+    </div>
 
     <!-- ─── 扫描任务 ─── -->
     <template v-else-if="section === 'tasks'">
@@ -378,7 +409,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
                 >
                   <Loader2 v-if="store.runningIds.includes(t.id)" :size="13" class="spin" />
                   <Play v-else :size="13" />
-                  {{ store.runningIds.includes(t.id) ? '扫描中' : '立即扫描' }}
+                  {{ runButtonLabel(t.id) }}
                 </button>
                 <button class="icon-btn" title="编辑" @click="openEdit(t.id)">
                   <Pencil :size="14" />
@@ -630,6 +661,30 @@ async function setFindingStatus(id: string, status: FindingStatus) {
 </template>
 
 <style scoped lang="scss">
+.scan-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.section-body--rules {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+
+  .filter-bar {
+    flex-shrink: 0;
+  }
+
+  .table-card--scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    margin-bottom: 0;
+  }
+}
+
 .header-btn {
   height: 36px;
   padding: 0 12px;

@@ -2,15 +2,19 @@
 //!
 //! 规则全部为**只读命令**（safe 级，不经人工确认），覆盖三类：
 //! - **security**：安全基线（空密码账户 / UID 0 / SSH 配置 / 关键文件权限 / 可疑监听 / 暴破迹象
-//!   / sudo NOPASSWD / 高危端口暴露 / Docker API 暴露 / ld.so.preload 注入 / SELinux / 密码不过期）
+//!   / sudo NOPASSWD / 高危端口暴露 / Docker API 暴露 / ld.so.preload 注入 / SELinux / 密码不过期
+//!   / cron 远程拉取 / 临时目录 SUID / /dev/shm 可执行 / authorized_keys 近期变更 / 矿池外连
+//!   / 网卡混杂模式 / rhosts/netrc 后门 / 防火墙未启用 / 端口全开放 / 配置文件明文密码
+//!   / 密码最小长度 / 密码复杂度模块 / 弱哈希算法 / 登录失败锁定 / 关键文件权限扩展
+//!   / /tmp、/dev/shm 挂载选项 / auditd 审计 / 明文服务监听 / 隐藏进程 / 安全补丁 / 不活跃账户）
 //! - **fault**：故障类（inode 耗尽 / 只读挂载 / OOM / core dump / 僵尸进程 / systemd failed 单元
 //!   / 磁盘 I/O 错误 / D 状态进程 / SMART 异常）
-//! - **anomaly**：异常隐患（日志体积 / /tmp 堆积 / 句柄接近上限 / TIME_WAIT / 负载核数比
-//!   / 已删除文件被占用 / swap 高占用 / journal 超限 / 疑似挖矿进程）
+//! - **anomaly**：异常隐患（日志体积 / /tmp 堆积 / 句柄接近上限 / 进程句柄泄漏 / TIME_WAIT / 负载核数比
+//!   / 已删除文件被占用 / swap 高占用 / journal 超限 / 疑似挖矿进程 / 单进程 CPU 异常）
 //!
 //! 命中约定：规则命令输出**为空或 "0" 视为通过**，否则输出作为 evidence 整条生成 finding。
 //!
-//! `heavy = true` 为重规则（全盘遍历 / 全包校验等高开销探测），默认禁用；
+//! `heavy = true` 为重规则（全盘遍历等高开销探测），默认禁用；
 //! 用户级启停覆盖持久化在 `system_config` 的 `opsScanRuleStates`
 //!（逗号分隔 `id=0`/`id=1`），无覆盖时默认 `!heavy`。
 
@@ -80,7 +84,7 @@ pub fn rule_enabled(rule: &ScanRule, states: &HashMap<String, bool>) -> bool {
     states.get(rule.id).copied().unwrap_or(!rule.heavy)
 }
 
-static BUILTIN_RULES: [ScanRule; 34] = [
+static BUILTIN_RULES: [ScanRule; 56] = [
     // ─── security ────────────────────────────────────────────
     ScanRule {
         id: "sec_empty_password",
@@ -208,6 +212,195 @@ static BUILTIN_RULES: [ScanRule; 34] = [
         command: "awk -F: '$2!~/^[!*]/ && ($5==\"\" || $5+0>90) {print $1}' /etc/shadow 2>/dev/null | head -20",
         heavy: false,
     },
+    ScanRule {
+        id: "sec_crontab_suspicious",
+        category: "security",
+        level: "warning",
+        title: "cron 任务存在远程拉取执行特征",
+        desc: "crontab / cron.d / spool 中出现 curl|wget，常见于挖矿、后门的持久化下发，需人工确认来源。",
+        command: "grep -rE 'curl|wget' /etc/crontab /etc/cron.d/ /var/spool/cron/ 2>/dev/null | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_tmp_suid",
+        category: "security",
+        level: "critical",
+        title: "临时目录存在 SUID 文件",
+        desc: "/tmp、/var/tmp、/dev/shm 下出现 SUID 可执行文件，典型提权后门落点。",
+        command: "find /tmp /var/tmp /dev/shm -xdev -type f -perm -4000 2>/dev/null | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_devshm_exec",
+        category: "security",
+        level: "warning",
+        title: "/dev/shm 存在可执行文件",
+        desc: "/dev/shm 为内存文件系统，正常服务不应在其中放置可执行文件，常见于挖矿/后门驻留。",
+        command: "find /dev/shm -type f -executable 2>/dev/null | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_authorized_keys_changed",
+        category: "security",
+        level: "warning",
+        title: "authorized_keys 近 7 天被修改",
+        desc: "SSH 公钥文件近期被写入，可能是正常运维，也可能是攻击者植入后门公钥，需核对变更记录。",
+        command: "find /root /home -name authorized_keys -mtime -7 2>/dev/null | head -20",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_miner_pool_conn",
+        category: "security",
+        level: "critical",
+        title: "存在矿池端口外连",
+        desc: "对外已建立连接到常见矿池端口（3333/5555/7777/14444），高度疑似挖矿行为。",
+        command: "ss -tnp state established 2>/dev/null | grep -E ':(3333|5555|7777|14444)([[:space:]]|$)' | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_promisc_nic",
+        category: "security",
+        level: "warning",
+        title: "网卡处于混杂模式",
+        desc: "存在 PROMISC 状态的网卡，可能是抓包排障，也可能是嗅探窃取口令的恶意程序。",
+        command: "ip -o link 2>/dev/null | grep -i promisc | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_rhosts_backdoor",
+        category: "security",
+        level: "warning",
+        title: "存在 rhosts/netrc 信任后门文件",
+        desc: "/etc/hosts.equiv、用户 .rhosts 或 .netrc 存在，可绕过口令直接信任登录或明文存储凭证，现代系统不应使用。",
+        command: "{ ls /etc/hosts.equiv 2>/dev/null; find /root /home -maxdepth 2 -name '.rhosts' 2>/dev/null; find /root /home -maxdepth 2 -name '.netrc' 2>/dev/null; } | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_firewall_off",
+        category: "security",
+        level: "warning",
+        title: "未检测到运行中的防火墙",
+        desc: "firewalld、ufw、iptables 均无有效防护，主机端口直接暴露在网络边界。",
+        command: "fw=none; command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q '^running' && fw=ok; command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active' && fw=ok; iptables -L INPUT -n 2>/dev/null | awk 'NR>2' | grep -q . && fw=ok; [ \"$fw\" = none ] && echo 'firewalld/ufw 未运行且 iptables INPUT 链无规则'",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_all_ports_open",
+        category: "security",
+        level: "warning",
+        title: "防火墙等同端口全开放",
+        desc: "iptables INPUT 链 policy ACCEPT 且无任何规则，且 nftables 规则集为空，所有端口对外放行。",
+        command: "iptables -L INPUT -n 2>/dev/null | awk 'NR==1 {p=($0 ~ /policy ACCEPT/)} NR>2 {r=1} END {exit !(p && !r)}' && { command -v nft >/dev/null 2>&1 && nft list ruleset 2>/dev/null | grep -q . || echo 'iptables INPUT policy ACCEPT 且无规则，nftables 为空，端口全开放'; }",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_config_plaintext_password",
+        category: "security",
+        level: "info",
+        title: "配置文件疑似存在明文密码",
+        desc: "/etc 下配置文件中检出 password/passwd/pwd 赋值，可能为明文口令，泄露后可直接登录对应服务；命中需人工甄别是否为占位符或注释。",
+        command: "grep -rIEi '(password|passwd|pwd)[[:space:]]*[:=][[:space:]]*[^[:space:]#]' /etc --include='*.conf' --include='*.ini' --include='*.cfg' --include='*.yml' --include='*.yaml' --include='*.properties' --include='*.env' 2>/dev/null | grep -vE ':[[:space:]]*#' | head -20",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_pw_min_len",
+        category: "security",
+        level: "warning",
+        title: "未配置密码最小长度",
+        desc: "login.defs 的 PASS_MIN_LEN 与 pam_pwquality 的 minlen 均未配置 ≥8，短口令易被暴破。",
+        command: "{ awk '$1==\"PASS_MIN_LEN\" {v=$2+0} END {exit !(v>=8)}' /etc/login.defs 2>/dev/null || grep -rqE 'pam_pwquality\\.so.*minlen=([89]|[1-9][0-9])([^0-9]|$)' /etc/pam.d/ 2>/dev/null; } || echo '未配置密码最小长度≥8（login.defs PASS_MIN_LEN 或 pam_pwquality minlen）'",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_pw_complexity",
+        category: "security",
+        level: "warning",
+        title: "未启用密码复杂度模块",
+        desc: "PAM 未加载 pam_pwquality/pam_cracklib，无法强制口令包含大小写、数字、特殊字符。",
+        command: "grep -rqE 'pam_pwquality\\.so|pam_cracklib\\.so' /etc/pam.d/ 2>/dev/null || echo 'PAM 未启用密码复杂度模块 pam_pwquality/pam_cracklib'",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_weak_hash",
+        category: "security",
+        level: "warning",
+        title: "账户使用弱口令哈希算法",
+        desc: "/etc/shadow 中存在 MD5($1$) 或 DES（13 位无前缀）哈希的口令，可被快速离线破解，建议迁移至 yescrypt/sha512。",
+        command: "awk -F: '$2 ~ /^\\$1\\$/ || ($2 !~ /^[!*\\$]/ && length($2)==13) {print $1}' /etc/shadow 2>/dev/null | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_no_lockout",
+        category: "security",
+        level: "warning",
+        title: "未配置登录失败锁定策略",
+        desc: "PAM 未配置 pam_faillock/pam_tally2，口令暴破无锁定保护，建议 deny=5 unlock_time=600。",
+        command: "grep -rqE 'pam_faillock\\.so|pam_tally2?\\.so' /etc/pam.d/ 2>/dev/null || echo 'PAM 未配置登录失败锁定（pam_faillock/pam_tally2，建议 deny=5 unlock_time=600）'",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_keyfile_perms",
+        category: "security",
+        level: "critical",
+        title: "关键文件权限过宽",
+        desc: "/etc/shadow、/etc/gshadow 其他用户有任何权限（哈希可读即可离线暴破），或 shadow/gshadow/sudoers 组可写。",
+        command: "{ find /etc/shadow /etc/gshadow -perm /007 2>/dev/null; find /etc/shadow /etc/gshadow /etc/sudoers -perm -g+w 2>/dev/null; } | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_tmp_mount_opts",
+        category: "security",
+        level: "warning",
+        title: "临时目录缺少安全挂载选项",
+        desc: "/tmp、/dev/shm 挂载缺少 nosuid/nodev/noexec，攻击者可利用其落地提权程序（未单独挂载的目录跳过）。",
+        command: "for m in /tmp /dev/shm; do opts=$(awk -v m=\"$m\" '$2==m {print $4}' /proc/mounts); [ -z \"$opts\" ] && continue; miss=\"\"; echo \",$opts,\" | grep -q ',nosuid,' || miss=\"$miss nosuid\"; echo \",$opts,\" | grep -q ',nodev,' || miss=\"$miss nodev\"; echo \",$opts,\" | grep -q ',noexec,' || miss=\"$miss noexec\"; [ -n \"$miss\" ] && echo \"$m 缺少挂载选项:$miss\"; done",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_auditd_off",
+        category: "security",
+        level: "warning",
+        title: "auditd 审计未运行或无规则",
+        desc: "auditd 未安装/未运行或未加载任何审计规则，安全事件（提权、文件篡改、登录）无法追溯。",
+        command: "{ pidof auditd >/dev/null 2>&1 || systemctl is-active auditd 2>/dev/null | grep -q '^active'; } && auditctl -l 2>/dev/null | grep -q . || echo 'auditd 未安装/未运行或未加载任何审计规则'",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_insecure_services",
+        category: "security",
+        level: "warning",
+        title: "明文不安全服务监听",
+        desc: "FTP(21)/rlogin(513)/rsh(514) 等明文协议端口处于监听状态，口令与数据可被嗅探（Telnet 由单独规则覆盖）。",
+        command: "ss -tln 2>/dev/null | awk '$4 ~ /:(21|513|514)$/ {print}' | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_hidden_process",
+        category: "security",
+        level: "critical",
+        title: "检测到疑似隐藏进程",
+        desc: "/proc 中存在 ps 不可见的 PID，典型的 rootkit 进程隐藏特征，需立即人工排查。",
+        command: "for p in /proc/[0-9]*; do pid=${p#/proc/}; ps -p \"$pid\" >/dev/null 2>&1 || echo \"pid=$pid 在 ps 中不可见，疑似隐藏进程\"; done | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_pending_security_updates",
+        category: "security",
+        level: "warning",
+        title: "存在未安装的安全更新补丁",
+        desc: "检出待安装的安全更新（含 CVE 修复），长期不打补丁存在已知漏洞暴露面；RHEL 系用 yum/dnf updateinfo，Debian/Ubuntu 用 apt 可升级列表中的 -security 源。",
+        command: "{ command -v dnf >/dev/null 2>&1 && dnf updateinfo list security 2>/dev/null | grep -E '^[A-Z]+SA-[0-9]'; ! command -v dnf >/dev/null 2>&1 && command -v yum >/dev/null 2>&1 && yum updateinfo list security 2>/dev/null | grep -E '^[A-Z]+SA-[0-9]'; command -v apt >/dev/null 2>&1 && apt list --upgradable 2>/dev/null | grep -iE '[-/]security'; } | head -20",
+        heavy: false,
+    },
+    ScanRule {
+        id: "sec_inactive_accounts",
+        category: "security",
+        level: "info",
+        title: "存在从未登录的可登录账户",
+        desc: "UID≥1000 且 shell 可登录的账户从未登录过，可能是遗留/多余账户，建议禁用或删除。",
+        command: "awk -F: '$3>=1000 && $3<65534 && $7 ~ /sh$/ {print $1}' /etc/passwd 2>/dev/null | while read u; do lastlog -u \"$u\" 2>/dev/null | grep -q 'Never' && echo \"$u 可登录但从未登录\"; done | head -20",
+        heavy: false,
+    },
     // ─── fault ───────────────────────────────────────────────
     ScanRule {
         id: "fault_inode_exhaust",
@@ -319,6 +512,15 @@ static BUILTIN_RULES: [ScanRule; 34] = [
         heavy: false,
     },
     ScanRule {
+        id: "anomaly_proc_fd_leak",
+        category: "anomaly",
+        level: "warning",
+        title: "进程句柄数接近上限（疑似句柄泄漏）",
+        desc: "单进程打开的文件句柄数超过其 soft limit 的 80%，疑似句柄泄漏，耗尽后该进程无法打开新文件与连接。",
+        command: "for p in /proc/[0-9]*; do n=$(ls \"$p/fd\" 2>/dev/null | wc -l); s=$(awk '/^Max open files/{print $4}' \"$p/limits\" 2>/dev/null); case \"$s\" in ''|*[!0-9]*) continue;; esac; [ \"$n\" -gt 0 ] && awk -v n=\"$n\" -v s=\"$s\" -v pid=\"${p#/proc/}\" -v c=\"$(cat \"$p/comm\" 2>/dev/null)\" 'BEGIN{if(s>0 && n/s>0.8) print \"pid=\"pid\" comm=\"c\" fd=\"n\"/\"s}'; done | head -20",
+        heavy: false,
+    },
+    ScanRule {
         id: "anomaly_time_wait_pileup",
         category: "anomaly",
         level: "warning",
@@ -372,6 +574,15 @@ static BUILTIN_RULES: [ScanRule; 34] = [
         command: "ps -eo args 2>/dev/null | grep -iE 'xmrig|minerd|kdevtmpfsi|kinsing|watchbog' | grep -v grep | head -10",
         heavy: false,
     },
+    ScanRule {
+        id: "anomaly_high_cpu_process",
+        category: "anomaly",
+        level: "warning",
+        title: "单进程 CPU 占用异常",
+        desc: "存在 CPU 占用超过 90% 的进程，可能是失控任务或挖矿等恶意程序，需核对进程身份。",
+        command: "ps -eo pcpu,comm --sort=-pcpu 2>/dev/null | awk 'NR>1 && $1+0 > 90 {print}' | head -5",
+        heavy: false,
+    },
     // ─── 重规则（默认禁用，可在规则管理中手动开启）─────────────
     ScanRule {
         id: "heavy_large_files",
@@ -380,15 +591,6 @@ static BUILTIN_RULES: [ScanRule; 34] = [
         title: "全盘扫描大文件（>2GB）",
         desc: "全盘遍历查找超过 2GB 的文件，可能为失控的日志、转储或备份文件；扫描开销大，默认禁用。",
         command: "find / -xdev -type f -size +2G 2>/dev/null | head -20",
-        heavy: true,
-    },
-    ScanRule {
-        id: "heavy_pkg_integrity",
-        category: "security",
-        level: "info",
-        title: "软件包完整性校验",
-        desc: "rpm -Va / dpkg -V 校验已安装软件包文件是否被篡改；全量校验耗时长，默认禁用。",
-        command: "{ command -v rpm >/dev/null 2>&1 && rpm -Va 2>/dev/null | head -30; command -v dpkg >/dev/null 2>&1 && dpkg -V 2>/dev/null | head -30; }",
         heavy: true,
     },
 ];
@@ -400,7 +602,7 @@ mod tests {
     #[test]
     fn test_builtin_rules_basic() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 34);
+        assert_eq!(rules.len(), 56);
         // id 唯一且只含安全字符（供 @@RULE_<id>@@ 标记拼接）
         let mut ids: Vec<&str> = rules.iter().map(|r| r.id).collect();
         ids.sort_unstable();
@@ -425,7 +627,7 @@ mod tests {
     fn test_heavy_rules() {
         let rules = builtin_rules();
         let heavy: Vec<&str> = rules.iter().filter(|r| r.heavy).map(|r| r.id).collect();
-        assert_eq!(heavy, ["heavy_large_files", "heavy_pkg_integrity"]);
+        assert_eq!(heavy, ["heavy_large_files"]);
         // 轻规则远多于重规则
         assert!(rules.iter().filter(|r| !r.heavy).count() >= 30);
     }

@@ -351,6 +351,14 @@ pub struct OpsServerMetricPo {
     pub disk: f64,
     pub net_in: f64,
     pub net_out: f64,
+    /// 磁盘读速率（KB/s）
+    pub disk_read: f64,
+    /// 磁盘写速率（KB/s）
+    pub disk_write: f64,
+    /// 网络延迟（ms，ping 目标均值，不可用时为 0）
+    pub net_latency: f64,
+    /// 网络丢包率（%，不可用/全丢为 100）
+    pub net_loss: f64,
     pub load_avg: String,
     pub create_time: Option<String>,
 }
@@ -387,8 +395,6 @@ pub struct OpsChatSessionPo {
     pub server_ids: String,
     /// 是否已归档（列表默认隐藏，双击归档/恢复）
     pub archived: bool,
-    /// 是否收藏（收藏会话置顶）
-    pub is_favorite: bool,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
@@ -598,6 +604,8 @@ pub struct OpsScanTaskPo {
     /// 启用的规则 id 列表（逗号分隔，空串 = 全部内置规则）
     pub rule_ids: String,
     pub interval_secs: i64,
+    /// 每日定点执行时刻（HH:MM，本地时区；None = 按 interval_secs 周期执行）
+    pub daily_time: Option<String>,
     pub enabled: i64,
     pub last_run_at: Option<String>,
     /// 最近一次执行结果：ok / partial

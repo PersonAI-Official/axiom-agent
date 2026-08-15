@@ -24,7 +24,7 @@ function uid(prefix = 'mock'): string {
 /** 自动扫描：内置规则目录（覆盖 fault / anomaly / security 三类；heavy 规则默认禁用） */
 const mockScanRules = [
     { id: 'rule-f01', category: 'fault', level: 'critical', title: '进程崩溃未拉起', description: '检测关键进程崩溃后未被守护进程拉起', heavy: false, enabled: true },
-    { id: 'rule-f02', category: 'fault', level: 'warning', title: '文件句柄耗尽', description: '遍历 /proc 统计各进程打开文件句柄数，接近 ulimit 上限时报告', heavy: true, enabled: false },
+    { id: 'anomaly_proc_fd_leak', category: 'anomaly', level: 'warning', title: '进程句柄数接近上限（疑似句柄泄漏）', description: '单进程打开的文件句柄数超过其 soft limit 的 80%，疑似句柄泄漏，耗尽后该进程无法打开新文件与连接。', heavy: false, enabled: true },
     { id: 'rule-a01', category: 'anomaly', level: 'warning', title: 'CPU 使用率异常波动', description: 'CPU 使用率较基线突增超过 50%', heavy: false, enabled: true },
     { id: 'rule-a02', category: 'anomaly', level: 'info', title: '磁盘空间增长过快', description: '磁盘占用日增长率超过 5%', heavy: false, enabled: true },
     { id: 'rule-a03', category: 'anomaly', level: 'critical', title: '内存泄漏嫌疑', description: '内存使用率连续 24 小时单调上升', heavy: true, enabled: false },
@@ -40,12 +40,50 @@ const mockScanTasks: Array<{
     serverScope: string
     ruleIds: string[]
     intervalSecs: number
+    dailyTime?: string | null
     enabled: boolean
     lastRunAt?: string
     lastStatus?: string
     createTime?: string
     updateTime?: string
 }> = [
+    {
+        id: 'default-danger-scan-high',
+        name: '默认高等危险扫描（每日 02:00）',
+        serverScope: 'all',
+        ruleIds: ['rule-s01'],
+        intervalSecs: 86400,
+        dailyTime: '02:00',
+        enabled: true,
+        lastRunAt: mockUtcTime(Date.now() - 3600_000 * 5),
+        lastStatus: 'success',
+        createTime: mockUtcTime(Date.now() - 86400_000 * 7),
+        updateTime: mockUtcTime(Date.now() - 3600_000 * 5),
+    },
+    {
+        id: 'default-danger-scan-medium',
+        name: '默认中等危险扫描（每 8 小时）',
+        serverScope: 'all',
+        ruleIds: ['rule-s02', 'rule-s03', 'anomaly_proc_fd_leak'],
+        intervalSecs: 28800,
+        enabled: true,
+        lastRunAt: mockUtcTime(Date.now() - 3600_000 * 6),
+        lastStatus: 'success',
+        createTime: mockUtcTime(Date.now() - 86400_000 * 7),
+        updateTime: mockUtcTime(Date.now() - 3600_000 * 6),
+    },
+    {
+        id: 'default-danger-scan-low',
+        name: '默认初等危险扫描（每 3 分钟）',
+        serverScope: 'all',
+        ruleIds: ['rule-a02'],
+        intervalSecs: 180,
+        enabled: true,
+        lastRunAt: mockUtcTime(Date.now() - 600_000),
+        lastStatus: 'success',
+        createTime: mockUtcTime(Date.now() - 86400_000 * 7),
+        updateTime: mockUtcTime(Date.now() - 600_000),
+    },
     {
         id: 'task-01',
         name: '每日安全基线扫描',
@@ -82,7 +120,7 @@ const mockFindings = [
     { id: 'find-06', serverId: 'srv-03', taskId: 'task-01', ruleId: 'rule-s03', category: 'security', level: 'info', title: '密码最小长度为 6', detail: '策略要求不低于 8', status: 'open', firstSeen: mockUtcTime(Date.now() - 86400_000 * 4), lastSeen: mockUtcTime(Date.now() - 86400_000) },
     { id: 'find-07', serverId: 'srv-01', taskId: 'task-02', ruleId: 'rule-a03', category: 'anomaly', level: 'critical', title: '内存使用率连续 24h 单调上升', detail: '从 41% 升至 78%，疑似泄漏', status: 'resolved', firstSeen: mockUtcTime(Date.now() - 86400_000 * 3), lastSeen: mockUtcTime(Date.now() - 86400_000 * 2), resolvedAt: mockUtcTime(Date.now() - 86400_000) },
     { id: 'find-08', serverId: 'srv-02', taskId: 'task-01', ruleId: 'rule-s01', category: 'security', level: 'critical', title: '异常 SSH 登录：45.142.120.9', detail: '非常用来源 IP', status: 'ignored', firstSeen: mockUtcTime(Date.now() - 86400_000 * 8), lastSeen: mockUtcTime(Date.now() - 86400_000 * 5) },
-    { id: 'find-09', serverId: 'srv-03', taskId: 'task-02', ruleId: 'rule-f02', category: 'fault', level: 'warning', title: '文件句柄使用达上限 92%', detail: 'pid 1234: 948/1024', status: 'open', firstSeen: mockUtcTime(Date.now() - 5400_000), lastSeen: mockUtcTime(Date.now() - 900_000) },
+    { id: 'find-09', serverId: 'srv-03', taskId: 'task-02', ruleId: 'anomaly_proc_fd_leak', category: 'anomaly', level: 'warning', title: '进程句柄数接近上限（疑似句柄泄漏）', detail: 'pid=1234 comm=java fd=942/1024', status: 'open', firstSeen: mockUtcTime(Date.now() - 5400_000), lastSeen: mockUtcTime(Date.now() - 900_000) },
 ]
 
 /** ms 时间戳 → UTC "YYYY-MM-DD HH:MM:SS"（与后端 createTime 格式一致） */
@@ -208,6 +246,10 @@ export async function handleMockCommand<T = unknown>(
                 disk: 62,
                 netIn: Math.round(15 + Math.sin(i / 1.5) * 22),
                 netOut: Math.round(10 + Math.cos(i / 2) * 8),
+                diskRead: Math.round(120 + Math.sin(i / 2) * 80),
+                diskWrite: Math.round(60 + Math.cos(i / 2.5) * 40),
+                netLatency: Math.round((20 + Math.sin(i / 3) * 6) * 10) / 10,
+                netLoss: 0,
                 loadAvg: '0.42, 0.58, 0.71',
                 createTime: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`,
             }
@@ -247,7 +289,6 @@ export async function handleMockCommand<T = unknown>(
             title: '新会话',
             serverIds: [],
             archived: (args?.archived as boolean) ?? false,
-            isFavorite: false,
         } as unknown as T)
     case 'ops_chat_session_bind_servers':
         return delay({
@@ -257,8 +298,6 @@ export async function handleMockCommand<T = unknown>(
         } as unknown as T)
     case 'ops_chat_session_search':
         return delay([] as unknown as T)
-    case 'ops_session_set_favorite':
-        return delay(true as unknown as T)
     case 'ops_chat_session_export':
         return delay('# 新会话\n\n> 消息记录请于应用内查看\n' as unknown as T)
     case 'ops_chat_send':

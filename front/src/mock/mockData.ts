@@ -27,7 +27,6 @@ export const mockConfigList = [
     { id: '28', configKey: 'agentInitialized', configValue: 'false' },
     { id: '29', configKey: 'opsInspectionEnabled', configValue: 'true' },
     { id: '30', configKey: 'opsInspectionTimeoutMin', configValue: '30' },
-    { id: '31', configKey: 'opsInspectionAutoAlert', configValue: 'true' },
     { id: '32', configKey: 'opsAlertCpuThreshold', configValue: '90' },
     { id: '33', configKey: 'opsAlertMemoryThreshold', configValue: '85' },
     { id: '34', configKey: 'opsAlertDiskThreshold', configValue: '85' },

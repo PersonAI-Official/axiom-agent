@@ -175,6 +175,15 @@ impl OpsServerHandler for TauriOpsServerHandler {
             });
         }
 
+        // 新服务器接入：确保默认三级危险扫描任务存在，并在 5 分钟后触发一次全量危险扫描
+        //（on_server_added 内部 tokio::spawn，需经 block_on_async 进入运行时上下文）
+        if let Some(engine) = self.deps.scan_engine() {
+            let sid = server_id.clone();
+            block_on_async(async move {
+                engine.on_server_added(sid);
+            });
+        }
+
         self.deps.write_audit(OpsAuditEntry {
             session_id: None,
             server_id: server_id.clone(),

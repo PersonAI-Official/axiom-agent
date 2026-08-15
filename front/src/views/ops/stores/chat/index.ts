@@ -21,7 +21,6 @@ import {
     toggleArchive as sessionToggleArchive,
     bindServers as sessionBindServers,
     searchSessions as sessionSearchSessions,
-    setFavorite as sessionSetFavorite,
     exportSession as sessionExportSession,
     loadMoreSubAgents as sessionLoadMoreSubAgents,
 } from './session'
@@ -48,7 +47,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         )
     })
 
-    /** 会话历史列表：归档默认隐藏，关键词按标题过滤，收藏置顶 */
+    /** 会话历史列表：归档默认隐藏，关键词按标题过滤，按更新时间倒序 */
     const visibleSessions = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
         return sessions.value
@@ -57,14 +56,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 if (kw && !s.title.toLowerCase().includes(kw)) return false
                 return true
             })
-            .sort((a, b) => {
-                // 收藏置顶
-                const fa = a.isFavorite ? 1 : 0
-                const fb = b.isFavorite ? 1 : 0
-                if (fa !== fb) return fb - fa
-                // 其次按更新时间倒序
-                return b.updatedAt - a.updatedAt
-            })
+            .sort((a, b) => b.updatedAt - a.updatedAt)
     })
 
     let initPromise: Promise<void> | null = null
@@ -420,10 +412,6 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return sessionSearchSessions(kw, sessionDeps)
     }
 
-    async function setFavorite(id: string, isFavorite: boolean) {
-        return sessionSetFavorite(id, isFavorite, sessionDeps)
-    }
-
     async function exportSession(id: string) {
         return sessionExportSession(id, sessionDeps)
     }
@@ -561,7 +549,6 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         removeSession,
         toggleArchive,
         bindServers,
-        setFavorite,
         exportSession,
         loadHistory,
         subAgentMore,

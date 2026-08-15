@@ -220,6 +220,14 @@ pub struct OpsMetricSampleVo {
     pub net_in_kbps: Option<f64>,
     /// 网络出向速率（KB/s）
     pub net_out_kbps: Option<f64>,
+    /// 磁盘读速率（KB/s）
+    pub disk_read_kbps: Option<f64>,
+    /// 磁盘写速率（KB/s）
+    pub disk_write_kbps: Option<f64>,
+    /// 网络延迟（ms，ping 目标均值）
+    pub net_latency_ms: Option<f64>,
+    /// 网络丢包率（%）
+    pub net_loss_percent: Option<f64>,
 }
 
 /// 集群总览 VO

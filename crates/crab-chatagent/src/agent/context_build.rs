@@ -383,6 +383,8 @@ impl ChatAgent {
         .with_embedding_provider(self.embedding_provider.clone())
         .with_bound_servers_prompt(self.bound_servers_prompt.clone())
         .with_sub_agent_handler(Some(self.handler_context.sub_agent_handler_arc()))
+        // askUser 未注册（无人值守自动化流程）时提示词不添加相关描述
+        .with_ask_user_enabled(self.tool_map.contains_key("askUser"))
         .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));
 
         handler.build_system_prompt(&short_term_memory, question)

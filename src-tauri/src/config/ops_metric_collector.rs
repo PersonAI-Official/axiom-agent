@@ -4,11 +4,14 @@
 //! 修改后即时生效无需重启），
 //! 对 `status != 'offline'` 的服务器并发采样（信号量上限 8），一次 SSH exec 顺序执行
 //! 全部只读采样命令（`@@XXX@@` 标记分段），解析文本后写入 `ops_server_metric`。
+//! 采集维度：CPU/内存/磁盘使用率、网络入出速率（/proc/net/dev 差值）、磁盘读写速率
+//! （/proc/diskstats 扇区差值）、网络延迟与丢包（ping `opsNetPingTarget`，默认 223.5.5.5）、
+//! loadavg。
 //!
 //! 阈值告警（§4.2 表）：CPU ≥90 critical、内存 ≥85 critical、磁盘 ≥85 warning；
 //! 同服务器同指标已有未恢复告警时只 touch 刷 `update_time`，指标回落自动 resolve。
 //! 连续 3 次采样失败 → `status = 'offline'` + critical「主机失联」告警；恢复连通自动恢复。
-//! 「新插入」告警触发 OpsAlertAnalyzer 自动排查（§4.3，touch 刷新旧告警不触发）。
+//! 新插入告警 analyze_status=pending，由 OpsAlertAnalyzer 每 5 分钟轮询触发自动排查（§4.3）。
 //!
 //! 服务/容器监控：同次 SSH exec 附带采集 systemd 服务（running/failed）与
 //! docker / podman 容器（`ps -a`），与 `ops_server_service` 基线对比（install_type 区分
@@ -30,7 +33,6 @@ use crab_storage::{
 use tokio::sync::{Mutex, Semaphore};
 
 use super::notify::NotifyDispatcher;
-use super::ops_alert_analyzer::OpsAlertAnalyzer;
 use super::ssh_connection_pool::SshConnectionPool;
 
 /// 默认采集间隔（秒）
@@ -53,18 +55,32 @@ const FLAP_WINDOW_MIN: i64 = 10;
 const FLAP_COUNT: u32 = 4;
 
 /// 采样命令：一次 exec 顺序执行，@@标记@@ 分段
-/// SVC/DOCKER/PODMAN 段放在 LOAD 前：无 systemd/docker/podman 的主机对应命令失败
+/// SVC/DOCKER/PODMAN/PING 段放在 LOAD 前：无 systemd/docker/podman/ping 的主机对应命令失败
 /// 也不影响整体 exit_code（由最后的 cat /proc/loadavg 决定）
+/// PING 目标由 `system_config` 的 `opsNetPingTarget` 配置（默认 223.5.5.5），
+/// 由 `build_collect_command` 在运行时拼接（目标仅允许字母数字与 `.-:` 字符，防注入）
 const COLLECT_COMMAND: &str = concat!(
     "echo '@@CPU@@'; top -bn1 | grep 'Cpu(s)'; ",
     "echo '@@MEM@@'; free -m; ",
     "echo '@@DISK@@'; df -h /; ",
     "echo '@@NET@@'; cat /proc/net/dev; ",
+    "echo '@@DISKIO@@'; cat /proc/diskstats; ",
     "echo '@@SVC@@'; (systemctl list-units --type=service --state=running,failed --no-legend --no-pager --plain 2>/dev/null || echo '__NO_SYSTEMD__'); ",
     "echo '@@DOCKER@@'; (docker ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null || echo '__NO_DOCKER__'); ",
     "echo '@@PODMAN@@'; (podman ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null || echo '__NO_PODMAN__'); ",
-    "echo '@@LOAD@@'; cat /proc/loadavg",
 );
+
+/// 默认 ping 目标（阿里 DNS，国内可达性好）
+const DEFAULT_PING_TARGET: &str = "223.5.5.5";
+
+/// 拼接完整采样命令：固定段 + ping 段 + 末尾 loadavg（决定 exit_code）
+fn build_collect_command(ping_target: &str) -> String {
+    format!(
+        "{COLLECT_COMMAND}\
+         echo '@@PING@@'; (ping -c 3 -W 2 {ping_target} 2>/dev/null | tail -n 2 || echo '__NO_PING__'); \
+         echo '@@LOAD@@'; cat /proc/loadavg"
+    )
+}
 
 /// 一次采样的解析结果
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +90,14 @@ pub struct MetricSample {
     pub disk: f64,
     pub net_in: f64,
     pub net_out: f64,
+    /// 磁盘读速率 KB/s（与上次采样差值计算，首次为 0）
+    pub disk_read: f64,
+    /// 磁盘写速率 KB/s（与上次采样差值计算，首次为 0）
+    pub disk_write: f64,
+    /// 网络延迟 ms（ping 目标均值；ping 不可用/全丢包为 0）
+    pub net_latency: f64,
+    /// 网络丢包率 %（ping 不可用/全丢包为 100）
+    pub net_loss: f64,
     pub load_avg: String,
 }
 
@@ -94,12 +118,12 @@ pub struct OpsMetricCollector {
     ops_alert_mapper: Arc<dyn OpsAlertMapper>,
     ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
     system_config_mapper: Arc<dyn SystemConfigMapper>,
-    /// 告警联动排查器（§4.3）：新插入告警时 tokio::spawn 触发，不阻塞采集循环
-    ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
     /// 单台连续采样失败计数
     fail_counts: Mutex<HashMap<String, u32>>,
     /// 上次网络计数（server_id -> (rx_bytes, tx_bytes, 采样时刻)），用于差值算速率
     prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
+    /// 上次磁盘计数（server_id -> (读扇区数, 写扇区数, 采样时刻)），用于差值算读写速率
+    prev_disk: Mutex<HashMap<String, (u64, u64, Instant)>>,
     /// 服务状态变更时间戳（"serverId:service" -> 窗口内变更时刻），用于频繁变更（flapping）判定
     service_transitions: Mutex<HashMap<String, Vec<Instant>>>,
     /// 通知调度器（延迟注入：app_state 构造 notify_dispatcher 后回填）
@@ -114,7 +138,6 @@ impl OpsMetricCollector {
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
-        ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
     ) -> Self {
         Self {
             ssh_connection_pool,
@@ -123,9 +146,9 @@ impl OpsMetricCollector {
             ops_alert_mapper,
             ops_server_service_mapper,
             system_config_mapper,
-            ops_alert_analyzer,
             fail_counts: Mutex::new(HashMap::new()),
             prev_net: Mutex::new(HashMap::new()),
+            prev_disk: Mutex::new(HashMap::new()),
             service_transitions: Mutex::new(HashMap::new()),
             notify_dispatcher: std::sync::Mutex::new(None),
         }
@@ -206,17 +229,6 @@ impl OpsMetricCollector {
         (window_min, count)
     }
 
-    async fn read_auto_analyze_enabled(&self) -> bool {
-        self.system_config_mapper
-            .select_by_key("opsInspectionAutoAlert")
-            .await
-            .ok()
-            .flatten()
-            .and_then(|po| po.config_value)
-            .map(|v| v.trim().eq_ignore_ascii_case("true"))
-            .unwrap_or(true)
-    }
-
     async fn read_u64_config(&self, key: &str, min: u64, max: u64, default: u64) -> u64 {
         self.system_config_mapper
             .select_by_key(key)
@@ -263,6 +275,24 @@ impl OpsMetricCollector {
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|&v| v >= min && v <= max)
             .unwrap_or(default)
+    }
+
+    /// 读取 ping 目标配置（`opsNetPingTarget`），仅允许字母数字与 `.-:` 字符，防命令注入
+    async fn read_ping_target(&self) -> String {
+        self.system_config_mapper
+            .select_by_key("opsNetPingTarget")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .map(|v| v.trim().to_string())
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 64
+                    && v.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+            })
+            .unwrap_or_else(|| DEFAULT_PING_TARGET.to_string())
     }
 
     /// 采集全部非离线服务器（信号量限流 8 并发）；
@@ -330,7 +360,6 @@ impl OpsMetricCollector {
     async fn collect_targets(self: &Arc<Self>, targets: Vec<OpsServerPo>) {
         let (cpu_threshold, memory_threshold, disk_threshold, max_fail_count, retention_hours) =
             self.read_thresholds().await;
-        let auto_analyze = self.read_auto_analyze_enabled().await;
         let flap_config = self.read_flap_config().await;
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
@@ -346,14 +375,13 @@ impl OpsMetricCollector {
                         memory_threshold,
                         disk_threshold,
                         retention_hours,
-                        auto_analyze,
                         flap_config,
                     )
                     .await
                 {
                     tracing::warn!(server_id = %server.id, error = %e, "[ops] 采样失败");
                     collector
-                        .on_collect_failure(&server.id, max_fail_count, auto_analyze)
+                        .on_collect_failure(&server.id, max_fail_count)
                         .await;
                 }
             }));
@@ -371,12 +399,12 @@ impl OpsMetricCollector {
         memory_threshold: f64,
         disk_threshold: f64,
         retention_hours: i64,
-        auto_analyze: bool,
         flap_config: (i64, u32),
     ) -> Result<(), String> {
+        let ping_target = self.read_ping_target().await;
         let result = self
             .ssh_connection_pool
-            .exec(&server.id, COLLECT_COMMAND, None)
+            .exec(&server.id, &build_collect_command(&ping_target), None)
             .await?;
         if result.exit_code != 0 {
             return Err(format!("采样命令执行失败 (exit={}): {}", result.exit_code, result.stderr));
@@ -398,6 +426,22 @@ impl OpsMetricCollector {
             }
         }
 
+        // 磁盘读写速率：/proc/diskstats 扇区计数差值 * 512 / 距上次采样的实际秒数（首次记 0）
+        let (read_sectors, write_sectors) = sum_diskstats(&result.stdout);
+        {
+            let mut prev = self.prev_disk.lock().await;
+            let now = Instant::now();
+            if let Some((prev_read, prev_write, prev_at)) =
+                prev.insert(server.id.clone(), (read_sectors, write_sectors, now))
+            {
+                let elapsed = prev_at.elapsed().as_secs_f64().max(1.0);
+                sample.disk_read =
+                    read_sectors.saturating_sub(prev_read) as f64 * 512.0 / 1024.0 / elapsed;
+                sample.disk_write =
+                    write_sectors.saturating_sub(prev_write) as f64 * 512.0 / 1024.0 / elapsed;
+            }
+        }
+
         // 落库 + 过期清理
         let po = OpsServerMetricPo {
             id: uuid::Uuid::new_v4().to_string(),
@@ -407,6 +451,10 @@ impl OpsMetricCollector {
             disk: sample.disk,
             net_in: sample.net_in,
             net_out: sample.net_out,
+            disk_read: sample.disk_read,
+            disk_write: sample.disk_write,
+            net_latency: sample.net_latency,
+            net_loss: sample.net_loss,
             load_avg: sample.load_avg,
             create_time: None,
         };
@@ -436,7 +484,6 @@ impl OpsMetricCollector {
             sample.cpu,
             cpu_threshold,
             "critical",
-            auto_analyze,
         )
         .await;
         self.check_threshold(
@@ -445,7 +492,6 @@ impl OpsMetricCollector {
             sample.memory,
             memory_threshold,
             "critical",
-            auto_analyze,
         )
         .await;
         self.check_threshold(
@@ -454,12 +500,11 @@ impl OpsMetricCollector {
             sample.disk,
             disk_threshold,
             "warning",
-            auto_analyze,
         )
         .await;
 
         // 服务状态监控：与基线对比，挂掉/异常/频繁变更触发告警
-        self.check_services(&server.id, &result.stdout, flap_config, auto_analyze)
+        self.check_services(&server.id, &result.stdout, flap_config)
             .await;
 
         // 状态流转：有未恢复告警 → warning，无 → online
@@ -492,7 +537,6 @@ impl OpsMetricCollector {
         value: f64,
         threshold: f64,
         level: &str,
-        auto_analyze: bool,
     ) {
         if value >= threshold {
             let touched = self
@@ -518,13 +562,6 @@ impl OpsMetricCollector {
                     tracing::warn!(server_id, error = %e, "[ops] 插入告警失败");
                 } else {
                     self.try_dispatch_alert(&alert.id, server_id, level, keyword, &alert.message);
-                    if auto_analyze {
-                        let analyzer = self.ops_alert_analyzer.clone();
-                        let alert_id = alert.id.clone();
-                        tokio::spawn(async move {
-                            analyzer.on_alert_created(alert_id).await;
-                        });
-                    }
                 }
             }
         } else if let Err(e) = self
@@ -548,7 +585,6 @@ impl OpsMetricCollector {
         server_id: &str,
         output: &str,
         flap_config: (i64, u32),
-        auto_analyze: bool,
     ) {
         // 三类来源分别解析；某来源不可用时对应 install_type 的基线行不参与本轮对比
         let mut current: Vec<ObservedService> = Vec::new();
@@ -599,7 +635,7 @@ impl OpsMetricCollector {
                     {
                         tracing::warn!(server_id, error = %e, "[ops] 更新服务状态失败");
                     }
-                    self.record_transition(server_id, &keyword, flap_config, auto_analyze)
+                    self.record_transition(server_id, &keyword, flap_config)
                         .await;
                     match item.status.as_str() {
                         "failed" => {
@@ -608,7 +644,6 @@ impl OpsMetricCollector {
                                 &keyword,
                                 "critical",
                                 format!("{keyword} 状态异常：failed（此前为 {}）", svc.status),
-                                auto_analyze,
                             )
                             .await;
                         }
@@ -618,7 +653,6 @@ impl OpsMetricCollector {
                                 &keyword,
                                 "critical",
                                 format!("{keyword} 已停止（{}）", item.status_text),
-                                auto_analyze,
                             )
                             .await;
                         }
@@ -654,14 +688,13 @@ impl OpsMetricCollector {
                         {
                             tracing::warn!(server_id, error = %e, "[ops] 更新服务状态失败");
                         }
-                        self.record_transition(server_id, &keyword, flap_config, auto_analyze)
+                        self.record_transition(server_id, &keyword, flap_config)
                             .await;
                         self.raise_service_alert(
                             server_id,
                             &keyword,
                             "critical",
                             format!("{keyword} 已停止（此前为 running，当前已消失）"),
-                            auto_analyze,
                         )
                         .await;
                     }
@@ -716,7 +749,6 @@ impl OpsMetricCollector {
         server_id: &str,
         keyword: &str,
         flap_config: (i64, u32),
-        auto_analyze: bool,
     ) {
         let (window_min, flap_count) = flap_config;
         let key = format!("{server_id}:{keyword}");
@@ -734,21 +766,19 @@ impl OpsMetricCollector {
                 keyword,
                 "warning",
                 format!("{keyword} 状态频繁变更（{window_min} 分钟内变更 {count} 次）"),
-                auto_analyze,
             )
             .await;
         }
     }
 
     /// 服务/容器告警：同关键字已有未恢复告警只 touch，否则插入（analyze_status=pending）
-    /// 并触发通知与 §4.3 联动排查
+    /// 并触发通知；§4.3 联动排查由 OpsAlertAnalyzer 轮询拾取
     async fn raise_service_alert(
         &self,
         server_id: &str,
         keyword: &str,
         level: &str,
         message: String,
-        auto_analyze: bool,
     ) {
         let touched = self
             .ops_alert_mapper
@@ -775,13 +805,6 @@ impl OpsMetricCollector {
             tracing::warn!(server_id, keyword, error = %e, "[ops] 插入服务告警失败");
         } else {
             self.try_dispatch_alert(&alert.id, server_id, level, keyword, &alert.message);
-            if auto_analyze {
-                let analyzer = self.ops_alert_analyzer.clone();
-                let alert_id = alert.id.clone();
-                tokio::spawn(async move {
-                    analyzer.on_alert_created(alert_id).await;
-                });
-            }
         }
     }
 
@@ -790,7 +813,6 @@ impl OpsMetricCollector {
         self: &Arc<Self>,
         server_id: &str,
         max_fail_count: u32,
-        auto_analyze: bool,
     ) {
         let count = {
             let mut fail_counts = self.fail_counts.lock().await;
@@ -832,13 +854,6 @@ impl OpsMetricCollector {
                 tracing::warn!(server_id, error = %e, "[ops] 插入失联告警失败");
             } else {
                 self.try_dispatch_alert(&alert.id, server_id, "critical", "主机失联", &alert.message);
-                if auto_analyze {
-                    let analyzer = self.ops_alert_analyzer.clone();
-                    let alert_id = alert.id.clone();
-                    tokio::spawn(async move {
-                        analyzer.on_alert_created(alert_id).await;
-                    });
-                }
             }
         }
     }
@@ -850,6 +865,10 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
     let cpu = sections.get("CPU").and_then(|s| parse_cpu(s))?;
     let memory = sections.get("MEM").and_then(|s| parse_memory(s))?;
     let disk = sections.get("DISK").and_then(|s| parse_disk(s))?;
+    let (net_latency, net_loss) = sections
+        .get("PING")
+        .map(|s| parse_ping(s))
+        .unwrap_or((0.0, 100.0));
     let load_avg = sections
         .get("LOAD")
         .map(|s| parse_loadavg(s))
@@ -860,6 +879,10 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         disk,
         net_in: 0.0,
         net_out: 0.0,
+        disk_read: 0.0,
+        disk_write: 0.0,
+        net_latency,
+        net_loss,
         load_avg,
     })
 }
@@ -1044,7 +1067,80 @@ fn sum_net_dev(output: &str) -> (u64, u64) {
     (rx_total, tx_total)
 }
 
-/// 解析 `/proc/loadavg` 前三个值
+/// 汇总 `/proc/diskstats` 整块磁盘（排除分区与 loop/ram/dm/sr 等虚拟设备）的读/写扇区数
+/// 每行格式：`major minor name reads reads_merged sectors_read time_read writes writes_merged sectors_written ...`
+fn sum_diskstats(output: &str) -> (u64, u64) {
+    let sections = split_sections(output);
+    let diskio = match sections.get("DISKIO") {
+        Some(s) => s.clone(),
+        None => output.to_string(),
+    };
+    let mut read_total = 0u64;
+    let mut write_total = 0u64;
+    for line in diskio.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 10 && is_whole_disk(cols[2]) {
+            read_total += cols[5].parse::<u64>().unwrap_or(0);
+            write_total += cols[9].parse::<u64>().unwrap_or(0);
+        }
+    }
+    (read_total, write_total)
+}
+
+/// 判断是否为整块磁盘设备（避免分区与虚拟设备重复计数）：
+/// 含 sdX / hdX / vdX / xvdX / nvmeXnY / mmcblkN，排除分区（sda1、nvme0n1p1）与 loop/ram/dm-/sr/md
+fn is_whole_disk(name: &str) -> bool {
+    if name.starts_with("nvme") || name.starts_with("mmcblk") {
+        // nvme0n1 整盘；nvme0n1p1 为分区
+        return !name.contains('p')
+            || !name[name.rfind('p').unwrap() + 1..]
+                .chars()
+                .all(|c| c.is_ascii_digit());
+    }
+    let prefixes = ["sd", "hd", "vd", "xvd"];
+    prefixes.iter().any(|p| {
+        name.starts_with(p)
+            && name[p.len()..]
+                .chars()
+                .all(|c| c.is_ascii_lowercase())
+            && !name[p.len()..].is_empty()
+    })
+}
+
+/// 解析 `ping -c 3 -W 2 <target> | tail -n 2` 输出，返回 (平均延迟 ms, 丢包率 %)
+/// 样例：
+/// `3 packets transmitted, 3 received, 0% packet loss, time 2003ms`
+/// `rtt min/avg/max/mdev = 0.412/0.487/0.530/0.042 ms`
+/// ping 不可用（`__NO_PING__`）或全丢包（无 rtt 行）→ (0.0, 100.0)
+fn parse_ping(output: &str) -> (f64, f64) {
+    if output.contains("__NO_PING__") {
+        return (0.0, 100.0);
+    }
+    let loss = output
+        .lines()
+        .find_map(|line| {
+            line.split(',')
+                .map(str::trim)
+                .find(|part| part.ends_with("% packet loss"))
+                .and_then(|part| {
+                    part.trim_end_matches("% packet loss")
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                })
+        })
+        .unwrap_or(100.0);
+    let latency = output
+        .lines()
+        .find(|line| line.contains("rtt") || line.contains("round-trip"))
+        .and_then(|line| line.split('=').nth(1))
+        .and_then(|v| v.split('/').nth(1))
+        .and_then(|avg| avg.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    (latency, loss)
+}
+
+
 /// 样例：`0.42 0.58 0.71 1/234 5678` → `0.42, 0.58, 0.71`
 fn parse_loadavg(output: &str) -> String {
     let cols: Vec<&str> = output.split_whitespace().collect();
@@ -1152,6 +1248,69 @@ mod tests {
         assert_eq!(tx, 1048576000 + 52428800);
         // 空输出
         assert_eq!(sum_net_dev(""), (0, 0));
+    }
+
+    const SAMPLE_DISKSTATS: &str = "\
+   8       0 sda 1000 0 20480 500 2000 0 40960 800 0 300 600 0 0 0 0\n\
+   8       1 sda1 900 0 18432 450 1800 0 36864 720 0 250 550 0 0 0 0\n\
+   7       0 loop0 100 0 200 10 0 0 0 0 0 10 10 0 0 0 0\n\
+ 259       0 nvme0n1 5000 0 102400 2000 8000 0 163840 3000 0 1000 1500 0 0 0 0\n\
+ 259       1 nvme0n1p1 4000 0 81920 1600 7000 0 143360 2500 0 900 1300 0 0 0 0\n";
+
+    const SAMPLE_PING_OK: &str = "\
+3 packets transmitted, 3 received, 0% packet loss, time 2003ms\n\
+rtt min/avg/max/mdev = 0.412/0.487/0.530/0.042 ms\n";
+
+    const SAMPLE_PING_LOSS: &str =
+        "3 packets transmitted, 0 received, 100% packet loss, time 2049ms\n";
+
+    #[test]
+    fn test_sum_diskstats() {
+        let output = format!("@@DISKIO@@\n{}\n@@LOAD@@\n0.42", SAMPLE_DISKSTATS);
+        // 仅整盘 sda + nvme0n1（分区与 loop 排除）
+        let (read, write) = sum_diskstats(&output);
+        assert_eq!(read, 20480 + 102400);
+        assert_eq!(write, 40960 + 163840);
+        assert_eq!(sum_diskstats(""), (0, 0));
+    }
+
+    #[test]
+    fn test_is_whole_disk() {
+        assert!(is_whole_disk("sda"));
+        assert!(is_whole_disk("vdb"));
+        assert!(is_whole_disk("xvda"));
+        assert!(is_whole_disk("nvme0n1"));
+        assert!(is_whole_disk("mmcblk0"));
+        assert!(!is_whole_disk("sda1"));
+        assert!(!is_whole_disk("nvme0n1p1"));
+        assert!(!is_whole_disk("mmcblk0p2"));
+        assert!(!is_whole_disk("loop0"));
+        assert!(!is_whole_disk("dm-0"));
+        assert!(!is_whole_disk("sr0"));
+    }
+
+    #[test]
+    fn test_parse_ping() {
+        let (latency, loss) = parse_ping(SAMPLE_PING_OK);
+        assert!((latency - 0.487).abs() < 0.001);
+        assert_eq!(loss, 0.0);
+        // 全丢包：无 rtt 行 → 延迟 0、丢包 100
+        assert_eq!(parse_ping(SAMPLE_PING_LOSS), (0.0, 100.0));
+        // ping 不可用
+        assert_eq!(parse_ping("__NO_PING__"), (0.0, 100.0));
+        // macOS/BSD 风格 round-trip 行
+        let bsd = "3 packets transmitted, 3 packets received, 0.0% packet loss\n\
+                   round-trip min/avg/max/stddev = 10.1/20.2/30.3/5.0 ms\n";
+        assert_eq!(parse_ping(bsd), (20.2, 0.0));
+    }
+
+    #[test]
+    fn test_build_collect_command_sanitized_target() {
+        let cmd = build_collect_command("223.5.5.5");
+        assert!(cmd.contains("@@PING@@"));
+        assert!(cmd.contains("ping -c 3 -W 2 223.5.5.5"));
+        // loadavg 仍由最后的 cat 决定 exit_code
+        assert!(cmd.trim_end().ends_with("cat /proc/loadavg"));
     }
 
     const SAMPLE_SYSTEMCTL: &str = "\

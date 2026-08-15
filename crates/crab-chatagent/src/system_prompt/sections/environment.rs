@@ -61,13 +61,19 @@ impl SystemPromptHandler {
         if !self.tool_allowed("updateAgentInfo") && !self.tool_allowed("updateSoulContent") {
             return None;
         }
-        Some(
+        // askUser 未注册（无人值守流程）时不提及向用户确认，改为回复中说明
+        let soul_confirm_clause = if self.ask_user_available() {
+            "修改前先用 askUser 与用户确认改动要点"
+        } else {
+            "修改前先在回复中说明改动要点"
+        };
+        Some(format!(
             r#"
 ## 智能体信息管理
-你可以用 updateAgentInfo 更新名称、描述，用 updateSoulContent 更新灵魂内容；更新后立即生效，新内容从下一轮对话起进入你的上下文并影响你的行为。灵魂内容是你的长期行为准则，修改前先用 askUser 与用户确认改动要点，不静默改写。
-            "#
-            .to_string(),
-        )
+你可以用 updateAgentInfo 更新名称、描述，用 updateSoulContent 更新灵魂内容；更新后立即生效，新内容从下一轮对话起进入你的上下文并影响你的行为。灵魂内容是你的长期行为准则，{}，不静默改写。
+            "#,
+            soul_confirm_clause
+        ))
     }
 
     pub(crate) fn build_multi_channel_communication_section(&self) -> Option<String> {

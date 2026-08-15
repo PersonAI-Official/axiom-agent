@@ -65,6 +65,9 @@ pub async fn ops_server_add(
         }
     });
 
+    // 新服务器接入：确保默认三级危险扫描任务存在，并在 5 分钟后触发一次全量危险扫描
+    state.ops_scan_engine.on_server_added(server_id.clone());
+
     // 返回前脱敏：凭证不下发前端
     po.credential = None;
     Ok(Res::ok(po))

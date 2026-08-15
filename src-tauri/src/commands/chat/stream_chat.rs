@@ -406,6 +406,10 @@ pub async fn build_chat_agent_only(
     // 定时巡检会话（operator='agent-cron'）只做远程服务端监控分析与指标采集，
     // 工具构建时剔除本机工具分类（脚本执行/本地文件读写）
     let cron_inspection = data.ops_handlers.current_operator() == "agent-cron";
+    // 告警联动排查（agent-auto）/ 告警分析处理（agent-report）为无人值守自动化流程：
+    // 全程无人工参与，禁用 askUser 交互工具（避免智能体暂停空等用户回答）
+    let operator = data.ops_handlers.current_operator();
+    let ask_user_disabled = operator == "agent-auto" || operator == "agent-report";
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
         workspace_id: workspace_id.to_string(),
@@ -439,6 +443,7 @@ pub async fn build_chat_agent_only(
         permission_map: permissions_map,
         tool_permissions,
         cron_inspection,
+        ask_user_disabled,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 
@@ -521,6 +526,8 @@ pub async fn build_chat_agent_only(
         .default_visible_tool_names(
             MAIN_AGENT_DEFAULT_VISIBLE_TOOLS
                 .iter()
+                // 无人值守流程 askUser 未注册，常驻可见清单同步剔除（避免解析时告警）
+                .filter(|s| !(ask_user_disabled && **s == "askUser"))
                 .map(|s| s.to_string())
                 .collect(),
         )

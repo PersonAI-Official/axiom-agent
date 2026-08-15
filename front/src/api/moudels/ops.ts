@@ -73,6 +73,14 @@ export interface OpsMetricPoint {    id: string
     netIn: number
     /** 网络出速率 KB/s */
     netOut: number
+    /** 磁盘读速率 KB/s */
+    diskRead: number
+    /** 磁盘写速率 KB/s */
+    diskWrite: number
+    /** 网络延迟 ms（ping 目标均值） */
+    netLatency: number
+    /** 网络丢包率 % */
+    netLoss: number
     /** 负载 "0.42, 0.58, 0.71" */
     loadAvg: string
     createTime?: string
@@ -135,7 +143,6 @@ export interface OpsChatSession {
     title: string
     serverIds: string[]
     archived?: boolean
-    isFavorite?: boolean
     createTime?: string
     updateTime?: string
 }
@@ -514,13 +521,9 @@ const ops = {
     chatSessionBindServers(id: string, serverIds: string[]) {
         return invokeCommand<OpsChatSession>('ops_chat_session_bind_servers', { id, serverIds })
     },
-    /** 按关键词搜索会话（标题模糊匹配，收藏置顶） */
+    /** 按关键词搜索会话（标题模糊匹配） */
     async chatSessionSearch(keyword: string) {
         return invokeCommand<OpsChatSession[]>('ops_chat_session_search', { keyword })
-    },
-    /** 收藏/取消收藏会话 */
-    async sessionSetFavorite(id: string, isFavorite: boolean) {
-        return invokeCommand<boolean>('ops_session_set_favorite', { id, isFavorite })
     },
     /** 导出会话为 Markdown */
     async chatSessionExport(id: string) {

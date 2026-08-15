@@ -57,7 +57,6 @@ pub async fn ops_chat_session_create(
         title,
         server_ids: server_ids.join(","),
         archived: false,
-        is_favorite: false,
         create_time: Some(now.clone()),
         update_time: Some(now),
     };
@@ -115,7 +114,7 @@ pub async fn ops_chat_session_bind_servers(
     Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
 }
 
-/// 按关键词搜索运维会话（标题模糊匹配，收藏会话优先置顶）
+/// 按关键词搜索运维会话（标题模糊匹配）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_chat_session_search(
     state: State<'_, AppState>,
@@ -128,25 +127,6 @@ pub async fn ops_chat_session_search(
         vos.push(session_to_vo(po, quest.as_ref()));
     }
     Ok(Res::ok(vos))
-}
-
-/// 收藏/取消收藏运维会话（收藏会话在列表中置顶）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_session_set_favorite(
-    state: State<'_, AppState>,
-    id: String,
-    is_favorite: bool,
-) -> Result<Res<bool>, AppError> {
-    state
-        .ops_chat_session_mapper
-        .get_by_id(&id)
-        .await?
-        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
-    state
-        .ops_chat_session_mapper
-        .set_favorite(&id, is_favorite)
-        .await?;
-    Ok(Res::ok(true))
 }
 
 /// 导出运维会话为 Markdown（会话元数据 + 绑定服务器清单）
@@ -195,7 +175,6 @@ pub async fn ops_chat_session_export(
         .or_else(|| quest.and_then(|q| q.create_time.clone()))
         .unwrap_or_default();
     let archived = if po.archived { "已归档" } else { "正常" };
-    let favorite = if po.is_favorite { "⭐ 是" } else { "否" };
 
     let mut md = String::new();
     md.push_str(&format!("# {}\n\n", title));
@@ -204,8 +183,7 @@ pub async fn ops_chat_session_export(
     md.push_str(&format!("| 会话 ID | {} |\n", po.id));
     md.push_str(&format!("| 创建时间 | {} |\n", create_time));
     md.push_str(&format!("| 更新时间 | {} |\n", po.update_time.clone().unwrap_or_default()));
-    md.push_str(&format!("| 归档状态 | {} |\n", archived));
-    md.push_str(&format!("| 收藏 | {} |\n\n", favorite));
+    md.push_str(&format!("| 归档状态 | {} |\n\n", archived));
 
     md.push_str("## 绑定服务器\n\n");
     if server_lines.is_empty() {

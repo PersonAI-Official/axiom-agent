@@ -45,8 +45,9 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "INSERT INTO ops_server_metric (id, server_id, cpu, memory, disk, \
-                     net_in, net_out, load_avg, create_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+                     net_in, net_out, disk_read, disk_write, net_latency, net_loss, \
+                     load_avg, create_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
                         po.id,
                         po.server_id,
@@ -55,6 +56,10 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         po.disk,
                         po.net_in,
                         po.net_out,
+                        po.disk_read,
+                        po.disk_write,
+                        po.net_latency,
+                        po.net_loss,
                         po.load_avg,
                         po.create_time,
                     ],
@@ -76,7 +81,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, server_id, cpu, memory, disk, net_in, net_out, load_avg, create_time \
+                    "SELECT id, server_id, cpu, memory, disk, net_in, net_out, \
+                     disk_read, disk_write, net_latency, net_loss, load_avg, create_time \
                      FROM ops_server_metric \
                      WHERE server_id = ? AND create_time >= ? AND create_time <= ? \
                      ORDER BY create_time ASC",
@@ -92,8 +98,12 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                             disk: row.get(4)?,
                             net_in: row.get(5)?,
                             net_out: row.get(6)?,
-                            load_avg: row.get(7)?,
-                            create_time: row.get(8)?,
+                            disk_read: row.get(7)?,
+                            disk_write: row.get(8)?,
+                            net_latency: row.get(9)?,
+                            net_loss: row.get(10)?,
+                            load_avg: row.get(11)?,
+                            create_time: row.get(12)?,
                         })
                     },
                 )?;
@@ -107,7 +117,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT m.id, m.server_id, m.cpu, m.memory, m.disk, \
-                     m.net_in, m.net_out, m.load_avg, m.create_time \
+                     m.net_in, m.net_out, m.disk_read, m.disk_write, m.net_latency, m.net_loss, \
+                     m.load_avg, m.create_time \
                      FROM ops_server_metric m \
                      INNER JOIN ( \
                          SELECT server_id, MAX(create_time) AS max_time \
@@ -124,8 +135,12 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         disk: row.get(4)?,
                         net_in: row.get(5)?,
                         net_out: row.get(6)?,
-                        load_avg: row.get(7)?,
-                        create_time: row.get(8)?,
+                        disk_read: row.get(7)?,
+                        disk_write: row.get(8)?,
+                        net_latency: row.get(9)?,
+                        net_loss: row.get(10)?,
+                        load_avg: row.get(11)?,
+                        create_time: row.get(12)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -165,7 +180,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, server_id, cpu, memory, disk, net_in, net_out, load_avg, create_time \
+                    "SELECT id, server_id, cpu, memory, disk, net_in, net_out, \
+                     disk_read, disk_write, net_latency, net_loss, load_avg, create_time \
                      FROM ops_server_metric \
                      WHERE create_time >= ? AND create_time <= ? ORDER BY create_time ASC",
                 )?;
@@ -178,8 +194,12 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         disk: row.get(4)?,
                         net_in: row.get(5)?,
                         net_out: row.get(6)?,
-                        load_avg: row.get(7)?,
-                        create_time: row.get(8)?,
+                        disk_read: row.get(7)?,
+                        disk_write: row.get(8)?,
+                        net_latency: row.get(9)?,
+                        net_loss: row.get(10)?,
+                        load_avg: row.get(11)?,
+                        create_time: row.get(12)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -201,6 +221,10 @@ mod tests {
             `disk` REAL NOT NULL DEFAULT 0,
             `net_in` REAL NOT NULL DEFAULT 0,
             `net_out` REAL NOT NULL DEFAULT 0,
+            `disk_read` REAL NOT NULL DEFAULT 0,
+            `disk_write` REAL NOT NULL DEFAULT 0,
+            `net_latency` REAL NOT NULL DEFAULT 0,
+            `net_loss` REAL NOT NULL DEFAULT 0,
             `load_avg` VARCHAR(50) NOT NULL DEFAULT '',
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
@@ -215,6 +239,10 @@ mod tests {
             disk: 60.0,
             net_in: 100.0,
             net_out: 200.0,
+            disk_read: 300.0,
+            disk_write: 400.0,
+            net_latency: 1.5,
+            net_loss: 0.0,
             load_avg: "0.42, 0.58, 0.71".to_string(),
             create_time: create_time.map(|t| t.to_string()),
         }

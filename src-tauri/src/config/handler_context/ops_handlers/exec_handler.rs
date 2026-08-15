@@ -216,6 +216,41 @@ impl OpsExecHandler for TauriOpsExecHandler {
         let confirm_level = self.deps.get_confirm_level();
         let mut confirmed_by = "auto".to_string();
 
+        // 告警分析处理流程（agent-report）无人工参与：非常危险命令直接拒绝，
+        // 不进确认流（空等 5 分钟会阻塞后续告警处理与报告生成）
+        if self.deps.should_reject_critical(&verdict.level) {
+            let reason = format!(
+                "命令风险等级为非常危险（{}），告警分析处理流程拒绝执行，请在结论中给出手动处理建议",
+                verdict.explanation
+            );
+            for po in &servers {
+                self.deps.write_audit(OpsAuditEntry {
+                    session_id: None,
+                    server_id: po.id.clone(),
+                    server_name: po.name.clone(),
+                    operator: "agent".to_string(),
+                    intent: request.intent.clone(),
+                    explanation: Some(verdict.explanation.clone()),
+                    command: request.command.clone(),
+                    risk: verdict.level.clone(),
+                    status: AUDIT_BLOCKED.to_string(),
+                    output: Some(reason.clone()),
+                    exit_code: None,
+                    duration_ms: 0,
+                    confirmed_by: None,
+                });
+            }
+            let mut h = holder.lock().unwrap();
+            h.status = "cancelled".to_string();
+            h.output = reason.clone();
+            return Ok(OpsExecAcceptedVo {
+                executor_id,
+                status: "cancelled".to_string(),
+                message: Some(reason),
+                output: None,
+            });
+        }
+
         if needs_confirmation(&verdict.level, &confirm_level) {
             // 需要确认：推送「待确认」事件，等待人工确认
             let message_id = uuid::Uuid::new_v4().to_string();

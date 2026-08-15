@@ -216,6 +216,7 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
             `server_scope` TEXT NOT NULL DEFAULT 'all',
             `rule_ids` TEXT NOT NULL DEFAULT '',
             `interval_secs` INTEGER NOT NULL DEFAULT 300,
+            `daily_time` VARCHAR(5),
             `enabled` INTEGER NOT NULL DEFAULT 1,
             `last_run_at` DATETIME,
             `last_status` VARCHAR(20),
@@ -258,11 +259,60 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         )?;
         app_log("ops_alert 表新增 handle_status 列并回填存量数据");
     }
+
+    // 增量迁移（幂等）：ops_scan_task 增加 daily_time 每日定点执行时刻列（默认每日 02:00 危险扫描）
+    let has_daily_time = {
+        let mut stmt = conn.prepare("PRAGMA table_info(ops_scan_task)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<String>, _>>()?;
+        columns.iter().any(|c| c == "daily_time")
+    };
+    if !has_daily_time {
+        conn.execute_batch("ALTER TABLE `ops_scan_task` ADD COLUMN `daily_time` VARCHAR(5);")?;
+        app_log("ops_scan_task 表新增 daily_time 列");
+    }
+    // 增量迁移（幂等）：默认危险扫描任务改为三级（高等/中等/初等），清理旧的单一每日任务
+    conn.execute_batch("DELETE FROM `ops_scan_task` WHERE `id` = 'default-daily-danger-scan';")?;
+
     // 增量迁移（幂等）：opsAlertAutoHandle 配置（false 时定时报表任务仅分析不处理）
     conn.execute_batch(
         "INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) \
          VALUES ('45', 'opsAlertAutoHandle', 'true', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
     )?;
+
+    // 增量迁移（幂等）：opsAlertAutoFixScope 配置（告警分析处理LLM允许自动修复的场景说明）
+    conn.execute_batch(&format!(
+        "INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) \
+         VALUES ('65', 'opsAlertAutoFixScope', '{}', '告警分析处理LLM允许自动修复的场景说明（注入处理提示词；opsAlertAutoHandle=true 时生效）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+        crate::config::ops_alert_report::DEFAULT_AUTO_FIX_SCOPE,
+    ))?;
+
+    // 增量迁移（幂等）：opsInspectionAutoAlert 配置已废弃——告警固定写入 ops_alert 并联动排查，清理老库残留
+    conn.execute_batch("DELETE FROM `system_config` WHERE `config_key` = 'opsInspectionAutoAlert';")?;
+
+    // 增量迁移（幂等）：opsInspectionEnabled 配置已废弃——定时巡检固定开启、不再可配置，清理老库残留
+    conn.execute_batch("DELETE FROM `system_config` WHERE `config_key` = 'opsInspectionEnabled';")?;
+
+    // 增量迁移（幂等）：ops_server_metric 增加磁盘读写速率与网络延迟/丢包列
+    let metric_columns = {
+        let mut stmt = conn.prepare("PRAGMA table_info(ops_server_metric)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<String>, _>>()?;
+        columns
+    };
+    for (col, ddl) in [
+        ("disk_read", "ALTER TABLE `ops_server_metric` ADD COLUMN `disk_read` REAL NOT NULL DEFAULT 0;"),
+        ("disk_write", "ALTER TABLE `ops_server_metric` ADD COLUMN `disk_write` REAL NOT NULL DEFAULT 0;"),
+        ("net_latency", "ALTER TABLE `ops_server_metric` ADD COLUMN `net_latency` REAL NOT NULL DEFAULT 0;"),
+        ("net_loss", "ALTER TABLE `ops_server_metric` ADD COLUMN `net_loss` REAL NOT NULL DEFAULT 0;"),
+    ] {
+        if !metric_columns.iter().any(|c| c == col) {
+            conn.execute_batch(ddl)?;
+            app_log(&format!("ops_server_metric 表新增 {col} 列"));
+        }
+    }
 
     Ok(())
 }
@@ -344,6 +394,8 @@ pub fn run() {
             // 此期间的 IPC 查询会在 DbPool::query 中等待就绪信号
             {
                 let init_db = db.clone();
+                let init_data_dir = data_dir.clone();
+                let init_resource_dir = resource_dir.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = init_db.initialize(run_migrations).await {
                         app_log(&format!("数据库异步初始化失败: {}", e));
@@ -360,6 +412,48 @@ pub fn run() {
                         commands::chat::resume::recover_interrupted_delegations(&stm_mapper, &event_mapper).await
                     {
                         app_log(&format!("委派会话重启恢复失败: {}", e));
+                    }
+
+                    // 图谱初始化（固定节点 + 关系边 + embedding 向量，幂等）：
+                    // 随数据库初始化完成即执行，保证首次对话前「图谱记忆」已有基础数据
+                    {
+                        let graph_db = Arc::new(init_db.clone());
+                        let system_config_mapper = Arc::new(
+                            crab_storage::SystemConfigMapperImpl::new(graph_db.clone()),
+                        ) as Arc<dyn crab_storage::SystemConfigMapper>;
+                        let embedding_model =
+                            commands::agent_init::build_embedding_model(&system_config_mapper)
+                                .await;
+                        let init_ctx = commands::agent_init::AgentInitContext {
+                            app_metadata_mapper: Arc::new(
+                                crab_storage::AppMetadataMapperImpl::new(graph_db.clone()),
+                            ),
+                            system_config_mapper,
+                            kg_entities_mapper: Arc::new(
+                                crab_storage::KgEntitiesMapperImpl::new(graph_db.clone()),
+                            ),
+                            kg_entity_content_mapper: Arc::new(
+                                crab_storage::KgEntityContentMapperImpl::new(graph_db.clone()),
+                            ),
+                            kg_relations_mapper: Arc::new(
+                                crab_storage::KgRelationsMapperImpl::new(graph_db.clone()),
+                            ),
+                            skill_mapper: Arc::new(
+                                crab_storage::SkillMapperImpl::new(graph_db.clone()),
+                            ),
+                            skill_resource_mapper: Arc::new(
+                                crab_storage::SkillResourceMapperImpl::new(graph_db),
+                            ),
+                            data_dir: init_data_dir,
+                            resource_dir: init_resource_dir,
+                        };
+                        let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                        commands::agent_init::graph::initialize_graph(
+                            &init_ctx,
+                            &now,
+                            embedding_model.as_ref(),
+                        )
+                        .await;
                     }
                 });
             }
@@ -399,26 +493,13 @@ pub fn run() {
                         match task.task_type {
                             2 => {
                                 // AI 自维护任务 = 定时巡检（§4.7）：单智能体（运维助手），
-                                // 读取全局巡检开关后驱动运维智能体跑巡检会话（operator='agent-cron'）
+                                // 到点即驱动运维智能体跑巡检会话（operator='agent-cron'），无全局开关
                                 let app = app_handle.clone();
                                 let schedule_task_mapper = schedule_task_mapper.clone();
                                 let task_id = task.id.clone();
                                 let task_name = task.name.clone();
                                 tokio::spawn(async move {
-                                    // 读取全局巡检开关（默认开启）
                                     let state = app.state::<config::AppState>();
-                                    let inspection_enabled = state
-                                        .get_config_value("opsInspectionEnabled")
-                                        .await
-                                        .map(|v| v == "true")
-                                        .unwrap_or(true);
-                                    if !inspection_enabled {
-                                        tracing::info!(
-                                            "定时巡检全局开关已关闭，跳过任务: {}",
-                                            task_name
-                                        );
-                                        return;
-                                    }
                                     let content = match schedule_task_mapper
                                         .get_by_id(&task_id)
                                         .await
@@ -521,13 +602,18 @@ pub fn run() {
                 });
             }
 
-            // 3.1.2 告警联动排查器（§4.3）：注入 AppHandle，并做启动恢复扫描
-            // （analyzing 补录「排查被应用重启中断」置 failed，pending 重新触发排查）
+            // 3.1.2 告警联动排查器（§4.3）：注入 AppHandle，启动 5 分钟轮询循环
+            // （扫描 pending 告警驱动排查），并做启动恢复扫描
+            // （analyzing 补录「排查被应用重启中断」置 failed）
             {
                 let ops_alert_analyzer = app_state.ops_alert_analyzer.clone();
                 ops_alert_analyzer.set_app_handle(app.handle().clone());
                 tauri::async_runtime::spawn(async move {
                     ops_alert_analyzer.recover_on_startup().await;
+                });
+                let ops_alert_analyzer = app_state.ops_alert_analyzer.clone();
+                tauri::async_runtime::spawn(async move {
+                    ops_alert_analyzer.run().await;
                 });
             }
 
@@ -547,10 +633,18 @@ pub fn run() {
                 });
             }
 
-            // 3.1.4 自动扫描引擎（§3.2：内置规则库周期扫描 → ops_finding 隐患落库）
+            // 3.1.4 自动扫描引擎（§3.2：内置规则库周期扫描 → ops_finding 隐患落库）：
+            // 注入 AppHandle 用于推送扫描进度事件（ops_scan_progress）；
+            // 启动时先幂等补齐默认的三级分级危险扫描任务（高/中/初），
+            // 再补跑被应用重启中断（last_status = running）的扫描任务
             {
                 let scan_engine = app_state.ops_scan_engine.clone();
+                scan_engine.set_app_handle(app.handle().clone());
                 tauri::async_runtime::spawn(async move {
+                    if let Err(e) = scan_engine.ensure_default_tasks().await {
+                        tracing::warn!(error = %e, "[ops] 启动时创建默认分级危险扫描任务失败");
+                    }
+                    scan_engine.recover_interrupted().await;
                     scan_engine.run().await;
                 });
             }
@@ -805,7 +899,6 @@ pub fn run() {
             commands::ops::ops_chat_session_archive,
             commands::ops::ops_chat_session_bind_servers,
             commands::ops::ops_chat_session_search,
-            commands::ops::ops_session_set_favorite,
             commands::ops::ops_chat_session_export,
             commands::ops::ops_chat_history,
             commands::ops::ops_sub_agent_history,

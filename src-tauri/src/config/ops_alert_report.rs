@@ -2,9 +2,10 @@
 //!
 //! 定时任务（每日 00:20）生成运维报表时联动告警分析处理：
 //! 查询所有未处理告警（ops_alert.handle_status='pending'，单批上限 20 条）→
-//! 批内 + 历史双重去重（同服务器同告警内容已处理过的置 duplicate_skipped，不再调用智能体）→
-//! 逐条驱动运维智能体分析并处理（operator='agent-report'，确认等级固定 critical，
-//! 仅非常危险命令需人工确认）→ 取最后一条主智能体文本作为处理结论 →
+//! 批内 + 最近 2 小时双重去重（同服务器同告警内容最近 2 小时内已出现过的置 duplicate_skipped，
+//! 不再调用智能体）→
+//! 逐条驱动运维智能体分析并处理（operator='agent-report'，高危及以下命令自动执行，
+//! 非常危险命令直接拒绝并写 blocked 审计，不进人工确认流）→ 取最后一条主智能体文本作为处理结论 →
 //! 汇总 markdown 报告存入 ops_report（type='alert'，当日幂等覆盖）→
 //! 推送 `ops_alert_report_generated` 事件通知前端刷新报表列表。
 //!
@@ -35,10 +36,22 @@ pub const TYPE_ALERT: &str = "alert";
 const HANDLE_TIMEOUT_SECS: u64 = 600;
 /// 单批处理告警上限
 const BATCH_LIMIT: i64 = 20;
+/// 重复跳过判定窗口（分钟）：同服务器同告警内容窗口内已出现则跳过
+const DUPLICATE_WINDOW_MINUTES: i64 = 120;
 /// 后台循环检查间隔（秒）
 const CHECK_INTERVAL_SECS: u64 = 600;
 /// 告警处理流程的操作人（审计落库 + 确认等级覆盖判定）
 const OPERATOR: &str = "agent-report";
+
+/// 允许自动修复的场景说明默认值（system_config.opsAlertAutoFixScope 为空时回退；
+/// 与 init.sql 种子、lib.rs 增量迁移、前端表单默认值保持一致）
+pub(crate) const DEFAULT_AUTO_FIX_SCOPE: &str = "以下是可以自动修复的场景：\n\
+     磁盘空间不足：自动清理过期日志、临时文件或回收站。\n\
+     CPU/内存资源耗尽：自动重启“僵尸”进程，或对异常占用资源的进程进行隔离与限制。\n\
+     服务/进程未响应：自动重启因OOM（内存溢出）或被系统终止的关键服务进程。\n\
+     节点故障：配合容器编排平台，自动将故障节点上的业务实例迁移至健康节点。\n\
+     异常流量/攻击：自动触发防火墙策略，封锁恶意IP。\n\
+     其他情况的问题或故障，只需要分析原因即可。";
 
 /// 报告明细项（单条告警的处理结果）
 struct AlertHandleItem {
@@ -154,6 +167,12 @@ impl OpsAlertReportEngine {
             .await
             .map(|v| v.trim() != "false")
             .unwrap_or(true);
+        // 允许自动修复的场景说明（注入处理提示词；空值回退默认文案）
+        let auto_fix_scope = get_config_value(&self.system_config_mapper, "opsAlertAutoFixScope")
+            .await
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_AUTO_FIX_SCOPE.to_string());
 
         let alerts = self
             .ops_alert_mapper
@@ -180,20 +199,25 @@ impl OpsAlertReportEngine {
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| alert.server_id.clone());
 
-            let processed = self
+            let recent_same = self
                 .ops_alert_mapper
-                .count_processed_by_message(&alert.server_id, &alert.message)
+                .count_recent_same_message(
+                    &alert.server_id,
+                    &alert.message,
+                    &alert.id,
+                    DUPLICATE_WINDOW_MINUTES,
+                )
                 .await
                 .unwrap_or(0);
-            let (status, conclusion) = if is_duplicate_alert(&seen, alert, processed) {
-                // 相同告警内容已处理过：直接标记重复跳过，不再调用智能体
+            let (status, conclusion) = if is_duplicate_alert(&seen, alert, recent_same) {
+                // 相同告警内容最近 2 小时内已出现过：直接标记重复跳过，不再调用智能体
                 let _ = self
                     .ops_alert_mapper
                     .update_handle_status(&alert.id, "duplicate_skipped")
                     .await;
                 (
                     "duplicate_skipped".to_string(),
-                    "重复跳过：相同告警内容已处理过".to_string(),
+                    "重复跳过：相同告警内容最近 2 小时内已出现过".to_string(),
                 )
             } else {
                 seen.insert((alert.server_id.clone(), alert.message.clone()));
@@ -202,7 +226,7 @@ impl OpsAlertReportEngine {
                     .update_handle_status(&alert.id, "handling")
                     .await;
                 let (status, conclusion) =
-                    self.handle_one(alert, server.as_ref(), &server_name, auto_handle).await;
+                    self.handle_one(alert, server.as_ref(), &server_name, auto_handle, &auto_fix_scope).await;
                 let _ = self
                     .ops_alert_mapper
                     .update_handle_status(&alert.id, &status)
@@ -269,10 +293,11 @@ impl OpsAlertReportEngine {
         server: Option<&OpsServerPo>,
         server_name: &str,
         auto_handle: bool,
+        auto_fix_scope: &str,
     ) -> (String, String) {
         let keyword = extract_keyword(&alert.message);
         let title = format!("[告警处理] {server_name} {keyword}");
-        let content = build_handle_content(alert, server, auto_handle);
+        let content = build_handle_content(alert, server, auto_handle, auto_fix_scope);
         let quest_id = uuid::Uuid::new_v4().to_string();
 
         let Some(app) = self.app_handle() else {
@@ -351,20 +376,22 @@ impl OpsAlertReportEngine {
     }
 }
 
-/// 重复跳过判定：本批已处理过同内容告警，或历史上同服务器同内容告警已处理过
+/// 重复跳过判定：本批已处理过同内容告警，或同服务器同内容告警最近 2 小时内已出现过
 fn is_duplicate_alert(
     seen: &HashSet<(String, String)>,
     alert: &OpsAlertPo,
-    processed_count: i64,
+    recent_same_count: i64,
 ) -> bool {
-    processed_count > 0 || seen.contains(&(alert.server_id.clone(), alert.message.clone()))
+    recent_same_count > 0 || seen.contains(&(alert.server_id.clone(), alert.message.clone()))
 }
 
-/// 组装告警处理消息：auto_handle=true 允许执行修复性命令，false 仅分析禁止变更
+/// 组装告警处理消息：auto_handle=true 允许执行修复性命令（范围限定为 auto_fix_scope 说明的场景），
+/// false 仅分析禁止变更
 fn build_handle_content(
     alert: &OpsAlertPo,
     server: Option<&OpsServerPo>,
     auto_handle: bool,
+    auto_fix_scope: &str,
 ) -> String {
     let server_name = server.map(|s| s.name.as_str()).unwrap_or(alert.server_id.as_str());
     let host_line = match server {
@@ -376,14 +403,21 @@ fn build_handle_content(
     };
 
     let requirements = if auto_handle {
-        "1. 分析告警原因并尝试处理，可执行修复性命令\n\
-         2. 仅非常危险的操作会要求人工确认；无人在线时确认将自动取消，此时请在结论中给出手动处理建议\n\
-         3. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理动作与结果\n\
-         4. 10 分钟内给出结论\n"
+        format!(
+            "1. 分析告警原因并尝试处理，可执行修复性命令\n\
+             2. 自动修复仅限以下场景范围，范围外的问题或故障只需分析原因并给出建议：\n\
+             {auto_fix_scope}\n\
+             3. 非常危险（critical）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议\n\
+             4. 全程自动化处理，无人工参与：不得向用户提问，信息不足时基于现有数据给出最可能结论\n\
+             5. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理动作与结果\n\
+             6. 10 分钟内给出结论\n"
+        )
     } else {
         "1. 仅分析告警原因，禁止执行任何变更类操作\n\
-         2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
-         3. 10 分钟内给出结论\n"
+         2. 全程自动化处理，无人工参与：不得向用户提问，信息不足时基于现有数据给出最可能结论\n\
+         3. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
+         4. 10 分钟内给出结论\n"
+            .to_string()
     };
 
     format!(
@@ -499,32 +533,49 @@ mod tests {
 
     #[test]
     fn test_build_handle_content_auto() {
-        let content =
-            build_handle_content(&alert_po("CPU 使用率 96% 超过阈值 90%"), Some(&server_po()), true);
+        let content = build_handle_content(
+            &alert_po("CPU 使用率 96% 超过阈值 90%"),
+            Some(&server_po()),
+            true,
+            DEFAULT_AUTO_FIX_SCOPE,
+        );
         assert!(content.starts_with("[告警处理] 服务器 prod-web-01(srv-1) 存在未处理告警，请分析原因并处理。"));
         assert!(content.contains("- 级别：critical"));
         assert!(content.contains("- 内容：CPU 使用率 96% 超过阈值 90%"));
         assert!(content.contains("- 首次触发：2026-08-14 00:10:00"));
         assert!(content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）"));
         assert!(content.contains("可执行修复性命令"));
-        assert!(content.contains("仅非常危险的操作会要求人工确认"));
+        assert!(content.contains("自动修复仅限以下场景范围"));
+        assert!(content.contains("以下是可以自动修复的场景："));
+        assert!(content.contains("磁盘空间不足：自动清理过期日志、临时文件或回收站。"));
+        assert!(content.contains("非常危险（critical）的操作会被直接拒绝执行"));
         assert!(content.contains("③ 处理动作与结果"));
         assert!(content.contains("10 分钟内给出结论"));
     }
 
     #[test]
     fn test_build_handle_content_analyze_only() {
-        let content =
-            build_handle_content(&alert_po("内存使用率 91% 超过阈值 85%"), Some(&server_po()), false);
+        let content = build_handle_content(
+            &alert_po("内存使用率 91% 超过阈值 85%"),
+            Some(&server_po()),
+            false,
+            DEFAULT_AUTO_FIX_SCOPE,
+        );
         assert!(content.contains("请分析原因。"));
         assert!(content.contains("仅分析告警原因，禁止执行任何变更类操作"));
         assert!(content.contains("③ 处理建议"));
         assert!(!content.contains("可执行修复性命令"));
+        assert!(!content.contains("以下是可以自动修复的场景"));
     }
 
     #[test]
     fn test_build_handle_content_no_server() {
-        let content = build_handle_content(&alert_po("主机失联，健康检查连续失败 3 次"), None, true);
+        let content = build_handle_content(
+            &alert_po("主机失联，健康检查连续失败 3 次"),
+            None,
+            true,
+            DEFAULT_AUTO_FIX_SCOPE,
+        );
         assert!(content.contains("- 主机：srv-1（服务器记录不存在）"));
     }
 
@@ -533,9 +584,9 @@ mod tests {
         let alert = alert_po("CPU 使用率 96% 超过阈值 90%");
         let mut seen: HashSet<(String, String)> = HashSet::new();
 
-        // 批内未见 + 历史未处理 -> 不重复
+        // 批内未见 + 最近 2 小时未出现 -> 不重复
         assert!(!is_duplicate_alert(&seen, &alert, 0));
-        // 历史已处理过 -> 重复
+        // 最近 2 小时内已出现同内容告警 -> 重复
         assert!(is_duplicate_alert(&seen, &alert, 1));
         // 批内已见 -> 重复
         seen.insert(("srv-1".to_string(), "CPU 使用率 96% 超过阈值 90%".to_string()));
@@ -560,7 +611,7 @@ mod tests {
     fn test_build_report_markdown() {
         let items = vec![
             item("critical", "prod-web-01", "handled", "原因：内存泄漏；已重启服务"),
-            item("warning", "prod-web-02", "duplicate_skipped", "重复跳过：相同告警内容已处理过"),
+            item("warning", "prod-web-02", "duplicate_skipped", "重复跳过：相同告警内容最近 2 小时内已出现过"),
             item("critical", "prod-db-01", "failed", "处理超时（10 分钟），已终止"),
         ];
         let md = build_report_markdown(&items, true, "2026-08-14 00:20:00");
@@ -572,7 +623,7 @@ mod tests {
         assert!(md.contains("- 处理状态：已处理"));
         assert!(md.contains("- 结论：原因：内存泄漏；已重启服务"));
         assert!(md.contains("- 处理状态：重复跳过"));
-        assert!(md.contains("- 跳过原因：重复跳过：相同告警内容已处理过"));
+        assert!(md.contains("- 跳过原因：重复跳过：相同告警内容最近 2 小时内已出现过"));
         assert!(md.contains("- 处理状态：失败"));
         assert!(md.contains("- 结论：处理超时（10 分钟），已终止"));
     }

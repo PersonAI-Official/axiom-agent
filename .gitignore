@@ -23,3 +23,5 @@ mempalace.yaml
 
 # Vite actual dev port (written by front/vite.config.ts, read by src-tauri/src/lib.rs)
 src-tauri/.vite-dev-port
+
+.kimi-code/

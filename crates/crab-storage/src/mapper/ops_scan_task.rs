@@ -18,6 +18,8 @@ pub trait OpsScanTaskMapper: Send + Sync {
     async fn select_enabled(&self) -> Result<Vec<OpsScanTaskPo>>;
     /// 执行结束回写：last_run_at = 当前时间，last_status = ok / partial
     async fn update_last_run(&self, id: &str, status: &str) -> Result<()>;
+    /// 仅回写 last_status（不动 last_run_at，避免影响到期调度）：扫描开始标记 running
+    async fn update_status(&self, id: &str, status: &str) -> Result<()>;
     async fn delete(&self, id: &str) -> Result<u64>;
 }
 
@@ -32,7 +34,7 @@ impl OpsScanTaskMapperImpl {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, name, server_scope, rule_ids, interval_secs, enabled, \
+const SELECT_COLUMNS: &str = "id, name, server_scope, rule_ids, interval_secs, daily_time, enabled, \
      last_run_at, last_status, create_time, update_time";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsScanTaskPo> {
@@ -42,11 +44,12 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsScanTaskPo> {
         server_scope: row.get(2)?,
         rule_ids: row.get(3)?,
         interval_secs: row.get(4)?,
-        enabled: row.get(5)?,
-        last_run_at: row.get(6)?,
-        last_status: row.get(7)?,
-        create_time: row.get(8)?,
-        update_time: row.get(9)?,
+        daily_time: row.get(5)?,
+        enabled: row.get(6)?,
+        last_run_at: row.get(7)?,
+        last_status: row.get(8)?,
+        create_time: row.get(9)?,
+        update_time: row.get(10)?,
     })
 }
 
@@ -58,8 +61,8 @@ impl OpsScanTaskMapper for OpsScanTaskMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "INSERT INTO ops_scan_task (id, name, server_scope, rule_ids, interval_secs, \
-                     enabled, last_run_at, last_status, create_time, update_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, \
+                     daily_time, enabled, last_run_at, last_status, create_time, update_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
                         po.id,
@@ -67,6 +70,7 @@ impl OpsScanTaskMapper for OpsScanTaskMapperImpl {
                         po.server_scope,
                         po.rule_ids,
                         po.interval_secs,
+                        po.daily_time,
                         po.enabled,
                         po.last_run_at,
                         po.last_status,
@@ -85,13 +89,14 @@ impl OpsScanTaskMapper for OpsScanTaskMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "UPDATE ops_scan_task SET name = ?, server_scope = ?, rule_ids = ?, \
-                     interval_secs = ?, enabled = ?, update_time = CURRENT_TIMESTAMP \
+                     interval_secs = ?, daily_time = ?, enabled = ?, update_time = CURRENT_TIMESTAMP \
                      WHERE id = ?",
                     rusqlite::params![
                         po.name,
                         po.server_scope,
                         po.rule_ids,
                         po.interval_secs,
+                        po.daily_time,
                         po.enabled,
                         po.id,
                     ],
@@ -157,6 +162,21 @@ impl OpsScanTaskMapper for OpsScanTaskMapperImpl {
             .await
     }
 
+    async fn update_status(&self, id: &str, status: &str) -> Result<()> {
+        let id = id.to_string();
+        let status = status.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_scan_task SET last_status = ?, update_time = CURRENT_TIMESTAMP \
+                     WHERE id = ?",
+                    rusqlite::params![status, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
     async fn delete(&self, id: &str) -> Result<u64> {
         let id = id.to_string();
         self.db
@@ -182,6 +202,7 @@ mod tests {
             `server_scope` TEXT NOT NULL DEFAULT 'all',
             `rule_ids` TEXT NOT NULL DEFAULT '',
             `interval_secs` INTEGER NOT NULL DEFAULT 300,
+            `daily_time` VARCHAR(5),
             `enabled` INTEGER NOT NULL DEFAULT 1,
             `last_run_at` DATETIME,
             `last_status` VARCHAR(20),
@@ -197,6 +218,7 @@ mod tests {
             server_scope: "all".to_string(),
             rule_ids: String::new(),
             interval_secs: 300,
+            daily_time: None,
             enabled,
             last_run_at: None,
             last_status: None,
@@ -246,6 +268,7 @@ mod tests {
         po.server_scope = "srv-1,srv-2".to_string();
         po.rule_ids = "sec_uid0,sec_ssh_root_login".to_string();
         po.interval_secs = 600;
+        po.daily_time = Some("02:00".to_string());
         mapper.update(&po).await.unwrap();
 
         let found = mapper.get_by_id("t1").await.unwrap().unwrap();
@@ -253,6 +276,7 @@ mod tests {
         assert_eq!(found.server_scope, "srv-1,srv-2");
         assert_eq!(found.rule_ids, "sec_uid0,sec_ssh_root_login");
         assert_eq!(found.interval_secs, 600);
+        assert_eq!(found.daily_time.as_deref(), Some("02:00"));
         assert_eq!(found.enabled, 0);
         assert!(mapper.select_enabled().await.unwrap().is_empty());
 
@@ -260,6 +284,13 @@ mod tests {
         let found = mapper.get_by_id("t1").await.unwrap().unwrap();
         assert!(found.last_run_at.is_some());
         assert_eq!(found.last_status.as_deref(), Some("ok"));
+
+        // update_status：只改 last_status，不动 last_run_at
+        let last_run_at = found.last_run_at;
+        mapper.update_status("t1", "running").await.unwrap();
+        let found = mapper.get_by_id("t1").await.unwrap().unwrap();
+        assert_eq!(found.last_status.as_deref(), Some("running"));
+        assert_eq!(found.last_run_at, last_run_at);
     }
 
     #[tokio::test]

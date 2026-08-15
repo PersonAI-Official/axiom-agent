@@ -334,6 +334,10 @@ CREATE TABLE IF NOT EXISTS `ops_server_metric` (
     `disk` REAL NOT NULL DEFAULT 0,            -- 磁盘使用率 %（根分区）
     `net_in` REAL NOT NULL DEFAULT 0,          -- 网络入速率 KB/s
     `net_out` REAL NOT NULL DEFAULT 0,         -- 网络出速率 KB/s
+    `disk_read` REAL NOT NULL DEFAULT 0,       -- 磁盘读速率 KB/s
+    `disk_write` REAL NOT NULL DEFAULT 0,      -- 磁盘写速率 KB/s
+    `net_latency` REAL NOT NULL DEFAULT 0,     -- 网络延迟 ms（ping 目标均值，不可用时为 0）
+    `net_loss` REAL NOT NULL DEFAULT 0,        -- 网络丢包率 %（ping 目标，不可用/全丢为 100）
     `load_avg` VARCHAR(50) NOT NULL DEFAULT '',-- 负载 "0.42, 0.58, 0.71"
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 采样时间
 );
@@ -344,7 +348,7 @@ CREATE INDEX IF NOT EXISTS `idx_ops_metric_server_time` ON `ops_server_metric` (
 CREATE TABLE IF NOT EXISTS `ops_metric_hourly` (
     `id` VARCHAR(60) PRIMARY KEY,
     `server_id` VARCHAR(60) NOT NULL,
-    `metric` VARCHAR(30) NOT NULL,                    -- cpu / memory / disk / net_in / net_out
+    `metric` VARCHAR(30) NOT NULL,                    -- cpu / memory / disk / net_in / net_out / disk_read / disk_write / net_latency / net_loss
     `hour` VARCHAR(20) NOT NULL,                      -- "yyyy-MM-dd HH:00:00"
     `avg` REAL NOT NULL DEFAULT 0,
     `min` REAL NOT NULL DEFAULT 0,
@@ -583,12 +587,17 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 ('33', 'opsAlertOfflineFailCount', '3', '连续采样失败次数，达到判定主机失联', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('34', 'opsAnalyzeDebounceMin', '30', '告警自动排查防抖窗口（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('35', 'opsAnalyzeConcurrency', '2', '告警自动排查并发上限', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('36', 'opsInspectionEnabled', 'true', '是否启用定时巡检', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('37', 'opsInspectionTimeoutMin', '30', '巡检任务执行超时时间（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('38', 'opsInspectionAutoAlert', 'true', '巡检发现异常时是否自动写入告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('43', 'opsScriptConfirmLevel', 'low', '脚本执行确认等级阈值（auto/safe/low/medium/high/critical），达到该等级需人工确认', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('44', 'opsPredictionRetentionDays', '90', '预测结果保留时长（天）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('45', 'opsAlertAutoHandle', 'true', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+('45', 'opsAlertAutoHandle', 'true', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('65', 'opsAlertAutoFixScope', '以下是可以自动修复的场景：
+磁盘空间不足：自动清理过期日志、临时文件或回收站。
+CPU/内存资源耗尽：自动重启“僵尸”进程，或对异常占用资源的进程进行隔离与限制。
+服务/进程未响应：自动重启因OOM（内存溢出）或被系统终止的关键服务进程。
+节点故障：配合容器编排平台，自动将故障节点上的业务实例迁移至健康节点。
+异常流量/攻击：自动触发防火墙策略，封锁恶意IP。
+其他情况的问题或故障，只需要分析原因即可。', '告警分析处理LLM允许自动修复的场景说明（注入处理提示词；opsAlertAutoHandle=true 时生效）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 
 -- 内置运维智能体与渠道默认配置
 INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
@@ -622,6 +631,8 @@ CREATE TABLE IF NOT EXISTS `ops_scan_task` (
     -- 启用的规则 id 列表（逗号分隔，空串 = 全部内置规则）
     `rule_ids` TEXT NOT NULL DEFAULT '',
     `interval_secs` INTEGER NOT NULL DEFAULT 300,
+    -- 每日定点执行时刻（HH:MM，本地时区；NULL = 按 interval_secs 周期执行）
+    `daily_time` VARCHAR(5),
     `enabled` INTEGER NOT NULL DEFAULT 1,
     `last_run_at` DATETIME,
     `last_status` VARCHAR(20),

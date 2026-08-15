@@ -22,6 +22,8 @@ pub struct ScanRuleVo {
     pub category: String,
     pub level: String,
     pub title: String,
+    /// 规则说明（前端字段名 description）
+    #[serde(rename = "description")]
     pub desc: String,
     pub command: String,
     /// 重规则（高开销探测），无用户覆盖时默认禁用
@@ -36,8 +38,11 @@ pub struct ScanTaskVo {
     pub id: String,
     pub name: String,
     pub server_scope: String,
-    pub rule_ids: String,
+    /// 规则 ID 列表（存储层为逗号分隔串，VO 层拆分为数组）
+    pub rule_ids: Vec<String>,
     pub interval_secs: i64,
+    /// 每日定点执行时刻（HH:MM，本地时区；null = 按 intervalSecs 周期执行）
+    pub daily_time: Option<String>,
     pub enabled: bool,
     pub last_run_at: Option<String>,
     pub last_status: Option<String>,
@@ -51,8 +56,15 @@ impl From<OpsScanTaskPo> for ScanTaskVo {
             id: po.id,
             name: po.name,
             server_scope: po.server_scope,
-            rule_ids: po.rule_ids,
+            rule_ids: po
+                .rule_ids
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
             interval_secs: po.interval_secs,
+            daily_time: po.daily_time,
             enabled: po.enabled != 0,
             last_run_at: po.last_run_at,
             last_status: po.last_status,
@@ -114,8 +126,12 @@ pub struct ScanTaskInput {
     pub id: Option<String>,
     pub name: String,
     pub server_scope: String,
-    pub rule_ids: String,
+    /// 规则 ID 列表（存储时合并为逗号分隔串）
+    #[serde(default)]
+    pub rule_ids: Vec<String>,
     pub interval_secs: Option<i64>,
+    /// 每日定点执行时刻（HH:MM；不传 = 更新时保留原值，传空串 = 清除）
+    pub daily_time: Option<String>,
     pub enabled: Option<bool>,
 }
 
@@ -211,6 +227,24 @@ pub async fn ops_scan_task_save(
     }
     let interval_secs = input.interval_secs.unwrap_or(300).clamp(60, 86400);
     let enabled = if input.enabled.unwrap_or(true) { 1 } else { 0 };
+    // 规则 ID 列表 → 逗号分隔存储串（逐项去空白、去空项）
+    let rule_ids = input
+        .rule_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    // daily_time：None = 未传（新建为 None / 更新保留原值）；Some("") = 显式清除；否则校验 HH:MM
+    let daily_time: Option<Option<String>> = match input.daily_time.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(v) => {
+            chrono::NaiveTime::parse_from_str(v, "%H:%M")
+                .map_err(|_| AppError::Validation("dailyTime 格式应为 HH:MM（24小时制）".into()))?;
+            Some(Some(v.to_string()))
+        }
+    };
 
     let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
@@ -219,11 +253,13 @@ pub async fn ops_scan_task_save(
                 .get_by_id(id)
                 .await?
                 .ok_or_else(|| AppError::NotFound("扫描任务不存在".into()))?;
+            let daily_time = daily_time.unwrap_or_else(|| existing.daily_time.clone());
             let po = OpsScanTaskPo {
                 name: name.to_string(),
                 server_scope: input.server_scope.trim().to_string(),
-                rule_ids: input.rule_ids.trim().to_string(),
+                rule_ids: rule_ids.clone(),
                 interval_secs,
+                daily_time,
                 enabled,
                 ..existing
             };
@@ -235,8 +271,9 @@ pub async fn ops_scan_task_save(
                 id: uuid::Uuid::new_v4().to_string(),
                 name: name.to_string(),
                 server_scope: input.server_scope.trim().to_string(),
-                rule_ids: input.rule_ids.trim().to_string(),
+                rule_ids,
                 interval_secs,
+                daily_time: daily_time.flatten(),
                 enabled,
                 last_run_at: None,
                 last_status: None,

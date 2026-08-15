@@ -16,8 +16,7 @@ pub trait OpsChatSessionMapper: Send + Sync {
     async fn insert(&self, po: &OpsChatSessionPo) -> Result<()>;
     async fn update(&self, po: &OpsChatSessionPo) -> Result<()>;
     async fn set_archived(&self, id: &str, archived: bool) -> Result<()>;
-    async fn set_favorite(&self, id: &str, is_favorite: bool) -> Result<()>;
-    /// 按关键词搜索会话（标题模糊匹配），收藏会话优先（置顶）
+    /// 按关键词搜索会话（标题模糊匹配）
     async fn search(&self, keyword: &str) -> Result<Vec<OpsChatSessionPo>>;
     async fn delete(&self, id: &str) -> Result<()>;
 }
@@ -39,7 +38,7 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, title, server_ids, archived, is_favorite, create_time, update_time \
+                    "SELECT id, title, server_ids, archived, create_time, update_time \
                      FROM ops_chat_session ORDER BY create_time DESC",
                 )?;
                 let rows = stmt.query_map([], |row| {
@@ -48,9 +47,8 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
                         title: row.get(1)?,
                         server_ids: row.get(2)?,
                         archived: row.get(3)?,
-                        is_favorite: row.get(4)?,
-                        create_time: row.get(5)?,
-                        update_time: row.get(6)?,
+                        create_time: row.get(4)?,
+                        update_time: row.get(5)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -63,7 +61,7 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, title, server_ids, archived, is_favorite, create_time, update_time \
+                    "SELECT id, title, server_ids, archived, create_time, update_time \
                      FROM ops_chat_session WHERE id = ?",
                 )?;
                 let mut rows = stmt.query_map(rusqlite::params![id], |row| {
@@ -72,9 +70,8 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
                         title: row.get(1)?,
                         server_ids: row.get(2)?,
                         archived: row.get(3)?,
-                        is_favorite: row.get(4)?,
-                        create_time: row.get(5)?,
-                        update_time: row.get(6)?,
+                        create_time: row.get(4)?,
+                        update_time: row.get(5)?,
                     })
                 })?;
                 match rows.next() {
@@ -90,15 +87,14 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO ops_chat_session (id, title, server_ids, archived, is_favorite, create_time, update_time) \
-                     VALUES (?, ?, ?, ?, ?, \
+                    "INSERT INTO ops_chat_session (id, title, server_ids, archived, create_time, update_time) \
+                     VALUES (?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
                         po.id,
                         po.title,
                         po.server_ids,
                         po.archived,
-                        po.is_favorite,
                         po.create_time,
                         po.update_time,
                     ],
@@ -113,9 +109,9 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "UPDATE ops_chat_session SET title = ?, server_ids = ?, archived = ?, is_favorite = ?, \
+                    "UPDATE ops_chat_session SET title = ?, server_ids = ?, archived = ?, \
                      update_time = CURRENT_TIMESTAMP WHERE id = ?",
-                    rusqlite::params![po.title, po.server_ids, po.archived, po.is_favorite, po.id],
+                    rusqlite::params![po.title, po.server_ids, po.archived, po.id],
                 )?;
                 Ok(())
             })
@@ -135,27 +131,14 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
             .await
     }
 
-    async fn set_favorite(&self, id: &str, is_favorite: bool) -> Result<()> {
-        let id = id.to_string();
-        self.db
-            .query(move |conn| {
-                conn.execute(
-                    "UPDATE ops_chat_session SET is_favorite = ?, update_time = CURRENT_TIMESTAMP WHERE id = ?",
-                    rusqlite::params![is_favorite, id],
-                )?;
-                Ok(())
-            })
-            .await
-    }
-
     async fn search(&self, keyword: &str) -> Result<Vec<OpsChatSessionPo>> {
         let pattern = format!("%{}%", keyword);
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, title, server_ids, archived, is_favorite, create_time, update_time \
+                    "SELECT id, title, server_ids, archived, create_time, update_time \
                      FROM ops_chat_session WHERE title LIKE ? \
-                     ORDER BY is_favorite DESC, update_time DESC",
+                     ORDER BY update_time DESC",
                 )?;
                 let rows = stmt.query_map(rusqlite::params![pattern], |row| {
                     Ok(OpsChatSessionPo {
@@ -163,9 +146,8 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
                         title: row.get(1)?,
                         server_ids: row.get(2)?,
                         archived: row.get(3)?,
-                        is_favorite: row.get(4)?,
-                        create_time: row.get(5)?,
-                        update_time: row.get(6)?,
+                        create_time: row.get(4)?,
+                        update_time: row.get(5)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -197,7 +179,6 @@ mod tests {
             `title` VARCHAR(300) NOT NULL DEFAULT '新会话',
             `server_ids` VARCHAR(2000) NOT NULL DEFAULT '',
             `archived` INTEGER NOT NULL DEFAULT 0,
-            `is_favorite` INTEGER NOT NULL DEFAULT 0,
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
@@ -209,7 +190,6 @@ mod tests {
             title: title.to_string(),
             server_ids: server_ids.to_string(),
             archived: false,
-            is_favorite: false,
             create_time: None,
             update_time: None,
         }
@@ -275,28 +255,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_set_favorite() {
-        let db = test_db().await;
-        let mapper = OpsChatSessionMapperImpl::new(db);
-        mapper.insert(&session_po("q1", "会话一", "srv-1")).await.unwrap();
-        assert!(!mapper.get_by_id("q1").await.unwrap().unwrap().is_favorite);
-
-        mapper.set_favorite("q1", true).await.unwrap();
-        assert!(mapper.get_by_id("q1").await.unwrap().unwrap().is_favorite);
-
-        mapper.set_favorite("q1", false).await.unwrap();
-        assert!(!mapper.get_by_id("q1").await.unwrap().unwrap().is_favorite);
-    }
-
-    #[tokio::test]
     async fn test_search() {
         let db = test_db().await;
         let mapper = OpsChatSessionMapperImpl::new(db);
         mapper.insert(&session_po("q1", "CPU排查", "srv-1")).await.unwrap();
         mapper.insert(&session_po("q2", "磁盘清理", "srv-2")).await.unwrap();
-        mapper.set_favorite("q2", true).await.unwrap();
 
-        // 关键词匹配：收藏置顶
+        // 关键词匹配
         let cpu = mapper.search("CPU").await.unwrap();
         assert_eq!(cpu.len(), 1);
         assert_eq!(cpu[0].title, "CPU排查");
@@ -304,14 +269,13 @@ mod tests {
         let all = mapper.search("排查").await.unwrap();
         assert_eq!(all.len(), 1);
 
-        // 多条匹配时收藏优先
         let both = mapper.search("会话").await.unwrap();
         // "CPU排查" 和 "磁盘清理" 都不含 "会话"，应为 0
         assert!(both.is_empty());
 
         let disk = mapper.search("磁盘").await.unwrap();
         assert_eq!(disk.len(), 1);
-        assert!(disk[0].is_favorite);
+        assert_eq!(disk[0].title, "磁盘清理");
     }
 
     #[tokio::test]

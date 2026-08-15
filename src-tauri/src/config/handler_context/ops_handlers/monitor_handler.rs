@@ -197,13 +197,7 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
         block_on_async(self.deps.ops_alert_mapper.insert(&alert))
             .map_err(|e| format!("插入告警失败: {e}"))?;
 
-        // 走 §4.3 联动排查（防抖天然生效）；未注入排查器时跳过
-        if let Some(analyzer) = self.deps.alert_analyzer() {
-            let alert_id = alert.id.clone();
-            tokio::spawn(async move {
-                analyzer.on_alert_created(alert_id).await;
-            });
-        }
+        // §4.3 联动排查由 OpsAlertAnalyzer 每 5 分钟轮询 pending 告警触发
         Ok(alert.id)
     }
 }

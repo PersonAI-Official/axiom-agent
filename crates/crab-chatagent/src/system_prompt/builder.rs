@@ -32,6 +32,8 @@ pub struct SystemPromptHandler {
     pub(super) sub_agent_identity: Option<SubAgentPromptIdentity>,
     /// 实际注册工具集（子智能体模式裁剪提示词中点名的工具；主智能体为 None 不裁剪）
     pub(super) available_tools: Option<std::collections::HashSet<String>>,
+    /// askUser 工具是否已注册可用（false 时提示词不添加任何 askUser 相关描述）
+    pub(super) ask_user_enabled: bool,
 }
 
 impl SystemPromptHandler {
@@ -53,6 +55,7 @@ impl SystemPromptHandler {
             sub_agent_delegation_enabled: false,
             sub_agent_identity: None,
             available_tools: None,
+            ask_user_enabled: true,
         }
     }
 
@@ -95,6 +98,12 @@ impl SystemPromptHandler {
         self
     }
 
+    /// 设置 askUser 工具是否已注册（未注册时提示词不添加 askUser 相关描述）
+    pub fn with_ask_user_enabled(mut self, enabled: bool) -> Self {
+        self.ask_user_enabled = enabled;
+        self
+    }
+
     /// 是否子智能体组装模式
     pub(super) fn is_sub_agent_mode(&self) -> bool {
         self.sub_agent_identity.is_some()
@@ -103,6 +112,11 @@ impl SystemPromptHandler {
     /// searchContext 工具是否实际可用：委派工具已注册且未被权限禁用
     pub(super) fn search_context_available(&self) -> bool {
         self.sub_agent_delegation_enabled && self.tool_allowed("searchContext")
+    }
+
+    /// askUser 工具是否可用：已注册且未被权限禁用（未注册时提示词不提 askUser）
+    pub(super) fn ask_user_available(&self) -> bool {
+        self.ask_user_enabled && self.tool_allowed("askUser")
     }
 
     /// 判断工具是否可用：未配置权限或权限不是 No 即视为可用；

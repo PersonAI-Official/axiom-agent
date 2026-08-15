@@ -5,7 +5,8 @@ import { Search, Trash2, Sparkles, Download } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import RemoteSkillDialog from '../components/RemoteSkillDialog.vue'
 import skillApi from '@/api/moudels/skill'
-import type { SkillListItem } from '@/api/moudels/skill'
+import type { SkillListItem, SkillDetail } from '@/api/moudels/skill'
+import MarkdownContent from '../components/MarkdownContent.vue'
 
 // 列表数据
 const skills = ref<SkillListItem[]>([])
@@ -45,6 +46,24 @@ function openRemoteDialog() {
 async function handleRemoteInstalled() {
     // 远程安装成功后刷新本地列表
     await loadList()
+}
+
+// ─── 技能详情 ────────────────────────────────────────────────
+const detailVisible = ref(false)
+const detailLoading = ref(false)
+const detail = ref<SkillDetail | null>(null)
+
+async function openDetail(s: SkillListItem) {
+    detailVisible.value = true
+    detailLoading.value = true
+    detail.value = null
+    try {
+        detail.value = await skillApi.getById(s.id)
+    } catch {
+        // invokeCommand 已处理错误提示
+    } finally {
+        detailLoading.value = false
+    }
 }
 
 async function removeSkill(s: SkillListItem) {
@@ -110,9 +129,39 @@ onMounted(() => {
 
     <RemoteSkillDialog v-model="remoteDialogVisible" @installed="handleRemoteInstalled" />
 
+    <!-- 技能详情弹窗 -->
+    <el-dialog
+      v-model="detailVisible"
+      :title="detail?.name ? `技能详情 - ${detail.name}` : '技能详情'"
+      width="720px"
+    >
+      <div v-loading="detailLoading" class="skill-detail">
+        <template v-if="detail">
+          <div class="detail-block">
+            <div class="detail-label">描述</div>
+            <div class="detail-text">{{ detail.description || '暂无描述' }}</div>
+          </div>
+          <div class="detail-block">
+            <div class="detail-label ops-mono">创建 {{ detail.createTime || '—' }} · 更新 {{ detail.updateTime || '—' }}</div>
+          </div>
+          <div v-if="detail.resources?.length" class="detail-block">
+            <div class="detail-label">资源文件</div>
+            <div class="detail-resources">
+              <span v-for="r in detail.resources" :key="r" class="ops-mono resource-tag">{{ r }}</span>
+            </div>
+          </div>
+          <div class="detail-block">
+            <div class="detail-label">内容</div>
+            <MarkdownContent v-if="detail.content" :markdown="detail.content" class="detail-content" />
+            <div v-else class="detail-text">暂无内容</div>
+          </div>
+        </template>
+      </div>
+    </el-dialog>
+
     <!-- 技能卡片（样式与远程技能弹窗一致，直接展示，无外层框） -->
     <div v-if="skills.length" class="card-grid">
-      <div v-for="s in skills" :key="s.id" class="skill-card">
+      <div v-for="s in skills" :key="s.id" class="skill-card" @click="openDetail(s)">
         <div class="skill-card-body">
           <div class="skill-name" :title="s.name">
             <Sparkles :size="14" class="ops-tone-accent name-icon" />
@@ -125,16 +174,17 @@ onMounted(() => {
           </div>
         </div>
         <div class="skill-card-footer">
-          <button class="icon-btn icon-btn--danger" title="删除" @click="removeSkill(s)">
+          <button class="icon-btn icon-btn--danger" title="删除" @click.stop="removeSkill(s)">
             <Trash2 :size="14" />
           </button>
         </div>
       </div>
     </div>
-    <div v-if="!skills.length && !loading" class="ops-card empty-row">
-      {{ keyword ? '无匹配的技能' : '暂无技能' }}
-    </div>
-    <div class="table-foot">
+    <el-empty
+      v-if="!skills.length && !loading"
+      :description="keyword ? '无匹配的技能' : '暂无技能，可点击「远程技能」安装'"
+    />
+    <div v-if="skills.length" class="table-foot">
       <span>显示 {{ skills.length }} / {{ total }} 项</span>
       <div class="pager" v-if="total > size">
         <button
@@ -187,7 +237,7 @@ onMounted(() => {
   pointer-events: none;
 }
 
-.search-input {
+.search-box .search-input {
   padding-left: 36px;
   font-size: 14px;
 }
@@ -205,6 +255,7 @@ onMounted(() => {
   border-radius: var(--app-radius-card);
   background: var(--app-white);
   padding: 14px;
+  cursor: pointer;
   transition: border-color 0.2s;
 
   &:hover {
@@ -291,13 +342,6 @@ onMounted(() => {
   }
 }
 
-.empty-row {
-  padding: 48px 16px;
-  text-align: center;
-  font-size: 14px;
-  color: var(--app-text-secondary);
-}
-
 .table-foot {
   display: flex;
   align-items: center;
@@ -306,6 +350,56 @@ onMounted(() => {
   padding: 0 4px;
   font-size: 12px;
   color: var(--app-text-secondary);
+}
+
+.skill-detail {
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 60vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+}
+
+.detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-label {
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+}
+
+.detail-text {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--app-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.detail-resources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.resource-tag {
+  font-size: 11px;
+  color: var(--app-text-secondary);
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-subtle);
+  padding: 3px 6px;
+}
+
+.detail-content {
+  font-size: 13px;
+  line-height: 1.7;
 }
 
 .pager {

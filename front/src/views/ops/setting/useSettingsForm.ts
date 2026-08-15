@@ -6,6 +6,15 @@ export type ChatModelOption = { code: string; vendor: string; label?: string }
 
 export type EmbeddingVendor = { code: string; desc?: string; embeddingModel?: string }
 
+/** 允许告警分析处理 LLM 自动修复的场景说明默认值（与后端 DEFAULT_AUTO_FIX_SCOPE / init.sql 种子保持一致） */
+export const DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE = `以下是可以自动修复的场景：
+磁盘空间不足：自动清理过期日志、临时文件或回收站。
+CPU/内存资源耗尽：自动重启“僵尸”进程，或对异常占用资源的进程进行隔离与限制。
+服务/进程未响应：自动重启因OOM（内存溢出）或被系统终止的关键服务进程。
+节点故障：配合容器编排平台，自动将故障节点上的业务实例迁移至健康节点。
+异常流量/攻击：自动触发防火墙策略，封锁恶意IP。
+其他情况的问题或故障，只需要分析原因即可。`
+
 export type SettingsForm = {
     modelVendor: string
     modelUrl: string
@@ -28,12 +37,12 @@ export type SettingsForm = {
     workspacePath: string
     opsInspectionEnabled: boolean
     opsInspectionTimeoutMin: number
-    opsInspectionAutoAlert: boolean
     opsAlertCpuThreshold: number
     opsAlertMemoryThreshold: number
     opsAlertDiskThreshold: number
     opsAlertOfflineFailCount: number
     opsAlertAutoHandle: boolean
+    opsAlertAutoFixScope: string
     opsCollectIntervalSec: number
     opsMetricRetentionHours: number
     opsPredictionRetentionDays: number
@@ -75,12 +84,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         workspacePath: '',
         opsInspectionEnabled: true,
         opsInspectionTimeoutMin: 30,
-        opsInspectionAutoAlert: true,
         opsAlertCpuThreshold: 90,
         opsAlertMemoryThreshold: 85,
         opsAlertDiskThreshold: 85,
         opsAlertOfflineFailCount: 3,
         opsAlertAutoHandle: true,
+        opsAlertAutoFixScope: DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
         opsCollectIntervalSec: 60,
         opsMetricRetentionHours: 24,
         opsPredictionRetentionDays: 90,
@@ -248,12 +257,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 workspacePath: configMap['workspacePath'] || '',
                 opsInspectionEnabled: configMap['opsInspectionEnabled'] !== 'false',
                 opsInspectionTimeoutMin: Number(configMap['opsInspectionTimeoutMin']) || 30,
-                opsInspectionAutoAlert: configMap['opsInspectionAutoAlert'] !== 'false',
                 opsAlertCpuThreshold: Number(configMap['opsAlertCpuThreshold']) || 90,
                 opsAlertMemoryThreshold: Number(configMap['opsAlertMemoryThreshold']) || 85,
                 opsAlertDiskThreshold: Number(configMap['opsAlertDiskThreshold']) || 85,
                 opsAlertOfflineFailCount: Number(configMap['opsAlertOfflineFailCount']) || 3,
                 opsAlertAutoHandle: configMap['opsAlertAutoHandle'] !== 'false',
+                opsAlertAutoFixScope: configMap['opsAlertAutoFixScope'] || DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
                 opsCollectIntervalSec: Number(configMap['opsCollectIntervalSec']) || 60,
                 opsMetricRetentionHours: Number(configMap['opsMetricRetentionHours']) || 24,
                 opsPredictionRetentionDays: Number(configMap['opsPredictionRetentionDays']) || 90,
@@ -425,12 +434,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 await $api.config.updateSystemConfig({
                     opsInspectionEnabled: settingsForm.value.opsInspectionEnabled,
                     opsInspectionTimeoutMin: settingsForm.value.opsInspectionTimeoutMin,
-                    opsInspectionAutoAlert: settingsForm.value.opsInspectionAutoAlert,
                     opsAlertCpuThreshold: settingsForm.value.opsAlertCpuThreshold,
                     opsAlertMemoryThreshold: settingsForm.value.opsAlertMemoryThreshold,
                     opsAlertDiskThreshold: settingsForm.value.opsAlertDiskThreshold,
                     opsAlertOfflineFailCount: settingsForm.value.opsAlertOfflineFailCount,
                     opsAlertAutoHandle: settingsForm.value.opsAlertAutoHandle,
+                    opsAlertAutoFixScope: settingsForm.value.opsAlertAutoFixScope,
                     opsCollectIntervalSec: settingsForm.value.opsCollectIntervalSec,
                     opsMetricRetentionHours: settingsForm.value.opsMetricRetentionHours,
                     opsPredictionRetentionDays: settingsForm.value.opsPredictionRetentionDays,

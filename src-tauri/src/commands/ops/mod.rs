@@ -65,7 +65,6 @@ pub struct OpsChatSessionVo {
     pub title: String,
     pub server_ids: Vec<String>,
     pub archived: bool,
-    pub is_favorite: bool,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
@@ -100,7 +99,6 @@ fn session_to_vo(po: &crab_storage::OpsChatSessionPo, quest: Option<&crab_storag
             .filter(|s| !s.is_empty())
             .collect(),
         archived: po.archived,
-        is_favorite: po.is_favorite,
         create_time: po
             .create_time
             .clone()
@@ -256,7 +254,6 @@ pub(crate) async fn run_ops_agent_quest(
                 title,
                 server_ids,
                 archived: false,
-                is_favorite: false,
                 create_time: Some(now.clone()),
                 update_time: Some(now),
             })

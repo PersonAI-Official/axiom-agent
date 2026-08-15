@@ -533,13 +533,17 @@ impl FunctionTool for DeletePublishedSiteTool {
 // ─── 工具构建 ────────────────────────────────────────────────
 
 /// 构建用户交互分类的全部工具
+///
+/// `ctx.ask_user_disabled`（无人值守自动化流程）时不注册 askUser：
+/// 该流程没有用户在线回答，注册只会让智能体暂停空等。
 pub fn build_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
     let h = ctx.multi_channel_handler.clone();
-    let mut tools: Vec<Arc<dyn FunctionTool>> = vec![
-        Arc::new(AskUserTool::new()),
-        Arc::new(MultiChannelChatTool::new(h)),
-        Arc::new(OfferFileDownloadTool::new()),
-    ];
+    let mut tools: Vec<Arc<dyn FunctionTool>> = Vec::new();
+    if !ctx.ask_user_disabled {
+        tools.push(Arc::new(AskUserTool::new()));
+    }
+    tools.push(Arc::new(MultiChannelChatTool::new(h)));
+    tools.push(Arc::new(OfferFileDownloadTool::new()));
     if let Some(ref agent_site_handler) = ctx.agent_site_handler {
         tools.push(Arc::new(PublishStaticSiteTool::new(agent_site_handler.clone())));
         tools.push(Arc::new(ListPublishedSitesTool::new(agent_site_handler.clone())));

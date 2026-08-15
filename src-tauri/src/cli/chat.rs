@@ -477,6 +477,7 @@ async fn build_and_run_agent_cli(
         permission_map: permissions_map.clone(),
         tool_permissions,
         cron_inspection: false,
+        ask_user_disabled: false,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 

@@ -14,6 +14,8 @@ import {
     RefreshCw,
     Sparkles,
     AlertTriangle,
+    ArrowDownUp,
+    Gauge,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
@@ -37,8 +39,24 @@ const metricMeta: Record<
     cpu: { label: 'CPU', icon: Cpu, unit: '%', tone: 'accent' },
     memory: { label: '内存', icon: MemoryStick, unit: '%', tone: 'info' },
     disk: { label: '磁盘', icon: HardDrive, unit: '%', tone: 'warn' },
+    disk_read: { label: '磁盘读', icon: HardDrive, unit: 'KB/s', tone: 'info' },
+    disk_write: { label: '磁盘写', icon: HardDrive, unit: 'KB/s', tone: 'accent' },
+    net_in: { label: '网络下载', icon: ArrowDownUp, unit: 'KB/s', tone: 'info' },
+    net_out: { label: '网络上传', icon: ArrowDownUp, unit: 'KB/s', tone: 'accent' },
+    net_latency: { label: '网络延迟', icon: Gauge, unit: 'ms', tone: 'warn' },
+    net_loss: { label: '网络丢包', icon: Gauge, unit: '%', tone: 'danger' },
 }
-const metricOptions = ['cpu', 'memory', 'disk']
+const metricOptions = [
+    'cpu',
+    'memory',
+    'disk',
+    'disk_read',
+    'disk_write',
+    'net_in',
+    'net_out',
+    'net_latency',
+    'net_loss',
+]
 
 /** 粒度：daily / monthly / yearly */
 type Granularity = 'daily' | 'monthly' | 'yearly'

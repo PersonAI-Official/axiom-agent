@@ -53,7 +53,6 @@ export interface SessionDeps {
         chatSessionBindServers: (id: string, serverIds: string[]) => Promise<OpsChatSession>
         chatSessionSearch: (kw: string) => Promise<OpsChatSession[]>
         chatSessionExport: (id: string) => Promise<string>
-        sessionSetFavorite: (id: string, isFavorite: boolean) => Promise<boolean>
         chatHistory: (sessionId: string) => Promise<unknown[]>
         subAgentHistory: (sessionId: string, nextSeq?: number, pageSize?: number) => Promise<{ events?: unknown[]; hasMore?: boolean; nextSeq?: number } | undefined>
     } }
@@ -65,7 +64,6 @@ function toSession(vo: OpsChatSession): ChatSession {
         title: vo.title,
         serverIds: vo.serverIds ?? [],
         archived: vo.archived ?? false,
-        isFavorite: vo.isFavorite ?? false,
         messages: [],
         updatedAt: parseSessionTime(vo.updateTime ?? vo.createTime),
     }
@@ -199,9 +197,9 @@ export async function bindServers(serverIds: string[], deps: SessionDeps) {
     current.serverIds = vo.serverIds ?? []
 }
 
-// ---- 搜索 / 收藏 / 导出 ----
+// ---- 搜索 / 导出 ----
 
-/** 按关键词搜索会话（后端标题模糊匹配 + 收藏置顶），合并结果保留内存消息 */
+/** 按关键词搜索会话（后端标题模糊匹配），合并结果保留内存消息 */
 export async function searchSessions(kw: string, deps: SessionDeps) {
     const trimmed = kw.trim()
     let list: OpsChatSession[]
@@ -218,7 +216,6 @@ export async function searchSessions(kw: string, deps: SessionDeps) {
             existing.title = vo.title
             existing.serverIds = vo.serverIds ?? []
             existing.archived = vo.archived ?? false
-            existing.isFavorite = vo.isFavorite ?? false
             existing.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
             existingMap.delete(vo.id)
         } else {
@@ -230,13 +227,6 @@ export async function searchSessions(kw: string, deps: SessionDeps) {
         const backendIds = new Set(list.map((vo) => vo.id))
         deps.sessionsRef.value = deps.sessionsRef.value.filter((s) => backendIds.has(s.id))
     }
-}
-
-/** 收藏/取消收藏会话 */
-export async function setFavorite(id: string, isFavorite: boolean, deps: SessionDeps) {
-    await deps.$api.ops.sessionSetFavorite(id, isFavorite)
-    const session = deps.findSession(id)
-    if (session) session.isFavorite = isFavorite
 }
 
 /** 导出会话为 Markdown */

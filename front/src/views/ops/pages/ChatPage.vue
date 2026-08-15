@@ -405,7 +405,7 @@ const coreFeatures = [
     {
         icon: Search,
         title: '会话管理',
-        desc: '支持会话搜索、收藏、导出与归档，快速复用历史运维上下文。',
+        desc: '支持会话搜索、导出与归档，快速复用历史运维上下文。',
     },
 ]
 
@@ -1287,6 +1287,11 @@ onBeforeUnmount(() => {
   font-size: 14px;
   line-height: 22px;
   color: var(--app-text-placeholder);
+  /* 占位层是绝对定位，不随 .sender-mount 的 padding 偏移，需按 mount padding（10px 100px 10px 12px）手动对齐编辑区文本起点 */
+  top: 10px;
+  left: 12px;
+  right: 100px;
+  width: auto;
 }
 
 /* / 与 @ 弹窗：去阴影，实色边线，跟随皮肤变量 */

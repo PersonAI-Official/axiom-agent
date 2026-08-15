@@ -12,7 +12,7 @@ impl SystemPromptHandler {
         if search_skill {
             lines.push("检索：涉及背景、历史、代码细节时，先检索『长期记忆读取』分类再行动；需要技能时先 `searchSkill`。".to_string());
         }
-        let can_ask = self.tool_allowed("askUser");
+        let can_ask = self.ask_user_available();
         if can_ask {
             lines.push("确认：需求含糊或存在多种理解时，用 `askUser` 澄清。".to_string());
         }
@@ -62,7 +62,7 @@ impl SystemPromptHandler {
     }
 
     pub(crate) fn build_action_guidelines_section(&self) -> Option<String> {
-        let ask_clause = if self.tool_allowed("askUser") {
+        let ask_clause = if self.ask_user_available() {
             "需要提问澄清时直接用 `askUser`（默认已可见，无需加载）。"
         } else {
             ""

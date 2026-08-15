@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import apiList from '@/api/apiList'
+import { isMock } from '@/mock'
 import type opsScanApi from '@/api/moudels/opsScan'
 import type { ScanRuleVo, ScanTaskVo, ScanTaskSavePayload, FindingVo } from '@/api/moudels/opsScan'
 import { parseMetricTime } from './servers'
@@ -52,6 +54,8 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     const tasksLoading = ref(false)
     /** 正在执行「立即扫描」的任务 id 集合（scanTaskRun 同步等待扫描完成） */
     const runningIds = ref<string[]>([])
+    /** 「立即扫描」执行进度：taskId → 已执行规则数 / 规则总数（由 ops_scan_progress 事件驱动） */
+    const runProgress = ref<Record<string, { executed: number; total: number }>>({})
 
     async function loadTasks() {
         tasksLoading.value = true
@@ -91,11 +95,30 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     async function runTask(id: string) {
         if (runningIds.value.includes(id)) return
         runningIds.value = [...runningIds.value, id]
+        let unlisten: UnlistenFn | undefined
         try {
+            // 扫描期间监听后端进度事件（规则总数 = 规则数 × 目标服务器数）；mock 模式无事件
+            if (!isMock) {
+                unlisten = await listen<{
+                    taskId: string
+                    executedRules: number
+                    totalRules: number
+                }>('ops_scan_progress', (e) => {
+                    if (e.payload.taskId !== id) return
+                    runProgress.value = {
+                        ...runProgress.value,
+                        [id]: { executed: e.payload.executedRules, total: e.payload.totalRules },
+                    }
+                })
+            }
             await $api.opsScan.scanTaskRun(id)
             await loadTasks()
             await loadFindings()
         } finally {
+            unlisten?.()
+            const next = { ...runProgress.value }
+            delete next[id]
+            runProgress.value = next
             runningIds.value = runningIds.value.filter((x) => x !== id)
         }
     }
@@ -160,6 +183,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         tasks,
         tasksLoading,
         runningIds,
+        runProgress,
         loadTasks,
         saveTask,
         toggleTask,

@@ -1,13 +1,15 @@
 //! 超阈值告警联动智能体排查（服务器运维模式 §4.3）
 //!
-//! 采集器每次「新插入」告警后调用 `on_alert_created`（touch 刷新旧告警不触发）：
-//! 置 analyzing → 防抖（同服务器同指标 30 分钟内已有排查记录则置 skipped）→
-//! 信号量并发上限 2（其余排队）→ 按文档模板组装排查消息 → `run_ops_agent_quest`
+//! 后台轮询驱动：`run` 每 5 分钟扫描一次 analyze_status='pending' 的告警（写入不再即时触发，
+//! touch 刷新旧告警天然不触发），有则**串行**逐条排查——一条跑完（含超时置 failed）再取下一条，
+//! 一轮未跑完下一轮自然顺延，全程不并行。
+//! 单条告警流程：置 analyzing → 防抖（同服务器同指标 30 分钟内已有排查记录则置 skipped）→
+//! 按文档模板组装排查消息 → `run_ops_agent_quest`
 //! 驱动运维智能体（operator='agent-auto'）→ 轮询 quest 运行结束（5 分钟超时置 failed）
 //! → 取最后一条 agent 文本消息回写 `ops_alert.analysis`（analyze_status=done）。
 //!
 //! 应用启动恢复：`recover_on_startup` 扫描 pending/analyzing 告警，
-//! analyzing 补录「排查被应用重启中断」置 failed，pending 重新走完整排查流程。
+//! analyzing 补录「排查被应用重启中断」置 failed（pending 由轮询循环拾取，不再即时重跑）。
 //!
 //! 只读约束：排查消息模板已声明只读要求（§4.3 模板），工具层不改；
 //! 智能体若生成变更类 execCommand 会走人工确认流，无人在线时 5 分钟超时自动取消（已知保护）。
@@ -30,6 +32,8 @@ use crate::commands::ops::run_ops_agent_quest;
 
 /// 单会话排查超时（秒）
 const ANALYZE_TIMEOUT_SECS: u64 = 300;
+/// 待排查告警轮询间隔（秒）
+const POLL_INTERVAL_SECS: u64 = 300;
 /// 排查消息携带的指标序列条数（最近 30 分钟）
 const METRIC_SERIES_LIMIT: usize = 6;
 /// 失联告警指标关键字
@@ -87,7 +91,35 @@ impl OpsAlertAnalyzer {
         self.app_handle.lock().unwrap().clone()
     }
 
-    /// 新插入告警入口：读告警 → analyzing → 防抖 → 排队 → 排查 → 回写
+    /// 后台轮询循环：每 5 分钟扫描 pending 告警，有则串行逐条排查
+    /// （一轮未跑完下一轮自然顺延——循环体本身在 await 排查，不会并行重叠）
+    pub async fn run(self: &Arc<Self>) {
+        loop {
+            self.poll_pending().await;
+            tokio::time::sleep(Duration::from_secs(POLL_INTERVAL_SECS)).await;
+        }
+    }
+
+    /// 扫描 analyze_status='pending' 的告警（按触发时间正序），串行逐条排查：
+    /// 一条跑完（含防抖 skip / 超时 failed）再取下一条，全程不并行
+    async fn poll_pending(self: &Arc<Self>) {
+        let alerts = match self.ops_alert_mapper.select_pending().await {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!(error = %e, "[ops] 轮询扫描 pending 告警失败");
+                return;
+            }
+        };
+        if alerts.is_empty() {
+            return;
+        }
+        tracing::info!(count = alerts.len(), "[ops] 轮询扫描到待排查告警");
+        for alert in alerts {
+            self.on_alert_created(alert.id).await;
+        }
+    }
+
+    /// 单条告警排查入口：读告警 → analyzing → 防抖 → 排队 → 排查 → 回写
     pub async fn on_alert_created(self: &Arc<Self>, alert_id: String) {
         let alert = match self.ops_alert_mapper.get_by_id(&alert_id).await {
             Ok(Some(a)) => a,
@@ -134,7 +166,8 @@ impl OpsAlertAnalyzer {
         drop(permit);
     }
 
-    /// 应用启动恢复（§4.3）：analyzing 补录中断说明置 failed，pending 重新排查
+    /// 应用启动恢复（§4.3）：analyzing 补录「排查被应用重启中断」置 failed；
+    /// pending 告警由轮询循环（run）拾取，这里不再即时重跑
     pub async fn recover_on_startup(self: &Arc<Self>) {
         let alerts = match self.ops_alert_mapper.select_analyzing().await {
             Ok(list) => list,
@@ -143,26 +176,23 @@ impl OpsAlertAnalyzer {
                 return;
             }
         };
-        if alerts.is_empty() {
+        let interrupted: Vec<_> = alerts
+            .into_iter()
+            .filter(|a| a.analyze_status == "analyzing")
+            .collect();
+        if interrupted.is_empty() {
             return;
         }
-        tracing::info!(count = alerts.len(), "[ops] 启动恢复扫描到未完成排查的告警");
-        for alert in alerts {
-            if alert.analyze_status == "analyzing" {
-                let _ = self
-                    .ops_alert_mapper
-                    .update_analyze(
-                        &alert.id,
-                        "failed",
-                        Some("排查被应用重启中断，可重新触发".to_string()),
-                    )
-                    .await;
-            } else {
-                let analyzer = self.clone();
-                tokio::spawn(async move {
-                    analyzer.on_alert_created(alert.id).await;
-                });
-            }
+        tracing::info!(count = interrupted.len(), "[ops] 启动恢复扫描到被中断排查的告警");
+        for alert in interrupted {
+            let _ = self
+                .ops_alert_mapper
+                .update_analyze(
+                    &alert.id,
+                    "failed",
+                    Some("排查被应用重启中断，可重新触发".to_string()),
+                )
+                .await;
         }
     }
 
@@ -373,7 +403,8 @@ fn build_analysis_content(
              2. 先用 execCommand 只读命令（如 uptime）验证连通性（预期失败），再结合最近审计与历史指标推断失联原因\n\
              3. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
              4. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
-             5. 5 分钟内给出结论\n",
+             5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             6. 5 分钟内给出结论\n",
         );
     } else {
         content.push_str("\n## 最近 30 分钟指标序列（每 5 分钟一条）\n");
@@ -390,7 +421,8 @@ fn build_analysis_content(
              1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
              2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
              3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
-             4. 5 分钟内给出结论\n",
+             4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             5. 5 分钟内给出结论\n",
         );
     }
     content
@@ -492,6 +524,10 @@ mod tests {
             disk,
             net_in: 0.0,
             net_out: 0.0,
+            disk_read: 0.0,
+            disk_write: 0.0,
+            net_latency: 0.0,
+            net_loss: 0.0,
             load_avg: "0.42, 0.58, 0.71".to_string(),
             create_time: Some(time.to_string()),
         }
@@ -554,7 +590,8 @@ mod tests {
         assert!(content.contains("## 最近 30 分钟指标序列（每 5 分钟一条）"));
         assert!(content.contains("2026-07-29 10:00  cpu=70%  mem=60%  disk=50%  load=0.42, 0.58, 0.71"));
         assert!(content.contains("2026-07-29 10:05  cpu=96%  mem=62%  disk=51%  load=0.42, 0.58, 0.71"));
-        assert!(content.contains("4. 5 分钟内给出结论"));
+        assert!(content.contains("4. 全程自动化处理，无人工参与"));
+        assert!(content.contains("5. 5 分钟内给出结论"));
     }
 
     #[test]

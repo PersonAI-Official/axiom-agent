@@ -24,6 +24,8 @@ export interface ScanTaskVo {
     ruleIds: string[]
     /** 扫描间隔（秒） */
     intervalSecs: number
+    /** 每日定点执行时刻（HH:MM，本地时区；null/缺省 = 按 intervalSecs 周期执行） */
+    dailyTime?: string | null
     enabled: boolean
     lastRunAt?: string
     lastStatus?: string
@@ -38,6 +40,8 @@ export interface ScanTaskSavePayload {
     serverScope: string
     ruleIds: string[]
     intervalSecs: number
+    /** 每日定点执行时刻（HH:MM；不传 = 更新时保留原值，传空串 = 清除） */
+    dailyTime?: string | null
     enabled: boolean
 }
 

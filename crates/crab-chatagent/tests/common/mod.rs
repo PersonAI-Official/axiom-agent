@@ -652,5 +652,6 @@ pub fn build_mock_context() -> ToolBuildContext {
         permission_map: HashMap::new(),
         tool_permissions: HashMap::new(),
         cron_inspection: false,
+        ask_user_disabled: false,
     }
 }

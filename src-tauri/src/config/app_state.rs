@@ -327,7 +327,6 @@ impl AppState {
             ops_alert_mapper.clone(),
             ops_server_service_mapper.clone(),
             system_config_mapper.clone(),
-            ops_alert_analyzer.clone(),
         ));
 
         // 运维模式：确认管理器 / 后台执行注册表 / 5 个 Handler 实现
@@ -351,10 +350,8 @@ impl AppState {
                 resource_dir.clone(),
                 event_record_mapper.clone(),
             ));
-        // reportAlert 插告警后触发 §4.3 联动排查
-        ops_shared_deps.set_alert_analyzer(ops_alert_analyzer.clone());
         let ops_handlers = Arc::new(super::handler_context::ops_handlers::OpsHandlers::new(
-            ops_shared_deps,
+            ops_shared_deps.clone(),
         ));
 
         // ─── Sprint 1~3 运维增强 mapper / 引擎 ───
@@ -430,9 +427,10 @@ impl AppState {
             ops_server_mapper.clone(),
             system_config_mapper.clone(),
             ops_alert_mapper.clone(),
-            ops_alert_analyzer.clone(),
             notify_dispatcher.clone(),
         ));
+        // addServer（智能体侧）接入后触发默认分级危险扫描任务创建 + 延迟危险扫描
+        ops_shared_deps.set_scan_engine(ops_scan_engine.clone());
 
         Self {
             app_metadata_mapper: Arc::new(AppMetadataMapperImpl::new(db.clone())),

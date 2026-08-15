@@ -741,3 +741,13 @@ fn sub_agent_mode_permission_no_prunes_section() {
     let prompt = handler.build_system_prompt(&[], None);
     assert!(!prompt.contains("## 定时任务管理"), "权限 map 为 No 的工具对应段落不出现");
 }
+
+#[test]
+fn build_system_prompt_omits_ask_user_when_disabled() {
+    // askUser 未注册（无人值守自动化流程）时，提示词不添加任何 askUser 相关描述
+    let handler = make_handler().with_ask_user_enabled(false);
+    let prompt = handler.build_system_prompt(&[], None);
+    assert!(!prompt.contains("askUser"));
+    // 计划段回退为无需人工确认的表述
+    assert!(prompt.contains("写计划文档（含目标、步骤、验证）后执行"));
+}

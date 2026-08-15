@@ -40,13 +40,22 @@ pub trait OpsAlertMapper: Send + Sync {
     ) -> Result<i64>;
     /// 启动恢复扫描：analyze_status 为 pending / analyzing 的告警（按触发时间正序）
     async fn select_analyzing(&self) -> Result<Vec<OpsAlertPo>>;
+    /// 定时轮询：analyze_status 为 pending 的告警（按触发时间正序）
+    async fn select_pending(&self) -> Result<Vec<OpsAlertPo>>;
     async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
     /// 定时报表：查询未处理告警（handle_status='pending'，按触发时间正序，限量）
     async fn select_unhandled(&self, limit: i64) -> Result<Vec<OpsAlertPo>>;
     /// 更新处理状态（同时刷新 update_time）
     async fn update_handle_status(&self, id: &str, status: &str) -> Result<()>;
-    /// 统计同服务器同告警内容已处理过的条数（精确等值匹配，用于重复跳过判定）
-    async fn count_processed_by_message(&self, server_id: &str, message: &str) -> Result<i64>;
+    /// 统计同服务器同告警内容最近 minutes 分钟内已出现的条数
+    /// （精确等值匹配、排除自身，不限状态，用于重复跳过判定）
+    async fn count_recent_same_message(
+        &self,
+        server_id: &str,
+        message: &str,
+        exclude_id: &str,
+        minutes: i64,
+    ) -> Result<i64>;
     /// 崩溃恢复：handling 重置回 pending，返回影响行数
     async fn reset_handling(&self) -> Result<u64>;
 }
@@ -301,6 +310,19 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
             .await
     }
 
+    async fn select_pending(&self) -> Result<Vec<OpsAlertPo>> {
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                     WHERE analyze_status = 'pending' ORDER BY create_time ASC"
+                ))?;
+                let rows = stmt.query_map([], map_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
     async fn delete_by_server(&self, server_id: &str) -> Result<u64> {
         let server_id = server_id.to_string();
         self.db
@@ -342,15 +364,24 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
             .await
     }
 
-    async fn count_processed_by_message(&self, server_id: &str, message: &str) -> Result<i64> {
+    async fn count_recent_same_message(
+        &self,
+        server_id: &str,
+        message: &str,
+        exclude_id: &str,
+        minutes: i64,
+    ) -> Result<i64> {
         let server_id = server_id.to_string();
         let message = message.to_string();
+        let exclude_id = exclude_id.to_string();
+        let since = format!("-{} minutes", minutes);
         self.db
             .query(move |conn| {
                 let count: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM ops_alert \
-                     WHERE server_id = ? AND message = ? AND handle_status = 'handled'",
-                    rusqlite::params![server_id, message],
+                     WHERE server_id = ? AND message = ? AND id != ? \
+                     AND create_time >= datetime('now', ?)",
+                    rusqlite::params![server_id, message, exclude_id, since],
                     |row| row.get(0),
                 )?;
                 Ok(count)
@@ -580,6 +611,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_select_pending() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
+        mapper.insert(&alert_po("a3", "srv-2", "磁盘使用率 88% 超过阈值 85%")).await.unwrap();
+
+        // 默认 analyze_status='pending'，全部可查
+        assert_eq!(mapper.select_pending().await.unwrap().len(), 3);
+
+        // analyzing / done / skipped 均不出现在 pending 列表
+        mapper.update_analyze("a1", "analyzing", None).await.unwrap();
+        mapper.update_analyze("a2", "skipped", None).await.unwrap();
+        mapper.update_analyze("a3", "done", Some("结论".to_string())).await.unwrap();
+        assert_eq!(mapper.select_pending().await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
     async fn test_select_unhandled_and_update_handle_status() {
         let db = test_db().await;
         let mapper = OpsAlertMapperImpl::new(db);
@@ -602,39 +651,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_count_processed_by_message() {
+    async fn test_count_recent_same_message() {
         let db = test_db().await;
         let mapper = OpsAlertMapperImpl::new(db);
         mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
         mapper.insert(&alert_po("a2", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
         mapper.insert(&alert_po("a3", "srv-2", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+        let mut old = alert_po("a4", "srv-1", "CPU 使用率 96% 超过阈值 90%");
+        old.create_time = Some("2020-01-01 00:00:00".to_string());
+        mapper.insert(&old).await.unwrap();
 
-        // 无 handled 记录 -> 0
+        // 精确等值匹配 + 排除自身：srv-1 同内容 2 小时内还有 a2（a4 超出窗口不计）
         assert_eq!(
-            mapper.count_processed_by_message("srv-1", "CPU 使用率 96% 超过阈值 90%").await.unwrap(),
-            0
-        );
-
-        // 精确等值匹配：srv-1 已处理 1 条；srv-2 / 内容不同不命中
-        mapper.update_handle_status("a1", "handled").await.unwrap();
-        assert_eq!(
-            mapper.count_processed_by_message("srv-1", "CPU 使用率 96% 超过阈值 90%").await.unwrap(),
+            mapper
+                .count_recent_same_message("srv-1", "CPU 使用率 96% 超过阈值 90%", "a1", 120)
+                .await
+                .unwrap(),
             1
         );
+        // 不同服务器 / 内容不同不命中
         assert_eq!(
-            mapper.count_processed_by_message("srv-2", "CPU 使用率 96% 超过阈值 90%").await.unwrap(),
+            mapper
+                .count_recent_same_message("srv-2", "CPU 使用率 96% 超过阈值 90%", "a3", 120)
+                .await
+                .unwrap(),
             0
         );
         assert_eq!(
-            mapper.count_processed_by_message("srv-1", "CPU 使用率 97% 超过阈值 90%").await.unwrap(),
+            mapper
+                .count_recent_same_message("srv-1", "CPU 使用率 97% 超过阈值 90%", "a1", 120)
+                .await
+                .unwrap(),
             0
         );
-
-        // failed / duplicate_skipped 不计入
-        mapper.update_handle_status("a2", "failed").await.unwrap();
+        // 窗口外记录不计入（a1/a2 均为新记录，对 a4 而言窗口内命中 2 条）
         assert_eq!(
-            mapper.count_processed_by_message("srv-1", "CPU 使用率 96% 超过阈值 90%").await.unwrap(),
-            1
+            mapper
+                .count_recent_same_message("srv-1", "CPU 使用率 96% 超过阈值 90%", "a4", 120)
+                .await
+                .unwrap(),
+            2
         );
     }
 

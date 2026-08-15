@@ -437,6 +437,9 @@ pub struct ToolBuildContext {
     /// 定时巡检会话（operator='agent-cron'）：只做远程服务端监控分析与指标采集，
     /// 剔除本机工具分类（脚本执行/本地文件读写），不监控本机服务
     pub cron_inspection: bool,
+    /// 无人值守自动化流程（如告警自动排查/告警分析处理）：
+    /// 禁用 askUser 交互工具，避免智能体暂停等待永不到来的用户回答
+    pub ask_user_disabled: bool,
 }
 
 // ─── 工具分类构建 ────────────────────────────────────────────

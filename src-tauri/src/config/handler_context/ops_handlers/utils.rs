@@ -150,6 +150,10 @@ pub fn metric_po_to_vo(po: &OpsServerMetricPo) -> OpsMetricSampleVo {
         },
         net_in_kbps: Some(po.net_in),
         net_out_kbps: Some(po.net_out),
+        disk_read_kbps: Some(po.disk_read),
+        disk_write_kbps: Some(po.disk_write),
+        net_latency_ms: Some(po.net_latency),
+        net_loss_percent: Some(po.net_loss),
     }
 }
 
@@ -284,6 +288,30 @@ pub fn confirmed_remote_mutation(
     verdict: &OpsRiskVerdict,
     remote_cmd: &str,
 ) -> Result<(), String> {
+    // 告警分析处理流程（agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
+    if deps.should_reject_critical(&verdict.level) {
+        let reason = format!(
+            "操作风险等级为非常危险（{}），告警分析处理流程拒绝执行",
+            verdict.explanation
+        );
+        deps.write_audit(OpsAuditEntry {
+            session_id: None,
+            server_id: po.id.clone(),
+            server_name: po.name.clone(),
+            operator: "agent".to_string(),
+            intent: intent.to_string(),
+            explanation: Some(verdict.explanation.clone()),
+            command: tool_command.to_string(),
+            risk: verdict.level.clone(),
+            status: AUDIT_BLOCKED.to_string(),
+            output: Some(reason.clone()),
+            exit_code: None,
+            duration_ms: 0,
+            confirmed_by: None,
+        });
+        return Err(reason);
+    }
+
     // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认
     let confirm_level = deps.get_confirm_level();
     if !needs_confirmation(&verdict.level, &confirm_level) {
@@ -401,6 +429,30 @@ pub fn confirmed_local_mutation<T, F>(
 where
     F: FnOnce() -> Result<T, String>,
 {
+    // 告警分析处理流程（agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
+    if deps.should_reject_critical(&verdict.level) {
+        let reason = format!(
+            "操作风险等级为非常危险（{}），告警分析处理流程拒绝执行",
+            verdict.explanation
+        );
+        deps.write_audit(OpsAuditEntry {
+            session_id: None,
+            server_id: LOCAL_SERVER_ID.to_string(),
+            server_name: LOCAL_SERVER_NAME.to_string(),
+            operator: "agent".to_string(),
+            intent: intent.to_string(),
+            explanation: Some(verdict.explanation.clone()),
+            command: tool_command.to_string(),
+            risk: verdict.level.clone(),
+            status: AUDIT_BLOCKED.to_string(),
+            output: Some(reason.clone()),
+            exit_code: None,
+            duration_ms: 0,
+            confirmed_by: None,
+        });
+        return Err(reason);
+    }
+
     // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认
     let confirm_level = deps.get_confirm_level();
     if !needs_confirmation(&verdict.level, &confirm_level) {

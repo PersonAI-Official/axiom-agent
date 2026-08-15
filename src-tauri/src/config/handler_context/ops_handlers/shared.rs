@@ -27,13 +27,13 @@ use crab_storage::{
 use super::block_on_async;
 use super::utils::{command_event_payload, truncate_chars, truncate_output};
 use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value};
-use crate::config::ops_alert_analyzer::OpsAlertAnalyzer;
 use crate::config::ops_command_risk_judge::{
     blacklist_verdict, fallback_verdict, OpsCommandRiskJudge, OpsRiskVerdict,
 };
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
 use crate::config::ops_command_risk_judge::LEVEL_CRITICAL;
 use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
+use crate::config::ops_scan_engine::OpsScanEngine;
 use crate::config::ssh_connection_pool::SshConnectionPool;
 
 // ─── 常量 ────────────────────────────────────────────────────
@@ -161,8 +161,8 @@ pub struct OpsSharedDeps {
     pub executor_registry: Arc<OpsExecutorRegistry>,
     event_sink: RwLock<Option<OpsEventSink>>,
     drive_context: Mutex<OpsDriveContext>,
-    /// 告警联动排查器（§4.3），app_state 构建后注入；reportAlert 插告警后触发
-    alert_analyzer: RwLock<Option<Arc<OpsAlertAnalyzer>>>,
+    /// 自动扫描引擎（§3.2），app_state 构建后注入；addServer 后触发接入危险扫描
+    scan_engine: RwLock<Option<Arc<OpsScanEngine>>>,
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
     risk_judge: tokio::sync::OnceCell<Option<Arc<OpsCommandRiskJudge>>>,
@@ -202,7 +202,7 @@ impl OpsSharedDeps {
                 operator: "agent".to_string(),
                 allowed_server_ids: None,
             }),
-            alert_analyzer: RwLock::new(None),
+            scan_engine: RwLock::new(None),
             data_dir,
             resource_dir,
             risk_judge: tokio::sync::OnceCell::new(),
@@ -261,14 +261,14 @@ impl OpsSharedDeps {
         *self.event_sink.write().unwrap() = sink;
     }
 
-    /// 注入告警联动排查器（app_state 构建 OpsAlertAnalyzer 后调用）
-    pub fn set_alert_analyzer(&self, analyzer: Arc<OpsAlertAnalyzer>) {
-        *self.alert_analyzer.write().unwrap() = Some(analyzer);
+    /// 注入自动扫描引擎（app_state 构建 OpsScanEngine 后调用）
+    pub fn set_scan_engine(&self, engine: Arc<OpsScanEngine>) {
+        *self.scan_engine.write().unwrap() = Some(engine);
     }
 
-    /// 取告警联动排查器（未注入时为 None，reportAlert 跳过自动排查触发）
-    pub(crate) fn alert_analyzer(&self) -> Option<Arc<OpsAlertAnalyzer>> {
-        self.alert_analyzer.read().unwrap().clone()
+    /// 取自动扫描引擎（未注入时为 None，addServer 跳过接入危险扫描）
+    pub(crate) fn scan_engine(&self) -> Option<Arc<OpsScanEngine>> {
+        self.scan_engine.read().unwrap().clone()
     }
 
     /// 设置当前驱动上下文（4b2 ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
@@ -423,7 +423,7 @@ impl OpsSharedDeps {
     /// 读取脚本确认执行等级配置（默认 low：低及其以上需要确认）
     pub fn get_confirm_level(&self) -> String {
         // 告警分析处理报表流程（operator='agent-report'）确认等级固定 critical：
-        // 仅非常危险的命令才需人工确认，其余自动执行
+        // 高危及以下自动执行；非常危险命令由 should_reject_critical 直接拒绝（不进确认流）
         if self.current_operator() == "agent-report" {
             return LEVEL_CRITICAL.to_string();
         }
@@ -432,6 +432,12 @@ impl OpsSharedDeps {
                 .await
                 .unwrap_or_else(|| "low".to_string())
         })
+    }
+
+    /// 告警分析处理流程（operator='agent-report'）对非常危险（critical）命令直接拒绝执行：
+    /// 该流程全程无人工参与，进确认流只会空等 5 分钟超时，阻塞后续告警处理与报告生成
+    pub(crate) fn should_reject_critical(&self, level: &str) -> bool {
+        self.current_operator() == "agent-report" && level == LEVEL_CRITICAL
     }
 
     /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）。

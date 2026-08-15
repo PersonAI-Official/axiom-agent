@@ -19,3 +19,4 @@
 | [09-移动端接入设计](09-移动端接入设计.md) | **该功能已于 2026-08-14 移除**（relay 命令层、RelayRuntime、自动连接逻辑全部删除，`crab-serverapi` 仅保留授权/皮肤市场/语音/版本检查等 REST 用途）；正文保留为移除前实现的历史记录，仅供追溯 |
 | [10-子智能体设计](10-子智能体设计.md) | 内存态注册表（不落库、无 sub_agent 表）、local/virtual 类型体系、4 个内置处理器（search_context/long_memory/ontology/skill_refiner）与后置维护链、委派机制（循环防护/挂起续跑/完成冒泡）、`recover_interrupted_delegations` 重启恢复、§13.15 已知偏差（graphWrite 白名单缺失等 5 项） |
 | [11-知识图谱设计](11-知识图谱设计.md) | kg_entities/kg_entity_content/kg_relations + FTS/vec 触发器、5 个固定骨架节点（代码初始化非 SQL seed）、graphRead/graphWrite 各 7 个工具、双路召回 hybrid_rank（0.6 向量 + 0.4 BM25 + 强度加权）、命中强化、与运维流程的集成现状（告警/资产/审计均不回写图谱，如实标注）、前端自绘 SVG 力导向图谱弹窗 |
+| [12-定时任务模块](12-定时任务模块.md) | 定时任务业务统一描述：自研 5 字段 cron 引擎（分钟级 tick、本地时区）、schedule_task 表（无启停/无执行历史）、task_type=2 定时巡检执行链路（opsInspectionEnabled/超时/run_ops_agent_quest）、6 个 Agent 工具 + 6 个 Tauri 命令、前端自动化页面与 CronPicker、边界行为（不补跑/无并发控制/不重试/cron 不校验）与已知不一致点 |

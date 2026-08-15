@@ -1,8 +1,9 @@
 //! 自动扫描引擎（§3.2）
 //!
 //! 周期调度（`system_config` 的 `opsScanEnabled` 全局开关、`opsScanIntervalSec` 调度周期，
-//! 默认 300s，钳制 60~86400）驱动 `ops_scan_task` 中 enabled 且到期（距 last_run_at ≥
-//! 任务自身 interval_secs）的任务：
+//! 默认 300s，钳制 60~86400）驱动 `ops_scan_task` 中 enabled 且到期的任务：任务设置了
+//! `daily_time`（HH:MM，本地时区）时为每日定点任务（当天时刻已过且当天未执行即到期，
+//! 错过定点会补跑），否则按间隔到期（距 last_run_at ≥ 任务自身 interval_secs）：
 //! 生效规则 = 任务 rule_ids ∩ 有效启用规则（`opsScanRuleStates` 用户覆盖，无覆盖默认 `!heavy`）；
 //! 解析目标服务器（`server_scope` = "all" 或逗号分隔 server_id 列表）→ `Semaphore::new(8)`
 //! 并发逐台 → 把任务启用规则的只读命令用 `echo '@@RULE_<id>@@'` 分段拼成一次 SSH exec →
@@ -13,23 +14,34 @@
 //! 单台失败只记 warn 不影响其他服务器与调度循环；任务结束回写 last_run_at / last_status
 //!（ok / partial）。`run_task_now` 供命令层手动触发（不要求任务 enabled）。
 //!
+//! 扫描开始时先把 last_status 标记为 running（不动 last_run_at），每完成一台服务器经
+//! `ops_scan_progress` 事件推送进度（已执行规则数 / 规则总数 = 规则数 × 服务器数）；
+//! 应用重启后 `recover_interrupted` 把停留在 running 的任务（即被重启中断的）重新补跑
+//!（扫描幂等：隐患按指纹去重，复扫自动恢复已修复项）。
+//!
 //! 单台扫描结束后把本轮全部命中聚合为**一条** `ops_alert` 告警（message 以 `[自动扫描]`
 //! 前缀与阈值告警区分，只 touch / resolve 自己产生的告警）：有命中 → 已有未恢复扫描告警
 //! 只刷新等级与内容，否则新插（analyze_status=pending）并触发通知与 AI 排查联动；
 //! 零命中 → 自动 resolve 未恢复的扫描告警。等级取命中项最高级（critical > warning > info）。
+//!
+//! 新服务器接入（`on_server_added`）：幂等创建默认的三级分级危险扫描任务
+//!（高等 critical 每日 02:00 / 中等 warning 每 8 小时 / 初等 info 每 3 分钟，固定 id
+//! `default-danger-scan-high|medium|low`），并在 5 分钟后对该服务器触发一次全量危险扫描
+//!（全局开关关闭或服务器仍离线时跳过）。应用启动时也会幂等补齐这三个默认任务。
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use crab_storage::{
     OpsAlertMapper, OpsAlertPo, OpsFindingMapper, OpsFindingPo, OpsScanTaskMapper, OpsScanTaskPo,
     OpsServerMapper, SystemConfigMapper,
 };
+use tauri::{AppHandle, Emitter};
 use tokio::sync::Semaphore;
 
 use super::notify::NotifyDispatcher;
-use super::ops_alert_analyzer::OpsAlertAnalyzer;
 use super::ops_scan_rules::{
     builtin_rules, parse_rule_states, rule_enabled, ScanRule, RULE_STATES_KEY,
 };
@@ -47,6 +59,53 @@ const SCAN_ALERT_KEYWORD: &str = "[自动扫描]";
 const MAX_ALERT_TITLES: usize = 8;
 /// 聚合告警 message 长度上限（ops_alert.message 为 VARCHAR(1000)，留余量）
 const MAX_ALERT_MESSAGE_LEN: usize = 950;
+/// 默认高等危险扫描任务 id（新服务器接入的延迟全量扫描挂在此任务名下）
+const DEFAULT_HIGH_TASK_ID: &str = "default-danger-scan-high";
+/// 默认中等危险扫描任务 id
+const DEFAULT_MEDIUM_TASK_ID: &str = "default-danger-scan-medium";
+/// 默认初等危险扫描任务 id
+const DEFAULT_LOW_TASK_ID: &str = "default-danger-scan-low";
+/// 默认高等危险扫描时刻（本地时间 HH:MM）
+const DEFAULT_HIGH_SCAN_TIME: &str = "02:00";
+/// 新服务器接入后的延迟危险扫描等待时长（秒）：等待自动连接测试回写状态
+const ONBOARD_SCAN_DELAY_SECS: u64 = 300;
+
+/// 默认分级危险扫描任务定义
+struct DefaultTaskDef {
+    id: &'static str,
+    name: &'static str,
+    /// 规则等级（critical / warning / info），任务规则 = 该等级的全部内置规则
+    level: &'static str,
+    interval_secs: i64,
+    /// 每日定点执行时刻（HH:MM，本地时区；None = 按 interval_secs 周期执行）
+    daily_time: Option<&'static str>,
+}
+
+/// 默认分级危险扫描任务（固定 id 幂等创建）：等级越高规则越重、周期越长——
+/// 高等（critical 规则）每日定点一次，中等（warning）每 8 小时，初等（info）每 3 分钟
+const DEFAULT_TASKS: [DefaultTaskDef; 3] = [
+    DefaultTaskDef {
+        id: DEFAULT_HIGH_TASK_ID,
+        name: "默认高等危险扫描（每日 02:00）",
+        level: "critical",
+        interval_secs: 86400,
+        daily_time: Some(DEFAULT_HIGH_SCAN_TIME),
+    },
+    DefaultTaskDef {
+        id: DEFAULT_MEDIUM_TASK_ID,
+        name: "默认中等危险扫描（每 8 小时）",
+        level: "warning",
+        interval_secs: 28800,
+        daily_time: None,
+    },
+    DefaultTaskDef {
+        id: DEFAULT_LOW_TASK_ID,
+        name: "默认初等危险扫描（每 3 分钟）",
+        level: "info",
+        interval_secs: 180,
+        daily_time: None,
+    },
+];
 
 /// 自动扫描引擎
 pub struct OpsScanEngine {
@@ -56,8 +115,9 @@ pub struct OpsScanEngine {
     ops_server_mapper: Arc<dyn OpsServerMapper>,
     system_config_mapper: Arc<dyn SystemConfigMapper>,
     ops_alert_mapper: Arc<dyn OpsAlertMapper>,
-    ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
     notify_dispatcher: Arc<NotifyDispatcher>,
+    /// setup 时注入，用于向前端推送扫描进度事件（ops_scan_progress）
+    app_handle: StdMutex<Option<AppHandle>>,
 }
 
 impl OpsScanEngine {
@@ -68,7 +128,6 @@ impl OpsScanEngine {
         ops_server_mapper: Arc<dyn OpsServerMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
-        ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
         notify_dispatcher: Arc<NotifyDispatcher>,
     ) -> Self {
         Self {
@@ -78,8 +137,38 @@ impl OpsScanEngine {
             ops_server_mapper,
             system_config_mapper,
             ops_alert_mapper,
-            ops_alert_analyzer,
             notify_dispatcher,
+            app_handle: StdMutex::new(None),
+        }
+    }
+
+    /// lib.rs setup 注入 AppHandle（推送扫描进度事件）
+    pub fn set_app_handle(&self, app: AppHandle) {
+        let mut guard = self.app_handle.lock().unwrap();
+        *guard = Some(app);
+    }
+
+    /// 推送扫描进度事件（未注入 AppHandle 时静默跳过）；
+    /// 规则总数 = 每台服务器的规则数 × 目标服务器数，每完成一台即累加该台规则数
+    fn emit_progress(
+        &self,
+        task_id: &str,
+        executed_rules: usize,
+        total_rules: usize,
+        done_servers: usize,
+        total_servers: usize,
+    ) {
+        if let Some(app) = self.app_handle.lock().unwrap().clone() {
+            let _ = app.emit(
+                "ops_scan_progress",
+                serde_json::json!({
+                    "taskId": task_id,
+                    "executedRules": executed_rules,
+                    "totalRules": total_rules,
+                    "doneServers": done_servers,
+                    "totalServers": total_servers,
+                }),
+            );
         }
     }
 
@@ -153,6 +242,86 @@ impl OpsScanEngine {
         self.run_task(&task).await
     }
 
+    /// 新服务器接入钩子（非阻塞，内部 spawn）：先幂等创建默认的三级分级危险扫描任务，
+    /// 再延迟 5 分钟对该服务器触发一次全量危险扫描（等待自动连接测试回写状态；
+    /// 全局开关关闭、服务器已删除或仍离线时跳过）
+    pub fn on_server_added(self: &Arc<Self>, server_id: String) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = engine.ensure_default_tasks().await {
+                tracing::warn!(error = %e, "[ops] 创建默认分级危险扫描任务失败");
+            }
+            tokio::time::sleep(Duration::from_secs(ONBOARD_SCAN_DELAY_SECS)).await;
+            if !engine.read_scan_enabled().await {
+                return;
+            }
+            match engine.ops_server_mapper.get_by_id(&server_id).await {
+                Ok(Some(server)) if server.status != "offline" => {
+                    let rule_states = engine.read_rule_states().await;
+                    let rules = select_rules("", &rule_states);
+                    if rules.is_empty() {
+                        return;
+                    }
+                    tracing::info!(server_id = %server_id, "[ops] 新服务器接入危险扫描开始");
+                    if let Err(e) = engine
+                        .scan_server(&server_id, DEFAULT_HIGH_TASK_ID, &rules)
+                        .await
+                    {
+                        tracing::warn!(server_id = %server_id, error = %e, "[ops] 新服务器接入危险扫描失败");
+                    }
+                }
+                Ok(Some(_)) => {
+                    tracing::info!(server_id = %server_id, "[ops] 服务器仍离线，跳过接入危险扫描")
+                }
+                Ok(None) => {} // 等待期间已被删除
+                Err(e) => {
+                    tracing::warn!(server_id = %server_id, error = %e, "[ops] 查询接入服务器失败，跳过危险扫描")
+                }
+            }
+        });
+    }
+
+    /// 确保默认的三级分级危险扫描任务存在（幂等，固定 id；规则 = 对应等级的全部内置规则，
+    /// 范围为全部服务器；新服务器接入与应用启动时各调用一次）
+    pub async fn ensure_default_tasks(&self) -> Result<(), String> {
+        for def in &DEFAULT_TASKS {
+            let exists = self
+                .ops_scan_task_mapper
+                .get_by_id(def.id)
+                .await
+                .map_err(|e| format!("查询扫描任务失败: {e}"))?
+                .is_some();
+            if exists {
+                continue;
+            }
+            let rule_ids = builtin_rules()
+                .iter()
+                .filter(|r| r.level == def.level)
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+                .join(",");
+            let po = OpsScanTaskPo {
+                id: def.id.to_string(),
+                name: def.name.to_string(),
+                server_scope: "all".to_string(),
+                rule_ids,
+                interval_secs: def.interval_secs,
+                daily_time: def.daily_time.map(str::to_string),
+                enabled: 1,
+                last_run_at: None,
+                last_status: None,
+                create_time: None,
+                update_time: None,
+            };
+            self.ops_scan_task_mapper
+                .insert(&po)
+                .await
+                .map_err(|e| format!("创建默认危险扫描任务失败: {e}"))?;
+            tracing::info!(task_id = def.id, name = def.name, "[ops] 已创建默认分级危险扫描任务");
+        }
+        Ok(())
+    }
+
     /// 读取规则启停覆盖（`opsScanRuleStates`，逗号分隔 `id=0`/`id=1`）
     async fn read_rule_states(&self) -> HashMap<String, bool> {
         self.system_config_mapper
@@ -163,6 +332,32 @@ impl OpsScanEngine {
             .and_then(|po| po.config_value)
             .map(|v| parse_rule_states(&v))
             .unwrap_or_default()
+    }
+
+    /// 启动恢复：应用在扫描中途重启时，被中断任务停留在 running 状态，
+    /// 这里全部重新执行一遍（扫描幂等：隐患按指纹去重，复扫自动恢复已修复项）
+    pub async fn recover_interrupted(self: &Arc<Self>) {
+        let tasks = match self.ops_scan_task_mapper.select_list().await {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!(error = %e, "[ops] 启动恢复查询扫描任务失败");
+                return;
+            }
+        };
+        let interrupted: Vec<_> = tasks
+            .into_iter()
+            .filter(|t| t.last_status.as_deref() == Some("running"))
+            .collect();
+        if interrupted.is_empty() {
+            return;
+        }
+        tracing::info!(count = interrupted.len(), "[ops] 恢复被重启中断的扫描任务");
+        for task in interrupted {
+            tracing::info!(task_id = %task.id, name = %task.name, "[ops] 补跑被中断的扫描任务");
+            if let Err(e) = self.run_task(&task).await {
+                tracing::warn!(task_id = %task.id, error = %e, "[ops] 恢复扫描任务执行失败");
+            }
+        }
     }
 
     /// 执行单个任务：解析规则与目标服务器，并发逐台扫描，回写 last_run
@@ -181,20 +376,42 @@ impl OpsScanEngine {
             return Ok(());
         }
 
+        // 规则总数 = 每台服务器执行全部规则 × 目标服务器数；每完成一台累加该台规则数
+        let total_servers = targets.len();
+        let rules_per_server = rules.len();
+        let total_rules = rules_per_server * total_servers;
+        // 标记 running：应用在扫描中途重启后，启动恢复据此识别未完成任务并补跑
+        if let Err(e) = self.ops_scan_task_mapper.update_status(&task.id, "running").await {
+            tracing::warn!(task_id = %task.id, error = %e, "[ops] 标记扫描任务运行中失败");
+        }
+        self.emit_progress(&task.id, 0, total_rules, 0, total_servers);
+        let executed_rules = Arc::new(AtomicUsize::new(0));
+        let done_servers = Arc::new(AtomicUsize::new(0));
+
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
         for server_id in targets {
             let engine = self.clone();
             let task_id = task.id.clone();
             let rules = rules.clone();
+            let executed_rules = executed_rules.clone();
+            let done_servers = done_servers.clone();
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                if let Err(e) = engine.scan_server(&server_id, &task_id, &rules).await {
-                    tracing::warn!(server_id = %server_id, error = %e, "[ops] 扫描服务器失败");
-                    return false;
-                }
-                true
+                let ok = match engine.scan_server(&server_id, &task_id, &rules).await {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!(server_id = %server_id, error = %e, "[ops] 扫描服务器失败");
+                        false
+                    }
+                };
+                // 单台结束（含失败）即视为该台规则已执行完毕，推送进度
+                let executed = executed_rules.fetch_add(rules_per_server, Ordering::Relaxed)
+                    + rules_per_server;
+                let done = done_servers.fetch_add(1, Ordering::Relaxed) + 1;
+                engine.emit_progress(&task_id, executed, total_rules, done, total_servers);
+                ok
             }));
         }
         let mut all_ok = true;
@@ -315,11 +532,6 @@ impl OpsScanEngine {
             return;
         }
         self.try_dispatch_alert(&alert.id, server_id, &level, "自动扫描隐患", &alert.message);
-        let analyzer = self.ops_alert_analyzer.clone();
-        let alert_id = alert.id.clone();
-        tokio::spawn(async move {
-            analyzer.on_alert_created(alert_id).await;
-        });
     }
 
     /// 分发告警通知（与指标采集器同款：异步 spawn，不阻塞扫描）
@@ -430,8 +642,34 @@ fn build_scan_alert(hits: &[(&str, &str)]) -> Option<(String, String)> {
     Some((level, message))
 }
 
-/// 任务是否到期：从未执行，或距 last_run_at ≥ 任务自身 interval_secs
+/// 任务是否到期：设置 daily_time（HH:MM，本地时区）时为每日定点任务——当天时刻已过
+/// 且当天尚未执行即到期（错过定点会补跑）；否则按间隔：从未执行，或距 last_run_at ≥
+/// 任务自身 interval_secs。daily_time 非法时回落到间隔逻辑
 fn is_due(task: &OpsScanTaskPo, now: chrono::NaiveDateTime) -> bool {
+    if let Some(daily) = task
+        .daily_time
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(t) = chrono::NaiveTime::parse_from_str(daily, "%H:%M") {
+            let now_local = chrono::Local::now();
+            if now_local.time() < t {
+                return false; // 当天定点时刻未到
+            }
+            let Some(last_run_at) = task.last_run_at.as_deref() else {
+                return true;
+            };
+            let Ok(last_utc) =
+                chrono::NaiveDateTime::parse_from_str(last_run_at.trim(), "%Y-%m-%d %H:%M:%S")
+            else {
+                return true;
+            };
+            // last_run_at 为 UTC（CURRENT_TIMESTAMP 写入），转本地日期再比较
+            let last_local_date = last_utc.and_utc().with_timezone(&chrono::Local).date_naive();
+            return last_local_date < now_local.date_naive();
+        }
+    }
     let Some(last_run_at) = task.last_run_at.as_deref() else {
         return true;
     };
@@ -514,7 +752,6 @@ mod tests {
         let rules = select_rules("", &states);
         assert!(rules.iter().any(|r| r.id == "heavy_large_files"));
         assert!(!rules.iter().any(|r| r.id == "sec_empty_password"));
-        assert!(!rules.iter().any(|r| r.id == "heavy_pkg_integrity"));
         // 显式指定被禁用的重规则也不生效
         let mut states = HashMap::new();
         states.insert("heavy_large_files".to_string(), false);
@@ -528,6 +765,27 @@ mod tests {
         assert_eq!(sections.get("RULE_a").map(|s| s.as_str()), Some("hit line 1\nhit line 2"));
         assert_eq!(sections.get("RULE_b").map(|s| s.as_str()), Some("0"));
         assert_eq!(sections.get("RULE_c").map(|s| s.as_str()), Some(""));
+    }
+
+    #[test]
+    fn test_default_tasks_partition_rules_by_level() {
+        // 三级默认任务的等级并集恰好覆盖全部内置规则且不重叠
+        let mut covered: Vec<&str> = Vec::new();
+        for def in &DEFAULT_TASKS {
+            assert!(["critical", "warning", "info"].contains(&def.level));
+            assert!(def.interval_secs >= 60);
+            for rule in builtin_rules().iter().filter(|r| r.level == def.level) {
+                assert!(!covered.contains(&rule.id), "规则 {} 被多个默认任务覆盖", rule.id);
+                covered.push(rule.id);
+            }
+        }
+        assert_eq!(covered.len(), builtin_rules().len());
+        // 等级越高周期越长：初等 3 分钟 < 中等 8 小时 < 高等每日定点
+        assert_eq!(DEFAULT_TASKS[0].id, DEFAULT_HIGH_TASK_ID);
+        assert!(DEFAULT_TASKS[0].daily_time.is_some());
+        assert!(DEFAULT_TASKS[1].daily_time.is_none() && DEFAULT_TASKS[2].daily_time.is_none());
+        assert!(DEFAULT_TASKS[2].interval_secs < DEFAULT_TASKS[1].interval_secs);
+        assert!(DEFAULT_TASKS[1].interval_secs < DEFAULT_TASKS[0].interval_secs);
     }
 
     #[test]
@@ -589,6 +847,7 @@ mod tests {
             server_scope: "all".to_string(),
             rule_ids: String::new(),
             interval_secs: 300,
+            daily_time: None,
             enabled: 1,
             last_run_at: None,
             last_status: None,
@@ -607,6 +866,53 @@ mod tests {
         assert!(is_due(&task, now));
         // 非法时间串视为到期
         task.last_run_at = Some("bad".to_string());
+        assert!(is_due(&task, now));
+    }
+
+    #[test]
+    fn test_is_due_daily_time() {
+        let mut task = OpsScanTaskPo {
+            id: "t1".to_string(),
+            name: "任务".to_string(),
+            server_scope: "all".to_string(),
+            rule_ids: String::new(),
+            interval_secs: 300,
+            daily_time: Some("02:00".to_string()),
+            enabled: 1,
+            last_run_at: None,
+            last_status: None,
+            create_time: None,
+            update_time: None,
+        };
+        let now = chrono::Utc::now().naive_utc();
+        let now_local = chrono::Local::now();
+        let daily_time = chrono::NaiveTime::parse_from_str("02:00", "%H:%M").unwrap();
+
+        // 从未执行：时刻已过 → 到期；时刻未到 → 未到期
+        assert_eq!(is_due(&task, now), now_local.time() >= daily_time);
+
+        // 今天已执行过（last_run_at 为 UTC）→ 不再到期
+        let today_local = now_local.date_naive();
+        let today_utc_noon = today_local
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .map(|dt| dt.with_timezone(&chrono::Utc).naive_utc());
+        if let Some(today_utc) = today_utc_noon {
+            task.last_run_at = Some(today_utc.format("%Y-%m-%d %H:%M:%S").to_string());
+            assert!(!is_due(&task, now));
+        }
+
+        // 昨天执行过且时刻已过 → 到期（补跑语义）；时刻未到 → 未到期
+        let yesterday_utc = (now - chrono::Duration::days(1))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        task.last_run_at = Some(yesterday_utc);
+        assert_eq!(is_due(&task, now), now_local.time() >= daily_time);
+
+        // 非法 daily_time 回落到间隔逻辑（昨天执行过，间隔 300s → 到期）
+        task.daily_time = Some("25:99".to_string());
         assert!(is_due(&task, now));
     }
 }

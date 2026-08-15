@@ -25,6 +25,15 @@ import {
     Gauge,
     BarChart3,
     TrendingUp,
+    ArrowRight,
+    Radar,
+    ScanSearch,
+    Crosshair,
+    Wrench,
+    Repeat,
+    RotateCcw,
+    DatabaseBackup,
+    ListChecks,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
@@ -39,6 +48,114 @@ const $api = apiList as { config: typeof configApi }
 
 const store = useOpsScheduleStore()
 const modalOpen = ref(false)
+
+// 页内 tab：任务管理 / 自动化流程
+const activeTab = ref<'tasks' | 'flow'>('tasks')
+
+// 自动化流程：自动扫描 → 隐患识别 → 故障定位 → 自动修复 → 生成完整报告
+interface PipelineStage {
+    id: string
+    title: string
+    tagline: string
+    icon: Component
+    points: string[]
+}
+
+// LLM 分析处理触发时机（防抖窗口与并发上限读取系统配置，见 loadBuiltinConfig）
+const analyzeConfig = ref({ debounceMin: 30, concurrency: 2 })
+
+// 五阶段详情：要点中的周期/防抖/并发等数值实时读取系统配置与任务列表
+const pipelineStages = computed<PipelineStage[]>(() => [
+    {
+        id: 'scan',
+        title: '自动扫描',
+        tagline: '规则引擎主动深度体检每台纳管服务器',
+        icon: Radar,
+        points: [
+            '内置 40+ 条只读扫描规则，覆盖安全基线、故障征兆、异常隐患三大类',
+            '新服务器接入自动创建三级分级扫描任务：高危每日 02:00 定点、中危每 8 小时、低危每 3 分钟',
+            '指标采样器每 ' + formatInterval(builtinConfig.value.collectSec) + ' 采集 CPU、内存、磁盘等核心指标写入时序库，阈值越限自动写入告警',
+            '指标聚合、智能预测、报表生成等内置定时任务周期运行，采样异常与容量预测结果同样自动写入告警',
+            `Cron 定时巡检任务由运维智能体按时触发，发现服务异常自动写入告警并排查原因，当前共 ${flowTaskItems.value.length} 项任务在运行`,
+            '最多 8 台服务器并发扫描，进度实时推送；重启后中断任务自动补跑',
+        ],
+    },
+    {
+        id: 'finding',
+        title: '隐患识别',
+        tagline: '统一隐患模型，自动分级、去重与跟踪',
+        icon: ScanSearch,
+        points: [
+            '命中即生成隐患记录：安全 / 故障 / 异常三类，info / warning / critical 三级',
+            '同服务器同规则指纹去重，重复命中只刷新时间，不产生告警噪音',
+            '阈值告警 + 3σ 异常检测 + 线性回归趋势预测多路识别，磁盘耗尽提前预警',
+            '整轮命中聚合为一条「自动扫描」告警并自动通知，避免告警风暴',
+            '隐患消除后复扫自动标记已解决，形成发现—验证闭环',
+        ],
+    },
+    {
+        id: 'locate',
+        title: '故障定位',
+        tagline: 'LLM 智能体接管告警，多步推理定位根因',
+        icon: Crosshair,
+        points: [
+            '新告警写入即自动触发 AI 排查，无需人工派单',
+            'ReAct 多步推理循环驱动 21 个运维工具，自主执行命令收集证据链',
+            '子智能体并行诊断，多台服务器、多个服务分头排查',
+            `同服务器同指标 ${analyzeConfig.value.debounceMin} 分钟防抖、并发上限 ${analyzeConfig.value.concurrency}、单次 5 分钟超时，重启自动恢复未完成的排查`,
+            '排查结论（根因与处置建议）自动回写告警详情',
+        ],
+    },
+    {
+        id: 'fix',
+        title: '自动修复',
+        tagline: '风险分级管控下的安全自动化处置',
+        icon: Wrench,
+        points: [
+            '命令风险五级判定：黑名单正则 + LLM 语义判定 + 本地回退三道防线',
+            '安全级修复动作自动放行执行，高危操作保留人工确认兜底',
+            '文件变更前自动备份远端快照，修复失败可一键回滚',
+            '修复后复扫验证隐患是否消除，结果回流更新状态',
+            '每条命令全程审计留痕，可追溯、可复盘',
+        ],
+    },
+    {
+        id: 'report',
+        title: '生成完整报告',
+        tagline: '处置成果自动沉淀，周期性报表不断档',
+        icon: FileText,
+        points: [
+            '每次 AI 排查自动生成分析报告并回写告警，扫描命中同步归档隐患台账',
+            `日报 ${builtinConfig.value.reportDailyTime}、周报 周一 ${builtinConfig.value.reportWeeklyTime}、月报 每月 1 日 ${builtinConfig.value.reportMonthlyTime} 自动生成`,
+            '报表覆盖资源概览、告警趋势、SLA 与健康度排名，支持 Excel 导出',
+            '应用启动自动补生成最近一份日报，报告不因停机断档',
+        ],
+    },
+])
+
+// 闭环兜底设计原则
+const safetyPrinciples = [
+    { icon: DatabaseBackup, text: '修复前自动备份，失败必回滚' },
+    { icon: ShieldCheck, text: '白名单动作才自动执行，高危保留确认' },
+    { icon: ListChecks, text: '全程审计留痕，每条命令可追溯' },
+    { icon: RotateCcw, text: '超时与重启自动恢复，流程不中断' },
+]
+
+// 流程图「定时任务」节点：完整列出系统内置任务与用户创建的任务
+const flowTaskItems = computed(() => [
+    ...builtinTasks.map((t) => ({
+        id: t.id,
+        name: t.name,
+        schedule: builtinSchedules.value[t.id],
+        icon: t.icon,
+    })),
+    ...store.tasks.map((t) => ({
+        id: t.id,
+        name: t.name,
+        schedule: t.cronExpression,
+        icon: CalendarClock,
+    })),
+])
 
 onMounted(() => {
     store.init().catch(() => ElMessage.error('自动化任务加载失败'))
@@ -244,6 +361,10 @@ async function loadBuiltinConfig() {
         reportWeeklyTime: timeVal('opsReportWeeklyTime', '00:10'),
         reportMonthlyTime: timeVal('opsReportMonthlyTime', '00:15'),
     }
+    analyzeConfig.value = {
+        debounceMin: numVal('opsAnalyzeDebounceMin', 30),
+        concurrency: numVal('opsAnalyzeConcurrency', 2),
+    }
 }
 
 // 秒数 → 可读间隔文案（能整除时归约到更大单位）
@@ -411,6 +532,27 @@ async function removeTask(t: ScheduleTask) {
       </template>
     </PageHeader>
 
+    <!-- tab 切换：任务管理 / 自动化流程 -->
+    <div class="tab-bar">
+      <button
+        class="tab-btn"
+        :class="{ 'tab-btn--active': activeTab === 'tasks' }"
+        @click="activeTab = 'tasks'"
+      >
+        <CalendarClock :size="14" />
+        任务管理
+      </button>
+      <button
+        class="tab-btn"
+        :class="{ 'tab-btn--active': activeTab === 'flow' }"
+        @click="activeTab = 'flow'"
+      >
+        <Zap :size="14" />
+        自动化流程
+      </button>
+    </div>
+
+    <template v-if="activeTab === 'tasks'">
     <!-- 系统内置任务：周期可编辑，点击查看详情 -->
     <div class="tpl-section builtin-section">
       <div class="tpl-head">
@@ -547,6 +689,74 @@ async function removeTask(t: ScheduleTask) {
         </button>
       </div>
     </div>
+    </template>
+
+    <!-- 自动化流程：五阶段全流程闭环 -->
+    <template v-else>
+      <!-- 全景流程条 -->
+      <div class="ops-card flow-card">
+        <div class="flow-hero">
+          <p class="flow-hero-title">全流程自动化运维闭环</p>
+          <p class="flow-hero-sub">
+            自动扫描 → 隐患识别 → 故障定位 → 自动修复 → 生成完整报告，五大环节环环相扣，全程无需人工干预
+          </p>
+        </div>
+        <div class="pipeline-track">
+          <template v-for="(s, i) in pipelineStages" :key="s.id">
+            <div class="pipeline-node">
+              <span class="flow-icon">
+                <component :is="s.icon" :size="18" :stroke-width="1.75" />
+              </span>
+              <span class="pipeline-no">0{{ i + 1 }}</span>
+              <span class="flow-title">{{ s.title }}</span>
+              <span class="flow-desc">{{ s.tagline }}</span>
+            </div>
+            <ArrowRight v-if="i < pipelineStages.length - 1" :size="18" class="flow-arrow" />
+          </template>
+        </div>
+        <div class="pipeline-loop">
+          <Repeat :size="13" class="ops-tone-accent" />
+          <span>复扫验证：修复后自动重新扫描，隐患消除即标记已解决，结果回流形成完整闭环</span>
+        </div>
+      </div>
+
+      <!-- 五阶段能力详情（纯文字描述） -->
+      <div class="ops-card flow-text-card">
+        <p v-for="(s, i) in pipelineStages" :key="s.id" class="stage-text">
+          <span class="stage-text-title">{{ i + 1 }}. {{ s.title }}</span>
+          <span class="stage-text-body">{{ s.tagline }}。{{ s.points.join('；') }}。</span>
+        </p>
+      </div>
+
+      <!-- 实时扫描与巡检任务（动态数据） -->
+      <div class="ops-card flow-card flow-tasks-card">
+        <div class="flow-stage">
+          <div class="flow-stage-head">
+            <CalendarClock :size="14" class="ops-tone-accent" />
+            <span class="flow-title">当前在跑的扫描与巡检任务</span>
+            <span class="flow-desc">内置引擎任务 + Cron 自定义任务，共 {{ flowTaskItems.length }} 项</span>
+          </div>
+          <div class="flow-stage-grid">
+            <div v-for="t in flowTaskItems" :key="t.id" class="flow-node flow-node--task">
+              <span class="flow-icon flow-icon--sm">
+                <component :is="t.icon" :size="14" :stroke-width="1.75" />
+              </span>
+              <span class="flow-title flow-title--sm">{{ t.name }}</span>
+              <span class="ops-mono flow-task-cron">{{ t.schedule }}</span>
+            </div>
+          </div>
+        </div>
+        <div class="safety-row">
+          <span v-for="(p, i) in safetyPrinciples" :key="i" class="safety-item">
+            <component :is="p.icon" :size="13" class="ops-tone-accent" />
+            {{ p.text }}
+          </span>
+        </div>
+        <p class="flow-note">
+          系统按周期与规则自动扫描服务器，命中即生成隐患并分级聚合为告警；告警由 LLM 智能体接管，多步推理定位根因后在风险管控下自动修复，修复结果经复扫验证回流，最终沉淀为完整的巡检分析报告与周期报表——从发现到报告，全程无需人工干预。
+        </p>
+      </div>
+    </template>
 
     <!-- 新增弹窗 -->
     <Modal :open="modalOpen" title="新增自动化任务" width="560px" @close="modalOpen = false">
@@ -653,6 +863,282 @@ async function removeTask(t: ScheduleTask) {
 </template>
 
 <style scoped lang="scss">
+.tab-bar {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--app-line-dark);
+}
+
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s;
+
+  &:hover {
+    color: var(--app-text);
+  }
+
+  &--active {
+    border-bottom-color: var(--app-accent);
+    color: var(--app-accent);
+    font-weight: 500;
+  }
+}
+
+.flow-card {
+  padding: 40px 24px 28px;
+}
+
+.flow-hero {
+  margin-bottom: 28px;
+  text-align: center;
+}
+
+.flow-hero-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.flow-hero-sub {
+  margin: 8px auto 0;
+  max-width: 640px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--app-text-secondary);
+}
+
+.pipeline-track {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 12px;
+
+  @media (max-width: 900px) {
+    flex-direction: column;
+    align-items: center;
+
+    .flow-arrow {
+      transform: rotate(90deg);
+    }
+  }
+}
+
+.pipeline-node {
+  display: flex;
+  flex: 1;
+  max-width: 200px;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  padding: 20px 14px;
+  text-align: center;
+
+  @media (max-width: 900px) {
+    width: 100%;
+    max-width: none;
+  }
+}
+
+.pipeline-no {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--app-accent);
+}
+
+.pipeline-loop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 20px;
+  border-top: 1px dashed var(--app-line);
+  padding-top: 16px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.flow-text-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 16px 0;
+  padding: 20px 24px;
+}
+
+.stage-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.9;
+}
+
+.stage-text-title {
+  margin-right: 8px;
+  font-weight: 600;
+  color: var(--app-accent);
+}
+
+.stage-text-body {
+  color: var(--app-text-secondary);
+}
+
+.flow-tasks-card {
+  padding: 20px 24px 24px;
+
+  .flow-stage {
+    max-width: none;
+    border: none;
+    padding: 0;
+  }
+
+  .flow-stage-grid {
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  }
+}
+
+.safety-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 20px;
+  margin-top: 16px;
+  border-top: 1px solid var(--app-line);
+  padding-top: 14px;
+}
+
+.safety-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.flow-node {
+  display: flex;
+  flex: 1;
+  max-width: 220px;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  padding: 20px 16px;
+  text-align: center;
+
+  @media (max-width: 900px) {
+    width: 100%;
+    max-width: none;
+  }
+}
+
+.flow-stage {
+  display: flex;
+  flex: 2;
+  max-width: 460px;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px dashed var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  padding: 12px;
+
+  @media (max-width: 900px) {
+    width: 100%;
+    max-width: none;
+  }
+}
+
+.flow-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.flow-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+
+  @media (max-width: 560px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.flow-node--task {
+  max-width: none;
+  gap: 6px;
+  padding: 10px 12px;
+}
+
+.flow-icon--sm {
+  width: 28px;
+  height: 28px;
+}
+
+.flow-title--sm {
+  font-size: 12px;
+}
+
+.flow-task-cron {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--app-accent);
+}
+
+.flow-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgba(var(--app-accent-rgb), 0.35);
+  border-radius: var(--app-radius-xs);
+  background: rgba(var(--app-accent-rgb), 0.08);
+  color: var(--app-accent);
+}
+
+.flow-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.flow-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--app-text-tertiary);
+}
+
+.flow-arrow {
+  align-self: center;
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+}
+
+.flow-note {
+  margin: 24px auto 0;
+  max-width: 720px;
+  font-size: 13px;
+  line-height: 1.8;
+  text-align: center;
+  color: var(--app-text-secondary);
+}
+
 .header-btn {
   height: 36px;
   padding: 0 12px;

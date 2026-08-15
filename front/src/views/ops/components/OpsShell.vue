@@ -15,7 +15,6 @@ import {
     Plus,
     MessageSquare,
     Search,
-    Star,
     Zap,
     Sparkles,
     Settings,
@@ -263,14 +262,6 @@ onUnmounted(() => {
             <div class="session-title-row">
               <MessageSquare :size="11" class="ops-text-faint" />
               <span class="ops-mono session-title">{{ s.title }}</span>
-              <span
-                class="session-star-btn"
-                :class="{ 'session-star-btn--active': s.isFavorite }"
-                :title="s.isFavorite ? '取消收藏' : '收藏'"
-                @click.stop="chat.setFavorite(s.id, !s.isFavorite)"
-              >
-                <Star :size="11" />
-              </span>
               <Archive v-if="s.archived" :size="11" class="session-archive-icon" />
             </div>
             <span class="ops-mono-tag session-time">{{ formatTime(s.updatedAt) }}</span>
@@ -559,27 +550,7 @@ onUnmounted(() => {
 .session-archive-icon {
   flex-shrink: 0;
   color: var(--app-text-tertiary);
-}
-
-.session-star-btn {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
-  color: var(--app-text-tertiary);
-  cursor: pointer;
-  flex-shrink: 0;
   margin-left: auto;
-
-  &:hover {
-    background: var(--app-bg-hover);
-    color: var(--app-accent);
-  }
-
-  &--active {
-    color: #f5a623;
-  }
 }
 
 .session-title-row {

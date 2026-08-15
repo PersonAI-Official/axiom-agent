@@ -282,6 +282,54 @@ async fn exec_command_blacklisted_auto_executes_when_confirm_level_auto() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_command_critical_rejected_in_agent_report() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_clone = events.clone();
+    let sink: OpsEventSink = Arc::new(move |name, payload| {
+        events_clone.lock().unwrap().push((name.to_string(), payload));
+    });
+    let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+
+    // agent-report 上下文（无人工参与）：非常危险命令直接拒绝，不进确认流
+    deps.set_context(Some("q1".to_string()), "agent-report", Some(allowed_set(&["srv-1"])));
+
+    let handler = TauriOpsExecHandler::new(deps.clone());
+    let vo = handler
+        .exec_command(crab_chatagent::handler::OpsExecRequestDto {
+            server_ids: vec!["srv-1".to_string()],
+            command: "rm -rf /var/lib/mysql".to_string(),
+            intent: "清理数据库目录".to_string(),
+            timeout_sec: Some(10),
+        })
+        .unwrap();
+
+    // 直接拒绝：状态 cancelled，消息提示拒绝执行
+    assert_eq!(vo.status, "cancelled");
+    assert!(vo.message.unwrap().contains("拒绝执行"));
+
+    // 审计写入 blocked / critical
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.records[0].status, "blocked");
+    assert_eq!(page.records[0].risk, "critical");
+
+    // 未推送 pending 事件（不等待人工确认，不阻塞后续处理）
+    let events = events.lock().unwrap();
+    assert!(!events.iter().any(|(n, _)| n == OPS_EVENT_PENDING));
+
+    // 注册表状态 cancelled
+    let holder = deps.executor_registry.get(&vo.executor_id).unwrap();
+    assert_eq!(holder.lock().unwrap().status, "cancelled");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_command_unknown_server_rejected() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, _, _) = test_deps(&dir, &dir, None).await;

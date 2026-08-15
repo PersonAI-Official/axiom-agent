@@ -16,7 +16,17 @@ use crab_storage::{
 };
 
 /// 聚合的指标维度
-const METRICS: &[&str] = &["cpu", "memory", "disk", "net_in", "net_out"];
+const METRICS: &[&str] = &[
+    "cpu",
+    "memory",
+    "disk",
+    "net_in",
+    "net_out",
+    "disk_read",
+    "disk_write",
+    "net_latency",
+    "net_loss",
+];
 
 /// 调度循环固定 tick（秒）：每轮醒来重读周期配置判断是否到期
 const TICK_SECS: u64 = 60;
@@ -270,6 +280,10 @@ fn metric_value(s: &OpsServerMetricPo, metric: &str) -> f64 {
         "disk" => s.disk,
         "net_in" => s.net_in,
         "net_out" => s.net_out,
+        "disk_read" => s.disk_read,
+        "disk_write" => s.disk_write,
+        "net_latency" => s.net_latency,
+        "net_loss" => s.net_loss,
         _ => 0.0,
     }
 }
