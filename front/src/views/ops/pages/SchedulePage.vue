@@ -34,6 +34,7 @@ import {
     RotateCcw,
     DatabaseBackup,
     ListChecks,
+    BellRing,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
@@ -106,7 +107,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         icon: Crosshair,
         substeps: ['ReAct 多步推理', '21 个运维工具', '子智能体并行'],
         points: [
-            '新告警写入即自动触发 AI 排查，无需人工派单',
+            '新告警写入即进入待排查队列，由后台轮询自动拾取驱动 AI 排查，无需人工派单',
             'ReAct 多步推理循环驱动 21 个运维工具，自主执行命令收集证据链',
             '子智能体并行诊断，多台服务器、多个服务分头排查',
             `同服务器同指标 ${analyzeConfig.value.debounceMin} 分钟防抖、并发上限 ${analyzeConfig.value.concurrency}、单次 5 分钟超时，重启自动恢复未完成的排查`,
@@ -770,6 +771,125 @@ async function removeTask(t: ScheduleTask) {
         <p class="flow-note">
           系统按周期与规则自动扫描服务器，命中即生成隐患并分级聚合为告警；告警由 LLM 智能体接管，多步推理定位根因后在风险管控下自动修复，修复结果经复扫验证回流，最终沉淀为完整的巡检分析报告与周期报表——从发现到报告，全程无需人工干预。
         </p>
+      </div>
+
+      <!-- 告警产生与智能体消费 -->
+      <div class="ops-card flow-card alert-lifecycle-card">
+        <div class="alert-lifecycle-head">
+          <BellRing :size="14" class="ops-tone-warn" />
+          <span class="flow-title">告警产生与智能体消费</span>
+          <span class="flow-desc">哪些情况会新增告警，以及 LLM 智能体何时接管排查</span>
+        </div>
+
+        <!-- 新增告警的情况 -->
+        <div class="alert-block">
+          <div class="alert-block-title">新增告警的情况</div>
+          <div class="alert-src-grid">
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">01</span>
+              <span>阈值越限：CPU / 内存（critical）、磁盘（warning）超阈值自动写入</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">02</span>
+              <span>速率突增：网络上传 / 下载、磁盘读 / 写速率相对基线涨幅超阈值</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">03</span>
+              <span>主机失联：健康检查连续失败判定离线，连通恢复后自动解除</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">04</span>
+              <span>服务 / 容器异常：服务停止、状态异常、频繁变更（critical / warning）</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">05</span>
+              <span>自动扫描命中：安全基线、故障征兆、异常隐患命中，整轮聚合为一条告警</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">06</span>
+              <span>容量预测预警：磁盘容量预测将耗尽时提前预警，防患于未然</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">07</span>
+              <span>巡检发现异常：Cron 巡检发现服务异常、证书到期、备份校验失败等</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">08</span>
+              <span>网络质量：网络延迟、丢包率超阈值（采样数据已具备）</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">09</span>
+              <span>端口 / 进程存活：关键端口未监听、关键进程消失即告警</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">10</span>
+              <span>磁盘 inode 使用率：inode 耗尽导致无法写入，属常见监控盲区</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">11</span>
+              <span>负载持续过高：loadavg 连续多轮采样超阈值</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">12</span>
+              <span>日志异常模式：错误日志关键字（5xx、OOM 等）窗口内突增</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">13</span>
+              <span>数据库专项：连接数超限、慢查询激增、主从复制延迟</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">14</span>
+              <span>安全类：登录失败突增、高危端口新增开放、关键文件权限变更</span>
+            </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">15</span>
+              <span>任务执行失败：巡检任务自身执行失败或重试超限</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 告警被智能体消费的时机 -->
+        <div class="alert-block">
+          <div class="alert-block-title">告警被智能体消费的时机</div>
+          <div class="consume-steps">
+            <div class="consume-step">
+              <span class="consume-step-no">1</span>
+              <span>新告警写入即进入待排查队列（pending），等待智能体拾取</span>
+            </div>
+            <div class="consume-step">
+              <span class="consume-step-no">2</span>
+              <span>后台轮询每 5 分钟扫描待排查告警，逐条拾取（非即时触发）</span>
+            </div>
+            <div class="consume-step">
+              <span class="consume-step-no">3</span>
+              <span>防抖去重：同服务器同指标 30 分钟内已排查 → 跳过，避免重复消费</span>
+            </div>
+            <div class="consume-step">
+              <span class="consume-step-no">4</span>
+              <span>并发受限：同时最多 2 条在排查，其余排队等待</span>
+            </div>
+            <div class="consume-step">
+              <span class="consume-step-no">5</span>
+              <span>执行排查：置 analyzing 后驱动 agent-auto 智能体，ReAct 多步推理收集证据</span>
+            </div>
+            <div class="consume-step">
+              <span class="consume-step-no">6</span>
+              <span>超时熔断：仅分析 5 分钟、自动修复 10 分钟，超时终止并标记失败</span>
+            </div>
+            <div class="consume-step">
+              <span class="consume-step-no">7</span>
+              <span>结论回写：排查结果自动回写告警详情（done），前端实时刷新</span>
+            </div>
+            <div class="consume-step">
+              <span class="consume-step-no">8</span>
+              <span>重启恢复：应用重启后被中断的排查标记失败，待排查告警继续拾取</span>
+            </div>
+            <div class="consume-step">
+              <span class="consume-step-no">9</span>
+              <span>通知先行：告警写入即分发通知（桌面 / 微信等渠道），与智能体排查并行不互等</span>
+            </div>
+          </div>
+        </div>
       </div>
     </template>
 
@@ -1580,5 +1700,87 @@ async function removeTask(t: ScheduleTask) {
   gap: 8px;
   border-top: 1px solid var(--app-line-dark);
   padding-top: 16px;
+}
+
+.alert-lifecycle-card {
+  padding: 20px 24px 24px;
+}
+
+.alert-lifecycle-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.alert-block {
+  margin-top: 16px;
+  border-top: 1px solid var(--app-line);
+  padding-top: 14px;
+}
+
+.alert-block-title {
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.alert-src-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+
+  @media (max-width: 720px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.alert-src-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+}
+
+.alert-src-no {
+  flex-shrink: 0;
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--app-accent);
+}
+
+.consume-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.consume-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+}
+
+.consume-step-no {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border: 1px solid rgba(var(--app-accent-rgb), 0.3);
+  border-radius: 50%;
+  background: rgba(var(--app-accent-rgb), 0.08);
+  font-size: 10px;
+  color: var(--app-accent);
 }
 </style>

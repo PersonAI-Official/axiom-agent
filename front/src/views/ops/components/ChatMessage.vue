@@ -21,7 +21,7 @@ import MarkdownContent from './MarkdownContent.vue'
 import SubAgentCard from './SubAgentCard.vue'
 import RunCommandCard from './RunCommandCard.vue'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
-import type { ChatMessage, ToolCallInfo, ToolCallStatus } from '../types'
+import type { ChatMessage, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
 
 const props = defineProps<{
   message: ChatMessage
@@ -215,14 +215,41 @@ function submitAskUser(tool: ToolCallInfo) {
 }
 
 // ---- 工具权限确认卡片（TOOL_PERMISSION_REQUEST 事件建卡，决策经 confirm-tool 冒泡到 store） ----
-/** 取权限参数中的字符串字段（runCommand：commandContent/scriptDesc/riskLevelDesc） */
-function permArg(tool: ToolCallInfo, key: string): string {
+/** 权限参数对象（TOOL_PERMISSION_REQUEST.args 可能是对象或 JSON 字符串） */
+function permArgsObj(tool: ToolCallInfo): Record<string, unknown> | null {
     const args = tool.permission?.args
-    if (args && typeof args === 'object') {
-        const v = (args as Record<string, unknown>)[key]
-        if (typeof v === 'string') return v
+    if (!args) return null
+    if (typeof args === 'string') {
+        try {
+            return JSON.parse(args) as Record<string, unknown>
+        } catch {
+            return null
+        }
     }
-    return ''
+    if (typeof args === 'object') return args as Record<string, unknown>
+    return null
+}
+/** 取权限参数中的字符串字段（runCommand：commandContent/scriptDesc/riskLevelDesc；execCommand：command/intent/riskImpact） */
+function permArg(tool: ToolCallInfo, key: string): string {
+    const v = permArgsObj(tool)?.[key]
+    return typeof v === 'string' ? v : ''
+}
+/** 危险等级（后端随权限参数下发：critical/high/medium/low/safe） */
+function permRiskLevel(tool: ToolCallInfo): RiskLevel | null {
+    const v = permArg(tool, 'riskLevel').trim().toLowerCase()
+    return v in riskMeta ? (v as RiskLevel) : null
+}
+function permRiskInfo(tool: ToolCallInfo) {
+    const level = permRiskLevel(tool)
+    return level ? riskMeta[level] : null
+}
+/** 脚本说明（runCommand 用 scriptDesc；execCommand 用模型生成的 intent 命令意图说明） */
+function permDesc(tool: ToolCallInfo): string {
+    return permArg(tool, 'scriptDesc') || permArg(tool, 'intent')
+}
+/** 命令文本（runCommand 用 commandContent；execCommand 用 command） */
+function permCommand(tool: ToolCallInfo): string {
+    return permArg(tool, 'commandContent') || permArg(tool, 'command')
 }
 function onConfirmTool(tool: ToolCallInfo) {
     emit('confirmTool', props.message.id, tool.id, true)
@@ -407,6 +434,7 @@ async function onRejectTool(tool: ToolCallInfo) {
           <div class="tool-head ask-head">
             <ShieldCheck :size="12" class="ops-tone-accent" />
             <span class="ops-mono tool-name">权限确认：{{ tool.permission.toolName }}</span>
+            <Badge v-if="permRiskLevel(tool)" kind="risk" :value="permRiskLevel(tool)!" />
             <span
               class="ops-dot"
               :class="[
@@ -420,17 +448,46 @@ async function onRejectTool(tool: ToolCallInfo) {
             >{{ tool.permission.decision === 'pending' ? '待确认' : '已拒绝' }}</span>
           </div>
           <div class="tool-body">
-            <div v-if="permArg(tool, 'scriptDesc')" class="tool-section">
-              <div class="ask-question">{{ permArg(tool, 'scriptDesc') }}</div>
-              <div v-if="permArg(tool, 'riskLevelDesc')" class="ops-mono-tag ops-text-faint ask-reason">
-                {{ permArg(tool, 'riskLevelDesc') }}
+            <!-- 脚本说明（runCommand: scriptDesc；execCommand: intent） -->
+            <div v-if="permDesc(tool)" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">脚本说明</div>
+              <div class="ask-question">{{ permDesc(tool) }}</div>
+            </div>
+            <!-- 命令文本（runCommand: commandContent；execCommand: command） -->
+            <div v-if="permCommand(tool)" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">命令</div>
+              <pre class="ops-mono tool-pre tool-pre--args">{{ permCommand(tool) }}</pre>
+            </div>
+            <!-- 危险等级与评估说明（后端随权限参数下发 riskLevel/riskLevelDesc/riskImpact） -->
+            <div v-if="permRiskInfo(tool)" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">危险等级</div>
+              <div class="risk-line" style="font-size:12px;color:var(--app-text-secondary)">
+                <ShieldCheck :size="13" :class="`ops-tone-${permRiskInfo(tool)!.tone}`" />
+                <span>
+                  <Badge kind="risk" :value="permRiskLevel(tool)!" /> · {{ permRiskInfo(tool)!.desc }}
+                </span>
+              </div>
+              <div
+                v-if="permArg(tool, 'riskLevelDesc')"
+                class="risk-line"
+                style="margin-top:4px;font-size:12px;color:var(--app-text-secondary)"
+              >
+                <ChevronRight :size="13" />
+                <span>{{ permArg(tool, 'riskLevelDesc') }}</span>
+              </div>
+              <div
+                v-if="permArg(tool, 'riskImpact')"
+                class="impact-line"
+                style="margin-top:4px;font-size:12px;color:var(--app-warning)"
+              >
+                <ChevronRight :size="13" />
+                <span>{{ permArg(tool, 'riskImpact') }}</span>
               </div>
             </div>
-            <div v-if="permArg(tool, 'commandContent') || tool.permission.argsText" class="tool-section">
-              <div class="ops-mono-tag ops-text-faint tool-section-label">
-                {{ permArg(tool, 'commandContent') ? '命令' : '参数' }}
-              </div>
-              <pre class="ops-mono tool-pre tool-pre--args">{{ permArg(tool, 'commandContent') || tool.permission.argsText }}</pre>
+            <!-- 无命令字段的工具回退展示格式化参数 JSON -->
+            <div v-if="!permCommand(tool) && tool.permission.argsText" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">参数</div>
+              <pre class="ops-mono tool-pre tool-pre--args">{{ tool.permission.argsText }}</pre>
             </div>
             <div
               v-if="tool.permission.decision === 'pending'"
