@@ -4,15 +4,14 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import {
     Server as ServerIcon,
-    Cpu,
-    MemoryStick,
-    HardDrive,
     TriangleAlert,
     Activity,
     ArrowUpRight,
     CircleAlert,
     Info,
     Terminal,
+    FileBarChart,
+    ShieldAlert,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import StatCard from '../components/StatCard.vue'
@@ -22,21 +21,31 @@ import Drawer from '../components/Drawer.vue'
 import Modal from '../components/Modal.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
+import type opsScanApi from '@/api/moudels/opsScan'
 import type { OpsMetricPoint } from '@/api/moudels/ops'
 import { useOpsServersStore, parseMetricTime, toMetricPoint } from '../stores/servers'
 import { formatTime } from '../meta'
 import type { Alert, AlertAnalyzeStatus, MetricPoint, Server } from '../types'
 
-const $api = apiList as { ops: typeof opsApi }
+const $api = apiList as { ops: typeof opsApi; opsScan: typeof opsScanApi }
 
 const opsNav = useOpsNavStore()
 const servers = useOpsServersStore()
 // stats 是 store 的 computed，必须包一层保持响应式，否则初次加载时拿到的是空快照
 const s = computed(() => servers.stats)
 
-// 真实数据：告警列表 + 第一台在线服务器的近 60 分钟指标序列
+// 真实数据：告警列表
 const alerts = ref<Alert[]>([])
-const metrics = ref<MetricPoint[]>([])
+
+// 统计卡：告警分析报告数 / 危险扫描隐患数（按状态计数）
+const reportCount = ref(0)
+const findingOpen = ref(0)
+const findingResolved = ref(0)
+const findingIgnored = ref(0)
+const findingTotal = computed(() => findingOpen.value + findingResolved.value + findingIgnored.value)
+// 告警已排查（analyzeStatus === done）与未排查
+const alertDone = computed(() => alerts.value.filter((a) => a.analyzeStatus === 'done').length)
+const alertUndone = computed(() => alerts.value.length - alertDone.value)
 
 // 后端 analyze_status 为自由字符串，非法值回退 pending，避免徽标映射失败
 function toAlertStatus(v: string | undefined): AlertAnalyzeStatus {
@@ -56,16 +65,17 @@ async function loadDashboard() {
         analysis: a.analysis,
     }))
 
-    // 最小改动方案：图表展示第一台在线（或告警）服务器的采样序列，无服务器/无采样时为空
-    const target =
-        servers.servers.find((srv) => srv.status === 'online') ??
-        servers.servers.find((srv) => srv.status === 'warning')
-    if (!target) {
-        metrics.value = []
-        return
-    }
-    const series = await $api.ops.metricSeries(target.id, 60).catch(() => [])
-    metrics.value = series.map(toMetricPoint)
+    // 统计卡：告警分析报告数 + 危险扫描隐患数（按状态取总数）
+    const reports = await $api.ops.reportList('alert', 1000).catch(() => null)
+    reportCount.value = Array.isArray(reports) ? reports.length : 0
+    const [openPage, resolvedPage, ignoredPage] = await Promise.all([
+        $api.opsScan.findingList({ status: 'open', pageSize: 1 }).catch(() => null),
+        $api.opsScan.findingList({ status: 'resolved', pageSize: 1 }).catch(() => null),
+        $api.opsScan.findingList({ status: 'ignored', pageSize: 1 }).catch(() => null),
+    ])
+    findingOpen.value = openPage?.total ?? 0
+    findingResolved.value = resolvedPage?.total ?? 0
+    findingIgnored.value = ignoredPage?.total ?? 0
 }
 
 let refreshTimer: ReturnType<typeof setInterval> | undefined
@@ -99,11 +109,6 @@ function openChatFromDetail() {
     detailAlert.value = null
     goto('chat')
 }
-
-const cpuTrend = computed(() => metrics.value.map((m) => m.cpu))
-const memTrend = computed(() => metrics.value.map((m) => m.memory))
-const netTrend = computed(() => metrics.value.map((m) => m.net))
-const diskTrend = computed(() => metrics.value.map((m) => m.disk))
 
 const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
 
@@ -302,31 +307,28 @@ function goto(page: OpsPage) {
         :foot="`在线 ${s.online} · 离线 ${s.offline} · 告警 ${s.warning}`"
       />
       <StatCard
-        label="平均 CPU"
-        :value="s.avgCpu"
-        unit="%"
-        :icon="Cpu"
-        tone="info"
-        :trend="cpuTrend"
-        foot="近 1 小时趋势"
+        label="告警信息"
+        :value="alerts.length"
+        unit="条"
+        :icon="TriangleAlert"
+        :tone="alertUndone > 0 ? 'warn' : 'ok'"
+        :foot="`已排查 ${alertDone} · 未排查 ${alertUndone}`"
       />
       <StatCard
-        label="平均内存"
-        :value="s.avgMem"
-        unit="%"
-        :icon="MemoryStick"
-        :tone="s.avgMem >= 75 ? 'warn' : 'accent'"
-        :trend="memTrend"
-        foot="近 1 小时趋势"
+        label="报告数"
+        :value="reportCount"
+        unit="份"
+        :icon="FileBarChart"
+        tone="accent"
+        foot="告警分析报告"
       />
       <StatCard
-        label="平均磁盘"
-        :value="s.avgDisk"
-        unit="%"
-        :icon="HardDrive"
-        :tone="s.avgDisk >= 75 ? 'warn' : 'accent'"
-        :trend="diskTrend"
-        foot="近 1 小时趋势"
+        label="隐患数"
+        :value="findingTotal"
+        unit="项"
+        :icon="ShieldAlert"
+        :tone="findingOpen > 0 ? 'warn' : 'ok'"
+        :foot="`待处理 ${findingOpen} · 已处理 ${findingResolved} · 已忽略 ${findingIgnored}`"
       />
     </div>
 
@@ -420,7 +422,7 @@ function goto(page: OpsPage) {
           </div>
         </div>
         <div class="alert-foot">
-          <button class="ops-btn-ghost alert-all-btn" @click="goto('audit')">查看全部审计</button>
+          <button class="ops-btn-ghost alert-all-btn" @click="goto('alerts')">查看全部告警</button>
         </div>
       </div>
     </div>

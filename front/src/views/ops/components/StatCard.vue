@@ -42,7 +42,7 @@ const toneClass = computed(() => `ops-tone-${props.tone}`)
       <span v-if="unit" class="ops-mono stat-unit">{{ unit }}</span>
     </div>
     <div v-if="trend" class="stat-trend">
-      <Sparkline :data="trend" :color="sparkColor[tone]" :height="36" />
+      <Sparkline :data="trend" :color="sparkColor[tone]" :height="26" />
     </div>
     <div v-if="foot" class="stat-foot">
       <slot name="foot" />
@@ -55,7 +55,7 @@ const toneClass = computed(() => `ops-tone-${props.tone}`)
 .stat-card {
   position: relative;
   overflow: hidden;
-  padding: 16px;
+  padding: 12px;
 }
 
 .stat-top {
@@ -71,22 +71,22 @@ const toneClass = computed(() => `ops-tone-${props.tone}`)
 .icon-box {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   border-radius: var(--app-radius-xs);
   border: 1px solid var(--app-line-dark);
   background: var(--app-bg-muted);
 }
 
 .stat-value-row {
-  margin-top: 12px;
+  margin-top: 8px;
   display: flex;
   align-items: flex-end;
   gap: 4px;
 }
 
 .stat-value {
-  font-size: 30px;
+  font-size: 24px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--app-text);
@@ -94,18 +94,18 @@ const toneClass = computed(() => `ops-tone-${props.tone}`)
 }
 
 .stat-unit {
-  margin-bottom: 4px;
-  font-size: 14px;
+  margin-bottom: 2px;
+  font-size: 13px;
   color: var(--app-text-secondary);
 }
 
 .stat-trend {
-  margin-top: 8px;
-  height: 36px;
+  margin-top: 6px;
+  height: 26px;
 }
 
 .stat-foot {
-  margin-top: 8px;
+  margin-top: 6px;
   display: flex;
   align-items: center;
   gap: 6px;

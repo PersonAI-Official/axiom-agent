@@ -10,6 +10,7 @@ export type OpsPage =
     | 'scan'
     | 'backup'
     | 'audit'
+    | 'alerts'
     | 'reports'
     | 'trends'
     | 'skillTools'
@@ -23,6 +24,7 @@ const opsPages: OpsPage[] = [
     'scan',
     'backup',
     'audit',
+    'alerts',
     'reports',
     'trends',
     'skillTools',

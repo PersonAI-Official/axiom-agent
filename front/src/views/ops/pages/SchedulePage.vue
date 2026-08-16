@@ -67,7 +67,6 @@ interface PipelineStage {
 const pipelineLinks = ['命中生成隐患', '聚合并触发 AI', '结论驱动修复', '全程归档沉淀']
 
 // LLM 分析处理触发时机（防抖窗口与并发上限读取系统配置，见 loadBuiltinConfig）
-const analyzeConfig = ref({ debounceMin: 30, concurrency: 2 })
 
 // 五阶段详情：要点中的周期/防抖/并发等数值实时读取系统配置与任务列表
 const pipelineStages = computed<PipelineStage[]>(() => [
@@ -110,7 +109,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
             '新告警写入即进入待排查队列，由后台轮询自动拾取驱动 AI 排查，无需人工派单',
             'ReAct 多步推理循环驱动 21 个运维工具，自主执行命令收集证据链',
             '子智能体并行诊断，多台服务器、多个服务分头排查',
-            `同服务器同指标 ${analyzeConfig.value.debounceMin} 分钟防抖、并发上限 ${analyzeConfig.value.concurrency}、单次 5 分钟超时，重启自动恢复未完成的排查`,
+            `同服务器同指标 ${builtinConfig.value.analyzeDebounceMin} 分钟防抖、并发上限 ${builtinConfig.value.analyzeConcurrency}、单次 5 分钟超时，重启自动恢复未完成的排查`,
             '排查结论（根因与处置建议）自动回写告警详情',
         ],
     },
@@ -337,6 +336,13 @@ const builtinTasks: BuiltinTask[] = [
         detail: '报表引擎每 10 分钟检查一次生成时点（opsReportDailyTime / opsReportWeeklyTime / opsReportMonthlyTime），到点自动生成对应周期报表；应用启动时会自动补生成最近一份日报。',
         icon: FileText,
     },
+    {
+        id: 'b5',
+        name: '告警分析处理',
+        description: '超阈值告警自动联动 AI 排查，可自动修复场景内故障。',
+        detail: '后台每 5 分钟轮询扫描一次待排查告警，驱动运维智能体分析根因并回写结论；同服务器同指标在防抖窗口（opsAnalyzeDebounceMin）内只排查一次，并发上限受 opsAnalyzeConcurrency 控制；开启自动处理（opsAlertAutoHandle=true，默认）时可在允许场景内执行修复性命令，失联告警始终只读。',
+        icon: BellRing,
+    },
 ]
 
 const detailTask = ref<BuiltinTask | null>(null)
@@ -350,6 +356,8 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
     reportDailyTime: '00:05',
     reportWeeklyTime: '00:10',
     reportMonthlyTime: '00:15',
+    analyzeDebounceMin: 30,
+    analyzeConcurrency: 2,
 })
 
 async function loadBuiltinConfig() {
@@ -370,10 +378,8 @@ async function loadBuiltinConfig() {
         reportDailyTime: timeVal('opsReportDailyTime', '00:05'),
         reportWeeklyTime: timeVal('opsReportWeeklyTime', '00:10'),
         reportMonthlyTime: timeVal('opsReportMonthlyTime', '00:15'),
-    }
-    analyzeConfig.value = {
-        debounceMin: numVal('opsAnalyzeDebounceMin', 30),
-        concurrency: numVal('opsAnalyzeConcurrency', 2),
+        analyzeDebounceMin: numVal('opsAnalyzeDebounceMin', 30),
+        analyzeConcurrency: numVal('opsAnalyzeConcurrency', 2),
     }
 }
 
@@ -391,6 +397,7 @@ const builtinSchedules = computed<Record<string, string>>(() => ({
     b2: `每 ${formatInterval(builtinConfig.value.aggregateHourlySec)} + 每 ${formatInterval(builtinConfig.value.aggregateDailySec)}`,
     b3: `每 ${formatInterval(builtinConfig.value.predictionSec)}`,
     b4: `日报 ${builtinConfig.value.reportDailyTime} / 周报 周一 ${builtinConfig.value.reportWeeklyTime} / 月报 每月 1 日 ${builtinConfig.value.reportMonthlyTime}`,
+    b5: `每 5 分钟轮询 · 防抖 ${builtinConfig.value.analyzeDebounceMin} 分钟 · 并发 ${builtinConfig.value.analyzeConcurrency}`,
 }))
 
 // ─── 内置任务周期编辑 ───
@@ -415,9 +422,19 @@ interface TimeEditField {
     value: string
 }
 
+interface CountEditField {
+    cfgKey: 'analyzeDebounceMin' | 'analyzeConcurrency'
+    configKey: string
+    label: string
+    min: number
+    max: number
+    value: number
+}
+
 const editingBuiltin = ref<BuiltinTask | null>(null)
 const editIntervals = ref<IntervalEditField[]>([])
 const editTimes = ref<TimeEditField[]>([])
+const editCounts = ref<CountEditField[]>([])
 const editSaving = ref(false)
 
 // 秒数拆成「数值 + 最大可整除单位」，便于编辑
@@ -437,6 +454,7 @@ function openBuiltinEdit(t: BuiltinTask) {
         minSec: number,
         maxSec: number,
     ): IntervalEditField => ({ cfgKey, configKey, label, minSec, maxSec, ...toIntervalValue(cfg[cfgKey]) })
+    editCounts.value = []
     if (t.id === 'b1') {
         editIntervals.value = [interval('collectSec', 'opsCollectIntervalSec', '采样间隔', 10, 3600)]
         editTimes.value = []
@@ -449,6 +467,13 @@ function openBuiltinEdit(t: BuiltinTask) {
     } else if (t.id === 'b3') {
         editIntervals.value = [interval('predictionSec', 'opsPredictionIntervalSec', '预测间隔', 3600, 604800)]
         editTimes.value = []
+    } else if (t.id === 'b5') {
+        editIntervals.value = []
+        editTimes.value = []
+        editCounts.value = [
+            { cfgKey: 'analyzeDebounceMin', configKey: 'opsAnalyzeDebounceMin', label: '防抖窗口（分钟）', min: 1, max: 10080, value: cfg.analyzeDebounceMin },
+            { cfgKey: 'analyzeConcurrency', configKey: 'opsAnalyzeConcurrency', label: '并发上限', min: 1, max: 50, value: cfg.analyzeConcurrency },
+        ]
     } else {
         editIntervals.value = []
         editTimes.value = [
@@ -479,12 +504,20 @@ async function submitBuiltinEdit() {
         }
         payload[f.configKey] = f.value
     }
+    for (const f of editCounts.value) {
+        if (!Number.isInteger(f.value) || f.value < f.min || f.value > f.max) {
+            ElMessage.warning(`${f.label}需在 ${f.min} – ${f.max} 之间`)
+            return
+        }
+        payload[f.configKey] = String(f.value)
+    }
     editSaving.value = true
     try {
         await $api.config.updateSystemConfig(payload)
         // 写库成功后同步本地展示值
         for (const f of editIntervals.value) builtinConfig.value[f.cfgKey] = f.value * UNIT_SECONDS[f.unit]
         for (const f of editTimes.value) builtinConfig.value[f.cfgKey] = f.value
+        for (const f of editCounts.value) builtinConfig.value[f.cfgKey] = f.value
         editingBuiltin.value = null
         ElMessage.success('周期已更新，保存后立即生效')
     } catch {
@@ -570,7 +603,7 @@ async function removeTask(t: ScheduleTask) {
         <span class="tpl-title">系统内置任务</span>
         <span class="ops-mono-tag ops-text-faint">系统级周期任务，周期可编辑，保存后立即生效</span>
       </div>
-      <div class="tpl-grid">
+      <div class="tpl-grid tpl-grid--builtin">
         <div
           v-for="t in builtinTasks"
           :key="t.id"
@@ -982,6 +1015,10 @@ async function removeTask(t: ScheduleTask) {
             style="width: 100%"
           />
         </div>
+        <div v-for="f in editCounts" :key="f.cfgKey">
+          <label class="ops-mono-tag form-label">{{ f.label }}（{{ f.min }} – {{ f.max }}）</label>
+          <el-input-number v-model="f.value" :min="f.min" :max="f.max" :step="1" style="width: 100%" />
+        </div>
         <div class="form-tip">
           <Cog :size="13" class="tip-icon" />
           周期保存后写入系统配置并立即生效，无需重启应用。
@@ -1374,6 +1411,11 @@ async function removeTask(t: ScheduleTask) {
   @media (max-width: 1100px) {
     grid-template-columns: repeat(2, 1fr);
   }
+}
+
+/* 系统内置任务：一行 3 个 */
+.tpl-grid--builtin {
+  grid-template-columns: repeat(3, 1fr);
 }
 
 .tpl-card {

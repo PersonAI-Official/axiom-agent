@@ -255,6 +255,8 @@ export interface Alert {
   analyzeStatus?: AlertAnalyzeStatus
   /** 智能体排查结论（阶段 5 联动排查回写） */
   analysis?: string
+  /** 0 未恢复 / 1 已恢复 */
+  resolved?: number
 }
 
 // 监控序列点
@@ -301,6 +303,10 @@ export interface BuiltinScheduleConfig {
   reportWeeklyTime: string
   /** 月报生成时刻 HH:MM（每月 1 日），opsReportMonthlyTime */
   reportMonthlyTime: string
+  /** 告警分析防抖窗口（分钟），opsAnalyzeDebounceMin */
+  analyzeDebounceMin: number
+  /** 告警分析并发上限，opsAnalyzeConcurrency */
+  analyzeConcurrency: number
 }
 
 // 备份变更类型

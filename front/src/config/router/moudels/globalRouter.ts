@@ -65,6 +65,14 @@ export default [
                 }
             },
             {
+                path: 'alerts',
+                name: 'ops-alerts',
+                component: () => import('@/views/ops/pages/AlertsPage.vue'),
+                meta: {
+                    title: '全部告警'
+                }
+            },
+            {
                 path: 'trends',
                 name: 'ops-trends',
                 component: () => import('@/views/ops/pages/TrendsPage.vue'),
