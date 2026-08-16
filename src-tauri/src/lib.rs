@@ -984,6 +984,7 @@ pub fn run() {
             commands::ops_scan::ops_scan_task_run,
             commands::ops_scan::ops_finding_list,
             commands::ops_scan::ops_finding_update_status,
+            commands::ops_scan::ops_finding_batch_update_status,
             // 授权认证 (ServerAuthController: 9 端点)
             commands::server_auth::get_server_auth_status,
             commands::server_auth::get_bootstrap_status,

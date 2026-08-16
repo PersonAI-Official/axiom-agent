@@ -113,6 +113,10 @@ const opsScan = {
     findingUpdateStatus(id: string, status: string) {
         return invokeCommand<null>('ops_finding_update_status', { id, status })
     },
+    /** 批量更新发现状态：将过滤范围内所有 open 记录流转为目标状态，返回更新条数 */
+    findingBatchUpdateStatus(req: { serverId?: string; category?: string; status: string }) {
+        return invokeCommand<number>('ops_finding_batch_update_status', { ...req })
+    },
 }
 
 export default opsScan

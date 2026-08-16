@@ -137,7 +137,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         findingsLoading.value = true
         try {
             const page = await $api.opsScan.findingList({
-                serverId: findingServerId.value.trim() || undefined,
+                serverId: (findingServerId.value || '').trim() || undefined,
                 status: findingStatus.value || undefined,
                 category: findingCategory.value || undefined,
                 page: findingPage.value,
@@ -158,6 +158,17 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     async function setFindingStatus(id: string, status: FindingStatus) {
         await $api.opsScan.findingUpdateStatus(id, status)
         await loadFindings()
+    }
+
+    /** 批量流转：将当前过滤范围（服务器 + 类别）内所有 open 记录更新为目标状态，返回更新条数 */
+    async function batchSetFindingStatus(status: FindingStatus) {
+        const updated = await $api.opsScan.findingBatchUpdateStatus({
+            serverId: (findingServerId.value || '').trim() || undefined,
+            category: findingCategory.value || undefined,
+            status,
+        })
+        await loadFindings()
+        return updated
     }
 
     // 过滤条件变更时回到第一页并重新查询
@@ -199,6 +210,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         findingPageSize,
         loadFindings,
         setFindingStatus,
+        batchSetFindingStatus,
         init,
     }
 })

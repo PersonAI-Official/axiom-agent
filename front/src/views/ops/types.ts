@@ -23,6 +23,14 @@ export interface Server {
   cpu: number // 占比 %
   memory: number // 占比 %
   disk: number // 占比 %
+  /** 网络入速率 KB/s（最新采样） */
+  netIn: number
+  /** 网络出速率 KB/s（最新采样） */
+  netOut: number
+  /** 磁盘读速率 KB/s（最新采样） */
+  diskRead: number
+  /** 磁盘写速率 KB/s（最新采样） */
+  diskWrite: number
   uptime: string
   location: string
   ip: string
@@ -265,7 +273,14 @@ export interface MetricPoint {
   cpu: number
   memory: number
   disk: number
-  net: number
+  /** 网络入速率 KB/s */
+  netIn: number
+  /** 网络出速率 KB/s */
+  netOut: number
+  /** 磁盘读速率 KB/s */
+  diskRead: number
+  /** 磁盘写速率 KB/s */
+  diskWrite: number
 }
 
 // 快捷指令模板

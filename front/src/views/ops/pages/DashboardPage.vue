@@ -145,6 +145,13 @@ function isHigh(value: number): boolean {
     return value >= 80
 }
 
+/** 速率（KB/s）人性化展示：超过 1MB/s 时换算 */
+function fmtRate(kb: number): string {
+    const v = Math.round(kb)
+    if (v >= 1024) return `${(v / 1024).toFixed(1)} MB/s`
+    return `${v} KB/s`
+}
+
 function serverIsHigh(srv: Server): boolean {
     return srv.cpu >= 80 || srv.memory >= 80 || srv.disk >= 80
 }
@@ -186,43 +193,63 @@ interface StackPoint {
     t: string
     cpu: number
     mem: number
-    net: number
-    netRaw: number
+    netInRaw: number
+    netOutRaw: number
+    diskReadRaw: number
+    diskWriteRaw: number
     cpuBase: number
     cpuTop: number
     memBase: number
     memTop: number
-    netBase: number
-    netTop: number
+    netInBase: number
+    netInTop: number
+    netOutBase: number
+    netOutTop: number
+    diskRBase: number
+    diskRTop: number
+    diskWBase: number
+    diskWTop: number
 }
 
 const stackedData = computed<StackPoint[]>(() => {
     if (!selectedMetrics.value.length) return []
-    const netMax = Math.max(1, ...selectedMetrics.value.map((m) => m.net))
+    const netMax = Math.max(1, ...selectedMetrics.value.map((m) => Math.max(m.netIn, m.netOut)))
+    const ioMax = Math.max(1, ...selectedMetrics.value.map((m) => Math.max(m.diskRead, m.diskWrite)))
     return selectedMetrics.value.map((m, i) => {
         const cpu = m.cpu
         const mem = m.memory
-        const net = Math.round((m.net / netMax) * 100)
+        const netIn = Math.round((m.netIn / netMax) * 100)
+        const netOut = Math.round((m.netOut / netMax) * 100)
+        const diskR = Math.round((m.diskRead / ioMax) * 100)
+        const diskW = Math.round((m.diskWrite / ioMax) * 100)
         return {
             i,
             t: m.t,
             cpu,
             mem,
-            net,
-            netRaw: m.net,
+            netInRaw: m.netIn,
+            netOutRaw: m.netOut,
+            diskReadRaw: m.diskRead,
+            diskWriteRaw: m.diskWrite,
             cpuBase: 0,
             cpuTop: cpu,
             memBase: cpu,
             memTop: cpu + mem,
-            netBase: cpu + mem,
-            netTop: cpu + mem + net,
+            netInBase: cpu + mem,
+            netInTop: cpu + mem + netIn,
+            netOutBase: cpu + mem + netIn,
+            netOutTop: cpu + mem + netIn + netOut,
+            diskRBase: cpu + mem + netIn + netOut,
+            diskRTop: cpu + mem + netIn + netOut + diskR,
+            diskWBase: cpu + mem + netIn + netOut + diskR,
+            diskWTop: cpu + mem + netIn + netOut + diskR + diskW,
         }
     })
 })
 
 const stackMax = computed(() => {
     if (!stackedData.value.length) return 100
-    const max = Math.max(...stackedData.value.map((d) => d.netTop))
+    const max = Math.max(...stackedData.value.map((d) => d.diskWTop))
     return Math.max(100, max * 1.1)
 })
 
@@ -235,10 +262,13 @@ function yAt(value: number): number {
     return VB_H - (value / stackMax.value) * VB_H
 }
 
+type StackBaseKey = 'cpuBase' | 'memBase' | 'netInBase' | 'netOutBase' | 'diskRBase' | 'diskWBase'
+type StackTopKey = 'cpuTop' | 'memTop' | 'netInTop' | 'netOutTop' | 'diskRTop' | 'diskWTop'
+
 function buildAreaPath(
     data: StackPoint[],
-    baseKey: 'cpuBase' | 'memBase' | 'netBase',
-    topKey: 'cpuTop' | 'memTop' | 'netTop',
+    baseKey: StackBaseKey,
+    topKey: StackTopKey,
 ): string {
     if (!data.length) return ''
     const count = data.length
@@ -254,7 +284,10 @@ function buildAreaPath(
 
 const cpuAreaPath = computed(() => buildAreaPath(stackedData.value, 'cpuBase', 'cpuTop'))
 const memAreaPath = computed(() => buildAreaPath(stackedData.value, 'memBase', 'memTop'))
-const netAreaPath = computed(() => buildAreaPath(stackedData.value, 'netBase', 'netTop'))
+const netInAreaPath = computed(() => buildAreaPath(stackedData.value, 'netInBase', 'netInTop'))
+const netOutAreaPath = computed(() => buildAreaPath(stackedData.value, 'netOutBase', 'netOutTop'))
+const diskReadAreaPath = computed(() => buildAreaPath(stackedData.value, 'diskRBase', 'diskRTop'))
+const diskWriteAreaPath = computed(() => buildAreaPath(stackedData.value, 'diskWBase', 'diskWTop'))
 
 // hover
 const hoverIndex = ref<number | null>(null)
@@ -359,7 +392,10 @@ function goto(page: OpsPage) {
           <div class="legend">
             <span class="legend-item"><span class="ops-dot ops-dot--accent" />CPU</span>
             <span class="legend-item"><span class="ops-dot ops-dot--warn" />内存</span>
-            <span class="legend-item"><span class="ops-dot ops-dot--info" />网络</span>
+            <span class="legend-item"><span class="ops-dot ops-dot--info" />下载</span>
+            <span class="legend-item"><span class="ops-dot ops-dot--ok" />上传</span>
+            <span class="legend-item"><span class="ops-dot io-dot--read" />IO读</span>
+            <span class="legend-item"><span class="ops-dot io-dot--write" />IO写</span>
           </div>
         </div>
         <!-- 服务器资源行：每服务器一行，过高红色高亮，点击弹窗堆叠图 -->
@@ -381,6 +417,18 @@ function goto(page: OpsPage) {
               <ResourceBar :value="srv.memory" label="MEM" compact :class="{ 'bar-danger': isHigh(srv.memory) }" />
               <ResourceBar :value="srv.disk" label="DISK" compact :class="{ 'bar-danger': isHigh(srv.disk) }" />
             </div>
+            <div class="server-io">
+              <span class="io-item">
+                <span class="io-label">NET</span>
+                <span class="io-val io-val--down">↓ {{ fmtRate(srv.netIn) }}</span>
+                <span class="io-val io-val--up">↑ {{ fmtRate(srv.netOut) }}</span>
+              </span>
+              <span class="io-item">
+                <span class="io-label">IO</span>
+                <span class="io-val io-val--read">R {{ fmtRate(srv.diskRead) }}</span>
+                <span class="io-val io-val--write">W {{ fmtRate(srv.diskWrite) }}</span>
+              </span>
+            </div>
           </div>
         </div>
         <div v-else class="ops-mono-tag chart-empty">暂无在线服务器</div>
@@ -396,6 +444,14 @@ function goto(page: OpsPage) {
               <div class="top-host-bar"><ResourceBar :value="srv.cpu" label="CPU" compact /></div>
               <div class="top-host-bar"><ResourceBar :value="srv.memory" label="MEM" compact /></div>
               <div class="top-host-bar"><ResourceBar :value="srv.disk" label="DISK" compact /></div>
+              <div class="top-host-io">
+                <span class="io-val io-val--down">↓{{ fmtRate(srv.netIn) }}</span>
+                <span class="io-val io-val--up">↑{{ fmtRate(srv.netOut) }}</span>
+              </div>
+              <div class="top-host-io">
+                <span class="io-val io-val--read">R{{ fmtRate(srv.diskRead) }}</span>
+                <span class="io-val io-val--write">W{{ fmtRate(srv.diskWrite) }}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -503,7 +559,10 @@ function goto(page: OpsPage) {
           <span class="ops-mono-tag ops-text-faint">{{ selectedServer.host }}</span>
           <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--accent" />CPU</span>
           <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--warn" />内存</span>
-          <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--info" />网络</span>
+          <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--info" />下载</span>
+          <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--ok" />上传</span>
+          <span class="ops-mono-tag legend-item"><span class="ops-dot io-dot--read" />IO读</span>
+          <span class="ops-mono-tag legend-item"><span class="ops-dot io-dot--write" />IO写</span>
         </div>
         <div
           v-if="selectedLoading"
@@ -527,7 +586,10 @@ function goto(page: OpsPage) {
           <svg class="area-chart" viewBox="0 0 1000 200" preserveAspectRatio="none">
             <path :d="cpuAreaPath" class="area area--cpu" />
             <path :d="memAreaPath" class="area area--mem" />
-            <path :d="netAreaPath" class="area area--net" />
+            <path :d="netInAreaPath" class="area area--net-in" />
+            <path :d="netOutAreaPath" class="area area--net-out" />
+            <path :d="diskReadAreaPath" class="area area--disk-read" />
+            <path :d="diskWriteAreaPath" class="area area--disk-write" />
             <line
               v-if="hoverLineX !== null"
               :x1="hoverLineX"
@@ -556,8 +618,23 @@ function goto(page: OpsPage) {
             </div>
             <div class="tooltip-row">
               <span class="ops-dot ops-dot--info" />
-              <span>网络</span>
-              <span class="tooltip-val">{{ hoverData.netRaw }} KB/s</span>
+              <span>下载</span>
+              <span class="tooltip-val">{{ fmtRate(hoverData.netInRaw) }}</span>
+            </div>
+            <div class="tooltip-row">
+              <span class="ops-dot ops-dot--ok" />
+              <span>上传</span>
+              <span class="tooltip-val">{{ fmtRate(hoverData.netOutRaw) }}</span>
+            </div>
+            <div class="tooltip-row">
+              <span class="ops-dot io-dot--read" />
+              <span>磁盘读</span>
+              <span class="tooltip-val">{{ fmtRate(hoverData.diskReadRaw) }}</span>
+            </div>
+            <div class="tooltip-row">
+              <span class="ops-dot io-dot--write" />
+              <span>磁盘写</span>
+              <span class="tooltip-val">{{ fmtRate(hoverData.diskWriteRaw) }}</span>
             </div>
           </div>
         </div>
@@ -706,6 +783,45 @@ function goto(page: OpsPage) {
   }
 }
 
+.server-io {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 11px;
+}
+
+.io-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.io-label {
+  color: var(--app-text-tertiary);
+}
+
+.io-val {
+  font-family: var(--app-code-font-family);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+
+  &--down {
+    color: var(--app-info);
+  }
+
+  &--up {
+    color: var(--app-success);
+  }
+
+  &--read {
+    color: var(--app-purple);
+  }
+
+  &--write {
+    color: var(--app-danger);
+  }
+}
+
 .chart-empty {
   display: grid;
   flex: 1;
@@ -756,16 +872,36 @@ function goto(page: OpsPage) {
 .area {
   &--cpu {
     fill: var(--app-accent);
-    fill-opacity: 0.45;
+    fill-opacity: 0.5;
   }
   &--mem {
     fill: var(--app-warning);
+    fill-opacity: 0.45;
+  }
+  &--net-in {
+    fill: var(--app-info);
     fill-opacity: 0.4;
   }
-  &--net {
-    fill: var(--app-info);
+  &--net-out {
+    fill: var(--app-success);
     fill-opacity: 0.35;
   }
+  &--disk-read {
+    fill: var(--app-purple);
+    fill-opacity: 0.4;
+  }
+  &--disk-write {
+    fill: var(--app-danger);
+    fill-opacity: 0.35;
+  }
+}
+
+.io-dot--read {
+  background: var(--app-purple);
+}
+
+.io-dot--write {
+  background: var(--app-danger);
 }
 
 .hover-line {
@@ -847,6 +983,13 @@ function goto(page: OpsPage) {
 .top-host-bar {
   min-width: 0;
   flex: 1;
+}
+
+.top-host-io {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .alert-card {

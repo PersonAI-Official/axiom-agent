@@ -261,6 +261,29 @@ async function setFindingStatus(id: string, status: FindingStatus) {
         ElMessage.error('隐患状态更新失败')
     }
 }
+
+/** 批量流转当前过滤范围内所有待处理隐患（一键忽略 / 一键标记已解决） */
+async function batchFindingStatus(status: 'ignored' | 'resolved') {
+    const label = status === 'ignored' ? '忽略' : '标记已解决'
+    const scope = store.findingServerId
+        ? `服务器「${serverIp(store.findingServerId)}」`
+        : '全部服务器'
+    try {
+        await ElMessageBox.confirm(
+            `将把当前筛选范围内（${scope}）所有「待处理」隐患${status === 'ignored' ? '忽略' : '标记为已解决'}，确定继续吗？`,
+            `一键${label}`,
+            { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' }
+        )
+    } catch {
+        return // 用户取消
+    }
+    try {
+        const count = await store.batchSetFindingStatus(status)
+        ElMessage.success(`已${status === 'ignored' ? '忽略' : '解决'} ${count} 条待处理隐患`)
+    } catch {
+        ElMessage.error(`批量${label}失败`)
+    }
+}
 </script>
 
 <template>
@@ -473,12 +496,33 @@ async function setFindingStatus(id: string, status: FindingStatus) {
             {{ categoryMeta[c].label }}
           </button>
         </div>
-        <div class="search-box">
-          <input
+        <div class="filter-group">
+          <el-select
             v-model="store.findingServerId"
-            class="ops-input ops-mono search-input"
-            placeholder="按服务器 ID 过滤…"
-          />
+            filterable
+            clearable
+            placeholder="全部服务器"
+            style="width: 200px"
+            size="small"
+          >
+            <el-option label="全部服务器" value="" />
+            <el-option
+              v-for="s in serversStore.servers"
+              :key="s.id"
+              :label="`${s.name}（${s.ip}）`"
+              :value="s.id"
+            />
+          </el-select>
+        </div>
+        <div class="filter-group filter-group--right">
+          <button class="ops-btn-ghost header-btn" @click="batchFindingStatus('ignored')">
+            <EyeOff :size="14" />
+            一键忽略
+          </button>
+          <button class="ops-btn-ghost header-btn" @click="batchFindingStatus('resolved')">
+            <Check :size="14" />
+            一键标记已解决
+          </button>
         </div>
       </div>
 
@@ -727,6 +771,14 @@ async function setFindingStatus(id: string, status: FindingStatus) {
   display: flex;
   align-items: center;
   gap: 6px;
+
+  &--right {
+    margin-left: auto;
+  }
+}
+
+.filter-group--right .header-btn {
+  white-space: nowrap;
 }
 
 .filter-chip {
@@ -752,17 +804,6 @@ async function setFindingStatus(id: string, status: FindingStatus) {
     background: rgba(var(--app-accent-rgb), 0.1);
     color: var(--app-accent);
   }
-}
-
-.search-box {
-  min-width: 200px;
-  flex: 1;
-}
-
-.search-input {
-  width: 100%;
-  box-sizing: border-box;
-  font-size: 13px;
 }
 
 .table-card {

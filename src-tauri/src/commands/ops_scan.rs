@@ -374,3 +374,27 @@ pub async fn ops_finding_update_status(
         .ok_or_else(|| AppError::Internal("隐患状态更新后读取失败".into()))?;
     Ok(Res::ok(po.into()))
 }
+
+/// 批量隐患状态流转：将当前过滤范围内（server_id / category 可空表示不过滤）所有 open 的记录
+/// 更新为目标状态（一键忽略 / 一键标记已解决），返回更新的条数
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_finding_batch_update_status(
+    state: State<'_, AppState>,
+    server_id: Option<String>,
+    category: Option<String>,
+    status: String,
+) -> Result<Res<i64>, AppError> {
+    let status = status.trim();
+    if !["open", "ignored", "resolved"].contains(&status) {
+        return Err(AppError::Validation(
+            "状态仅支持 open / ignored / resolved".into(),
+        ));
+    }
+    let server_id = server_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let category = category.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let updated = state
+        .ops_finding_mapper
+        .batch_update_status(server_id, category, status)
+        .await?;
+    Ok(Res::ok(updated as i64))
+}

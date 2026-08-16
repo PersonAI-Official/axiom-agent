@@ -531,6 +531,19 @@ export async function handleMockCommand<T = unknown>(
         }
         return delay(null as unknown as T)
     }
+    case 'ops_finding_batch_update_status': {
+        const req = (args || {}) as { serverId?: string; category?: string; status?: string }
+        let updated = 0
+        for (const f of mockFindings) {
+            if (f.status !== 'open') continue
+            if (req.serverId && f.serverId !== req.serverId) continue
+            if (req.category && f.category !== req.category) continue
+            f.status = (req.status || 'ignored') as typeof f.status
+            if (f.status === 'resolved') f.resolvedAt = mockUtcTime(Date.now())
+            updated++
+        }
+        return delay(updated as unknown as T)
+    }
 
     // ---- 兜底 ----
     default:

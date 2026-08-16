@@ -36,6 +36,14 @@ pub trait OpsFindingMapper: Send + Sync {
     async fn resolve_open_by_rule(&self, server_id: &str, rule_id: &str) -> Result<u64>;
     /// 状态流转（open / resolved / ignored）：resolved 记 resolved_at，reopen 清 resolved_at
     async fn update_status(&self, id: &str, status: &str) -> Result<()>;
+    /// 批量状态流转：将满足过滤条件（server_id / category 可空表示不过滤）且当前为 open 的记录
+    /// 更新为目标状态，返回更新的条数（resolved 记 resolved_at，reopen 清 resolved_at）
+    async fn batch_update_status(
+        &self,
+        server_id: Option<&str>,
+        category: Option<&str>,
+        status: &str,
+    ) -> Result<u64>;
 }
 
 /// 统一隐患 Mapper 实现
@@ -236,6 +244,37 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
             })
             .await
     }
+
+    async fn batch_update_status(
+        &self,
+        server_id: Option<&str>,
+        category: Option<&str>,
+        status: &str,
+    ) -> Result<u64> {
+        let server_id = server_id.map(|s| s.to_string());
+        let category = category.map(|s| s.to_string());
+        let status = status.to_string();
+        self.db
+            .query(move |conn| {
+                let updated = conn.execute(
+                    "UPDATE ops_finding SET status = ?, \
+                     resolved_at = CASE \
+                         WHEN ? = 'resolved' THEN CURRENT_TIMESTAMP \
+                         WHEN ? = 'open' THEN NULL \
+                         ELSE resolved_at END \
+                     WHERE status = 'open' \
+                     AND (? IS NULL OR server_id = ?) \
+                     AND (? IS NULL OR category = ?)",
+                    rusqlite::params![
+                        status, status, status,
+                        server_id, server_id,
+                        category, category,
+                    ],
+                )?;
+                Ok(updated as u64)
+            })
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -391,5 +430,37 @@ mod tests {
         let f = mapper.get_by_id("f1").await.unwrap().unwrap();
         assert_eq!(f.status, "open");
         assert!(f.resolved_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_batch_update_status() {
+        let db = test_db().await;
+        let mapper = OpsFindingMapperImpl::new(db);
+        mapper.insert(&finding_po("f1", "srv-1", "sec_empty_password", "open")).await.unwrap();
+        mapper.insert(&finding_po("f2", "srv-1", "sec_uid0", "open")).await.unwrap();
+        mapper.insert(&finding_po("f3", "srv-2", "sec_empty_password", "open")).await.unwrap();
+        mapper.insert(&finding_po("f4", "srv-1", "fault_oom", "resolved")).await.unwrap();
+
+        // 全量：仅 open 记录被忽略，已解决不受影响；重复批量不再命中
+        assert_eq!(mapper.batch_update_status(None, None, "ignored").await.unwrap(), 3);
+        assert_eq!(mapper.get_by_id("f4").await.unwrap().unwrap().status, "resolved");
+        assert_eq!(mapper.batch_update_status(None, None, "ignored").await.unwrap(), 0);
+
+        // 按服务器过滤：仅 open 记录被流转
+        mapper.update_status("f3", "open").await.unwrap();
+        assert_eq!(mapper.batch_update_status(Some("srv-2"), None, "resolved").await.unwrap(), 1);
+        let f3 = mapper.get_by_id("f3").await.unwrap().unwrap();
+        assert_eq!(f3.status, "resolved");
+        assert!(f3.resolved_at.is_some());
+
+        // 按类别过滤 + 重新打开（清 resolved_at）
+        mapper.update_status("f1", "open").await.unwrap();
+        assert_eq!(
+            mapper.batch_update_status(Some("srv-1"), Some("security"), "open").await.unwrap(),
+            1
+        );
+        let f1 = mapper.get_by_id("f1").await.unwrap().unwrap();
+        assert_eq!(f1.status, "open");
+        assert!(f1.resolved_at.is_none());
     }
 }

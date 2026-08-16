@@ -24,7 +24,10 @@ export function toMetricPoint(p: OpsMetricPoint): MetricPoint {
         cpu: Math.round(p.cpu),
         memory: Math.round(p.memory),
         disk: Math.round(p.disk),
-        net: Math.round(p.netIn),
+        netIn: Math.round(p.netIn),
+        netOut: Math.round(p.netOut),
+        diskRead: Math.round(p.diskRead),
+        diskWrite: Math.round(p.diskWrite),
     }
 }
 
@@ -64,6 +67,10 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         cpu: latest ? Math.round(latest.cpu) : 0,
         memory: latest ? Math.round(latest.memory) : 0,
         disk: latest ? Math.round(latest.disk) : 0,
+        netIn: latest ? Math.round(latest.netIn) : 0,
+        netOut: latest ? Math.round(latest.netOut) : 0,
+        diskRead: latest ? Math.round(latest.diskRead) : 0,
+        diskWrite: latest ? Math.round(latest.diskWrite) : 0,
         uptime: '-',
         location: po.location,
         groupId: po.groupId || '',
