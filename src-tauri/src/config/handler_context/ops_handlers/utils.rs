@@ -287,6 +287,7 @@ pub fn confirmed_remote_mutation(
     intent: &str,
     verdict: &OpsRiskVerdict,
     remote_cmd: &str,
+    tool_name: &str,
 ) -> Result<(), String> {
     // 无人值守自动化流程（agent-auto / agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
     if deps.should_reject_critical(&verdict.level) {
@@ -312,9 +313,10 @@ pub fn confirmed_remote_mutation(
         return Err(reason);
     }
 
-    // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认
+    // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认；
+    // 用户对当前工具配置「每次询问」时也需确认一次（与阈值是「或」关系，引擎层已强制 Run 不再额外询问）
     let confirm_level = deps.get_confirm_level();
-    if !needs_confirmation(&verdict.level, &confirm_level) {
+    if !(needs_confirmation(&verdict.level, &confirm_level) || deps.tool_ask_confirmed(tool_name)) {
         return exec_remote_and_audit(
             deps,
             po,
@@ -425,6 +427,7 @@ pub fn confirmed_local_mutation<T, F>(
     intent: &str,
     verdict: &OpsRiskVerdict,
     execute: F,
+    tool_name: &str,
 ) -> Result<T, String>
 where
     F: FnOnce() -> Result<T, String>,
@@ -453,9 +456,10 @@ where
         return Err(reason);
     }
 
-    // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认
+    // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认；
+    // 用户对当前工具配置「每次询问」时也需确认一次（与阈值是「或」关系，引擎层已强制 Run 不再额外询问）
     let confirm_level = deps.get_confirm_level();
-    if !needs_confirmation(&verdict.level, &confirm_level) {
+    if !(needs_confirmation(&verdict.level, &confirm_level) || deps.tool_ask_confirmed(tool_name)) {
         return exec_local_and_audit(deps, tool_command, intent, verdict, execute, Some("auto"));
     }
 

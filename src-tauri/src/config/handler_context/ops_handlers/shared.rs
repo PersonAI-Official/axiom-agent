@@ -441,6 +441,34 @@ impl OpsSharedDeps {
         matches!(self.current_operator().as_str(), "agent-report" | "agent-auto") && level == LEVEL_CRITICAL
     }
 
+    /// 当前会话中该工具是否被用户配置为「每次询问」（ask）。
+    ///
+    /// 与阈值确认是「或」关系（见 exec_command / confirmed_remote_mutation / confirmed_local_mutation）：
+    /// 任一命中即需人工确认一次，保证「权限询问 + 阈值确认」两个逻辑不会叠加成两次确认。
+    /// 引擎层已对内部确认流工具强制 Run（见 stream_chat::read_tool_permissions 的 INTERNAL_CONFIRM_TOOLS），
+    /// 此处读取用户原始配置（system_config.toolPermissions）以吸收「每次询问」语义。
+    ///
+    /// 非交互式自动化流程（agent-auto / agent-report / agent-cron）无人工参与，ask 不生效
+    /// （阈值逻辑由 get_confirm_level / should_reject_critical 处理）。
+    pub(crate) fn tool_ask_confirmed(&self, tool_name: &str) -> bool {
+        if self.current_operator() != "agent" {
+            return false;
+        }
+        let perms = block_on_async(async {
+            get_config_value(&self.system_config_mapper, "toolPermissions")
+                .await
+                .unwrap_or_else(|| "{}".to_string())
+        });
+        match serde_json::from_str::<serde_json::Value>(&perms) {
+            Ok(v) => v
+                .get(tool_name)
+                .and_then(|s| s.as_str())
+                .map(|s| s.eq_ignore_ascii_case("ASK"))
+                .unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
     /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）。
     /// 落库事件统一携带 risk（风险等级）+ execStrategy（confirm/cancel）+ cancelReason（取消原因）。
     pub(crate) fn await_confirmation(&self, message_id: &str, pending_payload: Value) -> ConfirmOutcome {

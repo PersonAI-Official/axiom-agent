@@ -182,7 +182,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let tool_command = format!("writeRemoteFile {}", path);
 
         // 4. 确认 + SSH 写入 + 审计
-        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd)
+        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "writeRemoteFile")
     }
 
     fn delete_remote_file(&self, server_id: &str, path: &str, intent: &str) -> Result<(), String> {
@@ -224,6 +224,6 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let tool_command = format!("deleteRemoteFile {}", path);
 
         // 4. 确认 + SSH 删除 + 审计
-        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd)
+        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "deleteRemoteFile")
     }
 }

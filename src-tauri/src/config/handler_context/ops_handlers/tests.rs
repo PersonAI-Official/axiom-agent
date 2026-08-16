@@ -565,6 +565,7 @@ async fn local_mutation_below_threshold_executes_directly() {
             executed2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         },
+        "deleteFile",
     );
     assert!(res.is_ok());
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
@@ -597,6 +598,7 @@ async fn local_mutation_failure_audits_failed() {
         "write file /ws/a.txt",
         &local_verdict("safe"),
         || Err("写入文件失败: 磁盘已满".to_string()),
+        "setFileContent",
     );
     assert_eq!(res.unwrap_err(), "写入文件失败: 磁盘已满");
 
@@ -631,6 +633,7 @@ async fn local_mutation_executes_after_user_confirmation() {
                 executed2.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             },
+            "deleteDirectory",
         )
     });
 
@@ -685,6 +688,7 @@ async fn local_mutation_cancelled_blocks_execution_and_audits_cancelled() {
                 executed2.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             },
+            "deleteFile",
         )
     });
 

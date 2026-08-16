@@ -215,6 +215,6 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
         self.deps.authorize_server_id(&po.id)?;
         let verdict = self.restore_verdict(&remote_cmd, intent);
         // 风险判定 + 确认流（根据配置阈值决定是否需要确认）-> SSH 写回 + 审计
-        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd)
+        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "restoreRemoteBackup")
     }
 }

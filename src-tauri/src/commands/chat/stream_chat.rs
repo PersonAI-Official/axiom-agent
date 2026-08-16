@@ -700,8 +700,37 @@ pub async fn read_tool_permissions(
     // 恢复备份默认自动执行（恢复前会再备份一次，可二次撤销；用户显式配置则覆盖该默认值）
     map.entry("restoreFileBackup".to_string())
         .or_insert(ToolPermissionType::Run);
+
+    // 内部自带确认流的工具（脚本执行 / 远程文件变更 / 备份恢复 / 本地文件变更）：
+    // 确认统一由 ops 阈值流（opsScriptConfirmLevel）承担，引擎层不再按用户权限做「每次询问」，
+    // 避免「权限询问 + 阈值确认」双重确认。用户配置的「每次询问」由 ops 确认流以「或」关系吸收
+    // （见 OpsSharedDeps::tool_ask_confirmed），保证两个确认逻辑任一命中只确认一次。
+    for name in INTERNAL_CONFIRM_TOOLS {
+        map.insert(name.to_string(), ToolPermissionType::Run);
+    }
     map
 }
+
+/// 内部自带确认流的工具名列表：确认由 ops 阈值流统一承担，引擎层不做「每次询问」。
+///
+/// 覆盖：远程脚本执行（execCommand）、本地脚本执行（runCommand）、远程文件写/删（writeRemoteFile /
+/// deleteRemoteFile）、远程备份恢复（restoreRemoteBackup）及本地文件变更（setFileContent 等，
+/// copyFile 无确认门不在列）。这些工具执行时都会经 ops 确认门
+/// （exec_command / confirmed_remote_mutation / confirmed_local_mutation）
+/// 按「风险阈值 或 ask」判定是否需要人工确认。
+const INTERNAL_CONFIRM_TOOLS: &[&str] = &[
+    "execCommand",
+    "runCommand",
+    "writeRemoteFile",
+    "deleteRemoteFile",
+    "restoreRemoteBackup",
+    "setFileContent",
+    "replaceFileContent",
+    "regexReplace",
+    "deleteFile",
+    "deleteDirectory",
+    "moveFile",
+];
 
 /// 从 SystemConfigMapper 读取配置值（无缓存版本，用于 spawn 内部）
 pub async fn get_config_value(

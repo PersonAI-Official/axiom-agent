@@ -62,7 +62,16 @@ impl TauriToolLocalExecHandler {
     /// 本地变更确认门：注入 ops_deps 时走五级风险判定 + 人工确认 + 审计；
     /// 未注入时直接执行（旧行为）。确认在闭包执行前完成，取消时闭包不会运行，
     /// 因此不会产生任何变更与备份。
-    fn confirm_gate<T, F>(&self, tool_command: &str, intent: &str, execute: F) -> std::result::Result<T, String>
+    ///
+    /// `tool_name` 用于把用户对工具配置的「每次询问」以「或」关系并入确认判定
+    /// （引擎层已对该类工具强制 Run，见 stream_chat::read_tool_permissions）。
+    fn confirm_gate<T, F>(
+        &self,
+        tool_name: &str,
+        tool_command: &str,
+        intent: &str,
+        execute: F,
+    ) -> std::result::Result<T, String>
     where
         F: FnOnce() -> std::result::Result<T, String>,
     {
@@ -79,7 +88,7 @@ impl TauriToolLocalExecHandler {
             },
             impact: judged.impact.clone(),
         };
-        confirmed_local_mutation(deps, tool_command, intent, &verdict, execute)
+        confirmed_local_mutation(deps, tool_command, intent, &verdict, execute, tool_name)
     }
 
     /// 记录一次文件变更备份，备份失败不阻断文件操作本身
@@ -407,7 +416,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "执行本地命令".to_string());
         let tool_command = format!("runCommand {}", truncate_chars(command, 500));
-        match self.confirm_gate(&tool_command, &intent, || {
+        match self.confirm_gate("runCommand", &tool_command, &intent, || {
             self.run_command_streaming_exec(command, working_dir, on_output, background, record)
         }) {
             Ok(s) => s,
@@ -527,7 +536,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
         let intent = format!("write file {}", full_path.display());
         let tool_command = format!("setFileContent {}", full_path.display());
-        self.confirm_gate(&tool_command, &intent, || {
+        self.confirm_gate("setFileContent", &tool_command, &intent, || {
             let old = std::fs::read(&full_path).ok();
             if let Some(parent) = full_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -553,7 +562,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
         let intent = format!("edit file {}", full_path.display());
         let tool_command = format!("replaceFileContent {}", full_path.display());
-        let gated = self.confirm_gate(&tool_command, &intent, || {
+        let gated = self.confirm_gate("replaceFileContent", &tool_command, &intent, || {
             Ok(match std::fs::read_to_string(&full_path) {
                 Ok(content) => {
                     if !content.contains(old_text) {
@@ -637,7 +646,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             }];
         }
 
-        let gated = self.confirm_gate(&tool_command, &intent, || {
+        let gated = self.confirm_gate("regexReplace", &tool_command, &intent, || {
             let mut results = Vec::new();
             for file in files {
                 if let Err(e) = self.ensure_write_in_workspace(&file) {
@@ -715,7 +724,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
         let intent = format!("write file {} lines {}-{}", full_path.display(), start_line, end_line);
         let tool_command = format!("writeFileRange {}", full_path.display());
-        self.confirm_gate(&tool_command, &intent, || {
+        self.confirm_gate("setFileContent", &tool_command, &intent, || {
             let old_bytes = std::fs::read(&full_path).ok();
             let old_content = match old_bytes.as_deref() {
                 Some(bytes) => match std::str::from_utf8(bytes) {
@@ -777,7 +786,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
         let intent = format!("delete file {}", target.display());
         let tool_command = format!("deleteFile {}", target.display());
-        self.confirm_gate(&tool_command, &intent, || {
+        self.confirm_gate("deleteFile", &tool_command, &intent, || {
             let old = std::fs::read(&target).map_err(|e| format!("读取文件失败: {}", e))?;
             std::fs::remove_file(&target).map_err(|e| format!("删除失败: {}", e))?;
             self.backup(&target, Some(&old), None, file_backup::CHANGE_DELETED);
@@ -798,7 +807,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
         let intent = format!("delete directory {}", target.display());
         let tool_command = format!("deleteDirectory {}", target.display());
-        self.confirm_gate(&tool_command, &intent, || {
+        self.confirm_gate("deleteDirectory", &tool_command, &intent, || {
             if !recursive {
                 return std::fs::remove_dir(&target).map_err(|e| format!("删除失败: {}", e));
             }
@@ -834,7 +843,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
         let intent = format!("move file {} to {}", src.display(), dst.display());
         let tool_command = format!("moveFile {} -> {}", src.display(), dst.display());
-        self.confirm_gate(&tool_command, &intent, || {
+        self.confirm_gate("moveFile", &tool_command, &intent, || {
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {}", e))?;
             }
