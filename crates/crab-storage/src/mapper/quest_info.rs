@@ -44,7 +44,7 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, name, quest_type, create_time \
-                     FROM quest_info ORDER BY create_time DESC",
+                     FROM quest_info ORDER BY create_time DESC LIMIT 10",
                 )?;
                 let rows = stmt.query_map([], |row| {
                     Ok(QuestInfoPo {
