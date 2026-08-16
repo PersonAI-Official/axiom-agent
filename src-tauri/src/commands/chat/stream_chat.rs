@@ -718,7 +718,7 @@ pub async fn read_tool_permissions(
 /// copyFile 无确认门不在列）。这些工具执行时都会经 ops 确认门
 /// （exec_command / confirmed_remote_mutation / confirmed_local_mutation）
 /// 按「风险阈值 或 ask」判定是否需要人工确认。
-const INTERNAL_CONFIRM_TOOLS: &[&str] = &[
+pub const INTERNAL_CONFIRM_TOOLS: &[&str] = &[
     "execCommand",
     "runCommand",
     "writeRemoteFile",

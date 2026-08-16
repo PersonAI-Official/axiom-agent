@@ -718,6 +718,128 @@ async fn local_mutation_cancelled_blocks_execution_and_audits_cancelled() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ─── 「阈值 或 ask」一次确认：ask 配置在阈值不命中时仍触发一次确认 ───
+
+/// tool_ask_confirmed：读取用户对工具配置的「每次询问」原始值
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_ask_confirmed_reads_user_config() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+
+    // 未配置 → false
+    assert!(!deps.tool_ask_confirmed("execCommand"));
+
+    // 配置为 ask（前端词表 ask / 旧词表 ASK 均命中）→ true
+    deps.system_config_mapper
+        .insert(&crab_storage::SystemConfigPo {
+            id: "t1".to_string(),
+            config_key: "toolPermissions".to_string(),
+            config_value: Some(r#"{"execCommand":"ask"}"#.to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(deps.tool_ask_confirmed("execCommand"));
+
+    // 配置为 run → false
+    deps.system_config_mapper
+        .delete_by_key("toolPermissions")
+        .await
+        .unwrap();
+    deps.system_config_mapper
+        .insert(&crab_storage::SystemConfigPo {
+            id: "t2".to_string(),
+            config_key: "toolPermissions".to_string(),
+            config_value: Some(r#"{"execCommand":"run"}"#.to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(!deps.tool_ask_confirmed("execCommand"));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 确认执行等级为 auto（阈值不确认）但工具配置「每次询问」→ 仍确认一次（或关系）
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_mutation_ask_triggers_confirmation_when_confirm_level_auto() {
+    let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
+    let (events, sink) = event_recorder();
+    let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+
+    // 确认执行等级 auto（任何风险都不按阈值确认）
+    deps.system_config_mapper
+        .insert(&crab_storage::SystemConfigPo {
+            id: "c1".to_string(),
+            config_key: "opsScriptConfirmLevel".to_string(),
+            config_value: Some("auto".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    // 用户对 deleteFile 配置「每次询问」
+    deps.system_config_mapper
+        .insert(&crab_storage::SystemConfigPo {
+            id: "c2".to_string(),
+            config_key: "toolPermissions".to_string(),
+            config_value: Some(r#"{"deleteFile":"ask"}"#.to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+
+    // safe 低于阈值，但 ask 命中 → 仍需人工确认一次
+    let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deps2 = deps.clone();
+    let executed2 = executed.clone();
+    let handle = tokio::spawn(async move {
+        confirmed_local_mutation(
+            &deps2,
+            "deleteFile /ws/a.txt",
+            "delete file /ws/a.txt",
+            &local_verdict("safe"),
+            move || {
+                executed2.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+            "deleteFile",
+        )
+    });
+
+    let payload = wait_pending_payload(&events).await;
+    assert_eq!(payload["command"], "deleteFile /ws/a.txt");
+    assert_eq!(payload["risk"], "safe");
+    let message_id = payload["messageId"].as_str().unwrap().to_string();
+
+    // 确认前闭包未执行
+    assert!(!executed.load(std::sync::atomic::Ordering::SeqCst));
+
+    assert!(deps.confirm_manager.resolve(&message_id, true, None));
+    let res = handle.await.unwrap();
+    assert!(res.is_ok());
+    assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
+
+    // 审计 success / confirmed_by=user（ask 命中确认，确认人为 user）
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.records[0].status, "success");
+    assert_eq!(page.records[0].confirmed_by.as_deref(), Some("user"));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // ─── 会话绑定白名单：server / monitor / file 查询类工具 ────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
