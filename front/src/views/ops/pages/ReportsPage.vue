@@ -24,6 +24,8 @@ import MarkdownContent from '../components/MarkdownContent.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { ReportVo, ReportData } from '@/api/moudels/ops'
+import { formatFullTime } from '../meta'
+import { parseMetricTime } from '../stores/servers'
 
 const $api = apiList as { ops: typeof opsApi }
 
@@ -223,6 +225,11 @@ watch(
 function fmtPct(n: number): string {
     return `${(n * 100).toFixed(2)}%`
 }
+
+/** 报表创建时间（后端 UTC "YYYY-MM-DD HH:MM:SS"）→ 本地时区展示 */
+function fmtCreatedAt(v?: string): string {
+    return v ? formatFullTime(parseMetricTime(v)) : '-'
+}
 </script>
 
 <template>
@@ -283,7 +290,7 @@ function fmtPct(n: number): string {
             <div class="ops-mono-tag report-item-meta">
               {{ r.periodStart === r.periodEnd ? r.periodEnd : `${r.periodStart} ~ ${r.periodEnd}` }}
             </div>
-            <div class="ops-mono-tag ops-text-faint report-item-time">{{ r.createdAt || '-' }}</div>
+            <div class="ops-mono-tag ops-text-faint report-item-time">{{ fmtCreatedAt(r.createdAt) }}</div>
           </button>
         </div>
       </aside>
