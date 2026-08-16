@@ -292,7 +292,7 @@ pub fn confirmed_remote_mutation(
     // 无人值守自动化流程（agent-auto / agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
     if deps.should_reject_critical(&verdict.level) {
         let reason = format!(
-            "操作风险等级为非常危险（{}），无人值守自动化流程拒绝执行",
+            "操作风险等级为非常危险（{}），无人值守自动化流程拒绝执行，请在结论中给出手动处理建议",
             verdict.explanation
         );
         deps.write_audit(OpsAuditEntry {
@@ -435,7 +435,7 @@ where
     // 无人值守自动化流程（agent-auto / agent-report）无人工参与：非常危险操作直接拒绝，不进确认流
     if deps.should_reject_critical(&verdict.level) {
         let reason = format!(
-            "操作风险等级为非常危险（{}），无人值守自动化流程拒绝执行",
+            "操作风险等级为非常危险（{}），无人值守自动化流程拒绝执行，请在结论中给出手动处理建议",
             verdict.explanation
         );
         deps.write_audit(OpsAuditEntry {

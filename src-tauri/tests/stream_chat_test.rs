@@ -159,7 +159,7 @@ async fn test_read_tool_permissions_normal() {
     assert_eq!(permissions["restoreFileBackup"], ToolPermissionType::Run, "restoreFileBackup 未配置时应默认 Run");
     // 内部确认流工具一律强制 Run（确认由 ops 阈值流承担，引擎层不再询问）
     for name in INTERNAL_CONFIRM_TOOLS {
-        assert_eq!(permissions[name], ToolPermissionType::Run, "{} 应强制 Run", name);
+        assert_eq!(permissions[*name], ToolPermissionType::Run, "{} 应强制 Run", name);
     }
 }
 
