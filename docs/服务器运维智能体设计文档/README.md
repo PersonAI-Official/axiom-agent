@@ -3,7 +3,7 @@
 > 日期：2026-08-14
 > 状态：已实施。本套文档已按当前实际代码逐篇核对重写（数据库以 `migrations/V1_1_2_20260416__init.sql` 为准、命令清单以 `src-tauri/src/lib.rs` 的 `generate_handler!` 为准、工具清单以 `crates/crab-chatagent/src/tools/mod.rs` 为准）。文中如"已建表未使用""内存态不落库"等均是与代码核对后的如实标注。
 
-本项目为 Tauri v2 桌面应用，单内置"服务器运维智能体"架构：服务器资产管理（SSH 凭证，ssh2 连接池）、指标采集与阈值告警（联动智能体排查）、对话运维（命令生成 → 五级风险判定 → `opsScriptConfirmLevel` 阈值确认流 → SSH 执行）、远程文件操作与备份（文件系统 FileBackupManager + backup-index.json）、技能库、全链路审计（ops_audit_log）、指标聚合与趋势预测、日/周/月运维报表、规则库自动扫描与隐患管理（`OpsScanEngine` + `ops_finding`）、告警分析汇总报表（`OpsAlertReportEngine`，每日 00:20 复用联动排查结论生成）、通知渠道（desktop/webhook/email）、定时巡检、会话绑定服务器白名单。
+本项目为 Tauri v2 桌面应用，单内置"服务器运维智能体"架构：服务器资产管理（SSH 凭证，ssh2 连接池）、指标采集与阈值告警（联动智能体排查）、对话运维（命令生成 → 五级风险判定 → `opsScriptConfirmLevel` 阈值确认流 → SSH 执行）、远程文件操作与备份（文件系统 FileBackupManager + backup-index.json）、技能库、全链路审计（ops_audit_log）、指标聚合与趋势预测、日/周/月运维报表、规则库自动扫描与隐患管理（`OpsScanEngine` + `ops_finding`）、告警分析汇总报表（`OpsAlertReportEngine`，每条联动排查完成即时刷新当日报告，原每日 00:20 定时已移除）、通知渠道（desktop/webhook/email）、定时巡检、会话绑定服务器白名单。
 
 本文档已按章节拆分为以下子文件：
 

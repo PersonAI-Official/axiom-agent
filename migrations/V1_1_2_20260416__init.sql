@@ -226,6 +226,7 @@ CREATE INDEX IF NOT EXISTS `idx_channel_enabled` ON `channel` (`enabled`);
 CREATE TABLE IF NOT EXISTS `quest_info` (
     `id` VARCHAR(60) PRIMARY KEY,
     `name` VARCHAR(300) NOT NULL,
+    `quest_type` VARCHAR(30) DEFAULT '',
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 

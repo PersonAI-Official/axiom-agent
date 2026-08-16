@@ -73,6 +73,7 @@ pub async fn run_quest_action(action: QuestAction) {
             let po = crab_storage::QuestInfoPo {
                 id: id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string().replace('-', "")),
                 name,
+                quest_type: None,
                 create_time: Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
             };
             match app_state.quest_info_mapper.insert(&po).await {

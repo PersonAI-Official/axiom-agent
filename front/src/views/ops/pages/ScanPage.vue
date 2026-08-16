@@ -295,7 +295,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
     </div>
 
     <!-- ─── 规则列表 ─── -->
-    <div v-if="section === 'rules'" class="section-body section-body--rules">
+    <div v-if="section === 'rules'" class="section-body">
       <div class="ops-card filter-bar">
         <button
           class="filter-chip"
@@ -364,8 +364,9 @@ async function setFindingStatus(id: string, status: FindingStatus) {
 
     <!-- ─── 扫描任务 ─── -->
     <template v-else-if="section === 'tasks'">
-      <div class="ops-card table-card">
-        <table class="scan-table">
+      <div class="section-body">
+        <div class="ops-card table-card table-card--scroll">
+          <table class="scan-table">
           <thead>
             <tr>
               <th class="ops-mono-tag">任务</th>
@@ -431,12 +432,14 @@ async function setFindingStatus(id: string, status: FindingStatus) {
           <span>共 {{ store.tasks.length }} 项</span>
           <span class="ops-mono-tag">run → 立即触发一次扫描</span>
         </div>
+        </div>
       </div>
     </template>
 
     <!-- ─── 隐患列表 ─── -->
     <template v-else>
-      <div class="ops-card filter-bar">
+      <div class="section-body">
+        <div class="ops-card filter-bar">
         <div class="filter-group">
           <button
             class="filter-chip"
@@ -479,7 +482,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
         </div>
       </div>
 
-      <div class="ops-card table-card">
+      <div class="ops-card table-card table-card--scroll">
         <table class="scan-table">
           <thead>
             <tr>
@@ -586,6 +589,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
             @current-change="(p: number) => (store.findingPage = p)"
           />
         </div>
+        </div>
       </div>
     </template>
 
@@ -672,7 +676,7 @@ async function setFindingStatus(id: string, status: FindingStatus) {
   height: 100%;
 }
 
-.section-body--rules {
+.section-body {
   flex: 1;
   min-height: 0;
   display: flex;

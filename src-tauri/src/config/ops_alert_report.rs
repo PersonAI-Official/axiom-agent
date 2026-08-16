@@ -1,31 +1,33 @@
-//! 定时告警分析汇总 + 报告引擎
+//! 告警分析汇总 + 报告引擎
 //!
-//! 定时任务（每日 00:20）汇总未处理告警生成运维报表：
-//! 查询所有未处理告警（ops_alert.handle_status='pending'，单批上限 20 条）→
+//! 报告不再依赖后台定时（原每日 00:20 已移除）：由告警联动排查器 OpsAlertAnalyzer
+//! 每完成一条排查（终态 done / failed / skipped）即时触发刷新当日报告。
+//! 生成逻辑：查询今日已排查完成的告警（analyze_status 终态，update_time 落在本地今日区间）→
 //! 批内 + 最近 2 小时双重去重（同服务器同告警内容最近 2 小时内已出现过的置 duplicate_skipped）→
-//! 逐条复用联动排查（OpsAlertAnalyzer）已回写的 `ops_alert.analysis` 作为结论，
-//! 不另行驱动智能体会话（排查未完成 analyze_status=pending/analyzing 的告警留待下一批）→
-//! 汇总 markdown 报告存入 ops_report（type='alert'，当日幂等覆盖）→
+//! 逐条复用联动排查已回写的 `ops_alert.analysis` 作为结论（排查未完成 pending/analyzing 不收录）→
+//! 汇总 markdown 报告存入 ops_report（type='alert'，按 (type, period_start) 幂等覆盖当日）→
 //! 推送 `ops_alert_report_generated` 事件通知前端刷新报表列表。
 //!
-//! 启动时先崩溃恢复（历史遗留 handling 记录重置回 pending），存在未处理告警则补跑一批。
+//! 触发时机：① OpsAlertAnalyzer 每完成一条排查即时触发；② 启动时崩溃恢复 + 存在今日已排查告警则补跑；
+//! ③ 前端手动生成（ops_alert_report_generate）。
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
 
 use crab_storage::{OpsAlertMapper, OpsAlertPo, OpsReportMapper, OpsReportPo, OpsServerMapper};
 use tauri::{AppHandle, Emitter};
 
 /// 报表类型：告警分析报告
 pub const TYPE_ALERT: &str = "alert";
-/// 单批处理告警上限
-const BATCH_LIMIT: i64 = 20;
+/// 告警分析处理 quest 类型标识：写入 quest_info.quest_type。
+///
+/// 告警联动排查处理（operator='agent-auto'）创建 quest 时标记该类型；
+/// 该类型 quest 执行时工具权限写死为全部直接执行（不读用户 toolPermissions 配置），
+/// 仅本地/远程脚本执行（runCommand/execCommand）危险等级为非常危险（critical）时直接拒绝。
+pub const QUEST_TYPE_ALERT_ANALYSIS: &str = "告警分析处理";
 /// 重复跳过判定窗口（分钟）：同服务器同告警内容窗口内已出现则跳过
 const DUPLICATE_WINDOW_MINUTES: i64 = 120;
-/// 后台循环检查间隔（秒）
-const CHECK_INTERVAL_SECS: u64 = 600;
 
 /// 允许自动修复的场景说明默认值
 /// （已废弃：报表引擎不再驱动智能体处理会话；仅为 system_config 种子/增量迁移保留，
@@ -85,7 +87,8 @@ impl OpsAlertReportEngine {
         self.app_handle.lock().unwrap().clone()
     }
 
-    /// 后台周期运行：每 10 分钟检查一次，00:20 执行告警分析汇总
+    /// 启动时一次性执行：崩溃恢复 + 今日已有排查完成告警则补跑一份当日报告。
+    /// 报告不依赖后台定时：由 OpsAlertAnalyzer 每完成一条排查即时触发刷新。
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 告警分析汇总报表引擎已启动");
         // 崩溃恢复：历史版本运行中断遗留的 handling 记录重置回 pending（现行流程不再置 handling）
@@ -96,31 +99,23 @@ impl OpsAlertReportEngine {
             Err(e) => tracing::warn!(error = %e, "[ops] 告警处理状态崩溃恢复失败"),
             _ => {}
         }
-        // 启动补跑：存在未处理告警则立即汇总一批
-        match self.ops_alert_mapper.select_unhandled(1).await {
+        // 启动补跑：今日已有排查完成（终态）的告警则立即汇总生成当日报告
+        let (start_utc, end_utc) = today_utc_range();
+        match self
+            .ops_alert_mapper
+            .select_analyzed_today(&start_utc, &end_utc)
+            .await
+        {
             Ok(list) if !list.is_empty() => {
                 let engine = self.clone();
                 tokio::spawn(async move {
                     if let Err(e) = engine.run_job().await {
-                        tracing::warn!(error = %e, "[ops] 启动补跑告警分析汇总失败");
+                        tracing::warn!(error = %e, "[ops] 启动补跑告警分析报告失败");
                     }
                 });
             }
-            Err(e) => tracing::warn!(error = %e, "[ops] 启动扫描未处理告警失败"),
+            Err(e) => tracing::warn!(error = %e, "[ops] 启动扫描今日已排查告警失败"),
             _ => {}
-        }
-        loop {
-            tokio::time::sleep(Duration::from_secs(CHECK_INTERVAL_SECS)).await;
-            let hhmm = chrono::Local::now().format("%H:%M").to_string();
-            if hhmm == "00:20" {
-                match self.run_job().await {
-                    Ok(Some(po)) => {
-                        tracing::info!(report_id = %po.id, "[ops] 定时告警分析报告生成完成")
-                    }
-                    Ok(None) => tracing::info!("[ops] 定时告警分析汇总：无待收录告警"),
-                    Err(e) => tracing::warn!(error = %e, "[ops] 定时告警分析汇总失败"),
-                }
-            }
         }
     }
 
@@ -135,15 +130,18 @@ impl OpsAlertReportEngine {
     }
 
     async fn do_run_job(self: &Arc<Self>) -> Result<Option<OpsReportPo>, String> {
+        // 当日累计：收录今日已排查完成（终态 done / failed / skipped）的全部告警，
+        // 每次触发重新汇总当日全量，报告实时反映当天所有排查结论
+        let (start_utc, end_utc) = today_utc_range();
         let alerts = self
             .ops_alert_mapper
-            .select_unhandled(BATCH_LIMIT)
+            .select_analyzed_today(&start_utc, &end_utc)
             .await
-            .map_err(|e| format!("查询未处理告警失败: {e}"))?;
+            .map_err(|e| format!("查询今日已排查告警失败: {e}"))?;
         if alerts.is_empty() {
             return Ok(None);
         }
-        tracing::info!(count = alerts.len(), "[ops] 开始告警分析汇总批");
+        tracing::info!(count = alerts.len(), "[ops] 开始汇总当日告警分析报告");
 
         // 批内去重键：(server_id, message)
         let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -177,7 +175,7 @@ impl OpsAlertReportEngine {
             } else {
                 seen.insert((alert.server_id.clone(), alert.message.clone()));
                 // 复用联动排查（OpsAlertAnalyzer）结论，不另行驱动智能体会话；
-                // 排查未完成（pending/analyzing）的告警保持 handle_status=pending，留待下一批收录
+                // 收录范围已限定为终态，conclusion_from_analysis 恒有结果
                 match conclusion_from_analysis(alert) {
                     Some(sc) => sc,
                     None => continue,
@@ -196,11 +194,10 @@ impl OpsAlertReportEngine {
             });
         }
         if items.is_empty() {
-            // 批内告警排查均未完成，等下一批收录
             return Ok(None);
         }
 
-        // 汇总 markdown 报告落库（type='alert'，当日重复生成覆盖）
+        // 汇总 markdown 报告落库（type='alert'，按 (type, period_start) 幂等覆盖当日）
         let now = chrono::Local::now();
         let report_time = now.format("%Y-%m-%d %H:%M:%S").to_string();
         let today = now.format("%Y-%m-%d").to_string();
@@ -215,8 +212,17 @@ impl OpsAlertReportEngine {
             "summary": {"total": total, "handled": handled, "skipped": skipped, "failed": failed},
         })
         .to_string();
+        // 复用当日已有报表 id 触发 INSERT OR REPLACE 主键替换，避免每次触发累积重复行
+        let existing = self
+            .ops_report_mapper
+            .get_by_type_period(TYPE_ALERT, &today)
+            .await
+            .ok()
+            .flatten();
         let po = OpsReportPo {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: existing
+                .map(|r| r.id)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             r#type: TYPE_ALERT.to_string(),
             period_start: today.clone(),
             period_end: today,
@@ -243,6 +249,28 @@ impl OpsAlertReportEngine {
         }
         Ok(Some(po))
     }
+}
+
+/// 本地今日 [00:00, 明日 00:00) 对应的 UTC 时间区间。
+/// ops_alert.update_time 以 UTC 存储（CURRENT_TIMESTAMP），按本地日计算区间可避免时区跨日错位。
+fn today_utc_range() -> (String, String) {
+    let local_midnight = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .expect("午夜时间合法");
+    let start = local_midnight
+        .and_local_timezone(chrono::Local)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let end = (local_midnight + chrono::Duration::days(1))
+        .and_local_timezone(chrono::Local)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    (start, end)
 }
 
 /// 重复跳过判定：本批已处理过同内容告警，或同服务器同内容告警最近 2 小时内已出现过

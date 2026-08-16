@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import {
@@ -31,11 +32,14 @@ const $api = apiList as { ops: typeof opsApi; opsScan: typeof opsScanApi }
 
 const opsNav = useOpsNavStore()
 const servers = useOpsServersStore()
+const router = useRouter()
 // stats 是 store 的 computed，必须包一层保持响应式，否则初次加载时拿到的是空快照
 const s = computed(() => servers.stats)
 
 // 真实数据：告警列表
 const alerts = ref<Alert[]>([])
+// 最近告警：仪表盘仅展示最多 3 条，其余通过“查看全部告警”查看
+const recentAlerts = computed(() => alerts.value.slice(0, 3))
 
 // 统计卡：告警分析报告数 / 危险扫描隐患数（按状态计数）
 const reportCount = ref(0)
@@ -108,6 +112,16 @@ function analysisSummary(a: Alert): string {
 function openChatFromDetail() {
     detailAlert.value = null
     goto('chat')
+}
+
+// 跳转到对应的告警分析处理报告（报表中心 · 告警分析页签，携带告警日期定位当日报告）
+function gotoReport() {
+    const a = detailAlert.value
+    if (!a) return
+    const d = new Date(a.ts)
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    detailAlert.value = null
+    router.push({ name: 'ops-reports', query: { type: 'alert', date } })
 }
 
 const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
@@ -398,7 +412,7 @@ function goto(page: OpsPage) {
         </div>
         <div class="alert-list">
           <div
-            v-for="a in alerts"
+            v-for="a in recentAlerts"
             :key="a.id"
             class="alert-item"
             @click="detailAlert = a"
@@ -464,9 +478,14 @@ function goto(page: OpsPage) {
           <p v-else-if="detailAlert.analysis" class="alert-detail-analysis">{{ detailAlert.analysis }}</p>
           <p v-else class="alert-detail-analysis alert-detail-analysis--running">暂无分析结果</p>
         </div>
-        <button class="ops-btn-primary alert-detail-chat-btn" @click="openChatFromDetail">
-          <Terminal :size="13" /> 对话运维
-        </button>
+        <div class="alert-detail-actions">
+          <button class="ops-btn-primary alert-detail-action-btn" @click="gotoReport">
+            <FileBarChart :size="13" /> 分析处理报告
+          </button>
+          <button class="ops-btn-primary alert-detail-action-btn" @click="openChatFromDetail">
+            <Terminal :size="13" /> 对话运维
+          </button>
+        </div>
       </div>
     </Drawer>
 
@@ -551,7 +570,9 @@ function goto(page: OpsPage) {
 .dashboard {
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .stat-grid {
@@ -988,7 +1009,13 @@ function goto(page: OpsPage) {
   }
 }
 
-.alert-detail-chat-btn {
+.alert-detail-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.alert-detail-action-btn {
+  flex: 1;
   height: 36px;
   font-size: 12px;
 }

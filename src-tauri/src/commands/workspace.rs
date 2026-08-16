@@ -166,6 +166,7 @@ pub async fn create_quest(
     let po = crab_storage::QuestInfoPo {
         id: uuid::Uuid::new_v4().to_string().replace('-', ""),
         name: name.clone(),
+        quest_type: None,
         create_time: Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
     };
     state.quest_info_mapper.insert(&po).await?;

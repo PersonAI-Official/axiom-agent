@@ -48,6 +48,7 @@ pub async fn ops_chat_session_create(
     let quest = crab_storage::QuestInfoPo {
         id: quest_id,
         name: title.clone(),
+        quest_type: None,
         create_time: Some(now.clone()),
     };
     state.quest_info_mapper.insert(&quest).await?;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { openPath } from '@tauri-apps/plugin-opener'
 import { save } from '@tauri-apps/plugin-dialog'
@@ -27,7 +28,18 @@ import type { ReportVo, ReportData } from '@/api/moudels/ops'
 const $api = apiList as { ops: typeof opsApi }
 
 type ReportType = 'daily' | 'weekly' | 'monthly' | 'alert'
-const reportType = ref<ReportType>('daily')
+const route = useRoute()
+
+/** 从路由查询参数解析报表类型（告警详情抽屉跳转携带 type=alert） */
+function initialType(): ReportType {
+    const t = route.query.type
+    return t === 'daily' || t === 'weekly' || t === 'monthly' || t === 'alert' ? t : 'daily'
+}
+
+/** 路由携带的日期参数（YYYY-MM-DD），用于定位对应的告警分析报告 */
+const dateParam = computed(() => route.query.date as string | undefined)
+
+const reportType = ref<ReportType>(initialType())
 
 const reportTypeMeta: Record<ReportType, { label: string; desc: string }> = {
     daily: { label: '日报', desc: '每日运营概览' },
@@ -44,9 +56,10 @@ async function loadList() {
     loading.value = true
     try {
         reports.value = await $api.ops.reportList(reportType.value, 30)
-        // 自动选中最新一条
+        // 自动选中最新一条；存在路由日期参数时优先定位当日报告（告警分析报告按日生成）
         if (reports.value.length && !reports.value.some((r) => r.id === activeReport.value?.id)) {
-            await selectReport(reports.value[0])
+            const target = reports.value.find((r) => r.periodStart === dateParam.value) ?? reports.value[0]
+            await selectReport(target)
         } else if (!reports.value.length) {
             activeReport.value = null
         }
@@ -194,6 +207,18 @@ onUnmounted(() => {
     unlistenReportGenerated?.()
 })
 watch(reportType, () => loadList())
+// 路由查询参数变化（从告警详情抽屉跳转携带 type/date）时同步切换报表类型并刷新定位
+watch(
+    () => route.query.type,
+    () => {
+        const next = initialType()
+        if (next !== reportType.value) {
+            reportType.value = next
+        } else {
+            loadList()
+        }
+    }
+)
 
 function fmtPct(n: number): string {
     return `${(n * 100).toFixed(2)}%`
@@ -474,7 +499,9 @@ function fmtPct(n: number): string {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  min-height: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .header-btn {
@@ -522,7 +549,7 @@ function fmtPct(n: number): string {
 .reports-layout {
   display: flex;
   gap: 16px;
-  align-items: flex-start;
+  align-items: stretch;
   flex: 1;
   min-height: 0;
 }
@@ -532,14 +559,17 @@ function fmtPct(n: number): string {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 280px);
+  min-height: 0;
+  overflow: hidden;
 }
 
 .report-detail-card {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .card-head {
@@ -623,6 +653,8 @@ function fmtPct(n: number): string {
 }
 
 .report-detail-body {
+  flex: 1;
+  min-height: 0;
   padding: 20px;
   overflow-y: auto;
   display: flex;

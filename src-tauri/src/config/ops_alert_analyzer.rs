@@ -7,8 +7,9 @@
 //! 按文档模板组装排查处理消息 → `run_ops_agent_quest`
 //! 驱动运维智能体（operator='agent-auto'）→ 轮询 quest 运行结束（超时置 failed）
 //! → 取最后一条 agent 文本消息回写 `ops_alert.analysis`（analyze_status=done）。
-//! 告警 handle_status 保持 pending，由告警分析汇总报表引擎（ops_alert_report）每日 00:20
-//! 复用 analysis 结论汇总报告，不另行驱动智能体会话（一条告警只产生一个会话）。
+//! 告警 handle_status 保持 pending，由告警分析汇总报表引擎（ops_alert_report）复用
+//! analysis 结论汇总当日报告（每条排查完成即时触发刷新，原每日 00:20 定时已移除），
+//! 不另行驱动智能体会话（一条告警只产生一个会话）。
 //!
 //! 修复能力：`opsAlertAutoHandle=true`（默认）时允许在 `opsAlertAutoFixScope` 场景范围内执行
 //! 修复性命令——agent-auto 会话无人值守（确认等级固定 critical：高危及以下自动执行，
@@ -33,7 +34,7 @@ use tokio::sync::{Mutex, Semaphore};
 
 use super::app_state::AppState;
 use super::chat_agent_registry::ChatAgentRegistry;
-use super::ops_alert_report::DEFAULT_AUTO_FIX_SCOPE;
+use super::ops_alert_report::{DEFAULT_AUTO_FIX_SCOPE, OpsAlertReportEngine};
 use crate::commands::chat::stream_chat::get_config_value;
 use crate::commands::ops::run_ops_agent_quest;
 
@@ -74,6 +75,8 @@ pub struct OpsAlertAnalyzer {
     semaphore: Arc<Semaphore>,
     /// setup 时注入，驱动运维智能体需要 AppHandle
     app_handle: StdMutex<Option<AppHandle>>,
+    /// setup 时注入：排查完成（终态）即时触发告警分析报告刷新（当日累计）
+    ops_alert_report_engine: StdMutex<Option<Arc<OpsAlertReportEngine>>>,
 }
 
 impl OpsAlertAnalyzer {
@@ -99,6 +102,7 @@ impl OpsAlertAnalyzer {
             debounce_minutes,
             semaphore: Arc::new(Semaphore::new(max_concurrent.max(1))),
             app_handle: StdMutex::new(None),
+            ops_alert_report_engine: StdMutex::new(None),
         }
     }
 
@@ -108,8 +112,31 @@ impl OpsAlertAnalyzer {
         *guard = Some(app);
     }
 
+    /// lib.rs setup 注入告警分析报告引擎（每条排查完成即时刷新当日报告）
+    pub fn set_report_engine(&self, engine: Arc<OpsAlertReportEngine>) {
+        let mut guard = self.ops_alert_report_engine.lock().unwrap();
+        *guard = Some(engine);
+    }
+
     fn app_handle(&self) -> Option<AppHandle> {
         self.app_handle.lock().unwrap().clone()
+    }
+
+    /// 排查完成（终态 done / failed / skipped）即时触发告警分析报告刷新。
+    /// 后台执行不阻塞排查队列，防重入由报表引擎 run_job 保证。
+    fn trigger_report(&self) {
+        let engine = self.ops_alert_report_engine.lock().unwrap().clone();
+        if let Some(engine) = engine {
+            tauri::async_runtime::spawn(async move {
+                match engine.run_job().await {
+                    Ok(Some(po)) => {
+                        tracing::info!(report_id = %po.id, "[ops] 告警分析完成，当日报告已刷新")
+                    }
+                    Ok(None) => tracing::debug!("[ops] 告警分析完成，当日无待收录告警"),
+                    Err(e) => tracing::warn!(error = %e, "[ops] 告警分析完成触发报告刷新失败"),
+                }
+            });
+        }
     }
 
     /// 后台轮询循环：每 5 分钟扫描 pending 告警，有则串行逐条排查
@@ -174,6 +201,8 @@ impl OpsAlertAnalyzer {
                 .ops_alert_mapper
                 .update_analyze(&alert.id, "skipped", None)
                 .await;
+            // skipped 属终态，即时刷新当日报告收录
+            self.trigger_report();
             return;
         }
 
@@ -215,6 +244,8 @@ impl OpsAlertAnalyzer {
                 )
                 .await;
         }
+        // 被中断排查已置 failed（update_time=今日），即时刷新当日报告收录
+        self.trigger_report();
     }
 
     async fn analyze(self: &Arc<Self>, alert: OpsAlertPo, keyword: &str) {
@@ -239,6 +270,8 @@ impl OpsAlertAnalyzer {
                 tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 排查完成事件推送失败");
             }
         }
+        // done / failed 属终态，即时刷新当日告警分析报告
+        self.trigger_report();
     }
 
     async fn do_analyze(&self, alert: &OpsAlertPo, keyword: &str) -> Result<String, String> {

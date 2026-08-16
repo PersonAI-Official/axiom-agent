@@ -52,6 +52,13 @@ pub trait OpsAlertMapper: Send + Sync {
     async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
     /// 定时报表：查询未处理告警（handle_status='pending'，按触发时间正序，限量）
     async fn select_unhandled(&self, limit: i64) -> Result<Vec<OpsAlertPo>>;
+    /// 当日累计报告：查询今日已排查完成（analyze_status 终态）的告警（按触发时间正序）。
+    /// start_utc / end_utc 为本地日对应的 UTC 时间区间（update_time 存 UTC），避免时区跨日错位
+    async fn select_analyzed_today(
+        &self,
+        start_utc: &str,
+        end_utc: &str,
+    ) -> Result<Vec<OpsAlertPo>>;
     /// 更新处理状态（同时刷新 update_time）
     async fn update_handle_status(&self, id: &str, status: &str) -> Result<()>;
     /// 统计同服务器同告警内容最近 minutes 分钟内已出现的条数
@@ -371,6 +378,27 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
                      WHERE handle_status = 'pending' ORDER BY create_time ASC LIMIT ?"
                 ))?;
                 let rows = stmt.query_map(rusqlite::params![limit], map_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn select_analyzed_today(
+        &self,
+        start_utc: &str,
+        end_utc: &str,
+    ) -> Result<Vec<OpsAlertPo>> {
+        let start_utc = start_utc.to_string();
+        let end_utc = end_utc.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                     WHERE analyze_status IN ('done', 'failed', 'skipped') \
+                       AND update_time >= ? AND update_time < ? \
+                     ORDER BY create_time ASC"
+                ))?;
+                let rows = stmt.query_map(rusqlite::params![start_utc, end_utc], map_row)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
@@ -703,6 +731,44 @@ mod tests {
         let unhandled = mapper.select_unhandled(20).await.unwrap();
         assert_eq!(unhandled.len(), 1);
         assert_eq!(unhandled[0].id, "a3");
+    }
+
+    #[tokio::test]
+    async fn test_select_analyzed_today() {
+        let db = test_db().await;
+        let mapper = OpsAlertMapperImpl::new(db);
+        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
+        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
+        mapper.insert(&alert_po("a3", "srv-2", "磁盘使用率 88% 超过阈值 85%")).await.unwrap();
+
+        // 终态才收录：done / failed / skipped；pending 不收录
+        mapper.update_analyze("a2", "done", Some("结论".to_string())).await.unwrap();
+        mapper.update_analyze("a3", "failed", Some("排查超时".to_string())).await.unwrap();
+        mapper.update_analyze("a1", "skipped", None).await.unwrap();
+
+        // 终态但 update_time 在区间外（历史数据）：不收录
+        let mut old = alert_po("a4", "srv-1", "磁盘使用率 92% 超过阈值 85%");
+        old.analyze_status = "done".to_string();
+        old.analysis = Some("历史结论".to_string());
+        old.update_time = Some("2020-01-01 00:00:00".to_string());
+        mapper.insert(&old).await.unwrap();
+
+        // 今日区间（覆盖当前时间）只返回今日终态告警
+        let list = mapper
+            .select_analyzed_today("2020-01-02 00:00:00", "2100-01-01 00:00:00")
+            .await
+            .unwrap();
+        let mut ids: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["a1", "a2", "a3"]);
+
+        // 历史区间只返回老数据
+        let old_list = mapper
+            .select_analyzed_today("2019-01-01 00:00:00", "2020-01-02 00:00:00")
+            .await
+            .unwrap();
+        assert_eq!(old_list.len(), 1);
+        assert_eq!(old_list[0].id, "a4");
     }
 
     #[tokio::test]

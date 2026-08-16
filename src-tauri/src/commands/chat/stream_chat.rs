@@ -15,6 +15,7 @@ use tauri::{Emitter, Manager};
 
 use crate::config::handler_context::{MemoryGraphExtras, TauriHandlerContextBuilder};
 use crate::config::chat_agent_registry::ChatAgentHolder;
+use crate::config::ops_alert_report::QUEST_TYPE_ALERT_ANALYSIS;
 use crate::config::{AgentRunData, AppState, DEFAULT_AGENT_ID, DEFAULT_WORKSPACE_ID};
 
 use crab_chatagent::tools::{ToolBuildContext, build_tool_categories};
@@ -288,7 +289,28 @@ pub async fn build_chat_agent_only(
     }
 
     // 2. 读取工具权限配置（system_config.toolPermissions）
-    let permissions_map = read_tool_permissions(&data.system_config_mapper).await;
+    let mut permissions_map = read_tool_permissions(&data.system_config_mapper).await;
+    // 告警分析处理 quest（quest_type='告警分析处理'）：工具权限写死为全部直接执行，
+    // 不读用户 toolPermissions 配置（含被用户配为 DENY/ASK 的工具也全部直接执行）。
+    // 唯一例外：本地/远程脚本执行（runCommand/execCommand）危险等级为非常危险（critical）时，
+    // 由 ops 执行层 should_reject_critical 直接拒绝，不进人工确认流。
+    let quest_type = data
+        .quest_info_mapper
+        .get_by_id(quest_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|q| q.quest_type.clone())
+        .unwrap_or_default();
+    if quest_type == QUEST_TYPE_ALERT_ANALYSIS {
+        for v in permissions_map.values_mut() {
+            *v = ToolPermissionType::Run;
+        }
+        // 覆盖默认「每次询问」的 MCP 管理工具，保证全部工具直接执行
+        for name in crab_chatagent::tools::mcp_server::DEFAULT_ASK_TOOLS {
+            permissions_map.insert(name.to_string(), ToolPermissionType::Run);
+        }
+    }
     let tool_permissions = raw_tool_permissions(&permissions_map);
 
     // 3. 构建 HandlerContext

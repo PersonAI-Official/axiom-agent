@@ -216,6 +216,8 @@ pub struct ChannelPo {
 pub struct QuestInfoPo {
     pub id: String,
     pub name: String,
+    /// 任务类型（如告警分析处理 quest 记为 '告警分析处理'，普通会话为空串）
+    pub quest_type: Option<String>,
     pub create_time: Option<String>,
 }
 

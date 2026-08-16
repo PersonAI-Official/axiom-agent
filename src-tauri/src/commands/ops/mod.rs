@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
 use crate::commands::chat::{stream_chat, AgentUploadFile, ChatRequest};
+use crate::config::ops_alert_report::QUEST_TYPE_ALERT_ANALYSIS;
 use crate::config::AppState;
 use crate::error::AppError;
 
@@ -239,11 +240,19 @@ pub(crate) async fn run_ops_agent_quest(
     if !exists {
         helpers::ensure_ops_assistant(state).await.map_err(|e| e.to_string())?;
         let now = helpers::now_string();
+        // 任务类型：告警联动排查处理（agent-auto）/ 告警分析处理（agent-report）标记为「告警分析处理」，
+        // 该类型 quest 执行时工具权限写死为全部直接执行（见 stream_chat::build_chat_agent_only）
+        let quest_type = if matches!(operator, "agent-auto" | "agent-report") {
+            Some(QUEST_TYPE_ALERT_ANALYSIS.to_string())
+        } else {
+            None
+        };
         state
             .quest_info_mapper
             .insert(&crab_storage::QuestInfoPo {
                 id: quest_id.clone(),
                 name: title.clone(),
+                quest_type,
                 create_time: Some(now.clone()),
             })
             .await

@@ -134,7 +134,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         icon: FileText,
         substeps: ['排查报告回写', '日/周/月报', 'Excel 导出'],
         points: [
-            '每次 AI 排查自动生成分析报告并回写告警，扫描命中同步归档隐患台账',
+            '每次 AI 排查完成即时刷新当日告警分析报告（当日累计，不依赖定时），扫描命中同步归档隐患台账',
             `日报 ${builtinConfig.value.reportDailyTime}、周报 周一 ${builtinConfig.value.reportWeeklyTime}、月报 每月 1 日 ${builtinConfig.value.reportMonthlyTime} 自动生成`,
             '报表覆盖资源概览、告警趋势、SLA 与健康度排名，支持 Excel 导出',
             '应用启动自动补生成最近一份日报，报告不因停机断档',

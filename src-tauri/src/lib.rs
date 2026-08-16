@@ -314,6 +314,22 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         }
     }
 
+    // 增量迁移（幂等）：quest_info 增加 quest_type 任务类型列
+    // （告警分析处理 quest 创建时写入 '告警分析处理'，执行时据此写死工具权限为全部直接执行）
+    let has_quest_type = {
+        let mut stmt = conn.prepare("PRAGMA table_info(quest_info)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<String>, _>>()?;
+        columns.iter().any(|c| c == "quest_type")
+    };
+    if !has_quest_type {
+        conn.execute_batch(
+            "ALTER TABLE `quest_info` ADD COLUMN `quest_type` VARCHAR(30) DEFAULT '';",
+        )?;
+        app_log("quest_info 表新增 quest_type 列");
+    }
+
     Ok(())
 }
 
@@ -649,8 +665,8 @@ pub fn run() {
                 });
             }
 
-            // 3.1.5 告警分析处理报表引擎：注入 AppHandle，启动后台循环
-            // （每日 00:20 定时处理未处理告警并生成 ops_report(type='alert')，启动时崩溃恢复 + 补跑）
+            // 3.1.5 告警分析处理报表引擎：注入 AppHandle，启动时崩溃恢复 + 补跑当日报告。
+            // 报告生成改为排查完成即时触发（原每日 00:20 定时已移除），无需后台循环。
             {
                 let alert_report_engine = app_state.ops_alert_report_engine.clone();
                 alert_report_engine.set_app_handle(app.handle().clone());

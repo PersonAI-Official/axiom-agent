@@ -43,14 +43,15 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, name, create_time \
+                    "SELECT id, name, quest_type, create_time \
                      FROM quest_info ORDER BY create_time DESC",
                 )?;
                 let rows = stmt.query_map([], |row| {
                     Ok(QuestInfoPo {
                         id: row.get(0)?,
                         name: row.get(1)?,
-                        create_time: row.get(2)?,
+                        quest_type: row.get(2)?,
+                        create_time: row.get(3)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -66,11 +67,11 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let sql = if before_create_time.is_some() {
-                    "SELECT id, name, create_time \
+                    "SELECT id, name, quest_type, create_time \
                      FROM quest_info WHERE create_time < ? \
                      ORDER BY create_time DESC LIMIT ?"
                 } else {
-                    "SELECT id, name, create_time \
+                    "SELECT id, name, quest_type, create_time \
                      FROM quest_info \
                      ORDER BY create_time DESC LIMIT ?"
                 };
@@ -80,7 +81,8 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                         Ok(QuestInfoPo {
                             id: row.get(0)?,
                             name: row.get(1)?,
-                            create_time: row.get(2)?,
+                            quest_type: row.get(2)?,
+                            create_time: row.get(3)?,
                         })
                     })?;
                     mapped.collect::<rusqlite::Result<Vec<_>>>()?
@@ -89,7 +91,8 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                         Ok(QuestInfoPo {
                             id: row.get(0)?,
                             name: row.get(1)?,
-                            create_time: row.get(2)?,
+                            quest_type: row.get(2)?,
+                            create_time: row.get(3)?,
                         })
                     })?;
                     mapped.collect::<rusqlite::Result<Vec<_>>>()?
@@ -104,13 +107,14 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, name, create_time FROM quest_info WHERE id = ?",
+                    "SELECT id, name, quest_type, create_time FROM quest_info WHERE id = ?",
                 )?;
                 let mut rows = stmt.query_map(rusqlite::params![id], |row| {
                     Ok(QuestInfoPo {
                         id: row.get(0)?,
                         name: row.get(1)?,
-                        create_time: row.get(2)?,
+                        quest_type: row.get(2)?,
+                        create_time: row.get(3)?,
                     })
                 })?;
                 match rows.next() {
@@ -126,7 +130,7 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT q.id, q.name, q.create_time \
+                    "SELECT q.id, q.name, q.quest_type, q.create_time \
                      FROM quest_info q \
                      WHERE q.name LIKE ?1 OR EXISTS ( \
                          SELECT 1 FROM short_term_memory s \
@@ -138,7 +142,8 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                     Ok(QuestInfoPo {
                         id: row.get(0)?,
                         name: row.get(1)?,
-                        create_time: row.get(2)?,
+                        quest_type: row.get(2)?,
+                        create_time: row.get(3)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -151,9 +156,9 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO quest_info (id, name, create_time) \
-                     VALUES (?, ?, ?)",
-                    rusqlite::params![po.id, po.name, po.create_time,],
+                    "INSERT INTO quest_info (id, name, quest_type, create_time) \
+                     VALUES (?, ?, ?, ?)",
+                    rusqlite::params![po.id, po.name, po.quest_type, po.create_time,],
                 )?;
                 Ok(())
             })
@@ -200,6 +205,7 @@ mod tests {
                 "CREATE TABLE quest_info (
                     id VARCHAR(60) PRIMARY KEY,
                     name VARCHAR(300) NOT NULL,
+                    quest_type VARCHAR(30) DEFAULT '',
                     create_time DATETIME DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE TABLE short_term_memory (

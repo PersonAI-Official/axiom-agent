@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { Eye, Filter } from 'lucide-vue-next'
+import { Eye, FileBarChart, Filter } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import Drawer from '../components/Drawer.vue'
@@ -13,6 +14,7 @@ import type { Alert, AlertAnalyzeStatus } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
 const servers = useOpsServersStore()
+const router = useRouter()
 
 // 告警级别元数据
 const levelMeta: Record<Alert['level'], { label: string; tone: 'danger' | 'warn' | 'info' }> = {
@@ -90,6 +92,16 @@ const detailAlert = ref<Alert | null>(null)
 function analysisSummary(a: Alert): string {
     const text = a.analysis ?? ''
     return text.length <= 60 ? text : `${text.slice(0, 60)}…`
+}
+
+// 跳转到对应的告警分析处理报告（报表中心 · 告警分析页签，携带告警日期定位当日报告）
+function gotoReport() {
+    const a = detailAlert.value
+    if (!a) return
+    const d = new Date(a.ts)
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    router.push({ name: 'ops-reports', query: { type: 'alert', date } })
+    detailAlert.value = null
 }
 </script>
 
@@ -263,6 +275,10 @@ function analysisSummary(a: Alert): string {
           <div class="ops-mono-tag alert-detail-section">智能体排查结论</div>
           <div class="detail-analysis">{{ detailAlert.analysis }}</div>
         </div>
+        <button class="ops-btn-primary alert-detail-report-btn" @click="gotoReport">
+          <FileBarChart :size="13" />
+          分析处理报告
+        </button>
       </div>
     </Drawer>
   </div>
@@ -522,5 +538,14 @@ function analysisSummary(a: Alert): string {
   color: var(--app-text-secondary);
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.alert-detail-report-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  font-size: 12px;
 }
 </style>
