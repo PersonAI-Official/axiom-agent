@@ -24,17 +24,28 @@ pub async fn ops_server_list(
     Ok(Res::ok(servers))
 }
 
+/// 导出服务器资产（含 SSH 凭证明文），仅供前端导出 JSON 使用。
+/// 与 ops_server_list 不同：刻意不做凭证脱敏，调用方需自行处理安全边界。
 #[tauri::command(rename_all = "camelCase")]
-pub async fn ops_server_add(
+pub async fn ops_server_export(
     state: State<'_, AppState>,
+) -> Result<Res<Vec<crab_storage::OpsServerPo>>, AppError> {
+    let servers = state.ops_server_mapper.select_all().await?;
+    Ok(Res::ok(servers))
+}
+
+/// 将请求落库为新服务器资产，并触发后台连接测试 + 危险扫描任务接入。
+/// 返回新生成的服务端 ID。
+async fn insert_server(
+    state: &State<'_, AppState>,
     req: AddOpsServerRequest,
-) -> Result<Res<crab_storage::OpsServerPo>, AppError> {
+    now: &str,
+) -> Result<String, AppError> {
     let server_id = uuid::Uuid::new_v4().to_string();
-    let now = super::helpers::now_string();
 
     // 凭证直存 ops_server.credential（单机桌面应用，与原密钥表明文等价）
     // 主机名选填：为空时保留空串，连接测试成功后由命令探测结果回填
-    let mut po = crab_storage::OpsServerPo {
+    let po = crab_storage::OpsServerPo {
         id: server_id.clone(),
         name: req.name.trim().to_string(),
         host: req.host.trim().to_string(),
@@ -47,8 +58,8 @@ pub async fn ops_server_add(
         location: req.location.unwrap_or_default(),
         status: "offline".to_string(),
         last_connected_at: None,
-        create_time: Some(now.clone()),
-        update_time: Some(now),
+        create_time: Some(now.to_string()),
+        update_time: Some(now.to_string()),
         notify_channel_ids: String::new(),
         group_id: String::new(),
     };
@@ -68,9 +79,47 @@ pub async fn ops_server_add(
     // 新服务器接入：确保默认三级危险扫描任务存在，并在 5 分钟后触发一次全量危险扫描
     state.ops_scan_engine.on_server_added(server_id.clone());
 
+    Ok(server_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_add(
+    state: State<'_, AppState>,
+    req: AddOpsServerRequest,
+) -> Result<Res<crab_storage::OpsServerPo>, AppError> {
+    let now = super::helpers::now_string();
+    let server_id = insert_server(&state, req, &now).await?;
+
+    let mut po = state
+        .ops_server_mapper
+        .get_by_id(&server_id)
+        .await?
+        .ok_or_else(|| AppError::Internal("服务器写入失败".into()))?;
     // 返回前脱敏：凭证不下发前端
     po.credential = None;
     Ok(Res::ok(po))
+}
+
+/// 批量导入服务器（JSON 导出文件重新导入 / 一次性增加批量资产）。
+/// 逐条跳过缺失必填项（host / username / credential）的记录，返回成功导入数量。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_import(
+    state: State<'_, AppState>,
+    items: Vec<AddOpsServerRequest>,
+) -> Result<Res<usize>, AppError> {
+    if items.is_empty() {
+        return Err(AppError::Validation("导入列表为空".into()));
+    }
+    let now = super::helpers::now_string();
+    let mut count = 0usize;
+    for req in items {
+        if req.host.trim().is_empty() || req.username.trim().is_empty() || req.credential.trim().is_empty() {
+            continue;
+        }
+        insert_server(&state, req, &now).await?;
+        count += 1;
+    }
+    Ok(Res::ok(count))
 }
 
 #[tauri::command(rename_all = "camelCase")]

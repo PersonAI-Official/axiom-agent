@@ -477,8 +477,16 @@ const ops = {
     serverList(keyword?: string) {
         return invokeCommand<OpsServer[]>('ops_server_list', { keyword })
     },
+    /** 导出服务器资产（含 SSH 凭证明文，未脱敏），仅供导出 JSON 使用 */
+    serverExport() {
+        return invokeCommand<OpsServer[]>('ops_server_export')
+    },
     serverAdd(payload: AddOpsServerPayload) {
         return invokeCommand<OpsServer>('ops_server_add', { req: payload })
+    },
+    /** 批量导入服务器（JSON 导出文件重新导入），返回成功导入数量 */
+    serverImport(items: AddOpsServerPayload[]) {
+        return invokeCommand<number>('ops_server_import', { items })
     },
     serverUpdate(payload: UpdateOpsServerPayload) {
         return invokeCommand<OpsServer>('ops_server_update', { req: payload })

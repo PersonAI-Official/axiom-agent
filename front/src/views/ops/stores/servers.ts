@@ -208,6 +208,24 @@ export const useOpsServersStore = defineStore('opsServers', () => {
         return toServer(po)
     }
 
+    /** 批量导入：后端逐条落库（跳过缺失必填项），返回成功导入数量 */
+    async function importMany(inputs: AddServerInput[]): Promise<number> {
+        const count = await $api.ops.serverImport(
+            inputs.map((i) => ({
+                name: i.name,
+                host: i.host,
+                port: i.port,
+                username: i.username,
+                authType: i.authType,
+                credential: i.credential,
+                tags: i.tags,
+                location: i.location,
+            })),
+        )
+        await load()
+        return count
+    }
+
     async function remove(id: string) {
         await $api.ops.serverDelete(id)
         await load()
@@ -249,6 +267,7 @@ export const useOpsServersStore = defineStore('opsServers', () => {
         load,
         detail,
         add,
+        importMany,
         remove,
         update,
         testConnection,

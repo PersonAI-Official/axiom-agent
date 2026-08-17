@@ -316,6 +316,16 @@ const canSend = computed(() => !!senderText.value.trim() || pendingFiles.value.l
 
 const isResponding = computed(() => !!chat.current?.isResponding)
 
+// 存在未全部提交的用户输入（工具权限确认 / askUser 提问）时阻塞继续问答
+const hasPendingInput = computed(
+    () => chat.hasPendingToolConfirm || chat.hasPendingAskUser
+)
+const pendingInputHint = computed(() =>
+    chat.hasPendingToolConfirm
+        ? '有工具待确认，请完成全部确认后继续对话'
+        : '有提问待回答，请完成全部回答后继续对话'
+)
+
 // ---- 上下文占用与缓存命中率（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
 
 /** 会话上下文允许的最大 token 数（系统配置 sessionMaxWindowToken，与后端默认值一致取 10000） */
@@ -444,6 +454,8 @@ async function send(text?: string) {
     const content = (text ?? senderInstance?.getText() ?? '').trim()
     const files = pendingFiles.value.slice()
     if ((!content && files.length === 0) || sending.value) return
+    // 同批用户输入（工具权限 / askUser 提问）未全部提交前不允许继续问答（防止打断待确认批次）
+    if (hasPendingInput.value) return
     // 直接传文本的调用（快捷模板）不走输入框，无需清空
     if (text === undefined) {
         senderInstance?.reset({ clearHistory: true })
@@ -485,6 +497,29 @@ async function stop() {
         stopping.value = false
     }
     await scrollToBottom()
+}
+
+/** 工具权限确认/拒绝：提交失败（如后端不可达）时回滚并提示用户重试 */
+async function handleConfirmTool(
+    messageId: string,
+    toolCallId: string,
+    confirmed: boolean,
+    reason?: string
+) {
+    try {
+        await chat.confirmTool(messageId, toolCallId, confirmed, reason)
+    } catch {
+        ElMessage.error('提交确认失败，请重试')
+    }
+}
+
+/** 回答 askUser 提问：提交失败（如后端不可达）时整批回滚并提示用户重试 */
+async function handleAnswerAskUser(messageId: string, toolCallId: string, answer: string) {
+    try {
+        await chat.answerAskUser(messageId, toolCallId, answer)
+    } catch {
+        ElMessage.error('提交回答失败，请重试')
+    }
 }
 
 async function exportCurrentSession() {
@@ -677,8 +712,8 @@ onBeforeUnmount(() => {
           :server-name="targetLabel"
           @confirm="chat.confirm"
           @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
-          @answer-ask-user="(messageId: string, toolCallId: string, answer: string) => chat.answerAskUser(messageId, toolCallId, answer)"
-          @confirm-tool="(messageId: string, toolCallId: string, confirmed: boolean, reason?: string) => chat.confirmTool(messageId, toolCallId, confirmed, reason)"
+          @answer-ask-user="handleAnswerAskUser"
+          @confirm-tool="handleConfirmTool"
         />
 
         <!-- AI 正在回复中（RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止，输出空窗期展示） -->
@@ -699,6 +734,11 @@ onBeforeUnmount(() => {
 
       <!-- 输入区 -->
       <div class="input-area">
+        <!-- 待确认用户输入：全部提交前阻塞继续问答 -->
+        <div v-if="hasPendingInput" class="confirm-pending-hint">
+          <ShieldCheck :size="12" />
+          <span>{{ pendingInputHint }}</span>
+        </div>
         <!-- 待发送文件预览 -->
         <div v-if="pendingFiles.length" class="pending-files">
           <div
@@ -739,7 +779,7 @@ onBeforeUnmount(() => {
             >
               <Paperclip :size="14" />
             </button>
-            <span v-if="!isResponding && canSend" class="ops-mono send-hint">
+            <span v-if="!isResponding && !hasPendingInput && canSend" class="ops-mono send-hint">
               <CornerDownLeft :size="11" /> 发送
             </span>
             <button
@@ -750,6 +790,15 @@ onBeforeUnmount(() => {
             >
               <Square :size="13" />
               {{ stopping ? '正在停止…' : '停止' }}
+            </button>
+            <button
+              v-else-if="hasPendingInput"
+              class="send-btn"
+              disabled
+              title="请先完成所有待确认项"
+            >
+              <Loader2 :size="13" class="ops-animate-spin" />
+              待确认
             </button>
             <button
               v-else
@@ -1164,6 +1213,20 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   border-top: 1px solid var(--app-line-dark);
   padding: 12px;
+}
+
+/* 工具权限待确认提示（全部提交前阻塞继续问答） */
+.confirm-pending-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-warning-rgb), 0.4);
+  background: rgba(var(--app-warning-rgb), 0.08);
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--app-warning);
 }
 
 /* 待发送文件预览 */

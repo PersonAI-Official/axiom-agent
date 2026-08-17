@@ -15,7 +15,7 @@ import {
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import { useOpsKgStore } from '../stores/kg'
-import { useForceLayout } from '../composables/useForceLayout'
+import { useG6ForceLayout } from '../composables/useG6ForceLayout'
 import type { KGNode } from '../types'
 import type { OpsTone } from '../meta'
 
@@ -28,39 +28,6 @@ const graph = computed(() => ({ nodes: store.nodes, edges: store.edges }))
 
 // 节点数据查表
 const nodeById = computed(() => store.nodeById)
-
-// 邻接表（无向），用于弹簧力与详情面板的关联节点
-const adjacency = computed(() => {
-    const m = new Map<string, string[]>()
-    for (const e of store.edges) {
-        if (!m.has(e.source)) m.set(e.source, [])
-        if (!m.has(e.target)) m.set(e.target, [])
-        m.get(e.source)!.push(e.target)
-        m.get(e.target)!.push(e.source)
-    }
-    return m
-})
-
-// 力导向布局
-const {
-    canvasRef,
-    width,
-    height,
-    selectedId,
-    simNodes,
-    initLayout,
-    resetLayout,
-    ensureRunning,
-    onNodePointerDown,
-    onBgPointerDown,
-    onWheel,
-    setupCanvas,
-    teardownCanvas,
-    viewTransform,
-    layerStyle,
-    edgeList,
-    highlightIds,
-} = useForceLayout({ graph, adjacency })
 
 // 已知节点类型元数据：标签、色调、图标（后端 type 为自由字符串，未知类型回退默认）
 const knownTypeMeta: Record<string, { label: string; tone: OpsTone; icon: any }> = {
@@ -108,6 +75,12 @@ function vis(type: string) {
     return typeVisualMap[type] ?? defaultVisual
 }
 
+// G6 力导向画布（替换原自绘 useForceLayout，节点/连线样式与旧版一致）
+const { canvasRef, selectedId, resetLayout, setupCanvas, teardownCanvas } = useG6ForceLayout({
+    graph,
+    resolveVisual: vis,
+})
+
 // ---------- 画布尺寸 / 生命周期 ----------
 onMounted(async () => {
     await store.load()
@@ -122,17 +95,6 @@ watch(selectedId, (id) => {
     else store.clearDetail()
 })
 
-// 图谱数据变化时（搜索/重新加载）重新初始化布局
-watch(
-    () => store.nodes,
-    (nodes) => {
-        if (nodes.length) {
-            initLayout()
-            ensureRunning()
-        }
-    },
-)
-
 onBeforeUnmount(() => {
     teardownCanvas()
     selectedId.value = null
@@ -140,14 +102,6 @@ onBeforeUnmount(() => {
 })
 
 // ---------- 派生渲染数据 ----------
-const nodeList = computed(() =>
-    simNodes.value.map((sim) => {
-        const kg = nodeById.value.get(sim.id)
-        if (!kg) return null
-        return { sim, kg, vis: vis(kg.type) }
-    }).filter(Boolean) as { sim: { id: string; x: number; y: number; vx: number; vy: number; pinned: boolean }; kg: KGNode; vis: ReturnType<typeof vis> }[],
-)
-
 const selectedNode = computed(() => (selectedId.value ? nodeById.value.get(selectedId.value) ?? null : null))
 
 const neighbors = computed(() => {
@@ -196,7 +150,7 @@ function badgeStyle(type: string) {
               </span>
             </div>
             <div class="kg-actions">
-              <span class="ops-mono-tag kg-hint">拖动节点 · 滚轮缩放 · 拖拽空白平移</span>
+              <span class="ops-mono-tag kg-hint">点击节点查看详情 · 滚轮缩放 · 拖拽节点/空白</span>
               <button class="ops-btn-ghost kg-reset-btn" @click="resetLayout">
                 <RotateCcw :size="13" />
                 重置布局
@@ -204,49 +158,8 @@ function badgeStyle(type: string) {
             </div>
           </div>
 
-          <div
-            ref="canvasRef"
-            class="kg-canvas ops-bg-dots"
-            @pointerdown="onBgPointerDown"
-            @wheel.prevent="onWheel"
-          >
-            <svg class="kg-svg" :viewBox="`0 0 ${width} ${height}`" preserveAspectRatio="xMidYMid meet">
-              <g :transform="viewTransform">
-                <line
-                  v-for="e in edgeList"
-                  :key="'e' + e.i"
-                  class="kg-edge"
-                  :class="{ 'kg-edge--active': e.active }"
-                  :x1="e.x1"
-                  :y1="e.y1"
-                  :x2="e.x2"
-                  :y2="e.y2"
-                />
-              </g>
-            </svg>
-
-            <div class="kg-node-layer" :style="layerStyle">
-              <div
-                v-for="item in nodeList"
-                :key="item.sim.id"
-                class="kg-node"
-                :class="{
-                  'kg-node--selected': item.sim.id === selectedId,
-                  'kg-node--dim': !!selectedId && !highlightIds.has(item.sim.id),
-                }"
-                :style="{
-                  left: item.sim.x + 'px',
-                  top: item.sim.y + 'px',
-                  color: item.vis.color,
-                  background: item.vis.bg,
-                  borderColor: item.vis.border,
-                }"
-                @pointerdown="onNodePointerDown($event, item.sim.id)"
-              >
-                <component :is="item.vis.icon" :size="15" :stroke-width="1.75" />
-                <span class="kg-node-label">{{ item.kg.label }}</span>
-              </div>
-            </div>
+          <div class="kg-canvas ops-bg-dots">
+            <div ref="canvasRef" class="kg-g6-host" />
 
             <!-- 图谱加载遮罩 -->
             <div v-if="store.loading" class="kg-canvas-loading">
@@ -435,13 +348,14 @@ function badgeStyle(type: string) {
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  cursor: grab;
   touch-action: none;
   user-select: none;
+}
 
-  &:active {
-    cursor: grabbing;
-  }
+/* G6 画布宿主 */
+.kg-g6-host {
+  position: absolute;
+  inset: 0;
 }
 
 .kg-canvas-loading {
@@ -465,82 +379,6 @@ function badgeStyle(type: string) {
   to {
     transform: rotate(360deg);
   }
-}
-
-.kg-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.kg-edge {
-  stroke: var(--app-line-dark);
-  stroke-width: 1;
-  transition: stroke 0.2s, stroke-width 0.2s, opacity 0.2s;
-
-  &--active {
-    stroke: var(--app-accent);
-    stroke-width: 1.6;
-    opacity: 1;
-  }
-}
-
-.kg-node-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.kg-node {
-  position: absolute;
-  display: flex;
-  width: 40px;
-  height: 40px;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  cursor: grab;
-  pointer-events: auto;
-  touch-action: none;
-  user-select: none;
-  transition: box-shadow 0.18s, transform 0.18s, opacity 0.18s;
-
-  &:active {
-    cursor: grabbing;
-  }
-
-  &:hover {
-    box-shadow: 0 0 0 3px rgba(var(--app-accent-rgb), 0.18);
-  }
-
-  &--selected {
-    box-shadow: 0 0 0 3px rgba(var(--app-accent-rgb), 0.35);
-    z-index: 2;
-  }
-
-  &--dim {
-    opacity: 0.32;
-  }
-}
-
-.kg-node-label {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  font-family: var(--app-code-font-family);
-  font-size: 12px;
-  color: var(--app-text);
-  background: var(--app-white);
-  border: 1px solid var(--app-line-dark);
-  border-radius: var(--app-radius-xs);
-  padding: 1px 6px;
-  pointer-events: none;
 }
 
 /* 详情面板 */

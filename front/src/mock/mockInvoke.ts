@@ -204,6 +204,11 @@ export async function handleMockCommand<T = unknown>(
         // ---- 服务器运维模式 ----
     case 'ops_server_list':
         return delay([] as unknown as T)
+    case 'ops_server_export':
+        return delay([
+            { id: 'mock-srv-1', name: 'web-01', host: '10.20.0.1', port: 22, username: 'ops', authType: 'password', credential: 'mock-pass-1', distro: 'Ubuntu 22.04', tags: '生产,web', location: '北京-A', status: 'online' },
+            { id: 'mock-srv-2', name: 'db-01', host: '10.20.0.2', port: 22, username: 'ops', authType: 'private_key', credential: 'mock-key-2', distro: 'CentOS 7', tags: '生产,db', location: '北京-A', status: 'online' },
+        ] as unknown as T)
     case 'ops_server_add': {
         const req = (args?.req || {}) as Record<string, unknown>
         // 主机名留空时模拟命令探测回填（以地址作为临时名）
@@ -224,6 +229,13 @@ export async function handleMockCommand<T = unknown>(
     case 'ops_server_update': {
         const req = (args?.req || {}) as Record<string, unknown>
         return delay({ ...req, distro: '', tags: '', status: 'offline' } as unknown as T)
+    }
+    case 'ops_server_import': {
+        const items = (args?.items || []) as Array<Record<string, unknown>>
+        const valid = items.filter(
+            (it) => it.host && it.username && it.credential
+        ).length
+        return delay(valid as unknown as T)
     }
     case 'ops_server_delete':
         return delay(true as unknown as T)

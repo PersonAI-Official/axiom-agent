@@ -114,6 +114,8 @@ export interface ToolPermissionInfo {
   argsText?: string
   /** 决策状态：pending 待确认 / confirmed 已确认 / cancelled 已拒绝 */
   decision: 'pending' | 'confirmed' | 'cancelled'
+  /** 决策是否已提交到后端（同批待确认工具全部决策后才统一提交；提交前已确认卡片显示"等待同批"） */
+  submitted?: boolean
   /** 拒绝原因（decision=cancelled 时展示） */
   cancelReason?: string
 }

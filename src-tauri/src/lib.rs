@@ -961,7 +961,9 @@ pub fn run() {
             commands::file::save_file_to,
             // 服务器运维模式 (ops: 资产 CRUD + SSH 连接测试)
             commands::ops::ops_server_list,
+            commands::ops::ops_server_export,
             commands::ops::ops_server_add,
+            commands::ops::ops_server_import,
             commands::ops::ops_server_update,
             commands::ops::ops_server_delete,
             commands::ops::ops_server_test_connection,

@@ -263,6 +263,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
                     args,
                     argsText: formatToolArgs(args),
                     decision: 'pending',
+                    submitted: false,
                 }
                 break
             }
@@ -274,6 +275,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
                 if (tool?.permission) {
                     const confirmed = value?.confirmed === true
                     tool.permission.decision = confirmed ? 'confirmed' : 'cancelled'
+                    tool.permission.submitted = true
                     tool.permission.cancelReason = confirmed
                         ? undefined
                         : strVal(value?.cancelReason) || undefined

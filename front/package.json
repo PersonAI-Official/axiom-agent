@@ -13,6 +13,7 @@
     "lint:fix": "eslint . --ext .js,.mjs,.cjs,.ts,.vue --fix"
   },
   "dependencies": {
+    "@antv/g6": "^5.1.1",
     "@element-plus/icons-vue": "^2.3.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2",

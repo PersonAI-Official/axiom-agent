@@ -252,6 +252,25 @@ function permDesc(tool: ToolCallInfo): string {
 function permCommand(tool: ToolCallInfo): string {
     return permArg(tool, 'commandContent') || permArg(tool, 'command')
 }
+/** 权限卡片状态文案：待确认 / 已拒绝 / 已确认（同批其他工具未决策，等待统一提交） */
+function permDecisionLabel(tool: ToolCallInfo): string {
+    const d = tool.permission?.decision
+    if (d === 'cancelled') return '已拒绝'
+    if (d === 'confirmed') return '已确认（等待同批）'
+    return '待确认'
+}
+function permDecisionTone(tool: ToolCallInfo): string {
+    const d = tool.permission?.decision
+    if (d === 'cancelled') return 'ops-dot--danger'
+    if (d === 'confirmed') return 'ops-dot--ok'
+    return 'ops-dot--warn'
+}
+function permDecisionToneText(tool: ToolCallInfo): string {
+    const d = tool.permission?.decision
+    if (d === 'cancelled') return 'ops-tone-danger'
+    if (d === 'confirmed') return 'ops-tone-ok'
+    return 'ops-tone-warn'
+}
 function onConfirmTool(tool: ToolCallInfo) {
     emit('confirmTool', props.message.id, tool.id, true)
 }
@@ -426,11 +445,11 @@ async function onRejectTool(tool: ToolCallInfo) {
         </div>
         <!-- 工具调用卡片 -->
         <template v-for="(tool, idx) in message.toolCalls" :key="tool.id">
-        <!-- 工具权限确认卡片：待确认展示参数+确认/拒绝；已拒绝展示原因；已确认回落到工具执行卡片 -->
+        <!-- 工具权限确认卡片：待确认展示参数+确认/拒绝；已拒绝展示原因；已确认未提交展示"等待同批"；已确认已提交回落到工具执行卡片 -->
         <div
-          v-if="tool.permission && tool.permission.decision !== 'confirmed'"
+          v-if="tool.permission && (tool.permission.decision !== 'confirmed' || !tool.permission.submitted)"
           class="tool-card ask-card"
-          :class="{ 'tool-card--running': tool.permission.decision === 'pending' }"
+          :class="{ 'tool-card--running': tool.permission.decision !== 'cancelled' }"
         >
           <div class="tool-head ask-head">
             <ShieldCheck :size="12" class="ops-tone-accent" />
@@ -439,14 +458,11 @@ async function onRejectTool(tool: ToolCallInfo) {
             <span
               class="ops-dot"
               :class="[
-                tool.permission.decision === 'pending' ? 'ops-dot--warn' : 'ops-dot--danger',
+                permDecisionTone(tool),
                 { 'ops-animate-breathe': tool.permission.decision === 'pending' },
               ]"
             />
-            <span
-              class="ops-mono-tag"
-              :class="tool.permission.decision === 'pending' ? 'ops-tone-warn' : 'ops-tone-danger'"
-            >{{ tool.permission.decision === 'pending' ? '待确认' : '已拒绝' }}</span>
+            <span class="ops-mono-tag" :class="permDecisionToneText(tool)">{{ permDecisionLabel(tool) }}</span>
           </div>
           <div class="tool-body">
             <!-- 脚本说明（runCommand: scriptDesc；execCommand: intent） -->
@@ -498,9 +514,13 @@ async function onRejectTool(tool: ToolCallInfo) {
               <button class="confirm-btn" @click="onConfirmTool(tool)">确认执行</button>
               <button class="cancel-btn" @click="onRejectTool(tool)">拒绝</button>
             </div>
-            <div v-else class="tool-section">
+            <div v-else-if="tool.permission.decision === 'cancelled'" class="tool-section">
               <div class="ops-mono-tag ops-text-faint tool-section-label">拒绝原因</div>
               <div class="ask-answer">{{ tool.permission.cancelReason || '用户取消执行' }}</div>
+            </div>
+            <div v-else class="tool-section-head" style="justify-content:flex-end;gap:6px">
+              <Loader2 :size="12" class="ops-animate-spin ops-tone-ok" />
+              <span class="ops-mono-tag ops-tone-ok">已确认，等待同批其他工具确认</span>
             </div>
           </div>
         </div>

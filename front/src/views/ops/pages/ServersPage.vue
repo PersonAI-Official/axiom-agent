@@ -5,14 +5,16 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
-import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash2, Plug, Terminal, Folder, Pencil } from 'lucide-vue-next'
+import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash2, Plug, Terminal, Folder, Pencil, Download, Upload } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
 import ServerDetailDrawer from '../components/ServerDetailDrawer.vue'
 import ServerAddDialog from '../components/ServerAddDialog.vue'
+import ServerImportDialog from '../components/ServerImportDialog.vue'
 import ServerQuickActionDialog from '../components/ServerQuickActionDialog.vue'
+import { downloadTextFile } from '@/utils/download'
 import { useOpsServersStore, type AddServerInput, type EditServerInput } from '../stores/servers'
 import type { Server, ServerDetail } from '../types'
 
@@ -155,6 +157,45 @@ function refreshAll() {
     store.load().catch(() => {
         /* invokeCommand 已统一弹错 */
     })
+}
+
+// ─── 导入 / 导出 JSON ─────────────────────────────────
+const importModalOpen = ref(false)
+
+/** 导出服务器配置为 JSON（含 SSH 凭证明文，可补全/直接重新导入） */
+async function exportServers() {
+    try {
+        const list = await $api.ops.serverExport()
+        const payload = list.map((s) => ({
+            name: s.name,
+            host: s.host,
+            port: s.port,
+            username: s.username,
+            authType: s.authType === 'private_key' ? 'privateKey' : 'password',
+            credential: s.credential ?? '',
+            tags: s.tags ? s.tags.split(',').filter(Boolean) : [],
+            location: s.location,
+        }))
+        const fileName = `servers-${new Date().toISOString().slice(0, 10)}.json`
+        downloadTextFile(fileName, JSON.stringify(payload, null, 2), 'application/json')
+        ElMessage.success(`已导出 ${payload.length} 台服务器配置（含凭证）`)
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
+
+async function submitImport(items: AddServerInput[]) {
+    try {
+        const count = await store.importMany(items)
+        importModalOpen.value = false
+        if (count > 0) {
+            ElMessage.success(`成功导入 ${count} 台服务器，正在后台连接测试`)
+        } else {
+            ElMessage.warning('没有可导入的记录')
+        }
+    } catch {
+        /* 导入失败保持弹窗，invokeCommand 已统一弹错 */
+    }
 }
 
 async function reconnect(s: Server) {
@@ -351,6 +392,14 @@ async function removeQuickAction(a: QuickAction) {
         <button class="ops-btn-ghost header-btn" @click="refreshAll">
           <RefreshCw :size="14" />
           刷新状态
+        </button>
+        <button class="ops-btn-ghost header-btn" @click="exportServers">
+          <Download :size="14" />
+          导出 JSON
+        </button>
+        <button class="ops-btn-ghost header-btn" @click="importModalOpen = true">
+          <Upload :size="14" />
+          导入 JSON
         </button>
         <button class="ops-btn-primary header-btn" @click="editTarget = null; modalOpen = true">
           <Plus :size="14" />
@@ -551,6 +600,9 @@ async function removeQuickAction(a: QuickAction) {
       @submit="submitAdd"
       @submit-edit="submitEdit"
     />
+
+    <!-- 批量导入弹窗 -->
+    <ServerImportDialog v-model="importModalOpen" @import="submitImport" />
 
     <!-- 新增快捷操作弹窗 -->
     <ServerQuickActionDialog ref="quickActionDialogRef" v-model="quickActionModalOpen" @save="saveQuickAction" />

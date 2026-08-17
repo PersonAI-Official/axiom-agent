@@ -1,0 +1,456 @@
+<script setup lang="ts">
+import { ref, computed, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { UploadCloud, Download, FileJson, CheckCircle2, XCircle, Trash2 } from 'lucide-vue-next'
+import Modal from '../components/Modal.vue'
+import { downloadTextFile } from '@/utils/download'
+import type { AddServerInput } from '../stores/servers'
+
+const props = defineProps<{
+    modelValue: boolean
+}>()
+
+const emit = defineEmits<{
+    'update:modelValue': [value: boolean]
+    'import': [items: AddServerInput[]]
+}>()
+
+interface ImportRow {
+    name: string
+    host: string
+    port: number
+    username: string
+    authType: 'password' | 'privateKey'
+    credential: string
+    tags: string[]
+    location: string
+    error?: string
+}
+
+const fileName = ref('')
+const rows = ref<ImportRow[]>([])
+const fileInput = ref<HTMLInputElement | null>(null)
+const importing = ref(false)
+
+const validRows = computed(() => rows.value.filter((r) => !r.error))
+const invalidCount = computed(() => rows.value.filter((r) => r.error).length)
+
+/** 依据当前可编辑字段实时校验（补全凭证后自动转为有效） */
+function validateRow(r: ImportRow): string | undefined {
+    if (!r.host) return '缺少 host / ip'
+    if (!r.username) return '缺少 username'
+    if (!r.credential.trim()) return r.authType === 'password' ? '缺少 password' : '缺少 privateKey'
+    return undefined
+}
+
+// 每次打开时清空上次状态
+watch(
+    () => props.modelValue,
+    (open) => {
+        if (open) reset()
+    },
+)
+
+// 凭证/认证方式可编辑，深度监听以实时更新校验结果
+watch(
+    rows,
+    (list) => {
+        list.forEach((r) => {
+            r.error = validateRow(r)
+        })
+    },
+    { deep: true },
+)
+
+function reset() {
+    fileName.value = ''
+    rows.value = []
+    importing.value = false
+    if (fileInput.value) fileInput.value.value = ''
+}
+
+/** 将单条 JSON 记录归一化为导入行（兼容 host/ip、credential/password/privateKey 别名） */
+function normalizeEntry(raw: unknown): ImportRow {
+    const obj = (raw ?? {}) as Record<string, unknown>
+    const host = String(obj.host ?? obj.ip ?? '').trim()
+    const username = String(obj.username ?? '').trim()
+    const port = Number(obj.port ?? 22) || 22
+    const authType: 'password' | 'privateKey' =
+        String(obj.authType ?? '') === 'privateKey' ? 'privateKey' : 'password'
+    let credential = String(obj.credential ?? '').trim()
+    if (!credential && authType === 'password') credential = String(obj.password ?? '').trim()
+    if (!credential && authType === 'privateKey') credential = String(obj.privateKey ?? '').trim()
+    let tags: string[]
+    if (Array.isArray(obj.tags)) {
+        tags = (obj.tags as unknown[]).map((t) => String(t).trim()).filter(Boolean)
+    } else {
+        tags = String(obj.tags ?? '')
+            .split(/[,，]/)
+            .map((t) => t.trim())
+            .filter(Boolean)
+    }
+    const location = String(obj.location ?? '').trim()
+
+    let error: string | undefined
+    if (!host) error = '缺少 host / ip'
+    else if (!username) error = '缺少 username'
+    else if (!credential) error = authType === 'password' ? '缺少 password' : '缺少 privateKey'
+    return {
+        name: String(obj.name ?? '').trim(),
+        host,
+        port,
+        username,
+        authType,
+        credential,
+        tags,
+        location,
+        error,
+    }
+}
+
+function parseJson(text: string): unknown[] {
+    const data = JSON.parse(text)
+    if (Array.isArray(data)) return data
+    if (data && typeof data === 'object') {
+        const wrapped = (data as Record<string, unknown>).servers
+        if (Array.isArray(wrapped)) return wrapped
+        return [data]
+    }
+    throw new Error('JSON 顶层必须是数组或包含 servers 数组的对象')
+}
+
+function onFileChange(e: Event) {
+    const input = e.target as HTMLInputElement
+    const file = input.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+        try {
+            const list = parseJson(String(reader.result ?? ''))
+            if (!list.length) {
+                ElMessage.warning('文件中没有服务器记录')
+                return
+            }
+            rows.value = list.map(normalizeEntry)
+            fileName.value = file.name
+        } catch (err) {
+            ElMessage.error(err instanceof Error ? `解析失败：${err.message}` : '解析失败')
+            rows.value = []
+            fileName.value = ''
+        }
+    }
+    reader.readAsText(file)
+}
+
+async function downloadTemplate() {
+    const sample = [
+        {
+            name: 'web-01',
+            host: '10.20.0.1',
+            port: 22,
+            username: 'ops',
+            authType: 'password',
+            credential: '你的 SSH 密码',
+            tags: ['生产', 'web'],
+            location: '北京-A',
+        },
+        {
+            name: 'db-01',
+            host: '10.20.0.2',
+            port: 22,
+            username: 'ops',
+            authType: 'privateKey',
+            credential: '-----BEGIN OPENSSH PRIVATE KEY-----',
+            tags: ['生产', 'db'],
+            location: '北京-A',
+        },
+    ]
+    await downloadTextFile('servers-template.json', JSON.stringify(sample, null, 2), 'application/json')
+}
+
+function onSubmit() {
+    if (importing.value) return
+    const items: AddServerInput[] = validRows.value.map((r) => ({
+        name: r.name,
+        host: r.host,
+        port: r.port,
+        username: r.username,
+        authType: r.authType,
+        credential: r.credential,
+        tags: r.tags,
+        location: r.location,
+    }))
+    if (!items.length) {
+        ElMessage.warning('没有可导入的有效记录，请先补充必填项')
+        return
+    }
+    importing.value = true
+    emit('import', items)
+}
+</script>
+
+<template>
+  <Modal :open="modelValue" title="批量导入服务器" width="840px" @close="emit('update:modelValue', false)">
+    <!-- 未选择文件：文件选择 + 模板下载 -->
+    <div v-if="!rows.length" class="import-empty">
+      <input
+        ref="fileInput"
+        type="file"
+        accept=".json,application/json"
+        class="file-input"
+        @change="onFileChange"
+      />
+      <div class="drop-hint">
+        <UploadCloud :size="22" class="drop-icon" />
+        <span>选择包含服务器列表的 JSON 文件</span>
+        <span class="ops-mono-tag drop-sub">支持 [{ "host", "username", "credential", ... }, ...] 数组</span>
+      </div>
+      <div class="empty-actions">
+        <button class="ops-btn-ghost header-btn" @click="fileInput?.click()">
+          <FileJson :size="14" /> 选择文件
+        </button>
+        <button class="ops-btn-ghost header-btn" @click="downloadTemplate">
+          <Download :size="14" /> 下载模板
+        </button>
+      </div>
+      <div class="import-tip">
+        字段说明：host / ip（地址）、username（用户）、credential（密码或私钥，也兼容 password / privateKey 字段）、
+        authType（password / privateKey，默认 password）、port（默认 22）、tags（标签数组或逗号分隔）、location（位置）、name（主机名，选填）。
+        导入后会自动连接测试，凭证直存后端且不会回显。
+      </div>
+    </div>
+
+    <!-- 已解析：预览 + 补全凭证 -->
+    <div v-else class="import-preview">
+      <div class="preview-head">
+        <span class="ops-mono-tag">{{ fileName }}</span>
+        <span class="preview-count">
+          有效 <b class="ok">{{ validRows.length }}</b> 台
+          <template v-if="invalidCount"> / 无效 <b class="err">{{ invalidCount }}</b> 条</template>
+        </span>
+        <button class="ops-btn-ghost header-btn" @click="fileInput?.click()">
+          <FileJson :size="14" /> 重新选择
+        </button>
+      </div>
+      <div class="preview-table-wrap">
+        <table class="preview-table">
+          <thead>
+            <tr>
+              <th class="ops-mono-tag">状态</th>
+              <th class="ops-mono-tag">主机名</th>
+              <th class="ops-mono-tag">地址</th>
+              <th class="ops-mono-tag">用户</th>
+              <th class="ops-mono-tag">认证</th>
+              <th class="ops-mono-tag">凭证</th>
+              <th class="ops-mono-tag">标签</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, i) in rows" :key="i" :class="{ 'row-invalid': r.error }">
+              <td>
+                <CheckCircle2 v-if="!r.error" :size="14" class="ok-icon" />
+                <XCircle v-else :size="14" class="err-icon" :title="r.error" />
+              </td>
+              <td class="ops-mono">{{ r.name || '-' }}</td>
+              <td class="ops-mono">{{ r.host }}:{{ r.port }}</td>
+              <td class="ops-mono">{{ r.username }}</td>
+              <td>
+                <select v-model="r.authType" class="ops-input ops-mono auth-select">
+                  <option value="password">密码</option>
+                  <option value="privateKey">私钥</option>
+                </select>
+              </td>
+              <td>
+                <input
+                  v-model="r.credential"
+                  type="password"
+                  class="ops-input ops-mono credential-input"
+                  :placeholder="r.error || (r.authType === 'password' ? '密码' : '私钥内容')"
+                />
+              </td>
+              <td>
+                <div class="tags-cell">
+                  <span v-for="t in r.tags" :key="t" class="ops-mono tag">{{ t }}</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="preview-foot">
+        <button class="ops-btn-ghost header-btn" @click="emit('update:modelValue', false)">取消</button>
+        <button
+          class="ops-btn-primary header-btn"
+          :disabled="importing || !validRows.length"
+          @click="onSubmit"
+        >
+          <UploadCloud :size="14" />
+          {{ importing ? '导入中…' : `导入 ${validRows.length} 台` }}
+        </button>
+      </div>
+    </div>
+  </Modal>
+</template>
+
+<style scoped lang="scss">
+.header-btn {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.file-input {
+  display: none;
+}
+
+/* ---------- 空态：文件选择 ---------- */
+.import-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 24px 0 8px;
+}
+
+.drop-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--app-text-secondary);
+  font-size: 13px;
+}
+
+.drop-icon {
+  color: var(--app-accent);
+}
+
+.drop-sub {
+  color: var(--app-text-tertiary);
+}
+
+.empty-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.import-tip {
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-info-rgb), 0.3);
+  background: rgba(var(--app-info-rgb), 0.06);
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-info);
+}
+
+/* ---------- 预览表格 ---------- */
+.import-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.preview-count {
+  flex: 1;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.preview-count .ok {
+  color: var(--app-success);
+}
+
+.preview-count .err {
+  color: var(--app-danger);
+}
+
+.preview-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+}
+
+.preview-table {
+  width: 100%;
+  min-width: 720px;
+  font-size: 12px;
+  border-collapse: collapse;
+
+  th {
+    border-bottom: 1px solid var(--app-line-dark);
+    padding: 8px 10px;
+    text-align: left;
+    font-weight: 500;
+    color: var(--app-text-secondary);
+    white-space: nowrap;
+  }
+
+  td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--app-line);
+    vertical-align: middle;
+  }
+
+  tbody tr:last-child td {
+    border-bottom: none;
+  }
+}
+
+.row-invalid {
+  background: rgba(var(--app-danger-rgb), 0.05);
+}
+
+.ok-icon {
+  color: var(--app-success);
+}
+
+.err-icon {
+  color: var(--app-danger);
+}
+
+.auth-select {
+  width: 64px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.credential-input {
+  width: 180px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.tags-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tag {
+  border-radius: 4px;
+  border: 1px solid var(--app-line-dark);
+  background: var(--app-bg-muted);
+  padding: 1px 5px;
+  font-size: 11px;
+  color: var(--app-text-secondary);
+}
+
+.preview-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--app-line-dark);
+  padding-top: 16px;
+}
+</style>

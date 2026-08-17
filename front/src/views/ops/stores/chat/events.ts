@@ -464,6 +464,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                 args,
                 argsText: formatToolArgs(args),
                 decision: 'pending',
+                submitted: false,
             }
         } else if (name === 'TOOL_PERMISSION_RESOLVED') {
             const toolCallId = typeof value?.toolCallId === 'string' ? value.toolCallId : ''
@@ -473,6 +474,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
             if (tool?.permission) {
                 tool.permission.decision = confirmed ? 'confirmed' : 'cancelled'
+                tool.permission.submitted = true
                 tool.permission.cancelReason = confirmed
                     ? undefined
                     : typeof value?.cancelReason === 'string' && value.cancelReason

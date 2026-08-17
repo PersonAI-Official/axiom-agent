@@ -47,6 +47,44 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         )
     })
 
+    /** 正在进行的同批工具权限决策提交数（提交期间同样阻塞继续问答，防止竞态） */
+    const submittingBatch = ref(0)
+
+    /**
+     * 当前会话是否存在未全部提交的工具权限确认：
+     * 只要还有工具待决策、或同批决策正在提交中，就禁止继续问答，
+     * 必须等本批全部工具都决策并提交成功后才恢复发送。
+     */
+    const hasPendingToolConfirm = computed(() => {
+        const s = current.value
+        if (!s) return false
+        return (
+            submittingBatch.value > 0 ||
+            s.messages.some((m) =>
+                m.toolCalls?.some((t) => t.permission?.decision === 'pending')
+            )
+        )
+    })
+
+    /** 正在进行的同批 askUser 提问回答提交数（提交期间同样阻塞继续问答，防止竞态） */
+    const submittingAskBatch = ref(0)
+
+    /**
+     * 当前会话是否存在未全部回答的 askUser 提问：
+     * 只要还有提问卡片未回答、或同批回答正在提交中，就禁止继续问答，
+     * 必须等本批全部提问都回答并提交成功后才恢复发送。
+     */
+    const hasPendingAskUser = computed(() => {
+        const s = current.value
+        if (!s) return false
+        return (
+            submittingAskBatch.value > 0 ||
+            s.messages.some((m) =>
+                m.toolCalls?.some((t) => t.askUser && !t.askUser.answered)
+            )
+        )
+    })
+
     /** 会话历史列表：归档默认隐藏，关键词按标题过滤，按更新时间倒序 */
     const visibleSessions = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
@@ -208,6 +246,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 if (t.permission?.decision === 'pending') {
                     t.permission.decision = 'cancelled'
                     t.permission.cancelReason = '运行已结束，未确认'
+                    t.permission.submitted = true
                 }
             })
             // 兜底清除子智能体 running 标志，防止 RUN_FINISHED 路由丢失导致状态残留
@@ -471,8 +510,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     /**
      * 回答 askUser 提问：乐观标记已答，失败回滚。
-     * conversationId 取自事件（TOOL_CALL_END 携带，历史回放同样保留），
-     * questId 即会话 ID；回答后恢复的流由现有 agui-event 监听自然处理。
+     * 同批（同一 conversationId）多个提问须全部回答后才统一提交后端：
+     * 本地先记录回答，同批仍有未回答提问时暂不提交；全部回答完毕后一次性提交本批
+     * （answer_ask_user 支持 answers 数组，后端接收后立即重建续跑，无批次门控，
+     * 因此未全部回答就提交会让剩余提问被跳过）。
+     * conversationId 取自事件（TOOL_CALL_END 携带，历史回放同样保留），questId 即会话 ID。
      */
     async function answerAskUser(messageId: string, toolCallId: string, answer: string) {
         const session = current.value
@@ -480,31 +522,69 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         const msg = session.messages.find((m) => m.id === messageId)
         const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
         if (!tool?.askUser || tool.askUser.answered) return
-        const prevAnswer = tool.askUser.answerText
         tool.askUser.answered = true
         tool.askUser.answerText = answer
-        session.waitingAskUser = false
-        session.isResponding = true
-        try {
-            await $api.ops.answerAskUser(
-                tool.askUser.conversationId ?? '',
-                [{ toolCallId, answer }],
-                session.id
+        // 同批仍有未回答提问：等待用户全部回答后再统一提交
+        const convId = tool.askUser.conversationId ?? ''
+        if (askBatchHasPending(session, convId)) return
+        await submitAskBatch(session, convId)
+    }
+
+    /** 同批（同一 conversationId）是否仍有未回答的 askUser 提问（conversationId 为空时视为单批立即提交） */
+    function askBatchHasPending(session: ChatSession, conversationId: string): boolean {
+        if (!conversationId) return false
+        return session.messages.some((m) =>
+            m.toolCalls?.some(
+                (t) =>
+                    t.askUser &&
+                    (t.askUser.conversationId ?? '') === conversationId &&
+                    !t.askUser.answered
             )
-        } catch (e) {
-            tool.askUser.answered = false
-            tool.askUser.answerText = prevAnswer
-            session.isResponding = false
-            session.waitingAskUser = true
-            throw e
+        )
+    }
+
+    /** 提交同批所有已回答的 askUser 提问；提交失败时整批回滚为未回答，供用户重新回答 */
+    async function submitAskBatch(session: ChatSession, conversationId: string) {
+        submittingAskBatch.value++
+        try {
+            const batch = session.messages
+                .flatMap((m) => (m.toolCalls ?? []).map((t) => t))
+                .filter(
+                    (t) =>
+                        !!t.askUser &&
+                        (t.askUser.conversationId ?? '') === conversationId &&
+                        t.askUser.answered
+                )
+            const answers = batch.map((t) => ({
+                toolCallId: t.id,
+                answer: t.askUser!.answerText ?? '',
+            }))
+            try {
+                await $api.ops.answerAskUser(conversationId, answers, session.id)
+            } catch (e) {
+                // 整批回滚为未回答，供用户重新回答
+                batch.forEach((t) => {
+                    t.askUser!.answered = false
+                    t.askUser!.answerText = undefined
+                })
+                session.waitingAskUser = true
+                throw e
+            }
+            session.waitingAskUser = false
+            // 本批全部提交成功：后端即将恢复对话，标记正在回复
+            session.isResponding = true
+        } finally {
+            submittingAskBatch.value--
         }
     }
 
     /**
      * 确认/拒绝工具执行权限（TOOL_PERMISSION_REQUEST 卡片）：乐观更新，失败回滚。
-     * conversationId 取自事件（历史回放同样保留），questId 即会话 ID；
-     * 确认后恢复的流由现有 agui-event 监听自然处理（conversationId 绑定在
-     * awaitingUserInput 的 RUN_FINISHED 时保留，见 events.ts settleRun）。
+     * 同批（同一 conversationId）多个待确认工具须全部决策后才统一提交后端：
+     * 本地先记录决策，同批仍有待决策工具时暂不提交（卡片显示"已确认（等待同批）"）；
+     * 全部决策完毕后一次性提交本批，后端全部处理完才恢复 ReAct 循环
+     * （chat.rs confirm_tool_execution：pending_permission_all_resolved）。
+     * 恢复的对话流沿用同一 conversationId 绑定（应用重启后由 submitPermissionBatch 提前补绑）。
      */
     async function confirmTool(messageId: string, toolCallId: string, confirmed: boolean, cancelReason?: string) {
         const session = current.value
@@ -515,28 +595,72 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         if (!permission || permission.decision !== 'pending') return
         permission.decision = confirmed ? 'confirmed' : 'cancelled'
         permission.cancelReason = confirmed ? undefined : cancelReason
-        if (confirmed) session.isResponding = true
-        // 恢复的对话流沿用同一 conversationId：应用重启后无绑定，提前补绑
-        // 使确认后恢复的事件（TOOL_CALL_END / TEXT_MESSAGE_* / RUN_FINISHED）可路由到本会话
-        const hadBinding = convToSession.has(permission.conversationId)
-        if (!hadBinding && permission.conversationId) {
-            convToSession.set(permission.conversationId, session.id)
-        }
+        permission.submitted = false
+        // 同批仍有待决策工具：等待用户全部决策后再统一提交
+        if (batchHasPendingDecision(session, permission.conversationId)) return
+        await submitPermissionBatch(session, permission.conversationId)
+    }
+
+    /** 同批（同一 conversationId）是否仍有待决策的工具权限（conversationId 为空时视为单批立即提交） */
+    function batchHasPendingDecision(session: ChatSession, conversationId: string): boolean {
+        if (!conversationId) return false
+        return session.messages.some((m) =>
+            m.toolCalls?.some(
+                (t) =>
+                    t.permission?.conversationId === conversationId &&
+                    t.permission.decision === 'pending'
+            )
+        )
+    }
+
+    /**
+     * 提交同批所有已决策且尚未提交的工具权限决策。
+     * 逐个提交（后端对同一 conversationId 的未决集合累积，全部处理完才恢复）；
+     * 单个提交失败时仅回滚该工具为待确认并抛出，已成功提交的同批工具保持已提交，等待用户重试。
+     */
+    async function submitPermissionBatch(session: ChatSession, conversationId: string) {
+        submittingBatch.value++
         try {
-            await $api.ops.confirmToolExecution({
-                conversationId: permission.conversationId,
-                toolCallId,
-                confirmed,
-                questId: session.id,
-                toolName: permission.toolName,
-                cancelReason,
-            })
-        } catch (e) {
-            permission.decision = 'pending'
-            permission.cancelReason = undefined
-            if (confirmed) session.isResponding = false
-            if (!hadBinding) convToSession.delete(permission.conversationId)
-            throw e
+            const batch = session.messages
+                .flatMap((m) =>
+                    (m.toolCalls ?? []).map((t) => ({ messageId: m.id, tool: t }))
+                )
+                .filter(
+                    ({ tool }) =>
+                        tool.permission?.conversationId === conversationId &&
+                        tool.permission.decision !== 'pending' &&
+                        !tool.permission.submitted
+                )
+            for (const { tool } of batch) {
+                const permission = tool.permission!
+                // 恢复的对话流沿用同一 conversationId：应用重启后无绑定，提前补绑
+                // 使提交后恢复的事件（TOOL_CALL_END / TEXT_MESSAGE_* / RUN_FINISHED）可路由到本会话
+                const hadBinding = convToSession.has(permission.conversationId)
+                if (!hadBinding && permission.conversationId) {
+                    convToSession.set(permission.conversationId, session.id)
+                }
+                try {
+                    await $api.ops.confirmToolExecution({
+                        conversationId: permission.conversationId,
+                        toolCallId: tool.id,
+                        confirmed: permission.decision === 'confirmed',
+                        questId: session.id,
+                        toolName: permission.toolName,
+                        cancelReason: permission.cancelReason,
+                    })
+                    permission.submitted = true
+                } catch (e) {
+                    permission.decision = 'pending'
+                    permission.cancelReason = undefined
+                    permission.submitted = false
+                    if (!hadBinding) convToSession.delete(permission.conversationId)
+                    throw e
+                }
+            }
+            // 本批全部提交成功：后端即将恢复对话，标记正在回复
+            session.isResponding = true
+        } finally {
+            submittingBatch.value--
         }
     }
 
@@ -561,6 +685,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 if (t.permission?.decision === 'pending') {
                     t.permission.decision = 'cancelled'
                     t.permission.cancelReason = '已停止运行'
+                    t.permission.submitted = true
                 }
             })
             if (m.streaming) m.streaming = false
@@ -587,6 +712,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         sessions,
         currentId,
         current,
+        hasPendingToolConfirm,
+        hasPendingAskUser,
         ready,
         keyword,
         showArchived,
