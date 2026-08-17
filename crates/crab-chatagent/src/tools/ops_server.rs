@@ -132,7 +132,7 @@ impl FunctionTool for AddServerTool {
     }
 
     fn description(&self) -> &str {
-        "新增服务器资产（写入后自动做 SSH 连接测试与系统识别）；确认执行类操作，需经用户人工确认"
+        "新增服务器资产（写入后自动做 SSH 连接测试与系统识别）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -230,7 +230,7 @@ impl FunctionTool for UpdateServerTool {
     }
 
     fn description(&self) -> &str {
-        "修改服务器资产信息（标签、位置、连接参数）；不影响主机本身；确认执行类操作，需经用户人工确认"
+        "修改服务器资产信息（标签、位置、连接参数）；不影响主机本身"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -290,7 +290,7 @@ impl FunctionTool for RemoveServerTool {
     }
 
     fn description(&self) -> &str {
-        "删除服务器资产（同时清理其指标与告警数据，审计保留）；不可逆，执行前需向用户说明并经人工确认"
+        "删除服务器资产（同时清理其指标与告警数据，审计保留）；不可逆"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

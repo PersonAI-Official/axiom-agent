@@ -28,7 +28,7 @@ use super::block_on_async;
 use super::utils::{command_event_payload, truncate_chars, truncate_output};
 use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value};
 use crate::config::ops_command_risk_judge::{
-    blacklist_verdict, fallback_verdict, OpsCommandRiskJudge, OpsRiskVerdict,
+    blacklist_verdict, fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskVerdict,
 };
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
 use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL};
@@ -438,11 +438,42 @@ impl OpsSharedDeps {
                 return level;
             }
         }
+        self.global_confirm_level()
+    }
+
+    /// 读取全局确认执行等级（opsScriptConfirmLevel，默认 low）
+    fn global_confirm_level(&self) -> String {
         block_on_async(async {
             get_config_value(&self.system_config_mapper, "opsScriptConfirmLevel")
                 .await
                 .unwrap_or_else(|| "low".to_string())
         })
+    }
+
+    /// 判断工具是否需要人工确认（阈值确认 + 工具权限「每次询问」）。
+    ///
+    /// - **脚本执行工具（execCommand / runCommand）**（交互式 agent）：
+    ///   - 「每次询问」（ask）→ 按该工具的确认等级门槛判定：`风险 ≥ 确认等级` 才确认，以下自动执行；
+    ///   - 「直接执行」（run / 未配置）→ 自动执行，不确认（需要自动执行请直接选直接执行）；
+    ///   - 无人值守流程（agent-auto / agent-report）由调用方 [`should_reject_in_auto_flow`] 先行处理。
+    /// - **其他内部确认流工具 / 非交互流程**：保持「阈值确认 + 每次询问（或）」原语义
+    ///   （任意一者命中即确认一次，见 [`tool_ask_confirmed`] 注释）。
+    pub(crate) fn needs_confirm(&self, tool_name: &str, risk_level: &str) -> bool {
+        if tool_name == "execCommand" || tool_name == "runCommand" {
+            if self.current_operator() == "agent" {
+                // 交互式 agent：直接执行 → 自动执行；每次询问 → 按该工具确认等级门槛
+                if !self.tool_ask_confirmed(tool_name) {
+                    return false;
+                }
+                let level = self
+                    .read_tool_confirm_level(tool_name)
+                    .unwrap_or_else(|| self.global_confirm_level());
+                return needs_confirmation(risk_level, &level);
+            }
+        }
+        // 其他工具 / 非交互流程（agent-cron 等）：阈值确认 + 「每次询问」（或）
+        let confirm_level = self.get_confirm_level(tool_name);
+        needs_confirmation(risk_level, &confirm_level) || self.tool_ask_confirmed(tool_name)
     }
 
     /// 从 toolPermissions 中读取指定工具的 confirmLevel（仅脚本执行工具）。

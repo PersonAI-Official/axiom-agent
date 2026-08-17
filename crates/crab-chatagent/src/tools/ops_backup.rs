@@ -167,7 +167,7 @@ impl FunctionTool for RestoreRemoteBackupTool {
     }
 
     fn description(&self) -> &str {
-        "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆），经 4.5 人工确认流执行"
+        "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

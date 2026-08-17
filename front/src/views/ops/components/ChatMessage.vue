@@ -93,7 +93,8 @@ async function copyCmd() {
 }
 
 // ---- 命令卡片展开/折叠（与工具卡片合并展示） ----
-const commandExpanded = ref(false)
+// 确认执行卡片默认展开，便于用户直接看到命令内容与确认按钮
+const commandExpanded = ref(true)
 function toggleCommand() {
     commandExpanded.value = !commandExpanded.value
 }

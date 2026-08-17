@@ -140,7 +140,7 @@ impl ToolCategoryType {
     pub const OPS_EXEC: Self = Self {
         category_id: "exec",
         display_name: "远程执行",
-        description: "在目标服务器执行/停止 shell 命令并获取输出；所有命令经五级风险分级与人工确认流，全部写入审计（execCommand, getExecOutput, stopExec）",
+        description: "在目标服务器执行/停止 shell 命令并获取输出（execCommand, getExecOutput, stopExec）",
     };
 
     pub const OPS_FILE: Self = Self {
@@ -769,9 +769,9 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             tools: vec![
                 ToolMeta { name: "listServers", description: "查询服务器资产列表与实时状态（名称/地址/系统/标签/资源水位）；了解集群规模或按标签定位目标服务器时使用" },
                 ToolMeta { name: "getServer", description: "查询单台服务器详情（连接信息、最新指标、最近操作）" },
-                ToolMeta { name: "addServer", description: "新增服务器资产（写入后自动做 SSH 连接测试与系统识别）；确认执行类操作，需经用户人工确认" },
-                ToolMeta { name: "updateServer", description: "修改服务器资产信息（标签、位置、连接参数）；不影响主机本身；确认执行类操作，需经用户人工确认" },
-                ToolMeta { name: "removeServer", description: "删除服务器资产（同时清理其指标与告警数据，审计保留）；不可逆，执行前需向用户说明并经人工确认" },
+                ToolMeta { name: "addServer", description: "新增服务器资产（写入后自动做 SSH 连接测试与系统识别）" },
+                ToolMeta { name: "updateServer", description: "修改服务器资产信息（标签、位置、连接参数）；不影响主机本身" },
+                ToolMeta { name: "removeServer", description: "删除服务器资产（同时清理其指标与告警数据，审计保留）；不可逆" },
                 ToolMeta { name: "testConnection", description: "对指定服务器发起 SSH 连接测试，返回连通性、延迟与系统发行版" },
             ],
         },
@@ -783,15 +783,15 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "queryMetrics", description: "查询指定服务器的指标采样序列（CPU/内存/磁盘/网络/负载）" },
                 ToolMeta { name: "getClusterOverview", description: "获取集群总览（服务器总数、在线/告警/离线分布、平均资源水位、TOP 占用主机）；回答整体状况类问题时优先使用" },
                 ToolMeta { name: "listAlerts", description: "查询告警列表，默认仅未恢复告警" },
-                ToolMeta { name: "reportAlert", description: "巡检发现服务/主机异常时上报告警，自动触发原因排查；仅落库一行告警，直接执行无需人工确认" },
+                ToolMeta { name: "reportAlert", description: "巡检发现服务/主机异常时上报告警，自动触发原因排查；仅落库一行告警" },
             ],
         },
         ToolCategoryMeta {
             category_id: "exec",
             category_name: "远程执行",
-            description: "在目标服务器执行/停止 shell 命令并获取输出；所有命令经五级风险分级与人工确认流，全部写入审计（execCommand, getExecOutput, stopExec）",
+            description: "在目标服务器执行/停止 shell 命令并获取输出（execCommand, getExecOutput, stopExec）",
             tools: vec![
-                ToolMeta { name: "execCommand", description: "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。每条命令执行前必经 low 档模型生成命令解释与五级危险等级并展示在命令审查卡：非常危险直接拦截；其余所有等级（含无风险）一律经用户人工确认后才执行，等级与解释仅供确认决策参考。执行超过约 2 分钟转入后台并返回 executorId" },
+                ToolMeta { name: "execCommand", description: "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。执行超过约 2 分钟转入后台并返回 executorId" },
                 ToolMeta { name: "getExecOutput", description: "获取后台执行中/已完成命令的输出（对标本地 getCurrentConsoleOutput）" },
                 ToolMeta { name: "stopExec", description: "停止指定后台执行中的命令（远程发送 SIGTERM）" },
             ],
@@ -806,9 +806,9 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "listRemoteDir", description: "列出远程目录内容（名称/类型/大小/修改时间）" },
                 ToolMeta { name: "findRemoteFiles", description: "在远程目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表" },
                 ToolMeta { name: "grepRemoteFile", description: "在远程文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式" },
-                ToolMeta { name: "writeRemoteFile", description: "写入远程文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区（4.6），备份失败中止写入；经 4.5 人工确认流执行" },
-                ToolMeta { name: "deleteRemoteFile", description: "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区（4.6），备份失败中止删除；经 4.5 人工确认流执行" },
-                ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区（4.6），经 4.5 人工确认流执行" },
+                ToolMeta { name: "writeRemoteFile", description: "写入远程文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入" },
+                ToolMeta { name: "deleteRemoteFile", description: "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除" },
+                ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区" },
             ],
         },
         ToolCategoryMeta {
@@ -818,7 +818,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             tools: vec![
                 ToolMeta { name: "listRemoteBackups", description: "查询远程文件备份历史（变更类型/时间/累计修改次数）；回答「这个文件之前改过吗、改过几次」类问题时使用" },
                 ToolMeta { name: "getRemoteBackupContent", description: "读取指定备份版本的内容（old = 变更前，new = 变更后；超过 200 行截断）" },
-                ToolMeta { name: "restoreRemoteBackup", description: "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆），经 4.5 人工确认流执行" },
+                ToolMeta { name: "restoreRemoteBackup", description: "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆）" },
             ],
         },
         ToolCategoryMeta {

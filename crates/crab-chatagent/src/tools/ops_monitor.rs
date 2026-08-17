@@ -198,7 +198,7 @@ impl FunctionTool for ReportAlertTool {
     }
 
     fn description(&self) -> &str {
-        "巡检发现服务/主机异常时上报告警，自动触发原因排查；仅落库一行告警，无需人工确认"
+        "巡检发现服务/主机异常时上报告警，自动触发原因排查；仅落库一行告警"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

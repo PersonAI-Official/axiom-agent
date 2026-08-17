@@ -338,8 +338,12 @@ export interface BuiltinScheduleConfig {
   alertAutoHandle: boolean
   /** 远程脚本执行确认等级（execCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
   scriptConfirmLevelExec: string
+  /** 远程脚本执行权限（ask=每次询问按等级门槛 / run=直接执行自动） */
+  scriptConfirmPermissionExec: string
   /** 本地脚本执行确认等级（runCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
   scriptConfirmLevelLocal: string
+  /** 本地脚本执行权限（ask=每次询问按等级门槛 / run=直接执行自动） */
+  scriptConfirmPermissionLocal: string
   /** CPU 告警阈值（%），opsAlertCpuThreshold */
   alertCpuThreshold: number
   /** 内存告警阈值（%），opsAlertMemoryThreshold */

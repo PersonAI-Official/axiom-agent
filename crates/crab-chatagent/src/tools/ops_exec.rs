@@ -40,7 +40,7 @@ impl FunctionTool for ExecCommandTool {
     }
 
     fn description(&self) -> &str {
-        "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。每条命令执行前必经 low 档模型生成命令解释与五级危险等级并展示在命令审查卡：非常危险直接拦截；其余所有等级（含无风险）一律经用户人工确认后才执行，等级与解释仅供确认决策参考。执行超过约 2 分钟转入后台并返回 executorId"
+        "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。执行超过约 2 分钟转入后台并返回 executorId"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

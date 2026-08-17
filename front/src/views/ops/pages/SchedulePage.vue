@@ -433,7 +433,9 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
     analyzeConcurrency: 2,
     alertAutoHandle: true,
     scriptConfirmLevelExec: 'low',
+    scriptConfirmPermissionExec: 'run',
     scriptConfirmLevelLocal: 'low',
+    scriptConfirmPermissionLocal: 'run',
     alertCpuThreshold: 90,
     alertMemoryThreshold: 85,
     alertDiskThreshold: 85,
@@ -460,11 +462,14 @@ const confirmLevelTextOf = (level: string): string => {
         return `确认阈值 ${level}`
     }
 }
-// 本地（runCommand）/ 远程（execCommand）脚本执行工具各自的确认执行等级
+// 本地（runCommand）/ 远程（execCommand）脚本执行工具的确认执行等级：
+// 「每次询问」按等级门槛展示；「直接执行」= 自动执行（不确认）
 const confirmLevelText = computed(() => {
-    const exec = builtinConfig.value.scriptConfirmLevelExec
-    const local = builtinConfig.value.scriptConfirmLevelLocal
-    return `远程脚本执行（execCommand）：${confirmLevelTextOf(exec)}；本地脚本执行（runCommand）：${confirmLevelTextOf(local)}`
+    const describe = (perm: string, level: string) =>
+        perm === 'ask' ? `每次询问 · ${confirmLevelTextOf(level)}` : '直接执行 · 自动执行（不确认）'
+    const exec = builtinConfig.value.scriptConfirmPermissionExec
+    const local = builtinConfig.value.scriptConfirmPermissionLocal
+    return `远程脚本执行（execCommand）：${describe(exec, builtinConfig.value.scriptConfirmLevelExec)}；本地脚本执行（runCommand）：${describe(local, builtinConfig.value.scriptConfirmLevelLocal)}`
 })
 
 async function loadBuiltinConfig() {
@@ -489,13 +494,16 @@ async function loadBuiltinConfig() {
     } catch {
         toolPerms = {}
     }
-    const toolConfirmLevel = (name: string): string => {
+    const toolConfirmInfo = (name: string): { permission: string; level: string } => {
         const v = toolPerms[name]
         if (v && typeof v === 'object' && v.permission === 'ask' && toolLevels.includes(v.confirmLevel)) {
-            return v.confirmLevel
+            return { permission: 'ask', level: v.confirmLevel }
         }
-        return fallbackLevel
+        // 未配置 / 直接执行 → 自动执行（等级字段保留兜底值仅作展示参考）
+        return { permission: 'run', level: fallbackLevel }
     }
+    const execInfo = toolConfirmInfo('execCommand')
+    const localInfo = toolConfirmInfo('runCommand')
     builtinConfig.value = {
         collectSec: numVal('opsCollectIntervalSec', 60),
         aggregateHourlySec: numVal('opsAggregateHourlyIntervalSec', 3600),
@@ -507,8 +515,10 @@ async function loadBuiltinConfig() {
         analyzeDebounceMin: numVal('opsAnalyzeDebounceMin', 30),
         analyzeConcurrency: numVal('opsAnalyzeConcurrency', 2),
         alertAutoHandle: map['opsAlertAutoHandle'] !== 'false',
-        scriptConfirmLevelExec: toolConfirmLevel('execCommand'),
-        scriptConfirmLevelLocal: toolConfirmLevel('runCommand'),
+        scriptConfirmLevelExec: execInfo.level,
+        scriptConfirmPermissionExec: execInfo.permission,
+        scriptConfirmLevelLocal: localInfo.level,
+        scriptConfirmPermissionLocal: localInfo.permission,
         alertCpuThreshold: numVal('opsAlertCpuThreshold', 90),
         alertMemoryThreshold: numVal('opsAlertMemoryThreshold', 85),
         alertDiskThreshold: numVal('opsAlertDiskThreshold', 85),

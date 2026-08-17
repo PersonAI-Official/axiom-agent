@@ -893,6 +893,119 @@ async fn local_mutation_ask_triggers_confirmation_when_confirm_level_auto() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+// ─── 脚本执行工具确认等级门槛（直接执行=自动 / 每次询问=按等级） ─────
+
+/// 脚本执行工具「每次询问 + 确认等级」按等级门槛生效：
+/// ask+medium 时，低危（low < medium）自动执行，中危及以上才确认
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_exec_ask_threshold_gates_confirmation() {
+    let dir = std::env::temp_dir().join(format!("ops-scriptexec-{}", uuid::Uuid::new_v4()));
+    let (events, sink) = event_recorder();
+    let (deps, _, _) = test_deps(&dir, &dir, Some(sink)).await;
+
+    // 每次询问 + 确认等级 medium（复合格式）
+    deps.system_config_mapper
+        .insert(&crab_storage::SystemConfigPo {
+            id: "s1".to_string(),
+            config_key: "toolPermissions".to_string(),
+            config_value: Some(r#"{"runCommand":{"permission":"ask","confirmLevel":"medium"}}"#.to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+
+    // 低危（low < medium）→ 自动执行，不确认
+    let executed_low = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let executed_low2 = executed_low.clone();
+    let res = confirmed_local_mutation(
+        &deps,
+        "runCommand echo hi",
+        "执行本地命令",
+        &local_verdict("low"),
+        move || {
+            executed_low2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        },
+        "runCommand",
+    );
+    assert!(res.is_ok());
+    assert!(executed_low.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_PENDING));
+
+    // 高危（high >= medium）→ 需人工确认，确认前不执行
+    let executed_high = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deps2 = deps.clone();
+    let executed_high2 = executed_high.clone();
+    let handle = tokio::spawn(async move {
+        confirmed_local_mutation(
+            &deps2,
+            "runCommand rm -rf /tmp/x",
+            "执行本地命令",
+            &local_verdict("high"),
+            move || {
+                executed_high2.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+            "runCommand",
+        )
+    });
+
+    let payload = wait_pending_payload(&events).await;
+    assert_eq!(payload["command"], "runCommand rm -rf /tmp/x");
+    assert_eq!(payload["risk"], "high");
+    let message_id = payload["messageId"].as_str().unwrap().to_string();
+    assert!(!executed_high.load(std::sync::atomic::Ordering::SeqCst));
+
+    assert!(deps.confirm_manager.resolve(&message_id, true, None));
+    let res = handle.await.unwrap();
+    assert!(res.is_ok());
+    assert!(executed_high.load(std::sync::atomic::Ordering::SeqCst));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 脚本执行工具「直接执行」→ 自动执行，不确认（即使 critical 也不确认）
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_exec_run_direct_auto_executes() {
+    let dir = std::env::temp_dir().join(format!("ops-scriptexec-{}", uuid::Uuid::new_v4()));
+    let (events, sink) = event_recorder();
+    let (deps, _, _) = test_deps(&dir, &dir, Some(sink)).await;
+
+    // 直接执行（run）：任何风险等级均自动执行，不确认
+    deps.system_config_mapper
+        .insert(&crab_storage::SystemConfigPo {
+            id: "s1".to_string(),
+            config_key: "toolPermissions".to_string(),
+            config_value: Some(r#"{"runCommand":"run"}"#.to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+
+    let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let executed2 = executed.clone();
+    let res = confirmed_local_mutation(
+        &deps,
+        "runCommand rm -rf /tmp/x",
+        "执行本地命令",
+        &local_verdict("critical"),
+        move || {
+            executed2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        },
+        "runCommand",
+    );
+    assert!(res.is_ok());
+    assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_PENDING));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // ─── 会话绑定白名单：server / monitor / file 查询类工具 ────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

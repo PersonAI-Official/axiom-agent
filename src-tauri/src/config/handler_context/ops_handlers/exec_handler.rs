@@ -16,8 +16,7 @@ use super::shared::{
     OPS_EVENT_FINISHED,
 };
 use super::utils::{
-    command_event_payload, exec_strategy, needs_confirmation, truncate_chars, truncate_output,
-    OpsRiskVerdict,
+    command_event_payload, exec_strategy, truncate_chars, truncate_output, OpsRiskVerdict,
 };
 use crate::config::ops_confirm::ConfirmOutcome;
 
@@ -224,10 +223,8 @@ impl OpsExecHandler for TauriOpsExecHandler {
             _ => self.deps.judge_risk(&request.command, &request.intent),
         };
 
-        // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认；
-        // 用户对 execCommand 配置「每次询问」时也需确认一次（与阈值是「或」关系，
-        // 引擎层已强制 Run，不再额外询问，见 stream_chat::read_tool_permissions）
-        let confirm_level = self.deps.get_confirm_level("execCommand");
+        // 判断是否需要人工确认：execCommand 交互式会话中「每次询问」按该工具的确认等级门槛
+        // 判定（直接执行 → 自动执行；风险 ≥ 确认等级才确认），无人值守流程由下方拒绝逻辑接管
         let mut confirmed_by = "auto".to_string();
 
         // 告警分析处理流程（agent-auto / agent-report）无人工参与：高危命令直接拒绝，
@@ -267,7 +264,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
             });
         }
 
-        if needs_confirmation(&verdict.level, &confirm_level) || self.deps.tool_ask_confirmed("execCommand") {
+        if self.deps.needs_confirm("execCommand", &verdict.level) {
             // 需要确认：推送「待确认」事件，等待人工确认
             let message_id = uuid::Uuid::new_v4().to_string();
             let payload = json!({

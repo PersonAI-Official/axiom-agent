@@ -351,7 +351,7 @@ impl FunctionTool for WriteRemoteFileTool {
     }
 
     fn description(&self) -> &str {
-        "写入远程文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区（4.6），备份失败中止写入；经 4.5 人工确认流执行"
+        "写入远程文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -426,7 +426,7 @@ impl FunctionTool for DeleteRemoteFileTool {
     }
 
     fn description(&self) -> &str {
-        "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区（4.6），备份失败中止删除；经 4.5 人工确认流执行"
+        "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -491,7 +491,7 @@ impl FunctionTool for RegexReplaceRemoteFileTool {
     }
 
     fn description(&self) -> &str {
-        "按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/$2 或 ${name} 引用捕获组）；替换前自动备份原文件到本地备份区（4.6），经 4.5 人工确认流执行"
+        "按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/$2 或 ${name} 引用捕获组）；替换前自动备份原文件到本地备份区"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

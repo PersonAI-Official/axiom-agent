@@ -708,9 +708,10 @@ pub async fn read_tool_permissions(
         .or_insert(ToolPermissionType::Run);
 
     // 内部自带确认流的工具（脚本执行 / 远程文件变更 / 备份恢复 / 本地文件变更）：
-    // 确认统一由 ops 阈值流（opsScriptConfirmLevel）承担，引擎层不再按用户权限做「每次询问」，
-    // 避免「权限询问 + 阈值确认」双重确认。用户配置的「每次询问」由 ops 确认流以「或」关系吸收
-    // （见 OpsSharedDeps::tool_ask_confirmed），保证两个确认逻辑任一命中只确认一次。
+    // 引擎层不做「每次询问」（避免双重确认），确认统一由 ops 确认流承担：
+    // - 脚本执行工具（execCommand / runCommand）：「每次询问」按该工具的确认等级门槛判定
+    //   （风险 ≥ 确认等级才确认，以下自动执行；「直接执行」= 自动执行），见 OpsSharedDeps::needs_confirm；
+    // - 其他内部工具：用户配置的「每次询问」由 ops 确认流以「或」关系吸收（见 tool_ask_confirmed）。
     for name in INTERNAL_CONFIRM_TOOLS {
         map.insert(name.to_string(), ToolPermissionType::Run);
     }

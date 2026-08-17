@@ -170,7 +170,7 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
         <div class="panel-header">
             <div>
                 <div class="section-title">工具权限</div>
-                <div class="hint">配置每个工具的执行权限。直接执行表示无需确认即可调用，每次询问表示调用前需用户确认，无权限表示禁止调用。</div>
+                <div class="hint">配置每个工具的执行权限。直接执行表示无需确认即可调用（自动执行）；每次询问表示调用前需人工确认（脚本执行工具可再选确认等级，达到该等级才确认）；无权限表示禁止调用。</div>
             </div>
             <div class="panel-actions">
                 <el-button :disabled="loading || saving || !categories.length" @click="expandAll">全部展开</el-button>

@@ -19,7 +19,7 @@ use crate::config::file_backup::FileBackupManager;
 use crate::config::ops_confirm::ConfirmOutcome;
 
 // Re-export so that `pub use utils::*;` in mod.rs makes these accessible
-pub use crate::config::ops_command_risk_judge::{needs_confirmation, OpsRiskVerdict};
+pub use crate::config::ops_command_risk_judge::OpsRiskVerdict;
 use crate::config::ssh_connection_pool::TestConnectionResult;
 
 /// 本地操作在审计/确认事件中的虚拟服务器标识与名称
@@ -319,10 +319,9 @@ pub fn confirmed_remote_mutation(
         return Err(reason);
     }
 
-    // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认；
-    // 用户对当前工具配置「每次询问」时也需确认一次（与阈值是「或」关系，引擎层已强制 Run 不再额外询问）
-    let confirm_level = deps.get_confirm_level(tool_name);
-    if !(needs_confirmation(&verdict.level, &confirm_level) || deps.tool_ask_confirmed(tool_name)) {
+    // 判断是否需要人工确认：脚本执行工具按确认等级门槛（直接执行=自动 / 每次询问=按等级），
+    // 其他内部确认流工具为「阈值确认 + 每次询问（或）」
+    if !deps.needs_confirm(tool_name, &verdict.level) {
         return exec_remote_and_audit(
             deps,
             po,
@@ -464,10 +463,9 @@ where
         return Err(reason);
     }
 
-    // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认；
-    // 用户对当前工具配置「每次询问」时也需确认一次（与阈值是「或」关系，引擎层已强制 Run 不再额外询问）
-    let confirm_level = deps.get_confirm_level(tool_name);
-    if !(needs_confirmation(&verdict.level, &confirm_level) || deps.tool_ask_confirmed(tool_name)) {
+    // 判断是否需要人工确认：脚本执行工具按确认等级门槛（直接执行=自动 / 每次询问=按等级），
+    // 其他内部确认流工具为「阈值确认 + 每次询问（或）」
+    if !deps.needs_confirm(tool_name, &verdict.level) {
         return exec_local_and_audit(deps, tool_command, intent, verdict, execute, Some("auto"));
     }
 
