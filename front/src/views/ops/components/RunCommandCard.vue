@@ -1,14 +1,34 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
-import { Terminal, Loader2, Copy, Check, ShieldCheck } from 'lucide-vue-next'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Terminal, Loader2, Copy, Check, ShieldCheck, ChevronRight } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import { riskMeta, type OpsTone } from '../meta'
-import type { RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
+import type {
+    ChatCommand,
+    ChatResult,
+    ExecStatus,
+    RiskLevel,
+    ToolCallInfo,
+    ToolCallStatus,
+} from '../types'
 import opsApi from '@/api/moudels/ops'
 
 const props = defineProps<{
   tool: ToolCallInfo
+  /** 合并展示的 ops 确认流信息（execCommand/runCommand 的确认卡，原 message.command） */
+  command?: ChatCommand
+  /** 待确认（message 级，等待用户确认执行） */
+  pending?: boolean
+  /** 已确认（message 级，用户已确认，命令执行中） */
+  confirmed?: boolean
+  /** 确认流结果（取消/完成；execCommand 后台完成时携带最终输出） */
+  result?: ChatResult
+}>()
+
+const emit = defineEmits<{
+  confirm: [messageId: string]
+  cancel: [messageId: string, reason?: string]
 }>()
 
 // ---- 轮询覆盖状态（detached_running 轮询到非 RUNNING 后置完成，不回写 store） ----
@@ -18,19 +38,82 @@ const localConsoleText = ref('')
 const exitCode = ref<number | undefined>(undefined)
 
 const effectiveStatus = computed<ToolCallStatus>(() => localStatus.value || props.tool.status)
-const isRunning = computed(
-    () => effectiveStatus.value === 'running' || effectiveStatus.value === 'detached_running'
-)
-const canPoll = computed(() => Boolean(props.tool.executorId))
 
 // execCommand（远程执行）与 runCommand（本地脚本执行）共用本卡片，仅标题区分
 const isRemote = computed(() => props.tool.name === 'execCommand')
+
+// ---- 合并确认卡状态：待确认 / 已取消（取消与完成结果优先于工具 END 状态） ----
+const awaitingConfirm = computed(
+    () => !!props.command?.messageId && !!props.pending && !props.confirmed
+)
+const cancelled = computed(() => props.result?.status === 'cancelled')
 
 const statusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> = {
     running: { label: '运行中', tone: 'info' },
     detached_running: { label: '后台运行', tone: 'warn' },
     success: { label: '已完成', tone: 'ok' },
     failed: { label: '失败', tone: 'danger' },
+}
+
+/** 确认流结果状态元数据（execCommand 取消/完成/失败覆盖工具 END 状态展示） */
+const execResultMeta: Record<ExecStatus, { label: string; tone: OpsTone }> = {
+    success: { label: '已完成', tone: 'ok' },
+    failed: { label: '失败', tone: 'danger' },
+    blocked: { label: '已拦截', tone: 'danger' },
+    cancelled: { label: '已取消', tone: 'danger' },
+    pending: { label: '执行中', tone: 'info' },
+}
+
+const statusLabel = computed(() => {
+    if (awaitingConfirm.value) return '待确认'
+    if (props.result) return execResultMeta[props.result.status].label
+    return statusMeta[effectiveStatus.value].label
+})
+const statusTone = computed<OpsTone>(() => {
+    if (awaitingConfirm.value) return 'warn'
+    if (props.result) return execResultMeta[props.result.status].tone
+    return statusMeta[effectiveStatus.value].tone
+})
+const isRunning = computed(
+    () =>
+        !awaitingConfirm.value &&
+        (effectiveStatus.value === 'running' || effectiveStatus.value === 'detached_running')
+)
+const canPoll = computed(() => Boolean(props.tool.executorId))
+
+// 确认卡风险信息（pending payload 携带的五级风险说明/影响）
+const confirmRisk = computed(() => (props.command ? riskMeta[props.command.risk] : null))
+
+function onConfirm() {
+    const id = props.command?.messageId
+    if (id) emit('confirm', id)
+}
+
+async function onCancel() {
+    const id = props.command?.messageId
+    if (!id) return
+    try {
+        const r = await ElMessageBox.prompt(
+            '选填：请输入取消原因（不填则默认「用户取消执行」）',
+            '取消执行确认',
+            {
+                confirmButtonText: '确认取消',
+                cancelButtonText: '不填写，直接取消',
+                distinguishCancelAndClose: true,
+                inputType: 'textarea',
+                inputPlaceholder: '例如：参数有误、时机不对…（可不填）',
+                inputValidator: () => true,
+            }
+        )
+        const reason = (r.value ?? '').trim()
+        emit('cancel', id, reason || undefined)
+    } catch (action) {
+        if (action === 'cancel') {
+            // 用户点击「不填写，直接取消」
+            emit('cancel', id, undefined)
+        }
+        // action === 'close'（X / ESC）：用户放弃取消，不 emit
+    }
 }
 
 // ---- 参数解析（TOOL_CALL_START.toolArgs，可能是对象或 JSON 字符串） ----
@@ -92,9 +175,14 @@ const resultText = computed(() => {
     }
     return r
 })
-const consoleText = computed(
-    () => localConsoleText.value || props.tool.stream || resultText.value || ''
-)
+// 控制台输出优先级：确认流最终结果（ops_command_finished，execCommand 同步/后台完成） >
+// 取消原因 > 轮询覆盖 > 流式输出 > END result
+const consoleText = computed(() => {
+    if (cancelled.value) return props.result?.output || '命令未执行（用户取消）'
+    const finalOutput = props.result?.output
+    if (finalOutput) return finalOutput
+    return localConsoleText.value || props.tool.stream || resultText.value || ''
+})
 
 // ---- 周期轮询（detached_running 且拿到执行 ID 后每 2s 拉一次） ----
 const POLL_INTERVAL = 2000
@@ -252,7 +340,7 @@ async function copyCommand() {
 </script>
 
 <template>
-  <div class="run-cmd-card" :class="`run-cmd-card--${statusMeta[effectiveStatus].tone}`">
+  <div class="run-cmd-card" :class="`run-cmd-card--${statusTone}`">
     <!-- 头部：图标 + 标题 + 异步/风险标签 + 状态 + 耗时 -->
     <div class="rcm-head">
       <Terminal :size="12" class="ops-tone-accent" />
@@ -262,12 +350,12 @@ async function copyCommand() {
       <span
         class="ops-dot"
         :class="[
-          `ops-dot--${statusMeta[effectiveStatus].tone}`,
+          `ops-dot--${statusTone}`,
           { 'ops-animate-breathe': isRunning },
         ]"
       />
-      <span class="ops-mono-tag" :class="`ops-tone-${statusMeta[effectiveStatus].tone}`">
-        {{ statusMeta[effectiveStatus].label }}
+      <span class="ops-mono-tag" :class="`ops-tone-${statusTone}`">
+        {{ statusLabel }}
       </span>
       <span class="ops-mono rcm-duration">{{ durationText }}</span>
     </div>
@@ -284,6 +372,33 @@ async function copyCommand() {
       <ShieldCheck :size="12" />
       <span>{{ riskDesc }}</span>
     </div>
+
+    <!-- 待确认：合并原命令审查卡（风险说明/影响/目标 + 确认与取消按钮） -->
+    <template v-if="awaitingConfirm">
+      <div class="rcm-confirm-hint">
+        <ShieldCheck :size="12" />
+        <span>该命令需要人工确认后才会执行</span>
+      </div>
+      <div
+        v-if="command?.explanation"
+        class="rcm-risk-desc"
+        :class="confirmRisk ? `rcm-risk-desc--${confirmRisk.tone}` : ''"
+      >
+        <ShieldCheck :size="12" />
+        <span>{{ command.explanation }}</span>
+      </div>
+      <div v-if="command?.impact" class="rcm-impact">
+        <ChevronRight :size="12" />
+        <span>{{ command.impact }}</span>
+      </div>
+      <div v-if="command?.serverNames?.length" class="ops-mono rcm-meta">
+        <span>目标：{{ command.serverNames.join('、') }}</span>
+      </div>
+      <div class="rcm-confirm-actions">
+        <button class="confirm-btn" type="button" @click="onConfirm">确认执行</button>
+        <button class="cancel-btn" type="button" @click="onCancel">取消</button>
+      </div>
+    </template>
 
     <!-- 后台运行提示 -->
     <div v-if="effectiveStatus === 'detached_running'" class="rcm-detached-hint">
@@ -437,6 +552,68 @@ async function copyCommand() {
   padding: 6px 10px;
   font-size: 12px;
   color: var(--app-warning);
+}
+
+.rcm-confirm-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-warning-rgb), 0.35);
+  background: rgba(var(--app-warning-rgb), 0.08);
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--app-warning);
+}
+
+.rcm-impact {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-danger-rgb), 0.3);
+  background: rgba(var(--app-danger-rgb), 0.06);
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-warning);
+}
+
+.rcm-confirm-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.confirm-btn {
+  border: 1px solid var(--app-accent);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-accent);
+  padding: 4px 12px;
+  font-family: var(--app-code-font-family);
+  font-size: 12px;
+  color: var(--app-white);
+  cursor: pointer;
+
+  &:hover {
+    opacity: 0.88;
+  }
+}
+
+.cancel-btn {
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  padding: 4px 12px;
+  font-family: var(--app-code-font-family);
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
 }
 
 .rcm-section {

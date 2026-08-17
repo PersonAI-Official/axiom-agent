@@ -39,6 +39,15 @@ const isUser = computed(() => props.message.role === 'user')
 const risk = computed(() => (props.message.command ? riskMeta[props.message.command.risk] : null))
 const result = computed(() => props.message.result)
 
+// execCommand/runCommand 工具卡片：确认卡/结果卡已合并进执行卡片（RunCommandCard），
+// 同一消息存在脚本工具卡时不再单独渲染确认卡/结果卡/执行中提示行，避免重复展示
+const scriptToolCalls = computed(
+    () =>
+        !!props.message.toolCalls?.some(
+            (t) => t.name === 'runCommand' || t.name === 'execCommand'
+        )
+)
+
 // 待确认：pending 且未确认、无结果（blocked/cancelled 均已填 result，只显示徽标）
 const awaitingConfirm = computed(
     () =>
@@ -378,8 +387,12 @@ async function onRejectTool(tool: ToolCallInfo) {
 
       <!-- 工具调用卡 + 命令审查卡（合并展示，防止内容重复） -->
       <div v-if="message.toolCalls?.length || message.command" class="tool-calls">
-        <!-- 命令卡片（以工具卡片形式展示，与工具执行卡片合并） -->
-        <div v-if="message.command" class="tool-card" :class="{ 'tool-card--running': awaitingConfirm }">
+        <!-- 命令卡片（以工具卡片形式展示，与工具执行卡片合并；脚本工具卡已并入 RunCommandCard 时不重复渲染） -->
+        <div
+          v-if="message.command && !scriptToolCalls"
+          class="tool-card"
+          :class="{ 'tool-card--running': awaitingConfirm }"
+        >
           <button class="tool-head" type="button" @click="toggleCommand">
             <component
               :is="commandExpanded ? ChevronDown : ChevronRight"
@@ -586,8 +599,17 @@ async function onRejectTool(tool: ToolCallInfo) {
             </div>
           </div>
         </div>
-        <!-- runCommand / execCommand 专用执行卡片（风险标签/脚本说明/控制台输出/后台轮询与停止） -->
-        <RunCommandCard v-else-if="tool.name === 'runCommand' || tool.name === 'execCommand'" :tool="tool" />
+        <!-- runCommand / execCommand 专用执行卡片（合并确认卡：待确认/风险说明/确认与取消按钮；风险标签/控制台输出/后台轮询与停止） -->
+        <RunCommandCard
+          v-else-if="tool.name === 'runCommand' || tool.name === 'execCommand'"
+          :tool="tool"
+          :command="message.command"
+          :pending="message.pending"
+          :confirmed="message.confirmed"
+          :result="message.result"
+          @confirm="onConfirm"
+          @cancel="onCancel"
+        />
         <!-- 通用工具调用卡片 -->
         <div
           v-else
@@ -650,8 +672,8 @@ async function onRejectTool(tool: ToolCallInfo) {
         </template>
       </div>
 
-      <!-- 执行结果 -->
-      <div v-if="result" class="result-card">
+      <!-- 执行结果（脚本工具卡的确认流结果已由 RunCommandCard 展示，不重复渲染） -->
+      <div v-if="result && !scriptToolCalls" class="result-card">
         <div class="result-head">
           <div class="result-head-left">
             <span class="ops-dot" :class="[`ops-dot--${execMeta[result.status].tone}`, { 'ops-animate-breathe': result.status === 'pending' }]" />
@@ -665,8 +687,8 @@ async function onRejectTool(tool: ToolCallInfo) {
         <pre class="ops-mono result-output">{{ result.output }}</pre>
       </div>
 
-      <!-- 执行中（已确认，等待执行结果） -->
-      <div v-if="message.pending && message.confirmed" class="pending-line">
+      <!-- 执行中（已确认，等待执行结果；脚本工具卡的状态已由 RunCommandCard 展示） -->
+      <div v-if="message.pending && message.confirmed && !scriptToolCalls" class="pending-line">
         <Loader2 :size="13" class="ops-animate-spin" />
         正在执行命令…
       </div>

@@ -236,7 +236,6 @@ export function useG6ForceLayout(options: {
         resolveThemeColors()
         const { width, height } = viewportSize()
         g = new Graph(buildOptions(width, height, { nodes: [], edges: [] }))
-        ;(window as any).__kgGraph = g // 临时调试：验证节点状态同步后移除
         bindEvents()
         if (graph.value.nodes.length) void syncGraphData('fit')
         ro = new ResizeObserver(() => {

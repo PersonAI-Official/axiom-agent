@@ -1,7 +1,7 @@
 import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
 import type { AguiPayload } from './types'
 import { applySubAgentEvent } from './sub_agent'
-import { captureTokenUsage } from './events'
+import { captureTokenUsage, findScriptCommandHost } from './events'
 import { formatToolArgs, mapExecStatus, parseAskUserResult, parseExecutorId, detectDetachedRunning, uid } from './types'
 
 /**
@@ -298,7 +298,11 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
         case 'ops_command_pending': {
             const messageId = strVal(p.messageId)
             if (!messageId) break
-            let msg = commandByMsgId.get(messageId)
+            // execCommand/runCommand：确认卡合并到承载对应工具卡片的宿主消息（与 live 路径一致），
+            // 避免回放时确认卡与执行卡重复出现
+            let msg =
+                findScriptCommandHost(messages, strVal(p.command)) ??
+                commandByMsgId.get(messageId)
             if (!msg) {
                 msg = {
                     id: messageId,
@@ -309,8 +313,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
                     ts: tsOf(p),
                 }
                 messages.push(msg)
-                commandByMsgId.set(messageId, msg)
             }
+            commandByMsgId.set(messageId, msg)
             msg.command = {
                 text: strVal(p.command),
                 risk: strVal(p.risk) as RiskLevel,
