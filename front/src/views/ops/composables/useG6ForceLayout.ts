@@ -162,10 +162,6 @@ export function useG6ForceLayout(options: {
         selectedId.value = nodeId
     }
 
-    // TEMP-VERIFY
-    ;(window as any).__kgSetSelected = setSelected
-    ;(window as any).__kgGetGraph = () => g
-
     // selectedId 可能被外部（GraphPage 详情面板）直接赋值，统一在这里同步高亮/变暗状态
     watch(selectedId, () => syncStates())
 
