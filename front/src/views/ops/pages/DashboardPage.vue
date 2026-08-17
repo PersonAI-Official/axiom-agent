@@ -381,6 +381,7 @@ const diskWriteAreaPath = computed(() => buildAreaPath(stackedData.value, 'diskW
 const hoverIndex = ref<number | null>(null)
 const tooltipLeft = ref(0)
 const chartRef = ref<HTMLElement | null>(null)
+const tooltipRef = ref<HTMLElement | null>(null)
 
 function onChartMove(e: MouseEvent) {
     const el = chartRef.value
@@ -390,7 +391,12 @@ function onChartMove(e: MouseEvent) {
     if (!count) return
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
     hoverIndex.value = Math.round(ratio * (count - 1))
-    tooltipLeft.value = (hoverIndex.value / Math.max(1, count - 1)) * rect.width
+    let left = (hoverIndex.value / Math.max(1, count - 1)) * rect.width
+    // 提示框为居中定位（translateX(-50%)），钳制其不超出图表区域，
+    // 避免 hover 最右侧时提示框溢出被弹窗裁切
+    const half = (tooltipRef.value?.offsetWidth || 140) / 2
+    left = Math.max(half, Math.min(rect.width - half, left))
+    tooltipLeft.value = left
 }
 
 function onChartLeave() {
@@ -726,6 +732,7 @@ function gotoFindings() {
           </svg>
           <div
             v-if="hoverData"
+            ref="tooltipRef"
             class="chart-tooltip ops-card"
             :style="{ left: tooltipLeft + 'px' }"
           >
