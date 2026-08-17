@@ -27,8 +27,8 @@ pub const TYPE_ALERT: &str = "alert";
 pub const QUEST_TYPE_ALERT_ANALYSIS: &str = "告警分析处理";
 
 /// 允许自动修复的场景说明默认值
-/// （已废弃：报表引擎不再驱动智能体处理会话；仅为 system_config 种子/增量迁移保留，
-/// 与 init.sql 种子、lib.rs 增量迁移、前端表单默认值保持一致）
+/// （系统配置 opsAlertAutoFixScope 为空时的运行时回退默认值，与 init.sql 种子保持一致；
+/// 由 OpsAlertAnalyzer 注入排查处理提示词）
 pub(crate) const DEFAULT_AUTO_FIX_SCOPE: &str = "以下是可以自动修复的场景：\n\
      磁盘空间不足：自动清理过期日志、临时文件或回收站。\n\
      CPU/内存资源耗尽：自动重启“僵尸”进程，或对异常占用资源的进程进行隔离与限制。\n\
