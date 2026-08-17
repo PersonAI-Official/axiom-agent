@@ -1330,6 +1330,8 @@ thead th.col-server {
   color: var(--app-text-soft);
   white-space: pre-wrap;
   word-break: break-all;
+  max-height: 300px;
+  overflow-y: auto;
 }
 
 .alert-detail-analysis {

@@ -526,10 +526,12 @@ function gotoReport() {
   border-left: 2px solid var(--app-line-dark);
   padding-left: 8px;
   font-size: 12px;
-  line-height: 1.7;
+  line-height: 1.6;
   color: var(--app-text);
   white-space: pre-wrap;
   word-break: break-all;
+  max-height: 300px;
+  overflow-y: auto;
 }
 
 .detail-analysis {

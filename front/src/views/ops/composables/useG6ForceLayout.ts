@@ -98,6 +98,9 @@ export function useG6ForceLayout(options: {
                         fill: bg,
                         stroke: border,
                         lineWidth: 1,
+                        // 基础显式定义 opacity：G6 清除 dim 状态时才能把透明度还原为 1
+                        //（否则状态合并会沿用上次 dim 留下的 0.32，导致整图变灰）
+                        opacity: 1,
                         iconSrc: lucideIconDataUri(v.icon, iconColor, 15),
                         iconWidth: 15,
                         iconHeight: 15,
@@ -158,6 +161,10 @@ export function useG6ForceLayout(options: {
     function setSelected(nodeId: string | null) {
         selectedId.value = nodeId
     }
+
+    // TEMP-VERIFY
+    ;(window as any).__kgSetSelected = setSelected
+    ;(window as any).__kgGetGraph = () => g
 
     // selectedId 可能被外部（GraphPage 详情面板）直接赋值，统一在这里同步高亮/变暗状态
     watch(selectedId, () => syncStates())
