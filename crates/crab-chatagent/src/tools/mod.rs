@@ -88,8 +88,8 @@ pub use multimedia::GenerateImageTool;
 pub use ops_backup::{GetRemoteBackupContentTool, ListRemoteBackupsTool, RestoreRemoteBackupTool};
 pub use ops_exec::{ExecCommandTool, GetExecOutputTool, StopExecTool};
 pub use ops_file::{
-    DeleteRemoteFileTool, ListRemoteDirTool, QueryLogsTool, ReadRemoteFileTool,
-    WriteRemoteFileTool,
+    DeleteRemoteFileTool, FindRemoteFilesTool, GrepRemoteFileTool, ListRemoteDirTool,
+    QueryLogsTool, ReadRemoteFileTool, RegexReplaceRemoteFileTool, WriteRemoteFileTool,
 };
 pub use ops_monitor::{GetClusterOverviewTool, ListAlertsTool, QueryMetricsTool, ReportAlertTool};
 pub use ops_server::{
@@ -146,7 +146,7 @@ impl ToolCategoryType {
     pub const OPS_FILE: Self = Self {
         category_id: "file",
         display_name: "远程文件",
-        description: "读取远程文件与日志、列出远程目录、写入/删除远程文件；写删前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, writeRemoteFile, deleteRemoteFile）",
+        description: "读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, deleteRemoteFile, regexReplaceRemoteFile）",
     };
 
     pub const OPS_BACKUP: Self = Self {
@@ -799,13 +799,16 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "file",
             category_name: "远程文件",
-            description: "读取远程文件与日志、列出远程目录、写入/删除远程文件；写删前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, writeRemoteFile, deleteRemoteFile）",
+            description: "读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, deleteRemoteFile, regexReplaceRemoteFile）",
             tools: vec![
                 ToolMeta { name: "readRemoteFile", description: "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断）" },
                 ToolMeta { name: "queryLogs", description: "读取远程日志文件末尾 N 行（tail 语义），排查看日志时使用" },
                 ToolMeta { name: "listRemoteDir", description: "列出远程目录内容（名称/类型/大小/修改时间）" },
+                ToolMeta { name: "findRemoteFiles", description: "在远程目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表" },
+                ToolMeta { name: "grepRemoteFile", description: "在远程文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式" },
                 ToolMeta { name: "writeRemoteFile", description: "写入远程文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区（4.6），备份失败中止写入；经 4.5 人工确认流执行" },
                 ToolMeta { name: "deleteRemoteFile", description: "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区（4.6），备份失败中止删除；经 4.5 人工确认流执行" },
+                ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区（4.6），经 4.5 人工确认流执行" },
             ],
         },
         ToolCategoryMeta {

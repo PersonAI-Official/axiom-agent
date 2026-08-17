@@ -6,7 +6,7 @@ use serde_json::Value;
 use crab_storage::{
     DbPool, EventRecordMapperImpl, OpsAlertMapperImpl, OpsAuditLogMapperImpl,
     OpsAuditQueryFilter, OpsServerMapperImpl, OpsServerMetricMapperImpl, OpsServerPo,
-    SystemConfigMapperImpl,
+    SystemConfigMapperImpl, SystemConfigPo,
 };
 
 use super::*;
@@ -292,6 +292,7 @@ async fn exec_command_critical_rejected_in_agent_report() {
     server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
 
     // agent-report 上下文（无人工参与）：非常危险命令直接拒绝，不进确认流
+    // （缺省视为开启自动修复，仅拒绝 critical；高危命令的拒绝阈值见下述单测）
     deps.set_context(Some("q1".to_string()), "agent-report", Some(allowed_set(&["srv-1"])));
 
     let handler = TauriOpsExecHandler::new(deps.clone());
@@ -326,6 +327,60 @@ async fn exec_command_critical_rejected_in_agent_report() {
     let holder = deps.executor_registry.get(&vo.executor_id).unwrap();
     assert_eq!(holder.lock().unwrap().status, "cancelled");
 
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_flow_reject_threshold_follows_auto_handle_config() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+
+    // 非告警分析处理流程：一律不直接拒绝（走正常确认流）
+    deps.set_context(Some("q0".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+    assert!(!deps.should_reject_in_auto_flow("high"));
+    assert!(!deps.should_reject_in_auto_flow("critical"));
+
+    // 告警分析处理 + 未开启自动修复：高危及以上直接拒绝，中危放行
+    deps.set_context(Some("q1".to_string()), "agent-report", Some(allowed_set(&["srv-1"])));
+    deps.system_config_mapper
+        .insert(&SystemConfigPo {
+            id: "cfg-auto-off".to_string(),
+            config_key: "opsAlertAutoHandle".to_string(),
+            config_value: Some("false".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(deps.should_reject_in_auto_flow("high"));
+    assert!(deps.should_reject_in_auto_flow("critical"));
+    assert!(!deps.should_reject_in_auto_flow("medium"));
+    assert!(!deps.should_reject_in_auto_flow("low"));
+    assert!(!deps.should_reject_in_auto_flow("safe"));
+
+    // 告警分析处理 + 开启自动修复：仅非常危险直接拒绝，高危放行
+    deps.system_config_mapper
+        .update(&SystemConfigPo {
+            id: "cfg-auto-off".to_string(),
+            config_key: "opsAlertAutoHandle".to_string(),
+            config_value: Some("true".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(!deps.should_reject_in_auto_flow("high"));
+    assert!(deps.should_reject_in_auto_flow("critical"));
+    assert!(!deps.should_reject_in_auto_flow("medium"));
+
+    // 告警分析处理 + 配置缺失：缺省视为开启自动修复，仅非常危险拒绝
+    deps.system_config_mapper.delete_by_key("opsAlertAutoHandle").await.unwrap();
+    assert!(!deps.should_reject_in_auto_flow("high"));
+    assert!(deps.should_reject_in_auto_flow("critical"));
+
+    deps.clear_context_if("q1");
     std::fs::remove_dir_all(&dir).ok();
 }
 

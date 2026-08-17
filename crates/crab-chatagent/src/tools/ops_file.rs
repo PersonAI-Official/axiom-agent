@@ -182,6 +182,155 @@ impl FunctionTool for ListRemoteDirTool {
     }
 }
 
+// ─── findRemoteFiles ─────────────────────────────────────────
+
+/// 远程目录下正则匹配文件名称工具
+pub struct FindRemoteFilesTool {
+    handler: Arc<dyn OpsFileHandler>,
+}
+
+impl FindRemoteFilesTool {
+    pub fn new(handler: Arc<dyn OpsFileHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for FindRemoteFilesTool {
+    fn name(&self) -> &str {
+        "findRemoteFiles"
+    }
+
+    fn description(&self) -> &str {
+        "在远程目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表；定位远程配置文件、日志文件时使用"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("serverId", "string", Some(true), "服务器 ID"),
+            FunctionToolParam::new("path", "string", Some(true), "目录绝对路径"),
+            FunctionToolParam::new(
+                "pattern",
+                "string",
+                Some(true),
+                "正则表达式（匹配文件名或完整路径），如 .*\\.log$",
+            ),
+            FunctionToolParam::new(
+                "maxDepth",
+                "integer",
+                Some(false),
+                "递归深度，默认 5，最大 20",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let path = match require_str(&arguments, "path", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let pattern = match require_str(&arguments, "pattern", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let max_depth = arguments["maxDepth"].as_u64().map(|l| l as u32);
+
+        match self.handler.find_remote_files(server_id, path, pattern, max_depth) {
+            Ok(files) if files.is_empty() => {
+                FunctionToolResult::success("未匹配到任何文件", EXECUTOR_ID)
+            }
+            Ok(files) => FunctionToolResult::success(
+                format!("共匹配 {} 个文件:\n{}", files.len(), files.join("\n")),
+                EXECUTOR_ID,
+            ),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
+// ─── grepRemoteFile ──────────────────────────────────────────
+
+/// 远程文件内容正则搜索工具
+pub struct GrepRemoteFileTool {
+    handler: Arc<dyn OpsFileHandler>,
+}
+
+impl GrepRemoteFileTool {
+    pub fn new(handler: Arc<dyn OpsFileHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for GrepRemoteFileTool {
+    fn name(&self) -> &str {
+        "grepRemoteFile"
+    }
+
+    fn description(&self) -> &str {
+        "在远程文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式；pattern 禁止含 `;` `|` 反引号等拼接符"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("serverId", "string", Some(true), "服务器 ID"),
+            FunctionToolParam::new(
+                "path",
+                "string",
+                Some(true),
+                "文件或目录绝对路径，禁止含 `;` `|` 反引号等拼接符",
+            ),
+            FunctionToolParam::new(
+                "pattern",
+                "string",
+                Some(true),
+                "正则表达式，禁止含 `;` `|` 反引号等拼接符",
+            ),
+            FunctionToolParam::new(
+                "include",
+                "string",
+                Some(false),
+                "文件名过滤模式（如 *.conf），仅目录搜索时生效",
+            ),
+            FunctionToolParam::new(
+                "maxResults",
+                "integer",
+                Some(false),
+                "最大返回条数，默认 200，最大 1000",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let path = match require_str(&arguments, "path", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let pattern = match require_str(&arguments, "pattern", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let include = arguments["include"].as_str();
+        let max_results = arguments["maxResults"].as_u64().map(|l| l as u32);
+
+        match self
+            .handler
+            .grep_remote_file(server_id, path, pattern, include, max_results)
+        {
+            Ok(content) => FunctionToolResult::success(content, EXECUTOR_ID),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
 // ─── writeRemoteFile ─────────────────────────────────────────
 
 /// 写入远程文件工具
@@ -322,6 +471,98 @@ impl FunctionTool for DeleteRemoteFileTool {
     }
 }
 
+// ─── regexReplaceRemoteFile ──────────────────────────────────
+
+/// 远程文件内容正则替换工具
+pub struct RegexReplaceRemoteFileTool {
+    handler: Arc<dyn OpsFileHandler>,
+}
+
+impl RegexReplaceRemoteFileTool {
+    pub fn new(handler: Arc<dyn OpsFileHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for RegexReplaceRemoteFileTool {
+    fn name(&self) -> &str {
+        "regexReplaceRemoteFile"
+    }
+
+    fn description(&self) -> &str {
+        "按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/$2 或 ${name} 引用捕获组）；替换前自动备份原文件到本地备份区（4.6），经 4.5 人工确认流执行"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("serverId", "string", Some(true), "服务器 ID"),
+            FunctionToolParam::new(
+                "path",
+                "string",
+                Some(true),
+                "文件绝对路径，禁止含 `;` `|` 反引号等拼接符",
+            ),
+            FunctionToolParam::new(
+                "pattern",
+                "string",
+                Some(true),
+                "正则表达式（用于匹配待替换的内容）",
+            ),
+            FunctionToolParam::new(
+                "replacement",
+                "string",
+                Some(true),
+                "替换后的文本，可用 $1/$2 或 ${name} 引用捕获组",
+            ),
+            FunctionToolParam::new(
+                "intent",
+                "string",
+                Some(true),
+                "变更意图说明，写入审计与确认卡片",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let path = match require_str(&arguments, "path", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let pattern = match require_str(&arguments, "pattern", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let replacement = match require_str(&arguments, "replacement", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let intent = match require_str(&arguments, "intent", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+
+        match self
+            .handler
+            .regex_replace_remote_file(server_id, path, pattern, replacement, intent)
+        {
+            Ok(0) => FunctionToolResult::success(
+                "正则替换完成，未匹配到任何内容，文件未变更".to_string(),
+                EXECUTOR_ID,
+            ),
+            Ok(count) => FunctionToolResult::success(
+                format!("正则替换完成，共替换 {} 处: {}", count, path),
+                EXECUTOR_ID,
+            ),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
 // ─── 工具构建 ────────────────────────────────────────────────
 
 /// 构建远程文件分类的全部工具；handler 缺失时返回空（分类由外层隐藏）
@@ -331,8 +572,11 @@ pub fn build_ops_file_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>
             Arc::new(ReadRemoteFileTool::new(handler.clone())),
             Arc::new(QueryLogsTool::new(handler.clone())),
             Arc::new(ListRemoteDirTool::new(handler.clone())),
+            Arc::new(FindRemoteFilesTool::new(handler.clone())),
+            Arc::new(GrepRemoteFileTool::new(handler.clone())),
             Arc::new(WriteRemoteFileTool::new(handler.clone())),
             Arc::new(DeleteRemoteFileTool::new(handler.clone())),
+            Arc::new(RegexReplaceRemoteFileTool::new(handler.clone())),
         ],
         None => vec![],
     }

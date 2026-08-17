@@ -24,7 +24,7 @@ interface ToolCategory {
 }
 
 const categories = ref<ToolCategory[]>([])
-const permissions = ref<Record<string, string>>({})
+const permissions = ref<Record<string, any>>({})
 const expandedCategories = ref<Record<string, boolean>>({})
 const loading = ref(false)
 const saving = ref(false)
@@ -36,16 +36,53 @@ const PERMISSION_OPTIONS = [
     { value: 'no', label: '无权限', color: '#ff3b30' }
 ]
 
+const CONFIRM_LEVEL_OPTIONS = [
+    { value: 'critical', label: '非常危险' },
+    { value: 'high', label: '高' },
+    { value: 'medium', label: '中' },
+    { value: 'low', label: '低' },
+    { value: 'safe', label: '无风险' },
+]
+
+/** 需要二级确认等级配置的脚本执行工具 */
+const SCRIPT_EXEC_TOOLS = ['execCommand', 'runCommand']
+
+const isScriptExecTool = (toolName: string) => SCRIPT_EXEC_TOOLS.includes(toolName)
+
 const getPermission = (toolName: string): string => {
     const value = permissions.value[toolName]
+    if (value && typeof value === 'object' && value.permission) {
+        return value.permission
+    }
     // 兼容旧词表：allow→run，deny→no
     if (value === 'allow') return 'run'
     if (value === 'deny') return 'no'
     return value || 'run'
 }
 
+const getConfirmLevel = (toolName: string): string => {
+    const value = permissions.value[toolName]
+    if (value && typeof value === 'object' && value.confirmLevel) {
+        return value.confirmLevel
+    }
+    return 'low'
+}
+
 const setPermission = (toolName: string, value: string) => {
-    permissions.value[toolName] = value
+    if (isScriptExecTool(toolName) && value === 'ask') {
+        // 脚本执行工具切换为「每次询问」时，保留已有确认等级或默认 low
+        const existingLevel = getConfirmLevel(toolName)
+        permissions.value[toolName] = { permission: 'ask', confirmLevel: existingLevel }
+    } else {
+        permissions.value[toolName] = value
+    }
+}
+
+const setConfirmLevel = (toolName: string, level: string) => {
+    const current = permissions.value[toolName]
+    if (current && typeof current === 'object') {
+        permissions.value[toolName] = { ...current, confirmLevel: level }
+    }
 }
 
 const toggleCategory = (categoryId: string) => {
@@ -190,6 +227,21 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
                                     >
                                         {{ option.label }}
                                     </button>
+                                    <el-select
+                                        v-if="isScriptExecTool(tool.name) && getPermission(tool.name) === 'ask'"
+                                        :model-value="getConfirmLevel(tool.name)"
+                                        :disabled="saving"
+                                        size="small"
+                                        class="confirm-level-select"
+                                        @update:model-value="(val: string) => setConfirmLevel(tool.name, val)"
+                                    >
+                                        <el-option
+                                            v-for="opt in CONFIRM_LEVEL_OPTIONS"
+                                            :key="opt.value"
+                                            :label="opt.label"
+                                            :value="opt.value"
+                                        />
+                                    </el-select>
                                 </div>
                             </div>
                             <el-empty
@@ -390,6 +442,12 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
         display: flex;
         gap: 4px;
         flex-shrink: 0;
+        align-items: center;
+    }
+
+    .confirm-level-select {
+        width: 120px;
+        margin-left: 4px;
     }
 
     .permission-btn {

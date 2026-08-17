@@ -416,6 +416,36 @@ pub trait OpsFileHandler: Send + Sync {
         path: &str,
     ) -> Result<Vec<OpsRemoteDirEntryVo>, String>;
 
+    /// 在远程目录下递归匹配文件名称（正则匹配文件名或完整路径），返回匹配的完整路径列表
+    ///
+    /// # 参数
+    /// - `path` - 目录绝对路径
+    /// - `pattern` - 正则表达式（仅本地过滤，无注入限制）
+    /// - `max_depth` - 递归深度（缺省 5，实现方按上限 20 截断）
+    fn find_remote_files(
+        &self,
+        server_id: &str,
+        path: &str,
+        pattern: &str,
+        max_depth: Option<u32>,
+    ) -> Result<Vec<String>, String>;
+
+    /// 在远程文件或目录内容中按正则搜索（grep -rn -E 语义），返回 path:line:content
+    ///
+    /// # 参数
+    /// - `path` - 文件或目录绝对路径
+    /// - `pattern` - 正则表达式（禁注入字符，与 queryLogs grep 同级校验）
+    /// - `include` - 文件名过滤模式（可选，如 *.conf）
+    /// - `max_results` - 最大返回条数（缺省 200，实现方按上限 1000 截断）
+    fn grep_remote_file(
+        &self,
+        server_id: &str,
+        path: &str,
+        pattern: &str,
+        include: Option<&str>,
+        max_results: Option<u32>,
+    ) -> Result<String, String>;
+
     /// 写入远程文本文件内容（全量覆盖，单次最大 64KB）
     ///
     /// 写入前自动备份原文件到本地备份区，备份失败中止写入。
@@ -437,6 +467,25 @@ pub trait OpsFileHandler: Send + Sync {
     /// # 参数
     /// - `intent` - 删除意图说明，写入审计与确认卡片
     fn delete_remote_file(&self, server_id: &str, path: &str, intent: &str) -> Result<(), String>;
+
+    /// 按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/${name} 捕获组）
+    ///
+    /// 替换前自动备份原文件到本地备份区，备份失败中止；经 4.5 人工确认流执行。
+    /// 未匹配到任何内容时返回 0 且不写入、不备份。
+    ///
+    /// # 参数
+    /// - `intent` - 变更意图说明，写入审计与确认卡片
+    ///
+    /// # 返回
+    /// 实际替换处数
+    fn regex_replace_remote_file(
+        &self,
+        server_id: &str,
+        path: &str,
+        pattern: &str,
+        replacement: &str,
+        intent: &str,
+    ) -> Result<usize, String>;
 }
 
 /// 远程目录条目 VO

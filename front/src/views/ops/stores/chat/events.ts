@@ -143,8 +143,6 @@ export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts
 }
 
 export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
-    // 调试：控制台打印收到的 AGUI 事件原始内容
-    console.log('[agui-event]', payload)
     const type = typeof payload.type === 'string' ? payload.type : ''
     if (!type) return
     const visibility =

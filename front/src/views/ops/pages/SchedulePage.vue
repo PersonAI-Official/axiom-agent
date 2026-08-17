@@ -432,7 +432,8 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
     analyzeDebounceMin: 30,
     analyzeConcurrency: 2,
     alertAutoHandle: true,
-    scriptConfirmLevel: 'low',
+    scriptConfirmLevelExec: 'low',
+    scriptConfirmLevelLocal: 'low',
     alertCpuThreshold: 90,
     alertMemoryThreshold: 85,
     alertDiskThreshold: 85,
@@ -441,8 +442,8 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
 })
 
 // 确认执行等级文案（与 ops_command_risk_judge.rs 的 needs_confirmation 阈值语义一致）
-const confirmLevelText = computed(() => {
-    switch (builtinConfig.value.scriptConfirmLevel) {
+const confirmLevelTextOf = (level: string): string => {
+    switch (level) {
     case 'critical':
         return '仅非常危险（critical）需要人工确认，其余自动执行'
     case 'high':
@@ -456,8 +457,14 @@ const confirmLevelText = computed(() => {
     case 'auto':
         return '所有等级自动执行，无需人工确认'
     default:
-        return `确认阈值 ${builtinConfig.value.scriptConfirmLevel}`
+        return `确认阈值 ${level}`
     }
+}
+// 本地（runCommand）/ 远程（execCommand）脚本执行工具各自的确认执行等级
+const confirmLevelText = computed(() => {
+    const exec = builtinConfig.value.scriptConfirmLevelExec
+    const local = builtinConfig.value.scriptConfirmLevelLocal
+    return `远程脚本执行（execCommand）：${confirmLevelTextOf(exec)}；本地脚本执行（runCommand）：${confirmLevelTextOf(local)}`
 })
 
 async function loadBuiltinConfig() {
@@ -470,7 +477,25 @@ async function loadBuiltinConfig() {
     }
     const timeVal = (key: string, def: string) =>
         /^([01]\d|2[0-3]):[0-5]\d$/.test(map[key] ?? '') ? map[key] : def
-    const confirmLevel = map['opsScriptConfirmLevel']
+    // 脚本执行工具确认等级：优先读 toolPermissions 中 per-tool confirmLevel（auto 不属工具级范围），未配置回退全局 opsScriptConfirmLevel
+    const allLevels = ['safe', 'low', 'medium', 'high', 'critical', 'auto']
+    const toolLevels = ['safe', 'low', 'medium', 'high', 'critical']
+    const fallbackLevel = allLevels.includes(map['opsScriptConfirmLevel'] ?? '')
+        ? map['opsScriptConfirmLevel']
+        : 'low'
+    let toolPerms: Record<string, any> = {}
+    try {
+        toolPerms = JSON.parse(map['toolPermissions'] || '{}')
+    } catch {
+        toolPerms = {}
+    }
+    const toolConfirmLevel = (name: string): string => {
+        const v = toolPerms[name]
+        if (v && typeof v === 'object' && v.permission === 'ask' && toolLevels.includes(v.confirmLevel)) {
+            return v.confirmLevel
+        }
+        return fallbackLevel
+    }
     builtinConfig.value = {
         collectSec: numVal('opsCollectIntervalSec', 60),
         aggregateHourlySec: numVal('opsAggregateHourlyIntervalSec', 3600),
@@ -482,11 +507,8 @@ async function loadBuiltinConfig() {
         analyzeDebounceMin: numVal('opsAnalyzeDebounceMin', 30),
         analyzeConcurrency: numVal('opsAnalyzeConcurrency', 2),
         alertAutoHandle: map['opsAlertAutoHandle'] !== 'false',
-        scriptConfirmLevel: ['safe', 'low', 'medium', 'high', 'critical', 'auto'].includes(
-            confirmLevel ?? '',
-        )
-            ? confirmLevel
-            : 'low',
+        scriptConfirmLevelExec: toolConfirmLevel('execCommand'),
+        scriptConfirmLevelLocal: toolConfirmLevel('runCommand'),
         alertCpuThreshold: numVal('opsAlertCpuThreshold', 90),
         alertMemoryThreshold: numVal('opsAlertMemoryThreshold', 85),
         alertDiskThreshold: numVal('opsAlertDiskThreshold', 85),
@@ -948,7 +970,7 @@ async function removeTask(t: ScheduleTask) {
         </div>
 
         <p class="flow-note">
-          三道防线判定：本地黑名单正则命中即 critical 直接拦截 → LLM 语义判定五级风险 → 模型不可用时回退本地规则。当前确认执行等级（opsScriptConfirmLevel）：<strong class="ops-tone-warn">{{ confirmLevelText }}</strong>；无人值守自动化流程中 critical 命令直接拒绝执行，其余按阈值自动放行。每条命令全程审计留痕。
+          三道防线判定：本地黑名单正则命中即 critical 直接拦截 → LLM 语义判定五级风险 → 模型不可用时回退本地规则。脚本执行确认等级在「设置 → 工具权限」中按工具独立配置（未配置回退全局阈值，默认 low）：<strong class="ops-tone-warn">{{ confirmLevelText }}</strong>；无人值守自动化流程中 critical 命令直接拒绝执行，其余按阈值自动放行。每条命令全程审计留痕。
         </p>
       </div>
 

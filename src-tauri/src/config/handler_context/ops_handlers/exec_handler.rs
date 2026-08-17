@@ -227,15 +227,17 @@ impl OpsExecHandler for TauriOpsExecHandler {
         // 读取脚本确认执行等级配置，根据阈值判断是否需要人工确认；
         // 用户对 execCommand 配置「每次询问」时也需确认一次（与阈值是「或」关系，
         // 引擎层已强制 Run，不再额外询问，见 stream_chat::read_tool_permissions）
-        let confirm_level = self.deps.get_confirm_level();
+        let confirm_level = self.deps.get_confirm_level("execCommand");
         let mut confirmed_by = "auto".to_string();
 
-        // 告警分析处理流程（agent-report）无人工参与：非常危险命令直接拒绝，
-        // 不进确认流（空等 5 分钟会阻塞后续告警处理与报告生成）
-        if self.deps.should_reject_critical(&verdict.level) {
+        // 告警分析处理流程（agent-auto / agent-report）无人工参与：高危命令直接拒绝，
+        // 不进确认流（空等 5 分钟会阻塞后续告警处理与报告生成）。拒绝阈值随
+        // opsAlertAutoHandle 配置：未开启自动修复时高危及以上拒绝，开启时仅非常危险拒绝
+        if self.deps.should_reject_in_auto_flow(&verdict.level) {
             let reason = format!(
-                "命令风险等级为非常危险（{}），告警分析处理流程拒绝执行，请在结论中给出手动处理建议",
-                verdict.explanation
+                "命令风险等级为{level}（{explanation}），告警分析处理流程拒绝执行，请在结论中给出手动处理建议",
+                level = verdict.level,
+                explanation = verdict.explanation
             );
             for po in &servers {
                 self.deps.write_audit(OpsAuditEntry {

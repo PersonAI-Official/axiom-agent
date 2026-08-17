@@ -1348,6 +1348,8 @@ onBeforeUnmount(() => {
   position: absolute;
   bottom: 8px;
   right: 8px;
+  /* 需高于 x-sender 编辑器容器 .chat-area-wrap 的 z-index:10，否则按钮被编辑器覆盖、点击被拦截 */
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 8px;

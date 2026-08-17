@@ -292,8 +292,9 @@ pub async fn build_chat_agent_only(
     let mut permissions_map = read_tool_permissions(&data.system_config_mapper).await;
     // 告警分析处理 quest（quest_type='告警分析处理'）：工具权限写死为全部直接执行，
     // 不读用户 toolPermissions 配置（含被用户配为 DENY/ASK 的工具也全部直接执行）。
-    // 唯一例外：本地/远程脚本执行（runCommand/execCommand）危险等级为非常危险（critical）时，
-    // 由 ops 执行层 should_reject_critical 直接拒绝，不进人工确认流。
+    // 唯一例外：本地/远程脚本执行（runCommand/execCommand）危险等级达到告警分析处理
+    // 流程的拒绝阈值（未开启自动修复为高危及以上，开启为非常危险）时，
+    // 由 ops 执行层 should_reject_in_auto_flow 直接拒绝，不进人工确认流。
     let quest_type = data
         .quest_info_mapper
         .get_by_id(quest_id)
@@ -686,15 +687,20 @@ pub async fn read_tool_permissions(
         .unwrap_or(&serde_json::Map::new())
         .iter()
         .filter_map(|(k, v)| {
-            v.as_str().map(|s| {
-                // 兼容前端词表 run/ask/no 与旧词表 allow/ask/deny，未知值按无权限兜底
-                let perm = match s.to_uppercase().as_str() {
-                    "ALLOW" | "RUN" => ToolPermissionType::Run,
-                    "ASK" => ToolPermissionType::Ask,
-                    _ => ToolPermissionType::No,
-                };
-                (k.clone(), perm)
-            })
+            // 复合格式：{"permission": "ask", "confirmLevel": "high"}
+            let perm_str = if let Some(obj) = v.as_object() {
+                obj.get("permission")
+                    .and_then(|p| p.as_str())
+                    .unwrap_or("no")
+            } else {
+                v.as_str().unwrap_or("no")
+            };
+            let perm = match perm_str.to_uppercase().as_str() {
+                "ALLOW" | "RUN" => ToolPermissionType::Run,
+                "ASK" => ToolPermissionType::Ask,
+                _ => ToolPermissionType::No,
+            };
+            Some((k.clone(), perm))
         })
         .collect();
     // 恢复备份默认自动执行（恢复前会再备份一次，可二次撤销；用户显式配置则覆盖该默认值）

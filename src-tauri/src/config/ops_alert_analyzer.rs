@@ -12,8 +12,9 @@
 //! 不另行驱动智能体会话（一条告警只产生一个会话）。
 //!
 //! 修复能力：`opsAlertAutoHandle=true` 时允许在 `opsAlertAutoFixScope` 场景范围内执行
-//! 修复性命令——agent-auto 会话无人值守（确认等级固定 critical：高危及以下自动执行，
-//! 非常危险命令由 `should_reject_critical` 直接拒绝并写 blocked 审计，不进人工确认流），
+//! 修复性命令——agent-auto 会话无人值守（确认等级固定 critical：未开启自动修复时高危及以上
+//! 由 `should_reject_in_auto_flow` 直接拒绝、开启自动修复时仅非常危险直接拒绝，均写 blocked 审计，
+//! 不进人工确认流），
 //! 且仅能操作告警所属服务器（会话 server_ids 白名单，`commands/ops/mod.rs`）；
 //! `false` 时只读排查，变更类操作不执行。失联告警始终只读（目标主机不可达，修复无意义）。
 //!

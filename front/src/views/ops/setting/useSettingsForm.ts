@@ -52,7 +52,6 @@ export type SettingsForm = {
     opsPredictionRetentionDays: number
     opsAnalyzeDebounceMin: number
     opsAnalyzeConcurrency: number
-    opsScriptConfirmLevel: string
     soulContent: string
 }
 
@@ -103,7 +102,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsPredictionRetentionDays: 90,
         opsAnalyzeDebounceMin: 30,
         opsAnalyzeConcurrency: 2,
-        opsScriptConfirmLevel: 'low',
         soulContent: '',
     })
 
@@ -280,7 +278,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsPredictionRetentionDays: Number(configMap['opsPredictionRetentionDays']) || 90,
                 opsAnalyzeDebounceMin: Number(configMap['opsAnalyzeDebounceMin']) || 30,
                 opsAnalyzeConcurrency: Number(configMap['opsAnalyzeConcurrency']) || 2,
-                opsScriptConfirmLevel: configMap['opsScriptConfirmLevel'] || 'low',
                 soulContent: configMap['soulContent'] || '',
             }
             syncSelectedChatModel()
@@ -475,7 +472,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsPredictionRetentionDays: settingsForm.value.opsPredictionRetentionDays,
                     opsAnalyzeDebounceMin: settingsForm.value.opsAnalyzeDebounceMin,
                     opsAnalyzeConcurrency: settingsForm.value.opsAnalyzeConcurrency,
-                    opsScriptConfirmLevel: settingsForm.value.opsScriptConfirmLevel,
                 })
             }
             if (currentTab === 'soul') {

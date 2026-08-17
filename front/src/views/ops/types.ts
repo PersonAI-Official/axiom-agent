@@ -336,8 +336,10 @@ export interface BuiltinScheduleConfig {
   analyzeConcurrency: number
   /** 告警自动处理开关，opsAlertAutoHandle（false 时关闭自动修复） */
   alertAutoHandle: boolean
-  /** 命令确认执行等级，opsScriptConfirmLevel（safe/low/medium/high/critical/auto） */
-  scriptConfirmLevel: string
+  /** 远程脚本执行确认等级（execCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
+  scriptConfirmLevelExec: string
+  /** 本地脚本执行确认等级（runCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
+  scriptConfirmLevelLocal: string
   /** CPU 告警阈值（%），opsAlertCpuThreshold */
   alertCpuThreshold: number
   /** 内存告警阈值（%），opsAlertMemoryThreshold */

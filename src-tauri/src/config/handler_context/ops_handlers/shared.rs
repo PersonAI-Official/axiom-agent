@@ -31,7 +31,7 @@ use crate::config::ops_command_risk_judge::{
     blacklist_verdict, fallback_verdict, OpsCommandRiskJudge, OpsRiskVerdict,
 };
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
-use crate::config::ops_command_risk_judge::LEVEL_CRITICAL;
+use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL};
 use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
 use crate::config::ops_scan_engine::OpsScanEngine;
 use crate::config::ssh_connection_pool::SshConnectionPool;
@@ -421,12 +421,22 @@ impl OpsSharedDeps {
         }
     }
 
-    /// 读取脚本确认执行等级配置（默认 low：低及其以上需要确认）
-    pub fn get_confirm_level(&self) -> String {
-        // 无人值守自动化流程（告警联动排查处理 agent-auto / 告警分析处理报表 agent-report）
-        // 确认等级固定 critical：高危及以下自动执行；非常危险命令由 should_reject_critical 直接拒绝（不进确认流）
+    /// 读取脚本确认执行等级配置。
+    ///
+    /// - 对于 execCommand / runCommand：优先从 toolPermissions 中读取该工具的 confirmLevel
+    ///   （用户可在工具权限页配置每个脚本执行工具的确认等级），未配置时回退到全局 opsScriptConfirmLevel
+    /// - 对于其他工具：读取全局 opsScriptConfirmLevel，默认 "low"
+    ///
+    /// 无人值守自动化流程（agent-auto / agent-report）固定 critical
+    pub fn get_confirm_level(&self, tool_name: &str) -> String {
         if matches!(self.current_operator().as_str(), "agent-report" | "agent-auto") {
             return LEVEL_CRITICAL.to_string();
+        }
+        // 脚本执行工具优先从 toolPermissions 中读取 per-tool 确认等级
+        if tool_name == "execCommand" || tool_name == "runCommand" {
+            if let Some(level) = self.read_tool_confirm_level(tool_name) {
+                return level;
+            }
         }
         block_on_async(async {
             get_config_value(&self.system_config_mapper, "opsScriptConfirmLevel")
@@ -435,10 +445,48 @@ impl OpsSharedDeps {
         })
     }
 
-    /// 无人值守自动化流程（operator='agent-auto' / 'agent-report'）对非常危险（critical）命令直接拒绝执行：
-    /// 这些流程全程无人工参与，进确认流只会空等 5 分钟超时，阻塞后续告警处理与报告生成
-    pub(crate) fn should_reject_critical(&self, level: &str) -> bool {
-        matches!(self.current_operator().as_str(), "agent-report" | "agent-auto") && level == LEVEL_CRITICAL
+    /// 从 toolPermissions 中读取指定工具的 confirmLevel（仅脚本执行工具）。
+    /// `auto` 不在工具级可选范围（自动执行请用「直接执行」权限），遇到则视为未配置、回退全局。
+    fn read_tool_confirm_level(&self, tool_name: &str) -> Option<String> {
+        let perms = block_on_async(async {
+            get_config_value(&self.system_config_mapper, "toolPermissions")
+                .await
+                .unwrap_or_else(|| "{}".to_string())
+        });
+        let v: serde_json::Value = serde_json::from_str(&perms).ok()?;
+        let tool_val = v.get(tool_name)?;
+        // 复合格式：{"permission": "ask", "confirmLevel": "high"}
+        if let Some(obj) = tool_val.as_object() {
+            let level = obj.get("confirmLevel").and_then(|v| v.as_str())?;
+            if level == LEVEL_AUTO {
+                return None;
+            }
+            return Some(level.to_string());
+        }
+        None
+    }
+
+    /// 告警分析处理流程（operator='agent-auto' / 'agent-report'）对高危命令直接拒绝执行：
+    /// 这些流程全程无人工参与，进确认流只会空等 5 分钟超时，阻塞后续告警处理与报告生成。
+    ///
+    /// 拒绝阈值取决于运维配置是否开启自动修复（`opsAlertAutoHandle`，缺省视为开启）：
+    /// - 开启自动修复：仅非常危险（critical）直接拒绝，高危及以下自动执行
+    /// - 未开启自动修复（仅分析不处理）：高（high）及以上直接拒绝，中危及以下才允许执行
+    pub(crate) fn should_reject_in_auto_flow(&self, level: &str) -> bool {
+        if !matches!(self.current_operator().as_str(), "agent-report" | "agent-auto") {
+            return false;
+        }
+        let auto_handle = block_on_async(async {
+            get_config_value(&self.system_config_mapper, "opsAlertAutoHandle")
+                .await
+                .map(|v| v.trim() != "false")
+                .unwrap_or(true)
+        });
+        if auto_handle {
+            level == LEVEL_CRITICAL
+        } else {
+            level == LEVEL_HIGH || level == LEVEL_CRITICAL
+        }
     }
 
     /// 当前会话中该工具是否被用户配置为「每次询问」（ask）。
@@ -449,7 +497,7 @@ impl OpsSharedDeps {
     /// 此处读取用户原始配置（system_config.toolPermissions）以吸收「每次询问」语义。
     ///
     /// 非交互式自动化流程（agent-auto / agent-report / agent-cron）无人工参与，ask 不生效
-    /// （阈值逻辑由 get_confirm_level / should_reject_critical 处理）。
+    /// （阈值逻辑由 get_confirm_level / should_reject_in_auto_flow 处理）。
     pub(crate) fn tool_ask_confirmed(&self, tool_name: &str) -> bool {
         if self.current_operator() != "agent" {
             return false;
@@ -460,11 +508,24 @@ impl OpsSharedDeps {
                 .unwrap_or_else(|| "{}".to_string())
         });
         match serde_json::from_str::<serde_json::Value>(&perms) {
-            Ok(v) => v
-                .get(tool_name)
-                .and_then(|s| s.as_str())
-                .map(|s| s.eq_ignore_ascii_case("ASK"))
-                .unwrap_or(false),
+            Ok(v) => {
+                let tool_val = match v.get(tool_name) {
+                    Some(val) => val,
+                    None => return false,
+                };
+                // 复合格式：{"permission": "ask", "confirmLevel": "high"}
+                if let Some(obj) = tool_val.as_object() {
+                    return obj.get("permission")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.eq_ignore_ascii_case("ASK"))
+                        .unwrap_or(false);
+                }
+                // 简单字符串格式："ask"
+                tool_val
+                    .as_str()
+                    .map(|s| s.eq_ignore_ascii_case("ASK"))
+                    .unwrap_or(false)
+            }
             Err(_) => false,
         }
     }
