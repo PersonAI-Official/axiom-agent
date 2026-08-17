@@ -107,6 +107,8 @@ pub struct AppState {
     pub ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
     pub ops_prediction_result_mapper: Arc<dyn OpsPredictionResultMapper>,
     pub ops_report_mapper: Arc<dyn OpsReportMapper>,
+    /// 告警分析报告与来源告警关联（一份报告汇总多条告警，记录 report_id ↔ alert_id）
+    pub ops_alert_report_mapper: Arc<dyn OpsAlertReportMapper>,
     pub ops_server_group_mapper: Arc<dyn OpsServerGroupMapper>,
     pub ops_dynamic_group_rule_mapper: Arc<dyn OpsDynamicGroupRuleMapper>,
     pub ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
@@ -368,6 +370,8 @@ impl AppState {
             Arc::new(OpsPredictionResultMapperImpl::new(db.clone()));
         let ops_report_mapper: Arc<dyn OpsReportMapper> =
             Arc::new(OpsReportMapperImpl::new(db.clone()));
+        let ops_alert_report_mapper: Arc<dyn OpsAlertReportMapper> =
+            Arc::new(OpsAlertReportMapperImpl::new(db.clone()));
         let ops_server_group_mapper: Arc<dyn OpsServerGroupMapper> =
             Arc::new(OpsServerGroupMapperImpl::new(db.clone()));
         let ops_dynamic_group_rule_mapper: Arc<dyn OpsDynamicGroupRuleMapper> =
@@ -411,11 +415,12 @@ impl AppState {
             ops_report_mapper.clone(),
             system_config_mapper.clone(),
         ));
-        // 告警分析汇总报表引擎：汇总当日已排查告警（复用联动排查结论）并生成 ops_report(type='alert')
+        // 告警分析报告引擎：每次告警排查成功（done）即时生成一份报告（正文=智能体最终回答），
+        // 报告份数不固定（一天可有多份），不按日聚合
         let ops_alert_report_engine = Arc::new(OpsAlertReportEngine::new(
             ops_alert_mapper.clone(),
-            ops_server_mapper.clone(),
             ops_report_mapper.clone(),
+            ops_alert_report_mapper.clone(),
         ));
         // 排查完成即时触发告警分析报告刷新（当日累计）
         ops_alert_analyzer.set_report_engine(ops_alert_report_engine.clone());
@@ -464,6 +469,7 @@ impl AppState {
             ops_metric_daily_mapper,
             ops_prediction_result_mapper,
             ops_report_mapper,
+            ops_alert_report_mapper,
             ops_server_group_mapper,
             ops_dynamic_group_rule_mapper,
             ops_server_status_log_mapper,

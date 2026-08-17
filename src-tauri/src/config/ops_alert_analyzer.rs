@@ -7,9 +7,9 @@
 //! 按文档模板组装排查处理消息 → `run_ops_agent_quest`
 //! 驱动运维智能体（operator='agent-auto'）→ 轮询 quest 运行结束（超时置 failed）
 //! → 取最后一条 agent 文本消息回写 `ops_alert.analysis`（analyze_status=done）。
-//! 告警 handle_status 保持 pending，由告警分析汇总报表引擎（ops_alert_report）复用
-//! analysis 结论汇总当日报告（每条排查完成即时触发刷新，原每日 00:20 定时已移除），
-//! 不另行驱动智能体会话（一条告警只产生一个会话）。
+//! 排查成功（done，已回写智能体最终回答）后即时触发告警分析报告引擎为这条告警生成一份报告
+//! （正文=最终回答，见 ops_alert_report）；failed / skipped（未产出最终回答）不生成报告。
+//! 一条告警只产生一个会话。
 //!
 //! 修复能力：`opsAlertAutoHandle=true` 时允许在 `opsAlertAutoFixScope` 场景范围内执行
 //! 修复性命令——agent-auto 会话无人值守（确认等级固定 critical：未开启自动修复时高危及以上
@@ -123,18 +123,19 @@ impl OpsAlertAnalyzer {
         self.app_handle.lock().unwrap().clone()
     }
 
-    /// 排查完成（终态 done / failed / skipped）即时触发告警分析报告刷新。
-    /// 后台执行不阻塞排查队列，防重入由报表引擎 run_job 保证。
-    fn trigger_report(&self) {
+    /// 排查成功（done，已回写智能体最终回答）即时触发告警分析报告引擎为这条告警生成报告。
+    /// 后台执行不阻塞排查队列。
+    fn trigger_report(&self, alert_id: &str) {
         let engine = self.ops_alert_report_engine.lock().unwrap().clone();
         if let Some(engine) = engine {
+            let alert_id = alert_id.to_string();
             tauri::async_runtime::spawn(async move {
-                match engine.run_job().await {
+                match engine.generate_for_alert(&alert_id).await {
                     Ok(Some(po)) => {
-                        tracing::info!(report_id = %po.id, "[ops] 告警分析完成，当日报告已刷新")
+                        tracing::info!(report_id = %po.id, "[ops] 告警排查成功，已生成告警分析报告")
                     }
-                    Ok(None) => tracing::debug!("[ops] 告警分析完成，当日无待收录告警"),
-                    Err(e) => tracing::warn!(error = %e, "[ops] 告警分析完成触发报告刷新失败"),
+                    Ok(None) => tracing::debug!(alert_id, "[ops] 告警排查成功但无最终回答，未生成报告"),
+                    Err(e) => tracing::warn!(alert_id, error = %e, "[ops] 告警排查成功触发报告生成失败"),
                 }
             });
         }
@@ -202,8 +203,7 @@ impl OpsAlertAnalyzer {
                 .ops_alert_mapper
                 .update_analyze(&alert.id, "skipped", None)
                 .await;
-            // skipped 属终态，即时刷新当日报告收录
-            self.trigger_report();
+            // skipped 未执行智能体、无最终回答，不生成报告
             return;
         }
 
@@ -245,8 +245,7 @@ impl OpsAlertAnalyzer {
                 )
                 .await;
         }
-        // 被中断排查已置 failed（update_time=今日），即时刷新当日报告收录
-        self.trigger_report();
+        // 被中断排查无最终回答，不生成报告
     }
 
     async fn analyze(self: &Arc<Self>, alert: OpsAlertPo, keyword: &str) {
@@ -271,8 +270,10 @@ impl OpsAlertAnalyzer {
                 tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 排查完成事件推送失败");
             }
         }
-        // done / failed 属终态，即时刷新当日告警分析报告
-        self.trigger_report();
+        // 仅排查成功（done，已回写智能体最终回答）即时触发为该条告警生成报告
+        if status == "done" {
+            self.trigger_report(&alert.id);
+        }
     }
 
     async fn do_analyze(&self, alert: &OpsAlertPo, keyword: &str) -> Result<String, String> {
@@ -579,7 +580,6 @@ mod tests {
             message: message.to_string(),
             resolved: 0,
             analyze_status: "pending".to_string(),
-            handle_status: "pending".to_string(),
             analysis: None,
             create_time: Some("2026-07-29 10:30:00".to_string()),
             update_time: None,

@@ -385,10 +385,9 @@ CREATE TABLE IF NOT EXISTS `ops_alert` (
     `id` VARCHAR(60) PRIMARY KEY,
     `server_id` VARCHAR(60) NOT NULL,
     `level` VARCHAR(20) NOT NULL,              -- critical / warning / info
-    `message` VARCHAR(1000) NOT NULL,
+    `message` TEXT NOT NULL,                   -- 告警原文，完整保存不省略（扫描聚合告警标题全量列出，不截断）
     `resolved` INTEGER NOT NULL DEFAULT 0,
     `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending/analyzing/done/failed/skipped
-    `handle_status` VARCHAR(20) NOT NULL DEFAULT 'pending',  -- pending/handling/handled/failed/duplicate_skipped
     `analysis` TEXT,                           -- 智能体排查结论
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -672,3 +671,14 @@ CREATE TABLE IF NOT EXISTS `ops_finding` (
 );
 CREATE INDEX IF NOT EXISTS `idx_ops_finding_server_status` ON `ops_finding` (`server_id`, `status`);
 CREATE INDEX IF NOT EXISTS `idx_ops_finding_rule_server` ON `ops_finding` (`rule_id`, `server_id`);
+
+-- ============================================
+-- 告警分析报告与来源告警关联（一份报告汇总多条告警）
+-- ============================================
+CREATE TABLE IF NOT EXISTS `ops_alert_report` (
+    `report_id` VARCHAR(60) NOT NULL,          -- ops_report.id（type='alert'）
+    `alert_id` VARCHAR(60) NOT NULL,           -- ops_alert.id
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`report_id`, `alert_id`)
+);
+CREATE INDEX IF NOT EXISTS `idx_ops_alert_report_alert` ON `ops_alert_report` (`alert_id`);

@@ -23,11 +23,11 @@ pub use rusqlite::Connection;
 // 重新导出实体类型
 pub use entity::{
     ChannelPo, EntitiesVecPo, EventRecordPo, KgEntityContentPo, KgEntityPo, KgRelationPo,
-    McpServerPo, OpsAlertPo, OpsAuditLogPo, OpsChatSessionPo, OpsDynamicGroupRulePo,
-    OpsFindingPo, OpsMetricDailyPo, OpsMetricHourlyPo, OpsNotifyChannelPo, OpsNotifyLogPo,
-    OpsPredictionResultPo, OpsReportPo, OpsScanTaskPo, OpsServerGroupPo, OpsServerMetricPo,
-    OpsServerPo, OpsServerServicePo, OpsServerStatusLogPo, QuestInfoPo, RawMemoryPo,
-    ScheduleTaskPo, SecretKeyPo, ScriptExecRecordPo, ShortTermMemoryPo, SkillPo,
+    McpServerPo, OpsAlertPo, OpsAlertReportPo, OpsAuditLogPo, OpsChatSessionPo,
+    OpsDynamicGroupRulePo, OpsFindingPo, OpsMetricDailyPo, OpsMetricHourlyPo, OpsNotifyChannelPo,
+    OpsNotifyLogPo, OpsPredictionResultPo, OpsReportPo, OpsScanTaskPo, OpsServerGroupPo,
+    OpsServerMetricPo, OpsServerPo, OpsServerServicePo, OpsServerStatusLogPo, QuestInfoPo,
+    RawMemoryPo, ScheduleTaskPo, SecretKeyPo, ScriptExecRecordPo, ShortTermMemoryPo, SkillPo,
     SkillResourcePo, SkillVecPo, SystemConfigPo, TodoItemPo, VectorSearchResult,
 };
 
@@ -35,12 +35,12 @@ pub use entity::{
 pub use mapper::{
     AppMetadataMapper, ChannelMapper, EntitiesVecMapper, EventRecordMapper, KgEntitiesMapper,
     KgEntityContentMapper, KgEntityQueryFilter, KgRelationsMapper, McpServerMapper,
-    MetricAggRow, OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter,
-    OpsChatSessionMapper, OpsDynamicGroupRuleMapper, OpsFindingMapper, OpsMetricDailyMapper,
-    OpsMetricHourlyMapper, OpsNotifyChannelMapper, OpsNotifyLogMapper, OpsPredictionResultMapper,
-    OpsReportMapper, OpsScanTaskMapper, OpsServerGroupMapper, OpsServerMapper,
-    OpsServerMetricMapper, OpsServerServiceMapper, OpsServerStatusLogMapper, QuestInfoMapper,
-    RawMemoryMapper, ScheduleTaskMapper, ScriptExecRecordMapper, SecretKeyMapper,
+    MetricAggRow, OpsAlertMapper, OpsAlertReportMapper, OpsAuditLogMapper, OpsAuditLogPage,
+    OpsAuditQueryFilter, OpsChatSessionMapper, OpsDynamicGroupRuleMapper, OpsFindingMapper,
+    OpsMetricDailyMapper, OpsMetricHourlyMapper, OpsNotifyChannelMapper, OpsNotifyLogMapper,
+    OpsPredictionResultMapper, OpsReportMapper, OpsScanTaskMapper, OpsServerGroupMapper,
+    OpsServerMapper, OpsServerMetricMapper, OpsServerServiceMapper, OpsServerStatusLogMapper,
+    QuestInfoMapper, RawMemoryMapper, ScheduleTaskMapper, ScriptExecRecordMapper, SecretKeyMapper,
     ShortTermMemoryMapper, SkillMapper, SkillResourceMapper, SkillVecMapper, SystemConfigMapper,
     TodoItemMapper,
 };
@@ -49,7 +49,7 @@ pub use mapper::{
 pub use mapper::{
     AppMetadataMapperImpl, ChannelMapperImpl, EntitiesVecMapperImpl, EventRecordMapperImpl,
     KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl, McpServerMapperImpl,
-    OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsChatSessionMapperImpl,
+    OpsAlertMapperImpl, OpsAlertReportMapperImpl, OpsAuditLogMapperImpl, OpsChatSessionMapperImpl,
     OpsDynamicGroupRuleMapperImpl, OpsFindingMapperImpl, OpsMetricDailyMapperImpl,
     OpsMetricHourlyMapperImpl, OpsNotifyChannelMapperImpl, OpsNotifyLogMapperImpl,
     OpsPredictionResultMapperImpl, OpsReportMapperImpl, OpsScanTaskMapperImpl,

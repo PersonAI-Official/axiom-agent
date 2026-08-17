@@ -71,10 +71,7 @@ fn scan_alert_keyword(task_id: &str) -> String {
 fn task_fail_keyword(task_id: &str) -> String {
     format!("[自动扫描失败][{task_id}]")
 }
-/// 聚合告警标题列表最多列出的条数
-const MAX_ALERT_TITLES: usize = 8;
-/// 聚合告警 message 长度上限（ops_alert.message 为 VARCHAR(1000)，留余量）
-const MAX_ALERT_MESSAGE_LEN: usize = 950;
+/// 聚合告警标题全量列出不省略（ops_alert.message 为 TEXT，完整保存告警原文）
 /// 默认高等危险扫描任务 id（新服务器接入的延迟全量扫描挂在此任务名下）
 const DEFAULT_HIGH_TASK_ID: &str = "default-danger-scan-high";
 /// 默认中等危险扫描任务 id
@@ -568,7 +565,6 @@ impl OpsScanEngine {
             message,
             resolved: 0,
             analyze_status: "pending".to_string(),
-            handle_status: "pending".to_string(),
             analysis: None,
             create_time: None,
             update_time: None,
@@ -605,7 +601,6 @@ impl OpsScanEngine {
             message: format!("{keyword} 扫描任务执行失败：{detail}"),
             resolved: 0,
             analyze_status: "pending".to_string(),
-            handle_status: "pending".to_string(),
             analysis: None,
             create_time: None,
             update_time: None,
@@ -707,8 +702,8 @@ fn level_rank(level: &str) -> u8 {
 
 /// 把本轮命中项（(level, title) 列表）聚合为 (最高等级, 告警 message)；无命中返回 None。
 /// 形如 "[自动扫描][task_id] 发现 N 项隐患[critical×a warning×b]：标题1；标题2；…"（任务级
-/// 槽位关键字见 `scan_alert_keyword`），标题最多列 MAX_ALERT_TITLES 条，超出补 "…等 N 项"；
-/// 总长截断到 MAX_ALERT_MESSAGE_LEN
+/// 槽位关键字见 `scan_alert_keyword`）。标题**全量列出不省略**——ops_alert.message 为 TEXT，
+/// 完整保存告警原文，供告警页、联动排查与报表使用
 fn build_scan_alert(task_id: &str, hits: &[(&str, &str)]) -> Option<(String, String)> {
     if hits.is_empty() {
         return None;
@@ -727,21 +722,14 @@ fn build_scan_alert(task_id: &str, hits: &[(&str, &str)]) -> Option<(String, Str
             summary.push_str(&format!(" {name}×{count}"));
         }
     }
-    let titles: Vec<&str> = hits.iter().take(MAX_ALERT_TITLES).map(|(_, t)| *t).collect();
-    let mut message = format!(
+    let titles: Vec<&str> = hits.iter().map(|(_, t)| *t).collect();
+    let message = format!(
         "{} 发现 {} 项隐患[{}]：{}",
         scan_alert_keyword(task_id),
         hits.len(),
         summary.trim(),
         titles.join("；")
     );
-    if hits.len() > MAX_ALERT_TITLES {
-        message.push_str(&format!("；…等 {} 项", hits.len()));
-    }
-    if message.chars().count() > MAX_ALERT_MESSAGE_LEN {
-        message = message.chars().take(MAX_ALERT_MESSAGE_LEN).collect::<String>();
-        message.push('…');
-    }
     Some((level, message))
 }
 
@@ -919,22 +907,27 @@ mod tests {
     }
 
     #[test]
-    fn test_build_scan_alert_truncation() {
-        // 标题最多列 8 条，超出补 "…等 N 项"
-        let hits: Vec<(&str, &str)> =
-            (0..10).map(|i| ("info", if i % 2 == 0 { "甲" } else { "乙" })).collect();
+    fn test_build_scan_alert_full_text() {
+        // 命中标题全量列出不省略：10 条全部在 message 中，无 "…等 N 项" 后缀
+        let titles: Vec<String> = (0..10).map(|i| format!("隐患标题{i}")).collect();
+        let hits: Vec<(&str, &str)> = titles.iter().map(|t| ("info", t.as_str())).collect();
         let (_, message) = build_scan_alert("t1", &hits).unwrap();
         assert!(message.contains("info×10"));
-        assert!(message.ends_with("；…等 10 项"));
-        assert_eq!(message.matches('；').count(), 8);
+        assert!(!message.contains('…'));
+        assert!(!message.contains("等 10 项"));
+        for t in &titles {
+            assert!(message.contains(t.as_str()));
+        }
+        // 标题分隔符数量 = 标题数 - 1，说明 10 条标题全部拼接
+        assert_eq!(message.matches('；').count(), 9);
 
-        // 超长标题列表整体截断到上限以内
+        // 标题总长远超旧上限也不再截断：全部完整保留
         let long_title: String = "长".repeat(200);
         let long: Vec<(&str, &str)> = (0..8).map(|_| ("critical", long_title.as_str())).collect();
         let (level, message) = build_scan_alert("t1", &long).unwrap();
         assert_eq!(level, "critical");
-        assert!(message.chars().count() <= MAX_ALERT_MESSAGE_LEN + 1);
-        assert!(message.ends_with('…'));
+        assert_eq!(message.matches(long_title.as_str()).count(), 8);
+        assert!(message.ends_with("长".repeat(200).as_str()));
     }
 
     #[test]

@@ -242,22 +242,41 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         CREATE INDEX IF NOT EXISTS `idx_ops_finding_rule_server` ON `ops_finding` (`rule_id`, `server_id`);",
     )?;
 
-    // 增量迁移（幂等）：ops_alert 增加 handle_status 处理状态列（定时告警分析处理报表）
-    // 列不存在时才 ALTER 并回填存量数据（done→handled，skipped→duplicate_skipped）
-    let has_handle_status = {
+    // 增量迁移（幂等）：ops_alert.message 改为 TEXT——告警原文完整入库不省略
+    // （扫描聚合告警标题全量列出不再截断，旧列 VARCHAR(1000) 长度不匹配）。
+    // SQLite 不支持 ALTER COLUMN 改类型，检测列类型非 TEXT 时整表重建并拷贝数据；
+    // 无外键引用 ops_alert，仅 idx_ops_alert_server 索引需重建。
+    let alert_message_is_text = {
         let mut stmt = conn.prepare("PRAGMA table_info(ops_alert)")?;
-        let columns = stmt
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<Result<Vec<String>, _>>()?;
-        columns.iter().any(|c| c == "handle_status")
+        let cols = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
+            .collect::<Result<Vec<(String, String)>, _>>()?;
+        cols.iter()
+            .find(|(name, _)| name == "message")
+            .map(|(_, ty)| ty.trim().eq_ignore_ascii_case("TEXT"))
+            .unwrap_or(true)
     };
-    if !has_handle_status {
+    if !alert_message_is_text {
         conn.execute_batch(
-            "ALTER TABLE `ops_alert` ADD COLUMN `handle_status` VARCHAR(20) NOT NULL DEFAULT 'pending';
-             UPDATE `ops_alert` SET `handle_status` = 'handled' WHERE `analyze_status` = 'done';
-             UPDATE `ops_alert` SET `handle_status` = 'duplicate_skipped' WHERE `analyze_status` = 'skipped';",
+            "CREATE TABLE `ops_alert_tmp` (
+                `id` VARCHAR(60) PRIMARY KEY,
+                `server_id` VARCHAR(60) NOT NULL,
+                `level` VARCHAR(20) NOT NULL,
+                `message` TEXT NOT NULL,
+                `resolved` INTEGER NOT NULL DEFAULT 0,
+                `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
+                `analysis` TEXT,
+                `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+                `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+                `resolved_at` DATETIME
+            );
+            INSERT INTO `ops_alert_tmp` (id, server_id, level, message, resolved, analyze_status, analysis, create_time, update_time, resolved_at)
+                SELECT id, server_id, level, message, resolved, analyze_status, analysis, create_time, update_time, resolved_at FROM `ops_alert`;
+            DROP TABLE `ops_alert`;
+            ALTER TABLE `ops_alert_tmp` RENAME TO `ops_alert`;
+            CREATE INDEX IF NOT EXISTS `idx_ops_alert_server` ON `ops_alert` (`server_id`, `resolved`);",
         )?;
-        app_log("ops_alert 表新增 handle_status 列并回填存量数据");
+        app_log("ops_alert.message 列改为 TEXT 类型（重建表，保留存量数据）");
     }
 
     // 增量迁移（幂等）：ops_scan_task 增加 daily_time 每日定点执行时刻列（默认每日 02:00 危险扫描）
@@ -393,6 +412,18 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         )?;
         app_log("quest_info 表新增 quest_type 列");
     }
+
+    // 增量迁移（幂等）：ops_alert_report 告警分析报告与来源告警关联表
+    // （一份告警分析报告汇总多条已排查告警，记录 report_id ↔ alert_id 关联，便于反查来源）
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS `ops_alert_report` (
+            `report_id` VARCHAR(60) NOT NULL,
+            `alert_id` VARCHAR(60) NOT NULL,
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (`report_id`, `alert_id`)
+        );
+        CREATE INDEX IF NOT EXISTS `idx_ops_alert_report_alert` ON `ops_alert_report` (`alert_id`);",
+    )?;
 
     Ok(())
 }
@@ -729,15 +760,10 @@ pub fn run() {
                 });
             }
 
-            // 3.1.5 告警分析处理报表引擎：注入 AppHandle，启动时崩溃恢复 + 补跑当日报告。
-            // 报告生成改为排查完成即时触发（原每日 00:20 定时已移除），无需后台循环。
-            {
-                let alert_report_engine = app_state.ops_alert_report_engine.clone();
-                alert_report_engine.set_app_handle(app.handle().clone());
-                tauri::async_runtime::spawn(async move {
-                    alert_report_engine.run().await;
-                });
-            }
+            // 3.1.5 告警分析报告引擎：注入 AppHandle（报告由告警排查成功即时生成，无需后台循环/启动补跑）
+            app_state
+                .ops_alert_report_engine
+                .set_app_handle(app.handle().clone());
 
             app.manage(app_state);
             app_log("AppState 初始化完成");
@@ -1039,7 +1065,6 @@ pub fn run() {
             commands::ops_report::ops_report_generate,
             commands::ops_report::ops_report_export_excel,
             commands::ops_report::ops_report_export_markdown,
-            commands::ops_report::ops_alert_report_generate,
             // 服务器运维模式 (ops: 自动扫描 §3.2)
             commands::ops_scan::ops_scan_rule_list,
             commands::ops_scan::ops_scan_rule_set_enabled,

@@ -389,8 +389,6 @@ pub struct OpsAlertPo {
     pub message: String,
     pub resolved: i64,
     pub analyze_status: String,
-    /// 定时报表处理状态：pending / handling / handled / failed / duplicate_skipped
-    pub handle_status: String,
     pub analysis: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
@@ -562,6 +560,17 @@ pub struct OpsReportPo {
     pub period_end: String,
     pub data_json: Option<String>,
     pub created_at: Option<String>,
+}
+
+// ─── Table: ops_alert_report ─────────────────────────────────
+
+/// 告警分析报告与来源告警关联 PO（一份报告汇总多条告警，记录 report_id ↔ alert_id）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsAlertReportPo {
+    pub report_id: String,
+    pub alert_id: String,
+    pub create_time: Option<String>,
 }
 
 // ─── Table: ops_server_status_log ────────────────────────────

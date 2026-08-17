@@ -334,15 +334,8 @@ export interface ReportData {
         healthScore: number
         alertCount: number
     }>
-    /** 告警分析报告（type='alert'）正文与统计 */
+    /** 告警分析报告（type='alert'）正文：智能体最终回答 */
     content?: string
-    mode?: 'auto' | 'analyze'
-    summary?: {
-        total: number
-        handled: number
-        skipped: number
-        failed: number
-    }
 }
 
 /** 指标序列点（小时/日聚合） */
@@ -666,10 +659,6 @@ const ops = {
     /** 导出告警分析报告内容为 Markdown 文件到指定路径，返回文件路径 */
     async reportExportMarkdown(id: string, savePath: string) {
         return invokeCommand<string>('ops_report_export_markdown', { id, savePath })
-    },
-    /** 告警分析报告：后台生成，完成后通过 ops_alert_report_generated 事件通知 */
-    async alertReportGenerate() {
-        return invokeCommand<string>('ops_alert_report_generate')
     },
     // ─── 预测分析（Sprint 2）───
     async metricDailySeries(serverId: string, metric: string, fromDay: string, toDay: string) {

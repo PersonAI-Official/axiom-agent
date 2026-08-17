@@ -16,12 +16,6 @@ pub trait OpsReportMapper: Send + Sync {
     async fn select_by_type(&self, report_type: &str, limit: i64) -> Result<Vec<OpsReportPo>>;
     /// 按 id 取报表
     async fn get_by_id(&self, id: &str) -> Result<Option<OpsReportPo>>;
-    /// 按类型与周期起始查询（幂等判断）
-    async fn get_by_type_period(
-        &self,
-        report_type: &str,
-        period_start: &str,
-    ) -> Result<Option<OpsReportPo>>;
 }
 
 pub struct OpsReportMapperImpl {
@@ -76,7 +70,7 @@ impl OpsReportMapper for OpsReportMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {SELECT_COLUMNS} FROM ops_report WHERE type = ? \
-                     ORDER BY period_start DESC LIMIT ?"
+                     ORDER BY period_start DESC, created_at DESC, rowid DESC LIMIT ?"
                 ))?;
                 let rows = stmt.query_map(rusqlite::params![report_type, limit], map_row)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -92,30 +86,6 @@ impl OpsReportMapper for OpsReportMapperImpl {
                     "SELECT {SELECT_COLUMNS} FROM ops_report WHERE id = ?"
                 ))?;
                 let mut rows = stmt.query_map(rusqlite::params![id], map_row)?;
-                match rows.next() {
-                    Some(row) => Ok(Some(row?)),
-                    None => Ok(None),
-                }
-            })
-            .await
-    }
-
-    async fn get_by_type_period(
-        &self,
-        report_type: &str,
-        period_start: &str,
-    ) -> Result<Option<OpsReportPo>> {
-        let report_type = report_type.to_string();
-        let period_start = period_start.to_string();
-        self.db
-            .query(move |conn| {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {SELECT_COLUMNS} FROM ops_report WHERE type = ? AND period_start = ?"
-                ))?;
-                let mut rows = stmt.query_map(
-                    rusqlite::params![report_type, period_start],
-                    map_row,
-                )?;
                 match rows.next() {
                     Some(row) => Ok(Some(row?)),
                     None => Ok(None),

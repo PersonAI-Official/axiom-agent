@@ -344,7 +344,6 @@ impl OpsPredictionEngine {
             message,
             resolved: 0,
             analyze_status: "done".to_string(),
-            handle_status: "pending".to_string(),
             analysis: Some(format!(
                 "线性回归预测 {} 将在约 {:.1} 天后耗尽",
                 metric, forecast_days

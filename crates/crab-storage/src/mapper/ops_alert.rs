@@ -50,28 +50,6 @@ pub trait OpsAlertMapper: Send + Sync {
     /// 定时轮询：analyze_status 为 pending 的告警（按触发时间正序）
     async fn select_pending(&self) -> Result<Vec<OpsAlertPo>>;
     async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
-    /// 定时报表：查询未处理告警（handle_status='pending'，按触发时间正序，限量）
-    async fn select_unhandled(&self, limit: i64) -> Result<Vec<OpsAlertPo>>;
-    /// 当日累计报告：查询今日已排查完成（analyze_status 终态）的告警（按触发时间正序）。
-    /// start_utc / end_utc 为本地日对应的 UTC 时间区间（update_time 存 UTC），避免时区跨日错位
-    async fn select_analyzed_today(
-        &self,
-        start_utc: &str,
-        end_utc: &str,
-    ) -> Result<Vec<OpsAlertPo>>;
-    /// 更新处理状态（同时刷新 update_time）
-    async fn update_handle_status(&self, id: &str, status: &str) -> Result<()>;
-    /// 统计同服务器同告警内容最近 minutes 分钟内已出现的条数
-    /// （精确等值匹配、排除自身，不限状态，用于重复跳过判定）
-    async fn count_recent_same_message(
-        &self,
-        server_id: &str,
-        message: &str,
-        exclude_id: &str,
-        minutes: i64,
-    ) -> Result<i64>;
-    /// 崩溃恢复：handling 重置回 pending，返回影响行数
-    async fn reset_handling(&self) -> Result<u64>;
 }
 
 /// 运维告警 Mapper 实现
@@ -86,7 +64,7 @@ impl OpsAlertMapperImpl {
 }
 
 const SELECT_COLUMNS: &str =
-    "id, server_id, level, message, resolved, analyze_status, handle_status, analysis, \
+    "id, server_id, level, message, resolved, analyze_status, analysis, \
      create_time, update_time, resolved_at";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
@@ -97,11 +75,10 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
         message: row.get(3)?,
         resolved: row.get(4)?,
         analyze_status: row.get(5)?,
-        handle_status: row.get(6)?,
-        analysis: row.get(7)?,
-        create_time: row.get(8)?,
-        update_time: row.get(9)?,
-        resolved_at: row.get::<_, Option<String>>(10)?,
+        analysis: row.get(6)?,
+        create_time: row.get(7)?,
+        update_time: row.get(8)?,
+        resolved_at: row.get::<_, Option<String>>(9)?,
     })
 }
 
@@ -113,8 +90,8 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "INSERT INTO ops_alert (id, server_id, level, message, resolved, \
-                     analyze_status, handle_status, analysis, create_time, update_time, resolved_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, \
+                     analyze_status, analysis, create_time, update_time, resolved_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?)",
                     rusqlite::params![
                         po.id,
@@ -123,7 +100,6 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
                         po.message,
                         po.resolved,
                         po.analyze_status,
-                        po.handle_status,
                         po.analysis,
                         po.create_time,
                         po.update_time,
@@ -369,93 +345,6 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
             })
             .await
     }
-
-    async fn select_unhandled(&self, limit: i64) -> Result<Vec<OpsAlertPo>> {
-        self.db
-            .query(move |conn| {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {SELECT_COLUMNS} FROM ops_alert \
-                     WHERE handle_status = 'pending' ORDER BY create_time ASC LIMIT ?"
-                ))?;
-                let rows = stmt.query_map(rusqlite::params![limit], map_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
-            })
-            .await
-    }
-
-    async fn select_analyzed_today(
-        &self,
-        start_utc: &str,
-        end_utc: &str,
-    ) -> Result<Vec<OpsAlertPo>> {
-        let start_utc = start_utc.to_string();
-        let end_utc = end_utc.to_string();
-        self.db
-            .query(move |conn| {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {SELECT_COLUMNS} FROM ops_alert \
-                     WHERE analyze_status IN ('done', 'failed', 'skipped') \
-                       AND update_time >= ? AND update_time < ? \
-                     ORDER BY create_time ASC"
-                ))?;
-                let rows = stmt.query_map(rusqlite::params![start_utc, end_utc], map_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
-            })
-            .await
-    }
-
-    async fn update_handle_status(&self, id: &str, status: &str) -> Result<()> {
-        let id = id.to_string();
-        let status = status.to_string();
-        self.db
-            .query(move |conn| {
-                conn.execute(
-                    "UPDATE ops_alert SET handle_status = ?, \
-                     update_time = CURRENT_TIMESTAMP WHERE id = ?",
-                    rusqlite::params![status, id],
-                )?;
-                Ok(())
-            })
-            .await
-    }
-
-    async fn count_recent_same_message(
-        &self,
-        server_id: &str,
-        message: &str,
-        exclude_id: &str,
-        minutes: i64,
-    ) -> Result<i64> {
-        let server_id = server_id.to_string();
-        let message = message.to_string();
-        let exclude_id = exclude_id.to_string();
-        let since = format!("-{} minutes", minutes);
-        self.db
-            .query(move |conn| {
-                let count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM ops_alert \
-                     WHERE server_id = ? AND message = ? AND id != ? \
-                     AND create_time >= datetime('now', ?)",
-                    rusqlite::params![server_id, message, exclude_id, since],
-                    |row| row.get(0),
-                )?;
-                Ok(count)
-            })
-            .await
-    }
-
-    async fn reset_handling(&self) -> Result<u64> {
-        self.db
-            .query(move |conn| {
-                let updated = conn.execute(
-                    "UPDATE ops_alert SET handle_status = 'pending', \
-                     update_time = CURRENT_TIMESTAMP WHERE handle_status = 'handling'",
-                    [],
-                )?;
-                Ok(updated as u64)
-            })
-            .await
-    }
 }
 
 #[cfg(test)]
@@ -470,7 +359,6 @@ mod tests {
             `message` VARCHAR(1000) NOT NULL,
             `resolved` INTEGER NOT NULL DEFAULT 0,
             `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
-            `handle_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
             `analysis` TEXT,
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -486,7 +374,6 @@ mod tests {
             message: message.to_string(),
             resolved: 0,
             analyze_status: "pending".to_string(),
-            handle_status: "pending".to_string(),
             analysis: None,
             create_time: None,
             update_time: None,
@@ -709,127 +596,5 @@ mod tests {
         mapper.update_analyze("a2", "skipped", None).await.unwrap();
         mapper.update_analyze("a3", "done", Some("结论".to_string())).await.unwrap();
         assert_eq!(mapper.select_pending().await.unwrap().len(), 0);
-    }
-
-    #[tokio::test]
-    async fn test_select_unhandled_and_update_handle_status() {
-        let db = test_db().await;
-        let mapper = OpsAlertMapperImpl::new(db);
-        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
-        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
-        mapper.insert(&alert_po("a3", "srv-2", "磁盘使用率 88% 超过阈值 85%")).await.unwrap();
-
-        // 默认 handle_status='pending'，全部可查；限量生效
-        assert_eq!(mapper.select_unhandled(20).await.unwrap().len(), 3);
-        assert_eq!(mapper.select_unhandled(2).await.unwrap().len(), 2);
-
-        // 更新处理状态后不再出现在未处理列表
-        mapper.update_handle_status("a1", "handled").await.unwrap();
-        mapper.update_handle_status("a2", "duplicate_skipped").await.unwrap();
-        let found = mapper.get_by_id("a1").await.unwrap().unwrap();
-        assert_eq!(found.handle_status, "handled");
-        let unhandled = mapper.select_unhandled(20).await.unwrap();
-        assert_eq!(unhandled.len(), 1);
-        assert_eq!(unhandled[0].id, "a3");
-    }
-
-    #[tokio::test]
-    async fn test_select_analyzed_today() {
-        let db = test_db().await;
-        let mapper = OpsAlertMapperImpl::new(db);
-        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
-        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
-        mapper.insert(&alert_po("a3", "srv-2", "磁盘使用率 88% 超过阈值 85%")).await.unwrap();
-
-        // 终态才收录：done / failed / skipped；pending 不收录
-        mapper.update_analyze("a2", "done", Some("结论".to_string())).await.unwrap();
-        mapper.update_analyze("a3", "failed", Some("排查超时".to_string())).await.unwrap();
-        mapper.update_analyze("a1", "skipped", None).await.unwrap();
-
-        // 终态但 update_time 在区间外（历史数据）：不收录
-        let mut old = alert_po("a4", "srv-1", "磁盘使用率 92% 超过阈值 85%");
-        old.analyze_status = "done".to_string();
-        old.analysis = Some("历史结论".to_string());
-        old.update_time = Some("2020-01-01 00:00:00".to_string());
-        mapper.insert(&old).await.unwrap();
-
-        // 今日区间（覆盖当前时间）只返回今日终态告警
-        let list = mapper
-            .select_analyzed_today("2020-01-02 00:00:00", "2100-01-01 00:00:00")
-            .await
-            .unwrap();
-        let mut ids: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
-        ids.sort_unstable();
-        assert_eq!(ids, vec!["a1", "a2", "a3"]);
-
-        // 历史区间只返回老数据
-        let old_list = mapper
-            .select_analyzed_today("2019-01-01 00:00:00", "2020-01-02 00:00:00")
-            .await
-            .unwrap();
-        assert_eq!(old_list.len(), 1);
-        assert_eq!(old_list[0].id, "a4");
-    }
-
-    #[tokio::test]
-    async fn test_count_recent_same_message() {
-        let db = test_db().await;
-        let mapper = OpsAlertMapperImpl::new(db);
-        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
-        mapper.insert(&alert_po("a2", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
-        mapper.insert(&alert_po("a3", "srv-2", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
-        let mut old = alert_po("a4", "srv-1", "CPU 使用率 96% 超过阈值 90%");
-        old.create_time = Some("2020-01-01 00:00:00".to_string());
-        mapper.insert(&old).await.unwrap();
-
-        // 精确等值匹配 + 排除自身：srv-1 同内容 2 小时内还有 a2（a4 超出窗口不计）
-        assert_eq!(
-            mapper
-                .count_recent_same_message("srv-1", "CPU 使用率 96% 超过阈值 90%", "a1", 120)
-                .await
-                .unwrap(),
-            1
-        );
-        // 不同服务器 / 内容不同不命中
-        assert_eq!(
-            mapper
-                .count_recent_same_message("srv-2", "CPU 使用率 96% 超过阈值 90%", "a3", 120)
-                .await
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            mapper
-                .count_recent_same_message("srv-1", "CPU 使用率 97% 超过阈值 90%", "a1", 120)
-                .await
-                .unwrap(),
-            0
-        );
-        // 窗口外记录不计入（a1/a2 均为新记录，对 a4 而言窗口内命中 2 条）
-        assert_eq!(
-            mapper
-                .count_recent_same_message("srv-1", "CPU 使用率 96% 超过阈值 90%", "a4", 120)
-                .await
-                .unwrap(),
-            2
-        );
-    }
-
-    #[tokio::test]
-    async fn test_reset_handling() {
-        let db = test_db().await;
-        let mapper = OpsAlertMapperImpl::new(db);
-        mapper.insert(&alert_po("a1", "srv-1", "CPU 使用率 96% 超过阈值 90%")).await.unwrap();
-        mapper.insert(&alert_po("a2", "srv-1", "内存使用率 91% 超过阈值 85%")).await.unwrap();
-
-        // 无 handling 记录 -> 0
-        assert_eq!(mapper.reset_handling().await.unwrap(), 0);
-
-        // handling 重置回 pending，handled 不受影响
-        mapper.update_handle_status("a1", "handling").await.unwrap();
-        mapper.update_handle_status("a2", "handled").await.unwrap();
-        assert_eq!(mapper.reset_handling().await.unwrap(), 1);
-        assert_eq!(mapper.get_by_id("a1").await.unwrap().unwrap().handle_status, "pending");
-        assert_eq!(mapper.get_by_id("a2").await.unwrap().unwrap().handle_status, "handled");
     }
 }

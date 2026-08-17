@@ -80,33 +80,15 @@ async function selectReport(r: ReportVo) {
     }
 }
 
-/* ---------- 手动生成 ---------- */
+/* ---------- 手动生成（日报 / 周报 / 月报；告警分析报告由排查完成后自动生成，无手动入口） ---------- */
 const genOpen = ref(false)
 const genDate = ref('')
 const genLoading = ref(false)
 
 function openGenerate() {
-    // 告警分析报告无需日期，直接后台生成
-    if (reportType.value === 'alert') {
-        generateAlertReport()
-        return
-    }
     const d = new Date()
     genDate.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     genOpen.value = true
-}
-
-/** 告警分析报告：后端返回提示消息，任务后台执行，完成事件到达后刷新列表 */
-async function generateAlertReport() {
-    genLoading.value = true
-    try {
-        const msg = await $api.ops.alertReportGenerate()
-        ElMessage.success(msg || '告警分析报告生成任务已启动')
-    } catch {
-        /* invokeCommand 已统一弹错 */
-    } finally {
-        genLoading.value = false
-    }
 }
 
 async function submitGenerate() {
@@ -193,10 +175,6 @@ const slaSorted = computed(() =>
     [...(data.value?.sla ?? [])].sort((a, b) => a.availability - b.availability)
 )
 
-/** 告警分析报告（type='alert'）统计摘要与模式文案 */
-const alertSummary = computed(() => data.value?.summary ?? null)
-const alertModeLabel = computed(() => (data.value?.mode === 'auto' ? '自动处理' : '仅分析'))
-
 let unlistenReportGenerated: UnlistenFn | undefined
 onMounted(async () => {
     await loadList()
@@ -244,9 +222,14 @@ function fmtCreatedAt(v?: string): string {
           <RefreshCw :size="14" />
           刷新
         </button>
-        <button class="ops-btn-primary header-btn" :disabled="genLoading" @click="openGenerate">
+        <button
+          v-if="reportType !== 'alert'"
+          class="ops-btn-primary header-btn"
+          :disabled="genLoading"
+          @click="openGenerate"
+        >
           <Plus :size="14" />
-          {{ genLoading && reportType === 'alert' ? '生成中…' : '生成报表' }}
+          生成报表
         </button>
       </template>
     </PageHeader>
@@ -277,7 +260,9 @@ function fmtCreatedAt(v?: string): string {
           <span class="ops-mono-tag ops-text-faint">{{ reports.length }} 份</span>
         </div>
         <div v-if="loading" class="empty-row">加载中…</div>
-        <div v-else-if="!reports.length" class="empty-row">暂无{{ reportTypeMeta[reportType].label }}，点击「生成报表」</div>
+        <div v-else-if="!reports.length" class="empty-row">
+           {{ reportType === 'alert' ? '暂无告警分析报告，有告警排查完成后自动生成' : `暂无${reportTypeMeta[reportType].label}，点击「生成报表」` }}
+        </div>
         <div v-else class="report-list">
           <button
             v-for="r in reports"
@@ -286,11 +271,15 @@ function fmtCreatedAt(v?: string): string {
             :class="{ 'report-item--active': activeReport?.id === r.id }"
             @click="selectReport(r)"
           >
-            <div class="ops-mono report-item-period">{{ r.periodStart }}</div>
-            <div class="ops-mono-tag report-item-meta">
-              {{ r.periodStart === r.periodEnd ? r.periodEnd : `${r.periodStart} ~ ${r.periodEnd}` }}
+            <div class="ops-mono report-item-period">
+              {{ r.type === 'alert' ? fmtCreatedAt(r.createdAt) : r.periodStart }}
             </div>
-            <div class="ops-mono-tag ops-text-faint report-item-time">{{ fmtCreatedAt(r.createdAt) }}</div>
+            <div class="ops-mono-tag report-item-meta">
+              {{ r.type === 'alert' ? '告警分析' : (r.periodStart === r.periodEnd ? r.periodEnd : `${r.periodStart} ~ ${r.periodEnd}`) }}
+            </div>
+            <div class="ops-mono-tag ops-text-faint report-item-time">
+              {{ r.type === 'alert' ? r.periodStart : fmtCreatedAt(r.createdAt) }}
+            </div>
           </button>
         </div>
       </aside>
@@ -332,9 +321,6 @@ function fmtCreatedAt(v?: string): string {
               <div class="ops-mono-tag detail-section-label">
                 <BellRing :size="13" />
                 报告内容
-              </div>
-              <div v-if="alertSummary" class="ops-mono-tag alert-summary">
-                共 {{ alertSummary.total }} 条，已处理 {{ alertSummary.handled }} / 重复跳过 {{ alertSummary.skipped }} / 失败 {{ alertSummary.failed }}，模式：{{ alertModeLabel }}
               </div>
               <div class="alert-report-body">
                 <MarkdownContent :markdown="data.content" />
@@ -682,11 +668,6 @@ function fmtCreatedAt(v?: string): string {
   font-size: 13px;
   font-weight: 600;
   color: var(--app-text);
-}
-
-.alert-summary {
-  color: var(--app-text-secondary);
-  line-height: 1.6;
 }
 
 .alert-report-body {
