@@ -361,25 +361,26 @@ export interface BuiltinScheduleConfig {
 // 备份变更类型
 export type BackupChangeType = "added" | "modified" | "deleted"
 
-// 知识图谱节点类型
+// 知识图谱节点类型（对应后端 kg_entities.type 自由字符串的实际取值）
 export type KGNodeType =
-    | 'server'
-    | 'service'
-    | 'issue'
-    | 'command'
-    | 'config'
-    | 'user'
-    | 'concept'
+    | 'LongTermMemory' // 长期记忆（根）
+    | 'DialogueRecord' // 对话记录
+    | 'UserProfile' // 用户画像
+    | 'FactMemory' // 事实记忆
+    | 'ExperienceMemory' // 经验库
+    | 'DialogueWorkspace' // 对话工作空间
+    | 'DialogueYear' // 对话年份
+    | 'DialogueMonth' // 对话月份
+    | 'DialogueDay' // 对话日期
+    | 'DialogueSummary' // 对话摘要
+    | 'Person' // 人物
+    | 'Project' // 项目
+    | 'Concept' // 概念
+    | 'Rule' // 规则
+    | 'Action' // 行为/动作
 
-// 知识图谱边类型（语义关系）
-export type KGEdgeType =
-    | 'runs' // 服务器运行服务
-    | 'depends' // 服务依赖服务
-    | 'triggers' // 触发告警/问题
-    | 'executes' // 执行命令（用户→命令 / 命令→服务器）
-    | 'owns' // 归属（用户→服务器）
-    | 'configures' // 配置作用于服务/服务器
-    | 'relates' // 关联
+// 知识图谱边类型（后端 kg_relations 无 type 枚举，仅 relation_label；前端统一占位 relates，展示用 label）
+export type KGEdgeType = 'relates'
 
 // 知识图谱节点（type 为字符串以兼容后端自由类型；properties 由 attributes 派生）
 export interface KGNode {

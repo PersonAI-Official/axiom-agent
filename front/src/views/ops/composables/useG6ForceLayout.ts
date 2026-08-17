@@ -49,6 +49,15 @@ export function useG6ForceLayout(options: {
     }
     resolveThemeColors()
 
+    // 将含 CSS 变量的颜色字符串解析为具体颜色（Canvas 无法使用 CSS 变量）
+    function resolveCssColor(value: string): string {
+        if (!value || !value.includes('var(') || typeof document === 'undefined') return value
+        const cs = getComputedStyle(document.documentElement)
+        return value.replace(/var\((--[a-zA-Z0-9-]+)\)/g, (_m, name: string) => {
+            return cs.getPropertyValue(name).trim() || name
+        })
+    }
+
     function viewportSize() {
         const el = canvasRef.value
         return { width: el?.clientWidth || 900, height: el?.clientHeight || 620 }
@@ -73,6 +82,9 @@ export function useG6ForceLayout(options: {
         return {
             nodes: nodes.map((n) => {
                 const v = resolveVisual(n.type)
+                const bg = resolveCssColor(v.bg)
+                const border = resolveCssColor(v.border)
+                const iconColor = resolveCssColor(v.color)
                 return {
                     id: n.id,
                     data: {
@@ -83,10 +95,10 @@ export function useG6ForceLayout(options: {
                     },
                     style: {
                         size: KG_NODE_SIZE,
-                        fill: v.bg,
-                        stroke: v.border,
+                        fill: bg,
+                        stroke: border,
                         lineWidth: 1,
-                        iconSrc: lucideIconDataUri(v.icon, v.color, 15),
+                        iconSrc: lucideIconDataUri(v.icon, iconColor, 15),
                         iconWidth: 15,
                         iconHeight: 15,
                         labelText: n.label,
@@ -164,6 +176,16 @@ export function useG6ForceLayout(options: {
         })
     }
 
+    // 小图：力模拟持续运行，用 drag-element-force（拖拽有物理交互）；
+    // 大图：布局一次算完，力模拟已停止，只能用普通 drag-element。
+    function resolveBehaviors(nodeCount: number) {
+        return [
+            'drag-canvas',
+            'zoom-canvas',
+            nodeCount <= FORCE_ANIMATION_NODE_LIMIT ? 'drag-element-force' : 'drag-element',
+        ]
+    }
+
     function buildOptions(width: number, height: number, data: G6Data) {
         return {
             container: canvasRef.value,
@@ -188,11 +210,7 @@ export function useG6ForceLayout(options: {
                 },
             },
             layout: buildForceLayout(width, height, data.nodes.length),
-            behaviors: [
-                'drag-canvas',
-                'zoom-canvas',
-                data.nodes.length <= FORCE_ANIMATION_NODE_LIMIT ? 'drag-element-force' : 'drag-element',
-            ],
+            behaviors: resolveBehaviors(data.nodes.length),
         }
     }
 
@@ -203,6 +221,7 @@ export function useG6ForceLayout(options: {
         const data = buildG6Data()
         const { width, height } = viewportSize()
         g.setLayout(buildForceLayout(width, height, data.nodes.length))
+        g.setBehaviors(resolveBehaviors(data.nodes.length))
         g.setData(data)
         await g.render()
         if (token !== renderToken) return
@@ -234,6 +253,7 @@ export function useG6ForceLayout(options: {
         const data = buildG6Data()
         const { width, height } = viewportSize()
         g.setLayout(buildForceLayout(width, height, data.nodes.length))
+        g.setBehaviors(resolveBehaviors(data.nodes.length))
         g.setData(data)
         await g.render()
     }
