@@ -33,10 +33,11 @@ pub async fn ops_server_add(
     let now = super::helpers::now_string();
 
     // 凭证直存 ops_server.credential（单机桌面应用，与原密钥表明文等价）
+    // 主机名选填：为空时保留空串，连接测试成功后由命令探测结果回填
     let mut po = crab_storage::OpsServerPo {
         id: server_id.clone(),
-        name: req.name,
-        host: req.host,
+        name: req.name.trim().to_string(),
+        host: req.host.trim().to_string(),
         port: req.port.unwrap_or(22),
         username: req.username,
         auth_type: helpers::normalize_auth_type(&req.auth_type),
@@ -50,7 +51,6 @@ pub async fn ops_server_add(
         update_time: Some(now),
         notify_channel_ids: String::new(),
         group_id: String::new(),
-        env: "unknown".to_string(),
     };
     state.ops_server_mapper.insert(&po).await?;
 

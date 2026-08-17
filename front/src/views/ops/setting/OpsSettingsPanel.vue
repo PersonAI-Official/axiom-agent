@@ -89,8 +89,40 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
             <el-form-item>
                 <template #label>
+                    <span>连接数占比告警阈值（%）</span>
+                    <el-tooltip content="实际 TCP 连接数占服务器配置的最大连接数（ulimit -n）比例达到该百分比时触发 warning 告警；最大连接数不可用时不判定，默认 85%。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertConnThreshold"
+                    :min="0"
+                    :max="100"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertConnThreshold', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>带宽占比告警阈值（%）</span>
+                    <el-tooltip content="网络下载/上传速率占服务器最大带宽（up 状态物理网卡速率之和）比例达到该百分比时触发 warning 告警；最大带宽不可用时不判定，默认 85%。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertBandwidthThreshold"
+                    :min="0"
+                    :max="100"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertBandwidthThreshold', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
                     <span>速率突增告警百分比（%）</span>
-                    <el-tooltip content="网络下载/上传、磁盘读/写速率相对近期基线（最近 10 次采样均值）上涨超过该百分比时触发 warning 告警，默认 300%。" placement="top">
+                    <el-tooltip content="网络下载/上传、磁盘读/写速率相对近期基线（最近 10 次采样均值，样本不足 3 次不判定）上涨超过该百分比时触发 warning 告警，默认 300%。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>
@@ -231,7 +263,7 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             <el-form-item>
                 <template #label>
                     <span>告警排查防抖窗口（分钟）</span>
-                    <el-tooltip content="告警自动排查的防抖窗口时间（分钟），同一主机在该窗口内仅触发一次排查，默认 30。" placement="top">
+                    <el-tooltip content="告警自动排查的防抖窗口时间（分钟），同一主机在同一告警类型（如 CPU、内存、磁盘）的窗口内仅触发一次排查，默认 30。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>
@@ -267,7 +299,7 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             <el-form-item class="span-2">
                 <template #label>
                     <span>确认执行等级</span>
-                    <el-tooltip content="系统判断脚本风险等级后，根据此配置自动决定是否需要人工确认执行。选择&quot;无风险&quot;则所有等级都需要确认执行；选择&quot;所有等级自动执行&quot;则任何等级都不需要确认。" placement="top">
+                    <el-tooltip content="系统判断脚本风险等级后，根据此配置自动决定是否需要人工确认执行。风险等级从高到低：非常危险 &gt; 高 &gt; 中 &gt; 低 &gt; 无风险。选择&quot;无风险&quot;则所有等级都需要确认执行；选择&quot;所有等级自动执行&quot;则任何等级都不需要确认。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>

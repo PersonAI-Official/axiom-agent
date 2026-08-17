@@ -14,8 +14,10 @@ const props = withDefaults(
     trend?: number[]
     tone?: Tone
     foot?: string
+    /** 开启后可点击，展示 hover 反馈（用于跳转到对应页面） */
+    clickable?: boolean
   }>(),
-    { tone: 'accent' }
+    { tone: 'accent', clickable: false }
 )
 
 const sparkColor: Record<Tone, string> = {
@@ -30,7 +32,10 @@ const toneClass = computed(() => `ops-tone-${props.tone}`)
 </script>
 
 <template>
-  <div class="ops-card ops-scanline stat-card">
+  <div
+    class="ops-card ops-scanline stat-card"
+    :class="{ 'stat-card--clickable': clickable }"
+  >
     <div class="stat-top">
       <span class="ops-mono-tag stat-label">{{ label }}</span>
       <span v-if="icon" class="icon-box" :class="toneClass">
@@ -56,6 +61,17 @@ const toneClass = computed(() => `ops-tone-${props.tone}`)
   position: relative;
   overflow: hidden;
   padding: 12px;
+}
+
+.stat-card--clickable {
+  cursor: pointer;
+  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+
+  &:hover {
+    border-color: var(--app-accent);
+    transform: translateY(-2px);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  }
 }
 
 .stat-top {

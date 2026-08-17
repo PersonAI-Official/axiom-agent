@@ -17,18 +17,22 @@ import {
 import PageHeader from '../components/PageHeader.vue'
 import StatCard from '../components/StatCard.vue'
 import Badge from '../components/Badge.vue'
-import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
 import Modal from '../components/Modal.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type opsScanApi from '@/api/moudels/opsScan'
+import type configApi from '@/api/moudels/config'
 import type { OpsMetricPoint } from '@/api/moudels/ops'
 import { useOpsServersStore, parseMetricTime, toMetricPoint } from '../stores/servers'
 import { formatTime } from '../meta'
 import type { Alert, AlertAnalyzeStatus, MetricPoint, Server } from '../types'
 
-const $api = apiList as { ops: typeof opsApi; opsScan: typeof opsScanApi }
+const $api = apiList as {
+    ops: typeof opsApi
+    opsScan: typeof opsScanApi
+    config: typeof configApi
+}
 
 const opsNav = useOpsNavStore()
 const servers = useOpsServersStore()
@@ -51,12 +55,30 @@ const findingTotal = computed(() => findingOpen.value + findingResolved.value + 
 const alertDone = computed(() => alerts.value.filter((a) => a.analyzeStatus === 'done').length)
 const alertUndone = computed(() => alerts.value.length - alertDone.value)
 
+// 运维配置中的资源阈值（默认与后端 init.sql 种子一致）：CPU/内存/磁盘 超过则标红
+const thresholds = ref({ cpu: 90, memory: 85, disk: 85 })
+
+async function loadThresholds() {
+    const list = await $api.config.getConfigList().catch(() => null)
+    if (!list || !Array.isArray(list)) return
+    const map: Record<string, string> = {}
+    list.forEach((item) => {
+        map[item.configKey] = item.configValue
+    })
+    thresholds.value = {
+        cpu: Number(map['opsAlertCpuThreshold']) || 90,
+        memory: Number(map['opsAlertMemoryThreshold']) || 85,
+        disk: Number(map['opsAlertDiskThreshold']) || 85,
+    }
+}
+
 // 后端 analyze_status 为自由字符串，非法值回退 pending，避免徽标映射失败
 function toAlertStatus(v: string | undefined): AlertAnalyzeStatus {
     return v === 'analyzing' || v === 'done' || v === 'failed' || v === 'skipped' ? v : 'pending'
 }
 
 async function loadDashboard() {
+    await loadThresholds()
     const alertPos = await $api.ops.alertList().catch(() => [])
     const nameByServerId = new Map(servers.servers.map((srv) => [srv.id, srv.name]))
     alerts.value = alertPos.map((a) => ({
@@ -125,6 +147,9 @@ function gotoReport() {
 }
 
 const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
+const alertTrend = [1, 2, 1, 3, 2, 4, 3, 5, 4, 3, 4, 5]
+const reportTrend = [2, 3, 2, 4, 3, 3, 5, 4, 5, 4, 5, 6]
+const findingTrend = [3, 4, 3, 5, 4, 6, 5, 6, 5, 4, 5, 4]
 
 // ─── 服务器资源行（每个服务器一行展示资源使用，过高红色高亮，点击弹窗堆叠图） ─────
 interface ServerMetrics {
@@ -134,15 +159,30 @@ interface ServerMetrics {
 
 const serverMetricsMap = ref<Map<string, ServerMetrics>>(new Map())
 
-const monitorServers = computed(() =>
-    [...servers.servers]
-        .filter((s) => s.status !== 'offline')
-        .sort((a, b) => b.memory - a.memory)
-        .slice(0, 10),
-)
+type MetricSortKey = 'resource' | 'name'
+const metricSortKey = ref<MetricSortKey>('resource')
 
-function isHigh(value: number): boolean {
-    return value >= 80
+function totalUsage(srv: Server): number {
+    return srv.cpu + srv.memory + srv.disk
+}
+
+const monitorServers = computed(() => {
+    const list = [...servers.servers].filter((s) => s.status !== 'offline')
+    if (metricSortKey.value === 'name') {
+        list.sort((a, b) => {
+            const nc = a.name.localeCompare(b.name, 'zh-CN')
+            if (nc !== 0) return nc
+            return a.host.localeCompare(b.host)
+        })
+    } else {
+        list.sort((a, b) => totalUsage(b) - totalUsage(a))
+    }
+    return list.slice(0, 20)
+})
+
+/** 资源指标着色：超过运维配置阈值标红，否则标绿 */
+function pctTone(value: number, threshold: number): Record<string, boolean> {
+    return { 'val-danger': value >= threshold, 'val-ok': value < threshold }
 }
 
 /** 速率（KB/s）人性化展示：超过 1MB/s 时换算 */
@@ -152,8 +192,26 @@ function fmtRate(kb: number): string {
     return `${v} KB/s`
 }
 
+/** 内存总量（MB）人性化展示：超过 1GB 时换算为 GiB */
+function fmtMemory(mb: number): string {
+    if (!mb) return '-'
+    if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GiB`
+    return `${Math.round(mb)} MiB`
+}
+
+/** 带宽（KB/s → kbps）人性化展示 */
+function fmtBandwidth(kb: number): string {
+    const kbps = kb * 8
+    if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} Mbps`
+    return `${Math.round(kbps)} kbps`
+}
+
 function serverIsHigh(srv: Server): boolean {
-    return srv.cpu >= 80 || srv.memory >= 80 || srv.disk >= 80
+    return (
+        srv.cpu >= thresholds.value.cpu ||
+        srv.memory >= thresholds.value.memory ||
+        srv.disk >= thresholds.value.disk
+    )
 }
 
 // 选中服务器的堆叠图弹窗
@@ -319,10 +377,6 @@ const hoverLineX = computed(() => {
     return xAt(hoverIndex.value, stackedData.value.length)
 })
 
-const topServers = computed(() =>
-    [...servers.servers].sort((a, b) => b.memory - a.memory).slice(0, 4)
-)
-
 const alertMeta: Record<Alert['level'], { tone: 'danger' | 'warn' | 'info'; icon: typeof Info }> = {
     critical: { tone: 'danger', icon: CircleAlert },
     warning: { tone: 'warn', icon: TriangleAlert },
@@ -331,6 +385,16 @@ const alertMeta: Record<Alert['level'], { tone: 'danger' | 'warn' | 'info'; icon
 
 function goto(page: OpsPage) {
     opsNav.go(page)
+}
+
+// 报告数卡片：跳转报表中心并激活「告警分析」页签（统计口径为告警分析报告数）
+function gotoReports() {
+    router.push({ name: 'ops-reports', query: { type: 'alert' } })
+}
+
+// 隐患数卡片：跳转危险扫描并激活「隐患列表」页签
+function gotoFindings() {
+    router.push({ name: 'ops-scan', query: { section: 'findings' } })
 }
 </script>
 
@@ -342,7 +406,7 @@ function goto(page: OpsPage) {
       subtitle="实时掌控服务器集群状态、资源水位与告警事件"
     />
 
-    <!-- 统计卡 -->
+    <!-- 统计卡：点击跳转到对应页面 -->
     <div class="stat-grid">
       <StatCard
         label="服务器总数"
@@ -352,6 +416,8 @@ function goto(page: OpsPage) {
         tone="accent"
         :trend="onlineTrend"
         :foot="`在线 ${s.online} · 离线 ${s.offline} · 告警 ${s.warning}`"
+        clickable
+        @click="goto('servers')"
       />
       <StatCard
         label="告警信息"
@@ -359,7 +425,10 @@ function goto(page: OpsPage) {
         unit="条"
         :icon="TriangleAlert"
         :tone="alertUndone > 0 ? 'warn' : 'ok'"
+        :trend="alertTrend"
         :foot="`已排查 ${alertDone} · 未排查 ${alertUndone}`"
+        clickable
+        @click="goto('alerts')"
       />
       <StatCard
         label="报告数"
@@ -367,7 +436,10 @@ function goto(page: OpsPage) {
         unit="份"
         :icon="FileBarChart"
         tone="accent"
+        :trend="reportTrend"
         foot="告警分析报告"
+        clickable
+        @click="gotoReports"
       />
       <StatCard
         label="隐患数"
@@ -375,7 +447,10 @@ function goto(page: OpsPage) {
         unit="项"
         :icon="ShieldAlert"
         :tone="findingOpen > 0 ? 'warn' : 'ok'"
+        :trend="findingTrend"
         :foot="`待处理 ${findingOpen} · 已处理 ${findingResolved} · 已忽略 ${findingIgnored}`"
+        clickable
+        @click="gotoFindings"
       />
     </div>
 
@@ -384,77 +459,90 @@ function goto(page: OpsPage) {
       <!-- 监控图表 -->
       <div class="ops-card monitor-card">
         <div class="card-head">
-          <div class="card-head-left">
-            <Activity :size="15" class="ops-tone-accent" />
-            <span class="ops-mono card-title">资源监控</span>
-            <span class="ops-mono-tag ops-text-faint">近 60min</span>
-          </div>
-          <div class="legend">
-            <span class="legend-item"><span class="ops-dot ops-dot--accent" />CPU</span>
-            <span class="legend-item"><span class="ops-dot ops-dot--warn" />内存</span>
-            <span class="legend-item"><span class="ops-dot ops-dot--info" />下载</span>
-            <span class="legend-item"><span class="ops-dot ops-dot--ok" />上传</span>
-            <span class="legend-item"><span class="ops-dot io-dot--read" />IO读</span>
-            <span class="legend-item"><span class="ops-dot io-dot--write" />IO写</span>
-          </div>
-        </div>
-        <!-- 服务器资源行：每服务器一行，过高红色高亮，点击弹窗堆叠图 -->
-        <div v-if="monitorServers.length" class="server-list">
-          <div
-            v-for="srv in monitorServers"
-            :key="srv.id"
-            class="server-row"
-            :class="{ 'server-row--high': serverIsHigh(srv) }"
-            @click="openServerChart(srv)"
-          >
-            <div class="server-row-head">
-              <span class="ops-dot" :class="srv.status === 'online' ? 'ops-dot--ok' : srv.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
-              <span class="ops-mono server-name">{{ srv.name }}</span>
-              <span class="ops-mono-tag server-host">{{ srv.host }}</span>
+            <div class="card-head-left">
+              <Activity :size="15" class="ops-tone-accent" />
+              <span class="ops-mono card-title">资源监控</span>
+              <span class="ops-mono-tag ops-text-faint">{{ monitorServers.length }} 台在线</span>
             </div>
-            <div class="server-bars">
-              <ResourceBar :value="srv.cpu" label="CPU" compact :class="{ 'bar-danger': isHigh(srv.cpu) }" />
-              <ResourceBar :value="srv.memory" label="MEM" compact :class="{ 'bar-danger': isHigh(srv.memory) }" />
-              <ResourceBar :value="srv.disk" label="DISK" compact :class="{ 'bar-danger': isHigh(srv.disk) }" />
-            </div>
-            <div class="server-io">
-              <span class="io-item">
-                <span class="io-label">NET</span>
-                <span class="io-val io-val--down">↓ {{ fmtRate(srv.netIn) }}</span>
-                <span class="io-val io-val--up">↑ {{ fmtRate(srv.netOut) }}</span>
-              </span>
-              <span class="io-item">
-                <span class="io-label">IO</span>
-                <span class="io-val io-val--read">R {{ fmtRate(srv.diskRead) }}</span>
-                <span class="io-val io-val--write">W {{ fmtRate(srv.diskWrite) }}</span>
-              </span>
+            <div class="card-head-right">
+              <div class="sort-switch">
+                <span class="sort-switch-label ops-mono-tag">排序</span>
+                <button
+                  class="sort-btn"
+                  :class="{ 'sort-btn--active': metricSortKey === 'resource' }"
+                  @click="metricSortKey = 'resource'"
+                >资源占有率</button>
+                <button
+                  class="sort-btn"
+                  :class="{ 'sort-btn--active': metricSortKey === 'name' }"
+                  @click="metricSortKey = 'name'"
+                >名称/IP</button>
+              </div>
+              <div class="legend">
+                <span class="legend-item"><span class="ops-dot ops-dot--ok" />正常</span>
+                <span class="legend-item"><span class="ops-dot ops-dot--warn" />警告</span>
+                <span class="legend-item"><span class="ops-dot ops-dot--danger" />危险</span>
+              </div>
             </div>
           </div>
+        <!-- 资源监控表格 -->
+        <div v-if="monitorServers.length" class="metric-table-wrap">
+          <table class="metric-table">
+            <thead>
+              <tr>
+                <th class="col-server">服务器</th>
+                <th class="col-num">运行时间</th>
+                <th class="col-num">CPU</th>
+                <th class="col-num">内存</th>
+                <th class="col-num">内存总量</th>
+                <th class="col-num">磁盘</th>
+                <th class="col-num">下载带宽</th>
+                <th class="col-num">上传带宽</th>
+                <th class="col-num">磁盘读</th>
+                <th class="col-num">磁盘写</th>
+                <th class="col-num">连接数</th>
+                <th class="col-num">TCP_tw</th>
+                <th class="col-num">CPU核</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="srv in monitorServers"
+                :key="srv.id"
+                class="metric-row"
+                :class="{ 'metric-row--high': serverIsHigh(srv) }"
+                @click="openServerChart(srv)"
+              >
+                <td class="col-server">
+                  <div class="server-cell">
+                    <span class="ops-dot" :class="srv.status === 'online' ? 'ops-dot--ok' : srv.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
+                    <span class="ops-mono server-cell-name">{{ srv.name }}</span>
+                    <span class="ops-mono-tag server-cell-host">{{ srv.host }}</span>
+                  </div>
+                </td>
+                <td class="col-num ops-mono">{{ srv.uptime || '-' }}</td>
+                <td class="col-num">
+                  <span class="pct-val" :class="pctTone(srv.cpu, thresholds.cpu)">{{ srv.cpu }}%</span>
+                </td>
+                <td class="col-num">
+                  <span class="pct-val" :class="pctTone(srv.memory, thresholds.memory)">{{ srv.memory }}%</span>
+                </td>
+                <td class="col-num ops-mono">{{ fmtMemory(srv.memoryTotalMb) }}</td>
+                <td class="col-num">
+                  <span class="pct-val" :class="pctTone(srv.disk, thresholds.disk)">{{ srv.disk }}%</span>
+                </td>
+                <td class="col-num ops-mono val-down">{{ fmtBandwidth(srv.netIn) }}</td>
+                <td class="col-num ops-mono val-up">{{ fmtBandwidth(srv.netOut) }}</td>
+                <td class="col-num ops-mono val-read">{{ fmtRate(srv.diskRead) }}</td>
+                <td class="col-num ops-mono val-write">{{ fmtRate(srv.diskWrite) }}</td>
+                <td class="col-num ops-mono">{{ srv.connections || '-' }}</td>
+                <td class="col-num ops-mono">{{ srv.tcpTimeWait || '-' }}</td>
+                <td class="col-num ops-mono">{{ srv.cpuCores || '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
         <div v-else class="ops-mono-tag chart-empty">暂无在线服务器</div>
-        <!-- Top 主机 -->
-        <div class="top-hosts">
-          <div class="ops-mono-tag top-hosts-label">资源占用 TOP 主机</div>
-          <div class="top-hosts-list">
-            <div v-for="srv in topServers" :key="srv.id" class="top-host-row">
-              <div class="top-host-name">
-                <span class="ops-dot" :class="srv.status === 'online' ? 'ops-dot--ok' : srv.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
-                <span class="ops-mono name-text">{{ srv.name }}</span>
-              </div>
-              <div class="top-host-bar"><ResourceBar :value="srv.cpu" label="CPU" compact /></div>
-              <div class="top-host-bar"><ResourceBar :value="srv.memory" label="MEM" compact /></div>
-              <div class="top-host-bar"><ResourceBar :value="srv.disk" label="DISK" compact /></div>
-              <div class="top-host-io">
-                <span class="io-val io-val--down">↓{{ fmtRate(srv.netIn) }}</span>
-                <span class="io-val io-val--up">↑{{ fmtRate(srv.netOut) }}</span>
-              </div>
-              <div class="top-host-io">
-                <span class="io-val io-val--read">R{{ fmtRate(srv.diskRead) }}</span>
-                <span class="io-val io-val--write">W{{ fmtRate(srv.diskWrite) }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
 
       <!-- 告警 -->
@@ -670,10 +758,6 @@ function goto(page: OpsPage) {
   gap: 16px;
   flex: 1;
   min-height: 0;
-
-  @media (min-width: 1024px) {
-    grid-template-columns: 2fr 1fr;
-  }
 }
 
 .monitor-card {
@@ -704,6 +788,55 @@ function goto(page: OpsPage) {
   color: var(--app-text);
 }
 
+.card-head-right {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.sort-switch {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  background: var(--app-bg-soft);
+  border: 1px solid var(--app-line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.sort-switch-label {
+  padding: 0 8px;
+  color: var(--app-text-tertiary);
+  border-right: 1px solid var(--app-line);
+}
+
+.sort-btn {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-family: var(--app-code-font-family);
+  color: var(--app-text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: all 0.15s;
+
+  &:hover {
+    color: var(--app-text);
+    background: var(--app-bg-hover);
+  }
+
+  &--active {
+    color: var(--app-white);
+    background: var(--app-accent);
+
+    &:hover {
+      color: var(--app-white);
+      background: var(--app-accent);
+    }
+  }
+}
+
 .legend {
   display: flex;
   align-items: center;
@@ -718,108 +851,176 @@ function goto(page: OpsPage) {
   color: var(--app-text-secondary);
 }
 
-.server-list {
-  display: flex;
-  min-height: 0;
+/* 资源监控表格 */
+.metric-table-wrap {
   flex: 1;
-  flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
-  padding: 16px 20px;
+  min-height: 0;
+  overflow: auto;
 }
 
-.server-row {
+.metric-table {
+  width: 100%;
+  min-width: 900px;
+  border-collapse: collapse;
+  font-size: 12px;
+
+  th,
+  td {
+    padding: 8px 12px;
+    text-align: left;
+    border-bottom: 1px solid var(--app-line);
+    white-space: nowrap;
+  }
+
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--app-bg-soft);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--app-text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    border-bottom: 1px solid var(--app-line-dark);
+  }
+
+  td {
+    color: var(--app-text-soft);
+  }
+}
+
+.col-server {
+  min-width: 200px;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--app-white);
+}
+
+thead th.col-server {
+  background: var(--app-bg-soft);
+  z-index: 2;
+}
+
+.col-num {
+  text-align: right !important;
+  min-width: 78px;
+}
+
+.server-cell {
   display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
+  align-items: center;
   gap: 8px;
-  border: 1px solid var(--app-line);
-  border-radius: var(--app-radius-sm);
-  padding: 10px 14px;
+}
+
+.server-cell-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-text);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-cell-host {
+  color: var(--app-text-tertiary);
+}
+
+.metric-row {
   cursor: pointer;
-  transition: background 0.2s, border-color 0.2s;
+  transition: background 0.15s;
 
   &:hover {
     background: var(--app-bg-hover);
-    border-color: var(--app-line-dark);
+
+    .col-server {
+      background: var(--app-bg-hover);
+    }
   }
 
   &--high {
-    border-color: rgba(var(--app-danger-rgb), 0.5);
+    background: rgba(var(--app-danger-rgb), 0.06);
 
     &:hover {
-      border-color: var(--app-danger);
+      background: rgba(var(--app-danger-rgb), 0.1);
+
+      .col-server {
+        background: rgba(var(--app-danger-rgb), 0.1);
+      }
+    }
+
+    .col-server {
+      background: rgba(var(--app-danger-rgb), 0.06);
     }
   }
 }
 
-.server-row-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.server-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--app-text);
-}
-
-.server-host {
-  color: var(--app-text-tertiary);
-}
-
-.server-bars {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-
-  .bar-danger :deep(.fill) {
-    background: linear-gradient(to right, var(--app-danger), rgba(var(--app-danger-rgb), 0.45)) !important;
-  }
-
-  .bar-danger :deep(.value) {
-    color: var(--app-danger) !important;
-  }
-}
-
-.server-io {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-  font-size: 11px;
-}
-
-.io-item {
+.pct-cell {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  width: 100%;
+  justify-content: flex-end;
 }
 
-.io-label {
-  color: var(--app-text-tertiary);
+.pct-bar {
+  width: 60px;
+  height: 6px;
+  background: var(--app-line);
+  border-radius: 3px;
+  overflow: hidden;
+  flex-shrink: 0;
 }
 
-.io-val {
+.pct-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.4s ease;
+
+  &--accent {
+    background: linear-gradient(to right, var(--app-accent), rgba(var(--app-accent-rgb), 0.5));
+  }
+
+  &--warn {
+    background: linear-gradient(to right, var(--app-warning), rgba(var(--app-warning-rgb), 0.5));
+  }
+
+  &--info {
+    background: linear-gradient(to right, var(--app-info), rgba(var(--app-info-rgb), 0.5));
+  }
+}
+
+.pct-val {
   font-family: var(--app-code-font-family);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
+  color: var(--app-text);
+  min-width: 34px;
+  text-align: right;
 
-  &--down {
-    color: var(--app-info);
+  &.val-danger {
+    color: var(--app-danger);
+    font-weight: 600;
   }
 
-  &--up {
+  &.val-ok {
     color: var(--app-success);
   }
+}
 
-  &--read {
-    color: var(--app-purple);
-  }
-
-  &--write {
-    color: var(--app-danger);
-  }
+.val-down {
+  color: var(--app-info);
+}
+.val-up {
+  color: var(--app-success);
+}
+.val-read {
+  color: var(--app-purple);
+}
+.val-write {
+  color: var(--app-danger);
 }
 
 .chart-empty {
@@ -941,55 +1142,12 @@ function goto(page: OpsPage) {
   }
 }
 
-.top-hosts {
-  flex-shrink: 0;
-  border-top: 1px solid var(--app-line-dark);
-  padding: 12px 20px;
+.io-dot--read {
+  background: var(--app-purple);
 }
 
-.top-hosts-label {
-  margin-bottom: 10px;
-  color: var(--app-text-secondary);
-}
-
-.top-hosts-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.top-host-row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.top-host-name {
-  display: flex;
-  flex-shrink: 0;
-  width: 160px;
-  align-items: center;
-  gap: 8px;
-}
-
-.name-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--app-text);
-}
-
-.top-host-bar {
-  min-width: 0;
-  flex: 1;
-}
-
-.top-host-io {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  gap: 2px;
+.io-dot--write {
+  background: var(--app-danger);
 }
 
 .alert-card {

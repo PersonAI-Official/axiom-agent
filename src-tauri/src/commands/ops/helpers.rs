@@ -31,6 +31,10 @@ pub async fn write_back_test_result(
             po.distro = result.distro.clone();
             po.status = "online".to_string();
             po.last_connected_at = Some(now_string());
+            // 主机名未填写时用命令探测结果回填（保留用户显式填写的主机名）
+            if po.name.trim().is_empty() && !result.hostname.is_empty() {
+                po.name = result.hostname.clone();
+            }
             if let Err(e) = ops_server_mapper.update(&po).await {
                 tracing::warn!(server_id, error = %e, "[ops] 回写服务器发行版失败");
             }

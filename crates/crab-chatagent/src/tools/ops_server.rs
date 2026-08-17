@@ -137,7 +137,12 @@ impl FunctionTool for AddServerTool {
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![
-            FunctionToolParam::new("name", "string", Some(true), "主机名"),
+            FunctionToolParam::new(
+                "name",
+                "string",
+                Some(false),
+                "主机名（选填，为空时自动通过 SSH 命令探测回填）",
+            ),
             FunctionToolParam::new("host", "string", Some(true), "IP 或域名"),
             FunctionToolParam::new("port", "integer", Some(false), "SSH 端口，默认 22"),
             FunctionToolParam::new("username", "string", Some(true), "SSH 登录用户"),
@@ -154,10 +159,11 @@ impl FunctionTool for AddServerTool {
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
-        let name = match require_str(&arguments, "name", EXECUTOR_ID) {
-            Ok(s) => s.to_string(),
-            Err(e) => return e,
-        };
+        // 主机名选填：为空时由后端连接测试后命令探测回填
+        let name = arguments["name"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
         let host = match require_str(&arguments, "host", EXECUTOR_ID) {
             Ok(s) => s.to_string(),
             Err(e) => return e,

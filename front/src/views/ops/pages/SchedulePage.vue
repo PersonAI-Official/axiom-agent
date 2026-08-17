@@ -77,7 +77,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         icon: Radar,
         substeps: ['扫描规则引擎', '指标采样 ' + formatInterval(builtinConfig.value.collectSec), 'Cron 巡检任务'],
         points: [
-            '内置 40+ 条只读扫描规则，覆盖安全基线、故障征兆、异常隐患三大类',
+            '内置 135 条只读扫描规则，覆盖安全基线、故障征兆、异常隐患三大类',
             '新服务器接入自动创建三级分级扫描任务：高危每日 02:00 定点、中危每 8 小时、低危每 3 分钟',
             '指标采样器每 ' + formatInterval(builtinConfig.value.collectSec) + ' 采集 CPU、内存、磁盘等核心指标写入时序库，阈值越限自动写入告警',
             '指标聚合、智能预测、报表生成等内置定时任务周期运行，采样异常与容量预测结果同样自动写入告警',
@@ -148,6 +148,79 @@ const safetyPrinciples = [
     { icon: ShieldCheck, text: '白名单动作才自动执行，高危保留确认' },
     { icon: ListChecks, text: '全程审计留痕，每条命令可追溯' },
     { icon: RotateCcw, text: '超时与重启自动恢复，流程不中断' },
+]
+
+// 风险分级体系：自动化流程中的危险等级定义
+// - 扫描隐患分级（隐患识别阶段，三级，见 ops_scan_engine.rs）
+// - 命令执行风险分级（自动修复阶段，五级，见 ops_command_risk_judge.rs）
+interface RiskLevelItem {
+    level: string
+    name: string
+    definition: string
+    control: string
+    tone: 'ok' | 'warn' | 'danger' | 'accent'
+}
+
+const scanRiskLevels: RiskLevelItem[] = [
+    {
+        level: 'info',
+        name: '初等',
+        definition: '轻微或潜在隐患：不直接影响服务可用性，提示关注',
+        control: '每 3 分钟高频扫描',
+        tone: 'accent',
+    },
+    {
+        level: 'warning',
+        name: '中等',
+        definition: '明显隐患：可能影响稳定性或安全，需尽快处理',
+        control: '每 8 小时扫描',
+        tone: 'warn',
+    },
+    {
+        level: 'critical',
+        name: '高等',
+        definition: '严重隐患：安全风险或故障征兆，需优先处置',
+        control: '每日 02:00 定点深度扫描',
+        tone: 'danger',
+    },
+]
+
+const commandRiskLevels: RiskLevelItem[] = [
+    {
+        level: 'safe',
+        name: '安全',
+        definition: '纯只读：查询、诊断、状态采集',
+        control: '白名单动作自动放行',
+        tone: 'ok',
+    },
+    {
+        level: 'low',
+        name: '低危',
+        definition: '可回滚的轻微变更：创建普通文件、启动服务、读取并写日志',
+        control: '自动执行',
+        tone: 'accent',
+    },
+    {
+        level: 'medium',
+        name: '中危',
+        definition: '有限变更：写应用层文件、重载配置、安装/更新包、创建清理临时文件',
+        control: '按确认阈值判定',
+        tone: 'accent',
+    },
+    {
+        level: 'high',
+        name: '高危',
+        definition: '重要变更：删除/清理数据、重启或停止服务、修改系统配置、批量操作',
+        control: '保留人工确认兜底',
+        tone: 'warn',
+    },
+    {
+        level: 'critical',
+        name: '严重',
+        definition: '不可逆破坏性操作：rm -rf 关键路径、mkfs、dd 写设备、fork 炸弹、关机等',
+        control: '直接拦截，必须人工确认',
+        tone: 'danger',
+    },
 ]
 
 // 流程图「定时任务」节点：完整列出系统内置任务与用户创建的任务
@@ -358,6 +431,33 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
     reportMonthlyTime: '00:15',
     analyzeDebounceMin: 30,
     analyzeConcurrency: 2,
+    alertAutoHandle: true,
+    scriptConfirmLevel: 'low',
+    alertCpuThreshold: 90,
+    alertMemoryThreshold: 85,
+    alertDiskThreshold: 85,
+    alertSpikePercent: 300,
+    alertOfflineFailCount: 3,
+})
+
+// 确认执行等级文案（与 ops_command_risk_judge.rs 的 needs_confirmation 阈值语义一致）
+const confirmLevelText = computed(() => {
+    switch (builtinConfig.value.scriptConfirmLevel) {
+    case 'critical':
+        return '仅非常危险（critical）需要人工确认，其余自动执行'
+    case 'high':
+        return '高危（high）及以上需要人工确认'
+    case 'medium':
+        return '中危（medium）及以上需要人工确认'
+    case 'low':
+        return '低危（low）及以上需要人工确认'
+    case 'safe':
+        return '所有等级均需人工确认（最严格）'
+    case 'auto':
+        return '所有等级自动执行，无需人工确认'
+    default:
+        return `确认阈值 ${builtinConfig.value.scriptConfirmLevel}`
+    }
 })
 
 async function loadBuiltinConfig() {
@@ -370,6 +470,7 @@ async function loadBuiltinConfig() {
     }
     const timeVal = (key: string, def: string) =>
         /^([01]\d|2[0-3]):[0-5]\d$/.test(map[key] ?? '') ? map[key] : def
+    const confirmLevel = map['opsScriptConfirmLevel']
     builtinConfig.value = {
         collectSec: numVal('opsCollectIntervalSec', 60),
         aggregateHourlySec: numVal('opsAggregateHourlyIntervalSec', 3600),
@@ -380,6 +481,17 @@ async function loadBuiltinConfig() {
         reportMonthlyTime: timeVal('opsReportMonthlyTime', '00:15'),
         analyzeDebounceMin: numVal('opsAnalyzeDebounceMin', 30),
         analyzeConcurrency: numVal('opsAnalyzeConcurrency', 2),
+        alertAutoHandle: map['opsAlertAutoHandle'] !== 'false',
+        scriptConfirmLevel: ['safe', 'low', 'medium', 'high', 'critical', 'auto'].includes(
+            confirmLevel ?? '',
+        )
+            ? confirmLevel
+            : 'low',
+        alertCpuThreshold: numVal('opsAlertCpuThreshold', 90),
+        alertMemoryThreshold: numVal('opsAlertMemoryThreshold', 85),
+        alertDiskThreshold: numVal('opsAlertDiskThreshold', 85),
+        alertSpikePercent: numVal('opsAlertSpikePercent', 300),
+        alertOfflineFailCount: numVal('opsAlertOfflineFailCount', 3),
     }
 }
 
@@ -752,6 +864,10 @@ async function removeTask(t: ScheduleTask) {
               </span>
               <span class="pipeline-no">0{{ i + 1 }}</span>
               <span class="flow-title">{{ s.title }}</span>
+              <span
+                v-if="s.id === 'fix' && !builtinConfig.alertAutoHandle"
+                class="flow-badge flow-badge--off"
+              >已关闭</span>
               <span class="flow-desc">{{ s.tagline }}</span>
               <div class="pipeline-subs">
                 <span v-for="(sub, si) in s.substeps" :key="si" class="pipeline-sub">{{ sub }}</span>
@@ -774,6 +890,65 @@ async function removeTask(t: ScheduleTask) {
         <p v-for="(s, i) in pipelineStages" :key="s.id" class="stage-text">
           <span class="stage-text-title">{{ i + 1 }}. {{ s.title }}</span>
           <span class="stage-text-body">{{ s.tagline }}。{{ s.points.join('；') }}。</span>
+        </p>
+      </div>
+
+      <!-- 风险分级体系：危险等级有哪些、如何定义 -->
+      <div class="ops-card flow-card risk-card">
+        <div class="alert-lifecycle-head">
+          <ShieldAlert :size="14" class="ops-tone-warn" />
+          <span class="flow-title">风险分级体系</span>
+          <span class="flow-desc">自动化流程中的危险等级有哪些，以及各自如何定义</span>
+        </div>
+
+        <!-- 扫描隐患分级（三级） -->
+        <div class="risk-block">
+          <div class="risk-block-title">
+            扫描隐患分级
+            <span class="ops-mono-tag ops-text-faint">隐患识别阶段 · 三级</span>
+          </div>
+          <div class="risk-level-grid">
+            <div
+              v-for="r in scanRiskLevels"
+              :key="'scan-' + r.level"
+              class="risk-level-item"
+              :class="`risk-level-item--${r.tone}`"
+            >
+              <div class="risk-level-head">
+                <span class="ops-mono risk-level-tag">{{ r.level }}</span>
+                <span class="risk-level-name">{{ r.name }}</span>
+              </div>
+              <p class="risk-level-def">{{ r.definition }}</p>
+              <p class="risk-level-control">{{ r.control }}</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 命令执行风险分级（五级） -->
+        <div class="risk-block">
+          <div class="risk-block-title">
+            命令执行风险分级
+            <span class="ops-mono-tag ops-text-faint">自动修复阶段 · 五级</span>
+          </div>
+          <div class="risk-level-grid risk-level-grid--five">
+            <div
+              v-for="r in commandRiskLevels"
+              :key="'cmd-' + r.level"
+              class="risk-level-item"
+              :class="`risk-level-item--${r.tone}`"
+            >
+              <div class="risk-level-head">
+                <span class="ops-mono risk-level-tag">{{ r.level }}</span>
+                <span class="risk-level-name">{{ r.name }}</span>
+              </div>
+              <p class="risk-level-def">{{ r.definition }}</p>
+              <p class="risk-level-control">{{ r.control }}</p>
+            </div>
+          </div>
+        </div>
+
+        <p class="flow-note">
+          三道防线判定：本地黑名单正则命中即 critical 直接拦截 → LLM 语义判定五级风险 → 模型不可用时回退本地规则。当前确认执行等级（opsScriptConfirmLevel）：<strong class="ops-tone-warn">{{ confirmLevelText }}</strong>；无人值守自动化流程中 critical 命令直接拒绝执行，其余按阈值自动放行。每条命令全程审计留痕。
         </p>
       </div>
 
@@ -820,15 +995,15 @@ async function removeTask(t: ScheduleTask) {
           <div class="alert-src-grid">
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">01</span>
-              <span>阈值越限：CPU / 内存（critical）、磁盘（warning）超阈值自动写入</span>
+              <span>阈值越限：CPU（≥{{ builtinConfig.alertCpuThreshold }}%）、内存（≥{{ builtinConfig.alertMemoryThreshold }}%）超阈值写 critical，磁盘（≥{{ builtinConfig.alertDiskThreshold }}%）超阈值写 warning</span>
             </div>
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">02</span>
-              <span>速率突增：网络上传 / 下载、磁盘读 / 写速率相对基线涨幅超阈值</span>
+              <span>速率突增：网络上传 / 下载、磁盘读 / 写速率相对基线涨幅超 {{ builtinConfig.alertSpikePercent }}%</span>
             </div>
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">03</span>
-              <span>主机失联：健康检查连续失败判定离线，连通恢复后自动解除</span>
+              <span>主机失联：健康检查连续 {{ builtinConfig.alertOfflineFailCount }} 次失败判定离线，连通恢复后自动解除</span>
             </div>
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">04</span>
@@ -844,11 +1019,11 @@ async function removeTask(t: ScheduleTask) {
             </div>
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">07</span>
-              <span>巡检发现异常：Cron 巡检发现服务异常、证书到期、备份校验失败等</span>
+              <span>巡检发现异常：Cron 巡检发现服务异常、证书到期等</span>
             </div>
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">08</span>
-              <span>网络质量：网络延迟、丢包率超阈值（采样数据已具备）</span>
+              <span>网络质量：网络延迟、丢包率超阈值</span>
             </div>
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">09</span>
@@ -860,23 +1035,15 @@ async function removeTask(t: ScheduleTask) {
             </div>
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">11</span>
-              <span>负载持续过高：loadavg 连续多轮采样超阈值</span>
+              <span>负载 / 核数比持续过高：自动扫描命中告警</span>
             </div>
             <div class="alert-src-item">
               <span class="ops-mono alert-src-no">12</span>
-              <span>日志异常模式：错误日志关键字（5xx、OOM 等）窗口内突增</span>
-            </div>
-            <div class="alert-src-item">
-              <span class="ops-mono alert-src-no">13</span>
-              <span>数据库专项：连接数超限、慢查询激增、主从复制延迟</span>
-            </div>
-            <div class="alert-src-item">
-              <span class="ops-mono alert-src-no">14</span>
               <span>安全类：登录失败突增、高危端口新增开放、关键文件权限变更</span>
             </div>
             <div class="alert-src-item">
-              <span class="ops-mono alert-src-no">15</span>
-              <span>任务执行失败：巡检任务自身执行失败或重试超限</span>
+              <span class="ops-mono alert-src-no">13</span>
+              <span>任务执行失败：自动扫描任务执行失败即告警，恢复后自动解除</span>
             </div>
           </div>
         </div>
@@ -895,11 +1062,11 @@ async function removeTask(t: ScheduleTask) {
             </div>
             <div class="consume-step">
               <span class="consume-step-no">3</span>
-              <span>防抖去重：同服务器同指标 30 分钟内已排查 → 跳过，避免重复消费</span>
+              <span>防抖去重：同服务器同指标 {{ builtinConfig.analyzeDebounceMin }} 分钟内已排查 → 跳过，避免重复消费</span>
             </div>
             <div class="consume-step">
               <span class="consume-step-no">4</span>
-              <span>并发受限：同时最多 2 条在排查，其余排队等待</span>
+              <span>并发受限：同时最多 {{ builtinConfig.analyzeConcurrency }} 条在排查，其余排队等待</span>
             </div>
             <div class="consume-step">
               <span class="consume-step-no">5</span>
@@ -1346,6 +1513,17 @@ async function removeTask(t: ScheduleTask) {
   line-height: 1.8;
   text-align: center;
   color: var(--app-text-secondary);
+}
+
+/* 流程节点上的状态徽标（自动修复已关闭） */
+.flow-badge {
+  border: 1px solid rgba(var(--app-danger-rgb), 0.4);
+  border-radius: var(--app-radius-xs);
+  background: rgba(var(--app-danger-rgb), 0.08);
+  padding: 1px 6px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--app-danger);
 }
 
 .header-btn {
@@ -1824,5 +2002,120 @@ async function removeTask(t: ScheduleTask) {
   background: rgba(var(--app-accent-rgb), 0.08);
   font-size: 10px;
   color: var(--app-accent);
+}
+
+/* 风险分级体系：危险等级定义卡片 */
+.risk-card {
+  padding: 20px 24px 24px;
+}
+
+.risk-block {
+  margin-top: 16px;
+  border-top: 1px solid var(--app-line);
+  padding-top: 14px;
+}
+
+.risk-block-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.risk-level-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+
+  @media (max-width: 900px) {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  @media (max-width: 560px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.risk-level-grid--five {
+  grid-template-columns: repeat(5, 1fr);
+
+  @media (max-width: 1100px) {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  @media (max-width: 720px) {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  @media (max-width: 440px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.risk-level-item {
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-bg-muted);
+  padding: 10px 12px;
+}
+
+.risk-level-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.risk-level-tag {
+  padding: 2px 6px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-white);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--app-text-secondary);
+}
+
+.risk-level-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.risk-level-def {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+}
+
+.risk-level-control {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--app-accent);
+}
+
+.risk-level-item--ok .risk-level-tag {
+  color: var(--app-success);
+  border-color: rgba(var(--app-success-rgb), 0.4);
+}
+
+.risk-level-item--warn .risk-level-tag {
+  color: var(--app-warning);
+  border-color: rgba(var(--app-warning-rgb), 0.4);
+}
+
+.risk-level-item--danger .risk-level-tag {
+  color: var(--app-danger);
+  border-color: rgba(var(--app-danger-rgb), 0.4);
+}
+
+.risk-level-item--accent .risk-level-tag {
+  color: var(--app-accent);
+  border-color: rgba(var(--app-accent-rgb), 0.4);
 }
 </style>

@@ -206,9 +206,11 @@ export async function handleMockCommand<T = unknown>(
         return delay([] as unknown as T)
     case 'ops_server_add': {
         const req = (args?.req || {}) as Record<string, unknown>
+        // 主机名留空时模拟命令探测回填（以地址作为临时名）
+        const name = (req.name as string) || (req.host as string) || 'mock-host'
         return delay({
             id: uid('srv'),
-            name: req.name || '',
+            name,
             host: req.host || '',
             port: req.port || 22,
             username: req.username || '',
@@ -226,7 +228,7 @@ export async function handleMockCommand<T = unknown>(
     case 'ops_server_delete':
         return delay(true as unknown as T)
     case 'ops_server_test_connection':
-        return delay({ ok: true, latencyMs: 12, distro: 'Ubuntu 22.04 LTS' } as unknown as T)
+        return delay({ ok: true, latencyMs: 12, distro: 'Ubuntu 22.04 LTS', hostname: 'mock-host' } as unknown as T)
     case 'ops_server_refresh': {
         const id = args?.id as string | undefined
         const items = id ? [id] : ['srv-01', 'srv-02']

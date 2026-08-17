@@ -6,9 +6,11 @@
 //! 全部只读采样命令（`@@XXX@@` 标记分段），解析文本后写入 `ops_server_metric`。
 //! 采集维度：CPU/内存/磁盘使用率、网络入出速率（/proc/net/dev 差值）、磁盘读写速率
 //! （/proc/diskstats 扇区差值）、网络延迟与丢包（ping `opsNetPingTarget`，默认 223.5.5.5）、
-//! loadavg。
+//! loadavg、TCP 连接总数与 TIME_WAIT 数（ss -s）、服务器配置的最大连接数（`ulimit -n`）、
+//! 网络最大带宽（up 状态物理网卡速率之和）。
 //!
 //! 阈值告警（§4.2 表）：CPU ≥90 critical、内存 ≥85 critical、磁盘 ≥85 warning；
+//! 连接数占比（实际连接数/最大连接数）≥85 warning；带宽占比（入/出速率/最大带宽）≥85 warning；
 //! 突增告警：网络入/出速率、磁盘读/写速率相对滑动窗口基线（最近 10 次采样均值，
 //! 样本 ≥3 才判定）上涨超过 `opsAlertSpikePercent`（默认 300%）且当前值不低于
 //! 下限（网络 `opsAlertNetSpikeFloorKbps` 默认 1024 KB/s、磁盘 IO
@@ -26,7 +28,7 @@
 //! TODO(阶段 4)：采集脚本执行前需过 OpsCommandRiskJudge 风险判定（§4.2 末尾），
 //! 待阶段 4 风险判定器就绪后接入，预期评级为「无风险」。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -52,6 +54,14 @@ const CPU_THRESHOLD: f64 = 90.0;
 const MEMORY_THRESHOLD: f64 = 85.0;
 /// 磁盘告警阈值 %
 const DISK_THRESHOLD: f64 = 85.0;
+/// 连接数占比告警阈值 %（实际连接数 / 最大连接数，最大连接数不可用时不判定）
+const CONN_THRESHOLD: f64 = 85.0;
+/// 带宽占比告警阈值 %（网络入/出速率 / 最大带宽，最大带宽不可用时不判定）
+const BANDWIDTH_THRESHOLD: f64 = 85.0;
+/// 网络延迟告警阈值 ms
+const NET_LATENCY_THRESHOLD: f64 = 200.0;
+/// 网络丢包率告警阈值 %
+const NET_LOSS_THRESHOLD: f64 = 5.0;
 
 /// 速率突增默认百分比阈值（当前速率相对基线上涨超过该百分比即告警）
 const SPIKE_PERCENT_DEFAULT: f64 = 300.0;
@@ -80,6 +90,14 @@ const COLLECT_COMMAND: &str = concat!(
     "echo '@@DISK@@'; df -h /; ",
     "echo '@@NET@@'; cat /proc/net/dev; ",
     "echo '@@DISKIO@@'; cat /proc/diskstats; ",
+    "echo '@@UPTIME@@'; cat /proc/uptime; ",
+    "echo '@@CPUINFO@@'; nproc; ",
+    "echo '@@CONN@@'; (ss -s 2>/dev/null || netstat -s 2>/dev/null || echo '__NO_SS__'); ",
+    "echo '@@PORTS@@'; (command -v ss >/dev/null 2>&1 && ss -lnt 2>/dev/null | awk 'NR>1{print $4}' | sed 's/.*://' | sort -u || echo '__NO_SS__'); ",
+    "echo '@@PROCS@@'; (command -v ps >/dev/null 2>&1 && ps -e -o comm= 2>/dev/null | sort -u || echo '__NO_PS__'); ",
+    "echo '@@MAXCONN@@'; (ulimit -n 2>/dev/null || echo 0); ",
+    // 最大带宽：遍历 /sys/class/net/*/speed，仅汇总 up 状态物理网卡的速率（Mb/s，虚拟/未知速率的跳过）
+    "echo '@@BW@@'; for i in /sys/class/net/*/speed; do s=$(cat \"$i\" 2>/dev/null); [ \"$s\" = \"unknown\" ] && continue; n=${i#/sys/class/net/}; n=${n%/speed}; [ \"$n\" = \"lo\" ] && continue; [ \"$(cat \"/sys/class/net/$n/operstate\" 2>/dev/null)\" = \"up\" ] || continue; echo \"$n $s\"; done; ",
     "echo '@@SVC@@'; (systemctl list-units --type=service --state=running,failed --no-legend --no-pager --plain 2>/dev/null || echo '__NO_SYSTEMD__'); ",
     "echo '@@DOCKER@@'; (docker ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null || echo '__NO_DOCKER__'); ",
     "echo '@@PODMAN@@'; (podman ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null || echo '__NO_PODMAN__'); ",
@@ -119,6 +137,20 @@ pub struct MetricSample {
     /// 网络丢包率 %（ping 不可用/全丢包为 100）
     pub net_loss: f64,
     pub load_avg: String,
+    /// 系统运行时间（秒）
+    pub uptime_seconds: i64,
+    /// CPU 核心数
+    pub cpu_cores: i64,
+    /// 内存总量（MB）
+    pub memory_total_mb: f64,
+    /// TCP 连接总数
+    pub connections: i64,
+    /// TCP TIME_WAIT 连接数
+    pub tcp_time_wait: i64,
+    /// 服务器配置的最大连接数（`ulimit -n` 软限制文件描述符数，0 表示不可用）
+    pub max_conns: i64,
+    /// 网络最大带宽 KB/s（up 状态物理网卡速率之和，Mb/s × 125；0 表示不可用）
+    pub max_bandwidth: f64,
 }
 
 /// 手动刷新单台/全部的结果
@@ -233,13 +265,15 @@ impl OpsMetricCollector {
             .await
     }
 
-    async fn read_thresholds(&self) -> (f64, f64, f64, u32, i64) {
+    async fn read_thresholds(&self) -> (f64, f64, f64, f64, f64, u32, i64) {
         let cpu = self.read_f64_config("opsAlertCpuThreshold", 0.0, 100.0, CPU_THRESHOLD).await;
         let memory = self.read_f64_config("opsAlertMemoryThreshold", 0.0, 100.0, MEMORY_THRESHOLD).await;
         let disk = self.read_f64_config("opsAlertDiskThreshold", 0.0, 100.0, DISK_THRESHOLD).await;
+        let conn = self.read_f64_config("opsAlertConnThreshold", 0.0, 100.0, CONN_THRESHOLD).await;
+        let bandwidth = self.read_f64_config("opsAlertBandwidthThreshold", 0.0, 100.0, BANDWIDTH_THRESHOLD).await;
         let fail_count = self.read_u32_config("opsAlertOfflineFailCount", 1, 100, MAX_FAIL_COUNT).await;
         let retention_hours = self.read_i64_config("opsMetricRetentionHours", 1, 8760, 24).await;
-        (cpu, memory, disk, fail_count, retention_hours)
+        (cpu, memory, disk, conn, bandwidth, fail_count, retention_hours)
     }
 
     /// 服务状态频繁变更判定配置（窗口分钟数, 窗口内变更次数阈值）
@@ -325,6 +359,53 @@ impl OpsMetricCollector {
             .unwrap_or(default)
     }
 
+    /// 网络质量告警配置（延迟阈值 ms, 丢包率阈值 %）
+    async fn read_net_config(&self) -> (f64, f64) {
+        let latency = self
+            .read_f64_config("opsAlertNetLatencyMs", 0.0, 60000.0, NET_LATENCY_THRESHOLD)
+            .await;
+        let loss = self
+            .read_f64_config("opsAlertNetLossPct", 0.0, 100.0, NET_LOSS_THRESHOLD)
+            .await;
+        (latency, loss)
+    }
+
+    /// 关键端口/进程存活告警配置（关键 TCP 监听端口列表, 关键进程名列表）
+    async fn read_critical_lists(&self) -> (Vec<String>, Vec<String>) {
+        let ports = self
+            .read_csv_config("opsAlertCriticalPorts")
+            .await
+            .into_iter()
+            .filter(|p| {
+                p.chars().all(|c| c.is_ascii_digit())
+                    && (1..=65535).contains(&(p.parse::<u32>().unwrap_or(0)))
+            })
+            .collect();
+        let procs = self.read_csv_config("opsAlertCriticalProcesses").await;
+        (ports, procs)
+    }
+
+    /// 读取逗号分隔的配置值列表：去空白、去重、单项长度上限
+    async fn read_csv_config(&self, key: &str) -> Vec<String> {
+        let raw = self
+            .system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .unwrap_or_default();
+        let mut seen = HashSet::new();
+        let mut items = Vec::new();
+        for part in raw.split([',', '，', ' ', '\t', '\n']).map(str::trim) {
+            if part.is_empty() || part.len() > 64 || !seen.insert(part.to_string()) {
+                continue;
+            }
+            items.push(part.to_string());
+        }
+        items
+    }
+
     /// 读取 ping 目标配置（`opsNetPingTarget`），仅允许字母数字与 `.-:` 字符，防命令注入
     async fn read_ping_target(&self) -> String {
         self.system_config_mapper
@@ -406,8 +487,10 @@ impl OpsMetricCollector {
     }
 
     async fn collect_targets(self: &Arc<Self>, targets: Vec<OpsServerPo>) {
-        let (cpu_threshold, memory_threshold, disk_threshold, max_fail_count, retention_hours) =
+        let (cpu_threshold, memory_threshold, disk_threshold, conn_threshold, bandwidth_threshold, max_fail_count, retention_hours) =
             self.read_thresholds().await;
+        let net_config = self.read_net_config().await;
+        let (critical_ports, critical_procs) = self.read_critical_lists().await;
         let flap_config = self.read_flap_config().await;
         let spike_config = self.read_spike_config().await;
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
@@ -415,6 +498,8 @@ impl OpsMetricCollector {
         for server in targets {
             let collector = self.clone();
             let permit = semaphore.clone().acquire_owned().await.unwrap();
+            let critical_ports = critical_ports.clone();
+            let critical_procs = critical_procs.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 if let Err(e) = collector
@@ -423,6 +508,11 @@ impl OpsMetricCollector {
                         cpu_threshold,
                         memory_threshold,
                         disk_threshold,
+                        conn_threshold,
+                        bandwidth_threshold,
+                        net_config,
+                        critical_ports,
+                        critical_procs,
                         retention_hours,
                         flap_config,
                         spike_config,
@@ -448,6 +538,11 @@ impl OpsMetricCollector {
         cpu_threshold: f64,
         memory_threshold: f64,
         disk_threshold: f64,
+        conn_threshold: f64,
+        bandwidth_threshold: f64,
+        net_config: (f64, f64),
+        critical_ports: Vec<String>,
+        critical_procs: Vec<String>,
         retention_hours: i64,
         flap_config: (i64, u32),
         spike_config: (f64, f64, f64),
@@ -535,6 +630,13 @@ impl OpsMetricCollector {
             net_latency: sample.net_latency,
             net_loss: sample.net_loss,
             load_avg: sample.load_avg,
+            uptime_seconds: sample.uptime_seconds,
+            cpu_cores: sample.cpu_cores,
+            memory_total_mb: sample.memory_total_mb,
+            connections: sample.connections,
+            tcp_time_wait: sample.tcp_time_wait,
+            max_conns: sample.max_conns,
+            max_bandwidth: sample.max_bandwidth,
             create_time: None,
         };
         self.ops_server_metric_mapper
@@ -562,6 +664,7 @@ impl OpsMetricCollector {
             "CPU 使用率",
             sample.cpu,
             cpu_threshold,
+            "%",
             "critical",
         )
         .await;
@@ -570,6 +673,7 @@ impl OpsMetricCollector {
             "内存使用率",
             sample.memory,
             memory_threshold,
+            "%",
             "critical",
         )
         .await;
@@ -578,9 +682,81 @@ impl OpsMetricCollector {
             "磁盘使用率",
             sample.disk,
             disk_threshold,
+            "%",
             "warning",
         )
         .await;
+
+        // 连接数占比告警：实际连接数 / 最大连接数 ≥ 阈值 → warning（最大连接数不可用时不判定）
+        if sample.max_conns > 0 {
+            let conn_used_pct = sample.connections as f64 / sample.max_conns as f64 * 100.0;
+            self.check_threshold(
+                &server.id,
+                "连接数占比",
+                conn_used_pct,
+                conn_threshold,
+                "%",
+                "warning",
+            )
+            .await;
+        } else {
+            let _ = self
+                .ops_alert_mapper
+                .resolve_by_server_message(&server.id, "连接数占比")
+                .await;
+        }
+
+        // 带宽占比告警：网络入/出速率 / 最大带宽 ≥ 阈值 → warning（最大带宽不可用时不判定）
+        if sample.max_bandwidth > 0.0 {
+            let used_pct = (sample.net_in / sample.max_bandwidth * 100.0)
+                .max(sample.net_out / sample.max_bandwidth * 100.0);
+            self.check_threshold(
+                &server.id,
+                "带宽占比",
+                used_pct,
+                bandwidth_threshold,
+                "%",
+                "warning",
+            )
+            .await;
+        } else {
+            let _ = self
+                .ops_alert_mapper
+                .resolve_by_server_message(&server.id, "带宽占比")
+                .await;
+        }
+
+        // 网络质量告警：延迟/丢包超阈值 → warning；ping 不可用时跳过判定并恢复既有告警
+        let (net_latency_threshold, net_loss_threshold) = net_config;
+        if result.stdout.contains("__NO_PING__") {
+            let _ = self
+                .ops_alert_mapper
+                .resolve_by_server_message(&server.id, "网络延迟")
+                .await;
+            let _ = self
+                .ops_alert_mapper
+                .resolve_by_server_message(&server.id, "网络丢包率")
+                .await;
+        } else {
+            self.check_threshold(
+                &server.id,
+                "网络延迟",
+                sample.net_latency,
+                net_latency_threshold,
+                "ms",
+                "warning",
+            )
+            .await;
+            self.check_threshold(
+                &server.id,
+                "网络丢包率",
+                sample.net_loss,
+                net_loss_threshold,
+                "%",
+                "warning",
+            )
+            .await;
+        }
 
         // 速率突增告警：相对基线涨幅超配置百分比且当前值不低于下限 → warning
         if let Some(baseline) = rate_baseline {
@@ -627,6 +803,10 @@ impl OpsMetricCollector {
         self.check_services(&server.id, &result.stdout, flap_config)
             .await;
 
+        // 关键端口/进程存活：配置的端口未监听 / 进程消失 → 告警；恢复监听/出现 → 自动恢复
+        self.check_critical_liveness(&server.id, &result.stdout, &critical_ports, &critical_procs)
+            .await;
+
         // 状态流转：有未恢复告警 → warning，无 → online
         let has_unresolved = self
             .ops_alert_mapper
@@ -656,6 +836,7 @@ impl OpsMetricCollector {
         keyword: &str,
         value: f64,
         threshold: f64,
+        unit: &str,
         level: &str,
     ) {
         if value >= threshold {
@@ -669,7 +850,13 @@ impl OpsMetricCollector {
                     id: uuid::Uuid::new_v4().to_string(),
                     server_id: server_id.to_string(),
                     level: level.to_string(),
-                    message: format!("{keyword} {}% 超过阈值 {}%", value.round() as i64, threshold as i64),
+                    message: format!(
+                        "{keyword} {}{} 超过阈值 {}{}",
+                        value.round() as i64,
+                        unit,
+                        threshold as i64,
+                        unit
+                    ),
                     resolved: 0,
                     analyze_status: "pending".to_string(),
                     handle_status: "pending".to_string(),
@@ -746,6 +933,71 @@ impl OpsMetricCollector {
         }
     }
 
+    /// 关键端口/进程存活：配置的端口未监听 / 进程消失 → 插入或 touch 告警；恢复监听/出现 → 自动恢复。
+    /// 采集来源不可用（无 ss / 无 ps）时跳过判定并恢复既有告警，避免误报
+    async fn check_critical_liveness(
+        &self,
+        server_id: &str,
+        output: &str,
+        critical_ports: &[String],
+        critical_procs: &[String],
+    ) {
+        let observed_ports = parse_ports_section(output);
+        let observed_procs = parse_procs_section(output);
+        for port in critical_ports {
+            let keyword = format!("关键端口 {port}");
+            match observed_ports.as_ref() {
+                Some(ports) if ports.contains(port) => {
+                    let _ = self
+                        .ops_alert_mapper
+                        .resolve_by_server_message(server_id, &keyword)
+                        .await;
+                }
+                Some(_) => {
+                    self.raise_alert(
+                        server_id,
+                        &keyword,
+                        "critical",
+                        format!("关键端口 {port} 未监听"),
+                    )
+                    .await;
+                }
+                None => {
+                    let _ = self
+                        .ops_alert_mapper
+                        .resolve_by_server_message(server_id, &keyword)
+                        .await;
+                }
+            }
+        }
+        for proc in critical_procs {
+            let keyword = format!("关键进程 {proc}");
+            match observed_procs.as_ref() {
+                Some(procs) if procs.contains(proc) => {
+                    let _ = self
+                        .ops_alert_mapper
+                        .resolve_by_server_message(server_id, &keyword)
+                        .await;
+                }
+                Some(_) => {
+                    self.raise_alert(
+                        server_id,
+                        &keyword,
+                        "critical",
+                        format!("关键进程 {proc} 消失"),
+                    )
+                    .await;
+                }
+                None => {
+                    let _ = self
+                        .ops_alert_mapper
+                        .resolve_by_server_message(server_id, &keyword)
+                        .await;
+                }
+            }
+        }
+    }
+
     /// 服务/容器状态监控：本次采样与 `ops_server_service` 基线对比
     /// - 此前 running 的服务/容器停止或消失 → critical「已停止」告警
     /// - 状态变为 failed（systemd failed / 容器 Restarting、Dead、Paused）→ critical「状态异常」告警
@@ -812,7 +1064,7 @@ impl OpsMetricCollector {
                         .await;
                     match item.status.as_str() {
                         "failed" => {
-                            self.raise_service_alert(
+                            self.raise_alert(
                                 server_id,
                                 &keyword,
                                 "critical",
@@ -821,7 +1073,7 @@ impl OpsMetricCollector {
                             .await;
                         }
                         "stopped" if svc.status == "running" => {
-                            self.raise_service_alert(
+                            self.raise_alert(
                                 server_id,
                                 &keyword,
                                 "critical",
@@ -863,7 +1115,7 @@ impl OpsMetricCollector {
                         }
                         self.record_transition(server_id, &keyword, flap_config)
                             .await;
-                        self.raise_service_alert(
+                        self.raise_alert(
                             server_id,
                             &keyword,
                             "critical",
@@ -934,7 +1186,7 @@ impl OpsMetricCollector {
             entries.len()
         };
         if (count as u32) >= flap_count {
-            self.raise_service_alert(
+            self.raise_alert(
                 server_id,
                 keyword,
                 "warning",
@@ -944,9 +1196,9 @@ impl OpsMetricCollector {
         }
     }
 
-    /// 服务/容器告警：同关键字已有未恢复告警只 touch，否则插入（analyze_status=pending）
+    /// 通用告警写入：同关键字已有未恢复告警只 touch，否则插入（analyze_status=pending）
     /// 并触发通知；§4.3 联动排查由 OpsAlertAnalyzer 轮询拾取
-    async fn raise_service_alert(
+    async fn raise_alert(
         &self,
         server_id: &str,
         keyword: &str,
@@ -975,7 +1227,7 @@ impl OpsMetricCollector {
             resolved_at: None,
         };
         if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
-            tracing::warn!(server_id, keyword, error = %e, "[ops] 插入服务告警失败");
+            tracing::warn!(server_id, keyword, error = %e, "[ops] 插入告警失败");
         } else {
             self.try_dispatch_alert(&alert.id, server_id, level, keyword, &alert.message);
         }
@@ -1036,7 +1288,9 @@ impl OpsMetricCollector {
 fn parse_collect_output(output: &str) -> Option<MetricSample> {
     let sections = split_sections(output);
     let cpu = sections.get("CPU").and_then(|s| parse_cpu(s))?;
-    let memory = sections.get("MEM").and_then(|s| parse_memory(s))?;
+    let (memory, memory_total_mb) = sections
+        .get("MEM")
+        .and_then(|s| parse_memory(s))?;
     let disk = sections.get("DISK").and_then(|s| parse_disk(s))?;
     let (net_latency, net_loss) = sections
         .get("PING")
@@ -1046,6 +1300,26 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         .get("LOAD")
         .map(|s| parse_loadavg(s))
         .unwrap_or_default();
+    let uptime_seconds = sections
+        .get("UPTIME")
+        .and_then(|s| parse_uptime(s))
+        .unwrap_or(0);
+    let cpu_cores = sections
+        .get("CPUINFO")
+        .and_then(|s| parse_cpu_cores(s))
+        .unwrap_or(0);
+    let (connections, tcp_time_wait) = sections
+        .get("CONN")
+        .map(|s| parse_connections(s))
+        .unwrap_or((0, 0));
+    let max_conns = sections
+        .get("MAXCONN")
+        .and_then(|s| parse_max_conns(s))
+        .unwrap_or(0);
+    let max_bandwidth = sections
+        .get("BW")
+        .and_then(|s| parse_max_bandwidth(s))
+        .unwrap_or(0.0);
     Some(MetricSample {
         cpu,
         memory,
@@ -1057,6 +1331,13 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         net_latency,
         net_loss,
         load_avg,
+        uptime_seconds,
+        cpu_cores,
+        memory_total_mb,
+        connections,
+        tcp_time_wait,
+        max_conns,
+        max_bandwidth,
     })
 }
 
@@ -1096,9 +1377,9 @@ fn parse_cpu(output: &str) -> Option<f64> {
     Some((100.0 - idle).clamp(0.0, 100.0))
 }
 
-/// 解析 `free -m`：Mem 行 used/total
+/// 解析 `free -m`：Mem 行 used/total，返回 (使用率 %, 总量 MB)
 /// 样例：`Mem:           7839        4200        1500         300        2139        3000`
-fn parse_memory(output: &str) -> Option<f64> {
+fn parse_memory(output: &str) -> Option<(f64, f64)> {
     let line = output.lines().find(|l| l.trim_start().starts_with("Mem:"))?;
     let cols: Vec<&str> = line.split_whitespace().collect();
     let total: f64 = cols.get(1)?.parse().ok()?;
@@ -1106,7 +1387,7 @@ fn parse_memory(output: &str) -> Option<f64> {
     if total <= 0.0 {
         return None;
     }
-    Some((used / total * 100.0).clamp(0.0, 100.0))
+    Some(((used / total * 100.0).clamp(0.0, 100.0), total))
 }
 
 /// 解析 `df -h /`：根分区 Use% 列
@@ -1122,6 +1403,134 @@ fn parse_disk(output: &str) -> Option<f64> {
         }
     }
     None
+}
+
+/// 解析 `cat /proc/uptime`：返回系统运行时间（秒）
+/// 样例：`1234567.89 987654.32`
+fn parse_uptime(output: &str) -> Option<i64> {
+    let line = output.lines().find(|l| !l.trim().is_empty())?;
+    let first = line.split_whitespace().next()?;
+    let secs: f64 = first.parse().ok()?;
+    Some(secs as i64)
+}
+
+/// 解析 `nproc` 输出：返回 CPU 核心数
+/// 样例：`8`
+fn parse_cpu_cores(output: &str) -> Option<i64> {
+    let line = output.lines().find(|l| !l.trim().is_empty())?;
+    line.trim().parse::<i64>().ok()
+}
+
+/// 解析 `ulimit -n` 输出：返回服务器配置的最大连接数（软限制文件描述符数）
+/// 样例：`65535`
+/// 非正数（命令不可用置 0）或解析失败返回 None（上层记 0，不参与占比告警）
+fn parse_max_conns(output: &str) -> Option<i64> {
+    let line = output.lines().find(|l| !l.trim().is_empty())?;
+    let v = line.trim().parse::<i64>().ok()?;
+    (v > 0).then_some(v)
+}
+
+/// 解析最大带宽输出：up 状态物理网卡的速率（Mb/s），每行 `网卡名 速率`
+/// 样例：
+/// ```
+/// eth0 1000
+/// eth1 10000
+/// ```
+/// 汇总为 KB/s（Mb/s × 125，即 × 1000 / 8）；无有效速率返回 None（上层记 0）
+fn parse_max_bandwidth(output: &str) -> Option<f64> {
+    let mut total_kb_s = 0.0f64;
+    for line in output.lines() {
+        let mut it = line.split_whitespace();
+        let _iface = it.next();
+        let speed_mbps = it.next().and_then(|s| s.parse::<f64>().ok());
+        if let Some(s) = speed_mbps {
+            if s > 0.0 {
+                total_kb_s += s * 125.0;
+            }
+        }
+    }
+    (total_kb_s > 0.0).then_some(total_kb_s)
+}
+
+/// 解析 `ss -s` 输出，返回 (总连接数, TIME_WAIT 数)
+/// 样例：
+/// ```
+/// Total: 185
+/// TCP:   120 (estab 50, closed 30, orphaned 0, synrecv 0, timewait 20/0), ports 0
+/// ```
+/// ss 不可用时返回 (0, 0)
+fn parse_connections(output: &str) -> (i64, i64) {
+    if output.contains("__NO_SS__") {
+        return (0, 0);
+    }
+    let mut total = 0i64;
+    let mut timewait = 0i64;
+    // 总连接数：Total: N 行
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Total:") {
+            if let Ok(v) = rest.trim().split_whitespace().next().unwrap_or("0").parse::<i64>() {
+                total = v;
+            }
+        }
+        // TIME_WAIT：匹配 timewait N 或 TIME-WAIT N
+        if trimmed.starts_with("TCP:") || trimmed.contains("timewait") {
+            if let Some(tw) = extract_timewait(trimmed) {
+                timewait = tw;
+            }
+        }
+    }
+    (total, timewait)
+}
+
+/// 从 ss -s 的 TCP 行中提取 timewait 数量
+/// 支持格式：`timewait 20/0`、`TIME-WAIT 20`
+fn extract_timewait(line: &str) -> Option<i64> {
+    let lower = line.to_lowercase();
+    let pos = lower.find("timewait").or_else(|| lower.find("time-wait"))?;
+    let rest = &line[pos..];
+    let num_str = rest
+        .split_whitespace()
+        .nth(1)?
+        .split('/')
+        .next()?;
+    num_str.parse::<i64>().ok()
+}
+
+/// 解析 `@@PORTS@@` 段：监听中的 TCP 端口集合（`ss -lnt` 的 Local Address 取末段端口）。
+/// ss 不可用（段内含 `__NO_SS__` 标记）或段缺失返回 None，上层跳过判定并恢复既有告警
+fn parse_ports_section(output: &str) -> Option<HashSet<String>> {
+    let sections = split_sections(output);
+    let ports = sections.get("PORTS")?;
+    if ports.contains("__NO_SS__") {
+        return None;
+    }
+    let mut set = HashSet::new();
+    for line in ports.lines() {
+        let p = line.trim();
+        if !p.is_empty() {
+            set.insert(p.to_string());
+        }
+    }
+    Some(set)
+}
+
+/// 解析 `@@PROCS@@` 段：运行中的进程名集合（`ps -e -o comm=` 的进程名）。
+/// ps 不可用（段内含 `__NO_PS__` 标记）或段缺失返回 None，上层跳过判定并恢复既有告警
+fn parse_procs_section(output: &str) -> Option<HashSet<String>> {
+    let sections = split_sections(output);
+    let procs = sections.get("PROCS")?;
+    if procs.contains("__NO_PS__") {
+        return None;
+    }
+    let mut set = HashSet::new();
+    for line in procs.lines() {
+        let p = line.trim();
+        if !p.is_empty() {
+            set.insert(p.to_string());
+        }
+    }
+    Some(set)
 }
 
 /// 一次采样观测到的服务/容器
@@ -1346,10 +1755,21 @@ mod tests {
 
     const SAMPLE_LOADAVG: &str = "0.42 0.58 0.71 1/234 5678\n";
 
+    const SAMPLE_UPTIME: &str = "756123.45 654321.00\n";
+    const SAMPLE_NPROC: &str = "8\n";
+    const SAMPLE_SS: &str = "\
+Total: 185 (kernel 0)
+TCP:   120 (estab 50, closed 30, orphaned 0, synrecv 0, timewait 20/0), ports 0
+\n";
+    const SAMPLE_MAXCONN: &str = "65535\n";
+    const SAMPLE_BW: &str = "eth0 1000\neth1 10000\n";
+
     fn sample_full_output() -> String {
         format!(
-            "@@CPU@@\n{}\n@@MEM@@\n{}\n@@DISK@@\n{}\n@@NET@@\n{}\n@@LOAD@@\n{}",
-            SAMPLE_TOP_UBUNTU, SAMPLE_FREE, SAMPLE_DF, SAMPLE_NET_DEV, SAMPLE_LOADAVG
+            "@@CPU@@\n{}\n@@MEM@@\n{}\n@@DISK@@\n{}\n@@NET@@\n{}\n\
+             @@UPTIME@@\n{}\n@@CPUINFO@@\n{}\n@@CONN@@\n{}\n@@MAXCONN@@\n{}\n@@BW@@\n{}\n@@LOAD@@\n{}",
+            SAMPLE_TOP_UBUNTU, SAMPLE_FREE, SAMPLE_DF, SAMPLE_NET_DEV,
+            SAMPLE_UPTIME, SAMPLE_NPROC, SAMPLE_SS, SAMPLE_MAXCONN, SAMPLE_BW, SAMPLE_LOADAVG
         )
     }
 
@@ -1364,9 +1784,10 @@ mod tests {
 
     #[test]
     fn test_parse_memory() {
-        let mem = parse_memory(SAMPLE_FREE).unwrap();
+        let (mem, total) = parse_memory(SAMPLE_FREE).unwrap();
         let expected = 6633.0 / 7839.0 * 100.0;
         assert!((mem - expected).abs() < 0.01);
+        assert_eq!(total, 7839.0);
         assert_eq!(parse_memory("Mem: 0 0 0"), None);
         assert_eq!(parse_memory("garbage"), None);
     }
@@ -1386,6 +1807,67 @@ mod tests {
     fn test_parse_loadavg() {
         assert_eq!(parse_loadavg(SAMPLE_LOADAVG), "0.42, 0.58, 0.71");
         assert_eq!(parse_loadavg(""), "");
+    }
+
+    #[test]
+    fn test_parse_uptime() {
+        assert_eq!(parse_uptime(SAMPLE_UPTIME), Some(756123));
+        assert_eq!(parse_uptime(""), None);
+        assert_eq!(parse_uptime("invalid"), None);
+    }
+
+    #[test]
+    fn test_parse_cpu_cores() {
+        assert_eq!(parse_cpu_cores(SAMPLE_NPROC), Some(8));
+        assert_eq!(parse_cpu_cores("4\n"), Some(4));
+        assert_eq!(parse_cpu_cores(""), None);
+        assert_eq!(parse_cpu_cores("abc"), None);
+    }
+
+    #[test]
+    fn test_parse_connections() {
+        let (total, tw) = parse_connections(SAMPLE_SS);
+        assert_eq!(total, 185);
+        assert_eq!(tw, 20);
+        // ss 不可用
+        assert_eq!(parse_connections("__NO_SS__\n"), (0, 0));
+        // 空输出
+        assert_eq!(parse_connections(""), (0, 0));
+    }
+
+    #[test]
+    fn test_parse_max_conns() {
+        assert_eq!(parse_max_conns(SAMPLE_MAXCONN), Some(65535));
+        assert_eq!(parse_max_conns("1024\n"), Some(1024));
+        // 命令不可用占位 0 / 非法输入 → None
+        assert_eq!(parse_max_conns("0\n"), None);
+        assert_eq!(parse_max_conns(""), None);
+        assert_eq!(parse_max_conns("abc"), None);
+    }
+
+    #[test]
+    fn test_parse_max_bandwidth() {
+        // eth0 1000Mb/s + eth1 10000Mb/s = 11000 × 125 = 1375000 KB/s
+        assert_eq!(parse_max_bandwidth(SAMPLE_BW), Some(1_375_000.0));
+        assert_eq!(parse_max_bandwidth("eth0 1000\n"), Some(125_000.0));
+        // 空 / 无有效速率 / 单列行 / 非法 → None（跳过坏行）
+        assert_eq!(parse_max_bandwidth(""), None);
+        assert_eq!(parse_max_bandwidth("eth0 unknown\n"), None);
+        assert_eq!(parse_max_bandwidth("eth0\n"), None);
+        assert_eq!(parse_max_bandwidth("eth0 abc\neth1 1000\n"), Some(125_000.0));
+        assert_eq!(parse_max_bandwidth("eth0 0\n"), None);
+    }
+
+    #[test]
+    fn test_parse_collect_output_new_fields() {
+        let sample = parse_collect_output(&sample_full_output()).unwrap();
+        assert_eq!(sample.uptime_seconds, 756123);
+        assert_eq!(sample.cpu_cores, 8);
+        assert_eq!(sample.memory_total_mb, 7839.0);
+        assert_eq!(sample.connections, 185);
+        assert_eq!(sample.tcp_time_wait, 20);
+        assert_eq!(sample.max_conns, 65535);
+        assert_eq!(sample.max_bandwidth, 1_375_000.0);
     }
 
     #[test]
@@ -1475,6 +1957,30 @@ rtt min/avg/max/mdev = 0.412/0.487/0.530/0.042 ms\n";
         let bsd = "3 packets transmitted, 3 packets received, 0.0% packet loss\n\
                    round-trip min/avg/max/stddev = 10.1/20.2/30.3/5.0 ms\n";
         assert_eq!(parse_ping(bsd), (20.2, 0.0));
+    }
+
+    #[test]
+    fn test_parse_ports_section() {
+        let output = "@@PORTS@@\n22\n80\n443\n\n@@LOAD@@\n0.42";
+        let ports = parse_ports_section(&output).unwrap();
+        assert_eq!(ports.len(), 3);
+        assert!(ports.contains("22") && ports.contains("443"));
+        assert!(!ports.contains("8080"));
+        // ss 不可用 → None
+        assert_eq!(parse_ports_section("@@PORTS@@\n__NO_SS__\n"), None);
+        // 段缺失 → None
+        assert_eq!(parse_ports_section("@@LOAD@@\n0.42"), None);
+    }
+
+    #[test]
+    fn test_parse_procs_section() {
+        let output = "@@PROCS@@\nnginx\nmysqld\nsshd\n\n@@LOAD@@\n0.42";
+        let procs = parse_procs_section(&output).unwrap();
+        assert_eq!(procs.len(), 3);
+        assert!(procs.contains("nginx") && procs.contains("sshd"));
+        assert!(!procs.contains("java"));
+        // ps 不可用 → None
+        assert_eq!(parse_procs_section("@@PROCS@@\n__NO_PS__\n"), None);
     }
 
     #[test]

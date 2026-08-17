@@ -297,7 +297,6 @@ CREATE TABLE IF NOT EXISTS `ops_server` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `group_id` VARCHAR(60) NOT NULL DEFAULT '',       -- 所属分组（空=未分组）
-    `env` VARCHAR(20) NOT NULL DEFAULT 'unknown',     -- 环境标签 dev/staging/prod/unknown
     `notify_channel_ids` TEXT NOT NULL DEFAULT ''    -- 通知渠道ID列表(JSON数组字符串，空=继承全局)
 );
 
@@ -308,7 +307,6 @@ CREATE TABLE IF NOT EXISTS `ops_server_group` (
     `id` VARCHAR(60) PRIMARY KEY,
     `name` VARCHAR(300) NOT NULL,
     `parent_id` VARCHAR(60) NOT NULL DEFAULT '',      -- 父分组ID（空=根分组）
-    `env` VARCHAR(20) NOT NULL DEFAULT 'unknown',
     `sort` INTEGER NOT NULL DEFAULT 0,
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -340,6 +338,13 @@ CREATE TABLE IF NOT EXISTS `ops_server_metric` (
     `net_latency` REAL NOT NULL DEFAULT 0,     -- 网络延迟 ms（ping 目标均值，不可用时为 0）
     `net_loss` REAL NOT NULL DEFAULT 0,        -- 网络丢包率 %（ping 目标，不可用/全丢为 100）
     `load_avg` VARCHAR(50) NOT NULL DEFAULT '',-- 负载 "0.42, 0.58, 0.71"
+    `uptime_seconds` INTEGER NOT NULL DEFAULT 0,-- 系统运行时间（秒）
+    `cpu_cores` INTEGER NOT NULL DEFAULT 0,       -- CPU 核心数
+    `memory_total_mb` REAL NOT NULL DEFAULT 0,   -- 内存总量（MB）
+    `connections` INTEGER NOT NULL DEFAULT 0,    -- TCP 连接总数
+    `tcp_time_wait` INTEGER NOT NULL DEFAULT 0,  -- TCP TIME_WAIT 连接数
+    `max_conns` INTEGER NOT NULL DEFAULT 0,      -- 服务器配置的最大连接数（ulimit -n，0 表示不可用）
+    `max_bandwidth` REAL NOT NULL DEFAULT 0,     -- 网络最大带宽 KB/s（up 状态物理网卡速率之和，0 表示不可用）
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 采样时间
 );
 
@@ -585,13 +590,19 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 ('30', 'opsAlertCpuThreshold', '90', 'CPU告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('31', 'opsAlertMemoryThreshold', '85', '内存告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('32', 'opsAlertDiskThreshold', '85', '磁盘告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('46', 'opsAlertConnThreshold', '85', '连接数占比告警阈值（%，实际连接数/最大连接数），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('66', 'opsAlertBandwidthThreshold', '85', '带宽占比告警阈值（%，网络入/出速率/最大带宽），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('67', 'opsAlertNetLatencyMs', '200', '网络延迟告警阈值（ms），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('68', 'opsAlertNetLossPct', '5', '网络丢包率告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('69', 'opsAlertCriticalPorts', '', '关键端口列表（TCP监听端口，逗号分隔），未监听即告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('70', 'opsAlertCriticalProcesses', '', '关键进程列表（进程名，逗号分隔），消失即告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('33', 'opsAlertOfflineFailCount', '3', '连续采样失败次数，达到判定主机失联', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('34', 'opsAnalyzeDebounceMin', '30', '告警自动排查防抖窗口（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('35', 'opsAnalyzeConcurrency', '2', '告警自动排查并发上限', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('37', 'opsInspectionTimeoutMin', '30', '巡检任务执行超时时间（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('43', 'opsScriptConfirmLevel', 'low', '脚本执行确认等级阈值（auto/safe/low/medium/high/critical），达到该等级需人工确认', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('44', 'opsPredictionRetentionDays', '90', '预测结果保留时长（天）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('45', 'opsAlertAutoHandle', 'true', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('45', 'opsAlertAutoHandle', 'false', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('65', 'opsAlertAutoFixScope', '以下是可以自动修复的场景：
 磁盘空间不足：自动清理过期日志、临时文件或回收站。
 CPU/内存资源耗尽：自动重启“僵尸”进程，或对异常占用资源的进程进行隔离与限制。

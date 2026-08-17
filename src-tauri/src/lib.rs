@@ -278,7 +278,7 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 增量迁移（幂等）：opsAlertAutoHandle 配置（false 时定时报表任务仅分析不处理）
     conn.execute_batch(
         "INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) \
-         VALUES ('45', 'opsAlertAutoHandle', 'true', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+         VALUES ('45', 'opsAlertAutoHandle', 'false', '定时报表任务是否自动处理告警（false 则仅分析）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
     )?;
 
     // 增量迁移（幂等）：opsAlertAutoFixScope 配置（告警分析处理LLM允许自动修复的场景说明）
@@ -313,6 +313,70 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
             app_log(&format!("ops_server_metric 表新增 {col} 列"));
         }
     }
+
+    // 增量迁移（幂等）：ops_server_metric 增加运行时间、CPU核数、内存总量、连接数、TIME_WAIT 列
+    let metric_columns2 = {
+        let mut stmt = conn.prepare("PRAGMA table_info(ops_server_metric)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<String>, _>>()?;
+        columns
+    };
+    for (col, ddl) in [
+        ("uptime_seconds", "ALTER TABLE `ops_server_metric` ADD COLUMN `uptime_seconds` INTEGER NOT NULL DEFAULT 0;"),
+        ("cpu_cores", "ALTER TABLE `ops_server_metric` ADD COLUMN `cpu_cores` INTEGER NOT NULL DEFAULT 0;"),
+        ("memory_total_mb", "ALTER TABLE `ops_server_metric` ADD COLUMN `memory_total_mb` REAL NOT NULL DEFAULT 0;"),
+        ("connections", "ALTER TABLE `ops_server_metric` ADD COLUMN `connections` INTEGER NOT NULL DEFAULT 0;"),
+        ("tcp_time_wait", "ALTER TABLE `ops_server_metric` ADD COLUMN `tcp_time_wait` INTEGER NOT NULL DEFAULT 0;"),
+        ("max_conns", "ALTER TABLE `ops_server_metric` ADD COLUMN `max_conns` INTEGER NOT NULL DEFAULT 0;"),
+        ("max_bandwidth", "ALTER TABLE `ops_server_metric` ADD COLUMN `max_bandwidth` REAL NOT NULL DEFAULT 0;"),
+    ] {
+        if !metric_columns2.iter().any(|c| c == col) {
+            conn.execute_batch(ddl)?;
+            app_log(&format!("ops_server_metric 表新增 {col} 列"));
+        }
+    }
+
+    // 增量迁移（幂等）：清理已废弃的 env 环境标签列（v1.1.2 前的老库仍保留该列，mapper 已不再读写）
+    for (table, col) in [("ops_server", "env"), ("ops_server_group", "env")] {
+        let has_env = {
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+            let columns = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<String>, _>>()?;
+            columns.iter().any(|c| c == col)
+        };
+        if has_env {
+            conn.execute_batch(&format!("ALTER TABLE `{table}` DROP COLUMN `{col}`;"))?;
+            app_log(&format!("{table} 表移除已废弃的 {col} 列"));
+        }
+    }
+
+    // 增量迁移（幂等）：opsAlertConnThreshold 连接数占比告警阈值配置（实际连接数/最大连接数）
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) \
+         VALUES ('46', 'opsAlertConnThreshold', '85', '连接数占比告警阈值（%，实际连接数/最大连接数），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+    )?;
+
+    // 增量迁移（幂等）：opsAlertBandwidthThreshold 带宽占比告警阈值配置（网络入/出速率/最大带宽）
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) \
+         VALUES ('66', 'opsAlertBandwidthThreshold', '85', '带宽占比告警阈值（%，网络入/出速率/最大带宽），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+    )?;
+
+    // 增量迁移（幂等）：网络质量告警配置（延迟阈值 ms / 丢包率阈值 %）
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) \
+         VALUES ('67', 'opsAlertNetLatencyMs', '200', '网络延迟告警阈值（ms），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), \
+                ('68', 'opsAlertNetLossPct', '5', '网络丢包率告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+    )?;
+
+    // 增量迁移（幂等）：关键端口/进程存活告警配置（未监听/消失即告警）
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) \
+         VALUES ('69', 'opsAlertCriticalPorts', '', '关键端口列表（TCP监听端口，逗号分隔），未监听即告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), \
+                ('70', 'opsAlertCriticalProcesses', '', '关键进程列表（进程名，逗号分隔），消失即告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+    )?;
 
     // 增量迁移（幂等）：quest_info 增加 quest_type 任务类型列
     // （告警分析处理 quest 创建时写入 '告警分析处理'，执行时据此写死工具权限为全部直接执行）
@@ -950,7 +1014,6 @@ pub fn run() {
             commands::ops_server_group::ops_group_save,
             commands::ops_server_group::ops_group_delete,
             commands::ops_server_group::ops_server_move_group,
-            commands::ops_server_group::ops_server_update_env,
             commands::ops_server_group::ops_dynamic_rule_list,
             commands::ops_server_group::ops_dynamic_rule_save,
             commands::ops_server_group::ops_dynamic_rule_delete,

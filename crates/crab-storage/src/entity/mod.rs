@@ -336,8 +336,6 @@ pub struct OpsServerPo {
     pub notify_channel_ids: String,
     /// 所属分组 ID（空表示未分组）
     pub group_id: String,
-    /// 环境标签（dev / staging / prod / unknown）
-    pub env: String,
 }
 
 // ─── Table: ops_server_metric ────────────────────────────────
@@ -362,6 +360,20 @@ pub struct OpsServerMetricPo {
     /// 网络丢包率（%，不可用/全丢为 100）
     pub net_loss: f64,
     pub load_avg: String,
+    /// 系统运行时间（秒）
+    pub uptime_seconds: i64,
+    /// CPU 核心数
+    pub cpu_cores: i64,
+    /// 内存总量（MB）
+    pub memory_total_mb: f64,
+    /// TCP 连接总数
+    pub connections: i64,
+    /// TCP TIME_WAIT 连接数
+    pub tcp_time_wait: i64,
+    /// 服务器配置的最大连接数（`ulimit -n`，0 表示不可用）
+    pub max_conns: i64,
+    /// 网络最大带宽 KB/s（up 状态物理网卡速率之和，0 表示不可用）
+    pub max_bandwidth: f64,
     pub create_time: Option<String>,
 }
 
@@ -518,7 +530,6 @@ pub struct OpsServerGroupPo {
     pub id: String,
     pub name: String,
     pub parent_id: String,
-    pub env: String,
     pub sort: i64,
     pub create_time: Option<String>,
     pub update_time: Option<String>,

@@ -46,8 +46,10 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                 conn.execute(
                     "INSERT INTO ops_server_metric (id, server_id, cpu, memory, disk, \
                      net_in, net_out, disk_read, disk_write, net_latency, net_loss, \
-                     load_avg, create_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+                     load_avg, uptime_seconds, cpu_cores, memory_total_mb, connections, \
+                     tcp_time_wait, max_conns, max_bandwidth, create_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                     COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
                         po.id,
                         po.server_id,
@@ -61,6 +63,13 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         po.net_latency,
                         po.net_loss,
                         po.load_avg,
+                        po.uptime_seconds,
+                        po.cpu_cores,
+                        po.memory_total_mb,
+                        po.connections,
+                        po.tcp_time_wait,
+                        po.max_conns,
+                        po.max_bandwidth,
                         po.create_time,
                     ],
                 )?;
@@ -82,7 +91,9 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, server_id, cpu, memory, disk, net_in, net_out, \
-                     disk_read, disk_write, net_latency, net_loss, load_avg, create_time \
+                     disk_read, disk_write, net_latency, net_loss, load_avg, \
+                     uptime_seconds, cpu_cores, memory_total_mb, connections, tcp_time_wait, \
+                     max_conns, max_bandwidth, create_time \
                      FROM ops_server_metric \
                      WHERE server_id = ? AND create_time >= ? AND create_time <= ? \
                      ORDER BY create_time ASC",
@@ -103,7 +114,14 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                             net_latency: row.get(9)?,
                             net_loss: row.get(10)?,
                             load_avg: row.get(11)?,
-                            create_time: row.get(12)?,
+                            uptime_seconds: row.get(12)?,
+                            cpu_cores: row.get(13)?,
+                            memory_total_mb: row.get(14)?,
+                            connections: row.get(15)?,
+                            tcp_time_wait: row.get(16)?,
+                            max_conns: row.get(17)?,
+                            max_bandwidth: row.get(18)?,
+                            create_time: row.get(19)?,
                         })
                     },
                 )?;
@@ -118,7 +136,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                 let mut stmt = conn.prepare(
                     "SELECT m.id, m.server_id, m.cpu, m.memory, m.disk, \
                      m.net_in, m.net_out, m.disk_read, m.disk_write, m.net_latency, m.net_loss, \
-                     m.load_avg, m.create_time \
+                     m.load_avg, m.uptime_seconds, m.cpu_cores, m.memory_total_mb, \
+                     m.connections, m.tcp_time_wait, m.max_conns, m.max_bandwidth, m.create_time \
                      FROM ops_server_metric m \
                      INNER JOIN ( \
                          SELECT server_id, MAX(create_time) AS max_time \
@@ -140,7 +159,14 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         net_latency: row.get(9)?,
                         net_loss: row.get(10)?,
                         load_avg: row.get(11)?,
-                        create_time: row.get(12)?,
+                        uptime_seconds: row.get(12)?,
+                        cpu_cores: row.get(13)?,
+                        memory_total_mb: row.get(14)?,
+                        connections: row.get(15)?,
+                        tcp_time_wait: row.get(16)?,
+                        max_conns: row.get(17)?,
+                        max_bandwidth: row.get(18)?,
+                        create_time: row.get(19)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -181,7 +207,9 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, server_id, cpu, memory, disk, net_in, net_out, \
-                     disk_read, disk_write, net_latency, net_loss, load_avg, create_time \
+                     disk_read, disk_write, net_latency, net_loss, load_avg, \
+                     uptime_seconds, cpu_cores, memory_total_mb, connections, tcp_time_wait, \
+                     max_conns, max_bandwidth, create_time \
                      FROM ops_server_metric \
                      WHERE create_time >= ? AND create_time <= ? ORDER BY create_time ASC",
                 )?;
@@ -199,7 +227,14 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         net_latency: row.get(9)?,
                         net_loss: row.get(10)?,
                         load_avg: row.get(11)?,
-                        create_time: row.get(12)?,
+                        uptime_seconds: row.get(12)?,
+                        cpu_cores: row.get(13)?,
+                        memory_total_mb: row.get(14)?,
+                        connections: row.get(15)?,
+                        tcp_time_wait: row.get(16)?,
+                        max_conns: row.get(17)?,
+                        max_bandwidth: row.get(18)?,
+                        create_time: row.get(19)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -226,6 +261,13 @@ mod tests {
             `net_latency` REAL NOT NULL DEFAULT 0,
             `net_loss` REAL NOT NULL DEFAULT 0,
             `load_avg` VARCHAR(50) NOT NULL DEFAULT '',
+            `uptime_seconds` INTEGER NOT NULL DEFAULT 0,
+            `cpu_cores` INTEGER NOT NULL DEFAULT 0,
+            `memory_total_mb` REAL NOT NULL DEFAULT 0,
+            `connections` INTEGER NOT NULL DEFAULT 0,
+            `tcp_time_wait` INTEGER NOT NULL DEFAULT 0,
+            `max_conns` INTEGER NOT NULL DEFAULT 0,
+            `max_bandwidth` REAL NOT NULL DEFAULT 0,
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
     "#;
@@ -244,6 +286,13 @@ mod tests {
             net_latency: 1.5,
             net_loss: 0.0,
             load_avg: "0.42, 0.58, 0.71".to_string(),
+            uptime_seconds: 86400,
+            cpu_cores: 4,
+            memory_total_mb: 8192.0,
+            connections: 50,
+            tcp_time_wait: 5,
+            max_conns: 65535,
+            max_bandwidth: 125_000.0,
             create_time: create_time.map(|t| t.to_string()),
         }
     }

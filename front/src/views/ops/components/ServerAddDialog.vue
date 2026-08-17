@@ -56,7 +56,7 @@ watch(
 
 function onSubmit() {
     const base = {
-        name: form.value.name || 'new-host',
+        name: form.value.name.trim(),
         host: form.value.host || form.value.ip,
         port: form.value.port,
         username: form.value.username,
@@ -90,8 +90,8 @@ function onSubmit() {
     <div class="form-stack">
       <div class="form-grid-2">
         <div>
-          <label class="ops-mono-tag form-label">主机名</label>
-          <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="prod-web-01" />
+          <label class="ops-mono-tag form-label">主机名（选填）</label>
+          <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="留空则自动探测" />
         </div>
         <div>
           <label class="ops-mono-tag form-label">IP 地址</label>
@@ -149,7 +149,7 @@ function onSubmit() {
         <Pencil v-else :size="13" class="tip-icon" />
         {{ isEdit
           ? '密码/私钥不可在此修改，仍使用原凭证；保存后连接会话将自动重建。'
-          : '提交后将自动进行 SSH 连接测试，并自动识别操作系统与架构；密码/私钥仅存密钥表，不回显。' }}
+          : '提交后将自动进行 SSH 连接测试并识别操作系统；主机名留空时自动通过命令探测回填。密码/私钥仅存密钥表，不回显。' }}
       </div>
       <div class="form-actions">
         <button class="ops-btn-ghost header-btn" @click="emit('update:modelValue', false)">取消</button>

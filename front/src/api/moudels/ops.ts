@@ -20,8 +20,6 @@ export interface OpsServer {
     updateTime?: string
     /** 所属分组 ID（空=未分组） */
     groupId: string
-    /** 环境标签 dev / staging / prod / unknown */
-    env: string
     /** 通知渠道 ID 列表（JSON 数组字符串，空=继承全局） */
     notifyChannelIds: string
 }
@@ -31,6 +29,7 @@ export interface OpsTestConnectionResult {
     ok: boolean
     latencyMs: number
     distro: string
+    hostname?: string
     error?: string
 }
 
@@ -83,6 +82,20 @@ export interface OpsMetricPoint {    id: string
     netLoss: number
     /** 负载 "0.42, 0.58, 0.71" */
     loadAvg: string
+    /** 系统运行时间（秒） */
+    uptimeSeconds: number
+    /** CPU 核心数 */
+    cpuCores: number
+    /** 内存总量（MB） */
+    memoryTotalMb: number
+    /** TCP 连接总数 */
+    connections: number
+    /** TCP TIME_WAIT 连接数 */
+    tcpTimeWait: number
+    /** 服务器配置的最大连接数（ulimit -n，0 表示不可用） */
+    maxConns: number
+    /** 网络最大带宽 KB/s（up 状态物理网卡速率之和，0 表示不可用） */
+    maxBandwidth: number
     createTime?: string
 }
 
@@ -408,7 +421,6 @@ export interface OpsServerGroup {
     id: string
     name: string
     parentId: string
-    env: string
     sort: number
     createTime?: string
     updateTime?: string
@@ -677,7 +689,7 @@ const ops = {
     async groupTree() {
         return invokeCommand<GroupTreeNode[]>('ops_group_tree')
     },
-    async groupSave(req: { id?: string; name: string; parentId?: string; env?: string; sort?: number }) {
+    async groupSave(req: { id?: string; name: string; parentId?: string; sort?: number }) {
         return invokeCommand<OpsServerGroup>('ops_group_save', { req })
     },
     async groupDelete(id: string) {
@@ -685,9 +697,6 @@ const ops = {
     },
     async serverMoveGroup(serverIds: string[], groupId: string) {
         return invokeCommand<boolean>('ops_server_move_group', { serverIds, groupId })
-    },
-    async serverUpdateEnv(serverId: string, env: string) {
-        return invokeCommand<boolean>('ops_server_update_env', { serverId, env })
     },
     async dynamicRuleList(groupId: string) {
         return invokeCommand<unknown[]>('ops_dynamic_rule_list', { groupId })

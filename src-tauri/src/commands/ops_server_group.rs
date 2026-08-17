@@ -1,6 +1,6 @@
-//! 服务器分组与环境管理 Tauri 命令 — Sprint 2 任务 2.1
+//! 服务器分组 Tauri 命令 — Sprint 2 任务 2.1
 //!
-//! 分组 CRUD + 树结构查询、服务器移动分组、环境标签管理、动态分组规则 CRUD + 刷新。
+//! 分组 CRUD + 树结构查询、服务器移动分组、动态分组规则 CRUD + 刷新。
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -16,7 +16,6 @@ pub struct SaveGroupRequest {
     pub id: Option<String>,
     pub name: String,
     pub parent_id: Option<String>,
-    pub env: Option<String>,
     pub sort: Option<i64>,
 }
 
@@ -25,13 +24,6 @@ pub struct SaveGroupRequest {
 pub struct MoveServerRequest {
     pub server_ids: Vec<String>,
     pub group_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateEnvRequest {
-    pub server_id: String,
-    pub env: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,7 +86,6 @@ pub async fn ops_group_save(
     state: State<'_, AppState>,
     req: SaveGroupRequest,
 ) -> Result<Res<crab_storage::OpsServerGroupPo>, AppError> {
-    let env = req.env.unwrap_or_else(|| "unknown".to_string());
     if let Some(id) = req.id {
         let mut po = state
             .ops_server_group_mapper
@@ -103,7 +94,6 @@ pub async fn ops_group_save(
             .ok_or_else(|| AppError::Business(format!("分组 {} 不存在", id)))?;
         po.name = req.name;
         po.parent_id = req.parent_id.unwrap_or_default();
-        po.env = env;
         po.sort = req.sort.unwrap_or(0);
         state.ops_server_group_mapper.update(&po).await?;
         Ok(Res::ok(po))
@@ -112,7 +102,6 @@ pub async fn ops_group_save(
             id: uuid::Uuid::new_v4().to_string(),
             name: req.name,
             parent_id: req.parent_id.unwrap_or_default(),
-            env,
             sort: req.sort.unwrap_or(0),
             create_time: None,
             update_time: None,
@@ -138,7 +127,7 @@ pub async fn ops_group_delete(
     Ok(Res::ok(()))
 }
 
-// ─── 服务器移动分组 / 环境标签 ────────────────────────────────
+// ─── 服务器移动分组 ──────────────────────────────────────────
 
 /// 移动服务器到指定分组（支持批量）
 #[tauri::command(rename_all = "camelCase")]
@@ -151,16 +140,6 @@ pub async fn ops_server_move_group(
         .batch_update_group(&req.server_ids, &req.group_id)
         .await?;
     Ok(Res::ok(n))
-}
-
-/// 更新服务器环境标签
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_server_update_env(
-    state: State<'_, AppState>,
-    req: UpdateEnvRequest,
-) -> Result<Res<()>, AppError> {
-    state.ops_server_mapper.update_env(&req.server_id, &req.env).await?;
-    Ok(Res::ok(()))
 }
 
 // ─── 动态分组规则 ────────────────────────────────────────────
@@ -243,7 +222,7 @@ pub async fn ops_dynamic_rule_refresh(
 /// 动态分组规则匹配引擎
 ///
 /// 规则 JSON 格式：`{"conditions":[{"metric":"cpu","op":">","value":80}],"logic":"and"}`
-/// metric 取值：cpu / memory / disk / status / distro / tags / env
+/// metric 取值：cpu / memory / disk / status / distro / tags / name
 /// op 取值：> / >= / < / <= / == / != / contains
 pub fn match_dynamic_rule(
     rule_json: &str,
@@ -299,20 +278,20 @@ struct RuleCondition {
 
 impl RuleCondition {
     fn matches(&self, server: &crab_storage::OpsServerPo) -> bool {
-        let srv_val = match self.metric.as_str() {
-            "status" => server.status.clone(),
-            "distro" => server.distro.clone(),
-            "tags" => server.tags.clone(),
-            "env" => server.env.clone(),
-            "name" => server.name.clone(),
-            _ => String::new(),
-        };
-        // 数值型指标（需取最新采样值，此处简化：tags/status/distro/env 走字符串匹配）
+        // 数值型指标（需取最新采样值，此处简化：tags/status/distro/name 走字符串匹配）
         if matches!(self.metric.as_str(), "cpu" | "memory" | "disk") {
             // 动态分组对实时数值指标匹配需要最新指标；此处保守返回 false，
             // 数值型动态分组应由聚合数据驱动，避免每次刷新全量采样。
             return false;
         }
+        let srv_val = match self.metric.as_str() {
+            "status" => server.status.clone(),
+            "distro" => server.distro.clone(),
+            "tags" => server.tags.clone(),
+            "name" => server.name.clone(),
+            // 已移除的 env 指标或其他未知指标：不参与匹配，避免空串导致 != 误匹配全部服务器
+            _ => return false,
+        };
         let cond_str = self.value.as_str().unwrap_or("").to_string();
         match self.op.as_str() {
             "==" => srv_val == cond_str,

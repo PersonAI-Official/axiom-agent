@@ -52,11 +52,25 @@ export interface EditServerInput {
   location?: string
 }
 
+/** 秒数 → 人类可读运行时间（如 "12.52 week"、"3 day"） */
+export function formatUptime(seconds: number): string {
+    if (!seconds || seconds <= 0) return '-'
+    const week = seconds / (86400 * 7)
+    if (week >= 1) return `${week.toFixed(2)} week`
+    const day = seconds / 86400
+    if (day >= 1) return `${day.toFixed(1)} day`
+    const hour = seconds / 3600
+    if (hour >= 1) return `${hour.toFixed(1)} hr`
+    const min = seconds / 60
+    return `${Math.floor(min)} min`
+}
+
 /** 后端资产 PO → 前端 Server（ip 映射 host；latest 存在时合并最新指标水位，无数据保持 0） */
 function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
+    const uptimeSec = latest?.uptimeSeconds ?? 0
     return {
         id: po.id,
-        name: po.name,
+        name: po.name || po.host,
         host: po.host,
         ip: po.host,
         port: po.port,
@@ -71,10 +85,14 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         netOut: latest ? Math.round(latest.netOut) : 0,
         diskRead: latest ? Math.round(latest.diskRead) : 0,
         diskWrite: latest ? Math.round(latest.diskWrite) : 0,
-        uptime: '-',
+        uptimeSeconds: uptimeSec,
+        cpuCores: latest?.cpuCores ?? 0,
+        memoryTotalMb: latest?.memoryTotalMb ?? 0,
+        connections: latest?.connections ?? 0,
+        tcpTimeWait: latest?.tcpTimeWait ?? 0,
+        uptime: formatUptime(uptimeSec),
         location: po.location,
         groupId: po.groupId || '',
-        env: po.env || 'unknown',
         notifyChannelIds: po.notifyChannelIds || '',
     }
 }

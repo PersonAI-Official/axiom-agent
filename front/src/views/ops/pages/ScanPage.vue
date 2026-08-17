@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
     Plus,
@@ -21,6 +22,7 @@ import type { OpsTone } from '../meta'
 
 const store = useOpsScanStore()
 const serversStore = useOpsServersStore()
+const route = useRoute()
 
 /** 打开任务弹窗时确保服务器列表已加载（用于目标服务器多选） */
 function ensureServersLoaded() {
@@ -104,12 +106,27 @@ function serverIp(id: string): string {
 
 // ─── 分区切换 ───
 type ScanSection = 'rules' | 'tasks' | 'findings'
-const section = ref<ScanSection>('tasks')
+
+/** 从路由查询参数解析分区（仪表盘隐患卡片跳转携带 section=findings） */
+function initialSection(): ScanSection {
+    const s = route.query.section
+    return s === 'rules' || s === 'tasks' || s === 'findings' ? s : 'tasks'
+}
+
+const section = ref<ScanSection>(initialSection())
 const sections: { key: ScanSection; label: string }[] = [
     { key: 'rules', label: '规则' },
     { key: 'tasks', label: '扫描任务' },
     { key: 'findings', label: '隐患列表' },
 ]
+
+// 路由查询参数变化（仪表盘等入口跳转携带 section）时同步切换分区
+watch(
+    () => route.query.section,
+    () => {
+        section.value = initialSection()
+    }
+)
 
 // ─── 规则启停 ───
 const ruleSwitching = ref<string[]>([])

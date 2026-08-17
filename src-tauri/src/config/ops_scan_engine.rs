@@ -65,6 +65,12 @@ const SCAN_ALERT_KEYWORD: &str = "[自动扫描]";
 fn scan_alert_keyword(task_id: &str) -> String {
     format!("{SCAN_ALERT_KEYWORD}[{task_id}]")
 }
+
+/// 扫描任务执行失败告警的去抖关键字（任务级槽位）：`[自动扫描失败][task_id]`。
+/// 与扫描聚合告警 `[自动扫描][task_id]` 隔离，互不 refresh/resolve
+fn task_fail_keyword(task_id: &str) -> String {
+    format!("[自动扫描失败][{task_id}]")
+}
 /// 聚合告警标题列表最多列出的条数
 const MAX_ALERT_TITLES: usize = 8;
 /// 聚合告警 message 长度上限（ops_alert.message 为 VARCHAR(1000)，留余量）
@@ -434,9 +440,14 @@ impl OpsScanEngine {
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 let ok = match engine.scan_server(&server_id, &task_id, &rules).await {
-                    Ok(()) => true,
+                    Ok(()) => {
+                        // 单台扫描成功 → 自动恢复该服务器的任务执行失败告警
+                        engine.resolve_task_fail_alert(&server_id, &task_id).await;
+                        true
+                    }
                     Err(e) => {
                         tracing::warn!(server_id = %server_id, error = %e, "[ops] 扫描服务器失败");
+                        engine.raise_task_fail_alert(&server_id, &task_id, &e).await;
                         false
                     }
                 };
@@ -568,6 +579,55 @@ impl OpsScanEngine {
             return;
         }
         self.try_dispatch_alert(&alert.id, server_id, &level, "自动扫描隐患", &alert.message);
+    }
+
+    /// 单台扫描执行失败 → 插入或 touch warning 告警（任务级槽位隔离，按服务器聚合）；
+    /// 成功时由 `resolve_task_fail_alert` 自动恢复
+    async fn raise_task_fail_alert(&self, server_id: &str, task_id: &str, error: &str) {
+        let keyword = task_fail_keyword(task_id);
+        let touched = self
+            .ops_alert_mapper
+            .touch_unresolved(server_id, &keyword)
+            .await
+            .unwrap_or(0);
+        if touched > 0 {
+            return;
+        }
+        let mut detail = error.to_string();
+        if detail.len() > 200 {
+            detail.truncate(200);
+            detail.push('…');
+        }
+        let alert = OpsAlertPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            server_id: server_id.to_string(),
+            level: "warning".to_string(),
+            message: format!("{keyword} 扫描任务执行失败：{detail}"),
+            resolved: 0,
+            analyze_status: "pending".to_string(),
+            handle_status: "pending".to_string(),
+            analysis: None,
+            create_time: None,
+            update_time: None,
+            resolved_at: None,
+        };
+        if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
+            tracing::warn!(server_id, task_id, error = %e, "[ops] 插入扫描任务失败告警失败");
+        } else {
+            self.try_dispatch_alert(&alert.id, server_id, "warning", "扫描任务执行失败", &alert.message);
+        }
+    }
+
+    /// 单台扫描执行成功 → 自动恢复该服务器的任务执行失败告警
+    async fn resolve_task_fail_alert(&self, server_id: &str, task_id: &str) {
+        let keyword = task_fail_keyword(task_id);
+        if let Err(e) = self
+            .ops_alert_mapper
+            .resolve_by_server_message(server_id, &keyword)
+            .await
+        {
+            tracing::warn!(server_id, task_id, error = %e, "[ops] 恢复扫描任务失败告警失败");
+        }
     }
 
     /// 分发告警通知（与指标采集器同款：异步 spawn，不阻塞扫描）

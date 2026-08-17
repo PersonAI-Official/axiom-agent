@@ -32,17 +32,16 @@ impl OpsServerGroupMapperImpl {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, name, parent_id, env, sort, create_time, update_time";
+const SELECT_COLUMNS: &str = "id, name, parent_id, sort, create_time, update_time";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsServerGroupPo> {
     Ok(OpsServerGroupPo {
         id: row.get(0)?,
         name: row.get(1)?,
         parent_id: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-        env: row.get::<_, Option<String>>(3)?.unwrap_or_else(|| "unknown".to_string()),
-        sort: row.get(4)?,
-        create_time: row.get(5)?,
-        update_time: row.get(6)?,
+        sort: row.get(3)?,
+        create_time: row.get(4)?,
+        update_time: row.get(5)?,
     })
 }
 
@@ -95,14 +94,13 @@ impl OpsServerGroupMapper for OpsServerGroupMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO ops_server_group (id, name, parent_id, env, sort, create_time, update_time) \
-                     VALUES (?, ?, ?, ?, ?, \
+                    "INSERT INTO ops_server_group (id, name, parent_id, sort, create_time, update_time) \
+                     VALUES (?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
                         po.id,
                         po.name,
                         po.parent_id,
-                        po.env,
                         po.sort,
                         po.create_time,
                         po.update_time,
@@ -118,9 +116,9 @@ impl OpsServerGroupMapper for OpsServerGroupMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "UPDATE ops_server_group SET name = ?, parent_id = ?, env = ?, sort = ?, \
+                    "UPDATE ops_server_group SET name = ?, parent_id = ?, sort = ?, \
                      update_time = CURRENT_TIMESTAMP WHERE id = ?",
-                    rusqlite::params![po.name, po.parent_id, po.env, po.sort, po.id],
+                    rusqlite::params![po.name, po.parent_id, po.sort, po.id],
                 )?;
                 Ok(())
             })

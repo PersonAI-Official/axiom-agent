@@ -42,6 +42,8 @@ pub struct TestConnectionResult {
     pub ok: bool,
     pub latency_ms: u64,
     pub distro: String,
+    /// 主机名（`hostname` 命令探测；识别失败为空串）
+    pub hostname: String,
     pub error: Option<String>,
 }
 
@@ -145,7 +147,7 @@ impl SshConnectionPool {
         })
     }
 
-    /// 连接测试：建立连接并识别操作系统发行版与架构
+    /// 连接测试：建立连接并识别操作系统发行版、架构与主机名
     ///
     /// 连接/执行失败不返回 Err，而是 `ok=false` + `error`，便于调用方统一回写状态。
     pub async fn test_connection(&self, server_id: &str) -> Result<TestConnectionResult, String> {
@@ -156,10 +158,23 @@ impl SshConnectionPool {
         {
             Ok(result) if result.exit_code == 0 => {
                 let distro = parse_os_info(&result.stdout);
+                // 主机名探测（复用已缓存会话，失败不影响整体测试结果）
+                let hostname = self
+                    .exec(server_id, "hostname 2>/dev/null", None)
+                    .await
+                    .map(|r| {
+                        if r.exit_code == 0 {
+                            r.stdout.trim().to_string()
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .unwrap_or_default();
                 Ok(TestConnectionResult {
                     ok: true,
                     latency_ms: started.elapsed().as_millis() as u64,
                     distro,
+                    hostname,
                     error: None,
                 })
             }
@@ -167,12 +182,14 @@ impl SshConnectionPool {
                 ok: false,
                 latency_ms: started.elapsed().as_millis() as u64,
                 distro: String::new(),
+                hostname: String::new(),
                 error: Some(format!("探测命令执行失败 (exit={}): {}", result.exit_code, result.stderr)),
             }),
             Err(e) => Ok(TestConnectionResult {
                 ok: false,
                 latency_ms: started.elapsed().as_millis() as u64,
                 distro: String::new(),
+                hostname: String::new(),
                 error: Some(e),
             }),
         }

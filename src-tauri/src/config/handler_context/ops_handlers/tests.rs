@@ -29,7 +29,6 @@ const OPS_DDL: &str = r#"
         `last_connected_at` DATETIME,
         `notify_channel_ids` VARCHAR(500) NOT NULL DEFAULT '',
         `group_id` VARCHAR(60) NOT NULL DEFAULT '',
-        `env` VARCHAR(50) NOT NULL DEFAULT 'unknown',
         `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
         `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -149,7 +148,6 @@ fn server_po(id: &str, name: &str, status: &str, tags: &str) -> OpsServerPo {
         update_time: None,
         notify_channel_ids: String::new(),
         group_id: String::new(),
-        env: "unknown".to_string(),
     }
 }
 

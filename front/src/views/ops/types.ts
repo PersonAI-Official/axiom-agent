@@ -31,13 +31,21 @@ export interface Server {
   diskRead: number
   /** 磁盘写速率 KB/s（最新采样） */
   diskWrite: number
+  /** 系统运行时间（秒）；0 表示无数据 */
+  uptimeSeconds: number
+  /** CPU 核心数 */
+  cpuCores: number
+  /** 内存总量（MB） */
+  memoryTotalMb: number
+  /** TCP 连接总数 */
+  connections: number
+  /** TCP TIME_WAIT 连接数 */
+  tcpTimeWait: number
   uptime: string
   location: string
   ip: string
   /** 所属分组 ID（空=未分组） */
   groupId: string
-  /** 环境标签 dev / staging / prod / unknown */
-  env: string
   /** 通知渠道 ID 列表（JSON 数组字符串，空=继承全局配置） */
   notifyChannelIds: string
 }
@@ -322,6 +330,20 @@ export interface BuiltinScheduleConfig {
   analyzeDebounceMin: number
   /** 告警分析并发上限，opsAnalyzeConcurrency */
   analyzeConcurrency: number
+  /** 告警自动处理开关，opsAlertAutoHandle（false 时关闭自动修复） */
+  alertAutoHandle: boolean
+  /** 命令确认执行等级，opsScriptConfirmLevel（safe/low/medium/high/critical/auto） */
+  scriptConfirmLevel: string
+  /** CPU 告警阈值（%），opsAlertCpuThreshold */
+  alertCpuThreshold: number
+  /** 内存告警阈值（%），opsAlertMemoryThreshold */
+  alertMemoryThreshold: number
+  /** 磁盘告警阈值（%），opsAlertDiskThreshold */
+  alertDiskThreshold: number
+  /** 速率突增涨幅阈值（%），opsAlertSpikePercent */
+  alertSpikePercent: number
+  /** 主机失联判定连续失败次数，opsAlertOfflineFailCount */
+  alertOfflineFailCount: number
 }
 
 // 备份变更类型

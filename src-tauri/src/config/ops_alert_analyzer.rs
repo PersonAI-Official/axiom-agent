@@ -11,7 +11,7 @@
 //! analysis 结论汇总当日报告（每条排查完成即时触发刷新，原每日 00:20 定时已移除），
 //! 不另行驱动智能体会话（一条告警只产生一个会话）。
 //!
-//! 修复能力：`opsAlertAutoHandle=true`（默认）时允许在 `opsAlertAutoFixScope` 场景范围内执行
+//! 修复能力：`opsAlertAutoHandle=true` 时允许在 `opsAlertAutoFixScope` 场景范围内执行
 //! 修复性命令——agent-auto 会话无人值守（确认等级固定 critical：高危及以下自动执行，
 //! 非常危险命令由 `should_reject_critical` 直接拒绝并写 blocked 审计，不进人工确认流），
 //! 且仅能操作告警所属服务器（会话 server_ids 白名单，`commands/ops/mod.rs`）；
@@ -604,7 +604,6 @@ mod tests {
             update_time: None,
             notify_channel_ids: String::new(),
             group_id: String::new(),
-            env: "unknown".to_string(),
         }
     }
 
@@ -622,6 +621,13 @@ mod tests {
             net_latency: 0.0,
             net_loss: 0.0,
             load_avg: "0.42, 0.58, 0.71".to_string(),
+            uptime_seconds: 0,
+            cpu_cores: 0,
+            memory_total_mb: 0.0,
+            connections: 0,
+            tcp_time_wait: 0,
+            max_conns: 0,
+            max_bandwidth: 0.0,
             create_time: Some(time.to_string()),
         }
     }

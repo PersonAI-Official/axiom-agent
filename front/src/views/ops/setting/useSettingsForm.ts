@@ -39,6 +39,8 @@ export type SettingsForm = {
     opsAlertCpuThreshold: number
     opsAlertMemoryThreshold: number
     opsAlertDiskThreshold: number
+    opsAlertConnThreshold: number
+    opsAlertBandwidthThreshold: number
     opsAlertSpikePercent: number
     opsAlertNetSpikeFloorKbps: number
     opsAlertDiskSpikeFloorKbps: number
@@ -88,6 +90,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertCpuThreshold: 90,
         opsAlertMemoryThreshold: 85,
         opsAlertDiskThreshold: 85,
+        opsAlertConnThreshold: 85,
+        opsAlertBandwidthThreshold: 85,
         opsAlertSpikePercent: 300,
         opsAlertNetSpikeFloorKbps: 1024,
         opsAlertDiskSpikeFloorKbps: 5120,
@@ -263,6 +267,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsAlertCpuThreshold: Number(configMap['opsAlertCpuThreshold']) || 90,
                 opsAlertMemoryThreshold: Number(configMap['opsAlertMemoryThreshold']) || 85,
                 opsAlertDiskThreshold: Number(configMap['opsAlertDiskThreshold']) || 85,
+                opsAlertConnThreshold: Number(configMap['opsAlertConnThreshold']) || 85,
+                opsAlertBandwidthThreshold: Number(configMap['opsAlertBandwidthThreshold']) || 85,
                 opsAlertSpikePercent: Number(configMap['opsAlertSpikePercent']) || 300,
                 opsAlertNetSpikeFloorKbps: Number(configMap['opsAlertNetSpikeFloorKbps']) || 1024,
                 opsAlertDiskSpikeFloorKbps: Number(configMap['opsAlertDiskSpikeFloorKbps']) || 5120,
@@ -346,6 +352,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     { key: 'opsAlertCpuThreshold', label: 'CPU 告警阈值' },
                     { key: 'opsAlertMemoryThreshold', label: '内存告警阈值' },
                     { key: 'opsAlertDiskThreshold', label: '磁盘告警阈值' },
+                    { key: 'opsAlertConnThreshold', label: '连接数占比告警阈值' },
+                    { key: 'opsAlertBandwidthThreshold', label: '带宽占比告警阈值' },
                 ] as const
                 for (const { key, label } of thresholdFields) {
                     const value = settingsForm.value[key]
@@ -454,6 +462,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsAlertCpuThreshold: settingsForm.value.opsAlertCpuThreshold,
                     opsAlertMemoryThreshold: settingsForm.value.opsAlertMemoryThreshold,
                     opsAlertDiskThreshold: settingsForm.value.opsAlertDiskThreshold,
+                    opsAlertConnThreshold: settingsForm.value.opsAlertConnThreshold,
+                    opsAlertBandwidthThreshold: settingsForm.value.opsAlertBandwidthThreshold,
                     opsAlertSpikePercent: settingsForm.value.opsAlertSpikePercent,
                     opsAlertNetSpikeFloorKbps: settingsForm.value.opsAlertNetSpikeFloorKbps,
                     opsAlertDiskSpikeFloorKbps: settingsForm.value.opsAlertDiskSpikeFloorKbps,

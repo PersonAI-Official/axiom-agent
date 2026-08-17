@@ -124,8 +124,8 @@ impl OpsServerHandler for TauriOpsServerHandler {
     }
 
     fn add_server(&self, request: OpsServerAddDto) -> Result<String, String> {
-        if request.name.trim().is_empty() || request.host.trim().is_empty() {
-            return Err("主机名与地址不能为空".to_string());
+        if request.host.trim().is_empty() {
+            return Err("连接地址不能为空".to_string());
         }
         if request.credential.is_empty() {
             return Err("凭证不能为空".to_string());
@@ -133,12 +133,14 @@ impl OpsServerHandler for TauriOpsServerHandler {
 
         let server_id = uuid::Uuid::new_v4().to_string();
         let now = now_string();
+        // 主机名选填：为空时保留空串，连接测试成功后由命令探测结果回填
+        let name = request.name.trim().to_string();
 
         let port = request.port.unwrap_or(22) as i64;
         // 凭证直存 ops_server.credential（同 commands/ops.rs ops_server_add）
         let po = crab_storage::OpsServerPo {
             id: server_id.clone(),
-            name: request.name.trim().to_string(),
+            name: name.clone(),
             host: request.host.trim().to_string(),
             port,
             username: request.username.trim().to_string(),
@@ -153,7 +155,6 @@ impl OpsServerHandler for TauriOpsServerHandler {
             update_time: Some(now),
             notify_channel_ids: String::new(),
             group_id: String::new(),
-            env: "unknown".to_string(),
         };
         block_on_async(self.deps.ops_server_mapper.insert(&po))
             .map_err(|e| format!("写入服务器资产失败: {e}"))?;
@@ -184,14 +185,20 @@ impl OpsServerHandler for TauriOpsServerHandler {
             });
         }
 
+        // 主机名为空时审计用地址展示，避免出现空名
+        let audit_name = if name.is_empty() {
+            po.host.clone()
+        } else {
+            name.clone()
+        };
         self.deps.write_audit(OpsAuditEntry {
             session_id: None,
             server_id: server_id.clone(),
-            server_name: po.name.clone(),
+            server_name: audit_name.clone(),
             operator: "agent".to_string(),
-            intent: format!("新增服务器资产 {}({}:{})", po.name, po.host, po.port),
+            intent: format!("新增服务器资产 {}({}:{})", audit_name, po.host, po.port),
             explanation: None,
-            command: format!("addServer {} {}:{}", po.name, po.host, po.port),
+            command: format!("addServer {} {}:{}", audit_name, po.host, po.port),
             risk: LEVEL_LOW.to_string(),
             status: AUDIT_SUCCESS.to_string(),
             output: None,

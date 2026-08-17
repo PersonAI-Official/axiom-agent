@@ -237,19 +237,7 @@ function selectGroup(gid: string | null) {
     store.activeGroupId = gid
 }
 
-/** 环境标签 el-tag type 映射：prod 红 / staging 黄 / dev 绿 / unknown 灰 */
-function envTagType(env: string): 'danger' | 'warning' | 'success' | 'info' {
-    switch (env) {
-    case 'prod':
-        return 'danger'
-    case 'staging':
-        return 'warning'
-    case 'dev':
-        return 'success'
-    default:
-        return 'info'
-    }
-}
+
 
 // ─── 快捷操作面板 ─────────────────────────────────
 const quickActions = ref<QuickAction[]>([])
@@ -476,7 +464,6 @@ async function removeQuickAction(a: QuickAction) {
                   <ServerIcon :size="13" />
                 </div>
                 <span class="ops-mono host-name">{{ srv.name }}</span>
-                <el-tag :type="envTagType(srv.env)" size="small" effect="dark">{{ srv.env }}</el-tag>
               </div>
             </td>
             <td class="ops-mono addr-cell">{{ srv.ip }}:{{ srv.port }}</td>
