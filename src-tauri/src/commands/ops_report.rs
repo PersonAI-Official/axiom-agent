@@ -306,8 +306,51 @@ pub async fn ops_report_export_markdown(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Business("报表内容为空".into()))?;
 
-    // 告警分析报告正文即智能体最终回答，直接导出原文（不再拼统计摘要）
-    let md = format!("{content}\n");
+    // 告警分析报告正文即智能体最终回答，导出原文；并在分析结果前附上原始告警内容
+    let mut md = String::new();
+    if po.r#type == TYPE_ALERT {
+        let alert_ids = state
+            .ops_alert_report_mapper
+            .select_alert_ids_by_report(&po.id)
+            .await?;
+        if !alert_ids.is_empty() {
+            md.push_str("## 原始告警\n\n");
+            for alert_id in alert_ids {
+                let Some(alert) = state.ops_alert_mapper.get_by_id(&alert_id).await? else {
+                    continue;
+                };
+                let server_name = state
+                    .ops_server_mapper
+                    .get_by_id(&alert.server_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|s| s.name)
+                    .unwrap_or_else(|| alert.server_id.clone());
+                let level_label = match alert.level.as_str() {
+                    "critical" => "严重",
+                    "warning" => "警告",
+                    "info" => "提示",
+                    other => other,
+                };
+                let resolved_label = if alert.resolved == 1 {
+                    "已恢复"
+                } else {
+                    "未恢复"
+                };
+                md.push_str(&format!("- **服务器**：{server_name}\n"));
+                md.push_str(&format!("- **级别**：{level_label}\n"));
+                if let Some(t) = &alert.create_time {
+                    md.push_str(&format!("- **时间**：{t}\n"));
+                }
+                md.push_str(&format!("- **状态**：{resolved_label}\n"));
+                md.push_str(&format!("- **告警内容**：{}\n\n", alert.message));
+            }
+        }
+    }
+    md.push_str("## 分析结果\n\n");
+    md.push_str(content);
+    md.push('\n');
 
     let file_path = std::path::PathBuf::from(&save_path);
     if let Some(parent) = file_path.parent() {

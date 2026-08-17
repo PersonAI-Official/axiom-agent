@@ -1334,6 +1334,8 @@ thead th.col-server {
   color: var(--app-text-secondary);
   white-space: pre-wrap;
   word-break: break-all;
+  max-height: 300px;
+  overflow-y: auto;
 
   &--running {
     color: var(--app-text-tertiary);
