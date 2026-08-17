@@ -214,14 +214,13 @@
 
 > 旧版文档中的 `ops_metric_hourly_series` 已不存在，聚合序列命令为日/月/年三档。
 
-### 6.23 运维报表（5 个，commands/ops_report.rs，lib.rs:867-871）
+### 6.23 运维报表（4 个，commands/ops_report.rs，lib.rs:867-871）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_report_list` / `ops_report_get` | 报表列表 / 详情 |
 | `ops_report_generate` | 手动生成报表（daily/weekly/monthly） |
-| `ops_report_export_excel` | 导出 Excel |
-| `ops_alert_report_generate` | 手动触发告警分析报告（无需日期，后台生成，完成后发 `ops_alert_report_generated` 事件；`commands/ops_report.rs:114`） |
+| `ops_report_export_excel` / `ops_report_export_markdown` | 导出 Excel / 导出告警分析报告 Markdown |
 
 ### 6.24 自动扫描（8 个，commands/ops_scan.rs，lib.rs:873-880）
 
@@ -398,7 +397,7 @@
 | `ops_command_blocked` / `ops_command_risk` / `ops_command_progress` | 常量已定义（`shared.rs:58,61,63`，均标 `#[allow(dead_code)]`） | `events.ts:464,467,470` | **后端当前未发射**，前端监听为预留 |
 | `ops_session_title_updated` | `commands/ops/mod.rs:159` | `events.ts:476` | 会话标题自动生成后更新侧栏 |
 | `ops_alert_analyzed` | `config/ops_alert_analyzer.rs:185` | `DashboardPage.vue:70` | 告警分析完成后刷新仪表盘 |
-| `ops_alert_report_generated` | `config/ops_alert_report.rs:256` | `ReportsPage.vue:160` | 告警分析报告后台生成完成，ReportsPage 监听并自动刷新报表列表 |
+| `ops_alert_report_generated` | `config/ops_alert_report.rs:119` | `ReportsPage.vue:186` | 告警分析报告生成完成（每条排查成功一份），ReportsPage 监听并自动刷新报表列表 |
 | `ops_desktop_notify` | `config/notify/channel.rs:133`（sink 注入见 `lib.rs:493-500`） | **前端无订阅** | 桌面通知渠道事件，前端未监听，桌面通知实际不可见（已知缺口） |
 | `skin-changed` | `commands/skin.rs` 多处、`handler/skin_event.rs:23` | `config/pinia/skin.ts:154` | 皮肤热更新 |
 | `mcp-oauth-authorize` / `mcp-tools-changed` | MCP 授权/工具刷新 | `McpSettingsPanel.vue:225,229` | 打开授权 URL / 刷新工具列表 |
@@ -411,4 +410,4 @@
 - **审计查询**：kw/risk/status 变更 200ms 防抖重新查询（`stores/audit.ts:47-50`）。
 - **网关状态卡 / 仪表盘**：均 60s 定时刷新；仪表盘另监听 `ops_alert_analyzed` 即时刷新。
 - **皮肤热更新**：`skin-changed` 事件触发前端重新加载激活皮肤的 CSS 变量，无需重启。
-- **告警分析报告**：ReportsPage 的第 4 种报表类型 `alert`（`ReportsPage.vue:27`）——无需选择日期，点击生成即调 `ops_alert_report_generate` 后台执行，完成经 `ops_alert_report_generated` 事件自动刷新列表；正文 Markdown 渲染（MarkdownContent），summary 统计 total/handled/skipped/failed（`ReportsPage.vue:267`），不提供 Excel 导出（导出按钮仅 `type !== 'alert'` 时显示，`ReportsPage.vue:248`）。
+- **告警分析报告**：ReportsPage 的第 4 种报表类型 `alert`（`ReportsPage.vue:27`）——**无手动生成入口**，报告由后端在每条告警排查成功（done）后即时生成（正文=智能体最终回答），完成经 `ops_alert_report_generated` 事件自动刷新列表；列表项以生成时间（createdAt）为主标题，一天可有多份；正文 Markdown 渲染（MarkdownContent），不显示统计摘要，不提供 Excel 导出（导出按钮仅 `type !== 'alert'` 时显示，`ReportsPage.vue:308`）。
