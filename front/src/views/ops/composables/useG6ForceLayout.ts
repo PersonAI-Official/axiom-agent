@@ -157,8 +157,10 @@ export function useG6ForceLayout(options: {
 
     function setSelected(nodeId: string | null) {
         selectedId.value = nodeId
-        syncStates()
     }
+
+    // selectedId 可能被外部（GraphPage 详情面板）直接赋值，统一在这里同步高亮/变暗状态
+    watch(selectedId, () => syncStates())
 
     // ---------- 图创建 / 渲染 ----------
     function bindEvents() {
@@ -234,6 +236,7 @@ export function useG6ForceLayout(options: {
         resolveThemeColors()
         const { width, height } = viewportSize()
         g = new Graph(buildOptions(width, height, { nodes: [], edges: [] }))
+        ;(window as any).__kgGraph = g // 临时调试：验证节点状态同步后移除
         bindEvents()
         if (graph.value.nodes.length) void syncGraphData('fit')
         ro = new ResizeObserver(() => {
