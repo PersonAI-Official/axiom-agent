@@ -451,7 +451,7 @@ watch([selectedServerId, selectedMetric, granularity], () => loadSeries())
   border-radius: var(--app-radius-xs);
   padding: 3px 8px;
   font-family: var(--app-code-font-family, monospace);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-warning);
 }
 
@@ -565,7 +565,7 @@ watch([selectedServerId, selectedMetric, granularity], () => loadSeries())
   margin-top: 12px;
   display: flex;
   gap: 16px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .legend-item {
@@ -649,7 +649,7 @@ watch([selectedServerId, selectedMetric, granularity], () => loadSeries())
   align-items: center;
   gap: 4px;
   font-family: var(--app-code-font-family, monospace);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 
   &--ok { color: var(--app-ok, #22c55e); }

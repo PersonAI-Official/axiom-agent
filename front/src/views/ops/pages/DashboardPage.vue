@@ -55,8 +55,8 @@ const findingTotal = computed(() => findingOpen.value + findingResolved.value + 
 const alertDone = computed(() => alerts.value.filter((a) => a.analyzeStatus === 'done').length)
 const alertUndone = computed(() => alerts.value.length - alertDone.value)
 
-// 运维配置中的资源阈值（默认与后端 init.sql 种子一致）：CPU/内存/磁盘 超过则标红
-const thresholds = ref({ cpu: 90, memory: 85, disk: 85 })
+// 运维配置中的资源阈值（默认与后端 init.sql 种子一致）：超过则标红
+const thresholds = ref({ cpu: 90, memory: 85, disk: 85, conn: 85, bandwidth: 85 })
 
 async function loadThresholds() {
     const list = await $api.config.getConfigList().catch(() => null)
@@ -69,6 +69,8 @@ async function loadThresholds() {
         cpu: Number(map['opsAlertCpuThreshold']) || 90,
         memory: Number(map['opsAlertMemoryThreshold']) || 85,
         disk: Number(map['opsAlertDiskThreshold']) || 85,
+        conn: Number(map['opsAlertConnThreshold']) || 85,
+        bandwidth: Number(map['opsAlertBandwidthThreshold']) || 85,
     }
 }
 
@@ -185,6 +187,32 @@ function pctTone(value: number, threshold: number): Record<string, boolean> {
     return { 'val-danger': value >= threshold, 'val-ok': value < threshold }
 }
 
+/** 连接数占比 %（最大连接数不可用时返回 null，不参与判定） */
+function connPct(srv: Server): number | null {
+    if (!srv.maxConns) return null
+    return (srv.connections / srv.maxConns) * 100
+}
+
+/** 带宽占比 %（网络入/出速率取较大者 / 最大带宽；最大带宽不可用时返回 null） */
+function bandwidthPct(srv: Server): number | null {
+    if (!srv.maxBandwidth) return null
+    return (Math.max(srv.netIn, srv.netOut) / srv.maxBandwidth) * 100
+}
+
+/** 连接数列着色：无占比数据（最大连接数不可用）时保持中性 */
+function connTone(srv: Server): Record<string, boolean> {
+    const pct = connPct(srv)
+    if (pct === null) return {}
+    return { 'val-danger': pct >= thresholds.value.conn, 'val-ok': pct < thresholds.value.conn }
+}
+
+/** 带宽列着色：无占比数据（最大带宽不可用）时保持中性 */
+function bandwidthTone(srv: Server): Record<string, boolean> {
+    const pct = bandwidthPct(srv)
+    if (pct === null) return {}
+    return { 'val-danger': pct >= thresholds.value.bandwidth, 'val-ok': pct < thresholds.value.bandwidth }
+}
+
 /** 速率（KB/s）人性化展示：超过 1MB/s 时换算 */
 function fmtRate(kb: number): string {
     const v = Math.round(kb)
@@ -210,7 +238,9 @@ function serverIsHigh(srv: Server): boolean {
     return (
         srv.cpu >= thresholds.value.cpu ||
         srv.memory >= thresholds.value.memory ||
-        srv.disk >= thresholds.value.disk
+        srv.disk >= thresholds.value.disk ||
+        (connPct(srv) ?? 0) >= thresholds.value.conn ||
+        (bandwidthPct(srv) ?? 0) >= thresholds.value.bandwidth
     )
 }
 
@@ -531,11 +561,17 @@ function gotoFindings() {
                 <td class="col-num">
                   <span class="pct-val" :class="pctTone(srv.disk, thresholds.disk)">{{ srv.disk }}%</span>
                 </td>
-                <td class="col-num ops-mono val-down">{{ fmtBandwidth(srv.netIn) }}</td>
-                <td class="col-num ops-mono val-up">{{ fmtBandwidth(srv.netOut) }}</td>
+                <td class="col-num">
+                  <span class="pct-val" :class="bandwidthTone(srv)">{{ fmtBandwidth(srv.netIn) }}</span>
+                </td>
+                <td class="col-num">
+                  <span class="pct-val" :class="bandwidthTone(srv)">{{ fmtBandwidth(srv.netOut) }}</span>
+                </td>
                 <td class="col-num ops-mono val-read">{{ fmtRate(srv.diskRead) }}</td>
                 <td class="col-num ops-mono val-write">{{ fmtRate(srv.diskWrite) }}</td>
-                <td class="col-num ops-mono">{{ srv.connections || '-' }}</td>
+                <td class="col-num">
+                  <span class="pct-val" :class="connTone(srv)">{{ srv.connections || '-' }}</span>
+                </td>
                 <td class="col-num ops-mono">{{ srv.tcpTimeWait || '-' }}</td>
                 <td class="col-num ops-mono">{{ srv.cpuCores || '-' }}</td>
               </tr>
@@ -813,7 +849,7 @@ function gotoFindings() {
 .sort-btn {
   height: 24px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--app-code-font-family);
   color: var(--app-text-secondary);
   background: transparent;
@@ -841,7 +877,7 @@ function gotoFindings() {
   display: flex;
   align-items: center;
   gap: 16px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .legend-item {
@@ -877,7 +913,7 @@ function gotoFindings() {
     top: 0;
     z-index: 1;
     background: var(--app-bg-soft);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     color: var(--app-text-secondary);
     text-transform: uppercase;
@@ -995,7 +1031,7 @@ thead th.col-server {
 .pct-val {
   font-family: var(--app-code-font-family);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text);
   min-width: 34px;
   text-align: right;
@@ -1010,12 +1046,6 @@ thead th.col-server {
   }
 }
 
-.val-down {
-  color: var(--app-info);
-}
-.val-up {
-  color: var(--app-success);
-}
 .val-read {
   color: var(--app-purple);
 }
@@ -1056,7 +1086,7 @@ thead th.col-server {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
 }
 
@@ -1222,7 +1252,7 @@ thead th.col-server {
   margin: 4px 0 0;
   border-left: 2px solid var(--app-line-dark);
   padding-left: 8px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--app-text-secondary);
   white-space: pre-wrap;

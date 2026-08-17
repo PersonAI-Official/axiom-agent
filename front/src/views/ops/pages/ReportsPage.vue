@@ -549,7 +549,7 @@ function fmtCreatedAt(v?: string): string {
 }
 
 .type-tab-desc {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 }
 
@@ -649,7 +649,7 @@ function fmtCreatedAt(v?: string): string {
 }
 
 .report-item-time {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .detail-head {
@@ -849,7 +849,7 @@ function fmtCreatedAt(v?: string): string {
   border-radius: 50%;
   background: rgba(var(--app-accent-rgb), 0.1);
   color: var(--app-accent);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   flex-shrink: 0;
 }

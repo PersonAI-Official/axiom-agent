@@ -654,7 +654,7 @@ async function removeQuickAction(a: QuickAction) {
   background: transparent;
   padding: 6px 10px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
   transition: color 0.2s, border-color 0.2s, background 0.2s;
@@ -763,7 +763,7 @@ async function removeQuickAction(a: QuickAction) {
   border: 1px solid var(--app-line-dark);
   background: var(--app-bg-muted);
   padding: 2px 6px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-text-secondary);
 }
 
@@ -926,7 +926,7 @@ async function removeQuickAction(a: QuickAction) {
 
 .group-count {
   font-family: var(--app-code-font-family);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 }
 

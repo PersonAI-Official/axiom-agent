@@ -768,7 +768,7 @@ async function onRejectTool(tool: ToolCallInfo) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-soft);
 }
 
@@ -810,7 +810,7 @@ async function onRejectTool(tool: ToolCallInfo) {
 
 .reasoning-label {
   flex: 1;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--app-info);
 }
@@ -910,7 +910,7 @@ async function onRejectTool(tool: ToolCallInfo) {
 }
 
 .tool-section-label {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .tool-pre {
@@ -1044,7 +1044,7 @@ async function onRejectTool(tool: ToolCallInfo) {
   background: var(--app-accent);
   padding: 4px 12px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-white);
   cursor: pointer;
 
@@ -1059,7 +1059,7 @@ async function onRejectTool(tool: ToolCallInfo) {
   background: transparent;
   padding: 4px 12px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
 
@@ -1078,7 +1078,7 @@ async function onRejectTool(tool: ToolCallInfo) {
   background: transparent;
   padding: 4px 8px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
 
@@ -1114,7 +1114,7 @@ async function onRejectTool(tool: ToolCallInfo) {
   display: flex;
   align-items: center;
   gap: 12px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 }
 

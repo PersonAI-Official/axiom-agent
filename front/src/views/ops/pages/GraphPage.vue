@@ -402,7 +402,7 @@ function badgeStyle(type: string) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
 }
 
@@ -534,7 +534,7 @@ function badgeStyle(type: string) {
   transform: translateX(-50%);
   white-space: nowrap;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text);
   background: var(--app-white);
   border: 1px solid var(--app-line-dark);
@@ -569,7 +569,7 @@ function badgeStyle(type: string) {
   border-radius: var(--app-radius-xs);
   padding: 3px 8px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.04em;
 }
 
@@ -639,7 +639,7 @@ function badgeStyle(type: string) {
   }
 
   dt {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--app-text-tertiary);
     flex-shrink: 0;
   }
@@ -689,7 +689,7 @@ function badgeStyle(type: string) {
 .kg-conn-rel {
   flex-shrink: 0;
   font-family: var(--app-code-font-family);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
   border: 1px solid var(--app-line-dark);
   border-radius: var(--app-radius-xs);

@@ -331,7 +331,7 @@ export default {
 
 .sub-summary {
   padding: 6px 12px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -363,7 +363,7 @@ export default {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .sub-question {
@@ -408,7 +408,7 @@ export default {
 
 .sub-reasoning-label {
   flex: 1;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--app-info);
 }
@@ -470,7 +470,7 @@ export default {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--app-accent);
 }
@@ -496,7 +496,7 @@ export default {
 }
 
 .sub-tool-label {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .sub-tool-pre {
@@ -506,7 +506,7 @@ export default {
   background: var(--app-white);
   border: 1px solid var(--app-line-dark);
   padding: 6px 8px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--app-text-soft);
   white-space: pre-wrap;
@@ -525,7 +525,7 @@ export default {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 }
 
@@ -538,7 +538,7 @@ export default {
   background: transparent;
   padding: 2px 6px;
   font-family: var(--app-code-font-family);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
 
@@ -582,7 +582,7 @@ export default {
   align-items: center;
   gap: 6px;
   padding: 0 12px 10px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 }
 

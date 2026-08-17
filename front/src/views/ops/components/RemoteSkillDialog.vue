@@ -360,7 +360,7 @@ watch(() => props.modelValue, async (visible) => {
 }
 
 .skill-tag {
-    font-size: 11px;
+    font-size: 12px;
     line-height: 1;
     color: var(--app-text-secondary);
     border: 1px solid var(--app-line);

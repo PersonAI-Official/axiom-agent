@@ -43,7 +43,7 @@ const breathe = computed(() => props.kind === 'status' && props.value === 'onlin
   border: 1px solid;
   padding: 2px 6px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.05em;
   white-space: nowrap;
 

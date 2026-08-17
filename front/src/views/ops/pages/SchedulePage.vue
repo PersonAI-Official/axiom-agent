@@ -1293,7 +1293,7 @@ async function removeTask(t: ScheduleTask) {
 }
 
 .pipeline-no {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.12em;
   color: var(--app-accent);
@@ -1314,7 +1314,7 @@ async function removeTask(t: ScheduleTask) {
   border-radius: var(--app-radius-xs);
   background: rgba(var(--app-accent-rgb), 0.06);
   padding: 2px 6px;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--app-text-secondary);
 }
@@ -1330,7 +1330,7 @@ async function removeTask(t: ScheduleTask) {
 
 .pipeline-link-label {
   max-width: 72px;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.4;
   text-align: center;
   color: var(--app-text-tertiary);
@@ -1473,7 +1473,7 @@ async function removeTask(t: ScheduleTask) {
 .flow-task-cron {
   flex-shrink: 0;
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-accent);
 }
 
@@ -1521,7 +1521,7 @@ async function removeTask(t: ScheduleTask) {
   border-radius: var(--app-radius-xs);
   background: rgba(var(--app-danger-rgb), 0.08);
   padding: 1px 6px;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--app-danger);
 }
@@ -1668,7 +1668,7 @@ async function removeTask(t: ScheduleTask) {
   border: 1px solid rgba(var(--app-accent-rgb), 0.35);
   background: rgba(var(--app-accent-rgb), 0.08);
   padding: 0 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--app-accent);
   vertical-align: 1px;
@@ -1971,7 +1971,7 @@ async function removeTask(t: ScheduleTask) {
 .alert-src-no {
   flex-shrink: 0;
   margin-top: 1px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-accent);
 }
 
@@ -2000,7 +2000,7 @@ async function removeTask(t: ScheduleTask) {
   border: 1px solid rgba(var(--app-accent-rgb), 0.3);
   border-radius: 50%;
   background: rgba(var(--app-accent-rgb), 0.08);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-accent);
 }
 
@@ -2073,7 +2073,7 @@ async function removeTask(t: ScheduleTask) {
   border: 1px solid var(--app-line-dark);
   border-radius: var(--app-radius-xs);
   background: var(--app-white);
-  font-size: 10px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.03em;
   color: var(--app-text-secondary);
@@ -2094,7 +2094,7 @@ async function removeTask(t: ScheduleTask) {
 
 .risk-level-control {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--app-accent);
 }

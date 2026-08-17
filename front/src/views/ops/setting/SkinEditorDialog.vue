@@ -519,7 +519,7 @@ const handleColorPickerChange = (key: string, hex: string) => {
 }
 
 .bg-area-hint {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--el-text-color-placeholder);
 }
 

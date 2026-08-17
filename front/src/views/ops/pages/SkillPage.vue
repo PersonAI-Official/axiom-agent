@@ -316,7 +316,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 }
 
@@ -389,7 +389,7 @@ onMounted(() => {
 }
 
 .resource-tag {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   border: 1px solid var(--app-line);
   border-radius: var(--app-radius-xs);

@@ -316,7 +316,7 @@ function gotoReport() {
   background: transparent;
   padding: 6px 10px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
   transition: color 0.2s, border-color 0.2s, background 0.2s;
@@ -482,7 +482,7 @@ function gotoReport() {
   border: 1px solid;
   padding: 2px 6px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-success);
   background: rgba(var(--app-success-rgb), 0.1);
   border-color: rgba(var(--app-success-rgb), 0.3);

@@ -90,6 +90,8 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         memoryTotalMb: latest?.memoryTotalMb ?? 0,
         connections: latest?.connections ?? 0,
         tcpTimeWait: latest?.tcpTimeWait ?? 0,
+        maxConns: latest?.maxConns ?? 0,
+        maxBandwidth: latest?.maxBandwidth ?? 0,
         uptime: formatUptime(uptimeSec),
         location: po.location,
         groupId: po.groupId || '',

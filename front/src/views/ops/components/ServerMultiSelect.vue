@@ -166,7 +166,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   background: rgba(var(--app-accent-rgb), 0.15);
   padding: 0 4px;
   font-family: var(--app-code-font-family);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-accent);
 }
 
@@ -196,7 +196,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 }
 
 .chip-name {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-soft);
 }
 

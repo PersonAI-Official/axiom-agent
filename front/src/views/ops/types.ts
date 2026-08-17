@@ -41,6 +41,10 @@ export interface Server {
   connections: number
   /** TCP TIME_WAIT 连接数 */
   tcpTimeWait: number
+  /** 最大连接数（ulimit -n，0=不可用） */
+  maxConns: number
+  /** 网络最大带宽 KB/s（0=不可用） */
+  maxBandwidth: number
   uptime: string
   location: string
   ip: string

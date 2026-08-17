@@ -807,7 +807,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
   background: transparent;
   padding: 6px 10px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
   transition: color 0.2s, border-color 0.2s, background 0.2s;
@@ -902,7 +902,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
   border: 1px solid;
   padding: 2px 6px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 
   &--accent {
@@ -948,7 +948,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
   border: 1px solid rgba(var(--app-warning-rgb), 0.4);
   background: rgba(var(--app-warning-rgb), 0.1);
   padding: 0 4px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-warning);
   vertical-align: 1px;
 }
@@ -1010,7 +1010,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
   background: rgba(var(--app-accent-rgb), 0.06);
   padding: 0 8px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-accent);
   cursor: pointer;
 
@@ -1093,7 +1093,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
 }
 

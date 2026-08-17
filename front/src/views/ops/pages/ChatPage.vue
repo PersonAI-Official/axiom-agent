@@ -1008,7 +1008,7 @@ onBeforeUnmount(() => {
   background: var(--app-white);
   padding: 6px 14px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
   transition: all 0.2s;
@@ -1025,7 +1025,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 14px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 }
 
@@ -1149,7 +1149,7 @@ onBeforeUnmount(() => {
   background: var(--app-white);
   padding: 5px 10px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-soft);
   cursor: pointer;
   transition: border-color 0.2s, color 0.2s;
@@ -1202,13 +1202,13 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-soft);
 }
 
 .pending-file-size {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .pending-file-remove {
@@ -1357,7 +1357,7 @@ onBeforeUnmount(() => {
   display: none;
   align-items: center;
   gap: 4px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 
   @media (min-width: 640px) {

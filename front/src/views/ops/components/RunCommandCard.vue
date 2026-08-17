@@ -389,7 +389,7 @@ async function copyCommand() {
 
 .rcm-duration {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
 }
 
@@ -452,7 +452,7 @@ async function copyCommand() {
 }
 
 .rcm-label {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .rcm-auto-hint {
@@ -524,7 +524,7 @@ async function copyCommand() {
   background: var(--app-white);
   padding: 4px 12px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
   transition: background 0.2s, color 0.2s;
@@ -555,7 +555,7 @@ async function copyCommand() {
   background: transparent;
   padding: 2px 6px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
 
@@ -569,7 +569,7 @@ async function copyCommand() {
   display: flex;
   gap: 12px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
   word-break: break-all;
 }

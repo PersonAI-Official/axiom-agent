@@ -270,7 +270,7 @@ function openDetail(id: string) {
   background: transparent;
   padding: 6px 10px;
   font-family: var(--app-code-font-family);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
   transition: color 0.2s, border-color 0.2s, background 0.2s;
