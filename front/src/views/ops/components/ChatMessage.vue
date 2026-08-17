@@ -101,6 +101,19 @@ async function copyCmd() {
     }
 }
 
+// ---- 气泡原文复制（用户消息与 AI 最终回答） ----
+const copiedContent = ref(false)
+async function copyContent() {
+    if (!props.message.content) return
+    try {
+        await navigator.clipboard.writeText(props.message.content)
+        copiedContent.value = true
+        setTimeout(() => (copiedContent.value = false), 1500)
+    } catch {
+    /* ignore */
+    }
+}
+
 // ---- 命令卡片展开/折叠（与工具卡片合并展示） ----
 // 确认执行卡片默认展开，便于用户直接看到命令内容与确认按钮
 const commandExpanded = ref(true)
@@ -352,17 +365,29 @@ async function onRejectTool(tool: ToolCallInfo) {
       </div>
 
       <!-- 文本内容（助手消息按 Markdown 流式渲染，用户消息纯文本） -->
-      <div
-        v-if="message.content || isUser"
-        class="bubble"
-        :class="isUser ? 'bubble--user' : 'bubble--agent'"
-      >
-        <MarkdownContent
-          v-if="!isUser"
-          :markdown="message.content"
-          :animate="!!message.streaming"
-        />
-        <template v-else>{{ message.content }}</template>
+      <div class="bubble-wrap" :class="isUser ? 'bubble-wrap--user' : 'bubble-wrap--agent'">
+        <div
+          v-if="message.content || isUser"
+          class="bubble"
+          :class="isUser ? 'bubble--user' : 'bubble--agent'"
+        >
+          <MarkdownContent
+            v-if="!isUser"
+            :markdown="message.content"
+            :animate="!!message.streaming"
+          />
+          <template v-else>{{ message.content }}</template>
+        </div>
+        <button
+          v-if="message.content"
+          class="copy-btn bubble-copy-btn"
+          type="button"
+          :title="copiedContent ? '已复制' : '复制原文'"
+          :aria-label="copiedContent ? '已复制' : '复制原文'"
+          @click="copyContent"
+        >
+          <component :is="copiedContent ? Check : Copy" :size="11" />
+        </button>
       </div>
 
       <!-- 用户消息附件（图片/文件） -->
@@ -748,6 +773,48 @@ async function onRejectTool(tool: ToolCallInfo) {
 .sender {
   font-size: 12px;
   font-weight: 600;
+}
+
+.bubble-wrap {
+  position: relative;
+  margin-top: 4px;
+
+  &:hover .bubble-copy-btn {
+    opacity: 1;
+  }
+
+  // 用户消息：右下角
+  &--user .bubble-copy-btn {
+    right: 8px;
+    left: auto;
+  }
+
+  // AI 回复：左下角
+  &--agent .bubble-copy-btn {
+    right: auto;
+    left: 8px;
+  }
+}
+
+.bubble-copy-btn {
+  position: absolute;
+  bottom: 8px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  opacity: 0;
+  transition: opacity 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
 }
 
 .bubble {

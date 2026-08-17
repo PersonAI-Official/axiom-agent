@@ -512,13 +512,13 @@ impl OpsScanEngine {
         let result = self.ssh_connection_pool.exec(server_id, &command, None).await?;
         let sections = split_sections(&result.stdout);
 
-        let mut hits: Vec<(&str, &str)> = Vec::new();
+        let mut hits: Vec<(&str, &str, &str)> = Vec::new();
         for rule in rules {
             let key = format!("RULE_{}", rule.id);
             let output = sections.get(&key).map(|s| s.trim()).unwrap_or("");
             let hit = !output.is_empty() && output != "0";
             if hit {
-                hits.push((rule.level, rule.title));
+                hits.push((rule.level, rule.title, rule.desc));
                 self.record_hit(server_id, task_id, rule, output).await;
             } else {
                 // 复扫验证：不再命中且记录仍 open → 自动恢复（ignored 不动）
@@ -538,7 +538,7 @@ impl OpsScanEngine {
     /// 聚合告警：本轮有命中 → 本任务已有未恢复扫描告警只刷新等级/内容，否则新插并触发通知与 AI 排查；
     /// 零命中 → 自动 resolve 本任务的告警。按任务级关键字 `[自动扫描][task_id]` 匹配，
     /// 既不动阈值告警，也不动其他扫描任务的告警
-    async fn upsert_scan_alert(&self, server_id: &str, task_id: &str, hits: &[(&str, &str)]) {
+    async fn upsert_scan_alert(&self, server_id: &str, task_id: &str, hits: &[(&str, &str, &str)]) {
         let keyword = scan_alert_keyword(task_id);
         let Some((level, message)) = build_scan_alert(task_id, hits) else {
             if let Err(e) = self
@@ -700,17 +700,18 @@ fn level_rank(level: &str) -> u8 {
     }
 }
 
-/// 把本轮命中项（(level, title) 列表）聚合为 (最高等级, 告警 message)；无命中返回 None。
-/// 形如 "[自动扫描][task_id] 发现 N 项隐患[critical×a warning×b]：标题1；标题2；…"（任务级
-/// 槽位关键字见 `scan_alert_keyword`）。标题**全量列出不省略**——ops_alert.message 为 TEXT，
-/// 完整保存告警原文，供告警页、联动排查与报表使用
-fn build_scan_alert(task_id: &str, hits: &[(&str, &str)]) -> Option<(String, String)> {
+/// 把本轮命中项（(level, title, desc) 列表）聚合为 (最高等级, 告警 message)；无命中返回 None。
+/// 形如 "[自动扫描][task_id] 发现 N 项隐患[critical×a warning×b]：\n1. 【critical】标题\n   说明：隐患说明\n…"
+/// （任务级槽位关键字见 `scan_alert_keyword`）。每项**名称 + 说明全量列出不省略**，结构化
+/// 换行编号，便于智能体排查定位根因与人工阅读——ops_alert.message 为 TEXT，完整保存告警
+/// 原文，供告警页、联动排查与报表使用
+fn build_scan_alert(task_id: &str, hits: &[(&str, &str, &str)]) -> Option<(String, String)> {
     if hits.is_empty() {
         return None;
     }
     let mut counts = [0usize; 3]; // [info, warning, critical]
     let mut max_rank = 0u8;
-    for (level, _) in hits {
+    for (level, _, _) in hits {
         let rank = level_rank(level);
         counts[rank as usize] += 1;
         max_rank = max_rank.max(rank);
@@ -722,13 +723,20 @@ fn build_scan_alert(task_id: &str, hits: &[(&str, &str)]) -> Option<(String, Str
             summary.push_str(&format!(" {name}×{count}"));
         }
     }
-    let titles: Vec<&str> = hits.iter().map(|(_, t)| *t).collect();
+    // 结构化逐条列出：序号 + 级别 + 名称，下一行缩进“说明：描述”，给出排查指引
+    let mut detail = String::new();
+    for (i, (lv, title, desc)) in hits.iter().enumerate() {
+        detail.push_str(&format!("\n{}. 【{}】{}", i + 1, lv, title));
+        if !desc.trim().is_empty() {
+            detail.push_str(&format!("\n   说明：{}", desc));
+        }
+    }
     let message = format!(
         "{} 发现 {} 项隐患[{}]：{}",
         scan_alert_keyword(task_id),
         hits.len(),
         summary.trim(),
-        titles.join("；")
+        detail,
     );
     Some((level, message))
 }
@@ -884,33 +892,56 @@ mod tests {
         // 无命中 → None（调用方据此走自动恢复）
         assert!(build_scan_alert("t1", &[]).is_none());
 
-        // 等级取最高级；各级计数只列非零项；标题按序拼接；message 含任务级槽位关键字
+        // 等级取最高级；各级计数只列非零项；每项按「序号 + 级别 + 名称 + 说明」结构化列出，
+        // 名称与说明全量保留；message 含任务级槽位关键字
         let hits = [
-            ("warning", "存在空密码账户"),
-            ("critical", "检测到 OOM Killer 记录"),
-            ("info", "时区非东八区"),
+            ("warning", "存在空密码账户", "/etc/shadow 中存在密码字段为空的账户，可被无密码直接登录。"),
+            ("critical", "检测到 OOM Killer 记录", "内核日志存在 out of memory / oom-kill 记录，有进程被强杀。"),
+            ("info", "时区非东八区", "服务器时区未设置为东八区，影响日志时间对齐。"),
         ];
         let (level, message) = build_scan_alert("default-danger-scan-high", &hits).unwrap();
         assert_eq!(level, "critical");
         assert_eq!(
             message,
-            "[自动扫描][default-danger-scan-high] 发现 3 项隐患[critical×1 warning×1 info×1]：存在空密码账户；检测到 OOM Killer 记录；时区非东八区"
+            concat!(
+                "[自动扫描][default-danger-scan-high] 发现 3 项隐患[critical×1 warning×1 info×1]：\n",
+                "1. 【warning】存在空密码账户\n",
+                "   说明：/etc/shadow 中存在密码字段为空的账户，可被无密码直接登录。\n",
+                "2. 【critical】检测到 OOM Killer 记录\n",
+                "   说明：内核日志存在 out of memory / oom-kill 记录，有进程被强杀。\n",
+                "3. 【info】时区非东八区\n",
+                "   说明：服务器时区未设置为东八区，影响日志时间对齐。",
+            )
         );
 
         // 单一等级只列该等级计数；不同任务的槽位关键字不同（告警互不干扰的前提）
-        let (level, message) =
-            build_scan_alert("default-danger-scan-medium", &[("warning", "a"), ("warning", "b")])
-                .unwrap();
+        let (level, message) = build_scan_alert(
+            "default-danger-scan-medium",
+            &[("warning", "a", "说明A"), ("warning", "b", "说明B")],
+        )
+        .unwrap();
         assert_eq!(level, "warning");
-        assert_eq!(message, "[自动扫描][default-danger-scan-medium] 发现 2 项隐患[warning×2]：a；b");
+        assert_eq!(
+            message,
+            concat!(
+                "[自动扫描][default-danger-scan-medium] 发现 2 项隐患[warning×2]：\n",
+                "1. 【warning】a\n",
+                "   说明：说明A\n",
+                "2. 【warning】b\n",
+                "   说明：说明B",
+            )
+        );
         assert_ne!(scan_alert_keyword("t1"), scan_alert_keyword("t2"));
     }
 
     #[test]
     fn test_build_scan_alert_full_text() {
-        // 命中标题全量列出不省略：10 条全部在 message 中，无 "…等 N 项" 后缀
+        // 命中名称 + 说明全量列出不省略：10 条全部在 message 中，无 "…等 N 项" 后缀
         let titles: Vec<String> = (0..10).map(|i| format!("隐患标题{i}")).collect();
-        let hits: Vec<(&str, &str)> = titles.iter().map(|t| ("info", t.as_str())).collect();
+        let hits: Vec<(&str, &str, &str)> = titles
+            .iter()
+            .map(|t| ("info", t.as_str(), "隐患说明"))
+            .collect();
         let (_, message) = build_scan_alert("t1", &hits).unwrap();
         assert!(message.contains("info×10"));
         assert!(!message.contains('…'));
@@ -918,16 +949,19 @@ mod tests {
         for t in &titles {
             assert!(message.contains(t.as_str()));
         }
-        // 标题分隔符数量 = 标题数 - 1，说明 10 条标题全部拼接
-        assert_eq!(message.matches('；').count(), 9);
+        // 每项都带级别标记与说明，说明数量 = 标题数
+        assert_eq!(message.matches("【info】").count(), 10);
+        assert_eq!(message.matches("说明：隐患说明").count(), 10);
 
-        // 标题总长远超旧上限也不再截断：全部完整保留
+        // 名称总长远超旧上限也不再截断：全部完整保留
         let long_title: String = "长".repeat(200);
-        let long: Vec<(&str, &str)> = (0..8).map(|_| ("critical", long_title.as_str())).collect();
+        let long: Vec<(&str, &str, &str)> = (0..8)
+            .map(|_| ("critical", long_title.as_str(), "隐患说明"))
+            .collect();
         let (level, message) = build_scan_alert("t1", &long).unwrap();
         assert_eq!(level, "critical");
         assert_eq!(message.matches(long_title.as_str()).count(), 8);
-        assert!(message.ends_with("长".repeat(200).as_str()));
+        assert!(message.ends_with("隐患说明"));
     }
 
     #[test]
