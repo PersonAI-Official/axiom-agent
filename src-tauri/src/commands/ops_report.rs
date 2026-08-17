@@ -7,6 +7,7 @@ use tauri::State;
 
 use chrono::Datelike;
 
+use crate::config::ops_alert_report::TYPE_ALERT;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
@@ -72,7 +73,49 @@ pub async fn ops_report_get(
         .get_by_id(&id)
         .await?
         .ok_or_else(|| AppError::NotFound("报表不存在".into()))?;
-    Ok(Res::ok(po.into()))
+
+    let mut vo: ReportVo = po.clone().into();
+
+    // 告警分析报告：附上来源告警的原始告警内容（经 ops_alert_report 关联反查），
+    // 供前端在分析结果之前展示原始告警。
+    if po.r#type == TYPE_ALERT {
+        let alert_ids = state
+            .ops_alert_report_mapper
+            .select_alert_ids_by_report(&po.id)
+            .await?;
+        let mut alerts = Vec::with_capacity(alert_ids.len());
+        for alert_id in alert_ids {
+            let Some(alert) = state.ops_alert_mapper.get_by_id(&alert_id).await? else {
+                continue;
+            };
+            let server_name = state
+                .ops_server_mapper
+                .get_by_id(&alert.server_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|s| s.name)
+                .unwrap_or_else(|| alert.server_id.clone());
+            alerts.push(serde_json::json!({
+                "id": alert.id,
+                "serverId": alert.server_id,
+                "serverName": server_name,
+                "level": alert.level,
+                "message": alert.message,
+                "resolved": alert.resolved,
+                "analyzeStatus": alert.analyze_status,
+                "analysis": alert.analysis,
+                "createTime": alert.create_time,
+            }));
+        }
+        let mut data = vo.data.take().unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("alerts".to_string(), serde_json::json!(alerts));
+        }
+        vo.data = Some(data);
+    }
+
+    Ok(Res::ok(vo))
 }
 
 /// 手动生成报表（指定类型与日期；日期格式 YYYY-MM-DD）

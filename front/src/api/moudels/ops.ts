@@ -336,6 +336,18 @@ export interface ReportData {
     }>
     /** 告警分析报告（type='alert'）正文：智能体最终回答 */
     content?: string
+    /** 告警分析报告（type='alert'）来源告警的原始告警内容（详情接口反查附上） */
+    alerts?: Array<{
+        id: string
+        serverId: string
+        serverName: string
+        level: string
+        message: string
+        resolved: number
+        analyzeStatus: string
+        analysis?: string | null
+        createTime?: string | null
+    }>
 }
 
 /** 指标序列点（小时/日聚合） */

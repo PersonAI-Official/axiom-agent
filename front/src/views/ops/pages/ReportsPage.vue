@@ -175,6 +175,22 @@ const slaSorted = computed(() =>
     [...(data.value?.sla ?? [])].sort((a, b) => a.availability - b.availability)
 )
 
+/* ---------- 告警分析报告：原始告警内容 ---------- */
+/** 告警级别元数据 */
+const levelMeta: Record<string, { label: string; tone: 'danger' | 'warn' | 'info' }> = {
+    critical: { label: '严重', tone: 'danger' },
+    warning: { label: '警告', tone: 'warn' },
+    info: { label: '提示', tone: 'info' },
+}
+
+/** 来源告警列表（详情接口反查附上的原始告警内容） */
+const alertSources = computed(() => data.value?.alerts ?? [])
+
+/** 后端 analyze_status 为自由字符串，非法值回退 pending，避免徽标映射失败 */
+function toAlertStatus(v: string | undefined): 'pending' | 'analyzing' | 'done' | 'failed' | 'skipped' {
+    return v === 'analyzing' || v === 'done' || v === 'failed' || v === 'skipped' ? v : 'pending'
+}
+
 let unlistenReportGenerated: UnlistenFn | undefined
 onMounted(async () => {
     await loadList()
@@ -317,14 +333,43 @@ function fmtCreatedAt(v?: string): string {
           <div v-if="!data" class="empty-row">报表数据为空</div>
           <div v-else class="report-detail-body">
             <!-- 告警分析报告内容 -->
-            <section v-if="activeReport.type === 'alert' && data.content" class="detail-section">
-              <div class="ops-mono-tag detail-section-label">
-                <BellRing :size="13" />
-                报告内容
-              </div>
-              <div class="alert-report-body">
-                <MarkdownContent :markdown="data.content" />
-              </div>
+            <section v-if="activeReport.type === 'alert'" class="detail-section">
+              <!-- 原始告警 -->
+              <template v-if="alertSources.length">
+                <div class="ops-mono-tag detail-section-label">
+                  <BellRing :size="13" />
+                  原始告警
+                </div>
+                <div class="alert-source-list">
+                  <div v-for="a in alertSources" :key="a.id" class="ops-card alert-source-item">
+                    <div class="alert-source-head">
+                      <span class="ops-mono alert-source-level" :class="`alert-source-level--${levelMeta[a.level]?.tone ?? 'info'}`">
+                        {{ levelMeta[a.level]?.label ?? a.level }}
+                      </span>
+                      <Badge kind="alert" :value="toAlertStatus(a.analyzeStatus)" />
+                      <span
+                        class="resolved-tag"
+                        :class="a.resolved === 1 ? '' : 'resolved-tag--open'"
+                      >{{ a.resolved === 1 ? '已恢复' : '未恢复' }}</span>
+                    </div>
+                    <div class="ops-mono alert-source-meta">
+                      {{ a.serverName }} · {{ fmtCreatedAt(a.createTime) }}
+                    </div>
+                    <div class="detail-message">{{ a.message }}</div>
+                  </div>
+                </div>
+              </template>
+
+              <!-- 分析结果 -->
+              <template v-if="data.content">
+                <div class="ops-mono-tag detail-section-label">
+                  <FileText :size="13" />
+                  分析结果
+                </div>
+                <div class="alert-report-body">
+                  <MarkdownContent :markdown="data.content" />
+                </div>
+              </template>
             </section>
 
             <!-- 概览 -->
@@ -675,6 +720,83 @@ function fmtCreatedAt(v?: string): string {
   border-radius: var(--app-radius-sm);
   background: var(--app-bg-muted);
   padding: 16px;
+}
+
+/* 告警分析报告：原始告警内容 */
+.alert-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.alert-source-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+}
+
+.alert-source-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.alert-source-level {
+  border-radius: var(--app-radius-xs);
+  border: 1px solid;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  &--danger {
+    color: var(--app-danger);
+    background: rgba(var(--app-danger-rgb), 0.1);
+    border-color: rgba(var(--app-danger-rgb), 0.4);
+  }
+  &--warn {
+    color: var(--app-warning);
+    background: rgba(var(--app-warning-rgb), 0.1);
+    border-color: rgba(var(--app-warning-rgb), 0.4);
+  }
+  &--info {
+    color: var(--app-info);
+    background: rgba(var(--app-info-rgb), 0.1);
+    border-color: rgba(var(--app-info-rgb), 0.3);
+  }
+}
+
+.resolved-tag {
+  border-radius: var(--app-radius-xs);
+  border: 1px solid;
+  padding: 2px 6px;
+  font-family: var(--app-code-font-family);
+  font-size: 12px;
+  color: var(--app-success);
+  background: rgba(var(--app-success-rgb), 0.1);
+  border-color: rgba(var(--app-success-rgb), 0.3);
+
+  &--open {
+    color: var(--app-warning);
+    background: rgba(var(--app-warning-rgb), 0.1);
+    border-color: rgba(var(--app-warning-rgb), 0.4);
+  }
+}
+
+.alert-source-meta {
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+}
+
+.detail-message {
+  border-left: 2px solid var(--app-line-dark);
+  padding-left: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text);
+  word-break: break-word;
 }
 
 .overview-grid {

@@ -538,6 +538,8 @@ function gotoReport() {
   color: var(--app-text-secondary);
   white-space: pre-wrap;
   word-break: break-all;
+  max-height: 300px;
+  overflow-y: auto;
 }
 
 .alert-detail-report-btn {
