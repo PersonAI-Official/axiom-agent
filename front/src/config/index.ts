@@ -6,7 +6,7 @@ const DEFAULT_CONFIG = {
     DASHBOARD_URL: '/ops',
 
     //版本号
-    APP_VER: '1.0.0',
+    APP_VER: '1.1.0',
 
     //请求超时
     TIMEOUT: 300000,

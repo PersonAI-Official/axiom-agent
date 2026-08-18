@@ -114,16 +114,42 @@ const turnPinned = computed<Record<string, boolean>>(() => {
     return map
 })
 
-// 自动折叠：回答开始时展开、回答完成/暂停后自动折叠；仅当回合回答状态发生变化时更新，
-// 避免覆盖用户对已完成回合的手动展开
+/**
+ * 回合是否已收到最终回答（收到后执行过程才自动收起）。
+ * 非末尾回合：后续已有新问答，必然已收到最终回答；
+ * 末尾回合：需同时满足"不再回答 + 运行已结束（非挂起等待用户）+ 无待确认/待回答操作（含提交中）"。
+ * 执行中与暂停等待（脚本确认 / askUser 提问 / 工具权限确认）期间均判定未收到，保持展开。
+ */
+const turnReceived = computed<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {}
+    const session = chat.current
+    const lastId = turns.value.length ? turns.value[turns.value.length - 1].id : ''
+    for (const t of turns.value) {
+        if (t.id !== lastId) {
+            map[t.id] = true
+            continue
+        }
+        map[t.id] =
+            !(turnAnswering.value[t.id] ?? false) &&
+            !session?.isResponding &&
+            !session?.waitingAskUser &&
+            !chat.hasPendingAskUser &&
+            !chat.hasPendingToolConfirm &&
+            !(turnPinned.value[t.id] ?? false)
+    }
+    return map
+})
+
+// 自动折叠：仅当"是否已收到最终回答"状态翻转时更新（未收到→收到：收起；收到→未收到：展开），
+// 避免覆盖用户对已完成回合的手动展开/收起
 watch(
-    () => turns.value.map((t) => `${t.id}:${turnAnswering.value[t.id] ?? false}`),
+    () => turns.value.map((t) => `${t.id}:${turnReceived.value[t.id] ?? false}`),
     (entries, prev) => {
         const prevMap = new Map((prev ?? []).map((e) => e.split(':') as [string, string]))
         for (const e of entries) {
-            const [id, answering] = e.split(':')
-            if (prevMap.get(id) !== answering) {
-                turnOpen[id] = answering === 'true'
+            const [id, received] = e.split(':')
+            if (prevMap.get(id) !== received) {
+                turnOpen[id] = received === 'true' ? false : true
             }
         }
     },

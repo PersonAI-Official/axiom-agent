@@ -21,7 +21,7 @@ export const mockConfigList = [
     { id: '10', configKey: 'reactMaxLoopToken', configValue: '10000' },
     { id: '14', configKey: 'userAgreement', configValue: 'true' },
     { id: '19', configKey: 'serverUrl', configValue: 'https://personai.chat/person-ai-index' },
-    { id: '24', configKey: 'appVersion', configValue: '1.0.0' },
+    { id: '24', configKey: 'appVersion', configValue: '1.1.0' },
     { id: '25', configKey: 'opsCollectIntervalSec', configValue: '60' },
     { id: '26', configKey: 'workspacePath', configValue: '' },
     { id: '28', configKey: 'agentInitialized', configValue: 'false' },

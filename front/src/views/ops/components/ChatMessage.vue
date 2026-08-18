@@ -111,8 +111,6 @@ const processOpen = computed(() => props.processOpen ?? (isAnswering.value || pr
 /** 是否渲染"执行过程"折叠头部（每个回答仅一条消息渲染，其余只渲染过程内容） */
 const showProcessHeader = computed(() => props.processHeader ?? true)
 function toggleProcess() {
-    // 回答进行中不允许折叠，避免内容抖动
-    if (isAnswering.value) return
     if (props.processOpen === undefined) {
         // 独立折叠：直接切换本地状态
         processExpanded.value = !processExpanded.value
