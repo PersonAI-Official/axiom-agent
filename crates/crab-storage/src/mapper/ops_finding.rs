@@ -14,12 +14,13 @@ pub trait OpsFindingMapper: Send + Sync {
     /// 插入隐患（原子防重）：同 server_id + rule_id 已存在 open/ignored 记录时跳过插入
     async fn insert(&self, po: &OpsFindingPo) -> Result<()>;
     async fn get_by_id(&self, id: &str) -> Result<Option<OpsFindingPo>>;
-    /// 条件过滤 + 分页（server/status/category 任一可空表示不过滤）
+    /// 条件过滤 + 分页（server/status/category/keyword 任一可空表示不过滤；keyword 匹配 title/detail）
     async fn select_filtered(
         &self,
         server_id: Option<&str>,
         status: Option<&str>,
         category: Option<&str>,
+        keyword: Option<&str>,
         limit: i64,
         offset: i64,
     ) -> Result<Vec<OpsFindingPo>>;
@@ -29,28 +30,33 @@ pub trait OpsFindingMapper: Send + Sync {
         server_id: Option<&str>,
         status: Option<&str>,
         category: Option<&str>,
+        keyword: Option<&str>,
     ) -> Result<i64>;
     /// 指纹去重：同 server_id + rule_id 存在 open/ignored 记录时 touch last_seen，返回命中条数
     async fn touch_open_by_fingerprint(&self, server_id: &str, rule_id: &str) -> Result<u64>;
+    /// 查询同 server_id + rule_id 是否存在 status = 'ignored' 的记录（复扫命中时判断是否计入聚合告警）
+    async fn exists_ignored(&self, server_id: &str, rule_id: &str) -> Result<bool>;
     /// 查询某 (服务器, 扫描任务) 下所有 open 隐患（按 first_seen 正序，供聚合告警重算）
     async fn select_open_by_task(&self, server_id: &str, task_id: &str) -> Result<Vec<OpsFindingPo>>;
-    /// 收集满足过滤条件（server_id / category 可空表示不过滤）的 open 隐患
+    /// 收集满足过滤条件（server_id / category / keyword 可空表示不过滤）的 open 隐患
     /// (server_id, task_id) 去重集合，供批量状态流转后的聚合告警重算
     async fn list_open_task_pairs(
         &self,
         server_id: Option<&str>,
         category: Option<&str>,
+        keyword: Option<&str>,
     ) -> Result<Vec<(String, String)>>;
     /// 复扫验证：规则不再命中且记录仍 open → 自动置 resolved，返回恢复条数
     async fn resolve_open_by_rule(&self, server_id: &str, rule_id: &str) -> Result<u64>;
     /// 状态流转（open / resolved / ignored）：resolved 记 resolved_at，reopen 清 resolved_at
     async fn update_status(&self, id: &str, status: &str) -> Result<()>;
-    /// 批量状态流转：将满足过滤条件（server_id / category 可空表示不过滤）且当前为 open 的记录
+    /// 批量状态流转：将满足过滤条件（server_id / category / keyword 可空表示不过滤）且当前为 open 的记录
     /// 更新为目标状态，返回更新的条数（resolved 记 resolved_at，reopen 清 resolved_at）
     async fn batch_update_status(
         &self,
         server_id: Option<&str>,
         category: Option<&str>,
+        keyword: Option<&str>,
         status: &str,
     ) -> Result<u64>;
 }
@@ -148,12 +154,14 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
         server_id: Option<&str>,
         status: Option<&str>,
         category: Option<&str>,
+        keyword: Option<&str>,
         limit: i64,
         offset: i64,
     ) -> Result<Vec<OpsFindingPo>> {
         let server_id = server_id.map(|s| s.to_string());
         let status = status.map(|s| s.to_string());
         let category = category.map(|s| s.to_string());
+        let keyword = keyword.map(|k| format!("%{}%", k));
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(&format!(
@@ -161,6 +169,7 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
                      WHERE (? IS NULL OR server_id = ?) \
                      AND (? IS NULL OR status = ?) \
                      AND (? IS NULL OR category = ?) \
+                     AND (? IS NULL OR title LIKE ? OR detail LIKE ?) \
                      ORDER BY last_seen DESC LIMIT ? OFFSET ?"
                 ))?;
                 let rows = stmt.query_map(
@@ -168,6 +177,7 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
                         server_id, server_id,
                         status, status,
                         category, category,
+                        keyword, keyword, keyword,
                         limit, offset,
                     ],
                     map_row,
@@ -182,21 +192,25 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
         server_id: Option<&str>,
         status: Option<&str>,
         category: Option<&str>,
+        keyword: Option<&str>,
     ) -> Result<i64> {
         let server_id = server_id.map(|s| s.to_string());
         let status = status.map(|s| s.to_string());
         let category = category.map(|s| s.to_string());
+        let keyword = keyword.map(|k| format!("%{}%", k));
         self.db
             .query(move |conn| {
                 let count: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM ops_finding \
                      WHERE (? IS NULL OR server_id = ?) \
                      AND (? IS NULL OR status = ?) \
-                     AND (? IS NULL OR category = ?)",
+                     AND (? IS NULL OR category = ?) \
+                     AND (? IS NULL OR title LIKE ? OR detail LIKE ?)",
                     rusqlite::params![
                         server_id, server_id,
                         status, status,
                         category, category,
+                        keyword, keyword, keyword,
                     ],
                     |row| row.get(0),
                 )?;
@@ -216,6 +230,22 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
                     rusqlite::params![server_id, rule_id],
                 )?;
                 Ok(updated as u64)
+            })
+            .await
+    }
+
+    async fn exists_ignored(&self, server_id: &str, rule_id: &str) -> Result<bool> {
+        let server_id = server_id.to_string();
+        let rule_id = rule_id.to_string();
+        self.db
+            .query(move |conn| {
+                let n: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM ops_finding \
+                     WHERE server_id = ? AND rule_id = ? AND status = 'ignored'",
+                    rusqlite::params![server_id, rule_id],
+                    |row| row.get(0),
+                )?;
+                Ok(n > 0)
             })
             .await
     }
@@ -240,9 +270,11 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
         &self,
         server_id: Option<&str>,
         category: Option<&str>,
+        keyword: Option<&str>,
     ) -> Result<Vec<(String, String)>> {
         let server_id = server_id.map(|s| s.to_string());
         let category = category.map(|s| s.to_string());
+        let keyword = keyword.map(|k| k.to_string());
         self.db
             .query(move |conn| {
                 let mut sql = String::from(
@@ -257,6 +289,12 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
                 if let Some(cat) = &category {
                     sql.push_str(" AND category = ?");
                     params.push(rusqlite::types::Value::Text(cat.clone()));
+                }
+                if let Some(kw) = &keyword {
+                    let pattern = format!("%{kw}%");
+                    sql.push_str(" AND (title LIKE ? OR detail LIKE ?)");
+                    params.push(rusqlite::types::Value::Text(pattern.clone()));
+                    params.push(rusqlite::types::Value::Text(pattern));
                 }
                 let mut stmt = conn.prepare(&sql)?;
                 let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
@@ -305,10 +343,12 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
         &self,
         server_id: Option<&str>,
         category: Option<&str>,
+        keyword: Option<&str>,
         status: &str,
     ) -> Result<u64> {
         let server_id = server_id.map(|s| s.to_string());
         let category = category.map(|s| s.to_string());
+        let keyword = keyword.map(|k| format!("%{}%", k));
         let status = status.to_string();
         self.db
             .query(move |conn| {
@@ -320,11 +360,13 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
                          ELSE resolved_at END \
                      WHERE status = 'open' \
                      AND (? IS NULL OR server_id = ?) \
-                     AND (? IS NULL OR category = ?)",
+                     AND (? IS NULL OR category = ?) \
+                     AND (? IS NULL OR title LIKE ? OR detail LIKE ?)",
                     rusqlite::params![
                         status, status, status,
                         server_id, server_id,
                         category, category,
+                        keyword, keyword, keyword,
                     ],
                 )?;
                 Ok(updated as u64)
@@ -401,16 +443,22 @@ mod tests {
         assert!(found.last_seen.is_some());
         assert!(found.resolved_at.is_none());
 
-        assert_eq!(mapper.count_filtered(None, None, None).await.unwrap(), 3);
-        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None).await.unwrap(), 2);
-        assert_eq!(mapper.count_filtered(None, Some("open"), None).await.unwrap(), 2);
-        assert_eq!(mapper.count_filtered(Some("srv-1"), Some("open"), Some("security")).await.unwrap(), 2);
-        assert_eq!(mapper.count_filtered(None, None, Some("fault")).await.unwrap(), 0);
+        assert_eq!(mapper.count_filtered(None, None, None, None).await.unwrap(), 3);
+        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None, None).await.unwrap(), 2);
+        assert_eq!(mapper.count_filtered(None, Some("open"), None, None).await.unwrap(), 2);
+        assert_eq!(mapper.count_filtered(Some("srv-1"), Some("open"), Some("security"), None).await.unwrap(), 2);
+        assert_eq!(mapper.count_filtered(None, None, Some("fault"), None).await.unwrap(), 0);
+        // 关键词匹配 title / detail（忽略大小写由 LIKE 保证）
+        assert_eq!(mapper.count_filtered(None, None, None, Some("空密码")).await.unwrap(), 3);
+        assert_eq!(mapper.count_filtered(None, None, None, Some("规则说明")).await.unwrap(), 3);
 
-        let open = mapper.select_filtered(None, Some("open"), None, 50, 0).await.unwrap();
+        let open = mapper.select_filtered(None, Some("open"), None, None, 50, 0).await.unwrap();
         assert_eq!(open.len(), 2);
-        let paged = mapper.select_filtered(None, None, None, 1, 1).await.unwrap();
+        let paged = mapper.select_filtered(None, None, None, None, 1, 1).await.unwrap();
         assert_eq!(paged.len(), 1);
+        let kw = mapper.select_filtered(None, None, None, Some("空密码"), 50, 0).await.unwrap();
+        assert_eq!(kw.len(), 3);
+        assert!(kw.iter().all(|f| f.title.contains("空密码") || f.detail.as_deref().unwrap_or("").contains("空密码")));
     }
 
     #[tokio::test]
@@ -439,6 +487,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_exists_ignored() {
+        let db = test_db().await;
+        let mapper = OpsFindingMapperImpl::new(db);
+        mapper.insert(&finding_po("f1", "srv-1", "sec_empty_password", "open")).await.unwrap();
+        mapper.insert(&finding_po("f2", "srv-1", "sec_uid0", "ignored")).await.unwrap();
+
+        // 仅 status = 'ignored' 的记录算忽略，open / 其他服务器 / 不存在的规则不算
+        assert!(!mapper.exists_ignored("srv-1", "sec_empty_password").await.unwrap());
+        assert!(mapper.exists_ignored("srv-1", "sec_uid0").await.unwrap());
+        assert!(!mapper.exists_ignored("srv-2", "sec_uid0").await.unwrap());
+        assert!(!mapper.exists_ignored("srv-1", "not_exist").await.unwrap());
+
+        // 忽略→恢复后不再算忽略
+        mapper.update_status("f2", "resolved").await.unwrap();
+        assert!(!mapper.exists_ignored("srv-1", "sec_uid0").await.unwrap());
+    }
+
+    #[tokio::test]
     async fn test_select_open_by_task_and_list_open_pairs() {
         let db = test_db().await;
         let mapper = OpsFindingMapperImpl::new(db);
@@ -460,19 +526,22 @@ mod tests {
         assert!(mapper.select_open_by_task("srv-1", "task-99").await.unwrap().is_empty());
 
         // list_open_task_pairs：仅 open 且有 task_id 的记录，去重
-        let mut pairs = mapper.list_open_task_pairs(None, None).await.unwrap();
+        let mut pairs = mapper.list_open_task_pairs(None, None, None).await.unwrap();
         pairs.sort();
         assert_eq!(pairs, vec![
             ("srv-1".to_string(), "task-1".to_string()),
             ("srv-1".to_string(), "task-2".to_string()),
             ("srv-2".to_string(), "task-1".to_string()),
         ]);
-        let pairs = mapper.list_open_task_pairs(Some("srv-1"), None).await.unwrap();
+        let pairs = mapper.list_open_task_pairs(Some("srv-1"), None, None).await.unwrap();
         assert_eq!(pairs.len(), 2);
-        let pairs = mapper.list_open_task_pairs(Some("srv-1"), Some("security")).await.unwrap();
+        let pairs = mapper.list_open_task_pairs(Some("srv-1"), Some("security"), None).await.unwrap();
         assert_eq!(pairs, vec![("srv-1".to_string(), "task-1".to_string())]);
-        let pairs = mapper.list_open_task_pairs(None, Some("anomaly")).await.unwrap();
+        let pairs = mapper.list_open_task_pairs(None, Some("anomaly"), None).await.unwrap();
         assert_eq!(pairs, vec![("srv-1".to_string(), "task-2".to_string())]);
+        // 关键词过滤：所有 open 记录 title 均含「空密码」→ 与全量一致
+        let pairs = mapper.list_open_task_pairs(None, None, Some("空密码")).await.unwrap();
+        assert_eq!(pairs.len(), 3);
     }
 
     #[tokio::test]
@@ -483,21 +552,21 @@ mod tests {
 
         // 已有 open 记录：重复插入被跳过
         mapper.insert(&finding_po("f1-dup", "srv-1", "sec_empty_password", "open")).await.unwrap();
-        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None).await.unwrap(), 1);
+        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None, None).await.unwrap(), 1);
 
         // 人工忽略后：复扫命中同样不重复插入
         mapper.update_status("f1", "ignored").await.unwrap();
         mapper.insert(&finding_po("f1-dup2", "srv-1", "sec_empty_password", "open")).await.unwrap();
-        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None).await.unwrap(), 1);
+        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None, None).await.unwrap(), 1);
 
         // 恢复后：再次命中允许重新插入
         mapper.update_status("f1", "resolved").await.unwrap();
         mapper.insert(&finding_po("f2", "srv-1", "sec_empty_password", "open")).await.unwrap();
-        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None).await.unwrap(), 2);
+        assert_eq!(mapper.count_filtered(Some("srv-1"), None, None, None).await.unwrap(), 2);
 
         // 其他服务器同规则不受影响
         mapper.insert(&finding_po("f3", "srv-2", "sec_empty_password", "open")).await.unwrap();
-        assert_eq!(mapper.count_filtered(Some("srv-2"), None, None).await.unwrap(), 1);
+        assert_eq!(mapper.count_filtered(Some("srv-2"), None, None, None).await.unwrap(), 1);
     }
 
     #[tokio::test]
@@ -535,13 +604,13 @@ mod tests {
         mapper.insert(&finding_po("f4", "srv-1", "fault_oom", "resolved")).await.unwrap();
 
         // 全量：仅 open 记录被忽略，已解决不受影响；重复批量不再命中
-        assert_eq!(mapper.batch_update_status(None, None, "ignored").await.unwrap(), 3);
+        assert_eq!(mapper.batch_update_status(None, None, None, "ignored").await.unwrap(), 3);
         assert_eq!(mapper.get_by_id("f4").await.unwrap().unwrap().status, "resolved");
-        assert_eq!(mapper.batch_update_status(None, None, "ignored").await.unwrap(), 0);
+        assert_eq!(mapper.batch_update_status(None, None, None, "ignored").await.unwrap(), 0);
 
         // 按服务器过滤：仅 open 记录被流转
         mapper.update_status("f3", "open").await.unwrap();
-        assert_eq!(mapper.batch_update_status(Some("srv-2"), None, "resolved").await.unwrap(), 1);
+        assert_eq!(mapper.batch_update_status(Some("srv-2"), None, None, "resolved").await.unwrap(), 1);
         let f3 = mapper.get_by_id("f3").await.unwrap().unwrap();
         assert_eq!(f3.status, "resolved");
         assert!(f3.resolved_at.is_some());
@@ -549,11 +618,19 @@ mod tests {
         // 按类别过滤 + 重新打开（清 resolved_at）
         mapper.update_status("f1", "open").await.unwrap();
         assert_eq!(
-            mapper.batch_update_status(Some("srv-1"), Some("security"), "open").await.unwrap(),
+            mapper.batch_update_status(Some("srv-1"), Some("security"), None, "open").await.unwrap(),
             1
         );
         let f1 = mapper.get_by_id("f1").await.unwrap().unwrap();
         assert_eq!(f1.status, "open");
         assert!(f1.resolved_at.is_none());
+
+        // 按关键词过滤：仅 title 含「空密码」的 open 记录被流转
+        assert_eq!(
+            mapper.batch_update_status(None, None, Some("空密码"), "ignored").await.unwrap(),
+            1
+        );
+        let f1 = mapper.get_by_id("f1").await.unwrap().unwrap();
+        assert_eq!(f1.status, "ignored");
     }
 }

@@ -222,6 +222,14 @@ async function copyContent() {
     }
 }
 
+// ---- 用户消息图片点击全屏预览（el-image-viewer） ----
+const previewVisible = ref(false)
+const previewUrl = ref('')
+function previewImage(url: string) {
+    previewUrl.value = url
+    previewVisible.value = true
+}
+
 // ---- 命令卡片展开/折叠（与工具卡片合并展示） ----
 // 确认执行卡片默认展开，便于用户直接看到命令内容与确认按钮
 const commandExpanded = ref(true)
@@ -885,6 +893,7 @@ async function onRejectTool(tool: ToolCallInfo) {
             class="attachment-image"
             :alt="att.name"
             loading="lazy"
+            @click="previewImage(att.url)"
           />
           <div v-else class="attachment-file">
             <FileText :size="14" class="attachment-file-icon" />
@@ -893,6 +902,15 @@ async function onRejectTool(tool: ToolCallInfo) {
         </template>
       </div>
     </div>
+
+    <!-- 图片点击全屏预览 -->
+    <el-image-viewer
+      v-if="previewVisible"
+      :url-list="[previewUrl]"
+      :initial-index="0"
+      hide-on-click-modal
+      @close="previewVisible = false"
+    />
   </div>
 </template>
 
@@ -1173,7 +1191,9 @@ async function onRejectTool(tool: ToolCallInfo) {
   transition: background 0.2s;
   /* 锚定在消息流滚动容器顶部：过程内容再长也能随时点"折叠"，不用滚回顶部 */
   position: sticky;
-  top: 0;
+  /* top 设为 -1px：吸顶时头部上移 1px 覆盖 .process-collapse 的 1px 上边框，
+     避免顶部露出缝隙导致下方内容透出重叠 */
+  top: -16px;
   z-index: 6;
   /* 展开时容器 overflow 放开，头部自身补回上缘圆角，避免背景戳出边框 */
   border-radius: calc(var(--app-radius-sm) - 1px) calc(var(--app-radius-sm) - 1px) 0 0;

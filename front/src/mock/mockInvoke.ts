@@ -532,13 +532,21 @@ export async function handleMockCommand<T = unknown>(
             serverId?: string
             status?: string
             category?: string
+            keyword?: string
             page?: number
             pageSize?: number
         }
+        const kw = (req.keyword || '').trim().toLowerCase()
         const matched = mockFindings
             .filter((f) => !req.serverId || f.serverId === req.serverId)
             .filter((f) => !req.status || f.status === req.status)
             .filter((f) => !req.category || f.category === req.category)
+            .filter(
+                (f) =>
+                    !kw ||
+                    f.title.toLowerCase().includes(kw) ||
+                    (f.detail || '').toLowerCase().includes(kw)
+            )
         const page = req.page || 1
         const pageSize = req.pageSize || 10
         return delay({
@@ -555,12 +563,14 @@ export async function handleMockCommand<T = unknown>(
         return delay(null as unknown as T)
     }
     case 'ops_finding_batch_update_status': {
-        const req = (args || {}) as { serverId?: string; category?: string; status?: string }
+        const req = (args || {}) as { serverId?: string; category?: string; keyword?: string; status?: string }
+        const kw = (req.keyword || '').trim().toLowerCase()
         let updated = 0
         for (const f of mockFindings) {
             if (f.status !== 'open') continue
             if (req.serverId && f.serverId !== req.serverId) continue
             if (req.category && f.category !== req.category) continue
+            if (kw && !f.title.toLowerCase().includes(kw) && !(f.detail || '').toLowerCase().includes(kw)) continue
             f.status = (req.status || 'ignored') as typeof f.status
             if (f.status === 'resolved') f.resolvedAt = mockUtcTime(Date.now())
             updated++

@@ -12,6 +12,7 @@ import {
     RotateCcw,
     ChevronDown,
     Loader2,
+    Search,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
@@ -346,6 +347,14 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
     <!-- ─── 规则列表 ─── -->
     <div v-if="section === 'rules'" class="section-body">
       <div class="ops-card filter-bar">
+        <div class="search-box">
+          <Search :size="14" class="search-icon" />
+          <input
+            v-model="store.ruleKeyword"
+            class="ops-input ops-mono search-input"
+            placeholder="搜索规则名称 / 描述…"
+          />
+        </div>
         <button
           class="filter-chip"
           :class="!store.ruleCategory ? 'filter-chip--active' : ''"
@@ -489,6 +498,14 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
     <template v-else>
       <div class="section-body">
         <div class="ops-card filter-bar">
+        <div class="search-box">
+          <Search :size="14" class="search-icon" />
+          <input
+            v-model="store.findingKeyword"
+            class="ops-input ops-mono search-input"
+            placeholder="搜索隐患名称 / 描述…"
+          />
+        </div>
         <div class="filter-group">
           <button
             class="filter-chip"
@@ -782,6 +799,24 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
     padding: 8px 14px;
     font-size: 13px;
   }
+}
+
+.search-box {
+  position: relative;
+}
+
+.search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--app-text-tertiary);
+  pointer-events: none;
+}
+
+.search-input {
+  padding-left: 36px;
+  font-size: 14px;
 }
 
 .filter-bar {

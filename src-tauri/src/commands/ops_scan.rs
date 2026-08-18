@@ -319,28 +319,30 @@ pub async fn ops_scan_task_run(
     Ok(Res::<()>::ok_empty())
 }
 
-/// 隐患列表（server/status/category 过滤 + 分页，按 last_seen 倒序）
+/// 隐患列表（server/status/category/keyword 过滤 + 分页，按 last_seen 倒序；keyword 匹配 title/detail）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_finding_list(
     state: State<'_, AppState>,
     server_id: Option<String>,
     status: Option<String>,
     category: Option<String>,
+    keyword: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
 ) -> Result<Res<FindingPageVo>, AppError> {
     let server_id = server_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let status = status.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let category = category.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let keyword = keyword.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let page = page.unwrap_or(1).max(1);
     let page_size = page_size.unwrap_or(20).clamp(1, 200);
     let total = state
         .ops_finding_mapper
-        .count_filtered(server_id, status, category)
+        .count_filtered(server_id, status, category, keyword)
         .await?;
     let rows = state
         .ops_finding_mapper
-        .select_filtered(server_id, status, category, page_size, (page - 1) * page_size)
+        .select_filtered(server_id, status, category, keyword, page_size, (page - 1) * page_size)
         .await?;
     Ok(Res::ok(FindingPageVo {
         total,
@@ -384,13 +386,14 @@ pub async fn ops_finding_update_status(
     Ok(Res::ok(po.into()))
 }
 
-/// 批量隐患状态流转：将当前过滤范围内（server_id / category 可空表示不过滤）所有 open 的记录
+/// 批量隐患状态流转：将当前过滤范围内（server_id / category / keyword 可空表示不过滤）所有 open 的记录
 /// 更新为目标状态（一键忽略 / 一键标记已解决），返回更新的条数
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_finding_batch_update_status(
     state: State<'_, AppState>,
     server_id: Option<String>,
     category: Option<String>,
+    keyword: Option<String>,
     status: String,
 ) -> Result<Res<i64>, AppError> {
     let status = status.trim();
@@ -401,18 +404,19 @@ pub async fn ops_finding_batch_update_status(
     }
     let server_id = server_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let category = category.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let keyword = keyword.as_deref().map(str::trim).filter(|s| !s.is_empty());
     // 处理（resolved/ignored）前收集受影响 (server, task) 去重集合，更新后逐个重算聚合告警
     let pairs = if matches!(status, "resolved" | "ignored") {
         state
             .ops_finding_mapper
-            .list_open_task_pairs(server_id, category)
+            .list_open_task_pairs(server_id, category, keyword)
             .await?
     } else {
         Vec::new()
     };
     let updated = state
         .ops_finding_mapper
-        .batch_update_status(server_id, category, status)
+        .batch_update_status(server_id, category, keyword, status)
         .await?;
     for (sid, tid) in pairs {
         state

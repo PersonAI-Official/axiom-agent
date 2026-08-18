@@ -368,9 +368,26 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         }
     }
 
+    // 后台异步 quest 会话（告警分析/定时巡检等）不经过 send()，无法像交互式会话那样
+    // 在发送时乐观置位 isResponding；而 RUN_STARTED 可能因路由时序（会话尚未插入列表，
+    // resolveSession 丢弃）而丢失。此处对"运行中"事件做兜底：只要会话正在接收
+    // 输出类事件就标记正在回复，确保"AI 正在回复中"指示在会话运行期间持续展示。
+    // RUN_FINISHED / RUN_ERROR / RUN_SUSPENDED / stop() 仍会按原逻辑清除该标志。
+    const runActiveEventTypes = new Set([
+        'RUN_STARTED',
+        'TEXT_MESSAGE_START',
+        'TEXT_MESSAGE_CHUNK',
+        'TEXT_MESSAGE_CONTENT',
+        'REASONING_START',
+        'REASONING_MESSAGE_CHUNK',
+        'TOOL_CALL_START',
+    ])
+    if (runActiveEventTypes.has(type)) {
+        session.isResponding = true
+    }
+
     switch (type) {
     case 'RUN_STARTED': {
-        session.isResponding = true
         deps.runStartedAt.set(session.id, Date.now())
         break
     }

@@ -29,10 +29,18 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     const rules = ref<ScanRuleVo[]>([])
     const rulesLoading = ref(false)
     const ruleCategory = ref<ScanCategory | null>(null)
+    /** 规则关键词（匹配规则名称 / 描述） */
+    const ruleKeyword = ref('')
 
-    const filteredRules = computed(() =>
-        rules.value.filter((r) => !ruleCategory.value || r.category === ruleCategory.value)
-    )
+    const filteredRules = computed(() => {
+        const kw = ruleKeyword.value.trim().toLowerCase()
+        return rules.value.filter((r) => {
+            if (ruleCategory.value && r.category !== ruleCategory.value) return false
+            if (kw && !r.title.toLowerCase().includes(kw) && !r.description.toLowerCase().includes(kw))
+                return false
+            return true
+        })
+    })
 
     async function loadRules() {
         rulesLoading.value = true
@@ -130,6 +138,8 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     const findingStatus = ref<FindingStatus | null>(null)
     const findingCategory = ref<ScanCategory | null>(null)
     const findingServerId = ref('')
+    /** 隐患关键词（匹配名称 / 描述，走服务端过滤） */
+    const findingKeyword = ref('')
     const findingPage = ref(1)
     const findingPageSize = ref(10)
 
@@ -140,6 +150,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
                 serverId: (findingServerId.value || '').trim() || undefined,
                 status: findingStatus.value || undefined,
                 category: findingCategory.value || undefined,
+                keyword: (findingKeyword.value || '').trim() || undefined,
                 page: findingPage.value,
                 pageSize: findingPageSize.value,
             })
@@ -160,11 +171,12 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         await loadFindings()
     }
 
-    /** 批量流转：将当前过滤范围（服务器 + 类别）内所有 open 记录更新为目标状态，返回更新条数 */
+    /** 批量流转：将当前过滤范围（服务器 + 类别 + 关键词）内所有 open 记录更新为目标状态，返回更新条数 */
     async function batchSetFindingStatus(status: FindingStatus) {
         const updated = await $api.opsScan.findingBatchUpdateStatus({
             serverId: (findingServerId.value || '').trim() || undefined,
             category: findingCategory.value || undefined,
+            keyword: (findingKeyword.value || '').trim() || undefined,
             status,
         })
         await loadFindings()
@@ -172,7 +184,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     }
 
     // 过滤条件变更时回到第一页并重新查询
-    watch([findingStatus, findingCategory, findingServerId], () => {
+    watch([findingStatus, findingCategory, findingServerId, findingKeyword], () => {
         findingPage.value = 1
         loadFindings().catch(() => {})
     })
@@ -188,6 +200,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         rules,
         rulesLoading,
         ruleCategory,
+        ruleKeyword,
         filteredRules,
         loadRules,
         setRuleEnabled,
@@ -206,6 +219,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         findingStatus,
         findingCategory,
         findingServerId,
+        findingKeyword,
         findingPage,
         findingPageSize,
         loadFindings,

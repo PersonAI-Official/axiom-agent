@@ -4,6 +4,8 @@ import { featureTips, type FeatureTip } from './featureTips'
 
 // 永久关闭标记：写入后不再展示（本地持久化）
 const DISMISS_KEY = 'axiom_system_intro_dismissed'
+// 已展示标记：首次展示后写入，之后不再自动弹出（避免每次启动都遮挡页面）
+const SHOWN_KEY = 'axiom_system_intro_shown'
 // 每次展示的功能说明条数
 const TIPS_COUNT = 3
 
@@ -100,8 +102,10 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-    // 仅当用户未永久关闭时展示，并随机抽取功能说明与插画
-    if (!localStorage.getItem(DISMISS_KEY)) {
+    // 仅首次启动且未永久关闭时展示一次：展示即写入标记，之后不再自动弹出，
+    // 避免全屏遮罩每次启动都拦截页面操作（如对话输入框的粘贴/上传文件）
+    if (!localStorage.getItem(SHOWN_KEY) && !localStorage.getItem(DISMISS_KEY)) {
+        localStorage.setItem(SHOWN_KEY, '1')
         tips.value = pickRandomTips()
         icons.value = pickRandomIcons()
         open.value = true
@@ -115,7 +119,7 @@ onBeforeUnmount(() => {
     stopCarousel()
 })
 
-// 关闭：本次关闭，下次打开仍会弹出
+// 关闭：隐藏本次弹窗（首次展示已写入标记，下次启动不再自动弹出）
 function close() {
     open.value = false
 }

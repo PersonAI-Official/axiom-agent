@@ -8,8 +8,9 @@
 //! 解析目标服务器（`server_scope` = "all" 或逗号分隔 server_id 列表）→ `Semaphore::new(8)`
 //! 并发逐台 → 把任务启用规则的只读命令用 `echo '@@RULE_<id>@@'` 分段拼成一次 SSH exec →
 //! 按分段解析输出：输出非空且非 "0" 即命中，upsert `ops_finding`（同 server+rule 指纹
-//! open/ignored 记录只 touch last_seen 去重）；规则不再命中且记录仍 open → 自动置 resolved
-//!（复扫验证语义，为后续修复闭环服务）。
+//! open/ignored 记录只 touch last_seen 去重）；已人工忽略（ignored）的规则复扫命中不再
+//! 计入聚合告警（隐患列表不重复插入，告警也不被刷新/重发）；规则不再命中且记录仍 open
+//! → 自动置 resolved（复扫验证语义，为后续修复闭环服务）。
 //!
 //! 单台失败只记 warn 不影响其他服务器与调度循环；任务结束回写 last_run_at / last_status
 //!（ok / partial）。`run_task_now` 供命令层手动触发（不要求任务 enabled）。
@@ -518,8 +519,10 @@ impl OpsScanEngine {
             let output = sections.get(&key).map(|s| s.trim()).unwrap_or("");
             let hit = !output.is_empty() && output != "0";
             if hit {
-                hits.push((rule.level, rule.title, rule.desc));
-                self.record_hit(server_id, task_id, rule, output).await;
+                // 已人工忽略（ignored）的规则复扫命中不计入聚合告警
+                if self.record_hit(server_id, task_id, rule, output).await {
+                    hits.push((rule.level, rule.title, rule.desc));
+                }
             } else {
                 // 复扫验证：不再命中且记录仍 open → 自动恢复（ignored 不动）
                 if let Err(e) = self
@@ -690,8 +693,10 @@ impl OpsScanEngine {
     }
 
     /// 命中规则：同 server+rule 指纹已有 open/ignored 记录只 touch last_seen，否则新增隐患
-    /// （insert 内含原子防重，touch 失败或并发复扫也不会重复插入）
-    async fn record_hit(&self, server_id: &str, task_id: &str, rule: &ScanRule, output: &str) {
+    /// （insert 内含原子防重，touch 失败或并发复扫也不会重复插入）。
+    /// 返回 true = 命中应计入聚合告警（新插入或已有记录为 open）；false = 已有 ignored 记录
+    /// （已人工忽略，复扫命中只刷 last_seen，不计入聚合告警）
+    async fn record_hit(&self, server_id: &str, task_id: &str, rule: &ScanRule, output: &str) -> bool {
         let touched = self
             .ops_finding_mapper
             .touch_open_by_fingerprint(server_id, rule.id)
@@ -702,7 +707,12 @@ impl OpsScanEngine {
             })
             .unwrap_or(0);
         if touched > 0 {
-            return;
+            // 已存在 open/ignored 记录：ignored 表示人工忽略，复扫命中不再计入聚合告警
+            return !self
+                .ops_finding_mapper
+                .exists_ignored(server_id, rule.id)
+                .await
+                .unwrap_or(false);
         }
         let evidence = if output.len() > MAX_EVIDENCE_LEN {
             format!("{}…(截断)", &output[..MAX_EVIDENCE_LEN])
@@ -727,6 +737,7 @@ impl OpsScanEngine {
         if let Err(e) = self.ops_finding_mapper.insert(&po).await {
             tracing::warn!(server_id, rule_id = rule.id, error = %e, "[ops] 写入隐患失败");
         }
+        true
     }
 }
 
