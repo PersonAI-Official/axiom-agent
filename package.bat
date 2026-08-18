@@ -21,6 +21,7 @@ if not defined RUSTC_WRAPPER (
 )
 
 echo Using RUSTC_WRAPPER=%RUSTC_WRAPPER%
-cd /d "%~dp0src-tauri"
+rem run tauri build from the project root (tauri resolves src-tauri/tauri.conf.json)
+cd /d "%~dp0"
 cargo tauri build
 exit /b %errorlevel%

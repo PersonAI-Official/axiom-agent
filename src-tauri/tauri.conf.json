@@ -4,9 +4,9 @@
   "version": "1.0.0",
   "identifier": "cn.com.pucong.axiom.agent.desktop",
   "build": {
-    "beforeDevCommand": "cd ../front && npm run dev",
+    "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:8083",
-    "beforeBuildCommand": "cd ../front && npm run build",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../front/dist"
   },
   "app": {
