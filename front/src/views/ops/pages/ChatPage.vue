@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, watch, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import XSender from 'x-sender'
 import type { Options as XSenderOptions, MentionItem, TriggerItem } from 'x-sender'
@@ -25,6 +25,8 @@ import {
     FileText,
     History,
     Loader2,
+    MoreHorizontal,
+    ArrowDown,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -32,6 +34,8 @@ import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore } from '../stores/servers'
 import { riskMeta } from '../meta'
 import type { QuickTemplate } from '../types'
+import type { ChatMessage as ChatMessageType } from '../types'
+import { hasProcessContent, isMessageAnswering, hasPinnedCards } from '../stores/chat/types'
 import type { ChatUploadFile } from '@/api/moudels/ops'
 import type { ChatAttachment } from '../types'
 import skillApi from '@/api/moudels/skill'
@@ -53,6 +57,139 @@ const quickTemplates: QuickTemplate[] = [
 
 const chat = useOpsChatStore()
 const servers = useOpsServersStore()
+
+// ---- 回合分组与共享折叠：一次问答（一个用户问题及其 agent 回答）只允许一个"执行过程"折叠 ----
+
+/** 回合：用户消息开启新回合，其后 agent 消息归入同一回合（含子智能体卡片等独立消息） */
+interface ChatTurn {
+    id: string
+    messages: ChatMessageType[]
+}
+
+const turns = computed<ChatTurn[]>(() => {
+    const msgs = chat.current?.messages ?? []
+    const result: ChatTurn[] = []
+    for (const m of msgs) {
+        if (m.role === 'user') {
+            result.push({ id: `turn-${m.id}`, messages: [m] })
+        } else if (result.length) {
+            result[result.length - 1].messages.push(m)
+        } else {
+            result.push({ id: `turn-${m.id}`, messages: [m] })
+        }
+    }
+    return result
+})
+
+/** 回合级"执行过程"折叠状态（一个回答共享同一个折叠） */
+const turnOpen = reactive<Record<string, boolean>>({})
+
+/** 回合是否正在回答中（任一条消息仍在输出/执行） */
+const turnAnswering = computed<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {}
+    for (const t of turns.value) {
+        map[t.id] = t.messages.some(isMessageAnswering)
+    }
+    return map
+})
+
+/** 回合内是否存在固定卡（任一消息有待确认/待回答卡片）：折叠时折叠框保持显示以露出固定卡 */
+const turnPinned = computed<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {}
+    for (const t of turns.value) {
+        map[t.id] = t.messages.some(hasPinnedCards)
+    }
+    return map
+})
+
+// 自动折叠：回答开始时展开、回答完成/暂停后自动折叠；仅当回合回答状态发生变化时更新，
+// 避免覆盖用户对已完成回合的手动展开
+watch(
+    () => turns.value.map((t) => `${t.id}:${turnAnswering.value[t.id] ?? false}`),
+    (entries, prev) => {
+        const prevMap = new Map((prev ?? []).map((e) => e.split(':') as [string, string]))
+        for (const e of entries) {
+            const [id, answering] = e.split(':')
+            if (prevMap.get(id) !== answering) {
+                turnOpen[id] = answering === 'true'
+            }
+        }
+    },
+    { immediate: true }
+)
+
+/** 每回合渲染"执行过程"折叠头的消息：该回合第一条含过程内容或过程文本的 agent 消息。
+ *  返回消息对象本身而非 id：历史异常数据可能出现重复 messageId，按 id 比较会让多条消息同时渲染折叠头 */
+function turnHeaderMsg(turn: ChatTurn): ChatMessageType | undefined {
+    return turn.messages.find(
+        (msg) => msg.role === 'agent' && (hasProcessContent(msg) || isProcessOnly(turn, msg))
+    )
+}
+
+/**
+ * 是否为仅过程消息（非最终回答的 agent 文本消息）。
+ * 除回合内最后一条有实际内容的 agent 消息（最终回答）外，其余文本一律收纳进执行过程折叠区；
+ * 即使该消息同时挂有工具调用/思考（工具复用最近一条 agent 消息作为宿主），其文本也属于过程。
+ */
+function isProcessOnly(turn: ChatTurn, msg: ChatMessageType): boolean {
+    if (msg.role !== 'agent') return false
+    if (!msg.content) return false
+    // 找到回合内所有有实际文本内容的 agent 消息的索引
+    const contentAgentIdx: number[] = []
+    turn.messages.forEach((m, i) => {
+        if (m.role === 'agent' && m.content) contentAgentIdx.push(i)
+    })
+    // 最后一条有内容的 agent 消息是最终回答，不是过程消息
+    const myIdx = turn.messages.indexOf(msg)
+    const lastContentIdx = contentAgentIdx[contentAgentIdx.length - 1]
+    return myIdx < lastContentIdx
+}
+
+/**
+ * 是否显示消息头（sender/服务器/时间）：用户消息与其后第一条 agent 消息显示，
+ * 回合内其余消息作为同一次回答的连续内容，不重复显示头部。
+ */
+function shouldShowMeta(turn: ChatTurn, msg: ChatMessageType): boolean {
+    if (msg.role === 'user') return true
+    const firstAgentIdx = turn.messages.findIndex((m) => m.role === 'agent')
+    return turn.messages.indexOf(msg) === firstAgentIdx
+}
+
+function toggleTurn(turnId: string) {
+    turnOpen[turnId] = !(turnOpen[turnId] ?? true)
+}
+
+// ---- 回合导航与回到底部：对话变长后快速跳转 ----
+
+/** 右侧"···"导航项：每个含用户问题的回合一条，锚点为回合首条消息 */
+const turnNavItems = computed(() =>
+    turns.value
+        .map((t) => {
+            const userMsg = t.messages.find((m) => m.role === 'user')
+            if (!userMsg) return null
+            return { turnId: t.id, anchorId: `msg-anchor-${t.messages[0].id}`, question: userMsg.content }
+        })
+        .filter((x): x is { turnId: string; anchorId: string; question: string } => x !== null)
+)
+
+/** 点击问题导航项：平滑滚动锚定到对应回合 */
+function scrollToTurn(anchorId: string) {
+    document
+        .getElementById(anchorId)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+/** 距底部超过阈值时显示"回到底部"悬浮按钮 */
+const showBackToBottom = ref(false)
+
+function updateBackToBottom() {
+    const el = scrollRef.value
+    showBackToBottom.value = !!el && el.scrollHeight - el.scrollTop - el.clientHeight > 240
+}
+
+function backToBottom() {
+    scrollRef.value?.scrollTo({ top: scrollRef.value.scrollHeight, behavior: 'smooth' })
+}
 
 // ---- x-sender 输入框（/ 检索技能，@ 检索 MCP 服务器）----
 const senderMountRef = ref<HTMLElement | null>(null)
@@ -665,8 +802,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 消息流 -->
-      <div ref="scrollRef" class="ops-bg-dots message-flow">
+      <!-- 消息流（外层 wrap 承载右侧悬浮导航/回到底部按钮，不随滚动） -->
+      <div class="message-flow-wrap">
+      <div ref="scrollRef" class="ops-bg-dots message-flow" @scroll.passive="updateBackToBottom">
         <div v-if="!chat.current?.messages.length" class="empty-chat">
           <div class="empty-icon">
             <MessageSquare :size="22" />
@@ -705,16 +843,28 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <ChatMessage
-          v-for="m in chat.current?.messages"
-          :key="m.id"
-          :message="m"
-          :server-name="targetLabel"
-          @confirm="chat.confirm"
-          @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
-          @answer-ask-user="handleAnswerAskUser"
-          @confirm-tool="handleConfirmTool"
-        />
+        <!-- 按回合渲染：一个回答（用户消息及其 agent 回答）共享一个"执行过程"折叠 -->
+        <template v-for="turn in turns" :key="turn.id">
+          <ChatMessage
+            v-for="m in turn.messages"
+            :id="`msg-anchor-${m.id}`"
+            :key="m.id"
+            :message="m"
+            :server-name="targetLabel"
+            :show-meta="shouldShowMeta(turn, m)"
+            :process-open="turnOpen[turn.id] ?? true"
+            :process-header="turnHeaderMsg(turn) === m"
+            :turn-answering="turnAnswering[turn.id] ?? false"
+            :process-only="isProcessOnly(turn, m)"
+            :fold-id="`fold-${turn.id}`"
+            :turn-pinned="turnPinned[turn.id] ?? false"
+            @confirm="chat.confirm"
+            @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
+            @answer-ask-user="handleAnswerAskUser"
+            @confirm-tool="handleConfirmTool"
+            @toggle-process="toggleTurn(turn.id)"
+          />
+        </template>
 
         <!-- AI 正在回复中（RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止，输出空窗期展示） -->
         <div v-if="showResponding" class="ops-animate-floatIn responding-row">
@@ -730,6 +880,40 @@ onBeforeUnmount(() => {
             <span class="ops-mono-tag responding-text">AI 正在回复中…</span>
           </div>
         </div>
+      </div>
+
+      <!-- 右侧悬浮控件：问题导航（hover 展开）+ 回到底部，不随消息流滚动 -->
+      <div class="flow-floats">
+        <div v-if="turnNavItems.length > 1" class="turn-nav">
+          <button class="float-btn" type="button" title="问题导航">
+            <MoreHorizontal :size="14" />
+          </button>
+          <div class="turn-nav-panel">
+            <div class="turn-nav-inner">
+              <button
+                v-for="(item, i) in turnNavItems"
+                :key="item.turnId"
+                class="turn-nav-item"
+                type="button"
+                :title="item.question"
+                @click="scrollToTurn(item.anchorId)"
+              >
+                <span class="ops-mono-tag ops-text-faint turn-nav-idx">{{ i + 1 }}</span>
+                <span class="turn-nav-text">{{ item.question }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <button
+          v-if="showBackToBottom"
+          class="float-btn"
+          type="button"
+          title="回到底部"
+          @click="backToBottom"
+        >
+          <ArrowDown :size="14" />
+        </button>
+      </div>
       </div>
 
       <!-- 输入区 -->
@@ -1040,6 +1224,110 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+/* 消息流外层容器：承载右侧悬浮控件（不随滚动） */
+.message-flow-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+/* 右侧悬浮控件：问题导航 + 回到底部 */
+.flow-floats {
+  position: absolute;
+  right: 12px;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.float-btn {
+  display: flex;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--app-line-dark);
+  border-radius: 50%;
+  background: var(--app-white);
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
+  transition:
+    color 0.2s,
+    border-color 0.2s;
+
+  &:hover {
+    color: var(--app-accent);
+    border-color: var(--app-accent);
+  }
+}
+
+/* 问题导航：hover "···" 按钮时向左展开问题列表 */
+.turn-nav {
+  position: relative;
+}
+
+.turn-nav-panel {
+  position: absolute;
+  right: 100%;
+  bottom: 0;
+  display: none;
+  /* 透明右内边距桥接按钮与面板的视觉间隙，保持 hover 连续 */
+  padding-right: 6px;
+}
+
+.turn-nav:hover .turn-nav-panel,
+.turn-nav:focus-within .turn-nav-panel {
+  display: block;
+}
+
+.turn-nav-inner {
+  overflow-y: auto;
+  min-width: 180px;
+  max-width: 300px;
+  max-height: 50vh;
+  padding: 4px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
+}
+
+.turn-nav-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-radius: calc(var(--app-radius-sm) - 2px);
+  background: transparent;
+  padding: 6px 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
+}
+
+.turn-nav-idx {
+  flex-shrink: 0;
+}
+
+.turn-nav-text {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 // 子智能体执行记录分页加载（更早记录）

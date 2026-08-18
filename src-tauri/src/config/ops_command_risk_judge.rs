@@ -39,6 +39,15 @@ pub struct OpsRiskVerdict {
     pub impact: String,
 }
 
+/// 历史命令与判定结果（供风险判定模型结合上下文判断，最多 10 条）
+#[derive(Debug, Clone)]
+pub struct OpsRiskHistoryItem {
+    /// 历史命令原文
+    pub command: String,
+    /// 历史判定结果（safe / low / medium / high / critical）
+    pub risk: String,
+}
+
 const JUDGE_PROMPT: &str = r#"你是服务器运维命令风险审查员。对下面这条将在 Linux 服务器上执行的 shell 命令做风险分级，并给出命令解释与影响说明。
 
 风险等级（五选一）：
@@ -48,7 +57,7 @@ const JUDGE_PROMPT: &str = r#"你是服务器运维命令风险审查员。对�
 - low：可回滚的轻微变更（创建普通文件、启动服务、读取并写日志）
 - safe：纯只读（查询、诊断、状态采集）
 
-命令：
+{history_section}命令：
 {command}
 
 严格按以下格式只输出一行（不要输出任何其他内容）：
@@ -57,6 +66,37 @@ const JUDGE_PROMPT: &str = r#"你是服务器运维命令风险审查员。对�
 示例：
 high|删除 /var/log 下 30 天前的归档日志以释放磁盘空间|删除后不可恢复，误删可能影响审计追溯
 safe|查看各分区磁盘使用率并列出 /var 下占用最大的 5 个目录|仅读取，不修改任何文件"#;
+
+/// 组装历史命令上下文段落（无历史时返回空串）
+fn build_history_section(history: &[OpsRiskHistoryItem]) -> String {
+    if history.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from(
+        "该服务器近期已执行并判定的历史命令（当前命令可能是执行其中写入的脚本，请结合历史判断其真实风险）：\n",
+    );
+    for (i, h) in history.iter().enumerate() {
+        s.push_str(&format!("{}. [{}] {}\n", i + 1, h.risk, h.command));
+    }
+    s.push('\n');
+    s
+}
+
+/// 判定缓存键：命令 + 历史命令与判定结果（历史变化时结果可能不同，须参与缓存）
+fn build_cache_key(command: &str, history: &[OpsRiskHistoryItem]) -> String {
+    if history.is_empty() {
+        return command.to_string();
+    }
+    let mut key = String::with_capacity(command.len() + history.len() * 32);
+    key.push_str(command);
+    for h in history {
+        key.push('\u{1}');
+        key.push_str(&h.command);
+        key.push('\u{1}');
+        key.push_str(&h.risk);
+    }
+    key
+}
 
 /// 命令文本截断摘要（回退时充当命令解释）
 fn command_summary(command: &str) -> String {
@@ -190,13 +230,20 @@ impl OpsCommandRiskJudge {
         builder.build()
     }
 
-    /// 判定单条命令：缓存 → 模型判定 → 解析失败回退保守默认
-    pub async fn judge(&self, command: &str, intent: &str) -> OpsRiskVerdict {
-        if let Some(v) = self.cache.lock().unwrap().get(command) {
+    /// 判定单条命令：缓存 → 模型判定 → 解析失败回退保守默认。
+    /// `history` 为该服务器近期的历史命令与判定结果（可为空），随当前命令一并提供给模型参考。
+    pub async fn judge(
+        &self,
+        command: &str,
+        intent: &str,
+        history: &[OpsRiskHistoryItem],
+    ) -> OpsRiskVerdict {
+        let cache_key = build_cache_key(command, history);
+        if let Some(v) = self.cache.lock().unwrap().get(&cache_key) {
             return v.clone();
         }
 
-        let verdict = match self.ask_model(command).await {
+        let verdict = match self.ask_model(command, history).await {
             Ok(answer) => parse_verdict(&answer).unwrap_or_else(|| {
                 tracing::warn!(answer = %answer, "[ops] 风险判定模型输出解析失败，回退保守默认");
                 fallback_verdict(command, intent)
@@ -211,14 +258,17 @@ impl OpsCommandRiskJudge {
         if cache.len() >= CACHE_CAPACITY {
             cache.clear();
         }
-        cache.insert(command.to_string(), verdict.clone());
+        cache.insert(cache_key, verdict.clone());
         verdict
     }
 
-    async fn ask_model(&self, command: &str) -> Result<String, String> {
+    async fn ask_model(&self, command: &str, history: &[OpsRiskHistoryItem]) -> Result<String, String> {
         use crab_chatmodel::ChatAiModel;
+        let prompt = JUDGE_PROMPT
+            .replace("{history_section}", &build_history_section(history))
+            .replace("{command}", command);
         let mut ctx = ChatContextManager::new();
-        ctx.add_user_message(&JUDGE_PROMPT.replace("{command}", command));
+        ctx.add_user_message(&prompt);
         let instance = Self::build_instance(&self.config, ctx, self.chat_log_dir.as_deref())?;
         let answer = match instance {
             ChatModelInstance::OpenAi(m) => m.send_to_ai("ops-command-risk-judge").await,
@@ -316,6 +366,42 @@ mod tests {
     #[test]
     fn command_summary_flattens_newlines() {
         assert_eq!(command_summary("a\nb"), "a ; b");
+    }
+
+    // ─── 历史命令上下文 ──────────────────────────────────────
+
+    #[test]
+    fn history_section_empty_when_no_history() {
+        assert_eq!(build_history_section(&[]), "");
+    }
+
+    #[test]
+    fn history_section_lists_commands_with_risk() {
+        let history = vec![
+            OpsRiskHistoryItem {
+                command: "cat > /tmp/x.sh <<'EOF'\nrm -rf /data\nEOF".to_string(),
+                risk: "high".to_string(),
+            },
+            OpsRiskHistoryItem {
+                command: "df -h".to_string(),
+                risk: "safe".to_string(),
+            },
+        ];
+        let s = build_history_section(&history);
+        assert!(s.contains("1. [high] cat > /tmp/x.sh <<'EOF'"), "{}", s);
+        assert!(s.contains("2. [safe] df -h"), "{}", s);
+    }
+
+    #[test]
+    fn cache_key_changes_with_history() {
+        let item = OpsRiskHistoryItem {
+            command: "cat > /tmp/x.sh".to_string(),
+            risk: "high".to_string(),
+        };
+        assert_ne!(
+            build_cache_key("bash /tmp/x.sh", &[]),
+            build_cache_key("bash /tmp/x.sh", std::slice::from_ref(&item))
+        );
     }
 
     // ─── 确认执行等级阈值 ────────────────────────────────────

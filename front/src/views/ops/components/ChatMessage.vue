@@ -22,10 +22,35 @@ import SubAgentCard from './SubAgentCard.vue'
 import RunCommandCard from './RunCommandCard.vue'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
 import type { ChatMessage, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
+import { hasProcessContent, isMessageAnswering, hasPinnedCards as msgHasPinnedCards, isPinnedPermission, isPinnedAskUser, isPinnedScriptConfirm } from '../stores/chat/types'
 
 const props = defineProps<{
   message: ChatMessage
   serverName?: string
+  /**
+   * 回合级"执行过程"折叠状态（一个回答共享同一个折叠：true=展开）。
+   * 未提供时退化为本消息独立折叠。
+   */
+  processOpen?: boolean
+  /** 是否渲染"执行过程"折叠头部（每个回答仅一条消息渲染，其余只渲染过程内容） */
+  processHeader?: boolean
+  /** 回合是否正在回答中（驱动头部 spinner 与折叠保护） */
+  turnAnswering?: boolean
+  /** 是否显示消息头（sender/服务器/时间）。回合内连续消息不重复显示头部，只显示第一个 */
+  showMeta?: boolean
+  /**
+   * 是否仅作为过程内容（不显示独立气泡，文本内容放入执行过程折叠区内）。
+   * 用于回合内的中间文本消息（非最终回答）：即使同条消息挂有工具调用/思考，
+   * 其文本也收纳进折叠区，仅保留最终回答在外面。
+   */
+  processOnly?: boolean
+  /**
+   * 回合折叠框的 DOM id（由父级按回合生成）。折叠头消息把它标在自己的过程体上，
+   * 回合内其余消息的过程内容 Teleport 进去，视觉上被同一个"执行过程"框包住。
+   */
+  foldId?: string
+  /** 回合内是否存在固定卡（任一消息有待确认/待回答卡片）：折叠时折叠框保持显示以露出固定卡 */
+  turnPinned?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -33,9 +58,13 @@ const emit = defineEmits<{
   cancel: [messageId: string, reason?: string]
   answerAskUser: [messageId: string, toolCallId: string, answer: string]
   confirmTool: [messageId: string, toolCallId: string, confirmed: boolean, cancelReason?: string]
+  /** 切换回合级"执行过程"折叠（由父级管理共享状态） */
+  toggleProcess: []
 }>()
 
 const isUser = computed(() => props.message.role === 'user')
+/** 回合内的连续消息（非首条）：隐藏头像与消息头，作为同一次回答的连续内容 */
+const isContinuation = computed(() => props.showMeta === false)
 const risk = computed(() => (props.message.command ? riskMeta[props.message.command.risk] : null))
 const result = computed(() => props.message.result)
 
@@ -49,13 +78,93 @@ const scriptToolCalls = computed(
 )
 
 // 待确认：pending 且未确认、无结果（blocked/cancelled 均已填 result，只显示徽标）
-const awaitingConfirm = computed(
+const commandAwaitingConfirm = computed(
     () =>
         !!props.message.command?.messageId &&
     !!props.message.pending &&
     !props.message.confirmed &&
     !props.message.result
 )
+
+// ---- 智能体回答过程区（可折叠：思考/子智能体/命令/工具/结果等；最终回答在折叠区外始终可见） ----
+
+/** 是否有可折叠的执行过程内容（思考/子智能体/命令/工具/结果/中间文本等） */
+const hasProcess = computed(() => !isUser.value && (hasProcessContent(props.message) || props.processOnly))
+
+/**
+ * 是否正处于回答进行中（回合级优先）：文本/思考流式输出、子智能体运行、工具真正执行。
+ * 等待用户操作（脚本执行确认 / askUser 提问）视为暂停，不算进行中，
+ * 此时过程区折叠、确认/提问卡固定显示在外面。
+ */
+const isAnswering = computed(
+    () => props.turnAnswering ?? isMessageAnswering(props.message)
+)
+
+/** 过程区展开状态：初始展开，回答完成后自动折叠；用户可手动切换 */
+const processExpanded = ref(isAnswering.value)
+watch(isAnswering, (v) => {
+    if (v) processExpanded.value = true
+    else processExpanded.value = false
+})
+// 回合级折叠状态由父级（ChatPage）共享管理；未提供时退化为本消息独立折叠
+const processOpen = computed(() => props.processOpen ?? (isAnswering.value || processExpanded.value))
+/** 是否渲染"执行过程"折叠头部（每个回答仅一条消息渲染，其余只渲染过程内容） */
+const showProcessHeader = computed(() => props.processHeader ?? true)
+function toggleProcess() {
+    // 回答进行中不允许折叠，避免内容抖动
+    if (isAnswering.value) return
+    if (props.processOpen === undefined) {
+        // 独立折叠：直接切换本地状态
+        processExpanded.value = !processExpanded.value
+    } else {
+        // 回合级折叠：交由父级切换共享状态
+        emit('toggleProcess')
+    }
+}
+
+/** 是否有固定卡（脚本执行确认 / askUser 提问 / 工具权限确认）需要显示在折叠区外 */
+const hasPinnedCards = computed(() => msgHasPinnedCards(props.message))
+
+/**
+ * 过程内容是否 Teleport 进回合折叠框：非折叠头消息且父级提供了 foldId。
+ * 过程体的渲染、折叠状态由折叠头消息统一管理，视觉上被同一个"执行过程"框包住。
+ */
+const usesFoldTeleport = computed(
+    () => !!props.foldId && !showProcessHeader.value && hasProcess.value
+)
+
+/** 过程体可见性：展开时显示；折叠时仅当存在固定卡（本消息，或回合内其他消息经 Teleport 挂载进来）时保持显示 */
+const bodyVisible = computed(
+    () =>
+        processOpen.value ||
+        hasPinnedCards.value ||
+        !!(showProcessHeader.value && props.turnPinned)
+)
+
+/**
+ * 整行是否为空：回合内被折叠完全收纳的续行消息（无折叠头、过程区与气泡均不可见）。
+ * 此类行占位会留下大段空白，整行隐藏；过程内容已 Teleport 进折叠框的消息恒为空行。
+ */
+const isRowEmpty = computed(
+    () =>
+        !isUser.value &&
+        !showProcessHeader.value &&
+        (props.processOnly || !props.message.content) &&
+        (usesFoldTeleport.value || (!processOpen.value && !hasPinnedCards.value))
+)
+
+/** 过程区头部摘要（思考/子智能体/工具/命令/结果/中间文本） */
+const processSummary = computed(() => {
+    const parts: string[] = []
+    if (props.message.reasoning) parts.push('思考')
+    if (props.message.subAgent) parts.push('子智能体')
+    const n = props.message.toolCalls?.length ?? 0
+    if (n) parts.push(`工具 ${n}`)
+    if (props.message.command) parts.push('命令')
+    if (props.message.result) parts.push('结果')
+    if (props.processOnly && props.message.content) parts.unshift('过程文本')
+    return parts.join(' · ')
+})
 
 // messageId 由 RunCommandCard（脚本工具确认卡）透传；独立命令卡无参时取 message.command
 function onConfirm(messageId?: string) {
@@ -325,7 +434,7 @@ async function onRejectTool(tool: ToolCallInfo) {
 </script>
 
 <template>
-  <div class="ops-animate-floatIn msg-row" :class="{ 'msg-row--user': isUser }">
+  <div class="ops-animate-floatIn msg-row" :class="{ 'msg-row--user': isUser, 'msg-row--cont': isContinuation, 'msg-row--empty': isRowEmpty }">
     <!-- 头像 -->
     <div class="avatar" :class="isUser ? 'avatar--user' : 'avatar--agent'">
       <component :is="isUser ? User : Bot" :size="15" :stroke-width="1.75" />
@@ -341,84 +450,94 @@ async function onRejectTool(tool: ToolCallInfo) {
         <span class="ops-mono-tag ops-text-faint">{{ formatTime(message.ts) }}</span>
       </div>
 
-      <!-- 思考过程（AGUI REASONING_* 事件聚合，可折叠） -->
-      <div v-if="showReasoning" class="reasoning-card" :class="{ 'reasoning-card--streaming': message.reasoningStreaming }">
-        <button class="reasoning-head" type="button" @click="toggleReasoning">
+      <!-- ===== 智能体回答过程区（可折叠：思考/子智能体/命令/工具/结果等；最终回答在折叠区外始终可见） =====
+           初始展开，回答完成后自动折叠；折叠后仅保留固定卡（脚本执行确认 / askUser 提问）显示在外面。
+           一个回答（回合）内的所有消息共享同一个折叠状态，仅一条消息渲染"执行过程"折叠头部。 -->
+      <div
+        v-if="!isUser && hasProcess"
+        class="process-collapse"
+        :class="{
+          'process-collapse--collapsed': !processOpen,
+          'process-collapse--bare': !showProcessHeader,
+        }"
+      >
+        <button v-if="showProcessHeader" class="process-head" type="button" @click="toggleProcess">
           <component
-            :is="reasoningOpen ? ChevronDown : ChevronRight"
+            :is="processOpen ? ChevronDown : ChevronRight"
             :size="12"
-            class="reasoning-chev"
+            class="process-chev"
           />
-          <Brain :size="12" class="ops-tone-info" />
-          <span class="ops-mono-tag reasoning-label">思考过程</span>
-          <Loader2
-            v-if="message.reasoningStreaming"
-            :size="11"
-            class="ops-animate-spin reasoning-spin"
-          />
+          <Wrench :size="12" class="ops-tone-accent" />
+          <span class="ops-mono process-label">执行过程</span>
+          <span v-if="processSummary" class="ops-mono-tag ops-text-faint process-summary">
+            {{ processSummary }}
+          </span>
+          <Loader2 v-if="isAnswering" :size="11" class="ops-animate-spin process-spin" />
+          <span v-if="!isAnswering" class="ops-mono-tag process-toggle-hint">
+            {{ processOpen ? '折叠' : '展开' }}
+          </span>
         </button>
-        <div v-if="reasoningOpen" ref="reasoningBodyEl" class="reasoning-body">
-          <MarkdownContent
-            :markdown="message.reasoning ?? ''"
-            :animate="!!message.reasoningStreaming"
-          />
-        </div>
-      </div>
 
-      <!-- 文本内容（助手消息按 Markdown 流式渲染，用户消息纯文本） -->
-      <div class="bubble-wrap" :class="isUser ? 'bubble-wrap--user' : 'bubble-wrap--agent'">
+        <!-- 过程体：非折叠头消息 Teleport 进回合折叠框（foldId 指向头部消息的过程体），
+             视觉上被同一个"执行过程"框包住，折叠/展开由头部消息统一管理；
+             折叠头消息与无 foldId 的兜底场景下 Teleport disabled，原地渲染 -->
+        <Teleport :to="`#${foldId}`" :disabled="!usesFoldTeleport">
         <div
-          v-if="message.content || isUser"
-          class="bubble"
-          :class="isUser ? 'bubble--user' : 'bubble--agent'"
+          v-show="usesFoldTeleport || bodyVisible"
+          :id="showProcessHeader ? foldId : undefined"
+          class="process-body"
+          :class="{ 'process-body--nested': usesFoldTeleport }"
         >
-          <MarkdownContent
-            v-if="!isUser"
-            :markdown="message.content"
-            :animate="!!message.streaming"
-          />
-          <template v-else>{{ message.content }}</template>
-        </div>
-        <button
-          v-if="message.content"
-          class="copy-btn bubble-copy-btn"
-          type="button"
-          :title="copiedContent ? '已复制' : '复制原文'"
-          :aria-label="copiedContent ? '已复制' : '复制原文'"
-          @click="copyContent"
-        >
-          <component :is="copiedContent ? Check : Copy" :size="11" />
-        </button>
-      </div>
-
-      <!-- 用户消息附件（图片/文件） -->
-      <div v-if="isUser && message.attachments?.length" class="attachments">
-        <template v-for="(att, idx) in message.attachments" :key="idx">
-          <img
-            v-if="att.isImage && att.url"
-            :src="att.url"
-            class="attachment-image"
-            :alt="att.name"
-            loading="lazy"
-          />
-          <div v-else class="attachment-file">
-            <FileText :size="14" class="attachment-file-icon" />
-            <span class="ops-mono attachment-file-name" :title="att.name">{{ att.name }}</span>
+          <!-- 思考过程（AGUI REASONING_* 事件聚合，可折叠） -->
+          <div
+            v-if="showReasoning"
+            class="reasoning-card process-item"
+            :class="{ 'reasoning-card--streaming': message.reasoningStreaming }"
+          >
+            <button class="reasoning-head" type="button" @click="toggleReasoning">
+              <component
+                :is="reasoningOpen ? ChevronDown : ChevronRight"
+                :size="12"
+                class="reasoning-chev"
+              />
+              <Brain :size="12" class="ops-tone-info" />
+              <span class="ops-mono-tag reasoning-label">思考过程</span>
+              <Loader2
+                v-if="message.reasoningStreaming"
+                :size="11"
+                class="ops-animate-spin reasoning-spin"
+              />
+            </button>
+            <div v-if="reasoningOpen" ref="reasoningBodyEl" class="reasoning-body">
+              <MarkdownContent
+                :markdown="message.reasoning ?? ''"
+                :animate="!!message.reasoningStreaming"
+              />
+            </div>
           </div>
-        </template>
-      </div>
 
-      <!-- 子智能体执行卡片（思考/执行/执行结果/最终回答按序展示，支持多级委派嵌套） -->
-      <SubAgentCard v-if="message.subAgent" :execution="message.subAgent" />
+          <!-- 中间过程文本（ReAct 循环中的 AI 生成文本，非最终回答，收纳进折叠区，排在思考之后） -->
+          <div
+            v-if="processOnly && message.content"
+            class="process-text process-item"
+          >
+            <MarkdownContent :markdown="message.content" :animate="!!message.streaming" />
+          </div>
 
-      <!-- 工具调用卡 + 命令审查卡（合并展示，防止内容重复） -->
-      <div v-if="message.toolCalls?.length || message.command" class="tool-calls">
-        <!-- 命令卡片（以工具卡片形式展示，与工具执行卡片合并；脚本工具卡已并入 RunCommandCard 时不重复渲染） -->
-        <div
-          v-if="message.command && !scriptToolCalls"
-          class="tool-card"
-          :class="{ 'tool-card--running': awaitingConfirm }"
-        >
+          <!-- 子智能体执行卡片（思考/执行/执行结果/最终回答按序展示，支持多级委派嵌套） -->
+          <div v-if="message.subAgent" class="process-item">
+            <SubAgentCard :execution="message.subAgent" />
+          </div>
+
+      <!-- 命令卡片（以工具卡片形式展示，与工具执行卡片合并；脚本工具卡已并入 RunCommandCard 时不重复渲染；待确认时固定显示在折叠区外） -->
+      <div
+        v-if="message.command && !scriptToolCalls"
+        class="tool-card process-item"
+        :class="{
+          'tool-card--running': commandAwaitingConfirm,
+          'process-item--pinned': commandAwaitingConfirm,
+        }"
+      >
           <button class="tool-head" type="button" @click="toggleCommand">
             <component
               :is="commandExpanded ? ChevronDown : ChevronRight"
@@ -470,7 +589,7 @@ async function onRejectTool(tool: ToolCallInfo) {
             <!-- 确认/取消 + 复制 -->
             <div class="tool-section">
               <div class="tool-section-head" style="justify-content:flex-end;gap:8px">
-                <template v-if="awaitingConfirm">
+                <template v-if="commandAwaitingConfirm">
                   <button class="confirm-btn" @click="() => onConfirm()">确认执行</button>
                   <button class="cancel-btn" @click="() => onCancel()">取消</button>
                 </template>
@@ -482,13 +601,16 @@ async function onRejectTool(tool: ToolCallInfo) {
             </div>
           </div>
         </div>
-        <!-- 工具调用卡片 -->
+        <!-- 工具调用卡片（待用户操作的确认/askUser 卡固定显示在折叠区外，其余在折叠区内） -->
         <template v-for="(tool, idx) in message.toolCalls" :key="tool.id">
-        <!-- 工具权限确认卡片：待确认展示参数+确认/拒绝；已拒绝展示原因；已确认未提交展示"等待同批"；已确认已提交回落到工具执行卡片 -->
+        <!-- 工具权限确认卡片：待确认展示参数+确认/拒绝；已拒绝展示原因；已确认未提交展示"等待同批"；已确认已提交回落到工具执行卡片；待确认/等待同批时固定显示在折叠区外 -->
         <div
           v-if="tool.permission && (tool.permission.decision !== 'confirmed' || !tool.permission.submitted)"
-          class="tool-card ask-card"
-          :class="{ 'tool-card--running': tool.permission.decision !== 'cancelled' }"
+          class="tool-card ask-card process-item"
+          :class="{
+            'tool-card--running': tool.permission.decision !== 'cancelled',
+            'process-item--pinned': isPinnedPermission(tool),
+          }"
         >
           <div class="tool-head ask-head">
             <ShieldCheck :size="12" class="ops-tone-accent" />
@@ -563,11 +685,14 @@ async function onRejectTool(tool: ToolCallInfo) {
             </div>
           </div>
         </div>
-        <!-- askUser 提问卡片：未答展示选项+输入+提交，已答展示只读回显 -->
+        <!-- askUser 提问卡片：未答展示选项+输入+提交，已答展示只读回显；未回答时固定显示在折叠区外 -->
         <div
           v-else-if="tool.askUser"
-          class="tool-card ask-card"
-          :class="{ 'tool-card--running': !tool.askUser.answered }"
+          class="tool-card ask-card process-item"
+          :class="{
+            'tool-card--running': !tool.askUser.answered,
+            'process-item--pinned': isPinnedAskUser(tool),
+          }"
         >
           <div class="tool-head ask-head">
             <HelpCircle :size="12" class="ops-tone-accent" />
@@ -625,17 +750,22 @@ async function onRejectTool(tool: ToolCallInfo) {
             </div>
           </div>
         </div>
-        <!-- runCommand / execCommand 专用执行卡片（合并确认卡：确认信息挂在工具条目上，待确认/风险说明/确认与取消按钮；风险标签/控制台输出/后台轮询与停止） -->
-        <RunCommandCard
+        <!-- runCommand / execCommand 专用执行卡片（合并确认卡：确认信息挂在工具条目上，待确认/风险说明/确认与取消按钮；风险标签/控制台输出/后台轮询与停止；待确认时固定显示在折叠区外） -->
+        <div
           v-else-if="tool.name === 'runCommand' || tool.name === 'execCommand'"
-          :tool="tool"
-          @confirm="onConfirm"
-          @cancel="onCancel"
-        />
+          class="process-item"
+          :class="{ 'process-item--pinned': isPinnedScriptConfirm(tool) }"
+        >
+          <RunCommandCard
+            :tool="tool"
+            @confirm="onConfirm"
+            @cancel="onCancel"
+          />
+        </div>
         <!-- 通用工具调用卡片 -->
         <div
           v-else
-          class="tool-card"
+          class="tool-card process-item"
           :class="`tool-card--${tool.status}`"
         >
           <button class="tool-head" type="button" @click="toggleTool(idx)">
@@ -692,27 +822,77 @@ async function onRejectTool(tool: ToolCallInfo) {
           </div>
         </div>
         </template>
-      </div>
 
-      <!-- 执行结果（脚本工具卡的确认流结果已由 RunCommandCard 展示，不重复渲染） -->
-      <div v-if="result && !scriptToolCalls" class="result-card">
-        <div class="result-head">
-          <div class="result-head-left">
-            <span class="ops-dot" :class="[`ops-dot--${execMeta[result.status].tone}`, { 'ops-animate-breathe': result.status === 'pending' }]" />
-            <span class="ops-mono-tag" :class="`ops-tone-${execMeta[result.status].tone}`">{{ execMeta[result.status].label }}</span>
+          <!-- 执行结果（脚本工具卡的确认流结果已由 RunCommandCard 展示，不重复渲染） -->
+          <div v-if="result && !scriptToolCalls" class="result-card process-item">
+            <div class="result-head">
+              <div class="result-head-left">
+                <span class="ops-dot" :class="[`ops-dot--${execMeta[result.status].tone}`, { 'ops-animate-breathe': result.status === 'pending' }]" />
+                <span class="ops-mono-tag" :class="`ops-tone-${execMeta[result.status].tone}`">{{ execMeta[result.status].label }}</span>
+              </div>
+              <div class="ops-mono result-meta">
+                <span v-if="result.exitCode !== undefined">exit {{ result.exitCode }}</span>
+                <span v-if="result.duration !== undefined">{{ result.duration }}ms</span>
+              </div>
+            </div>
+            <pre class="ops-mono result-output">{{ result.output }}</pre>
           </div>
-          <div class="ops-mono result-meta">
-            <span v-if="result.exitCode !== undefined">exit {{ result.exitCode }}</span>
-            <span v-if="result.duration !== undefined">{{ result.duration }}ms</span>
+
+          <!-- 执行中（已确认，等待执行结果；脚本工具卡的状态已由 RunCommandCard 展示） -->
+          <div v-if="message.pending && message.confirmed && !scriptToolCalls" class="pending-line process-item">
+            <Loader2 :size="13" class="ops-animate-spin" />
+            正在执行命令…
           </div>
         </div>
-        <pre class="ops-mono result-output">{{ result.output }}</pre>
+        </Teleport>
       </div>
 
-      <!-- 执行中（已确认，等待执行结果；脚本工具卡的状态已由 RunCommandCard 展示） -->
-      <div v-if="message.pending && message.confirmed && !scriptToolCalls" class="pending-line">
-        <Loader2 :size="13" class="ops-animate-spin" />
-        正在执行命令…
+      <!-- 文本内容（助手消息按 Markdown 流式渲染，用户消息纯文本）——最终回答始终在折叠区外；
+           processOnly 的中间文本已收纳进执行过程区，此处不重复显示 -->
+      <div
+        v-if="!processOnly"
+        class="bubble-wrap"
+        :class="isUser ? 'bubble-wrap--user' : 'bubble-wrap--agent'"
+      >
+        <div
+          v-if="message.content || isUser"
+          class="bubble"
+          :class="isUser ? 'bubble--user' : 'bubble--agent'"
+        >
+          <MarkdownContent
+            v-if="!isUser"
+            :markdown="message.content"
+            :animate="!!message.streaming"
+          />
+          <template v-else>{{ message.content }}</template>
+        </div>
+        <button
+          v-if="message.content"
+          class="copy-btn bubble-copy-btn"
+          type="button"
+          :title="copiedContent ? '已复制' : '复制原文'"
+          :aria-label="copiedContent ? '已复制' : '复制原文'"
+          @click="copyContent"
+        >
+          <component :is="copiedContent ? Check : Copy" :size="11" />
+        </button>
+      </div>
+
+      <!-- 用户消息附件（图片/文件） -->
+      <div v-if="isUser && message.attachments?.length" class="attachments">
+        <template v-for="(att, idx) in message.attachments" :key="idx">
+          <img
+            v-if="att.isImage && att.url"
+            :src="att.url"
+            class="attachment-image"
+            :alt="att.name"
+            loading="lazy"
+          />
+          <div v-else class="attachment-file">
+            <FileText :size="14" class="attachment-file-icon" />
+            <span class="ops-mono attachment-file-name" :title="att.name">{{ att.name }}</span>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -725,6 +905,22 @@ async function onRejectTool(tool: ToolCallInfo) {
 
   &--user {
     flex-direction: row-reverse;
+  }
+
+  // 回合内连续消息（同一次回答的后续部分）：隐藏头像与消息头，内容保持对齐
+  &--cont {
+    .avatar {
+      visibility: hidden;
+    }
+
+    .msg-meta {
+      display: none;
+    }
+  }
+
+  // 回合内被折叠完全收纳的续行消息：整行隐藏，避免留下空白占位
+  &--empty {
+    display: none;
   }
 }
 
@@ -937,11 +1133,133 @@ async function onRejectTool(tool: ToolCallInfo) {
   color: var(--app-text-tertiary);
 }
 
-.tool-calls {
-  margin-top: 8px;
+// 智能体回答过程区（可折叠：思考/子智能体/命令/工具/结果等；最终回答在折叠区外始终可见）
+.process-collapse {
+  margin-bottom: 8px;
+  overflow: hidden;
+  border-radius: var(--app-radius-sm);
+  border: 1px solid var(--app-line-dark);
+  border-left: 3px solid rgba(var(--app-accent-rgb), 0.5);
+  background: var(--app-white);
+}
+
+/* 展开时放开 overflow 裁剪，让折叠头的 sticky 锚定生效（折叠态内容被隐藏，无需 sticky） */
+.process-collapse:not(.process-collapse--collapsed):not(.process-collapse--bare) {
+  overflow: visible;
+}
+
+/* 非折叠头部消息（回合内其余过程内容）：去掉外框，仅保留内容卡片 */
+.process-collapse--bare {
+  margin-bottom: 0;
+  border: none;
+  border-left: none;
+  border-radius: 0;
+  background: transparent;
+
+  .process-body {
+    border-top: none;
+    padding: 0 0 8px;
+  }
+}
+
+.process-head {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: var(--app-bg-muted);
+  padding: 7px 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.2s;
+  /* 锚定在消息流滚动容器顶部：过程内容再长也能随时点"折叠"，不用滚回顶部 */
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  /* 展开时容器 overflow 放开，头部自身补回上缘圆角，避免背景戳出边框 */
+  border-radius: calc(var(--app-radius-sm) - 1px) calc(var(--app-radius-sm) - 1px) 0 0;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
+}
+
+/* 折叠时头部是折叠框唯一可见部分，补全四角圆角 */
+.process-collapse--collapsed .process-head {
+  border-radius: calc(var(--app-radius-sm) - 1px);
+}
+
+/* 展开时头部（可吸附在滚动顶部）加一点投影，与下方滚过的过程内容分层 */
+.process-collapse:not(.process-collapse--collapsed) .process-head {
+  box-shadow: 0 2px 6px rgb(0 0 0 / 6%);
+}
+
+.process-chev {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+}
+
+.process-label {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-accent);
+}
+
+.process-summary {
+  font-size: 12px;
+}
+
+.process-spin {
+  flex-shrink: 0;
+  color: var(--app-accent);
+}
+
+.process-toggle-hint {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+}
+
+.process-body {
+  border-top: 1px solid var(--app-line);
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+
+  // 折叠区内各卡片自身的上下 margin 让位于 flex gap
+  .reasoning-card,
+  .result-card,
+  .pending-line {
+    margin: 0;
+  }
+}
+
+/* Teleport 进回合折叠框的过程体：不产生自身盒模型，内容直接融入宿主 process-body 的 flex 布局 */
+.process-body--nested {
+  display: contents;
+}
+
+/* 中间过程文本：字体稍小字号、次要色，与工具调用卡片等过程内容风格一致 */
+.process-text {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--app-text-secondary);
+
+  :deep(p) {
+    margin: 0 0 6px;
+  }
+
+  :deep(p:last-child) {
+    margin-bottom: 0;
+  }
+}
+
+/* 折叠时隐藏执行过程中的常规内容，仅固定卡（脚本执行确认 / askUser 提问）留在外面可见 */
+.process-collapse--collapsed .process-item:not(.process-item--pinned) {
+  display: none;
 }
 
 .tool-card {

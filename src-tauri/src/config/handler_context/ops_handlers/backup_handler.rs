@@ -110,8 +110,8 @@ impl TauriOpsBackupHandler {
     }
 
     /// 恢复操作的风险裁定（explanation 优先取 intent）
-    fn restore_verdict(&self, remote_cmd: &str, intent: &str) -> OpsRiskVerdict {
-        let judged = self.deps.judge_risk(remote_cmd, intent);
+    fn restore_verdict(&self, server_id: &str, remote_cmd: &str, intent: &str) -> OpsRiskVerdict {
+        let judged = self.deps.judge_risk(&[server_id.to_string()], remote_cmd, intent);
         OpsRiskVerdict {
             level: judged.level.clone(),
             explanation: if intent.is_empty() {
@@ -133,7 +133,7 @@ impl TauriOpsBackupHandler {
         intent: &str,
     ) -> Result<(), String> {
         let (po, remote_cmd, tool_command) = self.prepare_restore(file_uuid, version)?;
-        let verdict = self.restore_verdict(&remote_cmd, intent);
+        let verdict = self.restore_verdict(&po.id, &remote_cmd, intent);
         exec_remote_and_audit(
             &self.deps,
             &po,
@@ -213,7 +213,7 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
         let (po, remote_cmd, tool_command) = self.prepare_restore(file_uuid, version)?;
         // 绑定校验：恢复目标服务器必须在当前 quest 绑定的白名单内
         self.deps.authorize_server_id(&po.id)?;
-        let verdict = self.restore_verdict(&remote_cmd, intent);
+        let verdict = self.restore_verdict(&po.id, &remote_cmd, intent);
         // 风险判定 + 确认流（根据配置阈值决定是否需要确认）-> SSH 写回 + 审计
         confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "restoreRemoteBackup")
     }

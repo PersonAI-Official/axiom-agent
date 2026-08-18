@@ -119,12 +119,15 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             break
         case 'TEXT_MESSAGE_START': {
             const messageId = strVal(p.messageId) || uid()
-            // 合并纯思考占位：与 live 路径 onAguiEvent 语义一致
+            // 合并纯思考占位：与 live 路径 onAguiEvent 语义一致。
+            // 注意用 reasoning 属性是否存在判断（占位创建时为 ''）：持久化事件序中
+            // REASONING_END 晚于 TEXT_MESSAGE_END，此时思考内容尚未填入，真值判断会漏合并，
+            // 导致同一 messageId 拆成两条消息（重复 id，且一个回答出现多个"执行过程"区域）
             const last = messages[messages.length - 1]
             if (
                 last &&
                 last.role === 'agent' &&
-                last.reasoning &&
+                last.reasoning !== undefined &&
                 !last.content &&
                 !last.toolCalls?.length
             ) {
@@ -164,10 +167,11 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
                 existTool.status = 'success'
                 break
             }
-            // 复用最近一条 agent 消息作为宿主（同 ensureToolHostMessage 语义）
+            // 始终复用最近一条 agent 消息作为宿主（同 ensureToolHostMessage 语义），
+            // 确保思考、工具调用、中间文本汇聚为同一条消息，避免一个回答出现多个"执行过程"区域
             const last = messages[messages.length - 1]
             let host: ChatMessage
-            if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content || last.command)) {
+            if (last && last.role === 'agent') {
                 host = last
             } else {
                 host = { id: uid(), role: 'agent', content: '', ts: tsOf(p) }
@@ -237,9 +241,9 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
                 let host = toolHostById.get(toolCallId)
                 let tool = host?.toolCalls?.find((t) => t.id === toolCallId)
                 if (!tool) {
-                    // 复用最近一条 agent 消息作为宿主（同 TOOL_CALL_START 语义）
+                    // 始终复用最近一条 agent 消息作为宿主（同 ensureToolHostMessage 语义）
                     const last = messages[messages.length - 1]
-                    if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content || last.command)) {
+                    if (last && last.role === 'agent') {
                         host = last
                     } else {
                         host = { id: uid(), role: 'agent', content: '', ts: tsOf(p) }

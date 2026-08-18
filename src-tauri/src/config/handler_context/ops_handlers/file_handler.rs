@@ -83,7 +83,7 @@ impl TauriOpsFileHandler {
             content.as_bytes(),
         );
         let remote_cmd = format!("echo '{}' | base64 -d > \"{}\"", b64, path);
-        let judged = self.deps.judge_risk(&remote_cmd, intent);
+        let judged = self.deps.judge_risk(&[server_id.to_string()], &remote_cmd, intent);
         let verdict = OpsRiskVerdict {
             level: judged.level.clone(),
             explanation: if intent.is_empty() {
@@ -330,7 +330,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
 
         // 3. 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）
         let remote_cmd = format!("rm -f -- \"{}\"", path);
-        let judged = self.deps.judge_risk(&remote_cmd, intent);
+        let judged = self.deps.judge_risk(&[server_id.to_string()], &remote_cmd, intent);
         let verdict = OpsRiskVerdict {
             level: judged.level.clone(),
             explanation: if intent.is_empty() {

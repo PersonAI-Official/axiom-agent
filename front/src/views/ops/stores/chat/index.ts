@@ -104,6 +104,9 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     /** 已加载历史消息的会话 ID（避免重复回放覆盖进行中的实时消息） */
     const loadedSessions = new Set<string>()
 
+    /** AGUI 事件幂等去重集合：key = `${sessionId}:${type}:${id}` */
+    const seenEvents = new Set<string>()
+
     /** 最近一次 send 的会话：ops_command_* 事件不带 sessionId，新卡片路由到它 */
     let activeSessionId = ''
 
@@ -182,8 +185,16 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     function ensureTextMessage(session: ChatSession, messageId: string): ChatMessage {
         let msg = session.messages.find((m) => m.id === messageId)
         if (!msg) {
-            msg = { id: messageId, role: 'agent', content: '', ts: Date.now() }
-            session.messages.push(msg)
+            // 复用最后一条空内容的 agent 消息（由 TOOL_CALL_START / REASONING_START 等提前创建的占位），
+            // 避免工具卡片和文本内容被拆成两条独立消息导致重复显示。
+            const last = session.messages[session.messages.length - 1]
+            if (last && last.role === 'agent' && !last.content) {
+                last.id = messageId
+                msg = last
+            } else {
+                msg = { id: messageId, role: 'agent', content: '', ts: Date.now() }
+                session.messages.push(msg)
+            }
         }
         lastTextMsgId.set(session.id, messageId)
         session.updatedAt = Date.now()
@@ -213,13 +224,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     /**
-     * 工具调用宿主消息：复用最近一条 agent 消息（当它已承载工具调用、
-     * 尚未收到文本的空占位、或有待确认的命令时），否则新建。
-     * 避免把工具卡片塞到已有文本总结下面，同时让命令卡片和工具卡片合并为同一条消息。
+     * 工具调用宿主消息：始终复用最近一条 agent 消息，确保思考、
+     * 工具调用、中间文本汇聚为同一条消息，避免拆分为多条消息
+     * 导致一个回答出现多个"执行过程"区域。
      */
     function ensureToolHostMessage(session: ChatSession): ChatMessage {
         const last = session.messages[session.messages.length - 1]
-        if (last && last.role === 'agent' && (last.toolCalls?.length || !last.content || last.command)) {
+        if (last && last.role === 'agent') {
             session.updatedAt = Date.now()
             return last
         }
@@ -369,6 +380,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         lastTextMsgId,
         runStartedAt,
         unlisteners,
+        seenEvents,
         findSession,
         findMessage,
         ensureTextMessage,

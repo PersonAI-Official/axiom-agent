@@ -25,6 +25,8 @@ export interface EventHandlerDeps {
     lastTextMsgId: Map<string, string>
     runStartedAt: Map<string, number>
     unlisteners: UnlistenFn[]
+    /** 事件幂等去重：key = `${sessionId}:${type}:${id}`，避免同一事件重复推送导致消息重复 */
+    seenEvents: Set<string>
     // Methods
     findSession: (id: string) => ChatSession | undefined
     findMessage: (ref: MsgRef) => ChatMessage | undefined
@@ -268,6 +270,56 @@ export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts
     }
 }
 
+/** 从事件 payload 提取幂等去重 key，返回空字符串表示不做去重（如 CHUNK 类增量事件） */
+function buildDedupId(type: string, payload: AguiPayload): string {
+    const strVal = (v: unknown): string => (typeof v === 'string' ? v : '')
+    switch (type) {
+    case 'RUN_STARTED':
+    case 'RUN_FINISHED':
+    case 'RUN_ERROR': {
+        const convId = strVal(payload.conversationId)
+        return convId ? `${type}:${convId}` : ''
+    }
+    case 'TEXT_MESSAGE_START':
+    case 'TEXT_MESSAGE_END': {
+        const messageId = strVal(payload.messageId)
+        return messageId ? `${type}:${messageId}` : ''
+    }
+    case 'REASONING_START':
+    case 'REASONING_END': {
+        const messageId = strVal(payload.messageId)
+        return messageId ? `${type}:${messageId}` : ''
+    }
+    case 'TOOL_CALL_START':
+    case 'TOOL_CALL_END': {
+        const toolCallId = strVal(payload.toolCallId)
+        return toolCallId ? `${type}:${toolCallId}` : ''
+    }
+    case 'CUSTOM': {
+        const name = strVal(payload.name)
+        const value = payload.value as Record<string, unknown> | undefined
+        // TOOL_PERMISSION_REQUEST / TOOL_PERMISSION_RESOLVED 按 toolCallId 去重
+        if (name === 'TOOL_PERMISSION_REQUEST' || name === 'TOOL_PERMISSION_RESOLVED') {
+            const toolCallId = strVal(value?.toolCallId)
+            return toolCallId ? `CUSTOM:${name}:${toolCallId}` : ''
+        }
+        // ASK_USER_ANSWERED 按 toolCallId 去重
+        if (name === 'ASK_USER_ANSWERED') {
+            const toolCallId = strVal(value?.toolCallId)
+            return toolCallId ? `CUSTOM:${name}:${toolCallId}` : ''
+        }
+        // RUN_SUSPENDED 按 conversationId 去重
+        if (name === 'RUN_SUSPENDED') {
+            const convId = strVal(payload.conversationId)
+            return convId ? `CUSTOM:${name}:${convId}` : ''
+        }
+        return ''
+    }
+    default:
+        return ''
+    }
+}
+
 export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     const type = typeof payload.type === 'string' ? payload.type : ''
     if (!type) return
@@ -295,6 +347,27 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     const session = deps.resolveSession(payload)
     if (!session) return
 
+    // ---- 事件幂等去重 ----
+    // 对有明确唯一标识的事件做幂等判断，避免同一事件被重复推送（如多条 emit 路径、
+    // 事件重发、持久化回放与实时重叠等）导致前端出现重复消息。
+    // CHUNK 类增量事件（TEXT_MESSAGE_CHUNK / REASONING_MESSAGE_CHUNK / TOOL_CALL_CHUNK）
+    // 天然是追加语义，不做去重；START/END/CONTENT/TOOL_* 等有稳定 ID 的事件做去重。
+    const dedupId = buildDedupId(type, payload)
+    if (dedupId) {
+        const key = `${session.id}:${dedupId}`
+        if (deps.seenEvents.has(key)) return
+        deps.seenEvents.add(key)
+        // 控制去重集合大小，避免无限增长（超过阈值时清理一半旧条目）
+        if (deps.seenEvents.size > 2000) {
+            let i = 0
+            const half = deps.seenEvents.size >> 1
+            for (const k of deps.seenEvents) {
+                if (i++ < half) deps.seenEvents.delete(k)
+                else break
+            }
+        }
+    }
+
     switch (type) {
     case 'RUN_STARTED': {
         session.isResponding = true
@@ -305,15 +378,17 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
         // 先刷新节流队列，确保 REASONING_MESSAGE_CHUNK 的延迟更新已写入
         deps.chunkThrottle.flush()
-        // 若前一条是纯思考占位（有 reasoning、无正文、无工具调用），
+        // 若前一条是纯思考占位（有 reasoning 属性、无正文、无工具调用），
         // 且属于当前 RUN（ts 不早于 RUN_STARTED 时间），
         // 将思考内容迁移到即将出现的文本消息上，合并为同一条消息展示。
+        // 注意用 reasoning 属性是否存在判断：思考无内容时占位 reasoning 为 ''，
+        // 真值判断会漏合并，导致同一 messageId 拆成两条消息（重复 id）
         const last = session.messages[session.messages.length - 1]
         const runStart = deps.runStartedAt.get(session.id) ?? 0
         if (
             last &&
             last.role === 'agent' &&
-            last.reasoning &&
+            last.reasoning !== undefined &&
             !last.content &&
             !last.toolCalls?.length &&
             last.ts >= runStart

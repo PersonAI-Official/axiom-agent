@@ -74,10 +74,12 @@ impl FunctionTool for ExecCommandTool {
 
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         // 执行前用与确认/审计一致的判定器预评估风险，随 TOOL_CALL_START 的
-        // tool_args 一并推送给前端执行卡片（对标本地 runCommand 的 scriptDesc/riskLevel）
+        // tool_args 一并推送给前端执行卡片（对标本地 runCommand 的 scriptDesc/riskLevel）；
+        // serverIds 一并传入，供判定器从审计日志查询该服务器的历史命令上下文
         let command = arguments["command"].as_str()?;
         let intent = arguments["intent"].as_str().unwrap_or("");
-        let verdict = self.handler.assess_command_risk(command, intent);
+        let server_ids = parse_server_ids(&arguments["serverIds"]).unwrap_or_default();
+        let verdict = self.handler.assess_command_risk(&server_ids, command, intent);
         Some(serde_json::json!({
             "riskLevel": verdict.level,
             "riskLevelDesc": verdict.explanation,

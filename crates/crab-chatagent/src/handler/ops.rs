@@ -320,7 +320,15 @@ pub trait OpsExecHandler: Send + Sync {
     ///
     /// 与 [`OpsExecHandler::exec_command`] 内部判定保持一致（同一实现），
     /// 实现方负责 low 档模型判定与模型不可用时的保守回退。
-    fn assess_command_risk(&self, command: &str, intent: &str) -> OpsRiskAssessVo;
+    ///
+    /// # 参数
+    /// - `server_ids` - 目标服务器 ID（用于从审计日志按服务器查询历史命令上下文）
+    fn assess_command_risk(
+        &self,
+        server_ids: &[String],
+        command: &str,
+        intent: &str,
+    ) -> OpsRiskAssessVo;
 }
 
 /// 命令风险预评估结果 VO（五级风险 + 命令解释，用于执行卡片展示）

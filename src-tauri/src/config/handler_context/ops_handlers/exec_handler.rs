@@ -220,7 +220,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 explanation: explanation.clone(),
                 impact: impact.clone(),
             },
-            _ => self.deps.judge_risk(&request.command, &request.intent),
+            _ => self.deps.judge_risk(&request.server_ids, &request.command, &request.intent),
         };
 
         // 判断是否需要人工确认：execCommand 交互式会话中「每次询问」按该工具的确认等级门槛
@@ -370,8 +370,13 @@ impl OpsExecHandler for TauriOpsExecHandler {
         }
     }
 
-    fn assess_command_risk(&self, command: &str, intent: &str) -> OpsRiskAssessVo {
-        let v = self.deps.judge_risk(command, intent);
+    fn assess_command_risk(
+        &self,
+        server_ids: &[String],
+        command: &str,
+        intent: &str,
+    ) -> OpsRiskAssessVo {
+        let v = self.deps.judge_risk(server_ids, command, intent);
         OpsRiskAssessVo {
             level: v.level,
             explanation: v.explanation,

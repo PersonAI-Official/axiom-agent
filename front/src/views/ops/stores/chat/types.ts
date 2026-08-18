@@ -1,4 +1,4 @@
-import type { AskUserInfo, ChatMessage, ExecStatus, RiskLevel, SubAgentRef, SubAgentExecution } from '../../types'
+import type { AskUserInfo, ChatMessage, ExecStatus, RiskLevel, SubAgentRef, SubAgentExecution, ToolCallInfo } from '../../types'
 
 // ---- 事件 payload 类型（与 src-tauri ops_handlers.rs 推送点一致） ----
 
@@ -164,4 +164,72 @@ export interface SubAgentPageState {
 let seq = 0
 export function uid() {
     return `m-${Date.now()}-${++seq}`
+}
+
+/** 单条消息是否有可折叠的执行过程内容（思考/子智能体/命令/工具/结果等） */
+export function hasProcessContent(msg: ChatMessage): boolean {
+    return (
+        !!msg.reasoning ||
+        !!msg.subAgent ||
+        !!msg.command ||
+        !!msg.result ||
+        (msg.toolCalls?.length ?? 0) > 0 ||
+        (!!msg.pending && msg.confirmed && !msg.result)
+    )
+}
+
+// ---- 固定卡判定（待用户操作的卡片在折叠区收起时仍固定显示在外面） ----
+
+/** 工具权限确认卡：待确认 或 已确认未提交（等待同批）时固定显示在外面；决策完成（含拒绝）后回落折叠区内 */
+export function isPinnedPermission(t: ToolCallInfo): boolean {
+    if (!t.permission) return false
+    return (
+        t.permission.decision === 'pending' ||
+        (t.permission.decision === 'confirmed' && !t.permission.submitted)
+    )
+}
+
+/** askUser 提问卡：未回答时固定显示在外面；回答完成后回落折叠区内 */
+export function isPinnedAskUser(t: ToolCallInfo): boolean {
+    return !!t.askUser && !t.askUser.answered
+}
+
+/** runCommand/execCommand 脚本确认流：等待用户确认时固定显示在外面；确认/取消后回落折叠区内 */
+export function isPinnedScriptConfirm(t: ToolCallInfo): boolean {
+    return !!(t.command?.messageId && t.confirmPending)
+}
+
+/** 消息是否有固定卡（脚本执行确认 / askUser 提问 / 工具权限确认）需要显示在折叠区外 */
+export function hasPinnedCards(msg: ChatMessage): boolean {
+    // 待确认：pending 且未确认、无结果（blocked/cancelled 均已填 result，只显示徽标）
+    const commandAwaitingConfirm =
+        !!msg.command?.messageId && !!msg.pending && !msg.confirmed && !msg.result
+    return (
+        commandAwaitingConfirm ||
+        (msg.toolCalls ?? []).some(
+            (t) => isPinnedPermission(t) || isPinnedAskUser(t) || isPinnedScriptConfirm(t)
+        )
+    )
+}
+
+/**
+ * 单条消息是否正处于"回答进行中"：文本/思考流式输出、子智能体运行、工具真正执行、命令执行中。
+ * 等待用户操作（脚本执行确认 / askUser 提问）视为暂停，不算进行中，
+ * 此时执行过程区折叠、确认/提问卡固定显示在外面。
+ */
+export function isMessageAnswering(msg: ChatMessage): boolean {
+    if (msg.streaming || msg.reasoningStreaming) return true
+    if (msg.subAgent?.running) return true
+    // 非脚本命令执行中（已确认，等待结果）
+    if (msg.pending && msg.confirmed && !msg.result) return true
+    return (msg.toolCalls ?? []).some((t) => {
+        if (t.status !== 'running' && t.status !== 'detached_running') return false
+        // 等待用户确认（脚本确认流）→ 不算执行中（确认卡固定显示在外面）
+        if (t.confirmPending) return false
+        // 权限确认：未提交/已取消不算执行中；已确认并提交 → 真正执行中
+        if (t.permission) {
+            return t.permission.decision === 'confirmed' && t.permission.submitted
+        }
+        return true
+    })
 }

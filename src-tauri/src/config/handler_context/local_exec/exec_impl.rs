@@ -8,7 +8,7 @@ use crate::config::shell_session_pool::ShellSessionPool;
 
 use super::super::block_on_async;
 use super::super::ops_handlers::{
-    confirmed_local_mutation, truncate_chars, OpsRiskVerdict, OpsSharedDeps,
+    confirmed_local_mutation, truncate_chars, LOCAL_SERVER_ID, OpsRiskVerdict, OpsSharedDeps,
 };
 use super::command_types::{tail_capped, CommandExecution, CommandStatus};
 use super::console_utils::{new_shell_command, spawn_output_reader};
@@ -78,7 +78,8 @@ impl TauriToolLocalExecHandler {
         let Some(deps) = &self.ops_deps else {
             return execute();
         };
-        let judged = deps.judge_risk(tool_command, intent);
+        // 本地操作审计均以虚拟服务器 "local" 落库，按该 ID 查询历史命令上下文供风险判定
+        let judged = deps.judge_risk(&[LOCAL_SERVER_ID.to_string()], tool_command, intent);
         let verdict = OpsRiskVerdict {
             level: judged.level.clone(),
             explanation: if intent.is_empty() {

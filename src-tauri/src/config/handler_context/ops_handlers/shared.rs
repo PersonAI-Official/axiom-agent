@@ -21,14 +21,14 @@ use serde_json::{json, Value};
 
 use crab_storage::{
     EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPo,
-    OpsServerMapper, OpsServerMetricMapper, OpsServerPo, SystemConfigMapper,
+    OpsAuditQueryFilter, OpsServerMapper, OpsServerMetricMapper, OpsServerPo, SystemConfigMapper,
 };
 
 use super::block_on_async;
 use super::utils::{command_event_payload, truncate_chars, truncate_output};
 use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value};
 use crate::config::ops_command_risk_judge::{
-    fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskVerdict,
+    fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskHistoryItem, OpsRiskVerdict,
 };
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
 use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL};
@@ -410,12 +410,55 @@ impl OpsSharedDeps {
         .clone()
     }
 
-    /// 五级风险判定：完全依赖 low 档模型判定；模型不可用时回退保守默认（需人工确认）
-    pub fn judge_risk(&self, command: &str, intent: &str) -> OpsRiskVerdict {
+    /// 五级风险判定：完全依赖 low 档模型判定；模型不可用时回退保守默认（需人工确认）。
+    ///
+    /// `server_ids` 为目标服务器 ID（本地操作为 `["local"]`，空列表则不带历史上下文），
+    /// 用于从审计日志按服务器查询最近的历史命令与判定结果（最多 10 条），
+    /// 与当前命令一并提供给模型，避免「先写入危险脚本再执行」被误判为低风险。
+    pub fn judge_risk(&self, server_ids: &[String], command: &str, intent: &str) -> OpsRiskVerdict {
         match self.risk_judge() {
-            Some(judge) => block_on_async(judge.judge(command, intent)),
+            Some(judge) => {
+                let history = self.load_risk_history(server_ids);
+                block_on_async(judge.judge(command, intent, &history))
+            }
             None => fallback_verdict(command, intent),
         }
+    }
+
+    /// 从审计日志按服务器 ID 查询最近的历史命令与判定结果（最多 10 条）。
+    /// 多台服务器时逐台查询合并、按命令去重，超出上限即截断。
+    fn load_risk_history(&self, server_ids: &[String]) -> Vec<OpsRiskHistoryItem> {
+        const MAX_HISTORY: usize = 10;
+        if server_ids.is_empty() {
+            return Vec::new();
+        }
+        let mut items: Vec<OpsRiskHistoryItem> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for sid in server_ids {
+            let filter = OpsAuditQueryFilter {
+                server_id: Some(sid.clone()),
+                page: 1,
+                size: MAX_HISTORY as i64,
+                ..Default::default()
+            };
+            let page = block_on_async(self.ops_audit_log_mapper.select_page(&filter));
+            let Ok(page) = page else {
+                continue;
+            };
+            for rec in page.records {
+                if items.len() >= MAX_HISTORY {
+                    return items;
+                }
+                if !seen.insert(rec.command.clone()) {
+                    continue;
+                }
+                items.push(OpsRiskHistoryItem {
+                    command: rec.command,
+                    risk: rec.risk,
+                });
+            }
+        }
+        items
     }
 
     /// 读取脚本确认执行等级配置。
