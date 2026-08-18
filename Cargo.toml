@@ -30,13 +30,18 @@ lto = false                      # 禁用 LTO（加快编译）
 debug = false
 opt-level = 2                    # 依赖用 opt-level=2，平衡编译速度和运行性能
 
-# 发布模式：高质量优化
+# 发布模式：平衡编译速度与运行时性能
 [profile.release]
 opt-level = 3
-lto = true
-codegen-units = 1
+lto = "thin"                     # thin LTO：链接快，性能接近全量 LTO
+codegen-units = 16               # 并行代码生成单元，加速编译
 strip = true
 panic = "abort"                  # panic 时直接终止，减少二进制体积
+
+# 依赖 crate：提高并行度加速编译（lto 不允许在 package 级覆盖，沿用顶层 thin LTO）
+[profile.release.package."*"]
+opt-level = 3
+codegen-units = 256
 
 # 临时：SDK 新增 client.online/client.offline 尚未推送到 gitee，先用本地路径。
 # 待 person-ai-index-rust-sdk 推送后删除本段，并执行 cargo update -p crab-serverapi
