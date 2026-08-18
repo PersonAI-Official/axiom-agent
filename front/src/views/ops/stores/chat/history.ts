@@ -91,6 +91,13 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
         }
         case 'REASONING_START': {
             const messageId = strVal(p.messageId) || uid()
+            // 与 live 路径 ensureReasoningMessage 语义一致：优先复用已有同 id 消息，
+            // 避免重复 REASONING_START 或与文本消息同 id 时产生重复消息（v-for key 冲突）
+            const existing = messages.find((m) => m.id === messageId)
+            if (existing) {
+                reasoningById.set(messageId, existing)
+                break
+            }
             const msg: ChatMessage = {
                 id: messageId,
                 role: 'agent',
@@ -119,24 +126,31 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             break
         case 'TEXT_MESSAGE_START': {
             const messageId = strVal(p.messageId) || uid()
-            // 合并纯思考占位：与 live 路径 onAguiEvent 语义一致。
-            // 注意用 reasoning 属性是否存在判断（占位创建时为 ''）：持久化事件序中
-            // REASONING_END 晚于 TEXT_MESSAGE_END，此时思考内容尚未填入，真值判断会漏合并，
-            // 导致同一 messageId 拆成两条消息（重复 id，且一个回答出现多个"执行过程"区域）
-            const last = messages[messages.length - 1]
-            if (
-                last &&
-                last.role === 'agent' &&
-                last.reasoning !== undefined &&
-                !last.content &&
-                !last.toolCalls?.length
-            ) {
-                textById.set(messageId, last)
-            } else {
-                const msg: ChatMessage = { id: messageId, role: 'agent', content: '', ts: tsOf(p) }
-                messages.push(msg)
-                textById.set(messageId, msg)
+            // 与 live 路径 ensureTextMessage 语义一致：优先按 messageId 命中已有消息。
+            // 思考占位可能已被工具调用占用（TOOL_CALL_START 复用最近 agent 消息作宿主），
+            // 若此时 TEXT_MESSAGE_START 携带同一 messageId 仍走"新建消息"分支，
+            // 会产生两条同 id 消息（重复 id → v-for key 冲突 → Vue 卸载崩溃），因此先按 id 查找。
+            let msg = messages.find((m) => m.id === messageId)
+            if (!msg) {
+                // 合并纯思考占位：与 live 路径 onAguiEvent 语义一致。
+                // 注意用 reasoning 属性是否存在判断（占位创建时为 ''）：持久化事件序中
+                // REASONING_END 晚于 TEXT_MESSAGE_END，此时思考内容尚未填入，真值判断会漏合并，
+                // 导致同一 messageId 拆成两条消息（重复 id，且一个回答出现多个"执行过程"区域）
+                const last = messages[messages.length - 1]
+                if (
+                    last &&
+                    last.role === 'agent' &&
+                    last.reasoning !== undefined &&
+                    !last.content &&
+                    !last.toolCalls?.length
+                ) {
+                    msg = last
+                } else {
+                    msg = { id: messageId, role: 'agent', content: '', ts: tsOf(p) }
+                    messages.push(msg)
+                }
             }
+            textById.set(messageId, msg)
             break
         }
         case 'TEXT_MESSAGE_CONTENT': {

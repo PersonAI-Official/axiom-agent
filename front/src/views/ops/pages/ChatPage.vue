@@ -60,22 +60,34 @@ const servers = useOpsServersStore()
 
 // ---- 回合分组与共享折叠：一次问答（一个用户问题及其 agent 回答）只允许一个"执行过程"折叠 ----
 
+/** 回合内消息条目：key 为 v-for 唯一标识，防重复 messageId 导致 key 冲突 */
+interface ChatTurnMsg {
+    key: string
+    msg: ChatMessageType
+}
+
 /** 回合：用户消息开启新回合，其后 agent 消息归入同一回合（含子智能体卡片等独立消息） */
 interface ChatTurn {
     id: string
-    messages: ChatMessageType[]
+    messages: ChatTurnMsg[]
 }
 
 const turns = computed<ChatTurn[]>(() => {
     const msgs = chat.current?.messages ?? []
     const result: ChatTurn[] = []
+    // 历史异常数据/回放可能出现重复 messageId：同一 id 再次出现时 key 追加出现序号
+    // 保证唯一，避免 v-for 重复 key 触发 Vue 卸载崩溃（Cannot read properties of null (reading 'type')）
+    const idCount = new Map<string, number>()
     for (const m of msgs) {
+        const n = idCount.get(m.id) ?? 0
+        idCount.set(m.id, n + 1)
+        const key = n > 0 ? `${m.id}#${n}` : m.id
         if (m.role === 'user') {
-            result.push({ id: `turn-${m.id}`, messages: [m] })
+            result.push({ id: `turn-${key}`, messages: [{ key, msg: m }] })
         } else if (result.length) {
-            result[result.length - 1].messages.push(m)
+            result[result.length - 1].messages.push({ key, msg: m })
         } else {
-            result.push({ id: `turn-${m.id}`, messages: [m] })
+            result.push({ id: `turn-${key}`, messages: [{ key, msg: m }] })
         }
     }
     return result
@@ -88,7 +100,7 @@ const turnOpen = reactive<Record<string, boolean>>({})
 const turnAnswering = computed<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {}
     for (const t of turns.value) {
-        map[t.id] = t.messages.some(isMessageAnswering)
+        map[t.id] = t.messages.some(({ msg }) => isMessageAnswering(msg))
     }
     return map
 })
@@ -97,7 +109,7 @@ const turnAnswering = computed<Record<string, boolean>>(() => {
 const turnPinned = computed<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {}
     for (const t of turns.value) {
-        map[t.id] = t.messages.some(hasPinnedCards)
+        map[t.id] = t.messages.some(({ msg }) => hasPinnedCards(msg))
     }
     return map
 })
@@ -122,8 +134,8 @@ watch(
  *  返回消息对象本身而非 id：历史异常数据可能出现重复 messageId，按 id 比较会让多条消息同时渲染折叠头 */
 function turnHeaderMsg(turn: ChatTurn): ChatMessageType | undefined {
     return turn.messages.find(
-        (msg) => msg.role === 'agent' && (hasProcessContent(msg) || isProcessOnly(turn, msg))
-    )
+        ({ msg }) => msg.role === 'agent' && (hasProcessContent(msg) || isProcessOnly(turn, msg))
+    )?.msg
 }
 
 /**
@@ -136,11 +148,11 @@ function isProcessOnly(turn: ChatTurn, msg: ChatMessageType): boolean {
     if (!msg.content) return false
     // 找到回合内所有有实际文本内容的 agent 消息的索引
     const contentAgentIdx: number[] = []
-    turn.messages.forEach((m, i) => {
-        if (m.role === 'agent' && m.content) contentAgentIdx.push(i)
+    turn.messages.forEach((entry, i) => {
+        if (entry.msg.role === 'agent' && entry.msg.content) contentAgentIdx.push(i)
     })
     // 最后一条有内容的 agent 消息是最终回答，不是过程消息
-    const myIdx = turn.messages.indexOf(msg)
+    const myIdx = turn.messages.findIndex((entry) => entry.msg === msg)
     const lastContentIdx = contentAgentIdx[contentAgentIdx.length - 1]
     return myIdx < lastContentIdx
 }
@@ -151,8 +163,8 @@ function isProcessOnly(turn: ChatTurn, msg: ChatMessageType): boolean {
  */
 function shouldShowMeta(turn: ChatTurn, msg: ChatMessageType): boolean {
     if (msg.role === 'user') return true
-    const firstAgentIdx = turn.messages.findIndex((m) => m.role === 'agent')
-    return turn.messages.indexOf(msg) === firstAgentIdx
+    const firstAgentIdx = turn.messages.findIndex((entry) => entry.msg.role === 'agent')
+    return turn.messages.findIndex((entry) => entry.msg === msg) === firstAgentIdx
 }
 
 function toggleTurn(turnId: string) {
@@ -165,11 +177,18 @@ function toggleTurn(turnId: string) {
 const turnNavItems = computed(() =>
     turns.value
         .map((t) => {
-            const userMsg = t.messages.find((m) => m.role === 'user')
+            const userMsg = t.messages.find((entry) => entry.msg.role === 'user')?.msg
             if (!userMsg) return null
-            return { turnId: t.id, anchorId: `msg-anchor-${t.messages[0].id}`, question: userMsg.content }
+            const question = userMsg.content
+            return {
+                turnId: t.id,
+                anchorId: `msg-anchor-${t.messages[0].msg.id}`,
+                question,
+                // 导航列表内每个问题最多显示 10 字，超出以省略号截断（完整问题仍在 title 悬浮提示中）
+                short: question.length > 10 ? `${question.slice(0, 10)}…` : question,
+            }
         })
-        .filter((x): x is { turnId: string; anchorId: string; question: string } => x !== null)
+        .filter((x): x is { turnId: string; anchorId: string; question: string; short: string } => x !== null)
 )
 
 /** 点击问题导航项：平滑滚动锚定到对应回合 */
@@ -846,16 +865,16 @@ onBeforeUnmount(() => {
         <!-- 按回合渲染：一个回答（用户消息及其 agent 回答）共享一个"执行过程"折叠 -->
         <template v-for="turn in turns" :key="turn.id">
           <ChatMessage
-            v-for="m in turn.messages"
-            :id="`msg-anchor-${m.id}`"
-            :key="m.id"
-            :message="m"
+            v-for="entry in turn.messages"
+            :id="`msg-anchor-${entry.msg.id}`"
+            :key="entry.key"
+            :message="entry.msg"
             :server-name="targetLabel"
-            :show-meta="shouldShowMeta(turn, m)"
+            :show-meta="shouldShowMeta(turn, entry.msg)"
             :process-open="turnOpen[turn.id] ?? true"
-            :process-header="turnHeaderMsg(turn) === m"
+            :process-header="turnHeaderMsg(turn) === entry.msg"
             :turn-answering="turnAnswering[turn.id] ?? false"
-            :process-only="isProcessOnly(turn, m)"
+            :process-only="isProcessOnly(turn, entry.msg)"
             :fold-id="`fold-${turn.id}`"
             :turn-pinned="turnPinned[turn.id] ?? false"
             @confirm="chat.confirm"
@@ -899,7 +918,7 @@ onBeforeUnmount(() => {
                 @click="scrollToTurn(item.anchorId)"
               >
                 <span class="ops-mono-tag ops-text-faint turn-nav-idx">{{ i + 1 }}</span>
-                <span class="turn-nav-text">{{ item.question }}</span>
+                <span class="turn-nav-text">{{ item.short }}</span>
               </button>
             </div>
           </div>

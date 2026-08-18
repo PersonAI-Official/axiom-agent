@@ -46,6 +46,14 @@ impl From<crab_storage::OpsReportPo> for ReportVo {
     }
 }
 
+/// 根据服务器 ID 反查名称与 IP（host），查询失败时名称回退为服务器 ID、IP 为 None
+async fn server_label(state: &AppState, server_id: &str) -> (String, Option<String>) {
+    match state.ops_server_mapper.get_by_id(server_id).await {
+        Ok(Some(server)) => (server.name, Some(server.host)),
+        _ => (server_id.to_string(), None),
+    }
+}
+
 // ─── 命令 ────────────────────────────────────────────────────
 
 /// 查询报表列表（按类型，时间倒序）
@@ -88,18 +96,12 @@ pub async fn ops_report_get(
             let Some(alert) = state.ops_alert_mapper.get_by_id(&alert_id).await? else {
                 continue;
             };
-            let server_name = state
-                .ops_server_mapper
-                .get_by_id(&alert.server_id)
-                .await
-                .ok()
-                .flatten()
-                .map(|s| s.name)
-                .unwrap_or_else(|| alert.server_id.clone());
+            let (server_name, server_ip) = server_label(&state, &alert.server_id).await;
             alerts.push(serde_json::json!({
                 "id": alert.id,
                 "serverId": alert.server_id,
                 "serverName": server_name,
+                "serverIp": server_ip,
                 "level": alert.level,
                 "message": alert.message,
                 "resolved": alert.resolved,
@@ -319,14 +321,7 @@ pub async fn ops_report_export_markdown(
                 let Some(alert) = state.ops_alert_mapper.get_by_id(&alert_id).await? else {
                     continue;
                 };
-                let server_name = state
-                    .ops_server_mapper
-                    .get_by_id(&alert.server_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|s| s.name)
-                    .unwrap_or_else(|| alert.server_id.clone());
+                let (server_name, server_ip) = server_label(&state, &alert.server_id).await;
                 let level_label = match alert.level.as_str() {
                     "critical" => "严重",
                     "warning" => "警告",
@@ -339,6 +334,9 @@ pub async fn ops_report_export_markdown(
                     "未恢复"
                 };
                 md.push_str(&format!("- **服务器**：{server_name}\n"));
+                if let Some(ip) = server_ip.as_deref().filter(|s| !s.is_empty()) {
+                    md.push_str(&format!("- **服务器IP**：{ip}\n"));
+                }
                 md.push_str(&format!("- **级别**：{level_label}\n"));
                 if let Some(t) = &alert.create_time {
                     md.push_str(&format!("- **时间**：{t}\n"));

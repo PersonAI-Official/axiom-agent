@@ -347,6 +347,7 @@ export interface ReportData {
         id: string
         serverId: string
         serverName: string
+        serverIp?: string | null
         level: string
         message: string
         resolved: number

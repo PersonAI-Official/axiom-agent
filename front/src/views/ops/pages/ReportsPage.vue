@@ -353,7 +353,7 @@ function fmtCreatedAt(v?: string): string {
                       >{{ a.resolved === 1 ? '已恢复' : '未恢复' }}</span>
                     </div>
                     <div class="ops-mono alert-source-meta">
-                      {{ a.serverName }} · {{ fmtCreatedAt(a.createTime) }}
+                      {{ a.serverName }}{{ a.serverIp ? `（${a.serverIp}）` : '' }} · {{ fmtCreatedAt(a.createTime) }}
                     </div>
                     <div class="detail-message">{{ a.message }}</div>
                   </div>
