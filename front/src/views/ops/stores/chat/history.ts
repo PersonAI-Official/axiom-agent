@@ -61,8 +61,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
     const textById = new Map<string, ChatMessage>()
     const reasoningById = new Map<string, ChatMessage>()
     const toolHostById = new Map<string, ChatMessage>()
-    const commandByMsgId = new Map<string, ChatMessage>()
-    const commandByExecId = new Map<string, ChatMessage>()
+    const commandByMsgId = new Map<string, { msg: ChatMessage; toolCallId?: string }>()
+    const commandByExecId = new Map<string, { msg: ChatMessage; toolCallId?: string }>()
     const tsOf = (p: AguiPayload): number => {
         const t = typeof p.timestamp === 'string' ? p.timestamp : ''
         if (t) {
@@ -298,11 +298,32 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
         case 'ops_command_pending': {
             const messageId = strVal(p.messageId)
             if (!messageId) break
-            // execCommand/runCommand：确认卡合并到承载对应工具卡片的宿主消息（与 live 路径一致），
-            // 避免回放时确认卡与执行卡重复出现
-            let msg =
-                findScriptCommandHost(messages, strVal(p.command)) ??
-                commandByMsgId.get(messageId)
+            // execCommand/runCommand：确认卡合并到具体工具条目（与 live 路径一致），
+            // 同批多个脚本工具并行确认时各自独立，避免回放时确认卡与执行卡重复
+            const found = findScriptCommandHost(messages, strVal(p.command))
+            if (found) {
+                found.tool.command = {
+                    text: strVal(p.command),
+                    risk: strVal(p.risk) as RiskLevel,
+                    intent: strVal(p.intent),
+                    explanation: strVal(p.explanation),
+                    impact: strVal(p.impact) || undefined,
+                    serverNames: Array.isArray(p.serverNames)
+                        ? (p.serverNames as string[])
+                        : undefined,
+                    messageId,
+                    executorId: strVal(p.executorId) || undefined,
+                }
+                found.tool.confirmPending = true
+                const entry = { msg: found.msg, toolCallId: found.tool.id }
+                commandByMsgId.set(messageId, entry)
+                if (found.tool.command.executorId) {
+                    commandByExecId.set(found.tool.command.executorId, entry)
+                }
+                break
+            }
+            // 非脚本工具（文件变更等）：消息级确认卡（原逻辑）
+            let msg = commandByMsgId.get(messageId)?.msg
             if (!msg) {
                 msg = {
                     id: messageId,
@@ -314,7 +335,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
                 }
                 messages.push(msg)
             }
-            commandByMsgId.set(messageId, msg)
+            commandByMsgId.set(messageId, { msg })
             msg.command = {
                 text: strVal(p.command),
                 risk: strVal(p.risk) as RiskLevel,
@@ -329,20 +350,34 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             }
             msg.pending = true
             if (msg.command.executorId) {
-                commandByExecId.set(msg.command.executorId, msg)
+                commandByExecId.set(msg.command.executorId, { msg })
             }
             break
         }
         case 'ops_command_confirmed': {
-            const msg = commandByMsgId.get(strVal(p.messageId))
-            if (msg) msg.confirmed = true
+            const entry = commandByMsgId.get(strVal(p.messageId))
+            if (entry?.toolCallId) {
+                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
+                if (tool) tool.confirmPending = false
+            } else if (entry?.msg) {
+                entry.msg.confirmed = true
+            }
             break
         }
         case 'ops_command_cancelled': {
-            const msg = commandByMsgId.get(strVal(p.messageId))
-            if (msg) {
-                msg.pending = false
-                msg.result = {
+            const entry = commandByMsgId.get(strVal(p.messageId))
+            if (entry?.toolCallId) {
+                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
+                if (tool) {
+                    tool.confirmPending = false
+                    tool.confirmResult = {
+                        output: strVal(p.reason) || '已取消，命令未执行',
+                        status: 'cancelled',
+                    }
+                }
+            } else if (entry?.msg) {
+                entry.msg.pending = false
+                entry.msg.result = {
                     output: strVal(p.reason) || '已取消，命令未执行',
                     status: 'cancelled',
                 }
@@ -350,13 +385,23 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
             break
         }
         case 'ops_command_finished': {
-            const executorId = strVal(p.executorId)
-            const msg = commandByExecId.get(executorId)
-            if (msg) {
-                msg.pending = false
-                msg.result = {
+            const entry = commandByExecId.get(strVal(p.executorId))
+            if (!entry) break
+            const status = mapExecStatus(strVal(p.status))
+            if (entry.toolCallId) {
+                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
+                if (tool) {
+                    tool.confirmPending = false
+                    tool.confirmResult = {
+                        output: strVal(p.output),
+                        status,
+                    }
+                }
+            } else {
+                entry.msg.pending = false
+                entry.msg.result = {
                     output: strVal(p.output),
-                    status: mapExecStatus(strVal(p.status)),
+                    status,
                 }
             }
             break

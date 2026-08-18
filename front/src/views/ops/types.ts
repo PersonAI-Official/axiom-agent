@@ -139,6 +139,12 @@ export interface ToolCallInfo {
   permission?: ToolPermissionInfo
   /** 后台执行 ID（runCommand 超时/asyncRun 转后台时从 result 解析，get_console_output/stop_command 轮询用） */
   executorId?: string
+  /** ops 内部确认流信息（execCommand/runCommand 确认卡合并到本工具条目；文件类工具仍走消息级 command） */
+  command?: ChatCommand
+  /** ops 内部确认流：等待用户确认中 */
+  confirmPending?: boolean
+  /** ops 内部确认流终态结果（取消/完成，覆盖工具 END 状态与最终输出展示） */
+  confirmResult?: ChatResult
   /** TOOL_CALL_END 到达时间（耗时展示用；detached_running 轮询结束后刷新） */
   finishedAt?: number
   ts: number

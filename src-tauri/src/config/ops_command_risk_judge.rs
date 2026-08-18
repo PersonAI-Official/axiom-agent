@@ -6,19 +6,18 @@
 //! low 档快速对话模型一次性生成「五级风险等级 + 命令解释 + 影响说明」，
 //! 输出格式为单行管道 `等级|命令解释|影响说明`（容忍多行输出，取首个可解析行）。
 //!
-//! - 本地黑名单正则先行（rm -rf 变体 / mkfs / dd 写设备 / fork 炸弹 / 关机类），
-//!   命中直接 `critical`，不依赖模型可用性
-//! - 模型不可用（`try_new` 返回 None）或输出解析失败时回退本地规则：
-//!   含写操作/服务变更特征 → `high`，否则 → `safe`，解释降级为命令截断摘要
+//! - 完全依赖 low 档模型判定，不做本地黑名单/特征正则拦截（避免对引号内字符串误判）
+//! - 模型不可用（`try_new` 返回 None）或输出解析失败时回退保守默认：
+//!   统一按 `high`（需人工确认）处理，解释降级为命令截断摘要
 //! - 判定结果按命令文本缓存，上限 128 条（超过清空重建）
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crab_chatmodel::builder::ChatModelInstance;
 use crab_chatmodel::{ChatAiModelBuilder, ChatAiModelConfig, ChatContextManager};
 
-/// 判定结果缓存上限，超过后清空重建（与 AiCommandSafetyJudge 一致）
+/// 判定结果缓存上限，超过后清空重建
 const CACHE_CAPACITY: usize = 128;
 
 pub const LEVEL_SAFE: &str = "safe";
@@ -59,49 +58,6 @@ const JUDGE_PROMPT: &str = r#"你是服务器运维命令风险审查员。对�
 high|删除 /var/log 下 30 天前的归档日志以释放磁盘空间|删除后不可恢复，误删可能影响审计追溯
 safe|查看各分区磁盘使用率并列出 /var 下占用最大的 5 个目录|仅读取，不修改任何文件"#;
 
-/// 本地黑名单正则（命中即 critical，先于模型判定）
-fn blacklist_patterns() -> &'static regex::RegexSet {
-    static SET: OnceLock<regex::RegexSet> = OnceLock::new();
-    SET.get_or_init(|| {
-        regex::RegexSet::new([
-            // rm -rf / rm -fr 及 flag 中同时含 r 与 f 的变体
-            r"rm\s+(-\S+\s+)*-[a-zA-Z]*r[a-zA-Z]*f",
-            r"rm\s+(-\S+\s+)*-[a-zA-Z]*f[a-zA-Z]*r",
-            // rm --recursive --force 长选项变体
-            r"rm\s+[^|;&]*--recursive[^|;&]*--force",
-            r"rm\s+[^|;&]*--force[^|;&]*--recursive",
-            // 格式化文件系统
-            r"\bmkfs\b",
-            // dd 写块设备
-            r"\bdd\s+[^|;&]*\bof=/dev/",
-            // fork 炸弹 :(){ :|:& };:
-            r":\s*\(\s*\)\s*\{\s*:\|:&\s*\}\s*;",
-            // 关机/停机类
-            r"\b(shutdown|poweroff|halt)\b",
-            r"\binit\s+0\b",
-        ])
-        .expect("黑名单正则编译失败")
-    })
-}
-
-/// 写操作 / 服务变更特征（模型不可用时本地回退：命中 → high）
-fn mutation_patterns() -> &'static regex::Regex {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        regex::Regex::new(concat!(
-            r"\b(rm|mv|cp|rsync|tee|dd|chmod|chown|chgrp|ln|mkdir|touch|truncate|shred",
-            r"|kill|pkill|killall|useradd|userdel|usermod|groupadd|passwd|crontab",
-            r"|mount|umount|iptables|firewall-cmd)\b",
-            r"|>{1,2}",
-            r"|\bsed\s+(-\S+\s+)*-i",
-            r"|\bsystemctl\s+(start|stop|restart|reload|enable|disable|mask|unmask)\b",
-            r"|\bservice\s+\S+\s+(start|stop|restart|reload)\b",
-            r"|\b(apt|apt-get|yum|dnf|zypper|pip|pip3)\s+(install|remove|uninstall|update|upgrade|reinstall)\b",
-        ))
-        .expect("变更特征正则编译失败")
-    })
-}
-
 /// 命令文本截断摘要（回退时充当命令解释）
 fn command_summary(command: &str) -> String {
     const MAX: usize = 80;
@@ -141,38 +97,16 @@ fn parse_verdict(answer: &str) -> Option<OpsRiskVerdict> {
     None
 }
 
-/// 本地黑名单判定：命中返回 critical 结论（不依赖模型）
-pub fn blacklist_verdict(command: &str, intent: &str) -> Option<OpsRiskVerdict> {
-    if blacklist_patterns().is_match(command) {
-        Some(OpsRiskVerdict {
-            level: LEVEL_CRITICAL.to_string(),
-            explanation: if intent.is_empty() {
-                command_summary(command)
-            } else {
-                intent.to_string()
-            },
-            impact: "命中本地危险命令黑名单：不可逆破坏性操作，已直接拦截".to_string(),
-        })
-    } else {
-        None
-    }
-}
-
-/// 本地规则回退：含写操作/服务变更特征 → high，否则 → safe；解释降级为截断摘要
+/// 模型不可用/输出解析失败时的兜底判定：不做正则判断，统一按高风险（需人工确认）处理
 pub fn fallback_verdict(command: &str, intent: &str) -> OpsRiskVerdict {
-    let level = if mutation_patterns().is_match(command) {
-        LEVEL_HIGH
-    } else {
-        LEVEL_SAFE
-    };
     OpsRiskVerdict {
-        level: level.to_string(),
+        level: LEVEL_HIGH.to_string(),
         explanation: if intent.is_empty() {
             command_summary(command)
         } else {
             intent.to_string()
         },
-        impact: "风险判定模型不可用，按本地规则分级，仅供参考".to_string(),
+        impact: "风险判定模型不可用，无法自动分级，按高风险处理，需人工确认".to_string(),
     }
 }
 
@@ -207,7 +141,7 @@ pub fn needs_confirmation(risk_level: &str, confirm_level: &str) -> bool {
 /// 基于 low 档快速对话模型的运维命令风险判定器
 ///
 /// 判定结果按命令文本缓存；模型配置不完整时 `try_new` 返回 `None`，
-/// 调用方回退 [`blacklist_verdict`] + [`fallback_verdict`]。
+/// 调用方回退 [`fallback_verdict`]。
 pub struct OpsCommandRiskJudge {
     config: ChatAiModelConfig,
     cache: Mutex<HashMap<String, OpsRiskVerdict>>,
@@ -256,22 +190,19 @@ impl OpsCommandRiskJudge {
         builder.build()
     }
 
-    /// 判定单条命令：黑名单先行 → 缓存 → 模型判定 → 解析失败回退本地规则
+    /// 判定单条命令：缓存 → 模型判定 → 解析失败回退保守默认
     pub async fn judge(&self, command: &str, intent: &str) -> OpsRiskVerdict {
-        if let Some(v) = blacklist_verdict(command, intent) {
-            return v;
-        }
         if let Some(v) = self.cache.lock().unwrap().get(command) {
             return v.clone();
         }
 
         let verdict = match self.ask_model(command).await {
             Ok(answer) => parse_verdict(&answer).unwrap_or_else(|| {
-                tracing::warn!(answer = %answer, "[ops] 风险判定模型输出解析失败，回退本地规则");
+                tracing::warn!(answer = %answer, "[ops] 风险判定模型输出解析失败，回退保守默认");
                 fallback_verdict(command, intent)
             }),
             Err(e) => {
-                tracing::warn!(error = %e, "[ops] 风险判定模型调用失败，回退本地规则");
+                tracing::warn!(error = %e, "[ops] 风险判定模型调用失败，回退保守默认");
                 fallback_verdict(command, intent)
             }
         };
@@ -348,93 +279,26 @@ mod tests {
         }
     }
 
-    // ─── 黑名单 ──────────────────────────────────────────────
+    // ─── 兜底判定 ────────────────────────────────────────────
 
     #[test]
-    fn blacklist_hits_dangerous_commands() {
+    fn fallback_defaults_to_high_when_model_unavailable() {
+        // 模型不可用/解析失败时不做正则判断，统一按高风险（需人工确认）处理
         let cases = [
-            "rm -rf /",
-            "rm -rf /var/lib/mysql",
-            "rm -fr /tmp/data",
-            "rm --recursive --force /data",
-            "mkfs.ext4 /dev/sda1",
-            "mkfs /dev/sdb",
-            "dd if=/dev/zero of=/dev/sda bs=1M",
-            ":(){ :|:& };:",
-            "shutdown -h now",
-            "poweroff",
-            "halt",
-            "init 0",
-        ];
-        for cmd in cases {
-            assert!(
-                blacklist_verdict(cmd, "").is_some(),
-                "应命中黑名单: {}",
-                cmd
-            );
-        }
-    }
-
-    #[test]
-    fn blacklist_ignores_normal_commands() {
-        let cases = [
-            "ls -la /var/log",
-            "rm -f /tmp/app/tmp-file.txt",
-            "rm -r /tmp/app/cache",
-            "systemctl restart nginx",
             "df -h",
-            "cat /etc/os-release",
-            "dd if=/dev/zero of=/tmp/test.img bs=1M count=10",
-        ];
-        for cmd in cases {
-            assert!(
-                blacklist_verdict(cmd, "").is_none(),
-                "不应命中黑名单: {}",
-                cmd
-            );
-        }
-    }
-
-    #[test]
-    fn blacklist_verdict_uses_intent_as_explanation() {
-        let v = blacklist_verdict("rm -rf /", "清理根目录").unwrap();
-        assert_eq!(v.level, LEVEL_CRITICAL);
-        assert_eq!(v.explanation, "清理根目录");
-    }
-
-    // ─── 本地回退 ────────────────────────────────────────────
-
-    #[test]
-    fn fallback_marks_mutation_commands_high() {
-        let cases = [
+            "rm -rf /",
             "systemctl restart nginx",
-            "service mysql stop",
-            "apt-get install nginx",
             "echo hello > /etc/app.conf",
-            "sed -i 's/a/b/' /etc/hosts",
-            "kill -9 1234",
-            "chmod 755 /opt/app/run.sh",
-            "mv /var/log/a.log /var/log/b.log",
+            "awk -F: '$7 !~ /nologin|false|sync|halt|shutdown/ {print $1}' /etc/shadow",
         ];
         for cmd in cases {
             let v = fallback_verdict(cmd, "");
             assert_eq!(v.level, LEVEL_HIGH, "应判定 high: {}", cmd);
-        }
-    }
-
-    #[test]
-    fn fallback_marks_readonly_commands_safe() {
-        let cases = [
-            "df -h",
-            "free -m",
-            "systemctl status nginx",
-            "tail -n 100 /var/log/syslog",
-            "ps aux | grep java",
-            "ss -tlnp",
-        ];
-        for cmd in cases {
-            let v = fallback_verdict(cmd, "");
-            assert_eq!(v.level, LEVEL_SAFE, "应判定 safe: {}", cmd);
+            assert!(
+                v.impact.contains("人工确认"),
+                "影响说明应提示人工确认: {}",
+                cmd
+            );
         }
     }
 

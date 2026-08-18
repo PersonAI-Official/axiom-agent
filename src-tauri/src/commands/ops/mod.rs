@@ -261,14 +261,32 @@ pub(crate) async fn run_ops_agent_quest(
             .ops_chat_session_mapper
             .insert(&crab_storage::OpsChatSessionPo {
                 id: quest_id.clone(),
-                title,
-                server_ids,
+                title: title.clone(),
+                server_ids: server_ids.clone(),
                 archived: false,
                 create_time: Some(now.clone()),
-                update_time: Some(now),
+                update_time: Some(now.clone()),
             })
             .await
             .map_err(|e| e.to_string())?;
+        // 实时告知前端新增了 quest 会话（告警分析处理/定时巡检等后台自动任务异步创建），
+        // 前端据此在会话列表实时插入，无需刷新即可进入查看其 AGUI 事件流
+        let server_ids_list: Vec<String> = server_ids
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if let Err(e) = app.emit(
+            "ops_quest_created",
+            serde_json::json!({
+                "questId": &quest_id,
+                "title": &title,
+                "serverIds": server_ids_list,
+                "createTime": &now,
+            }),
+        ) {
+            tracing::warn!(quest_id = %quest_id, error = %e, "[ops] 推送新建 quest 会话事件失败");
+        }
     }
     drive_ops_chat(app, state, &quest_id, operator, &content, None)
         .await

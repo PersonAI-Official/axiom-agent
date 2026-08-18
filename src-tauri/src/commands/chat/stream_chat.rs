@@ -399,8 +399,19 @@ pub async fn build_chat_agent_only(
     };
 
     let app_for_handler = app.clone();
+    // 后台自动 quest（告警分析处理/定时巡检等）的会话由后端异步创建，其 AGUI 事件
+    // 携带随机生成的 conversationId，前端无法预知绑定；这里把 questId（=会话 ID）
+    // 注入事件 payload，前端据此路由到对应会话，实现实时显示
+    let quest_id_for_handler = quest_id.clone();
     let agui_event_handler: AguiEventHandler = Arc::new(move |event: AguiEvent| {
-        let _ = app_for_handler.emit("agui-event", &event);
+        let mut event_value = serde_json::to_value(&event).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = event_value.as_object_mut() {
+            obj.insert(
+                "questId".to_string(),
+                serde_json::Value::String(quest_id_for_handler.clone()),
+            );
+        }
+        let _ = app_for_handler.emit("agui-event", event_value);
         if let Some(file_arc) = &chat_event_file {
             if let Ok(mut json) = serde_json::to_value(&event) {
                 // 日志中的时间戳转为本地时间"年-月-日 时:分:秒"，便于阅读

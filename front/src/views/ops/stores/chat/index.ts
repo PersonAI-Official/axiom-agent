@@ -248,6 +248,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                     t.permission.cancelReason = '运行已结束，未确认'
                     t.permission.submitted = true
                 }
+                // 脚本工具确认流：运行结束时仍未确认的按已取消收尾
+                if (t.confirmPending) {
+                    t.confirmPending = false
+                    t.confirmResult = { output: '运行已结束，未确认', status: 'cancelled' }
+                }
             })
             // 兜底清除子智能体 running 标志，防止 RUN_FINISHED 路由丢失导致状态残留
             if (m.subAgent) clearSubAgentRunning(m.subAgent)
@@ -261,6 +266,19 @@ export const useOpsChatStore = defineStore('opsChat', () => {
      * 命中后记录 lastRunSessionId，供子智能体事件（独立 conversationId）路由。
      */
     function resolveSession(payload: AguiPayload): ChatSession | undefined {
+        // 后台自动 quest（告警分析处理/定时巡检等）的会话由后端异步创建，
+        // 其 AGUI 事件携带 questId（=会话 ID），直接按会话 ID 路由；
+        // conversationId 为随机 UUID，命中后补绑，供后续事件与 RUN 收尾解绑
+        const questId = typeof payload.questId === 'string' ? payload.questId : ''
+        if (questId) {
+            const s = findSession(questId)
+            if (s) {
+                const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+                if (convId) convToSession.set(convId, s.id)
+                lastRunSessionId = s.id
+                return s
+            }
+        }
         const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
         let session: ChatSession | undefined
         if (convId) {
@@ -686,6 +704,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                     t.permission.decision = 'cancelled'
                     t.permission.cancelReason = '已停止运行'
                     t.permission.submitted = true
+                }
+                // 脚本工具确认流：停止时仍未确认的按已取消收尾
+                if (t.confirmPending) {
+                    t.confirmPending = false
+                    t.confirmResult = { output: '已停止运行', status: 'cancelled' }
                 }
             })
             if (m.streaming) m.streaming = false

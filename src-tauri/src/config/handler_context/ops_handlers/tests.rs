@@ -215,10 +215,10 @@ async fn get_server_returns_none_when_missing() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-// ─── exec handler：confirm_level=auto 时黑名单命令自动执行 ───
+// ─── exec handler：confirm_level=auto 时高风险命令自动执行 ───
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exec_command_blacklisted_auto_executes_when_confirm_level_auto() {
+async fn exec_command_auto_executes_when_confirm_level_auto() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let events_clone = events.clone();
@@ -260,14 +260,14 @@ async fn exec_command_blacklisted_auto_executes_when_confirm_level_auto() {
     // 自动执行（无需确认），SSH 失败
     assert_eq!(vo.status, "failed");
 
-    // 审计写入 failed / critical
+    // 审计写入 failed / high（测试环境未配置模型，兜底判定为高风险）
     let page = audit_mapper
         .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.records[0].status, "failed");
-    assert_eq!(page.records[0].risk, "critical");
+    assert_eq!(page.records[0].risk, "high");
 
     // 未推送 pending 事件
     let events = events.lock().unwrap();
@@ -281,7 +281,7 @@ async fn exec_command_blacklisted_auto_executes_when_confirm_level_auto() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exec_command_critical_rejected_in_agent_report() {
+async fn exec_command_high_rejected_in_agent_report_when_no_auto_handle() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let events_clone = events.clone();
@@ -291,8 +291,18 @@ async fn exec_command_critical_rejected_in_agent_report() {
     let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
     server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
 
-    // agent-report 上下文（无人工参与）：非常危险命令直接拒绝，不进确认流
-    // （缺省视为开启自动修复，仅拒绝 critical；高危命令的拒绝阈值见下述单测）
+    // 测试环境未配置模型 → 风险判定走兜底 high；关闭自动修复后高危及以上直接拒绝，不进确认流
+    deps.system_config_mapper
+        .insert(&crab_storage::SystemConfigPo {
+            id: "test-cfg-auto-handle".to_string(),
+            config_key: "opsAlertAutoHandle".to_string(),
+            config_value: Some("false".to_string()),
+            config_desc: Some("告警自动修复开关".to_string()),
+            create_time: Some("2026-01-01 00:00:00".to_string()),
+            update_time: Some("2026-01-01 00:00:00".to_string()),
+        })
+        .await
+        .unwrap();
     deps.set_context(Some("q1".to_string()), "agent-report", Some(allowed_set(&["srv-1"])));
 
     let handler = TauriOpsExecHandler::new(deps.clone());
@@ -310,14 +320,14 @@ async fn exec_command_critical_rejected_in_agent_report() {
     assert_eq!(vo.status, "cancelled");
     assert!(vo.message.unwrap().contains("拒绝执行"));
 
-    // 审计写入 blocked / critical
+    // 审计写入 blocked / high
     let page = audit_mapper
         .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.records[0].status, "blocked");
-    assert_eq!(page.records[0].risk, "critical");
+    assert_eq!(page.records[0].risk, "high");
 
     // 未推送 pending 事件（不等待人工确认，不阻塞后续处理）
     let events = events.lock().unwrap();

@@ -303,7 +303,8 @@ pub trait OpsExecHandler: Send + Sync {
     /// 提交远程命令执行
     ///
     /// 多台服务器时逐台串行执行，单台失败不中断其余，结果按台汇总。
-    /// 非常危险命令直接拦截（blocked）；其余等级一律经用户人工确认后执行。
+    /// 风险由 low 档模型判定（五级），达到确认门槛的命令进入人工确认流；
+    /// 无人值守自动化流程按阈值直接拒绝（无人工参与，拒绝详情见实现）。
     ///
     /// # 返回
     /// 受理结果（含 executorId 与当前状态；快速完成的命令可直接携带输出）
@@ -318,7 +319,7 @@ pub trait OpsExecHandler: Send + Sync {
     /// 预评估命令风险（供 TOOL_CALL_START 参数补充，展示在命令执行卡片上）
     ///
     /// 与 [`OpsExecHandler::exec_command`] 内部判定保持一致（同一实现），
-    /// 实现方负责本地黑名单先行、模型判定与规则回退。
+    /// 实现方负责 low 档模型判定与模型不可用时的保守回退。
     fn assess_command_risk(&self, command: &str, intent: &str) -> OpsRiskAssessVo;
 }
 

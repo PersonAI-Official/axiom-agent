@@ -41,6 +41,8 @@ export type AguiPayload = Record<string, unknown>
 export interface MsgRef {
     sessionId: string
     messageId: string
+    /** 确认流挂载的工具调用 ID（execCommand/runCommand 合并确认卡时按工具条目路由） */
+    toolCallId?: string
 }
 
 export function mapExecStatus(status: string): ExecStatus {

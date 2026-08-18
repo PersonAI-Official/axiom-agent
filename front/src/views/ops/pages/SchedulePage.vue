@@ -980,7 +980,7 @@ async function removeTask(t: ScheduleTask) {
         </div>
 
         <p class="flow-note">
-          三道防线判定：本地黑名单正则命中即 critical 直接拦截 → LLM 语义判定五级风险 → 模型不可用时回退本地规则。脚本执行确认等级在「设置 → 工具权限」中按工具独立配置（未配置回退全局阈值，默认 low）：<strong class="ops-tone-warn">{{ confirmLevelText }}</strong>；无人值守自动化流程中 critical 命令直接拒绝执行，其余按阈值自动放行。每条命令全程审计留痕。
+          风险判定：low 档 LLM 语义判定五级风险（无本地正则拦截）；模型不可用或输出异常时按高风险处理并需人工确认。脚本执行确认等级在「设置 → 工具权限」中按工具独立配置（未配置回退全局阈值，默认 low）：<strong class="ops-tone-warn">{{ confirmLevelText }}</strong>；无人值守自动化流程中 critical 命令直接拒绝执行，其余按阈值自动放行。每条命令全程审计留痕。
         </p>
       </div>
 

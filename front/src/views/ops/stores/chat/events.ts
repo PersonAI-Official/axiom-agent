@@ -2,7 +2,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { ChatMessage, ChatSession, ToolCallInfo } from '../../types'
 import type { OpsChatSession } from '@/api/moudels/ops'
 import type { OpsCommandPendingPayload, OpsCommandConfirmedPayload, OpsCommandCancelledPayload, OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
-import { mapExecStatus, formatToolArgs, parseAskUserResult, parseExecutorId, detectDetachedRunning, uid } from './types'
+import { mapExecStatus, formatToolArgs, parseAskUserResult, parseExecutorId, detectDetachedRunning, parseSessionTime, uid } from './types'
 import type { SubAgentDeps } from './sub_agent'
 import { handleSubAgentEvent } from './sub_agent'
 
@@ -68,15 +68,15 @@ export function toolCommandText(tool: ToolCallInfo): string {
 }
 
 /**
- * 在消息列表中查找承载 execCommand/runCommand 工具卡片且命令文本匹配的宿主消息：
- * 供 ops_command_pending 将确认卡合并到执行卡片（runCommand 的 pending.command 带
- * "runCommand " 前缀，需归一化比对）。找不到时（文件变更等无脚本工具卡片的确认流）
- * 返回 undefined，由调用方沿用「按 messageId 归属或新建消息」的旧逻辑。
+ * 在消息列表中查找承载 execCommand/runCommand 工具卡片且命令文本匹配的工具条目：
+ * 供 ops_command_pending 将确认卡合并到具体工具条目（支持同批多个并行确认互不干扰；
+ * runCommand 的 pending.command 带 "runCommand " 前缀，需归一化比对）。找不到时
+ * （文件变更等无脚本工具卡片的确认流）返回 undefined，由调用方沿用消息级旧逻辑。
  */
 export function findScriptCommandHost(
     messages: ChatMessage[],
     command: string
-): ChatMessage | undefined {
+): { msg: ChatMessage; tool: ToolCallInfo } | undefined {
     const pendingCmd = (command ?? '').trim()
     if (!pendingCmd) return undefined
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -87,19 +87,49 @@ export function findScriptCommandHost(
             if (!tcmd) return false
             return pendingCmd === tcmd || pendingCmd === `runCommand ${tcmd}`
         })
-        if (tool) return m
+        if (tool) return { msg: m, tool }
     }
     return undefined
+}
+
+/** 按路由索引定位确认流挂载的工具条目（ref.toolCallId 缺失时返回 undefined） */
+function toolByRef(msg: ChatMessage | undefined, ref: MsgRef | undefined): ToolCallInfo | undefined {
+    if (!msg || !ref?.toolCallId) return undefined
+    return msg.toolCalls?.find((t) => t.id === ref.toolCallId)
 }
 
 export function onCommandPending(p: OpsCommandPendingPayload, deps: EventHandlerDeps) {
     const session = deps.findSession(deps.activeSessionId) ?? deps.current
     if (!session || !p.messageId) return
-    // execCommand/runCommand：确认卡合并到承载对应工具卡片的宿主消息（与执行卡片合并展示，
-    // 见 ChatMessage.vue / RunCommandCard.vue），避免确认卡与执行卡重复出现
-    let msg =
-        findScriptCommandHost(session.messages, p.command) ??
-        session.messages.find((m) => m.id === p.messageId)
+    // execCommand/runCommand：确认卡合并到具体工具条目（与执行卡片合并展示），
+    // 同批多个脚本工具并行确认时各自独立，互不影响
+    const found = findScriptCommandHost(session.messages, p.command)
+    if (found) {
+        found.tool.command = {
+            text: p.command,
+            risk: p.risk,
+            intent: p.intent,
+            explanation: p.explanation,
+            impact: p.impact,
+            serverNames: p.serverNames,
+            messageId: p.messageId,
+            executorId: p.executorId,
+        }
+        found.tool.confirmPending = true
+        const ref: MsgRef = {
+            sessionId: session.id,
+            messageId: found.msg.id,
+            toolCallId: found.tool.id,
+        }
+        deps.byConfirmId.set(p.messageId, ref)
+        if (p.executorId) {
+            deps.byExecutorId.set(p.executorId, ref)
+        }
+        session.updatedAt = Date.now()
+        return
+    }
+    // 非脚本工具（文件变更等）：消息级确认卡（原逻辑）
+    let msg = session.messages.find((m) => m.id === p.messageId)
     if (!msg) {
         msg = {
             id: p.messageId,
@@ -132,12 +162,26 @@ export function onCommandPending(p: OpsCommandPendingPayload, deps: EventHandler
 export function onCommandConfirmed(p: OpsCommandConfirmedPayload, deps: EventHandlerDeps) {
     const ref_ = deps.byConfirmId.get(p.messageId)
     const msg = ref_ ? deps.findMessage(ref_) : undefined
+    const tool = toolByRef(msg, ref_)
+    if (tool) {
+        tool.confirmPending = false
+        return
+    }
     if (msg) msg.confirmed = true
 }
 
 export function onCommandCancelled(p: OpsCommandCancelledPayload, deps: EventHandlerDeps) {
     const ref_ = deps.byConfirmId.get(p.messageId)
     const msg = ref_ ? deps.findMessage(ref_) : undefined
+    const tool = toolByRef(msg, ref_)
+    if (tool) {
+        tool.confirmPending = false
+        tool.confirmResult = {
+            output: p.reason || '已取消，命令未执行',
+            status: 'cancelled',
+        }
+        return
+    }
     if (!msg) return
     msg.pending = false
     msg.result = {
@@ -149,7 +193,7 @@ export function onCommandCancelled(p: OpsCommandCancelledPayload, deps: EventHan
 export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: EventHandlerDeps) {
     const ref_ = deps.byExecutorId.get(p.executorId)
     const msg = ref_ ? deps.findMessage(ref_) : undefined
-    if (!msg) return
+    const tool = toolByRef(msg, ref_)
     let output = typeof p.output === 'string' ? p.output : ''
     let exitCode: number | undefined
     if (!output) {
@@ -163,6 +207,17 @@ export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: Even
         }
     }
     if (exitCode === undefined && p.status === 'completed') exitCode = 0
+    if (tool) {
+        tool.confirmPending = false
+        tool.confirmResult = {
+            output,
+            exitCode,
+            duration: Date.now() - tool.ts,
+            status: mapExecStatus(p.status),
+        }
+        return
+    }
+    if (!msg) return
     msg.pending = false
     msg.result = {
         output,
@@ -173,6 +228,30 @@ export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: Even
 }
 
 // ---- agui-event 主处理 ----
+
+/**
+ * 后端异步创建后台自动 quest 会话（告警分析处理/定时巡检等）时实时插入会话列表。
+ * 新会话不标记 loadedSessions，用户点击进入时由 loadHistory 重放历史事件。
+ */
+export function onQuestCreated(
+    p: { questId?: unknown; title?: unknown; serverIds?: unknown; createTime?: unknown },
+    deps: EventHandlerDeps
+) {
+    const id = typeof p.questId === 'string' && p.questId ? p.questId : ''
+    if (!id || deps.findSession(id)) return
+    deps.sessions.push({
+        id,
+        title: typeof p.title === 'string' && p.title ? p.title : '自动任务',
+        serverIds: Array.isArray(p.serverIds)
+            ? p.serverIds.filter((s): s is string => typeof s === 'string')
+            : [],
+        archived: false,
+        messages: [],
+        updatedAt: parseSessionTime(
+            typeof p.createTime === 'string' ? p.createTime : undefined
+        ),
+    })
+}
 
 /** 从事件 payload 提取 token 消耗并记录到会话（REASONING_END 顶层字段 / MODEL_RUN_FINISHED result 内） */
 export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts: number = Date.now()) {
@@ -210,7 +289,9 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         handleSubAgentEvent(subSession, payload, deps.subAgentDeps)
         return
     }
-    // 自动排查/定时巡检的运行共用 agui-event 频道：未经过 send 的运行无法路由，忽略
+    // 自动排查/定时巡检等后台自动运行的会话由后端异步创建，其事件经
+    // payload.questId（=会话 ID）路由到对应会话（见 resolveSession）；交互式会话
+    // 仍按 conversationId 绑定路由
     const session = deps.resolveSession(payload)
     if (!session) return
 
@@ -575,6 +656,11 @@ export async function ensureListeners(deps: EventHandlerDeps) {
     deps.setListenersStarted(true)
     deps.unlisteners.push(
         await listen<AguiPayload>('agui-event', (e) => onAguiEvent(e.payload, deps)),
+        // 后台自动 quest（告警分析处理/定时巡检等）会话创建事件：实时插入会话列表
+        await listen<{ questId?: unknown; title?: unknown; serverIds?: unknown; createTime?: unknown }>(
+            'ops_quest_created',
+            (e) => onQuestCreated(e.payload, deps)
+        ),
         await listen<OpsCommandPendingPayload>('ops_command_pending', (e) =>
             onCommandPending(e.payload, deps)
         ),

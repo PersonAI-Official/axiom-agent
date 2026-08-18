@@ -382,7 +382,7 @@ onBeforeUnmount(() => {
         <div class="gate-shell">
             <section class="brand-panel">
                 <div class="brand-header">
-                    <img class="brand-logo" src="/axiom-agent-logo.png" alt="Axiom-Agent" />
+                    <img class="brand-logo" src="/logo.ico" alt="Axiom-Agent" />
                     <div>
                         <div class="brand-name">Axiom-Agent</div>
                         <div class="brand-tagline">基于 ReactAgent 架构的个人 AI 助手系统，让智能体真正成为你的数字分身。</div>

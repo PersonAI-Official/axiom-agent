@@ -796,6 +796,7 @@ function fmtCreatedAt(v?: string): string {
   font-size: 12px;
   line-height: 1.6;
   color: var(--app-text);
+  white-space: pre-wrap;
   word-break: break-word;
 }
 

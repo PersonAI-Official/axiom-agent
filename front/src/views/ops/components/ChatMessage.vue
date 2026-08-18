@@ -57,13 +57,14 @@ const awaitingConfirm = computed(
     !props.message.result
 )
 
-function onConfirm() {
-    const id = props.message.command?.messageId
+// messageId 由 RunCommandCard（脚本工具确认卡）透传；独立命令卡无参时取 message.command
+function onConfirm(messageId?: string) {
+    const id = messageId ?? props.message.command?.messageId
     if (id) emit('confirm', id)
 }
 
-async function onCancel() {
-    const id = props.message.command?.messageId
+async function onCancel(messageId?: string) {
+    const id = messageId ?? props.message.command?.messageId
     if (!id) return
     try {
         const result = await ElMessageBox.prompt(
@@ -470,8 +471,8 @@ async function onRejectTool(tool: ToolCallInfo) {
             <div class="tool-section">
               <div class="tool-section-head" style="justify-content:flex-end;gap:8px">
                 <template v-if="awaitingConfirm">
-                  <button class="confirm-btn" @click="onConfirm">确认执行</button>
-                  <button class="cancel-btn" @click="onCancel">取消</button>
+                  <button class="confirm-btn" @click="() => onConfirm()">确认执行</button>
+                  <button class="cancel-btn" @click="() => onCancel()">取消</button>
                 </template>
                 <button class="copy-btn" @click="copyCmd">
                   <component :is="copied ? Check : Copy" :size="11" />
@@ -624,14 +625,10 @@ async function onRejectTool(tool: ToolCallInfo) {
             </div>
           </div>
         </div>
-        <!-- runCommand / execCommand 专用执行卡片（合并确认卡：待确认/风险说明/确认与取消按钮；风险标签/控制台输出/后台轮询与停止） -->
+        <!-- runCommand / execCommand 专用执行卡片（合并确认卡：确认信息挂在工具条目上，待确认/风险说明/确认与取消按钮；风险标签/控制台输出/后台轮询与停止） -->
         <RunCommandCard
           v-else-if="tool.name === 'runCommand' || tool.name === 'execCommand'"
           :tool="tool"
-          :command="message.command"
-          :pending="message.pending"
-          :confirmed="message.confirmed"
-          :result="message.result"
           @confirm="onConfirm"
           @cancel="onCancel"
         />

@@ -28,7 +28,7 @@ use super::block_on_async;
 use super::utils::{command_event_payload, truncate_chars, truncate_output};
 use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value};
 use crate::config::ops_command_risk_judge::{
-    blacklist_verdict, fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskVerdict,
+    fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskVerdict,
 };
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
 use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL};
@@ -395,7 +395,7 @@ impl OpsSharedDeps {
             let url = get_config_value(&mapper, "modelUrl").await.unwrap_or_default();
             let api_key = get_config_value(&mapper, "apiKey").await.unwrap_or_default();
             if name.is_empty() {
-                tracing::warn!("[ops] AI 模型未配置，风险判定回退本地规则");
+                tracing::warn!("[ops] AI 模型未配置，风险判定回退保守默认（需人工确认）");
                 return None;
             }
             let config =
@@ -410,11 +410,8 @@ impl OpsSharedDeps {
         .clone()
     }
 
-    /// 五级风险判定：本地黑名单先行（不依赖模型）→ 模型判定 → 本地规则回退
+    /// 五级风险判定：完全依赖 low 档模型判定；模型不可用时回退保守默认（需人工确认）
     pub fn judge_risk(&self, command: &str, intent: &str) -> OpsRiskVerdict {
-        if let Some(v) = blacklist_verdict(command, intent) {
-            return v;
-        }
         match self.risk_judge() {
             Some(judge) => block_on_async(judge.judge(command, intent)),
             None => fallback_verdict(command, intent),

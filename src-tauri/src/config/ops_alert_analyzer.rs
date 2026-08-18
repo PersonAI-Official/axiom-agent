@@ -1,15 +1,16 @@
 //! 超阈值告警联动智能体排查处理（服务器运维模式 §4.3）
 //!
 //! 后台轮询驱动：`run` 每 5 分钟扫描一次 analyze_status='pending' 的告警（写入不再即时触发，
-//! touch 刷新旧告警天然不触发），有则**串行**逐条排查——一条跑完（含超时置 failed）再取下一条，
-//! 一轮未跑完下一轮自然顺延，全程不并行。
-//! 单条告警流程：置 analyzing → 防抖（同服务器同指标 30 分钟内已有排查记录则置 skipped）→
-//! 按文档模板组装排查处理消息 → `run_ops_agent_quest`
+//! touch 刷新旧告警天然不触发），有则先逐条防抖（同服务器同指标 30 分钟内已有排查记录 → skipped），
+//! 再按服务器分组：同一台服务器的多条未处理告警**合并为一个分析处理 quest** 排查，
+//! 整份结论回写组内每条告警；不同服务器组并发下发，由并发信号量 opsAnalyzeConcurrency 限流
+//! 并发组数，一轮全部结束后下一轮才顺延。
+//! 单组（同服务器）流程：置 analyzing → 按文档模板组装多告警排查处理消息 → `run_ops_agent_quest`
 //! 驱动运维智能体（operator='agent-auto'）→ 轮询 quest 运行结束（超时置 failed）
-//! → 取最后一条 agent 文本消息回写 `ops_alert.analysis`（analyze_status=done）。
-//! 排查成功（done，已回写智能体最终回答）后即时触发告警分析报告引擎为这条告警生成一份报告
+//! → 取最后一条 agent 文本消息作为整份结论回写组内每条告警 `ops_alert.analysis`（analyze_status=done）。
+//! 排查成功（done，已回写智能体最终回答）后即时触发告警分析报告引擎为组内每条告警生成一份报告
 //! （正文=最终回答，见 ops_alert_report）；failed / skipped（未产出最终回答）不生成报告。
-//! 一条告警只产生一个会话。
+//! 一个服务器组只产生一个会话（组内多条告警合并）；单条告警也复用同一组流程。
 //!
 //! 修复能力：`opsAlertAutoHandle=true` 时允许在 `opsAlertAutoFixScope` 场景范围内执行
 //! 修复性命令——agent-auto 会话无人值守（确认等级固定 critical：未开启自动修复时高危及以上
@@ -30,6 +31,7 @@ use crab_storage::{
     EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAlertPo, OpsServerMapper,
     OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo, SystemConfigMapper,
 };
+use futures_util::future::join_all;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Mutex, Semaphore};
 
@@ -150,8 +152,11 @@ impl OpsAlertAnalyzer {
         }
     }
 
-    /// 扫描 analyze_status='pending' 的告警（按触发时间正序），串行逐条排查：
-    /// 一条跑完（含防抖 skip / 超时 failed）再取下一条，全程不并行
+    /// 扫描 analyze_status='pending' 的告警（按触发时间正序），先逐条防抖
+    /// （同服务器同指标 30 分钟内已有排查记录 → skipped），再按服务器分组：
+    /// 同一台服务器的多条告警**合并为一个分析处理 quest** 排查（整份结论回写组内每条告警）；
+    /// 不同服务器组并发下发，由并发信号量（opsAnalyzeConcurrency）限流并发组数，
+    /// 全部结束后下一轮才顺延
     async fn poll_pending(self: &Arc<Self>) {
         let alerts = match self.ops_alert_mapper.select_pending().await {
             Ok(list) => list,
@@ -163,48 +168,63 @@ impl OpsAlertAnalyzer {
         if alerts.is_empty() {
             return;
         }
-        tracing::info!(count = alerts.len(), "[ops] 轮询扫描到待排查告警");
+
+        // 逐条防抖：同服务器同指标 30 分钟内已有排查记录 → skipped（未执行智能体、无结论、不生成报告）
+        let mut todo: Vec<OpsAlertPo> = Vec::with_capacity(alerts.len());
         for alert in alerts {
-            self.on_alert_created(alert.id).await;
+            let keyword = extract_keyword(&alert.message).to_string();
+            let recent = self
+                .ops_alert_mapper
+                .count_recent_by_message(&alert.server_id, &keyword, self.debounce_minutes)
+                .await
+                .unwrap_or(0);
+            if debounce_should_skip(recent) {
+                tracing::info!(alert_id = %alert.id, keyword, recent, "[ops] 防抖跳过自动排查");
+                let _ = self
+                    .ops_alert_mapper
+                    .update_analyze(&alert.id, "skipped", None)
+                    .await;
+            } else {
+                todo.push(alert);
+            }
         }
+        if todo.is_empty() {
+            return;
+        }
+        tracing::info!(count = todo.len(), "[ops] 轮询扫描到待排查告警");
+
+        // 按服务器分组：同一台服务器的多条未处理告警合并为一个 quest
+        let mut groups: HashMap<String, Vec<OpsAlertPo>> = HashMap::new();
+        for alert in todo {
+            groups
+                .entry(alert.server_id.clone())
+                .or_default()
+                .push(alert);
+        }
+        // 不同服务器组并发下发，由 process_group 内信号量限流并发组数；join_all 等本轮全部结束
+        let futures: Vec<_> = groups
+            .into_iter()
+            .map(|(server_id, group)| {
+                let analyzer = self.clone();
+                async move {
+                    analyzer.process_group(server_id, group).await;
+                }
+            })
+            .collect();
+        join_all(futures).await;
     }
 
-    /// 单条告警排查入口：读告警 → analyzing → 防抖 → 排队 → 排查 → 回写
-    pub async fn on_alert_created(self: &Arc<Self>, alert_id: String) {
-        let alert = match self.ops_alert_mapper.get_by_id(&alert_id).await {
-            Ok(Some(a)) => a,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(alert_id, error = %e, "[ops] 读取告警失败，取消自动排查");
-                return;
-            }
-        };
-        if alert.analyze_status != "pending" {
-            return;
-        }
-        if let Err(e) = self
-            .ops_alert_mapper
-            .update_analyze(&alert.id, "analyzing", None)
-            .await
-        {
-            tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 置告警 analyzing 失败");
-            return;
-        }
-
-        let keyword = extract_keyword(&alert.message).to_string();
-        let recent = self
-            .ops_alert_mapper
-            .count_recent_by_message(&alert.server_id, &keyword, self.debounce_minutes)
-            .await
-            .unwrap_or(0);
-        if debounce_should_skip(recent) {
-            tracing::info!(alert_id = %alert.id, keyword, recent, "[ops] 防抖跳过自动排查");
-            let _ = self
+    /// 一组（同服务器）多条未处理告警合并为一个分析处理 quest 排查：
+    /// 全部置 analyzing → 排队（信号量限流并发组数）→ 合并排查 → 整份结论回写组内每条告警
+    async fn process_group(self: &Arc<Self>, server_id: String, group: Vec<OpsAlertPo>) {
+        for alert in &group {
+            if let Err(e) = self
                 .ops_alert_mapper
-                .update_analyze(&alert.id, "skipped", None)
-                .await;
-            // skipped 未执行智能体、无最终回答，不生成报告
-            return;
+                .update_analyze(&alert.id, "analyzing", None)
+                .await
+            {
+                tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 置告警 analyzing 失败");
+            }
         }
 
         let analyzer = self.clone();
@@ -213,8 +233,36 @@ impl OpsAlertAnalyzer {
             Ok(p) => p,
             Err(_) => return,
         };
-        analyzer.analyze(alert, &keyword).await;
+        let result = analyzer.do_analyze_group(&group).await;
         drop(permit);
+
+        let (status, analysis) = match result {
+            Ok(text) => ("done", Some(text)),
+            Err(e) => ("failed", Some(e)),
+        };
+        // 整份结论回写组内每条告警（各告警共享）
+        for alert in &group {
+            if let Err(e) = self
+                .ops_alert_mapper
+                .update_analyze(&alert.id, status, analysis.clone())
+                .await
+            {
+                tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 回写排查结论失败");
+                continue;
+            }
+            if let Some(app) = self.app_handle() {
+                if let Err(e) = app.emit(
+                    "ops_alert_analyzed",
+                    serde_json::json!({"alertId": alert.id, "analyzeStatus": status}),
+                ) {
+                    tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 排查完成事件推送失败");
+                }
+            }
+            // 仅排查成功（done，已回写智能体最终回答）即时触发为该条告警生成报告
+            if status == "done" {
+                self.trigger_report(&alert.id);
+            }
+        }
     }
 
     /// 应用启动恢复（§4.3）：analyzing 补录「排查被应用重启中断」置 failed；
@@ -248,46 +296,23 @@ impl OpsAlertAnalyzer {
         // 被中断排查无最终回答，不生成报告
     }
 
-    async fn analyze(self: &Arc<Self>, alert: OpsAlertPo, keyword: &str) {
-        let result = self.do_analyze(&alert, keyword).await;
-        let (status, analysis) = match result {
-            Ok(text) => ("done", Some(text)),
-            Err(e) => ("failed", Some(e)),
-        };
-        if let Err(e) = self
-            .ops_alert_mapper
-            .update_analyze(&alert.id, status, analysis)
-            .await
-        {
-            tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 回写排查结论失败");
-            return;
-        }
-        if let Some(app) = self.app_handle() {
-            if let Err(e) = app.emit(
-                "ops_alert_analyzed",
-                serde_json::json!({"alertId": alert.id, "analyzeStatus": status}),
-            ) {
-                tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 排查完成事件推送失败");
-            }
-        }
-        // 仅排查成功（done，已回写智能体最终回答）即时触发为该条告警生成报告
-        if status == "done" {
-            self.trigger_report(&alert.id);
-        }
-    }
-
-    async fn do_analyze(&self, alert: &OpsAlertPo, keyword: &str) -> Result<String, String> {
+    /// 合并排查一组（同服务器）告警：组装多告警排查消息 → 驱动一个运维智能体 quest →
+    /// 取最后一条文本作为整份结论（由 process_group 回写组内每条告警共享）
+    async fn do_analyze_group(&self, group: &[OpsAlertPo]) -> Result<String, String> {
+        let server_id = &group[0].server_id;
         let server = self
             .ops_server_mapper
-            .get_by_id(&alert.server_id)
+            .get_by_id(server_id)
             .await
             .map_err(|e| format!("查询服务器失败: {e}"))?;
         let server_name = server
             .as_ref()
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| alert.server_id.clone());
+            .unwrap_or_else(|| server_id.clone());
 
-        let metrics = if keyword == LOST_KEYWORD {
+        // 组内含失联告警 → 整组按只读排查（目标主机不可达，修复无意义），且不查指标序列
+        let has_lost = group.iter().any(|a| a.message.contains(LOST_KEYWORD));
+        let metrics = if has_lost {
             Vec::new()
         } else {
             let end = chrono::Utc::now();
@@ -295,7 +320,7 @@ impl OpsAlertAnalyzer {
             let mut list = self
                 .ops_server_metric_mapper
                 .select_by_server_time_range(
-                    &alert.server_id,
+                    server_id,
                     &start.format("%Y-%m-%d %H:%M:%S").to_string(),
                     &end.format("%Y-%m-%d %H:%M:%S").to_string(),
                 )
@@ -318,11 +343,12 @@ impl OpsAlertAnalyzer {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_AUTO_FIX_SCOPE.to_string());
-        // 失联告警始终只读：目标主机不可达，修复无意义
-        let auto_handle = auto_handle && keyword != LOST_KEYWORD;
+        // 失联告警整组只读
+        let auto_handle = auto_handle && !has_lost;
 
-        let content = build_analysis_content(alert, server.as_ref(), &metrics, auto_handle, &auto_fix_scope);
-        let title = build_quest_title(&server_name, keyword);
+        let content =
+            build_group_analysis_content(group, server.as_ref(), &metrics, auto_handle, &auto_fix_scope);
+        let title = build_group_title(&server_name, group);
         let quest_id = uuid::Uuid::new_v4().to_string();
 
         let app = self
@@ -336,7 +362,7 @@ impl OpsAlertAnalyzer {
             title,
             content,
             "agent-auto",
-            alert.server_id.clone(),
+            server_id.clone(),
         )
         .await?;
 
@@ -422,6 +448,15 @@ fn build_quest_title(server_name: &str, keyword: &str) -> String {
     } else {
         format!("[自动排查] {server_name} {keyword}超阈值")
     }
+}
+
+/// 合并排查会话标题：单条告警沿用 build_quest_title（按类型区分）；
+/// 多条告警合并为「{N} 条告警待处理」会话
+fn build_group_title(server_name: &str, group: &[OpsAlertPo]) -> String {
+    if group.len() > 1 {
+        return format!("[自动排查] {server_name} {} 条告警待处理", group.len());
+    }
+    build_quest_title(server_name, extract_keyword(&group[0].message))
 }
 
 fn short_time(create_time: Option<&str>) -> &str {
@@ -519,6 +554,83 @@ fn build_analysis_content(
                  5. 5 分钟内给出结论\n",
             );
         }
+    }
+    content
+}
+
+/// 组装一组（同服务器）多条告警的合并排查消息；单条复用 build_analysis_content（含失联专属要求），
+/// 多条列出告警清单 + 指标序列 + 排查要求（整份结论，回写组内每条告警共享）
+fn build_group_analysis_content(
+    group: &[OpsAlertPo],
+    server: Option<&OpsServerPo>,
+    metrics: &[OpsServerMetricPo],
+    auto_handle: bool,
+    auto_fix_scope: &str,
+) -> String {
+    if group.len() == 1 {
+        return build_analysis_content(&group[0], server, metrics, auto_handle, auto_fix_scope);
+    }
+
+    let server_id = &group[0].server_id;
+    let server_name = server.map(|s| s.name.as_str()).unwrap_or(server_id.as_str());
+    let host_line = match server {
+        Some(s) => format!(
+            "- 主机：{}（{}:{}，{}，标签：{}）",
+            s.name, s.host, s.port, s.distro, s.tags
+        ),
+        None => format!("- 主机：{}（服务器记录不存在）", server_id),
+    };
+
+    let mut content = format!(
+        "[自动排查] 服务器 {}({}) 触发 {} 条告警，请逐条排查每条告警的原因。\n\n\
+         ## 告警列表\n",
+        server_name,
+        server_id,
+        group.len(),
+    );
+    for (i, alert) in group.iter().enumerate() {
+        content.push_str(&format!(
+            "- 告警 {}：级别：{}；内容：{}；首次触发：{}\n",
+            i + 1,
+            alert.level,
+            alert.message,
+            alert.create_time.as_deref().unwrap_or(""),
+        ));
+    }
+    content.push('\n');
+    content.push_str(&host_line);
+
+    content.push_str("\n## 最近 30 分钟指标序列（每 5 分钟一条）\n");
+    if metrics.is_empty() {
+        content.push_str("（近 30 分钟无采样数据）\n");
+    } else {
+        for metric in metrics {
+            content.push_str(&format_metric_line(metric));
+            content.push('\n');
+        }
+    }
+
+    if auto_handle {
+        content.push_str(&format!(
+            "\n## 排查与处理要求\n\
+             1. 先分析每条告警的原因，再在范围内尝试修复（可执行修复性命令）\n\
+             2. 自动修复仅限以下场景范围，范围外的问题或故障只需分析原因并给出建议：\n\
+             {auto_fix_scope}\n\
+             3. 只能查询和操作本告警所属服务器（{server_name}），其他服务器对你不可见也不可操作\n\
+             4. 非常危险（critical）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议\n\
+             5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             6. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果）\n\
+             7. 10 分钟内给出结论\n",
+        ));
+    } else {
+        content.push_str(
+            "\n## 排查要求\n\
+             1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
+             2. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理建议）\n\
+             3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
+             4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             5. 5 分钟内给出结论\n",
+        );
     }
     content
 }
@@ -681,6 +793,91 @@ mod tests {
             build_quest_title("prod-web-01", "网络下载速率"),
             "[自动排查] prod-web-01 网络下载速率突增"
         );
+    }
+
+    #[test]
+    fn test_build_group_title() {
+        // 单条告警沿用 build_quest_title 的按类型标题
+        let single = vec![alert_po("CPU 使用率 96% 超过阈值 90%")];
+        assert_eq!(
+            build_group_title("prod-web-01", &single),
+            "[自动排查] prod-web-01 CPU 使用率超阈值"
+        );
+        // 多条告警合并为一个「N 条告警待处理」会话
+        let multi = vec![
+            alert_po("CPU 使用率 96% 超过阈值 90%"),
+            alert_po("内存使用率 91% 超过阈值 85%"),
+        ];
+        assert_eq!(
+            build_group_title("prod-web-01", &multi),
+            "[自动排查] prod-web-01 2 条告警待处理"
+        );
+    }
+
+    #[test]
+    fn test_build_group_analysis_content_single() {
+        let group = vec![alert_po("CPU 使用率 96% 超过阈值 90%")];
+        let metrics = vec![metric_po("2026-07-29 10:00:00", 70.0, 60.0, 50.0)];
+        let content = build_group_analysis_content(
+            &group,
+            Some(&server_po()),
+            &metrics,
+            false,
+            DEFAULT_AUTO_FIX_SCOPE,
+        );
+        // 单条复用 build_analysis_content：不出现告警列表，走单告警模板
+        assert!(content.starts_with("[自动排查] 服务器 prod-web-01(srv-1) 触发告警"));
+        assert!(!content.contains("## 告警列表"));
+        assert!(content.contains("## 最近 30 分钟指标序列（每 5 分钟一条）"));
+        assert!(content.contains("## 排查要求"));
+        assert!(content.contains("5. 5 分钟内给出结论"));
+    }
+
+    #[test]
+    fn test_build_group_analysis_content_multi() {
+        let group = vec![
+            alert_po("CPU 使用率 96% 超过阈值 90%"),
+            alert_po("内存使用率 91% 超过阈值 85%"),
+        ];
+        let metrics = vec![metric_po("2026-07-29 10:00:00", 70.0, 60.0, 50.0)];
+        let content = build_group_analysis_content(
+            &group,
+            Some(&server_po()),
+            &metrics,
+            false,
+            DEFAULT_AUTO_FIX_SCOPE,
+        );
+        assert!(content.starts_with("[自动排查] 服务器 prod-web-01(srv-1) 触发 2 条告警"));
+        assert!(content.contains("## 告警列表"));
+        assert!(content.contains("- 告警 1：级别：critical；内容：CPU 使用率 96% 超过阈值 90%；首次触发：2026-07-29 10:30:00"));
+        assert!(content.contains("- 告警 2：级别：critical；内容：内存使用率 91% 超过阈值 85%；首次触发：2026-07-29 10:30:00"));
+        assert!(content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）"));
+        assert!(content.contains("## 最近 30 分钟指标序列（每 5 分钟一条）"));
+        assert!(content.contains("2. 输出一份完整结论，须覆盖上面每一条告警"));
+        assert!(content.contains("5. 5 分钟内给出结论"));
+        assert!(!content.contains("可执行修复性命令"));
+    }
+
+    #[test]
+    fn test_build_group_analysis_content_multi_auto_handle() {
+        let group = vec![
+            alert_po("磁盘使用率 88% 超过阈值 85%"),
+            alert_po("内存使用率 91% 超过阈值 85%"),
+        ];
+        let content = build_group_analysis_content(
+            &group,
+            Some(&server_po()),
+            &[],
+            true,
+            DEFAULT_AUTO_FIX_SCOPE,
+        );
+        assert!(content.contains("## 排查与处理要求"));
+        assert!(content.contains("可执行修复性命令"));
+        assert!(content.contains("自动修复仅限以下场景范围"));
+        assert!(content.contains("只能查询和操作本告警所属服务器（prod-web-01）"));
+        assert!(content.contains("6. 输出一份完整结论，须覆盖上面每一条告警"));
+        assert!(content.contains("7. 10 分钟内给出结论"));
+        assert!(!content.contains("只允许使用只读工具"));
     }
 
     #[test]
