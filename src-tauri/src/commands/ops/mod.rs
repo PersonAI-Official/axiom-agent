@@ -79,6 +79,14 @@ pub struct OpsGatewayStatusVo {
     pub last_sample_time: Option<String>,
 }
 
+/// 告警统计（未恢复）：总数 + 已排查(done)数，供仪表盘统计卡
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsAlertStatsVo {
+    pub total: i64,
+    pub done: i64,
+}
+
 /// 默认会话标题（创建时占位，首条消息后自动替换）
 const DEFAULT_SESSION_TITLE: &str = "新会话";
 

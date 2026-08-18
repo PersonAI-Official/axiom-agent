@@ -282,9 +282,13 @@ export async function handleMockCommand<T = unknown>(
         const items = [
             { id: 'mock-alert-1', serverId: 'srv-02', level: 'critical', message: '内存使用率 91% 超过阈值 85%', resolved: 0, analyzeStatus: 'pending', updateTime: fmt(now - 600_000) },
             { id: 'mock-alert-2', serverId: 'srv-06', level: 'warning', message: '磁盘使用率 88% 超过阈值 85%', resolved: 0, analyzeStatus: 'pending', updateTime: fmt(now - 1800_000) },
-        ].filter((a) => !args?.serverId || a.serverId === args.serverId)
-        return delay(items as unknown as T)
+        ]
+            .filter((a) => !args?.serverId || a.serverId === args.serverId)
+        // 后端 limit 语义：只返回前 N 条未恢复
+        return delay((args?.limit ? items.slice(0, args.limit as number) : items) as unknown as T)
     }
+    case 'ops_alert_stats':
+        return delay({ total: 2, done: 0 } as unknown as T)
     case 'ops_agent_ensure':
         return delay({ id: 'ops-assistant', name: '运维助手' } as unknown as T)
     case 'ops_chat_session_list':

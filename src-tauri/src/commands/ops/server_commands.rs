@@ -247,16 +247,18 @@ pub async fn ops_metric_latest(
     Ok(Res::ok(rows))
 }
 
-/// 告警列表：未恢复优先（按时间倒序），includeResolved 时追加最近 50 条已恢复
+/// 告警列表：未恢复优先（按时间倒序），includeResolved 时追加最近 50 条已恢复；
+/// limit 指定时对未恢复查询执行 SQL LIMIT（供仪表盘「最近告警」取前 N 条）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_alert_list(
     state: State<'_, AppState>,
     server_id: Option<String>,
     include_resolved: Option<bool>,
+    limit: Option<i64>,
 ) -> Result<Res<Vec<crab_storage::OpsAlertPo>>, AppError> {
     let mut alerts = state
         .ops_alert_mapper
-        .select_unresolved(server_id.as_deref())
+        .select_unresolved_limited(server_id.as_deref(), limit)
         .await?;
     if include_resolved.unwrap_or(false) {
         let mut resolved = state
@@ -264,8 +266,31 @@ pub async fn ops_alert_list(
             .select_resolved(server_id.as_deref(), 50)
             .await?;
         alerts.append(&mut resolved);
+        // 同时指定 limit 时限制最终返回条数（未恢复在前，超限截断）
+        if let Some(lim) = limit {
+            alerts.truncate(lim as usize);
+        }
     }
     Ok(Res::ok(alerts))
+}
+
+/// 告警统计（未恢复）：总数 + 已排查(done)数，供仪表盘统计卡（避免全量拉取）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_alert_stats(
+    state: State<'_, AppState>,
+    server_id: Option<String>,
+) -> Result<Res<OpsAlertStatsVo>, AppError> {
+    let counts = state
+        .ops_alert_mapper
+        .count_unresolved_by_status(server_id.as_deref())
+        .await?;
+    let total: i64 = counts.iter().map(|(_, c)| c).sum();
+    let done = counts
+        .iter()
+        .find(|(s, _)| s == "done")
+        .map(|(_, c)| *c)
+        .unwrap_or(0);
+    Ok(Res::ok(OpsAlertStatsVo { total, done }))
 }
 
 /// 服务/容器状态基线列表（采集器周期刷新；installType 区分 direct 直接安装 / docker / podman）

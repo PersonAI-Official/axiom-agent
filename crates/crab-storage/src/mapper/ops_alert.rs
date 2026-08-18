@@ -14,6 +14,14 @@ pub trait OpsAlertMapper: Send + Sync {
     async fn insert(&self, po: &OpsAlertPo) -> Result<()>;
     async fn get_by_id(&self, id: &str) -> Result<Option<OpsAlertPo>>;
     async fn select_unresolved(&self, server_id: Option<&str>) -> Result<Vec<OpsAlertPo>>;
+    /// 未恢复告警（按触发时间倒序），limit 指定时仅返回前 N 条（供仪表盘「最近告警」）
+    async fn select_unresolved_limited(
+        &self,
+        server_id: Option<&str>,
+        limit: Option<i64>,
+    ) -> Result<Vec<OpsAlertPo>>;
+    /// 未恢复告警按排查状态分组计数（供仪表盘统计卡，避免全量拉取）
+    async fn count_unresolved_by_status(&self, server_id: Option<&str>) -> Result<Vec<(String, i64)>>;
     async fn select_resolved(&self, server_id: Option<&str>, limit: i64) -> Result<Vec<OpsAlertPo>>;
     async fn mark_resolved(&self, id: &str) -> Result<()>;
     async fn resolve_by_server_message(&self, server_id: &str, keyword: &str) -> Result<u64>;
@@ -128,24 +136,63 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
     }
 
     async fn select_unresolved(&self, server_id: Option<&str>) -> Result<Vec<OpsAlertPo>> {
+        self.select_unresolved_limited(server_id, None).await
+    }
+
+    async fn select_unresolved_limited(
+        &self,
+        server_id: Option<&str>,
+        limit: Option<i64>,
+    ) -> Result<Vec<OpsAlertPo>> {
         let server_id = server_id.map(|s| s.to_string());
         self.db
             .query(move |conn| {
-                let sql = match server_id {
-                    Some(_) => format!(
-                        "SELECT {SELECT_COLUMNS} FROM ops_alert \
-                         WHERE resolved = 0 AND server_id = ? ORDER BY create_time DESC"
-                    ),
-                    None => format!(
-                        "SELECT {SELECT_COLUMNS} FROM ops_alert \
-                         WHERE resolved = 0 ORDER BY create_time DESC"
-                    ),
-                };
+                let mut sql = format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_alert WHERE resolved = 0"
+                );
+                if server_id.is_some() {
+                    sql.push_str(" AND server_id = ?");
+                }
+                sql.push_str(" ORDER BY create_time DESC");
+                if limit.is_some() {
+                    sql.push_str(" LIMIT ?");
+                }
+                let mut params: Vec<rusqlite::types::Value> = Vec::new();
+                if let Some(sid) = &server_id {
+                    params.push(rusqlite::types::Value::Text(sid.clone()));
+                }
+                if let Some(l) = limit {
+                    params.push(rusqlite::types::Value::Integer(l));
+                }
                 let mut stmt = conn.prepare(&sql)?;
-                let rows = match server_id {
-                    Some(sid) => stmt.query_map(rusqlite::params![sid], map_row)?,
-                    None => stmt.query_map([], map_row)?,
-                };
+                let rows = stmt.query_map(rusqlite::params_from_iter(params), map_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn count_unresolved_by_status(
+        &self,
+        server_id: Option<&str>,
+    ) -> Result<Vec<(String, i64)>> {
+        let server_id = server_id.map(|s| s.to_string());
+        self.db
+            .query(move |conn| {
+                let mut sql = format!(
+                    "SELECT analyze_status, COUNT(*) FROM ops_alert WHERE resolved = 0"
+                );
+                if server_id.is_some() {
+                    sql.push_str(" AND server_id = ?");
+                }
+                sql.push_str(" GROUP BY analyze_status");
+                let mut params: Vec<rusqlite::types::Value> = Vec::new();
+                if let Some(sid) = &server_id {
+                    params.push(rusqlite::types::Value::Text(sid.clone()));
+                }
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await

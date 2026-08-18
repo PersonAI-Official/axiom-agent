@@ -258,6 +258,12 @@ export interface OpsGatewayStatus {
     lastSampleTime?: string
 }
 
+/** 告警统计（未恢复）：总数 + 已排查数（与后端 OpsAlertStatsVo serde camelCase 一致） */
+export interface OpsAlertStats {
+    total: number
+    done: number
+}
+
 // ─── Sprint 1~3 运维增强类型 ─────────────────────────────────
 
 /** 通知渠道（与后端 OpsNotifyChannelPo 一致） */
@@ -518,9 +524,13 @@ const ops = {
     serviceList(serverId: string) {
         return invokeCommand<OpsServerService[]>('ops_service_list', { serverId })
     },
-    /** 告警列表（未恢复优先） */
-    alertList(serverId?: string, includeResolved?: boolean) {
-        return invokeCommand<OpsAlert[]>('ops_alert_list', { serverId, includeResolved })
+    /** 告警列表（未恢复优先；limit 指定时后端只返回前 N 条未恢复，供仪表盘「最近告警」） */
+    alertList(serverId?: string, includeResolved?: boolean, limit?: number) {
+        return invokeCommand<OpsAlert[]>('ops_alert_list', { serverId, includeResolved, limit })
+    },
+    /** 告警统计（未恢复）：总数 + 已排查数，供仪表盘统计卡（避免全量拉取） */
+    alertStats(serverId?: string) {
+        return invokeCommand<OpsAlertStats>('ops_alert_stats', { serverId })
     },
     /** 首次进入运维模式时初始化/获取内置「运维助手」（幂等） */
     agentEnsure() {

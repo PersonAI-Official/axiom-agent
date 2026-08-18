@@ -40,7 +40,7 @@ const router = useRouter()
 // stats 是 store 的 computed，必须包一层保持响应式，否则初次加载时拿到的是空快照
 const s = computed(() => servers.stats)
 
-// 真实数据：告警列表
+// 真实数据：告警列表（后端已按 limit=3 限定为最近 3 条未恢复，避免全量拉取卡顿）
 const alerts = ref<Alert[]>([])
 // 最近告警：仪表盘仅展示最多 3 条，其余通过“查看全部告警”查看
 const recentAlerts = computed(() => alerts.value.slice(0, 3))
@@ -51,9 +51,9 @@ const findingOpen = ref(0)
 const findingResolved = ref(0)
 const findingIgnored = ref(0)
 const findingTotal = computed(() => findingOpen.value + findingResolved.value + findingIgnored.value)
-// 告警已排查（analyzeStatus === done）与未排查
-const alertDone = computed(() => alerts.value.filter((a) => a.analyzeStatus === 'done').length)
-const alertUndone = computed(() => alerts.value.length - alertDone.value)
+// 未恢复告警统计（后端聚合总数/已排查数，与 limit 后的列表解耦）
+const alertStats = ref<{ total: number; done: number }>({ total: 0, done: 0 })
+const alertUndone = computed(() => alertStats.value.total - alertStats.value.done)
 
 // 运维配置中的资源阈值（默认与后端 init.sql 种子一致）：超过则标红
 const thresholds = ref({ cpu: 90, memory: 85, disk: 85, conn: 85, bandwidth: 85 })
@@ -81,7 +81,8 @@ function toAlertStatus(v: string | undefined): AlertAnalyzeStatus {
 
 async function loadDashboard() {
     await loadThresholds()
-    const alertPos = await $api.ops.alertList().catch(() => [])
+    // 最近告警：后端 LIMIT 3（未恢复、按时间倒序）
+    const alertPos = await $api.ops.alertList(undefined, false, 3).catch(() => [])
     const nameByServerId = new Map(servers.servers.map((srv) => [srv.id, srv.name]))
     alerts.value = alertPos.map((a) => ({
         id: a.id,
@@ -92,6 +93,10 @@ async function loadDashboard() {
         analyzeStatus: toAlertStatus(a.analyzeStatus),
         analysis: a.analysis,
     }))
+
+    // 统计卡：未恢复告警总数/已排查数（后端聚合，不受列表 limit 影响）
+    const stat = await $api.ops.alertStats().catch(() => null)
+    alertStats.value = stat ?? { total: 0, done: 0 }
 
     // 统计卡：告警分析报告数 + 危险扫描隐患数（按状态取总数）
     const reports = await $api.ops.reportList('alert', 1000).catch(() => null)
@@ -457,12 +462,12 @@ function gotoFindings() {
       />
       <StatCard
         label="告警信息"
-        :value="alerts.length"
+        :value="alertStats.total"
         unit="条"
         :icon="TriangleAlert"
         :tone="alertUndone > 0 ? 'warn' : 'ok'"
         :trend="alertTrend"
-        :foot="`已排查 ${alertDone} · 未排查 ${alertUndone}`"
+        :foot="`已排查 ${alertStats.done} · 未排查 ${alertUndone}`"
         clickable
         @click="goto('alerts')"
       />

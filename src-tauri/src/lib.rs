@@ -784,6 +784,7 @@ pub fn run() {
             commands::ops::ops_metric_series,
             commands::ops::ops_metric_latest,
             commands::ops::ops_alert_list,
+            commands::ops::ops_alert_stats,
             commands::ops::ops_service_list,
             // 服务器运维模式 (ops: 运维助手 + 对话运维)
             commands::ops::ops_agent_ensure,
