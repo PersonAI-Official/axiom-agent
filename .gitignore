@@ -20,6 +20,7 @@ node_modules/
 
 # MemPalace per-project files (issue #185)
 mempalace.yaml
+.mempalace/
 
 # Vite actual dev port (written by front/vite.config.ts, read by src-tauri/src/lib.rs)
 src-tauri/.vite-dev-port
