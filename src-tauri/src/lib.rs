@@ -281,9 +281,28 @@ pub fn run() {
                     db
                 }
                 Err(e) => {
-                    app_log(&format!("数据库打开失败: {}，使用内存数据库", e));
-                    crab_storage::DbPool::open_in_memory()
-                        .expect("内存数据库创建失败")
+                    // 数据库打不开（多为安装目录无写入权限）：不降级内存库，
+                    // 否则会造成“数据静默丢失”的误判；改为弹窗提示后退出。
+                    let log_file = get_log_dir().map(|d| d.join("desktop.log"));
+                    let log_str = log_file
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "未知".to_string());
+                    let msg = format!(
+                        "数据库打开失败：{}\n\n数据目录：{}\n日志文件：{}\n\n请检查安装目录的写入权限后重新启动。",
+                        e,
+                        data_dir.display(),
+                        log_str
+                    );
+                    app_log(&format!("数据库打开失败: {}，应用退出", e));
+                    let _ = app
+                        .handle()
+                        .dialog()
+                        .message(msg)
+                        .title("Axiom-Agent 启动失败")
+                        .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                        .blocking_show();
+                    std::process::exit(1);
                 }
             };
 

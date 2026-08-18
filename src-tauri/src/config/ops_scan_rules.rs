@@ -95,7 +95,7 @@ pub fn rule_enabled(rule: &ScanRule, states: &HashMap<String, bool>) -> bool {
     states.get(rule.id).copied().unwrap_or(!rule.heavy)
 }
 
-static BUILTIN_RULES: [ScanRule; 145] = [
+static BUILTIN_RULES: [ScanRule; 150] = [
     // ─── security ────────────────────────────────────────────
     ScanRule {
         id: "sec_empty_password",
