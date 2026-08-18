@@ -30,6 +30,7 @@ import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore, parseMetricTime } from '../stores/servers'
 import { formatFullTime, formatTime } from '../meta'
+import SystemIntroTip from './SystemIntroTip.vue'
 
 const router = useRouter()
 const opsNav = useOpsNavStore()
@@ -158,6 +159,9 @@ onUnmounted(() => {
 
 <template>
   <div class="ops-root ops-shell">
+    <!-- 打开应用后的系统介绍弹窗 -->
+    <SystemIntroTip />
+
     <!-- 侧边栏 -->
     <aside class="sidebar">
       <!-- 品牌 -->
