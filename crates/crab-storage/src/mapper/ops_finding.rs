@@ -32,6 +32,15 @@ pub trait OpsFindingMapper: Send + Sync {
     ) -> Result<i64>;
     /// 指纹去重：同 server_id + rule_id 存在 open/ignored 记录时 touch last_seen，返回命中条数
     async fn touch_open_by_fingerprint(&self, server_id: &str, rule_id: &str) -> Result<u64>;
+    /// 查询某 (服务器, 扫描任务) 下所有 open 隐患（按 first_seen 正序，供聚合告警重算）
+    async fn select_open_by_task(&self, server_id: &str, task_id: &str) -> Result<Vec<OpsFindingPo>>;
+    /// 收集满足过滤条件（server_id / category 可空表示不过滤）的 open 隐患
+    /// (server_id, task_id) 去重集合，供批量状态流转后的聚合告警重算
+    async fn list_open_task_pairs(
+        &self,
+        server_id: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<Vec<(String, String)>>;
     /// 复扫验证：规则不再命中且记录仍 open → 自动置 resolved，返回恢复条数
     async fn resolve_open_by_rule(&self, server_id: &str, rule_id: &str) -> Result<u64>;
     /// 状态流转（open / resolved / ignored）：resolved 记 resolved_at，reopen 清 resolved_at
@@ -211,6 +220,53 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
             .await
     }
 
+    async fn select_open_by_task(&self, server_id: &str, task_id: &str) -> Result<Vec<OpsFindingPo>> {
+        let server_id = server_id.to_string();
+        let task_id = task_id.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_finding \
+                     WHERE server_id = ? AND task_id = ? AND status = 'open' \
+                     ORDER BY first_seen ASC"
+                ))?;
+                let rows = stmt.query_map(rusqlite::params![server_id, task_id], map_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn list_open_task_pairs(
+        &self,
+        server_id: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<Vec<(String, String)>> {
+        let server_id = server_id.map(|s| s.to_string());
+        let category = category.map(|s| s.to_string());
+        self.db
+            .query(move |conn| {
+                let mut sql = String::from(
+                    "SELECT DISTINCT server_id, task_id FROM ops_finding \
+                     WHERE status = 'open' AND task_id IS NOT NULL",
+                );
+                let mut params: Vec<rusqlite::types::Value> = Vec::new();
+                if let Some(sid) = &server_id {
+                    sql.push_str(" AND server_id = ?");
+                    params.push(rusqlite::types::Value::Text(sid.clone()));
+                }
+                if let Some(cat) = &category {
+                    sql.push_str(" AND category = ?");
+                    params.push(rusqlite::types::Value::Text(cat.clone()));
+                }
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
     async fn resolve_open_by_rule(&self, server_id: &str, rule_id: &str) -> Result<u64> {
         let server_id = server_id.to_string();
         let rule_id = rule_id.to_string();
@@ -380,6 +436,43 @@ mod tests {
         assert_eq!(f2.status, "ignored");
         // 已恢复后 touch 不到（下次命中需重新插入）
         assert_eq!(mapper.touch_open_by_fingerprint("srv-1", "sec_empty_password").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_select_open_by_task_and_list_open_pairs() {
+        let db = test_db().await;
+        let mapper = OpsFindingMapperImpl::new(db);
+        // task-1：srv-1 两条 open（security）、srv-2 一条 resolved（不计）+ 一条 open；task-2：srv-1 一条 open（anomaly）
+        mapper.insert(&finding_po("f1", "srv-1", "sec_empty_password", "open")).await.unwrap();
+        mapper.insert(&finding_po("f2", "srv-1", "sec_uid0", "open")).await.unwrap();
+        mapper.insert(&finding_po("f3", "srv-2", "sec_empty_password", "resolved")).await.unwrap();
+        mapper.insert(&finding_po("f5", "srv-2", "sec_uid0", "open")).await.unwrap();
+        let mut f4 = finding_po("f4", "srv-1", "anom_oom", "open");
+        f4.task_id = Some("task-2".to_string());
+        f4.category = "anomaly".to_string();
+        mapper.insert(&f4).await.unwrap();
+
+        // select_open_by_task：仅该 (server, task) 下的 open 记录
+        let open_t1 = mapper.select_open_by_task("srv-1", "task-1").await.unwrap();
+        assert_eq!(open_t1.len(), 2);
+        assert!(open_t1.iter().all(|f| f.status == "open" && f.task_id.as_deref() == Some("task-1")));
+        assert_eq!(mapper.select_open_by_task("srv-1", "task-2").await.unwrap().len(), 1);
+        assert!(mapper.select_open_by_task("srv-1", "task-99").await.unwrap().is_empty());
+
+        // list_open_task_pairs：仅 open 且有 task_id 的记录，去重
+        let mut pairs = mapper.list_open_task_pairs(None, None).await.unwrap();
+        pairs.sort();
+        assert_eq!(pairs, vec![
+            ("srv-1".to_string(), "task-1".to_string()),
+            ("srv-1".to_string(), "task-2".to_string()),
+            ("srv-2".to_string(), "task-1".to_string()),
+        ]);
+        let pairs = mapper.list_open_task_pairs(Some("srv-1"), None).await.unwrap();
+        assert_eq!(pairs.len(), 2);
+        let pairs = mapper.list_open_task_pairs(Some("srv-1"), Some("security")).await.unwrap();
+        assert_eq!(pairs, vec![("srv-1".to_string(), "task-1".to_string())]);
+        let pairs = mapper.list_open_task_pairs(None, Some("anomaly")).await.unwrap();
+        assert_eq!(pairs, vec![("srv-1".to_string(), "task-2".to_string())]);
     }
 
     #[tokio::test]

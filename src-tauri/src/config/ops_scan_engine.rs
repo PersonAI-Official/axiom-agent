@@ -625,6 +625,45 @@ impl OpsScanEngine {
         }
     }
 
+    /// 手动处理隐患（resolved / ignored）后的聚合告警重算：按 (server, task) 重新评估。
+    /// 无剩余 open 隐患 → 立即恢复本任务聚合告警；仍有 → 用剩余 open 隐患重建消息并刷新（保持未恢复）
+    pub async fn reconcile_task_alert(&self, server_id: &str, task_id: &str) {
+        let open = self
+            .ops_finding_mapper
+            .select_open_by_task(server_id, task_id)
+            .await
+            .unwrap_or_default();
+        let keyword = scan_alert_keyword(task_id);
+        if open.is_empty() {
+            if let Err(e) = self
+                .ops_alert_mapper
+                .resolve_by_server_message(server_id, &keyword)
+                .await
+            {
+                tracing::warn!(server_id, task_id, error = %e, "[ops] 手动处理隐患后恢复聚合告警失败");
+            }
+            return;
+        }
+        // 重建聚合告警内容：与扫描引擎 build_scan_alert 同格式（level, title, desc）
+        let hits: Vec<(&str, &str, &str)> = open
+            .iter()
+            .map(|f| {
+                let desc = f.detail.as_deref().unwrap_or("");
+                (f.level.as_str(), f.title.as_str(), desc)
+            })
+            .collect();
+        let Some((level, message)) = build_scan_alert(task_id, &hits) else {
+            return;
+        };
+        if let Err(e) = self
+            .ops_alert_mapper
+            .refresh_unresolved(server_id, &keyword, &level, &message)
+            .await
+        {
+            tracing::warn!(server_id, task_id, error = %e, "[ops] 手动处理隐患后刷新聚合告警失败");
+        }
+    }
+
     /// 分发告警通知（与指标采集器同款：异步 spawn，不阻塞扫描）
     fn try_dispatch_alert(
         &self,

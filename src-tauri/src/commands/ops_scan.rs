@@ -372,6 +372,15 @@ pub async fn ops_finding_update_status(
         .get_by_id(&id)
         .await?
         .ok_or_else(|| AppError::Internal("隐患状态更新后读取失败".into()))?;
+    // 处理（resolved/ignored）后立即重算对应扫描聚合告警：无剩余 open 隐患则恢复，否则刷新内容
+    if matches!(status, "resolved" | "ignored") {
+        if let Some(task_id) = po.task_id.as_deref().filter(|s| !s.is_empty()) {
+            state
+                .ops_scan_engine
+                .reconcile_task_alert(&po.server_id, task_id)
+                .await;
+        }
+    }
     Ok(Res::ok(po.into()))
 }
 
@@ -392,9 +401,24 @@ pub async fn ops_finding_batch_update_status(
     }
     let server_id = server_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let category = category.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    // 处理（resolved/ignored）前收集受影响 (server, task) 去重集合，更新后逐个重算聚合告警
+    let pairs = if matches!(status, "resolved" | "ignored") {
+        state
+            .ops_finding_mapper
+            .list_open_task_pairs(server_id, category)
+            .await?
+    } else {
+        Vec::new()
+    };
     let updated = state
         .ops_finding_mapper
         .batch_update_status(server_id, category, status)
         .await?;
+    for (sid, tid) in pairs {
+        state
+            .ops_scan_engine
+            .reconcile_task_alert(&sid, &tid)
+            .await;
+    }
     Ok(Res::ok(updated as i64))
 }
