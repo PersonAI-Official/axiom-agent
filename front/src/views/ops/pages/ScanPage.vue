@@ -40,6 +40,7 @@ const categoryMeta: Record<ScanCategory, { label: string; tone: OpsTone }> = {
     fault: { label: '故障', tone: 'danger' },
     anomaly: { label: '异常', tone: 'warn' },
     security: { label: '安全', tone: 'accent' },
+    virus: { label: '病毒', tone: 'danger' },
 }
 const levelMeta: Record<string, { label: string; tone: OpsTone }> = {
     info: { label: '提示', tone: 'info' },
@@ -57,7 +58,7 @@ const taskStatusMeta: Record<string, { label: string; tone: OpsTone }> = {
     running: { label: '扫描中', tone: 'info' },
 }
 
-const categoryOptions: ScanCategory[] = ['fault', 'anomaly', 'security']
+const categoryOptions: ScanCategory[] = ['fault', 'anomaly', 'security', 'virus']
 const findingStatusOptions: FindingStatus[] = ['open', 'resolved', 'ignored']
 
 /** 规则预估耗时（写死的经验值，未列出的规则默认为单条只读命令，<1s） */
@@ -75,6 +76,14 @@ const RULE_COST_ESTIMATES: Record<string, string> = {
     anomaly_tmp_pileup: '~2s',
     anomaly_proc_fd_leak: '~5s',
     anomaly_deleted_open_files: '~5s',
+    virus_known_process_fp: '~1s',
+    virus_suspicious_sysbin: '~3s',
+    virus_hidden_name_fp: '~2s',
+    virus_persistence_fp: '~3s',
+    virus_memfd_fp: '~5s',
+    heavy_virus_suid_new: '数分钟',
+    heavy_virus_fingerprint_scan: '数分钟',
+    heavy_virus_elf_suspect: '数分钟',
     heavy_large_files: '数分钟',
 }
 

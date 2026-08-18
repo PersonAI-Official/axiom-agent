@@ -77,7 +77,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
         icon: Radar,
         substeps: ['扫描规则引擎', '指标采样 ' + formatInterval(builtinConfig.value.collectSec), 'Cron 巡检任务'],
         points: [
-            '内置 135 条只读扫描规则，覆盖安全基线、故障征兆、异常隐患三大类',
+            '内置 137 条只读扫描规则，覆盖安全基线、故障征兆、异常隐患三大类',
             '新服务器接入自动创建三级分级扫描任务：高危每日 02:00 定点、中危每 8 小时、低危每 3 分钟',
             '指标采样器每 ' + formatInterval(builtinConfig.value.collectSec) + ' 采集 CPU、内存、磁盘等核心指标写入时序库，阈值越限自动写入告警',
             '指标聚合、智能预测、报表生成等内置定时任务周期运行，采样异常与容量预测结果同样自动写入告警',

@@ -9,7 +9,7 @@ import { parseMetricTime } from './servers'
 
 const $api = apiList as { opsScan: typeof opsScanApi }
 
-export type ScanCategory = 'fault' | 'anomaly' | 'security'
+export type ScanCategory = 'fault' | 'anomaly' | 'security' | 'virus'
 export type FindingStatus = 'open' | 'resolved' | 'ignored'
 
 export interface ScanTask extends Omit<ScanTaskVo, 'lastRunAt'> {

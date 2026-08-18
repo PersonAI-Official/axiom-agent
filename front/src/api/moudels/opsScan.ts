@@ -3,8 +3,8 @@ import { invokeCommand } from '@/utils/invoke'
 /** 扫描规则（与后端 ScanRuleVo serde camelCase 一致） */
 export interface ScanRuleVo {
     id: string
-    /** fault / anomaly / security */
-    category: 'fault' | 'anomaly' | 'security'
+    /** fault / anomaly / security / virus */
+    category: 'fault' | 'anomaly' | 'security' | 'virus'
     /** info / warning / critical */
     level: 'info' | 'warning' | 'critical'
     title: string

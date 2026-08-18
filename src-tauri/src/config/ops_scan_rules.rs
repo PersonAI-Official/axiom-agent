@@ -1,6 +1,6 @@
 //! 自动扫描内置规则库（§3.2）
 //!
-//! 规则全部为**只读命令**（safe 级，不经人工确认），覆盖三类：
+//! 规则全部为**只读命令**（safe 级，不经人工确认），覆盖四类：
 //! - **security**：安全基线（空密码账户 / UID 0 / SSH 配置 / 关键文件权限 / 可疑监听 / 暴破迹象
 //!   / sudo NOPASSWD / 高危端口暴露 / Docker API 暴露 / ld.so.preload 注入 / SELinux / 密码不过期
 //!   / cron 远程拉取 / 临时目录 SUID / /dev/shm 可执行 / authorized_keys 近期变更 / 矿池外连
@@ -15,10 +15,13 @@
 //!   / LD_PRELOAD 环境变量 / 已删除映射 / 反弹 shell / WebShell / SSH 转发 / 隐藏内核模块
 //!   / systemd 后门 / 日志文件与审计完整性 / 远程日志与轮转 / at、rc.local、旧版服务
 //!   / 防火墙全放行 / NFS / SNMP 默认团体字）
-//! - **fault**：故障类（inode 耗尽 / 只读挂载 / OOM / core dump / 僵尸进程 / systemd failed 单元
+//! - **fault**：故障类（inode 耗尽与占用大户目录排行 / 只读挂载 / OOM / core dump / 僵尸进程 / systemd failed 单元
 //!   / 磁盘 I/O 错误 / D 状态进程 / SMART 异常）
 //! - **anomaly**：异常隐患（日志体积 / /tmp 堆积 / 句柄接近上限 / 进程句柄泄漏 / TIME_WAIT / 负载核数比
 //!   / 已删除文件被占用 / swap 高占用 / journal 超限 / 疑似挖矿进程 / 单进程 CPU 异常）
+//! - **virus**：病毒/恶意程序（已知恶意进程指纹 / rootkit 模块 / 服务名与路径不符 / 系统目录新增非包管理二进制
+//!   / 动态库驻留 / 隐藏命名可执行文件 / 持久化点位新增与下载执行 / /etc 新增可执行 / memfd 内存马 / 临时目录外连
+//!   / 全盘 SUID 新增 / 全盘特征 / ELF 加壳）
 //!
 //! 命中约定：规则命令输出**为空或 "0" 视为通过**，否则输出作为 evidence 整条生成 finding。
 //!
@@ -92,7 +95,7 @@ pub fn rule_enabled(rule: &ScanRule, states: &HashMap<String, bool>) -> bool {
     states.get(rule.id).copied().unwrap_or(!rule.heavy)
 }
 
-static BUILTIN_RULES: [ScanRule; 135] = [
+static BUILTIN_RULES: [ScanRule; 145] = [
     // ─── security ────────────────────────────────────────────
     ScanRule {
         id: "sec_empty_password",
@@ -1095,6 +1098,15 @@ static BUILTIN_RULES: [ScanRule; 135] = [
         heavy: false,
     },
     ScanRule {
+        id: "fault_inode_top_dirs",
+        category: "fault",
+        level: "warning",
+        title: "inode 占用大户目录排行",
+        desc: "对 inode 使用率 ≥90% 的挂载点，递归统计各一级子目录下的文件总数并降序排序，定位小文件堆积、占满 inode 的目录。",
+        command: "df -i 2>/dev/null | awk 'NR>1 && $5+0 >= 90 {print $6}' | while read mnt; do for d in \"$mnt\"/*/; do case \"$d\" in */proc/|*/sys/|*/dev/|*/run/) continue;; esac; [ -d \"$d\" ] || continue; n=$(find \"$d\" -xdev -type f 2>/dev/null | wc -l); [ \"$n\" -gt 0 ] && echo \"$n $d\"; done; done | sort -rn | head -15",
+        heavy: false,
+    },
+    ScanRule {
         id: "fault_readonly_mount",
         category: "fault",
         level: "critical",
@@ -1213,6 +1225,15 @@ static BUILTIN_RULES: [ScanRule; 135] = [
         heavy: false,
     },
     ScanRule {
+        id: "anomaly_high_conn_proc",
+        category: "anomaly",
+        level: "warning",
+        title: "存在建立连接数过高的程序",
+        desc: "按进程聚合 ss 已建立 TCP 连接数，存在单程序连接数超过 1000 的进程，可能是连接泄漏或遭受连接洪泛（需 root 权限才能识别进程名）。",
+        command: "ss -tnp state established 2>/dev/null | sed -n 's/.*users:((\"\\([^\"]*\\)\".*/\\1/p' | sort | uniq -c | sort -rn | awk '$1 > 1000 && $2 != \"\" {print $2\" 建立连接 \"$1\" 个\"}'",
+        heavy: false,
+    },
+    ScanRule {
         id: "anomaly_load_high",
         category: "anomaly",
         level: "warning",
@@ -1265,6 +1286,124 @@ static BUILTIN_RULES: [ScanRule; 135] = [
         desc: "存在 CPU 占用超过 90% 的进程，可能是失控任务或挖矿等恶意程序，需核对进程身份。",
         command: "ps -eo pcpu,comm --sort=-pcpu 2>/dev/null | awk 'NR>1 && $1+0 > 90 {print}' | head -5",
         heavy: false,
+    },
+    // ─── virus：病毒/恶意程序（仅指纹/特征检测，不依赖外部杀毒引擎）────
+    ScanRule {
+        id: "virus_known_process_fp",
+        category: "virus",
+        level: "critical",
+        title: "命中已知恶意程序进程指纹",
+        desc: "进程列表命中已知恶意程序/木马/后门进程名指纹（与挖矿规则去重），高度疑似恶意程序正在运行，需立即人工排查。",
+        command: "ps -eo comm,args 2>/dev/null | grep -iE '@@VIRUS_PROC@@' | grep -v grep | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_suspicious_sysbin",
+        category: "virus",
+        level: "warning",
+        title: "系统目录近期新增非包管理可执行文件",
+        desc: "/bin、/usr/bin、/usr/sbin 等系统命令目录近 7 天新增且不属于任何软件包（rpm -qf / dpkg -S 查无属主）的可执行文件，恶意程序替换或驻留系统目录的典型特征。",
+        command: "for d in /bin /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin; do find \"$d\" -maxdepth 1 -type f -executable -mtime -7 2>/dev/null; done | while read -r f; do if command -v rpm >/dev/null 2>&1; then rpm -qf \"$f\" >/dev/null 2>&1 || echo \"$f\"; elif command -v dpkg >/dev/null 2>&1; then dpkg -S \"$f\" >/dev/null 2>&1 || echo \"$f\"; else echo \"$f\"; fi; done | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_hidden_name_fp",
+        category: "virus",
+        level: "warning",
+        title: "系统/应用目录存在隐藏命名可执行文件",
+        desc: "/bin、/usr/bin、/usr/sbin、/usr/local/bin、/opt 下存在以 . 开头命名的可执行文件，恶意程序常以隐藏命名驻留（区别于 sec_hidden_exec_tmp 仅查临时目录）。",
+        command: "find /bin /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /opt -maxdepth 3 -type f -name '.*' -executable 2>/dev/null | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_persistence_fp",
+        category: "virus",
+        level: "warning",
+        title: "持久化点位近期新增或含下载执行特征",
+        desc: "systemd 单元、init.d、rc.local、cron.d 等启动持久化点近 7 天新增脚本，或 rc/profile/bashrc 检出 curl|wget、base64 -d 下载执行特征，病毒自启动/持久化常见手法。",
+        command: "{ find /etc/systemd/system /etc/init.d /etc/rc.d /etc/cron.d /etc/cron.hourly /etc/cron.daily -maxdepth 2 -type f -mtime -7 2>/dev/null; grep -lE 'curl|wget|base64[[:space:]]+-d' /etc/rc.local /etc/profile /etc/profile.d/*.sh /etc/bash.bashrc 2>/dev/null; find /root /home -maxdepth 3 -name '.bashrc' -mtime -7 2>/dev/null; } | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_memfd_fp",
+        category: "virus",
+        level: "warning",
+        title: "进程存在 memfd 匿名执行映射",
+        desc: "/proc 下存在进程映射 memfd 匿名内存文件（(deleted) 无落盘），是无文件内存马/恶意程序的典型形态；systemd、部分守护进程与容器运行时会使用 memfd，命中需结合进程名与业务场景确认。",
+        command: "for p in /proc/[0-9]*; do grep -qE '^[0-9a-f]+[[:space:]]+[0-9a-f]+[[:space:]]+.*memfd:.*\\(deleted\\)' \"$p/maps\" 2>/dev/null && echo \"pid=${p#/proc/} comm=$(cat \"$p/comm\" 2>/dev/null) 存在 memfd 匿名映射\"; done | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_rootkit_lkm_fp",
+        category: "virus",
+        level: "critical",
+        title: "命中已知恶意内核模块指纹",
+        desc: "已加载内核模块列表命中已知 rootkit 模块名（Diamorphine / Suterusu / Reptile / adore-ng / knark 等），属内核级后门，需立即排查（区别于 sec_hidden_module 的隐藏模块检测）。",
+        command: "lsmod 2>/dev/null | awk 'NR>1 {print $1}' | grep -iE '@@VIRUS_LKM@@' | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_comm_path_mismatch",
+        category: "virus",
+        level: "warning",
+        title: "服务名与可执行路径不符",
+        desc: "comm 为常见系统服务名（systemd/sshd/cron/nginx 等）但主可执行文件位于 /tmp、/dev/shm 或已删除，伪装系统进程的典型特征；命中需结合业务场景确认。",
+        command: "for p in /proc/[0-9]*; do c=$(cat \"$p/comm\" 2>/dev/null); e=$(readlink \"$p/exe\" 2>/dev/null); case \"$c\" in systemd|sshd|cron|crond|nginx|apache2|httpd|mysqld|postgres|named|dhclient|ntpd|syslogd) ;; *) continue;; esac; case \"$e\" in /tmp/*|/var/tmp/*|/dev/shm/*|/*\"(deleted)\") echo \"pid=${p#/proc/} comm=$c exe=$e 服务名与可执行路径不符\";; esac; done | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_lib_recent_unowned",
+        category: "virus",
+        level: "warning",
+        title: "动态库目录近期新增非包管理库文件",
+        desc: "/usr/lib、/usr/local/lib 等动态库目录近 7 天新增且不属于任何软件包的 .so 文件，恶意动态库/注入载荷驻留特征（与 virus_suspicious_sysbin 同思路但针对库文件）。",
+        command: "for d in /usr/lib /usr/lib64 /usr/local/lib /usr/local/lib64; do find \"$d\" -maxdepth 1 -type f -name '*.so*' -mtime -7 2>/dev/null; done | while read -r f; do if command -v rpm >/dev/null 2>&1; then rpm -qf \"$f\" >/dev/null 2>&1 || echo \"$f\"; elif command -v dpkg >/dev/null 2>&1; then dpkg -S \"$f\" >/dev/null 2>&1 || echo \"$f\"; else echo \"$f\"; fi; done | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_etc_recent_exec",
+        category: "virus",
+        level: "warning",
+        title: "/etc 目录近期新增可执行文件",
+        desc: "/etc 及子目录近 7 天新增可执行文件（排除 init.d / cron / systemd / udev 等已知持久化点，其由 virus_persistence_fp 覆盖），攻击者常落 /etc 下伪装系统脚本。",
+        command: "find /etc -maxdepth 3 -type f -executable -mtime -7 2>/dev/null | grep -vE '/(init\\.d|rc[0-9]?\\.d|rc\\.d|cron\\.|systemd|udev|alternatives|NetworkManager|dbus-1|pm-utils)/' | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "virus_net_suspicious_peer",
+        category: "virus",
+        level: "warning",
+        title: "建立网络连接但可执行文件位于临时目录或已删除",
+        desc: "进程建立网络连接但其主可执行文件位于 /tmp、/var/tmp、/dev/shm 或已删除（(deleted)），恶意回连/无文件载荷常见形态；软件包升级后残留的 (deleted) 进程为已知误报来源，命中需人工确认。",
+        command: "ss -tnp 2>/dev/null | grep -oE 'pid=[0-9]+' | sed 's/pid=//' | sort -u | while read -r pid; do e=$(readlink \"/proc/$pid/exe\" 2>/dev/null); case \"$e\" in /tmp/*|/var/tmp/*|/dev/shm/*|/*\"(deleted)\") echo \"pid=$pid exe=$e 建立网络连接但可执行文件位于临时目录或已删除\";; esac; done | head -10",
+        heavy: false,
+    },
+    ScanRule {
+        id: "heavy_virus_suid_new",
+        category: "virus",
+        level: "critical",
+        title: "近 7 天新增 SUID 文件",
+        desc: "全盘检出近 7 天新增的 SUID 可执行文件，提权木马落点的高危特征；全盘遍历开销大，默认禁用（区别于 sec_tmp_suid 仅查临时目录）。",
+        command: "find / -xdev \\( -path /proc -o -path /sys -o -path /dev -o -path /run \\) -prune -o -type f -perm -4000 -mtime -7 -print 2>/dev/null | head -10",
+        heavy: true,
+    },
+    ScanRule {
+        id: "heavy_virus_fingerprint_scan",
+        category: "virus",
+        level: "warning",
+        title: "用户可写目录近 14 天新增可疑可执行文件",
+        desc: "遍历 /home、/root、/var/www、/opt、/usr/local、/tmp、/var/tmp 等用户可写目录，检出近 14 天新增且文件名命中已知恶意命名特征的可执行文件；启发式扫描误报率较高，命中需人工确认，默认禁用。",
+        command: "find /home /root /var/www /opt /usr/local /tmp /var/tmp -xdev -type f -mtime -14 \\( -executable -o -name '*.sh' \\) 2>/dev/null | grep -iE '@@VIRUS_FILE_PATTERN@@' | head -20",
+        heavy: true,
+    },
+    ScanRule {
+        id: "heavy_virus_elf_suspect",
+        category: "virus",
+        level: "warning",
+        title: "可执行文件疑似加壳",
+        desc: "对系统与用户目录下的 ELF 可执行文件做快速特征检查（UPX 加壳标记），加壳常被病毒用于免杀；需预装 binutils 的 strings，扫描开销大，默认禁用（未安装 strings 时静默通过）。",
+        command: "command -v strings >/dev/null 2>&1 && find /usr/bin /usr/sbin /bin /sbin /usr/local/bin /opt /home /root /var/www -maxdepth 4 -type f -executable 2>/dev/null | head -300 | while read -r f; do [ \"$(head -c 4 \"$f\" 2>/dev/null | od -An -tx1 | tr -d ' \\n')\" = \"7f454c46\" ] || continue; strings \"$f\" 2>/dev/null | grep -qE 'UPX[0-9]!|UPX!' && echo \"$f 疑似 UPX 加壳（待确认）\"; done | head -20",
+        heavy: true,
     },
     // ─── 重规则（默认禁用，可在规则管理中手动开启）─────────────
     ScanRule {
@@ -1330,7 +1469,7 @@ mod tests {
     #[test]
     fn test_builtin_rules_basic() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 135);
+        assert_eq!(rules.len(), 150);
         // id 唯一且只含安全字符（供 @@RULE_<id>@@ 标记拼接）
         let mut ids: Vec<&str> = rules.iter().map(|r| r.id).collect();
         ids.sort_unstable();
@@ -1341,12 +1480,12 @@ mod tests {
                 .id
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
-            assert!(["security", "fault", "anomaly"].contains(&rule.category));
+            assert!(["security", "fault", "anomaly", "virus"].contains(&rule.category));
             assert!(["info", "warning", "critical"].contains(&rule.level));
             assert!(!rule.command.is_empty());
         }
-        // 三类均有覆盖
-        for category in ["security", "fault", "anomaly"] {
+        // 四类均有覆盖
+        for category in ["security", "fault", "anomaly", "virus"] {
             assert!(rules.iter().any(|r| r.category == category));
         }
     }
@@ -1358,6 +1497,9 @@ mod tests {
         assert_eq!(
             heavy,
             [
+                "heavy_virus_suid_new",
+                "heavy_virus_fingerprint_scan",
+                "heavy_virus_elf_suspect",
                 "heavy_large_files",
                 "heavy_docker_image_cve",
                 "heavy_rootkit_scan",

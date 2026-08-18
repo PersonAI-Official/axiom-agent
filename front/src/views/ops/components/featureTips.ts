@@ -119,7 +119,7 @@ export const featureTips: FeatureTip[] = [
     {
         module: '危险扫描',
         description:
-            '内置 135 条安全/故障/异常规则，周期对服务器做只读探测，命中即生成隐患记录，支持按 server+rule 自动去重与复扫闭环。',
+            '内置 137 条安全/故障/异常规则，周期对服务器做只读探测，命中即生成隐患记录，支持按 server+rule 自动去重与复扫闭环。',
     },
     {
         module: '危险扫描',
@@ -284,7 +284,7 @@ export const featureTips: FeatureTip[] = [
     {
         module: '运维配置',
         description:
-            '危险扫描全局开关与调度周期独立可调，支持按规则启停 135 条内置扫描规则，heavy 重规则默认禁用，可根据安全等级要求灵活启用。',
+            '危险扫描全局开关与调度周期独立可调，支持按规则启停 137 条内置扫描规则，heavy 重规则默认禁用，可根据安全等级要求灵活启用。',
     },
     {
         module: '运维配置',
