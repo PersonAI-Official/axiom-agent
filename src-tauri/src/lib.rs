@@ -13,12 +13,12 @@ use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tracing_subscriber::prelude::*;
 
+pub mod cli;
 pub mod commands;
 mod config;
 pub mod constants;
 mod error;
 mod handler;
-pub mod cli;
 pub mod updater;
 
 // ==================== 日志 ====================
@@ -50,16 +50,38 @@ fn days_to_date(days: u64) -> (u64, u64, u64) {
     let mut y = 1970u64;
     let mut remaining = days;
     loop {
-        let dy = if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 366 } else { 365 };
-        if remaining < dy { break; }
+        let dy = if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+            366
+        } else {
+            365
+        };
+        if remaining < dy {
+            break;
+        }
         remaining -= dy;
         y += 1;
     }
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let md: [u64; 12] = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let md: [u64; 12] = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut m = 0;
     for (i, &days_in) in md.iter().enumerate() {
-        if remaining < days_in { m = i; break; }
+        if remaining < days_in {
+            m = i;
+            break;
+        }
         remaining -= days_in;
         m = i;
     }
@@ -134,10 +156,13 @@ fn init_tracing() {
         None => return,
     };
     let file = match std::fs::OpenOptions::new()
-        .create(true).append(true).open(&log_path) {
-            Ok(f) => f,
-            Err(_) => return,
-        };
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        Ok(f) => f,
+        Err(_) => return,
+    };
     let (nb, guard) = tracing_appender::non_blocking(file);
     if let Ok(mut g) = TRACING_GUARD.lock() {
         *g = Some(guard);
@@ -159,7 +184,11 @@ fn init_tracing() {
 /// 原生目录选择对话框
 #[tauri::command]
 fn select_directory(app_handle: tauri::AppHandle) -> Result<Option<String>, String> {
-    let result = app_handle.dialog().file().set_title("选择工作空间目录").blocking_pick_folder();
+    let result = app_handle
+        .dialog()
+        .file()
+        .set_title("选择工作空间目录")
+        .blocking_pick_folder();
     match result {
         Some(path) => Ok(Some(path.to_string())),
         None => Ok(None),
@@ -211,6 +240,223 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         app_log("数据库初始化完成，user_version=14（单运维智能体合并基线）");
     }
 
+    // 数据库安全管理（13-数据库安全管理设计 §3）：幂等建表 + 种子键 + 加列，
+    // 首启与存量库升级均走这里（CREATE TABLE IF NOT EXISTS / INSERT OR IGNORE / PRAGMA 判列）
+    migrate_datasource_schema(conn)?;
+
+    Ok(())
+}
+
+/// 数据库安全管理模块幂等迁移（§3.1~§3.5 / §10.6）
+fn migrate_datasource_schema(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    // §3.1 数据源资产表
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS `ops_datasource` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `name` VARCHAR(300) NOT NULL,
+            `db_type` VARCHAR(30) NOT NULL,
+            `host` VARCHAR(300) NOT NULL,
+            `port` INTEGER NOT NULL DEFAULT 0,
+            `database` VARCHAR(300) NOT NULL DEFAULT '',
+            `username` VARCHAR(100) NOT NULL DEFAULT '',
+            `auth_type` VARCHAR(20) NOT NULL DEFAULT 'password',
+            `credential_encrypted` TEXT,
+            `ssl_mode` VARCHAR(20) NOT NULL DEFAULT 'disabled',
+            `driver_params` TEXT NOT NULL DEFAULT '',
+            `tags` VARCHAR(500) NOT NULL DEFAULT '',
+            `location` VARCHAR(200) NOT NULL DEFAULT '',
+            `status` VARCHAR(20) NOT NULL DEFAULT 'offline',
+            `last_connected_at` DATETIME,
+            `group_id` VARCHAR(60) NOT NULL DEFAULT '',
+            `env` VARCHAR(20) NOT NULL DEFAULT 'unknown',
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS `idx_ops_datasource_status` ON `ops_datasource` (`status`);
+        CREATE INDEX IF NOT EXISTS `idx_ops_datasource_db_type` ON `ops_datasource` (`db_type`);
+
+        -- §3.2 SQL 执行记录表
+        CREATE TABLE IF NOT EXISTS `ops_sql_exec_record` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `session_id` VARCHAR(60),
+            `datasource_id` VARCHAR(60) NOT NULL,
+            `datasource_name` VARCHAR(300) NOT NULL DEFAULT '',
+            `database` VARCHAR(300) NOT NULL DEFAULT '',
+            `operator` VARCHAR(100) NOT NULL DEFAULT '',
+            `sql_text` TEXT NOT NULL,
+            `sql_type` VARCHAR(20) NOT NULL,
+            `risk` VARCHAR(20) NOT NULL,
+            `status` VARCHAR(20) NOT NULL,
+            `rows_affected` INTEGER,
+            `output` TEXT,
+            `duration` INTEGER NOT NULL DEFAULT 0,
+            `confirmed_by` VARCHAR(100),
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS `idx_sql_exec_record_ds` ON `ops_sql_exec_record` (`datasource_id`, `create_time`);
+        CREATE INDEX IF NOT EXISTS `idx_sql_exec_record_risk` ON `ops_sql_exec_record` (`risk`, `status`);
+
+        -- §3.3 数据源指标采样表（七大类固定列，复制类无主从记 -1）
+        CREATE TABLE IF NOT EXISTS `ops_datasource_metric` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `datasource_id` VARCHAR(60) NOT NULL,
+            `connected` INTEGER NOT NULL DEFAULT 0,
+            `latency_ms` REAL NOT NULL DEFAULT 0,
+            `active_conns` INTEGER NOT NULL DEFAULT 0,
+            `max_conns` INTEGER NOT NULL DEFAULT 0,
+            `conn_used_pct` REAL NOT NULL DEFAULT 0,
+            `max_used_conns` INTEGER NOT NULL DEFAULT 0,
+            `threads_running` INTEGER NOT NULL DEFAULT 0,
+            `threads_connected` INTEGER NOT NULL DEFAULT 0,
+            `threads_created` INTEGER NOT NULL DEFAULT 0,
+            `sleep_conns` INTEGER NOT NULL DEFAULT 0,
+            `aborted_conns` INTEGER NOT NULL DEFAULT 0,
+            `long_running_queries` INTEGER NOT NULL DEFAULT 0,
+            `long_running_txs` INTEGER NOT NULL DEFAULT 0,
+            `qps` REAL NOT NULL DEFAULT 0,
+            `qps_select` REAL NOT NULL DEFAULT 0,
+            `qps_insert` REAL NOT NULL DEFAULT 0,
+            `qps_update` REAL NOT NULL DEFAULT 0,
+            `qps_delete` REAL NOT NULL DEFAULT 0,
+            `qps_commit` REAL NOT NULL DEFAULT 0,
+            `tps` REAL NOT NULL DEFAULT 0,
+            `slow_queries` INTEGER NOT NULL DEFAULT 0,
+            `slow_query_rate` REAL NOT NULL DEFAULT 0,
+            `select_scan` INTEGER NOT NULL DEFAULT 0,
+            `full_join_scan` INTEGER NOT NULL DEFAULT 0,
+            `tmp_disk_tables` INTEGER NOT NULL DEFAULT 0,
+            `sort_merge_passes` INTEGER NOT NULL DEFAULT 0,
+            `row_lock_waits` INTEGER NOT NULL DEFAULT 0,
+            `row_lock_wait_us` REAL NOT NULL DEFAULT 0,
+            `table_lock_waits` INTEGER NOT NULL DEFAULT 0,
+            `deadlocks` INTEGER NOT NULL DEFAULT 0,
+            `blocking_sessions` INTEGER NOT NULL DEFAULT 0,
+            `buffer_pool_hit_ratio` REAL NOT NULL DEFAULT 0,
+            `buffer_pool_used_pct` REAL NOT NULL DEFAULT 0,
+            `dirty_page_pct` REAL NOT NULL DEFAULT 0,
+            `repl_io_running` INTEGER NOT NULL DEFAULT -1,
+            `repl_sql_running` INTEGER NOT NULL DEFAULT -1,
+            `repl_lag_sec` INTEGER NOT NULL DEFAULT -1,
+            `relay_log_pending` INTEGER NOT NULL DEFAULT 0,
+            `data_size_mb` REAL NOT NULL DEFAULT 0,
+            `index_size_mb` REAL NOT NULL DEFAULT 0,
+            `data_free_mb` REAL NOT NULL DEFAULT 0,
+            `log_size_mb` REAL NOT NULL DEFAULT 0,
+            `connection_errors` INTEGER NOT NULL DEFAULT 0,
+            `rollback_rate` REAL NOT NULL DEFAULT 0,
+            `open_tables` INTEGER NOT NULL DEFAULT 0,
+            `extra_json` TEXT,
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS `idx_ds_metric_time` ON `ops_datasource_metric` (`datasource_id`, `create_time`);
+
+        -- §3.4 小时/日两级聚合表（结构对齐 ops_metric_hourly / ops_metric_daily）
+        CREATE TABLE IF NOT EXISTS `ops_datasource_metric_hourly` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `datasource_id` VARCHAR(60) NOT NULL,
+            `metric` VARCHAR(60) NOT NULL,
+            `hour` VARCHAR(20) NOT NULL,
+            `avg` REAL NOT NULL DEFAULT 0,
+            `min` REAL NOT NULL DEFAULT 0,
+            `max` REAL NOT NULL DEFAULT 0,
+            `p95` REAL NOT NULL DEFAULT 0,
+            `sample_count` INTEGER NOT NULL DEFAULT 0,
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS `ops_datasource_metric_daily` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `datasource_id` VARCHAR(60) NOT NULL,
+            `metric` VARCHAR(60) NOT NULL,
+            `day` VARCHAR(10) NOT NULL,
+            `avg` REAL NOT NULL DEFAULT 0,
+            `min` REAL NOT NULL DEFAULT 0,
+            `max` REAL NOT NULL DEFAULT 0,
+            `p95` REAL NOT NULL DEFAULT 0,
+            `sample_count` INTEGER NOT NULL DEFAULT 0,
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        "#,
+    )?;
+
+    // §3.5 system_config 种子键（INSERT OR IGNORE 幂等；照 opsAlertAutoHandle 等种子写法）
+    conn.execute_batch(
+        r#"
+        INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+        ('71', 'opsDbConfirmLevel', 'medium', 'SQL执行确认等级阈值（auto/safe/low/medium/high/critical），达到该等级需人工确认', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('72', 'opsDbReadOnlyEnabled', 'true', '是否默认只读模式（开启后非select一律要求确认）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('73', 'opsDbTestTimeoutSec', '10', '数据源连接测试超时（秒，3-60）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('74', 'opsDbQueryMaxRows', '1000', '单次查询返回行数上限', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('75', 'opsDbQueryTimeoutSec', '30', '单条SQL执行超时（秒）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('76', 'opsDbCollectIntervalSec', '60', '数据源指标采集间隔（秒，10-3600）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('77', 'opsDbMetricRetentionHours', '24', '数据源指标明细保留时长（小时）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('78', 'opsDbSqlExecRecordRetentionDays', '90', 'SQL执行记录保留时长（天），过期由聚合器周期清理', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('79', 'opsDbOfflineFailCount', '3', '连续采集失败次数，达到判定数据源失联', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('80', 'opsDbConnPctCritical', '90', '数据源连接使用率告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('81', 'opsDbConnPctWarning', '75', '数据源连接使用率告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('82', 'opsDbThreadsRunningThreshold', '50', '正在执行查询数（threads_running）告警阈值', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('83', 'opsDbSlowQueryThreshold', '10', '窗口慢查询数告警阈值', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('84', 'opsDbSlowQueryRateWarning', '10', '慢查询率告警阈值（%）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('85', 'opsDbLongQuerySec', '60', '判定长查询会话的秒数阈值', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('86', 'opsDbLongTxSec', '60', '判定长事务会话的秒数阈值', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('87', 'opsDbReplLagCritical', '60', '主从延迟critical阈值（秒）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('88', 'opsDbRollbackRateWarning', '5', '事务回滚率告警阈值（%）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('89', 'opsDbConnErrorsWarning', '10', '周期内连接错误数告警阈值', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('90', 'opsDbAggregateHourlyIntervalSec', '3600', '数据源指标小时聚合周期（秒，300-86400）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('91', 'opsDbAggregateDailyIntervalSec', '86400', '数据源指标日聚合周期（秒，3600-604800）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('92', 'opsDbScanIntervalSec', '3600', '数据库安全巡检周期（秒）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('93', 'opsDbAutoFixScope', '默认仅分析原因并给出建议；如需自动修复，请在此填写允许的修复场景（如：killSession 终止空闲/长查询会话；execSql 执行低危清理 SQL），范围外一律不做变更。', '数据源告警分析处理LLM允许自动修复的场景说明（注入处理提示词；复用全局 opsAlertAutoHandle 开关）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('94', 'opsRedisHitRatioWarning', '90', 'Redis缓存命中率告警阈值（%），低于则warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        "#,
+    )?;
+
+    // §10.6 会话数据源白名单：ops_chat_session 幂等加列 datasource_ids（逗号分隔）
+    ensure_column(
+        conn,
+        "ops_chat_session",
+        "datasource_ids",
+        "VARCHAR(2000) NOT NULL DEFAULT ''",
+    )?;
+
+    // §8.1 改造点 3：ops_scan_task 幂等加列 scope_type（存量行落 'server'，语义不变）；
+    // 加列后把数据库巡检默认任务标记为数据源范围（UPDATE 幂等，引擎按列值判定任务范围）
+    if !column_exists(conn, "ops_scan_task", "scope_type")? {
+        conn.execute_batch(config::ops_scan_engine::OPS_SCAN_TASK_SCOPE_TYPE_ALTER)?;
+        app_log("表 ops_scan_task 幂等加列 scope_type 完成");
+    }
+    conn.execute_batch(config::ops_scan_engine::OPS_SCAN_TASK_DB_SCOPE_UPDATE)?;
+
+    Ok(())
+}
+
+/// 判断列是否存在（PRAGMA table_info）
+fn column_exists(
+    conn: &crab_storage::Connection,
+    table: &str,
+    column: &str,
+) -> crab_storage::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info(`{table}`)"))?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .flatten()
+        .any(|name| name == column);
+    Ok(exists)
+}
+
+/// 幂等加列：列不存在才执行 ALTER TABLE ADD COLUMN（存量库升级用）
+fn ensure_column(
+    conn: &crab_storage::Connection,
+    table: &str,
+    column: &str,
+    column_def: &str,
+) -> crab_storage::Result<()> {
+    if !column_exists(conn, table, column)? {
+        conn.execute_batch(&format!(
+            "ALTER TABLE `{table}` ADD COLUMN `{column}` {column_def}"
+        ))?;
+        app_log(&format!("表 {table} 幂等加列 {column} 完成"));
+    }
     Ok(())
 }
 
@@ -518,6 +764,10 @@ pub fn run() {
                 });
             }
 
+            // 3.1.1b 启动数据源指标采集器与聚合器（13-数据库安全管理设计 §5.5）
+            app_state.ops_db_metric_collector.start();
+            app_state.db_metric_aggregator.start();
+
             // 3.1.2 告警联动排查器（§4.3）：注入 AppHandle，启动 5 分钟轮询循环
             // （扫描 pending 告警驱动排查），并做启动恢复扫描
             // （analyzing 补录「排查被应用重启中断」置 failed）
@@ -587,6 +837,22 @@ pub fn run() {
                     },
                 )));
                 state.ops_confirm_manager.cancel_all();
+            }
+
+            // 3.1.6b 数据库 SQL 确认管理器（13 设计 §10.5）：注入 app.emit 事件 sink
+            // （ops_db_command_* 事件），并按重启一致性原则清空残留待确认 SQL
+            {
+                use tauri::Emitter;
+                let state = app.state::<config::AppState>();
+                let app_handle = app.handle().clone();
+                state.db_confirm_manager.set_event_sink(Some(Arc::new(
+                    move |name: &str, payload: serde_json::Value| {
+                        if let Err(e) = app_handle.emit(name, &payload) {
+                            tracing::warn!(event = name, error = %e, "[ops-db] AGUI 事件推送失败");
+                        }
+                    },
+                )));
+                state.db_confirm_manager.cancel_all();
             }
 
             // 开发模式：读取 Vite 实际端口，导航到正确的 devUrl
@@ -881,6 +1147,24 @@ pub fn run() {
             commands::ops_scan::ops_finding_list,
             commands::ops_scan::ops_finding_update_status,
             commands::ops_scan::ops_finding_batch_update_status,
+            // 数据库数据源管理 (13-数据库安全管理设计 §4.4)
+            commands::datasource::datasource_list,
+            commands::datasource::datasource_add,
+            commands::datasource::datasource_update,
+            commands::datasource::datasource_delete,
+            commands::datasource::datasource_test_connection,
+            commands::datasource::datasource_exec_sql,
+            commands::datasource::datasource_sql_confirm,
+            commands::datasource::datasource_sql_cancel,
+            commands::datasource::datasource_sql_list,
+            commands::datasource::datasource_table_list,
+            commands::datasource::datasource_table_desc,
+            commands::datasource::datasource_refresh,
+            commands::datasource::datasource_metric_latest,
+            commands::datasource::datasource_metric_series,
+            commands::datasource::datasource_metric_agg_series,
+            commands::datasource::datasource_master_key_status,
+            commands::datasource::datasource_reset_master_key,
             // 授权认证 (ServerAuthController: 9 端点)
             commands::server_auth::get_server_auth_status,
             commands::server_auth::get_bootstrap_status,

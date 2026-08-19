@@ -50,13 +50,14 @@ export function replaySubAgentPage(session: ChatSession, events: AguiPayload[]) 
  * - 思考：REASONING_START/END，纯思考占位在后续文本消息到来时合并（同 live 路径）
  * - 工具调用：TOOL_CALL_START/END 聚合到宿主消息
  * - 命令审查卡：ops_command_pending/confirmed/cancelled/finished 重建卡片状态
+ * - 数据源 SQL 确认卡：ops_db_command_pending/confirmed/cancelled/finished 按 messageId 重建（§10.5）
  * - token 消耗：REASONING_END / MODEL_RUN_FINISHED 恢复 session.tokenUsage，
  *   供对话页显示上下文占用与缓存命中率（同 live 路径 captureTokenUsage）
  *
  * 与 onAguiEvent 的区别：不设置 streaming/pending/isResponding 等运行态标志，
  * 所有消息均为终态；不触碰 live 路由表（byToolCallId 等），避免影响进行中的运行。
  */
-export function replayHistory(session: ChatSession, events: AguiPayload[]) {
+export function replayHistory(session: ChatSession, events: AguiPayload[], dbConfirmIds?: Set<string>) {
     const messages: ChatMessage[] = []
     const textById = new Map<string, ChatMessage>()
     const reasoningById = new Map<string, ChatMessage>()
@@ -421,6 +422,62 @@ export function replayHistory(session: ChatSession, events: AguiPayload[]) {
                     output: strVal(p.output),
                     status,
                 }
+            }
+            break
+        }
+        // ─── ops_db_command_*：数据源 SQL 确认卡回放（§10.5，按 messageId 路由，无 executorId）───
+        case 'ops_db_command_pending': {
+            const messageId = strVal(p.messageId)
+            if (!messageId) break
+            let msg = commandByMsgId.get(messageId)?.msg
+            if (!msg) {
+                msg = {
+                    id: messageId,
+                    role: 'agent',
+                    content: `已识别意图：${strVal(p.intent) || '执行 SQL'}，请确认是否执行。`,
+                    pending: true,
+                    confirmed: false,
+                    ts: tsOf(p),
+                }
+                messages.push(msg)
+            }
+            commandByMsgId.set(messageId, { msg })
+            dbConfirmIds?.add(messageId)
+            const dsName = strVal(p.datasourceName)
+            msg.command = {
+                text: strVal(p.sql),
+                risk: (strVal(p.risk) || 'medium') as RiskLevel,
+                intent: strVal(p.intent) || '执行 SQL',
+                explanation: strVal(p.explanation),
+                serverNames: dsName ? [dsName] : undefined,
+                messageId,
+            }
+            msg.pending = true
+            break
+        }
+        case 'ops_db_command_confirmed': {
+            const entry = commandByMsgId.get(strVal(p.messageId))
+            if (entry?.msg) entry.msg.confirmed = true
+            break
+        }
+        case 'ops_db_command_cancelled': {
+            const entry = commandByMsgId.get(strVal(p.messageId))
+            if (!entry?.msg) break
+            entry.msg.pending = false
+            entry.msg.result = {
+                output: strVal(p.reason) || '已取消，SQL 未执行',
+                status: 'cancelled',
+            }
+            break
+        }
+        case 'ops_db_command_finished': {
+            const entry = commandByMsgId.get(strVal(p.messageId))
+            if (!entry?.msg) break
+            const rawStatus = strVal(p.status)
+            entry.msg.pending = false
+            entry.msg.result = {
+                output: strVal(p.output),
+                status: rawStatus === 'success' ? 'success' : mapExecStatus(rawStatus),
             }
             break
         }

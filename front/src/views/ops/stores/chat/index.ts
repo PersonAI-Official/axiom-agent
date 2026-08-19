@@ -3,6 +3,7 @@ import { ref, computed, watch } from 'vue'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
+import type datasourceApi from '@/api/moudels/datasource'
 import type { OpsChatSession } from '@/api/moudels/ops'
 import { isMock } from '@/mock'
 import type { ChatMessage, ChatSession, SubAgentExecution, SubAgentRef } from '../../types'
@@ -26,7 +27,7 @@ import {
 } from './session'
 import type { SubAgentDeps } from './sub_agent'
 
-const $api = apiList as { ops: typeof opsApi }
+const $api = apiList as { ops: typeof opsApi; datasource: typeof datasourceApi }
 
 // 对话运维：ops_chat_send 驱动真实后端，AGUI + ops_command_* 事件流渲染
 export const useOpsChatStore = defineStore('opsChat', () => {
@@ -122,6 +123,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     /** messageId（确认流）→ 消息 */
     const byConfirmId = new Map<string, MsgRef>()
+    /** 数据源 SQL 确认流的 messageId 集合（ops_db_command_* 事件注册，confirm/cancel 路由用） */
+    const dbConfirmIds = new Set<string>()
     /** executorId（后台执行）→ 消息 */
     const byExecutorId = new Map<string, MsgRef>()
     /** toolCallId（AGUI TOOL_CALL_*）-> 消息 */
@@ -372,6 +375,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         get listenersStarted() { return listenersStarted },
         isMock,
         byConfirmId,
+        dbConfirmIds,
         byExecutorId,
         byToolCallId,
         byReasoningId,
@@ -407,6 +411,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         loadedSessions,
         subAgentHistory,
         byConfirmId,
+        dbConfirmIds,
         byExecutorId,
         byToolCallId,
         byReasoningId,
@@ -528,14 +533,23 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     async function confirm(messageId: string) {
-        await $api.ops.chatConfirm(messageId)
+        // 数据源 SQL 确认卡路由到 datasource_sql_confirm（§10.5），其余走服务器命令确认
+        if (dbConfirmIds.has(messageId)) {
+            await $api.datasource.sqlConfirm(messageId)
+        } else {
+            await $api.ops.chatConfirm(messageId)
+        }
         const ref_ = byConfirmId.get(messageId)
         const msg = ref_ ? findMessage(ref_) : undefined
         if (msg) msg.confirmed = true
     }
 
     async function cancel(messageId: string, reason?: string) {
-        await $api.ops.chatCancel(messageId, reason)
+        if (dbConfirmIds.has(messageId)) {
+            await $api.datasource.sqlCancel(messageId, reason)
+        } else {
+            await $api.ops.chatCancel(messageId, reason)
+        }
     }
 
     /**

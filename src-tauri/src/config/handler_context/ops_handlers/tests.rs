@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use crab_storage::{
-    DbPool, EventRecordMapperImpl, OpsAlertMapperImpl, OpsAuditLogMapperImpl,
-    OpsAuditQueryFilter, OpsServerMapperImpl, OpsServerMetricMapperImpl, OpsServerPo,
-    SystemConfigMapperImpl, SystemConfigPo,
+    DbPool, EventRecordMapperImpl, OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsAuditQueryFilter,
+    OpsServerMapperImpl, OpsServerMetricMapperImpl, OpsServerPo, SystemConfigMapperImpl,
+    SystemConfigPo,
 };
 
 use super::*;
@@ -87,7 +87,11 @@ async fn test_deps(
     data_dir: &std::path::Path,
     resource_dir: &std::path::Path,
     event_sink: Option<OpsEventSink>,
-) -> (Arc<OpsSharedDeps>, Arc<dyn crab_storage::OpsServerMapper>, Arc<dyn crab_storage::OpsAuditLogMapper>) {
+) -> (
+    Arc<OpsSharedDeps>,
+    Arc<dyn crab_storage::OpsServerMapper>,
+    Arc<dyn crab_storage::OpsAuditLogMapper>,
+) {
     let db = Arc::new(DbPool::open_in_memory().unwrap());
     db.query(|conn| {
         conn.execute_batch(OPS_DDL)?;
@@ -157,8 +161,14 @@ fn server_po(id: &str, name: &str, status: &str, tags: &str) -> OpsServerPo {
 async fn list_servers_maps_vo_and_filters_tag() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "prod,web")).await.unwrap();
-    server_mapper.insert(&server_po("srv-2", "db-01", "warning", "prod,db")).await.unwrap();
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", "prod,web"))
+        .await
+        .unwrap();
+    server_mapper
+        .insert(&server_po("srv-2", "db-01", "warning", "prod,db"))
+        .await
+        .unwrap();
 
     let handler = TauriOpsServerHandler::new(deps);
     let all = handler.list_servers(None, None).unwrap();
@@ -183,23 +193,39 @@ async fn list_servers_maps_vo_and_filters_tag() {
 async fn list_servers_filtered_by_whitelist() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "prod,web")).await.unwrap();
-    server_mapper.insert(&server_po("srv-2", "db-01", "warning", "prod,db")).await.unwrap();
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", "prod,web"))
+        .await
+        .unwrap();
+    server_mapper
+        .insert(&server_po("srv-2", "db-01", "warning", "prod,db"))
+        .await
+        .unwrap();
 
     // agent-report 白名单会话：仅能看到绑定的服务器
-    deps.set_context(Some("q1".to_string()), "agent-report", Some(allowed_set(&["srv-1"])));
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent-report",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
     let handler = TauriOpsServerHandler::new(deps.clone());
     let list = handler.list_servers(None, None).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, "srv-1");
 
     // 空白名单（会话未绑定服务器）：全部不可见
-    deps.set_context(Some("q1".to_string()), "agent-report", Some(HashSet::new()));
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent-report",
+        Some(HashSet::new()),
+        None,
+    );
     let handler = TauriOpsServerHandler::new(deps.clone());
     assert!(handler.list_servers(None, None).unwrap().is_empty());
 
     // 无白名单上下文（agent-auto / agent-cron）：不过滤
-    deps.set_context(Some("q2".to_string()), "agent-auto", None);
+    deps.set_context(Some("q2".to_string()), "agent-auto", None, None);
     let handler = TauriOpsServerHandler::new(deps.clone());
     assert_eq!(handler.list_servers(None, None).unwrap().len(), 2);
 
@@ -223,7 +249,10 @@ async fn exec_command_auto_executes_when_confirm_level_auto() {
     let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let events_clone = events.clone();
     let sink: OpsEventSink = Arc::new(move |name, payload| {
-        events_clone.lock().unwrap().push((name.to_string(), payload));
+        events_clone
+            .lock()
+            .unwrap()
+            .push((name.to_string(), payload));
     });
     let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
 
@@ -262,7 +291,11 @@ async fn exec_command_auto_executes_when_confirm_level_auto() {
 
     // 审计写入 failed / high（测试环境未配置模型，兜底判定为高风险）
     let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
@@ -286,10 +319,16 @@ async fn exec_command_high_rejected_in_agent_report_when_no_auto_handle() {
     let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let events_clone = events.clone();
     let sink: OpsEventSink = Arc::new(move |name, payload| {
-        events_clone.lock().unwrap().push((name.to_string(), payload));
+        events_clone
+            .lock()
+            .unwrap()
+            .push((name.to_string(), payload));
     });
     let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
 
     // 测试环境未配置模型 → 风险判定走兜底 high；关闭自动修复后高危及以上直接拒绝，不进确认流
     deps.system_config_mapper
@@ -303,7 +342,12 @@ async fn exec_command_high_rejected_in_agent_report_when_no_auto_handle() {
         })
         .await
         .unwrap();
-    deps.set_context(Some("q1".to_string()), "agent-report", Some(allowed_set(&["srv-1"])));
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent-report",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
 
     let handler = TauriOpsExecHandler::new(deps.clone());
     let vo = handler
@@ -322,7 +366,11 @@ async fn exec_command_high_rejected_in_agent_report_when_no_auto_handle() {
 
     // 审计写入 blocked / high
     let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
@@ -346,12 +394,22 @@ async fn auto_flow_reject_threshold_follows_auto_handle_config() {
     let (deps, _, _) = test_deps(&dir, &dir, None).await;
 
     // 非告警分析处理流程：一律不直接拒绝（走正常确认流）
-    deps.set_context(Some("q0".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+    deps.set_context(
+        Some("q0".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
     assert!(!deps.should_reject_in_auto_flow("high"));
     assert!(!deps.should_reject_in_auto_flow("critical"));
 
     // 告警分析处理 + 未开启自动修复：高危及以上直接拒绝，中危放行
-    deps.set_context(Some("q1".to_string()), "agent-report", Some(allowed_set(&["srv-1"])));
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent-report",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
     deps.system_config_mapper
         .insert(&SystemConfigPo {
             id: "cfg-auto-off".to_string(),
@@ -386,7 +444,10 @@ async fn auto_flow_reject_threshold_follows_auto_handle_config() {
     assert!(!deps.should_reject_in_auto_flow("medium"));
 
     // 告警分析处理 + 配置缺失：缺省视为开启自动修复，仅非常危险拒绝
-    deps.system_config_mapper.delete_by_key("opsAlertAutoHandle").await.unwrap();
+    deps.system_config_mapper
+        .delete_by_key("opsAlertAutoHandle")
+        .await
+        .unwrap();
     assert!(!deps.should_reject_in_auto_flow("high"));
     assert!(deps.should_reject_in_auto_flow("critical"));
 
@@ -422,9 +483,20 @@ fn allowed_set(ids: &[&str]) -> HashSet<String> {
 async fn exec_command_rejects_unbound_server() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
-    server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
-    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+    server_mapper
+        .insert(&server_po("srv-2", "db-01", "online", ""))
+        .await
+        .unwrap();
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
 
     let handler = TauriOpsExecHandler::new(deps.clone());
     let err = handler
@@ -445,8 +517,11 @@ async fn exec_command_rejects_unbound_server() {
 async fn exec_command_blocks_all_when_quest_unbound() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
-    deps.set_context(Some("q1".to_string()), "agent", Some(HashSet::new()));
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+    deps.set_context(Some("q1".to_string()), "agent", Some(HashSet::new()), None);
 
     let handler = TauriOpsExecHandler::new(deps.clone());
     let err = handler
@@ -468,8 +543,15 @@ async fn authorize_allows_bound_and_unset_context() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, _, _) = test_deps(&dir, &dir, None).await;
     assert!(deps.authorize_server_id("any").is_ok());
-    assert!(deps.authorize_server_ids(&["a".to_string(), "b".to_string()]).is_ok());
-    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+    assert!(deps
+        .authorize_server_ids(&["a".to_string(), "b".to_string()])
+        .is_ok());
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
     assert!(deps.authorize_server_id("srv-1").is_ok());
     assert!(deps.authorize_server_id("srv-2").is_err());
     deps.clear_context_if("q1");
@@ -481,9 +563,20 @@ async fn authorize_allows_bound_and_unset_context() {
 async fn file_handler_rejects_unbound_server() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
-    server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
-    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+    server_mapper
+        .insert(&server_po("srv-2", "db-01", "online", ""))
+        .await
+        .unwrap();
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
 
     let handler = TauriOpsFileHandler::new(deps.clone());
     let err = handler.read_remote_file("srv-2", "/etc/hosts").unwrap_err();
@@ -496,11 +589,11 @@ async fn file_handler_rejects_unbound_server() {
 async fn auto_cron_operator_exempts_restriction() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, _, _) = test_deps(&dir, &dir, None).await;
-    deps.set_context(Some("q1".to_string()), "agent-auto", None);
+    deps.set_context(Some("q1".to_string()), "agent-auto", None, None);
     assert!(deps.authorize_server_id("srv-1").is_ok());
     assert!(deps.authorize_server_id("any-other").is_ok());
     deps.clear_context_if("q1");
-    deps.set_context(Some("q2".to_string()), "agent-cron", None);
+    deps.set_context(Some("q2".to_string()), "agent-cron", None, None);
     assert!(deps.authorize_server_id("srv-1").is_ok());
     deps.clear_context_if("q2");
     std::fs::remove_dir_all(&dir).ok();
@@ -521,7 +614,11 @@ async fn get_exec_output_and_stop_exec_validate_executor() {
         .register("exec-1", vec![], "sleep 100");
     holder.lock().unwrap().status = "running".to_string();
     handler.stop_exec("exec-1").unwrap();
-    assert!(holder.lock().unwrap().stop_flag.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(holder
+        .lock()
+        .unwrap()
+        .stop_flag
+        .load(std::sync::atomic::Ordering::Relaxed));
 
     // 已结束的执行不可停止
     holder.lock().unwrap().status = "completed".to_string();
@@ -538,15 +635,24 @@ async fn get_exec_output_and_stop_exec_validate_executor() {
 async fn file_handler_rejects_injection_and_relative_path() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
     let handler = TauriOpsFileHandler::new(deps);
 
     assert!(handler.read_remote_file("srv-1", "etc/passwd").is_err());
-    assert!(handler.read_remote_file("srv-1", "/etc/passwd; rm x").is_err());
+    assert!(handler
+        .read_remote_file("srv-1", "/etc/passwd; rm x")
+        .is_err());
     assert!(handler.read_remote_file("srv-1", "/etc/$(whoami)").is_err());
     assert!(handler.read_remote_file("srv-1", "/etc/a`id`").is_err());
-    assert!(handler.query_logs("srv-1", "/var/log/a.log", None, Some("x | ls")).is_err());
-    assert!(handler.list_remote_dir("srv-1", "/var/log > /tmp/x").is_err());
+    assert!(handler
+        .query_logs("srv-1", "/var/log/a.log", None, Some("x | ls"))
+        .is_err());
+    assert!(handler
+        .list_remote_dir("srv-1", "/var/log > /tmp/x")
+        .is_err());
     assert!(handler.read_remote_file("no-such", "/etc/passwd").is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -588,7 +694,10 @@ fn event_recorder() -> (Arc<Mutex<Vec<(String, Value)>>>, OpsEventSink) {
     let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let events_clone = events.clone();
     let sink: OpsEventSink = Arc::new(move |name, payload| {
-        events_clone.lock().unwrap().push((name.to_string(), payload));
+        events_clone
+            .lock()
+            .unwrap()
+            .push((name.to_string(), payload));
     });
     (events, sink)
 }
@@ -634,11 +743,19 @@ async fn local_mutation_below_threshold_executes_directly() {
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
 
     // 未推送 pending 事件
-    assert!(!events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_PENDING));
+    assert!(!events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(n, _)| n == OPS_EVENT_PENDING));
 
     // 审计 success / confirmed_by=auto / server_id=local
     let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
@@ -666,7 +783,11 @@ async fn local_mutation_failure_audits_failed() {
     assert_eq!(res.unwrap_err(), "写入文件失败: 磁盘已满");
 
     let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
@@ -717,11 +838,19 @@ async fn local_mutation_executes_after_user_confirmation() {
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
 
     // confirmed 事件已推送
-    assert!(events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_CONFIRMED));
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(n, _)| n == OPS_EVENT_CONFIRMED));
 
     // 审计 success / confirmed_by=user
     let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
@@ -757,7 +886,9 @@ async fn local_mutation_cancelled_blocks_execution_and_audits_cancelled() {
 
     let payload = wait_pending_payload(&events).await;
     let message_id = payload["messageId"].as_str().unwrap().to_string();
-    assert!(deps.confirm_manager.resolve(&message_id, false, Some("路径有误".to_string())));
+    assert!(deps
+        .confirm_manager
+        .resolve(&message_id, false, Some("路径有误".to_string())));
 
     let res: Result<(), String> = handle.await.unwrap();
     let err = res.unwrap_err();
@@ -766,17 +897,29 @@ async fn local_mutation_cancelled_blocks_execution_and_audits_cancelled() {
     assert!(!executed.load(std::sync::atomic::Ordering::SeqCst));
 
     // cancelled 事件已推送
-    assert!(events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_CANCELLED));
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(n, _)| n == OPS_EVENT_CANCELLED));
 
     // 审计 cancelled / 无确认人，output 记录取消原因
     let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.records[0].status, "cancelled");
     assert_eq!(page.records[0].confirmed_by, None);
-    assert!(page.records[0].output.as_deref().unwrap_or("").contains("路径有误"));
+    assert!(page.records[0]
+        .output
+        .as_deref()
+        .unwrap_or("")
+        .contains("路径有误"));
     assert_eq!(page.records[0].server_id, "local");
 
     std::fs::remove_dir_all(&dir).ok();
@@ -893,7 +1036,11 @@ async fn local_mutation_ask_triggers_confirmation_when_confirm_level_auto() {
 
     // 审计 success / confirmed_by=user（ask 命中确认，确认人为 user）
     let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter { page: 1, size: 10, ..Default::default() })
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
         .await
         .unwrap();
     assert_eq!(page.total, 1);
@@ -918,7 +1065,9 @@ async fn script_exec_ask_threshold_gates_confirmation() {
         .insert(&crab_storage::SystemConfigPo {
             id: "s1".to_string(),
             config_key: "toolPermissions".to_string(),
-            config_value: Some(r#"{"runCommand":{"permission":"ask","confirmLevel":"medium"}}"#.to_string()),
+            config_value: Some(
+                r#"{"runCommand":{"permission":"ask","confirmLevel":"medium"}}"#.to_string(),
+            ),
             config_desc: None,
             create_time: None,
             update_time: None,
@@ -942,7 +1091,11 @@ async fn script_exec_ask_threshold_gates_confirmation() {
     );
     assert!(res.is_ok());
     assert!(executed_low.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(!events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_PENDING));
+    assert!(!events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(n, _)| n == OPS_EVENT_PENDING));
 
     // 高危（high >= medium）→ 需人工确认，确认前不执行
     let executed_high = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1011,7 +1164,11 @@ async fn script_exec_run_direct_auto_executes() {
     );
     assert!(res.is_ok());
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(!events.lock().unwrap().iter().any(|(n, _)| n == OPS_EVENT_PENDING));
+    assert!(!events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(n, _)| n == OPS_EVENT_PENDING));
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1022,9 +1179,20 @@ async fn script_exec_run_direct_auto_executes() {
 async fn server_handler_rejects_unbound_server() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
-    server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
-    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+    server_mapper
+        .insert(&server_po("srv-2", "db-01", "online", ""))
+        .await
+        .unwrap();
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
 
     let handler = TauriOpsServerHandler::new(deps.clone());
     let err = handler.get_server("srv-2").unwrap_err();
@@ -1052,14 +1220,27 @@ async fn server_handler_rejects_unbound_server() {
 async fn monitor_handler_rejects_unbound_server() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
-    server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
-    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+    server_mapper
+        .insert(&server_po("srv-2", "db-01", "online", ""))
+        .await
+        .unwrap();
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
 
     let handler = TauriOpsMonitorHandler::new(deps.clone());
     let err = handler.query_metrics("srv-2", 30).unwrap_err();
     assert!(err.contains("未绑定到当前会话"));
-    let err = handler.report_alert("srv-2", "warning", "cpu 过高").unwrap_err();
+    let err = handler
+        .report_alert("srv-2", "warning", "cpu 过高")
+        .unwrap_err();
     assert!(err.contains("未绑定到当前会话"));
     let err = handler.list_alerts(Some("srv-2"), None, false).unwrap_err();
     assert!(err.contains("未绑定到当前会话"));
@@ -1072,9 +1253,20 @@ async fn monitor_handler_rejects_unbound_server() {
 async fn query_logs_rejects_unbound_server() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
-    server_mapper.insert(&server_po("srv-1", "web-01", "online", "")).await.unwrap();
-    server_mapper.insert(&server_po("srv-2", "db-01", "online", "")).await.unwrap();
-    deps.set_context(Some("q1".to_string()), "agent", Some(allowed_set(&["srv-1"])));
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+    server_mapper
+        .insert(&server_po("srv-2", "db-01", "online", ""))
+        .await
+        .unwrap();
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
 
     let handler = TauriOpsFileHandler::new(deps.clone());
     let err = handler

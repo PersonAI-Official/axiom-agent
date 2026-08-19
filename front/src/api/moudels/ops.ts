@@ -344,12 +344,17 @@ export interface ReportData {
     }>
     /** 告警分析报告（type='alert'）正文：智能体最终回答 */
     content?: string
-    /** 告警分析报告（type='alert'）来源告警的原始告警内容（详情接口反查附上） */
+    /** 告警分析报告（type='alert'/'db_alert'）来源告警的原始告警内容（详情接口反查附上） */
     alerts?: Array<{
         id: string
         serverId: string
+        /** 服务器名 / 数据源名（db_alert 报告中 serverId 即 datasource_id，反查数据源名） */
         serverName: string
         serverIp?: string | null
+        /** 数据库类型（db_alert 报告原始告警卡展示用） */
+        dbType?: string | null
+        /** 库名（db_alert 报告原始告警卡展示用） */
+        database?: string | null
         level: string
         message: string
         resolved: number

@@ -188,7 +188,11 @@ pub async fn ops_scan_rule_set_enabled(
     states.insert(rule_id.to_string(), enabled);
     let value = serialize_rule_states(&states);
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    if let Some(mut po) = state.system_config_mapper.select_by_key(RULE_STATES_KEY).await? {
+    if let Some(mut po) = state
+        .system_config_mapper
+        .select_by_key(RULE_STATES_KEY)
+        .await?
+    {
         po.config_value = Some(value);
         po.update_time = Some(now);
         state.system_config_mapper.update(&po).await?;
@@ -271,6 +275,7 @@ pub async fn ops_scan_task_save(
                 id: uuid::Uuid::new_v4().to_string(),
                 name: name.to_string(),
                 server_scope: input.server_scope.trim().to_string(),
+                scope_type: "server".to_string(),
                 rule_ids,
                 interval_secs,
                 daily_time: daily_time.flatten(),
@@ -330,7 +335,10 @@ pub async fn ops_finding_list(
     page: Option<i64>,
     page_size: Option<i64>,
 ) -> Result<Res<FindingPageVo>, AppError> {
-    let server_id = server_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let server_id = server_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let status = status.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let category = category.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let keyword = keyword.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -342,7 +350,14 @@ pub async fn ops_finding_list(
         .await?;
     let rows = state
         .ops_finding_mapper
-        .select_filtered(server_id, status, category, keyword, page_size, (page - 1) * page_size)
+        .select_filtered(
+            server_id,
+            status,
+            category,
+            keyword,
+            page_size,
+            (page - 1) * page_size,
+        )
         .await?;
     Ok(Res::ok(FindingPageVo {
         total,
@@ -402,7 +417,10 @@ pub async fn ops_finding_batch_update_status(
             "状态仅支持 open / ignored / resolved".into(),
         ));
     }
-    let server_id = server_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let server_id = server_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let category = category.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let keyword = keyword.as_deref().map(str::trim).filter(|s| !s.is_empty());
     // 处理（resolved/ignored）前收集受影响 (server, task) 去重集合，更新后逐个重算聚合告警
@@ -419,10 +437,7 @@ pub async fn ops_finding_batch_update_status(
         .batch_update_status(server_id, category, keyword, status)
         .await?;
     for (sid, tid) in pairs {
-        state
-            .ops_scan_engine
-            .reconcile_task_alert(&sid, &tid)
-            .await;
+        state.ops_scan_engine.reconcile_task_alert(&sid, &tid).await;
     }
     Ok(Res::ok(updated as i64))
 }

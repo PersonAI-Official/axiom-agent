@@ -13,18 +13,22 @@ import {
     Terminal,
     FileBarChart,
     ShieldAlert,
+    Database,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import StatCard from '../components/StatCard.vue'
 import Badge from '../components/Badge.vue'
 import Drawer from '../components/Drawer.vue'
 import Modal from '../components/Modal.vue'
+import DbMetricTrends from '../components/DbMetricTrends.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type opsScanApi from '@/api/moudels/opsScan'
 import type configApi from '@/api/moudels/config'
+import type datasourceApi from '@/api/moudels/datasource'
 import type { OpsMetricPoint } from '@/api/moudels/ops'
 import { useOpsServersStore, parseMetricTime, toMetricPoint } from '../stores/servers'
+import { useOpsDatasourcesStore, toDbTrendPoint, type DbMetricTrendPoint } from '../stores/datasources'
 import { formatTime } from '../meta'
 import type { Alert, AlertAnalyzeStatus, MetricPoint, Server } from '../types'
 
@@ -32,10 +36,12 @@ const $api = apiList as {
     ops: typeof opsApi
     opsScan: typeof opsScanApi
     config: typeof configApi
+    datasource: typeof datasourceApi
 }
 
 const opsNav = useOpsNavStore()
 const servers = useOpsServersStore()
+const dsStore = useOpsDatasourcesStore()
 const router = useRouter()
 // stats 是 store 的 computed，必须包一层保持响应式，否则初次加载时拿到的是空快照
 const s = computed(() => servers.stats)
@@ -57,6 +63,10 @@ const alertUndone = computed(() => alertStats.value.total - alertStats.value.don
 
 // 运维配置中的资源阈值（默认与后端 init.sql 种子一致）：超过则标红
 const thresholds = ref({ cpu: 90, memory: 85, disk: 85, conn: 85, bandwidth: 85 })
+// 数据源水位阈值（默认与后端 system_config 种子一致，§3.5）
+const dbThresholds = ref({ connPctCritical: 90, connPctWarning: 75, threadsRunning: 50, slowQueries: 10 })
+// 数据源未恢复告警数（统计卡）
+const dsAlertUnresolved = ref(0)
 
 async function loadThresholds() {
     const list = await $api.config.getConfigList().catch(() => null)
@@ -72,6 +82,12 @@ async function loadThresholds() {
         conn: Number(map['opsAlertConnThreshold']) || 85,
         bandwidth: Number(map['opsAlertBandwidthThreshold']) || 85,
     }
+    dbThresholds.value = {
+        connPctCritical: Number(map['opsDbConnPctCritical']) || 90,
+        connPctWarning: Number(map['opsDbConnPctWarning']) || 75,
+        threadsRunning: Number(map['opsDbThreadsRunningThreshold']) || 50,
+        slowQueries: Number(map['opsDbSlowQueryThreshold']) || 10,
+    }
 }
 
 // 后端 analyze_status 为自由字符串，非法值回退 pending，避免徽标映射失败
@@ -81,9 +97,13 @@ function toAlertStatus(v: string | undefined): AlertAnalyzeStatus {
 
 async function loadDashboard() {
     await loadThresholds()
+    // 数据源列表与最新水位随仪表盘 60s 定时刷新一并更新
+    await dsStore.load().catch(() => {})
     // 最近告警：后端 LIMIT 3（未恢复、按时间倒序）
     const alertPos = await $api.ops.alertList(undefined, false, 3).catch(() => [])
+    // server_id → 名称映射同时覆盖数据源（数据源告警的 server_id 存 datasource_id，§5.3）
     const nameByServerId = new Map(servers.servers.map((srv) => [srv.id, srv.name]))
+    dsStore.datasources.forEach((d) => nameByServerId.set(d.id, d.name))
     alerts.value = alertPos.map((a) => ({
         id: a.id,
         ts: parseMetricTime(a.createTime ?? a.updateTime),
@@ -93,6 +113,11 @@ async function loadDashboard() {
         analyzeStatus: toAlertStatus(a.analyzeStatus),
         analysis: a.analysis,
     }))
+
+    // 数据源未恢复告警数：全量未恢复告警按 datasource_id 归集（统计卡，独立于 limit=3 的最近告警）
+    const allUnresolved = await $api.ops.alertList(undefined, false).catch(() => [] as typeof alertPos)
+    const dsIds = new Set(dsStore.datasources.map((d) => d.id))
+    dsAlertUnresolved.value = allUnresolved.filter((a) => dsIds.has(a.serverId)).length
 
     // 统计卡：未恢复告警总数/已排查数（后端聚合，不受列表 limit 影响）
     const stat = await $api.ops.alertStats().catch(() => null)
@@ -274,6 +299,71 @@ async function openServerChart(srv: Server) {
         selectedMetrics.value = points
     } finally {
         selectedLoading.value = false
+    }
+}
+
+// ─── 数据源水位监控（datasource_metric_latest；点击行弹近 60 分钟趋势） ─────
+const dsStats = computed(() => dsStore.stats)
+
+/** 水位行按连接使用率降序，高的排前面 */
+const monitorDatasources = computed(() =>
+    [...dsStore.datasources].sort((a, b) => b.connUsedPct - a.connUsedPct).slice(0, 20),
+)
+
+/** 连接使用率着色：≥ critical 标红，≥ warning 标黄，否则标绿 */
+function dsConnTone(pct: number): Record<string, boolean> {
+    return {
+        'val-danger': pct >= dbThresholds.value.connPctCritical,
+        'val-warn': pct >= dbThresholds.value.connPctWarning && pct < dbThresholds.value.connPctCritical,
+        'val-ok': pct < dbThresholds.value.connPctWarning,
+    }
+}
+
+/** SQL 执行线程水位着色：≥ 阈值标黄 */
+function dsThreadsTone(v: number): Record<string, boolean> {
+    return { 'val-warn': v >= dbThresholds.value.threadsRunning, 'val-ok': v < dbThresholds.value.threadsRunning }
+}
+
+/** 慢查询水位着色：≥ 阈值标黄 */
+function dsSlowTone(v: number): Record<string, boolean> {
+    return { 'val-warn': v >= dbThresholds.value.slowQueries, 'val-ok': v < dbThresholds.value.slowQueries }
+}
+
+function dsIsHigh(d: { connUsedPct: number; threadsRunning: number; slowQueries: number }): boolean {
+    return (
+        d.connUsedPct >= dbThresholds.value.connPctCritical ||
+        d.threadsRunning >= dbThresholds.value.threadsRunning ||
+        d.slowQueries >= dbThresholds.value.slowQueries
+    )
+}
+
+const DB_TYPE_LABELS: Record<string, string> = {
+    mysql: 'MySQL',
+    mariadb: 'MariaDB',
+    postgresql: 'PostgreSQL',
+    sqlite: 'SQLite',
+    mssql: 'SQL Server',
+    redis: 'Redis',
+}
+
+// 选中数据源的趋势弹窗
+const selectedDsId = ref<string | null>(null)
+const selectedDsTrends = ref<DbMetricTrendPoint[]>([])
+const selectedDsLoading = ref(false)
+
+const selectedDs = computed(() =>
+    dsStore.datasources.find((d) => d.id === selectedDsId.value) ?? null,
+)
+
+async function openDsChart(id: string) {
+    selectedDsId.value = id
+    selectedDsLoading.value = true
+    selectedDsTrends.value = []
+    try {
+        const series = await $api.datasource.metricSeries(id, 60).catch(() => [])
+        selectedDsTrends.value = series.map(toDbTrendPoint)
+    } finally {
+        selectedDsLoading.value = false
     }
 }
 
@@ -461,6 +551,16 @@ function gotoFindings() {
         @click="goto('servers')"
       />
       <StatCard
+        label="数据源"
+        :value="dsStats.total"
+        unit="个"
+        :icon="Database"
+        :tone="dsStats.offline > 0 || dsAlertUnresolved > 0 ? 'warn' : 'accent'"
+        :foot="`在线 ${dsStats.online} · 离线 ${dsStats.offline} · 未恢复告警 ${dsAlertUnresolved}`"
+        clickable
+        @click="goto('datasources')"
+      />
+      <StatCard
         label="告警信息"
         :value="alertStats.total"
         unit="条"
@@ -632,6 +732,75 @@ function gotoFindings() {
       </div>
     </div>
 
+    <!-- 数据源水位监控 -->
+    <div class="ops-card monitor-card ds-monitor-card">
+      <div class="card-head">
+        <div class="card-head-left">
+          <Database :size="15" class="ops-tone-accent" />
+          <span class="ops-mono card-title">数据源水位</span>
+          <span class="ops-mono-tag ops-text-faint">{{ monitorDatasources.length }} 个数据源</span>
+        </div>
+        <div class="card-head-right">
+          <div class="legend">
+            <span class="legend-item"><span class="ops-dot ops-dot--ok" />正常</span>
+            <span class="legend-item"><span class="ops-dot ops-dot--warn" />警告</span>
+            <span class="legend-item"><span class="ops-dot ops-dot--danger" />危险</span>
+          </div>
+        </div>
+      </div>
+      <div v-if="monitorDatasources.length" class="metric-table-wrap">
+        <table class="metric-table">
+          <thead>
+            <tr>
+              <th class="col-server">数据源</th>
+              <th class="col-num">类型</th>
+              <th class="col-num">库</th>
+              <th class="col-num">状态</th>
+              <th class="col-num">连接使用率</th>
+              <th class="col-num">连接数</th>
+              <th class="col-num">SQL 执行线程</th>
+              <th class="col-num">QPS</th>
+              <th class="col-num">慢查询</th>
+              <th class="col-num">延迟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="d in monitorDatasources"
+              :key="d.id"
+              class="metric-row"
+              :class="{ 'metric-row--high': dsIsHigh(d) }"
+              @click="openDsChart(d.id)"
+            >
+              <td class="col-server">
+                <div class="server-cell">
+                  <span class="ops-dot" :class="d.status === 'online' ? 'ops-dot--ok' : d.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
+                  <span class="ops-mono server-cell-name">{{ d.name }}</span>
+                  <span class="ops-mono-tag server-cell-host">{{ d.dbType === 'sqlite' ? d.host : `${d.host}:${d.port}` }}</span>
+                </div>
+              </td>
+              <td class="col-num ops-mono">{{ DB_TYPE_LABELS[d.dbType] ?? d.dbType }}</td>
+              <td class="col-num ops-mono">{{ d.database || '-' }}</td>
+              <td class="col-num"><Badge kind="status" :value="d.status" /></td>
+              <td class="col-num">
+                <span class="pct-val" :class="dsConnTone(d.connUsedPct)">{{ d.connUsedPct }}%</span>
+              </td>
+              <td class="col-num ops-mono">{{ d.activeConns }}/{{ d.maxConns || '-' }}</td>
+              <td class="col-num">
+                <span class="pct-val" :class="dsThreadsTone(d.threadsRunning)">{{ d.threadsRunning }}</span>
+              </td>
+              <td class="col-num ops-mono">{{ d.qps }}</td>
+              <td class="col-num">
+                <span class="pct-val" :class="dsSlowTone(d.slowQueries)">{{ d.slowQueries }}</span>
+              </td>
+              <td class="col-num ops-mono">{{ d.connected ? `${d.latencyMs}ms` : '-' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="ops-mono-tag chart-empty">暂无数据源，前往「数据源管理」添加</div>
+    </div>
+
     <!-- 告警详情抽屉 -->
     <Drawer :open="!!detailAlert" title="告警详情" width="420px" @close="detailAlert = null">
       <div v-if="detailAlert" class="alert-detail">
@@ -776,6 +945,25 @@ function gotoFindings() {
         </div>
       </div>
     </Modal>
+    <!-- 数据源趋势弹窗 -->
+    <Modal
+      :open="!!selectedDsId"
+      :title="selectedDs ? `${selectedDs.name} · 数据源趋势` : ''"
+      width="640px"
+      @close="selectedDsId = null"
+    >
+      <div class="server-detail">
+        <div v-if="selectedDs" class="server-detail-head">
+          <span class="ops-dot" :class="selectedDs.status === 'online' ? 'ops-dot--ok' : selectedDs.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
+          <span class="ops-mono server-detail-name">{{ selectedDs.name }}</span>
+          <span class="ops-mono-tag ops-text-faint">
+            {{ selectedDs.dbType === 'sqlite' ? selectedDs.host : `${selectedDs.host}:${selectedDs.port}` }}
+          </span>
+          <span class="ops-mono-tag ops-text-faint">{{ DB_TYPE_LABELS[selectedDs.dbType] ?? selectedDs.dbType }}</span>
+        </div>
+        <DbMetricTrends :trends="selectedDsTrends" :loading="selectedDsLoading" />
+      </div>
+    </Modal>
   </div>
 </template>
 
@@ -813,6 +1001,16 @@ function gotoFindings() {
   min-width: 0;
   min-height: 0;
   flex-direction: column;
+}
+
+.ds-monitor-card {
+  margin-top: 16px;
+  flex-shrink: 0;
+
+  .metric-table-wrap {
+    flex: none;
+    max-height: 280px;
+  }
 }
 
 .card-head {
@@ -1050,6 +1248,11 @@ thead th.col-server {
 
   &.val-danger {
     color: var(--app-danger);
+    font-weight: 600;
+  }
+
+  &.val-warn {
+    color: var(--app-warning);
     font-weight: 600;
   }
 

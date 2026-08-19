@@ -62,6 +62,16 @@ rustls = "0.23"
 tokio-rustls = "0.26"
 webpki-roots = "1"
 
+# 数据库数据源管理（见 docs/服务器运维智能体设计文档/13-数据库安全管理设计.md §4.1）
+mysql = "25"                   # MySQL / MariaDB 客户端（同步，配合 spawn_blocking，与 ssh2 同思路）
+postgres = { version = "0.19", features = ["with-chrono-0_4"] }  # PostgreSQL（同步）
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }  # Redis（async，ConnectionManager 需 connection-manager feature）
+tiberius = { version = "0.12", features = ["tokio"] }    # MSSQL（async）
+tokio-util = { version = "0.7", features = ["compat"] }  # tiberius 连接 TcpStream 需要 compat_write
+rusqlite = { version = "0.31", features = ["bundled"] }  # SQLite 数据源（与 crab-storage 版本对齐）
+aes-gcm = "0.10"               # 凭证加密 AES-256-GCM（见 §6）
+rand = "0.8"                   # 主密钥 / nonce 生成
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
     "Win32_UI_Accessibility",

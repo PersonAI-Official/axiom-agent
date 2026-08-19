@@ -5,6 +5,7 @@ import router from '@/config/router'
 export type OpsPage =
     | 'dashboard'
     | 'servers'
+    | 'datasources'
     | 'chat'
     | 'schedule'
     | 'scan'
@@ -19,6 +20,7 @@ export type OpsPage =
 const opsPages: OpsPage[] = [
     'dashboard',
     'servers',
+    'datasources',
     'chat',
     'schedule',
     'scan',

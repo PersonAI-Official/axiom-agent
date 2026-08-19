@@ -14,11 +14,15 @@
 
 use std::sync::{Arc, Mutex as StdMutex};
 
-use crab_storage::{OpsAlertMapper, OpsAlertPo, OpsAlertReportMapper, OpsReportMapper, OpsReportPo};
+use crab_storage::{
+    OpsAlertMapper, OpsAlertPo, OpsAlertReportMapper, OpsReportMapper, OpsReportPo,
+};
 use tauri::{AppHandle, Emitter};
 
 /// 报表类型：告警分析报告
 pub const TYPE_ALERT: &str = "alert";
+/// 报表类型：数据源告警分析报告（§5.3b，与服务器 type='alert' 分开存储、分开展示）
+pub const TYPE_DB_ALERT: &str = "db_alert";
 /// 告警分析处理 quest 类型标识：写入 quest_info.quest_type。
 ///
 /// 告警联动排查处理（operator='agent-auto'）创建 quest 时标记该类型；
@@ -36,6 +40,11 @@ pub(crate) const DEFAULT_AUTO_FIX_SCOPE: &str = "以下是可以自动修复的�
      节点故障：配合容器编排平台，自动将故障节点上的业务实例迁移至健康节点。\n\
      异常流量/攻击：自动触发防火墙策略，封锁恶意IP。\n\
      其他情况的问题或故障，只需要分析原因即可。";
+
+/// 数据源告警允许自动修复的场景说明默认值（§5.3b）
+/// （系统配置 opsDbAutoFixScope 为空时的运行时回退默认值，默认保守：仅分析不自动写操作；
+/// 由 OpsAlertAnalyzer 注入数据源排查处理提示词）
+pub(crate) const DEFAULT_DB_AUTO_FIX_SCOPE: &str = "默认仅分析原因并给出建议；如需自动修复，请在此填写允许的修复场景（如：killSession 终止空闲/长查询会话；execSql 执行低危清理 SQL），范围外一律不做变更。";
 
 /// 告警分析报告引擎
 pub struct OpsAlertReportEngine {
@@ -74,6 +83,16 @@ impl OpsAlertReportEngine {
     /// 为单条排查成功的告警生成一份报告（正文 = 智能体最终回答）。
     /// 非 done 或最终回答为空时不生成，返回 Ok(None)。
     pub async fn generate_for_alert(&self, alert_id: &str) -> Result<Option<OpsReportPo>, String> {
+        self.generate_for_alert_typed(alert_id, TYPE_ALERT).await
+    }
+
+    /// 按报告类型生成（§5.3b：服务器告警 type='alert'，数据源告警 type='db_alert'，
+    /// 分开存储、分开展示；事件 payload 携带 type，前端按类型刷新对应列表）
+    pub async fn generate_for_alert_typed(
+        &self,
+        alert_id: &str,
+        report_type: &str,
+    ) -> Result<Option<OpsReportPo>, String> {
         let alert = self
             .ops_alert_mapper
             .get_by_id(alert_id)
@@ -94,7 +113,7 @@ impl OpsAlertReportEngine {
         .to_string();
         let po = OpsReportPo {
             id: uuid::Uuid::new_v4().to_string(),
-            r#type: TYPE_ALERT.to_string(),
+            r#type: report_type.to_string(),
             period_start: today.clone(),
             period_end: today,
             data_json: Some(data_json),
@@ -112,13 +131,14 @@ impl OpsAlertReportEngine {
         tracing::info!(
             report_id = %po.id,
             alert_id = %alert.id,
+            report_type,
             "[ops] 告警分析报告已生成"
         );
 
         if let Some(app) = self.app_handle() {
             if let Err(e) = app.emit(
                 "ops_alert_report_generated",
-                serde_json::json!({"reportId": po.id}),
+                serde_json::json!({"reportId": po.id, "type": report_type}),
             ) {
                 tracing::warn!(report_id = %po.id, error = %e, "[ops] 报告生成事件推送失败");
             }

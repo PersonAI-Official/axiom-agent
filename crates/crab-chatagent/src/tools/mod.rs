@@ -14,7 +14,7 @@
 //! - 数学计算 ([`calculator`])
 //! - 皮肤管理 ([`skin`])
 //! - MCP 服务器配置管理 ([`mcp_server`])
-//! - 服务器运维 ([`ops_server`] / [`ops_monitor`] / [`ops_exec`] / [`ops_file`] / [`ops_backup`])
+//! - 服务器运维 ([`ops_server`] / [`ops_monitor`] / [`ops_exec`] / [`ops_file`] / [`ops_backup`] / [`ops_datasource`])
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,12 +25,11 @@ use serde_json::Value;
 
 use crate::handler::{
     AgentSiteHandler, EmbeddingProvider, FileBackupHandler, HttpExecHandler, McpHandler,
-    McpServerConfigHandler,
-    MemoryGraphHandler, MemoryOriHandler, MultiChannelHandler, MultimediaHandler,
-    OpsBackupHandler, OpsExecHandler, OpsFileHandler, OpsMonitorHandler, OpsServerHandler,
-    ScheduleHandler, SearchClient, SkillHandler, SkinEventHandler,
-    SubAgentChatHandler, SubAgentHandler,
-    TodoHandler, ToolLocalExecHandler, WebFetchHandler,
+    McpServerConfigHandler, MemoryGraphHandler, MemoryOriHandler, MultiChannelHandler,
+    MultimediaHandler, OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler,
+    OpsMonitorHandler, OpsServerHandler, ScheduleHandler, SearchClient, SkillHandler,
+    SkinEventHandler, SubAgentChatHandler, SubAgentHandler, TodoHandler, ToolLocalExecHandler,
+    WebFetchHandler,
 };
 
 pub mod backup;
@@ -43,6 +42,7 @@ pub mod mcp;
 pub mod mcp_server;
 pub mod multimedia;
 pub mod ops_backup;
+pub mod ops_datasource;
 pub mod ops_exec;
 pub mod ops_file;
 pub mod ops_monitor;
@@ -64,28 +64,24 @@ pub use graph::{
 pub use http::{FetchWebPageTool, HttpRequestTool, SearchWebTool};
 pub use interaction::{AskUserTool, MultiChannelChatTool, OfferFileDownloadTool};
 pub use local::{
-    CopyFileTool, DeleteDirectoryTool, DeleteFileTool, GetCurrentConsoleOutputTool,
-    GetContentTreeTool, GetDirectoryTreeTool, GetFileStatTool, GetSecretKeyListTool, GlobTool,
-    GrepTool, MoveFileTool, ReadFileRangeTool, ReadPictureTool, RecognizeImageTool,
+    CopyFileTool, DeleteDirectoryTool, DeleteFileTool, GetContentTreeTool,
+    GetCurrentConsoleOutputTool, GetDirectoryTreeTool, GetFileStatTool, GetSecretKeyListTool,
+    GlobTool, GrepTool, MoveFileTool, ReadFileRangeTool, ReadPictureTool, RecognizeImageTool,
     ReplaceFileContentTool, RunCommandTool, SearchCodeTool, SetFileContentTool,
     StopCurrentCommandTool, WaitCurrentCommandTool,
 };
-pub use mcp::{McpToolProxy, dedup_display_name, mcp_display_name};
+pub use mcp::{dedup_display_name, mcp_display_name, McpToolProxy};
 pub use mcp_server::{
     AddMcpServerTool, DeleteMcpServerTool, GetMcpServerTool, ListMcpServersTool,
     UpdateMcpServerTool,
 };
-pub use schedule::{
-    AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
-    UpdateScheduleTaskCronTool, UpdateScheduleTaskTool,
-};
-pub use skill::{
-    AddSkillTool, DeleteSkillTool, GetSkillResourceTool, GetSkillTool, InstallRemoteSkillTool,
-    LoadSkillToFilesTool, QueryRemoteSkillsTool, SearchSkillTool, UpdateSkillContentTool,
-    UpdateSkillInfoTool, UpdateSkillResourceTool,
-};
 pub use multimedia::GenerateImageTool;
 pub use ops_backup::{GetRemoteBackupContentTool, ListRemoteBackupsTool, RestoreRemoteBackupTool};
+pub use ops_datasource::{
+    DescribeTableTool, ExecSqlTool, GetDatasourceTool, KillSessionTool, ListDatasourcesTool,
+    ListSessionsTool, ListTablesTool, QueryDatasourceMetricsTool, QueryDeadlocksTool,
+    QuerySlowSqlTool, SetMaxConnectionsTool, TestDatasourceTool,
+};
 pub use ops_exec::{ExecCommandTool, GetExecOutputTool, StopExecTool};
 pub use ops_file::{
     DeleteRemoteFileTool, FindRemoteFilesTool, GrepRemoteFileTool, ListRemoteDirTool,
@@ -95,6 +91,15 @@ pub use ops_monitor::{GetClusterOverviewTool, ListAlertsTool, QueryMetricsTool, 
 pub use ops_server::{
     AddServerTool, GetServerTool, ListServersTool, RemoveServerTool, TestConnectionTool,
     UpdateServerTool,
+};
+pub use schedule::{
+    AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
+    UpdateScheduleTaskCronTool, UpdateScheduleTaskTool,
+};
+pub use skill::{
+    AddSkillTool, DeleteSkillTool, GetSkillResourceTool, GetSkillTool, InstallRemoteSkillTool,
+    LoadSkillToFilesTool, QueryRemoteSkillsTool, SearchSkillTool, UpdateSkillContentTool,
+    UpdateSkillInfoTool, UpdateSkillResourceTool,
 };
 pub use skin::{
     ApplySkinTool, CreateSkinTool, DeleteSkinTool, GetSkinTool, ListSkinsTool, UpdateSkinTool,
@@ -140,7 +145,8 @@ impl ToolCategoryType {
     pub const OPS_EXEC: Self = Self {
         category_id: "exec",
         display_name: "远程执行",
-        description: "在目标服务器执行/停止 shell 命令并获取输出（execCommand, getExecOutput, stopExec）",
+        description:
+            "在目标服务器执行/停止 shell 命令并获取输出（execCommand, getExecOutput, stopExec）",
     };
 
     pub const OPS_FILE: Self = Self {
@@ -153,6 +159,12 @@ impl ToolCategoryType {
         category_id: "backup",
         display_name: "远程备份管理",
         description: "查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（listRemoteBackups, getRemoteBackupContent, restoreRemoteBackup）",
+    };
+
+    pub const OPS_DATASOURCE: Self = Self {
+        category_id: "database",
+        display_name: "数据库数据源",
+        description: "查询数据源列表与详情、连接测试、执行 SQL（写/DDL 经风险分级与人工确认，全量审计）、查看表结构与指标序列、会话/死锁/慢 SQL 排查、终止执行线程、设置最大连接数（listDatasources, getDatasource, testDatasource, execSql, listTables, describeTable, listSessions, queryDeadlocks, querySlowSql, killSession, setMaxConnections, queryMetrics）",
     };
 
     pub const SKILL_READ: Self = Self {
@@ -258,6 +270,7 @@ impl ToolCategoryType {
         Self::OPS_EXEC,
         Self::OPS_FILE,
         Self::OPS_BACKUP,
+        Self::OPS_DATASOURCE,
         Self::TODO_ITEM_MANAGER,
         Self::LOCAL_FILE_READ,
         Self::LOCAL_FILE_WRITE,
@@ -284,6 +297,7 @@ impl ToolCategoryType {
             "exec" => 3,
             "file" => 4,
             "backup" => 5,
+            "database" => 6,
             "todoItemManager" => 6,
             "localFileRead" => 7,
             "localFileWrite" => 8,
@@ -306,10 +320,7 @@ impl ToolCategoryType {
     /// 虚拟子智能体不可分配的工具集编码
     ///
     /// 这些分类涉及系统级操作或主智能体专属能力，不应暴露给虚拟子智能体。
-    pub const SUB_AGENT_FORBIDDEN: &[&str] = &[
-        "scheduleTaskManager",
-        "subAgentWork",
-    ];
+    pub const SUB_AGENT_FORBIDDEN: &[&str] = &["scheduleTaskManager", "subAgentWork"];
 }
 
 // ─── 来源技能工具包装器 ──────────────────────────────────────
@@ -430,6 +441,8 @@ pub struct ToolBuildContext {
     pub ops_file_handler: Option<Arc<dyn OpsFileHandler>>,
     /// 远程备份处理器（可选，运维模式备份管理工具）
     pub ops_backup_handler: Option<Arc<dyn OpsBackupHandler>>,
+    /// 数据库数据源处理器（可选，运维模式数据源工具）
+    pub ops_datasource_handler: Option<Arc<dyn OpsDatasourceHandler>>,
     /// 工具权限配置 Map
     pub permission_map: HashMap<String, ToolPermissionType>,
     /// 工具权限原始配置值（toolName → "ALLOW"/"ASK"/"DENY"）
@@ -497,6 +510,15 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         categories.push(build_category(
             &ToolCategoryType::OPS_BACKUP,
             ops_backup::build_ops_backup_tools(ctx),
+            permission_map,
+        ));
+    }
+
+    // 数据库数据源工具
+    if ctx.ops_datasource_handler.is_some() {
+        categories.push(build_category(
+            &ToolCategoryType::OPS_DATASOURCE,
+            ops_datasource::build_ops_datasource_tools(ctx),
             permission_map,
         ));
     }
@@ -703,8 +725,8 @@ pub(crate) fn build_dynamic_category(
             permission != Some(&ToolPermissionType::No)
         })
         .map(|tool| {
-            let sourced =
-                Arc::new(SourcedTool::new(tool, category_id, display_name)) as Arc<dyn FunctionTool>;
+            let sourced = Arc::new(SourcedTool::new(tool, category_id, display_name))
+                as Arc<dyn FunctionTool>;
             ToolDefinition::new(sourced)
         })
         .collect();
@@ -819,6 +841,25 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "listRemoteBackups", description: "查询远程文件备份历史（变更类型/时间/累计修改次数）；回答「这个文件之前改过吗、改过几次」类问题时使用" },
                 ToolMeta { name: "getRemoteBackupContent", description: "读取指定备份版本的内容（old = 变更前，new = 变更后；超过 200 行截断）" },
                 ToolMeta { name: "restoreRemoteBackup", description: "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆）" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "database",
+            category_name: "数据库数据源",
+            description: "查询数据源列表与详情、连接测试、执行 SQL（写/DDL 经风险分级与人工确认，全量审计）、查看表结构与指标序列、会话/死锁/慢 SQL 排查、终止执行线程、设置最大连接数（listDatasources, getDatasource, testDatasource, execSql, listTables, describeTable, listSessions, queryDeadlocks, querySlowSql, killSession, setMaxConnections, queryMetrics）",
+            tools: vec![
+                ToolMeta { name: "listDatasources", description: "查询数据库数据源列表与实时状态（名称/类型/地址/库名/标签/连接状态）；了解数据源规模或按标签定位目标数据源时使用" },
+                ToolMeta { name: "getDatasource", description: "查询单个数据源详情（连接信息、最新指标、最近 SQL 执行记录）" },
+                ToolMeta { name: "testDatasource", description: "对指定数据源发起连接测试，返回连通性与延迟" },
+                ToolMeta { name: "execSql", description: "在指定数据源执行 SQL（Redis 数据源为命令执行）；只读查询直接执行，写操作/DDL 按风险分级进入人工确认，全量审计" },
+                ToolMeta { name: "listTables", description: "列出数据源的表/视图清单（名称/类型/估算行数/大小）；Redis 数据源为键空间概览" },
+                ToolMeta { name: "describeTable", description: "查看指定表的列结构（列名/类型/可空/主键/默认值/注释）；Redis 数据源为键类型" },
+                ToolMeta { name: "listSessions", description: "查询数据源当前会话/连接列表（线程 ID、用户、客户端、状态、执行中的 SQL）；排查连接占用或长查询时使用" },
+                ToolMeta { name: "queryDeadlocks", description: "查询数据源当前死锁与锁等待（等待方/阻塞方会话、等待时长、执行中的 SQL）；Redis 数据源不支持" },
+                ToolMeta { name: "querySlowSql", description: "查询数据源慢 SQL 排行（按累计耗时降序，含执行次数/平均耗时/扫描行数）；Redis 数据源取 SLOWLOG" },
+                ToolMeta { name: "killSession", description: "终止指定数据库会话/执行线程（MySQL KILL / PG pg_terminate_backend / Redis CLIENT KILL）；高危操作，需人工确认；Redis 以外可仅终止当前查询" },
+                ToolMeta { name: "setMaxConnections", description: "运行期调整数据源最大连接数（MySQL SET GLOBAL / PG ALTER SYSTEM，重启后是否生效以后端返回为准）；高危操作，需人工确认；Redis 数据源不支持" },
+                ToolMeta { name: "queryMetrics", description: "查询指定数据源的指标采样序列（连接与会话/QPS/TPS/慢查询/锁与死锁/缓存命中率/复制延迟/容量/错误率七大类）" },
             ],
         },
         ToolCategoryMeta {

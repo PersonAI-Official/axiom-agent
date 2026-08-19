@@ -44,8 +44,8 @@ const CONFIRM_LEVEL_OPTIONS = [
     { value: 'safe', label: '无风险' },
 ]
 
-/** 需要二级确认等级配置的脚本执行工具 */
-const SCRIPT_EXEC_TOOLS = ['execCommand', 'runCommand']
+/** 需要二级确认等级配置的脚本执行工具（execSql 为数据源 SQL 执行，与 execCommand/runCommand 同款） */
+const SCRIPT_EXEC_TOOLS = ['execCommand', 'runCommand', 'execSql']
 
 const isScriptExecTool = (toolName: string) => SCRIPT_EXEC_TOOLS.includes(toolName)
 

@@ -25,6 +25,14 @@ export default [
                 }
             },
             {
+                path: 'datasources',
+                name: 'ops-datasources',
+                component: () => import('@/views/ops/pages/DatasourcesPage.vue'),
+                meta: {
+                    title: '数据源管理'
+                }
+            },
+            {
                 path: 'chat',
                 name: 'ops-chat',
                 component: () => import('@/views/ops/pages/ChatPage.vue'),

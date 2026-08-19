@@ -23,7 +23,8 @@ watch(
 
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
-const pageMeta: Record<DialogPage, { title: string; component: Component }> = {
+// 仅注册能通过「更多」菜单以弹窗打开的页面；未注册的 OpsPage（如 scan/alerts 等）不会出现在该菜单中
+const pageMeta: Partial<Record<DialogPage, { title: string; component: Component }>> = {
     dashboard: {
         title: '运维仪表盘',
         component: defineAsyncComponent(() => import('../pages/DashboardPage.vue')),
@@ -31,6 +32,10 @@ const pageMeta: Record<DialogPage, { title: string; component: Component }> = {
     servers: {
         title: '服务器管理',
         component: defineAsyncComponent(() => import('../pages/ServersPage.vue')),
+    },
+    datasources: {
+        title: '数据源管理',
+        component: defineAsyncComponent(() => import('../pages/DatasourcesPage.vue')),
     },
     trends: {
         title: '趋势分析',

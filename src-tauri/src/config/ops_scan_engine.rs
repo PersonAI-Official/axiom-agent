@@ -32,22 +32,34 @@
 //! `default-danger-scan-high|medium|low`），并在 5 分钟后对该服务器触发一次全量危险扫描
 //!（全局开关关闭或服务器仍离线时跳过）。应用启动时也会幂等补齐这三个默认任务；
 //! 存量默认任务的规则集每次启动都会刷新为当前内置库对应等级的全集（内置库扩充自动生效）。
+//!
+//! 数据库安全巡检（§8 / §8.1）：`probe = Sql` 的 `db_sec_*` / `db_redis_*` 规则不经 SSH，
+//! 由 `scan_datasource` 经数据源连接池执行只读查询（实际 SQL/命令按 (rule_id, db_type)
+//! 见 `db_scan_queries`），命中明细拼成 `@@KEY@@` 分段后复用 `split_sections` / `record_hit`
+//! / `[自动扫描][task_id]` 聚合告警，隐患的 server_id 字段承载 datasource_id 语义。
+//! 默认任务 `default-db-security-scan`（固定 id，规则 = 全部 db_* 巡检规则，每小时一次）
+//! 由 `ensure_default_tasks` 幂等创建。任务范围读 `ops_scan_task.scope_type` 列
+//!（server / datasource；幂等加列语句见 `OPS_SCAN_TASK_SCOPE_TYPE_ALTER`，已并入 run_migrations）。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use crab_storage::entity::OpsDatasourcePo;
 use crab_storage::{
-    OpsAlertMapper, OpsAlertPo, OpsFindingMapper, OpsFindingPo, OpsScanTaskMapper, OpsScanTaskPo,
-    OpsServerMapper, SystemConfigMapper,
+    OpsAlertMapper, OpsAlertPo, OpsDatasourceMapper, OpsFindingMapper, OpsFindingPo,
+    OpsScanTaskMapper, OpsScanTaskPo, OpsServerMapper, SystemConfigMapper,
 };
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Semaphore;
 
+use super::datasource_pool::DatasourceConnectionPool;
+use super::db_adapter::{DatasourceConfig, DbType, DbValue};
+use super::db_scan_queries;
 use super::notify::NotifyDispatcher;
 use super::ops_scan_rules::{
-    builtin_rules, parse_rule_states, rule_enabled, ScanRule, VirusFingerprints,
+    builtin_rules, parse_rule_states, rule_enabled, RuleProbe, ScanRule, VirusFingerprints,
     RULE_STATES_KEY, VIRUS_FILE_PATTERN_KEY, VIRUS_LKM_FP_KEY, VIRUS_PROC_FP_KEY,
 };
 use super::ssh_connection_pool::SshConnectionPool;
@@ -84,6 +96,21 @@ const DEFAULT_LOW_TASK_ID: &str = "default-danger-scan-low";
 const DEFAULT_HIGH_SCAN_TIME: &str = "02:00";
 /// 新服务器接入后的延迟危险扫描等待时长（秒）：等待自动连接测试回写状态
 const ONBOARD_SCAN_DELAY_SECS: u64 = 300;
+/// 默认数据库安全巡检任务 id（固定 id 幂等创建，§8.1 改造点 3）
+pub const DEFAULT_DB_SCAN_TASK_ID: &str = "default-db-security-scan";
+/// 默认数据库安全巡检周期（秒）：与种子键 `opsDbScanIntervalSec` 默认值（3600）一致
+const DEFAULT_DB_SCAN_INTERVAL_SECS: i64 = 3600;
+/// 数据源巡检单条探测的结果集截断行数（账号/配置类检查行数很少，100 足够）
+const DB_SCAN_MAX_ROWS: usize = 100;
+
+/// §8.1 改造点 3 的幂等加列语句——已并入 lib.rs `run_migrations`（ensure_column 模式）
+/// 存量任务行落默认值 'server'，语义不变
+pub const OPS_SCAN_TASK_SCOPE_TYPE_ALTER: &str =
+    "ALTER TABLE ops_scan_task ADD COLUMN scope_type VARCHAR(20) NOT NULL DEFAULT 'server'";
+/// 配合加列把数据库巡检默认任务标记为数据源范围（run_migrations 中加列后执行一次，
+/// 引擎按 scope_type 列判定任务范围）
+pub const OPS_SCAN_TASK_DB_SCOPE_UPDATE: &str =
+    "UPDATE ops_scan_task SET scope_type = 'datasource' WHERE id = 'default-db-security-scan'";
 
 /// 默认分级危险扫描任务定义
 struct DefaultTaskDef {
@@ -131,6 +158,10 @@ pub struct OpsScanEngine {
     system_config_mapper: Arc<dyn SystemConfigMapper>,
     ops_alert_mapper: Arc<dyn OpsAlertMapper>,
     notify_dispatcher: Arc<NotifyDispatcher>,
+    /// 数据源连接池（数据库安全巡检 scan_datasource 用，§8.1）
+    datasource_pool: Arc<DatasourceConnectionPool>,
+    /// 数据源资产 Mapper（datasource 范围任务的目标解析）
+    ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
     /// setup 时注入，用于向前端推送扫描进度事件（ops_scan_progress）
     app_handle: StdMutex<Option<AppHandle>>,
 }
@@ -144,6 +175,8 @@ impl OpsScanEngine {
         system_config_mapper: Arc<dyn SystemConfigMapper>,
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         notify_dispatcher: Arc<NotifyDispatcher>,
+        datasource_pool: Arc<DatasourceConnectionPool>,
+        ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
     ) -> Self {
         Self {
             ssh_connection_pool,
@@ -153,6 +186,8 @@ impl OpsScanEngine {
             system_config_mapper,
             ops_alert_mapper,
             notify_dispatcher,
+            datasource_pool,
+            ops_datasource_mapper,
             app_handle: StdMutex::new(None),
         }
     }
@@ -317,9 +352,10 @@ impl OpsScanEngine {
     /// 如需裁剪规则请用规则启停开关（`opsScanRuleStates`）或新建自定义任务，不要直接改默认任务的规则集。
     pub async fn ensure_default_tasks(&self) -> Result<(), String> {
         for def in &DEFAULT_TASKS {
+            // 服务器分级任务只纳入 Shell 规则；数据库巡检规则（probe=Sql）由 DB 默认任务承载
             let rule_ids = builtin_rules()
                 .iter()
-                .filter(|r| r.level == def.level)
+                .filter(|r| r.level == def.level && r.probe == RuleProbe::Shell)
                 .map(|r| r.id)
                 .collect::<Vec<_>>()
                 .join(",");
@@ -344,6 +380,7 @@ impl OpsScanEngine {
                 id: def.id.to_string(),
                 name: def.name.to_string(),
                 server_scope: "all".to_string(),
+                scope_type: "server".to_string(),
                 rule_ids,
                 interval_secs: def.interval_secs,
                 daily_time: def.daily_time.map(str::to_string),
@@ -357,7 +394,56 @@ impl OpsScanEngine {
                 .insert(&po)
                 .await
                 .map_err(|e| format!("创建默认危险扫描任务失败: {e}"))?;
-            tracing::info!(task_id = def.id, name = def.name, "[ops] 已创建默认分级危险扫描任务");
+            tracing::info!(
+                task_id = def.id,
+                name = def.name,
+                "[ops] 已创建默认分级危险扫描任务"
+            );
+        }
+
+        // §8.1 改造点 3：数据库安全巡检默认任务（固定 id 幂等创建；规则 = 全部 probe=Sql 巡检规则，
+        // server_scope 复用为数据源范围 "all"；scope_type 落 'datasource'）
+        let db_rule_ids = db_scan_rule_ids();
+        let existing = self
+            .ops_scan_task_mapper
+            .get_by_id(DEFAULT_DB_SCAN_TASK_ID)
+            .await
+            .map_err(|e| format!("查询扫描任务失败: {e}"))?;
+        if let Some(mut po) = existing {
+            if po.rule_ids != db_rule_ids {
+                po.rule_ids = db_rule_ids;
+                self.ops_scan_task_mapper
+                    .update(&po)
+                    .await
+                    .map_err(|e| format!("刷新默认数据库巡检任务规则集失败: {e}"))?;
+                tracing::info!(
+                    task_id = DEFAULT_DB_SCAN_TASK_ID,
+                    "[ops] 已刷新默认数据库安全巡检任务的规则集"
+                );
+            }
+        } else {
+            let po = OpsScanTaskPo {
+                id: DEFAULT_DB_SCAN_TASK_ID.to_string(),
+                name: "默认数据库安全巡检（每小时）".to_string(),
+                server_scope: "all".to_string(),
+                scope_type: "datasource".to_string(),
+                rule_ids: db_rule_ids,
+                interval_secs: DEFAULT_DB_SCAN_INTERVAL_SECS,
+                daily_time: None,
+                enabled: 1,
+                last_run_at: None,
+                last_status: None,
+                create_time: None,
+                update_time: None,
+            };
+            self.ops_scan_task_mapper
+                .insert(&po)
+                .await
+                .map_err(|e| format!("创建默认数据库安全巡检任务失败: {e}"))?;
+            tracing::info!(
+                task_id = DEFAULT_DB_SCAN_TASK_ID,
+                "[ops] 已创建默认数据库安全巡检任务"
+            );
         }
         Ok(())
     }
@@ -377,10 +463,7 @@ impl OpsScanEngine {
     /// 读取病毒指纹名单（`opsVirusProcFp` / `opsVirusLkmFp` / `opsVirusFilePattern`，
     /// 读取失败或未配置回退内置默认，见 `VirusFingerprints::from_config`）
     async fn read_virus_fingerprints(&self) -> VirusFingerprints {
-        async fn read_value(
-            mapper: &Arc<dyn SystemConfigMapper>,
-            key: &str,
-        ) -> Option<String> {
+        async fn read_value(mapper: &Arc<dyn SystemConfigMapper>, key: &str) -> Option<String> {
             mapper
                 .select_by_key(key)
                 .await
@@ -427,12 +510,38 @@ impl OpsScanEngine {
         }
     }
 
-    /// 执行单个任务：解析规则与目标服务器，并发逐台扫描，回写 last_run
+    /// 执行单个任务：解析规则与目标（服务器或数据源），并发逐目标扫描，回写 last_run
     pub async fn run_task(self: &Arc<Self>, task: &OpsScanTaskPo) -> Result<(), String> {
         let rule_states = self.read_rule_states().await;
-        let rules = select_rules(&task.rule_ids, &rule_states);
+        let selected = select_rules(&task.rule_ids, &rule_states);
         let virus_fps = self.read_virus_fingerprints().await;
-        let targets = self.resolve_targets(&task.server_scope).await?;
+        // 任务范围（§8.1 改造点 3）：读 ops_scan_task.scope_type 列（默认任务由
+        // OPS_SCAN_TASK_DB_SCOPE_UPDATE / ensure_default_tasks 标记为 datasource）
+        let datasource_scope = task.scope_type == "datasource";
+        // 防御性过滤：服务器任务只执行 Shell 规则，数据源任务只执行 Sql 规则，
+        // 避免用户自定义任务混配规则时把检查项描述当 Shell 命令下发
+        let rules: Vec<ScanRule> = selected
+            .into_iter()
+            .filter(|r| {
+                r.probe
+                    == if datasource_scope {
+                        RuleProbe::Sql
+                    } else {
+                        RuleProbe::Shell
+                    }
+            })
+            .collect();
+        // 解析目标：服务器任务 → 非离线服务器 id 列表；数据源任务 → 非离线数据源的连接配置
+        // （凭证保持密文，明文仅由连接池建连瞬间解密，见 datasource_pool.rs 凭证流注释）
+        let mut ds_configs: HashMap<String, DatasourceConfig> = HashMap::new();
+        let targets: Vec<String> = if datasource_scope {
+            for cfg in self.resolve_datasource_targets(&task.server_scope).await? {
+                ds_configs.insert(cfg.id.clone(), cfg);
+            }
+            ds_configs.keys().cloned().collect()
+        } else {
+            self.resolve_targets(&task.server_scope).await?
+        };
         if rules.is_empty() || targets.is_empty() {
             tracing::info!(
                 task_id = %task.id,
@@ -440,54 +549,71 @@ impl OpsScanEngine {
                 targets = targets.len(),
                 "[ops] 扫描任务无规则或无目标，跳过"
             );
-            let _ = self.ops_scan_task_mapper.update_last_run(&task.id, "ok").await;
+            let _ = self
+                .ops_scan_task_mapper
+                .update_last_run(&task.id, "ok")
+                .await;
             return Ok(());
         }
 
-        // 规则总数 = 每台服务器执行全部规则 × 目标服务器数；每完成一台累加该台规则数
-        let total_servers = targets.len();
-        let rules_per_server = rules.len();
-        let total_rules = rules_per_server * total_servers;
+        // 规则总数 = 每个目标执行全部规则 × 目标数；每完成一个目标累加该目标规则数
+        let total_targets = targets.len();
+        let rules_per_target = rules.len();
+        let total_rules = rules_per_target * total_targets;
         // 标记 running：应用在扫描中途重启后，启动恢复据此识别未完成任务并补跑
-        if let Err(e) = self.ops_scan_task_mapper.update_status(&task.id, "running").await {
+        if let Err(e) = self
+            .ops_scan_task_mapper
+            .update_status(&task.id, "running")
+            .await
+        {
             tracing::warn!(task_id = %task.id, error = %e, "[ops] 标记扫描任务运行中失败");
         }
-        self.emit_progress(&task.id, 0, total_rules, 0, total_servers);
+        self.emit_progress(&task.id, 0, total_rules, 0, total_targets);
         let executed_rules = Arc::new(AtomicUsize::new(0));
-        let done_servers = Arc::new(AtomicUsize::new(0));
+        let done_targets = Arc::new(AtomicUsize::new(0));
+        let ds_configs = Arc::new(ds_configs);
 
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
-        for server_id in targets {
+        for target_id in targets {
             let engine = self.clone();
             let task_id = task.id.clone();
             let rules = rules.clone();
             let virus_fps = virus_fps.clone();
+            let ds_configs = ds_configs.clone();
             let executed_rules = executed_rules.clone();
-            let done_servers = done_servers.clone();
+            let done_targets = done_targets.clone();
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                let ok = match engine
-                    .scan_server(&server_id, &task_id, &rules, &virus_fps)
-                    .await
-                {
+                // 数据源任务走 SQL 巡检路径，服务器任务走 SSH Shell 路径
+                let scan_result = if datasource_scope {
+                    match ds_configs.get(&target_id) {
+                        Some(cfg) => engine.scan_datasource(cfg, &task_id, &rules).await,
+                        None => Ok(()), // 理论不可达：targets 与 ds_configs 同源构建
+                    }
+                } else {
+                    engine
+                        .scan_server(&target_id, &task_id, &rules, &virus_fps)
+                        .await
+                };
+                let ok = match scan_result {
                     Ok(()) => {
-                        // 单台扫描成功 → 自动恢复该服务器的任务执行失败告警
-                        engine.resolve_task_fail_alert(&server_id, &task_id).await;
+                        // 单目标扫描成功 → 自动恢复该目标的任务执行失败告警
+                        engine.resolve_task_fail_alert(&target_id, &task_id).await;
                         true
                     }
                     Err(e) => {
-                        tracing::warn!(server_id = %server_id, error = %e, "[ops] 扫描服务器失败");
-                        engine.raise_task_fail_alert(&server_id, &task_id, &e).await;
+                        tracing::warn!(target_id = %target_id, error = %e, "[ops] 扫描目标失败");
+                        engine.raise_task_fail_alert(&target_id, &task_id, &e).await;
                         false
                     }
                 };
-                // 单台结束（含失败）即视为该台规则已执行完毕，推送进度
-                let executed = executed_rules.fetch_add(rules_per_server, Ordering::Relaxed)
-                    + rules_per_server;
-                let done = done_servers.fetch_add(1, Ordering::Relaxed) + 1;
-                engine.emit_progress(&task_id, executed, total_rules, done, total_servers);
+                // 单目标结束（含失败）即视为该目标规则已执行完毕，推送进度
+                let executed = executed_rules.fetch_add(rules_per_target, Ordering::Relaxed)
+                    + rules_per_target;
+                let done = done_targets.fetch_add(1, Ordering::Relaxed) + 1;
+                engine.emit_progress(&task_id, executed, total_rules, done, total_targets);
                 ok
             }));
         }
@@ -499,7 +625,11 @@ impl OpsScanEngine {
         }
 
         let status = if all_ok { "ok" } else { "partial" };
-        if let Err(e) = self.ops_scan_task_mapper.update_last_run(&task.id, status).await {
+        if let Err(e) = self
+            .ops_scan_task_mapper
+            .update_last_run(&task.id, status)
+            .await
+        {
             tracing::warn!(task_id = %task.id, error = %e, "[ops] 回写扫描任务状态失败");
         }
         Ok(())
@@ -520,12 +650,64 @@ impl OpsScanEngine {
                 .collect());
         }
         let mut targets = Vec::new();
-        for id in server_scope.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        for id in server_scope
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             match self.ops_server_mapper.get_by_id(id).await {
                 Ok(Some(server)) if server.status != "offline" => targets.push(server.id),
                 Ok(Some(_)) => tracing::info!(server_id = id, "[ops] 目标服务器离线，跳过扫描"),
                 Ok(None) => tracing::warn!(server_id = id, "[ops] 目标服务器不存在，跳过"),
                 Err(e) => tracing::warn!(server_id = id, error = %e, "[ops] 查询目标服务器失败"),
+            }
+        }
+        Ok(targets)
+    }
+
+    /// 解析目标数据源（§8.1 改造点 3）：server_scope 复用为数据源范围——
+    /// "all"/空 → 全部非离线数据源；否则逗号分隔 datasource_id 列表。
+    /// 返回连接用 `DatasourceConfig`（凭证保持密文；db_type 非法的数据源记 warn 跳过）
+    async fn resolve_datasource_targets(
+        &self,
+        server_scope: &str,
+    ) -> Result<Vec<DatasourceConfig>, String> {
+        let to_cfg = |ds: &OpsDatasourcePo| match to_datasource_config(ds) {
+            Ok(cfg) => Some(cfg),
+            Err(e) => {
+                tracing::warn!(datasource_id = %ds.id, error = %e, "[ops] 数据源配置无效，跳过巡检");
+                None
+            }
+        };
+        if server_scope.trim().eq_ignore_ascii_case("all") || server_scope.trim().is_empty() {
+            let datasources = self
+                .ops_datasource_mapper
+                .select_all()
+                .await
+                .map_err(|e| format!("查询数据源列表失败: {e}"))?;
+            return Ok(datasources
+                .iter()
+                .filter(|ds| ds.status != "offline")
+                .filter_map(to_cfg)
+                .collect());
+        }
+        let mut targets = Vec::new();
+        for id in server_scope
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match self.ops_datasource_mapper.get_by_id(id).await {
+                Ok(Some(ds)) if ds.status != "offline" => {
+                    if let Some(cfg) = to_cfg(&ds) {
+                        targets.push(cfg);
+                    }
+                }
+                Ok(Some(_)) => tracing::info!(datasource_id = id, "[ops] 目标数据源离线，跳过巡检"),
+                Ok(None) => tracing::warn!(datasource_id = id, "[ops] 目标数据源不存在，跳过"),
+                Err(e) => {
+                    tracing::warn!(datasource_id = id, error = %e, "[ops] 查询目标数据源失败")
+                }
             }
         }
         Ok(targets)
@@ -540,8 +722,13 @@ impl OpsScanEngine {
         rules: &[ScanRule],
         virus_fps: &VirusFingerprints,
     ) -> Result<(), String> {
+        // 防御性过滤：服务器扫描只执行 Shell 规则（Sql 规则的 command 是检查项描述，不是命令）
+        let rules: Vec<&ScanRule> = rules
+            .iter()
+            .filter(|r| r.probe == RuleProbe::Shell)
+            .collect();
         let mut command = String::new();
-        for rule in rules {
+        for rule in &rules {
             // 名单型病毒规则的 @@VIRUS_*@@ 占位符在执行前替换为指纹名单
             command.push_str(&format!(
                 "echo '@@RULE_{}@@'; {}; ",
@@ -550,11 +737,14 @@ impl OpsScanEngine {
             ));
         }
         // 不校验 exit_code：grep 无匹配等只读探测非零退出属正常
-        let result = self.ssh_connection_pool.exec(server_id, &command, None).await?;
+        let result = self
+            .ssh_connection_pool
+            .exec(server_id, &command, None)
+            .await?;
         let sections = split_sections(&result.stdout);
 
         let mut hits: Vec<(&str, &str, &str)> = Vec::new();
-        for rule in rules {
+        for rule in &rules {
             let key = format!("RULE_{}", rule.id);
             let output = sections.get(&key).map(|s| s.trim()).unwrap_or("");
             let hit = !output.is_empty() && output != "0";
@@ -575,6 +765,98 @@ impl OpsScanEngine {
             }
         }
         self.upsert_scan_alert(server_id, task_id, &hits).await;
+        Ok(())
+    }
+
+    /// 巡检单个数据源（§8.1 改造点 2）：按 (rule_id, db_type) 从 `db_scan_queries` 取只读
+    /// 探测，经数据源连接池执行；每条探测的命中明细拼成 `@@RULE_<id>_<key>@@` 分段，
+    /// 复用 `split_sections` 解析、`record_hit` 写隐患（server_id 承载 datasource_id 语义）、
+    /// `[自动扫描][task_id]` 聚合告警。单条探测执行失败（权限不足 / 方言不兼容 /
+    /// 老版本无该配置项）只记 warn 并跳过该规则——既不误报命中，也不误恢复存量隐患
+    async fn scan_datasource(
+        &self,
+        cfg: &DatasourceConfig,
+        task_id: &str,
+        rules: &[ScanRule],
+    ) -> Result<(), String> {
+        let datasource_id = cfg.id.as_str();
+        let rules: Vec<&ScanRule> = rules.iter().filter(|r| r.probe == RuleProbe::Sql).collect();
+        let mut output = String::new();
+        let mut failed_rules: Vec<&str> = Vec::new();
+        for rule in &rules {
+            for probe in db_scan_queries::probes_for(rule.id, cfg.db_type) {
+                let args: Vec<DbValue> = probe
+                    .args
+                    .iter()
+                    .map(|a| DbValue::Text(a.to_string()))
+                    .collect();
+                match self
+                    .datasource_pool
+                    .exec_sql(cfg, probe.sql, &args, DB_SCAN_MAX_ROWS)
+                    .await
+                {
+                    Ok(outcome) => {
+                        // 命中明细写入该探测的分段；未命中写空段（保持分段结构完整）
+                        output.push_str(&format!("@@RULE_{}_{}@@\n", rule.id, probe.key));
+                        if let Some(evidence) = db_scan_queries::interpret(
+                            rule.id,
+                            cfg.db_type,
+                            probe.key,
+                            &outcome.rows,
+                        ) {
+                            output.push_str(&evidence);
+                            output.push('\n');
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            datasource_id,
+                            rule_id = rule.id,
+                            key = probe.key,
+                            error = %e,
+                            "[ops] 数据源巡检探测执行失败，跳过该规则"
+                        );
+                        failed_rules.push(rule.id);
+                        break;
+                    }
+                }
+            }
+        }
+        let sections = split_sections(&output);
+
+        let mut hits: Vec<(&str, &str, &str)> = Vec::new();
+        for rule in &rules {
+            if failed_rules.contains(&rule.id) {
+                continue;
+            }
+            // 命中 = 该规则任一探测分段非空（库类型无此规则的探测时自然为空 → 按通过处理）
+            let prefix = format!("RULE_{}_", rule.id);
+            let evidence = sections
+                .iter()
+                .filter(|(k, v)| k.starts_with(&prefix) && !v.trim().is_empty())
+                .map(|(_, v)| v.trim())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !evidence.is_empty() {
+                // 已人工忽略（ignored）的规则复扫命中不计入聚合告警
+                if self
+                    .record_hit(datasource_id, task_id, rule, &evidence)
+                    .await
+                {
+                    hits.push((rule.level, rule.title, rule.desc));
+                }
+            } else {
+                // 复扫验证：不再命中且记录仍 open → 自动恢复（ignored 不动）
+                if let Err(e) = self
+                    .ops_finding_mapper
+                    .resolve_open_by_rule(datasource_id, rule.id)
+                    .await
+                {
+                    tracing::warn!(datasource_id, rule_id = rule.id, error = %e, "[ops] 自动恢复隐患失败");
+                }
+            }
+        }
+        self.upsert_scan_alert(datasource_id, task_id, &hits).await;
         Ok(())
     }
 
@@ -652,7 +934,13 @@ impl OpsScanEngine {
         if let Err(e) = self.ops_alert_mapper.insert(&alert).await {
             tracing::warn!(server_id, task_id, error = %e, "[ops] 插入扫描任务失败告警失败");
         } else {
-            self.try_dispatch_alert(&alert.id, server_id, "warning", "扫描任务执行失败", &alert.message);
+            self.try_dispatch_alert(
+                &alert.id,
+                server_id,
+                "warning",
+                "扫描任务执行失败",
+                &alert.message,
+            );
         }
     }
 
@@ -722,12 +1010,17 @@ impl OpsScanEngine {
         let level = level.to_string();
         let title = title.to_string();
         let message = message.to_string();
-        let triggered_at = chrono::Utc::now()
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
+        let triggered_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         tokio::spawn(async move {
             dispatcher
-                .dispatch_alert(&alert_id, &server_id, &level, &title, &message, &triggered_at)
+                .dispatch_alert(
+                    &alert_id,
+                    &server_id,
+                    &level,
+                    &title,
+                    &message,
+                    &triggered_at,
+                )
                 .await;
         });
     }
@@ -736,7 +1029,13 @@ impl OpsScanEngine {
     /// （insert 内含原子防重，touch 失败或并发复扫也不会重复插入）。
     /// 返回 true = 命中应计入聚合告警（新插入或已有记录为 open）；false = 已有 ignored 记录
     /// （已人工忽略，复扫命中只刷 last_seen，不计入聚合告警）
-    async fn record_hit(&self, server_id: &str, task_id: &str, rule: &ScanRule, output: &str) -> bool {
+    async fn record_hit(
+        &self,
+        server_id: &str,
+        task_id: &str,
+        rule: &ScanRule,
+        output: &str,
+    ) -> bool {
         let touched = self
             .ops_finding_mapper
             .touch_open_by_fingerprint(server_id, rule.id)
@@ -808,7 +1107,11 @@ fn build_scan_alert(task_id: &str, hits: &[(&str, &str, &str)]) -> Option<(Strin
     }
     let level = ["info", "warning", "critical"][max_rank as usize].to_string();
     let mut summary = String::new();
-    for (name, count) in [("critical", counts[2]), ("warning", counts[1]), ("info", counts[0])] {
+    for (name, count) in [
+        ("critical", counts[2]),
+        ("warning", counts[1]),
+        ("info", counts[0]),
+    ] {
         if count > 0 {
             summary.push_str(&format!(" {name}×{count}"));
         }
@@ -855,7 +1158,10 @@ fn is_due(task: &OpsScanTaskPo, now: chrono::NaiveDateTime) -> bool {
                 return true;
             };
             // last_run_at 为 UTC（CURRENT_TIMESTAMP 写入），转本地日期再比较
-            let last_local_date = last_utc.and_utc().with_timezone(&chrono::Local).date_naive();
+            let last_local_date = last_utc
+                .and_utc()
+                .with_timezone(&chrono::Local)
+                .date_naive();
             return last_local_date < now_local.date_naive();
         }
     }
@@ -872,10 +1178,12 @@ fn is_due(task: &OpsScanTaskPo, now: chrono::NaiveDateTime) -> bool {
 /// 按任务的 rule_ids 选择规则：生效规则 = 任务 rule_ids ∩ 有效启用规则
 ///（rule_ids 为空 = 全部有效启用规则；启停覆盖见 `opsScanRuleStates`，无覆盖默认 `!heavy`）
 fn select_rules(rule_ids: &str, states: &HashMap<String, bool>) -> Vec<ScanRule> {
-    let enabled_rules = builtin_rules()
-        .iter()
-        .filter(|r| rule_enabled(r, states));
-    let ids: Vec<&str> = rule_ids.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let enabled_rules = builtin_rules().iter().filter(|r| rule_enabled(r, states));
+    let ids: Vec<&str> = rule_ids
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
     if ids.is_empty() {
         return enabled_rules.cloned().collect();
     }
@@ -883,6 +1191,35 @@ fn select_rules(rule_ids: &str, states: &HashMap<String, bool>) -> Vec<ScanRule>
         .filter(|r| ids.contains(&r.id))
         .cloned()
         .collect()
+}
+
+/// 数据库安全巡检默认任务的规则集：全部 probe=Sql 的 db_* 巡检规则（§8.1 改造点 3）
+fn db_scan_rule_ids() -> String {
+    builtin_rules()
+        .iter()
+        .filter(|r| r.probe == RuleProbe::Sql)
+        .map(|r| r.id)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// `OpsDatasourcePo` → 连接池/适配器用的 `DatasourceConfig`（凭证保持密文，
+/// 明文仅由连接池在建连瞬间解密填充，见 `datasource_pool.rs` 凭证流注释）
+fn to_datasource_config(ds: &OpsDatasourcePo) -> Result<DatasourceConfig, String> {
+    let db_type = DbType::from_str(&ds.db_type)
+        .ok_or_else(|| format!("暂不支持的数据库类型: {}", ds.db_type))?;
+    Ok(DatasourceConfig {
+        id: ds.id.clone(),
+        db_type,
+        host: ds.host.clone(),
+        port: ds.port.clamp(0, 65535) as u16,
+        database: ds.database.clone(),
+        username: ds.username.clone(),
+        credential: String::new(),
+        credential_encrypted: ds.credential_encrypted.clone().unwrap_or_default(),
+        ssl_mode: ds.ssl_mode.clone(),
+        driver_params: ds.driver_params.clone(),
+    })
 }
 
 /// 按 `@@KEY@@` 标记把输出切分为段
@@ -917,11 +1254,17 @@ mod tests {
         let empty_states = HashMap::new();
         // 空串 = 全部有效启用规则（无覆盖时重规则默认禁用，排除在外）
         let all = select_rules("", &empty_states);
-        assert_eq!(all.len(), builtin_rules().iter().filter(|r| !r.heavy).count());
+        assert_eq!(
+            all.len(),
+            builtin_rules().iter().filter(|r| !r.heavy).count()
+        );
         assert!(all.iter().all(|r| !r.heavy));
         assert_eq!(select_rules("  ", &empty_states).len(), all.len());
         // 指定 id，未知 id 忽略
-        let rules = select_rules("sec_empty_password, not_exist , fault_oom_killer", &empty_states);
+        let rules = select_rules(
+            "sec_empty_password, not_exist , fault_oom_killer",
+            &empty_states,
+        );
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].id, "sec_empty_password");
         assert_eq!(rules[1].id, "fault_oom_killer");
@@ -951,30 +1294,65 @@ mod tests {
     fn test_split_sections() {
         let output = "@@RULE_a@@\nhit line 1\nhit line 2\n@@RULE_b@@\n0\n@@RULE_c@@\n";
         let sections = split_sections(output);
-        assert_eq!(sections.get("RULE_a").map(|s| s.as_str()), Some("hit line 1\nhit line 2"));
+        assert_eq!(
+            sections.get("RULE_a").map(|s| s.as_str()),
+            Some("hit line 1\nhit line 2")
+        );
         assert_eq!(sections.get("RULE_b").map(|s| s.as_str()), Some("0"));
         assert_eq!(sections.get("RULE_c").map(|s| s.as_str()), Some(""));
     }
 
     #[test]
     fn test_default_tasks_partition_rules_by_level() {
-        // 三级默认任务的等级并集恰好覆盖全部内置规则且不重叠
+        // 三级默认任务的等级并集恰好覆盖全部 Shell 内置规则且不重叠
+        // （数据库巡检规则 probe=Sql 由默认 DB 任务承载，不进服务器分级任务）
+        let shell_rules: Vec<&ScanRule> = builtin_rules()
+            .iter()
+            .filter(|r| r.probe == RuleProbe::Shell)
+            .collect();
         let mut covered: Vec<&str> = Vec::new();
         for def in &DEFAULT_TASKS {
             assert!(["critical", "warning", "info"].contains(&def.level));
             assert!(def.interval_secs >= 60);
-            for rule in builtin_rules().iter().filter(|r| r.level == def.level) {
-                assert!(!covered.contains(&rule.id), "规则 {} 被多个默认任务覆盖", rule.id);
+            for rule in shell_rules.iter().filter(|r| r.level == def.level) {
+                assert!(
+                    !covered.contains(&rule.id),
+                    "规则 {} 被多个默认任务覆盖",
+                    rule.id
+                );
                 covered.push(rule.id);
             }
         }
-        assert_eq!(covered.len(), builtin_rules().len());
+        assert_eq!(covered.len(), shell_rules.len());
         // 等级越高周期越长：初等 3 分钟 < 中等 8 小时 < 高等每日定点
         assert_eq!(DEFAULT_TASKS[0].id, DEFAULT_HIGH_TASK_ID);
         assert!(DEFAULT_TASKS[0].daily_time.is_some());
         assert!(DEFAULT_TASKS[1].daily_time.is_none() && DEFAULT_TASKS[2].daily_time.is_none());
         assert!(DEFAULT_TASKS[2].interval_secs < DEFAULT_TASKS[1].interval_secs);
         assert!(DEFAULT_TASKS[1].interval_secs < DEFAULT_TASKS[0].interval_secs);
+    }
+
+    #[test]
+    fn test_default_db_scan_task() {
+        // §8.1 改造点 3：默认数据库巡检任务固定 id、规则集 = 全部 probe=Sql 规则、周期 1 小时
+        assert_eq!(DEFAULT_DB_SCAN_TASK_ID, "default-db-security-scan");
+        assert_eq!(DEFAULT_DB_SCAN_INTERVAL_SECS, 3600);
+        let ids = db_scan_rule_ids();
+        let sql_rules: Vec<&ScanRule> = builtin_rules()
+            .iter()
+            .filter(|r| r.probe == RuleProbe::Sql)
+            .collect();
+        assert!(!sql_rules.is_empty());
+        assert_eq!(ids.split(',').count(), sql_rules.len());
+        for rule in &sql_rules {
+            assert!(ids.split(',').any(|id| id == rule.id));
+        }
+        // 与服务器分级任务无交集：Sql 规则全部 db_ 前缀，服务器任务 rule_ids 只含 Shell 规则
+        assert!(sql_rules.iter().all(|r| r.id.starts_with("db_")));
+        // 幂等加列语句指向 ops_scan_task.scope_type（接线代理并入 run_migrations）
+        assert!(OPS_SCAN_TASK_SCOPE_TYPE_ALTER.contains("ops_scan_task"));
+        assert!(OPS_SCAN_TASK_SCOPE_TYPE_ALTER.contains("scope_type"));
+        assert!(OPS_SCAN_TASK_DB_SCOPE_UPDATE.contains(DEFAULT_DB_SCAN_TASK_ID));
     }
 
     #[test]
@@ -985,9 +1363,21 @@ mod tests {
         // 等级取最高级；各级计数只列非零项；每项按「序号 + 级别 + 名称 + 说明」结构化列出，
         // 名称与说明全量保留；message 含任务级槽位关键字
         let hits = [
-            ("warning", "存在空密码账户", "/etc/shadow 中存在密码字段为空的账户，可被无密码直接登录。"),
-            ("critical", "检测到 OOM Killer 记录", "内核日志存在 out of memory / oom-kill 记录，有进程被强杀。"),
-            ("info", "时区非东八区", "服务器时区未设置为东八区，影响日志时间对齐。"),
+            (
+                "warning",
+                "存在空密码账户",
+                "/etc/shadow 中存在密码字段为空的账户，可被无密码直接登录。",
+            ),
+            (
+                "critical",
+                "检测到 OOM Killer 记录",
+                "内核日志存在 out of memory / oom-kill 记录，有进程被强杀。",
+            ),
+            (
+                "info",
+                "时区非东八区",
+                "服务器时区未设置为东八区，影响日志时间对齐。",
+            ),
         ];
         let (level, message) = build_scan_alert("default-danger-scan-high", &hits).unwrap();
         assert_eq!(level, "critical");
@@ -1068,6 +1458,7 @@ mod tests {
             id: "t1".to_string(),
             name: "任务".to_string(),
             server_scope: "all".to_string(),
+            scope_type: "server".to_string(),
             rule_ids: String::new(),
             interval_secs: 300,
             daily_time: None,
@@ -1098,6 +1489,7 @@ mod tests {
             id: "t1".to_string(),
             name: "任务".to_string(),
             server_scope: "all".to_string(),
+            scope_type: "server".to_string(),
             rule_ids: String::new(),
             interval_secs: 300,
             daily_time: Some("02:00".to_string()),

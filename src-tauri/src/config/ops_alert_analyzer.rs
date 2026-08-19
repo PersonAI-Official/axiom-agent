@@ -19,6 +19,14 @@
 //! 且仅能操作告警所属服务器（会话 server_ids 白名单，`commands/ops/mod.rs`）；
 //! `false` 时只读排查，变更类操作不执行。失联告警始终只读（目标主机不可达，修复无意义）。
 //!
+//! 数据源告警（§5.3b）：`ops_alert.server_id` 能匹配 `ops_datasource` 的即数据源告警
+//! （message 前缀「数据源 {name}」），按 datasource_id 分组合并为一个 quest 排查；
+//! 从 `ops_datasource_metric` 取近 30 分钟指标序列注入上下文，「数据源失联」告警整组只读、不取指标；
+//! 自动修复范围提示词读 `opsDbAutoFixScope`（空值回退 DEFAULT_DB_AUTO_FIX_SCOPE，默认仅分析）；
+//! 会话绑定 `datasource_ids` 白名单（server_ids 绑空串），数据源写工具由
+//! `should_reject_in_auto_flow` 同款语义拦截（db_handler 侧实现）；
+//! 报告单独落 `ops_report(type='db_alert')`（与服务器 type='alert' 分开）。
+//!
 //! 应用启动恢复：`recover_on_startup` 扫描 pending/analyzing 告警，
 //! analyzing 补录「排查被应用重启中断」置 failed（pending 由轮询循环拾取，不再即时重跑）。
 
@@ -28,8 +36,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use crab_storage::{
-    EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAlertPo, OpsServerMapper,
-    OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo, SystemConfigMapper,
+    EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAlertPo, OpsDatasourceMetricPo,
+    OpsDatasourcePo, OpsServerMapper, OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo,
+    SystemConfigMapper,
 };
 use futures_util::future::join_all;
 use tauri::{AppHandle, Emitter, Manager};
@@ -37,9 +46,11 @@ use tokio::sync::{Mutex, Semaphore};
 
 use super::app_state::AppState;
 use super::chat_agent_registry::ChatAgentRegistry;
-use super::ops_alert_report::{DEFAULT_AUTO_FIX_SCOPE, OpsAlertReportEngine};
+use super::ops_alert_report::{
+    OpsAlertReportEngine, DEFAULT_AUTO_FIX_SCOPE, DEFAULT_DB_AUTO_FIX_SCOPE, TYPE_DB_ALERT,
+};
 use crate::commands::chat::stream_chat::get_config_value;
-use crate::commands::ops::run_ops_agent_quest;
+use crate::commands::ops::run_ops_agent_quest_full;
 
 /// 单会话排查超时（秒，仅分析模式）
 const ANALYZE_TIMEOUT_SECS: u64 = 300;
@@ -51,8 +62,10 @@ const POLL_INTERVAL_SECS: u64 = 300;
 const METRIC_SERIES_LIMIT: usize = 6;
 /// 失联告警指标关键字
 pub const LOST_KEYWORD: &str = "主机失联";
+/// 数据源失联告警关键字（§5.3b，message 前缀「数据源 {name}」）
+pub const DB_LOST_KEYWORD: &str = "数据源失联";
 /// 已知指标告警关键字（message 前缀 / 防抖 LIKE 匹配键）
-const KNOWN_KEYWORDS: [&str; 8] = [
+const KNOWN_KEYWORDS: [&str; 19] = [
     "CPU 使用率",
     "内存使用率",
     "磁盘使用率",
@@ -61,6 +74,18 @@ const KNOWN_KEYWORDS: [&str; 8] = [
     "磁盘读取速率",
     "磁盘写入速率",
     LOST_KEYWORD,
+    // 数据源告警关键字（db_metric_collector 写入，message 前缀「数据源 {name}」）
+    DB_LOST_KEYWORD,
+    "连接使用率",
+    "SQL 执行线程",
+    "慢查询数",
+    "慢查询率",
+    "死锁",
+    "复制中断",
+    "主从延迟",
+    "事务回滚率",
+    "连接错误数",
+    "缓存命中率过低",
 ];
 
 /// 告警联动排查器
@@ -126,21 +151,46 @@ impl OpsAlertAnalyzer {
     }
 
     /// 排查成功（done，已回写智能体最终回答）即时触发告警分析报告引擎为这条告警生成报告。
+    /// `is_datasource` 为 true 时落 `ops_report(type='db_alert')`（§5.3b，与服务器告警报告分开）。
     /// 后台执行不阻塞排查队列。
-    fn trigger_report(&self, alert_id: &str) {
+    fn trigger_report(&self, alert_id: &str, is_datasource: bool) {
         let engine = self.ops_alert_report_engine.lock().unwrap().clone();
         if let Some(engine) = engine {
             let alert_id = alert_id.to_string();
             tauri::async_runtime::spawn(async move {
-                match engine.generate_for_alert(&alert_id).await {
+                let result = if is_datasource {
+                    engine
+                        .generate_for_alert_typed(&alert_id, TYPE_DB_ALERT)
+                        .await
+                } else {
+                    engine.generate_for_alert(&alert_id).await
+                };
+                match result {
                     Ok(Some(po)) => {
                         tracing::info!(report_id = %po.id, "[ops] 告警排查成功，已生成告警分析报告")
                     }
-                    Ok(None) => tracing::debug!(alert_id, "[ops] 告警排查成功但无最终回答，未生成报告"),
-                    Err(e) => tracing::warn!(alert_id, error = %e, "[ops] 告警排查成功触发报告生成失败"),
+                    Ok(None) => {
+                        tracing::debug!(alert_id, "[ops] 告警排查成功但无最终回答，未生成报告")
+                    }
+                    Err(e) => {
+                        tracing::warn!(alert_id, error = %e, "[ops] 告警排查成功触发报告生成失败")
+                    }
                 }
             });
         }
+    }
+
+    /// 判定告警组目标是否为数据源（§5.3b：`ops_alert.server_id` 能匹配
+    /// `ops_datasource` 的即数据源告警）；AppHandle 未注入或查询失败时按服务器告警处理
+    async fn classify_datasource(&self, target_id: &str) -> Option<OpsDatasourcePo> {
+        let app = self.app_handle()?;
+        let state = app.state::<AppState>();
+        state
+            .ops_datasource_mapper
+            .get_by_id(target_id)
+            .await
+            .ok()
+            .flatten()
     }
 
     /// 后台轮询循环：每 5 分钟扫描 pending 告警，有则串行逐条排查
@@ -214,9 +264,11 @@ impl OpsAlertAnalyzer {
         join_all(futures).await;
     }
 
-    /// 一组（同服务器）多条未处理告警合并为一个分析处理 quest 排查：
+    /// 一组（同服务器/同数据源）多条未处理告警合并为一个分析处理 quest 排查：
     /// 全部置 analyzing → 排队（信号量限流并发组数）→ 合并排查 → 整份结论回写组内每条告警
     async fn process_group(self: &Arc<Self>, server_id: String, group: Vec<OpsAlertPo>) {
+        // §5.3b：server_id 能匹配 ops_datasource 的即数据源告警，走数据源排查分支
+        let datasource = self.classify_datasource(&server_id).await;
         for alert in &group {
             if let Err(e) = self
                 .ops_alert_mapper
@@ -233,13 +285,14 @@ impl OpsAlertAnalyzer {
             Ok(p) => p,
             Err(_) => return,
         };
-        let result = analyzer.do_analyze_group(&group).await;
+        let result = analyzer.do_analyze_group(&group, datasource.as_ref()).await;
         drop(permit);
 
         let (status, analysis) = match result {
             Ok(text) => ("done", Some(text)),
             Err(e) => ("failed", Some(e)),
         };
+        let is_datasource = datasource.is_some();
         // 整份结论回写组内每条告警（各告警共享）
         for alert in &group {
             if let Err(e) = self
@@ -260,7 +313,7 @@ impl OpsAlertAnalyzer {
             }
             // 仅排查成功（done，已回写智能体最终回答）即时触发为该条告警生成报告
             if status == "done" {
-                self.trigger_report(&alert.id);
+                self.trigger_report(&alert.id, is_datasource);
             }
         }
     }
@@ -282,7 +335,10 @@ impl OpsAlertAnalyzer {
         if interrupted.is_empty() {
             return;
         }
-        tracing::info!(count = interrupted.len(), "[ops] 启动恢复扫描到被中断排查的告警");
+        tracing::info!(
+            count = interrupted.len(),
+            "[ops] 启动恢复扫描到被中断排查的告警"
+        );
         for alert in interrupted {
             let _ = self
                 .ops_alert_mapper
@@ -296,9 +352,17 @@ impl OpsAlertAnalyzer {
         // 被中断排查无最终回答，不生成报告
     }
 
-    /// 合并排查一组（同服务器）告警：组装多告警排查消息 → 驱动一个运维智能体 quest →
+    /// 合并排查一组（同服务器/同数据源）告警：组装多告警排查消息 → 驱动一个运维智能体 quest →
     /// 取最后一条文本作为整份结论（由 process_group 回写组内每条告警共享）
-    async fn do_analyze_group(&self, group: &[OpsAlertPo]) -> Result<String, String> {
+    async fn do_analyze_group(
+        &self,
+        group: &[OpsAlertPo],
+        datasource: Option<&OpsDatasourcePo>,
+    ) -> Result<String, String> {
+        // §5.3b 数据源告警分支
+        if let Some(ds) = datasource {
+            return self.do_analyze_db_group(group, ds).await;
+        }
         let server_id = &group[0].server_id;
         let server = self
             .ops_server_mapper
@@ -346,8 +410,13 @@ impl OpsAlertAnalyzer {
         // 失联告警整组只读
         let auto_handle = auto_handle && !has_lost;
 
-        let content =
-            build_group_analysis_content(group, server.as_ref(), &metrics, auto_handle, &auto_fix_scope);
+        let content = build_group_analysis_content(
+            group,
+            server.as_ref(),
+            &metrics,
+            auto_handle,
+            &auto_fix_scope,
+        );
         let title = build_group_title(&server_name, group);
         let quest_id = uuid::Uuid::new_v4().to_string();
 
@@ -355,7 +424,7 @@ impl OpsAlertAnalyzer {
             .app_handle()
             .ok_or_else(|| "AppHandle 未注入，无法驱动运维智能体".to_string())?;
         let state = app.state::<AppState>();
-        run_ops_agent_quest(
+        run_ops_agent_quest_full(
             app.clone(),
             state.inner(),
             quest_id.clone(),
@@ -363,6 +432,7 @@ impl OpsAlertAnalyzer {
             content,
             "agent-auto",
             server_id.clone(),
+            "",
         )
         .await?;
 
@@ -381,8 +451,92 @@ impl OpsAlertAnalyzer {
             .select_by_quest_id(&quest_id, 500)
             .await
             .map_err(|e| format!("查询排查会话事件失败: {e}"))?;
-        extract_last_assistant_text(&events)
-            .ok_or_else(|| "排查会话未产出文本结论".to_string())
+        extract_last_assistant_text(&events).ok_or_else(|| "排查会话未产出文本结论".to_string())
+    }
+
+    /// 数据源告警合并排查（§5.3b）：组装数据源排查消息（注入近 30 分钟数据源指标，
+    /// 失联告警整组只读、不取指标）→ 驱动一个运维智能体 quest（会话绑定 datasource_ids
+    /// 白名单，server_ids 绑空串）→ 取最后一条文本作为整份结论
+    async fn do_analyze_db_group(
+        &self,
+        group: &[OpsAlertPo],
+        ds: &OpsDatasourcePo,
+    ) -> Result<String, String> {
+        let app = self
+            .app_handle()
+            .ok_or_else(|| "AppHandle 未注入，无法驱动运维智能体".to_string())?;
+        let state = app.state::<AppState>();
+
+        // 组内含「数据源失联」告警 → 整组按只读排查（目标库不可达，修复无意义），且不查指标序列
+        let has_lost = group.iter().any(|a| a.message.contains(DB_LOST_KEYWORD));
+        let metrics = if has_lost {
+            Vec::new()
+        } else {
+            let end = chrono::Utc::now();
+            let start = end - chrono::Duration::minutes(30);
+            let mut list = state
+                .ops_datasource_metric_mapper
+                .select_by_datasource_time_range(
+                    &ds.id,
+                    &start.format("%Y-%m-%d %H:%M:%S").to_string(),
+                    &end.format("%Y-%m-%d %H:%M:%S").to_string(),
+                )
+                .await
+                .map_err(|e| format!("查询数据源指标序列失败: {e}"))?;
+            if list.len() > METRIC_SERIES_LIMIT {
+                list = list.split_off(list.len() - METRIC_SERIES_LIMIT);
+            }
+            list
+        };
+
+        // 自动修复开关复用全局 opsAlertAutoHandle（缺省视为开启）；
+        // 数据源自动修复范围提示词读 opsDbAutoFixScope（空值回退默认文案，默认仅分析）
+        let auto_handle = get_config_value(&self.system_config_mapper, "opsAlertAutoHandle")
+            .await
+            .map(|v| v.trim() != "false")
+            .unwrap_or(true);
+        let auto_fix_scope = get_config_value(&self.system_config_mapper, "opsDbAutoFixScope")
+            .await
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_DB_AUTO_FIX_SCOPE.to_string());
+        // 失联告警整组只读
+        let auto_handle = auto_handle && !has_lost;
+
+        let content =
+            build_db_group_analysis_content(group, ds, &metrics, auto_handle, &auto_fix_scope);
+        let title = build_db_group_title(ds, group);
+        let quest_id = uuid::Uuid::new_v4().to_string();
+
+        // 会话仅绑定数据源白名单（server_ids 空串 → 服务器工具全部不可操作）
+        run_ops_agent_quest_full(
+            app.clone(),
+            state.inner(),
+            quest_id.clone(),
+            title,
+            content,
+            "agent-auto",
+            String::new(),
+            &ds.id,
+        )
+        .await?;
+
+        let timeout_secs = if auto_handle {
+            AUTO_HANDLE_TIMEOUT_SECS
+        } else {
+            ANALYZE_TIMEOUT_SECS
+        };
+        if !self.wait_quest_finished(&quest_id, timeout_secs).await {
+            self.stop_quest(&quest_id).await;
+            return Err(format!("排查超时（{} 分钟），已终止", timeout_secs / 60));
+        }
+
+        let events = self
+            .event_record_mapper
+            .select_by_quest_id(&quest_id, 500)
+            .await
+            .map_err(|e| format!("查询排查会话事件失败: {e}"))?;
+        extract_last_assistant_text(&events).ok_or_else(|| "排查会话未产出文本结论".to_string())
     }
 
     /// 轮询 quest 运行结束（stop_flag 移除 + registry 不再运行），超时返回 false
@@ -479,6 +633,203 @@ fn format_metric_line(metric: &OpsServerMetricPo) -> String {
     )
 }
 
+// ─── 数据源告警排查（§5.3b）────────────────────────────────────
+
+/// 数据源指标序列行：连接使用率 / 执行线程 / QPS / 慢查询 / 死锁 / 延迟
+fn format_db_metric_line(metric: &OpsDatasourceMetricPo) -> String {
+    format!(
+        "{}  conn={}/{} ({:.0}%)  threads_running={}  qps={:.1}  slow={}  deadlocks={}  latency={:.0}ms",
+        short_time(metric.create_time.as_deref()),
+        metric.active_conns,
+        metric.max_conns,
+        metric.conn_used_pct,
+        metric.threads_running,
+        metric.qps,
+        metric.slow_queries,
+        metric.deadlocks,
+        metric.latency_ms,
+    )
+}
+
+/// 数据源排查会话标题：失联走独立文案，其余「数据源 {name} {关键字}」
+fn build_db_quest_title(ds_name: &str, keyword: &str) -> String {
+    if keyword == DB_LOST_KEYWORD {
+        format!("[自动排查] {ds_name} 数据源失联")
+    } else {
+        format!("[自动排查] 数据源 {ds_name} {keyword}")
+    }
+}
+
+/// 数据源合并排查会话标题：单条告警沿用 build_db_quest_title；
+/// 多条告警合并为「{N} 条告警待处理」会话
+fn build_db_group_title(ds: &OpsDatasourcePo, group: &[OpsAlertPo]) -> String {
+    if group.len() > 1 {
+        return format!("[自动排查] 数据源 {} {} 条告警待处理", ds.name, group.len());
+    }
+    build_db_quest_title(&ds.name, extract_keyword(&group[0].message))
+}
+
+/// 数据源资产行（名称 / 类型 / 地址 / 库名，绝不包含凭证）
+fn db_datasource_line(ds: &OpsDatasourcePo) -> String {
+    format!(
+        "- 数据源：{}（{}，{}:{}/{}）",
+        ds.name, ds.db_type, ds.host, ds.port, ds.database
+    )
+}
+
+/// §5.3b 数据源排查要求文案（只读段）：只读工具白名单 + 三段式输出；
+/// auto_handle=true 时允许在 auto_fix_scope（opsDbAutoFixScope）场景范围内执行修复性操作
+fn db_requirements_section(
+    ds_name: &str,
+    auto_handle: bool,
+    auto_fix_scope: &str,
+    multi: bool,
+) -> String {
+    if auto_handle {
+        let coverage = if multi {
+            "6. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果）"
+        } else {
+            "6. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（查询结果摘要）③ 处理动作与结果"
+        };
+        format!(
+            "\n## 排查与处理要求\n\
+             1. 先分析告警原因，再在范围内尝试修复（可执行修复性操作）\n\
+             2. 自动修复仅限以下场景范围，范围外的问题或故障只需分析原因并给出建议：\n\
+             {auto_fix_scope}\n\
+             3. 只能查询和操作本告警所属数据源（{ds_name}），其他数据源与服务器对你不可见也不可操作\n\
+             4. 非常危险（critical）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议\n\
+             5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             {coverage}\n\
+             7. 10 分钟内给出结论\n",
+        )
+    } else {
+        let coverage = if multi {
+            "2. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理建议）"
+        } else {
+            "2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（查询结果摘要）③ 处理建议"
+        };
+        format!(
+            "\n## 排查要求\n\
+             1. 只允许使用只读工具排查（queryMetrics / listSessions / querySlowSql / queryDeadlocks / listTables / describeTable / execSql 仅 SELECT）\n\
+             {coverage}\n\
+             3. 变更类操作（execSql 非 SELECT / killSession / setMaxConnections 等）一律不执行，只在建议中给出，由用户手动发起\n\
+             4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             5. 5 分钟内给出结论\n",
+        )
+    }
+}
+
+/// §5.3b 数据源「失联」告警排查要求（整组只读、不取指标序列，连通性推断）
+const DB_LOST_REQUIREMENTS: &str =
+    "\n## 排查要求\n\
+     1. 只允许使用只读工具与只读 SQL 排查（execSql 仅 SELECT）\n\
+     2. 先用 execSql 只读查询（如 SELECT 1）验证连通性（预期失败），再结合最近审计与历史指标推断失联原因\n\
+     3. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（查询结果摘要）③ 处理建议\n\
+     4. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
+     5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+     6. 5 分钟内给出结论\n";
+
+/// 按 §5.3b 模板组装单条数据源告警排查消息；失联告警省略指标序列段，排查要求改连通性推断（始终只读）
+fn build_db_analysis_content(
+    alert: &OpsAlertPo,
+    ds: &OpsDatasourcePo,
+    metrics: &[OpsDatasourceMetricPo],
+    auto_handle: bool,
+    auto_fix_scope: &str,
+) -> String {
+    let mut content = format!(
+        "[自动排查] 数据源 {}({}) 触发告警，请排查原因。\n\n\
+         ## 告警信息\n\
+         - 级别：{}\n\
+         - 内容：{}\n\
+         - 首次触发：{}\n\
+         {}\n",
+        ds.name,
+        alert.server_id,
+        alert.level,
+        alert.message,
+        alert.create_time.as_deref().unwrap_or(""),
+        db_datasource_line(ds),
+    );
+
+    if alert.message.contains(DB_LOST_KEYWORD) {
+        content.push_str(DB_LOST_REQUIREMENTS);
+    } else {
+        content.push_str("\n## 最近 30 分钟指标序列\n");
+        if metrics.is_empty() {
+            content.push_str("（近 30 分钟无采样数据）\n");
+        } else {
+            for metric in metrics {
+                content.push_str(&format_db_metric_line(metric));
+                content.push('\n');
+            }
+        }
+        content.push_str(&db_requirements_section(
+            &ds.name,
+            auto_handle,
+            auto_fix_scope,
+            false,
+        ));
+    }
+    content
+}
+
+/// 组装一组（同数据源）多条告警的合并排查消息；单条复用 build_db_analysis_content（含失联专属要求），
+/// 多条列出告警清单 + 指标序列 + 排查要求（整份结论，回写组内每条告警共享）
+fn build_db_group_analysis_content(
+    group: &[OpsAlertPo],
+    ds: &OpsDatasourcePo,
+    metrics: &[OpsDatasourceMetricPo],
+    auto_handle: bool,
+    auto_fix_scope: &str,
+) -> String {
+    if group.len() == 1 {
+        return build_db_analysis_content(&group[0], ds, metrics, auto_handle, auto_fix_scope);
+    }
+
+    let mut content = format!(
+        "[自动排查] 数据源 {}({}) 触发 {} 条告警，请逐条排查每条告警的原因。\n\n\
+         ## 告警列表\n",
+        ds.name,
+        ds.id,
+        group.len(),
+    );
+    for (i, alert) in group.iter().enumerate() {
+        content.push_str(&format!(
+            "- 告警 {}：级别：{}；内容：{}；首次触发：{}\n",
+            i + 1,
+            alert.level,
+            alert.message,
+            alert.create_time.as_deref().unwrap_or(""),
+        ));
+    }
+    content.push('\n');
+    content.push_str(&db_datasource_line(ds));
+
+    // 组内含「数据源失联」告警 → 整组只读、不取指标序列（do_analyze_db_group 已保证 metrics 为空）
+    if group.iter().any(|a| a.message.contains(DB_LOST_KEYWORD)) {
+        content.push_str(DB_LOST_REQUIREMENTS);
+        return content;
+    }
+
+    content.push_str("\n## 最近 30 分钟指标序列\n");
+    if metrics.is_empty() {
+        content.push_str("（近 30 分钟无采样数据）\n");
+    } else {
+        for metric in metrics {
+            content.push_str(&format_db_metric_line(metric));
+            content.push('\n');
+        }
+    }
+    content.push_str(&db_requirements_section(
+        &ds.name,
+        auto_handle,
+        auto_fix_scope,
+        true,
+    ));
+    content
+}
+
 /// 按 §4.3 模板组装排查消息；失联告警省略指标序列段，排查要求改连通性推断（始终只读）。
 /// auto_handle=true 时要求条款允许在 auto_fix_scope 场景范围内执行修复性命令
 fn build_analysis_content(
@@ -488,7 +839,9 @@ fn build_analysis_content(
     auto_handle: bool,
     auto_fix_scope: &str,
 ) -> String {
-    let server_name = server.map(|s| s.name.as_str()).unwrap_or(alert.server_id.as_str());
+    let server_name = server
+        .map(|s| s.name.as_str())
+        .unwrap_or(alert.server_id.as_str());
     let host_line = match server {
         Some(s) => format!(
             "- 主机：{}（{}:{}，{}，标签：{}）",
@@ -572,7 +925,9 @@ fn build_group_analysis_content(
     }
 
     let server_id = &group[0].server_id;
-    let server_name = server.map(|s| s.name.as_str()).unwrap_or(server_id.as_str());
+    let server_name = server
+        .map(|s| s.name.as_str())
+        .unwrap_or(server_id.as_str());
     let host_line = match server {
         Some(s) => format!(
             "- 主机：{}（{}:{}，{}，标签：{}）",
@@ -758,7 +1113,10 @@ mod tests {
             extract_keyword("磁盘写入速率 20480 KB/s 突增（基线 4096 KB/s，涨幅阈值 300%）"),
             "磁盘写入速率"
         );
-        assert_eq!(extract_keyword("主机失联，健康检查连续失败 3 次"), LOST_KEYWORD);
+        assert_eq!(
+            extract_keyword("主机失联，健康检查连续失败 3 次"),
+            LOST_KEYWORD
+        );
         assert_eq!(
             extract_keyword("服务 nginx.service 已停止（此前为 running，当前进程已消失）"),
             "服务 nginx.service"
@@ -851,7 +1209,9 @@ mod tests {
         assert!(content.contains("## 告警列表"));
         assert!(content.contains("- 告警 1：级别：critical；内容：CPU 使用率 96% 超过阈值 90%；首次触发：2026-07-29 10:30:00"));
         assert!(content.contains("- 告警 2：级别：critical；内容：内存使用率 91% 超过阈值 85%；首次触发：2026-07-29 10:30:00"));
-        assert!(content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）"));
+        assert!(
+            content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）")
+        );
         assert!(content.contains("## 最近 30 分钟指标序列（每 5 分钟一条）"));
         assert!(content.contains("2. 输出一份完整结论，须覆盖上面每一条告警"));
         assert!(content.contains("5. 5 分钟内给出结论"));
@@ -897,10 +1257,16 @@ mod tests {
         assert!(content.contains("- 级别：critical"));
         assert!(content.contains("- 内容：CPU 使用率 96% 超过阈值 90%"));
         assert!(content.contains("- 首次触发：2026-07-29 10:30:00"));
-        assert!(content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）"));
+        assert!(
+            content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）")
+        );
         assert!(content.contains("## 最近 30 分钟指标序列（每 5 分钟一条）"));
-        assert!(content.contains("2026-07-29 10:00  cpu=70%  mem=60%  disk=50%  load=0.42, 0.58, 0.71"));
-        assert!(content.contains("2026-07-29 10:05  cpu=96%  mem=62%  disk=51%  load=0.42, 0.58, 0.71"));
+        assert!(
+            content.contains("2026-07-29 10:00  cpu=70%  mem=60%  disk=50%  load=0.42, 0.58, 0.71")
+        );
+        assert!(
+            content.contains("2026-07-29 10:05  cpu=96%  mem=62%  disk=51%  load=0.42, 0.58, 0.71")
+        );
         assert!(content.contains("4. 全程自动化处理，无人工参与"));
         assert!(content.contains("5. 5 分钟内给出结论"));
     }
@@ -972,10 +1338,22 @@ mod tests {
         // create_time DESC（最新在前）：最后一条消息 m2 分两段，前面是旧消息 m1
         let events = vec![
             event_po(5, r#"{"type":"TEXT_MESSAGE_END","messageId":"m2"}"#),
-            event_po(4, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m2","content":"建议重启服务"}"#),
-            event_po(3, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m2","content":"原因：内存泄漏；"}"#),
-            event_po(2, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"旧消息"}"#),
-            event_po(1, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"更旧"}"#),
+            event_po(
+                4,
+                r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m2","content":"建议重启服务"}"#,
+            ),
+            event_po(
+                3,
+                r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m2","content":"原因：内存泄漏；"}"#,
+            ),
+            event_po(
+                2,
+                r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"旧消息"}"#,
+            ),
+            event_po(
+                1,
+                r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"更旧"}"#,
+            ),
         ];
         assert_eq!(
             extract_last_assistant_text(&events).as_deref(),
@@ -986,8 +1364,14 @@ mod tests {
     #[test]
     fn test_extract_last_assistant_text_skips_sub_agent() {
         let events = vec![
-            event_po(3, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"sub","content":"子智能体","subAgent":{"id":"s1"}}"#),
-            event_po(2, r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"主智能体结论"}"#),
+            event_po(
+                3,
+                r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"sub","content":"子智能体","subAgent":{"id":"s1"}}"#,
+            ),
+            event_po(
+                2,
+                r#"{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","content":"主智能体结论"}"#,
+            ),
         ];
         assert_eq!(
             extract_last_assistant_text(&events).as_deref(),
@@ -1000,5 +1384,220 @@ mod tests {
         assert_eq!(extract_last_assistant_text(&[]), None);
         let events = vec![event_po(1, r#"{"type":"RUN_STARTED"}"#)];
         assert_eq!(extract_last_assistant_text(&events), None);
+    }
+
+    // ─── 数据源告警排查（§5.3b）────────────────────────────────────
+
+    fn datasource_po() -> OpsDatasourcePo {
+        OpsDatasourcePo {
+            id: "ds-1".to_string(),
+            name: "prod-mysql-01".to_string(),
+            db_type: "mysql".to_string(),
+            host: "10.0.0.20".to_string(),
+            port: 3306,
+            database: "appdb".to_string(),
+            username: "root".to_string(),
+            auth_type: "password".to_string(),
+            credential_encrypted: None,
+            ssl_mode: "disabled".to_string(),
+            driver_params: "{}".to_string(),
+            tags: String::new(),
+            location: String::new(),
+            status: "warning".to_string(),
+            last_connected_at: None,
+            group_id: String::new(),
+            env: "prod".to_string(),
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    fn db_alert_po(message: &str) -> OpsAlertPo {
+        let mut alert = alert_po(message);
+        alert.server_id = "ds-1".to_string();
+        alert
+    }
+
+    fn db_metric_po(time: &str) -> OpsDatasourceMetricPo {
+        OpsDatasourceMetricPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            datasource_id: "ds-1".to_string(),
+            connected: 1,
+            latency_ms: 12.0,
+            active_conns: 80,
+            max_conns: 100,
+            conn_used_pct: 80.0,
+            max_used_conns: 90,
+            threads_running: 12,
+            threads_connected: 80,
+            threads_created: 0,
+            sleep_conns: 68,
+            aborted_conns: 0,
+            long_running_queries: 0,
+            long_running_txs: 0,
+            qps: 120.5,
+            qps_select: 100.0,
+            qps_insert: 10.0,
+            qps_update: 8.0,
+            qps_delete: 2.0,
+            qps_commit: 0.5,
+            tps: 20.0,
+            slow_queries: 3,
+            slow_query_rate: 2.5,
+            select_scan: 0,
+            full_join_scan: 0,
+            tmp_disk_tables: 0,
+            sort_merge_passes: 0,
+            row_lock_waits: 0,
+            row_lock_wait_us: 0.0,
+            table_lock_waits: 0,
+            deadlocks: 0,
+            blocking_sessions: 0,
+            buffer_pool_hit_ratio: 99.0,
+            buffer_pool_used_pct: 70.0,
+            dirty_page_pct: 1.0,
+            repl_io_running: -1,
+            repl_sql_running: -1,
+            repl_lag_sec: -1,
+            relay_log_pending: 0,
+            data_size_mb: 1024.0,
+            index_size_mb: 256.0,
+            data_free_mb: 10.0,
+            log_size_mb: 512.0,
+            connection_errors: 0,
+            rollback_rate: 0.0,
+            open_tables: 128,
+            extra_json: None,
+            create_time: Some(time.to_string()),
+        }
+    }
+
+    #[test]
+    fn test_extract_keyword_datasource() {
+        assert_eq!(
+            extract_keyword("数据源 prod-mysql-01：连接使用率 95.0% 超过阈值 90%"),
+            "连接使用率"
+        );
+        assert_eq!(
+            extract_keyword("数据源 prod-mysql-01：SQL 执行线程 30.0 个 超过阈值 20 个"),
+            "SQL 执行线程"
+        );
+        assert_eq!(
+            extract_keyword("数据源 prod-mysql-01：数据源失联，健康检查连续失败 3 次"),
+            DB_LOST_KEYWORD
+        );
+        assert_eq!(
+            extract_keyword("数据源 prod-mysql-01：窗口内死锁 2 次"),
+            "死锁"
+        );
+    }
+
+    #[test]
+    fn test_build_db_group_title() {
+        let single = vec![db_alert_po(
+            "数据源 prod-mysql-01：连接使用率 95.0% 超过阈值 90%",
+        )];
+        assert_eq!(
+            build_db_group_title(&datasource_po(), &single),
+            "[自动排查] 数据源 prod-mysql-01 连接使用率"
+        );
+        let lost = vec![db_alert_po(
+            "数据源 prod-mysql-01：数据源失联，健康检查连续失败 3 次",
+        )];
+        assert_eq!(
+            build_db_group_title(&datasource_po(), &lost),
+            "[自动排查] prod-mysql-01 数据源失联"
+        );
+        let multi = vec![
+            db_alert_po("数据源 prod-mysql-01：连接使用率 95.0% 超过阈值 90%"),
+            db_alert_po("数据源 prod-mysql-01：窗口内死锁 2 次"),
+        ];
+        assert_eq!(
+            build_db_group_title(&datasource_po(), &multi),
+            "[自动排查] 数据源 prod-mysql-01 2 条告警待处理"
+        );
+    }
+
+    #[test]
+    fn test_build_db_group_analysis_content_single() {
+        let group = vec![db_alert_po(
+            "数据源 prod-mysql-01：连接使用率 95.0% 超过阈值 90%",
+        )];
+        let metrics = vec![db_metric_po("2026-07-29 10:00:00")];
+        let content = build_db_group_analysis_content(
+            &group,
+            &datasource_po(),
+            &metrics,
+            false,
+            DEFAULT_DB_AUTO_FIX_SCOPE,
+        );
+        assert!(content.starts_with("[自动排查] 数据源 prod-mysql-01(ds-1) 触发告警"));
+        assert!(!content.contains("## 告警列表"));
+        assert!(content.contains("- 数据源：prod-mysql-01（mysql，10.0.0.20:3306/appdb）"));
+        assert!(content.contains("## 最近 30 分钟指标序列"));
+        assert!(content.contains("2026-07-29 10:00  conn=80/100 (80%)  threads_running=12  qps=120.5  slow=3  deadlocks=0  latency=12ms"));
+        assert!(content.contains("execSql 仅 SELECT"));
+        assert!(content.contains("killSession / setMaxConnections 等）一律不执行"));
+        assert!(content.contains("5. 5 分钟内给出结论"));
+    }
+
+    #[test]
+    fn test_build_db_group_analysis_content_multi_auto_handle() {
+        let group = vec![
+            db_alert_po("数据源 prod-mysql-01：连接使用率 95.0% 超过阈值 90%"),
+            db_alert_po("数据源 prod-mysql-01：窗口内死锁 2 次"),
+        ];
+        let content = build_db_group_analysis_content(
+            &group,
+            &datasource_po(),
+            &[],
+            true,
+            DEFAULT_DB_AUTO_FIX_SCOPE,
+        );
+        assert!(content.starts_with("[自动排查] 数据源 prod-mysql-01(ds-1) 触发 2 条告警"));
+        assert!(content.contains("## 告警列表"));
+        assert!(content.contains("## 排查与处理要求"));
+        assert!(content.contains("自动修复仅限以下场景范围"));
+        assert!(content.contains("killSession 终止空闲/长查询会话"));
+        assert!(content.contains("只能查询和操作本告警所属数据源（prod-mysql-01）"));
+        assert!(content.contains("非常危险（critical）的操作会被直接拒绝执行"));
+        assert!(content.contains("6. 输出一份完整结论，须覆盖上面每一条告警"));
+        assert!(content.contains("7. 10 分钟内给出结论"));
+        assert!(!content.contains("只允许使用只读工具"));
+    }
+
+    #[test]
+    fn test_build_db_group_analysis_content_lost() {
+        // 组内含「数据源失联」→ 整组只读、省略指标序列、连通性推断
+        let group = vec![db_alert_po(
+            "数据源 prod-mysql-01：数据源失联，健康检查连续失败 3 次",
+        )];
+        let content = build_db_group_analysis_content(
+            &group,
+            &datasource_po(),
+            &[],
+            false,
+            DEFAULT_DB_AUTO_FIX_SCOPE,
+        );
+        assert!(!content.contains("最近 30 分钟指标序列"));
+        assert!(content.contains("验证连通性（预期失败）"));
+        assert!(content.contains("推断失联原因"));
+        assert!(content.contains("变更类操作一律不执行"));
+
+        // 多条合并且含失联 → 整组失联专属要求
+        let multi = vec![
+            db_alert_po("数据源 prod-mysql-01：数据源失联，健康检查连续失败 3 次"),
+            db_alert_po("数据源 prod-mysql-01：连接使用率 95.0% 超过阈值 90%"),
+        ];
+        let content = build_db_group_analysis_content(
+            &multi,
+            &datasource_po(),
+            &[],
+            false,
+            DEFAULT_DB_AUTO_FIX_SCOPE,
+        );
+        assert!(content.contains("## 告警列表"));
+        assert!(!content.contains("最近 30 分钟指标序列"));
+        assert!(content.contains("验证连通性（预期失败）"));
     }
 }

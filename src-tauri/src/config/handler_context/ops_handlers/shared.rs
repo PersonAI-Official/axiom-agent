@@ -21,17 +21,26 @@ use serde_json::{json, Value};
 
 use crab_storage::{
     EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPo,
-    OpsAuditQueryFilter, OpsServerMapper, OpsServerMetricMapper, OpsServerPo, SystemConfigMapper,
+    OpsAuditQueryFilter, OpsDatasourceMapper, OpsDatasourceMetricMapper, OpsServerMapper,
+    OpsServerMetricMapper, OpsServerPo, OpsSqlExecRecordMapper, OpsSqlExecRecordPo,
+    SystemConfigMapper,
 };
 
 use super::block_on_async;
 use super::utils::{command_event_payload, truncate_chars, truncate_output};
 use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value};
+use crate::config::datasource_pool::DatasourceConnectionPool;
+use crate::config::db_adapter::AdapterRegistry;
+use crate::config::db_confirm::DbConfirmManager;
+use crate::config::db_sql_risk_judge::{
+    DbSqlRiskJudge, CONFIRM_LEVEL_CONFIG_KEY, DEFAULT_CONFIRM_LEVEL, DEFAULT_READ_ONLY_ENABLED,
+    READ_ONLY_CONFIG_KEY,
+};
 use crate::config::ops_command_risk_judge::{
     fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskHistoryItem, OpsRiskVerdict,
 };
-pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
 use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL};
+pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
 use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
 use crate::config::ops_scan_engine::OpsScanEngine;
 use crate::config::ssh_connection_pool::SshConnectionPool;
@@ -91,7 +100,12 @@ impl OpsExecutorRegistry {
         }
     }
 
-    pub fn register(&self, executor_id: &str, server_ids: Vec<String>, command: &str) -> Arc<Mutex<ExecHolder>> {
+    pub fn register(
+        &self,
+        executor_id: &str,
+        server_ids: Vec<String>,
+        command: &str,
+    ) -> Arc<Mutex<ExecHolder>> {
         let holder = Arc::new(Mutex::new(ExecHolder {
             status: "pending".to_string(),
             output: String::new(),
@@ -137,6 +151,43 @@ pub struct OpsAuditEntry {
 
 // ─── 共享依赖 ────────────────────────────────────────────────
 
+/// 数据库工具链共享依赖（13-数据库安全管理设计 §10.4）
+///
+/// 由 app_state 在数据源相关组件构建完成后经 `set_datasource_deps` 晚绑定注入
+/// （仿 `set_scan_engine`：OpsSharedDeps 构造早于 datasource_pool 等组件）。
+pub struct OpsDatasourceDeps {
+    /// 数据源连接池（凭证建连瞬间解密）
+    pub datasource_pool: Arc<DatasourceConnectionPool>,
+    /// 数据库适配器注册表（按 db_type 取能力 / 方言）
+    pub db_adapter_registry: Arc<AdapterRegistry>,
+    pub ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
+    pub ops_datasource_metric_mapper: Arc<dyn OpsDatasourceMetricMapper>,
+    pub ops_sql_exec_record_mapper: Arc<dyn OpsSqlExecRecordMapper>,
+    /// 数据库 SQL 人工确认管理器（ops_db_command_* 事件经其自带 sink 推送前端）
+    pub db_confirm_manager: Arc<DbConfirmManager>,
+}
+
+/// SQL 执行记录写入入参（ops_sql_exec_record，统一助手见 write_sql_exec_record）
+pub struct OpsSqlExecEntry {
+    pub datasource_id: String,
+    pub datasource_name: String,
+    /// 目标库名
+    pub database: String,
+    /// 执行 SQL / Redis 命令文本（截断存储）
+    pub sql_text: String,
+    /// select / insert / update / delete / ddl / other / redis_command
+    pub sql_type: String,
+    /// safe / low / medium / high / critical
+    pub risk: String,
+    /// success / failed / blocked / cancelled
+    pub status: String,
+    pub rows_affected: Option<i64>,
+    pub output: Option<String>,
+    pub duration_ms: i64,
+    /// 确认执行人（经确认流执行为 Some("user")，直跑/拦截/取消 None）
+    pub confirmed_by: Option<String>,
+}
+
 /// 当前驱动上下文：由 ops 对话命令（4b2）在驱动智能体前设置，审计写入时取用
 struct OpsDriveContext {
     /// 当前运维会话 ID（ops_chat_session.id）
@@ -148,6 +199,10 @@ struct OpsDriveContext {
     /// - `Some(set)`：仅允许操作集合内的服务器；`Some(空)` 表示会话未绑定任何服务器，拒绝全部
     ///   仅交互式会话（operator='agent'）注入；由 `authorize_server_id` 在工具执行前校验。
     allowed_server_ids: Option<HashSet<String>>,
+    /// 当前 quest 绑定的数据源 ID 白名单（§10.6），语义同 `allowed_server_ids`：
+    /// `None` 不启用校验；`Some(空)` 表示会话未绑定任何数据源，拒绝全部。
+    /// 由 `authorize_datasource_id`（db_handler）在数据源工具执行前校验。
+    allowed_datasource_ids: Option<HashSet<String>>,
 }
 
 /// 六个 handler 共享的依赖集合
@@ -164,6 +219,8 @@ pub struct OpsSharedDeps {
     drive_context: Mutex<OpsDriveContext>,
     /// 自动扫描引擎（§3.2），app_state 构建后注入；addServer 后触发接入危险扫描
     scan_engine: RwLock<Option<Arc<OpsScanEngine>>>,
+    /// 数据库工具链依赖（§10.4），app_state 构建数据源组件后注入；未注入时数据库工具报错提示
+    datasource_deps: RwLock<Option<Arc<OpsDatasourceDeps>>>,
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
     risk_judge: tokio::sync::OnceCell<Option<Arc<OpsCommandRiskJudge>>>,
@@ -202,8 +259,10 @@ impl OpsSharedDeps {
                 session_id: None,
                 operator: "agent".to_string(),
                 allowed_server_ids: None,
+                allowed_datasource_ids: None,
             }),
             scan_engine: RwLock::new(None),
+            datasource_deps: RwLock::new(None),
             data_dir,
             resource_dir,
             risk_judge: tokio::sync::OnceCell::new(),
@@ -220,11 +279,13 @@ impl OpsSharedDeps {
         }
     }
 
-    /// 将 ops_command_* 事件持久化到 event_record 表，供历史回放重放命令审查卡片。
+    /// 将 ops_command_* / ops_db_command_* 事件持久化到 event_record 表，供历史回放重放确认卡片。
     ///
     /// payload 原始字段不含 `type`/`timestamp`，此处补充后存入 event_record.payload，
     /// 前端 replayHistory 据此重放命令卡片。无会话上下文（自动流程）时跳过。
-    fn persist_event(&self, event: &str, payload: &Value) {
+    /// db_handler 对 ops_db_command_* 事件直接调用本方法（前端推送由 DbConfirmManager
+    /// 自带 sink 完成，避免经 OpsEventSink 重复推送）。
+    pub(crate) fn persist_event(&self, event: &str, payload: &Value) {
         let session_id = self.drive_context.lock().unwrap().session_id.clone();
         let Some(session_id) = session_id else {
             return;
@@ -272,21 +333,38 @@ impl OpsSharedDeps {
         self.scan_engine.read().unwrap().clone()
     }
 
+    /// 注入数据库工具链依赖（app_state 构建 datasource_pool / db_confirm_manager 等后调用）
+    pub fn set_datasource_deps(&self, deps: Arc<OpsDatasourceDeps>) {
+        *self.datasource_deps.write().unwrap() = Some(deps);
+    }
+
+    /// 取数据库工具链依赖；未注入时返回 Err（数据库工具直接报错提示）
+    pub(crate) fn datasource_deps(&self) -> Result<Arc<OpsDatasourceDeps>, String> {
+        self.datasource_deps
+            .read()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "数据源功能未初始化（datasource_deps 未注入）".to_string())
+    }
+
     /// 设置当前驱动上下文（4b2 ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
     ///
     /// `allowed_server_ids`：当前 quest 绑定的服务器白名单。
+    /// `allowed_datasource_ids`：当前 quest 绑定的数据源白名单（§10.6）。
     /// - `None`：不启用绑定校验（自动排查 / 定时巡检）
-    /// - `Some(set)`：仅允许操作集合内服务器（交互式会话注入；`Some(空)` 拒绝全部）
+    /// - `Some(set)`：仅允许操作集合内目标（交互式会话注入；`Some(空)` 拒绝全部）
     pub fn set_context(
         &self,
         session_id: Option<String>,
         operator: &str,
         allowed_server_ids: Option<HashSet<String>>,
+        allowed_datasource_ids: Option<HashSet<String>>,
     ) {
         let mut ctx = self.drive_context.lock().unwrap();
         ctx.session_id = session_id;
         ctx.operator = operator.to_string();
         ctx.allowed_server_ids = allowed_server_ids;
+        ctx.allowed_datasource_ids = allowed_datasource_ids;
     }
 
     /// 清理驱动上下文（仅当当前上下文仍属于该会话时；运行结束的守护任务调用）
@@ -296,6 +374,7 @@ impl OpsSharedDeps {
             ctx.session_id = None;
             ctx.operator = "agent".to_string();
             ctx.allowed_server_ids = None;
+            ctx.allowed_datasource_ids = None;
         }
     }
 
@@ -310,7 +389,21 @@ impl OpsSharedDeps {
     /// - `None`：未启用绑定校验（自动排查 / 定时巡检），不过滤
     /// - `Some(set)`：仅保留集合内服务器（空集 = 全部不可见）
     pub fn allowed_servers(&self) -> Option<HashSet<String>> {
-        self.drive_context.lock().unwrap().allowed_server_ids.clone()
+        self.drive_context
+            .lock()
+            .unwrap()
+            .allowed_server_ids
+            .clone()
+    }
+
+    /// 当前驱动上下文的数据源白名单（§10.6，供 db_handler 的 `authorize_datasource_id`
+    /// 与数据源清单查询过滤使用），语义同 [`Self::allowed_servers`]
+    pub fn allowed_datasources(&self) -> Option<HashSet<String>> {
+        self.drive_context
+            .lock()
+            .unwrap()
+            .allowed_datasource_ids
+            .clone()
     }
 
     /// 校验单个目标服务器是否在当前 quest 绑定的白名单内。
@@ -343,6 +436,29 @@ impl OpsSharedDeps {
             self.authorize_server_id(id)?;
         }
         Ok(())
+    }
+
+    /// 校验单个目标数据源是否在当前 quest 绑定的数据源白名单内（§10.6，仿 authorize_server_id）。
+    ///
+    /// - 上下文未设置白名单（`None`，如 auto/cron、页面直连、未驱动）-> 放行
+    /// - 白名单为空集（会话未绑定任何数据源）-> 拒绝，提示先绑定数据源
+    /// - 不在白名单内 -> 拒绝，提示仅能操作已绑定数据源
+    ///
+    /// 在所有带 datasourceId 参数的工具执行前调用（execSql / killSession / setMaxConnections /
+    /// 详情 / 连接测试 / 表结构 / 会话 / 死锁 / 慢 SQL / 指标查询），失败直接返回 Err，
+    /// 不进入风险判定 / 确认流 / 审计。listDatasources 清单查询不校验（按白名单过滤结果）。
+    pub fn authorize_datasource_id(&self, datasource_id: &str) -> Result<(), String> {
+        let ctx = self.drive_context.lock().unwrap();
+        match &ctx.allowed_datasource_ids {
+            None => Ok(()),
+            Some(set) if set.is_empty() => Err(
+                "当前会话未绑定任何数据源，请先在会话右上角绑定目标数据源后再执行操作".to_string(),
+            ),
+            Some(set) if set.contains(datasource_id) => Ok(()),
+            Some(_) => Err(format!(
+                "数据源 {datasource_id} 未绑定到当前会话，仅能操作会话已绑定的数据源"
+            )),
+        }
     }
 
     /// 查询服务器资产，不存在返回 Err
@@ -386,14 +502,57 @@ impl OpsSharedDeps {
         }
     }
 
+    /// 统一 SQL 执行记录写入（ops_sql_exec_record，§7.5；失败只告警不阻断主流程）；
+    /// session_id / operator 以当前驱动上下文为准（同 write_audit 语义）。
+    /// 依赖未注入（datasource_deps 为空）时跳过。
+    pub(crate) fn write_sql_exec_record(&self, entry: OpsSqlExecEntry) {
+        let (session_id, operator) = {
+            let ctx = self.drive_context.lock().unwrap();
+            (ctx.session_id.clone(), ctx.operator.clone())
+        };
+        let Ok(ddeps) = self.datasource_deps() else {
+            return;
+        };
+        let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let po = OpsSqlExecRecordPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id,
+            datasource_id: entry.datasource_id,
+            datasource_name: entry.datasource_name,
+            database: entry.database,
+            operator,
+            sql_text: truncate_chars(&entry.sql_text, 64 * 1024),
+            sql_type: entry.sql_type,
+            risk: entry.risk,
+            status: entry.status,
+            rows_affected: entry.rows_affected,
+            output: entry.output.map(|o| truncate_chars(&o, 2000)),
+            duration: entry.duration_ms,
+            confirmed_by: entry.confirmed_by,
+            create_time: Some(now.clone()),
+            update_time: Some(now),
+        };
+        if let Err(e) = block_on_async(ddeps.ops_sql_exec_record_mapper.insert(&po)) {
+            tracing::warn!(error = %e, "[ops-db] SQL 执行记录写入失败");
+        }
+    }
+
     /// 懒构建风险判定器（try_new 模式，模型配置不完整返回 None 并缓存）
     fn risk_judge(&self) -> Option<Arc<OpsCommandRiskJudge>> {
         block_on_async(self.risk_judge.get_or_init(|| async {
             let mapper = self.system_config_mapper.clone();
-            let vendor = get_config_value(&mapper, "modelVendor").await.unwrap_or_default();
-            let name = get_config_value(&mapper, "modelName").await.unwrap_or_default();
-            let url = get_config_value(&mapper, "modelUrl").await.unwrap_or_default();
-            let api_key = get_config_value(&mapper, "apiKey").await.unwrap_or_default();
+            let vendor = get_config_value(&mapper, "modelVendor")
+                .await
+                .unwrap_or_default();
+            let name = get_config_value(&mapper, "modelName")
+                .await
+                .unwrap_or_default();
+            let url = get_config_value(&mapper, "modelUrl")
+                .await
+                .unwrap_or_default();
+            let api_key = get_config_value(&mapper, "apiKey")
+                .await
+                .unwrap_or_default();
             if name.is_empty() {
                 tracing::warn!("[ops] AI 模型未配置，风险判定回退保守默认（需人工确认）");
                 return None;
@@ -401,7 +560,10 @@ impl OpsSharedDeps {
             let config =
                 build_chat_ai_model_config(&vendor, &name, &url, &api_key, "", &mapper).await;
             let chat_log_dir = if cfg!(debug_assertions) {
-                Some(format!("{}/chatLog/ops-risk-judge", self.data_dir.to_string_lossy()))
+                Some(format!(
+                    "{}/chatLog/ops-risk-judge",
+                    self.data_dir.to_string_lossy()
+                ))
             } else {
                 None
             };
@@ -465,20 +627,74 @@ impl OpsSharedDeps {
     ///
     /// - 对于 execCommand / runCommand：优先从 toolPermissions 中读取该工具的 confirmLevel
     ///   （用户可在工具权限页配置每个脚本执行工具的确认等级），未配置时回退到全局 opsScriptConfirmLevel
+    /// - 对于 execSql：优先读 toolPermissions.execSql.confirmLevel（§10.4 按工具确认等级），
+    ///   未配置时回退数据库专用 opsDbConfirmLevel（而非全局 opsScriptConfirmLevel）
     /// - 对于其他工具：读取全局 opsScriptConfirmLevel，默认 "low"
     ///
     /// 无人值守自动化流程（agent-auto / agent-report）固定 critical
     pub fn get_confirm_level(&self, tool_name: &str) -> String {
-        if matches!(self.current_operator().as_str(), "agent-report" | "agent-auto") {
+        if matches!(
+            self.current_operator().as_str(),
+            "agent-report" | "agent-auto"
+        ) {
             return LEVEL_CRITICAL.to_string();
         }
-        // 脚本执行工具优先从 toolPermissions 中读取 per-tool 确认等级
-        if tool_name == "execCommand" || tool_name == "runCommand" {
+        // 脚本执行工具与 execSql 优先从 toolPermissions 中读取 per-tool 确认等级
+        if tool_name == "execCommand" || tool_name == "runCommand" || tool_name == "execSql" {
             if let Some(level) = self.read_tool_confirm_level(tool_name) {
                 return level;
             }
         }
+        if tool_name == "execSql" {
+            return self.get_db_confirm_level();
+        }
         self.global_confirm_level()
+    }
+
+    /// 读取数据库 SQL 确认等级阈值（opsDbConfirmLevel，默认 medium，§10.4 第 2 步）；
+    /// 无人值守流程（agent-auto / agent-cron / agent-report）固定 critical
+    pub fn get_db_confirm_level(&self) -> String {
+        if matches!(
+            self.current_operator().as_str(),
+            "agent-auto" | "agent-cron" | "agent-report"
+        ) {
+            return LEVEL_CRITICAL.to_string();
+        }
+        block_on_async(async {
+            get_config_value(&self.system_config_mapper, CONFIRM_LEVEL_CONFIG_KEY)
+                .await
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_CONFIRM_LEVEL.to_string())
+        })
+    }
+
+    /// 数据库 SQL 是否需要人工确认（§10.4 第 2 步）：
+    /// 阈值确认（toolPermissions.execSql.confirmLevel 优先，回退 opsDbConfirmLevel）
+    /// + 只读模式（opsDbReadOnlyEnabled 开启后非 select 一律需确认）
+    /// + 工具权限「每次询问」（或关系，任一命中即确认一次）
+    pub(crate) fn db_needs_confirm(&self, sql_type: &str, risk: &str) -> bool {
+        let confirm_level = self
+            .read_tool_confirm_level("execSql")
+            .unwrap_or_else(|| self.get_db_confirm_level());
+        let read_only_enabled = block_on_async(async {
+            get_config_value(&self.system_config_mapper, READ_ONLY_CONFIG_KEY)
+                .await
+                .map(|v| v.trim().eq_ignore_ascii_case("true"))
+                .unwrap_or(DEFAULT_READ_ONLY_ENABLED)
+        });
+        DbSqlRiskJudge::needs_confirmation(sql_type, risk, &confirm_level, read_only_enabled)
+            || self.tool_ask_confirmed("execSql")
+    }
+
+    /// 读取结果集行数上限（opsDbQueryMaxRows，默认 1000，clamp 1..=100000）
+    pub(crate) fn db_query_max_rows(&self) -> usize {
+        block_on_async(async {
+            get_config_value(&self.system_config_mapper, "opsDbQueryMaxRows")
+                .await
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(1000)
+                .clamp(1, 100000)
+        })
     }
 
     /// 读取全局确认执行等级（opsScriptConfirmLevel，默认 low）
@@ -544,7 +760,10 @@ impl OpsSharedDeps {
     /// - 开启自动修复：仅非常危险（critical）直接拒绝，高危及以下自动执行
     /// - 未开启自动修复（仅分析不处理）：高（high）及以上直接拒绝，中危及以下才允许执行
     pub(crate) fn should_reject_in_auto_flow(&self, level: &str) -> bool {
-        if !matches!(self.current_operator().as_str(), "agent-report" | "agent-auto") {
+        if !matches!(
+            self.current_operator().as_str(),
+            "agent-report" | "agent-auto"
+        ) {
             return false;
         }
         let auto_handle = block_on_async(async {
@@ -586,7 +805,8 @@ impl OpsSharedDeps {
                 };
                 // 复合格式：{"permission": "ask", "confirmLevel": "high"}
                 if let Some(obj) = tool_val.as_object() {
-                    return obj.get("permission")
+                    return obj
+                        .get("permission")
                         .and_then(|v| v.as_str())
                         .map(|s| s.eq_ignore_ascii_case("ASK"))
                         .unwrap_or(false);
@@ -603,7 +823,11 @@ impl OpsSharedDeps {
 
     /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）。
     /// 落库事件统一携带 risk（风险等级）+ execStrategy（confirm/cancel）+ cancelReason（取消原因）。
-    pub(crate) fn await_confirmation(&self, message_id: &str, pending_payload: Value) -> ConfirmOutcome {
+    pub(crate) fn await_confirmation(
+        &self,
+        message_id: &str,
+        pending_payload: Value,
+    ) -> ConfirmOutcome {
         let risk = pending_payload
             .get("risk")
             .and_then(|v| v.as_str())
@@ -629,9 +853,7 @@ impl OpsSharedDeps {
                 );
             }
             ConfirmOutcome::Cancelled { ref reason } => {
-                let reason_text = reason
-                    .clone()
-                    .unwrap_or_else(|| "用户取消".to_string());
+                let reason_text = reason.clone().unwrap_or_else(|| "用户取消".to_string());
                 self.emit(
                     OPS_EVENT_CANCELLED,
                     command_event_payload(

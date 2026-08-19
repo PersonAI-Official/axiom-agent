@@ -14,6 +14,8 @@ export interface SessionDeps {
     loadedSessions: Set<string>
     subAgentHistory: Map<string, SubAgentPageState>
     byConfirmId: Map<string, { sessionId: string; messageId: string }>
+    /** 数据源 SQL 确认流的 messageId 集合（回放时回填，confirm/cancel 据此路由到 datasource_sql_confirm/cancel） */
+    dbConfirmIds: Set<string>
     byExecutorId: Map<string, { sessionId: string; messageId: string }>
     byToolCallId: Map<string, { sessionId: string; messageId: string }>
     byReasoningId: Map<string, { sessionId: string; messageId: string }>
@@ -86,7 +88,7 @@ export async function loadHistory(sessionId: string, deps: SessionDeps) {
     if (!session) return
     try {
         const events = await deps.$api.ops.chatHistory(sessionId)
-        replayHistory(session, (events ?? []) as AguiPayload[])
+        replayHistory(session, (events ?? []) as AguiPayload[], deps.dbConfirmIds)
     } catch (e) {
         // 拉取失败允许重试：移除标记，下次进入再加载
         deps.removeLoadedSession(sessionId)
