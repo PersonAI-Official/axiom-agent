@@ -500,7 +500,8 @@ pub async fn datasource_export(
     Ok(Res::ok(items))
 }
 
-/// 新增数据源（凭证加密入库，后台自动连接测试回写 status，接入后立即触发一次采集）
+/// 新增数据源（凭证加密入库，后台自动连接测试回写 status，接入后立即触发一次采集，
+/// 并延迟 5 分钟触发一次数据库安全巡检——同服务器接入的 on_server_added）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn datasource_add(
     state: State<'_, AppState>,

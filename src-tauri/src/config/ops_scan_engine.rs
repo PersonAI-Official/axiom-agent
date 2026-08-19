@@ -364,6 +364,58 @@ impl OpsScanEngine {
         });
     }
 
+    /// 新数据源接入钩子（非阻塞，内部 spawn）：先幂等确保默认任务存在（含数据库安全巡检
+    /// 默认任务），再延迟 5 分钟对该数据源触发一次数据库安全巡检（等待自动连接测试回写
+    /// 状态；全局开关关闭、数据源已删除或仍离线时跳过）。规则 = 全部有效启用的 probe=Sql
+    /// 巡检规则（启停覆盖见 `opsScanRuleStates`），隐患与聚合告警归入默认巡检任务槽位
+    /// `[自动扫描][default-db-security-scan]`
+    pub fn on_datasource_added(self: &Arc<Self>, datasource_id: String) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = engine.ensure_default_tasks().await {
+                tracing::warn!(error = %e, "[ops] 创建默认分级危险扫描任务失败");
+            }
+            tokio::time::sleep(Duration::from_secs(ONBOARD_SCAN_DELAY_SECS)).await;
+            if !engine.read_scan_enabled().await {
+                return;
+            }
+            match engine.ops_datasource_mapper.get_by_id(&datasource_id).await {
+                Ok(Some(ds)) if ds.status != "offline" => {
+                    let cfg = match to_datasource_config(&ds) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            tracing::warn!(datasource_id = %datasource_id, error = %e, "[ops] 数据源配置无效，跳过接入安全巡检");
+                            return;
+                        }
+                    };
+                    let rule_states = engine.read_rule_states().await;
+                    // 只执行 Sql 巡检规则（与 run_task 的数据源任务防御性过滤一致）
+                    let rules: Vec<ScanRule> = select_rules("", &rule_states)
+                        .into_iter()
+                        .filter(|r| r.probe == RuleProbe::Sql)
+                        .collect();
+                    if rules.is_empty() {
+                        return;
+                    }
+                    tracing::info!(datasource_id = %datasource_id, "[ops] 新数据源接入安全巡检开始");
+                    if let Err(e) = engine
+                        .scan_datasource(&cfg, DEFAULT_DB_SCAN_TASK_ID, &rules)
+                        .await
+                    {
+                        tracing::warn!(datasource_id = %datasource_id, error = %e, "[ops] 新数据源接入安全巡检失败");
+                    }
+                }
+                Ok(Some(_)) => {
+                    tracing::info!(datasource_id = %datasource_id, "[ops] 数据源仍离线，跳过接入安全巡检")
+                }
+                Ok(None) => {} // 等待期间已被删除
+                Err(e) => {
+                    tracing::warn!(datasource_id = %datasource_id, error = %e, "[ops] 查询接入数据源失败，跳过安全巡检")
+                }
+            }
+        });
+    }
+
     /// 确保默认的三级分级危险扫描任务存在（幂等，固定 id；规则 = 对应等级的全部内置规则，
     /// 范围为全部服务器；新服务器接入与应用启动时各调用一次）。
     /// 存量任务的规则集会被刷新为当前内置库对应等级的全集——内置规则库扩充后老任务自动纳入新规则；
