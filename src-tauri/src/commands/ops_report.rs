@@ -66,6 +66,21 @@ async fn datasource_label(
     }
 }
 
+/// Excel 数据库指标 Sheet 辅助：可空指标写数值，None（周期内未采集）写 "-"，
+/// 与 SLA 表 MTTR 列的空值处理一致
+fn write_opt_metric(
+    sheet: &mut rust_xlsxwriter::Worksheet,
+    row: u32,
+    col: u16,
+    v: &serde_json::Value,
+) -> Result<(), AppError> {
+    match v.as_f64() {
+        Some(n) => sheet.write_number(row, col, n)?,
+        None => sheet.write_string(row, col, "-")?,
+    }
+    Ok(())
+}
+
 // ─── 命令 ────────────────────────────────────────────────────
 
 /// 查询报表列表（按类型，时间倒序）
@@ -321,36 +336,24 @@ pub async fn ops_report_export_excel(
         .and_then(|v| v.get("datasources"))
         .and_then(|v| v.as_array())
     {
-        // Option 指标写数值，None（周期内未采集）写 "-"，与 SLA 表 MTTR 列一致
-        let write_opt = |row: u32, col: u16, v: &serde_json::Value| -> Result<(), AppError> {
-            match v.as_f64() {
-                Some(n) => {
-                    db_sheet.write_number(row, col, n)?;
-                }
-                None => {
-                    db_sheet.write_string(row, col, "-")?;
-                }
-            }
-            Ok(())
-        };
         for (i, item) in arr.iter().enumerate() {
             let r = (i + 1) as u32;
             db_sheet.write_string(r, 0, item["name"].as_str().unwrap_or(""))?;
             db_sheet.write_string(r, 1, item["dbType"].as_str().unwrap_or(""))?;
             db_sheet.write_string(r, 2, item["database"].as_str().unwrap_or(""))?;
             db_sheet.write_string(r, 3, item["status"].as_str().unwrap_or(""))?;
-            write_opt(r, 4, &item["avgQps"])?;
-            write_opt(r, 5, &item["maxQps"])?;
-            write_opt(r, 6, &item["avgTps"])?;
-            write_opt(r, 7, &item["maxTps"])?;
-            write_opt(r, 8, &item["slowQueriesMax"])?;
-            write_opt(r, 9, &item["connUsedPctAvg"])?;
-            write_opt(r, 10, &item["connUsedPctMax"])?;
-            write_opt(r, 11, &item["bufferPoolHitRatioAvg"])?;
-            write_opt(r, 12, &item["replLagSecMax"])?;
-            write_opt(r, 13, &item["deadlocksMax"])?;
-            write_opt(r, 14, &item["rollbackRateMax"])?;
-            write_opt(r, 15, &item["dataSizeMb"])?;
+            write_opt_metric(db_sheet, r, 4, &item["avgQps"])?;
+            write_opt_metric(db_sheet, r, 5, &item["maxQps"])?;
+            write_opt_metric(db_sheet, r, 6, &item["avgTps"])?;
+            write_opt_metric(db_sheet, r, 7, &item["maxTps"])?;
+            write_opt_metric(db_sheet, r, 8, &item["slowQueriesMax"])?;
+            write_opt_metric(db_sheet, r, 9, &item["connUsedPctAvg"])?;
+            write_opt_metric(db_sheet, r, 10, &item["connUsedPctMax"])?;
+            write_opt_metric(db_sheet, r, 11, &item["bufferPoolHitRatioAvg"])?;
+            write_opt_metric(db_sheet, r, 12, &item["replLagSecMax"])?;
+            write_opt_metric(db_sheet, r, 13, &item["deadlocksMax"])?;
+            write_opt_metric(db_sheet, r, 14, &item["rollbackRateMax"])?;
+            write_opt_metric(db_sheet, r, 15, &item["dataSizeMb"])?;
             db_sheet.write_number(r, 16, item["alertCount"].as_f64().unwrap_or(0.0))?;
         }
     }

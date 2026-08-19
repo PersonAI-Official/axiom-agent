@@ -245,6 +245,19 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                 />
                 <div class="hint">仅在「开启数据库自动修复」时生效；留空保存后恢复内置默认场景</div>
             </el-form-item>
+            <el-form-item class="span-2 compact-switch">
+                <template #label>
+                    <span>开启 SQL 控制台只读模式</span>
+                    <el-tooltip content="开启后，在 SQL 控制台手动执行的非 SELECT 语句一律需要人工确认；仅作用于 SQL 控制台手动执行，不影响 LLM 工具的确认判定（由工具权限与确认等级控制），默认开启。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-switch
+                    :model-value="props.form.opsDbReadOnlyEnabled"
+                    @update:model-value="(value) => updateForm('opsDbReadOnlyEnabled', Boolean(value))"
+                />
+                <span class="inline-hint">开启后控制台手写 SQL 的写操作需人工确认；关闭则按确认等级阈值判定</span>
+            </el-form-item>
         </div>
     </section>
     <section class="section-card">
