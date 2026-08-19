@@ -95,6 +95,15 @@ struct PostgresConnection {
     client: StdMutex<postgres::Client>,
 }
 
+/// rust-postgres 的 `Error` Display 对服务端错误只输出固定的 "db error"，
+/// 这里补上 SQLSTATE 码与错误消息，否则日志无法定位真实原因
+fn format_pg_error(e: &postgres::Error) -> String {
+    match e.as_db_error() {
+        Some(db) => format!("db error [{}]: {}", db.code().code(), db.message()),
+        None => e.to_string(),
+    }
+}
+
 /// 参数持有器（`postgres::Client::query` 需要 `&(dyn ToSql + Sync)` 切片，
 /// 先把 DbValue 落到具体类型再取引用）
 enum PgParam {
@@ -203,7 +212,7 @@ impl DbConnection for PostgresConnection {
         let mut client = self.client.lock().unwrap();
         client
             .execute("SELECT 1", &[])
-            .map_err(|e| format!("PostgreSQL ping 失败: {e}"))?;
+            .map_err(|e| format!("PostgreSQL ping 失败: {}", format_pg_error(&e)))?;
         Ok(started.elapsed().as_millis())
     }
 
@@ -214,7 +223,7 @@ impl DbConnection for PostgresConnection {
         let mut client = self.client.lock().unwrap();
         let affected = client
             .execute(&sql, &refs)
-            .map_err(|e| format!("PostgreSQL 执行失败: {e}"))?;
+            .map_err(|e| format!("PostgreSQL 执行失败: {}", format_pg_error(&e)))?;
         Ok(DbExecResult {
             affected_rows: affected,
             // postgres crate 不直接暴露 LASTVAL；需要时由调用方 `SELECT LASTVAL()` 获取
@@ -234,7 +243,7 @@ impl DbConnection for PostgresConnection {
         let mut client = self.client.lock().unwrap();
         let pg_rows = client
             .query(&sql, &refs)
-            .map_err(|e| format!("PostgreSQL 查询失败: {e}"))?;
+            .map_err(|e| format!("PostgreSQL 查询失败: {}", format_pg_error(&e)))?;
         let mut rows = Vec::with_capacity(pg_rows.len().min(max_rows));
         for row in pg_rows.iter().take(max_rows) {
             let columns: Vec<String> = row.columns().iter().map(|c| c.name().to_string()).collect();
