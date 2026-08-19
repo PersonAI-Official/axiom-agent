@@ -1,10 +1,10 @@
 //! 运维模式 Handler 的 src-tauri 侧实现（阶段 4b1 + 数据库安全管理 §10.4）
 //!
 //! 对应设计文档: `docs/2026-07-29-服务器运维模式实施方案.md` §4.4 / §4.5 / §4.6 / §5.2、
-//! `docs/服务器运维智能体设计文档/13-数据库安全管理设计.md` §10.4
+//! `docs/服务器运维智能体设计文档/04-运维智能体设计.md` §5.2.5b
 //!
 //! 实现 crab-chatagent `handler::ops` 的 trait：
-//! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证直存 ops_server.credential + 审计）
+//! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证加密存 ops_server.credential + 审计）
 //! - [`TauriOpsMonitorHandler`]   监控告警（查询只读；reportAlert 落库告警并触发联动排查）
 //! - [`TauriOpsExecHandler`]      远程执行（风险分级 → 人工确认 → SSH 执行 → 审计）
 //! - [`TauriOpsFileHandler`]      远程文件（写/删前自动备份 → 确认流 → SSH → 审计）

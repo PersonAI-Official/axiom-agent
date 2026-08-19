@@ -666,7 +666,7 @@ pub struct OpsFindingPo {
 
 // ─── Table: ops_datasource ───────────────────────────────────
 
-/// 数据源资产 PO（13-数据库安全管理设计 §3.1）
+/// 数据源资产 PO（02-数据库设计 §3.4.18）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsDatasourcePo {
@@ -696,15 +696,13 @@ pub struct OpsDatasourcePo {
     pub status: String,
     pub last_connected_at: Option<String>,
     pub group_id: String,
-    /// 环境标签：prod / staging / dev / unknown 等
-    pub env: String,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
 
 // ─── Table: ops_sql_exec_record ──────────────────────────────
 
-/// SQL 执行记录 PO（13-数据库安全管理设计 §3.2）
+/// SQL 执行记录 PO（02-数据库设计 §3.4.19）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsSqlExecRecordPo {
@@ -737,7 +735,7 @@ pub struct OpsSqlExecRecordPo {
 
 // ─── Table: ops_datasource_metric ────────────────────────────
 
-/// 数据源指标采样 PO（13-数据库安全管理设计 §3.3，七大类指标固定列）
+/// 数据源指标采样 PO（02-数据库设计 §3.4.20，七大类指标固定列）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsDatasourceMetricPo {

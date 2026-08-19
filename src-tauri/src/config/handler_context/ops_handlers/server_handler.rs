@@ -14,6 +14,7 @@ use super::block_on_async;
 use super::shared::{
     OpsAuditEntry, OpsSharedDeps, AUDIT_SUCCESS, LEVEL_HIGH, LEVEL_LOW,
 };
+use crate::config::credential_crypto;
 use super::utils::{
     metric_po_to_vo, normalize_auth_type, now_string, server_po_to_vo, write_back_test_result,
 };
@@ -137,7 +138,12 @@ impl OpsServerHandler for TauriOpsServerHandler {
         let name = request.name.trim().to_string();
 
         let port = request.port.unwrap_or(22) as i64;
-        // 凭证直存 ops_server.credential（同 commands/ops.rs ops_server_add）
+        // 凭证加密后入库（与数据源凭证共用 AES-256-GCM + secret.key 主密钥）
+        let credential_encrypted = credential_crypto::encrypt_server_credential(
+            &self.deps.data_dir,
+            &request.credential,
+        )
+        .map_err(|e| format!("凭证加密失败: {e}"))?;
         let po = crab_storage::OpsServerPo {
             id: server_id.clone(),
             name: name.clone(),
@@ -145,7 +151,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
             port,
             username: request.username.trim().to_string(),
             auth_type: normalize_auth_type(&request.auth_type),
-            credential: Some(request.credential),
+            credential: Some(credential_encrypted),
             distro: String::new(),
             tags: request.tags.unwrap_or_default(),
             location: request.location.unwrap_or_default(),

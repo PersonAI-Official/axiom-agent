@@ -116,6 +116,7 @@ async fn test_deps(
     let ssh_pool = Arc::new(SshConnectionPool::new(
         ops_server_mapper.clone(),
         std::env::temp_dir().join("ops-test-known_hosts"),
+        data_dir.to_path_buf(),
     ));
     let deps = Arc::new(OpsSharedDeps::new(
         ssh_pool,

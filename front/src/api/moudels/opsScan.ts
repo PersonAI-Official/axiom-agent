@@ -13,6 +13,8 @@ export interface ScanRuleVo {
     heavy: boolean
     /** 有效启停状态 */
     enabled: boolean
+    /** 是否数据库规则（经数据源连接执行） */
+    database: boolean
 }
 
 /** 自动扫描任务（与后端 ScanTaskVo serde camelCase 一致） */

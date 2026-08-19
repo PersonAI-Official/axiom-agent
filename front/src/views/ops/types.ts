@@ -364,6 +364,14 @@ export interface BuiltinScheduleConfig {
   alertSpikePercent: number
   /** 主机失联判定连续失败次数，opsAlertOfflineFailCount */
   alertOfflineFailCount: number
+  /** 数据源指标采集间隔（秒），opsDbCollectIntervalSec */
+  dbCollectSec: number
+  /** 数据源指标小时级聚合间隔（秒），opsDbAggregateHourlyIntervalSec */
+  dbAggregateHourlySec: number
+  /** 数据源指标日级聚合间隔（秒），opsDbAggregateDailyIntervalSec */
+  dbAggregateDailySec: number
+  /** 数据库安全巡检间隔（秒），opsDbScanIntervalSec */
+  dbScanSec: number
 }
 
 // 备份变更类型

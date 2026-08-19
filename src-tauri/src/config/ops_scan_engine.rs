@@ -98,8 +98,12 @@ const DEFAULT_HIGH_SCAN_TIME: &str = "02:00";
 const ONBOARD_SCAN_DELAY_SECS: u64 = 300;
 /// 默认数据库安全巡检任务 id（固定 id 幂等创建，§8.1 改造点 3）
 pub const DEFAULT_DB_SCAN_TASK_ID: &str = "default-db-security-scan";
-/// 默认数据库安全巡检周期（秒）：与种子键 `opsDbScanIntervalSec` 默认值（3600）一致
+/// 默认数据库安全巡检周期（秒）：与种子键 `opsDbScanIntervalSec` 默认值（3600）一致；
+/// 调度时以 `opsDbScanIntervalSec` 每轮重读值为准（见 run_due_tasks），页面编辑保存即时生效
 const DEFAULT_DB_SCAN_INTERVAL_SECS: i64 = 3600;
+/// 数据库安全巡检周期可调范围（秒，`opsDbScanIntervalSec` 边界）：5 分钟 ~ 1 天
+const MIN_DB_SCAN_INTERVAL_SECS: u64 = 300;
+const MAX_DB_SCAN_INTERVAL_SECS: u64 = 86400;
 /// 数据源巡检单条探测的结果集截断行数（账号/配置类检查行数很少，100 足够）
 const DB_SCAN_MAX_ROWS: usize = 100;
 
@@ -278,17 +282,29 @@ impl OpsScanEngine {
 
     /// 执行全部 enabled 且到期的任务（单任务失败只记 warn）
     async fn run_due_tasks(self: &Arc<Self>) -> Result<(), String> {
-        let tasks = self
+        let mut tasks = self
             .ops_scan_task_mapper
             .select_enabled()
             .await
             .map_err(|e| format!("查询扫描任务失败: {e}"))?;
         let now = chrono::Utc::now().naive_utc();
-        for task in tasks {
-            if !is_due(&task, now) {
+        for task in &mut tasks {
+            // 数据库安全巡检默认任务的周期由 `opsDbScanIntervalSec` 控制（页面可编辑），
+            // 每轮调度重读配置覆盖任务行的固定值，修改即时生效无需重启
+            if task.id == DEFAULT_DB_SCAN_TASK_ID {
+                task.interval_secs = self
+                    .read_u64_config(
+                        "opsDbScanIntervalSec",
+                        MIN_DB_SCAN_INTERVAL_SECS,
+                        MAX_DB_SCAN_INTERVAL_SECS,
+                        DEFAULT_DB_SCAN_INTERVAL_SECS as u64,
+                    )
+                    .await as i64;
+            }
+            if !is_due(task, now) {
                 continue;
             }
-            if let Err(e) = self.run_task(&task).await {
+            if let Err(e) = self.run_task(task).await {
                 tracing::warn!(task_id = %task.id, error = %e, "[ops] 扫描任务执行失败");
             }
         }

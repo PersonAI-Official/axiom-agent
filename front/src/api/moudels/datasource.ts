@@ -2,7 +2,7 @@ import { invokeCommand } from '@/utils/invoke'
 
 /**
  * 数据库数据源管理 API（与后端 datasource_* 命令组对应，serde camelCase）
- * 设计文档：docs/服务器运维智能体设计文档/13-数据库安全管理设计.md §4.4
+ * 设计文档：docs/服务器运维智能体设计文档/05-Tauri命令与前端对接.md §6.24b
  * 凭证安全：credentialEncrypted 返回前由后端脱敏置空，前端一律不回显（§6.2）
  */
 
@@ -40,10 +40,14 @@ export interface OpsDatasource {
     lastConnectedAt?: string
     /** 所属分组 ID（空=未分组，复用 ops_server_group） */
     groupId: string
-    /** 环境标识（prod / test / dev / unknown 等） */
-    env: string
     createTime?: string
     updateTime?: string
+}
+
+/** 数据源导出条目（datasource_export，额外带明文凭据） */
+export interface OpsDatasourceExport extends OpsDatasource {
+    /** 解密后的明文凭据（解密失败或无凭据时为空字符串） */
+    credential: string
 }
 
 /** 数据源连接测试结果（datasource_test_connection） */
@@ -72,7 +76,6 @@ export interface AddDatasourcePayload {
     driverParams?: string
     tags?: string[]
     location?: string
-    env?: string
     groupId?: string
 }
 
@@ -92,7 +95,6 @@ export interface UpdateDatasourcePayload {
     driverParams?: string
     tags?: string[]
     location?: string
-    env?: string
     groupId?: string
 }
 
@@ -340,6 +342,13 @@ const datasource = {
     /** 新增数据源（凭证加密入库，后台自动连接测试回写 status） */
     add(payload: AddDatasourcePayload) {
         return invokeCommand<OpsDatasource>('datasource_add', { req: payload })
+    },
+    /**
+     * 导出全部数据源（含明文凭据 credential，解密失败/无凭据时为空串）。
+     * 安全边界由调用方处理：导出文件含明文密码，需妥善保管。
+     */
+    export() {
+        return invokeCommand<OpsDatasourceExport[]>('datasource_export')
     },
     /** 更新（credential 留空/不传 = 保留原加密凭证） */
     update(payload: UpdateDatasourcePayload) {

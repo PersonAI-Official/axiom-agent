@@ -4,8 +4,8 @@
 //! `ssh2` 为同步 crate，所有 SSH 调用均通过 `tokio::task::spawn_blocking` 执行，
 //! 避免阻塞 tokio 运行时。
 //!
-//! 凭证流：`server_id` → `OpsServerMapper` 查连接信息 → `ops_server.credential`
-//! 直取密码/私钥（仅内存使用，不写日志）。
+//! 凭证流：`server_id` → `OpsServerMapper` 查连接信息 → `ops_server.credential`（密文）
+//! → `credential_crypto` 解密 → 密码/私钥明文（仅内存使用，不写日志）。
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -19,6 +19,8 @@ use crab_storage::{OpsServerMapper, OpsServerPo};
 use serde::Serialize;
 use ssh2::{CheckResult, KnownHostFileKind, Session};
 use tokio::sync::Mutex;
+
+use crate::config::credential_crypto;
 
 /// 空闲超时时间（10 分钟）
 const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
@@ -58,21 +60,24 @@ pub struct SshConnectionPool {
     sessions: Arc<Mutex<HashMap<String, Arc<SshSessionHolder>>>>,
     ops_server_mapper: Arc<dyn OpsServerMapper>,
     known_hosts_path: PathBuf,
+    data_dir: PathBuf,
 }
 
 impl SshConnectionPool {
     pub fn new(
         ops_server_mapper: Arc<dyn OpsServerMapper>,
         known_hosts_path: impl Into<PathBuf>,
+        data_dir: impl Into<PathBuf>,
     ) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             ops_server_mapper,
             known_hosts_path: known_hosts_path.into(),
+            data_dir: data_dir.into(),
         }
     }
 
-    /// 解析 server_id → (服务器连接信息, 凭证)（凭证直存 ops_server.credential）
+    /// 解析 server_id → (服务器连接信息, 凭证明文)（ops_server.credential 为密文，此处解密）
     async fn resolve(&self, server_id: &str) -> Result<(OpsServerPo, String), String> {
         let po = self
             .ops_server_mapper
@@ -80,11 +85,13 @@ impl SshConnectionPool {
             .await
             .map_err(|e| format!("查询服务器失败: {e}"))?
             .ok_or_else(|| "服务器不存在".to_string())?;
-        let credential = po
+        let encrypted = po
             .credential
             .clone()
             .filter(|c| !c.is_empty())
             .ok_or_else(|| "服务器未配置凭证".to_string())?;
+        let credential = credential_crypto::decrypt_server_credential(&self.data_dir, &encrypted)
+            .map_err(|e| format!("凭证解密失败: {e}"))?;
         Ok((po, credential))
     }
 

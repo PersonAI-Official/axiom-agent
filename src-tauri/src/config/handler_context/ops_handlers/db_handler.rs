@@ -1,4 +1,4 @@
-//! 数据库数据源 Handler 的 src-tauri 侧实现（13-数据库安全管理设计 §10.4）
+//! 数据库数据源 Handler 的 src-tauri 侧实现（04-运维智能体设计 §5.2.5b）
 //!
 //! 实现 crab-chatagent `handler::ops` 的 [`OpsDatasourceHandler`] trait（12 个工具方法）：
 //! - 只读工具（list / get / test / listTables / describeTable / listSessions /
@@ -82,7 +82,6 @@ fn datasource_po_to_vo(po: &OpsDatasourcePo) -> OpsDatasourceVo {
         } else {
             Some(po.group_id.clone())
         },
-        env: po.env.clone(),
         status: po.status.clone(),
         last_connected_at: po.last_connected_at.clone(),
     }

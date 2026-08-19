@@ -119,7 +119,7 @@ pub struct AppState {
     /// 统一隐患记录（§3.2）
     pub ops_finding_mapper: Arc<dyn OpsFindingMapper>,
 
-    // ==================== 数据库安全管理 Mapper（13-数据库安全管理设计 §3）====================
+    // ==================== 数据库安全管理 Mapper（02-数据库设计 §3.4.18-3.4.21）====================
     /// 数据源资产
     pub ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
     /// SQL 执行记录
@@ -190,7 +190,7 @@ pub struct AppState {
     /// 自动扫描引擎（§3.2：内置规则库周期扫描 → ops_finding 隐患落库）
     pub ops_scan_engine: Arc<OpsScanEngine>,
 
-    /// 数据库适配器注册表（13-数据库安全管理设计 §4.2.3，启动时注册全部适配器）
+    /// 数据库适配器注册表（03-后端模块设计 §4.12，启动时注册全部适配器）
     pub db_adapter_registry: Arc<super::db_adapter::AdapterRegistry>,
 
     /// 数据源连接池（datasourceId -> DbConnection，空闲超时断开，凭证建连瞬间解密）
@@ -326,7 +326,19 @@ impl AppState {
         let ssh_connection_pool = Arc::new(SshConnectionPool::new(
             ops_server_mapper.clone(),
             data_dir.join("known_hosts"),
+            data_dir.clone(),
         ));
+
+        // 迁移旧版明文服务器凭证为密文（一次性，幂等）
+        {
+            let mapper = ops_server_mapper.clone();
+            let data_dir = data_dir.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = migrate_server_credentials_to_encrypted(&mapper, &data_dir).await {
+                    tracing::warn!(error = %e, "服务器凭证迁移为密文失败");
+                }
+            });
+        }
         let ops_server_metric_mapper: Arc<dyn OpsServerMetricMapper> =
             Arc::new(OpsServerMetricMapperImpl::new(db.clone()));
         let ops_alert_mapper: Arc<dyn OpsAlertMapper> =
@@ -418,7 +430,7 @@ impl AppState {
         // 回填通知调度器到指标采集器（告警产生时触发 dispatch_alert）
         ops_metric_collector.set_notify_dispatcher(notify_dispatcher.clone());
 
-        // ─── 数据库安全管理（13-数据库安全管理设计 §4.3 / §5.5）───
+        // ─── 数据库安全管理（03-后端模块设计 §4.12 / §4.13）───
         let ops_datasource_mapper: Arc<dyn OpsDatasourceMapper> =
             Arc::new(OpsDatasourceMapperImpl::new(db.clone()));
         let ops_sql_exec_record_mapper: Arc<dyn OpsSqlExecRecordMapper> =
@@ -435,7 +447,7 @@ impl AppState {
             data_dir.clone(),
         ));
         let db_confirm_manager = Arc::new(super::db_confirm::DbConfirmManager::new());
-        // 数据库工具链共享依赖注入（13-数据库安全管理设计 §10.4；仿 set_scan_engine 晚绑定，
+        // 数据库工具链共享依赖注入（04-运维智能体设计 §5.2.5b；仿 set_scan_engine 晚绑定，
         // OpsSharedDeps 构造早于数据源组件）
         ops_shared_deps.set_datasource_deps(Arc::new(
             super::handler_context::ops_handlers::OpsDatasourceDeps {
@@ -705,4 +717,42 @@ impl crab_mcp::McpEventHandler for McpEventBridge {
             tracing::warn!(server_id, error = %e, "MCP 工具变更事件推送失败");
         }
     }
+}
+
+/// 将存量明文服务器凭证迁移为 AES-256-GCM 密文（一次性，幂等）
+///
+/// 识别规则：`ops_server.credential` 不以 `v1:` 开头的非空值视为旧版明文。
+/// 迁移成功后原明文被覆盖为密文；失败仅记录日志，不影响启动。
+async fn migrate_server_credentials_to_encrypted(
+    mapper: &Arc<dyn OpsServerMapper>,
+    data_dir: &std::path::Path,
+) -> std::result::Result<(), String> {
+    let servers = mapper
+        .select_all()
+        .await
+        .map_err(|e| format!("查询服务器列表失败: {e}"))?;
+
+    let mut migrated = 0usize;
+    for po in servers {
+        let Some(plaintext) = po.credential.filter(|c| !c.is_empty()) else {
+            continue;
+        };
+        // 已加密（v1: 前缀）跳过
+        if plaintext.starts_with("v1:") {
+            continue;
+        }
+        let encrypted = super::credential_crypto::encrypt_server_credential(data_dir, &plaintext)
+            .map_err(|e| format!("服务器 {} 凭证加密失败: {e}", po.id))?;
+        let mut updated = po.clone();
+        updated.credential = Some(encrypted);
+        mapper
+            .update(&updated)
+            .await
+            .map_err(|e| format!("服务器 {} 凭证更新失败: {e}", po.id))?;
+        migrated += 1;
+    }
+    if migrated > 0 {
+        tracing::info!(migrated, "旧版明文服务器凭证已迁移为密文");
+    }
+    Ok(())
 }

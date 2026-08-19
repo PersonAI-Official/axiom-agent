@@ -26,6 +26,7 @@ import {
     BarChart3,
     TrendingUp,
     ArrowRight,
+    ArrowDown,
     Radar,
     ScanSearch,
     Crosshair,
@@ -53,7 +54,7 @@ const modalOpen = ref(false)
 // 页内 tab：任务管理 / 自动化流程
 const activeTab = ref<'tasks' | 'flow'>('tasks')
 
-// 自动化流程：自动扫描 → 隐患识别 → 故障定位 → 自动修复 → 生成完整报告
+// 自动化流程：并行采集（自动扫描 / 服务器指标采集 / 数据库指标采集）→ 隐患识别 → 故障定位 → 自动修复 → 生成完整报告
 interface PipelineStage {
     id: string
     title: string
@@ -63,28 +64,60 @@ interface PipelineStage {
     points: string[]
 }
 
-// 环节之间的数据流标注（显示在流程图箭头上）
-const pipelineLinks = ['命中生成隐患', '聚合并触发 AI', '结论驱动修复', '全程归档沉淀']
+// 并行采集环节汇入隐患识别的数据流标注（显示在汇聚箭头上）
+const pipelineConvergeLabel = '越限 / 命中汇聚写入告警'
+
+// 顺序环节之间的数据流标注（显示在流程图箭头上）
+const pipelineLinks = ['聚合并触发 AI', '结论驱动修复', '全程归档沉淀']
 
 // LLM 分析处理触发时机（防抖窗口与并发上限读取系统配置，见 loadBuiltinConfig）
 
-// 五阶段详情：要点中的周期/防抖/并发等数值实时读取系统配置与任务列表
-const pipelineStages = computed<PipelineStage[]>(() => [
+// 并行采集环节：自动扫描 / 服务器指标采集 / 数据库指标采集三路并行、无先后顺序，
+// 要点中的周期数值实时读取系统配置与任务列表
+const pipelineSources = computed<PipelineStage[]>(() => [
     {
         id: 'scan',
         title: '自动扫描',
         tagline: '规则引擎主动深度体检每台纳管服务器',
         icon: Radar,
-        substeps: ['扫描规则引擎', '指标采样 ' + formatInterval(builtinConfig.value.collectSec), 'Cron 巡检任务'],
+        substeps: ['扫描规则引擎', 'Cron 巡检任务'],
         points: [
             '内置 137 条只读扫描规则，覆盖安全基线、故障征兆、异常隐患三大类',
             '新服务器接入自动创建三级分级扫描任务：高危每日 02:00 定点、中危每 8 小时、低危每 3 分钟',
-            '指标采样器每 ' + formatInterval(builtinConfig.value.collectSec) + ' 采集 CPU、内存、磁盘等核心指标写入时序库，阈值越限自动写入告警',
-            '指标聚合、智能预测、报表生成等内置定时任务周期运行，采样异常与容量预测结果同样自动写入告警',
             `Cron 定时巡检任务由运维智能体按时触发，发现服务异常自动写入告警并排查原因，当前共 ${flowTaskItems.value.length} 项任务在运行`,
             '最多 8 台服务器并发扫描，进度实时推送；重启后中断任务自动补跑',
         ],
     },
+    {
+        id: 'servermetric',
+        title: '服务器指标采集',
+        tagline: '周期采样服务器核心指标，越限自动写入告警',
+        icon: Gauge,
+        substeps: ['指标采样 ' + formatInterval(builtinConfig.value.collectSec), '聚合 / 预测 / 报表'],
+        points: [
+            '指标采样器每 ' + formatInterval(builtinConfig.value.collectSec) + ' 采集 CPU、内存、磁盘等核心指标写入时序库，阈值越限自动写入告警',
+            '指标聚合、智能预测、报表生成等内置定时任务周期运行，采样异常与容量预测结果同样自动写入告警',
+        ],
+    },
+    {
+        id: 'dbmonitor',
+        title: '数据库指标采集',
+        tagline: '数据源指标周期采样与安全基线巡检，异常自动告警',
+        icon: Database,
+        substeps: ['指标采样 ' + formatInterval(builtinConfig.value.dbCollectSec), '阈值与失联告警', '安全巡检 每小时'],
+        points: [
+            '数据源指标采集器每 ' + formatInterval(builtinConfig.value.dbCollectSec) + ' 对在线数据源并发采样，覆盖连接会话、锁等待、缓存效率、复制状态、空间容量、QPS/TPS 与慢查询等七大类指标',
+            '连接使用率、慢查询、死锁、主从延迟、事务回滚率等阈值越限自动写入告警；探测连续失败判定数据源失联，恢复后自动解除',
+            '数据库安全巡检每小时执行，8 条只读 SQL/Redis 探测规则覆盖空口令、root 远程登录、权限过宽、监听地址、Redis 未授权访问等基线检查',
+            `采样明细按每 ${formatInterval(builtinConfig.value.dbAggregateHourlySec)} / ${formatInterval(builtinConfig.value.dbAggregateDailySec)} 聚合为小时级与日级数据（avg/min/max/p95），供趋势分析与容量判断`,
+            '数据库告警同样进入待排查队列，由 LLM 智能体分析根因，自动修复场景受 opsDbAutoFixScope 限定，范围外一律只读',
+        ],
+    },
+])
+
+// 顺序环节详情：隐患识别 → 故障定位 → 自动修复 → 生成完整报告，
+// 要点中的防抖/并发等数值实时读取系统配置
+const pipelineStages = computed<PipelineStage[]>(() => [
     {
         id: 'finding',
         title: '隐患识别',
@@ -378,6 +411,8 @@ interface BuiltinTask {
     description: string
     detail: string
     icon: Component
+    /** 周期是否可在页面编辑（默认 true；后端固定周期的任务置 false，仅展示详情） */
+    editable?: boolean
 }
 
 const builtinTasks: BuiltinTask[] = [
@@ -416,6 +451,28 @@ const builtinTasks: BuiltinTask[] = [
         detail: '后台每 5 分钟轮询扫描一次待排查告警，驱动运维智能体分析根因并回写结论；同服务器同指标在防抖窗口（opsAnalyzeDebounceMin）内只排查一次，并发上限受 opsAnalyzeConcurrency 控制；开启自动处理（opsAlertAutoHandle=true，默认）时可在允许场景内执行修复性命令，失联告警始终只读。',
         icon: BellRing,
     },
+    {
+        id: 'b6',
+        name: '数据库指标采样',
+        description: '采集在线数据源的连接会话、锁等待、缓存、复制、容量等七大类指标。',
+        detail: '由后端数据源指标采集器驱动，每轮重读采样间隔（opsDbCollectIntervalSec，10–3600 秒），对状态非离线的数据源并发采样（最多 8 个并发），覆盖连接与会话、锁与并发、缓存效率、复制状态、空间容量、QPS/TPS、慢查询等七大类指标写入时序库；连接使用率、慢查询、死锁、主从延迟、回滚率等阈值越限自动写入告警，探测连续失败（opsDbOfflineFailCount，默认 3 次）判定数据源失联并告警，恢复后自动解除；采样明细保留 opsDbMetricRetentionHours（默认 24 小时）。',
+        icon: Database,
+    },
+    {
+        id: 'b7',
+        name: '数据库指标聚合',
+        description: '数据源采样明细聚合为小时级与日级数据，供趋势分析使用。',
+        detail: '按小时级与日级间隔聚合数据源采样明细（opsDbAggregateHourlyIntervalSec / opsDbAggregateDailyIntervalSec），产出 avg/min/max/p95 统计值供趋势分析；日级聚合时同时执行保留清理：小时级数据保留 30 天、日级数据保留 1 年，并清理 SQL 执行记录（opsDbSqlExecRecordRetentionDays，默认 90 天）。',
+        icon: BarChart3,
+    },
+    {
+        id: 'b8',
+        name: '数据库安全巡检',
+        description: '每小时对纳管数据源执行数据库安全基线巡检。',
+        detail: '由扫描引擎内置创建默认任务「默认数据库安全巡检（每小时）」，周期固定为每小时（种子键 opsDbScanIntervalSec 已预留，暂未接入配置）；内置 8 条只读 SQL/Redis 探测规则，覆盖空口令、root 远程登录、权限过宽、监听地址、大表与 Redis 未授权访问 / 保护模式 / 危险命令等基线检查，命中生成隐患并聚合为告警。',
+        icon: ShieldCheck,
+        editable: false,
+    },
 ]
 
 const detailTask = ref<BuiltinTask | null>(null)
@@ -441,6 +498,9 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
     alertDiskThreshold: 85,
     alertSpikePercent: 300,
     alertOfflineFailCount: 3,
+    dbCollectSec: 60,
+    dbAggregateHourlySec: 3600,
+    dbAggregateDailySec: 86400,
 })
 
 // 确认执行等级文案（与 ops_command_risk_judge.rs 的 needs_confirmation 阈值语义一致）
@@ -524,6 +584,9 @@ async function loadBuiltinConfig() {
         alertDiskThreshold: numVal('opsAlertDiskThreshold', 85),
         alertSpikePercent: numVal('opsAlertSpikePercent', 300),
         alertOfflineFailCount: numVal('opsAlertOfflineFailCount', 3),
+        dbCollectSec: numVal('opsDbCollectIntervalSec', 60),
+        dbAggregateHourlySec: numVal('opsDbAggregateHourlyIntervalSec', 3600),
+        dbAggregateDailySec: numVal('opsDbAggregateDailyIntervalSec', 86400),
     }
 }
 
@@ -542,6 +605,9 @@ const builtinSchedules = computed<Record<string, string>>(() => ({
     b3: `每 ${formatInterval(builtinConfig.value.predictionSec)}`,
     b4: `日报 ${builtinConfig.value.reportDailyTime} / 周报 周一 ${builtinConfig.value.reportWeeklyTime} / 月报 每月 1 日 ${builtinConfig.value.reportMonthlyTime}`,
     b5: `每 5 分钟轮询 · 防抖 ${builtinConfig.value.analyzeDebounceMin} 分钟 · 并发 ${builtinConfig.value.analyzeConcurrency}`,
+    b6: `每 ${formatInterval(builtinConfig.value.dbCollectSec)}`,
+    b7: `每 ${formatInterval(builtinConfig.value.dbAggregateHourlySec)} + 每 ${formatInterval(builtinConfig.value.dbAggregateDailySec)}`,
+    b8: '每小时（固定）',
 }))
 
 // ─── 内置任务周期编辑 ───
@@ -550,7 +616,7 @@ type IntervalUnit = 'sec' | 'min' | 'hour' | 'day'
 const UNIT_SECONDS: Record<IntervalUnit, number> = { sec: 1, min: 60, hour: 3600, day: 86400 }
 
 interface IntervalEditField {
-    cfgKey: 'collectSec' | 'aggregateHourlySec' | 'aggregateDailySec' | 'predictionSec'
+    cfgKey: 'collectSec' | 'aggregateHourlySec' | 'aggregateDailySec' | 'predictionSec' | 'dbCollectSec' | 'dbAggregateHourlySec' | 'dbAggregateDailySec'
     configKey: string
     label: string
     minSec: number
@@ -618,6 +684,19 @@ function openBuiltinEdit(t: BuiltinTask) {
             { cfgKey: 'analyzeDebounceMin', configKey: 'opsAnalyzeDebounceMin', label: '防抖窗口（分钟）', min: 1, max: 10080, value: cfg.analyzeDebounceMin },
             { cfgKey: 'analyzeConcurrency', configKey: 'opsAnalyzeConcurrency', label: '并发上限', min: 1, max: 50, value: cfg.analyzeConcurrency },
         ]
+    } else if (t.id === 'b6') {
+        editIntervals.value = [interval('dbCollectSec', 'opsDbCollectIntervalSec', '采样间隔', 10, 3600)]
+        editTimes.value = []
+    } else if (t.id === 'b7') {
+        editIntervals.value = [
+            interval('dbAggregateHourlySec', 'opsDbAggregateHourlyIntervalSec', '小时级聚合间隔', 300, 86400),
+            interval('dbAggregateDailySec', 'opsDbAggregateDailyIntervalSec', '日级聚合间隔', 3600, 604800),
+        ]
+        editTimes.value = []
+    } else if (t.id === 'b8') {
+        // 数据库安全巡检周期后端固定为每小时，页面不提供编辑
+        editIntervals.value = []
+        editTimes.value = []
     } else {
         editIntervals.value = []
         editTimes.value = [
@@ -765,7 +844,12 @@ async function removeTask(t: ScheduleTask) {
             <span class="tpl-desc">{{ builtinSchedules[t.id] }} · {{ t.description }}</span>
           </span>
           <span class="builtin-actions">
-            <span class="builtin-view builtin-edit" title="编辑周期" @click.stop="openBuiltinEdit(t)">
+            <span
+              v-if="t.editable !== false"
+              class="builtin-view builtin-edit"
+              title="编辑周期"
+              @click.stop="openBuiltinEdit(t)"
+            >
               <Pencil :size="13" />
               编辑
             </span>
@@ -878,38 +962,70 @@ async function removeTask(t: ScheduleTask) {
     </div>
     </template>
 
-    <!-- 自动化流程：五阶段全流程闭环 -->
+    <!-- 自动化流程：并行采集 + 顺序处置的全流程闭环 -->
     <template v-else>
       <!-- 全景流程条 -->
       <div class="ops-card flow-card">
         <div class="flow-hero">
           <p class="flow-hero-title">全流程自动化运维闭环</p>
           <p class="flow-hero-sub">
-            自动扫描 → 隐患识别 → 故障定位 → 自动修复 → 生成完整报告，五大环节环环相扣，全程无需人工干预
+            自动扫描 / 服务器指标采集 / 数据库指标采集三路并行汇聚 → 隐患识别 → 故障定位 → 自动修复 → 生成完整报告，环环相扣，全程无需人工干预
           </p>
         </div>
-        <div class="pipeline-track">
-          <template v-for="(s, i) in pipelineStages" :key="s.id">
-            <div class="pipeline-node">
+        <div class="pipeline-board">
+          <!-- 并行采集层：自动扫描 / 服务器指标采集 / 数据库指标采集三路并行，无先后顺序 -->
+          <div class="pipeline-tier-label">
+            <span class="pipeline-no">01</span>
+            并行采集 · 三路同时进行，无先后顺序
+          </div>
+          <div class="pipeline-sources">
+            <div v-for="(s, i) in pipelineSources" :key="s.id" class="pipeline-node">
               <span class="flow-icon">
                 <component :is="s.icon" :size="18" :stroke-width="1.75" />
               </span>
-              <span class="pipeline-no">0{{ i + 1 }}</span>
+              <span class="pipeline-no">1.{{ i + 1 }}</span>
               <span class="flow-title">{{ s.title }}</span>
-              <span
-                v-if="s.id === 'fix' && !builtinConfig.alertAutoHandle"
-                class="flow-badge flow-badge--off"
-              >已关闭</span>
               <span class="flow-desc">{{ s.tagline }}</span>
               <div class="pipeline-subs">
                 <span v-for="(sub, si) in s.substeps" :key="si" class="pipeline-sub">{{ sub }}</span>
               </div>
             </div>
-            <div v-if="i < pipelineStages.length - 1" class="pipeline-link">
-              <span class="pipeline-link-label">{{ pipelineLinks[i] }}</span>
-              <ArrowRight :size="18" class="flow-arrow" />
-            </div>
-          </template>
+          </div>
+
+          <!-- 汇聚：并行采集统一写入告警，进入顺序处置 -->
+          <div class="pipeline-converge">
+            <span class="pipeline-converge-label">{{ pipelineConvergeLabel }}</span>
+            <ArrowDown :size="16" class="flow-arrow" />
+          </div>
+
+          <!-- 顺序处置层：隐患识别 → 故障定位 → 自动修复 → 生成完整报告 -->
+          <div class="pipeline-tier-label">
+            <span class="pipeline-no">02</span>
+            顺序处置 · 环环相扣
+          </div>
+          <div class="pipeline-seq">
+            <template v-for="(s, i) in pipelineStages" :key="s.id">
+              <div class="pipeline-node">
+                <span class="flow-icon">
+                  <component :is="s.icon" :size="18" :stroke-width="1.75" />
+                </span>
+                <span class="pipeline-no">0{{ i + 2 }}</span>
+                <span class="flow-title">{{ s.title }}</span>
+                <span
+                  v-if="s.id === 'fix' && !builtinConfig.alertAutoHandle"
+                  class="flow-badge flow-badge--off"
+                >已关闭</span>
+                <span class="flow-desc">{{ s.tagline }}</span>
+                <div class="pipeline-subs">
+                  <span v-for="(sub, si) in s.substeps" :key="si" class="pipeline-sub">{{ sub }}</span>
+                </div>
+              </div>
+              <div v-if="i < pipelineStages.length - 1" class="pipeline-link">
+                <span class="pipeline-link-label">{{ pipelineLinks[i] }}</span>
+                <ArrowRight :size="18" class="flow-arrow" />
+              </div>
+            </template>
+          </div>
         </div>
         <div class="pipeline-loop">
           <Repeat :size="13" class="ops-tone-accent" />
@@ -917,10 +1033,14 @@ async function removeTask(t: ScheduleTask) {
         </div>
       </div>
 
-      <!-- 五阶段能力详情（纯文字描述） -->
+      <!-- 各环节能力详情（纯文字描述）：1.x 为并行采集环节，2 起为顺序环节 -->
       <div class="ops-card flow-text-card">
+        <p v-for="(s, i) in pipelineSources" :key="s.id" class="stage-text">
+          <span class="stage-text-title">1.{{ i + 1 }} {{ s.title }}（并行）</span>
+          <span class="stage-text-body">{{ s.tagline }}。{{ s.points.join('；') }}。</span>
+        </p>
         <p v-for="(s, i) in pipelineStages" :key="s.id" class="stage-text">
-          <span class="stage-text-title">{{ i + 1 }}. {{ s.title }}</span>
+          <span class="stage-text-title">{{ i + 2 }}. {{ s.title }}</span>
           <span class="stage-text-body">{{ s.tagline }}。{{ s.points.join('；') }}。</span>
         </p>
       </div>
@@ -1077,6 +1197,10 @@ async function removeTask(t: ScheduleTask) {
               <span class="ops-mono alert-src-no">13</span>
               <span>任务执行失败：自动扫描任务执行失败即告警，恢复后自动解除</span>
             </div>
+            <div class="alert-src-item">
+              <span class="ops-mono alert-src-no">14</span>
+              <span>数据源告警：连接使用率、慢查询、死锁、主从延迟、回滚率越限，探测连续失败判定数据源失联，恢复自动解除</span>
+            </div>
           </div>
         </div>
 
@@ -1176,7 +1300,9 @@ async function removeTask(t: ScheduleTask) {
         </div>
         <div class="form-tip">
           <Lock :size="13" class="tip-icon" />
-          系统内置任务由后端引擎驱动，不可删除；执行周期可通过卡片上的「编辑」调整，保存后立即生效。
+          {{ detailTask.editable === false
+            ? '系统内置任务由后端引擎驱动，不可删除；该任务周期为后端固定值，暂不支持在页面调整。'
+            : '系统内置任务由后端引擎驱动，不可删除；执行周期可通过卡片上的「编辑」调整，保存后立即生效。' }}
         </div>
       </div>
     </Modal>
@@ -1289,7 +1415,53 @@ async function removeTask(t: ScheduleTask) {
   color: var(--app-text-secondary);
 }
 
-.pipeline-track {
+.pipeline-board {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pipeline-tier-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--app-text-tertiary);
+}
+
+.pipeline-sources {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+
+  .pipeline-node {
+    max-width: none;
+  }
+
+  @media (max-width: 900px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pipeline-converge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: var(--app-accent);
+}
+
+.pipeline-converge-label {
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+}
+
+.pipeline-seq {
   display: flex;
   align-items: stretch;
   justify-content: center;
@@ -1623,9 +1795,9 @@ async function removeTask(t: ScheduleTask) {
   }
 }
 
-/* 系统内置任务：一行 3 个 */
+/* 系统内置任务：一行 4 个 */
 .tpl-grid--builtin {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
 }
 
 .tpl-card {

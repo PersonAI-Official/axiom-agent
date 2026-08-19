@@ -179,6 +179,7 @@ function gotoReport() {
 }
 
 const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
+const dsTrend = [2, 3, 4, 3, 5, 4, 6, 5, 4, 5, 6, 5]
 const alertTrend = [1, 2, 1, 3, 2, 4, 3, 5, 4, 3, 4, 5]
 const reportTrend = [2, 3, 2, 4, 3, 3, 5, 4, 5, 4, 5, 6]
 const findingTrend = [3, 4, 3, 5, 4, 6, 5, 6, 5, 4, 5, 4]
@@ -556,6 +557,7 @@ function gotoFindings() {
         unit="个"
         :icon="Database"
         :tone="dsStats.offline > 0 || dsAlertUnresolved > 0 ? 'warn' : 'accent'"
+        :trend="dsTrend"
         :foot="`在线 ${dsStats.online} · 离线 ${dsStats.offline} · 未恢复告警 ${dsAlertUnresolved}`"
         clickable
         @click="goto('datasources')"
@@ -595,10 +597,10 @@ function gotoFindings() {
       />
     </div>
 
-    <!-- 监控 + 告警 -->
-    <div class="monitor-grid">
+    <!-- 监控 -->
+    <div class="monitor-grid" :class="{ 'monitor-grid--empty': !monitorServers.length }">
       <!-- 监控图表 -->
-      <div class="ops-card monitor-card">
+      <div class="ops-card monitor-card" :class="{ 'monitor-card--empty': !monitorServers.length }">
         <div class="card-head">
             <div class="card-head-left">
               <Activity :size="15" class="ops-tone-accent" />
@@ -691,45 +693,6 @@ function gotoFindings() {
         </div>
         <div v-else class="ops-mono-tag chart-empty">暂无在线服务器</div>
       </div>
-
-      <!-- 告警 -->
-      <div class="ops-card alert-card">
-        <div class="card-head">
-          <div class="card-head-left">
-            <TriangleAlert :size="15" class="ops-tone-warn" />
-            <span class="ops-mono card-title">最近告警</span>
-          </div>
-          <span class="ops-mono-tag ops-text-faint">{{ alerts.length }} 条</span>
-        </div>
-        <div class="alert-list">
-          <div
-            v-for="a in recentAlerts"
-            :key="a.id"
-            class="alert-item"
-            @click="detailAlert = a"
-          >
-            <span class="ops-dot alert-dot" :class="`ops-dot--${alertMeta[a.level].tone}`" />
-            <div class="alert-body">
-              <div class="alert-head">
-                <Badge kind="alert" :value="a.analyzeStatus ?? 'pending'" />
-                <span class="ops-mono alert-server">{{ a.server }}</span>
-                <span class="ops-mono-tag alert-time">{{ formatTime(a.ts) }}</span>
-              </div>
-              <p class="alert-message">{{ a.message }}</p>
-              <p v-if="a.analyzeStatus === 'analyzing'" class="alert-analysis alert-analysis--running">
-                智能体排查中…
-              </p>
-              <p v-else-if="a.analysis" class="alert-analysis">
-                智能体分析：{{ analysisSummary(a) }}
-              </p>
-            </div>
-            <ArrowUpRight :size="14" class="alert-arrow" />
-          </div>
-        </div>
-        <div class="alert-foot">
-          <button class="ops-btn-ghost alert-all-btn" @click="goto('alerts')">查看全部告警</button>
-        </div>
-      </div>
     </div>
 
     <!-- 数据源水位监控 -->
@@ -799,6 +762,46 @@ function gotoFindings() {
         </table>
       </div>
       <div v-else class="ops-mono-tag chart-empty">暂无数据源，前往「数据源管理」添加</div>
+    </div>
+
+    <!-- 最近告警 -->
+    <div class="ops-card alert-card alert-section" :class="{ 'alert-section--empty': !recentAlerts.length }">
+      <div class="card-head">
+        <div class="card-head-left">
+          <TriangleAlert :size="15" class="ops-tone-warn" />
+          <span class="ops-mono card-title">最近告警</span>
+        </div>
+        <span class="ops-mono-tag ops-text-faint">{{ alerts.length }} 条</span>
+      </div>
+      <div class="alert-list">
+        <div
+          v-for="a in recentAlerts"
+          :key="a.id"
+          class="alert-item"
+          @click="detailAlert = a"
+        >
+          <span class="ops-dot alert-dot" :class="`ops-dot--${alertMeta[a.level].tone}`" />
+          <div class="alert-body">
+            <div class="alert-head">
+              <Badge kind="alert" :value="a.analyzeStatus ?? 'pending'" />
+              <span class="ops-mono alert-server">{{ a.server }}</span>
+              <span class="ops-mono-tag alert-time">{{ formatTime(a.ts) }}</span>
+            </div>
+            <p class="alert-message">{{ a.message }}</p>
+            <p v-if="a.analyzeStatus === 'analyzing'" class="alert-analysis alert-analysis--running">
+              智能体排查中…
+            </p>
+            <p v-else-if="a.analysis" class="alert-analysis">
+              智能体分析：{{ analysisSummary(a) }}
+            </p>
+          </div>
+          <ArrowUpRight :size="14" class="alert-arrow" />
+        </div>
+        <div v-if="!recentAlerts.length" class="alert-empty">暂无告警</div>
+      </div>
+      <div class="alert-foot">
+        <button class="ops-btn-ghost alert-all-btn" @click="goto('alerts')">查看全部告警</button>
+      </div>
     </div>
 
     <!-- 告警详情抽屉 -->
@@ -973,17 +976,18 @@ function gotoFindings() {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 16px;
   flex-shrink: 0;
 
-  @media (min-width: 1024px) {
-    grid-template-columns: repeat(4, 1fr);
+  @media (max-width: 1023px) {
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 
@@ -996,11 +1000,24 @@ function gotoFindings() {
   min-height: 0;
 }
 
+.monitor-grid--empty {
+  flex: 0 0 auto;
+}
+
 .monitor-card {
   display: flex;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
+}
+
+.monitor-card--empty {
+  align-self: start;
+
+  .chart-empty {
+    flex: 0 0 auto;
+    min-height: 160px;
+  }
 }
 
 .ds-monitor-card {
@@ -1399,6 +1416,27 @@ thead th.col-server {
   display: flex;
   min-height: 0;
   flex-direction: column;
+}
+
+.alert-section {
+  margin-top: 16px;
+  flex-shrink: 0;
+  max-height: 260px;
+}
+
+.alert-section--empty {
+  .alert-list {
+    flex: 0 0 auto;
+    min-height: 100px;
+  }
+}
+
+.alert-empty {
+  display: grid;
+  place-items: center;
+  min-height: 100px;
+  font-size: 12px;
+  color: var(--app-text-tertiary);
 }
 
 .alert-list {

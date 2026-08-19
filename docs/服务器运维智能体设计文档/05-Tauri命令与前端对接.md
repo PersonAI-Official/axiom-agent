@@ -4,16 +4,16 @@
 
 ## 6. Tauri 命令清单
 
-命令统一 `Res<T>` 响应包装（`{code, msg, data}`），命名 snake_case，在 `src-tauri/src/lib.rs:684-930` 的 `generate_handler!` 宏中注册，**共 214 个命令**。按注册顺序分组如下（行号均为 `src-tauri/src/lib.rs` 中的注册位置）。
+命令统一 `Res<T>` 响应包装（`{code, msg, data}`），命名 snake_case，在 `src-tauri/src/lib.rs:951-1217` 的 `generate_handler!` 宏中注册，**共 234 个命令**。按注册顺序分组如下（行号均为 `src-tauri/src/lib.rs` 中的注册位置）。
 
-### 6.1 基础命令（3 个，lib.rs:686-688）
+### 6.1 基础命令（3 个，lib.rs:952-955）
 
 | 命令 | 说明 |
 |------|------|
 | `select_directory` | 选择目录（前端 `front/src/utils/tauri.ts:83` 直接调用） |
 | `write_app_log` / `read_desktop_log` | 应用日志写入 / 桌面日志读取 |
 
-### 6.2 通用对话（12 个，commands/chat.rs + commands/chat/，lib.rs:690-701）
+### 6.2 通用对话（12 个，commands/chat.rs + commands/chat/，lib.rs:956-968）
 
 | 命令 | 说明 |
 |------|------|
@@ -27,7 +27,7 @@
 
 > **注意**：这组是通用对话通道。当前运维模式的对话走 `ops_chat_send`（见 6.16），前端 `front/src` 中没有任何对这组命令的调用，属于已注册但前端未使用的保留能力。
 
-### 6.3 系统配置（8 个，commands/config.rs，lib.rs:703-710）
+### 6.3 系统配置（8 个，commands/config.rs，lib.rs:969-977）
 
 | 命令 | 说明 |
 |------|------|
@@ -38,7 +38,7 @@
 | `update_model_config` / `update_embedding_config` | 模型 / 嵌入模型专用写入口（含连通性校验） |
 | `get_chat_models` / `get_embedding_vendors` | 可选模型与厂商列表 |
 
-### 6.4 记忆图谱（2 个，commands/memory.rs，lib.rs:712-713）
+### 6.4 记忆图谱（2 个，commands/memory.rs，lib.rs:978-980）
 
 | 命令 | 说明 |
 |------|------|
@@ -46,7 +46,7 @@
 
 > 前端未调用；运维侧的图谱弹窗实际使用 `ops_kg_graph` / `ops_kg_node_detail`（见 6.21）。
 
-### 6.5 智能体配置（20 个，commands/agent_config.rs，lib.rs:715-734）
+### 6.5 智能体配置（20 个，commands/agent_config.rs，lib.rs:981-1001）
 
 | 命令 | 说明 |
 |------|------|
@@ -60,7 +60,7 @@
 | `get_tool_categories` / `get_tool_permissions` / `update_tool_permissions` | 工具分类与工具权限读写 |
 | `start_weixin_qr_login` / `get_weixin_qr_login_status` / `get_weixin_qr_login_image` | 微信扫码登录（`get_weixin_qr_login_image` 前端未调用） |
 
-### 6.6 技能管理（6 个，commands/skill.rs，lib.rs:736-741）
+### 6.6 技能管理（6 个，commands/skill.rs，lib.rs:1002-1008）
 
 | 命令 | 说明 |
 |------|------|
@@ -72,7 +72,7 @@
 
 > **偏差**：旧版文档中的 `create_skill` / `update_skill` / `update_skill_content` 在后端已不存在（`src-tauri/src/commands/skill.rs` 中无对应函数），但前端 `front/src/api/moudels/skill.ts` 仍封装了这 3 个调用——属于前端残留死代码，运行时调用会报"命令未注册"。
 
-### 6.7 MCP Server 管理（13 个，commands/mcp.rs，lib.rs:743-755）
+### 6.7 MCP Server 管理（13 个，commands/mcp.rs，lib.rs:1009-1022）
 
 | 命令 | 说明 |
 |------|------|
@@ -82,14 +82,14 @@
 | `list_mcp_server_tools` / `get_mcp_runtime_status` | 工具清单 / 运行时状态 |
 | `install_mcp_npm` / `install_mcp_uv` | 安装 npm / uv 运行环境 |
 
-### 6.8 定时任务（6 个，commands/schedule.rs，lib.rs:757-762）
+### 6.8 定时任务（6 个，commands/schedule.rs，lib.rs:1023-1029）
 
 | 命令 | 说明 |
 |------|------|
 | `get_schedule_task_by_id` / `list_schedule_tasks` / `page_schedule_tasks` | 详情 / 列表 / 分页 |
 | `create_schedule_task` / `update_schedule_task` / `delete_schedule_task` | 任务 CRUD（巡检任务为 `task_type=2`） |
 
-### 6.9 工作空间 + Quest（6 个，commands/workspace.rs，lib.rs:764-769）
+### 6.9 工作空间 + Quest（6 个，commands/workspace.rs，lib.rs:1030-1036）
 
 | 命令 | 说明 |
 |------|------|
@@ -98,7 +98,7 @@
 
 > 前端未调用。当前为"单工作空间 + Quest"形态，运维会话侧栏的"Quest 列表"实际由 `ops_chat_session_*` 命令驱动，与本组命令无关。
 
-### 6.10 记忆管理（3 个，commands/memory.rs，lib.rs:771-773）
+### 6.10 记忆管理（3 个，commands/memory.rs，lib.rs:1037-1040）
 
 | 命令 | 说明 |
 |------|------|
@@ -107,7 +107,7 @@
 
 > 前端未调用（保留的维护入口）。
 
-### 6.11 待办事项（6 个，commands/todo_item.rs，lib.rs:775-780）
+### 6.11 待办事项（6 个，commands/todo_item.rs，lib.rs:1041-1047）
 
 | 命令 | 说明 |
 |------|------|
@@ -115,13 +115,13 @@
 
 > 前端未调用。
 
-### 6.12 密钥管理（5 个，commands/secret_key.rs，lib.rs:782-786）
+### 6.12 密钥管理（5 个，commands/secret_key.rs，lib.rs:1048-1053）
 
 | 命令 | 说明 |
 |------|------|
 | `add_secret_key` / `update_secret_key_basic` / `update_secret_key_content` / `delete_secret_key` / `list_secret_keys` | 密钥 CRUD（设置页"密钥配置"面板使用） |
 
-### 6.13 文件操作（4 个，commands/file.rs，lib.rs:788-791）
+### 6.13 文件操作（4 个，commands/file.rs，lib.rs:1054-1058）
 
 | 命令 | 说明 |
 |------|------|
@@ -129,14 +129,15 @@
 
 > 前端未直接调用。
 
-### 6.14 服务器资产与 SSH（5 个，commands/ops/，lib.rs:793-797）
+### 6.14 服务器资产与 SSH（7 个，commands/ops/，lib.rs:1059-1066）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_server_list` / `ops_server_add` / `ops_server_update` / `ops_server_delete` | 资产 CRUD（`add` 携带 `authType`/`credential`，凭证存 `ops_server.credential`） |
+| `ops_server_export` / `ops_server_import` | 资产导出 / 导入 |
 | `ops_server_test_connection` | SSH 连接测试（新增/编辑时） |
 
-### 6.15 指标采集与告警（5 个，commands/ops/，lib.rs:799-803）
+### 6.15 指标采集与告警（6 个，commands/ops/，lib.rs:1067-1073）
 
 | 命令 | 说明 |
 |------|------|
@@ -144,16 +145,17 @@
 | `ops_metric_series` | 仪表盘监控序列（近 N 分钟明细） |
 | `ops_metric_latest` | 全部服务器最新采样 |
 | `ops_alert_list` | 告警列表（未恢复优先） |
+| `ops_alert_stats` | 告警统计 |
 | `ops_service_list` | 服务/容器状态基线列表（采集器周期刷新，installType 区分 direct/docker/podman；`commands/ops/server_commands.rs:221`，供详情抽屉「服务状态」「容器」卡片） |
 
-### 6.16 运维助手与对话（16 个，commands/ops/，lib.rs:805-820）
+### 6.16 运维助手与对话（15 个，commands/ops/，lib.rs:1074-1089）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_agent_ensure` | 确保运维助手已初始化 |
-| `ops_chat_session_list` / `ops_chat_session_create` / `ops_chat_session_delete` | 会话管理 |
-| `ops_chat_session_archive` / `ops_session_set_favorite` | 归档 / 收藏 |
-| `ops_chat_session_bind_servers` | 绑定目标服务器（服务器白名单） |
+| `ops_chat_session_list` / `ops_chat_session_create` / `ops_chat_session_delete` | 会话管理（create 支持 `datasourceIds` 可选参数绑定数据源白名单，见 6.24b） |
+| `ops_chat_session_archive` | 归档（`ops_session_set_favorite` 已从后端移除，前端亦无残留调用） |
+| `ops_chat_session_bind_servers` | 绑定目标服务器（服务器白名单；`datasourceIds` 可选参数同步绑定数据源白名单，传 None 不变更既有绑定） |
 | `ops_chat_session_search` / `ops_chat_session_export` | 会话搜索 / 导出 |
 | `ops_chat_history` | 加载历史消息 |
 | `ops_sub_agent_history` | 子智能体执行历史（分页，供 SubAgentCard 展开） |
@@ -162,7 +164,7 @@
 | `ops_chat_stop` | 停止当前会话执行 |
 | `ops_get_exec_output` | 后台执行输出/退出码补拉（`ops_command_finished` 事件 output 缺失时补拉，`commands/ops/chat_commands.rs:356`） |
 
-### 6.17 审计 / 远程备份 / 网关状态（5 个，commands/ops/，lib.rs:822-826）
+### 6.17 审计 / 远程备份 / 网关状态（5 个，commands/ops/，lib.rs:1090-1095）
 
 | 命令 | 说明 |
 |------|------|
@@ -170,7 +172,7 @@
 | `ops_backup_list` / `ops_backup_content` / `ops_backup_restore` | 远程备份列表 / 版本内容 / 恢复（备份内容存文件系统 `backup-index.json`，非数据库） |
 | `ops_gateway_status` | 网关状态卡（在线数/总数 + 最近采样时间） |
 
-### 6.18 通知渠道（9 个，commands/ops_notify.rs，lib.rs:828-836）
+### 6.18 通知渠道（9 个，commands/ops_notify.rs，lib.rs:1096-1105）
 
 | 命令 | 说明 |
 |------|------|
@@ -180,7 +182,7 @@
 | `ops_notify_log_list` / `ops_notify_log_by_alert` | 通知日志查询（前端未调用） |
 | `ops_server_update_notify_channels` | 服务器绑定通知渠道 |
 
-### 6.19 快捷操作（5 个，commands/ops_quick_action.rs，lib.rs:838-842）
+### 6.19 快捷操作（5 个，commands/ops_quick_action.rs，lib.rs:1106-1111）
 
 | 命令 | 说明 |
 |------|------|
@@ -188,21 +190,21 @@
 | `ops_quick_action_run` | 执行快捷指令 |
 | `ops_quick_diagnose` | 一键诊断 |
 
-### 6.20 服务器分组（9 个，commands/ops_server_group.rs，lib.rs:844-852）
+### 6.20 服务器分组（8 个，commands/ops_server_group.rs，lib.rs:1112-1120）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_group_tree` / `ops_group_save` / `ops_group_delete` | 分组树 CRUD |
-| `ops_server_move_group` / `ops_server_update_env` | 移动分组 / 更新环境标签 |
+| `ops_server_move_group` | 移动分组（`ops_server_update_env` 已从后端移除，前端亦无残留调用） |
 | `ops_dynamic_rule_list` / `ops_dynamic_rule_save` / `ops_dynamic_rule_delete` / `ops_dynamic_rule_refresh` | 动态分组规则 |
 
-### 6.21 运维知识图谱（2 个，commands/ops_graph.rs，lib.rs:854-855）
+### 6.21 运维知识图谱（2 个，commands/ops_graph.rs，lib.rs:1121-1123）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_kg_graph` / `ops_kg_node_detail` | 图谱查询 / 节点详情（前端"图谱记忆"弹窗 KnowledgeGraphDialog 使用） |
 
-### 6.22 预测分析（9 个，commands/ops_prediction.rs，lib.rs:857-865）
+### 6.22 预测分析（9 个，commands/ops_prediction.rs，lib.rs:1124-1133）
 
 | 命令 | 说明 |
 |------|------|
@@ -214,7 +216,7 @@
 
 > 旧版文档中的 `ops_metric_hourly_series` 已不存在，聚合序列命令为日/月/年三档。
 
-### 6.23 运维报表（4 个，commands/ops_report.rs，lib.rs:867-871）
+### 6.23 运维报表（5 个，commands/ops_report.rs，lib.rs:1134-1139）
 
 | 命令 | 说明 |
 |------|------|
@@ -222,15 +224,36 @@
 | `ops_report_generate` | 手动生成报表（daily/weekly/monthly） |
 | `ops_report_export_excel` / `ops_report_export_markdown` | 导出 Excel / 导出告警分析报告 Markdown |
 
-### 6.24 自动扫描（8 个，commands/ops_scan.rs，lib.rs:873-880）
+### 6.24 自动扫描（9 个，commands/ops_scan.rs，lib.rs:1140-1149）
 
 | 命令 | 说明 |
 |------|------|
 | `ops_scan_rule_list` / `ops_scan_rule_set_enabled` | 内置扫描规则目录 / 启停单条规则（heavy 重规则默认禁用） |
 | `ops_scan_task_list` / `ops_scan_task_save` / `ops_scan_task_delete` / `ops_scan_task_run` | 扫描任务列表 / 保存（无 id 为新建）/ 删除 / 立即触发一次扫描 |
-| `ops_finding_list` / `ops_finding_update_status` | 隐患（finding）分页查询 / 状态更新（open / resolved / ignored） |
+| `ops_finding_list` / `ops_finding_update_status` / `ops_finding_batch_update_status` | 隐患（finding）分页查询 / 状态更新（open / resolved / ignored）/ 批量状态更新 |
 
-### 6.25 授权认证（10 个，commands/server_auth.rs，lib.rs:882-891）
+### 6.24b 数据库数据源管理（18 个，commands/datasource.rs，lib.rs:1150-1167）
+
+注册位置在自动扫描组与授权认证组之间（lib.rs 注释「数据库数据源管理」）。
+
+| 命令 | 说明 |
+|------|------|
+| `datasource_list` / `datasource_add` / `datasource_update` / `datasource_delete` | 数据源 CRUD（凭证经 AES-256-GCM 加密存 `ops_datasource.credential_encrypted`，主密钥 `{data_dir}/secret.key` 不落库，见 [03-后端模块设计](03-后端模块设计.md) §4.12） |
+| `datasource_export` | 数据源资产导出（**含凭据明文**，刻意不脱敏，供前端导出 JSON；单条解密失败该条 credential 置空不中断；前端封装于 `datasource.ts`，当前无页面调用） |
+| `datasource_test_connection` | 连接测试（超时 `opsDbTestTimeoutSec`，默认 10s） |
+| `datasource_exec_sql` | SQL 控制台执行（Redis 为命令执行）：只读/低危直跑，中危及以上走确认流（`needConfirm=true` + `ops_db_command_pending` 事件，终态经 `ops_db_command_finished` 下发）；结果按 `opsDbQueryMaxRows` 截断；每次执行写 `ops_sql_exec_record` 审计 |
+| `datasource_sql_confirm` / `datasource_sql_cancel` | 待确认 SQL 的确认 / 取消（仿 `ops_chat_confirm` / `ops_chat_cancel`） |
+| `datasource_sql_list` | SQL 执行记录分页查询（仿 `ops_audit_list`） |
+| `datasource_table_list` / `datasource_table_desc` | 表/视图清单 / 表结构（列定义） |
+| `datasource_refresh` | 手动触发单台（id 提供时）或全部数据源立即采集一次（仿 `ops_server_refresh`） |
+| `datasource_metric_latest` | 全部数据源最新水位（仪表盘数据源块用） |
+| `datasource_metric_series` | 指定数据源近 N 分钟指标明细序列（默认 60 分钟，升序，仿 `ops_metric_series`） |
+| `datasource_metric_agg_series` | 聚合序列：`level="hourly"` 查小时聚合表，`"day"`（默认）查日聚合表 |
+| `datasource_master_key_status` / `datasource_reset_master_key` | 主密钥状态查询 / 重置（删除 secret.key 并重新生成；重置后所有已存加密凭证无法解密，需逐个重新录入，前端有二次确认弹窗） |
+
+> 前端封装集中在 `front/src/api/moudels/datasource.ts`（含 `ops_db_command_*` 事件 payload 类型），页面与组件见 §7.4/§7.6。
+
+### 6.25 授权认证（10 个，commands/server_auth.rs，lib.rs:1168-1178）
 
 | 命令 | 说明 |
 |------|------|
@@ -239,7 +262,7 @@
 | `save_auth_result` / `logout_server_auth` / `refresh_auth_token` | 登录结果保存 / 登出 / token 刷新（`refresh_auth_token` 前端未调用） |
 | `get_account_info` | 账户信息 |
 
-### 6.26 语音转写（4 个，commands/voice.rs，lib.rs:893-897）
+### 6.26 语音转写（4 个，commands/voice.rs，lib.rs:1179-1184）
 
 | 命令 | 说明 |
 |------|------|
@@ -248,7 +271,7 @@
 
 > 前端未调用（保留能力）。
 
-### 6.27 渠道（2 个，commands/channel.rs，lib.rs:899-900）
+### 6.27 渠道（2 个，commands/channel.rs，lib.rs:1185-1187）
 
 | 命令 | 说明 |
 |------|------|
@@ -256,7 +279,7 @@
 
 > 前端未调用；设置页"通道配置"面板实际走 6.5 的 wecom/feishu/weixin 配置命令。
 
-### 6.28 本地备份管理（5 个，commands/backup.rs，lib.rs:902-906）
+### 6.28 本地备份管理（5 个，commands/backup.rs，lib.rs:1188-1193）
 
 | 命令 | 说明 |
 |------|------|
@@ -265,7 +288,7 @@
 
 > 前端未调用。前端"文件备份"页（BackupPage）用的是 6.17 的 `ops_backup_*` 远程备份命令。
 
-### 6.29 皮肤管理（17 个，commands/skin.rs，lib.rs:908-924）
+### 6.29 皮肤管理（17 个，commands/skin.rs，lib.rs:1194-1211）
 
 | 命令 | 说明 |
 |------|------|
@@ -280,7 +303,7 @@
 
 > 原「移动端中继」命令组（`get_relay_config` / `update_relay_config` / `get_relay_status`）已从后端整体移除，`src-tauri/src` 中已无 relay 相关代码与注册项。
 
-### 6.30 检查更新（4 个，commands/updater.rs，lib.rs:926-929）
+### 6.30 检查更新（4 个，commands/updater.rs，lib.rs:1212-1216）
 
 | 命令 | 说明 |
 |------|------|
@@ -305,7 +328,8 @@
 | 模块 | 路径 | 覆盖命令 |
 |------|------|----------|
 | ops | `api/moudels/ops.ts` | 运维全部命令：资产/指标/告警/对话/子智能体历史/审计/远程备份/网关/通知/快捷操作/分组/知识图谱/预测（日月年序列）/报表（含告警分析报告） |
-| opsScan | `api/moudels/opsScan.ts` | 自动扫描全部 8 个命令：规则列表/启停、任务列表/保存/删除/立即执行、隐患分页/状态更新（与 6.24 一一对应） |
+| datasource | `api/moudels/datasource.ts` | 数据源全部 17 个命令（与 6.24b 一一对应），并定义 `ops_db_command_*` 事件 payload 类型（仿 ops_command_*） |
+| opsScan | `api/moudels/opsScan.ts` | 自动扫描全部 9 个命令：规则列表/启停、任务列表/保存/删除/立即执行、隐患分页/状态更新/批量状态更新（与 6.24 一一对应） |
 | config | `api/moudels/config.ts` | 系统配置 + 智能体配置 + 工具权限 + wecom/feishu/weixin 渠道配置 + 微信扫码登录 |
 | mcp | `api/moudels/mcp.ts` | MCP 服务器全部 13 个命令 |
 | schedule | `api/moudels/schedule.ts` | 定时任务命令 |
@@ -328,24 +352,26 @@
 
 ### 7.4 路由与页面
 
-路由（`front/src/config/router/moudels/globalRouter.ts`）：`/gate` 为门禁页（扫码授权），通过后直达 `/ops`（默认重定向 `/ops/dashboard`）。`/ops` 下 12 个子路由，外加 1 个弹窗：
+路由（`front/src/config/router/moudels/globalRouter.ts`）：`/gate` 为门禁页（扫码授权），通过后直达 `/ops`（默认重定向 `/ops/dashboard`）。`/ops` 下 14 个子路由：
 
 | 页面 | 形态 | Store | 说明 |
 |------|------|-------|------|
-| 对话运维 | `/ops/chat` 路由 | `stores/chat/`（index/session/history/events/sub_agent） | 消息列表、快捷指令、输入框、Quest 会话侧栏、收藏/归档/导出 |
-| 运维仪表盘 | `/ops/dashboard` 路由 | `stores/servers.ts` | 服务器统计、告警列表（60s 定时刷新，`DashboardPage.vue:68`；监听 `ops_alert_analyzed` 即时刷新，`DashboardPage.vue:70`） |
-| 服务器管理 | `/ops/servers` 路由 | `stores/servers.ts` | 资产列表、分组树、SSH 凭证、连接测试、详情抽屉 |
+| 对话运维 | `/ops/chat` 路由 | `stores/chat/`（index/session/history/events/sub_agent） | 消息列表、快捷指令、输入框、Quest 会话侧栏、收藏/归档/导出；数据源 SQL 确认卡（`ops_db_command_*` 事件，复用消息级命令卡按 messageId 路由，`stores/chat/events.ts:235,847-858`） |
+| 运维仪表盘 | `/ops/dashboard` 路由 | `stores/servers.ts` + `stores/datasources.ts` | 服务器统计、告警列表（60s 定时刷新；监听 `ops_alert_analyzed` 即时刷新）、数据源统计卡与数据源水位块（`datasource_metric_latest`，连接使用率降序前 20，点击行弹近 60 分钟趋势，`DashboardPage.vue:306-323`）；server_id → 名称映射同时覆盖数据源（数据源告警的 server_id 存 datasource_id） |
+| 服务器管理 | `/ops/servers` 路由 | `stores/servers.ts` | 资产列表、分组树、SSH 凭证、连接测试、详情抽屉、导入/导出（ServerImportDialog） |
+| 数据源管理 | `/ops/datasources` 路由 | `stores/datasources.ts` | 数据源列表、新增/编辑（DatasourceAddDialog，凭证加密落库）、连接测试、SQL 控制台（SqlConsoleDialog，写操作渲染确认卡走 `ops_db_command_*` 事件流）、详情抽屉（DatasourceDetailDrawer）+ 指标趋势图（DbMetricTrends，明细/小时/日聚合序列） |
 | 自动化 | `/ops/schedule` 路由 | `stores/schedule.ts` | 巡检任务 CRUD |
-| 自动扫描 | `/ops/scan` 路由（name `ops-scan`） | `stores/scan.ts` | 三分区 Tab：规则 / 扫描任务 / 隐患列表（`ScanPage.vue:63-65`） |
+| 自动扫描 | `/ops/scan` 路由（name `ops-scan`） | `stores/scan.ts` | 三分区 Tab：规则 / 扫描任务 / 隐患列表（`ScanPage.vue:63-65`）；规则含数据库安全巡检 `db_sec_*` / `db_redis_*`（probe=Sql） |
 | 文件备份 | `/ops/backup` 路由 | `stores/backup.ts` | 远程备份列表/预览/恢复 |
 | 审计日志 | `/ops/audit` 路由 | `stores/audit.ts` | 服务端分页查询，风险/状态过滤 |
+| 全部告警 | `/ops/alerts` 路由（AlertsPage） | - | 全量告警列表（含数据源告警，其 server_id 即 datasource_id） |
 | 趋势分析 | `/ops/trends` 路由（TrendsPage） | - | 日/月/年聚合序列、预测结果、容量建议 |
-| 报表中心 | `/ops/reports` 路由（ReportsPage） | - | daily/weekly/monthly/alert 四类报表、Excel 导出（alert 除外） |
+| 报表中心 | `/ops/reports` 路由（ReportsPage） | - | daily/weekly/monthly/alert/db_alert 五类报表（「数据源告警分析」页签为 db_alert，与服务器 alert 同款展示：原始告警卡 + Markdown 正文 + 导出 Markdown，`ReportsPage.vue:32-56`），Excel 导出（alert/db_alert 除外） |
 | 技能与工具 | `/ops/skill-tools` 路由（SkillToolsPage） | - | 页内 Tab 切换 MCP 服务 / 技能管理（SkillPage 卡片式列表，含「远程技能」入口） |
 | 系统配置 | `/ops/settings` 路由（SettingsPage） | - | 见 7.5 |
-| 图谱记忆 | `/ops/graph` 路由（GraphPage，已注册） | `stores/kg.ts` | 自绘 SVG 力导向图谱（`composables/useForceLayout.ts`），走 `ops_kg_graph`；注意 OpsShell 导航入口当前仍打开 KnowledgeGraphDialog 弹窗（`OpsShell.vue:131-132,347`），路由页与弹窗并存 |
+| 图谱记忆 | `/ops/graph` 路由（GraphPage） | `stores/kg.ts` | 自绘 SVG 力导向图谱（`composables/useForceLayout.ts`），走 `ops_kg_graph`；导航直达路由页（原 KnowledgeGraphDialog 弹窗组件已删除） |
 
-导航壳 `OpsShell.vue:73-88` 定义全部导航项：主菜单 5 项（仪表盘/服务器/自动化/自动扫描/技能与工具）+ 更多菜单 5 项（备份/审计/趋势/报表/图谱弹窗），系统配置经用户卡片进入 `/ops/settings`（`OpsShell.vue:141-144`）。
+导航壳 `OpsShell.vue` 定义全部导航项：主菜单 4 项（仪表盘/服务器/数据源/自动化，`OpsShell.vue:61-66`）+ 更多菜单 8 项（技能与工具/危险扫描/备份/审计/全部告警/趋势/报表/图谱，`OpsShell.vue:70-79`），系统配置经用户卡片进入 `/ops/settings`。
 
 ### 7.5 设置面板
 
@@ -354,11 +380,11 @@
 | 面板 | 组件 | 说明 |
 |------|------|------|
 | 系统配置 | SystemSettingsPanel | System ID、ReAct 参数、会话窗口等 |
-| 运维配置 | OpsSettingsPanel | 采集间隔、确认阈值、CPU/内存/磁盘阈值、失联判定、「自动处理告警」开关（`opsAlertAutoHandle`，默认 true，关闭则定时报表仅分析不处理，`OpsSettingsPanel.vue:131-143`）等 |
+| 运维配置 | OpsSettingsPanel | 采集间隔、确认阈值、CPU/内存/磁盘阈值、失联判定、「自动处理告警」开关（`opsAlertAutoHandle`，默认 true，关闭则定时报表仅分析不处理，`OpsSettingsPanel.vue:131-143`）等；含「数据库指标采集」区块（数据源采集间隔/保留、SQL 执行确认等级 `opsDbConfirmLevel`、只读模式 `opsDbReadOnlyEnabled`、主密钥状态与重置——重置后已加密凭证不可解密需重新录入，`OpsSettingsPanel.vue:454-528`） |
 | 通知设置 | NotifySettingsPanel | 通知渠道管理 |
 | 通道配置 | ChannelSettingsPanel（+ WeixinChannelPanel） | 企业微信/飞书/微信渠道，微信扫码登录 |
 | 密钥配置 | SecretKeySettingsPanel | 密钥 CRUD |
-| 工具权限 | ToolPermissionPanel | 工具分类与按工具授权开关 |
+| 工具权限 | ToolPermissionPanel | 工具分类与按工具授权开关；脚本执行类工具（execCommand / runCommand / execSql，`ToolPermissionPanel.vue:47-48`）选「每次询问」时展示二级确认等级下拉（safe/low/medium/high/critical，不含 auto），存 `toolPermissions` 复合格式 |
 | 灵魂内容 | SoulSettingsPanel | 运维助手提示词（`soulContent`） |
 | 模型配置 | ModelSettingsPanel | 对话模型/嵌入模型 |
 | 皮肤 | SkinSettingsPanel（+ SkinMarketPanel + SkinEditorDialog） | 皮肤列表/市场/编辑器 |
@@ -377,9 +403,10 @@
 | SubAgentCard | 子智能体执行卡片（历史经 `ops_sub_agent_history` 分页加载） |
 | Badge | 通用徽标（status/exec/risk） |
 | Sparkline / StatCard / ResourceBar | 迷你图表 / 统计卡片 / 资源条 |
-| ServerMultiSelect / ServerAddDialog / ServerDetailDrawer / ServerQuickActionDialog | 服务器多选 / 新增 / 详情 / 快捷操作；详情抽屉新增服务状态与容器卡片区块（`ServerDetailDrawer.vue:141-169`，数据来自 `ops_service_list`） |
+| ServerMultiSelect / ServerAddDialog / ServerImportDialog / ServerDetailDrawer / ServerQuickActionDialog | 服务器多选 / 新增 / 导入 / 详情 / 快捷操作；详情抽屉新增服务状态与容器卡片区块（`ServerDetailDrawer.vue:141-169`，数据来自 `ops_service_list`） |
+| DatasourceAddDialog / DatasourceDetailDrawer / DbMetricTrends | 数据源新增/编辑（连接参数 + 凭证，测试连接）/ 详情抽屉 / 指标趋势图（明细与 hourly/daily 聚合序列切换） |
+| SqlConsoleDialog | 数据源 SQL 控制台：只读直跑、写/DDL 渲染确认卡走 `ops_db_command_*` 事件流（`SqlConsoleDialog.vue:79-187`），执行记录可查 |
 | RemoteSkillDialog | 远程技能仓库检索与安装（经 `search_remote_skills` / `install_remote_skill`），由 SkillPage 卡片式列表的「远程技能」按钮打开（`SkillPage.vue:107-111`） |
-| KnowledgeGraphDialog | 图谱可视化弹窗（SVG 力导向） |
 | MarkdownContent | 流式 Markdown 渲染 |
 | Drawer / Modal / PageDialog / PageHeader | 布局容器 |
 
@@ -389,19 +416,24 @@
 
 | 事件名 | 后端发射位置 | 前端订阅位置 | 说明 |
 |--------|--------------|--------------|------|
-| `agui-event` | `commands/ops/chat_commands.rs:349`、`commands/chat/` | `stores/chat/events.ts:454` | 对话流事件（文本/推理/工具调用/子智能体），按 conversationId/messageId/toolCallId 路由 |
-| `ops_command_pending` | `config/handler_context/ops_handlers/shared.rs:54` | `events.ts:455` | 命令待确认（审查卡） |
-| `ops_command_confirmed` | `shared.rs:55` | `events.ts:458` | 命令已确认，开始执行 |
-| `ops_command_cancelled` | `shared.rs:56`（发射见 `shared.rs:453,467`） | `events.ts:461` | 命令已取消 |
-| `ops_command_finished` | `shared.rs:59` | `events.ts:473` | 执行完成；output 缺失时前端调 `ops_get_exec_output` 补拉 |
-| `ops_command_blocked` / `ops_command_risk` / `ops_command_progress` | 常量已定义（`shared.rs:58,61,63`，均标 `#[allow(dead_code)]`） | `events.ts:464,467,470` | **后端当前未发射**，前端监听为预留 |
-| `ops_session_title_updated` | `commands/ops/mod.rs:159` | `events.ts:476` | 会话标题自动生成后更新侧栏 |
-| `ops_alert_analyzed` | `config/ops_alert_analyzer.rs:185` | `DashboardPage.vue:70` | 告警分析完成后刷新仪表盘 |
-| `ops_alert_report_generated` | `config/ops_alert_report.rs:119` | `ReportsPage.vue:186` | 告警分析报告生成完成（每条排查成功一份），ReportsPage 监听并自动刷新报表列表 |
-| `ops_desktop_notify` | `config/notify/channel.rs:133`（sink 注入见 `lib.rs:493-500`） | **前端无订阅** | 桌面通知渠道事件，前端未监听，桌面通知实际不可见（已知缺口） |
+| `agui-event` | `commands/ops/chat_commands.rs:379`、`commands/chat/` | `stores/chat/events.ts:829` | 对话流事件（文本/推理/工具调用/子智能体），按 conversationId/messageId/toolCallId 路由 |
+| `ops_command_pending` | `config/handler_context/ops_handlers/shared.rs:64`（发射见 `shared.rs:836`） | `events.ts:835` | 命令待确认（审查卡） |
+| `ops_command_confirmed` | `shared.rs:65`（发射见 `shared.rs:845-846`） | `events.ts:838` | 命令已确认，开始执行 |
+| `ops_command_cancelled` | `shared.rs:66`（发射见 `shared.rs:857-858,871-872`） | `events.ts:841` | 命令已取消 |
+| `ops_command_finished` | `shared.rs:67` | `events.ts:844` | 执行完成；output 缺失时前端调 `ops_get_exec_output` 补拉 |
+| `ops_db_command_pending` | `config/db_confirm.rs:25`（sink 注入见 `lib.rs:845-855`） | `events.ts:847` | 数据源 SQL 待确认（确认卡，payload 带 datasourceId / sql / risk / messageId） |
+| `ops_db_command_confirmed` / `ops_db_command_cancelled` | `db_confirm.rs:26-27` | `events.ts:850,853` | SQL 确认 / 取消（含超时与重启自动取消） |
+| `ops_db_command_finished` | `db_confirm.rs:28`（执行层调用 `emit_finished`） | `events.ts:856` | SQL 执行终态（含结果/错误），SQL 控制台据此补结果 |
+| `ops_session_title_updated` | `commands/ops/mod.rs:346` | `events.ts:859` | 会话标题自动生成后更新侧栏 |
+| `ops_alert_analyzed` | `config/ops_alert_analyzer.rs:308` | `DashboardPage.vue:148` | 告警分析完成后刷新仪表盘 |
+| `ops_alert_report_generated` | `config/ops_alert_report.rs:140` | `ReportsPage.vue:204` | 告警分析报告生成完成（每条排查成功一份），payload 带 `type` 字段（`alert` 服务器 / `db_alert` 数据源），ReportsPage 监听并自动刷新报表列表 |
+| `ops_scan_progress` | `config/ops_scan_engine.rs:213`（AppHandle 注入见 `lib.rs:805-818`） | `stores/scan.ts:117` | 「立即扫描」进度（已执行规则数 / 规则总数） |
+| `ops_desktop_notify` | `config/notify/channel.rs:179` | **前端无订阅** | 桌面通知渠道事件，前端未监听，桌面通知实际不可见（已知缺口） |
 | `skin-changed` | `commands/skin.rs` 多处、`handler/skin_event.rs:23` | `config/pinia/skin.ts:154` | 皮肤热更新 |
 | `mcp-oauth-authorize` / `mcp-tools-changed` | MCP 授权/工具刷新 | `McpSettingsPanel.vue:225,229` | 打开授权 URL / 刷新工具列表 |
 | `update:status-changed` | 更新器 | `AboutPanel.vue:32` | 下载进度 |
+
+> `ops_command_blocked` / `ops_command_risk` / `ops_command_progress` 三个预留常量（从未推送）已从 `shared.rs` 删除，前端对应监听同步移除（如实标注）。
 
 ### 7.8 关键交互
 

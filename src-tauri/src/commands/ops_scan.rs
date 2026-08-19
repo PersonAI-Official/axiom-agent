@@ -8,7 +8,8 @@ use tauri::State;
 use crab_storage::{OpsFindingPo, OpsScanTaskPo, SystemConfigMapper, SystemConfigPo};
 
 use crate::config::ops_scan_rules::{
-    builtin_rules, parse_rule_states, rule_enabled, serialize_rule_states, RULE_STATES_KEY,
+    builtin_rules, parse_rule_states, rule_enabled, serialize_rule_states, RuleProbe,
+    RULE_STATES_KEY,
 };
 use crate::config::AppState;
 use crate::error::{AppError, Res};
@@ -30,6 +31,8 @@ pub struct ScanRuleVo {
     pub heavy: bool,
     /// 有效启用状态（opsScanRuleStates 覆盖，无覆盖默认 !heavy）
     pub enabled: bool,
+    /// 是否数据库规则（probe = Sql，经数据源连接执行）
+    pub database: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -168,6 +171,7 @@ pub async fn ops_scan_rule_list(
             command: r.command.to_string(),
             heavy: r.heavy,
             enabled: rule_enabled(r, &states),
+            database: r.probe == RuleProbe::Sql,
         })
         .collect();
     Ok(Res::ok(rules))

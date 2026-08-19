@@ -240,7 +240,7 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         app_log("数据库初始化完成，user_version=14（单运维智能体合并基线）");
     }
 
-    // 数据库安全管理（13-数据库安全管理设计 §3）：幂等建表 + 种子键 + 加列，
+    // 数据库安全管理（02-数据库设计 §3.4.18-3.4.21）：幂等建表 + 种子键 + 加列，
     // 首启与存量库升级均走这里（CREATE TABLE IF NOT EXISTS / INSERT OR IGNORE / PRAGMA 判列）
     migrate_datasource_schema(conn)?;
 
@@ -269,7 +269,6 @@ fn migrate_datasource_schema(conn: &crab_storage::Connection) -> crab_storage::R
             `status` VARCHAR(20) NOT NULL DEFAULT 'offline',
             `last_connected_at` DATETIME,
             `group_id` VARCHAR(60) NOT NULL DEFAULT '',
-            `env` VARCHAR(20) NOT NULL DEFAULT 'unknown',
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
@@ -764,7 +763,7 @@ pub fn run() {
                 });
             }
 
-            // 3.1.1b 启动数据源指标采集器与聚合器（13-数据库安全管理设计 §5.5）
+            // 3.1.1b 启动数据源指标采集器与聚合器（03-后端模块设计 §4.13 / §4.13b）
             app_state.ops_db_metric_collector.start();
             app_state.db_metric_aggregator.start();
 
@@ -1147,8 +1146,9 @@ pub fn run() {
             commands::ops_scan::ops_finding_list,
             commands::ops_scan::ops_finding_update_status,
             commands::ops_scan::ops_finding_batch_update_status,
-            // 数据库数据源管理 (13-数据库安全管理设计 §4.4)
+            // 数据库数据源管理 (05-Tauri命令与前端对接 §6.24b)
             commands::datasource::datasource_list,
+            commands::datasource::datasource_export,
             commands::datasource::datasource_add,
             commands::datasource::datasource_update,
             commands::datasource::datasource_delete,

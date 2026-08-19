@@ -9,6 +9,8 @@ import {
 
 const props = defineProps<{
     form: SettingsForm
+    visible: boolean
+    active: boolean
 }>()
 
 const emit = defineEmits<{
@@ -357,6 +359,31 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     @update:model-value="(value: string) => updateForm('opsVirusFilePattern', value)"
                 />
                 <div class="hint">留空保存后恢复内置默认名单；修改对下一次扫描生效</div>
+            </el-form-item>
+        </div>
+    </section>
+
+    <section class="section-card">
+        <div class="section-title">数据库指标采集</div>
+        <div class="section-grid">
+            <el-form-item>
+                <template #label>
+                    <span>数据源指标采集间隔（秒）</span>
+                    <el-tooltip
+                        content="数据源连接/线程/QPS/慢查询等指标采集间隔，范围 10-3600，默认 60；修改即时生效。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsDbCollectIntervalSec"
+                    :min="10"
+                    :max="3600"
+                    :step="10"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsDbCollectIntervalSec', value)"
+                />
             </el-form-item>
         </div>
     </section>

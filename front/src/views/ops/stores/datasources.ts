@@ -30,7 +30,6 @@ export interface Datasource {
     status: 'online' | 'warning' | 'offline'
     lastConnectedAt?: string
     groupId: string
-    env: string
     /** 连接使用率 %（最新采样 conn_used_pct） */
     connUsedPct: number
     /** 当前连接数 / 连接上限 */
@@ -96,7 +95,6 @@ function toDatasource(po: OpsDatasource, latest?: OpsDatasourceMetric): Datasour
         status: po.status,
         lastConnectedAt: po.lastConnectedAt,
         groupId: po.groupId || '',
-        env: po.env || 'unknown',
         connUsedPct: latest ? Math.round(latest.connUsedPct * 10) / 10 : 0,
         activeConns: latest?.activeConns ?? 0,
         maxConns: latest?.maxConns ?? 0,
@@ -205,6 +203,21 @@ export const useOpsDatasourcesStore = defineStore('opsDatasources', () => {
         return toDatasource(po)
     }
 
+    /** 批量导入：逐条走 add（后端自动加密凭证并触发连接测试），单条失败跳过，返回成功条数 */
+    async function importMany(items: AddDatasourceInput[]): Promise<number> {
+        let count = 0
+        for (const item of items) {
+            try {
+                await $api.datasource.add(item)
+                count += 1
+            } catch {
+                /* 单条失败不中断后续导入 */
+            }
+        }
+        await load()
+        return count
+    }
+
     async function update(id: string, input: EditDatasourceInput) {
         // 后端部分更新：未传 credential 时保留原加密凭证
         await $api.datasource.update({ id, ...input })
@@ -245,6 +258,7 @@ export const useOpsDatasourcesStore = defineStore('opsDatasources', () => {
         load,
         detail,
         add,
+        importMany,
         update,
         remove,
         testConnection,

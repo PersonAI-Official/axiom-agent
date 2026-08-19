@@ -1,4 +1,4 @@
-//! 数据源资产 Mapper（13-数据库安全管理设计 §3.1）
+//! 数据源资产 Mapper（02-数据库设计 §3.4.18）
 
 use std::sync::Arc;
 
@@ -52,7 +52,7 @@ impl OpsDatasourceMapperImpl {
 
 const SELECT_COLUMNS: &str =
     "id, name, db_type, host, port, database, username, auth_type, credential_encrypted, \
-     ssl_mode, driver_params, tags, location, status, last_connected_at, group_id, env, \
+     ssl_mode, driver_params, tags, location, status, last_connected_at, group_id, \
      create_time, update_time";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsDatasourcePo> {
@@ -73,9 +73,8 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsDatasourcePo> {
         status: row.get(13)?,
         last_connected_at: row.get(14)?,
         group_id: row.get(15)?,
-        env: row.get(16)?,
-        create_time: row.get(17)?,
-        update_time: row.get(18)?,
+        create_time: row.get(16)?,
+        update_time: row.get(17)?,
     })
 }
 
@@ -162,9 +161,9 @@ impl OpsDatasourceMapper for OpsDatasourceMapperImpl {
                 conn.execute(
                     "INSERT INTO ops_datasource (id, name, db_type, host, port, database, \
                      username, auth_type, credential_encrypted, ssl_mode, driver_params, \
-                     tags, location, status, last_connected_at, group_id, env, \
+                     tags, location, status, last_connected_at, group_id, \
                      create_time, update_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
                         po.id,
@@ -183,7 +182,6 @@ impl OpsDatasourceMapper for OpsDatasourceMapperImpl {
                         po.status,
                         po.last_connected_at,
                         po.group_id,
-                        po.env,
                         po.create_time,
                         po.update_time,
                     ],
@@ -201,7 +199,7 @@ impl OpsDatasourceMapper for OpsDatasourceMapperImpl {
                     "UPDATE ops_datasource SET name = ?, db_type = ?, host = ?, port = ?, \
                      database = ?, username = ?, auth_type = ?, credential_encrypted = ?, \
                      ssl_mode = ?, driver_params = ?, tags = ?, location = ?, status = ?, \
-                     last_connected_at = ?, group_id = ?, env = ?, update_time = CURRENT_TIMESTAMP \
+                     last_connected_at = ?, group_id = ?, update_time = CURRENT_TIMESTAMP \
                      WHERE id = ?",
                     rusqlite::params![
                         po.name,
@@ -219,7 +217,6 @@ impl OpsDatasourceMapper for OpsDatasourceMapperImpl {
                         po.status,
                         po.last_connected_at,
                         po.group_id,
-                        po.env,
                         po.id,
                     ],
                 )?;
@@ -303,7 +300,6 @@ mod tests {
             `status` VARCHAR(20) NOT NULL DEFAULT 'offline',
             `last_connected_at` DATETIME,
             `group_id` VARCHAR(60) NOT NULL DEFAULT '',
-            `env` VARCHAR(20) NOT NULL DEFAULT 'unknown',
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
@@ -327,7 +323,6 @@ mod tests {
             status: status.to_string(),
             last_connected_at: None,
             group_id: String::new(),
-            env: "prod".to_string(),
             create_time: None,
             update_time: None,
         }
@@ -384,12 +379,10 @@ mod tests {
 
         let mut po = datasource_po("ds-1", "prod-mysql-02", "mysql", "warning");
         po.tags = "prod,innodb".to_string();
-        po.env = "staging".to_string();
         mapper.update(&po).await.unwrap();
         let found = mapper.get_by_id("ds-1").await.unwrap().unwrap();
         assert_eq!(found.name, "prod-mysql-02");
         assert_eq!(found.status, "warning");
-        assert_eq!(found.env, "staging");
 
         // keyword 过滤（tags / db_type）
         let hits = mapper

@@ -94,7 +94,7 @@ function onSubmit() {
           <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="留空则自动探测" />
         </div>
         <div>
-          <label class="ops-mono-tag form-label">IP 地址</label>
+          <label class="ops-mono-tag form-label required">IP 地址</label>
           <input v-model="form.ip" class="ops-input ops-mono form-input" placeholder="10.20.0.1" />
         </div>
       </div>
@@ -104,7 +104,7 @@ function onSubmit() {
           <input v-model.number="form.port" type="number" class="ops-input ops-mono form-input" />
         </div>
         <div>
-          <label class="ops-mono-tag form-label">用户</label>
+          <label class="ops-mono-tag form-label required">用户</label>
           <input v-model="form.username" class="ops-input ops-mono form-input" />
         </div>
         <div>
@@ -122,7 +122,7 @@ function onSubmit() {
             </select>
           </div>
           <div v-if="form.authType === 'password'">
-            <label class="ops-mono-tag form-label">密码</label>
+            <label class="ops-mono-tag form-label required">密码</label>
             <input
               v-model="form.password"
               type="password"
@@ -132,7 +132,7 @@ function onSubmit() {
           </div>
         </div>
         <div v-if="form.authType === 'privateKey'">
-          <label class="ops-mono-tag form-label">私钥内容</label>
+          <label class="ops-mono-tag form-label required">私钥内容</label>
           <textarea
             v-model="form.privateKey"
             class="ops-input ops-mono form-input form-textarea"
@@ -188,6 +188,12 @@ function onSubmit() {
   margin-bottom: 6px;
   display: block;
   color: var(--app-text-secondary);
+}
+
+/* 必填项标记（与手动校验保持一致：IP/用户/新增时凭证） */
+.form-label.required::after {
+  content: ' *';
+  color: var(--app-danger);
 }
 
 .form-input {

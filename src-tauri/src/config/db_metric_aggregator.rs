@@ -1,4 +1,4 @@
-//! 数据源指标聚合引擎（13-数据库安全管理设计 §5.4）
+//! 数据源指标聚合引擎（03-后端模块设计 §4.13b）
 //!
 //! - 按 `opsDbAggregateHourlyIntervalSec`（默认 3600s）从 `ops_datasource_metric`
 //!   聚合到 `ops_datasource_metric_hourly`（avg/min/max/p95）

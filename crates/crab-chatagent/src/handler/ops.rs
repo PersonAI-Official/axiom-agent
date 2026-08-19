@@ -575,7 +575,7 @@ pub struct OpsRemoteBackupEntryVo {
 
 /// 数据库数据源处理器
 ///
-/// 对应设计文档 `docs/服务器运维智能体设计文档/13-数据库安全管理设计.md` §10.3。
+/// 对应设计文档 `docs/服务器运维智能体设计文档/04-运维智能体设计.md` §5.2.5b。
 /// 提供数据源的查询、连接测试、SQL 执行、表结构/会话/死锁/慢 SQL 排查与指标查询。
 ///
 /// 所有方法为同步签名（与 [`OpsServerHandler`] 一致），实现方内部经 block_on
@@ -713,8 +713,6 @@ pub struct OpsDatasourceVo {
     pub location: Option<String>,
     /// 分组 ID
     pub group_id: Option<String>,
-    /// 环境标签（prod / test / dev 等）
-    pub env: String,
     /// 实时状态：online / warning / offline
     pub status: String,
     /// 最近连通时间

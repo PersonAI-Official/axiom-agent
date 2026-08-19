@@ -13,6 +13,8 @@ import {
     ChevronDown,
     Loader2,
     Search,
+    Database,
+    Server,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
@@ -72,6 +74,7 @@ const RULE_COST_ESTIMATES: Record<string, string> = {
     sec_hidden_process: '~5s',
     sec_pending_security_updates: '~30s',
     sec_inactive_accounts: '~3s',
+    db_sec_large_table: '~2s',
     fault_oom_killer: '~2s',
     fault_smart: '~5s',
     anomaly_tmp_pileup: '~2s',
@@ -370,6 +373,28 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
           <span class="ops-dot" :class="`ops-dot--${categoryMeta[c].tone}`" />
           {{ categoryMeta[c].label }}
         </button>
+        <div class="filter-divider" />
+        <button
+          class="filter-chip"
+          :class="store.ruleDatabase === null ? 'filter-chip--active' : ''"
+          @click="store.ruleDatabase = null"
+        >全部数据源</button>
+        <button
+          class="filter-chip"
+          :class="store.ruleDatabase === false ? 'filter-chip--active' : ''"
+          @click="store.ruleDatabase = store.ruleDatabase === false ? null : false"
+        >
+          <Server :size="12" />
+          服务器
+        </button>
+        <button
+          class="filter-chip"
+          :class="store.ruleDatabase === true ? 'filter-chip--active' : ''"
+          @click="store.ruleDatabase = store.ruleDatabase === true ? null : true"
+        >
+          <Database :size="12" />
+          数据库
+        </button>
       </div>
 
       <div class="ops-card table-card table-card--scroll">
@@ -378,6 +403,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
             <tr>
               <th class="ops-mono-tag">类别</th>
               <th class="ops-mono-tag">级别</th>
+              <th class="ops-mono-tag">数据源</th>
               <th class="ops-mono-tag">规则</th>
               <th class="ops-mono-tag">说明</th>
               <th class="ops-mono-tag">预估耗时</th>
@@ -394,6 +420,12 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
               <td>
                 <span class="scan-tag" :class="`scan-tag--${levelMeta[r.level].tone}`">
                   {{ levelMeta[r.level].label }}
+                </span>
+              </td>
+              <td>
+                <span class="scan-tag source-tag" :class="r.database ? 'scan-tag--accent' : 'scan-tag--faint'">
+                  <component :is="r.database ? Database : Server" :size="12" />
+                  {{ r.database ? '数据库' : '服务器' }}
                 </span>
               </td>
               <td>
@@ -730,6 +762,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
             >
               <span class="ops-dot" :class="`ops-dot--${categoryMeta[r.category].tone}`" />
               {{ r.title }}
+              <component :is="r.database ? Database : Server" :size="11" />
               <span v-if="r.heavy" class="heavy-tag">重</span>
             </button>
           </div>
@@ -840,6 +873,12 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
 
 .filter-group--right .header-btn {
   white-space: nowrap;
+}
+
+.filter-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--app-line-dark);
 }
 
 .filter-chip {
@@ -979,6 +1018,10 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
     background: var(--app-bg-muted);
     border-color: var(--app-line-dark);
   }
+}
+
+.source-tag {
+  gap: 4px;
 }
 
 .rule-name {

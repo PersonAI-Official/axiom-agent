@@ -29,7 +29,7 @@ pub struct AddOpsServerRequest {
     pub username: String,
     /// password / privateKey（落库前归一化为 private_key）
     pub auth_type: String,
-    /// 密码或私钥内容，直存 ops_server.credential，对外返回前脱敏置空
+    /// 密码或私钥内容，AES-256-GCM 加密后存入 ops_server.credential，对外返回前脱敏置空
     pub credential: String,
     pub tags: Option<Vec<String>>,
     pub location: Option<String>,
@@ -44,7 +44,7 @@ pub struct UpdateOpsServerRequest {
     pub port: Option<i64>,
     pub username: Option<String>,
     pub auth_type: Option<String>,
-    /// 非空时更新 ops_server.credential；空字符串表示不变更凭证
+    /// 非空时加密后更新 ops_server.credential；空字符串表示不变更凭证
     pub credential: Option<String>,
     pub tags: Option<Vec<String>>,
     pub location: Option<String>,

@@ -37,13 +37,6 @@ const SSL_MODE_OPTIONS = [
     { value: 'verify_full', label: 'verify_full（校验 CA + 主机名）' },
 ]
 
-const ENV_OPTIONS = [
-    { value: 'prod', label: '生产' },
-    { value: 'test', label: '测试' },
-    { value: 'dev', label: '开发' },
-    { value: 'unknown', label: '未知' },
-]
-
 const form = ref({
     name: '',
     dbType: 'mysql',
@@ -57,7 +50,6 @@ const form = ref({
     driverParams: '',
     tags: '',
     location: '',
-    env: 'unknown',
 })
 
 /** SQLite 为本地文件库：host 填文件路径，端口隐藏、库名随文件路径 */
@@ -96,7 +88,6 @@ watch(
             driverParams: d?.driverParams ?? '',
             tags: d?.tags.join(',') ?? '',
             location: d?.location ?? '',
-            env: d?.env ?? 'unknown',
         }
     },
 )
@@ -137,7 +128,6 @@ function onSubmit() {
         driverParams,
         tags: form.value.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
         location: form.value.location.trim(),
-        env: form.value.env,
     }
     const credential = form.value.credential
     if (isEdit.value) {
@@ -169,7 +159,7 @@ function onSubmit() {
     <div class="form-stack">
       <div class="form-grid-2">
         <div>
-          <label class="ops-mono-tag form-label">数据源名称</label>
+          <label class="ops-mono-tag form-label required">数据源名称</label>
           <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="prod-mysql-01" />
         </div>
         <div>
@@ -187,7 +177,7 @@ function onSubmit() {
 
       <div class="form-grid-2">
         <div>
-          <label class="ops-mono-tag form-label">{{ isSqlite ? '文件路径' : '连接地址' }}</label>
+          <label class="ops-mono-tag form-label required">{{ isSqlite ? '文件路径' : '连接地址' }}</label>
           <input
             v-model="form.host"
             class="ops-input ops-mono form-input"
@@ -213,12 +203,6 @@ function onSubmit() {
           <label class="ops-mono-tag form-label">账号</label>
           <input v-model="form.username" class="ops-input ops-mono form-input" placeholder="readonly_user" />
         </div>
-        <div>
-          <label class="ops-mono-tag form-label">环境</label>
-          <select v-model="form.env" class="ops-input ops-mono form-input form-select">
-            <option v-for="o in ENV_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-          </select>
-        </div>
       </div>
 
       <div v-if="!isSqlite" class="form-grid-2">
@@ -231,7 +215,7 @@ function onSubmit() {
           </select>
         </div>
         <div v-if="needAuth">
-          <label class="ops-mono-tag form-label">
+          <label class="ops-mono-tag form-label" :class="{ required: !isEdit }">
             {{ form.authType === 'ssl_client_cert' ? '客户端证书' : '密码' }}
           </label>
           <input
@@ -311,6 +295,12 @@ function onSubmit() {
   margin-bottom: 6px;
   display: block;
   color: var(--app-text-secondary);
+}
+
+/* 必填项标记（与手动校验保持一致：名称/地址/新增时凭证） */
+.form-label.required::after {
+  content: ' *';
+  color: var(--app-danger);
 }
 
 .form-input {

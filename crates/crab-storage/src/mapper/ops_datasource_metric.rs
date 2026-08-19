@@ -1,4 +1,4 @@
-//! 数据源指标采样与聚合 Mapper（13-数据库安全管理设计 §3.3 / §3.4）
+//! 数据源指标采样与聚合 Mapper（02-数据库设计 §3.4.20 / §3.4.21）
 //!
 //! - 明细表 `ops_datasource_metric`：七大类指标固定列，仅保留近 N 小时
 //! - 聚合表 `ops_datasource_metric_hourly` / `ops_datasource_metric_daily`：

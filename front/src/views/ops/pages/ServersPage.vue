@@ -9,6 +9,7 @@ import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
+import StatCard from '../components/StatCard.vue'
 import Drawer from '../components/Drawer.vue'
 import ServerDetailDrawer from '../components/ServerDetailDrawer.vue'
 import ServerAddDialog from '../components/ServerAddDialog.vue'
@@ -408,6 +409,14 @@ async function removeQuickAction(a: QuickAction) {
       </template>
     </PageHeader>
 
+    <!-- 状态卡 -->
+    <div class="stat-grid">
+      <StatCard label="服务器总数" :value="store.stats.total" unit="台" :icon="ServerIcon" tone="accent" />
+      <StatCard label="在线" :value="store.stats.online" unit="台" :icon="ServerIcon" tone="ok" />
+      <StatCard label="告警" :value="store.stats.warning" unit="台" :icon="ServerIcon" :tone="store.stats.warning > 0 ? 'warn' : 'ok'" />
+      <StatCard label="离线" :value="store.stats.offline" unit="台" :icon="ServerIcon" :tone="store.stats.offline > 0 ? 'danger' : 'accent'" />
+    </div>
+
     <!-- 分组 + 列表布局 -->
     <div class="server-layout">
       <!-- 分组树侧栏 -->
@@ -663,6 +672,17 @@ async function removeQuickAction(a: QuickAction) {
   height: 36px;
   padding: 0 12px;
   font-size: 12px;
+}
+
+.stat-grid {
+  margin-bottom: 16px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+
+  @media (min-width: 1024px) {
+    grid-template-columns: repeat(4, 1fr);
+  }
 }
 
 .filter-bar {

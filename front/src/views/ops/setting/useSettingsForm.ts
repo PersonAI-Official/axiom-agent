@@ -63,6 +63,7 @@ export type SettingsForm = {
     opsVirusProcFp: string
     opsVirusLkmFp: string
     opsVirusFilePattern: string
+    opsDbCollectIntervalSec: number
     soulContent: string
 }
 
@@ -116,6 +117,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusProcFp: DEFAULT_OPS_VIRUS_PROC_FP,
         opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
+        opsDbCollectIntervalSec: 60,
         soulContent: '',
     })
 
@@ -295,6 +297,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusProcFp: configMap['opsVirusProcFp'] || DEFAULT_OPS_VIRUS_PROC_FP,
                 opsVirusLkmFp: configMap['opsVirusLkmFp'] || DEFAULT_OPS_VIRUS_LKM_FP,
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
+                opsDbCollectIntervalSec: Number(configMap['opsDbCollectIntervalSec']) || 60,
                 soulContent: configMap['soulContent'] || '',
             }
             syncSelectedChatModel()
@@ -412,6 +415,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     ElMessage.warning('告警排查并发上限必须大于 0')
                     return
                 }
+                if (!settingsForm.value.opsDbCollectIntervalSec || settingsForm.value.opsDbCollectIntervalSec < 10 || settingsForm.value.opsDbCollectIntervalSec > 3600) {
+                    ElMessage.warning('数据源指标采集间隔必须在 10-3600 秒之间')
+                    return
+                }
             }
 
             saving.value = true
@@ -492,6 +499,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsVirusProcFp: settingsForm.value.opsVirusProcFp,
                     opsVirusLkmFp: settingsForm.value.opsVirusLkmFp,
                     opsVirusFilePattern: settingsForm.value.opsVirusFilePattern,
+                    opsDbCollectIntervalSec: settingsForm.value.opsDbCollectIntervalSec,
                 })
             }
             if (currentTab === 'soul') {

@@ -31,7 +31,7 @@
 //! analyzing 补录「排查被应用重启中断」置 failed（pending 由轮询循环拾取，不再即时重跑）。
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -97,10 +97,10 @@ pub struct OpsAlertAnalyzer {
     system_config_mapper: Arc<dyn SystemConfigMapper>,
     chat_stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     chat_agent_registry: Arc<ChatAgentRegistry>,
-    /// 同服务器同指标防抖窗口（分钟）
-    debounce_minutes: i64,
-    /// 并发信号量
-    semaphore: Arc<Semaphore>,
+    /// 同服务器同指标防抖窗口（分钟，每轮轮询重读 opsAnalyzeDebounceMin，修改即时生效）
+    debounce_minutes: AtomicI64,
+    /// 并发信号量与当前许可上限（每轮轮询重读 opsAnalyzeConcurrency，变更时在轮次间隙重建，修改即时生效）
+    semaphore: StdMutex<(usize, Arc<Semaphore>)>,
     /// setup 时注入，驱动运维智能体需要 AppHandle
     app_handle: StdMutex<Option<AppHandle>>,
     /// setup 时注入：排查完成（终态）即时触发告警分析报告刷新（当日累计）
@@ -127,8 +127,11 @@ impl OpsAlertAnalyzer {
             system_config_mapper,
             chat_stop_flags,
             chat_agent_registry,
-            debounce_minutes,
-            semaphore: Arc::new(Semaphore::new(max_concurrent.max(1))),
+            debounce_minutes: AtomicI64::new(debounce_minutes),
+            semaphore: StdMutex::new((
+                max_concurrent.max(1),
+                Arc::new(Semaphore::new(max_concurrent.max(1))),
+            )),
             app_handle: StdMutex::new(None),
             ops_alert_report_engine: StdMutex::new(None),
         }
@@ -202,12 +205,48 @@ impl OpsAlertAnalyzer {
         }
     }
 
+    /// 每轮轮询开始前重读防抖窗口与并发上限（opsAnalyzeDebounceMin / opsAnalyzeConcurrency），
+    /// 页面编辑保存后即时生效、无需重启；信号量重建发生在轮次间隙（上一轮 join_all 已归还全部许可）
+    async fn refresh_runtime_config(&self) {
+        let debounce = self
+            .read_i64_config(
+                "opsAnalyzeDebounceMin",
+                1,
+                10080,
+                self.debounce_minutes.load(Ordering::Relaxed),
+            )
+            .await;
+        self.debounce_minutes.store(debounce, Ordering::Relaxed);
+        let current = self.semaphore.lock().unwrap().0 as i64;
+        let max_concurrent = self
+            .read_i64_config("opsAnalyzeConcurrency", 1, 50, current)
+            .await
+            .max(1) as usize;
+        let mut guard = self.semaphore.lock().unwrap();
+        if guard.0 != max_concurrent {
+            *guard = (max_concurrent, Arc::new(Semaphore::new(max_concurrent)));
+        }
+    }
+
+    async fn read_i64_config(&self, key: &str, min: i64, max: i64, default: i64) -> i64 {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&v| (min..=max).contains(&v))
+            .unwrap_or(default)
+    }
+
     /// 扫描 analyze_status='pending' 的告警（按触发时间正序），先逐条防抖
     /// （同服务器同指标 30 分钟内已有排查记录 → skipped），再按服务器分组：
     /// 同一台服务器的多条告警**合并为一个分析处理 quest** 排查（整份结论回写组内每条告警）；
     /// 不同服务器组并发下发，由并发信号量（opsAnalyzeConcurrency）限流并发组数，
     /// 全部结束后下一轮才顺延
     async fn poll_pending(self: &Arc<Self>) {
+        self.refresh_runtime_config().await;
         let alerts = match self.ops_alert_mapper.select_pending().await {
             Ok(list) => list,
             Err(e) => {
@@ -225,7 +264,7 @@ impl OpsAlertAnalyzer {
             let keyword = extract_keyword(&alert.message).to_string();
             let recent = self
                 .ops_alert_mapper
-                .count_recent_by_message(&alert.server_id, &keyword, self.debounce_minutes)
+                .count_recent_by_message(&alert.server_id, &keyword, self.debounce_minutes.load(Ordering::Relaxed))
                 .await
                 .unwrap_or(0);
             if debounce_should_skip(recent) {
@@ -280,7 +319,8 @@ impl OpsAlertAnalyzer {
         }
 
         let analyzer = self.clone();
-        let permit = analyzer.semaphore.clone().acquire_owned().await;
+        let semaphore = analyzer.semaphore.lock().unwrap().1.clone();
+        let permit = semaphore.acquire_owned().await;
         let permit = match permit {
             Ok(p) => p,
             Err(_) => return,
@@ -1406,7 +1446,6 @@ mod tests {
             status: "warning".to_string(),
             last_connected_at: None,
             group_id: String::new(),
-            env: "prod".to_string(),
             create_time: None,
             update_time: None,
         }

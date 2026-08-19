@@ -29,6 +29,8 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     const rules = ref<ScanRuleVo[]>([])
     const rulesLoading = ref(false)
     const ruleCategory = ref<ScanCategory | null>(null)
+    /** 规则数据源筛选：null=全部，true=数据库规则，false=服务器规则 */
+    const ruleDatabase = ref<boolean | null>(null)
     /** 规则关键词（匹配规则名称 / 描述） */
     const ruleKeyword = ref('')
 
@@ -36,6 +38,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         const kw = ruleKeyword.value.trim().toLowerCase()
         return rules.value.filter((r) => {
             if (ruleCategory.value && r.category !== ruleCategory.value) return false
+            if (ruleDatabase.value !== null && r.database !== ruleDatabase.value) return false
             if (kw && !r.title.toLowerCase().includes(kw) && !r.description.toLowerCase().includes(kw))
                 return false
             return true
@@ -200,6 +203,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         rules,
         rulesLoading,
         ruleCategory,
+        ruleDatabase,
         ruleKeyword,
         filteredRules,
         loadRules,

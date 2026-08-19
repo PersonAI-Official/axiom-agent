@@ -554,7 +554,7 @@ pub async fn build_chat_agent_only(
         ops_exec_handler: Some(data.ops_handlers.exec_handler()),
         ops_file_handler: Some(data.ops_handlers.file_handler()),
         ops_backup_handler: Some(data.ops_handlers.backup_handler()),
-        // 数据源 handler（database 分类工具，13-数据库安全管理设计 §10）
+        // 数据源 handler（database 分类工具，04-运维智能体设计 §5.2.5b）
         ops_datasource_handler: Some(data.ops_handlers.datasource_handler()),
         permission_map: permissions_map,
         tool_permissions,

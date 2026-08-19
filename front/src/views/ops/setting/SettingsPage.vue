@@ -14,7 +14,6 @@ import { useSettingsForm } from './useSettingsForm'
 import ChannelSettingsPanel from './ChannelSettingsPanel.vue'
 import SecretKeySettingsPanel from './SecretKeySettingsPanel.vue'
 import ToolPermissionPanel from './ToolPermissionPanel.vue'
-import DbSettingsPanel from './DbSettingsPanel.vue'
 
 const emit = defineEmits<{
     (e: 'close'): void
@@ -287,13 +286,6 @@ const close = () => {
                 </div>
                 <div
                     class="sidebar-item"
-                    :class="{ active: activeTab === 'db' }"
-                    @click="activeTab = 'db'"
-                >
-                    数据库安全
-                </div>
-                <div
-                    class="sidebar-item"
                     :class="{ active: activeTab === 'notify' }"
                     @click="activeTab = 'notify'"
                 >
@@ -365,14 +357,9 @@ const close = () => {
                     <div v-show="activeTab === 'ops'">
                         <OpsSettingsPanel
                             :form="settingsForm"
-                            @update:form="applySettingsFormPatch"
-                        />
-                    </div>
-
-                    <div v-show="activeTab === 'db'">
-                        <DbSettingsPanel
                             :visible="visible"
-                            :active="activeTab === 'db'"
+                            :active="activeTab === 'ops'"
+                            @update:form="applySettingsFormPatch"
                         />
                     </div>
 

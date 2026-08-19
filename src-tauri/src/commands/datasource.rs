@@ -1,4 +1,4 @@
-//! 数据库数据源管理 Tauri 命令组（13-数据库安全管理设计 §4.4）
+//! 数据库数据源管理 Tauri 命令组（05-Tauri命令与前端对接 §6.24b）
 //!
 //! - 资产 CRUD + 连接测试：`datasource_list/add/update/delete/test_connection`
 //! - SQL 执行：`datasource_exec_sql`（风险判定 → 确认流 → 截断 → 审计，§7）+
@@ -57,7 +57,6 @@ pub struct AddDatasourceReq {
     pub driver_params: Option<String>,
     pub tags: Option<Vec<String>>,
     pub location: Option<String>,
-    pub env: Option<String>,
     pub group_id: Option<String>,
 }
 
@@ -78,7 +77,6 @@ pub struct UpdateDatasourceReq {
     pub driver_params: Option<String>,
     pub tags: Option<Vec<String>>,
     pub location: Option<String>,
-    pub env: Option<String>,
     pub group_id: Option<String>,
 }
 
@@ -467,6 +465,41 @@ pub async fn datasource_list(
     Ok(Res::ok(list))
 }
 
+/// 数据源导出条目（含明文凭据）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDatasourceExportVo {
+    #[serde(flatten)]
+    pub po: OpsDatasourcePo,
+    /// 解密后的明文凭据（解密失败或无凭据时为空字符串）
+    pub credential: String,
+}
+
+/// 导出数据源资产（含凭据明文），仅供前端导出 JSON 使用。
+/// 与 datasource_list 不同：刻意不做凭据脱敏，调用方需自行处理安全边界。
+/// 单条解密失败不中断整个导出，该条 credential 置为空字符串。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn datasource_export(
+    state: State<'_, AppState>,
+) -> Result<Res<Vec<OpsDatasourceExportVo>>, AppError> {
+    let list = state
+        .ops_datasource_mapper
+        .select_list(&OpsDatasourceFilter::default())
+        .await?;
+    let items = list
+        .into_iter()
+        .map(|mut po| {
+            let credential = match po.credential_encrypted.take() {
+                Some(encrypted) => credential_crypto::decrypt(&state.data_dir, &encrypted)
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            OpsDatasourceExportVo { po, credential }
+        })
+        .collect();
+    Ok(Res::ok(items))
+}
+
 /// 新增数据源（凭证加密入库，后台自动连接测试回写 status，接入后立即触发一次采集）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn datasource_add(
@@ -515,7 +548,6 @@ pub async fn datasource_add(
         status: "offline".to_string(),
         last_connected_at: None,
         group_id: req.group_id.unwrap_or_default(),
-        env: req.env.unwrap_or_else(|| "unknown".to_string()),
         create_time: Some(now.clone()),
         update_time: Some(now),
     };
@@ -621,9 +653,6 @@ pub async fn datasource_update(
     }
     if let Some(location) = req.location {
         po.location = location;
-    }
-    if let Some(env) = req.env {
-        po.env = env;
     }
     if let Some(group_id) = req.group_id {
         po.group_id = group_id;

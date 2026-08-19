@@ -63,11 +63,11 @@ const mainMenuItems = [
     { key: 'servers', label: '服务器管理', icon: Server },
     { key: 'datasources', label: '数据源管理', icon: Database },
     { key: 'schedule', label: '自动化', icon: CalendarClock },
-    { key: 'skillTools', label: '技能与工具', icon: Sparkles },
 ]
 
 // 更多菜单项
 const moreMenuItems = [
+    { key: 'skillTools', label: '技能与工具', icon: Sparkles },
     { key: 'scan', label: '危险扫描', icon: ScanSearch },
     { key: 'backup', label: '文件备份', icon: Archive },
     { key: 'audit', label: '审计日志', icon: ScrollText },
@@ -76,6 +76,10 @@ const moreMenuItems = [
     { key: 'reports', label: '报表中心', icon: BarChart3 },
     { key: 'graph', label: '图谱记忆', icon: Network },
 ]
+
+const isMoreMenuActive = computed(() =>
+    moreMenuItems.some((item) => item.key === opsNav.activePage)
+)
 
 async function refreshGateway() {
     try {
@@ -185,7 +189,11 @@ onUnmounted(() => {
           <span>{{ item.label }}</span>
         </button>
         <div class="more-menu-wrap">
-          <button class="menu-item" @click.stop="showMoreMenu = !showMoreMenu">
+          <button
+            class="menu-item"
+            :class="{ 'menu-item--active': isMoreMenuActive }"
+            @click.stop="showMoreMenu = !showMoreMenu"
+          >
             <Menu :size="15" :stroke-width="1.75" />
             <span>更多菜单</span>
           </button>
@@ -195,6 +203,7 @@ onUnmounted(() => {
                 v-for="item in moreMenuItems"
                 :key="item.key"
                 class="dropdown-item"
+                :class="{ 'dropdown-item--active': opsNav.activePage === item.key }"
                 @click="handleMenuSelect(item.key)"
               >
                 <component :is="item.icon" :size="15" :stroke-width="1.75" />
@@ -679,6 +688,11 @@ onUnmounted(() => {
   &:hover {
     background: var(--app-bg-hover);
     color: var(--app-text);
+  }
+
+  &--active {
+    background: rgba(var(--app-accent-rgb), 0.1);
+    color: var(--app-accent);
   }
 }
 

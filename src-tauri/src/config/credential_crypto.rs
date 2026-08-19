@@ -1,10 +1,12 @@
-//! 数据源凭证加密（AES-256-GCM）
+//! 凭证加密（AES-256-GCM）
 //!
-//! 设计见 `docs/服务器运维智能体设计文档/13-数据库安全管理设计.md` §6：
+//! 用于数据源凭证与服务器 SSH 凭证的统一加密存储。
+//!
+//! 设计见 `docs/服务器运维智能体设计文档/03-后端模块设计.md` §4.12：
 //! - 主密钥（Master Key）：32 字节随机密钥，首次使用时生成，写入 `{data_dir}/secret.key`，
 //!   **不落数据库**；文件权限尽量收紧（Unix `chmod 0600`；Windows 上 `chmod` 无效，
 //!   需 ACL 收紧，TODO 可接 Windows ACL / Credential Manager，见 §6.2 可选增强）。
-//! - 凭证密文：`ops_datasource.credential_encrypted` = `AES-256-GCM(明文)`。
+//! - 凭证密文格式：`v1:<nonce_b64>:<ciphertext_b64>`，写入 `credential_encrypted` / `credential` 字段。
 //! - 密钥派生：文档建议 `HKDF(master_key, salt="axiom-credential-v1")`；当前未引入 hkdf
 //!   依赖，**直接以主密钥作为 AES-256 密钥**（主密钥本身仅用于凭证加解密单一用途，
 //!   与文档「避免与其它用途混用」的意图等价）；后续引入 hkdf 时需同步 bump 密文版本号。
@@ -112,6 +114,25 @@ pub fn decrypt(data_dir: &Path, stored: &str) -> Result<String, String> {
         .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_slice())
         .map_err(|_| "凭证解密失败（密钥不匹配或密文损坏）".to_string())?;
     String::from_utf8(plaintext).map_err(|e| format!("凭证明文非 UTF-8: {e}"))
+}
+
+/// 服务器凭证专用：加密后写入 `ops_server.credential`。
+///
+/// 与数据源凭证共用同一主密钥；密文以 `v1:` 前缀标识，便于与旧版明文数据区分。
+pub fn encrypt_server_credential(data_dir: &Path, plaintext: &str) -> Result<String, String> {
+    encrypt(data_dir, plaintext)
+}
+
+/// 服务器凭证专用：读取 `ops_server.credential` 并解密。
+///
+/// 向后兼容：若值不以 `v1:` 开头，视为旧版明文直接返回（建议迁移后删除此分支）。
+pub fn decrypt_server_credential(data_dir: &Path, stored: &str) -> Result<String, String> {
+    if stored.starts_with(&format!("{VERSION}:")) {
+        decrypt(data_dir, stored)
+    } else {
+        // 旧版明文凭证：原样返回，由上层决定是否迁移为密文
+        Ok(stored.to_string())
+    }
 }
 
 /// 读取主密钥（每次加解密现读，避免在内存中长期持有副本）

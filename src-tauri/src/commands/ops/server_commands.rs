@@ -1,6 +1,7 @@
 use super::*;
 use tauri::State;
 
+use crate::config::credential_crypto;
 use crate::config::ops_metric_collector::OpsRefreshResult;
 use crate::config::ssh_connection_pool::TestConnectionResult;
 use crate::config::AppState;
@@ -17,7 +18,7 @@ pub async fn ops_server_list(
         }
         _ => state.ops_server_mapper.select_all().await?,
     };
-    // 凭证直存 ops_server.credential，返回前统一脱敏置空
+    // 凭证加密存储于 ops_server.credential，返回前统一脱敏置空
     for po in servers.iter_mut() {
         po.credential = None;
     }
@@ -26,11 +27,20 @@ pub async fn ops_server_list(
 
 /// 导出服务器资产（含 SSH 凭证明文），仅供前端导出 JSON 使用。
 /// 与 ops_server_list 不同：刻意不做凭证脱敏，调用方需自行处理安全边界。
+/// 凭证在导出前统一解密为明文，供备份/迁移使用。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_server_export(
     state: State<'_, AppState>,
 ) -> Result<Res<Vec<crab_storage::OpsServerPo>>, AppError> {
-    let servers = state.ops_server_mapper.select_all().await?;
+    let mut servers = state.ops_server_mapper.select_all().await?;
+    for po in servers.iter_mut() {
+        if let Some(encrypted) = po.credential.take() {
+            po.credential = Some(
+                credential_crypto::decrypt_server_credential(&state.data_dir, &encrypted)
+                    .map_err(AppError::Internal)?,
+            );
+        }
+    }
     Ok(Res::ok(servers))
 }
 
@@ -43,8 +53,14 @@ async fn insert_server(
 ) -> Result<String, AppError> {
     let server_id = uuid::Uuid::new_v4().to_string();
 
-    // 凭证直存 ops_server.credential（单机桌面应用，与原密钥表明文等价）
+    // 凭证加密后入库（与数据源凭证共用 AES-256-GCM + secret.key 主密钥）
     // 主机名选填：为空时保留空串，连接测试成功后由命令探测结果回填
+    let credential_encrypted = if req.credential.is_empty() {
+        None
+    } else {
+        Some(credential_crypto::encrypt_server_credential(&state.data_dir, &req.credential)
+            .map_err(AppError::Internal)?)
+    };
     let po = crab_storage::OpsServerPo {
         id: server_id.clone(),
         name: req.name.trim().to_string(),
@@ -52,7 +68,7 @@ async fn insert_server(
         port: req.port.unwrap_or(22),
         username: req.username,
         auth_type: helpers::normalize_auth_type(&req.auth_type),
-        credential: Some(req.credential),
+        credential: credential_encrypted,
         distro: String::new(),
         tags: req.tags.unwrap_or_default().join(","),
         location: req.location.unwrap_or_default(),
@@ -155,10 +171,13 @@ pub async fn ops_server_update(
         po.location = location;
     }
 
-    // 凭证变更：非空时直写 ops_server.credential；空字符串表示不变更
+    // 凭证变更：非空时加密替换；空字符串/未传表示保留原密文
     if let Some(credential) = req.credential {
         if !credential.is_empty() {
-            po.credential = Some(credential);
+            po.credential = Some(
+                credential_crypto::encrypt_server_credential(&state.data_dir, &credential)
+                    .map_err(AppError::Internal)?,
+            );
         }
     }
 

@@ -3,7 +3,7 @@
 //! 对应设计文档: `docs/2026-07-29-服务器运维模式实施方案.md` §4.4 / §4.5 / §4.6 / §5.2
 //!
 //! 实现 crab-chatagent `handler::ops` 的六个 trait：
-//! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证直存 ops_server.credential + 审计）
+//! - [`TauriOpsServerHandler`]    服务器资产（直读 mapper + 凭证加密存 ops_server.credential + 审计）
 //! - [`TauriOpsMonitorHandler`]   监控告警（查询只读；reportAlert 落库告警并触发联动排查）
 //! - [`TauriOpsExecHandler`]      远程执行（风险分级 → 人工确认 → SSH 执行 → 审计）
 //! - [`TauriOpsFileHandler`]      远程文件（写/删前自动备份 → 确认流 → SSH → 审计）
@@ -151,7 +151,7 @@ pub struct OpsAuditEntry {
 
 // ─── 共享依赖 ────────────────────────────────────────────────
 
-/// 数据库工具链共享依赖（13-数据库安全管理设计 §10.4）
+/// 数据库工具链共享依赖（04-运维智能体设计 §5.2.5b）
 ///
 /// 由 app_state 在数据源相关组件构建完成后经 `set_datasource_deps` 晚绑定注入
 /// （仿 `set_scan_engine`：OpsSharedDeps 构造早于 datasource_pool 等组件）。

@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
+import type datasourceApi from '@/api/moudels/datasource'
 import type { GroupTreeNode } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
 import {
@@ -19,6 +20,8 @@ import {
     Pencil,
     SquareTerminal,
     Activity,
+    Download,
+    Upload,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
@@ -26,7 +29,9 @@ import ResourceBar from '../components/ResourceBar.vue'
 import StatCard from '../components/StatCard.vue'
 import DatasourceDetailDrawer from '../components/DatasourceDetailDrawer.vue'
 import DatasourceAddDialog from '../components/DatasourceAddDialog.vue'
+import DatasourceImportDialog from '../components/DatasourceImportDialog.vue'
 import SqlConsoleDialog from '../components/SqlConsoleDialog.vue'
+import { downloadTextFile } from '@/utils/download'
 import {
     useOpsDatasourcesStore,
     type AddDatasourceInput,
@@ -35,7 +40,7 @@ import {
     type EditDatasourceInput,
 } from '../stores/datasources'
 
-const $api = apiList as { ops: typeof opsApi }
+const $api = apiList as { ops: typeof opsApi; datasource: typeof datasourceApi }
 const opsNav = useOpsNavStore()
 const store = useOpsDatasourcesStore()
 
@@ -170,6 +175,49 @@ async function collectNow() {
     }
 }
 
+// ─── 导入 / 导出 JSON ─────────────────────────────────
+const importModalOpen = ref(false)
+
+/** 导出数据源配置为 JSON（含明文凭据，可补全/直接重新导入；导出文件需妥善保管） */
+async function exportDatasources() {
+    try {
+        const list = await $api.datasource.export()
+        const payload = list.map((d) => ({
+            name: d.name,
+            dbType: d.dbType,
+            host: d.host,
+            port: d.port,
+            database: d.database,
+            username: d.username,
+            authType: d.authType,
+            credential: d.credential,
+            sslMode: d.sslMode,
+            driverParams: d.driverParams,
+            tags: d.tags ? d.tags.split(',').filter(Boolean) : [],
+            location: d.location,
+        }))
+        const fileName = `datasources-${new Date().toISOString().slice(0, 10)}.json`
+        downloadTextFile(fileName, JSON.stringify(payload, null, 2), 'application/json')
+        ElMessage.success(`已导出 ${payload.length} 个数据源配置（含明文凭据，请妥善保管导出文件）`)
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
+
+async function submitImport(items: AddDatasourceInput[]) {
+    try {
+        const count = await store.importMany(items)
+        importModalOpen.value = false
+        if (count > 0) {
+            ElMessage.success(`成功导入 ${count} 个数据源，正在后台连接测试`)
+        } else {
+            ElMessage.warning('没有可导入的记录')
+        }
+    } catch {
+        /* 导入失败保持弹窗，invokeCommand 已统一弹错 */
+    }
+}
+
 async function testConnection(d: Datasource) {
     menuId.value = null
     try {
@@ -242,6 +290,14 @@ function addrText(d: Datasource): string {
         <button class="ops-btn-ghost header-btn" @click="collectNow">
           <Activity :size="14" />
           立即采集
+        </button>
+        <button class="ops-btn-ghost header-btn" @click="exportDatasources">
+          <Download :size="14" />
+          导出 JSON
+        </button>
+        <button class="ops-btn-ghost header-btn" @click="importModalOpen = true">
+          <Upload :size="14" />
+          导入 JSON
         </button>
         <button class="ops-btn-primary header-btn" @click="editTarget = null; modalOpen = true">
           <Plus :size="14" />
@@ -445,6 +501,9 @@ function addrText(d: Datasource): string {
       @submit="submitAdd"
       @submit-edit="submitEdit"
     />
+
+    <!-- 批量导入弹窗 -->
+    <DatasourceImportDialog v-model="importModalOpen" @import="submitImport" />
 
     <!-- SQL 控制台 -->
     <SqlConsoleDialog v-model="consoleOpen" :datasource="consoleDatasource" />

@@ -82,8 +82,8 @@ function statusLabel(status: string): string {
             <div class="detail-value">{{ datasource.sslMode }}</div>
           </div>
           <div>
-            <div class="detail-label">环境 / 位置</div>
-            <div class="detail-value">{{ datasource.env }}{{ datasource.location ? ` · ${datasource.location}` : '' }}</div>
+            <div class="detail-label">位置</div>
+            <div class="detail-value">{{ datasource.location || '-' }}</div>
           </div>
         </div>
       </div>

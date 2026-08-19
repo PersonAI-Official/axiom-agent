@@ -130,6 +130,38 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
             // Redis 由 db_redis_protected_mode 的 bind 探测覆盖
             DbType::Sqlite | DbType::Mssql | DbType::Redis => vec![],
         },
+        "db_sec_large_table" => match db_type {
+            // 单表行数 ≥ 1000 万（information_schema 统计为估计值，量级判定足够）
+            DbType::Mysql | DbType::Mariadb => vec![probe(
+                "main",
+                "SELECT table_schema, table_name, table_rows \
+                 FROM information_schema.tables \
+                 WHERE table_type = 'BASE TABLE' \
+                 AND table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') \
+                 AND table_rows >= 10000000 \
+                 ORDER BY table_rows DESC",
+            )],
+            DbType::Postgresql => vec![probe(
+                "main",
+                "SELECT schemaname, relname, n_live_tup \
+                 FROM pg_stat_user_tables \
+                 WHERE n_live_tup >= 10000000 \
+                 ORDER BY n_live_tup DESC",
+            )],
+            DbType::Mssql => vec![probe(
+                "main",
+                "SELECT s.name AS schema_name, t.name AS table_name, SUM(p.rows) AS row_count \
+                 FROM sys.tables t \
+                 JOIN sys.schemas s ON t.schema_id = s.schema_id \
+                 JOIN sys.dm_db_partition_stats p ON t.object_id = p.object_id \
+                 WHERE p.index_id IN (0, 1) \
+                 GROUP BY s.name, t.name \
+                 HAVING SUM(p.rows) >= 10000000 \
+                 ORDER BY row_count DESC",
+            )],
+            // SQLite 无全库表行数统计入口（逐表 COUNT(*) 非单条只读查询可做）；Redis 非关系型
+            DbType::Sqlite | DbType::Redis => vec![],
+        },
         "db_redis_no_auth" => match db_type {
             DbType::Redis => vec![
                 redis_probe("requirepass", "CONFIG", &["GET", "requirepass"]),
@@ -381,7 +413,7 @@ mod tests {
 
     #[test]
     fn test_probes_for_coverage() {
-        // 七条规则的库类型覆盖
+        // 八条规则的库类型覆盖
         assert_eq!(probes_for("db_sec_empty_pw", DbType::Mysql).len(), 1);
         assert_eq!(probes_for("db_sec_empty_pw", DbType::Sqlite).len(), 0);
         assert_eq!(
@@ -390,6 +422,10 @@ mod tests {
         );
         assert_eq!(probes_for("db_sec_priv_wide", DbType::Mssql).len(), 1);
         assert_eq!(probes_for("db_sec_listen_addr", DbType::Redis).len(), 0);
+        assert_eq!(probes_for("db_sec_large_table", DbType::Mysql).len(), 1);
+        assert_eq!(probes_for("db_sec_large_table", DbType::Mssql).len(), 1);
+        assert_eq!(probes_for("db_sec_large_table", DbType::Sqlite).len(), 0);
+        assert_eq!(probes_for("db_sec_large_table", DbType::Redis).len(), 0);
         assert_eq!(probes_for("db_redis_no_auth", DbType::Redis).len(), 2);
         assert_eq!(
             probes_for("db_redis_protected_mode", DbType::Redis).len(),
@@ -404,6 +440,7 @@ mod tests {
             "db_sec_root_remote",
             "db_sec_priv_wide",
             "db_sec_listen_addr",
+            "db_sec_large_table",
         ] {
             for db_type in [
                 DbType::Mysql,

@@ -1,4 +1,4 @@
-//! SQL 执行记录 Mapper（13-数据库安全管理设计 §3.2）
+//! SQL 执行记录 Mapper（02-数据库设计 §3.4.19）
 //!
 //! 独立成表而非塞进 `ops_audit_log`：SQL 有库名、SQL 类型、影响行数等专属字段。
 //! 保留策略：默认近 `opsDbSqlExecRecordRetentionDays`（90）天，由聚合器周期清理。

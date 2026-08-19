@@ -199,7 +199,7 @@ impl VirusFingerprints {
     }
 }
 
-static BUILTIN_RULES: [ScanRule; 157] = [
+static BUILTIN_RULES: [ScanRule; 158] = [
     // ─── security ────────────────────────────────────────────
     ScanRule {
         id: "sec_empty_password",
@@ -1757,6 +1757,16 @@ static BUILTIN_RULES: [ScanRule; 157] = [
         probe: RuleProbe::Sql,
     },
     ScanRule {
+        id: "db_sec_large_table",
+        category: "security",
+        level: "warning",
+        title: "存在单表数据量过大的表",
+        desc: "单表行数超过 1000 万后，DDL/备份/大查询的锁表与回放风险显著上升，应及时归档或分区。",
+        command: "检查单表行数（阈值 1000 万）：MySQL/MariaDB information_schema.tables、PostgreSQL pg_stat_user_tables.n_live_tup、MSSQL sys.dm_db_partition_stats（SQLite 无全局表统计入口、Redis 非关系型，均跳过）。",
+        heavy: false,
+        probe: RuleProbe::Sql,
+    },
+    ScanRule {
         id: "db_redis_no_auth",
         category: "security",
         level: "critical",
@@ -1795,7 +1805,7 @@ mod tests {
     #[test]
     fn test_builtin_rules_basic() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 157);
+        assert_eq!(rules.len(), 158);
         // id 唯一且只含安全字符（供 @@RULE_<id>@@ 标记拼接）
         let mut ids: Vec<&str> = rules.iter().map(|r| r.id).collect();
         ids.sort_unstable();
@@ -1821,7 +1831,7 @@ mod tests {
         // §8.1 改造点 4：数据库巡检规则统一 db_ 前缀、probe=Sql、category='security'、heavy=false
         let rules = builtin_rules();
         let db_rules: Vec<_> = rules.iter().filter(|r| r.probe == RuleProbe::Sql).collect();
-        assert_eq!(db_rules.len(), 7);
+        assert_eq!(db_rules.len(), 8);
         for rule in &db_rules {
             assert!(
                 rule.id.starts_with("db_"),
@@ -1837,7 +1847,7 @@ mod tests {
             .iter()
             .filter(|r| !r.id.starts_with("db_"))
             .all(|r| r.probe == RuleProbe::Shell));
-        // 七条规则清单固定
+        // 八条规则清单固定
         let mut ids: Vec<&str> = db_rules.iter().map(|r| r.id).collect();
         ids.sort_unstable();
         assert_eq!(
@@ -1847,6 +1857,7 @@ mod tests {
                 "db_redis_no_auth",
                 "db_redis_protected_mode",
                 "db_sec_empty_pw",
+                "db_sec_large_table",
                 "db_sec_listen_addr",
                 "db_sec_priv_wide",
                 "db_sec_root_remote",
