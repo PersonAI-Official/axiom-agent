@@ -324,8 +324,12 @@ pub async fn ops_report_export_excel(
         // Option 指标写数值，None（周期内未采集）写 "-"，与 SLA 表 MTTR 列一致
         let write_opt = |row: u32, col: u16, v: &serde_json::Value| -> Result<(), AppError> {
             match v.as_f64() {
-                Some(n) => db_sheet.write_number(row, col, n)?,
-                None => db_sheet.write_string(row, col, "-")?,
+                Some(n) => {
+                    db_sheet.write_number(row, col, n)?;
+                }
+                None => {
+                    db_sheet.write_string(row, col, "-")?;
+                }
             }
             Ok(())
         };

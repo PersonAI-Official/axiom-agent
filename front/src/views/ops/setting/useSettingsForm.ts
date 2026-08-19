@@ -121,6 +121,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertAutoFixScope: DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
         opsDbAutoHandle: false,
         opsDbAutoFixScope: DEFAULT_OPS_DB_AUTO_FIX_SCOPE,
+        opsDbReadOnlyEnabled: true,
         opsCollectIntervalSec: 60,
         opsMetricRetentionHours: 24,
         opsPredictionRetentionDays: 90,
