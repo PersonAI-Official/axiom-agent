@@ -291,6 +291,66 @@ pub async fn ops_report_export_excel(
         }
     }
 
+    // Sheet5: 数据库指标（日报/周报/月报的 databaseMetrics 区块；告警分析报告无此区块）
+    let db_sheet = workbook.add_worksheet();
+    db_sheet.set_name("数据库指标")?;
+    let db_headers = [
+        "数据源",
+        "类型",
+        "库名",
+        "状态",
+        "平均QPS",
+        "峰值QPS",
+        "平均TPS",
+        "峰值TPS",
+        "慢查询峰值",
+        "连接使用率均值%",
+        "连接使用率峰值%",
+        "缓冲池命中率%",
+        "主从延迟峰值s",
+        "死锁峰值",
+        "回滚率峰值%",
+        "数据大小MB",
+        "告警数",
+    ];
+    for (col, h) in db_headers.iter().enumerate() {
+        db_sheet.write_string_with_format(0, col as u16, *h, &bold)?;
+    }
+    if let Some(arr) = data
+        .get("databaseMetrics")
+        .and_then(|v| v.get("datasources"))
+        .and_then(|v| v.as_array())
+    {
+        // Option 指标写数值，None（周期内未采集）写 "-"，与 SLA 表 MTTR 列一致
+        let write_opt = |row: u32, col: u16, v: &serde_json::Value| -> Result<(), AppError> {
+            match v.as_f64() {
+                Some(n) => db_sheet.write_number(row, col, n)?,
+                None => db_sheet.write_string(row, col, "-")?,
+            }
+            Ok(())
+        };
+        for (i, item) in arr.iter().enumerate() {
+            let r = (i + 1) as u32;
+            db_sheet.write_string(r, 0, item["name"].as_str().unwrap_or(""))?;
+            db_sheet.write_string(r, 1, item["dbType"].as_str().unwrap_or(""))?;
+            db_sheet.write_string(r, 2, item["database"].as_str().unwrap_or(""))?;
+            db_sheet.write_string(r, 3, item["status"].as_str().unwrap_or(""))?;
+            write_opt(r, 4, &item["avgQps"])?;
+            write_opt(r, 5, &item["maxQps"])?;
+            write_opt(r, 6, &item["avgTps"])?;
+            write_opt(r, 7, &item["maxTps"])?;
+            write_opt(r, 8, &item["slowQueriesMax"])?;
+            write_opt(r, 9, &item["connUsedPctAvg"])?;
+            write_opt(r, 10, &item["connUsedPctMax"])?;
+            write_opt(r, 11, &item["bufferPoolHitRatioAvg"])?;
+            write_opt(r, 12, &item["replLagSecMax"])?;
+            write_opt(r, 13, &item["deadlocksMax"])?;
+            write_opt(r, 14, &item["rollbackRateMax"])?;
+            write_opt(r, 15, &item["dataSizeMb"])?;
+            db_sheet.write_number(r, 16, item["alertCount"].as_f64().unwrap_or(0.0))?;
+        }
+    }
+
     // 写入文件
     let export_dir = state.data_dir.join("exports");
     let _ = std::fs::create_dir_all(&export_dir);

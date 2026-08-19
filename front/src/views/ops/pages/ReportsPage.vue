@@ -17,6 +17,7 @@ import {
     HeartPulse,
     Calendar,
     BellRing,
+    Database,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
@@ -180,6 +181,14 @@ const trendMax = computed(() => Math.max(1, ...alertTrendArr.value.map((x) => x.
 const slaSorted = computed(() =>
     [...(data.value?.sla ?? [])].sort((a, b) => a.availability - b.availability)
 )
+
+/** 数据库指标区块（日报/周报/月报；旧报表无此字段则不展示） */
+const dbMetrics = computed(() => data.value?.databaseMetrics ?? null)
+
+/** 可空指标格式化：null（周期内未采集）→ '-'，数值保留原样（后端已两位小数） */
+function fmtMetric(v: number | null | undefined): string {
+    return v == null ? '-' : String(v)
+}
 
 /* ---------- 告警分析报告：原始告警内容 ---------- */
 /** 告警级别元数据 */
@@ -451,6 +460,71 @@ function fmtCreatedAt(v?: string): string {
                   </tr>
                 </tbody>
               </table>
+            </section>
+
+            <!-- 数据库指标 -->
+            <section v-if="dbMetrics" class="detail-section">
+              <div class="ops-mono-tag detail-section-label">
+                <Database :size="13" />
+                数据库指标
+              </div>
+              <div class="overview-grid">
+                <div class="ops-card overview-item">
+                  <div class="ops-mono-tag overview-label">数据源总数</div>
+                  <div class="ops-mono overview-value">{{ dbMetrics.datasourceTotal }}</div>
+                </div>
+                <div class="ops-card overview-item">
+                  <div class="ops-mono-tag overview-label">在线数</div>
+                  <div class="ops-mono overview-value ops-tone-ok">{{ dbMetrics.onlineCount }}</div>
+                </div>
+                <div class="ops-card overview-item">
+                  <div class="ops-mono-tag overview-label">数据库告警</div>
+                  <div class="ops-mono overview-value ops-tone-warn">{{ dbMetrics.alertTotal }}</div>
+                </div>
+              </div>
+              <div v-if="dbMetrics.datasources.length" class="db-table-wrap">
+                <table class="report-table">
+                  <thead>
+                    <tr>
+                      <th class="ops-mono-tag">数据源</th>
+                      <th class="ops-mono-tag">类型 / 库</th>
+                      <th class="ops-mono-tag">状态</th>
+                      <th class="ops-mono-tag">平均QPS</th>
+                      <th class="ops-mono-tag">峰值QPS</th>
+                      <th class="ops-mono-tag">慢查询峰值</th>
+                      <th class="ops-mono-tag">连接使用率峰值%</th>
+                      <th class="ops-mono-tag">缓冲池命中率%</th>
+                      <th class="ops-mono-tag">主从延迟峰值s</th>
+                      <th class="ops-mono-tag">死锁峰值</th>
+                      <th class="ops-mono-tag">数据大小MB</th>
+                      <th class="ops-mono-tag">告警数</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="d in dbMetrics.datasources" :key="d.datasourceId">
+                      <td class="ops-mono">{{ d.name }}</td>
+                      <td class="ops-mono cell-muted">
+                        {{ [d.dbType, d.database].filter(Boolean).join(' / ') || '-' }}
+                      </td>
+                      <td>
+                        <span :class="d.status === 'online' ? 'ops-tone-ok' : 'ops-tone-warn'" class="ops-mono">
+                          {{ d.status === 'online' ? '在线' : '离线' }}
+                        </span>
+                      </td>
+                      <td class="ops-mono cell-muted">{{ fmtMetric(d.avgQps) }}</td>
+                      <td class="ops-mono cell-muted">{{ fmtMetric(d.maxQps) }}</td>
+                      <td class="ops-mono cell-muted">{{ fmtMetric(d.slowQueriesMax) }}</td>
+                      <td class="ops-mono cell-muted">{{ fmtMetric(d.connUsedPctMax) }}</td>
+                      <td class="ops-mono cell-muted">{{ fmtMetric(d.bufferPoolHitRatioAvg) }}</td>
+                      <td class="ops-mono cell-muted">{{ fmtMetric(d.replLagSecMax) }}</td>
+                      <td class="ops-mono cell-muted">{{ fmtMetric(d.deadlocksMax) }}</td>
+                      <td class="ops-mono cell-muted">{{ fmtMetric(d.dataSizeMb) }}</td>
+                      <td class="ops-mono" :class="d.alertCount > 0 ? 'ops-tone-warn' : 'cell-muted'">{{ d.alertCount }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div v-else class="ops-mono-tag ops-text-faint heat-empty">暂无数据源</div>
             </section>
 
             <!-- 操作热度 -->
@@ -867,11 +941,18 @@ function fmtCreatedAt(v?: string): string {
   font-size: 9px;
 }
 
+.db-table-wrap {
+  overflow-x: auto;
+}
+
+.db-table-wrap .report-table {
+  min-width: 900px;
+}
+
 .report-table {
   width: 100%;
   font-size: 13px;
   border-collapse: collapse;
-
   th {
     border-bottom: 1px solid var(--app-line-dark);
     padding: 10px 12px;

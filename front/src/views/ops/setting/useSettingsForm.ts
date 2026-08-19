@@ -65,6 +65,7 @@ export type SettingsForm = {
     opsAlertAutoFixScope: string
     opsDbAutoHandle: boolean
     opsDbAutoFixScope: string
+    opsDbReadOnlyEnabled: boolean
     opsCollectIntervalSec: number
     opsMetricRetentionHours: number
     opsPredictionRetentionDays: number

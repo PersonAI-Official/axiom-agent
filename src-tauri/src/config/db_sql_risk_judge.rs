@@ -12,8 +12,10 @@
 //! 词法层面跳过引号字符串与注释，避免把字符串内容误判为危险关键字。
 //!
 //! 「是否需确认」判定结合两个 system_config 键（§3.5）：
-//! - `opsDbConfirmLevel`：确认等级阈值（auto/safe/low/medium/high/critical）
-//! - `opsDbReadOnlyEnabled`：只读模式，开启后非 select 一律需确认
+//! - `opsDbConfirmLevel`：确认等级阈值（auto/safe/low/medium/high/critical），
+//!   作用于 LLM 工具路径（`db_needs_confirm`）与 SQL 控制台手动执行
+//! - `opsDbReadOnlyEnabled`：SQL 控制台只读模式，开启后控制台手动执行的非 select 一律需确认；
+//!   只管 `commands/datasource.rs` 手动执行路径，不参与 LLM 工具路径的确认判定
 
 use crate::config::ops_command_risk_judge::{
     self, LEVEL_CRITICAL, LEVEL_HIGH, LEVEL_LOW, LEVEL_MEDIUM, LEVEL_SAFE,
@@ -304,7 +306,8 @@ impl DbSqlRiskJudge {
     /// 判断是否需要人工确认（§7.2 / §3.5）
     ///
     /// - `read_only_enabled`（`opsDbReadOnlyEnabled`）开启后非 select 一律需确认；
-    ///   只提升 medium 档非 SELECT 为需确认，不改变 high/critical 档语义
+    ///   只提升 medium 档非 SELECT 为需确认，不改变 high/critical 档语义；
+    ///   仅 SQL 控制台手动执行路径（`commands/datasource.rs`）传 true，LLM 工具路径恒传 false
     /// - 否则按 `confirm_level`（`opsDbConfirmLevel`）阈值比较：风险等级 ≥ 阈值需确认，
     ///   阈值为 `auto` 时任何等级均无需确认
     pub fn needs_confirmation(

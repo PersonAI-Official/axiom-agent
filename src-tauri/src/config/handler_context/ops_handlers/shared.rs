@@ -33,8 +33,7 @@ use crate::config::datasource_pool::DatasourceConnectionPool;
 use crate::config::db_adapter::AdapterRegistry;
 use crate::config::db_confirm::DbConfirmManager;
 use crate::config::db_sql_risk_judge::{
-    DbSqlRiskJudge, CONFIRM_LEVEL_CONFIG_KEY, DEFAULT_CONFIRM_LEVEL, DEFAULT_READ_ONLY_ENABLED,
-    READ_ONLY_CONFIG_KEY,
+    DbSqlRiskJudge, CONFIRM_LEVEL_CONFIG_KEY, DEFAULT_CONFIRM_LEVEL,
 };
 use crate::config::ops_command_risk_judge::{
     fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskHistoryItem, OpsRiskVerdict,
@@ -668,21 +667,16 @@ impl OpsSharedDeps {
         })
     }
 
-    /// 数据库 SQL 是否需要人工确认（§10.4 第 2 步）：
+    /// 数据库 SQL 是否需要人工确认（§10.4 第 2 步，LLM 工具路径）：
     /// 阈值确认（toolPermissions.execSql.confirmLevel 优先，回退 opsDbConfirmLevel）
-    /// + 只读模式（opsDbReadOnlyEnabled 开启后非 select 一律需确认）
-    /// + 工具权限「每次询问」（或关系，任一命中即确认一次）
+    /// + 工具权限「每次询问」（或关系，任一命中即确认一次）。
+    /// 注：只读模式 `opsDbReadOnlyEnabled` 只管前端 SQL 控制台手动执行（`commands/datasource.rs`），
+    /// 不参与 LLM 工具路径的确认判定（职责拆分：LLM 侧由确认等级体系管控）
     pub(crate) fn db_needs_confirm(&self, sql_type: &str, risk: &str) -> bool {
         let confirm_level = self
             .read_tool_confirm_level("execSql")
             .unwrap_or_else(|| self.get_db_confirm_level());
-        let read_only_enabled = block_on_async(async {
-            get_config_value(&self.system_config_mapper, READ_ONLY_CONFIG_KEY)
-                .await
-                .map(|v| v.trim().eq_ignore_ascii_case("true"))
-                .unwrap_or(DEFAULT_READ_ONLY_ENABLED)
-        });
-        DbSqlRiskJudge::needs_confirmation(sql_type, risk, &confirm_level, read_only_enabled)
+        DbSqlRiskJudge::needs_confirmation(sql_type, risk, &confirm_level, false)
             || self.tool_ask_confirmed("execSql")
     }
 

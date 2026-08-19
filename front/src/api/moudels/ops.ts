@@ -342,6 +342,34 @@ export interface ReportData {
         healthScore: number
         alertCount: number
     }>
+    /** 数据库指标（日报/周报/月报）：数据源概览 + 每数据源周期内关键指标（取自日聚合表） */
+    databaseMetrics?: {
+        datasourceTotal: number
+        onlineCount: number
+        alertTotal: number
+        datasources: Array<{
+            datasourceId: string
+            name: string
+            dbType: string
+            database: string
+            status: string
+            /** 周期内无采样时为 null */
+            avgQps: number | null
+            maxQps: number | null
+            avgTps: number | null
+            maxTps: number | null
+            slowQueriesMax: number | null
+            connUsedPctAvg: number | null
+            connUsedPctMax: number | null
+            /** 未采集（-1 哨兵）时为 null */
+            bufferPoolHitRatioAvg: number | null
+            replLagSecMax: number | null
+            deadlocksMax: number | null
+            rollbackRateMax: number | null
+            dataSizeMb: number | null
+            alertCount: number
+        }>
+    }
     /** 告警分析报告（type='alert'）正文：智能体最终回答 */
     content?: string
     /** 告警分析报告（type='alert'/'db_alert'）来源告警的原始告警内容（详情接口反查附上） */

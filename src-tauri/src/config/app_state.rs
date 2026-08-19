@@ -498,6 +498,8 @@ impl AppState {
             ops_metric_daily_mapper.clone(),
             ops_report_mapper.clone(),
             system_config_mapper.clone(),
+            ops_datasource_mapper.clone(),
+            ops_datasource_metric_daily_mapper.clone(),
         ));
         // 告警分析报告引擎：每次告警排查成功（done）即时生成一份报告（正文=智能体最终回答），
         // 报告份数不固定（一天可有多份），不按日聚合

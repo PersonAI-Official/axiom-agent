@@ -384,7 +384,7 @@ fn migrate_datasource_schema(conn: &crab_storage::Connection) -> crab_storage::R
         r#"
         INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
         ('71', 'opsDbConfirmLevel', 'medium', 'SQL执行确认等级阈值（auto/safe/low/medium/high/critical），达到该等级需人工确认', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-        ('72', 'opsDbReadOnlyEnabled', 'true', '是否默认只读模式（开启后非select一律要求确认）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('72', 'opsDbReadOnlyEnabled', 'true', 'SQL控制台只读模式（开启后控制台手动执行的非select SQL一律需人工确认；仅作用于SQL控制台，不影响LLM工具的确认判定）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
         ('73', 'opsDbTestTimeoutSec', '10', '数据源连接测试超时（秒，3-60）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
         ('74', 'opsDbQueryMaxRows', '1000', '单次查询返回行数上限', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
         ('75', 'opsDbQueryTimeoutSec', '30', '单条SQL执行超时（秒）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
@@ -421,6 +421,14 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
         r#"
         UPDATE `system_config` SET `config_desc` = '数据源告警分析处理LLM允许自动修复的场景说明（注入处理提示词；由 opsDbAutoHandle 开关控制是否生效）'
         WHERE `config_key` = 'opsDbAutoFixScope' AND `config_desc` LIKE '%复用全局 opsAlertAutoHandle%';
+        "#,
+    )?;
+
+    // opsDbReadOnlyEnabled 职责收窄为只管 SQL 控制台手动执行，幂等刷新存量库旧描述
+    conn.execute_batch(
+        r#"
+        UPDATE `system_config` SET `config_desc` = 'SQL控制台只读模式（开启后控制台手动执行的非select SQL一律需人工确认；仅作用于SQL控制台，不影响LLM工具的确认判定）'
+        WHERE `config_key` = 'opsDbReadOnlyEnabled' AND `config_desc` LIKE '%是否默认只读模式%';
         "#,
     )?;
 

@@ -1,7 +1,9 @@
 //! 报表引擎（Sprint 3 任务 3.2）
 //!
 //! - 报表类型：daily / weekly / monthly
-//! - 报表数据结构（JSON）：概览 / 告警趋势 / SLA 统计 / 操作热度 / 服务器健康度排名
+//! - 报表数据结构（JSON）：概览 / 告警趋势 / SLA 统计 / 操作热度 / 服务器健康度排名 / 数据库指标
+//! - 数据库指标：数据源概览（总数/在线/告警）+ 每数据源周期内 QPS、慢查询、连接使用率、
+//!   缓冲池命中率、主从延迟、死锁、回滚率、数据规模等关键指标（取自日聚合表）
 //! - 定时生成：日报每日 00:05、周报每周一 00:10、月报每月 1 日 00:15
 //!   （时刻分别由 `opsReportDailyTime` / `opsReportWeeklyTime` / `opsReportMonthlyTime`
 //!   可配，每轮检查重读、修改即时生效；周报固定周一、月报固定每月 1 日不变）
@@ -265,6 +267,118 @@ impl OpsReportEngine {
         self.ops_report_mapper.insert(&po).await?;
         Ok(po)
     }
+
+    /// 构建「数据库指标」报表区块：数据源概览 + 每数据源周期内关键指标聚合
+    ///
+    /// 指标取自日聚合表 `ops_datasource_metric_daily`（明细仅保留 24h，周/月报需靠日聚合
+    /// 覆盖完整周期）；某指标整周期无数据时对应字段为 null。复制类与缓冲池命中率以 -1 为
+    /// 「未采集」哨兵，聚合时剔除负值。
+    async fn build_database_metrics(
+        &self,
+        datasources: &[OpsDatasourcePo],
+        db_alerts: &[OpsAlertPo],
+        period_start: &str,
+        period_end: &str,
+    ) -> serde_json::Value {
+        let online = datasources.iter().filter(|d| d.status == "online").count() as i64;
+        let mut list = Vec::with_capacity(datasources.len());
+        for ds in datasources {
+            let alert_count = db_alerts.iter().filter(|a| a.server_id == ds.id).count() as i64;
+            // 周期内各关键指标的日聚合序列（按 day 正序）
+            let mut series: HashMap<&str, Vec<OpsDatasourceMetricDailyPo>> = HashMap::new();
+            for metric in DB_REPORT_METRICS {
+                let rows = self
+                    .ops_datasource_metric_daily_mapper
+                    .select_series(&ds.id, metric, period_start, period_end)
+                    .await
+                    .unwrap_or_default();
+                series.insert(metric, rows);
+            }
+            let get = |m: &str| -> &[OpsDatasourceMetricDailyPo] {
+                series.get(m).map(Vec::as_slice).unwrap_or(&[])
+            };
+            // 数据规模取周期最后一日的日均值（随时间单调增长，最新值最具代表性）
+            let data_size_mb = get("data_size_mb").last().map(|r| round2(r.avg));
+            list.push(serde_json::json!({
+                "datasourceId": ds.id,
+                "name": ds.name,
+                "dbType": ds.db_type,
+                "database": ds.database,
+                "status": ds.status,
+                "avgQps": daily_avg(get("qps")),
+                "maxQps": daily_max(get("qps")),
+                "avgTps": daily_avg(get("tps")),
+                "maxTps": daily_max(get("tps")),
+                "slowQueriesMax": daily_max(get("slow_queries")),
+                "connUsedPctAvg": daily_avg(get("conn_used_pct")),
+                "connUsedPctMax": daily_max(get("conn_used_pct")),
+                "bufferPoolHitRatioAvg": daily_avg_non_neg(get("buffer_pool_hit_ratio")),
+                "replLagSecMax": daily_max_non_neg(get("repl_lag_sec")),
+                "deadlocksMax": daily_max(get("deadlocks")),
+                "rollbackRateMax": daily_max(get("rollback_rate")),
+                "dataSizeMb": data_size_mb,
+                "alertCount": alert_count,
+            }));
+        }
+        serde_json::json!({
+            "datasourceTotal": datasources.len() as i64,
+            "onlineCount": online,
+            "alertTotal": db_alerts.len() as i64,
+            "datasources": list,
+        })
+    }
+}
+
+/// 报表收录的数据源关键指标（`ops_datasource_metric_daily.metric` 列值）
+const DB_REPORT_METRICS: &[&str] = &[
+    "qps",
+    "tps",
+    "slow_queries",
+    "conn_used_pct",
+    "buffer_pool_hit_ratio",
+    "repl_lag_sec",
+    "deadlocks",
+    "rollback_rate",
+    "data_size_mb",
+];
+
+/// 保留两位小数，避免报表 JSON 出现长浮点尾
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// 周期内日聚合序列的均值：各日 avg 的均值（无数据返回 None）
+fn daily_avg(rows: &[OpsDatasourceMetricDailyPo]) -> Option<f64> {
+    if rows.is_empty() {
+        return None;
+    }
+    Some(round2(rows.iter().map(|r| r.avg).sum::<f64>() / rows.len() as f64))
+}
+
+/// 周期内日聚合序列的峰值：各日 max 的最大值（无数据返回 None）
+fn daily_max(rows: &[OpsDatasourceMetricDailyPo]) -> Option<f64> {
+    rows.iter()
+        .map(|r| r.max)
+        .reduce(f64::max)
+        .map(round2)
+}
+
+/// 剔除「未采集」哨兵负值（复制类 / 缓冲池命中率为 -1）后的均值
+fn daily_avg_non_neg(rows: &[OpsDatasourceMetricDailyPo]) -> Option<f64> {
+    let vals: Vec<f64> = rows.iter().map(|r| r.avg).filter(|v| *v >= 0.0).collect();
+    if vals.is_empty() {
+        return None;
+    }
+    Some(round2(vals.iter().sum::<f64>() / vals.len() as f64))
+}
+
+/// 剔除「未采集」哨兵负值后的峰值
+fn daily_max_non_neg(rows: &[OpsDatasourceMetricDailyPo]) -> Option<f64> {
+    rows.iter()
+        .map(|r| r.max)
+        .filter(|v| *v >= 0.0)
+        .reduce(f64::max)
+        .map(round2)
 }
 
 /// 校验 "HH:MM" 24 小时制格式（需零填充两位，与 `format("%H:%M")` 输出对齐才能比对命中）

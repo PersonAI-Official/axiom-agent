@@ -1602,7 +1602,7 @@ mod tests {
         assert!(content.contains("## 告警列表"));
         assert!(content.contains("## 排查与处理要求"));
         assert!(content.contains("自动修复仅限以下场景范围"));
-        assert!(content.contains("killSession 终止空闲/长查询会话"));
+        assert!(content.contains("连接数耗尽：自动终止（killSession）"));
         assert!(content.contains("只能查询和操作本告警所属数据源（prod-mysql-01）"));
         assert!(content.contains("非常危险（critical）的操作会被直接拒绝执行"));
         assert!(content.contains("6. 输出一份完整结论，须覆盖上面每一条告警"));
