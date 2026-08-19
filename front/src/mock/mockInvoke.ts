@@ -126,6 +126,7 @@ const mockFindings = [
     { id: 'find-07', serverId: 'srv-01', taskId: 'task-02', ruleId: 'rule-a03', category: 'anomaly', level: 'critical', title: '内存使用率连续 24h 单调上升', detail: '从 41% 升至 78%，疑似泄漏', status: 'resolved', firstSeen: mockUtcTime(Date.now() - 86400_000 * 3), lastSeen: mockUtcTime(Date.now() - 86400_000 * 2), resolvedAt: mockUtcTime(Date.now() - 86400_000) },
     { id: 'find-08', serverId: 'srv-02', taskId: 'task-01', ruleId: 'rule-s01', category: 'security', level: 'critical', title: '异常 SSH 登录：45.142.120.9', detail: '非常用来源 IP', status: 'ignored', firstSeen: mockUtcTime(Date.now() - 86400_000 * 8), lastSeen: mockUtcTime(Date.now() - 86400_000 * 5) },
     { id: 'find-09', serverId: 'srv-03', taskId: 'task-02', ruleId: 'anomaly_proc_fd_leak', category: 'anomaly', level: 'warning', title: '进程句柄数接近上限（疑似句柄泄漏）', detail: 'pid=1234 comm=java fd=942/1024', status: 'open', firstSeen: mockUtcTime(Date.now() - 5400_000), lastSeen: mockUtcTime(Date.now() - 900_000) },
+    { id: 'find-10', serverId: 'srv-02', taskId: 'task-01', ruleId: 'db_sec_empty_pw', category: 'security', level: 'critical', title: '存在空密码数据库账户', detail: 'MySQL user 表存在 authentication_string 为空的账户', evidence: "mysql.user: 'report'@'%' 密码为空", status: 'open', firstSeen: mockUtcTime(Date.now() - 86400_000 * 2), lastSeen: mockUtcTime(Date.now() - 3600_000) },
 ]
 
 /** ms 时间戳 → UTC "YYYY-MM-DD HH:MM:SS"（与后端 createTime 格式一致） */
@@ -287,6 +288,8 @@ export async function handleMockCommand<T = unknown>(
         const items = [
             { id: 'mock-alert-1', serverId: 'srv-02', level: 'critical', message: '内存使用率 91% 超过阈值 85%', resolved: 0, analyzeStatus: 'pending', updateTime: fmt(now - 600_000) },
             { id: 'mock-alert-2', serverId: 'srv-06', level: 'warning', message: '磁盘使用率 88% 超过阈值 85%', resolved: 0, analyzeStatus: 'pending', updateTime: fmt(now - 1800_000) },
+            // 数据库告警：server_id 即 datasource_id
+            { id: 'mock-alert-3', serverId: 'ds-01', level: 'critical', message: '数据库连接使用率 96% 超过阈值 90%', resolved: 0, analyzeStatus: 'done', analysis: '连接数接近上限，慢查询堆积导致连接未及时释放，建议扩容 max_connections 并排查慢 SQL。', updateTime: fmt(now - 900_000) },
         ]
             .filter((a) => !args?.serverId || a.serverId === args.serverId)
         // 后端 limit 语义：只返回前 N 条未恢复
@@ -294,6 +297,30 @@ export async function handleMockCommand<T = unknown>(
     }
     case 'ops_alert_stats':
         return delay({ total: 2, done: 0 } as unknown as T)
+    case 'datasource_list':
+        return delay([
+            {
+                id: 'ds-01',
+                name: '订单库 MySQL',
+                dbType: 'mysql',
+                host: '10.0.0.21',
+                port: 3306,
+                database: 'orders',
+                username: 'ops_read',
+                authType: 'password',
+                sslMode: 'preferred',
+                driverParams: '{}',
+                tags: '核心,生产',
+                location: '机房A',
+                status: 'online',
+                lastConnectedAt: mockUtcTime(Date.now() - 300_000),
+                groupId: '',
+                createTime: mockUtcTime(Date.now() - 86400_000 * 30),
+                updateTime: mockUtcTime(Date.now() - 300_000),
+            },
+        ] as unknown as T)
+    case 'datasource_metric_latest':
+        return delay([] as unknown as T)
     case 'ops_agent_ensure':
         return delay({ id: 'ops-assistant', name: '运维助手' } as unknown as T)
     case 'ops_chat_session_list':
@@ -533,6 +560,7 @@ export async function handleMockCommand<T = unknown>(
             status?: string
             category?: string
             keyword?: string
+            database?: boolean
             page?: number
             pageSize?: number
         }
@@ -541,6 +569,12 @@ export async function handleMockCommand<T = unknown>(
             .filter((f) => !req.serverId || f.serverId === req.serverId)
             .filter((f) => !req.status || f.status === req.status)
             .filter((f) => !req.category || f.category === req.category)
+            .filter(
+                (f) =>
+                    req.database === undefined ||
+                    req.database === null ||
+                    f.ruleId.startsWith('db_') === req.database
+            )
             .filter(
                 (f) =>
                     !kw ||
@@ -563,13 +597,14 @@ export async function handleMockCommand<T = unknown>(
         return delay(null as unknown as T)
     }
     case 'ops_finding_batch_update_status': {
-        const req = (args || {}) as { serverId?: string; category?: string; keyword?: string; status?: string }
+        const req = (args || {}) as { serverId?: string; category?: string; keyword?: string; database?: boolean; status?: string }
         const kw = (req.keyword || '').trim().toLowerCase()
         let updated = 0
         for (const f of mockFindings) {
             if (f.status !== 'open') continue
             if (req.serverId && f.serverId !== req.serverId) continue
             if (req.category && f.category !== req.category) continue
+            if (req.database !== undefined && req.database !== null && f.ruleId.startsWith('db_') !== req.database) continue
             if (kw && !f.title.toLowerCase().includes(kw) && !(f.detail || '').toLowerCase().includes(kw)) continue
             f.status = (req.status || 'ignored') as typeof f.status
             if (f.status === 'resolved') f.resolvedAt = mockUtcTime(Date.now())

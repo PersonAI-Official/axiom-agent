@@ -1,6 +1,6 @@
 //! 超阈值告警联动智能体排查处理（服务器运维模式 §4.3）
 //!
-//! 后台轮询驱动：`run` 每 5 分钟扫描一次 analyze_status='pending' 的告警（写入不再即时触发，
+//! 后台轮询驱动：`run` 按 `opsAnalyzePollIntervalSec`（默认 5 分钟，可配即时生效）扫描一次 analyze_status='pending' 的告警（写入不再即时触发，
 //! touch 刷新旧告警天然不触发），有则先逐条防抖（同服务器同指标 30 分钟内已有排查记录 → skipped），
 //! 再按服务器分组：同一台服务器的多条未处理告警**合并为一个分析处理 quest** 排查，
 //! 整份结论回写组内每条告警；不同服务器组并发下发，由并发信号量 opsAnalyzeConcurrency 限流
@@ -57,8 +57,8 @@ use crate::commands::ops::run_ops_agent_quest_full;
 const ANALYZE_TIMEOUT_SECS: u64 = 300;
 /// 单会话排查处理超时（秒，自动处理模式：修复命令耗时更长）
 const AUTO_HANDLE_TIMEOUT_SECS: u64 = 600;
-/// 待排查告警轮询间隔（秒）
-const POLL_INTERVAL_SECS: u64 = 300;
+/// 待排查告警轮询默认间隔（秒）：`opsAnalyzePollIntervalSec` 可配（60–3600），每轮重读即时生效
+const POLL_INTERVAL_SECS: i64 = 300;
 /// 排查消息携带的指标序列条数（最近 30 分钟）
 const METRIC_SERIES_LIMIT: usize = 6;
 /// 失联告警指标关键字
@@ -197,12 +197,16 @@ impl OpsAlertAnalyzer {
             .flatten()
     }
 
-    /// 后台轮询循环：每 5 分钟扫描 pending 告警，有则串行逐条排查
+    /// 后台轮询循环：按 `opsAnalyzePollIntervalSec`（默认 5 分钟，每轮重读即时生效）扫描
+    /// pending 告警，有则串行逐条排查
     /// （一轮未跑完下一轮自然顺延——循环体本身在 await 排查，不会并行重叠）
     pub async fn run(self: &Arc<Self>) {
         loop {
             self.poll_pending().await;
-            tokio::time::sleep(Duration::from_secs(POLL_INTERVAL_SECS)).await;
+            let poll_secs = self
+                .read_i64_config("opsAnalyzePollIntervalSec", 60, 3600, POLL_INTERVAL_SECS)
+                .await;
+            tokio::time::sleep(Duration::from_secs(poll_secs as u64)).await;
         }
     }
 

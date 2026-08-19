@@ -487,6 +487,7 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
     reportMonthlyTime: '00:15',
     analyzeDebounceMin: 30,
     analyzeConcurrency: 2,
+    analyzePollSec: 300,
     alertAutoHandle: true,
     scriptConfirmLevelExec: 'low',
     scriptConfirmPermissionExec: 'run',
@@ -574,6 +575,7 @@ async function loadBuiltinConfig() {
         reportMonthlyTime: timeVal('opsReportMonthlyTime', '00:15'),
         analyzeDebounceMin: numVal('opsAnalyzeDebounceMin', 30),
         analyzeConcurrency: numVal('opsAnalyzeConcurrency', 2),
+        analyzePollSec: numVal('opsAnalyzePollIntervalSec', 300),
         alertAutoHandle: map['opsAlertAutoHandle'] !== 'false',
         scriptConfirmLevelExec: execInfo.level,
         scriptConfirmPermissionExec: execInfo.permission,
@@ -605,7 +607,7 @@ const builtinSchedules = computed<Record<string, string>>(() => ({
     b2: `每 ${formatInterval(builtinConfig.value.aggregateHourlySec)} + 每 ${formatInterval(builtinConfig.value.aggregateDailySec)}`,
     b3: `每 ${formatInterval(builtinConfig.value.predictionSec)}`,
     b4: `日报 ${builtinConfig.value.reportDailyTime} / 周报 周一 ${builtinConfig.value.reportWeeklyTime} / 月报 每月 1 日 ${builtinConfig.value.reportMonthlyTime}`,
-    b5: `每 5 分钟轮询 · 防抖 ${builtinConfig.value.analyzeDebounceMin} 分钟 · 并发 ${builtinConfig.value.analyzeConcurrency}`,
+    b5: `每 ${formatInterval(builtinConfig.value.analyzePollSec)} 轮询 · 防抖 ${builtinConfig.value.analyzeDebounceMin} 分钟 · 并发 ${builtinConfig.value.analyzeConcurrency}`,
     b6: `每 ${formatInterval(builtinConfig.value.dbCollectSec)}`,
     b7: `每 ${formatInterval(builtinConfig.value.dbAggregateHourlySec)} + 每 ${formatInterval(builtinConfig.value.dbAggregateDailySec)}`,
     b8: `每 ${formatInterval(builtinConfig.value.dbScanSec)}`,
@@ -617,7 +619,7 @@ type IntervalUnit = 'sec' | 'min' | 'hour' | 'day'
 const UNIT_SECONDS: Record<IntervalUnit, number> = { sec: 1, min: 60, hour: 3600, day: 86400 }
 
 interface IntervalEditField {
-    cfgKey: 'collectSec' | 'aggregateHourlySec' | 'aggregateDailySec' | 'predictionSec' | 'dbCollectSec' | 'dbAggregateHourlySec' | 'dbAggregateDailySec' | 'dbScanSec'
+    cfgKey: 'collectSec' | 'aggregateHourlySec' | 'aggregateDailySec' | 'predictionSec' | 'dbCollectSec' | 'dbAggregateHourlySec' | 'dbAggregateDailySec' | 'dbScanSec' | 'analyzePollSec'
     configKey: string
     label: string
     minSec: number
@@ -679,7 +681,7 @@ function openBuiltinEdit(t: BuiltinTask) {
         editIntervals.value = [interval('predictionSec', 'opsPredictionIntervalSec', '预测间隔', 3600, 604800)]
         editTimes.value = []
     } else if (t.id === 'b5') {
-        editIntervals.value = []
+        editIntervals.value = [interval('analyzePollSec', 'opsAnalyzePollIntervalSec', '轮询间隔', 60, 3600)]
         editTimes.value = []
         editCounts.value = [
             { cfgKey: 'analyzeDebounceMin', configKey: 'opsAnalyzeDebounceMin', label: '防抖窗口（分钟）', min: 1, max: 10080, value: cfg.analyzeDebounceMin },

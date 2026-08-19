@@ -2,19 +2,30 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { Eye, FileBarChart, Filter } from 'lucide-vue-next'
+import { Eye, FileBarChart, Filter, Database, Server } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import Drawer from '../components/Drawer.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import { useOpsServersStore, parseMetricTime } from '../stores/servers'
+import { useOpsDatasourcesStore } from '../stores/datasources'
 import { formatFullTime } from '../meta'
 import type { Alert, AlertAnalyzeStatus } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
 const servers = useOpsServersStore()
+const datasources = useOpsDatasourcesStore()
 const router = useRouter()
+
+/** 告警来源类型：server=服务器告警，database=数据源（数据库）告警（server_id 即 datasource_id） */
+type AlertKind = 'server' | 'database'
+
+/** 列表行模型：在共享 Alert 上补充来源 id 与类型（用于筛选与名称解析） */
+interface AlertRow extends Alert {
+    serverId: string
+    kind: AlertKind
+}
 
 // 告警级别元数据
 const levelMeta: Record<Alert['level'], { label: string; tone: 'danger' | 'warn' | 'info' }> = {
@@ -26,11 +37,12 @@ const levelMeta: Record<Alert['level'], { label: string; tone: 'danger' | 'warn'
 const levelOptions = Object.keys(levelMeta) as Alert['level'][]
 const statusOptions: AlertAnalyzeStatus[] = ['pending', 'analyzing', 'done', 'failed', 'skipped']
 
-// 全部告警（未恢复 + 最近已恢复），时间倒序
-const alerts = ref<Alert[]>([])
+// 全部告警（未恢复 + 最近已恢复），时间倒序；含服务器告警与数据源（数据库）告警
+const alerts = ref<AlertRow[]>([])
 
 // 筛选
 const serverFilter = ref<'all' | string>('all')
+const kindFilter = ref<'all' | AlertKind>('all')
 const levelFilter = ref<'all' | Alert['level']>('all')
 const statusFilter = ref<'all' | AlertAnalyzeStatus>('all')
 const resolvedFilter = ref<'all' | 0 | 1>('all')
@@ -40,7 +52,8 @@ const resolvedCount = computed(() => alerts.value.filter((a) => (a.resolved ?? 0
 
 const filtered = computed(() =>
     alerts.value.filter((a) => {
-        if (serverFilter.value !== 'all' && a.server !== serverFilter.value) return false
+        if (serverFilter.value !== 'all' && a.serverId !== serverFilter.value) return false
+        if (kindFilter.value !== 'all' && a.kind !== kindFilter.value) return false
         if (levelFilter.value !== 'all' && a.level !== levelFilter.value) return false
         if (statusFilter.value !== 'all' && a.analyzeStatus !== statusFilter.value) return false
         if (resolvedFilter.value !== 'all' && (a.resolved ?? 0) !== resolvedFilter.value) return false
@@ -57,17 +70,24 @@ async function load() {
     // includeResolved=true：未恢复 + 最近 50 条已恢复
     const list = await $api.ops.alertList(undefined, true).catch(() => [])
     const nameByServerId = new Map(servers.servers.map((s) => [s.id, s.name]))
+    const nameByDatasourceId = new Map(datasources.datasources.map((d) => [d.id, d.name]))
     alerts.value = list
-        .map((a) => ({
-            id: a.id,
-            ts: parseMetricTime(a.createTime ?? a.updateTime),
-            level: a.level,
-            server: nameByServerId.get(a.serverId) ?? a.serverId,
-            message: a.message,
-            analyzeStatus: toAlertStatus(a.analyzeStatus),
-            analysis: a.analysis,
-            resolved: a.resolved,
-        }))
+        .map((a) => {
+            // 数据源告警的 server_id 即 datasource_id：优先按数据源匹配，否则按服务器匹配
+            const isDb = nameByDatasourceId.has(a.serverId)
+            return {
+                id: a.id,
+                ts: parseMetricTime(a.createTime ?? a.updateTime),
+                level: a.level,
+                serverId: a.serverId,
+                kind: (isDb ? 'database' : 'server') as AlertKind,
+                server: nameByDatasourceId.get(a.serverId) ?? nameByServerId.get(a.serverId) ?? a.serverId,
+                message: a.message,
+                analyzeStatus: toAlertStatus(a.analyzeStatus),
+                analysis: a.analysis,
+                resolved: a.resolved,
+            }
+        })
         .sort((x, y) => y.ts - x.ts)
 }
 
@@ -75,6 +95,9 @@ let unlistenAnalyzed: UnlistenFn | undefined
 onMounted(async () => {
     if (!servers.servers.length) {
         await servers.load().catch(() => {})
+    }
+    if (!datasources.datasources.length) {
+        await datasources.load().catch(() => {})
     }
     await load()
     // 智能体排查完成事件，立即刷新排查结论
@@ -87,7 +110,7 @@ onUnmounted(() => {
 })
 
 // 详情抽屉
-const detailAlert = ref<Alert | null>(null)
+const detailAlert = ref<AlertRow | null>(null)
 
 function analysisSummary(a: Alert): string {
     const text = a.analysis ?? ''
@@ -110,7 +133,7 @@ function gotoReport() {
     <PageHeader
       eyebrow="// alerts"
       title="全部告警"
-      subtitle="服务器告警事件——级别、排查状态与智能体分析结论"
+      subtitle="服务器与数据库告警事件——级别、排查状态与智能体分析结论"
     >
       <template #actions>
         <span class="ops-mono-tag ops-text-faint">
@@ -121,9 +144,37 @@ function gotoReport() {
 
     <!-- 过滤栏 -->
     <div class="ops-card filter-bar">
+      <div class="filter-group">
+        <button
+          class="filter-chip"
+          :class="kindFilter === 'all' ? 'filter-chip--active' : ''"
+          @click="kindFilter = 'all'"
+        >全部类型</button>
+        <button
+          class="filter-chip"
+          :class="kindFilter === 'server' ? 'filter-chip--active' : ''"
+          @click="kindFilter = kindFilter === 'server' ? 'all' : 'server'"
+        >
+          <Server :size="12" />
+          服务器
+        </button>
+        <button
+          class="filter-chip"
+          :class="kindFilter === 'database' ? 'filter-chip--active' : ''"
+          @click="kindFilter = kindFilter === 'database' ? 'all' : 'database'"
+        >
+          <Database :size="12" />
+          数据库
+        </button>
+      </div>
       <select v-model="serverFilter" class="ops-input ops-mono form-select">
-        <option value="all">全部服务器</option>
-        <option v-for="s in servers.servers" :key="s.id" :value="s.name">{{ s.name }}</option>
+        <option value="all">全部对象</option>
+        <optgroup v-if="servers.servers.length" label="服务器">
+          <option v-for="s in servers.servers" :key="s.id" :value="s.id">{{ s.name }}</option>
+        </optgroup>
+        <optgroup v-if="datasources.datasources.length" label="数据库">
+          <option v-for="d in datasources.datasources" :key="d.id" :value="d.id">{{ d.name }}</option>
+        </optgroup>
       </select>
       <div class="filter-group">
         <Filter :size="13" class="ops-text-faint" />
@@ -182,7 +233,7 @@ function gotoReport() {
         <thead>
           <tr>
             <th class="ops-mono-tag">时间</th>
-            <th class="ops-mono-tag">服务器</th>
+            <th class="ops-mono-tag">对象</th>
             <th class="ops-mono-tag">级别</th>
             <th class="ops-mono-tag">状态</th>
             <th class="ops-mono-tag">告警内容</th>
@@ -199,7 +250,12 @@ function gotoReport() {
             @click="detailAlert = a"
           >
             <td class="ops-mono cell-nowrap cell-soft">{{ formatFullTime(a.ts) }}</td>
-            <td class="ops-mono cell-soft">{{ a.server }}</td>
+            <td class="ops-mono cell-soft">
+              <span class="source-cell">
+                <component :is="a.kind === 'database' ? Database : Server" :size="12" class="source-icon" />
+                {{ a.server }}
+              </span>
+            </td>
             <td>
               <span class="level-cell">
                 <span class="ops-dot" :class="`ops-dot--${levelMeta[a.level].tone}`" />
@@ -249,7 +305,11 @@ function gotoReport() {
         </div>
         <div class="ops-mono alert-detail-grid">
           <div>
-            <div class="alert-detail-label">服务器</div>
+            <div class="alert-detail-label">类型</div>
+            <div class="alert-detail-value">{{ detailAlert.kind === 'database' ? '数据库' : '服务器' }}</div>
+          </div>
+          <div>
+            <div class="alert-detail-label">{{ detailAlert.kind === 'database' ? '数据源' : '服务器' }}</div>
             <div class="alert-detail-value">{{ detailAlert.server }}</div>
           </div>
           <div>
@@ -382,6 +442,17 @@ function gotoReport() {
 
 .cell-nowrap {
   white-space: nowrap;
+}
+
+.source-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.source-icon {
+  color: var(--app-text-tertiary);
+  flex-shrink: 0;
 }
 
 .cell-soft {

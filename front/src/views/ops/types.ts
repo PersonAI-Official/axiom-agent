@@ -344,6 +344,8 @@ export interface BuiltinScheduleConfig {
   analyzeDebounceMin: number
   /** 告警分析并发上限，opsAnalyzeConcurrency */
   analyzeConcurrency: number
+  /** 待排查告警轮询间隔（秒），opsAnalyzePollIntervalSec */
+  analyzePollSec: number
   /** 告警自动处理开关，opsAlertAutoHandle（false 时关闭自动修复） */
   alertAutoHandle: boolean
   /** 远程脚本执行确认等级（execCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
