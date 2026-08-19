@@ -14,9 +14,10 @@ use std::sync::Arc;
 use chrono::Datelike;
 
 use crab_storage::{
-    OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter, OpsMetricDailyMapper,
-    OpsReportMapper, OpsReportPo, OpsServerMapper, OpsServerPo, OpsServerStatusLogMapper,
-    SystemConfigMapper,
+    OpsAlertMapper, OpsAlertPo, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter,
+    OpsDatasourceMapper, OpsDatasourceMetricDailyMapper, OpsDatasourceMetricDailyPo,
+    OpsDatasourcePo, OpsMetricDailyMapper, OpsReportMapper, OpsReportPo, OpsServerMapper,
+    OpsServerPo, OpsServerStatusLogMapper, SystemConfigMapper,
 };
 
 /// 报表类型
@@ -42,9 +43,12 @@ pub struct OpsReportEngine {
     ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
     ops_report_mapper: Arc<dyn OpsReportMapper>,
     system_config_mapper: Arc<dyn SystemConfigMapper>,
+    ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
+    ops_datasource_metric_daily_mapper: Arc<dyn OpsDatasourceMetricDailyMapper>,
 }
 
 impl OpsReportEngine {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         ops_server_mapper: Arc<dyn OpsServerMapper>,
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
@@ -53,6 +57,8 @@ impl OpsReportEngine {
         ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
         ops_report_mapper: Arc<dyn OpsReportMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
+        ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
+        ops_datasource_metric_daily_mapper: Arc<dyn OpsDatasourceMetricDailyMapper>,
     ) -> Self {
         Self {
             ops_server_mapper,
@@ -62,6 +68,8 @@ impl OpsReportEngine {
             ops_metric_daily_mapper,
             ops_report_mapper,
             system_config_mapper,
+            ops_datasource_mapper,
+            ops_datasource_metric_daily_mapper,
         }
     }
 
@@ -196,7 +204,42 @@ impl OpsReportEngine {
         };
         let audit_page: OpsAuditLogPage = self.ops_audit_log_mapper.select_page(&filter).await?;
 
-        let data = build_report_data(
+        // 数据库指标：数据源资产 + 日聚合指标 + 数据源告警（告警复用 ops_alert，
+        // server_id 存 datasource_id，与服务器告警分开统计）
+        let datasources = self
+            .ops_datasource_mapper
+            .select_all()
+            .await
+            .unwrap_or_default();
+        let mut db_alerts = Vec::new();
+        for ds in &datasources {
+            let unresolved = self
+                .ops_alert_mapper
+                .select_unresolved(Some(&ds.id))
+                .await
+                .unwrap_or_default();
+            let resolved = self
+                .ops_alert_mapper
+                .select_resolved(Some(&ds.id), 500)
+                .await
+                .unwrap_or_default();
+            db_alerts.extend(unresolved);
+            db_alerts.extend(resolved);
+        }
+        let period_db_alerts: Vec<OpsAlertPo> = db_alerts
+            .into_iter()
+            .filter(|a| {
+                a.create_time
+                    .as_deref()
+                    .map(|t| t >= from_ts.as_str() && t <= to_ts.as_str())
+                    .unwrap_or(false)
+            })
+            .collect();
+        let database_metrics = self
+            .build_database_metrics(&datasources, &period_db_alerts, &period_start, &period_end)
+            .await;
+
+        let mut data = build_report_data(
             &servers,
             &period_alerts,
             &audit_page,
@@ -204,6 +247,9 @@ impl OpsReportEngine {
             &period_start,
             &period_end,
         );
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("databaseMetrics".to_string(), database_metrics);
+        }
         let data_json = serde_json::to_string(&data)
             .map_err(|e| crab_storage::StorageError::Other(format!("序列化报表失败: {e}")))?;
 

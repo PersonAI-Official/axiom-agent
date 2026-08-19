@@ -243,7 +243,7 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     :disabled="!props.form.opsDbAutoHandle"
                     @update:model-value="(value: string) => updateForm('opsDbAutoFixScope', value)"
                 />
-                <div class="hint">仅在「开启数据库自动修复」时生效；留空保存后恢复默认（仅分析）</div>
+                <div class="hint">仅在「开启数据库自动修复」时生效；留空保存后恢复内置默认场景</div>
             </el-form-item>
         </div>
     </section>

@@ -448,7 +448,7 @@ const builtinTasks: BuiltinTask[] = [
         id: 'b5',
         name: '告警分析处理',
         description: '超阈值告警自动联动 AI 排查，可自动修复场景内故障。',
-        detail: '后台每 5 分钟轮询扫描一次待排查告警，驱动运维智能体分析根因并回写结论；同服务器同指标在防抖窗口（opsAnalyzeDebounceMin）内只排查一次，并发上限受 opsAnalyzeConcurrency 控制；开启自动处理（opsAlertAutoHandle=true，默认）时可在允许场景内执行修复性命令，失联告警始终只读。',
+        detail: '后台按轮询间隔（opsAnalyzePollIntervalSec，默认 5 分钟）扫描待排查告警，驱动运维智能体分析根因并回写结论；同服务器同指标在防抖窗口（opsAnalyzeDebounceMin）内只排查一次，并发上限受 opsAnalyzeConcurrency 控制；开启自动处理（opsAlertAutoHandle=true，默认）时可在允许场景内执行修复性命令，失联告警始终只读。',
         icon: BellRing,
     },
     {

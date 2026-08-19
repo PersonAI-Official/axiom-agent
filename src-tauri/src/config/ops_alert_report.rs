@@ -42,9 +42,14 @@ pub(crate) const DEFAULT_AUTO_FIX_SCOPE: &str = "以下是可以自动修复的�
      其他情况的问题或故障，只需要分析原因即可。";
 
 /// 数据源告警允许自动修复的场景说明默认值（§5.3b）
-/// （系统配置 opsDbAutoFixScope 为空时的运行时回退默认值，默认保守：仅分析不自动写操作；
+/// （系统配置 opsDbAutoFixScope 为空时的运行时回退默认值，与 lib.rs 种子保持一致；
 /// 由 OpsAlertAnalyzer 注入数据源排查处理提示词）
-pub(crate) const DEFAULT_DB_AUTO_FIX_SCOPE: &str = "默认仅分析原因并给出建议；如需自动修复，请在此填写允许的修复场景（如：killSession 终止空闲/长查询会话；execSql 执行低危清理 SQL），范围外一律不做变更。";
+pub(crate) const DEFAULT_DB_AUTO_FIX_SCOPE: &str = "以下是可以自动修复的场景：\n\
+     连接数耗尽：自动终止（killSession）空闲或长时间无活动的会话，释放连接资源。\n\
+     慢查询/长查询堆积：自动终止执行时间过长的查询会话，恢复实例响应能力。\n\
+     长事务/死锁：自动终止阻塞其他会话的长事务或死锁会话。\n\
+     Redis 缓存异常：自动清理过期 key 或执行低危清理命令。\n\
+     其他情况的问题或故障，只需要分析原因即可。";
 
 /// 告警分析报告引擎
 pub struct OpsAlertReportEngine {

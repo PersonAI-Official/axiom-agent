@@ -23,7 +23,7 @@
 //! （message 前缀「数据源 {name}」），按 datasource_id 分组合并为一个 quest 排查；
 //! 从 `ops_datasource_metric` 取近 30 分钟指标序列注入上下文，「数据源失联」告警整组只读、不取指标；
 //! 自动修复开关读独立的 `opsDbAutoHandle`（缺省/非 true 视为关闭，数据库修复默认仅分析），
-//! 自动修复范围提示词读 `opsDbAutoFixScope`（空值回退 DEFAULT_DB_AUTO_FIX_SCOPE，默认仅分析）；
+//! 自动修复范围提示词读 `opsDbAutoFixScope`（空值回退 DEFAULT_DB_AUTO_FIX_SCOPE 场景清单）；
 //! 会话绑定 `datasource_ids` 白名单（server_ids 绑空串），数据源写工具由
 //! `should_reject_in_db_auto_flow`（随 opsDbAutoHandle 阈值）拦截（db_handler 侧实现）；
 //! 报告单独落 `ops_report(type='db_alert')`（与服务器 type='alert' 分开）。
@@ -535,7 +535,7 @@ impl OpsAlertAnalyzer {
         };
 
         // 自动修复开关读独立的 opsDbAutoHandle（缺省/非 true 视为关闭，数据库修复默认仅分析）；
-        // 数据源自动修复范围提示词读 opsDbAutoFixScope（空值回退默认文案，默认仅分析）
+        // 数据源自动修复范围提示词读 opsDbAutoFixScope（空值回退 DEFAULT_DB_AUTO_FIX_SCOPE 场景清单）
         let auto_handle = get_config_value(&self.system_config_mapper, "opsDbAutoHandle")
             .await
             .map(|v| v.trim() == "true")
