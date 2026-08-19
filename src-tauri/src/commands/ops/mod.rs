@@ -65,6 +65,8 @@ pub struct OpsChatSessionVo {
     pub id: String,
     pub title: String,
     pub server_ids: Vec<String>,
+    /// 任务类型（quest_info.quest_type，如「告警分析处理」；普通会话为 None），前端据此禁用自动会话的输入
+    pub quest_type: Option<String>,
     pub archived: bool,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
@@ -107,6 +109,7 @@ fn session_to_vo(po: &crab_storage::OpsChatSessionPo, quest: Option<&crab_storag
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect(),
+        quest_type: quest.and_then(|q| q.quest_type.clone()),
         archived: po.archived,
         create_time: po
             .create_time
@@ -260,7 +263,7 @@ pub(crate) async fn run_ops_agent_quest(
             .insert(&crab_storage::QuestInfoPo {
                 id: quest_id.clone(),
                 name: title.clone(),
-                quest_type,
+                quest_type: quest_type.clone(),
                 create_time: Some(now.clone()),
             })
             .await
@@ -289,6 +292,7 @@ pub(crate) async fn run_ops_agent_quest(
             serde_json::json!({
                 "questId": &quest_id,
                 "title": &title,
+                "questType": &quest_type,
                 "serverIds": server_ids_list,
                 "createTime": &now,
             }),

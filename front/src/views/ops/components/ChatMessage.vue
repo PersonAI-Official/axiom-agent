@@ -608,7 +608,8 @@ async function onRejectTool(tool: ToolCallInfo) {
           </div>
         </div>
         <!-- 工具调用卡片（待用户操作的确认/askUser 卡固定显示在折叠区外，其余在折叠区内） -->
-        <template v-for="(tool, idx) in message.toolCalls" :key="tool.id">
+        <!-- key 追加序号后缀：异常数据（回放/重发）可能出现重复 toolCallId，避免重复 key 触发 Vue 卸载崩溃 -->
+        <template v-for="(tool, idx) in message.toolCalls" :key="`${tool.id}#${idx}`">
         <!-- 工具权限确认卡片：待确认展示参数+确认/拒绝；已拒绝展示原因；已确认未提交展示"等待同批"；已确认已提交回落到工具执行卡片；待确认/等待同批时固定显示在折叠区外 -->
         <div
           v-if="tool.permission && (tool.permission.decision !== 'confirmed' || !tool.permission.submitted)"
@@ -725,8 +726,8 @@ async function onRejectTool(tool: ToolCallInfo) {
             <template v-if="!tool.askUser.answered">
               <div v-if="tool.askUser.options.length" class="ask-options">
                 <button
-                  v-for="opt in tool.askUser.options"
-                  :key="opt"
+                  v-for="(opt, optIdx) in tool.askUser.options"
+                  :key="`${opt}#${optIdx}`"
                   type="button"
                   class="ask-option"
                   :class="{ 'ask-option--selected': askDraftOf(tool.id).selected.includes(opt) }"

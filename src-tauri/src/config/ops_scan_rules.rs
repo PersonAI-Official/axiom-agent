@@ -28,6 +28,10 @@
 //! `heavy = true` 为重规则（全盘遍历等高开销探测），默认禁用；
 //! 用户级启停覆盖持久化在 `system_config` 的 `opsScanRuleStates`
 //!（逗号分隔 `id=0`/`id=1`），无覆盖时默认 `!heavy`。
+//!
+//! 名单型病毒规则（`@@VIRUS_*@@` 占位符）的指纹名单见 `VirusFingerprints`：
+//! `system_config` 的 `opsVirusProcFp` / `opsVirusLkmFp` / `opsVirusFilePattern`
+//! 可配（运维配置面板「病毒特征库」），无配置或空值回退内置默认常量。
 
 use std::collections::HashMap;
 
@@ -93,6 +97,78 @@ pub fn serialize_rule_states(states: &HashMap<String, bool>) -> String {
 /// 规则的有效启用状态：有覆盖按覆盖，否则轻规则启用、重规则禁用
 pub fn rule_enabled(rule: &ScanRule, states: &HashMap<String, bool>) -> bool {
     states.get(rule.id).copied().unwrap_or(!rule.heavy)
+}
+
+// ─── 病毒指纹名单（system_config 可配，无配置时内置默认兜底）────────────
+//
+// 名单型规则（virus_known_process_fp / virus_rootkit_lkm_fp / heavy_virus_fingerprint_scan）
+// 的命令里以 `@@VIRUS_PROC@@` / `@@VIRUS_LKM@@` / `@@VIRUS_FILE_PATTERN@@` 占位符引用名单，
+// 引擎执行前用本结构替换。与 opsScanEnabled 等键同为「纯代码默认值生效」：不做种子行，
+// 旧库无此键时回退内置默认，升级兼容。
+
+/// 病毒进程名指纹的 system_config 键（值为 grep -E 正则 alternation）
+pub const VIRUS_PROC_FP_KEY: &str = "opsVirusProcFp";
+/// 恶意内核模块指纹的 system_config 键
+pub const VIRUS_LKM_FP_KEY: &str = "opsVirusLkmFp";
+/// 恶意文件命名特征的 system_config 键
+pub const VIRUS_FILE_PATTERN_KEY: &str = "opsVirusFilePattern";
+
+/// 内置默认病毒进程名指纹（已知扫描器/爆破工具与木马组件进程名；
+/// 与 anomaly 挖矿规则的 xmrig|minerd|kdevtmpfsi|kinsing|watchbog 去重，不重复收录）
+pub const DEFAULT_VIRUS_PROC_FP: &str =
+    "masscan|pnscan|zmap|zgrab|hydra|medusa|ncrack|kthreaddi|sysupdate|sysguard|gates\\.lod|moni\\.lod";
+/// 内置默认恶意内核模块指纹（已知 rootkit 模块名）
+pub const DEFAULT_VIRUS_LKM_FP: &str = "diamorphine|suterusu|reptile|adore|knark|enyelkm|mod_rootme";
+/// 内置默认恶意文件命名特征（作用于 find 输出的全路径；含挖矿落盘文件名，
+/// 覆盖默认禁用的 heavy_virus_fingerprint_scan 重规则，误报需人工确认）
+pub const DEFAULT_VIRUS_FILE_PATTERN: &str =
+    "kinsing|kdevtmpfsi|xmrig|minerd|watchbog|kthreaddi|sysguard|gates\\.lod|moni\\.lod|masscan";
+
+/// 病毒指纹名单（三项均为 grep -E 正则 alternation），执行前替换规则命令占位符
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VirusFingerprints {
+    pub proc_fp: String,
+    pub lkm_fp: String,
+    pub file_pattern: String,
+}
+
+/// 净化名单值：剔除单引号与换行（名单被嵌入单引号包裹的 shell 命令片段，
+/// 单引号会破坏引号闭合造成注入），净化后为空则回退内置默认
+fn sanitize_fp(value: Option<&str>, default: &str) -> String {
+    let cleaned: String = value
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '\n' | '\r'))
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        default.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+impl VirusFingerprints {
+    /// 从三项配置值构建（None / 空白 / 净化后为空 → 内置默认兜底）
+    pub fn from_config(
+        proc_fp: Option<&str>,
+        lkm_fp: Option<&str>,
+        file_pattern: Option<&str>,
+    ) -> Self {
+        Self {
+            proc_fp: sanitize_fp(proc_fp, DEFAULT_VIRUS_PROC_FP),
+            lkm_fp: sanitize_fp(lkm_fp, DEFAULT_VIRUS_LKM_FP),
+            file_pattern: sanitize_fp(file_pattern, DEFAULT_VIRUS_FILE_PATTERN),
+        }
+    }
+
+    /// 替换规则命令中的指纹占位符；无占位符的命令原样返回
+    pub fn substitute(&self, command: &str) -> String {
+        command
+            .replace("@@VIRUS_PROC@@", &self.proc_fp)
+            .replace("@@VIRUS_LKM@@", &self.lkm_fp)
+            .replace("@@VIRUS_FILE_PATTERN@@", &self.file_pattern)
+    }
 }
 
 static BUILTIN_RULES: [ScanRule; 150] = [
@@ -1551,5 +1627,50 @@ mod tests {
         states.insert("heavy_large_files".to_string(), true);
         assert!(!rule_enabled(light, &states));
         assert!(rule_enabled(heavy, &states));
+    }
+
+    #[test]
+    fn test_virus_fingerprints_default_fallback() {
+        // 旧库无配置键（None）或用户清空（空白）→ 内置默认兜底
+        let fps = VirusFingerprints::from_config(None, None, None);
+        assert_eq!(fps.proc_fp, DEFAULT_VIRUS_PROC_FP);
+        assert_eq!(fps.lkm_fp, DEFAULT_VIRUS_LKM_FP);
+        assert_eq!(fps.file_pattern, DEFAULT_VIRUS_FILE_PATTERN);
+        let fps = VirusFingerprints::from_config(Some("   "), Some(""), None);
+        assert_eq!(fps.proc_fp, DEFAULT_VIRUS_PROC_FP);
+        assert_eq!(fps.lkm_fp, DEFAULT_VIRUS_LKM_FP);
+    }
+
+    #[test]
+    fn test_virus_fingerprints_sanitize_and_custom() {
+        // 单引号与换行被剔除（防止破坏 shell 单引号闭合），自定义值生效
+        let fps = VirusFingerprints::from_config(
+            Some("bad'proc\n|evil"),
+            Some("rootkit1|rootkit2"),
+            Some("webshell\\.php"),
+        );
+        assert_eq!(fps.proc_fp, "badproc|evil");
+        assert_eq!(fps.lkm_fp, "rootkit1|rootkit2");
+        assert_eq!(fps.file_pattern, "webshell\\.php");
+    }
+
+    #[test]
+    fn test_virus_fingerprints_substitute() {
+        let fps = VirusFingerprints::from_config(Some("p1|p2"), Some("m1"), Some("f1"));
+        let rule = builtin_rules()
+            .iter()
+            .find(|r| r.id == "virus_known_process_fp")
+            .unwrap();
+        let cmd = fps.substitute(rule.command);
+        assert!(cmd.contains("grep -iE 'p1|p2'"));
+        assert!(!cmd.contains("@@VIRUS_PROC@@"));
+        // 三个占位符均能替换；无占位符的命令原样返回
+        let cmd = fps.substitute("a @@VIRUS_LKM@@ b @@VIRUS_FILE_PATTERN@@ c");
+        assert_eq!(cmd, "a m1 b f1 c");
+        let plain = builtin_rules()
+            .iter()
+            .find(|r| r.id == "sec_uid0")
+            .unwrap();
+        assert_eq!(fps.substitute(plain.command), plain.command);
     }
 }

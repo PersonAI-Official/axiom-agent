@@ -155,6 +155,8 @@ export interface OpsChatSession {
     id: string
     title: string
     serverIds: string[]
+    /** 任务类型（quest_info.quest_type，如「告警分析处理」；普通会话为空） */
+    questType?: string
     archived?: boolean
     createTime?: string
     updateTime?: string

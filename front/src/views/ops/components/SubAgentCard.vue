@@ -268,7 +268,8 @@ async function copyToolResult(idx: number, text: string) {
 
     <!-- 下级子智能体卡片（多级委派，递归渲染） -->
     <div v-if="execution.children.length" class="sub-children">
-      <SubAgentCard v-for="child in execution.children" :key="child.invocationId" :execution="child" />
+      <!-- key 追加序号后缀：回放/重发可能出现重复 invocationId，避免重复 key 触发 Vue 卸载崩溃 -->
+      <SubAgentCard v-for="(child, ci) in execution.children" :key="`${child.invocationId}#${ci}`" :execution="child" />
     </div>
     </template>
   </div>

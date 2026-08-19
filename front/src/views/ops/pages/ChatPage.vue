@@ -27,6 +27,7 @@ import {
     Loader2,
     MoreHorizontal,
     ArrowDown,
+    Lock,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -494,7 +495,16 @@ async function onPaste(e: ClipboardEvent) {
     await addFiles(Array.from(files))
 }
 
-const canSend = computed(() => !!senderText.value.trim() || pendingFiles.value.length > 0)
+// 告警联动排查自动创建的会话（quest_type 持久化标记，见 ops_alert_report.rs QUEST_TYPE_ALERT_ANALYSIS）：
+// 无人值守语义，禁止用户继续提问——否则 operator 切换导致系统提示词与高危处置行为和自动排查轮不一致
+const QUEST_TYPE_ALERT_ANALYSIS = '告警分析处理'
+const isAutoAnalysisSession = computed(() => chat.current?.questType === QUEST_TYPE_ALERT_ANALYSIS)
+
+const canSend = computed(
+    () =>
+        !isAutoAnalysisSession.value &&
+        (!!senderText.value.trim() || pendingFiles.value.length > 0)
+)
 
 const isResponding = computed(() => !!chat.current?.isResponding)
 
@@ -633,6 +643,8 @@ const targetLabel = computed(() => {
 })
 
 async function send(text?: string) {
+    // 自动排查会话仅供查看，快捷模板等直接传文本的入口一并拦截
+    if (isAutoAnalysisSession.value) return
     const content = (text ?? senderInstance?.getText() ?? '').trim()
     const files = pendingFiles.value.slice()
     if ((!content && files.length === 0) || sending.value) return
@@ -991,6 +1003,11 @@ onBeforeUnmount(() => {
         </div>
         <div ref="xsenderWrapperRef" class="input-box xsender-box">
           <div ref="senderMountRef" class="sender-mount"></div>
+          <!-- 自动排查会话：遮罩禁用输入（排查进行中不遮罩，保留停止按钮可用） -->
+          <div v-if="isAutoAnalysisSession && !isResponding" class="input-disabled-mask">
+            <Lock :size="13" />
+            <span>本会话由告警自动排查创建，仅供查看，不支持继续提问；如需进一步分析请新建会话</span>
+          </div>
           <input
             ref="fileInputRef"
             type="file"
@@ -1657,6 +1674,24 @@ onBeforeUnmount(() => {
   &:focus-within {
     border-color: rgba(var(--app-accent-rgb), 0.5);
   }
+}
+
+/* 自动排查会话输入遮罩：盖住编辑器与操作区（.chat-area-wrap z-index:10），拦截一切输入交互 */
+.input-disabled-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: inherit;
+  background: var(--app-bg-muted);
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  cursor: not-allowed;
+  user-select: none;
 }
 
 .xsender-box {

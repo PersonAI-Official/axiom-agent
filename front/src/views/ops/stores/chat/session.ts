@@ -63,6 +63,7 @@ function toSession(vo: OpsChatSession): ChatSession {
         id: vo.id,
         title: vo.title,
         serverIds: vo.serverIds ?? [],
+        questType: vo.questType || undefined,
         archived: vo.archived ?? false,
         messages: [],
         updatedAt: parseSessionTime(vo.updateTime ?? vo.createTime),

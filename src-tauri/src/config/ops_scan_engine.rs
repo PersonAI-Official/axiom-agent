@@ -47,7 +47,8 @@ use tokio::sync::Semaphore;
 
 use super::notify::NotifyDispatcher;
 use super::ops_scan_rules::{
-    builtin_rules, parse_rule_states, rule_enabled, ScanRule, RULE_STATES_KEY,
+    builtin_rules, parse_rule_states, rule_enabled, ScanRule, VirusFingerprints,
+    RULE_STATES_KEY, VIRUS_FILE_PATTERN_KEY, VIRUS_LKM_FP_KEY, VIRUS_PROC_FP_KEY,
 };
 use super::ssh_connection_pool::SshConnectionPool;
 
@@ -290,9 +291,10 @@ impl OpsScanEngine {
                     if rules.is_empty() {
                         return;
                     }
+                    let virus_fps = engine.read_virus_fingerprints().await;
                     tracing::info!(server_id = %server_id, "[ops] 新服务器接入危险扫描开始");
                     if let Err(e) = engine
-                        .scan_server(&server_id, DEFAULT_HIGH_TASK_ID, &rules)
+                        .scan_server(&server_id, DEFAULT_HIGH_TASK_ID, &rules, &virus_fps)
                         .await
                     {
                         tracing::warn!(server_id = %server_id, error = %e, "[ops] 新服务器接入危险扫描失败");
@@ -372,6 +374,33 @@ impl OpsScanEngine {
             .unwrap_or_default()
     }
 
+    /// 读取病毒指纹名单（`opsVirusProcFp` / `opsVirusLkmFp` / `opsVirusFilePattern`，
+    /// 读取失败或未配置回退内置默认，见 `VirusFingerprints::from_config`）
+    async fn read_virus_fingerprints(&self) -> VirusFingerprints {
+        async fn read_value(
+            mapper: &Arc<dyn SystemConfigMapper>,
+            key: &str,
+        ) -> Option<String> {
+            mapper
+                .select_by_key(key)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|po| po.config_value)
+        }
+        VirusFingerprints::from_config(
+            read_value(&self.system_config_mapper, VIRUS_PROC_FP_KEY)
+                .await
+                .as_deref(),
+            read_value(&self.system_config_mapper, VIRUS_LKM_FP_KEY)
+                .await
+                .as_deref(),
+            read_value(&self.system_config_mapper, VIRUS_FILE_PATTERN_KEY)
+                .await
+                .as_deref(),
+        )
+    }
+
     /// 启动恢复：应用在扫描中途重启时，被中断任务停留在 running 状态，
     /// 这里全部重新执行一遍（扫描幂等：隐患按指纹去重，复扫自动恢复已修复项）
     pub async fn recover_interrupted(self: &Arc<Self>) {
@@ -402,6 +431,7 @@ impl OpsScanEngine {
     pub async fn run_task(self: &Arc<Self>, task: &OpsScanTaskPo) -> Result<(), String> {
         let rule_states = self.read_rule_states().await;
         let rules = select_rules(&task.rule_ids, &rule_states);
+        let virus_fps = self.read_virus_fingerprints().await;
         let targets = self.resolve_targets(&task.server_scope).await?;
         if rules.is_empty() || targets.is_empty() {
             tracing::info!(
@@ -432,12 +462,16 @@ impl OpsScanEngine {
             let engine = self.clone();
             let task_id = task.id.clone();
             let rules = rules.clone();
+            let virus_fps = virus_fps.clone();
             let executed_rules = executed_rules.clone();
             let done_servers = done_servers.clone();
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                let ok = match engine.scan_server(&server_id, &task_id, &rules).await {
+                let ok = match engine
+                    .scan_server(&server_id, &task_id, &rules, &virus_fps)
+                    .await
+                {
                     Ok(()) => {
                         // 单台扫描成功 → 自动恢复该服务器的任务执行失败告警
                         engine.resolve_task_fail_alert(&server_id, &task_id).await;
@@ -504,10 +538,16 @@ impl OpsScanEngine {
         server_id: &str,
         task_id: &str,
         rules: &[ScanRule],
+        virus_fps: &VirusFingerprints,
     ) -> Result<(), String> {
         let mut command = String::new();
         for rule in rules {
-            command.push_str(&format!("echo '@@RULE_{}@@'; {}; ", rule.id, rule.command));
+            // 名单型病毒规则的 @@VIRUS_*@@ 占位符在执行前替换为指纹名单
+            command.push_str(&format!(
+                "echo '@@RULE_{}@@'; {}; ",
+                rule.id,
+                virus_fps.substitute(rule.command)
+            ));
         }
         // 不校验 exit_code：grep 无匹配等只读探测非零退出属正常
         let result = self.ssh_connection_pool.exec(server_id, &command, None).await?;

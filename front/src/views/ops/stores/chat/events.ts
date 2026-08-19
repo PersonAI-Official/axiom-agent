@@ -236,7 +236,7 @@ export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: Even
  * 新会话不标记 loadedSessions，用户点击进入时由 loadHistory 重放历史事件。
  */
 export function onQuestCreated(
-    p: { questId?: unknown; title?: unknown; serverIds?: unknown; createTime?: unknown },
+    p: { questId?: unknown; title?: unknown; questType?: unknown; serverIds?: unknown; createTime?: unknown },
     deps: EventHandlerDeps
 ) {
     const id = typeof p.questId === 'string' && p.questId ? p.questId : ''
@@ -244,6 +244,7 @@ export function onQuestCreated(
     deps.sessions.push({
         id,
         title: typeof p.title === 'string' && p.title ? p.title : '自动任务',
+        questType: typeof p.questType === 'string' && p.questType ? p.questType : undefined,
         serverIds: Array.isArray(p.serverIds)
             ? p.serverIds.filter((s): s is string => typeof s === 'string')
             : [],
@@ -278,7 +279,12 @@ function buildDedupId(type: string, payload: AguiPayload): string {
     case 'RUN_FINISHED':
     case 'RUN_ERROR': {
         const convId = strVal(payload.conversationId)
-        return convId ? `${type}:${convId}` : ''
+        if (!convId) return ''
+        // 同一会话在 askUser/权限确认暂停-恢复周期内会产生多个同名生命周期事件
+        // （暂停段 RUN_FINISHED 携带 awaitingUserInput=true，恢复段才是真正结束），
+        // 按事件时间戳区分；同一事件的重复推送（回放/重发）时间戳相同，仍会被去重
+        const ts = strVal(payload.timestamp)
+        return ts ? `${type}:${convId}:${ts}` : `${type}:${convId}`
     }
     case 'TEXT_MESSAGE_START':
     case 'TEXT_MESSAGE_END': {
@@ -308,10 +314,13 @@ function buildDedupId(type: string, payload: AguiPayload): string {
             const toolCallId = strVal(value?.toolCallId)
             return toolCallId ? `CUSTOM:${name}:${toolCallId}` : ''
         }
-        // RUN_SUSPENDED 按 conversationId 去重
+        // RUN_SUSPENDED 按 conversationId + 时间戳去重：同一会话多次暂停-恢复
+        // （如多轮 askUser）会产生多个挂起事件，时间戳相同才是重复推送
         if (name === 'RUN_SUSPENDED') {
             const convId = strVal(payload.conversationId)
-            return convId ? `CUSTOM:${name}:${convId}` : ''
+            if (!convId) return ''
+            const ts = strVal(payload.timestamp)
+            return ts ? `CUSTOM:${name}:${convId}:${ts}` : `CUSTOM:${name}:${convId}`
         }
         return ''
     }
@@ -524,8 +533,10 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                         existTool.argsText = formatToolArgs(payload.toolArgs)
                     }
                 }
-                break
             }
+            // byToolCallId 命中即说明该 START 已处理过（即便宿主消息已找不到对应条目），
+            // 直接丢弃，避免向新宿主重复 push 同 id 工具卡片
+            break
         }
         const name = typeof payload.toolCallName === 'string' ? payload.toolCallName : ''
         const args = payload.toolArgs
@@ -749,7 +760,7 @@ export async function ensureListeners(deps: EventHandlerDeps) {
     deps.unlisteners.push(
         await listen<AguiPayload>('agui-event', (e) => onAguiEvent(e.payload, deps)),
         // 后台自动 quest（告警分析处理/定时巡检等）会话创建事件：实时插入会话列表
-        await listen<{ questId?: unknown; title?: unknown; serverIds?: unknown; createTime?: unknown }>(
+        await listen<{ questId?: unknown; title?: unknown; questType?: unknown; serverIds?: unknown; createTime?: unknown }>(
             'ops_quest_created',
             (e) => onQuestCreated(e.payload, deps)
         ),

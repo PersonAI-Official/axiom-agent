@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { QuestionFilled } from '@element-plus/icons-vue'
 import type { SettingsForm } from './useSettingsForm'
+import {
+    DEFAULT_OPS_VIRUS_PROC_FP,
+    DEFAULT_OPS_VIRUS_LKM_FP,
+    DEFAULT_OPS_VIRUS_FILE_PATTERN,
+} from './useSettingsForm'
 
 const props = defineProps<{
     form: SettingsForm
@@ -290,6 +295,68 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     style="width: 100%"
                     @update:model-value="(value) => updateForm('opsAnalyzeConcurrency', value)"
                 />
+            </el-form-item>
+        </div>
+    </section>
+    <section class="section-card">
+        <div class="section-title">病毒特征库（危险扫描）</div>
+        <div class="section-grid">
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>恶意进程名指纹</span>
+                    <el-tooltip
+                        content="危险扫描「命中已知恶意程序进程指纹」规则使用的名单，grep -E 正则语法，用 | 分隔多个特征；作用于进程名与启动参数。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input
+                    type="textarea"
+                    :rows="3"
+                    :model-value="props.form.opsVirusProcFp"
+                    :placeholder="DEFAULT_OPS_VIRUS_PROC_FP"
+                    @update:model-value="(value: string) => updateForm('opsVirusProcFp', value)"
+                />
+                <div class="hint">留空保存后恢复内置默认名单</div>
+            </el-form-item>
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>恶意内核模块指纹</span>
+                    <el-tooltip
+                        content="危险扫描「命中已知恶意内核模块指纹」规则使用的名单，grep -E 正则语法，用 | 分隔多个特征；作用于已加载内核模块（lsmod）名称。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input
+                    type="textarea"
+                    :rows="3"
+                    :model-value="props.form.opsVirusLkmFp"
+                    :placeholder="DEFAULT_OPS_VIRUS_LKM_FP"
+                    @update:model-value="(value: string) => updateForm('opsVirusLkmFp', value)"
+                />
+                <div class="hint">留空保存后恢复内置默认名单</div>
+            </el-form-item>
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>恶意文件命名特征</span>
+                    <el-tooltip
+                        content="危险扫描「用户可写目录近 14 天新增可疑可执行文件」重规则（默认禁用）使用的名单，grep -E 正则语法，用 | 分隔多个特征；作用于文件全路径。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input
+                    type="textarea"
+                    :rows="3"
+                    :model-value="props.form.opsVirusFilePattern"
+                    :placeholder="DEFAULT_OPS_VIRUS_FILE_PATTERN"
+                    @update:model-value="(value: string) => updateForm('opsVirusFilePattern', value)"
+                />
+                <div class="hint">留空保存后恢复内置默认名单；修改对下一次扫描生效</div>
             </el-form-item>
         </div>
     </section>

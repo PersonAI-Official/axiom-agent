@@ -15,6 +15,14 @@ CPU/内存资源耗尽：自动重启“僵尸”进程，或对异常占用资�
 异常流量/攻击：自动触发防火墙策略，封锁恶意IP。
 其他情况的问题或故障，只需要分析原因即可。`
 
+/** 危险扫描病毒指纹名单默认值（与后端 ops_scan_rules.rs 的 DEFAULT_VIRUS_* 常量保持一致；
+ * 旧库无配置键时由该默认值兜底，用户清空保存后同样回退默认） */
+export const DEFAULT_OPS_VIRUS_PROC_FP =
+    'masscan|pnscan|zmap|zgrab|hydra|medusa|ncrack|kthreaddi|sysupdate|sysguard|gates\\.lod|moni\\.lod'
+export const DEFAULT_OPS_VIRUS_LKM_FP = 'diamorphine|suterusu|reptile|adore|knark|enyelkm|mod_rootme'
+export const DEFAULT_OPS_VIRUS_FILE_PATTERN =
+    'kinsing|kdevtmpfsi|xmrig|minerd|watchbog|kthreaddi|sysguard|gates\\.lod|moni\\.lod|masscan'
+
 export type SettingsForm = {
     modelVendor: string
     modelUrl: string
@@ -52,6 +60,9 @@ export type SettingsForm = {
     opsPredictionRetentionDays: number
     opsAnalyzeDebounceMin: number
     opsAnalyzeConcurrency: number
+    opsVirusProcFp: string
+    opsVirusLkmFp: string
+    opsVirusFilePattern: string
     soulContent: string
 }
 
@@ -102,6 +113,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsPredictionRetentionDays: 90,
         opsAnalyzeDebounceMin: 30,
         opsAnalyzeConcurrency: 2,
+        opsVirusProcFp: DEFAULT_OPS_VIRUS_PROC_FP,
+        opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
+        opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
         soulContent: '',
     })
 
@@ -278,6 +292,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsPredictionRetentionDays: Number(configMap['opsPredictionRetentionDays']) || 90,
                 opsAnalyzeDebounceMin: Number(configMap['opsAnalyzeDebounceMin']) || 30,
                 opsAnalyzeConcurrency: Number(configMap['opsAnalyzeConcurrency']) || 2,
+                opsVirusProcFp: configMap['opsVirusProcFp'] || DEFAULT_OPS_VIRUS_PROC_FP,
+                opsVirusLkmFp: configMap['opsVirusLkmFp'] || DEFAULT_OPS_VIRUS_LKM_FP,
+                opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
                 soulContent: configMap['soulContent'] || '',
             }
             syncSelectedChatModel()
@@ -472,6 +489,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsPredictionRetentionDays: settingsForm.value.opsPredictionRetentionDays,
                     opsAnalyzeDebounceMin: settingsForm.value.opsAnalyzeDebounceMin,
                     opsAnalyzeConcurrency: settingsForm.value.opsAnalyzeConcurrency,
+                    opsVirusProcFp: settingsForm.value.opsVirusProcFp,
+                    opsVirusLkmFp: settingsForm.value.opsVirusLkmFp,
+                    opsVirusFilePattern: settingsForm.value.opsVirusFilePattern,
                 })
             }
             if (currentTab === 'soul') {

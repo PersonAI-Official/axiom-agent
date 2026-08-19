@@ -21,7 +21,9 @@ onMounted(async () => {
             <div class="startup-spinner" />
             <div class="startup-text">正在启动服务，请稍候…</div>
         </div>
-        <router-view v-show="!isTauri || ready" />
+        <div v-show="!isTauri || ready" class="router-view-wrapper">
+            <router-view />
+        </div>
         </div>
     </el-config-provider>
 </template>
@@ -44,6 +46,10 @@ body,
 #app {
     height: 100%;
     position: relative;
+}
+
+.router-view-wrapper {
+    height: 100%;
 }
 
 /* 后端启动旋转等待页（仅 Tauri 模式） */

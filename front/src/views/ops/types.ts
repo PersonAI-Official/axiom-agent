@@ -240,6 +240,8 @@ export interface ChatSession {
   id: string
   title: string
   serverIds: string[]
+  /** 任务类型（quest_info.quest_type，如「告警分析处理」；普通会话为空） */
+  questType?: string
   /** 已归档（列表默认隐藏，双击归档/恢复） */
   archived?: boolean
   messages: ChatMessage[]
