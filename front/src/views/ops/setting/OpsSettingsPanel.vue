@@ -189,8 +189,8 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
             <el-form-item class="span-2 compact-switch">
                 <template #label>
-                    <span>开启告警分析 LLM 自动修复</span>
-                    <el-tooltip content="开启后，告警分析处理智能体在分析未处理告警的同时，按下方说明的场景范围自动执行修复动作；关闭则仅分析原因并输出报告。" placement="top">
+                    <span>开启服务器告警分析 LLM 自动修复</span>
+                    <el-tooltip content="开启后，服务器告警分析处理智能体在分析未处理告警的同时，按下方说明的场景范围自动执行修复动作；关闭则仅分析原因并输出报告。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>
@@ -202,8 +202,8 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
             <el-form-item class="span-2">
                 <template #label>
-                    <span>允许告警分析处理 LLM 自动修复说明</span>
-                    <el-tooltip content="该说明会注入告警分析处理智能体的提示词，限定允许自动修复的场景范围；范围外的问题仅分析原因并给出建议。" placement="top">
+                    <span>允许服务器告警分析处理 LLM 自动修复说明</span>
+                    <el-tooltip content="该说明会注入服务器告警分析处理智能体的提示词，限定允许自动修复的场景范围；范围外的问题仅分析原因并给出建议。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>
@@ -214,7 +214,36 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     :disabled="!props.form.opsAlertAutoHandle"
                     @update:model-value="(value: string) => updateForm('opsAlertAutoFixScope', value)"
                 />
-                <div class="hint">仅在「开启告警分析 LLM 自动修复」时生效</div>
+                <div class="hint">仅在「开启服务器告警分析 LLM 自动修复」时生效</div>
+            </el-form-item>
+            <el-form-item class="span-2 compact-switch">
+                <template #label>
+                    <span>开启数据库自动修复</span>
+                    <el-tooltip content="开启后，数据源告警分析处理智能体在分析未处理告警的同时，按下方说明的场景范围自动执行修复动作（如 killSession、低危清理 SQL）；关闭则仅分析原因并给出建议，默认关闭。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-switch
+                    :model-value="props.form.opsDbAutoHandle"
+                    @update:model-value="(value) => updateForm('opsDbAutoHandle', Boolean(value))"
+                />
+                <span class="inline-hint">开启后自动分析并修复数据源告警；关闭则仅分析不处理</span>
+            </el-form-item>
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>允许数据库告警分析处理 LLM 自动修复说明</span>
+                    <el-tooltip content="该说明会注入数据源告警分析处理智能体的提示词，限定允许自动修复的场景范围；范围外的问题仅分析原因并给出建议，以此控制数据库修复范围。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input
+                    type="textarea"
+                    :rows="5"
+                    :model-value="props.form.opsDbAutoFixScope"
+                    :disabled="!props.form.opsDbAutoHandle"
+                    @update:model-value="(value: string) => updateForm('opsDbAutoFixScope', value)"
+                />
+                <div class="hint">仅在「开启数据库自动修复」时生效；留空保存后恢复默认（仅分析）</div>
             </el-form-item>
         </div>
     </section>
@@ -359,31 +388,6 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     @update:model-value="(value: string) => updateForm('opsVirusFilePattern', value)"
                 />
                 <div class="hint">留空保存后恢复内置默认名单；修改对下一次扫描生效</div>
-            </el-form-item>
-        </div>
-    </section>
-
-    <section class="section-card">
-        <div class="section-title">数据库指标采集</div>
-        <div class="section-grid">
-            <el-form-item>
-                <template #label>
-                    <span>数据源指标采集间隔（秒）</span>
-                    <el-tooltip
-                        content="数据源连接/线程/QPS/慢查询等指标采集间隔，范围 10-3600，默认 60；修改即时生效。"
-                        placement="top"
-                    >
-                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                </template>
-                <el-input-number
-                    :model-value="props.form.opsDbCollectIntervalSec"
-                    :min="10"
-                    :max="3600"
-                    :step="10"
-                    style="width: 100%"
-                    @update:model-value="(value) => updateForm('opsDbCollectIntervalSec', value)"
-                />
             </el-form-item>
         </div>
     </section>

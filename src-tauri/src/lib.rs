@@ -405,8 +405,17 @@ fn migrate_datasource_schema(conn: &crab_storage::Connection) -> crab_storage::R
         ('90', 'opsDbAggregateHourlyIntervalSec', '3600', '数据源指标小时聚合周期（秒，300-86400）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
         ('91', 'opsDbAggregateDailyIntervalSec', '86400', '数据源指标日聚合周期（秒，3600-604800）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
         ('92', 'opsDbScanIntervalSec', '3600', '数据库安全巡检周期（秒）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-        ('93', 'opsDbAutoFixScope', '默认仅分析原因并给出建议；如需自动修复，请在此填写允许的修复场景（如：killSession 终止空闲/长查询会话；execSql 执行低危清理 SQL），范围外一律不做变更。', '数据源告警分析处理LLM允许自动修复的场景说明（注入处理提示词；复用全局 opsAlertAutoHandle 开关）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-        ('94', 'opsRedisHitRatioWarning', '90', 'Redis缓存命中率告警阈值（%），低于则warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        ('93', 'opsDbAutoFixScope', '默认仅分析原因并给出建议；如需自动修复，请在此填写允许的修复场景（如：killSession 终止空闲/长查询会话；execSql 执行低危清理 SQL），范围外一律不做变更。', '数据源告警分析处理LLM允许自动修复的场景说明（注入处理提示词；由 opsDbAutoHandle 开关控制是否生效）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('94', 'opsRedisHitRatioWarning', '90', 'Redis缓存命中率告警阈值（%），低于则warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('95', 'opsDbAutoHandle', 'false', '是否开启数据源告警分析LLM自动修复（关闭则仅分析原因并给出建议，默认关闭）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        "#,
+    )?;
+
+    // 存量库的 opsDbAutoFixScope 描述仍写「复用全局 opsAlertAutoHandle 开关」，幂等刷新为新开关说明
+    conn.execute_batch(
+        r#"
+        UPDATE `system_config` SET `config_desc` = '数据源告警分析处理LLM允许自动修复的场景说明（注入处理提示词；由 opsDbAutoHandle 开关控制是否生效）'
+        WHERE `config_key` = 'opsDbAutoFixScope' AND `config_desc` LIKE '%复用全局 opsAlertAutoHandle%';
         "#,
     )?;
 

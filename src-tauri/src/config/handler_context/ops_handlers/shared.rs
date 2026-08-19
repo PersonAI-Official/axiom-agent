@@ -779,6 +779,30 @@ impl OpsSharedDeps {
         }
     }
 
+    /// 数据源告警分析处理流程的拒绝阈值：与 [`should_reject_in_auto_flow`] 同款语义，
+    /// 但开关读独立的 `opsDbAutoHandle`（缺省/非 true 视为关闭，数据库修复默认仅分析）：
+    /// - 开启自动修复：仅非常危险（critical）直接拒绝，高危及以下自动执行
+    /// - 未开启自动修复（仅分析不处理）：高（high）及以上直接拒绝，中危及以下才允许执行
+    pub(crate) fn should_reject_in_db_auto_flow(&self, level: &str) -> bool {
+        if !matches!(
+            self.current_operator().as_str(),
+            "agent-report" | "agent-auto"
+        ) {
+            return false;
+        }
+        let auto_handle = block_on_async(async {
+            get_config_value(&self.system_config_mapper, "opsDbAutoHandle")
+                .await
+                .map(|v| v.trim() == "true")
+                .unwrap_or(false)
+        });
+        if auto_handle {
+            level == LEVEL_CRITICAL
+        } else {
+            level == LEVEL_HIGH || level == LEVEL_CRITICAL
+        }
+    }
+
     /// 当前会话中该工具是否被用户配置为「每次询问」（ask）。
     ///
     /// 与阈值确认是「或」关系（见 exec_command / confirmed_remote_mutation / confirmed_local_mutation）：

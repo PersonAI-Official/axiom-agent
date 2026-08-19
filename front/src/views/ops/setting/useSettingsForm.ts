@@ -15,6 +15,10 @@ CPU/内存资源耗尽：自动重启“僵尸”进程，或对异常占用资�
 异常流量/攻击：自动触发防火墙策略，封锁恶意IP。
 其他情况的问题或故障，只需要分析原因即可。`
 
+/** 允许数据库告警分析处理 LLM 自动修复的场景说明默认值（与后端 DEFAULT_DB_AUTO_FIX_SCOPE / init.sql 种子保持一致） */
+export const DEFAULT_OPS_DB_AUTO_FIX_SCOPE =
+    '默认仅分析原因并给出建议；如需自动修复，请在此填写允许的修复场景（如：killSession 终止空闲/长查询会话；execSql 执行低危清理 SQL），范围外一律不做变更。'
+
 /** 危险扫描病毒指纹名单默认值（与后端 ops_scan_rules.rs 的 DEFAULT_VIRUS_* 常量保持一致；
  * 旧库无配置键时由该默认值兜底，用户清空保存后同样回退默认） */
 export const DEFAULT_OPS_VIRUS_PROC_FP =
@@ -55,6 +59,8 @@ export type SettingsForm = {
     opsAlertOfflineFailCount: number
     opsAlertAutoHandle: boolean
     opsAlertAutoFixScope: string
+    opsDbAutoHandle: boolean
+    opsDbAutoFixScope: string
     opsCollectIntervalSec: number
     opsMetricRetentionHours: number
     opsPredictionRetentionDays: number
@@ -63,7 +69,6 @@ export type SettingsForm = {
     opsVirusProcFp: string
     opsVirusLkmFp: string
     opsVirusFilePattern: string
-    opsDbCollectIntervalSec: number
     soulContent: string
 }
 
@@ -109,6 +114,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertOfflineFailCount: 3,
         opsAlertAutoHandle: true,
         opsAlertAutoFixScope: DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
+        opsDbAutoHandle: false,
+        opsDbAutoFixScope: DEFAULT_OPS_DB_AUTO_FIX_SCOPE,
         opsCollectIntervalSec: 60,
         opsMetricRetentionHours: 24,
         opsPredictionRetentionDays: 90,
@@ -117,7 +124,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusProcFp: DEFAULT_OPS_VIRUS_PROC_FP,
         opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
-        opsDbCollectIntervalSec: 60,
         soulContent: '',
     })
 
@@ -289,6 +295,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsAlertOfflineFailCount: Number(configMap['opsAlertOfflineFailCount']) || 3,
                 opsAlertAutoHandle: configMap['opsAlertAutoHandle'] !== 'false',
                 opsAlertAutoFixScope: configMap['opsAlertAutoFixScope'] || DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
+                opsDbAutoHandle: configMap['opsDbAutoHandle'] === 'true',
+                opsDbAutoFixScope: configMap['opsDbAutoFixScope'] || DEFAULT_OPS_DB_AUTO_FIX_SCOPE,
                 opsCollectIntervalSec: Number(configMap['opsCollectIntervalSec']) || 60,
                 opsMetricRetentionHours: Number(configMap['opsMetricRetentionHours']) || 24,
                 opsPredictionRetentionDays: Number(configMap['opsPredictionRetentionDays']) || 90,
@@ -297,7 +305,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusProcFp: configMap['opsVirusProcFp'] || DEFAULT_OPS_VIRUS_PROC_FP,
                 opsVirusLkmFp: configMap['opsVirusLkmFp'] || DEFAULT_OPS_VIRUS_LKM_FP,
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
-                opsDbCollectIntervalSec: Number(configMap['opsDbCollectIntervalSec']) || 60,
                 soulContent: configMap['soulContent'] || '',
             }
             syncSelectedChatModel()
@@ -415,10 +422,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     ElMessage.warning('告警排查并发上限必须大于 0')
                     return
                 }
-                if (!settingsForm.value.opsDbCollectIntervalSec || settingsForm.value.opsDbCollectIntervalSec < 10 || settingsForm.value.opsDbCollectIntervalSec > 3600) {
-                    ElMessage.warning('数据源指标采集间隔必须在 10-3600 秒之间')
-                    return
-                }
             }
 
             saving.value = true
@@ -491,6 +494,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsAlertOfflineFailCount: settingsForm.value.opsAlertOfflineFailCount,
                     opsAlertAutoHandle: settingsForm.value.opsAlertAutoHandle,
                     opsAlertAutoFixScope: settingsForm.value.opsAlertAutoFixScope,
+                    opsDbAutoHandle: settingsForm.value.opsDbAutoHandle,
+                    opsDbAutoFixScope: settingsForm.value.opsDbAutoFixScope,
                     opsCollectIntervalSec: settingsForm.value.opsCollectIntervalSec,
                     opsMetricRetentionHours: settingsForm.value.opsMetricRetentionHours,
                     opsPredictionRetentionDays: settingsForm.value.opsPredictionRetentionDays,
@@ -499,7 +504,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsVirusProcFp: settingsForm.value.opsVirusProcFp,
                     opsVirusLkmFp: settingsForm.value.opsVirusLkmFp,
                     opsVirusFilePattern: settingsForm.value.opsVirusFilePattern,
-                    opsDbCollectIntervalSec: settingsForm.value.opsDbCollectIntervalSec,
                 })
             }
             if (currentTab === 'soul') {

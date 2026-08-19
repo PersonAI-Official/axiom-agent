@@ -74,6 +74,8 @@ export interface FindingQueryFilter {
     category?: string
     /** 关键词（匹配隐患名称 / 描述） */
     keyword?: string
+    /** 类型筛选：true=数据库规则隐患，false=服务器规则隐患，不传=全部 */
+    database?: boolean
     page?: number
     pageSize?: number
 }
@@ -118,7 +120,7 @@ const opsScan = {
         return invokeCommand<null>('ops_finding_update_status', { id, status })
     },
     /** 批量更新发现状态：将过滤范围内所有 open 记录流转为目标状态，返回更新条数 */
-    findingBatchUpdateStatus(req: { serverId?: string; category?: string; keyword?: string; status: string }) {
+    findingBatchUpdateStatus(req: { serverId?: string; category?: string; keyword?: string; database?: boolean; status: string }) {
         return invokeCommand<number>('ops_finding_batch_update_status', { ...req })
     },
 }

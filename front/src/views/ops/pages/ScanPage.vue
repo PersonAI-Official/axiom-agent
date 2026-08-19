@@ -572,6 +572,29 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
           </button>
         </div>
         <div class="filter-group">
+          <button
+            class="filter-chip"
+            :class="store.findingDatabase === null ? 'filter-chip--active' : ''"
+            @click="store.findingDatabase = null"
+          >全部类型</button>
+          <button
+            class="filter-chip"
+            :class="store.findingDatabase === false ? 'filter-chip--active' : ''"
+            @click="store.findingDatabase = store.findingDatabase === false ? null : false"
+          >
+            <Server :size="12" />
+            服务器
+          </button>
+          <button
+            class="filter-chip"
+            :class="store.findingDatabase === true ? 'filter-chip--active' : ''"
+            @click="store.findingDatabase = store.findingDatabase === true ? null : true"
+          >
+            <Database :size="12" />
+            数据库
+          </button>
+        </div>
+        <div class="filter-group">
           <el-select
             v-model="store.findingServerId"
             filterable

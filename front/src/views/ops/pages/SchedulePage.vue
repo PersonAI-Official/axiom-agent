@@ -104,11 +104,11 @@ const pipelineSources = computed<PipelineStage[]>(() => [
         title: '数据库指标采集',
         tagline: '数据源指标周期采样与安全基线巡检，异常自动告警',
         icon: Database,
-        substeps: ['指标采样 ' + formatInterval(builtinConfig.value.dbCollectSec), '阈值与失联告警', '安全巡检 每小时'],
+        substeps: ['指标采样 ' + formatInterval(builtinConfig.value.dbCollectSec), '阈值与失联告警', '安全巡检 ' + formatInterval(builtinConfig.value.dbScanSec)],
         points: [
             '数据源指标采集器每 ' + formatInterval(builtinConfig.value.dbCollectSec) + ' 对在线数据源并发采样，覆盖连接会话、锁等待、缓存效率、复制状态、空间容量、QPS/TPS 与慢查询等七大类指标',
             '连接使用率、慢查询、死锁、主从延迟、事务回滚率等阈值越限自动写入告警；探测连续失败判定数据源失联，恢复后自动解除',
-            '数据库安全巡检每小时执行，8 条只读 SQL/Redis 探测规则覆盖空口令、root 远程登录、权限过宽、监听地址、Redis 未授权访问等基线检查',
+            `数据库安全巡检每 ${formatInterval(builtinConfig.value.dbScanSec)} 执行，8 条只读 SQL/Redis 探测规则覆盖空口令、root 远程登录、权限过宽、监听地址、Redis 未授权访问等基线检查`,
             `采样明细按每 ${formatInterval(builtinConfig.value.dbAggregateHourlySec)} / ${formatInterval(builtinConfig.value.dbAggregateDailySec)} 聚合为小时级与日级数据（avg/min/max/p95），供趋势分析与容量判断`,
             '数据库告警同样进入待排查队列，由 LLM 智能体分析根因，自动修复场景受 opsDbAutoFixScope 限定，范围外一律只读',
         ],
@@ -469,9 +469,8 @@ const builtinTasks: BuiltinTask[] = [
         id: 'b8',
         name: '数据库安全巡检',
         description: '每小时对纳管数据源执行数据库安全基线巡检。',
-        detail: '由扫描引擎内置创建默认任务「默认数据库安全巡检（每小时）」，周期固定为每小时（种子键 opsDbScanIntervalSec 已预留，暂未接入配置）；内置 8 条只读 SQL/Redis 探测规则，覆盖空口令、root 远程登录、权限过宽、监听地址、大表与 Redis 未授权访问 / 保护模式 / 危险命令等基线检查，命中生成隐患并聚合为告警。',
+        detail: '由扫描引擎内置创建默认任务「默认数据库安全巡检」，巡检周期可通过「编辑」调整（opsDbScanIntervalSec，5 分钟 – 1 天），保存后立即生效；内置 8 条只读 SQL/Redis 探测规则，覆盖空口令、root 远程登录、权限过宽、监听地址、大表与 Redis 未授权访问 / 保护模式 / 危险命令等基线检查，命中生成隐患并聚合为告警。',
         icon: ShieldCheck,
-        editable: false,
     },
 ]
 
@@ -501,6 +500,7 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
     dbCollectSec: 60,
     dbAggregateHourlySec: 3600,
     dbAggregateDailySec: 86400,
+    dbScanSec: 3600,
 })
 
 // 确认执行等级文案（与 ops_command_risk_judge.rs 的 needs_confirmation 阈值语义一致）
@@ -587,6 +587,7 @@ async function loadBuiltinConfig() {
         dbCollectSec: numVal('opsDbCollectIntervalSec', 60),
         dbAggregateHourlySec: numVal('opsDbAggregateHourlyIntervalSec', 3600),
         dbAggregateDailySec: numVal('opsDbAggregateDailyIntervalSec', 86400),
+        dbScanSec: numVal('opsDbScanIntervalSec', 3600),
     }
 }
 
@@ -607,7 +608,7 @@ const builtinSchedules = computed<Record<string, string>>(() => ({
     b5: `每 5 分钟轮询 · 防抖 ${builtinConfig.value.analyzeDebounceMin} 分钟 · 并发 ${builtinConfig.value.analyzeConcurrency}`,
     b6: `每 ${formatInterval(builtinConfig.value.dbCollectSec)}`,
     b7: `每 ${formatInterval(builtinConfig.value.dbAggregateHourlySec)} + 每 ${formatInterval(builtinConfig.value.dbAggregateDailySec)}`,
-    b8: '每小时（固定）',
+    b8: `每 ${formatInterval(builtinConfig.value.dbScanSec)}`,
 }))
 
 // ─── 内置任务周期编辑 ───
@@ -616,7 +617,7 @@ type IntervalUnit = 'sec' | 'min' | 'hour' | 'day'
 const UNIT_SECONDS: Record<IntervalUnit, number> = { sec: 1, min: 60, hour: 3600, day: 86400 }
 
 interface IntervalEditField {
-    cfgKey: 'collectSec' | 'aggregateHourlySec' | 'aggregateDailySec' | 'predictionSec' | 'dbCollectSec' | 'dbAggregateHourlySec' | 'dbAggregateDailySec'
+    cfgKey: 'collectSec' | 'aggregateHourlySec' | 'aggregateDailySec' | 'predictionSec' | 'dbCollectSec' | 'dbAggregateHourlySec' | 'dbAggregateDailySec' | 'dbScanSec'
     configKey: string
     label: string
     minSec: number
@@ -694,8 +695,7 @@ function openBuiltinEdit(t: BuiltinTask) {
         ]
         editTimes.value = []
     } else if (t.id === 'b8') {
-        // 数据库安全巡检周期后端固定为每小时，页面不提供编辑
-        editIntervals.value = []
+        editIntervals.value = [interval('dbScanSec', 'opsDbScanIntervalSec', '巡检间隔', 300, 86400)]
         editTimes.value = []
     } else {
         editIntervals.value = []

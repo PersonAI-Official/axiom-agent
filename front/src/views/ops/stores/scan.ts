@@ -143,6 +143,8 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     const findingServerId = ref('')
     /** 隐患关键词（匹配名称 / 描述，走服务端过滤） */
     const findingKeyword = ref('')
+    /** 隐患类型筛选：null=全部，true=数据库规则隐患，false=服务器规则隐患 */
+    const findingDatabase = ref<boolean | null>(null)
     const findingPage = ref(1)
     const findingPageSize = ref(10)
 
@@ -154,6 +156,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
                 status: findingStatus.value || undefined,
                 category: findingCategory.value || undefined,
                 keyword: (findingKeyword.value || '').trim() || undefined,
+                database: findingDatabase.value ?? undefined,
                 page: findingPage.value,
                 pageSize: findingPageSize.value,
             })
@@ -174,12 +177,13 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         await loadFindings()
     }
 
-    /** 批量流转：将当前过滤范围（服务器 + 类别 + 关键词）内所有 open 记录更新为目标状态，返回更新条数 */
+    /** 批量流转：将当前过滤范围（服务器 + 类别 + 类型 + 关键词）内所有 open 记录更新为目标状态，返回更新条数 */
     async function batchSetFindingStatus(status: FindingStatus) {
         const updated = await $api.opsScan.findingBatchUpdateStatus({
             serverId: (findingServerId.value || '').trim() || undefined,
             category: findingCategory.value || undefined,
             keyword: (findingKeyword.value || '').trim() || undefined,
+            database: findingDatabase.value ?? undefined,
             status,
         })
         await loadFindings()
@@ -187,7 +191,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     }
 
     // 过滤条件变更时回到第一页并重新查询
-    watch([findingStatus, findingCategory, findingServerId, findingKeyword], () => {
+    watch([findingStatus, findingCategory, findingServerId, findingKeyword, findingDatabase], () => {
         findingPage.value = 1
         loadFindings().catch(() => {})
     })
@@ -224,6 +228,7 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         findingCategory,
         findingServerId,
         findingKeyword,
+        findingDatabase,
         findingPage,
         findingPageSize,
         loadFindings,

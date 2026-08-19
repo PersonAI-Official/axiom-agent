@@ -7,7 +7,7 @@
 //! - 写工具（execSql / killSession / setMaxConnections）走 §10.4 五步安全链路：
 //!   风险判定（killSession / setMaxConnections 固定高危）→ 确认等级（`db_needs_confirm`，
 //!   per-tool `toolPermissions.execSql.confirmLevel` 优先、回退 `opsDbConfirmLevel`）
-//!   → 无人值守高危拒绝（`should_reject_in_auto_flow`）→ `ops_db_command_*` 确认流
+//!   → 无人值守高危拒绝（`should_reject_in_db_auto_flow`，阈值随 `opsDbAutoHandle`）→ `ops_db_command_*` 确认流
 //!   （DbConfirmManager 推送前端 + `persist_event` 持久化 event_record）→ 执行 + 审计
 //!
 //! 所有方法为 sync 签名，内部经 `super::block_on_async` 桥接 async mapper 与连接池；
@@ -300,7 +300,8 @@ impl TauriOpsDatasourceHandler {
         execute: impl FnOnce(Option<String>) -> Result<OpsSqlResultVo, String>,
     ) -> Result<OpsSqlResultVo, String> {
         // 1. 无人值守自动化流程（agent-auto / agent-report）无人工参与：高危直接拒绝
-        if self.deps.should_reject_in_auto_flow(&verdict.level) {
+        //    （拒绝阈值随数据源独立开关 opsDbAutoHandle）
+        if self.deps.should_reject_in_db_auto_flow(&verdict.level) {
             let reason = format!(
                 "SQL 风险等级为{}（{}），无人值守自动化流程拒绝执行，请在结论中给出手动处理建议",
                 verdict.level, verdict.explanation

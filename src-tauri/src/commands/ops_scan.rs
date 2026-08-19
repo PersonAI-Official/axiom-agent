@@ -328,7 +328,8 @@ pub async fn ops_scan_task_run(
     Ok(Res::<()>::ok_empty())
 }
 
-/// 隐患列表（server/status/category/keyword 过滤 + 分页，按 last_seen 倒序；keyword 匹配 title/detail）
+/// 隐患列表（server/status/category/keyword/database 过滤 + 分页，按 last_seen 倒序；
+/// keyword 匹配 title/detail；database=true 仅数据库规则隐患，false 仅服务器规则隐患）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_finding_list(
     state: State<'_, AppState>,
@@ -336,6 +337,7 @@ pub async fn ops_finding_list(
     status: Option<String>,
     category: Option<String>,
     keyword: Option<String>,
+    database: Option<bool>,
     page: Option<i64>,
     page_size: Option<i64>,
 ) -> Result<Res<FindingPageVo>, AppError> {
@@ -350,7 +352,7 @@ pub async fn ops_finding_list(
     let page_size = page_size.unwrap_or(20).clamp(1, 200);
     let total = state
         .ops_finding_mapper
-        .count_filtered(server_id, status, category, keyword)
+        .count_filtered(server_id, status, category, keyword, database)
         .await?;
     let rows = state
         .ops_finding_mapper
@@ -359,6 +361,7 @@ pub async fn ops_finding_list(
             status,
             category,
             keyword,
+            database,
             page_size,
             (page - 1) * page_size,
         )
@@ -405,7 +408,7 @@ pub async fn ops_finding_update_status(
     Ok(Res::ok(po.into()))
 }
 
-/// 批量隐患状态流转：将当前过滤范围内（server_id / category / keyword 可空表示不过滤）所有 open 的记录
+/// 批量隐患状态流转：将当前过滤范围内（server_id / category / keyword / database 可空表示不过滤）所有 open 的记录
 /// 更新为目标状态（一键忽略 / 一键标记已解决），返回更新的条数
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_finding_batch_update_status(
@@ -413,6 +416,7 @@ pub async fn ops_finding_batch_update_status(
     server_id: Option<String>,
     category: Option<String>,
     keyword: Option<String>,
+    database: Option<bool>,
     status: String,
 ) -> Result<Res<i64>, AppError> {
     let status = status.trim();
@@ -431,14 +435,14 @@ pub async fn ops_finding_batch_update_status(
     let pairs = if matches!(status, "resolved" | "ignored") {
         state
             .ops_finding_mapper
-            .list_open_task_pairs(server_id, category, keyword)
+            .list_open_task_pairs(server_id, category, keyword, database)
             .await?
     } else {
         Vec::new()
     };
     let updated = state
         .ops_finding_mapper
-        .batch_update_status(server_id, category, keyword, status)
+        .batch_update_status(server_id, category, keyword, database, status)
         .await?;
     for (sid, tid) in pairs {
         state.ops_scan_engine.reconcile_task_alert(&sid, &tid).await;

@@ -734,7 +734,7 @@ async fn migrate_server_credentials_to_encrypted(
 
     let mut migrated = 0usize;
     for po in servers {
-        let Some(plaintext) = po.credential.filter(|c| !c.is_empty()) else {
+        let Some(plaintext) = po.credential.clone().filter(|c| !c.is_empty()) else {
             continue;
         };
         // 已加密（v1: 前缀）跳过
@@ -743,12 +743,12 @@ async fn migrate_server_credentials_to_encrypted(
         }
         let encrypted = super::credential_crypto::encrypt_server_credential(data_dir, &plaintext)
             .map_err(|e| format!("服务器 {} 凭证加密失败: {e}", po.id))?;
-        let mut updated = po.clone();
+        let mut updated = po;
         updated.credential = Some(encrypted);
         mapper
             .update(&updated)
             .await
-            .map_err(|e| format!("服务器 {} 凭证更新失败: {e}", po.id))?;
+            .map_err(|e| format!("服务器 {} 凭证更新失败: {e}", updated.id))?;
         migrated += 1;
     }
     if migrated > 0 {

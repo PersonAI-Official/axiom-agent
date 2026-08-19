@@ -457,6 +457,71 @@ async fn auto_flow_reject_threshold_follows_auto_handle_config() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn db_auto_flow_reject_threshold_follows_db_auto_handle_config() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+
+    // 非告警分析处理流程：一律不直接拒绝（走正常确认流）
+    deps.set_context(
+        Some("q0".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
+    assert!(!deps.should_reject_in_db_auto_flow("high"));
+    assert!(!deps.should_reject_in_db_auto_flow("critical"));
+
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent-auto",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
+
+    // 配置缺失：缺省视为未开启数据库自动修复，高危及以上直接拒绝
+    assert!(deps.should_reject_in_db_auto_flow("high"));
+    assert!(deps.should_reject_in_db_auto_flow("critical"));
+    assert!(!deps.should_reject_in_db_auto_flow("medium"));
+
+    // 未开启数据库自动修复：高危及以上直接拒绝，中危放行
+    deps.system_config_mapper
+        .insert(&SystemConfigPo {
+            id: "cfg-db-auto-off".to_string(),
+            config_key: "opsDbAutoHandle".to_string(),
+            config_value: Some("false".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(deps.should_reject_in_db_auto_flow("high"));
+    assert!(deps.should_reject_in_db_auto_flow("critical"));
+    assert!(!deps.should_reject_in_db_auto_flow("medium"));
+    assert!(!deps.should_reject_in_db_auto_flow("low"));
+    assert!(!deps.should_reject_in_db_auto_flow("safe"));
+
+    // 开启数据库自动修复：仅非常危险直接拒绝，高危放行
+    deps.system_config_mapper
+        .update(&SystemConfigPo {
+            id: "cfg-db-auto-off".to_string(),
+            config_key: "opsDbAutoHandle".to_string(),
+            config_value: Some("true".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(!deps.should_reject_in_db_auto_flow("high"));
+    assert!(deps.should_reject_in_db_auto_flow("critical"));
+    assert!(!deps.should_reject_in_db_auto_flow("medium"));
+
+    deps.clear_context_if("q1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_command_unknown_server_rejected() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, _, _) = test_deps(&dir, &dir, None).await;

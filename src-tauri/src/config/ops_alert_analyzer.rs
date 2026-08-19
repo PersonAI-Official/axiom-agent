@@ -22,9 +22,10 @@
 //! 数据源告警（§5.3b）：`ops_alert.server_id` 能匹配 `ops_datasource` 的即数据源告警
 //! （message 前缀「数据源 {name}」），按 datasource_id 分组合并为一个 quest 排查；
 //! 从 `ops_datasource_metric` 取近 30 分钟指标序列注入上下文，「数据源失联」告警整组只读、不取指标；
+//! 自动修复开关读独立的 `opsDbAutoHandle`（缺省/非 true 视为关闭，数据库修复默认仅分析），
 //! 自动修复范围提示词读 `opsDbAutoFixScope`（空值回退 DEFAULT_DB_AUTO_FIX_SCOPE，默认仅分析）；
 //! 会话绑定 `datasource_ids` 白名单（server_ids 绑空串），数据源写工具由
-//! `should_reject_in_auto_flow` 同款语义拦截（db_handler 侧实现）；
+//! `should_reject_in_db_auto_flow`（随 opsDbAutoHandle 阈值）拦截（db_handler 侧实现）；
 //! 报告单独落 `ops_report(type='db_alert')`（与服务器 type='alert' 分开）。
 //!
 //! 应用启动恢复：`recover_on_startup` 扫描 pending/analyzing 告警，
@@ -529,12 +530,12 @@ impl OpsAlertAnalyzer {
             list
         };
 
-        // 自动修复开关复用全局 opsAlertAutoHandle（缺省视为开启）；
+        // 自动修复开关读独立的 opsDbAutoHandle（缺省/非 true 视为关闭，数据库修复默认仅分析）；
         // 数据源自动修复范围提示词读 opsDbAutoFixScope（空值回退默认文案，默认仅分析）
-        let auto_handle = get_config_value(&self.system_config_mapper, "opsAlertAutoHandle")
+        let auto_handle = get_config_value(&self.system_config_mapper, "opsDbAutoHandle")
             .await
-            .map(|v| v.trim() != "false")
-            .unwrap_or(true);
+            .map(|v| v.trim() == "true")
+            .unwrap_or(false);
         let auto_fix_scope = get_config_value(&self.system_config_mapper, "opsDbAutoFixScope")
             .await
             .map(|v| v.trim().to_string())
