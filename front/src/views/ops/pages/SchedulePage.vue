@@ -41,6 +41,8 @@ import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
 import CronPicker from '../components/CronPicker.vue'
 import { useOpsScheduleStore } from '../stores/schedule'
+import { useOpsServersStore } from '../stores/servers'
+import { useOpsDatasourcesStore } from '../stores/datasources'
 import { formatTime, formatFullTime } from '../meta'
 import apiList from '@/api/apiList'
 import type configApi from '@/api/moudels/config'
@@ -49,6 +51,8 @@ import type { ScheduleTask, BuiltinScheduleConfig } from '../types'
 const $api = apiList as { config: typeof configApi }
 
 const store = useOpsScheduleStore()
+const serversStore = useOpsServersStore()
+const datasourcesStore = useOpsDatasourcesStore()
 const modalOpen = ref(false)
 
 // 页内 tab：任务管理 / 自动化流程
@@ -275,14 +279,31 @@ const flowTaskItems = computed(() => [
 onMounted(() => {
     store.init().catch(() => ElMessage.error('自动化任务加载失败'))
     loadBuiltinConfig().catch(() => ElMessage.error('内置任务周期配置加载失败'))
+    // 目标多选选项：服务器 / 数据源全量清单（失败不阻断页面）
+    serversStore.load().catch(() => {})
+    datasourcesStore.load().catch(() => {})
 })
 
-const form = ref({
+const emptyForm = () => ({
     name: '',
     description: '',
     cronExpression: '',
     taskContent: '',
+    targetType: 'server' as 'server' | 'database',
+    targetIds: [] as string[],
 })
+
+const form = ref(emptyForm())
+
+// 任务目标展示文案：类型 + 全部 / 目标名称列表
+function targetLabel(t: ScheduleTask): string {
+    const typeName = t.targetType === 'database' ? '数据库' : '服务器'
+    if (!t.targetIds.length) return `${typeName} · 全部`
+    const source: { id: string; name: string }[] =
+        t.targetType === 'database' ? datasourcesStore.datasources : serversStore.servers
+    const names = t.targetIds.map((id) => source.find((s) => s.id === id)?.name ?? id)
+    return `${typeName} · ${names.join('、')}`
+}
 
 interface ScheduleTemplate {
     id: string
@@ -290,6 +311,8 @@ interface ScheduleTemplate {
     description: string
     cronExpression: string
     taskContent: string
+    /** 预填的巡检目标类型（缺省 server） */
+    targetType?: 'server' | 'database'
     icon: Component
 }
 
@@ -333,6 +356,7 @@ const templates: ScheduleTemplate[] = [
         description: '每天 08:00 汇总数据库慢查询日志，输出 Top 10 慢 SQL 与优化建议。',
         cronExpression: '0 8 * * *',
         taskContent: '检查数据库慢查询日志，汇总出现频率最高的 Top 10 慢 SQL，给出索引与语句优化建议',
+        targetType: 'database',
         icon: Database,
     },
     {
@@ -396,10 +420,12 @@ const templates: ScheduleTemplate[] = [
 // 点击模版卡片：预填表单并打开新增弹窗
 function applyTemplate(t: ScheduleTemplate) {
     form.value = {
+        ...emptyForm(),
         name: t.name,
         description: t.description,
         cronExpression: t.cronExpression,
         taskContent: t.taskContent,
+        targetType: t.targetType ?? 'server',
     }
     modalOpen.value = true
 }
@@ -760,7 +786,7 @@ async function submitAdd() {
     try {
         await store.add({ ...form.value })
         modalOpen.value = false
-        form.value = { name: '', description: '', cronExpression: '', taskContent: '' }
+        form.value = emptyForm()
     } catch {
     /* 保存失败保持弹窗 */
     }

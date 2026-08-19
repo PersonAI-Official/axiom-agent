@@ -13,6 +13,9 @@ export interface AddScheduleTaskInput {
   description: string
   cronExpression: string
   taskContent: string
+  targetType: 'server' | 'database'
+  /** 目标ID数组（空=该类型全部目标） */
+  targetIds: string[]
 }
 
 // 定时任务：对接真实 schedule 命令，按运维助手 agentId 过滤（巡检任务由定时任务引擎驱动，§4.7）
@@ -44,6 +47,8 @@ export const useOpsScheduleStore = defineStore('opsSchedule', () => {
                 description: t.description ?? '',
                 cronExpression: t.cronExpression,
                 taskContent: t.taskContent ?? '',
+                targetType: t.targetType === 'database' ? 'database' : 'server',
+                targetIds: (t.targetIds ?? '').split(',').filter(Boolean),
                 // 后端暂无执行时间字段，页面展示「未执行」
                 lastRunAt: undefined,
                 createdAt: parseMetricTime(t.createTime),
@@ -70,6 +75,8 @@ export const useOpsScheduleStore = defineStore('opsSchedule', () => {
             description: input.description,
             cronExpression: input.cronExpression,
             taskContent: input.taskContent,
+            targetType: input.targetType,
+            targetIds: input.targetIds.join(','),
         })
         await refresh()
     }

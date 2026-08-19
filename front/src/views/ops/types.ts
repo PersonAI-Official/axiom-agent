@@ -325,6 +325,10 @@ export interface ScheduleTask {
   description: string
   cronExpression: string
   taskContent: string
+  /** 巡检目标类型：server=服务器 / database=数据库 */
+  targetType: 'server' | 'database'
+  /** 巡检目标ID列表（空数组=该类型全部目标） */
+  targetIds: string[]
   lastRunAt?: number
   createdAt: number
 }

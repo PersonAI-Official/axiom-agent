@@ -9,6 +9,10 @@ export interface ScheduleTask {
     taskContent?: string
     workspaceId?: string
     questId?: string
+    /** 巡检目标类型：server/database */
+    targetType?: string
+    /** 巡检目标ID列表（逗号分隔，空=该类型全部目标） */
+    targetIds?: string
     createTime?: string
     updateTime?: string
 }
@@ -38,6 +42,8 @@ const schedule = {
         taskContent?: string
         workspaceId?: string
         questId?: string
+        targetType?: string
+        targetIds?: string
     }) {
         return invokeCommand<string>('create_schedule_task', { req: payload })
     },
@@ -49,6 +55,8 @@ const schedule = {
         taskContent?: string
         workspaceId?: string
         questId?: string
+        targetType?: string
+        targetIds?: string
     }) {
         return invokeCommand<boolean>('update_schedule_task', { req: payload })
     },
