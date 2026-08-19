@@ -920,6 +920,7 @@ async function removeTask(t: ScheduleTask) {
             <tr>
               <th class="ops-mono-tag">任务</th>
               <th class="ops-mono-tag">Cron</th>
+              <th class="ops-mono-tag">巡检目标</th>
               <th class="ops-mono-tag">任务内容</th>
               <th class="ops-mono-tag">最近执行</th>
               <th class="ops-mono-tag">创建时间</th>
@@ -938,6 +939,7 @@ async function removeTask(t: ScheduleTask) {
                 </div>
               </td>
               <td class="ops-mono cron-cell">{{ t.cronExpression }}</td>
+              <td class="cell-nowrap cell-soft" :title="targetLabel(t)">{{ targetLabel(t) }}</td>
               <td class="content-cell">
                 <span class="content-text">{{ t.taskContent }}</span>
               </td>
@@ -1285,6 +1287,50 @@ async function removeTask(t: ScheduleTask) {
           <input v-model="form.name" class="ops-input ops-mono form-input" placeholder="凌晨服务巡检" />
         </div>
         <div>
+          <label class="ops-mono-tag form-label">巡检对象类型</label>
+          <el-radio-group v-model="form.targetType" @change="form.targetIds = []">
+            <el-radio-button value="server">服务器</el-radio-button>
+            <el-radio-button value="database">数据库</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div>
+          <label class="ops-mono-tag form-label">巡检目标</label>
+          <el-select
+            v-if="form.targetType === 'server'"
+            v-model="form.targetIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="全部服务器（不选即巡检全部）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="s in serversStore.servers"
+              :key="s.id"
+              :label="`${s.name}（${s.ip}）`"
+              :value="s.id"
+            />
+          </el-select>
+          <el-select
+            v-else
+            v-model="form.targetIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="全部数据库（不选即巡检全部）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="d in datasourcesStore.datasources"
+              :key="d.id"
+              :label="`${d.name}（${d.dbType} ${d.host}:${d.port}）`"
+              :value="d.id"
+            />
+          </el-select>
+        </div>
+        <div>
           <label class="ops-mono-tag form-label">执行周期</label>
           <CronPicker v-model="form.cronExpression" />
         </div>
@@ -1302,7 +1348,7 @@ async function removeTask(t: ScheduleTask) {
         </div>
         <div class="form-tip">
           <CalendarClock :size="13" class="tip-icon" />
-          任务由运维智能体按时触发，仅针对已纳管的远程服务器做监控分析与指标采集（不监控本机）；发现服务异常会自动写入告警并排查原因。
+          任务到周期触发时会创建巡检会话并绑定所选目标，运维智能体仅能操作绑定的服务器或数据库（不选目标即绑定当前全部）；发现异常会自动写入告警并排查原因。
         </div>
         <div class="form-actions">
           <button class="ops-btn-ghost header-btn" @click="modalOpen = false">取消</button>
