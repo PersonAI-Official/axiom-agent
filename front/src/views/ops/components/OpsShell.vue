@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
     LayoutDashboard,
     Server,
+    Database,
     CalendarClock,
     ScanSearch,
     Archive,
@@ -60,6 +61,7 @@ const userInitial = computed(() => {
 const mainMenuItems = [
     { key: 'dashboard', label: '运维仪表盘', icon: LayoutDashboard },
     { key: 'servers', label: '服务器管理', icon: Server },
+    { key: 'datasources', label: '数据源管理', icon: Database },
     { key: 'schedule', label: '自动化', icon: CalendarClock },
     { key: 'skillTools', label: '技能与工具', icon: Sparkles },
 ]

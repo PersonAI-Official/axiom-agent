@@ -7,23 +7,21 @@ use std::sync::{Arc, Mutex};
 
 use crab_chatagent::tools::{build_tool_categories, ToolBuildContext};
 use crab_chatagent::{
-    AguiEvent, AguiEventHandler, ChatAgentOptionBuilder, ChatAgentRuntime,
-    HandlerContext, PersonAgentEngineBuilder,
+    AguiEvent, AguiEventHandler, ChatAgentOptionBuilder, ChatAgentRuntime, HandlerContext,
+    PersonAgentEngineBuilder,
 };
 
-use crate::commands::agent_init::{self, AgentInitContext, build_embedding_model};
-use crab_chatagent::{SubAgentChatRouter, SubAgentManagerDefault};
+use crate::commands::agent_init::{self, build_embedding_model, AgentInitContext};
 use crate::commands::chat::stream_chat::{
     build_chat_ai_model_config, get_config_value, raw_tool_permissions, read_tool_permissions,
 };
 use crate::commands::chat::ChatRequest;
 use crate::config::handler_context::TauriHandlerContextBuilder;
 use crate::config::{AgentRunData, DEFAULT_AGENT_ID, DEFAULT_WORKSPACE_ID};
+use crab_chatagent::{SubAgentChatRouter, SubAgentManagerDefault};
 
 use super::args::{ChatArgs, ResumeArgs};
-use super::init::{
-    build_app_state, init_cli_logging, init_db, open_db,
-};
+use super::init::{build_app_state, init_cli_logging, init_db, open_db};
 
 struct CliAguiFlags {
     run_error: Arc<Mutex<bool>>,
@@ -42,43 +40,57 @@ fn create_stdout_agui_handler() -> (AguiEventHandler, CliAguiFlags) {
     let awaiting_clone = flags.awaiting_input.clone();
     let ask_user_clone = flags.ask_user_call_id.clone();
 
-    let handler: AguiEventHandler = Arc::new(move |event: AguiEvent| {
-        match &event {
-            AguiEvent::TextMessageContent { content, sub_agent, .. } => {
-                if sub_agent.is_none() {
-                    print!("{}", content);
-                    let _ = io::stdout().flush();
-                }
+    let handler: AguiEventHandler = Arc::new(move |event: AguiEvent| match &event {
+        AguiEvent::TextMessageContent {
+            content, sub_agent, ..
+        } => {
+            if sub_agent.is_none() {
+                print!("{}", content);
+                let _ = io::stdout().flush();
             }
-            AguiEvent::TextMessageChunk { delta, sub_agent, .. } => {
-                if sub_agent.is_none() {
-                    print!("{}", delta);
-                    let _ = io::stdout().flush();
-                }
-            }
-            AguiEvent::ToolCallStart { tool_call_id, tool_call_name, .. } => {
-                eprintln!("\n[工具调用] {}", tool_call_name);
-                if tool_call_name == "askUser" {
-                    *ask_user_clone.lock().unwrap() = Some(tool_call_id.clone());
-                }
-            }
-            AguiEvent::ToolCallEnd { tool_call_id, success, .. } => {
-                eprintln!("[工具完成] {} ({})", tool_call_id, if *success { "成功" } else { "失败" });
-            }
-            AguiEvent::RunFinished { result, .. } => {
-                println!();
-                if let Some(awaiting) = result.get("awaitingUserInput").and_then(|v| v.as_bool()) {
-                    if awaiting {
-                        *awaiting_clone.lock().unwrap() = true;
-                    }
-                }
-            }
-            AguiEvent::RunError { message, .. } => {
-                eprintln!("\n[错误] {}", message);
-                *error_clone.lock().unwrap() = true;
-            }
-            _ => {}
         }
+        AguiEvent::TextMessageChunk {
+            delta, sub_agent, ..
+        } => {
+            if sub_agent.is_none() {
+                print!("{}", delta);
+                let _ = io::stdout().flush();
+            }
+        }
+        AguiEvent::ToolCallStart {
+            tool_call_id,
+            tool_call_name,
+            ..
+        } => {
+            eprintln!("\n[工具调用] {}", tool_call_name);
+            if tool_call_name == "askUser" {
+                *ask_user_clone.lock().unwrap() = Some(tool_call_id.clone());
+            }
+        }
+        AguiEvent::ToolCallEnd {
+            tool_call_id,
+            success,
+            ..
+        } => {
+            eprintln!(
+                "[工具完成] {} ({})",
+                tool_call_id,
+                if *success { "成功" } else { "失败" }
+            );
+        }
+        AguiEvent::RunFinished { result, .. } => {
+            println!();
+            if let Some(awaiting) = result.get("awaitingUserInput").and_then(|v| v.as_bool()) {
+                if awaiting {
+                    *awaiting_clone.lock().unwrap() = true;
+                }
+            }
+        }
+        AguiEvent::RunError { message, .. } => {
+            eprintln!("\n[错误] {}", message);
+            *error_clone.lock().unwrap() = true;
+        }
+        _ => {}
     });
 
     (handler, flags)
@@ -90,7 +102,10 @@ fn load_files_as_uploads(files: &[PathBuf]) -> Vec<crab_chatmodel::AgentUploadFi
         .filter_map(|path| {
             let file_name = path.file_name()?.to_string_lossy().to_string();
             let is_image = matches!(
-                path.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).as_deref(),
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_lowercase())
+                    .as_deref(),
                 Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
             );
 
@@ -99,7 +114,12 @@ fn load_files_as_uploads(files: &[PathBuf]) -> Vec<crab_chatmodel::AgentUploadFi
                     Ok(bytes) => {
                         use base64::Engine;
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        let mime = match path.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).as_deref() {
+                        let mime = match path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|s| s.to_lowercase())
+                            .as_deref()
+                        {
                             Some("png") => "image/png",
                             Some("jpg" | "jpeg") => "image/jpeg",
                             Some("gif") => "image/gif",
@@ -135,7 +155,10 @@ fn load_files_as_uploads(files: &[PathBuf]) -> Vec<crab_chatmodel::AgentUploadFi
         .collect()
 }
 
-async fn read_usize_cfg(mapper: &Arc<dyn crab_storage::SystemConfigMapper>, key: &str) -> Option<usize> {
+async fn read_usize_cfg(
+    mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+    key: &str,
+) -> Option<usize> {
     get_config_value(mapper, key)
         .await
         .and_then(|v| v.parse::<usize>().ok())
@@ -172,14 +195,21 @@ pub async fn run_cli_chat(args: ChatArgs) {
         upload_files,
         &conversation_id,
         None,
-    ).await {
+    )
+    .await
+    {
         Ok(result) => {
             if *flags.run_error.lock().unwrap() || is_error_result(&result) {
                 eprintln!("[CLI] 智能体运行出错");
                 std::process::exit(1);
             }
             if *flags.awaiting_input.lock().unwrap() {
-                let resume_id = flags.ask_user_call_id.lock().unwrap().clone().unwrap_or_default();
+                let resume_id = flags
+                    .ask_user_call_id
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_default();
                 eprintln!();
                 eprintln!("[需要输入] AI 需要您的回答，请运行:");
                 eprintln!("  axiom-agent-desktop resume --quest-id \"{}\" --resume-id \"{}\" --answer \"你的回答\"", quest_id, resume_id);
@@ -345,14 +375,21 @@ pub async fn run_cli_resume(args: ResumeArgs) {
         Vec::new(),
         &conversation_id,
         Some(context_manager),
-    ).await {
+    )
+    .await
+    {
         Ok(result) => {
             if *flags.run_error.lock().unwrap() || is_error_result(&result) {
                 eprintln!("[CLI] 智能体运行出错");
                 std::process::exit(1);
             }
             if *flags.awaiting_input.lock().unwrap() {
-                let resume_id = flags.ask_user_call_id.lock().unwrap().clone().unwrap_or_default();
+                let resume_id = flags
+                    .ask_user_call_id
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_default();
                 eprintln!();
                 eprintln!("[需要输入] AI 需要您的回答，请运行:");
                 eprintln!("  axiom-agent-desktop resume --quest-id \"{}\" --resume-id \"{}\" --answer \"你的回答\"", quest_id, resume_id);
@@ -377,10 +414,18 @@ async fn build_and_run_agent_cli(
     let workspace_id = DEFAULT_WORKSPACE_ID;
     let quest_id = &req.quest_id;
 
-    let model_vendor = get_config_value(&data.system_config_mapper, "modelVendor").await.unwrap_or_default();
-    let model_url = get_config_value(&data.system_config_mapper, "modelUrl").await.unwrap_or_default();
-    let model_name = get_config_value(&data.system_config_mapper, "modelName").await.unwrap_or_default();
-    let system_api_key = get_config_value(&data.system_config_mapper, "apiKey").await.unwrap_or_default();
+    let model_vendor = get_config_value(&data.system_config_mapper, "modelVendor")
+        .await
+        .unwrap_or_default();
+    let model_url = get_config_value(&data.system_config_mapper, "modelUrl")
+        .await
+        .unwrap_or_default();
+    let model_name = get_config_value(&data.system_config_mapper, "modelName")
+        .await
+        .unwrap_or_default();
+    let system_api_key = get_config_value(&data.system_config_mapper, "apiKey")
+        .await
+        .unwrap_or_default();
 
     // 工作空间绝对路径：从 system_config.workspacePath 读取
     let workspace = get_config_value(&data.system_config_mapper, "workspacePath")
@@ -393,18 +438,30 @@ async fn build_and_run_agent_cli(
     }
 
     let chat_ai_model_config = build_chat_ai_model_config(
-        &model_vendor, &model_name, &model_url,
-        &system_api_key, "",
+        &model_vendor,
+        &model_name,
+        &model_url,
+        &system_api_key,
+        "",
         &data.system_config_mapper,
-    ).await;
+    )
+    .await;
 
     let permissions_map = read_tool_permissions(&data.system_config_mapper).await;
     let tool_permissions = raw_tool_permissions(&permissions_map);
 
-    let server_url = get_config_value(&data.system_config_mapper, "serverurl").await.unwrap_or_default();
-    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken").await.unwrap_or_default();
-    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
-    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
+    let server_url = get_config_value(&data.system_config_mapper, "serverurl")
+        .await
+        .unwrap_or_default();
+    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken")
+        .await
+        .unwrap_or_default();
+    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId")
+        .await
+        .unwrap_or_default();
+    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey")
+        .await
+        .unwrap_or_default();
 
     let handler_context = TauriHandlerContextBuilder::new(
         agent_id.to_string(),
@@ -418,11 +475,25 @@ async fn build_and_run_agent_cli(
     .sub_agent_store(data.sub_agent_store.clone())
     .mcp_handler(data.mcp_runtime.clone(), data.mcp_server_mapper.clone())
     .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone())
-    .search_client(server_url.clone(), server_token.clone(), server_client_id.clone(), server_public_key.clone())
+    .search_client(
+        server_url.clone(),
+        server_token.clone(),
+        server_client_id.clone(),
+        server_public_key.clone(),
+    )
     .network_handlers()
     .skill_repo_client(server_url.clone(), server_token.clone())
-    .multimedia_handler(server_url.clone(), server_token.clone(), server_client_id.clone())
-    .agent_site_handler(server_url, server_token, server_client_id, server_public_key)
+    .multimedia_handler(
+        server_url.clone(),
+        server_token.clone(),
+        server_client_id.clone(),
+    )
+    .agent_site_handler(
+        server_url,
+        server_token,
+        server_client_id,
+        server_public_key,
+    )
     .resource_dir(data.resource_dir.clone())
     .ops_deps(data.ops_handlers.deps.clone())
     .with_mappers(
@@ -474,6 +545,8 @@ async fn build_and_run_agent_cli(
         ops_exec_handler: Some(data.ops_handlers.exec_handler()),
         ops_file_handler: Some(data.ops_handlers.file_handler()),
         ops_backup_handler: Some(data.ops_handlers.backup_handler()),
+        // 数据源 handler（database 分类工具，13-数据库安全管理设计 §10）
+        ops_datasource_handler: Some(data.ops_handlers.datasource_handler()),
         permission_map: permissions_map.clone(),
         tool_permissions,
         cron_inspection: false,
@@ -506,7 +579,13 @@ async fn build_and_run_agent_cli(
         .workspace(&workspace)
         .data_dir(data.data_dir.to_string_lossy().to_string())
         .agent_base_url("http://localhost".to_string())
-        .agent_apikey(if !system_api_key.is_empty() { system_api_key.clone() } else if model_vendor.eq_ignore_ascii_case("server_remote") { "server_remote".to_string() } else { String::new() })
+        .agent_apikey(if !system_api_key.is_empty() {
+            system_api_key.clone()
+        } else if model_vendor.eq_ignore_ascii_case("server_remote") {
+            "server_remote".to_string()
+        } else {
+            String::new()
+        })
         .workspace_id(workspace_id.to_string())
         .quest_id(quest_id.clone());
 
@@ -553,10 +632,7 @@ async fn build_and_run_agent_cli(
 
     let chat_agent = Arc::new(chat_agent);
 
-    let runtime = ChatAgentRuntime::new(
-        handler_context,
-        Some(sub_agent_manager),
-    );
+    let runtime = ChatAgentRuntime::new(handler_context, Some(sub_agent_manager));
 
     let embedding_model = build_embedding_model(&data.system_config_mapper).await;
     let init_ctx = AgentInitContext {
@@ -572,27 +648,29 @@ async fn build_and_run_agent_cli(
     };
     agent_init::initialize_agent(&init_ctx, embedding_model.as_ref()).await;
 
-    data.chat_agent_registry.register(
-        quest_id.clone(),
-        crate::config::chat_agent_registry::ChatAgentHolder {
-            agent: chat_agent.clone(),
-            agent_id: agent_id.to_string(),
-            conversation_id: conversation_id.to_string(),
-            sub_agent_manager: runtime.sub_agent_manager(),
-        },
-    ).await;
+    data.chat_agent_registry
+        .register(
+            quest_id.clone(),
+            crate::config::chat_agent_registry::ChatAgentHolder {
+                agent: chat_agent.clone(),
+                agent_id: agent_id.to_string(),
+                conversation_id: conversation_id.to_string(),
+                sub_agent_manager: runtime.sub_agent_manager(),
+            },
+        )
+        .await;
 
-    eprintln!("[CLI] 开始运行智能体 agent_id={}, conversation_id={}", agent_id, conversation_id);
+    eprintln!(
+        "[CLI] 开始运行智能体 agent_id={}, conversation_id={}",
+        agent_id, conversation_id
+    );
 
     let result = if resume_mode {
         chat_agent.run_with_existing_context(conversation_id).await
     } else {
-        runtime.run_agent(
-            &chat_agent,
-            conversation_id,
-            &req.content,
-            upload_files,
-        ).await
+        runtime
+            .run_agent(&chat_agent, conversation_id, &req.content, upload_files)
+            .await
     };
 
     eprintln!("[CLI] 智能体运行完成");

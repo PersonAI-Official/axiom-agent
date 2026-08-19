@@ -1,0 +1,806 @@
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import apiList from '@/api/apiList'
+import type opsApi from '@/api/moudels/ops'
+import type { GroupTreeNode } from '@/api/moudels/ops'
+import { useOpsNavStore } from '../stores/nav'
+import {
+    Search,
+    Plus,
+    Database,
+    Eye,
+    MoreVertical,
+    RefreshCw,
+    Trash2,
+    Plug,
+    Terminal,
+    Folder,
+    Pencil,
+    SquareTerminal,
+    Activity,
+} from 'lucide-vue-next'
+import PageHeader from '../components/PageHeader.vue'
+import Badge from '../components/Badge.vue'
+import ResourceBar from '../components/ResourceBar.vue'
+import StatCard from '../components/StatCard.vue'
+import DatasourceDetailDrawer from '../components/DatasourceDetailDrawer.vue'
+import DatasourceAddDialog from '../components/DatasourceAddDialog.vue'
+import SqlConsoleDialog from '../components/SqlConsoleDialog.vue'
+import {
+    useOpsDatasourcesStore,
+    type AddDatasourceInput,
+    type Datasource,
+    type DatasourceDetail,
+    type EditDatasourceInput,
+} from '../stores/datasources'
+
+const $api = apiList as { ops: typeof opsApi }
+const opsNav = useOpsNavStore()
+const store = useOpsDatasourcesStore()
+
+onMounted(() => {
+    store.load().catch(() => {
+        /* invokeCommand 已统一弹错 */
+    })
+    loadGroups().catch(() => {
+        /* 分组树加载失败不阻塞主流程 */
+    })
+})
+
+const drawerOpen = ref(false)
+const activeId = ref<string | null>(null)
+const modalOpen = ref(false)
+const menuId = ref<string | null>(null)
+
+// 行内操作菜单通过 Teleport 挂到 body，用 fixed 定位，避免被表格卡片 overflow:hidden 裁剪
+const MENU_WIDTH = 144
+const MENU_HEIGHT = 190 // 5 个菜单项 + 分隔线的近似高度
+const menuPos = ref<{ left: number; top?: number; bottom?: number }>({ left: 0 })
+
+const menuStyle = computed(() => {
+    const style: Record<string, string> = { left: `${menuPos.value.left}px` }
+    if (menuPos.value.top !== undefined) style.top = `${menuPos.value.top}px`
+    if (menuPos.value.bottom !== undefined) style.bottom = `${menuPos.value.bottom}px`
+    return style
+})
+
+function toggleMenu(id: string, e: MouseEvent) {
+    if (menuId.value === id) {
+        menuId.value = null
+        return
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const left = Math.max(8, rect.right - MENU_WIDTH)
+    const spaceBelow = window.innerHeight - rect.bottom
+    if (spaceBelow >= MENU_HEIGHT + 8 || rect.top < MENU_HEIGHT + 8) {
+        menuPos.value = { left, top: rect.bottom + 4 }
+    } else {
+        menuPos.value = { left, bottom: window.innerHeight - rect.top + 4 }
+    }
+    menuId.value = id
+}
+
+const activeDetail = ref<DatasourceDetail | undefined>(undefined)
+const activeDatasource = computed(() =>
+    activeId.value ? store.datasources.find((d) => d.id === activeId.value) : undefined,
+)
+
+async function openDetail(id: string) {
+    activeId.value = id
+    drawerOpen.value = true
+    activeDetail.value = undefined
+    try {
+        activeDetail.value = await store.detail(id)
+    } catch {
+        /* 仅展示概览 */
+    }
+}
+
+// ─── SQL 控制台 ─────────────────────────────────
+const consoleOpen = ref(false)
+const consoleDatasource = ref<Datasource | undefined>(undefined)
+
+function openConsole(d: Datasource) {
+    menuId.value = null
+    consoleDatasource.value = d
+    consoleOpen.value = true
+}
+
+// ─── 新增 / 编辑 / 删除 ─────────────────────────────────
+/** 编辑目标：null 表示新增模式 */
+const editTarget = ref<Datasource | null>(null)
+
+async function submitAdd(payload: AddDatasourceInput) {
+    try {
+        await store.add(payload)
+        modalOpen.value = false
+        ElMessage.success('数据源已保存，正在后台连接测试')
+    } catch {
+        /* 保存失败保持弹窗 */
+    }
+}
+
+function openEdit(d: Datasource) {
+    menuId.value = null
+    editTarget.value = d
+    modalOpen.value = true
+}
+
+async function submitEdit(payload: EditDatasourceInput & { id: string }) {
+    try {
+        await store.update(payload.id, payload)
+        modalOpen.value = false
+    } catch {
+        /* 保存失败保持弹窗 */
+    }
+}
+
+async function removeDatasource(d: Datasource) {
+    menuId.value = null
+    try {
+        await ElMessageBox.confirm(
+            `确定删除数据源「${d.name}」吗？将清理其连接池、指标与关联隐患，执行记录保留。`,
+            '删除确认',
+            { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+        )
+    } catch {
+        return // 用户取消
+    }
+    try {
+        await store.remove(d.id)
+    } catch {
+        /* ignore */
+    }
+}
+
+function refreshAll() {
+    store.load().catch(() => {
+        /* invokeCommand 已统一弹错 */
+    })
+}
+
+/** 手动触发全部数据源立即采集一次 */
+async function collectNow() {
+    try {
+        await store.refresh()
+        ElMessage.success('已触发立即采集')
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
+
+async function testConnection(d: Datasource) {
+    menuId.value = null
+    try {
+        const result = await store.testConnection(d.id)
+        if (!result.ok) {
+            ElMessage.warning(result.error || '连接测试失败')
+        } else {
+            ElMessage.success(`连接成功 · ${result.latencyMs}ms${result.version ? ` · ${result.version}` : ''}`)
+        }
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
+
+// ─── 分组侧栏（复用 ops_group_tree，只读导航；分组管理在服务器页维护）───
+const groupTree = ref<GroupTreeNode[]>([])
+
+/** 扁平化分组树（带缩进层级），便于用简单列表渲染 */
+const flatGroups = computed(() => {
+    const result: { node: GroupTreeNode; depth: number }[] = []
+    function walk(nodes: GroupTreeNode[], depth: number) {
+        nodes.forEach((n) => {
+            result.push({ node: n, depth })
+            if (n.children?.length) walk(n.children, depth + 1)
+        })
+    }
+    walk(groupTree.value, 0)
+    return result
+})
+
+async function loadGroups() {
+    groupTree.value = await $api.ops.groupTree()
+}
+
+function selectGroup(gid: string | null) {
+    store.activeGroupId = gid
+}
+
+const DB_TYPE_LABELS: Record<string, string> = {
+    mysql: 'MySQL',
+    mariadb: 'MariaDB',
+    postgresql: 'PostgreSQL',
+    sqlite: 'SQLite',
+    mssql: 'SQL Server',
+    redis: 'Redis',
+}
+
+function dbTypeLabel(t: string): string {
+    return DB_TYPE_LABELS[t] ?? t
+}
+
+/** 地址展示：sqlite 为文件路径，其余 host:port */
+function addrText(d: Datasource): string {
+    return d.dbType === 'sqlite' ? d.host : `${d.host}:${d.port}`
+}
+</script>
+
+<template>
+  <div @click="menuId = null">
+    <PageHeader
+      eyebrow="// datasources"
+      title="数据源管理"
+      subtitle="管理数据库连接资产、连接状态与运行水位"
+    >
+      <template #actions>
+        <button class="ops-btn-ghost header-btn" @click="refreshAll">
+          <RefreshCw :size="14" />
+          刷新状态
+        </button>
+        <button class="ops-btn-ghost header-btn" @click="collectNow">
+          <Activity :size="14" />
+          立即采集
+        </button>
+        <button class="ops-btn-primary header-btn" @click="editTarget = null; modalOpen = true">
+          <Plus :size="14" />
+          新增数据源
+        </button>
+      </template>
+    </PageHeader>
+
+    <!-- 状态卡 -->
+    <div class="stat-grid">
+      <StatCard label="数据源总数" :value="store.stats.total" unit="个" :icon="Database" tone="accent" />
+      <StatCard label="在线" :value="store.stats.online" unit="个" :icon="Database" tone="ok" />
+      <StatCard label="告警" :value="store.stats.warning" unit="个" :icon="Database" :tone="store.stats.warning > 0 ? 'warn' : 'ok'" />
+      <StatCard label="离线" :value="store.stats.offline" unit="个" :icon="Database" :tone="store.stats.offline > 0 ? 'danger' : 'accent'" />
+    </div>
+
+    <!-- 分组 + 列表布局 -->
+    <div class="ds-layout">
+      <!-- 分组侧栏（只读） -->
+      <aside class="ops-card group-sidebar">
+        <div class="group-sidebar-head">
+          <span class="ops-mono-tag">分组导航</span>
+        </div>
+        <div class="group-list">
+          <button
+            class="group-item"
+            :class="!store.activeGroupId ? 'group-item--active' : ''"
+            @click.stop="selectGroup(null)"
+          >
+            <Folder :size="13" />
+            <span class="group-item-name">全部分组</span>
+            <span class="group-count">{{ store.datasources.length }}</span>
+          </button>
+          <button
+            v-for="item in flatGroups"
+            :key="item.node.id"
+            class="group-item"
+            :class="store.activeGroupId === item.node.id ? 'group-item--active' : ''"
+            :style="{ paddingLeft: 12 + item.depth * 16 + 'px' }"
+            @click.stop="selectGroup(item.node.id)"
+          >
+            <Folder :size="13" />
+            <span class="group-item-name">{{ item.node.name }}</span>
+          </button>
+          <button
+            class="group-item"
+            :class="store.activeGroupId === '__ungrouped__' ? 'group-item--active' : ''"
+            @click.stop="selectGroup('__ungrouped__')"
+          >
+            <Folder :size="13" />
+            <span class="group-item-name">未分组</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- 列表主区 -->
+      <div class="ds-main">
+        <!-- 过滤栏 -->
+        <div class="ops-card filter-bar">
+          <div class="search-box">
+            <Search :size="14" class="search-icon" />
+            <input
+              v-model="store.keyword"
+              class="ops-input ops-mono search-input"
+              placeholder="搜索名称 / 地址 / 库名 / 类型…"
+            />
+          </div>
+          <div class="tag-filters">
+            <button
+              class="filter-chip"
+              :class="!store.activeTag ? 'filter-chip--active' : ''"
+              @click="store.activeTag = null"
+            >
+              全部
+            </button>
+            <button
+              v-for="t in store.tags"
+              :key="t"
+              class="filter-chip"
+              :class="store.activeTag === t ? 'filter-chip--active' : ''"
+              @click="store.activeTag = t"
+            >
+              {{ t }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 数据源表格 -->
+        <div class="ops-card table-card">
+          <table class="asset-table">
+            <thead>
+              <tr>
+                <th class="ops-mono-tag">数据源</th>
+                <th class="ops-mono-tag">类型</th>
+                <th class="ops-mono-tag">地址 / 库</th>
+                <th class="ops-mono-tag">状态</th>
+                <th class="ops-mono-tag">连接水位</th>
+                <th class="ops-mono-tag">QPS / 慢查询</th>
+                <th class="ops-mono-tag">标签</th>
+                <th class="ops-mono-tag th-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="ds in store.filtered"
+                :key="ds.id"
+                class="asset-row"
+                @click="openDetail(ds.id)"
+              >
+                <td>
+                  <div class="host-cell">
+                    <div class="host-icon">
+                      <Database :size="13" />
+                    </div>
+                    <span class="ops-mono host-name">{{ ds.name }}</span>
+                  </div>
+                </td>
+                <td class="ops-mono type-cell">{{ dbTypeLabel(ds.dbType) }}</td>
+                <td class="ops-mono addr-cell">
+                  {{ addrText(ds) }}
+                  <span v-if="ds.database" class="addr-db">/ {{ ds.database }}</span>
+                </td>
+                <td><Badge kind="status" :value="ds.status" /></td>
+                <td>
+                  <div class="resource-cell">
+                    <ResourceBar :value="ds.connUsedPct" compact label="连接" />
+                    <span class="ops-mono-tag threads-hint">线程 {{ ds.threadsRunning }}</span>
+                  </div>
+                </td>
+                <td class="ops-mono qps-cell">{{ ds.qps }} / {{ ds.slowQueries }}</td>
+                <td>
+                  <div class="tags-cell">
+                    <span v-for="t in ds.tags" :key="t" class="ops-mono tag">{{ t }}</span>
+                  </div>
+                </td>
+                <td class="td-right" @click.stop>
+                  <div class="row-actions">
+                    <button class="icon-btn icon-btn--accent" title="详情" @click="openDetail(ds.id)">
+                      <Eye :size="14" />
+                    </button>
+                    <button class="icon-btn icon-btn--accent" title="SQL 控制台" @click="openConsole(ds)">
+                      <SquareTerminal :size="14" />
+                    </button>
+                    <button class="icon-btn" @click="toggleMenu(ds.id, $event)">
+                      <MoreVertical :size="14" />
+                    </button>
+                    <Teleport to="body">
+                      <div
+                        v-if="menuId === ds.id"
+                        class="ops-card context-menu"
+                        :style="menuStyle"
+                      >
+                        <button class="menu-item" @click="openEdit(ds)">
+                          <Pencil :size="13" /> 编辑
+                        </button>
+                        <button class="menu-item" @click="testConnection(ds)">
+                          <Plug :size="13" /> 连接测试
+                        </button>
+                        <button class="menu-item" @click="menuId = null; store.refresh(ds.id).catch(() => {})">
+                          <Activity :size="13" /> 立即采集
+                        </button>
+                        <button class="menu-item" @click="menuId = null; opsNav.go('chat')">
+                          <Terminal :size="13" /> 对话运维
+                        </button>
+                        <div class="menu-divider" />
+                        <button class="menu-item menu-item--danger" @click="removeDatasource(ds)">
+                          <Trash2 :size="13" /> 删除
+                        </button>
+                      </div>
+                    </Teleport>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="!store.filtered.length" class="empty-row">
+            未匹配到数据源
+          </div>
+          <div class="table-foot">
+            <span>共 {{ store.filtered.length }} 个数据源</span>
+            <span class="ops-mono-tag">click row -> 详情</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 详情抽屉 -->
+    <DatasourceDetailDrawer
+      :datasource="drawerOpen ? activeDatasource : undefined"
+      :detail="activeDetail"
+      @close="drawerOpen = false"
+      @reconnect="testConnection"
+      @open-console="openConsole"
+      @open-chat="opsNav.go('chat')"
+    />
+
+    <!-- 新增/编辑弹窗 -->
+    <DatasourceAddDialog
+      v-model="modalOpen"
+      :datasource="editTarget ?? undefined"
+      @submit="submitAdd"
+      @submit-edit="submitEdit"
+    />
+
+    <!-- SQL 控制台 -->
+    <SqlConsoleDialog v-model="consoleOpen" :datasource="consoleDatasource" />
+  </div>
+</template>
+
+<style scoped lang="scss">
+.header-btn {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.stat-grid {
+  margin-bottom: 16px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+
+  @media (min-width: 1024px) {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+.filter-bar {
+  margin-bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+}
+
+.search-box {
+  position: relative;
+  min-width: 240px;
+  flex: 1;
+}
+
+.search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--app-text-tertiary);
+  pointer-events: none;
+}
+
+.search-input {
+  padding-left: 36px;
+  font-size: 14px;
+}
+
+.tag-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-chip {
+  border-radius: var(--app-radius-xs);
+  border: 1px solid var(--app-line-dark);
+  background: transparent;
+  padding: 6px 10px;
+  font-family: var(--app-code-font-family);
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+
+  &:hover {
+    color: var(--app-text);
+  }
+
+  &--active {
+    border-color: rgba(var(--app-accent-rgb), 0.4);
+    background: rgba(var(--app-accent-rgb), 0.1);
+    color: var(--app-accent);
+  }
+}
+
+.table-card {
+  overflow: hidden;
+}
+
+.asset-table {
+  width: 100%;
+  font-size: 14px;
+  border-collapse: collapse;
+
+  th {
+    border-bottom: 1px solid var(--app-line-dark);
+    padding: 12px 16px;
+    text-align: left;
+    font-weight: 500;
+    color: var(--app-text-secondary);
+  }
+
+  td {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--app-line);
+  }
+
+  tbody tr:last-child td {
+    border-bottom: none;
+  }
+}
+
+.th-right {
+  text-align: right !important;
+}
+
+.td-right {
+  text-align: right;
+}
+
+.asset-row {
+  cursor: pointer;
+  transition: background 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
+}
+
+.host-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.host-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  color: var(--app-text-soft);
+  border: 1px solid var(--app-line-dark);
+}
+
+.host-name {
+  color: var(--app-text);
+}
+
+.type-cell {
+  font-size: 12px;
+  color: var(--app-text-soft);
+}
+
+.addr-cell {
+  font-size: 12px;
+  color: var(--app-text-soft);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.addr-db {
+  color: var(--app-text-tertiary);
+}
+
+.resource-cell {
+  display: flex;
+  width: 150px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.threads-hint {
+  color: var(--app-text-tertiary);
+}
+
+.qps-cell {
+  font-size: 12px;
+  color: var(--app-text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.tags-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tag {
+  border-radius: 4px;
+  border: 1px solid var(--app-line-dark);
+  background: var(--app-bg-muted);
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.row-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  color: var(--app-text-secondary);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
+
+  &--accent:hover {
+    color: var(--app-accent);
+  }
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 2000;
+  width: 144px;
+  overflow: hidden;
+  padding: 4px 0;
+  /* teleport 到 body 后不在 .ops-root 内，卡片样式需自带 */
+  background: var(--app-white);
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-card);
+  box-shadow: 0 8px 24px rgba(var(--app-black-rgb), 0.12);
+}
+
+.menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--app-text-soft);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
+
+  &--danger {
+    color: var(--app-danger);
+
+    &:hover {
+      background: rgba(var(--app-danger-rgb), 0.1);
+      color: var(--app-danger);
+    }
+  }
+}
+
+.menu-divider {
+  margin: 4px 0;
+  height: 1px;
+  background: var(--app-line-dark);
+}
+
+.empty-row {
+  padding: 48px 16px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--app-text-secondary);
+}
+
+.table-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--app-line-dark);
+  padding: 12px 16px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+/* ---------- 分组侧栏布局 ---------- */
+
+.ds-layout {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.group-sidebar {
+  width: 200px;
+  flex-shrink: 0;
+  padding: 12px;
+}
+
+.group-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.group-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--app-text-soft);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+  text-align: left;
+  width: 100%;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
+
+  &--active {
+    background: rgba(var(--app-accent-rgb), 0.1);
+    color: var(--app-accent);
+  }
+}
+
+.group-item-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-count {
+  font-family: var(--app-code-font-family);
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+}
+
+.ds-main {
+  flex: 1;
+  min-width: 0;
+}
+</style>

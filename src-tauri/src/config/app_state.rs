@@ -3,13 +3,15 @@
 //! 对应 Java Spring Boot 的 IoC 容器，集中管理所有 Mapper 实例和运行时状态。
 //! 通过 `app.manage(app_state)` 托管到 Tauri，command 中通过 `State<'_, AppState>` 获取。
 
-use crab_storage::*;
 use crab_chatagent::schedule::ScheduleEngine;
+use crab_storage::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use super::chat_agent_registry::ChatAgentRegistry;
+use super::db_metric_aggregator::DbMetricAggregator;
+use super::db_metric_collector::OpsDbMetricCollector;
 use super::notify::NotifyDispatcher;
 use super::ops_alert_analyzer::OpsAlertAnalyzer;
 use super::ops_alert_report::OpsAlertReportEngine;
@@ -117,8 +119,19 @@ pub struct AppState {
     /// 统一隐患记录（§3.2）
     pub ops_finding_mapper: Arc<dyn OpsFindingMapper>,
 
-    // ==================== 运行时状态 ====================
+    // ==================== 数据库安全管理 Mapper（13-数据库安全管理设计 §3）====================
+    /// 数据源资产
+    pub ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
+    /// SQL 执行记录
+    pub ops_sql_exec_record_mapper: Arc<dyn OpsSqlExecRecordMapper>,
+    /// 数据源指标采样明细
+    pub ops_datasource_metric_mapper: Arc<dyn OpsDatasourceMetricMapper>,
+    /// 数据源指标小时聚合
+    pub ops_datasource_metric_hourly_mapper: Arc<dyn OpsDatasourceMetricHourlyMapper>,
+    /// 数据源指标日聚合
+    pub ops_datasource_metric_daily_mapper: Arc<dyn OpsDatasourceMetricDailyMapper>,
 
+    // ==================== 运行时状态 ====================
     /// 应用数据根目录 (data/)
     pub data_dir: std::path::PathBuf,
 
@@ -176,6 +189,21 @@ pub struct AppState {
     pub ops_alert_report_engine: Arc<OpsAlertReportEngine>,
     /// 自动扫描引擎（§3.2：内置规则库周期扫描 → ops_finding 隐患落库）
     pub ops_scan_engine: Arc<OpsScanEngine>,
+
+    /// 数据库适配器注册表（13-数据库安全管理设计 §4.2.3，启动时注册全部适配器）
+    pub db_adapter_registry: Arc<super::db_adapter::AdapterRegistry>,
+
+    /// 数据源连接池（datasourceId -> DbConnection，空闲超时断开，凭证建连瞬间解密）
+    pub datasource_pool: Arc<super::datasource_pool::DatasourceConnectionPool>,
+
+    /// 数据库 SQL 人工确认管理器（messageId -> 待确认 SQL，ops_db_command_* 事件）
+    pub db_confirm_manager: Arc<super::db_confirm::DbConfirmManager>,
+
+    /// 数据源指标采集器（§5：周期采样 + 阈值告警，复用 ops_alert 表）
+    pub ops_db_metric_collector: Arc<OpsDbMetricCollector>,
+
+    /// 数据源指标聚合器（小时/日两级聚合 + 明细与执行记录保留清理）
+    pub db_metric_aggregator: Arc<DbMetricAggregator>,
 
     /// 运维命令人工确认管理器（messageId -> 待确认命令，5 分钟超时自动取消）
     pub ops_confirm_manager: Arc<super::ops_confirm::OpsConfirmManager>,
@@ -264,17 +292,16 @@ impl AppState {
             let runtime_dir = resource_dir.join("runtime");
             tauri::async_runtime::spawn(async move {
                 let probe_dir = runtime_dir.clone();
-                let status = match tokio::task::spawn_blocking(move || {
-                    crab_mcp::check_runtime(&probe_dir)
-                })
-                .await
-                {
-                    Ok(status) => status,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "MCP 运行时状态检测失败");
-                        return;
-                    }
-                };
+                let status =
+                    match tokio::task::spawn_blocking(move || crab_mcp::check_runtime(&probe_dir))
+                        .await
+                    {
+                        Ok(status) => status,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "MCP 运行时状态检测失败");
+                            return;
+                        }
+                    };
                 if status.node_version.is_some() && !status.npm_ready {
                     tracing::info!("内置 node 运行时缺少 npm，开始自动安装");
                     match crab_mcp::ensure_npm(&runtime_dir).await {
@@ -335,24 +362,22 @@ impl AppState {
         // 运维模式：确认管理器 / 后台执行注册表 / 5 个 Handler 实现
         let ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper> =
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
-        let ops_confirm_manager =
-            Arc::new(super::ops_confirm::OpsConfirmManager::new());
+        let ops_confirm_manager = Arc::new(super::ops_confirm::OpsConfirmManager::new());
         let ops_executor_registry =
             Arc::new(super::handler_context::ops_handlers::OpsExecutorRegistry::new());
-        let ops_shared_deps =
-            Arc::new(super::handler_context::ops_handlers::OpsSharedDeps::new(
-                ssh_connection_pool.clone(),
-                ops_server_mapper.clone(),
-                ops_server_metric_mapper.clone(),
-                ops_alert_mapper.clone(),
-                ops_audit_log_mapper.clone(),
-                system_config_mapper.clone(),
-                ops_confirm_manager.clone(),
-                ops_executor_registry.clone(),
-                data_dir.clone(),
-                resource_dir.clone(),
-                event_record_mapper.clone(),
-            ));
+        let ops_shared_deps = Arc::new(super::handler_context::ops_handlers::OpsSharedDeps::new(
+            ssh_connection_pool.clone(),
+            ops_server_mapper.clone(),
+            ops_server_metric_mapper.clone(),
+            ops_alert_mapper.clone(),
+            ops_audit_log_mapper.clone(),
+            system_config_mapper.clone(),
+            ops_confirm_manager.clone(),
+            ops_executor_registry.clone(),
+            data_dir.clone(),
+            resource_dir.clone(),
+            event_record_mapper.clone(),
+        ));
         let ops_handlers = Arc::new(super::handler_context::ops_handlers::OpsHandlers::new(
             ops_shared_deps.clone(),
         ));
@@ -392,6 +417,53 @@ impl AppState {
         ));
         // 回填通知调度器到指标采集器（告警产生时触发 dispatch_alert）
         ops_metric_collector.set_notify_dispatcher(notify_dispatcher.clone());
+
+        // ─── 数据库安全管理（13-数据库安全管理设计 §4.3 / §5.5）───
+        let ops_datasource_mapper: Arc<dyn OpsDatasourceMapper> =
+            Arc::new(OpsDatasourceMapperImpl::new(db.clone()));
+        let ops_sql_exec_record_mapper: Arc<dyn OpsSqlExecRecordMapper> =
+            Arc::new(OpsSqlExecRecordMapperImpl::new(db.clone()));
+        let ops_datasource_metric_mapper: Arc<dyn OpsDatasourceMetricMapper> =
+            Arc::new(OpsDatasourceMetricMapperImpl::new(db.clone()));
+        let ops_datasource_metric_hourly_mapper: Arc<dyn OpsDatasourceMetricHourlyMapper> =
+            Arc::new(OpsDatasourceMetricHourlyMapperImpl::new(db.clone()));
+        let ops_datasource_metric_daily_mapper: Arc<dyn OpsDatasourceMetricDailyMapper> =
+            Arc::new(OpsDatasourceMetricDailyMapperImpl::new(db.clone()));
+        let db_adapter_registry = Arc::new(super::db_adapter::build_default_registry());
+        let datasource_pool = Arc::new(super::datasource_pool::DatasourceConnectionPool::new(
+            db_adapter_registry.clone(),
+            data_dir.clone(),
+        ));
+        let db_confirm_manager = Arc::new(super::db_confirm::DbConfirmManager::new());
+        // 数据库工具链共享依赖注入（13-数据库安全管理设计 §10.4；仿 set_scan_engine 晚绑定，
+        // OpsSharedDeps 构造早于数据源组件）
+        ops_shared_deps.set_datasource_deps(Arc::new(
+            super::handler_context::ops_handlers::OpsDatasourceDeps {
+                datasource_pool: datasource_pool.clone(),
+                db_adapter_registry: db_adapter_registry.clone(),
+                ops_datasource_mapper: ops_datasource_mapper.clone(),
+                ops_datasource_metric_mapper: ops_datasource_metric_mapper.clone(),
+                ops_sql_exec_record_mapper: ops_sql_exec_record_mapper.clone(),
+                db_confirm_manager: db_confirm_manager.clone(),
+            },
+        ));
+        let ops_db_metric_collector = Arc::new(OpsDbMetricCollector::new(
+            datasource_pool.clone(),
+            db_adapter_registry.clone(),
+            ops_datasource_mapper.clone(),
+            ops_datasource_metric_mapper.clone(),
+            ops_alert_mapper.clone(),
+            system_config_mapper.clone(),
+        ));
+        // 回填通知调度器到数据源采集器（数据源告警产生时触发 dispatch_alert）
+        ops_db_metric_collector.set_notify_dispatcher(notify_dispatcher.clone());
+        let db_metric_aggregator = Arc::new(DbMetricAggregator::new(
+            ops_datasource_metric_mapper.clone(),
+            ops_datasource_metric_hourly_mapper.clone(),
+            ops_datasource_metric_daily_mapper.clone(),
+            ops_sql_exec_record_mapper.clone(),
+            system_config_mapper.clone(),
+        ));
         let ops_metric_aggregator = Arc::new(OpsMetricAggregator::new(
             ops_server_metric_mapper.clone(),
             ops_metric_hourly_mapper.clone(),
@@ -432,6 +504,8 @@ impl AppState {
             system_config_mapper.clone(),
             ops_alert_mapper.clone(),
             notify_dispatcher.clone(),
+            datasource_pool.clone(),
+            ops_datasource_mapper.clone(),
         ));
         // addServer（智能体侧）接入后触发默认分级危险扫描任务创建 + 延迟危险扫描
         ops_shared_deps.set_scan_engine(ops_scan_engine.clone());
@@ -475,6 +549,16 @@ impl AppState {
             ops_server_status_log_mapper,
             ops_scan_task_mapper,
             ops_finding_mapper,
+            ops_datasource_mapper,
+            ops_sql_exec_record_mapper,
+            ops_datasource_metric_mapper,
+            ops_datasource_metric_hourly_mapper,
+            ops_datasource_metric_daily_mapper,
+            db_adapter_registry,
+            datasource_pool,
+            db_confirm_manager,
+            ops_db_metric_collector,
+            db_metric_aggregator,
             ops_confirm_manager,
             ops_executor_registry,
             ops_handlers,
@@ -494,7 +578,9 @@ impl AppState {
             resource_dir: resource_dir.clone(),
             chat_stop_flags,
             system_config_cache: Arc::new(Mutex::new(HashMap::new())),
-            shell_session_pool: Arc::new(ShellSessionPool::new().with_resource_dir(resource_dir.clone())),
+            shell_session_pool: Arc::new(
+                ShellSessionPool::new().with_resource_dir(resource_dir.clone()),
+            ),
             channel_runtime,
             chat_agent_registry,
             sub_agent_store: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -612,10 +698,10 @@ impl crab_mcp::McpEventHandler for McpEventBridge {
     fn on_tools_changed(&self, server_id: &str) {
         use tauri::Emitter;
 
-        if let Err(e) = self
-            .app_handle
-            .emit("mcp-tools-changed", serde_json::json!({"serverId": server_id}))
-        {
+        if let Err(e) = self.app_handle.emit(
+            "mcp-tools-changed",
+            serde_json::json!({"serverId": server_id}),
+        ) {
             tracing::warn!(server_id, error = %e, "MCP 工具变更事件推送失败");
         }
     }

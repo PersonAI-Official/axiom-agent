@@ -405,6 +405,8 @@ pub struct OpsChatSessionPo {
     pub id: String,
     pub title: String,
     pub server_ids: String,
+    /// 会话绑定的数据源 ID 白名单（逗号分隔，§10.6；空串 = 未绑定）
+    pub datasource_ids: String,
     /// 是否已归档（列表默认隐藏，双击归档/恢复）
     pub archived: bool,
     pub create_time: Option<String>,
@@ -612,7 +614,6 @@ pub struct OpsServerServicePo {
     pub update_time: Option<String>,
 }
 
-
 // ─── Table: ops_scan_task ────────────────────────────────────
 
 /// 自动扫描任务 PO（§3.2）
@@ -623,6 +624,8 @@ pub struct OpsScanTaskPo {
     pub name: String,
     /// 目标范围："all" 或逗号分隔 server_id 列表
     pub server_scope: String,
+    /// 任务范围类型：server / datasource（§8.1 改造点 3，幂等加列默认 'server'）
+    pub scope_type: String,
     /// 启用的规则 id 列表（逗号分隔，空串 = 全部内置规则）
     pub rule_ids: String,
     pub interval_secs: i64,
@@ -659,4 +662,180 @@ pub struct OpsFindingPo {
     pub first_seen: Option<String>,
     pub last_seen: Option<String>,
     pub resolved_at: Option<String>,
+}
+
+// ─── Table: ops_datasource ───────────────────────────────────
+
+/// 数据源资产 PO（13-数据库安全管理设计 §3.1）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDatasourcePo {
+    pub id: String,
+    /// 数据源名，如 prod-mysql-01
+    pub name: String,
+    /// mysql / mariadb / postgresql / sqlite / mssql / redis
+    pub db_type: String,
+    /// 连接地址（sqlite 类型填文件路径）
+    pub host: String,
+    /// 端口（sqlite 为 0）
+    pub port: i64,
+    /// 库名 / 连接参数（sqlite 填文件路径；redis 填 db 序号 0-15）
+    pub database: String,
+    pub username: String,
+    /// password / ssl_client_cert / no_auth
+    pub auth_type: String,
+    /// 加密后的密码/客户端证书（AES-GCM；对外返回前须置空脱敏）
+    pub credential_encrypted: Option<String>,
+    /// disabled / prefer / require / verify_ca / verify_full
+    pub ssl_mode: String,
+    /// 驱动参数 JSON（charset、connectTimeout 等）
+    pub driver_params: String,
+    pub tags: String,
+    pub location: String,
+    /// online / warning / offline
+    pub status: String,
+    pub last_connected_at: Option<String>,
+    pub group_id: String,
+    /// 环境标签：prod / staging / dev / unknown 等
+    pub env: String,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+// ─── Table: ops_sql_exec_record ──────────────────────────────
+
+/// SQL 执行记录 PO（13-数据库安全管理设计 §3.2）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsSqlExecRecordPo {
+    pub id: String,
+    /// 来源会话（可选）
+    pub session_id: Option<String>,
+    pub datasource_id: String,
+    /// 冗余数据源名，便于列表展示
+    pub datasource_name: String,
+    pub database: String,
+    /// agent / agent-auto / agent-cron / user
+    pub operator: String,
+    /// 实际执行 SQL（截断存储，上限 64KB）
+    pub sql_text: String,
+    /// select / insert / update / delete / ddl / other（Redis 记 redis_command）
+    pub sql_type: String,
+    /// safe / low / medium / high / critical（与 ops_audit_log 同语义）
+    pub risk: String,
+    /// success / failed / blocked / cancelled
+    pub status: String,
+    /// 影响行数
+    pub rows_affected: Option<i64>,
+    /// 结果集摘要/错误信息（截断）
+    pub output: Option<String>,
+    pub duration: i64,
+    pub confirmed_by: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+// ─── Table: ops_datasource_metric ────────────────────────────
+
+/// 数据源指标采样 PO（13-数据库安全管理设计 §3.3，七大类指标固定列）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDatasourceMetricPo {
+    pub id: String,
+    pub datasource_id: String,
+    /// 1 连通 / 0 失败（探测失败时其余字段为 0）
+    pub connected: i64,
+    /// 探测延迟 ms（首个轻量查询耗时）
+    pub latency_ms: f64,
+    // ── ① 连接与会话 ──
+    /// 当前连接数
+    pub active_conns: i64,
+    /// 连接上限
+    pub max_conns: i64,
+    /// 连接使用率 % = active_conns / max_conns
+    pub conn_used_pct: f64,
+    /// 历史最大使用连接数
+    pub max_used_conns: i64,
+    /// 活跃会话/正在执行数
+    pub threads_running: i64,
+    /// 总会话数
+    pub threads_connected: i64,
+    /// 累计创建线程数（差值）
+    pub threads_created: i64,
+    /// 空闲/Sleep 会话数
+    pub sleep_conns: i64,
+    /// 连接拒绝/中止数（差值）
+    pub aborted_conns: i64,
+    /// 运行超过 opsDbLongQuerySec 的长查询会话数
+    pub long_running_queries: i64,
+    /// 超过 opsDbLongTxSec 的长事务会话数
+    pub long_running_txs: i64,
+    // ── ② 吞吐量与性能 ──
+    /// 每秒查询数
+    pub qps: f64,
+    pub qps_select: f64,
+    pub qps_insert: f64,
+    pub qps_update: f64,
+    pub qps_delete: f64,
+    pub qps_commit: f64,
+    /// 每秒事务数
+    pub tps: f64,
+    /// 窗口内慢查询数
+    pub slow_queries: i64,
+    /// 慢查询率 % = slow_queries / 总查询
+    pub slow_query_rate: f64,
+    /// 全表扫描次数（差值）
+    pub select_scan: i64,
+    /// 全连接扫描次数（差值）
+    pub full_join_scan: i64,
+    /// 临时表落盘数（差值）
+    pub tmp_disk_tables: i64,
+    /// 排序合并次数（差值）
+    pub sort_merge_passes: i64,
+    // ── ③ 锁与并发 ──
+    /// 行锁等待次数（差值）
+    pub row_lock_waits: i64,
+    /// 平均行锁等待 µs
+    pub row_lock_wait_us: f64,
+    /// 表锁等待次数（差值）
+    pub table_lock_waits: i64,
+    /// 窗口内死锁数
+    pub deadlocks: i64,
+    /// 当前阻塞会话数
+    pub blocking_sessions: i64,
+    // ── ④ 缓存效率 ──
+    /// 缓冲池命中率 %
+    pub buffer_pool_hit_ratio: f64,
+    /// 缓冲池使用率 %
+    pub buffer_pool_used_pct: f64,
+    /// 脏页比例 %
+    pub dirty_page_pct: f64,
+    // ── ⑤ 复制状态（无主从时记 -1）──
+    /// 复制 IO 线程 1 运行 / 0 停止 / -1 无复制
+    pub repl_io_running: i64,
+    /// 复制 SQL 线程 1 运行 / 0 停止 / -1 无复制
+    pub repl_sql_running: i64,
+    /// 主从延迟秒（-1 无复制）
+    pub repl_lag_sec: i64,
+    /// relay log 待应用字节（MySQL；其余记 0）
+    pub relay_log_pending: i64,
+    // ── ⑥ 空间与容量 ──
+    /// 数据大小 MB
+    pub data_size_mb: f64,
+    /// 索引大小 MB
+    pub index_size_mb: f64,
+    /// 碎片/可回收空间 MB
+    pub data_free_mb: f64,
+    /// binlog/redo/WAL 估算占用 MB（近似）
+    pub log_size_mb: f64,
+    // ── ⑦ 错误与异常 ──
+    /// 连接错误计数（差值）
+    pub connection_errors: i64,
+    /// 事务回滚率 % = rollback/(commit+rollback)
+    pub rollback_rate: f64,
+    /// 已打开表数（可选）
+    pub open_tables: i64,
+    /// 长尾指标 JSON（各库表大小 Top、阻塞明细、等待事件、Redis 专属等）
+    pub extra_json: Option<String>,
+    pub create_time: Option<String>,
 }

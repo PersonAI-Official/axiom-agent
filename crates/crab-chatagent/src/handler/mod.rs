@@ -30,34 +30,40 @@ pub mod tool;
 // ─── 重新导出所有处理器 trait 和数据模型 ──────────────────────────
 
 pub use agent_config::{AgentConfigHandler, AgentInfoVo};
-pub use agent_site::{AgentSiteHandler, PublishSiteResultVo, SiteFileDto, SiteProjectListVo, SiteProjectVo};
+pub use agent_site::{
+    AgentSiteHandler, PublishSiteResultVo, SiteFileDto, SiteProjectListVo, SiteProjectVo,
+};
 pub use embedding::EmbeddingProvider;
 pub use http::{HttpExecHandler, HttpResponse, WebFetchHandler};
 pub use mcp::{McpHandler, McpServerMeta, McpToolMeta};
 pub use mcp_server::{McpServerConfigHandler, McpServerConfigSaveDto, McpServerConfigVo};
 pub use memory::{
     EventRecordSaveDto, GraphEdgeSaveDto, GraphEdgeVo, GraphNearDuplicateVo, GraphNodeSaveDto,
-    GraphNodeUpdateDto, GraphNodeVo, GraphQueryDto, MemoryGraphHandler, MemoryOriHandler,
-    MemoryOrganization, MemoryShortHandler, OriChatRecordSaveDto, OriChatRecordVo,
+    GraphNodeUpdateDto, GraphNodeVo, GraphQueryDto, MemoryGraphHandler, MemoryOrganization,
+    MemoryOriHandler, MemoryShortHandler, OriChatRecordSaveDto, OriChatRecordVo,
     ShortChatRecordSaveDto, ShortChatRecordVo, UploadFileBo,
 };
 pub use multimedia::{ImageGenerationResult, MultimediaHandler};
 pub use ops::{
-    OpsAlertVo, OpsAuditBriefVo, OpsBackupHandler, OpsClusterOverviewVo, OpsExecAcceptedVo,
-    OpsExecHandler, OpsExecOutputVo, OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo,
-    OpsRiskAssessVo,
-    OpsMonitorHandler, OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsServerAddDto,
-    OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsTestConnectionVo, OpsTopConsumerVo,
+    OpsAlertVo, OpsAuditBriefVo, OpsBackupHandler, OpsClusterOverviewVo, OpsColumnInfoVo,
+    OpsDatasourceDetailVo, OpsDatasourceHandler, OpsDatasourceMetricSampleVo, OpsDatasourceVo,
+    OpsDbSessionVo, OpsDeadlockInfoVo, OpsExecAcceptedVo, OpsExecHandler, OpsExecOutputVo,
+    OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo, OpsMonitorHandler,
+    OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsRiskAssessVo, OpsServerAddDto,
+    OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsSlowSqlVo, OpsSqlRecordBriefVo,
+    OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionVo, OpsTopConsumerVo,
 };
 pub use schedule::{ScheduleHandler, ScheduleTaskSaveDto, ScheduleTaskVo};
 pub use skill::{RemoteSkillVo, SkillDetailVo, SkillHandler, SkillSaveDto, SkillVo};
 pub use skin::SkinEventHandler;
-pub use sub_agent::{DelegationContext, SubAgentChatHandler, SubAgentHandler, SubAgentInfo, SubAgentRef};
+pub use sub_agent::{
+    DelegationContext, SubAgentChatHandler, SubAgentHandler, SubAgentInfo, SubAgentRef,
+};
 pub use todo::{TodoHandler, TodoItemSaveDto, TodoItemVo};
 pub use tool::{
-    read_picture_as_data_url, CodeSearchResult, FileBackupEntry,
-    FileBackupHandler, FileStatInfo, GrepOptions, GrepResult, MultiChannelHandler,
-    RegexReplaceResult, ScriptExecRecordMeta, SecretKeyInfo, ToolLocalExecHandler,
+    read_picture_as_data_url, CodeSearchResult, FileBackupEntry, FileBackupHandler, FileStatInfo,
+    GrepOptions, GrepResult, MultiChannelHandler, RegexReplaceResult, ScriptExecRecordMeta,
+    SecretKeyInfo, ToolLocalExecHandler,
 };
 
 // ─── 搜索客户端占位接口 ─────────────────────────────────────────────
@@ -142,7 +148,6 @@ pub trait HandlerContext: Send + Sync {
     fn get_workspace_info(&self, _workspace_id: &str) -> Option<WorkspaceInfoVo> {
         None
     }
-
 
     /// 获取任务 ID
     fn quest_id(&self) -> &str;

@@ -29,13 +29,18 @@ import { parseMetricTime } from '../stores/servers'
 
 const $api = apiList as { ops: typeof opsApi }
 
-type ReportType = 'daily' | 'weekly' | 'monthly' | 'alert'
+type ReportType = 'daily' | 'weekly' | 'monthly' | 'alert' | 'db_alert'
 const route = useRoute()
+
+/** 告警分析类报告（服务器 alert / 数据源 db_alert）：自动生成、展示原始告警卡、导出 Markdown */
+function isAlertType(t: string): t is 'alert' | 'db_alert' {
+    return t === 'alert' || t === 'db_alert'
+}
 
 /** 从路由查询参数解析报表类型（告警详情抽屉跳转携带 type=alert） */
 function initialType(): ReportType {
     const t = route.query.type
-    return t === 'daily' || t === 'weekly' || t === 'monthly' || t === 'alert' ? t : 'daily'
+    return t === 'daily' || t === 'weekly' || t === 'monthly' || isAlertType(t as string) ? (t as ReportType) : 'daily'
 }
 
 /** 路由携带的日期参数（YYYY-MM-DD），用于定位对应的告警分析报告 */
@@ -48,6 +53,7 @@ const reportTypeMeta: Record<ReportType, { label: string; desc: string }> = {
     weekly: { label: '周报', desc: '近 7 天运营统计' },
     monthly: { label: '月报', desc: '当月运营统计' },
     alert: { label: '告警分析', desc: '未处理告警分析/处理报告' },
+    db_alert: { label: '数据源告警分析', desc: '数据源告警分析/处理报告' },
 }
 
 const reports = ref<ReportVo[]>([])
@@ -239,7 +245,7 @@ function fmtCreatedAt(v?: string): string {
           刷新
         </button>
         <button
-          v-if="reportType !== 'alert'"
+          v-if="!isAlertType(reportType)"
           class="ops-btn-primary header-btn"
           :disabled="genLoading"
           @click="openGenerate"
@@ -277,7 +283,7 @@ function fmtCreatedAt(v?: string): string {
         </div>
         <div v-if="loading" class="empty-row">加载中…</div>
         <div v-else-if="!reports.length" class="empty-row">
-           {{ reportType === 'alert' ? '暂无告警分析报告，有告警排查完成后自动生成' : `暂无${reportTypeMeta[reportType].label}，点击「生成报表」` }}
+           {{ isAlertType(reportType) ? `暂无${reportTypeMeta[reportType].label}报告，有告警排查完成后自动生成` : `暂无${reportTypeMeta[reportType].label}，点击「生成报表」` }}
         </div>
         <div v-else class="report-list">
           <button
@@ -288,13 +294,13 @@ function fmtCreatedAt(v?: string): string {
             @click="selectReport(r)"
           >
             <div class="ops-mono report-item-period">
-              {{ r.type === 'alert' ? fmtCreatedAt(r.createdAt) : r.periodStart }}
+              {{ isAlertType(r.type) ? fmtCreatedAt(r.createdAt) : r.periodStart }}
             </div>
             <div class="ops-mono-tag report-item-meta">
-              {{ r.type === 'alert' ? '告警分析' : (r.periodStart === r.periodEnd ? r.periodEnd : `${r.periodStart} ~ ${r.periodEnd}`) }}
+              {{ isAlertType(r.type) ? reportTypeMeta[r.type as ReportType]?.label : (r.periodStart === r.periodEnd ? r.periodEnd : `${r.periodStart} ~ ${r.periodEnd}`) }}
             </div>
             <div class="ops-mono-tag ops-text-faint report-item-time">
-              {{ r.type === 'alert' ? r.periodStart : fmtCreatedAt(r.createdAt) }}
+              {{ isAlertType(r.type) ? r.periodStart : fmtCreatedAt(r.createdAt) }}
             </div>
           </button>
         </div>
@@ -311,7 +317,7 @@ function fmtCreatedAt(v?: string): string {
               <span class="ops-mono-tag ops-text-faint">{{ activeReport.periodStart }} ~ {{ activeReport.periodEnd }}</span>
             </div>
             <button
-              v-if="activeReport.type !== 'alert'"
+              v-if="!isAlertType(activeReport.type)"
               class="ops-btn-primary header-btn"
               :disabled="exporting"
               @click="exportExcel(activeReport)"
@@ -332,8 +338,8 @@ function fmtCreatedAt(v?: string): string {
 
           <div v-if="!data" class="empty-row">报表数据为空</div>
           <div v-else class="report-detail-body">
-            <!-- 告警分析报告内容 -->
-            <section v-if="activeReport.type === 'alert'" class="detail-section">
+            <!-- 告警分析报告内容（服务器 alert / 数据源 db_alert） -->
+            <section v-if="isAlertType(activeReport.type)" class="detail-section">
               <!-- 原始告警 -->
               <template v-if="alertSources.length">
                 <div class="ops-mono-tag detail-section-label">
@@ -353,7 +359,7 @@ function fmtCreatedAt(v?: string): string {
                       >{{ a.resolved === 1 ? '已恢复' : '未恢复' }}</span>
                     </div>
                     <div class="ops-mono alert-source-meta">
-                      {{ a.serverName }}{{ a.serverIp ? `（${a.serverIp}）` : '' }} · {{ fmtCreatedAt(a.createTime) }}
+                      {{ a.serverName }}{{ a.serverIp ? `（${a.serverIp}）` : '' }}<template v-if="activeReport.type === 'db_alert' && (a.dbType || a.database)">（{{ [a.dbType, a.database].filter(Boolean).join(' · ') }}）</template> · {{ fmtCreatedAt(a.createTime) }}
                     </div>
                     <div class="detail-message">{{ a.message }}</div>
                   </div>

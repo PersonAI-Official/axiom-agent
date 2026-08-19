@@ -11,24 +11,29 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 
-use crate::config::handler_context::{MemoryGraphExtras, TauriHandlerContextBuilder};
 use crate::config::chat_agent_registry::ChatAgentHolder;
+use crate::config::handler_context::{MemoryGraphExtras, TauriHandlerContextBuilder};
 use crate::config::ops_alert_report::QUEST_TYPE_ALERT_ANALYSIS;
 use crate::config::{AgentRunData, AppState, DEFAULT_AGENT_ID, DEFAULT_WORKSPACE_ID};
 
-use crab_chatagent::tools::{ToolBuildContext, build_tool_categories};
-use crab_chatagent::{AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOptionBuilder, ChatAgentRuntime, HandlerContext, PersonAgentEngineBuilder, MAIN_AGENT_DEFAULT_VISIBLE_TOOLS};
 use crab_chatagent::handler::EmbeddingProvider;
+use crab_chatagent::tools::{build_tool_categories, ToolBuildContext};
+use crab_chatagent::{
+    AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOptionBuilder, ChatAgentRuntime,
+    HandlerContext, PersonAgentEngineBuilder, MAIN_AGENT_DEFAULT_VISIBLE_TOOLS,
+};
 use crab_chatmodel::ChatAiModelConfig;
 use crab_chatmodel::ChatContextManager;
 use crab_reactmodel::ToolPermissionType;
 
 use super::ChatRequest;
-use crate::commands::agent_init::{self, AgentInitContext, TauriEmbeddingProvider, build_embedding_model};
-use crab_chatagent::{SubAgentChatRouter, SubAgentManagerDefault};
+use crate::commands::agent_init::{
+    self, build_embedding_model, AgentInitContext, TauriEmbeddingProvider,
+};
 use crab_chatagent::handler::SubAgentChatHandler;
+use crab_chatagent::{SubAgentChatRouter, SubAgentManagerDefault};
 
 /// AGUI 协议流式对话业务处理
 ///
@@ -61,8 +66,12 @@ pub async fn run_chat_in_background(
     let stop_flag = Arc::new(AtomicBool::new(false));
     {
         let mut flags = run_data.chat_stop_flags.lock().await;
-        if flags.contains_key(&req.quest_id) || run_data.chat_agent_registry.is_running(&req.quest_id).await {
-            return Err(crate::error::AppError::Business("智能体正在运行中，请等待完成或停止后再试".into()));
+        if flags.contains_key(&req.quest_id)
+            || run_data.chat_agent_registry.is_running(&req.quest_id).await
+        {
+            return Err(crate::error::AppError::Business(
+                "智能体正在运行中，请等待完成或停止后再试".into(),
+            ));
         }
         flags.insert(req.quest_id.clone(), stop_flag.clone());
     }
@@ -73,22 +82,21 @@ pub async fn run_chat_in_background(
 
     // 在后台 tokio task 中构建并运行 ChatAgent
     tokio::spawn(async move {
-        let run_result = build_and_run_agent(
-            app_clone.clone(),
-            &run_data,
-            &req,
-        ).await;
+        let run_result = build_and_run_agent(app_clone.clone(), &run_data, &req).await;
 
         if let Err(e) = run_result {
             tracing::error!("[chat] 智能体运行失败: {}", e);
-            let _ = app_clone.emit("agui-event", serde_json::json!({
-                "type": "RUN_ERROR",
-                "data": {
-                    "agent_id": &agent_id,
-                    "quest_id": &quest_id,
-                    "message": format!("智能体运行失败: {}", e),
-                }
-            }));
+            let _ = app_clone.emit(
+                "agui-event",
+                serde_json::json!({
+                    "type": "RUN_ERROR",
+                    "data": {
+                        "agent_id": &agent_id,
+                        "quest_id": &quest_id,
+                        "message": format!("智能体运行失败: {}", e),
+                    }
+                }),
+            );
         }
 
         // 清理停止标志
@@ -143,49 +151,59 @@ async fn build_and_run_agent(
     agent_init::initialize_agent(&init_ctx, embedding_model.as_ref()).await;
 
     // 11. 注册到 ChatAgentRegistry（conversation_id 已在 build_chat_agent_only 中生成）
-    data.chat_agent_registry.register(
-        req.quest_id.clone(),
-        ChatAgentHolder {
-            agent: chat_agent.clone(),
-            agent_id: agent_id.to_string(),
-            conversation_id: conversation_id.clone(),
-            sub_agent_manager: runtime.sub_agent_manager(),
-        },
-    ).await;
+    data.chat_agent_registry
+        .register(
+            req.quest_id.clone(),
+            ChatAgentHolder {
+                agent: chat_agent.clone(),
+                agent_id: agent_id.to_string(),
+                conversation_id: conversation_id.clone(),
+                sub_agent_manager: runtime.sub_agent_manager(),
+            },
+        )
+        .await;
 
-    tracing::info!("[chat] 开始运行智能体 agent_id={}, conversation_id={}", agent_id, conversation_id);
+    tracing::info!(
+        "[chat] 开始运行智能体 agent_id={}, conversation_id={}",
+        agent_id,
+        conversation_id
+    );
 
     // 12. 转换上传文件
-    let upload_files: Vec<crab_chatmodel::AgentUploadFile> = req.files.as_ref()
+    let upload_files: Vec<crab_chatmodel::AgentUploadFile> = req
+        .files
+        .as_ref()
         .map(|files| {
-            files.iter().map(|f| {
-                let is_image = f.file_type.as_deref()
-                    .map(|t| t.starts_with("image/"))
-                    .unwrap_or(false);
-                if is_image && !f.file_content.is_empty() {
-                    let mime = f.file_type.as_deref().unwrap_or("image/png");
-                    crab_chatmodel::AgentUploadFile {
-                        name: f.file_name.clone(),
-                        content: None,
-                        url: Some(format!("data:{};base64,{}", mime, f.file_content)),
+            files
+                .iter()
+                .map(|f| {
+                    let is_image = f
+                        .file_type
+                        .as_deref()
+                        .map(|t| t.starts_with("image/"))
+                        .unwrap_or(false);
+                    if is_image && !f.file_content.is_empty() {
+                        let mime = f.file_type.as_deref().unwrap_or("image/png");
+                        crab_chatmodel::AgentUploadFile {
+                            name: f.file_name.clone(),
+                            content: None,
+                            url: Some(format!("data:{};base64,{}", mime, f.file_content)),
+                        }
+                    } else {
+                        crab_chatmodel::AgentUploadFile {
+                            name: f.file_name.clone(),
+                            content: Some(f.file_content.clone()),
+                            url: None,
+                        }
                     }
-                } else {
-                    crab_chatmodel::AgentUploadFile {
-                        name: f.file_name.clone(),
-                        content: Some(f.file_content.clone()),
-                        url: None,
-                    }
-                }
-            }).collect()
+                })
+                .collect()
         })
         .unwrap_or_default();
 
-    let _result = runtime.run_agent(
-        &chat_agent,
-        &conversation_id,
-        &req.content,
-        upload_files,
-    ).await;
+    let _result = runtime
+        .run_agent(&chat_agent, &conversation_id, &req.content, upload_files)
+        .await;
 
     tracing::info!("[chat] 智能体运行完成 agent_id={}", agent_id);
 
@@ -257,10 +275,18 @@ pub async fn build_chat_agent_only(
     let quest_id = &req.quest_id;
 
     // 1. 读取模型配置
-    let model_vendor = get_config_value(&data.system_config_mapper, "modelVendor").await.unwrap_or_default();
-    let model_url = get_config_value(&data.system_config_mapper, "modelUrl").await.unwrap_or_default();
-    let model_name = get_config_value(&data.system_config_mapper, "modelName").await.unwrap_or_default();
-    let system_api_key = get_config_value(&data.system_config_mapper, "apiKey").await.unwrap_or_default();
+    let model_vendor = get_config_value(&data.system_config_mapper, "modelVendor")
+        .await
+        .unwrap_or_default();
+    let model_url = get_config_value(&data.system_config_mapper, "modelUrl")
+        .await
+        .unwrap_or_default();
+    let model_name = get_config_value(&data.system_config_mapper, "modelName")
+        .await
+        .unwrap_or_default();
+    let system_api_key = get_config_value(&data.system_config_mapper, "apiKey")
+        .await
+        .unwrap_or_default();
 
     // 工作空间绝对路径：从 system_config.workspacePath 读取
     let workspace = get_config_value(&data.system_config_mapper, "workspacePath")
@@ -274,17 +300,30 @@ pub async fn build_chat_agent_only(
 
     // 构建 ChatAiModelConfig
     let chat_ai_model_config = build_chat_ai_model_config(
-        &model_vendor, &model_name, &model_url,
-        &system_api_key, "",
+        &model_vendor,
+        &model_name,
+        &model_url,
+        &system_api_key,
+        "",
         &data.system_config_mapper,
-    ).await;
+    )
+    .await;
 
     if !chat_ai_model_config.multimodal.unwrap_or(false) {
-        let has_image = req.files.as_ref()
-            .map(|files| files.iter().any(|f| is_image_file(&f.file_name, f.file_type.as_deref())))
+        let has_image = req
+            .files
+            .as_ref()
+            .map(|files| {
+                files
+                    .iter()
+                    .any(|f| is_image_file(&f.file_name, f.file_type.as_deref()))
+            })
             .unwrap_or(false);
         if has_image {
-            return Err("当前模型未开启多模态能力，无法处理图片。请在设置中开启多模态或切换至多模态模型。".to_string());
+            return Err(
+                "当前模型未开启多模态能力，无法处理图片。请在设置中开启多模态或切换至多模态模型。"
+                    .to_string(),
+            );
         }
     }
 
@@ -321,13 +360,23 @@ pub async fn build_chat_agent_only(
     };
 
     // 读取服务端授权信息（用于 searchWeb）
-    let server_url = get_config_value(&data.system_config_mapper, "serverurl").await.unwrap_or_default();
-    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken").await.unwrap_or_default();
-    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
-    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
+    let server_url = get_config_value(&data.system_config_mapper, "serverurl")
+        .await
+        .unwrap_or_default();
+    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken")
+        .await
+        .unwrap_or_default();
+    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId")
+        .await
+        .unwrap_or_default();
+    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey")
+        .await
+        .unwrap_or_default();
 
     // 构建 EmbeddingModel（图谱节点写入向量 + 查询向量）
-    let embedding_model = build_embedding_model(&data.system_config_mapper).await.map(Arc::new);
+    let embedding_model = build_embedding_model(&data.system_config_mapper)
+        .await
+        .map(Arc::new);
     let embedding_provider: Option<Arc<dyn EmbeddingProvider>> = embedding_model
         .clone()
         .map(|m| Arc::new(TauriEmbeddingProvider::new(m)) as Arc<dyn EmbeddingProvider>);
@@ -345,11 +394,25 @@ pub async fn build_chat_agent_only(
     .schedule_engine(data.schedule_engine.clone())
     .mcp_handler(data.mcp_runtime.clone(), data.mcp_server_mapper.clone())
     .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone())
-    .search_client(server_url.clone(), server_token.clone(), server_client_id.clone(), server_public_key.clone())
+    .search_client(
+        server_url.clone(),
+        server_token.clone(),
+        server_client_id.clone(),
+        server_public_key.clone(),
+    )
     .network_handlers()
     .skill_repo_client(server_url.clone(), server_token.clone())
-    .multimedia_handler(server_url.clone(), server_token.clone(), server_client_id.clone())
-    .agent_site_handler(server_url, server_token, server_client_id, server_public_key)
+    .multimedia_handler(
+        server_url.clone(),
+        server_token.clone(),
+        server_client_id.clone(),
+    )
+    .agent_site_handler(
+        server_url,
+        server_token,
+        server_client_id,
+        server_public_key,
+    )
     .resource_dir(data.resource_dir.clone())
     .ops_deps(data.ops_handlers.deps.clone())
     .memory_graph_extras(MemoryGraphExtras {
@@ -380,17 +443,31 @@ pub async fn build_chat_agent_only(
     // 4. 构建 AGUI 事件处理器（同时 emit 到前端 + 写入 {data_dir}/chatEvent/{timestamp}_{quest_id}/{conversation_id}.log）
     // 事件日志文件仅在开发（debug）构建中写入，生产环境不落盘
     let chat_event_file: Option<Arc<Mutex<std::fs::File>>> = if cfg!(debug_assertions) {
-        let chat_event_dir = crab_chatagent::util::quest_log_dir(&data.data_dir.to_string_lossy(), "chatEvent", quest_id);
+        let chat_event_dir = crab_chatagent::util::quest_log_dir(
+            &data.data_dir.to_string_lossy(),
+            "chatEvent",
+            quest_id,
+        );
         let chat_event_path = chat_event_dir.join(format!("{}.log", conversation_id));
-        match std::fs::create_dir_all(&chat_event_dir)
-            .and_then(|_| OpenOptions::new().create(true).append(true).open(&chat_event_path))
-        {
+        match std::fs::create_dir_all(&chat_event_dir).and_then(|_| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&chat_event_path)
+        }) {
             Ok(f) => {
-                tracing::info!("[chat] AGUI 事件日志文件已创建: {}", chat_event_path.display());
+                tracing::info!(
+                    "[chat] AGUI 事件日志文件已创建: {}",
+                    chat_event_path.display()
+                );
                 Some(Arc::new(Mutex::new(f)))
             }
             Err(e) => {
-                tracing::warn!("[chat] 创建 AGUI 事件日志文件失败: {}, path={}", e, chat_event_path.display());
+                tracing::warn!(
+                    "[chat] 创建 AGUI 事件日志文件失败: {}, path={}",
+                    e,
+                    chat_event_path.display()
+                );
                 None
             }
         }
@@ -404,7 +481,8 @@ pub async fn build_chat_agent_only(
     // 注入事件 payload，前端据此路由到对应会话，实现实时显示
     let quest_id_for_handler = quest_id.clone();
     let agui_event_handler: AguiEventHandler = Arc::new(move |event: AguiEvent| {
-        let mut event_value = serde_json::to_value(&event).unwrap_or_else(|_| serde_json::json!({}));
+        let mut event_value =
+            serde_json::to_value(&event).unwrap_or_else(|_| serde_json::json!({}));
         if let Some(obj) = event_value.as_object_mut() {
             obj.insert(
                 "questId".to_string(),
@@ -463,7 +541,9 @@ pub async fn build_chat_agent_only(
         mcp_handler: handler_context.mcp_handler(),
         mcp_server_config_handler: handler_context.mcp_server_config_handler_arc(),
         skin_manager: Some(data.skin_manager.clone()),
-        skin_event_handler: Some(Arc::new(crate::handler::skin_event::TauriSkinEventHandler::new(app.clone()))),
+        skin_event_handler: Some(Arc::new(
+            crate::handler::skin_event::TauriSkinEventHandler::new(app.clone()),
+        )),
         file_backup_handler: handler_context.file_backup_handler_arc(),
         multimedia_handler: handler_context.multimedia_handler_arc(),
         agent_site_handler: handler_context.agent_site_handler_arc(),
@@ -474,6 +554,8 @@ pub async fn build_chat_agent_only(
         ops_exec_handler: Some(data.ops_handlers.exec_handler()),
         ops_file_handler: Some(data.ops_handlers.file_handler()),
         ops_backup_handler: Some(data.ops_handlers.backup_handler()),
+        // 数据源 handler（database 分类工具，13-数据库安全管理设计 §10）
+        ops_datasource_handler: Some(data.ops_handlers.datasource_handler()),
         permission_map: permissions_map,
         tool_permissions,
         cron_inspection,
@@ -528,7 +610,13 @@ pub async fn build_chat_agent_only(
         .workspace(&workspace)
         .data_dir(data.data_dir.to_string_lossy().to_string())
         .agent_base_url("http://localhost".to_string())
-        .agent_apikey(if !system_api_key.is_empty() { system_api_key.clone() } else if model_vendor.eq_ignore_ascii_case("server_remote") { "server_remote".to_string() } else { String::new() })
+        .agent_apikey(if !system_api_key.is_empty() {
+            system_api_key.clone()
+        } else if model_vendor.eq_ignore_ascii_case("server_remote") {
+            "server_remote".to_string()
+        } else {
+            String::new()
+        })
         .workspace_id(workspace_id.to_string())
         .quest_id(quest_id.clone());
     if let Some(v) = read_usize_config("reactMaxIterations").await {
@@ -601,10 +689,7 @@ pub async fn build_chat_agent_only(
     let chat_agent = Arc::new(chat_agent);
 
     // 8. 构建 ChatAgentRuntime（不运行）
-    let runtime = ChatAgentRuntime::new(
-        handler_context,
-        Some(sub_agent_manager),
-    );
+    let runtime = ChatAgentRuntime::new(handler_context, Some(sub_agent_manager));
 
     Ok((chat_agent, runtime, conversation_id))
 }
@@ -622,31 +707,67 @@ pub async fn build_chat_ai_model_config(
     if use_server_remote {
         let remote_key = match get_config_value(system_config_mapper, "serverAuthRemoteKey").await {
             Some(v) if !v.is_empty() => v,
-            _ => get_config_value(system_config_mapper, "serverAuthToken").await.unwrap_or_default(),
+            _ => get_config_value(system_config_mapper, "serverAuthToken")
+                .await
+                .unwrap_or_default(),
         };
-        let client_id_val = get_config_value(system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
-        let public_key = get_config_value(system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
+        let client_id_val = get_config_value(system_config_mapper, "serverAuthClientId")
+            .await
+            .unwrap_or_default();
+        let public_key = get_config_value(system_config_mapper, "serverAuthPublicKey")
+            .await
+            .unwrap_or_default();
         // server_remote 模式下使用 serverurl 作为模型地址（对齐 Java 的 serverAuthBaseUrl）
-        let server_url = get_config_value(system_config_mapper, "serverurl").await.unwrap_or_default();
-        let effective_url = if !model_url.is_empty() { model_url.to_string() } else { server_url };
+        let server_url = get_config_value(system_config_mapper, "serverurl")
+            .await
+            .unwrap_or_default();
+        let effective_url = if !model_url.is_empty() {
+            model_url.to_string()
+        } else {
+            server_url
+        };
         ChatAiModelConfig {
             vendor: Some(model_vendor.to_string()),
             model_code: Some(model_name.to_string()),
             api_key: None,
-            model_url: if effective_url.is_empty() { None } else { Some(effective_url) },
-            remote_server_api_key: if remote_key.is_empty() { None } else { Some(remote_key) },
-            client_id: if client_id_val.is_empty() { None } else { Some(client_id_val) },
-            public_key: if public_key.is_empty() { None } else { Some(public_key) },
+            model_url: if effective_url.is_empty() {
+                None
+            } else {
+                Some(effective_url)
+            },
+            remote_server_api_key: if remote_key.is_empty() {
+                None
+            } else {
+                Some(remote_key)
+            },
+            client_id: if client_id_val.is_empty() {
+                None
+            } else {
+                Some(client_id_val)
+            },
+            public_key: if public_key.is_empty() {
+                None
+            } else {
+                Some(public_key)
+            },
             multimodal: Some(true),
         }
     } else {
-        let api_key = if !agent_api_key.is_empty() { agent_api_key } else { system_api_key };
+        let api_key = if !agent_api_key.is_empty() {
+            agent_api_key
+        } else {
+            system_api_key
+        };
         let multimodal = get_config_value(system_config_mapper, "modelMultimodal")
             .await
             .map(|v| v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         ChatAiModelConfig {
-            vendor: Some(if model_vendor.is_empty() { "openai".to_string() } else { model_vendor.to_string() }),
+            vendor: Some(if model_vendor.is_empty() {
+                "openai".to_string()
+            } else {
+                model_vendor.to_string()
+            }),
             model_code: Some(model_name.to_string()),
             api_key: Some(api_key.to_string()),
             model_url: Some(model_url.to_string()),
@@ -692,28 +813,29 @@ pub async fn read_tool_permissions(
     let permissions_str = get_config_value(system_config_mapper, "toolPermissions")
         .await
         .unwrap_or_else(|| "{}".into());
-    let mut map: HashMap<String, ToolPermissionType> = serde_json::from_str::<serde_json::Value>(&permissions_str)
-        .unwrap_or_default()
-        .as_object()
-        .unwrap_or(&serde_json::Map::new())
-        .iter()
-        .filter_map(|(k, v)| {
-            // 复合格式：{"permission": "ask", "confirmLevel": "high"}
-            let perm_str = if let Some(obj) = v.as_object() {
-                obj.get("permission")
-                    .and_then(|p| p.as_str())
-                    .unwrap_or("no")
-            } else {
-                v.as_str().unwrap_or("no")
-            };
-            let perm = match perm_str.to_uppercase().as_str() {
-                "ALLOW" | "RUN" => ToolPermissionType::Run,
-                "ASK" => ToolPermissionType::Ask,
-                _ => ToolPermissionType::No,
-            };
-            Some((k.clone(), perm))
-        })
-        .collect();
+    let mut map: HashMap<String, ToolPermissionType> =
+        serde_json::from_str::<serde_json::Value>(&permissions_str)
+            .unwrap_or_default()
+            .as_object()
+            .unwrap_or(&serde_json::Map::new())
+            .iter()
+            .filter_map(|(k, v)| {
+                // 复合格式：{"permission": "ask", "confirmLevel": "high"}
+                let perm_str = if let Some(obj) = v.as_object() {
+                    obj.get("permission")
+                        .and_then(|p| p.as_str())
+                        .unwrap_or("no")
+                } else {
+                    v.as_str().unwrap_or("no")
+                };
+                let perm = match perm_str.to_uppercase().as_str() {
+                    "ALLOW" | "RUN" => ToolPermissionType::Run,
+                    "ASK" => ToolPermissionType::Ask,
+                    _ => ToolPermissionType::No,
+                };
+                Some((k.clone(), perm))
+            })
+            .collect();
     // 恢复备份默认自动执行（恢复前会再备份一次，可二次撤销；用户显式配置则覆盖该默认值）
     map.entry("restoreFileBackup".to_string())
         .or_insert(ToolPermissionType::Run);
@@ -755,6 +877,10 @@ pub async fn get_config_value(
     mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
     key: &str,
 ) -> Option<String> {
-    mapper.select_by_key(key).await.ok().flatten()
+    mapper
+        .select_by_key(key)
+        .await
+        .ok()
+        .flatten()
         .and_then(|po| po.config_value)
 }

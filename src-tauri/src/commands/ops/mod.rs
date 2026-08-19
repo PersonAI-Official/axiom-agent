@@ -10,15 +10,15 @@ use crate::config::ops_alert_report::QUEST_TYPE_ALERT_ANALYSIS;
 use crate::config::AppState;
 use crate::error::AppError;
 
+mod backup_commands;
+mod chat_commands;
 mod helpers;
 mod server_commands;
-mod chat_commands;
-mod backup_commands;
 
-pub use server_commands::*;
-pub use chat_commands::*;
 pub use backup_commands::*;
+pub use chat_commands::*;
 pub use helpers::*;
+pub use server_commands::*;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +65,8 @@ pub struct OpsChatSessionVo {
     pub id: String,
     pub title: String,
     pub server_ids: Vec<String>,
+    /// 会话绑定的数据源 ID 白名单（§10.6，与服务器绑定同面板保存）
+    pub datasource_ids: Vec<String>,
     /// 任务类型（quest_info.quest_type，如「告警分析处理」；普通会话为 None），前端据此禁用自动会话的输入
     pub quest_type: Option<String>,
     pub archived: bool,
@@ -95,7 +97,10 @@ const DEFAULT_SESSION_TITLE: &str = "新会话";
 /// 标题生成 prompt：根据用户首条问题生成简短会话标题
 const TITLE_GEN_PROMPT: &str = "请根据用户的问题生成一个简短的会话标题（不超过10个字，只输出标题文字，不要加引号或标点符号）：\n\n用户问题：{content}";
 
-fn session_to_vo(po: &crab_storage::OpsChatSessionPo, quest: Option<&crab_storage::QuestInfoPo>) -> OpsChatSessionVo {
+fn session_to_vo(
+    po: &crab_storage::OpsChatSessionPo,
+    quest: Option<&crab_storage::QuestInfoPo>,
+) -> OpsChatSessionVo {
     OpsChatSessionVo {
         id: po.id.clone(),
         title: if po.title.is_empty() {
@@ -105,6 +110,12 @@ fn session_to_vo(po: &crab_storage::OpsChatSessionPo, quest: Option<&crab_storag
         },
         server_ids: po
             .server_ids
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        datasource_ids: po
+            .datasource_ids
             .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -195,9 +206,26 @@ async fn drive_ops_chat(
     } else {
         None
     };
-    state
-        .ops_handlers
-        .set_context(Some(session_id.to_string()), operator, allowed);
+    // §10.6 会话数据源白名单：与服务器白名单同链路注入（allowed_datasource_ids），
+    // 空集 = 拒绝全部、未绑定提示先绑定的语义由 handler 侧 authorize_datasource_id 使用
+    let allowed_datasources = if matches!(operator, "agent" | "agent-report" | "agent-auto") {
+        Some(
+            session
+                .datasource_ids
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<std::collections::HashSet<String>>(),
+        )
+    } else {
+        None
+    };
+    state.ops_handlers.set_context(
+        Some(session_id.to_string()),
+        operator,
+        allowed,
+        allowed_datasources,
+    );
 
     let req = ChatRequest {
         content: content.to_string(),
@@ -215,8 +243,8 @@ async fn drive_ops_chat(
         tokio::spawn(async move {
             for _ in 0..7200 {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                let running = flags.lock().await.contains_key(&sid)
-                    || registry.is_running(&sid).await;
+                let running =
+                    flags.lock().await.contains_key(&sid) || registry.is_running(&sid).await;
                 if !running {
                     break;
                 }
@@ -242,6 +270,26 @@ pub(crate) async fn run_ops_agent_quest(
     operator: &str,
     server_ids: String,
 ) -> Result<(), String> {
+    run_ops_agent_quest_full(
+        app, state, quest_id, title, content, operator, server_ids, "",
+    )
+    .await
+}
+
+/// [`run_ops_agent_quest`] 完整版：额外绑定数据源白名单（§10.6，逗号分隔，无绑定传空串）。
+/// 数据源告警排查（§5.3b）创建会话时绑定 `datasource_ids`（`server_ids` 传空串），
+/// 会话内数据源工具仅能操作绑定的数据源（空集 = 拒绝全部）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_ops_agent_quest_full(
+    app: tauri::AppHandle,
+    state: &AppState,
+    quest_id: String,
+    title: String,
+    content: String,
+    operator: &str,
+    server_ids: String,
+    datasource_ids: &str,
+) -> Result<(), String> {
     let exists = state
         .ops_chat_session_mapper
         .get_by_id(&quest_id)
@@ -249,7 +297,9 @@ pub(crate) async fn run_ops_agent_quest(
         .map_err(|e| e.to_string())?
         .is_some();
     if !exists {
-        helpers::ensure_ops_assistant(state).await.map_err(|e| e.to_string())?;
+        helpers::ensure_ops_assistant(state)
+            .await
+            .map_err(|e| e.to_string())?;
         let now = helpers::now_string();
         // 任务类型：告警联动排查处理（agent-auto）/ 告警分析处理（agent-report）标记为「告警分析处理」，
         // 该类型 quest 执行时工具权限写死为全部直接执行（见 stream_chat::build_chat_agent_only）
@@ -274,6 +324,7 @@ pub(crate) async fn run_ops_agent_quest(
                 id: quest_id.clone(),
                 title: title.clone(),
                 server_ids: server_ids.clone(),
+                datasource_ids: datasource_ids.to_string(),
                 archived: false,
                 create_time: Some(now.clone()),
                 update_time: Some(now.clone()),
@@ -287,6 +338,11 @@ pub(crate) async fn run_ops_agent_quest(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let datasource_ids_list: Vec<String> = datasource_ids
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         if let Err(e) = app.emit(
             "ops_quest_created",
             serde_json::json!({
@@ -294,6 +350,7 @@ pub(crate) async fn run_ops_agent_quest(
                 "title": &title,
                 "questType": &quest_type,
                 "serverIds": server_ids_list,
+                "datasourceIds": datasource_ids_list,
                 "createTime": &now,
             }),
         ) {

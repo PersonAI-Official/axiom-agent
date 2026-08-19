@@ -20,7 +20,12 @@ pub async fn ops_chat_session_list(
     let sessions = state.ops_chat_session_mapper.select_all().await?;
     let mut vos = Vec::with_capacity(sessions.len());
     for po in &sessions {
-        let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+        let quest = state
+            .quest_info_mapper
+            .get_by_id(&po.id)
+            .await
+            .ok()
+            .flatten();
         vos.push(session_to_vo(po, quest.as_ref()));
     }
     Ok(Res::ok(vos))
@@ -32,12 +37,14 @@ pub async fn ops_chat_session_create(
     state: State<'_, AppState>,
     title: Option<String>,
     server_ids: Option<Vec<String>>,
+    datasource_ids: Option<Vec<String>>,
 ) -> Result<Res<OpsChatSessionVo>, AppError> {
     let title = title
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_string());
     let server_ids = server_ids.unwrap_or_default();
+    let datasource_ids = datasource_ids.unwrap_or_default();
 
     // 幂等初始化（工作空间目录 / workspacePath / soulContent）
     super::helpers::ensure_ops_assistant(&state).await?;
@@ -57,6 +64,7 @@ pub async fn ops_chat_session_create(
         id: quest.id.clone(),
         title,
         server_ids: server_ids.join(","),
+        datasource_ids: datasource_ids.join(","),
         archived: false,
         create_time: Some(now.clone()),
         update_time: Some(now),
@@ -92,16 +100,23 @@ pub async fn ops_chat_session_archive(
         .set_archived(&id, archived)
         .await?;
     po.archived = archived;
-    let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+    let quest = state
+        .quest_info_mapper
+        .get_by_id(&po.id)
+        .await
+        .ok()
+        .flatten();
     Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
 }
 
-/// 重新绑定运维会话的目标服务器
+/// 重新绑定运维会话的目标服务器与数据源（§10.6 同一面板、同一保存链路；
+/// `datasource_ids` 传 None 表示不变更既有数据源绑定）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_chat_session_bind_servers(
     state: State<'_, AppState>,
     id: String,
     server_ids: Vec<String>,
+    datasource_ids: Option<Vec<String>>,
 ) -> Result<Res<OpsChatSessionVo>, AppError> {
     let mut po = state
         .ops_chat_session_mapper
@@ -109,9 +124,17 @@ pub async fn ops_chat_session_bind_servers(
         .await?
         .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
     po.server_ids = server_ids.join(",");
+    if let Some(datasource_ids) = datasource_ids {
+        po.datasource_ids = datasource_ids.join(",");
+    }
     po.update_time = Some(super::helpers::now_string());
     state.ops_chat_session_mapper.update(&po).await?;
-    let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+    let quest = state
+        .quest_info_mapper
+        .get_by_id(&po.id)
+        .await
+        .ok()
+        .flatten();
     Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
 }
 
@@ -124,7 +147,12 @@ pub async fn ops_chat_session_search(
     let sessions = state.ops_chat_session_mapper.search(&keyword).await?;
     let mut vos = Vec::with_capacity(sessions.len());
     for po in &sessions {
-        let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+        let quest = state
+            .quest_info_mapper
+            .get_by_id(&po.id)
+            .await
+            .ok()
+            .flatten();
         vos.push(session_to_vo(po, quest.as_ref()));
     }
     Ok(Res::ok(vos))
@@ -144,7 +172,12 @@ pub async fn ops_chat_session_export(
         .get_by_id(&id)
         .await?
         .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
-    let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+    let quest = state
+        .quest_info_mapper
+        .get_by_id(&po.id)
+        .await
+        .ok()
+        .flatten();
 
     let title = if po.title.is_empty() {
         quest.as_ref().map(|q| q.name.clone()).unwrap_or_default()
@@ -186,7 +219,10 @@ pub async fn ops_chat_session_export(
     md.push_str("| --- | --- |\n");
     md.push_str(&format!("| 会话 ID | {} |\n", po.id));
     md.push_str(&format!("| 创建时间 | {} |\n", create_time));
-    md.push_str(&format!("| 更新时间 | {} |\n", po.update_time.clone().unwrap_or_default()));
+    md.push_str(&format!(
+        "| 更新时间 | {} |\n",
+        po.update_time.clone().unwrap_or_default()
+    ));
     md.push_str(&format!("| 归档状态 | {} |\n\n", archived));
 
     md.push_str("## 绑定服务器\n\n");
@@ -340,10 +376,7 @@ pub async fn ops_chat_stop(
     }
 
     // 5. 兜底 emit RUN_FINISHED（loop_engine 早退路径不派发，前端会卡死）
-    let _ = app.emit(
-        "agui-event",
-        serde_json::json!({ "type": "RUN_FINISHED" }),
-    );
+    let _ = app.emit("agui-event", serde_json::json!({ "type": "RUN_FINISHED" }));
 
     Ok(Res::ok(stopped))
 }
@@ -465,7 +498,10 @@ fn truncate_export(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{}\n…（内容过长已截断）", s.chars().take(max).collect::<String>())
+        format!(
+            "{}\n…（内容过长已截断）",
+            s.chars().take(max).collect::<String>()
+        )
     }
 }
 
@@ -685,7 +721,10 @@ fn render_conversation_markdown(records: &[crab_storage::EventRecordPo]) -> Stri
             "ops_command_finished" => {
                 if let Some(&i) = cmd_by_exec_id.get(payload_str(&p, "executorId")) {
                     let status = payload_str(&p, "status");
-                    cmds[i].status = format!("执行完成（{}）", if status.is_empty() { "未知" } else { status });
+                    cmds[i].status = format!(
+                        "执行完成（{}）",
+                        if status.is_empty() { "未知" } else { status }
+                    );
                     cmds[i].output = truncate_export(payload_str(&p, "output"), 4000);
                 }
             }
@@ -714,10 +753,18 @@ fn render_conversation_markdown(records: &[crab_storage::EventRecordPo]) -> Stri
             Block::Msg(i) => {
                 let m = &msgs[*i];
                 // 跳过既无正文也无思考、无工具调用的空占位消息
-                if m.role == "agent" && m.content.is_empty() && m.reasoning.is_empty() && m.tools.is_empty() {
+                if m.role == "agent"
+                    && m.content.is_empty()
+                    && m.reasoning.is_empty()
+                    && m.tools.is_empty()
+                {
                     continue;
                 }
-                let (icon, label) = if m.role == "user" { ("👤", "用户") } else { ("🤖", "助手") };
+                let (icon, label) = if m.role == "user" {
+                    ("👤", "用户")
+                } else {
+                    ("🤖", "助手")
+                };
                 out.push_str(&format!("### {icon} {label} · {}\n\n", m.ts));
                 if !m.reasoning.is_empty() {
                     out.push_str("<details><summary>思考过程</summary>\n\n");

@@ -7,7 +7,7 @@ use tauri::State;
 
 use chrono::Datelike;
 
-use crate::config::ops_alert_report::TYPE_ALERT;
+use crate::config::ops_alert_report::{TYPE_ALERT, TYPE_DB_ALERT};
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
@@ -54,6 +54,18 @@ async fn server_label(state: &AppState, server_id: &str) -> (String, Option<Stri
     }
 }
 
+/// 根据数据源 ID 反查（名称 / db_type / 库名），§5.3b 数据源告警报告原始告警卡展示用；
+/// 查询失败时名称回退为数据源 ID
+async fn datasource_label(
+    state: &AppState,
+    datasource_id: &str,
+) -> (String, Option<String>, Option<String>) {
+    match state.ops_datasource_mapper.get_by_id(datasource_id).await {
+        Ok(Some(ds)) => (ds.name, Some(ds.db_type), Some(ds.database)),
+        _ => (datasource_id.to_string(), None, None),
+    }
+}
+
 // ─── 命令 ────────────────────────────────────────────────────
 
 /// 查询报表列表（按类型，时间倒序）
@@ -86,7 +98,9 @@ pub async fn ops_report_get(
 
     // 告警分析报告：附上来源告警的原始告警内容（经 ops_alert_report 关联反查），
     // 供前端在分析结果之前展示原始告警。
-    if po.r#type == TYPE_ALERT {
+    // §5.3b：db_alert 报告的 alert.server_id 即 datasource_id，反查数据源名 + db_type/库名。
+    if po.r#type == TYPE_ALERT || po.r#type == TYPE_DB_ALERT {
+        let is_db = po.r#type == TYPE_DB_ALERT;
         let alert_ids = state
             .ops_alert_report_mapper
             .select_alert_ids_by_report(&po.id)
@@ -96,12 +110,20 @@ pub async fn ops_report_get(
             let Some(alert) = state.ops_alert_mapper.get_by_id(&alert_id).await? else {
                 continue;
             };
-            let (server_name, server_ip) = server_label(&state, &alert.server_id).await;
+            let (server_name, server_ip, db_type, database) = if is_db {
+                let (name, db_type, database) = datasource_label(&state, &alert.server_id).await;
+                (name, None, db_type, database)
+            } else {
+                let (name, ip) = server_label(&state, &alert.server_id).await;
+                (name, ip, None, None)
+            };
             alerts.push(serde_json::json!({
                 "id": alert.id,
                 "serverId": alert.server_id,
                 "serverName": server_name,
                 "serverIp": server_ip,
+                "dbType": db_type,
+                "database": database,
                 "level": alert.level,
                 "message": alert.message,
                 "resolved": alert.resolved,
@@ -274,12 +296,14 @@ pub async fn ops_report_export_excel(
     let _ = std::fs::create_dir_all(&export_dir);
     let file_name = format!(
         "report_{}_{}_{}.xlsx",
-        po.r#type, po.period_start, po.id.get(..8).unwrap_or("report")
+        po.r#type,
+        po.period_start,
+        po.id.get(..8).unwrap_or("report")
     );
     let file_path = export_dir.join(&file_name);
-    workbook.save(&file_path).map_err(|e| {
-        AppError::Internal(format!("导出 Excel 失败: {e}"))
-    })?;
+    workbook
+        .save(&file_path)
+        .map_err(|e| AppError::Internal(format!("导出 Excel 失败: {e}")))?;
 
     Ok(Res::ok(file_path.to_string_lossy().to_string()))
 }
@@ -310,7 +334,8 @@ pub async fn ops_report_export_markdown(
 
     // 告警分析报告正文即智能体最终回答，导出原文；并在分析结果前附上原始告警内容
     let mut md = String::new();
-    if po.r#type == TYPE_ALERT {
+    if po.r#type == TYPE_ALERT || po.r#type == TYPE_DB_ALERT {
+        let is_db = po.r#type == TYPE_DB_ALERT;
         let alert_ids = state
             .ops_alert_report_mapper
             .select_alert_ids_by_report(&po.id)
@@ -321,7 +346,6 @@ pub async fn ops_report_export_markdown(
                 let Some(alert) = state.ops_alert_mapper.get_by_id(&alert_id).await? else {
                     continue;
                 };
-                let (server_name, server_ip) = server_label(&state, &alert.server_id).await;
                 let level_label = match alert.level.as_str() {
                     "critical" => "严重",
                     "warning" => "警告",
@@ -333,9 +357,26 @@ pub async fn ops_report_export_markdown(
                 } else {
                     "未恢复"
                 };
-                md.push_str(&format!("- **服务器**：{server_name}\n"));
-                if let Some(ip) = server_ip.as_deref().filter(|s| !s.is_empty()) {
-                    md.push_str(&format!("- **服务器IP**：{ip}\n"));
+                if is_db {
+                    // §5.3b：db_alert 报告的 alert.server_id 即 datasource_id
+                    let (ds_name, db_type, database) =
+                        datasource_label(&state, &alert.server_id).await;
+                    md.push_str(&format!("- **数据源**：{ds_name}\n"));
+                    let db_detail = [db_type, database]
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    if !db_detail.is_empty() {
+                        md.push_str(&format!("- **类型/库名**：{db_detail}\n"));
+                    }
+                } else {
+                    let (server_name, server_ip) = server_label(&state, &alert.server_id).await;
+                    md.push_str(&format!("- **服务器**：{server_name}\n"));
+                    if let Some(ip) = server_ip.as_deref().filter(|s| !s.is_empty()) {
+                        md.push_str(&format!("- **服务器IP**：{ip}\n"));
+                    }
                 }
                 md.push_str(&format!("- **级别**：{level_label}\n"));
                 if let Some(t) = &alert.create_time {

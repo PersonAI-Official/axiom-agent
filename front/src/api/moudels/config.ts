@@ -102,6 +102,9 @@ const config = {
         opsNotifyRouteCritical,
         opsNotifyRouteWarning,
         opsNotifyRouteInfo,
+        opsDbConfirmLevel,
+        opsDbReadOnlyEnabled,
+        opsDbCollectIntervalSec,
         serverUrl,
         workspacePath,
         appVersion,
@@ -109,7 +112,7 @@ const config = {
         soulContent,
         params = {},
         config: _config = {}
-    } = {}) {
+    }: Record<string, any> = {}) {
         return await invokeCommand('update_system_config', {
             config: {
                 baseUrl: agentBaseUrl,
@@ -145,6 +148,9 @@ const config = {
                 opsNotifyRouteCritical,
                 opsNotifyRouteWarning,
                 opsNotifyRouteInfo,
+                opsDbConfirmLevel,
+                opsDbReadOnlyEnabled,
+                opsDbCollectIntervalSec,
                 serverUrl,
                 workspacePath,
                 appVersion,

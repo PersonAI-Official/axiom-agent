@@ -34,22 +34,24 @@ impl OpsScanTaskMapperImpl {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, name, server_scope, rule_ids, interval_secs, daily_time, enabled, \
-     last_run_at, last_status, create_time, update_time";
+const SELECT_COLUMNS: &str =
+    "id, name, server_scope, scope_type, rule_ids, interval_secs, daily_time, \
+     enabled, last_run_at, last_status, create_time, update_time";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsScanTaskPo> {
     Ok(OpsScanTaskPo {
         id: row.get(0)?,
         name: row.get(1)?,
         server_scope: row.get(2)?,
-        rule_ids: row.get(3)?,
-        interval_secs: row.get(4)?,
-        daily_time: row.get(5)?,
-        enabled: row.get(6)?,
-        last_run_at: row.get(7)?,
-        last_status: row.get(8)?,
-        create_time: row.get(9)?,
-        update_time: row.get(10)?,
+        scope_type: row.get(3)?,
+        rule_ids: row.get(4)?,
+        interval_secs: row.get(5)?,
+        daily_time: row.get(6)?,
+        enabled: row.get(7)?,
+        last_run_at: row.get(8)?,
+        last_status: row.get(9)?,
+        create_time: row.get(10)?,
+        update_time: row.get(11)?,
     })
 }
 
@@ -60,14 +62,15 @@ impl OpsScanTaskMapper for OpsScanTaskMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO ops_scan_task (id, name, server_scope, rule_ids, interval_secs, \
+                    "INSERT INTO ops_scan_task (id, name, server_scope, scope_type, rule_ids, interval_secs, \
                      daily_time, enabled, last_run_at, last_status, create_time, update_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))",
                     rusqlite::params![
                         po.id,
                         po.name,
                         po.server_scope,
+                        po.scope_type,
                         po.rule_ids,
                         po.interval_secs,
                         po.daily_time,
@@ -88,12 +91,13 @@ impl OpsScanTaskMapper for OpsScanTaskMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "UPDATE ops_scan_task SET name = ?, server_scope = ?, rule_ids = ?, \
+                    "UPDATE ops_scan_task SET name = ?, server_scope = ?, scope_type = ?, rule_ids = ?, \
                      interval_secs = ?, daily_time = ?, enabled = ?, update_time = CURRENT_TIMESTAMP \
                      WHERE id = ?",
                     rusqlite::params![
                         po.name,
                         po.server_scope,
+                        po.scope_type,
                         po.rule_ids,
                         po.interval_secs,
                         po.daily_time,
@@ -129,7 +133,8 @@ impl OpsScanTaskMapper for OpsScanTaskMapperImpl {
                     "SELECT {SELECT_COLUMNS} FROM ops_scan_task ORDER BY create_time DESC"
                 ))?;
                 let rows = stmt.query_map([], map_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(StorageError::from)
             })
             .await
     }
@@ -142,7 +147,8 @@ impl OpsScanTaskMapper for OpsScanTaskMapperImpl {
                      ORDER BY create_time ASC"
                 ))?;
                 let rows = stmt.query_map([], map_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(StorageError::from)
             })
             .await
     }
@@ -200,6 +206,7 @@ mod tests {
             `id` VARCHAR(60) PRIMARY KEY,
             `name` VARCHAR(200) NOT NULL,
             `server_scope` TEXT NOT NULL DEFAULT 'all',
+            `scope_type` VARCHAR(20) NOT NULL DEFAULT 'server',
             `rule_ids` TEXT NOT NULL DEFAULT '',
             `interval_secs` INTEGER NOT NULL DEFAULT 300,
             `daily_time` VARCHAR(5),
@@ -216,6 +223,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             server_scope: "all".to_string(),
+            scope_type: "server".to_string(),
             rule_ids: String::new(),
             interval_secs: 300,
             daily_time: None,
@@ -242,7 +250,10 @@ mod tests {
     async fn test_insert_get_and_list() {
         let db = test_db().await;
         let mapper = OpsScanTaskMapperImpl::new(db);
-        mapper.insert(&task_po("t1", "每日安全基线", 1)).await.unwrap();
+        mapper
+            .insert(&task_po("t1", "每日安全基线", 1))
+            .await
+            .unwrap();
         mapper.insert(&task_po("t2", "故障扫描", 0)).await.unwrap();
 
         let found = mapper.get_by_id("t1").await.unwrap().unwrap();
@@ -266,6 +277,7 @@ mod tests {
 
         let mut po = task_po("t1", "新名", 0);
         po.server_scope = "srv-1,srv-2".to_string();
+        po.scope_type = "datasource".to_string();
         po.rule_ids = "sec_uid0,sec_ssh_root_login".to_string();
         po.interval_secs = 600;
         po.daily_time = Some("02:00".to_string());
@@ -274,6 +286,7 @@ mod tests {
         let found = mapper.get_by_id("t1").await.unwrap().unwrap();
         assert_eq!(found.name, "新名");
         assert_eq!(found.server_scope, "srv-1,srv-2");
+        assert_eq!(found.scope_type, "datasource");
         assert_eq!(found.rule_ids, "sec_uid0,sec_ssh_root_login");
         assert_eq!(found.interval_secs, 600);
         assert_eq!(found.daily_time.as_deref(), Some("02:00"));

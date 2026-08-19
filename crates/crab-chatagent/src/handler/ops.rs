@@ -2,7 +2,7 @@
 //!
 //! 对应设计文档: `docs/2026-07-29-服务器运维模式实施方案.md` §5.2
 //!
-//! 定义运维模式五个工具分类（server/monitor/exec/file/backup）
+//! 定义运维模式六个工具分类（server/monitor/exec/file/backup/database）
 //! 所需的处理器接口与 DTO/VO，由 src-tauri 侧实现并注入。
 //!
 //! 所有方法为同步签名（仿 [`crate::handler::ScheduleHandler`]），
@@ -569,4 +569,431 @@ pub struct OpsRemoteBackupEntryVo {
     pub first_backup_time: String,
     /// 最近备份时间
     pub last_backup_time: String,
+}
+
+// ─── database（数据库数据源） ────────────────────────────────────
+
+/// 数据库数据源处理器
+///
+/// 对应设计文档 `docs/服务器运维智能体设计文档/13-数据库安全管理设计.md` §10.3。
+/// 提供数据源的查询、连接测试、SQL 执行、表结构/会话/死锁/慢 SQL 排查与指标查询。
+///
+/// 所有方法为同步签名（与 [`OpsServerHandler`] 一致），实现方内部经 block_on
+/// 桥接异步 Mapper 与连接池。
+///
+/// `exec_sql` / `kill_session` / `set_max_connections` 的风险分级、人工确认流、
+/// SQL 审计落库与事件推送全部在 src-tauri 侧实现内部完成，本层只做数据透传；
+/// 所有带 `datasource_id` 的方法由实现方先做会话数据源白名单校验。
+/// 凭证解密只在实现方内部完成，本层不透传凭证明文。
+pub trait OpsDatasourceHandler: Send + Sync {
+    /// 查询数据源列表（凭证脱敏置空）
+    ///
+    /// # 参数
+    /// - `keyword` - 按名称/地址/库名过滤（可选）
+    /// - `tag` - 按标签过滤（可选）
+    fn list_datasources(
+        &self,
+        keyword: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<Vec<OpsDatasourceVo>, String>;
+
+    /// 查询单个数据源详情（含最新指标与最近 SQL 执行记录）
+    ///
+    /// # 返回
+    /// 数据源详情，不存在时返回 `Ok(None)`
+    fn get_datasource(&self, datasource_id: &str) -> Result<Option<OpsDatasourceDetailVo>, String>;
+
+    /// 数据源连接测试，返回连通性与延迟
+    ///
+    /// 复用 [`OpsTestConnectionVo`]（`os_release` 字段实现方可回填数据库版本）。
+    fn test_datasource(&self, datasource_id: &str) -> Result<OpsTestConnectionVo, String>;
+
+    /// 执行 SQL（写/DDL 经风险分级与人工确认，全量审计）
+    ///
+    /// # 参数
+    /// - `database` - 目标库名（可选，缺省用数据源配置的库）
+    /// - `intent` - 操作意图说明，写入审计与确认卡片（可选）
+    fn exec_sql(
+        &self,
+        datasource_id: &str,
+        database: Option<&str>,
+        sql: &str,
+        intent: Option<&str>,
+    ) -> Result<OpsSqlResultVo, String>;
+
+    /// 列出表/视图（Redis 数据源为键空间概览）
+    fn list_tables(&self, datasource_id: &str) -> Result<Vec<OpsTableInfoVo>, String>;
+
+    /// 查看表结构（列定义；Redis 数据源为键类型）
+    fn describe_table(
+        &self,
+        datasource_id: &str,
+        table: &str,
+    ) -> Result<Vec<OpsColumnInfoVo>, String>;
+
+    /// 当前会话/连接列表（含线程、状态、执行中的 SQL）
+    ///
+    /// # 参数
+    /// - `state` - 按状态过滤（可选，如 active / idle / Sleep）
+    fn list_sessions(
+        &self,
+        datasource_id: &str,
+        state: Option<&str>,
+    ) -> Result<Vec<OpsDbSessionVo>, String>;
+
+    /// 查询当前死锁与锁等待
+    fn query_deadlocks(&self, datasource_id: &str) -> Result<Vec<OpsDeadlockInfoVo>, String>;
+
+    /// 慢 SQL 排行
+    ///
+    /// # 参数
+    /// - `top_n` - 返回条数（可选，缺省由实现方按 10 处理）
+    fn query_slow_sql(
+        &self,
+        datasource_id: &str,
+        top_n: Option<i64>,
+    ) -> Result<Vec<OpsSlowSqlVo>, String>;
+
+    /// 终止会话/执行线程（高危，固定经确认流与审计）
+    ///
+    /// # 参数
+    /// - `kill_query` - 仅终止当前查询（可选，缺省终止整个会话）
+    fn kill_session(
+        &self,
+        datasource_id: &str,
+        session_id: &str,
+        kill_query: Option<bool>,
+    ) -> Result<OpsSqlResultVo, String>;
+
+    /// 运行期设置最大连接数（高危，固定经确认流与审计；重启后是否生效由实现方说明）
+    fn set_max_connections(
+        &self,
+        datasource_id: &str,
+        max_connections: i64,
+    ) -> Result<OpsSqlResultVo, String>;
+
+    /// 查询数据源指标采样序列（仿 [`OpsMonitorHandler::query_metrics`]）
+    ///
+    /// # 参数
+    /// - `metric` - 指标列名过滤（可选，缺省返回全量列）
+    /// - `minutes` - 回看时长（分钟），实现方按上限截断
+    fn query_metrics(
+        &self,
+        datasource_id: &str,
+        metric: Option<&str>,
+        minutes: Option<i64>,
+    ) -> Result<Vec<OpsDatasourceMetricSampleVo>, String>;
+}
+
+/// 数据源视图 VO（列表项；凭证字段不下发）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDatasourceVo {
+    /// 数据源 ID
+    pub id: String,
+    /// 数据源名
+    pub name: String,
+    /// 数据库类型：mysql / mariadb / postgresql / sqlite / mssql / redis
+    pub db_type: String,
+    /// 连接地址（sqlite 为文件路径）
+    pub host: String,
+    /// 端口（sqlite 为 0）
+    pub port: u16,
+    /// 库名 / 连接参数（sqlite 为文件路径；redis 为 db 序号 0-15）
+    pub database: String,
+    /// 登录用户
+    pub username: String,
+    /// 认证方式：password / ssl_client_cert / no_auth
+    pub auth_type: String,
+    /// SSL 模式：disabled / prefer / require / verify_ca / verify_full
+    pub ssl_mode: String,
+    /// 标签列表
+    pub tags: Vec<String>,
+    /// 机房/位置
+    pub location: Option<String>,
+    /// 分组 ID
+    pub group_id: Option<String>,
+    /// 环境标签（prod / test / dev 等）
+    pub env: String,
+    /// 实时状态：online / warning / offline
+    pub status: String,
+    /// 最近连通时间
+    pub last_connected_at: Option<String>,
+}
+
+/// 数据源详情 VO（基础信息 + 最新指标 + 最近 SQL 执行记录）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDatasourceDetailVo {
+    /// 资产基础信息
+    #[serde(flatten)]
+    pub datasource: OpsDatasourceVo,
+    /// 最新一条指标采样
+    pub latest_metric: Option<OpsDatasourceMetricSampleVo>,
+    /// 最近 SQL 执行记录（来自 ops_sql_exec_record）
+    pub recent_sql_records: Vec<OpsSqlRecordBriefVo>,
+}
+
+/// SQL 执行记录摘要 VO（数据源详情「最近 SQL 记录」用）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsSqlRecordBriefVo {
+    /// 执行时间
+    pub time: String,
+    /// 目标库名
+    pub database: Option<String>,
+    /// 执行 SQL（截断存储）
+    pub sql_text: String,
+    /// SQL 类型：select / insert / update / delete / ddl / other / redis_command
+    pub sql_type: String,
+    /// 风险等级：safe / low / medium / high / critical
+    pub risk: String,
+    /// 执行结果：success / failed / blocked / cancelled
+    pub status: String,
+    /// 影响行数
+    pub rows_affected: Option<i64>,
+    /// 操作者：agent / agent-auto / agent-cron / user
+    pub operator: Option<String>,
+}
+
+/// SQL 执行结果 VO（execSql / killSession / setMaxConnections 共用）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsSqlResultVo {
+    /// 是否执行成功
+    pub success: bool,
+    /// SQL 类型：select / insert / update / delete / ddl / other / redis_command
+    pub sql_type: String,
+    /// 风险等级：safe / low / medium / high / critical（未评估为 None）
+    pub risk: Option<String>,
+    /// 结果集列名（查询类语句）
+    pub columns: Vec<String>,
+    /// 结果集行数据（与 columns 对齐；写入类语句为空）
+    pub rows: Vec<Vec<Value>>,
+    /// 影响行数（写入/DDL）
+    pub rows_affected: Option<i64>,
+    /// 结果集是否被截断
+    pub truncated: bool,
+    /// 执行耗时（毫秒）
+    pub duration_ms: Option<u64>,
+    /// 附加说明（如 kill/set 生效说明、拒绝原因）
+    pub message: Option<String>,
+    /// 失败原因
+    pub error: Option<String>,
+}
+
+/// 表/视图信息 VO
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTableInfoVo {
+    /// 表名（Redis 数据源为键名）
+    pub name: String,
+    /// 类型：table / view / redis_key
+    pub table_type: String,
+    /// 估算行数
+    pub row_count: Option<i64>,
+    /// 占用大小（MB）
+    pub size_mb: Option<f64>,
+    /// 表注释
+    pub comment: Option<String>,
+}
+
+/// 列定义 VO
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsColumnInfoVo {
+    /// 列名（Redis 数据源为键名）
+    pub name: String,
+    /// 数据类型（Redis 数据源为 TYPE 结果）
+    pub data_type: String,
+    /// 是否可空
+    pub nullable: bool,
+    /// 是否主键
+    pub primary_key: bool,
+    /// 默认值
+    pub default_value: Option<String>,
+    /// 列注释
+    pub comment: Option<String>,
+}
+
+/// 数据库会话 VO
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDbSessionVo {
+    /// 会话/线程 ID（MySQL processlist ID / PG pid / Redis client id）
+    pub session_id: String,
+    /// 登录用户
+    pub user: Option<String>,
+    /// 客户端地址
+    pub host: Option<String>,
+    /// 当前库
+    pub database: Option<String>,
+    /// 命令类型（MySQL COMMAND 列）
+    pub command: Option<String>,
+    /// 会话状态（active / idle / Sleep 等）
+    pub state: Option<String>,
+    /// 当前状态持续秒数
+    pub duration_sec: Option<i64>,
+    /// 正在执行的 SQL（截断）
+    pub current_sql: Option<String>,
+    /// 等待事件（PG wait_event 等）
+    pub wait_event: Option<String>,
+}
+
+/// 死锁/锁等待信息 VO
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDeadlockInfoVo {
+    /// 等待方会话 ID
+    pub session_id: String,
+    /// 会话状态（如 LOCK WAIT）
+    pub state: Option<String>,
+    /// 阻塞方会话 ID
+    pub blocking_session_id: Option<String>,
+    /// 登录用户
+    pub user: Option<String>,
+    /// 当前库
+    pub database: Option<String>,
+    /// 已等待秒数
+    pub wait_sec: Option<i64>,
+    /// 等待中的 SQL（截断）
+    pub current_sql: Option<String>,
+    /// 死锁详情原文（如 SHOW ENGINE INNODB STATUS 的 LATEST DETECTED DEADLOCK 段）
+    pub detail: Option<String>,
+}
+
+/// 慢 SQL 条目 VO
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsSlowSqlVo {
+    /// SQL 文本/摘要（截断）
+    pub sql_text: String,
+    /// 所属库
+    pub database: Option<String>,
+    /// 执行次数
+    pub exec_count: Option<i64>,
+    /// 累计耗时（毫秒）
+    pub total_time_ms: Option<f64>,
+    /// 平均耗时（毫秒）
+    pub avg_time_ms: Option<f64>,
+    /// 最大单次耗时（毫秒）
+    pub max_time_ms: Option<f64>,
+    /// 累计扫描行数
+    pub rows_examined: Option<i64>,
+    /// 累计返回行数
+    pub rows_sent: Option<i64>,
+    /// 最近执行时间
+    pub last_seen: Option<String>,
+}
+
+/// 数据源指标采样 VO
+///
+/// 列与 `ops_datasource_metric` 表对齐（七大类指标）；不存在语义的列为 0，
+/// 复制类无主从时为 -1。注意与服务器指标的 [`OpsMetricSampleVo`] 是不同结构。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDatasourceMetricSampleVo {
+    /// 数据源 ID
+    pub datasource_id: String,
+    /// 采样时间
+    pub timestamp: String,
+    /// 是否连通（探测失败时其余字段为 0）
+    pub connected: bool,
+    /// 探测延迟（毫秒）
+    pub latency_ms: Option<f64>,
+    // ① 连接与会话
+    /// 当前连接数
+    pub active_conns: Option<f64>,
+    /// 连接上限
+    pub max_conns: Option<f64>,
+    /// 连接使用率（%）
+    pub conn_used_pct: Option<f64>,
+    /// 历史最大使用连接数
+    pub max_used_conns: Option<f64>,
+    /// 活跃会话/正在执行数
+    pub threads_running: Option<f64>,
+    /// 总会话数
+    pub threads_connected: Option<f64>,
+    /// 累计创建线程数（差值）
+    pub threads_created: Option<f64>,
+    /// 空闲/Sleep 会话数
+    pub sleep_conns: Option<f64>,
+    /// 连接拒绝/中止数（差值）
+    pub aborted_conns: Option<f64>,
+    /// 长查询会话数
+    pub long_running_queries: Option<f64>,
+    /// 长事务会话数
+    pub long_running_txs: Option<f64>,
+    // ② 吞吐量与性能
+    /// 每秒查询数
+    pub qps: Option<f64>,
+    /// 每秒 SELECT
+    pub qps_select: Option<f64>,
+    /// 每秒 INSERT
+    pub qps_insert: Option<f64>,
+    /// 每秒 UPDATE
+    pub qps_update: Option<f64>,
+    /// 每秒 DELETE
+    pub qps_delete: Option<f64>,
+    /// 每秒 COMMIT
+    pub qps_commit: Option<f64>,
+    /// 每秒事务数
+    pub tps: Option<f64>,
+    /// 窗口内慢查询数
+    pub slow_queries: Option<f64>,
+    /// 慢查询率（%）
+    pub slow_query_rate: Option<f64>,
+    /// 全表扫描次数（差值）
+    pub select_scan: Option<f64>,
+    /// 全连接扫描次数（差值）
+    pub full_join_scan: Option<f64>,
+    /// 临时表落盘数（差值）
+    pub tmp_disk_tables: Option<f64>,
+    /// 排序合并次数（差值）
+    pub sort_merge_passes: Option<f64>,
+    // ③ 锁与并发
+    /// 行锁等待次数（差值）
+    pub row_lock_waits: Option<f64>,
+    /// 平均行锁等待（µs）
+    pub row_lock_wait_us: Option<f64>,
+    /// 表锁等待次数（差值）
+    pub table_lock_waits: Option<f64>,
+    /// 窗口内死锁数（差值）
+    pub deadlocks: Option<f64>,
+    /// 当前阻塞会话数
+    pub blocking_sessions: Option<f64>,
+    // ④ 缓存效率
+    /// 缓冲池命中率（%）
+    pub buffer_pool_hit_ratio: Option<f64>,
+    /// 缓冲池使用率（%）
+    pub buffer_pool_used_pct: Option<f64>,
+    /// 脏页比例（%）
+    pub dirty_page_pct: Option<f64>,
+    // ⑤ 复制状态（无主从时为 -1）
+    /// 复制 IO 线程：1 运行 / 0 停止 / -1 无复制
+    pub repl_io_running: Option<f64>,
+    /// 复制 SQL 线程：1 运行 / 0 停止 / -1 无复制
+    pub repl_sql_running: Option<f64>,
+    /// 主从延迟秒（-1 无复制）
+    pub repl_lag_sec: Option<f64>,
+    /// relay log 待应用字节
+    pub relay_log_pending: Option<f64>,
+    // ⑥ 空间与容量
+    /// 数据大小（MB）
+    pub data_size_mb: Option<f64>,
+    /// 索引大小（MB）
+    pub index_size_mb: Option<f64>,
+    /// 碎片/可回收空间（MB）
+    pub data_free_mb: Option<f64>,
+    /// binlog/redo/WAL 估算占用（MB）
+    pub log_size_mb: Option<f64>,
+    // ⑦ 错误与异常
+    /// 连接错误计数（差值）
+    pub connection_errors: Option<f64>,
+    /// 事务回滚率（%）
+    pub rollback_rate: Option<f64>,
+    /// 已打开表数
+    pub open_tables: Option<f64>,
+    /// 长尾指标 JSON（各库表大小 Top、阻塞明细、Redis 专属等）
+    pub extra_json: Option<String>,
 }

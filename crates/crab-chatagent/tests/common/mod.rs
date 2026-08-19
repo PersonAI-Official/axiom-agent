@@ -17,15 +17,27 @@ impl ToolLocalExecHandler for MockToolLocalExecHandler {
     fn run_command(&self, _command: &str, _working_dir: Option<&str>) -> String {
         "mock output".to_string()
     }
-    fn stop_current_command(&self, _execution_id: &str) -> bool { true }
-    fn get_current_console_output(&self, _execution_id: &str) -> String { "mock console output".to_string() }
+    fn stop_current_command(&self, _execution_id: &str) -> bool {
+        true
+    }
+    fn get_current_console_output(&self, _execution_id: &str) -> String {
+        "mock console output".to_string()
+    }
     fn read_file_range(&self, _path: &str, _start: usize, _end: usize) -> String {
         "mock file content".to_string()
     }
-    fn set_file_content(&self, _path: &str, _content: &str) -> Result<(), String> { Ok(()) }
-    fn replace_file_content(&self, _path: &str, _old_text: &str, _new_text: &str) -> bool { true }
-    fn move_file(&self, _source: &str, _target: &str) -> Result<(), String> { Ok(()) }
-    fn copy_file(&self, _source: &str, _target: &str) -> Result<(), String> { Ok(()) }
+    fn set_file_content(&self, _path: &str, _content: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn replace_file_content(&self, _path: &str, _old_text: &str, _new_text: &str) -> bool {
+        true
+    }
+    fn move_file(&self, _source: &str, _target: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn copy_file(&self, _source: &str, _target: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn get_file_stat(&self, path: &str) -> Result<FileStatInfo, String> {
         Ok(FileStatInfo {
             path: path.to_string(),
@@ -90,13 +102,21 @@ impl ToolLocalExecHandler for MockRunCommandCaptureHandler {
         *self.captured_working_dir.lock().unwrap() = working_dir.map(|s| s.to_string());
         "mock output".to_string()
     }
-    fn stop_current_command(&self, _execution_id: &str) -> bool { true }
-    fn get_current_console_output(&self, _execution_id: &str) -> String { "mock console output".to_string() }
+    fn stop_current_command(&self, _execution_id: &str) -> bool {
+        true
+    }
+    fn get_current_console_output(&self, _execution_id: &str) -> String {
+        "mock console output".to_string()
+    }
     fn read_file_range(&self, _path: &str, _start: usize, _end: usize) -> String {
         "mock file content".to_string()
     }
-    fn set_file_content(&self, _path: &str, _content: &str) -> Result<(), String> { Ok(()) }
-    fn replace_file_content(&self, _path: &str, _old_text: &str, _new_text: &str) -> bool { true }
+    fn set_file_content(&self, _path: &str, _content: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn replace_file_content(&self, _path: &str, _old_text: &str, _new_text: &str) -> bool {
+        true
+    }
     fn grep(&self, _pattern: &str, _path: &str, _options: Option<GrepOptions>) -> Vec<GrepResult> {
         vec![]
     }
@@ -122,7 +142,9 @@ impl ToolLocalExecHandler for MockRunCommandCaptureHandler {
 pub struct MockTodoHandler;
 
 impl TodoHandler for MockTodoHandler {
-    fn add(&self, _request: todo::TodoItemSaveDto) -> String { "mock-todo-id".to_string() }
+    fn add(&self, _request: todo::TodoItemSaveDto) -> String {
+        "mock-todo-id".to_string()
+    }
     fn get_by_id(&self, id: &str) -> Option<todo::TodoItemVo> {
         if id == "not-found" {
             return None;
@@ -148,8 +170,12 @@ impl TodoHandler for MockTodoHandler {
             update_time: Utc::now(),
         }]
     }
-    fn update(&self, _id: &str, _request: todo::TodoItemSaveDto) -> bool { true }
-    fn delete(&self, _id: &str) -> bool { true }
+    fn update(&self, _id: &str, _request: todo::TodoItemSaveDto) -> bool {
+        true
+    }
+    fn delete(&self, _id: &str) -> bool {
+        true
+    }
 }
 
 // ─── MockScheduleHandler ──────────────────────────────────────
@@ -157,7 +183,9 @@ impl TodoHandler for MockTodoHandler {
 pub struct MockScheduleHandler;
 
 impl ScheduleHandler for MockScheduleHandler {
-    fn add(&self, _request: schedule::ScheduleTaskSaveDto) -> String { "mock-schedule-id".to_string() }
+    fn add(&self, _request: schedule::ScheduleTaskSaveDto) -> String {
+        "mock-schedule-id".to_string()
+    }
     fn get_by_id(&self, id: &str) -> Option<schedule::ScheduleTaskVo> {
         if id == "not-found" {
             return None;
@@ -181,8 +209,12 @@ impl ScheduleHandler for MockScheduleHandler {
             update_time: Utc::now(),
         }]
     }
-    fn update(&self, _id: &str, _request: schedule::ScheduleTaskSaveDto) -> bool { true }
-    fn delete(&self, _id: &str) -> bool { true }
+    fn update(&self, _id: &str, _request: schedule::ScheduleTaskSaveDto) -> bool {
+        true
+    }
+    fn delete(&self, _id: &str) -> bool {
+        true
+    }
 }
 
 // ─── MockMemoryGraphHandler ───────────────────────────────────
@@ -190,9 +222,15 @@ impl ScheduleHandler for MockScheduleHandler {
 pub struct MockMemoryGraphHandler;
 
 impl MemoryGraphHandler for MockMemoryGraphHandler {
-    fn add_node(&self, _node: memory::GraphNodeSaveDto) -> String { "mock-node-id".to_string() }
-    fn update_node(&self, _id: &str, _dto: memory::GraphNodeUpdateDto) -> bool { true }
-    fn delete_node(&self, _id: &str) -> bool { true }
+    fn add_node(&self, _node: memory::GraphNodeSaveDto) -> String {
+        "mock-node-id".to_string()
+    }
+    fn update_node(&self, _id: &str, _dto: memory::GraphNodeUpdateDto) -> bool {
+        true
+    }
+    fn delete_node(&self, _id: &str) -> bool {
+        true
+    }
     fn get_node_by_id(&self, id: &str) -> Option<memory::GraphNodeVo> {
         if id == "not-found" {
             return None;
@@ -226,9 +264,17 @@ impl MemoryGraphHandler for MockMemoryGraphHandler {
             valid_to: None,
         }]
     }
-    fn add_edge(&self, _edge: memory::GraphEdgeSaveDto) -> String { "mock-edge-id".to_string() }
-    fn delete_edge(&self, _id: &str) -> bool { true }
-    fn supersede_node(&self, _old_id: &str, _node: memory::GraphNodeSaveDto) -> Result<String, String> {
+    fn add_edge(&self, _edge: memory::GraphEdgeSaveDto) -> String {
+        "mock-edge-id".to_string()
+    }
+    fn delete_edge(&self, _id: &str) -> bool {
+        true
+    }
+    fn supersede_node(
+        &self,
+        _old_id: &str,
+        _node: memory::GraphNodeSaveDto,
+    ) -> Result<String, String> {
         Ok("mock-supersede-id".to_string())
     }
     fn get_node_edges(&self, node_id: &str) -> Vec<memory::GraphEdgeVo> {
@@ -268,9 +314,15 @@ impl MemoryGraphHandler for MockMemoryGraphHandler {
 pub struct MockMemoryOriHandler;
 
 impl MemoryOriHandler for MockMemoryOriHandler {
-    fn add(&self, _request: memory::OriChatRecordSaveDto) -> String { "mock-ori-id".to_string() }
-    fn add_batch(&self, _requests: Vec<memory::OriChatRecordSaveDto>) -> bool { true }
-    fn get_by_id(&self, _id: &str) -> Option<memory::OriChatRecordVo> { None }
+    fn add(&self, _request: memory::OriChatRecordSaveDto) -> String {
+        "mock-ori-id".to_string()
+    }
+    fn add_batch(&self, _requests: Vec<memory::OriChatRecordSaveDto>) -> bool {
+        true
+    }
+    fn get_by_id(&self, _id: &str) -> Option<memory::OriChatRecordVo> {
+        None
+    }
     fn get_by_ids(&self, ids: &[String]) -> Vec<memory::OriChatRecordVo> {
         ids.iter()
             .enumerate()
@@ -292,15 +344,23 @@ impl MemoryOriHandler for MockMemoryOriHandler {
             })
             .collect()
     }
-    fn get_by_conversation_id(&self, _agent_type: &str, _conversation_id: &str) -> Vec<memory::OriChatRecordVo> {
+    fn get_by_conversation_id(
+        &self,
+        _agent_type: &str,
+        _conversation_id: &str,
+    ) -> Vec<memory::OriChatRecordVo> {
         Vec::new()
     }
     fn get_not_summary_records(&self, _agent_type: &str) -> Vec<memory::OriChatRecordVo> {
         Vec::new()
     }
     fn update_summary_status(&self, _ids: &[String]) {}
-    fn add_event(&self, _request: memory::EventRecordSaveDto) -> String { "mock-event-id".to_string() }
-    fn add_events(&self, _requests: Vec<memory::EventRecordSaveDto>) -> bool { true }
+    fn add_event(&self, _request: memory::EventRecordSaveDto) -> String {
+        "mock-event-id".to_string()
+    }
+    fn add_events(&self, _requests: Vec<memory::EventRecordSaveDto>) -> bool {
+        true
+    }
 }
 
 // ─── MockSkillHandler ─────────────────────────────────────────
@@ -308,7 +368,9 @@ impl MemoryOriHandler for MockMemoryOriHandler {
 pub struct MockSkillHandler;
 
 impl SkillHandler for MockSkillHandler {
-    fn add(&self, _request: skill::SkillSaveDto) -> String { "mock-skill-id".to_string() }
+    fn add(&self, _request: skill::SkillSaveDto) -> String {
+        "mock-skill-id".to_string()
+    }
     fn get_by_id(&self, id: &str) -> Option<skill::SkillDetailVo> {
         if id == "not-found" {
             return None;
@@ -341,16 +403,30 @@ impl SkillHandler for MockSkillHandler {
             score: 0.9,
         }]
     }
-    fn count(&self) -> usize { 1 }
-    fn update_basic_info(&self, _id: &str, _request: skill::SkillSaveDto) -> bool { true }
-    fn update_content(&self, _id: &str, _content: &str) -> bool { true }
-    fn update_resource(&self, _id: &str, _resource_id: &str, _content: &str) -> bool { true }
-    fn delete_resource(&self, _id: &str, _resource_id: &str) -> bool { true }
-    fn delete(&self, _id: &str) -> bool { true }
+    fn count(&self) -> usize {
+        1
+    }
+    fn update_basic_info(&self, _id: &str, _request: skill::SkillSaveDto) -> bool {
+        true
+    }
+    fn update_content(&self, _id: &str, _content: &str) -> bool {
+        true
+    }
+    fn update_resource(&self, _id: &str, _resource_id: &str, _content: &str) -> bool {
+        true
+    }
+    fn delete_resource(&self, _id: &str, _resource_id: &str) -> bool {
+        true
+    }
+    fn delete(&self, _id: &str) -> bool {
+        true
+    }
     fn get_resource(&self, _skill_id: &str, _resource_id: &str) -> Option<String> {
         Some("mock resource content".to_string())
     }
-    fn load_skill_to_files(&self, _skill_id: &str, _target_dir: &str) -> bool { true }
+    fn load_skill_to_files(&self, _skill_id: &str, _target_dir: &str) -> bool {
+        true
+    }
     fn query_remote_skills(&self, _keyword: &str) -> Vec<skill::RemoteSkillVo> {
         vec![skill::RemoteSkillVo {
             id: "remote-1".to_string(),
@@ -366,7 +442,9 @@ impl SkillHandler for MockSkillHandler {
             score: 0.0,
         }]
     }
-    fn install_remote_skill(&self, _skill_id: &str) -> String { "installed successfully".to_string() }
+    fn install_remote_skill(&self, _skill_id: &str) -> String {
+        "installed successfully".to_string()
+    }
 }
 
 // ─── MockMultiChannelHandler ──────────────────────────────────
@@ -374,7 +452,9 @@ impl SkillHandler for MockSkillHandler {
 pub struct MockMultiChannelHandler;
 
 impl MultiChannelHandler for MockMultiChannelHandler {
-    fn send_message(&self, _channel_name: &str, _message: &str) -> bool { true }
+    fn send_message(&self, _channel_name: &str, _message: &str) -> bool {
+        true
+    }
 }
 
 // ─── MockHttpExecHandler ──────────────────────────────────────
@@ -452,9 +532,15 @@ impl SubAgentHandler for MockSubAgentHandler {
             system_prompt: None,
         })
     }
-    fn list_configured_children(&self, _source_agent_id: &str) -> Vec<String> { Vec::new() }
-    fn add_virtual_sub_agent(&self, _info: SubAgentInfo) -> String { "mock-virtual-id".to_string() }
-    fn delete_virtual_sub_agent(&self, _id: &str) -> bool { true }
+    fn list_configured_children(&self, _source_agent_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn add_virtual_sub_agent(&self, _info: SubAgentInfo) -> String {
+        "mock-virtual-id".to_string()
+    }
+    fn delete_virtual_sub_agent(&self, _id: &str) -> bool {
+        true
+    }
     fn tool_permission_map(
         &self,
         _sub_agent_id: &str,
@@ -482,8 +568,12 @@ impl SubAgentChatHandler for MockSubAgentChatHandler {
 pub struct MockAgentConfigHandler;
 
 impl AgentConfigHandler for MockAgentConfigHandler {
-    fn get_soul_content(&self) -> String { "mock soul content".to_string() }
-    fn update_soul_content(&self, _content: &str) -> bool { true }
+    fn get_soul_content(&self) -> String {
+        "mock soul content".to_string()
+    }
+    fn update_soul_content(&self, _content: &str) -> bool {
+        true
+    }
     fn get_agent_info(&self) -> AgentInfoVo {
         AgentInfoVo {
             agent_id: "agent-1".to_string(),
@@ -493,7 +583,9 @@ impl AgentConfigHandler for MockAgentConfigHandler {
             system_prompt: None,
         }
     }
-    fn update_agent_info(&self, _name: Option<&str>, _description: Option<&str>) -> bool { true }
+    fn update_agent_info(&self, _name: Option<&str>, _description: Option<&str>) -> bool {
+        true
+    }
 }
 
 // ─── MockEmbeddingProvider ────────────────────────────────────
@@ -649,6 +741,7 @@ pub fn build_mock_context() -> ToolBuildContext {
         ops_exec_handler: None,
         ops_file_handler: None,
         ops_backup_handler: None,
+        ops_datasource_handler: None,
         permission_map: HashMap::new(),
         tool_permissions: HashMap::new(),
         cron_inspection: false,

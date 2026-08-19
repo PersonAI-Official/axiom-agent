@@ -23,6 +23,10 @@
 //!   / 动态库驻留 / 隐藏命名可执行文件 / 持久化点位新增与下载执行 / /etc 新增可执行 / memfd 内存马 / 临时目录外连
 //!   / 全盘 SUID 新增 / 全盘特征 / ELF 加壳）
 //!
+//! 另含 **数据库安全巡检**规则（§8，`db_sec_*` / `db_redis_*` 前缀、`probe = RuleProbe::Sql`、
+//! category 仍归 security）：command 字段为检查项描述，实际只读查询按 (rule_id, db_type)
+//! 由 `db_scan_queries` 提供，经数据源连接执行（不经 SSH）。
+//!
 //! 命中约定：规则命令输出**为空或 "0" 视为通过**，否则输出作为 evidence 整条生成 finding。
 //!
 //! `heavy = true` 为重规则（全盘遍历等高开销探测），默认禁用；
@@ -40,6 +44,25 @@ use serde::Serialize;
 /// 规则启停覆盖的 system_config 键
 pub const RULE_STATES_KEY: &str = "opsScanRuleStates";
 
+/// 规则探测通道（§8.1 改造点 1）
+///
+/// - `Shell`（默认）：存量服务器规则，`command` 为经 SSH 在目标服务器执行的只读 Shell 命令；
+/// - `Sql`：数据库安全巡检规则（`db_sec_*` / `db_redis_*`），经数据源连接执行只读查询。
+///   此时 `command` 字段退化为「检查项描述」（不存 SQL），实际查询按 (rule_id, db_type)
+///   由 `db_scan_queries` 提供
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleProbe {
+    Shell,
+    Sql,
+}
+
+impl Default for RuleProbe {
+    fn default() -> Self {
+        RuleProbe::Shell
+    }
+}
+
 /// 扫描规则（内置静态表，id 仅含小写字母/数字/下划线，供 `@@RULE_<id>@@` 分段标记）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,10 +75,14 @@ pub struct ScanRule {
     pub title: &'static str,
     /// 隐患说明（写入 finding.detail）
     pub desc: &'static str,
-    /// 只读探测命令；输出为空或 "0" 视为通过，否则输出即证据
+    /// probe=Shell：只读探测命令，输出为空或 "0" 视为通过，否则输出即证据；
+    /// probe=Sql：检查项描述（实际查询见 `db_scan_queries`）
     pub command: &'static str,
     /// 重规则（高开销探测），无用户覆盖时默认禁用
     pub heavy: bool,
+    /// 探测通道；`serde(default)` 兜底为 Shell，存量规则与持久化数据无需任何变更
+    #[serde(default)]
+    pub probe: RuleProbe,
 }
 
 /// 内置规则库
@@ -118,7 +145,8 @@ pub const VIRUS_FILE_PATTERN_KEY: &str = "opsVirusFilePattern";
 pub const DEFAULT_VIRUS_PROC_FP: &str =
     "masscan|pnscan|zmap|zgrab|hydra|medusa|ncrack|kthreaddi|sysupdate|sysguard|gates\\.lod|moni\\.lod";
 /// 内置默认恶意内核模块指纹（已知 rootkit 模块名）
-pub const DEFAULT_VIRUS_LKM_FP: &str = "diamorphine|suterusu|reptile|adore|knark|enyelkm|mod_rootme";
+pub const DEFAULT_VIRUS_LKM_FP: &str =
+    "diamorphine|suterusu|reptile|adore|knark|enyelkm|mod_rootme";
 /// 内置默认恶意文件命名特征（作用于 find 输出的全路径；含挖矿落盘文件名，
 /// 覆盖默认禁用的 heavy_virus_fingerprint_scan 重规则，误报需人工确认）
 pub const DEFAULT_VIRUS_FILE_PATTERN: &str =
@@ -171,7 +199,7 @@ impl VirusFingerprints {
     }
 }
 
-static BUILTIN_RULES: [ScanRule; 150] = [
+static BUILTIN_RULES: [ScanRule; 157] = [
     // ─── security ────────────────────────────────────────────
     ScanRule {
         id: "sec_empty_password",
@@ -181,6 +209,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/shadow 中存在密码字段为空的账户，可被无密码直接登录。",
         command: "awk -F: '$2==\"\" {print $1}' /etc/shadow 2>/dev/null | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_uid0",
@@ -190,6 +219,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "UID 0 账户拥有 root 同等权限，通常意味着后门账户。",
         command: "awk -F: '$3==0 && $1!=\"root\" {print $1}' /etc/passwd 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ssh_root_login",
@@ -199,6 +229,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "sshd_config 中 PermitRootLogin yes，建议改为 no 并使用普通账户提权。",
         command: "grep -Ei '^[[:space:]]*PermitRootLogin[[:space:]]+yes' /etc/ssh/sshd_config 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ssh_password_auth",
@@ -208,6 +239,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "sshd_config 中 PasswordAuthentication yes，存在口令暴破风险，建议仅密钥登录。",
         command: "grep -Ei '^[[:space:]]*PasswordAuthentication[[:space:]]+yes' /etc/ssh/sshd_config 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_world_writable_keyfile",
@@ -217,6 +249,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/passwd、/etc/shadow、/etc/sudoers 存在其他用户可写权限，可被提权篡改。",
         command: "find /etc/passwd /etc/shadow /etc/sudoers -perm -o+w 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_telnet_listen",
@@ -226,6 +259,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "23 端口处于监听状态，Telnet 明文传输口令，建议停用并改用 SSH。",
         command: "ss -tln 2>/dev/null | awk '$4 ~ /:23$/ {print}' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_failed_logins",
@@ -235,6 +269,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "lastb / secure / auth.log 中记录近期失败登录，可能存在口令暴破尝试。",
         command: "{ lastb -n 20 2>/dev/null | grep -v 'begins'; grep 'Failed password' /var/log/secure 2>/dev/null | tail -10; grep 'Failed password' /var/log/auth.log 2>/dev/null | tail -10; } | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_sudo_nopasswd",
@@ -244,6 +279,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "sudoers 或 sudoers.d 中配置了 NOPASSWD，对应账户可免密提权，易被利用横向移动。",
         command: "grep -rE 'NOPASSWD' /etc/sudoers /etc/sudoers.d/ 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ssh_empty_password",
@@ -253,6 +289,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "sshd_config 中 PermitEmptyPasswords yes，空密码账户可直接通过 SSH 登录。",
         command: "grep -Ei '^[[:space:]]*PermitEmptyPasswords[[:space:]]+yes' /etc/ssh/sshd_config 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_exposed_ports",
@@ -262,6 +299,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "Redis/MySQL/MongoDB/ES/Memcached 绑定在 0.0.0.0 或 :: 上，数据服务直接暴露公网。",
         command: "ss -tln 2>/dev/null | grep -E '(0\\.0\\.0\\.0|\\*|\\[::\\]):(6379|3306|27017|9200|11211)' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_docker_api",
@@ -271,6 +309,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "Docker daemon 的 2375 端口明文监听，任何可访问者均可直接控制容器等同 root。",
         command: "ss -tln 2>/dev/null | grep ':2375' | head -5",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ld_preload",
@@ -280,6 +319,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "ld.so.preload 存在有效条目，动态链接预加载是常见 rootkit 注入点，需人工确认来源。",
         command: "grep -v '^[[:space:]]*#' /etc/ld.so.preload 2>/dev/null | grep . | head -5",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_selinux_off",
@@ -289,6 +329,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "SELinux 为 Permissive 或 Disabled，失去强制访问控制保护（未安装 SELinux 时输出为空，视为通过）。",
         command: "getenforce 2>/dev/null | grep -viE '^enforcing'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_password_no_expire",
@@ -298,6 +339,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/shadow 中可登录账户未设置密码有效期或超过 90 天，长期不换密码增加泄露风险。",
         command: "awk -F: '$2!~/^[!*]/ && ($5==\"\" || $5+0>90) {print $1}' /etc/shadow 2>/dev/null | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_crontab_suspicious",
@@ -307,6 +349,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "crontab / cron.d / spool 中出现 curl|wget 拉取、base64 -d 解码或 |sh 管道执行，常见于挖矿、后门的持久化下发，需人工确认来源。",
         command: "grep -rE 'curl|wget|base64[[:space:]]+(-d|--decode)|\\|[[:space:]]*(ba)?sh([[:space:]]|$)' /etc/crontab /etc/cron.d/ /var/spool/cron/ 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_tmp_suid",
@@ -316,6 +359,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/tmp、/var/tmp、/dev/shm 下出现 SUID 可执行文件，典型提权后门落点。",
         command: "find /tmp /var/tmp /dev/shm -xdev -type f -perm -4000 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_devshm_exec",
@@ -325,6 +369,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/dev/shm 为内存文件系统，正常服务不应在其中放置可执行文件，常见于挖矿/后门驻留。",
         command: "find /dev/shm -type f -executable 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_authorized_keys_changed",
@@ -334,6 +379,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "SSH 公钥文件近期被写入，可能是正常运维，也可能是攻击者植入后门公钥，需核对变更记录。",
         command: "find /root /home -name authorized_keys -mtime -7 2>/dev/null | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_miner_pool_conn",
@@ -343,6 +389,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "对外已建立连接到常见矿池端口（3333/5555/7777/14444），高度疑似挖矿行为。",
         command: "ss -tnp state established 2>/dev/null | grep -E ':(3333|5555|7777|14444)([[:space:]]|$)' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_promisc_nic",
@@ -352,6 +399,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "存在 PROMISC 状态的网卡，可能是抓包排障，也可能是嗅探窃取口令的恶意程序。",
         command: "ip -o link 2>/dev/null | grep -i promisc | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_rhosts_backdoor",
@@ -361,6 +409,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/hosts.equiv、用户 .rhosts 或 .netrc 存在，可绕过口令直接信任登录或明文存储凭证，现代系统不应使用。",
         command: "{ ls /etc/hosts.equiv 2>/dev/null; find /root /home -maxdepth 2 -name '.rhosts' 2>/dev/null; find /root /home -maxdepth 2 -name '.netrc' 2>/dev/null; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_firewall_off",
@@ -370,6 +419,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "firewalld、ufw、iptables 均无有效防护，主机端口直接暴露在网络边界。",
         command: "fw=none; command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q '^running' && fw=ok; command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active' && fw=ok; iptables -L INPUT -n 2>/dev/null | awk 'NR>2' | grep -q . && fw=ok; [ \"$fw\" = none ] && echo 'firewalld/ufw 未运行且 iptables INPUT 链无规则'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_all_ports_open",
@@ -379,6 +429,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "iptables INPUT 链 policy ACCEPT 且无任何规则，且 nftables 规则集为空，所有端口对外放行。",
         command: "iptables -L INPUT -n 2>/dev/null | awk 'NR==1 {p=($0 ~ /policy ACCEPT/)} NR>2 {r=1} END {exit !(p && !r)}' && { command -v nft >/dev/null 2>&1 && nft list ruleset 2>/dev/null | grep -q . || echo 'iptables INPUT policy ACCEPT 且无规则，nftables 为空，端口全开放'; }",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_config_plaintext_password",
@@ -388,6 +439,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc 下配置文件中检出 password/passwd/pwd 赋值，可能为明文口令，泄露后可直接登录对应服务；命中需人工甄别是否为占位符或注释。",
         command: "grep -rIEi '(password|passwd|pwd)[[:space:]]*[:=][[:space:]]*[^[:space:]#]' /etc --include='*.conf' --include='*.ini' --include='*.cfg' --include='*.yml' --include='*.yaml' --include='*.properties' --include='*.env' 2>/dev/null | grep -vE ':[[:space:]]*#' | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_pw_min_len",
@@ -397,6 +449,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "login.defs 的 PASS_MIN_LEN 与 pam_pwquality 的 minlen 均未配置 ≥8，短口令易被暴破。",
         command: "{ awk '$1==\"PASS_MIN_LEN\" {v=$2+0} END {exit !(v>=8)}' /etc/login.defs 2>/dev/null || grep -rqE 'pam_pwquality\\.so.*minlen=([89]|[1-9][0-9])([^0-9]|$)' /etc/pam.d/ 2>/dev/null; } || echo '未配置密码最小长度≥8（login.defs PASS_MIN_LEN 或 pam_pwquality minlen）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_pw_complexity",
@@ -406,6 +459,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "PAM 未加载 pam_pwquality/pam_cracklib，无法强制口令包含大小写、数字、特殊字符。",
         command: "grep -rqE 'pam_pwquality\\.so|pam_cracklib\\.so' /etc/pam.d/ 2>/dev/null || echo 'PAM 未启用密码复杂度模块 pam_pwquality/pam_cracklib'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_weak_hash",
@@ -415,6 +469,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/shadow 中存在 MD5($1$) 或 DES（13 位无前缀）哈希的口令，可被快速离线破解，建议迁移至 yescrypt/sha512。",
         command: "awk -F: '$2 ~ /^\\$1\\$/ || ($2 !~ /^[!*\\$]/ && length($2)==13) {print $1}' /etc/shadow 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_no_lockout",
@@ -424,6 +479,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "PAM 未配置 pam_faillock/pam_tally2，口令暴破无锁定保护，建议 deny=5 unlock_time=600。",
         command: "grep -rqE 'pam_faillock\\.so|pam_tally2?\\.so' /etc/pam.d/ 2>/dev/null || echo 'PAM 未配置登录失败锁定（pam_faillock/pam_tally2，建议 deny=5 unlock_time=600）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_keyfile_perms",
@@ -433,6 +489,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/shadow、/etc/gshadow 其他用户有任何权限（哈希可读即可离线暴破），或 shadow/gshadow/sudoers 组可写。",
         command: "{ find /etc/shadow /etc/gshadow -perm /007 2>/dev/null; find /etc/shadow /etc/gshadow /etc/sudoers -perm -g+w 2>/dev/null; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_tmp_mount_opts",
@@ -442,6 +499,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/tmp、/var/tmp、/dev/shm 挂载缺少 nosuid/nodev/noexec，攻击者可利用其落地提权程序（未单独挂载的目录跳过）。",
         command: "for m in /tmp /var/tmp /dev/shm; do opts=$(awk -v m=\"$m\" '$2==m {print $4}' /proc/mounts); [ -z \"$opts\" ] && continue; miss=\"\"; echo \",$opts,\" | grep -q ',nosuid,' || miss=\"$miss nosuid\"; echo \",$opts,\" | grep -q ',nodev,' || miss=\"$miss nodev\"; echo \",$opts,\" | grep -q ',noexec,' || miss=\"$miss noexec\"; [ -n \"$miss\" ] && echo \"$m 缺少挂载选项:$miss\"; done",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_auditd_off",
@@ -451,6 +509,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "auditd 未安装/未运行或未加载任何审计规则，安全事件（提权、文件篡改、登录）无法追溯。",
         command: "{ pidof auditd >/dev/null 2>&1 || systemctl is-active auditd 2>/dev/null | grep -q '^active'; } && auditctl -l 2>/dev/null | grep -q . || echo 'auditd 未安装/未运行或未加载任何审计规则'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_insecure_services",
@@ -460,6 +519,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "FTP(21)/rlogin(513)/rsh(514) 等明文协议端口处于监听状态，口令与数据可被嗅探（Telnet 由单独规则覆盖）。",
         command: "ss -tln 2>/dev/null | awk '$4 ~ /:(21|513|514)$/ {print}' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_hidden_process",
@@ -469,6 +529,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/proc 中存在 ps 不可见的 PID，典型的 rootkit 进程隐藏特征，需立即人工排查。",
         command: "for p in /proc/[0-9]*; do pid=${p#/proc/}; ps -p \"$pid\" >/dev/null 2>&1 || echo \"pid=$pid 在 ps 中不可见，疑似隐藏进程\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_pending_security_updates",
@@ -478,6 +539,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "检出待安装的安全更新（含 CVE 修复），长期不打补丁存在已知漏洞暴露面；RHEL 系用 yum/dnf updateinfo，Debian/Ubuntu 用 apt 可升级列表中的 -security 源。",
         command: "{ command -v dnf >/dev/null 2>&1 && dnf updateinfo list security 2>/dev/null | grep -E '^[A-Z]+SA-[0-9]'; ! command -v dnf >/dev/null 2>&1 && command -v yum >/dev/null 2>&1 && yum updateinfo list security 2>/dev/null | grep -E '^[A-Z]+SA-[0-9]'; command -v apt >/dev/null 2>&1 && apt list --upgradable 2>/dev/null | grep -iE '[-/]security'; } | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_inactive_accounts",
@@ -487,6 +549,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "UID≥1000 且 shell 可登录的账户从未登录过，可能是遗留/多余账户，建议禁用或删除。",
         command: "awk -F: '$3>=1000 && $3<65534 && $7 ~ /sh$/ {print $1}' /etc/passwd 2>/dev/null | while read u; do lastlog -u \"$u\" 2>/dev/null | grep -q 'Never' && echo \"$u 可登录但从未登录\"; done | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：认证与访问控制 ────────────────────────
     ScanRule {
@@ -497,6 +560,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "grub.cfg 未配置 superusers 密码，物理接触者可编辑引导参数进入单用户模式直接获取 root。",
         command: "for f in /boot/grub2/grub.cfg /boot/grub/grub.cfg; do [ -f \"$f\" ] || continue; grep -qE '^[[:space:]]*(set[[:space:]]+)?superusers=' \"$f\" || echo \"$f 未设置 GRUB superusers 密码\"; done",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_logindefs_pass_policy",
@@ -506,6 +570,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "login.defs 中 PASS_MAX_DAYS（建议≤90）、PASS_MIN_DAYS、PASS_WARN_AGE 缺失或超阈值，新建账户将无密码 aging 约束。",
         command: "awk 'BEGIN{max=-1;min=-1;warn=-1} $1==\"PASS_MAX_DAYS\"{max=$2+0} $1==\"PASS_MIN_DAYS\"{min=$2+0} $1==\"PASS_WARN_AGE\"{warn=$2+0} END{if(max<0) print \"PASS_MAX_DAYS 未配置（建议≤90）\"; else if(max>90) print \"PASS_MAX_DAYS=\"max\" 超过90天\"; if(min<0) print \"PASS_MIN_DAYS 未配置\"; if(warn<0) print \"PASS_WARN_AGE 未配置\"}' /etc/login.defs 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_pw_history",
@@ -515,6 +580,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "PAM 未加载 pam_pwhistory.so 且 pam_unix.so 未带 remember≥5，用户可轮换回旧密码，口令策略形同虚设。",
         command: "grep -rqE 'pam_pwhistory\\.so|remember=([5-9]|[1-9][0-9])([^0-9]|$)' /etc/pam.d/ 2>/dev/null || echo 'PAM 未配置密码历史（pam_pwhistory.so 或 pam_unix.so remember>=5）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_umask_loose",
@@ -524,6 +590,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "login.defs / profile 中 umask 为 002/000 等弱于 022 的值，新建文件默认同组甚至全局可写；进一步可强化至 027（信息级建议）。",
         command: "{ awk '$1==\"UMASK\" && $2 ~ /^(0+|0*[02])$/ {print \"login.defs UMASK=\"$2\" 弱于 022\"}' /etc/login.defs 2>/dev/null; grep -hE '^[[:space:]]*umask[[:space:]]+(0+|0*[02])([[:space:]]|$)' /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh 2>/dev/null; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_pam_nullok",
@@ -533,6 +600,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/pam.d 中存在 nullok/nullok_secure，空密码账户可直接通过对应服务认证登录。",
         command: "grep -rE '\\bnullok(_secure)?\\b' /etc/pam.d/ /etc/pam.conf 2>/dev/null | grep -vE ':[[:space:]]*#' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ssh_hardening",
@@ -542,6 +610,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "MaxAuthTries>4、LoginGraceTime>60s 或未配置 AllowUsers/AllowGroups 白名单，暴破窗口与可达账户面过大。",
         command: "cfg=/etc/ssh/sshd_config; out=''; v=$(awk 'tolower($1)==\"maxauthtries\"{print $2}' \"$cfg\" 2>/dev/null | tail -1); case \"$v\" in ''|*[!0-9]*) ;; *) [ \"$v\" -gt 4 ] && out=\"${out}MaxAuthTries=$v（建议≤4）; \";; esac; g=$(awk 'tolower($1)==\"logingracetime\"{print $2}' \"$cfg\" 2>/dev/null | tail -1 | tr -d 'sS'); case \"$g\" in ''|*[!0-9]*) ;; *) [ \"$g\" -gt 60 ] && out=\"${out}LoginGraceTime=${g}s（建议≤60s）; \";; esac; grep -qiE '^[[:space:]]*(AllowUsers|AllowGroups)' \"$cfg\" 2>/dev/null || out=\"${out}未配置 AllowUsers/AllowGroups 登录白名单; \"; [ -n \"$out\" ] && echo \"$out\"",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ssh_weak_algos",
@@ -551,6 +620,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "sshd_config 显式启用 arcfour、3des-cbc、hmac-md5、diffie-hellman-group1-sha1、ssh-rsa(SHA1) 等弱算法，存在降级与伪造风险。",
         command: "grep -iE '^[[:space:]]*(Ciphers|MACs|KexAlgorithms|HostKeyAlgorithms)[[:space:]]+' /etc/ssh/sshd_config 2>/dev/null | grep -iE 'arcfour|3des-cbc|blowfish-cbc|cast128-cbc|hmac-md5|hmac-sha1-96|diffie-hellman-group1-sha1|diffie-hellman-group14-sha1|ssh-rsa|ssh-dss' | head -5",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_no_tmout",
@@ -560,6 +630,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/profile、/etc/profile.d/ 未设置 TMOUT（建议≤900s），遗留的登录会话可被他人接管。",
         command: "grep -rqE '^[[:space:]]*(readonly[[:space:]]+)?(export[[:space:]]+)?TMOUT=' /etc/profile /etc/profile.d/ /etc/bashrc /etc/bash.bashrc 2>/dev/null || echo '未设置 TMOUT 交互会话空闲超时（建议≤900s）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_su_wheel",
@@ -569,6 +640,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "pam_wheel.so 未启用或未带 use_uid，任意本地用户均可尝试 su 到 root，扩大口令暴破面。",
         command: "grep -hE '^[[:space:]]*auth[[:space:]]+.*pam_wheel\\.so' /etc/pam.d/su /etc/pam.d/su-l 2>/dev/null | grep -q 'use_uid' || echo 'pam_wheel.so 未启用 use_uid，任意用户可尝试 su 提权'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_sudo_polkit_cve",
@@ -578,6 +650,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "sudo<1.9.5p2（CVE-2021-3156 Baron Samedit）或 polkit<0.120（CVE-2021-4034 PwnKit）；发行版回补补丁可能保留旧版本号，命中需核对 changelog 排除误报。",
         command: "{ v=$(sudo -V 2>/dev/null | head -1 | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -1); [ -n \"$v\" ] && echo \"$v\" | awk -F. '{exit !($1<1 || ($1==1 && $2<9) || ($1==1 && $2==9 && $3<5))}' && echo \"sudo $v 低于 1.9.5p2，疑似 CVE-2021-3156(Baron Samedit)（回补补丁可能误报）\"; p=$(pkaction --version 2>/dev/null | grep -oE '[0-9]+(\\.[0-9]+)+' | head -1); [ -z \"$p\" ] && p=$(dpkg-query -W -f='${Version}' policykit-1 2>/dev/null | grep -oE '^[0-9.]+'); [ -z \"$p\" ] && p=$(rpm -q polkit --qf '%{VERSION}' 2>/dev/null); [ -n \"$p\" ] && echo \"$p\" | awk -F. '{exit !($1==0 && $2+0<120)}' && echo \"polkit $p 低于 0.120，疑似 CVE-2021-4034(PwnKit)（回补补丁可能误报）\"; }",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_sudo_logfile",
@@ -587,6 +660,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "sudo 未配置 Defaults logfile，提权操作散落在通用日志中，审计追溯与抗抵赖能力弱。",
         command: "grep -rqsE '^[[:space:]]*Defaults[^#]*logfile=' /etc/sudoers /etc/sudoers.d/ 2>/dev/null || echo 'sudo 未配置独立 logfile'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：容器与虚拟化 ──────────────────────────
     ScanRule {
@@ -597,6 +671,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "运行中容器未配置 Config.User（默认 UID=0）且 daemon 未启用 userns-remap，容器逃逸即宿主机 root。",
         command: "command -v docker >/dev/null 2>&1 && docker ps -q 2>/dev/null | while read id; do docker inspect --format '{{.Name}} user={{.Config.User}}' \"$id\" 2>/dev/null; done | awk '$2==\"user=\" || $2==\"user=0\"' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_docker_privileged",
@@ -606,6 +681,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "容器以 --privileged 启动或添加了 SYS_ADMIN，等同持有宿主机 root 能力，逃逸无门槛。",
         command: "command -v docker >/dev/null 2>&1 && docker ps -q 2>/dev/null | while read id; do docker inspect --format '{{.Name}} privileged={{.HostConfig.Privileged}} caps={{.HostConfig.CapAdd}}' \"$id\" 2>/dev/null; done | grep -E 'privileged=true|SYS_ADMIN' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_docker_sensitive_mount",
@@ -615,6 +691,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "容器挂载了 /、/etc、/root、/proc、/sys 或 /var/run/docker.sock，可直接读写宿主机或控制 Docker daemon。",
         command: "command -v docker >/dev/null 2>&1 && docker ps -q 2>/dev/null | while read id; do docker inspect --format '{{.Name}} {{range .Mounts}}{{.Source}} {{end}}' \"$id\" 2>/dev/null; done | grep -E '(^|[[:space:]])(/|/etc|/root|/proc|/sys|/var/run/docker\\.sock)([[:space:]]|$)' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_docker_dangerous_caps",
@@ -624,6 +701,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "容器 CapAdd 含 SYS_PTRACE/DAC_READ_SEARCH/SYS_MODULE/NET_RAW 等，可用于注入、越权读文件或加载内核模块。",
         command: "command -v docker >/dev/null 2>&1 && docker ps -q 2>/dev/null | while read id; do docker inspect --format '{{.Name}} caps={{.HostConfig.CapAdd}}' \"$id\" 2>/dev/null; done | grep -E 'SYS_PTRACE|DAC_READ_SEARCH|SYS_MODULE|NET_RAW|SYS_ADMIN|ALL' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_docker_daemon_hardening",
@@ -633,6 +711,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "daemon.json 未配置 userns-remap、no-new-privileges、icc=false、live-restore，容器隔离与提权保护不足。",
         command: "if docker ps -q 2>/dev/null | grep -q .; then f=/etc/docker/daemon.json; miss=''; grep -q '\"userns-remap\"' \"$f\" 2>/dev/null || miss=\"$miss userns-remap\"; grep -qE '\"no-new-privileges\"[[:space:]]*:[[:space:]]*true' \"$f\" 2>/dev/null || miss=\"$miss no-new-privileges\"; grep -qE '\"icc\"[[:space:]]*:[[:space:]]*false' \"$f\" 2>/dev/null || miss=\"$miss icc=false\"; grep -qE '\"live-restore\"[[:space:]]*:[[:space:]]*true' \"$f\" 2>/dev/null || miss=\"$miss live-restore\"; [ -n \"$miss\" ] && echo \"docker daemon 加固缺失:$miss\"; fi",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_docker_host_ns",
@@ -642,6 +721,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "容器配置了 hostPID/hostNetwork/hostIPC，与宿主机共享进程、网络或 IPC 命名空间，隔离失效。",
         command: "command -v docker >/dev/null 2>&1 && docker ps -q 2>/dev/null | while read id; do docker inspect --format '{{.Name}} pid={{.HostConfig.PidMode}} net={{.HostConfig.NetworkMode}} ipc={{.HostConfig.IpcMode}}' \"$id\" 2>/dev/null; done | grep -E 'pid=host([[:space:]]|$)|net=host([[:space:]]|$)|ipc=host([[:space:]]|$)' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_docker_latest_tag",
@@ -651,6 +731,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "本地镜像使用 latest 标签，版本不可追溯，无法对应漏洞库与变更审计。",
         command: "command -v docker >/dev/null 2>&1 && docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E ':latest$' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_k8s_exposed",
@@ -660,6 +741,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "kubelet(10250)、API Server(6443)、etcd(2379/2380)、controller/scheduler(10257/10259) 绑定在所有网卡，未授权可接管集群（10255 仅旧版本只读端口）。",
         command: "ss -tln 2>/dev/null | grep -E '(0\\.0\\.0\\.0|\\*|\\[::\\]):(6443|10250|10255|10257|10259|2379|2380)([[:space:]]|$)' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：Web 与中间件 ──────────────────────────
     ScanRule {
@@ -670,6 +752,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "Web 目录下发现 .git/.svn/.env/*.bak/.htaccess/.DS_Store/web.xml 等文件，可能泄露源码、配置与凭据。",
         command: "find /var/www /srv/www /usr/share/nginx/html /usr/local/apache2/htdocs /opt/www -maxdepth 4 \\( -name '.git' -o -name '.svn' -o -name '.env' -o -name '*.bak' -o -name '.DS_Store' -o -name '.htaccess' -o -name 'web.xml' \\) 2>/dev/null | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_web_dir_writable",
@@ -679,6 +762,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "Web 根目录下存在其他用户可写（777）的目录，可被写入 WebShell（已按名称排除 upload/tmp/cache 等白名单目录）。",
         command: "find /var/www /srv/www /usr/share/nginx/html -maxdepth 4 -type d -perm -o+w 2>/dev/null | grep -viE 'upload|tmp|cache|storage|session' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_web_admin_exposed",
@@ -688,6 +772,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "本地常见端口探测到 /manager、/phpmyadmin、/actuator、/druid、/solr 等路径返回 200，管理/监控端点暴露（本机回环探测，需结合外部访问面确认）。",
         command: "command -v curl >/dev/null 2>&1 && for port in 80 8080 8081 8443 8000 9000; do ss -tln 2>/dev/null | grep -q \":$port \" || continue; for path in /manager/html /phpmyadmin /actuator /druid /solr; do code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 \"http://127.0.0.1:$port$path\" 2>/dev/null); [ \"$code\" = 200 ] && echo \"http://127.0.0.1:$port$path 返回 200，管理后台/监控端点暴露\"; done; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_http_security_headers",
@@ -697,6 +782,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "本地 Web 端口响应缺少 X-Frame-Options/X-Content-Type-Options/HSTS/CSP 安全响应头，点击劫持与 MIME 嗅探风险。",
         command: "command -v curl >/dev/null 2>&1 && for port in 80 443 8080 8443; do ss -tln 2>/dev/null | grep -q \":$port \" || continue; scheme=http; { [ \"$port\" = 443 ] || [ \"$port\" = 8443 ]; } && scheme=https; hdr=$(curl -skI --max-time 3 \"$scheme://127.0.0.1:$port/\" 2>/dev/null); [ -z \"$hdr\" ] && continue; miss=''; echo \"$hdr\" | grep -qi 'X-Frame-Options' || miss=\"$miss X-Frame-Options\"; echo \"$hdr\" | grep -qi 'X-Content-Type-Options' || miss=\"$miss X-Content-Type-Options\"; echo \"$hdr\" | grep -qi 'Strict-Transport-Security' || miss=\"$miss HSTS\"; echo \"$hdr\" | grep -qi 'Content-Security-Policy' || miss=\"$miss CSP\"; [ -n \"$miss\" ] && echo \"$scheme://127.0.0.1:$port 缺少安全响应头:$miss\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_unauth_services",
@@ -706,6 +792,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "Redis/Elasticsearch/Memcached/ZooKeeper/MongoDB 在本机无需认证即可读写，属国内攻防高频失分点（未安装对应客户端的服务跳过探测）。",
         command: "{ if ss -tln 2>/dev/null | grep -q ':6379 '; then command -v redis-cli >/dev/null 2>&1 && redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG && echo 'Redis 6379 无需认证可访问'; fi; if ss -tln 2>/dev/null | grep -q ':9200 '; then command -v curl >/dev/null 2>&1 && curl -s --max-time 3 http://127.0.0.1:9200/ 2>/dev/null | grep -q 'cluster_name' && echo 'Elasticsearch 9200 无需认证可访问'; fi; if ss -tln 2>/dev/null | grep -q ':11211 '; then command -v nc >/dev/null 2>&1 && echo stats | nc -w 2 127.0.0.1 11211 2>/dev/null | grep -q 'STAT' && echo 'Memcached 11211 无需认证可访问'; fi; if ss -tln 2>/dev/null | grep -q ':2181 '; then command -v nc >/dev/null 2>&1 && echo stat | nc -w 2 127.0.0.1 2181 2>/dev/null | grep -qi 'zookeeper' && echo 'ZooKeeper 2181 无需认证可访问'; fi; if ss -tln 2>/dev/null | grep -q ':27017 '; then command -v mongosh >/dev/null 2>&1 && mongosh --quiet --eval 'db.runCommand({listDatabases:1})' 2>/dev/null | grep -q databases && echo 'MongoDB 27017 无需认证可访问'; fi; }",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_http_dangerous_methods",
@@ -715,6 +802,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "本地 Web 端口 OPTIONS 响应的 Allow 头包含 PUT/DELETE/TRACE，可被用于上传篡改或跨站追踪。",
         command: "command -v curl >/dev/null 2>&1 && for port in 80 8080 8081 8000 9000; do ss -tln 2>/dev/null | grep -q \":$port \" || continue; allow=$(curl -s -D - -o /dev/null -X OPTIONS --max-time 3 \"http://127.0.0.1:$port/\" 2>/dev/null | tr -d '\\r' | grep -i '^Allow:'); echo \"$allow\" | grep -qiE 'PUT|DELETE|TRACE' && echo \"http://127.0.0.1:$port 开放危险 HTTP 方法:$allow\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_web_debug_mode",
@@ -724,6 +812,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "检出 Django DEBUG=True、ThinkPHP APP_DEBUG=true 等调试配置，报错将泄露堆栈与敏感信息，生产环境必须关闭。",
         command: "{ find /var/www /srv/www /opt/www -maxdepth 5 -name 'settings.py' -exec grep -lE '^[[:space:]]*DEBUG[[:space:]]*=[[:space:]]*True' {} + 2>/dev/null; grep -rEl \"APP_DEBUG[[:space:]]*=[[:space:]]*true|'debug'[[:space:]]*=>[[:space:]]*true\" /var/www /srv/www /opt/www --include='*.php' --include='*.env' --include='.env' 2>/dev/null; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_upload_dir_scripts",
@@ -733,6 +822,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "upload 命名的目录下存在 php/jsp/asp 等脚本文件，若中间件对其保留解析权限，等同 WebShell 落地。",
         command: "find /var/www /srv/www /opt/www /usr/share/nginx/html -maxdepth 5 -type d -iname '*upload*' 2>/dev/null | while read d; do find \"$d\" -maxdepth 2 -type f \\( -name '*.php' -o -name '*.jsp' -o -name '*.jspx' -o -name '*.asp' -o -name '*.aspx' -o -name '*.py' \\) 2>/dev/null; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：SSL/TLS 与加密 ────────────────────────
     ScanRule {
@@ -743,6 +833,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "本机 443/8443/993/995/636 端口证书剩余有效期不足 30 天（含已过期），将影响业务可用性与信任链。",
         command: "command -v openssl >/dev/null 2>&1 && for port in 443 8443 993 995 636; do ss -tln 2>/dev/null | grep -q \":$port \" || continue; end=$(echo | openssl s_client -connect 127.0.0.1:$port -servername localhost 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2); [ -z \"$end\" ] && continue; days=$(( ( $(date -d \"$end\" +%s 2>/dev/null || echo 0) - $(date +%s) ) / 86400 )); [ \"$days\" -lt 30 ] 2>/dev/null && echo \"端口 $port 证书剩余 $days 天（$end）\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_tls_weak",
@@ -752,6 +843,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "本机 443/8443 端口仍可协商 TLS 1.0/1.1，存在 POODLE/BEAST 等降级攻击面，建议仅保留 TLS 1.2+。",
         command: "command -v openssl >/dev/null 2>&1 && for port in 443 8443; do ss -tln 2>/dev/null | grep -q \":$port \" || continue; for v in tls1 tls1_1; do echo | openssl s_client -connect 127.0.0.1:$port -$v 2>/dev/null | grep -q 'BEGIN CERTIFICATE' && echo \"端口 $port 支持弱协议 $v\"; done; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_cert_selfsigned",
@@ -761,6 +853,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "本机 TLS 端口证书 Issuer=Subject 为自签名，不在公共信任链中；暴露公网时易被中间人仿冒，应升为中危关注。",
         command: "command -v openssl >/dev/null 2>&1 && for port in 443 8443; do ss -tln 2>/dev/null | grep -q \":$port \" || continue; pem=$(echo | openssl s_client -connect 127.0.0.1:$port -servername localhost 2>/dev/null); i=$(echo \"$pem\" | openssl x509 -noout -issuer 2>/dev/null | sed 's/^issuer=//'); s=$(echo \"$pem\" | openssl x509 -noout -subject 2>/dev/null | sed 's/^subject=//'); [ -n \"$i\" ] && [ \"$i\" = \"$s\" ] && echo \"端口 $port 使用自签名证书（$i）\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_private_key_perms",
@@ -770,6 +863,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/ssl/private、/etc/pki 下 .key 文件权限非 600/400，私钥泄露即可被仿冒与解密流量。",
         command: "find /etc/ssl/private /etc/pki -type f -name '*.key' ! -perm 600 ! -perm 400 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_weak_private_key",
@@ -779,6 +873,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "TLS 相关目录下发现 <2048 位的 RSA 私钥，已可被现实算力威胁，建议更换 2048 位以上或 ECDSA 密钥。",
         command: "find /etc/ssl/private /etc/pki /etc/nginx /etc/apache2 /etc/httpd -type f \\( -name '*.key' -o -name '*.pem' \\) 2>/dev/null | head -50 | while read f; do bits=$(openssl rsa -in \"$f\" -text -noout 2>/dev/null | grep -oE 'Private-Key: \\([0-9]+' | grep -oE '[0-9]+'); [ -n \"$bits\" ] && [ \"$bits\" -lt 2048 ] && echo \"$f RSA $bits 位，低于 2048\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：内核加固与启动安全 ────────────────────
     ScanRule {
@@ -789,6 +884,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "randomize_va_space≠2 / kptr_restrict=0 / dmesg_restrict=0 / yama.ptrace_scope=0，内核地址泄露与进程注入防护缺失。",
         command: "{ [ \"$(cat /proc/sys/kernel/randomize_va_space 2>/dev/null)\" != 2 ] && echo \"kernel.randomize_va_space=$(cat /proc/sys/kernel/randomize_va_space 2>/dev/null) 应为 2\"; [ \"$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)\" = 0 ] && echo 'kernel.kptr_restrict=0 应≥1'; [ \"$(cat /proc/sys/kernel/dmesg_restrict 2>/dev/null)\" = 0 ] && echo 'kernel.dmesg_restrict=0 应为 1'; [ \"$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null)\" = 0 ] && echo 'kernel.yama.ptrace_scope=0 应≥1'; }",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ip_forward",
@@ -798,6 +894,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "net.ipv4.ip_forward=1，主机可作为路由器转发流量（路由器/容器宿主机属正常，可加白名单）。",
         command: "[ \"$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)\" = 1 ] && echo 'net.ipv4.ip_forward=1（路由器/容器宿主机可忽略）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_source_route",
@@ -807,6 +904,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "accept_source_route=1，攻击者可指定转发路径进行地址欺骗与中间人攻击。",
         command: "for f in /proc/sys/net/ipv4/conf/all/accept_source_route /proc/sys/net/ipv4/conf/default/accept_source_route; do [ \"$(cat $f 2>/dev/null)\" = 1 ] && echo \"$f=1\"; done",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_icmp_redirect",
@@ -816,6 +914,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "accept_redirects=1 或 send_redirects=1，可被伪造重定向报文劫持路由。",
         command: "{ [ \"$(cat /proc/sys/net/ipv4/conf/all/accept_redirects 2>/dev/null)\" = 1 ] && echo 'net.ipv4.conf.all.accept_redirects=1'; [ \"$(cat /proc/sys/net/ipv4/conf/all/send_redirects 2>/dev/null)\" = 1 ] && echo 'net.ipv4.conf.all.send_redirects=1'; }",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_module_sig",
@@ -825,6 +924,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "Secure Boot 未启用且 module.sig_enforce 未开，可加载未签名/恶意内核模块（无 Secure Boot 环境降为信息级关注）。",
         command: "if command -v mokutil >/dev/null 2>&1 && mokutil --sb-state 2>/dev/null | grep -qi 'SecureBoot enabled'; then :; elif [ \"$(cat /sys/module/module/parameters/sig_enforce 2>/dev/null)\" = Y ]; then :; else echo 'Secure Boot 未启用且内核模块签名未强制（module.sig_enforce）'; fi",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_kexec_enabled",
@@ -834,6 +934,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "kernel.kexec_load_disabled=0，root 可加载任意新内核，绕过 Secure Boot 信任链与运行中防护。",
         command: "[ \"$(cat /proc/sys/kernel/kexec_load_disabled 2>/dev/null)\" = 0 ] && echo 'kernel.kexec_load_disabled=0，可 kexec 加载任意内核'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_apparmor_off",
@@ -843,6 +944,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "AppArmor 模块已加载但未处于 enabled，失去强制访问控制保护（SELinux 系统或未加载模块时不触发）。",
         command: "[ -d /sys/module/apparmor ] && { ! aa-status --enabled 2>/dev/null; } && echo 'AppArmor 已加载但未启用（aa-status 未确认 enabled）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_net_stack_hardening",
@@ -852,6 +954,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "rp_filter≠1 / tcp_syncookies=0 / log_martians=0，源地址校验与 SYN 洪泛防护不足。",
         command: "{ [ \"$(cat /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null)\" != 1 ] && echo \"net.ipv4.conf.all.rp_filter=$(cat /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null) 应为 1\"; [ \"$(cat /proc/sys/net/ipv4/tcp_syncookies 2>/dev/null)\" != 1 ] && echo 'net.ipv4.tcp_syncookies 应为 1'; [ \"$(cat /proc/sys/net/ipv4/conf/all/log_martians 2>/dev/null)\" != 1 ] && echo 'net.ipv4.conf.all.log_martians 应为 1'; }",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ipv6_enabled",
@@ -861,6 +964,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "IPv6 处于启用状态，如无 IPv6 业务建议禁用，避免绕过 IPv4 防火墙策略的隐蔽通道。",
         command: "[ -d /proc/sys/net/ipv6 ] && [ \"$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)\" != 1 ] && echo 'IPv6 未禁用（无 IPv6 业务时建议 disable_ipv6=1）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_unpriv_bpf",
@@ -870,6 +974,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "kernel.unprivileged_bpf_disabled=0，非特权 BPF 是大量内核提权漏洞的利用原语，建议禁用。",
         command: "[ \"$(cat /proc/sys/kernel/unprivileged_bpf_disabled 2>/dev/null)\" = 0 ] && echo 'kernel.unprivileged_bpf_disabled=0'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_userns_open",
@@ -879,6 +984,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "user.max_user_namespaces 大于 0，无容器业务的主机建议设为 0，收敛内核提权面。",
         command: "n=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null); case \"$n\" in ''|*[!0-9]*) ;; *) [ \"$n\" -gt 0 ] && echo \"user.max_user_namespaces=$n（无容器业务建议为 0）\";; esac",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_core_pattern_hijack",
@@ -888,6 +994,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/proc/sys/kernel/core_pattern 指向非常规管道程序（已排除 systemd-coredump/apport/abrt），是高危入侵痕迹或调试残留，崩溃数据将被攻击者程序接收。",
         command: "p=$(cat /proc/sys/kernel/core_pattern 2>/dev/null); case \"$p\" in '|'*systemd-coredump*|'|'*apport*|'|'*abrt*|'') ;; '|'*) echo \"core_pattern 指向非常规管道程序: $p\";; esac",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_os_eol",
@@ -897,6 +1004,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "发行版已过 EOL（CentOS 5-8 / RHEL 5-6 / Ubuntu 14.04-18.04 / Debian 8-10 等），新漏洞不再获得官方补丁，需规划升级。",
         command: ". /etc/os-release 2>/dev/null; case \"${ID:-}:${VERSION_ID:-}\" in centos:5*|centos:6*|centos:7*|centos:8*|rhel:5*|rhel:6*|ubuntu:14.04*|ubuntu:16.04*|ubuntu:18.04*|debian:8*|debian:9*|debian:10*|amzn:1|opensuse-leap:15.[0-4]*) echo \"${PRETTY_NAME:-$ID} 已停止主流安全支持（EOL）\";; esac",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_no_timesync",
@@ -906,6 +1014,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "chronyd/ntpd/systemd-timesyncd 均未运行，系统时间漂移将使审计日志时间戳不可信。",
         command: "pidof chronyd ntpd systemd-timesyncd >/dev/null 2>&1 || systemctl is-active chronyd chrony ntpd ntp systemd-timesyncd 2>/dev/null | grep -q '^active' || timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes || echo '未检测到运行中的时间同步服务（chronyd/ntpd/systemd-timesyncd）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：文件完整性与敏感数据 ──────────────────
     ScanRule {
@@ -916,6 +1025,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/bin、/usr/bin 下核心命令（ls/ps/ss/top/login/sshd）与 RPM/DPKG 数据库校验不一致（简易 FIM），典型 rootkit 替换特征。",
         command: "{ if command -v rpm >/dev/null 2>&1; then for f in /bin/ls /bin/ps /usr/bin/ss /usr/bin/top /bin/login /usr/sbin/sshd; do rpm -Vf \"$f\" 2>/dev/null | grep -F \"$f\" | grep -E '5|^missing'; done; elif command -v dpkg >/dev/null 2>&1; then for f in /bin/ls /bin/ps /usr/bin/top /bin/login /usr/sbin/sshd; do p=$(dpkg -S \"$f\" 2>/dev/null | head -1 | cut -d: -f1); [ -n \"$p\" ] && dpkg -V \"$p\" 2>/dev/null | grep -F \"$f\"; done; fi; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_hardcoded_secrets",
@@ -925,6 +1035,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/profile.d/、.bashrc、crontab 中检出 AKIA 格式密钥、PEM 私钥或 password=/token= 赋值（命中需人工甄别占位符），建议集成 gitleaks/trufflehog 降低误报。",
         command: "grep -rEn 'AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|(password|passwd|token|secret)[[:space:]]*=[[:space:]]*[^[:space:]#]{8,}' /etc/profile /etc/profile.d/ /etc/crontab /etc/cron.d/ /root/.bashrc /home/*/.bashrc 2>/dev/null | grep -vE ':[[:space:]]*#' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_swap_unencrypted",
@@ -934,6 +1045,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "swap 分区/文件未通过 LUKS(dm-crypt) 挂载，敏感内存数据可被离线读取（强化项）。",
         command: "swapon --show=NAME --noheadings 2>/dev/null | awk '$1 !~ /^\\/dev\\/mapper\\// {print $1\" 未使用 LUKS 加密（强化项）\"}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_coredump_config",
@@ -943,6 +1055,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "fs.suid_dumpable≠0 或 limits 配置 core unlimited，SUID 程序崩溃转储可能泄露内存中的敏感数据。",
         command: "{ v=$(cat /proc/sys/fs/suid_dumpable 2>/dev/null); [ -n \"$v\" ] && [ \"$v\" != 0 ] && echo \"fs.suid_dumpable=$v 应为 0\"; grep -hsE '^[[:space:]]*\\*[[:space:]]+(hard|soft)[[:space:]]+core[[:space:]]+unlimited' /etc/security/limits.conf /etc/security/limits.d/*.conf 2>/dev/null; }",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_dangerous_file_caps",
@@ -952,6 +1065,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "python/perl/php 等解释器被赋予 cap_setuid/cap_sys_admin 等能力，任意用户可借此直接提权。",
         command: "command -v getcap >/dev/null 2>&1 && getcap -r /usr /bin /sbin /opt 2>/dev/null | grep -E 'cap_setuid|cap_sys_admin|cap_dac_read_search|cap_sys_module|cap_sys_ptrace' | grep -iE 'python|perl|php|ruby|node|lua' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_hidden_exec_tmp",
@@ -961,6 +1075,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/tmp、/var/tmp、/dev/shm 下存在以 . 开头的隐藏可执行文件，常见于恶意程序驻留。",
         command: "find /tmp /var/tmp /dev/shm -xdev -type f -name '.*' -executable 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_hosts_tampered",
@@ -970,6 +1085,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/hosts 存在指向非常规地址的知名域名静态解析，或 resolv.conf 使用非常见 DNS 服务器，挖矿/劫持常见手法（命中需人工确认是否为内网正常配置）。",
         command: "{ grep -vE '^[[:space:]]*(#|$)' /etc/hosts 2>/dev/null | grep -vE '^[[:space:]]*(127\\.|::1)' | grep -iE 'google\\.|baidu\\.|microsoft\\.|aliyun\\.|tencent\\.|qq\\.|ubuntu\\.|debian\\.|centos\\.|redhat\\.|archive\\.|security\\.|updates?\\.'; awk '$1==\"nameserver\" && $2 !~ /^(127\\.|::1|10\\.|172\\.|192\\.168\\.|100\\.|223\\.|114\\.|8\\.8\\.|1\\.1\\.1\\.1|1\\.0\\.0\\.1)/ {print \"resolv.conf 使用非常见 DNS 服务器: \"$2}' /etc/resolv.conf 2>/dev/null; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_no_fim_baseline",
@@ -979,6 +1095,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "未安装 AIDE/Tripwire，关键文件被篡改时无独立基线可比对（强化建议）。",
         command: "command -v aide >/dev/null 2>&1 || command -v tripwire >/dev/null 2>&1 || echo '未部署 AIDE/Tripwire 等文件完整性基线工具（强化建议）'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：后门与入侵痕迹 ────────────────────────
     ScanRule {
@@ -989,6 +1106,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/environment、/etc/profile.d/ 中导出 LD_PRELOAD/LD_LIBRARY_PATH，与 ld.so.preload 同为动态链接劫持注入点。",
         command: "grep -rE '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)=' /etc/environment /etc/profile /etc/profile.d/ /etc/bashrc /etc/bash.bashrc 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_deleted_maps",
@@ -998,6 +1116,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/proc/[pid]/maps 出现 (deleted) 映射，可疑的进程注入/无文件内存马特征（已排除 memfd、JVM 等合法场景，快照式检测）。",
         command: "for p in /proc/[0-9]*; do grep -h ' (deleted)$' \"$p/maps\" 2>/dev/null | grep -vE 'memfd:|/dev/zero|/SYSV|/run/|/var/lib/sss|libjvm|JIT' | grep -q . && echo \"pid=${p#/proc/} comm=$(cat $p/comm 2>/dev/null) 存在已删除文件映射\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_reverse_shell",
@@ -1007,6 +1126,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "进程列表出现 bash -i、/dev/tcp/、nc -e、socat EXEC 等反弹 shell 命令特征；快照式检测，建议结合常态化监控。",
         command: "ps -eo pid,args 2>/dev/null | grep -E '[b]ash -i|[s]h -i|/dev/tcp/|[n]c -e |[n]cat -e|[s]ocat .*EXEC|[s]ocket\\.socket' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_webshell",
@@ -1016,6 +1136,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "Web 目录脚本中检出 eval($_POST)/assert/base64_decode($_) 等 WebShell 特征，单特征误报率较高，命中需人工确认或对接专业引擎。",
         command: "grep -rEl '(eval|assert)[[:space:]]*\\(\\$_(POST|GET|REQUEST)|base64_decode[[:space:]]*\\(\\$_|shell_exec[[:space:]]*\\(\\$_' /var/www /srv/www /opt/www /usr/share/nginx/html --include='*.php' --include='*.jsp' --include='*.asp' --include='*.aspx' 2>/dev/null | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_ssh_forwarding",
@@ -1025,6 +1146,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "sshd_config 显式配置 AllowTcpForwarding/GatewayPorts，可被用作内网穿透隧道；多数发行版默认允许，请按业务需要收敛。",
         command: "grep -iE '^[[:space:]]*(AllowTcpForwarding|GatewayPorts)[[:space:]]+(yes|all|local|remote)' /etc/ssh/sshd_config 2>/dev/null | head -5",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_hidden_module",
@@ -1034,6 +1156,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "lsmod 中的模块在 /sys/module 下不可见，交叉比对不一致是典型 rootkit 隐藏特征（少数虚拟化内置模块可能误报）。",
         command: "lsmod 2>/dev/null | awk 'NR>1{print $1}' | sort | while read m; do [ -d \"/sys/module/$m\" ] || echo \"模块 $m 在 /sys/module 不可见\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_systemd_backdoor",
@@ -1043,6 +1166,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "service/timer 单元的 ExecStart 指向 /tmp、/dev/shm 或含 curl|bash、base64 -d 下载执行内容，典型持久化后门（少数运维自研单元可能误报）。",
         command: "grep -rE '^[[:space:]]*ExecStart[[:space:]]*=' /etc/systemd/system /run/systemd/system /usr/lib/systemd/system /lib/systemd/system 2>/dev/null | grep -E '(/tmp/|/dev/shm|/var/tmp/)|(curl|wget)[^|]*\\|[[:space:]]*(ba)?sh|base64[[:space:]]+(-d|--decode)' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：日志与审计 ────────────────────────────
     ScanRule {
@@ -1053,6 +1177,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/var/log/wtmp、btmp、lastlog 缺失（疑似清除登录痕迹）或其他用户可写；容器/最小化镜像无 wtmp 时可忽略。",
         command: "{ for f in /var/log/wtmp /var/log/btmp /var/log/lastlog; do [ -e \"$f\" ] || echo \"$f 缺失，疑似日志被清除\"; done; find /var/log/wtmp /var/log/btmp /var/log/lastlog -perm -o+w 2>/dev/null; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_syslog_off",
@@ -1062,6 +1187,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "rsyslog/syslog-ng/syslogd 均未运行，系统日志未集中收集（仅用 systemd-journald 的环境可忽略）。",
         command: "pidof rsyslogd syslogd syslog-ng >/dev/null 2>&1 || echo 'rsyslog/syslog-ng 未运行，日志未集中收集'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_audit_rules_missing",
@@ -1071,6 +1197,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "auditd 运行中但规则未覆盖 /etc/passwd、/etc/shadow 等关键路径，账户与凭据变更无法追溯（对照 CIS 清单配置）。",
         command: "pidof auditd >/dev/null 2>&1 && { auditctl -l 2>/dev/null | grep -qE '/etc/(passwd|shadow)' || echo 'auditd 规则未覆盖 /etc/passwd、/etc/shadow 等关键路径'; }",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_no_remote_log",
@@ -1080,6 +1207,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "rsyslog 未配置 @@ 远程日志服务器，日志仅本地留存，主机失陷后可被整体清除，抗抵赖弱。",
         command: "if [ -f /etc/rsyslog.conf ]; then grep -rE '@@?[a-zA-Z0-9[]' /etc/rsyslog.conf /etc/rsyslog.d/ 2>/dev/null | grep -vE ':[[:space:]]*#' | grep -q . || echo 'rsyslog 未配置远程日志转发（@/@@ 目标）'; fi",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_journal_not_persistent",
@@ -1089,6 +1217,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/var/log/journal 不存在，journal 仅驻留内存，重启后日志丢失。",
         command: "[ -d /run/systemd/system ] && [ ! -d /var/log/journal ] && echo 'journal 未持久化（/var/log/journal 不存在），重启后日志丢失'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_logrotate_gap",
@@ -1098,6 +1227,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "存在超过 100MB 的 .log 文件未被 logrotate 配置覆盖，磁盘撑爆即审计中断。",
         command: "command -v logrotate >/dev/null 2>&1 && for f in $(find /var/log -maxdepth 2 -name '*.log' -size +100M 2>/dev/null | head -20); do grep -rqF \"$f\" /etc/logrotate.conf /etc/logrotate.d/ 2>/dev/null || echo \"$f 超过100MB且无 logrotate 轮转配置\"; done",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_log_no_immutable",
@@ -1107,6 +1237,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "secure/messages/audit.log 未设置 append-only（chattr +a）且未远程备份，root 失陷后日志可被无痕清除（强化项，注意 +a 会影响 logrotate）。",
         command: "command -v lsattr >/dev/null 2>&1 && lsattr /var/log/secure /var/log/messages /var/log/syslog /var/log/audit/audit.log 2>/dev/null | grep -vE '^[^ ]*a[^ ]* ' | awk '{print $2\" 未设置 append-only（chattr +a，强化项）\"}' | head -5",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── security 扩充：定时任务与服务 ────────────────────────
     ScanRule {
@@ -1117,6 +1248,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "atq 或 at spool 目录存在待执行任务，at 是低频关注的持久化点，需人工确认是否为授权任务。",
         command: "{ atq 2>/dev/null; find /var/spool/at /var/spool/cron/atjobs -maxdepth 1 -type f ! -name '.SEQ' 2>/dev/null; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_rc_local",
@@ -1126,6 +1258,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/rc.local 可执行且包含非注释命令，systemd 系统默认不应启用，传统启动后门常见落点。",
         command: "[ -f /etc/rc.local ] && [ -x /etc/rc.local ] && grep -vE '^[[:space:]]*(#|$|exit 0)' /etc/rc.local 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_legacy_services",
@@ -1135,6 +1268,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "xinetd/inetd/telnet/rsh/rlogin/ypbind(NIS)/tftp/vsftpd/talk/finger 等旧版明文服务处于 active 状态，无业务时应禁用。",
         command: "for s in xinetd inetd telnet.socket telnet rsh.socket rsh rlogin.socket rlogin ypbind tftp vsftpd talk talk-server finger; do systemctl is-active \"$s\" 2>/dev/null | grep -q '^active' && echo \"旧版不安全服务运行中: $s\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_firewall_permissive",
@@ -1144,6 +1278,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "iptables INPUT 链存在源/目的均为 0.0.0.0/0 的 ACCEPT 全放行规则（已排除 lo 与 ESTABLISHED），等同绕过防火墙策略。",
         command: "iptables -L INPUT -n -v 2>/dev/null | awk '$3==\"ACCEPT\" && $4==\"all\" && $6!=\"lo\" && $8==\"0.0.0.0/0\" && $9==\"0.0.0.0/0\" && $0 !~ /state|ctstate|RELATED/ {print}' | head -5",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_nfs_insecure",
@@ -1153,6 +1288,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc/exports 存在 no_root_squash（客户端 root 等同服务端 root）或通配符 * 导出，数据可被任意主机挂载读写。",
         command: "grep -vE '^[[:space:]]*(#|$)' /etc/exports /etc/exports.d/*.exports 2>/dev/null | grep -E 'no_root_squash|(^|[[:space:]])\\*' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "sec_snmp_default",
@@ -1162,6 +1298,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "snmpd 配置使用 public/private 默认 community（v1/v2c 明文认证），任何人可读取系统信息甚至写入配置。",
         command: "grep -rE '(rocommunity|rwcommunity|com2sec)[[:space:]]+(public|private)([[:space:]]|$)' /etc/snmp/snmpd.conf /etc/snmpd.conf 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── fault ───────────────────────────────────────────────
     ScanRule {
@@ -1172,6 +1309,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "存在 inode 使用率 ≥90% 的挂载点，耗尽后将无法新建文件。",
         command: "df -i 2>/dev/null | awk 'NR>1 && $5+0 >= 90 {print}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_inode_top_dirs",
@@ -1181,6 +1319,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "对 inode 使用率 ≥90% 的挂载点，递归统计各一级子目录下的文件总数并降序排序，定位小文件堆积、占满 inode 的目录。",
         command: "df -i 2>/dev/null | awk 'NR>1 && $5+0 >= 90 {print $6}' | while read mnt; do for d in \"$mnt\"/*/; do case \"$d\" in */proc/|*/sys/|*/dev/|*/run/) continue;; esac; [ -d \"$d\" ] || continue; n=$(find \"$d\" -xdev -type f 2>/dev/null | wc -l); [ \"$n\" -gt 0 ] && echo \"$n $d\"; done; done | sort -rn | head -15",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_readonly_mount",
@@ -1190,6 +1329,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "业务文件系统被以只读方式重新挂载，通常是内核检测到磁盘错误后的保护动作。",
         command: "awk '$4 ~ /(^|,)ro(,|$)/ && $3 !~ /^(proc|sysfs|devpts|devtmpfs|tmpfs|cgroup|cgroup2|securityfs|debugfs|pstore|bpf|tracefs|configfs|fusectl|mqueue|hugetlbfs|selinuxfs|squashfs|overlay|autofs|binfmt_misc|nsfs|efivarfs|rpc_pipefs|sunrpc|iso9660)$/ {print $1, $2}' /proc/mounts 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_oom_killer",
@@ -1199,6 +1339,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "内核日志存在 out of memory / oom-kill 记录，有进程因内存耗尽被强杀。",
         command: "{ dmesg 2>/dev/null | grep -iE 'out of memory|oom-kill' | tail -5; journalctl -k -n 500 --no-pager 2>/dev/null | grep -iE 'out of memory|oom-kill' | tail -5; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_coredump_pileup",
@@ -1208,6 +1349,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/var/crash 或 /var/lib/systemd/coredump 存在转储文件，说明有进程异常崩溃且占用磁盘。",
         command: "ls /var/crash /var/lib/systemd/coredump 2>/dev/null | grep -v '^$' | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_zombie_process",
@@ -1217,6 +1359,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "输出僵尸进程数量，父进程未回收子进程，长期堆积会耗尽 PID。",
         command: "ps -eo stat 2>/dev/null | grep -c '^Z'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_systemd_failed",
@@ -1226,6 +1369,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "systemctl 列出处于 failed 状态的单元，服务启动失败或运行中崩溃，需检查日志。",
         command: "systemctl list-units --failed --no-legend --no-pager 2>/dev/null | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_disk_io_error",
@@ -1235,6 +1379,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "dmesg 中出现 I/O error / blk_update_request / medium error，磁盘或链路可能即将故障。",
         command: "dmesg 2>/dev/null | grep -iE 'I/O error|blk_update_request|medium error' | tail -5",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_d_state",
@@ -1244,6 +1389,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "不可中断睡眠（D 状态）进程超过 5 个，通常是磁盘 IO 卡死或 NFS 挂起的征兆。",
         command: "ps -eo stat 2>/dev/null | grep -c '^D' | awk '$1 > 5 {print $1\" 个D状态进程\"}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "fault_smart",
@@ -1253,6 +1399,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "smartctl 检测到磁盘整体健康 FAILED! 或存在 PRE-FAIL 属性，磁盘面临故障风险。",
         command: "command -v smartctl >/dev/null 2>&1 && { for d in $(smartctl --scan 2>/dev/null | awk '{print $1}'); do smartctl -H \"$d\" 2>/dev/null | grep -iE 'FAILED!|PRE-FAIL'; done; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── anomaly ─────────────────────────────────────────────
     ScanRule {
@@ -1263,6 +1410,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/var/log 超过 2GB，可能挤占系统盘空间，建议检查日志轮转配置。",
         command: "du -sm /var/log 2>/dev/null | awk '$1 > 2048 {print $1\" MB /var/log\"}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_tmp_pileup",
@@ -1272,6 +1420,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/tmp 下文件超过 10000 个，可能存在未清理的临时文件泄漏。",
         command: "find /tmp -xdev -type f 2>/dev/null | wc -l | awk '$1 > 10000 {print $1}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_fd_near_limit",
@@ -1281,6 +1430,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "file-nr 已分配句柄超过上限的 80%，耗尽后无法打开文件与连接。",
         command: "awk '$3 > 0 && $1/$3 > 0.8 {print \"allocated=\"$1\" max=\"$3}' /proc/sys/fs/file-nr 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_proc_fd_leak",
@@ -1290,6 +1440,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "单进程打开的文件句柄数超过其 soft limit 的 80%，疑似句柄泄漏，耗尽后该进程无法打开新文件与连接。",
         command: "for p in /proc/[0-9]*; do n=$(ls \"$p/fd\" 2>/dev/null | wc -l); s=$(awk '/^Max open files/{print $4}' \"$p/limits\" 2>/dev/null); case \"$s\" in ''|*[!0-9]*) continue;; esac; [ \"$n\" -gt 0 ] && awk -v n=\"$n\" -v s=\"$s\" -v pid=\"${p#/proc/}\" -v c=\"$(cat \"$p/comm\" 2>/dev/null)\" 'BEGIN{if(s>0 && n/s>0.8) print \"pid=\"pid\" comm=\"c\" fd=\"n\"/\"s}'; done | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_time_wait_pileup",
@@ -1299,6 +1450,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "TIME_WAIT 状态 TCP 连接超过 5000，高并发短连接场景可能耗尽本地端口。",
         command: "ss -tan state time-wait 2>/dev/null | wc -l | awk '$1 > 5000 {print $1}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_high_conn_proc",
@@ -1308,6 +1460,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "按进程聚合 ss 已建立 TCP 连接数，存在单程序连接数超过 1000 的进程，可能是连接泄漏或遭受连接洪泛（需 root 权限才能识别进程名）。",
         command: "ss -tnp state established 2>/dev/null | sed -n 's/.*users:((\"\\([^\"]*\\)\".*/\\1/p' | sort | uniq -c | sort -rn | awk '$1 > 1000 && $2 != \"\" {print $2\" 建立连接 \"$1\" 个\"}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_load_high",
@@ -1317,6 +1470,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "5 分钟平均负载超过核数 2 倍，系统持续过载，可能存在进程堆积或 IO 瓶颈。",
         command: "awk -v n=\"$(nproc 2>/dev/null || echo 1)\" 'n > 0 && $2/n > 2 {print \"load5=\"$2\" cores=\"n}' /proc/loadavg 2>/dev/null",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_deleted_open_files",
@@ -1326,6 +1480,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "文件已删除但仍被进程持有句柄，空间不释放，常见于日志未 reload 的服务。",
         command: "find /proc/[0-9]*/fd -lname '*deleted*' 2>/dev/null | head -20",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_swap_high",
@@ -1335,6 +1490,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "swap 使用过半，物理内存不足或存在内存泄漏，性能可能已明显下降。",
         command: "free 2>/dev/null | awk '/^Swap:/ && $2>0 && $3/$2 > 0.5 {print \"used=\"$3\" total=\"$2}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_journal_oversize",
@@ -1344,6 +1500,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/var/log/journal 体积超过 1GB，建议通过 journalctl --vacuum 或 SystemMaxUse 收敛。",
         command: "du -sm /var/log/journal 2>/dev/null | awk '$1 > 1024 {print $1\" MB\"}'",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_miner_process",
@@ -1353,6 +1510,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "进程列表中出现 xmrig / minerd / kdevtmpfsi / kinsing / watchbog 等已知挖矿程序特征。",
         command: "ps -eo args 2>/dev/null | grep -iE 'xmrig|minerd|kdevtmpfsi|kinsing|watchbog' | grep -v grep | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "anomaly_high_cpu_process",
@@ -1362,6 +1520,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "存在 CPU 占用超过 90% 的进程，可能是失控任务或挖矿等恶意程序，需核对进程身份。",
         command: "ps -eo pcpu,comm --sort=-pcpu 2>/dev/null | awk 'NR>1 && $1+0 > 90 {print}' | head -5",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     // ─── virus：病毒/恶意程序（仅指纹/特征检测，不依赖外部杀毒引擎）────
     ScanRule {
@@ -1372,6 +1531,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "进程列表命中已知恶意程序/木马/后门进程名指纹（与挖矿规则去重），高度疑似恶意程序正在运行，需立即人工排查。",
         command: "ps -eo comm,args 2>/dev/null | grep -iE '@@VIRUS_PROC@@' | grep -v grep | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_suspicious_sysbin",
@@ -1381,6 +1541,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/bin、/usr/bin、/usr/sbin 等系统命令目录近 7 天新增且不属于任何软件包（rpm -qf / dpkg -S 查无属主）的可执行文件，恶意程序替换或驻留系统目录的典型特征。",
         command: "for d in /bin /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin; do find \"$d\" -maxdepth 1 -type f -executable -mtime -7 2>/dev/null; done | while read -r f; do if command -v rpm >/dev/null 2>&1; then rpm -qf \"$f\" >/dev/null 2>&1 || echo \"$f\"; elif command -v dpkg >/dev/null 2>&1; then dpkg -S \"$f\" >/dev/null 2>&1 || echo \"$f\"; else echo \"$f\"; fi; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_hidden_name_fp",
@@ -1390,6 +1551,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/bin、/usr/bin、/usr/sbin、/usr/local/bin、/opt 下存在以 . 开头命名的可执行文件，恶意程序常以隐藏命名驻留（区别于 sec_hidden_exec_tmp 仅查临时目录）。",
         command: "find /bin /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /opt -maxdepth 3 -type f -name '.*' -executable 2>/dev/null | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_persistence_fp",
@@ -1399,6 +1561,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "systemd 单元、init.d、rc.local、cron.d 等启动持久化点近 7 天新增脚本，或 rc/profile/bashrc 检出 curl|wget、base64 -d 下载执行特征，病毒自启动/持久化常见手法。",
         command: "{ find /etc/systemd/system /etc/init.d /etc/rc.d /etc/cron.d /etc/cron.hourly /etc/cron.daily -maxdepth 2 -type f -mtime -7 2>/dev/null; grep -lE 'curl|wget|base64[[:space:]]+-d' /etc/rc.local /etc/profile /etc/profile.d/*.sh /etc/bash.bashrc 2>/dev/null; find /root /home -maxdepth 3 -name '.bashrc' -mtime -7 2>/dev/null; } | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_memfd_fp",
@@ -1408,6 +1571,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/proc 下存在进程映射 memfd 匿名内存文件（(deleted) 无落盘），是无文件内存马/恶意程序的典型形态；systemd、部分守护进程与容器运行时会使用 memfd，命中需结合进程名与业务场景确认。",
         command: "for p in /proc/[0-9]*; do grep -qE '^[0-9a-f]+[[:space:]]+[0-9a-f]+[[:space:]]+.*memfd:.*\\(deleted\\)' \"$p/maps\" 2>/dev/null && echo \"pid=${p#/proc/} comm=$(cat \"$p/comm\" 2>/dev/null) 存在 memfd 匿名映射\"; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_rootkit_lkm_fp",
@@ -1417,6 +1581,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "已加载内核模块列表命中已知 rootkit 模块名（Diamorphine / Suterusu / Reptile / adore-ng / knark 等），属内核级后门，需立即排查（区别于 sec_hidden_module 的隐藏模块检测）。",
         command: "lsmod 2>/dev/null | awk 'NR>1 {print $1}' | grep -iE '@@VIRUS_LKM@@' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_comm_path_mismatch",
@@ -1426,6 +1591,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "comm 为常见系统服务名（systemd/sshd/cron/nginx 等）但主可执行文件位于 /tmp、/dev/shm 或已删除，伪装系统进程的典型特征；命中需结合业务场景确认。",
         command: "for p in /proc/[0-9]*; do c=$(cat \"$p/comm\" 2>/dev/null); e=$(readlink \"$p/exe\" 2>/dev/null); case \"$c\" in systemd|sshd|cron|crond|nginx|apache2|httpd|mysqld|postgres|named|dhclient|ntpd|syslogd) ;; *) continue;; esac; case \"$e\" in /tmp/*|/var/tmp/*|/dev/shm/*|/*\"(deleted)\") echo \"pid=${p#/proc/} comm=$c exe=$e 服务名与可执行路径不符\";; esac; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_lib_recent_unowned",
@@ -1435,6 +1601,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/usr/lib、/usr/local/lib 等动态库目录近 7 天新增且不属于任何软件包的 .so 文件，恶意动态库/注入载荷驻留特征（与 virus_suspicious_sysbin 同思路但针对库文件）。",
         command: "for d in /usr/lib /usr/lib64 /usr/local/lib /usr/local/lib64; do find \"$d\" -maxdepth 1 -type f -name '*.so*' -mtime -7 2>/dev/null; done | while read -r f; do if command -v rpm >/dev/null 2>&1; then rpm -qf \"$f\" >/dev/null 2>&1 || echo \"$f\"; elif command -v dpkg >/dev/null 2>&1; then dpkg -S \"$f\" >/dev/null 2>&1 || echo \"$f\"; else echo \"$f\"; fi; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_etc_recent_exec",
@@ -1444,6 +1611,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "/etc 及子目录近 7 天新增可执行文件（排除 init.d / cron / systemd / udev 等已知持久化点，其由 virus_persistence_fp 覆盖），攻击者常落 /etc 下伪装系统脚本。",
         command: "find /etc -maxdepth 3 -type f -executable -mtime -7 2>/dev/null | grep -vE '/(init\\.d|rc[0-9]?\\.d|rc\\.d|cron\\.|systemd|udev|alternatives|NetworkManager|dbus-1|pm-utils)/' | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "virus_net_suspicious_peer",
@@ -1453,6 +1621,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "进程建立网络连接但其主可执行文件位于 /tmp、/var/tmp、/dev/shm 或已删除（(deleted)），恶意回连/无文件载荷常见形态；软件包升级后残留的 (deleted) 进程为已知误报来源，命中需人工确认。",
         command: "ss -tnp 2>/dev/null | grep -oE 'pid=[0-9]+' | sed 's/pid=//' | sort -u | while read -r pid; do e=$(readlink \"/proc/$pid/exe\" 2>/dev/null); case \"$e\" in /tmp/*|/var/tmp/*|/dev/shm/*|/*\"(deleted)\") echo \"pid=$pid exe=$e 建立网络连接但可执行文件位于临时目录或已删除\";; esac; done | head -10",
         heavy: false,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "heavy_virus_suid_new",
@@ -1462,6 +1631,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "全盘检出近 7 天新增的 SUID 可执行文件，提权木马落点的高危特征；全盘遍历开销大，默认禁用（区别于 sec_tmp_suid 仅查临时目录）。",
         command: "find / -xdev \\( -path /proc -o -path /sys -o -path /dev -o -path /run \\) -prune -o -type f -perm -4000 -mtime -7 -print 2>/dev/null | head -10",
         heavy: true,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "heavy_virus_fingerprint_scan",
@@ -1471,6 +1641,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "遍历 /home、/root、/var/www、/opt、/usr/local、/tmp、/var/tmp 等用户可写目录，检出近 14 天新增且文件名命中已知恶意命名特征的可执行文件；启发式扫描误报率较高，命中需人工确认，默认禁用。",
         command: "find /home /root /var/www /opt /usr/local /tmp /var/tmp -xdev -type f -mtime -14 \\( -executable -o -name '*.sh' \\) 2>/dev/null | grep -iE '@@VIRUS_FILE_PATTERN@@' | head -20",
         heavy: true,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "heavy_virus_elf_suspect",
@@ -1480,6 +1651,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "对系统与用户目录下的 ELF 可执行文件做快速特征检查（UPX 加壳标记），加壳常被病毒用于免杀；需预装 binutils 的 strings，扫描开销大，默认禁用（未安装 strings 时静默通过）。",
         command: "command -v strings >/dev/null 2>&1 && find /usr/bin /usr/sbin /bin /sbin /usr/local/bin /opt /home /root /var/www -maxdepth 4 -type f -executable 2>/dev/null | head -300 | while read -r f; do [ \"$(head -c 4 \"$f\" 2>/dev/null | od -An -tx1 | tr -d ' \\n')\" = \"7f454c46\" ] || continue; strings \"$f\" 2>/dev/null | grep -qE 'UPX[0-9]!|UPX!' && echo \"$f 疑似 UPX 加壳（待确认）\"; done | head -20",
         heavy: true,
+        probe: RuleProbe::Shell,
     },
     // ─── 重规则（默认禁用，可在规则管理中手动开启）─────────────
     ScanRule {
@@ -1490,6 +1662,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "全盘遍历查找超过 2GB 的文件，可能为失控的日志、转储或备份文件；扫描开销大，默认禁用。",
         command: "find / -xdev -type f -size +2G 2>/dev/null | head -20",
         heavy: true,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "heavy_docker_image_cve",
@@ -1499,6 +1672,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "调用本机 trivy 扫描本地镜像的 HIGH/CRITICAL 漏洞；需预装 trivy 且首次运行会拉取漏洞库，开销大，默认禁用（未安装 trivy 时静默通过）。",
         command: "command -v trivy >/dev/null 2>&1 && command -v docker >/dev/null 2>&1 && for img in $(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -v '<none>' | head -10); do trivy image --quiet --no-progress --severity HIGH,CRITICAL \"$img\" 2>/dev/null | grep -E 'Total: [1-9]' | sed \"s|^|$img |\"; done | head -20",
         heavy: true,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "heavy_rootkit_scan",
@@ -1508,6 +1682,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "调用 rkhunter/chkrootkit 扫描已知 rootkit 指纹；需预装工具并定期更新库，开销大，默认禁用（未安装时静默通过）。",
         command: "{ command -v rkhunter >/dev/null 2>&1 && rkhunter --check --skip-keypress --report-warnings-only --nocolors 2>/dev/null | grep -iE 'warning|infected'; command -v chkrootkit >/dev/null 2>&1 && chkrootkit 2>/dev/null | grep -i 'infected'; } | head -20",
         heavy: true,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "heavy_world_writable",
@@ -1517,6 +1692,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "全盘遍历查找其他用户可写文件（排除 /proc、/sys、/dev 及 /tmp 等 sticky 目录），可被任意本地用户篡改；全盘扫描开销大，默认禁用。",
         command: "find / -xdev \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -type f -perm -o+w -print 2>/dev/null | grep -vE '^/(tmp|var/tmp|dev/shm)/' | head -20",
         heavy: true,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "heavy_suid_world_writable",
@@ -1526,6 +1702,7 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "SUID/SGID 且全局可写的文件可被任意用户替换内容后借提权执行，属高危；全盘扫描开销大，默认禁用。",
         command: "find / -xdev \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -type f -perm -o+w -perm /6000 -print 2>/dev/null | head -10",
         heavy: true,
+        probe: RuleProbe::Shell,
     },
     ScanRule {
         id: "heavy_orphan_files",
@@ -1535,6 +1712,79 @@ static BUILTIN_RULES: [ScanRule; 150] = [
         desc: "全盘遍历查找属主/属组已不存在的文件，常见于账户删除后的残留或攻击者遗留载荷；全盘扫描开销大，默认禁用。",
         command: "find / -xdev \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o \\( -nouser -o -nogroup \\) -print 2>/dev/null | head -20",
         heavy: true,
+        probe: RuleProbe::Shell,
+    },
+    // ─── 数据库安全巡检（§8，probe=Sql；command 为检查项描述而非 SQL，
+    //     各 db_type 的实际只读查询见 db_scan_queries.rs，经数据源连接执行）────
+    ScanRule {
+        id: "db_sec_empty_pw",
+        category: "security",
+        level: "critical",
+        title: "数据库存在空口令/默认账号",
+        desc: "存在密码为空的数据库账号或匿名默认账号，可被无密码直接登录。",
+        command: "检查密码为空或匿名（空用户名）的可登录账号：MySQL/MariaDB mysql.user、PostgreSQL pg_authid、MSSQL sys.sql_logins。",
+        heavy: false,
+        probe: RuleProbe::Sql,
+    },
+    ScanRule {
+        id: "db_sec_root_remote",
+        category: "security",
+        level: "critical",
+        title: "root/高权限账号允许远程登录",
+        desc: "root/sa/超级用户等高权限账号可从非本机地址登录，一旦被爆破或泄露即可完全控制数据库。",
+        command: "检查高权限账号的远程可达性：MySQL/MariaDB mysql.user 中 root 或带 SUPER 权限的非本机 host 账号、PostgreSQL pg_hba 中对 all/任意地址放行的 host 规则、MSSQL sa 账号启用。",
+        heavy: false,
+        probe: RuleProbe::Sql,
+    },
+    ScanRule {
+        id: "db_sec_priv_wide",
+        category: "security",
+        level: "warning",
+        title: "存在权限过大的应用账号",
+        desc: "非内置账号被授予 SUPER/GRANT/全库增删改查或 sysadmin/rolsuper 等过大权限，违反最小权限原则，注入或拖库时损失被放大。",
+        command: "检查非内置账号的过大授权：MySQL/MariaDB mysql.user 全局权限位、PostgreSQL pg_authid 的 rolsuper、MSSQL sysadmin 角色成员。",
+        heavy: false,
+        probe: RuleProbe::Sql,
+    },
+    ScanRule {
+        id: "db_sec_listen_addr",
+        category: "security",
+        level: "warning",
+        title: "数据库监听地址绑定到全部网卡",
+        desc: "数据库监听 0.0.0.0/*/:: 等全部网卡地址，暴露在非可信网络中，扩大被扫描与爆破面。",
+        command: "检查服务端监听/绑定配置：MySQL/MariaDB @@global.bind_address、PostgreSQL pg_settings.listen_addresses（SQLite 无网络监听、MSSQL 监听配置不在 SQL 可查范围，均跳过；Redis 由 db_redis_protected_mode 覆盖）。",
+        heavy: false,
+        probe: RuleProbe::Sql,
+    },
+    ScanRule {
+        id: "db_redis_no_auth",
+        category: "security",
+        level: "critical",
+        title: "Redis 未设置访问密码",
+        desc: "requirepass 为空且 default 用户开启 nopass，任何客户端无需认证即可读写全部数据并执行高危命令。",
+        command: "检查 Redis 认证配置：CONFIG GET requirepass 为空，或 ACL GETUSER default 的 flags 含 nopass。",
+        heavy: false,
+        probe: RuleProbe::Sql,
+    },
+    ScanRule {
+        id: "db_redis_protected_mode",
+        category: "security",
+        level: "critical",
+        title: "Redis protected-mode 关闭或绑定全部网卡",
+        desc: "protected-mode no 且 bind 覆盖全部网卡时，未授权访问的最后一道防线被移除，公网/内网暴露即可被直接接管。",
+        command: "检查 Redis 网络暴露配置：CONFIG GET protected-mode 为 no，或 CONFIG GET bind 为空/含 0.0.0.0/*（监听全部网卡）。",
+        heavy: false,
+        probe: RuleProbe::Sql,
+    },
+    ScanRule {
+        id: "db_redis_dangerous_cmd",
+        category: "security",
+        level: "warning",
+        title: "Redis 高危命令未禁用",
+        desc: "FLUSHALL/FLUSHDB/CONFIG/EVAL/SHUTDOWN/KEYS/DEBUG 等高危命令未通过 rename-command 禁用或改名，一旦被未授权访问即可清库、改配置或写文件。",
+        command: "检查 CONFIG GET rename-command：高危命令（FLUSHALL/FLUSHDB/CONFIG/EVAL/EVALSHA/SHUTDOWN/KEYS/DEBUG）未 rename 为空串禁用。",
+        heavy: false,
+        probe: RuleProbe::Sql,
     },
 ];
 
@@ -1545,7 +1795,7 @@ mod tests {
     #[test]
     fn test_builtin_rules_basic() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 150);
+        assert_eq!(rules.len(), 157);
         // id 唯一且只含安全字符（供 @@RULE_<id>@@ 标记拼接）
         let mut ids: Vec<&str> = rules.iter().map(|r| r.id).collect();
         ids.sort_unstable();
@@ -1564,6 +1814,44 @@ mod tests {
         for category in ["security", "fault", "anomaly", "virus"] {
             assert!(rules.iter().any(|r| r.category == category));
         }
+    }
+
+    #[test]
+    fn test_db_scan_rules() {
+        // §8.1 改造点 4：数据库巡检规则统一 db_ 前缀、probe=Sql、category='security'、heavy=false
+        let rules = builtin_rules();
+        let db_rules: Vec<_> = rules.iter().filter(|r| r.probe == RuleProbe::Sql).collect();
+        assert_eq!(db_rules.len(), 7);
+        for rule in &db_rules {
+            assert!(
+                rule.id.starts_with("db_"),
+                "Sql 规则 id 须 db_ 前缀: {}",
+                rule.id
+            );
+            assert_eq!(rule.category, "security");
+            assert!(!rule.heavy);
+            assert!(["info", "warning", "critical"].contains(&rule.level));
+        }
+        // 存量服务器规则全部为默认 Shell 通道
+        assert!(rules
+            .iter()
+            .filter(|r| !r.id.starts_with("db_"))
+            .all(|r| r.probe == RuleProbe::Shell));
+        // 七条规则清单固定
+        let mut ids: Vec<&str> = db_rules.iter().map(|r| r.id).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                "db_redis_dangerous_cmd",
+                "db_redis_no_auth",
+                "db_redis_protected_mode",
+                "db_sec_empty_pw",
+                "db_sec_listen_addr",
+                "db_sec_priv_wide",
+                "db_sec_root_remote",
+            ]
+        );
     }
 
     #[test]
@@ -1590,7 +1878,8 @@ mod tests {
 
     #[test]
     fn test_parse_rule_states() {
-        let states = parse_rule_states("sec_uid0=0, heavy_large_files=1 ,bad,foo=2,=1,sec_telnet_listen=0");
+        let states =
+            parse_rule_states("sec_uid0=0, heavy_large_files=1 ,bad,foo=2,=1,sec_telnet_listen=0");
         assert_eq!(states.len(), 3);
         assert_eq!(states.get("sec_uid0"), Some(&false));
         assert_eq!(states.get("heavy_large_files"), Some(&true));
@@ -1667,10 +1956,7 @@ mod tests {
         // 三个占位符均能替换；无占位符的命令原样返回
         let cmd = fps.substitute("a @@VIRUS_LKM@@ b @@VIRUS_FILE_PATTERN@@ c");
         assert_eq!(cmd, "a m1 b f1 c");
-        let plain = builtin_rules()
-            .iter()
-            .find(|r| r.id == "sec_uid0")
-            .unwrap();
+        let plain = builtin_rules().iter().find(|r| r.id == "sec_uid0").unwrap();
         assert_eq!(fps.substitute(plain.command), plain.command);
     }
 }

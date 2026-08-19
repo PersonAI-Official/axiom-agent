@@ -1,6 +1,7 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { ChatMessage, ChatSession, ToolCallInfo } from '../../types'
+import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo } from '../../types'
 import type { OpsChatSession } from '@/api/moudels/ops'
+import type { OpsDbCommandPendingPayload, OpsDbCommandResolvedPayload, OpsDbCommandFinishedPayload } from '@/api/moudels/datasource'
 import type { OpsCommandPendingPayload, OpsCommandConfirmedPayload, OpsCommandCancelledPayload, OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
 import { mapExecStatus, formatToolArgs, parseAskUserResult, parseExecutorId, detectDetachedRunning, parseSessionTime, uid } from './types'
 import type { SubAgentDeps } from './sub_agent'
@@ -17,6 +18,8 @@ export interface EventHandlerDeps {
     isMock: boolean
     // Maps
     byConfirmId: Map<string, MsgRef>
+    /** 数据源 SQL 确认流的 messageId 集合：confirm/cancel 据此路由到 datasource_sql_confirm/cancel */
+    dbConfirmIds: Set<string>
     byExecutorId: Map<string, MsgRef>
     byToolCallId: Map<string, MsgRef>
     byReasoningId: Map<string, MsgRef>
@@ -226,6 +229,71 @@ export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: Even
         exitCode,
         duration: Date.now() - msg.ts,
         status: mapExecStatus(p.status),
+    }
+}
+
+// ---- ops_db_command_*：数据源 SQL 确认卡（§10.5，复用消息级命令卡，按 messageId 路由） ----
+
+export function onDbCommandPending(p: OpsDbCommandPendingPayload, deps: EventHandlerDeps) {
+    const session = deps.findSession(deps.activeSessionId) ?? deps.current
+    if (!session || !p.messageId) return
+    let msg = session.messages.find((m) => m.id === p.messageId)
+    if (!msg) {
+        msg = {
+            id: p.messageId,
+            role: 'agent',
+            content: `已识别意图：${p.intent || '执行 SQL'}，请确认是否执行。`,
+            pending: true,
+            confirmed: false,
+            ts: Date.now(),
+        }
+        session.messages.push(msg)
+    }
+    msg.command = {
+        text: p.sql,
+        risk: (p.risk || 'medium') as RiskLevel,
+        intent: p.intent || '执行 SQL',
+        explanation: p.explanation || '',
+        serverNames: p.datasourceName ? [p.datasourceName] : undefined,
+        messageId: p.messageId,
+    }
+    msg.pending = true
+    deps.byConfirmId.set(p.messageId, { sessionId: session.id, messageId: msg.id })
+    deps.dbConfirmIds.add(p.messageId)
+    session.updatedAt = Date.now()
+}
+
+export function onDbCommandConfirmed(p: OpsDbCommandResolvedPayload, deps: EventHandlerDeps) {
+    const ref_ = deps.byConfirmId.get(p.messageId)
+    const msg = ref_ ? deps.findMessage(ref_) : undefined
+    if (msg) msg.confirmed = true
+}
+
+export function onDbCommandCancelled(p: OpsDbCommandResolvedPayload, deps: EventHandlerDeps) {
+    const ref_ = deps.byConfirmId.get(p.messageId)
+    const msg = ref_ ? deps.findMessage(ref_) : undefined
+    if (!msg) return
+    msg.pending = false
+    msg.result = {
+        output: p.reason || '已取消，SQL 未执行',
+        status: 'cancelled',
+    }
+}
+
+/** db 终态状态映射：success 直传，其余沿用 mapExecStatus */
+function mapDbExecStatus(status: string): ExecStatus {
+    return status === 'success' ? 'success' : mapExecStatus(status)
+}
+
+export function onDbCommandFinished(p: OpsDbCommandFinishedPayload, deps: EventHandlerDeps) {
+    const ref_ = deps.byConfirmId.get(p.messageId)
+    const msg = ref_ ? deps.findMessage(ref_) : undefined
+    if (!msg) return
+    msg.pending = false
+    msg.result = {
+        output: p.output || '',
+        duration: p.duration,
+        status: mapDbExecStatus(p.status),
     }
 }
 
@@ -776,6 +844,18 @@ export async function ensureListeners(deps: EventHandlerDeps) {
         await listen<OpsCommandFinishedPayload>('ops_command_finished', (e) => {
             void onCommandFinished(e.payload, deps)
         }),
+        await listen<OpsDbCommandPendingPayload>('ops_db_command_pending', (e) =>
+            onDbCommandPending(e.payload, deps)
+        ),
+        await listen<OpsDbCommandResolvedPayload>('ops_db_command_confirmed', (e) =>
+            onDbCommandConfirmed(e.payload, deps)
+        ),
+        await listen<OpsDbCommandResolvedPayload>('ops_db_command_cancelled', (e) =>
+            onDbCommandCancelled(e.payload, deps)
+        ),
+        await listen<OpsDbCommandFinishedPayload>('ops_db_command_finished', (e) =>
+            onDbCommandFinished(e.payload, deps)
+        ),
         await listen<{ sessionId: string; title: string }>('ops_session_title_updated', (e) => {
             const { sessionId, title } = e.payload
             const session = deps.findSession(sessionId)

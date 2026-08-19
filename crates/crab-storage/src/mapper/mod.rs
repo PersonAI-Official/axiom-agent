@@ -16,6 +16,8 @@ pub mod ops_alert;
 pub mod ops_alert_report;
 pub mod ops_audit_log;
 pub mod ops_chat_session;
+pub mod ops_datasource;
+pub mod ops_datasource_metric;
 pub mod ops_dynamic_group_rule;
 pub mod ops_finding;
 pub mod ops_metric_aggregation;
@@ -29,6 +31,7 @@ pub mod ops_server_group;
 pub mod ops_server_metric;
 pub mod ops_server_service;
 pub mod ops_server_status_log;
+pub mod ops_sql_exec_record;
 pub mod quest_info;
 pub mod raw_memory;
 pub mod schedule_task;
@@ -54,6 +57,12 @@ pub use ops_alert::OpsAlertMapper;
 pub use ops_alert_report::OpsAlertReportMapper;
 pub use ops_audit_log::{OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter};
 pub use ops_chat_session::OpsChatSessionMapper;
+pub use ops_datasource::{OpsDatasourceFilter, OpsDatasourceMapper};
+pub use ops_datasource_metric::{
+    datasource_metric_value, OpsDatasourceMetricDailyMapper, OpsDatasourceMetricDailyPo,
+    OpsDatasourceMetricHourlyMapper, OpsDatasourceMetricHourlyPo, OpsDatasourceMetricMapper,
+    DATASOURCE_METRIC_COLUMNS,
+};
 pub use ops_dynamic_group_rule::OpsDynamicGroupRuleMapper;
 pub use ops_finding::OpsFindingMapper;
 pub use ops_metric_aggregation::{MetricAggRow, OpsMetricDailyMapper, OpsMetricHourlyMapper};
@@ -67,6 +76,9 @@ pub use ops_server_group::OpsServerGroupMapper;
 pub use ops_server_metric::OpsServerMetricMapper;
 pub use ops_server_service::OpsServerServiceMapper;
 pub use ops_server_status_log::OpsServerStatusLogMapper;
+pub use ops_sql_exec_record::{
+    OpsSqlExecQueryFilter, OpsSqlExecRecordMapper, OpsSqlExecRecordPage,
+};
 pub use quest_info::QuestInfoMapper;
 pub use raw_memory::RawMemoryMapper;
 pub use schedule_task::ScheduleTaskMapper;
@@ -92,6 +104,11 @@ pub use ops_alert::OpsAlertMapperImpl;
 pub use ops_alert_report::OpsAlertReportMapperImpl;
 pub use ops_audit_log::OpsAuditLogMapperImpl;
 pub use ops_chat_session::OpsChatSessionMapperImpl;
+pub use ops_datasource::OpsDatasourceMapperImpl;
+pub use ops_datasource_metric::{
+    OpsDatasourceMetricDailyMapperImpl, OpsDatasourceMetricHourlyMapperImpl,
+    OpsDatasourceMetricMapperImpl,
+};
 pub use ops_dynamic_group_rule::OpsDynamicGroupRuleMapperImpl;
 pub use ops_finding::OpsFindingMapperImpl;
 pub use ops_metric_aggregation::{OpsMetricDailyMapperImpl, OpsMetricHourlyMapperImpl};
@@ -105,6 +122,7 @@ pub use ops_server_group::OpsServerGroupMapperImpl;
 pub use ops_server_metric::OpsServerMetricMapperImpl;
 pub use ops_server_service::OpsServerServiceMapperImpl;
 pub use ops_server_status_log::OpsServerStatusLogMapperImpl;
+pub use ops_sql_exec_record::OpsSqlExecRecordMapperImpl;
 pub use quest_info::QuestInfoMapperImpl;
 pub use raw_memory::RawMemoryMapperImpl;
 pub use schedule_task::ScheduleTaskMapperImpl;
