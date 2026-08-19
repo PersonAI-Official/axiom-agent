@@ -75,8 +75,12 @@ fn write_opt_metric(
     v: &serde_json::Value,
 ) -> Result<(), AppError> {
     match v.as_f64() {
-        Some(n) => sheet.write_number(row, col, n)?,
-        None => sheet.write_string(row, col, "-")?,
+        Some(n) => {
+            sheet.write_number(row, col, n)?;
+        }
+        None => {
+            sheet.write_string(row, col, "-")?;
+        }
     }
     Ok(())
 }
