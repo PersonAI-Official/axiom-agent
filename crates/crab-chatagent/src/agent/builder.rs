@@ -51,6 +51,8 @@ pub struct PersonAgentEngineBuilder {
     default_visible_tool_names: Vec<String>,
     /// 运维会话绑定的目标服务器提示词（None 时跳过注入）
     bound_servers_prompt: Option<String>,
+    /// 运维会话绑定的目标数据源提示词（None 时跳过注入）
+    bound_datasources_prompt: Option<String>,
 }
 
 impl PersonAgentEngineBuilder {
@@ -77,6 +79,7 @@ impl PersonAgentEngineBuilder {
             embedding_provider: None,
             default_visible_tool_names: Vec::new(),
             bound_servers_prompt: None,
+            bound_datasources_prompt: None,
         }
     }
 
@@ -228,6 +231,12 @@ impl PersonAgentEngineBuilder {
         self
     }
 
+    /// 设置运维会话绑定的目标数据源提示词（注入系统提示词「仅能操作」硬限制段）
+    pub fn bound_datasources_prompt(mut self, prompt: String) -> Self {
+        self.bound_datasources_prompt = Some(prompt);
+        self
+    }
+
     /// 构建智能体
     ///
     /// 对应 Java: `PersonAgentEngineBuilder.build()`
@@ -294,6 +303,7 @@ impl PersonAgentEngineBuilder {
             embedding_provider: self.embedding_provider,
             default_visible_tool_names: self.default_visible_tool_names,
             bound_servers_prompt: self.bound_servers_prompt,
+            bound_datasources_prompt: self.bound_datasources_prompt,
         })
     }
 }

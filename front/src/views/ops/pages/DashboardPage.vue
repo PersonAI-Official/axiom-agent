@@ -1079,6 +1079,26 @@ function gotoFindings() {
   gap: 20px;
 }
 
+.head-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.head-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--app-text-tertiary);
+  pointer-events: none;
+}
+
+.head-search-input {
+  height: 24px;
+  width: 160px;
+  padding-left: 26px;
+  font-size: 12px;
+}
+
 .sort-switch {
   display: flex;
   align-items: center;

@@ -57,6 +57,22 @@ impl SystemPromptHandler {
         ))
     }
 
+    /// 构建会话绑定目标数据源提示词片段
+    ///
+    /// 运维会话绑定的数据源与 quest 绑定，驱动时注入系统提示词，
+    /// 明确告知模型【仅能】对下列已绑定数据源发起任何操作，禁止越权调用未列出数据源；
+    /// 代码层由 `authorize_datasource_id` 对所有带 datasourceId 参数的工具强制执行同一白名单。
+    pub(crate) fn build_bound_datasources_section(&self) -> Option<String> {
+        let datasources = self.bound_datasources_prompt.as_deref()?.trim();
+        if datasources.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "## 目标数据源\n\n用户在当前会话中绑定了以下目标数据源（数据库）。你【仅能】对以下已绑定数据源发起任何操作：包括但不限于 execSql、killSession、查询指标、查看会话/锁/慢查询等——凡带 datasourceId 参数的工具，目标必须出自下列清单；【严禁】对未在下列中列出的数据源发起任何工具调用，违规调用会被代码层直接拦截报错。未明确指定目标时，默认在以下全部绑定数据源上执行查询与操作，不再追问选择哪一个：\n{}",
+            datasources
+        ))
+    }
+
     pub(crate) fn build_agent_info_management_section(&self) -> Option<String> {
         if !self.tool_allowed("updateAgentInfo") && !self.tool_allowed("updateSoulContent") {
             return None;

@@ -102,6 +102,8 @@ pub struct ChatAgent {
     default_visible_tool_names: Vec<String>,
     /// 运维会话绑定的目标服务器提示词（注入系统提示词「仅能操作」硬限制段；None 跳过）
     bound_servers_prompt: Option<String>,
+    /// 运维会话绑定的目标数据源提示词（同上；None 跳过）
+    bound_datasources_prompt: Option<String>,
 }
 
 /// 短期记忆写入模式

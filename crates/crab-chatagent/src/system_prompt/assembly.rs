@@ -41,6 +41,7 @@ impl SystemPromptHandler {
         self.append_section(&mut prompt, self.build_action_guidelines_section());
         self.append_section(&mut prompt, self.build_workspace_env_section());
         self.append_section(&mut prompt, self.build_bound_servers_section());
+        self.append_section(&mut prompt, self.build_bound_datasources_section());
         self.append_section(&mut prompt, self.build_schedule_task_section());
         self.append_section(&mut prompt, self.build_agent_info_management_section());
         self.append_section(&mut prompt, self.build_multi_agent_collaboration_section());

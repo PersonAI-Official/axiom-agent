@@ -24,6 +24,8 @@ pub struct SystemPromptHandler {
     pub(super) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     /// 运维会话绑定的目标服务器提示词（None 时跳过「目标服务器」段）
     pub(super) bound_servers_prompt: Option<String>,
+    /// 运维会话绑定的目标数据源提示词（None 时跳过「目标数据源」段）
+    pub(super) bound_datasources_prompt: Option<String>,
     /// 子智能体处理器（多智能体协同段的子智能体清单来源）
     pub(super) sub_agent_handler: Option<Arc<dyn SubAgentHandler>>,
     /// 委派工具（callSubAgent/searchContext）是否已注册可用
@@ -51,6 +53,7 @@ impl SystemPromptHandler {
             permission_map,
             embedding_provider: None,
             bound_servers_prompt: None,
+            bound_datasources_prompt: None,
             sub_agent_handler: None,
             sub_agent_delegation_enabled: false,
             sub_agent_identity: None,
@@ -68,6 +71,12 @@ impl SystemPromptHandler {
     /// 设置运维会话绑定的目标服务器提示词（驱动时由 src-tauri 侧注入）
     pub fn with_bound_servers_prompt(mut self, prompt: Option<String>) -> Self {
         self.bound_servers_prompt = prompt;
+        self
+    }
+
+    /// 设置运维会话绑定的目标数据源提示词（驱动时由 src-tauri 侧注入）
+    pub fn with_bound_datasources_prompt(mut self, prompt: Option<String>) -> Self {
+        self.bound_datasources_prompt = prompt;
         self
     }
 

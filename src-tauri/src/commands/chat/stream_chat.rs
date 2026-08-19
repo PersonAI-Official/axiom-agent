@@ -251,6 +251,42 @@ async fn load_bound_servers_prompt(data: &AgentRunData, quest_id: &str) -> Optio
     Some(lines.join("\n"))
 }
 
+/// 读取运维会话（quest）绑定的目标数据源，生成系统提示词片段
+///
+/// 与 `load_bound_servers_prompt` 同链路：仅注入资产信息（名称/类型/地址/库名/状态/ID），绝不包含凭证；
+/// 会话未绑定数据源或会话不存在时返回 None（跳过注入）。
+/// 注入后由 `SystemPromptHandler::build_bound_datasources_section` 包装为「仅能操作」硬限制文案。
+async fn load_bound_datasources_prompt(data: &AgentRunData, quest_id: &str) -> Option<String> {
+    let session = data
+        .ops_chat_session_mapper
+        .get_by_id(quest_id)
+        .await
+        .ok()
+        .flatten()?;
+    let ids: Vec<&str> = session
+        .datasource_ids
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(ids.len());
+    for id in ids {
+        match data.ops_handlers.deps.ops_datasource_mapper.get_by_id(id).await {
+            Ok(Some(po)) => {
+                lines.push(format!(
+                    "- {}（{} {}:{}/{}）：状态 {}，数据源ID {}",
+                    po.name, po.db_type, po.host, po.port, po.database, po.status, po.id
+                ));
+            }
+            _ => lines.push(format!("- 数据源ID {}（资产信息缺失，可能已删除）", id)),
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 /// 仅构建 ChatAgent（不执行 initialize_agent、不注册到 Registry、不运行）
 ///
 /// 复用 `build_and_run_agent` 的步骤 1-8、13（runtime 创建），跳过步骤 9-12。
@@ -677,6 +713,10 @@ pub async fn build_chat_agent_only(
     // 运维会话（quest）绑定的目标服务器 -> 系统提示词（未绑定或非运维会话时跳过）
     if let Some(servers_prompt) = load_bound_servers_prompt(data, quest_id).await {
         builder = builder.bound_servers_prompt(servers_prompt);
+    }
+    // 运维会话（quest）绑定的目标数据源 -> 系统提示词（同上）
+    if let Some(datasources_prompt) = load_bound_datasources_prompt(data, quest_id).await {
+        builder = builder.bound_datasources_prompt(datasources_prompt);
     }
     if let Some(cm) = context_manager {
         builder = builder.context_manager(cm);
