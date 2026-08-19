@@ -599,61 +599,6 @@ impl EmbeddingProvider for MockEmbeddingProvider {
     }
 }
 
-// ─── Mock FileBackupHandler ─────────────────────────────────
-
-pub struct MockFileBackupHandler {
-    pub entries: Vec<FileBackupEntry>,
-    pub content: Option<String>,
-    pub restore_result: Result<(), String>,
-}
-
-impl MockFileBackupHandler {
-    pub fn new(
-        entries: Vec<FileBackupEntry>,
-        content: Option<String>,
-        restore_result: Result<(), String>,
-    ) -> Self {
-        Self {
-            entries,
-            content,
-            restore_result,
-        }
-    }
-}
-
-impl FileBackupHandler for MockFileBackupHandler {
-    fn list_backups(
-        &self,
-        conversation_id: Option<&str>,
-        file_path: Option<&str>,
-    ) -> Vec<FileBackupEntry> {
-        self.entries
-            .iter()
-            .filter(|e| conversation_id.map_or(true, |c| e.conversation_id == c))
-            .filter(|e| file_path.map_or(true, |p| e.file_path.contains(p)))
-            .cloned()
-            .collect()
-    }
-
-    fn get_backup_content(
-        &self,
-        _conversation_id: &str,
-        _file_uuid: &str,
-        _version: &str,
-    ) -> Option<String> {
-        self.content.clone()
-    }
-
-    fn restore_backup(
-        &self,
-        _conversation_id: &str,
-        _file_uuid: &str,
-        _version: &str,
-    ) -> Result<(), String> {
-        self.restore_result.clone()
-    }
-}
-
 // ─── MockMcpServerConfigHandler ───────────────────────────────
 
 pub struct MockMcpServerConfigHandler {
@@ -731,7 +676,6 @@ pub fn build_mock_context() -> ToolBuildContext {
         mcp_handler: None,
         skin_manager: None,
         skin_event_handler: None,
-        file_backup_handler: None,
         mcp_server_config_handler: None,
         multimedia_handler: None,
         agent_site_handler: None,

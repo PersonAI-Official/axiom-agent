@@ -486,8 +486,16 @@ async function onRejectTool(tool: ToolCallInfo) {
 
         <!-- 过程体：非折叠头消息 Teleport 进回合折叠框（foldId 指向头部消息的过程体），
              视觉上被同一个"执行过程"框包住，折叠/展开由头部消息统一管理；
-             折叠头消息与无 foldId 的兜底场景下 Teleport disabled，原地渲染 -->
-        <Teleport :to="`#${foldId}`" :disabled="!usesFoldTeleport">
+             折叠头消息与无 foldId 的兜底场景下 Teleport disabled，原地渲染。
+             key 随挂载模式变化：模式切换时强制卸载重建 Teleport，而不是在存活实例上
+             切换 disabled/to。流式输出期间折叠头会在消息间迁移（目标元素被删除/重建），
+             若复用同一 Teleport 实例，Vue 会对已失效的目标做 patch/move，
+             卸载时触发 Cannot read properties of null (reading 'parentNode') -->
+        <Teleport
+          :key="usesFoldTeleport ? `fold-${foldId}` : 'local'"
+          :to="`#${foldId}`"
+          :disabled="!usesFoldTeleport"
+        >
         <div
           v-show="usesFoldTeleport || bodyVisible"
           :id="showProcessHeader ? foldId : undefined"

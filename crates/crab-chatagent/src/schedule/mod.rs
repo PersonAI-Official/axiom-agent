@@ -43,6 +43,10 @@ pub struct ScheduleTask {
     pub workspace_id: String,
     /// 会话ID
     pub quest_id: String,
+    /// 巡检目标类型：server/database
+    pub target_type: String,
+    /// 巡检目标ID列表（逗号分隔，空=该类型全部目标）
+    pub target_ids: String,
 }
 
 // ─── Cron 表达式解析 ──────────────────────────────────────────

@@ -37,11 +37,11 @@ const PERMISSION_OPTIONS = [
 ]
 
 const CONFIRM_LEVEL_OPTIONS = [
-    { value: 'critical', label: '非常危险' },
-    { value: 'high', label: '高' },
-    { value: 'medium', label: '中' },
-    { value: 'low', label: '低' },
-    { value: 'safe', label: '无风险' },
+    { value: 'critical', label: '非常危险', desc: '风险等级 ≥ 非常危险 才询问：仅不可逆破坏性操作（rm -rf 关键路径、关机等）' },
+    { value: 'high', label: '高', desc: '风险等级 ≥ 高 才询问：删除/清理数据、重启停止服务、修改系统配置等重要变更' },
+    { value: 'medium', label: '中', desc: '风险等级 ≥ 中 才询问：写应用文件、重载配置、安装/更新包等有限变更' },
+    { value: 'low', label: '低', desc: '风险等级 ≥ 低 才询问：创建普通文件、启动服务、写日志等可回滚轻微变更' },
+    { value: 'safe', label: '无风险', desc: '所有命令都询问：包括纯只读操作（查询、诊断、状态采集）' },
 ]
 
 /** 需要二级确认等级配置的脚本执行工具（execSql 为数据源 SQL 执行，与 execCommand/runCommand 同款） */
@@ -170,7 +170,7 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
         <div class="panel-header">
             <div>
                 <div class="section-title">工具权限</div>
-                <div class="hint">配置每个工具的执行权限。直接执行表示无需确认即可调用（自动执行）；每次询问表示调用前需人工确认（脚本执行工具可再选确认等级，达到该等级才确认）；无权限表示禁止调用。</div>
+                <div class="hint">配置每个工具的执行权限。直接执行表示无需确认即可调用（自动执行）；每次询问表示调用前需人工确认（脚本执行工具可再选确认等级，命令风险等级大于等于所选等级时才询问，低于该等级则自动执行）；无权限表示禁止调用。</div>
             </div>
             <div class="panel-actions">
                 <el-button :disabled="loading || saving || !categories.length" @click="expandAll">全部展开</el-button>
@@ -233,6 +233,7 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
                                         :disabled="saving"
                                         size="small"
                                         class="confirm-level-select"
+                                        popper-class="confirm-level-popper"
                                         @update:model-value="(val: string) => setConfirmLevel(tool.name, val)"
                                     >
                                         <el-option
@@ -240,7 +241,12 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
                                             :key="opt.value"
                                             :label="opt.label"
                                             :value="opt.value"
-                                        />
+                                        >
+                                            <div class="confirm-level-option">
+                                                <span class="confirm-level-label">{{ opt.label }}</span>
+                                                <span class="confirm-level-desc">{{ opt.desc }}</span>
+                                            </div>
+                                        </el-option>
                                     </el-select>
                                 </div>
                             </div>
@@ -524,5 +530,36 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
 .collapse-enter-from,
 .collapse-leave-to {
     opacity: 0;
+}
+</style>
+
+<!-- 下拉框挂载到 body，scoped 样式无法生效，此处用非 scoped 样式配合 popper-class -->
+<style lang="scss">
+.confirm-level-popper {
+    .el-select-dropdown__item {
+        height: auto;
+        min-height: 34px;
+        line-height: 1.4;
+        padding-top: 4px;
+        padding-bottom: 4px;
+    }
+
+    .confirm-level-option {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .confirm-level-label {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--app-text);
+    }
+
+    .confirm-level-desc {
+        font-size: 12px;
+        color: var(--app-text-tertiary);
+        white-space: normal;
+    }
 }
 </style>

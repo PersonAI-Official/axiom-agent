@@ -20,6 +20,25 @@ const emit = defineEmits<{
 const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]) => {
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
+
+/** 无人值守告警分析处理的执行等级限制选项（配置值为允许自动执行的最高等级，超过才直接拒绝执行） */
+/** 无人值守告警分析处理的执行等级限制选项（配置值为允许自动执行的最高等级，超过才直接拒绝执行）。
+ * 服务器/数据库各一套：desc 分别与后端判定口径一致
+ * （服务器 shell 命令 = ops_command_risk_judge 五级分级；数据库 SQL/Redis = db_sql_risk_judge 本地规则分级） */
+const SERVER_REJECT_LEVEL_OPTIONS = [
+    { value: 'critical', label: '非常危险', desc: '不可逆破坏性操作：rm -rf 关键路径、mkfs、dd 写设备、fork 炸弹、关机等' },
+    { value: 'high', label: '高', desc: '重要变更：删除/清理数据、重启或停止服务、修改系统配置、批量操作' },
+    { value: 'medium', label: '中', desc: '有限变更：写应用层文件、重载配置、安装/更新包、创建清理临时文件' },
+    { value: 'low', label: '低', desc: '可回滚的轻微变更：创建普通文件、启动服务、读取并写日志' },
+    { value: 'safe', label: '无风险', desc: '纯只读：查询、诊断、状态采集' },
+]
+const DB_REJECT_LEVEL_OPTIONS = [
+    { value: 'critical', label: '非常危险', desc: '不可恢复操作：DROP/TRUNCATE、INTO OUTFILE/LOAD_FILE、Redis FLUSHALL/SHUTDOWN/EVAL 等' },
+    { value: 'high', label: '高', desc: '重要变更：无 WHERE 的 UPDATE/DELETE（全表）、DDL 结构变更、Redis CLIENT KILL/ACL/集群变更' },
+    { value: 'medium', label: '中', desc: '有限变更：INSERT、带 WHERE 的 UPDATE/DELETE、Redis 写命令（SET/DEL 等）' },
+    { value: 'low', label: '低', desc: '轻微风险只读：无 LIMIT 的 SELECT（可能全表扫描）、Redis KEYS 全键扫描' },
+    { value: 'safe', label: '无风险', desc: '纯只读：含 LIMIT 的 SELECT、SHOW/DESC/EXPLAIN、Redis 只读命令（GET/INFO 等）' },
+]
 </script>
 
 <template>
@@ -216,6 +235,70 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                 />
                 <div class="hint">仅在「开启服务器告警分析 LLM 自动修复」时生效</div>
             </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>自动修复服务器执行等级限制</span>
+                    <el-tooltip placement="top" popper-class="ops-reject-level-tip">
+                        <template #content>
+                            <div>开启「服务器告警分析 LLM 自动修复」时生效。</div>
+                            <div>该值为告警自动处理流程（无人值守）中允许自动执行的最高风险等级，等级含义见下拉选项说明。</div>
+                            <div>超过该等级的脚本直接拒绝执行、记录 blocked 审计，并由智能体在结论中给出手动处理建议。</div>
+                            <div>默认「高」，即仅非常危险（不可逆破坏性操作）被拒绝；选「非常危险」表示不做限制、全部允许自动执行；选「无风险」表示仅只读操作可执行。</div>
+                        </template>
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-select
+                    :model-value="props.form.opsAlertFixRejectLevel"
+                    popper-class="ops-reject-level-popper"
+                    style="width: 100%"
+                    @update:model-value="(value: string) => updateForm('opsAlertFixRejectLevel', value)"
+                >
+                    <el-option
+                        v-for="opt in SERVER_REJECT_LEVEL_OPTIONS"
+                        :key="opt.value"
+                        :label="opt.label"
+                        :value="opt.value"
+                    >
+                        <div class="reject-level-option">
+                            <span>{{ opt.label }}</span>
+                            <span class="reject-level-desc">{{ opt.desc }}</span>
+                        </div>
+                    </el-option>
+                </el-select>
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>仅分析服务器执行等级限制</span>
+                    <el-tooltip placement="top" popper-class="ops-reject-level-tip">
+                        <template #content>
+                            <div>关闭「服务器告警分析 LLM 自动修复」（仅分析不处理）时生效。</div>
+                            <div>该值为告警自动分析流程（无人值守）中允许自动执行的最高风险等级，等级含义见下拉选项说明。</div>
+                            <div>超过该等级的脚本直接拒绝执行、记录 blocked 审计，并由智能体在结论中给出手动处理建议。</div>
+                            <div>默认「中」，即高危及以上被拒绝；选「非常危险」表示不做限制；选「无风险」表示仅只读操作可执行。</div>
+                        </template>
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-select
+                    :model-value="props.form.opsAlertAnalyzeRejectLevel"
+                    popper-class="ops-reject-level-popper"
+                    style="width: 100%"
+                    @update:model-value="(value: string) => updateForm('opsAlertAnalyzeRejectLevel', value)"
+                >
+                    <el-option
+                        v-for="opt in SERVER_REJECT_LEVEL_OPTIONS"
+                        :key="opt.value"
+                        :label="opt.label"
+                        :value="opt.value"
+                    >
+                        <div class="reject-level-option">
+                            <span>{{ opt.label }}</span>
+                            <span class="reject-level-desc">{{ opt.desc }}</span>
+                        </div>
+                    </el-option>
+                </el-select>
+            </el-form-item>
             <el-form-item class="span-2 compact-switch">
                 <template #label>
                     <span>开启数据库自动修复</span>
@@ -244,6 +327,70 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     @update:model-value="(value: string) => updateForm('opsDbAutoFixScope', value)"
                 />
                 <div class="hint">仅在「开启数据库自动修复」时生效；留空保存后恢复内置默认场景</div>
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>自动修复数据库执行等级限制</span>
+                    <el-tooltip placement="top" popper-class="ops-reject-level-tip">
+                        <template #content>
+                            <div>开启「数据库自动修复」时生效。</div>
+                            <div>该值为数据源告警自动处理流程（无人值守）中允许自动执行的最高风险等级，等级含义见下拉选项说明。</div>
+                            <div>超过该等级的 SQL/Redis 命令直接拒绝执行、记录 blocked 审计，并由智能体在结论中给出手动处理建议。</div>
+                            <div>默认「高」，即仅非常危险（DROP/TRUNCATE/FLUSHALL 等）被拒绝；选「非常危险」表示不做限制、全部允许自动执行；选「无风险」表示仅只读查询可执行。</div>
+                        </template>
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-select
+                    :model-value="props.form.opsDbFixRejectLevel"
+                    popper-class="ops-reject-level-popper"
+                    style="width: 100%"
+                    @update:model-value="(value: string) => updateForm('opsDbFixRejectLevel', value)"
+                >
+                    <el-option
+                        v-for="opt in DB_REJECT_LEVEL_OPTIONS"
+                        :key="opt.value"
+                        :label="opt.label"
+                        :value="opt.value"
+                    >
+                        <div class="reject-level-option">
+                            <span>{{ opt.label }}</span>
+                            <span class="reject-level-desc">{{ opt.desc }}</span>
+                        </div>
+                    </el-option>
+                </el-select>
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>仅分析数据库执行等级限制</span>
+                    <el-tooltip placement="top" popper-class="ops-reject-level-tip">
+                        <template #content>
+                            <div>关闭「数据库自动修复」（仅分析不处理）时生效。</div>
+                            <div>该值为数据源告警自动分析流程（无人值守）中允许自动执行的最高风险等级，等级含义见下拉选项说明。</div>
+                            <div>超过该等级的 SQL/Redis 命令直接拒绝执行、记录 blocked 审计，并由智能体在结论中给出手动处理建议。</div>
+                            <div>默认「中」，即高危及以上被拒绝；选「非常危险」表示不做限制；选「无风险」表示仅只读查询可执行。</div>
+                        </template>
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-select
+                    :model-value="props.form.opsDbAnalyzeRejectLevel"
+                    popper-class="ops-reject-level-popper"
+                    style="width: 100%"
+                    @update:model-value="(value: string) => updateForm('opsDbAnalyzeRejectLevel', value)"
+                >
+                    <el-option
+                        v-for="opt in DB_REJECT_LEVEL_OPTIONS"
+                        :key="opt.value"
+                        :label="opt.label"
+                        :value="opt.value"
+                    >
+                        <div class="reject-level-option">
+                            <span>{{ opt.label }}</span>
+                            <span class="reject-level-desc">{{ opt.desc }}</span>
+                        </div>
+                    </el-option>
+                </el-select>
             </el-form-item>
             <el-form-item class="span-2 compact-switch">
                 <template #label>
@@ -412,5 +559,34 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
     color: var(--el-text-color-secondary);
     cursor: help;
     vertical-align: -2px;
+}
+</style>
+
+<!-- el-select 下拉 popper teleport 到 body，scoped（含 :deep）因缺少组件 data-v 祖先而命中不了，
+     这里用非 scoped 样式 + popper-class 限定作用域 -->
+<style>
+/* 选项两行布局：等级名一行，灰色小字含义说明另起一行左对齐 */
+.ops-reject-level-popper .el-select-dropdown__item {
+    height: auto;
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+.ops-reject-level-popper .reject-level-option {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    line-height: 1.4;
+}
+.ops-reject-level-popper .reject-level-desc {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    white-space: normal;
+}
+/* 等级限制 tooltip：限宽 + 分段换行，避免一整行过长 */
+.ops-reject-level-tip {
+    max-width: 420px;
+}
+.ops-reject-level-tip div + div {
+    margin-top: 4px;
 }
 </style>

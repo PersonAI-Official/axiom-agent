@@ -22,6 +22,10 @@ pub struct CreateScheduleTaskRequest {
     pub cron_expression: String,
     pub task_content: Option<String>,
     pub quest_id: Option<String>,
+    /// 巡检目标类型：server/database（缺省 server）
+    pub target_type: Option<String>,
+    /// 巡检目标ID列表（逗号分隔，空=该类型全部目标）
+    pub target_ids: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -33,6 +37,16 @@ pub struct UpdateScheduleTaskRequest {
     pub cron_expression: String,
     pub task_content: Option<String>,
     pub quest_id: Option<String>,
+    pub target_type: Option<String>,
+    pub target_ids: Option<String>,
+}
+
+/// 归一化目标类型：仅接受 server/database，其余（含缺省）一律按 server 处理
+fn normalize_target_type(target_type: Option<String>) -> String {
+    match target_type.as_deref().map(|s| s.trim()) {
+        Some("database") => "database".to_string(),
+        _ => "server".to_string(),
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -85,6 +99,8 @@ pub async fn create_schedule_task(
         cron_expression: req.cron_expression.clone(),
         task_content: req.task_content,
         quest_id: req.quest_id.clone(),
+        target_type: Some(normalize_target_type(req.target_type)),
+        target_ids: Some(req.target_ids.unwrap_or_default()),
         create_time: Some(now.clone()),
         update_time: Some(now),
     };
@@ -111,6 +127,8 @@ pub async fn update_schedule_task(
         cron_expression: req.cron_expression.clone(),
         task_content: req.task_content,
         quest_id: req.quest_id.clone().or(existing.quest_id),
+        target_type: req.target_type.map(|t| normalize_target_type(Some(t))).or(existing.target_type),
+        target_ids: req.target_ids.or(existing.target_ids),
         create_time: existing.create_time,
         update_time: Some(now),
     };

@@ -51,6 +51,11 @@ pub(crate) fn schedule_po_to_engine_task(po: &ScheduleTaskPo) -> crab_chatagent:
         agent_id: crate::config::DEFAULT_AGENT_ID.to_string(),
         workspace_id: crate::config::DEFAULT_WORKSPACE_ID.to_string(),
         quest_id: po.quest_id.clone().unwrap_or_default(),
+        target_type: po
+            .target_type
+            .clone()
+            .unwrap_or_else(|| "server".to_string()),
+        target_ids: po.target_ids.clone().unwrap_or_default(),
     }
 }
 
@@ -65,6 +70,9 @@ impl ScheduleHandler for TauriScheduleHandler {
             cron_expression: request.cron_expression,
             task_content: Some(request.task_content),
             quest_id: None,
+            // 对话内创建的任务未指定目标：默认服务器类型、空列表=全部服务器
+            target_type: None,
+            target_ids: None,
             create_time: Some(now.clone()),
             update_time: Some(now),
         };

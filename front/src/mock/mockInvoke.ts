@@ -369,11 +369,18 @@ export async function handleMockCommand<T = unknown>(
             risk?: string
             status?: string
             serverId?: string
+            targetType?: string
             page?: number
             size?: number
         }
         const k = (filter.keyword || '').trim().toLowerCase()
         const matched = mockAuditLogs
+            .filter(
+                (l) =>
+                    !filter.targetType ||
+            filter.targetType === 'all' ||
+            (l.targetType || 'server') === filter.targetType
+            )
             .filter(
                 (l) =>
                     !k ||
@@ -391,7 +398,7 @@ export async function handleMockCommand<T = unknown>(
             .map((l) => ({
                 id: l.id,
                 sessionId: null,
-                serverId: filter.serverId || 'srv-mock',
+                serverId: l.targetType === 'local' ? 'local' : filter.serverId || 'srv-mock',
                 serverName: l.server,
                 operator: 'agent',
                 intent: l.explanation,

@@ -254,6 +254,9 @@ export interface ChatSession {
   tokenUsage?: TokenUsage
 }
 
+// 审计目标类型（server 服务器 / database 数据库 / local 本地）
+export type AuditTargetType = "server" | "database" | "local"
+
 // 审计记录
 export interface AuditLog {
   id: string
@@ -269,6 +272,8 @@ export interface AuditLog {
   exitCode?: number
   /** 执行输出；failed 时为错误内容，cancelled 时为取消原因 */
   output?: string
+  /** 目标类型（仅 mock 数据用于类型筛选；真实数据由后端 targetType 过滤） */
+  targetType?: AuditTargetType
 }
 
 // 告警排查状态（ops_alert.analyze_status）

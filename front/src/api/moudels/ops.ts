@@ -208,6 +208,8 @@ export interface OpsAuditQueryFilter {
     risk?: string
     status?: string
     serverId?: string
+    /** 目标类型：server 服务器 / database 数据库 / local 本地 / all 全部（缺省仅查服务器+本地，兼容旧行为） */
+    targetType?: 'server' | 'database' | 'local' | 'all'
     startTime?: string
     endTime?: string
     page: number

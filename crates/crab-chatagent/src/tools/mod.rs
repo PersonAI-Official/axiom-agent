@@ -24,7 +24,7 @@ use crab_reactmodel::{ToolCategory, ToolDefinition, ToolPermissionType};
 use serde_json::Value;
 
 use crate::handler::{
-    AgentSiteHandler, EmbeddingProvider, FileBackupHandler, HttpExecHandler, McpHandler,
+    AgentSiteHandler, EmbeddingProvider, HttpExecHandler, McpHandler,
     McpServerConfigHandler, MemoryGraphHandler, MemoryOriHandler, MultiChannelHandler,
     MultimediaHandler, OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler,
     OpsMonitorHandler, OpsServerHandler, ScheduleHandler, SearchClient, SkillHandler,
@@ -32,7 +32,6 @@ use crate::handler::{
     WebFetchHandler,
 };
 
-pub mod backup;
 pub mod calculator;
 pub mod graph;
 pub mod http;
@@ -54,7 +53,6 @@ pub mod sub_agent;
 pub mod time;
 pub mod todo;
 
-pub use backup::{GetFileBackupContentTool, ListFileBackupsTool, RestoreFileBackupTool};
 pub use calculator::CalculateTool;
 pub use graph::{
     GraphAddEdgeTool, GraphAddNodeTool, GraphDeleteEdgeTool, GraphGetChildNodeListTool,
@@ -78,9 +76,10 @@ pub use mcp_server::{
 pub use multimedia::GenerateImageTool;
 pub use ops_backup::{GetRemoteBackupContentTool, ListRemoteBackupsTool, RestoreRemoteBackupTool};
 pub use ops_datasource::{
-    DescribeTableTool, ExecSqlTool, GetDatasourceTool, KillSessionTool, ListDatasourcesTool,
-    ListSessionsTool, ListTablesTool, QueryDatasourceMetricsTool, QueryDeadlocksTool,
-    QuerySlowSqlTool, SetMaxConnectionsTool, TestDatasourceTool,
+    AddDatasourceTool, DescribeTableTool, ExecSqlTool, GetDatasourceTool, KillSessionTool,
+    ListDatasourcesTool, ListSessionsTool, ListTablesTool, QueryDatasourceMetricsTool,
+    QueryDeadlocksTool, QuerySlowSqlTool, SetMaxConnectionsTool, TestDatasourceTool,
+    UpdateDatasourceTool,
 };
 pub use ops_exec::{ExecCommandTool, GetExecOutputTool, StopExecTool};
 pub use ops_file::{
@@ -139,7 +138,7 @@ impl ToolCategoryType {
     pub const OPS_MONITOR: Self = Self {
         category_id: "monitor",
         display_name: "监控告警",
-        description: "查询服务器指标采样序列、集群总览与告警列表，巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）",
+        description: "查询服务器指标采样序列、集群总览与告警列表（含数据库数据源告警，可按资源类型过滤），巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）",
     };
 
     pub const OPS_EXEC: Self = Self {
@@ -152,7 +151,7 @@ impl ToolCategoryType {
     pub const OPS_FILE: Self = Self {
         category_id: "file",
         display_name: "远程文件",
-        description: "读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, deleteRemoteFile, regexReplaceRemoteFile）",
+        description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，每个工具必须传 serverId；本机文件请用 localFileRead/localFileWrite，勿混用）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, deleteRemoteFile, regexReplaceRemoteFile）",
     };
 
     pub const OPS_BACKUP: Self = Self {
@@ -164,7 +163,7 @@ impl ToolCategoryType {
     pub const OPS_DATASOURCE: Self = Self {
         category_id: "database",
         display_name: "数据库数据源",
-        description: "查询数据源列表与详情、连接测试、执行 SQL（写/DDL 经风险分级与人工确认，全量审计）、查看表结构与指标序列、会话/死锁/慢 SQL 排查、终止执行线程、设置最大连接数（listDatasources, getDatasource, testDatasource, execSql, listTables, describeTable, listSessions, queryDeadlocks, querySlowSql, killSession, setMaxConnections, queryMetrics）",
+        description: "查询数据源列表与详情、新增/修改数据源（凭证加密入库、自动连接测试）、连接测试、执行 SQL（写/DDL 经风险分级与人工确认，全量审计）、查看表结构与指标序列、会话/死锁/慢 SQL 排查、终止执行线程、设置最大连接数（listDatasources, getDatasource, addDatasource, updateDatasource, testDatasource, execSql, listTables, describeTable, listSessions, queryDeadlocks, querySlowSql, killSession, setMaxConnections, queryDatasourceMetrics）",
     };
 
     pub const SKILL_READ: Self = Self {
@@ -251,12 +250,6 @@ impl ToolCategoryType {
         description: "新增/修改/删除/激活界面皮肤，列出与查看已安装皮肤，操作后前端即时热更新生效（createSkin, updateSkin, deleteSkin, applySkin, listSkins, getSkin）",
     };
 
-    pub const FILE_BACKUP: Self = Self {
-        category_id: "fileBackup",
-        display_name: "文件备份恢复",
-        description: "查询文件操作备份历史，查看备份版本内容，将备份版本恢复到原路径（listFileBackups, getFileBackupContent, restoreFileBackup）",
-    };
-
     pub const MCP_SERVER_CONFIG: Self = Self {
         category_id: "mcpServerConfig",
         display_name: "MCP 服务器管理",
@@ -283,7 +276,6 @@ impl ToolCategoryType {
         Self::SCHEDULE_TASK_MANAGER,
         Self::NETWORK,
         Self::SCRIPT_EXECUTE,
-        Self::FILE_BACKUP,
         Self::SKIN,
         Self::MCP_SERVER_CONFIG,
         Self::OTHER,
@@ -310,7 +302,6 @@ impl ToolCategoryType {
             "scheduleTaskManager" => 14,
             "network" => 15,
             "scriptExecute" => 17,
-            "fileBackup" => 18,
             "skin" => 19,
             "mcpServerConfig" => 21,
             _ => 99,
@@ -423,8 +414,6 @@ pub struct ToolBuildContext {
     pub skin_manager: Option<Arc<crab_skin::SkinManager>>,
     /// 皮肤事件处理器（可选，皮肤变更后通知前端热更新）
     pub skin_event_handler: Option<Arc<dyn SkinEventHandler>>,
-    /// 文件备份恢复处理器（可选，提供备份查询/恢复工具）
-    pub file_backup_handler: Option<Arc<dyn FileBackupHandler>>,
     /// 多媒体生成处理器（可选，提供图片生成工具）
     pub multimedia_handler: Option<Arc<dyn MultimediaHandler>>,
     /// 智能体页面发布处理器（可选，提供静态资源在线发布工具）
@@ -637,13 +626,6 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         ));
     }
 
-    // 文件备份恢复工具（handler 缺失时 build fn 返回空，由末尾 retain 兜底隐藏分类）
-    categories.push(build_category(
-        &ToolCategoryType::FILE_BACKUP,
-        backup::build_backup_tools(ctx),
-        permission_map,
-    ));
-
     // ── 外观与设备 ────────────────────────────────────────────
 
     // 皮肤工具（SkinManager 可用时才构建）
@@ -800,11 +782,11 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "monitor",
             category_name: "监控告警",
-            description: "查询服务器指标采样序列、集群总览与告警列表，巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）",
+            description: "查询服务器指标采样序列、集群总览与告警列表（含数据库数据源告警，可按资源类型过滤），巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）",
             tools: vec![
                 ToolMeta { name: "queryMetrics", description: "查询指定服务器的指标采样序列（CPU/内存/磁盘/网络/负载）" },
                 ToolMeta { name: "getClusterOverview", description: "获取集群总览（服务器总数、在线/告警/离线分布、平均资源水位、TOP 占用主机）；回答整体状况类问题时优先使用" },
-                ToolMeta { name: "listAlerts", description: "查询告警列表，默认仅未恢复告警" },
+                ToolMeta { name: "listAlerts", description: "查询告警列表（服务器与数据库数据源，可按 source=server/datasource 过滤资源类型，不传查全部），默认仅未恢复告警" },
                 ToolMeta { name: "reportAlert", description: "巡检发现服务/主机异常时上报告警，自动触发原因排查；仅落库一行告警" },
             ],
         },
@@ -821,16 +803,16 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "file",
             category_name: "远程文件",
-            description: "读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, deleteRemoteFile, regexReplaceRemoteFile）",
+            description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，必须传 serverId；区别于本机 localFileRead/localFileWrite）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, deleteRemoteFile, regexReplaceRemoteFile）",
             tools: vec![
                 ToolMeta { name: "readRemoteFile", description: "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断）" },
-                ToolMeta { name: "queryLogs", description: "读取远程日志文件末尾 N 行（tail 语义），排查看日志时使用" },
-                ToolMeta { name: "listRemoteDir", description: "列出远程目录内容（名称/类型/大小/修改时间）" },
-                ToolMeta { name: "findRemoteFiles", description: "在远程目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表" },
-                ToolMeta { name: "grepRemoteFile", description: "在远程文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式" },
-                ToolMeta { name: "writeRemoteFile", description: "写入远程文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入" },
+                ToolMeta { name: "queryLogs", description: "读取远程服务器上日志文件的末尾 N 行（tail 语义），排查服务器日志时使用" },
+                ToolMeta { name: "listRemoteDir", description: "列出远程服务器上的目录内容（名称/类型/大小/修改时间）" },
+                ToolMeta { name: "findRemoteFiles", description: "在远程服务器的目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表" },
+                ToolMeta { name: "grepRemoteFile", description: "在远程服务器的文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式" },
+                ToolMeta { name: "writeRemoteFile", description: "写入远程服务器上的文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入" },
                 ToolMeta { name: "deleteRemoteFile", description: "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除" },
-                ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区" },
+                ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区" },
             ],
         },
         ToolCategoryMeta {
@@ -846,10 +828,12 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "database",
             category_name: "数据库数据源",
-            description: "查询数据源列表与详情、连接测试、执行 SQL（写/DDL 经风险分级与人工确认，全量审计）、查看表结构与指标序列、会话/死锁/慢 SQL 排查、终止执行线程、设置最大连接数（listDatasources, getDatasource, testDatasource, execSql, listTables, describeTable, listSessions, queryDeadlocks, querySlowSql, killSession, setMaxConnections, queryMetrics）",
+            description: "查询数据源列表与详情、新增/修改数据源（凭证加密入库、自动连接测试）、连接测试、执行 SQL（写/DDL 经风险分级与人工确认，全量审计）、查看表结构与指标序列、会话/死锁/慢 SQL 排查、终止执行线程、设置最大连接数（listDatasources, getDatasource, addDatasource, updateDatasource, testDatasource, execSql, listTables, describeTable, listSessions, queryDeadlocks, querySlowSql, killSession, setMaxConnections, queryDatasourceMetrics）",
             tools: vec![
                 ToolMeta { name: "listDatasources", description: "查询数据库数据源列表与实时状态（名称/类型/地址/库名/标签/连接状态）；了解数据源规模或按标签定位目标数据源时使用" },
                 ToolMeta { name: "getDatasource", description: "查询单个数据源详情（连接信息、最新指标、最近 SQL 执行记录）" },
+                ToolMeta { name: "addDatasource", description: "新增数据库数据源资产（凭证加密入库、不回显；写入后自动做连接测试并回写状态）" },
+                ToolMeta { name: "updateDatasource", description: "修改数据源资产信息（标签、位置、连接参数、凭证等）；不影响数据库本身；credential 留空表示保留原凭证" },
                 ToolMeta { name: "testDatasource", description: "对指定数据源发起连接测试，返回连通性与延迟" },
                 ToolMeta { name: "execSql", description: "在指定数据源执行 SQL（Redis 数据源为命令执行）；只读查询直接执行，写操作/DDL 按风险分级进入人工确认，全量审计" },
                 ToolMeta { name: "listTables", description: "列出数据源的表/视图清单（名称/类型/估算行数/大小）；Redis 数据源为键空间概览" },
@@ -859,7 +843,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "querySlowSql", description: "查询数据源慢 SQL 排行（按累计耗时降序，含执行次数/平均耗时/扫描行数）；Redis 数据源取 SLOWLOG" },
                 ToolMeta { name: "killSession", description: "终止指定数据库会话/执行线程（MySQL KILL / PG pg_terminate_backend / Redis CLIENT KILL）；高危操作，需人工确认；Redis 以外可仅终止当前查询" },
                 ToolMeta { name: "setMaxConnections", description: "运行期调整数据源最大连接数（MySQL SET GLOBAL / PG ALTER SYSTEM，重启后是否生效以后端返回为准）；高危操作，需人工确认；Redis 数据源不支持" },
-                ToolMeta { name: "queryMetrics", description: "查询指定数据源的指标采样序列（连接与会话/QPS/TPS/慢查询/锁与死锁/缓存命中率/复制延迟/容量/错误率七大类）" },
+                ToolMeta { name: "queryDatasourceMetrics", description: "查询指定数据源的指标采样序列（连接与会话/QPS/TPS/慢查询/锁与死锁/缓存命中率/复制延迟/容量/错误率七大类）" },
             ],
         },
         ToolCategoryMeta {
@@ -985,10 +969,10 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             tools: vec![
                 ToolMeta { name: "setFileContent", description: "设置文件内容：不指定行号时整文件写入或覆盖（文件不存在时自动创建）；指定 startLine/endLine 时仅替换对应行范围，其余内容保持不变" },
                 ToolMeta { name: "replaceFileContent", description: "按文本匹配替换文件内容；局部修改已有文件时使用，oldText 需在文件中精确匹配" },
-                ToolMeta { name: "moveFile", description: "移动或重命名文件（仅文件，不支持目录）；目标已存在时报错不覆盖，移动前会自动备份可恢复" },
+                ToolMeta { name: "moveFile", description: "移动或重命名文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
                 ToolMeta { name: "copyFile", description: "复制文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
-                ToolMeta { name: "deleteFile", description: "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；删除前会自动备份，仅限工作空间内的文件" },
-                ToolMeta { name: "deleteDirectory", description: "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部内容（删除前会自动备份）；仅限工作空间内的目录" },
+                ToolMeta { name: "deleteFile", description: "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；仅限工作空间内的文件" },
+                ToolMeta { name: "deleteDirectory", description: "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部内容；仅限工作空间内的目录" },
             ],
         },
         ToolCategoryMeta {
@@ -1000,16 +984,6 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "waitCurrentCommand", description: "阻塞等待后台命令执行完成并返回最终状态与输出；等待后台命令结束时必须使用，不要反复调用 getCurrentConsoleOutput 轮询" },
                 ToolMeta { name: "getCurrentConsoleOutput", description: "获取指定执行器的控制台输出快照；仅需查看一次当前状态与输出时使用" },
                 ToolMeta { name: "stopCurrentCommand", description: "停止正在运行的命令；命令卡死或不再需要时调用" },
-            ],
-        },
-        ToolCategoryMeta {
-            category_id: "fileBackup",
-            category_name: "文件备份恢复",
-            description: "查询文件操作备份历史，查看备份版本内容，将备份版本恢复到原路径（listFileBackups, getFileBackupContent, restoreFileBackup）",
-            tools: vec![
-                ToolMeta { name: "listFileBackups", description: "列出文件操作备份历史；省略 conversationId 时返回当前任务下所有会话的备份条目，可用 filePath 子串过滤定位某文件" },
-                ToolMeta { name: "getFileBackupContent", description: "读取指定备份版本内容（old=变更前，new=变更后）；新增文件无 old、删除文件无 new" },
-                ToolMeta { name: "restoreFileBackup", description: "将指定备份版本恢复到原文件路径；恢复前会再备份一次当前内容，可二次撤销；恢复会覆盖现有文件，谨慎使用" },
             ],
         },
         ToolCategoryMeta {

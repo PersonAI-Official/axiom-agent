@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 流式 Markdown 渲染：x-markdown-vue + 打字机增量层（移植自 person-ai-rust MarkdownContent）
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { MarkdownRenderer } from 'x-markdown-vue'
 import 'x-markdown-vue/style'
 import 'katex/dist/katex.min.css'
@@ -31,6 +31,8 @@ const intervalMs = computed(() => {
 let cursor = 0
 let timer: number | undefined
 let lastSourceMarkdown = ''
+// keep-alive 失活期间为 false：暂停打字机定时器，避免对已卸载/失活子树持续触发重渲染
+let isActive = true
 
 const stopStreaming = () => {
     if (timer != null) {
@@ -60,7 +62,7 @@ const appendNextChunk = () => {
 }
 
 const startStreaming = () => {
-    if (isStreaming.value) return
+    if (isStreaming.value || !isActive) return
     if (cursor >= sourceMarkdown.value.length) resetStreaming()
     isStreaming.value = true
     timer = window.setInterval(appendNextChunk, intervalMs.value)
@@ -123,6 +125,19 @@ watch(
         syncAnimatedMarkdown(sourceMarkdown.value)
     }
 )
+
+onDeactivated(() => {
+    // 页面被 keep-alive 缓存（如切走聊天页）：挂起定时器，cursor 保留，激活后续播
+    isActive = false
+    stopStreaming()
+})
+
+onActivated(() => {
+    isActive = true
+    if (props.animate && cursor < sourceMarkdown.value.length) {
+        startStreaming()
+    }
+})
 
 onBeforeUnmount(() => {
     stopStreaming()

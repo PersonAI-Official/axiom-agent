@@ -1,4 +1,4 @@
-//! 文件操作 Tauri 命令 — 对应 Java: `FileController` + `FileBackupController`
+//! 文件操作 Tauri 命令 — 对应 Java: `FileController`
 
 use serde::{Deserialize, Serialize};
 use tauri::State;

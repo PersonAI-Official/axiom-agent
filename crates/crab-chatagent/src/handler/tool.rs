@@ -131,7 +131,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// 避免行号算错时内容被静默追加到文件尾部。
     ///
     /// 默认实现：读取全文 → 拼接前段 + 新内容 + 后段 → 调用 `set_file_content`。
-    /// 实现方可覆盖此方法以提供备份等额外逻辑。
+    /// 实现方可覆盖此方法以提供额外逻辑。
     ///
     /// # 参数
     /// - `path` - 文件路径
@@ -211,7 +211,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
 
     /// 删除文件
     ///
-    /// 实现方应在删除前完成备份（如有备份机制），并校验路径合法性。
+    /// 实现方应校验路径合法性。
     ///
     /// # 参数
     /// - `path` - 文件路径
@@ -221,8 +221,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
 
     /// 删除目录
     ///
-    /// `recursive` 为 false 时仅允许删除空目录；
-    /// 实现方应在递归删除前备份目录内全部文件（如有备份机制）。
+    /// `recursive` 为 false 时仅允许删除空目录。
     ///
     /// # 参数
     /// - `path` - 目录路径
@@ -238,7 +237,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
 
     /// 移动/重命名文件
     ///
-    /// 实现方应校验源路径与目标路径均在工作空间内，并在移动前完成备份（如有备份机制）。
+    /// 实现方应校验源路径与目标路径均在工作空间内。
     ///
     /// # 参数
     /// - `source` - 源文件路径
@@ -515,72 +514,6 @@ pub struct SecretKeyInfo {
     pub content: String,
     /// 密钥描述
     pub description: Option<String>,
-}
-
-// ─── 文件备份恢复处理器 ──────────────────────────────────────
-
-/// 文件备份条目
-///
-/// 对应 `BackupIndexEntry` 的对外契约类型（camelCase 序列化，
-/// 不含 `fileExtension` 等内部字段），供智能体工具返回给模型。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileBackupEntry {
-    /// 产生备份的会话 ID
-    pub conversation_id: String,
-    /// 备份文件唯一标识
-    pub file_uuid: String,
-    /// 原文件路径
-    pub file_path: String,
-    /// 变更类型：added | modified | deleted
-    pub change_type: String,
-    /// 该文件累计备份次数
-    pub modify_count: u32,
-    /// 首次备份时间（RFC3339）
-    pub first_backup_time: String,
-    /// 最近备份时间（RFC3339）
-    pub last_backup_time: String,
-}
-
-/// 文件备份恢复处理器
-///
-/// 提供文件操作备份的查询、查看与恢复能力，
-/// 由上层模块（如 src-tauri）基于备份索引实现并注入。
-pub trait FileBackupHandler: Send + Sync {
-    /// 列出备份条目
-    ///
-    /// # 参数
-    /// - `conversation_id` - 会话 ID（None 时聚合 quest 下所有会话）
-    /// - `file_path` - 路径子串过滤（可选）
-    ///
-    /// # 返回
-    /// 备份条目列表（按最近备份时间倒序）
-    fn list_backups(
-        &self,
-        conversation_id: Option<&str>,
-        file_path: Option<&str>,
-    ) -> Vec<FileBackupEntry>;
-
-    /// 读取版本内容（old=变更前，new=变更后）
-    ///
-    /// # 返回
-    /// None 表示该版本不存在（如新增文件无 old）；Some("") 表示内容为空
-    fn get_backup_content(
-        &self,
-        conversation_id: &str,
-        file_uuid: &str,
-        version: &str,
-    ) -> Option<String>;
-
-    /// 将指定版本写回原文件路径
-    ///
-    /// 实现方应在恢复前对当前磁盘内容做一次备份以保证可逆。
-    fn restore_backup(
-        &self,
-        conversation_id: &str,
-        file_uuid: &str,
-        version: &str,
-    ) -> Result<(), String>;
 }
 
 // ─── 多通道消息处理器 ────────────────────────────────────────

@@ -5,14 +5,13 @@ use std::sync::Arc;
 use crab_reactmodel::ToolPermissionType;
 use crab_storage::*;
 
-use crate::config::file_backup::FileBackupManager;
 use crate::config::shell_session_pool::ShellSessionPool;
 
 use super::data_handlers::{
     SkillRepoClient, SubAgentStore, TauriAgentConfigHandler, TauriMultiChannelHandler,
     TauriScheduleHandler, TauriSkillHandler, TauriSubAgentHandler, TauriTodoHandler,
 };
-use super::integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriAgentSiteHandler, TauriHttpExecHandler, TauriMcpHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
+use super::integration_handlers::{NoOpMemoryOrganization, TauriAgentSiteHandler, TauriHttpExecHandler, TauriMcpHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
 use super::local_exec::TauriToolLocalExecHandler;
 use super::mcp_server_config_handler::TauriMcpServerConfigHandler;
 use super::ops_handlers::OpsSharedDeps;
@@ -271,21 +270,6 @@ impl TauriHandlerContextBuilder {
         let workspace_id = self.workspace_id.clone();
         let quest_id = self.quest_id.clone();
         let workspace = self.workspace.clone();
-        let backup_manager = FileBackupManager::new(&self.data_dir, &self.quest_id, &self.conversation_id)
-            .map(Arc::new);
-        // 任一标识为空时不装配备份恢复 handler（与 FileBackupManager 空值语义一致）
-        let file_backup = if self.data_dir.is_empty()
-            || self.quest_id.is_empty()
-            || self.conversation_id.is_empty()
-        {
-            None
-        } else {
-            Some(Arc::new(FileBackupHandlerImpl::new(
-                &self.data_dir,
-                &self.quest_id,
-                &self.workspace,
-            )))
-        };
 
         let extras = self.memory_graph_extras;
         let embedding_model = extras.as_ref().and_then(|e| e.embedding_model.clone());
@@ -315,7 +299,6 @@ impl TauriHandlerContextBuilder {
             tool_local_exec: Arc::new(TauriToolLocalExecHandler {
                 quest_id: quest_id.clone(),
                 workspace,
-                backup_manager,
                 secret_key_mapper: m.secret_key_mapper,
                 script_exec_record_mapper: m.script_exec_record_mapper,
                 shell_session_pool: m.shell_session_pool,
@@ -354,7 +337,6 @@ impl TauriHandlerContextBuilder {
             }),
             mcp: self.mcp_handler,
             mcp_server_config: self.mcp_server_config_handler,
-            file_backup,
             search_client: self.search_client,
             http_handler: self.http_handler,
             web_fetch_handler: self.web_fetch_handler,

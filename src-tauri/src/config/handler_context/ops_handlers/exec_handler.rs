@@ -227,9 +227,9 @@ impl OpsExecHandler for TauriOpsExecHandler {
         // 判定（直接执行 → 自动执行；风险 ≥ 确认等级才确认），无人值守流程由下方拒绝逻辑接管
         let mut confirmed_by = "auto".to_string();
 
-        // 告警分析处理流程（agent-auto / agent-report）无人工参与：高危命令直接拒绝，
-        // 不进确认流（空等 5 分钟会阻塞后续告警处理与报告生成）。拒绝阈值随
-        // opsAlertAutoHandle 配置：未开启自动修复时高危及以上拒绝，开启时仅非常危险拒绝
+        // 告警分析处理流程（agent-auto / agent-report）无人工参与：超过执行等级限制的命令直接拒绝，
+        // 不进确认流（空等 5 分钟会阻塞后续告警处理与报告生成）。限制值随 opsAlertAutoHandle
+        // 状态分别读 opsAlertFixRejectLevel（缺省 high）/ opsAlertAnalyzeRejectLevel（缺省 medium）
         if self.deps.should_reject_in_auto_flow(&verdict.level) {
             let reason = format!(
                 "命令风险等级为{level}（{explanation}），告警分析处理流程拒绝执行，请在结论中给出手动处理建议",

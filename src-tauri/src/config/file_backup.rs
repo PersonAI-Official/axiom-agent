@@ -1,7 +1,7 @@
-//! 文件备份管理器
+//! 文件备份管理器（远程运维备份专用）
 //!
-//! 在文件被修改/删除前，将变更前后内容写入 `{data_dir}/back/{questId}/`，
-//! 并维护 `backup-index.json` 索引，供 `commands/backup.rs` 查询与恢复使用。
+//! 远程文件被修改/删除前，将变更前后内容写入 `{data_dir}/back/{questId}/`，
+//! 并维护 `backup-index.json` 索引，供运维备份工具与命令查询与恢复使用。
 //!
 //! 备份文件命名：`{conversationId}-{fileUuid}-{old|new}{ext}`
 //! - `old`：变更前内容（新增文件时无此文件）
@@ -16,7 +16,7 @@ pub const CHANGE_ADDED: &str = "added";
 pub const CHANGE_MODIFIED: &str = "modified";
 pub const CHANGE_DELETED: &str = "deleted";
 
-/// 备份索引条目（字段与 `commands/backup.rs` 读取端保持一致）
+/// 备份索引条目
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupIndexEntry {
@@ -30,7 +30,7 @@ pub struct BackupIndexEntry {
     pub last_backup_time: String,
     #[serde(default)]
     pub modify_count: u32,
-    /// 来源服务器 ID（远程文件备份，本地备份为 None；旧索引无此字段可正常反序列化）
+    /// 来源服务器 ID（远程文件备份；旧索引无此字段可正常反序列化）
     #[serde(default)]
     pub server_id: Option<String>,
 }
@@ -61,7 +61,7 @@ pub fn remove_quest_backup_dir(data_dir: &str, quest_id: &str) -> std::io::Resul
 
 /// 单个 quest 的文件备份管理器
 ///
-/// 由 `TauriHandlerContextBuilder` 按会话构建，注入本地工具执行处理器。
+/// 由运维共享依赖按会话构建，供远程文件写/删/替换前备份原文件。
 pub struct FileBackupManager {
     quest_dir: PathBuf,
     conversation_id: String,
@@ -79,36 +79,14 @@ impl FileBackupManager {
         })
     }
 
-    /// 记录一次文件变更
+    /// 记录一次远程文件变更（服务器运维模式 §4.6）
+    ///
+    /// 索引条目携带 `serverId` 标识来源服务器。
+    /// `original_path` 为远程绝对路径（POSIX 语义），仅用于索引展示与扩展名提取。
     ///
     /// - `old`：变更前内容，新增文件传 `None`
     /// - `new`：变更后内容，删除文件传 `None`
     /// - `change_type`：[`CHANGE_ADDED`] / [`CHANGE_MODIFIED`] / [`CHANGE_DELETED`]
-    pub fn backup_change(
-        &self,
-        original_path: &Path,
-        old: Option<&[u8]>,
-        new: Option<&[u8]>,
-        change_type: &str,
-    ) -> std::io::Result<()> {
-        let ext = original_path
-            .extension()
-            .map(|e| e.to_string_lossy().to_string())
-            .unwrap_or_default();
-        self.backup_change_inner(
-            &normalize_path_str(original_path),
-            &ext,
-            None,
-            old,
-            new,
-            change_type,
-        )
-    }
-
-    /// 记录一次远程文件变更（服务器运维模式 §4.6）
-    ///
-    /// 与 [`Self::backup_change`] 行为一致，索引条目额外携带 `serverId` 标识来源服务器。
-    /// `original_path` 为远程绝对路径（POSIX 语义），仅用于索引展示与扩展名提取。
     pub fn backup_change_remote(
         &self,
         original_path: &str,
@@ -219,19 +197,14 @@ pub const MAX_LIST_ENTRIES: usize = 100;
 
 /// 单个 quest 的备份索引访问器
 ///
-/// 供 `commands/backup.rs` 的 Tauri 命令与智能体 `FileBackupHandler` 共用，
-/// 封装索引读取、条目定位、版本内容读取与恢复写回。
+/// 供远程运维备份 handler 使用，封装索引读取、条目定位与版本内容读取。
 pub struct BackupIndexReader {
-    data_dir: String,
-    quest_id: String,
     quest_dir: PathBuf,
 }
 
 impl BackupIndexReader {
     pub fn new(data_dir: &str, quest_id: &str) -> Self {
         Self {
-            data_dir: data_dir.to_string(),
-            quest_id: quest_id.to_string(),
             quest_dir: Path::new(data_dir).join("back").join(quest_id),
         }
     }
@@ -284,70 +257,6 @@ impl BackupIndexReader {
         )))
         .ok()
     }
-
-    /// 将指定版本写回 `originalFilePath`
-    ///
-    /// 恢复前通过 [`FileBackupManager`] 对当前磁盘内容做一次备份（保证恢复可逆），
-    /// 并在写回前做 workspace 前缀校验兜底（索引可能被篡改/损坏）。
-    /// `workspace` 为空时跳过校验。
-    pub fn restore(
-        &self,
-        conversation_id: &str,
-        file_uuid: &str,
-        version: &str,
-        workspace: &str,
-    ) -> std::io::Result<()> {
-        let entry = self.find_entry(conversation_id, file_uuid).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "备份条目不存在")
-        })?;
-        let content = self.read_content(conversation_id, file_uuid, version).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "备份版本文件不存在")
-        })?;
-        let content = String::from_utf8(content).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "备份内容不是有效 UTF-8，无法恢复")
-        })?;
-
-        let original_path = Path::new(&entry.original_file_path);
-        if !workspace.is_empty() {
-            ensure_in_workspace(original_path, workspace)?;
-        }
-
-        if let Ok(current) = std::fs::read(original_path) {
-            if let Some(mgr) = FileBackupManager::new(&self.data_dir, &self.quest_id, conversation_id) {
-                if let Err(e) = mgr.backup_change(
-                    original_path,
-                    Some(&current),
-                    Some(content.as_bytes()),
-                    CHANGE_MODIFIED,
-                ) {
-                    tracing::warn!("[backup] 恢复前备份失败 {}: {}", entry.original_file_path, e);
-                }
-            }
-        }
-
-        if let Some(parent) = original_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        std::fs::write(original_path, &content)
-    }
-}
-
-/// 规范化路径字符串：去掉 Windows `canonicalize` 产生的 `\\?\` 前缀，
-/// 保证索引中同一文件路径写法一致（写入走原始路径，删除走 canonicalize 后的路径）
-pub fn normalize_path_str(path: &Path) -> String {
-    let s = path.to_string_lossy().to_string();
-    #[cfg(windows)]
-    {
-        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{}", rest);
-        }
-        if let Some(rest) = s.strip_prefix(r"\\?\") {
-            return rest.to_string();
-        }
-    }
-    s
 }
 
 /// 由文件扩展名推出备份文件名后缀（含点）
@@ -361,101 +270,9 @@ fn ext_suffix(file_extension: &str) -> String {
     }
 }
 
-/// 校验目标路径位于 workspace 内（目标文件允许尚不存在），不在则拒绝写回
-fn ensure_in_workspace(path: &Path, workspace: &str) -> std::io::Result<()> {
-    let ws = std::fs::canonicalize(workspace).map_err(|e| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, format!("工作空间不可访问: {}", e))
-    })?;
-    let mut ancestor = Some(path);
-    while let Some(p) = ancestor {
-        if p.exists() {
-            let canon = std::fs::canonicalize(p)?;
-            if !canon.starts_with(&ws) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("目标路径不在工作空间内，禁止恢复: {}", path.display()),
-                ));
-            }
-            return Ok(());
-        }
-        ancestor = p.parent();
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::NotFound,
-        format!("无法确定目标路径位置: {}", path.display()),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn backup_change_writes_files_and_index() {
-        let dir = std::env::temp_dir().join(format!("backup-test-{}", uuid::Uuid::new_v4()));
-        let data_dir = dir.to_string_lossy().to_string();
-        let mgr = FileBackupManager::new(&data_dir, "quest1", "conv1").unwrap();
-
-        let target = Path::new("C:/workspace/src/main.rs");
-        mgr.backup_change(target, Some(b"old-content"), Some(b"new-content"), CHANGE_MODIFIED)
-            .unwrap();
-
-        let quest_dir = dir.join("back").join("quest1");
-        let entries: Vec<_> = std::fs::read_dir(&quest_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        assert!(entries.iter().any(|n| n.ends_with("-old.rs")));
-        assert!(entries.iter().any(|n| n.ends_with("-new.rs")));
-        assert!(entries.iter().any(|n| n == "backup-index.json"));
-
-        let old_file = entries.iter().find(|n| n.ends_with("-old.rs")).unwrap();
-        assert_eq!(
-            std::fs::read(quest_dir.join(old_file)).unwrap(),
-            b"old-content"
-        );
-
-        let index: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(quest_dir.join("backup-index.json")).unwrap(),
-        )
-        .unwrap();
-        let entry = &index["backups"][0];
-        assert_eq!(entry["conversationId"], "conv1");
-        assert_eq!(entry["originalFilePath"], "C:/workspace/src/main.rs");
-        assert_eq!(entry["fileExtension"], "rs");
-        assert_eq!(entry["changeType"], "modified");
-        assert_eq!(entry["modifyCount"], 1);
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn backup_change_tracks_modify_count() {
-        let dir = std::env::temp_dir().join(format!("backup-test-{}", uuid::Uuid::new_v4()));
-        let data_dir = dir.to_string_lossy().to_string();
-        let mgr = FileBackupManager::new(&data_dir, "quest1", "conv1").unwrap();
-
-        let target = Path::new("/tmp/a.txt");
-        mgr.backup_change(target, None, Some(b"v1"), CHANGE_ADDED).unwrap();
-        mgr.backup_change(target, Some(b"v1"), Some(b"v2"), CHANGE_MODIFIED)
-            .unwrap();
-
-        let index: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("back/quest1/backup-index.json")).unwrap(),
-        )
-        .unwrap();
-        let backups = index["backups"].as_array().unwrap();
-        assert_eq!(backups.len(), 2);
-        assert_eq!(backups[0]["modifyCount"], 1);
-        assert_eq!(backups[1]["modifyCount"], 2);
-        assert_eq!(
-            backups[0]["firstBackupTime"],
-            backups[1]["firstBackupTime"]
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
 
     #[test]
     fn disabled_when_any_id_empty() {
@@ -566,7 +383,7 @@ mod tests {
         let dir = temp_data_dir();
         let data_dir = dir.to_string_lossy().to_string();
         let mgr = FileBackupManager::new(&data_dir, "quest1", "conv1").unwrap();
-        mgr.backup_change(Path::new("C:/ws/a.txt"), None, Some(b"v1"), CHANGE_ADDED)
+        mgr.backup_change_remote("/etc/a.txt", "srv-1", None, Some(b"v1"), CHANGE_ADDED)
             .unwrap();
 
         let reader = BackupIndexReader::new(&data_dir, "quest1");
@@ -586,7 +403,7 @@ mod tests {
         let dir = temp_data_dir();
         let data_dir = dir.to_string_lossy().to_string();
         let mgr = FileBackupManager::new(&data_dir, "quest1", "conv1").unwrap();
-        mgr.backup_change(Path::new("C:/ws/a.txt"), Some(b""), Some(b"v1"), CHANGE_MODIFIED)
+        mgr.backup_change_remote("/etc/a.txt", "srv-1", Some(b""), Some(b"v1"), CHANGE_MODIFIED)
             .unwrap();
 
         let reader = BackupIndexReader::new(&data_dir, "quest1");
@@ -600,83 +417,25 @@ mod tests {
     }
 
     #[test]
-    fn restore_writes_back_and_backs_up_current() {
-        let dir = temp_data_dir();
-        let data_dir = dir.to_string_lossy().to_string();
-        let ws = dir.join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
-        let target = ws.join("a.txt");
-        std::fs::write(&target, "current").unwrap();
-
-        let mgr = FileBackupManager::new(&data_dir, "quest1", "conv1").unwrap();
-        mgr.backup_change(&target, Some(b"old-content"), Some(b"new-content"), CHANGE_MODIFIED)
-            .unwrap();
-
-        let reader = BackupIndexReader::new(&data_dir, "quest1");
-        let entry = reader.list_entries(None, None).pop().unwrap();
-        reader
-            .restore("conv1", &entry.file_uuid, "old", &ws.to_string_lossy())
-            .unwrap();
-
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old-content");
-
-        let index = reader.read_index();
-        assert_eq!(index.len(), 2);
-        let last = &index[1];
-        assert_eq!(last.change_type, CHANGE_MODIFIED);
-        assert_eq!(last.modify_count, 2);
-        assert_eq!(
-            reader.read_content("conv1", &last.file_uuid, "old").unwrap(),
-            b"current"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn restore_rejects_path_outside_workspace() {
-        let dir = temp_data_dir();
-        let data_dir = dir.to_string_lossy().to_string();
-        let ws = dir.join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
-        let outside = dir.join("outside.txt");
-        std::fs::write(&outside, "keep-me").unwrap();
-
-        let mgr = FileBackupManager::new(&data_dir, "quest1", "conv1").unwrap();
-        mgr.backup_change(&outside, Some(b"old"), Some(b"new"), CHANGE_MODIFIED)
-            .unwrap();
-
-        let reader = BackupIndexReader::new(&data_dir, "quest1");
-        let entry = reader.list_entries(None, None).pop().unwrap();
-        let err = reader
-            .restore("conv1", &entry.file_uuid, "old", &ws.to_string_lossy())
-            .unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
-        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep-me");
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
     fn remove_quest_backup_dir_deletes_directory() {
         let dir = std::env::temp_dir().join(format!("backup-test-{}", uuid::Uuid::new_v4()));
         let data_dir = dir.to_string_lossy().to_string();
-        
+
         // 创建备份
         let mgr = FileBackupManager::new(&data_dir, "quest1", "conv1").unwrap();
-        let target = Path::new("C:/workspace/a.txt");
-        mgr.backup_change(target, None, Some(b"v1"), CHANGE_ADDED).unwrap();
-        
+        mgr.backup_change_remote("/etc/a.txt", "srv-1", None, Some(b"v1"), CHANGE_ADDED)
+            .unwrap();
+
         let quest_dir = dir.join("back").join("quest1");
         assert!(quest_dir.exists());
-        
+
         // 删除备份目录
         remove_quest_backup_dir(&data_dir, "quest1").unwrap();
         assert!(!quest_dir.exists());
-        
+
         // 删除不存在的目录应静默成功
         remove_quest_backup_dir(&data_dir, "nonexistent").unwrap();
-        
+
         std::fs::remove_dir_all(&dir).ok();
     }
 

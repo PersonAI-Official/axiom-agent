@@ -366,12 +366,7 @@ pub async fn get_tool_permissions(
     let permissions = get_config_str(&state, "toolPermissions")
         .await
         .unwrap_or_else(|| "{}".into());
-    let mut map: serde_json::Value = serde_json::from_str(&permissions).unwrap_or(serde_json::json!({}));
-    // restoreFileBackup 引擎侧默认 Run（见 read_tool_permissions），此处同步默认值以便权限面板展示一致（取值与面板词表 run/ask/no 一致）
-    if let Some(obj) = map.as_object_mut() {
-        obj.entry("restoreFileBackup".to_string())
-            .or_insert(serde_json::json!("run"));
-    }
+    let map: serde_json::Value = serde_json::from_str(&permissions).unwrap_or(serde_json::json!({}));
     Ok(Res::ok(map))
 }
 

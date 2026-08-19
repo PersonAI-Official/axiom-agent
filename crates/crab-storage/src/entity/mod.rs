@@ -159,6 +159,10 @@ pub struct ScheduleTaskPo {
     pub cron_expression: String,
     pub task_content: Option<String>,
     pub quest_id: Option<String>,
+    /// 巡检目标类型：server/database（空按 server 处理）
+    pub target_type: Option<String>,
+    /// 巡检目标ID列表（逗号分隔，空=该类型全部目标）
+    pub target_ids: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }

@@ -251,7 +251,7 @@ impl FunctionTool for RegexReplaceTool {
     }
 
     fn description(&self) -> &str {
-        "按正则表达式替换文件内容：path 为文件或目录（目录时递归处理其下全部文件）；replacement 支持用 $1/$2 等引用捕获组；仅处理文本文件，修改前自动备份可恢复"
+        "按正则表达式替换文件内容：path 为文件或目录（目录时递归处理其下全部文件）；replacement 支持用 $1/$2 等引用捕获组；仅处理文本文件"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -368,7 +368,6 @@ impl FunctionTool for RegexReplaceTool {
 /// 删除文件工具
 ///
 /// 删除指定文件（仅文件，不支持目录），相对路径按工作空间解析。
-/// 删除前由 handler 自动备份，可通过备份面板恢复。
 pub struct DeleteFileTool {
     handler: Arc<dyn ToolLocalExecHandler>,
     workspace: String,
@@ -387,7 +386,7 @@ impl FunctionTool for DeleteFileTool {
     }
 
     fn description(&self) -> &str {
-        "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；删除前会自动备份可恢复，仅限工作空间内的文件，谨慎使用"
+        "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；仅限工作空间内的文件，谨慎使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -445,7 +444,7 @@ impl FunctionTool for DeleteFileTool {
 /// 删除目录工具
 ///
 /// 删除指定目录，默认仅删除空目录，`recursive` 为 true 时递归删除全部内容。
-/// 递归删除前由 handler 自动备份目录内文件，仅限工作空间内的目录。
+/// 仅限工作空间内的目录。
 pub struct DeleteDirectoryTool {
     handler: Arc<dyn ToolLocalExecHandler>,
     workspace: String,
@@ -464,7 +463,7 @@ impl FunctionTool for DeleteDirectoryTool {
     }
 
     fn description(&self) -> &str {
-        "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部子文件和子目录（删除前会自动备份）；仅限工作空间内的目录，不能删除工作空间根目录，谨慎使用"
+        "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部子文件和子目录；仅限工作空间内的目录，不能删除工作空间根目录，谨慎使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -534,8 +533,7 @@ impl FunctionTool for DeleteDirectoryTool {
 
 /// 移动文件工具
 ///
-/// 移动或重命名工作空间内的文件，源与目标均限工作空间内；
-/// 移动前由 handler 自动备份，可通过备份面板恢复。
+/// 移动或重命名工作空间内的文件，源与目标均限工作空间内。
 pub struct MoveFileTool {
     handler: Arc<dyn ToolLocalExecHandler>,
 }
@@ -553,7 +551,7 @@ impl FunctionTool for MoveFileTool {
     }
 
     fn description(&self) -> &str {
-        "移动或重命名文件（仅文件，不支持目录），相对路径按工作空间解析；目标路径已存在时会拒绝执行，源与目标均仅限工作空间内，移动前会自动备份可恢复"
+        "移动或重命名文件（仅文件，不支持目录），相对路径按工作空间解析；目标路径已存在时会拒绝执行，源与目标均仅限工作空间内"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

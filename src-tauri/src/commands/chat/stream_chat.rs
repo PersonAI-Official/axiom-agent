@@ -544,7 +544,6 @@ pub async fn build_chat_agent_only(
         skin_event_handler: Some(Arc::new(
             crate::handler::skin_event::TauriSkinEventHandler::new(app.clone()),
         )),
-        file_backup_handler: handler_context.file_backup_handler_arc(),
         multimedia_handler: handler_context.multimedia_handler_arc(),
         agent_site_handler: handler_context.agent_site_handler_arc(),
         chat_ai_model_config: Some(chat_ai_model_config.clone()),
@@ -836,10 +835,6 @@ pub async fn read_tool_permissions(
                 Some((k.clone(), perm))
             })
             .collect();
-    // 恢复备份默认自动执行（恢复前会再备份一次，可二次撤销；用户显式配置则覆盖该默认值）
-    map.entry("restoreFileBackup".to_string())
-        .or_insert(ToolPermissionType::Run);
-
     // 内部自带确认流的工具（脚本执行 / 远程文件变更 / 备份恢复 / 本地文件变更）：
     // 引擎层不做「每次询问」（避免双重确认），确认统一由 ops 确认流承担：
     // - 脚本执行工具（execCommand / runCommand）：「每次询问」按该工具的确认等级门槛判定

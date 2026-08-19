@@ -161,6 +161,8 @@ CREATE TABLE IF NOT EXISTS `schedule_task` (
     `cron_expression` VARCHAR(100) NOT NULL,
     `task_content` TEXT, -- 任务内容（要执行的指令）
     `quest_id` VARCHAR(60) DEFAULT NULL,
+    `target_type` VARCHAR(20) NOT NULL DEFAULT 'server', -- 巡检目标类型：server/database
+    `target_ids` VARCHAR(2000) NOT NULL DEFAULT '', -- 巡检目标ID列表（逗号分隔，空=该类型全部）
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );

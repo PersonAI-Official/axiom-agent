@@ -1,8 +1,11 @@
 //! 数据库数据源 Handler 的 src-tauri 侧实现（04-运维智能体设计 §5.2.5b）
 //!
-//! 实现 crab-chatagent `handler::ops` 的 [`OpsDatasourceHandler`] trait（12 个工具方法）：
+//! 实现 crab-chatagent `handler::ops` 的 [`OpsDatasourceHandler`] trait（14 个工具方法）：
+//! - 资产写入（addDatasource / updateDatasource）：注册表校验 db_type → 凭证 AES-GCM
+//!   加密入库（更新时留空保留原密文）→ 新增后后台自动连接测试回写状态、更新后断开缓存
+//!   连接强制重连（同 datasource_add / datasource_update 命令）
 //! - 只读工具（list / get / test / listTables / describeTable / listSessions /
-//!   queryDeadlocks / querySlowSql / queryMetrics）直读 mapper / 连接池，返回脱敏 VO；
+//!   queryDeadlocks / querySlowSql / queryDatasourceMetrics）直读 mapper / 连接池，返回脱敏 VO；
 //!   触达数据源连接的只读工具写 `ops_sql_exec_record` 审计（status success/failed）
 //! - 写工具（execSql / killSession / setMaxConnections）走 §10.4 五步安全链路：
 //!   风险判定（killSession / setMaxConnections 固定高危）→ 确认等级（`db_needs_confirm`，
@@ -20,9 +23,9 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use crab_chatagent::handler::{
-    OpsColumnInfoVo, OpsDatasourceDetailVo, OpsDatasourceHandler, OpsDatasourceMetricSampleVo,
-    OpsDatasourceVo, OpsDbSessionVo, OpsDeadlockInfoVo, OpsSlowSqlVo, OpsSqlRecordBriefVo,
-    OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionVo,
+    OpsColumnInfoVo, OpsDatasourceAddDto, OpsDatasourceDetailVo, OpsDatasourceHandler,
+    OpsDatasourceMetricSampleVo, OpsDatasourceVo, OpsDbSessionVo, OpsDeadlockInfoVo,
+    OpsSlowSqlVo, OpsSqlRecordBriefVo, OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionVo,
 };
 use crab_storage::{
     OpsDatasourceFilter, OpsDatasourceMetricPo, OpsDatasourcePo, OpsSqlExecQueryFilter,
@@ -34,6 +37,7 @@ use super::shared::{
     AUDIT_FAILED, AUDIT_SUCCESS, LEVEL_HIGH,
 };
 use super::utils::{command_event_payload, now_string, truncate_chars};
+use crate::config::credential_crypto;
 use crate::config::db_adapter::{DatasourceConfig, DbRow, DbType, DbValue};
 use crate::config::db_confirm::{
     ConfirmOutcome, DbConfirmManager, OPS_DB_EVENT_CANCELLED, OPS_DB_EVENT_CONFIRMED,
@@ -44,7 +48,7 @@ use crate::config::db_sql_risk_judge::{
 };
 use crate::config::ops_command_risk_judge::LEVEL_SAFE;
 
-/// 数据源指标列名清单（queryMetrics 的 metric 过滤校验用）
+/// 数据源指标列名清单（queryDatasourceMetrics 的 metric 过滤校验用）
 use crab_storage::mapper::ops_datasource_metric::DATASOURCE_METRIC_COLUMNS;
 
 /// 慢 SQL / 死锁 / 会话结果集截断上限
@@ -299,8 +303,9 @@ impl TauriOpsDatasourceHandler {
         tool_label: &str,
         execute: impl FnOnce(Option<String>) -> Result<OpsSqlResultVo, String>,
     ) -> Result<OpsSqlResultVo, String> {
-        // 1. 无人值守自动化流程（agent-auto / agent-report）无人工参与：高危直接拒绝
-        //    （拒绝阈值随数据源独立开关 opsDbAutoHandle）
+        // 1. 无人值守自动化流程（agent-auto / agent-report）无人工参与：超过执行等级限制的直接拒绝
+        //    （限制值随数据源独立开关 opsDbAutoHandle 状态分别读 opsDbFixRejectLevel（缺省 high）/
+        //    opsDbAnalyzeRejectLevel（缺省 medium），配置值为允许自动执行的最高等级）
         if self.deps.should_reject_in_db_auto_flow(&verdict.level) {
             let reason = format!(
                 "SQL 风险等级为{}（{}），无人值守自动化流程拒绝执行，请在结论中给出手动处理建议",
@@ -580,6 +585,184 @@ impl TauriOpsDatasourceHandler {
 }
 
 impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
+    fn add_datasource(&self, request: OpsDatasourceAddDto) -> Result<String, String> {
+        let ddeps = self.ddeps()?;
+        if request.name.trim().is_empty() {
+            return Err("数据源名称不能为空".to_string());
+        }
+        // db_type 先经注册表校验（同 datasource_add 命令：未注册类型拒绝入库）
+        let adapter = ddeps
+            .db_adapter_registry
+            .get_by_str(&request.db_type)
+            .map_err(|e| e.to_string())?;
+        if request.db_type != "sqlite" && request.host.trim().is_empty() {
+            return Err("连接地址不能为空".to_string());
+        }
+
+        let auth_type = request
+            .auth_type
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| "password".to_string());
+        // 凭证加密后入库（no_auth / 空凭证不加密；同 datasource_add 命令的凭证流）
+        let credential_encrypted = if auth_type == "no_auth" || request.credential.is_empty() {
+            None
+        } else {
+            Some(
+                credential_crypto::encrypt(&self.deps.data_dir, &request.credential)
+                    .map_err(|e| format!("凭证加密失败: {e}"))?,
+            )
+        };
+
+        let now = now_string();
+        let datasource_id = uuid::Uuid::new_v4().to_string();
+        let po = OpsDatasourcePo {
+            id: datasource_id.clone(),
+            name: request.name.trim().to_string(),
+            db_type: adapter.db_type().as_str().to_string(),
+            host: request.host.trim().to_string(),
+            port: request
+                .port
+                .map(|p| p as i64)
+                .unwrap_or_else(|| adapter.default_port() as i64),
+            database: request.database.unwrap_or_default(),
+            username: request.username.unwrap_or_default(),
+            auth_type,
+            credential_encrypted,
+            ssl_mode: request
+                .ssl_mode
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "disabled".to_string()),
+            driver_params: request.driver_params.unwrap_or_default(),
+            tags: request.tags.unwrap_or_default(),
+            location: request.location.unwrap_or_default(),
+            status: "offline".to_string(),
+            last_connected_at: None,
+            group_id: request.group_id.unwrap_or_default(),
+            create_time: Some(now.clone()),
+            update_time: Some(now),
+        };
+        block_on_async(ddeps.ops_datasource_mapper.insert(&po))
+            .map_err(|e| format!("写入数据源资产失败: {e}"))?;
+
+        // 后台自动连接测试并回写 status / last_connected_at（仿 datasource_add 命令；
+        // 首次指标采集由 OpsDbMetricCollector 周期轮询自动覆盖，这里不单独触发）
+        {
+            let pool = ddeps.datasource_pool.clone();
+            let mapper = ddeps.ops_datasource_mapper.clone();
+            let ds = po.clone();
+            block_on_async(async move {
+                tokio::spawn(async move {
+                    let cfg = match to_datasource_config(&ds) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            tracing::warn!(datasource_id = %ds.id, error = %e, "[ops-db] 自动连接测试配置构建失败");
+                            return;
+                        }
+                    };
+                    match pool.test_connection(&cfg).await {
+                        Ok(result) => {
+                            let (status, connected_at) = if result.ok {
+                                ("online", Some(now_string()))
+                            } else {
+                                ("offline", None)
+                            };
+                            if let Err(e) =
+                                mapper.update_status(&ds.id, status, connected_at).await
+                            {
+                                tracing::warn!(datasource_id = %ds.id, error = %e, "[ops-db] 回写连接状态失败");
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(datasource_id = %ds.id, error = %e, "[ops-db] 自动连接测试失败")
+                        }
+                    }
+                });
+            });
+        }
+
+        Ok(datasource_id)
+    }
+
+    fn update_datasource(&self, datasource_id: &str, fields: Value) -> Result<(), String> {
+        self.deps.authorize_datasource_id(datasource_id)?;
+        let ddeps = self.ddeps()?;
+        let mut po = self.datasource_po(&ddeps, datasource_id)?;
+
+        let obj = fields
+            .as_object()
+            .ok_or_else(|| "fields 必须为 JSON 对象".to_string())?;
+        // tags 等字段兼容字符串与字符串数组（同 updateServer 的 get_str）
+        let get_str = |key: &str| -> Option<String> {
+            obj.get(key).and_then(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Array(arr) => Some(
+                    arr.iter()
+                        .filter_map(|x| x.as_str())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+                _ => None,
+            })
+        };
+
+        if let Some(v) = get_str("name") {
+            po.name = v;
+        }
+        if let Some(v) = get_str("dbType") {
+            // db_type 变更先经注册表校验（同 datasource_update 命令）
+            let adapter = ddeps
+                .db_adapter_registry
+                .get_by_str(&v)
+                .map_err(|e| e.to_string())?;
+            po.db_type = adapter.db_type().as_str().to_string();
+        }
+        if let Some(v) = get_str("host") {
+            po.host = v;
+        }
+        if let Some(v) = obj.get("port").and_then(|v| v.as_i64()) {
+            po.port = v;
+        }
+        if let Some(v) = get_str("database") {
+            po.database = v;
+        }
+        if let Some(v) = get_str("username") {
+            po.username = v;
+        }
+        if let Some(v) = get_str("authType") {
+            po.auth_type = v;
+        }
+        // 凭证变更：非空时加密替换；空字符串/未传表示保留原密文（同 datasource_update 命令）
+        if let Some(credential) = get_str("credential") {
+            if !credential.is_empty() {
+                po.credential_encrypted = Some(
+                    credential_crypto::encrypt(&self.deps.data_dir, &credential)
+                        .map_err(|e| format!("凭证加密失败: {e}"))?,
+                );
+            }
+        }
+        if let Some(v) = get_str("sslMode") {
+            po.ssl_mode = v;
+        }
+        if let Some(v) = get_str("driverParams") {
+            po.driver_params = v;
+        }
+        if let Some(v) = get_str("tags") {
+            po.tags = v;
+        }
+        if let Some(v) = get_str("location") {
+            po.location = v;
+        }
+        if let Some(v) = get_str("groupId") {
+            po.group_id = v;
+        }
+
+        block_on_async(ddeps.ops_datasource_mapper.update(&po))
+            .map_err(|e| format!("更新数据源失败: {e}"))?;
+        // 连接信息可能已变更，断开缓存连接强制重连（同 datasource_update 命令）
+        block_on_async(ddeps.datasource_pool.disconnect(datasource_id));
+        Ok(())
+    }
+
     fn list_datasources(
         &self,
         keyword: Option<&str>,

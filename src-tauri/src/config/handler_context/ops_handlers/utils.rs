@@ -293,8 +293,9 @@ pub fn confirmed_remote_mutation(
     remote_cmd: &str,
     tool_name: &str,
 ) -> Result<(), String> {
-    // 无人值守自动化流程（agent-auto / agent-report）无人工参与：高危操作直接拒绝，不进确认流。
-    // 拒绝阈值随 opsAlertAutoHandle 配置：未开启自动修复时高危及以上拒绝，开启时仅非常危险拒绝
+    // 无人值守自动化流程（agent-auto / agent-report）无人工参与：超过执行等级限制的操作直接拒绝，不进确认流。
+    // 限制值随 opsAlertAutoHandle 状态分别读 opsAlertFixRejectLevel（缺省 high）/
+    // opsAlertAnalyzeRejectLevel（缺省 medium），配置值为允许自动执行的最高等级
     if deps.should_reject_in_auto_flow(&verdict.level) {
         let reason = format!(
             "操作风险等级为{level}（{explanation}），无人值守自动化流程拒绝执行，请在结论中给出手动处理建议",
@@ -437,8 +438,9 @@ pub fn confirmed_local_mutation<T, F>(
 where
     F: FnOnce() -> Result<T, String>,
 {
-    // 无人值守自动化流程（agent-auto / agent-report）无人工参与：高危操作直接拒绝，不进确认流。
-    // 拒绝阈值随 opsAlertAutoHandle 配置：未开启自动修复时高危及以上拒绝，开启时仅非常危险拒绝
+    // 无人值守自动化流程（agent-auto / agent-report）无人工参与：超过执行等级限制的操作直接拒绝，不进确认流。
+    // 限制值随 opsAlertAutoHandle 状态分别读 opsAlertFixRejectLevel（缺省 high）/
+    // opsAlertAnalyzeRejectLevel（缺省 medium），配置值为允许自动执行的最高等级
     if deps.should_reject_in_auto_flow(&verdict.level) {
         let reason = format!(
             "操作风险等级为{level}（{explanation}），无人值守自动化流程拒绝执行，请在结论中给出手动处理建议",

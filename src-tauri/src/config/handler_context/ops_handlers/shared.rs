@@ -36,9 +36,10 @@ use crate::config::db_sql_risk_judge::{
     DbSqlRiskJudge, CONFIRM_LEVEL_CONFIG_KEY, DEFAULT_CONFIRM_LEVEL,
 };
 use crate::config::ops_command_risk_judge::{
-    fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskHistoryItem, OpsRiskVerdict,
+    exceeds_level, fallback_verdict, needs_confirmation, OpsCommandRiskJudge, OpsRiskHistoryItem,
+    OpsRiskVerdict,
 };
-use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL};
+use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL, LEVEL_MEDIUM, LEVEL_SAFE};
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
 use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
 use crate::config::ops_scan_engine::OpsScanEngine;
@@ -54,6 +55,17 @@ pub const REMOTE_WRITE_MAX_BYTES: usize = 64 * 1024;
 pub const REMOTE_BACKUP_MAX_BYTES: usize = 1024 * 1024;
 /// execCommand 默认单台超时（秒）
 pub const DEFAULT_EXEC_TIMEOUT_SEC: u64 = 120;
+
+// 无人值守告警分析处理流程的脚本/命令执行等级限制配置键（§3.5，
+// 配置值为允许自动执行的最高等级，超过该等级直接拒绝执行）
+/// 服务器告警处理 · 开启自动修复（缺省 high：允许高及以下，仅非常危险拒绝）
+pub const REJECT_LEVEL_FIX_KEY: &str = "opsAlertFixRejectLevel";
+/// 服务器告警处理 · 关闭自动修复仅分析（缺省 medium：允许中及以下，高危及以上拒绝）
+pub const REJECT_LEVEL_ANALYZE_KEY: &str = "opsAlertAnalyzeRejectLevel";
+/// 数据库告警处理 · 开启自动修复（缺省 high：允许高及以下，仅非常危险拒绝）
+pub const REJECT_LEVEL_DB_FIX_KEY: &str = "opsDbFixRejectLevel";
+/// 数据库告警处理 · 关闭自动修复仅分析（缺省 medium：允许中及以下，高危及以上拒绝）
+pub const REJECT_LEVEL_DB_ANALYZE_KEY: &str = "opsDbAnalyzeRejectLevel";
 
 /// 远程备份索引的固定 questId / conversationId（运维备份统一归档到 back/ops/）
 pub const OPS_BACKUP_QUEST_ID: &str = "ops";
@@ -747,12 +759,13 @@ impl OpsSharedDeps {
         None
     }
 
-    /// 告警分析处理流程（operator='agent-auto' / 'agent-report'）对高危命令直接拒绝执行：
+    /// 告警分析处理流程（operator='agent-auto' / 'agent-report'）对超过执行等级限制的命令直接拒绝执行：
     /// 这些流程全程无人工参与，进确认流只会空等 5 分钟超时，阻塞后续告警处理与报告生成。
     ///
-    /// 拒绝阈值取决于运维配置是否开启自动修复（`opsAlertAutoHandle`，缺省视为开启）：
-    /// - 开启自动修复：仅非常危险（critical）直接拒绝，高危及以下自动执行
-    /// - 未开启自动修复（仅分析不处理）：高（high）及以上直接拒绝，中危及以下才允许执行
+    /// 执行等级限制随运维配置是否开启自动修复（`opsAlertAutoHandle`，缺省视为开启）分别读取：
+    /// - 开启自动修复：读 `opsAlertFixRejectLevel`（缺省 high，即允许高及以下、仅非常危险拒绝）
+    /// - 未开启自动修复（仅分析不处理）：读 `opsAlertAnalyzeRejectLevel`（缺省 medium，即允许中及以下、高危及以上拒绝）
+    /// 配置值为允许自动执行的最高等级，风险等级超过该值即直接拒绝执行；配置非法时回退对应缺省值。
     pub(crate) fn should_reject_in_auto_flow(&self, level: &str) -> bool {
         if !matches!(
             self.current_operator().as_str(),
@@ -767,16 +780,16 @@ impl OpsSharedDeps {
                 .unwrap_or(true)
         });
         if auto_handle {
-            level == LEVEL_CRITICAL
+            self.auto_flow_level_reached(level, REJECT_LEVEL_FIX_KEY, LEVEL_HIGH)
         } else {
-            level == LEVEL_HIGH || level == LEVEL_CRITICAL
+            self.auto_flow_level_reached(level, REJECT_LEVEL_ANALYZE_KEY, LEVEL_MEDIUM)
         }
     }
 
     /// 数据源告警分析处理流程的拒绝阈值：与 [`should_reject_in_auto_flow`] 同款语义，
     /// 但开关读独立的 `opsDbAutoHandle`（缺省/非 true 视为关闭，数据库修复默认仅分析）：
-    /// - 开启自动修复：仅非常危险（critical）直接拒绝，高危及以下自动执行
-    /// - 未开启自动修复（仅分析不处理）：高（high）及以上直接拒绝，中危及以下才允许执行
+    /// - 开启自动修复：读 `opsDbFixRejectLevel`（缺省 high，即允许高及以下、仅非常危险拒绝）
+    /// - 未开启自动修复（仅分析不处理）：读 `opsDbAnalyzeRejectLevel`（缺省 medium，即允许中及以下、高危及以上拒绝）
     pub(crate) fn should_reject_in_db_auto_flow(&self, level: &str) -> bool {
         if !matches!(
             self.current_operator().as_str(),
@@ -791,10 +804,27 @@ impl OpsSharedDeps {
                 .unwrap_or(false)
         });
         if auto_handle {
-            level == LEVEL_CRITICAL
+            self.auto_flow_level_reached(level, REJECT_LEVEL_DB_FIX_KEY, LEVEL_HIGH)
         } else {
-            level == LEVEL_HIGH || level == LEVEL_CRITICAL
+            self.auto_flow_level_reached(level, REJECT_LEVEL_DB_ANALYZE_KEY, LEVEL_MEDIUM)
         }
+    }
+
+    /// 无人值守流程拒绝判定：读等级限制配置键（非法值回退 default），
+    /// 配置值为允许自动执行的最高等级，风险等级超过该值即拒绝
+    fn auto_flow_level_reached(&self, level: &str, config_key: &str, default: &str) -> bool {
+        let threshold = block_on_async(async {
+            get_config_value(&self.system_config_mapper, config_key).await
+        })
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| {
+            matches!(
+                v.as_str(),
+                LEVEL_SAFE | LEVEL_LOW | LEVEL_MEDIUM | LEVEL_HIGH | LEVEL_CRITICAL
+            )
+        })
+        .unwrap_or_else(|| default.to_string());
+        exceeds_level(level, &threshold)
     }
 
     /// 当前会话中该工具是否被用户配置为「每次询问」（ask）。

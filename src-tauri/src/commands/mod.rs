@@ -3,7 +3,6 @@
 
 pub mod agent_config;
 pub mod agent_init;
-pub mod backup;
 pub mod channel;
 pub mod chat;
 pub mod config;

@@ -412,7 +412,31 @@ fn migrate_datasource_schema(conn: &crab_storage::Connection) -> crab_storage::R
 Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
 其他情况的问题或故障，只需要分析原因即可。', '数据源告警分析处理LLM允许自动修复的场景说明（注入处理提示词；由 opsDbAutoHandle 开关控制是否生效）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
         ('94', 'opsRedisHitRatioWarning', '90', 'Redis缓存命中率告警阈值（%），低于则warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-        ('95', 'opsDbAutoHandle', 'false', '是否开启数据源告警分析LLM自动修复（关闭则仅分析原因并给出建议，默认关闭）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        ('95', 'opsDbAutoHandle', 'false', '是否开启数据源告警分析LLM自动修复（关闭则仅分析原因并给出建议，默认关闭）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('96', 'opsAlertFixRejectLevel', 'high', '服务器告警分析处理-开启自动修复时脚本执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的脚本直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('97', 'opsAlertAnalyzeRejectLevel', 'medium', '服务器告警分析处理-关闭自动修复（仅分析）时脚本执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的脚本直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('98', 'opsDbFixRejectLevel', 'high', '数据库告警分析处理-开启自动修复时命令执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的命令直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('99', 'opsDbAnalyzeRejectLevel', 'medium', '数据库告警分析处理-关闭自动修复（仅分析）时命令执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的命令直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        "#,
+    )?;
+
+    // 4 个 *RejectLevel 键语义由「达到该等级即拒绝」调整为「超过该等级才拒绝」（配置值=允许自动执行的
+    // 最高等级），缺省值相应降一档以保持原有行为：fix 键 critical→high、analyze 键 high→medium。
+    // 仅迁移仍为旧描述且仍为旧缺省值的行（用户已自定义的不动；描述变更后幂等不再命中）
+    conn.execute_batch(
+        r#"
+        UPDATE `system_config` SET `config_value` = 'high',
+            `config_desc` = '服务器告警分析处理-开启自动修复时脚本执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的脚本直接拒绝执行'
+        WHERE `config_key` = 'opsAlertFixRejectLevel' AND `config_value` = 'critical' AND `config_desc` LIKE '%达到该等级%';
+        UPDATE `system_config` SET `config_value` = 'medium',
+            `config_desc` = '服务器告警分析处理-关闭自动修复（仅分析）时脚本执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的脚本直接拒绝执行'
+        WHERE `config_key` = 'opsAlertAnalyzeRejectLevel' AND `config_value` = 'high' AND `config_desc` LIKE '%达到该等级%';
+        UPDATE `system_config` SET `config_value` = 'high',
+            `config_desc` = '数据库告警分析处理-开启自动修复时命令执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的命令直接拒绝执行'
+        WHERE `config_key` = 'opsDbFixRejectLevel' AND `config_value` = 'critical' AND `config_desc` LIKE '%达到该等级%';
+        UPDATE `system_config` SET `config_value` = 'medium',
+            `config_desc` = '数据库告警分析处理-关闭自动修复（仅分析）时命令执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的命令直接拒绝执行'
+        WHERE `config_key` = 'opsDbAnalyzeRejectLevel' AND `config_value` = 'high' AND `config_desc` LIKE '%达到该等级%';
         "#,
     )?;
 
@@ -451,6 +475,20 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
         conn,
         "ops_chat_session",
         "datasource_ids",
+        "VARCHAR(2000) NOT NULL DEFAULT ''",
+    )?;
+
+    // 定时巡检任务目标绑定：schedule_task 幂等加列 target_type（server/database）/ target_ids（逗号分隔，空=全部）
+    ensure_column(
+        conn,
+        "schedule_task",
+        "target_type",
+        "VARCHAR(20) NOT NULL DEFAULT 'server'",
+    )?;
+    ensure_column(
+        conn,
+        "schedule_task",
+        "target_ids",
         "VARCHAR(2000) NOT NULL DEFAULT ''",
     )?;
 
@@ -697,13 +735,11 @@ pub fn run() {
                                 let task_name = task.name.clone();
                                 tokio::spawn(async move {
                                     let state = app.state::<config::AppState>();
-                                    let content = match schedule_task_mapper
+                                    let po = match schedule_task_mapper
                                         .get_by_id(&task_id)
                                         .await
                                     {
-                                        Ok(Some(po)) => {
-                                            po.task_content.unwrap_or_default()
-                                        }
+                                        Ok(Some(po)) => po,
                                         Ok(None) => {
                                             tracing::warn!(
                                                 "定时巡检任务 {} 已不存在，跳过",
@@ -720,6 +756,7 @@ pub fn run() {
                                             return;
                                         }
                                     };
+                                    let content = po.task_content.unwrap_or_default();
                                     if content.trim().is_empty() {
                                         tracing::warn!(
                                             "定时巡检任务 {} 内容为空，跳过",
@@ -727,13 +764,56 @@ pub fn run() {
                                         );
                                         return;
                                     }
+                                    // 解析巡检目标：空 target_ids = 该类型全部目标（触发时实时取全量）
+                                    let target_type = po
+                                        .target_type
+                                        .unwrap_or_else(|| "server".to_string());
+                                    let raw_ids = po.target_ids.unwrap_or_default();
+                                    let (server_ids, datasource_ids) = if target_type == "database" {
+                                        let ids = if raw_ids.trim().is_empty() {
+                                            state
+                                                .ops_datasource_mapper
+                                                .select_all()
+                                                .await
+                                                .map(|list| {
+                                                    list.into_iter()
+                                                        .map(|d| d.id)
+                                                        .collect::<Vec<_>>()
+                                                        .join(",")
+                                                })
+                                                .unwrap_or_default()
+                                        } else {
+                                            raw_ids
+                                        };
+                                        (String::new(), ids)
+                                    } else {
+                                        let ids = if raw_ids.trim().is_empty() {
+                                            state
+                                                .ops_server_mapper
+                                                .select_all()
+                                                .await
+                                                .map(|list| {
+                                                    list.into_iter()
+                                                        .map(|s| s.id)
+                                                        .collect::<Vec<_>>()
+                                                        .join(",")
+                                                })
+                                                .unwrap_or_default()
+                                        } else {
+                                            raw_ids
+                                        };
+                                        (ids, String::new())
+                                    };
                                     let quest_id =
                                         uuid::Uuid::new_v4().to_string();
                                     let title = format!("[定时巡检] {}", task_name);
                                     tracing::info!(
-                                        "触发定时巡检: {} (quest={})",
+                                        "触发定时巡检: {} (quest={}, 目标类型={}, 服务器=[{}], 数据源=[{}])",
                                         task_name,
-                                        quest_id
+                                        quest_id,
+                                        target_type,
+                                        server_ids,
+                                        datasource_ids
                                     );
                                     let timeout_min = state
                                         .get_config_value("opsInspectionTimeoutMin")
@@ -743,14 +823,15 @@ pub fn run() {
                                         .max(1) as u64;
                                     match tokio::time::timeout(
                                         std::time::Duration::from_secs(timeout_min * 60),
-                                        commands::ops::run_ops_agent_quest(
+                                        commands::ops::run_ops_agent_quest_full(
                                             app.clone(),
                                             state.inner(),
                                             quest_id,
                                             title,
                                             content,
                                             "agent-cron",
-                                            String::new(),
+                                            server_ids,
+                                            &datasource_ids,
                                         ),
                                     )
                                     .await
@@ -1221,12 +1302,6 @@ pub fn run() {
             // 渠道 (ChannelController: 2 端点)
             commands::channel::get_channel_by_id,
             commands::channel::list_channels,
-            // 备份管理 (BackupController: 5 端点)
-            commands::backup::list_backup_conversations,
-            commands::backup::list_backup_files,
-            commands::backup::list_backup_versions,
-            commands::backup::get_backup_content,
-            commands::backup::restore_backup,
             // 皮肤管理
             commands::skin::list_skins,
             commands::skin::get_skin,

@@ -1,5 +1,9 @@
 //! 远程文件工具模块（运维模式）
 //!
+//! 本工具集全部作用于**远程服务器**（经 SSH 连接目标服务器执行，每个工具
+//! 必须传 serverId 指定目标服务器），与本机文件工具（localFileRead /
+//! localFileWrite）相区分；仅用于服务器运维场景。
+//!
 //! 对应设计文档 §5.2.4。写/删操作的自动备份（4.6）、人工确认流与审计
 //! 在 src-tauri 侧 handler 实现内部完成；path/grep 注入校验同样在服务端完成。
 
@@ -91,7 +95,7 @@ impl FunctionTool for QueryLogsTool {
     }
 
     fn description(&self) -> &str {
-        "读取远程日志文件末尾 N 行（tail 语义），排查看日志时使用"
+        "读取远程服务器上日志文件的末尾 N 行（tail 语义），排查服务器日志时使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -152,7 +156,7 @@ impl FunctionTool for ListRemoteDirTool {
     }
 
     fn description(&self) -> &str {
-        "列出远程目录内容（名称/类型/大小/修改时间）"
+        "列出远程服务器上的目录内容（名称/类型/大小/修改时间）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -202,7 +206,7 @@ impl FunctionTool for FindRemoteFilesTool {
     }
 
     fn description(&self) -> &str {
-        "在远程目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表；定位远程配置文件、日志文件时使用"
+        "在远程服务器的目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表；定位远程配置文件、日志文件时使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -272,7 +276,7 @@ impl FunctionTool for GrepRemoteFileTool {
     }
 
     fn description(&self) -> &str {
-        "在远程文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式；pattern 禁止含 `;` `|` 反引号等拼接符"
+        "在远程服务器的文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式；pattern 禁止含 `;` `|` 反引号等拼接符"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -351,7 +355,7 @@ impl FunctionTool for WriteRemoteFileTool {
     }
 
     fn description(&self) -> &str {
-        "写入远程文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入"
+        "写入远程服务器上的文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -491,7 +495,7 @@ impl FunctionTool for RegexReplaceRemoteFileTool {
     }
 
     fn description(&self) -> &str {
-        "按正则表达式替换远程单文件内容（替换全部匹配，replacement 支持 $1/$2 或 ${name} 引用捕获组）；替换前自动备份原文件到本地备份区"
+        "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，replacement 支持 $1/$2 或 ${name} 引用捕获组）；替换前自动备份原文件到本地备份区"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

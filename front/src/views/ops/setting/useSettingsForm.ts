@@ -63,8 +63,12 @@ export type SettingsForm = {
     opsAlertOfflineFailCount: number
     opsAlertAutoHandle: boolean
     opsAlertAutoFixScope: string
+    opsAlertFixRejectLevel: string
+    opsAlertAnalyzeRejectLevel: string
     opsDbAutoHandle: boolean
     opsDbAutoFixScope: string
+    opsDbFixRejectLevel: string
+    opsDbAnalyzeRejectLevel: string
     opsDbReadOnlyEnabled: boolean
     opsCollectIntervalSec: number
     opsMetricRetentionHours: number
@@ -119,8 +123,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertOfflineFailCount: 3,
         opsAlertAutoHandle: true,
         opsAlertAutoFixScope: DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
+        opsAlertFixRejectLevel: 'high',
+        opsAlertAnalyzeRejectLevel: 'medium',
         opsDbAutoHandle: false,
         opsDbAutoFixScope: DEFAULT_OPS_DB_AUTO_FIX_SCOPE,
+        opsDbFixRejectLevel: 'high',
+        opsDbAnalyzeRejectLevel: 'medium',
         opsDbReadOnlyEnabled: true,
         opsCollectIntervalSec: 60,
         opsMetricRetentionHours: 24,
@@ -301,8 +309,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsAlertOfflineFailCount: Number(configMap['opsAlertOfflineFailCount']) || 3,
                 opsAlertAutoHandle: configMap['opsAlertAutoHandle'] !== 'false',
                 opsAlertAutoFixScope: configMap['opsAlertAutoFixScope'] || DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE,
+                opsAlertFixRejectLevel: configMap['opsAlertFixRejectLevel'] || 'high',
+                opsAlertAnalyzeRejectLevel: configMap['opsAlertAnalyzeRejectLevel'] || 'medium',
                 opsDbAutoHandle: configMap['opsDbAutoHandle'] === 'true',
                 opsDbAutoFixScope: configMap['opsDbAutoFixScope'] || DEFAULT_OPS_DB_AUTO_FIX_SCOPE,
+                opsDbFixRejectLevel: configMap['opsDbFixRejectLevel'] || 'high',
+                opsDbAnalyzeRejectLevel: configMap['opsDbAnalyzeRejectLevel'] || 'medium',
                 opsDbReadOnlyEnabled: configMap['opsDbReadOnlyEnabled'] !== 'false',
                 opsCollectIntervalSec: Number(configMap['opsCollectIntervalSec']) || 60,
                 opsMetricRetentionHours: Number(configMap['opsMetricRetentionHours']) || 24,
@@ -501,8 +513,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsAlertOfflineFailCount: settingsForm.value.opsAlertOfflineFailCount,
                     opsAlertAutoHandle: settingsForm.value.opsAlertAutoHandle,
                     opsAlertAutoFixScope: settingsForm.value.opsAlertAutoFixScope,
+                    opsAlertFixRejectLevel: settingsForm.value.opsAlertFixRejectLevel,
+                    opsAlertAnalyzeRejectLevel: settingsForm.value.opsAlertAnalyzeRejectLevel,
                     opsDbAutoHandle: settingsForm.value.opsDbAutoHandle,
                     opsDbAutoFixScope: settingsForm.value.opsDbAutoFixScope,
+                    opsDbFixRejectLevel: settingsForm.value.opsDbFixRejectLevel,
+                    opsDbAnalyzeRejectLevel: settingsForm.value.opsDbAnalyzeRejectLevel,
                     opsDbReadOnlyEnabled: settingsForm.value.opsDbReadOnlyEnabled,
                     opsCollectIntervalSec: settingsForm.value.opsCollectIntervalSec,
                     opsMetricRetentionHours: settingsForm.value.opsMetricRetentionHours,

@@ -124,11 +124,40 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
     fn list_alerts(
         &self,
         server_id: Option<&str>,
+        source: Option<&str>,
         level: Option<&str>,
         include_resolved: bool,
     ) -> Result<Vec<OpsAlertVo>, String> {
+        let source = match source {
+            None => None,
+            Some("server") => Some("server"),
+            Some("datasource") => Some("datasource"),
+            Some(other) => {
+                return Err(format!(
+                    "source 参数非法，仅支持 server / datasource: {other}"
+                ))
+            }
+        };
+
+        // 数据源 ID/名称集合（告警复用 ops_alert 表：数据库告警的 server_id 存数据源 ID）；
+        // datasource_deps 未注入时为空，全部按服务器告警归类
+        let datasources = self
+            .deps
+            .datasource_deps()
+            .map(|d| block_on_async(d.ops_datasource_mapper.select_all()).unwrap_or_default())
+            .unwrap_or_default();
+        let ds_name_map: HashMap<&str, &str> = datasources
+            .iter()
+            .map(|d| (d.id.as_str(), d.name.as_str()))
+            .collect();
+
         if let Some(id) = server_id {
-            self.deps.authorize_server_id(id)?;
+            // 按目标类型分别走服务器/数据源白名单校验
+            if ds_name_map.contains_key(id) {
+                self.deps.authorize_datasource_id(id)?;
+            } else {
+                self.deps.authorize_server_id(id)?;
+            }
         }
         let mut alerts = block_on_async(self.deps.ops_alert_mapper.select_unresolved(server_id))
             .map_err(|e| format!("查询告警失败: {e}"))?;
@@ -143,31 +172,56 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
         let name_map: HashMap<&str, &str> =
             servers.iter().map(|s| (s.id.as_str(), s.name.as_str())).collect();
 
-        // 白名单会话（如 agent-report 告警处理）：仅返回绑定服务器的告警
-        let allowed = self.deps.allowed_servers();
+        // 白名单会话（如 agent-report 告警处理）：服务器告警按服务器白名单、
+        // 数据库告警按数据源白名单分别过滤
+        let allowed_servers = self.deps.allowed_servers();
+        let allowed_datasources = self.deps.allowed_datasources();
         Ok(alerts
             .iter()
-            .filter(|a| {
-                allowed
-                    .as_ref()
-                    .map_or(true, |set| set.contains(a.server_id.as_str()))
-            })
-            .filter(|a| level.map_or(true, |l| a.level == l))
-            .map(|a| OpsAlertVo {
-                id: a.id.clone(),
-                server_id: a.server_id.clone(),
-                server_name: name_map.get(a.server_id.as_str()).map(|s| s.to_string()),
-                level: a.level.clone(),
-                metric: None,
-                message: a.message.clone(),
-                analysis: a.analysis.clone(),
-                resolved: a.resolved != 0,
-                create_time: a.create_time.clone().unwrap_or_default(),
-                resolve_time: if a.resolved != 0 {
-                    a.update_time.clone()
-                } else {
-                    None
-                },
+            .filter_map(|a| {
+                let (alert_source, name) = match ds_name_map.get(a.server_id.as_str()) {
+                    Some(ds_name) => ("datasource", Some(ds_name.to_string())),
+                    None => (
+                        "server",
+                        name_map.get(a.server_id.as_str()).map(|s| s.to_string()),
+                    ),
+                };
+                if let Some(s) = source {
+                    if s != alert_source {
+                        return None;
+                    }
+                }
+                let allowed = match alert_source {
+                    "datasource" => allowed_datasources
+                        .as_ref()
+                        .map_or(true, |set| set.contains(a.server_id.as_str())),
+                    _ => allowed_servers
+                        .as_ref()
+                        .map_or(true, |set| set.contains(a.server_id.as_str())),
+                };
+                if !allowed {
+                    return None;
+                }
+                if level.map_or(false, |l| a.level != l) {
+                    return None;
+                }
+                Some(OpsAlertVo {
+                    id: a.id.clone(),
+                    source: Some(alert_source.to_string()),
+                    server_id: a.server_id.clone(),
+                    server_name: name,
+                    level: a.level.clone(),
+                    metric: None,
+                    message: a.message.clone(),
+                    analysis: a.analysis.clone(),
+                    resolved: a.resolved != 0,
+                    create_time: a.create_time.clone().unwrap_or_default(),
+                    resolve_time: if a.resolved != 0 {
+                        a.update_time.clone()
+                    } else {
+                        None
+                    },
+                })
             })
             .collect())
     }

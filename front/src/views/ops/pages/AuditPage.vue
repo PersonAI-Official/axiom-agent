@@ -14,7 +14,7 @@ import Badge from '../components/Badge.vue'
 import Modal from '../components/Modal.vue'
 import { useOpsAuditStore } from '../stores/audit'
 import { riskMeta, execMeta, formatFullTime } from '../meta'
-import type { RiskLevel, ExecStatus, AuditLog } from '../types'
+import type { RiskLevel, ExecStatus, AuditLog, AuditTargetType } from '../types'
 
 const store = useOpsAuditStore()
 const detailOpen = ref(false)
@@ -30,6 +30,11 @@ const active = computed<AuditLog | undefined>(() =>
 
 const riskOptions: RiskLevel[] = ['safe', 'low', 'medium', 'high', 'critical']
 const statusOptions: ExecStatus[] = ['success', 'failed', 'blocked', 'cancelled']
+const targetTypeOptions: { value: AuditTargetType; label: string }[] = [
+    { value: 'server', label: '服务器' },
+    { value: 'database', label: '数据库' },
+    { value: 'local', label: '本地' },
+]
 
 function openDetail(id: string) {
     activeId.value = id
@@ -38,7 +43,7 @@ function openDetail(id: string) {
 </script>
 
 <template>
-  <div>
+  <div class="audit-page">
     <PageHeader
       eyebrow="// audit"
       title="审计日志"
@@ -58,6 +63,22 @@ function openDetail(id: string) {
           class="ops-input ops-mono search-input"
           placeholder="搜索命令 / 服务器 / 解释…"
         />
+      </div>
+      <div class="filter-group">
+        <button
+          class="filter-chip"
+          :class="store.targetType === 'all' ? 'filter-chip--active' : ''"
+          @click="store.targetType = 'all'"
+        >全部类型</button>
+        <button
+          v-for="t in targetTypeOptions"
+          :key="t.value"
+          class="filter-chip"
+          :class="store.targetType === t.value ? 'filter-chip--active' : ''"
+          @click="store.targetType = store.targetType === t.value ? 'all' : t.value"
+        >
+          {{ t.label }}
+        </button>
       </div>
       <div class="filter-group">
         <Filter :size="13" class="ops-text-faint" />
@@ -95,9 +116,10 @@ function openDetail(id: string) {
       </div>
     </div>
 
-    <!-- 日志表格 -->
+    <!-- 日志表格（表头固定，仅表格区域纵向滚动） -->
     <div class="ops-card table-card">
-      <table class="log-table">
+      <div class="table-scroll">
+        <table class="log-table">
         <thead>
           <tr>
             <th class="ops-mono-tag">时间</th>
@@ -139,9 +161,10 @@ function openDetail(id: string) {
             </td>
           </tr>
         </tbody>
-      </table>
-      <div v-if="!store.filtered.length" class="empty-row">
-        无匹配的审计记录
+        </table>
+        <div v-if="!store.filtered.length" class="empty-row">
+          无匹配的审计记录
+        </div>
       </div>
       <div class="table-foot">
         <span>显示 {{ store.filtered.length }} / {{ store.total }} 条</span>
@@ -226,7 +249,16 @@ function openDetail(id: string) {
 </template>
 
 <style scoped lang="scss">
+// 页面整体不滚动：填充外层高度，仅表格区域纵向滚动
+.audit-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
 .filter-bar {
+  flex-shrink: 0;
   margin-bottom: 16px;
   display: flex;
   flex-wrap: wrap;
@@ -287,13 +319,30 @@ function openDetail(id: string) {
 }
 
 .table-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
+}
+
+.table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .log-table {
   width: 100%;
   font-size: 14px;
   border-collapse: collapse;
+
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--app-white);
+  }
 
   th {
     border-bottom: 1px solid var(--app-line-dark);
@@ -395,6 +444,7 @@ function openDetail(id: string) {
 }
 
 .table-foot {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;

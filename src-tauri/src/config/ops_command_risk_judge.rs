@@ -178,6 +178,14 @@ pub fn needs_confirmation(risk_level: &str, confirm_level: &str) -> bool {
     risk_level_rank(risk_level) >= risk_level_rank(confirm_level)
 }
 
+/// 风险等级是否超过阈值（严格大于）
+///
+/// 用于无人值守告警分析处理流程的执行等级限制：配置值为允许自动执行的最高等级，
+/// 超过该等级才直接拒绝执行（`should_reject_in_auto_flow` / `should_reject_in_db_auto_flow`）
+pub fn exceeds_level(risk_level: &str, threshold: &str) -> bool {
+    risk_level_rank(risk_level) > risk_level_rank(threshold)
+}
+
 /// 基于 low 档快速对话模型的运维命令风险判定器
 ///
 /// 判定结果按命令文本缓存；模型配置不完整时 `try_new` 返回 `None`，
@@ -454,5 +462,16 @@ mod tests {
         assert!(!needs_confirmation(LEVEL_MEDIUM, LEVEL_AUTO));
         assert!(!needs_confirmation(LEVEL_HIGH, LEVEL_AUTO));
         assert!(!needs_confirmation(LEVEL_CRITICAL, LEVEL_AUTO));
+    }
+
+    #[test]
+    fn exceeds_level_strictly_greater() {
+        // 超过阈值才为 true，等于阈值不算超过
+        assert!(exceeds_level(LEVEL_CRITICAL, LEVEL_HIGH));
+        assert!(exceeds_level(LEVEL_HIGH, LEVEL_MEDIUM));
+        assert!(!exceeds_level(LEVEL_HIGH, LEVEL_HIGH));
+        assert!(!exceeds_level(LEVEL_MEDIUM, LEVEL_HIGH));
+        assert!(!exceeds_level(LEVEL_CRITICAL, LEVEL_CRITICAL));
+        assert!(!exceeds_level(LEVEL_SAFE, LEVEL_SAFE));
     }
 }

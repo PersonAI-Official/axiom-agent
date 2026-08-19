@@ -17,6 +17,10 @@ pub struct OpsAuditQueryFilter {
     pub risk: Option<String>,
     pub status: Option<String>,
     pub server_id: Option<String>,
+    /// 目标类型筛选：server 服务器 / local 本地（ops_audit_log 中 server_id = 'local' 的记录）/
+    /// database 数据库（改查 ops_sql_exec_record）/ all 全部（两表 UNION 合并）；
+    /// None 保持旧行为：仅查 ops_audit_log（服务器 + 本地）
+    pub target_type: Option<String>,
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub page: i64,
@@ -53,9 +57,39 @@ const SELECT_COLUMNS: &str =
     "id, session_id, server_id, server_name, operator, intent, explanation, command, \
      risk, status, output, exit_code, duration, confirmed_by, create_time, update_time";
 
+/// 数据库 SQL 执行记录映射为审计日志列（列序与 SELECT_COLUMNS 一致）：
+/// server_id/server_name ← datasource_id/datasource_name，intent ← sql_type，
+/// command ← sql_text，explanation/exit_code 无对应字段置 NULL
+const DB_SELECT: &str =
+    "SELECT id, session_id, datasource_id AS server_id, datasource_name AS server_name, \
+     operator, sql_type AS intent, NULL AS explanation, sql_text AS command, risk, status, \
+     output, NULL AS exit_code, duration, confirmed_by, create_time, update_time \
+     FROM ops_sql_exec_record";
+
+/// 本地执行的 server_id 哨兵值（与 src-tauri ops_handlers/utils.rs 的 LOCAL_SERVER_ID 一致）
+const LOCAL_SERVER_ID: &str = "local";
+
+/// 按 target_type 选择数据源：None/server/local 查 ops_audit_log，
+/// database 查 ops_sql_exec_record（映射子查询），all 两表 UNION
+fn from_clause(filter: &OpsAuditQueryFilter) -> String {
+    match filter.target_type.as_deref() {
+        Some("database") => format!("({DB_SELECT})"),
+        Some("all") => format!(
+            "(SELECT {SELECT_COLUMNS} FROM ops_audit_log UNION ALL {DB_SELECT})"
+        ),
+        _ => "ops_audit_log".to_string(),
+    }
+}
+
 fn build_where(filter: &OpsAuditQueryFilter) -> (String, Vec<String>) {
     let mut conds = vec!["1 = 1".to_string()];
     let mut values: Vec<String> = Vec::new();
+    // server / local 在单表查询上追加 server_id 条件（database/all 由 from_clause 处理）
+    match filter.target_type.as_deref() {
+        Some("server") => conds.push(format!("server_id != '{LOCAL_SERVER_ID}'")),
+        Some("local") => conds.push(format!("server_id = '{LOCAL_SERVER_ID}'")),
+        _ => {}
+    }
     if let Some(keyword) = &filter.keyword {
         if !keyword.is_empty() {
             conds.push(
@@ -138,19 +172,20 @@ impl OpsAuditLogMapper for OpsAuditLogMapperImpl {
 
     async fn select_page(&self, filter: &OpsAuditQueryFilter) -> Result<OpsAuditLogPage> {
         let (where_sql, values) = build_where(filter);
+        let from_sql = from_clause(filter);
         let page = if filter.page < 1 { 1 } else { filter.page };
         let size = if filter.size < 1 { 20 } else { filter.size };
         let offset = (page - 1) * size;
         self.db
             .query(move |conn| {
                 let total: i64 = conn.query_row(
-                    &format!("SELECT COUNT(*) FROM ops_audit_log WHERE {where_sql}"),
+                    &format!("SELECT COUNT(*) FROM {from_sql} WHERE {where_sql}"),
                     rusqlite::params_from_iter(values.iter()),
                     |row| row.get(0),
                 )?;
 
                 let mut stmt = conn.prepare(&format!(
-                    "SELECT {SELECT_COLUMNS} FROM ops_audit_log WHERE {where_sql} \
+                    "SELECT {SELECT_COLUMNS} FROM {from_sql} WHERE {where_sql} \
                      ORDER BY create_time DESC LIMIT ? OFFSET ?"
                 ))?;
                 let rows = stmt.query_map(
@@ -243,6 +278,144 @@ mod tests {
         .await
         .unwrap();
         db
+    }
+
+    const OPS_SQL_EXEC_RECORD_TABLE_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_sql_exec_record` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `session_id` VARCHAR(60),
+            `datasource_id` VARCHAR(60) NOT NULL,
+            `datasource_name` VARCHAR(300) NOT NULL DEFAULT '',
+            `database` VARCHAR(300) NOT NULL DEFAULT '',
+            `operator` VARCHAR(100) NOT NULL DEFAULT '',
+            `sql_text` TEXT NOT NULL,
+            `sql_type` VARCHAR(20) NOT NULL,
+            `risk` VARCHAR(20) NOT NULL,
+            `status` VARCHAR(20) NOT NULL,
+            `rows_affected` INTEGER,
+            `output` TEXT,
+            `duration` INTEGER NOT NULL DEFAULT 0,
+            `confirmed_by` VARCHAR(100),
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    "#;
+
+    async fn test_db_with_sql_record() -> Arc<DbPool> {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(OPS_AUDIT_LOG_TABLE_DDL)?;
+            conn.execute_batch(OPS_SQL_EXEC_RECORD_TABLE_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        db
+    }
+
+    async fn insert_sql_record(db: &Arc<DbPool>, id: &str, datasource_id: &str, sql: &str) {
+        let id = id.to_string();
+        let datasource_id = datasource_id.to_string();
+        let sql = sql.to_string();
+        db.query(move |conn| {
+            conn.execute(
+                "INSERT INTO ops_sql_exec_record (id, datasource_id, datasource_name, database, \
+                 operator, sql_text, sql_type, risk, status, duration) \
+                 VALUES (?, ?, ?, 'appdb', 'agent', ?, 'select', 'safe', 'success', 35)",
+                rusqlite::params![id, datasource_id, format!("name-of-{datasource_id}"), sql],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_target_type_filters() {
+        let db = test_db_with_sql_record().await;
+        let mapper = OpsAuditLogMapperImpl::new(db.clone());
+        mapper.insert(&audit_po("srv1", "srv-1", "df -h", "safe", "success")).await.unwrap();
+        mapper.insert(&audit_po("loc1", "local", "ls /tmp", "safe", "success")).await.unwrap();
+        insert_sql_record(&db, "db1", "ds-1", "SELECT * FROM users").await;
+
+        // None 保持旧行为：仅 ops_audit_log（服务器 + 本地）
+        let page = mapper
+            .select_page(&OpsAuditQueryFilter { page: 1, size: 20, ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 2);
+
+        // server：排除本地记录
+        let page = mapper
+            .select_page(&OpsAuditQueryFilter {
+                target_type: Some("server".to_string()),
+                page: 1,
+                size: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.records[0].id, "srv1");
+
+        // local：仅本地记录
+        let page = mapper
+            .select_page(&OpsAuditQueryFilter {
+                target_type: Some("local".to_string()),
+                page: 1,
+                size: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.records[0].id, "loc1");
+
+        // database：改查 ops_sql_exec_record，字段按审计日志列映射
+        let page = mapper
+            .select_page(&OpsAuditQueryFilter {
+                target_type: Some("database".to_string()),
+                page: 1,
+                size: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        let record = &page.records[0];
+        assert_eq!(record.id, "db1");
+        assert_eq!(record.server_id, "ds-1");
+        assert_eq!(record.server_name, "name-of-ds-1");
+        assert_eq!(record.command, "SELECT * FROM users");
+        assert_eq!(record.intent, "select");
+        assert_eq!(record.explanation, None);
+        assert_eq!(record.exit_code, None);
+
+        // all：两表合并
+        let page = mapper
+            .select_page(&OpsAuditQueryFilter {
+                target_type: Some("all".to_string()),
+                page: 1,
+                size: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 3);
+
+        // all + keyword：同时命中两张表
+        let page = mapper
+            .select_page(&OpsAuditQueryFilter {
+                target_type: Some("all".to_string()),
+                keyword: Some("users".to_string()),
+                page: 1,
+                size: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.records[0].id, "db1");
     }
 
     #[tokio::test]

@@ -46,8 +46,9 @@ pub use memory::{
 pub use multimedia::{ImageGenerationResult, MultimediaHandler};
 pub use ops::{
     OpsAlertVo, OpsAuditBriefVo, OpsBackupHandler, OpsClusterOverviewVo, OpsColumnInfoVo,
-    OpsDatasourceDetailVo, OpsDatasourceHandler, OpsDatasourceMetricSampleVo, OpsDatasourceVo,
-    OpsDbSessionVo, OpsDeadlockInfoVo, OpsExecAcceptedVo, OpsExecHandler, OpsExecOutputVo,
+    OpsDatasourceAddDto, OpsDatasourceDetailVo, OpsDatasourceHandler, OpsDatasourceMetricSampleVo,
+    OpsDatasourceVo, OpsDbSessionVo, OpsDeadlockInfoVo, OpsExecAcceptedVo, OpsExecHandler,
+    OpsExecOutputVo,
     OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo, OpsMonitorHandler,
     OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsRiskAssessVo, OpsServerAddDto,
     OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsSlowSqlVo, OpsSqlRecordBriefVo,
@@ -61,7 +62,7 @@ pub use sub_agent::{
 };
 pub use todo::{TodoHandler, TodoItemSaveDto, TodoItemVo};
 pub use tool::{
-    read_picture_as_data_url, CodeSearchResult, FileBackupEntry, FileBackupHandler, FileStatInfo,
+    read_picture_as_data_url, CodeSearchResult, FileStatInfo,
     GrepOptions, GrepResult, MultiChannelHandler, RegexReplaceResult, ScriptExecRecordMeta,
     SecretKeyInfo, ToolLocalExecHandler,
 };

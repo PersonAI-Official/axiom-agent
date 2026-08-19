@@ -13,9 +13,10 @@
 //! 一个服务器组只产生一个会话（组内多条告警合并）；单条告警也复用同一组流程。
 //!
 //! 修复能力：`opsAlertAutoHandle=true` 时允许在 `opsAlertAutoFixScope` 场景范围内执行
-//! 修复性命令——agent-auto 会话无人值守（确认等级固定 critical：未开启自动修复时高危及以上
-//! 由 `should_reject_in_auto_flow` 直接拒绝、开启自动修复时仅非常危险直接拒绝，均写 blocked 审计，
-//! 不进人工确认流），
+//! 修复性命令——agent-auto 会话无人值守（超过执行等级限制的由 `should_reject_in_auto_flow`
+//! 直接拒绝并写 blocked 审计，不进人工确认流；限制值随开关状态分别读
+//! `opsAlertFixRejectLevel`（缺省 high）/ `opsAlertAnalyzeRejectLevel`（缺省 medium），
+//! 配置值为允许自动执行的最高等级），
 //! 且仅能操作告警所属服务器（会话 server_ids 白名单，`commands/ops/mod.rs`）；
 //! `false` 时只读排查，变更类操作不执行。失联告警始终只读（目标主机不可达，修复无意义）。
 //!
@@ -25,7 +26,8 @@
 //! 自动修复开关读独立的 `opsDbAutoHandle`（缺省/非 true 视为关闭，数据库修复默认仅分析），
 //! 自动修复范围提示词读 `opsDbAutoFixScope`（空值回退 DEFAULT_DB_AUTO_FIX_SCOPE 场景清单）；
 //! 会话绑定 `datasource_ids` 白名单（server_ids 绑空串），数据源写工具由
-//! `should_reject_in_db_auto_flow`（随 opsDbAutoHandle 阈值）拦截（db_handler 侧实现）；
+//! `should_reject_in_db_auto_flow`（限制值随 opsDbAutoHandle 状态分别读 `opsDbFixRejectLevel`（缺省
+//! high）/ `opsDbAnalyzeRejectLevel`（缺省 medium），超过限制直接拒绝）拦截（db_handler 侧实现）；
 //! 报告单独落 `ops_report(type='db_alert')`（与服务器 type='alert' 分开）。
 //!
 //! 应用启动恢复：`recover_on_startup` 扫描 pending/analyzing 告警，
@@ -755,7 +757,7 @@ fn db_requirements_section(
         };
         format!(
             "\n## 排查要求\n\
-             1. 只允许使用只读工具排查（queryMetrics / listSessions / querySlowSql / queryDeadlocks / listTables / describeTable / execSql 仅 SELECT）\n\
+             1. 只允许使用只读工具排查（queryDatasourceMetrics / listSessions / querySlowSql / queryDeadlocks / listTables / describeTable / execSql 仅 SELECT）\n\
              {coverage}\n\
              3. 变更类操作（execSql 非 SELECT / killSession / setMaxConnections 等）一律不执行，只在建议中给出，由用户手动发起\n\
              4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\

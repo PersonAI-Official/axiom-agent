@@ -43,7 +43,7 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, name, description, cron_expression, task_content, \
-                     quest_id, create_time, update_time \
+                     quest_id, target_type, target_ids, create_time, update_time \
                      FROM schedule_task ORDER BY create_time DESC",
                 )?;
                 let rows = stmt.query_map([], |row| {
@@ -54,8 +54,10 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
                         cron_expression: row.get(3)?,
                         task_content: row.get(4)?,
                         quest_id: row.get(5)?,
-                        create_time: row.get(6)?,
-                        update_time: row.get(7)?,
+                        target_type: row.get(6)?,
+                        target_ids: row.get(7)?,
+                        create_time: row.get(8)?,
+                        update_time: row.get(9)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -74,7 +76,7 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, name, description, cron_expression, task_content, \
-                     quest_id, create_time, update_time \
+                     quest_id, target_type, target_ids, create_time, update_time \
                      FROM schedule_task WHERE name LIKE ? OR description LIKE ? \
                      ORDER BY create_time DESC LIMIT ? OFFSET ?",
                 )?;
@@ -88,8 +90,10 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
                             cron_expression: row.get(3)?,
                             task_content: row.get(4)?,
                             quest_id: row.get(5)?,
-                            create_time: row.get(6)?,
-                            update_time: row.get(7)?,
+                            target_type: row.get(6)?,
+                            target_ids: row.get(7)?,
+                            create_time: row.get(8)?,
+                            update_time: row.get(9)?,
                         })
                     },
                 )?;
@@ -118,7 +122,7 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, name, description, cron_expression, task_content, \
-                     quest_id, create_time, update_time \
+                     quest_id, target_type, target_ids, create_time, update_time \
                      FROM schedule_task WHERE id = ?",
                 )?;
                 let mut rows = stmt.query_map(rusqlite::params![id], |row| {
@@ -129,8 +133,10 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
                         cron_expression: row.get(3)?,
                         task_content: row.get(4)?,
                         quest_id: row.get(5)?,
-                        create_time: row.get(6)?,
-                        update_time: row.get(7)?,
+                        target_type: row.get(6)?,
+                        target_ids: row.get(7)?,
+                        create_time: row.get(8)?,
+                        update_time: row.get(9)?,
                     })
                 })?;
                 match rows.next() {
@@ -147,8 +153,8 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "INSERT INTO schedule_task (id, name, description, cron_expression, \
-                     task_content, quest_id, create_time, update_time) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     task_content, quest_id, target_type, target_ids, create_time, update_time) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     rusqlite::params![
                         po.id,
                         po.name,
@@ -156,6 +162,8 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
                         po.cron_expression,
                         po.task_content,
                         po.quest_id,
+                        po.target_type,
+                        po.target_ids,
                         po.create_time,
                         po.update_time,
                     ],
@@ -172,6 +180,7 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
                 conn.execute(
                     "UPDATE schedule_task SET name = ?, description = ?, \
                      cron_expression = ?, task_content = ?, quest_id = ?, \
+                     target_type = ?, target_ids = ?, \
                      update_time = ? WHERE id = ?",
                     rusqlite::params![
                         po.name,
@@ -179,6 +188,8 @@ impl ScheduleTaskMapper for ScheduleTaskMapperImpl {
                         po.cron_expression,
                         po.task_content,
                         po.quest_id,
+                        po.target_type,
+                        po.target_ids,
                         po.update_time,
                         po.id,
                     ],

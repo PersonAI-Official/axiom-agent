@@ -15,7 +15,7 @@ use crate::tools::{require_str, ToolBuildContext};
 /// 执行器标识
 const EXECUTOR_ID: &str = "opsBackup";
 
-/// `getRemoteBackupContent` 单次返回行数上限（对齐本地备份工具约定）
+/// `getRemoteBackupContent` 单次返回行数上限（对齐 `readFileRange` 约定）
 const MAX_CONTENT_LINES: usize = 200;
 
 fn to_json_text<T: Serialize>(v: &T) -> String {

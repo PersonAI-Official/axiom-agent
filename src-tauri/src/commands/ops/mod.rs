@@ -190,11 +190,11 @@ async fn drive_ops_chat(
     }
 
     // 脚本/文件工具仅允许操作当前 quest 绑定的服务器：
-    // 交互式会话（operator='agent'）、告警联动排查处理会话（operator='agent-auto'）与
-    // 告警分析处理会话（operator='agent-report'）注入白名单
-    // （空集表示未绑定，全部拒绝；agent-auto/agent-report 在创建会话时已绑定告警所属服务器）；
-    // 定时巡检（operator='agent-cron'）豁免（其 quest 可能无绑定服务器）。
-    let allowed = if matches!(operator, "agent" | "agent-report" | "agent-auto") {
+    // 交互式会话（operator='agent'）、告警联动排查处理会话（operator='agent-auto'）、
+    // 告警分析处理会话（operator='agent-report'）与定时巡检会话（operator='agent-cron'）注入白名单
+    // （空集表示未绑定，全部拒绝；agent-auto/agent-report 在创建会话时已绑定告警所属服务器，
+    // agent-cron 在触发时已按任务的 target_type/target_ids 绑定目标，空=该类型全部目标的实时全量）。
+    let allowed = if matches!(operator, "agent" | "agent-report" | "agent-auto" | "agent-cron") {
         Some(
             session
                 .server_ids
@@ -208,7 +208,7 @@ async fn drive_ops_chat(
     };
     // §10.6 会话数据源白名单：与服务器白名单同链路注入（allowed_datasource_ids），
     // 空集 = 拒绝全部、未绑定提示先绑定的语义由 handler 侧 authorize_datasource_id 使用
-    let allowed_datasources = if matches!(operator, "agent" | "agent-report" | "agent-auto") {
+    let allowed_datasources = if matches!(operator, "agent" | "agent-report" | "agent-auto" | "agent-cron") {
         Some(
             session
                 .datasource_ids

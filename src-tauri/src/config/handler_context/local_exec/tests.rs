@@ -259,7 +259,6 @@ mod tests {
         TauriToolLocalExecHandler {
             quest_id: "test-quest".to_string(),
             workspace: workspace.to_string_lossy().to_string(),
-            backup_manager: None,
             secret_key_mapper: Arc::new(NoopSecretKeyMapper),
             script_exec_record_mapper: Arc::new(NoopScriptExecRecordMapper),
             shell_session_pool: Arc::new(ShellSessionPool::new()),

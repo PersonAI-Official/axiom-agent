@@ -5,8 +5,6 @@ use crab_chatagent::handler::*;
 use crab_chatagent::MemoryOrganization;
 use crab_storage::McpServerMapper;
 
-use crate::config::file_backup::{self, BackupIndexReader};
-
 use super::block_on_async;
 
 // ==================== TauriMultimediaClient ====================
@@ -259,70 +257,6 @@ impl McpHandler for TauriMcpHandler {
             .call_tool(server_id, tool_name, arguments)
             .await
             .map_err(|e| e.to_string())
-    }
-}
-
-// ==================== FileBackupHandler ====================
-
-pub(super) struct FileBackupHandlerImpl {
-    reader: BackupIndexReader,
-    workspace: String,
-}
-
-impl FileBackupHandlerImpl {
-    pub fn new(data_dir: &str, quest_id: &str, workspace: &str) -> Self {
-        Self {
-            reader: BackupIndexReader::new(data_dir, quest_id),
-            workspace: workspace.to_string(),
-        }
-    }
-}
-
-impl FileBackupHandler for FileBackupHandlerImpl {
-    fn list_backups(
-        &self,
-        conversation_id: Option<&str>,
-        file_path: Option<&str>,
-    ) -> Vec<FileBackupEntry> {
-        self.reader
-            .list_entries(conversation_id, file_path)
-            .into_iter()
-            .map(|e| backup_entry_to_vo(&e))
-            .collect()
-    }
-
-    fn get_backup_content(
-        &self,
-        conversation_id: &str,
-        file_uuid: &str,
-        version: &str,
-    ) -> Option<String> {
-        self.reader
-            .read_content(conversation_id, file_uuid, version)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-    }
-
-    fn restore_backup(
-        &self,
-        conversation_id: &str,
-        file_uuid: &str,
-        version: &str,
-    ) -> std::result::Result<(), String> {
-        self.reader
-            .restore(conversation_id, file_uuid, version, &self.workspace)
-            .map_err(|e| format!("恢复备份失败: {}", e))
-    }
-}
-
-fn backup_entry_to_vo(e: &file_backup::BackupIndexEntry) -> FileBackupEntry {
-    FileBackupEntry {
-        conversation_id: e.conversation_id.clone(),
-        file_uuid: e.file_uuid.clone(),
-        file_path: e.original_file_path.clone(),
-        change_type: e.change_type.clone(),
-        modify_count: e.modify_count,
-        first_backup_time: e.first_backup_time.clone(),
-        last_backup_time: e.last_backup_time.clone(),
     }
 }
 
@@ -760,39 +694,5 @@ mod tests {
     fn web_fetch_handler_unreachable_server_returns_error() {
         let handler = TauriWebFetchHandler::new();
         let _ = &handler.client;
-    }
-
-    // ==================== backup_entry_to_vo 测试 ====================
-
-    #[test]
-    fn backup_entry_to_vo_maps_fields() {
-        let entry = file_backup::BackupIndexEntry {
-            conversation_id: "conv1".to_string(),
-            file_uuid: "uuid1".to_string(),
-            original_file_path: "C:/ws/a.txt".to_string(),
-            file_extension: "txt".to_string(),
-            change_type: file_backup::CHANGE_MODIFIED.to_string(),
-            first_backup_time: "2026-07-20T10:00:00+08:00".to_string(),
-            last_backup_time: "2026-07-20T11:00:00+08:00".to_string(),
-            modify_count: 3,
-            server_id: None,
-        };
-        let vo = backup_entry_to_vo(&entry);
-        assert_eq!(vo.conversation_id, "conv1");
-        assert_eq!(vo.file_uuid, "uuid1");
-        assert_eq!(vo.file_path, "C:/ws/a.txt");
-        assert_eq!(vo.change_type, "modified");
-        assert_eq!(vo.modify_count, 3);
-        assert_eq!(vo.first_backup_time, "2026-07-20T10:00:00+08:00");
-        assert_eq!(vo.last_backup_time, "2026-07-20T11:00:00+08:00");
-
-        let json = serde_json::to_value(&vo).unwrap();
-        assert_eq!(json["conversationId"], "conv1");
-        assert_eq!(json["fileUuid"], "uuid1");
-        assert_eq!(json["filePath"], "C:/ws/a.txt");
-        assert_eq!(json["changeType"], "modified");
-        assert_eq!(json["modifyCount"], 3);
-        assert_eq!(json["firstBackupTime"], "2026-07-20T10:00:00+08:00");
-        assert_eq!(json["lastBackupTime"], "2026-07-20T11:00:00+08:00");
     }
 }

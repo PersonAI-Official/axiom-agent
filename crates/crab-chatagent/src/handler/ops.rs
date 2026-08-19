@@ -173,15 +173,17 @@ pub trait OpsMonitorHandler: Send + Sync {
     /// 获取集群总览（服务器总数、状态分布、平均水位、TOP 占用主机）
     fn cluster_overview(&self) -> Result<OpsClusterOverviewVo, String>;
 
-    /// 查询告警列表
+    /// 查询告警列表（服务器与数据库数据源）
     ///
     /// # 参数
-    /// - `server_id` - 按服务器过滤（可选）
+    /// - `server_id` - 按目标过滤（可选；数据库告警复用告警表，该列存数据源 ID）
+    /// - `source` - 按资源类型过滤：server（服务器）/ datasource（数据库数据源）（可选，缺省查全部）
     /// - `level` - 按等级过滤：critical / warning / info（可选）
     /// - `include_resolved` - 是否包含已恢复告警
     fn list_alerts(
         &self,
         server_id: Option<&str>,
+        source: Option<&str>,
         level: Option<&str>,
         include_resolved: bool,
     ) -> Result<Vec<OpsAlertVo>, String>;
@@ -272,9 +274,11 @@ pub struct OpsTopConsumerVo {
 pub struct OpsAlertVo {
     /// 告警 ID
     pub id: String,
-    /// 服务器 ID
+    /// 告警来源：server（服务器）/ datasource（数据库数据源）
+    pub source: Option<String>,
+    /// 服务器 ID（数据库告警为数据源 ID）
     pub server_id: String,
-    /// 主机名
+    /// 主机名（数据库告警为数据源名）
     pub server_name: Option<String>,
     /// 等级：critical / warning / info
     pub level: String,
@@ -576,7 +580,7 @@ pub struct OpsRemoteBackupEntryVo {
 /// 数据库数据源处理器
 ///
 /// 对应设计文档 `docs/服务器运维智能体设计文档/04-运维智能体设计.md` §5.2.5b。
-/// 提供数据源的查询、连接测试、SQL 执行、表结构/会话/死锁/慢 SQL 排查与指标查询。
+/// 提供数据源的查询、新增、连接测试、SQL 执行、表结构/会话/死锁/慢 SQL 排查与指标查询。
 ///
 /// 所有方法为同步签名（与 [`OpsServerHandler`] 一致），实现方内部经 block_on
 /// 桥接异步 Mapper 与连接池。
@@ -586,6 +590,22 @@ pub struct OpsRemoteBackupEntryVo {
 /// 所有带 `datasource_id` 的方法由实现方先做会话数据源白名单校验。
 /// 凭证解密只在实现方内部完成，本层不透传凭证明文。
 pub trait OpsDatasourceHandler: Send + Sync {
+    /// 新增数据源资产（写入后自动做连接测试并回写状态）
+    ///
+    /// 凭证（密码等）只允许加密后入库，不得落明文、不得回显。
+    ///
+    /// # 返回
+    /// 新增数据源 ID
+    fn add_datasource(&self, request: OpsDatasourceAddDto) -> Result<String, String>;
+
+    /// 修改数据源资产信息（标签、位置、连接参数等），不影响数据库本身
+    ///
+    /// # 参数
+    /// - `fields` - 待更新字段 JSON（name/dbType/host/port/database/username/authType/
+    ///   credential/sslMode/driverParams/tags/location/groupId）；
+    ///   credential 留空/不传表示保留原加密凭证
+    fn update_datasource(&self, datasource_id: &str, fields: Value) -> Result<(), String>;
+
     /// 查询数据源列表（凭证脱敏置空）
     ///
     /// # 参数
@@ -683,6 +703,40 @@ pub trait OpsDatasourceHandler: Send + Sync {
         metric: Option<&str>,
         minutes: Option<i64>,
     ) -> Result<Vec<OpsDatasourceMetricSampleVo>, String>;
+}
+
+/// 新增数据源请求 DTO
+///
+/// 与 src-tauri 侧 `commands::datasource::AddDatasourceReq` 字段对齐。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsDatasourceAddDto {
+    /// 数据源名
+    pub name: String,
+    /// 数据库类型：mysql / mariadb / postgresql / sqlite / mssql / redis
+    pub db_type: String,
+    /// 连接地址（sqlite 为文件路径）
+    pub host: String,
+    /// 端口（缺省由实现方按数据库类型默认端口处理；sqlite 为 0）
+    pub port: Option<u16>,
+    /// 库名 / 连接参数（sqlite 为文件路径；redis 为 db 序号 0-15）
+    pub database: Option<String>,
+    /// 登录用户
+    pub username: Option<String>,
+    /// 认证方式：password / ssl_client_cert / no_auth（缺省 password）
+    pub auth_type: Option<String>,
+    /// 明文凭证，加密后入库，不落库明文、不回显
+    pub credential: String,
+    /// SSL 模式：disabled / prefer / require / verify_ca / verify_full（缺省 disabled）
+    pub ssl_mode: Option<String>,
+    /// 驱动参数 JSON 字符串
+    pub driver_params: Option<String>,
+    /// 标签，逗号分隔
+    pub tags: Option<String>,
+    /// 机房/位置
+    pub location: Option<String>,
+    /// 分组 ID
+    pub group_id: Option<String>,
 }
 
 /// 数据源视图 VO（列表项；凭证字段不下发）

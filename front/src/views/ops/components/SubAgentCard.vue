@@ -180,9 +180,10 @@ async function copyToolResult(idx: number, text: string) {
 
     <!-- 区 2+3：工具执行与执行结果（TOOL_CALL_* 聚合） -->
     <div v-if="execution.toolCalls.length" class="sub-tools">
+      <!-- key 追加序号后缀：回放/重发可能出现重复 toolCallId，避免重复 key 触发 Vue 卸载崩溃 -->
       <div
         v-for="(tool, idx) in execution.toolCalls"
-        :key="tool.id"
+        :key="`${tool.id}#${idx}`"
         class="sub-tool"
         :class="`sub-tool--${tool.status}`"
       >

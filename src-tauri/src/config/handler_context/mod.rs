@@ -17,7 +17,7 @@ use data_handlers::{
     TauriAgentConfigHandler, TauriMultiChannelHandler, TauriScheduleHandler, TauriSkillHandler,
     TauriSubAgentHandler, TauriTodoHandler,
 };
-use integration_handlers::{FileBackupHandlerImpl, NoOpMemoryOrganization, TauriAgentSiteHandler, TauriHttpExecHandler, TauriMcpHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
+use integration_handlers::{NoOpMemoryOrganization, TauriAgentSiteHandler, TauriHttpExecHandler, TauriMcpHandler, TauriMultimediaClient, TauriSearchClient, TauriWebFetchHandler};
 use local_exec::TauriToolLocalExecHandler;
 use mcp_server_config_handler::TauriMcpServerConfigHandler;
 use memory_handlers::{TauriMemoryGraphHandler, TauriMemoryOriHandler, TauriMemoryShortHandler};
@@ -64,7 +64,6 @@ pub struct TauriHandlerContext {
     agent_config: Arc<TauriAgentConfigHandler>,
     mcp: Option<Arc<TauriMcpHandler>>,
     mcp_server_config: Option<Arc<TauriMcpServerConfigHandler>>,
-    file_backup: Option<Arc<FileBackupHandlerImpl>>,
     search_client: Option<Arc<TauriSearchClient>>,
     http_handler: Option<Arc<TauriHttpExecHandler>>,
     web_fetch_handler: Option<Arc<TauriWebFetchHandler>>,
@@ -199,9 +198,6 @@ impl TauriHandlerContext {
     }
     pub fn todo_handler_arc(&self) -> Arc<dyn TodoHandler> {
         self.todo.clone()
-    }
-    pub fn file_backup_handler_arc(&self) -> Option<Arc<dyn FileBackupHandler>> {
-        self.file_backup.clone().map(|h| h as Arc<dyn FileBackupHandler>)
     }
     /// 获取互联网搜索客户端的 Arc 引用
     pub fn search_client_arc(&self) -> Option<Arc<dyn SearchClient>> {

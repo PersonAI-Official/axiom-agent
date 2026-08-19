@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import {
     Server as ServerIcon,
+    Search,
     TriangleAlert,
     Activity,
     ArrowUpRight,
@@ -195,12 +196,20 @@ const serverMetricsMap = ref<Map<string, ServerMetrics>>(new Map())
 type MetricSortKey = 'resource' | 'name'
 const metricSortKey = ref<MetricSortKey>('resource')
 
+// 名称 / IP 模糊匹配关键字（大小写不敏感，空串不过滤）
+const serverKeyword = ref('')
+
 function totalUsage(srv: Server): number {
     return srv.cpu + srv.memory + srv.disk
 }
 
 const monitorServers = computed(() => {
-    const list = [...servers.servers].filter((s) => s.status !== 'offline')
+    const kw = serverKeyword.value.trim().toLowerCase()
+    const list = [...servers.servers].filter((s) => {
+        if (s.status === 'offline') return false
+        if (!kw) return true
+        return s.name.toLowerCase().includes(kw) || s.host.toLowerCase().includes(kw)
+    })
     if (metricSortKey.value === 'name') {
         list.sort((a, b) => {
             const nc = a.name.localeCompare(b.name, 'zh-CN')
@@ -306,10 +315,17 @@ async function openServerChart(srv: Server) {
 // ─── 数据源水位监控（datasource_metric_latest；点击行弹近 60 分钟趋势） ─────
 const dsStats = computed(() => dsStore.stats)
 
+// 名称 / IP 模糊匹配关键字（大小写不敏感，空串不过滤）
+const dsKeyword = ref('')
+
 /** 水位行按连接使用率降序，高的排前面 */
-const monitorDatasources = computed(() =>
-    [...dsStore.datasources].sort((a, b) => b.connUsedPct - a.connUsedPct).slice(0, 20),
-)
+const monitorDatasources = computed(() => {
+    const kw = dsKeyword.value.trim().toLowerCase()
+    return [...dsStore.datasources]
+        .filter((d) => !kw || d.name.toLowerCase().includes(kw) || d.host.toLowerCase().includes(kw))
+        .sort((a, b) => b.connUsedPct - a.connUsedPct)
+        .slice(0, 20)
+})
 
 /** 连接使用率着色：≥ critical 标红，≥ warning 标黄，否则标绿 */
 function dsConnTone(pct: number): Record<string, boolean> {
@@ -598,7 +614,7 @@ function gotoFindings() {
     </div>
 
     <!-- 监控 -->
-    <div class="monitor-grid" :class="{ 'monitor-grid--empty': !monitorServers.length }">
+    <div class="monitor-grid">
       <!-- 监控图表 -->
       <div class="ops-card monitor-card" :class="{ 'monitor-card--empty': !monitorServers.length }">
         <div class="card-head">
@@ -608,6 +624,14 @@ function gotoFindings() {
               <span class="ops-mono-tag ops-text-faint">{{ monitorServers.length }} 台在线</span>
             </div>
             <div class="card-head-right">
+              <div class="head-search">
+                <Search :size="12" class="head-search-icon" />
+                <input
+                  v-model="serverKeyword"
+                  class="ops-input ops-mono head-search-input"
+                  placeholder="搜索名称 / IP"
+                />
+              </div>
               <div class="sort-switch">
                 <span class="sort-switch-label ops-mono-tag">排序</span>
                 <button
@@ -691,7 +715,7 @@ function gotoFindings() {
             </tbody>
           </table>
         </div>
-        <div v-else class="ops-mono-tag chart-empty">暂无在线服务器</div>
+        <div v-else class="ops-mono-tag chart-empty">{{ serverKeyword ? '无匹配的服务器' : '暂无在线服务器' }}</div>
       </div>
     </div>
 
@@ -704,6 +728,14 @@ function gotoFindings() {
           <span class="ops-mono-tag ops-text-faint">{{ monitorDatasources.length }} 个数据源</span>
         </div>
         <div class="card-head-right">
+          <div class="head-search">
+            <Search :size="12" class="head-search-icon" />
+            <input
+              v-model="dsKeyword"
+              class="ops-input ops-mono head-search-input"
+              placeholder="搜索名称 / IP"
+            />
+          </div>
           <div class="legend">
             <span class="legend-item"><span class="ops-dot ops-dot--ok" />正常</span>
             <span class="legend-item"><span class="ops-dot ops-dot--warn" />警告</span>
@@ -761,7 +793,7 @@ function gotoFindings() {
           </tbody>
         </table>
       </div>
-      <div v-else class="ops-mono-tag chart-empty">暂无数据源，前往「数据源管理」添加</div>
+      <div v-else class="ops-mono-tag chart-empty">{{ dsKeyword ? '无匹配的数据源' : '暂无数据源，前往「数据源管理」添加' }}</div>
     </div>
 
     <!-- 最近告警 -->
@@ -996,11 +1028,6 @@ function gotoFindings() {
   display: grid;
   grid-template-columns: 1fr;
   gap: 16px;
-  flex: 1;
-  min-height: 0;
-}
-
-.monitor-grid--empty {
   flex: 0 0 auto;
 }
 
@@ -1023,11 +1050,6 @@ function gotoFindings() {
 .ds-monitor-card {
   margin-top: 16px;
   flex-shrink: 0;
-
-  .metric-table-wrap {
-    flex: none;
-    max-height: 280px;
-  }
 }
 
 .card-head {
@@ -1114,10 +1136,10 @@ function gotoFindings() {
   color: var(--app-text-secondary);
 }
 
-/* 资源监控表格 */
+/* 资源监控表格：高度自适应内容，超出最大高度时内部滚动 */
 .metric-table-wrap {
-  flex: 1;
-  min-height: 0;
+  flex: none;
+  max-height: 360px;
   overflow: auto;
 }
 

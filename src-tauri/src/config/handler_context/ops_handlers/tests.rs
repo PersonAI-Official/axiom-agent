@@ -43,6 +43,18 @@ const OPS_DDL: &str = r#"
         `load_avg` VARCHAR(50) NOT NULL DEFAULT '',
         `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS `ops_alert` (
+        `id` VARCHAR(60) PRIMARY KEY,
+        `server_id` VARCHAR(60) NOT NULL,
+        `level` VARCHAR(20) NOT NULL,
+        `message` TEXT NOT NULL,
+        `resolved` INTEGER NOT NULL DEFAULT 0,
+        `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
+        `analysis` TEXT,
+        `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+        `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+        `resolved_at` DATETIME
+    );
     CREATE TABLE IF NOT EXISTS `ops_audit_log` (
         `id` VARCHAR(60) PRIMARY KEY,
         `session_id` VARCHAR(60),
@@ -451,6 +463,136 @@ async fn auto_flow_reject_threshold_follows_auto_handle_config() {
         .unwrap();
     assert!(!deps.should_reject_in_auto_flow("high"));
     assert!(deps.should_reject_in_auto_flow("critical"));
+
+    deps.clear_context_if("q1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_flow_reject_threshold_configurable_via_level_keys() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent-auto",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
+
+    // 服务器侧：开启自动修复（缺省），自定义 opsAlertFixRejectLevel=medium → 允许中及以下，高危及以上拒绝
+    deps.system_config_mapper
+        .insert(&SystemConfigPo {
+            id: "cfg-fix-level".to_string(),
+            config_key: "opsAlertFixRejectLevel".to_string(),
+            config_value: Some("medium".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(!deps.should_reject_in_auto_flow("medium"));
+    assert!(deps.should_reject_in_auto_flow("high"));
+    assert!(deps.should_reject_in_auto_flow("critical"));
+    assert!(!deps.should_reject_in_auto_flow("low"));
+    assert!(!deps.should_reject_in_auto_flow("safe"));
+
+    // 非法配置值回退缺省 high（允许高及以下，仅非常危险拒绝）
+    deps.system_config_mapper
+        .update(&SystemConfigPo {
+            id: "cfg-fix-level".to_string(),
+            config_key: "opsAlertFixRejectLevel".to_string(),
+            config_value: Some("bogus".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(!deps.should_reject_in_auto_flow("high"));
+    assert!(deps.should_reject_in_auto_flow("critical"));
+
+    // 服务器侧：关闭自动修复，自定义 opsAlertAnalyzeRejectLevel=low → 允许低及以下，中危及以上拒绝
+    deps.system_config_mapper
+        .insert(&SystemConfigPo {
+            id: "cfg-auto-off2".to_string(),
+            config_key: "opsAlertAutoHandle".to_string(),
+            config_value: Some("false".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    deps.system_config_mapper
+        .insert(&SystemConfigPo {
+            id: "cfg-analyze-level".to_string(),
+            config_key: "opsAlertAnalyzeRejectLevel".to_string(),
+            config_value: Some("low".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(!deps.should_reject_in_auto_flow("low"));
+    assert!(deps.should_reject_in_auto_flow("medium"));
+    assert!(!deps.should_reject_in_auto_flow("safe"));
+
+    // 数据库侧：开启自动修复，自定义 opsDbFixRejectLevel=medium → 允许中及以下，高危及以上拒绝
+    deps.system_config_mapper
+        .insert(&SystemConfigPo {
+            id: "cfg-db-auto-on".to_string(),
+            config_key: "opsDbAutoHandle".to_string(),
+            config_value: Some("true".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    deps.system_config_mapper
+        .insert(&SystemConfigPo {
+            id: "cfg-db-fix-level".to_string(),
+            config_key: "opsDbFixRejectLevel".to_string(),
+            config_value: Some("medium".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(!deps.should_reject_in_db_auto_flow("medium"));
+    assert!(deps.should_reject_in_db_auto_flow("high"));
+    assert!(deps.should_reject_in_db_auto_flow("critical"));
+    assert!(!deps.should_reject_in_db_auto_flow("low"));
+
+    // 数据库侧：关闭自动修复，自定义 opsDbAnalyzeRejectLevel=low → 允许低及以下，中危及以上拒绝
+    deps.system_config_mapper
+        .update(&SystemConfigPo {
+            id: "cfg-db-auto-on".to_string(),
+            config_key: "opsDbAutoHandle".to_string(),
+            config_value: Some("false".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    deps.system_config_mapper
+        .insert(&SystemConfigPo {
+            id: "cfg-db-analyze-level".to_string(),
+            config_key: "opsDbAnalyzeRejectLevel".to_string(),
+            config_value: Some("low".to_string()),
+            config_desc: None,
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .unwrap();
+    assert!(!deps.should_reject_in_db_auto_flow("low"));
+    assert!(deps.should_reject_in_db_auto_flow("medium"));
+    assert!(!deps.should_reject_in_db_auto_flow("safe"));
 
     deps.clear_context_if("q1");
     std::fs::remove_dir_all(&dir).ok();
@@ -1308,10 +1450,50 @@ async fn monitor_handler_rejects_unbound_server() {
         .report_alert("srv-2", "warning", "cpu 过高")
         .unwrap_err();
     assert!(err.contains("未绑定到当前会话"));
-    let err = handler.list_alerts(Some("srv-2"), None, false).unwrap_err();
+    let err = handler
+        .list_alerts(Some("srv-2"), None, None, false)
+        .unwrap_err();
     assert!(err.contains("未绑定到当前会话"));
 
     deps.clear_context_if("q1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_alerts_filters_by_source() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+
+    let handler = TauriOpsMonitorHandler::new(deps.clone());
+    handler.report_alert("srv-1", "warning", "cpu 过高").unwrap();
+
+    // 非法来源参数直接报错
+    let err = handler
+        .list_alerts(None, Some("host"), None, false)
+        .unwrap_err();
+    assert!(err.contains("source 参数非法"));
+
+    // 未注入数据源依赖时全部归为服务器告警：datasource 来源无匹配，不传/server 查全部
+    assert!(handler
+        .list_alerts(None, Some("datasource"), None, false)
+        .unwrap()
+        .is_empty());
+    let all = handler.list_alerts(None, None, None, false).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].source.as_deref(), Some("server"));
+    assert_eq!(all[0].server_name.as_deref(), Some("web-01"));
+    assert_eq!(
+        handler
+            .list_alerts(None, Some("server"), None, false)
+            .unwrap()
+            .len(),
+        1
+    );
+
     std::fs::remove_dir_all(&dir).ok();
 }
 

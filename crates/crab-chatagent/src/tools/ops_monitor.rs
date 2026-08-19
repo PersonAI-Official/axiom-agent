@@ -1,6 +1,6 @@
 //! 监控告警工具模块（运维模式）
 //!
-//! 对应设计文档 §5.2.2，提供指标查询、集群总览与告警列表，全部只读。
+//! 对应设计文档 §5.2.2，提供指标查询、集群总览与告警列表（含数据库数据源告警），全部只读。
 
 use std::sync::Arc;
 
@@ -134,12 +134,18 @@ impl FunctionTool for ListAlertsTool {
     }
 
     fn description(&self) -> &str {
-        "查询告警列表，默认仅未恢复告警"
+        "查询告警列表（服务器与数据库数据源），默认仅未恢复告警"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![
-            FunctionToolParam::new("serverId", "string", Some(false), "按服务器过滤"),
+            FunctionToolParam::new("serverId", "string", Some(false), "按目标过滤（服务器 ID 或数据源 ID）"),
+            FunctionToolParam::new(
+                "source",
+                "string",
+                Some(false),
+                "按资源类型过滤：server（服务器）/ datasource（数据库数据源），不传查全部",
+            ),
             FunctionToolParam::new(
                 "level",
                 "string",
@@ -157,6 +163,15 @@ impl FunctionTool for ListAlertsTool {
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
         let server_id = arguments["serverId"].as_str();
+        let source = arguments["source"].as_str();
+        if let Some(s) = source {
+            if !matches!(s, "server" | "datasource") {
+                return FunctionToolResult::failure(
+                    "error: source 参数非法，仅支持 server / datasource",
+                    EXECUTOR_ID,
+                );
+            }
+        }
         let level = arguments["level"].as_str();
         if let Some(l) = level {
             if !matches!(l, "critical" | "warning" | "info") {
@@ -168,7 +183,7 @@ impl FunctionTool for ListAlertsTool {
         }
         let include_resolved = arguments["includeResolved"].as_bool().unwrap_or(false);
 
-        match self.handler.list_alerts(server_id, level, include_resolved) {
+        match self.handler.list_alerts(server_id, source, level, include_resolved) {
             Ok(alerts) if alerts.is_empty() => {
                 FunctionToolResult::success("无匹配告警", EXECUTOR_ID)
             }
