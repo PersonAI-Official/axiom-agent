@@ -589,6 +589,9 @@ pub async fn datasource_add(
         });
     }
 
+    // 新数据源接入：确保默认扫描任务存在，并在 5 分钟后触发一次数据库安全巡检
+    state.ops_scan_engine.on_datasource_added(datasource_id.clone());
+
     let mut saved = state
         .ops_datasource_mapper
         .get_by_id(&datasource_id)

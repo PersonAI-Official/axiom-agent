@@ -680,6 +680,15 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
             });
         }
 
+        // 新数据源接入：确保默认扫描任务存在，并在 5 分钟后触发一次数据库安全巡检
+        //（on_datasource_added 内部 tokio::spawn，需经 block_on_async 进入运行时上下文）
+        if let Some(engine) = self.deps.scan_engine() {
+            let dsid = datasource_id.clone();
+            block_on_async(async move {
+                engine.on_datasource_added(dsid);
+            });
+        }
+
         Ok(datasource_id)
     }
 
