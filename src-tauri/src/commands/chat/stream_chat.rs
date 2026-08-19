@@ -273,8 +273,9 @@ async fn load_bound_datasources_prompt(data: &AgentRunData, quest_id: &str) -> O
         return None;
     }
     let mut lines = Vec::with_capacity(ids.len());
+    let ds_deps = data.ops_handlers.deps.datasource_deps().ok()?;
     for id in ids {
-        match data.ops_handlers.deps.ops_datasource_mapper.get_by_id(id).await {
+        match ds_deps.ops_datasource_mapper.get_by_id(id).await {
             Ok(Some(po)) => {
                 lines.push(format!(
                     "- {}（{} {}:{}/{}）：状态 {}，数据源ID {}",

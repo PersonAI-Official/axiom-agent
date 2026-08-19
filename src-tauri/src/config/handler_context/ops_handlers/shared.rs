@@ -206,9 +206,10 @@ struct OpsDriveContext {
     /// 审计操作人：对话 'agent'，自动排查 'agent-auto'，定时巡检 'agent-cron'
     operator: String,
     /// 当前 quest 绑定的服务器 ID 白名单：
-    /// - `None`：不启用绑定校验（auto/cron、页面直连、未设置上下文）
+    /// - `None`：不启用绑定校验（页面直连、未设置上下文）
     /// - `Some(set)`：仅允许操作集合内的服务器；`Some(空)` 表示会话未绑定任何服务器，拒绝全部
-    ///   仅交互式会话（operator='agent'）注入；由 `authorize_server_id` 在工具执行前校验。
+    ///   交互式会话（'agent'）、告警会话（'agent-auto'/'agent-report'）与定时巡检（'agent-cron'）注入；
+    ///   由 `authorize_server_id` 在工具执行前校验。
     allowed_server_ids: Option<HashSet<String>>,
     /// 当前 quest 绑定的数据源 ID 白名单（§10.6），语义同 `allowed_server_ids`：
     /// `None` 不启用校验；`Some(空)` 表示会话未绑定任何数据源，拒绝全部。
@@ -362,8 +363,8 @@ impl OpsSharedDeps {
     ///
     /// `allowed_server_ids`：当前 quest 绑定的服务器白名单。
     /// `allowed_datasource_ids`：当前 quest 绑定的数据源白名单（§10.6）。
-    /// - `None`：不启用绑定校验（自动排查 / 定时巡检）
-    /// - `Some(set)`：仅允许操作集合内目标（交互式会话注入；`Some(空)` 拒绝全部）
+    /// - `None`：不启用绑定校验（未注入白名单的入口）
+    /// - `Some(set)`：仅允许操作集合内目标（`Some(空)` 拒绝全部）
     pub fn set_context(
         &self,
         session_id: Option<String>,
