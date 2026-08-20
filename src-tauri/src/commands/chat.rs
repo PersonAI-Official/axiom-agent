@@ -82,6 +82,25 @@ pub struct ConfirmToolExecutionRequest {
     pub cancel_reason: Option<String>,
 }
 
+/// 批量确认工具执行请求（前端同批整合后一次性提交，仿 `AnswerAskUserRequest`）
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmToolExecutionsRequest {
+    pub conversation_id: String,
+    pub decisions: Vec<ConfirmToolExecutionItem>,
+    pub quest_id: Option<String>,
+}
+
+/// 批量确认项（单条工具调用的确认/拒绝决策）
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmToolExecutionItem {
+    pub tool_call_id: String,
+    pub confirmed: bool,
+    pub tool_name: Option<String>,
+    pub cancel_reason: Option<String>,
+}
+
 /// 对话记录（对应 Java `ChatRecordVo`）
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -704,6 +723,130 @@ pub async fn confirm_tool_execution(
     Ok(Res::ok(()))
 }
 
+/// 批量确认/拒绝工具执行（对应前端同批整合后一次性提交，仿 `answer_ask_user`）
+///
+/// 逐条记录决策并推送 TOOL_PERMISSION_RESOLVED；同批全部决策完毕才在后台恢复
+/// ReAct 循环（确认后的工具统一执行在 resume 路径内完成，本命令立即返回，
+/// 不阻塞在工具执行/二次确认等待上）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn confirm_tool_executions(
+    _app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    req: ConfirmToolExecutionsRequest,
+) -> Result<Res<()>, AppError> {
+    let quest_id = req.quest_id.clone().unwrap_or_default();
+    if quest_id.is_empty() {
+        return Err(AppError::Validation("questId不能为空".into()));
+    }
+    if req.decisions.is_empty() {
+        return Err(AppError::Validation("decisions不能为空".into()));
+    }
+
+    tracing::info!(
+        "[chat] confirm_tool_executions conversation_id={}, decisions={}",
+        req.conversation_id,
+        req.decisions.len()
+    );
+
+    // 注册表无运行中的智能体（应用重启/已回收，用户确认的是历史回放卡片）：
+    // 逐条回退无状态确认恢复（与单条命令一致）
+    let Some(agent) = state.chat_agent_registry.get(&quest_id).await else {
+        for item in &req.decisions {
+            let single = ConfirmToolExecutionRequest {
+                conversation_id: req.conversation_id.clone(),
+                tool_call_id: item.tool_call_id.clone(),
+                confirmed: item.confirmed,
+                quest_id: req.quest_id.clone(),
+                tool_name: item.tool_name.clone(),
+                cancel_reason: item.cancel_reason.clone(),
+            };
+            confirm_tool_execution_stateless(&_app, &state, single).await?;
+        }
+        return Ok(Res::ok(()));
+    };
+
+    // 事件序号：批量内逐条递增
+    let mut max_seq = state
+        .short_term_memory_mapper
+        .select_by_conversation_id(&req.conversation_id)
+        .await
+        .map(|rs| rs.iter().map(|r| r.sequence_no).max().unwrap_or(0))
+        .unwrap_or(0);
+
+    for item in &req.decisions {
+        // 解析待确认的工具权限调用（仅记录决策，确认后的执行推迟到 resume 路径）
+        let resolved = agent
+            .resolve_pending_permission_tool_call(
+                &item.tool_call_id,
+                item.confirmed,
+                item.cancel_reason.as_deref(),
+            )
+            .await;
+        let action = resolved.map(|(_, action)| action);
+        let tool_name = item
+            .tool_name
+            .clone()
+            .or_else(|| action.as_ref().map(|a| a.tool_name.clone()))
+            .unwrap_or_default();
+        let reason = resolved_cancel_reason_str(item.cancel_reason.as_deref());
+
+        // 拒绝 runCommand 时落一条 cancelled 脚本执行记录（内容取 pending 调用的 arguments）
+        if !item.confirmed && tool_name == "runCommand" {
+            let arguments = action
+                .as_ref()
+                .map(|a| a.tool_params.clone())
+                .unwrap_or_else(|| serde_json::json!({}));
+            insert_cancelled_script_record(
+                &state.script_exec_record_mapper,
+                &quest_id,
+                &arguments,
+                &reason,
+            )
+            .await;
+        }
+
+        // 持久化 + 推送 TOOL_PERMISSION_RESOLVED 事件（与单条命令一致）
+        max_seq += 1;
+        emit_tool_permission_resolved(
+            &_app,
+            &state.event_record_mapper,
+            &req.conversation_id,
+            "main",
+            &item.tool_call_id,
+            &tool_name,
+            item.confirmed,
+            if item.confirmed { "" } else { &reason },
+            max_seq as i64,
+            Some(quest_id.clone()),
+        )
+        .await;
+    }
+
+    // 同批待确认全部决策完才恢复 ReAct 循环（与单条命令一致）
+    if !agent.pending_permission_all_resolved().await {
+        tracing::info!("[chat] confirm_tool_executions 同批仍有待确认工具，暂不恢复");
+        return Ok(Res::ok(()));
+    }
+
+    // 在后台恢复 ReAct 循环
+    let registry = state.chat_agent_registry.clone();
+    tokio::spawn(async move {
+        let result = agent.resume().await;
+        tracing::info!(
+            "[chat] confirm_tool_executions 恢复完成 result_len={}",
+            result.len()
+        );
+        // 恢复完成后，若智能体不再等待用户输入则注销
+        if let Some(a) = registry.get(&quest_id).await {
+            if !a.is_awaiting_user_input() {
+                registry.unregister(&quest_id).await;
+            }
+        }
+    });
+
+    Ok(Res::ok(()))
+}
+
 /// 无状态确认恢复（应用重启/智能体已回收后，用户确认历史回放的权限卡片）：
 /// 从 short_term_memory 推导未决集合，独立执行/取消该工具调用并落库，
 /// 再按未决重算重建续跑（仿 answer_ask_user 销毁-重建模型 + bubble_completion 未决重算）。
@@ -829,8 +972,12 @@ async fn confirm_tool_execution_stateless(
 
 /// 取取消原因：请求值去除空白后非空则用请求值，否则默认"用户取消执行"
 pub(crate) fn resolved_cancel_reason(req: &ConfirmToolExecutionRequest) -> String {
-    req.cancel_reason
-        .as_deref()
+    resolved_cancel_reason_str(req.cancel_reason.as_deref())
+}
+
+/// 取取消原因（批量确认项共用）：值去除空白后非空则用原值，否则默认"用户取消执行"
+pub(crate) fn resolved_cancel_reason_str(reason: Option<&str>) -> String {
+    reason
         .map(|r| r.trim())
         .filter(|r| !r.is_empty())
         .unwrap_or("用户取消执行")

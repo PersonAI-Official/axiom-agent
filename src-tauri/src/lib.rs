@@ -1083,6 +1083,7 @@ pub fn run() {
             commands::chat::stop_answering,
             commands::chat::answer_ask_user,
             commands::chat::confirm_tool_execution,
+            commands::chat::confirm_tool_executions,
             commands::chat::get_console_output,
             commands::chat::stop_command,
             commands::chat::get_answering_status,

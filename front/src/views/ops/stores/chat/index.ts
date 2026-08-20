@@ -635,10 +635,9 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     /**
      * 确认/拒绝工具执行权限（TOOL_PERMISSION_REQUEST 卡片）：乐观更新，失败回滚。
-     * 同批（同一 conversationId）多个待确认工具须全部决策后才统一提交后端：
-     * 本地先记录决策，同批仍有待决策工具时暂不提交（卡片显示"已确认（等待同批）"）；
-     * 全部决策完毕后一次性提交本批，后端全部处理完才恢复 ReAct 循环
-     * （chat.rs confirm_tool_execution：pending_permission_all_resolved）。
+     * 同批（同一 conversationId）多个待确认工具由前端整合：全部决策后才一次性批量提交后端
+     * （confirm_tool_executions；后端仅记录决策并立即返回，确认后的统一执行在后台 resume
+     * 路径完成）；同批仍有待决策工具时暂不提交（卡片显示"已确认（等待同批）"）。
      * 恢复的对话流沿用同一 conversationId 绑定（应用重启后由 submitPermissionBatch 提前补绑）。
      */
     async function confirmTool(messageId: string, toolCallId: string, confirmed: boolean, cancelReason?: string) {
@@ -670,8 +669,9 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     /**
      * 提交同批所有已决策且尚未提交的工具权限决策。
-     * 逐个提交（后端对同一 conversationId 的未决集合累积，全部处理完才恢复）；
-     * 单个提交失败时仅回滚该工具为待确认并抛出，已成功提交的同批工具保持已提交，等待用户重试。
+     * 整批一次提交（后端仅记录决策并立即返回，确认后的工具统一执行在后台 resume
+     * 路径完成，确认接口不再阻塞在工具执行/二次确认等待上）；
+     * 提交失败时整批回滚为待确认，供用户重新决策。
      */
     async function submitPermissionBatch(session: ChatSession, conversationId: string) {
         submittingBatch.value++
@@ -686,31 +686,37 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                         tool.permission.decision !== 'pending' &&
                         !tool.permission.submitted
                 )
-            for (const { tool } of batch) {
-                const permission = tool.permission!
+            if (batch.length) {
                 // 恢复的对话流沿用同一 conversationId：应用重启后无绑定，提前补绑
                 // 使提交后恢复的事件（TOOL_CALL_END / TEXT_MESSAGE_* / RUN_FINISHED）可路由到本会话
-                const hadBinding = convToSession.has(permission.conversationId)
-                if (!hadBinding && permission.conversationId) {
-                    convToSession.set(permission.conversationId, session.id)
+                const hadBinding = convToSession.has(conversationId)
+                if (!hadBinding && conversationId) {
+                    convToSession.set(conversationId, session.id)
                 }
                 try {
-                    await $api.ops.confirmToolExecution({
-                        conversationId: permission.conversationId,
-                        toolCallId: tool.id,
-                        confirmed: permission.decision === 'confirmed',
+                    await $api.ops.confirmToolExecutions({
+                        conversationId,
                         questId: session.id,
-                        toolName: permission.toolName,
-                        cancelReason: permission.cancelReason,
+                        decisions: batch.map(({ tool }) => ({
+                            toolCallId: tool.id,
+                            confirmed: tool.permission!.decision === 'confirmed',
+                            toolName: tool.permission!.toolName,
+                            cancelReason: tool.permission!.cancelReason,
+                        })),
                     })
-                    permission.submitted = true
                 } catch (e) {
-                    permission.decision = 'pending'
-                    permission.cancelReason = undefined
-                    permission.submitted = false
-                    if (!hadBinding) convToSession.delete(permission.conversationId)
+                    // 整批回滚为待确认，供用户重新决策
+                    batch.forEach(({ tool }) => {
+                        tool.permission!.decision = 'pending'
+                        tool.permission!.cancelReason = undefined
+                        tool.permission!.submitted = false
+                    })
+                    if (!hadBinding) convToSession.delete(conversationId)
                     throw e
                 }
+                batch.forEach(({ tool }) => {
+                    tool.permission!.submitted = true
+                })
             }
             // 本批全部提交成功：后端即将恢复对话，标记正在回复
             session.isResponding = true

@@ -388,7 +388,7 @@ function permArgsObj(tool: ToolCallInfo): Record<string, unknown> | null {
     if (typeof args === 'object') return args as Record<string, unknown>
     return null
 }
-/** 取权限参数中的字符串字段（runCommand：commandContent/scriptDesc/riskLevelDesc；execCommand：command/intent/riskImpact） */
+/** 取权限参数中的字符串字段（runCommand：commandContent/scriptDesc/riskLevelDesc；execCommand：command/intent/riskImpact；execSql：sql/intent/database） */
 function permArg(tool: ToolCallInfo, key: string): string {
     const v = permArgsObj(tool)?.[key]
     return typeof v === 'string' ? v : ''
@@ -406,9 +406,17 @@ function permRiskInfo(tool: ToolCallInfo) {
 function permDesc(tool: ToolCallInfo): string {
     return permArg(tool, 'scriptDesc') || permArg(tool, 'intent')
 }
-/** 命令文本（runCommand 用 commandContent；execCommand 用 command） */
+/** 命令文本（runCommand 用 commandContent；execCommand 用 command；execSql 用 sql） */
 function permCommand(tool: ToolCallInfo): string {
-    return permArg(tool, 'commandContent') || permArg(tool, 'command')
+    return permArg(tool, 'commandContent') || permArg(tool, 'command') || permArg(tool, 'sql')
+}
+/** 内容字段标签（execSql 展示 SQL；其余工具展示命令） */
+function permContentLabel(tool: ToolCallInfo): string {
+    return tool.permission?.toolName === 'execSql' ? 'SQL' : '命令'
+}
+/** 目标库名（execSql 权限卡展示用；缺省库时为空不展示） */
+function permDatabase(tool: ToolCallInfo): string {
+    return tool.permission?.toolName === 'execSql' ? permArg(tool, 'database') : ''
 }
 
 /** 权限卡片状态文案：待确认 / 已拒绝 / 已确认（同批其他工具未决策，等待统一提交） */
@@ -671,10 +679,15 @@ async function onRejectTool(tool: ToolCallInfo) {
               <div class="ops-mono-tag ops-text-faint tool-section-label">脚本说明</div>
               <div class="ask-question">{{ permDesc(tool) }}</div>
             </div>
-            <!-- 命令文本（runCommand: commandContent；execCommand: command） -->
+            <!-- 命令文本（runCommand: commandContent；execCommand: command；execSql: sql） -->
             <div v-if="permCommand(tool)" class="tool-section">
-              <div class="ops-mono-tag ops-text-faint tool-section-label">命令</div>
+              <div class="ops-mono-tag ops-text-faint tool-section-label">{{ permContentLabel(tool) }}</div>
               <pre class="ops-mono tool-pre tool-pre--args">{{ permCommand(tool) }}</pre>
+            </div>
+            <!-- 目标库（execSql） -->
+            <div v-if="permDatabase(tool)" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">目标库</div>
+              <span class="ops-mono-tag">{{ permDatabase(tool) }}</span>
             </div>
             <!-- 危险等级与评估说明（后端随权限参数下发 riskLevel/riskLevelDesc/riskImpact） -->
             <div v-if="permRiskInfo(tool)" class="tool-section">

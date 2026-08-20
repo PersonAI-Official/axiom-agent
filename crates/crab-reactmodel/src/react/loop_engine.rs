@@ -1375,14 +1375,22 @@ mod tests {
             .await;
         assert!(fixture.engine.is_awaiting_user_input());
 
+        // 确认时只记录决策：不执行、不写上下文（执行推迟到 resume 路径的 flush）
         let result = fixture
             .engine
             .resolve_pending_permission_tool_call("tc-ask", true, None)
             .await
             .map(|(text, _)| text)
             .expect("确认分支应返回工具结果");
-        assert!(result.contains("askTool-result"));
+        assert!(result.contains("已确认执行"));
+        let contents = context_contents(&fixture.engine).await;
+        assert!(
+            !contents.iter().any(|c| c.contains("askTool-result")),
+            "确认时仅暂存决策，不应立即写入工具结果"
+        );
 
+        // resume 路径统一 flush：执行并写入上下文
+        fixture.engine.flush_confirmed_permission_actions().await;
         let contents = context_contents(&fixture.engine).await;
         assert!(
             contents.iter().any(|c| c.contains("askTool-result")),
@@ -1429,13 +1437,20 @@ mod tests {
             "同批仍有待确认时不应写入工具结果"
         );
 
-        // 第二个确认：批次完成，两个工具统一执行且结果写入上下文
+        // 第二个确认：批次决策完成（可触发 resume），但执行推迟到 resume 路径的 flush
         fixture
             .engine
             .resolve_pending_permission_tool_call("tc-ask-b", true, None)
             .await
             .expect("确认分支应返回结果");
         assert!(fixture.engine.pending_permission_all_resolved().await);
+        assert!(
+            fixture.executed.lock().unwrap().is_empty(),
+            "确认请求内不执行工具，执行由 resume 路径统一触发"
+        );
+
+        // resume 路径统一 flush：两个工具统一执行且结果写入上下文
+        fixture.engine.flush_confirmed_permission_actions().await;
         {
             let executed = fixture.executed.lock().unwrap();
             assert!(executed.contains(&"askToolA".to_string()));
@@ -1467,7 +1482,7 @@ mod tests {
             ])
             .await;
 
-        // 先确认 A（暂存不执行），再取消 B：批次完成，A 统一执行、B 写取消占位
+        // 先确认 A（暂存不执行），再取消 B：批次决策完成，B 写取消占位
         fixture
             .engine
             .resolve_pending_permission_tool_call("tc-ask-a", true, None)
@@ -1479,6 +1494,11 @@ mod tests {
             .resolve_pending_permission_tool_call("tc-ask-b", false, Some("不允许"))
             .await;
         assert!(fixture.engine.pending_permission_all_resolved().await);
+        let contents = context_contents(&fixture.engine).await;
+        assert!(contents.iter().any(|c| c.contains("不允许")));
+
+        // resume 路径统一 flush：A 统一执行、B 不执行
+        fixture.engine.flush_confirmed_permission_actions().await;
         {
             let executed = fixture.executed.lock().unwrap();
             assert!(executed.contains(&"askToolA".to_string()));
@@ -1486,7 +1506,6 @@ mod tests {
         }
         let contents = context_contents(&fixture.engine).await;
         assert!(contents.iter().any(|c| c.contains("askToolA-result")));
-        assert!(contents.iter().any(|c| c.contains("不允许")));
     }
 
     #[tokio::test(flavor = "multi_thread")]

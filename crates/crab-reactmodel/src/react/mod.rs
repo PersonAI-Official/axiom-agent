@@ -482,18 +482,19 @@ impl ReactFunctionCallText {
         }
     }
 
-    /// 同批待确认的工具调用是否已全部处理完（待确认为空且无存量的已确认待执行）
+    /// 同批待确认的工具调用是否已全部决策（待确认集合为空）
     ///
-    /// 调用方据此判断是否可以恢复 ReAct 循环：全部确认收集完毕才 resume
+    /// 调用方据此判断是否可以恢复 ReAct 循环：全部决策收集完毕才 resume；
+    /// 已确认暂存的工具调用不在此判断内，由 resume 路径统一执行
+    /// （见 [`Self::resume_react_loop`] 开头的 flush）
     pub async fn pending_permission_all_resolved(&self) -> bool {
-        let map = self.pending_permission_tool_calls.lock().await;
-        let confirmed = self.confirmed_permission_actions.lock().await;
-        map.is_empty() && confirmed.is_empty()
+        self.pending_permission_tool_calls.lock().await.is_empty()
     }
 
-    /// 统一执行已确认暂存的工具调用（同批确认全部收集完毕后触发），
+    /// 统一执行已确认暂存的工具调用（同批决策全部收集完毕后由 resume 路径触发，
+    /// 不在确认请求内同步执行，避免确认接口阻塞在工具执行/二次确认等待上），
     /// 结果逐个写入上下文；返回合并的结果文本，无存量的已确认调用时返回 None
-    async fn flush_confirmed_permission_actions(&self) -> Option<String> {
+    pub(crate) async fn flush_confirmed_permission_actions(&self) -> Option<String> {
         let actions: Vec<ToolCallAction> = {
             let mut confirmed = self.confirmed_permission_actions.lock().await;
             std::mem::take(&mut *confirmed)
@@ -527,7 +528,8 @@ impl ReactFunctionCallText {
     ///
     /// 拒绝时 `reason` 作为取消原因写入工具结果文案（空则默认"用户取消执行"）；
     /// 确认时不立即执行，先暂存到已确认队列，待同批其他待确认调用全部
-    /// 确认/取消完毕后统一执行（与 askUser 批量收集语义一致）；
+    /// 确认/取消完毕后由 resume 路径统一执行（与 askUser 批量收集语义一致；
+    /// 不在确认请求内同步执行，避免确认接口阻塞在工具执行/二次确认等待上）；
     /// 返回工具结果文本与被弹出的工具调用（供调用方落执行记录）
     pub async fn resolve_pending_permission_tool_call(
         &self,
@@ -535,14 +537,14 @@ impl ReactFunctionCallText {
         confirmed: bool,
         reason: Option<&str>,
     ) -> Option<(String, ToolCallAction)> {
-        let (action, batch_complete) = {
+        let action = {
             let mut map = self.pending_permission_tool_calls.lock().await;
             let action = map.remove(tool_call_id)?;
             if confirmed {
                 let mut confirmed_queue = self.confirmed_permission_actions.lock().await;
                 confirmed_queue.push(action.clone());
             }
-            (action, map.is_empty())
+            action
         };
 
         let cm = self.ai_model.context_manager().await;
@@ -558,24 +560,13 @@ impl ReactFunctionCallText {
                 &text,
                 None,
             );
-            if batch_complete {
-                self.flush_confirmed_permission_actions().await;
-            }
             return Some((text, action));
         }
 
-        if !batch_complete {
-            return Some((
-                "已确认执行，等待同批其他工具确认完毕后统一执行".to_string(),
-                action,
-            ));
-        }
-
-        let text = self
-            .flush_confirmed_permission_actions()
-            .await
-            .unwrap_or_else(|| "工具执行完成，无返回结果".to_string());
-        Some((text, action))
+        Some((
+            "已确认执行，待同批全部确认收集完毕后统一执行".to_string(),
+            action,
+        ))
     }
 
     /// 运行 ReAct 循环
@@ -620,6 +611,10 @@ impl ReactFunctionCallText {
         self.reset_cancel_token();
         // 无状态重建续跑时已加载分类工具丢失，先从上下文历史恢复
         self.restore_loaded_tool_categories().await;
+
+        // 权限确认恢复：统一执行已确认暂存的工具调用（确认时只记录决策、不在确认请求内执行，
+        // 避免确认接口阻塞在工具执行/二次确认等待上），结果写入上下文后再请求下一轮 AI
+        self.flush_confirmed_permission_actions().await;
 
         let mut ai_result = AiResultFunctionCall::default();
 

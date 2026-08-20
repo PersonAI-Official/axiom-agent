@@ -699,8 +699,10 @@ impl OpsSharedDeps {
     }
 
     /// 数据库 SQL 是否需要人工确认（§10.4 第 2 步，LLM 工具路径）：
-    /// 阈值确认（toolPermissions.execSql.confirmLevel 优先，回退 opsDbConfirmLevel）
-    /// + 工具权限「每次询问」（或关系，任一命中即确认一次）。
+    /// 仅按确认等级阈值判定（toolPermissions.execSql.confirmLevel 优先，回退 opsDbConfirmLevel）。
+    /// 「每次询问」不再叠加本道门（与 execCommand/runCommand 的 agent 语义一致）：
+    /// 交互式 agent 下引擎级权限卡（TOOL_PERMISSION_REQUEST）已完成逐次确认，
+    /// 此处再确认会阻塞在聊天页不可见的二次确认卡上（DbConfirmManager 空等至超时）。
     /// 注：只读模式 `opsDbReadOnlyEnabled` 只管前端 SQL 控制台手动执行（`commands/datasource.rs`），
     /// 不参与 LLM 工具路径的确认判定（职责拆分：LLM 侧由确认等级体系管控）
     pub(crate) fn db_needs_confirm(&self, sql_type: &str, risk: &str) -> bool {
@@ -708,7 +710,6 @@ impl OpsSharedDeps {
             .read_tool_confirm_level("execSql")
             .unwrap_or_else(|| self.get_db_confirm_level());
         DbSqlRiskJudge::needs_confirmation(sql_type, risk, &confirm_level, false)
-            || self.tool_ask_confirmed("execSql")
     }
 
     /// 读取结果集行数上限（opsDbQueryMaxRows，默认 1000，clamp 1..=100000）

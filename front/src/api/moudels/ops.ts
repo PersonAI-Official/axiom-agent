@@ -655,6 +655,18 @@ const ops = {
     }) {
         return invokeCommand<void>('confirm_tool_execution', { req })
     },
+    /**
+     * 批量确认/拒绝工具执行权限（同批决策前端整合后一次性提交，仿 answerAskUser）；
+     * 后端仅记录决策并立即返回，确认后的工具统一执行在后台 resume 路径完成，
+     * 不阻塞在工具执行/二次确认等待上
+     */
+    confirmToolExecutions(req: {
+        conversationId: string
+        decisions: { toolCallId: string; confirmed: boolean; toolName?: string; cancelReason?: string }[]
+        questId?: string
+    }) {
+        return invokeCommand<void>('confirm_tool_executions', { req })
+    },
     /** 查询后台执行输出/退出码（finished 事件 output 缺失时补拉） */
     getExecOutput(executorId: string) {
         return invokeCommand<OpsExecOutput>('ops_get_exec_output', { executorId })
