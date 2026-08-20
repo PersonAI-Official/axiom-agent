@@ -129,8 +129,8 @@ impl OpsPredictionEngine {
     /// 全量预测：遍历全部服务器，对趋势型/波动型指标分别预测
     pub async fn predict_all(&self) -> crab_storage::Result<()> {
         let servers = self.ops_server_mapper.select_all().await?;
-        // 时间基准用 UTC，与 ops_metric_daily.day（UTC）一致
-        let today = chrono::Utc::now().date_naive();
+        // 时间基准用本地日期，与 ops_metric_daily.day（本地分桶标签）一致
+        let today = chrono::Local::now().date_naive();
         let from_day = (today - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
         let to_day = today.format("%Y-%m-%d").to_string();
         for srv in &servers {

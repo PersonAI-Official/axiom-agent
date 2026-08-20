@@ -8,12 +8,14 @@
 
 use std::sync::Arc;
 
-use chrono::{Timelike, Utc};
+use chrono::{Local, Timelike};
 
 use crab_storage::{
     OpsMetricDailyMapper, OpsMetricDailyPo, OpsMetricHourlyMapper, OpsMetricHourlyPo,
     OpsServerMetricMapper, OpsServerMetricPo, SystemConfigMapper,
 };
+
+use crate::config::time_format::local_naive_to_utc;
 
 /// 聚合的指标维度
 const METRICS: &[&str] = &[
@@ -130,10 +132,10 @@ impl OpsMetricAggregator {
 
     /// 聚合小时数据：上一完整小时 + 当前小时（部分），确保手动触发后能立即看到趋势。
     ///
-    /// 时间基准用 UTC，与 `ops_server_metric.create_time`（SQLite CURRENT_TIMESTAMP = UTC）一致；
-    /// 若用本地时间（UTC+8）算窗口会超前于 UTC 采样时间，导致采样查询恒为空、hourly 永不写入。
+    /// 分桶标签（hourly.hour）用本地墙钟时间，与前端趋势图/报表的本地日期口径一致；
+    /// 回查采样（create_time 为 UTC）时在 aggregate_hour_window 内把窗口边界转 UTC。
     pub async fn aggregate_hourly(&self) -> crab_storage::Result<()> {
-        let now = Utc::now().naive_utc();
+        let now = Local::now().naive_local();
         let current_hour = now.date().and_hms_opt(now.hour(), 0, 0).unwrap();
         // 上一完整小时
         self.aggregate_hour_window(current_hour - chrono::Duration::hours(1))
@@ -143,15 +145,16 @@ impl OpsMetricAggregator {
         Ok(())
     }
 
-    /// 聚合指定小时窗口 [hour_start, hour_start+1h) 的采样数据
+    /// 聚合指定小时窗口 [hour_start, hour_start+1h) 的采样数据；
+    /// hour_start 为本地墙钟时间，采样 create_time 为 UTC，查询边界须转 UTC
     async fn aggregate_hour_window(
         &self,
         hour_start: chrono::NaiveDateTime,
     ) -> crab_storage::Result<()> {
         let hour_end = hour_start + chrono::Duration::hours(1);
         let hour_label = hour_start.format("%Y-%m-%d %H:00:00").to_string();
-        let from = hour_start.format("%Y-%m-%d %H:%M:%S").to_string();
-        let to = hour_end.format("%Y-%m-%d %H:%M:%S").to_string();
+        let from = local_naive_to_utc(hour_start);
+        let to = local_naive_to_utc(hour_end);
 
         let samples = self
             .ops_server_metric_mapper
@@ -199,10 +202,10 @@ impl OpsMetricAggregator {
 
     /// 聚合日级数据：上一完整日 + 当前日（部分），确保手动触发后能立即看到当日趋势。
     ///
-    /// 时间基准用 UTC，与 hourly.hour（UTC）一致。原实现只聚合昨天，当天采样永远进不了
-    /// daily 表，导致趋势图表在新部署当天恒为空。
+    /// 分桶标签（daily.day）用本地日期，与 hourly.hour（本地墙钟）及前端/报表口径一致。
+    /// 原实现只聚合昨天，当天采样永远进不了 daily 表，导致趋势图表在新部署当天恒为空。
     pub async fn aggregate_daily(&self) -> crab_storage::Result<()> {
-        let now = Utc::now().naive_utc();
+        let now = Local::now().naive_local();
         // 上一完整日
         self.aggregate_day_window(now.date() - chrono::Duration::days(1))
             .await?;
@@ -255,9 +258,9 @@ impl OpsMetricAggregator {
 
     /// 保留策略清理：hourly 保留 30 天，daily 保留 365 天。
     ///
-    /// 时间基准用 UTC，与 hourly.hour / daily.day（UTC）一致。
+    /// 时间基准用本地墙钟，与 hourly.hour / daily.day（本地分桶标签）一致。
     pub async fn cleanup_retention(&self) -> crab_storage::Result<()> {
-        let now = Utc::now().naive_utc();
+        let now = Local::now().naive_local();
         // hourly 30 天
         let hourly_cutoff = (now - chrono::Duration::days(30))
             .format("%Y-%m-%d %H:00:00")

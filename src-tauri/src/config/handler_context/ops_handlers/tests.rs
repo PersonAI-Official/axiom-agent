@@ -51,6 +51,7 @@ const OPS_DDL: &str = r#"
         `resolved` INTEGER NOT NULL DEFAULT 0,
         `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
         `analysis` TEXT,
+        `analyze_quest_id` VARCHAR(60),
         `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
         `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
         `resolved_at` DATETIME

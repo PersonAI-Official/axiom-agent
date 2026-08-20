@@ -398,20 +398,10 @@ fn is_valid_hhmm(v: &str) -> bool {
 }
 
 /// 本地日期的某时刻 → UTC 时间串。
-/// 报表周期边界按本地日期解释，而库内 create_time 等均为 UTC，比较前须先转换；
-/// 本地时间不存在（夏令时跳变等极端情况）时退化为原样拼接
+/// 报表周期边界按本地日期解释，而库内 create_time 等均为 UTC，比较前须先转换
+///（实现见 [`crate::config::time_format::local_naive_to_utc`]）
 fn local_hms_to_utc(date: chrono::NaiveDate, h: u32, m: u32, s: u32) -> String {
-    use chrono::TimeZone;
-    let naive = date.and_hms_opt(h, m, s).unwrap_or_default();
-    chrono::Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|dt| {
-            dt.with_timezone(&chrono::Utc)
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        })
-        .unwrap_or_else(|| naive.format("%Y-%m-%d %H:%M:%S").to_string())
+    crate::config::time_format::local_naive_to_utc(date.and_hms_opt(h, m, s).unwrap_or_default())
 }
 
 /// 构建报表数据结构

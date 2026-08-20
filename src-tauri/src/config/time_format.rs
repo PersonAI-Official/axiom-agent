@@ -27,6 +27,22 @@ pub fn local_time_rfc3339(utc_time: Option<&str>) -> String {
         .unwrap_or_else(|_| s.to_string())
 }
 
+/// 本地墙钟时间 → UTC「YYYY-MM-DD HH:MM:SS」。
+/// 用于按本地小时/日分桶后，回查库内 UTC 时间字段（create_time 等）时转换查询边界；
+/// 本地时间不存在（夏令时跳变等极端情况）时退化为原样格式化
+pub fn local_naive_to_utc(naive: chrono::NaiveDateTime) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| {
+            dt.with_timezone(&chrono::Utc)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| naive.format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
 /// 先按「YYYY-MM-DD HH:MM:SS」、再按 RFC3339 解析为 UTC 并转本地；都失败原样返回。
 /// 用于来源格式不统一的场景（如导出内容混用 CURRENT_TIMESTAMP 与 to_rfc3339()）
 pub fn local_time_any(utc_time: Option<&str>) -> String {

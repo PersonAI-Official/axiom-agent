@@ -20,6 +20,7 @@ import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
 import SubAgentCard from './SubAgentCard.vue'
 import RunCommandCard from './RunCommandCard.vue'
+import ExecSqlCard from './ExecSqlCard.vue'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
 import type { ChatMessage, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
 import { hasProcessContent, isMessageAnswering, hasPinnedCards as msgHasPinnedCards, isPinnedPermission, isPinnedAskUser, isPinnedScriptConfirm } from '../stores/chat/types'
@@ -410,34 +411,6 @@ function permCommand(tool: ToolCallInfo): string {
     return permArg(tool, 'commandContent') || permArg(tool, 'command')
 }
 
-// ---- execSql 工具卡片：风险等级与 SQL 解释（结果 JSON 来自后端 OpsSqlResultVo） ----
-interface SqlToolResult {
-    risk?: string
-    explanation?: string
-}
-/** 解析 execSql 工具结果 JSON（非 JSON 或非对象时返回 null） */
-function sqlToolResult(tool: ToolCallInfo): SqlToolResult | null {
-    if (tool.name !== 'execSql' || !tool.result) return null
-    try {
-        const v = JSON.parse(tool.result) as unknown
-        return v && typeof v === 'object' ? (v as SqlToolResult) : null
-    } catch {
-        return null
-    }
-}
-/** 风险等级（safe/low/medium/high/critical；未评估或无法解析时为 null） */
-function sqlRiskLevel(tool: ToolCallInfo): RiskLevel | null {
-    const v = (sqlToolResult(tool)?.risk ?? '').trim().toLowerCase()
-    return v in riskMeta ? (v as RiskLevel) : null
-}
-function sqlRiskInfo(tool: ToolCallInfo) {
-    const level = sqlRiskLevel(tool)
-    return level ? riskMeta[level] : null
-}
-/** SQL 解释（后端风险判定说明，一句大白话） */
-function sqlExplanation(tool: ToolCallInfo): string {
-    return sqlToolResult(tool)?.explanation ?? ''
-}
 /** 权限卡片状态文案：待确认 / 已拒绝 / 已确认（同批其他工具未决策，等待统一提交） */
 function permDecisionLabel(tool: ToolCallInfo): string {
     const d = tool.permission?.decision
@@ -832,6 +805,18 @@ async function onRejectTool(tool: ToolCallInfo) {
             @cancel="onCancel"
           />
         </div>
+        <!-- execSql 专用执行卡片（合并 SQL 确认卡与结构化结果：SQL/风险/确认取消/结果集表格；待确认时固定显示在折叠区外） -->
+        <div
+          v-else-if="tool.name === 'execSql'"
+          class="process-item"
+          :class="{ 'process-item--pinned': isPinnedScriptConfirm(tool) }"
+        >
+          <ExecSqlCard
+            :tool="tool"
+            @confirm="onConfirm"
+            @cancel="onCancel"
+          />
+        </div>
         <!-- 通用工具调用卡片 -->
         <div
           v-else
@@ -846,7 +831,6 @@ async function onRejectTool(tool: ToolCallInfo) {
             />
             <Wrench :size="12" class="ops-tone-accent" />
             <span class="ops-mono tool-name">{{ tool.name }}</span>
-            <Badge v-if="sqlRiskLevel(tool)" kind="risk" :value="sqlRiskLevel(tool)!" />
             <span
               class="ops-dot"
               :class="[
@@ -860,24 +844,6 @@ async function onRejectTool(tool: ToolCallInfo) {
             >{{ toolStatusMeta[tool.status].label }}</span>
           </button>
           <div v-if="isToolExpanded(idx)" class="tool-body">
-            <!-- execSql：危险等级与 SQL 解释（后端 OpsSqlResultVo 随结果下发 risk/explanation） -->
-            <div v-if="sqlRiskInfo(tool)" class="tool-section">
-              <div class="ops-mono-tag ops-text-faint tool-section-label">危险等级</div>
-              <div class="risk-line" style="font-size:12px;color:var(--app-text-secondary)">
-                <ShieldCheck :size="13" :class="`ops-tone-${sqlRiskInfo(tool)!.tone}`" />
-                <span>
-                  <Badge kind="risk" :value="sqlRiskLevel(tool)!" /> · {{ sqlRiskInfo(tool)!.desc }}
-                </span>
-              </div>
-              <div
-                v-if="sqlExplanation(tool)"
-                class="risk-line"
-                style="margin-top:4px;font-size:12px;color:var(--app-text-secondary)"
-              >
-                <ChevronRight :size="13" />
-                <span>{{ sqlExplanation(tool) }}</span>
-              </div>
-            </div>
             <div v-if="tool.argsText" class="tool-section">
               <div class="ops-mono-tag ops-text-faint tool-section-label">参数</div>
               <pre class="ops-mono tool-pre tool-pre--args">{{ tool.argsText }}</pre>
