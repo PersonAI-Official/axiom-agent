@@ -624,105 +624,6 @@ pub async fn answer_ask_user(
     Ok(Res::ok(()))
 }
 
-/// 确认/拒绝工具执行（对应 `POST /api/chat/confirmToolExecution` SSE）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn confirm_tool_execution(
-    _app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    req: ConfirmToolExecutionRequest,
-) -> Result<Res<()>, AppError> {
-    let quest_id = req.quest_id.clone().unwrap_or_default();
-    if quest_id.is_empty() {
-        return Err(AppError::Validation("questId不能为空".into()));
-    }
-
-    tracing::info!(
-        "[chat] confirm_tool_execution tool_call_id={}, confirmed={}",
-        req.tool_call_id,
-        req.confirmed
-    );
-
-    // 从注册表获取运行中的 ChatAgent（主智能体 Ask 确认走内存态恢复；
-    // 子智能体 Ask 挂起走销毁-重建，由 resume 模块的未决集合推导驱动）
-    let agent = state.chat_agent_registry.get(&quest_id).await;
-
-    // 注册表无运行中的智能体（应用重启/已回收，用户确认的是历史回放卡片）：
-    // 走无状态确认恢复——未决集合推导 + 独立执行/取消该工具调用 + 重建续跑
-    let Some(agent) = agent else {
-        return confirm_tool_execution_stateless(&_app, &state, req).await;
-    };
-
-    // 解析待确认的工具权限调用
-    let resolved = agent
-        .resolve_pending_permission_tool_call(&req.tool_call_id, req.confirmed, req.cancel_reason.as_deref())
-        .await;
-    let action = resolved.map(|(_, action)| action);
-    let tool_name = req
-        .tool_name
-        .clone()
-        .or_else(|| action.as_ref().map(|a| a.tool_name.clone()))
-        .unwrap_or_default();
-    let reason = resolved_cancel_reason(&req);
-
-    // 拒绝 runCommand 时落一条 cancelled 脚本执行记录（内容取 pending 调用的 arguments）
-    if !req.confirmed && tool_name == "runCommand" {
-        let arguments = action
-            .as_ref()
-            .map(|a| a.tool_params.clone())
-            .unwrap_or_else(|| serde_json::json!({}));
-        insert_cancelled_script_record(
-            &state.script_exec_record_mapper,
-            &quest_id,
-            &arguments,
-            &reason,
-        )
-        .await;
-    }
-
-    // 持久化 + 推送 TOOL_PERMISSION_RESOLVED 事件（仿 ASK_USER_ANSWERED 先例）
-    let max_seq = state
-        .short_term_memory_mapper
-        .select_by_conversation_id(&req.conversation_id)
-        .await
-        .map(|rs| rs.iter().map(|r| r.sequence_no).max().unwrap_or(0))
-        .unwrap_or(0);
-    emit_tool_permission_resolved(
-        &_app,
-        &state.event_record_mapper,
-        &req.conversation_id,
-        "main",
-        &req.tool_call_id,
-        &tool_name,
-        req.confirmed,
-        if req.confirmed { "" } else { &reason },
-        (max_seq + 1) as i64,
-        Some(quest_id.clone()),
-    )
-    .await;
-
-    // 同批待确认全部处理完才恢复 ReAct 循环（与 askUser 批量收集语义一致）；
-    // 仍有其他工具待确认时仅记录本次决策，等待用户继续确认
-    if !agent.pending_permission_all_resolved().await {
-        tracing::info!("[chat] confirm_tool_execution 同批仍有待确认工具，暂不恢复");
-        return Ok(Res::ok(()));
-    }
-
-    // 在后台恢复 ReAct 循环
-    let registry = state.chat_agent_registry.clone();
-    tokio::spawn(async move {
-        let result = agent.resume().await;
-        tracing::info!("[chat] confirm_tool_execution 恢复完成 result_len={}", result.len());
-        // 恢复完成后，若智能体不再等待用户输入则注销
-        if let Some(a) = registry.get(&quest_id).await {
-            if !a.is_awaiting_user_input() {
-                registry.unregister(&quest_id).await;
-            }
-        }
-    });
-
-    Ok(Res::ok(()))
-}
-
 /// 批量确认/拒绝工具执行（对应前端同批整合后一次性提交，仿 `answer_ask_user`）
 ///
 /// 逐条记录决策并推送 TOOL_PERMISSION_RESOLVED；同批全部决策完毕才在后台恢复
@@ -857,7 +758,7 @@ async fn confirm_tool_execution_stateless(
 ) -> Result<Res<()>, AppError> {
     let quest_id = req.quest_id.clone().unwrap_or_default();
     tracing::info!(
-        "[chat] confirm_tool_execution 走无状态恢复 tool_call_id={}, confirmed={}",
+        "[chat] confirm_tool_executions 走无状态恢复 tool_call_id={}, confirmed={}",
         req.tool_call_id,
         req.confirmed
     );
@@ -878,7 +779,7 @@ async fn confirm_tool_execution_stateless(
     let arguments: serde_json::Value =
         serde_json::from_str(&pending_call.arguments).unwrap_or_else(|_| serde_json::json!({}));
     let max_seq = records.iter().map(|r| r.sequence_no).max().unwrap_or(0);
-    let reason = resolved_cancel_reason(&req);
+    let reason = resolved_cancel_reason_str(req.cancel_reason.as_deref());
 
     // 拒绝 runCommand 时落一条 cancelled 脚本执行记录（与有状态路径一致）
     if !req.confirmed && tool_name == "runCommand" {
@@ -963,19 +864,14 @@ async fn confirm_tool_execution_stateless(
         if let Err(e) =
             resume::try_resume_if_pending_empty(&app_clone, &run_data, &conversation_id, &quest_id).await
         {
-            tracing::warn!("[chat] confirm_tool_execution 无状态恢复失败: {}", e);
+            tracing::warn!("[chat] confirm_tool_executions 无状态恢复失败: {}", e);
         }
     });
 
     Ok(Res::ok(()))
 }
 
-/// 取取消原因：请求值去除空白后非空则用请求值，否则默认"用户取消执行"
-pub(crate) fn resolved_cancel_reason(req: &ConfirmToolExecutionRequest) -> String {
-    resolved_cancel_reason_str(req.cancel_reason.as_deref())
-}
-
-/// 取取消原因（批量确认项共用）：值去除空白后非空则用原值，否则默认"用户取消执行"
+/// 取取消原因：值去除空白后非空则用原值，否则默认"用户取消执行"
 pub(crate) fn resolved_cancel_reason_str(reason: Option<&str>) -> String {
     reason
         .map(|r| r.trim())

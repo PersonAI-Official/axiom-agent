@@ -5,7 +5,7 @@
 //! 按 questId 管理运行中/暂停中的 ChatAgent 实例，支持多 quest 并发:
 //! - `stop_answering` 通过 questId 找到并停止智能体
 //! - `answer_ask_user` 恢复 askUser 暂停的智能体
-//! - `confirm_tool_execution` 恢复权限确认暂停的智能体
+//! - `confirm_tool_executions` 恢复权限确认暂停的智能体
 
 use std::collections::HashMap;
 use std::sync::Arc;

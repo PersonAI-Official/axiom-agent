@@ -107,7 +107,7 @@ export interface AskUserInfo {
 
 /** 工具权限确认信息（CUSTOM TOOL_PERMISSION_REQUEST 请求 + TOOL_PERMISSION_RESOLVED 回执聚合） */
 export interface ToolPermissionInfo {
-  /** 该次运行的 AGUI conversationId（confirm_tool_execution 恢复上下文用，历史回放同样保留） */
+  /** 该次运行的 AGUI conversationId（confirm_tool_executions 恢复上下文用，历史回放同样保留） */
   conversationId: string
   toolName: string
   /** 补充后的工具参数（runCommand 含 commandContent/scriptDesc/riskLevel/riskLevelDesc） */

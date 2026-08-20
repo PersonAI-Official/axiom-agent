@@ -107,7 +107,7 @@ pub async fn run_chat_in_background(
         // 注销智能体：仅在智能体未等待用户输入时才注销
         // - askUser 暂停：保留在注册表（is_awaiting_user_input=true），
         //   answer_ask_user 会创建新 agent 覆盖旧值（无状态恢复）
-        // - 权限确认暂停：保留在注册表，供 confirm_tool_execution 有状态恢复
+        // - 权限确认暂停：保留在注册表，供 confirm_tool_executions 有状态恢复
         // - 正常完成：注销
         if let Some(agent) = run_data.chat_agent_registry.get(&quest_id).await {
             if !agent.is_awaiting_user_input() {

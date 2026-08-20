@@ -644,21 +644,10 @@ const ops = {
     ) {
         return invokeCommand<void>('answer_ask_user', { req: { conversationId, answers, questId } })
     },
-    /** 确认/拒绝工具执行权限（AGUI CUSTOM TOOL_PERMISSION_REQUEST 卡片；questId 即会话 ID） */
-    confirmToolExecution(req: {
-        conversationId: string
-        toolCallId: string
-        confirmed: boolean
-        questId?: string
-        toolName?: string
-        cancelReason?: string
-    }) {
-        return invokeCommand<void>('confirm_tool_execution', { req })
-    },
     /**
-     * 批量确认/拒绝工具执行权限（同批决策前端整合后一次性提交，仿 answerAskUser）；
-     * 后端仅记录决策并立即返回，确认后的工具统一执行在后台 resume 路径完成，
-     * 不阻塞在工具执行/二次确认等待上
+     * 批量确认/拒绝工具执行权限（AGUI CUSTOM TOOL_PERMISSION_REQUEST 卡片；同批决策前端整合后
+     * 一次性提交，仿 answerAskUser；questId 即会话 ID）。后端仅记录决策并立即返回，确认后的
+     * 工具统一执行在后台 resume 路径完成，不阻塞在工具执行/二次确认等待上
      */
     confirmToolExecutions(req: {
         conversationId: string

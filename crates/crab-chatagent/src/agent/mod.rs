@@ -496,7 +496,7 @@ impl ChatAgent {
         }
 
         // 8. 清除活跃引擎引用（仅在非等待用户输入状态时清除）
-        // - askUser / 权限确认暂停时保留，供 answer_ask_user / confirm_tool_execution 有状态恢复
+        // - askUser / 权限确认暂停时保留，供 answer_ask_user / confirm_tool_executions 有状态恢复
         if !awaiting_user_input {
             let mut guard = self.active_react.lock();
             *guard = None;
