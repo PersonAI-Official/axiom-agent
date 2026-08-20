@@ -1462,6 +1462,16 @@ async function onRejectTool(tool: ToolCallInfo) {
     color: var(--app-text);
   }
 
+  /* 单选：圆角胶囊（radio 风格） */
+  &--single {
+    border-radius: 999px;
+  }
+
+  /* 多选：方角（checkbox 风格） */
+  &--multi {
+    border-radius: 2px;
+  }
+
   &--selected {
     border-color: var(--app-accent);
     background: rgba(var(--app-accent-rgb), 0.1);
