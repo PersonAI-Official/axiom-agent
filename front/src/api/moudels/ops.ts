@@ -155,6 +155,8 @@ export interface OpsChatSession {
     id: string
     title: string
     serverIds: string[]
+    /** 绑定的目标数据源 id 列表 */
+    datasourceIds?: string[]
     /** 任务类型（quest_info.quest_type，如「告警分析处理」；普通会话为空） */
     questType?: string
     archived?: boolean
@@ -582,9 +584,9 @@ const ops = {
     chatSessionList() {
         return invokeCommand<OpsChatSession[]>('ops_chat_session_list')
     },
-    /** 创建运维会话并绑定目标服务器 */
-    chatSessionCreate(serverIds: string[], title?: string) {
-        return invokeCommand<OpsChatSession>('ops_chat_session_create', { title, serverIds })
+    /** 创建运维会话并绑定目标服务器/数据源 */
+    chatSessionCreate(serverIds: string[], title?: string, datasourceIds?: string[]) {
+        return invokeCommand<OpsChatSession>('ops_chat_session_create', { title, serverIds, datasourceIds })
     },
     /** 删除运维会话绑定（quest 与对话记录保留） */
     chatSessionDelete(id: string) {
@@ -594,9 +596,9 @@ const ops = {
     chatSessionArchive(id: string, archived: boolean) {
         return invokeCommand<OpsChatSession>('ops_chat_session_archive', { id, archived })
     },
-    /** 重新绑定运维会话的目标服务器 */
-    chatSessionBindServers(id: string, serverIds: string[]) {
-        return invokeCommand<OpsChatSession>('ops_chat_session_bind_servers', { id, serverIds })
+    /** 重新绑定运维会话的目标服务器/数据源 */
+    chatSessionBindServers(id: string, serverIds: string[], datasourceIds?: string[]) {
+        return invokeCommand<OpsChatSession>('ops_chat_session_bind_servers', { id, serverIds, datasourceIds })
     },
     /** 按关键词搜索会话（标题模糊匹配） */
     async chatSessionSearch(keyword: string) {

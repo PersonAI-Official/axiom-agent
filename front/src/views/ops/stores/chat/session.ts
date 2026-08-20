@@ -49,10 +49,10 @@ export interface SessionDeps {
     $api: { ops: {
         agentEnsure: () => Promise<{ id: string }>
         chatSessionList: () => Promise<OpsChatSession[]>
-        chatSessionCreate: (serverIds: string[], title: string) => Promise<OpsChatSession>
+        chatSessionCreate: (serverIds: string[], title: string, datasourceIds?: string[]) => Promise<OpsChatSession>
         chatSessionDelete: (id: string) => Promise<void>
         chatSessionArchive: (id: string, archived: boolean) => Promise<OpsChatSession>
-        chatSessionBindServers: (id: string, serverIds: string[]) => Promise<OpsChatSession>
+        chatSessionBindServers: (id: string, serverIds: string[], datasourceIds?: string[]) => Promise<OpsChatSession>
         chatSessionSearch: (kw: string) => Promise<OpsChatSession[]>
         chatSessionExport: (id: string) => Promise<string>
         chatHistory: (sessionId: string) => Promise<unknown[]>
@@ -65,6 +65,7 @@ function toSession(vo: OpsChatSession): ChatSession {
         id: vo.id,
         title: vo.title,
         serverIds: vo.serverIds ?? [],
+        datasourceIds: vo.datasourceIds ?? [],
         questType: vo.questType || undefined,
         archived: vo.archived ?? false,
         messages: [],
@@ -193,11 +194,13 @@ export async function toggleArchive(id: string, deps: SessionDeps) {
     }
 }
 
-export async function bindServers(serverIds: string[], deps: SessionDeps) {
+/** 重新绑定当前会话的目标资源（服务器 + 数据源），持久化到后端 */
+export async function bindTargets(serverIds: string[], datasourceIds: string[], deps: SessionDeps) {
     const current = deps.findSession(deps.currentIdRef.value)
     if (!current) return
-    const vo = await deps.$api.ops.chatSessionBindServers(current.id, serverIds)
+    const vo = await deps.$api.ops.chatSessionBindServers(current.id, serverIds, datasourceIds)
     current.serverIds = vo.serverIds ?? []
+    current.datasourceIds = vo.datasourceIds ?? []
 }
 
 // ---- 搜索 / 导出 ----
@@ -218,6 +221,7 @@ export async function searchSessions(kw: string, deps: SessionDeps) {
         if (existing) {
             existing.title = vo.title
             existing.serverIds = vo.serverIds ?? []
+            existing.datasourceIds = vo.datasourceIds ?? []
             existing.archived = vo.archived ?? false
             existing.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
             existingMap.delete(vo.id)

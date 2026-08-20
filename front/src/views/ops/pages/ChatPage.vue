@@ -33,6 +33,7 @@ import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore } from '../stores/servers'
+import { useOpsDatasourcesStore } from '../stores/datasources'
 import { riskMeta } from '../meta'
 import type { QuickTemplate } from '../types'
 import type { ChatMessage as ChatMessageType } from '../types'
@@ -58,6 +59,7 @@ const quickTemplates: QuickTemplate[] = [
 
 const chat = useOpsChatStore()
 const servers = useOpsServersStore()
+const datasources = useOpsDatasourcesStore()
 
 // ---- 回合分组与共享折叠：一次问答（一个用户问题及其 agent 回答）只允许一个"执行过程"折叠 ----
 
@@ -616,17 +618,41 @@ async function createSession() {
     if (!servers.servers.length) {
         await servers.load().catch(() => {})
     }
+    if (!datasources.datasources.length) {
+        await datasources.load().catch(() => {})
+    }
     const first = servers.servers[0]
     await chat.newSession(first ? [first.id] : [], '新会话')
 }
 
-// 目标服务器多选（绑定到当前会话，持久化到后端）
+// 目标资源多选（服务器 + 数据源，绑定到当前会话，持久化到后端）
 const selectedServerIds = computed<string[]>({
     get: () => chat.current?.serverIds ?? [],
     set: (v) => {
-        void chat.bindServers(v)
+        void chat.bindTargets(v, selectedDatasourceIds.value)
     },
 })
+
+const selectedDatasourceIds = computed<string[]>({
+    get: () => chat.current?.datasourceIds ?? [],
+    set: (v) => {
+        void chat.bindTargets(selectedServerIds.value, v)
+    },
+})
+
+// 刷新目标资源列表（服务器 + 数据源）
+const resourcesRefreshing = ref(false)
+async function refreshResources() {
+    if (resourcesRefreshing.value) return
+    resourcesRefreshing.value = true
+    try {
+        await Promise.all([servers.load(), datasources.load()])
+    } catch {
+        // 加载失败静默处理，保持现有列表
+    } finally {
+        resourcesRefreshing.value = false
+    }
+}
 
 const selectedServers = computed(() =>
   selectedServerIds.value
@@ -855,7 +881,14 @@ onBeforeUnmount(() => {
           >
             <Download :size="13" />
           </button>
-          <ServerMultiSelect v-model="selectedServerIds" :servers="servers.servers" />
+          <ServerMultiSelect
+            v-model="selectedServerIds"
+            v-model:datasource-ids="selectedDatasourceIds"
+            :servers="servers.servers"
+            :datasources="datasources.datasources"
+            :refreshing="resourcesRefreshing"
+            @refresh="refreshResources"
+          />
         </div>
       </div>
 

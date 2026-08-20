@@ -20,7 +20,7 @@ import {
     select as sessionSelect,
     removeSession as sessionRemoveSession,
     toggleArchive as sessionToggleArchive,
-    bindServers as sessionBindServers,
+    bindTargets as sessionBindTargets,
     searchSessions as sessionSearchSessions,
     exportSession as sessionExportSession,
     loadMoreSubAgents as sessionLoadMoreSubAgents,
@@ -485,8 +485,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return sessionToggleArchive(id, sessionDeps)
     }
 
-    async function bindServers(serverIds: string[]) {
-        return sessionBindServers(serverIds, sessionDeps)
+    async function bindTargets(serverIds: string[], datasourceIds: string[]) {
+        return sessionBindTargets(serverIds, datasourceIds, sessionDeps)
     }
 
     async function searchSessions(kw: string) {
@@ -789,7 +789,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         confirmTool,
         removeSession,
         toggleArchive,
-        bindServers,
+        bindTargets,
         exportSession,
         loadHistory,
         subAgentMore,

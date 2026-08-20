@@ -1071,6 +1071,9 @@ async function onRejectTool(tool: ToolCallInfo) {
     background: rgba(var(--app-accent-rgb), 0.12);
     color: var(--app-text);
     border: 1px solid rgba(var(--app-accent-rgb), 0.2);
+    /* 用户消息为纯文本，保留输入中的换行并自动折行 */
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
   }
 
   &--agent {

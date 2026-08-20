@@ -818,6 +818,8 @@ pub struct OpsSqlResultVo {
     pub sql_type: String,
     /// 风险等级：safe / low / medium / high / critical（未评估为 None）
     pub risk: Option<String>,
+    /// 风险判定说明 / SQL 解释（一句大白话，供前端执行卡片展示）
+    pub explanation: Option<String>,
     /// 结果集列名（查询类语句）
     pub columns: Vec<String>,
     /// 结果集行数据（与 columns 对齐；写入类语句为空）

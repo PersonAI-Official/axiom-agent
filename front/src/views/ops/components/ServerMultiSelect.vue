@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { Search, Check, X, ChevronDown, Server as ServerIcon, CheckCheck, Layers } from 'lucide-vue-next'
+import { Search, Check, X, ChevronDown, Server as ServerIcon, CheckCheck, Layers, RefreshCw } from 'lucide-vue-next'
 import { serverStatusMeta } from '../meta'
 import type { Server } from '../types'
+import type { Datasource } from '../stores/datasources'
 
 const props = defineProps<{
   modelValue: string[]
+  datasourceIds: string[]
   servers: Server[]
+  datasources: Datasource[]
+  refreshing?: boolean
 }>()
-const emit = defineEmits<{ 'update:modelValue': [string[]] }>()
+const emit = defineEmits<{
+  'update:modelValue': [string[]]
+  'update:datasourceIds': [string[]]
+  refresh: []
+}>()
 
 const open = ref(false)
 const kw = ref('')
@@ -20,17 +28,38 @@ const selectedServers = computed(() =>
       .filter(Boolean) as Server[]
 )
 
+const selectedDatasources = computed(() =>
+  props.datasourceIds
+      .map((id) => props.datasources.find((d) => d.id === id))
+      .filter(Boolean) as Datasource[]
+)
+
+const selectedCount = computed(() => selectedServers.value.length + selectedDatasources.value.length)
+
 const summary = computed(() => {
-    const n = selectedServers.value.length
-    if (n === 0) return '选择目标服务器'
-    if (n === 1) return selectedServers.value[0].name
-    return `${selectedServers.value[0].name} 等 ${n} 台`
+    const total = selectedCount.value
+    if (total === 0) return '选择目标资源'
+    const first = selectedServers.value[0]?.name ?? selectedDatasources.value[0]?.name ?? ''
+    if (total === 1) return first
+    return `${first} 等 ${total} 项`
 })
 
-const filtered = computed(() => {
+const filteredServers = computed(() => {
     const k = kw.value.trim().toLowerCase()
     return props.servers.filter(
         (s) => !k || s.name.toLowerCase().includes(k) || s.ip.includes(k) || s.distro.toLowerCase().includes(k)
+    )
+})
+
+const filteredDatasources = computed(() => {
+    const k = kw.value.trim().toLowerCase()
+    return props.datasources.filter(
+        (d) =>
+            !k ||
+            d.name.toLowerCase().includes(k) ||
+            d.host.toLowerCase().includes(k) ||
+            d.dbType.toLowerCase().includes(k) ||
+            d.database.toLowerCase().includes(k)
     )
 })
 
@@ -41,16 +70,29 @@ function toggle(id: string) {
     emit('update:modelValue', [...set])
 }
 
+function toggleDs(id: string) {
+    const set = new Set(props.datasourceIds)
+    if (set.has(id)) set.delete(id)
+    else set.add(id)
+    emit('update:datasourceIds', [...set])
+}
+
 function remove(id: string) {
     emit('update:modelValue', props.modelValue.filter((x) => x !== id))
 }
 
+function removeDs(id: string) {
+    emit('update:datasourceIds', props.datasourceIds.filter((x) => x !== id))
+}
+
 function selectAll() {
-    emit('update:modelValue', filtered.value.map((s) => s.id))
+    emit('update:modelValue', filteredServers.value.map((s) => s.id))
+    emit('update:datasourceIds', filteredDatasources.value.map((d) => d.id))
 }
 
 function clear() {
     emit('update:modelValue', [])
+    emit('update:datasourceIds', [])
 }
 
 function onDocClick(e: MouseEvent) {
@@ -64,18 +106,25 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   <div ref="rootRef" class="server-multi-select">
     <!-- 触发按钮 -->
     <button class="trigger" :class="{ 'trigger--open': open }" @click="open = !open">
-      <ServerIcon :size="13" :class="selectedServers.length ? 'ops-tone-accent' : 'ops-text-faint'" />
+      <ServerIcon :size="13" :class="selectedCount ? 'ops-tone-accent' : 'ops-text-faint'" />
       <span class="ops-mono trigger-text">{{ summary }}</span>
-      <span v-if="selectedServers.length" class="count-badge">{{ selectedServers.length }}</span>
+      <span v-if="selectedCount" class="count-badge">{{ selectedCount }}</span>
       <ChevronDown :size="13" class="chevron ops-text-faint" :class="{ 'chevron--open': open }" />
     </button>
 
     <!-- 已选芯片 -->
-    <div v-if="selectedServers.length" class="chips">
+    <div v-if="selectedCount" class="chips">
       <span v-for="s in selectedServers" :key="s.id" class="chip">
         <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[s.status].tone}`" />
         <span class="ops-mono chip-name">{{ s.name }}</span>
         <button class="chip-remove" @click="remove(s.id)">
+          <X :size="11" />
+        </button>
+      </span>
+      <span v-for="d in selectedDatasources" :key="d.id" class="chip">
+        <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[d.status].tone}`" />
+        <span class="ops-mono chip-name">{{ d.name }}</span>
+        <button class="chip-remove" @click="removeDs(d.id)">
           <X :size="11" />
         </button>
       </span>
@@ -87,22 +136,32 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
         <div class="dropdown-head">
           <div class="dropdown-head-left">
             <Layers :size="13" class="ops-tone-accent" />
-            <span class="ops-mono-tag ops-text-soft">目标服务器</span>
+            <span class="ops-mono-tag ops-text-soft">目标资源</span>
           </div>
           <div class="dropdown-head-actions">
             <button class="ops-mono-tag action-btn action-btn--info" @click="selectAll">全选</button>
             <span class="ops-text-faint">·</span>
             <button class="ops-mono-tag action-btn" @click="clear">清空</button>
+            <span class="ops-text-faint">·</span>
+            <button
+              class="ops-mono-tag action-btn"
+              :disabled="refreshing"
+              title="刷新目标资源列表"
+              @click="emit('refresh')"
+            >
+              <RefreshCw :size="11" :class="{ 'refresh-spin': refreshing }" /> 刷新
+            </button>
           </div>
         </div>
         <div class="dropdown-search">
           <div class="search-box">
             <Search :size="13" class="search-icon" />
-            <input v-model="kw" class="ops-input search-input" placeholder="搜索主机 / IP / 系统" />
+            <input v-model="kw" class="ops-input search-input" placeholder="搜索名称 / IP / 类型" />
           </div>
         </div>
         <div class="dropdown-list">
-          <label v-for="s in filtered" :key="s.id" class="server-item">
+          <div class="group-label ops-mono-tag ops-text-faint">服务器</div>
+          <label v-for="s in filteredServers" :key="s.id" class="server-item">
             <span class="checkbox" :class="{ 'checkbox--checked': modelValue.includes(s.id) }">
               <Check v-if="modelValue.includes(s.id)" :size="11" class="ops-tone-accent" />
             </span>
@@ -114,10 +173,23 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
             <span class="ops-mono-tag ops-text-faint">{{ s.distro.split(' ')[0] }}</span>
             <input type="checkbox" class="sr-only" :checked="modelValue.includes(s.id)" @change="toggle(s.id)" />
           </label>
-          <div v-if="!filtered.length" class="empty">无匹配服务器</div>
+          <div class="group-label ops-mono-tag ops-text-faint">数据源</div>
+          <label v-for="d in filteredDatasources" :key="d.id" class="server-item">
+            <span class="checkbox" :class="{ 'checkbox--checked': datasourceIds.includes(d.id) }">
+              <Check v-if="datasourceIds.includes(d.id)" :size="11" class="ops-tone-accent" />
+            </span>
+            <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[d.status].tone}`" />
+            <div class="server-info">
+              <div class="ops-mono server-name">{{ d.name }}</div>
+              <div class="ops-mono-tag ops-text-faint">{{ d.host }}:{{ d.port }}</div>
+            </div>
+            <span class="ops-mono-tag ops-text-faint">{{ d.dbType }}</span>
+            <input type="checkbox" class="sr-only" :checked="datasourceIds.includes(d.id)" @change="toggleDs(d.id)" />
+          </label>
+          <div v-if="!filteredServers.length && !filteredDatasources.length" class="empty">无匹配资源</div>
         </div>
         <div class="dropdown-foot">
-          <span class="ops-mono-tag ops-text-muted">已选 {{ selectedServers.length }} 台</span>
+          <span class="ops-mono-tag ops-text-muted">已选 {{ selectedCount }} 项</span>
           <button class="ops-mono-tag action-btn action-btn--accent" @click="open = false">
             <CheckCheck :size="12" /> 确定
           </button>
@@ -260,6 +332,21 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 
   &--info { color: var(--app-info); }
   &--accent { color: var(--app-accent); }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+}
+
+.refresh-spin {
+  animation: refresh-spin 0.8s linear infinite;
+}
+
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .dropdown-search {
@@ -289,6 +376,10 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   max-height: 256px;
   overflow-y: auto;
   padding: 4px 0;
+}
+
+.group-label {
+  padding: 6px 12px 2px;
 }
 
 .server-item {
