@@ -8,8 +8,8 @@ export type EmbeddingVendor = { code: string; desc?: string; embeddingModel?: st
 
 /** 允许告警分析处理 LLM 自动修复的场景说明默认值（与后端 DEFAULT_AUTO_FIX_SCOPE / init.sql 种子保持一致） */
 export const DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE = `以下是可以自动修复的场景：
-磁盘空间不足：自动清理过期日志、临时文件或回收站。
-CPU/内存资源耗尽：自动重启“僵尸”进程，或对异常占用资源的进程进行隔离与限制。
+磁盘空间不足：自动清理过期日志、临时文件、回收站或缓存目录。
+CPU/内存资源耗尽：自动杀掉消耗 CPU/内存最高的进程，重启“僵尸”进程，或对异常占用资源的进程进行隔离与限制。
 服务/进程未响应：自动重启因OOM（内存溢出）或被系统终止的关键服务进程。
 节点故障：配合容器编排平台，自动将故障节点上的业务实例迁移至健康节点。
 异常流量/攻击：自动触发防火墙策略，封锁恶意IP。
