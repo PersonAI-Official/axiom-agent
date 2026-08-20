@@ -574,6 +574,7 @@ impl TauriOpsDatasourceHandler {
                     success: false,
                     sql_type: verdict.sql_type.clone(),
                     risk: Some(verdict.level.clone()),
+                    explanation: Some(verdict.explanation.clone()),
                     columns: Vec::new(),
                     rows: Vec::new(),
                     rows_affected: None,
@@ -923,6 +924,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
                 success: false,
                 sql_type: verdict.sql_type,
                 risk: Some(verdict.level),
+                explanation: Some(verdict.explanation),
                 message: Some("禁止多语句串行执行，请逐条执行".to_string()),
                 error: Some("禁止多语句串行执行，请逐条执行".to_string()),
                 ..Default::default()
@@ -1640,6 +1642,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
                     success: true,
                     sql_type: verdict.sql_type.clone(),
                     risk: Some(verdict.level.clone()),
+                    explanation: Some(verdict.explanation.clone()),
                     duration_ms: Some(duration as u64),
                     message: Some(message.clone()),
                     ..Default::default()
@@ -1734,6 +1737,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
                     success: true,
                     sql_type: verdict.sql_type.clone(),
                     risk: Some(verdict.level.clone()),
+                    explanation: Some(verdict.explanation.clone()),
                     duration_ms: Some(duration as u64),
                     message: Some(message.clone()),
                     ..Default::default()

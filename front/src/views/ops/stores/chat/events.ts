@@ -304,7 +304,7 @@ export function onDbCommandFinished(p: OpsDbCommandFinishedPayload, deps: EventH
  * 新会话不标记 loadedSessions，用户点击进入时由 loadHistory 重放历史事件。
  */
 export function onQuestCreated(
-    p: { questId?: unknown; title?: unknown; questType?: unknown; serverIds?: unknown; createTime?: unknown },
+    p: { questId?: unknown; title?: unknown; questType?: unknown; serverIds?: unknown; datasourceIds?: unknown; createTime?: unknown },
     deps: EventHandlerDeps
 ) {
     const id = typeof p.questId === 'string' && p.questId ? p.questId : ''
@@ -315,6 +315,9 @@ export function onQuestCreated(
         questType: typeof p.questType === 'string' && p.questType ? p.questType : undefined,
         serverIds: Array.isArray(p.serverIds)
             ? p.serverIds.filter((s): s is string => typeof s === 'string')
+            : [],
+        datasourceIds: Array.isArray(p.datasourceIds)
+            ? p.datasourceIds.filter((s): s is string => typeof s === 'string')
             : [],
         archived: false,
         messages: [],

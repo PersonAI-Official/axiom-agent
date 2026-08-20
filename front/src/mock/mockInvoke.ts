@@ -330,6 +330,7 @@ export async function handleMockCommand<T = unknown>(
             id: uid('ops-session'),
             title: (args?.title as string) || '新会话',
             serverIds: (args?.serverIds as string[]) || [],
+            datasourceIds: (args?.datasourceIds as string[]) || [],
         } as unknown as T)
     case 'ops_chat_session_delete':
         return delay(true as unknown as T)
@@ -345,6 +346,7 @@ export async function handleMockCommand<T = unknown>(
             id: args?.id,
             title: '新会话',
             serverIds: (args?.serverIds as string[]) || [],
+            datasourceIds: (args?.datasourceIds as string[]) || [],
         } as unknown as T)
     case 'ops_chat_session_search':
         return delay([] as unknown as T)
