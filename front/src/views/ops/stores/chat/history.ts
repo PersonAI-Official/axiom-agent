@@ -430,6 +430,24 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
         case 'ops_db_command_pending': {
             const messageId = strVal(p.messageId)
             if (!messageId) break
+            dbConfirmIds?.add(messageId)
+            // execSql：确认卡合并到具体工具条目（与 live 路径一致），避免回放时确认卡与执行卡重复
+            const foundSql = findExecSqlHost(messages, strVal(p.sql))
+            if (foundSql) {
+                const dsName = strVal(p.datasourceName)
+                foundSql.tool.command = {
+                    text: strVal(p.sql),
+                    risk: (strVal(p.risk) || 'medium') as RiskLevel,
+                    intent: strVal(p.intent) || '执行 SQL',
+                    explanation: strVal(p.explanation),
+                    serverNames: dsName ? [dsName] : undefined,
+                    messageId,
+                }
+                foundSql.tool.confirmPending = true
+                commandByMsgId.set(messageId, { msg: foundSql.msg, toolCallId: foundSql.tool.id })
+                break
+            }
+            // 无 execSql 工具卡片（SQL 控制台手动执行等）：消息级确认卡（原逻辑）
             let msg = commandByMsgId.get(messageId)?.msg
             if (!msg) {
                 msg = {
@@ -443,7 +461,6 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 messages.push(msg)
             }
             commandByMsgId.set(messageId, { msg })
-            dbConfirmIds?.add(messageId)
             const dsName = strVal(p.datasourceName)
             msg.command = {
                 text: strVal(p.sql),
@@ -458,27 +475,54 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
         }
         case 'ops_db_command_confirmed': {
             const entry = commandByMsgId.get(strVal(p.messageId))
-            if (entry?.msg) entry.msg.confirmed = true
+            if (entry?.toolCallId) {
+                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
+                if (tool) tool.confirmPending = false
+            } else if (entry?.msg) {
+                entry.msg.confirmed = true
+            }
             break
         }
         case 'ops_db_command_cancelled': {
             const entry = commandByMsgId.get(strVal(p.messageId))
-            if (!entry?.msg) break
-            entry.msg.pending = false
-            entry.msg.result = {
-                output: strVal(p.reason) || '已取消，SQL 未执行',
-                status: 'cancelled',
+            if (entry?.toolCallId) {
+                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
+                if (tool) {
+                    tool.confirmPending = false
+                    tool.confirmResult = {
+                        output: strVal(p.reason) || '已取消，SQL 未执行',
+                        status: 'cancelled',
+                    }
+                }
+            } else if (entry?.msg) {
+                entry.msg.pending = false
+                entry.msg.result = {
+                    output: strVal(p.reason) || '已取消，SQL 未执行',
+                    status: 'cancelled',
+                }
             }
             break
         }
         case 'ops_db_command_finished': {
             const entry = commandByMsgId.get(strVal(p.messageId))
-            if (!entry?.msg) break
+            if (!entry) break
             const rawStatus = strVal(p.status)
-            entry.msg.pending = false
-            entry.msg.result = {
-                output: strVal(p.output),
-                status: rawStatus === 'success' ? 'success' : mapExecStatus(rawStatus),
+            const status = rawStatus === 'success' ? ('success' as const) : mapExecStatus(rawStatus)
+            if (entry.toolCallId) {
+                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
+                if (tool) {
+                    tool.confirmPending = false
+                    tool.confirmResult = {
+                        output: strVal(p.output),
+                        status,
+                    }
+                }
+            } else {
+                entry.msg.pending = false
+                entry.msg.result = {
+                    output: strVal(p.output),
+                    status,
+                }
             }
             break
         }
