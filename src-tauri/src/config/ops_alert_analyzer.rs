@@ -1476,7 +1476,8 @@ mod tests {
         assert!(content.contains("## 排查与处理要求"));
         assert!(content.contains("可执行修复性命令"));
         assert!(content.contains("自动修复仅限以下场景范围"));
-        assert!(content.contains("磁盘空间不足：自动清理过期日志、临时文件或回收站。"));
+        assert!(content.contains("磁盘空间不足：自动清理过期日志、临时文件、回收站或缓存目录。"));
+        assert!(content.contains("CPU/内存资源耗尽：自动杀掉消耗 CPU/内存最高的进程"));
         assert!(content.contains("只能查询和操作本告警所属服务器（prod-web-01）"));
         assert!(content.contains("非常危险（critical）的操作会被直接拒绝执行"));
         assert!(content.contains("③ 处理动作与结果"));
