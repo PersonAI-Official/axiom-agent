@@ -18,11 +18,12 @@
 //! `opsAlertFixRejectLevel`（缺省 high）/ `opsAlertAnalyzeRejectLevel`（缺省 medium），
 //! 配置值为允许自动执行的最高等级），
 //! 且仅能操作告警所属服务器（会话 server_ids 白名单，`commands/ops/mod.rs`）；
-//! `false` 时只读排查，变更类操作不执行。失联告警始终只读（目标主机不可达，修复无意义）。
+//! `false` 时只读排查，变更类操作不执行。失联告警与正常告警走同一排查路线
+//! （可能已恢复连通，且失联根因排查依赖恢复后的日志/指标，不再强制只读）。
 //!
 //! 数据源告警（§5.3b）：`ops_alert.server_id` 能匹配 `ops_datasource` 的即数据源告警
 //! （message 前缀「数据源 {name}」），按 datasource_id 分组合并为一个 quest 排查；
-//! 从 `ops_datasource_metric` 取近 30 分钟指标序列注入上下文，「数据源失联」告警整组只读、不取指标；
+//! 从 `ops_datasource_metric` 取近 30 分钟指标序列注入上下文（「数据源失联」告警同路线，不再强制只读）；
 //! 自动修复开关读独立的 `opsDbAutoHandle`（缺省/非 true 视为关闭，数据库修复默认仅分析），
 //! 自动修复范围提示词读 `opsDbAutoFixScope`（空值回退 DEFAULT_DB_AUTO_FIX_SCOPE 场景清单）；
 //! 会话绑定 `datasource_ids` 白名单（server_ids 绑空串），数据源写工具由
@@ -49,8 +50,14 @@ use tokio::sync::{Mutex, Semaphore};
 
 use super::app_state::AppState;
 use super::chat_agent_registry::ChatAgentRegistry;
+use super::handler_context::ops_handlers::shared::{
+    REJECT_LEVEL_DB_FIX_KEY, REJECT_LEVEL_FIX_KEY,
+};
 use super::ops_alert_report::{
     OpsAlertReportEngine, DEFAULT_AUTO_FIX_SCOPE, DEFAULT_DB_AUTO_FIX_SCOPE, TYPE_DB_ALERT,
+};
+use super::ops_command_risk_judge::{
+    LEVEL_CRITICAL, LEVEL_HIGH, LEVEL_LOW, LEVEL_MEDIUM, LEVEL_SAFE,
 };
 use crate::commands::chat::stream_chat::get_config_value;
 use crate::commands::ops::run_ops_agent_quest_full;
@@ -552,27 +559,22 @@ impl OpsAlertAnalyzer {
             .map(|s| s.name.clone())
             .unwrap_or_else(|| server_id.clone());
 
-        // 组内含失联告警 → 整组按只读排查（目标主机不可达，修复无意义），且不查指标序列
-        let has_lost = group.iter().any(|a| a.message.contains(LOST_KEYWORD));
-        let metrics = if has_lost {
-            Vec::new()
-        } else {
-            let end = chrono::Utc::now();
-            let start = end - chrono::Duration::minutes(30);
-            let mut list = self
-                .ops_server_metric_mapper
-                .select_by_server_time_range(
-                    server_id,
-                    &start.format("%Y-%m-%d %H:%M:%S").to_string(),
-                    &end.format("%Y-%m-%d %H:%M:%S").to_string(),
-                )
-                .await
-                .map_err(|e| format!("查询指标序列失败: {e}"))?;
-            if list.len() > METRIC_SERIES_LIMIT {
-                list = list.split_off(list.len() - METRIC_SERIES_LIMIT);
-            }
-            list
-        };
+        // 失联告警与正常告警同路线：照常取近 30 分钟指标序列（失联窗口可能留有缺口，
+        // 恰是推断失联根因的线索；已恢复连通时数据完整）
+        let end = chrono::Utc::now();
+        let start = end - chrono::Duration::minutes(30);
+        let mut metrics = self
+            .ops_server_metric_mapper
+            .select_by_server_time_range(
+                server_id,
+                &start.format("%Y-%m-%d %H:%M:%S").to_string(),
+                &end.format("%Y-%m-%d %H:%M:%S").to_string(),
+            )
+            .await
+            .map_err(|e| format!("查询指标序列失败: {e}"))?;
+        if metrics.len() > METRIC_SERIES_LIMIT {
+            metrics = metrics.split_off(metrics.len() - METRIC_SERIES_LIMIT);
+        }
 
         // opsAlertAutoHandle=false 时仅只读排查（缺省 / 其他值均视为自动处理）；
         // opsAlertAutoFixScope 注入允许自动修复的场景范围（空值回退默认文案）
@@ -585,15 +587,21 @@ impl OpsAlertAnalyzer {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_AUTO_FIX_SCOPE.to_string());
-        // 失联告警整组只读
-        let auto_handle = auto_handle && !has_lost;
 
+        // 执行等级限制提示词与运行时拦截同读 opsAlertFixRejectLevel（缺省 high，非法值回退）；
+        // 未开启自动修复时该条款不输出，传入占位值即可
+        let reject_level = if auto_handle {
+            read_reject_level(&self.system_config_mapper, REJECT_LEVEL_FIX_KEY, LEVEL_HIGH).await
+        } else {
+            LEVEL_HIGH.to_string()
+        };
         let content = build_group_analysis_content(
             group,
             server.as_ref(),
             &metrics,
             auto_handle,
             &auto_fix_scope,
+            &reject_level,
         );
         let title = build_group_title(&server_name, group);
         let quest_id = uuid::Uuid::new_v4().to_string();
@@ -640,7 +648,7 @@ impl OpsAlertAnalyzer {
     }
 
     /// 数据源告警合并排查（§5.3b）：组装数据源排查消息（注入近 30 分钟数据源指标，
-    /// 失联告警整组只读、不取指标）→ 驱动一个运维智能体 quest（会话绑定 datasource_ids
+    /// 失联告警与正常告警同路线）→ 驱动一个运维智能体 quest（会话绑定 datasource_ids
     /// 白名单，server_ids 绑空串）→ 取最后一条文本作为整份结论
     async fn do_analyze_db_group(
         &self,
@@ -652,27 +660,22 @@ impl OpsAlertAnalyzer {
             .ok_or_else(|| "AppHandle 未注入，无法驱动运维智能体".to_string())?;
         let state = app.state::<AppState>();
 
-        // 组内含「数据源失联」告警 → 整组按只读排查（目标库不可达，修复无意义），且不查指标序列
-        let has_lost = group.iter().any(|a| a.message.contains(DB_LOST_KEYWORD));
-        let metrics = if has_lost {
-            Vec::new()
-        } else {
-            let end = chrono::Utc::now();
-            let start = end - chrono::Duration::minutes(30);
-            let mut list = state
-                .ops_datasource_metric_mapper
-                .select_by_datasource_time_range(
-                    &ds.id,
-                    &start.format("%Y-%m-%d %H:%M:%S").to_string(),
-                    &end.format("%Y-%m-%d %H:%M:%S").to_string(),
-                )
-                .await
-                .map_err(|e| format!("查询数据源指标序列失败: {e}"))?;
-            if list.len() > METRIC_SERIES_LIMIT {
-                list = list.split_off(list.len() - METRIC_SERIES_LIMIT);
-            }
-            list
-        };
+        // 失联告警与正常告警同路线：照常取近 30 分钟数据源指标序列（失联窗口缺口
+        // 恰是推断失联根因的线索；已恢复连通时数据完整）
+        let end = chrono::Utc::now();
+        let start = end - chrono::Duration::minutes(30);
+        let mut metrics = state
+            .ops_datasource_metric_mapper
+            .select_by_datasource_time_range(
+                &ds.id,
+                &start.format("%Y-%m-%d %H:%M:%S").to_string(),
+                &end.format("%Y-%m-%d %H:%M:%S").to_string(),
+            )
+            .await
+            .map_err(|e| format!("查询数据源指标序列失败: {e}"))?;
+        if metrics.len() > METRIC_SERIES_LIMIT {
+            metrics = metrics.split_off(metrics.len() - METRIC_SERIES_LIMIT);
+        }
 
         // 自动修复开关读独立的 opsDbAutoHandle（缺省/非 true 视为关闭，数据库修复默认仅分析）；
         // 数据源自动修复范围提示词读 opsDbAutoFixScope（空值回退 DEFAULT_DB_AUTO_FIX_SCOPE 场景清单）
@@ -685,11 +688,23 @@ impl OpsAlertAnalyzer {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_DB_AUTO_FIX_SCOPE.to_string());
-        // 失联告警整组只读
-        let auto_handle = auto_handle && !has_lost;
 
-        let content =
-            build_db_group_analysis_content(group, ds, &metrics, auto_handle, &auto_fix_scope);
+        // 执行等级限制提示词与运行时拦截同读 opsDbFixRejectLevel（缺省 high，非法值回退）；
+        // 未开启自动修复时该条款不输出，传入占位值即可
+        let reject_level = if auto_handle {
+            read_reject_level(&self.system_config_mapper, REJECT_LEVEL_DB_FIX_KEY, LEVEL_HIGH)
+                .await
+        } else {
+            LEVEL_HIGH.to_string()
+        };
+        let content = build_db_group_analysis_content(
+            group,
+            ds,
+            &metrics,
+            auto_handle,
+            &auto_fix_scope,
+            &reject_level,
+        );
         let title = build_db_group_title(ds, group);
         let quest_id = uuid::Uuid::new_v4().to_string();
         // 绑定排查会话 quest id：排查被应用重启中断后「重新触发」据此续跑原会话
@@ -805,10 +820,15 @@ fn build_group_title(server_name: &str, group: &[OpsAlertPo]) -> String {
     build_quest_title(server_name, extract_keyword(&group[0].message))
 }
 
-fn short_time(create_time: Option<&str>) -> &str {
-    let s = create_time.unwrap_or("");
+/// 库内时间均为 UTC（SQLite CURRENT_TIMESTAMP / Utc::now），展示给智能体前转本地时区
+///（实现见共享模块 [`crate::config::time_format::local_time`]）
+use crate::config::time_format::local_time;
+
+/// 指标序列行用「YYYY-MM-DD HH:MM」短格式（已转本地时区）
+fn short_time(create_time: Option<&str>) -> String {
+    let s = local_time(create_time);
     if s.len() > 16 {
-        &s[..16]
+        s[..16].to_string()
     } else {
         s
     }
@@ -869,6 +889,51 @@ fn db_datasource_line(ds: &OpsDatasourcePo) -> String {
     )
 }
 
+/// 读取无人值守流程执行等级限制配置（非法值回退缺省），
+/// 配置值为允许自动执行的最高等级（与 shared::auto_flow_level_reached 同语义）
+async fn read_reject_level(
+    mapper: &Arc<dyn SystemConfigMapper>,
+    key: &str,
+    default: &str,
+) -> String {
+    get_config_value(mapper, key)
+        .await
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| {
+            matches!(
+                v.as_str(),
+                LEVEL_SAFE | LEVEL_LOW | LEVEL_MEDIUM | LEVEL_HIGH | LEVEL_CRITICAL
+            )
+        })
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// 风险等级中文标签（「排查与处理要求」条款文案用）
+fn level_label(level: &str) -> &'static str {
+    match level {
+        LEVEL_SAFE => "无风险",
+        LEVEL_LOW => "低",
+        LEVEL_MEDIUM => "中",
+        LEVEL_HIGH => "高",
+        _ => "非常危险",
+    }
+}
+
+/// 「排查与处理要求」执行等级限制条款：随当前生效阈值动态生成。
+/// 阈值 critical = 不做限制、全部允许自动执行；其余等级 = 超过该等级直接拒绝
+fn reject_level_requirement(reject_level: &str) -> String {
+    if reject_level == LEVEL_CRITICAL {
+        "4. 执行等级限制为非常危险（critical），即不做限制：所有等级（含非常危险）操作均可自动执行\n"
+            .to_string()
+    } else {
+        format!(
+            "4. 风险等级超过{}（{}）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议\n",
+            level_label(reject_level),
+            reject_level
+        )
+    }
+}
+
 /// §5.3b 数据源排查要求文案（只读段）：只读工具白名单 + 三段式输出；
 /// auto_handle=true 时允许在 auto_fix_scope（opsDbAutoFixScope）场景范围内执行修复性操作
 fn db_requirements_section(
@@ -876,6 +941,7 @@ fn db_requirements_section(
     auto_handle: bool,
     auto_fix_scope: &str,
     multi: bool,
+    reject_level: &str,
 ) -> String {
     if auto_handle {
         let coverage = if multi {
@@ -883,13 +949,14 @@ fn db_requirements_section(
         } else {
             "6. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（查询结果摘要）③ 处理动作与结果"
         };
+        let reject_clause = reject_level_requirement(reject_level);
         format!(
             "\n## 排查与处理要求\n\
              1. 先分析告警原因，再在范围内尝试修复（可执行修复性操作）\n\
              2. 自动修复仅限以下场景范围，范围外的问题或故障只需分析原因并给出建议：\n\
              {auto_fix_scope}\n\
              3. 只能查询和操作本告警所属数据源（{ds_name}），其他数据源与服务器对你不可见也不可操作\n\
-             4. 非常危险（critical）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议\n\
+             {reject_clause}\
              5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
              {coverage}\n\
              7. 10 分钟内给出结论\n",
@@ -911,23 +978,15 @@ fn db_requirements_section(
     }
 }
 
-/// §5.3b 数据源「失联」告警排查要求（整组只读、不取指标序列，连通性推断）
-const DB_LOST_REQUIREMENTS: &str =
-    "\n## 排查要求\n\
-     1. 只允许使用只读工具与只读 SQL 排查（execSql 仅 SELECT）\n\
-     2. 先用 execSql 只读查询（如 SELECT 1）验证连通性（预期失败），再结合最近审计与历史指标推断失联原因\n\
-     3. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（查询结果摘要）③ 处理建议\n\
-     4. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
-     5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
-     6. 5 分钟内给出结论\n";
-
-/// 按 §5.3b 模板组装单条数据源告警排查消息；失联告警省略指标序列段，排查要求改连通性推断（始终只读）
+/// 按 §5.3b 模板组装单条数据源告警排查消息；失联告警与正常告警同模板
+/// （含指标序列段与修复范围条款，失联根因排查依赖恢复后的指标与审计，不再强制只读）
 fn build_db_analysis_content(
     alert: &OpsAlertPo,
     ds: &OpsDatasourcePo,
     metrics: &[OpsDatasourceMetricPo],
     auto_handle: bool,
     auto_fix_scope: &str,
+    reject_level: &str,
 ) -> String {
     let mut content = format!(
         "[自动排查] 数据源 {}({}) 触发告警，请排查原因。\n\n\
@@ -940,33 +999,30 @@ fn build_db_analysis_content(
         alert.server_id,
         alert.level,
         alert.message,
-        alert.create_time.as_deref().unwrap_or(""),
+        local_time(alert.create_time.as_deref()),
         db_datasource_line(ds),
     );
 
-    if alert.message.contains(DB_LOST_KEYWORD) {
-        content.push_str(DB_LOST_REQUIREMENTS);
+    content.push_str("\n## 最近 30 分钟指标序列\n");
+    if metrics.is_empty() {
+        content.push_str("（近 30 分钟无采样数据）\n");
     } else {
-        content.push_str("\n## 最近 30 分钟指标序列\n");
-        if metrics.is_empty() {
-            content.push_str("（近 30 分钟无采样数据）\n");
-        } else {
-            for metric in metrics {
-                content.push_str(&format_db_metric_line(metric));
-                content.push('\n');
-            }
+        for metric in metrics {
+            content.push_str(&format_db_metric_line(metric));
+            content.push('\n');
         }
-        content.push_str(&db_requirements_section(
-            &ds.name,
-            auto_handle,
-            auto_fix_scope,
-            false,
-        ));
     }
+    content.push_str(&db_requirements_section(
+        &ds.name,
+        auto_handle,
+        auto_fix_scope,
+        false,
+        reject_level,
+    ));
     content
 }
 
-/// 组装一组（同数据源）多条告警的合并排查消息；单条复用 build_db_analysis_content（含失联专属要求），
+/// 组装一组（同数据源）多条告警的合并排查消息；单条复用 build_db_analysis_content，
 /// 多条列出告警清单 + 指标序列 + 排查要求（整份结论，回写组内每条告警共享）
 fn build_db_group_analysis_content(
     group: &[OpsAlertPo],
@@ -974,9 +1030,17 @@ fn build_db_group_analysis_content(
     metrics: &[OpsDatasourceMetricPo],
     auto_handle: bool,
     auto_fix_scope: &str,
+    reject_level: &str,
 ) -> String {
     if group.len() == 1 {
-        return build_db_analysis_content(&group[0], ds, metrics, auto_handle, auto_fix_scope);
+        return build_db_analysis_content(
+            &group[0],
+            ds,
+            metrics,
+            auto_handle,
+            auto_fix_scope,
+            reject_level,
+        );
     }
 
     let mut content = format!(
@@ -992,17 +1056,11 @@ fn build_db_group_analysis_content(
             i + 1,
             alert.level,
             alert.message,
-            alert.create_time.as_deref().unwrap_or(""),
+            local_time(alert.create_time.as_deref()),
         ));
     }
     content.push('\n');
     content.push_str(&db_datasource_line(ds));
-
-    // 组内含「数据源失联」告警 → 整组只读、不取指标序列（do_analyze_db_group 已保证 metrics 为空）
-    if group.iter().any(|a| a.message.contains(DB_LOST_KEYWORD)) {
-        content.push_str(DB_LOST_REQUIREMENTS);
-        return content;
-    }
 
     content.push_str("\n## 最近 30 分钟指标序列\n");
     if metrics.is_empty() {
@@ -1018,11 +1076,13 @@ fn build_db_group_analysis_content(
         auto_handle,
         auto_fix_scope,
         true,
+        reject_level,
     ));
     content
 }
 
-/// 按 §4.3 模板组装排查消息；失联告警省略指标序列段，排查要求改连通性推断（始终只读）。
+/// 按 §4.3 模板组装排查消息；失联告警与正常告警同模板（含指标序列段与修复范围条款，
+/// 失联根因排查依赖恢复后的日志与指标，不再强制只读）。
 /// auto_handle=true 时要求条款允许在 auto_fix_scope 场景范围内执行修复性命令
 fn build_analysis_content(
     alert: &OpsAlertPo,
@@ -1030,6 +1090,7 @@ fn build_analysis_content(
     metrics: &[OpsServerMetricPo],
     auto_handle: bool,
     auto_fix_scope: &str,
+    reject_level: &str,
 ) -> String {
     let server_name = server
         .map(|s| s.name.as_str())
@@ -1053,52 +1114,41 @@ fn build_analysis_content(
         alert.server_id,
         alert.level,
         alert.message,
-        alert.create_time.as_deref().unwrap_or(""),
+        local_time(alert.create_time.as_deref()),
         host_line,
     );
 
-    if alert.message.contains(LOST_KEYWORD) {
+    content.push_str("\n## 最近 30 分钟指标序列（每 5 分钟一条）\n");
+    if metrics.is_empty() {
+        content.push_str("（近 30 分钟无采样数据）\n");
+    } else {
+        for metric in metrics {
+            content.push_str(&format_metric_line(metric));
+            content.push('\n');
+        }
+    }
+    if auto_handle {
+        let reject_clause = reject_level_requirement(reject_level);
+        content.push_str(&format!(
+            "\n## 排查与处理要求\n\
+             1. 先分析告警原因，再在范围内尝试修复（可执行修复性命令）\n\
+             2. 自动修复仅限以下场景范围，范围外的问题或故障只需分析原因并给出建议：\n\
+             {auto_fix_scope}\n\
+             3. 只能查询和操作本告警所属服务器（{server_name}），其他服务器对你不可见也不可操作\n\
+             {reject_clause}\
+             5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             6. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理动作与结果\n\
+             7. 10 分钟内给出结论\n",
+        ));
+    } else {
         content.push_str(
             "\n## 排查要求\n\
              1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
-             2. 先用 execCommand 只读命令（如 uptime）验证连通性（预期失败），再结合最近审计与历史指标推断失联原因\n\
-             3. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
-             4. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
-             5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
-             6. 5 分钟内给出结论\n",
+             2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
+             3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
+             4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             5. 5 分钟内给出结论\n",
         );
-    } else {
-        content.push_str("\n## 最近 30 分钟指标序列（每 5 分钟一条）\n");
-        if metrics.is_empty() {
-            content.push_str("（近 30 分钟无采样数据）\n");
-        } else {
-            for metric in metrics {
-                content.push_str(&format_metric_line(metric));
-                content.push('\n');
-            }
-        }
-        if auto_handle {
-            content.push_str(&format!(
-                "\n## 排查与处理要求\n\
-                 1. 先分析告警原因，再在范围内尝试修复（可执行修复性命令）\n\
-                 2. 自动修复仅限以下场景范围，范围外的问题或故障只需分析原因并给出建议：\n\
-                 {auto_fix_scope}\n\
-                 3. 只能查询和操作本告警所属服务器（{server_name}），其他服务器对你不可见也不可操作\n\
-                 4. 非常危险（critical）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议\n\
-                 5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
-                 6. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理动作与结果\n\
-                 7. 10 分钟内给出结论\n",
-            ));
-        } else {
-            content.push_str(
-                "\n## 排查要求\n\
-                 1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
-                 2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
-                 3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
-                 4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
-                 5. 5 分钟内给出结论\n",
-            );
-        }
     }
     content
 }
@@ -1111,9 +1161,17 @@ fn build_group_analysis_content(
     metrics: &[OpsServerMetricPo],
     auto_handle: bool,
     auto_fix_scope: &str,
+    reject_level: &str,
 ) -> String {
     if group.len() == 1 {
-        return build_analysis_content(&group[0], server, metrics, auto_handle, auto_fix_scope);
+        return build_analysis_content(
+            &group[0],
+            server,
+            metrics,
+            auto_handle,
+            auto_fix_scope,
+            reject_level,
+        );
     }
 
     let server_id = &group[0].server_id;
@@ -1141,7 +1199,7 @@ fn build_group_analysis_content(
             i + 1,
             alert.level,
             alert.message,
-            alert.create_time.as_deref().unwrap_or(""),
+            local_time(alert.create_time.as_deref()),
         ));
     }
     content.push('\n');
@@ -1158,13 +1216,14 @@ fn build_group_analysis_content(
     }
 
     if auto_handle {
+        let reject_clause = reject_level_requirement(reject_level);
         content.push_str(&format!(
             "\n## 排查与处理要求\n\
              1. 先分析每条告警的原因，再在范围内尝试修复（可执行修复性命令）\n\
              2. 自动修复仅限以下场景范围，范围外的问题或故障只需分析原因并给出建议：\n\
              {auto_fix_scope}\n\
              3. 只能查询和操作本告警所属服务器（{server_name}），其他服务器对你不可见也不可操作\n\
-             4. 非常危险（critical）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议\n\
+             {reject_clause}\
              5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
              6. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果）\n\
              7. 10 分钟内给出结论\n",
@@ -1375,6 +1434,7 @@ mod tests {
             &metrics,
             false,
             DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         // 单条复用 build_analysis_content：不出现告警列表，走单告警模板
         assert!(content.starts_with("[自动排查] 服务器 prod-web-01(srv-1) 触发告警"));
@@ -1397,11 +1457,13 @@ mod tests {
             &metrics,
             false,
             DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         assert!(content.starts_with("[自动排查] 服务器 prod-web-01(srv-1) 触发 2 条告警"));
         assert!(content.contains("## 告警列表"));
-        assert!(content.contains("- 告警 1：级别：critical；内容：CPU 使用率 96% 超过阈值 90%；首次触发：2026-07-29 10:30:00"));
-        assert!(content.contains("- 告警 2：级别：critical；内容：内存使用率 91% 超过阈值 85%；首次触发：2026-07-29 10:30:00"));
+        let expect_time = local_time(Some("2026-07-29 10:30:00"));
+        assert!(content.contains(&format!("- 告警 1：级别：critical；内容：CPU 使用率 96% 超过阈值 90%；首次触发：{expect_time}")));
+        assert!(content.contains(&format!("- 告警 2：级别：critical；内容：内存使用率 91% 超过阈值 85%；首次触发：{expect_time}")));
         assert!(
             content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）")
         );
@@ -1423,6 +1485,7 @@ mod tests {
             &[],
             true,
             DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         assert!(content.contains("## 排查与处理要求"));
         assert!(content.contains("可执行修复性命令"));
@@ -1445,20 +1508,21 @@ mod tests {
             &metrics,
             false,
             DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         assert!(content.starts_with("[自动排查] 服务器 prod-web-01(srv-1) 触发告警"));
         assert!(content.contains("- 级别：critical"));
         assert!(content.contains("- 内容：CPU 使用率 96% 超过阈值 90%"));
-        assert!(content.contains("- 首次触发：2026-07-29 10:30:00"));
+        assert!(content.contains(&format!("- 首次触发：{}", local_time(Some("2026-07-29 10:30:00")))));
         assert!(
             content.contains("- 主机：prod-web-01（10.0.0.1:22，Ubuntu 22.04，标签：web,prod）")
         );
         assert!(content.contains("## 最近 30 分钟指标序列（每 5 分钟一条）"));
         assert!(
-            content.contains("2026-07-29 10:00  cpu=70%  mem=60%  disk=50%  load=0.42, 0.58, 0.71")
+            content.contains(&format!("{}  cpu=70%  mem=60%  disk=50%  load=0.42, 0.58, 0.71", short_time(Some("2026-07-29 10:00:00"))))
         );
         assert!(
-            content.contains("2026-07-29 10:05  cpu=96%  mem=62%  disk=51%  load=0.42, 0.58, 0.71")
+            content.contains(&format!("{}  cpu=96%  mem=62%  disk=51%  load=0.42, 0.58, 0.71", short_time(Some("2026-07-29 10:05:00"))))
         );
         assert!(content.contains("4. 全程自动化处理，无人工参与"));
         assert!(content.contains("5. 5 分钟内给出结论"));
@@ -1472,6 +1536,7 @@ mod tests {
             &[],
             true,
             DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         assert!(content.contains("## 排查与处理要求"));
         assert!(content.contains("可执行修复性命令"));
@@ -1479,24 +1544,56 @@ mod tests {
         assert!(content.contains("磁盘空间不足：自动清理过期日志、临时文件、回收站或缓存目录。"));
         assert!(content.contains("CPU/内存资源耗尽：自动杀掉消耗 CPU/内存最高的进程"));
         assert!(content.contains("只能查询和操作本告警所属服务器（prod-web-01）"));
-        assert!(content.contains("非常危险（critical）的操作会被直接拒绝执行"));
+        // 缺省阈值 high：超过高（仅非常危险）直接拒绝
+        assert!(content.contains("4. 风险等级超过高（high）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议"));
         assert!(content.contains("③ 处理动作与结果"));
         assert!(content.contains("7. 10 分钟内给出结论"));
         assert!(!content.contains("只允许使用只读工具"));
     }
 
     #[test]
-    fn test_build_analysis_content_lost_variant() {
+    fn test_build_analysis_content_reject_level_critical_allows_all() {
+        // 阈值 critical = 不做限制：提示词不再声称非常危险会被拒绝
+        let content = build_analysis_content(
+            &alert_po("磁盘使用率 88% 超过阈值 85%"),
+            Some(&server_po()),
+            &[],
+            true,
+            DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_CRITICAL,
+        );
+        assert!(content.contains(
+            "4. 执行等级限制为非常危险（critical），即不做限制：所有等级（含非常危险）操作均可自动执行"
+        ));
+        assert!(!content.contains("会被直接拒绝执行"));
+    }
+
+    #[test]
+    fn test_build_analysis_content_lost_same_as_normal() {
+        // 失联告警与正常告警同路线：含指标序列段与常规排查要求，不再强制只读连通性推断
         let content = build_analysis_content(
             &alert_po("主机失联，健康检查连续失败 3 次"),
             Some(&server_po()),
             &[],
             false,
             DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
-        assert!(!content.contains("最近 30 分钟指标序列"));
-        assert!(content.contains("验证连通性（预期失败）"));
-        assert!(content.contains("推断失联原因"));
+        assert!(content.contains("## 最近 30 分钟指标序列（每 5 分钟一条）"));
+        assert!(content.contains("## 排查要求"));
+        assert!(!content.contains("验证连通性（预期失败）"));
+
+        // auto_handle=true 时失联告警同样注入自动修复范围提示词
+        let content = build_analysis_content(
+            &alert_po("主机失联，健康检查连续失败 3 次"),
+            Some(&server_po()),
+            &[],
+            true,
+            DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
+        );
+        assert!(content.contains("## 排查与处理要求"));
+        assert!(content.contains("自动修复仅限以下场景范围"));
     }
 
     #[test]
@@ -1507,6 +1604,7 @@ mod tests {
             &[],
             false,
             DEFAULT_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         assert!(content.contains("（近 30 分钟无采样数据）"));
         assert!(content.contains("- 主机：srv-1（服务器记录不存在）"));
@@ -1723,12 +1821,13 @@ mod tests {
             &metrics,
             false,
             DEFAULT_DB_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         assert!(content.starts_with("[自动排查] 数据源 prod-mysql-01(ds-1) 触发告警"));
         assert!(!content.contains("## 告警列表"));
         assert!(content.contains("- 数据源：prod-mysql-01（mysql，10.0.0.20:3306/appdb）"));
         assert!(content.contains("## 最近 30 分钟指标序列"));
-        assert!(content.contains("2026-07-29 10:00  conn=80/100 (80%)  threads_running=12  qps=120.5  slow=3  deadlocks=0  latency=12ms"));
+        assert!(content.contains(&format!("{}  conn=80/100 (80%)  threads_running=12  qps=120.5  slow=3  deadlocks=0  latency=12ms", short_time(Some("2026-07-29 10:00:00")))));
         assert!(content.contains("execSql 仅 SELECT"));
         assert!(content.contains("killSession / setMaxConnections 等）一律不执行"));
         assert!(content.contains("5. 5 分钟内给出结论"));
@@ -1746,6 +1845,7 @@ mod tests {
             &[],
             true,
             DEFAULT_DB_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         assert!(content.starts_with("[自动排查] 数据源 prod-mysql-01(ds-1) 触发 2 条告警"));
         assert!(content.contains("## 告警列表"));
@@ -1753,15 +1853,15 @@ mod tests {
         assert!(content.contains("自动修复仅限以下场景范围"));
         assert!(content.contains("连接数耗尽：自动终止（killSession）"));
         assert!(content.contains("只能查询和操作本告警所属数据源（prod-mysql-01）"));
-        assert!(content.contains("非常危险（critical）的操作会被直接拒绝执行"));
+        assert!(content.contains("4. 风险等级超过高（high）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议"));
         assert!(content.contains("6. 输出一份完整结论，须覆盖上面每一条告警"));
         assert!(content.contains("7. 10 分钟内给出结论"));
         assert!(!content.contains("只允许使用只读工具"));
     }
 
     #[test]
-    fn test_build_db_group_analysis_content_lost() {
-        // 组内含「数据源失联」→ 整组只读、省略指标序列、连通性推断
+    fn test_build_db_group_analysis_content_lost_same_as_normal() {
+        // 「数据源失联」告警与正常告警同路线：含指标序列段与常规排查要求，不再强制只读
         let group = vec![db_alert_po(
             "数据源 prod-mysql-01：数据源失联，健康检查连续失败 3 次",
         )];
@@ -1771,13 +1871,13 @@ mod tests {
             &[],
             false,
             DEFAULT_DB_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
-        assert!(!content.contains("最近 30 分钟指标序列"));
-        assert!(content.contains("验证连通性（预期失败）"));
-        assert!(content.contains("推断失联原因"));
-        assert!(content.contains("变更类操作一律不执行"));
+        assert!(content.contains("## 最近 30 分钟指标序列"));
+        assert!(content.contains("## 排查要求"));
+        assert!(!content.contains("验证连通性（预期失败）"));
 
-        // 多条合并且含失联 → 整组失联专属要求
+        // 多条合并且含失联 → 同样走正常模板（告警列表 + 指标序列 + 排查要求）
         let multi = vec![
             db_alert_po("数据源 prod-mysql-01：数据源失联，健康检查连续失败 3 次"),
             db_alert_po("数据源 prod-mysql-01：连接使用率 95.0% 超过阈值 90%"),
@@ -1788,9 +1888,23 @@ mod tests {
             &[],
             false,
             DEFAULT_DB_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
         );
         assert!(content.contains("## 告警列表"));
-        assert!(!content.contains("最近 30 分钟指标序列"));
-        assert!(content.contains("验证连通性（预期失败）"));
+        assert!(content.contains("## 最近 30 分钟指标序列"));
+        assert!(content.contains("2. 输出一份完整结论，须覆盖上面每一条告警"));
+        assert!(!content.contains("验证连通性（预期失败）"));
+
+        // auto_handle=true 时失联告警同样注入自动修复范围提示词
+        let content = build_db_group_analysis_content(
+            &group,
+            &datasource_po(),
+            &[],
+            true,
+            DEFAULT_DB_AUTO_FIX_SCOPE,
+            LEVEL_HIGH,
+        );
+        assert!(content.contains("## 排查与处理要求"));
+        assert!(content.contains("自动修复仅限以下场景范围"));
     }
 }

@@ -369,7 +369,8 @@ pub async fn build_chat_agent_only(
     // 告警分析处理 quest（quest_type='告警分析处理'）：工具权限写死为全部直接执行，
     // 不读用户 toolPermissions 配置（含被用户配为 DENY/ASK 的工具也全部直接执行）。
     // 唯一例外：本地/远程脚本执行（runCommand/execCommand）危险等级达到告警分析处理
-    // 流程的拒绝阈值（未开启自动修复为高危及以上，开启为非常危险）时，
+    // 流程的拒绝阈值（随自动修复开关分别读 opsAlertFixRejectLevel / opsAlertAnalyzeRejectLevel，
+    // 缺省为开启=仅非常危险拒绝、未开启=高危及以上拒绝）时，
     // 由 ops 执行层 should_reject_in_auto_flow 直接拒绝，不进人工确认流。
     let quest_type = data
         .quest_info_mapper

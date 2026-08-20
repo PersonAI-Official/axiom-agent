@@ -86,6 +86,13 @@ pub const AUDIT_CANCELLED: &str = "cancelled";
 /// AGUI 事件发射器抽象：参数为 (事件名, payload)；4b2 注入 app.emit 闭包
 pub type OpsEventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
+/// 白名单集合转排序后逗号分隔串（用于报错文案，排序保证输出稳定）
+fn sorted_ids(set: &HashSet<String>) -> String {
+    let mut ids: Vec<&str> = set.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    ids.join(", ")
+}
+
 // ─── 后台执行注册表 ──────────────────────────────────────────
 
 /// 单个后台/前台执行的持有状态
@@ -439,8 +446,11 @@ impl OpsSharedDeps {
                 "当前会话未绑定任何服务器，请先在会话右上角绑定目标服务器后再执行操作".to_string(),
             ),
             Some(set) if set.contains(server_id) => Ok(()),
-            Some(_) => Err(format!(
-                "服务器 {server_id} 未绑定到当前会话，仅能操作会话已绑定的服务器"
+            // 报错中列出已绑定的服务器 ID，便于模型在误传名称/旧 ID 时直接用正确 ID 重试
+            Some(set) => Err(format!(
+                "服务器 {server_id} 未绑定到当前会话，仅能操作会话已绑定的服务器\
+                 （serverId 必须传服务器ID而非名称，当前已绑定的服务器ID：{}）",
+                sorted_ids(set)
             )),
         }
     }
@@ -472,8 +482,11 @@ impl OpsSharedDeps {
                 "当前会话未绑定任何数据源，请先在会话右上角绑定目标数据源后再执行操作".to_string(),
             ),
             Some(set) if set.contains(datasource_id) => Ok(()),
-            Some(_) => Err(format!(
-                "数据源 {datasource_id} 未绑定到当前会话，仅能操作会话已绑定的数据源"
+            // 报错中列出已绑定的数据源 ID，便于模型在误传名称/旧 ID 时直接用正确 ID 重试
+            Some(set) => Err(format!(
+                "数据源 {datasource_id} 未绑定到当前会话，仅能操作会话已绑定的数据源\
+                 （datasourceId 必须传数据源ID而非名称，当前已绑定的数据源ID：{}）",
+                sorted_ids(set)
             )),
         }
     }

@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, State};
 
 use crate::commands::chat::AgentUploadFile;
+use crate::config::time_format::local_time_any;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
@@ -206,11 +207,11 @@ pub async fn ops_chat_session_export(
         server_lines.push(format!("- {} ({})", name, sid));
     }
 
-    let create_time = po
-        .create_time
-        .clone()
-        .or_else(|| quest.and_then(|q| q.create_time.clone()))
-        .unwrap_or_default();
+    let create_time = local_time_any(
+        po.create_time
+            .as_deref()
+            .or_else(|| quest.as_ref().and_then(|q| q.create_time.as_deref())),
+    );
     let archived = if po.archived { "已归档" } else { "正常" };
 
     let mut md = String::new();
@@ -221,7 +222,7 @@ pub async fn ops_chat_session_export(
     md.push_str(&format!("| 创建时间 | {} |\n", create_time));
     md.push_str(&format!(
         "| 更新时间 | {} |\n",
-        po.update_time.clone().unwrap_or_default()
+        local_time_any(po.update_time.as_deref())
     ));
     md.push_str(&format!("| 归档状态 | {} |\n\n", archived));
 
@@ -568,7 +569,7 @@ fn render_conversation_markdown(records: &[crab_storage::EventRecordPo]) -> Stri
         let Ok(p) = serde_json::from_str::<serde_json::Value>(json) else {
             continue;
         };
-        let ts = record.create_time.clone().unwrap_or_default();
+        let ts = local_time_any(record.create_time.as_deref());
         match record.event_type.as_str() {
             "RUN_STARTED" => {
                 let question = p

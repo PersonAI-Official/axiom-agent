@@ -97,6 +97,45 @@ export function findScriptCommandHost(
     return undefined
 }
 
+/** 从工具调用参数中提取 SQL 文本（execSql 用 sql；args 可能是对象或 JSON 字符串） */
+export function toolSqlText(tool: ToolCallInfo): string {
+    const a = tool.args
+    if (!a) return ''
+    let obj: unknown = a
+    if (typeof a === 'string') {
+        try {
+            obj = JSON.parse(a)
+        } catch {
+            return ''
+        }
+    }
+    if (!obj || typeof obj !== 'object') return ''
+    const sql = (obj as Record<string, unknown>).sql
+    return typeof sql === 'string' ? sql.trim() : ''
+}
+
+/**
+ * 在消息列表中查找承载 execSql 工具卡片且 SQL 文本匹配的工具条目：
+ * 供 ops_db_command_pending 将确认卡合并到具体工具条目（与执行卡片合并展示，
+ * 避免同一条 SQL 同时出现确认卡与工具卡两张卡片）。找不到时（SQL 控制台手动执行等
+ * 无 execSql 工具卡片的确认流）返回 undefined，由调用方沿用消息级旧逻辑。
+ */
+export function findExecSqlHost(
+    messages: ChatMessage[],
+    sql: string
+): { msg: ChatMessage; tool: ToolCallInfo } | undefined {
+    const pendingSql = (sql ?? '').trim()
+    if (!pendingSql) return undefined
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i]
+        const tool = m.toolCalls?.find(
+            (t) => t.name === 'execSql' && !t.confirmResult && toolSqlText(t) === pendingSql
+        )
+        if (tool) return { msg: m, tool }
+    }
+    return undefined
+}
+
 /** 按路由索引定位确认流挂载的工具条目（ref.toolCallId 缺失时返回 undefined） */
 function toolByRef(msg: ChatMessage | undefined, ref: MsgRef | undefined): ToolCallInfo | undefined {
     if (!msg || !ref?.toolCallId) return undefined
@@ -237,6 +276,29 @@ export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: Even
 export function onDbCommandPending(p: OpsDbCommandPendingPayload, deps: EventHandlerDeps) {
     const session = deps.findSession(deps.activeSessionId) ?? deps.current
     if (!session || !p.messageId) return
+    // execSql：确认卡合并到具体工具条目（与执行卡片合并展示，避免同一 SQL 两张卡片），
+    // 同批多个 SQL 工具并行确认时各自独立，互不影响
+    const found = findExecSqlHost(session.messages, p.sql)
+    if (found) {
+        found.tool.command = {
+            text: p.sql,
+            risk: (p.risk || 'medium') as RiskLevel,
+            intent: p.intent || '执行 SQL',
+            explanation: p.explanation || '',
+            serverNames: p.datasourceName ? [p.datasourceName] : undefined,
+            messageId: p.messageId,
+        }
+        found.tool.confirmPending = true
+        deps.byConfirmId.set(p.messageId, {
+            sessionId: session.id,
+            messageId: found.msg.id,
+            toolCallId: found.tool.id,
+        })
+        deps.dbConfirmIds.add(p.messageId)
+        session.updatedAt = Date.now()
+        return
+    }
+    // 无 execSql 工具卡片（SQL 控制台手动执行等）：消息级确认卡（原逻辑）
     let msg = session.messages.find((m) => m.id === p.messageId)
     if (!msg) {
         msg = {
@@ -266,12 +328,26 @@ export function onDbCommandPending(p: OpsDbCommandPendingPayload, deps: EventHan
 export function onDbCommandConfirmed(p: OpsDbCommandResolvedPayload, deps: EventHandlerDeps) {
     const ref_ = deps.byConfirmId.get(p.messageId)
     const msg = ref_ ? deps.findMessage(ref_) : undefined
+    const tool = toolByRef(msg, ref_)
+    if (tool) {
+        tool.confirmPending = false
+        return
+    }
     if (msg) msg.confirmed = true
 }
 
 export function onDbCommandCancelled(p: OpsDbCommandResolvedPayload, deps: EventHandlerDeps) {
     const ref_ = deps.byConfirmId.get(p.messageId)
     const msg = ref_ ? deps.findMessage(ref_) : undefined
+    const tool = toolByRef(msg, ref_)
+    if (tool) {
+        tool.confirmPending = false
+        tool.confirmResult = {
+            output: p.reason || '已取消，SQL 未执行',
+            status: 'cancelled',
+        }
+        return
+    }
     if (!msg) return
     msg.pending = false
     msg.result = {
@@ -288,6 +364,16 @@ function mapDbExecStatus(status: string): ExecStatus {
 export function onDbCommandFinished(p: OpsDbCommandFinishedPayload, deps: EventHandlerDeps) {
     const ref_ = deps.byConfirmId.get(p.messageId)
     const msg = ref_ ? deps.findMessage(ref_) : undefined
+    const tool = toolByRef(msg, ref_)
+    if (tool) {
+        tool.confirmPending = false
+        tool.confirmResult = {
+            output: p.output || '',
+            duration: p.duration,
+            status: mapDbExecStatus(p.status),
+        }
+        return
+    }
     if (!msg) return
     msg.pending = false
     msg.result = {

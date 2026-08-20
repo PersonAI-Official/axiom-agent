@@ -15,6 +15,7 @@ use super::shared::{
     OpsAuditEntry, OpsSharedDeps, AUDIT_SUCCESS, LEVEL_HIGH, LEVEL_LOW,
 };
 use crate::config::credential_crypto;
+use crate::config::time_format::local_time;
 use super::utils::{
     metric_po_to_vo, normalize_auth_type, now_string, server_po_to_vo, write_back_test_result,
 };
@@ -96,7 +97,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
             .records
             .iter()
             .map(|r| OpsAuditBriefVo {
-                time: r.create_time.clone().unwrap_or_default(),
+                time: local_time(r.create_time.as_deref()),
                 tool: r
                     .command
                     .split(' ')

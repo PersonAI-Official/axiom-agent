@@ -158,8 +158,9 @@ impl OpsReportEngine {
     ) -> crab_storage::Result<OpsReportPo> {
         let period_start = start.format("%Y-%m-%d").to_string();
         let period_end = end.format("%Y-%m-%d").to_string();
-        let from_ts = format!("{} 00:00:00", period_start);
-        let to_ts = format!("{} 23:59:59", period_end);
+        // 周期边界按本地日期解释；库内 create_time 等均为 UTC，比较前须转 UTC
+        let from_ts = local_hms_to_utc(start, 0, 0, 0);
+        let to_ts = local_hms_to_utc(end, 23, 59, 59);
 
         let servers = self.ops_server_mapper.select_all().await?;
         let status_logs = self
@@ -396,6 +397,23 @@ fn is_valid_hhmm(v: &str) -> bool {
     }
 }
 
+/// 本地日期的某时刻 → UTC 时间串。
+/// 报表周期边界按本地日期解释，而库内 create_time 等均为 UTC，比较前须先转换；
+/// 本地时间不存在（夏令时跳变等极端情况）时退化为原样拼接
+fn local_hms_to_utc(date: chrono::NaiveDate, h: u32, m: u32, s: u32) -> String {
+    use chrono::TimeZone;
+    let naive = date.and_hms_opt(h, m, s).unwrap_or_default();
+    chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| {
+            dt.with_timezone(&chrono::Utc)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| naive.format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
 /// 构建报表数据结构
 fn build_report_data(
     servers: &[OpsServerPo],
@@ -415,11 +433,12 @@ fn build_report_data(
     let alert_total = alerts.len() as i64;
     let op_total = audit.total;
 
-    // 告警趋势：按日期分组计数
+    // 告警趋势：按本地日期分组计数（库内 create_time 为 UTC，直接取前 10 位会偏一天）
     let mut alert_trend: HashMap<String, i64> = HashMap::new();
     for a in alerts {
         if let Some(t) = &a.create_time {
-            let day = t.get(..10).unwrap_or(t).to_string();
+            let local = crate::config::time_format::local_time(Some(t));
+            let day = local.get(..10).unwrap_or(&local).to_string();
             *alert_trend.entry(day).or_insert(0) += 1;
         }
     }

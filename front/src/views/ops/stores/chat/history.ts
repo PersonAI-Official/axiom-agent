@@ -1,7 +1,7 @@
 import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
 import type { AguiPayload } from './types'
 import { applySubAgentEvent } from './sub_agent'
-import { captureTokenUsage, findScriptCommandHost } from './events'
+import { captureTokenUsage, findScriptCommandHost, findExecSqlHost } from './events'
 import { formatToolArgs, mapExecStatus, parseAskUserResult, parseExecutorId, detectDetachedRunning, uid } from './types'
 
 /**

@@ -8,6 +8,7 @@ use crab_chatagent::handler::{
 use super::block_on_async;
 use super::shared::OpsSharedDeps;
 use super::utils::metric_po_to_vo;
+use crate::config::time_format::local_time;
 
 // ─── monitor（监控告警；reportAlert 是唯一写操作，仅落库告警） ──
 
@@ -215,9 +216,9 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
                     message: a.message.clone(),
                     analysis: a.analysis.clone(),
                     resolved: a.resolved != 0,
-                    create_time: a.create_time.clone().unwrap_or_default(),
+                    create_time: local_time(a.create_time.as_deref()),
                     resolve_time: if a.resolved != 0 {
-                        a.update_time.clone()
+                        a.update_time.as_deref().map(|t| local_time(Some(t)))
                     } else {
                         None
                     },

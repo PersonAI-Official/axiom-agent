@@ -48,6 +48,7 @@ use crate::config::db_sql_risk_judge::{
     DbSqlRiskJudge, DbSqlVerdict, SQL_TYPE_OTHER, SQL_TYPE_REDIS_COMMAND, SQL_TYPE_SELECT,
 };
 use crate::config::ops_command_risk_judge::LEVEL_SAFE;
+use crate::config::time_format::local_time;
 
 /// 数据源指标列名清单（queryDatasourceMetrics 的 metric 过滤校验用）
 use crab_storage::mapper::ops_datasource_metric::DATASOURCE_METRIC_COLUMNS;
@@ -88,7 +89,7 @@ fn datasource_po_to_vo(po: &OpsDatasourcePo) -> OpsDatasourceVo {
             Some(po.group_id.clone())
         },
         status: po.status.clone(),
-        last_connected_at: po.last_connected_at.clone(),
+        last_connected_at: po.last_connected_at.as_deref().map(|t| local_time(Some(t))),
     }
 }
 
@@ -102,7 +103,7 @@ fn metric_po_to_vo(po: &OpsDatasourceMetricPo, only: Option<&str>) -> OpsDatasou
     let pick_i = |name: &str, v: i64| pick(name, v as f64);
     OpsDatasourceMetricSampleVo {
         datasource_id: po.datasource_id.clone(),
-        timestamp: po.create_time.clone().unwrap_or_default(),
+        timestamp: local_time(po.create_time.as_deref()),
         connected: po.connected != 0,
         latency_ms: if only.is_some() {
             None
@@ -824,7 +825,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
             .records
             .iter()
             .map(|r| OpsSqlRecordBriefVo {
-                time: r.create_time.clone().unwrap_or_default(),
+                time: local_time(r.create_time.as_deref()),
                 database: if r.database.is_empty() {
                     None
                 } else {

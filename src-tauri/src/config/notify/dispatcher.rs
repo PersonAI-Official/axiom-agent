@@ -88,9 +88,9 @@ impl NotifyDispatcher {
             title: "通知渠道测试".to_string(),
             message: format!(
                 "这是一条测试通知，发送时间：{}",
-                chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
             ),
-            triggered_at: chrono::Utc::now()
+            triggered_at: chrono::Local::now()
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string(),
         };

@@ -1082,7 +1082,7 @@ impl OpsScanEngine {
         let level = level.to_string();
         let title = title.to_string();
         let message = message.to_string();
-        let triggered_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let triggered_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         tokio::spawn(async move {
             dispatcher
                 .dispatch_alert(

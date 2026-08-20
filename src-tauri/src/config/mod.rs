@@ -27,6 +27,7 @@ pub mod ops_scan_engine;
 pub mod ops_scan_rules;
 pub mod shell_session_pool;
 pub mod ssh_connection_pool;
+pub mod time_format;
 pub mod weixin_qr_login;
 
 /// 单运维智能体固定 ID（协议字段保留，恒为该值）

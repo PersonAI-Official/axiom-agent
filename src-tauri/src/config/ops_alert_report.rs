@@ -27,7 +27,9 @@ pub const TYPE_DB_ALERT: &str = "db_alert";
 ///
 /// 告警联动排查处理（operator='agent-auto'）创建 quest 时标记该类型；
 /// 该类型 quest 执行时工具权限写死为全部直接执行（不读用户 toolPermissions 配置），
-/// 仅本地/远程脚本执行（runCommand/execCommand）危险等级为非常危险（critical）时直接拒绝。
+/// 仅危险等级超过执行等级限制的操作被直接拒绝（限制值随自动修复开关分别读
+/// `opsAlertFixRejectLevel` / `opsDbFixRejectLevel` 等配置，见
+/// `should_reject_in_auto_flow` / `should_reject_in_db_auto_flow`）。
 pub const QUEST_TYPE_ALERT_ANALYSIS: &str = "告警分析处理";
 
 /// 允许自动修复的场景说明默认值

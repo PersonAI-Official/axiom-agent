@@ -7,6 +7,13 @@ import RemoteSkillDialog from '../components/RemoteSkillDialog.vue'
 import skillApi from '@/api/moudels/skill'
 import type { SkillListItem, SkillDetail } from '@/api/moudels/skill'
 import MarkdownContent from '../components/MarkdownContent.vue'
+import { formatFullTime } from '../meta'
+import { parseMetricTime } from '../stores/servers'
+
+/** 技能时间（后端 UTC 串）→ 本地完整时间 */
+function fmtTime(v?: string): string {
+    return v ? formatFullTime(parseMetricTime(v)) : '—'
+}
 
 // 列表数据
 const skills = ref<SkillListItem[]>([])
@@ -142,7 +149,7 @@ onMounted(() => {
             <div class="detail-text">{{ detail.description || '暂无描述' }}</div>
           </div>
           <div class="detail-block">
-            <div class="detail-label ops-mono">创建 {{ detail.createTime || '—' }} · 更新 {{ detail.updateTime || '—' }}</div>
+            <div class="detail-label ops-mono">创建 {{ fmtTime(detail.createTime) }} · 更新 {{ fmtTime(detail.updateTime) }}</div>
           </div>
           <div v-if="detail.resources?.length" class="detail-block">
             <div class="detail-label">资源文件</div>
@@ -169,8 +176,8 @@ onMounted(() => {
           </div>
           <div class="skill-desc" :title="s.description || ''">{{ s.description || '暂无描述' }}</div>
           <div class="skill-meta ops-mono">
-            <span>创建 {{ s.createTime || '—' }}</span>
-            <span>更新 {{ s.updateTime || '—' }}</span>
+            <span>创建 {{ fmtTime(s.createTime) }}</span>
+            <span>更新 {{ fmtTime(s.updateTime) }}</span>
           </div>
         </div>
         <div class="skill-card-footer">

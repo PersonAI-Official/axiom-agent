@@ -139,7 +139,7 @@ pub fn server_po_to_vo(po: &OpsServerPo, latest: Option<&OpsServerMetricPo>) -> 
 pub fn metric_po_to_vo(po: &OpsServerMetricPo) -> OpsMetricSampleVo {
     OpsMetricSampleVo {
         server_id: po.server_id.clone(),
-        timestamp: po.create_time.clone().unwrap_or_default(),
+        timestamp: crate::config::time_format::local_time(po.create_time.as_deref()),
         cpu_percent: Some(po.cpu),
         memory_percent: Some(po.memory),
         disk_percent: Some(po.disk),
