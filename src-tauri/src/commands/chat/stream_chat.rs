@@ -890,13 +890,14 @@ pub async fn read_tool_permissions(
 
 /// 内部自带确认流的工具名列表：确认由 ops 阈值流统一承担，引擎层不做「每次询问」。
 ///
-/// 覆盖：远程脚本执行（execCommand）、本地脚本执行（runCommand）、远程文件写/删（writeRemoteFile /
-/// deleteRemoteFile）、远程备份恢复（restoreRemoteBackup）及本地文件变更（setFileContent 等，
-/// copyFile 无确认门不在列）。这些工具执行时都会经 ops 确认门
-/// （exec_command / confirmed_remote_mutation / confirmed_local_mutation）
+/// 覆盖：远程脚本执行（execCommand）、本地脚本执行（runCommand）、SQL 执行（execSql）、
+/// 远程文件写/删（writeRemoteFile / deleteRemoteFile）、远程备份恢复（restoreRemoteBackup）
+/// 及本地文件变更（setFileContent 等，copyFile 无确认门不在列）。这些工具执行时都会经 ops 确认门
+/// （exec_command / db_confirm / confirmed_remote_mutation / confirmed_local_mutation）
 /// 按「风险阈值 或 ask」判定是否需要人工确认。
 pub const INTERNAL_CONFIRM_TOOLS: &[&str] = &[
     "execCommand",
+    "execSql",
     "runCommand",
     "writeRemoteFile",
     "deleteRemoteFile",
