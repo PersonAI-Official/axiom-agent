@@ -348,6 +348,7 @@ impl OpsPredictionEngine {
                 "线性回归预测 {} 将在约 {:.1} 天后耗尽",
                 metric, forecast_days
             )),
+            analyze_quest_id: None,
             resolved_at: None,
             create_time: None,
             update_time: None,

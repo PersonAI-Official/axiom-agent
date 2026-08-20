@@ -146,11 +146,14 @@ impl ShortTermMemoryMapper for ShortTermMemoryMapperImpl {
         let conversation_id = conversation_id.to_string();
         self.db
             .query(move |conn| {
+                // 按 rowid（插入顺序）排序：sequence_no 由运行时共享计数器生成，
+                // askUser/权限确认等无状态续跑会重建计数器从 1 重新开始，
+                // 同一 conversation 下 sequence_no 重复导致 ORDER BY sequence_no 时序错乱
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {SELECT_COLUMNS} \
                      FROM short_term_memory \
                      WHERE conversation_id = ? \
-                     ORDER BY sequence_no ASC"
+                     ORDER BY rowid ASC"
                 ))?;
                 let rows = stmt.query_map(rusqlite::params![conversation_id], row_to_po)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -165,11 +168,13 @@ impl ShortTermMemoryMapper for ShortTermMemoryMapperImpl {
         let parent_conversation_id = parent_conversation_id.to_string();
         self.db
             .query(move |conn| {
+                // 按 rowid（插入顺序）排序，原因同 select_by_conversation_id：
+                // sequence_no 跨轮次续跑会重置，不能作为时序依据
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {SELECT_COLUMNS} \
                      FROM short_term_memory \
                      WHERE parent_conversation_id = ? \
-                     ORDER BY sequence_no ASC"
+                     ORDER BY rowid ASC"
                 ))?;
                 let rows =
                     stmt.query_map(rusqlite::params![parent_conversation_id], row_to_po)?;
@@ -341,6 +346,28 @@ mod tests {
         let rows = mapper.select_recent(100).await.unwrap();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["new", "old"]);
+    }
+
+    #[tokio::test]
+    async fn test_select_by_conversation_id_orders_by_insertion_when_sequence_no_collides() {
+        let mapper = test_mapper().await;
+
+        // 模拟 askUser 无状态续跑：新一轮运行的共享计数器从 1 重新计数，
+        // 与历史记录 sequence_no 冲突；读取必须按插入顺序（rowid）返回
+        let mut r1 = sample_po("r1", Some("q1"), "main", 1, "2026-07-20T10:00:00+00:00");
+        let mut r2 = sample_po("r2", Some("q1"), "main", 2, "2026-07-20T10:01:00+00:00");
+        // 续跑产生的新记录，sequence_no 又从 1 开始
+        let mut r3 = sample_po("r3", Some("q1"), "main", 1, "2026-07-20T10:02:00+00:00");
+        for po in [&mut r1, &mut r2, &mut r3] {
+            po.conversation_id = Some("conv-same".to_string());
+        }
+        mapper.insert(&r1).await.unwrap();
+        mapper.insert(&r2).await.unwrap();
+        mapper.insert(&r3).await.unwrap();
+
+        let rows = mapper.select_by_conversation_id("conv-same").await.unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["r1", "r2", "r3"], "sequence_no 冲突时应按插入顺序返回");
     }
 
     #[tokio::test]

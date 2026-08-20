@@ -47,6 +47,10 @@ pub trait OpsAlertMapper: Send + Sync {
         analyze_status: &str,
         analysis: Option<String>,
     ) -> Result<()>;
+    /// 绑定告警的排查会话 quest id（排查被应用重启中断后据此续跑原会话）
+    async fn update_analyze_quest(&self, id: &str, quest_id: &str) -> Result<()>;
+    /// 按排查会话 quest id 反查同组告警（一个合并排查 quest 覆盖同服务器多条告警）
+    async fn select_by_analyze_quest(&self, quest_id: &str) -> Result<Vec<OpsAlertPo>>;
     async fn count_recent_by_message(
         &self,
         server_id: &str,
@@ -72,7 +76,7 @@ impl OpsAlertMapperImpl {
 }
 
 const SELECT_COLUMNS: &str =
-    "id, server_id, level, message, resolved, analyze_status, analysis, \
+    "id, server_id, level, message, resolved, analyze_status, analysis, analyze_quest_id, \
      create_time, update_time, resolved_at";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
@@ -84,9 +88,10 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
         resolved: row.get(4)?,
         analyze_status: row.get(5)?,
         analysis: row.get(6)?,
-        create_time: row.get(7)?,
-        update_time: row.get(8)?,
-        resolved_at: row.get::<_, Option<String>>(9)?,
+        analyze_quest_id: row.get(7)?,
+        create_time: row.get(8)?,
+        update_time: row.get(9)?,
+        resolved_at: row.get::<_, Option<String>>(10)?,
     })
 }
 
@@ -330,6 +335,35 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
             .await
     }
 
+    async fn update_analyze_quest(&self, id: &str, quest_id: &str) -> Result<()> {
+        let id = id.to_string();
+        let quest_id = quest_id.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_alert SET analyze_quest_id = ?, \
+                     update_time = CURRENT_TIMESTAMP WHERE id = ?",
+                    rusqlite::params![quest_id, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn select_by_analyze_quest(&self, quest_id: &str) -> Result<Vec<OpsAlertPo>> {
+        let quest_id = quest_id.to_string();
+        self.db
+            .query(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                     WHERE analyze_quest_id = ? ORDER BY create_time ASC"
+                ))?;
+                let rows = stmt.query_map(rusqlite::params![quest_id], map_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
     async fn count_recent_by_message(
         &self,
         server_id: &str,
@@ -407,6 +441,7 @@ mod tests {
             `resolved` INTEGER NOT NULL DEFAULT 0,
             `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending',
             `analysis` TEXT,
+            `analyze_quest_id` VARCHAR(60),
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `resolved_at` DATETIME
@@ -422,6 +457,7 @@ mod tests {
             resolved: 0,
             analyze_status: "pending".to_string(),
             analysis: None,
+            analyze_quest_id: None,
             create_time: None,
             update_time: None,
             resolved_at: None,

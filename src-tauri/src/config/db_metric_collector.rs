@@ -1109,6 +1109,7 @@ impl OpsDbMetricCollector {
             resolved: 0,
             analyze_status: "pending".to_string(),
             analysis: None,
+            analyze_quest_id: None,
             create_time: None,
             update_time: None,
             resolved_at: None,

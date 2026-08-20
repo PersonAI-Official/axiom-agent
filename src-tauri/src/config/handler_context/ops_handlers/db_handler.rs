@@ -14,7 +14,8 @@
 //!   （DbConfirmManager 推送前端 + `persist_event` 持久化 event_record）→ 执行 + 审计
 //!
 //! 所有方法为 sync 签名，内部经 `super::block_on_async` 桥接 async mapper 与连接池；
-//! 所有带 datasourceId 的方法先 `authorize_datasource_id` 校验会话数据源白名单（§10.6）。
+//! 变更/执行类方法先 `authorize_datasource_id` 校验会话数据源白名单（§10.6）；
+//! listDatasources / getDatasource / testDatasource 等查询类方法不校验。
 //! 凭证解密只在连接池建连瞬间完成，本层不透传凭证明文。
 
 use std::sync::Arc;
@@ -787,21 +788,10 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
         };
         let list = block_on_async(ddeps.ops_datasource_mapper.select_list(&filter))
             .map_err(|e| format!("查询数据源列表失败: {e}"))?;
-        // 白名单会话：仅返回绑定的数据源（仿 listServers）
-        let allowed = self.deps.allowed_datasources();
-        Ok(list
-            .iter()
-            .filter(|po| {
-                allowed
-                    .as_ref()
-                    .map_or(true, |set| set.contains(po.id.as_str()))
-            })
-            .map(datasource_po_to_vo)
-            .collect())
+        Ok(list.iter().map(datasource_po_to_vo).collect())
     }
 
     fn get_datasource(&self, datasource_id: &str) -> Result<Option<OpsDatasourceDetailVo>, String> {
-        self.deps.authorize_datasource_id(datasource_id)?;
         let ddeps = self.ddeps()?;
         let po = match block_on_async(ddeps.ops_datasource_mapper.get_by_id(datasource_id))
             .map_err(|e| format!("查询数据源失败: {e}"))?
@@ -858,7 +848,6 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
     }
 
     fn test_datasource(&self, datasource_id: &str) -> Result<OpsTestConnectionVo, String> {
-        self.deps.authorize_datasource_id(datasource_id)?;
         let ddeps = self.ddeps()?;
         let po = self.datasource_po(&ddeps, datasource_id)?;
         let cfg = to_datasource_config(&po)?;

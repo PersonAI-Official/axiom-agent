@@ -25,19 +25,21 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
 /** 无人值守告警分析处理的执行等级限制选项（配置值为允许自动执行的最高等级，超过才直接拒绝执行）。
  * 服务器/数据库各一套：desc 分别与后端判定口径一致
  * （服务器 shell 命令 = ops_command_risk_judge 五级分级；数据库 SQL/Redis = db_sql_risk_judge 本地规则分级） */
+/** 描述前缀：明确风险等级 > 当前项即直接拒绝执行 */
+const rejectDesc = (label: string, desc: string) => `＞${label}直接拒绝；${desc}`
 const SERVER_REJECT_LEVEL_OPTIONS = [
-    { value: 'critical', label: '非常危险', desc: '不可逆破坏性操作：rm -rf 关键路径、mkfs、dd 写设备、fork 炸弹、关机等' },
-    { value: 'high', label: '高', desc: '重要变更：删除/清理数据、重启或停止服务、修改系统配置、批量操作' },
-    { value: 'medium', label: '中', desc: '有限变更：写应用层文件、重载配置、安装/更新包、创建清理临时文件' },
-    { value: 'low', label: '低', desc: '可回滚的轻微变更：创建普通文件、启动服务、读取并写日志' },
-    { value: 'safe', label: '无风险', desc: '纯只读：查询、诊断、状态采集' },
+    { value: 'critical', label: '非常危险', desc: rejectDesc('非常危险', '不可逆破坏性操作：rm -rf 关键路径、mkfs、dd 写设备、fork 炸弹、关机等') },
+    { value: 'high', label: '高', desc: rejectDesc('高', '重要变更：删除/清理数据、重启或停止服务、修改系统配置、批量操作') },
+    { value: 'medium', label: '中', desc: rejectDesc('中', '有限变更：写应用层文件、重载配置、安装/更新包、创建清理临时文件') },
+    { value: 'low', label: '低', desc: rejectDesc('低', '可回滚的轻微变更：创建普通文件、启动服务、读取并写日志') },
+    { value: 'safe', label: '无风险', desc: rejectDesc('无风险', '纯只读：查询、诊断、状态采集') },
 ]
 const DB_REJECT_LEVEL_OPTIONS = [
-    { value: 'critical', label: '非常危险', desc: '不可恢复操作：DROP/TRUNCATE、INTO OUTFILE/LOAD_FILE、Redis FLUSHALL/SHUTDOWN/EVAL 等' },
-    { value: 'high', label: '高', desc: '重要变更：无 WHERE 的 UPDATE/DELETE（全表）、DDL 结构变更、Redis CLIENT KILL/ACL/集群变更' },
-    { value: 'medium', label: '中', desc: '有限变更：INSERT、带 WHERE 的 UPDATE/DELETE、Redis 写命令（SET/DEL 等）' },
-    { value: 'low', label: '低', desc: '轻微风险只读：无 LIMIT 的 SELECT（可能全表扫描）、Redis KEYS 全键扫描' },
-    { value: 'safe', label: '无风险', desc: '纯只读：含 LIMIT 的 SELECT、SHOW/DESC/EXPLAIN、Redis 只读命令（GET/INFO 等）' },
+    { value: 'critical', label: '非常危险', desc: rejectDesc('非常危险', '不可恢复操作：DROP/TRUNCATE、INTO OUTFILE/LOAD_FILE、Redis FLUSHALL/SHUTDOWN/EVAL 等') },
+    { value: 'high', label: '高', desc: rejectDesc('高', '重要变更：无 WHERE 的 UPDATE/DELETE（全表）、DDL 结构变更、Redis CLIENT KILL/ACL/集群变更') },
+    { value: 'medium', label: '中', desc: rejectDesc('中', '有限变更：INSERT、带 WHERE 的 UPDATE/DELETE、Redis 写命令（SET/DEL 等）') },
+    { value: 'low', label: '低', desc: rejectDesc('低', '轻微风险只读：无 LIMIT 的 SELECT（可能全表扫描）、Redis KEYS 全键扫描') },
+    { value: 'safe', label: '无风险', desc: rejectDesc('无风险', '纯只读：含 LIMIT 的 SELECT、SHOW/DESC/EXPLAIN、Redis 只读命令（GET/INFO 等）') },
 ]
 </script>
 
@@ -250,6 +252,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 </template>
                 <el-select
                     :model-value="props.form.opsAlertFixRejectLevel"
+                    :disabled="!props.form.opsAlertAutoHandle"
                     popper-class="ops-reject-level-popper"
                     style="width: 100%"
                     @update:model-value="(value: string) => updateForm('opsAlertFixRejectLevel', value)"
@@ -282,6 +285,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 </template>
                 <el-select
                     :model-value="props.form.opsAlertAnalyzeRejectLevel"
+                    :disabled="props.form.opsAlertAutoHandle"
                     popper-class="ops-reject-level-popper"
                     style="width: 100%"
                     @update:model-value="(value: string) => updateForm('opsAlertAnalyzeRejectLevel', value)"
@@ -343,6 +347,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 </template>
                 <el-select
                     :model-value="props.form.opsDbFixRejectLevel"
+                    :disabled="!props.form.opsDbAutoHandle"
                     popper-class="ops-reject-level-popper"
                     style="width: 100%"
                     @update:model-value="(value: string) => updateForm('opsDbFixRejectLevel', value)"
@@ -375,6 +380,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 </template>
                 <el-select
                     :model-value="props.form.opsDbAnalyzeRejectLevel"
+                    :disabled="props.form.opsDbAutoHandle"
                     popper-class="ops-reject-level-popper"
                     style="width: 100%"
                     @update:model-value="(value: string) => updateForm('opsDbAnalyzeRejectLevel', value)"

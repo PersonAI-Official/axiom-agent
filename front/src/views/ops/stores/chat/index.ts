@@ -587,18 +587,25 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         )
     }
 
-    /** 提交同批所有已回答的 askUser 提问；提交失败时整批回滚为未回答，供用户重新回答 */
+    /** 提交同批所有已回答且未提交过的 askUser 提问；提交失败时整批回滚为未回答，供用户重新回答 */
     async function submitAskBatch(session: ChatSession, conversationId: string) {
         submittingAskBatch.value++
         try {
+            // 仅收集已回答但尚未提交成功的提问：历史上已提交的答案（submitted=true）不再重复提交，
+            // 否则后端会因"该问题已提交过回答"拒绝整批
             const batch = session.messages
                 .flatMap((m) => (m.toolCalls ?? []).map((t) => t))
                 .filter(
                     (t) =>
                         !!t.askUser &&
                         (t.askUser.conversationId ?? '') === conversationId &&
-                        t.askUser.answered
+                        t.askUser.answered &&
+                        !t.askUser.submitted
                 )
+            if (!batch.length) {
+                session.waitingAskUser = false
+                return
+            }
             const answers = batch.map((t) => ({
                 toolCallId: t.id,
                 answer: t.askUser!.answerText ?? '',
@@ -614,6 +621,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 session.waitingAskUser = true
                 throw e
             }
+            // 提交成功：标记已提交，后续同 conversationId 的新批次不再重复带上这些答案
+            batch.forEach((t) => {
+                t.askUser!.submitted = true
+            })
             session.waitingAskUser = false
             // 本批全部提交成功：后端即将恢复对话，标记正在回复
             session.isResponding = true

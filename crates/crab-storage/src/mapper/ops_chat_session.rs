@@ -16,6 +16,8 @@ pub trait OpsChatSessionMapper: Send + Sync {
     async fn insert(&self, po: &OpsChatSessionPo) -> Result<()>;
     async fn update(&self, po: &OpsChatSessionPo) -> Result<()>;
     async fn set_archived(&self, id: &str, archived: bool) -> Result<()>;
+    /// 仅刷新 update_time（会话有新活动时调用，供列表按最近活动排序/显示）
+    async fn touch_update_time(&self, id: &str) -> Result<()>;
     /// 按关键词搜索会话（标题模糊匹配）
     async fn search(&self, keyword: &str) -> Result<Vec<OpsChatSessionPo>>;
     async fn delete(&self, id: &str) -> Result<()>;
@@ -128,6 +130,19 @@ impl OpsChatSessionMapper for OpsChatSessionMapperImpl {
                 conn.execute(
                     "UPDATE ops_chat_session SET archived = ?, update_time = CURRENT_TIMESTAMP WHERE id = ?",
                     rusqlite::params![archived, id],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn touch_update_time(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_chat_session SET update_time = CURRENT_TIMESTAMP WHERE id = ?",
+                    rusqlite::params![id],
                 )?;
                 Ok(())
             })
@@ -305,6 +320,23 @@ mod tests {
         let disk = mapper.search("磁盘").await.unwrap();
         assert_eq!(disk.len(), 1);
         assert_eq!(disk[0].title, "磁盘清理");
+    }
+
+    #[tokio::test]
+    async fn test_touch_update_time() {
+        let db = test_db().await;
+        let mapper = OpsChatSessionMapperImpl::new(db);
+        mapper
+            .insert(&session_po("q1", "会话一", "srv-1"))
+            .await
+            .unwrap();
+        let before = mapper.get_by_id("q1").await.unwrap().unwrap();
+        mapper.touch_update_time("q1").await.unwrap();
+        let after = mapper.get_by_id("q1").await.unwrap().unwrap();
+        assert!(after.update_time.is_some());
+        // 标题等字段不受影响
+        assert_eq!(after.title, before.title);
+        assert_eq!(after.server_ids, before.server_ids);
     }
 
     #[tokio::test]

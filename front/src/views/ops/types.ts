@@ -99,6 +99,8 @@ export interface AskUserInfo {
   conversationId?: string
   /** 已回答（ASK_USER_ANSWERED 回执或提交成功乐观标记） */
   answered: boolean
+  /** 已提交后端（批提交成功或 ASK_USER_ANSWERED 回执）；后续同 conversationId 新批次不再重复提交 */
+  submitted?: boolean
   /** 用户答案回显文本 */
   answerText?: string
 }

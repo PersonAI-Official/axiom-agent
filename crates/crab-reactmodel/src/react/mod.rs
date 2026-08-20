@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crab_chatmodel::{
     AiAnswer, AiMessage, AgentUploadFile, ChatContextManager, ChatModelError,
@@ -361,6 +361,67 @@ impl ReactFunctionCallText {
         self.ai_model.set_system(runtime_prompt).await;
     }
 
+    /// 从上下文历史恢复此前通过 loadToolCategoryTools 加载的工具分类
+    ///
+    /// 无状态恢复路径（answer_ask_user 续跑 / 新问题重建 ChatAgent）会重建模型
+    /// 与执行器，tmp_function_tools 与 loaded_tool_names 随之丢失，导致模型看
+    /// 不到已加载工具的 schema、只能猜测参数。这里扫描上下文中的
+    /// loadToolCategoryTools 调用记录，把对应分类工具重新安装到
+    /// tmp_function_tools（重复安装由 loaded_tool_names 去重，幂等）。
+    pub async fn restore_loaded_tool_categories(&self) {
+        let cm = self.ai_model.context_manager().await;
+        let category_ids: Vec<String> = {
+            let guard = cm.read().await;
+            let mut seen = HashSet::new();
+            let mut ids = Vec::new();
+            for message in guard.chat_record_list() {
+                let AiMessage::Tools(tools_msg) = message else {
+                    continue;
+                };
+                for call in &tools_msg.tool_calls {
+                    if call.function.name.trim() != LoadToolCategoryToolsTool::FUNCTION_NAME {
+                        continue;
+                    }
+                    let Ok(args) =
+                        serde_json::from_str::<serde_json::Value>(&call.function.arguments)
+                    else {
+                        continue;
+                    };
+                    let Some(category_id) = args.get("categoryId").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let category_id = category_id.trim();
+                    if !category_id.is_empty() && seen.insert(category_id.to_string()) {
+                        ids.push(category_id.to_string());
+                    }
+                }
+            }
+            ids
+        };
+        if category_ids.is_empty() {
+            return;
+        }
+        debug!(
+            "[restore_loaded_tool_categories] 从上下文恢复已加载分类: {:?}",
+            category_ids
+        );
+        for category_id in category_ids {
+            let response = tool_exec::handle_load_tool_category_tools_static(
+                &self.tool_category_map,
+                &self.ai_model,
+                &self.loaded_tool_names,
+                &category_id,
+            )
+            .await;
+            if !response.success {
+                warn!(
+                    "[restore_loaded_tool_categories] 恢复分类失败: categoryId={}, err={}",
+                    category_id, response.result
+                );
+            }
+        }
+    }
+
     /// 请求停止
     ///
     /// 对应 Java: `ReactFunctionCallText.requestStop()`
@@ -530,6 +591,8 @@ impl ReactFunctionCallText {
         self.suspended.store(false, Ordering::Relaxed);
         self.reset_cancel_token();
         self.clear_pending_permission_tool_calls().await;
+        // 重建后的执行器丢失已加载分类工具，先从上下文历史恢复再发起请求
+        self.restore_loaded_tool_categories().await;
 
         let prompt_template = self.prompt.prompt();
         let runtime_prompt = self.build_runtime_system_prompt(prompt_template);
@@ -555,6 +618,8 @@ impl ReactFunctionCallText {
         self.external_stop_requested.store(false, Ordering::Relaxed);
         self.suspended.store(false, Ordering::Relaxed);
         self.reset_cancel_token();
+        // 无状态重建续跑时已加载分类工具丢失，先从上下文历史恢复
+        self.restore_loaded_tool_categories().await;
 
         let mut ai_result = AiResultFunctionCall::default();
 

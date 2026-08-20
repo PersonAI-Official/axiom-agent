@@ -726,6 +726,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             const tool = msg?.toolCalls?.find((t) => t.id === toolCallId)
             if (tool?.askUser) {
                 tool.askUser.answered = true
+                tool.askUser.submitted = true
                 tool.askUser.answerText = answer
             }
             session.waitingAskUser = false

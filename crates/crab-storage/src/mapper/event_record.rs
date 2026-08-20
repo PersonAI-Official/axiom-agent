@@ -274,11 +274,14 @@ impl EventRecordMapper for EventRecordMapperImpl {
         let conversation_id = conversation_id.to_string();
         self.db
             .query(move |conn| {
+                // 按 rowid（插入顺序）排序：sequence_no 由运行时共享计数器生成，
+                // 无状态续跑重建计数器后同一 conversation 下 sequence_no 重复，
+                // 调用方（fetch_sub_agent_ref）依赖尾部为最新事件，按 sequence_no 会拿错
                 let mut stmt = conn.prepare(
                     "SELECT id, event_type, agent_type, conversation_id, agent_phase, \
                      visibility, payload, sequence_no, quest_id, create_time \
                      FROM event_record WHERE conversation_id = ? \
-                     ORDER BY sequence_no ASC",
+                     ORDER BY rowid ASC",
                 )?;
                 let rows = stmt.query_map(rusqlite::params![conversation_id], |row| {
                     Ok(EventRecordPo {
@@ -615,7 +618,23 @@ mod tests {
 
         let rows = mapper.select_by_conversation_id("conv-1").await.unwrap();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, vec!["e1", "e2"], "只应返回 conv-1 的记录且按 sequence_no 升序");
+        assert_eq!(ids, vec!["e1", "e2"], "只应返回 conv-1 的记录且按插入顺序升序");
+    }
+
+    #[tokio::test]
+    async fn test_select_by_conversation_id_orders_by_insertion_when_sequence_no_collides() {
+        let mapper = test_mapper().await;
+
+        // 模拟无状态续跑：新一轮运行的共享计数器从 1 重新计数，sequence_no 与历史冲突；
+        // 调用方（fetch_sub_agent_ref）从尾部取最新事件，必须按插入顺序（rowid）返回
+        mapper.insert(&sample_po("e1", "conv-1", 1)).await.unwrap();
+        mapper.insert(&sample_po("e2", "conv-1", 2)).await.unwrap();
+        // 续跑产生的新事件，sequence_no 又从 1 开始
+        mapper.insert(&sample_po("e3", "conv-1", 1)).await.unwrap();
+
+        let rows = mapper.select_by_conversation_id("conv-1").await.unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["e1", "e2", "e3"], "sequence_no 冲突时应按插入顺序返回");
     }
 
     #[tokio::test]

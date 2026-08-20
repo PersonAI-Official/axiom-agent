@@ -391,6 +391,7 @@ CREATE TABLE IF NOT EXISTS `ops_alert` (
     `resolved` INTEGER NOT NULL DEFAULT 0,
     `analyze_status` VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending/analyzing/done/failed/skipped
     `analysis` TEXT,                           -- 智能体排查结论
+    `analyze_quest_id` VARCHAR(60),            -- 排查会话 quest id（重启中断后续跑原会话）
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `resolved_at` DATETIME                            -- 恢复时间（SLA/MTTR 统计）

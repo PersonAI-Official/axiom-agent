@@ -203,7 +203,7 @@ async fn list_servers_maps_vo_and_filters_tag() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn list_servers_filtered_by_whitelist() {
+async fn list_servers_not_filtered_by_whitelist() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
     server_mapper
@@ -215,7 +215,7 @@ async fn list_servers_filtered_by_whitelist() {
         .await
         .unwrap();
 
-    // agent-report 白名单会话：仅能看到绑定的服务器
+    // 白名单会话（如 agent-report 告警处理）：listServers 不做白名单过滤，返回全部服务器
     deps.set_context(
         Some("q1".to_string()),
         "agent-report",
@@ -223,11 +223,9 @@ async fn list_servers_filtered_by_whitelist() {
         None,
     );
     let handler = TauriOpsServerHandler::new(deps.clone());
-    let list = handler.list_servers(None, None).unwrap();
-    assert_eq!(list.len(), 1);
-    assert_eq!(list[0].id, "srv-1");
+    assert_eq!(handler.list_servers(None, None).unwrap().len(), 2);
 
-    // 空白名单（会话未绑定服务器）：全部不可见
+    // 空白名单（会话未绑定服务器）：同样返回全部
     deps.set_context(
         Some("q1".to_string()),
         "agent-report",
@@ -235,7 +233,7 @@ async fn list_servers_filtered_by_whitelist() {
         None,
     );
     let handler = TauriOpsServerHandler::new(deps.clone());
-    assert!(handler.list_servers(None, None).unwrap().is_empty());
+    assert_eq!(handler.list_servers(None, None).unwrap().len(), 2);
 
     // 无白名单上下文（agent-auto / agent-cron）：不过滤
     deps.set_context(Some("q2".to_string()), "agent-auto", None, None);
@@ -1403,15 +1401,13 @@ async fn server_handler_rejects_unbound_server() {
     );
 
     let handler = TauriOpsServerHandler::new(deps.clone());
-    let err = handler.get_server("srv-2").unwrap_err();
-    assert!(err.contains("未绑定到当前会话"));
+    // getServer / testConnection 不做白名单校验（updateServer / removeServer 仍校验）
+    assert!(handler.get_server("srv-2").unwrap().is_some());
     let err = handler
         .update_server("srv-2", serde_json::json!({"name": "x"}))
         .unwrap_err();
     assert!(err.contains("未绑定到当前会话"));
     let err = handler.remove_server("srv-2").unwrap_err();
-    assert!(err.contains("未绑定到当前会话"));
-    let err = handler.test_connection("srv-2").unwrap_err();
     assert!(err.contains("未绑定到当前会话"));
 
     // 绑定服务器正常放行

@@ -101,15 +101,11 @@ pub async fn ops_report_list(
     Ok(Res::ok(rows.into_iter().map(Into::into).collect()))
 }
 
-/// 查询报表详情（含 data JSON）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_report_get(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<Res<ReportVo>, AppError> {
+/// 组装报告 VO（含 data JSON；告警分析类报告附上来源告警的原始告警内容）
+async fn build_report_vo(state: &AppState, id: &str) -> Result<ReportVo, AppError> {
     let po = state
         .ops_report_mapper
-        .get_by_id(&id)
+        .get_by_id(id)
         .await?
         .ok_or_else(|| AppError::NotFound("报表不存在".into()))?;
 
@@ -158,7 +154,33 @@ pub async fn ops_report_get(
         vo.data = Some(data);
     }
 
-    Ok(Res::ok(vo))
+    Ok(vo)
+}
+
+/// 查询报表详情（含 data JSON）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_report_get(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Res<ReportVo>, AppError> {
+    Ok(Res::ok(build_report_vo(&state, &id).await?))
+}
+
+/// 按告警 ID 反查最新一份告警分析报告（告警详情抽屉「分析处理报告」精确跳转）；
+/// 该告警尚未生成报告（排查未完成/失败）时返回 None，前端回落按日期定位
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_alert_report_by_alert(
+    state: State<'_, AppState>,
+    alert_id: String,
+) -> Result<Res<Option<ReportVo>>, AppError> {
+    let ids = state
+        .ops_alert_report_mapper
+        .select_report_ids_by_alert(&alert_id)
+        .await?;
+    match ids.first() {
+        Some(id) => Ok(Res::ok(Some(build_report_vo(&state, id).await?))),
+        None => Ok(Res::ok(None)),
+    }
 }
 
 /// 手动生成报表（指定类型与日期；日期格式 YYYY-MM-DD）

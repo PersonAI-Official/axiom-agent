@@ -179,6 +179,7 @@ mod tests {
             resolved: 0,
             analyze_status: analyze_status.to_string(),
             analysis: analysis.map(str::to_string),
+            analyze_quest_id: None,
             create_time: Some("2026-08-14 00:10:00".to_string()),
             update_time: None,
             resolved_at: None,

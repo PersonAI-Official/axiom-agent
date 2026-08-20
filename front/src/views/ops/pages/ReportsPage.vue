@@ -47,6 +47,10 @@ function initialType(): ReportType {
 /** 路由携带的日期参数（YYYY-MM-DD），用于定位对应的告警分析报告 */
 const dateParam = computed(() => route.query.date as string | undefined)
 
+/** 已处理过的路由 alertId（消费语义：告警详情「分析处理报告」跳转只精确打开一次，
+ *  之后手动切页签/列表刷新不再被拉回该告警的报告） */
+const handledAlertId = ref<string | null>(null)
+
 const reportType = ref<ReportType>(initialType())
 
 const reportTypeMeta: Record<ReportType, { label: string; desc: string }> = {
@@ -64,6 +68,26 @@ const activeReport = ref<ReportVo | null>(null)
 async function loadList() {
     loading.value = true
     try {
+        // 路由携带 alertId（告警详情抽屉「分析处理报告」跳转）且未处理过：
+        // 精确反查该告警的最新报告并选中（可能跨页签：服务器 alert / 数据源 db_alert）
+        const alertId = route.query.alertId as string | undefined
+        if (alertId && alertId !== handledAlertId.value) {
+            handledAlertId.value = alertId
+            const target = await $api.ops.reportGetByAlert(alertId).catch(() => null)
+            if (target) {
+                if (isAlertType(target.type) && target.type !== reportType.value) {
+                    // 切到对应页签（watch 会触发列表重载；activeReport 在列表中则保持选中）
+                    reportType.value = target.type
+                }
+                reports.value = await $api.ops.reportList(reportType.value, 30)
+                if (!reports.value.some((r) => r.id === target.id)) {
+                    reports.value.unshift(target)
+                }
+                activeReport.value = target
+                return
+            }
+            // 该告警尚未生成报告（排查未完成/失败）：回落下方常规列表逻辑
+        }
         reports.value = await $api.ops.reportList(reportType.value, 30)
         // 自动选中最新一条；存在路由日期参数时优先定位当日报告（告警分析报告按日生成）
         if (reports.value.length && !reports.value.some((r) => r.id === activeReport.value?.id)) {
@@ -218,9 +242,9 @@ onUnmounted(() => {
     unlistenReportGenerated?.()
 })
 watch(reportType, () => loadList())
-// 路由查询参数变化（从告警详情抽屉跳转携带 type/date）时同步切换报表类型并刷新定位
+// 路由查询参数变化（从告警详情抽屉跳转携带 type/date/alertId）时同步切换报表类型并刷新定位
 watch(
-    () => route.query.type,
+    () => [route.query.type, route.query.alertId],
     () => {
         const next = initialType()
         if (next !== reportType.value) {

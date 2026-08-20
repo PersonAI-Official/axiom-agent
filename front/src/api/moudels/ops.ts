@@ -570,6 +570,10 @@ const ops = {
     alertStats(serverId?: string) {
         return invokeCommand<OpsAlertStats>('ops_alert_stats', { serverId })
     },
+    /** 重新触发排查失败的告警（排查被应用重启中断等）：原 quest 重建上下文续跑，无则重建排查 */
+    alertRetryAnalysis(alertId: string) {
+        return invokeCommand<boolean>('ops_alert_retry_analysis', { alertId })
+    },
     /** 首次进入运维模式时初始化/获取内置「运维助手」（幂等） */
     agentEnsure() {
         return invokeCommand<OpsAgentInfo>('ops_agent_ensure')
@@ -709,6 +713,10 @@ const ops = {
     },
     async reportGet(id: string) {
         return invokeCommand<ReportVo>('ops_report_get', { id })
+    },
+    /** 按告警 ID 反查最新一份告警分析报告（告警详情「分析处理报告」精确跳转；未生成返回 null） */
+    async reportGetByAlert(alertId: string) {
+        return invokeCommand<ReportVo | null>('ops_alert_report_by_alert', { alertId })
     },
     async reportGenerate(reportType: string, date: string) {
         return invokeCommand<ReportVo>('ops_report_generate', { reportType, date })

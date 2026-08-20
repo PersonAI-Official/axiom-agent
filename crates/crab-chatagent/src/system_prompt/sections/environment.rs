@@ -45,14 +45,15 @@ impl SystemPromptHandler {
     ///
     /// 运维会话绑定的服务器与 quest 绑定，驱动时注入系统提示词，
     /// 明确告知模型【仅能】对下列已绑定服务器发起任何操作，禁止越权调用未列出服务器；
-    /// 代码层由 `authorize_server_id(s)` 对所有带 serverId 参数的工具强制执行同一白名单。
+    /// 代码层由 `authorize_server_id(s)` 对变更/执行类工具强制执行同一白名单
+    /// （listServers / getServer / testConnection 等资产查询工具不受绑定限制）。
     pub(crate) fn build_bound_servers_section(&self) -> Option<String> {
         let servers = self.bound_servers_prompt.as_deref()?.trim();
         if servers.is_empty() {
             return None;
         }
         Some(format!(
-            "## 目标服务器\n\n用户在当前会话中绑定了以下目标服务器。你【仅能】对以下已绑定服务器发起任何操作：包括但不限于 execCommand、远程文件读/写/删、日志查询、备份恢复等变更类操作，以及 queryMetrics、getServer、testConnection、reportAlert、updateServer、removeServer 等查询/资产类工具——凡带 serverId 参数的工具，目标必须出自下列清单；【严禁】对未在下列中列出的服务器发起任何工具调用，违规调用会被代码层直接拦截报错。未明确指定目标时，默认在以下全部绑定服务器上执行查询与操作，不再追问选择哪台：\n{}",
+            "## 目标服务器\n\n用户在当前会话中绑定了以下目标服务器。你【仅能】对以下已绑定服务器发起任何操作：包括但不限于 execCommand、远程文件读/写/删、日志查询、备份恢复等变更类操作，以及 queryMetrics、reportAlert、updateServer、removeServer 等资产变更/指标类工具——凡涉及具体服务器目标的变更/执行类工具，目标必须出自下列清单；【严禁】对未在下列中列出的服务器发起此类调用，违规调用会被代码层直接拦截报错。listServers/getServer/testConnection 等资产查询不受绑定限制，可查询任意服务器。未明确指定目标时，默认在以下全部绑定服务器上执行查询与操作，不再追问选择哪台：\n{}",
             servers
         ))
     }
@@ -61,14 +62,15 @@ impl SystemPromptHandler {
     ///
     /// 运维会话绑定的数据源与 quest 绑定，驱动时注入系统提示词，
     /// 明确告知模型【仅能】对下列已绑定数据源发起任何操作，禁止越权调用未列出数据源；
-    /// 代码层由 `authorize_datasource_id` 对所有带 datasourceId 参数的工具强制执行同一白名单。
+    /// 代码层由 `authorize_datasource_id` 对变更/执行类工具强制执行同一白名单
+    /// （listDatasources / getDatasource / testDatasource 等资产查询工具不受绑定限制）。
     pub(crate) fn build_bound_datasources_section(&self) -> Option<String> {
         let datasources = self.bound_datasources_prompt.as_deref()?.trim();
         if datasources.is_empty() {
             return None;
         }
         Some(format!(
-            "## 目标数据源\n\n用户在当前会话中绑定了以下目标数据源（数据库）。你【仅能】对以下已绑定数据源发起任何操作：包括但不限于 execSql、killSession、查询指标、查看会话/锁/慢查询等——凡带 datasourceId 参数的工具，目标必须出自下列清单；【严禁】对未在下列中列出的数据源发起任何工具调用，违规调用会被代码层直接拦截报错。未明确指定目标时，默认在以下全部绑定数据源上执行查询与操作，不再追问选择哪一个：\n{}",
+            "## 目标数据源\n\n用户在当前会话中绑定了以下目标数据源（数据库）。你【仅能】对以下已绑定数据源发起任何操作：包括但不限于 execSql、killSession、查询指标、查看会话/锁/慢查询等——凡带 datasourceId 参数的变更/执行类工具，目标必须出自下列清单；【严禁】对未在下列中列出的数据源发起此类调用，违规调用会被代码层直接拦截报错。listDatasources/getDatasource/testDatasource 等资产查询不受绑定限制，可查询任意数据源。未明确指定目标时，默认在以下全部绑定数据源上执行查询与操作，不再追问选择哪一个：\n{}",
             datasources
         ))
     }

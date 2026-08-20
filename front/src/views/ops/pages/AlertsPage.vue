@@ -2,7 +2,8 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { Eye, FileBarChart, Filter, Database, Server } from 'lucide-vue-next'
+import { ElMessage } from 'element-plus'
+import { Eye, FileBarChart, Filter, Database, Server, RotateCcw } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import Drawer from '../components/Drawer.vue'
@@ -117,14 +118,40 @@ function analysisSummary(a: Alert): string {
     return text.length <= 60 ? text : `${text.slice(0, 60)}…`
 }
 
-// 跳转到对应的告警分析处理报告（报表中心 · 告警分析页签，携带告警日期定位当日报告）
+// 跳转到对应的告警分析处理报告（报表中心对应页签，携带 alertId 精确打开该告警的报告）
 function gotoReport() {
     const a = detailAlert.value
     if (!a) return
     const d = new Date(a.ts)
     const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    router.push({ name: 'ops-reports', query: { type: 'alert', date } })
+    router.push({
+        name: 'ops-reports',
+        query: { type: a.kind === 'database' ? 'db_alert' : 'alert', date, alertId: a.id },
+    })
     detailAlert.value = null
+}
+
+// 重新触发排查：排查失败且结论含「可重新触发」补录文案（如排查被应用重启中断）时展示
+const retrying = ref(false)
+
+function canRetry(a: AlertRow): boolean {
+    return a.analyzeStatus === 'failed' && (a.analysis ?? '').includes('可重新触发')
+}
+
+async function retryAnalyze() {
+    const a = detailAlert.value
+    if (!a || retrying.value) return
+    retrying.value = true
+    try {
+        await $api.ops.alertRetryAnalysis(a.id)
+        ElMessage.success('已重新触发排查')
+        detailAlert.value = null
+        await load()
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    } finally {
+        retrying.value = false
+    }
 }
 </script>
 
@@ -335,6 +362,15 @@ function gotoReport() {
           <div class="ops-mono-tag alert-detail-section">智能体排查结论</div>
           <div class="detail-analysis">{{ detailAlert.analysis }}</div>
         </div>
+        <button
+          v-if="canRetry(detailAlert)"
+          class="ops-btn-ghost alert-detail-report-btn"
+          :disabled="retrying"
+          @click="retryAnalyze"
+        >
+          <RotateCcw :size="13" />
+          {{ retrying ? '触发中…' : '重新触发排查' }}
+        </button>
         <button class="ops-btn-primary alert-detail-report-btn" @click="gotoReport">
           <FileBarChart :size="13" />
           分析处理报告

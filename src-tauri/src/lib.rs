@@ -478,6 +478,10 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
         "VARCHAR(2000) NOT NULL DEFAULT ''",
     )?;
 
+    // §4.3 告警排查会话关联：ops_alert 幂等加列 analyze_quest_id
+    // （排查被应用重启中断后，「重新触发」据此续跑原 quest 会话）
+    ensure_column(conn, "ops_alert", "analyze_quest_id", "VARCHAR(60)")?;
+
     // 定时巡检任务目标绑定：schedule_task 幂等加列 target_type（server/database）/ target_ids（逗号分隔，空=全部）
     ensure_column(
         conn,
@@ -1186,6 +1190,7 @@ pub fn run() {
             commands::ops::ops_metric_latest,
             commands::ops::ops_alert_list,
             commands::ops::ops_alert_stats,
+            commands::ops::ops_alert_retry_analysis,
             commands::ops::ops_service_list,
             // 服务器运维模式 (ops: 运维助手 + 对话运维)
             commands::ops::ops_agent_ensure,
@@ -1250,6 +1255,7 @@ pub fn run() {
             // 服务器运维模式 (ops: 报表与运营统计 Sprint 3)
             commands::ops_report::ops_report_list,
             commands::ops_report::ops_report_get,
+            commands::ops_report::ops_alert_report_by_alert,
             commands::ops_report::ops_report_generate,
             commands::ops_report::ops_report_export_excel,
             commands::ops_report::ops_report_export_markdown,

@@ -293,6 +293,22 @@ pub async fn ops_alert_list(
     Ok(Res::ok(alerts))
 }
 
+/// 重新触发排查失败的告警（典型场景：排查被应用重启中断）：
+/// 原排查 quest 仍在且有历史记忆 → 重建上下文续跑（发送「继续」）；
+/// 否则按单条告警重走完整排查流程。异步执行，状态流转经 ops_alert_analyzed 事件回推
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_alert_retry_analysis(
+    state: State<'_, AppState>,
+    alert_id: String,
+) -> Result<Res<bool>, AppError> {
+    state
+        .ops_alert_analyzer
+        .retry_analyze(&alert_id)
+        .await
+        .map_err(AppError::Business)?;
+    Ok(Res::ok(true))
+}
+
 /// 告警统计（未恢复）：总数 + 已排查(done)数，供仪表盘统计卡（避免全量拉取）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_alert_stats(

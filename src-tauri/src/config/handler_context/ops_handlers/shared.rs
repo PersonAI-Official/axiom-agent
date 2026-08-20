@@ -396,10 +396,11 @@ impl OpsSharedDeps {
         self.drive_context.lock().unwrap().operator.clone()
     }
 
-    /// 当前驱动上下文的服务器白名单（listServers / listAlerts / clusterOverview 等
+    /// 当前驱动上下文的服务器白名单（listAlerts / clusterOverview 等
     /// 清单/总览查询据此过滤结果，使智能体只能看到白名单内的服务器）：
     /// - `None`：未启用绑定校验（自动排查 / 定时巡检），不过滤
     /// - `Some(set)`：仅保留集合内服务器（空集 = 全部不可见）
+    /// 注：listServers 不按白名单过滤（服务器资产清单对全部会话可见）。
     pub fn allowed_servers(&self) -> Option<HashSet<String>> {
         self.drive_context
             .lock()
@@ -409,7 +410,8 @@ impl OpsSharedDeps {
     }
 
     /// 当前驱动上下文的数据源白名单（§10.6，供 db_handler 的 `authorize_datasource_id`
-    /// 与数据源清单查询过滤使用），语义同 [`Self::allowed_servers`]
+    /// 与 listAlerts 按来源过滤使用），语义同 [`Self::allowed_servers`]
+    /// 注：listDatasources 不按白名单过滤（数据源清单对全部会话可见）。
     pub fn allowed_datasources(&self) -> Option<HashSet<String>> {
         self.drive_context
             .lock()
@@ -424,10 +426,11 @@ impl OpsSharedDeps {
     /// - 白名单为空集（会话未绑定任何服务器）-> 拒绝，提示先绑定服务器
     /// - 不在白名单内 -> 拒绝，提示仅能操作已绑定服务器
     ///
-    /// 在所有带 serverId 参数的工具执行前调用（execCommand、远程文件读/写/删、日志查询、
-    /// 备份恢复、服务器资产详情/变更/删除/连接测试、指标/告警查询与上报），与命令空值校验同级，
+    /// 在所有带 serverId 参数的变更/执行类工具执行前调用（execCommand、远程文件读/写/删、
+    /// 日志查询、备份恢复、服务器资产变更/删除、指标/告警查询与上报），与命令空值校验同级，
     /// 失败直接返回 Err，不进入风险判定 / 确认流 / 审计。
-    /// listServers / getClusterOverview / listAlerts(无 serverId) 等无具体目标的清单/总览查询不校验。
+    /// listServers / getServer / testConnection / getClusterOverview / listAlerts(无 serverId)
+    /// 等清单/详情/连接测试查询不校验（服务器资产查询不受白名单限制）。
     pub fn authorize_server_id(&self, server_id: &str) -> Result<(), String> {
         let ctx = self.drive_context.lock().unwrap();
         match &ctx.allowed_server_ids {
@@ -456,9 +459,11 @@ impl OpsSharedDeps {
     /// - 白名单为空集（会话未绑定任何数据源）-> 拒绝，提示先绑定数据源
     /// - 不在白名单内 -> 拒绝，提示仅能操作已绑定数据源
     ///
-    /// 在所有带 datasourceId 参数的工具执行前调用（execSql / killSession / setMaxConnections /
-    /// 详情 / 连接测试 / 表结构 / 会话 / 死锁 / 慢 SQL / 指标查询），失败直接返回 Err，
-    /// 不进入风险判定 / 确认流 / 审计。listDatasources 清单查询不校验（按白名单过滤结果）。
+    /// 在带 datasourceId 参数的变更/执行类工具执行前调用（execSql / killSession / setMaxConnections /
+    /// 表结构 / 会话 / 死锁 / 慢 SQL / 指标查询），失败直接返回 Err，
+    /// 不进入风险判定 / 确认流 / 审计。
+    /// listDatasources / getDatasource / testDatasource 等清单/详情/连接测试查询不校验
+    /// （数据源资产查询不受白名单限制）。
     pub fn authorize_datasource_id(&self, datasource_id: &str) -> Result<(), String> {
         let ctx = self.drive_context.lock().unwrap();
         match &ctx.allowed_datasource_ids {

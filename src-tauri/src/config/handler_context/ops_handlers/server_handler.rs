@@ -53,15 +53,8 @@ impl OpsServerHandler for TauriOpsServerHandler {
             latest.iter().map(|m| (m.server_id.as_str(), m)).collect();
 
         let tag = tag.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        // 白名单会话（如 agent-report 告警处理）：仅返回绑定的服务器
-        let allowed = self.deps.allowed_servers();
         Ok(servers
             .iter()
-            .filter(|po| {
-                allowed
-                    .as_ref()
-                    .map_or(true, |set| set.contains(po.id.as_str()))
-            })
             .filter(|po| {
                 tag.as_ref().map_or(true, |t| {
                     po.tags
@@ -75,7 +68,6 @@ impl OpsServerHandler for TauriOpsServerHandler {
     }
 
     fn get_server(&self, server_id: &str) -> Result<Option<OpsServerDetailVo>, String> {
-        self.deps.authorize_server_id(server_id)?;
         let po = match block_on_async(self.deps.ops_server_mapper.get_by_id(server_id))
             .map_err(|e| format!("查询服务器失败: {e}"))?
         {
@@ -305,7 +297,6 @@ impl OpsServerHandler for TauriOpsServerHandler {
     }
 
     fn test_connection(&self, server_id: &str) -> Result<OpsTestConnectionVo, String> {
-        self.deps.authorize_server_id(server_id)?;
         self.deps.server_po(server_id)?;
         // 强制新建连接做测试
         block_on_async(self.deps.ssh_pool.disconnect(server_id));

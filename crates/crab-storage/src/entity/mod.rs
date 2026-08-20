@@ -394,6 +394,8 @@ pub struct OpsAlertPo {
     pub resolved: i64,
     pub analyze_status: String,
     pub analysis: Option<String>,
+    /// 排查会话 quest id（= ops_chat_session.id）：排查被应用重启中断后据此续跑原会话
+    pub analyze_quest_id: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
     /// 恢复时间（SLA / MTTR 统计依赖）

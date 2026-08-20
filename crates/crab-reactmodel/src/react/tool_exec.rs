@@ -622,7 +622,7 @@ async fn execute_internal_tool(
 }
 
 /// 处理加载分类工具 (静态方法)
-async fn handle_load_tool_category_tools_static(
+pub(crate) async fn handle_load_tool_category_tools_static(
     tool_category_map: &HashMap<String, ToolCategory>,
     ai_model: &Arc<dyn ReactModel>,
     loaded_tool_names: &Arc<Mutex<HashSet<String>>>,

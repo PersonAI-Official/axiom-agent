@@ -3,11 +3,14 @@
 //! 阶段 7：审计分页 / 远程备份查询与直连恢复 / 场景模式读写 / 网关状态
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use tauri::Emitter;
 
 use crate::commands::chat::{stream_chat, AgentUploadFile, ChatRequest};
+use crate::config::chat_agent_registry::ChatAgentHolder;
 use crate::config::ops_alert_report::QUEST_TYPE_ALERT_ANALYSIS;
-use crate::config::AppState;
+use crate::config::{AppState, DEFAULT_AGENT_ID};
 use crate::error::AppError;
 
 mod backup_commands;
@@ -232,6 +235,15 @@ async fn drive_ops_chat(
         files,
         quest_id: session_id.to_string(),
     };
+    // 每次驱动对话都刷新会话 update_time：Quest 列表按它排序并显示相对时间，
+    // 否则重启应用后时间退回到创建/改名时刻
+    if let Err(e) = state
+        .ops_chat_session_mapper
+        .touch_update_time(session_id)
+        .await
+    {
+        tracing::warn!(error = %e, "[ops] 刷新会话 update_time 失败");
+    }
     stream_chat::handle_stream_chat(app, state, req).await?;
 
     // handle_stream_chat 返回时 stop_flag 已占位；守护任务轮询其移除（运行结束）后清理上下文
@@ -360,4 +372,179 @@ pub(crate) async fn run_ops_agent_quest_full(
     drive_ops_chat(app, state, &quest_id, operator, &content, None)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// 续跑已有运维 quest（告警排查被应用重启中断后的「重新触发」）：
+/// 从 short_term_memory 重建主会话上下文（销毁-重建，同 chat/resume 引擎），
+/// 注入 ops 工具白名单上下文后发送 `content`（「继续」）驱动智能体续跑。
+/// 与 drive_ops_chat 的差异：agent 构建时注入重建的 ChatContextManager 并保持原
+/// conversation_id——重启后内存上下文已丢失，否则续跑消息将脱离原排查上下文。
+pub(crate) async fn resume_ops_agent_quest(
+    app: tauri::AppHandle,
+    state: &AppState,
+    quest_id: &str,
+    operator: &str,
+    content: &str,
+) -> Result<(), String> {
+    let session = state
+        .ops_chat_session_mapper
+        .get_by_id(quest_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "运维会话不存在".to_string())?;
+    state
+        .quest_info_mapper
+        .get_by_id(quest_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "运维会话对应的 quest 不存在".to_string())?;
+    helpers::ensure_ops_assistant(state)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // 定位主会话（parent_conversation_id 为空）最近一次的 conversation_id
+    // （select_by_quest_id 按时间倒序，首条命中即最新）
+    let recent = state
+        .short_term_memory_mapper
+        .select_by_quest_id(quest_id, 200)
+        .await
+        .map_err(|e| e.to_string())?;
+    let conversation_id = recent
+        .iter()
+        .filter(|r| r.parent_conversation_id.is_none())
+        .find_map(|r| r.conversation_id.clone())
+        .ok_or_else(|| "排查会话无历史记录，无法续跑".to_string())?;
+    let records = state
+        .short_term_memory_mapper
+        .select_by_conversation_id(&conversation_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if records.is_empty() {
+        return Err("排查会话无历史记录，无法续跑".to_string());
+    }
+    let messages = crate::commands::chat::message_convert::convert_to_ai_messages(records);
+    let context_manager = crab_chatmodel::ChatContextManager::from_messages_with_conversation(
+        messages,
+        &conversation_id,
+    );
+
+    // 注入 ops 工具白名单上下文（重启后内存上下文已清空，白名单语义同 drive_ops_chat）：
+    // 脚本/文件工具仅允许操作当前 quest 绑定的服务器/数据源
+    let allowed = if matches!(operator, "agent" | "agent-report" | "agent-auto" | "agent-cron") {
+        Some(
+            session
+                .server_ids
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<std::collections::HashSet<String>>(),
+        )
+    } else {
+        None
+    };
+    let allowed_datasources =
+        if matches!(operator, "agent" | "agent-report" | "agent-auto" | "agent-cron") {
+            Some(
+                session
+                    .datasource_ids
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<std::collections::HashSet<String>>(),
+            )
+        } else {
+            None
+        };
+    state.ops_handlers.set_context(
+        Some(quest_id.to_string()),
+        operator,
+        allowed,
+        allowed_datasources,
+    );
+
+    let run_data = state.extract_run_data();
+    // 并发检查 + stop_flag 占位在同一锁内完成（同 run_chat_in_background，消除竞态空窗）
+    {
+        let mut flags = run_data.chat_stop_flags.lock().await;
+        if flags.contains_key(quest_id) || run_data.chat_agent_registry.is_running(quest_id).await
+        {
+            return Err("智能体正在运行中，请等待完成或停止后再试".to_string());
+        }
+        flags.insert(quest_id.to_string(), Arc::new(AtomicBool::new(false)));
+    }
+
+    let req = ChatRequest {
+        content: content.to_string(),
+        files: None,
+        quest_id: quest_id.to_string(),
+    };
+    let built = stream_chat::build_chat_agent_only(
+        app.clone(),
+        &run_data,
+        &req,
+        Some(context_manager),
+        Some(&conversation_id),
+        None,
+    )
+    .await;
+    let (chat_agent, runtime, conversation_id) = match built {
+        Ok(v) => v,
+        Err(e) => {
+            run_data.chat_stop_flags.lock().await.remove(quest_id);
+            return Err(e);
+        }
+    };
+    run_data
+        .chat_agent_registry
+        .register(
+            quest_id.to_string(),
+            ChatAgentHolder {
+                agent: chat_agent.clone(),
+                agent_id: DEFAULT_AGENT_ID.to_string(),
+                conversation_id: conversation_id.clone(),
+                sub_agent_manager: runtime.sub_agent_manager(),
+            },
+        )
+        .await;
+
+    // 后台运行 + 结束清理（同 run_chat_in_background 尾部语义：
+    // 移除 stop_flag；askUser 暂停保留注册表供恢复，其余注销）
+    {
+        let flags = run_data.chat_stop_flags.clone();
+        let registry = run_data.chat_agent_registry.clone();
+        let qid = quest_id.to_string();
+        let content = content.to_string();
+        tokio::spawn(async move {
+            let _result = runtime
+                .run_agent(&chat_agent, &conversation_id, &content, vec![])
+                .await;
+            flags.lock().await.remove(&qid);
+            if let Some(agent) = registry.get(&qid).await {
+                if !agent.is_awaiting_user_input() {
+                    registry.unregister(&qid).await;
+                }
+            } else {
+                registry.unregister(&qid).await;
+            }
+        });
+    }
+    // 守护任务：quest 运行结束后清理 ops 上下文（同 drive_ops_chat）
+    {
+        let ops_handlers = state.ops_handlers.clone();
+        let registry = run_data.chat_agent_registry.clone();
+        let flags = run_data.chat_stop_flags.clone();
+        let sid = quest_id.to_string();
+        tokio::spawn(async move {
+            for _ in 0..7200 {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let running =
+                    flags.lock().await.contains_key(&sid) || registry.is_running(&sid).await;
+                if !running {
+                    break;
+                }
+            }
+            ops_handlers.clear_context_if(&sid);
+        });
+    }
+    Ok(())
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, computed, watch, nextTick } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onUpdated } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import {
     User,
@@ -124,11 +124,30 @@ function toggleProcess() {
 const hasPinnedCards = computed(() => msgHasPinnedCards(props.message))
 
 /**
- * 过程内容是否 Teleport 进回合折叠框：非折叠头消息且父级提供了 foldId。
+ * 回合折叠框目标（折叠头消息渲染的 #foldId 容器）当前是否存在于文档中。
+ * 目标元素由同回合的兄弟组件（折叠头消息）渲染，Teleport 挂载/启用时目标必须已在文档里，
+ * 否则 Teleport 子节点永远不会被挂载，后续对这些"半生"节点的 patch/卸载会触发
+ * Vue 内部空引用崩溃（Cannot read properties of null (reading 'emitsOptions'/'type')）。
+ * 同一帧内 keyed 列表的中间段新节点是倒序挂载的（子智能体卡片按 ts 插入消息流中部，
+ * 同时占位消息被合并弹出时就会走入该分支），目标可能晚于本消息挂载；
+ * 因此挂载后（及每次更新后）复检目标，目标出现后自动迁移进折叠框，目标消失时回落为原地渲染。
+ */
+const foldTargetReady = ref(!!props.foldId && !!document.getElementById(props.foldId))
+function refreshFoldTarget() {
+    foldTargetReady.value = !!props.foldId && !!document.getElementById(props.foldId)
+}
+// foldId 变化（回合首消息变更导致回合 id 重建）时抢在重渲染前同步复检，避免用过期的目标状态
+watch(() => props.foldId, refreshFoldTarget)
+onMounted(() => void nextTick(refreshFoldTarget))
+onUpdated(refreshFoldTarget)
+
+/**
+ * 过程内容是否 Teleport 进回合折叠框：非折叠头消息、父级提供了 foldId 且折叠框目标已存在。
  * 过程体的渲染、折叠状态由折叠头消息统一管理，视觉上被同一个"执行过程"框包住。
+ * 目标暂不存在时原地渲染（Teleport disabled），等目标出现后再迁移，避免上述挂载时序崩溃。
  */
 const usesFoldTeleport = computed(
-    () => !!props.foldId && !showProcessHeader.value && hasProcess.value
+    () => !!props.foldId && !showProcessHeader.value && hasProcess.value && foldTargetReady.value
 )
 
 /** 过程体可见性：展开时显示；折叠时仅当存在固定卡（本消息，或回合内其他消息经 Teleport 挂载进来）时保持显示 */
@@ -333,8 +352,8 @@ function toggleAskOption(tool: ToolCallInfo, opt: string) {
         if (i >= 0) draft.selected.splice(i, 1)
         else draft.selected.push(opt)
     } else {
-        // 单选：点击即选中填入
-        draft.selected = [opt]
+        // 单选：点击选中，再次点击已选项取消选择
+        draft.selected = draft.selected[0] === opt ? [] : [opt]
     }
 }
 function canSubmitAsk(toolCallId: string): boolean {
@@ -490,7 +509,11 @@ async function onRejectTool(tool: ToolCallInfo) {
              key 随挂载模式变化：模式切换时强制卸载重建 Teleport，而不是在存活实例上
              切换 disabled/to。流式输出期间折叠头会在消息间迁移（目标元素被删除/重建），
              若复用同一 Teleport 实例，Vue 会对已失效的目标做 patch/move，
-             卸载时触发 Cannot read properties of null (reading 'parentNode') -->
+             卸载时触发 Cannot read properties of null (reading 'parentNode')。
+             usesFoldTeleport 另要求 foldTargetReady（目标元素已存在于文档，见其上注释）：
+             目标尚未挂载时先原地渲染，目标出现后重建 Teleport 再迁移进去，
+             避免 Teleport 挂载时找不到目标导致子节点永不挂载（后续 patch/卸载触发
+             Cannot read properties of null (reading 'emitsOptions'/'type')） -->
         <Teleport
           :key="usesFoldTeleport ? `fold-${foldId}` : 'local'"
           :to="`#${foldId}`"
@@ -738,7 +761,10 @@ async function onRejectTool(tool: ToolCallInfo) {
                   :key="`${opt}#${optIdx}`"
                   type="button"
                   class="ask-option"
-                  :class="{ 'ask-option--selected': askDraftOf(tool.id).selected.includes(opt) }"
+                  :class="[
+                    tool.askUser.selectMode === 'multi' ? 'ask-option--multi' : 'ask-option--single',
+                    { 'ask-option--selected': askDraftOf(tool.id).selected.includes(opt) },
+                  ]"
                   @click="toggleAskOption(tool, opt)"
                 >{{ opt }}</button>
               </div>

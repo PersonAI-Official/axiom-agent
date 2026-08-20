@@ -399,6 +399,137 @@ impl OpsAlertAnalyzer {
         // 被中断排查无最终回答，不生成报告
     }
 
+    /// 重新触发排查失败的告警（告警详情抽屉「重新触发」按钮，典型场景：排查被应用重启中断）。
+    /// 原排查 quest 仍在且有短期记忆 → 重建上下文续跑（发送「继续」，见 resume_group_quest）；
+    /// 否则（旧数据无 quest 关联 / 记忆已清空）按单条告警重走完整排查流程（新建 quest）
+    pub async fn retry_analyze(self: &Arc<Self>, alert_id: &str) -> Result<(), String> {
+        let alert = self
+            .ops_alert_mapper
+            .get_by_id(alert_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "告警不存在".to_string())?;
+        if alert.analyze_status != "failed" {
+            return Err("仅排查失败的告警可重新触发".to_string());
+        }
+        let app = self
+            .app_handle()
+            .ok_or_else(|| "AppHandle 未注入，无法驱动运维智能体".to_string())?;
+
+        // 可续跑判定：原 quest 会话存在且有短期记忆（重启后内存上下文丢失，靠记忆重建）
+        let quest_id = alert.analyze_quest_id.clone().filter(|s| !s.is_empty());
+        let resumable = match &quest_id {
+            Some(qid) => {
+                let state = app.state::<AppState>();
+                let session_exists = matches!(
+                    state.ops_chat_session_mapper.get_by_id(qid).await,
+                    Ok(Some(_))
+                );
+                let has_memory = state
+                    .short_term_memory_mapper
+                    .select_by_quest_id(qid, 1)
+                    .await
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false);
+                session_exists && has_memory
+            }
+            None => false,
+        };
+
+        if resumable {
+            let quest_id = quest_id.unwrap();
+            // 同 quest 的组内失败告警一并续跑（合并排查会话的结论整份回写组内每条告警）
+            let mut group = self
+                .ops_alert_mapper
+                .select_by_analyze_quest(&quest_id)
+                .await
+                .unwrap_or_default();
+            group.retain(|a| a.analyze_status == "failed");
+            if group.is_empty() {
+                group.push(alert.clone());
+            }
+            for a in &group {
+                let _ = self
+                    .ops_alert_mapper
+                    .update_analyze(&a.id, "analyzing", None)
+                    .await;
+            }
+            let analyzer = self.clone();
+            tauri::async_runtime::spawn(async move {
+                analyzer.resume_group_quest(group, quest_id).await;
+            });
+        } else {
+            // 无原 quest 可续跑：按单条告警重走合并排查流程（重新构建排查上下文，新 quest）
+            let analyzer = self.clone();
+            tauri::async_runtime::spawn(async move {
+                analyzer.process_group(alert.server_id.clone(), vec![alert]).await;
+            });
+        }
+        Ok(())
+    }
+
+    /// 续跑被中断的排查 quest：在原会话重建上下文并发送「继续」→ 等待运行结束 →
+    /// 取最后一条 agent 文本作为整份结论回写组内每条告警（与 process_group 终态处理一致）
+    async fn resume_group_quest(self: &Arc<Self>, group: Vec<OpsAlertPo>, quest_id: String) {
+        let Some(app) = self.app_handle() else {
+            return;
+        };
+        let state = app.state::<AppState>();
+        let result = match crate::commands::ops::resume_ops_agent_quest(
+            app.clone(),
+            state.inner(),
+            &quest_id,
+            "agent-auto",
+            "继续",
+        )
+        .await
+        {
+            Ok(()) => {
+                // 续跑可能含修复动作，沿用自动处理的较长超时
+                if !self.wait_quest_finished(&quest_id, AUTO_HANDLE_TIMEOUT_SECS).await {
+                    self.stop_quest(&quest_id).await;
+                    Err(format!(
+                        "排查超时（{} 分钟），已终止",
+                        AUTO_HANDLE_TIMEOUT_SECS / 60
+                    ))
+                } else {
+                    match self.event_record_mapper.select_by_quest_id(&quest_id, 500).await {
+                        Ok(events) => extract_last_assistant_text(&events)
+                            .ok_or_else(|| "排查会话未产出文本结论".to_string()),
+                        Err(e) => Err(format!("查询排查会话事件失败: {e}")),
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        };
+        let (status, analysis) = match result {
+            Ok(text) => ("done", Some(text)),
+            Err(e) => ("failed", Some(e)),
+        };
+        let is_datasource = self.classify_datasource(&group[0].server_id).await.is_some();
+        // 整份结论回写组内每条告警（各告警共享）
+        for alert in &group {
+            if let Err(e) = self
+                .ops_alert_mapper
+                .update_analyze(&alert.id, status, analysis.clone())
+                .await
+            {
+                tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 续跑回写排查结论失败");
+                continue;
+            }
+            if let Err(e) = app.emit(
+                "ops_alert_analyzed",
+                serde_json::json!({"alertId": alert.id, "analyzeStatus": status}),
+            ) {
+                tracing::warn!(alert_id = %alert.id, error = %e, "[ops] 排查完成事件推送失败");
+            }
+            // 仅排查成功（done，已回写智能体最终回答）即时触发为该条告警生成报告
+            if status == "done" {
+                self.trigger_report(&alert.id, is_datasource);
+            }
+        }
+    }
+
     /// 合并排查一组（同服务器/同数据源）告警：组装多告警排查消息 → 驱动一个运维智能体 quest →
     /// 取最后一条文本作为整份结论（由 process_group 回写组内每条告警共享）
     async fn do_analyze_group(
@@ -466,6 +597,13 @@ impl OpsAlertAnalyzer {
         );
         let title = build_group_title(&server_name, group);
         let quest_id = uuid::Uuid::new_v4().to_string();
+        // 绑定排查会话 quest id：排查被应用重启中断后「重新触发」据此续跑原会话
+        for alert in group {
+            let _ = self
+                .ops_alert_mapper
+                .update_analyze_quest(&alert.id, &quest_id)
+                .await;
+        }
 
         let app = self
             .app_handle()
@@ -554,6 +692,13 @@ impl OpsAlertAnalyzer {
             build_db_group_analysis_content(group, ds, &metrics, auto_handle, &auto_fix_scope);
         let title = build_db_group_title(ds, group);
         let quest_id = uuid::Uuid::new_v4().to_string();
+        // 绑定排查会话 quest id：排查被应用重启中断后「重新触发」据此续跑原会话
+        for alert in group {
+            let _ = self
+                .ops_alert_mapper
+                .update_analyze_quest(&alert.id, &quest_id)
+                .await;
+        }
 
         // 会话仅绑定数据源白名单（server_ids 空串 → 服务器工具全部不可操作）
         run_ops_agent_quest_full(
@@ -1095,6 +1240,7 @@ mod tests {
             resolved: 0,
             analyze_status: "pending".to_string(),
             analysis: None,
+            analyze_quest_id: None,
             create_time: Some("2026-07-29 10:30:00".to_string()),
             update_time: None,
             resolved_at: None,

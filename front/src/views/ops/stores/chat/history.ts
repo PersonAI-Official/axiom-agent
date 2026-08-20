@@ -243,6 +243,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 const tool = host?.toolCalls?.find((t) => t.id === toolCallId)
                 if (tool?.askUser) {
                     tool.askUser.answered = true
+                    tool.askUser.submitted = true
                     tool.askUser.answerText = strVal(value?.answer)
                 }
                 break

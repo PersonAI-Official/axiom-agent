@@ -1660,4 +1660,90 @@ mod tests {
             "结论如下：\n\n| 分类 | 用途 |\n| --- | --- |\n| 待办 | 新增待办 |"
         );
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restore_loaded_tool_categories_reinstalls_from_context_history() {
+        // 模拟无状态重建：上下文中存在历史 loadToolCategoryTools 调用记录，
+        // 但新执行器的 tmp_function_tools 为空（模型看不到已加载工具的 schema）
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let model = Arc::new(MockReactModel::new());
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(5)
+            .system_prompt("test prompt")
+            .ai_model(model.clone())
+            .tool_categories(vec![recording_category(&["listServers", "addServer"], executed)])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .event_dispatcher(recording_dispatcher(events))
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        {
+            let cm = model.context_manager().await;
+            let mut guard = cm.write().await;
+            guard.add_assistant_tool_call_message(
+                "",
+                vec![crab_chatmodel::ToolCall {
+                    id: "call_load".to_string(),
+                    r#type: "function".to_string(),
+                    function: crab_chatmodel::entity::ToolCallFunction {
+                        name: "loadToolCategoryTools".to_string(),
+                        arguments: r#"{"categoryId":"test"}"#.to_string(),
+                    },
+                }],
+                None,
+            );
+            guard.add_tool_result_message(
+                "call_load",
+                "[loadToolCategoryTools] 已加载分类 test 下工具",
+                Some("loadToolCategoryTools"),
+            );
+        }
+        assert!(
+            model.get_tmp_function_tools().await.is_empty(),
+            "重建后 tmp_function_tools 应为空"
+        );
+
+        engine.restore_loaded_tool_categories().await;
+
+        let names: Vec<String> = model
+            .get_tmp_function_tools()
+            .await
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["listServers".to_string(), "addServer".to_string()],
+            "历史加载的分类工具应被重新安装"
+        );
+
+        // 幂等：再次恢复不产生重复工具
+        engine.restore_loaded_tool_categories().await;
+        assert_eq!(model.get_tmp_function_tools().await.len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restore_loaded_tool_categories_noop_without_history() {
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let model = Arc::new(MockReactModel::new());
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(5)
+            .system_prompt("test prompt")
+            .ai_model(model.clone())
+            .tool_categories(vec![recording_category(&["listServers"], executed)])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .event_dispatcher(recording_dispatcher(events))
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        // 上下文中没有 loadToolCategoryTools 调用记录：恢复应为无操作
+        engine.restore_loaded_tool_categories().await;
+        assert!(model.get_tmp_function_tools().await.is_empty());
+    }
 }
