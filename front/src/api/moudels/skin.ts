@@ -117,8 +117,9 @@ const skin = {
     uninstall(id: string) {
         return invokeCommand<null>('uninstall_skin', { id })
     },
-    exportZip(id: string) {
-        return invokeCommand<number[]>('export_skin', { id })
+    /** 导出皮肤 zip；传入 savePath 时由后端直接写入该路径（返回的字节可忽略） */
+    exportZip(id: string, savePath?: string) {
+        return invokeCommand<number[]>('export_skin', { id, savePath })
     },
     readResource(id: string, path: string) {
         return invokeCommand<number[]>('read_skin_resource', { id, path })

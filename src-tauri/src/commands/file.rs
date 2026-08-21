@@ -96,6 +96,16 @@ pub async fn update_file_content(state: State<'_, AppState>, req: UpdateFileCont
     Ok(Res::ok(FileUploadVo { file_name, file_content: req.content, file_type: extension, file_path: Some(req.file_path) }))
 }
 
+/// 将文本内容写入用户指定路径，返回文件路径
+///
+/// 供前端导出 JSON / Markdown 等使用：前端经 Tauri 原生保存对话框取得路径，
+/// 由后端直接写文件，规避 WebView2 File System Access API 对系统目录的限制。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn save_text_to_path(save_path: String, content: String) -> Result<Res<String>, AppError> {
+    std::fs::write(&save_path, &content).map_err(AppError::Io)?;
+    Ok(Res::ok(save_path))
+}
+
 /// 保存文件到用户选择的位置
 ///
 /// 弹出系统文件保存对话框，让用户选择目标位置，然后将源文件复制过去。

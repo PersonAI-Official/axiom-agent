@@ -1,9 +1,11 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import skinApi from '@/api/moudels/skin'
 import type { MarketSkin, SkinData, SkinInfo } from '@/api/moudels/skin'
 import { invokeRaw } from '@/utils/invoke'
+import { isTauri } from '@/utils/tauri'
 import * as skinEngine from '@/utils/skinEngine'
 
 export const useSkinStore = defineStore('skin', () => {
@@ -68,10 +70,21 @@ export const useSkinStore = defineStore('skin', () => {
     }
 
     async function exportSkin(id: string) {
-        const bytes = await skinApi.exportZip(id)
         const fileName = `${id}.zip`
+        // Tauri 桌面端：原生保存对话框 + 后端写文件，
+        // 规避 WebView2 File System Access API 对系统目录的限制（tauri.localhost 无法写入）
+        if (isTauri) {
+            const savePath = await saveDialog({
+                title: '导出皮肤',
+                defaultPath: fileName,
+                filters: [{ name: '皮肤包', extensions: ['zip'] }]
+            })
+            if (!savePath) return false // 用户取消
+            await skinApi.exportZip(id, savePath)
+            return true
+        }
+        const bytes = await skinApi.exportZip(id)
         if (typeof window.showSaveFilePicker === 'function') {
-            // Tauri WebView2 不处理 <a download> 下载，使用 File System Access API 保存
             try {
                 const handle = await window.showSaveFilePicker({
                     suggestedName: fileName,

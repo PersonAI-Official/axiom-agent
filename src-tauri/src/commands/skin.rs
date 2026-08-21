@@ -322,16 +322,23 @@ pub async fn uninstall_skin(
     Ok(Res::ok(()))
 }
 
-/// 导出皮肤为 zip 字节
+/// 导出皮肤为 zip 字节；传入 savePath 时同时由后端写入该路径
+/// （前端经 Tauri 原生保存对话框取得路径，规避 WebView2 File System Access API
+/// 对系统目录的限制），返回的 zip 字节前端可忽略。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn export_skin(
     state: State<'_, AppState>,
     id: String,
+    save_path: Option<String>,
 ) -> Result<Res<Vec<u8>>, AppError> {
     let manager = state.skin_manager.clone();
     let bytes = tauri::async_runtime::spawn_blocking(move || manager.export(&id))
         .await
         .map_err(|e| AppError::Internal(format!("皮肤导出任务失败: {}", e)))??;
+    if let Some(save_path) = save_path {
+        std::fs::write(&save_path, &bytes)
+            .map_err(|e| AppError::Internal(format!("导出皮肤失败: {e}")))?;
+    }
     Ok(Res::ok(bytes))
 }
 
