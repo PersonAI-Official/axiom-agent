@@ -16,11 +16,14 @@ import {
     Play,
     Plus,
     Zap,
+    Search,
+    Link,
 } from 'lucide-vue-next'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
 import { formatTime } from '../meta'
+import { computed, ref } from 'vue'
 import type { Server, ServerDetail } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
@@ -45,7 +48,29 @@ const emit = defineEmits<{
     'removeQuickAction': [action: QuickAction]
     'reconnect': [server: Server]
     'openChat': []
+    'bindUrl': [target: { id: string; name: string; installType: string; probeUrl?: string }]
 }>()
+
+const serviceKeyword = ref('')
+const containerKeyword = ref('')
+
+const filteredServices = computed(() => {
+    const list = props.detail?.services ?? []
+    const kw = serviceKeyword.value.trim().toLowerCase()
+    if (!kw) return list
+    return list.filter((svc) => svc.name.toLowerCase().includes(kw))
+})
+
+const filteredContainers = computed(() => {
+    const list = props.detail?.containers ?? []
+    const kw = containerKeyword.value.trim().toLowerCase()
+    if (!kw) return list
+    return list.filter(
+        (c) =>
+            c.name.toLowerCase().includes(kw) ||
+            c.runtime.toLowerCase().includes(kw),
+    )
+})
 
 function onChannelChange(val: string[]) {
     emit('update:selectedChannelIds', val)
@@ -141,30 +166,78 @@ async function updateNotifyChannels(channelIds: string[]) {
       <!-- 服务 -->
       <div v-if="detail" class="ops-card detail-card">
         <div class="ops-mono-tag detail-section-label">服务状态</div>
-        <div class="service-stack">
-          <div v-for="svc in detail.services" :key="svc.name" class="service-row">
-            <span class="ops-mono service-name">{{ svc.name }}</span>
+        <el-input
+          v-model="serviceKeyword"
+          size="small"
+          clearable
+          placeholder="检索服务名称"
+          class="detail-search"
+        >
+          <template #prefix>
+            <Search :size="13" />
+          </template>
+        </el-input>
+        <div class="service-stack service-list">
+          <div v-for="svc in filteredServices" :key="svc.id" class="service-row">
+            <span class="ops-mono service-name">
+              {{ svc.name }}
+              <el-tooltip v-if="svc.probeUrl" :content="svc.probeUrl" placement="top">
+                <Link :size="11" class="probe-link-icon" />
+              </el-tooltip>
+            </span>
             <div class="service-right">
               <span class="ops-mono service-uptime">{{ svc.uptime }}</span>
+              <button
+                class="icon-btn bind-url-btn"
+                :title="svc.probeUrl ? '修改探测 URL' : '绑定探测 URL'"
+                @click="emit('bindUrl', { id: svc.id, name: svc.name, installType: 'direct', probeUrl: svc.probeUrl })"
+              >
+                <Link :size="12" />
+              </button>
               <span class="ops-dot" :class="svc.status === 'running' ? 'ops-dot--ok ops-animate-breathe' : 'ops-dot--danger'" />
             </div>
           </div>
           <div v-if="!detail.services.length" class="ops-mono-tag ops-text-faint">暂无采集数据（等待下一轮采集）</div>
+          <div v-else-if="!filteredServices.length" class="ops-mono-tag ops-text-faint">无匹配的服务</div>
         </div>
       </div>
 
       <!-- 容器 -->
       <div v-if="detail && detail.containers.length" class="ops-card detail-card">
         <div class="ops-mono-tag detail-section-label">容器</div>
-        <div class="service-stack">
-          <div v-for="c in detail.containers" :key="c.runtime + ':' + c.name" class="service-row">
-            <span class="ops-mono service-name">{{ c.name }}</span>
+        <el-input
+          v-model="containerKeyword"
+          size="small"
+          clearable
+          placeholder="检索容器名称 / 运行时"
+          class="detail-search"
+        >
+          <template #prefix>
+            <Search :size="13" />
+          </template>
+        </el-input>
+        <div class="service-stack service-list">
+          <div v-for="c in filteredContainers" :key="c.id" class="service-row">
+            <span class="ops-mono service-name">
+              {{ c.name }}
+              <el-tooltip v-if="c.probeUrl" :content="c.probeUrl" placement="top">
+                <Link :size="11" class="probe-link-icon" />
+              </el-tooltip>
+            </span>
             <div class="service-right">
               <span class="ops-mono-tag ops-text-faint">{{ c.runtime }}</span>
               <span class="ops-mono service-uptime">{{ c.statusText }}</span>
+              <button
+                class="icon-btn bind-url-btn"
+                :title="c.probeUrl ? '修改探测 URL' : '绑定探测 URL'"
+                @click="emit('bindUrl', { id: c.id, name: c.name, installType: c.runtime, probeUrl: c.probeUrl })"
+              >
+                <Link :size="12" />
+              </button>
               <span class="ops-dot" :class="c.status === 'running' ? 'ops-dot--ok ops-animate-breathe' : 'ops-dot--danger'" />
             </div>
           </div>
+          <div v-if="!filteredContainers.length" class="ops-mono-tag ops-text-faint">无匹配的容器</div>
         </div>
       </div>
 
@@ -286,6 +359,15 @@ async function updateNotifyChannels(channelIds: string[]) {
   gap: 8px;
 }
 
+.service-list {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.detail-search {
+  margin-bottom: 10px;
+}
+
 .service-row {
   display: flex;
   align-items: center;
@@ -309,6 +391,18 @@ async function updateNotifyChannels(channelIds: string[]) {
 .service-uptime {
   font-size: 12px;
   color: var(--app-text-tertiary);
+}
+
+.probe-link-icon {
+  margin-left: 4px;
+  vertical-align: -1px;
+  color: var(--app-accent);
+}
+
+.bind-url-btn {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
 }
 
 .ops-stack {

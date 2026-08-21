@@ -376,6 +376,10 @@ pub struct OpsServerMetricPo {
     pub tcp_time_wait: i64,
     /// 服务器配置的最大连接数（`ulimit -n`，0 表示不可用）
     pub max_conns: i64,
+    /// 系统线程总数（/proc/PID/task 目录计数，0 表示不可用）
+    pub thread_count: i64,
+    /// 内核线程上限（/proc/sys/kernel/threads-max，0 表示不可用）
+    pub max_threads: i64,
     /// 网络最大带宽 KB/s（up 状态物理网卡速率之和，0 表示不可用）
     pub max_bandwidth: f64,
     pub create_time: Option<String>,
@@ -610,6 +614,8 @@ pub struct OpsServerServicePo {
     pub status: String,
     /// 原始状态文案（active running / Up 2 hours / Exited (0) ...）
     pub status_text: String,
+    /// 绑定的 URL 探测地址（http/https，None = 不探测）
+    pub probe_url: Option<String>,
     /// 首次采集发现时间
     pub first_seen_at: Option<String>,
     /// 最近采集发现时间

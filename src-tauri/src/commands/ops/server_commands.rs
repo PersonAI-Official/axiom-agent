@@ -338,6 +338,32 @@ pub async fn ops_service_list(
     Ok(Res::ok(rows))
 }
 
+/// 绑定/解绑服务（容器）的 URL 探测地址（probeUrl 为 None 或空串 = 解绑；
+/// 绑定时仅允许 http:// / https:// 开头，采集器周期探测可访问性并告警）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_service_set_probe_url(
+    state: State<'_, AppState>,
+    id: String,
+    probe_url: Option<String>,
+) -> Result<Res<()>, AppError> {
+    let probe_url = probe_url.and_then(|u| {
+        let u = u.trim().to_string();
+        if u.is_empty() { None } else { Some(u) }
+    });
+    if let Some(u) = &probe_url {
+        if !u.starts_with("http://") && !u.starts_with("https://") {
+            return Err(AppError::Business(
+                "探测 URL 必须以 http:// 或 https:// 开头".into(),
+            ));
+        }
+    }
+    state
+        .ops_server_service_mapper
+        .update_probe_url(&id, probe_url.as_deref())
+        .await?;
+    Ok(Res::ok(()))
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_gateway_status(
     state: State<'_, AppState>,

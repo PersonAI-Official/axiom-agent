@@ -194,9 +194,9 @@ export const mockServerDetails: Record<string, ServerDetail> = {
     'srv-01': {
         ...mockServers[0],
         services: [
-            { name: 'nginx', status: 'running', uptime: '42d 6h' },
-            { name: 'filebeat', status: 'running', uptime: '42d 5h' },
-            { name: 'node-exporter', status: 'running', uptime: '42d 6h' },
+            { id: 'mock-svc-nginx', name: 'nginx', status: 'running', uptime: '42d 6h', probeUrl: 'http://10.20.0.1/healthz' },
+            { id: 'mock-svc-filebeat', name: 'filebeat', status: 'running', uptime: '42d 5h' },
+            { id: 'mock-svc-node-exporter', name: 'node-exporter', status: 'running', uptime: '42d 6h' },
         ],
         containers: [],
         recentOps: [
@@ -208,9 +208,9 @@ export const mockServerDetails: Record<string, ServerDetail> = {
     'srv-02': {
         ...mockServers[1],
         services: [
-            { name: 'postgresql', status: 'running', uptime: '18d 2h' },
-            { name: 'pgbouncer', status: 'running', uptime: '18d 2h' },
-            { name: 'node-exporter', status: 'running', uptime: '18d 2h' },
+            { id: 'mock-svc-postgresql', name: 'postgresql', status: 'running', uptime: '18d 2h' },
+            { id: 'mock-svc-pgbouncer', name: 'pgbouncer', status: 'running', uptime: '18d 2h' },
+            { id: 'mock-svc-node-exporter-2', name: 'node-exporter', status: 'running', uptime: '18d 2h' },
         ],
         containers: [],
         recentOps: [

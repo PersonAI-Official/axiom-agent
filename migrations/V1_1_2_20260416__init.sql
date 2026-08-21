@@ -346,6 +346,8 @@ CREATE TABLE IF NOT EXISTS `ops_server_metric` (
     `connections` INTEGER NOT NULL DEFAULT 0,    -- TCP 连接总数
     `tcp_time_wait` INTEGER NOT NULL DEFAULT 0,  -- TCP TIME_WAIT 连接数
     `max_conns` INTEGER NOT NULL DEFAULT 0,      -- 服务器配置的最大连接数（ulimit -n，0 表示不可用）
+    `thread_count` INTEGER NOT NULL DEFAULT 0,   -- 系统线程总数（/proc/PID/task 目录计数，0 表示不可用）
+    `max_threads` INTEGER NOT NULL DEFAULT 0,    -- 内核线程上限（/proc/sys/kernel/threads-max，0 表示不可用）
     `max_bandwidth` REAL NOT NULL DEFAULT 0,     -- 网络最大带宽 KB/s（up 状态物理网卡速率之和，0 表示不可用）
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 采样时间
 );
@@ -502,6 +504,7 @@ CREATE TABLE IF NOT EXISTS `ops_server_service` (
     `install_type` VARCHAR(20) NOT NULL DEFAULT 'direct', -- 安装类型：direct 直接安装 / docker / podman
     `status` VARCHAR(20) NOT NULL,             -- running / failed / stopped
     `status_text` VARCHAR(200) NOT NULL DEFAULT '', -- 原始状态文案（active running / Up 2 hours / Exited (0) ...）
+    `probe_url` TEXT,                          -- 绑定的 URL 探测地址（http/https，空 = 不探测；采集器周期探测可访问性并告警）
     `first_seen_at` DATETIME,                  -- 首次采集发现时间
     `last_seen_at` DATETIME,                   -- 最近采集发现时间
     `last_change_at` DATETIME,                 -- 最近状态变更时间
@@ -593,6 +596,9 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 ('31', 'opsAlertMemoryThreshold', '85', '内存告警阈值（%），达到触发critical', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('32', 'opsAlertDiskThreshold', '85', '磁盘告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('46', 'opsAlertConnThreshold', '85', '连接数占比告警阈值（%，实际连接数/最大连接数），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('100', 'opsAlertThreadThreshold', '85', '线程数占比告警阈值（%，系统线程总数/内核线程上限 threads-max），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('101', 'opsUrlProbeEnabled', '1', '服务/容器 URL 可访问性探测开关（1 开启 / 0 关闭），对绑定了探测地址的服务周期 GET 探测', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('102', 'opsUrlProbeTimeoutSec', '5', 'URL 可访问性探测超时（秒，1-60）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('66', 'opsAlertBandwidthThreshold', '85', '带宽占比告警阈值（%，网络入/出速率/最大带宽），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('67', 'opsAlertNetLatencyMs', '200', '网络延迟告警阈值（ms），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('68', 'opsAlertNetLossPct', '5', '网络丢包率告警阈值（%），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),

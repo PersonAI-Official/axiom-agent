@@ -56,9 +56,9 @@ export interface Server {
 
 // 服务器详情扩展
 export interface ServerDetail extends Server {
-  services: { name: string; status: "running" | "stopped" | "failed"; uptime: string }[]
+  services: { id: string; name: string; status: "running" | "stopped" | "failed"; uptime: string; probeUrl?: string }[]
   /** 容器（docker / podman 采集） */
-  containers: { name: string; runtime: string; status: "running" | "stopped" | "failed"; statusText: string }[]
+  containers: { id: string; name: string; runtime: string; status: "running" | "stopped" | "failed"; statusText: string; probeUrl?: string }[]
   recentOps: { ts: number; action: string; user: string }[]
   /** 近 60 分钟指标序列（阶段 3 起为真实采样数据） */
   metrics?: MetricPoint[]

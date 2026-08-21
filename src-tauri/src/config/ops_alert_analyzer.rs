@@ -75,10 +75,11 @@ pub const LOST_KEYWORD: &str = "主机失联";
 /// 数据源失联告警关键字（§5.3b，message 前缀「数据源 {name}」）
 pub const DB_LOST_KEYWORD: &str = "数据源失联";
 /// 已知指标告警关键字（message 前缀 / 防抖 LIKE 匹配键）
-const KNOWN_KEYWORDS: [&str; 19] = [
+const KNOWN_KEYWORDS: [&str; 20] = [
     "CPU 使用率",
     "内存使用率",
     "磁盘使用率",
+    "线程数占比",
     "网络下载速率",
     "网络上传速率",
     "磁盘读取速率",
@@ -1347,6 +1348,8 @@ mod tests {
             connections: 0,
             tcp_time_wait: 0,
             max_conns: 0,
+            thread_count: 0,
+            max_threads: 0,
             max_bandwidth: 0.0,
             create_time: Some(time.to_string()),
         }
@@ -1357,6 +1360,10 @@ mod tests {
         assert_eq!(extract_keyword("CPU 使用率 96% 超过阈值 90%"), "CPU 使用率");
         assert_eq!(extract_keyword("内存使用率 91% 超过阈值 85%"), "内存使用率");
         assert_eq!(extract_keyword("磁盘使用率 88% 超过阈值 85%"), "磁盘使用率");
+        assert_eq!(
+            extract_keyword("线程数占比 87% 超过阈值 85%（当前线程总数 4123，内核线程上限 254936）"),
+            "线程数占比"
+        );
         assert_eq!(
             extract_keyword("网络下载速率 12345 KB/s 突增（基线 2469 KB/s，涨幅阈值 300%）"),
             "网络下载速率"

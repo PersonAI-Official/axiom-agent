@@ -7,10 +7,12 @@
 //! 采集维度：CPU/内存/磁盘使用率、网络入出速率（/proc/net/dev 差值）、磁盘读写速率
 //! （/proc/diskstats 扇区差值）、网络延迟与丢包（ping `opsNetPingTarget`，默认 223.5.5.5）、
 //! loadavg、TCP 连接总数与 TIME_WAIT 数（ss -s）、服务器配置的最大连接数（`ulimit -n`）、
+//! 系统线程总数（/proc/PID/task 目录计数）与内核线程上限（/proc/sys/kernel/threads-max）、
 //! 网络最大带宽（up 状态物理网卡速率之和）。
 //!
 //! 阈值告警（§4.2 表）：CPU ≥90 critical、内存 ≥85 critical、磁盘 ≥85 warning；
-//! 连接数占比（实际连接数/最大连接数）≥85 warning；带宽占比（入/出速率/最大带宽）≥85 warning；
+//! 连接数占比（实际连接数/最大连接数）≥85 warning；线程数占比（系统线程总数/内核线程上限）
+//! ≥85 warning（上限不可用时跳过判定）；带宽占比（入/出速率/最大带宽）≥85 warning；
 //! 突增告警：网络入/出速率、磁盘读/写速率相对滑动窗口基线（最近 10 次采样均值，
 //! 样本 ≥3 才判定）上涨超过 `opsAlertSpikePercent`（默认 300%）且当前值不低于
 //! 下限（网络 `opsAlertNetSpikeFloorKbps` 默认 1024 KB/s、磁盘 IO
@@ -24,6 +26,10 @@
 //! direct/docker/podman）——此前 running 的对象停止或消失 → critical「已停止」；
 //! 状态变为 failed → critical「状态异常」；窗口内状态频繁翻转 → warning「状态频繁变更」；
 //! 恢复 running 自动 resolve 该对象的全部未恢复告警。无 systemd/容器运行时分别跳过。
+//!
+//! URL 可访问性探测：服务/容器可绑定探测地址（`ops_server_service.probe_url`），
+//! 采集时对其发起 GET 探测（开关 `opsUrlProbeEnabled`，超时 `opsUrlProbeTimeoutSec` 秒）——
+//! 连接错误 / 超时 / 状态码 >= 500 → critical「URL 探测 {服务名}」告警，恢复可达自动 resolve。
 //!
 //! TODO(阶段 4)：采集脚本执行前需过 OpsCommandRiskJudge 风险判定（§4.2 末尾），
 //! 待阶段 4 风险判定器就绪后接入，预期评级为「无风险」。
@@ -58,6 +64,8 @@ const DISK_THRESHOLD: f64 = 85.0;
 const CONN_THRESHOLD: f64 = 85.0;
 /// 带宽占比告警阈值 %（网络入/出速率 / 最大带宽，最大带宽不可用时不判定）
 const BANDWIDTH_THRESHOLD: f64 = 85.0;
+/// 线程数占比告警阈值 %（系统线程总数 / 内核线程上限 threads-max，上限不可用时不判定）
+const THREAD_THRESHOLD: f64 = 85.0;
 /// 网络延迟告警阈值 ms
 const NET_LATENCY_THRESHOLD: f64 = 200.0;
 /// 网络丢包率告警阈值 %
@@ -96,6 +104,10 @@ const COLLECT_COMMAND: &str = concat!(
     "echo '@@PORTS@@'; (command -v ss >/dev/null 2>&1 && ss -lnt 2>/dev/null | awk 'NR>1{print $4}' | sed 's/.*://' | sort -u || echo '__NO_SS__'); ",
     "echo '@@PROCS@@'; (command -v ps >/dev/null 2>&1 && ps -e -o comm= 2>/dev/null | sort -u || echo '__NO_PS__'); ",
     "echo '@@MAXCONN@@'; (ulimit -n 2>/dev/null || echo 0); ",
+    // 系统线程总数：/proc/[pid]/task 下每个子目录即一个线程（不依赖 ps 线程选项，busybox 也可用）
+    "echo '@@THREADS@@'; ls -d /proc/[0-9]*/task/* 2>/dev/null | wc -l; ",
+    // 内核线程上限（老内核无该文件时置 0，不参与占比告警）
+    "echo '@@MAXTHREADS@@'; (cat /proc/sys/kernel/threads-max 2>/dev/null || echo 0); ",
     // 最大带宽：遍历 /sys/class/net/*/speed，仅汇总 up 状态物理网卡的速率（Mb/s，虚拟/未知速率的跳过）
     "echo '@@BW@@'; for i in /sys/class/net/*/speed; do s=$(cat \"$i\" 2>/dev/null); [ \"$s\" = \"unknown\" ] && continue; n=${i#/sys/class/net/}; n=${n%/speed}; [ \"$n\" = \"lo\" ] && continue; [ \"$(cat \"/sys/class/net/$n/operstate\" 2>/dev/null)\" = \"up\" ] || continue; echo \"$n $s\"; done; ",
     "echo '@@SVC@@'; (systemctl list-units --type=service --state=running,failed --no-legend --no-pager --plain 2>/dev/null || echo '__NO_SYSTEMD__'); ",
@@ -149,6 +161,10 @@ pub struct MetricSample {
     pub tcp_time_wait: i64,
     /// 服务器配置的最大连接数（`ulimit -n` 软限制文件描述符数，0 表示不可用）
     pub max_conns: i64,
+    /// 系统线程总数（/proc/PID/task 目录计数，0 表示不可用）
+    pub thread_count: i64,
+    /// 内核线程上限（/proc/sys/kernel/threads-max，0 表示不可用）
+    pub max_threads: i64,
     /// 网络最大带宽 KB/s（up 状态物理网卡速率之和，Mb/s × 125；0 表示不可用）
     pub max_bandwidth: f64,
 }
@@ -265,15 +281,16 @@ impl OpsMetricCollector {
             .await
     }
 
-    async fn read_thresholds(&self) -> (f64, f64, f64, f64, f64, u32, i64) {
+    async fn read_thresholds(&self) -> (f64, f64, f64, f64, f64, f64, u32, i64) {
         let cpu = self.read_f64_config("opsAlertCpuThreshold", 0.0, 100.0, CPU_THRESHOLD).await;
         let memory = self.read_f64_config("opsAlertMemoryThreshold", 0.0, 100.0, MEMORY_THRESHOLD).await;
         let disk = self.read_f64_config("opsAlertDiskThreshold", 0.0, 100.0, DISK_THRESHOLD).await;
         let conn = self.read_f64_config("opsAlertConnThreshold", 0.0, 100.0, CONN_THRESHOLD).await;
+        let thread = self.read_f64_config("opsAlertThreadThreshold", 0.0, 100.0, THREAD_THRESHOLD).await;
         let bandwidth = self.read_f64_config("opsAlertBandwidthThreshold", 0.0, 100.0, BANDWIDTH_THRESHOLD).await;
         let fail_count = self.read_u32_config("opsAlertOfflineFailCount", 1, 100, MAX_FAIL_COUNT).await;
         let retention_hours = self.read_i64_config("opsMetricRetentionHours", 1, 8760, 24).await;
-        (cpu, memory, disk, conn, bandwidth, fail_count, retention_hours)
+        (cpu, memory, disk, conn, thread, bandwidth, fail_count, retention_hours)
     }
 
     /// 服务状态频繁变更判定配置（窗口分钟数, 窗口内变更次数阈值）
@@ -487,7 +504,7 @@ impl OpsMetricCollector {
     }
 
     async fn collect_targets(self: &Arc<Self>, targets: Vec<OpsServerPo>) {
-        let (cpu_threshold, memory_threshold, disk_threshold, conn_threshold, bandwidth_threshold, max_fail_count, retention_hours) =
+        let (cpu_threshold, memory_threshold, disk_threshold, conn_threshold, thread_threshold, bandwidth_threshold, max_fail_count, retention_hours) =
             self.read_thresholds().await;
         let net_config = self.read_net_config().await;
         let (critical_ports, critical_procs) = self.read_critical_lists().await;
@@ -509,6 +526,7 @@ impl OpsMetricCollector {
                         memory_threshold,
                         disk_threshold,
                         conn_threshold,
+                        thread_threshold,
                         bandwidth_threshold,
                         net_config,
                         critical_ports,
@@ -539,6 +557,7 @@ impl OpsMetricCollector {
         memory_threshold: f64,
         disk_threshold: f64,
         conn_threshold: f64,
+        thread_threshold: f64,
         bandwidth_threshold: f64,
         net_config: (f64, f64),
         critical_ports: Vec<String>,
@@ -636,6 +655,8 @@ impl OpsMetricCollector {
             connections: sample.connections,
             tcp_time_wait: sample.tcp_time_wait,
             max_conns: sample.max_conns,
+            thread_count: sample.thread_count,
+            max_threads: sample.max_threads,
             max_bandwidth: sample.max_bandwidth,
             create_time: None,
         };
@@ -703,6 +724,38 @@ impl OpsMetricCollector {
             let _ = self
                 .ops_alert_mapper
                 .resolve_by_server_message(&server.id, "连接数占比")
+                .await;
+        }
+
+        // 线程数占比告警：系统线程总数 / 内核线程上限 ≥ 阈值 → warning（上限不可用时不判定）；
+        // 消息携带当前线程数与内核上限，便于排查定位线程泄漏
+        if sample.max_threads > 0 {
+            let thread_used_pct = sample.thread_count as f64 / sample.max_threads as f64 * 100.0;
+            if thread_used_pct >= thread_threshold {
+                self.raise_alert(
+                    &server.id,
+                    "线程数占比",
+                    "warning",
+                    format!(
+                        "线程数占比 {}% 超过阈值 {}%（当前线程总数 {}，内核线程上限 {}）",
+                        thread_used_pct.round() as i64,
+                        thread_threshold as i64,
+                        sample.thread_count,
+                        sample.max_threads
+                    ),
+                )
+                .await;
+            } else if let Err(e) = self
+                .ops_alert_mapper
+                .resolve_by_server_message(&server.id, "线程数占比")
+                .await
+            {
+                tracing::warn!(server_id = %server.id, error = %e, "[ops] 恢复告警失败");
+            }
+        } else {
+            let _ = self
+                .ops_alert_mapper
+                .resolve_by_server_message(&server.id, "线程数占比")
                 .await;
         }
 
@@ -802,6 +855,9 @@ impl OpsMetricCollector {
         // 服务状态监控：与基线对比，挂掉/异常/频繁变更触发告警
         self.check_services(&server.id, &result.stdout, flap_config)
             .await;
+
+        // URL 可访问性探测：对绑定了 probe_url 的服务/容器发起 GET 探测，不可达 → critical 告警
+        self.check_url_probes(&server.id).await;
 
         // 关键端口/进程存活：配置的端口未监听 / 进程消失 → 告警；恢复监听/出现 → 自动恢复
         self.check_critical_liveness(&server.id, &result.stdout, &critical_ports, &critical_procs)
@@ -1156,6 +1212,7 @@ impl OpsMetricCollector {
                 install_type: item.install_type.clone(),
                 status: item.status.clone(),
                 status_text: item.status_text.clone(),
+                probe_url: None,
                 first_seen_at: None,
                 last_seen_at: None,
                 last_change_at: None,
@@ -1164,6 +1221,85 @@ impl OpsMetricCollector {
             };
             if let Err(e) = self.ops_server_service_mapper.insert(&po).await {
                 tracing::warn!(server_id, service = %item.name, error = %e, "[ops] 写入服务基线失败");
+            }
+        }
+    }
+
+    /// URL 可访问性探测：对绑定了 probe_url 的服务/容器发起 GET 探测（开关 `opsUrlProbeEnabled`，
+    /// 超时 `opsUrlProbeTimeoutSec` 秒）——拿到响应且状态码 < 500 → 成功（自动恢复告警）；
+    /// 连接错误 / 超时 / 状态码 >= 500 → critical 告警（同关键字去重）
+    async fn check_url_probes(&self, server_id: &str) {
+        if self.read_u64_config("opsUrlProbeEnabled", 0, 1, 1).await == 0 {
+            return;
+        }
+        let timeout_secs = self.read_u64_config("opsUrlProbeTimeoutSec", 1, 60, 5).await;
+        let baseline = match self
+            .ops_server_service_mapper
+            .select_by_server(server_id)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(server_id, error = %e, "[ops] 查询服务基线失败");
+                return;
+            }
+        };
+        let probes: Vec<(String, String)> = baseline
+            .into_iter()
+            .filter_map(|svc| match svc.probe_url {
+                Some(url) if !url.is_empty() => Some((svc.name, url)),
+                _ => None,
+            })
+            .collect();
+        if probes.is_empty() {
+            return;
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(timeout_secs))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .unwrap_or_else(|e| {
+                tracing::warn!(server_id, error = %e, "[ops] 构建 URL 探测 HTTP 客户端失败，使用默认客户端");
+                reqwest::Client::new()
+            });
+        for (name, url) in probes {
+            let keyword = format!("URL 探测 {name}");
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().as_u16() < 500 => {
+                    let _ = self
+                        .ops_alert_mapper
+                        .resolve_by_server_message(server_id, &keyword)
+                        .await;
+                }
+                Ok(resp) => {
+                    let reason = format!("返回 HTTP {}", resp.status().as_u16());
+                    self.raise_alert(
+                        server_id,
+                        &keyword,
+                        "critical",
+                        format!(
+                            "{keyword} 不可达：GET {url} {reason}（服务名 {name}，可尝试 systemctl restart {name} 或 docker restart {name}）"
+                        ),
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    let reason = if e.is_timeout() {
+                        format!("请求超时（超过 {timeout_secs} 秒）")
+                    } else {
+                        format!("连接失败：{e}")
+                    };
+                    tracing::warn!(server_id, service = %name, url = %url, "[ops] URL 探测失败");
+                    self.raise_alert(
+                        server_id,
+                        &keyword,
+                        "critical",
+                        format!(
+                            "{keyword} 不可达：GET {url} {reason}（服务名 {name}，可尝试 systemctl restart {name} 或 docker restart {name}）"
+                        ),
+                    )
+                    .await;
+                }
             }
         }
     }
@@ -1316,6 +1452,14 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         .get("MAXCONN")
         .and_then(|s| parse_max_conns(s))
         .unwrap_or(0);
+    let thread_count = sections
+        .get("THREADS")
+        .and_then(|s| parse_thread_count(s))
+        .unwrap_or(0);
+    let max_threads = sections
+        .get("MAXTHREADS")
+        .and_then(|s| parse_thread_count(s))
+        .unwrap_or(0);
     let max_bandwidth = sections
         .get("BW")
         .and_then(|s| parse_max_bandwidth(s))
@@ -1337,6 +1481,8 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         connections,
         tcp_time_wait,
         max_conns,
+        thread_count,
+        max_threads,
         max_bandwidth,
     })
 }
@@ -1425,6 +1571,18 @@ fn parse_cpu_cores(output: &str) -> Option<i64> {
 /// 样例：`65535`
 /// 非正数（命令不可用置 0）或解析失败返回 None（上层记 0，不参与占比告警）
 fn parse_max_conns(output: &str) -> Option<i64> {
+    parse_positive_i64(output)
+}
+
+/// 解析线程数 / 内核线程上限输出（`@@THREADS@@` / `@@MAXTHREADS@@` 段）
+/// 样例：`4123`、`254936`
+/// 非正数（不可用占位 0）或解析失败返回 None（上层记 0，不参与占比告警）
+fn parse_thread_count(output: &str) -> Option<i64> {
+    parse_positive_i64(output)
+}
+
+/// 取首个非空行的正整数；非正数或解析失败返回 None
+fn parse_positive_i64(output: &str) -> Option<i64> {
     let line = output.lines().find(|l| !l.trim().is_empty())?;
     let v = line.trim().parse::<i64>().ok()?;
     (v > 0).then_some(v)
@@ -1762,14 +1920,16 @@ Total: 185 (kernel 0)
 TCP:   120 (estab 50, closed 30, orphaned 0, synrecv 0, timewait 20/0), ports 0
 \n";
     const SAMPLE_MAXCONN: &str = "65535\n";
+    const SAMPLE_THREADS: &str = "4123\n";
+    const SAMPLE_MAXTHREADS: &str = "254936\n";
     const SAMPLE_BW: &str = "eth0 1000\neth1 10000\n";
 
     fn sample_full_output() -> String {
         format!(
             "@@CPU@@\n{}\n@@MEM@@\n{}\n@@DISK@@\n{}\n@@NET@@\n{}\n\
-             @@UPTIME@@\n{}\n@@CPUINFO@@\n{}\n@@CONN@@\n{}\n@@MAXCONN@@\n{}\n@@BW@@\n{}\n@@LOAD@@\n{}",
+             @@UPTIME@@\n{}\n@@CPUINFO@@\n{}\n@@CONN@@\n{}\n@@MAXCONN@@\n{}\n@@THREADS@@\n{}\n@@MAXTHREADS@@\n{}\n@@BW@@\n{}\n@@LOAD@@\n{}",
             SAMPLE_TOP_UBUNTU, SAMPLE_FREE, SAMPLE_DF, SAMPLE_NET_DEV,
-            SAMPLE_UPTIME, SAMPLE_NPROC, SAMPLE_SS, SAMPLE_MAXCONN, SAMPLE_BW, SAMPLE_LOADAVG
+            SAMPLE_UPTIME, SAMPLE_NPROC, SAMPLE_SS, SAMPLE_MAXCONN, SAMPLE_THREADS, SAMPLE_MAXTHREADS, SAMPLE_BW, SAMPLE_LOADAVG
         )
     }
 
@@ -1859,6 +2019,16 @@ TCP:   120 (estab 50, closed 30, orphaned 0, synrecv 0, timewait 20/0), ports 0
     }
 
     #[test]
+    fn test_parse_thread_count() {
+        assert_eq!(parse_thread_count(SAMPLE_THREADS), Some(4123));
+        assert_eq!(parse_thread_count(SAMPLE_MAXTHREADS), Some(254936));
+        // 不可用占位 0 / 非法输入 → None
+        assert_eq!(parse_thread_count("0\n"), None);
+        assert_eq!(parse_thread_count(""), None);
+        assert_eq!(parse_thread_count("abc"), None);
+    }
+
+    #[test]
     fn test_parse_collect_output_new_fields() {
         let sample = parse_collect_output(&sample_full_output()).unwrap();
         assert_eq!(sample.uptime_seconds, 756123);
@@ -1867,6 +2037,8 @@ TCP:   120 (estab 50, closed 30, orphaned 0, synrecv 0, timewait 20/0), ports 0
         assert_eq!(sample.connections, 185);
         assert_eq!(sample.tcp_time_wait, 20);
         assert_eq!(sample.max_conns, 65535);
+        assert_eq!(sample.thread_count, 4123);
+        assert_eq!(sample.max_threads, 254936);
         assert_eq!(sample.max_bandwidth, 1_375_000.0);
     }
 

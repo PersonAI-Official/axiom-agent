@@ -52,6 +52,8 @@ export interface OpsServerService {
     status: string
     /** 原始状态文案（active running / Up 2 hours / Exited (0) ...） */
     statusText: string
+    /** 绑定的 HTTP 探测 URL（空 = 未绑定） */
+    probeUrl?: string
     firstSeenAt?: string
     lastSeenAt?: string
     lastChangeAt?: string
@@ -563,6 +565,10 @@ const ops = {
     /** 服务/容器状态基线列表（采集器周期刷新） */
     serviceList(serverId: string) {
         return invokeCommand<OpsServerService[]>('ops_service_list', { serverId })
+    },
+    /** 绑定/解绑服务/容器的 HTTP 探测 URL（probeUrl 传空 = 解绑） */
+    serviceSetProbeUrl(id: string, probeUrl: string | null) {
+        return invokeCommand<null>('ops_service_set_probe_url', { id, probeUrl })
     },
     /** 告警列表（未恢复优先；limit 指定时后端只返回前 N 条未恢复，供仪表盘「最近告警」） */
     alertList(serverId?: string, includeResolved?: boolean, limit?: number) {

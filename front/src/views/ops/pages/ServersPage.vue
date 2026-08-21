@@ -15,6 +15,7 @@ import ServerDetailDrawer from '../components/ServerDetailDrawer.vue'
 import ServerAddDialog from '../components/ServerAddDialog.vue'
 import ServerImportDialog from '../components/ServerImportDialog.vue'
 import ServerQuickActionDialog from '../components/ServerQuickActionDialog.vue'
+import ServiceProbeUrlDialog, { type ProbeUrlTarget } from '../components/ServiceProbeUrlDialog.vue'
 import { downloadTextFile } from '@/utils/download'
 import { useOpsServersStore, type AddServerInput, type EditServerInput } from '../stores/servers'
 import type { Server, ServerDetail } from '../types'
@@ -154,10 +155,19 @@ async function removeServer(s: Server) {
     }
 }
 
-function refreshAll() {
-    store.load().catch(() => {
+const refreshing = ref(false)
+
+async function refreshAll() {
+    if (refreshing.value) return
+    refreshing.value = true
+    try {
+        await store.load()
+        ElMessage.success('状态已刷新')
+    } catch {
         /* invokeCommand 已统一弹错 */
-    })
+    } finally {
+        refreshing.value = false
+    }
 }
 
 // ─── 导入 / 导出 JSON ─────────────────────────────────
@@ -380,6 +390,29 @@ async function removeQuickAction(a: QuickAction) {
         /* invokeCommand 已统一弹错 */
     }
 }
+
+// ─── 服务/容器探测 URL 绑定 ─────────────────────────────────
+const probeUrlModalOpen = ref(false)
+const probeUrlTarget = ref<ProbeUrlTarget | null>(null)
+
+function openProbeUrlDialog(target: ProbeUrlTarget) {
+    probeUrlTarget.value = target
+    probeUrlModalOpen.value = true
+}
+
+async function saveProbeUrl(url: string | null) {
+    if (!probeUrlTarget.value) return
+    try {
+        await $api.ops.serviceSetProbeUrl(probeUrlTarget.value.id, url)
+        probeUrlModalOpen.value = false
+        ElMessage.success(url ? '已绑定探测 URL' : '已解绑探测 URL')
+        if (activeId.value) {
+            activeDetail.value = await store.detail(activeId.value)
+        }
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
 </script>
 
 <template>
@@ -390,9 +423,9 @@ async function removeQuickAction(a: QuickAction) {
       subtitle="管理集群主机资产、连接状态与资源水位"
     >
       <template #actions>
-        <button class="ops-btn-ghost header-btn" @click="refreshAll">
-          <RefreshCw :size="14" />
-          刷新状态
+        <button class="ops-btn-ghost header-btn" :disabled="refreshing" @click="refreshAll">
+          <RefreshCw :size="14" :class="{ 'ops-animate-spin': refreshing }" />
+          {{ refreshing ? '刷新中…' : '刷新状态' }}
         </button>
         <button class="ops-btn-ghost header-btn" @click="exportServers">
           <Download :size="14" />
@@ -600,6 +633,7 @@ async function removeQuickAction(a: QuickAction) {
       @remove-quick-action="removeQuickAction"
       @reconnect="reconnect"
       @open-chat="opsNav.go('chat')"
+      @bind-url="openProbeUrlDialog"
     />
 
     <!-- 新增/编辑弹窗 -->
@@ -615,6 +649,9 @@ async function removeQuickAction(a: QuickAction) {
 
     <!-- 新增快捷操作弹窗 -->
     <ServerQuickActionDialog ref="quickActionDialogRef" v-model="quickActionModalOpen" @save="saveQuickAction" />
+
+    <!-- 绑定探测 URL 弹窗 -->
+    <ServiceProbeUrlDialog v-model="probeUrlModalOpen" :target="probeUrlTarget" @save="saveProbeUrl" />
 
     <!-- 快捷操作执行结果抽屉 -->
     <Drawer :open="resultOpen" :title="resultTitle" width="640px" @close="resultOpen = false">

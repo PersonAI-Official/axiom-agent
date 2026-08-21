@@ -169,17 +169,21 @@ export const useOpsServersStore = defineStore('opsServers', () => {
             services: serviceRows
                 .filter((r) => r.installType === 'direct')
                 .map((r) => ({
+                    id: r.id,
                     name: r.name,
                     status: (r.status === 'running' || r.status === 'failed' ? r.status : 'stopped') as 'running' | 'stopped' | 'failed',
                     uptime: r.statusText,
+                    probeUrl: r.probeUrl,
                 })),
             containers: serviceRows
                 .filter((r) => r.installType !== 'direct')
                 .map((r) => ({
+                    id: r.id,
                     name: r.name,
                     runtime: r.installType,
                     status: (r.status === 'running' || r.status === 'failed' ? r.status : 'stopped') as 'running' | 'stopped' | 'failed',
                     statusText: r.statusText,
+                    probeUrl: r.probeUrl,
                 })),
             recentOps: auditPage
                 ? auditPage.records.map((r) => ({

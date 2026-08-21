@@ -62,6 +62,7 @@ export type SettingsForm = {
     opsAlertMemoryThreshold: number
     opsAlertDiskThreshold: number
     opsAlertConnThreshold: number
+    opsAlertThreadThreshold: number
     opsAlertBandwidthThreshold: number
     opsAlertSpikePercent: number
     opsAlertNetSpikeFloorKbps: number
@@ -77,6 +78,8 @@ export type SettingsForm = {
     opsDbAnalyzeRejectLevel: string
     opsDbReadOnlyEnabled: boolean
     opsCollectIntervalSec: number
+    opsUrlProbeEnabled: boolean
+    opsUrlProbeTimeoutSec: number
     opsMetricRetentionHours: number
     opsPredictionRetentionDays: number
     opsAnalyzeDebounceMin: number
@@ -122,6 +125,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsAlertMemoryThreshold: 85,
         opsAlertDiskThreshold: 85,
         opsAlertConnThreshold: 85,
+        opsAlertThreadThreshold: 85,
         opsAlertBandwidthThreshold: 85,
         opsAlertSpikePercent: 300,
         opsAlertNetSpikeFloorKbps: 1024,
@@ -137,6 +141,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsDbAnalyzeRejectLevel: 'medium',
         opsDbReadOnlyEnabled: true,
         opsCollectIntervalSec: 60,
+        opsUrlProbeEnabled: true,
+        opsUrlProbeTimeoutSec: 5,
         opsMetricRetentionHours: 24,
         opsPredictionRetentionDays: 90,
         opsAnalyzeDebounceMin: 30,
@@ -308,6 +314,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsAlertMemoryThreshold: Number(configMap['opsAlertMemoryThreshold']) || 85,
                 opsAlertDiskThreshold: Number(configMap['opsAlertDiskThreshold']) || 85,
                 opsAlertConnThreshold: Number(configMap['opsAlertConnThreshold']) || 85,
+                opsAlertThreadThreshold: Number(configMap['opsAlertThreadThreshold']) || 85,
                 opsAlertBandwidthThreshold: Number(configMap['opsAlertBandwidthThreshold']) || 85,
                 opsAlertSpikePercent: Number(configMap['opsAlertSpikePercent']) || 300,
                 opsAlertNetSpikeFloorKbps: Number(configMap['opsAlertNetSpikeFloorKbps']) || 1024,
@@ -323,6 +330,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsDbAnalyzeRejectLevel: configMap['opsDbAnalyzeRejectLevel'] || 'medium',
                 opsDbReadOnlyEnabled: configMap['opsDbReadOnlyEnabled'] !== 'false',
                 opsCollectIntervalSec: Number(configMap['opsCollectIntervalSec']) || 60,
+                opsUrlProbeEnabled: configMap['opsUrlProbeEnabled'] !== '0' && configMap['opsUrlProbeEnabled'] !== 'false',
+                opsUrlProbeTimeoutSec: Number(configMap['opsUrlProbeTimeoutSec']) || 5,
                 opsMetricRetentionHours: Number(configMap['opsMetricRetentionHours']) || 24,
                 opsPredictionRetentionDays: Number(configMap['opsPredictionRetentionDays']) || 90,
                 opsAnalyzeDebounceMin: Number(configMap['opsAnalyzeDebounceMin']) || 30,
@@ -402,6 +411,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     { key: 'opsAlertMemoryThreshold', label: '内存告警阈值' },
                     { key: 'opsAlertDiskThreshold', label: '磁盘告警阈值' },
                     { key: 'opsAlertConnThreshold', label: '连接数占比告警阈值' },
+                    { key: 'opsAlertThreadThreshold', label: '线程数占比告警阈值' },
                     { key: 'opsAlertBandwidthThreshold', label: '带宽占比告警阈值' },
                 ] as const
                 for (const { key, label } of thresholdFields) {
@@ -429,6 +439,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 }
                 if (!settingsForm.value.opsCollectIntervalSec || settingsForm.value.opsCollectIntervalSec < 10 || settingsForm.value.opsCollectIntervalSec > 3600) {
                     ElMessage.warning('运维指标采集间隔必须在 10-3600 秒之间')
+                    return
+                }
+                if (!Number.isInteger(settingsForm.value.opsUrlProbeTimeoutSec) || settingsForm.value.opsUrlProbeTimeoutSec < 1 || settingsForm.value.opsUrlProbeTimeoutSec > 60) {
+                    ElMessage.warning('URL 探测超时时间必须为 1-60 的整数')
                     return
                 }
                 if (!settingsForm.value.opsMetricRetentionHours || settingsForm.value.opsMetricRetentionHours < 1) {
@@ -512,6 +526,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsAlertMemoryThreshold: settingsForm.value.opsAlertMemoryThreshold,
                     opsAlertDiskThreshold: settingsForm.value.opsAlertDiskThreshold,
                     opsAlertConnThreshold: settingsForm.value.opsAlertConnThreshold,
+                    opsAlertThreadThreshold: settingsForm.value.opsAlertThreadThreshold,
                     opsAlertBandwidthThreshold: settingsForm.value.opsAlertBandwidthThreshold,
                     opsAlertSpikePercent: settingsForm.value.opsAlertSpikePercent,
                     opsAlertNetSpikeFloorKbps: settingsForm.value.opsAlertNetSpikeFloorKbps,
@@ -527,6 +542,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsDbAnalyzeRejectLevel: settingsForm.value.opsDbAnalyzeRejectLevel,
                     opsDbReadOnlyEnabled: settingsForm.value.opsDbReadOnlyEnabled,
                     opsCollectIntervalSec: settingsForm.value.opsCollectIntervalSec,
+                    opsUrlProbeEnabled: settingsForm.value.opsUrlProbeEnabled,
+                    opsUrlProbeTimeoutSec: settingsForm.value.opsUrlProbeTimeoutSec,
                     opsMetricRetentionHours: settingsForm.value.opsMetricRetentionHours,
                     opsPredictionRetentionDays: settingsForm.value.opsPredictionRetentionDays,
                     opsAnalyzeDebounceMin: settingsForm.value.opsAnalyzeDebounceMin,

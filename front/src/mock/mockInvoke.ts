@@ -129,6 +129,22 @@ const mockFindings = [
     { id: 'find-10', serverId: 'srv-02', taskId: 'task-01', ruleId: 'db_sec_empty_pw', category: 'security', level: 'critical', title: '存在空密码数据库账户', detail: 'MySQL user 表存在 authentication_string 为空的账户', evidence: "mysql.user: 'report'@'%' 密码为空", status: 'open', firstSeen: mockUtcTime(Date.now() - 86400_000 * 2), lastSeen: mockUtcTime(Date.now() - 3600_000) },
 ]
 
+/** 服务/容器状态基线（内存 mock，set_probe_url 直接变更该数组） */
+const mockServices: Array<{
+    id: string
+    serverId: string
+    name: string
+    installType: string
+    status: string
+    statusText: string
+    probeUrl?: string
+}> = [
+    { id: 'svc-01', serverId: 'srv-01', name: 'nginx.service', installType: 'direct', status: 'running', statusText: 'active (running)', probeUrl: 'http://10.20.0.1/healthz' },
+    { id: 'svc-02', serverId: 'srv-01', name: 'sshd.service', installType: 'direct', status: 'running', statusText: 'active (running)' },
+    { id: 'svc-03', serverId: 'srv-01', name: 'web-app', installType: 'docker', status: 'running', statusText: 'Up 2 hours', probeUrl: 'https://web.example.com/api/ping' },
+    { id: 'svc-04', serverId: 'srv-01', name: 'redis-cache', installType: 'docker', status: 'stopped', statusText: 'Exited (0) 3 days ago' },
+]
+
 /** ms 时间戳 → UTC "YYYY-MM-DD HH:MM:SS"（与后端 createTime 格式一致） */
 function mockUtcTime(ms: number): string {
     const d = new Date(ms)
@@ -251,6 +267,17 @@ export async function handleMockCommand<T = unknown>(
         const id = args?.id as string | undefined
         const items = id ? [id] : ['srv-01', 'srv-02']
         return delay(items.map((serverId) => ({ serverId, ok: true })) as unknown as T)
+    }
+    case 'ops_service_list': {
+        const serverId = args?.serverId as string | undefined
+        return delay(mockServices.filter((s) => !serverId || s.serverId === serverId) as unknown as T)
+    }
+    case 'ops_service_set_probe_url': {
+        const id = args?.id as string
+        const probeUrl = (args?.probeUrl as string | null) || undefined
+        const svc = mockServices.find((s) => s.id === id)
+        if (svc) svc.probeUrl = probeUrl
+        return delay(null as unknown as T)
     }
     case 'ops_metric_series': {
         const serverId = (args?.serverId as string) || 'srv-01'

@@ -133,6 +133,22 @@ const DB_REJECT_LEVEL_OPTIONS = [
             </el-form-item>
             <el-form-item>
                 <template #label>
+                    <span>线程数占比告警阈值（%）</span>
+                    <el-tooltip content="系统线程总数（/proc 下全部进程线程计数）占内核线程上限（threads-max）比例达到该百分比时触发 warning 告警；内核线程上限不可用时不判定，默认 85%。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsAlertThreadThreshold"
+                    :min="0"
+                    :max="100"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsAlertThreadThreshold', value)"
+                />
+            </el-form-item>
+            <el-form-item>
+                <template #label>
                     <span>带宽占比告警阈值（%）</span>
                     <el-tooltip content="网络下载/上传速率占服务器最大带宽（up 状态物理网卡速率之和）比例达到该百分比时触发 warning 告警；最大带宽不可用时不判定，默认 85%。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
@@ -430,6 +446,35 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     :step="10"
                     style="width: 100%"
                     @update:model-value="(value) => updateForm('opsCollectIntervalSec', value)"
+                />
+            </el-form-item>
+            <el-form-item class="compact-switch">
+                <template #label>
+                    <span>开启服务 URL 探测</span>
+                    <el-tooltip content="指标采集时对已绑定 URL 的服务/容器做 HTTP 可访问性探测，失败触发告警，默认开启。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-switch
+                    :model-value="props.form.opsUrlProbeEnabled"
+                    @update:model-value="(value) => updateForm('opsUrlProbeEnabled', Boolean(value))"
+                />
+                <span class="inline-hint">开启后探测已绑定 URL 的服务/容器可访问性</span>
+            </el-form-item>
+            <el-form-item>
+                <template #label>
+                    <span>URL 探测超时时间（秒）</span>
+                    <el-tooltip content="URL 探测超时时间（秒），范围 1-60，默认 5。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input-number
+                    :model-value="props.form.opsUrlProbeTimeoutSec"
+                    :min="1"
+                    :max="60"
+                    :step="1"
+                    style="width: 100%"
+                    @update:model-value="(value) => updateForm('opsUrlProbeTimeoutSec', value)"
                 />
             </el-form-item>
             <el-form-item>

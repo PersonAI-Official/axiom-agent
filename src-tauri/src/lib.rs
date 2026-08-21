@@ -420,6 +420,26 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
         "#,
     )?;
 
+    // 服务器指标采集扩充：系统线程总数 / 内核线程上限（存量库幂等加列 + 种子告警阈值键）
+    ensure_column(conn, "ops_server_metric", "thread_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "ops_server_metric", "max_threads", "INTEGER NOT NULL DEFAULT 0")?;
+    conn.execute_batch(
+        r#"
+        INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+        ('100', 'opsAlertThreadThreshold', '85', '线程数占比告警阈值（%，系统线程总数/内核线程上限 threads-max），达到触发warning', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        "#,
+    )?;
+
+    // 服务/容器 URL 可访问性探测：ops_server_service 幂等加列 probe_url + 种子开关/超时键
+    ensure_column(conn, "ops_server_service", "probe_url", "TEXT")?;
+    conn.execute_batch(
+        r#"
+        INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+        ('101', 'opsUrlProbeEnabled', '1', '服务/容器 URL 可访问性探测开关（1 开启 / 0 关闭），对绑定了探测地址的服务周期 GET 探测', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('102', 'opsUrlProbeTimeoutSec', '5', 'URL 可访问性探测超时（秒，1-60）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        "#,
+    )?;
+
     // 4 个 *RejectLevel 键语义由「达到该等级即拒绝」调整为「超过该等级才拒绝」（配置值=允许自动执行的
     // 最高等级），缺省值相应降一档以保持原有行为：fix 键 critical→high、analyze 键 high→medium。
     // 仅迁移仍为旧描述且仍为旧缺省值的行（用户已自定义的不动；描述变更后幂等不再命中）
@@ -1220,6 +1240,7 @@ pub fn run() {
             commands::ops::ops_alert_stats,
             commands::ops::ops_alert_retry_analysis,
             commands::ops::ops_service_list,
+            commands::ops::ops_service_set_probe_url,
             // 服务器运维模式 (ops: 运维助手 + 对话运维)
             commands::ops::ops_agent_ensure,
             commands::ops::ops_chat_session_list,
