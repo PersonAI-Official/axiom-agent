@@ -202,6 +202,35 @@ pub trait MetricCapability: Send + Sync {
     fn collect(&self, conn: &Arc<dyn DbConnection>) -> Result<Vec<(String, String)>, String>;
 }
 
+// ── 采集 SQL 记录器（采集日志页面：数据源采集方式列展示实际脚本）──
+//
+// MetricCapability::collect 在采集器的 spawn_blocking 线程内同步执行，
+// 各 DbConnection 实现的 exec / query_rows 调用 record_sql 即可
+// 按线程局部捕获本轮实际执行的全部 SQL / 命令，无需改动各指标的 SQL 组织方式。
+
+thread_local! {
+    static SQL_RECORDER: std::cell::RefCell<Option<Vec<String>>> = std::cell::RefCell::new(None);
+}
+
+/// 开始记录本线程执行的 SQL / 命令（采集器在 spawn_blocking 内调用）
+pub fn begin_sql_record() {
+    SQL_RECORDER.with(|r| *r.borrow_mut() = Some(Vec::new()));
+}
+
+/// 结束记录并取走本轮 SQL 列表（未开始记录时返回空）
+pub fn take_sql_record() -> Vec<String> {
+    SQL_RECORDER.with(|r| r.borrow_mut().take().unwrap_or_default())
+}
+
+/// 记录一条 SQL / 命令（各 DbConnection 的 exec / query_rows 实现内调用；未开启记录时为空操作）
+pub fn record_sql(sql: &str) {
+    SQL_RECORDER.with(|r| {
+        if let Some(list) = r.borrow_mut().as_mut() {
+            list.push(sql.to_string());
+        }
+    });
+}
+
 /// 会话管理能力（可选；见 §10 会话列表 / 杀会话）
 pub trait SessionCapability: Send + Sync {
     fn list_sessions(&self, conn: &Arc<dyn DbConnection>) -> Result<Vec<DbRow>, String>;
