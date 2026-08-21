@@ -30,6 +30,12 @@ export interface EventHandlerDeps {
     unlisteners: UnlistenFn[]
     /** 事件幂等去重：key = `${sessionId}:${type}:${id}`，避免同一事件重复推送导致消息重复 */
     seenEvents: Set<string>
+    /**
+     * 已封存的流式消息：key = `${sessionId}:R|T:${messageId}`。
+     * 历史回放已重建完整思考/正文（或 live 已收到对应 END）后，迟到的重复
+     * CHUNK 直接丢弃，避免在回放文本后重复追加（回放与实时流重叠场景）。
+     */
+    sealedChunks: Set<string>
     // Methods
     findSession: (id: string) => ChatSession | undefined
     findMessage: (ref: MsgRef) => ChatMessage | undefined
@@ -293,8 +299,9 @@ export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts
     }
 }
 
-/** 从事件 payload 提取幂等去重 key，返回空字符串表示不做去重（如 CHUNK 类增量事件） */
-function buildDedupId(type: string, payload: AguiPayload): string {
+/** 从事件 payload 提取幂等去重 key，返回空字符串表示不做去重（如 CHUNK 类增量事件）。
+ *  历史回放（replayHistory）同样用此函数回填 seenEvents，使回放后迟到的实时重复事件被去重 */
+export function buildDedupId(type: string, payload: AguiPayload): string {
     const strVal = (v: unknown): string => (typeof v === 'string' ? v : '')
     switch (type) {
     case 'RUN_STARTED':
@@ -477,6 +484,9 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
           typeof payload.messageId === 'string' && payload.messageId
               ? payload.messageId
               : deps.lastTextMsgId.get(session.id) ?? uid()
+        // 正文已封存（回放已重建完整内容或 END 已处理）：迟到的重复 chunk 直接丢弃，
+        // 避免追加到完整文本后造成内容重复
+        if (deps.sealedChunks.has(`${session.id}:T:${messageId}`)) break
         const msg = deps.ensureTextMessage(session, messageId)
         const delta = typeof (payload.delta ?? payload.content) === 'string'
             ? (payload.delta ?? payload.content) as string
@@ -523,6 +533,8 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             msg.streaming = false
             msg.ts = Date.now()
         }
+        // 正文已完整，封存该 messageId：后续迟到的重复 TEXT_MESSAGE_CHUNK 一律丢弃
+        if (messageId) deps.sealedChunks.add(`${session.id}:T:${messageId}`)
         break
     }
     case 'RUN_FINISHED':
@@ -553,7 +565,17 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         // 防御：同一 toolCallId 重复 START 不重复 push；
         // 例外：权限确认卡片已按 toolCallId 建好条目（TOOL_PERMISSION_REQUEST），
         // 确认后的真正执行复用该条目，仅更新状态/参数
-        const existing = deps.byToolCallId.get(toolCallId)
+        let existing = deps.byToolCallId.get(toolCallId)
+        if (!existing) {
+            // 兜底：历史回放重建的消息不注册 live 路由表，迟到的重复 START 在消息流中
+            // 按 toolCallId 查找（同 TOOL_CALL_END 的兜底），命中则补注册路由并复用该条目，
+            // 避免向新宿主重复 push 同 id 工具卡片
+            const host = session.messages.find((m) => m.toolCalls?.some((t) => t.id === toolCallId))
+            if (host) {
+                existing = { sessionId: session.id, messageId: host.id }
+                deps.byToolCallId.set(toolCallId, existing)
+            }
+        }
         if (existing) {
             const existMsg = deps.findMessage(existing)
             const existTool = existMsg?.toolCalls?.find((t) => t.id === toolCallId)
@@ -658,6 +680,9 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     }
     case 'REASONING_MESSAGE_CHUNK': {
         const messageId = typeof payload.messageId === 'string' ? payload.messageId : ''
+        // 思考已封存（回放已重建完整内容或 END 已处理）：迟到的重复 chunk 直接丢弃，
+        // 避免追加到完整思考文本后造成内容重复
+        if (messageId && deps.sealedChunks.has(`${session.id}:R:${messageId}`)) break
         const ref_ = deps.byReasoningId.get(messageId)
         const msg = ref_ ? deps.findMessage(ref_) : undefined
         if (msg) {
@@ -687,6 +712,8 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                 msg.reasoning = payload.content
             }
         }
+        // 思考已完整，封存该 messageId：后续迟到的重复 REASONING_MESSAGE_CHUNK 一律丢弃
+        if (messageId) deps.sealedChunks.add(`${session.id}:R:${messageId}`)
         break
     }
     case 'CUSTOM': {

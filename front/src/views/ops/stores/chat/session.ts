@@ -12,6 +12,10 @@ export interface SessionDeps {
     agentId: string
     ready: boolean
     loadedSessions: Set<string>
+    /** 事件幂等去重集合（回放时回填，key = `${sessionId}:${type}:${id}`） */
+    seenEvents: Set<string>
+    /** 已封存流式消息（回放时回填，key = `${sessionId}:R|T:${messageId}`），迟到的重复 CHUNK 据此丢弃 */
+    sealedChunks: Set<string>
     subAgentHistory: Map<string, SubAgentPageState>
     byConfirmId: Map<string, { sessionId: string; messageId: string }>
     /** 数据源 SQL 确认流的 messageId 集合（回放时回填，confirm/cancel 据此路由到 datasource_sql_confirm/cancel） */
@@ -90,7 +94,12 @@ export async function loadHistory(sessionId: string, deps: SessionDeps) {
     if (!session) return
     try {
         const events = await deps.$api.ops.chatHistory(sessionId)
-        replayHistory(session, (events ?? []) as AguiPayload[], deps.dbConfirmIds)
+        replayHistory(session, (events ?? []) as AguiPayload[], deps.dbConfirmIds, {
+            seenEvents: deps.seenEvents,
+            byToolCallId: deps.byToolCallId,
+            byReasoningId: deps.byReasoningId,
+            sealedChunks: deps.sealedChunks,
+        })
     } catch (e) {
         // 拉取失败允许重试：移除标记，下次进入再加载
         deps.removeLoadedSession(sessionId)
@@ -170,6 +179,8 @@ export async function removeSession(id: string, deps: SessionDeps) {
     for (const [k, v] of deps.byReasoningId) if (v.sessionId === id) deps.byReasoningId.delete(k)
     for (const [k, v] of deps.bySubAgentInvocation) if (v.sessionId === id) deps.bySubAgentInvocation.delete(k)
     for (const [k, v] of deps.convToSession) if (v === id) deps.convToSession.delete(k)
+    for (const k of deps.sealedChunks) if (k.startsWith(`${id}:`)) deps.sealedChunks.delete(k)
+    for (const k of deps.seenEvents) if (k.startsWith(`${id}:`)) deps.seenEvents.delete(k)
     deps.lastTextMsgId.delete(id)
     deps.runStartedAt.delete(id)
     deps.subAgentHistory.delete(id)
@@ -200,6 +211,8 @@ export async function removeMessagesFrom(id: string, messageId: string, deps: Se
     for (const [k, v] of deps.byReasoningId) if (v.sessionId === id) deps.byReasoningId.delete(k)
     for (const [k, v] of deps.bySubAgentInvocation) if (v.sessionId === id) deps.bySubAgentInvocation.delete(k)
     for (const [k, v] of deps.convToSession) if (v === id) deps.convToSession.delete(k)
+    for (const k of deps.sealedChunks) if (k.startsWith(`${id}:`)) deps.sealedChunks.delete(k)
+    for (const k of deps.seenEvents) if (k.startsWith(`${id}:`)) deps.seenEvents.delete(k)
     deps.lastTextMsgId.delete(id)
     deps.runStartedAt.delete(id)
     deps.subAgentHistory.delete(id)
@@ -263,9 +276,9 @@ export async function searchSessions(kw: string, deps: SessionDeps) {
     }
 }
 
-/** 导出会话为 Markdown */
-export async function exportSession(id: string, deps: SessionDeps) {
-    return await deps.$api.ops.chatSessionExport(id)
+/** 导出会话为 Markdown；传入 savePath 时由后端直接写入该路径并返回文件路径 */
+export async function exportSession(id: string, deps: SessionDeps, savePath?: string) {
+    return await deps.$api.ops.chatSessionExport(id, savePath)
 }
 
 /** 当前会话子智能体历史分页状态（未加载/无更多时返回 null，UI 据此展示加载按钮） */

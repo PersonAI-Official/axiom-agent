@@ -1,7 +1,7 @@
 import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
-import type { AguiPayload } from './types'
+import type { AguiPayload, MsgRef } from './types'
 import { applySubAgentEvent } from './sub_agent'
-import { captureTokenUsage, findExecSqlHost } from './events'
+import { buildDedupId, captureTokenUsage, findExecSqlHost } from './events'
 import { formatToolArgs, mapExecStatus, parseAskUserResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, uid } from './types'
 
 /**
@@ -41,6 +41,22 @@ export function replaySubAgentPage(session: ChatSession, events: AguiPayload[]) 
 }
 
 /**
+ * 回放时回填的 live 状态：让"回放重建的消息"与"迟到的实时重复事件"衔接。
+ * 回放本身不设置 streaming/pending/isResponding 等运行态标志，所有消息均为终态，
+ * 仅同步幂等与路由信息，避免回放与实时流重叠时产生重复卡片/重复文本。
+ */
+export interface LiveReplaySync {
+    /** 事件幂等去重集合（与 onAguiEvent 共用）：回填后同一事件的实时重复推送被丢弃 */
+    seenEvents: Set<string>
+    /** toolCallId → 消息路由：回填后迟到的 TOOL_CALL_* 事件可路由到回放重建的条目 */
+    byToolCallId: Map<string, MsgRef>
+    /** reasoning messageId → 消息路由 */
+    byReasoningId: Map<string, MsgRef>
+    /** 已封存流式消息（key = `${sessionId}:R|T:${messageId}`）：回放已含完整内容，后续重复 CHUNK 丢弃 */
+    sealedChunks: Set<string>
+}
+
+/**
  * 重放持久化的 AGUI 事件 + ops_db_command_* 事件，重建会话消息流。
  *
  * 事件来源：event_record 表（CHUNK 类事件落库时已过滤），按 sequence_no 正序处理。
@@ -54,9 +70,10 @@ export function replaySubAgentPage(session: ChatSession, events: AguiPayload[]) 
  *   供对话页显示上下文占用与缓存命中率（同 live 路径 captureTokenUsage）
  *
  * 与 onAguiEvent 的区别：不设置 streaming/pending/isResponding 等运行态标志，
- * 所有消息均为终态；不触碰 live 路由表（byToolCallId 等），避免影响进行中的运行。
+ * 所有消息均为终态；通过 liveSync 回填幂等去重集合与路由表（seenEvents /
+ * byToolCallId / byReasoningId / sealedChunks），使回放后迟到的实时重复事件被丢弃。
  */
-export function replayHistory(session: ChatSession, events: AguiPayload[], dbConfirmIds?: Set<string>) {
+export function replayHistory(session: ChatSession, events: AguiPayload[], dbConfirmIds?: Set<string>, liveSync?: LiveReplaySync) {
     const messages: ChatMessage[] = []
     const textById = new Map<string, ChatMessage>()
     const reasoningById = new Map<string, ChatMessage>()
@@ -79,6 +96,11 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
         // 子智能体事件不随主记录返回（ops_chat_history 已排除），
         // 由 ops_sub_agent_history 分页加载后经 replaySubAgentPage 聚合到执行卡片
         if (p.subAgent) continue
+        // 回填幂等去重集合：回放后同一事件的实时重复推送（回放与实时流重叠）将被 onAguiEvent 丢弃
+        if (liveSync) {
+            const dedupId = buildDedupId(type, p)
+            if (dedupId) liveSync.seenEvents.add(`${session.id}:${dedupId}`)
+        }
         switch (type) {
         case 'RUN_STARTED': {
             const input = p.input as { question?: unknown } | undefined
@@ -101,6 +123,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             const existing = messages.find((m) => m.id === messageId)
             if (existing) {
                 reasoningById.set(messageId, existing)
+                liveSync?.byReasoningId.set(messageId, { sessionId: session.id, messageId: existing.id })
                 break
             }
             const msg: ChatMessage = {
@@ -112,6 +135,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             }
             messages.push(msg)
             reasoningById.set(messageId, msg)
+            liveSync?.byReasoningId.set(messageId, { sessionId: session.id, messageId: msg.id })
             break
         }
         case 'REASONING_END': {
@@ -121,7 +145,11 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             const msg = messageId ? reasoningById.get(messageId) : undefined
             if (msg) {
                 const c = strVal(p.content)
-                if (c) msg.reasoning = c
+                if (c) {
+                    msg.reasoning = c
+                    // 思考已含完整内容，封存：迟到的实时 REASONING_MESSAGE_CHUNK 丢弃，避免重复追加
+                    liveSync?.sealedChunks.add(`${session.id}:R:${messageId}`)
+                }
             }
             break
         }
@@ -164,6 +192,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             if (msg) {
                 const c = strVal(p.content)
                 if (c && !msg.content) msg.content = c
+                // 正文已含完整内容，封存：迟到的实时 TEXT_MESSAGE_CHUNK 丢弃，避免重复追加
+                if (c) liveSync?.sealedChunks.add(`${session.id}:T:${messageId}`)
             }
             break
         }
@@ -173,6 +203,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             if (msg) {
                 const c = strVal(p.content)
                 if (c && !msg.content) msg.content = c
+                if (c) liveSync?.sealedChunks.add(`${session.id}:T:${messageId}`)
             }
             break
         }
@@ -184,6 +215,10 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             const existTool = toolHostById.get(toolCallId)?.toolCalls?.find((t) => t.id === toolCallId)
             if (existTool) {
                 existTool.status = 'success'
+                const existHost = toolHostById.get(toolCallId)
+                if (existHost) {
+                    liveSync?.byToolCallId.set(toolCallId, { sessionId: session.id, messageId: existHost.id })
+                }
                 break
             }
             // 始终复用最近一条 agent 消息作为宿主（同 ensureToolHostMessage 语义），
@@ -207,6 +242,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 ts: tsOf(p),
             })
             toolHostById.set(toolCallId, host)
+            liveSync?.byToolCallId.set(toolCallId, { sessionId: session.id, messageId: host.id })
             break
         }
         case 'TOOL_CALL_END': {
@@ -285,6 +321,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                     }
                     host.toolCalls.push(tool)
                     toolHostById.set(toolCallId, host)
+                    liveSync?.byToolCallId.set(toolCallId, { sessionId: session.id, messageId: host.id })
                 }
                 tool.permission = {
                     conversationId: strVal(value?.conversationId) || strVal(p.conversationId),

@@ -614,9 +614,9 @@ const ops = {
     async chatSessionSearch(keyword: string) {
         return invokeCommand<OpsChatSession[]>('ops_chat_session_search', { keyword })
     },
-    /** 导出会话为 Markdown */
-    async chatSessionExport(id: string) {
-        return invokeCommand<string>('ops_chat_session_export', { id })
+    /** 导出会话为 Markdown；传入 savePath 时由后端直接写入该路径并返回文件路径 */
+    async chatSessionExport(id: string, savePath?: string) {
+        return invokeCommand<string>('ops_chat_session_export', { id, savePath })
     },
     /** 加载运维会话历史事件（按 sequence_no 正序，仅主智能体事件；子智能体记录经 subAgentHistory 分页加载） */
     chatHistory(sessionId: string) {

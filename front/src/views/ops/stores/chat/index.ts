@@ -109,6 +109,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     /** AGUI 事件幂等去重集合：key = `${sessionId}:${type}:${id}` */
     const seenEvents = new Set<string>()
 
+    /**
+     * 已封存的流式消息：key = `${sessionId}:R|T:${messageId}`。
+     * 历史回放已重建完整思考/正文（或 live 收到对应 END）后封存，
+     * 迟到的重复 CHUNK 据此丢弃，避免回放与实时流重叠时内容重复追加。
+     */
+    const sealedChunks = new Set<string>()
+
     /** 最近一次 send 的会话：ops_db_command_* 事件不带 sessionId，新卡片路由到它 */
     let activeSessionId = ''
 
@@ -386,6 +393,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         runStartedAt,
         unlisteners,
         seenEvents,
+        sealedChunks,
         findSession,
         findMessage,
         ensureTextMessage,
@@ -410,6 +418,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         get agentId() { return agentId.value },
         get ready() { return ready.value },
         loadedSessions,
+        seenEvents,
+        sealedChunks,
         subAgentHistory,
         byConfirmId,
         dbConfirmIds,
@@ -501,8 +511,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return sessionSearchSessions(kw, sessionDeps)
     }
 
-    async function exportSession(id: string) {
-        return sessionExportSession(id, sessionDeps)
+    async function exportSession(id: string, savePath?: string) {
+        return sessionExportSession(id, sessionDeps, savePath)
     }
 
     // 关键词变更时防抖调用后端搜索（空输入恢复完整列表）

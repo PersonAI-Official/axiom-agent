@@ -146,7 +146,7 @@ const pipelineStages = computed<PipelineStage[]>(() => [
             '新告警写入即进入待排查队列，由后台轮询自动拾取驱动 AI 排查，无需人工派单',
             'ReAct 多步推理循环驱动 21 个运维工具，自主执行命令收集证据链',
             '子智能体并行诊断，多台服务器、多个服务分头排查',
-            `同服务器同指标 ${builtinConfig.value.analyzeDebounceMin} 分钟防抖、并发上限 ${builtinConfig.value.analyzeConcurrency}、单次 5 分钟超时，重启自动恢复未完成的排查`,
+            `同服务器同指标 ${builtinConfig.value.analyzeDebounceMin} 分钟防抖、并发上限 ${builtinConfig.value.analyzeConcurrency}、单次 30 分钟超时，重启自动恢复未完成的排查`,
             '排查结论（根因与处置建议）自动回写告警详情',
         ],
     },
@@ -1277,7 +1277,7 @@ async function removeTask(t: ScheduleTask) {
             </div>
             <div class="consume-step">
               <span class="consume-step-no">6</span>
-              <span>超时熔断：仅分析 5 分钟、自动修复 10 分钟，超时终止并标记失败</span>
+              <span>超时熔断：仅分析 30 分钟、自动修复 60 分钟，超时终止并标记失败</span>
             </div>
             <div class="consume-step">
               <span class="consume-step-no">7</span>

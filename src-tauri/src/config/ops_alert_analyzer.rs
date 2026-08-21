@@ -63,9 +63,9 @@ use crate::commands::chat::stream_chat::get_config_value;
 use crate::commands::ops::run_ops_agent_quest_full;
 
 /// 单会话排查超时（秒，仅分析模式）
-const ANALYZE_TIMEOUT_SECS: u64 = 300;
+const ANALYZE_TIMEOUT_SECS: u64 = 1800;
 /// 单会话排查处理超时（秒，自动处理模式：修复命令耗时更长）
-const AUTO_HANDLE_TIMEOUT_SECS: u64 = 600;
+const AUTO_HANDLE_TIMEOUT_SECS: u64 = 3600;
 /// 待排查告警轮询默认间隔（秒）：`opsAnalyzePollIntervalSec` 可配（60–3600），每轮重读即时生效
 const POLL_INTERVAL_SECS: i64 = 300;
 /// 排查消息携带的指标序列条数（最近 30 分钟）

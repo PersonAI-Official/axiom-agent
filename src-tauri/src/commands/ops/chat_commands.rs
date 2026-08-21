@@ -163,10 +163,15 @@ pub async fn ops_chat_session_search(
 ///
 /// 对话过程从 event_record 重放主智能体 AGUI 事件生成（与 ops_chat_history 同一
 /// 数据源），包含用户提问、助手回复、思考过程、工具调用与命令确认记录。
+///
+/// 传入 savePath 时由后端直接写入该路径并返回文件路径（前端经 Tauri 原生保存
+/// 对话框取得路径，规避 WebView2 File System Access API 对系统目录的限制）；
+/// 否则返回 Markdown 文本。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_chat_session_export(
     state: State<'_, AppState>,
     id: String,
+    save_path: Option<String>,
 ) -> Result<Res<String>, AppError> {
     let po = state
         .ops_chat_session_mapper
@@ -251,6 +256,12 @@ pub async fn ops_chat_session_export(
         md.push_str("_暂无对话记录_\n");
     } else {
         md.push_str(&conversation);
+    }
+
+    if let Some(save_path) = save_path {
+        std::fs::write(&save_path, &md)
+            .map_err(|e| AppError::Internal(format!("导出会话失败: {e}")))?;
+        return Ok(Res::ok(save_path));
     }
 
     Ok(Res::ok(md))

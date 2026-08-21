@@ -44,6 +44,8 @@ import skillApi from '@/api/moudels/skill'
 import mcpApi from '@/api/moudels/mcp'
 import type { McpServerItem } from '@/api/moudels/mcp'
 import configApi from '@/api/moudels/config'
+import { isTauri } from '@/utils/tauri'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 
 // keep-alive 按组件名缓存：切换路由时对话页不卸载，AG-UI 事件流保持接收
 defineOptions({ name: 'OpsChatPage' })
@@ -767,9 +769,23 @@ async function exportCurrentSession() {
     if (!session || exporting.value) return
     exporting.value = true
     try {
+        // Windows 文件名不允许 \ / : * ? " < > |，会话标题可能包含这些字符
+        const fileName = `${(session.title || '会话').replace(/[\\/:*?"<>|]/g, '_')}.md`
+        // Tauri 桌面端：使用原生保存对话框 + 后端写文件，
+        // 规避 WebView2 File System Access API 对系统目录的限制（tauri.localhost 无法写入）
+        if (isTauri) {
+            const savePath = await saveDialog({
+                title: '导出会话',
+                defaultPath: fileName,
+                filters: [{ name: 'Markdown', extensions: ['md'] }],
+            })
+            if (!savePath) return // 用户取消
+            await chat.exportSession(session.id, savePath)
+            ElMessage.success('会话已导出')
+            return
+        }
         const md = await chat.exportSession(session.id)
-        const fileName = `${session.title || '会话'}.md`
-        // Tauri WebView2 不处理 <a download> 下载，优先使用 File System Access API 保存
+        // 浏览器环境：优先 File System Access API，不可用则回退 Blob 下载
         if (typeof window.showSaveFilePicker === 'function') {
             try {
                 const handle = await window.showSaveFilePicker({
