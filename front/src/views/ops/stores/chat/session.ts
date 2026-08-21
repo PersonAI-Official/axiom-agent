@@ -51,6 +51,7 @@ export interface SessionDeps {
         chatSessionList: () => Promise<OpsChatSession[]>
         chatSessionCreate: (serverIds: string[], title: string, datasourceIds?: string[]) => Promise<OpsChatSession>
         chatSessionDelete: (id: string) => Promise<void>
+        chatMessagesDelete: (conversationId: string, questId: string) => Promise<boolean>
         chatSessionArchive: (id: string, archived: boolean) => Promise<OpsChatSession>
         chatSessionBindServers: (id: string, serverIds: string[], datasourceIds?: string[]) => Promise<OpsChatSession>
         chatSessionSearch: (kw: string) => Promise<OpsChatSession[]>
@@ -177,6 +178,32 @@ export async function removeSession(id: string, deps: SessionDeps) {
     if (deps.currentIdRef.value === id) {
         deps.setCurrentId(deps.sessionsRef.value.find((s) => !s.archived)?.id ?? '')
     }
+}
+
+/**
+ * 删除某条用户消息（含其回答）及其后续所有对话。
+ * 后端 delete_chat_messages 以该消息所在 conversation 为边界，删除
+ * event_record / raw_memory / short_term_memory 并级联清理长期记忆与事件日志文件；
+ * 前端清空本地路由/索引缓存后全量重新回放剩余历史（含子智能体执行记录）。
+ */
+export async function removeMessagesFrom(id: string, messageId: string, deps: SessionDeps) {
+    const session = deps.findSession(id)
+    const msg = session?.messages.find((m) => m.id === messageId)
+    if (!session || !msg) return
+    if (!msg.conversationId) throw new Error('该消息缺少定位信息，无法删除')
+    await deps.$api.ops.chatMessagesDelete(msg.conversationId, id)
+    session.messages = []
+    deps.removeLoadedSession(id)
+    for (const [k, v] of deps.byConfirmId) if (v.sessionId === id) deps.byConfirmId.delete(k)
+    for (const [k, v] of deps.byExecutorId) if (v.sessionId === id) deps.byExecutorId.delete(k)
+    for (const [k, v] of deps.byToolCallId) if (v.sessionId === id) deps.byToolCallId.delete(k)
+    for (const [k, v] of deps.byReasoningId) if (v.sessionId === id) deps.byReasoningId.delete(k)
+    for (const [k, v] of deps.bySubAgentInvocation) if (v.sessionId === id) deps.bySubAgentInvocation.delete(k)
+    for (const [k, v] of deps.convToSession) if (v === id) deps.convToSession.delete(k)
+    deps.lastTextMsgId.delete(id)
+    deps.runStartedAt.delete(id)
+    deps.subAgentHistory.delete(id)
+    await loadHistory(id, deps)
 }
 
 /** 双击归档/恢复：归档后若当前会话被隐藏，切到第一个未归档会话 */

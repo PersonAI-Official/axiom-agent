@@ -1590,7 +1590,7 @@ fn parse_positive_i64(output: &str) -> Option<i64> {
 
 /// 解析最大带宽输出：up 状态物理网卡的速率（Mb/s），每行 `网卡名 速率`
 /// 样例：
-/// ```
+/// ```text
 /// eth0 1000
 /// eth1 10000
 /// ```
@@ -1612,7 +1612,7 @@ fn parse_max_bandwidth(output: &str) -> Option<f64> {
 
 /// 解析 `ss -s` 输出，返回 (总连接数, TIME_WAIT 数)
 /// 样例：
-/// ```
+/// ```text
 /// Total: 185
 /// TCP:   120 (estab 50, closed 30, orphaned 0, synrecv 0, timewait 20/0), ports 0
 /// ```

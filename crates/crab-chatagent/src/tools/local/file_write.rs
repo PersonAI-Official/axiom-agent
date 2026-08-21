@@ -1,15 +1,37 @@
 use std::sync::Arc;
 
 use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::handler::{RegexReplaceResult, ToolLocalExecHandler};
+use crate::util::edit_engine::FileEdit;
+use crate::util::file_hash::MAX_WRITE_BYTES;
 
 use super::EXECUTOR_ID;
 
+/// 写入大小超限的统一报错（含实际上限与当前大小）
+fn size_limit_error(action: &str, actual: usize) -> String {
+    format!(
+        "{}内容大小 {} 字节超出单次写入上限 {} 字节（64KB），已拒绝执行；超长内容请用占位符骨架分段填充（见 createFile 说明）",
+        action, actual, MAX_WRITE_BYTES
+    )
+}
+
+/// 本地变更工具的风险预评估（供 TOOL_CALL_START 参数补充与引擎权限门槛判定）：
+/// 判定串为语义化工具命令，与执行路径 confirm_gate 的判定串一致以共享判定缓存；
+/// handler 无判定能力（None）时不注入，引擎权限层对缺失 riskLevel 保守保持 Ask。
+fn enrich_local_risk(handler: &Arc<dyn ToolLocalExecHandler>, tool_command: String) -> Option<Value> {
+    let verdict = handler.assess_local_risk(&tool_command, "")?;
+    Some(serde_json::json!({
+        "riskLevel": verdict.level,
+        "riskLevelDesc": verdict.explanation,
+        "riskImpact": verdict.impact,
+    }))
+}
+
 /// 设置文件内容工具
 ///
-/// 支持全量写入或按行范围局部替换，文件不存在时自动创建。
+/// 仅整文件覆盖写入，文件不存在时自动创建；内容不得超过 64KB。
 pub struct SetFileContentTool {
     handler: Arc<dyn ToolLocalExecHandler>,
 }
@@ -27,7 +49,7 @@ impl FunctionTool for SetFileContentTool {
     }
 
     fn description(&self) -> &str {
-        "设置文件内容：不指定行号时整文件写入或覆盖（文件不存在时自动创建）；指定 startLine/endLine 时仅替换对应行范围，其余内容保持不变"
+        "整文件覆盖写入（文件不存在时自动创建，内容不超过 64KB）；新建文件优先用 createFile，局部修改已有文件用 editFileByReplace"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -42,22 +64,15 @@ impl FunctionTool for SetFileContentTool {
                 "content",
                 "string",
                 Some(true),
-                "要设置的文件内容（允许空字符串，可用于创建空文件）",
+                "要设置的文件内容（允许空字符串，可用于创建空文件；不超过 64KB）",
             )
             .with_allow_empty(),
-            FunctionToolParam::new(
-                "startLine",
-                "integer",
-                Some(false),
-                "起始行号（从 1 开始，含）；省略时忽略行范围，整文件完全覆盖写入",
-            ),
-            FunctionToolParam::new(
-                "endLine",
-                "integer",
-                Some(false),
-                "结束行号（从 1 开始，含），仅在提供 startLine 时生效；省略时默认为 startLine",
-            ),
         ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let file_path = arguments["filePath"].as_str()?;
+        enrich_local_risk(&self.handler, format!("setFileContent {}", file_path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -81,151 +96,230 @@ impl FunctionTool for SetFileContentTool {
             }
         };
 
-        let start_opt = match arguments.get("startLine") {
-            None | Some(Value::Null) => None,
-            Some(v) => match v.as_i64() {
-                Some(n) if n >= 1 => Some(n as usize),
-                _ => {
-                    return FunctionToolResult::failure(
-                        "startLine 行号必须为正整数",
-                        EXECUTOR_ID,
-                    )
-                }
-            },
-        }; 
-        
+        if content.len() > MAX_WRITE_BYTES {
+            return FunctionToolResult::failure(size_limit_error("", content.len()), EXECUTOR_ID);
+        }
 
-        match start_opt {
-            Some(start) => {
-                let end = match arguments.get("endLine") {
-                    None | Some(Value::Null) => start,
-                    Some(v) => match v.as_i64() {
-                        Some(n) if n >= 1 => n as usize,
-                        _ => {
-                            return FunctionToolResult::failure(
-                                "endLine 行号必须为正整数",
-                                EXECUTOR_ID,
-                            )
-                        }
-                    },
-                };
-                match self.handler.write_file_range(file_path, start, end, content) {
-                    Ok(()) => FunctionToolResult::success(
-                        format!("File content set successfully: {}", file_path),
-                        EXECUTOR_ID,
-                    ),
-                    Err(e) => FunctionToolResult::failure(
-                        format!("Failed to set file content: {}", e),
-                        EXECUTOR_ID,
-                    ),
-                }
-            }
-            None => {
-                match self.handler.set_file_content(file_path, content) {
-                    Ok(()) => FunctionToolResult::success(
-                        format!("File content set successfully: {}", file_path),
-                        EXECUTOR_ID,
-                    ),
-                    Err(reason) => FunctionToolResult::failure(
-                        format!("Failed to set file content: {}. Reason: {}", file_path, reason),
-                        EXECUTOR_ID,
-                    ),
-                }
-            }
+        match self.handler.set_file_content(file_path, content) {
+            Ok(()) => FunctionToolResult::success(
+                format!("File content set successfully: {}", file_path),
+                EXECUTOR_ID,
+            ),
+            Err(reason) => FunctionToolResult::failure(
+                format!("Failed to set file content: {}. Reason: {}", file_path, reason),
+                EXECUTOR_ID,
+            ),
         }
     }
 }
 
-/// 替换文件内容工具
+/// 创建新文件工具
 ///
-/// 通过文本匹配替换文件内容。
-pub struct ReplaceFileContentTool {
+/// 仅创建新文件（已存在报错，无 overwrite），一次性写入完整内容（≤64KB），
+/// 自动创建父目录；description 内含超大内容占位符骨架规则。
+pub struct CreateFileTool {
     handler: Arc<dyn ToolLocalExecHandler>,
 }
 
-impl ReplaceFileContentTool {
+impl CreateFileTool {
     pub fn new(handler: Arc<dyn ToolLocalExecHandler>) -> Self {
         Self { handler }
     }
 }
 
 #[async_trait::async_trait]
-impl FunctionTool for ReplaceFileContentTool {
+impl FunctionTool for CreateFileTool {
     fn name(&self) -> &str {
-        "replaceFileContent"
+        "createFile"
     }
 
     fn description(&self) -> &str {
-        "按文本匹配替换文件内容（仅替换第一处匹配）；局部修改已有文件时使用，oldText 需在文件中精确匹配"
+        "创建新文件并一次性写入完整内容（仅创建，文件已存在时报错不覆盖；自动创建父目录；内容不超过 64KB），返回路径/行数/字节数/hash。需要突破单次输出长度限制时：先写入占位符骨架（每段一个 <<<<SECTION_N>>>>，N 从 1 起全局唯一），再按编号用 editFileByReplace 逐段填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，无需重新读取；全部填充后用 grep 搜索 \"<<<<\" 确认无残留占位符（不要读全文确认）；成品文件仍不得超过 64KB"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![
             FunctionToolParam::new(
-                "path",
+                "filePath",
                 "string",
                 Some(true),
-                "要修改的文件路径",
+                "要创建的文件路径（已存在时报错；父目录不存在时自动创建）",
             ),
             FunctionToolParam::new(
-                "oldText",
+                "content",
                 "string",
                 Some(true),
-                "要匹配并替换的文本",
+                "完整文件内容（允许空字符串；不超过 64KB）",
+            )
+            .with_allow_empty(),
+        ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let file_path = arguments["filePath"].as_str()?;
+        enrich_local_risk(&self.handler, format!("createFile {}", file_path))
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let file_path = match arguments["filePath"].as_str() {
+            Some(s) => s,
+            None => {
+                return FunctionToolResult::failure(
+                    "Missing required parameter: filePath",
+                    EXECUTOR_ID,
+                )
+            }
+        };
+
+        let content = match arguments["content"].as_str() {
+            Some(s) => s,
+            None => {
+                return FunctionToolResult::failure(
+                    "Missing required parameter: content",
+                    EXECUTOR_ID,
+                )
+            }
+        };
+
+        if content.len() > MAX_WRITE_BYTES {
+            return FunctionToolResult::failure(size_limit_error("", content.len()), EXECUTOR_ID);
+        }
+
+        match self.handler.create_file(file_path, content) {
+            Ok(w) => FunctionToolResult::success(
+                format!(
+                    "文件已创建: {}，{} 行 / {} 字节，hash: {}（后续编辑请用 editFileByReplace 并携带该 hash 作为 expectedHash）",
+                    w.path, w.line_count, w.size_bytes, w.hash
+                ),
+                EXECUTOR_ID,
+            ),
+            Err(reason) => FunctionToolResult::failure(
+                format!("Failed to create file: {}. Reason: {}", file_path, reason),
+                EXECUTOR_ID,
+            ),
+        }
+    }
+}
+
+/// 精确匹配编辑文件工具
+///
+/// edits[] 顺序执行、原子落盘；`expectedHash` 必填，强制"先读取拿 hash → 再编辑"流程。
+pub struct EditFileByReplaceTool {
+    handler: Arc<dyn ToolLocalExecHandler>,
+}
+
+impl EditFileByReplaceTool {
+    pub fn new(handler: Arc<dyn ToolLocalExecHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for EditFileByReplaceTool {
+    fn name(&self) -> &str {
+        "editFileByReplace"
+    }
+
+    fn description(&self) -> &str {
+        "精确匹配编辑已存在文件：edits[] 顺序执行、原子落盘（任一失败全部不生效）；oldString 逐字符精确匹配、默认要求唯一（多处匹配报错并列出所在行号，确认全替换时设 replaceAll=true）；expectedHash 必填——取最近一次 readFileRange/createFile/editFileByReplace 返回的 hash，不匹配即拒绝并返回当前 hash（此时须重新读取）；hash 是防过期编辑的防呆机制；文件或编辑结果不得超过 64KB；成功返回新 hash，链式编辑可直接复用为下一次的 expectedHash"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new(
+                "filePath",
+                "string",
+                Some(true),
+                "要修改的文件路径（文件必须已存在）",
             ),
             FunctionToolParam::new(
-                "newText",
+                "edits",
+                "array",
+                Some(true),
+                "编辑列表，顺序执行；每条含 oldString（待匹配文本，逐字符精确匹配）、newString（替换后文本，不得含 \"<<<<\"）、replaceAll（可选，默认 false：要求 oldString 唯一匹配，true：替换全部匹配处）",
+            )
+            .with_schema(json!({
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "oldString": { "type": "string", "description": "待匹配文本，逐字符精确匹配" },
+                        "newString": { "type": "string", "description": "替换后的文本" },
+                        "replaceAll": { "type": "boolean", "description": "是否替换全部匹配处（默认 false，要求唯一匹配）" }
+                    },
+                    "required": ["oldString", "newString"]
+                }
+            })),
+            FunctionToolParam::new(
+                "expectedHash",
                 "string",
                 Some(true),
-                "替换后的新文本",
+                "文件当前内容的 hash（16 位十六进制，取自最近一次 readFileRange/createFile/editFileByReplace 的返回）；不匹配即拒绝并返回当前 hash",
             ),
         ]
     }
 
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let path = arguments["filePath"].as_str()?;
+        enrich_local_risk(&self.handler, format!("editFileByReplace {}", path))
+    }
+
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
-        let path = match arguments["path"].as_str() {
+        let path = match arguments["filePath"].as_str() {
             Some(s) => s,
             None => {
                 return FunctionToolResult::failure(
-                    "Missing required parameter: path",
+                    "Missing required parameter: filePath",
                     EXECUTOR_ID,
                 )
             }
         };
 
-        let old_text = match arguments["oldText"].as_str() {
-            Some(s) => s,
-            None => {
+        let expected_hash = match arguments["expectedHash"].as_str() {
+            Some(s) if !s.is_empty() => s,
+            _ => {
                 return FunctionToolResult::failure(
-                    "Missing required parameter: oldText",
+                    "Missing required parameter: expectedHash（先用 readFileRange 读取文件获取 hash，再携带该 hash 编辑）",
                     EXECUTOR_ID,
                 )
             }
         };
 
-        let new_text = match arguments["newText"].as_str() {
-            Some(s) => s,
+        let edits: Vec<FileEdit> = match arguments.get("edits") {
+            Some(v) => match serde_json::from_value(v.clone()) {
+                Ok(e) => e,
+                Err(e) => {
+                    return FunctionToolResult::failure(
+                        format!("参数 edits 格式错误（应为 [{{oldString, newString, replaceAll?}}] 数组）: {}", e),
+                        EXECUTOR_ID,
+                    )
+                }
+            },
             None => {
                 return FunctionToolResult::failure(
-                    "Missing required parameter: newText",
+                    "Missing required parameter: edits",
                     EXECUTOR_ID,
                 )
             }
         };
 
-        let success = self
-            .handler
-            .replace_file_content(path, old_text, new_text);
-        if success {
-            FunctionToolResult::success(
-                format!("File content replaced successfully: {}", path),
+        match self.handler.edit_file_by_replace(path, edits, expected_hash) {
+            Ok(outcome) => FunctionToolResult::success(
+                format!(
+                    "编辑完成: {}，应用 {} 条编辑、替换 {} 处，行数 {} -> {}，新 hash: {}（链式编辑可直接复用为下一次 expectedHash）",
+                    path,
+                    outcome.applied_edits,
+                    outcome.replaced,
+                    outcome.old_line_count,
+                    outcome.new_line_count,
+                    outcome.new_hash
+                ),
                 EXECUTOR_ID,
-            )
-        } else {
-            FunctionToolResult::failure(
-                format!("Failed to replace file content (oldText not found): {}", path),
+            ),
+            Err(e) => FunctionToolResult::failure(
+                format!("Failed to edit file: {}. Reason: {}", path, e),
                 EXECUTOR_ID,
-            )
+            ),
         }
     }
 }
@@ -275,6 +369,11 @@ impl FunctionTool for RegexReplaceTool {
                 "替换后的文本，可用 $1/$2 或 ${name} 引用捕获组",
             ),
         ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let path = arguments["path"].as_str()?;
+        enrich_local_risk(&self.handler, format!("regexReplace {}", path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -398,6 +497,11 @@ impl FunctionTool for DeleteFileTool {
         )]
     }
 
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let path = arguments["filePath"].as_str()?;
+        enrich_local_risk(&self.handler, format!("deleteFile {}", path))
+    }
+
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
         let raw = arguments
             .get("filePath")
@@ -481,6 +585,11 @@ impl FunctionTool for DeleteDirectoryTool {
                 "是否递归删除全部子文件和子目录（默认 false，仅删除空目录）",
             ),
         ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let path = arguments["dirPath"].as_str()?;
+        enrich_local_risk(&self.handler, format!("deleteDirectory {}", path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -569,6 +678,12 @@ impl FunctionTool for MoveFileTool {
                 "目标文件路径（绝对路径或相对于工作空间的路径），目标已存在时报错不覆盖",
             ),
         ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let source = arguments["sourcePath"].as_str()?;
+        let target = arguments["targetPath"].as_str().unwrap_or("");
+        enrich_local_risk(&self.handler, format!("moveFile {} -> {}", source, target))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {

@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::handler::OpsFileHandler;
 use crate::tools::{require_str, ToolBuildContext};
+use crate::util::edit_engine::FileEdit;
 
 /// 执行器标识
 const EXECUTOR_ID: &str = "opsFile";
@@ -43,7 +44,7 @@ impl FunctionTool for ReadRemoteFileTool {
     }
 
     fn description(&self) -> &str {
-        "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断）"
+        "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断），输出头部含总行数/字节数/hash；hash 可作为 editRemoteFileByReplace 的 expectedHash（仅 ≤64KB 文件可编辑；>64KB 文件的 hash 为头/中/尾采样 hash，仅供信息展示）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -69,7 +70,26 @@ impl FunctionTool for ReadRemoteFileTool {
         };
 
         match self.handler.read_remote_file(server_id, path) {
-            Ok(content) => FunctionToolResult::success(content, EXECUTOR_ID),
+            Ok(outcome) => {
+                let lines_part = outcome
+                    .total_lines
+                    .map(|n| format!("总行数: {}，", n))
+                    .unwrap_or_default();
+                let sampled_note = if outcome.truncated {
+                    "（文件 >64KB，为头/中/尾各 8KB 的采样 hash，仅供信息展示）"
+                } else {
+                    ""
+                };
+                let mut out = format!(
+                    "{}字节数: {}，hash: {}{}\n",
+                    lines_part, outcome.size_bytes, outcome.hash, sampled_note
+                );
+                if outcome.truncated {
+                    out.push_str("...[内容已截断，仅显示前 64KB]\n");
+                }
+                out.push_str(&outcome.content);
+                FunctionToolResult::success(out, EXECUTOR_ID)
+            }
             Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
         }
     }
@@ -377,6 +397,21 @@ impl FunctionTool for WriteRemoteFileTool {
         ]
     }
 
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        // 用与执行路径一致的判定器预评估风险（判定串为语义化工具命令，与执行路径
+        // 共享判定缓存），随 TOOL_CALL_START 推送并供引擎按 confirmLevel 门槛判定
+        let server_id = arguments["serverId"].as_str()?;
+        let path = arguments["path"].as_str()?;
+        let intent = arguments["intent"].as_str().unwrap_or("");
+        let tool_command = format!("writeRemoteFile {}", path);
+        let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
+        Some(serde_json::json!({
+            "riskLevel": verdict.level,
+            "riskLevelDesc": verdict.explanation,
+            "riskImpact": verdict.impact,
+        }))
+    }
+
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
         let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
             Ok(s) => s,
@@ -403,6 +438,247 @@ impl FunctionTool for WriteRemoteFileTool {
         match self.handler.write_remote_file(server_id, path, content, intent) {
             Ok(()) => FunctionToolResult::success(
                 format!("远程文件写入成功: {}", path),
+                EXECUTOR_ID,
+            ),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
+// ─── createRemoteFile ────────────────────────────────────────
+
+/// 创建远程新文件工具
+///
+/// 仅创建（远端已存在报错，无 overwrite），内容 ≤64KB；
+/// 写前自动备份、风险预评估与确认流在 handler 内完成。
+pub struct CreateRemoteFileTool {
+    handler: Arc<dyn OpsFileHandler>,
+}
+
+impl CreateRemoteFileTool {
+    pub fn new(handler: Arc<dyn OpsFileHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for CreateRemoteFileTool {
+    fn name(&self) -> &str {
+        "createRemoteFile"
+    }
+
+    fn description(&self) -> &str {
+        "在远程服务器创建新文件并一次性写入完整内容（仅创建，文件已存在时报错不覆盖；内容不超过 64KB；写前自动备份），返回路径/行数/字节数/hash。需要突破单次输出长度限制时：先写入占位符骨架（每段一个 <<<<SECTION_N>>>>，N 从 1 起全局唯一），再按编号用 editRemoteFileByReplace 逐段填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，无需重新读取；全部填充后用 grepRemoteFile 搜索 \"<<<<\" 确认无残留占位符（不要读全文确认）；成品文件仍不得超过 64KB"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("serverId", "string", Some(true), "服务器 ID"),
+            FunctionToolParam::new(
+                "path",
+                "string",
+                Some(true),
+                "文件绝对路径，禁止含 `;` `|` 反引号等拼接符；已存在时报错",
+            ),
+            FunctionToolParam::new(
+                "content",
+                "string",
+                Some(true),
+                "完整文件内容（允许空字符串；不超过 64KB）",
+            )
+            .with_allow_empty(),
+            FunctionToolParam::new(
+                "intent",
+                "string",
+                Some(true),
+                "变更意图说明，写入审计与确认卡片",
+            ),
+        ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let server_id = arguments["serverId"].as_str()?;
+        let path = arguments["path"].as_str()?;
+        let intent = arguments["intent"].as_str().unwrap_or("");
+        let tool_command = format!("createRemoteFile {}", path);
+        let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
+        Some(serde_json::json!({
+            "riskLevel": verdict.level,
+            "riskLevelDesc": verdict.explanation,
+            "riskImpact": verdict.impact,
+        }))
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let path = match require_str(&arguments, "path", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let content = match arguments.get("content").and_then(|v| v.as_str()) {
+            Some(s) => s,
+            None => {
+                return FunctionToolResult::failure(
+                    "Missing required parameter: content",
+                    EXECUTOR_ID,
+                )
+            }
+        };
+        let intent = match require_str(&arguments, "intent", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+
+        match self.handler.create_remote_file(server_id, path, content, intent) {
+            Ok(w) => FunctionToolResult::success(
+                format!(
+                    "远程文件已创建: {}，{} 行 / {} 字节，hash: {}（后续编辑请用 editRemoteFileByReplace 并携带该 hash 作为 expectedHash）",
+                    w.path, w.line_count, w.size_bytes, w.hash
+                ),
+                EXECUTOR_ID,
+            ),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
+// ─── editRemoteFileByReplace ─────────────────────────────────
+
+/// 精确匹配编辑远程文件工具
+///
+/// edits[] 顺序执行、原子写回；`expectedHash` 必填，强制"先读取拿 hash → 再编辑"流程。
+pub struct EditRemoteFileByReplaceTool {
+    handler: Arc<dyn OpsFileHandler>,
+}
+
+impl EditRemoteFileByReplaceTool {
+    pub fn new(handler: Arc<dyn OpsFileHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for EditRemoteFileByReplaceTool {
+    fn name(&self) -> &str {
+        "editRemoteFileByReplace"
+    }
+
+    fn description(&self) -> &str {
+        "精确匹配编辑远程服务器上已存在文件：edits[] 顺序执行、原子写回（任一失败全部不生效）；oldString 逐字符精确匹配、默认要求唯一（多处匹配报错并列出所在行号，确认全替换时设 replaceAll=true）；expectedHash 必填——取最近一次 readRemoteFile/createRemoteFile/editRemoteFileByReplace 返回的 hash，不匹配即拒绝并返回当前 hash（此时须重新 readRemoteFile）；hash 是防过期编辑的防呆机制；文件或编辑结果不得超过 64KB；编辑前自动备份原文件；成功返回新 hash，链式编辑可直接复用为下一次的 expectedHash"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("serverId", "string", Some(true), "服务器 ID"),
+            FunctionToolParam::new(
+                "path",
+                "string",
+                Some(true),
+                "文件绝对路径，禁止含 `;` `|` 反引号等拼接符；文件必须已存在",
+            ),
+            FunctionToolParam::new(
+                "edits",
+                "array",
+                Some(true),
+                "编辑列表，顺序执行；每条含 oldString（待匹配文本，逐字符精确匹配）、newString（替换后文本，不得含 \"<<<<\"）、replaceAll（可选，默认 false：要求 oldString 唯一匹配，true：替换全部匹配处）",
+            )
+            .with_schema(json!({
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "oldString": { "type": "string", "description": "待匹配文本，逐字符精确匹配" },
+                        "newString": { "type": "string", "description": "替换后的文本" },
+                        "replaceAll": { "type": "boolean", "description": "是否替换全部匹配处（默认 false，要求唯一匹配）" }
+                    },
+                    "required": ["oldString", "newString"]
+                }
+            })),
+            FunctionToolParam::new(
+                "expectedHash",
+                "string",
+                Some(true),
+                "文件当前内容的 hash（16 位十六进制，取自最近一次 readRemoteFile/createRemoteFile/editRemoteFileByReplace 的返回）；不匹配即拒绝并返回当前 hash",
+            ),
+            FunctionToolParam::new(
+                "intent",
+                "string",
+                Some(true),
+                "变更意图说明，写入审计与确认卡片",
+            ),
+        ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let server_id = arguments["serverId"].as_str()?;
+        let path = arguments["path"].as_str()?;
+        let intent = arguments["intent"].as_str().unwrap_or("");
+        let tool_command = format!("editRemoteFileByReplace {}", path);
+        let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
+        Some(serde_json::json!({
+            "riskLevel": verdict.level,
+            "riskLevelDesc": verdict.explanation,
+            "riskImpact": verdict.impact,
+        }))
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let path = match require_str(&arguments, "path", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let expected_hash = match arguments["expectedHash"].as_str() {
+            Some(s) if !s.is_empty() => s,
+            _ => {
+                return FunctionToolResult::failure(
+                    "Missing required parameter: expectedHash（先用 readRemoteFile 读取文件获取 hash，再携带该 hash 编辑）",
+                    EXECUTOR_ID,
+                )
+            }
+        };
+        let edits: Vec<FileEdit> = match arguments.get("edits") {
+            Some(v) => match serde_json::from_value(v.clone()) {
+                Ok(e) => e,
+                Err(e) => {
+                    return FunctionToolResult::failure(
+                        format!("参数 edits 格式错误（应为 [{{oldString, newString, replaceAll?}}] 数组）: {}", e),
+                        EXECUTOR_ID,
+                    )
+                }
+            },
+            None => {
+                return FunctionToolResult::failure(
+                    "Missing required parameter: edits",
+                    EXECUTOR_ID,
+                )
+            }
+        };
+        let intent = match require_str(&arguments, "intent", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+
+        match self
+            .handler
+            .edit_remote_file_by_replace(server_id, path, edits, expected_hash, intent)
+        {
+            Ok(outcome) => FunctionToolResult::success(
+                format!(
+                    "编辑完成: {}，应用 {} 条编辑、替换 {} 处，行数 {} -> {}，新 hash: {}（链式编辑可直接复用为下一次 expectedHash）",
+                    path,
+                    outcome.applied_edits,
+                    outcome.replaced,
+                    outcome.old_line_count,
+                    outcome.new_line_count,
+                    outcome.new_hash
+                ),
                 EXECUTOR_ID,
             ),
             Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
@@ -449,6 +725,19 @@ impl FunctionTool for DeleteRemoteFileTool {
                 "删除意图说明，写入审计与确认卡片",
             ),
         ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let server_id = arguments["serverId"].as_str()?;
+        let path = arguments["path"].as_str()?;
+        let intent = arguments["intent"].as_str().unwrap_or("");
+        let tool_command = format!("deleteRemoteFile {}", path);
+        let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
+        Some(serde_json::json!({
+            "riskLevel": verdict.level,
+            "riskLevelDesc": verdict.explanation,
+            "riskImpact": verdict.impact,
+        }))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -528,6 +817,19 @@ impl FunctionTool for RegexReplaceRemoteFileTool {
         ]
     }
 
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        let server_id = arguments["serverId"].as_str()?;
+        let path = arguments["path"].as_str()?;
+        let intent = arguments["intent"].as_str().unwrap_or("");
+        let tool_command = format!("regexReplaceRemoteFile {}", path);
+        let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
+        Some(serde_json::json!({
+            "riskLevel": verdict.level,
+            "riskLevelDesc": verdict.explanation,
+            "riskImpact": verdict.impact,
+        }))
+    }
+
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
         let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
             Ok(s) => s,
@@ -579,6 +881,8 @@ pub fn build_ops_file_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>
             Arc::new(FindRemoteFilesTool::new(handler.clone())),
             Arc::new(GrepRemoteFileTool::new(handler.clone())),
             Arc::new(WriteRemoteFileTool::new(handler.clone())),
+            Arc::new(CreateRemoteFileTool::new(handler.clone())),
+            Arc::new(EditRemoteFileByReplaceTool::new(handler.clone())),
             Arc::new(DeleteRemoteFileTool::new(handler.clone())),
             Arc::new(RegexReplaceRemoteFileTool::new(handler.clone())),
         ],

@@ -57,12 +57,12 @@ fn inject_runtime_path(resource_dir: Option<&std::path::Path>, process: &mut std
 }
 
 impl TauriToolLocalExecHandler {
-    /// 本地变更确认门：注入 ops_deps 时走五级风险判定 + 人工确认 + 审计；
-    /// 未注入时直接执行（旧行为）。确认在闭包执行前完成，取消时闭包不会运行，
+    /// 本地变更确认门：注入 ops_deps 时走五级风险判定 + 执行门 + 审计；
+    /// 未注入时直接执行（旧行为）。执行门在闭包执行前完成，拒绝时闭包不会运行，
     /// 因此不会产生任何变更。
     ///
-    /// `tool_name` 用于把用户对工具配置的「每次询问」以「或」关系并入确认判定
-    /// （引擎层已对该类工具强制 Run，见 stream_chat::read_tool_permissions）。
+    /// `tool_name` 用于按该工具的权限配置判定确认（非交互流程命中阈值即拒绝执行；
+    /// 交互式 agent 的确认已由引擎权限卡承担，见 OpsSharedDeps::needs_confirm）。
     fn confirm_gate<T, F>(
         &self,
         tool_name: &str,
@@ -391,6 +391,22 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         self.run_command_streaming(command, working_dir, None, false, None)
     }
 
+    fn assess_local_risk(
+        &self,
+        tool_command: &str,
+        intent: &str,
+    ) -> Option<OpsRiskAssessVo> {
+        // 与执行路径 confirm_gate 同一判定器、同一判定串（命中判定缓存）；
+        // 无 ops_deps（测试 / 无 ops 场景）时返回 None，调用方保守按需确认处理
+        let deps = self.ops_deps.as_ref()?;
+        let v = deps.judge_risk(&[LOCAL_SERVER_ID.to_string()], tool_command, intent);
+        Some(OpsRiskAssessVo {
+            level: v.level,
+            explanation: v.explanation,
+            impact: v.impact,
+        })
+    }
+
     fn run_command_streaming(
         &self,
         command: &str,
@@ -493,24 +509,40 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
     }
 
-    fn read_file_range(&self, path: &str, start: usize, end: usize) -> String {
+    fn read_file_range(&self, path: &str, start: usize, end: usize) -> std::result::Result<ReadRangeOutcome, String> {
         let full_path = resolve_path(&self.workspace, path);
-        match std::fs::read_to_string(&full_path) {
-            Ok(content) => {
-                let total = content.lines().count();
-                if total == 0 {
-                    return "（文件为空，共 0 行）".to_string();
-                }
-                if start > total {
-                    return format!(
-                        "起始行 {} 超出文件范围，文件共 {} 行；请调整行号后重试",
-                        start, total
-                    );
-                }
-                slice_lines(&content, start, end)
-            }
-            Err(e) => format!("读取文件失败: {}", e),
+        let content = std::fs::read_to_string(&full_path)
+            .map_err(|e| format!("读取文件失败: {}", e))?;
+        let total = content.lines().count();
+        let size_bytes = content.len() as u64;
+        // ≤64KB 直接复用已读全文算全量 hash；>64KB 走采样 hash（O(24KB)，不做全文扫描之外的额外读盘）
+        let hash = if size_bytes <= crab_chatagent::util::file_hash::MAX_WRITE_BYTES as u64 {
+            crab_chatagent::util::file_hash::hash_bytes(content.as_bytes())
+        } else {
+            crab_chatagent::util::file_hash::hash_file(&full_path)?
+        };
+        if total == 0 {
+            return Ok(ReadRangeOutcome {
+                content: "（文件为空，共 0 行）".to_string(),
+                total_lines: 0,
+                size_bytes,
+                hash,
+                truncated: false,
+            });
         }
+        if start > total {
+            return Err(format!(
+                "起始行 {} 超出文件范围，文件共 {} 行；请调整行号后重试",
+                start, total
+            ));
+        }
+        Ok(ReadRangeOutcome {
+            content: slice_lines(&content, start, end),
+            total_lines: total,
+            size_bytes,
+            hash,
+            truncated: end > total,
+        })
     }
 
     fn read_picture(&self, path: &str) -> std::result::Result<String, String> {
@@ -524,8 +556,16 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             tracing::warn!("[local-tool] {}", e);
             return Err(e);
         }
+        if content.len() > crab_chatagent::util::file_hash::MAX_WRITE_BYTES {
+            return Err(format!(
+                "内容 {} 字节，超过单次写入上限 {} 字节（64KB），请拆分写入",
+                content.len(),
+                crab_chatagent::util::file_hash::MAX_WRITE_BYTES
+            ));
+        }
         let intent = format!("write file {}", full_path.display());
-        let tool_command = format!("setFileContent {}", full_path.display());
+        // 判定串用工具入参原始路径，与 enrich_start_args 预评估同串以命中判定缓存
+        let tool_command = format!("setFileContent {}", path);
         self.confirm_gate("setFileContent", &tool_command, &intent, || {
             if let Some(parent) = full_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -537,38 +577,93 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         })
     }
 
-    fn replace_file_content(&self, path: &str, old_text: &str, new_text: &str) -> bool {
+    fn create_file(&self, path: &str, content: &str) -> std::result::Result<WriteOutcome, String> {
         let full_path = resolve_path(&self.workspace, path);
         if let Err(e) = self.ensure_write_in_workspace(&full_path) {
             tracing::warn!("[local-tool] {}", e);
-            return false;
+            return Err(e);
         }
-        let intent = format!("edit file {}", full_path.display());
-        let tool_command = format!("replaceFileContent {}", full_path.display());
-        let gated = self.confirm_gate("replaceFileContent", &tool_command, &intent, || {
-            Ok(match std::fs::read_to_string(&full_path) {
-                Ok(content) => {
-                    if !content.contains(old_text) {
-                        false
-                    } else {
-                        let new_content = content.replacen(old_text, new_text, 1);
-                        if std::fs::write(&full_path, &new_content).is_err() {
-                            false
-                        } else {
-                            true
-                        }
-                    }
-                }
-                Err(_) => false,
-            })
-        });
-        match gated {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!("[local-tool] replaceFileContent 未执行: {}", e);
-                false
+        if full_path.exists() {
+            return Err(format!(
+                "文件已存在（createFile 仅创建不覆盖，如需修改请用 editFileByReplace 或 setFileContent）: {}",
+                full_path.display()
+            ));
+        }
+        if content.len() > crab_chatagent::util::file_hash::MAX_WRITE_BYTES {
+            return Err(format!(
+                "内容 {} 字节，超过单次写入上限 {} 字节（64KB），请拆分写入",
+                content.len(),
+                crab_chatagent::util::file_hash::MAX_WRITE_BYTES
+            ));
+        }
+        let intent = format!("create file {}", full_path.display());
+        // 判定串用工具入参原始路径，与 enrich_start_args 预评估同串以命中判定缓存
+        let tool_command = format!("createFile {}", path);
+        self.confirm_gate("createFile", &tool_command, &intent, || {
+            if let Some(parent) = full_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
+            std::fs::write(&full_path, content)
+                .map_err(|e| format!("写入文件失败: {} ({})", full_path.display(), e))?;
+            Ok(WriteOutcome {
+                path: full_path.to_string_lossy().to_string(),
+                line_count: content.lines().count(),
+                size_bytes: content.len(),
+                hash: crab_chatagent::util::file_hash::hash_bytes(content.as_bytes()),
+            })
+        })
+    }
+
+    fn edit_file_by_replace(
+        &self,
+        path: &str,
+        edits: Vec<crab_chatagent::util::edit_engine::FileEdit>,
+        expected_hash: &str,
+    ) -> std::result::Result<EditOutcome, String> {
+        let full_path = resolve_path(&self.workspace, path);
+        if let Err(e) = self.ensure_write_in_workspace(&full_path) {
+            tracing::warn!("[local-tool] {}", e);
+            return Err(e);
         }
+        // 读全文（文件不存在 → Err）；hash 校验与编辑合成在确认门之前完成，
+        // 确认门内只负责把合成好的新全文落盘（hash 不匹配时不消耗确认）
+        let content = std::fs::read_to_string(&full_path)
+            .map_err(|e| format!("读取文件失败: {} ({})", full_path.display(), e))?;
+        if content.len() > crab_chatagent::util::file_hash::MAX_WRITE_BYTES {
+            return Err(format!(
+                "文件过大（{} 字节），超出可编辑上限 {} 字节（64KB）；请用 readFileRange 分段查看后用 runCommand 等方式处理",
+                content.len(),
+                crab_chatagent::util::file_hash::MAX_WRITE_BYTES
+            ));
+        }
+        // 先校验 expected_hash，防止基于过期内容编辑（≤64KB 文件 hash 即全量 hash）
+        let current_hash = crab_chatagent::util::file_hash::hash_bytes(content.as_bytes());
+        if current_hash != expected_hash {
+            return Err(format!(
+                "hash 不匹配（当前 hash: {}，期望: {}），文件内容可能已变化，请用 readFileRange 重新读取拿到新 hash 后再编辑",
+                current_hash, expected_hash
+            ));
+        }
+        let old_line_count = content.lines().count();
+        // 纯函数合成新全文（唯一匹配/多匹配报错/相似提示/超限拒绝均在此处理，错误透传）
+        let outcome = crab_chatagent::util::edit_engine::apply_edits(&content, &edits)?;
+        let intent = format!("edit file {}", full_path.display());
+        // 判定串用工具入参原始路径，与 enrich_start_args 预评估同串以命中判定缓存
+        let tool_command = format!("editFileByReplace {}", path);
+        self.confirm_gate("editFileByReplace", &tool_command, &intent, || {
+            std::fs::write(&full_path, &outcome.new_content)
+                .map_err(|e| format!("写入文件失败: {} ({})", full_path.display(), e))?;
+            Ok(EditOutcome {
+                applied_edits: outcome.applied_edits,
+                replaced: outcome.replaced,
+                old_line_count,
+                new_line_count: outcome.new_content.lines().count(),
+                // 新 hash 从合成缓冲算（不再读盘），可直接作为下一次编辑的 expectedHash 链式复用
+                new_hash: crab_chatagent::util::file_hash::hash_bytes(
+                    outcome.new_content.as_bytes(),
+                ),
+            })
+        })
     }
 
     fn regex_replace_in_path(
@@ -600,7 +695,8 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
 
         let intent = format!("regex replace in {}", full_path.display());
-        let tool_command = format!("regexReplaceInPath {}", full_path.display());
+        // 判定串与 enrich_start_args 预评估同串（工具名 regexReplace + 原始路径）以命中判定缓存
+        let tool_command = format!("regexReplace {}", path);
 
         let mut files = Vec::new();
         if full_path.is_file() {
@@ -687,60 +783,6 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
     }
 
-    fn write_file_range(&self, path: &str, start_line: usize, end_line: usize, content: &str) -> std::result::Result<(), String> {
-        let full_path = resolve_path(&self.workspace, path);
-        if let Err(e) = self.ensure_write_in_workspace(&full_path) {
-            tracing::warn!("[local-tool] {}", e);
-            return Err(e);
-        }
-        let intent = format!("write file {} lines {}-{}", full_path.display(), start_line, end_line);
-        let tool_command = format!("writeFileRange {}", full_path.display());
-        self.confirm_gate("setFileContent", &tool_command, &intent, || {
-            let old_content = match std::fs::read_to_string(&full_path) {
-                Ok(s) => s,
-                Err(_) if full_path.exists() => {
-                    return Err(format!("文件不是有效的 UTF-8 文本，无法按行写入: {}", full_path.display()));
-                }
-                Err(_) => {
-                    if let Some(parent) = full_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Err(e) = std::fs::write(&full_path, content) {
-                        return Err(format!("写入文件失败: {}: {}", full_path.display(), e));
-                    }
-                    return Ok(());
-                }
-            };
-            let lines: Vec<&str> = old_content.lines().collect();
-            let total = lines.len();
-            // 允许 start_line == total + 1（等价于文件末尾追加），超出则报错，避免静默写到错误位置
-            if start_line > total + 1 {
-                return Err(format!(
-                    "起始行 {} 超出文件范围（共 {} 行），未执行写入；追加到文件末尾请使用 startLine={}",
-                    start_line,
-                    total,
-                    total + 1
-                ));
-            }
-            let s = start_line.saturating_sub(1).min(total);
-            let e = end_line.min(total).max(s);
-            let mut result = String::new();
-            if s > 0 {
-                result.push_str(&lines[..s].join("\n"));
-                result.push('\n');
-            }
-            result.push_str(content);
-            if e < total {
-                result.push('\n');
-                result.push_str(&lines[e..].join("\n"));
-            }
-            if let Err(e) = std::fs::write(&full_path, &result) {
-                return Err(format!("写入文件失败: {}: {}", full_path.display(), e));
-            }
-            Ok(())
-        })
-    }
-
     fn delete_file(&self, path: &str) -> std::result::Result<(), String> {
         let full_path = resolve_path(&self.workspace, path);
         let target = self.ensure_in_workspace(&full_path)?;
@@ -748,7 +790,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             return Err(format!("目标是目录，请使用 deleteDirectory: {}", target.display()));
         }
         let intent = format!("delete file {}", target.display());
-        let tool_command = format!("deleteFile {}", target.display());
+        let tool_command = format!("deleteFile {}", path);
         self.confirm_gate("deleteFile", &tool_command, &intent, || {
             std::fs::remove_file(&target).map_err(|e| format!("删除失败: {}", e))
         })
@@ -766,7 +808,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             return Err("禁止删除工作空间根目录".to_string());
         }
         let intent = format!("delete directory {}", target.display());
-        let tool_command = format!("deleteDirectory {}", target.display());
+        let tool_command = format!("deleteDirectory {}", path);
         self.confirm_gate("deleteDirectory", &tool_command, &intent, || {
             if !recursive {
                 return std::fs::remove_dir(&target).map_err(|e| format!("删除失败: {}", e));
@@ -797,7 +839,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             return Err(format!("目标路径已存在，未执行移动: {}", dst.display()));
         }
         let intent = format!("move file {} to {}", src.display(), dst.display());
-        let tool_command = format!("moveFile {} -> {}", src.display(), dst.display());
+        let tool_command = format!("moveFile {} -> {}", source, target);
         self.confirm_gate("moveFile", &tool_command, &intent, || {
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {}", e))?;

@@ -706,6 +706,15 @@ pub async fn confirm_tool_executions(
             .await;
         }
 
+        // 拒绝 ops 内部确认工具时落一条 cancelled 运维审计（保持审计连续性）
+        if !item.confirmed {
+            let arguments = action
+                .as_ref()
+                .map(|a| a.tool_params.clone())
+                .unwrap_or_else(|| serde_json::json!({}));
+            insert_cancelled_ops_audit(&state, &tool_name, &arguments, &reason).await;
+        }
+
         // 持久化 + 推送 TOOL_PERMISSION_RESOLVED 事件（与单条命令一致）
         max_seq += 1;
         emit_tool_permission_resolved(
@@ -784,6 +793,11 @@ async fn confirm_tool_execution_stateless(
     // 拒绝 runCommand 时落一条 cancelled 脚本执行记录（与有状态路径一致）
     if !req.confirmed && tool_name == "runCommand" {
         insert_cancelled_script_record(&state.script_exec_record_mapper, &quest_id, &arguments, &reason).await;
+    }
+
+    // 拒绝 ops 内部确认工具时落一条 cancelled 运维审计（与有状态路径一致）
+    if !req.confirmed {
+        insert_cancelled_ops_audit(state, &tool_name, &arguments, &reason).await;
     }
 
     // 2. 持久化 + 推送 TOOL_PERMISSION_RESOLVED（与有状态路径一致）
@@ -910,6 +924,73 @@ pub(crate) async fn insert_cancelled_script_record(
     if let Err(e) = mapper.insert(&po).await {
         tracing::warn!("[chat] 脚本执行取消记录写入失败: {}", e);
     }
+}
+
+/// 拒绝执行 ops 内部确认工具（AGENT_GATE_TOOLS）时落一条 cancelled 运维审计。
+///
+/// 审计连续性：原 handler 内确认流的取消审计随确认上移到引擎权限卡后，
+/// 改由权限卡决策处补写；确认执行侧的 success/failed 审计仍由工具执行路径写入。
+pub(crate) async fn insert_cancelled_ops_audit(
+    state: &AppState,
+    tool_name: &str,
+    arguments: &serde_json::Value,
+    cancel_reason: &str,
+) {
+    use crate::config::handler_context::ops_handlers::{
+        truncate_chars, OpsAuditEntry, AGENT_GATE_TOOLS, AUDIT_CANCELLED, LOCAL_SERVER_ID,
+        LOCAL_SERVER_NAME,
+    };
+    if !AGENT_GATE_TOOLS.contains(&tool_name) {
+        return;
+    }
+    let deps = state.ops_handlers.deps.clone();
+    // 命令摘要：工具名 + 关键参数（与执行路径审计的 tool_command 语义对齐）
+    let key_param = arguments
+        .get("command")
+        .or_else(|| arguments.get("commandContent"))
+        .or_else(|| arguments.get("path"))
+        .or_else(|| arguments.get("filePath"))
+        .or_else(|| arguments.get("dirPath"))
+        .or_else(|| arguments.get("fileUuid"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let command = truncate_chars(format!("{} {}", tool_name, key_param).trim(), 500);
+    let (server_id, server_name) = match arguments.get("serverId").and_then(|v| v.as_str()) {
+        Some(sid) if !sid.is_empty() => {
+            let name = deps
+                .server_po(sid)
+                .map(|po| po.name)
+                .unwrap_or_else(|_| sid.to_string());
+            (sid.to_string(), name)
+        }
+        _ => (LOCAL_SERVER_ID.to_string(), LOCAL_SERVER_NAME.to_string()),
+    };
+    deps.write_audit(OpsAuditEntry {
+        session_id: None,
+        server_id,
+        server_name,
+        operator: "agent".to_string(),
+        intent: arguments
+            .get("intent")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        explanation: arguments
+            .get("riskLevelDesc")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        command,
+        risk: arguments
+            .get("riskLevel")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        status: AUDIT_CANCELLED.to_string(),
+        output: Some(format!("用户取消执行，原因：{}", cancel_reason)),
+        exit_code: None,
+        duration_ms: 0,
+        confirmed_by: None,
+    });
 }
 
 /// 构造 TOOL_PERMISSION_RESOLVED 事件：持久化到 event_record（供历史回放）+ 实时推送前端

@@ -275,7 +275,7 @@ impl FunctionTool for ReadFileRangeTool {
     }
 
     fn description(&self) -> &str {
-        "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；已知大致位置后读取具体内容时使用（位置可先用 getContentTree 看文件结构、或用 grep/searchCode 按关键字定位）"
+        "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；输出头部含总行数、字节数与内容 hash（编辑文件时把该 hash 作为 editFileByReplace 的 expectedHash）；已知大致位置后读取具体内容时使用（位置可先用 getContentTree 看文件结构、或用 grep/searchCode 按关键字定位）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -339,14 +339,29 @@ impl FunctionTool for ReadFileRangeTool {
             end_line = start_line;
         }
 
-        let mut result = self
+        let outcome = match self
             .handler
-            .read_file_range(file_path, start_line, end_line);
+            .read_file_range(file_path, start_line, end_line)
+        {
+            Ok(o) => o,
+            Err(e) => return FunctionToolResult::failure(e, EXECUTOR_ID),
+        };
+        // 输出头部：总行数 / 字节数 / hash（编辑文件时把该 hash 作为 editFileByReplace 的 expectedHash）
+        let mut result = format!(
+            "[文件信息] 总行数: {}，字节数: {}，hash: {}\n{}",
+            outcome.total_lines, outcome.size_bytes, outcome.hash, outcome.content
+        );
         if truncated {
             result.push_str(&format!(
-                "\n[提示] 单次最多读取 200 行，已截断至第 {} 行；续读请使用 startLine={}",
+                "\n[提示] 单次最多读取 200 行，已截断至第 {} 行（共 {} 行）；续读请使用 startLine={}",
                 end_line,
+                outcome.total_lines,
                 end_line + 1
+            ));
+        } else if outcome.truncated {
+            result.push_str(&format!(
+                "\n[提示] 已到文件末尾（共 {} 行），请求范围 {}-{} 超出部分未返回",
+                outcome.total_lines, start_line, end_line
             ));
         }
         FunctionToolResult::success(result, EXECUTOR_ID)
@@ -638,7 +653,7 @@ impl FunctionTool for SearchCodeTool {
 
 /// 获取文件元信息工具
 ///
-/// 返回文件大小、文本行数与最后修改时间，行数可用于 readFileRange/setFileContent 行号规划。
+/// 返回文件大小、文本行数与最后修改时间，行数可用于 readFileRange 行号规划。
 pub struct GetFileStatTool {
     handler: Arc<dyn ToolLocalExecHandler>,
 }
@@ -656,7 +671,7 @@ impl FunctionTool for GetFileStatTool {
     }
 
     fn description(&self) -> &str {
-        "获取文件元信息（大小/文本行数/最后修改时间）；按行读写文件前可用它确认总行数，避免行号越界"
+        "获取文件元信息（大小/文本行数/最后修改时间）；用 readFileRange 按行读取前可用它确认总行数，避免行号越界"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

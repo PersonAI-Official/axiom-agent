@@ -432,41 +432,144 @@ mod tests {
     // ─── 文件读写边界行为 ─────────────────────────────────────
 
     #[test]
-    fn write_file_range_out_of_range_returns_error_and_keeps_file() {
-        let root = temp_workspace("write-range-oob");
-        let handler = test_handler(&root, std::time::Duration::from_secs(30));
-        let file = root.join("a.txt");
-        std::fs::write(&file, "l1\nl2\nl3").unwrap();
-
-        let result = handler.write_file_range(file.to_str().unwrap(), 500, 500, "x");
-        let err = result.expect_err("行号越界写入应报错");
-        assert!(err.contains("超出文件范围"), "unexpected: {}", err);
-        assert!(err.contains("共 3 行"), "unexpected: {}", err);
-        // 文件内容保持不变
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "l1\nl2\nl3");
-
-        // start_line == 总行数 + 1 等价于末尾追加，允许
-        handler.write_file_range(file.to_str().unwrap(), 4, 4, "l4").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "l1\nl2\nl3\nl4");
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn read_file_range_out_of_range_hints_total_lines() {
         let root = temp_workspace("read-range-oob");
         let handler = test_handler(&root, std::time::Duration::from_secs(30));
         let file = root.join("a.txt");
         std::fs::write(&file, "l1\nl2\nl3").unwrap();
 
-        let out = handler.read_file_range(file.to_str().unwrap(), 100, 150);
-        assert!(out.contains("超出文件范围"), "unexpected: {}", out);
-        assert!(out.contains("共 3 行"), "unexpected: {}", out);
+        let err = handler
+            .read_file_range(file.to_str().unwrap(), 100, 150)
+            .expect_err("起始行越界应报错");
+        assert!(err.contains("超出文件范围"), "unexpected: {}", err);
+        assert!(err.contains("共 3 行"), "unexpected: {}", err);
 
         let empty = root.join("empty.txt");
         std::fs::write(&empty, "").unwrap();
-        let out = handler.read_file_range(empty.to_str().unwrap(), 1, 50);
-        assert!(out.contains("文件为空"), "unexpected: {}", out);
+        let out = handler
+            .read_file_range(empty.to_str().unwrap(), 1, 50)
+            .unwrap();
+        assert!(out.content.contains("文件为空"), "unexpected: {}", out.content);
+        assert_eq!(out.total_lines, 0);
+        assert!(!out.truncated);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_file_range_returns_meta_and_hash() {
+        let root = temp_workspace("read-range-meta");
+        let handler = test_handler(&root, std::time::Duration::from_secs(30));
+        let file = root.join("a.txt");
+        std::fs::write(&file, "l1\nl2\nl3\n").unwrap();
+
+        let out = handler.read_file_range(file.to_str().unwrap(), 1, 2).unwrap();
+        assert_eq!(out.content, "1 | l1\n2 | l2");
+        assert_eq!(out.total_lines, 3);
+        assert_eq!(out.size_bytes, 9);
+        assert!(!out.truncated);
+        // ≤64KB 文件 hash 为全量 hash
+        assert_eq!(
+            out.hash,
+            crab_chatagent::util::file_hash::hash_bytes(b"l1\nl2\nl3\n")
+        );
+
+        // end 超出文件末尾：truncated = true
+        let out = handler.read_file_range(file.to_str().unwrap(), 1, 99).unwrap();
+        assert!(out.truncated);
+        assert_eq!(out.total_lines, 3);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_file_basic_behaviors() {
+        let root = temp_workspace("create-file");
+        let handler = test_handler(&root, std::time::Duration::from_secs(30));
+
+        // 自动创建父目录，返回行数/字节数/hash
+        let out = handler.create_file("sub/dir/a.txt", "l1\nl2\n").unwrap();
+        assert_eq!(out.line_count, 2);
+        assert_eq!(out.size_bytes, 6);
+        assert_eq!(
+            out.hash,
+            crab_chatagent::util::file_hash::hash_bytes(b"l1\nl2\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("sub/dir/a.txt")).unwrap(),
+            "l1\nl2\n"
+        );
+
+        // 已存在报错（仅创建不覆盖）
+        let err = handler.create_file("sub/dir/a.txt", "other").unwrap_err();
+        assert!(err.contains("文件已存在"), "unexpected: {}", err);
+        assert_eq!(
+            std::fs::read_to_string(root.join("sub/dir/a.txt")).unwrap(),
+            "l1\nl2\n"
+        );
+
+        // 超过 64KB 上限拒绝（报错含上限与当前大小）
+        let big = "x".repeat(crab_chatagent::util::file_hash::MAX_WRITE_BYTES + 1);
+        let err = handler.create_file("big.txt", &big).unwrap_err();
+        assert!(err.contains("超过单次写入上限"), "unexpected: {}", err);
+        assert!(err.contains("65536"), "unexpected: {}", err);
+        assert!(!root.join("big.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn edit_file_by_replace_hash_check_and_chain() {
+        let root = temp_workspace("edit-by-replace");
+        let handler = test_handler(&root, std::time::Duration::from_secs(30));
+        let file = root.join("a.txt");
+        std::fs::write(&file, "l1\nl2\nl3\n").unwrap();
+
+        let edit = |old: &str, new: &str| crab_chatagent::util::edit_engine::FileEdit {
+            old_string: old.to_string(),
+            new_string: new.to_string(),
+            replace_all: false,
+        };
+
+        // hash 不匹配：报错含「hash 不匹配」与当前 hash，文件不变
+        let err = handler
+            .edit_file_by_replace(file.to_str().unwrap(), vec![edit("l2", "L2")], "deadbeefdeadbeef")
+            .unwrap_err();
+        let current = crab_chatagent::util::file_hash::hash_bytes(b"l1\nl2\nl3\n");
+        assert!(err.contains("hash 不匹配"), "unexpected: {}", err);
+        assert!(err.contains(&current), "unexpected: {}", err);
+        assert!(err.contains("readFileRange"), "unexpected: {}", err);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "l1\nl2\nl3\n");
+
+        // 多匹配默认拒绝（replaceAll=false）
+        let err = handler
+            .edit_file_by_replace(file.to_str().unwrap(), vec![edit("l", "L")], &current)
+            .unwrap_err();
+        assert!(err.contains("匹配到 3 处"), "unexpected: {}", err);
+
+        // 正确 hash 成功编辑，返回新 hash；链式复用新 hash 再编辑
+        let out = handler
+            .edit_file_by_replace(file.to_str().unwrap(), vec![edit("l2", "L2")], &current)
+            .unwrap();
+        assert_eq!(out.applied_edits, 1);
+        assert_eq!(out.replaced, 1);
+        assert_eq!(out.old_line_count, 3);
+        assert_eq!(out.new_line_count, 3);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "l1\nL2\nl3\n");
+
+        let out2 = handler
+            .edit_file_by_replace(file.to_str().unwrap(), vec![edit("l3", "L3")], &out.new_hash)
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "l1\nL2\nL3\n");
+        assert_eq!(
+            out2.new_hash,
+            crab_chatagent::util::file_hash::hash_bytes(b"l1\nL2\nL3\n")
+        );
+
+        // 文件不存在 → Err
+        assert!(handler
+            .edit_file_by_replace(root.join("missing.txt").to_str().unwrap(), vec![edit("a", "b")], "x")
+            .is_err());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -521,15 +624,24 @@ mod tests {
         handler.set_file_content("a.txt", "hello").unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "hello");
 
-        assert!(handler.replace_file_content("a.txt", "hello", "world"));
+        let hash = crab_chatagent::util::file_hash::hash_bytes(b"hello");
+        handler
+            .edit_file_by_replace(
+                "a.txt",
+                vec![crab_chatagent::util::edit_engine::FileEdit {
+                    old_string: "hello".to_string(),
+                    new_string: "world".to_string(),
+                    replace_all: false,
+                }],
+                &hash,
+            )
+            .unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "world");
 
-        handler
-            .write_file_range("a.txt", 1, 1, "line1\nline2")
-            .unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "line1\nline2");
+        handler.create_file("created.txt", "line1\nline2").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("created.txt")).unwrap(), "line1\nline2");
 
-        let results = handler.regex_replace_in_path("a.txt", "line", "row");
+        let results = handler.regex_replace_in_path("created.txt", "line", "row");
         assert_eq!(results.len(), 1);
         assert!(results[0].success);
         assert_eq!(results[0].replace_count, 2);

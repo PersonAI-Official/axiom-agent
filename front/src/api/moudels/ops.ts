@@ -598,6 +598,10 @@ const ops = {
     chatSessionDelete(id: string) {
         return invokeCommand<boolean>('ops_chat_session_delete', { id })
     },
+    /** 删除某条对话消息及其后续所有对话（event_record/raw_memory/short_term_memory，并级联清理长期记忆与事件日志文件） */
+    chatMessagesDelete(conversationId: string, questId: string) {
+        return invokeCommand<boolean>('delete_chat_messages', { conversationId, questId })
+    },
     /** 归档/恢复运维会话（归档后列表默认隐藏，数据保留） */
     chatSessionArchive(id: string, archived: boolean) {
         return invokeCommand<OpsChatSession>('ops_chat_session_archive', { id, archived })
@@ -626,17 +630,9 @@ const ops = {
             limit,
         })
     },
-    /** 发送运维对话消息（AGUI 事件流回推，listen 'agui-event' / 'ops_command_*'） */
+    /** 发送运维对话消息（AGUI 事件流回推，listen 'agui-event' / 'ops_db_command_*'） */
     chatSend(sessionId: string, content: string, files?: ChatUploadFile[]) {
         return invokeCommand<void>('ops_chat_send', { sessionId, content, files })
-    },
-    /** 确认执行待确认命令 */
-    chatConfirm(messageId: string) {
-        return invokeCommand<boolean>('ops_chat_confirm', { messageId })
-    },
-    /** 取消待确认命令（可选携带取消原因，透传给 AI） */
-    chatCancel(messageId: string, reason?: string) {
-        return invokeCommand<boolean>('ops_chat_cancel', { messageId, reason })
     },
     /** 停止当前运维对话运行（中断 ReAct 循环 + 解除 pending 确认） */
     chatStop(sessionId: string) {

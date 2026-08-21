@@ -19,6 +19,7 @@ import {
     newSession as sessionNewSession,
     select as sessionSelect,
     removeSession as sessionRemoveSession,
+    removeMessagesFrom as sessionRemoveMessagesFrom,
     toggleArchive as sessionToggleArchive,
     bindTargets as sessionBindTargets,
     searchSessions as sessionSearchSessions,
@@ -29,7 +30,7 @@ import type { SubAgentDeps } from './sub_agent'
 
 const $api = apiList as { ops: typeof opsApi; datasource: typeof datasourceApi }
 
-// 对话运维：ops_chat_send 驱动真实后端，AGUI + ops_command_* 事件流渲染
+// 对话运维：ops_chat_send 驱动真实后端，AGUI + ops_db_command_* 事件流渲染
 export const useOpsChatStore = defineStore('opsChat', () => {
     const sessions = ref<ChatSession[]>([])
     const currentId = ref('')
@@ -108,7 +109,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     /** AGUI 事件幂等去重集合：key = `${sessionId}:${type}:${id}` */
     const seenEvents = new Set<string>()
 
-    /** 最近一次 send 的会话：ops_command_* 事件不带 sessionId，新卡片路由到它 */
+    /** 最近一次 send 的会话：ops_db_command_* 事件不带 sessionId，新卡片路由到它 */
     let activeSessionId = ''
 
     /**
@@ -481,6 +482,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return sessionRemoveSession(id, sessionDeps)
     }
 
+    /** 删除某条用户问题（含其回答）及其后续所有对话 */
+    async function removeMessagesFrom(messageId: string) {
+        const session = current.value
+        if (!session) return
+        return sessionRemoveMessagesFrom(session.id, messageId, sessionDeps)
+    }
+
     async function toggleArchive(id: string) {
         return sessionToggleArchive(id, sessionDeps)
     }
@@ -533,23 +541,18 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     async function confirm(messageId: string) {
-        // 数据源 SQL 确认卡路由到 datasource_sql_confirm（§10.5），其余走服务器命令确认
-        if (dbConfirmIds.has(messageId)) {
-            await $api.datasource.sqlConfirm(messageId)
-        } else {
-            await $api.ops.chatConfirm(messageId)
-        }
+        // 仅数据源 SQL 确认流（§10.5）保留消息级确认；13 个 gate 工具已统一走
+        // 引擎权限卡（TOOL_PERMISSION_REQUEST → confirmTool），ops_chat_confirm 已删除
+        if (!dbConfirmIds.has(messageId)) return
+        await $api.datasource.sqlConfirm(messageId)
         const ref_ = byConfirmId.get(messageId)
         const msg = ref_ ? findMessage(ref_) : undefined
         if (msg) msg.confirmed = true
     }
 
     async function cancel(messageId: string, reason?: string) {
-        if (dbConfirmIds.has(messageId)) {
-            await $api.datasource.sqlCancel(messageId, reason)
-        } else {
-            await $api.ops.chatCancel(messageId, reason)
-        }
+        if (!dbConfirmIds.has(messageId)) return
+        await $api.datasource.sqlCancel(messageId, reason)
     }
 
     /**
@@ -769,10 +772,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         session.updatedAt = Date.now()
     }
 
-    // 会话历史回放：ops_chat_history 从 event_record 拉取持久化的 AGUI 事件 + ops_command_* 事件，
+    // 会话历史回放：ops_chat_history 从 event_record 拉取持久化的 AGUI 事件 + ops_db_command_* 事件，
     // 前端 replayHistory 重放为消息流（用户输入取自 RUN_STARTED.input.question）。
-    // ops_command_* 事件在 OpsSharedDeps::emit 中持久化到 event_record，
-    // 历史回放可恢复命令审查卡片（pending / confirmed / cancelled / blocked / finished）。
+    // ops_db_command_* 事件在 OpsSharedDeps::emit 中持久化到 event_record，
+    // 历史回放可恢复数据源 SQL 确认卡片（pending / confirmed / cancelled / finished）。
 
     return {
         sessions,
@@ -794,6 +797,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         answerAskUser,
         confirmTool,
         removeSession,
+        removeMessagesFrom,
         toggleArchive,
         bindTargets,
         exportSession,

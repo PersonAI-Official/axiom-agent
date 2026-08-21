@@ -188,6 +188,20 @@ impl FunctionTool for RestoreRemoteBackupTool {
         ]
     }
 
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        // 用与执行路径一致的判定器预评估风险（实现方解析备份条目后按语义化工具命令
+        // 判定，与执行路径共享判定缓存），随 TOOL_CALL_START 推送并供引擎按 confirmLevel 门槛判定
+        let file_uuid = arguments["fileUuid"].as_str()?;
+        let version = arguments["version"].as_str().unwrap_or("");
+        let intent = arguments["intent"].as_str().unwrap_or("");
+        let verdict = self.handler.assess_restore_risk(file_uuid, version, intent);
+        Some(serde_json::json!({
+            "riskLevel": verdict.level,
+            "riskLevelDesc": verdict.explanation,
+            "riskImpact": verdict.impact,
+        }))
+    }
+
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
         let file_uuid = match require_str(&arguments, "fileUuid", EXECUTOR_ID) {
             Ok(s) => s,

@@ -71,12 +71,10 @@ export interface ChatCommand {
   intent: string
   explanation: string
   impact?: string
-  /** 目标服务器名称（ops_command_pending 事件携带） */
+  /** 目标数据源/服务器名称（ops_db_command_pending 事件携带） */
   serverNames?: string[]
-  /** 确认流消息 ID（ops_chat_confirm/cancel 用） */
+  /** 确认流消息 ID（datasource_sql_confirm/cancel 路由用） */
   messageId?: string
-  /** 后台执行 ID（ops_command_finished 路由用） */
-  executorId?: string
 }
 
 export interface ChatResult {
@@ -139,13 +137,13 @@ export interface ToolCallInfo {
   askUser?: AskUserInfo
   /** 工具权限确认卡片数据（仅需用户确认的工具存在；确认后工具才真正执行） */
   permission?: ToolPermissionInfo
-  /** 后台执行 ID（runCommand 超时/asyncRun 转后台时从 result 解析，get_console_output/stop_command 轮询用） */
+  /** 后台执行 ID（runCommand 超时/asyncRun 转后台、execCommand 受理 VO，均从 END result 解析；get_console_output/stop_command 轮询用） */
   executorId?: string
-  /** ops 内部确认流信息（execCommand/runCommand 确认卡合并到本工具条目；文件类工具仍走消息级 command） */
+  /** 数据源 SQL 确认流信息（execSql 确认卡合并到本工具条目；无 execSql 工具卡时走消息级 command） */
   command?: ChatCommand
-  /** ops 内部确认流：等待用户确认中 */
+  /** 数据源 SQL 确认流：等待用户确认中 */
   confirmPending?: boolean
-  /** ops 内部确认流终态结果（取消/完成，覆盖工具 END 状态与最终输出展示） */
+  /** 数据源 SQL 确认流终态结果（取消/完成，覆盖工具 END 状态与最终输出展示） */
   confirmResult?: ChatResult
   /** TOOL_CALL_END 到达时间（耗时展示用；detached_running 轮询结束后刷新） */
   finishedAt?: number
@@ -206,6 +204,8 @@ export interface ChatMessage {
   id: string
   role: "user" | "agent"
   content: string
+  /** 该用户消息所属运行的 conversationId（后端每次运行随机生成），用于"删除该条及之后所有对话"定位 */
+  conversationId?: string
   /** 用户消息附带的文件/图片 */
   attachments?: ChatAttachment[]
   command?: ChatCommand

@@ -344,6 +344,8 @@ impl ReactFunctionCallText {
     /// 对应 Java: `ReactFunctionCallText.handleToolCallResponse()`
     ///
     /// 三组分组：Run（直接执行）/ Ask（权限确认）/ Delegate（callSubAgent 派生）。
+    /// Ask 候选先补充参数（预评估注入 riskLevel 等）再经参数感知决策钩子判定
+    /// （如风险等级门槛：低于门槛降级为 Run 直接执行）。
     /// 含 Delegate 的批次在派生后挂起退出；无状态挂起模式下 Ask 组同样挂起退出。
     async fn handle_tool_call_response(&self, tool_call_actions: Vec<ToolCallAction>) {
         // 三组分组：Delegate（委派工具）、Ask（需用户确认）、Run（直接执行）
@@ -353,13 +355,29 @@ impl ReactFunctionCallText {
         for action in tool_call_actions {
             if self.delegate_tool_names.contains(&action.tool_name) {
                 delegate_actions.push(action);
-            } else if matches!(
+                continue;
+            }
+            let is_ask = matches!(
                 self.tool_permission_checker
                     .as_ref()
                     .and_then(|checker| checker.get_permission(&action.tool_name)),
                 Some(ToolPermissionType::Ask)
-            ) {
-                ask_actions.push(action);
+            );
+            if is_ask {
+                // Ask 候选：先补充参数（如预评估注入的风险等级），
+                // 再交参数感知决策钩子（可能按门槛降级为 Run）
+                let params = self.enrich_action_params(&action).await;
+                let mut enriched_action = action;
+                enriched_action.tool_params = params.clone();
+                let decision = self
+                    .tool_permission_checker
+                    .as_ref()
+                    .and_then(|checker| checker.decide_with_params(&enriched_action.tool_name, &params));
+                if matches!(decision, Some(ToolPermissionType::Ask)) {
+                    ask_actions.push(enriched_action);
+                } else {
+                    run_actions.push(enriched_action);
+                }
             } else {
                 run_actions.push(action);
             }
@@ -411,18 +429,17 @@ impl ReactFunctionCallText {
         let mut pending_tool_call_ids: Vec<String> = Vec::new();
 
         // Ask 组：挂起场景下只派发确认事件（重建时按末条 assistant 消息推导未决集合）；
-        // 非挂起场景维持内存版暂存 + 等待确认流程
+        // 非挂起场景维持内存版暂存 + 等待确认流程。
+        // ask_actions 在分组时已补充参数（预评估风险等级等），确认卡片直接展示
         if !ask_actions.is_empty() {
             if suspend {
                 for action in &ask_actions {
-                    // 确认事件派发前补充参数（如 runCommand 的风险等级），确认卡片可直接展示
-                    let params = self.enrich_action_params(action).await;
                     self.event_dispatcher.dispatch(&InternalEvent::tool_permission_request(
                         &self.conversation_id,
                         Some(self.agent_id.clone()),
                         &action.tool_call_id,
                         &action.tool_name,
-                        params,
+                        action.tool_params.clone(),
                         &action.raw_expression,
                     ));
                     pending_tool_call_ids.push(action.tool_call_id.clone());
@@ -430,12 +447,8 @@ impl ReactFunctionCallText {
             } else {
                 let mut pending = self.pending_permission_tool_calls.lock().await;
                 for action in &ask_actions {
-                    // 确认事件派发前补充参数（如 runCommand 的风险等级），确认卡片可直接展示；
-                    // 暂存的 action 同步更新参数，确认后执行可直接读取补充字段
-                    let params = self.enrich_action_params(action).await;
-                    let mut enriched_action = action.clone();
-                    enriched_action.tool_params = params.clone();
-                    pending.insert(action.tool_call_id.clone(), enriched_action);
+                    // 暂存 enrich 后的 action，确认后执行可直接读取补充字段
+                    pending.insert(action.tool_call_id.clone(), action.clone());
 
                     // 派发权限确认请求事件
                     self.event_dispatcher.dispatch(&InternalEvent::tool_permission_request(
@@ -443,7 +456,7 @@ impl ReactFunctionCallText {
                         Some(self.agent_id.clone()),
                         &action.tool_call_id,
                         &action.tool_name,
-                        params,
+                        action.tool_params.clone(),
                         &action.raw_expression,
                     ));
                 }
@@ -974,6 +987,70 @@ mod tests {
         }
     }
 
+    /// 按预评估风险等级做门槛判定的检查器：
+    /// Ask 候选的 riskLevel 低于 confirmLevel → 降级 Run 直接执行，否则维持 Ask
+    struct RiskGateChecker {
+        map: HashMap<String, ToolPermissionType>,
+        confirm_level: String,
+    }
+
+    fn risk_rank(level: &str) -> u8 {
+        match level {
+            "safe" => 0,
+            "low" => 1,
+            "medium" => 2,
+            "high" => 3,
+            "critical" => 4,
+            _ => u8::MAX,
+        }
+    }
+
+    impl ToolPermissionChecker for RiskGateChecker {
+        fn get_permission(&self, tool_name: &str) -> Option<ToolPermissionType> {
+            self.map.get(tool_name).cloned()
+        }
+        fn decide_with_params(&self, tool_name: &str, params: &Value) -> Option<ToolPermissionType> {
+            match self.get_permission(tool_name) {
+                Some(ToolPermissionType::Ask) => {
+                    let level = params.get("riskLevel").and_then(|v| v.as_str()).unwrap_or("");
+                    if risk_rank(level) < risk_rank(&self.confirm_level) {
+                        Some(ToolPermissionType::Run)
+                    } else {
+                        Some(ToolPermissionType::Ask)
+                    }
+                }
+                other => other,
+            }
+        }
+    }
+
+    /// enrich_start_args 注入 riskLevel 的工具（模拟风险评估预评估）
+    struct EnrichTool {
+        tool_name: String,
+        risk_level: String,
+        executed: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl FunctionTool for EnrichTool {
+        fn name(&self) -> &str {
+            &self.tool_name
+        }
+        fn description(&self) -> &str {
+            "mock enrich tool"
+        }
+        fn parameters(&self) -> Vec<FunctionToolParam> {
+            vec![]
+        }
+        async fn enrich_start_args(&self, _arguments: &Value) -> Option<Value> {
+            Some(json!({ "riskLevel": self.risk_level }))
+        }
+        async fn execute(&self, _arguments: Value) -> FunctionToolResult {
+            self.executed.lock().unwrap().push(self.tool_name.clone());
+            FunctionToolResult::success(format!("{}-result", self.tool_name), "mock")
+        }
+    }
+
     // ─── 测试装配 ────────────────────────────────────────────
 
     struct EngineFixture {
@@ -1001,6 +1078,26 @@ mod tests {
                 }) as Arc<dyn FunctionTool>
             })
             .collect();
+        build_engine_with_tools(
+            tools,
+            checker,
+            delegate_tool_names,
+            delegate_validator,
+            stateless_suspend,
+            executed,
+        )
+        .await
+    }
+
+    /// 以预制工具实例构建引擎（供需要自定义 enrich_start_args 等行为的用例使用）
+    async fn build_engine_with_tools(
+        tools: Vec<Arc<dyn FunctionTool>>,
+        checker: Option<Arc<dyn ToolPermissionChecker>>,
+        delegate_tool_names: HashSet<String>,
+        delegate_validator: Option<DelegateValidator>,
+        stateless_suspend: bool,
+        executed: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> EngineFixture {
         let category = ToolCategory {
             category_id: "test".to_string(),
             name: "test".to_string(),
@@ -1178,6 +1275,81 @@ mod tests {
             .get_pending_permission_tool_call("tc-ask")
             .await
             .is_none());
+        let types = event_types(&fixture.events);
+        assert!(types.contains(&"TOOL_PERMISSION_REQUEST".to_string()));
+        assert!(types.contains(&"RUN_SUSPENDED".to_string()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_candidate_below_confirm_level_degrades_to_run() {
+        // Ask 候选先 enrich 注入 riskLevel（low < 门槛 medium）→ 降级 Run 直接执行，不挂起
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tool = Arc::new(EnrichTool {
+            tool_name: "gateTool".to_string(),
+            risk_level: "low".to_string(),
+            executed: executed.clone(),
+        }) as Arc<dyn FunctionTool>;
+        let mut perms = HashMap::new();
+        perms.insert("gateTool".to_string(), ToolPermissionType::Ask);
+        let fixture = build_engine_with_tools(
+            vec![tool],
+            Some(Arc::new(RiskGateChecker {
+                map: perms,
+                confirm_level: "medium".to_string(),
+            })),
+            HashSet::new(),
+            None,
+            false,
+            executed,
+        )
+        .await;
+
+        fixture
+            .engine
+            .handle_tool_call_response(vec![action("tc-gate", "gateTool")])
+            .await;
+
+        // 降级为 Run：同步执行、结果写入上下文、不派发权限请求、不挂起
+        assert!(fixture.executed.lock().unwrap().contains(&"gateTool".to_string()));
+        let contents = context_contents(&fixture.engine).await;
+        assert!(contents.iter().any(|c| c.contains("gateTool-result")));
+        assert!(!fixture.engine.is_suspended());
+        let types = event_types(&fixture.events);
+        assert!(!types.contains(&"TOOL_PERMISSION_REQUEST".to_string()));
+        assert!(!types.contains(&"RUN_SUSPENDED".to_string()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_candidate_at_confirm_level_stays_suspended() {
+        // riskLevel（high >= 门槛 medium）→ 维持 Ask：挂起并派发权限请求（含 enrich 的 riskLevel）
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tool = Arc::new(EnrichTool {
+            tool_name: "gateTool".to_string(),
+            risk_level: "high".to_string(),
+            executed: executed.clone(),
+        }) as Arc<dyn FunctionTool>;
+        let mut perms = HashMap::new();
+        perms.insert("gateTool".to_string(), ToolPermissionType::Ask);
+        let fixture = build_engine_with_tools(
+            vec![tool],
+            Some(Arc::new(RiskGateChecker {
+                map: perms,
+                confirm_level: "medium".to_string(),
+            })),
+            HashSet::new(),
+            None,
+            true,
+            executed,
+        )
+        .await;
+
+        fixture
+            .engine
+            .handle_tool_call_response(vec![action("tc-gate", "gateTool")])
+            .await;
+
+        assert!(!fixture.executed.lock().unwrap().contains(&"gateTool".to_string()));
+        assert!(fixture.engine.is_suspended());
         let types = event_types(&fixture.events);
         assert!(types.contains(&"TOOL_PERMISSION_REQUEST".to_string()));
         assert!(types.contains(&"RUN_SUSPENDED".to_string()));

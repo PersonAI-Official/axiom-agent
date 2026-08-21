@@ -7,6 +7,8 @@
 pub mod command_executor;
 pub mod content_tree;
 pub mod dialogue_summary;
+pub mod edit_engine;
+pub mod file_hash;
 pub mod hybrid_rank;
 pub mod memory_text;
 pub mod quest_log_dir;

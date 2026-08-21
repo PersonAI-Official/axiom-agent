@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crab_storage::{
     EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAuditLogMapper, OpsAuditLogPo,
@@ -27,7 +27,7 @@ use crab_storage::{
 };
 
 use super::block_on_async;
-use super::utils::{command_event_payload, truncate_chars, truncate_output};
+use super::utils::{truncate_chars, truncate_output};
 use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value};
 use crate::config::datasource_pool::DatasourceConnectionPool;
 use crate::config::db_adapter::AdapterRegistry;
@@ -41,7 +41,6 @@ use crate::config::ops_command_risk_judge::{
 };
 use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL, LEVEL_MEDIUM, LEVEL_SAFE};
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
-use crate::config::ops_confirm::{ConfirmOutcome, OpsConfirmManager};
 use crate::config::ops_scan_engine::OpsScanEngine;
 use crate::config::ssh_connection_pool::SshConnectionPool;
 
@@ -72,9 +71,6 @@ pub const OPS_BACKUP_QUEST_ID: &str = "ops";
 pub const OPS_BACKUP_CONVERSATION_ID: &str = "ops-remote";
 
 // AGUI 事件名（4b2 注入 sink 后生效）
-pub const OPS_EVENT_PENDING: &str = "ops_command_pending";
-pub const OPS_EVENT_CONFIRMED: &str = "ops_command_confirmed";
-pub const OPS_EVENT_CANCELLED: &str = "ops_command_cancelled";
 pub const OPS_EVENT_FINISHED: &str = "ops_command_finished";
 
 // 审计状态
@@ -82,6 +78,62 @@ pub const AUDIT_SUCCESS: &str = "success";
 pub const AUDIT_FAILED: &str = "failed";
 pub const AUDIT_BLOCKED: &str = "blocked";
 pub const AUDIT_CANCELLED: &str = "cancelled";
+
+/// 交互式 agent 下按「脚本执行工具语义」判定的内部确认工具
+/// （execSql 走 db_needs_confirm，不在列；copyFile 无确认门，不在列）：
+/// 「直接执行」= 自动执行；「每次询问」= 风险 ≥ 该工具确认等级才确认。
+/// 须与 stream_chat::read_tool_confirm_levels 展开的工具清单保持一致（扣除 execSql）。
+pub(crate) const AGENT_GATE_TOOLS: &[&str] = &[
+    "execCommand",
+    "runCommand",
+    "writeRemoteFile",
+    "createRemoteFile",
+    "editRemoteFileByReplace",
+    "deleteRemoteFile",
+    "regexReplaceRemoteFile",
+    "restoreRemoteBackup",
+    "setFileContent",
+    "createFile",
+    "editFileByReplace",
+    "regexReplace",
+    "deleteFile",
+    "deleteDirectory",
+    "moveFile",
+];
+
+/// 工具权限配置（system_config.toolPermissions）的旧 key 迁移映射（读取层兼容，无数据库 migration）。
+///
+/// 返回 `Some(新工具名)` 表示旧 key 改写为新 key；返回 `None` 表示该 key 对应的工具已删除，
+/// 残留条目直接丢弃。未在映射中的 key 原样保留。
+pub(crate) fn migrate_tool_permission_key(key: &str) -> Option<Option<&'static str>> {
+    match key {
+        // replaceFileContent 重写并更名 editFileByReplace：配置随名迁移
+        "replaceFileContent" => Some(Some("editFileByReplace")),
+        // writeFileRange 是幽灵工具名（行范围写入已随 setFileContent 收窄而移除）：残留条目删除
+        "writeFileRange" => Some(None),
+        _ => None,
+    }
+}
+
+/// 迁移工具权限 JSON 对象的 key（旧工具名改写/删除），各读取点统一在解析后调用
+pub(crate) fn migrate_tool_permissions_value(v: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(map) = v else {
+        return v;
+    };
+    let mut out = serde_json::Map::with_capacity(map.len());
+    for (k, val) in map {
+        match migrate_tool_permission_key(&k) {
+            Some(Some(new_key)) => {
+                out.insert(new_key.to_string(), val);
+            }
+            Some(None) => {}
+            None => {
+                out.insert(k, val);
+            }
+        }
+    }
+    serde_json::Value::Object(out)
+}
 
 /// AGUI 事件发射器抽象：参数为 (事件名, payload)；4b2 注入 app.emit 闭包
 pub type OpsEventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
@@ -232,7 +284,6 @@ pub struct OpsSharedDeps {
     pub ops_alert_mapper: Arc<dyn OpsAlertMapper>,
     pub ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
-    pub confirm_manager: Arc<OpsConfirmManager>,
     pub executor_registry: Arc<OpsExecutorRegistry>,
     event_sink: RwLock<Option<OpsEventSink>>,
     drive_context: Mutex<OpsDriveContext>,
@@ -258,7 +309,6 @@ impl OpsSharedDeps {
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
-        confirm_manager: Arc<OpsConfirmManager>,
         executor_registry: Arc<OpsExecutorRegistry>,
         data_dir: PathBuf,
         resource_dir: PathBuf,
@@ -271,7 +321,6 @@ impl OpsSharedDeps {
             ops_alert_mapper,
             ops_audit_log_mapper,
             system_config_mapper,
-            confirm_manager,
             executor_registry,
             event_sink: RwLock::new(None),
             drive_context: Mutex::new(OpsDriveContext {
@@ -655,11 +704,10 @@ impl OpsSharedDeps {
 
     /// 读取脚本确认执行等级配置。
     ///
-    /// - 对于 execCommand / runCommand：优先从 toolPermissions 中读取该工具的 confirmLevel
-    ///   （用户可在工具权限页配置每个脚本执行工具的确认等级），未配置时回退到全局 opsScriptConfirmLevel
-    /// - 对于 execSql：优先读 toolPermissions.execSql.confirmLevel（§10.4 按工具确认等级），
-    ///   未配置时回退数据库专用 opsDbConfirmLevel（而非全局 opsScriptConfirmLevel）
-    /// - 对于其他工具：读取全局 opsScriptConfirmLevel，默认 "low"
+    /// - 优先从 toolPermissions 中读取该工具的 confirmLevel
+    ///   （用户可在工具权限页为每个内部确认工具配置确认等级），未配置时回退：
+    /// - execSql 回退数据库专用 opsDbConfirmLevel（而非全局 opsScriptConfirmLevel）；
+    /// - 其他工具回退全局 opsScriptConfirmLevel，默认 "low"
     ///
     /// 无人值守自动化流程（agent-auto / agent-report）固定 critical
     pub fn get_confirm_level(&self, tool_name: &str) -> String {
@@ -669,11 +717,9 @@ impl OpsSharedDeps {
         ) {
             return LEVEL_CRITICAL.to_string();
         }
-        // 脚本执行工具与 execSql 优先从 toolPermissions 中读取 per-tool 确认等级
-        if tool_name == "execCommand" || tool_name == "runCommand" || tool_name == "execSql" {
-            if let Some(level) = self.read_tool_confirm_level(tool_name) {
-                return level;
-            }
+        // 所有内部确认工具优先从 toolPermissions 中读取 per-tool 确认等级
+        if let Some(level) = self.read_tool_confirm_level(tool_name) {
+            return level;
         }
         if tool_name == "execSql" {
             return self.get_db_confirm_level();
@@ -732,33 +778,25 @@ impl OpsSharedDeps {
         })
     }
 
-    /// 判断工具是否需要人工确认（阈值确认 + 工具权限「每次询问」）。
+    /// 判断工具是否需要人工确认（仅对非交互流程有意义）。
     ///
-    /// - **脚本执行工具（execCommand / runCommand）**（交互式 agent）：
-    ///   - 「每次询问」（ask）→ 按该工具的确认等级门槛判定：`风险 ≥ 确认等级` 才确认，以下自动执行；
-    ///   - 「直接执行」（run / 未配置）→ 自动执行，不确认（需要自动执行请直接选直接执行）；
-    ///   - 无人值守流程（agent-auto / agent-report）由调用方 [`should_reject_in_auto_flow`] 先行处理。
-    /// - **其他内部确认流工具 / 非交互流程**：保持「阈值确认 + 每次询问（或）」原语义
-    ///   （任意一者命中即确认一次，见 [`tool_ask_confirmed`] 注释）。
+    /// - **内部确认工具（见 [`AGENT_GATE_TOOLS`]，交互式 agent）**：恒 false——
+    ///   确认已由引擎权限层承担（Ask 时按「预评估风险 ≥ confirmLevel 门槛」挂起权限卡，
+    ///   见 HashMapPermissionChecker::decide_with_params），handler 不再二次确认。
+    /// - **其他工具 / 非交互流程（agent-cron 等）**：保持「阈值确认 + 每次询问（或）」原语义；
+    ///   命中时调用方直接拒绝执行（写 blocked 审计），不再阻塞等待人工确认。
+    ///   execSql 走 [`db_needs_confirm`]，不经本函数。
     pub(crate) fn needs_confirm(&self, tool_name: &str, risk_level: &str) -> bool {
-        if tool_name == "execCommand" || tool_name == "runCommand" {
-            if self.current_operator() == "agent" {
-                // 交互式 agent：直接执行 → 自动执行；每次询问 → 按该工具确认等级门槛
-                if !self.tool_ask_confirmed(tool_name) {
-                    return false;
-                }
-                let level = self
-                    .read_tool_confirm_level(tool_name)
-                    .unwrap_or_else(|| self.global_confirm_level());
-                return needs_confirmation(risk_level, &level);
-            }
+        if AGENT_GATE_TOOLS.contains(&tool_name) && self.current_operator() == "agent" {
+            // 交互式 agent：确认已由引擎权限卡承担
+            return false;
         }
         // 其他工具 / 非交互流程（agent-cron 等）：阈值确认 + 「每次询问」（或）
         let confirm_level = self.get_confirm_level(tool_name);
         needs_confirmation(risk_level, &confirm_level) || self.tool_ask_confirmed(tool_name)
     }
 
-    /// 从 toolPermissions 中读取指定工具的 confirmLevel（仅脚本执行工具）。
+    /// 从 toolPermissions 中读取指定工具的 confirmLevel（所有内部确认工具通用）。
     /// `auto` 不在工具级可选范围（自动执行请用「直接执行」权限），遇到则视为未配置、回退全局。
     fn read_tool_confirm_level(&self, tool_name: &str) -> Option<String> {
         let perms = block_on_async(async {
@@ -767,6 +805,8 @@ impl OpsSharedDeps {
                 .unwrap_or_else(|| "{}".to_string())
         });
         let v: serde_json::Value = serde_json::from_str(&perms).ok()?;
+        // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 删除）
+        let v = migrate_tool_permissions_value(v);
         let tool_val = v.get(tool_name)?;
         // 复合格式：{"permission": "ask", "confirmLevel": "high"}
         if let Some(obj) = tool_val.as_object() {
@@ -849,9 +889,12 @@ impl OpsSharedDeps {
 
     /// 当前会话中该工具是否被用户配置为「每次询问」（ask）。
     ///
-    /// 与阈值确认是「或」关系（见 exec_command / confirmed_remote_mutation / confirmed_local_mutation）：
-    /// 任一命中即需人工确认一次，保证「权限询问 + 阈值确认」两个逻辑不会叠加成两次确认。
-    /// 引擎层已对内部确认流工具强制 Run（见 stream_chat::read_tool_permissions 的 INTERNAL_CONFIRM_TOOLS），
+    /// 交互式 agent 下，内部确认工具（AGENT_GATE_TOOLS）以此作为确认开关：
+    /// ask → 按该工具确认等级门槛判定，非 ask → 自动执行（见 [`needs_confirm`]）；
+    /// 其余场景与阈值确认是「或」关系，任一命中即需人工确认一次，
+    /// 保证「权限询问 + 阈值确认」两个逻辑不会叠加成两次确认。
+    /// 引擎层对「每次询问」的门槛工具按预评估风险挂起权限卡
+    /// （见 stream_chat::read_tool_confirm_levels 与 HashMapPermissionChecker::decide_with_params），
     /// 此处读取用户原始配置（system_config.toolPermissions）以吸收「每次询问」语义。
     ///
     /// 非交互式自动化流程（agent-auto / agent-report / agent-cron）无人工参与，ask 不生效
@@ -866,7 +909,9 @@ impl OpsSharedDeps {
                 .unwrap_or_else(|| "{}".to_string())
         });
         match serde_json::from_str::<serde_json::Value>(&perms) {
+            // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 删除）
             Ok(v) => {
+                let v = migrate_tool_permissions_value(v);
                 let tool_val = match v.get(tool_name) {
                     Some(val) => val,
                     None => return false,
@@ -887,69 +932,5 @@ impl OpsSharedDeps {
             }
             Err(_) => false,
         }
-    }
-
-    /// 人工确认流：推送「待确认」事件 → 等待确认（5 分钟超时自动取消）。
-    /// 落库事件统一携带 risk（风险等级）+ execStrategy（confirm/cancel）+ cancelReason（取消原因）。
-    pub(crate) fn await_confirmation(
-        &self,
-        message_id: &str,
-        pending_payload: Value,
-    ) -> ConfirmOutcome {
-        let risk = pending_payload
-            .get("risk")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string();
-        self.emit(
-            OPS_EVENT_PENDING,
-            command_event_payload(pending_payload, &risk, "confirm", None),
-        );
-        let session_id = self.drive_context.lock().unwrap().session_id.clone();
-        let rx = self.confirm_manager.register(message_id, session_id);
-        let outcome = block_on_async(OpsConfirmManager::wait(rx));
-        match outcome {
-            ConfirmOutcome::Confirmed => {
-                self.emit(
-                    OPS_EVENT_CONFIRMED,
-                    command_event_payload(
-                        json!({ "messageId": message_id }),
-                        &risk,
-                        "confirm",
-                        None,
-                    ),
-                );
-            }
-            ConfirmOutcome::Cancelled { ref reason } => {
-                let reason_text = reason.clone().unwrap_or_else(|| "用户取消".to_string());
-                self.emit(
-                    OPS_EVENT_CANCELLED,
-                    command_event_payload(
-                        json!({
-                            "messageId": message_id,
-                            "reason": reason_text.clone(),
-                        }),
-                        &risk,
-                        "cancel",
-                        Some(&reason_text),
-                    ),
-                );
-            }
-            ConfirmOutcome::Timeout => {
-                self.emit(
-                    OPS_EVENT_CANCELLED,
-                    command_event_payload(
-                        json!({
-                            "messageId": message_id,
-                            "reason": "确认超时（5 分钟）自动取消"
-                        }),
-                        &risk,
-                        "cancel",
-                        Some("确认超时（5 分钟）自动取消"),
-                    ),
-                );
-            }
-        }
-        outcome
     }
 }

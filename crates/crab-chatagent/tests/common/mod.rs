@@ -8,6 +8,138 @@ use std::sync::Arc;
 use chrono::Utc;
 use crab_chatagent::handler::*;
 use crab_chatagent::tools::ToolBuildContext;
+use crab_chatagent::util::edit_engine::{self, FileEdit};
+use crab_chatagent::util::file_hash::{self, MAX_WRITE_BYTES};
+
+// ─── 本地文件操作的真实 fs 实现（两个 Mock handler 共用） ──────────
+//
+// 语义与 `ToolLocalExecHandler` 契约一致：基于 std::fs 操作真实文件，
+// hash 用 `util::file_hash`，编辑用 `util::edit_engine::apply_edits`。
+
+/// 分页读取：带行号前缀，起始行越界报错，返回结构体（总行数/字节数/hash/截断标记）
+fn fs_read_file_range(path: &str, start: usize, end: usize) -> Result<ReadRangeOutcome, String> {
+    let p = std::path::Path::new(path);
+    let content =
+        std::fs::read_to_string(p).map_err(|e| format!("读取文件失败: {}: {}", path, e))?;
+    let lines: Vec<&str> = content.lines().collect();
+    let total = lines.len();
+    if start == 0 || start > total {
+        return Err(format!("起始行 {} 超出文件范围（共 {} 行）", start, total));
+    }
+    let end_clamped = end.min(total);
+    let truncated = end > total;
+    let snippet = lines[start - 1..end_clamped]
+        .iter()
+        .enumerate()
+        .map(|(i, l)| format!("{}: {}", start + i, l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(ReadRangeOutcome {
+        content: snippet,
+        total_lines: total,
+        size_bytes: content.len() as u64,
+        hash: file_hash::hash_bytes(content.as_bytes()),
+        truncated,
+    })
+}
+
+/// 整文件覆盖写入（≤64KB）
+fn fs_set_file_content(path: &str, content: &str) -> Result<(), String> {
+    if content.len() > MAX_WRITE_BYTES {
+        return Err(format!(
+            "内容大小 {} 字节超出上限 {} 字节（64KB）",
+            content.len(),
+            MAX_WRITE_BYTES
+        ));
+    }
+    std::fs::write(path, content).map_err(|e| format!("写入文件失败: {}: {}", path, e))
+}
+
+/// 仅创建：已存在报错、自动建父目录、超限拒绝，返回行数/字节数/hash
+fn fs_create_file(path: &str, content: &str) -> Result<WriteOutcome, String> {
+    let p = std::path::Path::new(path);
+    if p.exists() {
+        return Err(format!("文件已存在，createFile 不覆盖已有文件: {}", path));
+    }
+    if content.len() > MAX_WRITE_BYTES {
+        return Err(format!(
+            "内容大小 {} 字节超出上限 {} 字节（64KB）",
+            content.len(),
+            MAX_WRITE_BYTES
+        ));
+    }
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建父目录失败: {}: {}", parent.display(), e))?;
+        }
+    }
+    std::fs::write(p, content).map_err(|e| format!("写入文件失败: {}: {}", path, e))?;
+    Ok(WriteOutcome {
+        path: path.to_string(),
+        line_count: content.lines().count(),
+        size_bytes: content.len(),
+        hash: file_hash::hash_bytes(content.as_bytes()),
+    })
+}
+
+/// 精确匹配编辑：先校验 hash（不匹配返回当前 hash）→ apply_edits → 写盘 → 返回新 hash
+fn fs_edit_file_by_replace(
+    path: &str,
+    edits: Vec<FileEdit>,
+    expected_hash: &str,
+) -> Result<EditOutcome, String> {
+    let p = std::path::Path::new(path);
+    let content =
+        std::fs::read_to_string(p).map_err(|e| format!("读取文件失败: {}: {}", path, e))?;
+    let current_hash = file_hash::hash_bytes(content.as_bytes());
+    if current_hash != expected_hash {
+        return Err(format!(
+            "hash 不匹配：期望 {}，当前 {}；文件可能已被修改，请用 readFileRange 重新读取获取最新 hash 后再编辑",
+            expected_hash, current_hash
+        ));
+    }
+    let old_line_count = content.lines().count();
+    let outcome = edit_engine::apply_edits(&content, &edits)?;
+    std::fs::write(p, &outcome.new_content)
+        .map_err(|e| format!("写入文件失败: {}: {}", path, e))?;
+    Ok(EditOutcome {
+        applied_edits: outcome.applied_edits,
+        replaced: outcome.replaced,
+        old_line_count,
+        new_line_count: outcome.new_content.lines().count(),
+        new_hash: file_hash::hash_bytes(outcome.new_content.as_bytes()),
+    })
+}
+
+/// 简单内容搜索：path 为文件时逐行匹配，为目录时递归匹配全部文本文件（子串匹配）
+fn fs_grep(pattern: &str, path: &str) -> Vec<GrepResult> {
+    let mut results = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from(path)];
+    while let Some(p) = stack.pop() {
+        if p.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&p) {
+                for entry in entries.flatten() {
+                    stack.push(entry.path());
+                }
+            }
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        for (i, line) in content.lines().enumerate() {
+            if line.contains(pattern) {
+                results.push(GrepResult {
+                    file_path: p.to_string_lossy().to_string(),
+                    line_number: i + 1,
+                    line_content: line.to_string(),
+                });
+            }
+        }
+    }
+    results
+}
 
 // ─── MockToolLocalExecHandler ─────────────────────────────────
 
@@ -23,14 +155,22 @@ impl ToolLocalExecHandler for MockToolLocalExecHandler {
     fn get_current_console_output(&self, _execution_id: &str) -> String {
         "mock console output".to_string()
     }
-    fn read_file_range(&self, _path: &str, _start: usize, _end: usize) -> String {
-        "mock file content".to_string()
+    fn read_file_range(&self, path: &str, start: usize, end: usize) -> Result<ReadRangeOutcome, String> {
+        fs_read_file_range(path, start, end)
     }
-    fn set_file_content(&self, _path: &str, _content: &str) -> Result<(), String> {
-        Ok(())
+    fn set_file_content(&self, path: &str, content: &str) -> Result<(), String> {
+        fs_set_file_content(path, content)
     }
-    fn replace_file_content(&self, _path: &str, _old_text: &str, _new_text: &str) -> bool {
-        true
+    fn create_file(&self, path: &str, content: &str) -> Result<WriteOutcome, String> {
+        fs_create_file(path, content)
+    }
+    fn edit_file_by_replace(
+        &self,
+        path: &str,
+        edits: Vec<FileEdit>,
+        expected_hash: &str,
+    ) -> Result<EditOutcome, String> {
+        fs_edit_file_by_replace(path, edits, expected_hash)
     }
     fn move_file(&self, _source: &str, _target: &str) -> Result<(), String> {
         Ok(())
@@ -47,12 +187,8 @@ impl ToolLocalExecHandler for MockToolLocalExecHandler {
             modified: Some("2026-08-07 12:00:00".to_string()),
         })
     }
-    fn grep(&self, _pattern: &str, _path: &str, _options: Option<GrepOptions>) -> Vec<GrepResult> {
-        vec![GrepResult {
-            file_path: "mock_file.rs".to_string(),
-            line_number: 1,
-            line_content: "mock line".to_string(),
-        }]
+    fn grep(&self, pattern: &str, path: &str, _options: Option<GrepOptions>) -> Vec<GrepResult> {
+        fs_grep(pattern, path)
     }
     fn glob(&self, _pattern: &str, _path: &str) -> Vec<String> {
         vec!["mock_file.rs".to_string()]
@@ -108,14 +244,22 @@ impl ToolLocalExecHandler for MockRunCommandCaptureHandler {
     fn get_current_console_output(&self, _execution_id: &str) -> String {
         "mock console output".to_string()
     }
-    fn read_file_range(&self, _path: &str, _start: usize, _end: usize) -> String {
-        "mock file content".to_string()
+    fn read_file_range(&self, path: &str, start: usize, end: usize) -> Result<ReadRangeOutcome, String> {
+        fs_read_file_range(path, start, end)
     }
-    fn set_file_content(&self, _path: &str, _content: &str) -> Result<(), String> {
-        Ok(())
+    fn set_file_content(&self, path: &str, content: &str) -> Result<(), String> {
+        fs_set_file_content(path, content)
     }
-    fn replace_file_content(&self, _path: &str, _old_text: &str, _new_text: &str) -> bool {
-        true
+    fn create_file(&self, path: &str, content: &str) -> Result<WriteOutcome, String> {
+        fs_create_file(path, content)
+    }
+    fn edit_file_by_replace(
+        &self,
+        path: &str,
+        edits: Vec<FileEdit>,
+        expected_hash: &str,
+    ) -> Result<EditOutcome, String> {
+        fs_edit_file_by_replace(path, edits, expected_hash)
     }
     fn grep(&self, _pattern: &str, _path: &str, _options: Option<GrepOptions>) -> Vec<GrepResult> {
         vec![]

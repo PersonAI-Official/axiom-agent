@@ -205,9 +205,6 @@ pub struct AppState {
     /// 数据源指标聚合器（小时/日两级聚合 + 明细与执行记录保留清理）
     pub db_metric_aggregator: Arc<DbMetricAggregator>,
 
-    /// 运维命令人工确认管理器（messageId -> 待确认命令，5 分钟超时自动取消）
-    pub ops_confirm_manager: Arc<super::ops_confirm::OpsConfirmManager>,
-
     /// 运维后台执行注册表（executorId -> 执行状态/输出，execCommand 转后台用）
     pub ops_executor_registry: Arc<super::handler_context::ops_handlers::OpsExecutorRegistry>,
 
@@ -371,10 +368,9 @@ impl AppState {
             system_config_mapper.clone(),
         ));
 
-        // 运维模式：确认管理器 / 后台执行注册表 / 5 个 Handler 实现
+        // 运维模式：后台执行注册表 / 5 个 Handler 实现
         let ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper> =
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
-        let ops_confirm_manager = Arc::new(super::ops_confirm::OpsConfirmManager::new());
         let ops_executor_registry =
             Arc::new(super::handler_context::ops_handlers::OpsExecutorRegistry::new());
         let ops_shared_deps = Arc::new(super::handler_context::ops_handlers::OpsSharedDeps::new(
@@ -384,7 +380,6 @@ impl AppState {
             ops_alert_mapper.clone(),
             ops_audit_log_mapper.clone(),
             system_config_mapper.clone(),
-            ops_confirm_manager.clone(),
             ops_executor_registry.clone(),
             data_dir.clone(),
             resource_dir.clone(),
@@ -573,7 +568,6 @@ impl AppState {
             db_confirm_manager,
             ops_db_metric_collector,
             db_metric_aggregator,
-            ops_confirm_manager,
             ops_executor_registry,
             ops_handlers,
             notify_dispatcher,

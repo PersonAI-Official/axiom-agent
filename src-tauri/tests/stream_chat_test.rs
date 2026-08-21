@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axiom_agent_desktop_lib::commands::chat::stream_chat::{
-    build_chat_ai_model_config, get_config_value, read_tool_permissions, INTERNAL_CONFIRM_TOOLS,
+    build_chat_ai_model_config, get_config_value, read_tool_permissions,
 };
 use crab_reactmodel::ToolPermissionType;
 use crab_storage::{SystemConfigMapper, SystemConfigPo};
@@ -151,29 +151,26 @@ async fn test_read_tool_permissions_normal() {
 
     let permissions = read_tool_permissions(&mapper).await;
 
-    // 3 个配置项 + 内部确认流工具强制 Run（11 个）
-    assert_eq!(permissions.len(), 3 + INTERNAL_CONFIRM_TOOLS.len());
+    // 3 个配置项 + execSql 强制 Run（确认由 db 确认流独立承担）
+    assert_eq!(permissions.len(), 4);
     assert_eq!(permissions["shell"], ToolPermissionType::Run);
     assert_eq!(permissions["browser"], ToolPermissionType::Ask);
     assert_eq!(permissions["file_edit"], ToolPermissionType::No);
-    // 内部确认流工具一律强制 Run（确认由 ops 阈值流承担，引擎层不再询问）
-    for name in INTERNAL_CONFIRM_TOOLS {
-        assert_eq!(permissions[*name], ToolPermissionType::Run, "{} 应强制 Run", name);
-    }
+    assert_eq!(permissions["execSql"], ToolPermissionType::Run);
 }
 
-/// 测试7：读取工具权限 — 无配置时仅含内部确认流工具
+/// 测试7：读取工具权限 — 无配置时仅含 execSql 强制 Run
 #[tokio::test]
 async fn test_read_tool_permissions_no_config() {
     let mapper: Arc<dyn SystemConfigMapper> = Arc::new(MockSystemConfigMapper::new(vec![]));
 
     let permissions = read_tool_permissions(&mapper).await;
 
-    assert_eq!(permissions.len(), INTERNAL_CONFIRM_TOOLS.len(), "无配置时应仅含内部确认流工具");
-    assert_eq!(permissions["execCommand"], ToolPermissionType::Run);
+    assert_eq!(permissions.len(), 1, "无配置时应仅含 execSql");
+    assert_eq!(permissions["execSql"], ToolPermissionType::Run);
 }
 
-/// 测试8：读取工具权限 — 非法 JSON 时仅含内部确认流工具
+/// 测试8：读取工具权限 — 非法 JSON 时仅含 execSql 强制 Run
 #[tokio::test]
 async fn test_read_tool_permissions_invalid_json() {
     let mapper: Arc<dyn SystemConfigMapper> = Arc::new(MockSystemConfigMapper::new(vec![
@@ -182,7 +179,7 @@ async fn test_read_tool_permissions_invalid_json() {
 
     let permissions = read_tool_permissions(&mapper).await;
 
-    assert_eq!(permissions.len(), INTERNAL_CONFIRM_TOOLS.len(), "非法 JSON 应仅含内部确认流工具");
+    assert_eq!(permissions.len(), 1, "非法 JSON 应仅含 execSql");
 }
 
 /// 测试9：读取工具权限 — 大小写不敏感

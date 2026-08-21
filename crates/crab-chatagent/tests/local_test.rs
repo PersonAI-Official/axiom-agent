@@ -2,6 +2,7 @@ mod common;
 
 use std::sync::Arc;
 use crab_chatagent::tools::*;
+use crab_chatagent::util::file_hash::{hash_bytes, MAX_WRITE_BYTES};
 use crab_chatmodel::{ChatAiModelConfig, FunctionTool};
 use common::*;
 use serde_json::json;
@@ -87,16 +88,49 @@ async fn test_read_file_range_missing_file_path() {
 
 #[tokio::test]
 async fn test_read_file_range_without_lines_reads_all() {
+    let ws = make_temp_workspace();
+    let file = ws.join("all.txt");
+    std::fs::write(&file, "l1\nl2\nl3\n").unwrap();
     let tool = ReadFileRangeTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"filePath": "test.rs"})).await;
-    assert!(result.success);
+    let result = tool.execute(json!({"filePath": file.to_string_lossy()})).await;
+    assert!(result.success, "unexpected: {}", result.result);
+    // 输出头部带总行数/字节数/hash（hash 即 editFileByReplace 的 expectedHash 来源）
+    let expected_hash = hash_bytes(b"l1\nl2\nl3\n");
+    assert!(result.result.contains("[文件信息] 总行数: 3，字节数: 9，"), "unexpected: {}", result.result);
+    assert!(result.result.contains(&format!("hash: {}", expected_hash)), "unexpected: {}", result.result);
+    assert!(result.result.contains("1: l1"), "unexpected: {}", result.result);
+    assert!(result.result.contains("3: l3"), "unexpected: {}", result.result);
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[tokio::test]
 async fn test_read_file_range_success() {
+    let ws = make_temp_workspace();
+    let file = ws.join("part.txt");
+    std::fs::write(&file, "l1\nl2\nl3\n").unwrap();
     let tool = ReadFileRangeTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"filePath": "test.rs", "startLine": 1, "endLine": 10})).await;
-    assert!(result.success);
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "startLine": 2, "endLine": 3}))
+        .await;
+    assert!(result.success, "unexpected: {}", result.result);
+    assert!(result.result.contains("2: l2"), "unexpected: {}", result.result);
+    assert!(result.result.contains("3: l3"), "unexpected: {}", result.result);
+    assert!(!result.result.contains("1: l1"), "unexpected: {}", result.result);
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn test_read_file_range_start_out_of_range_fails() {
+    let ws = make_temp_workspace();
+    let file = ws.join("short.txt");
+    std::fs::write(&file, "l1\nl2\n").unwrap();
+    let tool = ReadFileRangeTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "startLine": 500, "endLine": 510}))
+        .await;
+    assert!(!result.success);
+    assert!(result.result.contains("超出文件范围"), "unexpected: {}", result.result);
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 // ─── searchCode ───────────────────────────────────────────────
@@ -120,66 +154,316 @@ async fn test_search_code_success() {
 #[tokio::test]
 async fn test_set_file_content_missing_file_path() {
     let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"startLine": 1, "content": "test"})).await;
+    let result = tool.execute(json!({"content": "test"})).await;
     assert!(!result.success);
 }
 
 #[tokio::test]
 async fn test_set_file_content_missing_content() {
     let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"filePath": "test.rs", "startLine": 1})).await;
+    let result = tool.execute(json!({"filePath": "test.rs"})).await;
     assert!(!result.success);
 }
 
 #[tokio::test]
-async fn test_set_file_content_success() {
+async fn test_set_file_content_full_overwrite() {
+    let ws = make_temp_workspace();
+    let file = ws.join("set.txt");
+    std::fs::write(&file, "old1\nold2\nold3\n").unwrap();
     let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"filePath": "test.rs", "startLine": 1, "content": "fn main() {}"})).await;
-    assert!(result.success);
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "content": "fn main() {}"}))
+        .await;
+    assert!(result.success, "unexpected: {}", result.result);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn main() {}");
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[tokio::test]
-async fn test_set_file_content_with_line_range() {
+async fn test_set_file_content_line_range_params_ignored() {
+    // 行范围参数已移除：传 startLine/endLine 不再局部替换，直接整文件覆盖
+    let ws = make_temp_workspace();
+    let file = ws.join("range.txt");
+    std::fs::write(&file, "old1\nold2\nold3\n").unwrap();
     let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"filePath": "test.rs", "startLine": 2, "endLine": 4, "content": "new content"})).await;
-    assert!(result.success);
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "startLine": 2, "endLine": 3, "content": "new content"}))
+        .await;
+    assert!(result.success, "unexpected: {}", result.result);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new content");
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[tokio::test]
-async fn test_set_file_content_with_start_line_only() {
+async fn test_set_file_content_over_limit_rejected() {
+    let ws = make_temp_workspace();
+    let file = ws.join("big-set.txt");
     let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"filePath": "test.rs", "startLine": 1, "content": "single line replace"})).await;
-    assert!(result.success);
-}
-
-// ─── replaceFileContent ───────────────────────────────────────
-
-#[tokio::test]
-async fn test_replace_file_content_missing_path() {
-    let tool = ReplaceFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"oldText": "old", "newText": "new"})).await;
+    let content = "x".repeat(MAX_WRITE_BYTES + 1);
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "content": content}))
+        .await;
     assert!(!result.success);
+    assert!(result.result.contains("64KB"), "unexpected: {}", result.result);
+    assert!(!file.exists());
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+// ─── createFile ───────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_create_file_success_returns_hash() {
+    let ws = make_temp_workspace();
+    let file = ws.join("new.txt");
+    let tool = CreateFileTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "content": "a\nb\n"}))
+        .await;
+    assert!(result.success, "unexpected: {}", result.result);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\nb\n");
+    let expected_hash = hash_bytes(b"a\nb\n");
+    assert!(result.result.contains("2 行 / 4 字节"), "unexpected: {}", result.result);
+    assert!(result.result.contains(&format!("hash: {}", expected_hash)), "unexpected: {}", result.result);
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[tokio::test]
-async fn test_replace_file_content_missing_old_text() {
-    let tool = ReplaceFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"path": "test.rs", "newText": "new"})).await;
+async fn test_create_file_existing_path_rejected() {
+    let ws = make_temp_workspace();
+    let file = ws.join("dup.txt");
+    std::fs::write(&file, "old").unwrap();
+    let tool = CreateFileTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "content": "new"}))
+        .await;
     assert!(!result.success);
+    assert!(result.result.contains("已存在"), "unexpected: {}", result.result);
+    // 已存在文件不被覆盖
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[tokio::test]
-async fn test_replace_file_content_missing_new_text() {
-    let tool = ReplaceFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"path": "test.rs", "oldText": "old"})).await;
+async fn test_create_file_creates_parent_dirs() {
+    let ws = make_temp_workspace();
+    let file = ws.join("sub").join("dir").join("new.txt");
+    let tool = CreateFileTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "content": "nested"}))
+        .await;
+    assert!(result.success, "unexpected: {}", result.result);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "nested");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn test_create_file_over_limit_rejected() {
+    let ws = make_temp_workspace();
+    let file = ws.join("big-create.txt");
+    let tool = CreateFileTool::new(Arc::new(MockToolLocalExecHandler));
+    let content = "x".repeat(MAX_WRITE_BYTES + 1);
+    let result = tool
+        .execute(json!({"filePath": file.to_string_lossy(), "content": content}))
+        .await;
     assert!(!result.success);
+    assert!(result.result.contains("64KB"), "unexpected: {}", result.result);
+    assert!(!file.exists());
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+// ─── editFileByReplace ────────────────────────────────────────
+
+#[tokio::test]
+async fn test_edit_file_by_replace_missing_expected_hash() {
+    let tool = EditFileByReplaceTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool
+        .execute(json!({"filePath": "a.txt", "edits": [{"oldString": "a", "newString": "b"}]}))
+        .await;
+    assert!(!result.success);
+    assert!(result.result.contains("expectedHash"), "unexpected: {}", result.result);
 }
 
 #[tokio::test]
-async fn test_replace_file_content_success() {
-    let tool = ReplaceFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool.execute(json!({"path": "test.rs", "oldText": "old", "newText": "new"})).await;
-    assert!(result.success);
+async fn test_edit_file_by_replace_hash_mismatch_returns_current_hash() {
+    let ws = make_temp_workspace();
+    let file = ws.join("mismatch.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let tool = EditFileByReplaceTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "hello", "newString": "hi"}],
+            "expectedHash": "0000000000000000",
+        }))
+        .await;
+    assert!(!result.success);
+    // 拒绝时返回当前 hash，提示重新读取
+    let current_hash = hash_bytes(b"hello\n");
+    assert!(result.result.contains(&current_hash), "unexpected: {}", result.result);
+    // 文件未被修改
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello\n");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn test_edit_file_by_replace_chained_new_hash() {
+    // 链式编辑：第二次直接用第一次返回的新 hash，中间无需重新读取
+    let ws = make_temp_workspace();
+    let file = ws.join("chain.txt");
+    let create = CreateFileTool::new(Arc::new(MockToolLocalExecHandler));
+    let r = create
+        .execute(json!({"filePath": file.to_string_lossy(), "content": "a\nb\nc\n"}))
+        .await;
+    assert!(r.success, "unexpected: {}", r.result);
+
+    let edit = EditFileByReplaceTool::new(Arc::new(MockToolLocalExecHandler));
+    let h1 = hash_bytes(b"a\nb\nc\n");
+    let r1 = edit
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "b", "newString": "B"}],
+            "expectedHash": h1,
+        }))
+        .await;
+    assert!(r1.success, "unexpected: {}", r1.result);
+    // 返回的新 hash 与合成内容一致（可直接复用为下一次 expectedHash）
+    let h2 = hash_bytes(b"a\nB\nc\n");
+    assert!(r1.result.contains(&format!("新 hash: {}", h2)), "unexpected: {}", r1.result);
+
+    let r2 = edit
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "c", "newString": "C"}],
+            "expectedHash": h2,
+        }))
+        .await;
+    assert!(r2.success, "unexpected: {}", r2.result);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\nB\nC\n");
+
+    // 旧 hash 已被淘汰：再用 h1 编辑应被拒并返回当前 hash
+    let h3 = hash_bytes(b"a\nB\nC\n");
+    let r3 = edit
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "a", "newString": "A"}],
+            "expectedHash": h1,
+        }))
+        .await;
+    assert!(!r3.success);
+    assert!(r3.result.contains(&h3), "unexpected: {}", r3.result);
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn test_edit_file_by_replace_multi_match_reports_line_numbers() {
+    let ws = make_temp_workspace();
+    let file = ws.join("multi.txt");
+    std::fs::write(&file, "x\ny\nx\nz\nx\n").unwrap();
+    let tool = EditFileByReplaceTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "x", "newString": "X"}],
+            "expectedHash": hash_bytes(b"x\ny\nx\nz\nx\n"),
+        }))
+        .await;
+    assert!(!result.success);
+    assert!(result.result.contains("3 处"), "unexpected: {}", result.result);
+    assert!(result.result.contains("1、3、5"), "unexpected: {}", result.result);
+    assert!(result.result.contains("replaceAll"), "unexpected: {}", result.result);
+    // 原子性：失败不落盘
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "x\ny\nx\nz\nx\n");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn test_edit_file_by_replace_replace_all() {
+    let ws = make_temp_workspace();
+    let file = ws.join("all.txt");
+    std::fs::write(&file, "x\ny\nx\n").unwrap();
+    let tool = EditFileByReplaceTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "x", "newString": "X", "replaceAll": true}],
+            "expectedHash": hash_bytes(b"x\ny\nx\n"),
+        }))
+        .await;
+    assert!(result.success, "unexpected: {}", result.result);
+    assert!(result.result.contains("替换 2 处"), "unexpected: {}", result.result);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "X\ny\nX\n");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn test_edit_file_by_replace_over_limit_rejected() {
+    let ws = make_temp_workspace();
+    let file = ws.join("grow.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    let tool = EditFileByReplaceTool::new(Arc::new(MockToolLocalExecHandler));
+    let big = "b".repeat(MAX_WRITE_BYTES + 1);
+    let result = tool
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "a", "newString": big}],
+            "expectedHash": hash_bytes(b"a\n"),
+        }))
+        .await;
+    assert!(!result.success);
+    assert!(result.result.contains("超出上限"), "unexpected: {}", result.result);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\n");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn test_placeholder_skeleton_filled_in_order() {
+    // 占位符骨架流程：createFile 写骨架 → 按编号逐段 editFileByReplace 填充
+    // （每段用上一次返回的新 hash）→ 完成后 grep "<<<<“ 零结果
+    let ws = make_temp_workspace();
+    let file = ws.join("skeleton.txt");
+    let skeleton = "<<<<SECTION_1>>>>\n<<<<SECTION_2>>>>\n";
+
+    let create = CreateFileTool::new(Arc::new(MockToolLocalExecHandler));
+    let r = create
+        .execute(json!({"filePath": file.to_string_lossy(), "content": skeleton}))
+        .await;
+    assert!(r.success, "unexpected: {}", r.result);
+    let h0 = hash_bytes(skeleton.as_bytes());
+    assert!(r.result.contains(&h0), "unexpected: {}", r.result);
+
+    let edit = EditFileByReplaceTool::new(Arc::new(MockToolLocalExecHandler));
+    let r1 = edit
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "<<<<SECTION_1>>>>", "newString": "fn first() {}"}],
+            "expectedHash": h0,
+        }))
+        .await;
+    assert!(r1.success, "unexpected: {}", r1.result);
+    let h1 = hash_bytes(b"fn first() {}\n<<<<SECTION_2>>>>\n");
+    assert!(r1.result.contains(&h1), "unexpected: {}", r1.result);
+
+    let r2 = edit
+        .execute(json!({
+            "filePath": file.to_string_lossy(),
+            "edits": [{"oldString": "<<<<SECTION_2>>>>", "newString": "fn second() {}"}],
+            "expectedHash": h1,
+        }))
+        .await;
+    assert!(r2.success, "unexpected: {}", r2.result);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "fn first() {}\nfn second() {}\n"
+    );
+
+    // 收尾：grep "<<<<“ 确认无残留占位符（而非读全文）
+    let grep = GrepTool::new(Arc::new(MockToolLocalExecHandler), ws.to_string_lossy().to_string());
+    let r3 = grep
+        .execute(json!({"pattern": "<<<<", "path": file.to_string_lossy()}))
+        .await;
+    assert!(r3.success, "unexpected: {}", r3.result);
+    assert!(r3.result.is_empty(), "占位符应无残留: {}", r3.result);
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 // ─── runCommand ───────────────────────────────────────────────
@@ -502,76 +786,33 @@ async fn test_recognize_image_bad_file() {
 
 #[tokio::test]
 async fn test_read_file_range_truncation_notice() {
+    let ws = make_temp_workspace();
+    let file = ws.join("trunc.txt");
+    let content: String = (1..=10).map(|i| format!("line{}\n", i)).collect();
+    std::fs::write(&file, &content).unwrap();
     let tool = ReadFileRangeTool::new(Arc::new(MockToolLocalExecHandler));
     let result = tool
-        .execute(json!({"filePath": "test.rs", "startLine": 1, "endLine": 250}))
+        .execute(json!({"filePath": file.to_string_lossy(), "startLine": 1, "endLine": 250}))
         .await;
     assert!(result.success);
     assert!(result.result.contains("已截断至第 200 行"), "unexpected: {}", result.result);
     assert!(result.result.contains("startLine=201"), "unexpected: {}", result.result);
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[tokio::test]
 async fn test_read_file_range_no_truncation_notice_within_limit() {
+    let ws = make_temp_workspace();
+    let file = ws.join("no-trunc.txt");
+    let content: String = (1..=150).map(|i| format!("line{}\n", i)).collect();
+    std::fs::write(&file, &content).unwrap();
     let tool = ReadFileRangeTool::new(Arc::new(MockToolLocalExecHandler));
     let result = tool
-        .execute(json!({"filePath": "test.rs", "startLine": 1, "endLine": 100}))
+        .execute(json!({"filePath": file.to_string_lossy(), "startLine": 1, "endLine": 100}))
         .await;
     assert!(result.success);
     assert!(!result.result.contains("已截断"), "unexpected: {}", result.result);
-}
-
-// ─── setFileContent 行号越界 ──────────────────────────────────
-
-#[tokio::test]
-async fn test_set_file_content_out_of_range_line_fails() {
-    // mock 的 read_file_range 返回单行内容（共 1 行），startLine=500 越界应报错
-    let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool
-        .execute(json!({"filePath": "test.rs", "startLine": 500, "content": "x"}))
-        .await;
-    assert!(!result.success);
-    assert!(result.result.contains("超出文件范围"), "unexpected: {}", result.result);
-}
-
-#[tokio::test]
-async fn test_set_file_content_negative_start_line_fails() {
-    let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool
-        .execute(json!({"filePath": "test.rs", "startLine": -1, "content": "x"}))
-        .await;
-    assert!(!result.success);
-    assert!(result.result.contains("行号必须为正整数"), "unexpected: {}", result.result);
-}
-
-#[tokio::test]
-async fn test_set_file_content_zero_start_line_fails() {
-    let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool
-        .execute(json!({"filePath": "test.rs", "startLine": 0, "content": "x"}))
-        .await;
-    assert!(!result.success);
-    assert!(result.result.contains("行号必须为正整数"), "unexpected: {}", result.result);
-}
-
-#[tokio::test]
-async fn test_set_file_content_negative_end_line_fails() {
-    let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool
-        .execute(json!({"filePath": "test.rs", "startLine": 1, "endLine": -3, "content": "x"}))
-        .await;
-    assert!(!result.success);
-    assert!(result.result.contains("行号必须为正整数"), "unexpected: {}", result.result);
-}
-
-#[tokio::test]
-async fn test_set_file_content_zero_end_line_fails() {
-    let tool = SetFileContentTool::new(Arc::new(MockToolLocalExecHandler));
-    let result = tool
-        .execute(json!({"filePath": "test.rs", "startLine": 1, "endLine": 0, "content": "x"}))
-        .await;
-    assert!(!result.success);
-    assert!(result.result.contains("行号必须为正整数"), "unexpected: {}", result.result);
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 // ─── moveFile / copyFile ──────────────────────────────────────

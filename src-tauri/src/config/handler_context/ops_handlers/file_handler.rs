@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
 use crab_chatagent::handler::{
-    OpsFileHandler, OpsRemoteDirEntryVo,
+    EditOutcome, OpsFileHandler, OpsRemoteDirEntryVo, OpsRiskAssessVo, RemoteReadOutcome,
+    WriteOutcome,
 };
+use crab_chatagent::util::edit_engine::{apply_edits, FileEdit};
+use crab_chatagent::util::file_hash::{hash_bytes, hash_content, MAX_WRITE_BYTES};
 
 use super::block_on_async;
 use super::shared::{
@@ -16,6 +19,11 @@ use crate::config::file_backup::{CHANGE_ADDED, CHANGE_MODIFIED, CHANGE_DELETED};
 use regex::Regex;
 
 // ─── file（远程文件） ────────────────────────────────────────
+
+/// 大文件采样段边界标记（独占一行，base64 内容不含该串）
+const SEG_HEAD_MARK: &str = "---SEG_HEAD---";
+const SEG_MID_MARK: &str = "---SEG_MID---";
+const SEG_TAIL_MARK: &str = "---SEG_TAIL---";
 
 pub struct TauriOpsFileHandler {
     deps: Arc<OpsSharedDeps>,
@@ -50,6 +58,67 @@ impl TauriOpsFileHandler {
         Ok((result.exit_code == 0, result.stdout))
     }
 
+    /// 拉取大文件的大小/总行数/头中尾三个 8KB 采样段（供 >64KB 文件的采样 hash）
+    ///
+    /// 远端只负责提供字节（stat/wc/head/tail + base64 保证段边界正确还原），
+    /// **不执行任何 hash 命令**；hash 由本地 `hash_content` 计算。
+    /// 返回 (文件字节数, 总行数(wc -l 失败为 None), 三段采样拼接字节)。
+    fn fetch_remote_sample(
+        &self,
+        server_id: &str,
+        path: &str,
+    ) -> Result<(u64, Option<usize>, Vec<u8>), String> {
+        // 段边界用独占行标记 + base64 单行（tr -d '\n' 兜底无 -w 的环境）保证还原
+        let command = format!(
+            "SIZE=$(stat -c%s -- \"{path}\"); printf 'SIZE:%s\\n' \"$SIZE\"; \
+             LINES=$(wc -l < \"{path}\" 2>/dev/null); printf 'LINES:%s\\n' \"$LINES\"; \
+             echo '{M_HEAD}'; head -c 8192 -- \"{path}\" | base64 | tr -d '\\n'; echo; \
+             echo '{M_MID}'; tail -c +$((SIZE/2+1)) -- \"{path}\" | head -c 8192 | base64 | tr -d '\\n'; echo; \
+             echo '{M_TAIL}'; tail -c 8192 -- \"{path}\" | base64 | tr -d '\\n'; echo",
+            path = path,
+            M_HEAD = SEG_HEAD_MARK,
+            M_MID = SEG_MID_MARK,
+            M_TAIL = SEG_TAIL_MARK,
+        );
+        let result = block_on_async(self.deps.ssh_pool.exec(server_id, &command, None))?;
+
+        let mut size: Option<u64> = None;
+        let mut lines: Option<usize> = None;
+        let mut segs: [String; 3] = [String::new(), String::new(), String::new()];
+        let mut current: Option<usize> = None;
+        for line in result.stdout.lines() {
+            if let Some(v) = line.strip_prefix("SIZE:") {
+                size = v.trim().parse::<u64>().ok();
+                current = None;
+                continue;
+            }
+            if let Some(v) = line.strip_prefix("LINES:") {
+                lines = v.trim().parse::<usize>().ok();
+                current = None;
+                continue;
+            }
+            match line {
+                SEG_HEAD_MARK => current = Some(0),
+                SEG_MID_MARK => current = Some(1),
+                SEG_TAIL_MARK => current = Some(2),
+                _ => {
+                    if let Some(i) = current {
+                        segs[i].push_str(line.trim());
+                    }
+                }
+            }
+        }
+        let size = size.ok_or_else(|| format!("无法获取远程文件大小: {path}"))?;
+
+        let mut sample = Vec::with_capacity(3 * 8192);
+        for (i, b64) in segs.iter().enumerate() {
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                .map_err(|e| format!("远程采样段 {i} base64 解码失败: {e}"))?;
+            sample.extend_from_slice(&bytes);
+        }
+        Ok((size, lines, sample))
+    }
+
     /// 写/替换共用执行段：本地备份 → 风险判定 → 人工确认流 → SSH 写回 → 审计（§4.5/4.6）
     ///
     /// 备份失败中止操作；`tool_name` 决定确认卡片与审计中的工具标识与确认等级来源。
@@ -77,13 +146,16 @@ impl TauriOpsFileHandler {
             change_type,
         )?;
 
-        // 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）
+        // 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）；
+        // 判定串为语义化工具命令（与 enrich_start_args 预评估同串，命中判定缓存），
+        // base64 remote_cmd 仅用于执行
         let b64 = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             content.as_bytes(),
         );
         let remote_cmd = format!("echo '{}' | base64 -d > \"{}\"", b64, path);
-        let judged = self.deps.judge_risk(&[server_id.to_string()], &remote_cmd, intent);
+        let tool_command = format!("{tool_name} {path}");
+        let judged = self.deps.judge_risk(&[server_id.to_string()], &tool_command, intent);
         let verdict = OpsRiskVerdict {
             level: judged.level.clone(),
             explanation: if intent.is_empty() {
@@ -93,19 +165,48 @@ impl TauriOpsFileHandler {
             },
             impact: judged.impact.clone(),
         };
-        let tool_command = format!("{tool_name} {path}");
 
-        // 确认 + SSH 写入 + 审计
+        // 确认门（非交互流程命中阈值即拒）+ SSH 写入 + 审计；
+        // 交互式 agent 的确认由引擎权限卡承担（工具参数 content 随权限卡展示）
         confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, tool_name)
     }
 }
 
 impl OpsFileHandler for TauriOpsFileHandler {
-    fn read_remote_file(&self, server_id: &str, path: &str) -> Result<String, String> {
+    fn read_remote_file(&self, server_id: &str, path: &str) -> Result<RemoteReadOutcome, String> {
         validate_remote_path(path)?;
         self.deps.authorize_server_id(server_id)?;
         self.deps.server_po(server_id)?;
-        self.exec_readonly(server_id, &format!("cat -- \"{}\"", path))
+
+        // 先取文件大小决定全量/采样；再按现有逻辑 cat 全量拉取（超 64KB 截断）
+        let size_out = self.exec_readonly(server_id, &format!("stat -c%s -- \"{}\"", path))?;
+        let size: u64 = size_out
+            .trim()
+            .parse()
+            .map_err(|_| format!("无法获取远程文件大小: {path}"))?;
+        let content = self.exec_readonly(server_id, &format!("cat -- \"{}\"", path))?;
+
+        if size <= MAX_WRITE_BYTES as u64 && content.len() <= MAX_WRITE_BYTES {
+            // ≤64KB 全量：hash 基于实际拉取的字节（长度参与 hash，与编辑侧 hash_bytes 一致）
+            return Ok(RemoteReadOutcome {
+                total_lines: Some(content.lines().count()),
+                hash: hash_bytes(content.as_bytes()),
+                size_bytes: content.len() as u64,
+                truncated: false,
+                content,
+            });
+        }
+
+        // >64KB（或 stat/cat 之间文件变大导致截断）：保留 64KB 截断内容，
+        // 追加远端命令取大小 + 头/中/尾三个 8KB 采样段，本地算采样 hash
+        let (size, total_lines, sample) = self.fetch_remote_sample(server_id, path)?;
+        Ok(RemoteReadOutcome {
+            content,
+            size_bytes: size,
+            total_lines,
+            hash: hash_content(size, &sample),
+            truncated: true,
+        })
     }
 
     fn query_logs(
@@ -304,6 +405,112 @@ impl OpsFileHandler for TauriOpsFileHandler {
         self.commit_remote_write(server_id, path, content, intent, exists, &old, "writeRemoteFile")
     }
 
+    fn create_remote_file(
+        &self,
+        server_id: &str,
+        path: &str,
+        content: &str,
+        intent: &str,
+    ) -> Result<WriteOutcome, String> {
+        validate_remote_path(path)?;
+        if content.len() > MAX_WRITE_BYTES {
+            return Err(format!(
+                "写入内容 {} 字节超出单次写入上限 {} 字节（64KB），已拒绝执行；超长内容请用占位符骨架分段填充（见 createRemoteFile 说明）",
+                content.len(),
+                MAX_WRITE_BYTES
+            ));
+        }
+
+        // 0. 绑定校验：目标服务器必须在当前 quest 绑定的白名单内
+        self.deps.authorize_server_id(server_id)?;
+
+        // 1. 仅创建：远端已存在即报错（无 overwrite）
+        let result = block_on_async(
+            self.deps
+                .ssh_pool
+                .exec(server_id, &format!("test -e \"{}\"", path), None),
+        )?;
+        if result.exit_code == 0 {
+            return Err(format!(
+                "远程文件已存在，createRemoteFile 仅创建新文件、不覆盖: {path}（如需覆盖请用 writeRemoteFile）"
+            ));
+        }
+
+        // 2. 备份（新增快照）+ 风险判定 + 确认流 + SSH 写回 + 审计
+        self.commit_remote_write(server_id, path, content, intent, false, "", "createRemoteFile")?;
+
+        Ok(WriteOutcome {
+            path: path.to_string(),
+            line_count: content.lines().count(),
+            size_bytes: content.len(),
+            hash: hash_bytes(content.as_bytes()),
+        })
+    }
+
+    fn edit_remote_file_by_replace(
+        &self,
+        server_id: &str,
+        path: &str,
+        edits: Vec<FileEdit>,
+        expected_hash: &str,
+        intent: &str,
+    ) -> Result<EditOutcome, String> {
+        validate_remote_path(path)?;
+        self.deps.authorize_server_id(server_id)?;
+
+        // 1. 拉取全文（必须存在；可编辑文件 ≤64KB）
+        let (exists, old) = self.fetch_remote(server_id, path)?;
+        if !exists {
+            return Err(format!("远程文件不存在或不可读: {path}"));
+        }
+        if old.len() > MAX_WRITE_BYTES {
+            return Err(format!(
+                "文件大小 {} 字节超出可编辑上限 {} 字节（64KB），不支持 editRemoteFileByReplace，请改用 execCommand",
+                old.len(),
+                MAX_WRITE_BYTES
+            ));
+        }
+
+        // 2. 先校验 expectedHash（不匹配直接返回当前 hash，不进入确认与写回流程）
+        let current_hash = hash_bytes(old.as_bytes());
+        if current_hash != expected_hash {
+            return Err(format!(
+                "expectedHash 不匹配：当前文件 hash 为 {current_hash}（期望 {expected_hash}），文件可能已被修改；请重新 readRemoteFile 获取最新 hash 后再编辑"
+            ));
+        }
+
+        // 3. 逐条验证并原子合成新全文（合成结果 >64KB 由引擎拒绝）
+        let outcome = apply_edits(&old, &edits)?;
+
+        // 4. 写回前二次校验：重新拉取全文比对 hash，不符则中止（TOCTOU 收口）
+        let (still_exists, fresh) = self.fetch_remote(server_id, path)?;
+        if !still_exists || hash_bytes(fresh.as_bytes()) != current_hash {
+            return Err(
+                "写回前二次校验失败：远程文件在校验后被修改或删除，已中止写入；请重新 readRemoteFile 获取最新 hash 后重试"
+                    .to_string(),
+            );
+        }
+
+        // 5. 备份 + 风险判定 + 确认流 + SSH 写回 + 审计（一次写回，天然原子）
+        self.commit_remote_write(
+            server_id,
+            path,
+            &outcome.new_content,
+            intent,
+            true,
+            &old,
+            "editRemoteFileByReplace",
+        )?;
+
+        Ok(EditOutcome {
+            applied_edits: outcome.applied_edits,
+            replaced: outcome.replaced,
+            old_line_count: old.lines().count(),
+            new_line_count: outcome.new_content.lines().count(),
+            new_hash: hash_bytes(outcome.new_content.as_bytes()),
+        })
+    }
+
     fn delete_remote_file(&self, server_id: &str, path: &str, intent: &str) -> Result<(), String> {
         validate_remote_path(path)?;
         self.deps.authorize_server_id(server_id)?;
@@ -328,9 +535,12 @@ impl OpsFileHandler for TauriOpsFileHandler {
             CHANGE_DELETED,
         )?;
 
-        // 3. 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）
+        // 3. 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）；
+        //    判定串为语义化工具命令（与 enrich_start_args 预评估同串，命中判定缓存），
+        //    rm 命令仅用于执行
         let remote_cmd = format!("rm -f -- \"{}\"", path);
-        let judged = self.deps.judge_risk(&[server_id.to_string()], &remote_cmd, intent);
+        let tool_command = format!("deleteRemoteFile {}", path);
+        let judged = self.deps.judge_risk(&[server_id.to_string()], &tool_command, intent);
         let verdict = OpsRiskVerdict {
             level: judged.level.clone(),
             explanation: if intent.is_empty() {
@@ -340,9 +550,8 @@ impl OpsFileHandler for TauriOpsFileHandler {
             },
             impact: judged.impact.clone(),
         };
-        let tool_command = format!("deleteRemoteFile {}", path);
 
-        // 4. 确认 + SSH 删除 + 审计
+        // 4. 确认门（非交互流程命中阈值即拒）+ SSH 删除 + 审计
         confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "deleteRemoteFile")
     }
 
@@ -386,5 +595,19 @@ impl OpsFileHandler for TauriOpsFileHandler {
         // 3. 备份 + 风险判定 + 确认流 + SSH 写回 + 审计（与 writeRemoteFile 同一执行段）
         self.commit_remote_write(server_id, path, &new, intent, true, &old, "regexReplaceRemoteFile")?;
         Ok(count)
+    }
+
+    fn assess_mutation_risk(
+        &self,
+        server_id: &str,
+        tool_command: &str,
+        intent: &str,
+    ) -> OpsRiskAssessVo {
+        let v = self.deps.judge_risk(&[server_id.to_string()], tool_command, intent);
+        OpsRiskAssessVo {
+            level: v.level,
+            explanation: v.explanation,
+            impact: v.impact,
+        }
     }
 }

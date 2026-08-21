@@ -1,30 +1,6 @@
-import type { AskUserInfo, ChatMessage, ExecStatus, RiskLevel, SubAgentRef, SubAgentExecution, ToolCallInfo } from '../../types'
+import type { AskUserInfo, ChatMessage, ExecStatus, SubAgentRef, SubAgentExecution, ToolCallInfo } from '../../types'
 
 // ---- 事件 payload 类型（与 src-tauri ops_handlers.rs 推送点一致） ----
-
-/** ops_command_pending（execCommand 携带 executorId，文件类工具不携带） */
-export interface OpsCommandPendingPayload {
-    messageId: string
-    executorId?: string
-    serverIds?: string[]
-    serverNames?: string[]
-    command: string
-    intent: string
-    risk: RiskLevel
-    explanation: string
-    impact?: string
-}
-
-/** ops_command_confirmed */
-export interface OpsCommandConfirmedPayload {
-    messageId: string
-}
-
-/** ops_command_cancelled（含 5 分钟确认超时自动取消） */
-export interface OpsCommandCancelledPayload {
-    messageId: string
-    reason?: string
-}
 
 /** ops_command_finished（仅 execCommand 推送；文件类工具结果由后续 TEXT_MESSAGE 总结承担） */
 export interface OpsCommandFinishedPayload {
@@ -123,6 +99,21 @@ export function parseExecutorId(text: string): string | undefined {
     const matched = text.match(/执行ID[:：]\s*([0-9a-fA-F-]{8,})/i)
         || text.match(/executorId[:：=]\s*"?\s*([0-9a-fA-F-]{8,})/i)
     return matched?.[1]
+}
+
+/**
+ * 从 execCommand 的 TOOL_CALL_END result（受理 VO JSON {executorId,status,message,output}）
+ * 解析后台执行 ID。非 JSON 或无 executorId 时返回 undefined。
+ */
+export function parseExecVoExecutorId(text: string): string | undefined {
+    if (!text) return undefined
+    try {
+        const parsed = JSON.parse(text) as Record<string, unknown>
+        const id = parsed?.executorId
+        return typeof id === 'string' && id ? id : undefined
+    } catch {
+        return undefined
+    }
 }
 
 /** 判断 runCommand 结果是否为“转后台仍在运行”（超时或 asyncRun，result 内含拉取/停止提示语） */

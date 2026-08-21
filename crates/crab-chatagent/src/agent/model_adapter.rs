@@ -179,8 +179,28 @@ impl ReactModel for ReactModelAdapter {
 /// 基于 HashMap 的工具权限检查器
 ///
 /// 对应 Java: `ChatAgentRuntime` 中的 lambda 权限检查器
+///
+/// 除权限 map 外还携带 ops 内部确认工具的 confirmLevel 门槛 map（key=工具名，
+/// value 为 src-tauri 构建期已展开回退后的最终门槛级别），用于在引擎分组时
+/// 按「预评估风险等级 ≥ 门槛」把 Ask 动态降级为 Run。
 pub(crate) struct HashMapPermissionChecker {
     pub(crate) map: HashMap<String, ToolPermissionType>,
+    pub(crate) confirm_levels: HashMap<String, String>,
+}
+
+/// 五级风险 rank（safe0/low1/medium2/high3/critical4）。
+///
+/// 与 src-tauri `ops/shared.rs` 的等级定义保持一致（本 crate 内复制以保持 crate 解耦）；
+/// `auto` 与非法值返回 None，调用方按「不需要确认」处理。
+fn risk_rank(level: &str) -> Option<u8> {
+    match level {
+        "safe" => Some(0),
+        "low" => Some(1),
+        "medium" => Some(2),
+        "high" => Some(3),
+        "critical" => Some(4),
+        _ => None,
+    }
 }
 
 impl ToolPermissionChecker for HashMapPermissionChecker {
@@ -191,6 +211,34 @@ impl ToolPermissionChecker for HashMapPermissionChecker {
             } else {
                 None
             }
+        })
+    }
+
+    fn decide_with_params(&self, tool_name: &str, params: &serde_json::Value) -> Option<ToolPermissionType> {
+        let permission = self.get_permission(tool_name)?;
+        if permission != ToolPermissionType::Ask {
+            return Some(permission);
+        }
+        // 非门槛工具（不在 confirm_levels 中）保持 Ask
+        let Some(confirm_level) = self.confirm_levels.get(tool_name) else {
+            return Some(ToolPermissionType::Ask);
+        };
+        // 门槛为 auto / 非法值：不需要确认，直接执行
+        let Some(threshold) = risk_rank(confirm_level) else {
+            return Some(ToolPermissionType::Run);
+        };
+        // 预评估缺失或失败：保守保持 Ask
+        let Some(risk) = params
+            .get("riskLevel")
+            .and_then(|v| v.as_str())
+            .and_then(risk_rank)
+        else {
+            return Some(ToolPermissionType::Ask);
+        };
+        Some(if risk >= threshold {
+            ToolPermissionType::Ask
+        } else {
+            ToolPermissionType::Run
         })
     }
 }

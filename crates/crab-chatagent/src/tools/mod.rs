@@ -62,11 +62,11 @@ pub use graph::{
 pub use http::{FetchWebPageTool, HttpRequestTool, SearchWebTool};
 pub use interaction::{AskUserTool, MultiChannelChatTool, OfferFileDownloadTool};
 pub use local::{
-    CopyFileTool, DeleteDirectoryTool, DeleteFileTool, GetContentTreeTool,
-    GetCurrentConsoleOutputTool, GetDirectoryTreeTool, GetFileStatTool, GetSecretKeyListTool,
-    GlobTool, GrepTool, MoveFileTool, ReadFileRangeTool, ReadPictureTool, RecognizeImageTool,
-    ReplaceFileContentTool, RunCommandTool, SearchCodeTool, SetFileContentTool,
-    StopCurrentCommandTool, WaitCurrentCommandTool,
+    CopyFileTool, CreateFileTool, DeleteDirectoryTool, DeleteFileTool, EditFileByReplaceTool,
+    GetContentTreeTool, GetCurrentConsoleOutputTool, GetDirectoryTreeTool, GetFileStatTool,
+    GetSecretKeyListTool, GlobTool, GrepTool, MoveFileTool, ReadFileRangeTool, ReadPictureTool,
+    RecognizeImageTool, RunCommandTool, SearchCodeTool, SetFileContentTool, StopCurrentCommandTool,
+    WaitCurrentCommandTool,
 };
 pub use mcp::{dedup_display_name, mcp_display_name, McpToolProxy};
 pub use mcp_server::{
@@ -151,7 +151,7 @@ impl ToolCategoryType {
     pub const OPS_FILE: Self = Self {
         category_id: "file",
         display_name: "远程文件",
-        description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，每个工具必须传 serverId；本机文件请用 localFileRead/localFileWrite，勿混用）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, deleteRemoteFile, regexReplaceRemoteFile）",
+        description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，每个工具必须传 serverId；本机文件请用 localFileRead/localFileWrite，勿混用）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, createRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）",
     };
 
     pub const OPS_BACKUP: Self = Self {
@@ -205,7 +205,7 @@ impl ToolCategoryType {
     pub const LOCAL_FILE_WRITE: Self = Self {
         category_id: "localFileWrite",
         display_name: "本地文件写入",
-        description: "写入/替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（setFileContent, replaceFileContent, moveFile, copyFile, deleteFile, deleteDirectory 等）",
+        description: "创建/覆盖/精确匹配编辑/正则替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（createFile, setFileContent, editFileByReplace, regexReplace, moveFile, copyFile, deleteFile, deleteDirectory 等）；编辑已存在文件必须先 readFileRange 拿到 hash，再用 editFileByReplace 携带 expectedHash 编辑",
     };
 
     pub const OTHER: Self = Self {
@@ -803,14 +803,16 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "file",
             category_name: "远程文件",
-            description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，必须传 serverId；区别于本机 localFileRead/localFileWrite）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, deleteRemoteFile, regexReplaceRemoteFile）",
+            description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，必须传 serverId；区别于本机 localFileRead/localFileWrite）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, createRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）",
             tools: vec![
-                ToolMeta { name: "readRemoteFile", description: "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断）" },
+                ToolMeta { name: "readRemoteFile", description: "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断），输出头部含总行数/字节数/hash" },
                 ToolMeta { name: "queryLogs", description: "读取远程服务器上日志文件的末尾 N 行（tail 语义），排查服务器日志时使用" },
                 ToolMeta { name: "listRemoteDir", description: "列出远程服务器上的目录内容（名称/类型/大小/修改时间）" },
                 ToolMeta { name: "findRemoteFiles", description: "在远程服务器的目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表" },
                 ToolMeta { name: "grepRemoteFile", description: "在远程服务器的文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式" },
                 ToolMeta { name: "writeRemoteFile", description: "写入远程服务器上的文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入" },
+                ToolMeta { name: "createRemoteFile", description: "在远程服务器创建新文件并一次性写入完整内容（仅创建，已存在时报错不覆盖，不超过 64KB），返回路径/行数/字节数/hash" },
+                ToolMeta { name: "editRemoteFileByReplace", description: "精确匹配编辑远程服务器上已存在文件：edits[] 顺序执行、原子写回，expectedHash 必填（不匹配即拒绝并返回当前 hash），文件与编辑结果不得超过 64KB" },
                 ToolMeta { name: "deleteRemoteFile", description: "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除" },
                 ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区" },
             ],
@@ -952,23 +954,24 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             description: "搜索代码与文件，按行读取文件片段，读取/识别图片到上下文，查看目录树与文件内容树，查询文件大小/行数/修改时间（getContentTree, readFileRange, searchCode, readPicture, recognizeImage, glob, grep, getDirectoryTree, getFileStat 等）；读大文件先用 getContentTree 看结构定位行号，再用 readFileRange 按行读取",
             tools: vec![
                 ToolMeta { name: "searchCode", description: "按关键字搜索代码（大小写不敏感子串匹配），每文件返回首条命中的代码片段；不确定确切关键字、需要查找代码位置时使用" },
-                ToolMeta { name: "readFileRange", description: "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；已知大致位置后读取具体内容时使用（位置可先用 getContentTree 看文件结构、或用 grep/searchCode 按关键字定位）" },
+                ToolMeta { name: "readFileRange", description: "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；输出头部含总行数、字节数与内容 hash（编辑文件时把该 hash 作为 editFileByReplace 的 expectedHash）；位置可先用 getContentTree 看结构、或用 grep/searchCode 按关键字定位" },
                 ToolMeta { name: "readPicture", description: "读取本地图片文件并加载到上下文，加载后即可直接看到并分析图片内容" },
                 ToolMeta { name: "recognizeImage", description: "识别图片内容：调用低档多模态模型，提取图片中的全部文字内容（OCR）并给出客观图像描述；需要从图片中读取文字或概括图片内容时使用" },
                 ToolMeta { name: "glob", description: "按 Glob 模式搜索文件（如 **/*.rs）；按文件名或扩展名定位文件时使用" },
                 ToolMeta { name: "grep", description: "递归搜索文件内容，返回 path:line:content 格式，支持正则表达式；按关键字或模式定位代码位置时使用" },
                 ToolMeta { name: "getDirectoryTree", description: "获取指定绝对路径的目录树结构；了解项目或目录布局时使用" },
                 ToolMeta { name: "getContentTree", description: "提取文件内容树结构（标题/类/函数/方法及所在行号），支持 md、html、rs、ts、js、vue、java、py 等；无需读取全文即可快速了解文件结构，处理大文件时优先使用，可配合 readFileRange 按行号读取" },
-                ToolMeta { name: "getFileStat", description: "获取文件元信息（大小/文本行数/最后修改时间）；按行读写文件前可用它确认总行数，避免行号越界" },
+                ToolMeta { name: "getFileStat", description: "获取文件元信息（大小/文本行数/最后修改时间）；用 readFileRange 按行读取前可用它确认总行数，避免行号越界" },
             ],
         },
         ToolCategoryMeta {
             category_id: "localFileWrite",
             category_name: "本地文件写入",
-            description: "写入/替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（setFileContent, replaceFileContent, moveFile, copyFile, deleteFile, deleteDirectory 等）",
+            description: "创建/覆盖/精确匹配编辑/正则替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（createFile, setFileContent, editFileByReplace, regexReplace, moveFile, copyFile, deleteFile, deleteDirectory 等）；编辑已存在文件必须先 readFileRange 拿到 hash，再用 editFileByReplace 携带 expectedHash 编辑",
             tools: vec![
-                ToolMeta { name: "setFileContent", description: "设置文件内容：不指定行号时整文件写入或覆盖（文件不存在时自动创建）；指定 startLine/endLine 时仅替换对应行范围，其余内容保持不变" },
-                ToolMeta { name: "replaceFileContent", description: "按文本匹配替换文件内容；局部修改已有文件时使用，oldText 需在文件中精确匹配" },
+                ToolMeta { name: "createFile", description: "创建新文件并一次性写入完整内容（仅创建，已存在报错不覆盖；自动创建父目录；内容不超过 64KB），返回路径/行数/字节数/hash；超长内容用占位符骨架（<<<<SECTION_N>>>>）分段，再用 editFileByReplace 按序填充" },
+                ToolMeta { name: "setFileContent", description: "整文件覆盖写入（文件不存在时自动创建，内容不超过 64KB）；新建文件优先用 createFile，局部修改用 editFileByReplace" },
+                ToolMeta { name: "editFileByReplace", description: "精确匹配编辑已存在文件：edits[] 顺序执行、原子落盘；oldString 默认要求唯一匹配（多处报错给行号，全替换设 replaceAll=true）；expectedHash 必填，不匹配即拒绝并返回当前 hash；文件或编辑结果不超过 64KB" },
                 ToolMeta { name: "moveFile", description: "移动或重命名文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
                 ToolMeta { name: "copyFile", description: "复制文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
                 ToolMeta { name: "deleteFile", description: "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；仅限工作空间内的文件" },

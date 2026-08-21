@@ -72,6 +72,15 @@ pub trait ToolPermissionChecker: Send + Sync {
     ///
     /// 返回 None 时按默认 Run 处理
     fn get_permission(&self, tool_name: &str) -> Option<ToolPermissionType>;
+
+    /// 参数感知的权限决策（默认等价 [`get_permission`]，忽略参数）。
+    ///
+    /// 引擎对判为 Ask 的工具先做参数补充（enrich，如注入风险等级 riskLevel），
+    /// 再以补充后的参数调用本方法：实现方可据此做动态门槛判定
+    /// （如「风险等级 < 确认等级 → 降级为 Run 直接执行」）。
+    fn decide_with_params(&self, tool_name: &str, _params: &Value) -> Option<ToolPermissionType> {
+        self.get_permission(tool_name)
+    }
 }
 
 // ─── 工具定义与分类 ──────────────────────────────────────────
@@ -243,5 +252,42 @@ impl FunctionTool for LoadToolCategoryToolsTool {
             ),
             "reactmodel",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StubChecker {
+        permission: Option<ToolPermissionType>,
+    }
+
+    impl ToolPermissionChecker for StubChecker {
+        fn get_permission(&self, _tool_name: &str) -> Option<ToolPermissionType> {
+            self.permission.clone()
+        }
+    }
+
+    /// decide_with_params 默认实现等价 get_permission（忽略参数）
+    #[test]
+    fn decide_with_params_defaults_to_get_permission() {
+        for permission in [
+            Some(ToolPermissionType::Run),
+            Some(ToolPermissionType::Ask),
+            Some(ToolPermissionType::No),
+            None,
+        ] {
+            let checker = StubChecker {
+                permission: permission.clone(),
+            };
+            let params = serde_json::json!({"riskLevel": "high"});
+            assert_eq!(
+                checker.decide_with_params("anyTool", &params),
+                checker.get_permission("anyTool"),
+                "permission: {:?}",
+                permission
+            );
+        }
     }
 }

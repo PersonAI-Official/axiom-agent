@@ -12,13 +12,12 @@ use crab_storage::OpsServerPo;
 use super::block_on_async;
 use super::shared::{
     ExecHolder, OpsAuditEntry, OpsSharedDeps,
-    AUDIT_BLOCKED, AUDIT_CANCELLED, AUDIT_FAILED, AUDIT_SUCCESS, DEFAULT_EXEC_TIMEOUT_SEC,
+    AUDIT_BLOCKED, AUDIT_FAILED, AUDIT_SUCCESS, DEFAULT_EXEC_TIMEOUT_SEC,
     OPS_EVENT_FINISHED,
 };
 use super::utils::{
     command_event_payload, exec_strategy, truncate_chars, truncate_output, OpsRiskVerdict,
 };
-use crate::config::ops_confirm::ConfirmOutcome;
 
 // ─── exec（远程执行） ────────────────────────────────────────
 
@@ -223,9 +222,9 @@ impl OpsExecHandler for TauriOpsExecHandler {
             _ => self.deps.judge_risk(&request.server_ids, &request.command, &request.intent),
         };
 
-        // 判断是否需要人工确认：execCommand 交互式会话中「每次询问」按该工具的确认等级门槛
-        // 判定（直接执行 → 自动执行；风险 ≥ 确认等级才确认），无人值守流程由下方拒绝逻辑接管
-        let mut confirmed_by = "auto".to_string();
+        // 交互式 agent 的确认由引擎权限卡把关（挂起/恢复），handler 侧审计 confirmed_by 固定 auto；
+        // 非交互流程（agent-cron 等）命中确认阈值时在下方直接拒绝
+        let confirmed_by = "auto".to_string();
 
         // 告警分析处理流程（agent-auto / agent-report）无人工参与：超过执行等级限制的命令直接拒绝，
         // 不进确认流（空等 5 分钟会阻塞后续告警处理与报告生成）。限制值随 opsAlertAutoHandle
@@ -264,65 +263,42 @@ impl OpsExecHandler for TauriOpsExecHandler {
             });
         }
 
+        // 非交互流程（agent-cron 等）命中确认阈值：无人可确认，直接拒绝并逐台写 blocked 审计
         if self.deps.needs_confirm("execCommand", &verdict.level) {
-            // 需要确认：推送「待确认」事件，等待人工确认
-            let message_id = uuid::Uuid::new_v4().to_string();
-            let payload = json!({
-                "messageId": message_id,
-                "executorId": executor_id,
-                "serverIds": request.server_ids,
-                "serverNames": servers.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
-                "command": request.command,
-                "intent": request.intent,
-                "risk": verdict.level,
-                "explanation": verdict.explanation,
-                "impact": verdict.impact,
-            });
-            match self.deps.await_confirmation(&message_id, payload) {
-                ConfirmOutcome::Confirmed => {
-                    confirmed_by = "user".to_string();
-                }
-                outcome => {
-                    let reason = match outcome {
-                        ConfirmOutcome::Cancelled { reason } => match reason {
-                            Some(r) if !r.trim().is_empty() => {
-                                format!("执行失败，原因：{}", r.trim())
-                            }
-                            _ => "执行失败，原因：用户取消执行".to_string(),
-                        },
-                        _ => "确认超时（5 分钟）自动取消，命令未执行".to_string(),
-                    };
-                    for po in &servers {
-                        self.deps.write_audit(OpsAuditEntry {
-                            session_id: None,
-                            server_id: po.id.clone(),
-                            server_name: po.name.clone(),
-                            operator: "agent".to_string(),
-                            intent: request.intent.clone(),
-                            explanation: Some(verdict.explanation.clone()),
-                            command: request.command.clone(),
-                            risk: verdict.level.clone(),
-                            status: AUDIT_CANCELLED.to_string(),
-                            output: Some(reason.clone()),
-                            exit_code: None,
-                            duration_ms: 0,
-                            confirmed_by: None,
-                        });
-                    }
-                    let mut h = holder.lock().unwrap();
-                    h.status = "cancelled".to_string();
-                    h.output = reason.clone();
-                    return Ok(OpsExecAcceptedVo {
-                        executor_id,
-                        status: "cancelled".to_string(),
-                        message: Some(reason),
-                        output: None,
-                    });
-                }
+            let reason = format!(
+                "命令风险等级为{level}（{explanation}），需人工确认，当前流程无人值守，命令未执行",
+                level = verdict.level,
+                explanation = verdict.explanation
+            );
+            for po in &servers {
+                self.deps.write_audit(OpsAuditEntry {
+                    session_id: None,
+                    server_id: po.id.clone(),
+                    server_name: po.name.clone(),
+                    operator: "agent".to_string(),
+                    intent: request.intent.clone(),
+                    explanation: Some(verdict.explanation.clone()),
+                    command: request.command.clone(),
+                    risk: verdict.level.clone(),
+                    status: AUDIT_BLOCKED.to_string(),
+                    output: Some(reason.clone()),
+                    exit_code: None,
+                    duration_ms: 0,
+                    confirmed_by: None,
+                });
             }
+            let mut h = holder.lock().unwrap();
+            h.status = "cancelled".to_string();
+            h.output = reason.clone();
+            return Ok(OpsExecAcceptedVo {
+                executor_id,
+                status: "cancelled".to_string(),
+                message: Some(reason),
+                output: None,
+            });
         }
 
-        // 确认后（或无需确认）逐台串行执行；同步等待预算 timeout_sec，超过转后台
+        // 逐台串行执行；同步等待预算 timeout_sec，超过转后台
         holder.lock().unwrap().status = "running".to_string();
         // Box::pin：超时后整个 future 移入后台 spawn 继续执行（SSH 调用不中断）
         let mut fut = Box::pin(run_exec_all(

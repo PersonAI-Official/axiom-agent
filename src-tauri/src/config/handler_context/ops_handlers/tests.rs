@@ -1,7 +1,5 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
-
-use serde_json::Value;
+use std::sync::Arc;
 
 use crab_storage::{
     DbPool, EventRecordMapperImpl, OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsAuditQueryFilter,
@@ -10,7 +8,6 @@ use crab_storage::{
 };
 
 use super::*;
-use crate::config::ops_confirm::OpsConfirmManager;
 use crate::config::ssh_connection_pool::SshConnectionPool;
 
 const OPS_DDL: &str = r#"
@@ -138,7 +135,6 @@ async fn test_deps(
         ops_alert_mapper,
         ops_audit_log_mapper.clone(),
         system_config_mapper,
-        Arc::new(OpsConfirmManager::new()),
         Arc::new(OpsExecutorRegistry::new()),
         data_dir.to_path_buf(),
         resource_dir.to_path_buf(),
@@ -258,15 +254,7 @@ async fn get_server_returns_none_when_missing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_command_auto_executes_when_confirm_level_auto() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
-    let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
-    let events_clone = events.clone();
-    let sink: OpsEventSink = Arc::new(move |name, payload| {
-        events_clone
-            .lock()
-            .unwrap()
-            .push((name.to_string(), payload));
-    });
-    let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+    let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, None).await;
 
     // 设置确认执行等级为 auto（所有等级自动执行）
     deps.system_config_mapper
@@ -298,7 +286,7 @@ async fn exec_command_auto_executes_when_confirm_level_auto() {
         })
         .unwrap();
 
-    // 自动执行（无需确认），SSH 失败
+    // 自动执行（交互式 agent 的确认由引擎权限卡承担，handler 不再二次确认），SSH 失败
     assert_eq!(vo.status, "failed");
 
     // 审计写入 failed / high（测试环境未配置模型，兜底判定为高风险）
@@ -314,10 +302,6 @@ async fn exec_command_auto_executes_when_confirm_level_auto() {
     assert_eq!(page.records[0].status, "failed");
     assert_eq!(page.records[0].risk, "high");
 
-    // 未推送 pending 事件
-    let events = events.lock().unwrap();
-    assert!(!events.iter().any(|(n, _)| n == OPS_EVENT_PENDING));
-
     // 注册表状态 failed
     let holder = deps.executor_registry.get(&vo.executor_id).unwrap();
     assert_eq!(holder.lock().unwrap().status, "failed");
@@ -328,15 +312,7 @@ async fn exec_command_auto_executes_when_confirm_level_auto() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_command_high_rejected_in_agent_report_when_no_auto_handle() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
-    let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
-    let events_clone = events.clone();
-    let sink: OpsEventSink = Arc::new(move |name, payload| {
-        events_clone
-            .lock()
-            .unwrap()
-            .push((name.to_string(), payload));
-    });
-    let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+    let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, None).await;
     server_mapper
         .insert(&server_po("srv-1", "web-01", "online", ""))
         .await
@@ -388,10 +364,6 @@ async fn exec_command_high_rejected_in_agent_report_when_no_auto_handle() {
     assert_eq!(page.total, 1);
     assert_eq!(page.records[0].status, "blocked");
     assert_eq!(page.records[0].risk, "high");
-
-    // 未推送 pending 事件（不等待人工确认，不阻塞后续处理）
-    let events = events.lock().unwrap();
-    assert!(!events.iter().any(|(n, _)| n == OPS_EVENT_PENDING));
 
     // 注册表状态 cancelled
     let holder = deps.executor_registry.get(&vo.executor_id).unwrap();
@@ -897,42 +869,12 @@ fn local_verdict(level: &str) -> OpsRiskVerdict {
     }
 }
 
-fn event_recorder() -> (Arc<Mutex<Vec<(String, Value)>>>, OpsEventSink) {
-    let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
-    let events_clone = events.clone();
-    let sink: OpsEventSink = Arc::new(move |name, payload| {
-        events_clone
-            .lock()
-            .unwrap()
-            .push((name.to_string(), payload));
-    });
-    (events, sink)
-}
-
-/// 轮询等待 ops_command_pending 事件并取出其 payload
-async fn wait_pending_payload(events: &Arc<Mutex<Vec<(String, Value)>>>) -> Value {
-    for _ in 0..100 {
-        let found = events
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(n, _)| n == OPS_EVENT_PENDING)
-            .map(|(_, p)| p.clone());
-        if let Some(p) = found {
-            return p;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("应推送待确认事件");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_mutation_below_threshold_executes_directly() {
     let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
-    let (events, sink) = event_recorder();
-    let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+    let (deps, _, audit_mapper) = test_deps(&dir, &dir, None).await;
 
-    // 默认确认等级 low；safe 低于阈值 → 不确认直接执行
+    // 交互式 agent 下 gate 工具的确认由引擎权限卡承担，handler 不再确认，直接执行
     let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let executed2 = executed.clone();
     let res = confirmed_local_mutation(
@@ -948,13 +890,6 @@ async fn local_mutation_below_threshold_executes_directly() {
     );
     assert!(res.is_ok());
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
-
-    // 未推送 pending 事件
-    assert!(!events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(n, _)| n == OPS_EVENT_PENDING));
 
     // 审计 success / confirmed_by=auto / server_id=local
     let page = audit_mapper
@@ -1004,135 +939,7 @@ async fn local_mutation_failure_audits_failed() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn local_mutation_executes_after_user_confirmation() {
-    let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
-    let (events, sink) = event_recorder();
-    let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
-
-    // high >= 默认阈值 low → 需要人工确认
-    let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let deps2 = deps.clone();
-    let executed2 = executed.clone();
-    let handle = tokio::spawn(async move {
-        confirmed_local_mutation(
-            &deps2,
-            "deleteDirectory /ws/logs",
-            "delete directory /ws/logs",
-            &local_verdict("high"),
-            move || {
-                executed2.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            },
-            "deleteDirectory",
-        )
-    });
-
-    // pending payload 结构与远程版一致：serverIds=["local"]、serverNames=["本地"]
-    let payload = wait_pending_payload(&events).await;
-    assert_eq!(payload["serverIds"], serde_json::json!(["local"]));
-    assert_eq!(payload["serverNames"], serde_json::json!(["本地"]));
-    assert_eq!(payload["command"], "deleteDirectory /ws/logs");
-    assert_eq!(payload["risk"], "high");
-    let message_id = payload["messageId"].as_str().unwrap().to_string();
-
-    // 确认前闭包未执行
-    assert!(!executed.load(std::sync::atomic::Ordering::SeqCst));
-
-    assert!(deps.confirm_manager.resolve(&message_id, true, None));
-    let res = handle.await.unwrap();
-    assert!(res.is_ok());
-    assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
-
-    // confirmed 事件已推送
-    assert!(events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(n, _)| n == OPS_EVENT_CONFIRMED));
-
-    // 审计 success / confirmed_by=user
-    let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter {
-            page: 1,
-            size: 10,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(page.total, 1);
-    assert_eq!(page.records[0].status, "success");
-    assert_eq!(page.records[0].confirmed_by.as_deref(), Some("user"));
-    assert_eq!(page.records[0].server_id, "local");
-
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn local_mutation_cancelled_blocks_execution_and_audits_cancelled() {
-    let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
-    let (events, sink) = event_recorder();
-    let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
-
-    let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let deps2 = deps.clone();
-    let executed2 = executed.clone();
-    let handle = tokio::spawn(async move {
-        confirmed_local_mutation(
-            &deps2,
-            "deleteFile /ws/a.txt",
-            "delete file /ws/a.txt",
-            &local_verdict("high"),
-            move || {
-                executed2.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            },
-            "deleteFile",
-        )
-    });
-
-    let payload = wait_pending_payload(&events).await;
-    let message_id = payload["messageId"].as_str().unwrap().to_string();
-    assert!(deps
-        .confirm_manager
-        .resolve(&message_id, false, Some("路径有误".to_string())));
-
-    let res: Result<(), String> = handle.await.unwrap();
-    let err = res.unwrap_err();
-    assert!(err.contains("路径有误"), "unexpected: {}", err);
-    // 取消后闭包不执行（不产生任何变更与备份）
-    assert!(!executed.load(std::sync::atomic::Ordering::SeqCst));
-
-    // cancelled 事件已推送
-    assert!(events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(n, _)| n == OPS_EVENT_CANCELLED));
-
-    // 审计 cancelled / 无确认人，output 记录取消原因
-    let page = audit_mapper
-        .select_page(&OpsAuditQueryFilter {
-            page: 1,
-            size: 10,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(page.total, 1);
-    assert_eq!(page.records[0].status, "cancelled");
-    assert_eq!(page.records[0].confirmed_by, None);
-    assert!(page.records[0]
-        .output
-        .as_deref()
-        .unwrap_or("")
-        .contains("路径有误"));
-    assert_eq!(page.records[0].server_id, "local");
-
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-// ─── 「阈值 或 ask」一次确认：ask 配置在阈值不命中时仍触发一次确认 ───
+// ─── tool_ask_confirmed：读取用户对工具配置的「每次询问」原始值 ───
 
 /// tool_ask_confirmed：读取用户对工具配置的「每次询问」原始值
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1178,26 +985,15 @@ async fn tool_ask_confirmed_reads_user_config() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 确认执行等级为 auto（阈值不确认）但工具配置「每次询问」→ 仍确认一次（或关系）
+/// 交互式 agent 下 gate 工具的确认已由引擎权限卡承担：即使配置了「每次询问」，
+/// handler 层 needs_confirm 恒 false，直接执行且 confirmed_by=auto
+/// （用户确认/取消发生在引擎权限挂起/恢复，见 HashMapPermissionChecker::decide_with_params）
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn local_mutation_ask_triggers_confirmation_when_confirm_level_auto() {
+async fn local_mutation_ask_with_auto_level_auto_executes() {
     let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
-    let (events, sink) = event_recorder();
-    let (deps, _, audit_mapper) = test_deps(&dir, &dir, Some(sink)).await;
+    let (deps, _, audit_mapper) = test_deps(&dir, &dir, None).await;
 
-    // 确认执行等级 auto（任何风险都不按阈值确认）
-    deps.system_config_mapper
-        .insert(&crab_storage::SystemConfigPo {
-            id: "c1".to_string(),
-            config_key: "opsScriptConfirmLevel".to_string(),
-            config_value: Some("auto".to_string()),
-            config_desc: None,
-            create_time: None,
-            update_time: None,
-        })
-        .await
-        .unwrap();
-    // 用户对 deleteFile 配置「每次询问」
+    // 用户对 deleteFile 配置「每次询问」（裸字符串，无 per-tool confirmLevel）
     deps.system_config_mapper
         .insert(&crab_storage::SystemConfigPo {
             id: "c2".to_string(),
@@ -1210,38 +1006,24 @@ async fn local_mutation_ask_triggers_confirmation_when_confirm_level_auto() {
         .await
         .unwrap();
 
-    // safe 低于阈值，但 ask 命中 → 仍需人工确认一次
+    // 交互式 agent（test_deps 默认上下文 operator=agent）→ handler 不确认，直接执行
     let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let deps2 = deps.clone();
     let executed2 = executed.clone();
-    let handle = tokio::spawn(async move {
-        confirmed_local_mutation(
-            &deps2,
-            "deleteFile /ws/a.txt",
-            "delete file /ws/a.txt",
-            &local_verdict("safe"),
-            move || {
-                executed2.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            },
-            "deleteFile",
-        )
-    });
-
-    let payload = wait_pending_payload(&events).await;
-    assert_eq!(payload["command"], "deleteFile /ws/a.txt");
-    assert_eq!(payload["risk"], "safe");
-    let message_id = payload["messageId"].as_str().unwrap().to_string();
-
-    // 确认前闭包未执行
-    assert!(!executed.load(std::sync::atomic::Ordering::SeqCst));
-
-    assert!(deps.confirm_manager.resolve(&message_id, true, None));
-    let res = handle.await.unwrap();
+    let res = confirmed_local_mutation(
+        &deps,
+        "deleteFile /ws/a.txt",
+        "delete file /ws/a.txt",
+        &local_verdict("safe"),
+        move || {
+            executed2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        },
+        "deleteFile",
+    );
     assert!(res.is_ok());
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
 
-    // 审计 success / confirmed_by=user（ask 命中确认，确认人为 user）
+    // 审计 success / confirmed_by=auto（未经过人工确认）
     let page = audit_mapper
         .select_page(&OpsAuditQueryFilter {
             page: 1,
@@ -1252,20 +1034,23 @@ async fn local_mutation_ask_triggers_confirmation_when_confirm_level_auto() {
         .unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.records[0].status, "success");
-    assert_eq!(page.records[0].confirmed_by.as_deref(), Some("user"));
+    assert_eq!(page.records[0].confirmed_by.as_deref(), Some("auto"));
 
     std::fs::remove_dir_all(&dir).ok();
 }
 
 // ─── 脚本执行工具确认等级门槛（直接执行=自动 / 每次询问=按等级） ─────
 
-/// 脚本执行工具「每次询问 + 确认等级」按等级门槛生效：
-/// ask+medium 时，低危（low < medium）自动执行，中危及以上才确认
+/// 非交互流程（agent-cron）命中确认阈值直接拒绝：
+/// 「每次询问 + 确认等级 medium」时，低危（low < medium）自动执行，
+/// 高危（high >= medium）无人可确认 → 写 blocked 审计并返回 Err，闭包不执行
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_exec_ask_threshold_gates_confirmation() {
     let dir = std::env::temp_dir().join(format!("ops-scriptexec-{}", uuid::Uuid::new_v4()));
-    let (events, sink) = event_recorder();
-    let (deps, _, _) = test_deps(&dir, &dir, Some(sink)).await;
+    let (deps, _, audit_mapper) = test_deps(&dir, &dir, None).await;
+
+    // 非交互流程上下文（定时巡检）
+    deps.set_context(Some("q1".to_string()), "agent-cron", None, None);
 
     // 每次询问 + 确认等级 medium（复合格式）
     deps.system_config_mapper
@@ -1282,7 +1067,7 @@ async fn script_exec_ask_threshold_gates_confirmation() {
         .await
         .unwrap();
 
-    // 低危（low < medium）→ 自动执行，不确认
+    // 低危（low < medium）→ 自动执行
     let executed_low = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let executed_low2 = executed_low.clone();
     let res = confirmed_local_mutation(
@@ -1298,50 +1083,59 @@ async fn script_exec_ask_threshold_gates_confirmation() {
     );
     assert!(res.is_ok());
     assert!(executed_low.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(!events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(n, _)| n == OPS_EVENT_PENDING));
 
-    // 高危（high >= medium）→ 需人工确认，确认前不执行
+    // 高危（high >= medium）→ 无人值守直接拒绝，闭包不执行
     let executed_high = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let deps2 = deps.clone();
     let executed_high2 = executed_high.clone();
-    let handle = tokio::spawn(async move {
-        confirmed_local_mutation(
-            &deps2,
-            "runCommand rm -rf /tmp/x",
-            "执行本地命令",
-            &local_verdict("high"),
-            move || {
-                executed_high2.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            },
-            "runCommand",
-        )
-    });
-
-    let payload = wait_pending_payload(&events).await;
-    assert_eq!(payload["command"], "runCommand rm -rf /tmp/x");
-    assert_eq!(payload["risk"], "high");
-    let message_id = payload["messageId"].as_str().unwrap().to_string();
+    let res: Result<(), String> = confirmed_local_mutation(
+        &deps,
+        "runCommand rm -rf /tmp/x",
+        "执行本地命令",
+        &local_verdict("high"),
+        move || {
+            executed_high2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        },
+        "runCommand",
+    );
+    let err = res.unwrap_err();
+    assert!(err.contains("需人工确认"), "unexpected: {}", err);
     assert!(!executed_high.load(std::sync::atomic::Ordering::SeqCst));
 
-    assert!(deps.confirm_manager.resolve(&message_id, true, None));
-    let res = handle.await.unwrap();
-    assert!(res.is_ok());
-    assert!(executed_high.load(std::sync::atomic::Ordering::SeqCst));
+    // 审计：success(low) + blocked(high)
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 2);
+    let blocked = page
+        .records
+        .iter()
+        .find(|r| r.status == "blocked")
+        .expect("应有 blocked 审计");
+    assert_eq!(blocked.risk, "high");
+    assert_eq!(blocked.command, "runCommand rm -rf /tmp/x");
+    assert_eq!(blocked.confirmed_by, None);
+    assert!(blocked
+        .output
+        .as_deref()
+        .unwrap_or("")
+        .contains("需人工确认"));
 
+    deps.clear_context_if("q1");
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 脚本执行工具「直接执行」→ 自动执行，不确认（即使 critical 也不确认）
+/// 交互式 agent 下 gate 工具任何风险等级（含 critical）都直接执行：
+/// 确认由引擎权限卡承担，handler 层不再二次确认
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_exec_run_direct_auto_executes() {
     let dir = std::env::temp_dir().join(format!("ops-scriptexec-{}", uuid::Uuid::new_v4()));
-    let (events, sink) = event_recorder();
-    let (deps, _, _) = test_deps(&dir, &dir, Some(sink)).await;
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
 
     // 直接执行（run）：任何风险等级均自动执行，不确认
     deps.system_config_mapper
@@ -1371,11 +1165,6 @@ async fn script_exec_run_direct_auto_executes() {
     );
     assert!(res.is_ok());
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(!events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(n, _)| n == OPS_EVENT_PENDING));
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1522,3 +1311,55 @@ async fn query_logs_rejects_unbound_server() {
     deps.clear_context_if("q1");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ─── 内部确认工具清单（AGENT_GATE_TOOLS）注册断言 ────────────
+
+#[test]
+fn agent_gate_tools_registers_file_write_tools() {
+    // 文件操作工具改造：新工具名注册进 gate 清单，旧工具名移除
+    for name in [
+        "createFile",
+        "editFileByReplace",
+        "createRemoteFile",
+        "editRemoteFileByReplace",
+        "setFileContent",
+        "writeRemoteFile",
+    ] {
+        assert!(
+            AGENT_GATE_TOOLS.contains(&name),
+            "AGENT_GATE_TOOLS 应包含 {}",
+            name
+        );
+    }
+    for name in ["writeFileRange", "replaceFileContent"] {
+        assert!(
+            !AGENT_GATE_TOOLS.contains(&name),
+            "AGENT_GATE_TOOLS 不应再包含已删除的 {}",
+            name
+        );
+    }
+}
+
+#[test]
+fn migrate_tool_permissions_value_rewrites_legacy_keys() {
+    // 旧 key：replaceFileContent → editFileByReplace（值保留）；writeFileRange 残留删除；其余原样
+    let v = serde_json::json!({
+        "replaceFileContent": {"permission": "ask", "confirmLevel": "high"},
+        "writeFileRange": "ask",
+        "deleteFile": "run"
+    });
+    let migrated = migrate_tool_permissions_value(v);
+    assert_eq!(
+        migrated.get("editFileByReplace").unwrap(),
+        &serde_json::json!({"permission": "ask", "confirmLevel": "high"})
+    );
+    assert!(migrated.get("replaceFileContent").is_none());
+    assert!(migrated.get("writeFileRange").is_none());
+    assert_eq!(migrated.get("deleteFile").unwrap(), &serde_json::json!("run"));
+    // 非对象输入原样返回
+    assert_eq!(
+        migrate_tool_permissions_value(serde_json::json!("not-an-object")),
+        serde_json::json!("not-an-object")
+    );
+}
+

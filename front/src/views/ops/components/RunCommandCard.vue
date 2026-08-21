@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Terminal, Loader2, Copy, Check, ShieldCheck, ChevronRight } from 'lucide-vue-next'
+import { ElMessage } from 'element-plus'
+import { Terminal, Loader2, Copy, Check, ShieldCheck } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import { riskMeta, type OpsTone } from '../meta'
 import type {
@@ -16,11 +16,6 @@ const props = defineProps<{
   tool: ToolCallInfo
 }>()
 
-const emit = defineEmits<{
-  confirm: [messageId: string]
-  cancel: [messageId: string, reason?: string]
-}>()
-
 // ---- 轮询覆盖状态（detached_running 轮询到非 RUNNING 后置完成，不回写 store） ----
 const localStatus = ref<ToolCallStatus | null>(null)
 const localFinishedAt = ref<number | null>(null)
@@ -32,12 +27,6 @@ const effectiveStatus = computed<ToolCallStatus>(() => localStatus.value || prop
 // execCommand（远程执行）与 runCommand（本地脚本执行）共用本卡片，仅标题区分
 const isRemote = computed(() => props.tool.name === 'execCommand')
 
-// ---- 合并确认卡状态：待确认 / 已取消（确认信息与结果均挂在工具条目上，支持同批并行确认互不干扰） ----
-const awaitingConfirm = computed(
-    () => !!props.tool.command?.messageId && !!props.tool.confirmPending
-)
-const cancelled = computed(() => props.tool.confirmResult?.status === 'cancelled')
-
 const statusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> = {
     running: { label: '运行中', tone: 'info' },
     detached_running: { label: '后台运行', tone: 'warn' },
@@ -45,7 +34,7 @@ const statusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> = {
     failed: { label: '失败', tone: 'danger' },
 }
 
-/** 确认流结果状态元数据（execCommand 取消/完成/失败覆盖工具 END 状态展示） */
+/** 确认流终态结果元数据（ops_command_finished 完成/取消/失败覆盖工具 END 状态展示） */
 const execResultMeta: Record<ExecStatus, { label: string; tone: OpsTone }> = {
     success: { label: '已完成', tone: 'ok' },
     failed: { label: '失败', tone: 'danger' },
@@ -55,58 +44,19 @@ const execResultMeta: Record<ExecStatus, { label: string; tone: OpsTone }> = {
 }
 
 const statusLabel = computed(() => {
-    if (awaitingConfirm.value) return '待确认'
     if (props.tool.confirmResult) return execResultMeta[props.tool.confirmResult.status].label
     return statusMeta[effectiveStatus.value].label
 })
 const statusTone = computed<OpsTone>(() => {
-    if (awaitingConfirm.value) return 'warn'
     if (props.tool.confirmResult) return execResultMeta[props.tool.confirmResult.status].tone
     return statusMeta[effectiveStatus.value].tone
 })
 const isRunning = computed(
     () =>
-        !awaitingConfirm.value &&
+        !props.tool.confirmResult &&
         (effectiveStatus.value === 'running' || effectiveStatus.value === 'detached_running')
 )
 const canPoll = computed(() => Boolean(props.tool.executorId))
-
-// 确认卡风险信息（pending payload 携带的五级风险说明/影响）
-const confirmRisk = computed(() =>
-    props.tool.command ? riskMeta[props.tool.command.risk] : null
-)
-
-function onConfirm() {
-    const id = props.tool.command?.messageId
-    if (id) emit('confirm', id)
-}
-
-async function onCancel() {
-    const id = props.tool.command?.messageId
-    if (!id) return
-    try {
-        const r = await ElMessageBox.prompt(
-            '选填：请输入取消原因（不填则默认「用户取消执行」）',
-            '取消执行确认',
-            {
-                confirmButtonText: '确认取消',
-                cancelButtonText: '不填写，直接取消',
-                distinguishCancelAndClose: true,
-                inputType: 'textarea',
-                inputPlaceholder: '例如：参数有误、时机不对…（可不填）',
-                inputValidator: () => true,
-            }
-        )
-        const reason = (r.value ?? '').trim()
-        emit('cancel', id, reason || undefined)
-    } catch (action) {
-        if (action === 'cancel') {
-            // 用户点击「不填写，直接取消」
-            emit('cancel', id, undefined)
-        }
-        // action === 'close'（X / ESC）：用户放弃取消，不 emit
-    }
-}
 
 // ---- 参数解析（TOOL_CALL_START.toolArgs，可能是对象或 JSON 字符串） ----
 const parsedArgs = computed(() => {
@@ -167,12 +117,12 @@ const resultText = computed(() => {
     }
     return r
 })
-// 控制台输出优先级：确认流最终结果（ops_command_finished，execCommand 同步/后台完成） >
-// 取消原因 > 轮询覆盖 > 流式输出 > END result
+// 控制台输出优先级：确认流终态结果（ops_command_finished，execCommand 完成/取消） >
+// 轮询覆盖 > 流式输出 > END result
 const consoleText = computed(() => {
-    if (cancelled.value) return props.tool.confirmResult?.output || '命令未执行（用户取消）'
     const finalOutput = props.tool.confirmResult?.output
     if (finalOutput) return finalOutput
+    if (props.tool.confirmResult?.status === 'cancelled') return '命令未执行（用户取消）'
     return localConsoleText.value || props.tool.stream || resultText.value || ''
 })
 
@@ -365,33 +315,6 @@ async function copyCommand() {
       <span>{{ riskDesc }}</span>
     </div>
 
-    <!-- 待确认：合并原命令审查卡（风险说明/影响/目标 + 确认与取消按钮） -->
-    <template v-if="awaitingConfirm">
-      <div class="rcm-confirm-hint">
-        <ShieldCheck :size="12" />
-        <span>该命令需要人工确认后才会执行</span>
-      </div>
-      <div
-        v-if="tool.command?.explanation"
-        class="rcm-risk-desc"
-        :class="confirmRisk ? `rcm-risk-desc--${confirmRisk.tone}` : ''"
-      >
-        <ShieldCheck :size="12" />
-        <span>{{ tool.command.explanation }}</span>
-      </div>
-      <div v-if="tool.command?.impact" class="rcm-impact">
-        <ChevronRight :size="12" />
-        <span>{{ tool.command.impact }}</span>
-      </div>
-      <div v-if="tool.command?.serverNames?.length" class="ops-mono rcm-meta">
-        <span>目标：{{ tool.command.serverNames.join('、') }}</span>
-      </div>
-      <div class="rcm-confirm-actions">
-        <button class="confirm-btn" type="button" @click="onConfirm">确认执行</button>
-        <button class="cancel-btn" type="button" @click="onCancel">取消</button>
-      </div>
-    </template>
-
     <!-- 后台运行提示 -->
     <div v-if="effectiveStatus === 'detached_running'" class="rcm-detached-hint">
       命令已转入后台运行，可刷新查看最新输出或停止执行。
@@ -544,68 +467,6 @@ async function copyCommand() {
   padding: 6px 10px;
   font-size: 12px;
   color: var(--app-warning);
-}
-
-.rcm-confirm-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: var(--app-radius-xs);
-  border: 1px solid rgba(var(--app-warning-rgb), 0.35);
-  background: rgba(var(--app-warning-rgb), 0.08);
-  padding: 6px 10px;
-  font-size: 12px;
-  color: var(--app-warning);
-}
-
-.rcm-impact {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  border-radius: var(--app-radius-xs);
-  border: 1px solid rgba(var(--app-danger-rgb), 0.3);
-  background: rgba(var(--app-danger-rgb), 0.06);
-  padding: 6px 10px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--app-warning);
-}
-
-.rcm-confirm-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-.confirm-btn {
-  border: 1px solid var(--app-accent);
-  border-radius: var(--app-radius-xs);
-  background: var(--app-accent);
-  padding: 4px 12px;
-  font-family: var(--app-code-font-family);
-  font-size: 12px;
-  color: var(--app-white);
-  cursor: pointer;
-
-  &:hover {
-    opacity: 0.88;
-  }
-}
-
-.cancel-btn {
-  border: 1px solid var(--app-line-dark);
-  border-radius: var(--app-radius-xs);
-  background: transparent;
-  padding: 4px 12px;
-  font-family: var(--app-code-font-family);
-  font-size: 12px;
-  color: var(--app-text-secondary);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--app-bg-hover);
-    color: var(--app-text);
-  }
 }
 
 .rcm-section {

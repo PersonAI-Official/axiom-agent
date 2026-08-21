@@ -315,37 +315,7 @@ pub async fn ops_chat_send(
     Ok(Res::ok(()))
 }
 
-/// 确认执行待确认命令
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_chat_confirm(
-    state: State<'_, AppState>,
-    message_id: String,
-) -> Result<Res<bool>, AppError> {
-    if state.ops_confirm_manager.resolve(&message_id, true, None) {
-        Ok(Res::ok(true))
-    } else {
-        Err(AppError::Business("确认已超时或已处理".into()))
-    }
-}
-
-/// 取消待确认命令（可选携带取消原因，透传给 AI）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_chat_cancel(
-    state: State<'_, AppState>,
-    message_id: String,
-    reason: Option<String>,
-) -> Result<Res<bool>, AppError> {
-    if state
-        .ops_confirm_manager
-        .resolve(&message_id, false, reason)
-    {
-        Ok(Res::ok(true))
-    } else {
-        Err(AppError::Business("确认已超时或已处理".into()))
-    }
-}
-
-/// 停止当前运维对话运行（中断 ReAct 循环 + 解除 pending 确认 + 兜底 emit RUN_FINISHED）
+/// 停止当前运维对话运行（中断 ReAct 循环 + 兜底 emit RUN_FINISHED）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_chat_stop(
     app: tauri::AppHandle,
@@ -363,20 +333,17 @@ pub async fn ops_chat_stop(
         }
     }
 
-    // 2. 取消该会话的 pending 确认（解除 await_confirmation 的 oneshot 等待，避免 5 分钟死锁）
-    state.ops_confirm_manager.cancel_for_session(&session_id);
-
-    // 3. 停止 ReAct 循环
+    // 2. 停止 ReAct 循环
     state.chat_agent_registry.stop_agent(&session_id).await;
 
-    // 4. 定向停止子智能体
+    // 3. 定向停止子智能体
     if let Some(holder) = state.chat_agent_registry.get_holder(&session_id).await {
         if let Some(manager) = holder.sub_agent_manager {
             manager.stop_all_react_loops();
         }
     }
 
-    // 5. 兜底 emit RUN_FINISHED（loop_engine 早退路径不派发，前端会卡死）
+    // 4. 兜底 emit RUN_FINISHED（loop_engine 早退路径不派发，前端会卡死）
     let _ = app.emit("agui-event", serde_json::json!({ "type": "RUN_FINISHED" }));
 
     Ok(Res::ok(stopped))
@@ -484,16 +451,6 @@ struct ExportTool {
     result: String,
 }
 
-/// 导出用命令确认记录（ops_command_* 事件聚合）
-struct ExportCommand {
-    ts: String,
-    text: String,
-    risk: String,
-    intent: String,
-    status: String, // 待确认 / 已确认 / 已取消 / 执行结果
-    output: String,
-}
-
 /// 截断过长文本（按字符数），避免工具大输出撑爆导出文件
 fn truncate_export(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -518,23 +475,18 @@ fn payload_str<'a>(p: &'a serde_json::Value, key: &str) -> &'a str {
  * - TEXT_MESSAGE_START/CONTENT/END 按 messageId 聚合为一条助手消息
  * - REASONING_END 的 content 作为对应消息的思考过程
  * - TOOL_CALL_START/END 按 toolCallId 聚合（宿主为最近一条助手消息）
- * - ops_command_* 命令审查事件渲染为命令确认块（pending 建块，confirmed/cancelled/finished 更新状态）
  */
 fn render_conversation_markdown(records: &[crab_storage::EventRecordPo]) -> String {
     use std::collections::HashMap;
 
     enum Block {
         Msg(usize),
-        Cmd(usize),
     }
 
     let mut msgs: Vec<ExportMsg> = Vec::new();
-    let mut cmds: Vec<ExportCommand> = Vec::new();
     let mut order: Vec<Block> = Vec::new();
     let mut text_by_id: HashMap<String, usize> = HashMap::new();
     let mut tool_by_id: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut cmd_by_msg_id: HashMap<String, usize> = HashMap::new();
-    let mut cmd_by_exec_id: HashMap<String, usize> = HashMap::new();
 
     // 工具调用挂到最近一条助手消息（无则新建空消息），与 replayHistory 宿主语义一致
     fn last_agent_idx(msgs: &mut Vec<ExportMsg>, order: &mut Vec<Block>, ts: &str) -> usize {
@@ -684,51 +636,6 @@ fn render_conversation_markdown(records: &[crab_storage::EventRecordPo]) -> Stri
                     };
                 }
             }
-            "ops_command_pending" => {
-                let message_id = payload_str(&p, "messageId").to_string();
-                if message_id.is_empty() {
-                    continue;
-                }
-                cmds.push(ExportCommand {
-                    ts,
-                    text: payload_str(&p, "command").to_string(),
-                    risk: payload_str(&p, "risk").to_string(),
-                    intent: payload_str(&p, "intent").to_string(),
-                    status: "待确认".to_string(),
-                    output: String::new(),
-                });
-                order.push(Block::Cmd(cmds.len() - 1));
-                cmd_by_msg_id.insert(message_id, cmds.len() - 1);
-                let exec_id = payload_str(&p, "executorId");
-                if !exec_id.is_empty() {
-                    cmd_by_exec_id.insert(exec_id.to_string(), cmds.len() - 1);
-                }
-            }
-            "ops_command_confirmed" => {
-                if let Some(&i) = cmd_by_msg_id.get(payload_str(&p, "messageId")) {
-                    cmds[i].status = "已确认".to_string();
-                }
-            }
-            "ops_command_cancelled" => {
-                if let Some(&i) = cmd_by_msg_id.get(payload_str(&p, "messageId")) {
-                    let reason = payload_str(&p, "reason");
-                    cmds[i].status = if reason.is_empty() {
-                        "已取消，命令未执行".to_string()
-                    } else {
-                        format!("已取消：{reason}")
-                    };
-                }
-            }
-            "ops_command_finished" => {
-                if let Some(&i) = cmd_by_exec_id.get(payload_str(&p, "executorId")) {
-                    let status = payload_str(&p, "status");
-                    cmds[i].status = format!(
-                        "执行完成（{}）",
-                        if status.is_empty() { "未知" } else { status }
-                    );
-                    cmds[i].output = truncate_export(payload_str(&p, "output"), 4000);
-                }
-            }
             "RUN_ERROR" => {
                 let err = payload_str(&p, "message");
                 msgs.push(ExportMsg {
@@ -787,24 +694,6 @@ fn render_conversation_markdown(records: &[crab_storage::EventRecordPo]) -> Stri
                         out.push_str("\n````\n\n");
                     }
                 }
-            }
-            Block::Cmd(i) => {
-                let c = &cmds[*i];
-                out.push_str(&format!("### ⚠️ 命令确认 · {}\n\n", c.ts));
-                out.push_str(&format!("- 命令：`{}`\n", c.text));
-                if !c.risk.is_empty() {
-                    out.push_str(&format!("- 风险等级：{}\n", c.risk));
-                }
-                if !c.intent.is_empty() {
-                    out.push_str(&format!("- 意图：{}\n", c.intent));
-                }
-                out.push_str(&format!("- 状态：{}\n", c.status));
-                if !c.output.is_empty() {
-                    out.push_str("\n````text\n");
-                    out.push_str(&c.output);
-                    out.push_str("\n````\n");
-                }
-                out.push('\n');
             }
         }
     }

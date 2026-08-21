@@ -551,12 +551,18 @@ const confirmLevelTextOf = (level: string): string => {
 }
 // 本地（runCommand）/ 远程（execCommand）脚本执行工具的确认执行等级：
 // 「每次询问」按等级门槛展示；「直接执行」= 自动执行（不确认）
+// 其他内部确认工具（文件/本地变更）配了「每次询问」的一并列出
+const otherAskTools = ref<Array<{ name: string; level: string }>>([])
 const confirmLevelText = computed(() => {
     const describe = (perm: string, level: string) =>
         perm === 'ask' ? `每次询问 · ${confirmLevelTextOf(level)}` : '直接执行 · 自动执行（不确认）'
     const exec = builtinConfig.value.scriptConfirmPermissionExec
     const local = builtinConfig.value.scriptConfirmPermissionLocal
-    return `远程脚本执行（execCommand）：${describe(exec, builtinConfig.value.scriptConfirmLevelExec)}；本地脚本执行（runCommand）：${describe(local, builtinConfig.value.scriptConfirmLevelLocal)}`
+    const base = `远程脚本执行（execCommand）：${describe(exec, builtinConfig.value.scriptConfirmLevelExec)}；本地脚本执行（runCommand）：${describe(local, builtinConfig.value.scriptConfirmLevelLocal)}`
+    const others = otherAskTools.value.map(
+        (t) => `${t.name}：每次询问 · ${confirmLevelTextOf(t.level)}`
+    )
+    return others.length ? `${base}；文件变更工具：${others.join('；')}` : base
 })
 
 async function loadBuiltinConfig() {
@@ -591,6 +597,17 @@ async function loadBuiltinConfig() {
     }
     const execInfo = toolConfirmInfo('execCommand')
     const localInfo = toolConfirmInfo('runCommand')
+    // 其他内部确认工具（文件/本地变更）：仅列出配置了「每次询问」的
+    const OTHER_CONFIRM_TOOLS = [
+        'writeRemoteFile', 'createRemoteFile', 'editRemoteFileByReplace',
+        'deleteRemoteFile', 'regexReplaceRemoteFile', 'restoreRemoteBackup',
+        'createFile', 'setFileContent', 'editFileByReplace', 'regexReplace',
+        'deleteFile', 'deleteDirectory', 'moveFile'
+    ]
+    otherAskTools.value = OTHER_CONFIRM_TOOLS
+        .map((name) => ({ name, ...toolConfirmInfo(name) }))
+        .filter((t) => t.permission === 'ask')
+        .map((t) => ({ name: t.name, level: t.level }))
     builtinConfig.value = {
         collectSec: numVal('opsCollectIntervalSec', 60),
         aggregateHourlySec: numVal('opsAggregateHourlyIntervalSec', 3600),

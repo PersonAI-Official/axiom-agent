@@ -372,9 +372,10 @@ impl ToolLocalExecHandler for NoOpToolLocalExecHandler {
     fn run_command(&self, _: &str, _: Option<&str>) -> String { String::new() }
     fn stop_current_command(&self, _execution_id: &str) -> bool { false }
     fn get_current_console_output(&self, _execution_id: &str) -> String { String::new() }
-    fn read_file_range(&self, _: &str, _: usize, _: usize) -> String { String::new() }
+    fn read_file_range(&self, _: &str, _: usize, _: usize) -> Result<crab_chatagent::handler::ReadRangeOutcome, String> { Err("unsupported".to_string()) }
     fn set_file_content(&self, _: &str, _: &str) -> Result<(), String> { Err("unsupported".to_string()) }
-    fn replace_file_content(&self, _: &str, _: &str, _: &str) -> bool { false }
+    fn create_file(&self, _: &str, _: &str) -> Result<crab_chatagent::handler::WriteOutcome, String> { Err("unsupported".to_string()) }
+    fn edit_file_by_replace(&self, _: &str, _: Vec<crab_chatagent::util::edit_engine::FileEdit>, _: &str) -> Result<crab_chatagent::handler::EditOutcome, String> { Err("unsupported".to_string()) }
     fn grep(&self, _: &str, _: &str, _: Option<crab_chatagent::handler::GrepOptions>) -> Vec<crab_chatagent::handler::GrepResult> { vec![] }
     fn glob(&self, _: &str, _: &str) -> Vec<String> { vec![] }
     fn search_code(&self, _: &str, _: &str) -> Vec<crab_chatagent::handler::CodeSearchResult> { vec![] }

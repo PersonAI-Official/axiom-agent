@@ -52,7 +52,7 @@ pub use ops::{
     OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo, OpsMonitorHandler,
     OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsRiskAssessVo, OpsServerAddDto,
     OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsSlowSqlVo, OpsSqlRecordBriefVo,
-    OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionVo, OpsTopConsumerVo,
+    OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionVo, OpsTopConsumerVo, RemoteReadOutcome,
 };
 pub use schedule::{ScheduleHandler, ScheduleTaskSaveDto, ScheduleTaskVo};
 pub use skill::{RemoteSkillVo, SkillDetailVo, SkillHandler, SkillSaveDto, SkillVo};
@@ -62,9 +62,9 @@ pub use sub_agent::{
 };
 pub use todo::{TodoHandler, TodoItemSaveDto, TodoItemVo};
 pub use tool::{
-    read_picture_as_data_url, CodeSearchResult, FileStatInfo,
-    GrepOptions, GrepResult, MultiChannelHandler, RegexReplaceResult, ScriptExecRecordMeta,
-    SecretKeyInfo, ToolLocalExecHandler,
+    read_picture_as_data_url, CodeSearchResult, EditOutcome, FileStatInfo,
+    GrepOptions, GrepResult, MultiChannelHandler, ReadRangeOutcome, RegexReplaceResult,
+    ScriptExecRecordMeta, SecretKeyInfo, ToolLocalExecHandler, WriteOutcome,
 };
 
 // ─── 搜索客户端占位接口 ─────────────────────────────────────────────
@@ -197,6 +197,15 @@ pub trait HandlerContext: Send + Sync {
     /// key = 工具编码（tool name），value = 权限类型。
     /// 未配置的工具不在 Map 中，调用方按默认 [`ToolPermissionType::Run`] 处理。
     fn tool_permission_map(&self) -> &HashMap<String, ToolPermissionType>;
+
+    /// 获取 ops 内部确认工具的 confirmLevel 门槛 Map
+    ///
+    /// key = 工具编码，value = 已在构建期展开回退后的最终门槛级别
+    /// （safe/low/medium/high/critical/auto）。
+    /// 默认 None 表示无门槛配置，权限检查器保守维持 Ask。
+    fn tool_confirm_levels(&self) -> Option<&HashMap<String, String>> {
+        None
+    }
 
     /// 获取互联网搜索网关客户端
     ///

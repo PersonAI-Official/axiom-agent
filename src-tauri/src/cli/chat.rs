@@ -10,6 +10,7 @@ use crab_chatagent::{
     AguiEvent, AguiEventHandler, ChatAgentOptionBuilder, ChatAgentRuntime, HandlerContext,
     PersonAgentEngineBuilder,
 };
+use crab_reactmodel::ToolPermissionType;
 
 use crate::commands::agent_init::{self, build_embedding_model, AgentInitContext};
 use crate::commands::chat::stream_chat::{
@@ -447,7 +448,12 @@ async fn build_and_run_agent_cli(
     )
     .await;
 
-    let permissions_map = read_tool_permissions(&data.system_config_mapper).await;
+    let mut permissions_map = read_tool_permissions(&data.system_config_mapper).await;
+    // CLI 终端无权限确认卡 UI：ops 内部确认工具强制直接执行，避免引擎挂起等待无人响应的确认；
+    // 确认/审计仍由 ops 执行层的门槛与无人值守拒绝逻辑承担
+    for name in crate::config::handler_context::ops_handlers::AGENT_GATE_TOOLS {
+        permissions_map.insert(name.to_string(), ToolPermissionType::Run);
+    }
     let tool_permissions = raw_tool_permissions(&permissions_map);
 
     let server_url = get_config_value(&data.system_config_mapper, "serverurl")

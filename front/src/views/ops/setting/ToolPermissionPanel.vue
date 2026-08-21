@@ -44,10 +44,16 @@ const CONFIRM_LEVEL_OPTIONS = [
     { value: 'safe', label: '无风险', desc: '所有命令都询问：包括纯只读操作（查询、诊断、状态采集）' },
 ]
 
-/** 需要二级确认等级配置的脚本执行工具（execSql 为数据源 SQL 执行，与 execCommand/runCommand 同款） */
-const SCRIPT_EXEC_TOOLS = ['execCommand', 'runCommand', 'execSql']
+/** 选「每次询问」时可配置确认风险等级的内部确认工具（均走 LLM 五级风险判定 + ops 确认流） */
+const CONFIRM_LEVEL_TOOLS = [
+    'execCommand', 'runCommand', 'execSql',
+    'writeRemoteFile', 'createRemoteFile', 'editRemoteFileByReplace',
+    'deleteRemoteFile', 'regexReplaceRemoteFile', 'restoreRemoteBackup',
+    'createFile', 'setFileContent', 'editFileByReplace', 'regexReplace',
+    'deleteFile', 'deleteDirectory', 'moveFile'
+]
 
-const isScriptExecTool = (toolName: string) => SCRIPT_EXEC_TOOLS.includes(toolName)
+const hasConfirmLevelConfig = (toolName: string) => CONFIRM_LEVEL_TOOLS.includes(toolName)
 
 const getPermission = (toolName: string): string => {
     const value = permissions.value[toolName]
@@ -69,8 +75,8 @@ const getConfirmLevel = (toolName: string): string => {
 }
 
 const setPermission = (toolName: string, value: string) => {
-    if (isScriptExecTool(toolName) && value === 'ask') {
-        // 脚本执行工具切换为「每次询问」时，保留已有确认等级或默认 low
+    if (hasConfirmLevelConfig(toolName) && value === 'ask') {
+        // 内部确认工具切换为「每次询问」时，保留已有确认等级或默认 low
         const existingLevel = getConfirmLevel(toolName)
         permissions.value[toolName] = { permission: 'ask', confirmLevel: existingLevel }
     } else {
@@ -228,7 +234,7 @@ watch(() => [props.visible, props.active], ([visible, active]) => {
                                         {{ option.label }}
                                     </button>
                                     <el-select
-                                        v-if="isScriptExecTool(tool.name) && getPermission(tool.name) === 'ask'"
+                                        v-if="hasConfirmLevelConfig(tool.name) && getPermission(tool.name) === 'ask'"
                                         :model-value="getConfirmLevel(tool.name)"
                                         :disabled="saving"
                                         size="small"

@@ -27,6 +27,8 @@ pub struct TauriHandlerContextBuilder {
     workspace: String,
     conversation_id: String,
     permission_map: HashMap<String, ToolPermissionType>,
+    /// ops 内部确认工具的 confirmLevel 门槛 Map（构建期已展开回退全局 opsScriptConfirmLevel）
+    confirm_levels: HashMap<String, String>,
     mcp_handler: Option<Arc<TauriMcpHandler>>,
     mcp_server_config_handler: Option<Arc<TauriMcpServerConfigHandler>>,
     search_client: Option<Arc<TauriSearchClient>>,
@@ -85,6 +87,7 @@ impl TauriHandlerContextBuilder {
             workspace: String::new(),
             conversation_id: String::new(),
             permission_map: HashMap::new(),
+            confirm_levels: HashMap::new(),
             mcp_handler: None,
             mcp_server_config_handler: None,
             search_client: None,
@@ -119,6 +122,12 @@ impl TauriHandlerContextBuilder {
 
     pub fn permission_map(mut self, map: HashMap<String, ToolPermissionType>) -> Self {
         self.permission_map = map;
+        self
+    }
+
+    /// 注入 ops 内部确认工具的 confirmLevel 门槛 Map（见 stream_chat::read_tool_confirm_levels）
+    pub fn confirm_levels(mut self, map: HashMap<String, String>) -> Self {
+        self.confirm_levels = map;
         self
     }
 
@@ -343,6 +352,7 @@ impl TauriHandlerContextBuilder {
             multimedia_handler: self.multimedia_handler,
             agent_site_handler: self.agent_site_handler,
             permission_map: self.permission_map,
+            confirm_levels: self.confirm_levels,
             memory_org: Arc::new(NoOpMemoryOrganization),
             shared_seq: AtomicI64::new(0),
         })

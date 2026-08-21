@@ -1,8 +1,8 @@
 import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
 import type { AguiPayload } from './types'
 import { applySubAgentEvent } from './sub_agent'
-import { captureTokenUsage, findScriptCommandHost, findExecSqlHost } from './events'
-import { formatToolArgs, mapExecStatus, parseAskUserResult, parseExecutorId, detectDetachedRunning, uid } from './types'
+import { captureTokenUsage, findExecSqlHost } from './events'
+import { formatToolArgs, mapExecStatus, parseAskUserResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, uid } from './types'
 
 /**
  * 回放一页子智能体历史事件：聚合执行卡片并入消息流（按 ts 归位），
@@ -41,7 +41,7 @@ export function replaySubAgentPage(session: ChatSession, events: AguiPayload[]) 
 }
 
 /**
- * 重放持久化的 AGUI 事件 + ops_command_* 事件，重建会话消息流。
+ * 重放持久化的 AGUI 事件 + ops_db_command_* 事件，重建会话消息流。
  *
  * 事件来源：event_record 表（CHUNK 类事件落库时已过滤），按 sequence_no 正序处理。
  * - 用户消息：从 RUN_STARTED.input.question 提取（USER_MESSAGE 不作为独立
@@ -49,7 +49,6 @@ export function replaySubAgentPage(session: ChatSession, events: AguiPayload[]) 
  * - 助手文本：TEXT_MESSAGE_START/CONTENT/END 合并为单条消息
  * - 思考：REASONING_START/END，纯思考占位在后续文本消息到来时合并（同 live 路径）
  * - 工具调用：TOOL_CALL_START/END 聚合到宿主消息
- * - 命令审查卡：ops_command_pending/confirmed/cancelled/finished 重建卡片状态
  * - 数据源 SQL 确认卡：ops_db_command_pending/confirmed/cancelled/finished 按 messageId 重建（§10.5）
  * - token 消耗：REASONING_END / MODEL_RUN_FINISHED 恢复 session.tokenUsage，
  *   供对话页显示上下文占用与缓存命中率（同 live 路径 captureTokenUsage）
@@ -63,7 +62,6 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
     const reasoningById = new Map<string, ChatMessage>()
     const toolHostById = new Map<string, ChatMessage>()
     const commandByMsgId = new Map<string, { msg: ChatMessage; toolCallId?: string }>()
-    const commandByExecId = new Map<string, { msg: ChatMessage; toolCallId?: string }>()
     const tsOf = (p: AguiPayload): number => {
         const t = typeof p.timestamp === 'string' ? p.timestamp : ''
         if (t) {
@@ -86,7 +84,13 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             const input = p.input as { question?: unknown } | undefined
             const q = typeof input?.question === 'string' ? input.question : ''
             if (q) {
-                messages.push({ id: uid(), role: 'user', content: q, ts: tsOf(p) })
+                messages.push({
+                    id: uid(),
+                    role: 'user',
+                    content: q,
+                    conversationId: strVal(p.conversationId) || undefined,
+                    ts: tsOf(p),
+                })
             }
             break
         }
@@ -230,6 +234,11 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                         tool.status = 'detached_running'
                     }
                 }
+                // execCommand：END result 是受理 VO JSON（{executorId,...}），恢复 executorId（与 live 路径一致）
+                if (tool.name === 'execCommand') {
+                    const executorId = parseExecVoExecutorId(tool.result)
+                    if (executorId) tool.executorId = executorId
+                }
             }
             break
         }
@@ -313,117 +322,6 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 content: errMsg ? `执行失败：${errMsg}` : '执行失败，请稍后重试',
                 ts: tsOf(p),
             })
-            break
-        }
-        case 'ops_command_pending': {
-            const messageId = strVal(p.messageId)
-            if (!messageId) break
-            // execCommand/runCommand：确认卡合并到具体工具条目（与 live 路径一致），
-            // 同批多个脚本工具并行确认时各自独立，避免回放时确认卡与执行卡重复
-            const found = findScriptCommandHost(messages, strVal(p.command))
-            if (found) {
-                found.tool.command = {
-                    text: strVal(p.command),
-                    risk: strVal(p.risk) as RiskLevel,
-                    intent: strVal(p.intent),
-                    explanation: strVal(p.explanation),
-                    impact: strVal(p.impact) || undefined,
-                    serverNames: Array.isArray(p.serverNames)
-                        ? (p.serverNames as string[])
-                        : undefined,
-                    messageId,
-                    executorId: strVal(p.executorId) || undefined,
-                }
-                found.tool.confirmPending = true
-                const entry = { msg: found.msg, toolCallId: found.tool.id }
-                commandByMsgId.set(messageId, entry)
-                if (found.tool.command.executorId) {
-                    commandByExecId.set(found.tool.command.executorId, entry)
-                }
-                break
-            }
-            // 非脚本工具（文件变更等）：消息级确认卡（原逻辑）
-            let msg = commandByMsgId.get(messageId)?.msg
-            if (!msg) {
-                msg = {
-                    id: messageId,
-                    role: 'agent',
-                    content: `已识别意图：${strVal(p.intent)}，请确认是否执行。`,
-                    pending: true,
-                    confirmed: false,
-                    ts: tsOf(p),
-                }
-                messages.push(msg)
-            }
-            commandByMsgId.set(messageId, { msg })
-            msg.command = {
-                text: strVal(p.command),
-                risk: strVal(p.risk) as RiskLevel,
-                intent: strVal(p.intent),
-                explanation: strVal(p.explanation),
-                impact: strVal(p.impact) || undefined,
-                serverNames: Array.isArray(p.serverNames)
-                    ? (p.serverNames as string[])
-                    : undefined,
-                messageId,
-                executorId: strVal(p.executorId) || undefined,
-            }
-            msg.pending = true
-            if (msg.command.executorId) {
-                commandByExecId.set(msg.command.executorId, { msg })
-            }
-            break
-        }
-        case 'ops_command_confirmed': {
-            const entry = commandByMsgId.get(strVal(p.messageId))
-            if (entry?.toolCallId) {
-                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
-                if (tool) tool.confirmPending = false
-            } else if (entry?.msg) {
-                entry.msg.confirmed = true
-            }
-            break
-        }
-        case 'ops_command_cancelled': {
-            const entry = commandByMsgId.get(strVal(p.messageId))
-            if (entry?.toolCallId) {
-                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
-                if (tool) {
-                    tool.confirmPending = false
-                    tool.confirmResult = {
-                        output: strVal(p.reason) || '已取消，命令未执行',
-                        status: 'cancelled',
-                    }
-                }
-            } else if (entry?.msg) {
-                entry.msg.pending = false
-                entry.msg.result = {
-                    output: strVal(p.reason) || '已取消，命令未执行',
-                    status: 'cancelled',
-                }
-            }
-            break
-        }
-        case 'ops_command_finished': {
-            const entry = commandByExecId.get(strVal(p.executorId))
-            if (!entry) break
-            const status = mapExecStatus(strVal(p.status))
-            if (entry.toolCallId) {
-                const tool = entry.msg.toolCalls?.find((t) => t.id === entry.toolCallId)
-                if (tool) {
-                    tool.confirmPending = false
-                    tool.confirmResult = {
-                        output: strVal(p.output),
-                        status,
-                    }
-                }
-            } else {
-                entry.msg.pending = false
-                entry.msg.result = {
-                    output: strVal(p.output),
-                    status,
-                }
-            }
             break
         }
         // ─── ops_db_command_*：数据源 SQL 确认卡回放（§10.5，按 messageId 路由，无 executorId）───

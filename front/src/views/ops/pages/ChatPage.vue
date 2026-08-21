@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, watch, reactive, onMounted, onBeforeUnmount } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import XSender from 'x-sender'
 import type { Options as XSenderOptions, MentionItem, TriggerItem } from 'x-sender'
 import 'x-sender/lib/XSender.css'
@@ -742,6 +742,26 @@ async function handleAnswerAskUser(messageId: string, toolCallId: string, answer
     }
 }
 
+/** 删除某条用户问题（含其回答）及其后续所有对话：先确认，再调 store 执行并重新回放剩余历史 */
+async function handleDeleteMessage(messageId: string) {
+    try {
+        await ElMessageBox.confirm(
+            '确定删除该问题及其回答吗？该问题之后的所有对话也会一并删除，且不可恢复。',
+            '删除确认',
+            { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+        )
+    } catch {
+        // 用户取消
+        return
+    }
+    try {
+        await chat.removeMessagesFrom(messageId)
+        ElMessage.success('已删除')
+    } catch (e) {
+        ElMessage.error(e instanceof Error ? e.message : '删除失败，请重试')
+    }
+}
+
 async function exportCurrentSession() {
     const session = chat.current
     if (!session || exporting.value) return
@@ -952,6 +972,7 @@ onBeforeUnmount(() => {
             @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
             @answer-ask-user="handleAnswerAskUser"
             @confirm-tool="handleConfirmTool"
+            @delete="handleDeleteMessage"
             @toggle-process="toggleTurn(turn.id)"
           />
         </template>

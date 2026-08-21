@@ -15,6 +15,7 @@ import {
     Brain,
     FileText,
     HelpCircle,
+    Trash2,
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
@@ -59,6 +60,8 @@ const emit = defineEmits<{
   cancel: [messageId: string, reason?: string]
   answerAskUser: [messageId: string, toolCallId: string, answer: string]
   confirmTool: [messageId: string, toolCallId: string, confirmed: boolean, cancelReason?: string]
+  /** 删除该用户问题（含回答）及其后续所有对话（由父级确认后执行） */
+  delete: [messageId: string]
   /** 切换回合级"执行过程"折叠（由父级管理共享状态） */
   toggleProcess: []
 }>()
@@ -69,8 +72,8 @@ const isContinuation = computed(() => props.showMeta === false)
 const risk = computed(() => (props.message.command ? riskMeta[props.message.command.risk] : null))
 const result = computed(() => props.message.result)
 
-// execCommand/runCommand 工具卡片：确认卡/结果卡已合并进执行卡片（RunCommandCard），
-// 同一消息存在脚本工具卡时不再单独渲染确认卡/结果卡/执行中提示行，避免重复展示
+// execCommand/runCommand 工具卡片：结果卡已合并进执行卡片（RunCommandCard），
+// 同一消息存在脚本工具卡时不再单独渲染结果卡/执行中提示行，避免重复展示
 const scriptToolCalls = computed(
     () =>
         !!props.message.toolCalls?.some(
@@ -184,7 +187,7 @@ const processSummary = computed(() => {
     return parts.join(' · ')
 })
 
-// messageId 由 RunCommandCard（脚本工具确认卡）透传；独立命令卡无参时取 message.command
+// messageId 由 ExecSqlCard（SQL 确认卡）透传；消息级命令确认卡无参时取 message.command
 function onConfirm(messageId?: string) {
     const id = messageId ?? props.message.command?.messageId
     if (id) emit('confirm', id)
@@ -417,6 +420,59 @@ function permContentLabel(tool: ToolCallInfo): string {
 /** 目标库名（execSql 权限卡展示用；缺省库时为空不展示） */
 function permDatabase(tool: ToolCallInfo): string {
     return tool.permission?.toolName === 'execSql' ? permArg(tool, 'database') : ''
+}
+
+/** 内容预览最大长度（8KB），超出截断并追加提示 */
+const PERM_CONTENT_PREVIEW_MAX = 8 * 1024
+/**
+ * gate 工具写入/变更内容预览（TOOL_PERMISSION_REQUEST.args 注入的工具原始参数）：
+ * 按工具名取关键字段（写文件 content / 替换 edits / 正则替换 pattern+replacement），
+ * 取不到返回 null 跳过；命令类字段（command/commandContent/sql）已由 permCommand 展示，不在此重复
+ */
+function permContentPreview(tool: ToolCallInfo): { label: string; text: string } | null {
+    const obj = permArgsObj(tool)
+    if (!obj) return null
+    const asText = (v: unknown): string => {
+        if (typeof v === 'string') return v
+        if (v === undefined || v === null) return ''
+        try {
+            return JSON.stringify(v, null, 2)
+        } catch {
+            return ''
+        }
+    }
+    let label = '内容'
+    let text = ''
+    switch (tool.permission?.toolName) {
+    case 'writeRemoteFile':
+    case 'createRemoteFile':
+    case 'setFileContent':
+    case 'createFile':
+        text = asText(obj.content)
+        break
+    case 'editRemoteFileByReplace':
+    case 'editFileByReplace':
+        label = '变更内容'
+        text = asText(obj.edits)
+        break
+    case 'regexReplaceRemoteFile':
+    case 'regexReplace': {
+        const pattern = asText(obj.pattern)
+        const replacement = asText(obj.replacement)
+        if (pattern || replacement) {
+            label = '替换规则'
+            text = `匹配：${pattern}\n替换为：${replacement}`
+        }
+        break
+    }
+    default:
+        return null
+    }
+    if (!text) return null
+    if (text.length > PERM_CONTENT_PREVIEW_MAX) {
+        text = `${text.slice(0, PERM_CONTENT_PREVIEW_MAX)}\n…（内容过长已截断）`
+    }
+    return { label, text }
 }
 
 /** 权限卡片状态文案：待确认 / 已拒绝 / 已确认（同批其他工具未决策，等待统一提交） */
@@ -715,8 +771,13 @@ async function onRejectTool(tool: ToolCallInfo) {
                 <span>{{ permArg(tool, 'riskImpact') }}</span>
               </div>
             </div>
-            <!-- 无命令字段的工具回退展示格式化参数 JSON -->
-            <div v-if="!permCommand(tool) && tool.permission.argsText" class="tool-section">
+            <!-- 写入/变更内容预览（gate 工具确认前审核：content/edits/pattern+replacement，超长截断 8KB） -->
+            <div v-if="permContentPreview(tool)" class="tool-section">
+              <div class="ops-mono-tag ops-text-faint tool-section-label">{{ permContentPreview(tool)!.label }}</div>
+              <pre class="ops-mono tool-pre tool-pre--args confirm-content-pre">{{ permContentPreview(tool)!.text }}</pre>
+            </div>
+            <!-- 无命令/内容字段的工具回退展示格式化参数 JSON -->
+            <div v-if="!permCommand(tool) && !permContentPreview(tool) && tool.permission.argsText" class="tool-section">
               <div class="ops-mono-tag ops-text-faint tool-section-label">参数</div>
               <pre class="ops-mono tool-pre tool-pre--args">{{ tool.permission.argsText }}</pre>
             </div>
@@ -806,17 +867,13 @@ async function onRejectTool(tool: ToolCallInfo) {
             </div>
           </div>
         </div>
-        <!-- runCommand / execCommand 专用执行卡片（合并确认卡：确认信息挂在工具条目上，待确认/风险说明/确认与取消按钮；风险标签/控制台输出/后台轮询与停止；待确认时固定显示在折叠区外） -->
+        <!-- runCommand / execCommand 专用执行卡片（风险标签/控制台输出/后台轮询与停止） -->
         <div
           v-else-if="tool.name === 'runCommand' || tool.name === 'execCommand'"
           class="process-item"
           :class="{ 'process-item--pinned': isPinnedScriptConfirm(tool) }"
         >
-          <RunCommandCard
-            :tool="tool"
-            @confirm="onConfirm"
-            @cancel="onCancel"
-          />
+          <RunCommandCard :tool="tool" />
         </div>
         <!-- execSql 专用执行卡片（合并 SQL 确认卡与结构化结果：SQL/风险/确认取消/结果集表格；待确认时固定显示在折叠区外） -->
         <div
@@ -834,7 +891,10 @@ async function onRejectTool(tool: ToolCallInfo) {
         <div
           v-else
           class="tool-card process-item"
-          :class="`tool-card--${tool.status}`"
+          :class="[
+            `tool-card--${tool.status}`,
+            { 'process-item--pinned': isPinnedScriptConfirm(tool) },
+          ]"
         >
           <button class="tool-head" type="button" @click="toggleTool(idx)">
             <component
@@ -844,6 +904,7 @@ async function onRejectTool(tool: ToolCallInfo) {
             />
             <Wrench :size="12" class="ops-tone-accent" />
             <span class="ops-mono tool-name">{{ tool.name }}</span>
+            <Badge v-if="tool.command?.risk" kind="risk" :value="tool.command.risk" />
             <span
               class="ops-dot"
               :class="[
@@ -934,6 +995,16 @@ async function onRejectTool(tool: ToolCallInfo) {
           />
           <template v-else>{{ message.content }}</template>
         </div>
+        <button
+          v-if="isUser && message.conversationId"
+          class="copy-btn bubble-copy-btn bubble-delete-btn"
+          type="button"
+          title="删除该问题及之后所有对话"
+          aria-label="删除该问题及之后所有对话"
+          @click="emit('delete', message.id)"
+        >
+          <Trash2 :size="11" />
+        </button>
         <button
           v-if="message.content"
           class="copy-btn bubble-copy-btn"
@@ -1058,6 +1129,11 @@ async function onRejectTool(tool: ToolCallInfo) {
   &--user .bubble-copy-btn {
     right: 8px;
     left: auto;
+  }
+
+  // 用户消息删除按钮：复制按钮左侧
+  &--user .bubble-delete-btn {
+    right: 40px;
   }
 
   // AI 回复：左下角
@@ -1403,6 +1479,13 @@ async function onRejectTool(tool: ToolCallInfo) {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* 确认块内的内容预览：限高滚动，避免超长内容撑爆卡片 */
+.confirm-content-pre {
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: 6px;
 }
 
 .tool-section {

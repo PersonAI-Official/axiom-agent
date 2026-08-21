@@ -28,7 +28,7 @@ use crab_chatagent::handler::{
     SearchClient, ShortChatRecordSaveDto, ShortChatRecordVo, SkillDetailVo,
     SkillHandler, SkillSaveDto, SkillVo, TodoHandler,
     TodoItemSaveDto, TodoItemVo, ToolLocalExecHandler, CodeSearchResult, GrepOptions, GrepResult,
-    SecretKeyInfo,
+    SecretKeyInfo, ReadRangeOutcome, WriteOutcome, EditOutcome,
 };
 use crab_chatagent::{
     AguiEvent, AguiEventHandler, ChatAgentOptionBuilder, HandlerContext, PersonAgentEngineBuilder,
@@ -359,9 +359,10 @@ impl ToolLocalExecHandler for NoOpToolLocalExecHandler {
     fn run_command(&self, _command: &str, _working_dir: Option<&str>) -> String { String::new() }
     fn stop_current_command(&self, _execution_id: &str) -> bool { false }
     fn get_current_console_output(&self, _execution_id: &str) -> String { String::new() }
-    fn read_file_range(&self, _path: &str, _start: usize, _end: usize) -> String { String::new() }
+    fn read_file_range(&self, _path: &str, _start: usize, _end: usize) -> Result<ReadRangeOutcome, String> { Err("unsupported".to_string()) }
     fn set_file_content(&self, _path: &str, _content: &str) -> Result<(), String> { Err("unsupported".to_string()) }
-    fn replace_file_content(&self, _path: &str, _old: &str, _new: &str) -> bool { false }
+    fn create_file(&self, _path: &str, _content: &str) -> Result<WriteOutcome, String> { Err("unsupported".to_string()) }
+    fn edit_file_by_replace(&self, _path: &str, _edits: Vec<crab_chatagent::util::edit_engine::FileEdit>, _expected_hash: &str) -> Result<EditOutcome, String> { Err("unsupported".to_string()) }
     fn grep(&self, _pattern: &str, _path: &str, _options: Option<GrepOptions>) -> Vec<GrepResult> { vec![] }
     fn glob(&self, _pattern: &str, _path: &str) -> Vec<String> { vec![] }
     fn search_code(&self, _query: &str, _path: &str) -> Vec<CodeSearchResult> { vec![] }

@@ -1004,7 +1004,6 @@ pub fn run() {
                         }
                     },
                 )));
-                state.ops_confirm_manager.cancel_all();
             }
 
             // 3.1.6b 数据库 SQL 确认管理器（13 设计 §10.5）：注入 app.emit 事件 sink
@@ -1253,8 +1252,6 @@ pub fn run() {
             commands::ops::ops_chat_history,
             commands::ops::ops_sub_agent_history,
             commands::ops::ops_chat_send,
-            commands::ops::ops_chat_confirm,
-            commands::ops::ops_chat_cancel,
             commands::ops::ops_chat_stop,
             commands::ops::ops_get_exec_output,
             // 服务器运维模式 (ops: 审计 / 备份 / 网关状态)

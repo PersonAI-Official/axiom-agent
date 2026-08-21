@@ -70,6 +70,8 @@ pub struct TauriHandlerContext {
     multimedia_handler: Option<Arc<TauriMultimediaClient>>,
     agent_site_handler: Option<Arc<TauriAgentSiteHandler>>,
     permission_map: HashMap<String, ToolPermissionType>,
+    /// ops 内部确认工具的 confirmLevel 门槛 Map（构建期已展开回退全局 opsScriptConfirmLevel）
+    confirm_levels: HashMap<String, String>,
     memory_org: Arc<NoOpMemoryOrganization>,
     shared_seq: AtomicI64,
 }
@@ -149,6 +151,10 @@ impl HandlerContext for TauriHandlerContext {
 
     fn tool_permission_map(&self) -> &HashMap<String, ToolPermissionType> {
         &self.permission_map
+    }
+
+    fn tool_confirm_levels(&self) -> Option<&HashMap<String, String>> {
+        Some(&self.confirm_levels)
     }
 
     fn search_client(&self) -> Option<&dyn SearchClient> {

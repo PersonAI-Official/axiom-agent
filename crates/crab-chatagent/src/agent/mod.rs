@@ -421,6 +421,7 @@ impl ChatAgent {
         let checker = select_permission_checker(
             &self.tool_permission_checker,
             self.handler_context.tool_permission_map().clone(),
+            self.handler_context.tool_confirm_levels().cloned().unwrap_or_default(),
         );
 
         // 5. 构建 ReAct 执行器
@@ -550,6 +551,7 @@ impl ChatAgent {
         let checker = select_permission_checker(
             &self.tool_permission_checker,
             self.handler_context.tool_permission_map().clone(),
+            self.handler_context.tool_confirm_levels().cloned().unwrap_or_default(),
         );
 
         // 5. 构建 ReAct 执行器
@@ -728,10 +730,14 @@ impl ChatAgent {
 fn select_permission_checker(
     override_checker: &Option<Arc<dyn ToolPermissionChecker>>,
     permission_map: HashMap<String, crab_reactmodel::ToolPermissionType>,
+    confirm_levels: HashMap<String, String>,
 ) -> Arc<dyn ToolPermissionChecker> {
-    override_checker
-        .clone()
-        .unwrap_or_else(|| Arc::new(HashMapPermissionChecker { map: permission_map }))
+    override_checker.clone().unwrap_or_else(|| {
+        Arc::new(HashMapPermissionChecker {
+            map: permission_map,
+            confirm_levels,
+        })
+    })
 }
 
 #[cfg(test)]
@@ -744,9 +750,12 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("graphAddNode".to_string(), ToolPermissionType::Ask);
         let override_checker: Arc<dyn ToolPermissionChecker> =
-            Arc::new(HashMapPermissionChecker { map: HashMap::new() });
+            Arc::new(HashMapPermissionChecker {
+                map: HashMap::new(),
+                confirm_levels: HashMap::new(),
+            });
 
-        let checker = select_permission_checker(&Some(override_checker), map);
+        let checker = select_permission_checker(&Some(override_checker), map, HashMap::new());
         assert_eq!(checker.get_permission("graphAddNode"), None);
     }
 
@@ -755,11 +764,84 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("graphAddNode".to_string(), ToolPermissionType::Ask);
 
-        let checker = select_permission_checker(&None, map);
+        let checker = select_permission_checker(&None, map, HashMap::new());
         // 用户权限 map 命中（graphAddNode 非豁免工具）
         assert_eq!(
             checker.get_permission("graphAddNode"),
             Some(ToolPermissionType::Ask)
+        );
+    }
+
+    fn gate_checker(confirm_level: &str) -> HashMapPermissionChecker {
+        let mut map = HashMap::new();
+        map.insert("writeRemoteFile".to_string(), ToolPermissionType::Ask);
+        let mut confirm_levels = HashMap::new();
+        confirm_levels.insert("writeRemoteFile".to_string(), confirm_level.to_string());
+        HashMapPermissionChecker { map, confirm_levels }
+    }
+
+    #[test]
+    fn decide_with_params_downgrades_ask_below_threshold() {
+        let checker = gate_checker("high");
+        for risk in ["safe", "low", "medium"] {
+            let params = serde_json::json!({"riskLevel": risk});
+            assert_eq!(
+                checker.decide_with_params("writeRemoteFile", &params),
+                Some(ToolPermissionType::Run),
+                "risk={risk} 低于 high 门槛应降级为 Run"
+            );
+        }
+        for risk in ["high", "critical"] {
+            let params = serde_json::json!({"riskLevel": risk});
+            assert_eq!(
+                checker.decide_with_params("writeRemoteFile", &params),
+                Some(ToolPermissionType::Ask),
+                "risk={risk} 达到 high 门槛应保持 Ask"
+            );
+        }
+    }
+
+    #[test]
+    fn decide_with_params_keeps_ask_when_risk_missing() {
+        let checker = gate_checker("low");
+        // 预评估失败/无 enrich：保守保持 Ask
+        assert_eq!(
+            checker.decide_with_params("writeRemoteFile", &serde_json::json!({})),
+            Some(ToolPermissionType::Ask)
+        );
+        assert_eq!(
+            checker.decide_with_params("writeRemoteFile", &serde_json::json!({"riskLevel": "unknown"})),
+            Some(ToolPermissionType::Ask)
+        );
+    }
+
+    #[test]
+    fn decide_with_params_auto_threshold_runs_directly() {
+        let checker = gate_checker("auto");
+        let params = serde_json::json!({"riskLevel": "critical"});
+        assert_eq!(
+            checker.decide_with_params("writeRemoteFile", &params),
+            Some(ToolPermissionType::Run)
+        );
+    }
+
+    #[test]
+    fn decide_with_params_ignores_tools_without_confirm_level() {
+        let checker = gate_checker("low");
+        // 非门槛工具保持原权限判定
+        assert_eq!(
+            checker.decide_with_params("graphAddNode", &serde_json::json!({"riskLevel": "safe"})),
+            None
+        );
+        // Run 权限的工具不进入门槛判定
+        let mut map = HashMap::new();
+        map.insert("writeRemoteFile".to_string(), ToolPermissionType::Run);
+        let mut confirm_levels = HashMap::new();
+        confirm_levels.insert("writeRemoteFile".to_string(), "high".to_string());
+        let checker = HashMapPermissionChecker { map, confirm_levels };
+        assert_eq!(
+            checker.decide_with_params("writeRemoteFile", &serde_json::json!({"riskLevel": "critical"})),
+            Some(ToolPermissionType::Run)
         );
     }
 

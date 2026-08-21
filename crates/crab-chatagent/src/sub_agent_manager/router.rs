@@ -309,6 +309,8 @@ impl SubAgentChatHandlerImpl {
             .sub_agent_ref(sub_agent_ref)
             .tool_permission_checker(Arc::new(crate::agent::HashMapPermissionChecker {
                 map: permission_map.clone(),
+                // 子智能体不承载 ops 内部确认工具的门槛降级，保守维持 Ask
+                confirm_levels: HashMap::new(),
             }));
 
         // 提示词分流：local/virtual 子智能体注入提示词身份走 SystemPromptHandler 全量组装

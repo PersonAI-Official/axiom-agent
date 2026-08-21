@@ -2,7 +2,7 @@
 //!
 //! 对应设计文档: `docs/服务器运维智能体设计文档/03-后端模块设计.md` §4.12b / `04-运维智能体设计.md` §5.2.6b
 //!
-//! 仿 [`OpsConfirmManager`]：确认状态存内存 `messageId -> DbPendingEntry`，
+//! 确认状态存内存 `messageId -> DbPendingEntry`，
 //! 注册后超时自动取消；应用重启/会话中断调 [`DbConfirmManager::cancel_all`]，
 //! 删除数据源时调 [`DbConfirmManager::cancel_for_datasource`] 取消该数据源在途待确认单。
 //!
@@ -17,8 +17,28 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
-use crate::config::ops_confirm::DEFAULT_CONFIRM_TIMEOUT;
-pub use crate::config::ops_confirm::{ConfirmOutcome, ConfirmResolution};
+/// 默认确认超时（5 分钟）
+pub const DEFAULT_CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// 确认/取消的决议（oneshot 通道载荷）
+#[derive(Debug, Clone)]
+pub struct ConfirmResolution {
+    pub confirmed: bool,
+    pub reason: Option<String>,
+}
+
+/// 等待确认的结果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmOutcome {
+    /// 用户确认执行
+    Confirmed,
+    /// 用户手动取消（携带可选原因）
+    Cancelled {
+        reason: Option<String>,
+    },
+    /// 超时自动取消（或会话中断取消）
+    Timeout,
+}
 
 // ─── AGUI 事件名（§10.5） ────────────────────────────────────
 

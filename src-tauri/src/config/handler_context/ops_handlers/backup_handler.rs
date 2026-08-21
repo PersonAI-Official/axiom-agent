@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crab_chatagent::handler::{
-    OpsBackupHandler, OpsRemoteBackupEntryVo,
+    OpsBackupHandler, OpsRemoteBackupEntryVo, OpsRiskAssessVo,
 };
 
 use super::block_on_async;
@@ -109,9 +109,11 @@ impl TauriOpsBackupHandler {
         Ok((po, remote_cmd, tool_command))
     }
 
-    /// 恢复操作的风险裁定（explanation 优先取 intent）
-    fn restore_verdict(&self, server_id: &str, remote_cmd: &str, intent: &str) -> OpsRiskVerdict {
-        let judged = self.deps.judge_risk(&[server_id.to_string()], remote_cmd, intent);
+    /// 恢复操作的风险裁定（explanation 优先取 intent）；
+    /// 判定串为语义化工具命令（与 enrich_start_args 预评估同串，命中判定缓存），
+    /// base64 写回命令仅用于执行
+    fn restore_verdict(&self, server_id: &str, tool_command: &str, intent: &str) -> OpsRiskVerdict {
+        let judged = self.deps.judge_risk(&[server_id.to_string()], tool_command, intent);
         OpsRiskVerdict {
             level: judged.level.clone(),
             explanation: if intent.is_empty() {
@@ -133,7 +135,7 @@ impl TauriOpsBackupHandler {
         intent: &str,
     ) -> Result<(), String> {
         let (po, remote_cmd, tool_command) = self.prepare_restore(file_uuid, version)?;
-        let verdict = self.restore_verdict(&po.id, &remote_cmd, intent);
+        let verdict = self.restore_verdict(&po.id, &tool_command, intent);
         exec_remote_and_audit(
             &self.deps,
             &po,
@@ -213,8 +215,28 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
         let (po, remote_cmd, tool_command) = self.prepare_restore(file_uuid, version)?;
         // 绑定校验：恢复目标服务器必须在当前 quest 绑定的白名单内
         self.deps.authorize_server_id(&po.id)?;
-        let verdict = self.restore_verdict(&po.id, &remote_cmd, intent);
-        // 风险判定 + 确认流（根据配置阈值决定是否需要确认）-> SSH 写回 + 审计
+        let verdict = self.restore_verdict(&po.id, &tool_command, intent);
+        // 确认门（非交互流程命中阈值即拒）-> SSH 写回 + 审计；
+        // 交互式 agent 的确认由引擎权限卡承担
         confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "restoreRemoteBackup")
+    }
+
+    fn assess_restore_risk(&self, file_uuid: &str, version: &str, intent: &str) -> OpsRiskAssessVo {
+        // 与执行路径同一判定串：能解析到备份条目时按路径判定（restoreRemoteBackup <path> (<version>)），
+        // 解析失败回退 uuid 语义串；判定失败本身不回退错误，judge_risk 内部已保守处理
+        let (server_id, tool_command) = match self.find_remote_entry(file_uuid) {
+            Ok((_, entry)) => {
+                let sid = entry.server_id.clone().unwrap_or_default();
+                (sid, format!("restoreRemoteBackup {} ({})", entry.original_file_path, version))
+            }
+            Err(_) => (String::new(), format!("restoreRemoteBackup {} {}", file_uuid, version)),
+        };
+        let server_ids = if server_id.is_empty() { Vec::new() } else { vec![server_id] };
+        let v = self.deps.judge_risk(&server_ids, &tool_command, intent);
+        OpsRiskAssessVo {
+            level: v.level,
+            explanation: v.explanation,
+            impact: v.impact,
+        }
     }
 }

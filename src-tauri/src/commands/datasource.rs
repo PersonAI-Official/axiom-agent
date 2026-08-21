@@ -979,7 +979,7 @@ pub async fn datasource_exec_sql(
     Ok(Res::ok(result))
 }
 
-/// 确认执行待确认 SQL（仿 ops_chat_confirm）
+/// 确认执行待确认 SQL（前端 SQL 控制台手动执行的确认流，DbConfirmManager）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn datasource_sql_confirm(
     state: State<'_, AppState>,

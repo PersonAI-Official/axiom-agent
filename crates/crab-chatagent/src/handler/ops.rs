@@ -15,6 +15,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::tool::{EditOutcome, WriteOutcome};
+use crate::util::edit_engine::FileEdit;
+
 // ─── server（服务器资产） ─────────────────────────────────────
 
 /// 服务器资产处理器
@@ -400,6 +403,26 @@ pub struct OpsExecOutputVo {
 
 // ─── file（远程文件） ─────────────────────────────────────────
 
+/// 远程文件读取结果
+///
+/// hash 一律由本地 Rust 计算（FNV-1a 64-bit 采样 hash，见 `util::file_hash`），
+/// 远端只负责提供字节，不执行任何 hash 命令。
+/// hash 是防呆机制（防止基于过期/截断内容编辑），不是安全机制。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteReadOutcome {
+    /// 文件内容（超过 64KB 时截断为前 64KB 并标注 ...[truncated]）
+    pub content: String,
+    /// 文件总字节数（远端 stat 实测）
+    pub size_bytes: u64,
+    /// 总行数（远端 wc -l；≤64KB 为本地计数；获取失败为 None）
+    pub total_lines: Option<usize>,
+    /// 内容 hash（16 位 hex；≤64KB 为全量 hash，>64KB 为头/中/尾 24KB 采样 hash，仅供信息展示）
+    pub hash: String,
+    /// 内容是否因超过 64KB 被截断
+    pub truncated: bool,
+}
+
 /// 远程文件处理器
 ///
 /// 写/删操作在 src-tauri 侧先自动备份原文件（4.6，备份失败中止操作），
@@ -407,7 +430,11 @@ pub struct OpsExecOutputVo {
 /// `path`、`grep` 等字符串参数由实现方做注入校验（禁 `;`、`|`、反引号、`$()`、`>`）。
 pub trait OpsFileHandler: Send + Sync {
     /// 读取远程文本文件内容（单次最大返回 64KB，超出截断并标注 ...[truncated]）
-    fn read_remote_file(&self, server_id: &str, path: &str) -> Result<String, String>;
+    ///
+    /// 返回内容、总字节数、总行数与 hash；hash 由实现方在本地计算
+    /// （≤64KB 全量，>64KB 头/中/尾采样），可作为 `editRemoteFileByReplace`
+    /// 的 `expectedHash`（仅 ≤64KB 可编辑文件）。
+    fn read_remote_file(&self, server_id: &str, path: &str) -> Result<RemoteReadOutcome, String>;
 
     /// 读取远程日志文件末尾 N 行（tail 语义），支持远程侧关键字过滤
     ///
@@ -473,6 +500,51 @@ pub trait OpsFileHandler: Send + Sync {
         intent: &str,
     ) -> Result<(), String>;
 
+    /// 创建远程新文件并写入完整内容（仅创建，已存在报错，无 overwrite）
+    ///
+    /// 内容不得超过 64KB（`util::file_hash::MAX_WRITE_BYTES`），超限直接拒绝。
+    /// 写入前自动备份（新增快照）并经人工确认流执行，写审计。
+    ///
+    /// # 参数
+    /// - `intent` - 变更意图说明，写入审计与确认卡片
+    ///
+    /// # 返回
+    /// 写入结果（路径 + 行数 + 字节数 + hash），hash 可直接作为后续编辑的 `expectedHash`
+    fn create_remote_file(
+        &self,
+        server_id: &str,
+        path: &str,
+        content: &str,
+        intent: &str,
+    ) -> Result<WriteOutcome, String>;
+
+    /// 按精确匹配编辑远程已存在文件（`editRemoteFileByReplace`）
+    ///
+    /// 实现方职责：拉取全文 → 文件 >64KB 拒绝（超出可编辑上限）→ **先校验
+    /// `expected_hash`**（不匹配返回当前 hash，提示重新 `readRemoteFile`，不进入
+    /// 确认与写回流程）→ 调 `util::edit_engine::apply_edits` 逐条验证合成新全文
+    /// （合成结果 >64KB 由引擎拒绝）→ **写回前重新拉取全文二次校验 hash**，
+    /// 不符则中止 → 一次 `commit_remote_write` 写回（天然原子，含备份/确认/审计）。
+    ///
+    /// hash 是防呆机制：防止基于过期/截断内容编辑，不承诺抗恶意碰撞，
+    /// 也不解决并发竞态（校验到写盘之间不原子，靠二次校验收口）。
+    ///
+    /// # 参数
+    /// - `edits` - 编辑列表，顺序执行、任一失败全部不落盘（原子）
+    /// - `expected_hash` - 必填，取自最近一次 readRemoteFile/createRemoteFile/editRemoteFileByReplace 返回的 hash
+    /// - `intent` - 变更意图说明，写入审计与确认卡片
+    ///
+    /// # 返回
+    /// 编辑结果（编辑条数/替换处数/行数变化/新 hash），新 hash 可供链式编辑直接复用
+    fn edit_remote_file_by_replace(
+        &self,
+        server_id: &str,
+        path: &str,
+        edits: Vec<FileEdit>,
+        expected_hash: &str,
+        intent: &str,
+    ) -> Result<EditOutcome, String>;
+
     /// 删除远程服务器上的单个文件（目录删除走 execCommand）
     ///
     /// 删除前自动备份原文件到本地备份区，备份失败中止删除。
@@ -499,6 +571,22 @@ pub trait OpsFileHandler: Send + Sync {
         replacement: &str,
         intent: &str,
     ) -> Result<usize, String>;
+
+    /// 预评估远程文件变更风险（供 TOOL_CALL_START 参数补充与引擎权限门槛判定）
+    ///
+    /// 与写/删/替换执行路径内部判定保持一致（同一实现），
+    /// 实现方负责 low 档模型判定与模型不可用时的保守回退。
+    ///
+    /// # 参数
+    /// - `server_id` - 目标服务器 ID
+    /// - `tool_command` - 语义化工具命令（如 `writeRemoteFile /path`），与执行路径判定串一致以命中判定缓存
+    /// - `intent` - 变更意图说明
+    fn assess_mutation_risk(
+        &self,
+        server_id: &str,
+        tool_command: &str,
+        intent: &str,
+    ) -> OpsRiskAssessVo;
 }
 
 /// 远程目录条目 VO
@@ -551,6 +639,17 @@ pub trait OpsBackupHandler: Send + Sync {
         version: &str,
         intent: &str,
     ) -> Result<(), String>;
+
+    /// 预评估备份恢复风险（供 TOOL_CALL_START 参数补充与引擎权限门槛判定）
+    ///
+    /// 与恢复执行路径内部判定保持一致（同一实现、同一判定串，共享判定缓存），
+    /// 实现方负责 low 档模型判定与模型不可用时的保守回退。
+    ///
+    /// # 参数
+    /// - `file_uuid` - 备份条目 ID
+    /// - `version` - 要恢复的版本（old / new）
+    /// - `intent` - 恢复意图说明
+    fn assess_restore_risk(&self, file_uuid: &str, version: &str, intent: &str) -> OpsRiskAssessVo;
 }
 
 /// 远程备份条目 VO

@@ -389,6 +389,17 @@ pub async fn build_chat_agent_only(
             permissions_map.insert(name.to_string(), ToolPermissionType::Run);
         }
     }
+    // 定时巡检会话（operator='agent-cron'）无人值守：ops 内部确认工具强制直接执行，
+    // 避免引擎把工具挂起在无人查看的权限卡上；危险等级限制由 ops 执行层
+    // should_reject_in_auto_flow 承担（命中阈值直接拒绝）
+    if data.ops_handlers.current_operator() == "agent-cron" {
+        for name in crate::config::handler_context::ops_handlers::AGENT_GATE_TOOLS {
+            permissions_map.insert(name.to_string(), ToolPermissionType::Run);
+        }
+    }
+    // ops 内部确认工具的 confirmLevel 门槛（构建期已展开回退全局配置），
+    // 供引擎权限层对「每次询问」的门槛工具按预评估风险动态决定挂起/执行
+    let confirm_levels = read_tool_confirm_levels(&data.system_config_mapper).await;
     let tool_permissions = raw_tool_permissions(&permissions_map);
 
     // 3. 构建 HandlerContext
@@ -428,6 +439,7 @@ pub async fn build_chat_agent_only(
     .workspace(&workspace)
     .conversation_id(&conversation_id)
     .permission_map(permissions_map.clone())
+    .confirm_levels(confirm_levels)
     .sub_agent_store(data.sub_agent_store.clone())
     .schedule_engine(data.schedule_engine.clone())
     .mcp_handler(data.mcp_runtime.clone(), data.mcp_server_mapper.clone())
@@ -848,16 +860,23 @@ pub fn raw_tool_permissions(map: &HashMap<String, ToolPermissionType>) -> HashMa
 }
 
 /// 读取工具权限配置（system_config.toolPermissions）
+///
+/// ops 内部确认工具（AGENT_GATE_TOOLS）不再强制 Run：交互式 agent 下由引擎权限层
+/// 按「预评估风险 ≥ 该工具 confirmLevel 门槛」动态决定挂起确认或直接执行
+/// （见 HashMapPermissionChecker::decide_with_params）；execSql 例外，仍强制 Run，
+/// 其确认由 db 确认流（db_needs_confirm / DbConfirmManager）独立承担。
 pub async fn read_tool_permissions(
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
 ) -> HashMap<String, ToolPermissionType> {
     let permissions_str = get_config_value(system_config_mapper, "toolPermissions")
         .await
         .unwrap_or_else(|| "{}".into());
-    let mut map: HashMap<String, ToolPermissionType> =
-        serde_json::from_str::<serde_json::Value>(&permissions_str)
-            .unwrap_or_default()
-            .as_object()
+    // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 删除）
+    let parsed = crate::config::handler_context::ops_handlers::migrate_tool_permissions_value(
+        serde_json::from_str::<serde_json::Value>(&permissions_str).unwrap_or_default(),
+    );
+    let mut map: HashMap<String, ToolPermissionType> = parsed
+        .as_object()
             .unwrap_or(&serde_json::Map::new())
             .iter()
             .filter_map(|(k, v)| {
@@ -877,38 +896,47 @@ pub async fn read_tool_permissions(
                 Some((k.clone(), perm))
             })
             .collect();
-    // 内部自带确认流的工具（脚本执行 / 远程文件变更 / 备份恢复 / 本地文件变更）：
-    // 引擎层不做「每次询问」（避免双重确认），确认统一由 ops 确认流承担：
-    // - 脚本执行工具（execCommand / runCommand）：「每次询问」按该工具的确认等级门槛判定
-    //   （风险 ≥ 确认等级才确认，以下自动执行；「直接执行」= 自动执行），见 OpsSharedDeps::needs_confirm；
-    // - 其他内部工具：用户配置的「每次询问」由 ops 确认流以「或」关系吸收（见 tool_ask_confirmed）。
-    for name in INTERNAL_CONFIRM_TOOLS {
-        map.insert(name.to_string(), ToolPermissionType::Run);
-    }
+    // execSql：引擎层不做「每次询问」，确认由 db 确认流独立承担（db_needs_confirm）
+    map.insert("execSql".to_string(), ToolPermissionType::Run);
     map
 }
 
-/// 内部自带确认流的工具名列表：确认由 ops 阈值流统一承担，引擎层不做「每次询问」。
+/// 读取 ops 内部确认工具的 confirmLevel 门槛 Map（key=工具名，value=最终门槛级别）。
 ///
-/// 覆盖：远程脚本执行（execCommand）、本地脚本执行（runCommand）、SQL 执行（execSql）、
-/// 远程文件写/删（writeRemoteFile / deleteRemoteFile）、远程备份恢复（restoreRemoteBackup）
-/// 及本地文件变更（setFileContent 等，copyFile 无确认门不在列）。这些工具执行时都会经 ops 确认门
-/// （exec_command / db_confirm / confirmed_remote_mutation / confirmed_local_mutation）
-/// 按「风险阈值 或 ask」判定是否需要人工确认。
-pub const INTERNAL_CONFIRM_TOOLS: &[&str] = &[
-    "execCommand",
-    "execSql",
-    "runCommand",
-    "writeRemoteFile",
-    "deleteRemoteFile",
-    "restoreRemoteBackup",
-    "setFileContent",
-    "replaceFileContent",
-    "regexReplace",
-    "deleteFile",
-    "deleteDirectory",
-    "moveFile",
-];
+/// 复合格式 `{"permission": "ask", "confirmLevel": "high"}` 的 confirmLevel 在此展开回退：
+/// 未配置 / `auto`（工具级不可选，等价未配置）/ 非法值 → 全局 opsScriptConfirmLevel（默认 low），
+/// 与 OpsSharedDeps::read_tool_confirm_level 的回退语义一致。
+/// 权限检查器拿到的总是最终值；全局配置为 `auto` 时 value 即 "auto"（checker 按不确认处理）。
+pub async fn read_tool_confirm_levels(
+    system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+) -> HashMap<String, String> {
+    const VALID_LEVELS: &[&str] = &["safe", "low", "medium", "high", "critical"];
+    let permissions_str = get_config_value(system_config_mapper, "toolPermissions")
+        .await
+        .unwrap_or_else(|| "{}".into());
+    // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 删除）
+    let parsed = crate::config::handler_context::ops_handlers::migrate_tool_permissions_value(
+        serde_json::from_str::<serde_json::Value>(&permissions_str).unwrap_or_default(),
+    );
+    let global = get_config_value(system_config_mapper, "opsScriptConfirmLevel")
+        .await
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "low".to_string());
+    let mut map = HashMap::new();
+    for name in crate::config::handler_context::ops_handlers::AGENT_GATE_TOOLS {
+        let level = parsed
+            .get(name)
+            .and_then(|v| v.as_object().cloned())
+            .and_then(|obj| {
+                obj.get("confirmLevel")
+                    .and_then(|v| v.as_str().map(str::to_string))
+            })
+            .filter(|l| VALID_LEVELS.contains(&l.as_str()))
+            .unwrap_or_else(|| global.clone());
+        map.insert(name.to_string(), level);
+    }
+    map
+}
 
 /// 从 SystemConfigMapper 读取配置值（无缓存版本，用于 spawn 内部）
 pub async fn get_config_value(

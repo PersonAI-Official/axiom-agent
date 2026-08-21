@@ -28,6 +28,24 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// 执行结果输出
     fn run_command(&self, command: &str, working_dir: Option<&str>) -> String;
 
+    /// 预评估本地变更风险（供 TOOL_CALL_START 参数补充与引擎权限门槛判定）
+    ///
+    /// # 参数
+    /// - `tool_command` - 语义化工具命令（如 `setFileContent /path`），与执行路径判定串一致以命中判定缓存
+    /// - `intent` - 变更意图说明
+    ///
+    /// # 返回
+    /// None 表示无风险判定能力（未接入 ops 判定依赖），调用方保守按需确认处理。
+    /// 默认实现返回 None。
+    fn assess_local_risk(
+        &self,
+        tool_command: &str,
+        intent: &str,
+    ) -> Option<crate::handler::ops::OpsRiskAssessVo> {
+        let _ = (tool_command, intent);
+        None
+    }
+
     /// 本地执行终端命令（支持流式输出）
     ///
     /// 执行期间每读到一段输出即通过 `on_output` 回调上报
@@ -102,18 +120,23 @@ pub trait ToolLocalExecHandler: Send + Sync {
     ///
     /// 对应 Java: `getFileContent`
     ///
+    /// 实现方返回带行号前缀的内容片段、文件总行数、字节数与内容 hash
+    /// （hash 采样规则见 `util::file_hash`，编辑类工具的 `expectedHash` 即取自此处）。
+    ///
     /// # 参数
     /// - `path` - 文件路径
     /// - `start` - 起始行号
     /// - `end` - 结束行号
     ///
     /// # 返回
-    /// 文件内容片段
-    fn read_file_range(&self, path: &str, start: usize, end: usize) -> String;
+    /// 文件内容片段与元信息；读取失败返回错误说明
+    fn read_file_range(&self, path: &str, start: usize, end: usize) -> Result<ReadRangeOutcome, String>;
 
-    /// 设置文件内容
+    /// 设置文件内容（仅整文件覆盖）
     ///
     /// 对应 Java: `setFileContent`
+    ///
+    /// 内容不得超过 `util::file_hash::MAX_WRITE_BYTES`（64KB），超限拒绝。
     ///
     /// # 参数
     /// - `path` - 文件路径
@@ -123,69 +146,43 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// 写入结果，失败时返回错误原因（如目标路径不在工作空间内）
     fn set_file_content(&self, path: &str, content: &str) -> Result<(), String>;
 
-    /// 按行范围写入文件内容
+    /// 创建新文件（仅创建，已存在报错，无 overwrite）
     ///
-    /// 替换文件中 `start_line` 到 `end_line`（1-based，闭区间）的行为新内容，
-    /// 其余行保持不变。文件不存在时应回退到全量写入。
-    /// `start_line` 超出文件总行数 + 1 时返回错误并提示总行数，
-    /// 避免行号算错时内容被静默追加到文件尾部。
-    ///
-    /// 默认实现：读取全文 → 拼接前段 + 新内容 + 后段 → 调用 `set_file_content`。
-    /// 实现方可覆盖此方法以提供额外逻辑。
+    /// 一次性写入完整内容（≤ `util::file_hash::MAX_WRITE_BYTES`，超限拒绝），
+    /// 自动创建父目录；成功后返回行数/字节数/hash（hash 可直接作为后续
+    /// `edit_file_by_replace` 的 `expected_hash`）。
     ///
     /// # 参数
     /// - `path` - 文件路径
-    /// - `start_line` - 起始行号（1-based）
-    /// - `end_line` - 结束行号（1-based，闭区间）
-    /// - `content` - 替换内容
+    /// - `content` - 完整文件内容
     ///
     /// # 返回
-    /// 写入结果，行号越界或读写失败时返回错误说明
-    fn write_file_range(&self, path: &str, start_line: usize, end_line: usize, content: &str) -> Result<(), String> {
-        let full = match self.read_file_range(path, 1, usize::MAX) {
-            ref s if s.starts_with("读取文件失败") => {
-                return self.set_file_content(path, content);
-            }
-            s => s,
-        };
-        let lines: Vec<&str> = full.lines().collect();
-        let total = lines.len();
-        // 允许 start_line == total + 1（等价于文件末尾追加），超出则报错
-        if start_line > total + 1 {
-            return Err(format!(
-                "起始行 {} 超出文件范围（共 {} 行），未执行写入；追加到文件末尾请使用 startLine={}",
-                start_line,
-                total,
-                total + 1
-            ));
-        }
-        let s = start_line.saturating_sub(1).min(total);
-        let e = end_line.min(total).max(s);
-        let mut result = String::new();
-        if s > 0 {
-            result.push_str(&lines[..s].join("\n"));
-            result.push('\n');
-        }
-        result.push_str(content);
-        if e < total {
-            result.push('\n');
-            result.push_str(&lines[e..].join("\n"));
-        }
-        self.set_file_content(path, &result)
-    }
+    /// 写入结果（路径 + 行数 + 字节数 + hash），失败时返回错误原因
+    fn create_file(&self, path: &str, content: &str) -> Result<WriteOutcome, String>;
 
-    /// 替换文件内容
+    /// 按精确匹配编辑文件（`editFileByReplace`）
     ///
-    /// 对应 Java: `replaceFileContent`
+    /// 实现方职责：读全文 → **先校验 `expected_hash`**（不匹配返回当前 hash，
+    /// 提示重新读取）→ 调 `util::edit_engine::apply_edits` 逐条验证合成新全文
+    /// （任一失败全部不落盘）→ 写盘 → 在合成的新全文缓冲上算新 hash 返回
+    /// （可供链式编辑直接复用为下一次的 `expected_hash`）。
+    ///
+    /// 仅改已存在文件；文件或合成新全文超过 `util::file_hash::MAX_WRITE_BYTES`
+    /// 时拒绝并说明。
     ///
     /// # 参数
     /// - `path` - 文件路径
-    /// - `old_text` - 待替换的文本
-    /// - `new_text` - 替换后的文本
+    /// - `edits` - 编辑列表（顺序执行，原子落盘）
+    /// - `expected_hash` - 读取时拿到的 hash（必填，防过期内容编辑）
     ///
     /// # 返回
-    /// 是否替换成功
-    fn replace_file_content(&self, path: &str, old_text: &str, new_text: &str) -> bool;
+    /// 编辑处数、行数变化与新 hash；失败时返回错误说明
+    fn edit_file_by_replace(
+        &self,
+        path: &str,
+        edits: Vec<crate::util::edit_engine::FileEdit>,
+        expected_hash: &str,
+    ) -> Result<EditOutcome, String>;
 
     /// 正则替换文件内容
     ///
@@ -375,6 +372,55 @@ pub struct ScriptExecRecordMeta {
     pub risk_level: String,
     /// 执行权限（ALLOW/ASK）
     pub exec_permission: String,
+}
+
+/// 文件片段读取结果
+///
+/// 供 `readFileRange` 工具输出头部展示总行数、字节数与内容 hash。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadRangeOutcome {
+    /// 请求范围内的内容（含行号前缀）
+    pub content: String,
+    /// 文件总行数
+    pub total_lines: usize,
+    /// 文件字节数
+    pub size_bytes: u64,
+    /// 内容 hash（采样规则见 `util::file_hash`）
+    pub hash: String,
+    /// 是否因超出文件末尾被截断（实际返回行少于请求范围）
+    pub truncated: bool,
+}
+
+/// 文件创建/写入结果
+///
+/// 供 `createFile` 工具返回路径、行数、字节数与 hash。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WriteOutcome {
+    /// 文件路径
+    pub path: String,
+    /// 写入内容的行数
+    pub line_count: usize,
+    /// 写入内容的字节数
+    pub size_bytes: usize,
+    /// 写入内容的 hash（可直接作为后续编辑的 `expectedHash`）
+    pub hash: String,
+}
+
+/// 精确匹配编辑结果
+///
+/// 供 `editFileByReplace` 工具返回编辑处数、行数变化与新 hash。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditOutcome {
+    /// 成功应用的编辑条数
+    pub applied_edits: usize,
+    /// 实际替换总处数
+    pub replaced: usize,
+    /// 编辑前行数
+    pub old_line_count: usize,
+    /// 编辑后行数
+    pub new_line_count: usize,
+    /// 新内容 hash（链式编辑可直接复用为下一次的 `expectedHash`）
+    pub new_hash: String,
 }
 
 /// 文件元信息

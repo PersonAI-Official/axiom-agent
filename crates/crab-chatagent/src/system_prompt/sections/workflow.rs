@@ -91,7 +91,8 @@ impl SystemPromptHandler {
 - 信息查询优先 `searchWeb`/`fetchWebPage`。
 - 改代码/操作文件前先确认现状，不凭空猜测。
 - 读大文件先用 `getContentTree` 定位结构，再用 `readFileRange` 按行读取，不整文件通读。
-- 写大文件单次 `setFileContent` 内容不超过 1000 行；超长内容必须拆分——拆为多个模块文件，或先写首段再用 `replaceFileContent` 在文件末尾逐段追加，禁止一次性整文件写入。
+- 新建文件用 `createFile` 一次性写入完整内容（不超过 64KB）；内容超长时先写占位符骨架（`<<<<SECTION_N>>>>`，N 从 1 起全局唯一），再用 `editFileByReplace` 按编号串行填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，全部填充后用 `grep` 搜 `<<<<` 确认无残留；成品文件不得超过 64KB。
+- 编辑已存在文件必须先 `readFileRange` 拿到内容 hash，再用 `editFileByReplace` 携带 expectedHash 精确匹配编辑；hash 不匹配被拒时重新读取再编辑，不用 `runCommand` 绕行文件修改。
 - 最小改动：只改目标所必需，不顺手重构无关代码。
 
 ### 做完才算数

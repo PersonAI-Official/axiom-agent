@@ -24,8 +24,8 @@ pub use file_query::{
     ReadFileRangeTool, ReadPictureTool, RecognizeImageTool, SearchCodeTool,
 };
 pub use file_write::{
-    CopyFileTool, DeleteDirectoryTool, DeleteFileTool, MoveFileTool, RegexReplaceTool,
-    ReplaceFileContentTool, SetFileContentTool,
+    CopyFileTool, CreateFileTool, DeleteDirectoryTool, DeleteFileTool, EditFileByReplaceTool,
+    MoveFileTool, RegexReplaceTool, SetFileContentTool,
 };
 pub use key::GetSecretKeyListTool;
 
@@ -55,13 +55,14 @@ pub fn build_local_file_read_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn Functi
 
 /// 构建本地文件写入/删除工具列表
 ///
-/// 包含文件写入、文件替换、文件删除、目录删除工具。
+/// 包含文件创建、整文件覆盖、精确匹配编辑、正则替换、删除、移动、复制工具。
 pub fn build_local_file_write_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
     let h = ctx.local_tool_exec_handler.clone();
     let workspace = ctx.workspace.clone();
     vec![
+        Arc::new(CreateFileTool::new(h.clone())),
         Arc::new(SetFileContentTool::new(h.clone())),
-        Arc::new(ReplaceFileContentTool::new(h.clone())),
+        Arc::new(EditFileByReplaceTool::new(h.clone())),
         Arc::new(RegexReplaceTool::new(h.clone())),
         Arc::new(DeleteFileTool::new(h.clone(), workspace.clone())),
         Arc::new(DeleteDirectoryTool::new(h.clone(), workspace.clone())),

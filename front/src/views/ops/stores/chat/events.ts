@@ -2,8 +2,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo } from '../../types'
 import type { OpsChatSession } from '@/api/moudels/ops'
 import type { OpsDbCommandPendingPayload, OpsDbCommandResolvedPayload, OpsDbCommandFinishedPayload } from '@/api/moudels/datasource'
-import type { OpsCommandPendingPayload, OpsCommandConfirmedPayload, OpsCommandCancelledPayload, OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
-import { mapExecStatus, formatToolArgs, parseAskUserResult, parseExecutorId, detectDetachedRunning, parseSessionTime, uid } from './types'
+import type { OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
+import { mapExecStatus, formatToolArgs, parseAskUserResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, parseSessionTime, uid } from './types'
 import type { SubAgentDeps } from './sub_agent'
 import { handleSubAgentEvent } from './sub_agent'
 
@@ -52,50 +52,7 @@ export interface EventHandlerDeps {
     setListenersStarted: (v: boolean) => void
 }
 
-// ---- ops_command_*：命令审查卡状态机 ----
-
-/** 从工具调用参数中提取命令文本（runCommand 用 commandContent；execCommand 用 command） */
-export function toolCommandText(tool: ToolCallInfo): string {
-    const a = tool.args
-    if (!a) return ''
-    let obj: unknown = a
-    if (typeof a === 'string') {
-        try {
-            obj = JSON.parse(a)
-        } catch {
-            return ''
-        }
-    }
-    if (!obj || typeof obj !== 'object') return ''
-    const record = obj as Record<string, unknown>
-    const cmd = record.commandContent ?? record.command
-    return typeof cmd === 'string' ? cmd.trim() : ''
-}
-
-/**
- * 在消息列表中查找承载 execCommand/runCommand 工具卡片且命令文本匹配的工具条目：
- * 供 ops_command_pending 将确认卡合并到具体工具条目（支持同批多个并行确认互不干扰；
- * runCommand 的 pending.command 带 "runCommand " 前缀，需归一化比对）。找不到时
- * （文件变更等无脚本工具卡片的确认流）返回 undefined，由调用方沿用消息级旧逻辑。
- */
-export function findScriptCommandHost(
-    messages: ChatMessage[],
-    command: string
-): { msg: ChatMessage; tool: ToolCallInfo } | undefined {
-    const pendingCmd = (command ?? '').trim()
-    if (!pendingCmd) return undefined
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const m = messages[i]
-        const tool = m.toolCalls?.find((t) => {
-            if (t.name !== 'runCommand' && t.name !== 'execCommand') return false
-            const tcmd = toolCommandText(t)
-            if (!tcmd) return false
-            return pendingCmd === tcmd || pendingCmd === `runCommand ${tcmd}`
-        })
-        if (tool) return { msg: m, tool }
-    }
-    return undefined
-}
+// ---- ops_command_finished：execCommand 终态结果（按 executorId 路由） ----
 
 /** 从工具调用参数中提取 SQL 文本（execSql 用 sql；args 可能是对象或 JSON 字符串） */
 export function toolSqlText(tool: ToolCallInfo): string {
@@ -140,98 +97,6 @@ export function findExecSqlHost(
 function toolByRef(msg: ChatMessage | undefined, ref: MsgRef | undefined): ToolCallInfo | undefined {
     if (!msg || !ref?.toolCallId) return undefined
     return msg.toolCalls?.find((t) => t.id === ref.toolCallId)
-}
-
-export function onCommandPending(p: OpsCommandPendingPayload, deps: EventHandlerDeps) {
-    const session = deps.findSession(deps.activeSessionId) ?? deps.current
-    if (!session || !p.messageId) return
-    // execCommand/runCommand：确认卡合并到具体工具条目（与执行卡片合并展示），
-    // 同批多个脚本工具并行确认时各自独立，互不影响
-    const found = findScriptCommandHost(session.messages, p.command)
-    if (found) {
-        found.tool.command = {
-            text: p.command,
-            risk: p.risk,
-            intent: p.intent,
-            explanation: p.explanation,
-            impact: p.impact,
-            serverNames: p.serverNames,
-            messageId: p.messageId,
-            executorId: p.executorId,
-        }
-        found.tool.confirmPending = true
-        const ref: MsgRef = {
-            sessionId: session.id,
-            messageId: found.msg.id,
-            toolCallId: found.tool.id,
-        }
-        deps.byConfirmId.set(p.messageId, ref)
-        if (p.executorId) {
-            deps.byExecutorId.set(p.executorId, ref)
-        }
-        session.updatedAt = Date.now()
-        return
-    }
-    // 非脚本工具（文件变更等）：消息级确认卡（原逻辑）
-    let msg = session.messages.find((m) => m.id === p.messageId)
-    if (!msg) {
-        msg = {
-            id: p.messageId,
-            role: 'agent',
-            content: `已识别意图：${p.intent}，请确认是否执行。`,
-            pending: true,
-            confirmed: false,
-            ts: Date.now(),
-        }
-        session.messages.push(msg)
-    }
-    msg.command = {
-        text: p.command,
-        risk: p.risk,
-        intent: p.intent,
-        explanation: p.explanation,
-        impact: p.impact,
-        serverNames: p.serverNames,
-        messageId: p.messageId,
-        executorId: p.executorId,
-    }
-    msg.pending = true
-    deps.byConfirmId.set(p.messageId, { sessionId: session.id, messageId: msg.id })
-    if (p.executorId) {
-        deps.byExecutorId.set(p.executorId, { sessionId: session.id, messageId: msg.id })
-    }
-    session.updatedAt = Date.now()
-}
-
-export function onCommandConfirmed(p: OpsCommandConfirmedPayload, deps: EventHandlerDeps) {
-    const ref_ = deps.byConfirmId.get(p.messageId)
-    const msg = ref_ ? deps.findMessage(ref_) : undefined
-    const tool = toolByRef(msg, ref_)
-    if (tool) {
-        tool.confirmPending = false
-        return
-    }
-    if (msg) msg.confirmed = true
-}
-
-export function onCommandCancelled(p: OpsCommandCancelledPayload, deps: EventHandlerDeps) {
-    const ref_ = deps.byConfirmId.get(p.messageId)
-    const msg = ref_ ? deps.findMessage(ref_) : undefined
-    const tool = toolByRef(msg, ref_)
-    if (tool) {
-        tool.confirmPending = false
-        tool.confirmResult = {
-            output: p.reason || '已取消，命令未执行',
-            status: 'cancelled',
-        }
-        return
-    }
-    if (!msg) return
-    msg.pending = false
-    msg.result = {
-        output: p.reason || '已取消，命令未执行',
-        status: 'cancelled',
-    }
 }
 
 export async function onCommandFinished(p: OpsCommandFinishedPayload, deps: EventHandlerDeps) {
@@ -555,6 +420,18 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     switch (type) {
     case 'RUN_STARTED': {
         deps.runStartedAt.set(session.id, Date.now())
+        // 把本次运行的 conversationId 回填到最后一条用户消息上（send() 发送时
+        // conversationId 尚未生成），供"删除该条及之后所有对话"定位边界
+        const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
+        if (convId) {
+            for (let i = session.messages.length - 1; i >= 0; i--) {
+                const m = session.messages[i]
+                if (m.role === 'user') {
+                    if (!m.conversationId) m.conversationId = convId
+                    break
+                }
+            }
+        }
         break
     }
     case 'TEXT_MESSAGE_START': {
@@ -755,6 +632,21 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                     tool.status = 'detached_running'
                 }
             }
+            // execCommand：END result 是受理 VO JSON（{executorId,status,message,output}），
+            // 解析执行 ID 并注册 byExecutorId 路由（ops_command_finished 按 executorId 路由；
+            // ops 确认流删除前由 ops_command_pending 注册，现改在 END 时注册）
+            if (tool.name === 'execCommand') {
+                const executorId = parseExecVoExecutorId(tool.result)
+                if (executorId) {
+                    tool.executorId = executorId
+                    // tool 由 msg.toolCalls 命中，msg 必存在
+                    deps.byExecutorId.set(executorId, {
+                        sessionId: session.id,
+                        messageId: msg!.id,
+                        toolCallId,
+                    })
+                }
+            }
         }
         break
     }
@@ -921,15 +813,6 @@ export async function ensureListeners(deps: EventHandlerDeps) {
         await listen<{ questId?: unknown; title?: unknown; questType?: unknown; serverIds?: unknown; createTime?: unknown }>(
             'ops_quest_created',
             (e) => onQuestCreated(e.payload, deps)
-        ),
-        await listen<OpsCommandPendingPayload>('ops_command_pending', (e) =>
-            onCommandPending(e.payload, deps)
-        ),
-        await listen<OpsCommandConfirmedPayload>('ops_command_confirmed', (e) =>
-            onCommandConfirmed(e.payload, deps)
-        ),
-        await listen<OpsCommandCancelledPayload>('ops_command_cancelled', (e) =>
-            onCommandCancelled(e.payload, deps)
         ),
         await listen<OpsCommandFinishedPayload>('ops_command_finished', (e) => {
             void onCommandFinished(e.payload, deps)

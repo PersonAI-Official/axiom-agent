@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crab_chatagent::handler::{
     OpsMetricSampleVo, OpsServerVo,
@@ -11,12 +11,11 @@ use crab_storage::{OpsServerMapper, OpsServerMetricPo, OpsServerPo};
 use super::block_on_async;
 use super::shared::{
     OpsAuditEntry, OpsSharedDeps,
-    AUDIT_BLOCKED, AUDIT_CANCELLED, AUDIT_FAILED, AUDIT_SUCCESS,
+    AUDIT_BLOCKED, AUDIT_FAILED, AUDIT_SUCCESS,
     OPS_BACKUP_CONVERSATION_ID, OPS_BACKUP_QUEST_ID,
     OUTPUT_MAX_BYTES,
 };
 use crate::config::file_backup::FileBackupManager;
-use crate::config::ops_confirm::ConfirmOutcome;
 
 // Re-export so that `pub use utils::*;` in mod.rs makes these accessible
 pub use crate::config::ops_command_risk_judge::OpsRiskVerdict;
@@ -276,13 +275,14 @@ pub fn exec_remote_and_audit(
     }
 }
 
-/// 文件类变更的确认流 + 审计公共骨架
+/// 文件类变更的执行门 + 审计公共骨架
 ///
-/// 读取 `opsScriptConfirmLevel` 配置，根据 `verdict.level` 与阈值比较：
-/// - 无需确认 → 直接 SSH 执行 + 审计（confirmed_by = auto）
-/// - 需要确认 → 推送「待确认」事件 → 等待人工确认 → SSH 执行 + 审计（confirmed_by = user）
+/// - 无人值守自动化流程（agent-auto / agent-report）超过执行等级限制 → 写 blocked 审计并拒绝；
+/// - 非交互流程命中确认阈值（needs_confirm）→ 写 blocked 审计并拒绝（不再阻塞等待人工确认）；
+/// - 其余（交互式 agent 已由引擎权限卡把关，或低于阈值）→ 直接 SSH 执行 + 审计（confirmed_by = auto）。
 ///
-/// 任何阶段失败/取消均写好审计后返回 Err（取消/超时记 cancelled 状态，output 为取消原因）。
+/// 交互式 agent 的用户确认/取消由引擎权限挂起/恢复承担，决策持久化在 event_record
+/// （TOOL_PERMISSION_RESOLVED）；取消决策由 confirm_tool_executions 补写 cancelled 审计。
 #[allow(clippy::too_many_arguments)]
 pub fn confirmed_remote_mutation(
     deps: &Arc<OpsSharedDeps>,
@@ -320,65 +320,40 @@ pub fn confirmed_remote_mutation(
         return Err(reason);
     }
 
-    // 判断是否需要人工确认：脚本执行工具按确认等级门槛（直接执行=自动 / 每次询问=按等级），
-    // 其他内部确认流工具为「阈值确认 + 每次询问（或）」
-    if !deps.needs_confirm(tool_name, &verdict.level) {
-        return exec_remote_and_audit(
-            deps,
-            po,
-            tool_command,
-            intent,
-            verdict,
-            remote_cmd,
-            Some("auto"),
+    // 非交互流程（agent-cron 等）命中确认阈值：无人可确认，直接拒绝并写 blocked 审计
+    if deps.needs_confirm(tool_name, &verdict.level) {
+        let reason = format!(
+            "操作风险等级为{level}（{explanation}），需人工确认，当前流程无人值守，操作未执行",
+            level = verdict.level,
+            explanation = verdict.explanation
         );
+        deps.write_audit(OpsAuditEntry {
+            session_id: None,
+            server_id: po.id.clone(),
+            server_name: po.name.clone(),
+            operator: "agent".to_string(),
+            intent: intent.to_string(),
+            explanation: Some(verdict.explanation.clone()),
+            command: tool_command.to_string(),
+            risk: verdict.level.clone(),
+            status: AUDIT_BLOCKED.to_string(),
+            output: Some(reason.clone()),
+            exit_code: None,
+            duration_ms: 0,
+            confirmed_by: None,
+        });
+        return Err(reason);
     }
 
-    // 需要确认：推送「待确认」事件，等待人工确认
-    let message_id = uuid::Uuid::new_v4().to_string();
-    let payload = json!({
-        "messageId": message_id,
-        "serverIds": [po.id],
-        "serverNames": [po.name],
-        "command": tool_command,
-        "intent": intent,
-        "risk": verdict.level,
-        "explanation": verdict.explanation,
-        "impact": verdict.impact,
-    });
-
-    match deps.await_confirmation(&message_id, payload) {
-        ConfirmOutcome::Confirmed => {}
-        outcome => {
-            let reason = match outcome {
-                ConfirmOutcome::Cancelled { reason } => match reason {
-                    Some(r) if !r.trim().is_empty() => {
-                        format!("操作失败，原因：{}", r.trim())
-                    }
-                    _ => "用户取消，操作未执行".to_string(),
-                },
-                _ => "确认超时自动取消，操作未执行".to_string(),
-            };
-            deps.write_audit(OpsAuditEntry {
-                session_id: None,
-                server_id: po.id.clone(),
-                server_name: po.name.clone(),
-                operator: "agent".to_string(),
-                intent: intent.to_string(),
-                explanation: Some(verdict.explanation.clone()),
-                command: tool_command.to_string(),
-                risk: verdict.level.clone(),
-                status: AUDIT_CANCELLED.to_string(),
-                output: Some(reason.clone()),
-                exit_code: None,
-                duration_ms: 0,
-                confirmed_by: None,
-            });
-            return Err(reason);
-        }
-    }
-
-    exec_remote_and_audit(deps, po, tool_command, intent, verdict, remote_cmd, Some("user"))
+    exec_remote_and_audit(
+        deps,
+        po,
+        tool_command,
+        intent,
+        verdict,
+        remote_cmd,
+        Some("auto"),
+    )
 }
 
 /// 本地变更执行 + 审计（confirmed_local_mutation 的执行段）
@@ -419,14 +394,13 @@ where
     result
 }
 
-/// 本地命令/文件变更的确认流 + 审计公共骨架（confirmed_remote_mutation 的本地对偶）
+/// 本地命令/文件变更的执行门 + 审计公共骨架（confirmed_remote_mutation 的本地对偶）
 ///
-/// 读取 `opsScriptConfirmLevel` 配置，根据 `verdict.level` 与阈值比较：
-/// - 无需确认 → 直接执行 + 审计（confirmed_by = auto）
-/// - 需要确认 → 推送「待确认」事件 → 等待人工确认 → 执行 + 审计（confirmed_by = user）
+/// - 无人值守自动化流程（agent-auto / agent-report）超过执行等级限制 → 写 blocked 审计并拒绝；
+/// - 非交互流程命中确认阈值（needs_confirm）→ 写 blocked 审计并拒绝（不执行闭包，不产生任何变更）；
+/// - 其余（交互式 agent 已由引擎权限卡把关，或低于阈值）→ 直接执行 + 审计（confirmed_by = auto）。
 ///
-/// 确认事件 payload 与远程版一致，serverIds = ["local"]、serverNames = ["本地"]。
-/// 取消/超时不执行闭包（不产生任何变更与备份），写好 cancelled 审计（output 为取消原因）后返回 Err。
+/// 审计 server_id/server_name 固定为 "local"/"本地"。
 pub fn confirmed_local_mutation<T, F>(
     deps: &Arc<OpsSharedDeps>,
     tool_command: &str,
@@ -465,55 +439,30 @@ where
         return Err(reason);
     }
 
-    // 判断是否需要人工确认：脚本执行工具按确认等级门槛（直接执行=自动 / 每次询问=按等级），
-    // 其他内部确认流工具为「阈值确认 + 每次询问（或）」
-    if !deps.needs_confirm(tool_name, &verdict.level) {
-        return exec_local_and_audit(deps, tool_command, intent, verdict, execute, Some("auto"));
+    // 非交互流程（agent-cron 等）命中确认阈值：无人可确认，直接拒绝并写 blocked 审计
+    if deps.needs_confirm(tool_name, &verdict.level) {
+        let reason = format!(
+            "操作风险等级为{level}（{explanation}），需人工确认，当前流程无人值守，操作未执行",
+            level = verdict.level,
+            explanation = verdict.explanation
+        );
+        deps.write_audit(OpsAuditEntry {
+            session_id: None,
+            server_id: LOCAL_SERVER_ID.to_string(),
+            server_name: LOCAL_SERVER_NAME.to_string(),
+            operator: "agent".to_string(),
+            intent: intent.to_string(),
+            explanation: Some(verdict.explanation.clone()),
+            command: tool_command.to_string(),
+            risk: verdict.level.clone(),
+            status: AUDIT_BLOCKED.to_string(),
+            output: Some(reason.clone()),
+            exit_code: None,
+            duration_ms: 0,
+            confirmed_by: None,
+        });
+        return Err(reason);
     }
 
-    // 需要确认：推送「待确认」事件，等待人工确认
-    let message_id = uuid::Uuid::new_v4().to_string();
-    let payload = json!({
-        "messageId": message_id,
-        "serverIds": [LOCAL_SERVER_ID],
-        "serverNames": [LOCAL_SERVER_NAME],
-        "command": tool_command,
-        "intent": intent,
-        "risk": verdict.level,
-        "explanation": verdict.explanation,
-        "impact": verdict.impact,
-    });
-
-    match deps.await_confirmation(&message_id, payload) {
-        ConfirmOutcome::Confirmed => {}
-        outcome => {
-            let reason = match outcome {
-                ConfirmOutcome::Cancelled { reason } => match reason {
-                    Some(r) if !r.trim().is_empty() => {
-                        format!("操作失败，原因：{}", r.trim())
-                    }
-                    _ => "用户取消，操作未执行".to_string(),
-                },
-                _ => "确认超时自动取消，操作未执行".to_string(),
-            };
-            deps.write_audit(OpsAuditEntry {
-                session_id: None,
-                server_id: LOCAL_SERVER_ID.to_string(),
-                server_name: LOCAL_SERVER_NAME.to_string(),
-                operator: "agent".to_string(),
-                intent: intent.to_string(),
-                explanation: Some(verdict.explanation.clone()),
-                command: tool_command.to_string(),
-                risk: verdict.level.clone(),
-                status: AUDIT_CANCELLED.to_string(),
-                output: Some(reason.clone()),
-                exit_code: None,
-                duration_ms: 0,
-                confirmed_by: None,
-            });
-            return Err(reason);
-        }
-    }
-
-    exec_local_and_audit(deps, tool_command, intent, verdict, execute, Some("user"))
+    exec_local_and_audit(deps, tool_command, intent, verdict, execute, Some("auto"))
 }
