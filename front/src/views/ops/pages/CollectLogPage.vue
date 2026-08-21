@@ -509,4 +509,54 @@ onUnmounted(() => {
     opacity: 0;
   }
 }
+
+/* ─── 行详情弹窗 ─── */
+.log-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.detail-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.detail-label {
+  flex-shrink: 0;
+  width: 64px;
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+}
+
+.detail-value {
+  font-size: 13px;
+  color: var(--app-text);
+}
+
+.detail-mono {
+  font-family: 'Cascadia Mono', Consolas, 'JetBrains Mono', monospace;
+}
+
+.detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+  background: #0d1117;
+  color: #c9d1d9;
+  font-family: 'Cascadia Mono', Consolas, 'JetBrains Mono', monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
 </style>
