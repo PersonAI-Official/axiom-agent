@@ -159,6 +159,7 @@ impl DbConnection for MysqlConnection {
 
     fn exec(&self, sql: &str, params: &[DbValue]) -> Result<DbExecResult, String> {
         let sql = convert_placeholders(sql, PlaceholderStyle::QuestionMark);
+        super::record_sql(&sql);
         let values: Vec<mysql::Value> = params.iter().map(to_mysql_value).collect();
         let mut conn = self.conn.lock().unwrap();
         conn.exec_drop(&sql, values)
@@ -182,6 +183,7 @@ impl DbConnection for MysqlConnection {
         max_rows: usize,
     ) -> Result<Vec<DbRow>, String> {
         let sql = convert_placeholders(sql, PlaceholderStyle::QuestionMark);
+        super::record_sql(&sql);
         let values: Vec<mysql::Value> = params.iter().map(to_mysql_value).collect();
         let mut conn = self.conn.lock().unwrap();
         let result = conn

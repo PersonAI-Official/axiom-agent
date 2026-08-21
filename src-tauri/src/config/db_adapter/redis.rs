@@ -228,6 +228,7 @@ impl DbConnection for RedisConnection {
     /// 需要读结果的场景请走 `query_rows`。
     fn exec(&self, sql: &str, params: &[DbValue]) -> Result<DbExecResult, String> {
         let args: Vec<String> = params.iter().map(db_value_to_arg).collect();
+        super::record_sql(&format!("{} {}", sql, args.join(" ")));
         block_on_scoped(&self.rt, async {
             self.run_command(sql, &args).await?;
             Ok(DbExecResult {
@@ -245,6 +246,7 @@ impl DbConnection for RedisConnection {
         max_rows: usize,
     ) -> Result<Vec<DbRow>, String> {
         let args: Vec<String> = params.iter().map(db_value_to_arg).collect();
+        super::record_sql(&format!("{} {}", sql, args.join(" ")));
         block_on_scoped(&self.rt, async {
             let value = self.run_command(sql, &args).await?;
             Ok(value_to_rows(&value, max_rows))

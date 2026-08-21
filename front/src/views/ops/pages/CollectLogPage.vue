@@ -119,8 +119,8 @@ onMounted(async () => {
         const demo: Array<Omit<LogLine, 'id'>> = [
             { ts: '07:40:01.012', level: 'INFO', source: '指标采集', name: '服务器指标采集器', method: '定时任务', result: '已启动' },
             { ts: '07:40:05.331', level: 'INFO', source: '指标采集', name: 'prod-web-01', method: 'echo \'@@CPU@@\'; top -bn1 | grep \'Cpu(s)\'; echo \'@@MEM@@\'; free -m; echo \'@@DISK@@\'; df -h / …', result: 'CPU 12.3% · 内存 45.6% · 磁盘 67.2% · 网络入 820KB/s · 网络出 340KB/s · 连接数 231 · 线程数 1084' },
-            { ts: '07:40:05.892', level: 'INFO', source: '数据源采集', name: 'prod-mysql-01', method: '指标 SQL 采集（mysql）', result: 'qps=128 · tps=36 · connections=45 · slow_queries=2 · latency_ms=3.2' },
-            { ts: '07:40:10.802', level: 'WARN', source: '数据源采集', name: 'prod-redis-01', method: 'SQL 查询（redis）', result: '采样失败：连接超时' },
+            { ts: '07:40:05.892', level: 'INFO', source: '数据源采集', name: 'prod-mysql-01', method: 'SHOW GLOBAL STATUS\nSHOW GLOBAL VARIABLES\nSELECT SUM(CASE WHEN COMMAND = \'Sleep\' THEN 1 ELSE 0 END) AS sleep_conns FROM information_schema.processlist', result: 'qps=128 · tps=36 · connections=45 · slow_queries=2 · latency_ms=3.2' },
+            { ts: '07:40:10.802', level: 'WARN', source: '数据源采集', name: 'prod-redis-01', method: 'INFO all\nCLIENT LIST\nSLOWLOG LEN', result: '采样失败：连接超时' },
             { ts: '07:40:15.107', level: 'INFO', source: '危险扫描', name: '中级危险扫描', method: '定时任务', result: '开始扫描：12 条规则 × 3 个目标' },
             { ts: '07:40:16.543', level: 'WARN', source: '危险扫描', name: '存在多次失败登录', method: 'lastb -n 20 | wc -l', result: '命中：18' },
             { ts: '07:40:16.601', level: 'INFO', source: '危险扫描', name: '临时目录存在 SUID 文件', method: 'find /tmp -perm -4000 -type f 2>/dev/null', result: '未命中，目标正常' },

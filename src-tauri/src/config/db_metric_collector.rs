@@ -779,13 +779,22 @@ impl OpsDbMetricCollector {
             Some(capability) => {
                 let started = Instant::now();
                 let conn: Arc<dyn DbConnection> = self.datasource_pool.get_or_connect(&cfg).await?;
-                let pairs = tokio::time::timeout(
+                // spawn_blocking 线程内开启 SQL 记录，采集到的语句列表作为采集日志的"方式"列
+                let (collect_result, sqls) = tokio::time::timeout(
                     timeout,
-                    tokio::task::spawn_blocking(move || capability.collect(&conn)),
+                    tokio::task::spawn_blocking(move || {
+                        super::db_adapter::begin_sql_record();
+                        let result = capability.collect(&conn);
+                        (result, super::db_adapter::take_sql_record())
+                    }),
                 )
                 .await
                 .map_err(|_| format!("指标采集超时（{}s）", config.test_timeout_secs))?
-                .map_err(|e| format!("指标采集任务异常: {e}"))??;
+                .map_err(|e| format!("指标采集任务异常: {e}"))?;
+                let pairs = collect_result?;
+                if !sqls.is_empty() {
+                    log_method = super::ops_log_bridge::truncate(&sqls.join("\n"), 500);
+                }
                 // 采集内容：本轮采集到的 (指标名, 值) 键值对
                 log_detail = super::ops_log_bridge::truncate(
                     &pairs

@@ -137,6 +137,7 @@ impl DbConnection for SqliteConnection {
 
     fn exec(&self, sql: &str, params: &[DbValue]) -> Result<DbExecResult, String> {
         let sql = convert_placeholders(sql, PlaceholderStyle::QuestionMark);
+        super::record_sql(&sql);
         let values: Vec<SqliteValue> = params.iter().map(to_sqlite_value).collect();
         let conn = self.conn.lock().unwrap();
         let affected = conn
@@ -155,6 +156,7 @@ impl DbConnection for SqliteConnection {
         max_rows: usize,
     ) -> Result<Vec<DbRow>, String> {
         let sql = convert_placeholders(sql, PlaceholderStyle::QuestionMark);
+        super::record_sql(&sql);
         let values: Vec<SqliteValue> = params.iter().map(to_sqlite_value).collect();
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn

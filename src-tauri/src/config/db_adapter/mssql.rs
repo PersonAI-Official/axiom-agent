@@ -250,6 +250,7 @@ impl DbConnection for MssqlConnection {
 
     fn exec(&self, sql: &str, params: &[DbValue]) -> Result<DbExecResult, String> {
         let sql = convert_placeholders(sql, PlaceholderStyle::AtName);
+        super::record_sql(&sql);
         let holders = to_mssql_params(params);
         let refs = mssql_param_refs(&holders);
         let client = &self.client;
@@ -274,6 +275,7 @@ impl DbConnection for MssqlConnection {
         max_rows: usize,
     ) -> Result<Vec<DbRow>, String> {
         let sql = convert_placeholders(sql, PlaceholderStyle::AtName);
+        super::record_sql(&sql);
         let holders = to_mssql_params(params);
         let refs = mssql_param_refs(&holders);
         let client = &self.client;

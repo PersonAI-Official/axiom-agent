@@ -218,6 +218,7 @@ impl DbConnection for PostgresConnection {
 
     fn exec(&self, sql: &str, params: &[DbValue]) -> Result<DbExecResult, String> {
         let sql = convert_placeholders(sql, PlaceholderStyle::DollarN);
+        super::record_sql(&sql);
         let holders = to_pg_params(params);
         let refs = pg_param_refs(&holders);
         let mut client = self.client.lock().unwrap();
@@ -238,6 +239,7 @@ impl DbConnection for PostgresConnection {
         max_rows: usize,
     ) -> Result<Vec<DbRow>, String> {
         let sql = convert_placeholders(sql, PlaceholderStyle::DollarN);
+        super::record_sql(&sql);
         let holders = to_pg_params(params);
         let refs = pg_param_refs(&holders);
         let mut client = self.client.lock().unwrap();
