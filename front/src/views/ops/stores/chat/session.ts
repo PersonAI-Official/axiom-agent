@@ -59,7 +59,7 @@ export interface SessionDeps {
         chatSessionArchive: (id: string, archived: boolean) => Promise<OpsChatSession>
         chatSessionBindServers: (id: string, serverIds: string[], datasourceIds?: string[]) => Promise<OpsChatSession>
         chatSessionSearch: (kw: string) => Promise<OpsChatSession[]>
-        chatSessionExport: (id: string) => Promise<string>
+        chatSessionExport: (id: string, savePath?: string) => Promise<string>
         chatHistory: (sessionId: string) => Promise<unknown[]>
         subAgentHistory: (sessionId: string, nextSeq?: number, pageSize?: number) => Promise<{ events?: unknown[]; hasMore?: boolean; nextSeq?: number } | undefined>
     } }

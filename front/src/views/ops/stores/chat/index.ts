@@ -546,6 +546,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             await $api.ops.chatSend(session.id, text, files)
         } catch (e) {
             if (expectingSessionId === session.id) expectingSessionId = ''
+            // 发送请求失败即无运行产生，复位回答态避免 UI 卡在"正在回复"
+            session.isResponding = false
             throw e
         }
     }

@@ -676,6 +676,8 @@ async function send(text?: string) {
     const content = (text ?? senderInstance?.getText() ?? '').trim()
     const files = pendingFiles.value.slice()
     if ((!content && files.length === 0) || sending.value) return
+    // 正在回答中不允许发送（Enter 键直达 send()，需与按钮的停止态保持一致）
+    if (isResponding.value) return
     // 同批用户输入（工具权限 / askUser 提问）未全部提交前不允许继续问答（防止打断待确认批次）
     if (hasPendingInput.value) return
     // 直接传文本的调用（快捷模板）不走输入框，无需清空
