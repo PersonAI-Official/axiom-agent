@@ -91,7 +91,7 @@ export const useSkinStore = defineStore('skin', () => {
                     types: [{ description: '皮肤包', accept: { 'application/zip': ['.zip'] } }]
                 })
                 const writable = await handle.createWritable()
-                await writable.write(new Uint8Array(bytes))
+                await writable.write(new Blob([new Uint8Array(bytes)], { type: 'application/zip' }))
                 await writable.close()
                 return true
             } catch (e) {
