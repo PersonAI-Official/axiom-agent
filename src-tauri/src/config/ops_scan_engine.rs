@@ -231,6 +231,13 @@ impl OpsScanEngine {
     /// 后台运行：每轮先读调度周期 sleep，再按全局开关与任务到期情况执行
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 自动扫描引擎已启动");
+        super::ops_log_bridge::emit_collect_log(
+            "INFO",
+            "危险扫描",
+            "自动扫描引擎",
+            "定时任务",
+            "已启动",
+        );
         // 告警槽位升级为任务级（`scan_alert_keyword`）后，旧版按服务器聚合的遗留扫描告警
         // 不会再被任何任务 refresh/resolve，这里一次性恢复；新格式含 `[task_id]` 段不受影响，
         // 无遗留时影响 0 行，幂等
@@ -630,6 +637,13 @@ impl OpsScanEngine {
         let total_targets = targets.len();
         let rules_per_target = rules.len();
         let total_rules = rules_per_target * total_targets;
+        super::ops_log_bridge::emit_collect_log(
+            "INFO",
+            "危险扫描",
+            &task.name,
+            "定时任务",
+            &format!("开始扫描：{} 条规则 × {} 个目标", rules_per_target, total_targets),
+        );
         // 标记 running：应用在扫描中途重启后，启动恢复据此识别未完成任务并补跑
         if let Err(e) = self
             .ops_scan_task_mapper
@@ -675,6 +689,13 @@ impl OpsScanEngine {
                     }
                     Err(e) => {
                         tracing::warn!(target_id = %target_id, error = %e, "[ops] 扫描目标失败");
+                        super::ops_log_bridge::emit_collect_log(
+                            "WARN",
+                            "危险扫描",
+                            &target_id,
+                            if datasource_scope { "SQL 巡检" } else { "SSH 命令" },
+                            &format!("扫描失败：{e}"),
+                        );
                         engine.raise_task_fail_alert(&target_id, &task_id, &e).await;
                         false
                     }
@@ -695,6 +716,17 @@ impl OpsScanEngine {
         }
 
         let status = if all_ok { "ok" } else { "partial" };
+        super::ops_log_bridge::emit_collect_log(
+            if all_ok { "INFO" } else { "WARN" },
+            "危险扫描",
+            &task.name,
+            "定时任务",
+            if all_ok {
+                "扫描完成，全部目标成功"
+            } else {
+                "扫描完成，部分目标失败"
+            },
+        );
         if let Err(e) = self
             .ops_scan_task_mapper
             .update_last_run(&task.id, status)
@@ -818,12 +850,33 @@ impl OpsScanEngine {
             let key = format!("RULE_{}", rule.id);
             let output = sections.get(&key).map(|s| s.trim()).unwrap_or("");
             let hit = !output.is_empty() && output != "0";
+            // 采集日志：方式列放该规则实际执行的 Shell 命令，结果列放命中证据 / 未命中
+            let rule_command = virus_fps.substitute(rule.command);
             if hit {
+                let level = match rule.level {
+                    "critical" => "ERROR",
+                    "warning" => "WARN",
+                    _ => "INFO",
+                };
+                super::ops_log_bridge::emit_collect_log(
+                    level,
+                    "危险扫描",
+                    rule.title,
+                    &super::ops_log_bridge::truncate(&rule_command, 300),
+                    &format!("命中：{}", super::ops_log_bridge::truncate(output, 200)),
+                );
                 // 已人工忽略（ignored）的规则复扫命中不计入聚合告警
                 if self.record_hit(server_id, task_id, rule, output).await {
                     hits.push((rule.level, rule.title, rule.desc));
                 }
             } else {
+                super::ops_log_bridge::emit_collect_log(
+                    "INFO",
+                    "危险扫描",
+                    rule.title,
+                    &super::ops_log_bridge::truncate(&rule_command, 300),
+                    "未命中，目标正常",
+                );
                 // 复扫验证：不再命中且记录仍 open → 自动恢复（ignored 不动）
                 if let Err(e) = self
                     .ops_finding_mapper
@@ -835,6 +888,21 @@ impl OpsScanEngine {
             }
         }
         self.upsert_scan_alert(server_id, task_id, &hits).await;
+        // 采集日志：该服务器扫描结果汇总，命中时取最高规则等级作为日志级别
+        let level = if hits.iter().any(|h| h.0 == "critical") {
+            "ERROR"
+        } else if hits.iter().any(|h| h.0 == "warning") {
+            "WARN"
+        } else {
+            "INFO"
+        };
+        let summary = if hits.is_empty() {
+            format!("扫描完成，未发现隐患（{} 条规则）", rules.len())
+        } else {
+            let titles = hits.iter().map(|h| h.1).collect::<Vec<_>>().join("、");
+            format!("发现 {} 项隐患：{}", hits.len(), titles)
+        };
+        super::ops_log_bridge::emit_collect_log(level, "危险扫描", server_id, "SSH 命令", &summary);
         Ok(())
     }
 
@@ -868,14 +936,41 @@ impl OpsScanEngine {
                     Ok(outcome) => {
                         // 命中明细写入该探测的分段；未命中写空段（保持分段结构完整）
                         output.push_str(&format!("@@RULE_{}_{}@@\n", rule.id, probe.key));
-                        if let Some(evidence) = db_scan_queries::interpret(
+                        // 采集日志：方式列放该探测实际执行的 SQL，结果列放命中证据 / 未命中
+                        match db_scan_queries::interpret(
                             rule.id,
                             cfg.db_type,
                             probe.key,
                             &outcome.rows,
                         ) {
-                            output.push_str(&evidence);
-                            output.push('\n');
+                            Some(evidence) => {
+                                output.push_str(&evidence);
+                                output.push('\n');
+                                let level = match rule.level {
+                                    "critical" => "ERROR",
+                                    "warning" => "WARN",
+                                    _ => "INFO",
+                                };
+                                super::ops_log_bridge::emit_collect_log(
+                                    level,
+                                    "危险扫描",
+                                    rule.title,
+                                    &super::ops_log_bridge::truncate(probe.sql, 300),
+                                    &format!(
+                                        "命中：{}",
+                                        super::ops_log_bridge::truncate(&evidence, 200)
+                                    ),
+                                );
+                            }
+                            None => {
+                                super::ops_log_bridge::emit_collect_log(
+                                    "INFO",
+                                    "危险扫描",
+                                    rule.title,
+                                    &super::ops_log_bridge::truncate(probe.sql, 300),
+                                    "未命中，目标正常",
+                                );
+                            }
                         }
                     }
                     Err(e) => {
@@ -885,6 +980,13 @@ impl OpsScanEngine {
                             key = probe.key,
                             error = %e,
                             "[ops] 数据源巡检探测执行失败，跳过该规则"
+                        );
+                        super::ops_log_bridge::emit_collect_log(
+                            "WARN",
+                            "危险扫描",
+                            rule.title,
+                            &super::ops_log_bridge::truncate(probe.sql, 300),
+                            &format!("探测执行失败：{e}"),
                         );
                         failed_rules.push(rule.id);
                         break;
@@ -927,6 +1029,21 @@ impl OpsScanEngine {
             }
         }
         self.upsert_scan_alert(datasource_id, task_id, &hits).await;
+        // 采集日志：该数据源巡检结果汇总，命中时取最高规则等级作为日志级别
+        let level = if hits.iter().any(|h| h.0 == "critical") {
+            "ERROR"
+        } else if hits.iter().any(|h| h.0 == "warning") {
+            "WARN"
+        } else {
+            "INFO"
+        };
+        let summary = if hits.is_empty() {
+            format!("巡检完成，未发现隐患（{} 条规则）", rules.len())
+        } else {
+            let titles = hits.iter().map(|h| h.1).collect::<Vec<_>>().join("、");
+            format!("发现 {} 项隐患：{}", hits.len(), titles)
+        };
+        super::ops_log_bridge::emit_collect_log(level, "危险扫描", datasource_id, "SQL 巡检", &summary);
         Ok(())
     }
 

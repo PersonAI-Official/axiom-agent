@@ -639,6 +639,9 @@ pub fn run() {
             app_log(&format!("数据目录: {:?}", data_dir));
             app_log(&format!("资源目录: {:?}", resource_dir));
 
+            // 采集日志桥：尽早注入 AppHandle，使采集器 / 扫描引擎的启动日志也能推送到前端
+            config::ops_log_bridge::set_app_handle(app.handle().clone());
+
             // 确保数据目录存在
             let _ = fs::create_dir_all(&data_dir);
 

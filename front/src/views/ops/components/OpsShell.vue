@@ -19,6 +19,7 @@ import {
     Search,
     Sparkles,
     Settings,
+    Terminal,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import { ElMessage } from 'element-plus'
@@ -75,6 +76,7 @@ const moreMenuItems = [
     { key: 'trends', label: '趋势分析', icon: TrendingUp },
     { key: 'reports', label: '报表中心', icon: BarChart3 },
     { key: 'graph', label: '图谱记忆', icon: Network },
+    { key: 'collectLog', label: '采集日志', icon: Terminal },
 ]
 
 const isMoreMenuActive = computed(() =>

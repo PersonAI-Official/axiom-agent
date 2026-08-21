@@ -477,13 +477,38 @@ impl OpsDbMetricCollector {
     /// 后台运行：每轮先重读采集周期 sleep，再采集全部目标数据源（周期修改即时生效）
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops-db] 数据源指标采集器已启动");
+        super::ops_log_bridge::emit_collect_log(
+            "INFO",
+            "数据源采集",
+            "数据源指标采集器",
+            "定时任务",
+            "已启动",
+        );
         loop {
             // tokio::time::interval 创建后周期不可变，改用 sleep 循环以便每轮重读配置
             let interval_secs = self.read_interval_secs().await;
             tokio::time::sleep(Duration::from_secs(interval_secs)).await;
             match self.collect_all().await {
-                Ok(()) => tracing::info!("[ops-db] 周期采集完成"),
-                Err(e) => tracing::warn!(error = %e, "[ops-db] 周期采集失败"),
+                Ok(()) => {
+                    tracing::info!("[ops-db] 周期采集完成");
+                    super::ops_log_bridge::emit_collect_log(
+                        "INFO",
+                        "数据源采集",
+                        "数据源周期采集",
+                        "定时任务",
+                        "采集完成",
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "[ops-db] 周期采集失败");
+                    super::ops_log_bridge::emit_collect_log(
+                        "WARN",
+                        "数据源采集",
+                        "数据源周期采集",
+                        "定时任务",
+                        &format!("采集失败：{e}"),
+                    );
+                }
             }
         }
     }
@@ -688,11 +713,23 @@ impl OpsDbMetricCollector {
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                if let Err(e) = collector.collect_datasource(&datasource, &config).await {
-                    tracing::warn!(datasource_id = %datasource.id, error = %e, "[ops-db] 采样失败");
-                    collector
-                        .on_collect_failure(&datasource, config.max_fail_count)
-                        .await;
+                let method = format!("SQL 查询（{}）", datasource.db_type);
+                match collector.collect_datasource(&datasource, &config).await {
+                    // 成功行的明细（方式 + 指标键值对）由 collect_datasource 内部推送
+                    Ok(()) => {}
+                    Err(e) => {
+                        tracing::warn!(datasource_id = %datasource.id, error = %e, "[ops-db] 采样失败");
+                        super::ops_log_bridge::emit_collect_log(
+                            "WARN",
+                            "数据源采集",
+                            &datasource.name,
+                            &method,
+                            &format!("采样失败：{e}"),
+                        );
+                        collector
+                            .on_collect_failure(&datasource, config.max_fail_count)
+                            .await;
+                    }
                 }
             }));
         }
@@ -710,6 +747,9 @@ impl OpsDbMetricCollector {
     ) -> Result<(), String> {
         let cfg = to_datasource_config(ds)?;
         let timeout = Duration::from_secs(config.test_timeout_secs);
+        // 采集日志用的方式与结果明细（方式=探测/采集手段，结果=采集到的内容）
+        let mut log_method = format!("指标 SQL 采集（{}）", ds.db_type);
+        let mut log_detail = String::new();
         // 适配器无采集能力 / 未注册类型：只做连通探测（§5.1）
         let capability = self
             .adapter_registry
@@ -726,6 +766,8 @@ impl OpsDbMetricCollector {
                 if !result.ok {
                     return Err(result.error.unwrap_or_else(|| "连接探测失败".to_string()));
                 }
+                log_method = "连通探测".to_string();
+                log_detail = format!("连接正常，延迟 {}ms", result.latency_ms);
                 self.build_metric_po(
                     &ds.id,
                     1,
@@ -744,6 +786,15 @@ impl OpsDbMetricCollector {
                 .await
                 .map_err(|_| format!("指标采集超时（{}s）", config.test_timeout_secs))?
                 .map_err(|e| format!("指标采集任务异常: {e}"))??;
+                // 采集内容：本轮采集到的 (指标名, 值) 键值对
+                log_detail = super::ops_log_bridge::truncate(
+                    &pairs
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    300,
+                );
                 let raw = parse_raw_sample(&pairs);
                 let latency_ms = if raw.latency_ms > 0.0 {
                     raw.latency_ms
@@ -778,6 +829,15 @@ impl OpsDbMetricCollector {
             .ops_datasource_metric_mapper
             .delete_expired(config.retention_hours)
             .await;
+
+        // 采集日志：结果列放本轮采集到的指标键值对（或连通探测延迟）
+        super::ops_log_bridge::emit_collect_log(
+            "INFO",
+            "数据源采集",
+            &ds.name,
+            &log_method,
+            &log_detail,
+        );
 
         // 连通恢复：清失败计数 + 恢复失联告警
         {

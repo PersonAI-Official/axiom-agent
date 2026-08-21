@@ -16,6 +16,7 @@ export type OpsPage =
     | 'trends'
     | 'skillTools'
     | 'graph'
+    | 'collectLog'
 
 const opsPages: OpsPage[] = [
     'dashboard',
@@ -31,6 +32,7 @@ const opsPages: OpsPage[] = [
     'trends',
     'skillTools',
     'graph',
+    'collectLog',
 ]
 
 // 运维场景导航：对话运维为主界面，其余页面以路由形式切换右侧主区域

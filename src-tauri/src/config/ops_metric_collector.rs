@@ -265,13 +265,38 @@ impl OpsMetricCollector {
     /// 后台运行：每轮先重读采集周期 sleep，再采集全部非离线服务器（周期修改即时生效）
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 指标采集器已启动");
+        super::ops_log_bridge::emit_collect_log(
+            "INFO",
+            "指标采集",
+            "服务器指标采集器",
+            "定时任务",
+            "已启动",
+        );
         loop {
             // tokio::time::interval 创建后周期不可变，改用 sleep 循环以便每轮重读配置
             let interval_secs = self.read_interval_secs().await;
             tokio::time::sleep(Duration::from_secs(interval_secs)).await;
             match self.collect_all().await {
-                Ok(()) => tracing::info!("[ops] 周期采集完成"),
-                Err(e) => tracing::warn!(error = %e, "[ops] 周期采集失败"),
+                Ok(()) => {
+                    tracing::info!("[ops] 周期采集完成");
+                    super::ops_log_bridge::emit_collect_log(
+                        "INFO",
+                        "指标采集",
+                        "服务器周期采集",
+                        "定时任务",
+                        "采集完成",
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "[ops] 周期采集失败");
+                    super::ops_log_bridge::emit_collect_log(
+                        "WARN",
+                        "指标采集",
+                        "服务器周期采集",
+                        "定时任务",
+                        &format!("采集失败：{e}"),
+                    );
+                }
             }
         }
     }
@@ -519,7 +544,7 @@ impl OpsMetricCollector {
             let critical_procs = critical_procs.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                if let Err(e) = collector
+                match collector
                     .collect_server(
                         &server,
                         cpu_threshold,
@@ -537,10 +562,21 @@ impl OpsMetricCollector {
                     )
                     .await
                 {
-                    tracing::warn!(server_id = %server.id, error = %e, "[ops] 采样失败");
-                    collector
-                        .on_collect_failure(&server.id, max_fail_count)
-                        .await;
+                    // 成功行的明细（命令 + 指标值）由 collect_server 内部推送
+                    Ok(()) => {}
+                    Err(e) => {
+                        tracing::warn!(server_id = %server.id, error = %e, "[ops] 采样失败");
+                        super::ops_log_bridge::emit_collect_log(
+                            "WARN",
+                            "指标采集",
+                            &server.name,
+                            "SSH 命令",
+                            &format!("采样失败：{e}"),
+                        );
+                        collector
+                            .on_collect_failure(&server.id, max_fail_count)
+                            .await;
+                    }
                 }
             }));
         }
@@ -567,9 +603,10 @@ impl OpsMetricCollector {
         spike_config: (f64, f64, f64),
     ) -> Result<(), String> {
         let ping_target = self.read_ping_target().await;
+        let command = build_collect_command(&ping_target);
         let result = self
             .ssh_connection_pool
-            .exec(&server.id, &build_collect_command(&ping_target), None)
+            .exec(&server.id, &command, None)
             .await?;
         if result.exit_code != 0 {
             return Err(format!("采样命令执行失败 (exit={}): {}", result.exit_code, result.stderr));
@@ -668,6 +705,26 @@ impl OpsMetricCollector {
             .ops_server_metric_mapper
             .delete_expired(retention_hours)
             .await;
+
+        // 采集日志：方式列放实际 SSH 采样命令，结果列放本轮采集到的指标值
+        super::ops_log_bridge::emit_collect_log(
+            "INFO",
+            "指标采集",
+            &server.name,
+            &super::ops_log_bridge::truncate(&command, 300),
+            &format!(
+                "CPU {:.1}% · 内存 {:.1}% · 磁盘 {:.1}% · 网络入 {:.0}KB/s · 网络出 {:.0}KB/s · 磁盘读 {:.0}KB/s · 磁盘写 {:.0}KB/s · 连接数 {} · 线程数 {}",
+                sample.cpu,
+                sample.memory,
+                sample.disk,
+                sample.net_in,
+                sample.net_out,
+                sample.disk_read,
+                sample.disk_write,
+                sample.connections,
+                sample.thread_count,
+            ),
+        );
 
         // 连通恢复：清失败计数 + 恢复失联告警
         {

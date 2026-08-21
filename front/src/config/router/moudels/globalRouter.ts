@@ -113,6 +113,14 @@ export default [
                 }
             },
             {
+                path: 'collect-log',
+                name: 'ops-collectLog',
+                component: () => import('@/views/ops/pages/CollectLogPage.vue'),
+                meta: {
+                    title: '采集日志'
+                }
+            },
+            {
                 path: 'settings',
                 name: 'ops-settings',
                 component: () => import('@/views/ops/setting/SettingsPage.vue'),

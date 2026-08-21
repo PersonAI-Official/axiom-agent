@@ -18,6 +18,7 @@ pub mod notify;
 pub mod ops_alert_analyzer;
 pub mod ops_alert_report;
 pub mod ops_command_risk_judge;
+pub mod ops_log_bridge;
 pub mod ops_metric_aggregator;
 pub mod ops_metric_collector;
 pub mod ops_prediction_engine;

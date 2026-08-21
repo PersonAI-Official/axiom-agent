@@ -946,9 +946,9 @@ fn db_requirements_section(
 ) -> String {
     if auto_handle {
         let coverage = if multi {
-            "6. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果）"
+            "7. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果 / 修复验证方式与结果）"
         } else {
-            "6. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（查询结果摘要）③ 处理动作与结果"
+            "7. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（查询结果摘要）③ 处理动作与结果（若有自动修复项，逐项说明验证方式与验证结果）"
         };
         let reject_clause = reject_level_requirement(reject_level);
         format!(
@@ -958,9 +958,10 @@ fn db_requirements_section(
              {auto_fix_scope}\n\
              3. 只能查询和操作本告警所属数据源（{ds_name}），其他数据源与服务器对你不可见也不可操作\n\
              {reject_clause}\
-             5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             5. 若执行了自动修复操作，修复完成后必须验证修复是否生效（如重新查询指标、检查会话/连接状态、复现原告警触发条件）；验证未通过时需说明原因并给出后续建议\n\
+             6. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
              {coverage}\n\
-             7. 10 分钟内给出结论\n",
+             8. 10 分钟内给出结论\n",
         )
     } else {
         let coverage = if multi {
@@ -1137,9 +1138,10 @@ fn build_analysis_content(
              {auto_fix_scope}\n\
              3. 只能查询和操作本告警所属服务器（{server_name}），其他服务器对你不可见也不可操作\n\
              {reject_clause}\
-             5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
-             6. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理动作与结果\n\
-             7. 10 分钟内给出结论\n",
+             5. 若执行了自动修复操作，修复完成后必须验证修复是否生效（如重新查询指标、检查服务/进程状态、复现原告警触发条件）；验证未通过时需说明原因并给出后续建议\n\
+             6. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             7. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理动作与结果（若有自动修复项，逐项说明验证方式与验证结果）\n\
+             8. 10 分钟内给出结论\n",
         ));
     } else {
         content.push_str(
@@ -1225,9 +1227,10 @@ fn build_group_analysis_content(
              {auto_fix_scope}\n\
              3. 只能查询和操作本告警所属服务器（{server_name}），其他服务器对你不可见也不可操作\n\
              {reject_clause}\
-             5. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
-             6. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果）\n\
-             7. 10 分钟内给出结论\n",
+             5. 若执行了自动修复操作，修复完成后必须验证修复是否生效（如重新查询指标、检查服务/进程状态、复现原告警触发条件）；验证未通过时需说明原因并给出后续建议\n\
+             6. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
+             7. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果 / 修复验证方式与结果）\n\
+             8. 10 分钟内给出结论\n",
         ));
     } else {
         content.push_str(
@@ -1498,8 +1501,9 @@ mod tests {
         assert!(content.contains("可执行修复性命令"));
         assert!(content.contains("自动修复仅限以下场景范围"));
         assert!(content.contains("只能查询和操作本告警所属服务器（prod-web-01）"));
-        assert!(content.contains("6. 输出一份完整结论，须覆盖上面每一条告警"));
-        assert!(content.contains("7. 10 分钟内给出结论"));
+        assert!(content.contains("5. 若执行了自动修复操作，修复完成后必须验证修复是否生效"));
+        assert!(content.contains("7. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果 / 修复验证方式与结果）"));
+        assert!(content.contains("8. 10 分钟内给出结论"));
         assert!(!content.contains("只允许使用只读工具"));
     }
 
@@ -1554,8 +1558,9 @@ mod tests {
         assert!(content.contains("只能查询和操作本告警所属服务器（prod-web-01）"));
         // 缺省阈值 high：超过高（仅非常危险）直接拒绝
         assert!(content.contains("4. 风险等级超过高（high）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议"));
-        assert!(content.contains("③ 处理动作与结果"));
-        assert!(content.contains("7. 10 分钟内给出结论"));
+        assert!(content.contains("5. 若执行了自动修复操作，修复完成后必须验证修复是否生效"));
+        assert!(content.contains("③ 处理动作与结果（若有自动修复项，逐项说明验证方式与验证结果）"));
+        assert!(content.contains("8. 10 分钟内给出结论"));
         assert!(!content.contains("只允许使用只读工具"));
     }
 
@@ -1862,8 +1867,9 @@ mod tests {
         assert!(content.contains("连接数耗尽：自动终止（killSession）"));
         assert!(content.contains("只能查询和操作本告警所属数据源（prod-mysql-01）"));
         assert!(content.contains("4. 风险等级超过高（high）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议"));
-        assert!(content.contains("6. 输出一份完整结论，须覆盖上面每一条告警"));
-        assert!(content.contains("7. 10 分钟内给出结论"));
+        assert!(content.contains("5. 若执行了自动修复操作，修复完成后必须验证修复是否生效"));
+        assert!(content.contains("7. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理动作与结果 / 修复验证方式与结果）"));
+        assert!(content.contains("8. 10 分钟内给出结论"));
         assert!(!content.contains("只允许使用只读工具"));
     }
 
@@ -1916,3 +1922,4 @@ mod tests {
         assert!(content.contains("自动修复仅限以下场景范围"));
     }
 }
+
