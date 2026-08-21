@@ -1541,8 +1541,9 @@ mod tests {
         assert!(content.contains("## 排查与处理要求"));
         assert!(content.contains("可执行修复性命令"));
         assert!(content.contains("自动修复仅限以下场景范围"));
-        assert!(content.contains("磁盘空间不足：自动清理过期日志、临时文件、回收站或缓存目录。"));
+        assert!(content.contains("磁盘空间不足：自动清理过期日志、临时文件、回收站或缓存目录，必要时对增长过快的日志执行 logrotate 强制轮转或压缩归档。"));
         assert!(content.contains("CPU/内存资源耗尽：自动杀掉消耗 CPU/内存最高的进程"));
+        assert!(content.contains("证书即将过期：自动执行证书续期并重载依赖该证书的服务。"));
         assert!(content.contains("只能查询和操作本告警所属服务器（prod-web-01）"));
         // 缺省阈值 high：超过高（仅非常危险）直接拒绝
         assert!(content.contains("4. 风险等级超过高（high）的操作会被直接拒绝执行，此时请在结论中给出手动处理建议"));
