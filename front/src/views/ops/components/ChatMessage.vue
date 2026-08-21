@@ -53,6 +53,10 @@ const props = defineProps<{
   foldId?: string
   /** 回合内是否存在固定卡（任一消息有待确认/待回答卡片）：折叠时折叠框保持显示以露出固定卡 */
   turnPinned?: boolean
+  /** 回合内全部 agent 消息（由父级传入，仅折叠头消息使用）：摘要统计按回合聚合，而非只看折叠头消息自身 */
+  turnMessages?: ChatMessage[]
+  /** 回合耗时（ms，由父级按回合计算）：追加显示在摘要行末尾；回答进行中为实时累计值 */
+  turnDurationMs?: number
 }>()
 
 const emit = defineEmits<{
@@ -174,16 +178,32 @@ const isRowEmpty = computed(
         (usesFoldTeleport.value || (!processOpen.value && !hasPinnedCards.value))
 )
 
-/** 过程区头部摘要（思考/子智能体/工具/命令/结果/中间文本） */
+/** 耗时格式化（与 RunCommandCard 一致：ms / s / m s） */
+function formatDuration(ms: number): string {
+    if (ms < 1000) return `${ms}ms`
+    const s = Math.floor(ms / 1000)
+    if (s < 60) return `${s}s`
+    return `${Math.floor(s / 60)}m ${s % 60}s`
+}
+
+/** 过程区头部摘要（回合级聚合：思考/子智能体/工具/命令/结果/中间文本 + 耗时） */
 const processSummary = computed(() => {
+    // 工具/思考等过程内容分散在回合内多条消息上（工具复用最近一条 agent 消息作宿主），
+    // 仅统计折叠头消息自身会漏计，因此按父级传入的回合消息聚合；未提供时退化为本消息
+    const msgs = props.turnMessages ?? [props.message]
     const parts: string[] = []
-    if (props.message.reasoning) parts.push('思考')
-    if (props.message.subAgent) parts.push('子智能体')
-    const n = props.message.toolCalls?.length ?? 0
+    if (msgs.some((m) => m.reasoning)) parts.push('思考')
+    if (msgs.some((m) => m.subAgent)) parts.push('子智能体')
+    const n = msgs.reduce((acc, m) => acc + (m.toolCalls?.length ?? 0), 0)
     if (n) parts.push(`工具 ${n}`)
-    if (props.message.command) parts.push('命令')
-    if (props.message.result) parts.push('结果')
-    if (props.processOnly && props.message.content) parts.unshift('过程文本')
+    if (msgs.some((m) => m.command)) parts.push('命令')
+    if (msgs.some((m) => m.result)) parts.push('结果')
+    // 过程文本：最终回答（回合内最后一条有内容的 agent 消息）之外仍有文本内容
+    const contentCount = msgs.reduce((acc, m) => acc + (m.content ? 1 : 0), 0)
+    if (contentCount > 1) parts.unshift('过程文本')
+    if (props.turnDurationMs && props.turnDurationMs > 0) {
+        parts.push(`耗时 ${formatDuration(props.turnDurationMs)}`)
+    }
     return parts.join(' · ')
 })
 

@@ -161,6 +161,62 @@ watch(
     { immediate: true }
 )
 
+/** 回合内的 agent 消息列表（供折叠头做回合级摘要统计：工具数/思考/过程文本等） */
+const turnAgentMsgs = computed<Record<string, ChatMessageType[]>>(() => {
+    const map: Record<string, ChatMessageType[]> = {}
+    for (const t of turns.value) {
+        map[t.id] = t.messages.filter(({ msg }) => msg.role === 'agent').map(({ msg }) => msg)
+    }
+    return map
+})
+
+/** 回答进行中的秒级时钟：驱动回合耗时的实时刷新（回合结束后停止计时） */
+const nowTick = ref(Date.now())
+let tickTimer: number | undefined
+const anyTurnAnswering = computed(() => turns.value.some((t) => turnAnswering.value[t.id]))
+watch(
+    anyTurnAnswering,
+    (answering) => {
+        if (answering && tickTimer === undefined) {
+            nowTick.value = Date.now()
+            tickTimer = window.setInterval(() => {
+                nowTick.value = Date.now()
+            }, 1000)
+        } else if (!answering && tickTimer !== undefined) {
+            window.clearInterval(tickTimer)
+            tickTimer = undefined
+        }
+    },
+    { immediate: true }
+)
+onBeforeUnmount(() => {
+    if (tickTimer !== undefined) window.clearInterval(tickTimer)
+})
+
+/**
+ * 回合耗时（ms）：用户提问时间（RUN_STARTED）到回合内最后一个过程事件结束时间。
+ * 文本消息 ts 在 TEXT_MESSAGE_END 时刷新为完成时间（实时/回放一致），工具条目用 finishedAt；
+ * 回答进行中以当前时间为终点实时累计，等待用户确认（暂停）时停在最后事件时间。
+ */
+const turnDuration = computed<Record<string, number>>(() => {
+    const map: Record<string, number> = {}
+    for (const t of turns.value) {
+        const start = t.messages[0]?.msg.ts
+        if (!start) continue
+        let end = 0
+        for (const { msg } of t.messages) {
+            if (msg.role !== 'agent') continue
+            end = Math.max(end, msg.ts)
+            for (const tool of msg.toolCalls ?? []) {
+                end = Math.max(end, tool.finishedAt ?? tool.ts)
+            }
+        }
+        if (turnAnswering.value[t.id]) end = Math.max(end, nowTick.value)
+        if (end > start) map[t.id] = end - start
+    }
+    return map
+})
+
 /** 每回合渲染"执行过程"折叠头的消息：该回合第一条含过程内容或过程文本的 agent 消息。
  *  返回消息对象本身而非 id：历史异常数据可能出现重复 messageId，按 id 比较会让多条消息同时渲染折叠头 */
 function turnHeaderMsg(turn: ChatTurn): ChatMessageType | undefined {
@@ -986,6 +1042,8 @@ onBeforeUnmount(() => {
             :process-only="isProcessOnly(turn, entry.msg)"
             :fold-id="`fold-${turn.id}`"
             :turn-pinned="turnPinned[turn.id] ?? false"
+            :turn-messages="turnAgentMsgs[turn.id]"
+            :turn-duration-ms="turnDuration[turn.id]"
             @confirm="chat.confirm"
             @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
             @answer-ask-user="handleAnswerAskUser"

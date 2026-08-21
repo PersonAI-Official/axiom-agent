@@ -204,6 +204,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 const c = strVal(p.content)
                 if (c && !msg.content) msg.content = c
                 if (c) liveSync?.sealedChunks.add(`${session.id}:T:${messageId}`)
+                // ts 刷新为完成时间（与 live 路径 events.ts TEXT_MESSAGE_END 一致），供回合耗时计算
+                msg.ts = tsOf(p)
             }
             break
         }
