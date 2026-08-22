@@ -98,6 +98,17 @@ pub async fn update_shared_status(
     }
 }
 
+/// 拼接错误及其完整原因链（顶层消息 + 各级 source），便于定位 TLS/DNS 等底层失败
+fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(e) = source {
+        msg.push_str(&format!(" -> {}", e));
+        source = e.source();
+    }
+    msg
+}
+
 /// 宽松版本号比较：v1.2.0 / 1.2 / 1. 均可解析，逐段取数字比较，缺段按 0
 fn compare_versions(a: &str, b: &str) -> Ordering {
     fn segments(s: &str) -> Vec<u64> {
@@ -237,12 +248,42 @@ async fn do_download(
         .download_url
         .ok_or_else(|| AppError::Business("服务端未返回下载地址".into()))?;
 
-    // 对象存储签名直链，无需鉴权头
-    let response = reqwest::Client::new()
-        .get(&download_url)
-        .send()
-        .await
-        .map_err(|e| AppError::Business(format!("下载更新失败: {}", e)))?;
+    // 对象存储签名直链，无需鉴权头。
+    // CDN 自定义域名可能未配置 HTTPS 证书（握手即失败），此时降级为 http 重试
+    let client = reqwest::Client::new();
+    let mut urls = vec![download_url.clone()];
+    if let Some(rest) = download_url.strip_prefix("https://") {
+        urls.push(format!("http://{}", rest));
+    }
+    let mut response = None;
+    let mut last_err: Option<reqwest::Error> = None;
+    for url in &urls {
+        match client.get(url).send().await {
+            Ok(resp) => {
+                if url != &download_url {
+                    tracing::warn!(url = %url, "HTTPS 下载失败，已降级为 HTTP 下载");
+                }
+                response = Some(resp);
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(url = %url, error = %error_chain(&e), "更新包下载请求失败");
+                last_err = Some(e);
+            }
+        }
+    }
+    let response = match response {
+        Some(resp) => resp,
+        None => {
+            return Err(AppError::Business(format!(
+                "下载更新失败: {}",
+                last_err
+                    .as_ref()
+                    .map(|e| error_chain(e))
+                    .unwrap_or_default()
+            )));
+        }
+    };
     if !response.status().is_success() {
         return Err(AppError::Business(format!(
             "下载更新失败: HTTP {}",
@@ -265,7 +306,7 @@ async fn do_download(
     let mut last_emitted: f64 = 0.0;
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| AppError::Business(format!("下载更新中断: {}", e)))?;
+        let chunk = chunk.map_err(|e| AppError::Business(format!("下载更新中断: {}", error_chain(&e))))?;
         file.write_all(&chunk).await?;
         downloaded += chunk.len() as u64;
         if let Some(total) = total {
