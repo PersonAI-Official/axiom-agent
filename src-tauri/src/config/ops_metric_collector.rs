@@ -706,24 +706,41 @@ impl OpsMetricCollector {
             .delete_expired(retention_hours)
             .await;
 
-        // 采集日志：方式列放实际 SSH 采样命令，结果列放本轮采集到的指标值
+        // 采集日志：方式列放实际 SSH 采样命令（完整，截断上限取大于命令全长），
+        // 结果列放本轮采集到的指标值 + 服务/容器状态段的原始输出（与危险扫描日志同风格）
+        let sections = split_sections(&result.stdout);
+        let mut detail = format!(
+            "CPU {:.1}% · 内存 {:.1}% · 磁盘 {:.1}% · 网络入 {:.0}KB/s · 网络出 {:.0}KB/s · 磁盘读 {:.0}KB/s · 磁盘写 {:.0}KB/s · 连接数 {} · 线程数 {}",
+            sample.cpu,
+            sample.memory,
+            sample.disk,
+            sample.net_in,
+            sample.net_out,
+            sample.disk_read,
+            sample.disk_write,
+            sample.connections,
+            sample.thread_count,
+        );
+        for (key, label) in [
+            ("SVC", "服务"),
+            ("DOCKER", "容器(docker)"),
+            ("PODMAN", "容器(podman)"),
+        ] {
+            let raw = sections.get(key).map(|s| s.trim()).unwrap_or("");
+            // 空段与 __NO_XXX__ 占位（主机无 systemd/docker/podman）不展示
+            if !raw.is_empty() && !raw.starts_with("__NO_") {
+                detail.push_str(&format!(
+                    "\n{label}:\n{}",
+                    super::ops_log_bridge::truncate(raw, 500)
+                ));
+            }
+        }
         super::ops_log_bridge::emit_collect_log(
             "INFO",
             "指标采集",
             &server.name,
-            &super::ops_log_bridge::truncate(&command, 300),
-            &format!(
-                "CPU {:.1}% · 内存 {:.1}% · 磁盘 {:.1}% · 网络入 {:.0}KB/s · 网络出 {:.0}KB/s · 磁盘读 {:.0}KB/s · 磁盘写 {:.0}KB/s · 连接数 {} · 线程数 {}",
-                sample.cpu,
-                sample.memory,
-                sample.disk,
-                sample.net_in,
-                sample.net_out,
-                sample.disk_read,
-                sample.disk_write,
-                sample.connections,
-                sample.thread_count,
-            ),
+            &super::ops_log_bridge::truncate(&command, 2000),
+            &detail,
         );
 
         // 连通恢复：清失败计数 + 恢复失联告警
