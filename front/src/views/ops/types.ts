@@ -234,6 +234,10 @@ export interface TokenUsage {
   outputToken?: number
   /** 命中缓存的输入 token 数 */
   cachedInputToken?: number
+  /** 输出速度（token/秒）= outputToken / 模型运行耗时（MODEL_RUN_STARTED -> 结束事件） */
+  outputSpeed?: number
+  /** 本次模型运行耗时（毫秒） */
+  durationMs?: number
   ts: number
 }
 
@@ -256,6 +260,8 @@ export interface ChatSession {
   waitingAskUser?: boolean
   /** 最近一次模型调用的 token 消耗 */
   tokenUsage?: TokenUsage
+  /** 当前模型运行开始时间（MODEL_RUN_STARTED 事件时间戳，毫秒；运行结束清除），用于计算输出速度 */
+  modelRunStartedAt?: number
 }
 
 // 审计目标类型（server 服务器 / database 数据库 / local 本地）

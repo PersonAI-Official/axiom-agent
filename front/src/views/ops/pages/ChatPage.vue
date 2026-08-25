@@ -578,7 +578,7 @@ const pendingInputHint = computed(() =>
         : '有提问待回答，请完成全部回答后继续对话'
 )
 
-// ---- 上下文占用与缓存命中率（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
+// ---- 上下文占用、缓存命中率与输出速度（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
 
 /** 会话上下文允许的最大 token 数（系统配置 sessionMaxWindowToken，与后端默认值一致取 10000） */
 const contextWindowTokens = ref(10000)
@@ -612,6 +612,11 @@ const contextWarn = computed(() => (contextPercent.value ?? 0) >= 80)
 
 function formatTokens(n: number): string {
     return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+}
+
+/** 输出速度格式化：>=10 取整（如 12 t/s），<10 保留一位小数（如 8.5 t/s） */
+function formatSpeed(n: number): string {
+    return n >= 10 ? n.toFixed(0) : n.toFixed(1)
 }
 
 /**
@@ -1200,6 +1205,11 @@ onBeforeUnmount(() => {
               class="token-stat"
               :title="`缓存命中：${formatTokens(tokenUsage.cachedInputToken ?? 0)} / ${formatTokens(tokenUsage.inputToken)} tokens`"
             >缓存命中 {{ cacheHitPercent.toFixed(0) }}%</span>
+            <span
+              v-if="tokenUsage.outputSpeed !== undefined"
+              class="token-stat"
+              :title="`输出速度：${formatTokens(tokenUsage.outputToken ?? 0)} tokens / ${((tokenUsage.durationMs ?? 0) / 1000).toFixed(1)}s`"
+            >输出 {{ formatSpeed(tokenUsage.outputSpeed) }} t/s</span>
           </span>
           <span v-else class="ops-mono-tag ops-text-faint">powered by axiom-agent</span>
         </div>

@@ -284,6 +284,16 @@ export function onQuestCreated(
     })
 }
 
+/** 事件携带的时间戳（ISO 字符串）转毫秒，缺失/非法时回退为当前时间 */
+function eventTs(payload: AguiPayload): number {
+    const t = typeof payload.timestamp === 'string' ? payload.timestamp : ''
+    if (t) {
+        const ms = Date.parse(t)
+        if (!Number.isNaN(ms)) return ms
+    }
+    return Date.now()
+}
+
 /** 从事件 payload 提取 token 消耗并记录到会话（REASONING_END 顶层字段 / MODEL_RUN_FINISHED result 内） */
 export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts: number = Date.now()) {
     const result = payload.result as Record<string, unknown> | undefined
@@ -291,10 +301,20 @@ export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts
     if (typeof inputToken !== 'number' || inputToken <= 0) return
     const outputToken = payload.outputToken ?? result?.outputToken
     const cachedInputToken = payload.cachedInputToken ?? result?.cachedInputToken
+    // 输出速度 = 输出 token 数 / 本次模型运行耗时（MODEL_RUN_STARTED -> 当前事件）
+    const startedAt = session.modelRunStartedAt
+    const durationMs =
+        typeof startedAt === 'number' && ts > startedAt ? ts - startedAt : undefined
+    const outputSpeed =
+        typeof outputToken === 'number' && outputToken > 0 && durationMs !== undefined
+            ? outputToken / (durationMs / 1000)
+            : undefined
     session.tokenUsage = {
         inputToken,
         outputToken: typeof outputToken === 'number' ? outputToken : undefined,
         cachedInputToken: typeof cachedInputToken === 'number' ? cachedInputToken : undefined,
+        outputSpeed,
+        durationMs,
         ts,
     }
 }
@@ -797,12 +817,17 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         }
         break
     }
+    case 'MODEL_RUN_STARTED':
+        // 记录本次模型运行开始时间，供 REASONING_END / MODEL_RUN_FINISHED 计算输出速度
+        session.modelRunStartedAt = eventTs(payload)
+        break
     case 'MODEL_RUN_FINISHED':
         // 不在运维对话页渲染，仅提取 token 消耗（无推理输出的模型不会发 REASONING_END，在此兜底）
         captureTokenUsage(payload, session)
+        delete session.modelRunStartedAt
         break
     default:
-        // MODEL_RUN_STARTED / RAW 等不在运维对话页渲染
+        // RAW 等不在运维对话页渲染
         break
     }
 }
