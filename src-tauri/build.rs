@@ -9,7 +9,26 @@ fn main() {
         tauri_build::WindowsAttributes::new_without_app_manifest(),
     ))
     .expect("tauri_build failed");
+    compile_plugin_proto();
     embed_app_manifest();
+}
+
+/// 使用 tonic-build 生成 axiom.plugin.v1 gRPC 客户端代码（输出到 OUT_DIR，
+/// 由 src/plugin_proto.rs 通过 include! 引入；只生成客户端，不生成服务端骨架）。
+fn compile_plugin_proto() {
+    // 优先使用 PROTOC 环境变量指定的 protoc；
+    // 未指定时使用 protoc-bin-vendored 内置的 protoc，无需系统安装
+    if std::env::var("PROTOC").is_err() {
+        std::env::set_var(
+            "PROTOC",
+            protoc_bin_vendored::protoc_bin_path().expect("protoc-bin-vendored 初始化失败"),
+        );
+    }
+    tonic_build::configure()
+        .build_server(false)
+        .compile_protos(&["proto/axiom.plugin.v1.proto"], &["proto"])
+        .expect("axiom.plugin.v1 proto 编译失败");
+    println!("cargo:rerun-if-changed=proto/axiom.plugin.v1.proto");
 }
 
 /// 与 tauri-build 默认 manifest 相同的 Common-Controls v6 依赖声明。

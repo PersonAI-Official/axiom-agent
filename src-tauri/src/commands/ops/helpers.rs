@@ -7,7 +7,7 @@ use crate::config::AppState;
 use crate::error::AppError;
 use crab_chatmodel::{ChatAiModelBuilder, ChatContextManager};
 
-/// 前端 authType 归一化：privateKey → private_key
+/// 前端 authType 归一化：privateKey → private_key；其余（含 plugin）原样通过
 pub fn normalize_auth_type(auth_type: &str) -> String {
     match auth_type {
         "privateKey" => "private_key".to_string(),

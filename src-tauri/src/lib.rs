@@ -19,6 +19,7 @@ mod config;
 pub mod constants;
 mod error;
 mod handler;
+pub mod plugin_proto;
 pub mod updater;
 
 // ==================== 日志 ====================

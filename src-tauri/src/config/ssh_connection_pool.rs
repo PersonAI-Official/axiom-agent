@@ -6,6 +6,9 @@
 //!
 //! 凭证流：`server_id` → `OpsServerMapper` 查连接信息 → `ops_server.credential`（密文）
 //! → `credential_crypto` 解密 → 密码/私钥明文（仅内存使用，不写日志）。
+//!
+//! 路由：作为远程操作的统一门面，`auth_type == "plugin"` 的服务器委托给
+//! [`PluginConnectionPool`]（gRPC 插件通道），其余 auth_type 走本池的 SSH 路径。
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -21,6 +24,7 @@ use ssh2::{CheckResult, KnownHostFileKind, Session};
 use tokio::sync::Mutex;
 
 use crate::config::credential_crypto;
+use crate::config::plugin_connection_pool::PluginConnectionPool;
 
 /// 空闲超时时间（10 分钟）
 const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
@@ -55,9 +59,10 @@ struct SshSessionHolder {
     last_used: StdMutex<Instant>,
 }
 
-/// SSH 连接池
+/// SSH 连接池（远程操作统一门面：auth_type=plugin 时委托 plugin_pool 走 gRPC 插件通道）
 pub struct SshConnectionPool {
     sessions: Arc<Mutex<HashMap<String, Arc<SshSessionHolder>>>>,
+    plugin_pool: PluginConnectionPool,
     ops_server_mapper: Arc<dyn OpsServerMapper>,
     known_hosts_path: PathBuf,
     data_dir: PathBuf,
@@ -69,22 +74,29 @@ impl SshConnectionPool {
         known_hosts_path: impl Into<PathBuf>,
         data_dir: impl Into<PathBuf>,
     ) -> Self {
+        let data_dir = data_dir.into();
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            // 与 SSH 池共用同一 mapper 与 data_dir（凭证解密主密钥位于 data_dir）
+            plugin_pool: PluginConnectionPool::new(ops_server_mapper.clone(), data_dir.clone()),
             ops_server_mapper,
             known_hosts_path: known_hosts_path.into(),
-            data_dir: data_dir.into(),
+            data_dir,
         }
+    }
+
+    /// 仅加载 server_id 对应的 ops_server 记录（不解密凭证）
+    async fn load_po(&self, server_id: &str) -> Result<OpsServerPo, String> {
+        self.ops_server_mapper
+            .get_by_id(server_id)
+            .await
+            .map_err(|e| format!("查询服务器失败: {e}"))?
+            .ok_or_else(|| "服务器不存在".to_string())
     }
 
     /// 解析 server_id → (服务器连接信息, 凭证明文)（ops_server.credential 为密文，此处解密）
     async fn resolve(&self, server_id: &str) -> Result<(OpsServerPo, String), String> {
-        let po = self
-            .ops_server_mapper
-            .get_by_id(server_id)
-            .await
-            .map_err(|e| format!("查询服务器失败: {e}"))?
-            .ok_or_else(|| "服务器不存在".to_string())?;
+        let po = self.load_po(server_id).await?;
         let encrypted = po
             .credential
             .clone()
@@ -136,6 +148,13 @@ impl SshConnectionPool {
         command: &str,
         on_output: Option<ToolOutputEmitter>,
     ) -> Result<SshExecResult, String> {
+        // 按 auth_type 路由：plugin 走 gRPC 插件通道（超时用插件默认，on_output 透传），其余走 SSH
+        if self.load_po(server_id).await?.auth_type == "plugin" {
+            return self
+                .plugin_pool
+                .exec(server_id, command, None, on_output)
+                .await;
+        }
         let holder = self.get_or_connect(server_id).await?;
         let command = command.to_string();
         let started = Instant::now();
@@ -158,6 +177,10 @@ impl SshConnectionPool {
     ///
     /// 连接/执行失败不返回 Err，而是 `ok=false` + `error`，便于调用方统一回写状态。
     pub async fn test_connection(&self, server_id: &str) -> Result<TestConnectionResult, String> {
+        // 按 auth_type 路由：plugin 走 gRPC 插件通道，其余走 SSH
+        if self.load_po(server_id).await?.auth_type == "plugin" {
+            return self.plugin_pool.test_connection(server_id).await;
+        }
         let started = Instant::now();
         match self
             .exec(server_id, "uname -sm; cat /etc/os-release 2>/dev/null", None)
@@ -202,10 +225,12 @@ impl SshConnectionPool {
         }
     }
 
-    /// 断开指定服务器的连接
+    /// 断开指定服务器的连接（SSH 会话缓存与插件 Channel/Token 一并清理）
     pub async fn disconnect(&self, server_id: &str) {
         let mut sessions = self.sessions.lock().await;
         sessions.remove(server_id);
+        drop(sessions);
+        self.plugin_pool.disconnect(server_id).await;
     }
 
     /// 通过 SFTP 上传本地文件到远程服务器
@@ -218,6 +243,13 @@ impl SshConnectionPool {
         remote_path: &str,
         progress: Option<Arc<dyn Fn(u64, u64) + Send + Sync>>,
     ) -> Result<(), String> {
+        // 按 auth_type 路由：plugin 走 gRPC 插件通道，其余走 SSH SFTP
+        if self.load_po(server_id).await?.auth_type == "plugin" {
+            return self
+                .plugin_pool
+                .upload_file(server_id, local_path, remote_path, progress)
+                .await;
+        }
         let holder = self.get_or_connect(server_id).await?;
         let local_path = local_path.to_string();
         let remote_path = remote_path.to_string();
@@ -258,11 +290,13 @@ impl SshConnectionPool {
         .map_err(|e| format!("SFTP 上传任务异常: {e}"))?
     }
 
-    /// 断开全部连接
+    /// 断开全部连接（SSH 会话与插件 Channel/Token 一并清空）
     #[allow(dead_code)]
     pub async fn disconnect_all(&self) {
         let mut sessions = self.sessions.lock().await;
         sessions.clear();
+        drop(sessions);
+        self.plugin_pool.disconnect_all().await;
     }
 }
 
@@ -410,7 +444,8 @@ fn exec_on_session(
 ///
 /// 首行为 `uname -sm` 输出（如 `Linux x86_64`），其后为 os-release 内容；
 /// 系统名优先取 PRETTY_NAME，缺失时回退 uname 首行。
-fn parse_os_info(probe_output: &str) -> String {
+/// `pub(crate)`：plugin 连接池的 test_connection 复用同一解析逻辑。
+pub(crate) fn parse_os_info(probe_output: &str) -> String {
     let first_line = probe_output.lines().next().unwrap_or("").trim();
     let arch = first_line.split_whitespace().nth(1).unwrap_or("");
     let name = parse_pretty_name(probe_output)
@@ -454,5 +489,110 @@ mod tests {
         // 无 os-release（如 macOS / BSD）时回退 uname 首行
         assert_eq!(parse_os_info("Darwin arm64"), "Darwin arm64");
         assert_eq!(parse_os_info(""), "");
+    }
+
+    /// 路由测试桩：按 id 返回固定 po，其余方法不支持
+    struct StubMapper {
+        po: OpsServerPo,
+    }
+
+    impl OpsServerMapper for StubMapper {
+        async fn select_all(&self) -> crab_storage::Result<Vec<OpsServerPo>> {
+            unimplemented!()
+        }
+        async fn select_by_keyword(&self, _keyword: &str) -> crab_storage::Result<Vec<OpsServerPo>> {
+            unimplemented!()
+        }
+        async fn get_by_id(&self, id: &str) -> crab_storage::Result<Option<OpsServerPo>> {
+            Ok((id == self.po.id).then(|| self.po.clone()))
+        }
+        async fn insert(&self, _po: &OpsServerPo) -> crab_storage::Result<()> {
+            unimplemented!()
+        }
+        async fn update(&self, _po: &OpsServerPo) -> crab_storage::Result<()> {
+            unimplemented!()
+        }
+        async fn update_status(
+            &self,
+            _id: &str,
+            _status: &str,
+            _last_connected_at: Option<String>,
+        ) -> crab_storage::Result<()> {
+            unimplemented!()
+        }
+        async fn delete(&self, _id: &str) -> crab_storage::Result<()> {
+            unimplemented!()
+        }
+        async fn count_group_by_status(&self) -> crab_storage::Result<Vec<(String, i64)>> {
+            unimplemented!()
+        }
+        async fn update_notify_channels(
+            &self,
+            _id: &str,
+            _channel_ids_json: &str,
+        ) -> crab_storage::Result<()> {
+            unimplemented!()
+        }
+        async fn batch_update_group(
+            &self,
+            _server_ids: &[String],
+            _group_id: &str,
+        ) -> crab_storage::Result<u64> {
+            unimplemented!()
+        }
+        async fn update_group(&self, _server_id: &str, _group_id: &str) -> crab_storage::Result<()> {
+            unimplemented!()
+        }
+    }
+
+    fn stub_po(auth_type: &str) -> OpsServerPo {
+        OpsServerPo {
+            id: "srv-stub".to_string(),
+            name: String::new(),
+            host: "127.0.0.1".to_string(),
+            // 无真实服务端监听的端口，连接必然立即失败
+            port: 1,
+            username: String::new(),
+            auth_type: auth_type.to_string(),
+            // 非 `v1:` 前缀按旧版明文原样返回，绕过测试环境的主密钥依赖
+            credential: Some("plain-auth-code".to_string()),
+            distro: String::new(),
+            tags: String::new(),
+            location: String::new(),
+            status: "offline".to_string(),
+            last_connected_at: None,
+            create_time: None,
+            update_time: None,
+            notify_channel_ids: String::new(),
+            group_id: String::new(),
+        }
+    }
+
+    fn stub_pool(auth_type: &str) -> SshConnectionPool {
+        let data_dir = std::env::temp_dir().join(format!("ops-route-test-{}", uuid::Uuid::new_v4()));
+        SshConnectionPool::new(
+            Arc::new(StubMapper {
+                po: stub_po(auth_type),
+            }),
+            data_dir.join("known_hosts"),
+            data_dir,
+        )
+    }
+
+    #[tokio::test]
+    async fn test_exec_routes_plugin_to_plugin_pool() {
+        let pool = stub_pool("plugin");
+        let err = pool.exec("srv-stub", "echo hi", None).await.unwrap_err();
+        // 应走到插件 gRPC 连接失败，而非 SSH 路径的「不支持的认证方式」
+        assert!(err.contains("连接插件服务失败"), "got: {err}");
+        assert!(!err.contains("不支持的认证方式"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn test_exec_password_stays_ssh_path() {
+        // 非 plugin 类型仍走 SSH 路径（此处 TCP 连接失败），确认未误路由到插件池
+        let pool = stub_pool("password");
+        let err = pool.exec("srv-stub", "echo hi", None).await.unwrap_err();
+        assert!(err.contains("TCP 连接失败"), "got: {err}");
     }
 }

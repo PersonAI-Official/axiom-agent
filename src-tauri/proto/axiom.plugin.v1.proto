@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+package axiom.plugin.v1;
+
+// ──────────────────────────────────────────
+// 命令执行服务
+// ──────────────────────────────────────────
+service CmdExecService {
+    // 执行命令，流式返回 stdout/stderr
+    rpc Execute(ExecRequest) returns (stream ExecResponse);
+}
+
+message ExecRequest {
+    string command = 1;           // 要执行的命令
+    string working_dir = 2;       // 工作目录（可选）
+    map<string, string> env = 3;  // 环境变量（可选，危险变量会被过滤）
+    reserved 4;                   // 原 auth_token 字段已移除：Token 通过 gRPC metadata 传递
+    reserved "auth_token";
+    int32 timeout_seconds = 5;    // 超时时间（可选，默认 300s）
+}
+
+message ExecResponse {
+    oneof output {
+        string stdout = 1;        // 标准输出
+        string stderr = 2;        // 错误输出
+    }
+    bool finished = 3;            // 是否执行完毕
+    int32 exit_code = 4;          // 退出码（finished=true 时有效）
+}
+
+// ──────────────────────────────────────────
+// 鉴权服务
+// ──────────────────────────────────────────
+service AuthService {
+    // 用授权码换取访问 Token。
+    // 授权码只在部署时通过带外渠道（服务器控制台）分发，
+    // 服务端不提供任何直接读取授权码的接口。
+    rpc ExchangeToken(ExchangeTokenRequest) returns (ExchangeTokenResponse);
+}
+
+message ExchangeTokenRequest {
+    string auth_code = 1;  // 部署时分发的授权码
+}
+
+message ExchangeTokenResponse {
+    string token = 1;      // 访问 Token，调用受保护服务时放入 metadata: authorization
+    int64 expires_at = 2;  // Token 过期时间（Unix 秒）
+}
+
+// ──────────────────────────────────────────
+// 文件传输服务
+// ──────────────────────────────────────────
+service FileTransferService {
+    // 上传文件到服务器（客户端流式）
+    rpc Upload(stream FileUploadRequest) returns (FileUploadResponse);
+    // 从服务器下载文件（服务端流式）
+    rpc Download(FileDownloadRequest) returns (stream FileDownloadResponse);
+}
+
+message FileUploadRequest {
+    oneof payload {
+        FileUploadMetadata metadata = 1;  // 首条消息：文件元信息
+        bytes content = 2;                // 后续消息：文件内容 chunk
+    }
+}
+
+message FileUploadMetadata {
+    string file_path = 1;        // 目标路径（绝对路径）
+    uint32 file_mode = 2;        // 文件权限，如 0o644
+    bool overwrite = 3;          // 是否覆盖已存在文件
+    uint64 total_size = 4;       // 文件总大小（可选，用于进度计算）
+}
+
+message FileUploadResponse {
+    string file_path = 1;        // 实际写入路径
+    uint64 size = 2;             // 写入字节数
+    string checksum = 3;         // SHA256 校验和
+}
+
+message FileDownloadRequest {
+    string file_path = 1;        // 源文件路径（绝对路径）
+    uint64 offset = 2;           // 读取偏移量（支持断点续传，默认 0）
+    uint32 max_chunk_size = 3;   // 每 chunk 最大字节数（默认 64KB）
+}
+
+message FileDownloadResponse {
+    bytes content = 1;           // 文件内容 chunk
+    uint64 offset = 2;           // 当前 chunk 的起始偏移量
+    bool finished = 3;           // 是否传输完毕
+    uint64 total_size = 4;       // 文件总大小（首条消息返回）
+    string checksum = 5;         // SHA256 校验和（最后一条消息返回）
+}

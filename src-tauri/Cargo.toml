@@ -13,6 +13,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 # 为测试二进制嵌入 comctl32 v6 manifest（见 build.rs）
 embed-resource = "3"
+# 插件 gRPC 客户端代码生成（proto 见 src-tauri/proto/axiom.plugin.v1.proto）
+tonic-build = "0.12"
+# protoc 未安装时使用内置版本（与 axiom-agent-client 保持一致）
+protoc-bin-vendored = "3"
 
 [dependencies]
 tauri = { version = "2.11", features = ["tray-icon", "image-png", "unstable"] }
@@ -71,6 +75,10 @@ tokio-util = { version = "0.7", features = ["compat"] }  # tiberius 连接 TcpSt
 rusqlite = { version = "0.31", features = ["bundled"] }  # SQLite 数据源（与 crab-storage 版本对齐）
 aes-gcm = "0.10"               # 凭证加密 AES-256-GCM（见 §6）
 rand = "0.8"                   # 主密钥 / nonce 生成
+
+# 客户端插件（plugin）接入方式：gRPC 客户端（proto 见 src-tauri/proto/axiom.plugin.v1.proto）
+tonic = "0.12"
+prost = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

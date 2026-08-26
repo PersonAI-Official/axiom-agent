@@ -25,6 +25,7 @@ pub mod ops_prediction_engine;
 pub mod ops_report_engine;
 pub mod ops_scan_engine;
 pub mod ops_scan_rules;
+pub mod plugin_connection_pool;
 pub mod shell_session_pool;
 pub mod ssh_connection_pool;
 pub mod time_format;

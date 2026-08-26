@@ -61,13 +61,20 @@ async fn insert_server(
         Some(credential_crypto::encrypt_server_credential(&state.data_dir, &req.credential)
             .map_err(AppError::Internal)?)
     };
+    let auth_type = helpers::normalize_auth_type(&req.auth_type);
+    // 端口缺省：plugin 为 gRPC 插件默认端口，其余按 SSH 22
+    let port = req.port.unwrap_or(if auth_type == "plugin" {
+        crate::config::plugin_connection_pool::DEFAULT_PLUGIN_PORT as i64
+    } else {
+        22
+    });
     let po = crab_storage::OpsServerPo {
         id: server_id.clone(),
         name: req.name.trim().to_string(),
         host: req.host.trim().to_string(),
-        port: req.port.unwrap_or(22),
+        port,
         username: req.username,
-        auth_type: helpers::normalize_auth_type(&req.auth_type),
+        auth_type,
         credential: credential_encrypted,
         distro: String::new(),
         tags: req.tags.unwrap_or_default().join(","),
@@ -163,6 +170,10 @@ pub async fn ops_server_update(
     }
     if let Some(auth_type) = req.auth_type {
         po.auth_type = super::helpers::normalize_auth_type(&auth_type);
+        // 切换为 plugin 且本次未指定端口、原端口仍是 SSH 默认/未配置时，回落到插件默认端口
+        if po.auth_type == "plugin" && req.port.is_none() && (po.port <= 0 || po.port == 22) {
+            po.port = crate::config::plugin_connection_pool::DEFAULT_PLUGIN_PORT as i64;
+        }
     }
     if let Some(tags) = req.tags {
         po.tags = tags.join(",");

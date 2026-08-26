@@ -130,7 +130,13 @@ impl OpsServerHandler for TauriOpsServerHandler {
         // 主机名选填：为空时保留空串，连接测试成功后由命令探测结果回填
         let name = request.name.trim().to_string();
 
-        let port = request.port.unwrap_or(22) as i64;
+        let auth_type = normalize_auth_type(&request.auth_type);
+        // 端口缺省：plugin 为 gRPC 插件默认端口，其余按 SSH 22
+        let port = request.port.unwrap_or(if auth_type == "plugin" {
+            crate::config::plugin_connection_pool::DEFAULT_PLUGIN_PORT
+        } else {
+            22
+        }) as i64;
         // 凭证加密后入库（与数据源凭证共用 AES-256-GCM + secret.key 主密钥）
         let credential_encrypted = credential_crypto::encrypt_server_credential(
             &self.deps.data_dir,
@@ -143,7 +149,7 @@ impl OpsServerHandler for TauriOpsServerHandler {
             host: request.host.trim().to_string(),
             port,
             username: request.username.trim().to_string(),
-            auth_type: normalize_auth_type(&request.auth_type),
+            auth_type,
             credential: Some(credential_encrypted),
             distro: String::new(),
             tags: request.tags.unwrap_or_default(),
