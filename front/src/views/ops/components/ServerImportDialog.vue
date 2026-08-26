@@ -20,7 +20,7 @@ interface ImportRow {
     host: string
     port: number
     username: string
-    authType: 'password' | 'privateKey'
+    authType: 'password' | 'privateKey' | 'plugin'
     credential: string
     tags: string[]
     location: string
@@ -38,8 +38,12 @@ const invalidCount = computed(() => rows.value.filter((r) => r.error).length)
 /** 依据当前可编辑字段实时校验（补全凭证后自动转为有效） */
 function validateRow(r: ImportRow): string | undefined {
     if (!r.host) return '缺少 host / ip'
-    if (!r.username) return '缺少 username'
-    if (!r.credential.trim()) return r.authType === 'password' ? '缺少 password' : '缺少 privateKey'
+    // plugin 模式用户名非必填（归一化时已填 '-'）；SSH 模式必填
+    if (r.authType !== 'plugin' && !r.username) return '缺少 username'
+    if (!r.credential.trim()) {
+        if (r.authType === 'plugin') return '缺少授权码'
+        return r.authType === 'password' ? '缺少 password' : '缺少 privateKey'
+    }
     return undefined
 }
 
@@ -73,10 +77,15 @@ function reset() {
 function normalizeEntry(raw: unknown): ImportRow {
     const obj = (raw ?? {}) as Record<string, unknown>
     const host = String(obj.host ?? obj.ip ?? '').trim()
-    const username = String(obj.username ?? '').trim()
+    const authType: 'password' | 'privateKey' | 'plugin' =
+        String(obj.authType ?? '') === 'privateKey' || String(obj.authType ?? '') === 'private_key'
+            ? 'privateKey'
+            : String(obj.authType ?? '') === 'plugin'
+                ? 'plugin'
+                : 'password'
+    // plugin 模式用户名非必填，归一化为 '-'（后端导入要求 username 非空）
+    const username = String(obj.username ?? '').trim() || (authType === 'plugin' ? '-' : '')
     const port = Number(obj.port ?? 22) || 22
-    const authType: 'password' | 'privateKey' =
-        String(obj.authType ?? '') === 'privateKey' ? 'privateKey' : 'password'
     let credential = String(obj.credential ?? '').trim()
     if (!credential && authType === 'password') credential = String(obj.password ?? '').trim()
     if (!credential && authType === 'privateKey') credential = String(obj.privateKey ?? '').trim()
@@ -93,8 +102,11 @@ function normalizeEntry(raw: unknown): ImportRow {
 
     let error: string | undefined
     if (!host) error = '缺少 host / ip'
-    else if (!username) error = '缺少 username'
-    else if (!credential) error = authType === 'password' ? '缺少 password' : '缺少 privateKey'
+    else if (authType !== 'plugin' && !username) error = '缺少 username'
+    else if (!credential) {
+        if (authType === 'plugin') error = '缺少授权码'
+        else error = authType === 'password' ? '缺少 password' : '缺少 privateKey'
+    }
     return {
         name: String(obj.name ?? '').trim(),
         host,
@@ -164,6 +176,16 @@ async function downloadTemplate() {
             tags: ['生产', 'db'],
             location: '北京-A',
         },
+        {
+            name: 'bf-01',
+            host: '10.20.0.3',
+            port: 50051,
+            username: '',
+            authType: 'plugin',
+            credential: '你的客户端授权码',
+            tags: ['生产', '堡垒机'],
+            location: '北京-A',
+        },
     ]
     await downloadTextFile('servers-template.json', JSON.stringify(sample, null, 2), 'application/json')
 }
@@ -174,7 +196,8 @@ function onSubmit() {
         name: r.name,
         host: r.host,
         port: r.port,
-        username: r.username,
+        // plugin 模式用户名非必填，空值归一化为 '-'（后端导入要求 username 非空）
+        username: r.authType === 'plugin' ? (r.username || '-') : r.username,
         authType: r.authType,
         credential: r.credential,
         tags: r.tags,
@@ -214,8 +237,9 @@ function onSubmit() {
         </button>
       </div>
       <div class="import-tip">
-        字段说明：host / ip（地址）、username（用户）、credential（密码或私钥，也兼容 password / privateKey 字段）、
-        authType（password / privateKey，默认 password）、port（默认 22）、tags（标签数组或逗号分隔）、location（位置）、name（主机名，选填）。
+        字段说明：host / ip（地址）、username（用户；plugin 可省略，默认 -）、credential（密码 / 私钥 / 授权码，
+        也兼容 password / privateKey 字段）、authType（password / privateKey / plugin，默认 password）、
+        port（默认 22，plugin 建议 50051）、tags（标签数组或逗号分隔）、location（位置）、name（主机名，选填）。
         导入后会自动连接测试，凭证直存后端且不会回显。
       </div>
     </div>
@@ -258,6 +282,7 @@ function onSubmit() {
                 <select v-model="r.authType" class="ops-input ops-mono auth-select">
                   <option value="password">密码</option>
                   <option value="privateKey">私钥</option>
+                  <option value="plugin">插件</option>
                 </select>
               </td>
               <td>
@@ -265,7 +290,7 @@ function onSubmit() {
                   v-model="r.credential"
                   type="password"
                   class="ops-input ops-mono credential-input"
-                  :placeholder="r.error || (r.authType === 'password' ? '密码' : '私钥内容')"
+                  :placeholder="r.error || (r.authType === 'plugin' ? '授权码' : r.authType === 'password' ? '密码' : '私钥内容')"
                 />
               </td>
               <td>

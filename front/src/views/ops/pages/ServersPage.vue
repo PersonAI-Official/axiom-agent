@@ -182,7 +182,7 @@ async function exportServers() {
             host: s.host,
             port: s.port,
             username: s.username,
-            authType: s.authType === 'private_key' ? 'privateKey' : 'password',
+            authType: s.authType === 'private_key' ? 'privateKey' : s.authType === 'plugin' ? 'plugin' : 'password',
             credential: s.credential ?? '',
             tags: s.tags ? s.tags.split(',').filter(Boolean) : [],
             location: s.location,

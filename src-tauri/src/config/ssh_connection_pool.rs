@@ -496,6 +496,7 @@ mod tests {
         po: OpsServerPo,
     }
 
+    #[async_trait::async_trait]
     impl OpsServerMapper for StubMapper {
         async fn select_all(&self) -> crab_storage::Result<Vec<OpsServerPo>> {
             unimplemented!()

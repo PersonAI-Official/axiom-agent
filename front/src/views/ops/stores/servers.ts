@@ -36,18 +36,20 @@ export interface AddServerInput {
   host: string
   port: number
   username: string
-  authType: 'password' | 'privateKey'
+  authType: 'password' | 'privateKey' | 'plugin'
   credential: string
   tags: string[]
   location?: string
 }
 
-/** 编辑服务器：凭证（密码/私钥）不可在此修改，其余信息可编辑 */
+/** 编辑服务器：未传 credential 时沿用原凭证；authType 变更时连接方式随之切换 */
 export interface EditServerInput {
   name: string
   host: string
   port: number
   username: string
+  authType?: 'password' | 'privateKey' | 'plugin'
+  credential?: string
   tags: string[]
   location?: string
 }
@@ -75,6 +77,7 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         ip: po.host,
         port: po.port,
         username: po.username,
+        authType: po.authType,
         status: po.status,
         distro: po.distro,
         tags: po.tags ? po.tags.split(',').filter(Boolean) : [],
@@ -236,7 +239,7 @@ export const useOpsServersStore = defineStore('opsServers', () => {
     }
 
     async function update(id: string, input: EditServerInput) {
-        // 后端部分更新：未传 credential 时保留原凭证
+        // 后端部分更新：未传 credential（或空）时保留原凭证；authType 变更时切换连接方式
         await $api.ops.serverUpdate({
             id,
             name: input.name,
@@ -245,6 +248,8 @@ export const useOpsServersStore = defineStore('opsServers', () => {
             username: input.username,
             tags: input.tags,
             location: input.location,
+            authType: input.authType,
+            credential: input.credential,
         })
         await load()
     }

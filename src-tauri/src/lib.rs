@@ -1382,6 +1382,9 @@ pub fn run() {
             commands::updater::check_update,
             commands::updater::start_download_update,
             commands::updater::get_update_status,
+            // 插件客户端（堡垒机 Linux 客户端）版本检查与下载
+            commands::plugin_client::plugin_client_check,
+            commands::plugin_client::plugin_client_download_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

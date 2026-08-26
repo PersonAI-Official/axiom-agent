@@ -230,6 +230,7 @@ export async function handleMockCommand<T = unknown>(
         return delay([
             { id: 'mock-srv-1', name: 'web-01', host: '10.20.0.1', port: 22, username: 'ops', authType: 'password', credential: 'mock-pass-1', distro: 'Ubuntu 22.04', tags: '生产,web', location: '北京-A', status: 'online' },
             { id: 'mock-srv-2', name: 'db-01', host: '10.20.0.2', port: 22, username: 'ops', authType: 'private_key', credential: 'mock-key-2', distro: 'CentOS 7', tags: '生产,db', location: '北京-A', status: 'online' },
+            { id: 'mock-srv-3', name: 'bf-01', host: '10.20.0.3', port: 50051, username: '-', authType: 'plugin', credential: 'mock-auth-3', distro: 'Linux 堡垒机', tags: '生产,堡垒机', location: '北京-A', status: 'online' },
         ] as unknown as T)
     case 'ops_server_add': {
         const req = (args?.req || {}) as Record<string, unknown>
@@ -263,6 +264,21 @@ export async function handleMockCommand<T = unknown>(
         return delay(true as unknown as T)
     case 'ops_server_test_connection':
         return delay({ ok: true, latencyMs: 12, distro: 'Ubuntu 22.04 LTS', hostname: 'mock-host' } as unknown as T)
+
+    // ---- 插件客户端（堡垒机 Linux 客户端）版本检查与下载 ----
+    case 'plugin_client_check':
+        return delay({
+            available: true,
+            version: '1.2.0',
+            versionId: 'mock-ver-plug-1',
+            packages: [
+                { osType: 310, osName: 'Linux x86', fileName: 'axiom-agent-client-linux-x86.tar.gz' },
+                { osType: 320, osName: 'Linux x86_64', fileName: 'axiom-agent-client-linux-x86_64.tar.gz' },
+                { osType: 330, osName: 'Linux ARM64', fileName: 'axiom-agent-client-linux-arm64.tar.gz' },
+            ],
+        } as unknown as T)
+    case 'plugin_client_download_url':
+        return delay('https://mock.example.com/axiom-agent-client-linux-x86_64.tar.gz' as unknown as T)
     case 'ops_server_refresh': {
         const id = args?.id as string | undefined
         const items = id ? [id] : ['srv-01', 'srv-02']

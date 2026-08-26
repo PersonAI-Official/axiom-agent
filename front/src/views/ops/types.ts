@@ -17,6 +17,8 @@ export interface Server {
   host: string
   port: number
   username: string
+  /** 认证方式（后端原值：password / private_key / plugin，编辑回显用） */
+  authType?: string
   status: ServerStatus
   distro: string
   tags: string[]

@@ -18,6 +18,7 @@ pub mod ops_quick_action;
 pub mod ops_report;
 pub mod ops_scan;
 pub mod ops_server_group;
+pub mod plugin_client;
 pub mod schedule;
 pub mod secret_key;
 pub mod server_auth;

@@ -3,12 +3,20 @@ import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plug, Pencil } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
+import apiList from '@/api/apiList'
+import type pluginClientApi from '@/api/moudels/pluginClient'
+import type { PluginClientInfo, PluginClientPackage } from '@/api/moudels/pluginClient'
+import { openExternalUrl } from '@/utils/tauri'
 import type { AddServerInput, EditServerInput } from '../stores/servers'
 import type { Server } from '../types'
 
+type FormAuthType = 'password' | 'privateKey' | 'plugin'
+
+const $api = apiList as { pluginClient: typeof pluginClientApi }
+
 const props = defineProps<{
     modelValue: boolean
-    /** 传入时为编辑模式：凭证（密码/私钥）不可修改 */
+    /** 传入时为编辑模式：凭证未变更时沿用原凭证 */
     server?: Server
 }>()
 
@@ -19,6 +27,7 @@ const emit = defineEmits<{
 }>()
 
 const isEdit = computed(() => !!props.server)
+const isPlugin = computed(() => form.value.authType === 'plugin')
 
 const form = ref({
     name: '',
@@ -26,11 +35,21 @@ const form = ref({
     ip: '',
     port: 22,
     username: 'ops',
-    authType: 'password' as 'password' | 'privateKey',
+    authType: 'password' as FormAuthType,
     password: '',
     privateKey: '',
+    authCode: '',
     tags: '生产',
     location: '北京-A',
+})
+
+/** 编辑模式下服务器原认证方式（新增模式恒为当前选择；后端值为 password / private_key / plugin） */
+const originalAuthType = computed<FormAuthType>(() => {
+    if (!props.server) return form.value.authType
+    const t = props.server.authType
+    if (t === 'private_key') return 'privateKey'
+    if (t === 'plugin') return 'plugin'
+    return 'password'
 })
 
 // 每次打开弹窗时按模式初始化表单
@@ -45,37 +64,133 @@ watch(
             ip: s?.host ?? '',
             port: s?.port ?? 22,
             username: s?.username ?? 'ops',
-            authType: 'password',
+            authType: originalAuthType.value,
             password: '',
             privateKey: '',
+            authCode: '',
             tags: s?.tags.join(',') ?? '生产',
             location: s?.location ?? '北京-A',
+        }
+        // 打开时若已是插件模式，主动刷新一次下载区（authType 未变化时上面的 watch 不会触发）
+        if (isPlugin.value) refreshPluginClient()
+    },
+)
+
+// 认证方式联动：切到 plugin 默认端口 50051（回 SSH 时 22），并刷新下载区
+watch(
+    () => form.value.authType,
+    (t) => {
+        if (t === 'plugin') {
+            if (form.value.port === 22) form.value.port = 50051
+            refreshPluginClient()
+        } else {
+            if (form.value.port === 50051) form.value.port = 22
+            pluginInfo.value = null
         }
     },
 )
 
+// ─── 插件客户端版本检查 / 下载 ─────────────────────────────────
+
+const pluginInfo = ref<PluginClientInfo | null>(null)
+const downloadingOs = ref<number | null>(null)
+
+/**
+ * 查询插件客户端版本文件：有版本 + 有 Linux 包才展示下载区；
+ * 未登录 / 404 / 网络异常等一律视为不可下载，且不弹错误
+ */
+async function refreshPluginClient() {
+    try {
+        pluginInfo.value = await $api.pluginClient.check()
+    } catch {
+        pluginInfo.value = null
+    }
+}
+
+/** 仅当「服务端可查到版本且存在 Linux 安装包」才渲染下载区（有版本文件可查 + 有包的最简语义） */
+const pluginDownloadVisible = computed(
+    () =>
+        isPlugin.value &&
+        !!pluginInfo.value &&
+        pluginInfo.value.available &&
+        pluginInfo.value.packages.length > 0,
+)
+
+/** 点击下载：实时获取签名地址（临时地址不缓存）后交给系统浏览器打开 */
+async function downloadPackage(p: PluginClientPackage) {
+    if (downloadingOs.value !== null) return
+    downloadingOs.value = p.osType
+    try {
+        const url = await $api.pluginClient.downloadUrl({
+            params: { versionId: pluginInfo.value!.versionId, osType: p.osType },
+        })
+        await openExternalUrl(url)
+    } catch {
+        /* 获取/打开失败：invokeCommand 已统一弹错，这里不再叠加 */
+    } finally {
+        downloadingOs.value = null
+    }
+}
+
+// ─── 校验与提交 ─────────────────────────────────
+
+/** 按钮/提示按认证方式动态文案：plugin 用通用「连接测试」，SSH 场景保留「SSH 连接测试」 */
+const testTip = computed(() => {
+    if (isEdit.value) {
+        return '认证方式可切换并重新填写凭证；不切换时沿用原凭证。保存后连接会话将自动重建。'
+    }
+    return isPlugin.value
+        ? '提交后将自动进行客户端插件连接测试；授权码仅存密钥表，不回显。'
+        : '提交后将自动进行 SSH 连接测试并识别操作系统；主机名留空时自动通过命令探测回填。密码/私钥仅存密钥表，不回显。'
+})
+
+/** 取当前认证方式对应的凭证值（password → 密码；privateKey → 私钥；plugin → 授权码） */
+function currentCredential(): string {
+    if (form.value.authType === 'password') return form.value.password
+    if (form.value.authType === 'privateKey') return form.value.privateKey
+    return form.value.authCode
+}
+
 function onSubmit() {
+    // plugin 模式下用户名非必填，空值提交 '-'（gRPC 插件连接不依赖用户名，后端按字符串存储）
+    const username = isPlugin.value
+        ? (form.value.username.trim() || '-')
+        : form.value.username
     const base = {
         name: form.value.name.trim(),
         host: form.value.host || form.value.ip,
         port: form.value.port,
-        username: form.value.username,
+        username,
         tags: form.value.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
         location: form.value.location,
     }
-    if (isEdit.value) {
-        emit('submit-edit', { id: props.server!.id, ...base })
+    if (!isPlugin.value && !username.trim()) {
+        ElMessage.warning('请填写用户名')
         return
     }
-    const credential = form.value.authType === 'password' ? form.value.password : form.value.privateKey
+    const credential = currentCredential()
+    if (isEdit.value) {
+        // 编辑：切换认证方式时必须填写新凭证；不切换时留空沿用原凭证（后端部分更新）
+        if (form.value.authType !== originalAuthType.value && !credential.trim()) {
+            ElMessage.warning(isPlugin.value ? '请填写授权码' : '切换认证方式时请填写对应凭证')
+            return
+        }
+        emit('submit-edit', {
+            id: props.server!.id,
+            ...base,
+            authType: form.value.authType,
+            ...(credential.trim() ? { credential: credential.trim() } : {}),
+        })
+        return
+    }
     if (!credential.trim()) {
-        ElMessage.warning(form.value.authType === 'password' ? '请填写 SSH 登录密码' : '请填写私钥内容')
+        ElMessage.warning(isPlugin.value ? '请填写授权码' : '请填写 SSH 登录密码')
         return
     }
     emit('submit', {
         ...base,
         authType: form.value.authType,
-        credential,
+        credential: credential.trim(),
     })
 }
 </script>
@@ -101,45 +216,68 @@ function onSubmit() {
       <div class="form-grid-3">
         <div>
           <label class="ops-mono-tag form-label">端口</label>
-          <input v-model.number="form.port" type="number" class="ops-input ops-mono form-input" />
+          <input v-model.number="form.port" type="number" class="ops-input ops-mono form-input" :placeholder="isPlugin ? '50051' : '22'" />
         </div>
         <div>
-          <label class="ops-mono-tag form-label required">用户</label>
-          <input v-model="form.username" class="ops-input ops-mono form-input" />
+          <label class="ops-mono-tag form-label" :class="{ required: !isPlugin }">用户</label>
+          <input v-model="form.username" class="ops-input ops-mono form-input" :placeholder="isPlugin ? '选填（提交为 -）' : ''" />
         </div>
         <div>
           <label class="ops-mono-tag form-label">位置</label>
           <input v-model="form.location" class="ops-input ops-mono form-input" />
         </div>
       </div>
-      <template v-if="!isEdit">
-        <div class="form-grid-2">
-          <div>
-            <label class="ops-mono-tag form-label">认证方式</label>
-            <select v-model="form.authType" class="ops-input ops-mono form-input form-select">
-              <option value="password">密码</option>
-              <option value="privateKey">私钥</option>
-            </select>
-          </div>
-          <div v-if="form.authType === 'password'">
-            <label class="ops-mono-tag form-label required">密码</label>
-            <input
-              v-model="form.password"
-              type="password"
-              class="ops-input ops-mono form-input"
-              placeholder="SSH 登录密码"
-            />
-          </div>
+      <div class="form-grid-2">
+        <div>
+          <label class="ops-mono-tag form-label">认证方式</label>
+          <select v-model="form.authType" class="ops-input ops-mono form-input form-select">
+            <option value="password">密码</option>
+            <option value="privateKey">私钥</option>
+            <option value="plugin">客户端插件</option>
+          </select>
         </div>
-        <div v-if="form.authType === 'privateKey'">
-          <label class="ops-mono-tag form-label required">私钥内容</label>
-          <textarea
-            v-model="form.privateKey"
-            class="ops-input ops-mono form-input form-textarea"
-            placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+        <div v-if="form.authType === 'password'">
+          <label class="ops-mono-tag form-label required">密码</label>
+          <input
+            v-model="form.password"
+            type="password"
+            class="ops-input ops-mono form-input"
+            placeholder="SSH 登录密码"
           />
         </div>
-      </template>
+      </div>
+      <div v-if="form.authType === 'privateKey'">
+        <label class="ops-mono-tag form-label required">私钥内容</label>
+        <textarea
+          v-model="form.privateKey"
+          class="ops-input ops-mono form-input form-textarea"
+          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+        />
+      </div>
+      <div v-if="form.authType === 'plugin'">
+        <label class="ops-mono-tag form-label required">授权码</label>
+        <input
+          v-model="form.authCode"
+          type="password"
+          class="ops-input ops-mono form-input"
+          placeholder="在堡垒机客户端执行 axiom-agent-plugin reset-auth 获取"
+        />
+      </div>
+      <!-- 插件模式：Linux 客户端下载（仅有版本文件可查且存在 Linux 安装包时才显示；异常/版本缺失一律隐藏） -->
+      <div v-if="pluginDownloadVisible" class="plugin-download">
+        <span class="ops-mono-tag">Linux 客户端 v{{ pluginInfo?.version }} 可下载</span>
+        <div class="plugin-download-actions">
+          <button
+            v-for="p in pluginInfo?.packages ?? []"
+            :key="p.osType"
+            class="ops-btn-ghost download-btn"
+            :disabled="downloadingOs !== null"
+            @click="downloadPackage(p)"
+          >
+            {{ downloadingOs === p.osType ? '下载中…' : `下载 ${p.osName.replace(/^Linux\s*/i, '')}` }}
+          </button>
+        </div>
+      </div>
       <div>
         <label class="ops-mono-tag form-label">标签（逗号分隔）</label>
         <input v-model="form.tags" class="ops-input ops-mono form-input" placeholder="生产,web,nginx" />
@@ -147,9 +285,7 @@ function onSubmit() {
       <div class="form-tip">
         <Plug v-if="!isEdit" :size="13" class="tip-icon" />
         <Pencil v-else :size="13" class="tip-icon" />
-        {{ isEdit
-          ? '密码/私钥不可在此修改，仍使用原凭证；保存后连接会话将自动重建。'
-          : '提交后将自动进行 SSH 连接测试并识别操作系统；主机名留空时自动通过命令探测回填。密码/私钥仅存密钥表，不回显。' }}
+        {{ testTip }}
       </div>
       <div class="form-actions">
         <button class="ops-btn-ghost header-btn" @click="emit('update:modelValue', false)">取消</button>
@@ -164,6 +300,35 @@ function onSubmit() {
   height: 36px;
   padding: 0 12px;
   font-size: 12px;
+}
+
+.plugin-download {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-accent-rgb), 0.3);
+  background: rgba(var(--app-accent-rgb), 0.06);
+  padding: 10px 12px;
+}
+
+.plugin-download-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.download-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 }
 
 .form-stack {
