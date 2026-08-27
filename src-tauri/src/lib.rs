@@ -545,6 +545,22 @@ CPU/内存资源耗尽：自动杀掉消耗 CPU/内存最高的进程，重启�
         "VARCHAR(2000) NOT NULL DEFAULT ''",
     )?;
 
+    // 定时任务类型：schedule_task 幂等加列 task_type（dialog-对话任务 / script-脚本任务）、
+    // script_content（脚本内容）与 match_value（脚本输出匹配值，输出包含才触发）
+    ensure_column(
+        conn,
+        "schedule_task",
+        "task_type",
+        "VARCHAR(20) NOT NULL DEFAULT 'dialog'",
+    )?;
+    ensure_column(conn, "schedule_task", "script_content", "TEXT")?;
+    ensure_column(
+        conn,
+        "schedule_task",
+        "match_value",
+        "VARCHAR(500) DEFAULT ''",
+    )?;
+
     // §8.1 改造点 3：ops_scan_task 幂等加列 scope_type（存量行落 'server'，语义不变）；
     // 加列后把数据库巡检默认任务标记为数据源范围（UPDATE 幂等，引擎按列值判定任务范围）
     if !column_exists(conn, "ops_scan_task", "scope_type")? {
@@ -812,6 +828,58 @@ pub fn run() {
                                             return;
                                         }
                                     };
+                                    // 脚本任务（task_type='script'）：先在本机执行脚本，
+                                    // 执行结果包含匹配值才触发巡检，未命中或执行失败跳过本轮
+                                    if po.task_type.as_deref() == Some("script") {
+                                        let script = po
+                                            .script_content
+                                            .clone()
+                                            .unwrap_or_default();
+                                        let match_value = po
+                                            .match_value
+                                            .clone()
+                                            .unwrap_or_default();
+                                        if script.trim().is_empty()
+                                            || match_value.trim().is_empty()
+                                        {
+                                            tracing::warn!(
+                                                "脚本任务 {} 脚本或匹配值为空，跳过",
+                                                task_id
+                                            );
+                                            return;
+                                        }
+                                        let executor =
+                                            crab_chatagent::CommandExecutor::new().timeout(
+                                                std::time::Duration::from_secs(60),
+                                            );
+                                        match executor.execute_shell(&script).await {
+                                            Ok(result) => {
+                                                let output = format!(
+                                                    "{}\n{}",
+                                                    result.stdout, result.stderr
+                                                );
+                                                if !output.contains(&match_value) {
+                                                    tracing::info!(
+                                                        "脚本任务 {} 执行输出未命中匹配值，跳过本轮巡检",
+                                                        task_id
+                                                    );
+                                                    return;
+                                                }
+                                                tracing::info!(
+                                                    "脚本任务 {} 执行输出命中匹配值，触发巡检",
+                                                    task_id
+                                                );
+                                            }
+                                            Err(e) => {
+                                                tracing::warn!(
+                                                    "脚本任务 {} 脚本执行失败: {}，跳过本轮巡检",
+                                                    task_id,
+                                                    e
+                                                );
+                                                return;
+                                            }
+                                        }
+                                    }
                                     let content = po.task_content.unwrap_or_default();
                                     if content.trim().is_empty() {
                                         tracing::warn!(

@@ -163,6 +163,12 @@ pub struct ScheduleTaskPo {
     pub target_type: Option<String>,
     /// 巡检目标ID列表（逗号分隔，空=该类型全部目标）
     pub target_ids: Option<String>,
+    /// 任务类型：dialog-对话任务（默认，到点即创建会话并下发指令），script-脚本任务（先执行脚本，输出命中匹配值才触发）
+    pub task_type: Option<String>,
+    /// 脚本内容（仅脚本任务；触发前在本机执行，输出命中匹配值才下发指令）
+    pub script_content: Option<String>,
+    /// 脚本输出匹配值（仅脚本任务；脚本执行结果包含该字符串才触发）
+    pub match_value: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }

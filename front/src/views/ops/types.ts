@@ -341,6 +341,12 @@ export interface ScheduleTask {
   targetType: 'server' | 'database'
   /** 巡检目标ID列表（空数组=该类型全部目标） */
   targetIds: string[]
+  /** 任务类型：dialog=对话任务（到点即触发）/ script=脚本任务（先执行脚本，输出命中匹配值才触发） */
+  taskType: 'dialog' | 'script'
+  /** 脚本内容（仅脚本任务；触发前在本机执行） */
+  scriptContent: string
+  /** 脚本输出匹配值（仅脚本任务；执行结果包含该字符串才触发） */
+  matchValue: string
   lastRunAt?: number
   createdAt: number
 }

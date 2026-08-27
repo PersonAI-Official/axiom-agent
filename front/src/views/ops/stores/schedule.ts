@@ -13,6 +13,12 @@ export interface AddScheduleTaskInput {
   description: string
   cronExpression: string
   taskContent: string
+  /** 任务类型：dialog-对话任务 / script-脚本任务 */
+  taskType: 'dialog' | 'script'
+  /** 脚本内容（仅脚本任务） */
+  scriptContent: string
+  /** 脚本输出匹配值（仅脚本任务） */
+  matchValue: string
   targetType: 'server' | 'database'
   /** 目标ID数组（空=该类型全部目标） */
   targetIds: string[]
@@ -49,6 +55,9 @@ export const useOpsScheduleStore = defineStore('opsSchedule', () => {
                 taskContent: t.taskContent ?? '',
                 targetType: t.targetType === 'database' ? 'database' : 'server',
                 targetIds: (t.targetIds ?? '').split(',').filter(Boolean),
+                taskType: t.taskType === 'script' ? 'script' : 'dialog',
+                scriptContent: t.scriptContent ?? '',
+                matchValue: t.matchValue ?? '',
                 // 后端暂无执行时间字段，页面展示「未执行」
                 lastRunAt: undefined,
                 createdAt: parseMetricTime(t.createTime),
@@ -75,6 +84,9 @@ export const useOpsScheduleStore = defineStore('opsSchedule', () => {
             description: input.description,
             cronExpression: input.cronExpression,
             taskContent: input.taskContent,
+            taskType: input.taskType,
+            scriptContent: input.scriptContent,
+            matchValue: input.matchValue,
             targetType: input.targetType,
             targetIds: input.targetIds.join(','),
         })

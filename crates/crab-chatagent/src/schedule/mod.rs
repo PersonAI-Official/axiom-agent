@@ -47,6 +47,12 @@ pub struct ScheduleTask {
     pub target_type: String,
     /// 巡检目标ID列表（逗号分隔，空=该类型全部目标）
     pub target_ids: String,
+    /// 脚本内容（脚本任务专用：触发前先执行脚本，输出命中匹配值才下发指令；空=普通对话任务）
+    #[serde(default)]
+    pub script_content: String,
+    /// 脚本输出匹配值（脚本任务专用：脚本执行结果包含该字符串才触发）
+    #[serde(default)]
+    pub match_value: String,
 }
 
 // ─── Cron 表达式解析 ──────────────────────────────────────────

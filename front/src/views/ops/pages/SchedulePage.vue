@@ -291,6 +291,9 @@ const emptyForm = () => ({
     taskContent: '',
     targetType: 'server' as 'server' | 'database',
     targetIds: [] as string[],
+    taskType: 'dialog' as 'dialog' | 'script',
+    scriptContent: '',
+    matchValue: '',
 })
 
 const form = ref(emptyForm())
@@ -800,6 +803,12 @@ async function submitAdd() {
         ElMessage.warning('请填写任务名称、执行周期与任务内容')
         return
     }
+    if (form.value.taskType === 'script') {
+        if (!form.value.scriptContent.trim() || !form.value.matchValue.trim()) {
+            ElMessage.warning('请填写脚本内容与脚本输出匹配值')
+            return
+        }
+    }
     try {
         await store.add({ ...form.value })
         modalOpen.value = false
@@ -950,7 +959,10 @@ async function removeTask(t: ScheduleTask) {
                 <div class="name-cell">
                   <CalendarClock :size="14" class="ops-tone-accent" />
                   <div>
-                    <div class="task-name">{{ t.name }}</div>
+                    <div class="task-name">
+                      {{ t.name }}
+                      <span v-if="t.taskType === 'script'" class="task-type-tag">脚本</span>
+                    </div>
                     <div class="task-desc">{{ t.description }}</div>
                   </div>
                 </div>
@@ -1363,9 +1375,34 @@ async function removeTask(t: ScheduleTask) {
             placeholder="巡检「生产」标签服务器的 nginx、postgresql、redis 服务状态，发现异常写入告警"
           />
         </div>
+        <div>
+          <label class="ops-mono-tag form-label">任务类型</label>
+          <el-checkbox
+            :model-value="form.taskType === 'script'"
+            @change="(v: boolean) => (form.taskType = v ? 'script' : 'dialog')"
+          >
+            脚本任务（先执行脚本，输出命中匹配值才触发巡检）
+          </el-checkbox>
+        </div>
+        <div v-if="form.taskType === 'script'">
+          <label class="ops-mono-tag form-label">脚本内容</label>
+          <textarea
+            v-model="form.scriptContent"
+            class="ops-input ops-mono form-input form-textarea"
+            placeholder="触发前在本机执行的脚本，如：ping -n 1 127.0.0.1 >nul && echo OK"
+          />
+        </div>
+        <div v-if="form.taskType === 'script'">
+          <label class="ops-mono-tag form-label">脚本输出匹配值</label>
+          <input
+            v-model="form.matchValue"
+            class="ops-input ops-mono form-input"
+            placeholder="脚本执行结果包含该字符串即触发，如 OK"
+          />
+        </div>
         <div class="form-tip">
           <CalendarClock :size="13" class="tip-icon" />
-          任务到周期触发时会创建巡检会话并绑定所选目标，运维智能体仅能操作绑定的服务器或数据库（不选目标即绑定当前全部）；发现异常会自动写入告警并排查原因。
+          对话任务到周期触发时会创建巡检会话并绑定所选目标，运维智能体仅能操作绑定的服务器或数据库（不选目标即绑定当前全部）；脚本任务会先在本机执行脚本，执行结果包含匹配值才触发巡检。发现异常会自动写入告警并排查原因。
         </div>
         <div class="form-actions">
           <button class="ops-btn-ghost header-btn" @click="modalOpen = false">取消</button>
@@ -2098,6 +2135,18 @@ async function removeTask(t: ScheduleTask) {
 .task-name {
   font-size: 14px;
   color: var(--app-text);
+}
+
+.task-type-tag {
+  margin-left: 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(var(--app-warning-rgb), 0.35);
+  background: rgba(var(--app-warning-rgb), 0.08);
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--app-warning);
+  vertical-align: 1px;
 }
 
 .task-desc {

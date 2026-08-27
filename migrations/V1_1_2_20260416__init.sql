@@ -163,6 +163,9 @@ CREATE TABLE IF NOT EXISTS `schedule_task` (
     `quest_id` VARCHAR(60) DEFAULT NULL,
     `target_type` VARCHAR(20) NOT NULL DEFAULT 'server', -- 巡检目标类型：server/database
     `target_ids` VARCHAR(2000) NOT NULL DEFAULT '', -- 巡检目标ID列表（逗号分隔，空=该类型全部）
+    `task_type` VARCHAR(20) NOT NULL DEFAULT 'dialog', -- 任务类型：dialog-对话任务 / script-脚本任务（先执行脚本，输出命中匹配值才触发）
+    `script_content` TEXT, -- 脚本内容（仅脚本任务）
+    `match_value` VARCHAR(500) DEFAULT '', -- 脚本输出匹配值（仅脚本任务）
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );

@@ -56,6 +56,8 @@ pub(crate) fn schedule_po_to_engine_task(po: &ScheduleTaskPo) -> crab_chatagent:
             .clone()
             .unwrap_or_else(|| "server".to_string()),
         target_ids: po.target_ids.clone().unwrap_or_default(),
+        script_content: po.script_content.clone().unwrap_or_default(),
+        match_value: po.match_value.clone().unwrap_or_default(),
     }
 }
 
@@ -73,6 +75,10 @@ impl ScheduleHandler for TauriScheduleHandler {
             // 对话内创建的任务未指定目标：默认服务器类型、空列表=全部服务器
             target_type: None,
             target_ids: None,
+            // 对话内创建的任务默认为对话任务，无脚本条件
+            task_type: None,
+            script_content: None,
+            match_value: None,
             create_time: Some(now.clone()),
             update_time: Some(now),
         };

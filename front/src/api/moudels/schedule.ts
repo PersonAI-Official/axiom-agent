@@ -13,6 +13,12 @@ export interface ScheduleTask {
     targetType?: string
     /** 巡检目标ID列表（逗号分隔，空=该类型全部目标） */
     targetIds?: string
+    /** 任务类型：dialog-对话任务 / script-脚本任务 */
+    taskType?: string
+    /** 脚本内容（仅脚本任务） */
+    scriptContent?: string
+    /** 脚本输出匹配值（仅脚本任务） */
+    matchValue?: string
     createTime?: string
     updateTime?: string
 }
@@ -44,6 +50,9 @@ const schedule = {
         questId?: string
         targetType?: string
         targetIds?: string
+        taskType?: string
+        scriptContent?: string
+        matchValue?: string
     }) {
         return invokeCommand<string>('create_schedule_task', { req: payload })
     },
@@ -57,6 +66,9 @@ const schedule = {
         questId?: string
         targetType?: string
         targetIds?: string
+        taskType?: string
+        scriptContent?: string
+        matchValue?: string
     }) {
         return invokeCommand<boolean>('update_schedule_task', { req: payload })
     },
