@@ -32,8 +32,65 @@ use super::ChatRequest;
 use crate::commands::agent_init::{
     self, build_embedding_model, AgentInitContext, TauriEmbeddingProvider,
 };
+use crate::commands::model_config;
 use crab_chatagent::handler::SubAgentChatHandler;
 use crab_chatagent::{SubAgentChatRouter, SubAgentManagerDefault};
+
+/// 对话模型档位
+///
+/// 远程/直连模式下该档位影响 server_remote 请求中的质量参数；
+/// 本地模型模式（useRemoteModel=false）仅高档（High）使用本地模型，
+/// 中/低档任务一律走远程网关，由服务端按质量档位选型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelTier {
+    /// 高档：主对话与子智能体的复杂推理
+    High,
+    /// 中档：皮肤生成等中等复杂度任务
+    Middle,
+    /// 低档：对话摘要、风险评估、标题生成、图片识别等轻量任务
+    Low,
+}
+
+/// 模型使用模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelMode {
+    /// 远程服务模式（服务端提供模型）
+    Remote,
+    /// 本地模型模式（OpenAI 兼容本地服务，仅高档对话模型）
+    Local,
+    /// 旧直连模式（openai/doubao/glm 等厂商直连，兼容旧配置）
+    Direct,
+}
+
+/// 解析模型使用模式
+///
+/// 新语义：本地高档模型已配置则默认本地模式（用户可在对话框显式切换远程/本地模型，
+/// 中/低档任务无论模式如何均走远程网关）；未配置本地模型时兼容旧数据：
+/// 优先读 useRemoteModel 配置，缺省按旧 modelVendor 推断。
+pub async fn resolve_model_mode(
+    system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+    model_vendor: &str,
+) -> ModelMode {
+    let local_highs = model_config::read_local_high_models(system_config_mapper).await;
+    if !local_highs.is_empty() {
+        return ModelMode::Local;
+    }
+    // 兼容旧数据：仅配置了本地服务地址（无模型名）同样视为本地模式
+    let local_high_url = get_config_value(system_config_mapper, "localModelHighUrl").await.unwrap_or_default();
+    let local_url = get_config_value(system_config_mapper, "localModelUrl").await.unwrap_or_default();
+    if !local_high_url.is_empty() || !local_url.is_empty() {
+        return ModelMode::Local;
+    }
+    // 兼容旧数据：useRemoteModel / modelVendor 判定远程或直连
+    let use_remote = match get_config_value(system_config_mapper, "useRemoteModel").await {
+        Some(v) => v.eq_ignore_ascii_case("true"),
+        None => model_vendor.eq_ignore_ascii_case("server_remote"),
+    };
+    if use_remote {
+        return ModelMode::Remote;
+    }
+    ModelMode::Direct
+}
 
 /// AGUI 协议流式对话业务处理
 ///
@@ -325,24 +382,72 @@ pub async fn build_chat_agent_only(
         .await
         .unwrap_or_default();
 
+    // 会话模型偏好：模型选择在创建会话 / 每次发送时落库（见 ops_chat_send / update_quest_model）；
+    // 消息队列与无状态恢复路径未显式携带模型时回退读取此偏好
+    let quest_po = if quest_id.is_empty() {
+        None
+    } else {
+        data.quest_info_mapper.get_by_id(quest_id).await.ok().flatten()
+    };
+
     // 工作空间绝对路径：从 system_config.workspacePath 读取
     let workspace = get_config_value(&data.system_config_mapper, "workspacePath")
         .await
         .filter(|p| !p.is_empty())
         .ok_or_else(|| "工作空间未配置（system_config.workspacePath 为空）".to_string())?;
 
-    if model_name.is_empty() {
-        return Err("AI 模型未配置，请先在系统配置中设置 modelName".to_string());
+    // 用户显式选择的模型（remote=远程高质量模型 / local=本地模型）；两者皆空 = 自动选择。
+    // 请求未显式携带（消息队列发送、无状态恢复等路径）：回退读取会话模型偏好。
+    let selected: Option<(&str, &str)> = match (req.model.as_deref(), req.model_type.as_deref()) {
+        (Some(code), Some(ty)) if !code.is_empty() && (ty == "remote" || ty == "local") => Some((code, ty)),
+        _ => match quest_po.as_ref().and_then(|q| q.model_type.as_deref()) {
+            Some(ty) if ty == "remote" || ty == "local" => {
+                quest_po.as_ref().and_then(|q| q.model_code.as_deref())
+                    .filter(|code| !code.is_empty())
+                    .map(|code| (code, ty))
+            }
+            _ => None,
+        },
+    };
+
+    // 模型是否已配置：显式选择按所选类型校验；自动按模式判定。
+    // 远程可用 = serverurl + 服务端授权 token（新 server_auth 流程写入）；本地可用 = 本地高档已配置；
+    // 直连参考旧 modelName 配置。
+    let server_base_url = get_config_value(&data.system_config_mapper, "serverurl").await.unwrap_or_default();
+    let remote_auth_available = {
+        let url_ok = !server_base_url.is_empty();
+        let mut token = get_config_value(&data.system_config_mapper, "serverAuthRemoteKey").await
+            .filter(|v| !v.is_empty());
+        if token.is_none() {
+            token = get_config_value(&data.system_config_mapper, "serverAuthToken").await.filter(|v| !v.is_empty());
+        }
+        url_ok && token.is_some()
+    };
+    let local_configured = !model_config::read_local_high_models(&data.system_config_mapper)
+        .await
+        .is_empty();
+    let model_configured = match selected {
+        Some((_, "remote")) => remote_auth_available,
+        Some((_, "local")) => local_configured,
+        _ => match resolve_model_mode(&data.system_config_mapper, &model_vendor).await {
+            ModelMode::Remote => remote_auth_available || model_vendor.eq_ignore_ascii_case("server_remote"),
+            ModelMode::Local => local_configured,
+            ModelMode::Direct => !model_name.is_empty(),
+        },
+    };
+    if !model_configured {
+        return Err("AI 模型未配置，请先在系统配置中设置模型".to_string());
     }
 
-    // 构建 ChatAiModelConfig
+    // 构建 ChatAiModelConfig（主智能体与内置子智能体统一使用高档模型；显式选择覆盖档位）
     let chat_ai_model_config = build_chat_ai_model_config(
         &model_vendor,
         &model_name,
         &model_url,
         &system_api_key,
-        "",
         &data.system_config_mapper,
+        ModelTier::High,
+        selected,
     )
     .await;
 
@@ -372,12 +477,8 @@ pub async fn build_chat_agent_only(
     // 流程的拒绝阈值（随自动修复开关分别读 opsAlertFixRejectLevel / opsAlertAnalyzeRejectLevel，
     // 缺省为开启=仅非常危险拒绝、未开启=高危及以上拒绝）时，
     // 由 ops 执行层 should_reject_in_auto_flow 直接拒绝，不进人工确认流。
-    let quest_type = data
-        .quest_info_mapper
-        .get_by_id(quest_id)
-        .await
-        .ok()
-        .flatten()
+    let quest_type = quest_po
+        .as_ref()
         .and_then(|q| q.quest_type.clone())
         .unwrap_or_default();
     if quest_type == QUEST_TYPE_ALERT_ANALYSIS {
@@ -748,87 +849,121 @@ pub async fn build_chat_agent_only(
 }
 
 /// 构建 ChatAiModelConfig
+///
+/// `selected`：用户在对话框显式选择的 `(模型编码, 类型)`，类型为 `remote` / `local`；
+/// 为 `None` 表示自动选择（按模式默认档位）。
+///
+/// 档位语义（本地模型只维护高档）：
+/// - 高档任务（主对话）：显式选择「本地高档模型」或自动选择且模式为本地 → 使用本地高档模型；
+/// - 中/低档任务：一律走远程网关（server_remote），由服务端按质量档位选型；
+/// - 显式指定编码（remote / 未命中本地高档的 local）：按显式编码走远程网关；
+/// - 远程模式自动选择：走远程网关，指定 `modelName` 或兜底 `default`；
+/// - 旧直连配置（未配置本地/远程，模式为 Direct）：保持直连不破坏老数据。
 pub async fn build_chat_ai_model_config(
     model_vendor: &str,
     model_name: &str,
     model_url: &str,
     system_api_key: &str,
-    agent_api_key: &str,
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+    tier: ModelTier,
+    selected: Option<(&str, &str)>,
 ) -> ChatAiModelConfig {
-    let use_server_remote = model_vendor.eq_ignore_ascii_case("server_remote");
-    if use_server_remote {
-        let remote_key = match get_config_value(system_config_mapper, "serverAuthRemoteKey").await {
-            Some(v) if !v.is_empty() => v,
-            _ => get_config_value(system_config_mapper, "serverAuthToken")
+    let mode = resolve_model_mode(system_config_mapper, model_vendor).await;
+
+    // 本地高档判定：需同时满足「任务档位为 High」与「显式选中编码命中本地高档列表 / 未显式选择且模式为本地」
+    let local_highs = model_config::read_local_high_models(system_config_mapper).await;
+    let selected_local_high = matches!(
+        selected,
+        Some((code, "local")) if !code.is_empty() && local_highs.iter().any(|it| it.name == code)
+    );
+    let use_local = tier == ModelTier::High
+        && (selected_local_high || (selected.is_none() && mode == ModelMode::Local && !local_highs.is_empty()));
+
+    if use_local {
+        // 显式选中项优先，未显式选择默认第一项
+        let hit = selected
+            .and_then(|(code, _)| local_highs.iter().find(|it| it.name == code))
+            .cloned()
+            .or_else(|| local_highs.first().cloned())
+            .unwrap_or_default();
+        return build_local_high_config(hit).await;
+    }
+
+    // 显式指定了模型编码（remote，或未命中本地高档的 local）→ 按显式编码走远程网关
+    if let Some((code, _)) = selected {
+        if !code.is_empty() {
+            return build_server_remote_config(system_config_mapper, model_url, code).await;
+        }
+    }
+
+    // 自动选择：远程模式与本地模式的非高档任务走远程网关；旧直连模式保持直连
+    match mode {
+        ModelMode::Direct => {
+            let multimodal = get_config_value(system_config_mapper, "modelMultimodal")
                 .await
-                .unwrap_or_default(),
-        };
-        let client_id_val = get_config_value(system_config_mapper, "serverAuthClientId")
-            .await
-            .unwrap_or_default();
-        let public_key = get_config_value(system_config_mapper, "serverAuthPublicKey")
-            .await
-            .unwrap_or_default();
-        // server_remote 模式下使用 serverurl 作为模型地址（对齐 Java 的 serverAuthBaseUrl）
-        let server_url = get_config_value(system_config_mapper, "serverurl")
-            .await
-            .unwrap_or_default();
-        let effective_url = if !model_url.is_empty() {
-            model_url.to_string()
-        } else {
-            server_url
-        };
-        ChatAiModelConfig {
-            vendor: Some(model_vendor.to_string()),
-            model_code: Some(model_name.to_string()),
-            api_key: None,
-            model_url: if effective_url.is_empty() {
-                None
-            } else {
-                Some(effective_url)
-            },
-            remote_server_api_key: if remote_key.is_empty() {
-                None
-            } else {
-                Some(remote_key)
-            },
-            client_id: if client_id_val.is_empty() {
-                None
-            } else {
-                Some(client_id_val)
-            },
-            public_key: if public_key.is_empty() {
-                None
-            } else {
-                Some(public_key)
-            },
-            multimodal: Some(true),
+                .map(|v| v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            ChatAiModelConfig {
+                vendor: Some(if model_vendor.is_empty() { "openai".to_string() } else { model_vendor.to_string() }),
+                model_code: Some(model_name.to_string()),
+                api_key: Some(system_api_key.to_string()),
+                model_url: Some(model_url.to_string()),
+                remote_server_api_key: None,
+                client_id: None,
+                public_key: None,
+                multimodal: Some(multimodal),
+            }
         }
-    } else {
-        let api_key = if !agent_api_key.is_empty() {
-            agent_api_key
-        } else {
-            system_api_key
-        };
-        let multimodal = get_config_value(system_config_mapper, "modelMultimodal")
-            .await
-            .map(|v| v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        ChatAiModelConfig {
-            vendor: Some(if model_vendor.is_empty() {
-                "openai".to_string()
-            } else {
-                model_vendor.to_string()
-            }),
-            model_code: Some(model_name.to_string()),
-            api_key: Some(api_key.to_string()),
-            model_url: Some(model_url.to_string()),
-            remote_server_api_key: None,
-            client_id: None,
-            public_key: None,
-            multimodal: Some(multimodal),
+        _ => {
+            let auto_code = if model_name.is_empty() { crab_chatmodel::AUTO_MODEL_PLACEHOLDER } else { model_name };
+            build_server_remote_config(system_config_mapper, model_url, auto_code).await
         }
+    }
+}
+
+/// 构建本地高档模型配置（OpenAI 兼容直连本地服务）
+///
+/// 兼容旧共享键（localModelUrl/ApiKey）的解析已在 `model_config::read_local_high_models`
+/// 的旧键回退中完成，此处直接使用列表项
+async fn build_local_high_config(item: model_config::LocalHighModelItem) -> ChatAiModelConfig {
+    let model_key = item.api_key;
+    ChatAiModelConfig {
+        vendor: Some("openai".to_string()),
+        model_code: Some(item.name),
+        api_key: Some(model_key),
+        model_url: Some(item.url),
+        remote_server_api_key: None,
+        client_id: None,
+        public_key: None,
+        multimodal: Some(item.multimodal),
+    }
+}
+
+/// 构建远程网关（server_remote）配置；`model_code` 非显式时（auto/default）由服务端按质量档位选型
+async fn build_server_remote_config(
+    system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+    model_url: &str,
+    model_code: &str,
+) -> ChatAiModelConfig {
+    let remote_key = match get_config_value(system_config_mapper, "serverAuthRemoteKey").await {
+        Some(v) if !v.is_empty() => v,
+        _ => get_config_value(system_config_mapper, "serverAuthToken").await.unwrap_or_default(),
+    };
+    let client_id_val = get_config_value(system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
+    let public_key = get_config_value(system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
+    // server_remote 模式下使用 serverurl 作为模型地址（对齐 Java 的 serverAuthBaseUrl）
+    let server_url = get_config_value(system_config_mapper, "serverurl").await.unwrap_or_default();
+    let effective_url = if !model_url.is_empty() { model_url.to_string() } else { server_url };
+    ChatAiModelConfig {
+        // 远程请求必须经 ServerRemoteChat 网关，vendor 强制为 server_remote
+        vendor: Some("server_remote".to_string()),
+        model_code: Some(model_code.to_string()),
+        api_key: None,
+        model_url: if effective_url.is_empty() { None } else { Some(effective_url) },
+        remote_server_api_key: if remote_key.is_empty() { None } else { Some(remote_key) },
+        client_id: if client_id_val.is_empty() { None } else { Some(client_id_val) },
+        public_key: if public_key.is_empty() { None } else { Some(public_key) },
+        multimodal: Some(true),
     }
 }
 

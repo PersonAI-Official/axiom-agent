@@ -20,6 +20,11 @@ use crate::model::{ChatAiModel, ChatModelBase, ChatModelError, ChatResult};
 use crate::tool::FunctionTool;
 use crab_serverapi::gateway::{ChatCompletionsClient, QualityType};
 
+/// 自动选型占位模型编码。
+/// 该值不代表真实模型：请求网关时必须从请求体剔除 `model` 字段，由网关按
+/// `quality_type` 质量档位路由；网关对非空 `model` 字段会按显式选择精确匹配模型编码。
+pub const AUTO_MODEL_PLACEHOLDER: &str = "default";
+
 /// 远程服务对话模型
 ///
 /// 对应 Java: `ServerRemoteChat`
@@ -144,6 +149,24 @@ impl ServerRemoteChat {
         ChatCompletionsClient::new(&self.base.llm_url)
             .map_err(|e| ChatModelError::Remote(e.to_string()))
     }
+
+    /// 构建网关请求体。
+    /// 自动选型（`model` 为占位编码或空）时剔除 `model` 字段，
+    /// 交由网关按 `quality_type` 质量档位路由；显式选择的真实模型编码则原样携带。
+    async fn build_gateway_request_body(&self, stream: bool) -> Value {
+        let mut body = self.base.build_base_request_body(stream).await;
+        let is_placeholder = body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(|m| m.trim().is_empty() || m == AUTO_MODEL_PLACEHOLDER)
+            .unwrap_or(false);
+        if is_placeholder {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("model");
+            }
+        }
+        body
+    }
 }
 
 #[async_trait::async_trait]
@@ -161,7 +184,7 @@ impl ChatAiModel for ServerRemoteChat {
         });
 
         // 构建请求体
-        let body = self.base.build_base_request_body(false).await;
+        let body = self.build_gateway_request_body(false).await;
         let raw_json = serde_json::to_string(&body).unwrap_or_default();
 
         // 调用远程网关
@@ -230,7 +253,7 @@ impl ChatAiModel for ServerRemoteChat {
         });
 
         // 构建流式请求体
-        let body = self.base.build_base_request_body(true).await;
+        let body = self.build_gateway_request_body(true).await;
         if let Some(tools) = body.get("tools") {
             let tool_names: Vec<String> = tools
                 .as_array()
@@ -487,5 +510,50 @@ impl ChatAiModel for ServerRemoteChat {
         self.base.write_chat_log(conversation_id, &body, Some(&log_response), None, (input_token, output_token, cached_input_token)).await;
 
         Ok(answer)
+    }
+}
+
+// ─── 单元测试 ──────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_chat(llm_code: &str) -> ServerRemoteChat {
+        ServerRemoteChat::new(
+            None,
+            "http://localhost",
+            llm_code,
+            "test-agent",
+            "token",
+            "client-id",
+            "public-key",
+            ChatContextManager::new(),
+        )
+    }
+
+    /// 自动选型（占位编码 "default"）时，请求体必须剔除 model 字段，
+    /// 由网关按 quality_type 质量档位路由
+    #[tokio::test]
+    async fn test_strips_placeholder_model_in_auto_mode() {
+        let chat = build_chat(AUTO_MODEL_PLACEHOLDER);
+        let body = chat.build_gateway_request_body(false).await;
+        assert!(body.get("model").is_none(), "占位编码应从请求体剔除: {}", body);
+    }
+
+    /// 显式选择真实模型编码时，model 字段原样携带
+    #[tokio::test]
+    async fn test_keeps_explicit_model_code() {
+        let chat = build_chat("gpt-4o-mini");
+        let body = chat.build_gateway_request_body(false).await;
+        assert_eq!(body.get("model").and_then(|v| v.as_str()), Some("gpt-4o-mini"));
+    }
+
+    /// 空编码同样视为自动选型，剔除 model 字段
+    #[tokio::test]
+    async fn test_strips_blank_model_code() {
+        let chat = build_chat(" ");
+        let body = chat.build_gateway_request_body(true).await;
+        assert!(body.get("model").is_none(), "空编码应从请求体剔除: {}", body);
     }
 }

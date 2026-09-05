@@ -228,6 +228,10 @@ pub struct QuestInfoPo {
     pub name: String,
     /// 任务类型（如告警分析处理 quest 记为 '告警分析处理'，普通会话为空串）
     pub quest_type: Option<String>,
+    /// 会话模型偏好：显式选择的模型编码（remote=远程模型编码 / local=本地高档模型名；None/空 = 自动选择）
+    pub model_code: Option<String>,
+    /// 会话模型偏好：选中模型类型（`remote` / `local`；None/空 = 自动选择）
+    pub model_type: Option<String>,
     pub create_time: Option<String>,
 }
 

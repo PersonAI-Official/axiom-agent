@@ -162,11 +162,16 @@ pub async fn create_quest(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
     name: String,
+    model_code: Option<String>,
+    model_type: Option<String>,
 ) -> Result<Res<crab_storage::QuestInfoPo>, AppError> {
     let po = crab_storage::QuestInfoPo {
         id: uuid::Uuid::new_v4().to_string().replace('-', ""),
         name: name.clone(),
         quest_type: None,
+        // 会话模型偏好：显式选择写入，空/自动不落库（后续发送时由 update_quest_model 更新）
+        model_code: model_code.filter(|v| !v.is_empty()),
+        model_type: model_type.filter(|v| !v.is_empty()),
         create_time: Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
     };
     state.quest_info_mapper.insert(&po).await?;
@@ -204,6 +209,18 @@ pub async fn delete_quest(state: State<'_, AppState>, id: String) -> Result<Res<
     Ok(Res::ok(true))
 }
 
+/// 更新会话模型偏好（用户每次发送时同步；modelCode/modelType 传空即置回自动选择）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn update_quest_model(
+    state: State<'_, AppState>,
+    id: String,
+    model_code: Option<String>,
+    model_type: Option<String>,
+) -> Result<Res<bool>, AppError> {
+    state.quest_info_mapper.update_model(&id, model_code, model_type).await?;
+    Ok(Res::ok(true))
+}
+
 async fn generate_quest_title(
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
     original_name: &str,
@@ -216,14 +233,26 @@ async fn generate_quest_title(
     let model_name = crate::commands::chat::stream_chat::get_config_value(system_config_mapper, "modelName").await.unwrap_or_default();
     let system_api_key = crate::commands::chat::stream_chat::get_config_value(system_config_mapper, "apiKey").await.unwrap_or_default();
 
-    if model_name.is_empty() {
+    // 模型是否已配置：远程模式看服务端标识，本地模式看高档模型名，直连看 modelName
+    let model_configured = match crate::commands::chat::stream_chat::resolve_model_mode(system_config_mapper, &model_vendor).await {
+        crate::commands::chat::stream_chat::ModelMode::Remote => !model_vendor.is_empty(),
+        crate::commands::chat::stream_chat::ModelMode::Local => {
+            !crate::commands::model_config::read_local_high_models(system_config_mapper)
+                .await
+                .is_empty()
+        }
+        crate::commands::chat::stream_chat::ModelMode::Direct => !model_name.is_empty(),
+    };
+    if !model_configured {
         return Err("AI 模型未配置".to_string());
     }
 
     let config = crate::commands::chat::stream_chat::build_chat_ai_model_config(
         &model_vendor, &model_name, &model_url,
-        &system_api_key, "",
+        &system_api_key,
         system_config_mapper,
+        crate::commands::chat::stream_chat::ModelTier::Low,
+        None,
     ).await;
 
     let prompt = format!(

@@ -15,6 +15,7 @@ use crab_reactmodel::ToolPermissionType;
 use crate::commands::agent_init::{self, build_embedding_model, AgentInitContext};
 use crate::commands::chat::stream_chat::{
     build_chat_ai_model_config, get_config_value, raw_tool_permissions, read_tool_permissions,
+    resolve_model_mode, ModelMode, ModelTier,
 };
 use crate::commands::chat::ChatRequest;
 use crate::config::handler_context::TauriHandlerContextBuilder;
@@ -183,6 +184,8 @@ pub async fn run_cli_chat(args: ChatArgs) {
         content: args.question.clone(),
         files: None,
         quest_id: quest_id.clone(),
+        model: None,
+        model_type: None,
     };
 
     let (agui_handler, flags) = create_stdout_agui_handler();
@@ -365,6 +368,8 @@ pub async fn run_cli_resume(args: ResumeArgs) {
         content: String::new(),
         files: None,
         quest_id: quest_id.clone(),
+        model: None,
+        model_type: None,
     };
 
     let (agui_handler, flags) = create_stdout_agui_handler();
@@ -434,8 +439,17 @@ async fn build_and_run_agent_cli(
         .filter(|p| !p.is_empty())
         .ok_or_else(|| "工作空间未配置（system_config.workspacePath 为空）".to_string())?;
 
-    if model_name.is_empty() {
-        return Err("AI 模型未配置，请先在系统配置中设置 modelName".to_string());
+    let model_configured = match resolve_model_mode(&data.system_config_mapper, &model_vendor).await {
+        ModelMode::Remote => !model_vendor.is_empty(),
+        ModelMode::Local => {
+            !crate::commands::model_config::read_local_high_models(&data.system_config_mapper)
+                .await
+                .is_empty()
+        }
+        ModelMode::Direct => !model_name.is_empty(),
+    };
+    if !model_configured {
+        return Err("AI 模型未配置，请先在系统配置中设置模型".to_string());
     }
 
     let chat_ai_model_config = build_chat_ai_model_config(
@@ -443,8 +457,9 @@ async fn build_and_run_agent_cli(
         &model_name,
         &model_url,
         &system_api_key,
-        "",
         &data.system_config_mapper,
+        ModelTier::High,
+        None,
     )
     .await;
 

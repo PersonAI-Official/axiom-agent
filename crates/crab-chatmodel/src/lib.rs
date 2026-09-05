@@ -73,7 +73,7 @@ pub use self::vendors::minimax::MiniMaxChat;
 pub use self::vendors::openai::OpenChatAiChat;
 pub use self::vendors::openrouter::OpenRouterChat;
 pub use self::vendors::qwen::QwenChat;
-pub use self::vendors::server_remote::ServerRemoteChat;
+pub use self::vendors::server_remote::{AUTO_MODEL_PLACEHOLDER, ServerRemoteChat};
 pub use self::vendors::vendor::ChatAiModelVendor;
 
 pub use crab_serverapi::gateway::QualityType;

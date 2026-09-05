@@ -143,6 +143,8 @@ async fn drive_ops_chat(
     operator: &str,
     content: &str,
     files: Option<Vec<AgentUploadFile>>,
+    model_code: Option<String>,
+    model_type: Option<String>,
 ) -> Result<(), AppError> {
     let session = state
         .ops_chat_session_mapper
@@ -234,6 +236,8 @@ async fn drive_ops_chat(
         content: content.to_string(),
         files,
         quest_id: session_id.to_string(),
+        model: model_code,
+        model_type: model_type,
     };
     // 每次驱动对话都刷新会话 update_time：Quest 列表按它排序并显示相对时间，
     // 否则重启应用后时间退回到创建/改名时刻
@@ -326,6 +330,8 @@ pub(crate) async fn run_ops_agent_quest_full(
                 id: quest_id.clone(),
                 name: title.clone(),
                 quest_type: quest_type.clone(),
+                model_code: None,
+                model_type: None,
                 create_time: Some(now.clone()),
             })
             .await
@@ -369,7 +375,7 @@ pub(crate) async fn run_ops_agent_quest_full(
             tracing::warn!(quest_id = %quest_id, error = %e, "[ops] 推送新建 quest 会话事件失败");
         }
     }
-    drive_ops_chat(app, state, &quest_id, operator, &content, None)
+    drive_ops_chat(app, state, &quest_id, operator, &content, None, None, None)
         .await
         .map_err(|e| e.to_string())
 }
@@ -477,6 +483,8 @@ pub(crate) async fn resume_ops_agent_quest(
         content: content.to_string(),
         files: None,
         quest_id: quest_id.to_string(),
+        model: None,
+        model_type: None,
     };
     let built = stream_chat::build_chat_agent_only(
         app.clone(),

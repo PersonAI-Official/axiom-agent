@@ -44,6 +44,7 @@ import skillApi from '@/api/moudels/skill'
 import mcpApi from '@/api/moudels/mcp'
 import type { McpServerItem } from '@/api/moudels/mcp'
 import configApi from '@/api/moudels/config'
+import type { ChatModelOption } from '@/api/moudels/config'
 import { isTauri } from '@/utils/tauri'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 
@@ -307,6 +308,87 @@ const mcpServers = ref<McpServerItem[]>([])
 let senderInstance: XSender | null = null
 const SENDER_BUS_KEY = 'OpsChatPage'
 const SENDER_PLACEHOLDER = '描述你要执行的操作，Enter 发送，Shift+Enter 换行；/ 检索技能，@ 检索 MCP 服务器'
+
+// ---- 模型选择（远程高质量 + 本地配置，默认自动） ----
+/** 显式选择的对话模型（空/自动选择时不传递，由服务端自动选型） */
+interface SelectedModel {
+    code: string
+    type: 'remote' | 'local'
+}
+
+const modelOptions = ref<ChatModelOption[]>([])
+const modelsLoading = ref(false)
+/** 会话级选择：按 sessionId 记忆，切换会话互不影响 */
+const sessionModels = reactive<Record<string, SelectedModel | null>>({})
+
+const selectedModel = computed({
+    get: () => {
+        const sid = chat.current?.id
+        return sid ? (sessionModels[sid] ?? null) : null
+    },
+    set: (v: SelectedModel | null) => {
+        const sid = chat.current?.id
+        if (sid) sessionModels[sid] = v
+    },
+})
+
+const loadModelOptions = async () => {
+    modelsLoading.value = true
+    try {
+        const res = await configApi.getChatModels()
+        modelOptions.value = Array.isArray(res) ? res : []
+    } catch {
+        // 查询失败时静默降级，选择器仅保留「自动选择」
+        modelOptions.value = []
+    } finally {
+        modelsLoading.value = false
+    }
+}
+
+const remoteModelOptions = computed(() => modelOptions.value.filter((m) => m.type === 'remote'))
+const localModelOptions = computed(() => modelOptions.value.filter((m) => m.type === 'local'))
+
+// 下拉展开时若列表为空（挂载时加载失败/服务端暂不可达等瞬时故障），自动重试一次，
+// 避免一次失败后整个会话期间下拉都无数据
+const handleModelDropdownVisible = (visible: boolean) => {
+    if (visible && !modelOptions.value.length && !modelsLoading.value) {
+        void loadModelOptions()
+    }
+}
+
+// 计费倍率展示：保留两位小数并去掉多余的 0，如 0.77x / 2.5x
+const formatRate = (rate: number) => `${parseFloat(rate.toFixed(2))}x`
+
+// 模型头像：取名称首字符，背景色按编码散列取色（同一模型颜色稳定）
+const MODEL_AVATAR_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6']
+const modelAvatarLetter = (m: ChatModelOption) => (m.name || m.code || '?').trim().charAt(0).toUpperCase()
+const modelAvatarColor = (code: string) => {
+    let hash = 0
+    for (const ch of code) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
+    return MODEL_AVATAR_COLORS[hash % MODEL_AVATAR_COLORS.length]
+}
+
+// 选择器值：'auto' 或 `${type}::${code}`（code 可能含特殊字符，用 :: 做分隔）
+const selectedModelKey = computed({
+    get: () => {
+        const model = selectedModel.value
+        if (!model) return 'auto'
+        return `${model.type}::${model.code}`
+    },
+    set: (key: string) => {
+        const sep = key.indexOf('::')
+        if (key === 'auto' || !key || sep < 0) {
+            selectedModel.value = null
+        } else {
+            const type = key.slice(0, sep) as 'remote' | 'local'
+            const code = key.slice(sep + 2)
+            const option = modelOptions.value.find((m) => m.code === code && m.type === type)
+            selectedModel.value = option ? { code: option.code, type: option.type } : null
+        }
+        // 会话级偏好落库：写入 quest_info，恢复/消息路径回退读取；自动选择传 null 置回默认
+        void chat.updateModelPreference(selectedModel.value)
+    },
+})
 
 async function loadSkillOptions() {
     try {
@@ -741,6 +823,15 @@ async function send(text?: string) {
     if (isResponding.value) return
     // 同批用户输入（工具权限 / askUser 提问）未全部提交前不允许继续问答（防止打断待确认批次）
     if (hasPendingInput.value) return
+    // 显式选择非多模态模型时不允许携带图片（后端口径相同，这里提前拦截给出明确提示）
+    const model = selectedModel.value
+    if (model && files.some((f) => f.isImage)) {
+        const option = modelOptions.value.find((m) => m.code === model.code && m.type === model.type)
+        if (option && !option.multimodal) {
+            ElMessage.warning('当前模型未开启多模态能力，无法处理图片。请在设置中开启多模态或切换至多模态模型。')
+            return
+        }
+    }
     // 直接传文本的调用（快捷模板）不走输入框，无需清空
     if (text === undefined) {
         senderInstance?.reset({ clearHistory: true })
@@ -766,7 +857,7 @@ async function send(text?: string) {
                 size: f.size,
             }))
             : undefined
-        await chat.send(content, uploadFiles, attachments)
+        await chat.send(content, uploadFiles, attachments, model)
     } finally {
         sending.value = false
     }
@@ -910,6 +1001,7 @@ onMounted(() => {
     void chat.init()
     void initSender()
     void loadContextWindowTokens()
+    void loadModelOptions()
 })
 
 // chat-main 随会话有无销毁/重建：会话出现时（重新）挂载 x-sender，消失时销毁
@@ -1163,6 +1255,51 @@ onBeforeUnmount(() => {
             <span v-if="!isResponding && !hasPendingInput && canSend" class="ops-mono send-hint">
               <CornerDownLeft :size="11" /> 发送
             </span>
+            <el-select
+                v-model="selectedModelKey"
+                class="model-select"
+                size="small"
+                :loading="modelsLoading"
+                :suffix-icon="ArrowDown"
+                popper-class="model-select-popper"
+                :title="selectedModel ? `当前模型：${selectedModel.code}` : '自动选择模型'"
+                @visible-change="handleModelDropdownVisible"
+            >
+                <el-option-group label="自动">
+                    <el-option label="自动选择" value="auto" />
+                </el-option-group>
+                <el-option-group v-if="remoteModelOptions.length" label="远程高质量">
+                    <el-option
+                        v-for="m in remoteModelOptions"
+                        :key="`remote-${m.code}`"
+                        :value="`remote::${m.code}`"
+                        :label="m.name || m.code"
+                    >
+                        <div class="model-option">
+                            <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(m.code) }">{{ modelAvatarLetter(m) }}</span>
+                            <span class="model-option-name">{{ m.name || m.code }}</span>
+                            <span v-if="m.rate != null" class="model-option-rate">{{ formatRate(m.rate) }}</span>
+                        </div>
+                    </el-option>
+                </el-option-group>
+                <el-option-group v-if="localModelOptions.length" label="本地模型">
+                    <el-option
+                        v-for="m in localModelOptions"
+                        :key="`local-${m.code}`"
+                        :value="`local::${m.code}`"
+                        :label="m.name || m.code"
+                    >
+                        <div class="model-option">
+                            <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(m.code) }">{{ modelAvatarLetter(m) }}</span>
+                            <span class="model-option-name">{{ m.name || m.code }}</span>
+                            <span v-if="m.rate != null" class="model-option-rate">{{ formatRate(m.rate) }}</span>
+                        </div>
+                    </el-option>
+                </el-option-group>
+                <el-option-group v-if="!remoteModelOptions.length && !localModelOptions.length" label="暂无模型">
+                    <el-option label="请先在系统配置中维护模型" value="__empty__" :disabled="true" />
+                </el-option-group>
+            </el-select>
             <button
               v-if="isResponding"
               class="stop-btn"
@@ -1936,6 +2073,108 @@ onBeforeUnmount(() => {
   @media (min-width: 640px) {
     display: flex;
   }
+}
+
+/* 模型选择器：与发送/停止按钮同高，选中后宽度自适应 */
+.model-select {
+  width: 150px;
+
+  :deep(.el-select__wrapper) {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 8px;
+    background: var(--app-bg-muted);
+    box-shadow: none;
+    border-radius: var(--app-radius-sm);
+  }
+
+  :deep(.el-select__placeholder) {
+    color: var(--app-text-secondary);
+  }
+
+  :deep(.el-select__selected-item) {
+    color: var(--app-text);
+    font-size: 13px;
+  }
+}
+
+/* popper 与 input 同皮肤变量（scoped 下需 :global 穿透到 body 弹层）；固定宽度，避免被超长模型名撑满页面。
+   注意：:global 内不支持 SCSS 嵌套（嵌套子选择器会被丢弃、样式错挂到 popper 本身），必须逐条写完整选择器 */
+:global(.model-select-popper) {
+  width: 340px;
+  max-width: 340px;
+}
+
+/* el-select 弹层宽度默认由内容撑开，这里固定 */
+:global(.model-select-popper .el-select-dropdown) {
+  width: 340px;
+  max-width: 340px;
+}
+
+:global(.model-select-popper.el-popper) {
+  background: var(--app-white);
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius-sm);
+  box-shadow: 0 6px 24px rgba(var(--app-text-rgb), 0.12);
+}
+
+:global(.model-select-popper .el-select-group__title) {
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+  line-height: 28px;
+}
+
+:global(.model-select-popper .el-select-dropdown__item) {
+  height: auto;
+  padding: 6px 12px;
+  line-height: 1.6;
+  color: var(--app-text);
+}
+
+:global(.model-select-popper .el-select-dropdown__item.is-hovering) {
+  background: var(--app-bg-fill);
+}
+
+:global(.model-select-popper .el-select-dropdown__item.is-selected) {
+  color: var(--app-accent);
+}
+
+:global(.model-select-popper .model-option) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding-right: 4px;
+}
+
+:global(.model-select-popper .model-option-avatar) {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  user-select: none;
+}
+
+:global(.model-select-popper .model-option-name) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global(.model-select-popper .model-option-rate) {
+  flex-shrink: 0;
+  font-family: var(--app-code-font-family);
+  font-size: 12px;
+  color: var(--app-text-tertiary);
 }
 
 .send-btn {

@@ -44,12 +44,18 @@ export const mockConfigList = [
     { id: '48', configKey: 'opsReportDailyTime', configValue: '00:05' },
     { id: '49', configKey: 'opsReportWeeklyTime', configValue: '00:10' },
     { id: '50', configKey: 'opsReportMonthlyTime', configValue: '00:15' },
+    {
+        id: '51',
+        configKey: 'localModelHighList',
+        configValue: '[{"name":"qwen2.5:72b","url":"http://localhost:11434/v1","apiKeySet":true,"multimodal":true,"contextLength":32768}]',
+    },
 ]
 
 export const mockChatModels = [
-    { vendor: 'openai', desc: 'OpenAI', defaultModel: 'gpt-4o' },
-    { vendor: 'doubao', desc: '豆包', defaultModel: 'doubao-pro-32k' },
-    { vendor: 'glm', desc: '智谱 GLM', defaultModel: 'glm-4' },
+    { code: 'deepseek-v3', name: 'DeepSeek V3', contextLength: 65536, multimodal: true, type: 'remote', rate: 0.39 },
+    { code: 'qwen-max', name: '通义千问 Max', contextLength: 32768, multimodal: true, type: 'remote', rate: 0.77 },
+    { code: 'qwen2.5:72b', name: 'qwen2.5:72b', contextLength: 32768, multimodal: true, type: 'local' },
+    { code: 'qwen2.5:32b', name: 'qwen2.5:32b', contextLength: 32768, multimodal: false, type: 'local' },
 ]
 
 export const mockEmbeddingVendors = [

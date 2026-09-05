@@ -57,6 +57,8 @@ pub async fn ops_chat_session_create(
         id: quest_id,
         name: title.clone(),
         quest_type: None,
+        model_code: None,
+        model_type: None,
         create_time: Some(now.clone()),
     };
     state.quest_info_mapper.insert(&quest).await?;
@@ -310,6 +312,9 @@ pub async fn ops_chat_history(
 }
 
 /// 发送运维对话消息（AGUI 事件流回推）
+///
+/// `model_code` / `model_type`：用户在输入框显式选择的模型（remote=远程高质量模型编码 /
+/// local=本地高档模型名）；传空即自动选择。每次发送同步落库到 quest_info 会话偏好。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_chat_send(
     app: tauri::AppHandle,
@@ -317,12 +322,32 @@ pub async fn ops_chat_send(
     session_id: String,
     content: String,
     files: Option<Vec<AgentUploadFile>>,
+    model_code: Option<String>,
+    model_type: Option<String>,
 ) -> Result<Res<()>, AppError> {
     let content = content.trim().to_string();
     if content.is_empty() && files.as_ref().map(|f| f.is_empty()).unwrap_or(true) {
         return Err(AppError::Validation("content不能为空".into()));
     }
-    drive_ops_chat(app, &state, &session_id, "agent", &content, files).await?;
+    // 会话模型偏好落库（含置空=自动选择）：消息队列与无状态恢复路径未显式携带模型时回退读取
+    if let Err(e) = state
+        .quest_info_mapper
+        .update_model(&session_id, model_code.clone(), model_type.clone())
+        .await
+    {
+        tracing::warn!(session_id = %session_id, error = %e, "[ops] 更新会话模型偏好失败");
+    }
+    drive_ops_chat(
+        app,
+        &state,
+        &session_id,
+        "agent",
+        &content,
+        files,
+        model_code,
+        model_type,
+    )
+    .await?;
     Ok(Res::ok(()))
 }
 

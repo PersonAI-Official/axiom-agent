@@ -28,7 +28,7 @@ use crab_storage::{
 
 use super::block_on_async;
 use super::utils::{truncate_chars, truncate_output};
-use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value};
+use crate::commands::chat::stream_chat::{build_chat_ai_model_config, get_config_value, resolve_model_mode, ModelMode, ModelTier};
 use crate::config::datasource_pool::DatasourceConnectionPool;
 use crate::config::db_adapter::AdapterRegistry;
 use crate::config::db_confirm::DbConfirmManager;
@@ -632,12 +632,22 @@ impl OpsSharedDeps {
             let api_key = get_config_value(&mapper, "apiKey")
                 .await
                 .unwrap_or_default();
-            if name.is_empty() {
+            // 模型是否已配置：远程模式看服务端标识，本地模式看高档模型名，直连看 modelName
+            let configured = match resolve_model_mode(&mapper, &vendor).await {
+                ModelMode::Remote => !vendor.is_empty(),
+                ModelMode::Local => {
+                    !crate::commands::model_config::read_local_high_models(&mapper)
+                        .await
+                        .is_empty()
+                }
+                ModelMode::Direct => !name.is_empty(),
+            };
+            if !configured {
                 tracing::warn!("[ops] AI 模型未配置，风险判定回退保守默认（需人工确认）");
                 return None;
             }
             let config =
-                build_chat_ai_model_config(&vendor, &name, &url, &api_key, "", &mapper).await;
+                build_chat_ai_model_config(&vendor, &name, &url, &api_key, &mapper, ModelTier::Low, None).await;
             let chat_log_dir = if cfg!(debug_assertions) {
                 Some(format!(
                     "{}/chatLog/ops-risk-judge",

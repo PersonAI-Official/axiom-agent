@@ -92,6 +92,8 @@ async fn resume_main_agent(
         content: String::new(),
         files: None,
         quest_id: quest_id.to_string(),
+        model: None,
+        model_type: None,
     };
     let (chat_agent, runtime, _cid) = stream_chat::build_chat_agent_only(
         app.clone(),
@@ -153,6 +155,8 @@ async fn resume_sub_agent(
         content: String::new(),
         files: None,
         quest_id: quest_id.to_string(),
+        model: None,
+        model_type: None,
     };
     let (_agent, runtime, _cid) =
         stream_chat::build_chat_agent_only(app.clone(), run_data, &chat_req, None, Some(conversation_id), None)

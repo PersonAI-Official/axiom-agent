@@ -630,9 +630,13 @@ const ops = {
             limit,
         })
     },
-    /** 发送运维对话消息（AGUI 事件流回推，listen 'agui-event' / 'ops_db_command_*'） */
-    chatSend(sessionId: string, content: string, files?: ChatUploadFile[]) {
-        return invokeCommand<void>('ops_chat_send', { sessionId, content, files })
+    /** 发送运维对话消息（AGUI 事件流回推，listen 'agui-event' / 'ops_db_command_*'；modelCode/modelType 传空 = 自动选择） */
+    chatSend(sessionId: string, content: string, files?: ChatUploadFile[], modelCode?: string | null, modelType?: string | null) {
+        return invokeCommand<void>('ops_chat_send', { sessionId, content, files, modelCode, modelType })
+    },
+    /** 更新会话模型偏好（选中「自动」时传 null，后端回退读取 quest_info 偏好/全局配置） */
+    questModelUpdate(id: string, modelCode: string | null, modelType: string | null) {
+        return invokeCommand<boolean>('update_quest_model', { id, modelCode, modelType })
     },
     /** 停止当前运维对话运行（中断 ReAct 循环 + 解除 pending 确认） */
     chatStop(sessionId: string) {

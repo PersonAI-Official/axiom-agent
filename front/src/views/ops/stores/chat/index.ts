@@ -507,6 +507,20 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return sessionBindTargets(serverIds, datasourceIds, sessionDeps)
     }
 
+    /**
+     * 会话模型偏好落库（写入 quest_info，供消息队列/无状态恢复路径回退读取；
+     * 自动选择传 null 置回默认）。落库失败不影响本次发送。
+     */
+    async function updateModelPreference(model: { code: string; type: 'remote' | 'local' } | null) {
+        const session = current.value
+        if (!session) return
+        try {
+            await $api.ops.questModelUpdate(session.id, model?.code ?? null, model?.type ?? null)
+        } catch {
+            // 偏好落库失败静默，下次选择时重试
+        }
+    }
+
     async function searchSessions(kw: string) {
         return sessionSearchSessions(kw, sessionDeps)
     }
@@ -526,7 +540,12 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     // ---- 对话 ----
 
-    async function send(text: string, files?: ChatUploadFile[], attachments?: ChatAttachment[]) {
+    async function send(
+        text: string,
+        files?: ChatUploadFile[],
+        attachments?: ChatAttachment[],
+        model?: { code: string; type: 'remote' | 'local' } | null
+    ) {
         await init()
         const session = current.value
         if (!session) return
@@ -543,7 +562,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         // 标记等待运行：首个携带随机 conversationId 的 AGUI 事件将绑定到本会话
         expectingSessionId = session.id
         try {
-            await $api.ops.chatSend(session.id, text, files)
+            await $api.ops.chatSend(
+                session.id,
+                text,
+                files,
+                model?.code ?? null,
+                model?.type ?? null
+            )
         } catch (e) {
             if (expectingSessionId === session.id) expectingSessionId = ''
             // 发送请求失败即无运行产生，复位回答态避免 UI 卡在"正在回复"
@@ -812,6 +837,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         removeMessagesFrom,
         toggleArchive,
         bindTargets,
+        updateModelPreference,
         exportSession,
         loadHistory,
         subAgentMore,

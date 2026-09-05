@@ -9,6 +9,48 @@ export interface SystemConfigItem {
 }
 
 /**
+ * 模型列表项（getChatModels 返回结构）
+ * `type`: remote=远程高质量模型 / local=用户本地配置模型
+ */
+export interface ChatModelOption {
+    code: string
+    name: string
+    /** 模型最大上下文长度（Token 数），服务器返回或本地配置 */
+    contextLength: number
+    /** 是否支持多模态（远程高质量模型视为支持；本地模型按用户配置） */
+    multimodal: boolean
+    type: 'remote' | 'local'
+    /** 计费倍率（仅远程模型由服务端下发，如 0.77 表示 0.77x） */
+    rate?: number
+}
+
+/**
+ * 本地高档模型表单项（配置页编辑器使用）
+ * `apiKeySet`: 该模型密钥此前已配置（读取时 apiKey 已掩码，保存时传空且 apiKeySet=true 表示保留旧密钥）
+ */
+export interface LocalHighModelFormItem {
+    name: string
+    url: string
+    apiKey: string
+    apiKeySet: boolean
+    multimodal: boolean
+    contextLength: number
+}
+
+/**
+ * 本地高档模型提交项（updateModelConfig 的 localModelHighList 元素）
+ * `apiKeyConfigured`: 该项密钥此前已配置且本次未输入新密钥 → 后端沿用旧密钥
+ */
+export interface LocalHighModelVo {
+    name: string
+    url: string
+    apiKey: string
+    apiKeyConfigured: boolean
+    multimodal: boolean
+    contextLength: number
+}
+
+/**
  * 系统配置接口（Tauri IPC 版本）
  *
  * 单智能体（内置「运维助手」）：agentId 参数已移除，
@@ -31,13 +73,15 @@ const config = {
     getConfigList({params = {}, config: _config = {}} = {}) {
         return invokeCommand<SystemConfigItem[]>('get_config_list', params)
     },
-    async updateModelConfig({modelVendor, modelUrl, modelName, apiKey, modelMultimodal, params = {}, config: _config = {}} = {}) {
+    async updateModelConfig({useRemoteModel, modelVendor, modelUrl, modelName, apiKey, modelMultimodal, localModelHighList, params = {}, config: _config = {}}: {useRemoteModel?: boolean, modelVendor?: string, modelUrl?: string, modelName?: string, apiKey?: string, modelMultimodal?: boolean, localModelHighList?: LocalHighModelVo[], params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
         return await invokeCommand('update_model_config', {
+            useRemoteModel,
             modelVendor,
             modelUrl,
             modelName,
             apiKey,
             modelMultimodal,
+            localModelHighList,
             ...params,
         })
     },
@@ -191,10 +235,10 @@ const config = {
         return invokeCommand('get_embedding_vendors')
     },
     /**
-     * 获取支持的对话模型列表
+     * 获取可选择的对话模型列表（远程高质量模型 + 本地高档模型）
      */
-    getChatModels() {
-        return invokeCommand('get_chat_models')
+    getChatModels(): Promise<ChatModelOption[]> {
+        return invokeCommand<ChatModelOption[]>('get_chat_models')
     },
     /**
      * 更新嵌入模型配置

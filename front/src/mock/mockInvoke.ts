@@ -200,7 +200,29 @@ export async function handleMockCommand<T = unknown>(
         }
         return delay(true as unknown as T)
     }
-    case 'update_model_config':
+    case 'update_model_config': {
+        // 本地高档模型列表写入 mockConfigList（掩码语义与后端一致：apiKey 清空 + apiKeySet 标记）
+        const list = (args?.localModelHighList || null) as Record<string, unknown>[] | null
+        if (Array.isArray(list)) {
+            const nextKey = list.length ? ('localModelHighList') : 'localModelHighList'
+            const value = JSON.stringify(
+                list.map((it) => ({
+                    ...it,
+                    apiKey: '',
+                    apiKeySet: Boolean(it?.apiKeyConfigured) || Boolean(it?.apiKey),
+                }))
+            )
+            const item = mock.mockConfigList.find((c) => c.configKey === nextKey)
+            if (item) item.configValue = value
+            else mock.mockConfigList.push({ id: uid('cfg'), configKey: nextKey, configValue: value })
+        } else if (args?.useRemoteModel !== undefined) {
+            const item = mock.mockConfigList.find((c) => c.configKey === 'useRemoteModel')
+            if (item) item.configValue = args.useRemoteModel ? 'true' : 'false'
+            else mock.mockConfigList.push({ id: uid('cfg'), configKey: 'useRemoteModel', configValue: args.useRemoteModel ? 'true' : 'false' })
+        }
+        return delay(true as unknown as T)
+    }
+    case 'update_quest_model':
         return delay(true as unknown as T)
     case 'update_embedding_config':
         return delay(args?.config || {} as unknown as T)

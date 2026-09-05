@@ -42,6 +42,10 @@ pub struct ChatRequest {
     pub content: String,
     pub files: Option<Vec<AgentUploadFile>>,
     pub quest_id: String,
+    /// 用户显式选择的模型编码（远程 = 模型编码，本地 = 该档模型名称）；为空表示自动选择
+    pub model: Option<String>,
+    /// 选中模型的类型：`remote`（远程高质量模型） / `local`（本地模型）；为空表示自动
+    pub model_type: Option<String>,
 }
 
 /// 上传文件信息
@@ -541,6 +545,8 @@ pub async fn answer_ask_user(
         content: String::new(),
         files: None,
         quest_id: quest_id.clone(),
+        model: None,
+        model_type: None,
     };
 
     let conversation_id = req.conversation_id.clone();
@@ -822,6 +828,8 @@ async fn confirm_tool_execution_stateless(
             content: String::new(),
             files: None,
             quest_id: quest_id.clone(),
+            model: None,
+            model_type: None,
         };
         // 仅需工具实例（execute_tool_action 注入 _conversationId，不依赖上下文），
         // 上下文由后续 resume 重建

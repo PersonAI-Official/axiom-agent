@@ -6,6 +6,7 @@ use crab_storage::SystemConfigPo;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::commands::model_config;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
@@ -37,6 +38,26 @@ pub struct EmbeddingConfigVo {
     pub dimension: Option<i32>,
 }
 
+/// 本地高档模型配置项（前端表单提交；apiKeyConfigured 用于区分「保留旧密钥」与「清除/新设」）
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalHighModelItemVo {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub api_key_configured: bool,
+    #[serde(default = "default_true")]
+    pub multimodal: bool,
+    #[serde(default)]
+    pub context_length: i32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// 系统配置项
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -54,17 +75,35 @@ pub struct SystemConfigItem {
 pub async fn get_initialized_status(
     state: State<'_, AppState>,
 ) -> Result<Res<bool>, AppError> {
-    // 检查对话模型和嵌入模型是否都已配置
-    let model_configured = state
-        .get_config_value("modelName")
+    // 模型模式：本地高档已配置则按本地模式（用户可在对话框显式切换远程/本地模型）；
+    // 未配置本地模型时兼容旧数据：优先读 useRemoteModel 配置，缺省按 modelVendor 推断
+    let model_vendor = state.get_config_value("modelVendor").await.unwrap_or_default();
+    let local_configured = !model_config::read_local_high_models(&state.system_config_mapper)
         .await
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
-    let embedding_configured = state
-        .get_config_value("embeddingVendor")
-        .await
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
+        .is_empty();
+    let use_remote = if local_configured {
+        false
+    } else {
+        match state.get_config_value("useRemoteModel").await {
+            Some(v) => v.eq_ignore_ascii_case("true"),
+            None => model_vendor.eq_ignore_ascii_case("server_remote"),
+        }
+    };
+    // 网络授权齐备性：远程对话与嵌入模型（仅走远程网关）均依赖
+    let gateway_ok = {
+        let url_ok = !state.get_config_value("serverurl").await.unwrap_or_default().is_empty();
+        let mut token = state
+            .get_config_value("serverAuthRemoteKey")
+            .await
+            .filter(|v| !v.is_empty());
+        if token.is_none() {
+            token = state.get_config_value("serverAuthToken").await.filter(|v| !v.is_empty());
+        }
+        url_ok && token.is_some()
+    };
+    // 对话模型：本地高档已配置，或网关授权齐备（远程）；嵌入模型仅走远程网关，随网关可用
+    let model_configured = if use_remote { gateway_ok } else { local_configured };
+    let embedding_configured = gateway_ok;
 
     Ok(Res::ok(model_configured && embedding_configured))
 }
@@ -154,8 +193,10 @@ pub async fn get_config_list(
         .into_iter()
         .map(|po| {
             let value = po.config_value.unwrap_or_default();
-            // 敏感字段掩码
-            let value = if po.config_key.contains("apiKey")
+            // 敏感字段掩码：本地高档模型列表整体掩码密钥（附加 apiKeySet 标记）；其余按键名
+            let value = if po.config_key == model_config::LOCAL_HIGH_LIST_KEY {
+                model_config::mask_local_high_list(&value)
+            } else if po.config_key.contains("apiKey")
                 || po.config_key.contains("secret")
                 || po.config_key.contains("password")
             {
@@ -184,24 +225,101 @@ pub async fn update_model_config(
     state: State<'_, AppState>,
     model_vendor: Option<String>,
     model_url: Option<String>,
-    model_name: String,
-    api_key: String,
+    model_name: Option<String>,
+    api_key: Option<String>,
     model_multimodal: Option<bool>,
+    use_remote_model: Option<bool>,
+    local_model_high_list: Option<Vec<LocalHighModelItemVo>>,
+    local_model_high_name: Option<String>,
+    local_model_high_url: Option<String>,
+    local_model_high_api_key: Option<String>,
+    local_model_high_multimodal: Option<bool>,
+    local_model_high_context_length: Option<i32>,
 ) -> Result<Res<bool>, AppError> {
-    if model_name.is_empty() {
-        return Err(AppError::Validation("modelName不能为空".into()));
+    // 模型模式：本地高档模型列表已配置（或旧 useRemoteModel=false）按本地模式保存；
+    // 本地仅维护高档模型（可多条），中/低档与嵌入模型均走远程网关。否则兼容旧逻辑：
+    // 显式 useRemoteModel 优先，缺省按 modelVendor 推断
+    let local_mode = match use_remote_model {
+        Some(false) => true,
+        _ => match &local_model_high_list {
+            Some(list) => !list.is_empty(),
+            None => local_model_high_name.as_deref().is_some_and(|v| !v.trim().is_empty()),
+        },
+    };
+    if let Some(v) = use_remote_model {
+        upsert_config(&state, "useRemoteModel", if v { "true" } else { "false" }).await?;
     }
 
-    if let Some(vendor) = model_vendor {
-        upsert_config(&state, "modelVendor", &vendor).await?;
-    }
-    if let Some(url) = model_url {
-        upsert_config(&state, "modelUrl", &url).await?;
-    }
-    upsert_config(&state, "modelName", &model_name).await?;
-    upsert_config(&state, "apiKey", &api_key).await?;
-    if let Some(multimodal) = model_multimodal {
-        upsert_config(&state, "modelMultimodal", if multimodal { "true" } else { "false" }).await?;
+    if !local_mode {
+        // 远程 / 旧直连模式：模型由服务端或厂商直连提供
+        if let Some(vendor) = model_vendor {
+            upsert_config(&state, "modelVendor", &vendor).await?;
+        }
+        if let Some(url) = model_url {
+            upsert_config(&state, "modelUrl", &url).await?;
+        }
+        if let Some(name) = model_name {
+            if name.trim().is_empty() {
+                return Err(AppError::Validation("modelName不能为空".into()));
+            }
+            upsert_config(&state, "modelName", &name).await?;
+        }
+        if let Some(key) = api_key {
+            upsert_config(&state, "apiKey", &key).await?;
+        }
+        if let Some(multimodal) = model_multimodal {
+            upsert_config(&state, "modelMultimodal", if multimodal { "true" } else { "false" }).await?;
+        }
+    } else {
+        // 本地模型模式：校验并持久化本地高档对话模型列表（可多条，中/低档与嵌入模型均走远程网关）
+        let vo_items = match local_model_high_list {
+            Some(list) => list,
+            // 兼容旧单键调用：前端旧版传 localModelHigh* 单键时组装为单条
+            None => {
+                let mut v = Vec::new();
+                if let Some(name) = local_model_high_name {
+                    let api_key_configured = local_model_high_api_key.is_none();
+                    v.push(LocalHighModelItemVo {
+                        name,
+                        url: local_model_high_url.unwrap_or_default(),
+                        api_key: local_model_high_api_key.unwrap_or_default(),
+                        api_key_configured,
+                        multimodal: local_model_high_multimodal.unwrap_or(true),
+                        context_length: local_model_high_context_length.unwrap_or(0),
+                    });
+                }
+                v
+            }
+        };
+        if vo_items.is_empty() {
+            return Err(AppError::Validation("请至少配置一个本地高档模型".into()));
+        }
+        for vo in &vo_items {
+            if vo.name.trim().is_empty() || vo.url.trim().is_empty() {
+                return Err(AppError::Validation("本地高档模型的名称与服务地址均不能为空".into()));
+            }
+        }
+        let old_list = model_config::read_local_high_models(&state.system_config_mapper).await;
+        let mut items: Vec<model_config::LocalHighModelItem> = Vec::with_capacity(vo_items.len());
+        for vo in vo_items {
+            let mut item = model_config::LocalHighModelItem {
+                name: vo.name.trim().to_string(),
+                url: vo.url.trim().to_string(),
+                api_key: vo.api_key.trim().to_string(),
+                multimodal: vo.multimodal,
+                context_length: vo.context_length,
+            };
+            // 该项密钥此前已配置且本次未输入新密钥 → 沿用旧密钥（按名称匹配）
+            if vo.api_key_configured && item.api_key.is_empty() {
+                if let Some(old) = old_list.iter().find(|o| o.name == item.name) {
+                    item.api_key = old.api_key.clone();
+                }
+            }
+            items.push(item);
+        }
+        model_config::save_local_high_models(&state.system_config_mapper, &items)
+            .await
+            .map_err(AppError::Internal)?;
     }
 
     state.refresh_config_cache().await;
@@ -233,16 +351,126 @@ pub async fn update_embedding_config(
     Ok(Res::ok(config))
 }
 
-/// 获取支持的对话模型列表（对应 `GET /api/config/chat/models`）
+/// 获取可选择的对话模型列表
+///
+/// 返回远程高质量模型（直连网关 `GET /api/v1/chat/models?quality_type=high`，仅需 Bearer Token）
+/// + 用户本地配置的高档模型（中/低档与嵌入模型均走远程，不展示）。
+/// 每项结构 `{code, name, contextLength, multimodal, type, rate?}`（type: `remote` / `local`；
+/// `rate` 为服务端下发的计费倍率，仅远程模型可能有）。
+/// 远程查询失败时降级为空列表并告警，不影响本地模型展示。
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_chat_models() -> Result<Res<Vec<serde_json::Value>>, AppError> {
-    let models = vec![
-        serde_json::json!({"vendor": "openai", "desc": "OpenAI", "defaultModel": "gpt-4o"}),
-        serde_json::json!({"vendor": "doubao", "desc": "豆包", "defaultModel": "doubao-pro-32k"}),
-        serde_json::json!({"vendor": "glm", "desc": "智谱 GLM", "defaultModel": "glm-4"}),
-        serde_json::json!({"vendor": "kimi", "desc": "Kimi", "defaultModel": "moonshot-v1-32k"}),
-        serde_json::json!({"vendor": "deepseek", "desc": "DeepSeek", "defaultModel": "deepseek-chat"}),
-    ];
+pub async fn get_chat_models(
+    state: State<'_, AppState>,
+) -> Result<Res<Vec<serde_json::Value>>, AppError> {
+    let mut models: Vec<serde_json::Value> = Vec::new();
+
+    // 1) 远程高质量模型：serverurl + 授权 token 齐备时查询网关。
+    // 不走 SDK 的 ChatModelInfo 反序列化（其结构体会丢弃扩展字段），
+    // 直接解析原始 JSON 以读取计费倍率等 SDK 未覆盖的字段。
+    let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
+    let mut token = state
+        .get_config_value("serverAuthRemoteKey")
+        .await
+        .filter(|v| !v.is_empty());
+    if token.is_none() {
+        token = state.get_config_value("serverAuthToken").await.filter(|v| !v.is_empty());
+    }
+    let token = token.unwrap_or_default();
+    tracing::info!(
+        "[config] get_chat_models 入口: server_url_empty={}, token_empty={}",
+        server_url.is_empty(),
+        token.is_empty()
+    );
+    if !server_url.is_empty() && !token.is_empty() {
+        let url = format!("{}/api/v1/chat/models", server_url.trim().trim_end_matches('/'));
+        let result = reqwest::Client::new()
+            .get(&url)
+            .bearer_auth(&token)
+            .query(&[("quality_type", "high")])
+            .send()
+            .await;
+        match result {
+            Ok(resp) => {
+                let status = resp.status();
+                match resp.json::<serde_json::Value>().await {
+                    Ok(body) => {
+                        let code = body.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+                        tracing::info!("[config] 远程模型列表响应: http_status={}, code={}", status, code);
+                        if code == 0 || code == 200 {
+                            let items = body
+                                .get("data")
+                                .and_then(|d| d.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            tracing::info!("[config] 远程模型列表原始条数: {}", items.len());
+                            for item in items {
+                                let model_code = item
+                                    .get("model_code")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default();
+                                if model_code.is_empty() {
+                                    continue;
+                                }
+                                let name = item
+                                    .get("model_name")
+                                    .and_then(|v| v.as_str())
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or(model_code);
+                                let context_length = item
+                                    .get("context_length")
+                                    .and_then(|v| v.as_i64())
+                                    .unwrap_or(0);
+                                // 计费倍率：服务端字段 model_coefficient（兼容数字与字符串形式）；无则不下发
+                                let rate = item
+                                    .get("model_coefficient")
+                                    .or_else(|| item.get("rate"))
+                                    .and_then(|v| {
+                                        v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                                    });
+                                // 远程高质量模型视为支持多模态（服务端按需识别图片）
+                                let mut model = serde_json::json!({
+                                    "code": model_code,
+                                    "name": name,
+                                    "contextLength": context_length,
+                                    "multimodal": true,
+                                    "type": "remote",
+                                });
+                                if let Some(r) = rate {
+                                    model["rate"] = serde_json::json!(r);
+                                }
+                                models.push(model);
+                            }
+                        } else {
+                            tracing::warn!(
+                                "[config] 远程模型列表查询返回业务错误(code={})，降级为空列表",
+                                code
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("[config] 远程模型列表响应解析失败，降级为空列表: {}", e);
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!("[config] 远程模型列表查询失败，降级为空列表: {}", e);
+            }
+        }
+    }
+
+    // 2) 本地高档模型（可多条，中/低档与嵌入模型均走远程，不再展示）：
+    //    上下文长度 / 多模态读取用户配置（缺省多模态 true）
+    let high_models = model_config::read_local_high_models(&state.system_config_mapper).await;
+    for it in high_models {
+        models.push(serde_json::json!({
+            "code": it.name,
+            "name": it.name,
+            "contextLength": it.context_length,
+            "multimodal": it.multimodal,
+            "type": "local",
+        }));
+    }
+
     Ok(Res::ok(models))
 }
 

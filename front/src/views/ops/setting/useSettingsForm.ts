@@ -1,10 +1,7 @@
 import { ref, computed, watch, type Ref } from 'vue'
 import { ElLoading, ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
-
-export type ChatModelOption = { code: string; vendor: string; label?: string }
-
-export type EmbeddingVendor = { code: string; desc?: string; embeddingModel?: string }
+import type { LocalHighModelFormItem, LocalHighModelVo } from '@/api/moudels/config'
 
 /** 允许告警分析处理 LLM 自动修复的场景说明默认值（与后端 DEFAULT_AUTO_FIX_SCOPE / init.sql 种子保持一致） */
 export const DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE = `以下是可以自动修复的场景：
@@ -43,11 +40,8 @@ export type SettingsForm = {
     modelName: string
     apiKey: string
     modelMultimodal: boolean
-    embeddingVendor: string
-    embeddingUrl: string
-    embeddingModelName: string
-    embeddingApiKey: string
-    embeddingDimension: number
+    useRemoteModel: boolean
+    localModelHighList: LocalHighModelFormItem[]
     systemId: string
     baseUrl: string
     reactMaxIterations: number
@@ -106,11 +100,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         modelName: '',
         apiKey: '',
         modelMultimodal: false,
-        embeddingVendor: 'server_remote',
-        embeddingUrl: '',
-        embeddingModelName: '',
-        embeddingApiKey: '',
-        embeddingDimension: 1024,
+        useRemoteModel: true,
+        localModelHighList: [{ name: '', url: '', apiKey: '', apiKeySet: false, multimodal: true, contextLength: 0 }],
         systemId: '',
         baseUrl: '',
         reactMaxIterations: 100,
@@ -157,127 +148,14 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         Object.assign(settingsForm.value, patch)
     }
 
-    const chatModels = ref<ChatModelOption[]>([])
     const activeTab = ref('system')
-    const selectedChatModelKey = ref('server_remote:server_remote')
-    const embeddingVendors = ref<EmbeddingVendor[]>([])
-    const modelApiKeyConfigured = ref(false)
-    const embeddingApiKeyConfigured = ref(false)
     const saving = ref(false)
 
-    const isOpenAiVendor = computed(() => settingsForm.value.modelVendor === 'openai')
-    const isServerRemoteVendor = computed(() => settingsForm.value.modelVendor === 'server_remote')
-    const needsModelConfig = computed(() => !isServerRemoteVendor.value)
-    const isOpenAiEmbeddingVendor = computed(() => settingsForm.value.embeddingVendor === 'openai')
-    const isServerRemoteEmbeddingVendor = computed(() => settingsForm.value.embeddingVendor === 'server_remote')
-    const needsEmbeddingConfig = computed(() => !isServerRemoteEmbeddingVendor.value)
     const hasSettingsFooter = computed(() => ['system', 'ops', 'soul', 'model'].includes(activeTab.value))
-
-    const chatModelKey = (opt: ChatModelOption) => `${opt.vendor}:${opt.code}`
-
-    const ensureCustomChatOption = (list: ChatModelOption[]) => {
-        if (!list.some((x) => x.vendor === 'server_remote')) {
-            list.unshift({ vendor: 'server_remote', code: 'server_remote', label: '远程服务接口' })
-        }
-        if (!list.some((x) => x.vendor === 'openai')) {
-            list.push({ vendor: 'openai', code: 'openai', label: 'OpenAI 标准对话接口' })
-        }
-    }
 
     const cleanUrl = (url: string) => {
         if (!url) return ''
         return url.replace(/\/chat\/completions\/?$/, '').replace(/\/embeddings\/?$/, '').replace(/\/$/, '')
-    }
-
-    const syncSelectedChatModel = () => {
-        if (!chatModels.value.length) return
-        const targetKey = `${settingsForm.value.modelVendor}:${settingsForm.value.modelName || settingsForm.value.modelVendor}`
-        const matched = chatModels.value.find((x) => chatModelKey(x) === targetKey)
-        if (matched) {
-            selectedChatModelKey.value = targetKey
-        } else {
-            const byVendor = chatModels.value.find((x) => x.vendor === settingsForm.value.modelVendor)
-            selectedChatModelKey.value = byVendor ? chatModelKey(byVendor) : chatModelKey(chatModels.value[0])
-        }
-    }
-
-    const loadChatModels = async () => {
-        try {
-            const res = await $api.config.getChatModels()
-            const list = (res || []).map((m: any) => ({
-                code: String(m.code ?? m.defaultModel ?? ''),
-                vendor: String(m.vendor ?? ''),
-                label: m.label ? String(m.label) : (m.desc ? String(m.desc) : undefined)
-            }))
-            ensureCustomChatOption(list)
-            chatModels.value = list
-        } catch (error) {
-            chatModels.value = [
-                { vendor: 'server_remote', code: 'server_remote', label: '远程服务接口' },
-                { vendor: 'openai', code: 'openai', label: 'OpenAI 标准对话接口' }
-            ]
-        }
-        syncSelectedChatModel()
-    }
-
-    const applySelectedChatModel = () => {
-        const opt = chatModels.value.find((x) => chatModelKey(x) === selectedChatModelKey.value)
-        if (!opt) return
-        const oldVendor = settingsForm.value.modelVendor
-        settingsForm.value.modelVendor = opt.vendor
-        if (opt.vendor === 'server_remote') {
-            if (oldVendor !== 'server_remote') {
-                settingsForm.value.modelUrl = ''
-                settingsForm.value.modelName = ''
-            }
-            return
-        }
-        if (opt.vendor === 'openai') {
-            if (oldVendor !== 'openai') {
-                settingsForm.value.modelUrl = ''
-                settingsForm.value.modelName = ''
-            }
-            return
-        }
-        settingsForm.value.modelUrl = ''
-        settingsForm.value.modelName = opt.code
-    }
-
-    const loadEmbeddingVendors = async () => {
-        try {
-            const res = await $api.config.getEmbeddingVendors()
-            const list = (res || []).map((v: any) => ({
-                code: String(v.code ?? ''),
-                desc: v.desc ? String(v.desc) : undefined,
-                embeddingModel: v.embeddingModel ? String(v.embeddingModel) : undefined
-            }))
-            if (!list.some((x: { code: string }) => x.code === 'server_remote')) {
-                list.unshift({ code: 'server_remote', desc: '远程服务嵌入接口' })
-            }
-            if (!list.some((x: { code: string }) => x.code === 'openai')) {
-                list.push({ code: 'openai', desc: 'OpenAI 标准嵌入接口' })
-            }
-            embeddingVendors.value = list
-        } catch (error) {
-            embeddingVendors.value = [
-                { code: 'server_remote', desc: '远程服务嵌入接口' },
-                { code: 'openai', desc: 'OpenAI 标准嵌入接口' }
-            ]
-        }
-    }
-
-    const applyEmbeddingVendor = () => {
-        const opt = embeddingVendors.value.find((x) => x.code === settingsForm.value.embeddingVendor)
-        if (!opt) return
-        if (settingsForm.value.embeddingVendor === 'openai') {
-            return
-        }
-        if (settingsForm.value.embeddingVendor === 'server_remote') {
-            settingsForm.value.embeddingUrl = ''
-            return
-        }
-        settingsForm.value.embeddingUrl = ''
-        settingsForm.value.embeddingModelName = opt.embeddingModel || settingsForm.value.embeddingModelName
     }
 
     const fetchConfig = async () => {
@@ -287,19 +165,59 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
             res.forEach((item: any) => {
                 configMap[item.configKey] = item.configValue
             })
-            modelApiKeyConfigured.value = configMap['apiKey'] === '******'
-            embeddingApiKeyConfigured.value = configMap['embeddingApiKey'] === '******'
+            // 旧共享键迁移：列表未配置时回退到旧 localModelHigh* 单键与旧 localModelUrl/localModelApiKey 共享键
+            const legacyLocalUrl = configMap['localModelUrl'] || ''
+            const legacyLocalKeyConfigured = configMap['localModelApiKey'] === '******'
+            const legacyLocalKey = legacyLocalKeyConfigured ? '' : (configMap['localModelApiKey'] || '')
+            const legacyHighName = configMap['localModelHighName'] || ''
+            const legacyHighUrl = configMap['localModelHighUrl'] || legacyLocalUrl
+            const legacyHighKeyConfigured = configMap['localModelHighApiKey'] === '******' || legacyLocalKeyConfigured
+            const legacyHighKey = legacyHighKeyConfigured ? '' : (configMap['localModelHighApiKey'] || legacyLocalKey)
+            const legacyMultimodal = configMap['localModelHighMultimodal']
+                ? configMap['localModelHighMultimodal'] === 'true'
+                : true
+            const legacyContextLength = Number(configMap['localModelHighContextLength']) || 0
+            let localModelHighList: LocalHighModelFormItem[] = []
+            try {
+                const rawList = JSON.parse(configMap['localModelHighList'] || '[]')
+                if (Array.isArray(rawList)) {
+                    localModelHighList = rawList
+                        .filter((it: any) => it && (it.name || it.url))
+                        .map((it: any) => ({
+                            name: String(it.name || ''),
+                            url: String(it.url || ''),
+                            apiKey: '',
+                            apiKeySet: Boolean(it.apiKeySet),
+                            multimodal: it.multimodal === undefined ? true : Boolean(it.multimodal),
+                            contextLength: Number(it.contextLength) || 0,
+                        }))
+                }
+            } catch {
+                localModelHighList = []
+            }
+            if (localModelHighList.length === 0 && legacyHighName) {
+                localModelHighList = [{
+                    name: legacyHighName,
+                    url: legacyHighUrl,
+                    apiKey: legacyHighKey,
+                    apiKeySet: legacyHighKeyConfigured,
+                    multimodal: legacyMultimodal,
+                    contextLength: legacyContextLength,
+                }]
+            }
+            if (localModelHighList.length === 0) {
+                localModelHighList = [{ name: '', url: '', apiKey: '', apiKeySet: false, multimodal: true, contextLength: 0 }]
+            }
             settingsForm.value = {
                 modelVendor: configMap['modelVendor'] || 'server_remote',
                 modelUrl: cleanUrl(configMap['modelUrl'] || ''),
                 modelName: configMap['modelName'] || '',
                 apiKey: configMap['apiKey'] === '******' ? '' : (configMap['apiKey'] || ''),
                 modelMultimodal: configMap['modelMultimodal'] === 'true',
-                embeddingVendor: configMap['embeddingVendor'] || 'server_remote',
-                embeddingUrl: cleanUrl(configMap['embeddingModelUrl'] || ''),
-                embeddingModelName: configMap['embeddingModelCode'] || '',
-                embeddingApiKey: configMap['embeddingApiKey'] === '******' ? '' : (configMap['embeddingApiKey'] || ''),
-                embeddingDimension: Number(configMap['embeddingDimension']) || 1024,
+                useRemoteModel: configMap['useRemoteModel']
+                    ? configMap['useRemoteModel'] === 'true'
+                    : (configMap['modelVendor'] || 'server_remote') === 'server_remote',
+                localModelHighList,
                 systemId: configMap['systemId'] || '',
                 baseUrl: configMap['baseUrl'] || '',
                 reactMaxIterations: Number(configMap['reactMaxIterations']) || 100,
@@ -341,8 +259,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
                 soulContent: configMap['soulContent'] || '',
             }
-            syncSelectedChatModel()
-            applyEmbeddingVendor()
         }
     }
 
@@ -354,33 +270,26 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         try {
             const currentTab = activeTab.value
             if (currentTab === 'model') {
-                if (!selectedChatModelKey.value) {
-                    ElMessage.warning('请选择对话模型')
-                    return
-                }
-                if (isOpenAiVendor.value && !settingsForm.value.modelUrl.trim()) {
-                    ElMessage.warning('请输入模型 API 地址')
-                    return
-                }
-                if (needsModelConfig.value && !settingsForm.value.modelName.trim()) {
-                    ElMessage.warning('请输入模型名称')
-                    return
-                }
-                if (needsModelConfig.value && !settingsForm.value.apiKey.trim() && !modelApiKeyConfigured.value) {
-                    ElMessage.warning('请输入 API Key')
-                    return
-                }
-                if (isOpenAiEmbeddingVendor.value && !settingsForm.value.embeddingUrl.trim()) {
-                    ElMessage.warning('请输入嵌入模型 API 地址')
-                    return
-                }
-                if (needsEmbeddingConfig.value && !settingsForm.value.embeddingModelName.trim()) {
-                    ElMessage.warning('请输入嵌入模型名称')
-                    return
-                }
-                if (needsEmbeddingConfig.value && !settingsForm.value.embeddingApiKey.trim() && !embeddingApiKeyConfigured.value) {
-                    ElMessage.warning('请输入嵌入模型 API Key')
-                    return
+                // 本地模式自动判定：本地高档模型列表有有效行（或旧 useRemoteModel=false）即视为本地模式
+                const localModelHighList = settingsForm.value.localModelHighList || []
+                const localMode = settingsForm.value.useRemoteModel === false
+                    || localModelHighList.some(it => it.name.trim() || it.url.trim())
+                if (localMode) {
+                    for (let i = 0; i < localModelHighList.length; i++) {
+                        const item = localModelHighList[i]
+                        if (!item.name.trim()) {
+                            ElMessage.warning(`请填写第 ${i + 1} 条本地高档模型的名称`)
+                            return
+                        }
+                        if (!item.url.trim()) {
+                            ElMessage.warning(`请填写第 ${i + 1} 条本地高档模型的服务地址`)
+                            return
+                        }
+                        if (!item.apiKey.trim() && !item.apiKeySet) {
+                            ElMessage.warning(`请填写第 ${i + 1} 条本地高档模型的 API Key`)
+                            return
+                        }
+                    }
                 }
             }
             if (currentTab === 'system') {
@@ -471,40 +380,32 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
             })
 
             if (currentTab === 'model') {
-                if (!isServerRemoteVendor.value) {
+                // 本地模式自动判定：本地高档模型列表有有效行（或旧 useRemoteModel=false）即按本地模式保存
+                const localModelHighList = settingsForm.value.localModelHighList || []
+                const localMode = settingsForm.value.useRemoteModel === false
+                    || localModelHighList.some(it => it.name.trim() || it.url.trim())
+                if (localMode) {
+                    // 本地模型模式：可多条高档模型；中/低档与嵌入模型均走远程网关
+                    const list: LocalHighModelVo[] = localModelHighList.map(it => ({
+                        name: it.name.trim(),
+                        url: it.url.trim(),
+                        apiKey: it.apiKeySet && !it.apiKey.trim() ? '' : it.apiKey.trim(),
+                        apiKeyConfigured: it.apiKeySet && !it.apiKey.trim(),
+                        multimodal: it.multimodal,
+                        contextLength: Number(it.contextLength) || 0,
+                    }))
                     await $api.config.updateModelConfig({
-                        modelVendor: settingsForm.value.modelVendor,
-                        modelUrl: settingsForm.value.modelUrl,
-                        modelName: settingsForm.value.modelName,
-                        apiKey: settingsForm.value.apiKey,
-                        modelMultimodal: settingsForm.value.modelMultimodal
+                        useRemoteModel: false,
+                        localModelHighList: list,
                     })
                 } else {
+                    // 远程模式：模型由服务端提供，仅记录使用方式与远程服务标识
                     await $api.config.updateModelConfig({
-                        modelVendor: settingsForm.value.modelVendor,
-                        modelUrl: '',
-                        modelName: '',
-                        apiKey: ''
+                        useRemoteModel: true,
+                        modelVendor: 'server_remote',
                     })
                 }
-
-                if (!isServerRemoteEmbeddingVendor.value) {
-                    await $api.config.updateEmbeddingConfig({
-                        vendor: settingsForm.value.embeddingVendor,
-                        customUrl: settingsForm.value.embeddingUrl,
-                        modelCode: settingsForm.value.embeddingModelName,
-                        apiKey: settingsForm.value.embeddingApiKey,
-                        dimension: Number(settingsForm.value.embeddingDimension) || 1024
-                    })
-                } else {
-                    await $api.config.updateEmbeddingConfig({
-                        vendor: settingsForm.value.embeddingVendor,
-                        customUrl: '',
-                        modelCode: '',
-                        apiKey: '',
-                        dimension: 1024
-                    })
-                }
+                // 嵌入模型不在此页维护，直接使用服务端远程网关默认配置
             }
 
             if (currentTab === 'system') {
@@ -572,30 +473,17 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
 
     watch(modelValue, async (newVal) => {
         if (newVal) {
-            await Promise.allSettled([loadChatModels(), loadEmbeddingVendors(), fetchConfig()])
+            await fetchConfig()
         }
-    })
-
-    watch(selectedChatModelKey, () => {
-        applySelectedChatModel()
-    })
-
-    watch(() => settingsForm.value.embeddingVendor, () => {
-        applyEmbeddingVendor()
     })
 
     return {
         settingsForm,
         activeTab,
-        chatModels,
-        selectedChatModelKey,
-        embeddingVendors,
         saving,
         hasSettingsFooter,
         fetchConfig,
         saveSettings,
-        loadChatModels,
-        loadEmbeddingVendors,
         applySettingsFormPatch,
     }
 }

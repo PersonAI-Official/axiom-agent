@@ -62,6 +62,8 @@ impl ChannelHandler for AgentChannelHandler {
             content: msg.content.clone(),
             files: None,
             quest_id: quest_id.clone(),
+            model: None,
+            model_type: None,
         };
 
         // 1. 构建 ChatAgent + Runtime（事件经 sink 转发到渠道）

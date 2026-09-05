@@ -245,6 +245,34 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 首启与存量库升级均走这里（CREATE TABLE IF NOT EXISTS / INSERT OR IGNORE / PRAGMA 判列）
     migrate_datasource_schema(conn)?;
 
+    migrate_quest_model_columns(conn)?;
+
+    Ok(())
+}
+
+/// 老库迁移：quest_info 增加会话模型偏好列（幂等）
+///
+/// 新库的 init.sql 已含 model_code / model_type 列；老库在此幂等补齐。
+/// 会话创建/每次发送时写入用户选择的模型，消息队列与无状态恢复路径未显式
+/// 指定模型时回退读取该偏好。
+fn migrate_quest_model_columns(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    let has_model_code: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('quest_info') WHERE name = 'model_code'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_model_code == 0 {
+        conn.execute_batch("ALTER TABLE quest_info ADD COLUMN model_code VARCHAR(200)")?;
+    }
+    let has_model_type: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('quest_info') WHERE name = 'model_type'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_model_type == 0 {
+        conn.execute_batch("ALTER TABLE quest_info ADD COLUMN model_type VARCHAR(20)")?;
+    }
+    app_log("quest_info 补齐 model_code / model_type 列");
     Ok(())
 }
 
@@ -1272,6 +1300,7 @@ pub fn run() {
             commands::workspace::search_quests,
             commands::workspace::create_quest,
             commands::workspace::delete_quest,
+            commands::workspace::update_quest_model,
             commands::workspace::list_workspace_files,
             // 记忆管理
             commands::memory::list_raw_memories,

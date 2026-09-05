@@ -23,6 +23,8 @@ pub trait QuestInfoMapper: Send + Sync {
     async fn search_by_keyword(&self, keyword: &str, limit: i64) -> Result<Vec<QuestInfoPo>>;
     async fn insert(&self, po: &QuestInfoPo) -> Result<()>;
     async fn update_name(&self, id: &str, name: &str) -> Result<()>;
+    /// 更新会话模型偏好（None 表示置空，即自动选择全局配置）
+    async fn update_model(&self, id: &str, model_code: Option<String>, model_type: Option<String>) -> Result<()>;
     async fn delete(&self, id: &str) -> Result<()>;
 }
 
@@ -43,7 +45,7 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, name, quest_type, create_time \
+                    "SELECT id, name, quest_type, model_code, model_type, create_time \
                      FROM quest_info ORDER BY create_time DESC LIMIT 10",
                 )?;
                 let rows = stmt.query_map([], |row| {
@@ -51,7 +53,9 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                         id: row.get(0)?,
                         name: row.get(1)?,
                         quest_type: row.get(2)?,
-                        create_time: row.get(3)?,
+                        model_code: row.get(3)?,
+                        model_type: row.get(4)?,
+                        create_time: row.get(5)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -67,11 +71,11 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let sql = if before_create_time.is_some() {
-                    "SELECT id, name, quest_type, create_time \
+                    "SELECT id, name, quest_type, model_code, model_type, create_time \
                      FROM quest_info WHERE create_time < ? \
                      ORDER BY create_time DESC LIMIT ?"
                 } else {
-                    "SELECT id, name, quest_type, create_time \
+                    "SELECT id, name, quest_type, model_code, model_type, create_time \
                      FROM quest_info \
                      ORDER BY create_time DESC LIMIT ?"
                 };
@@ -82,7 +86,9 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                             id: row.get(0)?,
                             name: row.get(1)?,
                             quest_type: row.get(2)?,
-                            create_time: row.get(3)?,
+                            model_code: row.get(3)?,
+                            model_type: row.get(4)?,
+                            create_time: row.get(5)?,
                         })
                     })?;
                     mapped.collect::<rusqlite::Result<Vec<_>>>()?
@@ -92,7 +98,9 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                             id: row.get(0)?,
                             name: row.get(1)?,
                             quest_type: row.get(2)?,
-                            create_time: row.get(3)?,
+                            model_code: row.get(3)?,
+                            model_type: row.get(4)?,
+                            create_time: row.get(5)?,
                         })
                     })?;
                     mapped.collect::<rusqlite::Result<Vec<_>>>()?
@@ -107,14 +115,16 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, name, quest_type, create_time FROM quest_info WHERE id = ?",
+                    "SELECT id, name, quest_type, model_code, model_type, create_time FROM quest_info WHERE id = ?",
                 )?;
                 let mut rows = stmt.query_map(rusqlite::params![id], |row| {
                     Ok(QuestInfoPo {
                         id: row.get(0)?,
                         name: row.get(1)?,
                         quest_type: row.get(2)?,
-                        create_time: row.get(3)?,
+                        model_code: row.get(3)?,
+                        model_type: row.get(4)?,
+                        create_time: row.get(5)?,
                     })
                 })?;
                 match rows.next() {
@@ -130,7 +140,7 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT q.id, q.name, q.quest_type, q.create_time \
+                    "SELECT q.id, q.name, q.quest_type, q.model_code, q.model_type, q.create_time \
                      FROM quest_info q \
                      WHERE q.name LIKE ?1 OR EXISTS ( \
                          SELECT 1 FROM short_term_memory s \
@@ -143,7 +153,9 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                         id: row.get(0)?,
                         name: row.get(1)?,
                         quest_type: row.get(2)?,
-                        create_time: row.get(3)?,
+                        model_code: row.get(3)?,
+                        model_type: row.get(4)?,
+                        create_time: row.get(5)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -156,9 +168,9 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute(
-                    "INSERT INTO quest_info (id, name, quest_type, create_time) \
-                     VALUES (?, ?, ?, ?)",
-                    rusqlite::params![po.id, po.name, po.quest_type, po.create_time,],
+                    "INSERT INTO quest_info (id, name, quest_type, model_code, model_type, create_time) \
+                     VALUES (?, ?, ?, ?, ?, ?)",
+                    rusqlite::params![po.id, po.name, po.quest_type, po.model_code, po.model_type, po.create_time,],
                 )?;
                 Ok(())
             })
@@ -173,6 +185,25 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                 let affected = conn.execute(
                     "UPDATE quest_info SET name = ? WHERE id = ?",
                     rusqlite::params![name, id],
+                )?;
+                if affected == 0 {
+                    return Err(StorageError::Other(format!("任务不存在: {}", id)));
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    async fn update_model(&self, id: &str, model_code: Option<String>, model_type: Option<String>) -> Result<()> {
+        // 空串归一为 NULL（自动选择）；model_type 无意义时一并清空
+        let model_code = model_code.filter(|v| !v.is_empty());
+        let model_type = model_type.filter(|v| !v.is_empty());
+        let id = id.to_string();
+        self.db
+            .query(move |conn| {
+                let affected = conn.execute(
+                    "UPDATE quest_info SET model_code = ?, model_type = ? WHERE id = ?",
+                    rusqlite::params![model_code, model_type, id],
                 )?;
                 if affected == 0 {
                     return Err(StorageError::Other(format!("任务不存在: {}", id)));
@@ -206,6 +237,8 @@ mod tests {
                     id VARCHAR(60) PRIMARY KEY,
                     name VARCHAR(300) NOT NULL,
                     quest_type VARCHAR(30) DEFAULT '',
+                    model_code VARCHAR(200),
+                    model_type VARCHAR(20),
                     create_time DATETIME DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE TABLE short_term_memory (

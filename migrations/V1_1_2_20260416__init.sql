@@ -232,6 +232,8 @@ CREATE TABLE IF NOT EXISTS `quest_info` (
     `id` VARCHAR(60) PRIMARY KEY,
     `name` VARCHAR(300) NOT NULL,
     `quest_type` VARCHAR(30) DEFAULT '',
+    `model_code` VARCHAR(200) DEFAULT NULL,
+    `model_type` VARCHAR(20) DEFAULT NULL,
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 

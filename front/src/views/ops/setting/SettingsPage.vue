@@ -27,9 +27,6 @@ const visible = ref(false)
 const {
     settingsForm,
     activeTab,
-    chatModels,
-    selectedChatModelKey,
-    embeddingVendors,
     saving,
     hasSettingsFooter,
     saveSettings,
@@ -339,11 +336,7 @@ const close = () => {
                     <div v-show="activeTab === 'model'">
                         <ModelSettingsPanel
                             :form="settingsForm"
-                            :chat-models="chatModels"
-                            :selected-chat-model-key="selectedChatModelKey"
-                            :embedding-vendors="embeddingVendors"
                             @update:form="applySettingsFormPatch"
-                            @update:selected-chat-model-key="selectedChatModelKey = $event"
                         />
                     </div>
 

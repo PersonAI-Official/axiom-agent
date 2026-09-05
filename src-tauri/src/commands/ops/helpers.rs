@@ -113,13 +113,24 @@ pub async fn generate_quest_title(
     let model_url = stream_chat::get_config_value(config_mapper, "modelUrl").await.unwrap_or_default();
     let system_api_key = stream_chat::get_config_value(config_mapper, "apiKey").await.unwrap_or_default();
 
-    if model_name.is_empty() {
+    // 模型是否已配置：远程模式看服务端标识，本地模式看高档模型名，直连看 modelName
+    let model_configured = match stream_chat::resolve_model_mode(config_mapper, &model_vendor).await {
+        stream_chat::ModelMode::Remote => !model_vendor.is_empty(),
+        stream_chat::ModelMode::Local => {
+            !crate::commands::model_config::read_local_high_models(config_mapper)
+                .await
+                .is_empty()
+        }
+        stream_chat::ModelMode::Direct => !model_name.is_empty(),
+    };
+    if !model_configured {
         tracing::warn!("[ops] AI 模型未配置，会话标题生成跳过");
         return None;
     }
 
     let config = stream_chat::build_chat_ai_model_config(
-        &model_vendor, &model_name, &model_url, &system_api_key, "", config_mapper,
+        &model_vendor, &model_name, &model_url, &system_api_key, config_mapper,
+        stream_chat::ModelTier::Low, None,
     ).await;
 
     let mut ctx = ChatContextManager::new();
