@@ -73,6 +73,22 @@ pub async fn start_download_update(
     Ok(Res::ok(true))
 }
 
+/// 应用已下载的更新：运行安装包并自动重启
+#[tauri::command(rename_all = "camelCase")]
+pub async fn apply_update(
+    state: State<'_, AppState>,
+    app_handle: AppHandle,
+) -> Result<Res<bool>, AppError> {
+    {
+        let current = state.update_status.lock().await;
+        if !matches!(*current, UpdateStatus::Downloaded { .. }) {
+            return Err(AppError::Validation("当前没有可安装的更新".into()));
+        }
+    }
+    updater::apply(state.update_status.clone(), app_handle).await?;
+    Ok(Res::ok(true))
+}
+
 /// 获取当前更新状态
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_update_status(state: State<'_, AppState>) -> Result<Res<UpdateStatus>, AppError> {

@@ -130,6 +130,33 @@ fn get_log_dir() -> Option<std::path::PathBuf> {
     Some(get_data_root().join("data").join("logs"))
 }
 
+/// 清理上次自更新遗留的 `.old` / `.new` 文件（幂等，失败忽略）。
+/// 旧 exe 在更新助手进程退出前仍被占用，这里做几次短暂重试；清理不掉则留待下次启动。
+pub(crate) fn cleanup_stale_update_files() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(dir) = exe.parent() else { return };
+    let Some(name) = exe.file_name().map(|n| n.to_string_lossy().to_string()) else { return };
+    for suffix in ["old", "new"] {
+        let path = dir.join(format!("{}.{}", name, suffix));
+        for _ in 0..3 {
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) => {
+                    let res = if meta.is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    if res.is_ok() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+}
+
 const DESKTOP_LOG_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
 fn init_app_log() {
@@ -667,6 +694,7 @@ pub fn run() {
             // resources 与 .vite-dev-port 基于项目根（打包=安装目录，开发=仓库根）；
             // data 目录单独用 get_data_root()：打包=安装目录，开发固定 target/<profile>/data
             let project_root = get_project_root();
+            cleanup_stale_update_files();
             let data_dir = get_data_root().join("data");
             let mut resource_dir = project_root.join("resources");
 
@@ -1478,6 +1506,7 @@ pub fn run() {
             commands::updater::get_app_version,
             commands::updater::check_update,
             commands::updater::start_download_update,
+            commands::updater::apply_update,
             commands::updater::get_update_status,
             // 插件客户端（堡垒机 Linux 客户端）版本检查与下载
             commands::plugin_client::plugin_client_check,

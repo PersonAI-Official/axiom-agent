@@ -60,6 +60,14 @@ async function startDownload() {
         // invokeCommand 已统一提示错误
     }
 }
+
+async function applyUpdate() {
+    try {
+        await $api.updater.applyUpdate()
+    } catch {
+        // invokeCommand 已统一提示错误
+    }
+}
 </script>
 
 <template>
@@ -115,8 +123,17 @@ async function startDownload() {
                     <el-progress :percentage="Math.round(updateStatus.progress || 0)" />
                 </div>
 
-                <div v-if="updateStatus.type === 'downloaded'" class="update-hint update-success">
-                    v{{ updateStatus.version }} 更新包已下载完成：{{ updateStatus.filePath }}
+                <div v-if="updateStatus.type === 'downloaded'" class="update-downloaded">
+                    <div class="update-hint update-success">
+                        v{{ updateStatus.version }} 更新包已下载完成：{{ updateStatus.filePath }}
+                    </div>
+                    <el-button type="primary" size="small" @click="applyUpdate">
+                        安装并重启
+                    </el-button>
+                </div>
+
+                <div v-if="updateStatus.type === 'installing'" class="update-hint">
+                    正在应用更新，应用将自动重启...
                 </div>
 
                 <div v-if="updateStatus.type === 'error'" class="update-hint update-error">
@@ -273,6 +290,14 @@ async function startDownload() {
 
     .el-button {
         margin-top: 4px;
+    }
+}
+
+.update-downloaded {
+    margin-top: 10px;
+
+    .el-button {
+        margin-top: 8px;
     }
 }
 

@@ -45,6 +45,10 @@ pub enum UpdateStatus {
         version: String,
         file_path: String,
     },
+    /// 已开始应用更新（运行安装包 → 自动重启）
+    Installing {
+        version: String,
+    },
     Error {
         message: String,
     },
@@ -339,4 +343,144 @@ async fn do_download(
     )
     .await;
     Ok(())
+}
+
+// ==================== 更新应用（运行安装包 → 重启） ====================
+
+/// 应用已下载的更新：拉起同可执行文件的助手进程后退出。
+/// 助手进程等待本进程退出后运行已下载的 NSIS 安装包（静默），随后重启新版本。
+pub async fn apply(
+    shared: Arc<Mutex<UpdateStatus>>,
+    app_handle: AppHandle,
+) -> Result<(), AppError> {
+    let (version, file_path) = match shared.lock().await.clone() {
+        UpdateStatus::Downloaded {
+            version, file_path, ..
+        } => (version, file_path),
+        _ => return Err(AppError::Validation("当前没有可安装的更新".into())),
+    };
+
+    let installer = std::path::PathBuf::from(&file_path);
+    if !installer.is_file() {
+        return Err(AppError::Validation("更新包文件不存在，请重新下载".into()));
+    }
+
+    let current_exe = std::env::current_exe()?;
+    let installer_str = installer.to_string_lossy().to_string();
+    let child = std::process::Command::new(&current_exe)
+        .args(["--_apply-update", installer_str.as_str()])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| AppError::Internal(format!("启动更新助手失败: {}", e)))?;
+    // 保留 stdin 写端句柄直至本进程退出（退出时 OS 关闭句柄 → 助手读完 EOF 后开始安装）
+    std::mem::forget(child);
+
+    update_shared_status(&shared, UpdateStatus::Installing { version }, &app_handle).await;
+
+    let exit_handle = app_handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        exit_handle.exit(0);
+    });
+
+    Ok(())
+}
+
+/// 更新助手入口（main.rs 通过 `--_apply-update` 分发到这里）。参数：`[installer_path]`
+pub fn run_apply_update(args: Vec<String>) -> i32 {
+    match apply_update_in_place(&args) {
+        Ok(()) => 0,
+        Err(e) => {
+            write_apply_log(&format!("更新应用失败: {}", e));
+            1
+        }
+    }
+}
+
+fn apply_update_in_place(args: &[String]) -> Result<(), AppError> {
+    if args.is_empty() {
+        return Err(AppError::Validation("更新助手参数不足".into()));
+    }
+    let installer = std::path::PathBuf::from(&args[0]);
+
+    write_apply_log("assistant started, waiting for launcher exit");
+    wait_for_launcher_exit();
+    write_apply_log("launcher exited, launching installer");
+
+    let current_exe = std::env::current_exe()?;
+    let exe_dir = current_exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| AppError::Internal("无法定位应用安装目录".into()))?;
+    let exe_name = current_exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let backup = exe_dir.join(format!("{}.old", exe_name));
+
+    // 「让位」：重命名运行中的 exe，释放路径供安装包覆盖（Windows 允许重命名运行中的 exe）
+    let _ = remove_path(&backup);
+    if let Err(e) = std::fs::rename(&current_exe, &backup) {
+        write_apply_log(&format!("重命名当前 exe 失败: {}", e));
+    }
+
+    // 静默安装
+    match std::process::Command::new(&installer).arg("/S").status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            let _ = std::fs::rename(&backup, &current_exe);
+            return Err(AppError::Business(format!("安装包执行失败: {}", s)));
+        }
+        Err(e) => {
+            let _ = std::fs::rename(&backup, &current_exe);
+            return Err(AppError::Io(e));
+        }
+    }
+
+    // 重启新版本（安装包会重建同名 exe）；若未生成则回滚旧 exe
+    if current_exe.exists() {
+        write_apply_log("relaunching new version");
+        std::process::Command::new(&current_exe)
+            .current_dir(&exe_dir)
+            .spawn()
+            .map_err(|e| AppError::Internal(format!("重启新版本失败: {}", e)))?;
+    } else {
+        let _ = std::fs::rename(&backup, &current_exe);
+    }
+
+    Ok(())
+}
+
+fn wait_for_launcher_exit() {
+    use std::io::Read;
+    let mut buf = [0u8; 1];
+    let _ = std::io::stdin().read(&mut buf);
+}
+
+fn remove_path(path: &std::path::Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else if path.exists() {
+        std::fs::remove_file(path)
+    } else {
+        Ok(())
+    }
+}
+
+/// 将更新助手日志写入 `{exe_dir}/data/logs/updater.log`（GUI 子系统无控制台）
+fn write_apply_log(msg: &str) {
+    let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    else {
+        return;
+    };
+    let log = exe_dir.join("data").join("logs").join("updater.log");
+    if let Some(dir) = log.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = f.write_all(format!("{}\n", msg).as_bytes());
+    }
 }

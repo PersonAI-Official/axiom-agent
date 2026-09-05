@@ -8,6 +8,7 @@ export interface UpdateStatus {
         | 'updateAvailable'
         | 'downloading'
         | 'downloaded'
+        | 'installing'
         | 'error'
     version?: string
     versionId?: string
@@ -26,6 +27,9 @@ const updater = {
     },
     startDownloadUpdate({ params = {}, config: _config = {} } = {}) {
         return invokeCommand<boolean>('start_download_update', params)
+    },
+    applyUpdate({ params = {}, config: _config = {} } = {}) {
+        return invokeCommand<boolean>('apply_update', params)
     },
     getUpdateStatus({ params = {}, config: _config = {} } = {}) {
         return invokeCommand<UpdateStatus>('get_update_status', params)
