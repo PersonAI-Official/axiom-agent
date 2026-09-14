@@ -42,10 +42,13 @@ impl OpenChatAiChat {
     ) -> Self {
         let http_client = crate::vendors::common::shared_http_client();
 
+        let llm_url: String = llm_url.into();
+        let llm_url = crate::vendors::common::normalize_chat_completions_url(&llm_url);
+
         Self {
             base: ChatModelBase {
                 system,
-                llm_url: llm_url.into(),
+                llm_url,
                 llm_code: llm_code.into(),
                 api_key: api_key.into(),
                 agent_name: agent_name.into(),
@@ -246,6 +249,8 @@ impl ChatAiModel for OpenChatAiChat {
         let mut output_token: Option<i64> = None;
         let mut cached_input_token: Option<i64> = None;
         let mut finish_reason: Option<String> = None;
+        // 响应 chunk 的 model 字段：实际上游模型编码
+        let mut actual_model: Option<String> = None;
 
         let mut message_started = false;
         let mut reasoning_started = false;
@@ -319,6 +324,15 @@ impl ChatAiModel for OpenChatAiChat {
                                 .and_then(|d| d.get("cached_tokens"))
                         })
                         .and_then(|v| v.as_i64());
+                }
+
+                // 提取实际模型编码（OpenAI 兼容 chunk 的标准 model 字段）
+                if let Some(m) = chunk_json
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    actual_model = Some(m.to_string());
                 }
 
                 if let Some(reason) = chunk_json["choices"][0].get("finish_reason").and_then(|v| v.as_str()) {
@@ -429,6 +443,7 @@ impl ChatAiModel for OpenChatAiChat {
                 output_token,
                 cached_input_token,
                 finish_reason,
+                model: actual_model,
             })
         } else {
             AiAnswer::Text(AiTextAnswer {
@@ -438,6 +453,7 @@ impl ChatAiModel for OpenChatAiChat {
                 output_token,
                 cached_input_token,
                 finish_reason,
+                model: actual_model,
             })
         };
 

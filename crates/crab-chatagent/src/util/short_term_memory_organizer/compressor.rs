@@ -39,10 +39,15 @@ impl ShortTermMemoryOrganizer {
         records: Vec<CompressibleRecord>,
         in_loop: bool,
         last_call_input_token: Option<i64>,
+        last_call_model: Option<&str>,
     ) -> Vec<CompressibleRecord> {
         if records.is_empty() {
             return Vec::new();
         }
+
+        // 压缩预算 = 真实上下文窗口 × 触发占比（真实窗口由实际上报模型解析，
+        // 自动选型时为网关路由结果；解析失败回退保守默认窗口）
+        let budget = self.config.compress_budget(last_call_model);
 
         // 按会话分组排序："最近" 有确定语义（会话按最早记录时间排序，会话内按时间排序）
         let ordered_sessions = self.group_and_order_sessions(current_conversation_id, records);
@@ -68,8 +73,11 @@ impl ShortTermMemoryOrganizer {
             // 「工具「X」返回：要点」形式的简短记录；只替换文本不删除记录，
             // 避免破坏 tool_call 与 tool_result 的配对导致 API 报错
             if is_current && in_loop {
-                session_records =
-                    self.summarize_current_session_in_loop(session_records, last_call_input_token);
+                session_records = self.summarize_current_session_in_loop(
+                    session_records,
+                    last_call_input_token,
+                    budget,
+                );
             }
 
             // 根据会话数量进行压缩：仅对非当前会话的历史会话处理
@@ -102,7 +110,7 @@ impl ShortTermMemoryOrganizer {
         }
 
         // 限制总长度（含当前会话，D6：当前会话超限同样截断，尾部优先）
-        self.limit_total_length(merged)
+        self.limit_total_length(merged, budget)
     }
 
     /// 按会话分组排序
@@ -300,7 +308,7 @@ impl ShortTermMemoryOrganizer {
         }
     }
 
-    /// 循环中压缩当前会话：总长度（估算 token 数）超阈值时，将较早交互块中的
+    /// 循环中压缩当前会话：超预算（真实上下文窗口 × 触发占比）时，将较早交互块中的
     /// 工具执行记录**摘要**为「工具「X」返回：要点」形式的简短记录，
     /// 最近 `min_recent_original_record_count` 个交互块保持完整。
     ///
@@ -311,14 +319,15 @@ impl ShortTermMemoryOrganizer {
         &self,
         records: Vec<CompressibleRecord>,
         last_call_input_token: Option<i64>,
+        budget: usize,
     ) -> Vec<CompressibleRecord> {
         let total_length: usize = records.iter().map(|r| estimate_tokens(&r.content)).sum();
         // 真实口径优先：最近一次调用的 prompt_tokens 含系统提示词与工具定义开销，
-        // 估算口径只覆盖消息内容；任一超限即触发摘要，避免真实上下文先撑爆而估算尚未触发
+        // 估算口径只覆盖消息内容；任一超预算即触发摘要，避免真实上下文先撑爆而估算尚未触发
         let real_exceeds = last_call_input_token
-            .map(|t| t > self.config.max_in_loop_content_length as i64)
+            .map(|t| t > budget as i64)
             .unwrap_or(false);
-        if !real_exceeds && total_length <= self.config.max_in_loop_content_length {
+        if !real_exceeds && total_length <= budget {
             return records;
         }
 
@@ -367,12 +376,16 @@ impl ShortTermMemoryOrganizer {
         }
     }
 
-    /// 限制总长度（估算 token 数），确保不超过 `max_short_term_content_length`
+    /// 限制总长度（估算 token 数），确保不超过压缩预算（真实上下文窗口 × 触发占比）
     ///
     /// 从最新交互块向最旧迭代：最近 `min_recent_original_record_count` 个块无条件保留，
     /// 其余块按预算容纳；当前会话不再豁免（D6），超限时最旧的块（整块含 user/assistant/
     /// tool 配对，整块丢弃不破坏 tool_call 配对）被截断。
-    fn limit_total_length(&self, records: Vec<CompressibleRecord>) -> Vec<CompressibleRecord> {
+    fn limit_total_length(
+        &self,
+        records: Vec<CompressibleRecord>,
+        budget: usize,
+    ) -> Vec<CompressibleRecord> {
         let blocks = self.split_into_interaction_blocks(&records);
         let mut result: Vec<CompressibleRecord> = Vec::new();
         let mut total_length = 0;
@@ -382,8 +395,7 @@ impl ShortTermMemoryOrganizer {
             let block_length: usize = block.iter().map(|r| estimate_tokens(&r.content)).sum();
             let must_keep = kept_recent_count < self.config.min_recent_original_record_count;
 
-            if must_keep || total_length + block_length <= self.config.max_short_term_content_length
-            {
+            if must_keep || total_length + block_length <= budget {
                 total_length += block_length;
                 for record in block.into_iter().rev() {
                     result.insert(0, record);
@@ -535,6 +547,7 @@ impl ContextCompressor for ShortTermMemoryOrganizer {
             records,
             request.in_loop,
             request.last_call_input_token,
+            request.last_call_model.as_deref(),
         );
 
         CompressResult {

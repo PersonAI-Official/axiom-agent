@@ -15,7 +15,10 @@ pub mod summary;
 #[cfg(test)]
 pub mod tests;
 
-pub use config::{estimate_tokens, ShortTermMemoryConfig};
+pub use config::{
+    estimate_tokens, FixedModelContextWindowResolver, ModelContextWindowResolver,
+    ShortTermMemoryConfig, FALLBACK_MODEL_CONTEXT_WINDOW,
+};
 pub use organizer::ShortTermMemoryOrganizer;
 pub use record::{
     OriMemoryRecord, ShortMemoryRecord, ShortMemorySaveDto, ShortTermMemoryOrganizeResult,

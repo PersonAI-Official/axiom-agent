@@ -222,6 +222,10 @@ pub struct AiTextAnswer {
     /// 模型结束原因（stop/length 等），None 表示上游未上报
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
+    /// 实际生成本次回答的模型编码（响应 chunk 的 model 字段），
+    /// 自动选型时由网关路由决定，None 表示上游未上报
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// 工具调用回答
@@ -236,6 +240,10 @@ pub struct AiToolsAnswer {
     /// 模型结束原因（stop/length 等），None 表示上游未上报
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
+    /// 实际生成本次回答的模型编码（响应 chunk 的 model 字段），
+    /// 自动选型时由网关路由决定，None 表示上游未上报
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl AiAnswer {
@@ -298,6 +306,14 @@ impl AiAnswer {
         match self {
             Self::Text(a) => a.cached_input_token,
             Self::Tools(a) => a.cached_input_token,
+        }
+    }
+
+    /// 获取实际生成模型编码（响应上报的 model 字段）
+    pub fn model(&self) -> Option<&str> {
+        match self {
+            Self::Text(a) => a.model.as_deref(),
+            Self::Tools(a) => a.model.as_deref(),
         }
     }
 }

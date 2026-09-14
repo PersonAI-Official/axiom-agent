@@ -7,12 +7,23 @@ mod tests {
     use crab_chatmodel::context::{CompressRequest, ContextCompressor, ContextRecord};
     use crab_chatmodel::entity::{AiMessage, UserMessageItem, UserMessageList};
 
-    use super::super::config::ShortTermMemoryConfig;
+    use super::super::config::{FixedModelContextWindowResolver, ShortTermMemoryConfig};
     use super::super::organizer::ShortTermMemoryOrganizer;
     use super::super::record::ShortMemoryRecord;
 
+    use std::sync::Arc;
+
     fn default_config() -> ShortTermMemoryConfig {
         ShortTermMemoryConfig::default()
+    }
+
+    /// 压缩预算固定为 budget 的配置（ratio=1.0，模拟「真实窗口 = budget」的模型）
+    fn config_with_budget(budget: usize) -> ShortTermMemoryConfig {
+        ShortTermMemoryConfig {
+            context_window_resolver: Arc::new(FixedModelContextWindowResolver(budget)),
+            compress_trigger_ratio: 1.0,
+            ..default_config()
+        }
     }
 
     fn make_user_message(cid: &str, text: &str, offset_seconds: i64) -> ContextRecord {
@@ -98,6 +109,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         assert!(result.records_to_save.is_empty());
@@ -120,6 +132,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         assert_eq!(result.records_to_save.len(), 4);
@@ -150,6 +163,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         let roles: Vec<&str> = result
@@ -180,6 +194,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         let contents: Vec<String> = result
@@ -207,6 +222,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         assert_eq!(result.records_to_save.len(), 1);
@@ -232,6 +248,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         let ids: Vec<&str> = result
@@ -272,6 +289,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
 
@@ -313,6 +331,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let r1 = organizer.compress(&request);
         let r2 = cloned.compress(&request);
@@ -321,11 +340,11 @@ mod tests {
 
     #[test]
     fn test_in_loop_summarizes_old_blocks_in_current_conversation() {
+        // 预算 70：摘要前总量(74)超预算触发摘要，摘要后总量(65)回落到预算内不丢块
         let config = ShortTermMemoryConfig {
-            max_in_loop_content_length: 50,
             max_tool_result_and_think_length: 20,
             min_recent_original_record_count: 1,
-            ..default_config()
+            ..config_with_budget(70)
         };
         let organizer = ShortTermMemoryOrganizer::new(config);
 
@@ -345,6 +364,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: true,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         assert_eq!(result.records_to_save.len(), 6, "循环内摘要只替换不删除");
@@ -374,10 +394,9 @@ mod tests {
     #[test]
     fn test_in_loop_summary_extracts_json_key_points() {
         let config = ShortTermMemoryConfig {
-            max_in_loop_content_length: 10,
             max_tool_result_and_think_length: 200,
             min_recent_original_record_count: 1,
-            ..default_config()
+            ..config_with_budget(1000)
         };
         let organizer = ShortTermMemoryOrganizer::new(config);
 
@@ -396,7 +415,9 @@ mod tests {
             current_conversation_records: current,
             existing_short_memory_records: Vec::new(),
             in_loop: true,
-            last_call_input_token: None,
+            // 真实 prompt_tokens 超预算触发摘要（估算口径摘要前后接近，无法稳定触发）
+            last_call_input_token: Some(50000),
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         let tool_records: Vec<&ContextRecord> = result
@@ -427,6 +448,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: true,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         assert!(
@@ -443,9 +465,8 @@ mod tests {
         // 估算口径（仅消息内容）未超阈值，但最近一次调用的真实 prompt_tokens 已超限
         // （系统提示词与工具定义开销不计入估算），应触发循环内摘要
         let config = ShortTermMemoryConfig {
-            max_in_loop_content_length: 1000,
             min_recent_original_record_count: 1,
-            ..default_config()
+            ..config_with_budget(1000)
         };
         let organizer = ShortTermMemoryOrganizer::new(config);
         let current = vec![
@@ -461,6 +482,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: true,
             last_call_input_token: Some(50000),
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         let tool_records: Vec<&ContextRecord> = result
@@ -492,6 +514,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: true,
             last_call_input_token: Some(100),
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         assert!(
@@ -506,9 +529,8 @@ mod tests {
     #[test]
     fn test_after_loop_keeps_current_conversation_fully() {
         let config = ShortTermMemoryConfig {
-            max_short_term_content_length: 50,
             max_tool_result_and_think_length: 20,
-            ..default_config()
+            ..config_with_budget(50)
         };
         let organizer = ShortTermMemoryOrganizer::new(config);
 
@@ -524,6 +546,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         assert!(
@@ -568,6 +591,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
 
@@ -591,9 +615,8 @@ mod tests {
         // D6：当前会话不再豁免总长度上限——超限时最旧交互块被整块截断（尾部优先），
         // 仅保底最近 min_recent_original_record_count 个块
         let config = ShortTermMemoryConfig {
-            max_short_term_content_length: 40,
             min_recent_original_record_count: 2,
-            ..default_config()
+            ..config_with_budget(40)
         };
         let organizer = ShortTermMemoryOrganizer::new(config);
 
@@ -618,6 +641,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         let joined: String = result
@@ -640,10 +664,8 @@ mod tests {
     fn test_in_loop_current_session_over_limit_drops_oldest_blocks() {
         // D6：循环内压缩同样约束当前会话总长（整块丢弃最旧块，保持 tool 配对完整）
         let config = ShortTermMemoryConfig {
-            max_short_term_content_length: 40,
-            max_in_loop_content_length: usize::MAX,
             min_recent_original_record_count: 2,
-            ..default_config()
+            ..config_with_budget(40)
         };
         let organizer = ShortTermMemoryOrganizer::new(config);
 
@@ -667,6 +689,7 @@ mod tests {
             existing_short_memory_records: Vec::new(),
             in_loop: true,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
         let joined: String = result
@@ -844,6 +867,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
 
@@ -899,6 +923,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
 
@@ -946,6 +971,7 @@ mod tests {
             existing_short_memory_records: existing,
             in_loop: false,
             last_call_input_token: None,
+            last_call_model: None,
         };
         let result = organizer.compress(&request);
 

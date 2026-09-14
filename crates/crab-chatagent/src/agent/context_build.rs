@@ -37,12 +37,19 @@ impl ChatAgent {
             }
         };
 
-        // 配置并注入短期记忆压缩器
+        // 配置并注入短期记忆压缩器（压缩预算 = 真实上下文窗口 × 触发占比；
+        // 显式模型取请求编码，自动选型待响应上报实际模型后按网关路由结果解析）
+        let requested_model_code = config
+            .model_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && *m != crab_chatmodel::AUTO_MODEL_PLACEHOLDER)
+            .map(|m| m.to_string());
         let compressor_config = ShortTermMemoryConfig {
-            max_short_term_content_length: self.chat_agent_option.session_max_window_token,
+            context_window_resolver: self.chat_agent_option.context_window_resolver.clone(),
+            requested_model_code,
             min_recent_original_record_count: self.chat_agent_option.session_min_ori_window_size,
             keep_recent_session_count: self.chat_agent_option.session_short_size,
-            max_in_loop_content_length: self.chat_agent_option.react_max_loop_token,
             ..ShortTermMemoryConfig::default()
         };
         context_manager.set_compressor(Box::new(ShortTermMemoryOrganizer::new(compressor_config)));

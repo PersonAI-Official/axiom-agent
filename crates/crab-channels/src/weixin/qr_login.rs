@@ -61,8 +61,14 @@ impl QrLoginManager {
 
         // 确保有 SDK 客户端可用于扫码
         if wrapper.sdk_client().is_none() {
+            // 未配置协议服务地址时使用 SDK 官方默认地址（ilinkai.weixin.qq.com）
+            let base_url = if config.base_url.is_empty() {
+                wx_aibot_rust_sdk::weixin::WeixinClientOptions::DEFAULT_BASE_URL.to_string()
+            } else {
+                config.base_url.clone()
+            };
             let options = wx_aibot_rust_sdk::weixin::WeixinClientOptions::builder()
-                .base_url(&config.base_url)
+                .base_url(base_url)
                 .build();
             let temp_client = wx_aibot_rust_sdk::weixin::WeixinClient::new(options)
                 .map_err(|e| ChannelError::Other(format!("创建扫码客户端失败: {e}")))?;

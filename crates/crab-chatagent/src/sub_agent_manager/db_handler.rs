@@ -85,6 +85,7 @@ impl SubAgentManagerDefault {
             .workspace_id(self.handler_context.workspace_id())
             .quest_id(self.handler_context.quest_id())
             .react_max_iterations(20)
+            .context_window_resolver(self.context_window_resolver.clone())
             .build()
             .map_err(|e| format!("子智能体 {} 配置构建失败: {}", info.sub_agent_name, e))?;
         let allowed_tool_categories: Vec<String> =

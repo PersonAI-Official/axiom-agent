@@ -20,6 +20,8 @@ export interface ChatModelOption {
     /** 是否支持多模态（远程高质量模型视为支持；本地模型按用户配置） */
     multimodal: boolean
     type: 'remote' | 'local'
+    /** 厂商展示名：远程为服务端下发（缺展示名回退编码），本地按接入地址识别；无法识别时不携带 */
+    vendor?: string
     /** 计费倍率（仅远程模型由服务端下发，如 0.77 表示 0.77x） */
     rate?: number
 }

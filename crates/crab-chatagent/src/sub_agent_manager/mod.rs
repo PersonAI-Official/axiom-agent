@@ -166,6 +166,8 @@ pub struct SubAgentManagerDefault {
     pub(super) self_ref: OnceLock<Weak<SubAgentManagerDefault>>,
     /// 委派任务完成回调（完成冒泡，由 src-tauri 注入并贯通到各级子智能体引擎）
     pub(super) delegate_completion_handler: OnceLock<crab_reactmodel::DelegateCompletionHandler>,
+    /// 模型上下文窗口解析器（与主智能体共享，压缩预算 = 真实窗口 × 80%）
+    pub(super) context_window_resolver: Arc<dyn crate::util::ModelContextWindowResolver>,
 }
 
 impl SubAgentManagerDefault {
@@ -176,6 +178,7 @@ impl SubAgentManagerDefault {
         embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
         agui_event_handler: AguiEventHandler,
         all_tool_categories: Vec<ToolCategory>,
+        context_window_resolver: Arc<dyn crate::util::ModelContextWindowResolver>,
     ) -> Self {
         let main_agent_name = Self::resolve_main_agent_name(handler_context.as_ref());
         let main_agent_description = Self::resolve_main_agent_description(handler_context.as_ref());
@@ -191,6 +194,7 @@ impl SubAgentManagerDefault {
             agui_event_handler.clone(),
             all_tool_categories.clone(),
             active_agents.clone(),
+            &context_window_resolver,
         );
         let long_memory_handler = Self::build_long_memory_handler(
             chat_ai_model_config,
@@ -200,6 +204,7 @@ impl SubAgentManagerDefault {
             &main_agent_description,
             all_tool_categories.clone(),
             active_agents.clone(),
+            &context_window_resolver,
         );
         let ontology_handler = Self::build_ontology_handler(
             chat_ai_model_config,
@@ -209,6 +214,7 @@ impl SubAgentManagerDefault {
             &main_agent_description,
             all_tool_categories.clone(),
             active_agents.clone(),
+            &context_window_resolver,
         );
         let skill_refiner_handler = Self::build_skill_refiner_handler(
             chat_ai_model_config,
@@ -217,6 +223,7 @@ impl SubAgentManagerDefault {
             &main_agent_description,
             all_tool_categories.clone(),
             active_agents.clone(),
+            &context_window_resolver,
         );
 
         Self {
@@ -232,6 +239,7 @@ impl SubAgentManagerDefault {
             all_tool_categories,
             self_ref: OnceLock::new(),
             delegate_completion_handler: OnceLock::new(),
+            context_window_resolver,
         }
     }
 
@@ -288,6 +296,7 @@ impl SubAgentManagerDefault {
         agui_event_handler: AguiEventHandler,
         all_tool_categories: Vec<ToolCategory>,
         active_agents: Arc<ActiveSubAgentRegistry>,
+        context_window_resolver: &Arc<dyn crate::util::ModelContextWindowResolver>,
     ) -> Option<Arc<dyn SubAgentChatHandler>> {
         let prompt = Self::load_sub_agent_prompt_cached("searchContextAgentPrompt")
             .unwrap_or_default();
@@ -302,6 +311,7 @@ impl SubAgentManagerDefault {
             .workspace_id(handler_context.workspace_id())
             .quest_id(handler_context.quest_id())
             .react_max_iterations(20)
+            .context_window_resolver(context_window_resolver.clone())
             .build()
             .ok()?;
 
@@ -331,6 +341,7 @@ impl SubAgentManagerDefault {
         main_agent_description: &str,
         all_tool_categories: Vec<ToolCategory>,
         active_agents: Arc<ActiveSubAgentRegistry>,
+        context_window_resolver: &Arc<dyn crate::util::ModelContextWindowResolver>,
     ) -> Option<Arc<dyn SubAgentChatHandler>> {
         let prompt = Self::load_sub_agent_prompt_cached("longMemoryManagerAgentPrompt")
             .unwrap_or_default();
@@ -345,6 +356,7 @@ impl SubAgentManagerDefault {
             .workspace_id(handler_context.workspace_id())
             .quest_id(handler_context.quest_id())
             .react_max_iterations(20)
+            .context_window_resolver(context_window_resolver.clone())
             .build()
             .ok()?;
 
@@ -377,6 +389,7 @@ impl SubAgentManagerDefault {
         main_agent_description: &str,
         all_tool_categories: Vec<ToolCategory>,
         active_agents: Arc<ActiveSubAgentRegistry>,
+        context_window_resolver: &Arc<dyn crate::util::ModelContextWindowResolver>,
     ) -> Option<Arc<dyn SubAgentChatHandler>> {
         let prompt = Self::load_sub_agent_prompt_cached("ontologyMaintenanceAgentPrompt")
             .unwrap_or_default();
@@ -391,6 +404,7 @@ impl SubAgentManagerDefault {
             .workspace_id(handler_context.workspace_id())
             .quest_id(handler_context.quest_id())
             .react_max_iterations(20)
+            .context_window_resolver(context_window_resolver.clone())
             .build()
             .ok()?;
 
@@ -422,6 +436,7 @@ impl SubAgentManagerDefault {
         main_agent_description: &str,
         all_tool_categories: Vec<ToolCategory>,
         active_agents: Arc<ActiveSubAgentRegistry>,
+        context_window_resolver: &Arc<dyn crate::util::ModelContextWindowResolver>,
     ) -> Option<Arc<dyn SubAgentChatHandler>> {
         let prompt = Self::load_sub_agent_prompt_cached("skillRefinerAgentPrompt")
             .unwrap_or_default();
@@ -436,6 +451,7 @@ impl SubAgentManagerDefault {
             .workspace_id(handler_context.workspace_id())
             .quest_id(handler_context.quest_id())
             .react_max_iterations(20)
+            .context_window_resolver(context_window_resolver.clone())
             .build()
             .ok()?;
 
@@ -800,6 +816,9 @@ pub(super) mod tests {
             all_tool_categories: vec![],
             self_ref: OnceLock::new(),
             delegate_completion_handler: OnceLock::new(),
+            context_window_resolver: Arc::new(crate::util::FixedModelContextWindowResolver(
+                crate::util::FALLBACK_MODEL_CONTEXT_WINDOW,
+            )),
         }
     }
 

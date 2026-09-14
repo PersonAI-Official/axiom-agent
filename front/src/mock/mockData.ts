@@ -52,10 +52,10 @@ export const mockConfigList = [
 ]
 
 export const mockChatModels = [
-    { code: 'deepseek-v3', name: 'DeepSeek V3', contextLength: 65536, multimodal: true, type: 'remote', rate: 0.39 },
-    { code: 'qwen-max', name: '通义千问 Max', contextLength: 32768, multimodal: true, type: 'remote', rate: 0.77 },
-    { code: 'qwen2.5:72b', name: 'qwen2.5:72b', contextLength: 32768, multimodal: true, type: 'local' },
-    { code: 'qwen2.5:32b', name: 'qwen2.5:32b', contextLength: 32768, multimodal: false, type: 'local' },
+    { code: 'deepseek-v3', name: 'DeepSeek V3', contextLength: 65536, multimodal: true, type: 'remote', vendor: 'DeepSeek', rate: 0.39 },
+    { code: 'qwen-max', name: '通义千问 Max', contextLength: 32768, multimodal: true, type: 'remote', vendor: '通义千问', rate: 0.77 },
+    { code: 'qwen2.5:72b', name: 'qwen2.5:72b', contextLength: 32768, multimodal: true, type: 'local', vendor: '本地部署' },
+    { code: 'qwen2.5:32b', name: 'qwen2.5:32b', contextLength: 32768, multimodal: false, type: 'local', vendor: '本地部署' },
 ]
 
 export const mockEmbeddingVendors = [

@@ -143,17 +143,29 @@ pub async fn run_chat_in_background(
 
         if let Err(e) = run_result {
             tracing::error!("[chat] 智能体运行失败: {}", e);
-            let _ = app_clone.emit(
-                "agui-event",
-                serde_json::json!({
-                    "type": "RUN_ERROR",
-                    "data": {
-                        "agent_id": &agent_id,
-                        "quest_id": &quest_id,
-                        "message": format!("智能体运行失败: {}", e),
-                    }
-                }),
-            );
+            // 与正常事件链（AguiEvent 序列化 + 顶层 questId）同构：
+            // 前端按顶层 payload.questId 过滤事件，嵌套/蛇形字段会被所有页面丢弃
+            let conversation_id = run_data
+                .chat_agent_registry
+                .get_conversation_id(&quest_id)
+                .await
+                .unwrap_or_default();
+            let event = AguiEvent::RunError {
+                conversation_id,
+                agent_id: agent_id.clone(),
+                timestamp: chrono::Utc::now(),
+                phase: crab_chatagent::protocol::AgentPhase::Output,
+                visibility: crab_chatagent::protocol::EventVisibility::Show,
+                sub_agent: None,
+                message: format!("智能体运行失败: {}", e),
+                code: None,
+            };
+            if let Ok(mut json) = serde_json::to_value(&event) {
+                if let Some(obj) = json.as_object_mut() {
+                    obj.insert("questId".to_string(), quest_id.clone().into());
+                }
+                let _ = app_clone.emit("agui-event", &json);
+            }
         }
 
         // 清理停止标志
@@ -713,6 +725,13 @@ pub async fn build_chat_agent_only(
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 
+    // 模型上下文窗口解析器（主/子智能体共享：压缩预算 = 真实窗口 × 触发占比，
+    // 窗口来自网关模型列表 / 本地模型配置缓存，解析失败引擎回退保守默认窗口）
+    let context_window_resolver: Arc<dyn crab_chatagent::util::ModelContextWindowResolver> =
+        Arc::new(crate::config::model_window::CachedModelContextWindowResolver::new(
+            data.model_context_windows.clone(),
+        ));
+
     // 5.5 创建子智能体管理器（传入工具分类），并绑定委派路由器
     let sub_agent_manager = Arc::new(SubAgentManagerDefault::new(
         &chat_ai_model_config,
@@ -720,6 +739,7 @@ pub async fn build_chat_agent_only(
         embedding_provider.clone(),
         agui_event_handler.clone(),
         tool_categories.clone(),
+        context_window_resolver.clone(),
     ));
     sub_agent_manager.bind_self();
     sub_agent_router.set_manager(sub_agent_manager.clone());
@@ -768,21 +788,16 @@ pub async fn build_chat_agent_only(
             String::new()
         })
         .workspace_id(workspace_id.to_string())
-        .quest_id(quest_id.clone());
+        .quest_id(quest_id.clone())
+        .context_window_resolver(context_window_resolver.clone());
     if let Some(v) = read_usize_config("reactMaxIterations").await {
         option_builder = option_builder.react_max_iterations(v);
     }
     if let Some(v) = read_usize_config("sessionMinOriWindowSize").await {
         option_builder = option_builder.session_min_ori_window_size(v);
     }
-    if let Some(v) = read_usize_config("sessionMaxWindowToken").await {
-        option_builder = option_builder.session_max_window_token(v);
-    }
     if let Some(v) = read_usize_config("sessionShortSize").await {
         option_builder = option_builder.session_short_size(v);
-    }
-    if let Some(v) = read_usize_config("reactMaxLoopToken").await {
-        option_builder = option_builder.react_max_loop_token(v);
     }
     // 短期记忆 LLM 摘要层开关（system_config key: shortTermSummaryEnabled，值为 "true"/"1"）
     if let Some(v) = get_config_value(&data.system_config_mapper, "shortTermSummaryEnabled").await {

@@ -64,6 +64,8 @@ pub struct AgentRunData {
     pub schedule_engine: Arc<ScheduleEngine>,
     /// 子智能体共享存储（内存态虚拟子智能体注册表）
     pub sub_agent_store: super::handler_context::SubAgentStore,
+    /// 模型上下文窗口缓存（与 AppState 共享同一份）
+    pub model_context_windows: super::model_window::SharedModelContextWindowCache,
 }
 
 /// 应用全局状态
@@ -213,6 +215,10 @@ pub struct AppState {
 
     /// 应用更新状态机（检查更新/下载进度）
     pub update_status: Arc<Mutex<crate::updater::UpdateStatus>>,
+
+    /// 模型上下文窗口缓存（远程网关 / 本地高档模型的 context_length，
+    /// 供压缩预算按真实窗口 × 80% 解析；见 `model_window` 模块）
+    pub model_context_windows: super::model_window::SharedModelContextWindowCache,
 }
 
 fn read_i64_config(
@@ -602,6 +608,9 @@ impl AppState {
                 },
             )),
             update_status: Arc::new(Mutex::new(crate::updater::UpdateStatus::Idle)),
+            model_context_windows: Arc::new(std::sync::RwLock::new(
+                super::model_window::ModelContextWindowCache::default(),
+            )),
         }
     }
 
@@ -672,7 +681,18 @@ impl AppState {
             data_dir: self.data_dir.clone(),
             resource_dir: self.resource_dir.clone(),
             schedule_engine: self.schedule_engine.clone(),
+            model_context_windows: self.model_context_windows.clone(),
         }
+    }
+
+    /// 刷新模型上下文窗口缓存（远程网关模型列表 + 本地模型配置；
+    /// 远程查询失败保留旧值，见 `model_window::refresh_model_context_window_cache`）
+    pub async fn refresh_model_context_window_cache(&self) {
+        super::model_window::refresh_model_context_window_cache(
+            &self.system_config_mapper,
+            &self.model_context_windows,
+        )
+        .await;
     }
 }
 

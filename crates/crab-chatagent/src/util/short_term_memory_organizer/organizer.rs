@@ -56,7 +56,7 @@ impl ShortTermMemoryOrganizer {
         }
 
         let original_ids: Vec<String> = self.collect_ordered_conversation_ids(&records);
-        let compressed = self.compress_records(conversation_id, records, false, None);
+        let compressed = self.compress_records(conversation_id, records, false, None, None);
         let final_conversation_ids: Vec<String> =
             self.collect_ordered_conversation_ids(&compressed);
         let kept_ids: Vec<String> = original_ids
@@ -101,7 +101,7 @@ impl ShortTermMemoryOrganizer {
             .collect();
 
         let original_ids: Vec<String> = self.collect_ordered_conversation_ids(&records);
-        let compressed = self.compress_records(current_conversation_id, records, false, None);
+        let compressed = self.compress_records(current_conversation_id, records, false, None, None);
         let final_conversation_ids: Vec<String> =
             self.collect_ordered_conversation_ids(&compressed);
 

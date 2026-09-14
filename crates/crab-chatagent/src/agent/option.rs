@@ -27,6 +27,10 @@ impl SubAgentTypeEnum {
 
 // ─── 智能体运行配置 ──────────────────────────────────────────
 
+use std::sync::Arc;
+
+use crate::util::{FixedModelContextWindowResolver, ModelContextWindowResolver};
+
 /// 智能体运行配置
 ///
 /// 对应 Java: `ChatAgentOption`
@@ -36,16 +40,12 @@ pub struct ChatAgentOption {
     pub react_max_iterations: usize,
     /// 会话历史窗口原始记录最小值
     pub session_min_ori_window_size: usize,
-    /// 会话最大 token 数（估算口径：CJK 1 token/字、ASCII 约 0.3 token/字，
-    /// 见 `util::estimate_tokens`；应配置为低于所接模型的实际上下文窗口，
-    /// 溢出时引擎还会捕获 context-length 错误做一次压缩重试兜底）
-    pub session_max_window_token: usize,
     /// 短期记忆会话个数
     pub session_short_size: usize,
-    /// ReAct 循环中上下文最大 token 数（循环内压缩阈值；判断时优先使用最近一次模型调用的
-    /// 真实 prompt_tokens——含系统提示词与工具定义开销，无真实值时回退到内容估算，
-    /// 估算口径同 session_max_window_token）
-    pub react_max_loop_token: usize,
+    /// 模型上下文窗口解析器（trait 注入：应用层基于网关模型列表 / 本地模型配置实现，
+    /// 压缩触发 = 真实上下文窗口 × 80%，见 `ShortTermMemoryConfig::compress_budget`；
+    /// 溢出时引擎还会捕获 context-length 错误做一次压缩重试兜底）
+    pub context_window_resolver: Arc<dyn ModelContextWindowResolver>,
     /// 是否启用短期记忆 LLM 摘要层（超出 `session_short_size` 的最旧会话在规则压缩
     /// 淘汰前按交互块生成摘要记录替代；默认关闭）
     pub short_term_summary_enabled: bool,
@@ -70,9 +70,10 @@ impl Default for ChatAgentOption {
         Self {
             react_max_iterations: 50,
             session_min_ori_window_size: 3,
-            session_max_window_token: 200000,
             session_short_size: 12,
-            react_max_loop_token: 10000,
+            context_window_resolver: Arc::new(FixedModelContextWindowResolver(
+                crate::util::FALLBACK_MODEL_CONTEXT_WINDOW,
+            )),
             short_term_summary_enabled: false,
             workspace: String::new(),
             data_dir: String::new(),
@@ -107,18 +108,16 @@ impl ChatAgentOptionBuilder {
         self
     }
 
-    pub fn session_max_window_token(mut self, v: usize) -> Self {
-        self.option.session_max_window_token = v;
-        self
-    }
-
     pub fn session_short_size(mut self, v: usize) -> Self {
         self.option.session_short_size = v;
         self
     }
 
-    pub fn react_max_loop_token(mut self, v: usize) -> Self {
-        self.option.react_max_loop_token = v;
+    pub fn context_window_resolver(
+        mut self,
+        v: Arc<dyn ModelContextWindowResolver>,
+    ) -> Self {
+        self.option.context_window_resolver = v;
         self
     }
 

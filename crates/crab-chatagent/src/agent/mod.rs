@@ -719,7 +719,13 @@ impl ChatAgent {
                 .collect();
 
             let config = ShortTermMemoryConfig {
-                max_short_term_content_length: chat_agent_option.session_max_window_token,
+                context_window_resolver: chat_agent_option.context_window_resolver.clone(),
+                requested_model_code: chat_ai_model_config
+                    .model_code
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty() && *m != crab_chatmodel::AUTO_MODEL_PLACEHOLDER)
+                    .map(|m| m.to_string()),
                 min_recent_original_record_count: chat_agent_option.session_min_ori_window_size,
                 keep_recent_session_count: chat_agent_option.session_short_size,
                 summary_enabled: chat_agent_option.short_term_summary_enabled,

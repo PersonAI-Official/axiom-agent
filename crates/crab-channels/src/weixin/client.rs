@@ -68,8 +68,15 @@ impl WechatClientWrapper {
             .as_ref()
             .ok_or_else(|| ChannelError::NotLoggedIn("缺少 bot_token".into()))?;
 
+        // 未配置协议服务地址时使用 SDK 官方默认地址（ilinkai.weixin.qq.com）
+        let base_url = if config.base_url.is_empty() {
+            WeixinClientOptions::DEFAULT_BASE_URL.to_string()
+        } else {
+            config.base_url.clone()
+        };
+
         let options = WeixinClientOptions::builder()
-            .base_url(&config.base_url)
+            .base_url(base_url)
             .token(token)
             .build();
 

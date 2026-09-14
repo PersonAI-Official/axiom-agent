@@ -174,6 +174,8 @@ pub async fn run_cli_chat(args: ChatArgs) {
     let db = open_db();
     init_db(&db).await;
     let app_state = build_app_state(db);
+    // 启动即刷新模型上下文窗口缓存（远程失败保留旧值，压缩预算按真实窗口 × 触发占比解析）
+    app_state.refresh_model_context_window_cache().await;
 
     let run_data = app_state.extract_run_data();
 
@@ -233,6 +235,8 @@ pub async fn run_cli_resume(args: ResumeArgs) {
     let db = open_db();
     init_db(&db).await;
     let app_state = build_app_state(db);
+    // 启动即刷新模型上下文窗口缓存（远程失败保留旧值，压缩预算按真实窗口 × 触发占比解析）
+    app_state.refresh_model_context_window_cache().await;
 
     let run_data = app_state.extract_run_data();
     let quest_id = args.quest_id.clone();
@@ -575,12 +579,17 @@ async fn build_and_run_agent_cli(
     let tool_categories = build_tool_categories(&tool_build_ctx);
 
     // 子智能体管理器（CLI 场景无完成冒泡回调：委派结果由引擎同步等待链路返回）
+    let context_window_resolver: Arc<dyn crab_chatagent::util::ModelContextWindowResolver> =
+        Arc::new(crate::config::model_window::CachedModelContextWindowResolver::new(
+            data.model_context_windows.clone(),
+        ));
     let sub_agent_manager = Arc::new(SubAgentManagerDefault::new(
         &chat_ai_model_config,
         handler_context.clone(),
         None,
         agui_event_handler.clone(),
         tool_categories.clone(),
+        context_window_resolver.clone(),
     ));
     sub_agent_manager.bind_self();
     sub_agent_router.set_manager(sub_agent_manager.clone());
@@ -607,7 +616,8 @@ async fn build_and_run_agent_cli(
             String::new()
         })
         .workspace_id(workspace_id.to_string())
-        .quest_id(quest_id.clone());
+        .quest_id(quest_id.clone())
+        .context_window_resolver(context_window_resolver.clone());
 
     if let Some(v) = read_usize_cfg(&sys_config_mapper, "reactMaxIterations").await {
         option_builder = option_builder.react_max_iterations(v);
@@ -615,14 +625,8 @@ async fn build_and_run_agent_cli(
     if let Some(v) = read_usize_cfg(&sys_config_mapper, "sessionMinOriWindowSize").await {
         option_builder = option_builder.session_min_ori_window_size(v);
     }
-    if let Some(v) = read_usize_cfg(&sys_config_mapper, "sessionMaxWindowToken").await {
-        option_builder = option_builder.session_max_window_token(v);
-    }
     if let Some(v) = read_usize_cfg(&sys_config_mapper, "sessionShortSize").await {
         option_builder = option_builder.session_short_size(v);
-    }
-    if let Some(v) = read_usize_cfg(&sys_config_mapper, "reactMaxLoopToken").await {
-        option_builder = option_builder.react_max_loop_token(v);
     }
     let chat_agent_option = option_builder
         .build()

@@ -21,6 +21,7 @@ fn make_request(
         existing_short_memory_records: existing,
         in_loop: false,
         last_call_input_token: None,
+        last_call_model: None,
     }
 }
 

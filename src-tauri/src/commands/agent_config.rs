@@ -261,7 +261,10 @@ pub async fn get_weixin_config(
         enabled: attrs.get("enabled").map(|v| v == "true"),
         app_id: attrs.get("appId").cloned(),
         app_secret: Some(String::new()),
-        base_url: attrs.get("baseUrl").cloned(),
+        base_url: attrs
+            .get("baseUrl")
+            .or_else(|| attrs.get("base_url"))
+            .cloned(),
         account_id: get_str("account_id"),
         user_id: get_str("user_id"),
         configured: Some(configured),
@@ -281,7 +284,12 @@ pub async fn update_weixin_config(
     if let Some(v) = &config.app_secret {
         if !v.is_empty() { attrs.insert("appSecret".into(), v.clone()); }
     }
-    if let Some(v) = &config.base_url { attrs.insert("baseUrl".into(), v.clone()); }
+    if let Some(v) = &config.base_url {
+        attrs.insert("baseUrl".into(), v.clone());
+        if !v.is_empty() {
+            attrs.insert("base_url".into(), v.clone());
+        }
+    }
     let json = serde_json::to_string(&attrs)?;
     upsert_agent_config(&state, "weixinConfig", &json).await?;
     refresh_channel_runtime(&app, &state, "weixin", &attrs).await;
@@ -395,10 +403,10 @@ pub async fn start_weixin_qr_login(
         .or_else(|| attrs.get("base_url").cloned())
         .unwrap_or_default();
 
+    // baseUrl 未配置时使用 SDK 官方默认协议服务地址（ilinkai.weixin.qq.com），
+    // 如需连接自建微信协议网关再在微信渠道配置中填写
     if base_url.is_empty() {
-        return Err(AppError::Business(
-            "微信配置缺少 baseUrl，请先配置微信渠道".into(),
-        ));
+        tracing::info!("[agent_config] 微信渠道未配置 baseUrl，使用 SDK 官方默认协议服务地址");
     }
 
     let existing_config = state

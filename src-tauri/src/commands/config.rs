@@ -320,6 +320,12 @@ pub async fn update_model_config(
         model_config::save_local_high_models(&state.system_config_mapper, &items)
             .await
             .map_err(AppError::Internal)?;
+        // 本地模型窗口缓存同步重建（压缩预算按真实窗口 × 触发占比解析）
+        crate::config::model_window::refresh_local_context_windows(
+            &state.system_config_mapper,
+            &state.model_context_windows,
+        )
+        .await;
     }
 
     state.refresh_config_cache().await;
@@ -355,8 +361,10 @@ pub async fn update_embedding_config(
 ///
 /// 返回远程高质量模型（直连网关 `GET /api/v1/chat/models?quality_type=high`，仅需 Bearer Token）
 /// + 用户本地配置的高档模型（中/低档与嵌入模型均走远程，不展示）。
-/// 每项结构 `{code, name, contextLength, multimodal, type, rate?}`（type: `remote` / `local`；
-/// `rate` 为服务端下发的计费倍率，仅远程模型可能有）。
+/// 每项结构 `{code, name, contextLength, multimodal, type, vendor?, rate?}`（type: `remote` / `local`）。
+/// - `vendor`：远程模型为服务端下发的厂商目录展示名（`provider_name`，缺省回退编码）；
+///   本地模型按接入地址关键词识别（口径见 `vendor_from_url`），无法识别时不携带。
+/// - `rate` 为服务端下发的计费倍率，仅远程模型可能有。
 /// 远程查询失败时降级为空列表并告警，不影响本地模型展示。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_chat_models(
@@ -403,6 +411,11 @@ pub async fn get_chat_models(
                                 .cloned()
                                 .unwrap_or_default();
                             tracing::info!("[config] 远程模型列表原始条数: {}", items.len());
+                            // 同步模型上下文窗口缓存（压缩预算按真实窗口 × 触发占比解析）
+                            crate::config::model_window::update_remote_context_windows(
+                                &state.model_context_windows,
+                                &items,
+                            );
                             for item in items {
                                 let model_code = item
                                     .get("model_code")
@@ -420,6 +433,12 @@ pub async fn get_chat_models(
                                     .get("context_length")
                                     .and_then(|v| v.as_i64())
                                     .unwrap_or(0);
+                                // 厂商：服务端厂商目录展示名，缺展示名时回退编码
+                                let vendor = item
+                                    .get("provider_name")
+                                    .or_else(|| item.get("provider_code"))
+                                    .and_then(|v| v.as_str())
+                                    .filter(|v| !v.is_empty());
                                 // 计费倍率：服务端字段 model_coefficient（兼容数字与字符串形式）；无则不下发
                                 let rate = item
                                     .get("model_coefficient")
@@ -435,6 +454,9 @@ pub async fn get_chat_models(
                                     "multimodal": true,
                                     "type": "remote",
                                 });
+                                if let Some(v) = vendor {
+                                    model["vendor"] = serde_json::json!(v);
+                                }
                                 if let Some(r) = rate {
                                     model["rate"] = serde_json::json!(r);
                                 }
@@ -459,16 +481,25 @@ pub async fn get_chat_models(
     }
 
     // 2) 本地高档模型（可多条，中/低档与嵌入模型均走远程，不再展示）：
-    //    上下文长度 / 多模态读取用户配置（缺省多模态 true）
+    //    上下文长度 / 多模态读取用户配置（缺省多模态 true），厂商按接入地址识别
     let high_models = model_config::read_local_high_models(&state.system_config_mapper).await;
+    crate::config::model_window::refresh_local_context_windows(
+        &state.system_config_mapper,
+        &state.model_context_windows,
+    )
+    .await;
     for it in high_models {
-        models.push(serde_json::json!({
+        let mut model = serde_json::json!({
             "code": it.name,
             "name": it.name,
             "contextLength": it.context_length,
             "multimodal": it.multimodal,
             "type": "local",
-        }));
+        });
+        if let Some(v) = vendor_from_url(&it.url) {
+            model["vendor"] = serde_json::json!(v);
+        }
+        models.push(model);
     }
 
     Ok(Res::ok(models))
@@ -486,6 +517,59 @@ pub async fn get_embedding_vendors() -> Result<Res<Vec<serde_json::Value>>, AppE
 }
 
 // ==================== 辅助函数 ====================
+
+/// 本地模型厂商识别：按接入地址关键词匹配主流厂商域名，
+/// 无匹配但地址为本机/内网时识别为「本地部署」，其余返回 None（由前端归入「其他」分组）。
+fn vendor_from_url(url: &str) -> Option<&'static str> {
+    const KEYWORDS: &[(&str, &str)] = &[
+        ("deepseek", "DeepSeek"),
+        ("dashscope", "通义千问"),
+        ("aliyuncs", "通义千问"),
+        ("bigmodel", "智谱GLM"),
+        ("moonshot", "Kimi"),
+        ("minimax", "MiniMax"),
+        ("volces", "豆包"),
+        ("openrouter", "OpenRouter"),
+        ("openai", "OpenAI"),
+    ];
+    let lower = url.trim().to_lowercase();
+    if let Some((_, name)) = KEYWORDS.iter().find(|(kw, _)| lower.contains(kw)) {
+        return Some(name);
+    }
+    // 提取 host：剥除协议前缀、IPv6 括号与端口（[::1]:8080 → ::1，localhost:11434 → localhost）
+    let authority = lower.split("://").nth(1).unwrap_or(lower.as_str());
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default().to_string()
+    } else {
+        authority
+            .split(['/', '?', ':'])
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    if host.is_empty() {
+        return None;
+    }
+    // 本机/内网地址识别（127.x / 10.x / 0.x / 192.168.x / 172.16-31.x）
+    let dotted = host.split('.').collect::<Vec<_>>();
+    let octets: Vec<u16> = dotted.iter().filter_map(|s| s.parse::<u16>().ok()).collect();
+    let is_private_ip = dotted.len() == 4
+        && octets.len() == 4
+        && (octets[0] == 127
+            || octets[0] == 10
+            || octets[0] == 0
+            || (octets[0] == 192 && octets[1] == 168)
+            || (octets[0] == 172 && (16..=31).contains(&octets[1])));
+    let is_local_host = host == "localhost"
+        || host.ends_with(".local")
+        || host == "::1"
+        || host == "0.0.0.0"
+        || is_private_ip;
+    if is_local_host {
+        return Some("本地部署");
+    }
+    None
+}
 
 /// Upsert 系统配置（存在则更新，不存在则插入）
 async fn upsert_config(

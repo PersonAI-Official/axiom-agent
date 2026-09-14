@@ -290,6 +290,8 @@ impl ChatAiModel for ServerRemoteChat {
         let mut output_token: Option<i64> = None;
         let mut cached_input_token: Option<i64> = None;
         let mut finish_reason: Option<String> = None;
+        // 响应 chunk 的 model 字段：自动选型时为网关路由到的实际模型编码
+        let mut actual_model: Option<String> = None;
         let mut message_started = false;
         let mut reasoning_started = false;
 
@@ -345,6 +347,11 @@ impl ChatAiModel for ServerRemoteChat {
                                     .and_then(|d| d.get("cached_tokens"))
                             })
                             .and_then(|v| v.as_i64());
+                    }
+
+                    // 提取实际模型编码（OpenAI 兼容 chunk 的标准 model 字段）
+                    if let Some(m) = chunk_json.get("model").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        actual_model = Some(m.to_string());
                     }
 
                     if let Some(reason) = chunk_json["choices"][0].get("finish_reason").and_then(|v| v.as_str()) {
@@ -488,6 +495,7 @@ impl ChatAiModel for ServerRemoteChat {
                 output_token,
                 cached_input_token,
                 finish_reason,
+                model: actual_model,
             })
         } else {
             AiAnswer::Text(AiTextAnswer {
@@ -497,6 +505,7 @@ impl ChatAiModel for ServerRemoteChat {
                 output_token,
                 cached_input_token,
                 finish_reason,
+                model: actual_model,
             })
         };
 

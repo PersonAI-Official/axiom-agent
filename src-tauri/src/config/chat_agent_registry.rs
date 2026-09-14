@@ -21,7 +21,6 @@ pub struct ChatAgentHolder {
     /// 智能体 ID（供按 agent 维度匹配运行实例）
     pub agent_id: String,
     /// 会话 ID
-    #[allow(dead_code)]
     pub conversation_id: String,
     /// 该 quest 的子智能体管理器（按 quest 维度定向停止）
     pub sub_agent_manager: Option<Arc<dyn SubAgentManager>>,
@@ -57,6 +56,12 @@ impl ChatAgentRegistry {
     pub async fn get(&self, quest_id: &str) -> Option<Arc<ChatAgent>> {
         let map = self.inner.lock().await;
         map.get(quest_id).map(|h| h.agent.clone())
+    }
+
+    /// 获取指定 quest 运行实例的会话 ID
+    pub async fn get_conversation_id(&self, quest_id: &str) -> Option<String> {
+        let map = self.inner.lock().await;
+        map.get(quest_id).map(|h| h.conversation_id.clone())
     }
 
     /// 获取完整的 ChatAgentHolder 副本（含子智能体管理器）

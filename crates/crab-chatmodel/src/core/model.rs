@@ -377,6 +377,11 @@ impl ChatModelBase {
             .get("finish_reason")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+        let model = response
+            .get("model")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
 
         if !tool_calls.is_empty() {
             AiAnswer::Tools(AiToolsAnswer {
@@ -387,6 +392,7 @@ impl ChatModelBase {
                 output_token,
                 cached_input_token,
                 finish_reason,
+                model,
             })
         } else {
             AiAnswer::Text(AiTextAnswer {
@@ -396,6 +402,7 @@ impl ChatModelBase {
                 output_token,
                 cached_input_token,
                 finish_reason,
+                model,
             })
         }
     }

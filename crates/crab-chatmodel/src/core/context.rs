@@ -42,6 +42,9 @@ pub struct CompressRequest {
     /// 最近一次模型调用的真实输入 token 数（prompt_tokens，含系统提示词与工具定义开销）。
     /// 循环内压缩判断优先使用该真实值；无数据时（尚未完成过调用 / 厂商未上报）回退到内容估算
     pub last_call_input_token: Option<i64>,
+    /// 最近一次模型调用响应上报的实际模型编码（自动选型时为网关路由结果），
+    /// 压缩器据此解析真实上下文窗口；None 时回退到本次运行请求的模型编码
+    pub last_call_model: Option<String>,
 }
 
 /// 压缩结果
@@ -98,6 +101,9 @@ pub struct ChatContextManager {
     /// 最近一次模型调用的真实输入 token 数（由引擎在每次模型回答成功后写入），
     /// 供循环内压缩判断使用真实口径
     last_call_input_token: Option<i64>,
+    /// 最近一次模型调用响应上报的实际模型编码（与 last_call_input_token 同源写入），
+    /// 供压缩器解析真实上下文窗口
+    last_call_model: Option<String>,
 }
 
 impl ChatContextManager {
@@ -109,6 +115,7 @@ impl ChatContextManager {
             record_sequence: AtomicI64::new(0),
             vision_enabled: true,
             last_call_input_token: None,
+            last_call_model: None,
         }
     }
 
@@ -209,6 +216,11 @@ impl ChatContextManager {
     /// 记录最近一次模型调用的真实输入 token 数（prompt_tokens）
     pub fn set_last_call_input_token(&mut self, input_token: i64) {
         self.last_call_input_token = Some(input_token);
+    }
+
+    /// 记录最近一次模型调用响应上报的实际模型编码（自动选型时为网关路由结果）
+    pub fn set_last_call_model(&mut self, model: &str) {
+        self.last_call_model = Some(model.to_string());
     }
 
     // ─── 消息添加 ────────────────────────────────────────────
@@ -361,6 +373,7 @@ impl ChatContextManager {
             existing_short_memory_records: existing_records,
             in_loop,
             last_call_input_token: self.last_call_input_token,
+            last_call_model: self.last_call_model.clone(),
         };
 
         let result = self.compressor.compress(&request);
@@ -393,6 +406,7 @@ impl ChatContextManager {
             record_sequence: AtomicI64::new(self.record_sequence.load(Ordering::Relaxed)),
             vision_enabled: self.vision_enabled,
             last_call_input_token: self.last_call_input_token,
+            last_call_model: self.last_call_model.clone(),
         }
     }
 

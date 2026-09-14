@@ -151,6 +151,7 @@ impl ShortTermMemoryOrganizer {
                     output_token: None,
                     cached_input_token: None,
                     finish_reason: None,
+                    model: None,
                 }))
                 .unwrap_or_default()
             }
@@ -163,6 +164,7 @@ impl ShortTermMemoryOrganizer {
                     output_token: None,
                     cached_input_token: None,
                     finish_reason: None,
+                    model: None,
                 }))
                 .unwrap_or_default()
             }

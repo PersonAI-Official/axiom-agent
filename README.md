@@ -18,7 +18,7 @@ Linux 服务维护智能体（桌面端）。用户通过自然语言对话驱�
 
 #### 安装教程
 
-1. 安装依赖：Node.js + yarn、Rust 工具链（1.77+）、Windows 需 WebView2（Win11 自带）。
+1. 安装依赖：Node.js + yarn、Rust 工具链（1.77+）、Windows 需 WebView2（Win11 自带）；macOS 打包需 macOS 11+ 与 Xcode Command Line Tools（`xcode-select --install`）。打包额外需要 `cargo-tauri` CLI 与 `sccache`（Windows：`winget install sccache`；macOS：`brew install sccache`）。
 2. `cd front && yarn install`
 3. 桌面端首次编译：`cd src-tauri && cargo build`
 
@@ -26,7 +26,9 @@ Linux 服务维护智能体（桌面端）。用户通过自然语言对话驱�
 
 1. **纯前端预览（Mock 数据）**：`cd front && yarn dev`，浏览器访问 http://localhost:5173
 2. **桌面端开发**：`cd src-tauri && cargo tauri dev`（自动拉起前端 dev server 并打开桌面窗口）
-3. **桌面端打包**：`cd src-tauri && cargo tauri build`（产出 NSIS 安装包）
+3. **桌面端打包**：
+   - Windows：根目录 `package.bat`（NSIS 安装包 exe，产物 `src-tauri/target/release/bundle/nsis/`；需已安装 sccache）
+   - macOS：根目录 `./package-macos.sh`（dmg 安装包，Intel + Apple Silicon 双架构，需在 macOS 上执行，可选参数 `arm64` / `x64` 仅打单架构；需已安装 sccache，默认不签名，正式分发设 `SIGNING_IDENTITY` 环境变量，见脚本头部说明）
 4. 配置大模型（可选）：桌面端设置中填入 OpenAI 兼容接口的 Base URL / API Key / Model；不配置则使用内置规则引擎生成命令。
 
 #### 参与贡献

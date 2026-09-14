@@ -345,8 +345,32 @@ const loadModelOptions = async () => {
     }
 }
 
-const remoteModelOptions = computed(() => modelOptions.value.filter((m) => m.type === 'remote'))
-const localModelOptions = computed(() => modelOptions.value.filter((m) => m.type === 'local'))
+// 按「类型 + 厂商」分组：远程在前、本地在后，各类型内按厂商首次出现顺序排列，
+// 同一厂商的模型聚合到同一分组，分组标题携带厂商名
+interface ModelGroup {
+    key: string
+    label: string
+    models: ChatModelOption[]
+}
+const modelGroups = computed<ModelGroup[]>(() => {
+    const groups: ModelGroup[] = []
+    const findOrCreate = (key: string, label: string) => {
+        let group = groups.find((g) => g.key === key)
+        if (!group) {
+            group = { key, label, models: [] }
+            groups.push(group)
+        }
+        return group
+    }
+    for (const type of ['remote', 'local'] as const) {
+        const typeLabel = type === 'remote' ? '远程高质量' : '本地模型'
+        for (const m of modelOptions.value.filter((x) => x.type === type)) {
+            const vendor = m.vendor || '其他'
+            findOrCreate(`${type}::${vendor}`, `${typeLabel} · ${vendor}`).models.push(m)
+        }
+    }
+    return groups
+})
 
 // 下拉展开时若列表为空（挂载时加载失败/服务端暂不可达等瞬时故障），自动重试一次，
 // 避免一次失败后整个会话期间下拉都无数据
@@ -359,14 +383,23 @@ const handleModelDropdownVisible = (visible: boolean) => {
 // 计费倍率展示：保留两位小数并去掉多余的 0，如 0.77x / 2.5x
 const formatRate = (rate: number) => `${parseFloat(rate.toFixed(2))}x`
 
-// 模型头像：取名称首字符，背景色按编码散列取色（同一模型颜色稳定）
+// 模型头像：取名称首字符，背景色按厂商（无厂商时按编码）散列取色（同厂商颜色一致）
 const MODEL_AVATAR_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6']
 const modelAvatarLetter = (m: ChatModelOption) => (m.name || m.code || '?').trim().charAt(0).toUpperCase()
-const modelAvatarColor = (code: string) => {
+const modelAvatarColor = (key: string) => {
     let hash = 0
-    for (const ch of code) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
+    for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
     return MODEL_AVATAR_COLORS[hash % MODEL_AVATAR_COLORS.length]
 }
+
+// 当前选中模型提示（含厂商，便于确认是哪家服务）
+const selectedModelTitle = computed(() => {
+    const model = selectedModel.value
+    if (!model) return '自动选择模型'
+    const option = modelOptions.value.find((m) => m.code === model.code && m.type === model.type)
+    const vendorPrefix = option?.vendor ? `${option.vendor} · ` : ''
+    return `当前模型：${vendorPrefix}${model.code}`
+})
 
 // 选择器值：'auto' 或 `${type}::${code}`（code 可能含特殊字符，用 :: 做分隔）
 const selectedModelKey = computed({
@@ -1262,41 +1295,27 @@ onBeforeUnmount(() => {
                 :loading="modelsLoading"
                 :suffix-icon="ArrowDown"
                 popper-class="model-select-popper"
-                :title="selectedModel ? `当前模型：${selectedModel.code}` : '自动选择模型'"
+                :title="selectedModelTitle"
                 @visible-change="handleModelDropdownVisible"
             >
                 <el-option-group label="自动">
                     <el-option label="自动选择" value="auto" />
                 </el-option-group>
-                <el-option-group v-if="remoteModelOptions.length" label="远程高质量">
+                <el-option-group v-for="g in modelGroups" :key="g.key" :label="g.label">
                     <el-option
-                        v-for="m in remoteModelOptions"
-                        :key="`remote-${m.code}`"
-                        :value="`remote::${m.code}`"
+                        v-for="m in g.models"
+                        :key="`${m.type}-${m.code}`"
+                        :value="`${m.type}::${m.code}`"
                         :label="m.name || m.code"
                     >
                         <div class="model-option">
-                            <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(m.code) }">{{ modelAvatarLetter(m) }}</span>
+                            <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(m.vendor || m.code) }">{{ modelAvatarLetter(m) }}</span>
                             <span class="model-option-name">{{ m.name || m.code }}</span>
                             <span v-if="m.rate != null" class="model-option-rate">{{ formatRate(m.rate) }}</span>
                         </div>
                     </el-option>
                 </el-option-group>
-                <el-option-group v-if="localModelOptions.length" label="本地模型">
-                    <el-option
-                        v-for="m in localModelOptions"
-                        :key="`local-${m.code}`"
-                        :value="`local::${m.code}`"
-                        :label="m.name || m.code"
-                    >
-                        <div class="model-option">
-                            <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(m.code) }">{{ modelAvatarLetter(m) }}</span>
-                            <span class="model-option-name">{{ m.name || m.code }}</span>
-                            <span v-if="m.rate != null" class="model-option-rate">{{ formatRate(m.rate) }}</span>
-                        </div>
-                    </el-option>
-                </el-option-group>
-                <el-option-group v-if="!remoteModelOptions.length && !localModelOptions.length" label="暂无模型">
+                <el-option-group v-if="!modelGroups.length" label="暂无模型">
                     <el-option label="请先在系统配置中维护模型" value="__empty__" :disabled="true" />
                 </el-option-group>
             </el-select>

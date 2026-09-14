@@ -106,6 +106,8 @@ fn get_project_root() -> std::path::PathBuf {
 /// 数据目录（data/）的根：打包安装时用 exe 所在目录（安装目录），
 /// 开发运行时（exe 位于 target/debug 或 target/release）始终用 exe 所在目录，
 /// 保证开发数据固定在 target/<profile>/data，不依赖 data 目录是否已存在。
+/// 注意：macOS 打包 .app 的安装目录不可写，setup 中数据目录会改用
+/// 用户应用数据目录（见 setup 内的 cfg(target_os = "macos") 分支）。
 fn get_data_root() -> std::path::PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
@@ -127,6 +129,17 @@ fn get_data_root() -> std::path::PathBuf {
 }
 
 fn get_log_dir() -> Option<std::path::PathBuf> {
+    // macOS 打包版 .app 安装目录不可写：日志与数据同放用户应用数据目录
+    // （与 Tauri app_data_dir 一致：~/Library/Application Support/<identifier>）。
+    #[cfg(target_os = "macos")]
+    if !cfg!(debug_assertions) {
+        let home = std::env::var_os("HOME")?;
+        return Some(std::path::PathBuf::from(home)
+            .join("Library/Application Support")
+            .join("cn.com.pucong.axiom.agent.desktop")
+            .join("data")
+            .join("logs"));
+    }
     Some(get_data_root().join("data").join("logs"))
 }
 
@@ -692,10 +705,19 @@ pub fn run() {
         .setup(|app| {
             // 1. 初始化路径（对应 Java RuntimePathUtils.initializeSystemProperties）
             // resources 与 .vite-dev-port 基于项目根（打包=安装目录，开发=仓库根）；
-            // data 目录单独用 get_data_root()：打包=安装目录，开发固定 target/<profile>/data
+            // data 目录单独用 get_data_root()：打包=安装目录，开发固定 target/<profile>/data；
+            // macOS 打包 .app 的安装目录不可写（安装到 /Applications 后 Contents 只读），
+            // 数据必须放用户应用数据目录 ~/Library/Application Support/<identifier>，
+            // 否则数据库退化为内存库、配置全部丢失。
             let project_root = get_project_root();
             cleanup_stale_update_files();
             let data_dir = get_data_root().join("data");
+            #[cfg(target_os = "macos")]
+            let data_dir = if cfg!(debug_assertions) {
+                data_dir
+            } else {
+                app.path().app_data_dir().unwrap_or(data_dir)
+            };
             let mut resource_dir = project_root.join("resources");
 
             // 打包后若 project_root 推算的 resources 目录不存在，回退到 Tauri 官方 resource_dir API
@@ -832,6 +854,20 @@ pub fn run() {
             }
             if let Err(e) = app_state.skin_manager.ensure_default() {
                 app_log(&format!("默认皮肤初始化失败: {}", e));
+            }
+
+            // 3.0.2 后台刷新模型上下文窗口缓存（远程网关模型列表 + 本地模型配置，
+            // 供短期记忆压缩按真实窗口 × 触发占比计算预算；失败保留旧值不影响启动）
+            {
+                let system_config_mapper = app_state.system_config_mapper.clone();
+                let window_cache = app_state.model_context_windows.clone();
+                tauri::async_runtime::spawn(async move {
+                    config::model_window::refresh_model_context_window_cache(
+                        &system_config_mapper,
+                        &window_cache,
+                    )
+                    .await;
+                });
             }
 
             // 3.1 加载定时任务并启动引擎

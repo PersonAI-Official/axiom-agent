@@ -314,10 +314,18 @@ impl ReactFunctionCallText {
     async fn send_to_ai_stream_cancellable(&self) -> ReactResult<AiAnswer> {
         match self.send_to_ai_stream_once().await {
             Ok(answer) => {
-                // 记录本次调用的真实 prompt_tokens，供循环内压缩按真实口径判断（含系统提示词与工具定义开销）
-                if let Some(input_token) = answer.input_token() {
+                // 记录本次调用的真实 prompt_tokens 与实际上报模型，供循环内压缩按真实口径判断
+                // （prompt_tokens 含系统提示词与工具定义开销；实际模型用于解析真实上下文窗口，
+                // 自动选型时为网关路由结果）
+                if answer.input_token().is_some() || answer.model().is_some() {
                     let cm = self.ai_model.context_manager().await;
-                    cm.write().await.set_last_call_input_token(input_token);
+                    let mut guard = cm.write().await;
+                    if let Some(input_token) = answer.input_token() {
+                        guard.set_last_call_input_token(input_token);
+                    }
+                    if let Some(model) = answer.model() {
+                        guard.set_last_call_model(model);
+                    }
                 }
                 Ok(answer)
             }
@@ -1003,6 +1011,7 @@ mod tests {
                 output_token: None,
                 cached_input_token: None,
                 finish_reason: None,
+                model: None,
 
             }))
         }
@@ -1557,6 +1566,7 @@ mod tests {
             output_token: None,
             cached_input_token: None,
             finish_reason: None,
+            model: None,
 
         })
     }
@@ -2076,6 +2086,7 @@ mod tests {
                 output_token: None,
                 cached_input_token: None,
                 finish_reason: None,
+                model: None,
             })),
         ]);
         let compress_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));

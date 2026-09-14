@@ -246,25 +246,78 @@ pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAu
         .ok_or_else(|| AppError::Business("客户端授权token不存在".into()))?;
     let client_id = state.get_config_value("serverAuthClientId").await
         .ok_or_else(|| AppError::Business("客户端授权client_id不存在".into()))?;
-    let public_key = state.get_config_value("serverAuthPublicKey").await
-        .unwrap_or_default();
 
-    let context = crab_serverapi::AuthorizedClientContext::new()
-        .with_token(&token)
-        .with_client_id(&client_id)
-        .with_public_key(&public_key);
+    // 网关返回 remaining_tokens 为浮点数（如 99834077.2466）时，
+    // SDK AccountClient 的 i64 严格反序列化会失败，这里直接请求并做宽松数值解析
+    //（请求路径与 SDK build_api_url 一致：{serverBaseUrl}/api/v1/account/info）
+    let url = format!("{}/api/v1/account/info", base_url.trim().trim_end_matches('/'));
+    let resp = reqwest::Client::new()
+        .get(&url)
+        .bearer_auth(&token)
+        .header("X-Client-Id", &client_id)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| AppError::Business(format!("获取账户信息失败: {e}")))?;
 
-    let account_client = crab_serverapi::auth::AccountClient::new(&base_url)
-        .map_err(|e| AppError::Business(format!("创建账户客户端失败: {}", e)))?;
+    let body: serde_json::Value = resp.json().await
+        .map_err(|e| AppError::Business(format!("获取账户信息响应解析失败: {e}")))?;
 
-    let info = account_client.get_info(&context).await
-        .map_err(|e| AppError::Business(format!("获取账户信息失败: {}", e)))?;
+    let code = body.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if code != 0 && code != 200 {
+        let msg = body.get("message").and_then(|v| v.as_str()).unwrap_or("获取账户信息失败");
+        return Err(AppError::Business(msg.to_string()));
+    }
+    let info = match body.get("data") {
+        Some(data) => parse_account_info(data),
+        None => return Err(AppError::Business("获取账户信息响应缺少 data 字段".into())),
+    };
+    Ok(Res::ok(info))
+}
 
-    Ok(Res::ok(ServerAuthAccountInfoVo {
-        username: info.username.unwrap_or_default(),
-        vip_level: info.vip_level.unwrap_or(0),
-        remaining_tokens: info.remaining_tokens.unwrap_or(0),
-    }))
+/// 宽松解析网关账户信息 data 段：
+/// `remaining_tokens`/`vip_level` 服务端可能返回浮点数，SDK 的 i64 严格反序列化会失败，
+/// 这里按数字类型宽松取值（浮点截断取整）
+fn parse_account_info(data: &serde_json::Value) -> ServerAuthAccountInfoVo {
+    fn as_i64_lax(v: Option<&serde_json::Value>) -> i64 {
+        match v {
+            Some(v) => v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0),
+            None => 0,
+        }
+    }
+    ServerAuthAccountInfoVo {
+        username: data.get("username").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+        vip_level: as_i64_lax(data.get("vip_level")) as i32,
+        remaining_tokens: as_i64_lax(data.get("remaining_tokens")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 服务端 remaining_tokens 返回浮点数时仍能正确解析（回归）
+    #[test]
+    fn parse_account_info_tolerates_float_tokens() {
+        let data = serde_json::json!({
+            "username": "testuser",
+            "vip_level": 1,
+            "remaining_tokens": 99834077.2466
+        });
+        let vo = parse_account_info(&data);
+        assert_eq!(vo.username, "testuser");
+        assert_eq!(vo.vip_level, 1);
+        assert_eq!(vo.remaining_tokens, 99834077);
+    }
+
+    /// 缺失字段保持默认值
+    #[test]
+    fn parse_account_info_missing_fields_default() {
+        let vo = parse_account_info(&serde_json::json!({ "username": "u" }));
+        assert_eq!(vo.username, "u");
+        assert_eq!(vo.vip_level, 0);
+        assert_eq!(vo.remaining_tokens, 0);
+    }
 }
 
 async fn upsert_sys_config(state: &AppState, key: &str, value: &str) -> Result<(), AppError> {

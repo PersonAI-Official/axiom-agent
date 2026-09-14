@@ -25,6 +25,20 @@ pub fn build_http_client() -> reqwest::Client {
     shared_http_client()
 }
 
+/// 规整 OpenAI 兼容厂商的会话补全地址：未以 `/chat/completions` 结尾时自动拼接。
+///
+/// 兼容仅填 Base URL（如 `https://api.kimi.com/coding/v1`）与已填完整
+/// Endpoint（`.../v1/chat/completions`）两种填法；末尾多余 `/` 会被去除，
+/// 避免出现 `//chat/completions` 或重复拼接。空地址原样返回。
+pub fn normalize_chat_completions_url(url: &str) -> String {
+    let trimmed = url.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else {
+        format!("{}/chat/completions", trimmed)
+    }
+}
+
 /// 为 OpenAI 兼容厂商生成结构体和实现
 ///
 /// 调用方需确保以下类型已在作用域中:
@@ -49,10 +63,12 @@ macro_rules! impl_openai_compatible_vendor {
                 agent_name: impl Into<String>,
                 context_manager: ChatContextManager,
             ) -> Self {
+                let llm_url: String = llm_url.into();
+                let llm_url = crate::vendors::common::normalize_chat_completions_url(&llm_url);
                 Self {
                     base: ChatModelBase {
                         system,
-                        llm_url: llm_url.into(),
+                        llm_url,
                         llm_code: llm_code.into(),
                         api_key: api_key.into(),
                         agent_name: agent_name.into(),
@@ -190,6 +206,8 @@ macro_rules! impl_openai_compatible_vendor {
                 let mut output_token: Option<i64> = None;
                 let mut cached_input_token: Option<i64> = None;
                 let mut finish_reason: Option<String> = None;
+                // 响应 chunk 的 model 字段：实际上游模型编码
+                let mut actual_model: Option<String> = None;
                 let mut message_started = false;
                 let mut reasoning_started = false;
                 let mut stream = response.bytes_stream();
@@ -236,6 +254,10 @@ macro_rules! impl_openai_compatible_vendor {
                                 .and_then(|d| d.get("cached_tokens"))
                                 .or_else(|| usage.get("input_tokens_details").and_then(|d| d.get("cached_tokens")))
                                 .and_then(|v| v.as_i64());
+                        }
+                        // 提取实际模型编码（OpenAI 兼容 chunk 的标准 model 字段）
+                        if let Some(m) = chunk_json.get("model").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            actual_model = Some(m.to_string());
                         }
                         if let Some(reason) = chunk_json["choices"][0].get("finish_reason").and_then(|v| v.as_str()) {
                             finish_reason = Some(reason.to_string());
@@ -307,9 +329,9 @@ macro_rules! impl_openai_compatible_vendor {
                     "cached_input_token": cached_input_token,
                 });
                 let answer = if !tool_calls.is_empty() {
-                    AiAnswer::Tools(AiToolsAnswer { content: full_content, reasoning_content, tool_calls, input_token, output_token, cached_input_token, finish_reason })
+                    AiAnswer::Tools(AiToolsAnswer { content: full_content, reasoning_content, tool_calls, input_token, output_token, cached_input_token, finish_reason, model: actual_model })
                 } else {
-                    AiAnswer::Text(AiTextAnswer { content: full_content, reasoning_content, input_token, output_token, cached_input_token, finish_reason })
+                    AiAnswer::Text(AiTextAnswer { content: full_content, reasoning_content, input_token, output_token, cached_input_token, finish_reason, model: actual_model })
                 };
                 self.base.dispatch_event(&ChatModelEvent::RunFinished {
                     conversation_id: conversation_id.to_string(),
@@ -320,4 +342,42 @@ macro_rules! impl_openai_compatible_vendor {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_chat_completions_url;
+
+    #[test]
+    fn appends_when_missing_chat_completions() {
+        assert_eq!(
+            normalize_chat_completions_url("https://api.kimi.com/coding/v1"),
+            "https://api.kimi.com/coding/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_completions_url("http://localhost:11434"),
+            "http://localhost:11434/chat/completions"
+        );
+    }
+
+    #[test]
+    fn keeps_full_endpoint_and_strips_trailing_slash() {
+        assert_eq!(
+            normalize_chat_completions_url("https://api.kimi.com/coding/v1/chat/completions"),
+            "https://api.kimi.com/coding/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_completions_url("http://localhost:11434/v1/chat/completions/"),
+            "http://localhost:11434/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_completions_url("http://localhost:11434/v1/"),
+            "http://localhost:11434/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn empty_url_is_unchanged() {
+        assert_eq!(normalize_chat_completions_url(""), "");
+    }
 }

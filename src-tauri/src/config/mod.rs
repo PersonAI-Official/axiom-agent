@@ -14,6 +14,7 @@ pub mod db_scan_queries;
 pub mod db_sql_risk_judge;
 pub mod file_backup;
 pub mod handler_context;
+pub mod model_window;
 pub mod notify;
 pub mod ops_alert_analyzer;
 pub mod ops_alert_report;
