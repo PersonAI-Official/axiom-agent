@@ -18,4 +18,4 @@ pub mod vector;
 pub use command_executor::{CommandExecutor, ExecResult, ShellSession};
 pub use content_tree::{ContentTreeExtractor, ContentTreeNode, ContentTreeProcessor, HtmlTreeProcessor, JavaScriptTreeProcessor, JavaTreeProcessor, MarkdownTreeProcessor, PythonTreeProcessor, RustTreeProcessor, TypeScriptTreeProcessor, VueTreeProcessor, render_tree};
 pub use quest_log_dir::{find_quest_log_dir, quest_log_dir};
-pub use short_term_memory_organizer::{ShortTermMemoryConfig, ShortTermMemoryOrganizeResult, ShortTermMemoryOrganizer};
+pub use short_term_memory_organizer::{estimate_tokens, ShortTermMemoryConfig, ShortTermMemoryOrganizeResult, ShortTermMemoryOrganizer};

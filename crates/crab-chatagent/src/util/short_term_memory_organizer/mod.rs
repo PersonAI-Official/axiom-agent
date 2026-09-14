@@ -5,15 +5,18 @@
 //! 根据配置整理当前会话原始记录和现有短期记忆，输出整理后的结果。
 //! 同时实现 `crab_chatmodel::ContextCompressor`，可直接接入 `ChatContextManager`。
 
-pub mod config;
 pub mod compressor;
+pub mod config;
 pub mod message_utils;
 pub mod organizer;
 pub mod record;
+pub mod summary;
 
 #[cfg(test)]
 pub mod tests;
 
-pub use config::ShortTermMemoryConfig;
+pub use config::{estimate_tokens, ShortTermMemoryConfig};
 pub use organizer::ShortTermMemoryOrganizer;
-pub use record::{OriMemoryRecord, ShortMemoryRecord, ShortMemorySaveDto, ShortTermMemoryOrganizeResult};
+pub use record::{
+    OriMemoryRecord, ShortMemoryRecord, ShortMemorySaveDto, ShortTermMemoryOrganizeResult,
+};

@@ -135,7 +135,7 @@ pub async fn process_batch_summary(
 }
 
 /// 使用 low 档模型生成文本（流式请求，SERVER_REMOTE 对话网关仅支持流式接口）
-async fn send_middle_text(
+pub(crate) async fn send_middle_text(
     config: &ChatAiModelConfig,
     agent_name: &str,
     system: &str,

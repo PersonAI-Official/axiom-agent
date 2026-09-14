@@ -1,7 +1,7 @@
 //! AiMessage 工具函数
 
 use crab_chatmodel::entity::{
-    AiAnswer, AiMessage, AssistantMessage, ToolsMessage, ToolResultMessage, UserMessage,
+    AiAnswer, AiMessage, AssistantMessage, ToolResultMessage, ToolsMessage, UserMessage,
     UserMessageItem, UserMessageList,
 };
 
@@ -57,7 +57,10 @@ impl ShortTermMemoryOrganizer {
     /// - user: 纯文本或 `{"question":"...","uploadFileList":[...]}`
     /// - assistant: `serde_json::to_string(AiAnswer)` 的结果
     /// - tool: `{"toolCallId":"...","toolName":"...","result":"..."}`
-    pub(crate) fn parse_short_memory_content_as_ai_message(role: &str, content: &str) -> Option<AiMessage> {
+    pub(crate) fn parse_short_memory_content_as_ai_message(
+        role: &str,
+        content: &str,
+    ) -> Option<AiMessage> {
         match role {
             "user" => {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
@@ -140,19 +143,19 @@ impl ShortTermMemoryOrganizer {
                 })
                 .to_string()
             }
-            AiMessage::Assistant(a) => serde_json::to_string(&AiAnswer::Text(
-                crab_chatmodel::entity::AiTextAnswer {
+            AiMessage::Assistant(a) => {
+                serde_json::to_string(&AiAnswer::Text(crab_chatmodel::entity::AiTextAnswer {
                     content: a.content.clone(),
                     reasoning_content: a.reasoning_content.clone(),
                     input_token: None,
                     output_token: None,
                     cached_input_token: None,
                     finish_reason: None,
-                },
-            ))
-            .unwrap_or_default(),
-            AiMessage::Tools(t) => serde_json::to_string(&AiAnswer::Tools(
-                crab_chatmodel::entity::AiToolsAnswer {
+                }))
+                .unwrap_or_default()
+            }
+            AiMessage::Tools(t) => {
+                serde_json::to_string(&AiAnswer::Tools(crab_chatmodel::entity::AiToolsAnswer {
                     content: t.content.clone(),
                     reasoning_content: t.reasoning_content.clone(),
                     tool_calls: t.tool_calls.clone(),
@@ -160,9 +163,9 @@ impl ShortTermMemoryOrganizer {
                     output_token: None,
                     cached_input_token: None,
                     finish_reason: None,
-                },
-            ))
-            .unwrap_or_default(),
+                }))
+                .unwrap_or_default()
+            }
             AiMessage::ToolResult(t) => serde_json::json!({
                 "toolCallId": t.tool_call_id,
                 "toolName": t.name.as_deref().unwrap_or(""),

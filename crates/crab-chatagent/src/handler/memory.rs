@@ -518,6 +518,20 @@ pub trait MemoryShortHandler: Send + Sync {
     /// # 参数
     /// - `agent_type` - 智能体类型（如 main）
     fn delete_by_agent_type(&self, agent_type: &str);
+
+    /// 按会话 ID 集合删除短期记忆（D7：压缩回写前的作用域删除）
+    ///
+    /// 只删除本次压缩读到的会话，压缩期间由并发对话写入的新会话记录不受影响。
+    ///
+    /// 默认实现回退到整型删除（保持既有行为）；存储层支持按会话删除时应覆盖本方法。
+    ///
+    /// # 参数
+    /// - `agent_type` - 智能体类型（如 main），供回退实现使用
+    /// - `conversation_ids` - 本次压缩读到的会话 ID 集合
+    fn delete_by_conversation_ids(&self, agent_type: &str, conversation_ids: &[String]) {
+        let _ = conversation_ids;
+        self.delete_by_agent_type(agent_type);
+    }
 }
 
 /// 短期记忆视图对象

@@ -25,8 +25,9 @@ use crate::handler::{EmbeddingProvider, HandlerContext, ShortChatRecordSaveDto};
 use crate::protocol::AguiEvent;
 use crate::system_prompt::build_skill_content_provider;
 use crate::system_prompt::types::GET_SKILL_TOOL_NAME;
-use crate::util::short_term_memory_organizer::ShortMemoryRecord;
-use crate::util::{ShortTermMemoryConfig, ShortTermMemoryOrganizer};
+use crate::util::short_term_memory_organizer::summary::summarize_block;
+use crate::util::short_term_memory_organizer::{ShortMemoryRecord, ShortMemorySaveDto};
+use crate::util::{quest_log_dir, ShortTermMemoryConfig, ShortTermMemoryOrganizer};
 
 mod builder;
 mod context_build;
@@ -40,6 +41,21 @@ pub use option::{ChatAgentOption, ChatAgentOptionBuilder, SubAgentTypeEnum};
 pub use runtime::ChatAgentRuntime;
 
 pub(crate) use model_adapter::HashMapPermissionChecker;
+
+/// 短期记忆压缩互斥锁表（D7）：按 `quest_id:agent_type` 分桶，
+/// 串行化压缩任务的「读 → 删 → 重写」整段，避免并发压缩任务交错丢数据
+static SHORT_MEMORY_COMPRESS_LOCKS: std::sync::OnceLock<
+    Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::OnceLock::new();
+
+fn short_memory_compress_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    SHORT_MEMORY_COMPRESS_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .entry(key.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
 
 // ─── 聊天智能体 ──────────────────────────────────────────────
 
@@ -643,6 +659,10 @@ impl ChatAgent {
     ///
     /// 读取当前智能体类型的全部短期记忆，用 `ShortTermMemoryOrganizer` 压缩后
     /// 删除旧记录并写入压缩结果。失败仅记录日志，不影响主流程。
+    ///
+    /// 并发安全（D7）：
+    /// - 同一 quest + agent_type 的压缩任务经互斥锁串行化，避免读-删-写交错；
+    /// - 删除只覆盖本次读到的会话 ID 集合，压缩期间由并发对话写入的新会话记录不受影响。
     pub fn compress_short_term_memory_async(&self, conversation_id: &str) {
         // 仅主会话做短期记忆压缩：后台子智能体不写表（records 为空本就早退）；
         // 交互式子智能体的行是销毁-重建素材且需保留 parent_conversation_id，不做压缩改写
@@ -656,13 +676,30 @@ impl ChatAgent {
         let agent_type = self.agent_type.clone();
         let conversation_id = conversation_id.to_string();
         let chat_agent_option = self.chat_agent_option.clone();
+        let chat_ai_model_config = self.chat_ai_model_config.clone();
 
         tokio::spawn(async move {
+            // 压缩互斥锁：同一 quest + agent_type 的压缩任务串行执行
+            let lock_key = format!("{}:{}", handler_context.quest_id(), agent_type);
+            let compress_lock = short_memory_compress_lock(&lock_key);
+            let _compress_guard = compress_lock.lock().await;
+
             let memory_short = handler_context.memory_short_handler();
             let records = memory_short.get_short_term_memory_list(Some(&agent_type));
 
             if records.is_empty() {
                 return;
+            }
+
+            // 本次读到的会话 ID 集合：删除阶段只覆盖该集合，
+            // 读与删之间由并发对话写入的新会话记录不在集合内，得以保留
+            let mut read_conversation_ids: Vec<String> = Vec::new();
+            for r in &records {
+                if !r.conversation_id.is_empty()
+                    && !read_conversation_ids.contains(&r.conversation_id)
+                {
+                    read_conversation_ids.push(r.conversation_id.clone());
+                }
             }
 
             let short_records: Vec<ShortMemoryRecord> = records
@@ -685,14 +722,83 @@ impl ChatAgent {
                 max_short_term_content_length: chat_agent_option.session_max_window_token,
                 min_recent_original_record_count: chat_agent_option.session_min_ori_window_size,
                 keep_recent_session_count: chat_agent_option.session_short_size,
+                summary_enabled: chat_agent_option.short_term_summary_enabled,
                 ..ShortTermMemoryConfig::default()
             };
-            let organizer = ShortTermMemoryOrganizer::new(config);
-            let result = organizer.organize_short_memory_records(&conversation_id, short_records);
+            let organizer = ShortTermMemoryOrganizer::new(config.clone());
 
-            memory_short.delete_by_agent_type(&agent_type);
+            // LLM 摘要层（可选）：将超窗会话按交互块生成摘要记录替代原记录，
+            // 保住规则压缩淘汰时丢失的语义主干（含工具执行过程）。
+            // - 默认关闭，由 `short_term_summary_enabled` 开启；
+            // - 摘要失败时该会话回退到原规则压缩路径，绝不阻塞主流程；
+            // - 顺序调用 low 档模型，避免并发打爆模型配额。
+            let mut summary_dtos: Vec<ShortMemorySaveDto> = Vec::new();
+            let remaining_records = if config.summary_enabled {
+                let (expired_blocks, expired_records, remaining_records) =
+                    organizer.expired_session_split(&conversation_id, short_records);
+                let chat_log_dir = if cfg!(debug_assertions) {
+                    Some(
+                        quest_log_dir(
+                            handler_context.data_dir(),
+                            "chatLog",
+                            handler_context.quest_id(),
+                        )
+                        .to_string_lossy()
+                        .into_owned(),
+                    )
+                } else {
+                    None
+                };
 
-            let dtos: Vec<ShortChatRecordSaveDto> = result
+                let mut remaining = remaining_records;
+                let mut restored_cids: Vec<String> = Vec::new();
+                for (session_cid, blocks) in &expired_blocks {
+                    let mut failed = false;
+                    for block in blocks {
+                        match summarize_block(
+                            &config,
+                            &chat_ai_model_config,
+                            &agent_type,
+                            session_cid,
+                            block,
+                            chat_log_dir.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok(dto) => summary_dtos.push(dto),
+                            Err(e) => {
+                                tracing::warn!(
+                                    "短期记忆 LLM 摘要失败，会话回退规则压缩: cid={}, err={}",
+                                    session_cid,
+                                    e
+                                );
+                                failed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if failed {
+                        restored_cids.push(session_cid.clone());
+                    }
+                }
+                if !restored_cids.is_empty() {
+                    remaining.extend(
+                        expired_records
+                            .into_iter()
+                            .filter(|r| restored_cids.contains(&r.conversation_id)),
+                    );
+                }
+                remaining
+            } else {
+                short_records
+            };
+
+            let result =
+                organizer.organize_short_memory_records(&conversation_id, remaining_records);
+
+            memory_short.delete_by_conversation_ids(&agent_type, &read_conversation_ids);
+
+            let mut dtos: Vec<ShortChatRecordSaveDto> = result
                 .records_to_save
                 .into_iter()
                 .map(|r| ShortChatRecordSaveDto {
@@ -705,13 +811,32 @@ impl ChatAgent {
                     output_token: Some(r.output_token),
                     cached_input_token: Some(0),
                     upload_file_list: Vec::new(),
-                    create_time: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(r.create_time)
-                        .unwrap_or_else(chrono::Utc::now),
+                    create_time: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                        r.create_time,
+                    )
+                    .unwrap_or_else(chrono::Utc::now),
                     sequence_no: r.sequence_no,
                     workspace_id: Some(r.workspace_id).filter(|s| !s.is_empty()),
                     quest_id: Some(r.quest_id).filter(|s| !s.is_empty()),
                 })
                 .collect();
+
+            dtos.extend(summary_dtos.into_iter().map(|r| ShortChatRecordSaveDto {
+                role: r.role,
+                content: r.content,
+                agent_type: r.agent_type,
+                conversation_id: r.conversation_id,
+                parent_conversation_id: None,
+                input_token: Some(r.input_token),
+                output_token: Some(r.output_token),
+                cached_input_token: Some(0),
+                upload_file_list: Vec::new(),
+                create_time: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(r.create_time)
+                    .unwrap_or_else(chrono::Utc::now),
+                sequence_no: r.sequence_no,
+                workspace_id: Some(r.workspace_id).filter(|s| !s.is_empty()),
+                quest_id: Some(r.quest_id).filter(|s| !s.is_empty()),
+            }));
 
             memory_short.save_instance_memory(&dtos);
 

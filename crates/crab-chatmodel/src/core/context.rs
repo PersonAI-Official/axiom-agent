@@ -37,8 +37,11 @@ pub struct CompressRequest {
     pub current_conversation_id: String,
     pub current_conversation_records: Vec<ContextRecord>,
     pub existing_short_memory_records: Vec<ContextRecord>,
-    /// 是否在 ReAct 循环进行中触发（true 时压缩器可对当前会话做保守截断）
+    /// 是否在 ReAct 循环进行中触发（true 时压缩器可对当前会话较早的工具执行记录做摘要/截断）
     pub in_loop: bool,
+    /// 最近一次模型调用的真实输入 token 数（prompt_tokens，含系统提示词与工具定义开销）。
+    /// 循环内压缩判断优先使用该真实值；无数据时（尚未完成过调用 / 厂商未上报）回退到内容估算
+    pub last_call_input_token: Option<i64>,
 }
 
 /// 压缩结果
@@ -92,6 +95,9 @@ pub struct ChatContextManager {
     record_sequence: AtomicI64,
     /// 是否启用多模态图片理解（false 时工具图片结果降级为文本提示）
     vision_enabled: bool,
+    /// 最近一次模型调用的真实输入 token 数（由引擎在每次模型回答成功后写入），
+    /// 供循环内压缩判断使用真实口径
+    last_call_input_token: Option<i64>,
 }
 
 impl ChatContextManager {
@@ -102,6 +108,7 @@ impl ChatContextManager {
             current_conversation_id: format!("ctx-{}", uuid::Uuid::new_v4()),
             record_sequence: AtomicI64::new(0),
             vision_enabled: true,
+            last_call_input_token: None,
         }
     }
 
@@ -197,6 +204,11 @@ impl ChatContextManager {
     /// 设置是否启用多模态图片理解
     pub fn set_vision_enabled(&mut self, vision_enabled: bool) {
         self.vision_enabled = vision_enabled;
+    }
+
+    /// 记录最近一次模型调用的真实输入 token 数（prompt_tokens）
+    pub fn set_last_call_input_token(&mut self, input_token: i64) {
+        self.last_call_input_token = Some(input_token);
     }
 
     // ─── 消息添加 ────────────────────────────────────────────
@@ -316,12 +328,14 @@ impl ChatContextManager {
 
     // ─── 上下文管理 ──────────────────────────────────────────
 
-    /// 压缩上下文（ReAct 循环结束后调用，当前会话完整保留）
+    /// 压缩上下文（ReAct 循环结束后调用；当前会话同样受总长度预算约束，
+    /// 超限时由压缩器按尾部优先截断最旧交互块，仅保底最近若干块）
     pub fn compress_context(&mut self) {
         self.compress_context_with_mode(false);
     }
 
-    /// 循环中压缩上下文（ReAct 循环进行中调用，压缩器可对当前会话较早的工具结果做保守截断）
+    /// 循环中压缩上下文（ReAct 循环进行中调用，压缩器可对当前会话较早的
+    /// 工具执行记录做摘要/截断）
     pub fn compress_context_in_loop(&mut self) {
         self.compress_context_with_mode(true);
     }
@@ -346,6 +360,7 @@ impl ChatContextManager {
             current_conversation_records: current_records,
             existing_short_memory_records: existing_records,
             in_loop,
+            last_call_input_token: self.last_call_input_token,
         };
 
         let result = self.compressor.compress(&request);
@@ -377,6 +392,7 @@ impl ChatContextManager {
             current_conversation_id: self.current_conversation_id.clone(),
             record_sequence: AtomicI64::new(self.record_sequence.load(Ordering::Relaxed)),
             vision_enabled: self.vision_enabled,
+            last_call_input_token: self.last_call_input_token,
         }
     }
 

@@ -784,6 +784,12 @@ pub async fn build_chat_agent_only(
     if let Some(v) = read_usize_config("reactMaxLoopToken").await {
         option_builder = option_builder.react_max_loop_token(v);
     }
+    // 短期记忆 LLM 摘要层开关（system_config key: shortTermSummaryEnabled，值为 "true"/"1"）
+    if let Some(v) = get_config_value(&data.system_config_mapper, "shortTermSummaryEnabled").await {
+        let enabled = v == "true" || v == "1";
+        option_builder = option_builder.short_term_summary_enabled(enabled);
+        tracing::info!("短期记忆摘要层配置: enabled={}", enabled);
+    }
     let chat_agent_option = option_builder
         .build()
         .map_err(|e| format!("构建智能体配置失败: {}", e))?;

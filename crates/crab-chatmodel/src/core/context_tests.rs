@@ -20,6 +20,7 @@ fn make_request(
         current_conversation_records: current,
         existing_short_memory_records: existing,
         in_loop: false,
+        last_call_input_token: None,
     }
 }
 

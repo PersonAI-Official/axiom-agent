@@ -308,7 +308,34 @@ impl ReactFunctionCallText {
     }
 
     /// 发送到 AI（流式），可被停止请求取消：停止令牌触发时立即放弃在途请求
+    ///
+    /// 上下文超长（context-length）类模型错误时，先做一轮循环内压缩再重试一次（D4），
+    /// 仍失败才走原错误路径；其余错误不重试。
     async fn send_to_ai_stream_cancellable(&self) -> ReactResult<AiAnswer> {
+        match self.send_to_ai_stream_once().await {
+            Ok(answer) => {
+                // 记录本次调用的真实 prompt_tokens，供循环内压缩按真实口径判断（含系统提示词与工具定义开销）
+                if let Some(input_token) = answer.input_token() {
+                    let cm = self.ai_model.context_manager().await;
+                    cm.write().await.set_last_call_input_token(input_token);
+                }
+                Ok(answer)
+            }
+            Err(e) if is_context_length_error(&e) && !self.is_stop_requested() => {
+                warn!(
+                    "模型请求因上下文超长失败，执行循环内压缩后重试一次: conversationId={}, error={}",
+                    self.conversation_id, e
+                );
+                let cm = self.ai_model.context_manager().await;
+                cm.write().await.compress_context_in_loop();
+                self.send_to_ai_stream_once().await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 单次流式请求（停止令牌触发时立即放弃在途请求）
+    async fn send_to_ai_stream_once(&self) -> ReactResult<AiAnswer> {
         let cancel_token = self.cancel_token();
         tokio::select! {
             _ = cancel_token.cancelled() => {
@@ -491,6 +518,38 @@ impl ReactFunctionCallText {
 /// 生成 UUID (无连字符)
 pub(super) fn new_uuid() -> String {
     uuid::Uuid::new_v4().to_string().replace('-', "")
+}
+
+/// 判定是否为「上下文超长」类模型错误（D4）
+///
+/// chatmodel 层把厂商错误透传为 `ChatModelError::Model("HTTP {status}: {body}")`，
+/// 无结构化字段，只能按状态码与错误消息特征匹配：
+/// - HTTP 413（请求体过大）；
+/// - 消息包含主流厂商（OpenAI 兼容/DeepSeek/通义/智谱等）上下文长度错误的特征词。
+pub(super) fn is_context_length_error(err: &super::ReactModelError) -> bool {
+    let super::ReactModelError::Model(model_err) = err else {
+        return false;
+    };
+    let msg = model_err.to_string().to_lowercase();
+    if msg.contains("http 413") {
+        return true;
+    }
+    const CONTEXT_LENGTH_MARKERS: &[&str] = &[
+        "context_length_exceeded",
+        "context length",
+        "maximum context",
+        "context window",
+        "too many tokens",
+        "token limit",
+        "prompt is too long",
+        "too large",
+        "reduce the length",
+        "input length",
+        "max_tokens",
+        "上下文",
+        "输入长度",
+    ];
+    CONTEXT_LENGTH_MARKERS.iter().any(|m| msg.contains(m))
 }
 
 /// 保留工具调用 ID (防止重复)
@@ -1936,5 +1995,157 @@ mod tests {
         // 上下文中没有 loadToolCategoryTools 调用记录：恢复应为无操作
         engine.restore_loaded_tool_categories().await;
         assert!(model.get_tmp_function_tools().await.is_empty());
+    }
+
+    // ─── D4：上下文超长错误识别与压缩重试 ─────────────────────
+
+    #[test]
+    fn context_length_error_detected_by_status_and_markers() {
+        let cases = [
+            "HTTP 400: {\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"This model's maximum context length is 128000 tokens\"}}",
+            "HTTP 413: Payload Too Large",
+            "HTTP 400: Request is too large",
+            "HTTP 400: 输入长度超出限制",
+            "HTTP 400: max_tokens is too large for this model",
+        ];
+        for msg in cases {
+            let err = super::super::ReactModelError::Model(ChatModelError::Model(msg.to_string()));
+            assert!(
+                is_context_length_error(&err),
+                "应识别为上下文超长错误: {}",
+                msg
+            );
+        }
+    }
+
+    #[test]
+    fn context_length_error_rejects_unrelated_errors() {
+        let cases = [
+            "HTTP 500: internal server error",
+            "HTTP 401: invalid api key",
+            "HTTP 429: rate limit exceeded",
+            "网络连接超时",
+        ];
+        for msg in cases {
+            let err = super::super::ReactModelError::Model(ChatModelError::Model(msg.to_string()));
+            assert!(
+                !is_context_length_error(&err),
+                "不应误判为上下文超长: {}",
+                msg
+            );
+        }
+        // 非模型错误（工具执行/参数等）一律不触发压缩重试
+        let tool_err = super::super::ReactModelError::ToolExecution("context length".to_string());
+        assert!(!is_context_length_error(&tool_err));
+    }
+
+    /// 计数压缩器：透传记录，仅统计调用次数（验证重试前确实执行了压缩）
+    struct CountingCompressor {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crab_chatmodel::context::ContextCompressor for CountingCompressor {
+        fn compress(
+            &self,
+            request: &crab_chatmodel::context::CompressRequest,
+        ) -> crab_chatmodel::context::CompressResult {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut records = request.existing_short_memory_records.clone();
+            records.extend(request.current_conversation_records.clone());
+            crab_chatmodel::context::CompressResult {
+                records_to_save: records,
+            }
+        }
+        fn box_clone(&self) -> Box<dyn crab_chatmodel::context::ContextCompressor> {
+            Box::new(Self {
+                calls: self.calls.clone(),
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn context_length_error_retries_once_after_compression() {
+        let model = MockReactModel::with_script(vec![
+            Err(ChatModelError::Model(
+                "HTTP 400: {\"error\":{\"code\":\"context_length_exceeded\"}}".to_string(),
+            )),
+            Ok(AiAnswer::Text(crab_chatmodel::AiTextAnswer {
+                content: "压缩后成功".to_string(),
+                reasoning_content: None,
+                input_token: None,
+                output_token: None,
+                cached_input_token: None,
+                finish_reason: None,
+            })),
+        ]);
+        let compress_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        model
+            .context_manager
+            .write()
+            .await
+            .set_compressor(Box::new(CountingCompressor {
+                calls: compress_calls.clone(),
+            }));
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(5)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(&["normalTool"], executed)])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let result = engine
+            .run_react("测试问题", Vec::new())
+            .await
+            .expect("上下文超长应压缩后重试成功");
+        assert_eq!(result.content, "压缩后成功");
+        assert!(
+            compress_calls.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "重试前应执行一轮上下文压缩"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn context_length_error_retry_exhausted_returns_err() {
+        // 压缩后重试仍超长：走原错误路径，不无限重试
+        let model = MockReactModel::with_script(vec![
+            Err(ChatModelError::Model(
+                "HTTP 400: maximum context length exceeded".to_string(),
+            )),
+            Err(ChatModelError::Model(
+                "HTTP 400: maximum context length exceeded".to_string(),
+            )),
+        ]);
+        let compress_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        model
+            .context_manager
+            .write()
+            .await
+            .set_compressor(Box::new(CountingCompressor {
+                calls: compress_calls.clone(),
+            }));
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(5)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(&["normalTool"], executed)])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let result = engine.run_react("测试问题", Vec::new()).await;
+        assert!(result.is_err(), "压缩重试仍失败应走原错误路径");
+        assert_eq!(
+            compress_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "首次请求失败后只压缩重试一次"
+        );
     }
 }

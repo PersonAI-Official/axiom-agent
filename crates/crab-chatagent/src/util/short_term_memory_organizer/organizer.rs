@@ -56,8 +56,9 @@ impl ShortTermMemoryOrganizer {
         }
 
         let original_ids: Vec<String> = self.collect_ordered_conversation_ids(&records);
-        let compressed = self.compress_records(conversation_id, records, false);
-        let final_conversation_ids: Vec<String> = self.collect_ordered_conversation_ids(&compressed);
+        let compressed = self.compress_records(conversation_id, records, false, None);
+        let final_conversation_ids: Vec<String> =
+            self.collect_ordered_conversation_ids(&compressed);
         let kept_ids: Vec<String> = original_ids
             .iter()
             .filter(|id| final_conversation_ids.contains(id))
@@ -69,7 +70,10 @@ impl ShortTermMemoryOrganizer {
             .collect();
 
         ShortTermMemoryOrganizeResult {
-            records_to_save: compressed.into_iter().map(|r| self.to_save_dto(&r)).collect(),
+            records_to_save: compressed
+                .into_iter()
+                .map(|r| self.to_save_dto(&r))
+                .collect(),
             kept_conversation_ids: kept_ids,
             removed_conversation_ids: removed_ids,
         }
@@ -97,8 +101,9 @@ impl ShortTermMemoryOrganizer {
             .collect();
 
         let original_ids: Vec<String> = self.collect_ordered_conversation_ids(&records);
-        let compressed = self.compress_records(current_conversation_id, records, false);
-        let final_conversation_ids: Vec<String> = self.collect_ordered_conversation_ids(&compressed);
+        let compressed = self.compress_records(current_conversation_id, records, false, None);
+        let final_conversation_ids: Vec<String> =
+            self.collect_ordered_conversation_ids(&compressed);
 
         let kept_ids: Vec<String> = original_ids
             .iter()
@@ -111,7 +116,10 @@ impl ShortTermMemoryOrganizer {
             .collect();
 
         ShortTermMemoryOrganizeResult {
-            records_to_save: compressed.into_iter().map(|r| self.to_save_dto(&r)).collect(),
+            records_to_save: compressed
+                .into_iter()
+                .map(|r| self.to_save_dto(&r))
+                .collect(),
             kept_conversation_ids: kept_ids,
             removed_conversation_ids: removed_ids,
         }
@@ -120,9 +128,15 @@ impl ShortTermMemoryOrganizer {
     // ─── 记录转换 ─────────────────────────────────────────────
 
     /// 将 `ContextRecord` 转换为 `CompressibleRecord`
-    pub(super) fn context_record_to_compressible(&self, record: &ContextRecord) -> CompressibleRecord {
+    pub(super) fn context_record_to_compressible(
+        &self,
+        record: &ContextRecord,
+    ) -> CompressibleRecord {
         let parsed: Option<AiMessage> = serde_json::from_str(&record.content).ok();
-        let text_content = parsed.as_ref().map(Self::extract_text_content).unwrap_or_default();
+        let text_content = parsed
+            .as_ref()
+            .map(Self::extract_text_content)
+            .unwrap_or_default();
         CompressibleRecord {
             role: record.role.clone(),
             content: text_content,
@@ -140,7 +154,10 @@ impl ShortTermMemoryOrganizer {
     }
 
     /// 将 `CompressibleRecord` 转换回 `ContextRecord`
-    pub(super) fn compressible_to_context_record(&self, record: &CompressibleRecord) -> ContextRecord {
+    pub(super) fn compressible_to_context_record(
+        &self,
+        record: &CompressibleRecord,
+    ) -> ContextRecord {
         let content = match &record.original_message {
             Some(msg) => {
                 let mut msg = msg.clone();
@@ -159,7 +176,10 @@ impl ShortTermMemoryOrganizer {
     }
 
     /// 将 `OriMemoryRecord` 转换为 `CompressibleRecord`
-    pub(crate) fn ori_record_to_compressible(&self, record: &OriMemoryRecord) -> CompressibleRecord {
+    pub(crate) fn ori_record_to_compressible(
+        &self,
+        record: &OriMemoryRecord,
+    ) -> CompressibleRecord {
         CompressibleRecord {
             role: record.role.clone(),
             content: record.content.clone(),
@@ -177,7 +197,10 @@ impl ShortTermMemoryOrganizer {
     }
 
     /// 将 `ShortMemoryRecord` 转换为 `CompressibleRecord`
-    fn short_record_to_compressible(&self, record: &ShortMemoryRecord) -> CompressibleRecord {
+    pub(crate) fn short_record_to_compressible(
+        &self,
+        record: &ShortMemoryRecord,
+    ) -> CompressibleRecord {
         let original_message =
             Self::parse_short_memory_content_as_ai_message(&record.role, &record.content);
         let text_content = original_message

@@ -967,6 +967,16 @@ impl MemoryShortHandler for TauriMemoryShortHandler {
             ));
         }
     }
+
+    fn delete_by_conversation_ids(&self, _agent_type: &str, conversation_ids: &[String]) {
+        // D7：压缩回写前只删除本次读到的会话，压缩期间并发写入的新会话记录不受影响
+        for conversation_id in conversation_ids {
+            let _ = block_on_async(
+                self.short_term_memory_mapper
+                    .delete_by_conversation_id(conversation_id),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
