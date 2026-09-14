@@ -287,6 +287,11 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
 
     migrate_quest_model_columns(conn)?;
 
+    // 固定 token 限制配置已废弃（上下文压缩改由动态模型窗口解析驱动），存量库幂等清理
+    conn.execute_batch(
+        "DELETE FROM `system_config` WHERE `config_key` IN ('sessionMaxWindowToken', 'reactMaxLoopToken');",
+    )?;
+
     Ok(())
 }
 

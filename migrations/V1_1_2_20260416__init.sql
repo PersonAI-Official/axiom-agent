@@ -585,9 +585,7 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 ('14', 'userAgreementAccepted', 'false', '是否已同意用户协议', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('16', 'sessionMinOriWindowSize', '5', '会话历史窗口原始记录最小值', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('17', 'sessionShortSize', '10', '短期记忆会话个数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('18', 'sessionMaxWindowToken', '800000', '会话最大 token 数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('19', 'serverurl', 'https://personai.chat/person-ai-index', '服务端基础地址', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('21', 'reactMaxLoopToken', '50000', 'ReAct 循环中上下文最大 token 数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('23', 'modelMultimodal', 'false', '自定义模型是否支持多模态（图片理解）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 
 -- 运维相关配置

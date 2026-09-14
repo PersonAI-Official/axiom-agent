@@ -117,36 +117,6 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                     @update:model-value="(value) => updateForm('sessionShortSize', value)"
                 />
             </el-form-item>
-            <el-form-item>
-                <template #label>
-                    <span>会话最大 Token 数</span>
-                    <el-tooltip content="会话上下文允许的最大 Token 数，超过后将直接截取，默认 10000。" placement="top">
-                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                </template>
-                <el-input-number
-                    :model-value="props.form.sessionMaxWindowToken"
-                    :min="1"
-                    :step="100"
-                    style="width: 100%"
-                    @update:model-value="(value) => updateForm('sessionMaxWindowToken', value)"
-                />
-            </el-form-item>
-            <el-form-item>
-                <template #label>
-                    <span>ReAct 循环最大 Token 数</span>
-                    <el-tooltip content="ReAct 循环过程中当前会话允许的最大 Token 数，超过后将截断较早的工具结果，默认 10000。" placement="top">
-                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                </template>
-                <el-input-number
-                    :model-value="props.form.reactMaxLoopToken"
-                    :min="1"
-                    :step="100"
-                    style="width: 100%"
-                    @update:model-value="(value) => updateForm('reactMaxLoopToken', value)"
-                />
-            </el-form-item>
         </div>
     </section>
 </template>

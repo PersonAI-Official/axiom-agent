@@ -20,8 +20,6 @@ pub struct UpdateSystemConfigVo {
     pub react_max_iterations: Option<i32>,
     pub session_min_ori_window_size: Option<i32>,
     pub session_short_size: Option<i32>,
-    pub session_max_window_token: Option<i32>,
-    pub react_max_loop_token: Option<i32>,
     /// 兜底字段：前端传入的其他 key 原样透传落库，避免静默丢弃
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,
@@ -162,12 +160,6 @@ pub async fn update_system_config(
     }
     if let Some(val) = config.session_short_size {
         upsert_config(&state, "sessionShortSize", &val.to_string()).await?;
-    }
-    if let Some(val) = config.session_max_window_token {
-        upsert_config(&state, "sessionMaxWindowToken", &val.to_string()).await?;
-    }
-    if let Some(val) = config.react_max_loop_token {
-        upsert_config(&state, "reactMaxLoopToken", &val.to_string()).await?;
     }
     // 兜底字段：其余 key 直接按 camelCase 键名 upsert（Null 跳过）
     for (key, value) in config.extra {

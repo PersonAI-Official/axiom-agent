@@ -693,37 +693,15 @@ const pendingInputHint = computed(() =>
         : '有提问待回答，请完成全部回答后继续对话'
 )
 
-// ---- 上下文占用、缓存命中率与输出速度（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
-
-/** 会话上下文允许的最大 token 数（系统配置 sessionMaxWindowToken，与后端默认值一致取 10000） */
-const contextWindowTokens = ref(10000)
-
-async function loadContextWindowTokens() {
-    try {
-        const res = await configApi.getConfigList()
-        const item = (res || []).find((i) => i.configKey === 'sessionMaxWindowToken')
-        const n = Number(item?.configValue)
-        if (n > 0) contextWindowTokens.value = n
-    } catch {
-        // 读取失败（如 mock 模式）沿用默认值
-    }
-}
+// ---- 上下文 token 数、缓存命中率与输出速度（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
 
 const tokenUsage = computed(() => chat.current?.tokenUsage)
-/** 上下文占用百分比 = 最近一次请求的输入 token / 系统配置的会话最大 token 数 */
-const contextPercent = computed(() => {
-    const usage = tokenUsage.value
-    if (!usage) return undefined
-    return Math.min(100, (usage.inputToken / contextWindowTokens.value) * 100)
-})
 /** 缓存命中率 = 命中缓存的输入 token / 总输入 token */
 const cacheHitPercent = computed(() => {
     const usage = tokenUsage.value
     if (!usage || usage.cachedInputToken === undefined || usage.inputToken <= 0) return undefined
     return Math.min(100, (usage.cachedInputToken / usage.inputToken) * 100)
 })
-/** 上下文占用超过 80% 时警示色 */
-const contextWarn = computed(() => (contextPercent.value ?? 0) >= 80)
 
 function formatTokens(n: number): string {
     return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
@@ -1033,7 +1011,6 @@ watch(showResponding, () => scrollToBottom())
 onMounted(() => {
     void chat.init()
     void initSender()
-    void loadContextWindowTokens()
     void loadModelOptions()
 })
 
@@ -1353,9 +1330,8 @@ onBeforeUnmount(() => {
           <span v-if="tokenUsage" class="token-stats ops-mono-tag ops-text-faint">
             <span
               class="token-stat"
-              :class="{ 'token-stat--warn': contextWarn }"
-              :title="`上下文占用：${formatTokens(tokenUsage.inputToken)} / ${formatTokens(contextWindowTokens)} tokens`"
-            >上下文 {{ contextPercent?.toFixed(1) }}%</span>
+              :title="`最近一次请求输入 ${formatTokens(tokenUsage.inputToken)} tokens`"
+            >上下文 {{ formatTokens(tokenUsage.inputToken) }} tokens</span>
             <span
               v-if="cacheHitPercent !== undefined"
               class="token-stat"
@@ -2237,9 +2213,5 @@ onBeforeUnmount(() => {
 .token-stats {
   display: inline-flex;
   gap: 10px;
-}
-
-.token-stat--warn {
-  color: var(--app-danger, #e05252);
 }
 </style>

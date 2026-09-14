@@ -47,8 +47,6 @@ export type SettingsForm = {
     reactMaxIterations: number
     sessionMinOriWindowSize: number
     sessionShortSize: number
-    sessionMaxWindowToken: number
-    reactMaxLoopToken: number
     serverUrl: string
     workspacePath: string
     opsInspectionTimeoutMin: number
@@ -107,8 +105,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         reactMaxIterations: 100,
         sessionMinOriWindowSize: 3,
         sessionShortSize: 12,
-        sessionMaxWindowToken: 10000,
-        reactMaxLoopToken: 10000,
         serverUrl: '',
         workspacePath: '',
         opsInspectionTimeoutMin: 30,
@@ -223,8 +219,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 reactMaxIterations: Number(configMap['reactMaxIterations']) || 100,
                 sessionMinOriWindowSize: Number(configMap['sessionMinOriWindowSize']) || 3,
                 sessionShortSize: Number(configMap['sessionShortSize']) || 12,
-                sessionMaxWindowToken: Number(configMap['sessionMaxWindowToken']) || 10000,
-                reactMaxLoopToken: Number(configMap['reactMaxLoopToken']) || 10000,
                 serverUrl: configMap['serverUrl'] || '',
                 workspacePath: configMap['workspacePath'] || '',
                 opsInspectionTimeoutMin: Number(configMap['opsInspectionTimeoutMin']) || 30,
@@ -299,14 +293,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 }
                 if (!settingsForm.value.sessionShortSize || settingsForm.value.sessionShortSize < 1) {
                     ElMessage.warning('短期记忆会话个数必须大于 0')
-                    return
-                }
-                if (!settingsForm.value.sessionMaxWindowToken || settingsForm.value.sessionMaxWindowToken < 1) {
-                    ElMessage.warning('会话最大 Token 数必须大于 0')
-                    return
-                }
-                if (!settingsForm.value.reactMaxLoopToken || settingsForm.value.reactMaxLoopToken < 1) {
-                    ElMessage.warning('ReAct 循环最大 Token 数必须大于 0')
                     return
                 }
             }
@@ -414,8 +400,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     reactMaxIterations: settingsForm.value.reactMaxIterations,
                     sessionMinOriWindowSize: settingsForm.value.sessionMinOriWindowSize,
                     sessionShortSize: settingsForm.value.sessionShortSize,
-                    sessionMaxWindowToken: settingsForm.value.sessionMaxWindowToken,
-                    reactMaxLoopToken: settingsForm.value.reactMaxLoopToken,
                     serverUrl: settingsForm.value.serverUrl,
                     workspacePath: settingsForm.value.workspacePath,
                 })
