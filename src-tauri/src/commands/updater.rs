@@ -6,7 +6,7 @@ use crate::config::AppState;
 use crate::error::{AppError, Res};
 use crate::updater::{self, UpdateStatus};
 
-/// 获取当前系统版本号（写死在 config::app_config::APP_VERSION）
+/// 获取当前系统版本号（取自 config::app_config::APP_VERSION，编译期读 Cargo.toml）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_app_version() -> Result<Res<String>, AppError> {
     Ok(Res::ok(crate::config::app_config::APP_VERSION.to_string()))

@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "axiom-agent",
-  "version": "1.5.0",
   "identifier": "cn.com.pucong.axiom.agent.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
