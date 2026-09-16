@@ -258,6 +258,28 @@ impl ChatContextManager {
         self.add_message(msg, false);
     }
 
+    /// 添加带附件的用户消息到当前会话 (不新建会话)
+    ///
+    /// 用于 ReAct 循环运行中追加发送的用户消息：插入当前会话上下文，
+    /// 不像 `add_user_message_with_files` 那样开启新会话分组。
+    pub fn add_user_message_with_files_to_current(
+        &mut self,
+        content: &str,
+        files: &[AgentUploadFile],
+    ) {
+        if files.is_empty() {
+            self.add_user_message_to_current(content);
+            return;
+        }
+
+        let items = self.build_user_message_items(content, files);
+        let msg = AiMessage::UserList(crate::entity::UserMessageList {
+            role: "user".into(),
+            content: items,
+        });
+        self.add_message(msg, false);
+    }
+
     /// 添加助手回复
     pub fn add_assistant_message(&mut self, content: &str, reasoning_content: Option<&str>) {
         let msg = AiMessage::Assistant(crate::entity::AssistantMessage {

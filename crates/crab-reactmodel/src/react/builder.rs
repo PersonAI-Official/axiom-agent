@@ -101,6 +101,8 @@ pub struct ReactFunctionCallTextBuilder {
     default_visible_tool_names: Vec<String>,
     /// 动态系统提示词段提供者（可选）
     dynamic_system_prompt_provider: Option<DynamicSystemPromptProvider>,
+    /// 运行中追加发送的用户消息队列（可选；为空时执行器自建空队列）
+    pending_user_messages: Option<crate::entity::PendingUserMessageQueue>,
 }
 
 impl ReactFunctionCallTextBuilder {
@@ -125,7 +127,14 @@ impl ReactFunctionCallTextBuilder {
             delegate_completion_handler: None,
             default_visible_tool_names: Vec::new(),
             dynamic_system_prompt_provider: None,
+            pending_user_messages: None,
         }
+    }
+
+    /// 设置运行中追加发送的用户消息队列（对话入口生产，循环在每轮请求前排空注入上下文）
+    pub fn pending_user_messages(mut self, queue: crate::entity::PendingUserMessageQueue) -> Self {
+        self.pending_user_messages = Some(queue);
+        self
     }
 
     /// 设置动态系统提示词段提供者（每次请求模型前回调，注入随上下文变化的提示词段）
@@ -301,6 +310,7 @@ impl ReactFunctionCallTextBuilder {
             self.delegate_completion_handler,
             self.default_visible_tool_names,
             self.dynamic_system_prompt_provider,
+            self.pending_user_messages,
         )
         .await
     }

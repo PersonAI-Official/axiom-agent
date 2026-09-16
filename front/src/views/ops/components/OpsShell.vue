@@ -260,7 +260,7 @@ onUnmounted(() => {
             @dblclick="chat.toggleArchive(s.id)"
           >
             <div class="session-title-row">
-              <MessageSquare :size="11" class="ops-text-faint" />
+              <MessageSquare :size="11" :class="s.isResponding ? 'ops-tone-ok' : 'ops-text-faint'" />
               <span class="ops-mono session-title">{{ s.title }}</span>
               <Archive v-if="s.archived" :size="11" class="session-archive-icon" />
             </div>

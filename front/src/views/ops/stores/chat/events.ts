@@ -746,6 +746,10 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             // 恢复的流沿用同一 conversationId 绑定，无需重新订阅
             session.isResponding = false
             session.waitingAskUser = true
+        } else if (name === 'USER_MESSAGE') {
+            // 运行中追加发送的用户消息：send() 已乐观渲染，此处不重复建消息；
+            // 该消息将在 ReAct 下一轮迭代插入上下文，保持"正在回复"状态
+            session.isResponding = true
         } else if (name === 'ASK_USER_ANSWERED') {
             const toolCallId = typeof value?.toolCallId === 'string' ? value.toolCallId : ''
             const answer = typeof value?.answer === 'string' ? value.answer : ''

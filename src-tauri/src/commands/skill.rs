@@ -320,3 +320,373 @@ pub(crate) async fn download_install_remote_skill(
 
     Ok(po)
 }
+
+// ─── 本地导入技能 ────────────────────────────────────────────
+
+/// 本地技能导入结果 VO
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSkillImportVo {
+    /// 成功导入的技能名称
+    pub imported: Vec<String>,
+    /// 跳过的项及原因（如：同名技能已存在 / 缺少 SKILL.md / 读取失败）
+    pub skipped: Vec<String>,
+}
+
+/// 本地导入技能（支持技能目录或 zip 压缩包）
+///
+/// - `path` 为目录：目录下直接含 `SKILL.md` 视为单个技能；否则扫描一级子目录中
+///   含 `SKILL.md` 的作为技能（一次可导入多个）。
+/// - `path` 为 .zip 文件：解压到临时目录后按上述规则解析，处理完自动清理。
+///
+/// 每个技能以 SKILL.md 正文入库 `skill` 表，其余文件按相对路径递归入库
+/// `skill_resource` 表（顶层目录为 `scripts` 时 type=1，其余 type=0）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn import_local_skill(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Res<LocalSkillImportVo>, AppError> {
+    if path.trim().is_empty() {
+        return Err(AppError::Validation("导入路径不能为空".into()));
+    }
+    let source = std::path::PathBuf::from(&path);
+    if !source.exists() {
+        return Err(AppError::NotFound("导入路径不存在".into()));
+    }
+
+    // 1. zip 解压到临时目录（处理完自动清理）；目录则直接使用
+    let (skill_dirs, _guard) = if source.is_file() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "axiom_skill_import_{}",
+            uuid::Uuid::new_v4().to_string().replace("-", "")
+        ));
+        unzip_to_dir(&source, &tmp_dir)?;
+        (collect_skill_dirs(&tmp_dir), Some(TempDirGuard(tmp_dir)))
+    } else {
+        (collect_skill_dirs(&source), None)
+    };
+
+    if skill_dirs.is_empty() {
+        return Err(AppError::Business(
+            "未在所选路径下找到技能（需包含 SKILL.md 文件的目录）".into(),
+        ));
+    }
+
+    // 2. 预取已存在的技能名，同名跳过（幂等）
+    let mut existing: std::collections::HashSet<String> = state
+        .skill_mapper
+        .select_all()
+        .await?
+        .into_iter()
+        .map(|po| po.name)
+        .collect();
+
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let mut imported: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+
+    for skill_dir in &skill_dirs {
+        let dir_name = skill_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let content = match std::fs::read_to_string(skill_dir.join("SKILL.md")) {
+            Ok(c) => c,
+            Err(e) => {
+                skipped.push(format!("{}: 读取 SKILL.md 失败 ({})", dir_name, e));
+                continue;
+            }
+        };
+
+        let (name, description) = crate::commands::agent_init::skills::parse_skill_front_matter(
+            &content,
+            &dir_name,
+        );
+        if existing.contains(&name) {
+            skipped.push(format!("{}: 同名技能已存在", name));
+            continue;
+        }
+
+        let skill_id = uuid::Uuid::new_v4().to_string().replace("-", "");
+        let po = crab_storage::SkillPo {
+            id: skill_id.clone(),
+            name: name.clone(),
+            description: Some(description),
+            content: Some(content),
+            create_time: Some(now.clone()),
+            update_time: Some(now.clone()),
+        };
+        if let Err(e) = state.skill_mapper.insert(&po).await {
+            skipped.push(format!("{}: 写入数据库失败 ({})", name, e));
+            continue;
+        }
+        existing.insert(name.clone());
+        imported.push(name.clone());
+
+        if let Err(e) = insert_local_skill_resources(
+            &state.skill_resource_mapper,
+            &skill_id,
+            skill_dir,
+            &now,
+        )
+        .await
+        {
+            tracing::warn!("[skill] 本地导入技能资源失败 {}: {}", name, e);
+        }
+    }
+
+    Ok(Res::ok(LocalSkillImportVo { imported, skipped }))
+}
+
+/// 收集技能目录：root 下直接含 SKILL.md 视为单个技能；否则返回一级子目录中含 SKILL.md 的
+fn collect_skill_dirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    if root.join("SKILL.md").is_file() {
+        return vec![root.to_path_buf()];
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                && entry.path().join("SKILL.md").is_file()
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// 递归收集技能目录下的资源文件（相对路径使用 `/` 分隔，跳过 SKILL.md）
+fn collect_skill_resource_files(skill_dir: &std::path::Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let mut stack = vec![skill_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                let rel = path
+                    .strip_prefix(skill_dir)
+                    .unwrap_or(&path)
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if rel == "SKILL.md" {
+                    continue;
+                }
+                match std::fs::read_to_string(&path) {
+                    Ok(content) => files.push((rel, content)),
+                    Err(e) => tracing::warn!("[skill] 读取本地技能资源失败 {}: {}", rel, e),
+                }
+            }
+        }
+    }
+    files
+}
+
+/// 将技能资源文件批量写入 skill_resource 表（顶层目录为 scripts 时 type=1，其余 type=0）
+async fn insert_local_skill_resources(
+    skill_resource_mapper: &std::sync::Arc<dyn crab_storage::SkillResourceMapper>,
+    skill_id: &str,
+    skill_dir: &std::path::Path,
+    now: &str,
+) -> Result<(), crab_storage::StorageError> {
+    for (rel_path, content) in collect_skill_resource_files(skill_dir) {
+        let top_dir = rel_path.split('/').next().unwrap_or_default();
+        let resource_type = if top_dir == "scripts" { 1 } else { 0 };
+        let res_po = crab_storage::SkillResourcePo {
+            id: uuid::Uuid::new_v4().to_string().replace("-", ""),
+            skill_id: skill_id.to_string(),
+            name: rel_path.clone(),
+            r#type: resource_type,
+            content: Some(content),
+            create_time: Some(now.to_string()),
+            update_time: Some(now.to_string()),
+        };
+        if let Err(e) = skill_resource_mapper.insert(&res_po).await {
+            tracing::warn!("[skill] 插入本地导入技能资源失败 {}: {}", rel_path, e);
+        }
+    }
+    Ok(())
+}
+
+/// 解压 zip 到目标目录（跳过目录项，`enclosed_name` 防路径穿越，不安全路径直接跳过）
+fn unzip_to_dir(zip_path: &std::path::Path, out_dir: &std::path::Path) -> Result<(), AppError> {
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        AppError::Business(format!("zip 解压失败: {}", e))
+    })?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| {
+            AppError::Business(format!("zip 读取失败: {}", e))
+        })?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(rel_path) = entry.enclosed_name() else {
+            // 路径穿越等不安全路径直接跳过
+            tracing::warn!("[skill] 跳过不安全的 zip 条目: {:?}", entry.name());
+            continue;
+        };
+        let target = out_dir.join(&rel_path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut reader = std::io::BufReader::new(&mut entry);
+        let mut writer = std::io::BufWriter::new(std::fs::File::create(&target)?);
+        std::io::copy(&mut reader, &mut writer)?;
+    }
+    Ok(())
+}
+
+/// 临时目录守卫：Drop 时递归删除
+struct TempDirGuard(std::path::PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 在系统临时目录下创建一次性测试目录（自动清理）
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "skill_import_test_{}_{}",
+                tag,
+                uuid::Uuid::new_v4().to_string().replace("-", "")
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            TestDir(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_file(root: &std::path::Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn test_collect_skill_dirs_single() {
+        let dir = TestDir::new("single");
+        write_file(dir.path(), "SKILL.md", "---\nname: A\n---\n");
+        let dirs = collect_skill_dirs(dir.path());
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0], dir.path());
+    }
+
+    #[test]
+    fn test_collect_skill_dirs_multi() {
+        let dir = TestDir::new("multi");
+        write_file(dir.path(), "s1/SKILL.md", "---\nname: A\n---\n");
+        write_file(dir.path(), "s2/SKILL.md", "---\nname: B\n---\n");
+        write_file(dir.path(), "s3/other.txt", "x"); // 无 SKILL.md，忽略
+        let mut names: Vec<String> = collect_skill_dirs(dir.path())
+            .into_iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["s1".to_string(), "s2".to_string()]);
+    }
+
+    #[test]
+    fn test_collect_skill_dirs_empty() {
+        let dir = TestDir::new("empty");
+        write_file(dir.path(), "nested/a.txt", "x");
+        assert!(collect_skill_dirs(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn test_collect_skill_resource_files() {
+        let dir = TestDir::new("res");
+        write_file(dir.path(), "SKILL.md", "# skill");
+        write_file(dir.path(), "references/a.md", "ref-a");
+        write_file(dir.path(), "scripts/sub/run.py", "print(1)");
+        write_file(dir.path(), "other/notes.txt", "note");
+        let files = collect_skill_resource_files(dir.path());
+        let mut names: Vec<&String> = files.iter().map(|(n, _)| n).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                &"other/notes.txt".to_string(),
+                &"references/a.md".to_string(),
+                &"scripts/sub/run.py".to_string(),
+            ]
+        );
+        // 内容与相对路径对应
+        let map: std::collections::HashMap<&str, &str> = files
+            .iter()
+            .map(|(n, c)| (n.as_str(), c.as_str()))
+            .collect();
+        assert_eq!(map["references/a.md"], "ref-a");
+    }
+
+    #[test]
+    fn test_unzip_to_dir_roundtrip() {
+        use std::io::Write;
+        let dir = TestDir::new("zip_roundtrip");
+        let zip_path = dir.path().join("skill.zip");
+        let out = dir.path().join("out");
+
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        writer.start_file("SKILL.md", opts).unwrap();
+        writer.write_all(b"---\nname: ZipSkill\n---\n").unwrap();
+        writer.start_file("references/a.md", opts).unwrap();
+        writer.write_all(b"ref").unwrap();
+        writer.finish().unwrap();
+
+        unzip_to_dir(&zip_path, &out).unwrap();
+        assert!(out.join("SKILL.md").is_file());
+        assert!(out.join("references/a.md").is_file());
+        assert_eq!(
+            std::fs::read_to_string(out.join("references/a.md")).unwrap(),
+            "ref"
+        );
+    }
+
+    #[test]
+    fn test_unzip_to_dir_skips_path_traversal() {
+        use std::io::Write;
+        let dir = TestDir::new("traversal");
+        let zip_path = dir.path().join("evil.zip");
+        let out = dir.path().join("out");
+        let outside = dir.path().join("evil.txt");
+
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        writer.start_file("../evil.txt", opts).unwrap();
+        writer.write_all(b"pwned").unwrap();
+        writer.finish().unwrap();
+
+        unzip_to_dir(&zip_path, &out).unwrap();
+
+        assert!(!outside.exists(), "路径穿越文件不应被写出");
+        // 目录内也不应残留任何文件
+        assert!(!out.exists() || std::fs::read_dir(&out).unwrap().next().is_none());
+    }
+}

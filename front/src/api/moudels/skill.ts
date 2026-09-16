@@ -43,6 +43,11 @@ export interface RemoteSkillPage {
     size: number
 }
 
+export interface LocalSkillImportResult {
+    imported: string[]
+    skipped: string[]
+}
+
 const skill = {
     page(params: { keyword?: string; page?: number; size?: number } = {}) {
         return invokeCommand<SkillPage>('page_skills', params)
@@ -61,6 +66,9 @@ const skill = {
     },
     installRemote(skillId: string) {
         return invokeCommand<string>('install_remote_skill', { skillId })
+    },
+    importLocal(params: { path: string }) {
+        return invokeCommand<LocalSkillImportResult>('import_local_skill', params)
     },
 }
 

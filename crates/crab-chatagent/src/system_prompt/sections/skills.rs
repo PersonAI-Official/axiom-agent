@@ -1,12 +1,8 @@
-//! 技能段：build_skill_user_section、技能详情动态注入 provider 等
+//! 技能段：build_skill_user_section、已获取技能名称提取等
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use crab_chatmodel::AiMessage;
-use crab_reactmodel::DynamicSystemPromptProvider;
-
-use crate::handler::{ShortChatRecordVo, SkillHandler};
+use crate::handler::ShortChatRecordVo;
 
 use super::super::builder::SystemPromptHandler;
 use super::super::types::{extract_user_message_text, MAX_FULL_SKILL_LIST_COUNT, MAX_RETRIEVED_SKILL_COUNT, MAX_SKILL_CONTENT_COUNT, SKILL_QUERY_CONTEXT_MESSAGE_COUNT};
@@ -35,7 +31,7 @@ impl SystemPromptHandler {
         } else {
             lines.push("- 先根据下方技能列表判断；命中则 `getSkill`。".to_string());
         }
-        let mut resource_line = String::from("- `getSkill` 后 SKILL.md 自动注入上下文");
+        let mut resource_line = String::from("- `getSkill` 直接返回技能正文（SKILL.md）");
         if self.tool_allowed("getSkillResource") {
             resource_line.push_str("；额外资源用 `getSkillResource` 读取");
         }
@@ -227,87 +223,4 @@ impl SystemPromptHandler {
         }
         parts.join("\n")
     }
-}
-
-/// 按技能名列表组装"## 已获取的技能详情"提示词片段
-///
-/// 技能已删除时跳过；全部不可用时返回 None。
-fn build_skill_content_text(skill_handler: &dyn SkillHandler, skill_names: &[String]) -> Option<String> {
-    let mut section = String::new();
-    for skill_name in skill_names {
-        let skill = match skill_handler.get_by_name(skill_name) {
-            Some(s) => s,
-            None => continue,
-        };
-
-        if !section.is_empty() {
-            section.push_str("\n\n");
-        }
-        section.push_str("### 技能：");
-        section.push_str(&skill.name);
-        section.push('\n');
-        section.push_str("ID：");
-        section.push_str(&skill.id);
-        section.push('\n');
-        if !skill.description.is_empty() {
-            section.push_str("描述：");
-            section.push_str(&skill.description);
-            section.push('\n');
-        }
-        if !skill.content.is_empty() {
-            section.push_str(&skill.content);
-        }
-    }
-
-    if section.is_empty() {
-        return None;
-    }
-    Some(format!("## 已获取的技能详情\n\n{}", section))
-}
-
-/// 从上下文消息快照中提取通过 getSkill 工具调用的技能名称集合
-///
-/// assistant 工具调用消息为结构化的 `AiMessage::Tools`，直接读取
-/// `function.name` / `function.arguments`；倒序遍历，优先保留最近访问的技能。
-fn extract_skill_names_from_messages(messages: &[AiMessage]) -> Vec<String> {
-    let mut skill_names = Vec::new();
-    let mut seen = HashSet::new();
-    for msg in messages.iter().rev() {
-        let AiMessage::Tools(tools_msg) = msg else {
-            continue;
-        };
-        for tool_call in &tools_msg.tool_calls {
-            if tool_call.function.name != GET_SKILL_TOOL_NAME {
-                continue;
-            }
-            let arguments: serde_json::Value =
-                match serde_json::from_str(&tool_call.function.arguments) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-            if let Some(skill_name) = arguments.get("name").and_then(|v| v.as_str()) {
-                if !skill_name.is_empty() && seen.insert(skill_name.to_string()) {
-                    skill_names.push(skill_name.to_string());
-                    if skill_names.len() >= MAX_SKILL_CONTENT_COUNT {
-                        return skill_names;
-                    }
-                }
-            }
-        }
-    }
-    skill_names
-}
-
-/// 构建技能详情动态系统提示词 provider
-///
-/// 每次向模型发起请求前扫描实时上下文消息快照，命中 getSkill 调用时
-/// 组装对应技能正文段追加到系统提示词末尾（下一轮请求生效）。
-pub fn build_skill_content_provider(skill_handler: Arc<dyn SkillHandler>) -> DynamicSystemPromptProvider {
-    Arc::new(move |messages: &[AiMessage]| {
-        let skill_names = extract_skill_names_from_messages(messages);
-        if skill_names.is_empty() {
-            return None;
-        }
-        build_skill_content_text(skill_handler.as_ref(), &skill_names)
-    })
 }

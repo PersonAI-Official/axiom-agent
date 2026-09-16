@@ -13,7 +13,7 @@ use super::types::SubAgentPromptIdentity;
 /// 对应 Java: `SystemPromptHandler`
 ///
 /// 负责组装智能体的系统提示词，包括智能体基本信息（名称、角色、描述）、灵魂内容、工作环境、
-/// 工具提示词以及短期记忆中已获取的技能详情内容。提示词中点名的工具按权限配置过滤，
+/// 工具提示词以及技能使用说明。提示词中点名的工具按权限配置过滤，
 /// 权限为 No 的工具不出现在提示词中。
 pub struct SystemPromptHandler {
     pub(super) agent_config_handler: Option<Arc<dyn AgentConfigHandler>>,

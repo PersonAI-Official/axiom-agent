@@ -106,6 +106,10 @@ pub async fn handle_stream_chat(
 }
 
 /// 校验 + 并发占位 + spawn 后台任务运行智能体（供 IPC 命令与定时任务触发复用）
+///
+/// 运行存续期间（含构建窗口）该 quest 的新消息不再报错，而是追加到
+/// `chat_pending_messages` 队列：ReAct 循环在每轮请求模型前排空并插入上下文；
+/// 运行收尾期间到达的消息由后台任务尾部排空，作为新一轮提问续跑。
 pub async fn run_chat_in_background(
     app: tauri::AppHandle,
     run_data: AgentRunData,
@@ -118,19 +122,35 @@ pub async fn run_chat_in_background(
         return Err(crate::error::AppError::Validation("content不能为空".into()));
     }
 
-    // 并发检查 + stop_flag 占位在同一锁内完成，消除 register 前的竞态空窗
-    // 锁顺序固定为 chat_stop_flags → chat_agent_registry，不得反向获取
+    // 并发检查 + stop_flag/消息队列占位在同一锁链内完成，消除 register 前的竞态空窗
+    // 锁顺序固定为 chat_pending_messages → chat_stop_flags → chat_agent_registry，不得反向获取
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let pending_queue = crab_reactmodel::new_pending_user_message_queue();
     {
+        let mut queues = run_data.chat_pending_messages.lock().await;
+        // 运行存续期间：新消息直接入队，由 ReAct 循环每轮请求前/运行尾部排空消费
+        if let Some(queue) = queues.get(&req.quest_id) {
+            queue.lock().await.push_back(crab_reactmodel::PendingUserMessage {
+                content: req.content.clone(),
+                files: convert_upload_files(req.files.as_ref()),
+            });
+            tracing::info!(
+                "[chat] 智能体运行中，新消息已入队等待插入上下文: quest_id={}",
+                req.quest_id
+            );
+            return Ok(());
+        }
         let mut flags = run_data.chat_stop_flags.lock().await;
         if flags.contains_key(&req.quest_id)
             || run_data.chat_agent_registry.is_running(&req.quest_id).await
         {
+            // 队列已摘除但运行/暂停态尚未清理完毕（askUser 暂停 / 权限确认等待 / 收尾窗口）
             return Err(crate::error::AppError::Business(
                 "智能体正在运行中，请等待完成或停止后再试".into(),
             ));
         }
         flags.insert(req.quest_id.clone(), stop_flag.clone());
+        queues.insert(req.quest_id.clone(), pending_queue.clone());
     }
 
     let agent_id = DEFAULT_AGENT_ID.to_string();
@@ -139,7 +159,8 @@ pub async fn run_chat_in_background(
 
     // 在后台 tokio task 中构建并运行 ChatAgent
     tokio::spawn(async move {
-        let run_result = build_and_run_agent(app_clone.clone(), &run_data, &req).await;
+        let run_result =
+            build_and_run_agent(app_clone.clone(), &run_data, &req, pending_queue.clone()).await;
 
         if let Err(e) = run_result {
             tracing::error!("[chat] 智能体运行失败: {}", e);
@@ -168,10 +189,15 @@ pub async fn run_chat_in_background(
             }
         }
 
-        // 清理停止标志
+        // 清理停止标志与消息队列占位（队列占位先于注册表注销摘除，
+        // 摘除后到达的消息按无活跃运行处理，走正常新运行路径）
         {
             let mut flags = run_data.chat_stop_flags.lock().await;
             flags.remove(&quest_id);
+        }
+        {
+            let mut queues = run_data.chat_pending_messages.lock().await;
+            queues.remove(&quest_id);
         }
         // 注销智能体：仅在智能体未等待用户输入时才注销
         // - askUser 暂停：保留在注册表（is_awaiting_user_input=true），
@@ -190,17 +216,53 @@ pub async fn run_chat_in_background(
     Ok(())
 }
 
+/// 转换前端上传文件为引擎上传文件（图片转 data URL，文本文件透传内容）
+fn convert_upload_files(
+    files: Option<&Vec<super::AgentUploadFile>>,
+) -> Vec<crab_chatmodel::AgentUploadFile> {
+    files
+        .map(|files| {
+            files
+                .iter()
+                .map(|f| {
+                    let is_image = f
+                        .file_type
+                        .as_deref()
+                        .map(|t| t.starts_with("image/"))
+                        .unwrap_or(false);
+                    if is_image && !f.file_content.is_empty() {
+                        let mime = f.file_type.as_deref().unwrap_or("image/png");
+                        crab_chatmodel::AgentUploadFile {
+                            name: f.file_name.clone(),
+                            content: None,
+                            url: Some(format!("data:{};base64,{}", mime, f.file_content)),
+                        }
+                    } else {
+                        crab_chatmodel::AgentUploadFile {
+                            name: f.file_name.clone(),
+                            content: Some(f.file_content.clone()),
+                            url: None,
+                        }
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 构建并运行 ChatAgent
 async fn build_and_run_agent(
     app: tauri::AppHandle,
     data: &AgentRunData,
     req: &ChatRequest,
+    pending_queue: crab_reactmodel::PendingUserMessageQueue,
 ) -> Result<(), String> {
     let agent_id = DEFAULT_AGENT_ID;
 
     // 1-8 + 13（runtime）：构建 ChatAgent + Runtime（不执行 initialize_agent）
     let (chat_agent, runtime, conversation_id) =
-        build_chat_agent_only(app, data, req, None, None, None).await?;
+        build_chat_agent_only(app, data, req, None, None, None, Some(pending_queue.clone()))
+            .await?;
 
     // 9. 构建 EmbeddingModel（用于图谱节点向量生成）
     let embedding_model = build_embedding_model(&data.system_config_mapper).await;
@@ -239,40 +301,59 @@ async fn build_and_run_agent(
     );
 
     // 12. 转换上传文件
-    let upload_files: Vec<crab_chatmodel::AgentUploadFile> = req
-        .files
-        .as_ref()
-        .map(|files| {
-            files
-                .iter()
-                .map(|f| {
-                    let is_image = f
-                        .file_type
-                        .as_deref()
-                        .map(|t| t.starts_with("image/"))
-                        .unwrap_or(false);
-                    if is_image && !f.file_content.is_empty() {
-                        let mime = f.file_type.as_deref().unwrap_or("image/png");
-                        crab_chatmodel::AgentUploadFile {
-                            name: f.file_name.clone(),
-                            content: None,
-                            url: Some(format!("data:{};base64,{}", mime, f.file_content)),
-                        }
-                    } else {
-                        crab_chatmodel::AgentUploadFile {
-                            name: f.file_name.clone(),
-                            content: Some(f.file_content.clone()),
-                            url: None,
-                        }
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let upload_files = convert_upload_files(req.files.as_ref());
 
     let _result = runtime
         .run_agent(&chat_agent, &conversation_id, &req.content, upload_files)
         .await;
+
+    // 12.5 尾部排空：运行收尾期间（最终回答判定之后、队列占位摘除之前）到达的消息
+    // 已无法被循环内消费，逐条作为新一轮提问续跑；
+    // 用户停止 / askUser 暂停 / 挂起退出时丢弃存量（停止语义优先，暂停态由恢复路径接管）
+    'tail: loop {
+        if chat_agent.is_last_run_stopped_by_user()
+            || chat_agent.is_awaiting_user_input()
+            || chat_agent.is_suspended()
+        {
+            let mut queue = pending_queue.lock().await;
+            if !queue.is_empty() {
+                tracing::info!(
+                    "[chat] 运行为停止/暂停/挂起结束，丢弃队列中 {} 条追加消息: quest_id={}",
+                    queue.len(),
+                    req.quest_id
+                );
+                queue.clear();
+            }
+            break 'tail;
+        }
+        let next = {
+            let mut queue = pending_queue.lock().await;
+            queue.pop_front()
+        };
+        match next {
+            Some(msg) => {
+                let next_conversation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
+                tracing::info!(
+                    "[chat] 尾部排空追加消息，作为新一轮提问续跑: quest_id={}, conversation_id={}",
+                    req.quest_id,
+                    next_conversation_id
+                );
+                let _result = runtime
+                    .run_agent(&chat_agent, &next_conversation_id, &msg.content, msg.files)
+                    .await;
+            }
+            None => {
+                // 判空与摘除占位在同一临界区（与入队路径同序加锁），
+                // 消除"摘除瞬间消息入队被静默丢弃"的竞态；临界区内发现新消息则继续排空
+                let mut queues = data.chat_pending_messages.lock().await;
+                let queue = pending_queue.lock().await;
+                if queue.is_empty() {
+                    queues.remove(&req.quest_id);
+                    break 'tail;
+                }
+            }
+        }
+    }
 
     tracing::info!("[chat] 智能体运行完成 agent_id={}", agent_id);
 
@@ -375,6 +456,7 @@ pub async fn build_chat_agent_only(
     context_manager: Option<ChatContextManager>,
     conversation_id_override: Option<&str>,
     extra_handler: Option<AguiEventHandler>,
+    pending_user_messages: Option<crab_reactmodel::PendingUserMessageQueue>,
 ) -> Result<(Arc<ChatAgent>, ChatAgentRuntime, String), String> {
     let agent_id = DEFAULT_AGENT_ID;
     let workspace_id = DEFAULT_WORKSPACE_ID;
@@ -856,6 +938,10 @@ pub async fn build_chat_agent_only(
     }
     if let Some(cm) = context_manager {
         builder = builder.context_manager(cm);
+    }
+    // 运行中追加发送的用户消息队列（与对话入口/尾部排空共享）
+    if let Some(queue) = pending_user_messages {
+        builder = builder.pending_user_messages(queue);
     }
     let chat_agent = builder
         .build()

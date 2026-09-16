@@ -696,6 +696,31 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 }]
             }
 
+            // 运行中追加发送的用户消息：转 CUSTOM(USER_MESSAGE) 持久化，
+            // 前端历史回放据此重建该条用户消息（live 路径发送时已乐观渲染，不重复建消息）
+            InternalEvent::UserMessage {
+                conversation_id,
+                message_id,
+                input,
+                timestamp,
+            } => {
+                let aid = Self::resolve_agent_id(Some(agent_id.as_str()));
+                let value = serde_json::json!({
+                    "conversationId": conversation_id,
+                    "agentId": aid,
+                    "messageId": message_id,
+                    "question": input.question,
+                    "uploadFileList": input.upload_file_list.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+                });
+                vec![AguiEvent::Custom {
+                    conversation_id: conversation_id.clone(),
+                    agent_id: aid,
+                    timestamp: *timestamp,
+                    name: "USER_MESSAGE".to_string(),
+                    value,
+                }]
+            }
+
             // ─── 模型生命周期事件 ──────────────────────────────
             InternalEvent::ModelRunStarted {
                 conversation_id,

@@ -79,6 +79,7 @@ async fn test_get_skill_success() {
     let result = tool.execute(json!({"name": "mock skill"})).await;
     assert!(result.success);
     assert!(result.result.contains("mock skill"));
+    assert!(result.result.contains("mock content"));
 }
 
 #[tokio::test]

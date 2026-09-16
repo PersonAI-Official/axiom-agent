@@ -151,7 +151,7 @@ impl FunctionTool for GetSkillTool {
     }
 
     fn description(&self) -> &str {
-        "根据技能名称获取技能概要（名称、描述、资源文件清单）；调用后技能正文（SKILL.md）会在下一步自动注入上下文，届时按正文指导行动"
+        "根据技能名称获取技能详情，返回技能正文（SKILL.md）与资源文件清单；获取后按正文指导行动"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -171,10 +171,14 @@ impl FunctionTool for GetSkillTool {
         match self.handler.get_by_name(&name) {
             Some(skill) => {
                 let resources = skill.resources.join(", ");
-                let output = format!(
+                let mut output = format!(
                     "name: {}\ndescription: {}\nresources: {}",
                     skill.name, skill.description, resources
                 );
+                if !skill.content.is_empty() {
+                    output.push_str("\n\n");
+                    output.push_str(&skill.content);
+                }
                 FunctionToolResult::success(output, READ_EXECUTOR_ID)
             }
             None => FunctionToolResult::failure(

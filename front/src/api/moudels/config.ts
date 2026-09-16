@@ -24,6 +24,8 @@ export interface ChatModelOption {
     vendor?: string
     /** 计费倍率（仅远程模型由服务端下发，如 0.77 表示 0.77x） */
     rate?: number
+    /** 厂商展示名（仅远程模型；服务端下发或按模型编码前缀推断） */
+    vendor?: string
 }
 
 /**

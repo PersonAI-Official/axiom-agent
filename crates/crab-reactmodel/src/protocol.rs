@@ -77,6 +77,14 @@ pub enum InternalEvent {
         code: Option<String>,
         timestamp: DateTime<Utc>,
     },
+    /// 运行中追加发送的用户消息（ReAct 循环在下一轮请求前插入上下文时派发，
+    /// 供记忆持久化与前端历史回放识别；不开启新运行）
+    UserMessage {
+        conversation_id: String,
+        message_id: String,
+        input: QuestionStartExecutionRequest,
+        timestamp: DateTime<Utc>,
+    },
 
     // ─── 模型生命周期事件 (ModelLifecycleEvent) ─────────────
     /// 模型运行开始
@@ -214,6 +222,7 @@ impl InternalEvent {
             Self::RunStarted { .. } => "RUN_STARTED",
             Self::RunFinished { .. } => "RUN_FINISHED",
             Self::RunError { .. } => "RUN_ERROR",
+            Self::UserMessage { .. } => "USER_MESSAGE",
             Self::ModelRunStarted { .. } => "MODEL_RUN_STARTED",
             Self::ModelRunFinished { .. } => "MODEL_RUN_FINISHED",
             Self::ModelRunError { .. } => "MODEL_RUN_ERROR",
@@ -239,6 +248,7 @@ impl InternalEvent {
             Self::RunStarted { conversation_id, .. }
             | Self::RunFinished { conversation_id, .. }
             | Self::RunError { conversation_id, .. }
+            | Self::UserMessage { conversation_id, .. }
             | Self::ModelRunStarted { conversation_id, .. }
             | Self::ModelRunFinished { conversation_id, .. }
             | Self::ModelRunError { conversation_id, .. }
@@ -264,6 +274,7 @@ impl InternalEvent {
             Self::RunStarted { timestamp, .. }
             | Self::RunFinished { timestamp, .. }
             | Self::RunError { timestamp, .. }
+            | Self::UserMessage { timestamp, .. }
             | Self::ModelRunStarted { timestamp, .. }
             | Self::ModelRunFinished { timestamp, .. }
             | Self::ModelRunError { timestamp, .. }
@@ -309,6 +320,20 @@ impl InternalEvent {
             conversation_id: conversation_id.into(),
             message_id: message_id.into(),
             result,
+            timestamp: Utc::now(),
+        }
+    }
+
+    /// 创建 UserMessage 事件（运行中追加发送的用户消息插入上下文时派发）
+    pub fn user_message(
+        conversation_id: impl Into<String>,
+        message_id: impl Into<String>,
+        input: QuestionStartExecutionRequest,
+    ) -> Self {
+        Self::UserMessage {
+            conversation_id: conversation_id.into(),
+            message_id: message_id.into(),
+            input,
             timestamp: Utc::now(),
         }
     }

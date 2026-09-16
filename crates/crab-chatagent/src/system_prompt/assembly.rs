@@ -10,8 +10,7 @@ impl SystemPromptHandler {
     ///
     /// 对应 Java: `SystemPromptHandler.buildSystemPrompt(...)`
     ///
-    /// 将智能体基本信息（名称、角色、描述）、灵魂内容、工具提示词以及短期记忆中已获取的技能详情
-    /// 组装为完整的系统提示词。
+    /// 将智能体基本信息（名称、角色、描述）、灵魂内容和工具提示词组装为完整的系统提示词。
     ///
     /// `question` 为当前用户消息（可能尚未写入短期记忆），用于技能数量超限时检索相关技能。
     pub fn build_system_prompt(&self, short_term_memory: &[ShortChatRecordVo], question: Option<&str>) -> String {

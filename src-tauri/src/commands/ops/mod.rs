@@ -493,6 +493,7 @@ pub(crate) async fn resume_ops_agent_quest(
         Some(context_manager),
         Some(&conversation_id),
         None,
+        None,
     )
     .await;
     let (chat_agent, runtime, conversation_id) = match built {

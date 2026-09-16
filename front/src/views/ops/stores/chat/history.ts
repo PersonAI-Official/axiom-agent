@@ -60,8 +60,8 @@ export interface LiveReplaySync {
  * 重放持久化的 AGUI 事件 + ops_db_command_* 事件，重建会话消息流。
  *
  * 事件来源：event_record 表（CHUNK 类事件落库时已过滤），按 sequence_no 正序处理。
- * - 用户消息：从 RUN_STARTED.input.question 提取（USER_MESSAGE 不作为独立
- *   AGUI 事件持久化，引擎仅把用户问题放入 RUN_STARTED.input）
+ * - 用户消息：从 RUN_STARTED.input.question 提取；运行中追加发送的用户消息
+ *   由 CUSTOM(USER_MESSAGE) 事件落库，回放时同样重建为用户消息
  * - 助手文本：TEXT_MESSAGE_START/CONTENT/END 合并为单条消息
  * - 思考：REASONING_START/END，纯思考占位在后续文本消息到来时合并（同 live 路径）
  * - 工具调用：TOOL_CALL_START/END 聚合到宿主消息
@@ -288,6 +288,21 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
         case 'CUSTOM': {
             const customName = strVal(p.name)
             const value = p.value as Record<string, unknown> | undefined
+            // 运行中追加发送的用户消息落库回放：重建该条用户消息
+            // （与 RUN_STARTED.input.question 的用户消息同源，只是发生在同一运行中途）
+            if (customName === 'USER_MESSAGE') {
+                const q = strVal(value?.question)
+                if (q) {
+                    messages.push({
+                        id: uid(),
+                        role: 'user',
+                        content: q,
+                        conversationId: strVal(p.conversationId) || undefined,
+                        ts: tsOf(p),
+                    })
+                }
+                break
+            }
             // 已答回执落库回放：恢复问答卡片已回答状态（RUN_SUSPENDED 为运行态，回放无意义）
             if (customName === 'ASK_USER_ANSWERED') {
                 const toolCallId = strVal(value?.toolCallId)

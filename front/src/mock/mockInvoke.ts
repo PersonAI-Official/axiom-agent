@@ -399,6 +399,8 @@ export async function handleMockCommand<T = unknown>(
         } as unknown as T)
     case 'ops_chat_session_delete':
         return delay(true as unknown as T)
+    case 'delete_chat_messages':
+        return delay(true as unknown as T)
     case 'ops_chat_session_archive':
         return delay({
             id: args?.id,
@@ -686,6 +688,12 @@ export async function handleMockCommand<T = unknown>(
         }
         return delay(updated as unknown as T)
     }
+
+        // ---- 技能本地导入 ----
+    case 'select_skill_import_file':
+        return delay('/mock/selected/skill.zip' as unknown as T)
+    case 'import_local_skill':
+        return delay({ imported: ['Mock技能'], skipped: [] } as unknown as T)
 
     // ---- 兜底 ----
     default:

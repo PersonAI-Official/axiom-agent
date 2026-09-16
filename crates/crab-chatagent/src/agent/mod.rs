@@ -23,8 +23,6 @@ use crab_reactmodel::{
 
 use crate::handler::{EmbeddingProvider, HandlerContext, ShortChatRecordSaveDto};
 use crate::protocol::AguiEvent;
-use crate::system_prompt::build_skill_content_provider;
-use crate::system_prompt::types::GET_SKILL_TOOL_NAME;
 use crate::util::short_term_memory_organizer::summary::summarize_block;
 use crate::util::short_term_memory_organizer::{ShortMemoryRecord, ShortMemorySaveDto};
 use crate::util::{quest_log_dir, ShortTermMemoryConfig, ShortTermMemoryOrganizer};
@@ -120,6 +118,11 @@ pub struct ChatAgent {
     bound_servers_prompt: Option<String>,
     /// 运维会话绑定的目标数据源提示词（同上；None 跳过）
     bound_datasources_prompt: Option<String>,
+    /// 运行中追加发送的用户消息队列（对话入口生产；ReAct 循环每轮请求前排空注入上下文，
+    /// 运行收尾期间到达的消息由调用方在尾部排空时作为新提问续跑）
+    pending_user_messages: crab_reactmodel::PendingUserMessageQueue,
+    /// 最近一次运行是否被用户停止（尾部排空据此丢弃存量消息，尊重停止语义）
+    last_run_stopped: std::sync::atomic::AtomicBool,
 }
 
 /// 短期记忆写入模式
@@ -240,6 +243,11 @@ impl ChatAgent {
     /// 主智能体还需从 chat_agent_registry 注销。
     pub fn is_suspended(&self) -> bool {
         self.last_run_suspended.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 最近一次运行是否被用户停止
+    pub fn is_last_run_stopped_by_user(&self) -> bool {
+        self.last_run_stopped.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -453,19 +461,13 @@ impl ChatAgent {
             .tool_permission_checker(checker)
             .default_visible_tool_names(self.default_visible_tool_names.clone())
             .stateless_suspend(self.stateless_suspend)
-            .delegate_tool_names(self.delegate_tool_names.clone());
+            .delegate_tool_names(self.delegate_tool_names.clone())
+            .pending_user_messages(self.pending_user_messages.clone());
         if let Some(validator) = &self.delegate_validator {
             react_builder = react_builder.delegate_validator(validator.clone());
         }
         if let Some(handler) = &self.delegate_completion_handler {
             react_builder = react_builder.delegate_completion_handler(handler.clone());
-        }
-        // 注册了 getSkill 工具时挂载技能详情动态注入：每次请求模型前扫描实时上下文，
-        // 命中 getSkill 调用即将技能正文追加到系统提示词末尾（下一轮请求生效）
-        if self.tool_map.contains_key(GET_SKILL_TOOL_NAME) {
-            react_builder = react_builder.dynamic_system_prompt_provider(
-                build_skill_content_provider(self.handler_context.skill_handler_arc()),
-            );
         }
         let react = react_builder.build().await;
 
@@ -501,6 +503,10 @@ impl ChatAgent {
         let suspended = result.as_ref().map(|r| r.suspended).unwrap_or(false);
         self.last_run_suspended
             .store(suspended, std::sync::atomic::Ordering::Relaxed);
+        // 记录停止标记：尾部排空据此丢弃存量队列消息（停止语义优先于续跑）
+        let stopped = result.as_ref().map(|r| r.stopped_by_user).unwrap_or(false);
+        self.last_run_stopped
+            .store(stopped, std::sync::atomic::Ordering::Relaxed);
         if !awaiting_user_input && !suspended {
             let before = react.context_manager().await.read().await.context_record_count();
             react.context_manager().await.write().await.compress_context();
@@ -583,19 +589,13 @@ impl ChatAgent {
             .tool_permission_checker(checker)
             .default_visible_tool_names(self.default_visible_tool_names.clone())
             .stateless_suspend(self.stateless_suspend)
-            .delegate_tool_names(self.delegate_tool_names.clone());
+            .delegate_tool_names(self.delegate_tool_names.clone())
+            .pending_user_messages(self.pending_user_messages.clone());
         if let Some(validator) = &self.delegate_validator {
             react_builder = react_builder.delegate_validator(validator.clone());
         }
         if let Some(handler) = &self.delegate_completion_handler {
             react_builder = react_builder.delegate_completion_handler(handler.clone());
-        }
-        // 注册了 getSkill 工具时挂载技能详情动态注入：每次请求模型前扫描实时上下文，
-        // 命中 getSkill 调用即将技能正文追加到系统提示词末尾（下一轮请求生效）
-        if self.tool_map.contains_key(GET_SKILL_TOOL_NAME) {
-            react_builder = react_builder.dynamic_system_prompt_provider(
-                build_skill_content_provider(self.handler_context.skill_handler_arc()),
-            );
         }
         let react = react_builder.build().await;
 

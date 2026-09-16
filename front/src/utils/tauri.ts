@@ -85,6 +85,21 @@ export async function selectDirectory(): Promise<string | null> {
 }
 
 /**
+ * 选择技能导入压缩包（仅 Tauri 环境，过滤 .zip）
+ *
+ * 浏览器环境下返回 null，由调用方提示不可用。
+ *
+ * @returns 选中的 zip 文件绝对路径，或 null（用户取消/浏览器环境）
+ */
+export async function selectSkillImportFile(): Promise<string | null> {
+    if (!isTauri) return null
+
+    const { invoke } = await import('@tauri-apps/api/core')
+    const result = await invoke<string | null>('select_skill_import_file')
+    return result
+}
+
+/**
  * 打开外部 URL
  *
  * - Tauri 环境：通过 `tauri-plugin-opener` 调用系统默认浏览器打开

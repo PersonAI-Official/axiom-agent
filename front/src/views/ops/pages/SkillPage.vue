@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, Trash2, Sparkles, Download } from 'lucide-vue-next'
+import { Search, Trash2, Sparkles, Download, Upload } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import RemoteSkillDialog from '../components/RemoteSkillDialog.vue'
+import LocalSkillImportDialog from '../components/LocalSkillImportDialog.vue'
 import skillApi from '@/api/moudels/skill'
 import type { SkillListItem, SkillDetail } from '@/api/moudels/skill'
 import MarkdownContent from '../components/MarkdownContent.vue'
@@ -23,6 +24,7 @@ const page = ref(1)
 const size = ref(20)
 const loading = ref(false)
 const remoteDialogVisible = ref(false)
+const localImportDialogVisible = ref(false)
 
 async function loadList() {
     loading.value = true
@@ -50,8 +52,18 @@ function openRemoteDialog() {
     remoteDialogVisible.value = true
 }
 
+function openLocalImportDialog() {
+    localImportDialogVisible.value = true
+}
+
 async function handleRemoteInstalled() {
     // 远程安装成功后刷新本地列表
+    await loadList()
+}
+
+async function handleLocalImported() {
+    // 本地导入成功后刷新列表并回到第一页
+    page.value = 1
     await loadList()
 }
 
@@ -132,9 +144,14 @@ onMounted(() => {
         <Download :size="14" />
         远程技能
       </button>
+      <button class="ops-btn-ghost header-btn" @click="openLocalImportDialog">
+        <Upload :size="14" />
+        本地导入
+      </button>
     </div>
 
     <RemoteSkillDialog v-model="remoteDialogVisible" @installed="handleRemoteInstalled" />
+    <LocalSkillImportDialog v-model="localImportDialogVisible" @imported="handleLocalImported" />
 
     <!-- 技能详情弹窗 -->
     <el-dialog
@@ -189,7 +206,7 @@ onMounted(() => {
     </div>
     <el-empty
       v-if="!skills.length && !loading"
-      :description="keyword ? '无匹配的技能' : '暂无技能，可点击「远程技能」安装'"
+      :description="keyword ? '无匹配的技能' : '暂无技能，可点击「远程技能」安装或「本地导入」上传'"
     />
     <div v-if="skills.length" class="table-foot">
       <span>显示 {{ skills.length }} / {{ total }} 项</span>

@@ -132,7 +132,14 @@ impl ChatAgent {
 
             match event {
                 // 用户消息 -> raw_memory (role="user")
+                // （RunStarted：新一轮提问；UserMessage：运行中追加发送插入上下文的消息）
                 InternalEvent::RunStarted {
+                    conversation_id,
+                    input,
+                    timestamp,
+                    ..
+                }
+                | InternalEvent::UserMessage {
                     conversation_id,
                     input,
                     timestamp,

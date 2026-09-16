@@ -33,6 +33,29 @@ pub struct AiResultFunctionCall {
     pub cached_input_token: Option<i64>,
 }
 
+// ─── 运行中追加发送的用户消息 ─────────────────────────────────
+
+/// 运行中追加发送的用户消息（排队等待 ReAct 循环在下一轮请求前插入上下文）
+///
+/// 对应场景：用户无需等待本次运行结束即可继续发送消息，
+/// 新消息先入队，由 ReAct 循环在每次向模型发起请求前排空并插入当前会话上下文。
+#[derive(Debug, Clone, Default)]
+pub struct PendingUserMessage {
+    /// 消息文本
+    pub content: String,
+    /// 上传文件列表
+    pub files: Vec<AgentUploadFile>,
+}
+
+/// 运行中用户消息队列（生产侧：对话命令入口；消费侧：ReAct 循环/运行尾部排空）
+pub type PendingUserMessageQueue =
+    std::sync::Arc<tokio::sync::Mutex<std::collections::VecDeque<PendingUserMessage>>>;
+
+/// 创建空的运行中用户消息队列
+pub fn new_pending_user_message_queue() -> PendingUserMessageQueue {
+    std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::VecDeque::new()))
+}
+
 // ─── 工具执行请求/响应 ───────────────────────────────────────
 
 /// 通用工具执行请求

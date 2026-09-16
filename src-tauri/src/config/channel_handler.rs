@@ -74,6 +74,7 @@ impl ChannelHandler for AgentChannelHandler {
             None,
             None,
             Some(sink),
+            None,
         )
         .await
         {

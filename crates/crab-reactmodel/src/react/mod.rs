@@ -207,6 +207,8 @@ pub struct ReactFunctionCallText {
     last_dynamic_section: Mutex<(usize, Option<String>)>,
     /// 停止取消令牌（request_stop 触发，取消在途流式请求与工具任务；每次运行重置）
     stop_token: std::sync::RwLock<CancellationToken>,
+    /// 运行中追加发送的用户消息队列（每次向模型发起请求前排空并插入当前会话上下文）
+    pending_user_messages: crate::entity::PendingUserMessageQueue,
 }
 
 /// 内部常量
@@ -243,6 +245,7 @@ impl ReactFunctionCallText {
         delegate_completion_handler: Option<DelegateCompletionHandler>,
         default_visible_tool_names: Vec<String>,
         dynamic_system_prompt_provider: Option<DynamicSystemPromptProvider>,
+        pending_user_messages: Option<crate::entity::PendingUserMessageQueue>,
     ) -> ReactResult<Self> {
         if max_time == 0 {
             return Err(ReactModelError::InvalidArgument("max_time 必须大于 0".to_string()));
@@ -341,6 +344,8 @@ impl ReactFunctionCallText {
             dynamic_system_prompt_provider,
             last_dynamic_section: Mutex::new((0, None)),
             stop_token: std::sync::RwLock::new(CancellationToken::new()),
+            pending_user_messages: pending_user_messages
+                .unwrap_or_else(crate::entity::new_pending_user_message_queue),
         })
     }
 

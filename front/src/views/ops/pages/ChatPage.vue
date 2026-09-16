@@ -28,6 +28,7 @@ import {
     MoreHorizontal,
     ArrowDown,
     Lock,
+    Quote,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -670,6 +671,27 @@ async function onPaste(e: ClipboardEvent) {
     await addFiles(Array.from(files))
 }
 
+// ---- 引用回答（点击 AI 回答气泡的"引用"按钮，内容以卡片形式挂到输入区，随下一条消息一起发送） ----
+/** 引用内容最大长度（字），超出截断 */
+const QUOTE_MAX_LEN = 200
+/** 待发送的引用回答（截断后的文本）；发送时拼接为「你之前回答 ```引用``` 用户输入」 */
+const pendingQuote = ref<string | null>(null)
+
+function handleQuote(content: string) {
+    const text = content.trim()
+    if (!text) return
+    pendingQuote.value = text.length > QUOTE_MAX_LEN ? `${text.slice(0, QUOTE_MAX_LEN)}…` : text
+    senderInstance?.focus()
+}
+
+// 切换会话时清空引用，避免把其他会话的回答带进新会话
+watch(
+    () => chat.current?.id,
+    () => {
+        pendingQuote.value = null
+    }
+)
+
 // 告警联动排查自动创建的会话（quest_type 持久化标记，见 ops_alert_report.rs QUEST_TYPE_ALERT_ANALYSIS）：
 // 无人值守语义，禁止用户继续提问——否则 operator 切换导致系统提示词与高危处置行为和自动排查轮不一致
 const QUEST_TYPE_ALERT_ANALYSIS = '告警分析处理'
@@ -678,7 +700,7 @@ const isAutoAnalysisSession = computed(() => chat.current?.questType === QUEST_T
 const canSend = computed(
     () =>
         !isAutoAnalysisSession.value &&
-        (!!senderText.value.trim() || pendingFiles.value.length > 0)
+        (!!senderText.value.trim() || pendingFiles.value.length > 0 || !!pendingQuote.value)
 )
 
 const isResponding = computed(() => !!chat.current?.isResponding)
@@ -827,11 +849,15 @@ const targetLabel = computed(() => {
 async function send(text?: string) {
     // 自动排查会话仅供查看，快捷模板等直接传文本的入口一并拦截
     if (isAutoAnalysisSession.value) return
-    const content = (text ?? senderInstance?.getText() ?? '').trim()
+    const input = (text ?? senderInstance?.getText() ?? '').trim()
+    // 引用回答：拼接为「你之前回答 ```引用内容``` 用户输入」，引用本身也算可发送内容
+    const quote = pendingQuote.value
+    const content = quote
+        ? `你之前回答\n\n\`\`\`\n${quote}\n\`\`\`${input ? `\n\n${input}` : ''}`
+        : input
     const files = pendingFiles.value.slice()
     if ((!content && files.length === 0) || sending.value) return
-    // 正在回答中不允许发送（Enter 键直达 send()，需与按钮的停止态保持一致）
-    if (isResponding.value) return
+    // 回答中也允许发送：新消息由后端入队，ReAct 循环在下一轮请求前插入上下文继续对话
     // 同批用户输入（工具权限 / askUser 提问）未全部提交前不允许继续问答（防止打断待确认批次）
     if (hasPendingInput.value) return
     // 显式选择非多模态模型时不允许携带图片（后端口径相同，这里提前拦截给出明确提示）
@@ -849,6 +875,7 @@ async function send(text?: string) {
         senderText.value = ''
     }
     pendingFiles.value = []
+    pendingQuote.value = null
     sending.value = true
     try {
         // 构建上传文件列表 + 附件展示信息
@@ -909,13 +936,15 @@ async function handleAnswerAskUser(messageId: string, toolCallId: string, answer
     }
 }
 
-/** 删除某条用户问题（含其回答）及其后续所有对话：先确认，再调 store 执行并重新回放剩余历史 */
-async function handleDeleteMessage(messageId: string) {
+/** 撤回某条用户问题（含其回答及其后续所有对话）：二次确认后删除，并把问题内容回填到输入框供重新编辑 */
+async function handleRecallMessage(messageId: string) {
+    // 确认前先取出问题内容，删除成功后回填
+    const question = chat.current?.messages.find((m) => m.id === messageId)?.content ?? ''
     try {
         await ElMessageBox.confirm(
-            '确定删除该问题及其回答吗？该问题之后的所有对话也会一并删除，且不可恢复。',
-            '删除确认',
-            { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+            '确定撤回该问题吗？该问题及其回答、之后的所有对话将被删除且不可恢复，问题内容将回填到输入框。',
+            '撤回确认',
+            { confirmButtonText: '撤回', cancelButtonText: '取消', type: 'warning' }
         )
     } catch {
         // 用户取消
@@ -923,9 +952,15 @@ async function handleDeleteMessage(messageId: string) {
     }
     try {
         await chat.removeMessagesFrom(messageId)
-        ElMessage.success('已删除')
+        // 问题内容回填输入框：先聚焦（光标落末尾），已有草稿时换行追加，避免覆盖正在编辑的内容
+        if (question && senderInstance) {
+            senderInstance.focus()
+            const draft = senderInstance.getText().trim()
+            await senderInstance.setText(draft ? `\n${question}` : question)
+        }
+        ElMessage.success('已撤回，问题内容已回填输入框')
     } catch (e) {
-        ElMessage.error(e instanceof Error ? e.message : '删除失败，请重试')
+        ElMessage.error(e instanceof Error ? e.message : '撤回失败，请重试')
     }
 }
 
@@ -1155,7 +1190,8 @@ onBeforeUnmount(() => {
             @cancel="(id: string, reason?: string) => chat.cancel(id, reason)"
             @answer-ask-user="handleAnswerAskUser"
             @confirm-tool="handleConfirmTool"
-            @delete="handleDeleteMessage"
+            @delete="handleRecallMessage"
+            @quote="handleQuote"
             @toggle-process="toggleTurn(turn.id)"
           />
         </template>
@@ -1217,6 +1253,22 @@ onBeforeUnmount(() => {
           <ShieldCheck :size="12" />
           <span>{{ pendingInputHint }}</span>
         </div>
+        <!-- 待发送引用卡片（引用 AI 回答，随下一条消息一起发送） -->
+        <div v-if="pendingQuote" class="quote-card">
+          <Quote :size="13" class="quote-card-icon" />
+          <div class="quote-card-body">
+            <div class="ops-mono-tag ops-text-faint quote-card-title">引用回答</div>
+            <div class="quote-card-text" :title="pendingQuote">{{ pendingQuote }}</div>
+          </div>
+          <button
+            class="quote-card-remove"
+            type="button"
+            title="移除引用"
+            @click="pendingQuote = null"
+          >
+            <X :size="12" />
+          </button>
+        </div>
         <!-- 待发送文件预览 -->
         <div v-if="pendingFiles.length" class="pending-files">
           <div
@@ -1262,7 +1314,7 @@ onBeforeUnmount(() => {
             >
               <Paperclip :size="14" />
             </button>
-            <span v-if="!isResponding && !hasPendingInput && canSend" class="ops-mono send-hint">
+            <span v-if="!hasPendingInput && canSend" class="ops-mono send-hint">
               <CornerDownLeft :size="11" /> 发送
             </span>
             <el-select
@@ -1306,7 +1358,7 @@ onBeforeUnmount(() => {
               {{ stopping ? '正在停止…' : '停止' }}
             </button>
             <button
-              v-else-if="hasPendingInput"
+              v-if="hasPendingInput"
               class="send-btn"
               disabled
               title="请先完成所有待确认项"
@@ -1314,6 +1366,7 @@ onBeforeUnmount(() => {
               <Loader2 :size="13" class="ops-animate-spin" />
               待确认
             </button>
+            <!-- 回答中同样可发送：新消息由后端入队，在 ReAct 下一轮迭代插入上下文 -->
             <button
               v-else
               class="ops-btn-primary send-btn"
@@ -1849,6 +1902,66 @@ onBeforeUnmount(() => {
   padding: 6px 10px;
   font-size: 12px;
   color: var(--app-warning);
+}
+
+/* 待发送引用卡片（引用 AI 回答） */
+.quote-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+  border: 1px solid rgba(var(--app-accent-rgb), 0.25);
+  border-left: 3px solid rgba(var(--app-accent-rgb), 0.55);
+  border-radius: var(--app-radius-xs);
+  background: rgba(var(--app-accent-rgb), 0.05);
+  padding: 6px 10px;
+}
+
+.quote-card-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--app-accent);
+}
+
+.quote-card-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.quote-card-title {
+  font-size: 12px;
+}
+
+.quote-card-text {
+  margin-top: 2px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.quote-card-remove {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-danger);
+  }
 }
 
 /* 待发送文件预览 */

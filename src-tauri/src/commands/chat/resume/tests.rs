@@ -25,6 +25,7 @@ fn assistant_tools_record(seq: i32, tool_calls: Vec<(&str, &str, &str)>) -> Shor
         output_token: None,
         cached_input_token: None,
         finish_reason: None,
+        model: None,
     });
     ShortTermMemoryPo {
         id: format!("a{}", seq),

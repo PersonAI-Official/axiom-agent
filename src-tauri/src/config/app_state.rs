@@ -53,6 +53,10 @@ pub struct AgentRunData {
     pub quest_info_mapper: Arc<dyn QuestInfoMapper>,
     pub skin_manager: Arc<crab_skin::SkinManager>,
     pub chat_stop_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+    /// 运行中追加发送的用户消息队列（questId -> 队列；仅在运行存续期间占位，
+    /// ReAct 循环每轮请求前排空注入上下文，尾部存量由运行方排空续跑）
+    pub chat_pending_messages:
+        Arc<Mutex<HashMap<String, crab_reactmodel::PendingUserMessageQueue>>>,
     pub chat_agent_registry: Arc<ChatAgentRegistry>,
     /// 运维模式 5 个 Handler 集合体（ToolBuildContext 注入）
     pub ops_handlers: Arc<super::handler_context::ops_handlers::OpsHandlers>,
@@ -142,6 +146,10 @@ pub struct AppState {
 
     /// 正在运行的对话停止标志 (agentId -> stop_flag)
     pub chat_stop_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+
+    /// 运行中追加发送的用户消息队列 (questId -> 队列)
+    pub chat_pending_messages:
+        Arc<Mutex<HashMap<String, crab_reactmodel::PendingUserMessageQueue>>>,
 
     /// 系统配置缓存 (config_key -> config_value)
     pub system_config_cache: Arc<Mutex<HashMap<String, String>>>,
@@ -353,6 +361,7 @@ impl AppState {
         let event_record_mapper: Arc<dyn EventRecordMapper> =
             Arc::new(EventRecordMapperImpl::new(db.clone()));
         let chat_stop_flags = Arc::new(Mutex::new(HashMap::new()));
+        let chat_pending_messages = Arc::new(Mutex::new(HashMap::new()));
         let chat_agent_registry = Arc::new(ChatAgentRegistry::new());
         let ops_alert_analyzer = Arc::new(OpsAlertAnalyzer::new(
             ops_alert_mapper.clone(),
@@ -591,6 +600,7 @@ impl AppState {
             data_dir: data_dir.clone(),
             resource_dir: resource_dir.clone(),
             chat_stop_flags,
+            chat_pending_messages,
             system_config_cache: Arc::new(Mutex::new(HashMap::new())),
             shell_session_pool: Arc::new(
                 ShellSessionPool::new().with_resource_dir(resource_dir.clone()),
@@ -674,6 +684,7 @@ impl AppState {
             quest_info_mapper: self.quest_info_mapper.clone(),
             skin_manager: self.skin_manager.clone(),
             chat_stop_flags: self.chat_stop_flags.clone(),
+            chat_pending_messages: self.chat_pending_messages.clone(),
             chat_agent_registry: self.chat_agent_registry.clone(),
             ops_handlers: self.ops_handlers.clone(),
             ops_chat_session_mapper: self.ops_chat_session_mapper.clone(),

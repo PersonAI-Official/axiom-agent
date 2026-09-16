@@ -102,6 +102,7 @@ async fn resume_main_agent(
         Some(context_manager),
         Some(conversation_id),
         None,
+        None,
     )
     .await?;
 
@@ -159,7 +160,7 @@ async fn resume_sub_agent(
         model_type: None,
     };
     let (_agent, runtime, _cid) =
-        stream_chat::build_chat_agent_only(app.clone(), run_data, &chat_req, None, Some(conversation_id), None)
+        stream_chat::build_chat_agent_only(app.clone(), run_data, &chat_req, None, Some(conversation_id), None, None)
             .await?;
     let manager = runtime
         .sub_agent_manager()

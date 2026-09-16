@@ -21,7 +21,8 @@ pub mod tools;
 pub use adaptor::ChatModelEventAdapter;
 pub use entity::{
     AiResultFunctionCall, CommonToolRunRequest, CommonToolRunResponse,
-    QuestionStartExecutionRequest, ToolRunResultExecutionRequest,
+    PendingUserMessage, PendingUserMessageQueue, QuestionStartExecutionRequest,
+    ToolRunResultExecutionRequest, new_pending_user_message_queue,
 };
 pub use event::{EventDispatcher, EventListener, InternalEventDispatcher, InternalEventListener};
 pub use protocol::{InternalEvent, ToolLogStreamType};

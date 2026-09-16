@@ -203,11 +203,15 @@ impl ReactFunctionCallText {
                             text_answer.reasoning_content.as_deref(),
                         );
 
-                        let ai_response = preprocess_ai_response(&text_answer.content);
+                        // 最终回答收尾前排空运行中追加的用户消息：
+                        // 有新消息则不结束本次运行，落入下方公共路径请求下一轮回答
+                        if !self.drain_pending_user_messages().await {
+                            let ai_response = preprocess_ai_response(&text_answer.content);
 
-                        // 处理最终回答
-                        self.handle_structured_decision_response(text_answer, ai_result, &ai_response).await;
-                        return Ok(());
+                            // 处理最终回答
+                            self.handle_structured_decision_response(text_answer, ai_result, &ai_response).await;
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -299,12 +303,49 @@ impl ReactFunctionCallText {
         // 每轮迭代请求前刷新动态系统提示词段（如循环内新获取的技能详情）
         self.refresh_dynamic_system_prompt().await;
 
+        // 运行中追加发送的用户消息：在请求模型前排空并插入当前会话上下文
+        self.drain_pending_user_messages().await;
+
         if let Some(prompt) = next_prompt {
             let cm = self.ai_model.context_manager().await;
             cm.write().await.add_user_message_to_current(&prompt);
         }
 
         self.send_to_ai_stream_cancellable().await
+    }
+
+    /// 排空运行中追加发送的用户消息，逐条插入当前会话上下文并派发 UserMessage 事件
+    /// （供记忆持久化与前端历史回放识别）；返回是否有消息被注入
+    pub(super) async fn drain_pending_user_messages(&self) -> bool {
+        let pending: Vec<crate::entity::PendingUserMessage> = {
+            let mut queue = self.pending_user_messages.lock().await;
+            queue.drain(..).collect()
+        };
+        if pending.is_empty() {
+            return false;
+        }
+        info!(
+            "运行中收到 {} 条新用户消息，插入上下文继续对话, conversationId={}",
+            pending.len(),
+            self.conversation_id
+        );
+        for msg in pending {
+            {
+                let cm = self.ai_model.context_manager().await;
+                let mut guard = cm.write().await;
+                if msg.files.is_empty() {
+                    guard.add_user_message_to_current(&msg.content);
+                } else {
+                    guard.add_user_message_with_files_to_current(&msg.content, &msg.files);
+                }
+            }
+            self.event_dispatcher.dispatch(&InternalEvent::user_message(
+                &self.conversation_id,
+                &new_uuid(),
+                QuestionStartExecutionRequest::new(msg.content, msg.files),
+            ));
+        }
+        true
     }
 
     /// 发送到 AI（流式），可被停止请求取消：停止令牌触发时立即放弃在途请求

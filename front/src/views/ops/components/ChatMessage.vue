@@ -15,7 +15,8 @@ import {
     Brain,
     FileText,
     HelpCircle,
-    Trash2,
+    Undo2,
+    Quote,
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
@@ -64,8 +65,10 @@ const emit = defineEmits<{
   cancel: [messageId: string, reason?: string]
   answerAskUser: [messageId: string, toolCallId: string, answer: string]
   confirmTool: [messageId: string, toolCallId: string, confirmed: boolean, cancelReason?: string]
-  /** 删除该用户问题（含回答）及其后续所有对话（由父级确认后执行） */
+  /** 撤回该用户问题（删除该问题及其后续所有对话，由父级确认后执行并回填输入框） */
   delete: [messageId: string]
+  /** 引用该回答（内容回填为输入区引用卡片，随下一条消息一起发送） */
+  quote: [content: string]
   /** 切换回合级"执行过程"折叠（由父级管理共享状态） */
   toggleProcess: []
 }>()
@@ -1019,11 +1022,11 @@ async function onRejectTool(tool: ToolCallInfo) {
           v-if="isUser && message.conversationId"
           class="copy-btn bubble-copy-btn bubble-delete-btn"
           type="button"
-          title="删除该问题及之后所有对话"
-          aria-label="删除该问题及之后所有对话"
+          title="撤回该问题及之后所有对话"
+          aria-label="撤回该问题及之后所有对话"
           @click="emit('delete', message.id)"
         >
-          <Trash2 :size="11" />
+          <Undo2 :size="14" />
         </button>
         <button
           v-if="message.content"
@@ -1033,7 +1036,18 @@ async function onRejectTool(tool: ToolCallInfo) {
           :aria-label="copiedContent ? '已复制' : '复制原文'"
           @click="copyContent"
         >
-          <component :is="copiedContent ? Check : Copy" :size="11" />
+          <component :is="copiedContent ? Check : Copy" :size="14" />
+        </button>
+        <!-- 引用按钮：仅 AI 最终回答，点击后内容回填为输入区引用卡片 -->
+        <button
+          v-if="!isUser && message.content"
+          class="copy-btn bubble-copy-btn bubble-quote-btn"
+          type="button"
+          title="引用该回答"
+          aria-label="引用该回答"
+          @click="emit('quote', message.content)"
+        >
+          <Quote :size="14" />
         </button>
       </div>
 
@@ -1153,13 +1167,18 @@ async function onRejectTool(tool: ToolCallInfo) {
 
   // 用户消息删除按钮：复制按钮左侧
   &--user .bubble-delete-btn {
-    right: 40px;
+    right: 42px;
   }
 
   // AI 回复：左下角
   &--agent .bubble-copy-btn {
     right: auto;
     left: 8px;
+  }
+
+  // AI 回复引用按钮：复制按钮右侧
+  &--agent .bubble-quote-btn {
+    left: 42px;
   }
 }
 
@@ -1169,8 +1188,8 @@ async function onRejectTool(tool: ToolCallInfo) {
   z-index: 2;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 1px solid var(--app-line-dark);
   border-radius: var(--app-radius-xs);

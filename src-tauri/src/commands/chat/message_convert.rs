@@ -232,7 +232,7 @@ mod tests {
             output_token: Some(5),
             cached_input_token: None,
             finish_reason: None,
-
+            model: None,
         });
         let content = serde_json::to_string(&answer).unwrap();
         let records = vec![make_record("assistant", &content)];
@@ -264,7 +264,7 @@ mod tests {
             output_token: Some(5),
             cached_input_token: None,
             finish_reason: None,
-
+            model: None,
         });
         let content = serde_json::to_string(&answer).unwrap();
         let records = vec![make_record("assistant", &content)];
@@ -329,7 +329,7 @@ mod tests {
             output_token: None,
             cached_input_token: None,
             finish_reason: None,
-
+            model: None,
         });
         let assistant_tools = AiAnswer::Tools(AiToolsAnswer {
             content: "需要询问".into(),
@@ -346,7 +346,7 @@ mod tests {
             output_token: None,
             cached_input_token: None,
             finish_reason: None,
-
+            model: None,
         });
         let records = vec![
             make_record("user", "用户问题"),

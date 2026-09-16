@@ -53,6 +53,8 @@ pub struct PersonAgentEngineBuilder {
     bound_servers_prompt: Option<String>,
     /// 运维会话绑定的目标数据源提示词（None 时跳过注入）
     bound_datasources_prompt: Option<String>,
+    /// 运行中追加发送的用户消息队列（None 时 ChatAgent 自建空队列）
+    pending_user_messages: Option<crab_reactmodel::PendingUserMessageQueue>,
 }
 
 impl PersonAgentEngineBuilder {
@@ -80,6 +82,7 @@ impl PersonAgentEngineBuilder {
             default_visible_tool_names: Vec::new(),
             bound_servers_prompt: None,
             bound_datasources_prompt: None,
+            pending_user_messages: None,
         }
     }
 
@@ -237,6 +240,16 @@ impl PersonAgentEngineBuilder {
         self
     }
 
+    /// 设置运行中追加发送的用户消息队列（对话入口生产，与 ReAct 循环共享；
+    /// 不设置时 ChatAgent 自建空队列，追加发送特性不生效）
+    pub fn pending_user_messages(
+        mut self,
+        queue: crab_reactmodel::PendingUserMessageQueue,
+    ) -> Self {
+        self.pending_user_messages = Some(queue);
+        self
+    }
+
     /// 构建智能体
     ///
     /// 对应 Java: `PersonAgentEngineBuilder.build()`
@@ -304,6 +317,10 @@ impl PersonAgentEngineBuilder {
             default_visible_tool_names: self.default_visible_tool_names,
             bound_servers_prompt: self.bound_servers_prompt,
             bound_datasources_prompt: self.bound_datasources_prompt,
+            pending_user_messages: self
+                .pending_user_messages
+                .unwrap_or_else(crab_reactmodel::new_pending_user_message_queue),
+            last_run_stopped: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }

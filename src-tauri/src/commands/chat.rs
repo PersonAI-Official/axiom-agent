@@ -561,6 +561,7 @@ pub async fn answer_ask_user(
             Some(context_manager),
             Some(&conversation_id),
             None,
+            None,
         )
         .await;
 
@@ -839,6 +840,7 @@ async fn confirm_tool_execution_stateless(
             &chat_req,
             None,
             Some(&req.conversation_id),
+            None,
             None,
         )
         .await

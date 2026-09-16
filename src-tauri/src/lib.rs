@@ -236,6 +236,21 @@ fn select_directory(app_handle: tauri::AppHandle) -> Result<Option<String>, Stri
     }
 }
 
+/// 选择技能导入压缩包（仅 .zip）
+#[tauri::command]
+fn select_skill_import_file(app_handle: tauri::AppHandle) -> Result<Option<String>, String> {
+    let result = app_handle
+        .dialog()
+        .file()
+        .set_title("选择技能压缩包")
+        .add_filter("技能压缩包", &["zip"])
+        .blocking_pick_file();
+    match result {
+        Some(path) => Ok(Some(path.to_string())),
+        None => Ok(None),
+    }
+}
+
 /// 前端写入应用日志
 #[tauri::command]
 fn write_app_log(message: &str) {
@@ -1287,6 +1302,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             // 基础命令
             select_directory,
+            select_skill_import_file,
             write_app_log,
             read_desktop_log,
             // 对话 (ChatController)
@@ -1342,6 +1358,7 @@ pub fn run() {
             commands::skill::delete_skill,
             commands::skill::search_remote_skills,
             commands::skill::install_remote_skill,
+            commands::skill::import_local_skill,
             // MCP Server 管理
             commands::mcp::list_mcp_servers,
             commands::mcp::add_mcp_server,
