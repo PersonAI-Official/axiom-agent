@@ -1,11 +1,11 @@
 ---
 name: skin-designer
-description: 设计并生成 Axiom-Agent 应用皮肤。当用户想创建、定制、修改或生成应用界面皮肤/主题（如"赛博朋克风格深色主题"、"护眼绿色主题"、"把当前皮肤调亮一点"）时使用本技能，通过专用皮肤工具 createSkin/updateSkin/applySkin/listSkins/getSkin 完成创建、修改与激活，立即热更新生效。
+description: 设计并生成 axiom运维智能体 应用皮肤。当用户想创建、定制、修改或生成应用界面皮肤/主题（如"赛博朋克风格深色主题"、"护眼绿色主题"、"把当前皮肤调亮一点"）时使用本技能，通过专用皮肤工具 createSkin/updateSkin/applySkin/listSkins/getSkin 完成创建、修改与激活，立即热更新生效。
 ---
 
 # 皮肤设计器
 
-此技能指导生成 Axiom-Agent 皮肤：构造一份合法的 `skin.json`，调用 `createSkin` 创建皮肤、`updateSkin` 修改皮肤、`applySkin` 激活皮肤，前端立即热更新生效，无需重启应用，也无需直接操作皮肤目录文件。
+此技能指导生成 axiom运维智能体 皮肤：构造一份合法的 `skin.json`，调用 `createSkin` 创建皮肤、`updateSkin` 修改皮肤、`applySkin` 激活皮肤，前端立即热更新生效，无需重启应用，也无需直接操作皮肤目录文件。
 
 ## 专用工具
 

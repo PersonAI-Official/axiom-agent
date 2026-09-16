@@ -2,7 +2,7 @@
 name = "crab-skin"
 version = "0.1.0"
 edition = "2021"
-description = "Axiom-Agent 皮肤管理，纯文件系统驱动（安装/卸载/激活/导出/资源读取）"
+description = "axiom运维智能体 皮肤管理，纯文件系统驱动（安装/卸载/激活/导出/资源读取）"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -754,7 +754,7 @@ impl McpRuntime {
 
         let scopes: [&str; 0] = [];
         let session =
-            AuthorizationSession::new(manager, &scopes, &redirect_uri, Some("Axiom-Agent"), None)
+            AuthorizationSession::new(manager, &scopes, &redirect_uri, Some("axiom运维智能体"), None)
                 .await
                 .map_err(|e| McpError::Connect(format!("OAuth 授权会话创建失败: {e}")))?;
 
@@ -855,7 +855,7 @@ async fn wait_oauth_callback(
         None => ("200 OK", "授权成功，请关闭此页面"),
     };
     let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Axiom-Agent</title></head><body><p>{message}</p></body></html>"
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>axiom运维智能体</title></head><body><p>{message}</p></body></html>"
     );
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",

@@ -1,7 +1,7 @@
 @echo off
 setlocal
 rem ==================================================
-rem  Axiom-Agent packaging script (NSIS installer exe)
+rem  Axiom Agent packaging script (NSIS installer exe)
 rem  NOTE: keep this file ASCII-only. Non-ASCII chars
 rem  will be misparsed by cmd under GBK code page.
 rem  Enables sccache ONLY for packaging, so the dev

@@ -21,7 +21,7 @@ pub const FEISHU_CARD_TEMPLATE: &str = r#"{
             "text_size": "normal"
         }],
         "header": {
-            "title": { "content": "Axiom-Agent", "tag": "plain_text" }
+            "title": { "content": "axiom运维智能体", "tag": "plain_text" }
         },
         "streaming_mode": true,
         "config": { "update_multi": true }

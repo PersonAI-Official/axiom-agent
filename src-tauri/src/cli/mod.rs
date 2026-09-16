@@ -15,7 +15,7 @@ pub use crud::run_quest_action;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "axiom-agent-desktop", about = "Axiom-Agent 命令行客户端")]
+#[command(name = "axiom-agent-desktop", about = "axiom运维智能体 命令行客户端")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,

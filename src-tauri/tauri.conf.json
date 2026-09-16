@@ -11,7 +11,7 @@
   "app": {
     "windows": [
       {
-        "title": "Axiom-Agent",
+        "title": "axiom运维智能体",
         "width": 1280,
         "height": 800,
         "minWidth": 800,

@@ -157,7 +157,7 @@ impl ChannelInterface for WeComChannel {
             .config
             .welcome_text
             .clone()
-            .unwrap_or_else(|| "你好，我是 Axiom-Agent。".to_string());
+            .unwrap_or_else(|| "你好，我是 axiom运维智能体。".to_string());
 
         let listener = handler::build_listener(
             sdk_client.clone(),

@@ -1,4 +1,4 @@
-//! Axiom-Agent 桌面应用主库
+//! axiom运维智能体 桌面应用主库
 //!
 //! 对应 Java `PersonAiSpringBootApplication`，替代 Spring Boot HTTP 服务，
 //! 改造为 Tauri 桌面应用：前端 webview + Rust IPC，不启动任何 HTTP 服务。
@@ -702,7 +702,7 @@ pub fn run() {
         let backtrace = std::backtrace::Backtrace::force_capture();
         tracing::error!("PANIC: {}\n{}", info, backtrace);
     }));
-    app_log("Axiom-Agent 桌面应用启动中 (Rust 原生后端)...");
+    app_log("axiom运维智能体 桌面应用启动中 (Rust 原生后端)...");
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -773,7 +773,7 @@ pub fn run() {
                         .handle()
                         .dialog()
                         .message(msg)
-                        .title("Axiom-Agent 启动失败")
+                        .title("axiom运维智能体 启动失败")
                         .kind(tauri_plugin_dialog::MessageDialogKind::Error)
                         .blocking_show();
                     std::process::exit(1);
@@ -1249,7 +1249,7 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("Axiom-Agent")
+                .tooltip("axiom运维智能体")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => {
                         if let Some(window) = app.get_webview_window("main") {
@@ -1271,7 +1271,7 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            app_log("Axiom-Agent 桌面应用启动完成");
+            app_log("axiom运维智能体 桌面应用启动完成");
 
             Ok(())
         })

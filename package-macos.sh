@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==================================================
-#  Axiom-Agent macOS 打包脚本
+#  axiom运维智能体 macOS 打包脚本
 #  在 macOS 上产出 Apple Silicon（M 系列）与 Intel
 #  双架构的 .app / .dmg 安装包。
 #

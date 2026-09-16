@@ -683,7 +683,7 @@ fn sub_agent_mode_identity_and_dedicated_prompt_replace_main_sections() {
     assert!(prompt.contains("角色：测试员"), "人设段应为子智能体角色");
     assert!(prompt.contains("描述：负责测试工作"), "人设段应为子智能体描述");
     assert!(prompt.contains("你是严谨的测试专家，只关注测试。"), "专属提示词应替代灵魂段");
-    assert!(prompt.contains("Axiom Agent"), "固定身份句不变");
+    assert!(prompt.contains("axiom运维智能体"), "固定身份句不变");
 }
 
 #[test]

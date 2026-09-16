@@ -256,7 +256,7 @@ async fn create_streaming_card(channel: &FeishuChannel, chat_id: &str) -> Result
                 "text_size": "normal"
             }],
             "header": {
-                "title": { "content": "Axiom-Agent", "tag": "plain_text" }
+                "title": { "content": "axiom运维智能体", "tag": "plain_text" }
             },
             "streaming_mode": true,
             "config": { "update_multi": true }

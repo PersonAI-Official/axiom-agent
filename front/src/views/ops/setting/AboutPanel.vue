@@ -73,8 +73,8 @@ async function applyUpdate() {
 <template>
     <div class="about-section">
         <div class="about-header">
-            <img src="/logo.ico" alt="Axiom-agent Logo" class="about-logo" />
-            <h2 class="about-title">Axiom-agent</h2>
+            <img src="/logo.ico" alt="axiom运维智能体 Logo" class="about-logo" />
+            <h2 class="about-title">axiom运维智能体</h2>
             <p class="about-subtitle">Linux 服务器运维智能体 (v{{ appVersion || '-' }})</p>
         </div>
 
@@ -190,7 +190,7 @@ async function applyUpdate() {
             </section>
 
             <div class="about-footer-info">
-                <p>© 2026 Axiom-agent Open Source Team. Distributed under AGPL v3 License.</p>
+                <p>© 2026 Axiom Agent Open Source Team. Distributed under AGPL v3 License.</p>
             </div>
             <div class="about-actions">
                 <el-button type="danger" plain @click="emit('logout')">

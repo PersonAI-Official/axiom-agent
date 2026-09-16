@@ -1,7 +1,7 @@
-# Axiom-agent
+# Axiom Agent
 
 #### Description
-linux服务维护智能体
+Axiom Agent (axiom运维智能体) — Linux server ops agent (desktop).
 
 #### Software Architecture
 Software architecture description

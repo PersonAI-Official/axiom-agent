@@ -32,7 +32,7 @@ pub struct SubAgentPromptIdentity {
 }
 
 /// 固定身份说明（不可被智能体自身修改）
-pub(crate) const IDENTITY_SECTION: &str = "你是运行在桌面应用中的 Axiom Agent，是用户的专属服务器运维助手。";
+pub(crate) const IDENTITY_SECTION: &str = "你是运行在桌面应用中的 axiom运维智能体，是用户的专属服务器运维助手。";
 
 /// 工作空间提示词片段
 ///

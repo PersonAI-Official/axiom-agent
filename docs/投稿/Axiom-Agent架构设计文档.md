@@ -1,13 +1,13 @@
-# Axiom-Agent 架构设计文档
+# axiom运维智能体 架构设计文档
 
-> Axiom-Agent：自研 Linux 服务器运维智能体（桌面端）。用户以自然语言对话驱动 Linux 服务器运维，智能体自主完成「环境接入 → 全域扫描 → 隐患识别 → 故障定位 → 自动修复 → 生成报告」全流程。
+> axiom运维智能体：自研 Linux 服务器运维智能体（桌面端）。用户以自然语言对话驱动 Linux 服务器运维，智能体自主完成「环境接入 → 全域扫描 → 隐患识别 → 故障定位 → 自动修复 → 生成报告」全流程。
 > 相关分模块详细设计见 `docs/服务器运维智能体设计文档/`（12 篇）。
 
 ---
 
 ## 1. 概述
 
-Axiom-Agent 是单内置「运维助手」智能体架构的 Tauri v2 桌面应用：Rust 原生后端 + Vue3 前端 webview，经 Tauri IPC 通信，不启动任何 HTTP 服务。应用只有一个内置智能体（身份由常量 `OPS_AGENT_ID = "default"` 表达）和一个默认工作空间。
+axiom运维智能体 是单内置「运维助手」智能体架构的 Tauri v2 桌面应用：Rust 原生后端 + Vue3 前端 webview，经 Tauri IPC 通信，不启动任何 HTTP 服务。应用只有一个内置智能体（身份由常量 `OPS_AGENT_ID = "default"` 表达）和一个默认工作空间。
 
 核心能力：
 
@@ -24,7 +24,7 @@ Axiom-Agent 是单内置「运维助手」智能体架构的 Tauri v2 桌面应�
 
 ```
 运维工作 PC（Windows/Linux）
-└── Axiom-Agent 桌面端（Tauri 2 + Rust 后端 + Vue3 前端，单机运行）
+└── axiom运维智能体 桌面端（Tauri 2 + Rust 后端 + Vue3 前端，单机运行）
     └── SSH（22 端口，密码/私钥认证）──> 被纳管 Linux 主机（可多台）
 ```
 

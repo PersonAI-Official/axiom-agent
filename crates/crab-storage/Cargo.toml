@@ -2,7 +2,7 @@
 name = "crab-storage"
 version = "0.1.0"
 edition = "2021"
-description = "Axiom-Agent 数据层，SQLite + sqlite-vec + libsimple"
+description = "axiom运维智能体 数据层，SQLite + sqlite-vec + libsimple"
 
 [dependencies]
 rusqlite = { version = "0.31", features = ["bundled", "load_extension"] }

@@ -2,7 +2,7 @@
 name = "crab-chatagent"
 version = "0.1.0"
 edition = "2021"
-description = "Axiom-Agent 智能体层，对应 Java 模块 crab-ai-engine-chatAgent"
+description = "axiom运维智能体 智能体层，对应 Java 模块 crab-ai-engine-chatAgent"
 
 [dependencies]
 # 内部依赖
