@@ -107,7 +107,9 @@ async fn build_market_client(
         .ok_or_else(|| AppError::Business("客户端授权token不存在".into()))?;
     let client = crab_serverapi::skin::SkinMarketClient::new(&base_url)
         .map_err(|e| AppError::Business(format!("创建皮肤市场客户端失败: {}", e)))?;
-    let context = crab_serverapi::AuthorizedClientContext::new().with_token(&token);
+    let context = crab_serverapi::AuthorizedClientContext::new()
+        .with_token(&token)
+        .with_product_code(crate::updater::PRODUCT_CODE);
     Ok((client, context))
 }
 

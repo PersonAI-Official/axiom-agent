@@ -56,7 +56,9 @@ async fn build_skill_repo_client(
         return Err(AppError::Business("未登录服务端账号，无法访问远程技能仓库".into()));
     }
     let client = SkillRepositoryClient::new(server_url)?;
-    let context = AuthorizedClientContext::new().with_token(&token);
+    let context = AuthorizedClientContext::new()
+        .with_token(&token)
+        .with_product_code(crate::updater::PRODUCT_CODE);
     Ok((client, context))
 }
 

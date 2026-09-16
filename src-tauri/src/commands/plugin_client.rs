@@ -91,7 +91,9 @@ pub async fn plugin_client_check(
         return Ok(Res::ok(PluginClientInfo::unavailable()));
     };
 
-    let context = AuthorizedClientContext::new().with_token(&token);
+    let context = AuthorizedClientContext::new()
+        .with_token(&token)
+        .with_product_code(crate::updater::PRODUCT_CODE);
     let client = match VersionClient::new(&server_url) {
         Ok(client) => client,
         Err(e) => {
@@ -164,7 +166,9 @@ pub async fn plugin_client_download_url(
         .filter(|t| !t.is_empty())
         .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
 
-    let context = AuthorizedClientContext::new().with_token(&token);
+    let context = AuthorizedClientContext::new()
+        .with_token(&token)
+        .with_product_code(crate::updater::PRODUCT_CODE);
     let client = VersionClient::new(&server_url)?;
     let download_url = client
         .download(&context, &version_id, os_type)

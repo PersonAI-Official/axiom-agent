@@ -216,8 +216,9 @@ impl TauriHandlerContextBuilder {
         if !server_url.is_empty() && !token.is_empty() {
             match crab_serverapi::skill::SkillRepositoryClient::new(server_url) {
                 Ok(client) => {
-                    let context =
-                        crab_serverapi::AuthorizedClientContext::new().with_token(&token);
+                    let context = crab_serverapi::AuthorizedClientContext::new()
+                        .with_token(&token)
+                        .with_product_code(crate::updater::PRODUCT_CODE);
                     self.skill_repo = Some(Arc::new(SkillRepoClient { client, context }));
                 }
                 Err(e) => {

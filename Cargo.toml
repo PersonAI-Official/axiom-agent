@@ -43,7 +43,3 @@ panic = "abort"                  # panic 时直接终止，减少二进制体积
 opt-level = 3
 codegen-units = 256
 
-# 临时：SDK 新增 client.online/client.offline 尚未推送到 gitee，先用本地路径。
-# 待 person-ai-index-rust-sdk 推送后删除本段，并执行 cargo update -p crab-serverapi
-[patch."https://gitee.com/pucong/person-ai-index-rust-sdk.git"]
-crab-serverapi = { path = "../person-ai-index-rust-sdk" }

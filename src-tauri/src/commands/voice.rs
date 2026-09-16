@@ -54,7 +54,9 @@ pub async fn transcribe_audio_file(
     }
 
     let client = AudioFileTranscriptionClient::new(server_url)?;
-    let context = AuthorizedClientContext::new().with_token(&token);
+    let context = AuthorizedClientContext::new()
+        .with_token(&token)
+        .with_product_code(crate::updater::PRODUCT_CODE);
     let text = client
         .transcribe(&context, &file_name, audio, language.as_deref())
         .await?;
@@ -128,7 +130,9 @@ fn build_ws_url(server_url: &str, token: &str, client_id: &str) -> Result<String
         .map_err(|e| AppError::Validation(format!("服务端地址无效: {}", e)))?;
     url.query_pairs_mut()
         .append_pair("token", token)
-        .append_pair("client_id", client_id);
+        .append_pair("client_id", client_id)
+        // 浏览器/WS 无法附加自定义请求头，产品编码与 token/client_id 一致走查询参数
+        .append_pair("product_code", crate::updater::PRODUCT_CODE);
     Ok(url.to_string())
 }
 

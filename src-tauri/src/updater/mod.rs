@@ -22,7 +22,7 @@ use crate::error::AppError;
 /// 更新状态变更事件名
 pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
 
-/// 桌面端产品编码（版本查询按产品隔离）
+/// 桌面端产品编码（版本查询按产品隔离；网关/授权请求亦随 `X-Product-Code` 头上报，用于用量来源统计）
 pub const PRODUCT_CODE: &str = "axiom-agent";
 
 /// 更新状态机
@@ -151,7 +151,9 @@ pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
         .filter(|t| !t.is_empty())
         .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
 
-    let context = AuthorizedClientContext::new().with_token(&token);
+    let context = AuthorizedClientContext::new()
+        .with_token(&token)
+        .with_product_code(PRODUCT_CODE);
     let client = VersionClient::new(&server_url)?;
     let latest = match client
         .latest_with_product_code(&context, Some(PRODUCT_CODE))
@@ -244,7 +246,9 @@ async fn do_download(
     version: &str,
     version_id: &str,
 ) -> Result<(), AppError> {
-    let context = AuthorizedClientContext::new().with_token(token);
+    let context = AuthorizedClientContext::new()
+        .with_token(token)
+        .with_product_code(PRODUCT_CODE);
     let client = VersionClient::new(server_url)?;
     let download_url = client
         .download(&context, version_id, current_os_type())

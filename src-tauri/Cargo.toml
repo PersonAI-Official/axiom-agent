@@ -50,8 +50,7 @@ crab-storage = { path = "../crates/crab-storage" }
 crab-chatagent = { path = "../crates/crab-chatagent" }
 crab-chatmodel = { path = "../crates/crab-chatmodel" }
 crab-reactmodel = { path = "../crates/crab-reactmodel" }
-# 注意：quest.messages 游标分页依赖 SDK 新增字段（QuestMessagesMessage.before、QuestMessageItem.seq），
-# 需等 person-ai-index-rust-sdk 推送后 cargo update -p crab-serverapi 拉取新版本
+# quest.messages 游标分页依赖 SDK 字段（QuestMessagesMessage.before、QuestMessageItem.seq），SDK 已推送
 crab-serverapi = { git = "https://gitee.com/pucong/person-ai-index-rust-sdk.git" }
 crab-channels = { path = "../crates/crab-channels" }
 crab-mcp = { path = "../crates/crab-mcp" }

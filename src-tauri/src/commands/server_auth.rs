@@ -255,6 +255,7 @@ pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAu
         .get(&url)
         .bearer_auth(&token)
         .header("X-Client-Id", &client_id)
+        .header("X-Product-Code", crate::updater::PRODUCT_CODE)
         .timeout(std::time::Duration::from_secs(15))
         .send()
         .await

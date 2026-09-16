@@ -45,7 +45,8 @@ impl MultimediaHandler for TauriMultimediaClient {
                 .map_err(|e| format!("创建多媒体客户端失败: {}", e))?;
             let context = crab_serverapi::AuthorizedClientContext::new()
                 .with_token(&token)
-                .with_client_id(&client_id);
+                .with_client_id(&client_id)
+                .with_product_code(crate::updater::PRODUCT_CODE);
             let req = crab_serverapi::multimedia::ImageGenerationRequest {
                 prompt,
                 model_id: None,
@@ -76,7 +77,8 @@ impl MultimediaHandler for TauriMultimediaClient {
                 .map_err(|e| format!("创建多媒体客户端失败: {}", e))?;
             let context = crab_serverapi::AuthorizedClientContext::new()
                 .with_token(&token)
-                .with_client_id(&client_id);
+                .with_client_id(&client_id)
+                .with_product_code(crate::updater::PRODUCT_CODE);
             let progress = client.get_task_progress(&context, &task_id).await
                 .map_err(|e| format!("查询任务进度失败: {}", e))?;
             Ok(ImageGenerationResult {
@@ -122,7 +124,8 @@ impl AgentSiteHandler for TauriAgentSiteHandler {
             let context = crab_serverapi::AuthorizedClientContext::new()
                 .with_token(&token)
                 .with_client_id(&client_id)
-                .with_public_key(&public_key);
+                .with_public_key(&public_key)
+                .with_product_code(crate::updater::PRODUCT_CODE);
             let req = crab_serverapi::agent_site::PublishRequest::of(
                 files
                     .into_iter()
@@ -152,7 +155,8 @@ impl AgentSiteHandler for TauriAgentSiteHandler {
             let context = crab_serverapi::AuthorizedClientContext::new()
                 .with_token(&token)
                 .with_client_id(&client_id)
-                .with_public_key(&public_key);
+                .with_public_key(&public_key)
+                .with_product_code(crate::updater::PRODUCT_CODE);
             let result = client.list(&context).await
                 .map_err(|e| format!("查询已发布项目列表失败: {}", e))?;
             Ok(SiteProjectListVo {
@@ -185,7 +189,8 @@ impl AgentSiteHandler for TauriAgentSiteHandler {
             let context = crab_serverapi::AuthorizedClientContext::new()
                 .with_token(&token)
                 .with_client_id(&client_id)
-                .with_public_key(&public_key);
+                .with_public_key(&public_key)
+                .with_product_code(crate::updater::PRODUCT_CODE);
             client.delete(&context, &project_name).await
                 .map_err(|e| format!("删除已发布项目失败: {}", e))?;
             Ok(())
@@ -299,7 +304,8 @@ impl SearchClient for TauriSearchClient {
             let context = crab_serverapi::AuthorizedClientContext::new()
                 .with_token(&token)
                 .with_client_id(&client_id)
-                .with_public_key(&public_key);
+                .with_public_key(&public_key)
+                .with_product_code(crate::updater::PRODUCT_CODE);
             match client.search(&context, &query, Some(limit)).await {
                 Ok(resp) => {
                     resp.results.unwrap_or_default().into_iter().map(|r| SearchResult {
