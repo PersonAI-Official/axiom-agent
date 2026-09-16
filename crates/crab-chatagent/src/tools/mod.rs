@@ -151,7 +151,7 @@ impl ToolCategoryType {
     pub const OPS_FILE: Self = Self {
         category_id: "file",
         display_name: "远程文件",
-        description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，每个工具必须传 serverId；本机文件请用 localFileRead/localFileWrite，勿混用）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, createRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）",
+        description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，每个工具必须传 serverId；本机文件请用 localFileRead/localFileWrite，勿混用）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、下载远程文件到本地、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, downloadRemoteFile, writeRemoteFile, createRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）",
     };
 
     pub const OPS_BACKUP: Self = Self {
@@ -803,13 +803,14 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "file",
             category_name: "远程文件",
-            description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，必须传 serverId；区别于本机 localFileRead/localFileWrite）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, writeRemoteFile, createRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）",
+            description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，必须传 serverId；区别于本机 localFileRead/localFileWrite）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、下载远程文件到本地、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, downloadRemoteFile, writeRemoteFile, createRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）",
             tools: vec![
                 ToolMeta { name: "readRemoteFile", description: "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断），输出头部含总行数/字节数/hash" },
                 ToolMeta { name: "queryLogs", description: "读取远程服务器上日志文件的末尾 N 行（tail 语义），排查服务器日志时使用" },
                 ToolMeta { name: "listRemoteDir", description: "列出远程服务器上的目录内容（名称/类型/大小/修改时间）" },
                 ToolMeta { name: "findRemoteFiles", description: "在远程服务器的目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表" },
                 ToolMeta { name: "grepRemoteFile", description: "在远程服务器的文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式" },
+                ToolMeta { name: "downloadRemoteFile", description: "将远程服务器上的单个文件下载到本地应用数据区（downloads/<serverId>/ 目录，保留原文件名，同名自动重命名不覆盖），返回本地保存路径，单文件上限 100MB" },
                 ToolMeta { name: "writeRemoteFile", description: "写入远程服务器上的文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入" },
                 ToolMeta { name: "createRemoteFile", description: "在远程服务器创建新文件并一次性写入完整内容（仅创建，已存在时报错不覆盖，不超过 64KB），返回路径/行数/字节数/hash" },
                 ToolMeta { name: "editRemoteFileByReplace", description: "精确匹配编辑远程服务器上已存在文件：edits[] 顺序执行、原子写回，expectedHash 必填（不匹配即拒绝并返回当前 hash），文件与编辑结果不得超过 64KB" },

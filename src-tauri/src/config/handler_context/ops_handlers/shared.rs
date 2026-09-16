@@ -52,6 +52,8 @@ pub const OUTPUT_MAX_BYTES: usize = 64 * 1024;
 pub const REMOTE_WRITE_MAX_BYTES: usize = 64 * 1024;
 /// 单文件自动备份内容上限（1MB），超限不允许走文件工具
 pub const REMOTE_BACKUP_MAX_BYTES: usize = 1024 * 1024;
+/// downloadRemoteFile 单文件下载上限（100MB），超限提示改用 execCommand
+pub const DOWNLOAD_MAX_BYTES: u64 = 100 * 1024 * 1024;
 /// execCommand 默认单台超时（秒）
 pub const DEFAULT_EXEC_TIMEOUT_SEC: u64 = 120;
 

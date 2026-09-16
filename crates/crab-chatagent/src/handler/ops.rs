@@ -486,6 +486,16 @@ pub trait OpsFileHandler: Send + Sync {
         max_results: Option<u32>,
     ) -> Result<String, String>;
 
+    /// 下载远程文件到本地应用数据区（远端只读，不改动服务器）
+    ///
+    /// 实现方职责：远端 stat 校验存在性与大小上限 → 落盘到应用数据区
+    /// `downloads/<serverId>/` 目录（保留原文件名，同名自动重命名不覆盖）→ 写审计。
+    fn download_remote_file(
+        &self,
+        server_id: &str,
+        path: &str,
+    ) -> Result<RemoteDownloadOutcome, String>;
+
     /// 写入远程文本文件内容（全量覆盖，单次最大 64KB）
     ///
     /// 写入前自动备份原文件到本地备份区，备份失败中止写入。
@@ -601,6 +611,16 @@ pub struct OpsRemoteDirEntryVo {
     pub size: Option<u64>,
     /// 修改时间
     pub modify_time: Option<String>,
+}
+
+/// 远程文件下载结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDownloadOutcome {
+    /// 本地保存绝对路径（应用数据区 downloads/<serverId>/ 目录下）
+    pub local_path: String,
+    /// 文件字节数（本地落盘实测）
+    pub size_bytes: u64,
 }
 
 // ─── backup（备份管理） ───────────────────────────────────────

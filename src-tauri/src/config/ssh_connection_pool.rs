@@ -290,6 +290,71 @@ impl SshConnectionPool {
         .map_err(|e| format!("SFTP 上传任务异常: {e}"))?
     }
 
+    /// 通过 SFTP 下载远程文件到本地
+    ///
+    /// 同步阻塞执行（内部 `spawn_blocking`），通过 `progress` 回调上报已接收字节数与总字节数
+    /// （总字节数取 SFTP metadata，获取失败为 0）。
+    pub async fn download_file(
+        &self,
+        server_id: &str,
+        remote_path: &str,
+        local_path: &str,
+        progress: Option<Arc<dyn Fn(u64, u64) + Send + Sync>>,
+    ) -> Result<(), String> {
+        // 按 auth_type 路由：plugin 走 gRPC 插件通道，其余走 SSH SFTP
+        if self.load_po(server_id).await?.auth_type == "plugin" {
+            return self
+                .plugin_pool
+                .download_file(server_id, remote_path, local_path, progress)
+                .await;
+        }
+        let holder = self.get_or_connect(server_id).await?;
+        let remote_path = remote_path.to_string();
+        let local_path = local_path.to_string();
+        tokio::task::spawn_blocking(move || {
+            let session = holder.session.lock().unwrap();
+            let sftp = session
+                .sftp()
+                .map_err(|e| format!("创建 SFTP 通道失败: {e}"))?;
+            let mut remote = sftp
+                .open(std::path::Path::new(&remote_path))
+                .map_err(|e| format!("打开远程文件失败 {remote_path}: {e}"))?;
+            let total = remote
+                .stat()
+                .ok()
+                .and_then(|m| m.size)
+                .unwrap_or(0);
+
+            let mut local = std::fs::File::create(&local_path)
+                .map_err(|e| format!("创建本地文件失败 {local_path}: {e}"))?;
+
+            // 分块读取（64KB / 块），每块后回调进度
+            const CHUNK: usize = 64 * 1024;
+            let mut received: u64 = 0;
+            loop {
+                let mut buf = [0u8; CHUNK];
+                let n = remote
+                    .read(&mut buf)
+                    .map_err(|e| format!("读取远程文件失败: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                local
+                    .write_all(&buf[..n])
+                    .map_err(|e| format!("写入本地文件失败 {local_path}: {e}"))?;
+                received += n as u64;
+                if let Some(ref cb) = progress {
+                    cb(received, total);
+                }
+            }
+            local.flush().map_err(|e| format!("刷新本地文件失败: {e}"))?;
+            *holder.last_used.lock().unwrap() = Instant::now();
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|e| format!("SFTP 下载任务异常: {e}"))?
+    }
+
     /// 断开全部连接（SSH 会话与插件 Channel/Token 一并清空）
     #[allow(dead_code)]
     pub async fn disconnect_all(&self) {

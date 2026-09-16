@@ -1,15 +1,16 @@
 use std::sync::Arc;
 
 use crab_chatagent::handler::{
-    EditOutcome, OpsFileHandler, OpsRemoteDirEntryVo, OpsRiskAssessVo, RemoteReadOutcome,
-    WriteOutcome,
+    EditOutcome, OpsFileHandler, OpsRemoteDirEntryVo, OpsRiskAssessVo, RemoteDownloadOutcome,
+    RemoteReadOutcome, WriteOutcome,
 };
 use crab_chatagent::util::edit_engine::{apply_edits, FileEdit};
 use crab_chatagent::util::file_hash::{hash_bytes, hash_content, MAX_WRITE_BYTES};
 
 use super::block_on_async;
 use super::shared::{
-    OpsSharedDeps, REMOTE_BACKUP_MAX_BYTES, REMOTE_WRITE_MAX_BYTES,
+    OpsAuditEntry, OpsSharedDeps, AUDIT_FAILED, AUDIT_SUCCESS, DOWNLOAD_MAX_BYTES,
+    REMOTE_BACKUP_MAX_BYTES, REMOTE_WRITE_MAX_BYTES, LEVEL_LOW,
 };
 use super::utils::{
     backup_remote, confirmed_remote_mutation, truncate_chars, truncate_output,
@@ -117,6 +118,28 @@ impl TauriOpsFileHandler {
             sample.extend_from_slice(&bytes);
         }
         Ok((size, lines, sample))
+    }
+
+    /// 下载落盘路径：dir 下保留原文件名，同名追加 `.1`/`.2` 序号，不覆盖既有文件
+    fn pick_download_path(dir: &std::path::Path, file_name: &str) -> std::path::PathBuf {
+        let first = dir.join(file_name);
+        if !first.exists() {
+            return first;
+        }
+        let p = std::path::Path::new(file_name);
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+        let ext = p.extension().and_then(|s| s.to_str());
+        for i in 1..1000u32 {
+            let name = match ext {
+                Some(e) => format!("{stem}.{i}.{e}"),
+                None => format!("{stem}.{i}"),
+            };
+            let candidate = dir.join(name);
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        first
     }
 
     /// 写/替换共用执行段：本地备份 → 风险判定 → 人工确认流 → SSH 写回 → 审计（§4.5/4.6）
@@ -375,6 +398,90 @@ impl OpsFileHandler for TauriOpsFileHandler {
             out.push_str(&format!("\n...[已截断，仅显示前 {} 条]", max));
         }
         Ok(truncate_output(&out))
+    }
+
+    fn download_remote_file(
+        &self,
+        server_id: &str,
+        path: &str,
+    ) -> Result<RemoteDownloadOutcome, String> {
+        validate_remote_path(path)?;
+        self.deps.authorize_server_id(server_id)?;
+        let po = self.deps.server_po(server_id)?;
+
+        // 1. 远端预检：目录直接拒绝（downloadRemoteFile 仅支持单文件），并取大小做上限校验
+        let stat_out = self.exec_readonly(
+            server_id,
+            &format!(
+                "if test -d \"{path}\"; then echo DIR; else stat -c%s -- \"{path}\"; fi",
+                path = path
+            ),
+        )?;
+        let stat_out = stat_out.trim();
+        if stat_out == "DIR" {
+            return Err(format!(
+                "远端路径是目录，downloadRemoteFile 仅支持单文件: {path}"
+            ));
+        }
+        let size: u64 = stat_out
+            .parse()
+            .map_err(|_| format!("无法获取远程文件大小: {path}"))?;
+        if size > DOWNLOAD_MAX_BYTES {
+            return Err(format!(
+                "文件大小 {size} 字节超过下载上限 {}MB，超限请用 execCommand 分块处理",
+                DOWNLOAD_MAX_BYTES / (1024 * 1024)
+            ));
+        }
+
+        // 2. 本地落盘路径：downloads/<serverId>/ 保留原文件名，同名递增序号不覆盖
+        let file_name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("无法从路径解析文件名: {path}"))?;
+        let dir = self.deps.data_dir.join("downloads").join(server_id);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("创建下载目录失败 {}: {e}", dir.display()))?;
+        let local_path = Self::pick_download_path(&dir, file_name);
+
+        // 3. SSH 下载 + 审计（下载将服务器数据落地本机，记入审计）
+        let tool_command = format!("downloadRemoteFile {path}");
+        let started = std::time::Instant::now();
+        let result = block_on_async(
+            self.deps
+                .ssh_pool
+                .download_file(server_id, path, &local_path.to_string_lossy(), None),
+        );
+        let (status, output) = match &result {
+            Ok(()) => (AUDIT_SUCCESS, None),
+            Err(e) => (AUDIT_FAILED, Some(e.clone())),
+        };
+        self.deps.write_audit(OpsAuditEntry {
+            session_id: None,
+            server_id: po.id.clone(),
+            server_name: po.name.clone(),
+            operator: "agent".to_string(),
+            intent: String::new(),
+            explanation: Some("下载远程文件到本地应用数据区".to_string()),
+            command: tool_command,
+            risk: LEVEL_LOW.to_string(),
+            status: status.to_string(),
+            output,
+            exit_code: None,
+            duration_ms: started.elapsed().as_millis() as i64,
+            confirmed_by: Some("auto".to_string()),
+        });
+        let local_path_str = local_path.to_string_lossy().to_string();
+        result?;
+
+        // 落盘实测大小回填（与远端 stat 不一致时以本地为准）
+        let size_bytes = std::fs::metadata(&local_path)
+            .map(|m| m.len())
+            .unwrap_or(size);
+        Ok(RemoteDownloadOutcome {
+            local_path: local_path_str,
+            size_bytes,
+        })
     }
 
     fn write_remote_file(

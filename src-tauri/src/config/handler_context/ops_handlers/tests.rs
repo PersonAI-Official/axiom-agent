@@ -832,6 +832,10 @@ async fn file_handler_rejects_injection_and_relative_path() {
     assert!(handler
         .list_remote_dir("srv-1", "/var/log > /tmp/x")
         .is_err());
+    assert!(handler.download_remote_file("srv-1", "etc/app.conf").is_err());
+    assert!(handler
+        .download_remote_file("srv-1", "/etc/a; rm -rf /")
+        .is_err());
     assert!(handler.read_remote_file("no-such", "/etc/passwd").is_err());
     std::fs::remove_dir_all(&dir).ok();
 }

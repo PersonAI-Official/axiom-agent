@@ -330,8 +330,6 @@ impl PluginConnectionPool {
     /// 从服务器下载文件到本地（FileTransferService.Download，服务端流式）
     ///
     /// 通过 `progress` 回调上报已接收字节数与总字节数（与 SSH 池一致）。
-    // SSH 门面尚无 download_file 对应方法，路由接入前暂标记 allow(dead_code)
-    #[allow(dead_code)]
     pub async fn download_file(
         &self,
         server_id: &str,

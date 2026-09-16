@@ -122,7 +122,7 @@
 - **服务器资产**(`server`)：查询服务器资产列表与详情，新增/修改/删除服务器资产，SSH 连接测试（listServers, getServer, addServer, updateServer, removeServer, testConnection）
 - **监控告警**(`monitor`)：查询服务器指标采样序列、集群总览与告警列表（含数据库数据源告警，可按资源类型过滤），巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）
 - **远程执行**(`exec`)：在目标服务器执行/停止 shell 命令并获取输出；所有命令经五级风险分级与人工确认流，全部写入审计（execCommand, getExecOutput, stopExec）
-- **远程文件**(`file`)：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、创建/写入/精确编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, createRemoteFile, writeRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）；readRemoteFile 返回内容 hash，editRemoteFileByReplace 必须携带 expectedHash（hash 不匹配会被拒绝），单次写入上限 64KB
+- **远程文件**(`file`)：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、下载远程文件到本地、创建/写入/精确编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, downloadRemoteFile, createRemoteFile, writeRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）；readRemoteFile 返回内容 hash，editRemoteFileByReplace 必须携带 expectedHash（hash 不匹配会被拒绝），单次写入上限 64KB，downloadRemoteFile 仅单文件且上限 100MB（落盘到应用数据区 downloads/<serverId>/）
 - **远程备份管理**(`backup`)：查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（listRemoteBackups, getRemoteBackupContent, restoreRemoteBackup）
 - **待办事项管理**(`todoItemManager`)：新增/更新/查询/完成待办（addTodoItem, updateTodoItem, listTodoItem, completeTodoItem 等）
 - **本地文件读取**(`localFileRead`)：搜索代码与文件，按行读取文件片段（返回内容 hash），读取/识别图片到上下文，查看目录树与文件内容树，查询文件大小/行数/修改时间（getContentTree, readFileRange, searchCode, readPicture, recognizeImage, glob, grep, getDirectoryTree, getFileStat 等）；读大文件先用 getContentTree 看结构定位行号，再用 readFileRange 按行读取

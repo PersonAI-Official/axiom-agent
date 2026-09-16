@@ -355,6 +355,64 @@ impl FunctionTool for GrepRemoteFileTool {
     }
 }
 
+// ─── downloadRemoteFile ──────────────────────────────────────
+
+/// 下载远程文件到本地工具
+pub struct DownloadRemoteFileTool {
+    handler: Arc<dyn OpsFileHandler>,
+}
+
+impl DownloadRemoteFileTool {
+    pub fn new(handler: Arc<dyn OpsFileHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for DownloadRemoteFileTool {
+    fn name(&self) -> &str {
+        "downloadRemoteFile"
+    }
+
+    fn description(&self) -> &str {
+        "将远程服务器上的单个文件下载到本地应用数据区（downloads/<serverId>/ 目录，保留原文件名，同名自动重命名不覆盖），远端只读不改动，返回本地保存路径；需要在本地留存/分析远程文件（日志包、证书、配置备份等）时使用，单文件上限 100MB"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("serverId", "string", Some(true), "服务器 ID"),
+            FunctionToolParam::new(
+                "path",
+                "string",
+                Some(true),
+                "远程文件绝对路径（仅单文件，目录不支持），禁止含 `;` `|` 反引号等拼接符",
+            ),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let path = match require_str(&arguments, "path", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+
+        match self.handler.download_remote_file(server_id, path) {
+            Ok(outcome) => FunctionToolResult::success(
+                format!(
+                    "已下载到本地: {}（{} 字节）",
+                    outcome.local_path, outcome.size_bytes
+                ),
+                EXECUTOR_ID,
+            ),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
 // ─── writeRemoteFile ─────────────────────────────────────────
 
 /// 写入远程文件工具
@@ -880,6 +938,7 @@ pub fn build_ops_file_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>
             Arc::new(ListRemoteDirTool::new(handler.clone())),
             Arc::new(FindRemoteFilesTool::new(handler.clone())),
             Arc::new(GrepRemoteFileTool::new(handler.clone())),
+            Arc::new(DownloadRemoteFileTool::new(handler.clone())),
             Arc::new(WriteRemoteFileTool::new(handler.clone())),
             Arc::new(CreateRemoteFileTool::new(handler.clone())),
             Arc::new(EditRemoteFileByReplaceTool::new(handler.clone())),
