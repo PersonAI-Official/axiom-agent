@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import apiList from '@/api/apiList'
 import type { UpdateStatus } from '@/api/moudels/updater'
 
@@ -31,6 +31,10 @@ onMounted(async () => {
     }
     unlisten = await listen<UpdateStatus>('update:status-changed', (event) => {
         updateStatus.value = event.payload
+        // 下载完成后主动询问是否立即安装
+        if (event.payload.type === 'downloaded') {
+            promptInstall()
+        }
     })
 })
 
@@ -67,6 +71,24 @@ async function applyUpdate() {
     } catch {
         // invokeCommand 已统一提示错误
     }
+}
+
+/// 下载完成后询问用户是否立即安装（确认后静默安装并自动重启）
+async function promptInstall() {
+    try {
+        await ElMessageBox.confirm(
+            `v${updateStatus.value.version} 更新包已下载完成，是否立即安装并重启应用？`,
+            '安装更新',
+            {
+                confirmButtonText: '立即安装',
+                cancelButtonText: '稍后安装',
+                type: 'success',
+            },
+        )
+    } catch {
+        return // 用户选择稍后安装
+    }
+    await applyUpdate()
 }
 </script>
 

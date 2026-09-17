@@ -122,6 +122,18 @@ export interface ToolPermissionInfo {
   cancelReason?: string
 }
 
+/** offerFileDownload 工具的文件下载信息（TOOL_CALL_END.result 解析，成功时存在） */
+export interface FileDownloadInfo {
+  /** 文件名（含扩展名） */
+  name: string
+  /** 文件大小（字节） */
+  size: number
+  /** 文件绝对路径（下载按钮据此由后端复制保存） */
+  path: string
+  /** 扩展名（小写，无扩展名为空串） */
+  extension: string
+}
+
 // 工具调用信息（对应后端 crab-chatagent protocol.rs 的 TOOL_CALL_* 事件）
 export interface ToolCallInfo {
   id: string // toolCallId
@@ -137,6 +149,8 @@ export interface ToolCallInfo {
   stream?: string
   /** askUser 工具提问卡片数据（仅 askUser 工具存在） */
   askUser?: AskUserInfo
+  /** offerFileDownload 工具文件下载卡片数据（仅成功调用的 offerFileDownload 存在） */
+  fileDownload?: FileDownloadInfo
   /** 工具权限确认卡片数据（仅需用户确认的工具存在；确认后工具才真正执行） */
   permission?: ToolPermissionInfo
   /** 后台执行 ID（runCommand 超时/asyncRun 转后台、execCommand 受理 VO，均从 END result 解析；get_console_output/stop_command 轮询用） */

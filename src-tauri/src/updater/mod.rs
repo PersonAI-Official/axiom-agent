@@ -12,7 +12,7 @@ use crab_serverapi::version::{os_type, VersionClient};
 use crab_serverapi::{AuthorizedClientContext, ServerApiError};
 use futures_util::StreamExt;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Runtime};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
@@ -91,10 +91,10 @@ pub fn current_os_type() -> i32 {
 }
 
 /// 更新共享状态并向前端推送事件
-pub async fn update_shared_status(
+pub async fn update_shared_status<R: Runtime>(
     shared: &Arc<Mutex<UpdateStatus>>,
     status: UpdateStatus,
-    app_handle: &AppHandle,
+    app_handle: &AppHandle<R>,
 ) {
     *shared.lock().await = status.clone();
     if let Err(e) = app_handle.emit(UPDATE_STATUS_EVENT, &status) {
@@ -114,7 +114,7 @@ fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// 宽松版本号比较：v1.2.0 / 1.2 / 1. 均可解析，逐段取数字比较，缺段按 0
-fn compare_versions(a: &str, b: &str) -> Ordering {
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
     fn segments(s: &str) -> Vec<u64> {
         s.trim()
             .trim_start_matches(['v', 'V'])
@@ -138,23 +138,30 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
     Ordering::Equal
 }
 
-/// 检查新版本
+/// 检查新版本（读取系统配置后委托 `check_remote`）
 pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
     let server_url = state
         .get_config_value("serverurl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
-    let current_version = crate::config::app_config::APP_VERSION.to_string();
     let token = state
         .get_config_value("serverAuthToken")
         .await
         .filter(|t| !t.is_empty())
         .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
+    check_remote(crate::config::app_config::APP_VERSION, &server_url, &token).await
+}
 
+/// 检查新版本核心逻辑（与 AppState / Tauri 运行时解耦，便于单元测试直连 mock 服务端）
+pub async fn check_remote(
+    current_version: &str,
+    server_url: &str,
+    token: &str,
+) -> Result<UpdateStatus, AppError> {
     let context = AuthorizedClientContext::new()
-        .with_token(&token)
+        .with_token(token)
         .with_product_code(PRODUCT_CODE);
-    let client = VersionClient::new(&server_url)?;
+    let client = VersionClient::new(server_url)?;
     let latest = match client
         .latest_with_product_code(&context, Some(PRODUCT_CODE))
         .await
@@ -173,7 +180,7 @@ pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
     if version_number.is_empty() {
         return Err(AppError::Business("服务端版本信息缺少版本号".into()));
     }
-    if compare_versions(&version_number, &current_version) != Ordering::Greater {
+    if compare_versions(&version_number, current_version) != Ordering::Greater {
         return Ok(UpdateStatus::UpToDate);
     }
 
@@ -194,12 +201,12 @@ pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
 }
 
 /// 后台下载更新包到 `{data_dir}/updates/`，过程更新共享状态并推送进度事件
-pub async fn download(
+pub async fn download<R: Runtime>(
     shared: Arc<Mutex<UpdateStatus>>,
     data_dir: std::path::PathBuf,
     server_url: String,
     token: String,
-    app_handle: AppHandle,
+    app_handle: AppHandle<R>,
 ) -> Result<(), AppError> {
     let current = shared.lock().await.clone();
     let (version, version_id) = match current {
@@ -237,12 +244,12 @@ pub async fn download(
     result
 }
 
-async fn do_download(
+async fn do_download<R: Runtime>(
     shared: &Arc<Mutex<UpdateStatus>>,
     data_dir: &std::path::Path,
     server_url: &str,
     token: &str,
-    app_handle: &AppHandle,
+    app_handle: &AppHandle<R>,
     version: &str,
     version_id: &str,
 ) -> Result<(), AppError> {
@@ -351,18 +358,24 @@ async fn do_download(
 
 // ==================== 更新应用（运行安装包 → 重启） ====================
 
+/// 取已下载完成的更新包信息（`apply` 的前置校验，与 Tauri 运行时解耦，可独立测试）
+pub async fn pending_install(shared: &Arc<Mutex<UpdateStatus>>) -> Result<(String, String), AppError> {
+    match &*shared.lock().await {
+        UpdateStatus::Downloaded {
+            version,
+            file_path,
+        } => Ok((version.clone(), file_path.clone())),
+        _ => Err(AppError::Validation("当前没有可安装的更新".into())),
+    }
+}
+
 /// 应用已下载的更新：拉起同可执行文件的助手进程后退出。
 /// 助手进程等待本进程退出后运行已下载的 NSIS 安装包（静默），随后重启新版本。
-pub async fn apply(
+pub async fn apply<R: Runtime>(
     shared: Arc<Mutex<UpdateStatus>>,
-    app_handle: AppHandle,
+    app_handle: AppHandle<R>,
 ) -> Result<(), AppError> {
-    let (version, file_path) = match shared.lock().await.clone() {
-        UpdateStatus::Downloaded {
-            version, file_path, ..
-        } => (version, file_path),
-        _ => return Err(AppError::Validation("当前没有可安装的更新".into())),
-    };
+    let (version, file_path) = pending_install(&shared).await?;
 
     let installer = std::path::PathBuf::from(&file_path);
     if !installer.is_file() {

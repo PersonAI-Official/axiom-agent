@@ -1,4 +1,4 @@
-import type { AskUserInfo, ChatMessage, ExecStatus, SubAgentRef, SubAgentExecution, ToolCallInfo } from '../../types'
+import type { AskUserInfo, ChatMessage, ExecStatus, FileDownloadInfo, SubAgentRef, SubAgentExecution, ToolCallInfo } from '../../types'
 
 // ---- 事件 payload 类型（与 src-tauri ops_handlers.rs 推送点一致） ----
 
@@ -81,6 +81,32 @@ export function parseAskUserResult(result: string, conversationId?: string): Ask
             selectMode: first.selectMode === 'multi' ? 'multi' : 'single',
             conversationId: conversationId || undefined,
             answered: false,
+        }
+    } catch {
+        return undefined
+    }
+}
+
+/**
+ * 解析 offerFileDownload 工具的 TOOL_CALL_END.result（JSON 字符串）为文件下载卡片数据。
+ * 非法结果或缺失 path 时返回 undefined（失败调用的 result 是 error 文本，同样返回 undefined）。
+ */
+export function parseFileDownloadResult(result: string): FileDownloadInfo | undefined {
+    if (!result) return undefined
+    try {
+        // 后端统一给工具结果加 "[工具名] " 前缀（tool_exec.rs build_tool_execution_request），先剥离再解析
+        const parsed = JSON.parse(result.replace(/^\[[^\]]*\]\s*/, '')) as Record<string, unknown>
+        const path = typeof parsed?.path === 'string' ? parsed.path.trim() : ''
+        if (!path) return undefined
+        const name =
+            typeof parsed.name === 'string' && parsed.name
+                ? parsed.name
+                : path.split(/[\\/]/).pop() || path
+        return {
+            name,
+            size: typeof parsed.size === 'number' && parsed.size >= 0 ? parsed.size : 0,
+            path,
+            extension: typeof parsed.extension === 'string' ? parsed.extension : '',
         }
     } catch {
         return undefined

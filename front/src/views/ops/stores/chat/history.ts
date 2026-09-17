@@ -2,7 +2,7 @@ import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
 import type { AguiPayload, MsgRef } from './types'
 import { applySubAgentEvent } from './sub_agent'
 import { buildDedupId, captureTokenUsage, findExecSqlHost } from './events'
-import { formatToolArgs, mapExecStatus, parseAskUserResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, uid } from './types'
+import { formatToolArgs, mapExecStatus, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, uid } from './types'
 
 /**
  * 回放一页子智能体历史事件：聚合执行卡片并入消息流（按 ts 归位），
@@ -264,6 +264,11 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 if (tool.name === 'askUser') {
                     const askUser = parseAskUserResult(tool.result, strVal(p.conversationId))
                     if (askUser) tool.askUser = askUser
+                }
+                // offerFileDownload 工具：result 是文件信息 JSON，解析为下载卡片数据（最终回答下方展示）
+                if (tool.name === 'offerFileDownload') {
+                    const fileDownload = parseFileDownloadResult(tool.result)
+                    if (fileDownload) tool.fileDownload = fileDownload
                 }
                 // runCommand 转后台（超时/asyncRun）：恢复 executorId 与 detached_running，卡片可继续轮询
                 if (tool.name === 'runCommand') {

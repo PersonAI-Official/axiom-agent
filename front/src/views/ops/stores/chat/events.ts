@@ -3,7 +3,7 @@ import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo } fr
 import type { OpsChatSession } from '@/api/moudels/ops'
 import type { OpsDbCommandPendingPayload, OpsDbCommandResolvedPayload, OpsDbCommandFinishedPayload } from '@/api/moudels/datasource'
 import type { OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
-import { mapExecStatus, formatToolArgs, parseAskUserResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, parseSessionTime, uid } from './types'
+import { mapExecStatus, formatToolArgs, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, parseSessionTime, uid } from './types'
 import type { SubAgentDeps } from './sub_agent'
 import { handleSubAgentEvent } from './sub_agent'
 
@@ -522,7 +522,10 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         break
     }
     case 'TEXT_MESSAGE_CONTENT': {
-        // 完整内容事件：流式 CHUNK 已累积，仅在内容为空时兜底填充
+        // 完整内容事件：流式 CHUNK 已累积，仅在内容为空时兜底填充。
+        // 先刷新节流队列：快消息（整段一次推完）的 CHUNK 与 CONTENT 同帧到达，
+        // 不 flush 的话队列里的 CHUNK 会在 CONTENT 填充后才追加，造成正文重复
+        deps.chunkThrottle.flush()
         const messageId =
           typeof payload.messageId === 'string' && payload.messageId
               ? payload.messageId
@@ -535,6 +538,8 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         break
     }
     case 'TEXT_MESSAGE_END': {
+        // 先刷新节流队列，确保封存前流式增量已全部写入（同 CONTENT 的防重复理由）
+        deps.chunkThrottle.flush()
         const messageId =
           typeof payload.messageId === 'string' && payload.messageId
               ? payload.messageId
@@ -662,6 +667,11 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                 const askUser = parseAskUserResult(tool.result, convId)
                 if (askUser) tool.askUser = askUser
             }
+            // offerFileDownload 工具：result 是文件信息 JSON，解析为下载卡片数据（最终回答下方展示）
+            if (tool.name === 'offerFileDownload') {
+                const fileDownload = parseFileDownloadResult(tool.result)
+                if (fileDownload) tool.fileDownload = fileDownload
+            }
             // runCommand 超时/asyncRun 转后台：解析执行 ID 并标记 detached_running（卡片据此轮询输出）
             if (tool.name === 'runCommand') {
                 const executorId = parseExecutorId(tool.result)
@@ -722,6 +732,9 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     }
     case 'REASONING_END': {
         captureTokenUsage(payload, session)
+        // 先刷新节流队列：快消息的 REASONING_MESSAGE_CHUNK 与 END 同帧到达，
+        // 不 flush 的话队列里的思考增量会在 END 兜底填充后才追加，造成思考内容重复
+        deps.chunkThrottle.flush()
         const messageId = typeof payload.messageId === 'string' ? payload.messageId : ''
         const ref_ = deps.byReasoningId.get(messageId)
         const msg = ref_ ? deps.findMessage(ref_) : undefined

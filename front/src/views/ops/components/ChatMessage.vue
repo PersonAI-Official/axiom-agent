@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUpdated } from 'vue'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { invokeCommand } from '@/utils/invoke'
 import {
     User,
     Bot,
@@ -8,6 +9,7 @@ import {
     ShieldCheck,
     Copy,
     Check,
+    Download,
     Loader2,
     ChevronRight,
     ChevronDown,
@@ -24,7 +26,7 @@ import SubAgentCard from './SubAgentCard.vue'
 import RunCommandCard from './RunCommandCard.vue'
 import ExecSqlCard from './ExecSqlCard.vue'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
-import type { ChatMessage, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
+import type { ChatMessage, FileDownloadInfo, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
 import { hasProcessContent, isMessageAnswering, hasPinnedCards as msgHasPinnedCards, isPinnedPermission, isPinnedAskUser, isPinnedScriptConfirm } from '../stores/chat/types'
 
 const props = defineProps<{
@@ -274,6 +276,59 @@ const previewUrl = ref('')
 function previewImage(url: string) {
     previewUrl.value = url
     previewVisible.value = true
+}
+
+// ---- offerFileDownload 下载卡片（文件信息展示在最终回答下方，点击保存到本地） ----
+/**
+ * 本回合内成功的 offerFileDownload 文件信息（按 path 去重）。
+ * 仅渲染在本回合最终回答（回合内最后一条有内容的 agent 消息）下方：
+ * 工具调用通常与最终回答同宿主消息，回合内其他消息携带时也统一汇聚到最终回答处。
+ */
+const fileDownloads = computed<FileDownloadInfo[]>(() => {
+    if (isUser.value) return []
+    const msgs = props.turnMessages ?? [props.message]
+    const lastContent = [...msgs].reverse().find((m) => m.content)
+    if (lastContent !== props.message) return []
+    const seen = new Set<string>()
+    const list: FileDownloadInfo[] = []
+    for (const m of msgs) {
+        for (const t of m.toolCalls ?? []) {
+            const f = t.fileDownload
+            if (!f || t.status !== 'success' || seen.has(f.path)) continue
+            seen.add(f.path)
+            list.push(f)
+        }
+    }
+    return list
+})
+
+/** 字节数格式化（B/KB/MB/GB 进位，百以上与字节取整，其余一位小数） */
+function formatBytes(size: number): string {
+    if (!Number.isFinite(size) || size <= 0) return '0 B'
+    const units = ['B', 'KB', 'MB', 'GB', 'TB']
+    let v = size
+    let i = 0
+    while (v >= 1024 && i < units.length - 1) {
+        v /= 1024
+        i++
+    }
+    return `${i === 0 || v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`
+}
+
+/** 下载中标记（防重复点击；save_file_to 弹原生保存对话框后由后端复制文件） */
+const downloadingFile = ref(false)
+async function downloadFile(info: FileDownloadInfo) {
+    if (downloadingFile.value) return
+    downloadingFile.value = true
+    try {
+        // 返回 false 表示用户取消了保存对话框，不作提示
+        const saved = await invokeCommand<boolean>('save_file_to', { sourcePath: info.path })
+        if (saved) ElMessage.success(`文件已保存：${info.name}`)
+    } catch {
+        // 失败提示由 invokeCommand 统一弹出
+    } finally {
+        downloadingFile.value = false
+    }
 }
 
 // ---- 命令卡片展开/折叠（与工具卡片合并展示） ----
@@ -1051,6 +1106,33 @@ async function onRejectTool(tool: ToolCallInfo) {
         </button>
       </div>
 
+      <!-- 文件下载卡片（offerFileDownload 工具结果）：最终回答下方展示，点击弹出保存对话框复制文件 -->
+      <div v-if="fileDownloads.length" class="file-downloads">
+        <div
+          v-for="(f, i) in fileDownloads"
+          :key="`${f.path}#${i}`"
+          class="file-download-card"
+        >
+          <FileText :size="16" class="file-download-icon" />
+          <div class="file-download-info">
+            <div class="ops-mono file-download-name" :title="f.name">{{ f.name }}</div>
+            <div class="ops-mono-tag ops-text-faint file-download-meta" :title="f.path">
+              {{ [f.extension ? f.extension.toUpperCase() : '', formatBytes(f.size)].filter(Boolean).join(' · ') }}
+              <span v-if="f.path"> · {{ f.path }}</span>
+            </div>
+          </div>
+          <button
+            class="confirm-btn file-download-btn"
+            type="button"
+            :disabled="downloadingFile"
+            @click="downloadFile(f)"
+          >
+            <Download :size="12" />
+            下载
+          </button>
+        </div>
+      </div>
+
       <!-- 用户消息附件（图片/文件） -->
       <div v-if="isUser && message.attachments?.length" class="attachments">
         <template v-for="(att, idx) in message.attachments" :key="idx">
@@ -1269,6 +1351,63 @@ async function onRejectTool(tool: ToolCallInfo) {
   white-space: nowrap;
   font-size: 12px;
   color: var(--app-text-soft);
+}
+
+// offerFileDownload 下载卡片（最终回答下方）
+.file-downloads {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.file-download-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  border: 1px solid var(--app-line-dark);
+  border-left: 3px solid rgba(var(--app-accent-rgb), 0.55);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  padding: 8px 12px;
+}
+
+.file-download-icon {
+  flex-shrink: 0;
+  color: var(--app-accent);
+}
+
+.file-download-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.file-download-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.file-download-meta {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.file-download-btn {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 // 思考过程面板（REASONING_* 事件聚合）
