@@ -156,6 +156,15 @@ function mockUtcTime(ms: number): string {
  * 根据 command 名称路由到对应的 mock 数据
  * 返回值为 Rust 端 Res<T>.data（invokeCommand 直接使用的部分）
  */
+/** 反馈会话（内存 mock：send 追加用户消息 + 官方自动回复，messages 按时间正序分页） */
+const mockFeedbackMessages: Array<{
+    id: string
+    messageType: number
+    content: string
+    images: string[]
+    createdAt: string
+}> = []
+
 export async function handleMockCommand<T = unknown>(
     command: string,
     args?: Record<string, unknown>
@@ -694,6 +703,32 @@ export async function handleMockCommand<T = unknown>(
         return delay('/mock/selected/skill.zip' as unknown as T)
     case 'import_local_skill':
         return delay({ imported: ['Mock技能'], skipped: [] } as unknown as T)
+
+        // ---- 反馈会话 ----
+    case 'feedback_unread_count':
+        return delay(0 as unknown as T)
+    case 'feedback_messages': {
+        const page = Math.max(1, Number(args?.page || 1))
+        const size = Math.min(50, Math.max(1, Number(args?.pageSize || 20)))
+        const start = Math.max(0, mockFeedbackMessages.length - page * size)
+        const items = mockFeedbackMessages.slice(start, start + size)
+        return delay({ items, total: mockFeedbackMessages.length, hasMore: start > 0 } as unknown as T)
+    }
+    case 'feedback_send_message': {
+        const content = String(args?.content || '')
+        const images = Array.isArray(args?.images) ? (args?.images as string[]) : []
+        const saved = { id: uid('fb'), messageType: 0, content, images, createdAt: new Date().toISOString() }
+        mockFeedbackMessages.push(saved)
+        // 模拟官方自动回复
+        mockFeedbackMessages.push({
+            id: uid('fb'),
+            messageType: 1,
+            content: '已收到您的反馈，我们会尽快处理，感谢支持！',
+            images: [],
+            createdAt: new Date().toISOString(),
+        })
+        return delay(saved as unknown as T)
+    }
 
     // ---- 兜底 ----
     default:

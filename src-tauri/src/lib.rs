@@ -1569,6 +1569,10 @@ pub fn run() {
             // 插件客户端（堡垒机 Linux 客户端）版本检查与下载
             commands::plugin_client::plugin_client_check,
             commands::plugin_client::plugin_client_download_url,
+            // 反馈会话（crab-serverapi FeedbackClient：聊天式反馈）
+            commands::feedback::feedback_unread_count,
+            commands::feedback::feedback_messages,
+            commands::feedback::feedback_send_message,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

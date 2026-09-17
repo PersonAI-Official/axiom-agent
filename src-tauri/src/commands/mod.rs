@@ -7,6 +7,7 @@ pub mod channel;
 pub mod chat;
 pub mod config;
 pub mod datasource;
+pub mod feedback;
 pub mod file;
 pub mod mcp;
 pub mod memory;
