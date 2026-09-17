@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import apiList from '@/api/apiList'
-import type { UpdateStatus } from '@/api/moudels/updater'
+import { isToastOwnedDownload, type UpdateStatus } from '@/api/moudels/updater'
 
 const emit = defineEmits<{
     (e: 'logout'): void
@@ -31,8 +31,8 @@ onMounted(async () => {
     }
     unlisten = await listen<UpdateStatus>('update:status-changed', (event) => {
         updateStatus.value = event.payload
-        // 下载完成后主动询问是否立即安装
-        if (event.payload.type === 'downloaded') {
+        // 下载完成后主动询问是否立即安装（左下角提示发起的下载由其自行引导，避免双重弹窗）
+        if (event.payload.type === 'downloaded' && !isToastOwnedDownload()) {
             promptInstall()
         }
     })

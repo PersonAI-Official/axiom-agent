@@ -43,10 +43,12 @@ declare module 'vue' {
     ElTag: typeof import('element-plus/es')['ElTag']
     ElTimePicker: typeof import('element-plus/es')['ElTimePicker']
     ElTooltip: typeof import('element-plus/es')['ElTooltip']
+    FeedbackWidget: typeof import('./src/components/FeedbackWidget.vue')['default']
     Index: typeof import('./src/components/layout/Index.vue')['default']
     ParticlesBg: typeof import('./src/components/particles-bg/ParticlesBg.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    UpdateNotification: typeof import('./src/components/UpdateNotification.vue')['default']
   }
   export interface GlobalDirectives {
     vLoading: typeof import('element-plus/es')['ElLoadingDirective']

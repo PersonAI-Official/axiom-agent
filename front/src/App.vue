@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { isTauri, desktopReadyPromise } from '@/utils/tauri'
+import UpdateNotification from '@/components/UpdateNotification.vue'
+import FeedbackWidget from '@/components/FeedbackWidget.vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 
 // Tauri 模式下后端未就绪时显示旋转等待页；浏览器模式直接就绪
@@ -24,6 +26,10 @@ onMounted(async () => {
         <div v-show="!isTauri || ready" class="router-view-wrapper">
             <router-view />
         </div>
+        <!-- 启动自动检查更新 + 左下角更新提示（仅 Tauri 模式生效） -->
+        <UpdateNotification />
+        <!-- 右下角反馈入口（聊天式反馈，crab-serverapi FeedbackClient） -->
+        <FeedbackWidget />
         </div>
     </el-config-provider>
 </template>

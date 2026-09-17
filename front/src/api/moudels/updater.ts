@@ -36,4 +36,18 @@ const updater = {
     },
 }
 
+/**
+ * 标记最近一次下载是否由左下角更新提示（UpdateNotification）发起。
+ * AboutPanel 监听到 downloaded 事件时据此跳过自身的安装确认弹窗，避免双重弹窗。
+ */
+let toastOwnedDownload = false
+
+export function markToastOwnedDownload(owned: boolean): void {
+    toastOwnedDownload = owned
+}
+
+export function isToastOwnedDownload(): boolean {
+    return toastOwnedDownload
+}
+
 export default updater
