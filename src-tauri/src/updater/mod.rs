@@ -12,7 +12,7 @@ use crab_serverapi::version::{os_type, VersionClient};
 use crab_serverapi::{AuthorizedClientContext, ServerApiError};
 use futures_util::StreamExt;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
@@ -384,8 +384,15 @@ pub async fn apply<R: Runtime>(
 
     let current_exe = std::env::current_exe()?;
     let installer_str = installer.to_string_lossy().to_string();
+    // 附加产品名：安装包未在当前路径重建 exe 时（开发模式自更新），助手据此查
+    // 注册表卸载信息定位安装目录，启动更新后的正式版
+    let product_name = app_handle.config().product_name.clone().unwrap_or_default();
     let child = std::process::Command::new(&current_exe)
-        .args(["--_apply-update", installer_str.as_str()])
+        .args([
+            "--_apply-update",
+            installer_str.as_str(),
+            product_name.as_str(),
+        ])
         .stdin(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| AppError::Internal(format!("启动更新助手失败: {}", e)))?;
@@ -403,7 +410,7 @@ pub async fn apply<R: Runtime>(
     Ok(())
 }
 
-/// 更新助手入口（main.rs 通过 `--_apply-update` 分发到这里）。参数：`[installer_path]`
+/// 更新助手入口（main.rs 通过 `--_apply-update` 分发到这里）。参数：`[installer_path] [product_name]`
 pub fn run_apply_update(args: Vec<String>) -> i32 {
     match apply_update_in_place(&args) {
         Ok(()) => 0,
@@ -454,18 +461,123 @@ fn apply_update_in_place(args: &[String]) -> Result<(), AppError> {
         }
     }
 
-    // 重启新版本（安装包会重建同名 exe）；若未生成则回滚旧 exe
+    // 重启新版本：正式场景安装包会在当前路径就地重建 exe；开发模式（exe 位于
+    // target/debug 等）安装包装到注册表记录的安装目录，当前路径不会重建 ——
+    // 此时从卸载注册表定位更新后的正式版并启动；均失败则回滚旧 exe。
+    let mut relaunched = false;
     if current_exe.exists() {
-        write_apply_log("relaunching new version");
-        std::process::Command::new(&current_exe)
+        match std::process::Command::new(&current_exe)
             .current_dir(&exe_dir)
             .spawn()
-            .map_err(|e| AppError::Internal(format!("重启新版本失败: {}", e)))?;
-    } else {
+        {
+            Ok(_) => {
+                relaunched = true;
+                write_apply_log(&format!("relaunching new version: {}", current_exe.display()));
+            }
+            Err(e) => write_apply_log(&format!("重启当前路径新版本失败: {}", e)),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    if !relaunched {
+        let product = args.get(1).map(|s| s.trim()).unwrap_or_default();
+        match locate_installed_exe(product) {
+            Some(installed_exe) => {
+                let work_dir = installed_exe
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| exe_dir.clone());
+                match std::process::Command::new(&installed_exe)
+                    .current_dir(&work_dir)
+                    .spawn()
+                {
+                    Ok(_) => {
+                        relaunched = true;
+                        write_apply_log(&format!(
+                            "已启动安装目录的更新版本: {}",
+                            installed_exe.display()
+                        ));
+                    }
+                    Err(e) => write_apply_log(&format!("启动安装目录新版本失败: {}", e)),
+                }
+            }
+            None => write_apply_log("未能在注册表卸载信息中定位更新后的程序"),
+        }
+    }
+
+    if !relaunched {
+        write_apply_log("更新后未能重启程序，回滚旧版本 exe");
+    }
+    // 当前路径未重建 exe 时恢复旧文件（遗留 .old 由下次启动的 cleanup_stale_update_files 清理）
+    if !current_exe.exists() {
         let _ = std::fs::rename(&backup, &current_exe);
     }
 
     Ok(())
+}
+
+/// 从 HKCU 卸载注册表定位正式安装的可执行文件（Tauri NSIS 写入 InstallLocation /
+/// MainBinaryName）。开发模式自更新时安装目录不是当前运行目录，需据此启动更新后的正式版。
+#[cfg(target_os = "windows")]
+fn locate_installed_exe(product_name: &str) -> Option<std::path::PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::WIN32_ERROR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let product = product_name.trim();
+    if product.is_empty() {
+        return None;
+    }
+    let subkey: Vec<u16> = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
+        product
+    )
+    .encode_utf16()
+    .chain(std::iter::once(0))
+    .collect();
+
+    let read_sz = |value_name: &str| -> Option<String> {
+        let name: Vec<u16> = value_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut buf = [0u8; 2048];
+        let mut size = buf.len() as u32;
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if result != WIN32_ERROR(0) || size == 0 || size as usize > buf.len() {
+            return None;
+        }
+        let wide: Vec<u16> = buf[..size as usize]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        String::from_utf16(&wide)
+            .ok()
+            .map(|s| s.trim().trim_matches('"').to_string())
+    };
+
+    let install_dir = read_sz("InstallLocation")?;
+    let main_binary = read_sz("MainBinaryName")?;
+    if install_dir.is_empty() || main_binary.is_empty() {
+        return None;
+    }
+    let exe = std::path::PathBuf::from(install_dir).join(main_binary);
+    if exe.is_file() {
+        Some(exe)
+    } else {
+        None
+    }
 }
 
 fn wait_for_launcher_exit() {
