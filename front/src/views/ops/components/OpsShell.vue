@@ -26,6 +26,7 @@ import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import type opsApi from '@/api/moudels/ops'
 import type serverAuthApi from '@/api/moudels/serverAuth'
+import type updaterApi from '@/api/moudels/updater'
 import type { OpsGatewayStatus } from '@/api/moudels/ops'
 import type { ServerAuthAccountInfo } from '@/api/moudels/serverAuth'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
@@ -39,10 +40,11 @@ const opsNav = useOpsNavStore()
 const chat = useOpsChatStore()
 const servers = useOpsServersStore()
 const showMoreMenu = ref(false)
-const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi }
+const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi; updater: typeof updaterApi }
 
 const gateway = ref<OpsGatewayStatus | null>(null)
 const account = ref<ServerAuthAccountInfo | null>(null)
+const appVersion = ref('')
 
 const lastSampleText = computed(() =>
     gateway.value?.lastSampleTime
@@ -150,6 +152,7 @@ let gatewayTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
     refreshGateway()
     refreshAccount()
+    $api.updater.getAppVersion().then((v) => (appVersion.value = v)).catch(() => {})
     gatewayTimer = setInterval(refreshGateway, 60_000)
     document.addEventListener('click', onDocClick)
     // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
@@ -176,6 +179,7 @@ onUnmounted(() => {
       <div class="sidebar-brand">
         <span class="brand-mark">A</span>
         <h1 class="brand-title">Axiom Agent</h1>
+        <span v-if="appVersion" class="brand-version">v{{ appVersion }}</span>
       </div>
 
       <!-- 功能菜单 -->
@@ -366,6 +370,15 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   margin: 0;
+}
+
+.brand-version {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--app-text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
 }
 
 .menu-nav {
