@@ -7,9 +7,8 @@ import {
     type NotificationGroup,
 } from './systemNotifications'
 
-// 首次启动展示标记：写入后固定通知（产品介绍）不再自动弹出（本地持久化，
-// 复用历史 key，老用户已展示过的不重复弹出）；普通通知有未读即弹出，不受此限制
-const SHOWN_KEY = 'axiom_system_intro_shown'
+// 弹窗是否展示仅由系统配置「通知显示」决定：显示时每次启动有可展示通知即弹出
+// （固定通知常驻返回，未读普通通知弹后标记已读）；隐藏时不拉取、不标记已读
 
 const open = ref(false)
 const groups = ref<NotificationGroup[]>([])
@@ -125,11 +124,6 @@ onMounted(async () => {
     // 拉取未读通知并按固定/全部/指定分类（已加载的通知立即后台标记已读）
     const loaded = await loadNotificationGroups()
     if (!loaded.length) return
-    const hasNormal = loaded.some((group) => group.category !== 'sticky')
-    const firstLaunch = !localStorage.getItem(SHOWN_KEY)
-    // 仅普通通知（全部/指定）有未读、或首次启动有固定通知（产品介绍）时弹出
-    if (!hasNormal && !firstLaunch) return
-    localStorage.setItem(SHOWN_KEY, '1')
     groups.value = loaded
     iconsByGroup.value = loaded.map((group) => pickRandomIcons(group.items.length))
     markNotificationsRead(loaded.flatMap((group) => group.items))

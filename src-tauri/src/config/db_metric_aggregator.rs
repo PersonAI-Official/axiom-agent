@@ -73,21 +73,27 @@ impl DbMetricAggregator {
     /// 日聚合同时执行保留清理（hourly 30 天 / daily 1 年 / SQL 执行记录 N 天）
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops-db] 数据源指标聚合引擎已启动");
-        // 启动时先跑一次，避免等待整个周期
-        if let Err(e) = self.aggregate_hourly().await {
-            tracing::warn!(error = %e, "[ops-db] 启动小时聚合失败");
-        }
-        if let Err(e) = self.aggregate_daily().await {
-            tracing::warn!(error = %e, "[ops-db] 启动日聚合失败");
-        }
-        if let Err(e) = self.cleanup_retention().await {
-            tracing::warn!(error = %e, "[ops-db] 启动保留清理失败");
+        // 启动时先跑一次，避免等待整个周期（使用等级守卫：聚合链路仅高级运行）
+        if self.usage_level_advanced().await {
+            if let Err(e) = self.aggregate_hourly().await {
+                tracing::warn!(error = %e, "[ops-db] 启动小时聚合失败");
+            }
+            if let Err(e) = self.aggregate_daily().await {
+                tracing::warn!(error = %e, "[ops-db] 启动日聚合失败");
+            }
+            if let Err(e) = self.cleanup_retention().await {
+                tracing::warn!(error = %e, "[ops-db] 启动保留清理失败");
+            }
         }
 
         let mut last_hourly = std::time::Instant::now();
         let mut last_daily = std::time::Instant::now();
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(TICK_SECS)).await;
+            // 使用等级守卫：非高级跳过本轮（等级切换后下一轮生效，无需重启）
+            if !self.usage_level_advanced().await {
+                continue;
+            }
             let now = std::time::Instant::now();
             let hourly_secs = self
                 .read_u64_config(
@@ -136,6 +142,12 @@ impl DbMetricAggregator {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|&v| (min..=max).contains(&v))
             .unwrap_or(default)
+    }
+
+    /// 当前使用等级是否为高级（聚合链路仅高级运行）
+    async fn usage_level_advanced(&self) -> bool {
+        super::usage_level::read_usage_level(&self.system_config_mapper).await
+            == crab_chatagent::UsageLevel::Advanced
     }
 
     async fn read_i64_config(&self, key: &str, min: i64, max: i64, default: i64) -> i64 {

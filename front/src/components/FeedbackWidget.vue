@@ -545,6 +545,7 @@ function scrollToBottom() {
     padding: 8px 12px;
     border-radius: var(--app-radius-sm);
     background: var(--app-bubble-bg);
+    color: var(--app-bubble-text);
     border: 1px solid var(--app-border-light);
     font-size: 13px;
     line-height: 1.55;

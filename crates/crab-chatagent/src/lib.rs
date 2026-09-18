@@ -17,6 +17,7 @@ pub mod schedule;
 pub mod system_prompt;
 pub mod sub_agent_manager;
 pub mod tools;
+pub mod usage;
 pub mod util;
 
 pub use agent::{
@@ -40,4 +41,5 @@ pub use sub_agent_manager::{
     ActiveSubAgentRegistry, ConfiguredDelegationHandler, SubAgentChatHandlerImpl, SubAgentChatRouter,
     SubAgentManager, SubAgentManagerDefault, SUB_AGENT_SUSPENDED_MARKER,
 };
+pub use usage::UsageLevel;
 pub use util::{CommandExecutor, ContentTreeExtractor, ContentTreeNode, ContentTreeProcessor, ExecResult, ShellSession, ShortTermMemoryOrganizer};

@@ -212,12 +212,21 @@ impl OpsAlertAnalyzer {
     /// （一轮未跑完下一轮自然顺延——循环体本身在 await 排查，不会并行重叠）
     pub async fn run(self: &Arc<Self>) {
         loop {
-            self.poll_pending().await;
+            // 使用等级守卫：告警联动排查仅高级运行（等级切换后下一轮生效，无需重启）
+            if self.usage_level_advanced().await {
+                self.poll_pending().await;
+            }
             let poll_secs = self
                 .read_i64_config("opsAnalyzePollIntervalSec", 60, 3600, POLL_INTERVAL_SECS)
                 .await;
             tokio::time::sleep(Duration::from_secs(poll_secs as u64)).await;
         }
+    }
+
+    /// 当前使用等级是否为高级（告警联动排查仅高级运行）
+    async fn usage_level_advanced(&self) -> bool {
+        super::usage_level::read_usage_level(&self.system_config_mapper).await
+            == crab_chatagent::UsageLevel::Advanced
     }
 
     /// 每轮轮询开始前重读防抖窗口与并发上限（opsAnalyzeDebounceMin / opsAnalyzeConcurrency），

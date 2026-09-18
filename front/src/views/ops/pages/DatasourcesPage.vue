@@ -6,6 +6,7 @@ import type opsApi from '@/api/moudels/ops'
 import type datasourceApi from '@/api/moudels/datasource'
 import type { GroupTreeNode } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
+import { useOpsConfigStore, metricAllowed } from '../stores/config'
 import {
     Search,
     Plus,
@@ -42,7 +43,11 @@ import {
 
 const $api = apiList as { ops: typeof opsApi; datasource: typeof datasourceApi }
 const opsNav = useOpsNavStore()
+const opsConfig = useOpsConfigStore()
 const store = useOpsDatasourcesStore()
+
+// 指标采集能力仅高级开放：隐藏手动采集入口（周期采集与指标查询工具同步裁剪）
+const metricEnabled = computed(() => metricAllowed(opsConfig.usageLevel))
 
 onMounted(() => {
     store.load().catch(() => {
@@ -287,7 +292,7 @@ function addrText(d: Datasource): string {
           <RefreshCw :size="14" />
           刷新状态
         </button>
-        <button class="ops-btn-ghost header-btn" @click="collectNow">
+        <button v-if="metricEnabled" class="ops-btn-ghost header-btn" @click="collectNow">
           <Activity :size="14" />
           立即采集
         </button>
@@ -456,7 +461,7 @@ function addrText(d: Datasource): string {
                         <button class="menu-item" @click="testConnection(ds)">
                           <Plug :size="13" /> 连接测试
                         </button>
-                        <button class="menu-item" @click="menuId = null; store.refresh(ds.id).catch(() => {})">
+                        <button v-if="metricEnabled" class="menu-item" @click="menuId = null; store.refresh(ds.id).catch(() => {})">
                           <Activity :size="13" /> 立即采集
                         </button>
                         <button class="menu-item" @click="menuId = null; opsNav.go('chat')">

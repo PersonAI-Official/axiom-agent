@@ -30,6 +30,7 @@ pub mod plugin_connection_pool;
 pub mod shell_session_pool;
 pub mod ssh_connection_pool;
 pub mod time_format;
+pub mod usage_level;
 pub mod weixin_qr_login;
 
 /// 单运维智能体固定 ID（协议字段保留，恒为该值）

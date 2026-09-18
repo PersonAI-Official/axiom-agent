@@ -488,6 +488,12 @@ impl OpsDbMetricCollector {
             // tokio::time::interval 创建后周期不可变，改用 sleep 循环以便每轮重读配置
             let interval_secs = self.read_interval_secs().await;
             tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+            // 使用等级守卫：周期采集仅高级运行（等级切换后下一轮生效，无需重启）
+            if super::usage_level::read_usage_level(&self.system_config_mapper).await
+                != crab_chatagent::UsageLevel::Advanced
+            {
+                continue;
+            }
             match self.collect_all().await {
                 Ok(()) => {
                     tracing::info!("[ops-db] 周期采集完成");

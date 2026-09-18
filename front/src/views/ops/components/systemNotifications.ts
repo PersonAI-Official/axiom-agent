@@ -5,8 +5,8 @@
  * - 固定通知（sticky，常驻展示给全部用户，如产品介绍）：服务端随机轮换只返回 3 条；
  * - 全部通知（all，全部用户广播）与指定通知（selected，选定用户定向）：最多取 3 条。
  *
- * 已加载的通知统一批量调用已读接口（幂等；固定通知不受已读影响仍会返回，
- * 由首次启动展示逻辑保证不重复弹窗），未加载完的剩余未读下次启动继续弹出。
+ * 已加载的通知统一批量调用已读接口（幂等；固定通知不受已读影响仍会返回），
+ * 未加载完的剩余未读下次启动继续弹出。
  */
 import notificationApi, { type NotificationItem } from '@/api/moudels/notification'
 import configApi from '@/api/moudels/config'

@@ -257,6 +257,12 @@ impl OpsScanEngine {
                 .read_u64_config("opsScanIntervalSec", 60, 86400, DEFAULT_INTERVAL_SECS)
                 .await;
             tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+            // 使用等级守卫：自动扫描仅高级运行（等级切换后下一轮生效，无需重启）
+            if super::usage_level::read_usage_level(&self.system_config_mapper).await
+                != crab_chatagent::UsageLevel::Advanced
+            {
+                continue;
+            }
             if !self.read_scan_enabled().await {
                 continue;
             }

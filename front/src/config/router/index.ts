@@ -7,6 +7,7 @@ import globalRouter from '@/config/router/moudels/globalRouter'
 import serverAuth from '@/api/moudels/serverAuth'
 import {isTauri, desktopReadyPromise} from '@/utils/tauri'
 import {ensureBootstrapStatus} from '@/utils/bootstrap'
+import {pageAllowed, useOpsConfigStore} from '@/views/ops/stores/config'
 
 //设置标题
 document.title = config.APP_NAME
@@ -112,6 +113,18 @@ router.beforeEach(async (to, from, next) => {
             }
         })
         return
+    }
+
+    // 运维页面按使用等级放行：等级不足的页面重定向到对话页
+    // （chat/settings 为全等级基础能力；菜单层同步隐藏入口）
+    if (to.name && String(to.name).startsWith('ops-')) {
+        const page = String(to.name).replace(/^ops-/, '')
+        const opsConfig = useOpsConfigStore()
+        await opsConfig.ensureLoaded()
+        if (!pageAllowed(opsConfig.usageLevel, page)) {
+            next({ name: 'ops-chat' })
+            return
+        }
     }
 
     next()

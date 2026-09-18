@@ -644,6 +644,14 @@ impl AppState {
         }
     }
 
+    /// 当前使用等级（usageLevel；缺省回退 advanced，见 config/usage_level.rs 与
+    /// docs/服务器运维智能体设计文档/13-使用等级功能设计.md）
+    pub async fn usage_level(&self) -> crab_chatagent::UsageLevel {
+        crab_chatagent::UsageLevel::from_config_value(
+            &self.get_config_value("usageLevel").await.unwrap_or_default(),
+        )
+    }
+
     /// 刷新系统配置缓存
     pub async fn refresh_config_cache(&self) {
         if let Ok(configs) = self.system_config_mapper.select_all().await {

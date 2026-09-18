@@ -1199,12 +1199,22 @@ pub async fn datasource_table_desc(
 
 // ─── 指标 ────────────────────────────────────────────────────
 
-/// 手动触发单台（id 提供时）或全部数据源立即采集一次（仿 ops_server_refresh）
+/// 手动触发单台（id 提供时）或全部数据源立即采集一次（仿 ops_server_refresh）；
+/// 使用等级守卫：数据源指标采集（含手动触发）仅高级开放
 #[tauri::command(rename_all = "camelCase")]
 pub async fn datasource_refresh(
     state: State<'_, AppState>,
     id: Option<String>,
 ) -> Result<Res<Vec<OpsDbRefreshResult>>, AppError> {
+    if !state
+        .usage_level()
+        .await
+        .at_least(crab_chatagent::UsageLevel::Advanced)
+    {
+        return Err(AppError::Validation(
+            "当前使用等级不支持数据源指标采集，请升级到高级等级".to_string(),
+        ));
+    }
     let results = state.ops_db_metric_collector.refresh(id).await?;
     Ok(Res::ok(results))
 }

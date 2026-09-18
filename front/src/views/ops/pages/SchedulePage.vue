@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, type Component } from 'vue'
+import { ref, computed, onMounted, watch, type Component } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
     Search,
@@ -43,6 +43,7 @@ import CronPicker from '../components/CronPicker.vue'
 import { useOpsScheduleStore } from '../stores/schedule'
 import { useOpsServersStore } from '../stores/servers'
 import { useOpsDatasourcesStore } from '../stores/datasources'
+import { useOpsConfigStore } from '../stores/config'
 import { formatTime, formatFullTime } from '../meta'
 import apiList from '@/api/apiList'
 import type configApi from '@/api/moudels/config'
@@ -54,9 +55,17 @@ const store = useOpsScheduleStore()
 const serversStore = useOpsServersStore()
 const datasourcesStore = useOpsDatasourcesStore()
 const modalOpen = ref(false)
+const opsConfig = useOpsConfigStore()
+
+// 高级等级专属内容：自动化流程 tab 与内置任务（采集/聚合/告警/扫描引擎均仅高级运行）
+const isAdvanced = computed(() => opsConfig.usageLevel === 'advanced')
 
 // 页内 tab：任务管理 / 自动化流程
 const activeTab = ref<'tasks' | 'flow'>('tasks')
+// 等级降级或非高级时强制停留在任务管理 tab
+watch(isAdvanced, (v) => {
+    if (!v) activeTab.value = 'tasks'
+}, { immediate: true })
 
 // 自动化流程：并行采集（自动扫描 / 服务器指标采集 / 数据库指标采集）→ 隐患识别 → 故障定位 → 自动修复 → 生成完整报告
 interface PipelineStage {
@@ -852,7 +861,7 @@ async function removeTask(t: ScheduleTask) {
       </template>
     </PageHeader>
 
-    <!-- tab 切换：任务管理 / 自动化流程 -->
+    <!-- tab 切换：任务管理 / 自动化流程（自动化流程仅高级开放） -->
     <div class="tab-bar">
       <button
         class="tab-btn"
@@ -863,6 +872,7 @@ async function removeTask(t: ScheduleTask) {
         任务管理
       </button>
       <button
+        v-if="isAdvanced"
         class="tab-btn"
         :class="{ 'tab-btn--active': activeTab === 'flow' }"
         @click="activeTab = 'flow'"
@@ -873,8 +883,8 @@ async function removeTask(t: ScheduleTask) {
     </div>
 
     <template v-if="activeTab === 'tasks'">
-    <!-- 系统内置任务：周期可编辑，点击查看详情 -->
-    <div class="tpl-section builtin-section">
+    <!-- 系统内置任务：周期可编辑，点击查看详情（采集/聚合/告警/扫描引擎仅高级运行） -->
+    <div v-if="isAdvanced" class="tpl-section builtin-section">
       <div class="tpl-head">
         <Cog :size="14" class="ops-tone-accent" />
         <span class="tpl-title">系统内置任务</span>
@@ -1021,8 +1031,8 @@ async function removeTask(t: ScheduleTask) {
     </div>
     </template>
 
-    <!-- 自动化流程：并行采集 + 顺序处置的全流程闭环 -->
-    <template v-else>
+    <!-- 自动化流程：并行采集 + 顺序处置的全流程闭环（仅高级开放） -->
+    <template v-if="activeTab === 'flow' && isAdvanced">
       <!-- 全景流程条 -->
       <div class="ops-card flow-card">
         <div class="flow-hero">

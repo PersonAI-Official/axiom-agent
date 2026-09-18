@@ -31,6 +31,7 @@ import type { OpsGatewayStatus } from '@/api/moudels/ops'
 import type { ServerAuthAccountInfo } from '@/api/moudels/serverAuth'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { useOpsChatStore } from '../stores/chat'
+import { useOpsConfigStore, pageAllowed } from '../stores/config'
 import { useOpsServersStore, parseMetricTime } from '../stores/servers'
 import { formatFullTime, formatTime } from '../meta'
 import SystemIntroTip from './SystemIntroTip.vue'
@@ -38,6 +39,7 @@ import SystemIntroTip from './SystemIntroTip.vue'
 const router = useRouter()
 const opsNav = useOpsNavStore()
 const chat = useOpsChatStore()
+const opsConfig = useOpsConfigStore()
 const servers = useOpsServersStore()
 const showMoreMenu = ref(false)
 const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi; updater: typeof updaterApi }
@@ -82,7 +84,15 @@ const moreMenuItems = [
 ]
 
 const isMoreMenuActive = computed(() =>
-    moreMenuItems.some((item) => item.key === opsNav.activePage)
+    visibleMoreMenuItems.value.some((item) => item.key === opsNav.activePage)
+)
+
+// 按使用等级过滤菜单（等级不足的页面不渲染入口；chat/settings 为全等级基础能力）
+const visibleMainMenuItems = computed(() =>
+    mainMenuItems.filter((item) => pageAllowed(opsConfig.usageLevel, item.key))
+)
+const visibleMoreMenuItems = computed(() =>
+    moreMenuItems.filter((item) => pageAllowed(opsConfig.usageLevel, item.key))
 )
 
 async function refreshGateway() {
@@ -155,6 +165,8 @@ onMounted(() => {
     $api.updater.getAppVersion().then((v) => (appVersion.value = v)).catch(() => {})
     gatewayTimer = setInterval(refreshGateway, 60_000)
     document.addEventListener('click', onDocClick)
+    // 使用等级：驱动菜单裁剪（读取失败缺省 advanced）
+    opsConfig.ensureLoaded()
     // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
     void chat.init().catch(() => {})
     // 预加载服务器列表，供新建会话使用
@@ -185,7 +197,7 @@ onUnmounted(() => {
       <!-- 功能菜单 -->
       <nav class="menu-nav">
         <button
-          v-for="item in mainMenuItems"
+          v-for="item in visibleMainMenuItems"
           :key="item.key"
           class="menu-item"
           :class="{ 'menu-item--active': opsNav.activePage === item.key }"
@@ -206,7 +218,7 @@ onUnmounted(() => {
           <Transition name="ops-fade">
             <div v-if="showMoreMenu" class="more-dropdown">
               <button
-                v-for="item in moreMenuItems"
+                v-for="item in visibleMoreMenuItems"
                 :key="item.key"
                 class="dropdown-item"
                 :class="{ 'dropdown-item--active': opsNav.activePage === item.key }"

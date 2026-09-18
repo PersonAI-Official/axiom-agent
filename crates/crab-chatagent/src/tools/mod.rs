@@ -31,6 +31,7 @@ use crate::handler::{
     SkinEventHandler, SubAgentChatHandler, SubAgentHandler, TodoHandler, ToolLocalExecHandler,
     WebFetchHandler,
 };
+use crate::usage::UsageLevel;
 
 pub mod calculator;
 pub mod graph;
@@ -442,6 +443,9 @@ pub struct ToolBuildContext {
     /// 无人值守自动化流程（如告警自动排查/告警分析处理）：
     /// 禁用 askUser 交互工具，避免智能体暂停等待永不到来的用户回答
     pub ask_user_disabled: bool,
+    /// 使用等级（system_config 的 usageLevel）：basic/intermediate 裁剪监控告警、
+    /// 定时任务、技能与 MCP 分类及 queryDatasourceMetrics 工具（advanced=全量，缺省回退）
+    pub usage_level: UsageLevel,
 }
 
 // ─── 工具分类构建 ────────────────────────────────────────────
@@ -467,8 +471,8 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         ));
     }
 
-    // 监控告警工具
-    if ctx.ops_monitor_handler.is_some() {
+    // 监控告警工具（使用等级：仅高级开放）
+    if ctx.ops_monitor_handler.is_some() && ctx.usage_level.at_least(UsageLevel::Advanced) {
         categories.push(build_category(
             &ToolCategoryType::OPS_MONITOR,
             ops_monitor::build_ops_monitor_tools(ctx),
@@ -503,11 +507,15 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         ));
     }
 
-    // 数据库数据源工具
+    // 数据库数据源工具（queryDatasourceMetrics 依赖周期采集产生的指标序列，仅高级注册）
     if ctx.ops_datasource_handler.is_some() {
+        let mut datasource_tools = ops_datasource::build_ops_datasource_tools(ctx);
+        if !ctx.usage_level.at_least(UsageLevel::Advanced) {
+            datasource_tools.retain(|tool| tool.name() != "queryDatasourceMetrics");
+        }
         categories.push(build_category(
             &ToolCategoryType::OPS_DATASOURCE,
-            ops_datasource::build_ops_datasource_tools(ctx),
+            datasource_tools,
             permission_map,
         ));
     }
@@ -583,28 +591,34 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         permission_map,
     ));
 
-    // 技能读取工具
-    categories.push(build_category(
-        &ToolCategoryType::SKILL_READ,
-        skill::build_read_tools(ctx),
-        permission_map,
-    ));
+    // 技能读取工具（使用等级：中级起开放）
+    if ctx.usage_level.at_least(UsageLevel::Intermediate) {
+        categories.push(build_category(
+            &ToolCategoryType::SKILL_READ,
+            skill::build_read_tools(ctx),
+            permission_map,
+        ));
+    }
 
-    // 技能写入工具
-    categories.push(build_category(
-        &ToolCategoryType::SKILL_WRITE,
-        skill::build_write_tools(ctx),
-        permission_map,
-    ));
+    // 技能写入工具（使用等级：中级起开放）
+    if ctx.usage_level.at_least(UsageLevel::Intermediate) {
+        categories.push(build_category(
+            &ToolCategoryType::SKILL_WRITE,
+            skill::build_write_tools(ctx),
+            permission_map,
+        ));
+    }
 
     // ── 协同与调度 ────────────────────────────────────────────
 
-    // 定时任务工具
-    categories.push(build_category(
-        &ToolCategoryType::SCHEDULE_TASK_MANAGER,
-        schedule::build_tools(ctx),
-        permission_map,
-    ));
+    // 定时任务工具（使用等级：中级起开放；初级引擎暂停触发且无页面入口）
+    if ctx.usage_level.at_least(UsageLevel::Intermediate) {
+        categories.push(build_category(
+            &ToolCategoryType::SCHEDULE_TASK_MANAGER,
+            schedule::build_tools(ctx),
+            permission_map,
+        ));
+    }
 
     // ── 网络与浏览器 ──────────────────────────────────────────
 
@@ -643,12 +657,14 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
 
     // ── 扩展与辅助 ────────────────────────────────────────────
 
-    // MCP 服务器配置工具（handler 缺失时 build fn 返回空，由末尾 retain 兜底隐藏分类）
-    categories.push(build_category(
-        &ToolCategoryType::MCP_SERVER_CONFIG,
-        mcp_server::build_tools(ctx),
-        permission_map,
-    ));
+    // MCP 服务器配置工具（使用等级：中级起开放；handler 缺失时 build fn 返回空，由末尾 retain 兜底隐藏分类）
+    if ctx.usage_level.at_least(UsageLevel::Intermediate) {
+        categories.push(build_category(
+            &ToolCategoryType::MCP_SERVER_CONFIG,
+            mcp_server::build_tools(ctx),
+            permission_map,
+        ));
+    }
 
     // 其他工具（密钥列表 + 数学计算 + 当前时间 + 图片生成）
     let mut other_tools = local::build_key_tools(ctx);
@@ -661,8 +677,10 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         permission_map,
     ));
 
-    // MCP 工具（每个已连接的 MCP Server 一个分类）
-    categories.extend(mcp::build_categories(ctx));
+    // MCP 工具（每个已连接的 MCP Server 一个分类；使用等级：中级起开放）
+    if ctx.usage_level.at_least(UsageLevel::Intermediate) {
+        categories.extend(mcp::build_categories(ctx));
+    }
 
     // 过滤掉没有工具的空分类
     categories.retain(|c| !c.tools.is_empty());

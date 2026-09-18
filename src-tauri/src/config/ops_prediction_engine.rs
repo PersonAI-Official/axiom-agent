@@ -66,12 +66,14 @@ impl OpsPredictionEngine {
     /// 再跑全量预测 + 保留清理（周期修改即时生效无需重启）
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 智能预测引擎已启动");
-        // 启动时先跑一次，便于联调
-        if let Err(e) = self.predict_all().await {
-            tracing::warn!(error = %e, "[ops] 启动预测失败");
-        }
-        if let Err(e) = self.cleanup_retention().await {
-            tracing::warn!(error = %e, "[ops] 启动预测结果保留清理失败");
+        // 启动时先跑一次，便于联调（使用等级守卫：预测链路仅高级运行）
+        if self.usage_level_advanced().await {
+            if let Err(e) = self.predict_all().await {
+                tracing::warn!(error = %e, "[ops] 启动预测失败");
+            }
+            if let Err(e) = self.cleanup_retention().await {
+                tracing::warn!(error = %e, "[ops] 启动预测结果保留清理失败");
+            }
         }
         loop {
             // tokio::time::interval 创建后周期不可变，改用 sleep 循环以便每轮重读配置
@@ -84,6 +86,10 @@ impl OpsPredictionEngine {
                 )
                 .await;
             tokio::time::sleep(std::time::Duration::from_secs(interval_secs as u64)).await;
+            // 使用等级守卫：非高级跳过本轮（等级切换后下一轮生效，无需重启）
+            if !self.usage_level_advanced().await {
+                continue;
+            }
             match self.predict_all().await {
                 Ok(()) => tracing::info!("[ops] 周期预测完成"),
                 Err(e) => tracing::warn!(error = %e, "[ops] 周期预测失败"),
@@ -124,6 +130,12 @@ impl OpsPredictionEngine {
             .and_then(|v| v.trim().parse::<i64>().ok())
             .filter(|&v| (min..=max).contains(&v))
             .unwrap_or(default)
+    }
+
+    /// 当前使用等级是否为高级（预测链路仅高级运行）
+    async fn usage_level_advanced(&self) -> bool {
+        super::usage_level::read_usage_level(&self.system_config_mapper).await
+            == crab_chatagent::UsageLevel::Advanced
     }
 
     /// 全量预测：遍历全部服务器，对趋势型/波动型指标分别预测

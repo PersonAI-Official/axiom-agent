@@ -767,6 +767,8 @@ pub async fn build_chat_agent_only(
     // 全程无人工参与，禁用 askUser 交互工具（避免智能体暂停空等用户回答）
     let operator = data.ops_handlers.current_operator();
     let ask_user_disabled = operator == "agent-auto" || operator == "agent-report";
+    // 使用等级（system_config 的 usageLevel）：裁剪监控告警/定时任务/技能与 MCP 等工具分类
+    let usage_level = crate::config::usage_level::read_usage_level(&data.system_config_mapper).await;
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
         workspace_id: workspace_id.to_string(),
@@ -804,6 +806,7 @@ pub async fn build_chat_agent_only(
         tool_permissions,
         cron_inspection,
         ask_user_disabled,
+        usage_level,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 

@@ -529,6 +529,15 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
         "#,
     )?;
 
+    // 使用等级（13-使用等级功能设计）：三档递进裁剪页面入口/智能体工具/后台引擎；
+    // 默认 advanced，存量用户行为不变
+    conn.execute_batch(
+        r#"
+        INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
+        ('103', 'usageLevel', 'advanced', '使用等级（basic 初级 / intermediate 中级 / advanced 高级），控制页面菜单、智能体工具与后台引擎的三档递进裁剪', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        "#,
+    )?;
+
     // 4 个 *RejectLevel 键语义由「达到该等级即拒绝」调整为「超过该等级才拒绝」（配置值=允许自动执行的
     // 最高等级），缺省值相应降一档以保持原有行为：fix 键 critical→high、analyze 键 high→medium。
     // 仅迁移仍为旧描述且仍为旧缺省值的行（用户已自定义的不动；描述变更后幂等不再命中）
@@ -919,6 +928,19 @@ pub fn run() {
                                 let task_name = task.name.clone();
                                 tokio::spawn(async move {
                                     let state = app.state::<config::AppState>();
+                                    // 使用等级守卫：定时任务引擎中级起开放，初级暂停触发
+                                    // （任务数据保留，升级后自动恢复；等级切换即时生效）
+                                    if !state
+                                        .usage_level()
+                                        .await
+                                        .at_least(crab_chatagent::UsageLevel::Intermediate)
+                                    {
+                                        tracing::info!(
+                                            "使用等级低于中级，定时巡检任务 {} 本轮跳过",
+                                            task_id
+                                        );
+                                        return;
+                                    }
                                     let po = match schedule_task_mapper
                                         .get_by_id(&task_id)
                                         .await

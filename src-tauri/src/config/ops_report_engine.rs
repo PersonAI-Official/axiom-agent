@@ -78,15 +78,21 @@ impl OpsReportEngine {
     /// 后台周期运行：每 60 秒检查一次是否到达生成时点（生成时刻每轮重读配置，即时生效）
     pub async fn run(self: &Arc<Self>) {
         tracing::info!("[ops] 报表引擎已启动");
-        // 启动时补生成最近一份日报（避免当日定时点已过）
-        let today = chrono::Local::now().date_naive() - chrono::Duration::days(1);
-        match self.generate_daily(today).await {
-            Ok(report) => tracing::info!(report_id = %report.id, "[ops] 启动补生成日报完成"),
-            Err(e) => tracing::warn!(error = %e, "[ops] 启动补生成日报失败"),
+        // 启动时补生成最近一份日报（避免当日定时点已过；使用等级守卫：报表链路仅高级运行）
+        if self.usage_level_advanced().await {
+            let today = chrono::Local::now().date_naive() - chrono::Duration::days(1);
+            match self.generate_daily(today).await {
+                Ok(report) => tracing::info!(report_id = %report.id, "[ops] 启动补生成日报完成"),
+                Err(e) => tracing::warn!(error = %e, "[ops] 启动补生成日报失败"),
+            }
         }
         loop {
             // 节拍需小于 1 分钟粒度，避免目标分钟落在两次检查之间被错过
             tokio::time::sleep(std::time::Duration::from_secs(TICK_SECS)).await;
+            // 使用等级守卫：非高级跳过本轮（等级切换后下一轮生效，无需重启）
+            if !self.usage_level_advanced().await {
+                continue;
+            }
             let now = chrono::Local::now();
             let hhmm = now.format("%H:%M").to_string();
             let weekday = now.weekday();
@@ -142,6 +148,12 @@ impl OpsReportEngine {
             .map(|v| v.trim().to_string())
             .filter(|v| is_valid_hhmm(v))
             .unwrap_or_else(|| default.to_string())
+    }
+
+    /// 当前使用等级是否为高级（报表链路仅高级运行）
+    async fn usage_level_advanced(&self) -> bool {
+        super::usage_level::read_usage_level(&self.system_config_mapper).await
+            == crab_chatagent::UsageLevel::Advanced
     }
 
     /// 生成单日日报（幂等：同日重复生成覆盖）

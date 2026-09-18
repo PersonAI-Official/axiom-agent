@@ -834,5 +834,6 @@ pub fn build_mock_context() -> ToolBuildContext {
         tool_permissions: HashMap::new(),
         cron_inspection: false,
         ask_user_disabled: false,
+        usage_level: crab_chatagent::UsageLevel::Advanced,
     }
 }

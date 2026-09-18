@@ -541,6 +541,8 @@ async fn build_and_run_agent_cli(
     .build();
 
     let sub_agent_router = Arc::new(SubAgentChatRouter::new());
+    // 使用等级（system_config 的 usageLevel）：裁剪监控告警/定时任务/技能与 MCP 等工具分类
+    let usage_level = crate::config::usage_level::read_usage_level(&data.system_config_mapper).await;
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
         workspace_id: workspace_id.to_string(),
@@ -575,6 +577,7 @@ async fn build_and_run_agent_cli(
         tool_permissions,
         cron_inspection: false,
         ask_user_disabled: false,
+        usage_level,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 

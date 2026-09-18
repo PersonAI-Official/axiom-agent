@@ -1,8 +1,10 @@
 //! 应用通知 Tauri 命令（基于 crab-serverapi `notification` 模块）
 //!
 //! 通知由服务端管理端配置，客户端启动时拉取当前用户未读通知弹窗展示：
-//! - `sticky` 固定通知：常驻展示给全部用户（如产品介绍），不受已读影响；
+//! - `sticky` 固定通知：常驻展示给全部用户（如产品介绍），不受已读影响，按产品编码检索；
 //! - `all` 全部用户广播 / `selected` 选定用户定向：展示后标记已读，下次不再返回。
+//!
+//! 固定通知统一按本产品编码（`PRODUCT_CODE`）检索，服务端仅返回该产品的固定通知。
 //!
 //! 两条命令均按 plugin_client_check 的优雅降级模式处理异常：
 //! 未配置服务端 / 未登录 / 网络失败时记 warn 日志并返回空结果，不在启动时打扰用户
@@ -62,7 +64,7 @@ async fn build_notification_client(
     Some((client, context))
 }
 
-/// 查询当前用户的未读通知（固定通知随机轮换 `stickyLimit` 条，默认 3）
+/// 查询当前用户的未读通知（固定通知按产品编码检索，随机轮换 `stickyLimit` 条，默认 3）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn notification_unread(
     state: State<'_, AppState>,
@@ -72,7 +74,11 @@ pub async fn notification_unread(
         return Ok(Res::ok(Vec::new()));
     };
     let items = match client
-        .unread_with_sticky_limit(&context, sticky_limit.unwrap_or(STICKY_LOAD_LIMIT))
+        .unread_by_product(
+            &context,
+            crate::updater::PRODUCT_CODE,
+            Some(sticky_limit.unwrap_or(STICKY_LOAD_LIMIT)),
+        )
         .await
     {
         Ok(items) => items,

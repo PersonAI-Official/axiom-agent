@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import {
     Clock,
     Database,
@@ -12,8 +13,13 @@ import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
 import DbMetricTrends from '../components/DbMetricTrends.vue'
 import { formatTime, riskMeta, execMeta, type OpsTone } from '../meta'
+import { useOpsConfigStore, metricAllowed } from '../stores/config'
 import type { Datasource, DatasourceDetail } from '../stores/datasources'
 import type { RiskLevel, ExecStatus } from '../types'
+
+const opsConfig = useOpsConfigStore()
+// 指标趋势依赖周期采集产生的时序数据，仅高级开放（与手动采集入口同规则）
+const metricEnabled = computed(() => metricAllowed(opsConfig.usageLevel))
 
 const props = defineProps<{
     datasource: Datasource | undefined
@@ -117,8 +123,8 @@ function statusLabel(status: string): string {
         </div>
       </div>
 
-      <!-- 趋势 -->
-      <div class="ops-card detail-card">
+      <!-- 趋势（依赖指标采集，仅高级开放） -->
+      <div v-if="metricEnabled" class="ops-card detail-card">
         <div class="ops-mono-tag detail-section-label">
           <Activity :size="13" /> 近 60 分钟趋势
         </div>
