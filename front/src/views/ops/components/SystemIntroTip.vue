@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
+    disableNotificationDisplay,
     isNotificationDisplayEnabled,
     loadNotificationGroups,
     markNotificationsRead,
@@ -140,6 +141,22 @@ onBeforeUnmount(() => {
 function close() {
     open.value = false
 }
+
+// 永久关闭：置系统配置「通知显示」为隐藏（后续启动不再弹窗），成功后关闭弹窗；
+// 失败时 invoke 层已弹出错误提示，弹窗保持打开，可重试或用「关闭」仅收起本次
+const closingForever = ref(false)
+async function closeForever() {
+    if (closingForever.value) return
+    closingForever.value = true
+    try {
+        await disableNotificationDisplay()
+        close()
+    } catch {
+        /* 错误提示已由 invoke 层统一弹出 */
+    } finally {
+        closingForever.value = false
+    }
+}
 </script>
 
 <template>
@@ -220,6 +237,9 @@ function close() {
           </div>
 
           <div class="intro-footer">
+            <button class="intro-btn intro-btn--muted" :disabled="closingForever" @click="closeForever">
+              永久关闭
+            </button>
             <button class="intro-btn intro-btn--ghost" @click="close">关闭</button>
           </div>
         </div>
@@ -608,6 +628,23 @@ function close() {
   &:hover {
     background: var(--app-bg-hover);
     color: var(--app-text);
+  }
+}
+
+/* 次要动作：纯文字弱化样式，避免与主操作抢视觉 */
+.intro-btn--muted {
+  border: none;
+  background: transparent;
+  color: var(--app-text-tertiary);
+
+  &:hover:not(:disabled) {
+    background: rgba(var(--app-text-rgb), 0.05);
+    color: var(--app-text-secondary);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
   }
 }
 

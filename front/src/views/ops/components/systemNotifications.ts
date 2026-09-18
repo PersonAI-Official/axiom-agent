@@ -30,6 +30,11 @@ export async function isNotificationDisplayEnabled(): Promise<boolean> {
     }
 }
 
+/** 永久关闭通知弹窗：置系统配置「通知显示」为隐藏（失败时 invoke 层已提示并抛错） */
+export function disableNotificationDisplay(): Promise<unknown> {
+    return configApi.updateSystemConfig({ notifyDisplayEnabled: false })
+}
+
 /** 通知类别：固定通知 / 全部通知 / 指定通知 */
 export type NotificationCategory = 'sticky' | 'all' | 'selected'
 
