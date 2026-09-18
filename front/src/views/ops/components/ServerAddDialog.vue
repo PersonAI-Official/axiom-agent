@@ -152,10 +152,12 @@ function currentCredential(): string {
 }
 
 function onSubmit() {
-    // plugin 模式下用户名非必填，空值提交 '-'（gRPC 插件连接不依赖用户名，后端按字符串存储）
-    const username = isPlugin.value
-        ? (form.value.username.trim() || '-')
-        : form.value.username
+    if (!form.value.port || form.value.port < 1 || form.value.port > 65535) {
+        ElMessage.warning('请填写有效端口（1-65535）')
+        return
+    }
+    // plugin 模式不展示用户名输入（gRPC 插件连接不依赖用户名），统一提交 '-'（后端按字符串存储）
+    const username = isPlugin.value ? '-' : form.value.username
     const base = {
         name: form.value.name.trim(),
         host: form.value.host || form.value.ip,
@@ -213,14 +215,14 @@ function onSubmit() {
           <input v-model="form.ip" class="ops-input ops-mono form-input" placeholder="10.20.0.1" />
         </div>
       </div>
-      <div class="form-grid-3">
+      <div :class="isPlugin ? 'form-grid-2' : 'form-grid-3'">
         <div>
-          <label class="ops-mono-tag form-label">端口</label>
+          <label class="ops-mono-tag form-label required">端口</label>
           <input v-model.number="form.port" type="number" class="ops-input ops-mono form-input" :placeholder="isPlugin ? '50051' : '22'" />
         </div>
-        <div>
-          <label class="ops-mono-tag form-label" :class="{ required: !isPlugin }">用户</label>
-          <input v-model="form.username" class="ops-input ops-mono form-input" :placeholder="isPlugin ? '选填（提交为 -）' : ''" />
+        <div v-if="!isPlugin">
+          <label class="ops-mono-tag form-label required">用户</label>
+          <input v-model="form.username" class="ops-input ops-mono form-input" />
         </div>
         <div>
           <label class="ops-mono-tag form-label">位置</label>
@@ -355,7 +357,7 @@ function onSubmit() {
   color: var(--app-text-secondary);
 }
 
-/* 必填项标记（与手动校验保持一致：IP/用户/新增时凭证） */
+/* 必填项标记（与手动校验保持一致：IP/端口/用户(SSH)/新增时凭证） */
 .form-label.required::after {
   content: ' *';
   color: var(--app-danger);
