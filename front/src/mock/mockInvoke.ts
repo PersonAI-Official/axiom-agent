@@ -21,6 +21,15 @@ function uid(prefix = 'mock'): string {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+/** 应用通知：未读通知（固定通知 3 条轮换 + 全部/指定各最多 3 条） */
+const mockNotifications = [
+    { id: 'ntf-sticky-1', content: 'Axiom Agent 支持用自然语言描述运维需求，自动生成命令并经风险判定后执行。', imageUrls: [], targetType: 'sticky', createdAt: '2026-09-17T00:00:00Z' },
+    { id: 'ntf-sticky-2', content: '内置 137 条危险扫描规则，周期对服务器做只读探测，隐患自动闭环治理。', imageUrls: [], targetType: 'sticky', createdAt: '2026-09-16T00:00:00Z' },
+    { id: 'ntf-sticky-3', content: '定时巡检、指标聚合、智能预测等自动化任务开箱即用，异常自动告警联动排查。', imageUrls: [], targetType: 'sticky', createdAt: '2026-09-15T00:00:00Z' },
+    { id: 'ntf-all-1', content: '【升级公告】新版本已发布，本次更新优化了上下文压缩策略与整体稳定性，欢迎体验。', imageUrls: [], targetType: 'all', createdAt: '2026-09-17T01:00:00Z' },
+    { id: 'ntf-selected-1', content: '【定向通知】您的账号已加入产品体验计划，将优先收到新功能内测邀请。', imageUrls: [], targetType: 'selected', createdAt: '2026-09-17T02:00:00Z' },
+]
+
 /** 自动扫描：内置规则目录（覆盖 fault / anomaly / security 三类；heavy 规则默认禁用） */
 const mockScanRules = [
     { id: 'rule-f01', category: 'fault', level: 'critical', title: '进程崩溃未拉起', description: '检测关键进程崩溃后未被守护进程拉起', heavy: false, enabled: true },
@@ -729,6 +738,12 @@ export async function handleMockCommand<T = unknown>(
         })
         return delay(saved as unknown as T)
     }
+
+    // ---- 应用通知（系统通知弹窗：固定/全部/指定） ----
+    case 'notification_unread':
+        return delay(mockNotifications as unknown as T)
+    case 'notification_mark_read':
+        return delay(null as unknown as T)
 
     // ---- 兜底 ----
     default:

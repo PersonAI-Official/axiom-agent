@@ -548,10 +548,11 @@ onBeforeUnmount(() => {
 }
 
 .brand-name {
-    font-size: 30px;
+    font-size: 26px;
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--app-text);
+    white-space: nowrap;
 }
 
 .brand-tagline {
@@ -788,6 +789,10 @@ onBeforeUnmount(() => {
 
     .brand-header {
         align-items: flex-start;
+    }
+
+    .brand-name {
+        font-size: 22px;
     }
 }
 </style>

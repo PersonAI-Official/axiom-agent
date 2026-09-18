@@ -79,6 +79,7 @@ export type SettingsForm = {
     opsVirusProcFp: string
     opsVirusLkmFp: string
     opsVirusFilePattern: string
+    notifyDisplayEnabled: boolean
     soulContent: string
 }
 
@@ -137,6 +138,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusProcFp: DEFAULT_OPS_VIRUS_PROC_FP,
         opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
+        notifyDisplayEnabled: true,
         soulContent: '',
     })
 
@@ -251,6 +253,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusProcFp: configMap['opsVirusProcFp'] || DEFAULT_OPS_VIRUS_PROC_FP,
                 opsVirusLkmFp: configMap['opsVirusLkmFp'] || DEFAULT_OPS_VIRUS_LKM_FP,
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
+                // 通知显示：缺省（未配置过）默认显示
+                notifyDisplayEnabled: configMap['notifyDisplayEnabled'] !== 'false',
                 soulContent: configMap['soulContent'] || '',
             }
         }
@@ -402,6 +406,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     sessionShortSize: settingsForm.value.sessionShortSize,
                     serverUrl: settingsForm.value.serverUrl,
                     workspacePath: settingsForm.value.workspacePath,
+                    notifyDisplayEnabled: settingsForm.value.notifyDisplayEnabled,
                 })
             }
             if (currentTab === 'ops') {

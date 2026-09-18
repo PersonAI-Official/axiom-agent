@@ -119,6 +119,26 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
         </div>
     </section>
+    <section class="section-card">
+        <div class="section-title">通知配置</div>
+        <div class="section-grid">
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>通知显示</span>
+                    <el-tooltip content="启动时是否弹窗展示服务端通知（固定通知 / 全部通知 / 指定通知），默认显示。" placement="top">
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-radio-group
+                    :model-value="props.form.notifyDisplayEnabled ? 'true' : 'false'"
+                    @update:model-value="(value) => updateForm('notifyDisplayEnabled', value === 'true')"
+                >
+                    <el-radio value="true">显示</el-radio>
+                    <el-radio value="false">隐藏</el-radio>
+                </el-radio-group>
+            </el-form-item>
+        </div>
+    </section>
 </template>
 
 <style scoped>

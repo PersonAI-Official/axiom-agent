@@ -1,19 +1,26 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { featureTips, type FeatureTip } from './featureTips'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import {
+    isNotificationDisplayEnabled,
+    loadNotificationGroups,
+    markNotificationsRead,
+    type NotificationGroup,
+} from './systemNotifications'
 
-// 永久关闭标记：写入后不再展示（本地持久化）
-const DISMISS_KEY = 'axiom_system_intro_dismissed'
-// 已展示标记：首次展示后写入，之后不再自动弹出（避免每次启动都遮挡页面）
+// 首次启动展示标记：写入后固定通知（产品介绍）不再自动弹出（本地持久化，
+// 复用历史 key，老用户已展示过的不重复弹出）；普通通知有未读即弹出，不受此限制
 const SHOWN_KEY = 'axiom_system_intro_shown'
-// 每次展示的功能说明条数
-const TIPS_COUNT = 3
 
 const open = ref(false)
-const tips = ref<FeatureTip[]>([])
+const groups = ref<NotificationGroup[]>([])
+const activeGroup = ref(0)
 const currentIndex = ref(0)
 
-// 可展示的插画图标（assets/svg/tips 下，已注册为 icon-tips-* 符号）
+const currentGroup = computed(() => groups.value[activeGroup.value] ?? null)
+const currentTip = computed(() => currentGroup.value?.items[currentIndex.value] ?? null)
+
+// 可展示的插画图标（assets/svg/tips 下，已注册为 icon-tips-* 符号），
+// 通知未配图时轮换展示
 const TIP_ICONS = [
     'server-2',
     'server-3',
@@ -22,31 +29,29 @@ const TIP_ICONS = [
     'team-collaboration',
     'team-cooperation',
 ]
-const icons = ref<string[]>([])
 
-// 随机抽取 TIPS_COUNT 个插画图标（洗牌后取前 N 个）
-function pickRandomIcons(): string[] {
+// 每组随机抽取一组插画图标（洗牌后取前 N 个，与组内通知一一对应）
+const iconsByGroup = ref<string[][]>([])
+
+function pickRandomIcons(count: number): string[] {
     const arr = [...TIP_ICONS]
     for (let i = arr.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1))
         ;[arr[i], arr[j]] = [arr[j], arr[i]]
     }
-    return arr.slice(0, TIPS_COUNT)
+    return Array.from({ length: count }, (_, i) => arr[i % arr.length]!)
 }
 
-const currentIcon = computed(() => icons.value[currentIndex.value] ?? TIP_ICONS[0])
+const currentIcon = computed(
+    () => iconsByGroup.value[activeGroup.value]?.[currentIndex.value] ?? TIP_ICONS[0]
+)
 
-// 随机抽取 TIPS_COUNT 条功能说明（洗牌后取前 N 条）
-function pickRandomTips(): FeatureTip[] {
-    const arr = [...featureTips]
-    for (let i = arr.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1))
-        ;[arr[i], arr[j]] = [arr[j], arr[i]]
-    }
-    return arr.slice(0, TIPS_COUNT)
-}
-
-const currentTip = computed(() => tips.value[currentIndex.value] ?? null)
+// 通知配图（签名临时地址，实时加载）；加载失败（如已过期）回退插画图标
+const currentImage = computed(() => currentTip.value?.imageUrls?.[0] ?? '')
+const imageFailed = ref(false)
+watch(currentImage, () => {
+    imageFailed.value = false
+})
 
 // 切换方向：1 向前 / -1 向后，用于过渡动画方向
 const direction = ref(1)
@@ -56,25 +61,36 @@ const transitionName = computed(() => (direction.value >= 0 ? 'tip-next' : 'tip-
 const CAROUSEL_INTERVAL = 4000
 let carouselTimer: ReturnType<typeof setInterval> | undefined
 
-// 下一条：循环切换
+// 下一条：组内循环切换
 function next() {
-    if (!tips.value.length) return
+    const items = currentGroup.value?.items ?? []
+    if (!items.length) return
     direction.value = 1
-    currentIndex.value = (currentIndex.value + 1) % tips.value.length
+    currentIndex.value = (currentIndex.value + 1) % items.length
 }
 
-// 上一条：循环切换
+// 上一条：组内循环切换
 function prev() {
-    if (!tips.value.length) return
+    const items = currentGroup.value?.items ?? []
+    if (!items.length) return
     direction.value = -1
-    currentIndex.value = (currentIndex.value - 1 + tips.value.length) % tips.value.length
+    currentIndex.value = (currentIndex.value - 1 + items.length) % items.length
 }
 
-// 点击指示点切换到指定条目
+// 点击指示点切换到组内指定条目
 function selectTip(index: number) {
     if (index === currentIndex.value) return
     direction.value = index > currentIndex.value ? 1 : -1
     currentIndex.value = index
+    restartCarousel()
+}
+
+// 切换通知类别页签：从头展示该组第一条
+function selectGroup(index: number) {
+    if (index === activeGroup.value) return
+    direction.value = index > activeGroup.value ? 1 : -1
+    activeGroup.value = index
+    currentIndex.value = 0
     restartCarousel()
 }
 
@@ -101,17 +117,24 @@ function onKeydown(e: KeyboardEvent) {
     if (e.key === 'ArrowRight') next()
 }
 
-onMounted(() => {
-    // 仅首次启动且未永久关闭时展示一次：展示即写入标记，之后不再自动弹出，
-    // 避免全屏遮罩每次启动都拦截页面操作（如对话输入框的粘贴/上传文件）
-    if (!localStorage.getItem(SHOWN_KEY) && !localStorage.getItem(DISMISS_KEY)) {
-        localStorage.setItem(SHOWN_KEY, '1')
-        tips.value = pickRandomTips()
-        icons.value = pickRandomIcons()
-        open.value = true
-        startCarousel()
-    }
+onMounted(async () => {
     window.addEventListener('keydown', onKeydown)
+    // 系统配置-系统配置「通知显示」为隐藏时直接跳过（不拉取、不标记已读，
+    // 未读保留，重新开启后下次启动继续弹出）
+    if (!(await isNotificationDisplayEnabled())) return
+    // 拉取未读通知并按固定/全部/指定分类（已加载的通知立即后台标记已读）
+    const loaded = await loadNotificationGroups()
+    if (!loaded.length) return
+    const hasNormal = loaded.some((group) => group.category !== 'sticky')
+    const firstLaunch = !localStorage.getItem(SHOWN_KEY)
+    // 仅普通通知（全部/指定）有未读、或首次启动有固定通知（产品介绍）时弹出
+    if (!hasNormal && !firstLaunch) return
+    localStorage.setItem(SHOWN_KEY, '1')
+    groups.value = loaded
+    iconsByGroup.value = loaded.map((group) => pickRandomIcons(group.items.length))
+    markNotificationsRead(loaded.flatMap((group) => group.items))
+    open.value = true
+    startCarousel()
 })
 
 onBeforeUnmount(() => {
@@ -119,14 +142,8 @@ onBeforeUnmount(() => {
     stopCarousel()
 })
 
-// 关闭：隐藏本次弹窗（首次展示已写入标记，下次启动不再自动弹出）
+// 关闭：隐藏本次弹窗
 function close() {
-    open.value = false
-}
-
-// 永久关闭：写入标记，之后不再弹出
-function dismissForever() {
-    localStorage.setItem(DISMISS_KEY, '1')
     open.value = false
 }
 </script>
@@ -151,8 +168,8 @@ function dismissForever() {
             <div class="intro-brand">
               <span class="intro-logo">A</span>
               <div class="intro-brand-text">
-                <span class="intro-title">功能说明</span>
-                <span class="intro-subtitle">Axiom Agent 使用小贴士</span>
+                <span class="intro-title">系统通知</span>
+                <span class="intro-subtitle">Axiom Agent 通知中心</span>
               </div>
             </div>
             <button class="intro-close" title="关闭" @click="close">
@@ -161,23 +178,43 @@ function dismissForever() {
           </div>
 
           <div class="intro-body">
+            <!-- 类别页签：固定通知 / 全部通知 / 指定通知（仅一类时隐藏） -->
+            <div v-if="groups.length > 1" class="tip-tabs">
+              <button
+                v-for="(group, i) in groups"
+                :key="group.category"
+                class="tip-tab"
+                :class="{ 'tip-tab--active': activeGroup === i }"
+                @click="selectGroup(i)"
+              >
+                {{ group.label }}
+              </button>
+            </div>
+
             <div class="tip-image">
-              <svg aria-hidden="true">
+              <!-- 通知配图为带时效的签名临时地址，实时加载展示，失败回退插画 -->
+              <img
+                v-if="currentImage && !imageFailed"
+                :src="currentImage"
+                alt=""
+                @error="imageFailed = true"
+              />
+              <svg v-else aria-hidden="true">
                 <use :href="`#icon-tips-${currentIcon}`" />
               </svg>
             </div>
             <div class="tip-main">
               <div class="tip-content">
                 <Transition :name="transitionName" mode="out-in">
-                  <div :key="currentIndex" class="tip-item">
-                    <span class="tip-module">{{ currentTip?.module }}</span>
-                    <p class="intro-text">{{ currentTip?.description }}</p>
+                  <div :key="`${activeGroup}-${currentIndex}`" class="tip-item">
+                    <span class="tip-module">{{ currentGroup?.label }}</span>
+                    <p class="intro-text">{{ currentTip?.content }}</p>
                   </div>
                 </Transition>
               </div>
               <div class="tip-indicator">
                 <button
-                  v-for="(_, i) in tips"
+                  v-for="(_, i) in currentGroup?.items"
                   :key="i"
                   class="tip-dot"
                   :class="{ 'tip-dot--active': currentIndex === i }"
@@ -190,7 +227,6 @@ function dismissForever() {
 
           <div class="intro-footer">
             <button class="intro-btn intro-btn--ghost" @click="close">关闭</button>
-            <button class="intro-btn intro-btn--primary" @click="dismissForever">永久关闭</button>
           </div>
         </div>
       </div>
@@ -379,6 +415,45 @@ function dismissForever() {
   padding: 8px 0;
 }
 
+/* 类别页签：固定通知 / 全部通知 / 指定通知 */
+.tip-tabs {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: center;
+  gap: 10px;
+  padding: 4px 0 14px;
+}
+
+.tip-tab {
+  height: 32px;
+  padding: 0 18px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-pill);
+  background: var(--app-bg-muted);
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s, color 0.18s, border-color 0.18s;
+
+  &:hover {
+    color: var(--app-text);
+    background: var(--app-bg-hover);
+  }
+
+  &--active {
+    border-color: transparent;
+    background: var(--app-accent);
+    color: var(--app-white);
+    box-shadow: 0 4px 12px rgba(var(--app-accent-rgb), 0.3);
+
+    &:hover {
+      background: var(--app-accent);
+      color: var(--app-white);
+    }
+  }
+}
+
 /* 插画展示区 */
 .tip-image {
   display: flex;
@@ -390,10 +465,18 @@ function dismissForever() {
   background:
     radial-gradient(80% 100% at 50% 0%, rgba(var(--app-accent-rgb), 0.1), transparent 70%),
     rgba(var(--app-text-rgb), 0.02);
+  overflow: hidden;
 
   svg {
     width: 100%;
     height: 100%;
+  }
+
+  /* 通知配图（签名临时地址）等比完整展示 */
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
   }
 }
 

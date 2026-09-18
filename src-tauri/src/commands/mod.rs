@@ -12,6 +12,7 @@ pub mod file;
 pub mod mcp;
 pub mod memory;
 pub mod model_config;
+pub mod notifications;
 pub mod ops;
 pub mod ops_graph;
 pub mod ops_notify;

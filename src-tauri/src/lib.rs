@@ -1573,6 +1573,9 @@ pub fn run() {
             commands::feedback::feedback_unread_count,
             commands::feedback::feedback_messages,
             commands::feedback::feedback_send_message,
+            // 应用通知（服务端通知拉取与标记已读）
+            commands::notifications::notification_unread,
+            commands::notifications::notification_mark_read,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
