@@ -549,8 +549,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         await init()
         const session = current.value
         if (!session) return
+        const wasResponding = session.isResponding
+        const messageId = uid()
         session.messages.push({
-            id: uid(),
+            id: messageId,
             role: 'user',
             content: text,
             attachments,
@@ -571,8 +573,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             )
         } catch (e) {
             if (expectingSessionId === session.id) expectingSessionId = ''
-            // 发送请求失败即无运行产生，复位回答态避免 UI 卡在"正在回复"
-            session.isResponding = false
+            // 发送被拒绝（智能体运行/暂停恢复窗口等）：回滚乐观添加的用户消息，
+            // 避免界面留下一条后端从未受理的消息；错误提示由 invoke 层统一弹出
+            const idx = session.messages.findIndex((m) => m.id === messageId)
+            if (idx >= 0) session.messages.splice(idx, 1)
+            session.isResponding = wasResponding
             throw e
         }
     }

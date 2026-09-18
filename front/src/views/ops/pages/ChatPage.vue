@@ -896,6 +896,14 @@ async function send(text?: string) {
             }))
             : undefined
         await chat.send(content, uploadFiles, attachments, model)
+    } catch {
+        // 发送失败：上方已清空输入框，这里回填内容避免用户输入丢失；
+        // 错误提示由 invoke 层统一弹出，不再重复提示
+        if (text === undefined && senderInstance) {
+            const draft = senderInstance.getText().trim()
+            await senderInstance.setText(draft ? `${content}\n${draft}` : content)
+        }
+        return
     } finally {
         sending.value = false
     }
