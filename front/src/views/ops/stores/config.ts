@@ -28,11 +28,11 @@ export const PAGE_MIN_LEVEL: Record<string, UsageLevel> = {
 /** 指标采集相关能力（数据源指标图表 / 手动采集）仅高级开放 */
 export const METRIC_MIN_LEVEL: UsageLevel = 'advanced'
 
-/** 解析 usageLevel 配置值；缺省或非法值回退 advanced（存量用户行为不变） */
+/** 解析 usageLevel 配置值；缺省或非法值回退 basic（初级为缺省档，与后端解析规则一致） */
 export function normalizeLevel(value?: string | null): UsageLevel {
     const v = (value ?? '').trim().toLowerCase()
     if (v === 'basic' || v === 'intermediate' || v === 'advanced') return v
-    return 'advanced'
+    return 'basic'
 }
 
 /** 当前等级是否可访问指定页面 */
@@ -50,10 +50,10 @@ export function metricAllowed(level: UsageLevel): boolean {
 // 运维场景使用等级：读取 system_config 的 usageLevel，驱动菜单/路由/页面区块裁剪。
 // 设置页切换等级后调用 setLevel 立即生效，无需刷新。
 export const useOpsConfigStore = defineStore('opsConfig', () => {
-    const usageLevel = ref<UsageLevel>('advanced')
+    const usageLevel = ref<UsageLevel>('basic')
     const loaded = ref(false)
 
-    /** 从 system_config 拉取使用等级（读取失败保持当前值，缺省视为 advanced） */
+    /** 从 system_config 拉取使用等级（读取失败保持当前值，缺省视为 basic） */
     async function ensureLoaded(force = false) {
         if (loaded.value && !force) return
         try {
@@ -64,7 +64,7 @@ export const useOpsConfigStore = defineStore('opsConfig', () => {
             usageLevel.value = normalizeLevel(item?.configValue)
             loaded.value = true
         } catch {
-            // 读取失败保持当前值（默认 advanced）
+            // 读取失败保持当前值（默认 basic）
         }
     }
 

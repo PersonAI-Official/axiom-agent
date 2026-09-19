@@ -141,7 +141,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
         notifyDisplayEnabled: true,
-        usageLevel: 'advanced',
+        usageLevel: 'basic',
         soulContent: '',
     })
 
@@ -258,7 +258,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
                 // 通知显示：缺省（未配置过）默认显示
                 notifyDisplayEnabled: configMap['notifyDisplayEnabled'] !== 'false',
-                // 使用等级：缺省回退高级（与后端解析规则一致）
+                // 使用等级：缺省回退初级（与后端解析规则一致）
                 usageLevel: normalizeLevel(configMap['usageLevel']),
                 soulContent: configMap['soulContent'] || '',
             }

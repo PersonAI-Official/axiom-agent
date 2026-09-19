@@ -7,22 +7,22 @@
 /// 使用等级：三档严格递进（`Basic` < `Intermediate` < `Advanced`），高档完全包含低档能力
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum UsageLevel {
-    /// 初级：管理 + 对话 + 备份 + 记忆（无自动化、无指标采集、无监控告警）
+    /// 初级：管理 + 对话 + 备份 + 记忆（无自动化、无指标采集、无监控告警；缺省档）
+    #[default]
     Basic,
     /// 中级：初级 + 定时任务、技能与工具、审计
     Intermediate,
-    /// 高级：全功能（缺省档，存量用户行为不变）
-    #[default]
+    /// 高级：全功能
     Advanced,
 }
 
 impl UsageLevel {
-    /// 解析 system_config 的 `usageLevel` 值；缺省或非法值回退高级
+    /// 解析 system_config 的 `usageLevel` 值；缺省或非法值回退初级
     pub fn from_config_value(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "basic" => Self::Basic,
             "intermediate" => Self::Intermediate,
-            _ => Self::Advanced,
+            "advanced" => Self::Advanced,
+            _ => Self::Basic,
         }
     }
 
@@ -47,9 +47,9 @@ mod tests {
     }
 
     #[test]
-    fn from_config_value_falls_back_to_advanced() {
-        assert_eq!(UsageLevel::from_config_value(""), UsageLevel::Advanced);
-        assert_eq!(UsageLevel::from_config_value("whatever"), UsageLevel::Advanced);
+    fn from_config_value_falls_back_to_basic() {
+        assert_eq!(UsageLevel::from_config_value(""), UsageLevel::Basic);
+        assert_eq!(UsageLevel::from_config_value("whatever"), UsageLevel::Basic);
         assert_eq!(
             UsageLevel::from_config_value("  BASIC \n"),
             UsageLevel::Basic
@@ -57,11 +57,11 @@ mod tests {
     }
 
     #[test]
-    fn levels_are_ordered_and_default_is_advanced() {
+    fn levels_are_ordered_and_default_is_basic() {
         assert!(UsageLevel::Basic < UsageLevel::Intermediate);
         assert!(UsageLevel::Intermediate < UsageLevel::Advanced);
         assert!(UsageLevel::Intermediate.at_least(UsageLevel::Basic));
         assert!(!UsageLevel::Basic.at_least(UsageLevel::Intermediate));
-        assert_eq!(UsageLevel::default(), UsageLevel::Advanced);
+        assert_eq!(UsageLevel::default(), UsageLevel::Basic);
     }
 }

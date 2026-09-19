@@ -9,7 +9,7 @@ use crab_chatagent::UsageLevel;
 use crab_storage::SystemConfigMapper;
 
 /// 从 system_config 读取使用等级（`usageLevel`）；
-/// 缺省行或非法值回退 [`UsageLevel::Advanced`]，保证存量用户行为不变
+/// 缺省行或非法值回退 [`UsageLevel::Basic`]（初级为缺省档）
 pub async fn read_usage_level(mapper: &Arc<dyn SystemConfigMapper>) -> UsageLevel {
     let value = mapper
         .select_by_key("usageLevel")

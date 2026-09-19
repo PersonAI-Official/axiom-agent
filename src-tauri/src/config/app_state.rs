@@ -644,7 +644,7 @@ impl AppState {
         }
     }
 
-    /// 当前使用等级（usageLevel；缺省回退 advanced，见 config/usage_level.rs 与
+    /// 当前使用等级（usageLevel；缺省回退 basic，见 config/usage_level.rs 与
     /// docs/服务器运维智能体设计文档/13-使用等级功能设计.md）
     pub async fn usage_level(&self) -> crab_chatagent::UsageLevel {
         crab_chatagent::UsageLevel::from_config_value(

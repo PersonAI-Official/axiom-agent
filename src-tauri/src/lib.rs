@@ -530,11 +530,11 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
     )?;
 
     // 使用等级（13-使用等级功能设计）：三档递进裁剪页面入口/智能体工具/后台引擎；
-    // 默认 advanced，存量用户行为不变
+    // 默认 basic（初级），低门槛起步，需要的用户在设置页提升等级
     conn.execute_batch(
         r#"
         INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
-        ('103', 'usageLevel', 'advanced', '使用等级（basic 初级 / intermediate 中级 / advanced 高级），控制页面菜单、智能体工具与后台引擎的三档递进裁剪', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        ('103', 'usageLevel', 'basic', '使用等级（basic 初级 / intermediate 中级 / advanced 高级），控制页面菜单、智能体工具与后台引擎的三档递进裁剪', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
         "#,
     )?;
 
