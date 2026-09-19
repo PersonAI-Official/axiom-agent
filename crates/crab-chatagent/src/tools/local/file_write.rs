@@ -345,7 +345,7 @@ impl FunctionTool for RegexReplaceTool {
     }
 
     fn description(&self) -> &str {
-        "按正则表达式替换文件内容：path 为文件或目录（目录时递归处理其下全部文件）；replacement 支持用 $1/$2 等引用捕获组；仅处理文本文件"
+        "按正则表达式替换文件内容：path 为文件或目录（目录时递归处理其下全部文件）；^/$ 为行首/行尾锚、按行匹配；replacement 支持用 $1/$2 等引用捕获组；仅处理文本文件"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

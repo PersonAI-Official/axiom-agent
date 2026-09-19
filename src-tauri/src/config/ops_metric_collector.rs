@@ -10,6 +10,10 @@
 //! 系统线程总数（/proc/PID/task 目录计数）与内核线程上限（/proc/sys/kernel/threads-max）、
 //! 网络最大带宽（up 状态物理网卡速率之和）。
 //!
+//! 使用等级：指标采集全等级运行（服务器管理页水位/趋势数据的来源）；采集器内的
+//! 告警链路（阈值/突增/服务监控/失联告警）仅高级等级运行，低等级只采集指标与状态
+//! 供页面展示，不产生告警与通知（每轮循环重读等级，切换后下一轮生效）。
+//!
 //! 阈值告警（§4.2 表）：CPU ≥90 critical、内存 ≥85 critical、磁盘 ≥85 warning；
 //! 连接数占比（实际连接数/最大连接数）≥85 warning；线程数占比（系统线程总数/内核线程上限）
 //! ≥85 warning（上限不可用时跳过判定）；带宽占比（入/出速率/最大带宽）≥85 warning；
@@ -276,12 +280,8 @@ impl OpsMetricCollector {
             // tokio::time::interval 创建后周期不可变，改用 sleep 循环以便每轮重读配置
             let interval_secs = self.read_interval_secs().await;
             tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-            // 使用等级守卫：周期采集仅高级运行（等级切换后下一轮生效，无需重启）
-            if super::usage_level::read_usage_level(&self.system_config_mapper).await
-                != crab_chatagent::UsageLevel::Advanced
-            {
-                continue;
-            }
+            // 指标采集全等级运行（服务器管理页指标数据来源）；
+            // 采集器内告警链路仅高级（collect_targets 每轮重读等级，切换后下一轮生效）
             match self.collect_all().await {
                 Ok(()) => {
                     tracing::info!("[ops] 周期采集完成");
@@ -475,25 +475,35 @@ impl OpsMetricCollector {
     /// 采集全部非离线服务器（信号量限流 8 并发）；
     /// 有未恢复「主机失联」告警的离线服务器也一并探测，恢复连通即可自动转 online
     pub async fn collect_all(self: &Arc<Self>) -> Result<(), String> {
+        // 使用等级每轮重读：告警链路仅高级运行（等级切换后下一轮生效，无需重启）
+        let alerts_enabled = super::usage_level::read_usage_level(&self.system_config_mapper)
+            .await
+            .at_least(crab_chatagent::UsageLevel::Advanced);
         let servers = self
             .ops_server_mapper
             .select_all()
             .await
             .map_err(|e| format!("查询服务器列表失败: {e}"))?;
-        let lost_server_ids: Vec<String> = self
-            .ops_alert_mapper
-            .select_unresolved(None)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|a| a.message.contains("主机失联"))
-            .map(|a| a.server_id)
-            .collect();
-        let targets: Vec<OpsServerPo> = servers
-            .into_iter()
-            .filter(|s| s.status != "offline" || lost_server_ids.contains(&s.id))
-            .collect();
-        self.collect_targets(targets).await;
+        let targets: Vec<OpsServerPo> = if alerts_enabled {
+            let lost_server_ids: Vec<String> = self
+                .ops_alert_mapper
+                .select_unresolved(None)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.message.contains("主机失联"))
+                .map(|a| a.server_id)
+                .collect();
+            servers
+                .into_iter()
+                .filter(|s| s.status != "offline" || lost_server_ids.contains(&s.id))
+                .collect()
+        } else {
+            // 低等级无「主机失联」告警标记：离线服务器也纳入采集，
+            // 恢复连通后由状态流转自动转回 online
+            servers
+        };
+        self.collect_targets(targets, alerts_enabled).await;
         Ok(())
     }
 
@@ -513,7 +523,10 @@ impl OpsMetricCollector {
                 .map_err(|e| format!("查询服务器列表失败: {e}"))?,
         };
         let ids: Vec<String> = targets.iter().map(|s| s.id.clone()).collect();
-        self.collect_targets(targets).await;
+        let alerts_enabled = super::usage_level::read_usage_level(&self.system_config_mapper)
+            .await
+            .at_least(crab_chatagent::UsageLevel::Advanced);
+        self.collect_targets(targets, alerts_enabled).await;
 
         let fail_counts = self.fail_counts.lock().await;
         let results = ids
@@ -534,7 +547,7 @@ impl OpsMetricCollector {
         Ok(results)
     }
 
-    async fn collect_targets(self: &Arc<Self>, targets: Vec<OpsServerPo>) {
+    async fn collect_targets(self: &Arc<Self>, targets: Vec<OpsServerPo>, alerts_enabled: bool) {
         let (cpu_threshold, memory_threshold, disk_threshold, conn_threshold, thread_threshold, bandwidth_threshold, max_fail_count, retention_hours) =
             self.read_thresholds().await;
         let net_config = self.read_net_config().await;
@@ -565,6 +578,7 @@ impl OpsMetricCollector {
                         retention_hours,
                         flap_config,
                         spike_config,
+                        alerts_enabled,
                     )
                     .await
                 {
@@ -580,7 +594,7 @@ impl OpsMetricCollector {
                             &format!("采样失败：{e}"),
                         );
                         collector
-                            .on_collect_failure(&server.id, max_fail_count)
+                            .on_collect_failure(&server.id, max_fail_count, alerts_enabled)
                             .await;
                     }
                 }
@@ -591,7 +605,7 @@ impl OpsMetricCollector {
         }
     }
 
-    /// 采集单台服务器：SSH exec → 解析 → 落库 → 阈值/突增告警 → 服务状态监控 → 状态流转
+    /// 采集单台服务器：SSH exec → 解析 → 落库 → 告警判定（仅高级）→ 状态流转
     async fn collect_server(
         self: &Arc<Self>,
         server: &OpsServerPo,
@@ -607,6 +621,7 @@ impl OpsMetricCollector {
         retention_hours: i64,
         flap_config: (i64, u32),
         spike_config: (f64, f64, f64),
+        alerts_enabled: bool,
     ) -> Result<(), String> {
         let ping_target = self.read_ping_target().await;
         let command = build_collect_command(&ping_target);
@@ -691,7 +706,8 @@ impl OpsMetricCollector {
             disk_write: sample.disk_write,
             net_latency: sample.net_latency,
             net_loss: sample.net_loss,
-            load_avg: sample.load_avg,
+            // clone：sample 后续仍以整体借用传入 evaluate_alerts（部分移动会阻断借用）
+            load_avg: sample.load_avg.clone(),
             uptime_seconds: sample.uptime_seconds,
             cpu_cores: sample.cpu_cores,
             memory_total_mb: sample.memory_total_mb,
@@ -749,11 +765,77 @@ impl OpsMetricCollector {
             &detail,
         );
 
-        // 连通恢复：清失败计数 + 恢复失联告警
+        // 连通恢复：清失败计数
         {
             let mut fail_counts = self.fail_counts.lock().await;
             fail_counts.remove(&server.id);
         }
+
+        // 告警链路（失联恢复/阈值/突增/服务监控/URL 探测/关键端口进程存活）仅高级运行；
+        // 低等级只采集指标与状态供页面展示，不产生告警与通知
+        if alerts_enabled {
+            self.evaluate_alerts(
+                server,
+                &result.stdout,
+                &sample,
+                rate_baseline,
+                cpu_threshold,
+                memory_threshold,
+                disk_threshold,
+                conn_threshold,
+                thread_threshold,
+                bandwidth_threshold,
+                net_config,
+                &critical_ports,
+                &critical_procs,
+                flap_config,
+                spike_config,
+            )
+            .await;
+        }
+
+        // 状态流转：有未恢复告警 → warning，无 → online
+        let has_unresolved = self
+            .ops_alert_mapper
+            .select_unresolved(Some(&server.id))
+            .await
+            .map(|alerts| !alerts.is_empty())
+            .unwrap_or(false);
+        let status = if has_unresolved { "warning" } else { "online" };
+        if server.status != status {
+            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            if let Err(e) = self
+                .ops_server_mapper
+                .update_status(&server.id, status, Some(now))
+                .await
+            {
+                tracing::warn!(server_id = %server.id, error = %e, "[ops] 更新服务器状态失败");
+            }
+        }
+        Ok(())
+    }
+
+    /// 告警链路判定（仅高级等级调用）：失联恢复 → 阈值/线程/带宽/网络质量/突增告警 →
+    /// 服务状态监控 → URL 探测 → 关键端口/进程存活
+    async fn evaluate_alerts(
+        &self,
+        server: &OpsServerPo,
+        stdout: &str,
+        sample: &MetricSample,
+        rate_baseline: Option<[f64; 4]>,
+        cpu_threshold: f64,
+        memory_threshold: f64,
+        disk_threshold: f64,
+        conn_threshold: f64,
+        thread_threshold: f64,
+        bandwidth_threshold: f64,
+        net_config: (f64, f64),
+        critical_ports: &[String],
+        critical_procs: &[String],
+        flap_config: (i64, u32),
+        spike_config: (f64, f64, f64),
+    ) {
+        // 连通恢复：恢复失联告警
         let _ = self
             .ops_alert_mapper
             .resolve_by_server_message(&server.id, "主机失联")
@@ -861,7 +943,7 @@ impl OpsMetricCollector {
 
         // 网络质量告警：延迟/丢包超阈值 → warning；ping 不可用时跳过判定并恢复既有告警
         let (net_latency_threshold, net_loss_threshold) = net_config;
-        if result.stdout.contains("__NO_PING__") {
+        if stdout.contains("__NO_PING__") {
             let _ = self
                 .ops_alert_mapper
                 .resolve_by_server_message(&server.id, "网络延迟")
@@ -933,35 +1015,15 @@ impl OpsMetricCollector {
         }
 
         // 服务状态监控：与基线对比，挂掉/异常/频繁变更触发告警
-        self.check_services(&server.id, &result.stdout, flap_config)
+        self.check_services(&server.id, stdout, flap_config)
             .await;
 
         // URL 可访问性探测：对绑定了 probe_url 的服务/容器发起 GET 探测，不可达 → critical 告警
         self.check_url_probes(&server.id).await;
 
         // 关键端口/进程存活：配置的端口未监听 / 进程消失 → 告警；恢复监听/出现 → 自动恢复
-        self.check_critical_liveness(&server.id, &result.stdout, &critical_ports, &critical_procs)
+        self.check_critical_liveness(&server.id, stdout, critical_ports, critical_procs)
             .await;
-
-        // 状态流转：有未恢复告警 → warning，无 → online
-        let has_unresolved = self
-            .ops_alert_mapper
-            .select_unresolved(Some(&server.id))
-            .await
-            .map(|alerts| !alerts.is_empty())
-            .unwrap_or(false);
-        let status = if has_unresolved { "warning" } else { "online" };
-        if server.status != status {
-            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            if let Err(e) = self
-                .ops_server_mapper
-                .update_status(&server.id, status, Some(now))
-                .await
-            {
-                tracing::warn!(server_id = %server.id, error = %e, "[ops] 更新服务器状态失败");
-            }
-        }
-        Ok(())
     }
 
     /// 阈值检查：超阈值 → 未恢复告警已存在只 touch，否则插入（analyze_status=pending）；
@@ -1449,11 +1511,12 @@ impl OpsMetricCollector {
         }
     }
 
-    /// 采样失败：连续 max_fail_count 次 → 置离线 + critical 失联告警（已有未恢复失联告警只 touch）
+    /// 采样失败：连续 max_fail_count 次 → 置离线（+ critical 失联告警，仅高级等级）
     async fn on_collect_failure(
         self: &Arc<Self>,
         server_id: &str,
         max_fail_count: u32,
+        alerts_enabled: bool,
     ) {
         let count = {
             let mut fail_counts = self.fail_counts.lock().await;
@@ -1471,7 +1534,10 @@ impl OpsMetricCollector {
         {
             tracing::warn!(server_id, error = %e, "[ops] 置服务器离线失败");
         }
-        let lost_message = format!("主机失联，健康检查连续失败 {} 次", max_fail_count);
+        // 告警链路仅高级运行：低等级只置离线状态，不产生告警与通知
+        if !alerts_enabled {
+            return;
+        }
         let touched = self
             .ops_alert_mapper
             .touch_unresolved(server_id, "主机失联")
@@ -1482,7 +1548,7 @@ impl OpsMetricCollector {
                 id: uuid::Uuid::new_v4().to_string(),
                 server_id: server_id.to_string(),
                 level: "critical".to_string(),
-                message: lost_message,
+                message: format!("主机失联，健康检查连续失败 {} 次", max_fail_count),
                 resolved: 0,
                 analyze_status: "pending".to_string(),
                 analysis: None,

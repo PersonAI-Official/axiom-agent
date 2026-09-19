@@ -444,7 +444,8 @@ pub struct ToolBuildContext {
     /// 禁用 askUser 交互工具，避免智能体暂停等待永不到来的用户回答
     pub ask_user_disabled: bool,
     /// 使用等级（system_config 的 usageLevel）：basic/intermediate 裁剪监控告警、
-    /// 定时任务、技能与 MCP 分类及 queryDatasourceMetrics 工具（advanced=全量，缺省回退）
+    /// 定时任务、技能与 MCP 分类（advanced=全量，缺省回退）。服务器/数据库指标采集
+    /// 全等级运行，queryDatasourceMetrics 亦全等级注册
     pub usage_level: UsageLevel,
 }
 
@@ -507,15 +508,12 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         ));
     }
 
-    // 数据库数据源工具（queryDatasourceMetrics 依赖周期采集产生的指标序列，仅高级注册）
+    // 数据库数据源工具（queryDatasourceMetrics 依赖周期采集产生的指标序列；
+    // 指标采集全等级运行，工具全等级注册）
     if ctx.ops_datasource_handler.is_some() {
-        let mut datasource_tools = ops_datasource::build_ops_datasource_tools(ctx);
-        if !ctx.usage_level.at_least(UsageLevel::Advanced) {
-            datasource_tools.retain(|tool| tool.name() != "queryDatasourceMetrics");
-        }
         categories.push(build_category(
             &ToolCategoryType::OPS_DATASOURCE,
-            datasource_tools,
+            ops_datasource::build_ops_datasource_tools(ctx),
             permission_map,
         ));
     }
@@ -834,7 +832,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "createRemoteFile", description: "在远程服务器创建新文件并一次性写入完整内容（仅创建，已存在时报错不覆盖，不超过 64KB），返回路径/行数/字节数/hash" },
                 ToolMeta { name: "editRemoteFileByReplace", description: "精确匹配编辑远程服务器上已存在文件：edits[] 顺序执行、原子写回，expectedHash 必填（不匹配即拒绝并返回当前 hash），文件与编辑结果不得超过 64KB" },
                 ToolMeta { name: "deleteRemoteFile", description: "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除" },
-                ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区" },
+                ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，^/$ 为行首/行尾锚、按行匹配；replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区" },
             ],
         },
         ToolCategoryMeta {

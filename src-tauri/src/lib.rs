@@ -534,7 +534,7 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
     conn.execute_batch(
         r#"
         INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
-        ('103', 'usageLevel', 'basic', '使用等级（basic 初级 / intermediate 中级 / advanced 高级），控制页面菜单、智能体工具与后台引擎的三档递进裁剪', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        ('103', 'usageLevel', 'basic', '使用等级（basic 初级 / intermediate 中级 / advanced 高级），控制页面菜单、智能体工具与后台引擎的三档递进裁剪；服务器/数据库指标采集与展示全等级开放（告警链路仅高级）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
         "#,
     )?;
 

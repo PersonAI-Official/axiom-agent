@@ -16,13 +16,29 @@ const props = defineProps<{
   tool: ToolCallInfo
 }>()
 
-// ---- 轮询覆盖状态（detached_running 轮询到非 RUNNING 后置完成，不回写 store） ----
+// ---- 轮询覆盖状态（detached_running 轮询/停止得出真实终态，回写 store） ----
 const localStatus = ref<ToolCallStatus | null>(null)
 const localFinishedAt = ref<number | null>(null)
 const localConsoleText = ref('')
 const exitCode = ref<number | undefined>(undefined)
 
 const effectiveStatus = computed<ToolCallStatus>(() => localStatus.value || props.tool.status)
+
+/**
+ * 终态回写 store：detached_running 是"受理即回执"的中间态（TOOL_CALL_END 早已返回，
+ * 后台命令此后自行运行），轮询/停止得出真实终态后必须写回 tool.status。
+ * 否则回合级判定（isMessageAnswering）会永远把本回合当"回答进行中"：
+ * 执行过程折叠不自动收起、折叠头 spinner 不消失、回合耗时不停止计时。
+ */
+function settleTool(status: 'success' | 'failed') {
+    localStatus.value = status
+    localFinishedAt.value = Date.now()
+    const tool = props.tool
+    if (tool.status === 'running' || tool.status === 'detached_running') {
+        tool.status = status
+        tool.finishedAt = Date.now()
+    }
+}
 
 // execCommand（远程执行）与 runCommand（本地脚本执行）共用本卡片，仅标题区分
 const isRemote = computed(() => props.tool.name === 'execCommand')
@@ -147,8 +163,7 @@ async function refreshOutput(silent = false) {
             if (silent) {
                 // 执行记录已清理（如应用重启）：停止轮询，按 TOOL_CALL_END 时的成败收尾
                 stopPolling()
-                localStatus.value = props.tool.status === 'failed' ? 'failed' : 'success'
-                localFinishedAt.value = Date.now()
+                settleTool(props.tool.status === 'failed' ? 'failed' : 'success')
             } else {
                 ElMessage.error('未找到该命令的执行记录（可能已过期）')
             }
@@ -157,8 +172,7 @@ async function refreshOutput(silent = false) {
         const running = data.status === 'RUNNING'
         exitCode.value = data.exitCode
         if (!running && effectiveStatus.value === 'detached_running') {
-            localStatus.value = 'success'
-            localFinishedAt.value = Date.now()
+            settleTool('success')
             stopPolling()
         }
         setConsoleText(data.output ?? '')
@@ -183,8 +197,7 @@ async function stopCommand() {
             return
         }
         stopPolling()
-        localStatus.value = 'success'
-        localFinishedAt.value = Date.now()
+        settleTool('success')
         setConsoleText(
             (localConsoleText.value ? `${localConsoleText.value}\n` : '') + '命令已被用户手动停止'
         )

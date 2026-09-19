@@ -938,7 +938,7 @@ impl FunctionTool for RegexReplaceRemoteFileTool {
     }
 
     fn description(&self) -> &str {
-        "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，replacement 支持 $1/$2 或 ${name} 引用捕获组）；替换前自动备份原文件到本地备份区"
+        "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，^/$ 为行首/行尾锚、按行匹配；replacement 支持 $1/$2 或 ${name} 引用捕获组）；替换前自动备份原文件到本地备份区"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

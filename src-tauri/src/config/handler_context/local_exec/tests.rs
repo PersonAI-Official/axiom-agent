@@ -411,11 +411,18 @@ mod tests {
         }
     }
 
-    /// 按平台引用环境变量 MYKEY：Windows cmd 用 %MYKEY%，其他平台 sh 用 $MYKEY
-    #[cfg(target_os = "windows")]
-    const ECHO_SECRET_CMD: &str = "echo %MYKEY%";
-    #[cfg(not(target_os = "windows"))]
-    const ECHO_SECRET_CMD: &str = "echo $MYKEY";
+    /// 按本机 Shell（与执行时 LocalShell 探测一致）引用环境变量 MYKEY：
+    /// Git Bash/sh 用 $MYKEY，PowerShell 用 $env:MYKEY，cmd 用 %MYKEY%
+    fn echo_secret_cmd() -> String {
+        if !cfg!(target_os = "windows") {
+            return "echo $MYKEY".to_string();
+        }
+        match crab_chatagent::LocalShell::global() {
+            crab_chatagent::LocalShell::GitBash(_) | crab_chatagent::LocalShell::Sh => "echo $MYKEY".to_string(),
+            crab_chatagent::LocalShell::PowerShell(_) => "Write-Output $env:MYKEY".to_string(),
+            crab_chatagent::LocalShell::Cmd => "echo %MYKEY%".to_string(),
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn run_command_injects_secret_keys_as_env_vars() {
@@ -423,7 +430,7 @@ mod tests {
         let mut handler = test_handler(&root, std::time::Duration::from_secs(30));
         handler.secret_key_mapper = Arc::new(StaticSecretKeyMapper);
 
-        let out = handler.run_command_streaming(ECHO_SECRET_CMD, Some(root.to_str().unwrap()), None, false, None);
+        let out = handler.run_command_streaming(&echo_secret_cmd(), Some(root.to_str().unwrap()), None, false, None);
         assert!(out.contains("s3cret-value"), "unexpected output: {}", out);
 
         let _ = std::fs::remove_dir_all(&root);
@@ -655,6 +662,45 @@ mod tests {
         std::fs::create_dir_all(root.join("sub")).unwrap();
         handler.delete_directory("sub", true).unwrap();
         assert!(!root.join("sub").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ─── 正则替换行锚语义：^/$ 为行首/行尾（(?m) 多行模式）─────
+
+    #[test]
+    fn regex_replace_line_anchors_match_per_line() {
+        // 回归：默认模式 $ 只匹配整个内容的末尾，带换行的文件上行尾锚
+        // 全部落空；(?m) 下应与 sed/grep 一致按行首/行尾匹配
+        let root = temp_workspace("regex-line-anchor");
+        let handler = test_handler(&root, std::time::Duration::from_secs(30));
+        handler
+            .create_file("a.txt", "first=1\nlast=2\nlast=3\n")
+            .unwrap();
+
+        // 行尾锚：非末行也能匹配；两处 last=N$ 全部替换
+        let results = handler.regex_replace_in_path("a.txt", "last=[0-9]$", "last=9");
+        assert_eq!(results.len(), 1);
+        assert!(results[0].success);
+        assert_eq!(results[0].replace_count, 2);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "first=1\nlast=9\nlast=9\n"
+        );
+
+        // 行首锚：仅首个「first=1」行的行首匹配
+        let results = handler.regex_replace_in_path("a.txt", "^first", "FIRST");
+        assert!(results[0].success);
+        assert_eq!(results[0].replace_count, 1);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "FIRST=1\nlast=9\nlast=9\n"
+        );
+
+        // 行中位置不被 ^ 误匹配：「FIRST=1」中的 =1 不在行首，替换 0 处
+        let results = handler.regex_replace_in_path("a.txt", "^=1", "=x");
+        assert!(results[0].success);
+        assert_eq!(results[0].replace_count, 0);
 
         let _ = std::fs::remove_dir_all(&root);
     }

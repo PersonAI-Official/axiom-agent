@@ -1,9 +1,12 @@
 //! 数据源指标采集定时任务（03-后端模块设计 §4.13）
 //!
 //! 周期采集（默认 60s，`system_config` 的 `opsDbCollectIntervalSec` 可配，每轮循环重读、
-//! 修改后即时生效无需重启），对 `status != 'offline'` 的数据源并发采样（信号量上限 8）；
-//! 已失联但仍挂有未恢复「数据源失联」告警的数据源继续探测，恢复连通即可自动转回 online
-//! （照 `ops_metric_collector.rs` 的 `lost_server_ids` 过滤逻辑）。
+//! 修改后即时生效无需重启）并发采样（信号量上限 8）。使用等级：指标采集全等级运行
+//! （数据源管理页指标图表/水位的数据来源）；高级等级跳过 offline 数据源（已失联但仍挂有
+//! 未恢复「数据源失联」告警的数据源继续探测，照 `ops_metric_collector.rs` 的
+//! `lost_server_ids` 过滤逻辑），低等级无告警标记、全量采集以便恢复连通自动转回 online。
+//! 采集器内的告警链路（阈值判定/失联告警）仅高级等级运行，低等级只采集指标与状态
+//! 供页面展示，不产生告警与通知（每轮循环重读等级，切换后下一轮生效）。
 //!
 //! 采样走 `DatasourceConnectionPool` + 适配器的 `MetricCapability`（§4.2，`None` 能力的
 //! 数据源跳过指标采集、只做连通探测），只读系统查询，不经 SQL 风险判定器（系统内置自动
@@ -488,12 +491,8 @@ impl OpsDbMetricCollector {
             // tokio::time::interval 创建后周期不可变，改用 sleep 循环以便每轮重读配置
             let interval_secs = self.read_interval_secs().await;
             tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-            // 使用等级守卫：周期采集仅高级运行（等级切换后下一轮生效，无需重启）
-            if super::usage_level::read_usage_level(&self.system_config_mapper).await
-                != crab_chatagent::UsageLevel::Advanced
-            {
-                continue;
-            }
+            // 指标采集全等级运行（数据源管理页指标数据来源）；
+            // 采集器内告警链路仅高级（collect_targets 每轮重读等级，切换后下一轮生效）
             match self.collect_all().await {
                 Ok(()) => {
                     tracing::info!("[ops-db] 周期采集完成");
@@ -648,25 +647,35 @@ impl OpsDbMetricCollector {
     /// 采集全部目标数据源（信号量限流 8 并发）；
     /// 有未恢复「数据源失联」告警的离线数据源也一并探测，恢复连通即可自动转 online
     pub async fn collect_all(self: &Arc<Self>) -> Result<(), String> {
+        // 使用等级每轮重读：告警链路仅高级运行（等级切换后下一轮生效，无需重启）
+        let alerts_enabled = super::usage_level::read_usage_level(&self.system_config_mapper)
+            .await
+            .at_least(crab_chatagent::UsageLevel::Advanced);
         let datasources = self
             .ops_datasource_mapper
             .select_all()
             .await
             .map_err(|e| format!("查询数据源列表失败: {e}"))?;
-        let lost_datasource_ids: Vec<String> = self
-            .ops_alert_mapper
-            .select_unresolved(None)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|a| a.message.contains(LOST_KEYWORD))
-            .map(|a| a.server_id)
-            .collect();
-        let targets: Vec<OpsDatasourcePo> = datasources
-            .into_iter()
-            .filter(|ds| ds.status != "offline" || lost_datasource_ids.contains(&ds.id))
-            .collect();
-        self.collect_targets(targets).await;
+        let targets: Vec<OpsDatasourcePo> = if alerts_enabled {
+            let lost_datasource_ids: Vec<String> = self
+                .ops_alert_mapper
+                .select_unresolved(None)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.message.contains(LOST_KEYWORD))
+                .map(|a| a.server_id)
+                .collect();
+            datasources
+                .into_iter()
+                .filter(|ds| ds.status != "offline" || lost_datasource_ids.contains(&ds.id))
+                .collect()
+        } else {
+            // 低等级无「数据源失联」告警标记：offline 数据源也纳入采集，
+            // 恢复连通后由状态流转自动转回 online
+            datasources
+        };
+        self.collect_targets(targets, alerts_enabled).await;
         Ok(())
     }
 
@@ -689,7 +698,10 @@ impl OpsDbMetricCollector {
                 .map_err(|e| format!("查询数据源列表失败: {e}"))?,
         };
         let ids: Vec<String> = targets.iter().map(|ds| ds.id.clone()).collect();
-        self.collect_targets(targets).await;
+        let alerts_enabled = super::usage_level::read_usage_level(&self.system_config_mapper)
+            .await
+            .at_least(crab_chatagent::UsageLevel::Advanced);
+        self.collect_targets(targets, alerts_enabled).await;
 
         let fail_counts = self.fail_counts.lock().await;
         let results = ids
@@ -710,7 +722,11 @@ impl OpsDbMetricCollector {
         Ok(results)
     }
 
-    async fn collect_targets(self: &Arc<Self>, targets: Vec<OpsDatasourcePo>) {
+    async fn collect_targets(
+        self: &Arc<Self>,
+        targets: Vec<OpsDatasourcePo>,
+        alerts_enabled: bool,
+    ) {
         let config = self.read_collect_config().await;
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
@@ -720,7 +736,10 @@ impl OpsDbMetricCollector {
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 let method = format!("SQL 查询（{}）", datasource.db_type);
-                match collector.collect_datasource(&datasource, &config).await {
+                match collector
+                    .collect_datasource(&datasource, &config, alerts_enabled)
+                    .await
+                {
                     // 成功行的明细（方式 + 指标键值对）由 collect_datasource 内部推送
                     Ok(()) => {}
                     Err(e) => {
@@ -733,7 +752,7 @@ impl OpsDbMetricCollector {
                             &format!("采样失败：{e}"),
                         );
                         collector
-                            .on_collect_failure(&datasource, config.max_fail_count)
+                            .on_collect_failure(&datasource, config.max_fail_count, alerts_enabled)
                             .await;
                     }
                 }
@@ -745,11 +764,12 @@ impl OpsDbMetricCollector {
     }
 
     /// 采集单个数据源：连通探测 →（有 MetricCapability 时）指标采集（spawn_blocking）→
-    /// 差值换算 → 落库 + 过期清理 → 告警判定 → 状态流转
+    /// 差值换算 → 落库 + 过期清理 → 告警判定（仅高级）→ 状态流转
     async fn collect_datasource(
         self: &Arc<Self>,
         ds: &OpsDatasourcePo,
         config: &CollectConfig,
+        alerts_enabled: bool,
     ) -> Result<(), String> {
         let cfg = to_datasource_config(ds)?;
         let timeout = Duration::from_secs(config.test_timeout_secs);
@@ -828,9 +848,12 @@ impl OpsDbMetricCollector {
                     apply_counter_diffs(prev_raw.as_ref(), &raw, elapsed_secs)
                 };
 
-                // 阈值告警（仅完整采集路径判定；探测路径不判定防误报）
-                self.check_alerts(ds, &raw, &diffed, &config.thresholds)
-                    .await;
+                // 阈值告警（仅完整采集路径判定；探测路径不判定防误报）；
+                // 告警链路仅高级运行，低等级只采集指标供页面展示
+                if alerts_enabled {
+                    self.check_alerts(ds, &raw, &diffed, &config.thresholds)
+                        .await;
+                }
 
                 self.build_metric_po(&ds.id, 1, latency_ms, &raw, &diffed)
             }
@@ -854,15 +877,17 @@ impl OpsDbMetricCollector {
             &log_detail,
         );
 
-        // 连通恢复：清失败计数 + 恢复失联告警
+        // 连通恢复：清失败计数 + 恢复失联告警（告警链路仅高级运行）
         {
             let mut fail_counts = self.fail_counts.lock().await;
             fail_counts.remove(&ds.id);
         }
-        let _ = self
-            .ops_alert_mapper
-            .resolve_by_server_message(&ds.id, LOST_KEYWORD)
-            .await;
+        if alerts_enabled {
+            let _ = self
+                .ops_alert_mapper
+                .resolve_by_server_message(&ds.id, LOST_KEYWORD)
+                .await;
+        }
 
         // 状态流转：有未恢复告警 → warning，无 → online（同时刷新 last_connected_at）
         let has_unresolved = self
@@ -1197,7 +1222,12 @@ impl OpsDbMetricCollector {
     }
 
     /// 采样失败：连续 max_fail_count 次 → 置离线 + critical 失联告警（已有未恢复失联告警只 touch）
-    async fn on_collect_failure(self: &Arc<Self>, ds: &OpsDatasourcePo, max_fail_count: u32) {
+    async fn on_collect_failure(
+        self: &Arc<Self>,
+        ds: &OpsDatasourcePo,
+        max_fail_count: u32,
+        alerts_enabled: bool,
+    ) {
         // 探测失败也落一条 connected=0 的明细（§3.3：探测失败时其余字段为 0）
         let _ = self
             .ops_datasource_metric_mapper
@@ -1225,6 +1255,10 @@ impl OpsDbMetricCollector {
             .await
         {
             tracing::warn!(datasource_id = %ds.id, error = %e, "[ops-db] 置数据源离线失败");
+        }
+        // 告警链路仅高级运行：低等级只置离线状态，不产生告警与通知
+        if !alerts_enabled {
+            return;
         }
         let touched = self
             .ops_alert_mapper

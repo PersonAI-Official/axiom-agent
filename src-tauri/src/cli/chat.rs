@@ -620,7 +620,9 @@ async fn build_and_run_agent_cli(
         })
         .workspace_id(workspace_id.to_string())
         .quest_id(quest_id.clone())
-        .context_window_resolver(context_window_resolver.clone());
+        .context_window_resolver(context_window_resolver.clone())
+        // 使用等级与工具分类裁剪同源，流入系统提示词层做等级感知裁剪
+        .usage_level(usage_level);
 
     if let Some(v) = read_usize_cfg(&sys_config_mapper, "reactMaxIterations").await {
         option_builder = option_builder.react_max_iterations(v);

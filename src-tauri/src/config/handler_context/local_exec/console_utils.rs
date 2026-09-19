@@ -6,7 +6,7 @@ use super::command_types::push_capped;
 
 /// 停止指定 PID 的进程
 ///
-/// Windows 用 taskkill /T 终止整个进程树（cmd /C 启动的子孙进程一并结束）；
+/// Windows 用 taskkill /T 终止整个进程树（Shell 启动的子孙进程一并结束）；
 /// 其他平台只能终止 shell 自身，其子孙进程可能存活
 #[cfg(target_os = "windows")]
 pub(super) fn kill_process_tree(pid: u32) {
@@ -45,22 +45,13 @@ pub(super) fn decode_console_output(bytes: &[u8]) -> String {
 
 // ==================== new_shell_command ====================
 
-#[cfg(target_os = "windows")]
+/// 按本机 Shell（Windows：Git Bash → PowerShell → cmd 探测，见 LocalShell）拼装命令；
+/// Git Bash 由 MSYS 运行时自动前置 /usr/bin 到 PATH，无需额外环境注入
 pub(super) fn new_shell_command(command: &str, dir: std::path::PathBuf) -> std::process::Command {
-    let mut process = std::process::Command::new("cmd");
+    let argv = crab_chatagent::LocalShell::global().argv(command);
+    let mut process = std::process::Command::new(&argv[0]);
     process
-        .args(["/C", command])
-        .current_dir(dir)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    process
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(super) fn new_shell_command(command: &str, dir: std::path::PathBuf) -> std::process::Command {
-    let mut process = std::process::Command::new("sh");
-    process
-        .args(["-c", command])
+        .args(&argv[1..])
         .current_dir(dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

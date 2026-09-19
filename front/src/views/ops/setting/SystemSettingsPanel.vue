@@ -27,7 +27,7 @@ const LEVEL_OPTIONS: { value: UsageLevel; label: string; desc: string }[] = [
     {
         value: 'basic',
         label: '初级',
-        desc: '服务器管理、数据源管理、运维对话、图谱记忆、文件备份；不含自动化、指标采集与监控告警。',
+        desc: '服务器管理、数据源管理（含指标采集与图表）、运维对话、图谱记忆、文件备份；不含自动化、监控告警与危险扫描。',
     },
     {
         value: 'intermediate',
@@ -37,7 +37,7 @@ const LEVEL_OPTIONS: { value: UsageLevel; label: string; desc: string }[] = [
     {
         value: 'advanced',
         label: '高级',
-        desc: '全部功能：中级基础上增加周期指标采集、监控告警、危险扫描、运维仪表盘、趋势分析与报表中心。',
+        desc: '全部功能：中级基础上增加监控告警、危险扫描、运维仪表盘、趋势分析与报表中心。',
     },
 ]
 

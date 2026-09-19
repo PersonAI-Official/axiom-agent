@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch, reactive, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, watch, reactive, onMounted, onActivated, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import XSender from 'x-sender'
 import type { Options as XSenderOptions, MentionItem, TriggerItem } from 'x-sender'
@@ -27,6 +27,7 @@ import {
     Loader2,
     MoreHorizontal,
     ArrowDown,
+    ChevronsDownUp,
     Lock,
     Quote,
 } from 'lucide-vue-next'
@@ -307,6 +308,14 @@ function updateBackToBottom() {
 
 function backToBottom() {
     scrollRef.value?.scrollTo({ top: scrollRef.value.scrollHeight, behavior: 'smooth' })
+}
+
+/** 是否存在展开的"执行过程"折叠（一键收起按钮的显示条件；未初始化的回合默认展开） */
+const anyProcessOpen = computed(() => turns.value.some((t) => turnOpen[t.id] ?? true))
+
+/** 一键收起全部展开的"执行过程"折叠（固定卡如待确认/待提问仍按原逻辑留在折叠区外） */
+function collapseAllProcesses() {
+    for (const t of turns.value) turnOpen[t.id] = false
 }
 
 // ---- x-sender 输入框（/ 检索技能，@ 检索 MCP 服务器）----
@@ -1063,6 +1072,13 @@ async function scrollToBottom() {
     if (scrollRef.value) scrollRef.value.scrollTop = scrollRef.value.scrollHeight
 }
 
+// 切换会话（点击 Quest）时始终滚动到底部：新旧会话消息条数相同时
+// messages.length 不会变化，按会话 ID 变化兜底触发
+watch(
+    () => chat.current?.id,
+    () => scrollToBottom()
+)
+
 watch(
     () => chat.current?.messages.length,
     () => scrollToBottom()
@@ -1083,6 +1099,12 @@ watch(
 
 // AI 回复指示器出现/消失时滚动到底部，避免遮挡最新消息
 watch(showResponding, () => scrollToBottom())
+
+// keep-alive 重新激活（在其他页面点击 Quest 跳回对话页）时滚动到底部；
+// 此时 onMounted 不会重新执行，消息也可能已加载完毕、无任何 watcher 触发
+onActivated(() => {
+    void scrollToBottom()
+})
 
 onMounted(() => {
     void chat.init()
@@ -1276,6 +1298,15 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+        <button
+          v-if="anyProcessOpen"
+          class="float-btn"
+          type="button"
+          title="收起全部执行过程"
+          @click="collapseAllProcesses"
+        >
+          <ChevronsDownUp :size="14" />
+        </button>
         <button
           v-if="showBackToBottom"
           class="float-btn"

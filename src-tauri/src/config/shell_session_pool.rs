@@ -130,20 +130,7 @@ impl ShellSessionPool {
         command: String,
         working_dir: Option<String>,
     ) -> Result<(), String> {
-        let shell_cmd = if cfg!(target_os = "windows") {
-            vec![
-                "powershell.exe".to_string(),
-                "-NoLogo".into(),
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-ExecutionPolicy".into(),
-                "Bypass".into(),
-                "-Command".into(),
-                command,
-            ]
-        } else {
-            vec!["sh".into(), "-c".into(), command]
-        };
+        let shell_cmd = crab_chatagent::LocalShell::global().argv(&command);
 
         let mut cmd = TokioCommand::new(&shell_cmd[0]);
         if shell_cmd.len() > 1 {

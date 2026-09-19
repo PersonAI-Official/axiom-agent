@@ -373,6 +373,7 @@ impl ChatAgent {
             .with_sub_agent_handler(Some(self.handler_context.sub_agent_handler_arc()))
             .with_sub_agent_identity(identity.clone())
             .with_available_tools(self.tool_map.keys().cloned().collect())
+            .with_usage_level(self.chat_agent_option.usage_level)
             .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));
             return handler.build_system_prompt(&short_term_memory, question);
         }
@@ -398,6 +399,7 @@ impl ChatAgent {
         .with_bound_servers_prompt(self.bound_servers_prompt.clone())
         .with_bound_datasources_prompt(self.bound_datasources_prompt.clone())
         .with_sub_agent_handler(Some(self.handler_context.sub_agent_handler_arc()))
+        .with_usage_level(self.chat_agent_option.usage_level)
         // askUser 未注册（无人值守自动化流程）时提示词不添加相关描述
         .with_ask_user_enabled(self.tool_map.contains_key("askUser"))
         .with_sub_agent_delegation_enabled(self.tool_map.contains_key("callSubAgent"));

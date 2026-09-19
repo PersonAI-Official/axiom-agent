@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crab_reactmodel::ToolPermissionType;
 
 use crate::handler::{AgentConfigHandler, EmbeddingProvider, SkillHandler, SubAgentHandler};
+use crate::usage::UsageLevel;
 use super::types::SubAgentPromptIdentity;
 
 /// 系统提示词处理器
@@ -36,6 +37,9 @@ pub struct SystemPromptHandler {
     pub(super) available_tools: Option<std::collections::HashSet<String>>,
     /// askUser 工具是否已注册可用（false 时提示词不添加任何 askUser 相关描述）
     pub(super) ask_user_enabled: bool,
+    /// 使用等级（system_config 的 usageLevel）：裁剪提示词中按等级门控的段落与点名工具，
+    /// 与工具分类裁剪（tools::build_tool_categories）、后台引擎门控共用同一等级
+    pub(super) usage_level: UsageLevel,
 }
 
 impl SystemPromptHandler {
@@ -59,6 +63,7 @@ impl SystemPromptHandler {
             sub_agent_identity: None,
             available_tools: None,
             ask_user_enabled: true,
+            usage_level: UsageLevel::default(),
         }
     }
 
@@ -110,6 +115,12 @@ impl SystemPromptHandler {
     /// 设置 askUser 工具是否已注册（未注册时提示词不添加 askUser 相关描述）
     pub fn with_ask_user_enabled(mut self, enabled: bool) -> Self {
         self.ask_user_enabled = enabled;
+        self
+    }
+
+    /// 设置使用等级（与工具分类裁剪、后台引擎门控同源；缺省回退初级）
+    pub fn with_usage_level(mut self, level: UsageLevel) -> Self {
+        self.usage_level = level;
         self
     }
 

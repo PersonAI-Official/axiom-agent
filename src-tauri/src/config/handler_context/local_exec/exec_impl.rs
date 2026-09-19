@@ -655,7 +655,9 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         pattern: &str,
         replacement: &str,
     ) -> Vec<RegexReplaceResult> {
-        let re = match regex::Regex::new(pattern) {
+        // 按行匹配语义（与 sed/grep 一致）：(?m) 下 ^/$ 为行首/行尾锚；
+        // 默认模式 $ 只匹配整个内容的末尾，带换行的文件上行尾锚会全部落空
+        let re = match regex::Regex::new(&format!("(?m){pattern}")) {
             Ok(re) => re,
             Err(e) => {
                 return vec![RegexReplaceResult {

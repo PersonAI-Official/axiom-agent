@@ -42,4 +42,4 @@ pub use sub_agent_manager::{
     SubAgentManager, SubAgentManagerDefault, SUB_AGENT_SUSPENDED_MARKER,
 };
 pub use usage::UsageLevel;
-pub use util::{CommandExecutor, ContentTreeExtractor, ContentTreeNode, ContentTreeProcessor, ExecResult, ShellSession, ShortTermMemoryOrganizer};
+pub use util::{CommandExecutor, ContentTreeExtractor, ContentTreeNode, ContentTreeProcessor, ExecResult, LocalShell, ShellSession, ShortTermMemoryOrganizer};

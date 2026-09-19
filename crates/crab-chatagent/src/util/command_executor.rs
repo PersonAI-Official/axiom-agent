@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use tokio::process::Command as TokioCommand;
 
+use super::shell_env::LocalShell;
+
 // ─── 执行结果 ────────────────────────────────────────────────
 
 /// 命令执行结果
@@ -243,21 +245,7 @@ async fn execute_shell(
     extra_environment: &HashMap<String, String>,
     timeout: Option<Duration>,
 ) -> std::io::Result<ExecResult> {
-    let shell_cmd = if cfg!(target_os = "windows") {
-        let utf8_prefix = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ";
-        vec![
-            "powershell.exe".to_string(),
-            "-NoLogo".to_string(),
-            "-NoProfile".to_string(),
-            "-NonInteractive".to_string(),
-            "-ExecutionPolicy".to_string(),
-            "Bypass".to_string(),
-            "-Command".to_string(),
-            format!("{}{}", utf8_prefix, command),
-        ]
-    } else {
-        vec!["sh".to_string(), "-c".to_string(), command.to_string()]
-    };
+    let shell_cmd = LocalShell::global().argv(command);
 
     let mut cmd = TokioCommand::new(&shell_cmd[0]);
     if shell_cmd.len() > 1 {

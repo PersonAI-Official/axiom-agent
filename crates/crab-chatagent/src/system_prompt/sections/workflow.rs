@@ -1,6 +1,7 @@
 //! 工作流程段：build_workflow_section、build_task_planning_guide_section、build_action_guidelines_section
 
 use super::super::builder::SystemPromptHandler;
+use crate::usage::UsageLevel;
 
 impl SystemPromptHandler {
     pub(crate) fn build_workflow_section(&self) -> Option<String> {
@@ -8,9 +9,14 @@ impl SystemPromptHandler {
         if self.search_context_available() {
             lines.push("检索背景：加载『子智能体』分类后用 `searchContext` 查询背景资料（长期记忆、定时任务）；遇到不确定的问题（历史操作、服务器现状、告警上下文等）同样先 `searchContext` 搜索再行动，不凭猜测动手。".to_string());
         }
-        let search_skill = self.tool_allowed("searchSkill");
+        // 技能分类按使用等级中级起开放（tools::build_tool_categories 同一门控），
+        // 初级下工作流程不再点名 searchSkill，但『长期记忆读取』不受等级限制仍保留
+        let search_skill =
+            self.tool_allowed("searchSkill") && self.usage_level.at_least(UsageLevel::Intermediate);
         if search_skill {
             lines.push("检索：涉及背景、历史、代码细节时，先检索『长期记忆读取』分类再行动；需要技能时先 `searchSkill`。".to_string());
+        } else {
+            lines.push("检索：涉及背景、历史、代码细节时，先检索『长期记忆读取』分类再行动。".to_string());
         }
         let can_ask = self.ask_user_available();
         if can_ask {
@@ -73,6 +79,19 @@ impl SystemPromptHandler {
         } else {
             ""
         };
+        // 监控告警分类按使用等级高级起开放（tools::build_tool_categories 同一门控），
+        // 低级下「先查后做」不再点名 queryMetrics
+        let server_check_clause = if self.usage_level.at_least(UsageLevel::Advanced) {
+            "listServers/getServer/queryMetrics"
+        } else {
+            "listServers/getServer"
+        };
+        // 技能分类按使用等级中级起开放，低级下不再点名『技能读取』分类
+        let memory_category_clause = if self.usage_level.at_least(UsageLevel::Intermediate) {
+            "『长期记忆读取』『技能读取』"
+        } else {
+            "『长期记忆读取』"
+        };
         Some(format!(
             r#"
 ## 行动准则
@@ -87,8 +106,8 @@ impl SystemPromptHandler {
 - 运维写操作（远程命令执行、远程文件写删、备份恢复、资产增删改）一律走工具内置的人工确认流，不绕过、不替用户做决定。
 
 ### 先查后做
-{memory_retrieval_clause}- 涉及偏好、历史、背景、技能、代码细节或文件结构时，先加载『长期记忆读取』『技能读取』分类检索再行动。
-- 操作服务器前先核对资产信息与实时状态（listServers/getServer/queryMetrics），不凭空假设目标环境。
+{memory_retrieval_clause}- 涉及偏好、历史、背景、技能、代码细节或文件结构时，先加载{memory_category_clause}分类检索再行动。
+- 操作服务器前先核对资产信息与实时状态（{server_check_clause}），不凭空假设目标环境。
 - 信息查询优先 `searchWeb`/`fetchWebPage`。
 - 改代码/操作文件前先确认现状，不凭空猜测。
 - 读大文件先用 `getContentTree` 定位结构，再用 `readFileRange` 按行读取，不整文件通读。
@@ -110,6 +129,8 @@ impl SystemPromptHandler {
             "#,
             ask_clause = ask_clause,
             memory_retrieval_clause = memory_retrieval_clause,
+            server_check_clause = server_check_clause,
+            memory_category_clause = memory_category_clause,
         ))
     }
 }

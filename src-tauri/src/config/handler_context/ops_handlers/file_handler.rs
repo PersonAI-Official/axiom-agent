@@ -849,7 +849,9 @@ impl OpsFileHandler for TauriOpsFileHandler {
         if pattern.trim().is_empty() {
             return Err("正则表达式不能为空".to_string());
         }
-        let re = Regex::new(pattern).map_err(|e| format!("正则表达式无效: {e}"))?;
+        // 按行匹配语义（与 sed/grep 一致）：(?m) 下 ^/$ 为行首/行尾锚；
+        // 默认模式 $ 只匹配整个内容的末尾，带换行的文件上行尾锚会全部落空
+        let re = Regex::new(&format!("(?m){pattern}")).map_err(|e| format!("正则表达式无效: {e}"))?;
         self.deps.authorize_server_id(server_id)?;
 
         // 1. 拉取原文件（必须存在；§4.6 替换前快照）

@@ -268,6 +268,8 @@ impl SubAgentChatHandlerImpl {
             agent_apikey: self.chat_agent_option.agent_apikey.clone(),
             workspace_id: self.chat_agent_option.workspace_id.clone(),
             quest_id: self.chat_agent_option.quest_id.clone(),
+            // 使用等级与主智能体同源：提示词层按等级裁剪段落与点名工具
+            usage_level: self.chat_agent_option.usage_level,
             ..ChatAgentOption::default()
         };
 

@@ -2,6 +2,7 @@
 
 use super::super::builder::SystemPromptHandler;
 use super::super::types::workspace_prompt_lines;
+use crate::usage::UsageLevel;
 
 impl SystemPromptHandler {
     /// 构建工作环境提示词片段
@@ -10,9 +11,9 @@ impl SystemPromptHandler {
     /// 改为提示模型通过 `getCurrentTime` 工具按需获取。
     pub(crate) fn build_workspace_env_section(&self) -> Option<String> {
         let os_shell = match std::env::consts::OS {
-            "windows" => "OS: Windows，命令环境 cmd.exe（避免 bash 专有语法）",
-            "macos" => "OS: macOS，命令环境 sh",
-            "linux" => "OS: Linux，命令环境 sh",
+            "windows" => format!("OS: Windows，{}", crate::util::shell_env::LocalShell::global().prompt_description()),
+            "macos" => "OS: macOS，命令环境 sh".to_string(),
+            "linux" => "OS: Linux，命令环境 sh".to_string(),
             os => return Some(format!("## 工作环境\n\n- 当前时间用 `getCurrentTime` 获取；OS: {}。", os)),
         };
         let mut section = format!("## 工作环境\n\n- 当前时间用 `getCurrentTime` 获取；{}。", os_shell);
@@ -25,20 +26,28 @@ impl SystemPromptHandler {
     }
 
     pub(crate) fn build_schedule_task_section(&self) -> Option<String> {
-        if !self.tool_allowed("addScheduleTask") {
+        // 定时任务分类按使用等级中级起开放（tools::build_tool_categories 同一门控），
+        // 初级下提示词不再点名定时巡检/指标采集，避免诱导调用不可加载的工具
+        if !self.usage_level.at_least(UsageLevel::Intermediate) || !self.tool_allowed("addScheduleTask") {
             return None;
         }
-        Some(
+        // 监控告警分类仅高级开放：中级下巡检会话没有 queryMetrics/getClusterOverview，
+        // 巡检定位与点名工具同步降级为命令级巡检
+        let (inspection_goal, inspection_tools) = if self.usage_level.at_least(UsageLevel::Advanced) {
+            ("远程服务端监控分析与指标采集", "queryMetrics、getClusterOverview、execCommand")
+        } else {
+            ("远程服务端命令级巡检（健康检查、日志清理等）", "execCommand")
+        };
+        Some(format!(
             r#"
 ## 定时任务管理
 你可以管理定时任务，用于远程服务器定期巡检、日志清理、健康检查等运维场景。任务内容应明确描述要执行的具体操作，如「每 5 分钟检查一次远程服务器 CPU 负载，超过 80% 则告警」。
-- 定时巡检只做远程服务端监控分析与指标采集：任务内容应指向已纳管的远程服务器（用 queryMetrics、getClusterOverview、execCommand 等远程工具），不做本机服务监控——巡检会话不挂载本机命令/文件/桌面工具，创建任务时不要写入针对本机的检查项。
+- 定时巡检只做{inspection_goal}：任务内容应指向已纳管的远程服务器（用 {inspection_tools} 等远程工具），不做本机服务监控——巡检会话不挂载本机命令/文件/桌面工具，创建任务时不要写入针对本机的检查项。
 - 触发时间用 cron 表达式（分 时 日 月 周，如 `0 9 * * *` 每天 9 点、`*/30 * * * *` 每 30 分钟），只需调整触发时间时用 updateScheduleTaskCron。
 - 触发时系统会创建全新对话执行任务内容，看不到当前对话历史；任务内容须自包含，把执行所需的背景、目标、约束写全。
 - 新增前先 listScheduleTask 核对已有任务，避免重复创建。
             "#
-            .to_string(),
-        )
+        ))
     }
 
     /// 构建会话绑定目标服务器提示词片段
@@ -52,10 +61,38 @@ impl SystemPromptHandler {
         if servers.is_empty() {
             return None;
         }
+        // 监控告警工具按使用等级高级起开放（tools::build_tool_categories 同一门控），
+        // 低级下从点名清单剔除，避免诱导调用不可加载的工具
+        let metric_tools = if self.usage_level.at_least(UsageLevel::Advanced) {
+            "queryMetrics、reportAlert、"
+        } else {
+            ""
+        };
         Some(format!(
-            "## 目标服务器\n\n用户在当前会话中绑定了以下目标服务器。你【仅能】对以下已绑定服务器发起任何操作：包括但不限于 execCommand、远程文件读/写/删、日志查询、备份恢复等变更类操作，以及 queryMetrics、reportAlert、updateServer、removeServer 等资产变更/指标类工具——凡涉及具体服务器目标的变更/执行类工具，目标必须出自下列清单；【严禁】对未在下列中列出的服务器发起此类调用，违规调用会被代码层直接拦截报错。listServers/getServer/testConnection 等资产查询不受绑定限制，可查询任意服务器。未明确指定目标时，默认在以下全部绑定服务器上执行查询与操作，不再追问选择哪台：\n{}",
+            "## 目标服务器\n\n用户在当前会话中绑定了以下目标服务器。你【仅能】对以下已绑定服务器发起任何操作：包括但不限于 execCommand、远程文件读/写/删、日志查询、备份恢复等变更类操作，以及 {}updateServer、removeServer 等资产变更/指标类工具——凡涉及具体服务器目标的变更/执行类工具，目标必须出自下列清单；【严禁】对未在下列中列出的服务器发起此类调用，违规调用会被代码层直接拦截报错。listServers/getServer/testConnection 等资产查询不受绑定限制，可查询任意服务器。未明确指定目标时，默认在以下全部绑定服务器上执行查询与操作，不再追问选择哪台：\n{}",
+            metric_tools,
             servers
         ))
+    }
+
+    /// 构建当前版本能力说明段（按使用等级注入；高级全量时省略）
+    ///
+    /// 明确告知模型当前等级下哪些运维能力（监控告警/定时巡检/技能与 MCP）未开放——
+    /// 服务器与数据库指标采集全等级运行、指标数据持续产生，无需解释采集缺失——
+    /// 使其无需探查配置即可解释「为什么没有告警/巡检」，并引导用户在设置中切换等级，
+    /// 而不是自行查询或修改应用配置
+    pub(crate) fn build_usage_level_section(&self) -> Option<String> {
+        match self.usage_level {
+            UsageLevel::Advanced => None,
+            UsageLevel::Intermediate => Some(
+                "## 当前版本能力\n\n当前应用为中级版（intermediate）：服务器与数据库指标采集持续运行，服务器管理、数据源管理页面可查看指标数据；定时任务、技能与 MCP 扩展可用。监控告警未开放——queryMetrics、getClusterOverview、listAlerts、reportAlert 等监控告警工具不可用，应用不会产生新的告警数据。用户询问「为什么没有告警」或需要监控告警能力时，直接说明这是使用等级限制，引导用户在应用设置中把使用等级切换为高级（切换后新会话生效）；不要通过查询或修改应用配置来解锁这些能力。"
+                    .to_string(),
+            ),
+            UsageLevel::Basic => Some(
+                "## 当前版本能力\n\n当前应用为初级版（basic）：服务器与数据库指标采集持续运行，服务器管理、数据源管理页面可查看指标数据。监控告警、定时巡检、技能与 MCP 扩展均未开放——queryMetrics、getClusterOverview、listAlerts、reportAlert、addScheduleTask、searchSkill 等工具不可用，应用不会产生新的告警数据。用户询问「为什么没有告警/巡检」或需要这些能力时，直接说明这是使用等级限制，引导用户在应用设置中把使用等级切换为高级（切换后新会话生效）；不要通过查询或修改应用配置来解锁这些能力。"
+                    .to_string(),
+            ),
+        }
     }
 
     /// 构建会话绑定目标数据源提示词片段

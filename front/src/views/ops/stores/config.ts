@@ -25,8 +25,9 @@ export const PAGE_MIN_LEVEL: Record<string, UsageLevel> = {
     collectLog: 'advanced',
 }
 
-/** 指标采集相关能力（数据源指标图表 / 手动采集）仅高级开放 */
-export const METRIC_MIN_LEVEL: UsageLevel = 'advanced'
+/** 指标采集相关能力（数据源指标图表 / 手动采集）全等级开放：
+ *  服务器/数据库指标采集全等级运行，页面指标数据不随等级裁剪（告警链路仍仅高级） */
+export const METRIC_MIN_LEVEL: UsageLevel = 'basic'
 
 /** 解析 usageLevel 配置值；缺省或非法值回退 basic（初级为缺省档，与后端解析规则一致） */
 export function normalizeLevel(value?: string | null): UsageLevel {

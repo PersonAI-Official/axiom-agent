@@ -29,6 +29,7 @@ impl SubAgentTypeEnum {
 
 use std::sync::Arc;
 
+use crate::usage::UsageLevel;
 use crate::util::{FixedModelContextWindowResolver, ModelContextWindowResolver};
 
 /// 智能体运行配置
@@ -63,6 +64,9 @@ pub struct ChatAgentOption {
     pub workspace_id: String,
     /// 任务 ID
     pub quest_id: String,
+    /// 使用等级（system_config 的 usageLevel）：与工具分类裁剪、后台引擎门控同源，
+    /// 驱动提示词层按等级注入能力说明并裁剪点名工具（缺省回退初级）
+    pub usage_level: UsageLevel,
 }
 
 impl Default for ChatAgentOption {
@@ -82,6 +86,7 @@ impl Default for ChatAgentOption {
             agent_apikey: String::new(),
             workspace_id: String::new(),
             quest_id: String::new(),
+            usage_level: UsageLevel::default(),
         }
     }
 }
@@ -158,6 +163,11 @@ impl ChatAgentOptionBuilder {
 
     pub fn quest_id(mut self, v: impl Into<String>) -> Self {
         self.option.quest_id = v.into();
+        self
+    }
+
+    pub fn usage_level(mut self, v: UsageLevel) -> Self {
+        self.option.usage_level = v;
         self
     }
 

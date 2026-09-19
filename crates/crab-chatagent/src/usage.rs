@@ -7,7 +7,7 @@
 /// 使用等级：三档严格递进（`Basic` < `Intermediate` < `Advanced`），高档完全包含低档能力
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum UsageLevel {
-    /// 初级：管理 + 对话 + 备份 + 记忆（无自动化、无指标采集、无监控告警；缺省档）
+    /// 初级：管理 + 对话 + 备份 + 记忆 + 指标采集展示（无自动化、无监控告警；缺省档）
     #[default]
     Basic,
     /// 中级：初级 + 定时任务、技能与工具、审计

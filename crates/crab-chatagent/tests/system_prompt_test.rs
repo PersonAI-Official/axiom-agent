@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crab_chatagent::handler::{skill, ShortChatRecordVo, SkillHandler};
 use crab_chatagent::system_prompt::{SystemPromptHandler, MAX_SKILL_CONTENT_COUNT, workspace_prompt_lines};
+use crab_chatagent::UsageLevel;
 use crab_reactmodel::ToolPermissionType;
 
 fn make_handler() -> SystemPromptHandler {
@@ -184,13 +185,15 @@ fn build_system_prompt_filters_denied_tools() {
 
 #[test]
 fn build_system_prompt_omits_skill_section_when_get_skill_denied() {
-    let handler = make_handler_with_permissions(&[("getSkill", ToolPermissionType::No)]);
+    // 中级下技能分类本已开放，此处验证权限 No 仍能单独裁掉技能段
+    let handler = make_handler_with_permissions(&[("getSkill", ToolPermissionType::No)])
+        .with_usage_level(UsageLevel::Intermediate);
     assert!(!handler.build_system_prompt(&[], None).contains("## 技能使用"));
 }
 
 #[test]
 fn build_system_prompt_keeps_mentions_when_allowed_by_default() {
-    let handler = make_handler();
+    let handler = make_handler().with_usage_level(UsageLevel::Intermediate);
     let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("askUser"));
     assert!(prompt.contains("## 任务规划指南"));
@@ -199,7 +202,7 @@ fn build_system_prompt_keeps_mentions_when_allowed_by_default() {
 
 #[test]
 fn build_system_prompt_searches_memory_and_skill_categories() {
-    let handler = make_handler();
+    let handler = make_handler().with_usage_level(UsageLevel::Intermediate);
     let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("先加载『长期记忆读取』『技能读取』分类检索再行动"));
 }
@@ -343,7 +346,9 @@ impl SkillHandler for ConfigurableSkillHandler {
 }
 
 fn make_handler_with_skills(skill_handler: Arc<ConfigurableSkillHandler>) -> SystemPromptHandler {
+    // 技能分类中级起开放，技能注入相关测试统一在中级下验证
     SystemPromptHandler::new(None, Some(skill_handler), None, None)
+        .with_usage_level(UsageLevel::Intermediate)
 }
 
 fn make_skill_hit(id: &str, name: &str) -> skill::SkillVo {
@@ -497,6 +502,8 @@ fn make_sub_agent_mode_handler(
         .with_sub_agent_handler(Some(Arc::new(sub_handler)))
         .with_sub_agent_identity(make_identity())
         .with_available_tools(available_tools.iter().map(|s| s.to_string()).collect())
+        // 定时任务/技能分类中级起开放，子智能体段落裁剪测试统一在中级下验证注册与权限门控
+        .with_usage_level(UsageLevel::Intermediate)
         .with_sub_agent_delegation_enabled(available_tools.contains(&"callSubAgent"))
 }
 
@@ -579,4 +586,74 @@ fn build_system_prompt_omits_ask_user_when_disabled() {
     assert!(!prompt.contains("askUser"));
     // 计划段回退为无需人工确认的表述
     assert!(prompt.contains("写计划文档（含目标、步骤、验证）后执行"));
+}
+
+// ─── 使用等级门控（提示词层与工具分类裁剪、后台引擎门控同源） ──────────
+
+#[test]
+fn usage_level_basic_injects_capability_boundary_and_hides_gated_sections() {
+    // 缺省回退初级（usageLevel 缺失或非法时的应用层缺省档）
+    let handler = make_handler();
+    let prompt = handler.build_system_prompt(&[], None);
+    assert!(prompt.contains("## 当前版本能力"), "初级应注入能力边界说明");
+    assert!(prompt.contains("初级版（basic）"));
+    // 指标采集全等级运行：能力边界段说明采集持续、页面可见，不再宣称无指标数据
+    assert!(prompt.contains("指标采集持续运行"), "应说明指标采集不随等级裁剪");
+    assert!(!prompt.contains("不会产生新的指标数据"));
+    assert!(prompt.contains("不会产生新的告警数据"), "告警链路仍仅高级运行");
+    assert!(prompt.contains("切换为高级"), "应引导用户切换等级而非自行解锁");
+    assert!(!prompt.contains("## 定时任务管理"), "初级不点名定时巡检/指标采集");
+    assert!(!prompt.contains("## 技能使用"));
+    assert!(!prompt.contains("需要技能时先 `searchSkill`"));
+    assert!(!prompt.contains("『技能读取』"));
+    assert!(!prompt.contains("（listServers/getServer/queryMetrics）"), "初级不点名监控工具");
+    assert!(prompt.contains("（listServers/getServer）"), "资产查询工具不受等级限制");
+}
+
+#[test]
+fn usage_level_intermediate_keeps_schedule_and_skill_sections() {
+    let handler = make_handler().with_usage_level(UsageLevel::Intermediate);
+    let prompt = handler.build_system_prompt(&[], None);
+    assert!(prompt.contains("## 当前版本能力"));
+    assert!(prompt.contains("中级版（intermediate）"), "中级仍需说明监控告警未开放");
+    // 指标采集全等级运行：不再宣称无指标数据（告警数据仍不产生）
+    assert!(prompt.contains("指标采集持续运行"));
+    assert!(!prompt.contains("不会产生新的指标数据"));
+    assert!(prompt.contains("不会产生新的告警数据"));
+    assert!(prompt.contains("## 定时任务管理"));
+    assert!(prompt.contains("## 技能使用"));
+    assert!(prompt.contains("『长期记忆读取』『技能读取』"));
+    assert!(!prompt.contains("（listServers/getServer/queryMetrics）"), "中级不点名监控工具");
+    // 中级下巡检会话没有监控工具，巡检定位降级为命令级
+    assert!(prompt.contains("用 execCommand 等远程工具"));
+    assert!(!prompt.contains("queryMetrics、getClusterOverview、execCommand"));
+}
+
+#[test]
+fn usage_level_advanced_omits_capability_section_and_names_monitor_tools() {
+    let handler = make_handler().with_usage_level(UsageLevel::Advanced);
+    let prompt = handler.build_system_prompt(&[], None);
+    assert!(!prompt.contains("## 当前版本能力"), "高级全量时无需能力边界说明");
+    assert!(prompt.contains("（listServers/getServer/queryMetrics）"));
+    assert!(prompt.contains("## 定时任务管理"));
+    assert!(prompt.contains("## 技能使用"));
+    assert!(prompt.contains("queryMetrics、getClusterOverview、execCommand"), "高级巡检点名监控工具");
+}
+
+#[test]
+fn usage_level_prunes_metric_tools_from_bound_servers_section() {
+    let advanced = make_handler()
+        .with_usage_level(UsageLevel::Advanced)
+        .with_bound_servers_prompt(Some("- srv-1（192.168.1.10）".to_string()));
+    let prompt = advanced.build_system_prompt(&[], None);
+    assert!(prompt.contains("## 目标服务器"));
+    assert!(prompt.contains("queryMetrics、reportAlert、updateServer"));
+
+    let basic = make_handler()
+        .with_usage_level(UsageLevel::Basic)
+        .with_bound_servers_prompt(Some("- srv-1（192.168.1.10）".to_string()));
+    let prompt = basic.build_system_prompt(&[], None);
+    assert!(prompt.contains("## 目标服务器"));
+    assert!(!prompt.contains("queryMetrics、reportAlert、updateServer"), "初级下绑定段不点名监控工具");
+    assert!(prompt.contains("updateServer、removeServer 等资产变更"), "其余点名清单保持完整");
 }

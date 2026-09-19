@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use crate::handler::ShortChatRecordVo;
+use crate::usage::UsageLevel;
 
 use super::super::builder::SystemPromptHandler;
 use super::super::types::{extract_user_message_text, MAX_FULL_SKILL_LIST_COUNT, MAX_RETRIEVED_SKILL_COUNT, MAX_SKILL_CONTENT_COUNT, SKILL_QUERY_CONTEXT_MESSAGE_COUNT};
@@ -10,7 +11,9 @@ use super::super::types::GET_SKILL_TOOL_NAME;
 
 impl SystemPromptHandler {
     pub(crate) fn build_skill_user_section(&self, short_term_memory: &[ShortChatRecordVo], question: Option<&str>) -> Option<String> {
-        if !self.tool_allowed("getSkill") {
+        // 技能分类按使用等级中级起开放（tools::build_tool_categories 同一门控），
+        // 初级下提示词不再注入技能使用规则，避免诱导调用不可加载的工具
+        if !self.usage_level.at_least(UsageLevel::Intermediate) || !self.tool_allowed("getSkill") {
             return None;
         }
 

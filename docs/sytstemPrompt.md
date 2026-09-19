@@ -61,7 +61,7 @@
 
 ## 工作环境
 
-- 当前时间用 `getCurrentTime` 获取；OS: Windows，命令环境 cmd.exe（避免 bash 专有语法）。
+- 当前时间用 `getCurrentTime` 获取；OS: Windows，命令环境按本机探测注入（Git Bash / PowerShell / cmd，以「工作环境」片段实际文案为准）。
 - 工作空间：C:\\Users\\90688\\IdeaProjects\\axiom-agent\\target\\debug\\data\\workspaces\\default
 - 文件操作与命令执行默认在此目录；需要绝对路径时用该路径拼接。
 
