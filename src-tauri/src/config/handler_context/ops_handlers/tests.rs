@@ -1316,6 +1316,54 @@ async fn query_logs_rejects_unbound_server() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upload_remote_file_validates_inputs() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+    deps.set_context(
+        Some("q1".to_string()),
+        "agent",
+        Some(allowed_set(&["srv-1"])),
+        None,
+    );
+
+    let handler = TauriOpsFileHandler::new(deps.clone());
+    let local = dir.join("pkg.tar.gz");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&local, b"payload").unwrap();
+
+    // 远程路径必须绝对路径（不进入绑定校验/审计）
+    let err = handler
+        .upload_remote_file("srv-1", &local.to_string_lossy(), "relative/pkg.tar.gz", "部署")
+        .unwrap_err();
+    assert!(err.contains("绝对路径"), "实际报错: {err}");
+
+    // 目标服务器未绑定到当前会话
+    let err = handler
+        .upload_remote_file("srv-2", &local.to_string_lossy(), "/opt/pkg.tar.gz", "部署")
+        .unwrap_err();
+    assert!(err.contains("未绑定到当前会话"), "实际报错: {err}");
+
+    // 本地源文件不存在
+    let err = handler
+        .upload_remote_file("srv-1", &dir.join("no-such-file.bin").to_string_lossy(), "/opt/pkg.tar.gz", "部署")
+        .unwrap_err();
+    assert!(err.contains("本地文件不存在"), "实际报错: {err}");
+
+    // 本地路径是目录
+    let err = handler
+        .upload_remote_file("srv-1", &dir.to_string_lossy(), "/opt/pkg.tar.gz", "部署")
+        .unwrap_err();
+    assert!(err.contains("本地路径不是文件"), "实际报错: {err}");
+
+    deps.clear_context_if("q1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // ─── 内部确认工具清单（AGENT_GATE_TOOLS）注册断言 ────────────
 
 #[test]
@@ -1328,6 +1376,7 @@ fn agent_gate_tools_registers_file_write_tools() {
         "editRemoteFileByReplace",
         "setFileContent",
         "writeRemoteFile",
+        "uploadRemoteFile",
     ] {
         assert!(
             AGENT_GATE_TOOLS.contains(&name),

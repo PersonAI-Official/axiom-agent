@@ -413,6 +413,102 @@ impl FunctionTool for DownloadRemoteFileTool {
     }
 }
 
+// ─── uploadRemoteFile ────────────────────────────────────────
+
+/// 上传本地文件到远程服务器工具
+pub struct UploadRemoteFileTool {
+    handler: Arc<dyn OpsFileHandler>,
+}
+
+impl UploadRemoteFileTool {
+    pub fn new(handler: Arc<dyn OpsFileHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for UploadRemoteFileTool {
+    fn name(&self) -> &str {
+        "uploadRemoteFile"
+    }
+
+    fn description(&self) -> &str {
+        "将本地单个文件上传到远程服务器的指定路径（SFTP 传输，支持二进制，单文件上限 100MB），返回本地路径/远程路径/字节数；远端已存在同路径文件时先备份原文件再覆盖（原文件超过 1MB 备份上限则拒绝覆盖），目录路径拒绝。部署本地安装包/配置文件/脚本到服务器，或把 downloadRemoteFile 下载的文件传回服务器时使用；localPath 是本机（智能体运行所在机器）的文件绝对路径"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("serverId", "string", Some(true), "服务器 ID"),
+            FunctionToolParam::new(
+                "path",
+                "string",
+                Some(true),
+                "远程目标文件绝对路径，禁止含 `;` `|` 反引号等拼接符",
+            ),
+            FunctionToolParam::new(
+                "localPath",
+                "string",
+                Some(true),
+                "本地源文件绝对路径（仅单文件，目录不支持）",
+            ),
+            FunctionToolParam::new(
+                "intent",
+                "string",
+                Some(true),
+                "变更意图说明，写入审计与确认卡片",
+            ),
+        ]
+    }
+
+    async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
+        // 用与执行路径一致的判定器预评估风险（判定串为语义化工具命令，与执行路径
+        // 共享判定缓存），随 TOOL_CALL_START 推送并供引擎按 confirmLevel 门槛判定
+        let server_id = arguments["serverId"].as_str()?;
+        let path = arguments["path"].as_str()?;
+        let intent = arguments["intent"].as_str().unwrap_or("");
+        let tool_command = format!("uploadRemoteFile {path}");
+        let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
+        Some(serde_json::json!({
+            "riskLevel": verdict.level,
+            "riskLevelDesc": verdict.explanation,
+            "riskImpact": verdict.impact,
+        }))
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let path = match require_str(&arguments, "path", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let local_path = match require_str(&arguments, "localPath", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let intent = match require_str(&arguments, "intent", EXECUTOR_ID) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+
+        match self
+            .handler
+            .upload_remote_file(server_id, &local_path, &path, &intent)
+        {
+            Ok(outcome) => FunctionToolResult::success(
+                format!(
+                    "已上传到远程: {}（本地源文件 {}，{} 字节）",
+                    outcome.remote_path, outcome.local_path, outcome.size_bytes
+                ),
+                EXECUTOR_ID,
+            ),
+            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        }
+    }
+}
+
 // ─── writeRemoteFile ─────────────────────────────────────────
 
 /// 写入远程文件工具
@@ -939,6 +1035,7 @@ pub fn build_ops_file_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>
             Arc::new(FindRemoteFilesTool::new(handler.clone())),
             Arc::new(GrepRemoteFileTool::new(handler.clone())),
             Arc::new(DownloadRemoteFileTool::new(handler.clone())),
+            Arc::new(UploadRemoteFileTool::new(handler.clone())),
             Arc::new(WriteRemoteFileTool::new(handler.clone())),
             Arc::new(CreateRemoteFileTool::new(handler.clone())),
             Arc::new(EditRemoteFileByReplaceTool::new(handler.clone())),

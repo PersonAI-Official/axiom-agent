@@ -53,7 +53,7 @@ pub use ops::{
     OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsRiskAssessVo, OpsServerAddDto,
     OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsSlowSqlVo, OpsSqlRecordBriefVo,
     OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionVo, OpsTopConsumerVo, RemoteDownloadOutcome,
-    RemoteReadOutcome,
+    RemoteReadOutcome, RemoteUploadOutcome,
 };
 pub use schedule::{ScheduleHandler, ScheduleTaskSaveDto, ScheduleTaskVo};
 pub use skill::{RemoteSkillVo, SkillDetailVo, SkillHandler, SkillSaveDto, SkillVo};

@@ -612,7 +612,7 @@ async function loadBuiltinConfig() {
     // 其他内部确认工具（文件/本地变更）：仅列出配置了「每次询问」的
     const OTHER_CONFIRM_TOOLS = [
         'writeRemoteFile', 'createRemoteFile', 'editRemoteFileByReplace',
-        'deleteRemoteFile', 'regexReplaceRemoteFile', 'restoreRemoteBackup',
+        'deleteRemoteFile', 'regexReplaceRemoteFile', 'uploadRemoteFile', 'restoreRemoteBackup',
         'createFile', 'setFileContent', 'editFileByReplace', 'regexReplace',
         'deleteFile', 'deleteDirectory', 'moveFile'
     ]

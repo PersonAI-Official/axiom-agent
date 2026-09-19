@@ -132,7 +132,7 @@ impl FunctionTool for AddServerTool {
     }
 
     fn description(&self) -> &str {
-        "新增服务器资产（写入后自动做 SSH 连接测试与系统识别）"
+        "新增服务器资产（写入后自动做连接测试与系统识别）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -144,14 +144,29 @@ impl FunctionTool for AddServerTool {
                 "主机名（选填，为空时自动通过 SSH 命令探测回填）",
             ),
             FunctionToolParam::new("host", "string", Some(true), "IP 或域名"),
-            FunctionToolParam::new("port", "integer", Some(false), "SSH 端口，默认 22"),
-            FunctionToolParam::new("username", "string", Some(true), "SSH 登录用户"),
-            FunctionToolParam::new("authType", "string", Some(true), "password / private_key"),
+            FunctionToolParam::new(
+                "port",
+                "integer",
+                Some(false),
+                "连接端口，SSH 默认 22，plugin 默认 50051",
+            ),
+            FunctionToolParam::new(
+                "username",
+                "string",
+                Some(false),
+                "SSH 登录用户（authType 为 plugin 时不使用，可省略）",
+            ),
+            FunctionToolParam::new(
+                "authType",
+                "string",
+                Some(true),
+                "password / private_key / plugin",
+            ),
             FunctionToolParam::new(
                 "credential",
                 "string",
                 Some(true),
-                "密码或私钥内容，仅存密钥表，不回显",
+                "密码、私钥内容或插件授权码（plugin），仅存密钥表，不回显",
             ),
             FunctionToolParam::new("tags", "string", Some(false), "标签，逗号分隔"),
             FunctionToolParam::new("location", "string", Some(false), "机房位置"),
@@ -168,17 +183,29 @@ impl FunctionTool for AddServerTool {
             Ok(s) => s.to_string(),
             Err(e) => return e,
         };
-        let username = match require_str(&arguments, "username", EXECUTOR_ID) {
-            Ok(s) => s.to_string(),
-            Err(e) => return e,
-        };
+        let username = arguments["username"]
+            .as_str()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let auth_type = match require_str(&arguments, "authType", EXECUTOR_ID) {
             Ok(s) => s.to_string(),
             Err(e) => return e,
         };
-        if auth_type != "password" && auth_type != "private_key" {
+        if auth_type != "password" && auth_type != "private_key" && auth_type != "plugin" {
             return FunctionToolResult::failure(
-                "error: authType 参数非法，仅支持 password 或 private_key",
+                "error: authType 参数非法，仅支持 password、private_key 或 plugin",
+                EXECUTOR_ID,
+            );
+        }
+        // plugin 方式不依赖用户名（gRPC 插件连接以授权码鉴权），缺省提交 '-'（与前端一致）
+        let username = if auth_type == "plugin" && username.is_empty() {
+            "-".to_string()
+        } else {
+            username
+        };
+        if username.is_empty() {
+            return FunctionToolResult::failure(
+                "Missing required parameter: username",
                 EXECUTOR_ID,
             );
         }

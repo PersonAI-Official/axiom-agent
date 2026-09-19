@@ -71,13 +71,13 @@ pub struct OpsServerAddDto {
     pub name: String,
     /// IP 或域名
     pub host: String,
-    /// SSH 端口（缺省由实现方按 22 处理）
+    /// 连接端口（缺省由实现方处理：SSH 22，plugin 50051）
     pub port: Option<u16>,
-    /// SSH 登录用户
+    /// SSH 登录用户（plugin 方式不使用，传 '-'）
     pub username: String,
-    /// 认证方式：password / private_key
+    /// 认证方式：password / private_key / plugin
     pub auth_type: String,
-    /// 密码或私钥内容，仅存密钥表，不回显
+    /// 密码、私钥内容或插件授权码，仅存密钥表，不回显
     pub credential: String,
     /// 标签，逗号分隔
     pub tags: Option<String>,
@@ -496,6 +496,24 @@ pub trait OpsFileHandler: Send + Sync {
         path: &str,
     ) -> Result<RemoteDownloadOutcome, String>;
 
+    /// 上传本地文件到远程服务器指定路径（SFTP 传输，支持二进制）
+    ///
+    /// 实现方职责：本地源文件存在性与大小上限校验 → 远端预检（目录拒绝；
+    /// 覆盖已存在文件前先快照原文件，超过备份上限拒绝覆盖）→ 风险判定与
+    /// 确认门（与写工具同款，非交互流程命中阈值即拒）→ SFTP 上传 → 写审计。
+    ///
+    /// # 参数
+    /// - `local_path` - 本地源文件绝对路径（智能体运行所在机器）
+    /// - `path` - 远程目标文件绝对路径
+    /// - `intent` - 变更意图说明，写入审计与确认卡片
+    fn upload_remote_file(
+        &self,
+        server_id: &str,
+        local_path: &str,
+        path: &str,
+        intent: &str,
+    ) -> Result<RemoteUploadOutcome, String>;
+
     /// 写入远程文本文件内容（全量覆盖，单次最大 64KB）
     ///
     /// 写入前自动备份原文件到本地备份区，备份失败中止写入。
@@ -620,6 +638,18 @@ pub struct RemoteDownloadOutcome {
     /// 本地保存绝对路径（应用数据区 downloads/<serverId>/ 目录下）
     pub local_path: String,
     /// 文件字节数（本地落盘实测）
+    pub size_bytes: u64,
+}
+
+/// 远程文件上传结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteUploadOutcome {
+    /// 本地源文件绝对路径
+    pub local_path: String,
+    /// 远程目标文件绝对路径
+    pub remote_path: String,
+    /// 文件字节数（本地源文件实测）
     pub size_bytes: u64,
 }
 

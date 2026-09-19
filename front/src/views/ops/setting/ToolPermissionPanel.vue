@@ -48,7 +48,7 @@ const CONFIRM_LEVEL_OPTIONS = [
 const CONFIRM_LEVEL_TOOLS = [
     'execCommand', 'runCommand', 'execSql',
     'writeRemoteFile', 'createRemoteFile', 'editRemoteFileByReplace',
-    'deleteRemoteFile', 'regexReplaceRemoteFile', 'restoreRemoteBackup',
+    'deleteRemoteFile', 'regexReplaceRemoteFile', 'uploadRemoteFile', 'restoreRemoteBackup',
     'createFile', 'setFileContent', 'editFileByReplace', 'regexReplace',
     'deleteFile', 'deleteDirectory', 'moveFile'
 ]

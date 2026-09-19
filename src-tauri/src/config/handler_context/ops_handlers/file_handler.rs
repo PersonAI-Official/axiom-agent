@@ -2,15 +2,15 @@ use std::sync::Arc;
 
 use crab_chatagent::handler::{
     EditOutcome, OpsFileHandler, OpsRemoteDirEntryVo, OpsRiskAssessVo, RemoteDownloadOutcome,
-    RemoteReadOutcome, WriteOutcome,
+    RemoteReadOutcome, RemoteUploadOutcome, WriteOutcome,
 };
 use crab_chatagent::util::edit_engine::{apply_edits, FileEdit};
 use crab_chatagent::util::file_hash::{hash_bytes, hash_content, MAX_WRITE_BYTES};
 
 use super::block_on_async;
 use super::shared::{
-    OpsAuditEntry, OpsSharedDeps, AUDIT_FAILED, AUDIT_SUCCESS, DOWNLOAD_MAX_BYTES,
-    REMOTE_BACKUP_MAX_BYTES, REMOTE_WRITE_MAX_BYTES, LEVEL_LOW,
+    OpsAuditEntry, OpsSharedDeps, AUDIT_BLOCKED, AUDIT_FAILED, AUDIT_SUCCESS, DOWNLOAD_MAX_BYTES,
+    REMOTE_BACKUP_MAX_BYTES, REMOTE_WRITE_MAX_BYTES, LEVEL_LOW, UPLOAD_MAX_BYTES,
 };
 use super::utils::{
     backup_remote, confirmed_remote_mutation, truncate_chars, truncate_output,
@@ -481,6 +481,181 @@ impl OpsFileHandler for TauriOpsFileHandler {
         Ok(RemoteDownloadOutcome {
             local_path: local_path_str,
             size_bytes,
+        })
+    }
+
+    fn upload_remote_file(
+        &self,
+        server_id: &str,
+        local_path: &str,
+        path: &str,
+        intent: &str,
+    ) -> Result<RemoteUploadOutcome, String> {
+        validate_remote_path(path)?;
+        self.deps.authorize_server_id(server_id)?;
+        let po = self.deps.server_po(server_id)?;
+
+        // 1. 本地源文件校验：必须存在且为文件，大小 ≤100MB
+        let meta = std::fs::metadata(local_path)
+            .map_err(|e| format!("本地文件不存在或不可读: {local_path}（{e}）"))?;
+        if !meta.is_file() {
+            return Err(format!("本地路径不是文件: {local_path}"));
+        }
+        let size = meta.len();
+        if size > UPLOAD_MAX_BYTES {
+            return Err(format!(
+                "文件大小 {size} 字节超过上传上限 {}MB，超限请用 execCommand 分块处理",
+                UPLOAD_MAX_BYTES / (1024 * 1024)
+            ));
+        }
+
+        // 2. 远端预检：目录直接拒绝（uploadRemoteFile 仅支持单文件）；
+        //    已存在文件须 ≤1MB 备份上限（覆盖前快照原文件，超限拒绝覆盖）
+        let stat_out = self.exec_readonly(
+            server_id,
+            &format!(
+                "if test -d \"{path}\"; then echo DIR; else if test -e \"{path}\"; then stat -c%s -- \"{path}\"; else echo NEW; fi; fi",
+                path = path
+            ),
+        )?;
+        let stat_out = stat_out.trim();
+        if stat_out == "DIR" {
+            return Err(format!(
+                "远端路径是目录，uploadRemoteFile 仅支持单文件: {path}"
+            ));
+        }
+        let exists = stat_out != "NEW";
+        if exists {
+            let remote_size: u64 = stat_out
+                .parse()
+                .map_err(|_| format!("无法获取远程文件大小: {path}"))?;
+            if remote_size > REMOTE_BACKUP_MAX_BYTES as u64 {
+                return Err(format!(
+                    "远端文件已存在且大小 {remote_size} 字节超过 1MB 备份上限，不允许覆盖: {path}；请改用其他目标路径或先 deleteRemoteFile"
+                ));
+            }
+
+            // 3. 覆盖前快照：SFTP 拉取原文件字节（字节安全，cat 会损坏二进制）后本地备份，
+            //    备份失败中止上传
+            let tmp_dir = self.deps.data_dir.join("downloads");
+            std::fs::create_dir_all(&tmp_dir)
+                .map_err(|e| format!("创建临时目录失败 {}: {e}", tmp_dir.display()))?;
+            let tmp_path = tmp_dir.join(format!("upload-backup-{}", uuid::Uuid::new_v4()));
+            let fetch = block_on_async(
+                self.deps
+                    .ssh_pool
+                    .download_file(server_id, path, &tmp_path.to_string_lossy(), None),
+            );
+            let old_bytes = match fetch {
+                Ok(()) => std::fs::read(&tmp_path)
+                    .map_err(|e| format!("读取快照临时文件失败 {}: {e}", tmp_path.display())),
+                Err(e) => Err(format!("拉取远程原文件失败: {e}")),
+            };
+            std::fs::remove_file(&tmp_path).ok();
+            let old_bytes = old_bytes?;
+            backup_remote(
+                &self.deps,
+                path,
+                server_id,
+                Some(&old_bytes),
+                None,
+                CHANGE_MODIFIED,
+            )?;
+        }
+
+        // 4. 风险判定 + 执行门（与写工具同款：无人值守流程超限 / 非交互流程命中确认阈值
+        //    均写 blocked 审计并拒绝；交互式 agent 的确认由引擎权限卡承担）；
+        //    判定串为语义化工具命令（与 enrich_start_args 预评估同串，命中判定缓存）
+        let tool_command = format!("uploadRemoteFile {path}");
+        let judged = self.deps.judge_risk(&[server_id.to_string()], &tool_command, intent);
+        let verdict = OpsRiskVerdict {
+            level: judged.level.clone(),
+            explanation: if intent.is_empty() {
+                judged.explanation.clone()
+            } else {
+                intent.to_string()
+            },
+            impact: judged.impact.clone(),
+        };
+        if self.deps.should_reject_in_auto_flow(&verdict.level) {
+            let reason = format!(
+                "操作风险等级为{level}（{explanation}），无人值守自动化流程拒绝执行，请在结论中给出手动处理建议",
+                level = verdict.level,
+                explanation = verdict.explanation
+            );
+            self.deps.write_audit(OpsAuditEntry {
+                session_id: None,
+                server_id: po.id.clone(),
+                server_name: po.name.clone(),
+                operator: "agent".to_string(),
+                intent: intent.to_string(),
+                explanation: Some(verdict.explanation.clone()),
+                command: tool_command,
+                risk: verdict.level.clone(),
+                status: AUDIT_BLOCKED.to_string(),
+                output: Some(reason.clone()),
+                exit_code: None,
+                duration_ms: 0,
+                confirmed_by: None,
+            });
+            return Err(reason);
+        }
+        if self.deps.needs_confirm("uploadRemoteFile", &verdict.level) {
+            let reason = format!(
+                "操作风险等级为{level}（{explanation}），需人工确认，当前流程无人值守，操作未执行",
+                level = verdict.level,
+                explanation = verdict.explanation
+            );
+            self.deps.write_audit(OpsAuditEntry {
+                session_id: None,
+                server_id: po.id.clone(),
+                server_name: po.name.clone(),
+                operator: "agent".to_string(),
+                intent: intent.to_string(),
+                explanation: Some(verdict.explanation.clone()),
+                command: tool_command,
+                risk: verdict.level.clone(),
+                status: AUDIT_BLOCKED.to_string(),
+                output: Some(reason.clone()),
+                exit_code: None,
+                duration_ms: 0,
+                confirmed_by: None,
+            });
+            return Err(reason);
+        }
+
+        // 5. SFTP 上传 + 审计
+        let started = std::time::Instant::now();
+        let result = block_on_async(
+            self.deps
+                .ssh_pool
+                .upload_file(server_id, local_path, path, None),
+        );
+        let (status, output) = match &result {
+            Ok(()) => (AUDIT_SUCCESS, None),
+            Err(e) => (AUDIT_FAILED, Some(e.clone())),
+        };
+        self.deps.write_audit(OpsAuditEntry {
+            session_id: None,
+            server_id: po.id.clone(),
+            server_name: po.name.clone(),
+            operator: "agent".to_string(),
+            intent: intent.to_string(),
+            explanation: Some(format!("上传本地文件 {local_path}（{size} 字节）到远程")),
+            command: tool_command,
+            risk: verdict.level.clone(),
+            status: status.to_string(),
+            output,
+            exit_code: None,
+            duration_ms: started.elapsed().as_millis() as i64,
+            confirmed_by: Some("auto".to_string()),
+        });
+        result?;
+
+        Ok(RemoteUploadOutcome {
+            local_path: local_path.to_string(),
+            remote_path: path.to_string(),
+            size_bytes: size,
         })
     }
 
