@@ -601,8 +601,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
      * 回答 askUser 提问：乐观标记已答，失败回滚。
      * 同批（同一 conversationId）多个提问须全部回答后才统一提交后端：
      * 本地先记录回答，同批仍有未回答提问时暂不提交；全部回答完毕后一次性提交本批
-     * （answer_ask_user 支持 answers 数组，后端接收后立即重建续跑，无批次门控，
-     * 因此未全部回答就提交会让剩余提问被跳过）。
+     * （后端对同批权限工具做混合批次门控——未全部决策时只落库不续跑；但同批多个
+     * 提问仍须前端全部回答后一次性提交，否则后端会带着未回答的悬空 askUser 续跑）。
      * conversationId 取自事件（TOOL_CALL_END 携带，历史回放同样保留），questId 即会话 ID。
      */
     async function answerAskUser(messageId: string, toolCallId: string, answer: string) {
@@ -671,8 +671,15 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 t.askUser!.submitted = true
             })
             session.waitingAskUser = false
-            // 本批全部提交成功：后端即将恢复对话，标记正在回复
-            session.isResponding = true
+            // 本批全部提交成功：后端即将恢复对话，标记正在回复；
+            // 同批仍有待确认工具时后端延迟续跑（等全部确认后再恢复），不标记
+            if (
+                !session.messages.some((m) =>
+                    m.toolCalls?.some((t) => t.permission?.decision === 'pending')
+                )
+            ) {
+                session.isResponding = true
+            }
         } finally {
             submittingAskBatch.value--
         }
@@ -763,8 +770,15 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                     tool.permission!.submitted = true
                 })
             }
-            // 本批全部提交成功：后端即将恢复对话，标记正在回复
-            session.isResponding = true
+            // 本批全部提交成功：后端即将恢复对话，标记正在回复；
+            // 同批仍有待回答提问时后端延迟续跑（等全部回答后再恢复），不标记
+            if (
+                !session.messages.some((m) =>
+                    m.toolCalls?.some((t) => t.askUser && !t.askUser.answered)
+                )
+            ) {
+                session.isResponding = true
+            }
         } finally {
             submittingBatch.value--
         }

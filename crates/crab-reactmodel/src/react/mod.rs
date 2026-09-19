@@ -499,7 +499,10 @@ impl ReactFunctionCallText {
     /// 统一执行已确认暂存的工具调用（同批决策全部收集完毕后由 resume 路径触发，
     /// 不在确认请求内同步执行，避免确认接口阻塞在工具执行/二次确认等待上），
     /// 结果逐个写入上下文；返回合并的结果文本，无存量的已确认调用时返回 None
-    pub(crate) async fn flush_confirmed_permission_actions(&self) -> Option<String> {
+    ///
+    /// pub 供上层 ChatAgent 在销毁-重建恢复（answer_ask_user）前冲刷队列：
+    /// 重建会弃用当前 ReAct 引擎，已确认未执行的调用随之丢失，必须先执行落库
+    pub async fn flush_confirmed_permission_actions(&self) -> Option<String> {
         let actions: Vec<ToolCallAction> = {
             let mut confirmed = self.confirmed_permission_actions.lock().await;
             std::mem::take(&mut *confirmed)

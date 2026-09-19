@@ -21,7 +21,7 @@
 | `get_chat_history` / `get_chat_history_event` | 历史消息 / 历史事件查询 |
 | `clear_short_memory` / `delete_chat_messages` / `start_new_session` | 短期记忆清理 / 消息删除 / 新会话 |
 | `stop_answering` | 停止回答 |
-| `answer_ask_user` / `confirm_tool_executions` | AskUser 应答 / 工具执行确认（同批决策整合后一次性提交，仅记录决策立即返回，确认后的统一执行在后台 resume 路径完成） |
+| `answer_ask_user` / `confirm_tool_executions` | AskUser 应答 / 工具执行确认（同批决策整合后一次性提交，仅记录决策立即返回，确认后的统一执行在后台 resume 路径完成；混合批次门控：同轮 askUser 与权限工具并存时，先提交的一方只落库不续跑，待同批全部回答且决策完毕才恢复循环） |
 | `get_console_output` / `stop_command` | 控制台输出补拉 / 停止命令 |
 | `get_answering_status` | 回答状态查询 |
 

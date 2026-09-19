@@ -105,6 +105,56 @@ fn pending_partially_resolved() {
 }
 
 #[test]
+fn pending_ask_user_gates_mixed_batch_resume() {
+    // 混合批次门控：askUser 未回答（工具已确认但结果未落库）→ 禁止恢复循环；
+    // 回答落库后 → 门控解除，可由回答/确认路径续跑
+    let confirmed_not_executed = vec![
+        assistant_tools_record(
+            1,
+            vec![
+                ("tc-1", "askUser", "{\"question\":\"?\"}"),
+                ("tc-2", "runCommand", "{\"command\":\"ls\"}"),
+            ],
+        ),
+        // tc-2 已确认：结果推迟到 resume 路径冲刷，此时短期记忆尚无记录
+        tool_result_record(2, "tc-2"),
+    ];
+    assert!(has_pending_ask_user(&confirmed_not_executed));
+
+    // 用户回答 askUser 后：答案作为 tool 结果落库 → 门控解除
+    let answered = vec![
+        confirmed_not_executed[0].clone(),
+        tool_result_record(2, "tc-2"),
+        tool_result_record(3, "tc-1"),
+    ];
+    assert!(!has_pending_ask_user(&answered));
+}
+
+#[test]
+fn pending_non_ask_user_gates_stateless_answer_resume() {
+    // 无状态回答门控：同批权限工具未决策时禁止重建续跑；
+    // 权限工具解决（取消占位/执行结果落库）后解除
+    let unconfirmed_tool = vec![
+        assistant_tools_record(
+            1,
+            vec![
+                ("tc-1", "askUser", "{\"question\":\"?\"}"),
+                ("tc-2", "runCommand", "{\"command\":\"ls\"}"),
+            ],
+        ),
+        tool_result_record(2, "tc-1"),
+    ];
+    assert!(has_pending_non_ask_user(&unconfirmed_tool));
+
+    let resolved = vec![
+        unconfirmed_tool[0].clone(),
+        tool_result_record(2, "tc-1"),
+        tool_result_record(3, "tc-2"),
+    ];
+    assert!(!has_pending_non_ask_user(&resolved));
+}
+
+#[test]
 fn pending_all_resolved_returns_empty() {
     let records = vec![
         assistant_tools_record(1, vec![("tc-1", "runCommand", "{}")]),

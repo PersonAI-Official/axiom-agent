@@ -71,6 +71,25 @@ pub fn derive_pending_tool_calls(records: &[ShortTermMemoryPo]) -> Vec<PendingTo
         .collect()
 }
 
+/// 同批（末条 assistant Tools 消息）是否仍有待回答的 askUser 提问
+///
+/// 混合批次门控依据之一：askUser 未全部回答时不允许恢复 ReAct 循环，
+/// 否则续跑请求会带着无工具结果的悬空 askUser tool_call
+pub fn has_pending_ask_user(records: &[ShortTermMemoryPo]) -> bool {
+    derive_pending_tool_calls(records)
+        .iter()
+        .any(|p| p.tool_name == "askUser")
+}
+
+/// 同批（末条 assistant Tools 消息）是否仍有非 askUser 的未决调用
+///
+/// 混合批次门控依据之一：权限工具未决策 / 委派未完成时不允许恢复 ReAct 循环
+pub fn has_pending_non_ask_user(records: &[ShortTermMemoryPo]) -> bool {
+    derive_pending_tool_calls(records)
+        .iter()
+        .any(|p| p.tool_name != "askUser")
+}
+
 /// 从 event_record 提取该会话的子智能体标识
 ///
 /// 来源（取最近一条命中）：

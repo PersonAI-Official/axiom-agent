@@ -369,8 +369,15 @@ pub async fn stop_answering(
 
 /// 回答 askUser 工具交互（对应 `POST /api/chat/answerAskUser` SSE）
 ///
+/// 混合批次门控：同轮工具调用同时包含 askUser 与权限确认工具时，先提交的
+/// 一方只落库不续跑，待同批全部回答且决策完毕才恢复 ReAct 循环——
+/// 提前续跑会以悬空 askUser tool_call 请求模型，且智能体脱离等待输入状态
+/// 会让另一方提交被并发检查拒绝。
+///
+/// 有状态恢复：智能体仍在注册表时，答案同步写入其活跃上下文，延迟续跑由
+/// 确认路径直接 resume（保留其已确认未执行的工具队列）。
 /// 无状态恢复路径：从 `short_term_memory` 重建对话上下文，创建全新 ChatAgent
-/// 继续执行 ReAct 循环。原 ChatAgent 已在 askUser 暂停后注销。
+/// 继续执行 ReAct 循环；重建前冲刷旧智能体已确认未执行的工具调用。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn answer_ask_user(
     _app: tauri::AppHandle,
@@ -457,11 +464,12 @@ pub async fn answer_ask_user(
     // 记录最大 sequence_no，用于持久化用户答案时递增
     let max_seq = records.iter().map(|r| r.sequence_no).max().unwrap_or(0);
 
-    // 4. 转换为 AiMessage 列表
-    let mut messages = message_convert::convert_to_ai_messages(records);
+    // 无状态混合批次门控依据：
+    // 同批是否存在非 askUser 的未决调用（权限工具未决策）——有则暂不重建续跑
+    let stateless_tool_pending = resume::has_pending_non_ask_user(&records);
 
-    // 5. 追加用户答案为 ToolResultMessage（关联 askUser tool_call_id）
-    //    同时持久化到 short_term_memory，确保多轮 askUser 重建时上下文完整
+    // 5. 追加用户答案：持久化到 short_term_memory，确保多轮 askUser 重建时上下文完整
+    //    （重建上下文在后台任务内冲刷已确认调用后从短期记忆重载，见 spawn 块）
     let base_seq = max_seq + 1;
     for (idx, answer) in req.answers.iter().enumerate() {
         let content_json = serde_json::json!({
@@ -522,22 +530,37 @@ pub async fn answer_ask_user(
         if let Err(e) = _app.emit("agui-event", &answered_event) {
             tracing::warn!("[chat] answer_ask_user 推送已回答事件失败: {}", e);
         }
-
-        messages.push(crab_chatmodel::AiMessage::ToolResult(
-            crab_chatmodel::entity::ToolResultMessage {
-                role: "tool".into(),
-                name: Some("askUser".into()),
-                tool_call_id: answer.tool_call_id.clone(),
-                content: answer.answer.clone(),
-            },
-        ));
     }
 
-    // 6. 重建 ChatContextManager（保留原 conversation_id）
-    let context_manager = crab_chatmodel::ChatContextManager::from_messages_with_conversation(
-        messages,
-        &req.conversation_id,
-    );
+    // 5.5 有状态恢复分支：智能体仍在注册表（等待输入）时，把答案同步写入其活跃
+    // 上下文；同批仍有未决策权限工具时暂不续跑，留待 confirm_tool_executions 恢复。
+    // 无注册智能体（应用重启/已回收）时走下方无状态重建路径，此时若短期记忆中
+    // 同批仍有未决策权限工具，同样暂不重建续跑（悬空 tool_call），留待确认路径恢复
+    let live_agent = state.chat_agent_registry.get(&quest_id).await;
+    if let Some(agent) = &live_agent {
+        if let Some(cm) = agent.context_manager().await {
+            let mut guard = cm.write().await;
+            for answer in &req.answers {
+                guard.add_tool_result_message(&answer.tool_call_id, &answer.answer, Some("askUser"));
+            }
+        }
+        if !agent.pending_permission_all_resolved().await {
+            tracing::info!(
+                "[chat] answer_ask_user 同批仍有待确认工具，暂不续跑（等 confirm_tool_executions 恢复）"
+            );
+            state.chat_stop_flags.lock().await.remove(&quest_id);
+            return Ok(Res::ok(()));
+        }
+    } else if stateless_tool_pending {
+        tracing::info!(
+            "[chat] answer_ask_user 同批仍有待确认工具（无状态），暂不续跑（等确认路径恢复）"
+        );
+        state.chat_stop_flags.lock().await.remove(&quest_id);
+        return Ok(Res::ok(()));
+    }
+
+    // 6. 重建上下文在后台任务内完成：冲刷已确认调用落库后从短期记忆重载，
+    //    保证重建上下文同时包含用户答案与冲刷的工具结果（tool_calls 配对完整）
 
     // 7. 提取运行依赖 + 构造 ChatRequest
     let run_data = state.extract_run_data();
@@ -554,18 +577,42 @@ pub async fn answer_ask_user(
 
     // 9. spawn 后台 task
     tokio::spawn(async move {
-        let build_result = stream_chat::build_chat_agent_only(
-            app_clone.clone(),
-            &run_data,
-            &chat_req,
-            Some(context_manager),
-            Some(&conversation_id),
-            None,
-            None,
-        )
-        .await;
+        // 重建会弃用旧 ReAct 引擎：先冲刷其中已确认未执行的权限调用（混合批次
+        // 先确认工具、后回答提问时暂存在旧引擎队列里），结果经 ToolCompleted
+        // 事件落库，随后重载短期记忆才能得到配对完整的重建上下文
+        if let Some(agent) = run_data.chat_agent_registry.get(&quest_id).await {
+            if let Some(flushed) = agent.flush_confirmed_permission_actions().await {
+                tracing::info!("[chat] answer_ask_user 冲刷已确认工具调用: {}", flushed);
+            }
+        }
 
-        match build_result {
+        // 冲刷后重载短期记忆（含同步阶段已落库的用户答案 + 冲刷落库的工具结果）
+        let fresh_records = run_data
+            .short_term_memory_mapper
+            .select_by_conversation_id(&conversation_id)
+            .await
+            .unwrap_or_default();
+        let rebuilt = if fresh_records.is_empty() {
+            Err("对话上下文丢失，无法恢复".to_string())
+        } else {
+            let fresh_messages = message_convert::convert_to_ai_messages(fresh_records);
+            let context_manager = crab_chatmodel::ChatContextManager::from_messages_with_conversation(
+                fresh_messages,
+                &conversation_id,
+            );
+            stream_chat::build_chat_agent_only(
+                app_clone.clone(),
+                &run_data,
+                &chat_req,
+                Some(context_manager),
+                Some(&conversation_id),
+                None,
+                None,
+            )
+            .await
+        };
+
+        match rebuilt {
             Ok((chat_agent, runtime, _cid)) => {
                 // 注册到 ChatAgentRegistry
                 run_data.chat_agent_registry.register(
@@ -635,7 +682,9 @@ pub async fn answer_ask_user(
 ///
 /// 逐条记录决策并推送 TOOL_PERMISSION_RESOLVED；同批全部决策完毕才在后台恢复
 /// ReAct 循环（确认后的工具统一执行在 resume 路径内完成，本命令立即返回，
-/// 不阻塞在工具执行/二次确认等待上）
+/// 不阻塞在工具执行/二次确认等待上）。同批 askUser 提问尚未全部回答时同样
+/// 暂不恢复（混合批次门控，留待 answer_ask_user 续跑）；拒绝时取消占位结果
+/// 落库短期记忆，保证延迟重建路径上下文 tool_calls 配对完整
 #[tauri::command(rename_all = "camelCase")]
 pub async fn confirm_tool_executions(
     _app: tauri::AppHandle,
@@ -673,13 +722,14 @@ pub async fn confirm_tool_executions(
         return Ok(Res::ok(()));
     };
 
-    // 事件序号：批量内逐条递增
-    let mut max_seq = state
+    // 事件序号：批量内逐条递增；记录保留用于未决推导（同批 askUser 待回答门控）
+    let records = state
         .short_term_memory_mapper
         .select_by_conversation_id(&req.conversation_id)
         .await
-        .map(|rs| rs.iter().map(|r| r.sequence_no).max().unwrap_or(0))
-        .unwrap_or(0);
+        .unwrap_or_default();
+    let mut max_seq = records.iter().map(|r| r.sequence_no).max().unwrap_or(0);
+    let run_data = state.extract_run_data();
 
     for item in &req.decisions {
         // 解析待确认的工具权限调用（仅记录决策，确认后的执行推迟到 resume 路径）
@@ -737,11 +787,43 @@ pub async fn confirm_tool_executions(
             Some(quest_id.clone()),
         )
         .await;
+
+        // 拒绝时补写取消占位结果到短期记忆：resolve 只把占位写入了活跃上下文，
+        // 混合批次（同批 askUser 待回答）延迟续跑走重建路径时上下文从短期记忆
+        // 重建，缺失会导致重建后 tool_calls 悬空（与无状态路径行为对齐）
+        if !item.confirmed {
+            max_seq += 1;
+            resume::persist_tool_result(
+                Some(&_app),
+                &run_data.short_term_memory_mapper,
+                &run_data.event_record_mapper,
+                &req.conversation_id,
+                "main",
+                None,
+                max_seq,
+                &item.tool_call_id,
+                &tool_name,
+                &format!("用户取消执行该工具。取消原因：{}", reason),
+                false,
+                Some(quest_id.clone()),
+                None,
+            )
+            .await;
+        }
     }
 
     // 同批待确认全部决策完才恢复 ReAct 循环（与单条命令一致）
     if !agent.pending_permission_all_resolved().await {
         tracing::info!("[chat] confirm_tool_executions 同批仍有待确认工具，暂不恢复");
+        return Ok(Res::ok(()));
+    }
+
+    // 混合批次门控：同批 askUser 提问尚未全部回答时不恢复循环。此时续跑会带着
+    // 悬空的 askUser tool_call（无工具结果）请求模型，且智能体脱离等待输入状态后
+    // answer_ask_user 会被并发检查拒绝（前端表现为"提交回答失败"）；
+    // 留待回答路径（answer_ask_user）冲刷已确认调用并重建续跑
+    if resume::has_pending_ask_user(&records) {
+        tracing::info!("[chat] confirm_tool_executions 同批仍有待回答的 askUser 提问，暂不恢复");
         return Ok(Res::ok(()));
     }
 

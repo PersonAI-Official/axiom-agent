@@ -324,6 +324,19 @@ impl ChatAgent {
         }
     }
 
+    /// 统一执行已确认暂存的工具调用（结果写入上下文并经 ToolCompleted 事件落库）
+    ///
+    /// 供 answer_ask_user 有状态恢复路径在销毁-重建前调用：重建会弃用当前
+    /// ReAct 引擎，队列中已确认未执行的调用（如同批 askUser 回答后才确认的
+    /// 权限工具）随之丢失，必须先冲刷执行落库。无存量时返回 None。
+    pub async fn flush_confirmed_permission_actions(&self) -> Option<String> {
+        let react = {
+            let guard = self.active_react.lock();
+            guard.as_ref().cloned()?
+        };
+        react.flush_confirmed_permission_actions().await
+    }
+
     /// 构建背景知识（主智能体收到用户问题后的前置检索）
     ///
     /// 并发检索长期记忆（分词 + 向量混合召回）和工作空间内容（语义搜索），
