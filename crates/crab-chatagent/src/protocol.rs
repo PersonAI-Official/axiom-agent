@@ -46,6 +46,7 @@ fn ai_answer_to_value(answer: &crab_chatmodel::AiAnswer) -> Value {
             "inputToken": t.input_token,
             "outputToken": t.output_token,
             "cachedInputToken": t.cached_input_token,
+            "model": t.model,
         }),
         crab_chatmodel::AiAnswer::Tools(t) => serde_json::json!({
             "type": "tools",
@@ -55,6 +56,7 @@ fn ai_answer_to_value(answer: &crab_chatmodel::AiAnswer) -> Value {
             "inputToken": t.input_token,
             "outputToken": t.output_token,
             "cachedInputToken": t.cached_input_token,
+            "model": t.model,
         }),
     }
 }

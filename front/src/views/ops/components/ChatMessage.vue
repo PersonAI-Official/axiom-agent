@@ -60,6 +60,13 @@ const props = defineProps<{
   turnMessages?: ChatMessage[]
   /** 回合耗时（ms，由父级按回合计算）：追加显示在摘要行末尾；回答进行中为实时累计值 */
   turnDurationMs?: number
+  /**
+   * 本消息在回合消息列表中的下标（由父级传入）：过程项 CSS order 的组序号。
+   * 折叠框是 flex 容器，各消息的过程体以 display:contents 融入其中，
+   * 视觉顺序由 order（= 消息下标 × 步长 + 消息内排序位次）决定，
+   * 与 Teleport 挂载/追加时机无关，保证执行过程始终按时间顺序展示。
+   */
+  processOrder?: number
 }>()
 
 const emit = defineEmits<{
@@ -174,13 +181,15 @@ const bodyVisible = computed(
 /**
  * 整行是否为空：回合内被折叠完全收纳的续行消息（无折叠头、过程区与气泡均不可见）。
  * 此类行占位会留下大段空白，整行隐藏；过程内容已 Teleport 进折叠框的消息恒为空行。
+ * 例外：带文件下载卡片（offerFileDownload）的消息需保留下行展示下载入口。
  */
 const isRowEmpty = computed(
     () =>
         !isUser.value &&
         !showProcessHeader.value &&
         (props.processOnly || !props.message.content) &&
-        (usesFoldTeleport.value || (!processOpen.value && !hasPinnedCards.value))
+        (usesFoldTeleport.value || (!processOpen.value && !hasPinnedCards.value)) &&
+        !fileDownloads.value.length
 )
 
 /** 耗时格式化（与 RunCommandCard 一致：ms / s / m s） */
@@ -211,6 +220,65 @@ const processSummary = computed(() => {
     }
     return parts.join(' · ')
 })
+
+// ---- 过程项时间排序（执行过程区按真实时间顺序展示） ----
+
+/**
+ * 消息内各过程项（思考/中间文本/子智能体/命令/结果/工具卡片）的 CSS order 值映射。
+ *
+ * 折叠框（折叠头消息的 .process-body）是 flex 容器；其余消息的过程体 Teleport 进去后
+ * 以 display:contents 融入同一 flex 布局，因此所有过程项（跨消息）的视觉顺序由
+ * CSS order 决定，与 DOM 追加顺序（Teleport 挂载时机）无关——这修复两类乱序：
+ *   1) 跨消息：Teleport 追加顺序取决于挂载时机（中间插入的消息同帧倒序挂载、
+ *      折叠头迁移/目标就绪后重建会重新 append 到末尾），并非时间顺序；
+ *   2) 消息内：模板固定顺序（思考→文本→工具→结果）与各项真实发生时间无关。
+ *
+ * order = 消息在回合内的下标 × 1000 + 消息内排序位次。
+ * 消息级分组按回合下标（消息只增不改地挂在"最近一条 agent 消息"上，下标序即时间序；
+ * 子智能体卡片消息回放时按 ts 插入，下标同样反映时间序）；
+ * 消息内按各项开始时间戳排序（思考 reasoningStartedAt / 文本 contentStartedAt /
+ * 命令 commandStartedAt / 工具 tool.ts），时间戳缺失的旧形状数据回退 msg.ts，
+ * 此时各项 ts 相同、由优先级兜底为原模板顺序（思考→文本→子智能体→命令→结果→工具）。
+ * 结果卡/执行中提示与其命令卡同属一次执行，跟随命令时间戳相邻展示。
+ */
+const processItemOrders = computed(() => {
+    const m = props.message
+    const items: { key: string; ts: number; prio: number }[] = []
+    if (!isUser.value && m.reasoning) {
+        items.push({ key: 'reasoning', ts: m.reasoningStartedAt ?? m.ts, prio: 0 })
+    }
+    if (props.processOnly && m.content) {
+        items.push({ key: 'text', ts: m.contentStartedAt ?? m.ts, prio: 1 })
+    }
+    if (m.subAgent) {
+        items.push({ key: 'subagent', ts: m.ts, prio: 2 })
+    }
+    const commandTs = m.commandStartedAt ?? m.ts
+    if (m.command && !scriptToolCalls.value) {
+        items.push({ key: 'command', ts: commandTs, prio: 3 })
+    }
+    if (m.result && !scriptToolCalls.value) {
+        items.push({ key: 'result', ts: commandTs, prio: 4 })
+    }
+    if (m.pending && m.confirmed && !scriptToolCalls.value) {
+        items.push({ key: 'pending', ts: commandTs, prio: 5 })
+    }
+    m.toolCalls?.forEach((t, idx) => {
+        items.push({ key: `tool:${t.id}#${idx}`, ts: t.ts, prio: 10 + idx })
+    })
+    items.sort((a, b) => a.ts - b.ts || a.prio - b.prio)
+    const base = (props.processOrder ?? 0) * 1000
+    const map: Record<string, number> = {}
+    items.forEach((it, rank) => {
+        map[it.key] = base + rank
+    })
+    return map
+})
+
+/** 过程项的 CSS order 值（项不存在时返回 undefined，不输出样式） */
+function itemOrder(key: string): number | undefined {
+    return processItemOrders.value[key]
+}
 
 // messageId 由 ExecSqlCard（SQL 确认卡）透传；消息级命令确认卡无参时取 message.command
 function onConfirm(messageId?: string) {
@@ -631,11 +699,6 @@ async function onRejectTool(tool: ToolCallInfo) {
         }"
       >
         <button v-if="showProcessHeader" class="process-head" type="button" @click="toggleProcess">
-          <component
-            :is="processOpen ? ChevronDown : ChevronRight"
-            :size="12"
-            class="process-chev"
-          />
           <Wrench :size="12" class="ops-tone-accent" />
           <span class="ops-mono process-label">执行过程</span>
           <span v-if="processSummary" class="ops-mono-tag ops-text-faint process-summary">
@@ -645,6 +708,11 @@ async function onRejectTool(tool: ToolCallInfo) {
           <span v-if="!isAnswering" class="ops-mono-tag process-toggle-hint">
             {{ processOpen ? '折叠' : '展开' }}
           </span>
+          <component
+            :is="processOpen ? ChevronDown : ChevronRight"
+            :size="12"
+            class="process-chev"
+          />
         </button>
 
         <!-- 过程体：非折叠头消息 Teleport 进回合折叠框（foldId 指向头部消息的过程体），
@@ -673,20 +741,20 @@ async function onRejectTool(tool: ToolCallInfo) {
           <div
             v-if="showReasoning"
             class="reasoning-card process-item"
-            :class="{ 'reasoning-card--streaming': message.reasoningStreaming }"
+            :style="{ order: itemOrder('reasoning') }"
           >
             <button class="reasoning-head" type="button" @click="toggleReasoning">
-              <component
-                :is="reasoningOpen ? ChevronDown : ChevronRight"
-                :size="12"
-                class="reasoning-chev"
-              />
               <Brain :size="12" class="ops-tone-info" />
               <span class="ops-mono-tag reasoning-label">思考过程</span>
               <Loader2
                 v-if="message.reasoningStreaming"
                 :size="11"
                 class="ops-animate-spin reasoning-spin"
+              />
+              <component
+                :is="reasoningOpen ? ChevronDown : ChevronRight"
+                :size="12"
+                class="reasoning-chev"
               />
             </button>
             <div v-if="reasoningOpen" ref="reasoningBodyEl" class="reasoning-body">
@@ -697,16 +765,17 @@ async function onRejectTool(tool: ToolCallInfo) {
             </div>
           </div>
 
-          <!-- 中间过程文本（ReAct 循环中的 AI 生成文本，非最终回答，收纳进折叠区，排在思考之后） -->
+          <!-- 中间过程文本（ReAct 循环中的 AI 生成文本，非最终回答，收纳进折叠区，按时间序排列） -->
           <div
             v-if="processOnly && message.content"
             class="process-text process-item"
+            :style="{ order: itemOrder('text') }"
           >
             <MarkdownContent :markdown="message.content" :animate="!!message.streaming" />
           </div>
 
           <!-- 子智能体执行卡片（思考/执行/执行结果/最终回答按序展示，支持多级委派嵌套） -->
-          <div v-if="message.subAgent" class="process-item">
+          <div v-if="message.subAgent" class="process-item" :style="{ order: itemOrder('subagent') }">
             <SubAgentCard :execution="message.subAgent" />
           </div>
 
@@ -714,6 +783,7 @@ async function onRejectTool(tool: ToolCallInfo) {
       <div
         v-if="message.command && !scriptToolCalls"
         class="tool-card process-item"
+        :style="{ order: itemOrder('command') }"
         :class="{
           'tool-card--running': commandAwaitingConfirm,
           'process-item--pinned': commandAwaitingConfirm,
@@ -789,6 +859,7 @@ async function onRejectTool(tool: ToolCallInfo) {
         <div
           v-if="tool.permission && (tool.permission.decision !== 'confirmed' || !tool.permission.submitted)"
           class="tool-card ask-card process-item"
+          :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
           :class="{
             'tool-card--running': tool.permission.decision !== 'cancelled',
             'process-item--pinned': isPinnedPermission(tool),
@@ -881,6 +952,7 @@ async function onRejectTool(tool: ToolCallInfo) {
         <div
           v-else-if="tool.askUser"
           class="tool-card ask-card process-item"
+          :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
           :class="{
             'tool-card--running': !tool.askUser.answered,
             'process-item--pinned': isPinnedAskUser(tool),
@@ -949,6 +1021,7 @@ async function onRejectTool(tool: ToolCallInfo) {
         <div
           v-else-if="tool.name === 'runCommand' || tool.name === 'execCommand'"
           class="process-item"
+          :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
           :class="{ 'process-item--pinned': isPinnedScriptConfirm(tool) }"
         >
           <RunCommandCard :tool="tool" />
@@ -957,6 +1030,7 @@ async function onRejectTool(tool: ToolCallInfo) {
         <div
           v-else-if="tool.name === 'execSql'"
           class="process-item"
+          :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
           :class="{ 'process-item--pinned': isPinnedScriptConfirm(tool) }"
         >
           <ExecSqlCard
@@ -969,6 +1043,7 @@ async function onRejectTool(tool: ToolCallInfo) {
         <div
           v-else
           class="tool-card process-item"
+          :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
           :class="[
             `tool-card--${tool.status}`,
             { 'process-item--pinned': isPinnedScriptConfirm(tool) },
@@ -1031,7 +1106,7 @@ async function onRejectTool(tool: ToolCallInfo) {
         </template>
 
           <!-- 执行结果（脚本工具卡的确认流结果已由 RunCommandCard 展示，不重复渲染） -->
-          <div v-if="result && !scriptToolCalls" class="result-card process-item">
+          <div v-if="result && !scriptToolCalls" class="result-card process-item" :style="{ order: itemOrder('result') }">
             <div class="result-head">
               <div class="result-head-left">
                 <span class="ops-dot" :class="[`ops-dot--${execMeta[result.status].tone}`, { 'ops-animate-breathe': result.status === 'pending' }]" />
@@ -1046,7 +1121,7 @@ async function onRejectTool(tool: ToolCallInfo) {
           </div>
 
           <!-- 执行中（已确认，等待执行结果；脚本工具卡的状态已由 RunCommandCard 展示） -->
-          <div v-if="message.pending && message.confirmed && !scriptToolCalls" class="pending-line process-item">
+          <div v-if="message.pending && message.confirmed && !scriptToolCalls" class="pending-line process-item" :style="{ order: itemOrder('pending') }">
             <Loader2 :size="13" class="ops-animate-spin" />
             正在执行命令…
           </div>
@@ -1252,15 +1327,16 @@ async function onRejectTool(tool: ToolCallInfo) {
     right: 42px;
   }
 
-  // AI 回复：左下角
+  // AI 回复：右下角
   &--agent .bubble-copy-btn {
-    right: auto;
-    left: 8px;
+    right: 8px;
+    left: auto;
   }
 
-  // AI 回复引用按钮：复制按钮右侧
+  // AI 回复引用按钮：复制按钮左侧
   &--agent .bubble-quote-btn {
-    left: 42px;
+    right: 42px;
+    left: auto;
   }
 }
 
@@ -1410,18 +1486,9 @@ async function onRejectTool(tool: ToolCallInfo) {
   gap: 4px;
 }
 
-// 思考过程面板（REASONING_* 事件聚合）
+// 思考过程面板（REASONING_* 事件聚合）：无边框轻量风格，仅图标+标签+灰色内容
 .reasoning-card {
-  margin-bottom: 8px;
-  overflow: hidden;
-  border-radius: var(--app-radius-sm);
-  border: 1px solid var(--app-line-dark);
-  border-left: 3px solid rgba(var(--app-info-rgb), 0.55);
-  background: rgba(var(--app-info-rgb), 0.04);
-
-  &--streaming {
-    border-left-color: var(--app-info);
-  }
+  margin-bottom: 4px;
 }
 
 .reasoning-head {
@@ -1431,9 +1498,10 @@ async function onRejectTool(tool: ToolCallInfo) {
   gap: 6px;
   border: none;
   background: transparent;
-  padding: 7px 10px;
+  padding: 4px 2px;
   text-align: left;
   cursor: pointer;
+  border-radius: var(--app-radius-xs);
   transition: background 0.2s;
 
   &:hover {
@@ -1447,10 +1515,9 @@ async function onRejectTool(tool: ToolCallInfo) {
 }
 
 .reasoning-label {
-  flex: 1;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--app-info);
+  font-weight: 500;
+  color: var(--app-text-tertiary);
 }
 
 .reasoning-spin {
@@ -1459,8 +1526,7 @@ async function onRejectTool(tool: ToolCallInfo) {
 }
 
 .reasoning-body {
-  border-top: 1px solid var(--app-line);
-  padding: 8px 12px 10px;
+  padding: 2px 2px 4px 20px;
   max-height: 320px;
   overflow-y: auto;
   font-size: 13px;
@@ -1469,30 +1535,16 @@ async function onRejectTool(tool: ToolCallInfo) {
 }
 
 // 智能体回答过程区（可折叠：思考/子智能体/命令/工具/结果等；最终回答在折叠区外始终可见）
+// 无边框轻量风格：仅图标+标签的折叠头，内容直接铺在下方
 .process-collapse {
   margin-bottom: 8px;
-  overflow: hidden;
-  border-radius: var(--app-radius-sm);
-  border: 1px solid var(--app-line-dark);
-  border-left: 3px solid rgba(var(--app-accent-rgb), 0.5);
-  background: var(--app-white);
 }
 
-/* 展开时放开 overflow 裁剪，让折叠头的 sticky 锚定生效（折叠态内容被隐藏，无需 sticky） */
-.process-collapse:not(.process-collapse--collapsed):not(.process-collapse--bare) {
-  overflow: visible;
-}
-
-/* 非折叠头部消息（回合内其余过程内容）：去掉外框，仅保留内容卡片 */
+/* 非折叠头部消息（回合内其余过程内容）：仅保留内容，无额外盒模型 */
 .process-collapse--bare {
   margin-bottom: 0;
-  border: none;
-  border-left: none;
-  border-radius: 0;
-  background: transparent;
 
   .process-body {
-    border-top: none;
     padding: 0 0 8px;
   }
 }
@@ -1503,45 +1555,22 @@ async function onRejectTool(tool: ToolCallInfo) {
   align-items: center;
   gap: 6px;
   border: none;
-  background: var(--app-bg-muted);
-  padding: 7px 10px;
+  background: transparent;
+  padding: 4px 2px;
   text-align: left;
   cursor: pointer;
+  border-radius: var(--app-radius-xs);
   transition: background 0.2s;
-  /* 锚定在消息流滚动容器顶部：过程内容再长也能随时点"折叠"，不用滚回顶部 */
-  position: sticky;
-  /* top 设为 -1px：吸顶时头部上移 1px 覆盖 .process-collapse 的 1px 上边框，
-     避免顶部露出缝隙导致下方内容透出重叠 */
-  top: -16px;
-  z-index: 6;
-  /* 展开时容器 overflow 放开，头部自身补回上缘圆角，避免背景戳出边框 */
-  border-radius: calc(var(--app-radius-sm) - 1px) calc(var(--app-radius-sm) - 1px) 0 0;
 
   &:hover {
     background: var(--app-bg-hover);
   }
 }
 
-/* 折叠时头部是折叠框唯一可见部分，补全四角圆角 */
-.process-collapse--collapsed .process-head {
-  border-radius: calc(var(--app-radius-sm) - 1px);
-}
-
-/* 展开时头部（可吸附在滚动顶部）加一点投影，与下方滚过的过程内容分层 */
-.process-collapse:not(.process-collapse--collapsed) .process-head {
-  box-shadow: 0 2px 6px rgb(0 0 0 / 6%);
-}
-
-.process-chev {
-  flex-shrink: 0;
-  color: var(--app-text-tertiary);
-}
-
 .process-label {
-  flex: 1;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--app-accent);
+  font-weight: 500;
+  color: var(--app-text-secondary);
 }
 
 .process-summary {
@@ -1559,9 +1588,13 @@ async function onRejectTool(tool: ToolCallInfo) {
   color: var(--app-text-tertiary);
 }
 
+.process-chev {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
+}
+
 .process-body {
-  border-top: 1px solid var(--app-line);
-  padding: 10px 12px;
+  padding: 2px 2px 4px 20px;
   display: flex;
   flex-direction: column;
   gap: 8px;

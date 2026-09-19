@@ -231,6 +231,11 @@ function turnHeaderMsg(turn: ChatTurn): ChatMessageType | undefined {
  * 是否为仅过程消息（非最终回答的 agent 文本消息）。
  * 除回合内最后一条有实际内容的 agent 消息（最终回答）外，其余文本一律收纳进执行过程折叠区；
  * 即使该消息同时挂有工具调用/思考（工具复用最近一条 agent 消息作为宿主），其文本也属于过程。
+ *
+ * 回合尚未结束（仍在回答/等待确认）时，最后一条文本不提升为最终回答：它之后仍可能产生
+ * 新的过程项（工具/命令），若提前提升为气泡回答，这些过程项会渲染在折叠区（气泡上方），
+ * 造成"后发生的事显示在上面"的乱序。回合内已有其他过程内容时，该文本一律收进折叠区
+ * 按时间序展示；纯文本流式回答（无任何过程内容）保持气泡直出，不受影响。
  */
 function isProcessOnly(turn: ChatTurn, msg: ChatMessageType): boolean {
     if (msg.role !== 'agent') return false
@@ -243,7 +248,12 @@ function isProcessOnly(turn: ChatTurn, msg: ChatMessageType): boolean {
     // 最后一条有内容的 agent 消息是最终回答，不是过程消息
     const myIdx = turn.messages.findIndex((entry) => entry.msg === msg)
     const lastContentIdx = contentAgentIdx[contentAgentIdx.length - 1]
-    return myIdx < lastContentIdx
+    if (myIdx < lastContentIdx) return true
+    // 回合已结束：最后一条文本提升为最终回答（折叠区外展示）
+    if (turnReceived.value[turn.id] ?? true) return false
+    // 回合未结束：仅当回合内已存在过程内容（思考/工具/命令/子智能体）时才收进折叠区；
+    // 纯文本流式回答没有过程项，不存在乱序问题，保持气泡直出
+    return turn.messages.some((entry) => entry.msg.role === 'agent' && hasProcessContent(entry.msg))
 }
 
 /**
@@ -715,7 +725,7 @@ const pendingInputHint = computed(() =>
         : '有提问待回答，请完成全部回答后继续对话'
 )
 
-// ---- 上下文 token 数、缓存命中率与输出速度（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
+// ---- 上下文占比、缓存命中率与输出速度（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
 
 const tokenUsage = computed(() => chat.current?.tokenUsage)
 /** 缓存命中率 = 命中缓存的输入 token / 总输入 token */
@@ -723,6 +733,29 @@ const cacheHitPercent = computed(() => {
     const usage = tokenUsage.value
     if (!usage || usage.cachedInputToken === undefined || usage.inputToken <= 0) return undefined
     return Math.min(100, (usage.cachedInputToken / usage.inputToken) * 100)
+})
+
+/** 当前上下文窗口（token）：优先按实际上报模型解析，其次会话选中模型；
+ * 自动选型未知时取候选模型的保守最小窗口（与后端压缩器口径一致），无法解析时 undefined */
+const contextWindow = computed(() => {
+    const byCode = (code?: string) => {
+        if (!code) return undefined
+        const option = modelOptions.value.find((m) => m.code === code)
+        return option && option.contextLength > 0 ? option.contextLength : undefined
+    }
+    const usage = tokenUsage.value
+    const resolved = byCode(usage?.model) ?? byCode(selectedModel.value?.code)
+    if (resolved) return resolved
+    const lens = modelOptions.value.map((m) => m.contextLength).filter((v) => v > 0)
+    return lens.length ? Math.min(...lens) : undefined
+})
+
+/** 上下文占比 = 最近一次请求输入 token / 上下文窗口 */
+const contextPercent = computed(() => {
+    const usage = tokenUsage.value
+    const win = contextWindow.value
+    if (!usage || !win) return undefined
+    return Math.min(100, (usage.inputToken / win) * 100)
 })
 
 function formatTokens(n: number): string {
@@ -1180,7 +1213,7 @@ onBeforeUnmount(() => {
         <!-- 按回合渲染：一个回答（用户消息及其 agent 回答）共享一个"执行过程"折叠 -->
         <template v-for="turn in turns" :key="turn.id">
           <ChatMessage
-            v-for="entry in turn.messages"
+            v-for="(entry, entryIdx) in turn.messages"
             :id="`msg-anchor-${entry.msg.id}`"
             :key="entry.key"
             :message="entry.msg"
@@ -1190,6 +1223,7 @@ onBeforeUnmount(() => {
             :process-header="turnHeaderMsg(turn) === entry.msg"
             :turn-answering="turnAnswering[turn.id] ?? false"
             :process-only="isProcessOnly(turn, entry.msg)"
+            :process-order="entryIdx"
             :fold-id="`fold-${turn.id}`"
             :turn-pinned="turnPinned[turn.id] ?? false"
             :turn-messages="turnAgentMsgs[turn.id]"
@@ -1390,6 +1424,12 @@ onBeforeUnmount(() => {
           <span class="ops-mono-tag ops-text-faint">/ 检索技能，@ 检索 MCP 服务器；支持上传图片和文本文件，可直接粘贴</span>
           <span v-if="tokenUsage" class="token-stats ops-mono-tag ops-text-faint">
             <span
+              v-if="contextPercent !== undefined"
+              class="token-stat"
+              :title="`最近一次请求输入 ${formatTokens(tokenUsage.inputToken)} / 上下文窗口 ${formatTokens(contextWindow ?? 0)} tokens`"
+            >上下文 {{ contextPercent.toFixed(0) }}%</span>
+            <span
+              v-else
               class="token-stat"
               :title="`最近一次请求输入 ${formatTokens(tokenUsage.inputToken)} tokens`"
             >上下文 {{ formatTokens(tokenUsage.inputToken) }} tokens</span>

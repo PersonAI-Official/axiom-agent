@@ -238,6 +238,12 @@ export interface ChatMessage {
   reasoning?: string
   /** 思考流式输出中（REASONING_END 后清除） */
   reasoningStreaming?: boolean
+  /** 思考开始时间（REASONING_START 事件时间戳，ms）：过程项按时间排序用；msg.ts 不含此信息 */
+  reasoningStartedAt?: number
+  /** 正文开始时间（TEXT_MESSAGE_START 事件时间戳，ms）：msg.ts 在 END 时被刷新为完成时间，过程项排序需用开始时间 */
+  contentStartedAt?: number
+  /** 消息级命令卡创建时间（ops_db_command_pending 等），过程项按时间排序用 */
+  commandStartedAt?: number
   /** 子智能体执行卡片（AGUI 事件 subAgent 字段路由聚合，替代常规气泡渲染） */
   subAgent?: SubAgentExecution
   ts: number
@@ -250,6 +256,8 @@ export interface TokenUsage {
   outputToken?: number
   /** 命中缓存的输入 token 数 */
   cachedInputToken?: number
+  /** 实际响应模型编码（响应 chunk 上报，自动选型时为网关路由结果），用于解析上下文窗口计算占比 */
+  model?: string
   /** 输出速度（token/秒）= outputToken / 模型运行耗时（MODEL_RUN_STARTED -> 结束事件） */
   outputSpeed?: number
   /** 本次模型运行耗时（毫秒） */

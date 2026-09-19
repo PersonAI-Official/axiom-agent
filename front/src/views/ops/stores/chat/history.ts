@@ -122,6 +122,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             // 避免重复 REASONING_START 或与文本消息同 id 时产生重复消息（v-for key 冲突）
             const existing = messages.find((m) => m.id === messageId)
             if (existing) {
+                existing.reasoningStartedAt ??= tsOf(p)
                 reasoningById.set(messageId, existing)
                 liveSync?.byReasoningId.set(messageId, { sessionId: session.id, messageId: existing.id })
                 break
@@ -132,6 +133,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 content: '',
                 reasoning: '',
                 ts: tsOf(p),
+                // 思考开始时间：过程项按时间排序渲染用（同 live 路径 events.ts REASONING_START）
+                reasoningStartedAt: tsOf(p),
             }
             messages.push(msg)
             reasoningById.set(messageId, msg)
@@ -188,6 +191,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                     messages.push(msg)
                 }
             }
+            // 正文开始时间：过程项按时间排序渲染用（msg.ts 会在 TEXT_MESSAGE_END 被刷新为完成时间）
+            msg.contentStartedAt ??= tsOf(p)
             textById.set(messageId, msg)
             break
         }
@@ -432,6 +437,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 serverNames: dsName ? [dsName] : undefined,
                 messageId,
             }
+            msg.commandStartedAt ??= tsOf(p)
             msg.pending = true
             break
         }

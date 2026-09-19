@@ -190,6 +190,7 @@ export function onDbCommandPending(p: OpsDbCommandPendingPayload, deps: EventHan
         serverNames: p.datasourceName ? [p.datasourceName] : undefined,
         messageId: p.messageId,
     }
+    msg.commandStartedAt ??= Date.now()
     msg.pending = true
     deps.byConfirmId.set(p.messageId, { sessionId: session.id, messageId: msg.id })
     deps.dbConfirmIds.add(p.messageId)
@@ -301,6 +302,7 @@ export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts
     if (typeof inputToken !== 'number' || inputToken <= 0) return
     const outputToken = payload.outputToken ?? result?.outputToken
     const cachedInputToken = payload.cachedInputToken ?? result?.cachedInputToken
+    const model = payload.model ?? result?.model
     // 输出速度 = 输出 token 数 / 本次模型运行耗时（MODEL_RUN_STARTED -> 当前事件）
     const startedAt = session.modelRunStartedAt
     const durationMs =
@@ -313,6 +315,7 @@ export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts
         inputToken,
         outputToken: typeof outputToken === 'number' ? outputToken : undefined,
         cachedInputToken: typeof cachedInputToken === 'number' ? cachedInputToken : undefined,
+        model: typeof model === 'string' && model ? model : undefined,
         outputSpeed,
         durationMs,
         ts,
@@ -482,12 +485,15 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         ) {
             const reasoning = last.reasoning
             const reasoningStreaming = last.reasoningStreaming
+            const reasoningStartedAt = last.reasoningStartedAt
             const oldId = last.id
             session.messages.pop()
             deps.byReasoningId.delete(oldId)
             const msg = deps.ensureTextMessage(session, messageId)
             msg.reasoning = reasoning
             msg.reasoningStreaming = reasoningStreaming
+            msg.reasoningStartedAt = reasoningStartedAt ?? msg.reasoningStartedAt
+            msg.contentStartedAt ??= eventTs(payload)
             msg.streaming = true
             // 将新消息注册到 byReasoningId，使后续 REASONING_END 能清除 reasoningStreaming
             if (messageId) {
@@ -496,6 +502,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             break
         }
         const msg = deps.ensureTextMessage(session, messageId)
+        msg.contentStartedAt ??= eventTs(payload)
         msg.streaming = true
         break
     }
@@ -629,7 +636,8 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             args,
             argsText: formatToolArgs(args),
             status: 'running',
-            ts: Date.now(),
+            // 用事件时间戳而非到达时间：与回放路径（history.ts tsOf）一致，过程项排序更准确
+            ts: eventTs(payload),
         }
         msg.toolCalls.push(tool)
         deps.byToolCallId.set(toolCallId, { sessionId: session.id, messageId: msg.id })
@@ -705,6 +713,8 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
     case 'REASONING_START': {
         const messageId = typeof payload.messageId === 'string' ? payload.messageId : uid()
         const msg = deps.ensureReasoningMessage(session, messageId)
+        // 记录思考开始时间：过程项（思考/文本/工具卡片）按真实时间排序渲染
+        msg.reasoningStartedAt ??= eventTs(payload)
         msg.reasoningStreaming = true
         break
     }
@@ -793,7 +803,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                     args,
                     argsText: formatToolArgs(args),
                     status: 'running',
-                    ts: Date.now(),
+                    ts: eventTs(payload),
                 }
                 msg.toolCalls.push(tool)
                 deps.byToolCallId.set(toolCallId, { sessionId: session.id, messageId: msg.id })
