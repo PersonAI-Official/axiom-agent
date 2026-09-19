@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crab_chatagent::handler::*;
 use crab_storage::*;
 
-use crate::config::shell_session_pool::ShellSessionPool;
+use crate::config::shell_session_pool::{runtime_prepended_path, ShellSessionPool};
 
 use super::super::block_on_async;
 use super::super::ops_handlers::{
@@ -34,26 +34,9 @@ pub(crate) struct TauriToolLocalExecHandler {
 /// 将运行时目录注入到 PATH 环境变量中
 fn inject_runtime_path(resource_dir: Option<&std::path::Path>, process: &mut std::process::Command) {
     let Some(resource_dir) = resource_dir else { return };
-    let node_dir = resource_dir.join("runtime").join("node");
-    let python_dir = resource_dir.join("runtime").join("python");
-    let uv_dir = resource_dir.join("runtime").join("uv");
-    let mut runtime_dirs = Vec::new();
-    if node_dir.exists() {
-        runtime_dirs.push(node_dir.to_string_lossy().to_string());
+    if let Some(new_path) = runtime_prepended_path(resource_dir) {
+        process.env("PATH", new_path);
     }
-    if python_dir.exists() {
-        runtime_dirs.push(python_dir.to_string_lossy().to_string());
-    }
-    if uv_dir.exists() {
-        runtime_dirs.push(uv_dir.to_string_lossy().to_string());
-    }
-    if runtime_dirs.is_empty() {
-        return;
-    }
-    let original_path = std::env::var("PATH").unwrap_or_default();
-    let mut new_path = runtime_dirs.join(";");
-    new_path.push_str(&original_path);
-    process.env("PATH", new_path);
 }
 
 impl TauriToolLocalExecHandler {

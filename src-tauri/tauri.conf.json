@@ -48,6 +48,10 @@
       "icons/icon.ico"
     ],
     "windows": {
+      "certificateThumbprint": "825515795AAB694CD58068634DEBD17A319D84D1",
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://time.certum.pl",
+      "tsp": true,
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "installMode": "currentUser"

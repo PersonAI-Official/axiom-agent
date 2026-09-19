@@ -74,6 +74,26 @@ pub struct ShellSessionPool {
 /// 外部会话容量上限，超出时优先淘汰已结束的外部会话
 const MAX_EXTERNAL_SESSIONS: usize = 64;
 
+/// 计算 bundled 运行时（node/python/uv）前置后的 PATH 值
+///
+/// 存在的运行时子目录按平台分隔符（Windows `;`，类 Unix `:`）前置到原 PATH 最前；
+/// 无任何运行时目录或拼接失败时返回 None，调用方维持原 PATH 不变
+pub fn runtime_prepended_path(resource_dir: &std::path::Path) -> Option<std::ffi::OsString> {
+    let runtime_dir = resource_dir.join("runtime");
+    let mut paths: Vec<std::path::PathBuf> = ["node", "python", "uv"]
+        .iter()
+        .map(|name| runtime_dir.join(name))
+        .filter(|dir| dir.exists())
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    if let Some(original) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&original));
+    }
+    std::env::join_paths(paths).ok()
+}
+
 impl ShellSessionPool {
     pub fn new() -> Self {
         Self {
@@ -138,23 +158,7 @@ impl ShellSessionPool {
 
         // 注入 bundled 运行时（node/python）到 PATH
         if let Some(ref resource_dir) = self.resource_dir {
-            let node_dir = resource_dir.join("runtime").join("node");
-            let python_dir = resource_dir.join("runtime").join("python");
-            let uv_dir = resource_dir.join("runtime").join("uv");
-            let mut runtime_dirs = Vec::new();
-            if node_dir.exists() {
-                runtime_dirs.push(node_dir.to_string_lossy().to_string());
-            }
-            if python_dir.exists() {
-                runtime_dirs.push(python_dir.to_string_lossy().to_string());
-            }
-            if uv_dir.exists() {
-                runtime_dirs.push(uv_dir.to_string_lossy().to_string());
-            }
-            if !runtime_dirs.is_empty() {
-                let original_path = std::env::var("PATH").unwrap_or_default();
-                let mut new_path = runtime_dirs.join(";");
-                new_path.push_str(&original_path);
+            if let Some(new_path) = runtime_prepended_path(resource_dir) {
                 cmd.env("PATH", new_path);
             }
         }
