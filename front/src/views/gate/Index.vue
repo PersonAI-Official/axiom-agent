@@ -89,7 +89,6 @@ const agreementRuleItems = [
     '你承诺仅在已取得上游服务商、模型服务提供方或相关权利方合法授权的范围内使用其 API、账号、密钥、额度及服务能力，不进行未经理授权的转载、倒卖、分销或其他违规商业使用。',
     '如向中华人民共和国境内公众提供生成式人工智能服务，你将依法履行备案登记、安全评估、内容安全、投诉举报、生成合成内容标识、日志留存、个人信息保护等合规义务；',
     '你承诺不会利用本系统实施、协助实施或变相实施违反适用法律法规、监管要求、平台规则、社会公共利益或第三方合法权益的行为。',
-    '你理解并自行承担部署、运营和收费行为产生的法律责任。',
     '你理解本合规提醒仅用于风险提示，不构成法律意见、合规审查结论或对你使用本系统行为合法性的保证；你应根据实际业务场景自行咨询专业法律或合规顾问。'
 ]
 
@@ -149,18 +148,18 @@ const appendSystemIdToTarget = (target: string): string => {
 
 const clientAuthStatusText = computed(() => {
     if (authLoading.value) {
-        return '正在读取客户端授权配置...'
+        return '正在读取客户端登录配置...'
     }
     if (pollingClientSession.value) {
-        return '浏览器授权中，正在轮询客户端会话状态...'
+        return '浏览器登录中，正在轮询客户端会话状态...'
     }
     if (clientAuthConfig.value.loggedIn) {
-        return '本地后端已保存客户端授权结果，可直接进入系统。'
+        return '本地后端已保存客户端登录结果，可直接进入系统。'
     }
     if (!clientAuthConfig.value.configured) {
-        return '当前未完成客户端授权地址配置，暂时无法进入系统。'
+        return '当前未完成客户端登录地址配置，暂时无法进入系统。'
     }
-    return '请先完成浏览器授权，再进入控制台。'
+    return '请先完成浏览器登录，再进入控制台。'
 })
 
 const missingConfigLabel = computed(() => {
@@ -212,7 +211,7 @@ const loadClientAuthConfig = async () => {
             clientSessionId.value = ''
         }
     } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : '读取客户端授权配置失败'
+        const message = error instanceof Error ? error.message : '读取客户端登录配置失败'
         ElMessage.error(message)
         clientAuthConfig.value = {
             configured: false,
@@ -234,7 +233,7 @@ const pollClientSession = async (sessionId: string) => {
 
         if (session.status === 'completed') {
             if (!session.token || !session.publicKey || !session.clientId) {
-                throw new Error('授权已完成，但返回结果不完整')
+                throw new Error('登录已完成，但返回结果不完整')
             }
 
             await $api.serverAuth.saveResult({
@@ -251,13 +250,13 @@ const pollClientSession = async (sessionId: string) => {
             await loadClientAuthConfig()
 
             if (clientAuthConfig.value.loggedIn) {
-                ElMessage.success('客户端授权成功')
+                ElMessage.success('登录成功')
                 if (agreementChecked.value) {
                     await saveAgreementAcceptance()
                 }
                 await navigateAfterLogin()
             } else {
-                ElMessage.error('授权已完成，但本地后端保存失败')
+                ElMessage.error('登录已完成，但本地后端保存失败')
             }
             return
         }
@@ -267,7 +266,7 @@ const pollClientSession = async (sessionId: string) => {
             closeClientAuthWindow()
             pollingClientSession.value = false
             clientSessionId.value = ''
-            ElMessage.warning('客户端授权已取消')
+            ElMessage.warning('登录已取消')
             return
         }
 
@@ -276,7 +275,7 @@ const pollClientSession = async (sessionId: string) => {
             closeClientAuthWindow()
             pollingClientSession.value = false
             clientSessionId.value = ''
-            ElMessage.warning('客户端授权会话已过期，请重新发起授权')
+            ElMessage.warning('登录会话已过期，请重新登录')
             return
         }
 
@@ -288,7 +287,7 @@ const pollClientSession = async (sessionId: string) => {
         closeClientAuthWindow()
         pollingClientSession.value = false
         clientSessionId.value = ''
-        const message = error instanceof Error ? error.message : '轮询客户端授权状态失败'
+        const message = error instanceof Error ? error.message : '轮询客户端登录状态失败'
         ElMessage.error(message)
     }
 }
@@ -304,7 +303,7 @@ const handleStartClientAuth = async () => {
         const loginUrl = String(session?.loginUrl || '')
 
         if (!session.sessionId || !loginUrl) {
-            throw new Error('客户端授权会话创建成功，但返回信息不完整')
+            throw new Error('客户端登录会话创建成功，但返回信息不完整')
         }
 
         clientSessionId.value = session.sessionId
@@ -328,7 +327,7 @@ const handleStartClientAuth = async () => {
         closeClientAuthWindow()
         pollingClientSession.value = false
         clientSessionId.value = ''
-        const message = error instanceof Error ? error.message : '创建客户端授权会话失败'
+        const message = error instanceof Error ? error.message : '创建客户端登录会话失败'
         ElMessage.error(message)
     } finally {
         creatingClientSession.value = false
@@ -359,9 +358,9 @@ const handleCancelClientAuth = async () => {
         closeClientAuthWindow()
         pollingClientSession.value = false
         clientSessionId.value = ''
-        ElMessage.success('已取消客户端授权')
+        ElMessage.success('已取消登录')
     } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : '取消客户端授权失败'
+        const message = error instanceof Error ? error.message : '取消登录失败'
         ElMessage.error(message)
     }
 }
@@ -427,7 +426,7 @@ onBeforeUnmount(() => {
                 </div>
             </section>
             <div class="gate-card">
-                <div class="gate-title">需要先完成客户端授权</div>
+                <div class="gate-title">需要先完成客户端登录</div>
                 <div class="gate-desc">{{ clientAuthStatusText }}</div>
                 <div class="gate-meta">
                     <div class="gate-meta-item">客户端名称：{{ systemName || '加载中...' }}</div>
@@ -435,7 +434,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="missingConfigLabel" class="gate-warning">
                     缺少配置项：{{ missingConfigLabel }}。请先在 Spring Boot 配置文件中补充
-                    `axiom.agent.server-auth.base-url` 或环境变量 `AXIOM_AGENT_SERVER_AUTH_BASE_URL`，其值应指向授权服务根地址或 `/api/v1`。
+                    `axiom.agent.server-auth.base-url` 或环境变量 `AXIOM_AGENT_SERVER_AUTH_BASE_URL`，其值应指向登录服务根地址或 `/api/v1`。
                 </div>
                 <div class="gate-agreement">
                     <el-checkbox v-model="agreementChecked">我已阅读并同意</el-checkbox>
@@ -448,13 +447,13 @@ onBeforeUnmount(() => {
                         :disabled="!clientAuthConfig.configured || pollingClientSession || !agreementChecked"
                         @click="handleStartClientAuth"
                     >
-                        发起客户端授权
+                        登录
                     </el-button>
                     <el-button
                         v-if="pollingClientSession && clientSessionId"
                         @click="handleCancelClientAuth"
                     >
-                        取消授权
+                        取消登录
                     </el-button>
                 </div>
             </div>
