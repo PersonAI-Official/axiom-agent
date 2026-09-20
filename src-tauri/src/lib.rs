@@ -734,14 +734,59 @@ fn init_system_id(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
     Ok(())
 }
 
-/// 幂等补齐服务端基础地址；已有用户配置不覆盖。
+/// 幂等补齐服务端基础地址；已有非空用户配置不覆盖。
+///
+/// 不能使用 `INSERT OR IGNORE`：新库可能已有空的 `serverurl` 行，或固定 ID
+/// 与其它种子冲突，二者都会让 SQLite 静默跳过插入，最终使首次登录缺少地址。
 fn ensure_server_url(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    const DEFAULT_SERVER_URL: &str = "https://personai.chat/person-ai-index";
     conn.execute_batch(
-        "INSERT OR IGNORE INTO system_config \
-         (id, config_key, config_value, config_desc, create_time, update_time) VALUES \
-         ('19', 'serverurl', 'https://personai.chat/person-ai-index', '服务端基础地址', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+        &format!(
+            "INSERT INTO system_config \
+             (id, config_key, config_value, config_desc, create_time, update_time) \
+             SELECT lower(hex(randomblob(16))), 'serverurl', '{DEFAULT_SERVER_URL}', '服务端基础地址', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP \
+             WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key = 'serverurl'); \
+             UPDATE system_config SET config_value = '{DEFAULT_SERVER_URL}', \
+                 config_desc = '服务端基础地址', update_time = CURRENT_TIMESTAMP \
+             WHERE config_key = 'serverurl' AND (config_value IS NULL OR trim(config_value) = '');"
+        ),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::ensure_server_url;
+
+    fn config_db() -> crab_storage::Connection {
+        let conn = crab_storage::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE system_config (\
+                id VARCHAR(60) PRIMARY KEY, config_key VARCHAR(300) NOT NULL UNIQUE, \
+                config_value TEXT, config_desc VARCHAR(500), create_time DATETIME, update_time DATETIME\
+            );",
+        ).unwrap();
+        conn
+    }
+
+    #[test]
+    fn default_server_url_repairs_empty_or_id_conflicted_config() {
+        let conn = config_db();
+        conn.execute_batch("INSERT INTO system_config (id, config_key, config_value) VALUES ('19', 'other', 'x');").unwrap();
+        conn.execute_batch("INSERT INTO system_config (id, config_key, config_value) VALUES ('20', 'serverurl', '');").unwrap();
+        ensure_server_url(&conn).unwrap();
+        let url: String = conn.query_row("SELECT config_value FROM system_config WHERE config_key = 'serverurl'", [], |row| row.get(0)).unwrap();
+        assert_eq!(url, "https://personai.chat/person-ai-index");
+    }
+
+    #[test]
+    fn default_server_url_preserves_existing_user_value() {
+        let conn = config_db();
+        conn.execute_batch("INSERT INTO system_config (id, config_key, config_value) VALUES ('20', 'serverurl', 'https://intranet.example');").unwrap();
+        ensure_server_url(&conn).unwrap();
+        let url: String = conn.query_row("SELECT config_value FROM system_config WHERE config_key = 'serverurl'", [], |row| row.get(0)).unwrap();
+        assert_eq!(url, "https://intranet.example");
+    }
 }
 
 // ==================== 应用入口 ====================
