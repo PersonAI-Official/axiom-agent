@@ -8,9 +8,15 @@ fn main() {
     // 自更新安装助手模式：由 updater::apply 以同一可执行文件 + 附加参数拉起，
     // 在主进程退出后负责运行安装包并重启新版本。
     let mut raw_args = std::env::args().skip(1);
-    if raw_args.next().as_deref() == Some("--_apply-update") {
+    let updater_mode = raw_args.next();
+    if updater_mode.as_deref() == Some("--_apply-update") {
         let rest: Vec<String> = raw_args.collect();
         let code = axiom_agent_desktop_lib::updater::run_apply_update(rest);
+        std::process::exit(code);
+    }
+    if updater_mode.as_deref() == Some("--_apply-update-helper") {
+        let rest: Vec<String> = raw_args.collect();
+        let code = axiom_agent_desktop_lib::updater::run_apply_update_helper(rest);
         std::process::exit(code);
     }
 

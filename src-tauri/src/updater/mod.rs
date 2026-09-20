@@ -406,6 +406,10 @@ pub async fn apply<R: Runtime>(
 
 /// 更新助手入口（main.rs 通过 `--_apply-update` 分发到这里）。参数：`[installer_path]`
 pub fn run_apply_update(args: Vec<String>) -> i32 {
+    #[cfg(target_os = "macos")]
+    if let Ok(code) = spawn_macos_update_helper(&args) {
+        return code;
+    }
     match apply_update_in_place(&args) {
         Ok(()) => 0,
         Err(e) => {
@@ -413,6 +417,81 @@ pub fn run_apply_update(args: Vec<String>) -> i32 {
             1
         }
     }
+}
+
+/// macOS 的更新助手必须脱离旧 `.app`，否则替换应用包时助手自身也会被删除。
+#[cfg(target_os = "macos")]
+fn spawn_macos_update_helper(args: &[String]) -> Result<i32, AppError> {
+    let current = std::env::current_exe()?;
+    let helper = std::env::temp_dir().join(format!("axiom-agent-update-helper-{}", std::process::id()));
+    std::fs::copy(&current, &helper)?;
+    let mut child = std::process::Command::new(&helper)
+        .args(["--_apply-update-helper", args.first().ok_or_else(|| AppError::Validation("更新助手参数不足".into()))?])
+        .stdin(std::process::Stdio::inherit())
+        .spawn()
+        .map_err(|e| AppError::Internal(format!("启动 macOS 更新助手失败: {e}")))?;
+    let status = child.wait()?;
+    let _ = std::fs::remove_file(helper);
+    Ok(status.code().unwrap_or(1))
+}
+
+/// 由临时副本执行 macOS DMG 挂载、应用替换和重启。
+pub fn run_apply_update_helper(args: Vec<String>) -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        return match apply_macos_dmg(&args) {
+            Ok(()) => 0,
+            Err(e) => {
+                write_apply_log(&format!("macOS 更新失败: {e}"));
+                1
+            }
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match apply_update_in_place(&args) {
+            Ok(()) => 0,
+            Err(e) => {
+                write_apply_log(&format!("更新应用失败: {e}"));
+                1
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_dmg(args: &[String]) -> Result<(), AppError> {
+    use std::process::Command;
+    let installer = std::path::Path::new(args.first().ok_or_else(|| AppError::Validation("更新助手参数不足".into()))?);
+    let mount = std::env::temp_dir().join(format!("axiom-agent-update-mount-{}", std::process::id()));
+    std::fs::create_dir_all(&mount)?;
+    wait_for_launcher_exit();
+    let attach = Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+        .arg(&mount).arg(installer).output()?;
+    if !attach.status.success() {
+        return Err(AppError::Business(format!("挂载更新 DMG 失败: {}", String::from_utf8_lossy(&attach.stderr))));
+    }
+    let result = (|| {
+        let app = std::fs::read_dir(&mount)?.filter_map(Result::ok).map(|e| e.path())
+            .find(|path| path.extension().and_then(|v| v.to_str()) == Some("app"))
+            .ok_or_else(|| AppError::Business("更新 DMG 中未找到 .app".into()))?;
+        let current = std::env::current_exe()?;
+        let bundle = current.parent().and_then(|p| p.parent()).and_then(|p| p.parent())
+            .ok_or_else(|| AppError::Business("无法定位当前应用目录".into()))?.to_path_buf();
+        let staging = bundle.with_extension("app.update");
+        let _ = std::fs::remove_dir_all(&staging);
+        let copied = Command::new("ditto").arg("--rsrc").arg(&app).arg(&staging).status()?;
+        if !copied.success() { return Err(AppError::Business("复制新应用失败".into())); }
+        std::fs::remove_dir_all(&bundle)?;
+        std::fs::rename(&staging, &bundle)?;
+        let launched = Command::new("open").arg(&bundle).status()?;
+        if !launched.success() { return Err(AppError::Business("重启新应用失败".into())); }
+        Ok(())
+    })();
+    let _ = Command::new("hdiutil").args(["detach"]).arg(&mount).status();
+    let _ = std::fs::remove_dir_all(&mount);
+    result
 }
 
 fn apply_update_in_place(args: &[String]) -> Result<(), AppError> {
