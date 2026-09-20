@@ -117,7 +117,7 @@ async function promptInstall() {
     }
     try {
         await $api.updater.applyUpdate()
-        ElMessage.success('已打开更新包。请按安装界面提示完成覆盖安装后重启应用。')
+        ElMessage.success('已打开更新包，当前应用即将退出。请在 Finder 完成覆盖安装。')
     } catch {
         // invokeCommand 已统一提示错误
     }

@@ -369,7 +369,7 @@ pub async fn pending_install(shared: &Arc<Mutex<UpdateStatus>>) -> Result<(Strin
     }
 }
 
-/// 应用已下载的更新：macOS 打开标准 DMG 安装界面，由用户确认覆盖；
+/// 应用已下载的更新：macOS 打开标准 DMG 安装界面后退出当前应用，由用户确认覆盖；
 /// Windows 则继续由助手进程静默安装并重启。
 pub async fn apply<R: Runtime>(
     shared: Arc<Mutex<UpdateStatus>>,
@@ -390,8 +390,15 @@ pub async fn apply<R: Runtime>(
         if !opened.success() {
             return Err(AppError::Business("打开更新 DMG 失败".into()));
         }
-        // 保持应用继续运行；用户在 Finder 中拖拽覆盖后自行重启即可。
-        let _ = (&shared, &app_handle, version);
+        update_shared_status(&shared, UpdateStatus::Installing { version }, &app_handle).await;
+
+        // 等 Finder 收到打开 DMG 的请求后再退出，避免旧 .app 占用，
+        // 让用户可以直接拖拽新版本覆盖 Applications 中的旧应用。
+        let exit_handle = app_handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            exit_handle.exit(0);
+        });
         return Ok(());
     }
 

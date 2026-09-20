@@ -150,12 +150,12 @@ async function promptInstall() {
                         v{{ updateStatus.version }} 更新包已下载完成：{{ updateStatus.filePath }}
                     </div>
                     <el-button type="primary" size="small" @click="applyUpdate">
-                        安装并重启
+                        打开安装包并退出
                     </el-button>
                 </div>
 
                 <div v-if="updateStatus.type === 'installing'" class="update-hint">
-                    正在应用更新，应用将自动重启...
+                    安装包已打开，应用正在退出...
                 </div>
 
                 <div v-if="updateStatus.type === 'error'" class="update-hint update-error">
