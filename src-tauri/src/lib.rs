@@ -95,6 +95,20 @@ fn get_project_root() -> std::path::PathBuf {
             if exe_dir.join("resources").exists() || exe_dir.join("data").exists() {
                 return exe_dir.to_path_buf();
             }
+
+            // macOS .app 的可执行文件位于 <app>.app/Contents/MacOS；不要回退到
+            // 编译机上的 CARGO_MANIFEST_DIR，否则生产包会误把源码目录当作项目根。
+            if exe_dir.file_name().and_then(|name| name.to_str()) == Some("MacOS")
+                && exe_dir
+                    .parent()
+                    .and_then(|contents| contents.file_name())
+                    .and_then(|name| name.to_str())
+                    == Some("Contents")
+            {
+                if let Some(app_bundle) = exe_dir.parent().and_then(|contents| contents.parent()) {
+                    return app_bundle.to_path_buf();
+                }
+            }
         }
     }
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1228,8 +1242,9 @@ pub fn run() {
                 state.db_confirm_manager.cancel_all();
             }
 
-            // 开发模式：读取 Vite 实际端口，导航到正确的 devUrl
-            // 解决 Vite 端口被占用时自动 +1 但 Tauri 仍使用原端口的问题
+            // 仅开发模式读取 Vite 实际端口，解决端口被占用时 Tauri 仍使用原端口的问题。
+            // 生产包必须使用 frontendDist 内置资源，不能读取编译机残留的 .vite-dev-port。
+            #[cfg(debug_assertions)]
             {
                 let port_file = project_root.join("src-tauri/.vite-dev-port");
                 // 等待 Vite 写入实际端口（最多等待 2 秒，100ms 间隔）
