@@ -598,12 +598,17 @@ interface PendingFile {
 const pendingFiles = ref<PendingFile[]>([])
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB
-const ACCEPTED_TYPES = 'image/*,.txt,.md,.json,.yaml,.yml,.xml,.csv,.log,.conf,.cfg,.ini,.sh,.py,.js,.ts,.rs,.go,.java,.c,.cpp,.h'
+const ACCEPTED_TYPES = 'image/*,.txt,.md,.json,.yaml,.yml,.xml,.csv,.log,.conf,.cfg,.ini,.sh,.py,.js,.ts,.rs,.go,.java,.c,.cpp,.h,.docx,.xlsx,.xlsm'
 
 function isImageType(type: string, name: string): boolean {
     if (type.startsWith('image/')) return true
     const ext = name.toLowerCase().split('.').pop() ?? ''
     return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)
+}
+
+function isOfficeType(name: string): boolean {
+    const ext = name.toLowerCase().split('.').pop() ?? ''
+    return ['docx', 'xlsx', 'xlsm'].includes(ext)
 }
 
 function formatFileSize(bytes: number): string {
@@ -633,14 +638,16 @@ async function addFiles(fileList: FileList | File[]) {
                 uploadContent: base64,
             })
         } else {
-            // 文本文件：读取为文本
-            const text = await readFileAsText(file)
+            // Office Open XML 是 ZIP 二进制，必须以 Base64 传给 Rust 后端解析，不能 readAsText
+            const content = isOfficeType(file.name)
+                ? (await readFileAsDataURL(file)).split(',')[1] ?? ''
+                : await readFileAsText(file)
             pendingFiles.value.push({
                 name: file.name,
                 type: file.type || 'text/plain',
                 size: file.size,
                 isImage: false,
-                uploadContent: text,
+                uploadContent: content,
             })
         }
     }

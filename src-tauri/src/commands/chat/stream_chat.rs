@@ -237,6 +237,14 @@ fn convert_upload_files(
                             content: None,
                             url: Some(format!("data:{};base64,{}", mime, f.file_content)),
                         }
+                    } else if is_office_file(&f.file_name) {
+                        let content = extract_office_text(&f.file_name, &f.file_content)
+                            .unwrap_or_else(|error| format!("[附件解析失败|{}]\n{}", f.file_name, error));
+                        crab_chatmodel::AgentUploadFile {
+                            name: f.file_name.clone(),
+                            content: Some(content),
+                            url: None,
+                        }
                     } else {
                         crab_chatmodel::AgentUploadFile {
                             name: f.file_name.clone(),
@@ -248,6 +256,61 @@ fn convert_upload_files(
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn is_office_file(name: &str) -> bool {
+    matches!(
+        std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_ascii_lowercase()).as_deref(),
+        Some("docx") | Some("xlsx") | Some("xlsm")
+    )
+}
+
+fn extract_office_text(name: &str, encoded: &str) -> Result<String, String> {
+    use std::io::Read;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+        .map_err(|error| format!("Base64 解码失败: {error}"))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|error| format!("Office 压缩包读取失败: {error}"))?;
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".docx") {
+        return Ok(xml_text(&read_zip_entry(&mut archive, "word/document.xml")?));
+    }
+    let shared = archive.by_name("xl/sharedStrings.xml").ok().map(|mut entry| {
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml).ok();
+        xml_text(&xml)
+    }).unwrap_or_default();
+    let mut sheets = Vec::new();
+    for index in 1..=100 {
+        let path = format!("xl/worksheets/sheet{index}.xml");
+        let Ok(xml) = read_zip_entry(&mut archive, &path) else { break };
+        let text = xml_text(&xml);
+        if !text.trim().is_empty() { sheets.push(format!("工作表 {index}\n{text}")); }
+    }
+    if sheets.is_empty() && shared.is_empty() { return Err("未找到可读取的工作表内容".into()); }
+    Ok(if sheets.is_empty() { shared } else { sheets.join("\n\n") })
+}
+
+fn read_zip_entry<R: std::io::Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>, path: &str) -> Result<String, String> {
+    use std::io::Read;
+    let mut entry = archive.by_name(path).map_err(|error| format!("缺少 {path}: {error}"))?;
+    let mut xml = String::new();
+    entry.read_to_string(&mut xml).map_err(|error| format!("读取 {path} 失败: {error}"))?;
+    Ok(xml)
+}
+
+fn xml_text(xml: &str) -> String {
+    let mut output = String::new();
+    let mut in_tag = false;
+    for ch in xml.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => output.push(ch),
+            _ => {}
+        }
+    }
+    output.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
 }
 
 /// 构建并运行 ChatAgent

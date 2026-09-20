@@ -310,6 +310,11 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         app_log("数据库初始化完成，user_version=14（单运维智能体合并基线）");
     }
 
+    // 服务端地址是客户端登录门禁的必要配置。除了全新建库，还要覆盖
+    // “表已存在但种子配置未完整执行”的半初始化数据库，避免新机器首启
+    // 直接进入 server_auth_base_url 缺失状态。
+    ensure_server_url(conn)?;
+
     // 数据库安全管理（02-数据库设计 §3.4.18-3.4.21）：幂等建表 + 种子键 + 加列，
     // 首启与存量库升级均走这里（CREATE TABLE IF NOT EXISTS / INSERT OR IGNORE / PRAGMA 判列）
     migrate_datasource_schema(conn)?;
@@ -726,6 +731,16 @@ fn init_system_id(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
     );
     conn.execute_batch(&insert_sql)?;
     app_log(&format!("systemId 初始化完成: {}", new_uuid));
+    Ok(())
+}
+
+/// 幂等补齐服务端基础地址；已有用户配置不覆盖。
+fn ensure_server_url(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO system_config \
+         (id, config_key, config_value, config_desc, create_time, update_time) VALUES \
+         ('19', 'serverurl', 'https://personai.chat/person-ai-index', '服务端基础地址', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+    )?;
     Ok(())
 }
 
