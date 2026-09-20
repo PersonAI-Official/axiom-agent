@@ -10,7 +10,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Info, X } from 'lucide-vue-next'
 import { isTauri, desktopReadyPromise } from '@/utils/tauri'
 import { invokeRaw } from '@/utils/invoke'
