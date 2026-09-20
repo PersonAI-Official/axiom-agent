@@ -32,5 +32,5 @@ evalexpr = "11"
 base64 = "0.22"
 
 [dev-dependencies]
-crab-serverapi = { git = "https://gitee.com/pucong/person-ai-index-rust-sdk.git" }
+crab-serverapi = { git = "https://gitee.com/person-ai/person-ai-index-rust-sdk.git" }
 tracing-subscriber = "0.3"

@@ -1301,7 +1301,7 @@ dependencies = [
 [[package]]
 name = "crab-serverapi"
 version = "0.1.0"
-source = "git+https://gitee.com/pucong/person-ai-index-rust-sdk.git#5b07d12fff54dbd1f39339f7a7d370f4d5f69965"
+source = "git+https://gitee.com/person-ai/person-ai-index-rust-sdk.git#5b07d12fff54dbd1f39339f7a7d370f4d5f69965"
 dependencies = [
  "aes-gcm",
  "async-trait",

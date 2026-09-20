@@ -51,7 +51,7 @@ crab-chatagent = { path = "../crates/crab-chatagent" }
 crab-chatmodel = { path = "../crates/crab-chatmodel" }
 crab-reactmodel = { path = "../crates/crab-reactmodel" }
 # quest.messages 游标分页依赖 SDK 字段（QuestMessagesMessage.before、QuestMessageItem.seq），SDK 已推送
-crab-serverapi = { git = "https://gitee.com/pucong/person-ai-index-rust-sdk.git" }
+crab-serverapi = { git = "https://gitee.com/person-ai/person-ai-index-rust-sdk.git" }
 crab-channels = { path = "../crates/crab-channels" }
 crab-mcp = { path = "../crates/crab-mcp" }
 crab-embedding = { path = "../crates/crab-embedding" }
