@@ -73,14 +73,14 @@ async function applyUpdate() {
     }
 }
 
-/// 下载完成后询问用户是否立即安装（确认后静默安装并自动重启）
+/// 下载完成后打开更新包；macOS 由用户在 Finder 中完成拖拽覆盖。
 async function promptInstall() {
     try {
         await ElMessageBox.confirm(
-            `v${updateStatus.value.version} 更新包已下载完成，是否立即安装并重启应用？`,
+            `v${updateStatus.value.version} 更新包已下载完成，是否打开安装包？`,
             '安装更新',
             {
-                confirmButtonText: '立即安装',
+                confirmButtonText: '打开安装包',
                 cancelButtonText: '稍后安装',
                 type: 'success',
             },

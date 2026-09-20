@@ -369,9 +369,8 @@ pub async fn pending_install(shared: &Arc<Mutex<UpdateStatus>>) -> Result<(Strin
     }
 }
 
-/// 应用已下载的更新：拉起同可执行文件的助手进程后退出。
-/// 助手进程等待本进程退出后静默运行已下载的 NSIS 安装包（/S /R），
-/// 由安装包在安装成功后自动重启新版本。
+/// 应用已下载的更新：macOS 打开标准 DMG 安装界面，由用户确认覆盖；
+/// Windows 则继续由助手进程静默安装并重启。
 pub async fn apply<R: Runtime>(
     shared: Arc<Mutex<UpdateStatus>>,
     app_handle: AppHandle<R>,
@@ -383,6 +382,21 @@ pub async fn apply<R: Runtime>(
         return Err(AppError::Validation("更新包文件不存在，请重新下载".into()));
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let opened = std::process::Command::new("open")
+            .arg(&installer)
+            .status()?;
+        if !opened.success() {
+            return Err(AppError::Business("打开更新 DMG 失败".into()));
+        }
+        // 保持应用继续运行；用户在 Finder 中拖拽覆盖后自行重启即可。
+        let _ = (&shared, &app_handle, version);
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
     let current_exe = std::env::current_exe()?;
     let installer_str = installer.to_string_lossy().to_string();
     let child = std::process::Command::new(&current_exe)
@@ -402,6 +416,7 @@ pub async fn apply<R: Runtime>(
     });
 
     Ok(())
+    }
 }
 
 /// 更新助手入口（main.rs 通过 `--_apply-update` 分发到这里）。参数：`[installer_path]`
@@ -527,15 +542,15 @@ fn wait_for_launcher_exit() {
     let _ = std::io::stdin().read(&mut buf);
 }
 
-/// 将更新助手日志写入 `{exe_dir}/data/logs/updater.log`（GUI 子系统无控制台）
+/// 将更新助手日志写入用户应用数据目录（GUI 子系统无控制台）。
 fn write_apply_log(msg: &str) {
-    let Some(exe_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-    else {
-        return;
-    };
-    let log = exe_dir.join("data").join("logs").join("updater.log");
+    #[cfg(target_os = "macos")]
+    let log = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        .map(|home| home.join("Library/Application Support/cn.com.pucong.axiom.agent.desktop/data/logs/updater.log"));
+    #[cfg(not(target_os = "macos"))]
+    let log = std::env::current_exe().ok()
+        .and_then(|p| p.parent().map(|dir| dir.join("data").join("logs").join("updater.log")));
+    let Some(log) = log else { return; };
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
