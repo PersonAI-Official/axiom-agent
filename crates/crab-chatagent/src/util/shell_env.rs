@@ -30,9 +30,12 @@ impl LocalShell {
     pub fn global() -> &'static LocalShell {
         static SHELL: OnceLock<LocalShell> = OnceLock::new();
         SHELL.get_or_init(|| {
-            if cfg!(target_os = "windows") {
+            #[cfg(target_os = "windows")]
+            {
                 Self::detect_windows()
-            } else {
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
                 LocalShell::Sh
             }
         })
