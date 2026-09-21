@@ -335,7 +335,7 @@ const SENDER_PLACEHOLDER = '描述你要执行的操作，Enter 发送，Shift+E
 // 都停在旧值：发送按钮不可用、发送内容缺字。这里以组合事件为准在组合结束后主动补同步。
 // IME 问题定位开关：compositionend 时打印 eventData/domText/senderText/model 四份值，
 // 用于区分空格来源（DOM 已带空格=输入法提交问题 / 仅模型带空格=x-sender 转换问题），验证完成后置 false。
-const DEBUG_IME_COMPOSITION = true
+const DEBUG_IME_COMPOSITION = false
 /** 是否处于 IME 组合输入中（compositionstart 起、compositionend 止） */
 let senderComposing = false
 /** 最近一次组合更新（compositionupdate）的预编辑文本，用于识别「原样提交」的异常终止 */
