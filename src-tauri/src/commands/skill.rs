@@ -58,7 +58,8 @@ async fn build_skill_repo_client(
     let client = SkillRepositoryClient::new(server_url)?;
     let context = AuthorizedClientContext::new()
         .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE);
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(crate::updater::PRODUCT_VERSION);
     Ok((client, context))
 }
 

@@ -60,7 +60,8 @@ async fn build_notification_client(
     };
     let context = AuthorizedClientContext::new()
         .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE);
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(crate::updater::PRODUCT_VERSION);
     Some((client, context))
 }
 

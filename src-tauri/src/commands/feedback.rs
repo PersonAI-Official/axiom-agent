@@ -29,7 +29,8 @@ async fn build_feedback_client(
     let client = FeedbackClient::new(server_url)?;
     let context = AuthorizedClientContext::new()
         .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE);
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(crate::updater::PRODUCT_VERSION);
     Ok((client, context))
 }
 

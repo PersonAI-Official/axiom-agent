@@ -93,7 +93,8 @@ pub async fn plugin_client_check(
 
     let context = AuthorizedClientContext::new()
         .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE);
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(crate::updater::PRODUCT_VERSION);
     let client = match VersionClient::new(&server_url) {
         Ok(client) => client,
         Err(e) => {
@@ -168,7 +169,8 @@ pub async fn plugin_client_download_url(
 
     let context = AuthorizedClientContext::new()
         .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE);
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(crate::updater::PRODUCT_VERSION);
     let client = VersionClient::new(&server_url)?;
     let download_url = client
         .download(&context, &version_id, os_type)

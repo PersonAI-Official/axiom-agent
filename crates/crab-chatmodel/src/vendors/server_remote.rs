@@ -28,6 +28,9 @@ pub const AUTO_MODEL_PLACEHOLDER: &str = "default";
 /// 产品编码（可选，随网关请求头 `X-Product-Code` 上报，服务端据此在用量记录中标注调用来源产品）
 pub const PRODUCT_CODE: &str = "axiom-agent";
 
+/// 产品版本号（可选，与产品编码搭配，随网关请求头 `X-Product-Version` 上报，服务端据此在用量记录中标注调用来源产品）
+pub const PRODUCT_VERSION: &str = "1.9.1";
+
 /// 远程服务对话模型
 ///
 /// 对应 Java: `ServerRemoteChat`
@@ -141,7 +144,8 @@ impl ServerRemoteChat {
             .with_token(&self.remote_server_api_key)
             .with_client_id(&self.client_id)
             .with_public_key(&self.public_key)
-            .with_product_code(PRODUCT_CODE);
+            .with_product_code(PRODUCT_CODE)
+            .with_product_version(PRODUCT_VERSION);
         if let Some(ref token) = self.refresh_token {
             ctx = ctx.with_refresh_token(token);
         }

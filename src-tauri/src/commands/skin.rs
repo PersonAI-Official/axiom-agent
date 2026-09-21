@@ -109,7 +109,8 @@ async fn build_market_client(
         .map_err(|e| AppError::Business(format!("创建皮肤市场客户端失败: {}", e)))?;
     let context = crab_serverapi::AuthorizedClientContext::new()
         .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE);
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(crate::updater::PRODUCT_VERSION);
     Ok((client, context))
 }
 

@@ -25,6 +25,9 @@ pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
 /// 桌面端产品编码（版本查询按产品隔离；网关/授权请求亦随 `X-Product-Code` 头上报，用于用量来源统计）
 pub const PRODUCT_CODE: &str = "axiom-agent";
 
+/// 桌面端产品版本号（与产品编码搭配，随 `X-Product-Version` 头上报，用于用量来源统计）
+pub const PRODUCT_VERSION: &str = "1.9.1";
+
 /// 更新状态机
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -160,7 +163,8 @@ pub async fn check_remote(
 ) -> Result<UpdateStatus, AppError> {
     let context = AuthorizedClientContext::new()
         .with_token(token)
-        .with_product_code(PRODUCT_CODE);
+        .with_product_code(PRODUCT_CODE)
+        .with_product_version(PRODUCT_VERSION);
     let client = VersionClient::new(server_url)?;
     let latest = match client
         .latest_with_product_code(&context, Some(PRODUCT_CODE))
@@ -255,7 +259,8 @@ async fn do_download<R: Runtime>(
 ) -> Result<(), AppError> {
     let context = AuthorizedClientContext::new()
         .with_token(token)
-        .with_product_code(PRODUCT_CODE);
+        .with_product_code(PRODUCT_CODE)
+        .with_product_version(PRODUCT_VERSION);
     let client = VersionClient::new(server_url)?;
     let download_url = client
         .download(&context, version_id, current_os_type())

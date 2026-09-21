@@ -56,7 +56,8 @@ pub async fn transcribe_audio_file(
     let client = AudioFileTranscriptionClient::new(server_url)?;
     let context = AuthorizedClientContext::new()
         .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE);
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(crate::updater::PRODUCT_VERSION);
     let text = client
         .transcribe(&context, &file_name, audio, language.as_deref())
         .await?;

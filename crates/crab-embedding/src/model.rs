@@ -22,6 +22,9 @@ const DEFAULT_DIMENSION: i32 = 1024;
 /// 产品编码（可选，随网关请求头 `X-Product-Code` 上报，服务端据此在用量记录中标注调用来源产品）
 const PRODUCT_CODE: &str = "axiom-agent";
 
+/// 产品版本号（可选，与产品编码搭配，随网关请求头 `X-Product-Version` 上报，服务端据此在用量记录中标注调用来源产品）
+const PRODUCT_VERSION: &str = "1.9.1";
+
 /// 嵌入模型服务
 pub struct EmbeddingModel {
     config: EmbeddingConfig,
@@ -252,7 +255,8 @@ impl EmbeddingModel {
             .with_token(token)
             .with_client_id(client_id)
             .with_public_key(public_key)
-            .with_product_code(PRODUCT_CODE);
+            .with_product_code(PRODUCT_CODE)
+            .with_product_version(PRODUCT_VERSION);
 
         let client = match EmbeddingsClient::new(&server_url) {
             Ok(c) => c,
