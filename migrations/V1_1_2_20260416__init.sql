@@ -608,7 +608,7 @@ INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `conf
 ('69', 'opsAlertCriticalPorts', '', '关键端口列表（TCP监听端口，逗号分隔），未监听即告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('70', 'opsAlertCriticalProcesses', '', '关键进程列表（进程名，逗号分隔），消失即告警', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('33', 'opsAlertOfflineFailCount', '3', '连续采样失败次数，达到判定主机失联', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('34', 'opsAnalyzeDebounceMin', '30', '告警自动排查防抖窗口（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('34', 'opsAnalyzeDebounceMin', '120', '告警自动排查防抖窗口（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('35', 'opsAnalyzeConcurrency', '2', '告警自动排查并发上限', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('37', 'opsInspectionTimeoutMin', '30', '巡检任务执行超时时间（分钟）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('43', 'opsScriptConfirmLevel', 'low', '脚本执行确认等级阈值（auto/safe/low/medium/high/critical），达到该等级需人工确认', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),

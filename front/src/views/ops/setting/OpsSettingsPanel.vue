@@ -510,7 +510,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
             <el-form-item>
                 <template #label>
                     <span>告警排查防抖窗口（分钟）</span>
-                    <el-tooltip content="告警自动排查的防抖窗口时间（分钟），同一主机在同一告警类型（如 CPU、内存、磁盘）的窗口内仅触发一次排查，默认 30。" placement="top">
+                    <el-tooltip content="告警自动排查的防抖窗口时间（分钟），同一主机在同一告警类型（如 CPU、内存、磁盘）的窗口内仅触发一次排查，默认 120（2 小时）。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>

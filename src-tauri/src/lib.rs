@@ -326,6 +326,12 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         "DELETE FROM `system_config` WHERE `config_key` IN ('sessionMaxWindowToken', 'reactMaxLoopToken');",
     )?;
 
+    // 升版 V1_1_3：告警自动排查防抖窗口默认值 30 分钟 → 2 小时（init.sql 种子已同步为 120），
+    // 存量库只矫正仍为旧默认值 '30' 的行，用户已自定义的其他值不动（幂等）
+    conn.execute_batch(include_str!(
+        "../../migrations/V1_1_3_20260921__ops_analyze_debounce_2h.sql"
+    ))?;
+
     Ok(())
 }
 

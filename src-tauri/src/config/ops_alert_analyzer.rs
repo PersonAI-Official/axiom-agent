@@ -1,7 +1,7 @@
 //! 超阈值告警联动智能体排查处理（服务器运维模式 §4.3）
 //!
 //! 后台轮询驱动：`run` 按 `opsAnalyzePollIntervalSec`（默认 5 分钟，可配即时生效）扫描一次 analyze_status='pending' 的告警（写入不再即时触发，
-//! touch 刷新旧告警天然不触发），有则先逐条防抖（同服务器同指标 30 分钟内已有排查记录 → skipped），
+//! touch 刷新旧告警天然不触发），有则先逐条防抖（同服务器同指标防抖窗口内已有排查记录 → skipped，默认 2 小时），
 //! 再按服务器分组：同一台服务器的多条未处理告警**合并为一个分析处理 quest** 排查，
 //! 整份结论回写组内每条告警；不同服务器组并发下发，由并发信号量 opsAnalyzeConcurrency 限流
 //! 并发组数，一轮全部结束后下一轮才顺延。
@@ -265,7 +265,7 @@ impl OpsAlertAnalyzer {
     }
 
     /// 扫描 analyze_status='pending' 的告警（按触发时间正序），先逐条防抖
-    /// （同服务器同指标 30 分钟内已有排查记录 → skipped），再按服务器分组：
+    /// （同服务器同指标防抖窗口内已有排查记录 → skipped），再按服务器分组：
     /// 同一台服务器的多条告警**合并为一个分析处理 quest** 排查（整份结论回写组内每条告警）；
     /// 不同服务器组并发下发，由并发信号量（opsAnalyzeConcurrency）限流并发组数，
     /// 全部结束后下一轮才顺延
@@ -282,7 +282,7 @@ impl OpsAlertAnalyzer {
             return;
         }
 
-        // 逐条防抖：同服务器同指标 30 分钟内已有排查记录 → skipped（未执行智能体、无结论、不生成报告）
+        // 逐条防抖：同服务器同指标防抖窗口内已有排查记录 → skipped（未执行智能体、无结论、不生成报告）
         let mut todo: Vec<OpsAlertPo> = Vec::with_capacity(alerts.len());
         for alert in alerts {
             let keyword = extract_keyword(&alert.message).to_string();
@@ -802,7 +802,7 @@ pub(crate) fn extract_keyword(message: &str) -> &str {
     message.trim()
 }
 
-/// 防抖判定：count_recent_by_message 含本次告警，>1 说明 30 分钟内已有排查记录
+/// 防抖判定：count_recent_by_message 含本次告警，>1 说明防抖窗口内已有排查记录
 fn debounce_should_skip(recent_count: i64) -> bool {
     recent_count > 1
 }

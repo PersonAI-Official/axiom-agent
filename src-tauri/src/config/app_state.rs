@@ -372,7 +372,7 @@ impl AppState {
             chat_stop_flags.clone(),
             chat_agent_registry.clone(),
             read_usize_config(&system_config_mapper, "opsAnalyzeConcurrency", 1, 50, 2),
-            read_i64_config(&system_config_mapper, "opsAnalyzeDebounceMin", 1, 10080, 30),
+            read_i64_config(&system_config_mapper, "opsAnalyzeDebounceMin", 1, 10080, 120),
         ));
         let ops_metric_collector = Arc::new(OpsMetricCollector::new(
             ssh_connection_pool.clone(),
