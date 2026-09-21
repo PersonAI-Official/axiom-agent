@@ -61,6 +61,7 @@ const userInitial = computed(() => {
     if (!name) return 'U'
     return name.charAt(0).toUpperCase()
 })
+const userAvatarUrl = computed(() => account.value?.avatarUrl || '')
 
 // 主菜单项（Quest 列表上方）
 const mainMenuItems = [
@@ -291,7 +292,10 @@ onUnmounted(() => {
       <!-- 底部：当前用户 + 网关状态 -->
       <div class="sidebar-foot">
         <div class="user-card user-card--clickable" title="系统配置" @click="openSettings">
-          <span class="user-avatar">{{ userInitial }}</span>
+          <span class="user-avatar">
+            <img v-if="userAvatarUrl" :src="userAvatarUrl" :alt="userName" @error="account && (account.avatarUrl = null)" />
+            <span v-else>{{ userInitial }}</span>
+          </span>
           <div class="user-meta">
             <span class="ops-mono user-name">{{ userName }}</span>
             <span class="ops-mono-tag user-status">
@@ -623,6 +627,13 @@ onUnmounted(() => {
   font-weight: 700;
   line-height: 1;
   user-select: none;
+  overflow: hidden;
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
 }
 
 .user-meta {

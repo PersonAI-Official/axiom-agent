@@ -36,6 +36,7 @@ export type ServerAuthAccountInfo = {
     username: string
     vipLevel: number
     remainingTokens: number
+    avatarUrl: string | null
 }
 
 const serverAuth = {
