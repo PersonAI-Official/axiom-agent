@@ -329,6 +329,330 @@ let senderInstance: XSender | null = null
 const SENDER_BUS_KEY = 'OpsChatPage'
 const SENDER_PLACEHOLDER = '描述你要执行的操作，Enter 发送，Shift+Enter 换行；/ 检索技能，@ 检索 MCP 服务器'
 
+// ---- IME 组合输入（中文输入法）防吞字 ----
+// x-sender 的 compositionend 只重置内部标志、不做任何同步；组合提交后若最终 input 事件未触发
+// （WebView2/WKWebView 对 contenteditable 的已知问题），内部文本模型与 EVENT_COMMON_CHANGE
+// 都停在旧值：发送按钮不可用、发送内容缺字。这里以组合事件为准在组合结束后主动补同步。
+// IME 问题定位开关：compositionend 时打印 eventData/domText/senderText/model 四份值，
+// 用于区分空格来源（DOM 已带空格=输入法提交问题 / 仅模型带空格=x-sender 转换问题），验证完成后置 false。
+const DEBUG_IME_COMPOSITION = true
+/** 是否处于 IME 组合输入中（compositionstart 起、compositionend 止） */
+let senderComposing = false
+/** 最近一次组合更新（compositionupdate）的预编辑文本，用于识别「原样提交」的异常终止 */
+let lastCompositionData = ''
+/** 最近一次组合结束时刻：其后短窗口内发送需先补同步再读文本 */
+let lastCompositionEndAt = 0
+/** 分隔空格手术后应恢复的光标全局偏移：WebKit 对编辑系统外的文本变更会异步把选区重置到节点 0，
+ *  同步设置的光标会被覆盖，需在下一帧补同步 rAF 内重设 */
+let imeFixCaretOffset: number | null = null
+/** 组合结束补同步的调度标记（一个组合只补一次） */
+let senderForceSyncScheduled = false
+
+/** 组合开始：暂停状态同步，未上屏的拼音不进入业务状态（canSend 判断） */
+function handleCompositionStart() {
+    senderComposing = true
+    lastCompositionData = ''
+}
+
+/** 跟踪预编辑文本：语言切换等异常终止时，compositionend 的 data 会与最后一次 update 一致（原样提交） */
+function handleCompositionUpdate(e: CompositionEvent) {
+    lastCompositionData = e.data ?? ''
+    if (DEBUG_IME_COMPOSITION) console.log('[IME] compositionupdate:', JSON.stringify(e.data))
+}
+
+/** 诊断：光标位置时间线（selectionchange 去重记录），复现后按日志定位移动光标的环节 */
+let imeDebugLastCaretLog = ''
+function logEditorCaret(stage: string) {
+    if (!DEBUG_IME_COMPOSITION) return
+    const editor = senderInstance?.chatElement.richText
+    const sel = document.getSelection()
+    if (!editor || !sel?.focusNode || !editor.contains(sel.focusNode)) return
+    const anchor =
+        sel.focusNode === editor
+            ? 'editor'
+            : sel.focusNode.nodeType === Node.TEXT_NODE
+                ? `text(${JSON.stringify((sel.focusNode.nodeValue ?? '').slice(0, 20))})`
+                : sel.focusNode.nodeName
+    const line = `${stage} 锚=${anchor}@${sel.focusOffset} 全局=${getEditorCaretOffset()} 文本=${JSON.stringify((editor.textContent ?? '').slice(0, 30))}`
+    if (line === imeDebugLastCaretLog) return
+    imeDebugLastCaretLog = line
+    console.log('[IME] caret', line)
+}
+
+function handleSelectionChangeDebug() {
+    logEditorCaret('selectionchange')
+}
+
+/** 诊断：编辑器 DOM 变动观察（节点删除/文本重写），捕获破坏光标的 DOM 操作 */
+let imeDebugObserver: MutationObserver | null = null
+function attachImeDebugObserver() {
+    const editor = senderInstance?.chatElement.richText
+    if (!DEBUG_IME_COMPOSITION || !editor || imeDebugObserver) return
+    imeDebugObserver = new MutationObserver((records) => {
+        for (const r of records) {
+            if (r.type === 'characterData') {
+                console.log(
+                    '[IME] DOM 文本重写:',
+                    JSON.stringify(r.oldValue?.slice(0, 30)),
+                    '→',
+                    JSON.stringify((r.target.nodeValue ?? '').slice(0, 30)),
+                    '全局光标=',
+                    getEditorCaretOffset()
+                )
+            } else if (r.type === 'childList' && (r.removedNodes.length || r.addedNodes.length)) {
+                const desc = (n: Node) => `${n.nodeName}${n.nodeType === Node.TEXT_NODE ? `(${JSON.stringify((n.nodeValue ?? '').slice(0, 20))})` : ''}`
+                console.log(
+                    '[IME] DOM 节点变动 @' + r.target.nodeName,
+                    r.removedNodes.length ? ` 移除[${Array.from(r.removedNodes).map(desc).join(' | ')}]` : '',
+                    r.addedNodes.length ? ` 新增[${Array.from(r.addedNodes).map(desc).join(' | ')}]` : '',
+                    '全局光标=',
+                    getEditorCaretOffset()
+                )
+            }
+        }
+    })
+    imeDebugObserver.observe(editor, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        characterDataOldValue: true,
+    })
+}
+
+function detachImeDebugObserver() {
+    imeDebugObserver?.disconnect()
+    imeDebugObserver = null
+    imeDebugLastCaretLog = ''
+}
+
+/** 计算光标锚点的全局字符偏移：文本节点取节点内偏移，元素节点取前 offset 个子节点的文本量，
+ *  再沿祖先累加前驱兄弟文本——兼容 IME 提交后光标锚在元素节点上的形态（focusNode 为元素时取不到偏移会漏保护） */
+function globalOffsetFromPoint(node: Node, offset: number, root: Node): number | null {
+    let pos = 0
+    if (node.nodeType === Node.TEXT_NODE) {
+        pos += Math.min(offset, node.nodeValue?.length ?? 0)
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const kids = node.childNodes
+        for (let i = 0; i < Math.min(offset, kids.length); i++) {
+            pos += kids[i].textContent?.length ?? 0
+        }
+    } else {
+        return null
+    }
+    let cur: Node | null = node
+    while (cur && cur !== root) {
+        let sib: Node | null = cur.previousSibling
+        while (sib) {
+            pos += sib.textContent?.length ?? 0
+            sib = sib.previousSibling
+        }
+        cur = cur.parentNode
+    }
+    return cur === root ? pos : null
+}
+
+/** 计算光标在编辑器内的全局字符偏移；光标不在编辑器内时返回 null */
+function getEditorCaretOffset(): number | null {
+    const editor = senderInstance?.chatElement.richText
+    const sel = document.getSelection()
+    if (!editor || !sel?.focusNode) return null
+    if (!editor.contains(sel.focusNode) && sel.focusNode !== editor) return null
+    return globalOffsetFromPoint(sel.focusNode, sel.focusOffset, editor)
+}
+
+/** 按全局字符偏移恢复光标（偏移超出文本总长时落在最后一个文本节点末尾） */
+function setEditorCaretOffset(offset: number): void {
+    const editor = senderInstance?.chatElement.richText
+    const sel = document.getSelection()
+    if (!editor || !sel) return
+    let pos = 0
+    let last: Node | null = null
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
+    let n: Node | null
+    while ((n = walker.nextNode())) {
+        const len = n.nodeValue?.length ?? 0
+        last = n
+        if (pos + len >= offset) {
+            const range = document.createRange()
+            range.setStart(n, Math.max(0, Math.min(offset - pos, len)))
+            range.collapse(true)
+            sel.removeAllRanges()
+            sel.addRange(range)
+            return
+        }
+        pos += len
+    }
+    if (last) {
+        const range = document.createRange()
+        range.setStart(last, last.nodeValue?.length ?? 0)
+        range.collapse(true)
+        sel.removeAllRanges()
+        sel.addRange(range)
+    }
+}
+
+/**
+ * 合并编辑器内相邻的碎片文本节点。IME 组合常把预编辑文本拆成多个 text node，而 x-sender 的
+ * updateNode 只读 Write 节点第一个 text node、其余节点直接 removeChild：碎片状态下触发同步
+ * 会丢尾部文本，且光标所在节点被删后 WebKit 会把选区重置到编辑器开头（光标跳到最前面的根因）。
+ * normalize 前后按全局字符偏移保存/恢复光标（WebKit 对 normalize 的选区保持不可靠）。
+ */
+function normalizeEditorDom(): void {
+    const editor = senderInstance?.chatElement.richText
+    if (!editor) return
+    const caret = getEditorCaretOffset()
+    if (DEBUG_IME_COMPOSITION) console.log('[IME] normalize 前 全局光标=', caret)
+    editor.normalize()
+    if (caret !== null) setEditorCaretOffset(caret)
+    if (DEBUG_IME_COMPOSITION) console.log('[IME] normalize 后 全局光标=', getEditorCaretOffset())
+}
+
+/** 计算文本节点在编辑器内的起始全局偏移（其前所有文本节点的字符量之和；不在编辑器内返回 -1） */
+function textNodeStartOffset(editor: HTMLElement, target: Node): number {
+    let pos = 0
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
+    let n: Node | null
+    while ((n = walker.nextNode())) {
+        if (n === target) return pos
+        pos += n.nodeValue?.length ?? 0
+    }
+    return -1
+}
+
+/**
+ * 修复「中文输入法组合中切换英文」提交拼音分隔空格：
+ * macOS 拼音的预编辑文本以空格分隔音节（p s / ni hao），正常上屏（选词/回车提交）时分隔符由输入法剔除；
+ * 组合中途切换输入法等异常终止时，组合文本连同分隔空格被原样提交进 DOM，得到 "p s"。
+ * 识别特征：compositionend 的 data 与最后一次预编辑串一致（原样提交，而非转换后的上屏文本），
+ * 且内容为「纯 ASCII 字母 + 单空格分隔」（组合内的空格只能是输入法分隔符——真实空格键会终止组合）。
+ * 命中时从 DOM 文本节点剔除分隔空格并保持光标，随后的补同步会把修正结果写回 x-sender 模型。
+ */
+function fixImeSeparatorCommit(e: CompositionEvent) {
+    const data = e.data ?? ''
+    if (!data || !/^[a-zA-Z]+( [a-zA-Z]+)+$/.test(data)) return
+    if (lastCompositionData !== '' && data !== lastCompositionData) return
+    const editor = senderInstance?.chatElement.richText
+    if (!editor) return
+    // 先合并 IME 遗留的碎片文本节点：组合提交串可能被拆在多个 text node 中，合并后才能整体定位
+    normalizeEditorDom()
+    const cleaned = data.replace(/ /g, '')
+    // 优先在焦点文本节点中定位（组合提交后光标紧跟组合文本），再遍历编辑器其余文本节点
+    const sel = document.getSelection()
+    const candidates: Text[] = []
+    if (sel?.focusNode?.nodeType === Node.TEXT_NODE) candidates.push(sel.focusNode as Text)
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
+    let n: Node | null
+    while ((n = walker.nextNode())) {
+        if (!candidates.includes(n as Text)) candidates.push(n as Text)
+    }
+    for (const node of candidates) {
+        const text = node.nodeValue ?? ''
+        const idx = text.indexOf(data)
+        if (idx === -1) continue
+        // 手术前的全局光标与节点起始偏移（全局与节点内偏移换算，兼容节点前有其他内容）
+        const caretGlobal = getEditorCaretOffset()
+        const nodeStart = textNodeStartOffset(editor, node)
+        node.nodeValue = text.slice(0, idx) + cleaned + text.slice(idx + data.length)
+        // 折算术后目标光标：删去的分隔空格在光标之前时前移相应数量（组合提交后光标位于组合文本末尾）
+        let caretAfter = caretGlobal
+        if (caretGlobal !== null && nodeStart >= 0 && caretGlobal > nodeStart + idx) {
+            const inner = Math.min(caretGlobal - nodeStart - idx, data.length)
+            let removed = 0
+            for (let i = 0; i < inner; i++) if (data[i] === ' ') removed++
+            caretAfter = caretGlobal - removed
+        }
+        // 立即设置一次；实测 WebKit 会异步把选区修正到节点 0 覆盖同步设置，
+        // 下一帧补同步 rAF 内按 imeFixCaretOffset 重设（关键路径），期间立即值可减少可见跳动
+        imeFixCaretOffset = caretAfter
+        if (caretAfter !== null) setEditorCaretOffset(caretAfter)
+        if (DEBUG_IME_COMPOSITION) {
+            console.log('[IME] 已剔除拼音分隔空格:', JSON.stringify(data), '→', JSON.stringify(cleaned), '目标光标=', caretAfter)
+        }
+        break
+    }
+}
+
+/** 补发一次 input 驱动 x-sender 走完整同步（updateNode/长度限制/变更事件），并保护光标：
+ *  同步会触发 updateNode 清理碎片文本节点，光标所在节点被删时 WebKit 把选区重置到编辑器开头；
+ *  一帧后校验光标，出现丢失或后跳（被破坏的特征）时按同步前偏移恢复 */
+async function dispatchSenderInputWithCaretGuard(inst: XSender) {
+    const caretBefore = getEditorCaretOffset()
+    if (DEBUG_IME_COMPOSITION) console.log('[IME] 补发 input 前 全局光标=', caretBefore)
+    inst.chatElement.richText.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    // 期间用户已开始新的输入/组合时不干预；仅恢复被破坏的光标
+    if (senderComposing) return
+    const after = getEditorCaretOffset()
+    if (DEBUG_IME_COMPOSITION) console.log('[IME] 补发 input 一帧后 全局光标=', after)
+    if (caretBefore === null || caretBefore <= 0) return
+    if (after === null || after < caretBefore) {
+        if (DEBUG_IME_COMPOSITION) console.log('[IME] 光标被破坏，恢复到', caretBefore)
+        setEditorCaretOffset(caretBefore)
+    }
+}
+
+/** 组合结束：先诊断/修正，再下一帧合并碎片节点、读当前文本恢复按钮状态，最后补发 input 完整同步 */
+function handleCompositionEnd(e: CompositionEvent) {
+    // 诊断：compositionend 时刻的四份值（修正前），对照判断空格插入点
+    if (DEBUG_IME_COMPOSITION) {
+        const inst = senderInstance
+        console.log('[IME] compositionend', {
+            eventData: e.data,
+            domText: inst?.chatElement.richText.textContent,
+            senderText: inst?.getText(),
+            model: inst?.getModel(),
+            vueState: senderText.value,
+        })
+    }
+    fixImeSeparatorCommit(e)
+    senderComposing = false
+    lastCompositionEndAt = Date.now()
+    if (senderForceSyncScheduled) return
+    senderForceSyncScheduled = true
+    requestAnimationFrame(async () => {
+        senderForceSyncScheduled = false
+        const inst = senderInstance
+        if (!inst) return
+        // 同步前合并 IME 遗留的碎片文本节点，避免 updateNode 删尾丢字/光标跳开头
+        normalizeEditorDom()
+        // 手术目标光标重设：此时 WebKit 对文本变更的异步选区修正（重置到节点 0）已落地，重设才能生效
+        if (imeFixCaretOffset !== null) {
+            const sel = document.getSelection()
+            const editor = inst.chatElement.richText
+            if (sel?.focusNode && !editor.contains(sel.focusNode)) {
+                // 光标已被用户主动移出编辑器，不拉回
+                if (DEBUG_IME_COMPOSITION) console.log('[IME] 光标已离开编辑器，跳过重设')
+            } else {
+                if (DEBUG_IME_COMPOSITION) {
+                    console.log('[IME] 重设手术目标光标:', imeFixCaretOffset, '当前=', getEditorCaretOffset())
+                }
+                setEditorCaretOffset(imeFixCaretOffset)
+            }
+            imeFixCaretOffset = null
+        }
+        senderText.value = inst.getText()
+        await dispatchSenderInputWithCaretGuard(inst)
+    })
+}
+
+/** 组合期间的 Enter 是 IME 候选确认键：部分引擎 keydown.isComposing 不可靠（缺失或为 false），
+ *  放行会让 x-sender 直接触发 EVENT_COMMON_SEND——组合文本尚未落入 DOM，整段丢失。
+ *  x-sender 的 keydown 绑在编辑器元素上（同一元素目标阶段无法抢先），必须在祖先捕获阶段拦截 */
+function handleEditorKeyDownCapture(e: KeyboardEvent) {
+    if (!senderComposing) return
+    if (e.key === 'Enter' || e.code === 'NumpadEnter') e.stopPropagation()
+}
+
+/** 发送前兜底：组合刚结束（内部模型可能滞后于 DOM）时，先合并碎片节点再补发 input 并等一帧，
+ *  待 x-sender 重建模型后再取文本，同时保护光标不被 updateNode 的节点清理破坏 */
+async function ensureSenderTextFresh() {
+    const inst = senderInstance
+    if (!inst) return
+    if (!senderComposing && Date.now() - lastCompositionEndAt > 500) return
+    normalizeEditorDom()
+    await dispatchSenderInputWithCaretGuard(inst)
+}
+
 // ---- 模型选择（远程高质量 + 本地配置，默认自动） ----
 /** 显式选择的对话模型（空/自动选择时不传递，由服务端自动选型） */
 interface SelectedModel {
@@ -537,6 +861,8 @@ async function initSender() {
             void send()
         })
         senderInstance.bus.on(SENDER_BUS_KEY, XSender.EventSet.EVENT_COMMON_CHANGE, () => {
+            // 组合期间（拼音未上屏）不同步业务状态，避免中间态进入 canSend；结束后由补同步收口
+            if (senderComposing) return
             senderText.value = senderInstance?.getText() ?? ''
         })
         // 选中 /技能：移除默认标签，换成自定义卡片
@@ -563,6 +889,18 @@ async function initSender() {
 
         // x-sender 内部只处理纯文本粘贴，文件/图片在捕获阶段提前拦截
         xsenderWrapperRef.value?.addEventListener('paste', onPaste, true)
+
+        // IME 防吞字：组合事件监听编辑器元素；Enter 拦截挂在挂载容器的捕获阶段
+        const editorEl = senderInstance.chatElement.richText
+        editorEl.addEventListener('compositionstart', handleCompositionStart)
+        editorEl.addEventListener('compositionupdate', handleCompositionUpdate)
+        editorEl.addEventListener('compositionend', handleCompositionEnd)
+        senderMountRef.value?.addEventListener('keydown', handleEditorKeyDownCapture, true)
+        // 诊断：光标时间线 + DOM 变动观察（定位光标跳开头的执行者）
+        if (DEBUG_IME_COMPOSITION) {
+            document.addEventListener('selectionchange', handleSelectionChangeDebug)
+            attachImeDebugObserver()
+        }
     })().finally(() => {
         senderInitPromise = null
     })
@@ -571,11 +909,21 @@ async function initSender() {
 
 function destroySender() {
     xsenderWrapperRef.value?.removeEventListener('paste', onPaste, true)
+    senderMountRef.value?.removeEventListener('keydown', handleEditorKeyDownCapture, true)
     if (!senderInstance) return
+    const editorEl = senderInstance.chatElement.richText
+    editorEl.removeEventListener('compositionstart', handleCompositionStart)
+    editorEl.removeEventListener('compositionupdate', handleCompositionUpdate)
+    editorEl.removeEventListener('compositionend', handleCompositionEnd)
     senderInstance.bus.offKeyEvent(SENDER_BUS_KEY)
     senderInstance.destroy()
     senderInstance = null
     senderText.value = ''
+    senderComposing = false
+    lastCompositionData = ''
+    imeFixCaretOffset = null
+    document.removeEventListener('selectionchange', handleSelectionChangeDebug)
+    detachImeDebugObserver()
 }
 
 const sending = ref(false)
@@ -898,6 +1246,8 @@ const targetLabel = computed(() => {
 async function send(text?: string) {
     // 自动排查会话仅供查看，快捷模板等直接传文本的入口一并拦截
     if (isAutoAnalysisSession.value) return
+    // 走输入框的发送：IME 组合刚结束时 x-sender 内部模型可能滞后于 DOM，先补同步再读取，避免发送内容缺字
+    if (text === undefined && senderInstance) await ensureSenderTextFresh()
     const input = (text ?? senderInstance?.getText() ?? '').trim()
     // 引用回答：拼接为「你之前回答 ```引用内容``` 用户输入」，引用本身也算可发送内容
     const quote = pendingQuote.value
