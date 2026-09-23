@@ -20,7 +20,8 @@ tracing = "0.1"
 http = "1"
 async-trait = "0.1"
 base64 = "0.22"
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# rustls-no-provider：不注入 aws-lc-rs，跟随进程默认 crypto provider（本工作区统一 ring）
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 flate2 = "1"

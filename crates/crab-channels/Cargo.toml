@@ -12,9 +12,7 @@ crab-chatagent = { path = "../crab-chatagent" }
 wx-aibot-rust-sdk = { git = "https://gitee.com/pucong/wx-aibot-rust-sdk.git", branch = "master" }
 # open-lark = { version = "0.14", features = ["im", "cardkit"] }
 # HTTP 客户端
-reqwest = { version = "0.12", features = ["json", "stream", "multipart"] }
-# WebSocket 客户端
-tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls-native-roots", "charset", "http2", "system-proxy"] }
 # 序列化
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

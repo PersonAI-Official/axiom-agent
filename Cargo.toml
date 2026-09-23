@@ -12,6 +12,13 @@ members = [
     "crates/crab-skin",
 ]
 
+# crab-serverapi（gitee git 依赖）的 rustls 化改动尚未提交/推送，本地克隆
+# （C:\Users\90688\IdeaProjects\person-ai-index-rust-sdk，HEAD=c7dadc1b + 未提交的
+# reqwest rustls 化修改）通过 [patch] 覆盖，消除其 reqwest 默认的 native-tls；
+# SDK 仓库提交推送后可移除本段。
+[patch."https://gitee.com/person-ai/person-ai-index-rust-sdk.git"]
+crab-serverapi = { path = "C:\\Users\\90688\\IdeaProjects\\person-ai-index-rust-sdk" }
+
 [workspace.package]
 edition = "2021"
 version = "1.9.1"
