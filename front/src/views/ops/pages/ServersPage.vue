@@ -5,7 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
-import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash2, Plug, Terminal, Folder, Pencil, Download, Upload } from 'lucide-vue-next'
+import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash2, Plug, Terminal, Folder, Pencil, Download, Upload, ChevronDown } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
@@ -18,6 +18,7 @@ import ServerQuickActionDialog from '../components/ServerQuickActionDialog.vue'
 import ServiceProbeUrlDialog, { type ProbeUrlTarget } from '../components/ServiceProbeUrlDialog.vue'
 import { downloadTextFile } from '@/utils/download'
 import { useOpsServersStore, type AddServerInput, type EditServerInput } from '../stores/servers'
+import { formatCores, formatMbTotal } from '../meta'
 import type { Server, ServerDetail } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
@@ -289,6 +290,31 @@ function selectGroup(gid: string | null) {
     store.activeGroupId = gid
 }
 
+// ─── 标签折叠：数量过多时收进「+N」下拉 ─────────────────────────
+// 过滤栏最多直接展示 8 个，表格标签列最多展示 2 个
+const MAX_FILTER_TAGS = 8
+const MAX_ROW_TAGS = 2
+
+const visibleTags = computed(() => {
+    const all = store.tags
+    if (store.activeTag && !all.slice(0, MAX_FILTER_TAGS).includes(store.activeTag)) {
+        // 选中的标签被折叠时，替换末位保留在栏内可见
+        return [...all.slice(0, MAX_FILTER_TAGS - 1), store.activeTag]
+    }
+    return all.slice(0, MAX_FILTER_TAGS)
+})
+
+const overflowTags = computed(() => store.tags.filter((t) => !visibleTags.value.includes(t)))
+const overflowActive = computed(() => !!store.activeTag && overflowTags.value.includes(store.activeTag))
+
+function rowVisibleTags(srv: Server) {
+    return srv.tags.slice(0, MAX_ROW_TAGS)
+}
+
+function rowOverflowTags(srv: Server) {
+    return srv.tags.slice(MAX_ROW_TAGS)
+}
+
 
 
 // ─── 快捷操作面板 ─────────────────────────────────
@@ -516,7 +542,7 @@ async function saveProbeUrl(url: string | null) {
           全部
         </button>
         <button
-          v-for="t in store.tags"
+          v-for="t in visibleTags"
           :key="t"
           class="filter-chip"
           :class="store.activeTag === t ? 'filter-chip--active' : ''"
@@ -524,6 +550,32 @@ async function saveProbeUrl(url: string | null) {
         >
           {{ t }}
         </button>
+        <el-dropdown
+          v-if="overflowTags.length"
+          trigger="click"
+          popper-class="ops-tag-overflow-popper"
+          @command="(t: string) => (store.activeTag = t)"
+        >
+          <button
+            class="filter-chip filter-chip--more"
+            :class="overflowActive ? 'filter-chip--active' : ''"
+          >
+            +{{ overflowTags.length }}
+            <ChevronDown :size="12" />
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item
+                v-for="t in overflowTags"
+                :key="t"
+                :command="t"
+                :class="store.activeTag === t ? 'tag-item--active' : ''"
+              >
+                {{ t }}
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
 
@@ -562,14 +614,41 @@ async function saveProbeUrl(url: string | null) {
             <td class="distro-cell">{{ srv.distro }}</td>
             <td>
               <div class="resource-cell">
-                <ResourceBar :value="srv.cpu" compact label="C" />
-                <ResourceBar :value="srv.memory" compact label="M" />
-                <ResourceBar :value="srv.disk" compact label="D" />
+                <ResourceBar :value="srv.cpu" compact label="C" :meta="formatCores(srv.cpuCores)" />
+                <ResourceBar :value="srv.memory" compact label="M" :meta="formatMbTotal(srv.memoryTotalMb)" />
+                <ResourceBar :value="srv.disk" compact label="D" :meta="formatMbTotal(srv.diskTotalMb)" />
               </div>
             </td>
             <td>
               <div class="tags-cell">
-                <span v-for="t in srv.tags" :key="t" class="ops-mono tag">{{ t }}</span>
+                <span v-for="t in rowVisibleTags(srv)" :key="t" class="ops-mono tag">{{ t }}</span>
+                <el-dropdown
+                  v-if="rowOverflowTags(srv).length"
+                  trigger="click"
+                  popper-class="ops-tag-overflow-popper"
+                  @command="(t: string) => (store.activeTag = t)"
+                >
+                  <button
+                    class="ops-mono tag tag--more"
+                    :title="rowOverflowTags(srv).join('、')"
+                    @click.stop
+                  >
+                    +{{ rowOverflowTags(srv).length }}
+                    <ChevronDown :size="11" />
+                  </button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item
+                        v-for="t in srv.tags"
+                        :key="t"
+                        :command="t"
+                        :class="store.activeTag === t ? 'tag-item--active' : ''"
+                      >
+                        {{ t }}
+                      </el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </div>
             </td>
             <td class="ops-mono uptime-cell">{{ srv.uptime }}</td>
@@ -753,6 +832,9 @@ async function saveProbeUrl(url: string | null) {
 
 .tag-filters {
   display: flex;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
   align-items: center;
   gap: 6px;
 }
@@ -766,6 +848,7 @@ async function saveProbeUrl(url: string | null) {
   font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
+  white-space: nowrap;
   transition: color 0.2s, border-color 0.2s, background 0.2s;
 
   &:hover {
@@ -776,6 +859,12 @@ async function saveProbeUrl(url: string | null) {
     border-color: rgba(var(--app-accent-rgb), 0.4);
     background: rgba(var(--app-accent-rgb), 0.1);
     color: var(--app-accent);
+  }
+
+  &--more {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
   }
 }
 
@@ -864,6 +953,7 @@ async function saveProbeUrl(url: string | null) {
 .tags-cell {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
 }
 
@@ -874,6 +964,19 @@ async function saveProbeUrl(url: string | null) {
   padding: 2px 6px;
   font-size: 12px;
   color: var(--app-text-secondary);
+  white-space: nowrap;
+
+  &--more {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--app-accent);
+      border-color: rgba(var(--app-accent-rgb), 0.4);
+    }
+  }
 }
 
 .uptime-cell {
@@ -1162,5 +1265,17 @@ async function saveProbeUrl(url: string | null) {
   flex: 1;
   font-size: 12px;
   color: var(--app-text);
+}
+</style>
+
+<style lang="scss">
+/* 标签溢出下拉（el-dropdown popper 挂载在 body 下，需全局样式） */
+.ops-tag-overflow-popper .el-dropdown-menu__item {
+  font-family: var(--app-code-font-family);
+
+  &.tag-item--active {
+    color: var(--app-accent);
+    background: rgba(var(--app-accent-rgb), 0.1);
+  }
 }
 </style>

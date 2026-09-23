@@ -380,6 +380,8 @@ pub struct OpsServerMetricPo {
     pub cpu_cores: i64,
     /// 内存总量（MB）
     pub memory_total_mb: f64,
+    /// 磁盘总量（MB，根分区）
+    pub disk_total_mb: f64,
     /// TCP 连接总数
     pub connections: i64,
     /// TCP TIME_WAIT 连接数

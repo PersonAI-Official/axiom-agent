@@ -332,6 +332,24 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         "../../migrations/V1_1_3_20260921__ops_analyze_debounce_2h.sql"
     ))?;
 
+    // 指标采样表补齐磁盘总量列（资源水位展示用；新库 init.sql 已含该列，存量库幂等加列）
+    migrate_server_metric_disk_total(conn)?;
+
+    Ok(())
+}
+
+/// 老库迁移：ops_server_metric 增加磁盘总量列（幂等）
+fn migrate_server_metric_disk_total(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    let has_disk_total: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('ops_server_metric') WHERE name = 'disk_total_mb'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_disk_total == 0 {
+        conn.execute_batch(
+            "ALTER TABLE ops_server_metric ADD COLUMN disk_total_mb REAL NOT NULL DEFAULT 0",
+        )?;
+    }
     Ok(())
 }
 

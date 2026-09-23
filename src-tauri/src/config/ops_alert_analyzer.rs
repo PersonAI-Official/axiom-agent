@@ -1357,6 +1357,7 @@ mod tests {
             uptime_seconds: 0,
             cpu_cores: 0,
             memory_total_mb: 0.0,
+            disk_total_mb: 0.0,
             connections: 0,
             tcp_time_wait: 0,
             max_conns: 0,

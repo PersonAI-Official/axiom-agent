@@ -4,7 +4,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type scheduleApi from '@/api/moudels/schedule'
 import type { ScheduleTask } from '../types'
-import { parseMetricTime } from './servers'
+import { parseMetricTime, parseLocalTime } from './servers'
 
 const $api = apiList as { ops: typeof opsApi; schedule: typeof scheduleApi }
 
@@ -60,7 +60,8 @@ export const useOpsScheduleStore = defineStore('opsSchedule', () => {
                 matchValue: t.matchValue ?? '',
                 // 后端暂无执行时间字段，页面展示「未执行」
                 lastRunAt: undefined,
-                createdAt: parseMetricTime(t.createTime),
+                // schedule_task.create_time 由后端以本地时间写入（chrono::Local::now），按本地时区解析
+                createdAt: parseLocalTime(t.createTime),
             }))
         } finally {
             loading.value = false

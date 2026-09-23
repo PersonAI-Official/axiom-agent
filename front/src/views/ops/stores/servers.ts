@@ -15,6 +15,13 @@ export function parseMetricTime(createTime?: string): number {
     return Number.isNaN(ms) ? Date.now() : ms
 }
 
+/** 本地时间字符串（"YYYY-MM-DD HH:MM:SS"）→ 前端 ms（schedule_task 等以本地时间落库的字段，不能按 UTC 解析） */
+export function parseLocalTime(createTime?: string): number {
+    if (!createTime) return Date.now()
+    const ms = Date.parse(createTime.replace(' ', 'T'))
+    return Number.isNaN(ms) ? Date.now() : ms
+}
+
 /** 后端采样 PO → 前端图表序列点 */
 export function toMetricPoint(p: OpsMetricPoint): MetricPoint {
     const d = new Date(parseMetricTime(p.createTime))
@@ -91,6 +98,7 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         uptimeSeconds: uptimeSec,
         cpuCores: latest?.cpuCores ?? 0,
         memoryTotalMb: latest?.memoryTotalMb ?? 0,
+        diskTotalMb: latest?.diskTotalMb ?? 0,
         connections: latest?.connections ?? 0,
         tcpTimeWait: latest?.tcpTimeWait ?? 0,
         maxConns: latest?.maxConns ?? 0,
@@ -133,7 +141,8 @@ export const useOpsServersStore = defineStore('opsServers', () => {
 
     const stats = computed(() => {
         const total = servers.value.length
-        const online = servers.value.filter((s) => s.status === 'online').length
+        // warning（告警）= 采集成功（主机可达）但存在未恢复告警，计入在线
+        const online = servers.value.filter((s) => s.status !== 'offline').length
         const warning = servers.value.filter((s) => s.status === 'warning').length
         const offline = servers.value.filter((s) => s.status === 'offline').length
         const avgCpu = Math.round(

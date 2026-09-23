@@ -73,3 +73,16 @@ export function formatFullTime(ts: number): string {
         d.getMinutes()
     )}:${p(d.getSeconds())}`
 }
+
+/** 容量 MB → 紧凑文本（≥1G 显示 G 保留一位小数去尾零，否则取整显示 M） */
+export function formatMbTotal(mb: number): string {
+    if (!mb || mb <= 0) return '-'
+    if (mb < 1024) return `${Math.round(mb)}M`
+    const gb = mb / 1024
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(1).replace(/\.0$/, '')}G`
+}
+
+/** CPU 核心数 → "2c"；无数据为 "-" */
+export function formatCores(cores: number): string {
+    return cores > 0 ? `${cores}c` : '-'
+}

@@ -17,7 +17,7 @@ members = [
 # reqwest rustls 化修改）通过 [patch] 覆盖，消除其 reqwest 默认的 native-tls；
 # SDK 仓库提交推送后可移除本段。
 [patch."https://gitee.com/person-ai/person-ai-index-rust-sdk.git"]
-crab-serverapi = { path = "C:\\Users\\90688\\IdeaProjects\\person-ai-index-rust-sdk" }
+crab-serverapi = { path = "C:\\Users\\pucong\\workspace\\person-ai-index-rust-sdk" }
 
 [workspace.package]
 edition = "2021"

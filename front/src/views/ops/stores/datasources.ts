@@ -153,7 +153,8 @@ export const useOpsDatasourcesStore = defineStore('opsDatasources', () => {
 
     const stats = computed(() => {
         const total = datasources.value.length
-        const online = datasources.value.filter((d) => d.status === 'online').length
+        // warning（告警）= 采集成功（连接可达）但存在未恢复告警，计入在线
+        const online = datasources.value.filter((d) => d.status !== 'offline').length
         const warning = datasources.value.filter((d) => d.status === 'warning').length
         const offline = datasources.value.filter((d) => d.status === 'offline').length
         return { total, online, warning, offline }
