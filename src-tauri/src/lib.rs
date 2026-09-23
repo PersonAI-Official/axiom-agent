@@ -827,16 +827,41 @@ pub fn run() {
             } else {
                 app.path().app_data_dir().unwrap_or(data_dir)
             };
-            let mut resource_dir = project_root.join("resources");
-
-            // 打包后若 project_root 推算的 resources 目录不存在，回退到 Tauri 官方 resource_dir API
-            if !resource_dir.exists() {
-                if let Ok(tauri_resource_root) = app.path().resource_dir() {
-                    let candidate = tauri_resource_root.join("resources");
-                    if candidate.exists() {
-                        resource_dir = candidate;
+            // 资源目录必须来自当前运行环境：正式包使用 Tauri 的资源目录，开发环境使用项目目录。
+            // 两种环境都禁止回退到其它路径，避免误加载编译机源码中的 vec0/libsimple。
+            let resource_dir = if cfg!(debug_assertions) {
+                project_root.join("resources")
+            } else {
+                match app.path().resource_dir() {
+                    Ok(root) => root.join("resources"),
+                    Err(error) => {
+                        let message = format!("无法获取应用资源目录，无法启动：{}", error);
+                        app_log(&format!("启动失败：{}", message));
+                        let _ = app
+                            .handle()
+                            .dialog()
+                            .message(&message)
+                            .title("axiom运维智能体 启动失败")
+                            .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                            .blocking_show();
+                        std::process::exit(1);
                     }
                 }
+            };
+            if !resource_dir.is_dir() {
+                let message = format!(
+                    "应用资源目录不存在，无法启动。\n\n资源目录：{}\n\n请重新安装完整安装包。",
+                    resource_dir.display()
+                );
+                app_log(&format!("启动失败：{}", message.replace('\n', " ")));
+                let _ = app
+                    .handle()
+                    .dialog()
+                    .message(&message)
+                    .title("axiom运维智能体 启动失败")
+                    .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                    .blocking_show();
+                std::process::exit(1);
             }
 
             app_log(&format!("项目根目录: {:?}", project_root));
