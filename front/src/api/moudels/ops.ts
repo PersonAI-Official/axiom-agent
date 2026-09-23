@@ -674,6 +674,10 @@ const ops = {
     stopCommand(executorId: string) {
         return invokeCommand<OpsStopCommandResult>('stop_command', { executorId })
     },
+    /** 停止远程后台执行中的命令（execCommand 转后台后，远程发送 SIGTERM） */
+    stopExecCommand(executorId: string) {
+        return invokeCommand<OpsStopCommandResult>('ops_stop_exec', { executorId })
+    },
     /** 审计日志分页查询（kw/risk/status 变更时前端防抖调用） */
     auditList(filter: OpsAuditQueryFilter) {
         return invokeCommand<OpsAuditLogPage>('ops_audit_list', { filter })

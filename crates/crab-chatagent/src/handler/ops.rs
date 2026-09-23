@@ -360,8 +360,13 @@ pub struct OpsExecRequestDto {
     pub command: String,
     /// 命令意图说明，写入审计与确认卡片
     pub intent: String,
-    /// 单台超时秒数（缺省由实现方按 120 处理）
+    /// 前台等待秒数（缺省由实现方按 120 处理）：超时后命令自动转入后台继续执行，
+    /// SSH 调用不中断，最终结果经审计与完成事件记录，输出可随时 getExecOutput 轮询
     pub timeout_sec: Option<u64>,
+    /// 立即转入后台执行（适用于预知耗时很长的任务，如镜像构建、大文件下载），
+    /// true 时受理后立即返回 executorId，不等前台预算
+    #[serde(default)]
+    pub background: bool,
     /// 预评估风险等级（enrich_start_args 注入，随 TOOL_CALL_START 展示；为空时实现方自行评估）
     #[serde(default)]
     pub risk_level: Option<String>,

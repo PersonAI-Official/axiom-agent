@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElLoading, ElMessage } from 'element-plus'
 import { ArrowLeft } from 'lucide-vue-next'
+import { useRoute } from 'vue-router'
 import apiList from '@/api/apiList'
 import SkinSettingsPanel from './SkinSettingsPanel.vue'
 import AboutPanel from './AboutPanel.vue'
@@ -36,6 +37,15 @@ const {
     onClose: () => emit('close'),
     onSaved: () => emit('saved'),
 })
+
+// 支持 ?tab=xxx 深链打开指定页签（如用户菜单“更多皮肤”进入设置-皮肤）；
+// 已在设置页时若 query 变化同样生效，无 tab 参数时回退系统配置
+const route = useRoute()
+const SETTINGS_TABS = ['system', 'model', 'soul', 'ops', 'notify', 'channel', 'secretKey', 'toolPermission', 'skin', 'about']
+watch(() => route.query.tab, (t) => {
+    const tab = String(t ?? '')
+    activeTab.value = SETTINGS_TABS.includes(tab) ? tab : 'system'
+}, { immediate: true })
 
 onMounted(() => {
     visible.value = true

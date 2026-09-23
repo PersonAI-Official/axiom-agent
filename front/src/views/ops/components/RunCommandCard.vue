@@ -158,8 +158,12 @@ async function refreshOutput(silent = false) {
         return
     }
     try {
-        const data = await opsApi.getConsoleOutput(executorId)
-        if (!data || data.status === 'NOT_FOUND') {
+        // execCommand 走远程执行注册表（status 小写：running/completed/...），
+        // runCommand 走本地 shell 池（RUNNING/COMPLETED/NOT_FOUND）
+        const data = isRemote.value
+            ? await opsApi.getExecOutput(executorId)
+            : await opsApi.getConsoleOutput(executorId)
+        if (!data || (!isRemote.value && data.status === 'NOT_FOUND')) {
             if (silent) {
                 // 执行记录已清理（如应用重启）：停止轮询，按 TOOL_CALL_END 时的成败收尾
                 stopPolling()
@@ -169,7 +173,7 @@ async function refreshOutput(silent = false) {
             }
             return
         }
-        const running = data.status === 'RUNNING'
+        const running = isRemote.value ? data.status === 'running' : data.status === 'RUNNING'
         exitCode.value = data.exitCode
         if (!running && effectiveStatus.value === 'detached_running') {
             settleTool('success')
@@ -180,7 +184,13 @@ async function refreshOutput(silent = false) {
             ElMessage.success(running ? '命令仍在运行中，已获取最新输出' : '命令已执行完成')
         }
     } catch {
-        if (!silent) ElMessage.error('获取控制台输出失败，请稍后重试')
+        if (silent && isRemote.value) {
+            // 远程执行记录不存在（如应用重启清理注册表）：停止轮询，按 TOOL_CALL_END 时的成败收尾
+            stopPolling()
+            settleTool(props.tool.status === 'failed' ? 'failed' : 'success')
+        } else if (!silent) {
+            ElMessage.error('获取控制台输出失败，请稍后重试')
+        }
     }
 }
 
@@ -191,7 +201,9 @@ async function stopCommand() {
         return
     }
     try {
-        const data = await opsApi.stopCommand(executorId)
+        const data = isRemote.value
+            ? await opsApi.stopExecCommand(executorId)
+            : await opsApi.stopCommand(executorId)
         if (!data?.success) {
             ElMessage.info(data?.message || '当前没有正在运行的命令')
             return

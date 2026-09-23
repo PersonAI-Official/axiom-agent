@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
     LayoutDashboard,
     Server,
@@ -20,6 +20,11 @@ import {
     Sparkles,
     Settings,
     Terminal,
+    Coins,
+    Palette,
+    LogOut,
+    ChevronRight,
+    Check,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import { ElMessage } from 'element-plus'
@@ -33,7 +38,9 @@ import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsConfigStore, pageAllowed } from '../stores/config'
 import { useOpsServersStore, parseMetricTime } from '../stores/servers'
+import { useSkinStore } from '@/config/pinia/skin'
 import { formatFullTime, formatTime } from '../meta'
+import { openExternalUrl } from '@/utils/tauri'
 import SystemIntroTip from './SystemIntroTip.vue'
 
 const router = useRouter()
@@ -41,8 +48,36 @@ const opsNav = useOpsNavStore()
 const chat = useOpsChatStore()
 const opsConfig = useOpsConfigStore()
 const servers = useOpsServersStore()
+const skinStore = useSkinStore()
 const showMoreMenu = ref(false)
+const showUserMenu = ref(false)
+const showSkinSubmenu = ref(false)
 const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi; updater: typeof updaterApi }
+
+// 获取积分跳转地址（Web 门户积分页）
+const CREDITS_URL = 'https://personai.chat/person-ai-index/user/home/credits'
+
+// 当前积分展示：登录后展示剩余积分，按 万/亿 换算避免过长显示
+const creditsText = computed(() => {
+    if (!account.value) return ''
+    const tokens = Number(account.value.remainingTokens) || 0
+    if (tokens >= 1e8) return `${(tokens / 1e8).toFixed(2)}亿`
+    if (tokens >= 1e4) return `${(tokens / 1e4).toFixed(2)}万`
+    return tokens.toLocaleString(undefined, { maximumFractionDigits: 2 })
+})
+
+const openCreditsPage = () => {
+    showUserMenu.value = false
+    void openExternalUrl(CREDITS_URL)
+}
+
+// 用户菜单关闭时同步收起皮肤二级菜单
+watch(showUserMenu, (open) => {
+    if (!open) showSkinSubmenu.value = false
+})
+
+// 二级皮肤菜单：前 3 个已安装皮肤，点击直接应用
+const menuSkins = computed(() => skinStore.installedSkins.slice(0, 3))
 
 const gateway = ref<OpsGatewayStatus | null>(null)
 const account = ref<ServerAuthAccountInfo | null>(null)
@@ -135,10 +170,51 @@ function handleMenuSelect(key: string) {
     opsNav.go(key as OpsPage)
 }
 
-// 点击用户卡片打开系统配置路由页
+// 点击用户卡片切换弹出菜单
+function toggleUserMenu() {
+    showUserMenu.value = !showUserMenu.value
+    if (showUserMenu.value) {
+        void refreshAccount()
+        // 刷新二级皮肤菜单数据
+        skinStore.loadInstalledSkins().catch(() => {})
+    }
+}
+
+// 点击用户卡片菜单项：打开系统配置路由页
 function openSettings() {
-    showMoreMenu.value = false
+    showUserMenu.value = false
     router.push({ name: 'ops-settings' })
+}
+
+// 点击用户卡片菜单项：打开图谱记忆页
+function openGraph() {
+    showUserMenu.value = false
+    opsNav.go('graph')
+}
+
+// 点击二级菜单“更多皮肤”：进入设置-皮肤页
+function openSkinSettings() {
+    showUserMenu.value = false
+    showSkinSubmenu.value = false
+    router.push({ name: 'ops-settings', query: { tab: 'skin' } }).catch(() => {})
+}
+
+// 点击二级菜单皮肤项：直接应用该皮肤
+async function applyMenuSkin(id: string) {
+    showUserMenu.value = false
+    showSkinSubmenu.value = false
+    try {
+        await skinStore.activate(id)
+        ElMessage.success('皮肤已应用')
+    } catch {
+        // invokeCommand 已弹出错误提示
+    }
+}
+
+// 点击用户卡片菜单项：退出登录（与关于页退出一致）
+function handleMenuLogout() {
+    showUserMenu.value = false
+    void handleLogoutClientAuth()
 }
 
 const handleLogoutClientAuth = async () => {
@@ -154,8 +230,9 @@ const handleLogoutClientAuth = async () => {
 // 点击外部关闭下拉菜单
 function onDocClick(e: MouseEvent) {
     const target = e.target as HTMLElement
-    if (!target.closest('.more-menu-wrap')) {
+    if (!target.closest('.more-menu-wrap') && !target.closest('.user-menu-wrap')) {
         showMoreMenu.value = false
+        showUserMenu.value = false
     }
 }
 
@@ -291,19 +368,77 @@ onUnmounted(() => {
 
       <!-- 底部：当前用户 + 网关状态 -->
       <div class="sidebar-foot">
-        <div class="user-card user-card--clickable" title="系统配置" @click="openSettings">
-          <span class="user-avatar">
-            <img v-if="userAvatarUrl" :src="userAvatarUrl" :alt="userName" @error="account && (account.avatarUrl = null)" />
-            <span v-else>{{ userInitial }}</span>
-          </span>
-          <div class="user-meta">
-            <span class="ops-mono user-name">{{ userName }}</span>
-            <span class="ops-mono-tag user-status">
-              <CircleDot :size="11" class="ops-tone-ok ops-animate-breathe" />
-              已登录
+        <div class="user-menu-wrap">
+          <div class="user-card user-card--clickable" title="用户菜单" @click.stop="toggleUserMenu">
+            <span class="user-avatar">
+              <img v-if="userAvatarUrl" :src="userAvatarUrl" :alt="userName" @error="account && (account.avatarUrl = null)" />
+              <span v-else>{{ userInitial }}</span>
             </span>
+            <div class="user-meta">
+              <span class="ops-mono user-name">{{ userName }}</span>
+              <span class="ops-mono-tag user-status">
+                <CircleDot :size="11" :class="account ? 'ops-tone-ok ops-animate-breathe' : ''" />
+                {{ account ? '已登录' : '未登录' }}
+              </span>
+            </div>
+            <Settings :size="15" class="user-settings-icon" />
           </div>
-          <Settings :size="15" class="user-settings-icon" />
+          <Transition name="ops-fade">
+            <div v-if="showUserMenu" class="user-dropdown">
+              <button class="dropdown-item" @click="openCreditsPage">
+                <Coins :size="15" :stroke-width="1.75" />
+                <span>获取积分</span>
+                <span class="dropdown-item-value">{{ creditsText }}</span>
+              </button>
+              <button class="dropdown-item" @click="openGraph">
+                <Network :size="15" :stroke-width="1.75" />
+                <span>图谱记忆</span>
+              </button>
+              <div
+                class="skin-menu-wrap"
+                @mouseenter="showSkinSubmenu = true"
+                @mouseleave="showSkinSubmenu = false"
+              >
+                <button class="dropdown-item" @click.stop="showSkinSubmenu = !showSkinSubmenu">
+                  <Palette :size="15" :stroke-width="1.75" />
+                  <span>皮肤</span>
+                  <ChevronRight :size="13" class="skin-menu-arrow" />
+                </button>
+                <Transition name="ops-fade">
+                  <div v-if="showSkinSubmenu" class="skin-submenu">
+                    <button
+                      v-for="skin in menuSkins"
+                      :key="skin.id"
+                      class="dropdown-item"
+                      :disabled="!!skin.error"
+                      :title="skin.error || skin.name"
+                      @click="applyMenuSkin(skin.id)"
+                    >
+                      <Check
+                        :size="15"
+                        :stroke-width="1.75"
+                        class="skin-check"
+                        :class="{ 'skin-check--hidden': skin.id !== skinStore.activeSkinId }"
+                      />
+                      <span>{{ skin.name }}</span>
+                    </button>
+                    <button class="dropdown-item" @click="openSkinSettings">
+                      <Palette :size="15" :stroke-width="1.75" />
+                      <span>更多皮肤</span>
+                    </button>
+                  </div>
+                </Transition>
+              </div>
+              <button class="dropdown-item" @click="openSettings">
+                <Settings :size="15" :stroke-width="1.75" />
+                <span>设置</span>
+              </button>
+              <button class="dropdown-item" @click="handleMenuLogout">
+                <LogOut :size="15" :stroke-width="1.75" />
+                <span>退出登录</span>
+              </button>
+            </div>
+          </Transition>
         </div>
         <div class="gateway-card">
           <div class="gateway-status">
@@ -612,6 +747,33 @@ onUnmounted(() => {
   }
 }
 
+.user-menu-wrap {
+  position: relative;
+}
+
+.user-dropdown {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  padding: 6px;
+  z-index: 100;
+}
+
+.dropdown-item-value {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-accent);
+}
+
 .user-avatar {
   display: flex;
   align-items: center;
@@ -728,9 +890,53 @@ onUnmounted(() => {
     color: var(--app-text);
   }
 
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+
+    &:hover {
+      background: transparent;
+      color: var(--app-text-soft);
+    }
+  }
+
   &--active {
     background: rgba(var(--app-accent-rgb), 0.1);
     color: var(--app-accent);
+  }
+}
+
+.skin-menu-wrap {
+  position: relative;
+}
+
+.skin-menu-arrow {
+  margin-left: auto;
+  color: var(--app-text-tertiary);
+}
+
+.skin-submenu {
+  position: absolute;
+  left: calc(100% + 6px);
+  bottom: 0;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-white);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  padding: 6px;
+  z-index: 101;
+}
+
+.skin-check {
+  flex-shrink: 0;
+  color: var(--app-accent);
+
+  &--hidden {
+    opacity: 0;
   }
 }
 

@@ -310,6 +310,66 @@ async fn exec_command_auto_executes_when_confirm_level_auto() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_command_background_returns_immediately_and_records_final_result() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, None).await;
+
+    // 不可达服务器（127.0.0.1:1）：后台 SSH 连接快速失败，可观察终态落库
+    let mut srv = server_po("srv-1", "web-01", "online", "");
+    srv.host = "127.0.0.1".to_string();
+    srv.port = 1;
+    server_mapper.insert(&srv).await.unwrap();
+
+    let handler = TauriOpsExecHandler::new(deps.clone());
+    let vo = handler
+        .exec_command(crab_chatagent::handler::OpsExecRequestDto {
+            server_ids: vec!["srv-1".to_string()],
+            command: "df -h".to_string(),
+            intent: "查看磁盘".to_string(),
+            timeout_sec: Some(600),
+            background: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+    // 受理即返回 running，不等前台预算（timeout_sec=600 不生效）
+    assert_eq!(vo.status, "running");
+    assert!(vo.message.unwrap().contains("后台"));
+    let holder = deps.executor_registry.get(&vo.executor_id).unwrap();
+    assert_eq!(holder.lock().unwrap().status, "running");
+
+    // 轮询等待后台任务到终态：SSH 失败后注册表与审计记录真实结果
+    let executor_id = vo.executor_id;
+    let registry = deps.executor_registry.clone();
+    let mut terminal = String::new();
+    for _ in 0..150 {
+        {
+            let holder = registry.get(&executor_id).unwrap();
+            let status = holder.lock().unwrap().status.clone();
+            if status != "running" && status != "pending" {
+                terminal = status;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(terminal, "failed");
+
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.records[0].status, "failed");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_command_high_rejected_in_agent_report_when_no_auto_handle() {
     let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
     let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, None).await;

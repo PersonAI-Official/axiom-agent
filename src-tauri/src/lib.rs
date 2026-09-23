@@ -1570,6 +1570,7 @@ pub fn run() {
             commands::ops::ops_chat_send,
             commands::ops::ops_chat_stop,
             commands::ops::ops_get_exec_output,
+            commands::ops::ops_stop_exec,
             // 服务器运维模式 (ops: 审计 / 备份 / 网关状态)
             commands::ops::ops_audit_list,
             commands::ops::ops_backup_list,

@@ -2,7 +2,7 @@ import type { ChatMessage, ChatSession, RiskLevel } from '../../types'
 import type { AguiPayload, MsgRef } from './types'
 import { applySubAgentEvent } from './sub_agent'
 import { buildDedupId, captureTokenUsage, findExecSqlHost } from './events'
-import { formatToolArgs, mapExecStatus, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, uid } from './types'
+import { formatToolArgs, mapExecStatus, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, parseExecVoStatus, detectDetachedRunning, uid } from './types'
 
 /**
  * 回放一页子智能体历史事件：聚合执行卡片并入消息流（按 ts 归位），
@@ -290,7 +290,13 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                 // execCommand：END result 是受理 VO JSON（{executorId,...}），恢复 executorId（与 live 路径一致）
                 if (tool.name === 'execCommand') {
                     const executorId = parseExecVoExecutorId(tool.result)
-                    if (executorId) tool.executorId = executorId
+                    if (executorId) {
+                        tool.executorId = executorId
+                        // 受理即回执（background=true 或前台超时转后台）：恢复 detached_running，卡片可继续轮询输出
+                        if (tool.status !== 'failed' && parseExecVoStatus(tool.result) === 'running') {
+                            tool.status = 'detached_running'
+                        }
+                    }
                 }
             }
             break

@@ -1,8 +1,9 @@
 //! SSH 连接池（服务器运维模式）
 //!
 //! 按 `server_id` 缓存 SSH 会话，空闲 10 分钟自动断开。
-//! `ssh2` 为同步 crate，所有 SSH 调用均通过 `tokio::task::spawn_blocking` 执行，
-//! 避免阻塞 tokio 运行时。
+//! 基于 `russh`（纯 Rust 原生异步 SSH 实现），连接与会话直接在 tokio
+//! 运行时上异步执行，无需 `spawn_blocking`；同一会话可并发执行多条命令
+//! （每条命令/传输独立开 channel）。
 //!
 //! 凭证流：`server_id` → `OpsServerMapper` 查连接信息 → `ops_server.credential`（密文）
 //! → `credential_crypto` 解密 → 密码/私钥明文（仅内存使用，不写日志）。
@@ -11,16 +12,17 @@
 //! [`PluginConnectionPool`]（gRPC 插件通道），其余 auth_type 走本池的 SSH 路径。
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use crab_chatmodel::ToolOutputEmitter;
 use crab_storage::{OpsServerMapper, OpsServerPo};
+use russh::keys::{PrivateKeyWithHashAlg, PrivateKey as SshPrivateKey};
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::OpenFlags;
 use serde::Serialize;
-use ssh2::{CheckResult, KnownHostFileKind, Session};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::config::credential_crypto;
@@ -53,9 +55,12 @@ pub struct TestConnectionResult {
     pub error: Option<String>,
 }
 
-/// SSH 会话持有器
+/// SSH 会话持有器：russh 客户端连接句柄
+///
+/// `Handle` 可并发开多个 channel（exec/SFTP 各自独立），无需互斥串行化。
+/// `last_used` 用标准库 Mutex（仅纳秒级读写，且在 retain 闭包等同步上下文中访问）。
 struct SshSessionHolder {
-    session: StdMutex<Session>,
+    handle: russh::client::Handle<SshHostKeyHandler>,
     last_used: StdMutex<Instant>,
 }
 
@@ -122,15 +127,8 @@ impl SshConnectionPool {
         }
 
         let (po, credential) = self.resolve(server_id).await?;
-        let known_hosts_path = self.known_hosts_path.clone();
-        let session = tokio::task::spawn_blocking(move || {
-            establish_session(&po, &credential, &known_hosts_path)
-        })
-        .await
-        .map_err(|e| format!("SSH 连接任务异常: {e}"))??;
-
         let holder = Arc::new(SshSessionHolder {
-            session: StdMutex::new(session),
+            handle: establish_session(&po, &credential, &self.known_hosts_path).await?,
             last_used: StdMutex::new(Instant::now()),
         });
         let mut sessions = self.sessions.lock().await;
@@ -156,15 +154,8 @@ impl SshConnectionPool {
                 .await;
         }
         let holder = self.get_or_connect(server_id).await?;
-        let command = command.to_string();
         let started = Instant::now();
-        let (stdout, stderr, exit_code) =
-            tokio::task::spawn_blocking(move || {
-                let session = holder.session.lock().unwrap();
-                exec_on_session(&session, &command, on_output)
-            })
-            .await
-            .map_err(|e| format!("SSH 执行任务异常: {e}"))??;
+        let (stdout, stderr, exit_code) = exec_on_session(&holder.handle, command, on_output).await?;
         Ok(SshExecResult {
             stdout,
             stderr,
@@ -227,15 +218,23 @@ impl SshConnectionPool {
 
     /// 断开指定服务器的连接（SSH 会话缓存与插件 Channel/Token 一并清理）
     pub async fn disconnect(&self, server_id: &str) {
-        let mut sessions = self.sessions.lock().await;
-        sessions.remove(server_id);
-        drop(sessions);
+        let holder = {
+            let mut sessions = self.sessions.lock().await;
+            sessions.remove(server_id)
+        };
+        if let Some(holder) = holder {
+            // 显式发送 SSH disconnect 消息后关闭连接（drop Handle 亦可，但显式断开更干净）
+            let _ = holder
+                .handle
+                .disconnect(russh::Disconnect::ByApplication, "", "English")
+                .await;
+        }
         self.plugin_pool.disconnect(server_id).await;
     }
 
     /// 通过 SFTP 上传本地文件到远程服务器
     ///
-    /// 同步阻塞执行（内部 `spawn_blocking`），通过 `progress` 回调上报已传输字节数与总字节数。
+    /// 异步执行，通过 `progress` 回调上报已传输字节数与总字节数。
     pub async fn upload_file(
         &self,
         server_id: &str,
@@ -251,48 +250,49 @@ impl SshConnectionPool {
                 .await;
         }
         let holder = self.get_or_connect(server_id).await?;
-        let local_path = local_path.to_string();
-        let remote_path = remote_path.to_string();
-        tokio::task::spawn_blocking(move || {
-            let session = holder.session.lock().unwrap();
-            let sftp = session
-                .sftp()
-                .map_err(|e| format!("创建 SFTP 通道失败: {e}"))?;
-            let mut file = sftp
-                .open_mode(
-                    std::path::Path::new(&remote_path),
-                    ssh2::OpenFlags::CREATE | ssh2::OpenFlags::WRITE | ssh2::OpenFlags::TRUNCATE,
-                    0o644,
-                    ssh2::OpenType::File,
-                )
-                .map_err(|e| format!("打开远程文件失败 {remote_path}: {e}"))?;
+        let local_data = std::fs::read(local_path)
+            .map_err(|e| format!("读取本地文件失败 {local_path}: {e}"))?;
+        let total = local_data.len() as u64;
 
-            let local_data = std::fs::read(&local_path)
-                .map_err(|e| format!("读取本地文件失败 {local_path}: {e}"))?;
-            let total = local_data.len() as u64;
+        let sftp = open_sftp(&holder.handle).await?;
+        // CREATE|WRITE|TRUNCATE + 0o644，与原 ssh2 实现一致
+        let mut file = sftp
+            .open_with_flags_and_attributes(
+                remote_path,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE,
+                russh_sftp::protocol::FileAttributes {
+                    permissions: Some(0o644),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| format!("打开远程文件失败 {remote_path}: {e}"))?;
 
-            // 分块写入（64KB / 块），每块后回调进度
-            const CHUNK: usize = 64 * 1024;
-            let mut sent: u64 = 0;
-            for chunk in local_data.chunks(CHUNK) {
-                file.write_all(chunk)
-                    .map_err(|e| format!("写入远程文件失败: {e}"))?;
-                sent += chunk.len() as u64;
-                if let Some(ref cb) = progress {
-                    cb(sent, total);
-                }
+        // 分块写入（64KB / 块），每块后回调进度
+        const CHUNK: usize = 64 * 1024;
+        let mut sent: u64 = 0;
+        for chunk in local_data.chunks(CHUNK) {
+            file.write_all(chunk)
+                .await
+                .map_err(|e| format!("写入远程文件失败: {e}"))?;
+            sent += chunk.len() as u64;
+            if let Some(ref cb) = progress {
+                cb(sent, total);
             }
-            file.flush().map_err(|e| format!("刷新远程文件失败: {e}"))?;
-            *holder.last_used.lock().unwrap() = Instant::now();
-            Ok::<(), String>(())
-        })
-        .await
-        .map_err(|e| format!("SFTP 上传任务异常: {e}"))?
+        }
+        file.flush()
+            .await
+            .map_err(|e| format!("刷新远程文件失败: {e}"))?;
+        file.shutdown()
+            .await
+            .map_err(|e| format!("关闭远程文件失败: {e}"))?;
+        *holder.last_used.lock().unwrap() = Instant::now();
+        Ok(())
     }
 
     /// 通过 SFTP 下载远程文件到本地
     ///
-    /// 同步阻塞执行（内部 `spawn_blocking`），通过 `progress` 回调上报已接收字节数与总字节数
+    /// 异步执行，通过 `progress` 回调上报已接收字节数与总字节数
     /// （总字节数取 SFTP metadata，获取失败为 0）。
     pub async fn download_file(
         &self,
@@ -309,200 +309,278 @@ impl SshConnectionPool {
                 .await;
         }
         let holder = self.get_or_connect(server_id).await?;
-        let remote_path = remote_path.to_string();
-        let local_path = local_path.to_string();
-        tokio::task::spawn_blocking(move || {
-            let session = holder.session.lock().unwrap();
-            let sftp = session
-                .sftp()
-                .map_err(|e| format!("创建 SFTP 通道失败: {e}"))?;
-            let mut remote = sftp
-                .open(std::path::Path::new(&remote_path))
-                .map_err(|e| format!("打开远程文件失败 {remote_path}: {e}"))?;
-            let total = remote
-                .stat()
-                .ok()
-                .and_then(|m| m.size)
-                .unwrap_or(0);
+        let sftp = open_sftp(&holder.handle).await?;
+        let mut remote = sftp
+            .open(remote_path)
+            .await
+            .map_err(|e| format!("打开远程文件失败 {remote_path}: {e}"))?;
+        let total = remote
+            .metadata()
+            .await
+            .ok()
+            .and_then(|m| m.size)
+            .unwrap_or(0);
 
-            let mut local = std::fs::File::create(&local_path)
-                .map_err(|e| format!("创建本地文件失败 {local_path}: {e}"))?;
+        let mut local = tokio::fs::File::create(local_path)
+            .await
+            .map_err(|e| format!("创建本地文件失败 {local_path}: {e}"))?;
 
-            // 分块读取（64KB / 块），每块后回调进度
-            const CHUNK: usize = 64 * 1024;
-            let mut received: u64 = 0;
-            loop {
-                let mut buf = [0u8; CHUNK];
-                let n = remote
-                    .read(&mut buf)
-                    .map_err(|e| format!("读取远程文件失败: {e}"))?;
-                if n == 0 {
-                    break;
-                }
-                local
-                    .write_all(&buf[..n])
-                    .map_err(|e| format!("写入本地文件失败 {local_path}: {e}"))?;
-                received += n as u64;
-                if let Some(ref cb) = progress {
-                    cb(received, total);
-                }
+        // 分块读取（64KB / 块），每块后回调进度
+        const CHUNK: usize = 64 * 1024;
+        let mut received: u64 = 0;
+        loop {
+            let mut buf = vec![0u8; CHUNK];
+            let n = remote
+                .read(&mut buf)
+                .await
+                .map_err(|e| format!("读取远程文件失败: {e}"))?;
+            if n == 0 {
+                break;
             }
-            local.flush().map_err(|e| format!("刷新本地文件失败: {e}"))?;
-            *holder.last_used.lock().unwrap() = Instant::now();
-            Ok::<(), String>(())
-        })
-        .await
-        .map_err(|e| format!("SFTP 下载任务异常: {e}"))?
+            local
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| format!("写入本地文件失败 {local_path}: {e}"))?;
+            received += n as u64;
+            if let Some(ref cb) = progress {
+                cb(received, total);
+            }
+        }
+        local
+            .flush()
+            .await
+            .map_err(|e| format!("刷新本地文件失败: {e}"))?;
+        *holder.last_used.lock().unwrap() = Instant::now();
+        Ok(())
     }
 
     /// 断开全部连接（SSH 会话与插件 Channel/Token 一并清空）
     #[allow(dead_code)]
     pub async fn disconnect_all(&self) {
-        let mut sessions = self.sessions.lock().await;
-        sessions.clear();
-        drop(sessions);
+        let holders: Vec<Arc<SshSessionHolder>> = {
+            let mut sessions = self.sessions.lock().await;
+            sessions.drain().map(|(_, h)| h).collect()
+        };
+        for holder in holders {
+            let _ = holder
+                .handle
+                .disconnect(russh::Disconnect::ByApplication, "", "English")
+                .await;
+        }
         self.plugin_pool.disconnect_all().await;
     }
 }
 
+/// 在已建立的连接上打开 SFTP 子系统通道
+async fn open_sftp(
+    handle: &russh::client::Handle<SshHostKeyHandler>,
+) -> Result<SftpSession, String> {
+    let channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("打开 SSH 通道失败: {e}"))?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .map_err(|e| format!("请求 SFTP 子系统失败: {e}"))?;
+    SftpSession::new(channel.into_stream())
+        .await
+        .map_err(|e| format!("创建 SFTP 通道失败: {e}"))
+}
+
 /// 校验/记录 SSH 主机密钥（TOFU：首次连接自动记录，变更则拒绝）
+///
+/// 在 russh 的 `check_server_key` 回调中调用：匹配放行；未记录则写入
+/// known_hosts（OpenSSH 格式）后放行；不一致返回 Err（连接失败）。
 fn verify_host_key(
-    session: &Session,
+    server_key: &russh::keys::PublicKey,
     host: &str,
     port: u16,
-    known_hosts_path: &std::path::Path,
+    known_hosts_path: &Path,
 ) -> Result<(), String> {
-    let mut known_hosts = session
-        .known_hosts()
-        .map_err(|e| format!("无法创建 known_hosts: {e}"))?;
-
     if let Some(parent) = known_hosts_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if known_hosts_path.exists() {
-        known_hosts
-            .read_file(known_hosts_path, KnownHostFileKind::OpenSSH)
-            .map_err(|e| format!("读取 known_hosts 失败: {e}"))?;
-    }
 
-    let (key, key_type) = session
-        .host_key()
-        .ok_or_else(|| "服务器未返回主机密钥".to_string())?;
-
-    match known_hosts.check_port(host, port, key) {
-        CheckResult::Match => Ok(()),
-        CheckResult::NotFound => {
+    use russh::keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path};
+    match check_known_hosts_path(host, port, server_key, known_hosts_path) {
+        Ok(true) => Ok(()),
+        Ok(false) => {
             tracing::info!(host, port, "首次连接 SSH 服务器，记录主机密钥");
-            known_hosts
-                .add(host, key, "", key_type.into())
-                .map_err(|e| format!("记录主机密钥失败: {e}"))?;
-            known_hosts
-                .write_file(known_hosts_path, KnownHostFileKind::OpenSSH)
-                .map_err(|e| format!("写入 known_hosts 失败: {e}"))?;
-            Ok(())
+            learn_known_hosts_path(host, port, server_key, known_hosts_path)
+                .map_err(|e| format!("记录主机密钥失败: {e}"))
         }
-        CheckResult::Mismatch => Err(format!(
+        Err(russh::keys::Error::KeyChanged { .. }) => Err(format!(
             "{}:{} 主机密钥与 known_hosts 中记录不一致，可能存在中间人攻击",
             host, port
         )),
-        CheckResult::Failure => Err("主机密钥校验内部失败".to_string()),
+        Err(e) => Err(format!("主机密钥校验内部失败: {e}")),
     }
 }
 
-/// 建立 SSH 会话（阻塞，须在 spawn_blocking 中调用）
-fn establish_session(
+/// 实现 russh 客户端 Handler：在握手回调中做 TOFU 主机密钥校验
+struct SshHostKeyHandler {
+    host: String,
+    port: u16,
+    known_hosts_path: PathBuf,
+}
+
+/// Handler 错误类型：中文错误文案 + russh 内部错误（`From<russh::Error>` 约束所需）
+#[derive(Debug)]
+enum SshHandlerError {
+    /// 携带面向用户的中文文案（如主机密钥校验失败）
+    Message(String),
+    /// russh 内部错误（握手/协议层）
+    Russh(russh::Error),
+}
+
+impl From<russh::Error> for SshHandlerError {
+    fn from(e: russh::Error) -> Self {
+        SshHandlerError::Russh(e)
+    }
+}
+
+impl From<SshHandlerError> for String {
+    fn from(e: SshHandlerError) -> Self {
+        match e {
+            SshHandlerError::Message(msg) => msg,
+            SshHandlerError::Russh(e) => e.to_string(),
+        }
+    }
+}
+
+/// 将 russh 连接错误转为面向用户的文案
+///
+/// TCP 层错误（连接拒绝/超时等 IO 错误）报「TCP 连接失败」，
+/// 其余（握手、协议、主机密钥）报「SSH 连接失败」。
+fn map_connect_error(addr: &str, e: russh::Error) -> String {
+    match e {
+        russh::Error::IO(io) => format!("TCP 连接失败 {addr}: {io}"),
+        e => format!("SSH 连接失败 {addr}: {e}"),
+    }
+}
+
+impl russh::client::Handler for SshHostKeyHandler {
+    type Error = SshHandlerError;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let key = server_public_key.public_key();
+        verify_host_key(&key, &self.host, self.port, &self.known_hosts_path)
+            .map_err(SshHandlerError::Message)?;
+        Ok(true)
+    }
+}
+
+/// 建立 SSH 连接并完成认证（异步）
+async fn establish_session(
     po: &OpsServerPo,
     credential: &str,
-    known_hosts_path: &std::path::Path,
-) -> Result<Session, String> {
+    known_hosts_path: &Path,
+) -> Result<russh::client::Handle<SshHostKeyHandler>, String> {
     let port = po.port as u16;
     let addr = format!("{}:{}", po.host, port);
-    let socket_addr = addr
-        .to_socket_addrs()
-        .map_err(|e| format!("地址解析失败 {addr}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("地址解析失败 {addr}"))?;
-    let tcp = TcpStream::connect_timeout(&socket_addr, CONNECT_TIMEOUT)
-        .map_err(|e| format!("TCP 连接失败 {addr}: {e}"))?;
+    let config = Arc::new(russh::client::Config {
+        inactivity_timeout: Some(IDLE_TIMEOUT),
+        ..Default::default()
+    });
+    let handler = SshHostKeyHandler {
+        host: po.host.clone(),
+        port,
+        known_hosts_path: known_hosts_path.to_path_buf(),
+    };
 
-    let mut session = Session::new().map_err(|e| format!("SSH 会话创建失败: {e}"))?;
-    session.set_tcp_stream(tcp);
-    session.handshake().map_err(|e| format!("SSH 握手失败: {e}"))?;
-
-    verify_host_key(&session, &po.host, port, known_hosts_path)
-        .map_err(|e| format!("主机密钥校验失败: {e}"))?;
+    // russh 的 connect 不带超时参数，用 tokio::time::timeout 包裹（含 TCP 连接 + 握手 + 主机密钥校验）
+    let mut handle =
+        tokio::time::timeout(CONNECT_TIMEOUT, russh::client::connect(config, addr.as_str(), handler))
+            .await
+            .map_err(|_| format!("TCP 连接失败 {addr}: 连接超时"))?
+            .map_err(|e| match e {
+                SshHandlerError::Message(msg) => msg,
+                SshHandlerError::Russh(re) => map_connect_error(&addr, re),
+            })?;
 
     match po.auth_type.as_str() {
-        "password" => session
-            .userauth_password(&po.username, credential)
-            .map_err(|e| format!("SSH 密码认证失败: {e}"))?,
+        "password" => {
+            let auth = handle
+                .authenticate_password(&po.username, credential)
+                .await
+                .map_err(|e| format!("SSH 密码认证失败: {e}"))?;
+            if !auth.success() {
+                return Err("SSH 认证失败".to_string());
+            }
+        }
         "private_key" | "privateKey" => {
-            // userauth_pubkey_memory 不可用，写临时文件后走 file API，用完即删
-            let key_path = std::env::temp_dir().join(format!("ops-ssh-key-{}", uuid::Uuid::new_v4()));
-            std::fs::write(&key_path, credential)
-                .map_err(|e| format!("私钥临时文件写入失败: {e}"))?;
-            let auth_result = session.userauth_pubkey_file(&po.username, None, &key_path, None);
-            let _ = std::fs::remove_file(&key_path);
-            auth_result.map_err(|e| format!("SSH 私钥认证失败: {e}"))?;
+            // russh 支持从内存直接解析私钥（OpenSSH/PEM 格式），无需写临时文件
+            let key: SshPrivateKey = russh::keys::decode_secret_key(credential, None)
+                .map_err(|e| format!("SSH 私钥解析失败: {e}"))?;
+            let hash_alg = handle
+                .best_supported_rsa_hash()
+                .await
+                .map_err(|e| format!("SSH 私钥认证失败: {e}"))?
+                .flatten();
+            let auth = handle
+                .authenticate_publickey(&po.username, PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg))
+                .await
+                .map_err(|e| format!("SSH 私钥认证失败: {e}"))?;
+            if !auth.success() {
+                return Err("SSH 认证失败".to_string());
+            }
         }
         other => return Err(format!("不支持的认证方式: {other}")),
     }
-    if !session.authenticated() {
-        return Err("SSH 认证失败".to_string());
-    }
-    Ok(session)
+    Ok(handle)
 }
 
-/// 在已建立的会话上执行命令（阻塞，须在 spawn_blocking 中调用）
+/// 在已建立的连接上执行命令（异步）
 ///
 /// stdout/stderr 逐块读取并实时回调增量（`on_output` 为 None 时静默），
 /// 返回完整输出与退出码。
-fn exec_on_session(
-    session: &Session,
+async fn exec_on_session(
+    handle: &russh::client::Handle<SshHostKeyHandler>,
     command: &str,
     on_output: Option<ToolOutputEmitter>,
 ) -> Result<(String, String, i32), String> {
-    let mut channel = session
-        .channel_session()
+    let mut channel = handle
+        .channel_open_session()
+        .await
         .map_err(|e| format!("打开 SSH 通道失败: {e}"))?;
-    channel.exec(command).map_err(|e| format!("命令下发失败: {e}"))?;
+    channel
+        .exec(true, command)
+        .await
+        .map_err(|e| format!("命令下发失败: {e}"))?;
 
     let mut stdout = String::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = channel
-            .read(&mut buf)
-            .map_err(|e| format!("读取 stdout 失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        let text = String::from_utf8_lossy(&buf[..n]).to_string();
-        stdout.push_str(&text);
-        if let Some(cb) = &on_output {
-            cb(&text, "stdout");
-        }
-    }
-
     let mut stderr = String::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = channel
-            .stderr()
-            .read(&mut buf)
-            .map_err(|e| format!("读取 stderr 失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        let text = String::from_utf8_lossy(&buf[..n]).to_string();
-        stderr.push_str(&text);
-        if let Some(cb) = &on_output {
-            cb(&text, "stderr");
+    let mut exit_code: Option<u32> = None;
+    // wait() 返回 None 表示通道已关闭（对端 EOF + Close 后自然退出循环）
+    while let Some(msg) = channel.wait().await {
+        match msg {
+            russh::ChannelMsg::Data { ref data } => {
+                let text = String::from_utf8_lossy(data).to_string();
+                stdout.push_str(&text);
+                if let Some(cb) = &on_output {
+                    cb(&text, "stdout");
+                }
+            }
+            russh::ChannelMsg::ExtendedData { ref data, .. } => {
+                let text = String::from_utf8_lossy(data).to_string();
+                stderr.push_str(&text);
+                if let Some(cb) = &on_output {
+                    cb(&text, "stderr");
+                }
+            }
+            russh::ChannelMsg::ExitStatus { exit_status } => {
+                exit_code = Some(exit_status);
+                // 不能立即退出：之后可能还有缓冲的输出数据
+            }
+            russh::ChannelMsg::Eof | russh::ChannelMsg::Close => {}
+            _ => {}
         }
     }
-
-    channel.wait_close().map_err(|e| format!("通道关闭失败: {e}"))?;
-    let exit_code = channel.exit_status().unwrap_or(-1);
-    Ok((stdout, stderr, exit_code))
+    Ok((stdout, stderr, exit_code.map(|c| c as i32).unwrap_or(-1)))
 }
 
 /// 从 `uname -sm; cat /etc/os-release` 输出解析「发行版 + 架构」

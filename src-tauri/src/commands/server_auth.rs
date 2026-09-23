@@ -51,7 +51,8 @@ pub struct ServerAuthSessionVo {
 pub struct ServerAuthAccountInfoVo {
     pub username: String,
     pub vip_level: i32,
-    pub remaining_tokens: i64,
+    /// 剩余积分：SDK 为 f64 以兼容服务端小数余额，不取整
+    pub remaining_tokens: f64,
     pub avatar_url: Option<String>,
 }
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -252,10 +253,14 @@ pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAu
         .ok_or_else(|| AppError::Business("客户端授权token不存在".into()))?;
     let client_id = state.get_config_value("serverAuthClientId").await
         .ok_or_else(|| AppError::Business("客户端授权client_id不存在".into()))?;
+    // 网关请求构建会校验 publicKey 非空；/account/info 实际只依赖 token + X-Client-Id，
+    // 历史配置缺失时传空串即可，不再阻断账户信息查询
+    let public_key = state.get_config_value("serverAuthPublicKey").await.unwrap_or_default();
 
     let context = AuthorizedClientContext::new()
         .with_token(token)
         .with_client_id(client_id)
+        .with_public_key(public_key)
         .with_product_code(crate::updater::PRODUCT_CODE);
     let info = AccountClient::new(&base_url)
         .map_err(|e| AppError::Business(format!("创建账户客户端失败: {e}")))?
@@ -265,7 +270,7 @@ pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAu
     Ok(Res::ok(ServerAuthAccountInfoVo {
         username: info.username.unwrap_or_default(),
         vip_level: info.vip_level.unwrap_or_default(),
-        remaining_tokens: info.remaining_tokens.unwrap_or_default() as i64,
+        remaining_tokens: info.remaining_tokens.unwrap_or_default(),
         avatar_url: info.avatar_url,
     }))
 }

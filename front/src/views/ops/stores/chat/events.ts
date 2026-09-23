@@ -3,7 +3,7 @@ import type { ChatMessage, ChatSession, ExecStatus, RiskLevel, ToolCallInfo } fr
 import type { OpsChatSession } from '@/api/moudels/ops'
 import type { OpsDbCommandPendingPayload, OpsDbCommandResolvedPayload, OpsDbCommandFinishedPayload } from '@/api/moudels/datasource'
 import type { OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
-import { mapExecStatus, formatToolArgs, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, detectDetachedRunning, parseSessionTime, uid } from './types'
+import { mapExecStatus, formatToolArgs, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, parseExecVoStatus, detectDetachedRunning, parseSessionTime, uid } from './types'
 import type { SubAgentDeps } from './sub_agent'
 import { handleSubAgentEvent } from './sub_agent'
 
@@ -705,6 +705,11 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                         messageId: msg!.id,
                         toolCallId,
                     })
+                    // 受理即回执（background=true 或前台超时转后台）：标记后台运行，
+                    // 卡片轮询 getExecOutput 展示实时输出，终态由 ops_command_finished 覆盖
+                    if (tool.status !== 'failed' && parseExecVoStatus(tool.result) === 'running') {
+                        tool.status = 'detached_running'
+                    }
                 }
             }
         }
