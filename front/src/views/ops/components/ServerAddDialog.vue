@@ -96,7 +96,7 @@ const pluginInfo = ref<PluginClientInfo | null>(null)
 const downloadingOs = ref<number | null>(null)
 
 /**
- * 查询插件客户端版本文件：有版本 + 有 Linux 包才展示下载区；
+ * 查询插件客户端版本文件：有版本 + 有安装包（Linux/Windows）才展示下载区；
  * 未登录 / 404 / 网络异常等一律视为不可下载，且不弹错误
  */
 async function refreshPluginClient() {
@@ -107,7 +107,7 @@ async function refreshPluginClient() {
     }
 }
 
-/** 仅当「服务端可查到版本且存在 Linux 安装包」才渲染下载区（有版本文件可查 + 有包的最简语义） */
+/** 仅当「服务端可查到版本且存在安装包」才渲染下载区（有版本文件可查 + 有包的最简语义） */
 const pluginDownloadVisible = computed(
     () =>
         isPlugin.value &&
@@ -115,6 +115,18 @@ const pluginDownloadVisible = computed(
         pluginInfo.value.available &&
         pluginInfo.value.packages.length > 0,
 )
+
+/** 按 Linux / Windows 平台族分组展示（族内保持服务端返回顺序；无包的族不渲染） */
+const pluginPackageGroups = computed(() => {
+    const groups: { family: string; packages: PluginClientPackage[] }[] = []
+    for (const family of ['Linux', 'Windows'] as const) {
+        const packages = (pluginInfo.value?.packages ?? []).filter((p) =>
+            p.osName.toLowerCase().startsWith(family.toLowerCase()),
+        )
+        if (packages.length > 0) groups.push({ family, packages })
+    }
+    return groups
+})
 
 /** 点击下载：实时获取签名地址（临时地址不缓存）后交给系统浏览器打开 */
 async function downloadPackage(p: PluginClientPackage) {
@@ -265,19 +277,22 @@ function onSubmit() {
           placeholder="在堡垒机客户端执行 axiom-agent-plugin reset-auth 获取"
         />
       </div>
-      <!-- 插件模式：Linux 客户端下载（仅有版本文件可查且存在 Linux 安装包时才显示；异常/版本缺失一律隐藏） -->
+      <!-- 插件模式：客户端安装包下载（仅有版本文件可查且存在安装包时才显示；异常/版本缺失一律隐藏） -->
       <div v-if="pluginDownloadVisible" class="plugin-download">
-        <span class="ops-mono-tag">Linux 客户端 v{{ pluginInfo?.version }} 可下载</span>
-        <div class="plugin-download-actions">
-          <button
-            v-for="p in pluginInfo?.packages ?? []"
-            :key="p.osType"
-            class="ops-btn-ghost download-btn"
-            :disabled="downloadingOs !== null"
-            @click="downloadPackage(p)"
-          >
-            {{ downloadingOs === p.osType ? '下载中…' : `下载 ${p.osName.replace(/^Linux\s*/i, '')}` }}
-          </button>
+        <span class="ops-mono-tag">插件客户端 v{{ pluginInfo?.version }} 可下载</span>
+        <div v-for="g in pluginPackageGroups" :key="g.family" class="plugin-download-group">
+          <span class="plugin-download-family">{{ g.family }} 客户端</span>
+          <div class="plugin-download-actions">
+            <button
+              v-for="p in g.packages"
+              :key="p.osType"
+              class="ops-btn-ghost download-btn"
+              :disabled="downloadingOs !== null"
+              @click="downloadPackage(p)"
+            >
+              {{ downloadingOs === p.osType ? '下载中…' : `下载 ${p.osName.replace(/^(Linux|Windows)\s*/i, '')}` }}
+            </button>
+          </div>
         </div>
       </div>
       <div>
@@ -306,14 +321,25 @@ function onSubmit() {
 
 .plugin-download {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
   border-radius: var(--app-radius-xs);
   border: 1px solid rgba(var(--app-accent-rgb), 0.3);
   background: rgba(var(--app-accent-rgb), 0.06);
   padding: 10px 12px;
+}
+
+.plugin-download-group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.plugin-download-family {
+  font-size: 12px;
+  color: var(--app-text-secondary);
 }
 
 .plugin-download-actions {

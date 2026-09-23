@@ -1,7 +1,7 @@
-//! 插件客户端（堡垒机 Linux 客户端）版本检查与下载 Tauri 命令
+//! 插件客户端（堡垒机 Linux / Windows 客户端）版本检查与下载 Tauri 命令
 //!
 //! 复用 crab-serverapi `version` 模块的版本文件接口：
-//! `GET /api/v1/versions/latest?product_code=axiom-agent-client` 查最新版本及 Linux 安装包，
+//! `GET /api/v1/versions/latest?product_code=axiom-agent-client` 查最新版本及 Linux/Windows 安装包，
 //! `GET /api/v1/versions/{versionId}/download?os_type=...` 按平台实时获取签名下载地址。
 //! 签名下载地址为临时地址，点击时实时获取，不缓存带出。
 
@@ -16,13 +16,14 @@ use crate::error::{AppError, Res};
 /// 插件客户端产品编码（版本查询按产品隔离）
 pub const PLUGIN_CLIENT_PRODUCT_CODE: &str = "axiom-agent-client";
 
-/// 可下载的 Linux 安装包（osName 展示名 + 原始文件名；下载地址点击时实时获取）
+/// 可下载的 Linux/Windows 安装包（osName 展示名 + 原始文件名；下载地址点击时实时获取）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginClientPackage {
-    /// 平台编码（310: Linux x86 / 320: Linux x86_64 / 330: Linux arm64）
+    /// 平台编码（110: Windows x86 / 120: Windows x86_64 / 130: Windows arm64 /
+    /// 310: Linux x86 / 320: Linux x86_64 / 330: Linux arm64）
     pub os_type: i32,
-    /// 平台展示名：Linux x86 / Linux x86_64 / Linux ARM64
+    /// 平台展示名：Windows x86 / Windows x86_64 / Windows ARM64 / Linux x86 / Linux x86_64 / Linux ARM64
     pub os_name: String,
     /// 安装包原始文件名（可为空）
     pub file_name: String,
@@ -38,7 +39,7 @@ pub struct PluginClientInfo {
     pub version: String,
     /// 版本 ID（下载时按此实时查询签名地址）
     pub version_id: String,
-    /// 可下载的 Linux 安装包列表（仅 os_type ∈ {310, 320, 330}）
+    /// 可下载的 Linux/Windows 安装包列表（仅 os_type ∈ {110, 120, 130, 310, 320, 330}）
     pub packages: Vec<PluginClientPackage>,
 }
 
@@ -53,11 +54,14 @@ impl PluginClientInfo {
     }
 }
 
-/// 服务端安装包 → 前端可展示的 Linux 包（仅保留 310/320/330）。
+/// 服务端安装包 → 前端可展示的 Linux/Windows 包（仅保留 110/120/130/310/320/330）。
 /// download_url 为临时签名地址，点击下载时实时获取，不在此带出
-fn of_linux_package(p: VersionPackage) -> Option<PluginClientPackage> {
+fn of_package(p: VersionPackage) -> Option<PluginClientPackage> {
     let os_type = p.os_type?;
     let os_name = match os_type {
+        os_type::WINDOWS_X86 => "Windows x86",
+        os_type::WINDOWS_X64 => "Windows x86_64",
+        os_type::WINDOWS_ARM64 => "Windows ARM64",
         os_type::LINUX_X86 => "Linux x86",
         os_type::LINUX_X64 => "Linux x86_64",
         os_type::LINUX_ARM64 => "Linux ARM64",
@@ -134,12 +138,12 @@ pub async fn plugin_client_check(
         .id
         .ok_or_else(|| AppError::Business("服务端版本信息缺少版本ID".into()))?;
 
-    // 仅保留 Linux 包（310/320/330）；是否可下载由前端按「有版本 + 有包」判断
+    // 仅保留 Linux/Windows 包（110/120/130/310/320/330）；是否可下载由前端按「有版本 + 有包」判断
     let packages = latest
         .packages
         .unwrap_or_default()
         .into_iter()
-        .filter_map(of_linux_package)
+        .filter_map(of_package)
         .collect::<Vec<_>>();
 
     Ok(Res::ok(PluginClientInfo {

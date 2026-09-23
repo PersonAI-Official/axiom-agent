@@ -1,10 +1,11 @@
 import { invokeCommand } from '@/utils/invoke'
 
-/** 插件客户端 Linux 安装包（与后端 PluginClientPackage serde camelCase 一致） */
+/** 插件客户端 Linux/Windows 安装包（与后端 PluginClientPackage serde camelCase 一致） */
 export interface PluginClientPackage {
-    /** 平台编码（310: Linux x86 / 320: Linux x86_64 / 330: Linux arm64） */
+    /** 平台编码（110: Windows x86 / 120: Windows x86_64 / 130: Windows arm64 /
+     *  310: Linux x86 / 320: Linux x86_64 / 330: Linux arm64） */
     osType: number
-    /** 平台展示名：Linux x86 / Linux x86_64 / Linux ARM64 */
+    /** 平台展示名：Windows x86 / Windows x86_64 / Windows ARM64 / Linux x86 / Linux x86_64 / Linux ARM64 */
     osName: string
     /** 安装包原始文件名（可为空） */
     fileName: string

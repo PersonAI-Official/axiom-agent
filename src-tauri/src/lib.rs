@@ -1713,7 +1713,7 @@ pub fn run() {
             commands::updater::start_download_update,
             commands::updater::apply_update,
             commands::updater::get_update_status,
-            // 插件客户端（堡垒机 Linux 客户端）版本检查与下载
+            // 插件客户端（堡垒机 Linux / Windows 客户端）版本检查与下载
             commands::plugin_client::plugin_client_check,
             commands::plugin_client::plugin_client_download_url,
             // 反馈会话（crab-serverapi FeedbackClient：聊天式反馈）
