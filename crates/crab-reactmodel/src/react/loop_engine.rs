@@ -8,6 +8,8 @@ use crate::entity::{AiResultFunctionCall, QuestionStartExecutionRequest};
 use crate::protocol::InternalEvent;
 use crate::tools::ToolPermissionType;
 
+use serde_json::Value;
+
 use super::{
     ASK_USER_TOOL_NAME, ReactFunctionCallText, ReactResult, ToolCallAction,
 };
@@ -137,6 +139,12 @@ impl ReactFunctionCallText {
                 AiAnswer::Tools(tools_answer) => {
                     match self.parse_tool_calls(&tools_answer.tool_calls).await {
                         Ok(tool_call_actions) => {
+                            // 死循环检测：连续相同工具 + 相同参数 + 相邻间隔小于阈值，
+                            // 判定 LLM 陷入死循环，主动停止并报错
+                            if let Err(e) = self.check_loop_detection(&tool_call_actions).await {
+                                return Err(e);
+                            }
+
                             // 添加助手工具调用消息到上下文
                             let cm = self.ai_model.context_manager().await;
                             cm.write().await.add_assistant_tool_call_message(
@@ -413,6 +421,25 @@ impl ReactFunctionCallText {
         ai_result.input_token = ai_answer.input_token;
         ai_result.output_token = ai_answer.output_token;
         ai_result.cached_input_token = ai_answer.cached_input_token;
+    }
+
+    /// 死循环检测：连续相同工具 + 相同参数的重复调用
+    ///
+    /// 每轮迭代按批检查：本批调用签名（工具名 + 参数序列）与上一批完全相同
+    /// 且相邻间隔小于阈值时累加连续计数，达到阈值判定 LLM 陷入死循环，
+    /// 返回 `LoopDetected` 错误主动停止循环（由统一错误路径派发 run_error）；
+    /// 签名变化或相邻间隔超过阈值时重新计数。
+    async fn check_loop_detection(&self, actions: &[ToolCallAction]) -> ReactResult<()> {
+        let signature: Vec<(String, Value)> = actions
+            .iter()
+            .map(|a| (a.tool_name.clone(), a.tool_params.clone()))
+            .collect();
+        let now = std::time::Instant::now();
+        self.loop_detector
+            .lock()
+            .await
+            .record(signature, now)
+            .map_err(super::ReactModelError::LoopDetected)
     }
 
     /// 处理工具调用响应
@@ -1830,6 +1857,169 @@ mod tests {
             .iter()
             .any(|e| matches!(e, InternalEvent::ToolCompleted { success: false, .. }));
         assert!(completed, "panic 路径应照常派发 ToolCompleted(success=false)");
+    }
+
+    // ─── 死循环检测 ──────────────────────────────────────────
+
+    #[test]
+    fn loop_detector_triggers_after_five_identical_fast_calls() {
+        let mut detector = super::super::LoopDetector::default();
+        let signature = vec![("normalTool".to_string(), json!({"q": "x"}))];
+        let start = std::time::Instant::now();
+
+        // 前 4 次相同快速调用不触发，第 5 次触发
+        for i in 0..4 {
+            assert!(
+                detector.record(signature.clone(), start + std::time::Duration::from_secs(i)).is_ok(),
+                "第 {} 次相同快速调用不应触发",
+                i + 1
+            );
+        }
+        let err = detector
+            .record(signature, start + std::time::Duration::from_secs(4))
+            .expect_err("第 5 次相同快速调用应判定死循环");
+        assert!(err.contains("normalTool"), "错误信息应包含工具名: {}", err);
+    }
+
+    #[test]
+    fn loop_detector_resets_on_param_change() {
+        let mut detector = super::super::LoopDetector::default();
+        let start = std::time::Instant::now();
+
+        // 每种签名最多连续 4 次（阈值 5）：未达阈值不触发，验证签名变化后计数重置
+        for i in 0..4 {
+            assert!(detector.record(vec![("t".to_string(), json!({"q": "a"}))], start + std::time::Duration::from_secs(i)).is_ok());
+        }
+        // 参数变化：重新计数
+        for i in 0..4 {
+            assert!(detector.record(vec![("t".to_string(), json!({"q": "b"}))], start + std::time::Duration::from_secs(4 + i)).is_ok());
+        }
+        // 工具名变化：重新计数
+        for i in 0..4 {
+            assert!(detector.record(vec![("u".to_string(), json!({"q": "b"}))], start + std::time::Duration::from_secs(8 + i)).is_ok());
+        }
+    }
+
+    #[test]
+    fn loop_detector_allows_slow_repeats() {
+        let mut detector = super::super::LoopDetector::default();
+        let signature = vec![("normalTool".to_string(), json!({}))];
+        let start = std::time::Instant::now();
+
+        // 相邻间隔 >= 5s：即使连续 6 次也不判定死循环，计数保持重置语义
+        for i in 0..6 {
+            assert!(
+                detector.record(signature.clone(), start + std::time::Duration::from_secs(i * 6)).is_ok(),
+                "间隔超过阈值的第 {} 次调用不应触发",
+                i + 1
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn identical_tool_loop_stops_with_loop_detected_error() {
+        let model = MockReactModel::with_script(vec![
+            Ok(tools_answer("normalTool", "call-1")),
+            Ok(tools_answer("normalTool", "call-2")),
+            Ok(tools_answer("normalTool", "call-3")),
+            Ok(tools_answer("normalTool", "call-4")),
+            Ok(tools_answer("normalTool", "call-5")),
+        ]);
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(10)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(&["normalTool"], executed.clone())])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .event_dispatcher(recording_dispatcher(events.clone()))
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let result = engine.run_react("测试问题", Vec::new()).await;
+        assert!(
+            matches!(result, Err(super::super::ReactModelError::LoopDetected(_))),
+            "连续相同调用应返回 LoopDetected 错误, got: {:?}",
+            result
+        );
+
+        let types = event_types(&events);
+        assert_eq!(
+            types.iter().filter(|t| *t == "RUN_ERROR").count(),
+            1,
+            "死循环停止应恰好派发一次 run_error, events={:?}",
+            types
+        );
+        assert!(
+            !types.contains(&"RUN_FINISHED".to_string()),
+            "死循环停止不应派发 run_finished, events={:?}",
+            types
+        );
+        // 第 5 次调用在执行前被拦截
+        assert_eq!(
+            executed.lock().unwrap().len(),
+            4,
+            "第 5 次相同调用不应再执行"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn varying_tool_params_do_not_trigger_loop_detection() {
+        use crab_chatmodel::entity::ToolCallFunction;
+
+        let make_answer = |call_id: &str, q: &str| {
+            AiAnswer::Tools(crab_chatmodel::AiToolsAnswer {
+                content: String::new(),
+                reasoning_content: None,
+                tool_calls: vec![crab_chatmodel::ToolCall {
+                    id: call_id.to_string(),
+                    r#type: "function".to_string(),
+                    function: ToolCallFunction {
+                        name: "normalTool".to_string(),
+                        arguments: format!("{{\"q\":\"{}\"}}", q),
+                    },
+                }],
+                input_token: None,
+                output_token: None,
+                cached_input_token: None,
+                finish_reason: None,
+                model: None,
+            })
+        };
+
+        let model = MockReactModel::with_script(vec![
+            Ok(make_answer("call-1", "a")),
+            Ok(make_answer("call-2", "b")),
+            Ok(make_answer("call-3", "a")),
+            Ok(make_answer("call-4", "b")),
+            Ok(AiAnswer::Text(crab_chatmodel::AiTextAnswer {
+                content: "完成".to_string(),
+                reasoning_content: None,
+                input_token: None,
+                output_token: None,
+                cached_input_token: None,
+                finish_reason: None,
+                model: None,
+            })),
+        ]);
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(10)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(&["normalTool"], executed.clone())])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let result = engine.run_react("测试问题", Vec::new()).await;
+        assert!(result.is_ok(), "参数变化不应触发死循环检测: {:?}", result);
+        assert_eq!(executed.lock().unwrap().len(), 4, "全部 4 次调用都应执行");
     }
 
     #[tokio::test(flavor = "multi_thread")]
