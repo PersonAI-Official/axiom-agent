@@ -819,6 +819,9 @@ mod migration_tests {
 pub fn run() {
     init_app_log();
     init_tracing();
+    // crab-serverapi 及 MCP 使用 rustls 的 no-provider 变体，应用工作区统一选择 ring。
+    // 必须在任何 reqwest Client 创建前安装，否则 SDK 0.2 启动后台 HTTP 客户端会 panic。
+    let _ = rustls::crypto::ring::default_provider().install_default();
     // 主线程 panic（如 wry/RefCell 冲突）默认只打到 stderr，这里落盘便于排查界面卡死
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
@@ -1319,6 +1322,7 @@ pub fn run() {
 
             app.manage(app_state);
             app_log("AppState 初始化完成");
+            commands::server_auth::start_heartbeat(app.handle().clone());
 
             // 3.1.6 运维模式（4b2）：注入 AGUI 事件 sink（app.emit，事件名为 ops_command_* 常量），
             // 并按 §9.5 重启一致性原则清空可能残留的待确认命令

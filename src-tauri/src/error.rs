@@ -12,6 +12,8 @@ use std::fmt;
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum AppError {
+    /// 保留上游 HTTP 语义的错误（例如网关 403/404/429/502）
+    Status { code: i32, message: String },
     /// 业务异常 (500)
     Business(String),
     /// 参数校验失败 (400)
@@ -33,6 +35,7 @@ pub enum AppError {
 impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            AppError::Status { code, message } => write!(f, "请求失败({}): {}", code, message),
             AppError::Business(msg) => write!(f, "业务异常: {}", msg),
             AppError::Validation(msg) => write!(f, "参数校验失败: {}", msg),
             AppError::NotFound(msg) => write!(f, "未找到资源: {}", msg),
@@ -53,6 +56,7 @@ impl Serialize for AppError {
         S: Serializer,
     {
         let (code, message) = match self {
+            AppError::Status { code, message } => (*code, message.clone()),
             AppError::Business(msg) => (500, msg.clone()),
             AppError::Validation(msg) => (400, msg.clone()),
             AppError::NotFound(msg) => (404, msg.clone()),
@@ -77,7 +81,14 @@ impl From<crab_storage::StorageError> for AppError {
 
 impl From<crab_serverapi::ServerApiError> for AppError {
     fn from(e: crab_serverapi::ServerApiError) -> Self {
-        AppError::Business(e.to_string())
+        // SDK 0.2 将网关套餐路由错误结构化；保留其 HTTP 语义给前端，
+        // 避免套餐外、无可用模型、积分不足被错误包装成普通 500。
+        match e {
+            crab_serverapi::ServerApiError::Gateway { status, message, .. } => {
+                AppError::Status { code: status as i32, message }
+            }
+            other => AppError::Business(other.to_string()),
+        }
     }
 }
 

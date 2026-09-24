@@ -122,6 +122,8 @@ impl ReactFunctionCallText {
     pub(super) async fn process_structured_loop(&self, initial_answer: AiAnswer, ai_result: &mut AiResultFunctionCall) -> ReactResult<()> {
         let mut current_think_count: usize = 0;
         let mut current_ai_answer = initial_answer;
+        let mut latest_reasoning = None;
+        let mut empty_answer_seen = false;
 
         loop {
             if self.is_stop_requested()
@@ -137,6 +139,14 @@ impl ReactFunctionCallText {
 
             match &current_ai_answer {
                 AiAnswer::Tools(tools_answer) => {
+                    if tools_answer
+                        .reasoning_content
+                        .as_deref()
+                        .map(|text| !text.trim().is_empty())
+                        .unwrap_or(false)
+                    {
+                        latest_reasoning = tools_answer.reasoning_content.clone();
+                    }
                     match self.parse_tool_calls(&tools_answer.tool_calls).await {
                         Ok(tool_call_actions) => {
                             // 死循环检测：连续相同工具 + 相同参数 + 相邻间隔小于阈值，
@@ -177,12 +187,21 @@ impl ReactFunctionCallText {
                     }
                 }
                 AiAnswer::Text(text_answer) => {
+                    if text_answer
+                        .reasoning_content
+                        .as_deref()
+                        .map(|text| !text.trim().is_empty())
+                        .unwrap_or(false)
+                    {
+                        latest_reasoning = text_answer.reasoning_content.clone();
+                    }
                     // 输出被长度上限截断（finish_reason=length）或空文本回答：
                     // 不作为最终回答结束，提示模型收敛思考后继续循环，
                     // 避免残缺/空回答被当作最终答复静默结束
                     let truncated = current_ai_answer.is_truncated();
                     let empty_content = text_answer.content.trim().is_empty();
                     if truncated || empty_content {
+                        empty_answer_seen |= empty_content;
                         warn!(
                             "模型回答异常（truncated={}, empty={}, finish_reason={:?}），提示后继续循环, conversationId={}",
                             truncated,
@@ -228,6 +247,19 @@ impl ReactFunctionCallText {
             //（工具结果路径同样送达，作为追加用户消息注入下一轮请求）
             let remaining = self.max_time.saturating_sub(current_think_count);
             if remaining == 0 {
+                if empty_answer_seen {
+                    // 空回答后的恢复提示必须至少请求模型一次，否则提示只进入上下文却不生效。
+                    current_ai_answer = match self.request_next_ai_answer(next_prompt).await {
+                        Ok(answer) => answer,
+                        Err(e) => {
+                            if self.is_stop_requested() {
+                                break;
+                            }
+                            return Err(e);
+                        }
+                    };
+                    continue;
+                }
                 break;
             }
             if remaining <= 5 {
@@ -294,6 +326,26 @@ impl ReactFunctionCallText {
             let body_json = self.ai_model.get_request_body().await;
             ai_result.body_json = Some(body_json.clone());
             error!("AI 请求内容: {}", body_json);
+        } else if ai_result.content.trim().is_empty()
+            && !ai_result.awaiting_user_input
+            && !ai_result.suspended
+        {
+            // 空正文可能是模型连续只输出 reasoning，或空回答重试后循环自然结束。
+            // 给用户一个可理解的结果，避免协议层把空内容替换成英文占位提示。
+            ai_result.thought_content = latest_reasoning.or_else(|| ai_result.thought_content.clone());
+            ai_result.content = ai_result
+                .thought_content
+                .as_deref()
+                .map(str::trim)
+                .filter(|thought| !thought.is_empty())
+                .map(|thought| format!("模型未生成最终答复。最近一次思考过程：\n\n{}", thought))
+                .unwrap_or_else(|| {
+                    if empty_answer_seen {
+                        "模型连续返回空答复，请检查模型配置后重试。".to_string()
+                    } else {
+                        "模型没有生成可显示的答复，请重试。".to_string()
+                    }
+                });
         }
         Ok(())
     }
@@ -2049,6 +2101,50 @@ mod tests {
             "达到最大迭代次数应返回超限提示而非空回答, content={}",
             result.content
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn empty_model_answer_returns_readable_message_instead_of_empty_result() {
+        let model = MockReactModel::with_script(vec![
+            Ok(AiAnswer::Text(crab_chatmodel::AiTextAnswer {
+                content: String::new(),
+                reasoning_content: Some("正在检查相关状态。".to_string()),
+                input_token: None,
+                output_token: None,
+                cached_input_token: None,
+                finish_reason: None,
+                model: None,
+            })),
+            Ok(AiAnswer::Text(crab_chatmodel::AiTextAnswer {
+                content: "尝试后仍未生成答复。".to_string(),
+                reasoning_content: Some("仍然没有生成正文。".to_string()),
+                input_token: None,
+                output_token: None,
+                cached_input_token: None,
+                finish_reason: None,
+                model: None,
+            })),
+        ]);
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(5)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(
+                &["normalTool"],
+                Arc::new(std::sync::Mutex::new(Vec::new())),
+            )])
+            .conversation_id("conv-empty-answer")
+            .agent_id("agent-test")
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let result = engine
+            .run_react("测试问题", Vec::new())
+            .await
+            .expect("空回答重试后应正常收尾");
+        assert!(!result.content.trim().is_empty());
+        assert_eq!(result.content, "尝试后仍未生成答复。");
     }
 
     #[tokio::test(flavor = "multi_thread")]

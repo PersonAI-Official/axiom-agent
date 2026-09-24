@@ -49,6 +49,15 @@ pub struct ServerRemoteChat {
 }
 
 impl ServerRemoteChat {
+    /// 将 SDK 0.2 的网关路由错误映射为前端可识别的事件码。
+    fn remote_error_code(error: &crab_serverapi::ServerApiError) -> i32 {
+        match error {
+            crab_serverapi::ServerApiError::Gateway { status, .. } => *status as i32,
+            crab_serverapi::ServerApiError::Business { code, .. } => *code,
+            _ => 500,
+        }
+    }
+
     /// 创建实例
     pub fn new(
         system: Option<String>,
@@ -209,7 +218,7 @@ impl ChatAiModel for ServerRemoteChat {
                 self.base.dispatch_event(&ChatModelEvent::RunError {
                     conversation_id: conversation_id.to_string(),
                     message_id: message_id.clone(),
-                    code: 500,
+                    code: Self::remote_error_code(&e),
                     message: error_msg.clone(),
                     timestamp: Utc::now(),
                 });
@@ -426,7 +435,7 @@ impl ChatAiModel for ServerRemoteChat {
             self.base.dispatch_event(&ChatModelEvent::RunError {
                 conversation_id: conversation_id.to_string(),
                 message_id: message_id.clone(),
-                code: 500,
+                code: Self::remote_error_code(&e),
                 message: error_msg.clone(),
                 timestamp: Utc::now(),
             });

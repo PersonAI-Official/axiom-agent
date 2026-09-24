@@ -224,7 +224,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 reactMaxIterations: Number(configMap['reactMaxIterations']) || 100,
                 sessionMinOriWindowSize: Number(configMap['sessionMinOriWindowSize']) || 3,
                 sessionShortSize: Number(configMap['sessionShortSize']) || 12,
-                serverUrl: configMap['serverUrl'] || '',
+                // 后端运行时读取兼容键 serverurl；同时兼容历史错误写入的 serverUrl。
+                serverUrl: configMap['serverurl'] || configMap['serverUrl'] || '',
                 workspacePath: configMap['workspacePath'] || '',
                 opsInspectionTimeoutMin: Number(configMap['opsInspectionTimeoutMin']) || 30,
                 opsAlertCpuThreshold: Number(configMap['opsAlertCpuThreshold']) || 90,

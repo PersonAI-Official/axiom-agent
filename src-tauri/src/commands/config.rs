@@ -161,14 +161,17 @@ pub async fn update_system_config(
     if let Some(val) = config.session_short_size {
         upsert_config(&state, "sessionShortSize", &val.to_string()).await?;
     }
-    // 兜底字段：其余 key 直接按 camelCase 键名 upsert（Null 跳过）
+    // 兜底字段：其余 key 按配置规范 upsert（Null 跳过）。
+    // `serverUrl` 是前端字段名，但运行时统一读取历史兼容键 `serverurl`；
+    // 若不归一化，修改服务端地址会写入另一条配置，退出登录后授权页仍显示旧地址。
     for (key, value) in config.extra {
+        let storage_key = if key == "serverUrl" { "serverurl" } else { &key };
         let val = match value {
             serde_json::Value::Null => continue,
             serde_json::Value::String(s) => s,
             other => other.to_string(),
         };
-        upsert_config(&state, &key, &val).await?;
+        upsert_config(&state, storage_key, &val).await?;
     }
     // 刷新缓存
     state.refresh_config_cache().await;
