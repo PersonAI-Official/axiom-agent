@@ -29,7 +29,7 @@ pub const AUTO_MODEL_PLACEHOLDER: &str = "default";
 pub const PRODUCT_CODE: &str = "axiom-agent";
 
 /// 产品版本号（可选，与产品编码搭配，随网关请求头 `X-Product-Version` 上报，服务端据此在用量记录中标注调用来源产品）
-pub const PRODUCT_VERSION: &str = "1.9.1";
+pub const PRODUCT_VERSION: &str = "1.9.2";
 
 /// 远程服务对话模型
 ///

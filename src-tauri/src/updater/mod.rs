@@ -26,7 +26,7 @@ pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
 pub const PRODUCT_CODE: &str = "axiom-agent";
 
 /// 桌面端产品版本号（与产品编码搭配，随 `X-Product-Version` 头上报，用于用量来源统计）
-pub const PRODUCT_VERSION: &str = "1.9.1";
+pub const PRODUCT_VERSION: &str = "1.9.2";
 
 /// 更新状态机
 #[derive(Debug, Clone, Serialize)]

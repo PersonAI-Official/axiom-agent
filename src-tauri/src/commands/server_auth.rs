@@ -131,6 +131,20 @@ pub struct ServerAuthAccountInfoVo {
     pub remaining_tokens: f64,
     pub avatar_url: Option<String>,
 }
+
+fn account_info_context(
+    token: String,
+    client_id: String,
+    public_key: String,
+) -> AuthorizedClientContext {
+    AuthorizedClientContext::new()
+        .with_token(token)
+        .with_client_id(client_id)
+        .with_public_key(public_key)
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(crate::updater::PRODUCT_VERSION)
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveServerAuthResultVo {
@@ -379,11 +393,7 @@ pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAu
     // 历史配置缺失时传空串即可，不再阻断账户信息查询
     let public_key = state.get_config_value("serverAuthPublicKey").await.unwrap_or_default();
 
-    let context = AuthorizedClientContext::new()
-        .with_token(token)
-        .with_client_id(client_id)
-        .with_public_key(public_key)
-        .with_product_code(crate::updater::PRODUCT_CODE);
+    let context = account_info_context(token, client_id, public_key);
     let info = AccountClient::new(&base_url)
         .map_err(|e| AppError::Business(format!("创建账户客户端失败: {e}")))?
         .get_info(&context)
@@ -400,6 +410,17 @@ pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_info_context_includes_required_product_version() {
+        let context = account_info_context(
+            "token".to_string(),
+            "client-id".to_string(),
+            String::new(),
+        );
+
+        assert!(context.validate_gateway_access().is_ok());
+    }
 
 }
 
