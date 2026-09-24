@@ -784,11 +784,31 @@ pub async fn build_chat_agent_only(
     };
 
     let app_for_handler = app.clone();
+    let auth_credentials = crate::commands::server_auth::capture_auth_credentials(
+        &data.system_config_mapper,
+    ).await;
+    let auth_credentials_for_handler = auth_credentials.clone();
     // 后台自动 quest（告警分析处理/定时巡检等）的会话由后端异步创建，其 AGUI 事件
     // 携带随机生成的 conversationId，前端无法预知绑定；这里把 questId（=会话 ID）
     // 注入事件 payload，前端据此路由到对应会话，实现实时显示
     let quest_id_for_handler = quest_id.clone();
     let agui_event_handler: AguiEventHandler = Arc::new(move |event: AguiEvent| {
+        if let AguiEvent::Custom { name, value, .. } = &event {
+            if name == "MODEL_RUN_ERROR" {
+                if let Some(message) = value.get("message").and_then(serde_json::Value::as_str) {
+                    if crate::commands::server_auth::auth_error_message_invalidates_session(message) {
+                        let app = app_for_handler.clone();
+                        let expected = auth_credentials_for_handler.clone();
+                        let reason = message.to_string();
+                        tauri::async_runtime::spawn(async move {
+                            crate::commands::server_auth::invalidate_auth_if_unchanged(
+                                &app, &expected, &reason,
+                            ).await;
+                        });
+                    }
+                }
+            }
+        }
         let mut event_value =
             serde_json::to_value(&event).unwrap_or_else(|_| serde_json::json!({}));
         if let Some(obj) = event_value.as_object_mut() {

@@ -1,11 +1,87 @@
 //! 授权认证 Tauri 命令 — 对应 Java: `ServerAuthController`
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Emitter, Manager, State};
 use crab_serverapi::auth::{AccountClient, LoginClient, SessionRequest};
 use crab_serverapi::base::AuthorizedClientContext;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
+
+const AUTH_CONFIG_KEYS: [&str; 7] = [
+    "serverAuthToken",
+    "serverAuthRefreshToken",
+    "serverAuthPublicKey",
+    "serverAuthClientId",
+    "serverAuthClientName",
+    "serverAuthBaseUrl",
+    "serverAuthRemoteKey",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthCredentialSnapshot(Vec<Option<String>>);
+
+/// Capture the persisted auth state so stale in-flight requests cannot clear a new login.
+pub async fn capture_auth_credentials(
+    mapper: &std::sync::Arc<dyn crab_storage::SystemConfigMapper>,
+) -> AuthCredentialSnapshot {
+    let mut values = Vec::with_capacity(AUTH_CONFIG_KEYS.len());
+    for key in AUTH_CONFIG_KEYS {
+        values.push(
+            mapper.select_by_key(key).await.ok().flatten()
+                .and_then(|row| row.config_value)
+                .filter(|value| !value.is_empty()),
+        );
+    }
+    AuthCredentialSnapshot(values)
+}
+
+fn auth_error_invalidates_session(error: &crab_serverapi::ServerApiError) -> bool {
+    match error {
+        crab_serverapi::ServerApiError::DeviceUnbound
+        | crab_serverapi::ServerApiError::DecryptFailed => true,
+        crab_serverapi::ServerApiError::Business { message, .. } => {
+            message.eq_ignore_ascii_case("device not found")
+                || message.eq_ignore_ascii_case("device_unbound")
+                || message == "设备已解绑"
+        }
+        _ => false,
+    }
+}
+
+pub fn auth_error_message_invalidates_session(message: &str) -> bool {
+    let normalized = message.to_ascii_lowercase();
+    normalized.contains("device not found")
+        || normalized.contains("device_unbound")
+        || message.contains("设备已解绑")
+        || message.contains("授权密钥已失效")
+}
+
+pub async fn invalidate_auth_if_unchanged(
+    app: &tauri::AppHandle,
+    expected: &AuthCredentialSnapshot,
+    reason: &str,
+) {
+    let state = app.state::<AppState>();
+    if capture_auth_credentials(&state.system_config_mapper).await != *expected
+        || (expected.0.first().and_then(Option::as_ref).is_none()
+            && expected.0.last().and_then(Option::as_ref).is_none())
+    {
+        return;
+    }
+    tracing::warn!("[server_auth] authorization invalidated: {reason}; clearing local credentials");
+    for key in AUTH_CONFIG_KEYS {
+        if let Err(error) = state.system_config_mapper.delete_by_key(key).await {
+            tracing::warn!("[server_auth] failed to clear {key}: {error}");
+        }
+    }
+    if let Err(error) = state.secret_key_mapper.delete_by_name("ServerClientName").await {
+        tracing::warn!("[server_auth] failed to clear ServerClientName: {error}");
+    }
+    state.refresh_config_cache().await;
+    if let Err(error) = app.emit("server-auth-invalidated", ()) {
+        tracing::warn!("[server_auth] failed to emit authorization invalidated: {error}");
+    }
+}
 
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +151,7 @@ pub async fn get_server_auth_status(state: State<'_, AppState>) -> Result<Res<Se
     let client_name = state.get_config_value("serverAuthClientName").await;
     let authorized_client_id = state.get_config_value("serverAuthClientId").await;
     let authorized_client_name = state.get_config_value("serverAuthClientName").await;
+
     Ok(Res::ok(ServerAuthConfigVo {
         configured,
         logged_in,
@@ -83,6 +160,47 @@ pub async fn get_server_auth_status(state: State<'_, AppState>) -> Result<Res<Se
         authorized_client_id,
         authorized_client_name,
     }))
+}
+
+/// 每次从当前配置读取凭据，避免退出/重新授权/Token 刷新后继续使用旧上下文。
+pub async fn heartbeat_once(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let credentials = capture_auth_credentials(&state.system_config_mapper).await;
+    let (Some(url), Some(token), Some(client_id)) = (
+        state.get_config_value("serverurl").await.filter(|v| !v.is_empty()),
+        state.get_config_value("serverAuthToken").await.filter(|v| !v.is_empty()),
+        state.get_config_value("serverAuthClientId").await.filter(|v| !v.is_empty()),
+    ) else { return };
+    let client = match AccountClient::new(&url) {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!("[server_auth] device heartbeat client failed: {error}");
+            return;
+        }
+    };
+    let context = AuthorizedClientContext::new()
+        .with_token(token.clone())
+        .with_client_id(client_id.clone())
+        .with_public_key(state.get_config_value("serverAuthPublicKey").await.unwrap_or_default())
+        .with_product_code(crate::updater::PRODUCT_CODE)
+        .with_product_version(env!("CARGO_PKG_VERSION"));
+    match client.heartbeat(&context).await {
+        Ok(()) => tracing::debug!("[server_auth] device heartbeat succeeded"),
+        Err(error) if auth_error_invalidates_session(&error) => {
+            invalidate_auth_if_unchanged(app, &credentials, &error.to_string()).await;
+        }
+        Err(error) => tracing::warn!("[server_auth] device heartbeat failed: {error}"),
+    }
+}
+
+pub fn start_heartbeat(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut timer = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
+        loop {
+            timer.tick().await;
+            heartbeat_once(&app).await;
+        }
+    });
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -146,10 +264,14 @@ pub async fn create_auth_session(state: State<'_, AppState>) -> Result<Res<Serve
     let session = login_client.create_session(&req).await
         .map_err(|e| AppError::Validation(format!("创建登录会话失败: {}", e)))?;
 
-    let login_url = login_client.build_login_url(
+    // SDK 新版要求把设备指纹随浏览器授权链路透传到 index，
+    // 否则 authorized_client 的设备信息无法完整落库。
+    let device_id = crab_serverapi::device::detect_device_id();
+    let login_url = login_client.build_login_url_with_device(
         &session.session_id,
         Some(LoginClient::detect_os_type()),
         Some(&LoginClient::detect_computer_name()),
+        Some(&device_id),
     );
 
     tracing::info!("[server_auth] create_auth_session session_id={}, login_url={}", session.session_id, login_url);
@@ -187,7 +309,7 @@ pub async fn cancel_auth_session(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn save_auth_result(state: State<'_, AppState>, req: SaveServerAuthResultVo) -> Result<Res<bool>, AppError> {
+pub async fn save_auth_result(app: tauri::AppHandle, state: State<'_, AppState>, req: SaveServerAuthResultVo) -> Result<Res<bool>, AppError> {
     tracing::info!("[server_auth] save_auth_result token={}, refresh_token={}, public_key={}, client_id={:?}, client_name={:?}, base_url={}",
         req.token.as_ref().map(|t| if t.is_empty() { "<empty>" } else { "***" }).unwrap_or("<none>"),
         req.refresh_token.as_ref().map(|_| "***").unwrap_or("<none>"),
@@ -203,16 +325,16 @@ pub async fn save_auth_result(state: State<'_, AppState>, req: SaveServerAuthRes
     if let Some(id) = req.client_id { upsert_sys_config(&state, "serverAuthClientId", &id).await?; }
     if let Some(n) = req.client_name { upsert_sys_config(&state, "serverAuthClientName", &n).await?; }
     state.refresh_config_cache().await;
+    tauri::async_runtime::spawn(async move { heartbeat_once(&app).await });
     Ok(Res::ok(true))
 }
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn logout_server_auth(state: State<'_, AppState>) -> Result<Res<bool>, AppError> {
     // 删除授权相关的 system_config
-    state.system_config_mapper.delete_by_key("serverAuthToken").await?;
-    state.system_config_mapper.delete_by_key("serverAuthRefreshToken").await?;
-    state.system_config_mapper.delete_by_key("serverAuthPublicKey").await?;
-    state.system_config_mapper.delete_by_key("serverAuthClientId").await?;
+    for key in AUTH_CONFIG_KEYS {
+        state.system_config_mapper.delete_by_key(key).await?;
+    }
 
     // 删除 secret_key 中的 clientName
     state.secret_key_mapper.delete_by_name("ServerClientName").await?;

@@ -29,6 +29,7 @@ import {
 import apiList from '@/api/apiList'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type opsApi from '@/api/moudels/ops'
 import type serverAuthApi from '@/api/moudels/serverAuth'
 import type updaterApi from '@/api/moudels/updater'
@@ -237,7 +238,12 @@ function onDocClick(e: MouseEvent) {
 }
 
 let gatewayTimer: ReturnType<typeof setInterval> | undefined
+let unlistenAuthInvalidated: UnlistenFn | undefined
 onMounted(() => {
+    void listen('server-auth-invalidated', () => {
+        ElMessage.warning('授权已失效，请重新登录')
+        void router.replace('/gate')
+    }).then((unlisten) => { unlistenAuthInvalidated = unlisten })
     refreshGateway()
     refreshAccount()
     $api.updater.getAppVersion().then((v) => (appVersion.value = v)).catch(() => {})
@@ -253,6 +259,7 @@ onMounted(() => {
     }
 })
 onUnmounted(() => {
+    unlistenAuthInvalidated?.()
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
 })
