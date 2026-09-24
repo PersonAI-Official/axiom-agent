@@ -25,8 +25,8 @@ impl SystemPromptHandler {
         let can_doc = self.tool_allowed("setFileContent");
         if self.tool_allowed("addTodoItem") {
             match (can_doc, can_ask) {
-                (true, true) => lines.push("计划：超过3步的复杂任务，用 `setFileContent` 写计划文档（含目标、步骤、验证），`askUser` 确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。计划文档属交付物，任务结束后保留；用户要求删除时才删。".to_string()),
-                (false, true) => lines.push("计划：超过3步的复杂任务，输出计划（含目标、步骤、验证），`askUser` 确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。".to_string()),
+                (true, true) => lines.push("计划：超过3步的复杂任务，用 `setFileContent` 写计划文档（含目标、步骤、验证），输出计划并与用户确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。计划文档属交付物，任务结束后保留；用户要求删除时才删。".to_string()),
+                (false, true) => lines.push("计划：超过3步的复杂任务，输出计划（含目标、步骤、验证），与用户确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。".to_string()),
                 (true, false) => lines.push("计划：超过3步的复杂任务，用 `setFileContent` 写计划文档（含目标、步骤、验证）后执行。".to_string()),
                 (false, false) => lines.push("计划：超过3步的复杂任务，先输出计划（含目标、步骤、验证）再执行。".to_string()),
             }
@@ -69,7 +69,7 @@ impl SystemPromptHandler {
 
     pub(crate) fn build_action_guidelines_section(&self) -> Option<String> {
         let ask_clause = if self.ask_user_available() {
-            "需要提问澄清时直接用 `askUser`（默认已可见，无需加载）。"
+            "需要提问澄清时直接用 `askUser`（默认已可见，无需加载）；`askUser` 只用于澄清问题与需求，执行确认不用它。"
         } else {
             ""
         };
@@ -102,6 +102,7 @@ impl SystemPromptHandler {
 - 只停三类情况：不可逆操作（删除/覆盖/外发）；多种方案代价相当且方向相反；缺少用户独有的信息。{ask_clause}
 - 复杂任务的「计划文档→用户确认→拆解执行」是既定流程，不算违反默认动手；确认通过后按待办连续做完，不再中途请示。
 - 用户已明确确认的操作立即执行，不得再次发起确认（包括换用「最终确认」「执行前确认」「点击开始」等措辞重复询问）；同一事项只确认一次。
+- 需要用户确认的操作（不可逆操作、计划执行前）：以普通文本输出执行计划（做什么、影响什么、如何回退）后结束回答，等用户在对话中回复确认后再执行。
 - 计划确认阶段若缩小需求范围（如「全部」→「抽样」），必须显式告知用户。
 - 运维写操作（远程命令执行、远程文件写删、备份恢复、资产增删改）一律走工具内置的人工确认流，不绕过、不替用户做决定。
 
