@@ -1,6 +1,6 @@
 [package]
 name = "axiom-agent-desktop"
-version = "1.9.1"
+version = "1.9.2"
 description = "axiom运维智能体 桌面应用 (Rust 原生后端)"
 authors = ["pucong"]
 edition = "2021"
