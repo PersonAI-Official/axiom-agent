@@ -916,7 +916,7 @@ pub fn run() {
                 let init_data_dir = data_dir.clone();
                 let init_resource_dir = resource_dir.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = init_db.initialize(run_migrations).await {
+                    if let Err(e) = init_db.initialize(init_resource_dir.clone(), run_migrations).await {
                         app_log(&format!("数据库异步初始化失败: {}", e));
                         return;
                     }

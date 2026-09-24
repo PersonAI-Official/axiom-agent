@@ -3,7 +3,7 @@
 //! 加载 vec0 虚拟表扩展，用于向量检索（KNN 搜索）。
 //! 对应 Java: `VecHikariCustomizer`
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
@@ -13,8 +13,8 @@ use crate::error::{Result, StorageError};
 ///
 /// 尝试多个入口函数名，直到成功加载。
 /// 对应 Java: `SqliteExtensionDataSourceConfiguration.resolveVecLoadSql`
-pub fn load_sqlite_vec(conn: &Connection) -> Result<()> {
-    let lib_path = resolve_vec_lib_path()?;
+pub fn load_sqlite_vec(conn: &Connection, resource_root: &Path) -> Result<()> {
+    let lib_path = resolve_vec_lib_path(resource_root)?;
 
     // 尝试多个入口点名称
     let entry_points: &[Option<&str>] = &[
@@ -72,7 +72,7 @@ fn is_vec_module_available(conn: &Connection) -> bool {
 ///
 /// 根据当前操作系统和架构返回对应的预编译库文件路径。
 /// 路径位于 `resources/vec/` 目录下。
-pub fn resolve_vec_lib_path() -> Result<PathBuf> {
+pub fn resolve_vec_lib_path(resource_root: &Path) -> Result<PathBuf> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
 
@@ -100,5 +100,5 @@ pub fn resolve_vec_lib_path() -> Result<PathBuf> {
         }
     };
 
-    crate::ffi::resolve_resources_path(relative_path)
+    crate::ffi::resolve_resources_path(resource_root, relative_path)
 }

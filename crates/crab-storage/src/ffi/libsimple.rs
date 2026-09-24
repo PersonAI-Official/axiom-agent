@@ -3,7 +3,7 @@
 //! 加载 libsimple 中文分词扩展（jieba 分词器），用于 FTS5 全文检索。
 //! 对应 Java: `SimpleHikariCustomizer`
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
@@ -12,9 +12,9 @@ use crate::error::{Result, StorageError};
 /// 加载 libsimple 扩展和 jieba 词典
 ///
 /// 对应 Java: `SqliteExtensionDataSourceConfiguration.resolveSimpleLoadSql`
-pub fn load_libsimple(conn: &Connection) -> Result<()> {
-    let lib_path = resolve_libsimple_path()?;
-    let dict_path = resolve_dict_path()?;
+pub fn load_libsimple(conn: &Connection, resource_root: &Path) -> Result<()> {
+    let lib_path = resolve_libsimple_path(resource_root)?;
+    let dict_path = resolve_dict_path(resource_root)?;
 
     // 加载 libsimple 扩展
     unsafe {
@@ -64,7 +64,7 @@ pub fn load_libsimple(conn: &Connection) -> Result<()> {
 ///
 /// 根据当前操作系统和架构返回对应的预编译库文件路径。
 /// 路径位于 `resources/libsimple/` 目录下。
-pub fn resolve_libsimple_path() -> Result<PathBuf> {
+pub fn resolve_libsimple_path(resource_root: &Path) -> Result<PathBuf> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
 
@@ -84,12 +84,12 @@ pub fn resolve_libsimple_path() -> Result<PathBuf> {
         }
     };
 
-    crate::ffi::resolve_resources_path(relative_path)
+    crate::ffi::resolve_resources_path(resource_root, relative_path)
 }
 
 /// 解析 jieba 词典目录路径
 ///
 /// 路径位于 `resources/libsimple/dict/` 目录下。
-pub fn resolve_dict_path() -> Result<PathBuf> {
-    crate::ffi::resolve_resources_path("libsimple/dict")
+pub fn resolve_dict_path(resource_root: &Path) -> Result<PathBuf> {
+    crate::ffi::resolve_resources_path(resource_root, "libsimple/dict")
 }

@@ -70,7 +70,8 @@ pub fn open_db() -> DbPool {
 }
 
 pub async fn init_db(db: &DbPool) {
-    if let Err(e) = db.initialize(crate::run_migrations).await {
+    let resource_root = get_project_root().join("resources");
+    if let Err(e) = db.initialize(resource_root, crate::run_migrations).await {
         eprintln!("[CLI] 数据库初始化失败: {}", e);
         std::process::exit(1);
     }

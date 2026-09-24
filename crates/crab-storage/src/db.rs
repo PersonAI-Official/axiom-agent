@@ -91,18 +91,24 @@ impl DbPool {
     /// 未迁移状态放行查询），避免全应用死等。
     ///
     /// # 参数
+    /// - `resource_root`: 调用方解析出的唯一资源目录；不执行任何路径回退
     /// - `migrations`: 迁移闭包，在扩展加载完成后持锁调用
-    pub async fn initialize<F>(&self, migrations: F) -> Result<()>
+    pub async fn initialize<F>(
+        &self,
+        resource_root: impl Into<std::path::PathBuf>,
+        migrations: F,
+    ) -> Result<()>
     where
         F: FnOnce(&Connection) -> Result<()> + Send + 'static,
     {
         let conn = self.conn.clone();
+        let resource_root = resource_root.into();
         let result = tokio::task::spawn_blocking(move || {
             let guard = conn
                 .lock()
                 .map_err(|e| StorageError::Lock(e.to_string()))?;
-            ffi::sqlite_vec::load_sqlite_vec(&guard)?;
-            ffi::libsimple::load_libsimple(&guard)?;
+            ffi::sqlite_vec::load_sqlite_vec(&guard, &resource_root)?;
+            ffi::libsimple::load_libsimple(&guard, &resource_root)?;
             tracing::info!("数据库扩展加载完成");
             migrations(&guard)?;
             tracing::info!("数据库迁移完成");
@@ -260,7 +266,7 @@ mod tests {
         let path = temp_db_path("fail");
         let pool = DbPool::open(&path).unwrap();
         let result = pool
-            .initialize(|_| Err(StorageError::other("迁移失败")))
+            .initialize(std::env::temp_dir(), |_| Err(StorageError::other("迁移失败")))
             .await;
         assert!(result.is_err());
         let value = tokio::time::timeout(Duration::from_secs(10), pool.query(|_| Ok(1)))

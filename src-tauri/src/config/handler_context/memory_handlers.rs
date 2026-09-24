@@ -985,8 +985,12 @@ mod tests {
     use crab_storage::{KgEntitiesMapperImpl, KgEntityContentMapperImpl, KgRelationsMapperImpl};
 
     async fn test_handler() -> TauriMemoryGraphHandler {
+        let resource_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../resources")
+            .canonicalize()
+            .unwrap();
         let db = Arc::new(DbPool::open_in_memory().unwrap());
-        db.initialize(crate::run_migrations).await.unwrap();
+        db.initialize(resource_root, crate::run_migrations).await.unwrap();
         TauriMemoryGraphHandler {
             kg_entities_mapper: Arc::new(KgEntitiesMapperImpl::new(db.clone())),
             kg_entity_content_mapper: Arc::new(KgEntityContentMapperImpl::new(db.clone())),

@@ -280,7 +280,12 @@ mod tests {
     async fn test_db() -> Arc<DbPool> {
         let db = Arc::new(DbPool::open_in_memory().unwrap());
         db.query(|conn| {
-            ffi::libsimple::load_libsimple(conn)?;
+            let resource_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(std::path::Path::parent)
+                .expect("crab-storage workspace root")
+                .join("resources");
+            ffi::libsimple::load_libsimple(conn, &resource_root)?;
             conn.execute_batch(SKILL_TABLE_DDL)?;
             Ok(())
         })

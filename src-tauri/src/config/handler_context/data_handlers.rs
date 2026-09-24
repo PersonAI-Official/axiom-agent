@@ -781,8 +781,12 @@ mod tests {
     use crab_storage::{SkillMapperImpl, SkillResourceMapperImpl};
 
     async fn test_handler() -> TauriSkillHandler {
+        let resource_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../resources")
+            .canonicalize()
+            .unwrap();
         let db = Arc::new(DbPool::open_in_memory().unwrap());
-        db.initialize(crate::run_migrations).await.unwrap();
+        db.initialize(resource_root, crate::run_migrations).await.unwrap();
         TauriSkillHandler {
             skill_mapper: Arc::new(SkillMapperImpl::new(db.clone())),
             skill_resource_mapper: Arc::new(SkillResourceMapperImpl::new(db)),
