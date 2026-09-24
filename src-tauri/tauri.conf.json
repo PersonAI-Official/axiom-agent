@@ -28,7 +28,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": "all",
     "resources": {
       "../resources/ai/": "resources/ai/",
       "../resources/skins/": "resources/skins/",

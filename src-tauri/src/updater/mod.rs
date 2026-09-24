@@ -30,7 +30,11 @@ pub const PRODUCT_VERSION: &str = "1.9.1";
 
 /// 更新状态机
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum UpdateStatus {
     Idle,
     Checking,
@@ -48,7 +52,7 @@ pub enum UpdateStatus {
         version: String,
         file_path: String,
     },
-    /// 已开始应用更新（静默运行安装包，安装成功后由安装包自动重启）
+    /// 正在应用更新；安装完成后自动重启（Linux 需要系统授权）
     Installing {
         version: String,
     },
@@ -215,7 +219,9 @@ pub async fn download<R: Runtime>(
     let current = shared.lock().await.clone();
     let (version, version_id) = match current {
         UpdateStatus::UpdateAvailable {
-            version, version_id, ..
+            version,
+            version_id,
+            ..
         } => (version, version_id),
         _ => return Err(AppError::Validation("当前没有可下载的更新".into())),
     };
@@ -231,7 +237,13 @@ pub async fn download<R: Runtime>(
     .await;
 
     let result = do_download(
-        &shared, &data_dir, &server_url, &token, &app_handle, &version, &version_id,
+        &shared,
+        &data_dir,
+        &server_url,
+        &token,
+        &app_handle,
+        &version,
+        &version_id,
     )
     .await;
 
@@ -317,6 +329,7 @@ async fn do_download<R: Runtime>(
     let ext = match std::env::consts::OS {
         "windows" => "exe",
         "macos" => "dmg",
+        "linux" => "deb",
         _ => "AppImage",
     };
     let file_path = updates_dir.join(format!("axiom-agent_{}.{}", version, ext));
@@ -326,7 +339,8 @@ async fn do_download<R: Runtime>(
     let mut last_emitted: f64 = 0.0;
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| AppError::Business(format!("下载更新中断: {}", error_chain(&e))))?;
+        let chunk =
+            chunk.map_err(|e| AppError::Business(format!("下载更新中断: {}", error_chain(&e))))?;
         file.write_all(&chunk).await?;
         downloaded += chunk.len() as u64;
         if let Some(total) = total {
@@ -364,18 +378,16 @@ async fn do_download<R: Runtime>(
 // ==================== 更新应用（运行安装包 → 重启） ====================
 
 /// 取已下载完成的更新包信息（`apply` 的前置校验，与 Tauri 运行时解耦，可独立测试）
-pub async fn pending_install(shared: &Arc<Mutex<UpdateStatus>>) -> Result<(String, String), AppError> {
+pub async fn pending_install(
+    shared: &Arc<Mutex<UpdateStatus>>,
+) -> Result<(String, String), AppError> {
     match &*shared.lock().await {
-        UpdateStatus::Downloaded {
-            version,
-            file_path,
-        } => Ok((version.clone(), file_path.clone())),
+        UpdateStatus::Downloaded { version, file_path } => Ok((version.clone(), file_path.clone())),
         _ => Err(AppError::Validation("当前没有可安装的更新".into())),
     }
 }
 
-/// 应用已下载的更新：macOS 打开标准 DMG 安装界面后退出当前应用，由用户确认覆盖；
-/// Windows 则继续由助手进程静默安装并重启。
+/// 应用已下载的更新：macOS 打开标准 DMG 安装界面；Windows 静默安装；Linux 通过系统授权安装 DEB。
 pub async fn apply<R: Runtime>(
     shared: Arc<Mutex<UpdateStatus>>,
     app_handle: AppHandle<R>,
@@ -409,25 +421,25 @@ pub async fn apply<R: Runtime>(
 
     #[cfg(not(target_os = "macos"))]
     {
-    let current_exe = std::env::current_exe()?;
-    let installer_str = installer.to_string_lossy().to_string();
-    let child = std::process::Command::new(&current_exe)
-        .args(["--_apply-update", installer_str.as_str()])
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| AppError::Internal(format!("启动更新助手失败: {}", e)))?;
-    // 保留 stdin 写端句柄直至本进程退出（退出时 OS 关闭句柄 → 助手读完 EOF 后开始安装）
-    std::mem::forget(child);
+        let current_exe = std::env::current_exe()?;
+        let installer_str = installer.to_string_lossy().to_string();
+        let child = std::process::Command::new(&current_exe)
+            .args(["--_apply-update", installer_str.as_str()])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| AppError::Internal(format!("启动更新助手失败: {}", e)))?;
+        // 保留 stdin 写端句柄直至本进程退出（退出时 OS 关闭句柄 → 助手读完 EOF 后开始安装）
+        std::mem::forget(child);
 
-    update_shared_status(&shared, UpdateStatus::Installing { version }, &app_handle).await;
+        update_shared_status(&shared, UpdateStatus::Installing { version }, &app_handle).await;
 
-    let exit_handle = app_handle.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        exit_handle.exit(0);
-    });
+        let exit_handle = app_handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            exit_handle.exit(0);
+        });
 
-    Ok(())
+        Ok(())
     }
 }
 
@@ -450,10 +462,15 @@ pub fn run_apply_update(args: Vec<String>) -> i32 {
 #[cfg(target_os = "macos")]
 fn spawn_macos_update_helper(args: &[String]) -> Result<i32, AppError> {
     let current = std::env::current_exe()?;
-    let helper = std::env::temp_dir().join(format!("axiom-agent-update-helper-{}", std::process::id()));
+    let helper =
+        std::env::temp_dir().join(format!("axiom-agent-update-helper-{}", std::process::id()));
     std::fs::copy(&current, &helper)?;
     let mut child = std::process::Command::new(&helper)
-        .args(["--_apply-update-helper", args.first().ok_or_else(|| AppError::Validation("更新助手参数不足".into()))?])
+        .args([
+            "--_apply-update-helper",
+            args.first()
+                .ok_or_else(|| AppError::Validation("更新助手参数不足".into()))?,
+        ])
         .stdin(std::process::Stdio::inherit())
         .spawn()
         .map_err(|e| AppError::Internal(format!("启动 macOS 更新助手失败: {e}")))?;
@@ -489,34 +506,60 @@ pub fn run_apply_update_helper(args: Vec<String>) -> i32 {
 #[cfg(target_os = "macos")]
 fn apply_macos_dmg(args: &[String]) -> Result<(), AppError> {
     use std::process::Command;
-    let installer = std::path::Path::new(args.first().ok_or_else(|| AppError::Validation("更新助手参数不足".into()))?);
-    let mount = std::env::temp_dir().join(format!("axiom-agent-update-mount-{}", std::process::id()));
+    let installer = std::path::Path::new(
+        args.first()
+            .ok_or_else(|| AppError::Validation("更新助手参数不足".into()))?,
+    );
+    let mount =
+        std::env::temp_dir().join(format!("axiom-agent-update-mount-{}", std::process::id()));
     std::fs::create_dir_all(&mount)?;
     wait_for_launcher_exit();
     let attach = Command::new("hdiutil")
         .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
-        .arg(&mount).arg(installer).output()?;
+        .arg(&mount)
+        .arg(installer)
+        .output()?;
     if !attach.status.success() {
-        return Err(AppError::Business(format!("挂载更新 DMG 失败: {}", String::from_utf8_lossy(&attach.stderr))));
+        return Err(AppError::Business(format!(
+            "挂载更新 DMG 失败: {}",
+            String::from_utf8_lossy(&attach.stderr)
+        )));
     }
     let result = (|| {
-        let app = std::fs::read_dir(&mount)?.filter_map(Result::ok).map(|e| e.path())
+        let app = std::fs::read_dir(&mount)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
             .find(|path| path.extension().and_then(|v| v.to_str()) == Some("app"))
             .ok_or_else(|| AppError::Business("更新 DMG 中未找到 .app".into()))?;
         let current = std::env::current_exe()?;
-        let bundle = current.parent().and_then(|p| p.parent()).and_then(|p| p.parent())
-            .ok_or_else(|| AppError::Business("无法定位当前应用目录".into()))?.to_path_buf();
+        let bundle = current
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .ok_or_else(|| AppError::Business("无法定位当前应用目录".into()))?
+            .to_path_buf();
         let staging = bundle.with_extension("app.update");
         let _ = std::fs::remove_dir_all(&staging);
-        let copied = Command::new("ditto").arg("--rsrc").arg(&app).arg(&staging).status()?;
-        if !copied.success() { return Err(AppError::Business("复制新应用失败".into())); }
+        let copied = Command::new("ditto")
+            .arg("--rsrc")
+            .arg(&app)
+            .arg(&staging)
+            .status()?;
+        if !copied.success() {
+            return Err(AppError::Business("复制新应用失败".into()));
+        }
         std::fs::remove_dir_all(&bundle)?;
         std::fs::rename(&staging, &bundle)?;
         let launched = Command::new("open").arg(&bundle).status()?;
-        if !launched.success() { return Err(AppError::Business("重启新应用失败".into())); }
+        if !launched.success() {
+            return Err(AppError::Business("重启新应用失败".into()));
+        }
         Ok(())
     })();
-    let _ = Command::new("hdiutil").args(["detach"]).arg(&mount).status();
+    let _ = Command::new("hdiutil")
+        .args(["detach"])
+        .arg(&mount)
+        .status();
     let _ = std::fs::remove_dir_all(&mount);
     result
 }
@@ -531,20 +574,88 @@ fn apply_update_in_place(args: &[String]) -> Result<(), AppError> {
     wait_for_launcher_exit();
     write_apply_log("launcher exited, launching installer");
 
-    // NSIS 静默安装（/S）；/R 使安装包在安装成功后（.onInstSuccess）以原用户
-    // 身份拉起 $INSTDIR 下的新版本主程序，重启完全交给安装包完成。
-    // 注意：安装包在复制新 exe 前会按主程序名结束仍在运行的进程
-    // （CheckIfAppIsRunning，静默模式下直接查杀），而本助手进程正是以主程序名
-    // 运行的，一旦等待安装结果必被查杀，因此拉起安装包后须立即退出让位。
-    let mut command = std::process::Command::new(&installer);
-    command.arg("/S");
-    #[cfg(target_os = "windows")]
-    command.arg("/R");
-    if let Err(e) = command.spawn() {
-        return Err(AppError::Io(e));
+    #[cfg(target_os = "linux")]
+    {
+        return install_linux_deb_and_restart(&installer);
     }
 
-    write_apply_log("installer spawned, assistant exiting");
+    #[cfg(target_os = "windows")]
+    {
+        // NSIS 静默安装（/S）；/R 使安装包在安装成功后（.onInstSuccess）以原用户
+        // 身份拉起 $INSTDIR 下的新版本主程序，重启完全交给安装包完成。
+        // 注意：安装包在复制新 exe 前会按主程序名结束仍在运行的进程
+        // （CheckIfAppIsRunning，静默模式下直接查杀），而本助手进程正是以主程序名
+        // 运行的，一旦等待安装结果必被查杀，因此拉起安装包后须立即退出让位。
+        let mut command = std::process::Command::new(&installer);
+        command.arg("/S");
+        #[cfg(target_os = "windows")]
+        command.arg("/R");
+        if let Err(e) = command.spawn() {
+            return Err(AppError::Io(e));
+        }
+
+        write_apply_log("installer spawned, assistant exiting");
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Err(AppError::Validation("当前平台暂不支持该更新包格式".into()))
+    }
+}
+
+/// 使用 PolicyKit 请求桌面授权，通过 apt 安装本地 Tauri .deb，并以原用户身份重启。
+#[cfg(target_os = "linux")]
+fn install_linux_deb_and_restart(installer: &std::path::Path) -> Result<(), AppError> {
+    use std::process::Command;
+
+    let current_exe = std::env::current_exe()?;
+    if installer.extension().and_then(|ext| ext.to_str()) != Some("deb") {
+        let _ = Command::new(&current_exe).spawn();
+        return Err(AppError::Validation(
+            "Linux 自动更新仅支持 Tauri .deb 安装包".into(),
+        ));
+    }
+    write_apply_log(&format!(
+        "requesting authorization to install {}",
+        installer.display()
+    ));
+
+    let result = Command::new("pkexec")
+        .args(["apt-get", "install", "--yes", "--"])
+        .arg(installer)
+        .output();
+
+    match result {
+        Ok(output) if output.status.success() => {
+            write_apply_log("deb installation succeeded; restarting application");
+        }
+        Ok(output) => {
+            write_apply_log(&format!(
+                "deb installation failed ({}): {}{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            ));
+            // 即使用户取消授权或 apt 失败，也恢复当前版本，避免应用保持关闭。
+            let _ = Command::new(&current_exe).spawn();
+            return Err(AppError::Business(format!(
+                "Linux 更新安装未完成（pkexec/apt-get 状态：{}）",
+                output.status
+            )));
+        }
+        Err(error) => {
+            write_apply_log(&format!("failed to start pkexec: {error}"));
+            let _ = Command::new(&current_exe).spawn();
+            return Err(AppError::Internal(format!(
+                "无法启动系统授权安装器: {error}"
+            )));
+        }
+    }
+
+    Command::new(&current_exe)
+        .spawn()
+        .map_err(|e| AppError::Internal(format!("更新已安装，但重启应用失败: {e}")))?;
     Ok(())
 }
 
@@ -559,15 +670,39 @@ fn write_apply_log(msg: &str) {
     #[cfg(target_os = "macos")]
     let log = std::env::var_os("HOME").map(std::path::PathBuf::from)
         .map(|home| home.join("Library/Application Support/cn.com.pucong.axiom.agent.desktop/data/logs/updater.log"));
-    #[cfg(not(target_os = "macos"))]
-    let log = std::env::current_exe().ok()
-        .and_then(|p| p.parent().map(|dir| dir.join("data").join("logs").join("updater.log")));
-    let Some(log) = log else { return; };
+    #[cfg(target_os = "linux")]
+    let log = {
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .map(|home| home.join(".local").join("share"))
+            });
+        data_home.map(|dir| {
+            dir.join("cn.com.pucong.axiom.agent.desktop")
+                .join("data")
+                .join("logs")
+                .join("updater.log")
+        })
+    };
+    #[cfg(target_os = "windows")]
+    let log = std::env::current_exe().ok().and_then(|p| {
+        p.parent()
+            .map(|dir| dir.join("data").join("logs").join("updater.log"))
+    });
+    let Some(log) = log else {
+        return;
+    };
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
         let _ = f.write_all(format!("{}\n", msg).as_bytes());
     }
 }

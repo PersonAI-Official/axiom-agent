@@ -23,6 +23,8 @@ import {
 
 const $api = apiList as any
 const route = useRoute()
+const isLinux = /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)
+const isMacOS = /Macintosh|Mac OS/i.test(navigator.userAgent)
 
 /// 启动后延迟检查，避免与初始化请求和首屏渲染抢资源
 const STARTUP_CHECK_DELAY_MS = 2500
@@ -104,10 +106,10 @@ async function installUpdate() {
 async function promptInstall() {
     try {
         await ElMessageBox.confirm(
-            `v${version.value} 更新包已下载完成，是否打开安装包？`,
+            `v${version.value} 更新包已下载完成，${isLinux ? '是否自动安装并重启应用？' : isMacOS ? '是否打开安装包？' : '是否立即安装？'}`,
             '安装更新',
             {
-                confirmButtonText: '打开安装包',
+                confirmButtonText: isLinux ? '安装并重启' : isMacOS ? '打开安装包' : '立即更新',
                 cancelButtonText: '稍后安装',
                 type: 'success',
             },
@@ -117,7 +119,7 @@ async function promptInstall() {
     }
     try {
         await $api.updater.applyUpdate()
-        ElMessage.success('已打开更新包，当前应用即将退出。请在 Finder 完成覆盖安装。')
+        ElMessage.success(isMacOS ? '已打开更新包，当前应用即将退出。请在 Finder 完成覆盖安装。' : '正在安装更新，完成后应用将自动重启。')
     } catch {
         // invokeCommand 已统一提示错误
     }

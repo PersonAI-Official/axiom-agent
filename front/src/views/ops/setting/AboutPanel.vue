@@ -10,6 +10,8 @@ const emit = defineEmits<{
 }>()
 
 const $api = apiList as any
+const isLinux = /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)
+const isMacOS = /Macintosh|Mac OS/i.test(navigator.userAgent)
 
 const appVersion = ref('')
 const updateStatus = ref<UpdateStatus>({ type: 'idle' })
@@ -77,10 +79,10 @@ async function applyUpdate() {
 async function promptInstall() {
     try {
         await ElMessageBox.confirm(
-            `v${updateStatus.value.version} 更新包已下载完成，是否打开安装包？`,
+            `v${updateStatus.value.version} 更新包已下载完成，${isLinux ? '是否自动安装并重启应用？' : isMacOS ? '是否打开安装包？' : '是否立即安装？'}`,
             '安装更新',
             {
-                confirmButtonText: '打开安装包',
+                confirmButtonText: isLinux ? '安装并重启' : isMacOS ? '打开安装包' : '立即更新',
                 cancelButtonText: '稍后安装',
                 type: 'success',
             },
@@ -150,12 +152,12 @@ async function promptInstall() {
                         v{{ updateStatus.version }} 更新包已下载完成：{{ updateStatus.filePath }}
                     </div>
                     <el-button type="primary" size="small" @click="applyUpdate">
-                        打开安装包并退出
+                        {{ isLinux ? '安装并重启' : isMacOS ? '打开安装包并退出' : '立即更新' }}
                     </el-button>
                 </div>
 
                 <div v-if="updateStatus.type === 'installing'" class="update-hint">
-                    安装包已打开，应用正在退出...
+                    {{ isLinux ? '正在请求系统授权并安装，应用完成后自动重启...' : isMacOS ? '安装包已打开，应用正在退出...' : '正在应用更新并重启...' }}
                 </div>
 
                 <div v-if="updateStatus.type === 'error'" class="update-hint update-error">

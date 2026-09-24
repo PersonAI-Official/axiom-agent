@@ -25,6 +25,12 @@ src-tauri/.vite-dev-port
 # mempalace 本地运行数据
 data/mempalace/
 
+# 本地运行数据（数据库、日志、提取的皮肤和工作区）
+data/axiom-agent.db
+data/logs/
+data/skin/
+data/workspaces/
+
 # macOS metadata and locally downloaded arm64 uv runtime
 .DS_Store
 resources/runtime/uv/uv
@@ -32,3 +38,4 @@ resources/runtime/uv/uvx
 
 # Tauri platform schema generated locally and duplicated by the generic schema
 src-tauri/gen/schemas/macOS-schema.json
+src-tauri/gen/schemas/linux-schema.json

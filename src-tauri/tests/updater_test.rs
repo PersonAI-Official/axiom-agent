@@ -248,6 +248,7 @@ fn expected_installer_name(version: &str) -> String {
     let ext = match std::env::consts::OS {
         "windows" => "exe",
         "macos" => "dmg",
+        "linux" => "deb",
         _ => "AppImage",
     };
     format!("axiom-agent_{version}.{ext}")
