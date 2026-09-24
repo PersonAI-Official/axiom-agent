@@ -22,7 +22,7 @@ import {
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
-import { formatTime } from '../meta'
+import { formatTime, formatCores, formatMbTotal } from '../meta'
 import { computed, ref } from 'vue'
 import type { Server, ServerDetail } from '../types'
 
@@ -149,15 +149,24 @@ async function updateNotifyChannels(channelIds: string[]) {
         <div class="ops-mono-tag detail-section-label">资源水位</div>
         <div class="resource-stack">
           <div>
-            <div class="resource-label"><Cpu :size="13" /> CPU</div>
+            <div class="resource-label">
+              <Cpu :size="13" /> CPU
+              <span class="resource-total ops-mono-tag">{{ formatCores(server.cpuCores) }}</span>
+            </div>
             <ResourceBar :value="server.cpu" />
           </div>
           <div>
-            <div class="resource-label"><MemoryStick :size="13" /> 内存</div>
+            <div class="resource-label">
+              <MemoryStick :size="13" /> 内存
+              <span class="resource-total ops-mono-tag">{{ formatMbTotal(server.memoryTotalMb) }}</span>
+            </div>
             <ResourceBar :value="server.memory" />
           </div>
           <div>
-            <div class="resource-label"><HardDrive :size="13" /> 磁盘</div>
+            <div class="resource-label">
+              <HardDrive :size="13" /> 磁盘
+              <span class="resource-total ops-mono-tag">{{ formatMbTotal(server.diskTotalMb) }}</span>
+            </div>
             <ResourceBar :value="server.disk" />
           </div>
         </div>
@@ -351,6 +360,12 @@ async function updateNotifyChannels(channelIds: string[]) {
   gap: 8px;
   font-size: 12px;
   color: var(--app-text-soft);
+}
+
+.resource-total {
+  margin-left: auto;
+  color: var(--app-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .service-stack {

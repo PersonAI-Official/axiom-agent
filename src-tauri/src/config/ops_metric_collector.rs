@@ -4,7 +4,7 @@
 //! 修改后即时生效无需重启），
 //! 对 `status != 'offline'` 的服务器并发采样（信号量上限 8），一次 SSH exec 顺序执行
 //! 全部只读采样命令（`@@XXX@@` 标记分段），解析文本后写入 `ops_server_metric`。
-//! 采集维度：CPU/内存/磁盘使用率、网络入出速率（/proc/net/dev 差值）、磁盘读写速率
+//! 采集维度：CPU/内存/磁盘使用率、内存总量与磁盘总量（根分区）、网络入出速率（/proc/net/dev 差值）、磁盘读写速率
 //! （/proc/diskstats 扇区差值）、网络延迟与丢包（ping `opsNetPingTarget`，默认 223.5.5.5）、
 //! loadavg、TCP 连接总数与 TIME_WAIT 数（ss -s）、服务器配置的最大连接数（`ulimit -n`）、
 //! 系统线程总数（/proc/PID/task 目录计数）与内核线程上限（/proc/sys/kernel/threads-max）、
@@ -99,7 +99,7 @@ const FLAP_COUNT: u32 = 4;
 const COLLECT_COMMAND: &str = concat!(
     "echo '@@CPU@@'; top -bn1 | grep 'Cpu(s)'; ",
     "echo '@@MEM@@'; free -m; ",
-    "echo '@@DISK@@'; df -h /; ",
+    "echo '@@DISK@@'; df -m /; ",
     "echo '@@NET@@'; cat /proc/net/dev; ",
     "echo '@@DISKIO@@'; cat /proc/diskstats; ",
     "echo '@@UPTIME@@'; cat /proc/uptime; ",
@@ -159,6 +159,8 @@ pub struct MetricSample {
     pub cpu_cores: i64,
     /// 内存总量（MB）
     pub memory_total_mb: f64,
+    /// 磁盘总量（MB，根分区）
+    pub disk_total_mb: f64,
     /// TCP 连接总数
     pub connections: i64,
     /// TCP TIME_WAIT 连接数
@@ -711,6 +713,7 @@ impl OpsMetricCollector {
             uptime_seconds: sample.uptime_seconds,
             cpu_cores: sample.cpu_cores,
             memory_total_mb: sample.memory_total_mb,
+            disk_total_mb: sample.disk_total_mb,
             connections: sample.connections,
             tcp_time_wait: sample.tcp_time_wait,
             max_conns: sample.max_conns,
@@ -1573,7 +1576,7 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
     let (memory, memory_total_mb) = sections
         .get("MEM")
         .and_then(|s| parse_memory(s))?;
-    let disk = sections.get("DISK").and_then(|s| parse_disk(s))?;
+    let (disk, disk_total_mb) = sections.get("DISK").and_then(|s| parse_disk(s))?;
     let (net_latency, net_loss) = sections
         .get("PING")
         .map(|s| parse_ping(s))
@@ -1624,6 +1627,7 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         uptime_seconds,
         cpu_cores,
         memory_total_mb,
+        disk_total_mb,
         connections,
         tcp_time_wait,
         max_conns,
@@ -1682,16 +1686,19 @@ fn parse_memory(output: &str) -> Option<(f64, f64)> {
     Some(((used / total * 100.0).clamp(0.0, 100.0), total))
 }
 
-/// 解析 `df -h /`：根分区 Use% 列
-/// 样例：`/dev/sda1        50G   44G  3.5G  93% /`
-fn parse_disk(output: &str) -> Option<f64> {
+/// 解析 `df -m /`：根分区 Use% 列与总量列（MB）
+/// 样例：`/dev/sda1        51200   45056   3584  88% /`
+fn parse_disk(output: &str) -> Option<(f64, f64)> {
     for line in output.lines().skip(1) {
         let cols: Vec<&str> = line.split_whitespace().collect();
         if cols.len() >= 5 && cols.last() == Some(&"/") {
-            return cols[cols.len() - 2]
+            let percent = cols[cols.len() - 2]
                 .trim_end_matches('%')
                 .parse::<f64>()
-                .ok();
+                .ok()?;
+            // 常规行含设备名共 6 列（total 在第 2 列）；长设备名换行后仅 5 列（total 在第 1 列）
+            let total_mb: f64 = cols[cols.len() - 5].parse().ok()?;
+            return Some((percent, total_mb.max(0.0)));
         }
     }
     None
@@ -2048,8 +2055,8 @@ mod tests {
          Mem:           7839        6633         150         300        1055         700\n\
          Swap:          2047         100        1947\n";
 
-    const SAMPLE_DF: &str = "Filesystem      Size  Used Avail Use% Mounted on\n\
-         /dev/sda1        50G   44G  3.5G  88% /\n";
+    const SAMPLE_DF: &str = "Filesystem     1M-blocks   Used Available Use% Mounted on\n\
+         /dev/sda1        51200  45056      3584  88% /\n";
 
     const SAMPLE_NET_DEV: &str = "Inter-|   Receive                                                |  Transmit\n \
          face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n\
@@ -2100,13 +2107,17 @@ TCP:   120 (estab 50, closed 30, orphaned 0, synrecv 0, timewait 20/0), ports 0
 
     #[test]
     fn test_parse_disk() {
-        assert_eq!(parse_disk(SAMPLE_DF), Some(88.0));
+        let (percent, total_mb) = parse_disk(SAMPLE_DF).unwrap();
+        assert_eq!(percent, 88.0);
+        assert_eq!(total_mb, 51200.0);
         // 长设备名换行的 df 输出（首行无挂载点）不匹配，返回 None
-        let wrapped = "Filesystem                       Size  Used Avail Use% Mounted on\n\
+        let wrapped = "Filesystem                       1M-blocks  Used Avail Use% Mounted on\n\
              /dev/mapper/ubuntu--vg-root\n\
-                                     50G   44G  3.5G  88% /\n";
-        assert_eq!(parse_disk(wrapped), Some(88.0));
-        assert_eq!(parse_disk("Filesystem Size Used Avail Use% Mounted on\n"), None);
+                                     51200  45056  3584  88% /\n";
+        let (percent, total_mb) = parse_disk(wrapped).unwrap();
+        assert_eq!(percent, 88.0);
+        assert_eq!(total_mb, 51200.0);
+        assert_eq!(parse_disk("Filesystem 1M-blocks Used Avail Use% Mounted on\n"), None);
     }
 
     #[test]
@@ -2180,6 +2191,7 @@ TCP:   120 (estab 50, closed 30, orphaned 0, synrecv 0, timewait 20/0), ports 0
         assert_eq!(sample.uptime_seconds, 756123);
         assert_eq!(sample.cpu_cores, 8);
         assert_eq!(sample.memory_total_mb, 7839.0);
+        assert_eq!(sample.disk_total_mb, 51200.0);
         assert_eq!(sample.connections, 185);
         assert_eq!(sample.tcp_time_wait, 20);
         assert_eq!(sample.max_conns, 65535);

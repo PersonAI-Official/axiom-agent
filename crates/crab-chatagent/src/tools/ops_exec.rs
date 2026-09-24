@@ -40,7 +40,7 @@ impl FunctionTool for ExecCommandTool {
     }
 
     fn description(&self) -> &str {
-        "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。执行超过约 2 分钟转入后台并返回 executorId"
+        "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。前台等待约 2 分钟后自动转入后台继续执行并返回 executorId（用 getExecOutput 轮询进度，完成后推送终态）；预知耗时很长的任务（镜像构建、大文件下载等）直接设 background=true 立即转后台。命令输出实时流式回传，不要用 `| tail` 之类的管道把输出憋到命令结束"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -67,7 +67,13 @@ impl FunctionTool for ExecCommandTool {
                 "timeoutSec",
                 "integer",
                 Some(false),
-                "单台超时秒数，默认 120",
+                "前台等待秒数，超过后自动转入后台继续执行并返回 executorId，默认 120",
+            ),
+            FunctionToolParam::new(
+                "background",
+                "boolean",
+                Some(false),
+                "true 时立即转入后台执行并返回 executorId（适用于预知耗时很长的任务，如镜像构建、大文件下载），之后用 getExecOutput 轮询输出、stopExec 停止；默认 false 前台等待",
             ),
         ]
     }
@@ -101,6 +107,7 @@ impl FunctionTool for ExecCommandTool {
             Err(e) => return e,
         };
         let timeout_sec = arguments["timeoutSec"].as_u64();
+        let background = arguments["background"].as_bool().unwrap_or(false);
 
         // 预评估风险（enrich_start_args 注入）随 DTO 透传，执行内部优先复用，避免二次评估
         let risk_level = arguments["riskLevel"].as_str().map(String::from);
@@ -112,6 +119,7 @@ impl FunctionTool for ExecCommandTool {
             command,
             intent,
             timeout_sec,
+            background,
             risk_level,
             risk_explanation,
             risk_impact,

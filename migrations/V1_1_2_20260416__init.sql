@@ -348,6 +348,7 @@ CREATE TABLE IF NOT EXISTS `ops_server_metric` (
     `uptime_seconds` INTEGER NOT NULL DEFAULT 0,-- 系统运行时间（秒）
     `cpu_cores` INTEGER NOT NULL DEFAULT 0,       -- CPU 核心数
     `memory_total_mb` REAL NOT NULL DEFAULT 0,   -- 内存总量（MB）
+    `disk_total_mb` REAL NOT NULL DEFAULT 0,     -- 磁盘总量（MB，根分区）
     `connections` INTEGER NOT NULL DEFAULT 0,    -- TCP 连接总数
     `tcp_time_wait` INTEGER NOT NULL DEFAULT 0,  -- TCP TIME_WAIT 连接数
     `max_conns` INTEGER NOT NULL DEFAULT 0,      -- 服务器配置的最大连接数（ulimit -n，0 表示不可用）

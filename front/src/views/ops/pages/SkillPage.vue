@@ -7,7 +7,6 @@ import RemoteSkillDialog from '../components/RemoteSkillDialog.vue'
 import LocalSkillImportDialog from '../components/LocalSkillImportDialog.vue'
 import skillApi from '@/api/moudels/skill'
 import type { SkillListItem, SkillDetail } from '@/api/moudels/skill'
-import MarkdownContent from '../components/MarkdownContent.vue'
 import { formatFullTime } from '../meta'
 import { parseMetricTime } from '../stores/servers'
 
@@ -173,11 +172,6 @@ onMounted(() => {
             <div class="detail-resources">
               <span v-for="r in detail.resources" :key="r" class="ops-mono resource-tag">{{ r }}</span>
             </div>
-          </div>
-          <div class="detail-block">
-            <div class="detail-label">内容</div>
-            <MarkdownContent v-if="detail.content" :markdown="detail.content" class="detail-content" />
-            <div v-else class="detail-text">暂无内容</div>
           </div>
         </template>
       </div>
@@ -419,11 +413,6 @@ onMounted(() => {
   border-radius: var(--app-radius-xs);
   background: var(--app-bg-subtle);
   padding: 3px 6px;
-}
-
-.detail-content {
-  font-size: 13px;
-  line-height: 1.7;
 }
 
 .pager {

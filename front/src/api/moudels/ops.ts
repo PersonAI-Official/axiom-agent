@@ -90,6 +90,8 @@ export interface OpsMetricPoint {    id: string
     cpuCores: number
     /** 内存总量（MB） */
     memoryTotalMb: number
+    /** 磁盘总量（MB，根分区） */
+    diskTotalMb: number
     /** TCP 连接总数 */
     connections: number
     /** TCP TIME_WAIT 连接数 */
@@ -673,6 +675,10 @@ const ops = {
     /** 停止后台运行的命令（runCommand 转后台后） */
     stopCommand(executorId: string) {
         return invokeCommand<OpsStopCommandResult>('stop_command', { executorId })
+    },
+    /** 停止远程后台执行中的命令（execCommand 转后台后，远程发送 SIGTERM） */
+    stopExecCommand(executorId: string) {
+        return invokeCommand<OpsStopCommandResult>('ops_stop_exec', { executorId })
     },
     /** 审计日志分页查询（kw/risk/status 变更时前端防抖调用） */
     auditList(filter: OpsAuditQueryFilter) {

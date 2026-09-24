@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -44,6 +45,9 @@ pub enum ReactModelError {
 
     #[error("工具执行错误: {0}")]
     ToolExecution(String),
+
+    #[error("LLM 陷入死循环: {0}")]
+    LoopDetected(String),
 
     #[error("内部错误: {0}")]
     Internal(String),
@@ -209,6 +213,8 @@ pub struct ReactFunctionCallText {
     stop_token: std::sync::RwLock<CancellationToken>,
     /// 运行中追加发送的用户消息队列（每次向模型发起请求前排空并插入当前会话上下文）
     pending_user_messages: crate::entity::PendingUserMessageQueue,
+    /// 死循环检测器（连续相同工具 + 相同参数的重复调用跟踪）
+    loop_detector: Mutex<LoopDetector>,
 }
 
 /// 内部常量
@@ -220,6 +226,67 @@ const MAX_ASYNC_TOOL_EXECUTION_MILLIS: u64 = 10 * 60 * 1000;
 const MAX_DELEGATE_EXECUTION_MILLIS: u64 = 30 * 60 * 1000;
 /// 循环内压缩上下文的最小消息条数门槛（低于此数量压缩纯属开销）
 const COMPRESS_MIN_RECORDS: usize = 20;
+/// 死循环检测：连续相同工具 + 相同参数的判定次数
+const LOOP_DETECTION_REPEATS: usize = 5;
+/// 死循环检测：相邻两次相同调用的最大时间间隔
+const LOOP_DETECTION_INTERVAL: Duration = Duration::from_secs(5);
+
+/// 死循环检测器状态
+///
+/// 跟踪上一批工具调用的签名（工具名 + 参数序列）、连续重复次数与最近调用时间。
+#[derive(Default)]
+struct LoopDetector {
+    /// 上一批调用的签名（工具名 + 参数序列）
+    last_signature: Option<Vec<(String, serde_json::Value)>>,
+    /// 相同签名的连续批次次数
+    repeat_count: usize,
+    /// 最近一次调用时间
+    last_called_at: Option<std::time::Instant>,
+}
+
+impl LoopDetector {
+    /// 记录一批工具调用并判定是否死循环
+    ///
+    /// 签名与上一批相同且相邻间隔小于阈值时累加连续计数；
+    /// 达到判定次数且间隔满足条件时返回死循环描述，否则重置/维持计数。
+    fn record(
+        &mut self,
+        signature: Vec<(String, serde_json::Value)>,
+        now: std::time::Instant,
+    ) -> Result<(), String> {
+        let same_as_last = self
+            .last_signature
+            .as_ref()
+            .map(|last| *last == signature)
+            .unwrap_or(false);
+
+        if same_as_last {
+            let elapsed = self
+                .last_called_at
+                .map(|t| now.duration_since(t))
+                .unwrap_or_default();
+            self.repeat_count += 1;
+            self.last_called_at = Some(now);
+            if self.repeat_count >= LOOP_DETECTION_REPEATS
+                && elapsed < LOOP_DETECTION_INTERVAL
+            {
+                let (tool_name, _) = &signature[0];
+                return Err(format!(
+                    "工具 {} 已使用相同参数连续调用 {} 次（相邻间隔 {}ms，阈值 {}ms），判定 LLM 陷入死循环，已主动停止执行",
+                    tool_name,
+                    self.repeat_count,
+                    elapsed.as_millis(),
+                    LOOP_DETECTION_INTERVAL.as_millis()
+                ));
+            }
+        } else {
+            self.repeat_count = 1;
+            self.last_signature = Some(signature);
+            self.last_called_at = Some(now);
+        }
+        Ok(())
+    }
+}
 
 /// 内部对话 ID 参数名
 pub const INTERNAL_CONVERSATION_ID_PARAM: &str = "_conversationId";
@@ -346,6 +413,7 @@ impl ReactFunctionCallText {
             stop_token: std::sync::RwLock::new(CancellationToken::new()),
             pending_user_messages: pending_user_messages
                 .unwrap_or_else(crate::entity::new_pending_user_message_queue),
+            loop_detector: Mutex::new(LoopDetector::default()),
         })
     }
 
@@ -590,6 +658,7 @@ impl ReactFunctionCallText {
         self.suspended.store(false, Ordering::Relaxed);
         self.reset_cancel_token();
         self.clear_pending_permission_tool_calls().await;
+        *self.loop_detector.lock().await = LoopDetector::default();
         // 重建后的执行器丢失已加载分类工具，先从上下文历史恢复再发起请求
         self.restore_loaded_tool_categories().await;
 

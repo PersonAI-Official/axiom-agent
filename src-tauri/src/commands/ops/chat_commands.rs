@@ -2,7 +2,7 @@ use super::*;
 use std::sync::atomic::Ordering;
 use tauri::{Emitter, State};
 
-use crate::commands::chat::AgentUploadFile;
+use crate::commands::chat::{AgentUploadFile, StopCommandVo};
 use crate::config::time_format::local_time_any;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
@@ -397,6 +397,30 @@ pub async fn ops_get_exec_output(
         .get_exec_output(&executor_id)
         .map_err(AppError::Business)?;
     Ok(Res::ok(vo))
+}
+
+/// 停止远程后台执行中的命令（execCommand 转后台后卡片停止按钮用；远程尽力 SIGTERM）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_stop_exec(
+    state: State<'_, AppState>,
+    executor_id: String,
+) -> Result<Res<StopCommandVo>, AppError> {
+    if executor_id.is_empty() {
+        return Err(AppError::Validation("executorId不能为空".into()));
+    }
+    let result = state
+        .ops_handlers
+        .exec_handler()
+        .stop_exec(&executor_id)
+        .is_ok();
+    Ok(Res::ok(StopCommandVo {
+        success: result,
+        message: if result {
+            "已发送停止信号".into()
+        } else {
+            "未找到执行器或命令已结束".into()
+        },
+    }))
 }
 
 /// 审计日志分页查询（直接透传 mapper；前端 kw/risk/status 变更时防抖调用）

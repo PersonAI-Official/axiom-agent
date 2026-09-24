@@ -305,13 +305,15 @@ export async function handleMockCommand<T = unknown>(
     case 'ops_server_test_connection':
         return delay({ ok: true, latencyMs: 12, distro: 'Ubuntu 22.04 LTS', hostname: 'mock-host' } as unknown as T)
 
-    // ---- 插件客户端（堡垒机 Linux 客户端）版本检查与下载 ----
+    // ---- 插件客户端（堡垒机 Linux / Windows 客户端）版本检查与下载 ----
     case 'plugin_client_check':
         return delay({
             available: true,
             version: '1.2.0',
             versionId: 'mock-ver-plug-1',
             packages: [
+                { osType: 120, osName: 'Windows x86_64', fileName: 'axiom-agent-client-windows-x86_64.zip' },
+                { osType: 130, osName: 'Windows ARM64', fileName: 'axiom-agent-client-windows-arm64.zip' },
                 { osType: 310, osName: 'Linux x86', fileName: 'axiom-agent-client-linux-x86.tar.gz' },
                 { osType: 320, osName: 'Linux x86_64', fileName: 'axiom-agent-client-linux-x86_64.tar.gz' },
                 { osType: 330, osName: 'Linux ARM64', fileName: 'axiom-agent-client-linux-arm64.tar.gz' },

@@ -142,6 +142,17 @@ export function parseExecVoExecutorId(text: string): string | undefined {
     }
 }
 
+/** 从 execCommand 的受理 VO JSON 解析受理状态（running/completed/failed/...），非 JSON 返回 undefined */
+export function parseExecVoStatus(text: string): string | undefined {
+    if (!text) return undefined
+    try {
+        const parsed = JSON.parse(text) as Record<string, unknown>
+        return typeof parsed?.status === 'string' ? parsed.status : undefined
+    } catch {
+        return undefined
+    }
+}
+
 /** 判断 runCommand 结果是否为“转后台仍在运行”（超时或 asyncRun，result 内含拉取/停止提示语） */
 export function detectDetachedRunning(toolName: string, text: string): boolean {
     if (toolName !== 'runCommand') return false

@@ -811,7 +811,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             category_name: "远程执行",
             description: "在目标服务器执行/停止 shell 命令并获取输出（execCommand, getExecOutput, stopExec）",
             tools: vec![
-                ToolMeta { name: "execCommand", description: "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。执行超过约 2 分钟转入后台并返回 executorId" },
+                ToolMeta { name: "execCommand", description: "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。前台等待约 2 分钟后自动转入后台继续执行并返回 executorId；预知耗时很长的任务设 background=true 立即转后台" },
                 ToolMeta { name: "getExecOutput", description: "获取后台执行中/已完成命令的输出（对标本地 getCurrentConsoleOutput）" },
                 ToolMeta { name: "stopExec", description: "停止指定后台执行中的命令（远程发送 SIGTERM）" },
             ],

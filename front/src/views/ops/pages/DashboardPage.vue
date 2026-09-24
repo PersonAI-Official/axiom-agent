@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
+import { useOpsChatStore } from '../stores/chat'
 import {
     Server as ServerIcon,
     Search,
@@ -15,6 +16,8 @@ import {
     FileBarChart,
     ShieldAlert,
     Database,
+    Copy,
+    Check,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import StatCard from '../components/StatCard.vue'
@@ -43,6 +46,7 @@ const $api = apiList as {
 const opsNav = useOpsNavStore()
 const servers = useOpsServersStore()
 const dsStore = useOpsDatasourcesStore()
+const chat = useOpsChatStore()
 const router = useRouter()
 // stats 是 store 的 computed，必须包一层保持响应式，否则初次加载时拿到的是空快照
 const s = computed(() => servers.stats)
@@ -169,6 +173,18 @@ function openChatFromDetail() {
     goto('chat')
 }
 
+// 资源趋势弹窗「新建对话」：创建绑定当前服务器的新会话，并进入对话运维页
+async function openChatWithServer() {
+    const srv = selectedServer.value
+    if (!srv) return
+    selectedServerId.value = null
+    if (!servers.servers.length) {
+        await servers.load().catch(() => {})
+    }
+    await chat.newSession([srv.id], '新会话')
+    goto('chat')
+}
+
 // 跳转到对应的告警分析处理报告（报表中心 · 告警分析页签，携带告警日期定位当日报告）
 function gotoReport() {
     const a = detailAlert.value
@@ -193,14 +209,64 @@ interface ServerMetrics {
 
 const serverMetricsMap = ref<Map<string, ServerMetrics>>(new Map())
 
-type MetricSortKey = 'resource' | 'name'
-const metricSortKey = ref<MetricSortKey>('resource')
+// 资源监控表列排序：点击表头切换，同列再点反转方向
+type MetricSortKey =
+    | 'name'
+    | 'uptime'
+    | 'cpu'
+    | 'memory'
+    | 'memoryTotal'
+    | 'disk'
+    | 'netIn'
+    | 'netOut'
+    | 'diskRead'
+    | 'diskWrite'
+    | 'connections'
+    | 'tcpTimeWait'
+    | 'cpuCores'
+const metricSortKey = ref<MetricSortKey>('cpu')
+const metricSortAsc = ref(false)
 
 // 名称 / IP 模糊匹配关键字（大小写不敏感，空串不过滤）
 const serverKeyword = ref('')
 
-function totalUsage(srv: Server): number {
-    return srv.cpu + srv.memory + srv.disk
+/** 排序列数值取值（name 走名称/IP 字典序，不经过此函数） */
+function metricValue(srv: Server, key: MetricSortKey): number {
+    switch (key) {
+    case 'uptime': return srv.uptimeSeconds
+    case 'cpu': return srv.cpu
+    case 'memory': return srv.memory
+    case 'memoryTotal': return srv.memoryTotalMb
+    case 'disk': return srv.disk
+    case 'netIn': return srv.netIn
+    case 'netOut': return srv.netOut
+    case 'diskRead': return srv.diskRead
+    case 'diskWrite': return srv.diskWrite
+    case 'connections': return srv.connections
+    case 'tcpTimeWait': return srv.tcpTimeWait
+    case 'cpuCores': return srv.cpuCores
+    case 'name': return 0
+    }
+}
+
+/** 点击表头：新列默认数值降序 / 名称升序，同列再点反转升降序 */
+function toggleMetricSort(key: MetricSortKey) {
+    if (metricSortKey.value === key) {
+        metricSortAsc.value = !metricSortAsc.value
+        return
+    }
+    metricSortKey.value = key
+    metricSortAsc.value = key === 'name'
+}
+
+/** 表头排序态样式（活动列高亮 + 方向箭头） */
+function thSortClass(key: MetricSortKey): Record<string, boolean> {
+    return {
+        'th-sort': true,
+        'th-sort--active': metricSortKey.value === key,
+        'th-sort--asc': metricSortKey.value === key && metricSortAsc.value,
+        'th-sort--desc': metricSortKey.value === key && !metricSortAsc.value,
+    }
 }
 
 const monitorServers = computed(() => {
@@ -210,15 +276,16 @@ const monitorServers = computed(() => {
         if (!kw) return true
         return s.name.toLowerCase().includes(kw) || s.host.toLowerCase().includes(kw)
     })
-    if (metricSortKey.value === 'name') {
-        list.sort((a, b) => {
+    const key = metricSortKey.value
+    const dir = metricSortAsc.value ? 1 : -1
+    list.sort((a, b) => {
+        if (key === 'name') {
             const nc = a.name.localeCompare(b.name, 'zh-CN')
-            if (nc !== 0) return nc
-            return a.host.localeCompare(b.host)
-        })
-    } else {
-        list.sort((a, b) => totalUsage(b) - totalUsage(a))
-    }
+            if (nc !== 0) return nc * dir
+            return a.host.localeCompare(b.host) * dir
+        }
+        return (metricValue(a, key) - metricValue(b, key)) * dir
+    })
     return list.slice(0, 20)
 })
 
@@ -309,6 +376,37 @@ async function openServerChart(srv: Server) {
         selectedMetrics.value = points
     } finally {
         selectedLoading.value = false
+    }
+}
+
+// ─── 复制 IP（资源监控表格行 + 趋势弹窗共用逻辑） ──────────────
+
+/** 表格中已复制 IP 的服务器 id（1.5s 后还原图标） */
+const copiedHostId = ref('')
+async function copyHostIp(srv: Server) {
+    if (!srv.host) return
+    try {
+        await navigator.clipboard.writeText(srv.host)
+        copiedHostId.value = srv.id
+        setTimeout(() => {
+            if (copiedHostId.value === srv.id) copiedHostId.value = ''
+        }, 1500)
+    } catch {
+        /* ignore */
+    }
+}
+
+/** 趋势弹窗中已复制 IP 标记 */
+const copiedDetailIp = ref(false)
+async function copyDetailIp() {
+    const host = selectedServer.value?.host
+    if (!host) return
+    try {
+        await navigator.clipboard.writeText(host)
+        copiedDetailIp.value = true
+        setTimeout(() => (copiedDetailIp.value = false), 1500)
+    } catch {
+        /* ignore */
     }
 }
 
@@ -632,19 +730,6 @@ function gotoFindings() {
                   placeholder="搜索名称 / IP"
                 />
               </div>
-              <div class="sort-switch">
-                <span class="sort-switch-label ops-mono-tag">排序</span>
-                <button
-                  class="sort-btn"
-                  :class="{ 'sort-btn--active': metricSortKey === 'resource' }"
-                  @click="metricSortKey = 'resource'"
-                >资源占有率</button>
-                <button
-                  class="sort-btn"
-                  :class="{ 'sort-btn--active': metricSortKey === 'name' }"
-                  @click="metricSortKey = 'name'"
-                >名称/IP</button>
-              </div>
               <div class="legend">
                 <span class="legend-item"><span class="ops-dot ops-dot--ok" />正常</span>
                 <span class="legend-item"><span class="ops-dot ops-dot--warn" />警告</span>
@@ -657,19 +742,19 @@ function gotoFindings() {
           <table class="metric-table">
             <thead>
               <tr>
-                <th class="col-server">服务器</th>
-                <th class="col-num">运行时间</th>
-                <th class="col-num">CPU</th>
-                <th class="col-num">内存</th>
-                <th class="col-num">内存总量</th>
-                <th class="col-num">磁盘</th>
-                <th class="col-num">下载带宽</th>
-                <th class="col-num">上传带宽</th>
-                <th class="col-num">磁盘读</th>
-                <th class="col-num">磁盘写</th>
-                <th class="col-num">连接数</th>
-                <th class="col-num">TCP_tw</th>
-                <th class="col-num">CPU核</th>
+                <th class="col-server" :class="thSortClass('name')" @click="toggleMetricSort('name')">服务器</th>
+                <th class="col-num" :class="thSortClass('uptime')" @click="toggleMetricSort('uptime')">运行时间</th>
+                <th class="col-num" :class="thSortClass('cpu')" @click="toggleMetricSort('cpu')">CPU</th>
+                <th class="col-num" :class="thSortClass('memory')" @click="toggleMetricSort('memory')">内存</th>
+                <th class="col-num" :class="thSortClass('memoryTotal')" @click="toggleMetricSort('memoryTotal')">内存总量</th>
+                <th class="col-num" :class="thSortClass('disk')" @click="toggleMetricSort('disk')">磁盘</th>
+                <th class="col-num" :class="thSortClass('netIn')" @click="toggleMetricSort('netIn')">下载带宽</th>
+                <th class="col-num" :class="thSortClass('netOut')" @click="toggleMetricSort('netOut')">上传带宽</th>
+                <th class="col-num" :class="thSortClass('diskRead')" @click="toggleMetricSort('diskRead')">磁盘读</th>
+                <th class="col-num" :class="thSortClass('diskWrite')" @click="toggleMetricSort('diskWrite')">磁盘写</th>
+                <th class="col-num" :class="thSortClass('connections')" @click="toggleMetricSort('connections')">连接数</th>
+                <th class="col-num" :class="thSortClass('tcpTimeWait')" @click="toggleMetricSort('tcpTimeWait')">TCP_tw</th>
+                <th class="col-num" :class="thSortClass('cpuCores')" @click="toggleMetricSort('cpuCores')">CPU核</th>
               </tr>
             </thead>
             <tbody>
@@ -684,7 +769,17 @@ function gotoFindings() {
                   <div class="server-cell">
                     <span class="ops-dot" :class="srv.status === 'online' ? 'ops-dot--ok' : srv.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
                     <span class="ops-mono server-cell-name">{{ srv.name }}</span>
-                    <span class="ops-mono-tag server-cell-host">{{ srv.host }}</span>
+                    <span class="ops-mono-tag server-cell-host">
+                      {{ srv.host }}
+                      <button
+                        class="ip-copy-btn"
+                        :class="{ 'ip-copy-btn--done': copiedHostId === srv.id }"
+                        :title="copiedHostId === srv.id ? '已复制' : '复制 IP'"
+                        @click.stop="copyHostIp(srv)"
+                      >
+                        <component :is="copiedHostId === srv.id ? Check : Copy" :size="11" />
+                      </button>
+                    </span>
                   </div>
                 </td>
                 <td class="col-num ops-mono">{{ srv.uptime || '-' }}</td>
@@ -895,13 +990,26 @@ function gotoFindings() {
         <div v-if="selectedServer" class="server-detail-head">
           <span class="ops-dot" :class="selectedServer.status === 'online' ? 'ops-dot--ok' : selectedServer.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--faint'" />
           <span class="ops-mono server-detail-name">{{ selectedServer.name }}</span>
-          <span class="ops-mono-tag ops-text-faint">{{ selectedServer.host }}</span>
+          <span class="ops-mono-tag ops-text-faint server-detail-ip">
+            {{ selectedServer.host }}
+            <button
+              class="ip-copy-btn"
+              :class="{ 'ip-copy-btn--done': copiedDetailIp }"
+              :title="copiedDetailIp ? '已复制' : '复制 IP'"
+              @click="copyDetailIp"
+            >
+              <component :is="copiedDetailIp ? Check : Copy" :size="11" />
+            </button>
+          </span>
           <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--accent" />CPU</span>
           <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--warn" />内存</span>
           <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--info" />下载</span>
           <span class="ops-mono-tag legend-item"><span class="ops-dot ops-dot--ok" />上传</span>
           <span class="ops-mono-tag legend-item"><span class="ops-dot io-dot--read" />IO读</span>
           <span class="ops-mono-tag legend-item"><span class="ops-dot io-dot--write" />IO写</span>
+          <button class="ops-btn-primary server-detail-chat-btn" @click="openChatWithServer">
+            <Terminal :size="13" /> 新建对话
+          </button>
         </div>
         <div
           v-if="selectedLoading"
@@ -1099,46 +1207,28 @@ function gotoFindings() {
   font-size: 12px;
 }
 
-.sort-switch {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  background: var(--app-bg-soft);
-  border: 1px solid var(--app-line);
-  border-radius: 4px;
-  overflow: hidden;
-}
-
-.sort-switch-label {
-  padding: 0 8px;
-  color: var(--app-text-tertiary);
-  border-right: 1px solid var(--app-line);
-}
-
-.sort-btn {
-  height: 24px;
-  padding: 0 10px;
-  font-size: 12px;
-  font-family: var(--app-code-font-family);
-  color: var(--app-text-secondary);
-  background: transparent;
-  border: none;
+/* 表头点击排序：活动列高亮并显示方向箭头 */
+.th-sort {
   cursor: pointer;
-  transition: all 0.15s;
+  user-select: none;
 
   &:hover {
     color: var(--app-text);
-    background: var(--app-bg-hover);
   }
 
-  &--active {
-    color: var(--app-white);
-    background: var(--app-accent);
+  &--active,
+  &--active:hover {
+    color: var(--app-accent);
+  }
 
-    &:hover {
-      color: var(--app-white);
-      background: var(--app-accent);
-    }
+  &--asc::after {
+    content: '↑';
+    margin-left: 4px;
+  }
+
+  &--desc::after {
+    content: '↓';
+    margin-left: 4px;
   }
 }
 
@@ -1230,7 +1320,36 @@ thead th.col-server {
 }
 
 .server-cell-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--app-text-tertiary);
+}
+
+/* IP 复制按钮（资源监控表格 + 趋势弹窗共用） */
+.ip-copy-btn {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+  transition: all 0.15s;
+
+  &:hover {
+    color: var(--app-text);
+    background: var(--app-bg-hover);
+  }
+
+  &.ip-copy-btn--done,
+  &.ip-copy-btn--done:hover {
+    color: var(--app-success);
+  }
 }
 
 .metric-row {
@@ -1354,6 +1473,20 @@ thead th.col-server {
   font-size: 14px;
   font-weight: 600;
   color: var(--app-text);
+}
+
+.server-detail-ip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 弹窗内「新建对话」：靠右放置，窄屏时随头部换行 */
+.server-detail-chat-btn {
+  margin-left: auto;
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12px;
 }
 
 .legend-item {

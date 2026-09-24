@@ -40,7 +40,7 @@ regex = "1"
 futures-util = "0.3"
 async-stream = "0.3"
 tokio-stream = "0.1"
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "charset", "http2", "system-proxy"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 clap = { version = "4", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -58,18 +58,25 @@ crab-embedding = { path = "../crates/crab-embedding" }
 crab-skin = { path = "../crates/crab-skin" }
 
 # 服务器运维（ops）依赖
-ssh2 = "0.9"
+# russh：纯 Rust 原生异步 SSH（替代 ssh2/libssh2-sys，消除 Unix 下 openssl-sys 依赖）；
+# 显式选 ring 加密后端（default 为 aws-lc-rs），与全树 rustls 的 ring provider 对齐
+russh = { version = "0.63.3", default-features = false, features = ["flate2", "ring", "rsa"] }
+russh-sftp = "3.0"
 sha2 = "0.10"
 rust_xlsxwriter = "0.79"
-rustls = "0.23"
-tokio-rustls = "0.26"
+# 显式 ring provider（default 含 aws_lc_rs，会与 reqwest 的 __rustls-ring 叠加导致
+# rustls 0.23 同时启用两个 provider，ClientConfig::builder() 运行时解析歧义 panic）
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 webpki-roots = "1"
 
 # 数据库数据源管理（见 docs/服务器运维智能体设计文档/03-后端模块设计.md §4.12）
-mysql = "25"                   # MySQL / MariaDB 客户端（同步，配合 spawn_blocking，与 ssh2 同思路）
+mysql = { version = "25", default-features = false, features = ["minimal-rust"] }  # MySQL / MariaDB 客户端（同步，配合 spawn_blocking，与 ssh2 同思路；minimal-rust = flate2 rust_backend，不含 TLS——当前未配置 ssl_opts）
 postgres = { version = "0.19", features = ["with-chrono-0_4"] }  # PostgreSQL（同步）
 redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }  # Redis（async，ConnectionManager 需 connection-manager feature）
-tiberius = { version = "0.12", features = ["tokio"] }    # MSSQL（async）
+# MSSQL（async）：default-features=false 去掉默认的 native-tls，改用 rustls；
+# 显式加回 tds73（default 含 tds73+winauth+native-tls）。"tokio" 不是 tiberius 的 feature，去掉
+tiberius = { version = "0.12", default-features = false, features = ["tds73", "rustls"] }
 tokio-util = { version = "0.7", features = ["compat"] }  # tiberius 连接 TcpStream 需要 compat_write
 rusqlite = { version = "0.31", features = ["bundled"] }  # SQLite 数据源（与 crab-storage 版本对齐）
 aes-gcm = "0.10"               # 凭证加密 AES-256-GCM（见 §6）

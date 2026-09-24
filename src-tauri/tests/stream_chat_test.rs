@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axiom_agent_desktop_lib::commands::chat::stream_chat::{
-    build_chat_ai_model_config, get_config_value, read_tool_permissions,
+    build_chat_ai_model_config, get_config_value, read_tool_permissions, ModelTier,
 };
 use crab_reactmodel::ToolPermissionType;
 use crab_storage::{SystemConfigMapper, SystemConfigPo};
@@ -62,7 +62,8 @@ async fn test_build_chat_ai_model_config_direct_mode_system_key() {
 
     let config = build_chat_ai_model_config(
         "openai", "gpt-4", "https://api.openai.com/v1",
-        "sk-system-key", "", &mapper,
+        "sk-system-key", &mapper,
+        ModelTier::Low, None,
     ).await;
 
     assert_eq!(config.vendor.as_deref(), Some("openai"));
@@ -72,17 +73,18 @@ async fn test_build_chat_ai_model_config_direct_mode_system_key() {
     assert!(config.remote_server_api_key.is_none());
 }
 
-/// 测试2：直连模式 — 智能体专属 apiKey 优先
+/// 测试2：直连模式 — apiKey 由调用方解析后传入（智能体专属 key 优先逻辑在调用方）
 #[tokio::test]
 async fn test_build_chat_ai_model_config_direct_mode_agent_key() {
     let mapper: Arc<dyn SystemConfigMapper> = Arc::new(MockSystemConfigMapper::new(vec![]));
 
     let config = build_chat_ai_model_config(
         "openai", "gpt-4", "https://api.openai.com/v1",
-        "sk-system-key", "sk-agent-key", &mapper,
+        "sk-agent-key", &mapper,
+        ModelTier::Low, None,
     ).await;
 
-    assert_eq!(config.api_key.as_deref(), Some("sk-agent-key"), "智能体专属 apiKey 应优先");
+    assert_eq!(config.api_key.as_deref(), Some("sk-agent-key"), "调用方传入的 apiKey 应原样使用");
 }
 
 /// 测试3：直连模式 — vendor 为空时默认 openai
@@ -92,7 +94,8 @@ async fn test_build_chat_ai_model_config_default_vendor() {
 
     let config = build_chat_ai_model_config(
         "", "gpt-4", "https://api.openai.com/v1",
-        "sk-key", "", &mapper,
+        "sk-key", &mapper,
+        ModelTier::Low, None,
     ).await;
 
     assert_eq!(config.vendor.as_deref(), Some("openai"), "vendor 为空应默认 openai");
@@ -110,7 +113,8 @@ async fn test_build_chat_ai_model_config_server_remote() {
 
     let config = build_chat_ai_model_config(
         "server_remote", "remote-model", "",
-        "", "", &mapper,
+        "", &mapper,
+        ModelTier::Low, None,
     ).await;
 
     assert_eq!(config.vendor.as_deref(), Some("server_remote"));
@@ -133,7 +137,8 @@ async fn test_build_chat_ai_model_config_server_remote_fallback_token() {
 
     let config = build_chat_ai_model_config(
         "server_remote", "model", "https://custom.url",
-        "", "", &mapper,
+        "", &mapper,
+        ModelTier::Low, None,
     ).await;
 
     assert_eq!(config.remote_server_api_key.as_deref(), Some("token-fallback"), "应回退到 serverAuthToken");

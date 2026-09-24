@@ -332,6 +332,24 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         "../../migrations/V1_1_3_20260921__ops_analyze_debounce_2h.sql"
     ))?;
 
+    // 指标采样表补齐磁盘总量列（资源水位展示用；新库 init.sql 已含该列，存量库幂等加列）
+    migrate_server_metric_disk_total(conn)?;
+
+    Ok(())
+}
+
+/// 老库迁移：ops_server_metric 增加磁盘总量列（幂等）
+fn migrate_server_metric_disk_total(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    let has_disk_total: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('ops_server_metric') WHERE name = 'disk_total_mb'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_disk_total == 0 {
+        conn.execute_batch(
+            "ALTER TABLE ops_server_metric ADD COLUMN disk_total_mb REAL NOT NULL DEFAULT 0",
+        )?;
+    }
     Ok(())
 }
 
@@ -1570,6 +1588,7 @@ pub fn run() {
             commands::ops::ops_chat_send,
             commands::ops::ops_chat_stop,
             commands::ops::ops_get_exec_output,
+            commands::ops::ops_stop_exec,
             // 服务器运维模式 (ops: 审计 / 备份 / 网关状态)
             commands::ops::ops_audit_list,
             commands::ops::ops_backup_list,
@@ -1694,7 +1713,7 @@ pub fn run() {
             commands::updater::start_download_update,
             commands::updater::apply_update,
             commands::updater::get_update_status,
-            // 插件客户端（堡垒机 Linux 客户端）版本检查与下载
+            // 插件客户端（堡垒机 Linux / Windows 客户端）版本检查与下载
             commands::plugin_client::plugin_client_check,
             commands::plugin_client::plugin_client_download_url,
             // 反馈会话（crab-serverapi FeedbackClient：聊天式反馈）

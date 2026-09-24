@@ -32,6 +32,9 @@ impl TauriOpsExecHandler {
 }
 
 /// 逐台串行执行（前后台共用），结束后更新注册表并推送完成事件
+///
+/// 单台不设执行超时：前台预算到点转后台后，SSH 调用继续等到远端命令结束，
+/// 输出与审计记录真实结果；远端卡死由 stopExec 发送 SIGTERM 兜底。
 #[allow(clippy::too_many_arguments)]
 async fn run_exec_all(
     deps: Arc<OpsSharedDeps>,
@@ -41,7 +44,6 @@ async fn run_exec_all(
     command: String,
     intent: String,
     verdict: OpsRiskVerdict,
-    per_server_timeout: u64,
     confirmed_by: String,
     output_emitter: Option<crab_chatmodel::ToolOutputEmitter>,
 ) -> (String, String, Option<i32>) {
@@ -49,6 +51,19 @@ async fn run_exec_all(
     let mut last_exit: Option<i32> = None;
     let mut overall_ok = true;
     let mut stopped = false;
+
+    // 实时输出发射器：透传 TOOL_CALL_CHUNK，同时把增量同步进注册表，
+    // 使 getExecOutput 在命令执行期间也能轮询到实时进度
+    let live_holder = holder.clone();
+    let live_forward = output_emitter;
+    let emitter: crab_chatmodel::ToolOutputEmitter =
+        Arc::new(move |chunk: &str, _stream: &str| {
+            if let Some(forward) = &live_forward {
+                forward(chunk, _stream);
+            }
+            let mut h = live_holder.lock().unwrap();
+            h.output = truncate_output(&format!("{}{}", h.output, chunk));
+        });
 
     for po in &servers {
         if holder.lock().unwrap().stop_flag.load(Ordering::Relaxed) {
@@ -61,18 +76,12 @@ async fn run_exec_all(
         let header = format!("\n===== {} ({}) =====\n", po.name, po.id);
         agg.push_str(&header);
         // 实时上报服务器分隔头（TOOL_CALL_CHUNK），便于前端区分多台输出
-        if let Some(em) = &output_emitter {
-            em(&header, "system");
-        }
+        emitter(&header, "system");
 
-        let exec_result = tokio::time::timeout(
-            std::time::Duration::from_secs(per_server_timeout),
-            deps.ssh_pool.exec(&po.id, &command, output_emitter.clone()),
-        )
-        .await;
+        let exec_result = deps.ssh_pool.exec(&po.id, &command, Some(emitter.clone())).await;
 
         match exec_result {
-            Ok(Ok(result)) => {
+            Ok(result) => {
                 let output = format!("{}{}", result.stdout, result.stderr);
                 agg.push_str(&output);
                 if !output.ends_with('\n') {
@@ -102,7 +111,7 @@ async fn run_exec_all(
                     confirmed_by: Some(confirmed_by.clone()),
                 });
             }
-            Ok(Err(e)) => {
+            Err(e) => {
                 overall_ok = false;
                 agg.push_str(&format!("[SSH 执行失败: {}]\n", e));
                 deps.write_audit(OpsAuditEntry {
@@ -118,26 +127,6 @@ async fn run_exec_all(
                     output: Some(e),
                     exit_code: None,
                     duration_ms: 0,
-                    confirmed_by: Some(confirmed_by.clone()),
-                });
-            }
-            Err(_) => {
-                overall_ok = false;
-                let msg = format!("单台执行超过 {} 秒超时", per_server_timeout);
-                agg.push_str(&format!("[{}]\n", msg));
-                deps.write_audit(OpsAuditEntry {
-                    session_id: None,
-                    server_id: po.id.clone(),
-                    server_name: po.name.clone(),
-                    operator: "agent".to_string(),
-                    intent: intent.clone(),
-                    explanation: Some(verdict.explanation.clone()),
-                    command: command.clone(),
-                    risk: verdict.level.clone(),
-                    status: AUDIT_FAILED.to_string(),
-                    output: Some(msg),
-                    exit_code: None,
-                    duration_ms: per_server_timeout as i64 * 1000,
                     confirmed_by: Some(confirmed_by.clone()),
                 });
             }
@@ -298,9 +287,10 @@ impl OpsExecHandler for TauriOpsExecHandler {
             });
         }
 
-        // 逐台串行执行；同步等待预算 timeout_sec，超过转后台
+        // 逐台串行执行；同步等待前台预算 timeout_sec，超过自动转后台（命令继续执行，结果照常记录）
         holder.lock().unwrap().status = "running".to_string();
-        // Box::pin：超时后整个 future 移入后台 spawn 继续执行（SSH 调用不中断）
+        // Box::pin：前台预算到点后整个 future 移入后台 spawn 继续执行（SSH 调用不中断，
+        // 直到远端命令结束，输出/审计记录真实结果）
         let mut fut = Box::pin(run_exec_all(
             self.deps.clone(),
             executor_id.clone(),
@@ -309,10 +299,21 @@ impl OpsExecHandler for TauriOpsExecHandler {
             request.command.clone(),
             request.intent.clone(),
             verdict,
-            timeout_sec,
             confirmed_by,
             output_emitter,
         ));
+        if request.background {
+            // background=true：受理即返回，命令直接转后台执行
+            tokio::spawn(async move {
+                fut.await;
+            });
+            return Ok(OpsExecAcceptedVo {
+                executor_id,
+                status: "running".to_string(),
+                message: Some("已在后台执行，可通过 getExecOutput 查询进度".to_string()),
+                output: None,
+            });
+        }
         let budget = std::time::Duration::from_secs(timeout_sec);
         let outcome = block_on_async(async move {
             match tokio::time::timeout(budget, &mut fut).await {
@@ -338,7 +339,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 executor_id: executor_id.clone(),
                 status: "running".to_string(),
                 message: Some(format!(
-                    "执行超过 {} 秒，已转入后台，可通过 getExecOutput 查询进度",
+                    "执行超过 {} 秒，已转入后台继续执行，可通过 getExecOutput 查询进度",
                     timeout_sec
                 )),
                 output: None,
@@ -392,9 +393,10 @@ impl OpsExecHandler for TauriOpsExecHandler {
             (h.server_ids.clone(), h.command.clone())
         };
 
-        // 尽力而为：向目标服务器发送 SIGTERM（单台失败不影响其余）
+        // 尽力而为：向目标服务器后台发送 SIGTERM（单台失败不影响其余）。
+        // 不阻塞等待：运行中命令持有该服务器的 SSH 会话锁，SIGTERM 排队至其结束后送达
         let pool = self.deps.ssh_pool.clone();
-        block_on_async(async move {
+        tokio::spawn(async move {
             let quoted = command.replace('\'', r"'\''");
             for sid in server_ids {
                 let cmd = format!("pkill -TERM -f '{}'", truncate_chars(&quoted, 200));

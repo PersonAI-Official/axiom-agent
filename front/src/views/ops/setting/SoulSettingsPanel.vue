@@ -29,7 +29,7 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
                 <el-input
                     :model-value="props.form.soulContent"
                     type="textarea"
-                    :rows="14"
+                    :autosize="{ minRows: 14, maxRows: 30 }"
                     resize="vertical"
                     placeholder="请输入运维助手的场景提示词..."
                     @update:model-value="(value) => updateForm('soulContent', value)"

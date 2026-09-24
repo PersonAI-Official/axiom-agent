@@ -7,6 +7,8 @@ const props = withDefaults(
     defineProps<{
     value: number // 0-100
     label?: string
+    /** 容量备注（如 "2c" / "8G"），显示在百分比后的淡色文本 */
+    meta?: string
     tone?: Tone
     compact?: boolean
   }>(),
@@ -42,6 +44,7 @@ const barStyle = computed(() => ({
     </div>
     <span v-if="label" class="ops-mono-tag label">{{ label }}</span>
     <span class="ops-mono value" :class="`ops-tone-${tone === 'auto' ? 'accent' : tone}`">{{ value }}%</span>
+    <span v-if="meta" class="ops-mono-tag meta">{{ meta }}</span>
   </div>
 </template>
 
@@ -80,6 +83,12 @@ const barStyle = computed(() => ({
 .value {
   flex-shrink: 0;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meta {
+  flex-shrink: 0;
+  color: var(--app-text-tertiary);
   font-variant-numeric: tabular-nums;
 }
 </style>

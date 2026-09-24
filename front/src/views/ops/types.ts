@@ -39,6 +39,8 @@ export interface Server {
   cpuCores: number
   /** 内存总量（MB） */
   memoryTotalMb: number
+  /** 磁盘总量（MB，根分区） */
+  diskTotalMb: number
   /** TCP 连接总数 */
   connections: number
   /** TCP TIME_WAIT 连接数 */
