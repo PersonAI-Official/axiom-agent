@@ -212,7 +212,7 @@ fn build_system_prompt_planning_requires_confirmation_by_default() {
     let handler = make_handler();
     let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("`setFileContent` 写计划文档"));
-    assert!(prompt.contains("`askUser` 确认后再执行"));
+    assert!(prompt.contains("与用户确认后再执行"));
     assert!(prompt.contains("注明「指令明确，直接执行」后跳过确认"));
     assert!(prompt.contains("计划文档属交付物，任务结束后保留；用户要求删除时才删"));
 }
@@ -223,7 +223,7 @@ fn build_system_prompt_planning_keeps_ask_user_when_denied() {
     let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 任务规划指南"));
     assert!(prompt.contains("`setFileContent` 写计划文档"));
-    assert!(prompt.contains("`askUser` 确认后再执行"));
+    assert!(prompt.contains("与用户确认后再执行"));
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn build_system_prompt_planning_omits_file_tool_when_denied() {
     let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 任务规划指南"));
     assert!(!prompt.contains("`setFileContent` 写计划文档"));
-    assert!(prompt.contains("`askUser` 确认后再执行"));
+    assert!(prompt.contains("与用户确认后再执行"));
 }
 
 #[test]
