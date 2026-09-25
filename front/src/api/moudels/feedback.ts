@@ -7,6 +7,8 @@ export interface FeedbackMessage {
     content?: string
     images: string[]
     createdAt?: string
+    /** 反馈来源（仅用户消息有值）：public=官网，其余为客户端产品编码；管理员回复为空 */
+    source?: string
 }
 
 /** 反馈会话消息分页（第 1 页为最新一页，items 按时间升序） */

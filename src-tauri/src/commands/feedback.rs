@@ -45,6 +45,8 @@ pub struct FeedbackMessageVo {
     /// 图片 base64 列表（服务端 JSON 数组文本已经 `image_list` 解析）
     pub images: Vec<String>,
     pub created_at: Option<String>,
+    /// 反馈来源（仅用户消息有值）：public=官网，其余为客户端产品编码；管理员回复为空
+    pub source: Option<String>,
 }
 
 impl From<crab_serverapi::feedback::FeedbackMessage> for FeedbackMessageVo {
@@ -56,6 +58,7 @@ impl From<crab_serverapi::feedback::FeedbackMessage> for FeedbackMessageVo {
             content: m.content,
             images,
             created_at: m.created_at,
+            source: m.source,
         }
     }
 }

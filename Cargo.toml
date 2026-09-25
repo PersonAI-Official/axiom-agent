@@ -42,3 +42,8 @@ panic = "abort"                  # panic 时直接终止，减少二进制体积
 [profile.release.package."*"]
 opt-level = 3
 codegen-units = 256
+
+# 临时：crab-serverapi 指向本地 SDK 源码（反馈新增 source 来源字段，尚未推送到 gitee）。
+# SDK 提交推送后：删除本段，并将各 Cargo.toml 中 rev = "3bb215d..." 更新为新提交，再执行 cargo update -p crab-serverapi
+[patch."https://gitee.com/person-ai/person-ai-index-rust-sdk.git"]
+crab-serverapi = { path = "../person-ai-index-rust-sdk" }

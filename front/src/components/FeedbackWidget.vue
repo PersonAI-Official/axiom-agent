@@ -249,6 +249,11 @@ function isMine(msg: FeedbackMessage) {
     return msg.messageType === 0
 }
 
+/** 用户消息是否来自官网（本端发送的消息不标注） */
+function isFromWebsite(msg: FeedbackMessage) {
+    return msg.source === 'public'
+}
+
 function toImgSrc(img: string) {
     return img.startsWith('data:') ? img : `data:image/png;base64,${img}`
 }
@@ -316,7 +321,10 @@ function scrollToBottom() {
                                 <img v-for="(img, j) in msg.images" :key="j" :src="toImgSrc(img)" alt="反馈图片" />
                             </div>
                         </div>
-                        <span v-if="msg.createdAt" class="feedback-time">{{ formatTime(msg.createdAt) }}</span>
+                        <span v-if="msg.createdAt" class="feedback-time">
+                            <span v-if="isFromWebsite(msg)" class="feedback-origin">来自官网</span>
+                            {{ formatTime(msg.createdAt) }}
+                        </span>
                     </div>
                 </div>
 
@@ -575,6 +583,14 @@ function scrollToBottom() {
     margin-top: 3px;
     font-size: 10px;
     color: var(--app-text-tertiary);
+}
+
+.feedback-origin {
+    margin-right: 4px;
+    padding: 0 4px;
+    border: 1px solid var(--app-line);
+    border-radius: var(--app-radius-xs);
+    background: var(--app-bg-fill);
 }
 
 .feedback-input {
