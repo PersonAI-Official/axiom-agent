@@ -33,6 +33,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type opsApi from '@/api/moudels/ops'
 import type serverAuthApi from '@/api/moudels/serverAuth'
 import type updaterApi from '@/api/moudels/updater'
+import type configApi from '@/api/moudels/config'
 import type { OpsGatewayStatus } from '@/api/moudels/ops'
 import type { ServerAuthAccountInfo } from '@/api/moudels/serverAuth'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
@@ -40,6 +41,15 @@ import { useOpsChatStore } from '../stores/chat'
 import { useOpsConfigStore, pageAllowed } from '../stores/config'
 import { useOpsServersStore, parseMetricTime } from '../stores/servers'
 import { useSkinStore } from '@/config/pinia/skin'
+import {
+    matchesShortcut,
+    parseShortcutConfig,
+    SHORTCUT_ACTIONS,
+    shortcutBindings,
+    shortcutBindingsRevision,
+    setShortcutBindings,
+    type ShortcutAction,
+} from '../stores/keyboardShortcuts'
 import { formatFullTime, formatTime } from '../meta'
 import { openExternalUrl } from '@/utils/tauri'
 import SystemIntroTip from './SystemIntroTip.vue'
@@ -53,7 +63,7 @@ const skinStore = useSkinStore()
 const showMoreMenu = ref(false)
 const showUserMenu = ref(false)
 const showSkinSubmenu = ref(false)
-const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi; updater: typeof updaterApi }
+const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi; updater: typeof updaterApi; config: typeof configApi }
 
 // 获取积分跳转地址（Web 门户积分页）
 const CREDITS_URL = 'https://personai.chat/person-ai-index/user/home/credits'
@@ -151,12 +161,58 @@ async function refreshAccount() {
 
 // ---- Quest 列表操作 ----
 async function newSession() {
-    if (!servers.servers.length) {
-        await servers.load().catch(() => {})
+    if (creatingSession) return
+    creatingSession = true
+    try {
+        if (!servers.servers.length) {
+            await servers.load().catch(() => {})
+        }
+        const first = servers.servers[0]
+        await chat.newSession(first ? [first.id] : [], '新会话')
+        opsNav.go('chat')
+    } finally {
+        creatingSession = false
     }
-    const first = servers.servers[0]
-    await chat.newSession(first ? [first.id] : [], '新会话')
-    opsNav.go('chat')
+}
+
+let creatingSession = false
+
+async function loadKeyboardShortcuts() {
+    const revision = shortcutBindingsRevision
+    try {
+        const configs = await $api.config.getConfigList()
+        const shortcutConfig = Array.isArray(configs)
+            ? configs.find((item) => item.configKey === 'keyboardShortcuts')
+            : undefined
+        if (revision === shortcutBindingsRevision) {
+            setShortcutBindings(parseShortcutConfig(shortcutConfig?.configValue))
+        }
+    } catch {
+        // 配置读取失败时继续使用默认快捷键
+    }
+}
+
+function onGlobalShortcut(event: KeyboardEvent) {
+    if (event.repeat) return
+    const target = event.target
+    if (target instanceof Element && target.closest('[data-shortcut-recorder="true"]')) return
+    if (document.querySelector('.intro-layer, .ops-modal-mask, .ops-drawer-mask, .page-mask, .el-overlay, .gen-mask, .capacity-mask, [role="dialog"]')) return
+
+    const editableTarget = target instanceof Element
+        && Boolean(target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'))
+    const action = SHORTCUT_ACTIONS.find(({ id }) => {
+        const binding = shortcutBindings.value[id]
+        if (!binding || (editableTarget && binding.alt)) return false
+        return matchesShortcut(event, binding)
+    })
+    if (!action) return
+
+    event.preventDefault()
+    if (action.id === 'newSession') {
+        void newSession()
+        return
+    }
+    handleMenuSelect(action.id as Exclude<ShortcutAction, 'newSession'>)
 }
 
 // 点击会话：选中并切换到对话运维页
@@ -246,9 +302,11 @@ onMounted(() => {
     }).then((unlisten) => { unlistenAuthInvalidated = unlisten })
     refreshGateway()
     refreshAccount()
+    void loadKeyboardShortcuts()
     $api.updater.getAppVersion().then((v) => (appVersion.value = v)).catch(() => {})
     gatewayTimer = setInterval(refreshGateway, 60_000)
     document.addEventListener('click', onDocClick)
+    document.addEventListener('keydown', onGlobalShortcut)
     // 使用等级：驱动菜单裁剪（读取失败缺省 advanced）
     opsConfig.ensureLoaded()
     // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
@@ -262,6 +320,7 @@ onUnmounted(() => {
     unlistenAuthInvalidated?.()
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
+    document.removeEventListener('keydown', onGlobalShortcut)
 })
 </script>
 

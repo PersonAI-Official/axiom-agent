@@ -3,6 +3,7 @@ import { ElLoading, ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
 import type { LocalHighModelFormItem, LocalHighModelVo } from '@/api/moudels/config'
 import { normalizeLevel, type UsageLevel } from '../stores/config'
+import { parseShortcutConfig, setShortcutBindings, type ShortcutMap } from '../stores/keyboardShortcuts'
 
 /** 允许告警分析处理 LLM 自动修复的场景说明默认值（与后端 DEFAULT_AUTO_FIX_SCOPE / init.sql 种子保持一致） */
 export const DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE = `以下是可以自动修复的场景：
@@ -82,6 +83,7 @@ export type SettingsForm = {
     opsVirusFilePattern: string
     notifyDisplayEnabled: boolean
     usageLevel: UsageLevel
+    keyboardShortcuts: ShortcutMap
     soulContent: string
 }
 
@@ -142,6 +144,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
         notifyDisplayEnabled: true,
         usageLevel: 'basic',
+        keyboardShortcuts: parseShortcutConfig(),
         soulContent: '',
     })
 
@@ -261,6 +264,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 notifyDisplayEnabled: configMap['notifyDisplayEnabled'] !== 'false',
                 // 使用等级：缺省回退初级（与后端解析规则一致）
                 usageLevel: normalizeLevel(configMap['usageLevel']),
+                keyboardShortcuts: parseShortcutConfig(configMap['keyboardShortcuts']),
                 soulContent: configMap['soulContent'] || '',
             }
         }
@@ -414,7 +418,9 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     workspacePath: settingsForm.value.workspacePath,
                     notifyDisplayEnabled: settingsForm.value.notifyDisplayEnabled,
                     usageLevel: settingsForm.value.usageLevel,
+                    keyboardShortcuts: JSON.stringify(settingsForm.value.keyboardShortcuts),
                 })
+                setShortcutBindings(settingsForm.value.keyboardShortcuts)
             }
             if (currentTab === 'ops') {
                 await $api.config.updateSystemConfig({
