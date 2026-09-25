@@ -106,6 +106,17 @@ pub async fn save_text_to_path(save_path: String, content: String) -> Result<Res
     Ok(Res::ok(save_path))
 }
 
+/// 将 Base64 编码的二进制内容写入用户指定路径，供前端导出 Excel 等文件使用。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn save_binary_to_path(save_path: String, content: String) -> Result<Res<String>, AppError> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(content)
+        .map_err(|e| AppError::Validation(format!("无效的 Base64 文件内容: {e}")))?;
+    std::fs::write(&save_path, bytes).map_err(AppError::Io)?;
+    Ok(Res::ok(save_path))
+}
+
 /// 保存文件到用户选择的位置
 ///
 /// 弹出系统文件保存对话框，让用户选择目标位置，然后将源文件复制过去。

@@ -46,3 +46,28 @@ export async function downloadTextFile(fileName: string, content: string, mime =
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
 }
+
+/** 保存二进制文件（例如 Excel 工作簿），桌面端同样使用原生保存对话框。 */
+export async function downloadBinaryFile(fileName: string, content: ArrayBuffer | Uint8Array, mime: string) {
+    if (isTauri) {
+        const ext = fileName.includes('.') ? fileName.split('.').pop()! : 'bin'
+        const savePath = await saveDialog({
+            title: '导出文件',
+            defaultPath: fileName,
+            filters: [{ name: '导出文件', extensions: [ext] }],
+        })
+        if (!savePath) return
+        const bytes = content instanceof Uint8Array ? content : new Uint8Array(content)
+        const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')
+        const base64 = btoa(binary)
+        await invokeCommand<string>('save_binary_to_path', { savePath, content: base64 })
+        return
+    }
+    const blob = new Blob([content], { type: mime })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = fileName
+    anchor.click()
+    URL.revokeObjectURL(url)
+}

@@ -16,7 +16,8 @@ import ServerAddDialog from '../components/ServerAddDialog.vue'
 import ServerImportDialog from '../components/ServerImportDialog.vue'
 import ServerQuickActionDialog from '../components/ServerQuickActionDialog.vue'
 import ServiceProbeUrlDialog, { type ProbeUrlTarget } from '../components/ServiceProbeUrlDialog.vue'
-import { downloadTextFile } from '@/utils/download'
+import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
+import ExcelJS from 'exceljs'
 import { useOpsServersStore, type AddServerInput, type EditServerInput } from '../stores/servers'
 import { formatCores, formatMbTotal } from '../meta'
 import type { Server, ServerDetail } from '../types'
@@ -173,6 +174,12 @@ async function refreshAll() {
 
 // ─── 导入 / 导出 JSON ─────────────────────────────────
 const importModalOpen = ref(false)
+const importFormat = ref<'json' | 'excel'>('json')
+
+function openImport(format: 'json' | 'excel') {
+    importFormat.value = format
+    importModalOpen.value = true
+}
 
 /** 导出服务器配置为 JSON（含 SSH 凭证明文，可补全/直接重新导入） */
 async function exportServers() {
@@ -191,6 +198,43 @@ async function exportServers() {
         const fileName = `servers-${new Date().toISOString().slice(0, 10)}.json`
         downloadTextFile(fileName, JSON.stringify(payload, null, 2), 'application/json')
         ElMessage.success(`已导出 ${payload.length} 台服务器配置（含凭证）`)
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
+
+async function exportServersExcel() {
+    try {
+        const list = await $api.ops.serverExport()
+        const workbook = new ExcelJS.Workbook()
+        const sheet = workbook.addWorksheet('服务器')
+        sheet.columns = [
+            { header: '主机名', key: 'name', width: 20 },
+            { header: '地址', key: 'host', width: 24 },
+            { header: '端口', key: 'port', width: 10 },
+            { header: '用户名', key: 'username', width: 18 },
+            { header: '认证方式', key: 'authType', width: 16 },
+            { header: '凭证', key: 'credential', width: 40 },
+            { header: '标签', key: 'tags', width: 28 },
+            { header: '位置', key: 'location', width: 20 },
+        ]
+        list.forEach((s) => sheet.addRow({
+            name: s.name,
+            host: s.host,
+            port: s.port,
+            username: s.username,
+            authType: s.authType === 'private_key' ? 'privateKey' : s.authType === 'plugin' ? 'plugin' : 'password',
+            credential: s.credential ?? '',
+            tags: s.tags ? s.tags.split(',').filter(Boolean).join(',') : '',
+            location: s.location,
+        }))
+        const buffer = await workbook.xlsx.writeBuffer()
+        await downloadBinaryFile(
+            `servers-${new Date().toISOString().slice(0, 10)}.xlsx`,
+            buffer,
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        ElMessage.success(`已导出 ${list.length} 台服务器配置（含凭证）`)
     } catch {
         /* invokeCommand 已统一弹错 */
     }
@@ -453,14 +497,24 @@ async function saveProbeUrl(url: string | null) {
           <RefreshCw :size="14" :class="{ 'ops-animate-spin': refreshing }" />
           {{ refreshing ? '刷新中…' : '刷新状态' }}
         </button>
-        <button class="ops-btn-ghost header-btn" @click="exportServers">
-          <Download :size="14" />
-          导出 JSON
-        </button>
-        <button class="ops-btn-ghost header-btn" @click="importModalOpen = true">
-          <Upload :size="14" />
-          导入 JSON
-        </button>
+        <el-dropdown trigger="click" @command="(format: string) => format === 'excel' ? exportServersExcel() : exportServers()">
+          <button class="ops-btn-ghost header-btn"><Download :size="14" /> 导出 <ChevronDown :size="13" /></button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="json">导出 JSON</el-dropdown-item>
+              <el-dropdown-item command="excel">导出 Excel</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-dropdown trigger="click" @command="(format: 'json' | 'excel') => openImport(format)">
+          <button class="ops-btn-ghost header-btn"><Upload :size="14" /> 导入 <ChevronDown :size="13" /></button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="json">导入 JSON</el-dropdown-item>
+              <el-dropdown-item command="excel">导入 Excel</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <button class="ops-btn-primary header-btn" @click="editTarget = null; modalOpen = true">
           <Plus :size="14" />
           新增服务器
@@ -724,7 +778,7 @@ async function saveProbeUrl(url: string | null) {
     />
 
     <!-- 批量导入弹窗 -->
-    <ServerImportDialog v-model="importModalOpen" @import="submitImport" />
+    <ServerImportDialog v-model="importModalOpen" :format="importFormat" @import="submitImport" />
 
     <!-- 新增快捷操作弹窗 -->
     <ServerQuickActionDialog ref="quickActionDialogRef" v-model="quickActionModalOpen" @save="saveQuickAction" />

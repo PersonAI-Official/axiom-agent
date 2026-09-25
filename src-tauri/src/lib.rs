@@ -1561,6 +1561,7 @@ pub fn run() {
             commands::file::update_file_content,
             commands::file::save_file_to,
             commands::file::save_text_to_path,
+            commands::file::save_binary_to_path,
             // 服务器运维模式 (ops: 资产 CRUD + SSH 连接测试)
             commands::ops::ops_server_list,
             commands::ops::ops_server_export,

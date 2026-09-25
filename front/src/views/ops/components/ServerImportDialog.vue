@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { UploadCloud, Download, FileJson, CheckCircle2, XCircle, Trash2 } from 'lucide-vue-next'
+import { UploadCloud, Download, FileJson, FileSpreadsheet, CheckCircle2, XCircle } from 'lucide-vue-next'
+import ExcelJS from 'exceljs'
 import Modal from '../components/Modal.vue'
-import { downloadTextFile } from '@/utils/download'
+import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import type { AddServerInput } from '../stores/servers'
 
 const props = defineProps<{
     modelValue: boolean
+    format: 'json' | 'excel'
 }>()
 
 const emit = defineEmits<{
@@ -131,30 +133,60 @@ function parseJson(text: string): unknown[] {
     throw new Error('JSON 顶层必须是数组或包含 servers 数组的对象')
 }
 
-function onFileChange(e: Event) {
+async function onFileChange(e: Event) {
     const input = e.target as HTMLInputElement
     const file = input.files?.[0]
     if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-        try {
-            const list = parseJson(String(reader.result ?? ''))
-            if (!list.length) {
-                ElMessage.warning('文件中没有服务器记录')
-                return
+    try {
+        let list: unknown[]
+        if (props.format === 'excel') {
+            const workbook = new ExcelJS.Workbook()
+            await workbook.xlsx.load(await file.arrayBuffer())
+            const sheet = workbook.worksheets[0]
+            if (!sheet) throw new Error('工作簿中没有工作表')
+            const headers = new Map<string, number>()
+            sheet.getRow(1).eachCell((cell, col) => {
+                const header = String(cell.value ?? '').trim().toLowerCase()
+                if (header) headers.set(header, col)
+            })
+            const aliases: Record<string, string[]> = {
+                name: ['主机名', 'name'], host: ['地址', 'host', 'ip'], port: ['端口', 'port'],
+                username: ['用户名', 'username'], authType: ['认证方式', 'authtype', 'auth type'],
+                credential: ['凭证', 'credential', 'password', 'privatekey'], tags: ['标签', 'tags'],
+                location: ['位置', 'location'],
             }
-            rows.value = list.map(normalizeEntry)
-            fileName.value = file.name
-        } catch (err) {
-            ElMessage.error(err instanceof Error ? `解析失败：${err.message}` : '解析失败')
-            rows.value = []
-            fileName.value = ''
+            const columns = Object.fromEntries(Object.entries(aliases).map(([key, names]) => [
+                key, names.map((name) => headers.get(name)).find((col) => col !== undefined),
+            ])) as Record<string, number | undefined>
+            if (columns.host === undefined) throw new Error('缺少“地址”或 host 列')
+            list = []
+            sheet.eachRow((row, rowNumber) => {
+                if (rowNumber === 1) return
+                const item: Record<string, unknown> = {}
+                Object.entries(columns).forEach(([key, col]) => {
+                    if (col !== undefined) item[key] = row.getCell(col).text.trim()
+                })
+                if (columns.port !== undefined) item.port = row.getCell(columns.port).value
+                list.push(item)
+            })
+        } else {
+            const text = await file.text()
+            list = parseJson(text)
         }
+        if (!list.length) {
+            ElMessage.warning('文件中没有服务器记录')
+            return
+        }
+        rows.value = list.map(normalizeEntry)
+        fileName.value = file.name
+    } catch (err) {
+        ElMessage.error(err instanceof Error ? `解析失败：${err.message}` : '解析失败')
+        rows.value = []
+        fileName.value = ''
     }
-    reader.readAsText(file)
 }
 
-async function downloadTemplate() {
+async function downloadJsonTemplate() {
     const sample = [
         {
             name: 'web-01',
@@ -190,6 +222,32 @@ async function downloadTemplate() {
     await downloadTextFile('servers-template.json', JSON.stringify(sample, null, 2), 'application/json')
 }
 
+async function downloadExcelTemplate() {
+    const workbook = new ExcelJS.Workbook()
+    const sheet = workbook.addWorksheet('服务器导入模板')
+    sheet.columns = [
+        { header: '主机名', key: 'name', width: 20 }, { header: '地址', key: 'host', width: 24 },
+        { header: '端口', key: 'port', width: 10 }, { header: '用户名', key: 'username', width: 18 },
+        { header: '认证方式', key: 'authType', width: 16 }, { header: '凭证', key: 'credential', width: 40 },
+        { header: '标签', key: 'tags', width: 28 }, { header: '位置', key: 'location', width: 20 },
+    ]
+    sheet.addRows([
+        { name: 'web-01', host: '10.20.0.1', port: 22, username: 'ops', authType: 'password', credential: '你的 SSH 密码', tags: '生产,web', location: '北京-A' },
+        { name: 'db-01', host: '10.20.0.2', port: 22, username: 'ops', authType: 'privateKey', credential: '-----BEGIN OPENSSH PRIVATE KEY-----', tags: '生产,db', location: '北京-A' },
+        { name: 'bf-01', host: '10.20.0.3', port: 50051, username: '', authType: 'plugin', credential: '你的客户端授权码', tags: '生产,堡垒机', location: '北京-A' },
+    ])
+    const buffer = await workbook.xlsx.writeBuffer()
+    await downloadBinaryFile(
+        'servers-template.xlsx',
+        buffer,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+}
+
+function downloadTemplate() {
+    return props.format === 'excel' ? downloadExcelTemplate() : downloadJsonTemplate()
+}
+
 function onSubmit() {
     if (importing.value) return
     const items: AddServerInput[] = validRows.value.map((r) => ({
@@ -219,28 +277,35 @@ function onSubmit() {
       <input
         ref="fileInput"
         type="file"
-        accept=".json,application/json"
+        :accept="format === 'excel' ? '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : '.json,application/json'"
         class="file-input"
         @change="onFileChange"
       />
       <div class="drop-hint">
         <UploadCloud :size="22" class="drop-icon" />
-        <span>选择包含服务器列表的 JSON 文件</span>
-        <span class="ops-mono-tag drop-sub">支持 [{ "host", "username", "credential", ... }, ...] 数组</span>
+        <span>{{ format === 'excel' ? '选择服务器配置 Excel 文件' : '选择包含服务器列表的 JSON 文件' }}</span>
+        <span class="ops-mono-tag drop-sub">{{ format === 'excel' ? '首行使用模板列名；标签用逗号分隔' : '支持 [{ "host", "username", "credential", ... }, ...] 数组' }}</span>
       </div>
       <div class="empty-actions">
         <button class="ops-btn-ghost header-btn" @click="fileInput?.click()">
-          <FileJson :size="14" /> 选择文件
+          <FileJson v-if="format === 'json'" :size="14" />
+          <FileSpreadsheet v-else :size="14" /> 选择文件
         </button>
         <button class="ops-btn-ghost header-btn" @click="downloadTemplate">
           <Download :size="14" /> 下载模板
         </button>
       </div>
       <div class="import-tip">
-        字段说明：host / ip（地址）、username（用户；plugin 可省略，默认 -）、credential（密码 / 私钥 / 授权码，
-        也兼容 password / privateKey 字段）、authType（password / privateKey / plugin，默认 password）、
-        port（默认 22，plugin 建议 50051）、tags（标签数组或逗号分隔）、location（位置）、name（主机名，选填）。
-        导入后会自动连接测试，凭证直存后端且不会回显。
+        <template v-if="format === 'excel'">
+          Excel 首行为列名：主机名、地址、端口、用户名、认证方式、凭证、标签、位置；也支持对应英文列名 name、host、port、username、authType、credential、tags、location。
+          认证方式填写 password / privateKey / plugin，plugin 用户名可留空，标签用逗号分隔。导入后会自动连接测试，凭证直存后端且不会回显。
+        </template>
+        <template v-else>
+          字段说明：host / ip（地址）、username（用户；plugin 可省略，默认 -）、credential（密码 / 私钥 / 授权码，
+          也兼容 password / privateKey 字段）、authType（password / privateKey / plugin，默认 password）、
+          port（默认 22，plugin 建议 50051）、tags（标签数组或逗号分隔）、location（位置）、name（主机名，选填）。
+          导入后会自动连接测试，凭证直存后端且不会回显。
+        </template>
       </div>
     </div>
 
@@ -253,7 +318,8 @@ function onSubmit() {
           <template v-if="invalidCount"> / 无效 <b class="err">{{ invalidCount }}</b> 条</template>
         </span>
         <button class="ops-btn-ghost header-btn" @click="fileInput?.click()">
-          <FileJson :size="14" /> 重新选择
+          <FileJson v-if="format === 'json'" :size="14" />
+          <FileSpreadsheet v-else :size="14" /> 重新选择
         </button>
       </div>
       <div class="preview-table-wrap">
