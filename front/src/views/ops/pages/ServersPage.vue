@@ -5,7 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
-import { Search, Plus, Server as ServerIcon, Eye, MoreVertical, RefreshCw, Trash2, Plug, Terminal, Folder, Pencil, Download, Upload, ChevronDown } from 'lucide-vue-next'
+import { Search, Plus, Server as ServerIcon, MessageSquare, MoreVertical, RefreshCw, Trash2, Plug, Folder, Pencil, Download, Upload, ChevronDown } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
@@ -19,12 +19,14 @@ import ServiceProbeUrlDialog, { type ProbeUrlTarget } from '../components/Servic
 import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import ExcelJS from 'exceljs'
 import { useOpsServersStore, type AddServerInput, type EditServerInput } from '../stores/servers'
+import { useOpsChatStore } from '../stores/chat'
 import { formatCores, formatMbTotal } from '../meta'
 import type { Server, ServerDetail } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
 const opsNav = useOpsNavStore()
 const store = useOpsServersStore()
+const chat = useOpsChatStore()
 
 onMounted(() => {
     store.load().catch(() => {
@@ -42,7 +44,7 @@ const menuId = ref<string | null>(null)
 
 // 行内操作菜单通过 Teleport 挂到 body，用 fixed 定位，避免被表格卡片 overflow:hidden 裁剪
 const MENU_WIDTH = 144
-const MENU_HEIGHT = 150 // 4 个菜单项 + 分隔线的近似高度
+const MENU_HEIGHT = 116 // 3 个菜单项 + 分隔线的近似高度
 const menuPos = ref<{ left: number; top?: number; bottom?: number }>({ left: 0 })
 
 const menuStyle = computed(() => {
@@ -110,6 +112,12 @@ async function openDetail(id: string) {
     } catch {
     /* 仅展示概览 */
     }
+}
+
+async function openChatWithServer(srv: Server) {
+    menuId.value = null
+    await chat.newSession([srv.id], '新会话')
+    opsNav.go('chat')
 }
 
 async function submitAdd(payload: AddServerInput) {
@@ -702,8 +710,8 @@ async function saveProbeUrl(url: string | null) {
             <td class="ops-mono uptime-cell">{{ srv.uptime }}</td>
             <td class="td-right" @click.stop>
               <div class="row-actions">
-                <button class="icon-btn icon-btn--accent" title="详情" @click="openDetail(srv.id)">
-                  <Eye :size="14" />
+                <button class="icon-btn icon-btn--accent" title="快捷对话" @click="openChatWithServer(srv)">
+                  <MessageSquare :size="14" />
                 </button>
                 <button class="icon-btn" @click="toggleMenu(srv.id, $event)">
                   <MoreVertical :size="14" />
@@ -719,9 +727,6 @@ async function saveProbeUrl(url: string | null) {
                     </button>
                     <button class="menu-item" @click="reconnect(srv)">
                       <Plug :size="13" /> 连接测试
-                    </button>
-                    <button class="menu-item" @click="menuId = null; opsNav.go('chat')">
-                      <Terminal :size="13" /> 对话运维
                     </button>
                     <div class="menu-divider" />
                     <button class="menu-item menu-item--danger" @click="removeServer(srv)">
