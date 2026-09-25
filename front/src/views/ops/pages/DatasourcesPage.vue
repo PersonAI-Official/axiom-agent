@@ -23,6 +23,7 @@ import {
     Activity,
     Download,
     Upload,
+    ChevronDown,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
@@ -32,7 +33,8 @@ import DatasourceDetailDrawer from '../components/DatasourceDetailDrawer.vue'
 import DatasourceAddDialog from '../components/DatasourceAddDialog.vue'
 import DatasourceImportDialog from '../components/DatasourceImportDialog.vue'
 import SqlConsoleDialog from '../components/SqlConsoleDialog.vue'
-import { downloadTextFile } from '@/utils/download'
+import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
+import ExcelJS from 'exceljs'
 import {
     useOpsDatasourcesStore,
     type AddDatasourceInput,
@@ -180,8 +182,14 @@ async function collectNow() {
     }
 }
 
-// ─── 导入 / 导出 JSON ─────────────────────────────────
+// ─── 导入 / 导出 JSON 与 Excel ─────────────────────────
 const importModalOpen = ref(false)
+const importFormat = ref<'json' | 'excel'>('json')
+
+function openImport(format: 'json' | 'excel') {
+    importFormat.value = format
+    importModalOpen.value = true
+}
 
 /** 导出数据源配置为 JSON（含明文凭据，可补全/直接重新导入；导出文件需妥善保管） */
 async function exportDatasources() {
@@ -204,6 +212,52 @@ async function exportDatasources() {
         const fileName = `datasources-${new Date().toISOString().slice(0, 10)}.json`
         downloadTextFile(fileName, JSON.stringify(payload, null, 2), 'application/json')
         ElMessage.success(`已导出 ${payload.length} 个数据源配置（含明文凭据，请妥善保管导出文件）`)
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
+
+/** 导出 Excel，字段与导入模板保持一致（凭证为明文，文件需妥善保管） */
+async function exportDatasourcesExcel() {
+    try {
+        const list = await $api.datasource.export()
+        const workbook = new ExcelJS.Workbook()
+        const sheet = workbook.addWorksheet('数据库数据源')
+        sheet.columns = [
+            { header: '名称', key: 'name', width: 22 },
+            { header: '数据库类型', key: 'dbType', width: 16 },
+            { header: '地址', key: 'host', width: 30 },
+            { header: '端口', key: 'port', width: 10 },
+            { header: '数据库', key: 'database', width: 22 },
+            { header: '用户名', key: 'username', width: 20 },
+            { header: '认证方式', key: 'authType', width: 18 },
+            { header: '凭证', key: 'credential', width: 40 },
+            { header: 'SSL 模式', key: 'sslMode', width: 16 },
+            { header: '驱动参数', key: 'driverParams', width: 36 },
+            { header: '标签', key: 'tags', width: 28 },
+            { header: '位置', key: 'location', width: 20 },
+        ]
+        list.forEach((d) => sheet.addRow({
+            name: d.name,
+            dbType: d.dbType,
+            host: d.host,
+            port: d.port,
+            database: d.database,
+            username: d.username,
+            authType: d.authType,
+            credential: d.credential ?? '',
+            sslMode: d.sslMode,
+            driverParams: d.driverParams,
+            tags: d.tags ? d.tags.split(',').filter(Boolean).join(',') : '',
+            location: d.location,
+        }))
+        const buffer = await workbook.xlsx.writeBuffer()
+        await downloadBinaryFile(
+            `datasources-${new Date().toISOString().slice(0, 10)}.xlsx`,
+            buffer,
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        ElMessage.success(`已导出 ${list.length} 个数据源配置（含明文凭据，请妥善保管导出文件）`)
     } catch {
         /* invokeCommand 已统一弹错 */
     }
@@ -296,14 +350,24 @@ function addrText(d: Datasource): string {
           <Activity :size="14" />
           立即采集
         </button>
-        <button class="ops-btn-ghost header-btn" @click="exportDatasources">
-          <Download :size="14" />
-          导出 JSON
-        </button>
-        <button class="ops-btn-ghost header-btn" @click="importModalOpen = true">
-          <Upload :size="14" />
-          导入 JSON
-        </button>
+        <el-dropdown trigger="click" @command="(format: string) => format === 'excel' ? exportDatasourcesExcel() : exportDatasources()">
+          <button class="ops-btn-ghost header-btn"><Download :size="14" /> 导出 <ChevronDown :size="13" /></button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="json">导出 JSON</el-dropdown-item>
+              <el-dropdown-item command="excel">导出 Excel</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-dropdown trigger="click" @command="(format: 'json' | 'excel') => openImport(format)">
+          <button class="ops-btn-ghost header-btn"><Upload :size="14" /> 导入 <ChevronDown :size="13" /></button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="json">导入 JSON</el-dropdown-item>
+              <el-dropdown-item command="excel">导入 Excel</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <button class="ops-btn-primary header-btn" @click="editTarget = null; modalOpen = true">
           <Plus :size="14" />
           新增数据源
@@ -508,7 +572,7 @@ function addrText(d: Datasource): string {
     />
 
     <!-- 批量导入弹窗 -->
-    <DatasourceImportDialog v-model="importModalOpen" @import="submitImport" />
+    <DatasourceImportDialog v-model="importModalOpen" :format="importFormat" @import="submitImport" />
 
     <!-- SQL 控制台 -->
     <SqlConsoleDialog v-model="consoleOpen" :datasource="consoleDatasource" />

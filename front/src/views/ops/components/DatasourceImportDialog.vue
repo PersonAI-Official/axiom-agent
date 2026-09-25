@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { UploadCloud, Download, FileJson, CheckCircle2, XCircle } from 'lucide-vue-next'
+import { UploadCloud, Download, FileJson, FileSpreadsheet, CheckCircle2, XCircle } from 'lucide-vue-next'
+import ExcelJS from 'exceljs'
 import Modal from '../components/Modal.vue'
-import { downloadTextFile } from '@/utils/download'
+import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import type { AddDatasourceInput } from '../stores/datasources'
 
 const props = defineProps<{
     modelValue: boolean
+    format: 'json' | 'excel'
 }>()
 
 const emit = defineEmits<{
@@ -153,27 +155,61 @@ function parseJson(text: string): unknown[] {
     throw new Error('JSON 顶层必须是数组或包含 datasources 数组的对象')
 }
 
-function onFileChange(e: Event) {
+async function onFileChange(e: Event) {
     const input = e.target as HTMLInputElement
     const file = input.files?.[0]
     if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-        try {
-            const list = parseJson(String(reader.result ?? ''))
-            if (!list.length) {
-                ElMessage.warning('文件中没有数据源记录')
-                return
+    try {
+        let list: unknown[]
+        if (props.format === 'excel') {
+            const workbook = new ExcelJS.Workbook()
+            await workbook.xlsx.load(await file.arrayBuffer())
+            const sheet = workbook.worksheets[0]
+            if (!sheet) throw new Error('工作簿中没有工作表')
+            const headers = new Map<string, number>()
+            sheet.getRow(1).eachCell((cell, col) => {
+                const header = String(cell.value ?? '').trim().toLowerCase()
+                if (header) headers.set(header, col)
+            })
+            const aliases: Record<string, string[]> = {
+                name: ['名称', '数据源名称', 'name'], dbType: ['数据库类型', '类型', 'dbtype', 'db_type'],
+                host: ['地址', '主机', '文件路径', 'host'], port: ['端口', 'port'],
+                database: ['数据库', '库名', 'database'], username: ['用户名', '账号', 'username'],
+                authType: ['认证方式', '认证类型', 'authtype', 'auth_type'],
+                credential: ['凭证', '密码', 'password', 'credential'],
+                sslMode: ['ssl 模式', 'ssl模式', 'sslmode', 'ssl_mode'],
+                driverParams: ['驱动参数', '连接参数', 'driverparams', 'driver_params'],
+                tags: ['标签', 'tags'], location: ['位置', 'location'],
             }
-            rows.value = list.map(normalizeEntry)
-            fileName.value = file.name
-        } catch (err) {
-            ElMessage.error(err instanceof Error ? `解析失败：${err.message}` : '解析失败')
-            rows.value = []
-            fileName.value = ''
+            const columns = Object.fromEntries(Object.entries(aliases).map(([key, names]) => [
+                key, names.map((name) => headers.get(name)).find((col) => col !== undefined),
+            ])) as Record<string, number | undefined>
+            if (columns.host === undefined) throw new Error('缺少“地址”或 host 列')
+            if (columns.name === undefined) throw new Error('缺少“名称”或 name 列')
+            list = []
+            sheet.eachRow((row, rowNumber) => {
+                if (rowNumber === 1) return
+                const item: Record<string, unknown> = {}
+                Object.entries(columns).forEach(([key, col]) => {
+                    if (col !== undefined) item[key] = row.getCell(col).text.trim()
+                })
+                if (columns.port !== undefined) item.port = row.getCell(columns.port).value
+                if (Object.values(item).some((value) => String(value ?? '').trim())) list.push(item)
+            })
+        } else {
+            list = parseJson(await file.text())
         }
+        if (!list.length) {
+            ElMessage.warning('文件中没有数据源记录')
+            return
+        }
+        rows.value = list.map(normalizeEntry)
+        fileName.value = file.name
+    } catch (err) {
+        ElMessage.error(err instanceof Error ? `解析失败：${err.message}` : '解析失败')
+        rows.value = []
+        fileName.value = ''
     }
-    reader.readAsText(file)
 }
 
 async function downloadTemplate() {
@@ -200,7 +236,26 @@ async function downloadTemplate() {
             location: '',
         },
     ]
-    await downloadTextFile('datasources-template.json', JSON.stringify(sample, null, 2), 'application/json')
+    if (props.format === 'json') {
+        await downloadTextFile('datasources-template.json', JSON.stringify(sample, null, 2), 'application/json')
+        return
+    }
+    const workbook = new ExcelJS.Workbook()
+    const sheet = workbook.addWorksheet('数据源导入模板')
+    sheet.columns = [
+        { header: '名称', key: 'name', width: 22 }, { header: '数据库类型', key: 'dbType', width: 16 },
+        { header: '地址', key: 'host', width: 30 }, { header: '端口', key: 'port', width: 10 },
+        { header: '数据库', key: 'database', width: 22 }, { header: '用户名', key: 'username', width: 20 },
+        { header: '认证方式', key: 'authType', width: 18 }, { header: '凭证', key: 'credential', width: 32 },
+        { header: 'SSL 模式', key: 'sslMode', width: 16 }, { header: '驱动参数', key: 'driverParams', width: 30 },
+        { header: '标签', key: 'tags', width: 24 }, { header: '位置', key: 'location', width: 20 },
+    ]
+    sheet.addRows([
+        { name: 'prod-mysql-01', dbType: 'mysql', host: '10.20.0.1', port: 3306, database: 'app_db', username: 'readonly_user', authType: 'password', credential: '你的数据库密码', sslMode: 'disabled', driverParams: '', tags: '生产,核心库', location: '北京-A' },
+        { name: 'local-sqlite', dbType: 'sqlite', host: 'D:/data/app.db', port: 0, database: '', username: '', authType: 'no_auth', credential: '', sslMode: 'disabled', driverParams: '', tags: '本地', location: '' },
+    ])
+    const buffer = await workbook.xlsx.writeBuffer()
+    await downloadBinaryFile('datasources-template.xlsx', buffer, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 }
 
 function onSubmit() {
@@ -229,37 +284,46 @@ function onSubmit() {
 </script>
 
 <template>
-  <Modal :open="modelValue" title="批量导入数据源" width="920px" @close="emit('update:modelValue', false)">
+  <Modal :open="modelValue" :title="format === 'excel' ? '批量导入数据源 Excel' : '批量导入数据源 JSON'" width="920px" @close="emit('update:modelValue', false)">
     <!-- 未选择文件：文件选择 + 模板下载 -->
     <div v-if="!rows.length" class="import-empty">
       <input
         ref="fileInput"
         type="file"
-        accept=".json,application/json"
+        :accept="format === 'excel' ? '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : '.json,application/json'"
         class="file-input"
         @change="onFileChange"
       />
       <div class="drop-hint">
         <UploadCloud :size="22" class="drop-icon" />
-        <span>选择包含数据源列表的 JSON 文件</span>
-        <span class="ops-mono-tag drop-sub">支持 [{ "name", "dbType", "host", "credential", ... }, ...] 数组</span>
+        <span>{{ format === 'excel' ? '选择数据库数据源 Excel 文件' : '选择包含数据源列表的 JSON 文件' }}</span>
+        <span class="ops-mono-tag drop-sub">{{ format === 'excel' ? '首行使用模板列名；标签用逗号分隔' : '支持 [{ "name", "dbType", "host", "credential", ... }, ...] 数组' }}</span>
       </div>
       <div class="empty-actions">
         <button class="ops-btn-ghost header-btn" @click="fileInput?.click()">
-          <FileJson :size="14" /> 选择文件
+          <FileSpreadsheet v-if="format === 'excel'" :size="14" />
+          <FileJson v-else :size="14" /> 选择文件
         </button>
         <button class="ops-btn-ghost header-btn" @click="downloadTemplate">
-          <Download :size="14" /> 下载模板
+          <Download :size="14" /> {{ format === 'excel' ? '下载 Excel 模板' : '下载 JSON 模板' }}
         </button>
       </div>
       <div class="import-tip">
-        字段说明：name（名称，必填）、host（连接地址，必填；sqlite 填文件路径）、
-        dbType（mysql / mariadb / postgresql / sqlite / mssql / redis，默认 mysql）、
-        credential（密码或客户端证书，也兼容 password 字段）、
-        authType（password / ssl_client_cert / no_auth，默认 password；sqlite 强制 no_auth）、
-        port（缺省按类型默认端口）、database（库名，redis 填 DB 序号）、username、sslMode、
-        driverParams（JSON 字符串）、tags（标签数组或逗号分隔）、location。
-        导入后会自动连接测试，凭证经 AES-256-GCM 加密存储且不会回显。
+        <template v-if="format === 'excel'">
+          Excel 首行为列名，必填列为“名称”和“地址”，也支持 name、host 等英文列名。可选列：数据库类型
+          （mysql / mariadb / postgresql / sqlite / mssql / redis，默认 mysql）、端口（按类型默认）、数据库、用户名、
+          认证方式（password / ssl_client_cert / no_auth）、凭证、SSL 模式、驱动参数、标签（逗号分隔）和位置。
+          SQLite 的地址填写文件路径，认证方式使用 no_auth。导入后会自动连接测试，凭证加密存储且不会回显。
+        </template>
+        <template v-else>
+          字段说明：name（名称，必填）、host（连接地址，必填；sqlite 填文件路径）、
+          dbType（mysql / mariadb / postgresql / sqlite / mssql / redis，默认 mysql）、
+          credential（密码或客户端证书，也兼容 password 字段）、
+          authType（password / ssl_client_cert / no_auth，默认 password；sqlite 强制 no_auth）、
+          port（缺省按类型默认端口）、database（库名，redis 填 DB 序号）、username、sslMode、
+          driverParams（JSON 字符串）、tags（标签数组或逗号分隔）、location。
+          导入后会自动连接测试，凭证经 AES-256-GCM 加密存储且不会回显。
+        </template>
       </div>
     </div>
 
@@ -272,7 +336,8 @@ function onSubmit() {
           <template v-if="invalidCount"> / 无效 <b class="err">{{ invalidCount }}</b> 条</template>
         </span>
         <button class="ops-btn-ghost header-btn" @click="fileInput?.click()">
-          <FileJson :size="14" /> 重新选择
+          <FileSpreadsheet v-if="format === 'excel'" :size="14" />
+          <FileJson v-else :size="14" /> 重新选择
         </button>
       </div>
       <div class="preview-table-wrap">
