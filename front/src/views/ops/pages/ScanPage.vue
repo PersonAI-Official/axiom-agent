@@ -15,16 +15,21 @@ import {
     Search,
     Database,
     Server,
+    MessageSquare,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
 import { useOpsScanStore, type ScanCategory, type FindingStatus } from '../stores/scan'
 import { useOpsServersStore } from '../stores/servers'
+import { useOpsChatStore } from '../stores/chat'
+import { useOpsNavStore } from '../stores/nav'
 import { formatFullTime } from '../meta'
 import type { OpsTone } from '../meta'
 
 const store = useOpsScanStore()
 const serversStore = useOpsServersStore()
+const chatStore = useOpsChatStore()
+const navStore = useOpsNavStore()
 const route = useRoute()
 
 /** 打开任务弹窗时确保服务器列表已加载（用于目标服务器多选） */
@@ -289,6 +294,36 @@ async function setFindingStatus(id: string, status: FindingStatus) {
         await store.setFindingStatus(id, status)
     } catch {
         ElMessage.error('隐患状态更新失败')
+    }
+}
+
+/** 从隐患直接开启独立对话，并附带隐患上下文和目标服务器 */
+const chattingFindingIds = ref<string[]>([])
+async function discussFinding(finding: (typeof store.findings)[number]) {
+    if (chattingFindingIds.value.includes(finding.id)) return
+    chattingFindingIds.value = [...chattingFindingIds.value, finding.id]
+    try {
+        await chatStore.init()
+        const server = serversStore.servers.find((item) => item.id === finding.serverId)
+        const serverLabel = server
+            ? `${server.name}（${server.ip}）`
+            : finding.serverId
+        const prompt = [
+            '请帮我分析下面这条危险扫描隐患，说明可能原因、影响范围、建议的排查步骤和修复方案。涉及会改变系统状态的操作时，请先说明风险并等待我确认。',
+            `服务器：${serverLabel}`,
+            `隐患：${finding.title}`,
+            `类别：${categoryMeta[finding.category as ScanCategory]?.label ?? finding.category}`,
+            `级别：${levelMeta[finding.level]?.label ?? finding.level}`,
+            finding.detail ? `详情：\n${finding.detail}` : '',
+            finding.evidence ? `扫描证据：\n${finding.evidence}` : '',
+        ].filter(Boolean).join('\n\n')
+        await chatStore.newSession([finding.serverId], `隐患分析：${finding.title}`)
+        navStore.go('chat')
+        await chatStore.send(prompt)
+    } catch {
+        ElMessage.error('发起隐患对话失败')
+    } finally {
+        chattingFindingIds.value = chattingFindingIds.value.filter((id) => id !== finding.id)
     }
 }
 
@@ -669,6 +704,16 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
                   {{ f.lastSeen ? formatFullTime(f.lastSeen) : '—' }}
                 </td>
                 <td class="td-right" @click.stop>
+                  <el-tooltip content="一键对话" placement="top">
+                    <button
+                      class="icon-btn"
+                      :disabled="chattingFindingIds.includes(f.id)"
+                      @click="discussFinding(f)"
+                    >
+                      <Loader2 v-if="chattingFindingIds.includes(f.id)" :size="14" class="spin" />
+                      <MessageSquare v-else :size="14" />
+                    </button>
+                  </el-tooltip>
                   <el-tooltip v-if="f.status === 'open'" content="忽略" placement="top">
                     <button
                       class="icon-btn"
