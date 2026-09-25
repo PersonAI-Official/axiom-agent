@@ -114,7 +114,9 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
 export const useOpsServersStore = defineStore('opsServers', () => {
     const servers = ref<Server[]>([])
     const keyword = ref('')
-    const activeTag = ref<string | null>(null)
+    const selectedTags = ref<string[]>([])
+    const selectedStatuses = ref<Server['status'][]>([])
+    const selectedLocations = ref<string[]>([])
     const activeGroupId = ref<string | null>(null)
 
     const tags = computed(() => {
@@ -122,6 +124,8 @@ export const useOpsServersStore = defineStore('opsServers', () => {
         servers.value.forEach((s) => s.tags.forEach((t) => set.add(t)))
         return [...set]
     })
+
+    const locations = computed(() => [...new Set(servers.value.map((s) => s.location).filter(Boolean))])
 
     const filtered = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
@@ -131,11 +135,15 @@ export const useOpsServersStore = defineStore('opsServers', () => {
         s.name.toLowerCase().includes(kw) ||
         s.ip.includes(kw) ||
         s.distro.toLowerCase().includes(kw)
-            const matchTag = !activeTag.value || s.tags.includes(activeTag.value)
+            const matchTag = !selectedTags.value.length || selectedTags.value.some((tag) => s.tags.includes(tag))
+            const matchStatus = !selectedStatuses.value.length || selectedStatuses.value.includes(s.status)
+            const matchLocation = !selectedLocations.value.length || selectedLocations.value.some((location) =>
+                location === '__unset__' ? !s.location : s.location === location
+            )
             const gid = activeGroupId.value
             const matchGroup = !gid
                 || (gid === '__ungrouped__' ? !s.groupId : s.groupId === gid)
-            return matchKw && matchTag && matchGroup
+            return matchKw && matchTag && matchStatus && matchLocation && matchGroup
         })
     })
 
@@ -277,9 +285,12 @@ export const useOpsServersStore = defineStore('opsServers', () => {
     return {
         servers,
         keyword,
-        activeTag,
+        selectedTags,
+        selectedStatuses,
+        selectedLocations,
         activeGroupId,
         tags,
+        locations,
         filtered,
         stats,
         load,

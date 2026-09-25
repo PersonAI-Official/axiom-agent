@@ -334,22 +334,23 @@ function selectGroup(gid: string | null) {
     store.activeGroupId = gid
 }
 
-// ─── 标签折叠：数量过多时收进「+N」下拉 ─────────────────────────
-// 过滤栏最多直接展示 8 个，表格标签列最多展示 2 个
-const MAX_FILTER_TAGS = 8
+// 列表筛选选项从当前服务器资产中动态生成
 const MAX_ROW_TAGS = 2
 
-const visibleTags = computed(() => {
-    const all = store.tags
-    if (store.activeTag && !all.slice(0, MAX_FILTER_TAGS).includes(store.activeTag)) {
-        // 选中的标签被折叠时，替换末位保留在栏内可见
-        return [...all.slice(0, MAX_FILTER_TAGS - 1), store.activeTag]
-    }
-    return all.slice(0, MAX_FILTER_TAGS)
-})
+const statusOptions = [
+    { value: 'online', label: '在线' },
+    { value: 'warning', label: '告警' },
+    { value: 'offline', label: '离线' },
+] as const
 
-const overflowTags = computed(() => store.tags.filter((t) => !visibleTags.value.includes(t)))
-const overflowActive = computed(() => !!store.activeTag && overflowTags.value.includes(store.activeTag))
+const locationOptions = computed(() => [
+    ...store.locations.map((location) => ({ value: location, label: location })),
+    ...(store.servers.some((server) => !server.location) ? [{ value: '__unset__', label: '未设置' }] : []),
+])
+
+function selectTag(tag: string) {
+    if (!store.selectedTags.includes(tag)) store.selectedTags = [...store.selectedTags, tag]
+}
 
 function rowVisibleTags(srv: Server) {
     return srv.tags.slice(0, MAX_ROW_TAGS)
@@ -587,50 +588,43 @@ async function saveProbeUrl(url: string | null) {
           placeholder="搜索主机名 / IP / 系统…"
         />
       </div>
-      <div class="tag-filters">
-        <button
-          class="filter-chip"
-          :class="!store.activeTag ? 'filter-chip--active' : ''"
-          @click="store.activeTag = null"
-        >
-          全部
-        </button>
-        <button
-          v-for="t in visibleTags"
-          :key="t"
-          class="filter-chip"
-          :class="store.activeTag === t ? 'filter-chip--active' : ''"
-          @click="store.activeTag = t"
-        >
-          {{ t }}
-        </button>
-        <el-dropdown
-          v-if="overflowTags.length"
-          trigger="click"
-          popper-class="ops-tag-overflow-popper"
-          @command="(t: string) => (store.activeTag = t)"
-        >
-          <button
-            class="filter-chip filter-chip--more"
-            :class="overflowActive ? 'filter-chip--active' : ''"
-          >
-            +{{ overflowTags.length }}
-            <ChevronDown :size="12" />
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item
-                v-for="t in overflowTags"
-                :key="t"
-                :command="t"
-                :class="store.activeTag === t ? 'tag-item--active' : ''"
-              >
-                {{ t }}
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
+      <el-select
+        v-model="store.selectedTags"
+        class="filter-select"
+        multiple
+        filterable
+        clearable
+        collapse-tags
+        collapse-tags-tooltip
+        placeholder="标签（全部）"
+        aria-label="按标签筛选"
+      >
+        <el-option v-for="tag in store.tags" :key="tag" :label="tag" :value="tag" />
+      </el-select>
+      <el-select
+        v-model="store.selectedStatuses"
+        class="filter-select"
+        multiple
+        collapse-tags
+        collapse-tags-tooltip
+        placeholder="状态（全部）"
+        aria-label="按状态筛选"
+      >
+        <el-option v-for="status in statusOptions" :key="status.value" :label="status.label" :value="status.value" />
+      </el-select>
+      <el-select
+        v-model="store.selectedLocations"
+        class="filter-select"
+        multiple
+        filterable
+        clearable
+        collapse-tags
+        collapse-tags-tooltip
+        placeholder="地区（全部）"
+        aria-label="按地区筛选"
+      >
+        <el-option v-for="location in locationOptions" :key="location.value" :label="location.label" :value="location.value" />
+      </el-select>
     </div>
 
     <!-- 资产表格 -->
@@ -680,7 +674,7 @@ async function saveProbeUrl(url: string | null) {
                   v-if="rowOverflowTags(srv).length"
                   trigger="click"
                   popper-class="ops-tag-overflow-popper"
-                  @command="(t: string) => (store.activeTag = t)"
+                  @command="selectTag"
                 >
                   <button
                     class="ops-mono tag tag--more"
@@ -696,7 +690,7 @@ async function saveProbeUrl(url: string | null) {
                         v-for="t in srv.tags"
                         :key="t"
                         :command="t"
-                        :class="store.activeTag === t ? 'tag-item--active' : ''"
+                        :class="store.selectedTags.includes(t) ? 'tag-item--active' : ''"
                       >
                         {{ t }}
                       </el-dropdown-item>
@@ -884,42 +878,9 @@ async function saveProbeUrl(url: string | null) {
   font-size: 14px;
 }
 
-.tag-filters {
-  display: flex;
-  flex-wrap: wrap;
-  flex: 1;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.filter-chip {
-  border-radius: var(--app-radius-xs);
-  border: 1px solid var(--app-line-dark);
-  background: transparent;
-  padding: 6px 10px;
-  font-family: var(--app-code-font-family);
-  font-size: 12px;
-  color: var(--app-text-secondary);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: color 0.2s, border-color 0.2s, background 0.2s;
-
-  &:hover {
-    color: var(--app-text);
-  }
-
-  &--active {
-    border-color: rgba(var(--app-accent-rgb), 0.4);
-    background: rgba(var(--app-accent-rgb), 0.1);
-    color: var(--app-accent);
-  }
-
-  &--more {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-  }
+.filter-select {
+  width: 180px;
+  flex-shrink: 0;
 }
 
 .table-card {
