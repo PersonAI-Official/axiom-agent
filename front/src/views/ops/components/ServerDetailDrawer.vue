@@ -158,7 +158,7 @@ async function updateNotifyChannels(channelIds: string[]) {
           <div>
             <div class="resource-label">
               <MemoryStick :size="13" /> 内存
-              <span class="resource-total ops-mono-tag">{{ formatPhysicalMemory(server.physicalMemoryMb) }}</span>
+              <span class="resource-total ops-mono-tag" :title="server.physicalMemoryMb && server.physicalMemoryMb > 0 ? '物理内存容量' : server.memoryTotalMb > 0 ? '系统探测内存总量' : '容量未采集'">{{ formatPhysicalMemory(server.physicalMemoryMb, server.memoryTotalMb) }}</span>
             </div>
             <ResourceBar :value="server.memory" />
           </div>

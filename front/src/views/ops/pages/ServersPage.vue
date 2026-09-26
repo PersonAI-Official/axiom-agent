@@ -690,10 +690,10 @@ async function saveProbeUrl(url: string | null) {
             <td class="distro-cell">{{ srv.distro }}</td>
             <td>
               <div class="resource-cell">
-                <ResourceBar :value="srv.cpu" compact label="C" :meta="formatCores(srv.cpuCores)" />
-                <ResourceBar :value="srv.memory" compact label="M" :meta="formatPhysicalMemory(srv.physicalMemoryMb)" />
-                <ResourceBar v-for="disk in srv.disks" :key="disk.mount" :value="Math.round(disk.usage)" compact label="D" :meta="formatMbTotal(disk.totalMb)" :title="`${disk.mount === '/' ? '根分区' : disk.mount} · ${disk.device}`" />
-                <ResourceBar v-if="!srv.disks?.length" :value="srv.disk" compact label="D" :meta="formatMbTotal(srv.diskTotalMb)" title="根分区 /（历史采样）" />
+                <ResourceBar :value="srv.cpu" compact :meta="formatCores(srv.cpuCores)" title="CPU 使用率 / 核心数" />
+                <ResourceBar :value="srv.memory" compact :meta="formatPhysicalMemory(srv.physicalMemoryMb, srv.memoryTotalMb)" :title="srv.physicalMemoryMb && srv.physicalMemoryMb > 0 ? '内存使用率 / 物理内存容量' : srv.memoryTotalMb > 0 ? '内存使用率 / 系统探测内存总量' : '内存使用率 / 容量未采集'" />
+                <ResourceBar v-for="disk in srv.disks" :key="disk.mount" :value="Math.round(disk.usage)" compact :meta="formatMbTotal(disk.totalMb)" :title="`${disk.mount === '/' ? '根分区' : disk.mount} · ${disk.device}`" />
+                <ResourceBar v-if="!srv.disks?.length" :value="srv.disk" compact :meta="formatMbTotal(srv.diskTotalMb)" title="根分区 /（历史采样）" />
               </div>
             </td>
             <td>

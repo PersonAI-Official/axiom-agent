@@ -82,11 +82,12 @@ export function formatMbTotal(mb: number): string {
     return `${Number.isInteger(gb) ? gb : gb.toFixed(1).replace(/\.0$/, '')}G`
 }
 
-/** CPU 核心数 → "2c"；无数据为 "-" */
-export function formatPhysicalMemory(mb?: number): string {
-    return mb && mb > 0 ? formatMbTotal(mb) : '物理容量未知'
+/** 优先显示安装的物理内存，未知时使用系统探测总量；两者均无数据为 "-"。 */
+export function formatPhysicalMemory(mb?: number, detectedMb?: number): string {
+    return formatMbTotal(mb && mb > 0 ? mb : detectedMb ?? 0)
 }
 
+/** CPU 核心数 → "2c"；无数据为 "-" */
 export function formatCores(cores: number): string {
     return cores > 0 ? `${cores}c` : '-'
 }

@@ -478,8 +478,8 @@ function addrText(d: Datasource): string {
                 </td>
                 <td class="ops-mono type-cell">{{ dbTypeLabel(ds.dbType) }}</td>
                 <td class="ops-mono addr-cell">
-                  {{ addrText(ds) }}
-                  <span v-if="ds.database" class="addr-db">/ {{ ds.database }}</span>
+                  <span class="addr-line" :title="addrText(ds)">{{ addrText(ds) }}</span>
+                  <span v-if="ds.database" class="addr-line addr-db" :title="ds.database">{{ ds.database }}</span>
                 </td>
                 <td><Badge kind="status" :value="ds.status" /></td>
                 <td>
@@ -678,12 +678,18 @@ function addrText(d: Datasource): string {
   font-size: 12px;
   color: var(--app-text-soft);
   max-width: 220px;
+}
+
+.addr-line {
+  display: block;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .addr-db {
+  margin-top: 4px;
   color: var(--app-text-tertiary);
 }
 

@@ -102,6 +102,8 @@ const COLLECT_COMMAND: &str = concat!(
     "echo '@@DISK@@'; df -m /; ",
     "echo '@@DISKS@@'; LC_ALL=C df -Pm -l -x tmpfs -x devtmpfs -x overlay -x squashfs; ",
     "echo '@@PHYSMEM@@'; (LC_ALL=C dmidecode -t 17 2>/dev/null || LC_ALL=C sudo -n dmidecode -t 17 2>/dev/null || true); ",
+    // 无 dmidecode 时直接读取 SMBIOS 表，od 属于系统基础工具；非 root 尝试免密 sudo。
+    "echo '@@DMIRAW@@'; (LC_ALL=C od -An -v -t u1 /sys/firmware/dmi/tables/DMI 2>/dev/null || LC_ALL=C sudo -n od -An -v -t u1 /sys/firmware/dmi/tables/DMI 2>/dev/null || true); ",
     "echo '@@NET@@'; cat /proc/net/dev; ",
     "echo '@@DISKIO@@'; cat /proc/diskstats; ",
     "echo '@@UPTIME@@'; cat /proc/uptime; ",
@@ -1643,6 +1645,16 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         .get("BW")
         .and_then(|s| parse_max_bandwidth(s))
         .unwrap_or(0.0);
+    let mut physical_memory_mb = sections
+        .get("PHYSMEM")
+        .map(|s| parse_physical_memory(s))
+        .unwrap_or(0.0);
+    if physical_memory_mb <= 0.0 {
+        physical_memory_mb = sections
+            .get("DMIRAW")
+            .map(|s| parse_dmi_memory(s))
+            .unwrap_or(0.0);
+    }
     Some(MetricSample {
         cpu,
         memory,
@@ -1658,7 +1670,7 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         cpu_cores,
         memory_total_mb,
         disk_total_mb,
-        physical_memory_mb: sections.get("PHYSMEM").map(|s| parse_physical_memory(s)).unwrap_or(0.0),
+        physical_memory_mb,
         disks_json: sections.get("DISKS").map(|s| parse_disks(s)).unwrap_or_else(|| "[]".into()),
         connections,
         tcp_time_wait,
@@ -1734,6 +1746,67 @@ fn parse_physical_memory(output: &str) -> f64 {
         };
         Some(value * multiplier)
     }).sum()
+}
+
+/// SMBIOS Type 17 的 Size（0x0c）/ Extended Size（0x1c），单位 MB。
+/// 按格式区长度及双零结尾的字符串区遍历；未知容量或不完整表返回 0，供展示层兜底。
+/// 参考 DMTF DSP0134 的 Memory Device 定义，不使用 Type 16 的最大支持容量。
+fn parse_dmi_memory(output: &str) -> f64 {
+    let Ok(bytes) = output
+        .split_whitespace()
+        .map(str::parse::<u8>)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return 0.0;
+    };
+    let mut offset = 0;
+    let mut total = 0.0;
+    while offset < bytes.len() {
+        let Some(header) = bytes.get(offset..offset + 4) else {
+            return 0.0;
+        };
+        let kind = header[0];
+        let length = header[1] as usize;
+        if length < 4 {
+            return 0.0;
+        }
+        let Some(record) = bytes.get(offset..offset + length) else {
+            return 0.0;
+        };
+        let Some(strings_end) = bytes[offset + length..]
+            .windows(2)
+            .position(|w| w == [0, 0])
+        else {
+            return 0.0;
+        };
+        if kind == 17 {
+            if length < 0x15 {
+                return 0.0;
+            }
+            let size = u16::from_le_bytes([record[0x0c], record[0x0d]]);
+            total += match size {
+                0 => 0.0,             // 空插槽
+                0xffff => return 0.0, // 未知，不能把已知插槽的小计当成总量
+                0x7fff => {
+                    let Some(extended) = record.get(0x1c..0x20) else {
+                        return 0.0;
+                    };
+                    let mb = u32::from_le_bytes(extended.try_into().unwrap()) & 0x7fff_ffff;
+                    if mb == 0 {
+                        return 0.0;
+                    }
+                    mb as f64
+                }
+                value if value & 0x8000 != 0 => (value & 0x7fff) as f64 / 1024.0,
+                value => value as f64,
+            };
+        }
+        if kind == 127 {
+            break;
+        }
+        offset += length + strings_end + 2;
+    }
+    total
 }
 
 fn parse_disks(output: &str) -> String {
@@ -2112,6 +2185,87 @@ fn parse_loadavg(output: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn dmi_device(size: u16, extended_mb: u32) -> Vec<u8> {
+        let mut record = vec![0; 0x20];
+        record[0] = 17;
+        record[1] = 0x20;
+        record[0x0c..0x0e].copy_from_slice(&size.to_le_bytes());
+        record[0x1c..0x20].copy_from_slice(&extended_mb.to_le_bytes());
+        record.extend_from_slice(b"DIMM 0\0Vendor\0\0");
+        record
+    }
+
+    fn dmi_output(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn physical_memory_reads_dmi_without_dmidecode() {
+        let mut bytes = vec![0; 0x17];
+        bytes[0] = 16;
+        bytes[1] = 0x17;
+        bytes[7..11].copy_from_slice(&u32::MAX.to_le_bytes()); // 最大支持容量不应计入
+        bytes.extend_from_slice(&[0, 0]);
+        bytes.extend(dmi_device(8192, 0));
+        bytes.extend(dmi_device(8192, 0));
+        bytes.extend(dmi_device(0, 0));
+        bytes.extend_from_slice(&[127, 4, 0, 0, 0, 0]);
+        assert_eq!(super::parse_dmi_memory(&dmi_output(&bytes)), 16384.0);
+    }
+
+    #[test]
+    fn physical_memory_reads_extended_and_kilobyte_sizes() {
+        assert_eq!(
+            super::parse_dmi_memory(&dmi_output(&dmi_device(0x7fff, 65536))),
+            65536.0
+        );
+        assert_eq!(
+            super::parse_dmi_memory(&dmi_output(&dmi_device(0x8100, 0))),
+            0.25
+        );
+    }
+
+    #[test]
+    fn physical_memory_rejects_unknown_or_incomplete_dmi() {
+        let mut unknown = dmi_device(8192, 0);
+        unknown.extend(dmi_device(0xffff, 0));
+        assert_eq!(super::parse_dmi_memory(&dmi_output(&unknown)), 0.0);
+        let mut truncated = dmi_device(8192, 0);
+        truncated.pop();
+        for output in [
+            dmi_output(&truncated),
+            "256".into(),
+            "Permission denied".into(),
+            String::new(),
+        ] {
+            assert_eq!(super::parse_dmi_memory(&output), 0.0);
+        }
+    }
+
+    #[test]
+    fn physical_memory_fallback_preserves_detected_memory_total() {
+        let output = format!(
+            "{}\n@@PHYSMEM@@\n\n@@DMIRAW@@\n{}",
+            sample_full_output(),
+            dmi_output(&dmi_device(8192, 0))
+        );
+        let sample = super::parse_collect_output(&output).unwrap();
+        assert_eq!(sample.physical_memory_mb, 8192.0);
+        assert_eq!(sample.memory_total_mb, 7839.0);
+        let preferred = super::parse_collect_output(
+            &output.replace("@@PHYSMEM@@\n\n", "@@PHYSMEM@@\nSize: 16 GB\n"),
+        )
+        .unwrap();
+        assert_eq!(preferred.physical_memory_mb, 16384.0);
+        let unavailable = super::parse_collect_output(&sample_full_output()).unwrap();
+        assert_eq!(unavailable.physical_memory_mb, 0.0);
+        assert_eq!(unavailable.memory_total_mb, 7839.0);
+    }
+
     #[test]
     fn physical_memory_uses_installed_modules() {
         assert_eq!(super::parse_physical_memory("Size: 8 GB\nSize: No Module Installed\nSize: 8192 MB\n"), 16384.0);
