@@ -162,7 +162,7 @@ impl DatasourceConnectionPool {
         let params_owned = params.to_vec();
         let is_query = cfg.db_type == DbType::Redis || is_query_statement(sql);
         let started = Instant::now();
-        let mut outcome = tokio::task::spawn_blocking(move || {
+        let outcome = tokio::task::spawn_blocking(move || {
             if is_query {
                 conn.query_rows(&sql_owned, &params_owned, max_rows)
                     .map(|rows| SqlExecOutcome {
@@ -180,7 +180,16 @@ impl DatasourceConnectionPool {
             }
         })
         .await
-        .map_err(|e| format!("SQL 执行任务异常: {e}"))??;
+        .map_err(|e| format!("SQL 执行任务异常: {e}"))?;
+        let mut outcome = match outcome {
+            Ok(value) => value,
+            Err(error) => {
+                if matches!(cfg.db_type, DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+                    self.disconnect(&cfg.id).await;
+                }
+                return Err(error);
+            }
+        };
         outcome.duration_ms = started.elapsed().as_millis() as u64;
         Ok(outcome)
     }

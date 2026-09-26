@@ -451,7 +451,7 @@ impl AppState {
             Arc::new(OpsDatasourceMetricHourlyMapperImpl::new(db.clone()));
         let ops_datasource_metric_daily_mapper: Arc<dyn OpsDatasourceMetricDailyMapper> =
             Arc::new(OpsDatasourceMetricDailyMapperImpl::new(db.clone()));
-        let db_adapter_registry = Arc::new(super::db_adapter::build_default_registry());
+        let db_adapter_registry = Arc::new(super::db_adapter::build_default_registry(&resource_dir));
         let datasource_pool = Arc::new(super::datasource_pool::DatasourceConnectionPool::new(
             db_adapter_registry.clone(),
             data_dir.clone(),

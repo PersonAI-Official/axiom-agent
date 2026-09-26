@@ -14,7 +14,8 @@ import Drawer from '../components/Drawer.vue'
 import DbMetricTrends from '../components/DbMetricTrends.vue'
 import { formatTime, riskMeta, execMeta, type OpsTone } from '../meta'
 import { useOpsConfigStore, metricAllowed } from '../stores/config'
-import type { Datasource, DatasourceDetail } from '../stores/datasources'
+import { hasDbMetric, type Datasource, type DatasourceDetail } from '../stores/datasources'
+import { dbActivityLabel, dbTypeLabel, parseDriverParams } from '../datasourceTypes'
 import type { RiskLevel, ExecStatus } from '../types'
 
 const opsConfig = useOpsConfigStore()
@@ -33,18 +34,8 @@ const emit = defineEmits<{
     'openChat': []
 }>()
 
-const DB_TYPE_LABELS: Record<string, string> = {
-    mysql: 'MySQL',
-    mariadb: 'MariaDB',
-    postgresql: 'PostgreSQL',
-    sqlite: 'SQLite',
-    mssql: 'SQL Server',
-    redis: 'Redis',
-}
-
-function dbTypeLabel(t: string): string {
-    return DB_TYPE_LABELS[t] ?? t
-}
+const params = computed(() => parseDriverParams(props.datasource?.driverParams ?? ''))
+const queryLabel = computed(() => dbActivityLabel(props.datasource?.dbType ?? ''))
 
 function riskTone(risk: string): OpsTone {
     return riskMeta[risk as RiskLevel]?.tone ?? 'faint'
@@ -70,19 +61,21 @@ function statusLabel(status: string): string {
             <div class="detail-value">{{ dbTypeLabel(datasource.dbType) }}</div>
           </div>
           <div>
-            <div class="detail-label">{{ datasource.dbType === 'sqlite' ? '文件路径' : '地址' }}</div>
+            <div class="detail-label">{{ datasource.dbType === 'sqlite' ? '文件路径' : datasource.dbType === 'doris' ? 'FE 地址／查询端口' : '地址／端口' }}</div>
             <div class="detail-value">
               {{ datasource.dbType === 'sqlite' ? datasource.host : `${datasource.host}:${datasource.port}` }}
             </div>
           </div>
           <div>
-            <div class="detail-label">{{ datasource.dbType === 'redis' ? 'DB 序号' : '库名' }}</div>
+            <div class="detail-label">{{ datasource.dbType === 'redis' ? 'DB 序号' : datasource.dbType === 'oracle' ? (params.oracleIdentifier === 'sid' ? 'SID' : 'Service Name') : datasource.dbType === 'dameng8' || (datasource.dbType === 'oceanbase' && params.oceanbaseMode === 'oracle') ? '模式' : '库名' }}</div>
             <div class="detail-value">{{ datasource.database || '-' }}</div>
           </div>
           <div>
             <div class="detail-label">账号</div>
             <div class="detail-value">{{ datasource.username || '-' }}</div>
           </div>
+          <div v-if="datasource.dbType === 'oceanbase'"><div class="detail-label">兼容模式</div><div class="detail-value">{{ params.oceanbaseMode === 'oracle' ? 'Oracle' : 'MySQL' }}</div></div>
+          <div v-if="datasource.dbType === 'oceanbase'"><div class="detail-label">连接方式</div><div class="detail-value">{{ params.oceanbaseRoute === 'direct' ? '直连' : 'ODP' }}</div></div>
           <div>
             <div class="detail-label">SSL 模式</div>
             <div class="detail-value">{{ datasource.sslMode }}</div>
@@ -99,25 +92,26 @@ function statusLabel(status: string): string {
         <div class="ops-mono-tag detail-section-label">连接水位</div>
         <div class="resource-stack">
           <div>
-            <div class="resource-label"><Database :size="13" /> 连接使用率（{{ datasource.activeConns }}/{{ datasource.maxConns || '-' }}）</div>
-            <ResourceBar :value="datasource.connUsedPct" />
+            <div class="resource-label"><Database :size="13" /> 连接使用率（{{ hasDbMetric(datasource, 'active_conns') ? datasource.activeConns : '—' }}/{{ hasDbMetric(datasource, 'max_conns') ? datasource.maxConns : '—' }}）</div>
+            <ResourceBar v-if="hasDbMetric(datasource, 'conn_used_pct')" :value="datasource.connUsedPct" />
+            <span v-else>—</span>
           </div>
           <div class="ops-mono metric-row-list">
             <div class="metric-row">
-              <span class="metric-label">SQL 执行线程</span>
-              <span class="metric-value">{{ datasource.threadsRunning }}</span>
+              <span class="metric-label">{{ queryLabel }}</span>
+              <span class="metric-value">{{ hasDbMetric(datasource, 'threads_running') ? datasource.threadsRunning : '—' }}</span>
             </div>
             <div class="metric-row">
               <span class="metric-label">QPS</span>
-              <span class="metric-value">{{ datasource.qps }}</span>
+              <span class="metric-value">{{ hasDbMetric(datasource, 'qps') ? datasource.qps : '—' }}</span>
             </div>
             <div class="metric-row">
               <span class="metric-label">慢查询（窗口）</span>
-              <span class="metric-value">{{ datasource.slowQueries }}</span>
+              <span class="metric-value">{{ hasDbMetric(datasource, 'slow_queries') ? datasource.slowQueries : '—' }}</span>
             </div>
             <div class="metric-row">
               <span class="metric-label">延迟</span>
-              <span class="metric-value">{{ datasource.latencyMs }}ms</span>
+              <span class="metric-value">{{ hasDbMetric(datasource, 'latency_ms') ? `${datasource.latencyMs}ms` : '—' }}</span>
             </div>
           </div>
         </div>
@@ -128,7 +122,7 @@ function statusLabel(status: string): string {
         <div class="ops-mono-tag detail-section-label">
           <Activity :size="13" /> 近 60 分钟趋势
         </div>
-        <DbMetricTrends :trends="detail?.trends ?? []" :loading="!!datasource && !detail" />
+        <DbMetricTrends :trends="detail?.trends ?? []" :loading="!!datasource && !detail" :db-type="datasource.dbType" />
       </div>
 
       <!-- 最近执行记录 -->

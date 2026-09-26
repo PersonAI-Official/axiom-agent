@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Plug, Pencil } from 'lucide-vue-next'
+import { ArrowLeft, Plug, Pencil } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import type { AddDatasourceInput, Datasource, EditDatasourceInput } from '../stores/datasources'
+import { DB_TYPES, DB_TYPE_PORTS, dbTypeLabel, parseDriverParams } from '../datasourceTypes'
 
 const props = defineProps<{
     modelValue: boolean
@@ -19,15 +20,26 @@ const emit = defineEmits<{
 
 const isEdit = computed(() => !!props.datasource)
 
-/** 各数据库类型的默认端口与展示名（与后端适配器注册表一致） */
-const DB_TYPE_OPTIONS: { value: string; label: string; port: number }[] = [
-    { value: 'mysql', label: 'MySQL', port: 3306 },
-    { value: 'mariadb', label: 'MariaDB', port: 3306 },
-    { value: 'postgresql', label: 'PostgreSQL', port: 5432 },
-    { value: 'sqlite', label: 'SQLite', port: 0 },
-    { value: 'mssql', label: 'SQL Server', port: 1433 },
-    { value: 'redis', label: 'Redis', port: 6379 },
-]
+const step = ref<'select' | 'config'>('select')
+const oceanbaseMode = ref<'mysql' | 'oracle'>('mysql')
+const oceanbaseRoute = ref<'odp' | 'direct'>('odp')
+const oracleIdentifier = ref<'service' | 'sid'>('service')
+const TYPE_ICONS: Record<string, string> = {
+    mysql: 'mysql',
+    mariadb: 'mariadb',
+    postgresql: 'postgres',
+    sqlite: 'sqlite',
+    mssql: 'sqlserver',
+    redis: 'redis',
+    doris: 'doris',
+    oceanbase: 'oceanbase',
+    dameng8: 'dm',
+    oracle: 'oracle',
+}
+
+function dbTypeIcon(type: string): string {
+    return `${import.meta.env.BASE_URL}icons/database/${TYPE_ICONS[type]}.svg`
+}
 
 const SSL_MODE_OPTIONS = [
     { value: 'disabled', label: 'disabled（不启用）' },
@@ -56,17 +68,46 @@ const form = ref({
 const isSqlite = computed(() => form.value.dbType === 'sqlite')
 /** Redis 无库名语义，database 填 db 序号（0-15） */
 const isRedis = computed(() => form.value.dbType === 'redis')
+const isOceanbase = computed(() => form.value.dbType === 'oceanbase')
+const isOracle = computed(() => form.value.dbType === 'oracle')
+const isDameng = computed(() => form.value.dbType === 'dameng8')
+const isDoris = computed(() => form.value.dbType === 'doris')
+const isNewType = computed(() => isDoris.value || isOceanbase.value || isDameng.value || isOracle.value)
+const databaseLabel = computed(() => isRedis.value ? 'DB 序号（0-15）' : isOracle.value ? (oracleIdentifier.value === 'sid' ? 'SID' : 'Service Name') : isDameng.value || (isOceanbase.value && oceanbaseMode.value === 'oracle') ? '模式（Schema）' : '库名')
 /** no_auth 或 sqlite 时无需账号/凭证 */
 const needAuth = computed(() => !isSqlite.value && form.value.authType !== 'no_auth')
 
 function onDbTypeChange() {
-    const opt = DB_TYPE_OPTIONS.find((o) => o.value === form.value.dbType)
-    if (opt) form.value.port = opt.port
+    form.value.port = DB_TYPE_PORTS[form.value.dbType] ?? 0
+    if (isNewType.value) {
+        form.value.authType = 'password'
+        form.value.sslMode = 'disabled'
+    }
     if (isSqlite.value) {
         form.value.authType = 'no_auth'
     } else if (form.value.authType === 'no_auth' && !isRedis.value) {
         form.value.authType = 'password'
     }
+}
+
+function selectType(type: string) {
+    if (form.value.dbType !== type) {
+        form.value.host = ''
+        form.value.database = ''
+        form.value.username = ''
+        form.value.credential = ''
+        form.value.driverParams = ''
+        oceanbaseMode.value = 'mysql'
+        oceanbaseRoute.value = 'odp'
+        oracleIdentifier.value = 'service'
+    }
+    form.value.dbType = type
+    onDbTypeChange()
+    step.value = 'config'
+}
+
+function onOceanbaseRouteChange() {
+    form.value.port = oceanbaseRoute.value === 'odp' ? 2883 : 2881
 }
 
 // 每次打开弹窗时按模式初始化表单（编辑态凭证不回显，留空 = 保留原凭证）
@@ -75,11 +116,16 @@ watch(
     (open) => {
         if (!open) return
         const d = props.datasource
+        step.value = d ? 'config' : 'select'
+        const params = parseDriverParams(d?.driverParams ?? '')
+        oceanbaseMode.value = params.oceanbaseMode === 'oracle' ? 'oracle' : 'mysql'
+        oceanbaseRoute.value = params.oceanbaseRoute === 'direct' ? 'direct' : 'odp'
+        oracleIdentifier.value = params.oracleIdentifier === 'sid' ? 'sid' : 'service'
         form.value = {
             name: d?.name ?? '',
             dbType: d?.dbType ?? 'mysql',
             host: d?.host ?? '',
-            port: d?.port ?? 3306,
+            port: d?.port ?? DB_TYPE_PORTS[d?.dbType ?? 'mysql'],
             database: d?.database ?? '',
             username: d?.username ?? '',
             authType: (d?.authType as 'password' | 'ssl_client_cert' | 'no_auth') ?? 'password',
@@ -103,14 +149,35 @@ function onSubmit() {
         return
     }
     // 驱动参数填写时校验 JSON 合法性
-    const driverParams = form.value.driverParams.trim()
+    let driverParams = form.value.driverParams.trim()
+    let params: Record<string, unknown> = {}
     if (driverParams) {
         try {
-            JSON.parse(driverParams)
+            const parsed: unknown = JSON.parse(driverParams)
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('object required')
+            params = parsed as Record<string, unknown>
         } catch {
             ElMessage.warning('驱动参数不是合法的 JSON')
             return
         }
+    }
+    if (isOceanbase.value) {
+        params.oceanbaseMode = oceanbaseMode.value
+        params.oceanbaseRoute = oceanbaseRoute.value
+    }
+    if (isOracle.value) params.oracleIdentifier = oracleIdentifier.value
+    driverParams = Object.keys(params).length ? JSON.stringify(params) : ''
+    if (!isSqlite.value && (!Number.isInteger(form.value.port) || form.value.port < 1 || form.value.port > 65535)) {
+        ElMessage.warning('端口须为 1–65535 的整数')
+        return
+    }
+    if (isNewType.value && !form.value.database.trim()) {
+        ElMessage.warning(`请填写${databaseLabel.value}`)
+        return
+    }
+    if (isNewType.value && !form.value.username.trim()) {
+        ElMessage.warning('请填写账号')
+        return
     }
     // sqlite：库名随文件路径；redis：库名默认为 db 序号 0
     const database = isSqlite.value
@@ -152,11 +219,21 @@ function onSubmit() {
 <template>
   <Modal
     :open="modelValue"
-    :title="isEdit ? '编辑数据源' : '新增数据源'"
+    :title="isEdit ? '编辑数据源' : (step === 'select' ? '选择数据库类型' : `新增 ${dbTypeLabel(form.dbType)} 数据源`)"
     width="560px"
     @close="emit('update:modelValue', false)"
   >
-    <div class="form-stack">
+    <div v-if="step === 'select'" class="type-picker">
+      <button v-for="o in DB_TYPES" :key="o.value" class="type-option" @click="selectType(o.value)">
+        <img class="type-icon" :src="dbTypeIcon(o.value)" alt="" aria-hidden="true" />
+        <span class="type-name">{{ o.label }}</span>
+      </button>
+    </div>
+    <div v-else class="form-stack">
+      <button v-if="!isEdit" type="button" class="type-back-btn" @click="step = 'select'">
+        <ArrowLeft :size="14" :stroke-width="1.75" aria-hidden="true" />
+        <span>返回选择类型</span>
+      </button>
       <div class="form-grid-2">
         <div>
           <label class="ops-mono-tag form-label required">数据源名称</label>
@@ -164,20 +241,13 @@ function onSubmit() {
         </div>
         <div>
           <label class="ops-mono-tag form-label">数据库类型</label>
-          <select
-            v-model="form.dbType"
-            class="ops-input ops-mono form-input form-select"
-            :disabled="isEdit"
-            @change="onDbTypeChange"
-          >
-            <option v-for="o in DB_TYPE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-          </select>
+          <div class="ops-input ops-mono form-input type-readonly">{{ dbTypeLabel(form.dbType) }}</div>
         </div>
       </div>
 
       <div class="form-grid-2">
         <div>
-          <label class="ops-mono-tag form-label required">{{ isSqlite ? '文件路径' : '连接地址' }}</label>
+          <label class="ops-mono-tag form-label required">{{ isSqlite ? '文件路径' : isDoris ? 'FE 地址' : '连接地址' }}</label>
           <input
             v-model="form.host"
             class="ops-input ops-mono form-input"
@@ -185,14 +255,14 @@ function onSubmit() {
           />
         </div>
         <div v-if="!isSqlite">
-          <label class="ops-mono-tag form-label">端口</label>
+          <label class="ops-mono-tag form-label">{{ isDoris ? '查询端口' : '端口' }}</label>
           <input v-model.number="form.port" type="number" class="ops-input ops-mono form-input" />
         </div>
       </div>
 
       <div class="form-grid-2">
         <div v-if="!isSqlite">
-          <label class="ops-mono-tag form-label">{{ isRedis ? 'DB 序号（0-15）' : '库名' }}</label>
+          <label class="ops-mono-tag form-label" :class="{ required: isNewType }">{{ databaseLabel }}</label>
           <input
             v-model="form.database"
             class="ops-input ops-mono form-input"
@@ -200,18 +270,24 @@ function onSubmit() {
           />
         </div>
         <div v-if="!isSqlite">
-          <label class="ops-mono-tag form-label">账号</label>
-          <input v-model="form.username" class="ops-input ops-mono form-input" placeholder="readonly_user" />
+          <label class="ops-mono-tag form-label" :class="{ required: isNewType }">账号</label>
+          <input v-model="form.username" class="ops-input ops-mono form-input" :placeholder="isOceanbase ? 'user@tenant#cluster' : 'readonly_user'" />
         </div>
       </div>
+
+      <div v-if="isOceanbase" class="form-grid-2">
+        <div><label class="ops-mono-tag form-label">兼容模式</label><select v-model="oceanbaseMode" class="ops-input ops-mono form-input form-select"><option value="mysql">MySQL 模式</option><option value="oracle">Oracle 模式</option></select></div>
+        <div><label class="ops-mono-tag form-label">连接方式</label><select v-model="oceanbaseRoute" class="ops-input ops-mono form-input form-select" @change="onOceanbaseRouteChange"><option value="odp">ODP（2883）</option><option value="direct">直连（2881）</option></select></div>
+      </div>
+      <div v-if="isOracle"><label class="ops-mono-tag form-label">连接标识方式</label><select v-model="oracleIdentifier" class="ops-input ops-mono form-input form-select"><option value="service">Service Name</option><option value="sid">SID</option></select></div>
 
       <div v-if="!isSqlite" class="form-grid-2">
         <div>
           <label class="ops-mono-tag form-label">认证方式</label>
-          <select v-model="form.authType" class="ops-input ops-mono form-input form-select">
+          <select v-model="form.authType" class="ops-input ops-mono form-input form-select" :disabled="isNewType">
             <option value="password">密码</option>
-            <option value="ssl_client_cert">SSL 客户端证书</option>
-            <option value="no_auth">无认证</option>
+            <option v-if="!isNewType" value="ssl_client_cert">SSL 客户端证书</option>
+            <option v-if="!isNewType" value="no_auth">无认证</option>
           </select>
         </div>
         <div v-if="needAuth">
@@ -228,7 +304,7 @@ function onSubmit() {
       </div>
 
       <div class="form-grid-2">
-        <div v-if="!isSqlite && !isRedis">
+        <div v-if="!isSqlite && !isRedis && !isNewType">
           <label class="ops-mono-tag form-label">SSL 模式</label>
           <select v-model="form.sslMode" class="ops-input ops-mono form-input form-select">
             <option v-for="o in SSL_MODE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
@@ -265,7 +341,7 @@ function onSubmit() {
       <div class="form-actions">
         <button class="ops-btn-ghost header-btn" @click="emit('update:modelValue', false)">取消</button>
         <button class="ops-btn-primary header-btn" @click="onSubmit">
-          {{ isEdit ? '保存修改' : '连接测试并保存' }}
+          {{ isEdit ? '保存修改' : '保存并后台测试连接' }}
         </button>
       </div>
     </div>
@@ -278,6 +354,40 @@ function onSubmit() {
   padding: 0 12px;
   font-size: 12px;
 }
+.type-picker { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.type-option { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 12px; border: 1px solid var(--app-line-dark); border-radius: var(--app-radius-xs); background: var(--app-bg-muted); color: var(--app-text); cursor: pointer; text-align: left; }
+.type-option:hover { border-color: var(--app-accent); }
+.type-icon { flex: 0 0 34px; width: 34px; height: 34px; object-fit: contain; }
+.type-name { font-size: 14px; font-weight: 500; }
+.type-back-btn {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  color: var(--app-text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+
+  &:hover {
+    border-color: rgba(var(--app-accent-rgb), 0.3);
+    background: rgba(var(--app-accent-rgb), 0.06);
+    color: var(--app-accent);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 2px;
+  }
+}
+.type-readonly { display: flex; align-items: center; }
 
 .form-stack {
   display: flex;

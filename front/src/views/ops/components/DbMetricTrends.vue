@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import Sparkline from './Sparkline.vue'
-import type { DbMetricTrendPoint } from '../stores/datasources'
+import { hasDbMetric, type DbMetricTrendPoint } from '../stores/datasources'
+import { dbActivityLabel } from '../datasourceTypes'
 
 /**
  * 数据源指标趋势折线组（连接数 / SQL 执行线程 / QPS / 慢查询），
@@ -10,6 +11,7 @@ import type { DbMetricTrendPoint } from '../stores/datasources'
 const props = defineProps<{
     trends: DbMetricTrendPoint[]
     loading?: boolean
+    dbType?: string
 }>()
 
 interface TrendSeries {
@@ -28,11 +30,14 @@ const SERIES: TrendSeries[] = [
 
 const seriesList = computed(() =>
     SERIES.map((s) => {
-        const data = props.trends.map((p) => Number(p[s.key]) || 0)
+        const metricKey = s.key === 'activeConns' ? 'active_conns' : s.key === 'threadsRunning' ? 'threads_running' : s.key === 'slowQueries' ? 'slow_queries' : 'qps'
+        const available = props.trends.every((p) => hasDbMetric(p, metricKey))
+        const data = available ? props.trends.map((p) => Number(p[s.key])) : []
         return {
             ...s,
+            label: s.key === 'threadsRunning' ? dbActivityLabel(props.dbType ?? '') : s.label,
             data,
-            latest: data.length ? data[data.length - 1] : 0,
+            latest: data.length ? `${data[data.length - 1]}${s.unit}` : '—',
         }
     }),
 )
@@ -46,9 +51,10 @@ const seriesList = computed(() =>
       <div v-for="s in seriesList" :key="s.key" class="db-trend-item">
         <div class="db-trend-head">
           <span class="ops-mono-tag db-trend-label">{{ s.label }}</span>
-          <span class="ops-mono db-trend-latest">{{ s.latest }}{{ s.unit }}</span>
+          <span class="ops-mono db-trend-latest">{{ s.latest }}</span>
         </div>
-        <Sparkline :data="s.data" :color="s.color" :height="44" />
+        <Sparkline v-if="s.data.length" :data="s.data" :color="s.color" :height="44" />
+        <div v-else class="ops-mono-tag db-trends-empty">—</div>
         <div class="ops-mono-tag db-trend-range">
           <span>{{ trends[0].t }}</span>
           <span>{{ trends[trends.length - 1].t }}</span>

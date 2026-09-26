@@ -2,6 +2,7 @@ import { ref } from 'vue'
 
 export type ShortcutAction =
     | 'newSession'
+    | 'settings'
     | 'dashboard'
     | 'servers'
     | 'datasources'
@@ -24,10 +25,13 @@ export interface ShortcutBinding {
     shift: boolean
 }
 
+export type ShortcutModifiers = Pick<ShortcutBinding, 'meta' | 'ctrl' | 'alt' | 'shift'>
+
 export type ShortcutMap = Record<ShortcutAction, ShortcutBinding | null>
 
 export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: string; group: 'main' | 'more' | 'session' }[] = [
     { id: 'newSession', label: '新建会话', group: 'session' },
+    { id: 'settings', label: '打开设置', group: 'more' },
     { id: 'dashboard', label: '运维仪表盘', group: 'main' },
     { id: 'servers', label: '服务器管理', group: 'main' },
     { id: 'datasources', label: '数据源管理', group: 'main' },
@@ -54,6 +58,7 @@ function createDefaultShortcuts(): ShortcutMap {
     return {
         ...unbound,
         newSession: { code: 'KeyN', ...primary, alt: false, shift: false },
+        settings: { code: 'Comma', meta: false, ctrl: true, alt: false, shift: false },
         dashboard: { code: 'Digit1', ...primary, alt: false, shift: false },
         servers: { code: 'Digit2', ...primary, alt: false, shift: false },
         datasources: { code: 'Digit3', ...primary, alt: false, shift: false },
@@ -113,7 +118,7 @@ export function parseShortcutConfig(value?: string | null): ShortcutMap {
 }
 
 export function isSupportedCode(code: string) {
-    return /^Key[A-Z]$/.test(code) || /^Digit[0-9]$/.test(code)
+    return /^Key[A-Z]$/.test(code) || /^Digit[0-9]$/.test(code) || code === 'Comma'
 }
 
 export function shortcutKey(binding: ShortcutBinding) {
@@ -141,9 +146,24 @@ export function formatShortcut(binding: ShortcutBinding | null) {
     if (binding.ctrl) parts.push(mac ? '⌃' : 'Ctrl')
     if (binding.alt) parts.push(mac ? '⌥' : 'Alt')
     if (binding.shift) parts.push(mac ? '⇧' : 'Shift')
-    const key = binding.code.replace(/^Key/, '').replace(/^Digit/, '')
+    const key = binding.code === 'Comma' ? ',' : binding.code.replace(/^Key/, '').replace(/^Digit/, '')
     parts.push(key)
     return parts.join(mac ? '' : '+')
+}
+
+export function remainingShortcutKeys(binding: ShortcutBinding | null, pressed: ShortcutModifiers): string | null {
+    if (!binding || !Object.values(pressed).some(Boolean)) return null
+    if (pressed.meta && !binding.meta) return null
+    if (pressed.ctrl && !binding.ctrl) return null
+    if (pressed.alt && !binding.alt) return null
+    if (pressed.shift && !binding.shift) return null
+    return formatShortcut({
+        ...binding,
+        meta: binding.meta && !pressed.meta,
+        ctrl: binding.ctrl && !pressed.ctrl,
+        alt: binding.alt && !pressed.alt,
+        shift: binding.shift && !pressed.shift,
+    })
 }
 
 export function matchesShortcut(event: KeyboardEvent, binding: ShortcutBinding) {

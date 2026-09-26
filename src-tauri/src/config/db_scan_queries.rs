@@ -59,7 +59,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
                  WHERE is_disabled = 0 AND PWDCOMPARE('', password_hash) = 1",
             )],
             // SQLite 无账号体系；Redis 由 db_redis_no_auth 覆盖
-            DbType::Sqlite | DbType::Redis => vec![],
+            _ => vec![],
         },
         "db_sec_root_remote" => match db_type {
             DbType::Mysql | DbType::Mariadb => vec![probe(
@@ -87,7 +87,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
                 "main",
                 "SELECT name FROM sys.server_principals WHERE name = 'sa' AND is_disabled = 0",
             )],
-            DbType::Sqlite | DbType::Redis => vec![],
+            _ => vec![],
         },
         "db_sec_priv_wide" => match db_type {
             // 排除内置/系统账号后，仍持有 SUPER/GRANT 或全局全量 DML+DROP 权限的账号
@@ -112,7 +112,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
                  WHERE r.name = 'sysadmin' AND p.name <> 'sa' AND p.is_disabled = 0 \
                  AND p.name NOT LIKE 'NT SERVICE\\%' AND p.name NOT LIKE 'NT AUTHORITY\\%'",
             )],
-            DbType::Sqlite | DbType::Redis => vec![],
+            _ => vec![],
         },
         "db_sec_listen_addr" => match db_type {
             DbType::Mysql | DbType::Mariadb => vec![probe(
@@ -128,7 +128,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
             )],
             // SQLite 无网络监听；MSSQL 监听配置在配置管理器/注册表，SQL 查不到；
             // Redis 由 db_redis_protected_mode 的 bind 探测覆盖
-            DbType::Sqlite | DbType::Mssql | DbType::Redis => vec![],
+            _ => vec![],
         },
         "db_sec_large_table" => match db_type {
             // 单表行数 ≥ 1000 万（information_schema 统计为估计值，量级判定足够）
@@ -160,7 +160,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
                  ORDER BY row_count DESC",
             )],
             // SQLite 无全库表行数统计入口（逐表 COUNT(*) 非单条只读查询可做）；Redis 非关系型
-            DbType::Sqlite | DbType::Redis => vec![],
+            _ => vec![],
         },
         "db_redis_no_auth" => match db_type {
             DbType::Redis => vec![

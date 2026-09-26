@@ -955,40 +955,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
         let max_rows = self.deps.db_query_max_rows();
 
         // 按 db_type 方言查询（同 datasource_table_list 命令；Redis 为 SCAN 键清单）
-        let (sql, params): (String, Vec<DbValue>) = match cfg.db_type {
-            DbType::Redis => (
-                "SCAN".to_string(),
-                vec![
-                    DbValue::Text("0".to_string()),
-                    DbValue::Text("COUNT".to_string()),
-                    DbValue::Text(max_rows.to_string()),
-                ],
-            ),
-            DbType::Sqlite => (
-                "SELECT name FROM sqlite_master WHERE type = 'table' \
-                 AND name NOT LIKE 'sqlite_%' ORDER BY name"
-                    .to_string(),
-                Vec::new(),
-            ),
-            DbType::Mysql | DbType::Mariadb => (
-                "SELECT TABLE_NAME, TABLE_COMMENT, TABLE_ROWS FROM information_schema.TABLES \
-                 WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
-                    .to_string(),
-                vec![DbValue::Text(po.database.clone())],
-            ),
-            DbType::Postgresql => (
-                "SELECT tablename FROM pg_tables \
-                 WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY tablename"
-                    .to_string(),
-                Vec::new(),
-            ),
-            DbType::Mssql => (
-                "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES \
-                 WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME"
-                    .to_string(),
-                Vec::new(),
-            ),
-        };
+        let (sql, params) = crate::config::db_adapter::metadata::list_tables(&cfg, max_rows);
 
         let started = Instant::now();
         let sql_type = if cfg.db_type == DbType::Redis {
@@ -1106,37 +1073,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
         }
 
         // 按 db_type 方言查询（同 datasource_table_desc 命令）
-        let (sql, params): (String, Vec<DbValue>) = match cfg.db_type {
-            DbType::Sqlite => (
-                "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?)"
-                    .to_string(),
-                vec![DbValue::Text(table.to_string())],
-            ),
-            DbType::Mysql | DbType::Mariadb => (
-                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, \
-                 COLUMN_COMMENT FROM information_schema.COLUMNS \
-                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION"
-                    .to_string(),
-                vec![
-                    DbValue::Text(po.database.clone()),
-                    DbValue::Text(table.to_string()),
-                ],
-            ),
-            DbType::Postgresql => (
-                "SELECT column_name, data_type, is_nullable, column_default \
-                 FROM information_schema.columns \
-                 WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position"
-                    .to_string(),
-                vec![DbValue::Text(table.to_string())],
-            ),
-            DbType::Mssql => (
-                "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT \
-                 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @p1 ORDER BY ORDINAL_POSITION"
-                    .to_string(),
-                vec![DbValue::Text(table.to_string())],
-            ),
-            DbType::Redis => unreachable!(),
-        };
+        let (sql, params) = crate::config::db_adapter::metadata::columns(&cfg, table);
 
         match block_on_async(ddeps.datasource_pool.exec_sql(&cfg, &sql, &params, 10000)) {
             Ok(outcome) => {
@@ -1148,7 +1085,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
                         let nullable_raw = get(row, &["IS_NULLABLE", "is_nullable", "notnull"]);
                         let nullable = nullable_raw
                             .as_deref()
-                            .map(|v| matches!(v, "YES" | "0"))
+                            .map(|v| matches!(v, "YES" | "Y" | "0"))
                             .unwrap_or(true);
                         OpsColumnInfoVo {
                             name: get(row, &["COLUMN_NAME", "column_name", "name"])

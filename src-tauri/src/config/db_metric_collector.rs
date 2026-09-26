@@ -794,11 +794,13 @@ impl OpsDbMetricCollector {
                 }
                 log_method = "连通探测".to_string();
                 log_detail = format!("连接正常，延迟 {}ms", result.latency_ms);
+                let mut raw = DbMetricRawSample::default();
+                raw.extra_json = Some(r#"{"available_metrics":["latency_ms"]}"#.into());
                 self.build_metric_po(
                     &ds.id,
                     1,
                     result.latency_ms as f64,
-                    &DbMetricRawSample::default(),
+                    &raw,
                     &DiffedMetrics::default(),
                 )
             }
@@ -806,7 +808,7 @@ impl OpsDbMetricCollector {
                 let started = Instant::now();
                 let conn: Arc<dyn DbConnection> = self.datasource_pool.get_or_connect(&cfg).await?;
                 // spawn_blocking 线程内开启 SQL 记录，采集到的语句列表作为采集日志的"方式"列
-                let (collect_result, sqls) = tokio::time::timeout(
+                let collect_attempt = tokio::time::timeout(
                     timeout,
                     tokio::task::spawn_blocking(move || {
                         super::db_adapter::begin_sql_record();
@@ -814,9 +816,18 @@ impl OpsDbMetricCollector {
                         (result, super::db_adapter::take_sql_record())
                     }),
                 )
-                .await
-                .map_err(|_| format!("指标采集超时（{}s）", config.test_timeout_secs))?
-                .map_err(|e| format!("指标采集任务异常: {e}"))?;
+                .await;
+                let (collect_result, sqls) = match collect_attempt {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(e)) => return Err(format!("指标采集任务异常: {e}")),
+                    Err(_) if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) => {
+                        let pool = self.datasource_pool.clone();
+                        let id = ds.id.clone();
+                        tokio::spawn(async move { pool.disconnect(&id).await; });
+                        (Ok(Vec::new()), Vec::new())
+                    }
+                    Err(_) => return Err(format!("指标采集超时（{}s）", config.test_timeout_secs)),
+                };
                 let pairs = collect_result?;
                 if !sqls.is_empty() {
                     log_method = super::ops_log_bridge::truncate(&sqls.join("\n"), 500);
@@ -830,7 +841,16 @@ impl OpsDbMetricCollector {
                         .join(" · "),
                     300,
                 );
-                let raw = parse_raw_sample(&pairs);
+                let mut raw = parse_raw_sample(&pairs);
+                if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+                    let mut extra = raw.extra_json.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()).unwrap_or_else(|| serde_json::json!({}));
+                    if let Some(object) = extra.as_object_mut() {
+                        let mut keys = pairs.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>();
+                        keys.push("latency_ms");
+                        object.insert("available_metrics".into(), serde_json::json!(keys));
+                    }
+                    raw.extra_json = Some(extra.to_string());
+                }
                 let latency_ms = if raw.latency_ms > 0.0 {
                     raw.latency_ms
                 } else {
@@ -838,19 +858,32 @@ impl OpsDbMetricCollector {
                 };
 
                 // 差值换算：与上次原始采样对比（首采记 0）
-                let diffed = {
+                let (diffed, qps_available, slow_available) = {
                     let mut prev = self.prev_raw.lock().await;
                     let now = Instant::now();
                     let previous = prev.insert(ds.id.clone(), (raw.clone(), now));
                     let (prev_raw, elapsed_secs) = previous
                         .map(|(p, at)| (Some(p), at.elapsed().as_secs_f64()))
                         .unwrap_or((None, 0.0));
-                    apply_counter_diffs(prev_raw.as_ref(), &raw, elapsed_secs)
+                    let qps_available = prev_raw.as_ref().and_then(|p| p.questions_total).is_some() && raw.questions_total.is_some();
+                    let slow_available = raw.slow_queries_window.is_some()
+                        || (prev_raw.as_ref().and_then(|p| p.slow_queries_total).is_some() && raw.slow_queries_total.is_some());
+                    (apply_counter_diffs(prev_raw.as_ref(), &raw, elapsed_secs), qps_available, slow_available)
                 };
+                if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+                    if let Some(extra) = raw.extra_json.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
+                        let mut extra = extra;
+                        if let Some(keys) = extra.get_mut("available_metrics").and_then(|v| v.as_array_mut()) {
+                            if qps_available { keys.push(serde_json::json!("qps")); }
+                            if slow_available { keys.push(serde_json::json!("slow_queries")); }
+                        }
+                        raw.extra_json = Some(extra.to_string());
+                    }
+                }
 
                 // 阈值告警（仅完整采集路径判定；探测路径不判定防误报）；
                 // 告警链路仅高级运行，低等级只采集指标供页面展示
-                if alerts_enabled {
+                if alerts_enabled && !matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
                     self.check_alerts(ds, &raw, &diffed, &config.thresholds)
                         .await;
                 }
@@ -1229,13 +1262,15 @@ impl OpsDbMetricCollector {
         alerts_enabled: bool,
     ) {
         // 探测失败也落一条 connected=0 的明细（§3.3：探测失败时其余字段为 0）
+        let mut raw = DbMetricRawSample::default();
+        raw.extra_json = Some(r#"{"available_metrics":[]}"#.into());
         let _ = self
             .ops_datasource_metric_mapper
             .insert(&self.build_metric_po(
                 &ds.id,
                 0,
                 0.0,
-                &DbMetricRawSample::default(),
+                &raw,
                 &DiffedMetrics::default(),
             ))
             .await;

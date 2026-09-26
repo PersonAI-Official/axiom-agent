@@ -1,4 +1,4 @@
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 import config from '@/config'
 import {ElNotification} from 'element-plus'
 import NProgress from 'nprogress'
@@ -20,7 +20,7 @@ const resolveRouteValue = (value: unknown): string => {
     return value ? String(value) : ''
 }
 
-const constantRouterMap = [
+const constantRouterMap: RouteRecordRaw[] = [
     {
         path     : '/',
         name     : 'Layout',
@@ -39,7 +39,7 @@ const constantRouterMap = [
     {
         path     : '/404',
         name     : '404',
-        component: () => import('@/views/NotFind'),
+        component: () => import('@/views/NotFind.vue'),
         meta: {
             public: true
         }
@@ -47,7 +47,7 @@ const constantRouterMap = [
     {
         path     : '/:pathMatch(.*)',
         name     : 'everyThing',
-        component: () => import('@/views/NotFind'),
+        component: () => import('@/views/NotFind.vue'),
         meta: {
             public: true
         }

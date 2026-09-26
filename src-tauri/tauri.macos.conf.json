@@ -3,7 +3,9 @@
   "bundle": {
     "targets": ["app", "dmg"],
     "resources": {
-      "../resources/runtime/": null
+      "../resources/runtime/": null,
+      "../resources/runtime/jre/": "resources/runtime/jre/",
+      "../resources/runtime/jdbc/": "resources/runtime/jdbc/"
     }
   }
 }

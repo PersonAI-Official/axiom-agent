@@ -44,11 +44,13 @@ import { useSkinStore } from '@/config/pinia/skin'
 import {
     matchesShortcut,
     parseShortcutConfig,
+    remainingShortcutKeys,
     SHORTCUT_ACTIONS,
     shortcutBindings,
     shortcutBindingsRevision,
     setShortcutBindings,
     type ShortcutAction,
+    type ShortcutModifiers,
 } from '../stores/keyboardShortcuts'
 import { formatFullTime, formatTime } from '../meta'
 import { openExternalUrl } from '@/utils/tauri'
@@ -63,6 +65,7 @@ const skinStore = useSkinStore()
 const showMoreMenu = ref(false)
 const showUserMenu = ref(false)
 const showSkinSubmenu = ref(false)
+const pressedShortcutModifiers = ref<ShortcutModifiers>({ meta: false, ctrl: false, alt: false, shift: false })
 const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi; updater: typeof updaterApi; config: typeof configApi }
 
 // 获取积分跳转地址（Web 门户积分页）
@@ -192,7 +195,25 @@ async function loadKeyboardShortcuts() {
     }
 }
 
+function syncShortcutModifiers(event: KeyboardEvent) {
+    pressedShortcutModifiers.value = {
+        meta: event.metaKey,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
+    }
+}
+
+function clearShortcutModifiers() {
+    pressedShortcutModifiers.value = { meta: false, ctrl: false, alt: false, shift: false }
+}
+
+function shortcutHint(action: ShortcutAction): string | null {
+    return remainingShortcutKeys(shortcutBindings.value[action], pressedShortcutModifiers.value)
+}
+
 function onGlobalShortcut(event: KeyboardEvent) {
+    syncShortcutModifiers(event)
     if (event.repeat) return
     const target = event.target
     if (target instanceof Element && target.closest('[data-shortcut-recorder="true"]')) return
@@ -212,7 +233,11 @@ function onGlobalShortcut(event: KeyboardEvent) {
         void newSession()
         return
     }
-    handleMenuSelect(action.id as Exclude<ShortcutAction, 'newSession'>)
+    if (action.id === 'settings') {
+        openSettings()
+        return
+    }
+    handleMenuSelect(action.id as Exclude<ShortcutAction, 'newSession' | 'settings'>)
 }
 
 // 点击会话：选中并切换到对话运维页
@@ -307,6 +332,8 @@ onMounted(() => {
     gatewayTimer = setInterval(refreshGateway, 60_000)
     document.addEventListener('click', onDocClick)
     document.addEventListener('keydown', onGlobalShortcut)
+    document.addEventListener('keyup', syncShortcutModifiers)
+    window.addEventListener('blur', clearShortcutModifiers)
     // 使用等级：驱动菜单裁剪（读取失败缺省 advanced）
     opsConfig.ensureLoaded()
     // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
@@ -321,6 +348,8 @@ onUnmounted(() => {
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
     document.removeEventListener('keydown', onGlobalShortcut)
+    document.removeEventListener('keyup', syncShortcutModifiers)
+    window.removeEventListener('blur', clearShortcutModifiers)
 })
 </script>
 
@@ -349,6 +378,7 @@ onUnmounted(() => {
         >
           <component :is="item.icon" :size="15" :stroke-width="1.75" />
           <span>{{ item.label }}</span>
+          <span v-if="shortcutHint(item.key as ShortcutAction)" class="shortcut-hint">{{ shortcutHint(item.key as ShortcutAction) }}</span>
         </button>
         <div class="more-menu-wrap">
           <button
@@ -370,6 +400,7 @@ onUnmounted(() => {
               >
                 <component :is="item.icon" :size="15" :stroke-width="1.75" />
                 <span>{{ item.label }}</span>
+                <span v-if="shortcutHint(item.key as ShortcutAction)" class="shortcut-hint">{{ shortcutHint(item.key as ShortcutAction) }}</span>
               </button>
             </div>
           </Transition>
@@ -498,6 +529,7 @@ onUnmounted(() => {
               <button class="dropdown-item" @click="openSettings">
                 <Settings :size="15" :stroke-width="1.75" />
                 <span>设置</span>
+                <span v-if="shortcutHint('settings')" class="shortcut-hint">{{ shortcutHint('settings') }}</span>
               </button>
               <button class="dropdown-item" @click="handleMenuLogout">
                 <LogOut :size="15" :stroke-width="1.75" />
@@ -630,6 +662,14 @@ onUnmounted(() => {
     background: rgba(var(--app-accent-rgb), 0.1);
     color: var(--app-accent);
   }
+}
+
+.shortcut-hint {
+  margin-left: auto;
+  color: var(--app-text-tertiary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .nav {

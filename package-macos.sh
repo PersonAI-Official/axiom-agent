@@ -62,8 +62,12 @@ if ! xcode-select -p >/dev/null 2>&1; then
     exit 1
 fi
 
-if ! cargo tauri --version >/dev/null 2>&1; then
-    echo "[ERROR] 未找到 tauri-cli，请先执行: cargo install tauri-cli --version \"^2\""
+if cargo tauri --version >/dev/null 2>&1; then
+    TAURI_CLI=(cargo tauri)
+elif [[ -f "front/node_modules/@tauri-apps/cli/tauri.js" ]]; then
+    TAURI_CLI=(node front/node_modules/@tauri-apps/cli/tauri.js)
+else
+    echo "[ERROR] 未找到 tauri-cli，请安装 front 依赖或 cargo-tauri"
     exit 1
 fi
 
@@ -115,7 +119,12 @@ ARTIFACTS=()
 for t in "${TARGETS[@]}"; do
     echo ""
     echo "==> 构建目标: $t"
-    CMD=(cargo tauri build --target "$t" --bundles app,dmg)
+    case "$t" in
+        aarch64-apple-darwin) JDBC_ARCH=aarch64 ;;
+        x86_64-apple-darwin) JDBC_ARCH=x64 ;;
+    esac
+    python3 scripts/prepare_jdbc_runtime.py --target "mac-${JDBC_ARCH}"
+    CMD=("${TAURI_CLI[@]}" build --target "$t" --bundles app,dmg)
     if [[ ${#EXTRA_CONFIG[@]} -gt 0 ]]; then
         CMD+=("${EXTRA_CONFIG[@]}")
     fi

@@ -218,7 +218,7 @@ const handleCreateFromCurrent = async () => {
         if (!data) return
         const json = data.skinJson
         json.name = name
-        delete (json as Record<string, unknown>).id
+        delete (json as unknown as Record<string, unknown>).id
         const info = await skinApi.create({ name, skinJson: JSON.stringify(json) })
         ElMessage.success(`皮肤「${info.name}」已创建`)
         await refresh()

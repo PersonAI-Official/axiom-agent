@@ -6,6 +6,7 @@ import ExcelJS from 'exceljs'
 import Modal from '../components/Modal.vue'
 import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import type { AddDatasourceInput } from '../stores/datasources'
+import { DB_TYPE_PORTS, DB_TYPE_LABELS, parseDriverParams } from '../datasourceTypes'
 
 const props = defineProps<{
     modelValue: boolean
@@ -35,25 +36,6 @@ interface ImportRow {
     error?: string
 }
 
-/** 各数据库类型的默认端口（与后端适配器注册表一致） */
-const DB_TYPE_PORTS: Record<string, number> = {
-    mysql: 3306,
-    mariadb: 3306,
-    postgresql: 5432,
-    sqlite: 0,
-    mssql: 1433,
-    redis: 6379,
-}
-
-const DB_TYPE_LABELS: Record<string, string> = {
-    mysql: 'MySQL',
-    mariadb: 'MariaDB',
-    postgresql: 'PostgreSQL',
-    sqlite: 'SQLite',
-    mssql: 'SQL Server',
-    redis: 'Redis',
-}
-
 const fileName = ref('')
 const rows = ref<ImportRow[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -61,13 +43,36 @@ const importing = ref(false)
 
 const validRows = computed(() => rows.value.filter((r) => !r.error))
 const invalidCount = computed(() => rows.value.filter((r) => r.error).length)
+const isNewType = (type: string) => ['doris', 'oceanbase', 'dameng8', 'oracle'].includes(type)
 
 /** 依据当前可编辑字段实时校验（补全凭证后自动转为有效） */
 function validateRow(r: ImportRow): string | undefined {
+    if (!r.dbType) return '缺少 dbType'
+    if (!Object.prototype.hasOwnProperty.call(DB_TYPE_PORTS, r.dbType)) return `不支持的数据库类型: ${r.dbType}`
     if (!r.name) return '缺少 name'
     if (!r.host) return r.dbType === 'sqlite' ? '缺少文件路径' : '缺少 host'
+    if (r.dbType !== 'sqlite' && (!Number.isInteger(r.port) || r.port < 1 || r.port > 65535)) return '端口须为 1–65535'
+    if (isNewType(r.dbType)) {
+        if (!r.database) return '缺少库名／模式／Service Name'
+        if (!r.username) return '缺少 username'
+        if (r.authType !== 'password') return '该类型仅支持密码认证'
+        if (r.sslMode !== 'disabled') return '该类型暂不支持 SSL 模式'
+        try {
+            const params = JSON.parse(r.driverParams || '{}') as Record<string, unknown>
+            if (!params || typeof params !== 'object' || Array.isArray(params)) return 'driverParams 必须是 JSON 对象'
+            const mode = params.oceanbaseMode
+            const route = params.oceanbaseRoute
+            if (r.dbType === 'oceanbase' &&
+                ((mode !== undefined && mode !== 'mysql' && mode !== 'oracle') ||
+                    (route !== undefined && route !== 'odp' && route !== 'direct'))) {
+                return 'OceanBase 模式或连接方式无效'
+            }
+            if (r.dbType === 'oracle' && params.oracleIdentifier !== undefined &&
+                params.oracleIdentifier !== 'service' && params.oracleIdentifier !== 'sid') return 'Oracle 连接标识方式无效'
+        } catch { return 'driverParams 不是合法 JSON' }
+    }
     // sqlite 无认证语义；no_auth 无需凭证
-    if (r.dbType !== 'sqlite' && r.authType !== 'no_auth' && !r.credential.trim()) {
+    if (r.dbType !== 'sqlite' && r.authType !== 'no_auth' && !r.credential) {
         return r.authType === 'ssl_client_cert' ? '缺少客户端证书' : '缺少 password'
     }
     return undefined
@@ -102,19 +107,23 @@ function reset() {
 /** 将单条 JSON 记录归一化为导入行（兼容 credential/password、逗号分隔 tags 等别名） */
 function normalizeEntry(raw: unknown): ImportRow {
     const obj = (raw ?? {}) as Record<string, unknown>
-    let dbType = String(obj.dbType ?? obj.db_type ?? 'mysql').trim().toLowerCase()
-    if (!DB_TYPE_PORTS[dbType]) dbType = 'mysql'
+    const dbType = String(obj.dbType ?? obj.db_type ?? '').trim().toLowerCase()
     const isSqlite = dbType === 'sqlite'
     const host = String(obj.host ?? '').trim()
-    const port = Number(obj.port ?? DB_TYPE_PORTS[dbType]) || DB_TYPE_PORTS[dbType]
+    const rawDriverParams = obj.driverParams ?? obj.driver_params ?? ''
+    const driverParams = rawDriverParams && typeof rawDriverParams === 'object'
+        ? JSON.stringify(rawDriverParams)
+        : String(rawDriverParams).trim()
+    const route = parseDriverParams(driverParams).oceanbaseRoute
+    const port = Number(obj.port ?? (dbType === 'oceanbase' && route === 'direct' ? 2881 : DB_TYPE_PORTS[dbType]) ?? 0)
 
     const rawAuth = String(obj.authType ?? obj.auth_type ?? '').trim()
     let authType: AuthType = 'password'
     if (isSqlite || rawAuth === 'no_auth') authType = 'no_auth'
     else if (rawAuth === 'ssl_client_cert') authType = 'ssl_client_cert'
 
-    let credential = String(obj.credential ?? '').trim()
-    if (!credential) credential = String(obj.password ?? '').trim()
+    let credential = String(obj.credential ?? '')
+    if (!credential) credential = String(obj.password ?? '')
 
     let tags: string[]
     if (Array.isArray(obj.tags)) {
@@ -136,7 +145,7 @@ function normalizeEntry(raw: unknown): ImportRow {
         authType,
         credential,
         sslMode: String(obj.sslMode ?? obj.ssl_mode ?? 'disabled').trim() || 'disabled',
-        driverParams: String(obj.driverParams ?? obj.driver_params ?? '').trim(),
+        driverParams,
         tags,
         location: String(obj.location ?? '').trim(),
     }
@@ -186,12 +195,13 @@ async function onFileChange(e: Event) {
             ])) as Record<string, number | undefined>
             if (columns.host === undefined) throw new Error('缺少“地址”或 host 列')
             if (columns.name === undefined) throw new Error('缺少“名称”或 name 列')
+            if (columns.dbType === undefined) throw new Error('缺少“数据库类型”或 dbType 列')
             list = []
             sheet.eachRow((row, rowNumber) => {
                 if (rowNumber === 1) return
                 const item: Record<string, unknown> = {}
                 Object.entries(columns).forEach(([key, col]) => {
-                    if (col !== undefined) item[key] = row.getCell(col).text.trim()
+                    if (col !== undefined) item[key] = key === 'credential' ? row.getCell(col).text : row.getCell(col).text.trim()
                 })
                 if (columns.port !== undefined) item.port = row.getCell(columns.port).value
                 if (Object.values(item).some((value) => String(value ?? '').trim())) list.push(item)
@@ -310,18 +320,20 @@ function onSubmit() {
       </div>
       <div class="import-tip">
         <template v-if="format === 'excel'">
-          Excel 首行为列名，必填列为“名称”和“地址”，也支持 name、host 等英文列名。可选列：数据库类型
-          （mysql / mariadb / postgresql / sqlite / mssql / redis，默认 mysql）、端口（按类型默认）、数据库、用户名、
+          Excel 首行为列名，必填列为“名称”“数据库类型”和“地址”，也支持 name、dbType、host 等英文列名。数据库类型支持
+          mysql / mariadb / postgresql / sqlite / mssql / redis / doris / oceanbase / dameng8 / oracle；未知类型会报错。
+          可选列：端口（按类型默认）、数据库、用户名、
           认证方式（password / ssl_client_cert / no_auth）、凭证、SSL 模式、驱动参数、标签（逗号分隔）和位置。
+          OceanBase 在驱动参数中填写 oceanbaseMode（mysql/oracle）和 oceanbaseRoute（odp/direct）；Oracle 可填写 oracleIdentifier（service/sid）。
           SQLite 的地址填写文件路径，认证方式使用 no_auth。导入后会自动连接测试，凭证加密存储且不会回显。
         </template>
         <template v-else>
           字段说明：name（名称，必填）、host（连接地址，必填；sqlite 填文件路径）、
-          dbType（mysql / mariadb / postgresql / sqlite / mssql / redis，默认 mysql）、
+          dbType（mysql / mariadb / postgresql / sqlite / mssql / redis / doris / oceanbase / dameng8 / oracle，必填；未知类型会报错）、
           credential（密码或客户端证书，也兼容 password 字段）、
           authType（password / ssl_client_cert / no_auth，默认 password；sqlite 强制 no_auth）、
           port（缺省按类型默认端口）、database（库名，redis 填 DB 序号）、username、sslMode、
-          driverParams（JSON 字符串）、tags（标签数组或逗号分隔）、location。
+          driverParams（JSON 字符串；OceanBase 可设 oceanbaseMode: mysql/oracle、oceanbaseRoute: odp/direct；Oracle 可设 oracleIdentifier: service/sid）、tags（标签数组或逗号分隔）、location。
           导入后会自动连接测试，凭证经 AES-256-GCM 加密存储且不会回显。
         </template>
       </div>
@@ -362,15 +374,15 @@ function onSubmit() {
                 <XCircle v-else :size="14" class="err-icon" :title="r.error" />
               </td>
               <td class="ops-mono">{{ r.name || '-' }}</td>
-              <td class="ops-mono">{{ DB_TYPE_LABELS[r.dbType] ?? r.dbType }}</td>
+              <td class="ops-mono">{{ DB_TYPE_LABELS[r.dbType] ?? r.dbType }}<div v-if="r.error" class="err">{{ r.error }}</div></td>
               <td class="ops-mono">{{ r.dbType === 'sqlite' ? r.host : `${r.host}:${r.port}` }}</td>
               <td class="ops-mono">{{ r.database || '-' }}</td>
               <td class="ops-mono">{{ r.username || '-' }}</td>
               <td>
                 <select v-model="r.authType" class="ops-input ops-mono auth-select" :disabled="r.dbType === 'sqlite'">
                   <option value="password">密码</option>
-                  <option value="ssl_client_cert">证书</option>
-                  <option value="no_auth">无认证</option>
+                  <option v-if="!isNewType(r.dbType)" value="ssl_client_cert">证书</option>
+                  <option v-if="!isNewType(r.dbType)" value="no_auth">无认证</option>
                 </select>
               </td>
               <td>

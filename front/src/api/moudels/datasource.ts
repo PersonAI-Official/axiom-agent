@@ -7,7 +7,7 @@ import { invokeCommand } from '@/utils/invoke'
  */
 
 /** 数据库类型（与后端 AdapterRegistry 注册一一对应） */
-export type DbType = 'mysql' | 'mariadb' | 'postgresql' | 'sqlite' | 'mssql' | 'redis'
+export type DbType = 'mysql' | 'mariadb' | 'postgresql' | 'sqlite' | 'mssql' | 'redis' | 'doris' | 'oceanbase' | 'dameng8' | 'oracle'
 
 /** SSL 模式 */
 export type DbSslMode = 'disabled' | 'prefer' | 'require' | 'verify_ca' | 'verify_full'

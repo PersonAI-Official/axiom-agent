@@ -1734,6 +1734,10 @@ pub fn run() {
 
     #[allow(unused_variables)]
     app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            let state = app_handle.state::<config::AppState>();
+            tauri::async_runtime::block_on(state.datasource_pool.disconnect_all());
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             if let Some(window) = app_handle.get_webview_window("main") {

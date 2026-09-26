@@ -36,6 +36,40 @@ const SQL_TEXT_MAX_LEN: usize = 64 * 1024;
 /// 执行结果摘要/错误信息审计存储上限
 const OUTPUT_MAX_LEN: usize = 2000;
 
+fn validate_connection_settings(po: &OpsDatasourcePo) -> Result<(), AppError> {
+    let db_type = DbType::from_str(&po.db_type)
+        .ok_or_else(|| AppError::Validation(format!("不支持的数据库类型: {}", po.db_type)))?;
+    if !matches!(db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+        return Ok(());
+    }
+    if po.host.trim().is_empty() || po.database.trim().is_empty() || po.username.trim().is_empty() {
+        return Err(AppError::Validation("地址、库名/模式及账号不能为空".into()));
+    }
+    if !(1..=65535).contains(&po.port) {
+        return Err(AppError::Validation("端口须为 1–65535".into()));
+    }
+    if po.auth_type != "password" || po.ssl_mode != "disabled" {
+        return Err(AppError::Validation("该数据库类型目前仅支持密码认证，不支持 SSL 客户端证书".into()));
+    }
+    if po.credential_encrypted.is_none() {
+        return Err(AppError::Validation("密码不能为空".into()));
+    }
+    let params: serde_json::Value = serde_json::from_str(if po.driver_params.trim().is_empty() { "{}" } else { &po.driver_params })
+        .map_err(|_| AppError::Validation("驱动参数必须是 JSON 对象".into()))?;
+    if !params.is_object() { return Err(AppError::Validation("驱动参数必须是 JSON 对象".into())); }
+    let valid = match db_type {
+        DbType::Oceanbase => matches!(params.get("oceanbaseMode"), None | Some(serde_json::Value::String(_)))
+            && matches!(params.get("oceanbaseMode").and_then(|v| v.as_str()), None | Some("mysql") | Some("oracle"))
+            && matches!(params.get("oceanbaseRoute"), None | Some(serde_json::Value::String(_)))
+            && matches!(params.get("oceanbaseRoute").and_then(|v| v.as_str()), None | Some("odp") | Some("direct")),
+        DbType::Oracle => matches!(params.get("oracleIdentifier"), None | Some(serde_json::Value::String(_)))
+            && matches!(params.get("oracleIdentifier").and_then(|v| v.as_str()), None | Some("service") | Some("sid")),
+        _ => true,
+    };
+    if !valid { return Err(AppError::Validation("数据库模式或连接标识方式无效".into())); }
+    Ok(())
+}
+
 // ─── 请求 / 响应结构 ─────────────────────────────────────────
 
 /// 新增数据源请求（前端 AddDatasourcePayload）
@@ -532,12 +566,19 @@ pub async fn datasource_add(
 
     let now = now_string();
     let datasource_id = uuid::Uuid::new_v4().to_string();
+    let default_port = if adapter.db_type() == DbType::Oceanbase
+        && req.driver_params.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .and_then(|v| v.get("oceanbaseRoute").and_then(|r| r.as_str()).map(str::to_owned)).as_deref() == Some("direct") {
+        2881
+    } else {
+        adapter.default_port() as i64
+    };
     let po = OpsDatasourcePo {
         id: datasource_id.clone(),
         name: req.name.trim().to_string(),
         db_type: adapter.db_type().as_str().to_string(),
         host: req.host.trim().to_string(),
-        port: req.port.unwrap_or_else(|| adapter.default_port() as i64),
+        port: req.port.unwrap_or(default_port),
         database: req.database.unwrap_or_default(),
         username: req.username.unwrap_or_default(),
         auth_type,
@@ -552,6 +593,7 @@ pub async fn datasource_add(
         create_time: Some(now.clone()),
         update_time: Some(now),
     };
+    validate_connection_settings(&po)?;
     state.ops_datasource_mapper.insert(&po).await?;
 
     // 后台自动连接测试并回写 status / last_connected_at，成功后立即触发一次采集
@@ -590,7 +632,9 @@ pub async fn datasource_add(
     }
 
     // 新数据源接入：确保默认扫描任务存在，并在 5 分钟后触发一次数据库安全巡检
-    state.ops_scan_engine.on_datasource_added(datasource_id.clone());
+    if !matches!(adapter.db_type(), DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+        state.ops_scan_engine.on_datasource_added(datasource_id.clone());
+    }
 
     let mut saved = state
         .ops_datasource_mapper
@@ -622,7 +666,9 @@ pub async fn datasource_update(
             .db_adapter_registry
             .get_by_str(&db_type)
             .map_err(AppError::Validation)?;
-        po.db_type = adapter.db_type().as_str().to_string();
+        if adapter.db_type().as_str() != po.db_type {
+            return Err(AppError::Validation("编辑时不可更改数据库类型".into()));
+        }
     }
     if let Some(host) = req.host {
         po.host = host;
@@ -662,6 +708,7 @@ pub async fn datasource_update(
         po.group_id = group_id;
     }
 
+    validate_connection_settings(&po)?;
     state.ops_datasource_mapper.update(&po).await?;
     // 连接信息可能已变更，断开缓存连接强制重连
     state.datasource_pool.disconnect(&req.id).await;
@@ -1040,40 +1087,7 @@ pub async fn datasource_table_list(
         .unwrap_or(1000)
         .clamp(1, 100000);
 
-    let (sql, params): (String, Vec<DbValue>) = match cfg.db_type {
-        DbType::Redis => (
-            "SCAN".to_string(),
-            vec![
-                DbValue::Text("0".to_string()),
-                DbValue::Text("COUNT".to_string()),
-                DbValue::Text(max_rows.to_string()),
-            ],
-        ),
-        DbType::Sqlite => (
-            "SELECT name FROM sqlite_master WHERE type = 'table' \
-             AND name NOT LIKE 'sqlite_%' ORDER BY name"
-                .to_string(),
-            Vec::new(),
-        ),
-        DbType::Mysql | DbType::Mariadb => (
-            "SELECT TABLE_NAME, TABLE_COMMENT, TABLE_ROWS FROM information_schema.TABLES \
-             WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
-                .to_string(),
-            vec![DbValue::Text(po.database.clone())],
-        ),
-        DbType::Postgresql => (
-            "SELECT tablename FROM pg_tables \
-             WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY tablename"
-                .to_string(),
-            Vec::new(),
-        ),
-        DbType::Mssql => (
-            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES \
-             WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME"
-                .to_string(),
-            Vec::new(),
-        ),
-    };
+    let (sql, params) = crate::config::db_adapter::metadata::list_tables(&cfg, max_rows);
 
     let outcome = state
         .datasource_pool
@@ -1133,36 +1147,7 @@ pub async fn datasource_table_desc(
         }]));
     }
 
-    let (sql, params): (String, Vec<DbValue>) = match cfg.db_type {
-        DbType::Sqlite => (
-            "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?)".to_string(),
-            vec![DbValue::Text(table.clone())],
-        ),
-        DbType::Mysql | DbType::Mariadb => (
-            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, \
-             COLUMN_COMMENT FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION"
-                .to_string(),
-            vec![
-                DbValue::Text(po.database.clone()),
-                DbValue::Text(table.clone()),
-            ],
-        ),
-        DbType::Postgresql => (
-            "SELECT column_name, data_type, is_nullable, column_default \
-             FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position"
-                .to_string(),
-            vec![DbValue::Text(table.clone())],
-        ),
-        DbType::Mssql => (
-            "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT \
-             FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @p1 ORDER BY ORDINAL_POSITION"
-                .to_string(),
-            vec![DbValue::Text(table.clone())],
-        ),
-        DbType::Redis => unreachable!(),
-    };
+    let (sql, params) = crate::config::db_adapter::metadata::columns(&cfg, &table);
 
     let outcome = state
         .datasource_pool
@@ -1181,7 +1166,7 @@ pub async fn datasource_table_desc(
             let nullable_raw = get(row, &["IS_NULLABLE", "is_nullable", "notnull"]);
             let nullable = nullable_raw.as_deref().map(|v| {
                 // information_schema: YES/NO；sqlite pragma: notnull 0/1
-                matches!(v, "YES" | "0")
+                matches!(v, "YES" | "Y" | "0")
             });
             OpsColumnInfoVo {
                 name: get(row, &["COLUMN_NAME", "column_name", "name"]).unwrap_or_default(),

@@ -243,7 +243,7 @@ export async function handleMockCommand<T = unknown>(
     case 'update_quest_model':
         return delay(true as unknown as T)
     case 'update_embedding_config':
-        return delay(args?.config || {} as unknown as T)
+        return delay((args?.config || {}) as unknown as T)
     case 'get_chat_models':
         return delay(mock.mockChatModels as unknown as T)
     case 'get_embedding_vendors':

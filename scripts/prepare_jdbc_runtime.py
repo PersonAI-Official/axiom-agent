@@ -1,0 +1,181 @@
+"""Prepare the pinned, offline JDBC runtime for one Tauri target.
+
+Downloads are verified against publisher checksum sidecars. The output is
+resources/runtime/{jre,jdbc}; Tauri bundles that directory as application data.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from typing import Optional
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "resources" / "runtime"
+JRE_VERSION = "21.0.12.1_1"
+JRE_TAG = "jdk-21.0.12.1%2B1"
+DRIVERS = {
+    "oceanbase-client-2.4.18": "com/oceanbase/oceanbase-client/2.4.18",
+    "DmJdbcDriver8-8.1.5.45": "com/dameng/DmJdbcDriver8/8.1.5.45",
+    "ojdbc11-23.26.3.0.0": "com/oracle/database/jdbc/ojdbc11/23.26.3.0.0",
+}
+JRE_SHA256 = {
+    "windows-x64": "d35f31e712f0fcf6ac5a093edc90204fbff22f720ba3950bd09d331d5e621636",
+    "windows-aarch64": "e82cc17e0bf89a25b0b0ed106d072f2ea420587d0a6870534b71b1dce3ae28c3",
+    "linux-x64": "2413149700df0f7d440500a84a8f764c535f21e5a5e87d38328b64eec2c5b500",
+    "linux-aarch64": "14be1f35ebdbd1f6e8d57eb911a3ffb74d6d9aa255abc5daf2b1302002cf2cf2",
+    "mac-x64": "6717ec641fd9ce0bb209ca083ee23b42202ac68cb6fcc5753496e0e4a0f41989",
+    "mac-aarch64": "dec50fc6f9fcd4fe3ae8cabf5a5fa68f6afc48841f7698e468e9aa5d54beed84",
+}
+DRIVER_SHA256 = {
+    "oceanbase-client-2.4.18": "783b1f07de6205548d8caae62dea4d51156fffe6056f8bae172b3475cccf6864",
+    "DmJdbcDriver8-8.1.5.45": "551cbdb59142af00841828a8737cbeae29bcb306db8e026686b580ae01b240db",
+    "ojdbc11-23.26.3.0.0": "764cc3f88454d1be117e155d01ed617467b984c9c68f13090dd6083799d2bb8c",
+}
+ARCHES = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}
+SYSTEMS = {"Windows": "windows", "Linux": "linux", "Darwin": "mac"}
+
+
+def download(url: str) -> bytes:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "axiom-agent-build"}), timeout=120) as response:
+        return response.read()
+
+
+def verified(url: str, algorithm: str) -> bytes:
+    expected = download(url + (".sha256.txt" if algorithm == "sha256" else ".sha1")).decode().split()[0].lower()
+    if len(expected) != hashlib.new(algorithm).digest_size * 2:
+        raise RuntimeError(f"Invalid {algorithm} checksum published for {url}")
+    data = download(url)
+    actual = hashlib.new(algorithm, data).hexdigest()
+    if actual != expected:
+        raise RuntimeError(f"Checksum mismatch for {url}: {actual} != {expected}")
+    return data
+
+
+def unpack_jre(data: bytes, archive_name: str, target: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        extracted = Path(tmp)
+        if archive_name.endswith(".zip"):
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for member in archive.infolist():
+                    path = (extracted / member.filename).resolve()
+                    if not path.is_relative_to(extracted.resolve()):
+                        raise RuntimeError("Unsafe JRE ZIP path")
+                archive.extractall(extracted)
+        else:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                for member in archive.getmembers():
+                    path = (extracted / member.name).resolve()
+                    if not path.is_relative_to(extracted.resolve()) or member.issym() or member.islnk():
+                        raise RuntimeError("Unsafe JRE TAR entry")
+                archive.extractall(extracted)
+        homes = [p.parent.parent for p in extracted.rglob("bin/java*") if p.name in {"java", "java.exe"}]
+        if len(homes) != 1:
+            raise RuntimeError(f"Expected one JRE home, found {len(homes)}")
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(homes[0], target)
+        if not (target / "legal").is_dir() and not (target / "LICENSE").is_file():
+            raise RuntimeError("Temurin license files missing from JRE")
+
+
+def prepare(target: str) -> None:
+    system, arch = target.split("-", 1)
+    if system not in {"windows", "linux", "mac"} or arch not in {"x64", "aarch64"}:
+        raise RuntimeError(f"Unsupported target: {target}")
+    archive_name = f"OpenJDK21U-jre_{arch}_{system}_hotspot_{JRE_VERSION}." + ("zip" if system == "windows" else "tar.gz")
+    url = f"https://github.com/adoptium/temurin21-binaries/releases/download/{JRE_TAG}/{archive_name}"
+    print(f"Downloading and verifying {archive_name}", flush=True)
+    jre_data = verified(url, "sha256")
+    if hashlib.sha256(jre_data).hexdigest() != JRE_SHA256[target]:
+        raise RuntimeError("Pinned Temurin JRE checksum mismatch")
+    unpack_jre(jre_data, archive_name, RUNTIME / "jre")
+
+    jdbc = RUNTIME / "jdbc"
+    jdbc.mkdir(parents=True, exist_ok=True)
+    notices = []
+    for name, path in DRIVERS.items():
+        for ext in ("jar", "pom"):
+            source = f"https://repo.maven.apache.org/maven2/{path}/{name}.{ext}"
+            print(f"Downloading and verifying {name}.{ext}", flush=True)
+            content = verified(source, "sha1")
+            if ext == "jar" and hashlib.sha256(content).hexdigest() != DRIVER_SHA256[name]:
+                raise RuntimeError(f"Pinned JDBC driver checksum mismatch: {name}")
+            (jdbc / f"{name}.{ext}").write_bytes(content)
+        pom = ET.parse(jdbc / f"{name}.pom")
+        ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+        licenses = [(node.findtext("m:name", default="", namespaces=ns), node.findtext("m:url", default="", namespaces=ns)) for node in pom.findall(".//m:licenses/m:license", ns)]
+        if not licenses:
+            raise RuntimeError(f"{name} POM declares no license")
+        notices.append(f"{name}: " + "; ".join(f"{label} ({license_url})" for label, license_url in licenses))
+        with zipfile.ZipFile(jdbc / f"{name}.jar") as jar:
+            license_files = [n for n in jar.namelist() if n.upper().startswith("META-INF/") and any(word in n.upper() for word in ("LICENSE", "NOTICE", "COPYRIGHT")) and not n.endswith("/")]
+            for entry in license_files:
+                (jdbc / f"{name}-{Path(entry).name}").write_bytes(jar.read(entry))
+        if name.startswith("oceanbase-client") and not license_files:
+            # The 2.4.18 JAR omits the LGPL text; bundle the driver's upstream LICENSE.
+            license_text = download("https://raw.githubusercontent.com/oceanbase/obconnector-j/master/LICENSE")
+            if hashlib.sha256(license_text).hexdigest() != "c8cfa082f122323774057c2808eb7e796703bde9459fa04ff6f2c9cc25f74eff":
+                raise RuntimeError("OceanBase LGPL license checksum mismatch")
+            (jdbc / f"{name}-LICENSE.txt").write_bytes(license_text)
+    (jdbc / "THIRD-PARTY-NOTICES.txt").write_text("JDBC runtime bundled for offline operation.\n" + "\n".join(notices) + "\nTemurin JRE 21: Eclipse Public License 2.0 and GPLv2 with Classpath Exception; see jre/legal.\n", encoding="utf-8")
+
+    with tempfile.TemporaryDirectory() as build:
+        subprocess.run(["javac", "--release", "21", "-d", build, str(ROOT / "jdbc-bridge" / "JdbcBridge.java")], check=True)
+        with zipfile.ZipFile(jdbc / "jdbc-bridge.jar", "w", compression=zipfile.ZIP_DEFLATED) as jar:
+            jar.write(Path(build) / "JdbcBridge.class", "JdbcBridge.class")
+    native = SYSTEMS.get(platform.system()) == system and ARCHES.get(platform.machine().lower()) == arch
+    verify(launch=native, system=system)
+
+
+def verify(launch: bool = True, system: Optional[str] = None) -> None:
+    system = system or SYSTEMS.get(platform.system())
+    java = RUNTIME / "jre" / "bin" / ("java.exe" if system == "windows" else "java")
+    jdbc = RUNTIME / "jdbc"
+    required = [java, jdbc / "jdbc-bridge.jar", jdbc / "THIRD-PARTY-NOTICES.txt", *(jdbc / f"{name}.jar" for name in DRIVERS), *(jdbc / f"{name}.pom" for name in DRIVERS)]
+    for name in DRIVERS:
+        if not list(jdbc.glob(f"{name}-*LICENSE*")) and not list(jdbc.glob(f"{name}-*license*")):
+            raise RuntimeError(f"License text missing for {name}")
+    missing = [str(file) for file in required if not file.is_file()]
+    if missing:
+        raise RuntimeError("Missing offline JDBC runtime files: " + ", ".join(missing))
+    for name, expected in DRIVER_SHA256.items():
+        if hashlib.sha256((jdbc / f"{name}.jar").read_bytes()).hexdigest() != expected:
+            raise RuntimeError(f"Bundled JDBC driver checksum mismatch: {name}")
+    if not launch:
+        print("Cross-architecture runtime files checked; launch check requires the target architecture")
+        return
+    result = subprocess.run([str(java), "-version"], capture_output=True, text=True, timeout=20)
+    if result.returncode or "21." not in result.stderr:
+        raise RuntimeError("Bundled Temurin JRE 21 failed its offline launch check")
+    result = subprocess.run([str(java), "-cp", str(jdbc / "jdbc-bridge.jar"), "JdbcBridge"], input="", capture_output=True, text=True, timeout=20)
+    if result.returncode:
+        raise RuntimeError("Bundled JDBC bridge failed its offline launch check: " + result.stderr)
+    for name, driver_type in (("oceanbase-client-2.4.18", "oceanbase"), ("DmJdbcDriver8-8.1.5.45", "dameng8"), ("ojdbc11-23.26.3.0.0", "oracle")):
+        classpath = str(jdbc / "jdbc-bridge.jar") + (";" if system == "windows" else ":") + str(jdbc / f"{name}.jar")
+        result = subprocess.run([str(java), "-cp", classpath, "JdbcBridge"], input=f"LOAD\t{driver_type}\n", capture_output=True, text=True, timeout=20)
+        if result.returncode or not result.stdout.startswith("OK\tLOAD"):
+            raise RuntimeError(f"Bundled {driver_type} JDBC driver failed offline loading: {result.stdout} {result.stderr}")
+    print("Offline JDBC runtime verification passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--target", default=f"{SYSTEMS.get(platform.system())}-{ARCHES.get(platform.machine().lower())}")
+    parser.add_argument("--verify", action="store_true")
+    args = parser.parse_args()
+    if args.verify:
+        target_system, target_arch = args.target.split("-", 1)
+        native = SYSTEMS.get(platform.system()) == target_system and ARCHES.get(platform.machine().lower()) == target_arch
+        verify(launch=native, system=target_system)
+    else:
+        prepare(args.target)

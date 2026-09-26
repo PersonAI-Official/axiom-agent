@@ -35,8 +35,10 @@ import DatasourceImportDialog from '../components/DatasourceImportDialog.vue'
 import SqlConsoleDialog from '../components/SqlConsoleDialog.vue'
 import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import ExcelJS from 'exceljs'
+import { dbActivityLabel, dbTypeLabel } from '../datasourceTypes'
 import {
     useOpsDatasourcesStore,
+    hasDbMetric,
     type AddDatasourceInput,
     type Datasource,
     type DatasourceDetail,
@@ -315,19 +317,6 @@ function selectGroup(gid: string | null) {
     store.activeGroupId = gid
 }
 
-const DB_TYPE_LABELS: Record<string, string> = {
-    mysql: 'MySQL',
-    mariadb: 'MariaDB',
-    postgresql: 'PostgreSQL',
-    sqlite: 'SQLite',
-    mssql: 'SQL Server',
-    redis: 'Redis',
-}
-
-function dbTypeLabel(t: string): string {
-    return DB_TYPE_LABELS[t] ?? t
-}
-
 /** 地址展示：sqlite 为文件路径，其余 host:port */
 function addrText(d: Datasource): string {
     return d.dbType === 'sqlite' ? d.host : `${d.host}:${d.port}`
@@ -492,11 +481,12 @@ function addrText(d: Datasource): string {
                 <td><Badge kind="status" :value="ds.status" /></td>
                 <td>
                   <div class="resource-cell">
-                    <ResourceBar :value="ds.connUsedPct" compact label="连接" />
-                    <span class="ops-mono-tag threads-hint">线程 {{ ds.threadsRunning }}</span>
+                    <ResourceBar v-if="hasDbMetric(ds, 'conn_used_pct')" :value="ds.connUsedPct" compact label="连接" />
+                    <span v-else class="ops-mono-tag">连接 —</span>
+                    <span class="ops-mono-tag threads-hint">{{ dbActivityLabel(ds.dbType) }} {{ hasDbMetric(ds, 'threads_running') ? ds.threadsRunning : '—' }}</span>
                   </div>
                 </td>
-                <td class="ops-mono qps-cell">{{ ds.qps }} / {{ ds.slowQueries }}</td>
+                <td class="ops-mono qps-cell">{{ hasDbMetric(ds, 'qps') ? ds.qps : '—' }} / {{ hasDbMetric(ds, 'slow_queries') ? ds.slowQueries : '—' }}</td>
                 <td>
                   <div class="tags-cell">
                     <span v-for="t in ds.tags" :key="t" class="ops-mono tag">{{ t }}</span>

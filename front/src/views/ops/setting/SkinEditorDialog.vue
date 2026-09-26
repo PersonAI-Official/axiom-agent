@@ -252,7 +252,7 @@ const handleSaveAsNew = async () => {
     saving.value = true
     try {
         const json = buildSkinJson()
-        delete (json as Record<string, unknown>).id
+        delete (json as unknown as Record<string, unknown>).id
         const info = await skinApi.create({ name: form.value.name, skinJson: JSON.stringify(json) })
         for (const path of collectLocalResourcePaths(json.resources)) {
             try {

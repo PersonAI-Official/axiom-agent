@@ -23,5 +23,18 @@ if not defined RUSTC_WRAPPER (
 echo Using RUSTC_WRAPPER=%RUSTC_WRAPPER%
 rem run tauri build from the project root (tauri resolves src-tauri/tauri.conf.json)
 cd /d "%~dp0"
-cargo tauri build
+set "JDBC_ARCH=x64"
+if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "JDBC_ARCH=aarch64"
+python scripts\prepare_jdbc_runtime.py --target windows-%JDBC_ARCH%
+if errorlevel 1 exit /b 1
+where cargo-tauri >nul 2>nul
+if not errorlevel 1 (
+    cargo tauri build
+) else (
+    if not exist "front\node_modules\@tauri-apps\cli\tauri.js" (
+        echo [ERROR] Tauri CLI not found. Install front dependencies first.
+        exit /b 1
+    )
+    node front\node_modules\@tauri-apps\cli\tauri.js build
+)
 exit /b %errorlevel%

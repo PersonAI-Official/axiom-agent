@@ -32,7 +32,8 @@ import type configApi from '@/api/moudels/config'
 import type datasourceApi from '@/api/moudels/datasource'
 import type { OpsMetricPoint } from '@/api/moudels/ops'
 import { useOpsServersStore, parseMetricTime, toMetricPoint } from '../stores/servers'
-import { useOpsDatasourcesStore, toDbTrendPoint, type DbMetricTrendPoint } from '../stores/datasources'
+import { useOpsDatasourcesStore, toDbTrendPoint, hasDbMetric, type DbMetricTrendPoint, type Datasource } from '../stores/datasources'
+import { DB_TYPE_LABELS } from '../datasourceTypes'
 import { formatTime } from '../meta'
 import type { Alert, AlertAnalyzeStatus, MetricPoint, Server } from '../types'
 
@@ -444,21 +445,12 @@ function dsSlowTone(v: number): Record<string, boolean> {
     return { 'val-warn': v >= dbThresholds.value.slowQueries, 'val-ok': v < dbThresholds.value.slowQueries }
 }
 
-function dsIsHigh(d: { connUsedPct: number; threadsRunning: number; slowQueries: number }): boolean {
+function dsIsHigh(d: Datasource): boolean {
     return (
-        d.connUsedPct >= dbThresholds.value.connPctCritical ||
-        d.threadsRunning >= dbThresholds.value.threadsRunning ||
-        d.slowQueries >= dbThresholds.value.slowQueries
+        (hasDbMetric(d, 'conn_used_pct') && d.connUsedPct >= dbThresholds.value.connPctCritical) ||
+        (hasDbMetric(d, 'threads_running') && d.threadsRunning >= dbThresholds.value.threadsRunning) ||
+        (hasDbMetric(d, 'slow_queries') && d.slowQueries >= dbThresholds.value.slowQueries)
     )
-}
-
-const DB_TYPE_LABELS: Record<string, string> = {
-    mysql: 'MySQL',
-    mariadb: 'MariaDB',
-    postgresql: 'PostgreSQL',
-    sqlite: 'SQLite',
-    mssql: 'SQL Server',
-    redis: 'Redis',
 }
 
 // 选中数据源的趋势弹窗
@@ -848,7 +840,7 @@ function gotoFindings() {
               <th class="col-num">状态</th>
               <th class="col-num">连接使用率</th>
               <th class="col-num">连接数</th>
-              <th class="col-num">SQL 执行线程</th>
+              <th class="col-num">执行线程／会话</th>
               <th class="col-num">QPS</th>
               <th class="col-num">慢查询</th>
               <th class="col-num">延迟</th>
@@ -873,15 +865,15 @@ function gotoFindings() {
               <td class="col-num ops-mono">{{ d.database || '-' }}</td>
               <td class="col-num"><Badge kind="status" :value="d.status" /></td>
               <td class="col-num">
-                <span class="pct-val" :class="dsConnTone(d.connUsedPct)">{{ d.connUsedPct }}%</span>
+                <span v-if="hasDbMetric(d, 'conn_used_pct')" class="pct-val" :class="dsConnTone(d.connUsedPct)">{{ d.connUsedPct }}%</span><span v-else>—</span>
               </td>
-              <td class="col-num ops-mono">{{ d.activeConns }}/{{ d.maxConns || '-' }}</td>
+              <td class="col-num ops-mono">{{ hasDbMetric(d, 'active_conns') ? d.activeConns : '—' }}/{{ hasDbMetric(d, 'max_conns') ? d.maxConns : '—' }}</td>
               <td class="col-num">
-                <span class="pct-val" :class="dsThreadsTone(d.threadsRunning)">{{ d.threadsRunning }}</span>
+                <span v-if="hasDbMetric(d, 'threads_running')" class="pct-val" :class="dsThreadsTone(d.threadsRunning)">{{ d.threadsRunning }}</span><span v-else>—</span>
               </td>
-              <td class="col-num ops-mono">{{ d.qps }}</td>
+              <td class="col-num ops-mono">{{ hasDbMetric(d, 'qps') ? d.qps : '—' }}</td>
               <td class="col-num">
-                <span class="pct-val" :class="dsSlowTone(d.slowQueries)">{{ d.slowQueries }}</span>
+                <span v-if="hasDbMetric(d, 'slow_queries')" class="pct-val" :class="dsSlowTone(d.slowQueries)">{{ d.slowQueries }}</span><span v-else>—</span>
               </td>
               <td class="col-num ops-mono">{{ d.connected ? `${d.latencyMs}ms` : '-' }}</td>
             </tr>
@@ -1104,7 +1096,7 @@ function gotoFindings() {
           </span>
           <span class="ops-mono-tag ops-text-faint">{{ DB_TYPE_LABELS[selectedDs.dbType] ?? selectedDs.dbType }}</span>
         </div>
-        <DbMetricTrends :trends="selectedDsTrends" :loading="selectedDsLoading" />
+        <DbMetricTrends :trends="selectedDsTrends" :loading="selectedDsLoading" :db-type="selectedDs?.dbType" />
       </div>
     </Modal>
   </div>

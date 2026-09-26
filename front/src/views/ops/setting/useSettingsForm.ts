@@ -155,7 +155,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
     const activeTab = ref('system')
     const saving = ref(false)
 
-    const hasSettingsFooter = computed(() => ['system', 'ops', 'soul', 'model'].includes(activeTab.value))
+    const hasSettingsFooter = computed(() => ['system', 'ops', 'soul', 'model', 'shortcuts'].includes(activeTab.value))
 
     const cleanUrl = (url: string) => {
         if (!url) return ''
@@ -418,6 +418,10 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     workspacePath: settingsForm.value.workspacePath,
                     notifyDisplayEnabled: settingsForm.value.notifyDisplayEnabled,
                     usageLevel: settingsForm.value.usageLevel,
+                })
+            }
+            if (currentTab === 'shortcuts') {
+                await $api.config.updateSystemConfig({
                     keyboardShortcuts: JSON.stringify(settingsForm.value.keyboardShortcuts),
                 })
                 setShortcutBindings(settingsForm.value.keyboardShortcuts)

@@ -75,6 +75,12 @@ else
 fi
 
 echo "==> Building Axiom Agent ${APP_VERSION} for Linux ($(uname -m)); Tauri .deb only."
+case "$(uname -m)" in
+    x86_64) JDBC_ARCH=x64 ;;
+    aarch64) JDBC_ARCH=aarch64 ;;
+    *) echo "[ERROR] Unsupported JDBC runtime architecture: $(uname -m)"; exit 1 ;;
+esac
+python3 scripts/prepare_jdbc_runtime.py --target "linux-${JDBC_ARCH}"
 "${TAURI_CLI[@]}" build --ci --bundles deb
 
 shopt -s nullglob

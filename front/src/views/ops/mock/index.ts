@@ -237,6 +237,7 @@ export const mockMetrics: MetricPoint[] = Array.from({ length: 12 }).map((_, i) 
         netOut: Math.round(10 + Math.cos(i / 2) * 8),
         diskRead: Math.round(120 + Math.sin(i / 2) * 80),
         diskWrite: Math.round(60 + Math.cos(i / 2.5) * 40),
+        disk: Math.round(40 + Math.sin(i / 2) * 10),
     }
 })
 

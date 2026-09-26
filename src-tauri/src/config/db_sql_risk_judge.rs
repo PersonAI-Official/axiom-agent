@@ -339,7 +339,9 @@ impl DbSqlRiskJudge {
 
         let (sql_type, level, explanation) = match first.as_str() {
             "SELECT" => {
-                if contains("LIMIT") {
+                if contains("FOR") && contains("UPDATE") {
+                    (SQL_TYPE_OTHER, LEVEL_MEDIUM, "SELECT FOR UPDATE 会锁定行")
+                } else if contains("LIMIT") {
                     (SQL_TYPE_SELECT, LEVEL_SAFE, "SELECT 只读查询（含 LIMIT）")
                 } else {
                     (
@@ -356,6 +358,8 @@ impl DbSqlRiskJudge {
                 // CTE 可能包裹 DML（PG: WITH ... UPDATE/DELETE/INSERT）
                 if contains("DELETE") {
                     Self::classify_dml(SQL_TYPE_DELETE, contains("WHERE"))
+                } else if contains("MERGE") {
+                    (SQL_TYPE_OTHER, LEVEL_HIGH, "CTE MERGE 可能批量变更数据")
                 } else if contains("UPDATE") {
                     Self::classify_dml(SQL_TYPE_UPDATE, contains("WHERE"))
                 } else if contains("INSERT") {
@@ -367,6 +371,9 @@ impl DbSqlRiskJudge {
             "INSERT" | "REPLACE" => Self::classify_dml(SQL_TYPE_INSERT, true),
             "UPDATE" => Self::classify_dml(SQL_TYPE_UPDATE, contains("WHERE")),
             "DELETE" => Self::classify_dml(SQL_TYPE_DELETE, contains("WHERE")),
+            "MERGE" => (SQL_TYPE_OTHER, LEVEL_HIGH, "MERGE 可能批量插入或更新数据"),
+            "BEGIN" | "DECLARE" | "CALL" | "EXEC" | "EXECUTE" =>
+                (SQL_TYPE_OTHER, LEVEL_HIGH, "过程调用或匿名代码块可能修改数据"),
             "DROP" => (
                 SQL_TYPE_DDL,
                 LEVEL_CRITICAL,
@@ -649,6 +656,21 @@ mod tests {
         let v = judge("SELECT * FROM orders");
         assert_eq!(v.sql_type, SQL_TYPE_SELECT);
         assert_eq!(v.level, LEVEL_LOW);
+    }
+
+    #[test]
+    fn oracle_and_dm_mutations_are_not_read_only() {
+        for sql in [
+            "MERGE INTO target USING source ON (target.id = source.id) WHEN MATCHED THEN UPDATE SET target.x = source.x",
+            "BEGIN DELETE FROM orders; END",
+            "CALL refresh_cache()",
+        ] {
+            let verdict = judge(sql);
+            assert_ne!(verdict.sql_type, SQL_TYPE_SELECT);
+            assert_eq!(verdict.level, LEVEL_HIGH);
+        }
+        let locked = judge("SELECT * FROM orders FOR UPDATE");
+        assert_ne!(locked.sql_type, SQL_TYPE_SELECT);
     }
 
     #[test]

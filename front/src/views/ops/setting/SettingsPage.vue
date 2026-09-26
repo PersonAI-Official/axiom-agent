@@ -8,6 +8,7 @@ import SkinSettingsPanel from './SkinSettingsPanel.vue'
 import AboutPanel from './AboutPanel.vue'
 import ModelSettingsPanel from './ModelSettingsPanel.vue'
 import SystemSettingsPanel from './SystemSettingsPanel.vue'
+import ShortcutSettingsPanel from './ShortcutSettingsPanel.vue'
 import OpsSettingsPanel from './OpsSettingsPanel.vue'
 import NotifySettingsPanel from './NotifySettingsPanel.vue'
 import SoulSettingsPanel from './SoulSettingsPanel.vue'
@@ -41,7 +42,7 @@ const {
 // 支持 ?tab=xxx 深链打开指定页签（如用户菜单“更多皮肤”进入设置-皮肤）；
 // 已在设置页时若 query 变化同样生效，无 tab 参数时回退系统配置
 const route = useRoute()
-const SETTINGS_TABS = ['system', 'model', 'soul', 'ops', 'notify', 'channel', 'secretKey', 'toolPermission', 'skin', 'about']
+const SETTINGS_TABS = ['system', 'model', 'soul', 'ops', 'notify', 'channel', 'secretKey', 'toolPermission', 'skin', 'shortcuts', 'about']
 watch(() => route.query.tab, (t) => {
     const tab = String(t ?? '')
     activeTab.value = SETTINGS_TABS.includes(tab) ? tab : 'system'
@@ -328,6 +329,13 @@ const close = () => {
                 </div>
                 <div
                     class="sidebar-item"
+                    :class="{ active: activeTab === 'shortcuts' }"
+                    @click="activeTab = 'shortcuts'"
+                >
+                    快捷键配置
+                </div>
+                <div
+                    class="sidebar-item"
                     :class="{ active: activeTab === 'about' }"
                     @click="activeTab = 'about'"
                 >
@@ -398,6 +406,13 @@ const close = () => {
 
                     <div v-show="activeTab === 'skin'">
                         <SkinSettingsPanel />
+                    </div>
+
+                    <div v-show="activeTab === 'shortcuts'">
+                        <ShortcutSettingsPanel
+                            :form="settingsForm"
+                            @update:form="applySettingsFormPatch"
+                        />
                     </div>
 
                     <div v-show="activeTab === 'about'">

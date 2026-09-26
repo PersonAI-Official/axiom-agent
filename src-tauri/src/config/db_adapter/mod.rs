@@ -11,6 +11,9 @@
 //! `DbConnection` 接口，对外不感知差异。
 
 pub mod mariadb;
+pub mod doris;
+pub mod jdbc;
+pub mod metadata;
 pub mod mssql;
 pub mod mysql;
 pub mod mysql_metrics;
@@ -31,6 +34,10 @@ pub enum DbType {
     Sqlite,
     Mssql,
     Redis,
+    Doris,
+    Oceanbase,
+    Dameng8,
+    Oracle,
 }
 
 impl DbType {
@@ -42,6 +49,10 @@ impl DbType {
             DbType::Sqlite => "sqlite",
             DbType::Mssql => "mssql",
             DbType::Redis => "redis",
+            DbType::Doris => "doris",
+            DbType::Oceanbase => "oceanbase",
+            DbType::Dameng8 => "dameng8",
+            DbType::Oracle => "oracle",
         }
     }
 
@@ -54,6 +65,10 @@ impl DbType {
             "sqlite" | "sqlite3" => Some(DbType::Sqlite),
             "mssql" | "sqlserver" | "sql_server" => Some(DbType::Mssql),
             "redis" => Some(DbType::Redis),
+            "doris" => Some(DbType::Doris),
+            "oceanbase" => Some(DbType::Oceanbase),
+            "dameng8" | "dm8" => Some(DbType::Dameng8),
+            "oracle" => Some(DbType::Oracle),
             _ => None,
         }
     }
@@ -297,7 +312,7 @@ impl Default for AdapterRegistry {
 }
 
 /// 构建注册了全部六种适配器的默认工厂
-pub fn build_default_registry() -> AdapterRegistry {
+pub fn build_default_registry(resource_dir: &std::path::Path) -> AdapterRegistry {
     let mut registry = AdapterRegistry::new();
     registry.register(Arc::new(mysql::MysqlAdapter::new()));
     registry.register(Arc::new(mariadb::MariadbAdapter::new()));
@@ -305,6 +320,10 @@ pub fn build_default_registry() -> AdapterRegistry {
     registry.register(Arc::new(sqlite::SqliteAdapter::new()));
     registry.register(Arc::new(mssql::MssqlAdapter::new()));
     registry.register(Arc::new(redis::RedisAdapter::new()));
+    registry.register(Arc::new(doris::DorisAdapter::new()));
+    for db_type in [DbType::Oceanbase, DbType::Dameng8, DbType::Oracle] {
+        registry.register(Arc::new(jdbc::JdbcAdapter::new(db_type, resource_dir.to_path_buf())));
+    }
     registry
 }
 
@@ -376,10 +395,14 @@ mod tests {
             DbType::Sqlite,
             DbType::Mssql,
             DbType::Redis,
+            DbType::Doris,
+            DbType::Oceanbase,
+            DbType::Dameng8,
+            DbType::Oracle,
         ] {
             assert_eq!(DbType::from_str(t.as_str()), Some(t));
         }
-        assert_eq!(DbType::from_str("oracle"), None);
+        assert_eq!(DbType::from_str("unknown"), None);
     }
 
     #[test]
@@ -411,12 +434,12 @@ mod tests {
     }
 
     #[test]
-    fn test_default_registry_covers_six_types() {
-        let registry = build_default_registry();
+    fn test_default_registry_covers_ten_types() {
+        let registry = build_default_registry(std::path::Path::new("."));
         let mut types = registry.supported_types();
         types.sort_by_key(|t| t.as_str());
-        assert_eq!(types.len(), 6);
+        assert_eq!(types.len(), 10);
         assert!(registry.get_by_str("postgresql").is_ok());
-        assert!(registry.get_by_str("oracle").is_err());
+        assert!(registry.get_by_str("oracle").is_ok());
     }
 }

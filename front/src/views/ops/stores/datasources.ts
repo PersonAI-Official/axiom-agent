@@ -13,7 +13,7 @@ import { parseMetricTime } from './servers'
 
 const $api = apiList as { datasource: typeof datasourceApi }
 
-/** 数据源资产（前端视图模型；水位字段来自最新一条采样，无采样保持 0） */
+/** 数据源资产；availableMetrics 记录本次采样实际提供的指标。 */
 export interface Datasource {
     id: string
     name: string
@@ -43,6 +43,7 @@ export interface Datasource {
     latencyMs: number
     /** 是否连通（最新采样 connected；无采样视为 0） */
     connected: number
+    availableMetrics: string[]
 }
 
 /** 趋势序列点（datasource_metric_series 派生，详情抽屉/仪表盘趋势用） */
@@ -54,6 +55,23 @@ export interface DbMetricTrendPoint {
     slowQueries: number
     connUsedPct: number
     latencyMs: number
+    availableMetrics: string[]
+}
+
+function metricKeys(metric?: OpsDatasourceMetric): string[] {
+    if (!metric) return []
+    try {
+        const extra = JSON.parse(metric.extraJson || '{}') as { available_metrics?: string[] }
+        if (Array.isArray(extra.available_metrics)) return extra.available_metrics
+    } catch { /* legacy metrics have no availability marker */ }
+    return ['active_conns', 'max_conns', 'threads_running', 'qps', 'slow_queries', 'latency_ms']
+}
+
+export function hasDbMetric(ds: Pick<Datasource, 'availableMetrics'>, key: string): boolean {
+    if (key === 'conn_used_pct') return ds.availableMetrics.includes('active_conns') && ds.availableMetrics.includes('max_conns')
+    if (key === 'qps' || key === 'slow_queries') return ds.availableMetrics.includes(key)
+    if (key === 'latency_ms') return ds.availableMetrics.includes('latency_ms') || ds.availableMetrics.length > 0
+    return ds.availableMetrics.includes(key)
 }
 
 /** 数据源详情扩展 */
@@ -103,6 +121,7 @@ function toDatasource(po: OpsDatasource, latest?: OpsDatasourceMetric): Datasour
         slowQueries: latest?.slowQueries ?? 0,
         latencyMs: latest ? Math.round(latest.latencyMs) : 0,
         connected: latest?.connected ?? 0,
+        availableMetrics: metricKeys(latest),
     }
 }
 
@@ -118,6 +137,7 @@ export function toDbTrendPoint(p: OpsDatasourceMetric): DbMetricTrendPoint {
         slowQueries: p.slowQueries,
         connUsedPct: Math.round(p.connUsedPct * 10) / 10,
         latencyMs: Math.round(p.latencyMs),
+        availableMetrics: metricKeys(p),
     }
 }
 

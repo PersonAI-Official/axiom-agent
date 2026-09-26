@@ -35,6 +35,9 @@ data/workspaces/
 .DS_Store
 resources/runtime/uv/uv
 resources/runtime/uv/uvx
+resources/runtime/jre/
+resources/runtime/jdbc/
+jdbc-bridge/*.class
 
 # Tauri platform schema generated locally and duplicated by the generic schema
 src-tauri/gen/schemas/macOS-schema.json
