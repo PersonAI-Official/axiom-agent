@@ -474,12 +474,7 @@ function addrText(d: Datasource): string {
                 @click="openDetail(ds.id)"
               >
                 <td>
-                  <div class="host-cell">
-                    <div class="host-icon">
-                      <Database :size="13" />
-                    </div>
-                    <span class="ops-mono host-name">{{ ds.name }}</span>
-                  </div>
+                  <span class="ops-mono host-name">{{ ds.name }}</span>
                 </td>
                 <td class="ops-mono type-cell">{{ dbTypeLabel(ds.dbType) }}</td>
                 <td class="ops-mono addr-cell">
@@ -668,23 +663,6 @@ function addrText(d: Datasource): string {
   &:hover {
     background: var(--app-bg-hover);
   }
-}
-
-.host-cell {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.host-icon {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--app-radius-xs);
-  background: var(--app-bg-muted);
-  color: var(--app-text-soft);
-  border: 1px solid var(--app-line-dark);
 }
 
 .host-name {
