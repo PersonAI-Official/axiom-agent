@@ -205,6 +205,8 @@ pub struct OpsMetricCollector {
     service_transitions: Mutex<HashMap<String, Vec<Instant>>>,
     /// 通知调度器（延迟注入：app_state 构造 notify_dispatcher 后回填）
     notify_dispatcher: std::sync::Mutex<Option<Arc<NotifyDispatcher>>>,
+    /// 数据更新事件发射器（延迟注入：采样轮次结束后广播 ops-widget-data，供看板组件推送刷新）
+    event_emitter: std::sync::Mutex<Option<tauri::AppHandle>>,
 }
 
 impl OpsMetricCollector {
@@ -229,6 +231,7 @@ impl OpsMetricCollector {
             rate_history: Mutex::new(HashMap::new()),
             service_transitions: Mutex::new(HashMap::new()),
             notify_dispatcher: std::sync::Mutex::new(None),
+            event_emitter: std::sync::Mutex::new(None),
         }
     }
 
@@ -236,6 +239,21 @@ impl OpsMetricCollector {
     pub fn set_notify_dispatcher(&self, dispatcher: Arc<NotifyDispatcher>) {
         let mut guard = self.notify_dispatcher.lock().unwrap();
         *guard = Some(dispatcher);
+    }
+
+    /// 注入数据更新事件发射器（lib.rs setup 中注入 AppHandle）
+    pub fn set_event_emitter(&self, app: tauri::AppHandle) {
+        let mut guard = self.event_emitter.lock().unwrap();
+        *guard = Some(app);
+    }
+
+    /// 广播一轮数据更新（kind: collect 周期采样 / refresh 手动刷新）；
+    /// 看板组件经 widgetBridge 订阅 ops-widget-data 实现推送刷新
+    fn emit_data_updated(&self, kind: &str) {
+        if let Some(app) = self.event_emitter.lock().unwrap().as_ref() {
+            use tauri::Emitter;
+            let _ = app.emit("ops-widget-data", serde_json::json!({ "kind": kind }));
+        }
     }
 
     /// 尝试分发告警通知（如果已注入调度器）
@@ -506,6 +524,7 @@ impl OpsMetricCollector {
             servers
         };
         self.collect_targets(targets, alerts_enabled).await;
+        self.emit_data_updated("collect");
         Ok(())
     }
 
@@ -529,6 +548,7 @@ impl OpsMetricCollector {
             .await
             .at_least(crab_chatagent::UsageLevel::Advanced);
         self.collect_targets(targets, alerts_enabled).await;
+        self.emit_data_updated("refresh");
 
         let fail_counts = self.fail_counts.lock().await;
         let results = ids

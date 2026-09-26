@@ -85,6 +85,7 @@ rand = "0.8"                   # 主密钥 / nonce 生成
 # 客户端插件（plugin）接入方式：gRPC 客户端（proto 见 src-tauri/proto/axiom.plugin.v1.proto）
 tonic = "0.12"
 prost = "0.13"
+tauri-plugin-single-instance = "2.4.5"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

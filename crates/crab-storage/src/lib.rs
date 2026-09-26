@@ -27,9 +27,9 @@ pub use entity::{
     OpsDatasourceMetricPo, OpsDatasourcePo, OpsDynamicGroupRulePo, OpsFindingPo, OpsMetricDailyPo,
     OpsMetricHourlyPo, OpsNotifyChannelPo, OpsNotifyLogPo, OpsPredictionResultPo, OpsReportPo,
     OpsScanTaskPo, OpsServerGroupPo, OpsServerMetricPo, OpsServerPo, OpsServerServicePo,
-    OpsServerStatusLogPo, OpsSqlExecRecordPo, QuestInfoPo, RawMemoryPo, ScheduleTaskPo,
-    ScriptExecRecordPo, SecretKeyPo, ShortTermMemoryPo, SkillPo, SkillResourcePo, SkillVecPo,
-    SystemConfigPo, TodoItemPo, VectorSearchResult,
+    OpsServerStatusLogPo, OpsSqlExecRecordPo, OpsWidgetPo, QuestInfoPo, RawMemoryPo,
+    ScheduleTaskPo, ScriptExecRecordPo, SecretKeyPo, ShortTermMemoryPo, SkillPo, SkillResourcePo,
+    SkillVecPo, SystemConfigPo, TodoItemPo, VectorSearchResult,
 };
 
 // 重新导出 Mapper trait
@@ -43,9 +43,10 @@ pub use mapper::{
     OpsMetricHourlyMapper, OpsNotifyChannelMapper, OpsNotifyLogMapper, OpsPredictionResultMapper,
     OpsReportMapper, OpsScanTaskMapper, OpsServerGroupMapper, OpsServerMapper,
     OpsServerMetricMapper, OpsServerServiceMapper, OpsServerStatusLogMapper, OpsSqlExecQueryFilter,
-    OpsSqlExecRecordMapper, OpsSqlExecRecordPage, QuestInfoMapper, RawMemoryMapper,
-    ScheduleTaskMapper, ScriptExecRecordMapper, SecretKeyMapper, ShortTermMemoryMapper,
-    SkillMapper, SkillResourceMapper, SkillVecMapper, SystemConfigMapper, TodoItemMapper,
+    OpsSqlExecRecordMapper, OpsSqlExecRecordPage, OpsWidgetMapper, QuestInfoMapper,
+    RawMemoryMapper, ScheduleTaskMapper, ScriptExecRecordMapper, SecretKeyMapper,
+    ShortTermMemoryMapper, SkillMapper, SkillResourceMapper, SkillVecMapper, SystemConfigMapper,
+    TodoItemMapper,
 };
 
 // 重新导出 Mapper 实现
@@ -60,7 +61,7 @@ pub use mapper::{
     OpsPredictionResultMapperImpl, OpsReportMapperImpl, OpsScanTaskMapperImpl,
     OpsServerGroupMapperImpl, OpsServerMapperImpl, OpsServerMetricMapperImpl,
     OpsServerServiceMapperImpl, OpsServerStatusLogMapperImpl, OpsSqlExecRecordMapperImpl,
-    QuestInfoMapperImpl, RawMemoryMapperImpl, ScheduleTaskMapperImpl, ScriptExecRecordMapperImpl,
-    SecretKeyMapperImpl, ShortTermMemoryMapperImpl, SkillMapperImpl, SkillResourceMapperImpl,
-    SkillVecMapperImpl, SystemConfigMapperImpl, TodoItemMapperImpl,
+    OpsWidgetMapperImpl, QuestInfoMapperImpl, RawMemoryMapperImpl, ScheduleTaskMapperImpl,
+    ScriptExecRecordMapperImpl, SecretKeyMapperImpl, ShortTermMemoryMapperImpl, SkillMapperImpl,
+    SkillResourceMapperImpl, SkillVecMapperImpl, SystemConfigMapperImpl, TodoItemMapperImpl,
 };

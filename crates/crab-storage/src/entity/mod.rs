@@ -861,3 +861,30 @@ pub struct OpsDatasourceMetricPo {
     pub extra_json: Option<String>,
     pub create_time: Option<String>,
 }
+
+// ─── Table: ops_widget ───────────────────────────────────────
+
+/// 看板组件 PO（AI 对话生成的自包含 HTML 组件）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsWidgetPo {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// 自包含 HTML 组件（内联 CSS/JS，运行于沙箱 iframe）
+    pub html: String,
+    /// 0 看板内 / 1 固定到桌面独立窗口
+    pub pinned: i64,
+    /// 桌面窗口是否置顶
+    pub always_on_top: i64,
+    /// 固定窗口位置与尺寸（持久化，重启恢复；未固定时为 None）
+    pub win_x: Option<i64>,
+    pub win_y: Option<i64>,
+    pub win_w: Option<i64>,
+    pub win_h: Option<i64>,
+    pub sort_order: i64,
+    /// 来源会话（quest）
+    pub quest_id: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}

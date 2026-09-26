@@ -55,6 +55,11 @@ export default ({command, mode}) => {
         build: {
         chunkSizeWarningLimit: 2000,
         rollupOptions: {
+            input: {
+                // 多页构建：主应用 + 看板组件桌面窗口宿主（轻量入口，独立于主 bundle）
+                main: path.resolve(__dirname, 'index.html'),
+                widgetHost: path.resolve(__dirname, 'widget-host.html'),
+            },
             output: {
                 // 打包后的 JS 文件路径
                 chunkFileNames: 'js/[name]-[hash].js',

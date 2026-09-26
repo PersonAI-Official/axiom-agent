@@ -9,6 +9,7 @@ import AboutPanel from './AboutPanel.vue'
 import ModelSettingsPanel from './ModelSettingsPanel.vue'
 import SystemSettingsPanel from './SystemSettingsPanel.vue'
 import ShortcutSettingsPanel from './ShortcutSettingsPanel.vue'
+import UsageLevelSettingsPanel from './UsageLevelSettingsPanel.vue'
 import OpsSettingsPanel from './OpsSettingsPanel.vue'
 import NotifySettingsPanel from './NotifySettingsPanel.vue'
 import SoulSettingsPanel from './SoulSettingsPanel.vue'
@@ -42,7 +43,7 @@ const {
 // 支持 ?tab=xxx 深链打开指定页签（如用户菜单“更多皮肤”进入设置-皮肤）；
 // 已在设置页时若 query 变化同样生效，无 tab 参数时回退系统配置
 const route = useRoute()
-const SETTINGS_TABS = ['system', 'model', 'soul', 'ops', 'notify', 'channel', 'secretKey', 'toolPermission', 'skin', 'shortcuts', 'about']
+const SETTINGS_TABS = ['system', 'usageLevel', 'model', 'soul', 'ops', 'notify', 'channel', 'secretKey', 'toolPermission', 'skin', 'shortcuts', 'about']
 watch(() => route.query.tab, (t) => {
     const tab = String(t ?? '')
     activeTab.value = SETTINGS_TABS.includes(tab) ? tab : 'system'
@@ -273,6 +274,13 @@ const close = () => {
                 </div>
                 <div
                     class="sidebar-item"
+                    :class="{ active: activeTab === 'usageLevel' }"
+                    @click="activeTab = 'usageLevel'"
+                >
+                    使用等级
+                </div>
+                <div
+                    class="sidebar-item"
                     :class="{ active: activeTab === 'model' }"
                     @click="activeTab = 'model'"
                 >
@@ -346,6 +354,13 @@ const close = () => {
                 <el-form :model="settingsForm" label-position="top" class="settings-form">
                     <div v-show="activeTab === 'system'">
                         <SystemSettingsPanel
+                            :form="settingsForm"
+                            @update:form="applySettingsFormPatch"
+                        />
+                    </div>
+
+                    <div v-show="activeTab === 'usageLevel'">
+                        <UsageLevelSettingsPanel
                             :form="settingsForm"
                             @update:form="applySettingsFormPatch"
                         />

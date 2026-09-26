@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>看板组件</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        font: 12px/1.5 system-ui, sans-serif;
+        color: #555;
+      }
+      #host {
+        width: 100%;
+        height: 100%;
+      }
+      .host-tip {
+        display: flex;
+        height: 100%;
+        align-items: center;
+        justify-content: center;
+        opacity: 0.6;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="host"><div class="host-tip">加载中…</div></div>
+    <script type="module" src="/src/widget-host/main.ts"></script>
+  </body>
+</html>

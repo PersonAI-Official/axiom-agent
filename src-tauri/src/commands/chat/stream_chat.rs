@@ -874,6 +874,12 @@ pub async fn build_chat_agent_only(
         skin_event_handler: Some(Arc::new(
             crate::handler::skin_event::TauriSkinEventHandler::new(app.clone()),
         )),
+        widget_handler: Some(Arc::new(
+            crate::config::handler_context::TauriWidgetHandler::new(data.ops_widget_mapper.clone()),
+        )),
+        widget_event_handler: Some(Arc::new(
+            crate::handler::widget_event::TauriWidgetEventHandler::new(app.clone()),
+        )),
         multimedia_handler: handler_context.multimedia_handler_arc(),
         agent_site_handler: handler_context.agent_site_handler_arc(),
         chat_ai_model_config: Some(chat_ai_model_config.clone()),

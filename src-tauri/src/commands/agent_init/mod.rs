@@ -5,7 +5,7 @@
 //! - soulContent 为空时从 resources/ai/ops/soul.txt 回填
 //! - 图谱初始化（固定节点 + 关系边 + embedding 向量）
 //! - 默认配置补全（迁移兼容）
-//! - 内置技能初始化（技能表为空时）
+//! - 内置技能初始化（逐技能幂等，已存在跳过）
 
 pub(crate) mod embedding;
 pub(crate) mod graph;
@@ -123,20 +123,12 @@ pub async fn initialize_agent(ctx: &AgentInitContext, embedding_model: Option<&E
     graph::initialize_graph(ctx, &now, embedding_model).await;
     migration::ensure_existing_agent_default_configs(ctx, &now).await;
 
-    // 4. 内置技能初始化（技能表为空时执行一次）
-    let skill_count = ctx
-        .skill_mapper
-        .select_all()
-        .await
-        .map(|s| s.len())
-        .unwrap_or(0);
-    if skill_count == 0 {
-        skills::initialize_builtin_skills(
-            &ctx.resource_dir,
-            &ctx.skill_mapper,
-            &ctx.skill_resource_mapper,
-            &now,
-        )
-        .await;
-    }
+    // 4. 内置技能初始化（逐技能幂等：已存在跳过，新增的内置技能补装）
+    skills::initialize_builtin_skills(
+        &ctx.resource_dir,
+        &ctx.skill_mapper,
+        &ctx.skill_resource_mapper,
+        &now,
+    )
+    .await;
 }

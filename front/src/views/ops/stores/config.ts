@@ -15,6 +15,7 @@ export const USAGE_LEVEL_WEIGHT: Record<UsageLevel, number> = {
 /** 各页面（nav key）最低使用等级；未列出的页面（chat/settings）全等级可见 */
 export const PAGE_MIN_LEVEL: Record<string, UsageLevel> = {
     dashboard: 'advanced',
+    board: 'advanced',
     schedule: 'intermediate',
     skillTools: 'intermediate',
     audit: 'intermediate',

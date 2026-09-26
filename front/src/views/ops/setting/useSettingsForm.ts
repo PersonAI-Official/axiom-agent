@@ -417,7 +417,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     serverUrl: settingsForm.value.serverUrl,
                     workspacePath: settingsForm.value.workspacePath,
                     notifyDisplayEnabled: settingsForm.value.notifyDisplayEnabled,
-                    usageLevel: settingsForm.value.usageLevel,
                 })
             }
             if (currentTab === 'shortcuts') {

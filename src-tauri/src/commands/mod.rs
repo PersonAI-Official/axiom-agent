@@ -30,4 +30,5 @@ pub mod skin;
 pub mod todo_item;
 pub mod updater;
 pub mod voice;
+pub mod widget;
 pub mod workspace;

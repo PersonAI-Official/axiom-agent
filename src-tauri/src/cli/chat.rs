@@ -563,6 +563,10 @@ async fn build_and_run_agent_cli(
         mcp_server_config_handler: handler_context.mcp_server_config_handler_arc(),
         skin_manager: Some(data.skin_manager.clone()),
         skin_event_handler: None,
+        widget_handler: Some(Arc::new(
+            crate::config::handler_context::TauriWidgetHandler::new(data.ops_widget_mapper.clone()),
+        )),
+        widget_event_handler: None,
         multimedia_handler: handler_context.multimedia_handler_arc(),
         agent_site_handler: handler_context.agent_site_handler_arc(),
         chat_ai_model_config: Some(chat_ai_model_config.clone()),

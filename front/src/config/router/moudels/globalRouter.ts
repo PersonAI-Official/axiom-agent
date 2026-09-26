@@ -17,6 +17,22 @@ export default [
                 }
             },
             {
+                path: 'board',
+                name: 'ops-board',
+                component: () => import('@/views/ops/pages/BoardPage.vue'),
+                meta: {
+                    title: '看板'
+                }
+            },
+            {
+                path: 'board-edit',
+                name: 'ops-boardEdit',
+                component: () => import('@/views/ops/pages/BoardEditPage.vue'),
+                meta: {
+                    title: '看板编辑'
+                }
+            },
+            {
                 path: 'servers',
                 name: 'ops-servers',
                 component: () => import('@/views/ops/pages/ServersPage.vue'),

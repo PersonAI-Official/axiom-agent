@@ -4,6 +4,8 @@ import router from '@/config/router'
 
 export type OpsPage =
     | 'dashboard'
+    | 'board'
+    | 'boardEdit'
     | 'servers'
     | 'datasources'
     | 'chat'
@@ -20,6 +22,8 @@ export type OpsPage =
 
 const opsPages: OpsPage[] = [
     'dashboard',
+    'board',
+    'boardEdit',
     'servers',
     'datasources',
     'chat',
@@ -39,7 +43,9 @@ const opsPages: OpsPage[] = [
 export const useOpsNavStore = defineStore('opsNav', () => {
     const activePage = computed<OpsPage>(() => {
         const name = String(router.currentRoute.value.name ?? '')
-        const page = name.replace(/^ops-/, '') as OpsPage
+        let page = name.replace(/^ops-/, '') as OpsPage
+        // 编辑页归属「看板」菜单高亮
+        if (page === 'boardEdit') page = 'board'
         return opsPages.includes(page) ? page : 'chat'
     })
 
@@ -47,5 +53,10 @@ export const useOpsNavStore = defineStore('opsNav', () => {
         router.push({ name: `ops-${page}` })
     }
 
-    return { activePage, go }
+    /** 打开看板编辑页（整页预览 + 批注） */
+    function goEdit(id: string) {
+        router.push({ name: 'ops-boardEdit', query: { id } })
+    }
+
+    return { activePage, go, goEdit }
 })

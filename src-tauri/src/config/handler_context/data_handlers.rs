@@ -658,6 +658,94 @@ impl TodoHandler for TauriTodoHandler {
 
 }
 
+// ==================== WidgetHandler ====================
+
+/// 看板组件处理器：桥接 `crab_chatagent::handler::WidgetHandler` 到 ops_widget mapper
+pub struct TauriWidgetHandler {
+    widget_mapper: Arc<dyn OpsWidgetMapper>,
+}
+
+impl TauriWidgetHandler {
+    pub(crate) fn new(widget_mapper: Arc<dyn OpsWidgetMapper>) -> Self {
+        Self { widget_mapper }
+    }
+}
+
+impl WidgetHandler for TauriWidgetHandler {
+    fn create(
+        &self,
+        request: WidgetSaveDto,
+        quest_id: Option<&str>,
+    ) -> std::result::Result<WidgetVo, String> {
+        let po = OpsWidgetPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: request.name,
+            description: Some(request.description).filter(|s| !s.is_empty()),
+            html: request.html,
+            pinned: 0,
+            always_on_top: 0,
+            win_x: None,
+            win_y: None,
+            win_w: None,
+            win_h: None,
+            // 追加到看板末尾：当前最大 sort_order + 1
+            sort_order: block_on_async(self.widget_mapper.select_all())
+                .map(|list| list.iter().map(|w| w.sort_order).max().unwrap_or(0) + 1)
+                .unwrap_or(0),
+            quest_id: quest_id.map(|s| s.to_string()),
+            create_time: None,
+            update_time: None,
+        };
+        let id = po.id.clone();
+        block_on_async(self.widget_mapper.insert(&po))
+            .map_err(|e| e.to_string())?;
+        self.get(&id).ok_or_else(|| "组件创建后读取失败".to_string())
+    }
+
+    fn update_html(&self, id: &str, html: &str) -> std::result::Result<WidgetVo, String> {
+        let mut po = block_on_async(self.widget_mapper.get_by_id(id))
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("未找到组件 id={id}"))?;
+        po.html = html.to_string();
+        block_on_async(self.widget_mapper.update(&po)).map_err(|e| e.to_string())?;
+        self.get(id).ok_or_else(|| "组件修改后读取失败".to_string())
+    }
+
+    fn delete(&self, id: &str) -> std::result::Result<(), String> {
+        block_on_async(self.widget_mapper.delete(id)).map_err(|e| e.to_string())
+    }
+
+    fn list(&self) -> Vec<WidgetBriefVo> {
+        block_on_async(self.widget_mapper.select_all())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|po| WidgetBriefVo {
+                id: po.id,
+                name: po.name,
+                description: po.description.unwrap_or_default(),
+                pinned: po.pinned != 0,
+                sort_order: po.sort_order,
+                create_time: po.create_time,
+                update_time: po.update_time,
+            })
+            .collect()
+    }
+
+    fn get(&self, id: &str) -> Option<WidgetVo> {
+        let po = block_on_async(self.widget_mapper.get_by_id(id)).ok()??;
+        Some(WidgetVo {
+            id: po.id,
+            name: po.name,
+            description: po.description.unwrap_or_default(),
+            html: po.html,
+            pinned: po.pinned != 0,
+            sort_order: po.sort_order,
+            create_time: po.create_time,
+            update_time: po.update_time,
+        })
+    }
+}
+
 // ==================== AgentConfigHandler ====================
 
 /// 单运维智能体配置：读写 system_config（soulContent / agentName / agentRole）

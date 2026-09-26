@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
     LayoutDashboard,
+    LayoutGrid,
     Server,
     Database,
     CalendarClock,
@@ -54,6 +55,7 @@ import {
 } from '../stores/keyboardShortcuts'
 import { formatFullTime, formatTime } from '../meta'
 import { openExternalUrl } from '@/utils/tauri'
+import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
 import SystemIntroTip from './SystemIntroTip.vue'
 
 const router = useRouter()
@@ -122,6 +124,7 @@ const mainMenuItems = [
 
 // 更多菜单项
 const moreMenuItems = [
+    { key: 'board', label: '看板管理', icon: LayoutGrid },
     { key: 'skillTools', label: '技能与工具', icon: Sparkles },
     { key: 'scan', label: '危险扫描', icon: ScanSearch },
     { key: 'backup', label: '文件备份', icon: Archive },
@@ -320,11 +323,17 @@ function onDocClick(e: MouseEvent) {
 
 let gatewayTimer: ReturnType<typeof setInterval> | undefined
 let unlistenAuthInvalidated: UnlistenFn | undefined
+let unlistenWidgetAnnotate: UnlistenFn | undefined
 onMounted(() => {
     void listen('server-auth-invalidated', () => {
         ElMessage.warning('授权已失效，请重新登录')
         void router.replace('/gate')
     }).then((unlisten) => { unlistenAuthInvalidated = unlisten })
+    // 桌面独立窗口内的组件批注：选中元素后经全局事件回主窗口，走统一批注流程
+    void listen('ops-widget-annotate', (e) => {
+        const p = e.payload as Parameters<typeof runWidgetAnnotate>[0] | undefined
+        if (p?.widgetId && p?.selection) void runWidgetAnnotate(p)
+    }).then((unlisten) => { unlistenWidgetAnnotate = unlisten })
     refreshGateway()
     refreshAccount()
     void loadKeyboardShortcuts()
@@ -345,6 +354,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
     unlistenAuthInvalidated?.()
+    unlistenWidgetAnnotate?.()
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
     document.removeEventListener('keydown', onGlobalShortcut)

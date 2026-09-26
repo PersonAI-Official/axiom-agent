@@ -4,3 +4,4 @@
 
 pub mod skin_event;
 pub mod tauri_event_listener;
+pub mod widget_event;

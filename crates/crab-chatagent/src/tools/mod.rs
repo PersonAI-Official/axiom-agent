@@ -13,6 +13,7 @@
 //! - 网络访问 ([`http`])
 //! - 数学计算 ([`calculator`])
 //! - 皮肤管理 ([`skin`])
+//! - 看板组件 ([`widget`])
 //! - MCP 服务器配置管理 ([`mcp_server`])
 //! - 服务器运维 ([`ops_server`] / [`ops_monitor`] / [`ops_exec`] / [`ops_file`] / [`ops_backup`] / [`ops_datasource`])
 
@@ -29,7 +30,7 @@ use crate::handler::{
     MultimediaHandler, OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler,
     OpsMonitorHandler, OpsServerHandler, ScheduleHandler, SearchClient, SkillHandler,
     SkinEventHandler, SubAgentChatHandler, SubAgentHandler, TodoHandler, ToolLocalExecHandler,
-    WebFetchHandler,
+    WebFetchHandler, WidgetEventHandler, WidgetHandler,
 };
 use crate::usage::UsageLevel;
 
@@ -53,6 +54,7 @@ pub mod skin;
 pub mod sub_agent;
 pub mod time;
 pub mod todo;
+pub mod widget;
 
 pub use calculator::CalculateTool;
 pub use graph::{
@@ -110,6 +112,9 @@ pub use sub_agent::{
 pub use time::GetCurrentTimeTool;
 pub use todo::{
     AddTodoItemTool, CompleteTodoItemTool, GetTodoItemTool, ListTodoItemTool, UpdateTodoItemTool,
+};
+pub use widget::{
+    CreateWidgetTool, DeleteWidgetTool, GetWidgetTool, ListWidgetsTool, UpdateWidgetTool,
 };
 
 // ─── 工具分类类型 ────────────────────────────────────────────
@@ -251,6 +256,12 @@ impl ToolCategoryType {
         description: "新增/修改/删除/激活界面皮肤，列出与查看已安装皮肤，操作后前端即时热更新生效（createSkin, updateSkin, deleteSkin, applySkin, listSkins, getSkin）",
     };
 
+    pub const WIDGET: Self = Self {
+        category_id: "widgetBoard",
+        display_name: "看板管理",
+        description: "创建/修改/删除看板，列出与查看已有看板；看板为整页自包含 HTML（可含多个卡片区块），保存后可从看板管理页打开窗口或固定为桌面快捷方式（createBoard, updateBoard, deleteBoard, listBoards, getBoard）",
+    };
+
     pub const MCP_SERVER_CONFIG: Self = Self {
         category_id: "mcpServerConfig",
         display_name: "MCP 服务器管理",
@@ -278,6 +289,7 @@ impl ToolCategoryType {
         Self::NETWORK,
         Self::SCRIPT_EXECUTE,
         Self::SKIN,
+        Self::WIDGET,
         Self::MCP_SERVER_CONFIG,
         Self::OTHER,
     ];
@@ -304,6 +316,7 @@ impl ToolCategoryType {
             "network" => 15,
             "scriptExecute" => 17,
             "skin" => 19,
+            "widgetBoard" => 20,
             "mcpServerConfig" => 21,
             _ => 99,
         }
@@ -415,6 +428,10 @@ pub struct ToolBuildContext {
     pub skin_manager: Option<Arc<crab_skin::SkinManager>>,
     /// 皮肤事件处理器（可选，皮肤变更后通知前端热更新）
     pub skin_event_handler: Option<Arc<dyn SkinEventHandler>>,
+    /// 看板组件处理器（可选，提供看板组件创建/修改工具）
+    pub widget_handler: Option<Arc<dyn WidgetHandler>>,
+    /// 看板组件事件处理器（可选，组件变更后通知前端看板刷新）
+    pub widget_event_handler: Option<Arc<dyn WidgetEventHandler>>,
     /// 多媒体生成处理器（可选，提供图片生成工具）
     pub multimedia_handler: Option<Arc<dyn MultimediaHandler>>,
     /// 智能体页面发布处理器（可选，提供静态资源在线发布工具）
@@ -651,6 +668,19 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
             "提示：如需新增或修改 axiom运维智能体 桌面程序样式（颜色、布局等 CSS 变量），请先加载 skin-designer 技能（用 getSkill 工具，技能名 skin-designer）获取公共 CSS 类与变量说明".to_string(),
         );
         categories.push(skin_category);
+    }
+
+    // 看板组件工具（WidgetHandler 可用时才构建；使用等级：高级起开放，与看板管理页同一门控）
+    if ctx.widget_handler.is_some() && ctx.usage_level.at_least(UsageLevel::Advanced) {
+        let mut widget_category = build_category(
+            &ToolCategoryType::WIDGET,
+            widget::build_tools(ctx),
+            permission_map,
+        );
+        widget_category.load_notice = Some(
+            "提示：创建或修改看板前，请先加载 widget-designer 技能（用 getSkill 工具，技能名 widget-designer）获取看板页面规范与数据源契约（window.axiom.getData 用法）".to_string(),
+        );
+        categories.push(widget_category);
     }
 
     // ── 扩展与辅助 ────────────────────────────────────────────
@@ -1053,6 +1083,18 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "applySkin", description: "激活皮肤：传入皮肤 id 设为当前皮肤，前端即时热更新生效" },
                 ToolMeta { name: "listSkins", description: "列出已安装的全部皮肤（id/name/version/是否为当前皮肤），用于查找目标皮肤" },
                 ToolMeta { name: "getSkin", description: "获取指定皮肤的完整 skin.json 内容，用于在现有皮肤基础上修改" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "widgetBoard",
+            category_name: "看板管理",
+            description: "创建/修改/删除看板，列出与查看已有看板；看板为整页自包含 HTML（可含多个卡片区块），保存后可从看板管理页打开窗口或固定为桌面快捷方式（createBoard, updateBoard, deleteBoard, listBoards, getBoard）",
+            tools: vec![
+                ToolMeta { name: "createBoard", description: "创建新看板：传入名称、描述与完整自包含 HTML 页面（内联 CSS/JS，禁止外部资源引用，可网格布局多个卡片区块）" },
+                ToolMeta { name: "updateBoard", description: "修改看板：先用 getBoard 获取现有整页 HTML，局部修改后整体写回（名称与描述不变）" },
+                ToolMeta { name: "deleteBoard", description: "删除看板：传入看板 id 删除（固定窗口与桌面快捷方式一并失效）" },
+                ToolMeta { name: "listBoards", description: "列出全部看板（id/name/描述/是否固定，不含 HTML 正文），查找目标看板时使用" },
+                ToolMeta { name: "getBoard", description: "获取指定看板完整信息（含整页 HTML 源码），在现有看板基础上修改时使用" },
             ],
         },
     ]

@@ -332,6 +332,20 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
         "../../migrations/V1_1_3_20260921__ops_analyze_debounce_2h.sql"
     ))?;
 
+    // 升版 V1_1_4：新增看板组件表 ops_widget（新库 init.sql 已含该表，存量库幂等建表）
+    conn.execute_batch(include_str!(
+        "../../migrations/V1_1_4_20260925__ops_widget.sql"
+    ))?;
+
+    // 升版 V1_1_5：ops_widget 幂等加列 always_on_top（桌面窗口置顶）
+    migrate_widget_always_on_top(conn)?;
+
+    // 升版 V1_1_6：清空存量持久化的看板窗口尺寸，使默认尺寸 340×260 → 560×420
+    // （widget.rs WIDGET_WINDOW_DEFAULT_*）对已开过窗的看板生效（幂等）
+    conn.execute_batch(include_str!(
+        "../../migrations/V1_1_6_20260926__ops_widget_window_size_reset.sql"
+    ))?;
+
     // 指标采样表补齐磁盘总量列（资源水位展示用；新库 init.sql 已含该列，存量库幂等加列）
     migrate_server_metric_disk_total(conn)?;
 
@@ -349,6 +363,21 @@ fn migrate_server_metric_disk_total(conn: &crab_storage::Connection) -> crab_sto
         conn.execute_batch(
             "ALTER TABLE ops_server_metric ADD COLUMN disk_total_mb REAL NOT NULL DEFAULT 0",
         )?;
+    }
+    Ok(())
+}
+
+/// 老库迁移：ops_widget 增加桌面窗口置顶列（幂等；新库 init.sql 已含该列）
+fn migrate_widget_always_on_top(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    let has_always_on_top: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('ops_widget') WHERE name = 'always_on_top'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_always_on_top == 0 {
+        conn.execute_batch(include_str!(
+            "../../migrations/V1_1_5_20260926__ops_widget_always_on_top.sql"
+        ))?;
     }
     Ok(())
 }
@@ -830,6 +859,24 @@ pub fn run() {
     app_log("axiom运维智能体 桌面应用启动中 (Rust 原生后端)...");
 
     let app = tauri::Builder::default()
+        // 单实例：必须最先注册。桌面快捷方式（--board <id>）在已有实例运行时点击，
+        // 由本回调把启动参数转交给现有进程，直接打开对应看板窗口而不是启动第二个实例
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            tracing::info!("[widget] 单实例回调收到启动参数: {:?}", args);
+            if let Some(id) = commands::widget::board_id_from_args(&args) {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mapper = {
+                        let Some(state) = app.try_state::<config::AppState>() else {
+                            tracing::warn!("[widget] 单实例回调时 AppState 尚未就绪，忽略看板窗口打开");
+                            return;
+                        };
+                        state.ops_widget_mapper.clone()
+                    };
+                    commands::widget::open_board_window_by_id(&app, &mapper, &id).await;
+                });
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -936,6 +983,7 @@ pub fn run() {
                 let init_db = db.clone();
                 let init_data_dir = data_dir.clone();
                 let init_resource_dir = resource_dir.clone();
+                let init_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = init_db.initialize(init_resource_dir.clone(), run_migrations).await {
                         app_log(&format!("数据库异步初始化失败: {}", e));
@@ -952,6 +1000,22 @@ pub fn run() {
                         commands::chat::resume::recover_interrupted_delegations(&stm_mapper, &event_mapper).await
                     {
                         app_log(&format!("委派会话重启恢复失败: {}", e));
+                    }
+
+                    // 看板组件桌面窗口恢复（pinned=1 的组件重建独立窗口）
+                    {
+                        let widget_mapper = Arc::new(crab_storage::OpsWidgetMapperImpl::new(
+                            Arc::new(init_db.clone()),
+                        )) as Arc<dyn crab_storage::OpsWidgetMapper>;
+                        commands::widget::restore_pinned_windows(&init_app, &widget_mapper).await;
+
+                        // 桌面快捷方式冷启动：--board <id> 直接打开对应看板窗口
+                        let cli_args: Vec<String> = std::env::args().collect();
+                        tracing::info!("[widget] 冷启动参数: {:?}", cli_args);
+                        if let Some(id) = commands::widget::board_id_from_args(&cli_args) {
+                            commands::widget::open_board_window_by_id(&init_app, &widget_mapper, &id)
+                                .await;
+                        }
                     }
 
                     // 图谱初始化（固定节点 + 关系边 + embedding 向量，幂等）：
@@ -1010,6 +1074,10 @@ pub fn run() {
             if let Err(e) = app_state.skin_manager.ensure_default() {
                 app_log(&format!("默认皮肤初始化失败: {}", e));
             }
+            // 指标采集器注入事件发射器：采样轮次结束广播 ops-widget-data（看板组件推送刷新）
+            app_state
+                .ops_metric_collector
+                .set_event_emitter(app.handle().clone());
 
             // 3.0.2 后台刷新模型上下文窗口缓存（远程网关模型列表 + 本地模型配置，
             // 供短期记忆压缩按真实窗口 × 触发占比计算预算；失败保留旧值不影响启动）
@@ -1441,11 +1509,39 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if window.label() == "main" {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        return;
+                    }
+                    // 看板窗口（label = widget-<id>）被用户主动关闭：即视为取消固定。
+                    // 应用退出（app.exit）只触发 Destroyed 不走 CloseRequested，
+                    // 固定状态得以保留，供下次启动 restore_pinned_windows 恢复
+                    let Some(id) = window.label().strip_prefix("widget-").map(str::to_string) else {
+                        return;
+                    };
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<config::AppState>();
+                        if let Err(e) = state.ops_widget_mapper.set_pinned(&id, false).await {
+                            tracing::warn!("[widget] 窗口关闭后回写固定状态失败 {}: {}", id, e);
+                        }
+                        use tauri::Emitter;
+                        let _ = app.emit("ops-widget-changed", ());
+                    });
                 }
+                // 看板窗口销毁（含应用退出时的批量销毁）：仅广播列表刷新，不动固定状态——
+                // 退出销毁不等于用户取消固定，pinned 保留供启动恢复
+                tauri::WindowEvent::Destroyed => {
+                    if !window.label().starts_with("widget-") {
+                        return;
+                    }
+                    use tauri::Emitter;
+                    let _ = window.app_handle().emit("ops-widget-changed", ());
+                }
+                _ => {}
             }
         })
         // 5. 注册所有 command（对应原 19 个 Controller 的 78 个端点）
@@ -1712,6 +1808,18 @@ pub fn run() {
             commands::skin::save_skin,
             commands::skin::create_skin,
             commands::skin::ai_generate_skin,
+            // 看板组件（AI 对话生成的自包含 HTML 组件）
+            commands::widget::widget_list,
+            commands::widget::widget_get,
+            commands::widget::widget_delete,
+            commands::widget::widget_rename,
+            commands::widget::widget_set_pinned,
+            commands::widget::widget_set_geometry,
+            commands::widget::widget_set_always_on_top,
+            commands::widget::widget_reorder,
+            commands::widget::widget_open_desktop_window,
+            commands::widget::widget_close_desktop_window,
+            commands::widget::widget_create_desktop_shortcut,
             // 检查更新
             commands::updater::get_app_version,
             commands::updater::check_update,

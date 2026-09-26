@@ -701,3 +701,23 @@ CREATE TABLE IF NOT EXISTS `ops_alert_report` (
     PRIMARY KEY (`report_id`, `alert_id`)
 );
 CREATE INDEX IF NOT EXISTS `idx_ops_alert_report_alert` ON `ops_alert_report` (`alert_id`);
+
+-- ============================================
+-- 看板组件（AI 对话生成的自包含 HTML 组件，保存于看板或固定到桌面）
+-- ============================================
+CREATE TABLE IF NOT EXISTS `ops_widget` (
+    `id` VARCHAR(60) PRIMARY KEY,
+    `name` VARCHAR(100) NOT NULL,
+    `description` VARCHAR(500),
+    `html` TEXT NOT NULL,                      -- 自包含 HTML 组件（内联 CSS/JS，运行于沙箱 iframe）
+    `pinned` INTEGER NOT NULL DEFAULT 0,       -- 0 看板内 / 1 固定到桌面独立窗口
+    `always_on_top` INTEGER NOT NULL DEFAULT 0, -- 桌面窗口是否置顶
+    `win_x` INTEGER,                           -- 固定窗口位置与尺寸（持久化，重启恢复）
+    `win_y` INTEGER,
+    `win_w` INTEGER,
+    `win_h` INTEGER,
+    `sort_order` INTEGER NOT NULL DEFAULT 0,   -- 看板内排列顺序
+    `quest_id` VARCHAR(60) DEFAULT NULL,       -- 来源会话（quest）
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);

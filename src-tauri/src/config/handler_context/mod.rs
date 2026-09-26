@@ -33,6 +33,7 @@ pub mod ops_handlers;
 pub use builder::{MemoryGraphExtras, TauriHandlerContextBuilder};
 pub use data_handlers::SubAgentStore;
 pub(crate) use data_handlers::schedule_po_to_engine_task;
+pub use data_handlers::TauriWidgetHandler;
 
 /// 在 sync 上下文中执行 async future
 pub(crate) fn block_on_async<F>(fut: F) -> F::Output
