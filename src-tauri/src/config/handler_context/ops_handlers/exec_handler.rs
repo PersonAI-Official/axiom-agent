@@ -36,6 +36,7 @@ impl TauriOpsExecHandler {
 ///
 /// 单台不设执行超时：前台预算到点转后台后，SSH 调用继续等到远端命令结束，
 /// 输出与审计记录真实结果；远端卡死由 stopExec 发送 SIGTERM 兜底。
+/// 返回 (状态, 合并输出, stderr 流, 最后一台退出码)。
 #[allow(clippy::too_many_arguments)]
 async fn run_exec_all(
     deps: Arc<OpsSharedDeps>,
@@ -47,8 +48,9 @@ async fn run_exec_all(
     verdict: OpsRiskVerdict,
     confirmed_by: String,
     output_emitter: Option<crab_chatmodel::ToolOutputEmitter>,
-) -> (String, String, Option<i32>) {
+) -> (String, String, String, Option<i32>) {
     let mut agg = String::new();
+    let mut stderr_agg = String::new();
     let mut last_exit: Option<i32> = None;
     let mut overall_ok = true;
     let mut stopped = false;
@@ -85,6 +87,7 @@ async fn run_exec_all(
             Ok(result) => {
                 let output = format!("{}{}", result.stdout, result.stderr);
                 agg.push_str(&output);
+                stderr_agg.push_str(&result.stderr);
                 if !output.ends_with('\n') {
                     agg.push('\n');
                 }
@@ -145,23 +148,31 @@ async fn run_exec_all(
         "failed"
     };
     let output = truncate_output(&agg);
+    let stderr = truncate_output(&stderr_agg);
     {
         let mut h = holder.lock().unwrap();
         h.status = status.to_string();
         h.output = output.clone();
+        h.stderr = stderr.clone();
         h.exit_code = last_exit;
     }
     let strategy = exec_strategy(&confirmed_by, &status);
     deps.emit(
         OPS_EVENT_FINISHED,
         command_event_payload(
-            json!({ "executorId": executor_id, "status": status, "output": output }),
+            json!({
+                "executorId": executor_id,
+                "status": status,
+                "output": output,
+                "exitCode": last_exit,
+                "stderr": stderr
+            }),
             &verdict.level,
             strategy,
             None,
         ),
     );
-    (status.to_string(), output, last_exit)
+    (status.to_string(), output, stderr, last_exit)
 }
 
 impl OpsExecHandler for TauriOpsExecHandler {
@@ -250,6 +261,8 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 status: "cancelled".to_string(),
                 message: Some(reason),
                 output: None,
+                exit_code: None,
+                stderr: None,
             });
         }
 
@@ -285,6 +298,8 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 status: "cancelled".to_string(),
                 message: Some(reason),
                 output: None,
+                exit_code: None,
+                stderr: None,
             });
         }
 
@@ -313,6 +328,8 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 status: "running".to_string(),
                 message: Some("已在后台执行，可通过 getExecOutput 查询进度".to_string()),
                 output: None,
+                exit_code: None,
+                stderr: None,
             });
         }
         let budget = std::time::Duration::from_secs(timeout_sec);
@@ -330,11 +347,13 @@ impl OpsExecHandler for TauriOpsExecHandler {
         });
 
         match outcome {
-            Some((status, output, _exit_code)) => Ok(OpsExecAcceptedVo {
+            Some((status, output, stderr, exit_code)) => Ok(OpsExecAcceptedVo {
                 executor_id,
                 status,
                 message: None,
                 output: Some(output),
+                exit_code,
+                stderr: Some(stderr),
             }),
             None => Ok(OpsExecAcceptedVo {
                 executor_id: executor_id.clone(),
@@ -344,6 +363,8 @@ impl OpsExecHandler for TauriOpsExecHandler {
                     timeout_sec
                 )),
                 output: None,
+                exit_code: None,
+                stderr: None,
             }),
         }
     }
@@ -374,6 +395,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
             status: h.status.clone(),
             output: truncate_output(&h.output),
             exit_code: h.exit_code,
+            stderr: truncate_output(&h.stderr),
         })
     }
 

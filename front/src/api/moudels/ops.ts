@@ -194,6 +194,8 @@ export interface OpsExecOutput {
     status: string
     output: string
     exitCode?: number
+    /** stderr 流内容（按台顺序拼接、不含台标；与 output 的合并视图互补） */
+    stderr?: string
 }
 
 /** 控制台输出（get_console_output，对应后端 ConsoleOutputVo） */

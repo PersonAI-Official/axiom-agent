@@ -390,6 +390,11 @@ pub struct OpsExecAcceptedVo {
     pub message: Option<String>,
     /// 已完成时的输出（多台按台汇总，单次最大 64KB，超出截断并标注 ...[truncated]）
     pub output: Option<String>,
+    /// 退出码（前台同步完成时透出，多台取最后一台；转后台/拦截/取消时为 None）
+    pub exit_code: Option<i32>,
+    /// 已完成时的 stderr 流内容（按台顺序拼接、不含台标，与 output 的合并视图互补；
+    /// 转后台/拦截/取消时为 None）
+    pub stderr: Option<String>,
 }
 
 /// 命令执行输出 VO
@@ -404,6 +409,8 @@ pub struct OpsExecOutputVo {
     pub output: String,
     /// 退出码（完成为 0；多台前缀按台标注）
     pub exit_code: Option<i32>,
+    /// stderr 流内容（按台顺序拼接、不含台标；执行中为空，完成后与 output 的合并视图互补）
+    pub stderr: String,
 }
 
 // ─── file（远程文件） ─────────────────────────────────────────

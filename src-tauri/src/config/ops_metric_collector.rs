@@ -64,6 +64,13 @@ use super::ssh_connection_pool::SshConnectionPool;
 const DEFAULT_INTERVAL_SECS: u64 = 60;
 /// 并发采样上限
 const MAX_CONCURRENT: usize = 8;
+/// 单台服务器一轮采样的硬超时（秒）
+///
+/// 采样命令是一次性只读脚本，正常几十秒内完成；底层 SSH/gRPC exec 无超时，
+/// 连接半开（丢包不重置）时会无限挂起并卡死整轮采集（所有服务器都不再采样、
+/// 且无任何报错日志）。这里按台设上限：超时按一次采样失败处理（连续超限仍走
+/// 失联判定），并重建连接避免下轮复用半开会话继续超时。
+const SAMPLE_TIMEOUT_SECS: u64 = 120;
 /// 连续失败多少次置离线
 const MAX_FAIL_COUNT: u32 = 3;
 
@@ -681,8 +688,11 @@ impl OpsMetricCollector {
             let critical_procs = critical_procs.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                match collector
-                    .collect_server(
+                // 按台硬超时：底层 SSH/gRPC exec 无超时，连接半开时会无限挂起并
+                // 卡死整轮采集（handle.await 永不返回），超时按采样失败处理
+                let outcome = match tokio::time::timeout(
+                    Duration::from_secs(SAMPLE_TIMEOUT_SECS),
+                    collector.collect_server(
                         &server,
                         cpu_threshold,
                         memory_threshold,
@@ -697,9 +707,18 @@ impl OpsMetricCollector {
                         flap_config,
                         spike_config,
                         alerts_enabled,
-                    )
-                    .await
+                    ),
+                )
+                .await
                 {
+                    Ok(outcome) => outcome,
+                    Err(_) => {
+                        // 中止挂起的采样后重建连接，避免下轮复用半开会话继续超时
+                        collector.ssh_connection_pool.disconnect(&server.id).await;
+                        Err(format!("采样超时（超过 {SAMPLE_TIMEOUT_SECS} 秒）"))
+                    }
+                };
+                match outcome {
                     // 成功行的明细（命令 + 指标值）由 collect_server 内部推送
                     Ok(()) => {}
                     Err(e) => {

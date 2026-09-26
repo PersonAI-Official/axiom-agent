@@ -156,6 +156,8 @@ fn sorted_ids(set: &HashSet<String>) -> String {
 pub struct ExecHolder {
     pub status: String,
     pub output: String,
+    /// stderr 流内容（按台顺序拼接、不含台标，与 output 的合并视图互补）
+    pub stderr: String,
     pub exit_code: Option<i32>,
     pub stop_flag: Arc<AtomicBool>,
     /// 涉及的服务器（stopExec 尽力 SIGTERM 用）
@@ -184,6 +186,7 @@ impl OpsExecutorRegistry {
         let holder = Arc::new(Mutex::new(ExecHolder {
             status: "pending".to_string(),
             output: String::new(),
+            stderr: String::new(),
             exit_code: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             server_ids,

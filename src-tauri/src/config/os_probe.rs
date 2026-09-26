@@ -26,6 +26,17 @@ pub fn is_windows_distro(distro: &str) -> bool {
     distro.to_lowercase().contains("windows")
 }
 
+/// 判断 `distro` 是否只有架构标记而无系统名（如 `AMD64`、`x86_64`）
+///
+/// 这是 Windows 探测解析 `ver` 版本号失败时只回写架构的遗留形态，
+/// 无法用于判定目标系统，调用方应现场重新探测而非按非 Windows 处理。
+pub fn is_arch_only_distro(distro: &str) -> bool {
+    matches!(
+        distro.trim().to_ascii_uppercase().as_str(),
+        "AMD64" | "ARM64" | "X86" | "X86_64" | "AARCH64"
+    )
+}
+
 /// 构造 PowerShell 单行命令：非交互、不加载配置文件、强制 UTF-8 输出
 ///
 /// 插件端在 Windows 下以 `cmd.exe /C` 执行，因此：
@@ -117,6 +128,17 @@ mod tests {
         assert!(!is_windows_distro(""));
         assert!(!is_windows_distro("Ubuntu 22.04.3 LTS x86_64"));
         assert!(!is_windows_distro("Darwin arm64"));
+    }
+
+    #[test]
+    fn test_is_arch_only_distro() {
+        assert!(is_arch_only_distro("AMD64"));
+        assert!(is_arch_only_distro("amd64"));
+        assert!(is_arch_only_distro(" x86_64 "));
+        assert!(is_arch_only_distro("AARCH64"));
+        assert!(!is_arch_only_distro("Windows 10.0.26200 AMD64"));
+        assert!(!is_arch_only_distro("CentOS Stream 9 x86_64"));
+        assert!(!is_arch_only_distro(""));
     }
 
     #[test]
