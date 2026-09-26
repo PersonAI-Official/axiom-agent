@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
-import configApi from '@/api/moudels/config'
-import { normalizeLevel, useOpsConfigStore, type UsageLevel } from '../stores/config'
 import type { SettingsForm } from './useSettingsForm'
 import {
     SHORTCUT_ACTIONS,
@@ -28,10 +26,6 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
 
-// ---- 使用等级 ----
-// 三档递进裁剪侧边菜单/智能体工具/后台引擎（见 13-使用等级功能设计）；
-// 与表单其余字段不同：等级切换经二次确认后立即保存生效，不走底部保存按钮。
-const opsConfig = useOpsConfigStore()
 const shortcutRecording = ref<ShortcutAction | null>(null)
 const isMac = isMacPlatform()
 const shortcutGroups = [
@@ -84,90 +78,9 @@ function restoreDefaultShortcuts() {
     updateForm('keyboardShortcuts', defaultShortcutMap())
     shortcutRecording.value = null
 }
-
-const LEVEL_OPTIONS: { value: UsageLevel; label: string; desc: string }[] = [
-    {
-        value: 'basic',
-        label: '初级',
-        desc: '服务器管理、数据源管理（含指标采集与图表）、运维对话、图谱记忆、文件备份；不含自动化、监控告警与危险扫描。',
-    },
-    {
-        value: 'intermediate',
-        label: '中级',
-        desc: '初级基础上增加：自动化任务管理、技能与工具（MCP / 技能）、审计日志；智能体具备定时任务工具。',
-    },
-    {
-        value: 'advanced',
-        label: '高级',
-        desc: '全部功能：中级基础上增加监控告警、资产看板、危险扫描、运维仪表盘、趋势分析与报表中心。',
-    },
-]
-
-const levelLocal = ref<UsageLevel>(props.form.usageLevel)
-watch(() => props.form.usageLevel, (v) => { levelLocal.value = v })
-
-const currentLevelDesc = computed(() =>
-    LEVEL_OPTIONS.find((opt) => opt.value === levelLocal.value)?.desc ?? ''
-)
-
-const savingLevel = ref(false)
-
-const onLevelChange = async (value: string | number | boolean | undefined) => {
-    const level = normalizeLevel(String(value))
-    if (level === props.form.usageLevel) return
-    const target = LEVEL_OPTIONS.find((opt) => opt.value === level)
-    try {
-        await ElMessageBox.confirm(
-            `切换为「${target?.label}」后将立即调整侧边菜单、智能体工具与后台引擎（已有数据保留不删除）。`,
-            '切换使用等级',
-            { confirmButtonText: '确认切换', cancelButtonText: '取消', type: 'warning' }
-        )
-    } catch {
-        // 用户取消：回退选择
-        levelLocal.value = props.form.usageLevel
-        return
-    }
-    try {
-        savingLevel.value = true
-        await configApi.updateSystemConfig({ usageLevel: level })
-        opsConfig.setLevel(level)
-        emit('update:form', { usageLevel: level })
-        ElMessage.success(`已切换为「${target?.label}」`)
-    } catch (error: any) {
-        levelLocal.value = props.form.usageLevel
-        ElMessage.error(error?.msg || error?.message || '切换使用等级失败')
-    } finally {
-        savingLevel.value = false
-    }
-}
 </script>
 
 <template>
-    <section class="section-card">
-        <div class="section-title">使用等级</div>
-        <el-form-item>
-            <template #label>
-                <span>使用等级</span>
-                <el-tooltip content="三档递进控制侧边菜单、智能体工具与后台引擎的功能范围；切换经确认后立即生效，数据保留。" placement="top">
-                    <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                </el-tooltip>
-            </template>
-            <el-radio-group
-                v-model="levelLocal"
-                :disabled="savingLevel"
-                @update:model-value="onLevelChange"
-            >
-                <el-radio-button
-                    v-for="opt in LEVEL_OPTIONS"
-                    :key="opt.value"
-                    :value="opt.value"
-                >
-                    {{ opt.label }}
-                </el-radio-button>
-            </el-radio-group>
-        </el-form-item>
-        <div class="level-desc">{{ currentLevelDesc }}</div>
-    </section>
     <section class="section-card shortcut-settings">
         <div class="shortcut-heading">
             <div>
@@ -332,14 +245,6 @@ const onLevelChange = async (value: string | number | boolean | undefined) => {
     color: var(--el-text-color-secondary);
     cursor: help;
     vertical-align: -2px;
-}
-
-.level-desc {
-    margin-top: -8px;
-    padding-left: 0;
-    font-size: 12px;
-    line-height: 1.6;
-    color: var(--el-text-color-secondary);
 }
 
 .shortcut-heading,

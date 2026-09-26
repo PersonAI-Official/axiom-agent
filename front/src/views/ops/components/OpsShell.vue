@@ -114,7 +114,6 @@ const userAvatarUrl = computed(() => account.value?.avatarUrl || '')
 // 主菜单项（Quest 列表上方）
 const mainMenuItems = [
     { key: 'dashboard', label: '运维仪表盘', icon: LayoutDashboard },
-    { key: 'board', label: '看板', icon: LayoutGrid },
     { key: 'servers', label: '服务器管理', icon: Server },
     { key: 'datasources', label: '数据源管理', icon: Database },
     { key: 'schedule', label: '自动化', icon: CalendarClock },
@@ -122,6 +121,7 @@ const mainMenuItems = [
 
 // 更多菜单项
 const moreMenuItems = [
+    { key: 'board', label: '看板管理', icon: LayoutGrid },
     { key: 'skillTools', label: '技能与工具', icon: Sparkles },
     { key: 'scan', label: '危险扫描', icon: ScanSearch },
     { key: 'backup', label: '文件备份', icon: Archive },

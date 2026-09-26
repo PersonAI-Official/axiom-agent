@@ -1,6 +1,6 @@
 ---
 name: widget-designer
-description: 设计并生成 axiom运维智能体 的看板。当用户想创建、定制、修改看板（如「做一个运维总览看板」「新建一个告警面板」「把那个看板的数字调大」）时使用本技能，通过专用看板工具 createBoard/updateBoard/deleteBoard/listBoards/getBoard 完成创建与迭代。看板是整页自包含 HTML，支持多个看板，可打开独立窗口、固定桌面快捷方式、批注局部迭代。
+description: 设计并生成 axiom运维智能体 的看板。当用户想创建、定制、修改看板（如「做一个运维总览看板」「新建一个告警面板」「把那个看板的数字调大」）时使用本技能，通过专用看板工具 createBoard/updateBoard/deleteBoard/listBoards/getBoard 完成创建与迭代。看板是整页自包含 HTML，支持多个看板，可打开独立窗口、固定桌面快捷方式、批注局部迭代。内置极简商务、暗夜大屏、玻璃拟态、终端极客、数据密集五种风格模板，按用户风格偏好取用。
 ---
 
 # 看板设计器
@@ -75,16 +75,32 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 
 用 `getSkillResource`（技能名 widget-designer，资源名即上表文件名）读取所需分组的契约。**一个看板通常只需要 1~2 组**，按需求取用。
 
+## 风格模板（选定 1 份读取，不要全部加载）
+
+| 风格 | 资源文件 | 适用场景 | 视觉特征 |
+|------|----------|----------|----------|
+| 极简商务 | `references/template-clean.md` | 日常总览、汇报型看板 | 细边框、大留白、单一强调色、迷你进度条 |
+| 暗夜大屏 | `references/template-dark-noc.md` | 独立窗口/投屏监控、告警中心 | 深色表面、霓虹青、发光数字、脉冲状态点 |
+| 玻璃拟态 | `references/template-glass.md` | 轻量状态卡、桌面常驻小部件 | 毛玻璃、紫青渐变、CSS 圆环进度 |
+| 终端极客 | `references/template-terminal.md` | 个人运维台、命令行爱好者 | 等宽字体、荧光绿、`$` 提示符、文本徽章 |
+| 数据密集 | `references/template-dense.md` | 隐患/审计/待办等列表型看板 | 12px 紧凑表格、斑马纹、行内状态点 |
+
+- 用户点名风格（如「暗黑科技风」「极简一点」「毛玻璃」）→ 匹配上表取最接近的模板；未指定 → 默认极简商务
+- 每份模板 = 风格说明 + 可直接创建的整页 HTML（已含深浅色适配与数据绑定示例）+ 改造要点
+- 用 `getSkillResource` 读取选定模板，**在模板基础上替换卡片与数据绑定**后 `createBoard`，不要从零手写样式；风格混搭时以一种模板为基底，只借入另一风格的个别元素（配色/圆角）
+
 ## 工作流
 
 1. 明确看板用途与要展示的信息区块；先 `listBoards` 避免重复创建
-2. 按需 `getSkillResource` 读取数据源分组契约
-3. 编写完整整页 HTML（自查：内联、无外链、整页自适应、多卡片网格、含 `</html>`）
+2. 选定风格模板并 `getSkillResource` 读取；按需 `getSkillResource` 读取数据源分组契约
+3. 在模板基础上编写完整整页 HTML（自查：内联、无外链、整页自适应、多卡片网格、含 `</html>`）
 4. `createBoard` 创建；校验失败按错误修正重试
 5. 用户要调整时：收到批注消息只改选中区域；整体调整则 `getBoard` 取回 → `updateBoard` 写回
 6. 告知用户：看板已保存，可在看板管理页打开窗口、编辑或固定为桌面快捷方式
 
-## 示例：多卡片运维总览看板（整页）
+## 兜底示例：最简多卡片看板（整页）
+
+未读取风格模板时的基础结构参考；实际创建优先使用上方风格模板。
 
 ```html
 <!doctype html><html><head><meta charset="utf-8"><style>

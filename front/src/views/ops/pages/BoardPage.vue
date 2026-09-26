@@ -5,7 +5,6 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
     LayoutGrid,
     Pin,
-    PinOff,
     MessageSquarePlus,
     ArrowUpToLine,
     ArrowDownToLine,
@@ -109,31 +108,6 @@ async function createShortcut(w: OpsWidget) {
         ElMessage.success(msg || '已在桌面创建快捷方式')
     } catch {
         // 错误提示由 invoke 层统一处理
-    }
-}
-
-// ---- 桌面固定（悬浮窗口） ----
-async function togglePin(w: OpsWidget) {
-    const pinning = w.pinned === 0
-    try {
-        await $api.widget.setPinned(w.id, pinning)
-        if (pinning) {
-            await $api.widget.openDesktopWindow(w.id)
-            ElMessage.success('已固定到桌面')
-        } else {
-            await $api.widget.closeDesktopWindow(w.id)
-            ElMessage.success('已取消固定')
-        }
-        w.pinned = pinning ? 1 : 0
-    } catch {
-        // 开窗失败时回滚固定状态
-        if (pinning) {
-            try {
-                await $api.widget.setPinned(w.id, false)
-            } catch {
-                /* ignore */
-            }
-        }
     }
 }
 
@@ -271,10 +245,6 @@ onUnmounted(() => {
                         >
                             <ArrowDownToLine v-if="w.alwaysOnTop === 1" :size="13" />
                             <ArrowUpToLine v-else :size="13" />
-                        </button>
-                        <button class="board-card-btn" title="固定/取消固定桌面窗口" @click="togglePin(w)">
-                            <PinOff v-if="w.pinned === 1" :size="13" />
-                            <Pin v-else :size="13" />
                         </button>
                         <button class="board-card-btn" title="删除看板" @click="removeBoard(w)">
                             <Trash2 :size="13" />

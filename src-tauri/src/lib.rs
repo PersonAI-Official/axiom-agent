@@ -340,6 +340,12 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 升版 V1_1_5：ops_widget 幂等加列 always_on_top（桌面窗口置顶）
     migrate_widget_always_on_top(conn)?;
 
+    // 升版 V1_1_6：清空存量持久化的看板窗口尺寸，使默认尺寸 340×260 → 560×420
+    // （widget.rs WIDGET_WINDOW_DEFAULT_*）对已开过窗的看板生效（幂等）
+    conn.execute_batch(include_str!(
+        "../../migrations/V1_1_6_20260926__ops_widget_window_size_reset.sql"
+    ))?;
+
     // 指标采样表补齐磁盘总量列（资源水位展示用；新库 init.sql 已含该列，存量库幂等加列）
     migrate_server_metric_disk_total(conn)?;
 
@@ -1508,11 +1514,11 @@ pub fn run() {
                     if window.label() == "main" {
                         api.prevent_close();
                         let _ = window.hide();
+                        return;
                     }
-                }
-                // 看板窗口（label = widget-<id>）销毁时同步取消固定：关闭即回收，状态以
-                // Rust 侧为准（不依赖窗口内 JS 回写，避免 IPC 异常导致窗口关不掉/状态漂移）
-                tauri::WindowEvent::Destroyed => {
+                    // 看板窗口（label = widget-<id>）被用户主动关闭：即视为取消固定。
+                    // 应用退出（app.exit）只触发 Destroyed 不走 CloseRequested，
+                    // 固定状态得以保留，供下次启动 restore_pinned_windows 恢复
                     let Some(id) = window.label().strip_prefix("widget-").map(str::to_string) else {
                         return;
                     };
@@ -1520,11 +1526,20 @@ pub fn run() {
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<config::AppState>();
                         if let Err(e) = state.ops_widget_mapper.set_pinned(&id, false).await {
-                            tracing::warn!("[widget] 窗口销毁后回写固定状态失败 {}: {}", id, e);
+                            tracing::warn!("[widget] 窗口关闭后回写固定状态失败 {}: {}", id, e);
                         }
                         use tauri::Emitter;
                         let _ = app.emit("ops-widget-changed", ());
                     });
+                }
+                // 看板窗口销毁（含应用退出时的批量销毁）：仅广播列表刷新，不动固定状态——
+                // 退出销毁不等于用户取消固定，pinned 保留供启动恢复
+                tauri::WindowEvent::Destroyed => {
+                    if !window.label().starts_with("widget-") {
+                        return;
+                    }
+                    use tauri::Emitter;
+                    let _ = window.app_handle().emit("ops-widget-changed", ());
                 }
                 _ => {}
             }

@@ -106,8 +106,8 @@ pub async fn widget_reorder(
 // ==================== 桌面独立窗口（二期） ====================
 
 /// 看板组件桌面窗口的默认尺寸（逻辑像素）
-const WIDGET_WINDOW_DEFAULT_W: f64 = 340.0;
-const WIDGET_WINDOW_DEFAULT_H: f64 = 260.0;
+const WIDGET_WINDOW_DEFAULT_W: f64 = 560.0;
+const WIDGET_WINDOW_DEFAULT_H: f64 = 420.0;
 
 /// 窗口 label：widget-<组件 id>（id 为 uuid，字符集合法）
 pub fn widget_window_label(id: &str) -> String {
