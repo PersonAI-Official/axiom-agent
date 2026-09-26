@@ -5,7 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
-import { Search, Plus, Server as ServerIcon, MessageSquare, MoreVertical, RefreshCw, Trash2, Plug, Folder, Pencil, Download, Upload, ChevronDown, Copy } from 'lucide-vue-next'
+import { Search, Plus, MessageSquare, MoreVertical, RefreshCw, Trash2, Plug, Folder, Pencil, Download, Upload, ChevronDown, Copy } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
@@ -656,7 +656,6 @@ async function saveProbeUrl(url: string | null) {
         <thead>
           <tr>
             <th class="ops-mono-tag">主机</th>
-            <th class="ops-mono-tag">地址</th>
             <th class="ops-mono-tag">状态</th>
             <th class="ops-mono-tag">系统</th>
             <th class="ops-mono-tag">资源</th>
@@ -674,17 +673,14 @@ async function saveProbeUrl(url: string | null) {
           >
             <td>
               <div class="host-cell">
-                <div class="host-icon">
-                  <ServerIcon :size="13" />
-                </div>
                 <span class="ops-mono host-name">{{ srv.name }}</span>
+                <div class="ops-mono addr-cell">
+                  <span>{{ srv.ip }}:{{ srv.port }}</span>
+                  <button class="address-copy-btn" type="button" title="复制服务器地址" aria-label="复制服务器地址" @click.stop="copyAddress(srv)">
+                    <Copy :size="13" />
+                  </button>
+                </div>
               </div>
-            </td>
-            <td class="ops-mono addr-cell">
-              <span>{{ srv.ip }}:{{ srv.port }}</span>
-              <button class="address-copy-btn" type="button" title="复制服务器地址" aria-label="复制服务器地址" @click.stop="copyAddress(srv)">
-                <Copy :size="13" />
-              </button>
             </td>
             <td><Badge kind="status" :value="srv.status" /></td>
             <td class="distro-cell">{{ srv.distro }}</td>
@@ -970,19 +966,9 @@ async function saveProbeUrl(url: string | null) {
 
 .host-cell {
   display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.host-icon {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--app-radius-xs);
-  background: var(--app-bg-muted);
-  color: var(--app-text-soft);
-  border: 1px solid var(--app-line-dark);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
 }
 
 .host-name {
@@ -990,6 +976,8 @@ async function saveProbeUrl(url: string | null) {
 }
 
 .addr-cell {
+  display: flex;
+  align-items: center;
   font-size: 12px;
   color: var(--app-text-soft);
 }
