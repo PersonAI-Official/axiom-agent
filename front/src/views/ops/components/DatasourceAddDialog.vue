@@ -73,9 +73,11 @@ const isOracle = computed(() => form.value.dbType === 'oracle')
 const isDameng = computed(() => form.value.dbType === 'dameng8')
 const isDoris = computed(() => form.value.dbType === 'doris')
 const isNewType = computed(() => isDoris.value || isOceanbase.value || isDameng.value || isOracle.value)
+const databaseRequired = computed(() => isNewType.value && !isDoris.value)
 const databaseLabel = computed(() => isRedis.value ? 'DB 序号（0-15）' : isOracle.value ? (oracleIdentifier.value === 'sid' ? 'SID' : 'Service Name') : isDameng.value || (isOceanbase.value && oceanbaseMode.value === 'oracle') ? '模式（Schema）' : '库名')
 /** no_auth 或 sqlite 时无需账号/凭证 */
 const needAuth = computed(() => !isSqlite.value && form.value.authType !== 'no_auth')
+const credentialRequired = computed(() => needAuth.value && !(isRedis.value && form.value.authType === 'password'))
 
 function onDbTypeChange() {
     form.value.port = DB_TYPE_PORTS[form.value.dbType] ?? 0
@@ -171,7 +173,7 @@ function onSubmit() {
         ElMessage.warning('端口须为 1–65535 的整数')
         return
     }
-    if (isNewType.value && !form.value.database.trim()) {
+    if (databaseRequired.value && !form.value.database.trim()) {
         ElMessage.warning(`请填写${databaseLabel.value}`)
         return
     }
@@ -206,7 +208,7 @@ function onSubmit() {
         })
         return
     }
-    if (needAuth.value && !credential.trim()) {
+    if (credentialRequired.value && !credential.trim()) {
         ElMessage.warning(
             form.value.authType === 'ssl_client_cert' ? '请填写客户端证书内容' : '请填写密码',
         )
@@ -262,11 +264,11 @@ function onSubmit() {
 
       <div class="form-grid-2">
         <div v-if="!isSqlite">
-          <label class="ops-mono-tag form-label" :class="{ required: isNewType }">{{ databaseLabel }}</label>
+          <label class="ops-mono-tag form-label" :class="{ required: databaseRequired }">{{ databaseLabel }}</label>
           <input
             v-model="form.database"
             class="ops-input ops-mono form-input"
-            :placeholder="isRedis ? '0' : 'app_db'"
+            :placeholder="isRedis ? '0' : isDoris ? '可选，留空不指定默认库' : 'app_db'"
           />
         </div>
         <div v-if="!isSqlite">
@@ -291,14 +293,14 @@ function onSubmit() {
           </select>
         </div>
         <div v-if="needAuth">
-          <label class="ops-mono-tag form-label" :class="{ required: !isEdit }">
+          <label class="ops-mono-tag form-label" :class="{ required: !isEdit && credentialRequired }">
             {{ form.authType === 'ssl_client_cert' ? '客户端证书' : '密码' }}
           </label>
           <input
             v-model="form.credential"
             :type="form.authType === 'ssl_client_cert' ? 'text' : 'password'"
             class="ops-input ops-mono form-input"
-            :placeholder="isEdit ? '留空则保留原凭证' : (form.authType === 'ssl_client_cert' ? '客户端证书内容' : '登录密码')"
+            :placeholder="isEdit ? '留空则保留原凭证' : (form.authType === 'ssl_client_cert' ? '客户端证书内容' : isRedis ? '可选，无密码时留空' : '登录密码')"
           />
         </div>
       </div>

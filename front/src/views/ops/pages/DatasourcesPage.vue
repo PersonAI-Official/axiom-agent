@@ -6,17 +6,17 @@ import type opsApi from '@/api/moudels/ops'
 import type datasourceApi from '@/api/moudels/datasource'
 import type { GroupTreeNode } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
+import { useOpsChatStore } from '../stores/chat'
 import { useOpsConfigStore, metricAllowed } from '../stores/config'
 import {
     Search,
     Plus,
     Database,
-    Eye,
+    MessageSquare,
     MoreVertical,
     RefreshCw,
     Trash2,
     Plug,
-    Terminal,
     Folder,
     Pencil,
     SquareTerminal,
@@ -49,6 +49,7 @@ const $api = apiList as { ops: typeof opsApi; datasource: typeof datasourceApi }
 const opsNav = useOpsNavStore()
 const opsConfig = useOpsConfigStore()
 const store = useOpsDatasourcesStore()
+const chat = useOpsChatStore()
 
 // 指标采集能力仅高级开放：隐藏手动采集入口（周期采集与指标查询工具同步裁剪）
 const metricEnabled = computed(() => metricAllowed(opsConfig.usageLevel))
@@ -69,7 +70,7 @@ const menuId = ref<string | null>(null)
 
 // 行内操作菜单通过 Teleport 挂到 body，用 fixed 定位，避免被表格卡片 overflow:hidden 裁剪
 const MENU_WIDTH = 144
-const MENU_HEIGHT = 190 // 5 个菜单项 + 分隔线的近似高度
+const MENU_HEIGHT = 154 // 4 个菜单项 + 分隔线的近似高度
 const menuPos = ref<{ left: number; top?: number; bottom?: number }>({ left: 0 })
 
 const menuStyle = computed(() => {
@@ -119,6 +120,16 @@ function openConsole(d: Datasource) {
     menuId.value = null
     consoleDatasource.value = d
     consoleOpen.value = true
+}
+
+async function openChatWithDatasource(datasource: Datasource) {
+    menuId.value = null
+    try {
+        await chat.newSession([], '新会话', [datasource.id])
+        opsNav.go('chat')
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
 }
 
 // ─── 新增 / 编辑 / 删除 ─────────────────────────────────
@@ -491,8 +502,8 @@ function addrText(d: Datasource): string {
                 </td>
                 <td class="td-right" @click.stop>
                   <div class="row-actions">
-                    <button class="icon-btn icon-btn--accent" title="详情" @click="openDetail(ds.id)">
-                      <Eye :size="14" />
+                    <button class="icon-btn icon-btn--accent" title="快捷对话" aria-label="快捷对话" @click="openChatWithDatasource(ds)">
+                      <MessageSquare :size="14" />
                     </button>
                     <button class="icon-btn icon-btn--accent" title="SQL 控制台" @click="openConsole(ds)">
                       <SquareTerminal :size="14" />
@@ -514,9 +525,6 @@ function addrText(d: Datasource): string {
                         </button>
                         <button v-if="metricEnabled" class="menu-item" @click="menuId = null; store.refresh(ds.id).catch(() => {})">
                           <Activity :size="13" /> 立即采集
-                        </button>
-                        <button class="menu-item" @click="menuId = null; opsNav.go('chat')">
-                          <Terminal :size="13" /> 对话运维
                         </button>
                         <div class="menu-divider" />
                         <button class="menu-item menu-item--danger" @click="removeDatasource(ds)">

@@ -11,7 +11,7 @@ public final class JdbcBridge {
     private static String dbType;
     private static String decode(String value) { return new String(DEC.decode(value), StandardCharsets.UTF_8); }
     private static String encode(String value) { return ENC.encodeToString(value.getBytes(StandardCharsets.UTF_8)); }
-    private static String safeError(Exception e) { return encode(e.getClass().getSimpleName() + ": " + e.getMessage()); }
+    private static String safeError(Throwable e) { return encode(e.getClass().getSimpleName() + ": " + e.getMessage()); }
     private static void loadDriver(String type) throws ClassNotFoundException {
         switch (type) {
             case "oceanbase" -> Class.forName("com.oceanbase.jdbc.Driver");
@@ -125,8 +125,12 @@ public final class JdbcBridge {
     }
 
     public static void main(String[] args) throws Exception {
+        // JDBC drivers may print banners or diagnostics. Keep stdout exclusively
+        // for the bridge protocol, as DBX does when opening Dameng connections.
+        PrintStream protocol = System.out;
+        System.setOut(System.err);
         try (BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-             PrintWriter output = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true)) {
+             PrintWriter output = new PrintWriter(new OutputStreamWriter(protocol, StandardCharsets.UTF_8), true)) {
             String line;
             while ((line = input.readLine()) != null) {
                 try {
@@ -148,7 +152,7 @@ public final class JdbcBridge {
                     };
                     if (response != null) output.println(response);
                     if (f[0].equals("CLOSE")) break;
-                } catch (Exception e) { output.println("ERR\t" + safeError(e)); }
+                } catch (Exception | LinkageError e) { output.println("ERR\t" + safeError(e)); }
             }
         } finally { if (connection != null) connection.close(); }
     }

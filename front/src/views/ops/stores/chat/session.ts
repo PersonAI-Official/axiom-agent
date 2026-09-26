@@ -152,9 +152,9 @@ export async function init(deps: SessionDeps) {
     return p
 }
 
-export async function newSession(serverIds: string[], title: string, deps: SessionDeps) {
+export async function newSession(serverIds: string[], title: string, deps: SessionDeps, datasourceIds?: string[]) {
     await init(deps)
-    const vo = await deps.$api.ops.chatSessionCreate(serverIds, title || '新会话')
+    const vo = await deps.$api.ops.chatSessionCreate(serverIds, title || '新会话', datasourceIds)
     const s = toSession(vo)
     deps.sessionsRef.value.unshift(s)
     deps.setCurrentId(s.id)

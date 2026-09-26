@@ -1,8 +1,9 @@
 //! JDBC bridge for OceanBase, DM8 and Oracle. The helper is a local child process:
 //! credentials and commands travel over private stdio; it never listens on a port.
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -67,18 +68,89 @@ impl DatabaseAdapter for JdbcAdapter {
 }
 
 struct Process {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_reader: Option<std::thread::JoinHandle<()>>,
+    secrets: Vec<String>,
+}
+impl Process {
+    fn failure(&mut self, timed_out: bool) -> String {
+        let status = self.child.lock().ok().and_then(|mut child| {
+            if child.try_wait().ok().flatten().is_none() {
+                let _ = child.kill();
+            }
+            child.wait().ok()
+        });
+        if let Some(reader) = self.stderr_reader.take() {
+            let _ = reader.join();
+        }
+        let mut detail = self
+            .stderr
+            .lock()
+            .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+            .unwrap_or_default();
+        for secret in &self.secrets {
+            if !secret.is_empty() {
+                detail = detail.replace(secret, "[已隐藏]");
+            }
+        }
+        let summary = if timed_out {
+            "JDBC 操作超时（35 秒），辅助进程已关闭"
+        } else {
+            "JDBC 辅助进程已退出"
+        };
+        match (status, detail.is_empty()) {
+            (_, false) => format!("{summary}: {detail}"),
+            (Some(status), true) => format!("{summary}（{status}）"),
+            _ => summary.into(),
+        }
+    }
 }
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(reader) = self.stderr_reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 pub struct JdbcConnection {
     process: Mutex<Process>,
+}
+/// Tauri may return canonical Windows paths. HotSpot cannot locate its module
+/// image when java.exe is launched with a verbatim (\\?\) executable path.
+fn java_path(path: &std::path::Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            let mut normal = match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:\\", drive as char)),
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut root = std::ffi::OsString::from("\\\\");
+                    root.push(server);
+                    root.push("\\");
+                    root.push(share);
+                    root.push("\\");
+                    PathBuf::from(root)
+                }
+                _ => return path.to_path_buf(),
+            };
+            for component in components {
+                if component != Component::RootDir {
+                    normal.push(component.as_os_str());
+                }
+            }
+            return normal;
+        }
+    }
+    path.to_path_buf()
 }
 fn b64(value: &str) -> String {
     B64.encode(value.as_bytes())
@@ -101,7 +173,7 @@ fn value_field(value: &DbValue) -> String {
 }
 impl JdbcConnection {
     fn start(cfg: &DatasourceConfig, resource_dir: &PathBuf) -> Result<Self, String> {
-        let runtime = resource_dir.join("runtime");
+        let runtime = java_path(&resource_dir.join("runtime"));
         let java =
             runtime
                 .join("jre")
@@ -126,22 +198,48 @@ impl JdbcConnection {
             .map_err(|e| e.to_string())?;
         // Rust std::env::join_paths uses PATH syntax, not Java classpath on all hosts;
         // both use ';' on Windows and ':' on Unix.
-        let mut child = Command::new(java)
+        let mut command = Command::new(java);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let mut child = command
+            .arg("-Dfile.encoding=UTF-8")
             .arg("-cp")
             .arg(classpath)
             .arg("JdbcBridge")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("JDBC 辅助进程启动失败: {e}"))?;
         let stdin = child.stdin.take().ok_or("JDBC stdin 不可用")?;
         let stdout = BufReader::new(child.stdout.take().ok_or("JDBC stdout 不可用")?);
+        let mut error_output = child.stderr.take().ok_or("JDBC stderr 不可用")?;
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let stderr_buffer = stderr.clone();
+        let stderr_reader = std::thread::spawn(move || {
+            let mut chunk = [0u8; 1024];
+            while let Ok(count) = error_output.read(&mut chunk) {
+                if count == 0 {
+                    break;
+                }
+                if let Ok(mut bytes) = stderr_buffer.lock() {
+                    bytes.extend_from_slice(&chunk[..count]);
+                    let excess = bytes.len().saturating_sub(8192);
+                    bytes.drain(..excess);
+                }
+            }
+        });
         let conn = Self {
             process: Mutex::new(Process {
-                child,
+                child: Arc::new(Mutex::new(child)),
                 stdin,
                 stdout,
+                stderr,
+                stderr_reader: Some(stderr_reader),
+                secrets: vec![cfg.credential.clone(), b64(&cfg.credential)],
             }),
         };
         let identifier = serde_json::from_str::<serde_json::Value>(&cfg.driver_params)
@@ -169,30 +267,27 @@ impl JdbcConnection {
     }
     fn request(&self, line: &str) -> Result<Vec<String>, String> {
         let mut process = self.process.lock().map_err(|_| "JDBC 进程锁损坏")?;
-        let pid = process.child.id();
+        let child = process.child.clone();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let timeout_flag = timed_out.clone();
         let (done, receiver) = mpsc::channel::<()>();
         std::thread::spawn(move || {
             if matches!(
                 receiver.recv_timeout(Duration::from_secs(35)),
                 Err(RecvTimeoutError::Timeout)
             ) {
-                #[cfg(windows)]
-                let _ = Command::new("taskkill")
-                    .args(["/F", "/PID", &pid.to_string()])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                #[cfg(not(windows))]
-                let _ = Command::new("kill")
-                    .args(["-9", &pid.to_string()])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                timeout_flag.store(true, Ordering::Release);
+                if let Ok(mut child) = child.lock() {
+                    let _ = child.kill();
+                }
             }
         });
-        writeln!(process.stdin, "{line}")
+        if writeln!(process.stdin, "{line}")
             .and_then(|_| process.stdin.flush())
-            .map_err(|e| format!("JDBC 请求发送失败: {e}"))?;
+            .is_err()
+        {
+            return Err(process.failure(timed_out.load(Ordering::Acquire)));
+        }
         let mut response = String::new();
         if process
             .stdout
@@ -200,7 +295,7 @@ impl JdbcConnection {
             .map_err(|e| e.to_string())?
             == 0
         {
-            return Err("JDBC 辅助进程已退出".into());
+            return Err(process.failure(timed_out.load(Ordering::Acquire)));
         }
         let parts: Vec<String> = response
             .trim_end_matches(['\r', '\n'])
@@ -235,7 +330,7 @@ impl JdbcConnection {
                 .map_err(|e| e.to_string())?
                 == 0
             {
-                return Err("JDBC 结果集意外结束".into());
+                return Err(process.failure(timed_out.load(Ordering::Acquire)));
             }
             all.push(row.trim_end_matches(['\r', '\n']).to_string());
         }
@@ -315,6 +410,62 @@ impl DbConnection for JdbcConnection {
 
 struct JdbcMetrics {
     db_type: DbType,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn java_paths_remove_windows_verbatim_prefix() {
+        assert_eq!(
+            java_path(std::path::Path::new(
+                r"\\?\E:\安装目录\axiom agent\resources"
+            )),
+            PathBuf::from(r"E:\安装目录\axiom agent\resources")
+        );
+        assert_eq!(
+            java_path(std::path::Path::new(r"\\?\UNC\server\share\runtime")),
+            PathBuf::from(r"\\server\share\runtime")
+        );
+        assert_eq!(
+            java_path(std::path::Path::new(r"E:\normal\runtime")),
+            PathBuf::from(r"E:\normal\runtime")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires prepared bundled JDBC runtime"]
+    fn bundled_dameng_returns_connection_error_from_canonical_resource_path() {
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("resources")
+            .canonicalize()
+            .unwrap();
+        let cfg = DatasourceConfig {
+            id: "jdbc-regression".into(),
+            db_type: DbType::Dameng8,
+            host: "127.0.0.1".into(),
+            port: 1,
+            database: "SYSDBA".into(),
+            username: "test".into(),
+            credential: "test-password".into(),
+            credential_encrypted: String::new(),
+            ssl_mode: "disabled".into(),
+            driver_params: "{}".into(),
+        };
+        let error = match JdbcConnection::start(&cfg, &resources) {
+            Ok(_) => panic!("test port should refuse connections"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("DMException"),
+            "expected driver error, got {error}"
+        );
+        assert!(!error.contains("test-password"));
+    }
 }
 impl MetricCapability for JdbcMetrics {
     fn collect(&self, conn: &Arc<dyn DbConnection>) -> Result<Vec<(String, String)>, String> {

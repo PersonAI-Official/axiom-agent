@@ -42,8 +42,11 @@ fn validate_connection_settings(po: &OpsDatasourcePo) -> Result<(), AppError> {
     if !matches!(db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
         return Ok(());
     }
-    if po.host.trim().is_empty() || po.database.trim().is_empty() || po.username.trim().is_empty() {
-        return Err(AppError::Validation("地址、库名/模式及账号不能为空".into()));
+    if po.host.trim().is_empty() || po.username.trim().is_empty() {
+        return Err(AppError::Validation("地址及账号不能为空".into()));
+    }
+    if db_type != DbType::Doris && po.database.trim().is_empty() {
+        return Err(AppError::Validation("库名/模式不能为空".into()));
     }
     if !(1..=65535).contains(&po.port) {
         return Err(AppError::Validation("端口须为 1–65535".into()));

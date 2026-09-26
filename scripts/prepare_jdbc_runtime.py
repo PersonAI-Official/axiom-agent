@@ -6,6 +6,7 @@ resources/runtime/{jre,jdbc}; Tauri bundles that directory as application data.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 from pathlib import Path
@@ -165,6 +166,13 @@ def verify(launch: bool = True, system: Optional[str] = None) -> None:
         result = subprocess.run([str(java), "-cp", classpath, "JdbcBridge"], input=f"LOAD\t{driver_type}\n", capture_output=True, text=True, timeout=20)
         if result.returncode or not result.stdout.startswith("OK\tLOAD"):
             raise RuntimeError(f"Bundled {driver_type} JDBC driver failed offline loading: {result.stdout} {result.stderr}")
+        # Loading a driver alone misses failures in its connection path. Use a
+        # refused loopback port and require a protocol error instead of a crash.
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        request = "\t".join(["CONNECT", driver_type, encode("127.0.0.1"), "1", encode("test"), encode("test"), encode("test"), encode("{}"), encode("disabled"), encode("service")]) + "\n"
+        result = subprocess.run([str(java), "-cp", classpath, "JdbcBridge"], input=request, capture_output=True, text=True, timeout=35)
+        if result.returncode or not result.stdout.startswith("ERR\t"):
+            raise RuntimeError(f"Bundled {driver_type} connection failure escaped the bridge protocol: {result.stdout} {result.stderr}")
     print("Offline JDBC runtime verification passed")
 
 

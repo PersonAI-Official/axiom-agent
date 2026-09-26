@@ -481,8 +481,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return sessionInit(sessionDeps)
     }
 
-    async function newSession(serverIds: string[], title: string) {
-        return sessionNewSession(serverIds, title, sessionDeps)
+    async function newSession(serverIds: string[], title: string, datasourceIds?: string[]) {
+        return sessionNewSession(serverIds, title, sessionDeps, datasourceIds)
     }
 
     async function select(id: string) {
