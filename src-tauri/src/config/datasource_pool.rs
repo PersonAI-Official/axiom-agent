@@ -50,6 +50,64 @@ struct ConnectionHolder {
     last_used: StdMutex<Instant>,
 }
 
+/// 驱动可能在析构时 block_on 或销毁自己的 Runtime。最后一个 Arc 可以在
+/// 异步任务、缓存替换或任务取消时释放，不能依赖调用方始终在 spawn_blocking 中。
+struct BlockingDropConnection {
+    inner: Option<Arc<dyn DbConnection>>,
+}
+
+impl BlockingDropConnection {
+    fn wrap(conn: Arc<dyn DbConnection>) -> Arc<dyn DbConnection> {
+        Arc::new(Self { inner: Some(conn) })
+    }
+
+    fn connection(&self) -> &dyn DbConnection {
+        self.inner
+            .as_deref()
+            .expect("connection is present until drop")
+    }
+}
+
+impl DbConnection for BlockingDropConnection {
+    fn test_ping(&self) -> Result<u128, String> {
+        self.connection().test_ping()
+    }
+
+    fn exec(&self, sql: &str, params: &[DbValue]) -> Result<DbExecResult, String> {
+        self.connection().exec(sql, params)
+    }
+
+    fn query_rows(
+        &self,
+        sql: &str,
+        params: &[DbValue],
+        max_rows: usize,
+    ) -> Result<Vec<DbRow>, String> {
+        self.connection().query_rows(sql, params, max_rows)
+    }
+
+    fn close(&self) -> Result<(), String> {
+        self.connection().close()
+    }
+}
+
+impl Drop for BlockingDropConnection {
+    fn drop(&mut self) {
+        let Some(conn) = self.inner.take() else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // 独立线程不进入任何 Tokio Runtime；关闭完成后再返回，应用退出时也有效。
+            let result = std::thread::spawn(move || drop(conn)).join();
+            if result.is_err() {
+                tracing::error!("数据源连接析构线程异常");
+            }
+        } else {
+            drop(conn);
+        }
+    }
+}
+
 /// 数据源连接池
 pub struct DatasourceConnectionPool {
     connections: Arc<Mutex<HashMap<String, Arc<ConnectionHolder>>>>,
@@ -97,9 +155,13 @@ impl DatasourceConnectionPool {
         let adapter = self.registry.get(cfg.db_type)?;
         // 凭证解密仅在连接建立瞬间进行，明文只存在于 connect_cfg 副本中
         let connect_cfg = self.resolve_credential(cfg)?;
-        let conn = tokio::task::spawn_blocking(move || adapter.build_conn(&connect_cfg))
-            .await
-            .map_err(|e| format!("数据源连接任务异常: {e}"))??;
+        let conn = tokio::task::spawn_blocking(move || {
+            adapter
+                .build_conn(&connect_cfg)
+                .map(BlockingDropConnection::wrap)
+        })
+        .await
+        .map_err(|e| format!("数据源连接任务异常: {e}"))??;
 
         let holder = Arc::new(ConnectionHolder {
             conn,
@@ -184,7 +246,10 @@ impl DatasourceConnectionPool {
         let mut outcome = match outcome {
             Ok(value) => value,
             Err(error) => {
-                if matches!(cfg.db_type, DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+                if matches!(
+                    cfg.db_type,
+                    DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle
+                ) {
                     self.disconnect(&cfg.id).await;
                 }
                 return Err(error);
@@ -201,7 +266,7 @@ impl DatasourceConnectionPool {
             connections.remove(datasource_id)
         };
         if let Some(holder) = holder {
-            let _ = holder.conn.close();
+            Self::close_holders(vec![holder]).await;
         }
     }
 
@@ -211,8 +276,23 @@ impl DatasourceConnectionPool {
             let mut connections = self.connections.lock().await;
             connections.drain().map(|(_, h)| h).collect()
         };
-        for holder in holders {
-            let _ = holder.conn.close();
+        Self::close_holders(holders).await;
+    }
+
+    async fn close_holders(holders: Vec<Arc<ConnectionHolder>>) {
+        if holders.is_empty() {
+            return;
+        }
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            for holder in holders {
+                if let Err(error) = holder.conn.close() {
+                    tracing::warn!(%error, "数据源连接关闭失败");
+                }
+            }
+        })
+        .await
+        {
+            tracing::error!(%error, "数据源连接关闭任务异常");
         }
     }
 }
@@ -234,6 +314,160 @@ fn is_query_statement(sql: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct LifecycleCounts {
+        closed: AtomicUsize,
+        dropped: AtomicUsize,
+    }
+
+    // 模拟 PostgreSQL / SQL Server：同步操作会 block_on，析构时销毁独立 Runtime。
+    struct RuntimeConnection {
+        runtime: tokio::runtime::Runtime,
+        counts: Arc<LifecycleCounts>,
+    }
+
+    impl Drop for RuntimeConnection {
+        fn drop(&mut self) {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            self.counts.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl DbConnection for RuntimeConnection {
+        fn test_ping(&self) -> Result<u128, String> {
+            self.runtime.block_on(async { Ok(0) })
+        }
+
+        fn exec(&self, _: &str, _: &[DbValue]) -> Result<DbExecResult, String> {
+            Err("unused in lifecycle tests".into())
+        }
+
+        fn query_rows(&self, _: &str, _: &[DbValue], _: usize) -> Result<Vec<DbRow>, String> {
+            Err("unused in lifecycle tests".into())
+        }
+
+        fn close(&self) -> Result<(), String> {
+            self.runtime.block_on(async {});
+            self.counts.closed.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn test_pool() -> DatasourceConnectionPool {
+        let mut registry = AdapterRegistry::new();
+        registry.register(Arc::new(
+            super::super::db_adapter::sqlite::SqliteAdapter::new(),
+        ));
+        DatasourceConnectionPool::new(Arc::new(registry), PathBuf::new())
+    }
+
+    async fn add_runtime_connection(
+        pool: &DatasourceConnectionPool,
+        id: &str,
+    ) -> Arc<LifecycleCounts> {
+        let counts = Arc::new(LifecycleCounts::default());
+        let connection_counts = counts.clone();
+        let conn = std::thread::spawn(move || {
+            BlockingDropConnection::wrap(Arc::new(RuntimeConnection {
+                runtime: tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap(),
+                counts: connection_counts,
+            }))
+        })
+        .join()
+        .unwrap();
+        pool.connections.lock().await.insert(
+            id.into(),
+            Arc::new(ConnectionHolder {
+                conn,
+                last_used: StdMutex::new(Instant::now()),
+            }),
+        );
+        counts
+    }
+
+    #[tokio::test]
+    async fn disconnect_closes_and_drops_runtime_connection_safely() {
+        let pool = test_pool();
+        let counts = add_runtime_connection(&pool, "one").await;
+        pool.disconnect("one").await;
+        assert_eq!(counts.closed.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.dropped.load(Ordering::SeqCst), 1);
+        assert!(pool.connections.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn disconnect_all_closes_and_drops_runtime_connections_safely() {
+        let pool = test_pool();
+        let first = add_runtime_connection(&pool, "one").await;
+        let second = add_runtime_connection(&pool, "two").await;
+        pool.disconnect_all().await;
+        for counts in [first, second] {
+            assert_eq!(counts.closed.load(Ordering::SeqCst), 1);
+            assert_eq!(counts.dropped.load(Ordering::SeqCst), 1);
+        }
+        assert!(pool.connections.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn final_borrowed_connection_can_drop_in_async_task() {
+        let pool = test_pool();
+        let counts = add_runtime_connection(&pool, "one").await;
+        let borrowed = pool.connections.lock().await["one"].conn.clone();
+        pool.disconnect("one").await;
+        assert_eq!(counts.dropped.load(Ordering::SeqCst), 0);
+        drop(borrowed);
+        assert_eq!(counts.dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn idle_eviction_drops_runtime_connection_safely() {
+        let pool = test_pool();
+        let counts = add_runtime_connection(&pool, "expired").await;
+        *pool.connections.lock().await["expired"]
+            .last_used
+            .lock()
+            .unwrap() = Instant::now() - IDLE_TIMEOUT - Duration::from_secs(1);
+        let cfg = DatasourceConfig {
+            id: "sqlite".into(),
+            db_type: DbType::Sqlite,
+            host: ":memory:".into(),
+            port: 0,
+            database: String::new(),
+            username: String::new(),
+            credential: String::new(),
+            credential_encrypted: String::new(),
+            ssl_mode: "disabled".into(),
+            driver_params: String::new(),
+        };
+        let conn = pool.get_or_connect(&cfg).await.unwrap();
+        assert_eq!(counts.dropped.load(Ordering::SeqCst), 1);
+        assert!(!pool.connections.lock().await.contains_key("expired"));
+        drop(conn);
+        pool.disconnect_all().await;
+    }
+
+    #[tokio::test]
+    async fn pool_drop_destroys_runtime_connections_safely() {
+        let pool = test_pool();
+        let counts = add_runtime_connection(&pool, "one").await;
+        drop(pool);
+        assert_eq!(counts.dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cache_replacement_drops_runtime_connection_safely() {
+        let pool = test_pool();
+        let first = add_runtime_connection(&pool, "one").await;
+        let second = add_runtime_connection(&pool, "one").await;
+        assert_eq!(first.dropped.load(Ordering::SeqCst), 1);
+        pool.disconnect_all().await;
+        assert_eq!(second.dropped.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn test_is_query_statement() {

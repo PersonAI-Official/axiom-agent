@@ -195,9 +195,15 @@ fn init_app_log() {
                 let _ = fs::rename(&log_path, log_dir.join("desktop.log.1"));
             }
         }
-        if let Ok(mut f) = fs::File::create(&log_path) {
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
             // 写入 UTF-8 BOM，防止 Windows 编辑器按 GBK 解析导致中文乱码
-            let _ = f.write_all(&[0xEF, 0xBB, 0xBF]);
+            if f.metadata().map(|meta| meta.len() == 0).unwrap_or(false) {
+                let _ = f.write_all(&[0xEF, 0xBB, 0xBF]);
+            }
             if let Ok(mut log_file) = APP_LOG.lock() {
                 *log_file = Some(f);
             }
@@ -856,6 +862,24 @@ pub fn run() {
     // 主线程 panic（如 wry/RefCell 冲突）默认只打到 stderr，这里落盘便于排查界面卡死
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
+        // release 使用 panic=abort，异步 tracing 队列来不及落盘。独立文件同步写入，
+        // 下次启动也不会覆盖崩溃现场。
+        if let Some(log_dir) = get_log_dir() {
+            if let Ok(mut file) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_dir.join("crash.log"))
+            {
+                let _ = writeln!(
+                    file,
+                    "{} PANIC: {}\n{}",
+                    chrono::Utc::now().to_rfc3339(),
+                    info,
+                    backtrace
+                );
+                let _ = file.sync_data();
+            }
+        }
         tracing::error!("PANIC: {}\n{}", info, backtrace);
     }));
     app_log("axiom运维智能体 桌面应用启动中 (Rust 原生后端)...");
