@@ -11,7 +11,7 @@ import {
     Trash2,
     RefreshCw,
     Edit3,
-    Pencil,
+    TextCursorInput,
     ExternalLink,
     Link,
 } from 'lucide-vue-next'
@@ -259,7 +259,7 @@ onUnmounted(() => {
                             <Edit3 :size="13" />
                         </button>
                         <button class="board-card-btn" title="重命名" @click="renameBoard(w)">
-                            <Pencil :size="13" />
+                            <TextCursorInput :size="13" />
                         </button>
                         <button class="board-card-btn" title="创建桌面快捷方式" @click="createShortcut(w)">
                             <Link :size="13" />
