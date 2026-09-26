@@ -8,6 +8,17 @@ import { mockServerDetails } from '../mock'
 
 const $api = apiList as { ops: typeof opsApi }
 
+function parseDisks(json?: string): NonNullable<Server['disks']> {
+    try {
+        const disks = JSON.parse(json || '[]')
+        return Array.isArray(disks) ? disks.filter((disk) =>
+            typeof disk.device === 'string' && typeof disk.mount === 'string'
+            && Number.isFinite(disk.totalMb) && Number.isFinite(disk.usage)) : []
+    } catch {
+        return []
+    }
+}
+
 /** 采样时间（UTC "YYYY-MM-DD HH:MM:SS"）→ 前端 ms */
 export function parseMetricTime(createTime?: string): number {
     if (!createTime) return Date.now()
@@ -99,6 +110,8 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         cpuCores: latest?.cpuCores ?? 0,
         memoryTotalMb: latest?.memoryTotalMb ?? 0,
         diskTotalMb: latest?.diskTotalMb ?? 0,
+        physicalMemoryMb: latest?.physicalMemoryMb ?? 0,
+        disks: parseDisks(latest?.disksJson),
         connections: latest?.connections ?? 0,
         tcpTimeWait: latest?.tcpTimeWait ?? 0,
         maxConns: latest?.maxConns ?? 0,

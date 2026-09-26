@@ -83,6 +83,10 @@ export function formatMbTotal(mb: number): string {
 }
 
 /** CPU 核心数 → "2c"；无数据为 "-" */
+export function formatPhysicalMemory(mb?: number): string {
+    return mb && mb > 0 ? formatMbTotal(mb) : '物理容量未知'
+}
+
 export function formatCores(cores: number): string {
     return cores > 0 ? `${cores}c` : '-'
 }

@@ -582,6 +582,8 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
     )?;
 
     // 服务器指标采集扩充：系统线程总数 / 内核线程上限（存量库幂等加列 + 种子告警阈值键）
+    ensure_column(conn, "ops_server_metric", "physical_memory_mb", "REAL NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "ops_server_metric", "disks_json", "TEXT NOT NULL DEFAULT '[]'")?;
     ensure_column(conn, "ops_server_metric", "thread_count", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "ops_server_metric", "max_threads", "INTEGER NOT NULL DEFAULT 0")?;
     conn.execute_batch(

@@ -35,7 +35,7 @@ import DatasourceImportDialog from '../components/DatasourceImportDialog.vue'
 import SqlConsoleDialog from '../components/SqlConsoleDialog.vue'
 import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import ExcelJS from 'exceljs'
-import { dbActivityLabel, dbTypeLabel } from '../datasourceTypes'
+import { DB_TYPES, dbActivityLabel, dbTypeLabel } from '../datasourceTypes'
 import {
     useOpsDatasourcesStore,
     hasDbMetric,
@@ -423,24 +423,21 @@ function addrText(d: Datasource): string {
               placeholder="搜索名称 / 地址 / 库名 / 类型…"
             />
           </div>
-          <div class="tag-filters">
-            <button
-              class="filter-chip"
-              :class="!store.activeTag ? 'filter-chip--active' : ''"
-              @click="store.activeTag = null"
-            >
-              全部
-            </button>
-            <button
-              v-for="t in store.tags"
-              :key="t"
-              class="filter-chip"
-              :class="store.activeTag === t ? 'filter-chip--active' : ''"
-              @click="store.activeTag = t"
-            >
-              {{ t }}
-            </button>
-          </div>
+          <el-select v-model="store.selectedTags" class="filter-select" multiple filterable clearable collapse-tags collapse-tags-tooltip placeholder="标签（全部）" aria-label="按标签筛选">
+            <el-option v-for="tag in store.tags" :key="tag" :label="tag" :value="tag" />
+          </el-select>
+          <el-select v-model="store.selectedStatuses" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="状态（全部）" aria-label="按状态筛选">
+            <el-option label="在线" value="online" />
+            <el-option label="告警" value="warning" />
+            <el-option label="离线" value="offline" />
+          </el-select>
+          <el-select v-model="store.selectedTypes" class="filter-select" multiple filterable clearable collapse-tags collapse-tags-tooltip placeholder="类型（全部）" aria-label="按数据库类型筛选">
+            <el-option v-for="type in DB_TYPES" :key="type.value" :label="type.label" :value="type.value" />
+          </el-select>
+          <el-select v-model="store.selectedLocations" class="filter-select" multiple filterable clearable collapse-tags collapse-tags-tooltip placeholder="地区（全部）" aria-label="按地区筛选">
+            <el-option label="未设置地区" value="__unset__" />
+            <el-option v-for="location in store.locations" :key="location" :label="location" :value="location" />
+          </el-select>
         </div>
 
         <!-- 数据源表格 -->
@@ -616,32 +613,9 @@ function addrText(d: Datasource): string {
   font-size: 14px;
 }
 
-.tag-filters {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.filter-chip {
-  border-radius: var(--app-radius-xs);
-  border: 1px solid var(--app-line-dark);
-  background: transparent;
-  padding: 6px 10px;
-  font-family: var(--app-code-font-family);
-  font-size: 12px;
-  color: var(--app-text-secondary);
-  cursor: pointer;
-  transition: color 0.2s, border-color 0.2s, background 0.2s;
-
-  &:hover {
-    color: var(--app-text);
-  }
-
-  &--active {
-    border-color: rgba(var(--app-accent-rgb), 0.4);
-    background: rgba(var(--app-accent-rgb), 0.1);
-    color: var(--app-accent);
-  }
+.filter-select {
+  width: 180px;
+  flex-shrink: 0;
 }
 
 .table-card {

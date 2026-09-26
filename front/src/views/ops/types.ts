@@ -41,6 +41,9 @@ export interface Server {
   memoryTotalMb: number
   /** 磁盘总量（MB，根分区） */
   diskTotalMb: number
+  physicalMemoryMb?: number
+  disksJson?: string
+  disks?: { device: string; mount: string; totalMb: number; usage: number }[]
   /** TCP 连接总数 */
   connections: number
   /** TCP TIME_WAIT 连接数 */

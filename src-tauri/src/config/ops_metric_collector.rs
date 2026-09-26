@@ -100,6 +100,8 @@ const COLLECT_COMMAND: &str = concat!(
     "echo '@@CPU@@'; top -bn1 | grep 'Cpu(s)'; ",
     "echo '@@MEM@@'; free -m; ",
     "echo '@@DISK@@'; df -m /; ",
+    "echo '@@DISKS@@'; LC_ALL=C df -Pm -l -x tmpfs -x devtmpfs -x overlay -x squashfs; ",
+    "echo '@@PHYSMEM@@'; (LC_ALL=C dmidecode -t 17 2>/dev/null || LC_ALL=C sudo -n dmidecode -t 17 2>/dev/null || true); ",
     "echo '@@NET@@'; cat /proc/net/dev; ",
     "echo '@@DISKIO@@'; cat /proc/diskstats; ",
     "echo '@@UPTIME@@'; cat /proc/uptime; ",
@@ -161,6 +163,8 @@ pub struct MetricSample {
     pub memory_total_mb: f64,
     /// 磁盘总量（MB，根分区）
     pub disk_total_mb: f64,
+    pub physical_memory_mb: f64,
+    pub disks_json: String,
     /// TCP 连接总数
     pub connections: i64,
     /// TCP TIME_WAIT 连接数
@@ -544,6 +548,10 @@ impl OpsMetricCollector {
                 .map_err(|e| format!("查询服务器列表失败: {e}"))?,
         };
         let ids: Vec<String> = targets.iter().map(|s| s.id.clone()).collect();
+        // 手动刷新强制清理旧 SSH 会话及插件连接，采集时重新建立连接。
+        for sid in &ids {
+            self.ssh_connection_pool.disconnect(sid).await;
+        }
         let alerts_enabled = super::usage_level::read_usage_level(&self.system_config_mapper)
             .await
             .at_least(crab_chatagent::UsageLevel::Advanced);
@@ -734,6 +742,8 @@ impl OpsMetricCollector {
             cpu_cores: sample.cpu_cores,
             memory_total_mb: sample.memory_total_mb,
             disk_total_mb: sample.disk_total_mb,
+            physical_memory_mb: sample.physical_memory_mb,
+            disks_json: sample.disks_json.clone(),
             connections: sample.connections,
             tcp_time_wait: sample.tcp_time_wait,
             max_conns: sample.max_conns,
@@ -1648,6 +1658,8 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         cpu_cores,
         memory_total_mb,
         disk_total_mb,
+        physical_memory_mb: sections.get("PHYSMEM").map(|s| parse_physical_memory(s)).unwrap_or(0.0),
+        disks_json: sections.get("DISKS").map(|s| parse_disks(s)).unwrap_or_else(|| "[]".into()),
         connections,
         tcp_time_wait,
         max_conns,
@@ -1708,6 +1720,40 @@ fn parse_memory(output: &str) -> Option<(f64, f64)> {
 
 /// 解析 `df -m /`：根分区 Use% 列与总量列（MB）
 /// 样例：`/dev/sda1        51200   45056   3584  88% /`
+fn parse_physical_memory(output: &str) -> f64 {
+    output.lines().filter_map(|line| {
+        let size = line.trim().strip_prefix("Size:")?.trim();
+        let mut parts = size.split_whitespace();
+        let value: f64 = parts.next()?.parse().ok()?;
+        let multiplier = match parts.next()? {
+            "MB" => 1.0,
+            "GB" => 1024.0,
+            "TB" => 1024.0 * 1024.0,
+            "kB" => 1.0 / 1024.0,
+            _ => return None,
+        };
+        Some(value * multiplier)
+    }).sum()
+}
+
+fn parse_disks(output: &str) -> String {
+    let mut disks = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in output.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 6 || !cols[0].starts_with("/dev/") || !seen.insert(cols[0]) {
+            continue;
+        }
+        if let (Ok(total), Ok(usage)) = (cols[1].parse::<f64>(), cols[4].trim_end_matches('%').parse::<f64>()) {
+            disks.push(serde_json::json!({
+                "device": cols[0], "mount": cols[5..].join(" "),
+                "totalMb": total, "usage": usage.clamp(0.0, 100.0),
+            }));
+        }
+    }
+    serde_json::to_string(&disks).unwrap_or_else(|_| "[]".into())
+}
+
 fn parse_disk(output: &str) -> Option<(f64, f64)> {
     for line in output.lines().skip(1) {
         let cols: Vec<&str> = line.split_whitespace().collect();
@@ -2066,6 +2112,23 @@ fn parse_loadavg(output: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn physical_memory_uses_installed_modules() {
+        assert_eq!(super::parse_physical_memory("Size: 8 GB\nSize: No Module Installed\nSize: 8192 MB\n"), 16384.0);
+        assert_eq!(super::parse_physical_memory("Permission denied"), 0.0);
+    }
+
+    #[test]
+    fn disks_include_separate_mounts_and_exclude_duplicate_devices() {
+        let output = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 51200 1000 50200 2% /\n/dev/sdb1 102400 51200 51200 50% /data\n/dev/sdb1 102400 51200 51200 50% /duplicate\ntmpfs 1024 0 1024 0% /run\n";
+        let disks: serde_json::Value = serde_json::from_str(&super::parse_disks(output)).unwrap();
+        assert_eq!(disks.as_array().unwrap().len(), 2);
+        assert_eq!(disks[0]["mount"], "/");
+        assert_eq!(disks[1]["mount"], "/data");
+        assert_eq!(disks[1]["usage"], 50.0);
+        assert_eq!(disks[1]["totalMb"], 102400.0);
+    }
+
     use super::*;
 
     const SAMPLE_TOP_UBUNTU: &str = "%Cpu(s):  4.5 us,  2.0 sy,  0.0 ni, 92.5 id,  0.8 wa,  0.0 hi,  0.2 si,  0.0 st\n";

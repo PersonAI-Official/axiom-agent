@@ -47,9 +47,9 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     "INSERT INTO ops_server_metric (id, server_id, cpu, memory, disk, \
                      net_in, net_out, disk_read, disk_write, net_latency, net_loss, \
                      load_avg, uptime_seconds, cpu_cores, memory_total_mb, disk_total_mb, connections, \
-                     tcp_time_wait, max_conns, thread_count, max_threads, max_bandwidth, create_time) \
+                     tcp_time_wait, max_conns, thread_count, max_threads, max_bandwidth, create_time, physical_memory_mb, disks_json) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                     COALESCE(?, CURRENT_TIMESTAMP))",
+                     COALESCE(?, CURRENT_TIMESTAMP), ?, ?)",
                     rusqlite::params![
                         po.id,
                         po.server_id,
@@ -74,6 +74,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         po.max_threads,
                         po.max_bandwidth,
                         po.create_time,
+                        po.physical_memory_mb,
+                        po.disks_json,
                     ],
                 )?;
                 Ok(())
@@ -96,7 +98,7 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     "SELECT id, server_id, cpu, memory, disk, net_in, net_out, \
                      disk_read, disk_write, net_latency, net_loss, load_avg, \
                      uptime_seconds, cpu_cores, memory_total_mb, disk_total_mb, connections, tcp_time_wait, \
-                     max_conns, thread_count, max_threads, max_bandwidth, create_time \
+                     max_conns, thread_count, max_threads, max_bandwidth, create_time, physical_memory_mb, disks_json \
                      FROM ops_server_metric \
                      WHERE server_id = ? AND create_time >= ? AND create_time <= ? \
                      ORDER BY create_time ASC",
@@ -128,6 +130,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                             max_threads: row.get(20)?,
                             max_bandwidth: row.get(21)?,
                             create_time: row.get(22)?,
+                            physical_memory_mb: row.get(23)?,
+                            disks_json: row.get(24)?,
                         })
                     },
                 )?;
@@ -143,7 +147,7 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     "SELECT m.id, m.server_id, m.cpu, m.memory, m.disk, \
                      m.net_in, m.net_out, m.disk_read, m.disk_write, m.net_latency, m.net_loss, \
                      m.load_avg, m.uptime_seconds, m.cpu_cores, m.memory_total_mb, m.disk_total_mb, \
-                     m.connections, m.tcp_time_wait, m.max_conns, m.thread_count, m.max_threads, m.max_bandwidth, m.create_time \
+                     m.connections, m.tcp_time_wait, m.max_conns, m.thread_count, m.max_threads, m.max_bandwidth, m.create_time, m.physical_memory_mb, m.disks_json \
                      FROM ops_server_metric m \
                      INNER JOIN ( \
                          SELECT server_id, MAX(create_time) AS max_time \
@@ -176,6 +180,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         max_threads: row.get(20)?,
                         max_bandwidth: row.get(21)?,
                         create_time: row.get(22)?,
+                            physical_memory_mb: row.get(23)?,
+                            disks_json: row.get(24)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -218,7 +224,7 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     "SELECT id, server_id, cpu, memory, disk, net_in, net_out, \
                      disk_read, disk_write, net_latency, net_loss, load_avg, \
                      uptime_seconds, cpu_cores, memory_total_mb, disk_total_mb, connections, tcp_time_wait, \
-                     max_conns, thread_count, max_threads, max_bandwidth, create_time \
+                     max_conns, thread_count, max_threads, max_bandwidth, create_time, physical_memory_mb, disks_json \
                      FROM ops_server_metric \
                      WHERE create_time >= ? AND create_time <= ? ORDER BY create_time ASC",
                 )?;
@@ -247,6 +253,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         max_threads: row.get(20)?,
                         max_bandwidth: row.get(21)?,
                         create_time: row.get(22)?,
+                            physical_memory_mb: row.get(23)?,
+                            disks_json: row.get(24)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -277,6 +285,8 @@ mod tests {
             `cpu_cores` INTEGER NOT NULL DEFAULT 0,
             `memory_total_mb` REAL NOT NULL DEFAULT 0,
             `disk_total_mb` REAL NOT NULL DEFAULT 0,
+            `physical_memory_mb` REAL NOT NULL DEFAULT 0,
+            `disks_json` TEXT NOT NULL DEFAULT '[]',
             `connections` INTEGER NOT NULL DEFAULT 0,
             `tcp_time_wait` INTEGER NOT NULL DEFAULT 0,
             `max_conns` INTEGER NOT NULL DEFAULT 0,
@@ -305,6 +315,8 @@ mod tests {
             cpu_cores: 4,
             memory_total_mb: 8192.0,
             disk_total_mb: 307200.0,
+            physical_memory_mb: 8192.0,
+            disks_json: "[]".into(),
             connections: 50,
             tcp_time_wait: 5,
             max_conns: 65535,

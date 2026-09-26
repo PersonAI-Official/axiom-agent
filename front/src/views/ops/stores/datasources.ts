@@ -145,7 +145,10 @@ export function toDbTrendPoint(p: OpsDatasourceMetric): DbMetricTrendPoint {
 export const useOpsDatasourcesStore = defineStore('opsDatasources', () => {
     const datasources = ref<Datasource[]>([])
     const keyword = ref('')
-    const activeTag = ref<string | null>(null)
+    const selectedTags = ref<string[]>([])
+    const selectedStatuses = ref<string[]>([])
+    const selectedLocations = ref<string[]>([])
+    const selectedTypes = ref<string[]>([])
     const activeGroupId = ref<string | null>(null)
 
     const tags = computed(() => {
@@ -153,6 +156,8 @@ export const useOpsDatasourcesStore = defineStore('opsDatasources', () => {
         datasources.value.forEach((d) => d.tags.forEach((t) => set.add(t)))
         return [...set]
     })
+
+    const locations = computed(() => [...new Set(datasources.value.map((d) => d.location).filter(Boolean))])
 
     const filtered = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
@@ -163,11 +168,15 @@ export const useOpsDatasourcesStore = defineStore('opsDatasources', () => {
                 d.host.toLowerCase().includes(kw) ||
                 d.database.toLowerCase().includes(kw) ||
                 d.dbType.toLowerCase().includes(kw)
-            const matchTag = !activeTag.value || d.tags.includes(activeTag.value)
+            const matchTag = !selectedTags.value.length || selectedTags.value.some((tag) => d.tags.includes(tag))
+            const matchStatus = !selectedStatuses.value.length || selectedStatuses.value.includes(d.status)
+            const matchType = !selectedTypes.value.length || selectedTypes.value.includes(d.dbType)
+            const matchLocation = !selectedLocations.value.length || selectedLocations.value.some((location) =>
+                location === '__unset__' ? !d.location : d.location === location)
             const gid = activeGroupId.value
             const matchGroup = !gid
                 || (gid === '__ungrouped__' ? !d.groupId : d.groupId === gid)
-            return matchKw && matchTag && matchGroup
+            return matchKw && matchTag && matchStatus && matchType && matchLocation && matchGroup
         })
     })
 
@@ -271,7 +280,11 @@ export const useOpsDatasourcesStore = defineStore('opsDatasources', () => {
     return {
         datasources,
         keyword,
-        activeTag,
+        selectedTags,
+        selectedStatuses,
+        selectedLocations,
+        selectedTypes,
+        locations,
         activeGroupId,
         tags,
         filtered,

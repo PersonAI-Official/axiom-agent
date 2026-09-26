@@ -5,7 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
-import { Search, Plus, Server as ServerIcon, MessageSquare, MoreVertical, RefreshCw, Trash2, Plug, Folder, Pencil, Download, Upload, ChevronDown } from 'lucide-vue-next'
+import { Search, Plus, Server as ServerIcon, MessageSquare, MoreVertical, RefreshCw, Trash2, Plug, Folder, Pencil, Download, Upload, ChevronDown, Copy } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
@@ -20,7 +20,7 @@ import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import ExcelJS from 'exceljs'
 import { useOpsServersStore, type AddServerInput, type EditServerInput } from '../stores/servers'
 import { useOpsChatStore } from '../stores/chat'
-import { formatCores, formatMbTotal } from '../meta'
+import { formatCores, formatMbTotal, formatPhysicalMemory } from '../meta'
 import type { Server, ServerDetail } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
@@ -167,12 +167,27 @@ async function removeServer(s: Server) {
 
 const refreshing = ref(false)
 
+async function copyAddress(server: Server) {
+    try {
+        await navigator.clipboard.writeText(server.host)
+        ElMessage.success('服务器地址已复制')
+    } catch {
+        ElMessage.error('复制失败，请重试')
+    }
+}
+
 async function refreshAll() {
     if (refreshing.value) return
     refreshing.value = true
     try {
+        const results = await $api.ops.serverRefresh()
         await store.load()
-        ElMessage.success('状态已刷新')
+        const failed = results.filter((result) => !result.ok)
+        if (failed.length) {
+            ElMessage.warning(`刷新完成，${failed.length} 台服务器重连或采集失败，请查看服务器状态`)
+        } else {
+            ElMessage.success('已重连并刷新状态')
+        }
     } catch {
         /* invokeCommand 已统一弹错 */
     } finally {
@@ -665,14 +680,20 @@ async function saveProbeUrl(url: string | null) {
                 <span class="ops-mono host-name">{{ srv.name }}</span>
               </div>
             </td>
-            <td class="ops-mono addr-cell">{{ srv.ip }}:{{ srv.port }}</td>
+            <td class="ops-mono addr-cell">
+              <span>{{ srv.ip }}:{{ srv.port }}</span>
+              <button class="address-copy-btn" type="button" title="复制服务器地址" aria-label="复制服务器地址" @click.stop="copyAddress(srv)">
+                <Copy :size="13" />
+              </button>
+            </td>
             <td><Badge kind="status" :value="srv.status" /></td>
             <td class="distro-cell">{{ srv.distro }}</td>
             <td>
               <div class="resource-cell">
                 <ResourceBar :value="srv.cpu" compact label="C" :meta="formatCores(srv.cpuCores)" />
-                <ResourceBar :value="srv.memory" compact label="M" :meta="formatMbTotal(srv.memoryTotalMb)" />
-                <ResourceBar :value="srv.disk" compact label="D" :meta="formatMbTotal(srv.diskTotalMb)" />
+                <ResourceBar :value="srv.memory" compact label="M" :meta="formatPhysicalMemory(srv.physicalMemoryMb)" />
+                <ResourceBar v-for="disk in srv.disks" :key="disk.mount" :value="Math.round(disk.usage)" compact label="D" :meta="formatMbTotal(disk.totalMb)" :title="`${disk.mount === '/' ? '根分区' : disk.mount} · ${disk.device}`" />
+                <ResourceBar v-if="!srv.disks?.length" :value="srv.disk" compact label="D" :meta="formatMbTotal(srv.diskTotalMb)" title="根分区 /（历史采样）" />
               </div>
             </td>
             <td>
@@ -837,6 +858,21 @@ async function saveProbeUrl(url: string | null) {
 </template>
 
 <style scoped lang="scss">
+.address-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+  vertical-align: middle;
+
+  &:hover { color: var(--app-accent); background: var(--app-bg-muted); }
+  &:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+}
 .header-btn {
   height: 36px;
   padding: 0 12px;

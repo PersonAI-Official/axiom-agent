@@ -22,7 +22,7 @@ import {
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
-import { formatTime, formatCores, formatMbTotal } from '../meta'
+import { formatTime, formatCores, formatMbTotal, formatPhysicalMemory } from '../meta'
 import { computed, ref } from 'vue'
 import type { Server, ServerDetail } from '../types'
 
@@ -158,16 +158,17 @@ async function updateNotifyChannels(channelIds: string[]) {
           <div>
             <div class="resource-label">
               <MemoryStick :size="13" /> 内存
-              <span class="resource-total ops-mono-tag">{{ formatMbTotal(server.memoryTotalMb) }}</span>
+              <span class="resource-total ops-mono-tag">{{ formatPhysicalMemory(server.physicalMemoryMb) }}</span>
             </div>
             <ResourceBar :value="server.memory" />
           </div>
           <div>
             <div class="resource-label">
               <HardDrive :size="13" /> 磁盘
-              <span class="resource-total ops-mono-tag">{{ formatMbTotal(server.diskTotalMb) }}</span>
+              <span v-if="!server.disks?.length" class="resource-total ops-mono-tag">{{ formatMbTotal(server.diskTotalMb) }}</span>
             </div>
-            <ResourceBar :value="server.disk" />
+            <ResourceBar v-for="disk in server.disks" :key="disk.mount" :value="Math.round(disk.usage)" :label="disk.mount === '/' ? '根分区' : disk.mount" :meta="formatMbTotal(disk.totalMb)" :title="`${disk.mount} · ${disk.device}`" />
+            <ResourceBar v-if="!server.disks?.length" :value="server.disk" title="根分区 /（历史采样）" />
           </div>
         </div>
       </div>

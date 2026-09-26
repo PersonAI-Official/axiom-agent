@@ -1342,6 +1342,8 @@ mod tests {
 
     fn metric_po(time: &str, cpu: f64, memory: f64, disk: f64) -> OpsServerMetricPo {
         OpsServerMetricPo {
+            physical_memory_mb: 0.0,
+            disks_json: "[]".into(),
             id: uuid::Uuid::new_v4().to_string(),
             server_id: "srv-1".to_string(),
             cpu,

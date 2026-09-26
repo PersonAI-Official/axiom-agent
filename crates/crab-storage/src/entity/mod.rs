@@ -382,6 +382,11 @@ pub struct OpsServerMetricPo {
     pub memory_total_mb: f64,
     /// 磁盘总量（MB，根分区）
     pub disk_total_mb: f64,
+    #[serde(default)]
+    pub physical_memory_mb: f64,
+    #[serde(default)]
+    pub disks_json: String,
+
     /// TCP 连接总数
     pub connections: i64,
     /// TCP TIME_WAIT 连接数
