@@ -9,7 +9,7 @@ use crate::entity::{KgEntityContentPo, KgEntityPo, KgRelationPo};
 use crate::error::{Result, StorageError};
 
 const COLUMNS: &str = "id, label, description, type, attributes, fts_content, \
-     embedding, source_ref, valid_from, valid_to, deleted_at, strength, access_count, \
+     embedding, source_ref, server_ids, quest_ids, valid_from, valid_to, deleted_at, strength, access_count, \
      last_accessed_at, create_time, update_time";
 
 /// 生命周期查询过滤：默认排除已逻辑删除与已失效节点；
@@ -109,23 +109,25 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<KgEntityPo> {
         fts_content: row.get(5)?,
         embedding: row.get(6)?,
         source_ref: row.get(7)?,
-        valid_from: row.get(8)?,
-        valid_to: row.get(9)?,
-        deleted_at: row.get(10)?,
-        strength: row.get(11)?,
-        access_count: row.get(12)?,
-        last_accessed_at: row.get(13)?,
-        create_time: row.get(14)?,
-        update_time: row.get(15)?,
+        server_ids: row.get(8)?,
+        quest_ids: row.get(9)?,
+        valid_from: row.get(10)?,
+        valid_to: row.get(11)?,
+        deleted_at: row.get(12)?,
+        strength: row.get(13)?,
+        access_count: row.get(14)?,
+        last_accessed_at: row.get(15)?,
+        create_time: row.get(16)?,
+        update_time: row.get(17)?,
     })
 }
 
 fn insert_entity(conn: &rusqlite::Connection, po: &KgEntityPo) -> Result<()> {
     conn.execute(
         "INSERT INTO kg_entities (id, label, description, type, attributes, \
-         fts_content, embedding, source_ref, valid_from, valid_to, deleted_at, strength, \
+         fts_content, embedding, source_ref, server_ids, quest_ids, valid_from, valid_to, deleted_at, strength, \
          access_count, last_accessed_at, create_time, update_time) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IFNULL(?, 1.0), IFNULL(?, 0), ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IFNULL(?, 1.0), IFNULL(?, 0), ?, ?, ?)",
         rusqlite::params![
             po.id,
             po.label,
@@ -135,6 +137,8 @@ fn insert_entity(conn: &rusqlite::Connection, po: &KgEntityPo) -> Result<()> {
             po.fts_content,
             po.embedding,
             po.source_ref,
+            po.server_ids,
+            po.quest_ids,
             po.valid_from,
             po.valid_to,
             po.deleted_at,
@@ -558,6 +562,8 @@ CREATE TABLE `kg_entities` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `source_ref` TEXT,
+    `server_ids` TEXT,
+    `quest_ids` TEXT,
     `valid_from` TEXT,
     `valid_to` TEXT,
     `deleted_at` TEXT,
@@ -614,6 +620,8 @@ END;
             fts_content: Some(label.to_string()),
             embedding: None,
             source_ref: None,
+            server_ids: None,
+            quest_ids: None,
             valid_from: Some("2026-01-01T00:00:00+00:00".to_string()),
             valid_to: None,
             deleted_at: None,
@@ -623,6 +631,28 @@ END;
             create_time: Some("2026-01-01T00:00:00+00:00".to_string()),
             update_time: None,
         }
+    }
+
+    #[tokio::test]
+    async fn insert_roundtrips_scope_columns() {
+        let db = test_db().await;
+        let mapper = KgEntitiesMapperImpl::new(db);
+        let mut po = entity_po("scoped", "主机相关记忆");
+        po.server_ids = Some("srv-1,srv-2".to_string());
+        po.quest_ids = Some("q-1".to_string());
+        mapper.insert(&po).await.unwrap();
+
+        let loaded = mapper.get_by_id("scoped").await.unwrap().unwrap();
+        assert_eq!(loaded.server_ids.as_deref(), Some("srv-1,srv-2"));
+        assert_eq!(loaded.quest_ids.as_deref(), Some("q-1"));
+
+        // 未设置出处时保持 NULL（表示通用记忆）
+        let plain = mapper.get_by_id("n1").await.unwrap();
+        assert!(plain.is_none());
+        mapper.insert(&entity_po("plain", "通用记忆")).await.unwrap();
+        let plain = mapper.get_by_id("plain").await.unwrap().unwrap();
+        assert!(plain.server_ids.is_none());
+        assert!(plain.quest_ids.is_none());
     }
 
     #[tokio::test]

@@ -41,6 +41,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     const keyword = ref('')
     /** 是否展示已归档会话 */
     const showArchived = ref(false)
+    /** 是否展示自动排查会话（告警联动排查/修复自动创建的 quest，默认展示，可一键隐藏） */
+    const showAutoQuest = ref(true)
 
     const current = computed(() => {
         // 仅考虑未归档的会话；全部归档时 current 为空，页面展示欢迎页
@@ -88,12 +90,22 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         )
     })
 
-    /** 会话历史列表：归档默认隐藏，关键词按标题过滤，按更新时间倒序 */
+    /**
+     * 自动排查会话判定：告警联动排查/修复自动创建的 quest。
+     * 后端以 quest_type「告警分析处理」持久化标记（ops_alert_report.rs QUEST_TYPE_ALERT_ANALYSIS），
+     * 历史数据可能缺该标记，兜底匹配标题前缀「[自动排查]」。
+     */
+    function isAutoQuestSession(s: ChatSession): boolean {
+        return s.questType === '告警分析处理' || s.title.startsWith('[自动排查]')
+    }
+
+    /** 会话历史列表：归档默认隐藏，自动排查会话可一键隐藏，关键词按标题过滤，按更新时间倒序 */
     const visibleSessions = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
         return sessions.value
             .filter((s) => {
                 if (!showArchived.value && s.archived) return false
+                if (!showAutoQuest.value && isAutoQuestSession(s)) return false
                 if (kw && !s.title.toLowerCase().includes(kw)) return false
                 return true
             })
@@ -843,6 +855,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         ready,
         keyword,
         showArchived,
+        showAutoQuest,
         visibleSessions,
         init,
         newSession,

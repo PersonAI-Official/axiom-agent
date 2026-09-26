@@ -12,7 +12,7 @@ use crab_reactmodel::ToolPermissionType;
 use serde_json::Value;
 
 use crate::handler::{SubAgentChatHandler, SubAgentHandler, SubAgentInfo};
-use crate::tools::{ToolBuildContext, ToolCategoryType};
+use crate::tools::{SessionMemoryScope, ToolBuildContext, ToolCategoryType};
 
 const EXECUTOR_ID: &str = "subAgent";
 
@@ -28,7 +28,7 @@ pub fn build_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
 
     if let Some(ref chat_handler) = ctx.sub_agent_chat_handler {
         tools.push(Arc::new(CallSubAgentTool::new(chat_handler.clone())));
-        tools.push(Arc::new(SearchContextTool::new(chat_handler.clone())));
+        tools.push(Arc::new(SearchContextTool::new(chat_handler.clone()).with_session_scope(ctx.session_scope.clone())));
     }
 
     tools
@@ -264,11 +264,22 @@ impl FunctionTool for DeleteVirtualSubAgentTool {
 
 pub struct SearchContextTool {
     chat_handler: Arc<dyn SubAgentChatHandler>,
+    /// 会话记忆范围（可选）：拼进检索任务头部，作为子智能体判定记忆归属的基准
+    session_scope: Option<Arc<SessionMemoryScope>>,
 }
 
 impl SearchContextTool {
     pub fn new(chat_handler: Arc<dyn SubAgentChatHandler>) -> Self {
-        Self { chat_handler }
+        Self {
+            chat_handler,
+            session_scope: None,
+        }
+    }
+
+    /// 注入会话记忆范围（当前会话 ID + 绑定的主机资源）
+    pub fn with_session_scope(mut self, scope: Option<Arc<SessionMemoryScope>>) -> Self {
+        self.session_scope = scope;
+        self
     }
 }
 
@@ -294,8 +305,30 @@ impl FunctionTool for SearchContextTool {
             return FunctionToolResult::failure("taskContent 不能为空", EXECUTOR_ID);
         }
 
-        let context = self.chat_handler.search_context(task_content).await;
+        let context = self.chat_handler.search_context(&self.with_session_header(task_content)).await;
         FunctionToolResult::success(context, EXECUTOR_ID)
+    }
+}
+
+impl SearchContextTool {
+    /// 在任务内容前拼接当前会话基准，供检索子智能体判定记忆归属：
+    /// 与 serverIds 相交的为「本机记忆」，无出处的为「通用记忆」，
+    /// 其余为「跨机记忆」（仅环境参考，不得作为本机证据）
+    fn with_session_header(&self, task_content: &str) -> String {
+        let Some(scope) = self.session_scope.as_ref() else {
+            return task_content.to_string();
+        };
+        if scope.server_ids.is_empty() {
+            return task_content.to_string();
+        }
+        format!(
+            "【当前会话基准】会话ID: {}；绑定主机资源 serverIds: [{}]。\n\
+             检索长期记忆时请以此判定每条记忆的归属：与本资源相交的是本机记忆；\
+             未绑定资源的是通用记忆；属于其它资源的是跨机记忆（仅可作环境参考，不得作为本机证据）。\n\n任务内容：\n{}",
+            scope.quest_id,
+            scope.server_ids.join(","),
+            task_content
+        )
     }
 }
 

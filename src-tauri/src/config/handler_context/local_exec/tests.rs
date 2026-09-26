@@ -704,4 +704,54 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    // ─── searchCode：path 支持目录与单个文件 ───────────────────
+
+    #[test]
+    fn search_code_in_file_matches_and_skips_non_code_ext() {
+        let root = temp_workspace("search-code-file");
+        let file = root.join("a.rs");
+        std::fs::write(&file, "l1\nl2\nl3\nasync fn run() {}\nl5\nl6\nl7\n").unwrap();
+
+        // 命中行前后各带上下文：命中第 4 行 → 片段为第 2~6 行
+        let mut results = Vec::new();
+        search_code_in_file(&file, "async fn", &mut results);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].line_start, 2);
+        assert_eq!(results[0].line_end, 6);
+        assert!(results[0].snippet.contains("async fn run()"));
+
+        // 非代码扩展名跳过
+        let txt = root.join("b.txt");
+        std::fs::write(&txt, "async fn in txt\n").unwrap();
+        let mut results = Vec::new();
+        search_code_in_file(&txt, "async fn", &mut results);
+        assert!(results.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_code_accepts_single_file_and_directory() {
+        // 回归：path 指向单个文件时此前 read_dir 静默失败返回空
+        let root = temp_workspace("search-code-branch");
+        let handler = test_handler(&root, std::time::Duration::from_secs(30));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "l1\nl2\nl3\nasync fn b() {}\nl5\n").unwrap();
+
+        // 目录：递归搜索
+        let results = handler.search_code("async fn", root.to_str().unwrap());
+        assert_eq!(results.len(), 1);
+        assert!(results[0].file_path.ends_with("lib.rs"));
+
+        // 单文件：直接在该文件内搜索
+        let file = root.join("src/lib.rs");
+        let results = handler.search_code("async fn", file.to_str().unwrap());
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].line_start, 2);
+        assert_eq!(results[0].line_end, 5);
+        assert!(results[0].snippet.contains("async fn b()"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

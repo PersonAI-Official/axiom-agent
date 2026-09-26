@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crab_chatagent::handler::*;
-use crab_chatagent::util::hybrid_rank::{RankCandidate, hybrid_rank};
+use crab_chatagent::util::hybrid_rank::{RankCandidate, ScopeBoost, hybrid_rank_scoped};
 use crab_chatagent::util::memory_text::{
     adjacent_sibling_ids, apply_char_budget, merge_with_neighbors,
 };
@@ -21,6 +21,40 @@ const FIXED_NODE_IDS: [&str; 5] = ["0", "1", "2", "3", "4"];
 
 fn is_fixed_node_id(id: &str) -> bool {
     FIXED_NODE_IDS.contains(&id)
+}
+
+/// 解析逗号分隔的 ID 列表（出处列存储口径），空值返回空列表
+fn parse_id_list(value: Option<&str>) -> Vec<String> {
+    value
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 从节点扩展属性 JSON 中提取出处兜底值（graphWrite 等 ReAct 写入路径
+/// 未显式给出出处字段时，允许模型在 attributes 里带 serverIds/questIds）
+fn scope_from_attributes(attributes: Option<&str>) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    let Some(attrs) = attributes else {
+        return (None, None);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(attrs) else {
+        return (None, None);
+    };
+    let extract = |key: &str| -> Option<Vec<String>> {
+        value.get(key).and_then(|v| v.as_array()).map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    (extract("serverIds"), extract("questIds"))
 }
 
 fn build_fts_content(label: &str, description: Option<&str>, attributes: Option<&str>) -> String {
@@ -121,6 +155,18 @@ impl TauriMemoryGraphHandler {
         };
         let embedding = self.generate_node_embedding(&embed_text);
         let now = Utc::now().to_rfc3339();
+        // 出处优先取 DTO 显式字段，缺失时从 attributes JSON 兜底解析
+        let (attr_server_ids, attr_quest_ids) = scope_from_attributes(node.attributes.as_deref());
+        let server_ids = node
+            .server_ids
+            .clone()
+            .or(attr_server_ids)
+            .filter(|v| !v.is_empty());
+        let quest_ids = node
+            .quest_ids
+            .clone()
+            .or(attr_quest_ids)
+            .filter(|v| !v.is_empty());
         let po = KgEntityPo {
             id: id.clone(),
             label: node.name.clone(),
@@ -130,6 +176,8 @@ impl TauriMemoryGraphHandler {
             fts_content: Some(fts_content),
             embedding,
             source_ref: node.source_ref.clone(),
+            server_ids: server_ids.map(|v| v.join(",")),
+            quest_ids: quest_ids.map(|v| v.join(",")),
             valid_from: Some(now),
             valid_to: None,
             deleted_at: None,
@@ -376,6 +424,13 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             .and_then(|c| c.content)
             .unwrap_or_default();
         }
+        // 出处未显式给出时继承旧节点，保持替代链上的资源归属不变
+        if node.server_ids.is_none() {
+            node.server_ids = Some(parse_id_list(old.server_ids.as_deref())).filter(|v| !v.is_empty());
+        }
+        if node.quest_ids.is_none() {
+            node.quest_ids = Some(parse_id_list(old.quest_ids.as_deref())).filter(|v| !v.is_empty());
+        }
         let (new_po, content_po) = self.build_new_node_po(&node);
         let new_id = new_po.id.clone();
         let now = Utc::now().to_rfc3339();
@@ -496,6 +551,8 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
             }),
             r#type: entity.r#type.unwrap_or_default(),
             source_ref: entity.source_ref,
+            server_ids: parse_id_list(entity.server_ids.as_deref()),
+            quest_ids: parse_id_list(entity.quest_ids.as_deref()),
             valid_from: entity.valid_from,
             valid_to: entity.valid_to,
         })
@@ -563,6 +620,8 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
                         vector_distance: None,
                         timestamp: parse_timestamp_millis(e.create_time.as_deref()),
                         strength: e.strength,
+                        server_ids: parse_id_list(e.server_ids.as_deref()),
+                        quest_ids: parse_id_list(e.quest_ids.as_deref()),
                     },
                 );
             }
@@ -603,12 +662,25 @@ impl MemoryGraphHandler for TauriMemoryGraphHandler {
                             vector_distance: Some(r.distance),
                             timestamp: parse_timestamp_millis(e.create_time.as_deref()),
                             strength: e.strength,
+                            server_ids: parse_id_list(e.server_ids.as_deref()),
+                            quest_ids: parse_id_list(e.quest_ids.as_deref()),
                         },
                     );
                 }
             }
 
-            let mut ranked_ids = hybrid_rank(q, candidates.into_values().collect(), limit as usize);
+            // 按当前会话绑定的资源加权：同资源优先、跨资源降权不丢弃
+            let scope_server_ids = query.server_ids.clone().unwrap_or_default();
+            let scope = ScopeBoost {
+                server_ids: &scope_server_ids,
+                quest_id: "",
+            };
+            let mut ranked_ids = hybrid_rank_scoped(
+                q,
+                candidates.into_values().collect(),
+                limit as usize,
+                Some(&scope),
+            );
             if ranked_ids.is_empty() {
                 if let Some(parent_id) = &query.parent_id {
                     return self.list_child_nodes(parent_id, query.limit.unwrap_or(20));
@@ -1010,6 +1082,8 @@ mod tests {
             parent_id: None,
             r#type: "FactMemory".to_string(),
             source_ref: None,
+            server_ids: None,
+            quest_ids: None,
         }
     }
 
@@ -1069,6 +1143,7 @@ mod tests {
             expand_neighbors: None,
             include_expired: None,
             as_of: None,
+            server_ids: None,
         };
         let results = h.query_nodes(&dto);
         let ids: Vec<&str> = results.iter().map(|n| n.id.as_str()).collect();
@@ -1101,6 +1176,68 @@ mod tests {
         assert!(h.logic_delete_node(&new_id), "新节点应可删除");
         let old_node = h.get_node_by_id(&old_id).expect("旧节点应保留");
         assert!(old_node.valid_to.is_none(), "替代者被删后旧节点应恢复有效期");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scoped_query_ranks_same_server_first() {
+        let h = test_handler().await;
+        // 两个节点文本同质（都含"内存告警"），分别属于本机与其它主机；
+        // 修复前：纯相关性排序，跨机摘要可能排在本机之前（跨机串台）
+        let mut same_dto = save_dto("本机内存告警", "内存告警排查结论 86%");
+        same_dto.server_ids = Some(vec!["srv-a".to_string()]);
+        let mut other_dto = save_dto("别机内存告警", "内存告警排查结论 95%");
+        other_dto.server_ids = Some(vec!["srv-b".to_string()]);
+        h.add_node(same_dto);
+        h.add_node(other_dto);
+
+        let dto = GraphQueryDto {
+            parent_id: None,
+            query: Some("内存告警".to_string()),
+            query_embedding: None,
+            limit: None,
+            expand_neighbors: None,
+            include_expired: None,
+            as_of: None,
+            server_ids: Some(vec!["srv-a".to_string()]),
+        };
+        let results = h.query_nodes(&dto);
+        let ids: Vec<&str> = results.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "两个节点都应命中: {:?}", ids);
+
+        // 出处应透出到 VO
+        let same = results.iter().find(|n| n.server_ids.contains(&"srv-a".to_string())).unwrap();
+        let other = results.iter().find(|n| n.server_ids.contains(&"srv-b".to_string())).unwrap();
+        assert!(same.quest_ids.is_empty());
+
+        // 同资源命中应排在跨资源之前（降权不丢弃）
+        let same_idx = ids.iter().position(|i| *i == same.id).unwrap();
+        let other_idx = ids.iter().position(|i| *i == other.id).unwrap();
+        assert!(same_idx < other_idx, "同资源节点应排在跨资源节点之前: {:?}", ids);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn add_node_persists_scope_and_roundtrips() {
+        let h = test_handler().await;
+        let mut dto = save_dto("主机相关记忆", "journal 日志超 1GB");
+        dto.server_ids = Some(vec!["srv-a".to_string(), "srv-b".to_string()]);
+        dto.quest_ids = Some(vec!["q-1".to_string()]);
+        let id = h.add_node(dto);
+        assert!(!id.is_empty());
+
+        let node = h.get_node_by_id(&id).unwrap();
+        assert_eq!(node.server_ids, vec!["srv-a".to_string(), "srv-b".to_string()]);
+        assert_eq!(node.quest_ids, vec!["q-1".to_string()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn add_node_parses_scope_from_attributes_json() {
+        let h = test_handler().await;
+        // graphWrite 等 ReAct 路径未显式给出出处字段时，从 attributes JSON 兜底解析
+        let mut dto = save_dto("主机相关经验", "排障经验");
+        dto.attributes = Some(r#"{"serverIds":["srv-x"],"note":"备注"}"#.to_string());
+        let id = h.add_node(dto);
+        let node = h.get_node_by_id(&id).unwrap();
+        assert_eq!(node.server_ids, vec!["srv-x".to_string()]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

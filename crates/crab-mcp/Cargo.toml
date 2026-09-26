@@ -38,3 +38,5 @@ rmcp = { version = "2", default-features = false, features = [
     "transport-streamable-http-client-reqwest",
     "transport-async-rw",
 ] }
+# 测试单独构建 reqwest Client 时需要默认 crypto provider（与工作区统一 ring 的约定一致）
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }

@@ -73,6 +73,7 @@ struct MapperRefs {
     secret_key_mapper: Arc<dyn SecretKeyMapper>,
     script_exec_record_mapper: Arc<dyn ScriptExecRecordMapper>,
     system_config_mapper: Arc<dyn SystemConfigMapper>,
+    ops_chat_session_mapper: Arc<dyn OpsChatSessionMapper>,
     shell_session_pool: Arc<ShellSessionPool>,
     channel_runtime: Arc<crab_channels::ChannelRuntime>,
 }
@@ -252,6 +253,7 @@ impl TauriHandlerContextBuilder {
         secret_key_mapper: Arc<dyn SecretKeyMapper>,
         script_exec_record_mapper: Arc<dyn ScriptExecRecordMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
+        ops_chat_session_mapper: Arc<dyn OpsChatSessionMapper>,
         shell_session_pool: Arc<ShellSessionPool>,
         channel_runtime: Arc<crab_channels::ChannelRuntime>,
     ) -> Self {
@@ -269,6 +271,7 @@ impl TauriHandlerContextBuilder {
             secret_key_mapper,
             script_exec_record_mapper,
             system_config_mapper,
+            ops_chat_session_mapper,
             shell_session_pool,
             channel_runtime,
         });
@@ -357,6 +360,7 @@ impl TauriHandlerContextBuilder {
             confirm_levels: self.confirm_levels,
             memory_org: Arc::new(NoOpMemoryOrganization),
             shared_seq: AtomicI64::new(0),
+            ops_chat_session: m.ops_chat_session_mapper,
         })
     }
 }

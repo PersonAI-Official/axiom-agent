@@ -188,27 +188,32 @@ pub(super) fn search_code_recursive(dir: &std::path::Path, query: &str, results:
                 }
                 search_code_recursive(&path, query, results);
             } else if path.is_file() {
-                if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                    if !["rs", "java", "py", "js", "ts", "go", "c", "cpp", "h", "vue", "jsx", "tsx"].contains(&ext) {
-                        continue;
-                    }
-                    if let Ok(content) = std::fs::read_to_string(&path) {
-                        let lines: Vec<&str> = content.lines().collect();
-                        for (i, line) in lines.iter().enumerate() {
-                            if line.to_lowercase().contains(&query.to_lowercase()) {
-                                let start = i.saturating_sub(2);
-                                let end = (i + 3).min(lines.len());
-                                results.push(CodeSearchResult {
-                                    file_path: path.to_string_lossy().to_string(),
-                                    line_start: start + 1,
-                                    line_end: end,
-                                    score: 1.0,
-                                    snippet: lines[start..end].join("\n"),
-                                });
-                                break;
-                            }
-                        }
-                    }
+                search_code_in_file(&path, query, results);
+            }
+        }
+    }
+}
+
+/// 在单个代码文件中按大小写不敏感子串匹配，返回首条命中及其上下文片段；非代码扩展名跳过
+pub(super) fn search_code_in_file(path: &std::path::Path, query: &str, results: &mut Vec<CodeSearchResult>) {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if !["rs", "java", "py", "js", "ts", "go", "c", "cpp", "h", "vue", "jsx", "tsx"].contains(&ext) {
+            return;
+        }
+        if let Ok(content) = std::fs::read_to_string(path) {
+            let lines: Vec<&str> = content.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                if line.to_lowercase().contains(&query.to_lowercase()) {
+                    let start = i.saturating_sub(2);
+                    let end = (i + 3).min(lines.len());
+                    results.push(CodeSearchResult {
+                        file_path: path.to_string_lossy().to_string(),
+                        line_start: start + 1,
+                        line_end: end,
+                        score: 1.0,
+                        snippet: lines[start..end].join("\n"),
+                    });
+                    break;
                 }
             }
         }

@@ -114,6 +114,8 @@ mod tests {
             parent_id: None,
             r#type: "t".to_string(),
             source_ref: None,
+            server_ids: Vec::new(),
+            quest_ids: Vec::new(),
             valid_from: None,
             valid_to: None,
         }

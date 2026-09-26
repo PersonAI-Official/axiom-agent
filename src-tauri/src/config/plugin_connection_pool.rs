@@ -29,6 +29,7 @@ use tonic::{Code, Request, Status};
 use tokio::sync::Mutex;
 
 use crate::config::credential_crypto;
+use crate::config::os_probe::{parse_windows_os_info, PROBE_HOSTNAME, PROBE_LINUX, PROBE_WINDOWS};
 use crate::config::ssh_connection_pool::{parse_os_info, SshExecResult, TestConnectionResult};
 use crate::plugin_proto::auth_service_client::AuthServiceClient;
 use crate::plugin_proto::cmd_exec_service_client::CmdExecServiceClient;
@@ -385,21 +386,40 @@ impl PluginConnectionPool {
         Ok(())
     }
 
-    /// 连接测试：ExchangeToken 换取 Token 后执行一次简单探测命令
+    /// 连接测试：ExchangeToken 换取 Token 后执行探测命令识别系统信息
+    ///
+    /// 探测按「Linux 优先、Windows 回退」两段式进行（见 `os_probe`）：
+    /// 目标 OS 事先未知，先发 Linux 探测命令，命令非零退出（典型为 Windows 目标，
+    /// 插件端以 `cmd.exe /C` 执行命令）时回退 Windows 探测；exec 往返本身失败
+    /// （连接/鉴权问题）不回退。
     ///
     /// 与 SSH 池约定一致：连接/执行失败不返回 Err，而是 `ok=false` + `error`，
     /// 便于调用方统一回写状态。
     pub async fn test_connection(&self, server_id: &str) -> Result<TestConnectionResult, String> {
         let started = Instant::now();
-        match self
-            .exec(server_id, "uname -sm; cat /etc/os-release 2>/dev/null", None, None)
-            .await
-        {
+        let probe = match self.exec(server_id, PROBE_LINUX, None, None).await {
             Ok(result) if result.exit_code == 0 => {
                 let distro = parse_os_info(&result.stdout);
+                Ok((result, distro))
+            }
+            Ok(_) => match self.exec(server_id, PROBE_WINDOWS, None, None).await {
+                Ok(result) if result.exit_code == 0 => {
+                    let distro = parse_windows_os_info(&result.stdout);
+                    Ok((result, distro))
+                }
+                Ok(result) => Err(format!(
+                    "探测命令执行失败 (exit={}): {}",
+                    result.exit_code, result.stderr
+                )),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        match probe {
+            Ok((_, distro)) => {
                 // 主机名探测（失败不影响整体测试结果）
                 let hostname = self
-                    .exec(server_id, "hostname 2>/dev/null", None, None)
+                    .exec(server_id, PROBE_HOSTNAME, None, None)
                     .await
                     .map(|r| {
                         if r.exit_code == 0 {
@@ -417,16 +437,6 @@ impl PluginConnectionPool {
                     error: None,
                 })
             }
-            Ok(result) => Ok(TestConnectionResult {
-                ok: false,
-                latency_ms: started.elapsed().as_millis() as u64,
-                distro: String::new(),
-                hostname: String::new(),
-                error: Some(format!(
-                    "探测命令执行失败 (exit={}): {}",
-                    result.exit_code, result.stderr
-                )),
-            }),
             Err(e) => Ok(TestConnectionResult {
                 ok: false,
                 latency_ms: started.elapsed().as_millis() as u64,

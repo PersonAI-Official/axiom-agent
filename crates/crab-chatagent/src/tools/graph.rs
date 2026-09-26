@@ -10,10 +10,10 @@ use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
 use serde_json::Value;
 
 use crate::handler::memory::{
-    GraphEdgeSaveDto, GraphNodeSaveDto, GraphNodeUpdateDto, GraphQueryDto,
+    GraphEdgeSaveDto, GraphNodeSaveDto, GraphNodeUpdateDto, GraphQueryDto, GraphNodeVo,
 };
 use crate::handler::{EmbeddingProvider, MemoryGraphHandler, MemoryOriHandler};
-use crate::tools::ToolBuildContext;
+use crate::tools::{SessionMemoryScope, ToolBuildContext};
 use crate::util::memory_text;
 
 const READ_EXECUTOR_ID: &str = "graphRead";
@@ -46,6 +46,8 @@ fn require_str(args: &Value, key: &str, executor_id: &str) -> Result<String, Fun
 pub struct GraphQueryTool {
     handler: Arc<dyn MemoryGraphHandler>,
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    /// 会话记忆范围（可选）：命中节点按当前会话资源做出处标注
+    session_scope: Option<Arc<SessionMemoryScope>>,
 }
 
 #[async_trait::async_trait]
@@ -113,6 +115,7 @@ impl FunctionTool for GraphQueryTool {
             expand_neighbors: Some(expand_neighbors),
             include_expired: None,
             as_of: get_str(&arguments, "asOf"),
+            server_ids: self.session_scope.as_ref().map(|s| s.server_ids.clone()),
         };
         let results = self.handler.query_nodes(&dto);
 
@@ -132,12 +135,46 @@ impl FunctionTool for GraphQueryTool {
                 node.r#type,
                 node.content
             ));
+            output.push_str(&scope_annotation(node, self.session_scope.as_deref()));
             if node.valid_to.is_some() {
                 output.push_str("  status: 已失效（已被替代，内容仅供历史参考）\n");
             }
         }
         FunctionToolResult::success(output, READ_EXECUTOR_ID)
     }
+}
+
+/// 按当前会话资源为命中节点生成出处标注行
+///
+/// - 本机记忆：节点出处与当前会话资源相交；
+/// - 通用记忆：节点未绑定资源（含全局经验/画像）；
+/// - 跨机记忆：节点出处属于其它主机，仅可作环境参考。
+fn scope_annotation(node: &GraphNodeVo, scope: Option<&SessionMemoryScope>) -> String {
+    let Some(scope) = scope else {
+        return String::new();
+    };
+    let mut lines = String::new();
+    if !node.server_ids.is_empty() {
+        let source = format!("  source: serverIds=[{}]", node.server_ids.join(","));
+        let source = if node.quest_ids.is_empty() {
+            source
+        } else {
+            format!("{source}, questIds=[{}]", node.quest_ids.join(","))
+        };
+        lines.push_str(&source);
+        lines.push('\n');
+    }
+    if !scope.server_ids.is_empty() {
+        let tag = if node.server_ids.is_empty() {
+            "通用记忆（未绑定主机，可作背景参考）"
+        } else if node.server_ids.iter().any(|s| scope.server_ids.contains(s)) {
+            "本机记忆"
+        } else {
+            "跨机记忆（仅可作环境参考，不得作为本机证据）"
+        };
+        lines.push_str(&format!("  scope: {tag}\n"));
+    }
+    lines
 }
 
 /// 根据 ID 获取图谱节点详情
@@ -273,6 +310,7 @@ impl FunctionTool for GraphGetChildNodeListTool {
             expand_neighbors: None,
             include_expired: None,
             as_of: None,
+            server_ids: None,
         };
         let results = self.handler.query_nodes(&dto);
         if results.is_empty() {
@@ -596,10 +634,14 @@ impl FunctionTool for GraphAddNodeTool {
             name,
             content,
             description: None,
-            attributes: None,
+            // 结构化属性持久化到实体 attributes 列（content 仍合并展示），
+            // 写入层可从中解析 serverIds/questIds 出处
+            attributes: Some(attributes.to_string()),
             parent_id,
             r#type,
             source_ref: None,
+            server_ids: None,
+            quest_ids: None,
         };
         let id = self.handler.add_node(dto);
         if id.is_empty() {
@@ -775,6 +817,8 @@ impl FunctionTool for GraphSupersedeNodeTool {
             parent_id: None,
             r#type: get_str(&arguments, "type").unwrap_or_default(),
             source_ref: None,
+            server_ids: None,
+            quest_ids: None,
         };
         match self.handler.supersede_node(&old_node_id, dto) {
             Ok(new_id) => FunctionToolResult::success(
@@ -953,6 +997,7 @@ pub fn build_read_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
         Arc::new(GraphQueryTool {
             handler: h.clone(),
             embedding_provider: emb,
+            session_scope: ctx.session_scope.clone(),
         }),
         Arc::new(GraphGetNodeByIdTool { handler: h.clone() }),
         Arc::new(GraphGetNodeContentByIdTool { handler: h.clone() }),

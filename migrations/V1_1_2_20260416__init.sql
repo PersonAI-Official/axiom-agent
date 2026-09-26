@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS `kg_entities` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `source_ref` TEXT, -- 摘要节点原文回溯指针（raw_memory id 列表，格式: raw:id1,id2,...）
+    `server_ids` TEXT, -- 来源主机资源 ID 列表（逗号分隔；空 = 通用记忆）
+    `quest_ids` TEXT, -- 来源会话（quest）ID 列表（逗号分隔；溯源与同会话加权）
     `valid_from` TEXT, -- 事实生效时间
     `valid_to` TEXT, -- 事实失效时间
     `deleted_at` TEXT, -- 逻辑删除标记

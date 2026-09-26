@@ -176,6 +176,13 @@ pub struct GraphNodeSaveDto {
     pub r#type: String,
     /// 原文回溯指针（可选，如对话摘要节点记录 raw_memory id 列表）
     pub source_ref: Option<String>,
+    /// 来源主机资源 ID 列表（可选；空/None = 通用记忆。
+    /// 未显式给出时写入层会尝试从 attributes JSON 的 serverIds 键解析）
+    #[serde(default)]
+    pub server_ids: Option<Vec<String>>,
+    /// 来源会话（quest）ID 列表（可选，用于溯源与同会话加权）
+    #[serde(default)]
+    pub quest_ids: Option<Vec<String>>,
 }
 
 /// 图谱节点更新 DTO
@@ -210,6 +217,12 @@ pub struct GraphNodeVo {
     pub r#type: String,
     /// 原文回溯指针（可选）
     pub source_ref: Option<String>,
+    /// 来源主机资源 ID 列表（空 = 通用记忆）
+    #[serde(default)]
+    pub server_ids: Vec<String>,
+    /// 来源会话（quest）ID 列表
+    #[serde(default)]
+    pub quest_ids: Vec<String>,
     /// 事实生效时间（RFC3339，可选）
     pub valid_from: Option<String>,
     /// 事实失效时间（RFC3339，可选；非空表示已被替代/已失效）
@@ -272,6 +285,10 @@ pub struct GraphQueryDto {
     pub include_expired: Option<bool>,
     /// 时间点查询（RFC3339），传入则返回该时间点有效的节点
     pub as_of: Option<String>,
+    /// 当前会话绑定的主机资源 ID 列表（可选）。
+    /// 传入后命中节点按「同资源优先、通用居中、跨资源降权」加权排序，
+    /// 且检索结果可据此标注出处（本机记忆/通用记忆/跨机记忆）
+    pub server_ids: Option<Vec<String>>,
 }
 
 // ─── 原始记忆处理器 ──────────────────────────────────────────

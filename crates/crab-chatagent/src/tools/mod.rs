@@ -464,6 +464,18 @@ pub struct ToolBuildContext {
     /// 定时任务、技能与 MCP 分类（advanced=全量，缺省回退）。服务器/数据库指标采集
     /// 全等级运行，queryDatasourceMetrics 亦全等级注册
     pub usage_level: UsageLevel,
+    /// 会话记忆范围（可选）：当前会话 ID 与绑定的主机资源。
+    /// 供长期记忆检索做「本机优先/跨机降权」与出处标注，修复跨机记忆串台
+    pub session_scope: Option<Arc<SessionMemoryScope>>,
+}
+
+/// 会话记忆范围：记忆检索/写入时用于判定记忆归属的当前会话基准
+#[derive(Debug, Clone, Default)]
+pub struct SessionMemoryScope {
+    /// 当前会话（quest）ID
+    pub quest_id: String,
+    /// 当前会话绑定的主机资源 ID 列表（ops_chat_session.server_ids）
+    pub server_ids: Vec<String>,
 }
 
 // ─── 工具分类构建 ────────────────────────────────────────────

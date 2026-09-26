@@ -32,7 +32,7 @@ use crate::handler::{
 use crate::AguiEventHandler;
 
 /// 子智能体单次执行的整体超时时间
-pub(super) const SUB_AGENT_TIMEOUT: Duration = Duration::from_secs(300);
+pub(super) const SUB_AGENT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// 最大委派深度（子智能体级数，主智能体不计入）
 pub const MAX_DELEGATION_DEPTH: u32 = 3;

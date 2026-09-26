@@ -377,6 +377,8 @@ impl SkillHandler for TauriSkillHandler {
                 timestamp: parse_timestamp_millis(po.create_time.as_deref()),
                 strength: None,
                 id: po.id.clone(),
+                server_ids: Vec::new(),
+                quest_ids: Vec::new(),
             })
             .collect();
         hybrid_rank_scored(query, candidates, LIMIT as usize)

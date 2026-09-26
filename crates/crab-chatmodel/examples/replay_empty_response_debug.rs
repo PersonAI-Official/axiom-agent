@@ -20,6 +20,7 @@ async fn login(server_url: &str) -> Result<AuthorizedClientContext, Box<dyn std:
         client_name: "replay-empty-response-debug".to_string(),
         os_type: Some(LoginClient::detect_os_type().to_string()),
         computer_name: Some(LoginClient::detect_computer_name()),
+        device_id: Some(crab_serverapi::device::detect_device_id()),
     };
     let result = login_client.password_login(&req).await?;
     println!("登录成功: client_id={}", result.client_id);

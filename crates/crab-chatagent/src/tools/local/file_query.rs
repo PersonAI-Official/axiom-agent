@@ -615,7 +615,7 @@ impl FunctionTool for SearchCodeTool {
                 "path",
                 "string",
                 Some(false),
-                "搜索路径（默认为工作空间）",
+                "搜索路径，可以是目录或单个代码文件（默认为工作空间）",
             ),
         ]
     }
@@ -636,16 +636,20 @@ impl FunctionTool for SearchCodeTool {
             .unwrap_or(self.workspace.as_str());
 
         let results = self.handler.search_code(query, path);
-        let output = results
-            .iter()
-            .map(|r| {
-                format!(
-                    "{}:{}-{} ({})\n{}",
-                    r.file_path, r.line_start, r.line_end, r.score, r.snippet
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let output = if results.is_empty() {
+            format!("未找到包含 \"{query}\" 的代码（仅搜索代码文件类型，每文件返回首条命中）")
+        } else {
+            results
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{}:{}-{} ({})\n{}",
+                        r.file_path, r.line_start, r.line_end, r.score, r.snippet
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
 
         FunctionToolResult::success(output, EXECUTOR_ID)
     }

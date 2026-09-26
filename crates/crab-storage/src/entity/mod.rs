@@ -62,6 +62,10 @@ pub struct KgEntityPo {
     pub fts_content: Option<String>,
     pub embedding: Option<String>,
     pub source_ref: Option<String>,
+    /// 来源主机资源 ID 列表（逗号分隔；空 = 通用记忆，不绑定具体资源）
+    pub server_ids: Option<String>,
+    /// 来源会话（quest）ID 列表（逗号分隔；用于溯源与同会话加权）
+    pub quest_ids: Option<String>,
     pub valid_from: Option<String>,
     pub valid_to: Option<String>,
     pub deleted_at: Option<String>,

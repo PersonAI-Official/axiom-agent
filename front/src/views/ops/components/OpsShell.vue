@@ -18,6 +18,7 @@ import {
     Plus,
     MessageSquare,
     Search,
+    BellOff,
     Sparkles,
     Settings,
     Terminal,
@@ -422,6 +423,14 @@ onUnmounted(() => {
         <div class="quest-head">
           <span class="ops-mono-tag nav-label">Quest 列表</span>
           <div class="quest-head-actions">
+            <button
+              class="head-icon-btn"
+              :class="{ 'head-icon-btn--active': !chat.showAutoQuest }"
+              :title="chat.showAutoQuest ? '隐藏自动排查会话' : '显示自动排查会话'"
+              @click="chat.showAutoQuest = !chat.showAutoQuest"
+            >
+              <BellOff :size="13" />
+            </button>
             <button
               class="head-icon-btn"
               :class="{ 'head-icon-btn--active': chat.showArchived }"

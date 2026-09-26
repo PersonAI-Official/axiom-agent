@@ -5,7 +5,8 @@ use crate::commands::chat::stream_chat;
 use crate::config::ssh_connection_pool::TestConnectionResult;
 use crate::config::AppState;
 use crate::error::AppError;
-use crab_chatmodel::{ChatAiModelBuilder, ChatContextManager};
+use crab_chatmodel::builder::ChatModelInstance;
+use crab_chatmodel::{ChatAiModel, ChatAiModelBuilder, ChatContextManager};
 
 /// 前端 authType 归一化：privateKey → private_key；其余（含 plugin）原样通过
 pub fn normalize_auth_type(auth_type: &str) -> String {
@@ -159,8 +160,33 @@ pub async fn generate_quest_title(
         builder = builder.public_key(v.clone());
     }
 
-    let instance = builder.build().ok()?;
-    let answer = instance.send_to_ai("quest-title-gen").await.ok()?;
+    let instance = match builder.build() {
+        Ok(i) => i,
+        Err(e) => {
+            tracing::warn!(error = %e, "[ops] 标题模型构建失败，会话标题生成跳过");
+            return None;
+        }
+    };
+    // 流式请求：SERVER_REMOTE 对话网关仅支持流式接口（与 workspace::generate_quest_title 一致）
+    let conversation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
+    let answer = match instance {
+        ChatModelInstance::OpenAi(m) => m.send_to_ai_stream(&conversation_id).await,
+        ChatModelInstance::DeepSeek(m) => m.send_to_ai_stream(&conversation_id).await,
+        ChatModelInstance::Doubao(m) => m.send_to_ai_stream(&conversation_id).await,
+        ChatModelInstance::GLM(m) => m.send_to_ai_stream(&conversation_id).await,
+        ChatModelInstance::Kimi(m) => m.send_to_ai_stream(&conversation_id).await,
+        ChatModelInstance::MiniMax(m) => m.send_to_ai_stream(&conversation_id).await,
+        ChatModelInstance::Qwen(m) => m.send_to_ai_stream(&conversation_id).await,
+        ChatModelInstance::OpenRouter(m) => m.send_to_ai_stream(&conversation_id).await,
+        ChatModelInstance::ServerRemote(m) => m.send_to_ai_stream(&conversation_id).await,
+    };
+    let answer = match answer {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::warn!(error = %e, "[ops] 标题模型调用失败，会话标题生成跳过");
+            return None;
+        }
+    };
     let title = answer.text_content().trim().to_string();
 
     if title.is_empty() { None } else { Some(title) }

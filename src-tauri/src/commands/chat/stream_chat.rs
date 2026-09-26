@@ -19,7 +19,7 @@ use crate::config::ops_alert_report::QUEST_TYPE_ALERT_ANALYSIS;
 use crate::config::{AgentRunData, AppState, DEFAULT_AGENT_ID, DEFAULT_WORKSPACE_ID};
 
 use crab_chatagent::handler::EmbeddingProvider;
-use crab_chatagent::tools::{build_tool_categories, ToolBuildContext};
+use crab_chatagent::tools::{SessionMemoryScope, build_tool_categories, ToolBuildContext};
 use crab_chatagent::{
     AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOptionBuilder, ChatAgentRuntime,
     HandlerContext, PersonAgentEngineBuilder, MAIN_AGENT_DEFAULT_VISIBLE_TOOLS,
@@ -743,6 +743,7 @@ pub async fn build_chat_agent_only(
         data.secret_key_mapper.clone(),
         data.script_exec_record_mapper.clone(),
         data.system_config_mapper.clone(),
+        data.ops_chat_session_mapper.clone(),
         data.shell_session_pool.clone(),
         data.channel_runtime.clone(),
     )
@@ -852,6 +853,17 @@ pub async fn build_chat_agent_only(
     let ask_user_disabled = operator == "agent-auto" || operator == "agent-report";
     // 使用等级（system_config 的 usageLevel）：裁剪监控告警/定时任务/技能与 MCP 等工具分类
     let usage_level = crate::config::usage_level::read_usage_level(&data.system_config_mapper).await;
+    // 会话记忆范围：当前会话绑定的主机资源（ops_chat_session.server_ids）。
+    // 供长期记忆检索做「本机优先/跨机降权」与出处标注，修复跨机记忆串台
+    let session_scope: Option<Arc<SessionMemoryScope>> = {
+        let server_ids = handler_context.get_session_server_ids(&quest_id);
+        (!server_ids.is_empty()).then(|| {
+            Arc::new(SessionMemoryScope {
+                quest_id: quest_id.clone(),
+                server_ids,
+            })
+        })
+    };
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
         workspace_id: workspace_id.to_string(),
@@ -896,6 +908,7 @@ pub async fn build_chat_agent_only(
         cron_inspection,
         ask_user_disabled,
         usage_level,
+        session_scope,
     };
     let tool_categories = build_tool_categories(&tool_build_ctx);
 

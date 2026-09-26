@@ -355,6 +355,27 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 指标采样表补齐磁盘总量列（资源水位展示用；新库 init.sql 已含该列，存量库幂等加列）
     migrate_server_metric_disk_total(conn)?;
 
+    // 长期记忆节点补齐来源出处列（资源/会话隔离，修复跨机记忆串台；
+    // 新库 init.sql 已含该列，存量库幂等加列）
+    migrate_kg_scope_columns(conn)?;
+
+    Ok(())
+}
+
+/// 老库迁移：kg_entities 增加来源出处列 server_ids / quest_ids（幂等）
+fn migrate_kg_scope_columns(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    for column in ["server_ids", "quest_ids"] {
+        let has_column: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('kg_entities') WHERE name = ?",
+            [column],
+            |row| row.get(0),
+        )?;
+        if has_column == 0 {
+            conn.execute_batch(&format!(
+                "ALTER TABLE kg_entities ADD COLUMN {column} TEXT"
+            ))?;
+        }
+    }
     Ok(())
 }
 

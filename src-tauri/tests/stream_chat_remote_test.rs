@@ -96,6 +96,7 @@ async fn login() -> AuthorizedClientContext {
         client_name: "stream-chat-remote-test".to_string(),
         os_type: Some(LoginClient::detect_os_type().to_string()),
         computer_name: Some(LoginClient::detect_computer_name()),
+        device_id: Some(crab_serverapi::device::detect_device_id()),
     };
 
     let result = login_client.password_login(&req).await.expect("登录失败");

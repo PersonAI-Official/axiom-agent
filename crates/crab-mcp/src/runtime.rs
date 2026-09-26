@@ -1182,6 +1182,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_oauth_without_credentials_returns_authorization_required() {
+        // rustls-no-provider 变体要求进程内先装默认 crypto provider（应用由
+        // src-tauri 安装，单测在此补装，否则构建 reqwest Client 会 panic）
+        static CRYPTO_PROVIDER: std::sync::Once = std::sync::Once::new();
+        CRYPTO_PROVIDER.call_once(|| {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        });
         let credential_dir =
             std::env::temp_dir().join(format!("crab-mcp-oauth-{}", uuid::Uuid::new_v4()));
         let runtime = McpRuntime::with_config(McpRuntimeConfig {

@@ -18,6 +18,25 @@ use crate::sub_agent_manager::{
 use crate::sub_agent_manager::maintenance::build_near_duplicate_hint;
 use crate::AguiEventHandler;
 
+/// 拼接当前会话基准头（长期记忆维护输入用）
+///
+/// 告知维护智能体当前会话 ID 与绑定的主机资源，使其在沉淀经验/事实节点时
+/// 能在 attributes 中标注 serverIds 出处，支撑检索侧的资源隔离
+fn session_scope_header(handler_context: &dyn HandlerContext) -> String {
+    let quest_id = handler_context.quest_id();
+    let server_ids = handler_context.get_session_server_ids(quest_id);
+    if server_ids.is_empty() {
+        return String::new();
+    }
+    format!(
+        "【当前会话基准】会话ID: {}；绑定主机资源 serverIds: [{}]。\n\
+         沉淀经验/事实节点时，请在 attributes 的 serverIds 字段中带上适用主机的资源 ID；\
+         确属跨主机通用的经验可不带。\n\n",
+        quest_id,
+        server_ids.join(",")
+    )
+}
+
 // ─── 子智能体委派路由器 ──────────────────────────────────────
 
 /// 子智能体委派路由器
@@ -535,10 +554,15 @@ impl SubAgentChatHandlerImpl {
             .collect::<Vec<_>>()
             .join("\n");
         let dedup_hint = build_near_duplicate_hint(&self.handler_context, &new_node_ids);
-        let input = if dedup_hint.is_empty() {
-            conversation_text
-        } else {
-            format!("{}\n\n{}", conversation_text, dedup_hint)
+        let session_header = session_scope_header(self.handler_context.as_ref());
+        let input = match (!session_header.is_empty(), dedup_hint.is_empty()) {
+            (false, true) => conversation_text,
+            (false, false) => format!("{}\n\n{}", conversation_text, dedup_hint),
+            (true, true) => format!("{}{}", session_header, conversation_text),
+            (true, false) => format!(
+                "{}{}\n\n{}",
+                session_header, conversation_text, dedup_hint
+            ),
         };
         let result = self.run_sub_agent_chat(&input).await;
 

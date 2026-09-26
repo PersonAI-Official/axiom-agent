@@ -46,7 +46,7 @@ impl FunctionTool for AskUserTool {
                 "options",
                 "string",
                 Some(false),
-                "可选答案列表，使用换行符分隔多个选项；只要答案可预判就必须提供，让用户直接选择而非手动输入",
+                "可选答案列表，用 JSON 数组字符串表示（如 [\"选项A\",\"选项B\"]），也可用多行文本（每行一个选项）；只要答案可预判就必须提供，让用户直接选择而非手动输入",
             ),
             FunctionToolParam::new(
                 "selectMode",
@@ -73,11 +73,6 @@ impl FunctionTool for AskUserTool {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let options_str = arguments
-            .get("options")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
         // 归一化选择模式：multi / multiple / multiselect（忽略大小写与 -_ 分隔）视为多选，其余一律按单选处理
         let select_mode_normalized = arguments
             .get("selectMode")
@@ -94,15 +89,11 @@ impl FunctionTool for AskUserTool {
         }
         .to_string();
 
-        // 选项非空时按换行符分割为数组
-        let options: Vec<Value> = if let Some(ref opts) = options_str {
-            if opts.trim().is_empty() {
-                Vec::new()
-            } else {
-                opts.lines().map(|s| Value::String(s.to_string())).collect()
-            }
-        } else {
-            Vec::new()
+        // 选项容错归一化：模型可能传真 JSON 数组、数组形式的字符串或多行文本（每行一个）
+        let options: Vec<Value> = match arguments.get("options") {
+            Some(Value::Array(arr)) => arr.iter().filter_map(option_string_value).collect(),
+            Some(Value::String(s)) => parse_options_text(s),
+            _ => Vec::new(),
         };
 
         // 构建结果 JSON
@@ -121,6 +112,37 @@ impl FunctionTool for AskUserTool {
         let result_str = Value::Object(result).to_string();
         FunctionToolResult::success(result_str, EXECUTOR_ID)
     }
+}
+
+/// 从选项 JSON 值提取字符串：字符串直接采用，对象取 label 字段，其余忽略
+fn option_string_value(v: &Value) -> Option<Value> {
+    match v {
+        Value::String(s) => Some(Value::String(s.clone())),
+        Value::Object(o) => o
+            .get("label")
+            .and_then(|l| l.as_str())
+            .map(|s| Value::String(s.to_string())),
+        _ => None,
+    }
+}
+
+/// 文本形态的选项解析：整体为 JSON 数组字符串时按数组解析，否则按行切分
+fn parse_options_text(s: &str) -> Vec<Value> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        if let Ok(arr) = serde_json::from_str::<Vec<Value>>(trimmed) {
+            return arr.iter().filter_map(option_string_value).collect();
+        }
+    }
+    trimmed
+        .lines()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .map(|line| Value::String(line.to_string()))
+        .collect()
 }
 
 // ─── multiChannelChat 工具 ───────────────────────────────────

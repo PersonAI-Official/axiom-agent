@@ -30,8 +30,17 @@ const ABSTRACTION_MAX_LENGTH: usize = 200;
 const SUMMARY_MIN_LENGTH: usize = 500;
 const SUMMARY_PAD_TARGET_LENGTH: usize = 520;
 
+/// 单次维护链最多生成摘要的会话分组数
+///
+/// 摘要按会话（conversation）分批生成，避免跨会话记录揉进同一个摘要节点
+/// 造成不同主机的档案混写（跨机串台）；超出上限的分组保留未摘要状态，
+/// 由下一轮维护继续处理。
+const MAX_SUMMARY_GROUPS_PER_RUN: usize = 6;
+
 /// 基于一批对话记录生成抽象文本与详细摘要，并写入对话记录节点下的摘要图谱节点
 ///
+/// 记录先按会话分组（同会话才有资格揉进同一个摘要节点），每组独立生成
+/// 一个携带来源出处（quest_ids / server_ids）的摘要节点；
 /// 返回本次新增的摘要节点 ID（用于后续近重复检测），未写入时返回空
 pub async fn process_batch_summary(
     handler_context: &Arc<dyn HandlerContext>,
@@ -42,6 +51,52 @@ pub async fn process_batch_summary(
     if records.is_empty() {
         return Vec::new();
     }
+    let groups = group_records_by_conversation(records);
+    let mut new_node_ids = Vec::new();
+    for group in groups.into_iter().take(MAX_SUMMARY_GROUPS_PER_RUN) {
+        if let Some(node_id) =
+            process_single_conversation_group(handler_context, chat_ai_model_config, agent_name, &group).await
+        {
+            new_node_ids.push(node_id);
+        }
+    }
+    new_node_ids
+}
+
+/// 按会话对原始记录分组（保持插入顺序）
+///
+/// 分组键优先取 conversation_id，缺失时回退 quest_id；两者皆缺的旧记录
+/// 归入同一遗留组（不携带出处，检索时按通用记忆对待）。
+fn group_records_by_conversation(records: &[OriChatRecordVo]) -> Vec<Vec<OriChatRecordVo>> {
+    let mut ordered_keys: Vec<String> = Vec::new();
+    let mut groups: std::collections::HashMap<String, Vec<OriChatRecordVo>> =
+        std::collections::HashMap::new();
+    for record in records {
+        let key = if !record.conversation_id.is_empty() {
+            format!("conv:{}", record.conversation_id)
+        } else if let Some(quest_id) = record.quest_id.as_deref().filter(|q| !q.is_empty()) {
+            format!("quest:{quest_id}")
+        } else {
+            "legacy".to_string()
+        };
+        if !groups.contains_key(&key) {
+            ordered_keys.push(key.clone());
+        }
+        groups.entry(key).or_default().push(record.clone());
+    }
+    ordered_keys
+        .into_iter()
+        .map(|key| groups.remove(&key).unwrap_or_default())
+        .collect()
+}
+
+/// 为单个会话分组的记录生成摘要节点（生成失败时返回 None，保留未摘要状态）
+async fn process_single_conversation_group(
+    handler_context: &Arc<dyn HandlerContext>,
+    chat_ai_model_config: &ChatAiModelConfig,
+    agent_name: &str,
+    records: &[OriChatRecordVo],
+) -> Option<String> {
     let conversation_text = records
         .iter()
         .map(|r| r.content.as_str())
@@ -91,7 +146,7 @@ pub async fn process_batch_summary(
         Ok(text) => normalize_abstraction_content(&text),
         Err(e) => {
             error!("生成对话抽象文本失败: {}", e);
-            return Vec::new();
+            return None;
         }
     };
 
@@ -99,7 +154,7 @@ pub async fn process_batch_summary(
         Ok(text) => normalize_summary_content(&text, records),
         Err(e) => {
             error!("生成对话摘要失败: {}", e);
-            return Vec::new();
+            return None;
         }
     };
 
@@ -110,12 +165,19 @@ pub async fn process_batch_summary(
         .unwrap_or_else(|| handler_context.workspace_id().to_string());
     let workspace = resolve_workspace_info(handler_context, &workspace_id);
 
+    // 来源出处：会话（quest）列表 + 由会话绑定解析出的主机资源列表。
+    // 跨机串台治理的关键字段——检索侧据此做「本机优先/跨机降权」与出处标注
+    let quest_ids: Vec<String> = distinct_non_empty(records.iter().filter_map(|r| r.quest_id.clone()));
+    let server_ids = resolve_server_ids(handler_context, &quest_ids);
+
     let saved = save_summary_to_graph(
         handler_context.memory_graph_handler(),
         records,
         &summary,
         &abstraction,
         &workspace,
+        quest_ids,
+        server_ids,
     );
 
     match saved {
@@ -125,13 +187,43 @@ pub async fn process_batch_summary(
                 .memory_ori_handler()
                 .update_summary_status(&record_ids);
             info!("成功生成并保存对话摘要，关联记录数: {}", record_ids.len());
-            vec![node_id]
+            Some(node_id)
         }
         None => {
             error!("摘要写入图谱失败，保留记录为未摘要状态，等待下轮重试");
-            Vec::new()
+            None
         }
     }
+}
+
+/// 去重并剔除空串，保持首次出现顺序
+fn distinct_non_empty<I>(values: I) -> Vec<String>
+where
+    I: Iterator<Item = String>,
+{
+    let mut result: Vec<String> = Vec::new();
+    for value in values.filter(|v| !v.is_empty()) {
+        if !result.contains(&value) {
+            result.push(value);
+        }
+    }
+    result
+}
+
+/// 依次解析各会话绑定的主机资源 ID（去重）；会话未绑定资源时返回空
+fn resolve_server_ids(
+    handler_context: &Arc<dyn HandlerContext>,
+    quest_ids: &[String],
+) -> Vec<String> {
+    let mut server_ids: Vec<String> = Vec::new();
+    for quest_id in quest_ids {
+        for server_id in handler_context.get_session_server_ids(quest_id) {
+            if !server_id.is_empty() && !server_ids.contains(&server_id) {
+                server_ids.push(server_id);
+            }
+        }
+    }
+    server_ids
 }
 
 /// 使用 low 档模型生成文本（流式请求，SERVER_REMOTE 对话网关仅支持流式接口）
@@ -190,13 +282,17 @@ pub(crate) async fn send_middle_text(
 
 /// 将摘要内容写入图谱：挂载到 对话记录 -> 工作空间 -> 年 -> 月 -> 日 -> 摘要节点 之下
 ///
+/// 摘要节点携带来源出处（quest_ids / server_ids），供检索层做资源隔离与出处标注。
 /// 返回新增的摘要节点 ID；失败时返回 None，调用方不得将原始记录标记为已摘要
+#[allow(clippy::too_many_arguments)]
 fn save_summary_to_graph(
     graph: &dyn MemoryGraphHandler,
     records: &[OriChatRecordVo],
     summary: &str,
     abstraction: &str,
     workspace: &WorkspaceInfoVo,
+    quest_ids: Vec<String>,
+    server_ids: Vec<String>,
 ) -> Option<String> {
     if summary.trim().is_empty() {
         return None;
@@ -279,6 +375,8 @@ fn save_summary_to_graph(
         parent_id: None,
         r#type: DIALOGUE_SUMMARY_NODE_TYPE.to_string(),
         source_ref: Some(crate::util::memory_text::build_raw_source_ref(&record_ids)),
+        server_ids: Some(server_ids).filter(|v| !v.is_empty()),
+        quest_ids: Some(quest_ids).filter(|v| !v.is_empty()),
     });
     if node_id.is_empty() {
         error!("摘要节点写入图谱失败");
@@ -308,6 +406,8 @@ fn ensure_dialogue_record_root(graph: &dyn MemoryGraphHandler) -> Option<String>
             parent_id: None,
             r#type: LONG_TERM_MEMORY_NODE_TYPE.to_string(),
             source_ref: None,
+            server_ids: None,
+            quest_ids: None,
         }),
     };
     if long_term_memory_id.is_empty() {
@@ -321,6 +421,8 @@ fn ensure_dialogue_record_root(graph: &dyn MemoryGraphHandler) -> Option<String>
         parent_id: None,
         r#type: DIALOGUE_RECORD_NODE_TYPE.to_string(),
         source_ref: None,
+        server_ids: None,
+        quest_ids: None,
     });
     if dialogue_record_id.is_empty() {
         return None;
@@ -383,6 +485,7 @@ fn ensure_workspace_node(
         expand_neighbors: None,
         include_expired: None,
         as_of: None,
+        server_ids: None,
     });
     if let Some(node) = children.iter().find(|n| {
         n.r#type == DIALOGUE_WORKSPACE_NODE_TYPE && workspace_node_matches(n, workspace)
@@ -405,6 +508,8 @@ fn ensure_workspace_node(
         parent_id: None,
         r#type: DIALOGUE_WORKSPACE_NODE_TYPE.to_string(),
         source_ref: None,
+        server_ids: None,
+        quest_ids: None,
     });
     if node_id.is_empty() {
         return node_id;
@@ -442,6 +547,7 @@ fn ensure_child_node(
         expand_neighbors: None,
         include_expired: None,
         as_of: None,
+        server_ids: None,
     });
     if let Some(node) = children
         .iter()
@@ -457,6 +563,8 @@ fn ensure_child_node(
         parent_id: None,
         r#type: node_type.to_string(),
         source_ref: None,
+        server_ids: None,
+        quest_ids: None,
     });
     if node_id.is_empty() {
         return node_id;
@@ -543,6 +651,8 @@ mod tests {
                 parent_id: None,
                 r#type: node.r#type,
                 source_ref: node.source_ref,
+                server_ids: node.server_ids.unwrap_or_default(),
+                quest_ids: node.quest_ids.unwrap_or_default(),
                 valid_from: None,
                 valid_to: None,
             });
@@ -652,7 +762,7 @@ mod tests {
     fn summary_graph_contains_workspace_level() {
         let graph = MockGraphHandler::default();
         let records = vec![make_record("对话内容")];
-        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace());
+        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace(), Vec::new(), Vec::new());
 
         let record_root = graph.find_node(DIALOGUE_RECORD_NODE_TYPE, "对话记录").unwrap();
         let workspace_node = graph
@@ -692,9 +802,9 @@ mod tests {
     fn workspace_node_reused_on_repeat_save() {
         let graph = MockGraphHandler::default();
         let records = vec![make_record("对话内容")];
-        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace());
+        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace(), Vec::new(), Vec::new());
         let count_after_first = graph.node_count();
-        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace());
+        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace(), Vec::new(), Vec::new());
         assert_eq!(graph.node_count(), count_after_first + 1);
     }
 
@@ -702,14 +812,14 @@ mod tests {
     fn workspace_node_reused_after_workspace_rename() {
         let graph = MockGraphHandler::default();
         let records = vec![make_record("对话内容")];
-        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace());
+        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &make_workspace(), Vec::new(), Vec::new());
         let count_after_first = graph.node_count();
 
         let renamed = WorkspaceInfoVo {
             name: "工作空间A-新名称".to_string(),
             ..make_workspace()
         };
-        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &renamed);
+        save_summary_to_graph(&graph, &records, &"摘".repeat(600), "抽象文本", &renamed, Vec::new(), Vec::new());
 
         assert_eq!(graph.node_count(), count_after_first + 1);
         let workspace_nodes = graph
@@ -720,5 +830,80 @@ mod tests {
             .filter(|n| n.r#type == DIALOGUE_WORKSPACE_NODE_TYPE)
             .count();
         assert_eq!(workspace_nodes, 1);
+    }
+
+    #[test]
+    fn group_records_by_conversation_splits_by_conversation() {
+        let mut a = make_record("会话A");
+        a.conversation_id = "conv-a".to_string();
+        let mut b = make_record("会话B");
+        b.conversation_id = "conv-b".to_string();
+        let mut no_conv = make_record("无会话ID");
+        no_conv.conversation_id = String::new();
+        no_conv.quest_id = Some("q-9".to_string());
+        let legacy = {
+            let mut r = make_record("遗留记录");
+            r.conversation_id = String::new();
+            r.quest_id = None;
+            r
+        };
+        let groups = group_records_by_conversation(&[a.clone(), b, no_conv, a]);
+        assert_eq!(groups.len(), 3, "按会话分组且保持首现顺序");
+        assert_eq!(groups[0].len(), 2);
+        assert_eq!(groups[1][0].conversation_id, "conv-b");
+        assert_eq!(groups[2][0].quest_id.as_deref(), Some("q-9"));
+
+        let legacy_groups = group_records_by_conversation(&[legacy]);
+        assert_eq!(legacy_groups.len(), 1);
+    }
+
+    #[test]
+    fn summary_node_carries_quest_and_server_scope() {
+        let graph = MockGraphHandler::default();
+        let records = vec![make_record("对话内容")];
+        save_summary_to_graph(
+            &graph,
+            &records,
+            &"摘".repeat(600),
+            "抽象文本",
+            &make_workspace(),
+            vec!["q-1".to_string()],
+            vec!["srv-1".to_string(), "srv-2".to_string()],
+        );
+        let node = graph
+            .nodes
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|n| n.r#type == DIALOGUE_SUMMARY_NODE_TYPE)
+            .cloned()
+            .unwrap();
+        assert_eq!(node.quest_ids, vec!["q-1".to_string()]);
+        assert_eq!(node.server_ids, vec!["srv-1".to_string(), "srv-2".to_string()]);
+    }
+
+    #[test]
+    fn summary_node_without_scope_stays_none() {
+        let graph = MockGraphHandler::default();
+        let records = vec![make_record("对话内容")];
+        save_summary_to_graph(
+            &graph,
+            &records,
+            &"摘".repeat(600),
+            "抽象文本",
+            &make_workspace(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let node = graph
+            .nodes
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|n| n.r#type == DIALOGUE_SUMMARY_NODE_TYPE)
+            .cloned()
+            .unwrap();
+        assert!(node.quest_ids.is_empty());
+        assert!(node.server_ids.is_empty());
     }
 }

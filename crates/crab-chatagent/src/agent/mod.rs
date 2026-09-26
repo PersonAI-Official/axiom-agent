@@ -374,6 +374,7 @@ impl ChatAgent {
                         expand_neighbors: None,
                         include_expired: None,
                         as_of: None,
+                        server_ids: None,
                     },
                 )
             })

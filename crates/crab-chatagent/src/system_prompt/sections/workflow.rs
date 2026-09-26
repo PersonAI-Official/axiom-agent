@@ -75,7 +75,7 @@ impl SystemPromptHandler {
         };
         // searchContext 即『记忆检索子代理』(search_context)，仅在其真实注册可用时才注入引导，避免诱导幻觉调用未注册工具
         let memory_retrieval_clause = if self.search_context_available() {
-            "- 需要记忆/背景检索时，用 `searchContext` 调用『记忆检索子代理』(search_context) 检索长期记忆与定时任务，先检索再行动，不凭猜测动手。\n"
+            "- 需要记忆/背景检索时，用 `searchContext` 调用『记忆检索子代理』(search_context) 检索长期记忆与定时任务，先检索再行动，不凭猜测动手。\n- 记忆条目按出处使用：标注「本机记忆」的可作本机证据；「通用记忆」仅作背景；「跨机记忆」只可作同类环境参考且必须注明来自其他主机，严禁把其他主机的结论当成当前主机的现状。\n"
         } else {
             ""
         };

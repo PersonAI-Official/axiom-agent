@@ -392,6 +392,8 @@ impl MemoryGraphHandler for MockMemoryGraphHandler {
             parent_id: None,
             r#type: "concept".to_string(),
             source_ref,
+            server_ids: Vec::new(),
+            quest_ids: Vec::new(),
             valid_from: None,
             valid_to: None,
         })
@@ -404,6 +406,8 @@ impl MemoryGraphHandler for MockMemoryGraphHandler {
             parent_id: None,
             r#type: "concept".to_string(),
             source_ref: None,
+            server_ids: Vec::new(),
+            quest_ids: Vec::new(),
             valid_from: None,
             valid_to: None,
         }]
@@ -837,5 +841,6 @@ pub fn build_mock_context() -> ToolBuildContext {
         cron_inspection: false,
         ask_user_disabled: false,
         usage_level: crab_chatagent::UsageLevel::Advanced,
+        session_scope: None,
     }
 }

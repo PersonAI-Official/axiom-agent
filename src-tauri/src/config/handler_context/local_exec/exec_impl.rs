@@ -12,7 +12,7 @@ use super::super::ops_handlers::{
 use super::command_types::{tail_capped, CommandExecution, CommandStatus};
 use super::console_utils::{new_shell_command, spawn_output_reader};
 use super::file_ops::{collect_files, resolve_path, slice_lines};
-use super::search_ops::{glob_recursive, grep_recursive, search_code_recursive, GrepMatcher};
+use super::search_ops::{glob_recursive, grep_recursive, search_code_in_file, search_code_recursive, GrepMatcher};
 use super::tree_ops::{build_content_tree, build_directory_tree};
 
 // ==================== TauriToolLocalExecHandler ====================
@@ -895,7 +895,11 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
     fn search_code(&self, query: &str, path: &str) -> Vec<CodeSearchResult> {
         let full_path = resolve_path(&self.workspace, path);
         let mut results = Vec::new();
-        search_code_recursive(&full_path, query, &mut results);
+        if full_path.is_file() {
+            search_code_in_file(&full_path, query, &mut results);
+        } else {
+            search_code_recursive(&full_path, query, &mut results);
+        }
         results
     }
 

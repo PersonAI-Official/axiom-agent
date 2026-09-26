@@ -153,6 +153,14 @@ pub trait HandlerContext: Send + Sync {
         None
     }
 
+    /// 解析运维会话（quest）绑定的主机资源 ID 列表
+    ///
+    /// 默认实现返回空，由具备会话绑定数据访问能力的实现方覆盖
+    /// （对应 ops_chat_session.server_ids）。
+    fn get_session_server_ids(&self, _session_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// 获取任务 ID
     fn quest_id(&self) -> &str;
 

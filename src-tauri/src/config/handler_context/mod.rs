@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crab_chatagent::handler::*;
 use crab_chatagent::{HandlerContext, MemoryOrganization};
 use crab_reactmodel::ToolPermissionType;
+use crab_storage::OpsChatSessionMapper;
 
 use data_handlers::{
     TauriAgentConfigHandler, TauriMultiChannelHandler, TauriScheduleHandler, TauriSkillHandler,
@@ -75,6 +76,8 @@ pub struct TauriHandlerContext {
     confirm_levels: HashMap<String, String>,
     memory_org: Arc<NoOpMemoryOrganization>,
     shared_seq: AtomicI64,
+    /// 运维会话绑定（会话 → 主机资源），解析记忆节点的本机资源基准
+    ops_chat_session: Arc<dyn OpsChatSessionMapper>,
 }
 
 impl HandlerContext for TauriHandlerContext {
@@ -96,6 +99,25 @@ impl HandlerContext for TauriHandlerContext {
 
     fn quest_id(&self) -> &str {
         &self.quest_id
+    }
+
+    fn get_session_server_ids(&self, session_id: &str) -> Vec<String> {
+        if session_id.is_empty() {
+            return Vec::new();
+        }
+        block_on_async(self.ops_chat_session.get_by_id(session_id))
+            .ok()
+            .flatten()
+            .map(|session| {
+                session
+                    .server_ids
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn memory_graph_handler(&self) -> &dyn MemoryGraphHandler {
