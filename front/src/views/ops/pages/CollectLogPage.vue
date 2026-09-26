@@ -22,8 +22,8 @@ interface LogLine {
     result: string
 }
 
-type SourceFilter = 'all' | '指标采集' | '数据源采集' | '危险扫描'
-type LevelFilter = 'all' | 'INFO' | 'WARN' | 'ERROR'
+type SourceFilter = '指标采集' | '数据源采集' | '危险扫描'
+type LevelFilter = 'INFO' | 'WARN' | 'ERROR'
 
 const MAX_LINES = 2000
 
@@ -32,8 +32,8 @@ const lines = ref<LogLine[]>([])
 const pendingLines: LogLine[] = []
 const paused = ref(false)
 const autoScroll = ref(true)
-const sourceFilter = ref<SourceFilter>('all')
-const levelFilter = ref<LevelFilter>('all')
+const sourceFilter = ref<SourceFilter[]>([])
+const levelFilter = ref<LevelFilter[]>([])
 const termBody = ref<HTMLElement | null>(null)
 /** 点击查看详情的日志行 */
 const detailLine = ref<LogLine | null>(null)
@@ -42,13 +42,11 @@ let nextId = 0
 let unlisten: UnlistenFn | undefined
 
 const sourceOptions: { key: SourceFilter; label: string }[] = [
-    { key: 'all', label: '全部来源' },
     { key: '指标采集', label: '指标采集' },
     { key: '数据源采集', label: '数据源采集' },
     { key: '危险扫描', label: '危险扫描' },
 ]
 const levelOptions: { key: LevelFilter; label: string }[] = [
-    { key: 'all', label: '全部级别' },
     { key: 'INFO', label: '提示' },
     { key: 'WARN', label: '警告' },
     { key: 'ERROR', label: '严重' },
@@ -62,8 +60,8 @@ const levelLabel: Record<string, string> = {
 
 const filteredLines = computed(() =>
     lines.value.filter((l) => {
-        if (sourceFilter.value !== 'all' && l.source !== sourceFilter.value) return false
-        if (levelFilter.value !== 'all' && l.level !== levelFilter.value) return false
+        if (sourceFilter.value.length && !sourceFilter.value.includes(l.source as SourceFilter)) return false
+        if (levelFilter.value.length && !levelFilter.value.includes(l.level as LevelFilter)) return false
         return true
     })
 )
@@ -159,28 +157,12 @@ onUnmounted(() => {
 
       <!-- 工具栏 -->
       <div class="terminal-toolbar">
-        <div class="filter-group">
-          <button
-            v-for="opt in sourceOptions"
-            :key="opt.key"
-            class="filter-btn"
-            :class="{ 'filter-btn--active': sourceFilter === opt.key }"
-            @click="sourceFilter = opt.key"
-          >
-            {{ opt.label }}
-          </button>
-        </div>
-        <div class="filter-group">
-          <button
-            v-for="opt in levelOptions"
-            :key="opt.key"
-            class="filter-btn"
-            :class="{ 'filter-btn--active': levelFilter === opt.key }"
-            @click="levelFilter = opt.key"
-          >
-            {{ opt.label }}
-          </button>
-        </div>
+        <el-select v-model="sourceFilter" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="来源（全部）" aria-label="按日志来源筛选">
+          <el-option v-for="opt in sourceOptions" :key="opt.key" :label="opt.label" :value="opt.key" />
+        </el-select>
+        <el-select v-model="levelFilter" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="级别（全部）" aria-label="按日志级别筛选">
+          <el-option v-for="opt in levelOptions" :key="opt.key" :label="opt.label" :value="opt.key" />
+        </el-select>
         <div class="toolbar-spacer" />
         <button
           class="tool-btn"
@@ -353,6 +335,11 @@ onUnmounted(() => {
   border: 1px solid #30363d;
   border-radius: 5px;
   padding: 2px;
+}
+
+.filter-select {
+  width: 180px;
+  flex-shrink: 0;
 }
 
 .filter-btn {

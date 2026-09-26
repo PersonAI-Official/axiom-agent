@@ -30,22 +30,22 @@ function toAuditLog(po: OpsAuditLog): AuditLog {
     }
 }
 
-// 审计日志：ops_audit_list 服务端分页（kw/risk/status/targetType 变更 200ms 防抖重新查询，单页 limit 100）
+// 审计日志：ops_audit_list 服务端分页（过滤条件变更 200ms 防抖重新查询，单页 limit 100）
 export const useOpsAuditStore = defineStore('opsAudit', () => {
     const logs = ref<AuditLog[]>([])
     const total = ref(0)
     const kw = ref('')
-    const risk = ref<RiskLevel | null>(null)
-    const status = ref<ExecStatus | null>(null)
-    /** 目标类型筛选（all = 服务器 + 数据库 + 本地） */
-    const targetType = ref<AuditTargetType | 'all'>('all')
+    const risks = ref<RiskLevel[]>([])
+    const statuses = ref<ExecStatus[]>([])
+    /** 目标类型筛选；空数组表示全部 */
+    const targetTypes = ref<AuditTargetType[]>([])
 
     async function load() {
         const page = await $api.ops.auditList({
             keyword: kw.value.trim() || undefined,
-            risk: risk.value || undefined,
-            status: status.value || undefined,
-            targetType: targetType.value,
+            risks: risks.value.length ? risks.value : undefined,
+            statuses: statuses.value.length ? statuses.value : undefined,
+            targetTypes: targetTypes.value,
             page: 1,
             size: 100,
         })
@@ -56,7 +56,7 @@ export const useOpsAuditStore = defineStore('opsAudit', () => {
     const debouncedLoad = useDebounceFn(() => {
         load().catch(() => {})
     }, 200)
-    watch([kw, risk, status, targetType], () => debouncedLoad())
+    watch([kw, risks, statuses, targetTypes], () => debouncedLoad())
 
-    return { logs, total, kw, risk, status, targetType, filtered: logs, load }
+    return { logs, total, kw, risks, statuses, targetTypes, filtered: logs, load }
 })

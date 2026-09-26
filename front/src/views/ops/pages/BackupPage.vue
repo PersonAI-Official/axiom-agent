@@ -3,7 +3,6 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
     Search,
-    Filter,
     Eye,
     ArchiveRestore,
     FileClock,
@@ -85,24 +84,9 @@ async function restore(e: BackupEntry) {
           placeholder="搜索文件路径 / 服务器…"
         />
       </div>
-      <div class="filter-group">
-        <Filter :size="13" class="ops-text-faint" />
-        <button
-          class="filter-chip"
-          :class="!store.changeType ? 'filter-chip--active' : ''"
-          @click="store.changeType = null"
-        >全部类型</button>
-        <button
-          v-for="c in changeOptions"
-          :key="c"
-          class="filter-chip"
-          :class="store.changeType === c ? 'filter-chip--active' : ''"
-          @click="store.changeType = store.changeType === c ? null : c"
-        >
-          <span class="ops-dot" :class="`ops-dot--${backupChangeMeta[c].tone}`" />
-          {{ backupChangeMeta[c].label }}
-        </button>
-      </div>
+      <el-select v-model="store.changeTypes" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="变更类型（全部）" aria-label="按变更类型筛选">
+        <el-option v-for="c in changeOptions" :key="c" :label="backupChangeMeta[c].label" :value="c" />
+      </el-select>
     </div>
 
     <!-- 备份表格 -->
@@ -215,6 +199,11 @@ async function restore(e: BackupEntry) {
   align-items: center;
   gap: 12px;
   padding: 12px;
+}
+
+.filter-select {
+  width: 180px;
+  flex-shrink: 0;
 }
 
 .search-box {

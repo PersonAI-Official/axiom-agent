@@ -2,7 +2,6 @@
 import { ref, computed, onMounted } from 'vue'
 import {
     Search,
-    Filter,
     Eye,
     ShieldCheck,
     Terminal,
@@ -64,56 +63,15 @@ function openDetail(id: string) {
           placeholder="搜索命令 / 服务器 / 解释…"
         />
       </div>
-      <div class="filter-group">
-        <button
-          class="filter-chip"
-          :class="store.targetType === 'all' ? 'filter-chip--active' : ''"
-          @click="store.targetType = 'all'"
-        >全部类型</button>
-        <button
-          v-for="t in targetTypeOptions"
-          :key="t.value"
-          class="filter-chip"
-          :class="store.targetType === t.value ? 'filter-chip--active' : ''"
-          @click="store.targetType = store.targetType === t.value ? 'all' : t.value"
-        >
-          {{ t.label }}
-        </button>
-      </div>
-      <div class="filter-group">
-        <Filter :size="13" class="ops-text-faint" />
-        <button
-          class="filter-chip"
-          :class="!store.risk ? 'filter-chip--active' : ''"
-          @click="store.risk = null"
-        >全部风险</button>
-        <button
-          v-for="r in riskOptions"
-          :key="r"
-          class="filter-chip"
-          :class="store.risk === r ? 'filter-chip--active' : ''"
-          @click="store.risk = store.risk === r ? null : r"
-        >
-          <span class="ops-dot" :class="`ops-dot--${riskMeta[r].tone}`" />
-          {{ riskMeta[r].label }}
-        </button>
-      </div>
-      <div class="filter-group">
-        <button
-          class="filter-chip"
-          :class="!store.status ? 'filter-chip--active' : ''"
-          @click="store.status = null"
-        >全部状态</button>
-        <button
-          v-for="st in statusOptions"
-          :key="st"
-          class="filter-chip"
-          :class="store.status === st ? 'filter-chip--active' : ''"
-          @click="store.status = store.status === st ? null : st"
-        >
-          {{ execMeta[st].label }}
-        </button>
-      </div>
+      <el-select v-model="store.targetTypes" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="类型（全部）" aria-label="按目标类型筛选">
+        <el-option v-for="t in targetTypeOptions" :key="t.value" :label="t.label" :value="t.value" />
+      </el-select>
+      <el-select v-model="store.risks" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="风险（全部）" aria-label="按风险等级筛选">
+        <el-option v-for="r in riskOptions" :key="r" :label="riskMeta[r].label" :value="r" />
+      </el-select>
+      <el-select v-model="store.statuses" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="状态（全部）" aria-label="按执行状态筛选">
+        <el-option v-for="st in statusOptions" :key="st" :label="execMeta[st].label" :value="st" />
+      </el-select>
     </div>
 
     <!-- 日志表格（表头固定，仅表格区域纵向滚动） -->
@@ -265,6 +223,11 @@ function openDetail(id: string) {
   align-items: center;
   gap: 12px;
   padding: 12px;
+}
+
+.filter-select {
+  width: 180px;
+  flex-shrink: 0;
 }
 
 .search-box {

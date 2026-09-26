@@ -3,7 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { ElMessage } from 'element-plus'
-import { Eye, FileBarChart, Filter, Database, Server, RotateCcw } from 'lucide-vue-next'
+import { Eye, FileBarChart, RotateCcw } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import Drawer from '../components/Drawer.vue'
@@ -42,22 +42,22 @@ const statusOptions: AlertAnalyzeStatus[] = ['pending', 'analyzing', 'done', 'fa
 const alerts = ref<AlertRow[]>([])
 
 // 筛选
-const serverFilter = ref<'all' | string>('all')
-const kindFilter = ref<'all' | AlertKind>('all')
-const levelFilter = ref<'all' | Alert['level']>('all')
-const statusFilter = ref<'all' | AlertAnalyzeStatus>('all')
-const resolvedFilter = ref<'all' | 0 | 1>('all')
+const serverFilter = ref<string[]>([])
+const kindFilter = ref<AlertKind[]>([])
+const levelFilter = ref<Alert['level'][]>([])
+const statusFilter = ref<AlertAnalyzeStatus[]>([])
+const resolvedFilter = ref<number[]>([])
 
 const unresolvedCount = computed(() => alerts.value.filter((a) => (a.resolved ?? 0) === 0).length)
 const resolvedCount = computed(() => alerts.value.filter((a) => (a.resolved ?? 0) === 1).length)
 
 const filtered = computed(() =>
     alerts.value.filter((a) => {
-        if (serverFilter.value !== 'all' && a.serverId !== serverFilter.value) return false
-        if (kindFilter.value !== 'all' && a.kind !== kindFilter.value) return false
-        if (levelFilter.value !== 'all' && a.level !== levelFilter.value) return false
-        if (statusFilter.value !== 'all' && a.analyzeStatus !== statusFilter.value) return false
-        if (resolvedFilter.value !== 'all' && (a.resolved ?? 0) !== resolvedFilter.value) return false
+        if (serverFilter.value.length && !serverFilter.value.includes(a.serverId)) return false
+        if (kindFilter.value.length && !kindFilter.value.includes(a.kind)) return false
+        if (levelFilter.value.length && !levelFilter.value.includes(a.level)) return false
+        if (statusFilter.value.length && !statusFilter.value.includes(a.analyzeStatus)) return false
+        if (resolvedFilter.value.length && !resolvedFilter.value.includes(a.resolved ?? 0)) return false
         return true
     })
 )
@@ -171,87 +171,28 @@ async function retryAnalyze() {
 
     <!-- 过滤栏 -->
     <div class="ops-card filter-bar">
-      <div class="filter-group">
-        <button
-          class="filter-chip"
-          :class="kindFilter === 'all' ? 'filter-chip--active' : ''"
-          @click="kindFilter = 'all'"
-        >全部类型</button>
-        <button
-          class="filter-chip"
-          :class="kindFilter === 'server' ? 'filter-chip--active' : ''"
-          @click="kindFilter = kindFilter === 'server' ? 'all' : 'server'"
-        >
-          <Server :size="12" />
-          服务器
-        </button>
-        <button
-          class="filter-chip"
-          :class="kindFilter === 'database' ? 'filter-chip--active' : ''"
-          @click="kindFilter = kindFilter === 'database' ? 'all' : 'database'"
-        >
-          <Database :size="12" />
-          数据库
-        </button>
-      </div>
-      <select v-model="serverFilter" class="ops-input ops-mono form-select">
-        <option value="all">全部对象</option>
-        <optgroup v-if="servers.servers.length" label="服务器">
-          <option v-for="s in servers.servers" :key="s.id" :value="s.id">{{ s.name }}</option>
-        </optgroup>
-        <optgroup v-if="datasources.datasources.length" label="数据库">
-          <option v-for="d in datasources.datasources" :key="d.id" :value="d.id">{{ d.name }}</option>
-        </optgroup>
-      </select>
-      <div class="filter-group">
-        <Filter :size="13" class="ops-text-faint" />
-        <button
-          class="filter-chip"
-          :class="levelFilter === 'all' ? 'filter-chip--active' : ''"
-          @click="levelFilter = 'all'"
-        >全部级别</button>
-        <button
-          v-for="l in levelOptions"
-          :key="l"
-          class="filter-chip"
-          :class="levelFilter === l ? 'filter-chip--active' : ''"
-          @click="levelFilter = levelFilter === l ? 'all' : l"
-        >
-          <span class="ops-dot" :class="`ops-dot--${levelMeta[l].tone}`" />
-          {{ levelMeta[l].label }}
-        </button>
-      </div>
-      <div class="filter-group">
-        <button
-          class="filter-chip"
-          :class="statusFilter === 'all' ? 'filter-chip--active' : ''"
-          @click="statusFilter = 'all'"
-        >全部状态</button>
-        <button
-          v-for="st in statusOptions"
-          :key="st"
-          class="filter-chip"
-          :class="statusFilter === st ? 'filter-chip--active' : ''"
-          @click="statusFilter = statusFilter === st ? 'all' : st"
-        >{{ st }}</button>
-      </div>
-      <div class="filter-group">
-        <button
-          class="filter-chip"
-          :class="resolvedFilter === 'all' ? 'filter-chip--active' : ''"
-          @click="resolvedFilter = 'all'"
-        >全部</button>
-        <button
-          class="filter-chip"
-          :class="resolvedFilter === 0 ? 'filter-chip--active' : ''"
-          @click="resolvedFilter = resolvedFilter === 0 ? 'all' : 0"
-        >未恢复</button>
-        <button
-          class="filter-chip"
-          :class="resolvedFilter === 1 ? 'filter-chip--active' : ''"
-          @click="resolvedFilter = resolvedFilter === 1 ? 'all' : 1"
-        >已恢复</button>
-      </div>
+      <el-select v-model="kindFilter" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="类型（全部）" aria-label="按告警类型筛选">
+        <el-option label="服务器" value="server" />
+        <el-option label="数据库" value="database" />
+      </el-select>
+      <el-select v-model="serverFilter" class="filter-select filter-select--wide" multiple filterable clearable collapse-tags collapse-tags-tooltip placeholder="对象（全部）" aria-label="按告警对象筛选">
+        <el-option-group v-if="servers.servers.length" label="服务器">
+          <el-option v-for="s in servers.servers" :key="s.id" :label="s.name" :value="s.id" />
+        </el-option-group>
+        <el-option-group v-if="datasources.datasources.length" label="数据库">
+          <el-option v-for="d in datasources.datasources" :key="d.id" :label="d.name" :value="d.id" />
+        </el-option-group>
+      </el-select>
+      <el-select v-model="levelFilter" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="级别（全部）" aria-label="按告警级别筛选">
+        <el-option v-for="l in levelOptions" :key="l" :label="levelMeta[l].label" :value="l" />
+      </el-select>
+      <el-select v-model="statusFilter" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="排查状态（全部）" aria-label="按排查状态筛选">
+        <el-option v-for="st in statusOptions" :key="st" :label="st" :value="st" />
+      </el-select>
+      <el-select v-model="resolvedFilter" class="filter-select" multiple clearable collapse-tags collapse-tags-tooltip placeholder="恢复状态（全部）" aria-label="按恢复状态筛选">
+        <el-option label="未恢复" :value="0" />
+        <el-option label="已恢复" :value="1" />
+      </el-select>
     </div>
 
     <!-- 告警表格 -->
@@ -395,6 +336,15 @@ async function retryAnalyze() {
   min-width: 160px;
   padding: 6px 10px;
   font-size: 12px;
+}
+
+.filter-select {
+  width: 180px;
+  flex-shrink: 0;
+}
+
+.filter-select--wide {
+  width: 220px;
 }
 
 .filter-group {

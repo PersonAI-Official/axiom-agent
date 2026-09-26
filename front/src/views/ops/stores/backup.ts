@@ -31,7 +31,7 @@ export function backupVersionOf(changeType: BackupChangeType): 'old' | 'new' {
 export const useOpsBackupStore = defineStore('opsBackup', () => {
     const entries = ref<BackupEntry[]>([])
     const keyword = ref('')
-    const changeType = ref<BackupChangeType | null>(null)
+    const changeTypes = ref<BackupChangeType[]>([])
 
     const filtered = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
@@ -42,7 +42,7 @@ export const useOpsBackupStore = defineStore('opsBackup', () => {
           e.filePath.toLowerCase().includes(kw) ||
           e.server.toLowerCase().includes(kw)
             )
-            .filter((e) => !changeType.value || e.changeType === changeType.value)
+            .filter((e) => !changeTypes.value.length || changeTypes.value.includes(e.changeType))
             .sort((a, b) => b.lastBackupTime - a.lastBackupTime)
     })
 
@@ -68,5 +68,5 @@ export const useOpsBackupStore = defineStore('opsBackup', () => {
         return true
     }
 
-    return { entries, keyword, changeType, filtered, load, content, restore }
+    return { entries, keyword, changeTypes, filtered, load, content, restore }
 })

@@ -16,11 +16,14 @@ pub struct OpsAuditQueryFilter {
     pub keyword: Option<String>,
     pub risk: Option<String>,
     pub status: Option<String>,
+    pub risks: Option<Vec<String>>,
+    pub statuses: Option<Vec<String>>,
     pub server_id: Option<String>,
     /// 目标类型筛选：server 服务器 / local 本地（ops_audit_log 中 server_id = 'local' 的记录）/
     /// database 数据库（改查 ops_sql_exec_record）/ all 全部（两表 UNION 合并）；
     /// None 保持旧行为：仅查 ops_audit_log（服务器 + 本地）
     pub target_type: Option<String>,
+    pub target_types: Option<Vec<String>>,
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub page: i64,
@@ -72,6 +75,22 @@ const LOCAL_SERVER_ID: &str = "local";
 /// 按 target_type 选择数据源：None/server/local 查 ops_audit_log，
 /// database 查 ops_sql_exec_record（映射子查询），all 两表 UNION
 fn from_clause(filter: &OpsAuditQueryFilter) -> String {
+    if let Some(types) = &filter.target_types {
+        let mut sources = Vec::new();
+        if types.is_empty() || types.iter().any(|t| t == "server") {
+            sources.push(format!("SELECT {SELECT_COLUMNS} FROM ops_audit_log WHERE server_id != '{LOCAL_SERVER_ID}'"));
+        }
+        if types.is_empty() || types.iter().any(|t| t == "local") {
+            sources.push(format!("SELECT {SELECT_COLUMNS} FROM ops_audit_log WHERE server_id = '{LOCAL_SERVER_ID}'"));
+        }
+        if types.is_empty() || types.iter().any(|t| t == "database") {
+            sources.push(DB_SELECT.to_string());
+        }
+        if !sources.is_empty() {
+            return format!("({})", sources.join(" UNION ALL "));
+        }
+        return format!("(SELECT {SELECT_COLUMNS} FROM ops_audit_log WHERE 0)");
+    }
     match filter.target_type.as_deref() {
         Some("database") => format!("({DB_SELECT})"),
         Some("all") => format!(
@@ -101,13 +120,19 @@ fn build_where(filter: &OpsAuditQueryFilter) -> (String, Vec<String>) {
             values.push(like);
         }
     }
-    if let Some(risk) = &filter.risk {
+    if let Some(risks) = filter.risks.as_ref().filter(|values| !values.is_empty()) {
+        conds.push(format!("risk IN ({})", vec!["?"; risks.len()].join(", ")));
+        values.extend(risks.iter().cloned());
+    } else if let Some(risk) = &filter.risk {
         if !risk.is_empty() {
             conds.push("risk = ?".to_string());
             values.push(risk.clone());
         }
     }
-    if let Some(status) = &filter.status {
+    if let Some(statuses) = filter.statuses.as_ref().filter(|values| !values.is_empty()) {
+        conds.push(format!("status IN ({})", vec!["?"; statuses.len()].join(", ")));
+        values.extend(statuses.iter().cloned());
+    } else if let Some(status) = &filter.status {
         if !status.is_empty() {
             conds.push("status = ?".to_string());
             values.push(status.clone());
