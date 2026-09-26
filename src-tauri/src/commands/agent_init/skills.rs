@@ -6,7 +6,8 @@ use crab_storage::*;
 
 /// 内置技能初始化：扫描 `resources/skills/` 目录并插入数据库（含资源文件入库）
 ///
-/// 在技能表为空时调用一次，后续对话不再重复执行。
+/// 每次启动调用，逐技能幂等：数据库已存在同名技能（含用户修改过的）跳过不覆盖，
+/// 新增的内置技能自动补装，保证应用升级后存量用户也能拿到新内置技能。
 pub async fn initialize_builtin_skills(
     resource_dir: &std::path::Path,
     skill_mapper: &Arc<dyn SkillMapper>,
@@ -49,6 +50,11 @@ pub async fn initialize_builtin_skills(
         let (name, description) = parse_skill_front_matter(&content, &skill_type);
 
         let skill_id = skill_type.clone();
+
+        // 逐技能幂等：已存在（内置或用户安装/修改）的跳过，不覆盖
+        if matches!(skill_mapper.get_by_id(&skill_id).await, Ok(Some(_))) {
+            continue;
+        }
 
         let po = SkillPo {
             id: skill_id.clone(),

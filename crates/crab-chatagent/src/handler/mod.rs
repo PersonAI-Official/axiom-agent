@@ -26,6 +26,7 @@ pub mod skin;
 pub mod sub_agent;
 pub mod todo;
 pub mod tool;
+pub mod widget;
 
 // ─── 重新导出所有处理器 trait 和数据模型 ──────────────────────────
 
@@ -62,6 +63,7 @@ pub use sub_agent::{
     DelegationContext, SubAgentChatHandler, SubAgentHandler, SubAgentInfo, SubAgentRef,
 };
 pub use todo::{TodoHandler, TodoItemSaveDto, TodoItemVo};
+pub use widget::{WidgetBriefVo, WidgetEventHandler, WidgetHandler, WidgetSaveDto, WidgetVo};
 pub use tool::{
     read_picture_as_data_url, CodeSearchResult, EditOutcome, FileStatInfo,
     GrepOptions, GrepResult, MultiChannelHandler, ReadRangeOutcome, RegexReplaceResult,

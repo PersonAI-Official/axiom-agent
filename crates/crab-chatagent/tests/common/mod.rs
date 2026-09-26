@@ -820,6 +820,8 @@ pub fn build_mock_context() -> ToolBuildContext {
         mcp_handler: None,
         skin_manager: None,
         skin_event_handler: None,
+        widget_handler: None,
+        widget_event_handler: None,
         mcp_server_config_handler: None,
         multimedia_handler: None,
         agent_site_handler: None,

@@ -30,8 +30,80 @@ const mockNotifications = [
     { id: 'ntf-selected-1', content: '【定向通知】您的账号已加入产品体验计划，将优先收到新功能内测邀请。', imageUrls: [], targetType: 'selected', createdAt: '2026-09-17T02:00:00Z' },
 ]
 
-/** 自动扫描：内置规则目录（覆盖 fault / anomaly / security 三类；heavy 规则默认禁用） */
-const mockScanRules = [
+/** 看板组件示例（自包含 HTML；布局预览用，均为无外部依赖的静态演示卡） */
+const mockWidgetCpuHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;font:14px/1.4 system-ui,sans-serif}
+.wrap{height:100%;display:flex;flex-direction:column;justify-content:center;gap:6px;padding:12px;box-sizing:border-box}
+.name{opacity:.6;font-size:12px}.big{font-size:34px;font-weight:700;color:#7c3aed}
+.sub{opacity:.6;font-size:12px}.bar{height:6px;border-radius:3px;background:rgba(128,128,128,.2);overflow:hidden}
+.bar>i{display:block;height:100%;width:34%;background:#7c3aed}
+</style></head><body><div class="wrap">
+<div class="name">web-01 · CPU</div><div class="big">34.2%</div>
+<div class="bar"><i></i></div><div class="sub">内存 61.8% · 8c16G · 负载 0.42</div>
+</div></body></html>`
+
+const mockWidgetCountdownHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;font:system-ui,sans-serif}
+.wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.d{font-size:40px;font-weight:700;color:#e65100}.t{opacity:.6}
+</style></head><body><div class="wrap">
+<div class="t">距离 2026 国庆</div><div class="d" id="d">--</div><div class="t">天</div></div>
+<script>
+function tick(){var n=Math.ceil((new Date('2026-10-01')-Date.now())/86400000);document.getElementById('d').textContent=Math.max(n,0)}
+tick();setInterval(tick,60000)
+<\/script></body></html>`
+
+const mockWidgets: Array<{
+    id: string
+    name: string
+    description: string
+    html: string
+    pinned: number
+    alwaysOnTop: number
+    winX: number | null
+    winY: number | null
+    winW: number | null
+    winH: number | null
+    sortOrder: number
+    questId: string | null
+    createTime: string
+    updateTime: string
+}> = [
+    {
+        id: 'widget-mock-1',
+        name: '运维总览看板',
+        description: 'CPU/内存/告警一屏总览（示例）',
+        html: mockWidgetCpuHtml,
+        pinned: 0,
+        alwaysOnTop: 0,
+        winX: null,
+        winY: null,
+        winW: null,
+        winH: null,
+        sortOrder: 1,
+        questId: null,
+        createTime: '2026-09-25 10:00:00',
+        updateTime: '2026-09-25 10:00:00',
+    },
+    {
+        id: 'widget-mock-2',
+        name: '值班看板',
+        description: '倒计时与值班信息（示例）',
+        html: mockWidgetCountdownHtml,
+        pinned: 0,
+        alwaysOnTop: 0,
+        winX: null,
+        winY: null,
+        winW: null,
+        winH: null,
+        sortOrder: 2,
+        questId: null,
+        createTime: '2026-09-25 10:05:00',
+        updateTime: '2026-09-25 10:05:00',
+    },
+]
+
+/** 自动扫描：内置规则目录（覆盖 fault / anomaly / security 三类；heavy 规则默认禁用） */const mockScanRules = [
     { id: 'rule-f01', category: 'fault', level: 'critical', title: '进程崩溃未拉起', description: '检测关键进程崩溃后未被守护进程拉起', heavy: false, enabled: true },
     { id: 'fault_inode_top_dirs', category: 'fault', level: 'warning', title: 'inode 占用大户目录排行', description: '对 inode 使用率 ≥90% 的挂载点，递归统计各一级子目录下的文件总数并降序排序，定位小文件堆积、占满 inode 的目录。', heavy: false, enabled: true },
     { id: 'anomaly_high_conn_proc', category: 'anomaly', level: 'warning', title: '存在建立连接数过高的程序', description: '按进程聚合 ss 已建立 TCP 连接数，存在单程序连接数超过 1000 的进程，可能是连接泄漏或遭受连接洪泛。', heavy: false, enabled: true },
@@ -746,6 +818,43 @@ export async function handleMockCommand<T = unknown>(
         return delay(mockNotifications as unknown as T)
     case 'notification_mark_read':
         return delay(null as unknown as T)
+
+    // ---- 看板组件 ----
+    case 'widget_list':
+        return delay([...mockWidgets] as unknown as T)
+    case 'widget_get':
+        return delay(mockWidgets.find((w) => w.id === args?.id) ?? null as unknown as T)
+    case 'widget_delete': {
+        const idx = mockWidgets.findIndex((w) => w.id === args?.id)
+        if (idx >= 0) mockWidgets.splice(idx, 1)
+        return delay(true as unknown as T)
+    }
+    case 'widget_set_pinned': {
+        const w = mockWidgets.find((item) => item.id === args?.id)
+        if (w) w.pinned = args?.pinned ? 1 : 0
+        return delay(true as unknown as T)
+    }
+    case 'widget_set_geometry':
+        return delay(true as unknown as T)
+    case 'widget_set_always_on_top': {
+        const w = mockWidgets.find((item) => item.id === args?.id)
+        if (w) w.alwaysOnTop = args?.alwaysOnTop ? 1 : 0
+        return delay(true as unknown as T)
+    }
+    case 'widget_reorder': {
+        const ids = (args?.orderedIds || []) as string[]
+        ids.forEach((id, index) => {
+            const w = mockWidgets.find((item) => item.id === id)
+            if (w) w.sortOrder = index + 1
+        })
+        return delay(true as unknown as T)
+    }
+    case 'widget_open_desktop_window':
+        return delay(true as unknown as T)
+    case 'widget_close_desktop_window':
+        return delay(true as unknown as T)
+    case 'widget_create_desktop_shortcut':
+        return delay('已在桌面创建快捷方式「Mock 看板」' as unknown as T)
 
     // ---- 兜底 ----
     default:

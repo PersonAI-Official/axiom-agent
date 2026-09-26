@@ -32,6 +32,7 @@ pub mod ops_server_metric;
 pub mod ops_server_service;
 pub mod ops_server_status_log;
 pub mod ops_sql_exec_record;
+pub mod ops_widget;
 pub mod quest_info;
 pub mod raw_memory;
 pub mod schedule_task;
@@ -79,6 +80,7 @@ pub use ops_server_status_log::OpsServerStatusLogMapper;
 pub use ops_sql_exec_record::{
     OpsSqlExecQueryFilter, OpsSqlExecRecordMapper, OpsSqlExecRecordPage,
 };
+pub use ops_widget::OpsWidgetMapper;
 pub use quest_info::QuestInfoMapper;
 pub use raw_memory::RawMemoryMapper;
 pub use schedule_task::ScheduleTaskMapper;
@@ -123,6 +125,7 @@ pub use ops_server_metric::OpsServerMetricMapperImpl;
 pub use ops_server_service::OpsServerServiceMapperImpl;
 pub use ops_server_status_log::OpsServerStatusLogMapperImpl;
 pub use ops_sql_exec_record::OpsSqlExecRecordMapperImpl;
+pub use ops_widget::OpsWidgetMapperImpl;
 pub use quest_info::QuestInfoMapperImpl;
 pub use raw_memory::RawMemoryMapperImpl;
 pub use schedule_task::ScheduleTaskMapperImpl;

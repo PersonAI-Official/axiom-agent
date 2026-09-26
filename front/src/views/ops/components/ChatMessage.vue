@@ -24,6 +24,7 @@ import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
 import SubAgentCard from './SubAgentCard.vue'
 import RunCommandCard from './RunCommandCard.vue'
+import WidgetToolCard from './WidgetToolCard.vue'
 import ExecSqlCard from './ExecSqlCard.vue'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
 import type { ChatMessage, FileDownloadInfo, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
@@ -1038,6 +1039,14 @@ async function onRejectTool(tool: ToolCallInfo) {
             @confirm="onConfirm"
             @cancel="onCancel"
           />
+        </div>
+        <!-- createBoard / updateBoard 专用组件卡片：实时预览渲染效果与保存结果，避免 HTML 参数刷屏 -->
+        <div
+          v-else-if="tool.name === 'createBoard' || tool.name === 'updateBoard'"
+          class="process-item"
+          :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
+        >
+          <WidgetToolCard :tool="tool" />
         </div>
         <!-- 通用工具调用卡片 -->
         <div

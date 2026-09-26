@@ -99,7 +99,7 @@ const LEVEL_OPTIONS: { value: UsageLevel; label: string; desc: string }[] = [
     {
         value: 'advanced',
         label: '高级',
-        desc: '全部功能：中级基础上增加监控告警、危险扫描、运维仪表盘、趋势分析与报表中心。',
+        desc: '全部功能：中级基础上增加监控告警、资产看板、危险扫描、运维仪表盘、趋势分析与报表中心。',
     },
 ]
 

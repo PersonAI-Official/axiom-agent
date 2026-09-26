@@ -52,6 +52,8 @@ pub struct AgentRunData {
     pub mcp_server_mapper: Arc<dyn McpServerMapper>,
     pub quest_info_mapper: Arc<dyn QuestInfoMapper>,
     pub skin_manager: Arc<crab_skin::SkinManager>,
+    /// 看板组件 Mapper（AgentRunData 注入 ToolBuildContext 用）
+    pub ops_widget_mapper: Arc<dyn OpsWidgetMapper>,
     pub chat_stop_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     /// 运行中追加发送的用户消息队列（questId -> 队列；仅在运行存续期间占位，
     /// ReAct 循环每轮请求前排空注入上下文，尾部存量由运行方排空续跑）
@@ -122,6 +124,8 @@ pub struct AppState {
     pub ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
     /// 自动扫描任务（§3.2）
     pub ops_scan_task_mapper: Arc<dyn OpsScanTaskMapper>,
+    /// 看板组件（AI 对话生成的自包含 HTML 组件）
+    pub ops_widget_mapper: Arc<dyn OpsWidgetMapper>,
     /// 统一隐患记录（§3.2）
     pub ops_finding_mapper: Arc<dyn OpsFindingMapper>,
 
@@ -430,6 +434,9 @@ impl AppState {
             Arc::new(OpsScanTaskMapperImpl::new(db.clone()));
         let ops_finding_mapper: Arc<dyn OpsFindingMapper> =
             Arc::new(OpsFindingMapperImpl::new(db.clone()));
+        // 看板组件（AI 对话生成的自包含 HTML 组件）
+        let ops_widget_mapper: Arc<dyn OpsWidgetMapper> =
+            Arc::new(OpsWidgetMapperImpl::new(db.clone()));
 
         let notify_dispatcher = Arc::new(NotifyDispatcher::new(
             ops_notify_channel_mapper.clone(),
@@ -572,6 +579,7 @@ impl AppState {
             ops_dynamic_group_rule_mapper,
             ops_server_status_log_mapper,
             ops_scan_task_mapper,
+            ops_widget_mapper,
             ops_finding_mapper,
             ops_datasource_mapper,
             ops_sql_exec_record_mapper,
@@ -691,6 +699,7 @@ impl AppState {
             mcp_server_mapper: self.mcp_server_mapper.clone(),
             quest_info_mapper: self.quest_info_mapper.clone(),
             skin_manager: self.skin_manager.clone(),
+            ops_widget_mapper: self.ops_widget_mapper.clone(),
             chat_stop_flags: self.chat_stop_flags.clone(),
             chat_pending_messages: self.chat_pending_messages.clone(),
             chat_agent_registry: self.chat_agent_registry.clone(),

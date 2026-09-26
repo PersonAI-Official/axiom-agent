@@ -85,11 +85,11 @@ impl SystemPromptHandler {
         match self.usage_level {
             UsageLevel::Advanced => None,
             UsageLevel::Intermediate => Some(
-                "## 当前版本能力\n\n当前应用为中级版（intermediate）：服务器与数据库指标采集持续运行，服务器管理、数据源管理页面可查看指标数据；定时任务、技能与 MCP 扩展可用。监控告警未开放——queryMetrics、getClusterOverview、listAlerts、reportAlert 等监控告警工具不可用，应用不会产生新的告警数据。用户询问「为什么没有告警」或需要监控告警能力时，直接说明这是使用等级限制，引导用户在应用设置中把使用等级切换为高级（切换后新会话生效）；不要通过查询或修改应用配置来解锁这些能力。"
+                "## 当前版本能力\n\n当前应用为中级版（intermediate）：服务器与数据库指标采集持续运行，服务器管理、数据源管理页面可查看指标数据；定时任务、技能与 MCP 扩展可用。监控告警与看板未开放——queryMetrics、getClusterOverview、listAlerts、reportAlert 等监控告警工具与 createBoard 等看板工具不可用，应用不会产生新的告警数据。用户询问「为什么没有告警」或需要监控告警/看板能力时，直接说明这是使用等级限制，引导用户在应用设置中把使用等级切换为高级（切换后新会话生效）；不要通过查询或修改应用配置来解锁这些能力。"
                     .to_string(),
             ),
             UsageLevel::Basic => Some(
-                "## 当前版本能力\n\n当前应用为初级版（basic）：服务器与数据库指标采集持续运行，服务器管理、数据源管理页面可查看指标数据。监控告警、定时巡检、技能与 MCP 扩展均未开放——queryMetrics、getClusterOverview、listAlerts、reportAlert、addScheduleTask、searchSkill 等工具不可用，应用不会产生新的告警数据。用户询问「为什么没有告警/巡检」或需要这些能力时，直接说明这是使用等级限制，引导用户在应用设置中把使用等级切换为高级（切换后新会话生效）；不要通过查询或修改应用配置来解锁这些能力。"
+                "## 当前版本能力\n\n当前应用为初级版（basic）：服务器与数据库指标采集持续运行，服务器管理、数据源管理页面可查看指标数据。监控告警、看板、定时巡检、技能与 MCP 扩展均未开放——queryMetrics、getClusterOverview、listAlerts、reportAlert、addScheduleTask、searchSkill、createBoard 等工具不可用，应用不会产生新的告警数据。用户询问「为什么没有告警/巡检」或需要这些能力时，直接说明这是使用等级限制，引导用户在应用设置中把使用等级切换为高级（切换后新会话生效）；不要通过查询或修改应用配置来解锁这些能力。"
                     .to_string(),
             ),
         }
