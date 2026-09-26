@@ -21,6 +21,8 @@ pub trait OpsWidgetMapper: Send + Sync {
     /// 更新名称/描述/HTML（id、创建时间保持不变）
     async fn update(&self, po: &OpsWidgetPo) -> Result<()>;
     async fn delete(&self, id: &str) -> Result<()>;
+    /// 重命名看板
+    async fn set_name(&self, id: &str, name: &str) -> Result<()>;
     /// 固定/取消固定到桌面
     async fn set_pinned(&self, id: &str, pinned: bool) -> Result<()>;
     /// 桌面窗口置顶开关
@@ -157,6 +159,20 @@ impl OpsWidgetMapper for OpsWidgetMapperImpl {
         self.db
             .query(move |conn| {
                 conn.execute("DELETE FROM ops_widget WHERE id = ?", rusqlite::params![id])?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn set_name(&self, id: &str, name: &str) -> Result<()> {
+        let id = id.to_string();
+        let name = name.to_string();
+        self.db
+            .query(move |conn| {
+                conn.execute(
+                    "UPDATE ops_widget SET name = ?, update_time = CURRENT_TIMESTAMP WHERE id = ?",
+                    rusqlite::params![name, id],
+                )?;
                 Ok(())
             })
             .await

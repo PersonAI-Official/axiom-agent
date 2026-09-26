@@ -1,6 +1,6 @@
 //! 看板组件 Tauri 命令
 //!
-//! 看板页（BoardPage）对组件的管理操作：列表/删除/固定/排序，
+//! 看板页（BoardPage）对组件的管理操作：列表/删除/重命名/固定/排序，
 //! 以及「固定到桌面」独立窗口的创建/关闭与启动恢复。
 //! 组件内容的生成与修改走智能体工具（createWidget/updateWidget），不在此层。
 
@@ -37,6 +37,29 @@ pub async fn widget_get(state: State<'_, AppState>, id: String) -> Result<Res<cr
 #[tauri::command(rename_all = "camelCase")]
 pub async fn widget_delete(state: State<'_, AppState>, app: AppHandle, id: String) -> Result<Res<bool>, AppError> {
     state.ops_widget_mapper.delete(&id).await?;
+    notify_widget_changed(&app);
+    Ok(Res::ok(true))
+}
+
+/// 重命名看板（已打开的桌面窗口标题同步更新）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn widget_rename(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    id: String,
+    name: String,
+) -> Result<Res<bool>, AppError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::Validation("看板名称不能为空".into()));
+    }
+    if name.chars().count() > 100 {
+        return Err(AppError::Validation("看板名称不能超过 100 字".into()));
+    }
+    state.ops_widget_mapper.set_name(&id, name).await?;
+    if let Some(win) = app.get_webview_window(widget_window_label(&id).as_str()) {
+        let _ = win.set_title(&format!("组件 · {name}"));
+    }
     notify_widget_changed(&app);
     Ok(Res::ok(true))
 }

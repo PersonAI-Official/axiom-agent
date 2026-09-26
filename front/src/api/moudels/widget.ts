@@ -36,6 +36,10 @@ const widget = {
     remove(id: string) {
         return invokeCommand<boolean>('widget_delete', { id })
     },
+    /** 重命名看板（已打开的桌面窗口标题同步更新） */
+    rename(id: string, name: string) {
+        return invokeCommand<boolean>('widget_rename', { id, name })
+    },
     /** 固定/取消固定到桌面（窗口创建由独立桌面窗口流程负责） */
     setPinned(id: string, pinned: boolean) {
         return invokeCommand<boolean>('widget_set_pinned', { id, pinned })

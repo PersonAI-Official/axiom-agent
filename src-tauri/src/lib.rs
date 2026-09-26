@@ -1812,6 +1812,7 @@ pub fn run() {
             commands::widget::widget_list,
             commands::widget::widget_get,
             commands::widget::widget_delete,
+            commands::widget::widget_rename,
             commands::widget::widget_set_pinned,
             commands::widget::widget_set_geometry,
             commands::widget::widget_set_always_on_top,

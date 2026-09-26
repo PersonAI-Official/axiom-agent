@@ -829,6 +829,12 @@ export async function handleMockCommand<T = unknown>(
         if (idx >= 0) mockWidgets.splice(idx, 1)
         return delay(true as unknown as T)
     }
+    case 'widget_rename': {
+        const w = mockWidgets.find((item) => item.id === args?.id)
+        const name = typeof args?.name === 'string' ? args.name.trim() : ''
+        if (w && name) w.name = name
+        return delay(true as unknown as T)
+    }
     case 'widget_set_pinned': {
         const w = mockWidgets.find((item) => item.id === args?.id)
         if (w) w.pinned = args?.pinned ? 1 : 0

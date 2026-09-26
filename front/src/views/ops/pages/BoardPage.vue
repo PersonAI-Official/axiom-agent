@@ -11,6 +11,7 @@ import {
     Trash2,
     RefreshCw,
     Edit3,
+    Pencil,
     ExternalLink,
     Link,
 } from 'lucide-vue-next'
@@ -99,6 +100,30 @@ async function openDetail(w: OpsWidget) {
 // ---- 编辑：跳转编辑页（整页预览 + 批注） ----
 function openEditor(w: OpsWidget) {
     opsNav.goEdit(w.id)
+}
+
+// ---- 重命名 ----
+async function renameBoard(w: OpsWidget) {
+    let name: string
+    try {
+        const { value } = await ElMessageBox.prompt('输入新的看板名称', '重命名看板', {
+            confirmButtonText: '确定',
+            cancelButtonText: '取消',
+            inputValue: w.name,
+            inputValidator: (v: string) => (v.trim().length > 0 ? true : '名称不能为空'),
+        })
+        name = value.trim()
+    } catch {
+        return
+    }
+    if (name === w.name) return
+    try {
+        await $api.widget.rename(w.id, name)
+        w.name = name
+        ElMessage.success('已重命名')
+    } catch {
+        // 错误提示由 invoke 层统一处理
+    }
 }
 
 // ---- 桌面快捷方式：双击直达看板窗口 ----
@@ -232,6 +257,9 @@ onUnmounted(() => {
                     <div class="board-card-actions">
                         <button class="board-card-btn" title="编辑（整页预览 + 批注）" @click="openEditor(w)">
                             <Edit3 :size="13" />
+                        </button>
+                        <button class="board-card-btn" title="重命名" @click="renameBoard(w)">
+                            <Pencil :size="13" />
                         </button>
                         <button class="board-card-btn" title="创建桌面快捷方式" @click="createShortcut(w)">
                             <Link :size="13" />
