@@ -4,13 +4,27 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import apiList from '@/api/apiList'
 import { isMock } from '@/mock'
 import type opsScanApi from '@/api/moudels/opsScan'
-import type { ScanRuleVo, ScanTaskVo, ScanTaskSavePayload, FindingVo } from '@/api/moudels/opsScan'
+import type { ScanRuleVo, ScanTaskVo, ScanTaskSavePayload, FindingVo, ScanPlatform } from '@/api/moudels/opsScan'
 import { parseMetricTime } from './servers'
 
 const $api = apiList as { opsScan: typeof opsScanApi }
 
 export type ScanCategory = 'fault' | 'anomaly' | 'security' | 'virus'
 export type FindingStatus = 'open' | 'resolved' | 'ignored'
+export type { ScanPlatform }
+/** 平台筛选值：'linux' | 'windows'（不含 any，通用规则对所有系统生效） */
+export type ScanPlatformFilter = Exclude<ScanPlatform, 'any'>
+
+/** 规则适用系统（后端 platform 字段上线前按 linux 兼容） */
+export function rulePlatformOf(rule: ScanRuleVo): ScanPlatform {
+    return rule.platform ?? 'linux'
+}
+
+/** 规则是否适用于目标系统：专用规则需系统一致，通用规则恒适用 */
+export function ruleAppliesToPlatform(rule: ScanRuleVo, platform: ScanPlatformFilter): boolean {
+    const p = rulePlatformOf(rule)
+    return p === 'any' || p === platform
+}
 
 export interface ScanTask extends Omit<ScanTaskVo, 'lastRunAt'> {
     /** 上次运行时间（ms 时间戳，由 UTC 字符串解析） */
@@ -33,12 +47,21 @@ export const useOpsScanStore = defineStore('opsScan', () => {
     const ruleDatabase = ref<boolean | null>(null)
     /** 规则关键词（匹配规则名称 / 描述） */
     const ruleKeyword = ref('')
+    /** 规则适用系统筛选：null=全部，'linux' | 'windows'=选中系统（含通用规则） */
+    const rulePlatform = ref<ScanPlatformFilter | null>(null)
+
+    /** 当前系统筛选命中的规则（未筛选时为全部规则），用于规则计数 */
+    const rulesForPlatform = computed(() => {
+        const platform = rulePlatform.value
+        return platform ? rules.value.filter((r) => ruleAppliesToPlatform(r, platform)) : rules.value
+    })
 
     const filteredRules = computed(() => {
         const kw = ruleKeyword.value.trim().toLowerCase()
         return rules.value.filter((r) => {
             if (ruleCategory.value && r.category !== ruleCategory.value) return false
             if (ruleDatabase.value !== null && r.database !== ruleDatabase.value) return false
+            if (rulePlatform.value && !ruleAppliesToPlatform(r, rulePlatform.value)) return false
             if (kw && !r.title.toLowerCase().includes(kw) && !r.description.toLowerCase().includes(kw))
                 return false
             return true
@@ -209,6 +232,8 @@ export const useOpsScanStore = defineStore('opsScan', () => {
         ruleCategory,
         ruleDatabase,
         ruleKeyword,
+        rulePlatform,
+        rulesForPlatform,
         filteredRules,
         loadRules,
         setRuleEnabled,

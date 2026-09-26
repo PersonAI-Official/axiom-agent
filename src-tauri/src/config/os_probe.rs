@@ -21,6 +21,22 @@ pub(crate) const PROBE_WINDOWS: &str = "echo %PROCESSOR_ARCHITECTURE% & ver";
 /// 主机名探测命令：`hostname` Windows/Linux 通用
 pub(crate) const PROBE_HOSTNAME: &str = "hostname";
 
+/// 判断连接测试回写的 `distro` 是否表示 Windows 目标
+pub fn is_windows_distro(distro: &str) -> bool {
+    distro.to_lowercase().contains("windows")
+}
+
+/// 构造 PowerShell 单行命令：非交互、不加载配置文件、强制 UTF-8 输出
+///
+/// 插件端在 Windows 下以 `cmd.exe /C` 执行，因此：
+/// - `script` 内不得出现 `%`（cmd 会做 `%VAR%` 展开），需要环境变量时用 `$env:XXX`；
+/// - 外层双引号由 cmd 与 PowerShell 各自解析一次，`script` 内只用单引号作字符串。
+pub fn powershell(script: &str) -> String {
+    format!(
+        "powershell -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}\""
+    )
+}
+
 /// 从 Windows 探测输出解析「系统 + 版本 + 架构」（如 `Windows 10.0.26200 AMD64`）
 ///
 /// - 架构取 `%PROCESSOR_ARCHITECTURE%` 回显行（AMD64 / ARM64 / x86）；
@@ -92,5 +108,23 @@ mod tests {
     fn test_parse_windows_os_info_version_only() {
         let output = "Microsoft Windows [Version 10.0.19045.5011]";
         assert_eq!(parse_windows_os_info(output), "Windows 10.0.19045");
+    }
+
+    #[test]
+    fn test_is_windows_distro() {
+        assert!(is_windows_distro("Windows 10.0.26200 AMD64"));
+        assert!(is_windows_distro("WINDOWS"));
+        assert!(!is_windows_distro(""));
+        assert!(!is_windows_distro("Ubuntu 22.04.3 LTS x86_64"));
+        assert!(!is_windows_distro("Darwin arm64"));
+    }
+
+    #[test]
+    fn test_powershell_wrapper_shape() {
+        let cmd = powershell("Get-Date");
+        assert!(cmd.starts_with("powershell -NoProfile -NonInteractive -Command \""));
+        assert!(cmd.ends_with('"'));
+        // cmd 会展开 %VAR%，命令模板中不得出现百分号
+        assert!(!cmd.contains('%'));
     }
 }

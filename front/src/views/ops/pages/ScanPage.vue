@@ -19,7 +19,14 @@ import {
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/Modal.vue'
-import { useOpsScanStore, type ScanCategory, type FindingStatus } from '../stores/scan'
+import {
+    useOpsScanStore,
+    rulePlatformOf,
+    type ScanCategory,
+    type ScanPlatformFilter,
+    type ScanPlatform,
+    type FindingStatus,
+} from '../stores/scan'
 import { useOpsServersStore } from '../stores/servers'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsNavStore } from '../stores/nav'
@@ -65,9 +72,25 @@ const taskStatusMeta: Record<string, { label: string; tone: OpsTone }> = {
     failed: { label: '失败', tone: 'danger' },
     running: { label: '扫描中', tone: 'info' },
 }
+/** 规则适用系统标记（后端 platform 字段缺失时按 linux 兼容） */
+const platformMeta: Record<ScanPlatform, { label: string; tone: OpsTone }> = {
+    linux: { label: 'Linux', tone: 'accent' },
+    windows: { label: 'Windows', tone: 'info' },
+    any: { label: '通用', tone: 'faint' },
+}
 
 const categoryOptions: ScanCategory[] = ['fault', 'anomaly', 'security', 'virus']
+/** 系统筛选项：通用规则跟随所选系统一起命中 */
+const platformOptions: ScanPlatformFilter[] = ['linux', 'windows']
 const findingStatusOptions: FindingStatus[] = ['open', 'resolved', 'ignored']
+
+/** 规则启用计数：随系统筛选显示当前系统（含通用规则）的启用数 */
+const ruleCountText = computed(() => {
+    const list = store.rulesForPlatform
+    const enabled = list.filter((r) => r.enabled).length
+    const scope = store.rulePlatform ? `（${platformMeta[store.rulePlatform].label}）` : ''
+    return `${enabled}/${list.length} 规则启用${scope}`
+})
 
 /** 规则预估耗时（写死的经验值，未列出的规则默认为单条只读命令，<1s） */
 const RULE_COST_ESTIMATES: Record<string, string> = {
@@ -360,7 +383,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
     >
       <template #actions>
         <span class="ops-mono-tag ops-text-faint">
-          {{ store.rules.filter((r) => r.enabled).length }}/{{ store.rules.length }} 规则启用
+          {{ ruleCountText }}
         </span>
         <button class="ops-btn-primary header-btn" @click="openCreate">
           <Plus :size="14" />
@@ -411,6 +434,22 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
         <div class="filter-divider" />
         <button
           class="filter-chip"
+          :class="!store.rulePlatform ? 'filter-chip--active' : ''"
+          @click="store.rulePlatform = null"
+        >全部系统</button>
+        <button
+          v-for="p in platformOptions"
+          :key="p"
+          class="filter-chip"
+          :class="store.rulePlatform === p ? 'filter-chip--active' : ''"
+          @click="store.rulePlatform = store.rulePlatform === p ? null : p"
+        >
+          <span class="ops-dot" :class="`ops-dot--${platformMeta[p].tone}`" />
+          {{ platformMeta[p].label }}
+        </button>
+        <div class="filter-divider" />
+        <button
+          class="filter-chip"
           :class="store.ruleDatabase === null ? 'filter-chip--active' : ''"
           @click="store.ruleDatabase = null"
         >全部数据源</button>
@@ -439,6 +478,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
               <th class="ops-mono-tag">类别</th>
               <th class="ops-mono-tag">级别</th>
               <th class="ops-mono-tag">数据源</th>
+              <th class="ops-mono-tag">系统</th>
               <th class="ops-mono-tag">规则</th>
               <th class="ops-mono-tag">说明</th>
               <th class="ops-mono-tag">预估耗时</th>
@@ -461,6 +501,11 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
                 <span class="scan-tag source-tag" :class="r.database ? 'scan-tag--accent' : 'scan-tag--faint'">
                   <component :is="r.database ? Database : Server" :size="12" />
                   {{ r.database ? '数据库' : '服务器' }}
+                </span>
+              </td>
+              <td>
+                <span class="scan-tag" :class="`scan-tag--${platformMeta[rulePlatformOf(r)].tone}`">
+                  {{ platformMeta[rulePlatformOf(r)].label }}
                 </span>
               </td>
               <td>

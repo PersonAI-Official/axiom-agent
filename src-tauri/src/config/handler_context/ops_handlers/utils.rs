@@ -201,6 +201,54 @@ pub fn validate_remote_path(path: &str) -> Result<(), String> {
     validate_no_injection(path)
 }
 
+/// 远程路径校验（按目标系统）
+///
+/// - Linux：`/` 起始的绝对路径（与 [`validate_remote_path`] 一致）；
+/// - Windows：盘符路径（`C:\` / `C:/`）或 UNC 路径（`\\server\share`）。
+///   另禁止 `%`：cmd 对整行（含引号内）做 `%VAR%` 展开，路径含百分号会被替换。
+pub fn validate_remote_path_os(path: &str, is_windows: bool) -> Result<(), String> {
+    if !is_windows {
+        return validate_remote_path(path);
+    }
+    if !is_windows_abs_path(path) {
+        return Err(format!(
+            "路径必须为绝对路径: {path}（Windows 需为 C:\\… 或 \\\\server\\share 形式）"
+        ));
+    }
+    if path.contains('%') {
+        return Err(format!("路径含非法字符 {:?}（cmd 会做 %VAR% 展开）", '%'));
+    }
+    validate_no_injection(path)
+}
+
+/// 远程路径形态 + 注入校验（不依赖目标系统）
+///
+/// 接受 Linux 绝对路径（`/…`）与 Windows 绝对路径（`C:\…` / `\\server\share`）两种形态，
+/// 用于「尚未解析目标服务器时」的快速拒绝；按目标系统的严格校验见 [`validate_remote_path_os`]。
+pub fn validate_remote_path_any(path: &str) -> Result<(), String> {
+    if !path.starts_with('/') && !is_windows_abs_path(path) {
+        return Err(format!("路径必须为绝对路径: {path}"));
+    }
+    validate_no_injection(path)
+}
+
+/// Windows 绝对路径：盘符（`C:\` / `C:/`）或 UNC（`\\server\share`）
+fn is_windows_abs_path(path: &str) -> bool {
+    path.starts_with("\\\\")
+        || matches!(path.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
+}
+
+/// 判定目标服务器是否 Windows
+///
+/// 优先用连接测试回写的 `distro`；`distro` 为空（从未连接测试）时经 ssh 池
+/// 发一次 Windows 探测命令（探测往返失败按非 Windows 处理，与 `os_probe` 口径一致）。
+pub fn target_is_windows(deps: &OpsSharedDeps, server_id: &str, distro: &str) -> bool {
+    if !distro.trim().is_empty() {
+        return crate::config::os_probe::is_windows_distro(distro);
+    }
+    block_on_async(deps.ssh_pool.server_is_windows(server_id, distro))
+}
+
 /// 远程文件本地备份（§4.6 写前快照；备份失败中止操作）
 pub fn backup_remote(
     deps: &OpsSharedDeps,
@@ -293,9 +341,31 @@ pub fn confirmed_remote_mutation(
     remote_cmd: &str,
     tool_name: &str,
 ) -> Result<(), String> {
-    // 无人值守自动化流程（agent-auto / agent-report）无人工参与：超过执行等级限制的操作直接拒绝，不进确认流。
-    // 限制值随 opsAlertAutoHandle 状态分别读 opsAlertFixRejectLevel（缺省 high）/
-    // opsAlertAnalyzeRejectLevel（缺省 medium），配置值为允许自动执行的最高等级
+    remote_mutation_gate(deps, po, tool_command, intent, verdict, tool_name)?;
+    exec_remote_and_audit(
+        deps,
+        po,
+        tool_command,
+        intent,
+        verdict,
+        remote_cmd,
+        Some("auto"),
+    )
+}
+
+/// 远程变更的执行门（拒绝分支写 blocked 审计并返回 Err，放行返回 Ok）
+///
+/// 无人值守自动化流程（agent-auto / agent-report）无人工参与：超过执行等级限制的操作直接拒绝，
+/// 不进确认流。限制值随 opsAlertAutoHandle 状态分别读 opsAlertFixRejectLevel（缺省 high）/
+/// opsAlertAnalyzeRejectLevel（缺省 medium），配置值为允许自动执行的最高等级。
+fn remote_mutation_gate(
+    deps: &Arc<OpsSharedDeps>,
+    po: &OpsServerPo,
+    tool_command: &str,
+    intent: &str,
+    verdict: &OpsRiskVerdict,
+    tool_name: &str,
+) -> Result<(), String> {
     if deps.should_reject_in_auto_flow(&verdict.level) {
         let reason = format!(
             "操作风险等级为{level}（{explanation}），无人值守自动化流程拒绝执行，请在结论中给出手动处理建议",
@@ -344,14 +414,110 @@ pub fn confirmed_remote_mutation(
         });
         return Err(reason);
     }
+    Ok(())
+}
 
-    exec_remote_and_audit(
+/// 远程内容写回（按目标系统选机制）+ 审计
+///
+/// - Linux：单条 `base64 -d > path` 命令一次 ssh exec 完成，天然原子；
+/// - Windows：`cmd.exe` 单行上限约 8191 字符（实测超出报
+///   `The command line is too long.`，退出码 1），64KB 内容 base64 后约 87KB
+///   无法单条下发，故先落本地临时文件，再经传输通道（插件 FileTransfer / SFTP）
+///   覆盖写入 —— 字节安全且一次往返完成。
+#[allow(clippy::too_many_arguments)]
+pub fn write_remote_content(
+    deps: &Arc<OpsSharedDeps>,
+    po: &OpsServerPo,
+    is_windows: bool,
+    tool_command: &str,
+    intent: &str,
+    verdict: &OpsRiskVerdict,
+    remote_path: &str,
+    content: &[u8],
+    confirmed_by: Option<&str>,
+) -> Result<(), String> {
+    if !is_windows {
+        let b64 =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content);
+        let cmd = crate::config::os_commands::write_file_b64(remote_path, &b64);
+        return exec_remote_and_audit(
+            deps,
+            po,
+            tool_command,
+            intent,
+            verdict,
+            &cmd,
+            confirmed_by,
+        );
+    }
+
+    let started = std::time::Instant::now();
+    let tmp_dir = deps.data_dir.join("downloads");
+    let tmp_path = tmp_dir.join(format!("upload-{}", uuid::Uuid::new_v4()));
+    let result = std::fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("创建临时目录失败 {}: {e}", tmp_dir.display()))
+        .and_then(|_| {
+            std::fs::write(&tmp_path, content)
+                .map_err(|e| format!("写临时文件失败 {}: {e}", tmp_path.display()))
+        })
+        .and_then(|_| {
+            block_on_async(deps.ssh_pool.upload_file(
+                &po.id,
+                &tmp_path.to_string_lossy(),
+                remote_path,
+                None,
+            ))
+        });
+    std::fs::remove_file(&tmp_path).ok();
+
+    let (status, output) = match &result {
+        Ok(()) => (
+            AUDIT_SUCCESS,
+            Some(format!("文件传输通道写入 {} 字节", content.len())),
+        ),
+        Err(e) => (AUDIT_FAILED, Some(e.clone())),
+    };
+    deps.write_audit(OpsAuditEntry {
+        session_id: None,
+        server_id: po.id.clone(),
+        server_name: po.name.clone(),
+        operator: "agent".to_string(),
+        intent: intent.to_string(),
+        explanation: Some(verdict.explanation.clone()),
+        command: tool_command.to_string(),
+        risk: verdict.level.clone(),
+        status: status.to_string(),
+        output,
+        exit_code: None,
+        duration_ms: started.elapsed().as_millis() as i64,
+        confirmed_by: confirmed_by.map(|s| s.to_string()),
+    });
+    result.map_err(|e| format!("远程写入失败: {e}"))
+}
+
+/// 内容写回的执行门 + 审计公共骨架（`confirmed_remote_mutation` 的内容写回版）
+#[allow(clippy::too_many_arguments)]
+pub fn confirmed_remote_content_write(
+    deps: &Arc<OpsSharedDeps>,
+    po: &OpsServerPo,
+    is_windows: bool,
+    tool_command: &str,
+    intent: &str,
+    verdict: &OpsRiskVerdict,
+    remote_path: &str,
+    content: &[u8],
+    tool_name: &str,
+) -> Result<(), String> {
+    remote_mutation_gate(deps, po, tool_command, intent, verdict, tool_name)?;
+    write_remote_content(
         deps,
         po,
+        is_windows,
         tool_command,
         intent,
         verdict,
-        remote_cmd,
+        remote_path,
+        content,
         Some("auto"),
     )
 }
@@ -465,4 +631,58 @@ where
     }
 
     exec_local_and_audit(deps, tool_command, intent, verdict, execute, Some("auto"))
+}#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Linux 路径校验保持不变（tests.rs 已有用例，此处覆盖 Windows 分支）
+    #[test]
+    fn validate_remote_path_os_linux_unchanged() {
+        assert!(validate_remote_path_os("/etc/nginx/nginx.conf", false).is_ok());
+        assert!(validate_remote_path_os("C:\\Windows\\a.txt", false).is_err());
+        assert_eq!(
+            validate_remote_path_os("etc/passwd", false).unwrap_err(),
+            "路径必须为绝对路径: etc/passwd"
+        );
+    }
+
+    #[test]
+    fn validate_remote_path_os_windows_accepts_absolute() {
+        assert!(validate_remote_path_os("C:\\Windows\\System32\\drivers\\etc\\hosts", true).is_ok());
+        assert!(validate_remote_path_os("D:/data/日志 文件.txt", true).is_ok());
+        assert!(validate_remote_path_os("\\\\srv\\share\\a.txt", true).is_ok());
+        assert!(validate_remote_path_os("C:\\Program Files\\a&b (x).txt", true).is_ok());
+        // 相对路径 / 盘符缺分隔符 / 无盘符
+        assert!(validate_remote_path_os("Windows\\a.txt", true).is_err());
+        assert!(validate_remote_path_os("C:a.txt", true).is_err());
+        assert!(validate_remote_path_os("/etc/passwd", true).is_err());
+        assert!(validate_remote_path_os("1:\\a.txt", true).is_err());
+    }
+
+    #[test]
+    fn validate_remote_path_os_windows_rejects_injection() {
+        assert!(validate_remote_path_os("C:\\a;b.txt", true).is_err());
+        assert!(validate_remote_path_os("C:\\a|b.txt", true).is_err());
+        assert!(validate_remote_path_os("C:\\a\"b.txt", true).is_err());
+        assert!(validate_remote_path_os("C:\\a>b.txt", true).is_err());
+        assert!(validate_remote_path_os("C:\\a\nb.txt", true).is_err());
+        // cmd 会对整行（含引号内）做 %VAR% 展开
+        assert!(validate_remote_path_os("C:\\a%PATH%b.txt", true).is_err());
+    }
+
+    /// 先于目标服务器解析的形态校验：两种 OS 的绝对路径都放行，相对路径/注入一律拒
+    #[test]
+    fn validate_remote_path_any_accepts_both_os_shapes() {
+        assert!(validate_remote_path_any("/etc/passwd").is_ok());
+        assert!(validate_remote_path_any("C:\\Windows\\a.txt").is_ok());
+        assert!(validate_remote_path_any("\\\\srv\\share\\a.txt").is_ok());
+        // % 仅在 Windows 严格校验里禁；Linux 路径合法字符不受影响
+        assert!(validate_remote_path_any("/var/log/a%2Fb.log").is_ok());
+        assert_eq!(
+            validate_remote_path_any("etc/passwd").unwrap_err(),
+            "路径必须为绝对路径: etc/passwd"
+        );
+        assert!(validate_remote_path_any("/etc/a;b").is_err());
+        assert!(validate_remote_path_any("C:\\a|b").is_err());
+    }
 }

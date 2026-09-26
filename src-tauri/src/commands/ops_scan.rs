@@ -33,6 +33,8 @@ pub struct ScanRuleVo {
     pub enabled: bool,
     /// 是否数据库规则（probe = Sql，经数据源连接执行）
     pub database: bool,
+    /// 适用目标操作系统：固定取值 `linux` / `windows` / `any`
+    pub platform: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -172,6 +174,7 @@ pub async fn ops_scan_rule_list(
             heavy: r.heavy,
             enabled: rule_enabled(r, &states),
             database: r.probe == RuleProbe::Sql,
+            platform: r.platform.as_str().to_string(),
         })
         .collect();
     Ok(Res::ok(rules))

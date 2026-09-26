@@ -103,20 +103,22 @@ const mockWidgets: Array<{
     },
 ]
 
-/** 自动扫描：内置规则目录（覆盖 fault / anomaly / security 三类；heavy 规则默认禁用） */const mockScanRules = [
-    { id: 'rule-f01', category: 'fault', level: 'critical', title: '进程崩溃未拉起', description: '检测关键进程崩溃后未被守护进程拉起', heavy: false, enabled: true },
-    { id: 'fault_inode_top_dirs', category: 'fault', level: 'warning', title: 'inode 占用大户目录排行', description: '对 inode 使用率 ≥90% 的挂载点，递归统计各一级子目录下的文件总数并降序排序，定位小文件堆积、占满 inode 的目录。', heavy: false, enabled: true },
-    { id: 'anomaly_high_conn_proc', category: 'anomaly', level: 'warning', title: '存在建立连接数过高的程序', description: '按进程聚合 ss 已建立 TCP 连接数，存在单程序连接数超过 1000 的进程，可能是连接泄漏或遭受连接洪泛。', heavy: false, enabled: true },
-    { id: 'anomaly_proc_fd_leak', category: 'anomaly', level: 'warning', title: '进程句柄数接近上限（疑似句柄泄漏）', description: '单进程打开的文件句柄数超过其 soft limit 的 80%，疑似句柄泄漏，耗尽后该进程无法打开新文件与连接。', heavy: false, enabled: true },
-    { id: 'rule-a01', category: 'anomaly', level: 'warning', title: 'CPU 使用率异常波动', description: 'CPU 使用率较基线突增超过 50%', heavy: false, enabled: true },
-    { id: 'rule-a02', category: 'anomaly', level: 'info', title: '磁盘空间增长过快', description: '磁盘占用日增长率超过 5%', heavy: false, enabled: true },
-    { id: 'rule-a03', category: 'anomaly', level: 'critical', title: '内存泄漏嫌疑', description: '内存使用率连续 24 小时单调上升', heavy: true, enabled: false },
-    { id: 'rule-s01', category: 'security', level: 'critical', title: '异常 SSH 登录', description: '检测到非常用来源 IP 的 SSH 成功登录', heavy: false, enabled: true },
-    { id: 'rule-s02', category: 'security', level: 'warning', title: 'root 远程登录开启', description: 'sshd 配置允许 root 直接远程登录', heavy: false, enabled: true },
-    { id: 'rule-s03', category: 'security', level: 'info', title: '弱口令策略', description: '密码策略不满足最小长度/复杂度要求', heavy: false, enabled: true },
-    { id: 'virus_known_process_fp', category: 'virus', level: 'critical', title: '命中已知恶意程序进程指纹', description: '进程列表命中已知恶意程序/木马/后门进程名指纹（与挖矿规则去重），高度疑似恶意程序正在运行，需立即人工排查。', heavy: false, enabled: true },
-    { id: 'virus_persistence_fp', category: 'virus', level: 'warning', title: '持久化点位近期新增或含下载执行特征', description: 'systemd 单元、init.d、rc.local、cron.d 等启动持久化点近 7 天新增脚本，或 rc/profile/bashrc 检出 curl|wget、base64 -d 下载执行特征。', heavy: false, enabled: true },
-    { id: 'heavy_virus_elf_suspect', category: 'virus', level: 'warning', title: '可执行文件疑似加壳', description: '对系统与用户目录下的 ELF 可执行文件做快速特征检查（UPX 加壳标记），加壳常被病毒用于免杀；需预装 strings，扫描开销大。', heavy: true, enabled: false },
+/** 自动扫描：内置规则目录（覆盖 fault / anomaly / security / virus 四类，含 linux / windows / any 适用范围；heavy 规则默认禁用） */const mockScanRules = [
+    { id: 'rule-f01', category: 'fault', level: 'critical', title: '进程崩溃未拉起', description: '检测关键进程崩溃后未被守护进程拉起', heavy: false, enabled: true, platform: 'any' },
+    { id: 'fault_inode_top_dirs', category: 'fault', level: 'warning', title: 'inode 占用大户目录排行', description: '对 inode 使用率 ≥90% 的挂载点，递归统计各一级子目录下的文件总数并降序排序，定位小文件堆积、占满 inode 的目录。', heavy: false, enabled: true, platform: 'linux' },
+    { id: 'anomaly_high_conn_proc', category: 'anomaly', level: 'warning', title: '存在建立连接数过高的程序', description: '按进程聚合 ss 已建立 TCP 连接数，存在单程序连接数超过 1000 的进程，可能是连接泄漏或遭受连接洪泛。', heavy: false, enabled: true, platform: 'linux' },
+    { id: 'anomaly_proc_fd_leak', category: 'anomaly', level: 'warning', title: '进程句柄数接近上限（疑似句柄泄漏）', description: '单进程打开的文件句柄数超过其 soft limit 的 80%，疑似句柄泄漏，耗尽后该进程无法打开新文件与连接。', heavy: false, enabled: true, platform: 'linux' },
+    { id: 'rule-a01', category: 'anomaly', level: 'warning', title: 'CPU 使用率异常波动', description: 'CPU 使用率较基线突增超过 50%', heavy: false, enabled: true, platform: 'any' },
+    { id: 'rule-a02', category: 'anomaly', level: 'info', title: '磁盘空间增长过快', description: '磁盘占用日增长率超过 5%', heavy: false, enabled: true, platform: 'any' },
+    { id: 'rule-a03', category: 'anomaly', level: 'critical', title: '内存泄漏嫌疑', description: '内存使用率连续 24 小时单调上升', heavy: true, enabled: false, platform: 'any' },
+    { id: 'rule-s01', category: 'security', level: 'critical', title: '异常 SSH 登录', description: '检测到非常用来源 IP 的 SSH 成功登录', heavy: false, enabled: true, platform: 'any' },
+    { id: 'rule-s02', category: 'security', level: 'warning', title: 'root 远程登录开启', description: 'sshd 配置允许 root 直接远程登录', heavy: false, enabled: true, platform: 'linux' },
+    { id: 'rule-s03', category: 'security', level: 'info', title: '弱口令策略', description: '密码策略不满足最小长度/复杂度要求', heavy: false, enabled: true, platform: 'any' },
+    { id: 'win_firewall_disabled', category: 'security', level: 'warning', title: 'Windows 防火墙未启用', description: '域 / 专用 / 公用网络配置文件中存在未启用的防火墙配置，主机暴露面增大。', heavy: false, enabled: true, platform: 'windows' },
+    { id: 'virus_known_process_fp', category: 'virus', level: 'critical', title: '命中已知恶意程序进程指纹', description: '进程列表命中已知恶意程序/木马/后门进程名指纹（与挖矿规则去重），高度疑似恶意程序正在运行，需立即人工排查。', heavy: false, enabled: true, platform: 'any' },
+    { id: 'virus_persistence_fp', category: 'virus', level: 'warning', title: '持久化点位近期新增或含下载执行特征', description: 'systemd 单元、init.d、rc.local、cron.d 等启动持久化点近 7 天新增脚本，或 rc/profile/bashrc 检出 curl|wget、base64 -d 下载执行特征。', heavy: false, enabled: true, platform: 'linux' },
+    { id: 'win_defender_realtime_off', category: 'virus', level: 'critical', title: 'Windows Defender 实时保护关闭', description: 'Microsoft Defender 实时保护被关闭或相关服务停止，主机失去恶意程序实时防护。', heavy: false, enabled: true, platform: 'windows' },
+    { id: 'heavy_virus_elf_suspect', category: 'virus', level: 'warning', title: '可执行文件疑似加壳', description: '对系统与用户目录下的 ELF 可执行文件做快速特征检查（UPX 加壳标记），加壳常被病毒用于免杀；需预装 strings，扫描开销大。', heavy: true, enabled: false, platform: 'linux' },
 ]
 
 /** 自动扫描：任务（内存 mock，save/delete/run 直接变更该数组） */

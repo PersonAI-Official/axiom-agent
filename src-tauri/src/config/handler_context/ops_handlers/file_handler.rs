@@ -6,6 +6,7 @@ use crab_chatagent::handler::{
 };
 use crab_chatagent::util::edit_engine::{apply_edits, FileEdit};
 use crab_chatagent::util::file_hash::{hash_bytes, hash_content, MAX_WRITE_BYTES};
+use crab_storage::OpsServerPo;
 
 use super::block_on_async;
 use super::shared::{
@@ -13,18 +14,19 @@ use super::shared::{
     REMOTE_BACKUP_MAX_BYTES, REMOTE_WRITE_MAX_BYTES, LEVEL_LOW, UPLOAD_MAX_BYTES,
 };
 use super::utils::{
-    backup_remote, confirmed_remote_mutation, truncate_chars, truncate_output,
-    validate_no_injection, validate_remote_path, OpsRiskVerdict,
+    backup_remote, confirmed_remote_content_write, confirmed_remote_mutation, target_is_windows,
+    truncate_chars, truncate_output, validate_no_injection, validate_remote_path_any,
+    validate_remote_path_os, OpsRiskVerdict,
 };
 use crate::config::file_backup::{CHANGE_ADDED, CHANGE_MODIFIED, CHANGE_DELETED};
+use crate::config::os_commands::{
+    file_size, find_files, grep_recursive, grep_tail, list_dir, path_exists, path_kind,
+    path_kind_or_new, read_file, remove, sample_large_file, tail, SEG_HEAD_MARK, SEG_MID_MARK,
+    SEG_TAIL_MARK,
+};
 use regex::Regex;
 
 // ─── file（远程文件） ────────────────────────────────────────
-
-/// 大文件采样段边界标记（独占一行，base64 内容不含该串）
-const SEG_HEAD_MARK: &str = "---SEG_HEAD---";
-const SEG_MID_MARK: &str = "---SEG_MID---";
-const SEG_TAIL_MARK: &str = "---SEG_TAIL---";
 
 pub struct TauriOpsFileHandler {
     deps: Arc<OpsSharedDeps>,
@@ -33,6 +35,23 @@ pub struct TauriOpsFileHandler {
 impl TauriOpsFileHandler {
     pub fn new(deps: Arc<OpsSharedDeps>) -> Self {
         Self { deps }
+    }
+
+    /// 目标服务器是否 Windows（优先连接测试回写的 distro，缺失时经 ssh 池探测）
+    fn is_windows(&self, server_id: &str, distro: &str) -> bool {
+        target_is_windows(&self.deps, server_id, distro)
+    }
+
+    /// 目标服务器解析 + 按 OS 的严格路径校验
+    ///
+    /// 保持历史的错误优先级：路径形态/注入（调用方先做 [`validate_remote_path_any`]）
+    /// → 绑定校验 → 服务器存在 → 目标系统严格校验。
+    fn resolve_target(&self, server_id: &str, path: &str) -> Result<(OpsServerPo, bool), String> {
+        self.deps.authorize_server_id(server_id)?;
+        let po = self.deps.server_po(server_id)?;
+        let is_windows = self.is_windows(server_id, &po.distro);
+        validate_remote_path_os(path, is_windows)?;
+        Ok((po, is_windows))
     }
 
     /// 只读命令执行 + 输出截断
@@ -49,12 +68,17 @@ impl TauriOpsFileHandler {
     }
 
     /// 拉取远程文件原文（备份用）；SSH 层失败返回 Err
-    fn fetch_remote(&self, server_id: &str, path: &str) -> Result<(bool, String), String> {
-        let result = block_on_async(
-            self.deps
-                .ssh_pool
-                .exec(server_id, &format!("cat -- \"{}\"", path), None),
-        )?;
+    fn fetch_remote(
+        &self,
+        server_id: &str,
+        path: &str,
+        is_windows: bool,
+    ) -> Result<(bool, String), String> {
+        let result = block_on_async(self.deps.ssh_pool.exec(
+            server_id,
+            &read_file(path, is_windows),
+            None,
+        ))?;
         // exit != 0 视为文件不存在（远程新建）；exit == 0 为覆盖写
         Ok((result.exit_code == 0, result.stdout))
     }
@@ -68,19 +92,10 @@ impl TauriOpsFileHandler {
         &self,
         server_id: &str,
         path: &str,
+        is_windows: bool,
     ) -> Result<(u64, Option<usize>, Vec<u8>), String> {
         // 段边界用独占行标记 + base64 单行（tr -d '\n' 兜底无 -w 的环境）保证还原
-        let command = format!(
-            "SIZE=$(stat -c%s -- \"{path}\"); printf 'SIZE:%s\\n' \"$SIZE\"; \
-             LINES=$(wc -l < \"{path}\" 2>/dev/null); printf 'LINES:%s\\n' \"$LINES\"; \
-             echo '{M_HEAD}'; head -c 8192 -- \"{path}\" | base64 | tr -d '\\n'; echo; \
-             echo '{M_MID}'; tail -c +$((SIZE/2+1)) -- \"{path}\" | head -c 8192 | base64 | tr -d '\\n'; echo; \
-             echo '{M_TAIL}'; tail -c 8192 -- \"{path}\" | base64 | tr -d '\\n'; echo",
-            path = path,
-            M_HEAD = SEG_HEAD_MARK,
-            M_MID = SEG_MID_MARK,
-            M_TAIL = SEG_TAIL_MARK,
-        );
+        let command = sample_large_file(path, is_windows);
         let result = block_on_async(self.deps.ssh_pool.exec(server_id, &command, None))?;
 
         let mut size: Option<u64> = None;
@@ -142,7 +157,7 @@ impl TauriOpsFileHandler {
         first
     }
 
-    /// 写/替换共用执行段：本地备份 → 风险判定 → 人工确认流 → SSH 写回 → 审计（§4.5/4.6）
+    /// 写/替换共用执行段：本地备份 → 风险判定 → 人工确认流 → 远程写回 → 审计（§4.5/4.6）
     ///
     /// 备份失败中止操作；`tool_name` 决定确认卡片与审计中的工具标识与确认等级来源。
     #[allow(clippy::too_many_arguments)]
@@ -155,6 +170,7 @@ impl TauriOpsFileHandler {
         exists: bool,
         old: &str,
         tool_name: &str,
+        is_windows: bool,
     ) -> Result<(), String> {
         let po = self.deps.server_po(server_id)?;
 
@@ -171,12 +187,7 @@ impl TauriOpsFileHandler {
 
         // 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）；
         // 判定串为语义化工具命令（与 enrich_start_args 预评估同串，命中判定缓存），
-        // base64 remote_cmd 仅用于执行
-        let b64 = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            content.as_bytes(),
-        );
-        let remote_cmd = format!("echo '{}' | base64 -d > \"{}\"", b64, path);
+        // 实际写回命令按目标系统在写回执行段内构造
         let tool_command = format!("{tool_name} {path}");
         let judged = self.deps.judge_risk(&[server_id.to_string()], &tool_command, intent);
         let verdict = OpsRiskVerdict {
@@ -189,83 +200,23 @@ impl TauriOpsFileHandler {
             impact: judged.impact.clone(),
         };
 
-        // 确认门（非交互流程命中阈值即拒）+ SSH 写入 + 审计；
+        // 确认门（非交互流程命中阈值即拒）+ 写回 + 审计；
         // 交互式 agent 的确认由引擎权限卡承担（工具参数 content 随权限卡展示）
-        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, tool_name)
-    }
-}
-
-impl OpsFileHandler for TauriOpsFileHandler {
-    fn read_remote_file(&self, server_id: &str, path: &str) -> Result<RemoteReadOutcome, String> {
-        validate_remote_path(path)?;
-        self.deps.authorize_server_id(server_id)?;
-        self.deps.server_po(server_id)?;
-
-        // 先取文件大小决定全量/采样；再按现有逻辑 cat 全量拉取（超 64KB 截断）
-        let size_out = self.exec_readonly(server_id, &format!("stat -c%s -- \"{}\"", path))?;
-        let size: u64 = size_out
-            .trim()
-            .parse()
-            .map_err(|_| format!("无法获取远程文件大小: {path}"))?;
-        let content = self.exec_readonly(server_id, &format!("cat -- \"{}\"", path))?;
-
-        if size <= MAX_WRITE_BYTES as u64 && content.len() <= MAX_WRITE_BYTES {
-            // ≤64KB 全量：hash 基于实际拉取的字节（长度参与 hash，与编辑侧 hash_bytes 一致）
-            return Ok(RemoteReadOutcome {
-                total_lines: Some(content.lines().count()),
-                hash: hash_bytes(content.as_bytes()),
-                size_bytes: content.len() as u64,
-                truncated: false,
-                content,
-            });
-        }
-
-        // >64KB（或 stat/cat 之间文件变大导致截断）：保留 64KB 截断内容，
-        // 追加远端命令取大小 + 头/中/尾三个 8KB 采样段，本地算采样 hash
-        let (size, total_lines, sample) = self.fetch_remote_sample(server_id, path)?;
-        Ok(RemoteReadOutcome {
-            content,
-            size_bytes: size,
-            total_lines,
-            hash: hash_content(size, &sample),
-            truncated: true,
-        })
+        confirmed_remote_content_write(
+            &self.deps,
+            &po,
+            is_windows,
+            &tool_command,
+            intent,
+            &verdict,
+            path,
+            content.as_bytes(),
+            tool_name,
+        )
     }
 
-    fn query_logs(
-        &self,
-        server_id: &str,
-        path: &str,
-        lines: Option<u32>,
-        grep: Option<&str>,
-    ) -> Result<String, String> {
-        validate_remote_path(path)?;
-        self.deps.authorize_server_id(server_id)?;
-        self.deps.server_po(server_id)?;
-        let lines = lines.unwrap_or(100).clamp(1, 1000);
-        let command = match grep {
-            Some(kw) if !kw.trim().is_empty() => {
-                validate_no_injection(kw)?;
-                format!("grep -- \"{}\" \"{}\" | tail -n {}", kw.trim(), path, lines)
-            }
-            _ => format!("tail -n {} -- \"{}\"", lines, path),
-        };
-        self.exec_readonly(server_id, &command)
-    }
-
-    fn list_remote_dir(
-        &self,
-        server_id: &str,
-        path: &str,
-    ) -> Result<Vec<OpsRemoteDirEntryVo>, String> {
-        validate_remote_path(path)?;
-        self.deps.authorize_server_id(server_id)?;
-        self.deps.server_po(server_id)?;
-        let output = self.exec_readonly(
-            server_id,
-            &format!("ls -la --time-style=long-iso -- \"{}\"", path),
-        )?;
-
+    /// 目录列表解析（`ls -la --time-style=long-iso` 形状；Windows 侧命令对齐同形状）
+    fn parse_dir_listing(output: &str) -> Vec<OpsRemoteDirEntryVo> {
         let mut entries = Vec::new();
         for line in output.lines() {
             if line.is_empty() || line.starts_with("total") {
@@ -298,7 +249,74 @@ impl OpsFileHandler for TauriOpsFileHandler {
                 modify_time: Some(format!("{} {}", fields[5], fields[6])),
             });
         }
-        Ok(entries)
+        entries
+    }
+}
+
+impl OpsFileHandler for TauriOpsFileHandler {
+    fn read_remote_file(&self, server_id: &str, path: &str) -> Result<RemoteReadOutcome, String> {
+        validate_remote_path_any(path)?;
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
+
+        // 先取文件大小决定全量/采样；再按现有逻辑读取全量（超 64KB 截断）
+        let size_out = self.exec_readonly(server_id, &file_size(path, is_windows))?;
+        let size: u64 = size_out
+            .trim()
+            .parse()
+            .map_err(|_| format!("无法获取远程文件大小: {path}"))?;
+        let content = self.exec_readonly(server_id, &read_file(path, is_windows))?;
+
+        if size <= MAX_WRITE_BYTES as u64 && content.len() <= MAX_WRITE_BYTES {
+            // ≤64KB 全量：hash 基于实际拉取的字节（长度参与 hash，与编辑侧 hash_bytes 一致）
+            return Ok(RemoteReadOutcome {
+                total_lines: Some(content.lines().count()),
+                hash: hash_bytes(content.as_bytes()),
+                size_bytes: content.len() as u64,
+                truncated: false,
+                content,
+            });
+        }
+
+        // >64KB（或 stat/cat 之间文件变大导致截断）：保留 64KB 截断内容，
+        // 追加远端命令取大小 + 头/中/尾三个 8KB 采样段，本地算采样 hash
+        let (size, total_lines, sample) = self.fetch_remote_sample(server_id, path, is_windows)?;
+        Ok(RemoteReadOutcome {
+            content,
+            size_bytes: size,
+            total_lines,
+            hash: hash_content(size, &sample),
+            truncated: true,
+        })
+    }
+
+    fn query_logs(
+        &self,
+        server_id: &str,
+        path: &str,
+        lines: Option<u32>,
+        grep: Option<&str>,
+    ) -> Result<String, String> {
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
+        let lines = lines.unwrap_or(100).clamp(1, 1000);
+        let command = match grep {
+            Some(kw) if !kw.trim().is_empty() => {
+                validate_no_injection(kw)?;
+                grep_tail(path, kw.trim(), lines, is_windows)
+            }
+            _ => tail(path, lines, is_windows),
+        };
+        self.exec_readonly(server_id, &command)
+    }
+
+    fn list_remote_dir(
+        &self,
+        server_id: &str,
+        path: &str,
+    ) -> Result<Vec<OpsRemoteDirEntryVo>, String> {
+        validate_remote_path_any(path)?;
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
+        let output = self.exec_readonly(server_id, &list_dir(path, is_windows))?;
+        Ok(Self::parse_dir_listing(&output))
     }
 
     fn find_remote_files(
@@ -308,21 +326,17 @@ impl OpsFileHandler for TauriOpsFileHandler {
         pattern: &str,
         max_depth: Option<u32>,
     ) -> Result<Vec<String>, String> {
-        validate_remote_path(path)?;
+        validate_remote_path_any(path)?;
         if pattern.trim().is_empty() {
             return Err("正则表达式不能为空".to_string());
         }
         // 正则仅本地过滤、不拼入远程命令，无注入风险
         let re = Regex::new(pattern).map_err(|e| format!("正则表达式无效: {e}"))?;
-        self.deps.authorize_server_id(server_id)?;
-        self.deps.server_po(server_id)?;
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
 
         let depth = max_depth.unwrap_or(5).clamp(1, 20);
         // path 已校验为绝对路径且无注入字符，find 参数安全
-        let output = self.exec_readonly(
-            server_id,
-            &format!("find \"{}\" -maxdepth {} -type f", path, depth),
-        )?;
+        let output = self.exec_readonly(server_id, &find_files(path, depth, is_windows))?;
 
         const MAX_RESULTS: usize = 500;
         let mut matches = Vec::new();
@@ -354,31 +368,22 @@ impl OpsFileHandler for TauriOpsFileHandler {
         include: Option<&str>,
         max_results: Option<u32>,
     ) -> Result<String, String> {
-        validate_remote_path(path)?;
+        validate_remote_path_any(path)?;
         if pattern.trim().is_empty() {
             return Err("正则表达式不能为空".to_string());
         }
         validate_no_injection(pattern)?;
-        self.deps.authorize_server_id(server_id)?;
-        self.deps.server_po(server_id)?;
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
 
-        let include_arg = match include {
-            Some(inc) if !inc.trim().is_empty() => {
-                validate_no_injection(inc)?;
-                format!(" --include=\"{}\"", inc.trim())
-            }
-            _ => String::new(),
-        };
-        let command = format!(
-            "grep -rn -E -- \"{}\" \"{}\"{}",
-            pattern.trim(),
-            path,
-            include_arg
-        );
+        if let Some(inc) = include.filter(|i| !i.trim().is_empty()) {
+            validate_no_injection(inc)?;
+        }
+        let command = grep_recursive(path, pattern.trim(), include, is_windows);
 
         let result = block_on_async(self.deps.ssh_pool.exec(server_id, &command, None))?;
-        // grep 退出码：0 = 有匹配；1 = 无匹配；其余为执行失败
-        if result.exit_code == 1 {
+        // grep 退出码：0 = 有匹配；1 = 无匹配；其余为执行失败。
+        // Windows 侧 Select-String 无匹配仍是退出码 0（输出为空），故一并按输出为空归一
+        if result.exit_code == 1 || (result.exit_code == 0 && result.stdout.trim().is_empty()) {
             return Ok("无匹配结果".to_string());
         }
         if result.exit_code != 0 {
@@ -405,18 +410,11 @@ impl OpsFileHandler for TauriOpsFileHandler {
         server_id: &str,
         path: &str,
     ) -> Result<RemoteDownloadOutcome, String> {
-        validate_remote_path(path)?;
-        self.deps.authorize_server_id(server_id)?;
-        let po = self.deps.server_po(server_id)?;
+        validate_remote_path_any(path)?;
+        let (po, is_windows) = self.resolve_target(server_id, path)?;
 
         // 1. 远端预检：目录直接拒绝（downloadRemoteFile 仅支持单文件），并取大小做上限校验
-        let stat_out = self.exec_readonly(
-            server_id,
-            &format!(
-                "if test -d \"{path}\"; then echo DIR; else stat -c%s -- \"{path}\"; fi",
-                path = path
-            ),
-        )?;
+        let stat_out = self.exec_readonly(server_id, &path_kind(path, is_windows))?;
         let stat_out = stat_out.trim();
         if stat_out == "DIR" {
             return Err(format!(
@@ -491,9 +489,8 @@ impl OpsFileHandler for TauriOpsFileHandler {
         path: &str,
         intent: &str,
     ) -> Result<RemoteUploadOutcome, String> {
-        validate_remote_path(path)?;
-        self.deps.authorize_server_id(server_id)?;
-        let po = self.deps.server_po(server_id)?;
+        validate_remote_path_any(path)?;
+        let (po, is_windows) = self.resolve_target(server_id, path)?;
 
         // 1. 本地源文件校验：必须存在且为文件，大小 ≤100MB
         let meta = std::fs::metadata(local_path)
@@ -511,13 +508,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
 
         // 2. 远端预检：目录直接拒绝（uploadRemoteFile 仅支持单文件）；
         //    已存在文件须 ≤1MB 备份上限（覆盖前快照原文件，超限拒绝覆盖）
-        let stat_out = self.exec_readonly(
-            server_id,
-            &format!(
-                "if test -d \"{path}\"; then echo DIR; else if test -e \"{path}\"; then stat -c%s -- \"{path}\"; else echo NEW; fi; fi",
-                path = path
-            ),
-        )?;
+        let stat_out = self.exec_readonly(server_id, &path_kind_or_new(path, is_windows))?;
         let stat_out = stat_out.trim();
         if stat_out == "DIR" {
             return Err(format!(
@@ -666,7 +657,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         content: &str,
         intent: &str,
     ) -> Result<(), String> {
-        validate_remote_path(path)?;
+        validate_remote_path_any(path)?;
         if content.len() > REMOTE_WRITE_MAX_BYTES {
             return Err(format!(
                 "写入内容超过 {}KB 上限，请改用 execCommand",
@@ -674,17 +665,26 @@ impl OpsFileHandler for TauriOpsFileHandler {
             ));
         }
 
-        // 0. 绑定校验：目标服务器必须在当前 quest 绑定的白名单内
-        self.deps.authorize_server_id(server_id)?;
+        // 0. 绑定校验（目标服务器必须在当前 quest 绑定的白名单内）+ 目标系统严格路径校验
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
 
         // 1. 拉取原文件（§4.6 写前快照；拉取失败中止）
-        let (exists, old) = self.fetch_remote(server_id, path)?;
+        let (exists, old) = self.fetch_remote(server_id, path, is_windows)?;
         if exists && old.len() > REMOTE_BACKUP_MAX_BYTES {
             return Err("原文件超过 1MB 备份上限，不允许走 writeRemoteFile，请改用 execCommand".to_string());
         }
 
-        // 2. 备份 + 风险判定 + 确认流 + SSH 写回 + 审计
-        self.commit_remote_write(server_id, path, content, intent, exists, &old, "writeRemoteFile")
+        // 2. 备份 + 风险判定 + 确认流 + 写回 + 审计
+        self.commit_remote_write(
+            server_id,
+            path,
+            content,
+            intent,
+            exists,
+            &old,
+            "writeRemoteFile",
+            is_windows,
+        )
     }
 
     fn create_remote_file(
@@ -694,7 +694,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         content: &str,
         intent: &str,
     ) -> Result<WriteOutcome, String> {
-        validate_remote_path(path)?;
+        validate_remote_path_any(path)?;
         if content.len() > MAX_WRITE_BYTES {
             return Err(format!(
                 "写入内容 {} 字节超出单次写入上限 {} 字节（64KB），已拒绝执行；超长内容请用占位符骨架分段填充（见 createRemoteFile 说明）",
@@ -703,14 +703,14 @@ impl OpsFileHandler for TauriOpsFileHandler {
             ));
         }
 
-        // 0. 绑定校验：目标服务器必须在当前 quest 绑定的白名单内
-        self.deps.authorize_server_id(server_id)?;
+        // 0. 绑定校验（目标服务器必须在当前 quest 绑定的白名单内）+ 目标系统严格路径校验
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
 
         // 1. 仅创建：远端已存在即报错（无 overwrite）
         let result = block_on_async(
             self.deps
                 .ssh_pool
-                .exec(server_id, &format!("test -e \"{}\"", path), None),
+                .exec(server_id, &path_exists(path, is_windows), None),
         )?;
         if result.exit_code == 0 {
             return Err(format!(
@@ -718,8 +718,17 @@ impl OpsFileHandler for TauriOpsFileHandler {
             ));
         }
 
-        // 2. 备份（新增快照）+ 风险判定 + 确认流 + SSH 写回 + 审计
-        self.commit_remote_write(server_id, path, content, intent, false, "", "createRemoteFile")?;
+        // 2. 备份（新增快照）+ 风险判定 + 确认流 + 写回 + 审计
+        self.commit_remote_write(
+            server_id,
+            path,
+            content,
+            intent,
+            false,
+            "",
+            "createRemoteFile",
+            is_windows,
+        )?;
 
         Ok(WriteOutcome {
             path: path.to_string(),
@@ -737,11 +746,11 @@ impl OpsFileHandler for TauriOpsFileHandler {
         expected_hash: &str,
         intent: &str,
     ) -> Result<EditOutcome, String> {
-        validate_remote_path(path)?;
-        self.deps.authorize_server_id(server_id)?;
+        validate_remote_path_any(path)?;
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
 
         // 1. 拉取全文（必须存在；可编辑文件 ≤64KB）
-        let (exists, old) = self.fetch_remote(server_id, path)?;
+        let (exists, old) = self.fetch_remote(server_id, path, is_windows)?;
         if !exists {
             return Err(format!("远程文件不存在或不可读: {path}"));
         }
@@ -765,7 +774,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let outcome = apply_edits(&old, &edits)?;
 
         // 4. 写回前二次校验：重新拉取全文比对 hash，不符则中止（TOCTOU 收口）
-        let (still_exists, fresh) = self.fetch_remote(server_id, path)?;
+        let (still_exists, fresh) = self.fetch_remote(server_id, path, is_windows)?;
         if !still_exists || hash_bytes(fresh.as_bytes()) != current_hash {
             return Err(
                 "写回前二次校验失败：远程文件在校验后被修改或删除，已中止写入；请重新 readRemoteFile 获取最新 hash 后重试"
@@ -773,7 +782,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             );
         }
 
-        // 5. 备份 + 风险判定 + 确认流 + SSH 写回 + 审计（一次写回，天然原子）
+        // 5. 备份 + 风险判定 + 确认流 + 写回 + 审计（一次写回，天然原子）
         self.commit_remote_write(
             server_id,
             path,
@@ -782,6 +791,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             true,
             &old,
             "editRemoteFileByReplace",
+            is_windows,
         )?;
 
         Ok(EditOutcome {
@@ -794,12 +804,11 @@ impl OpsFileHandler for TauriOpsFileHandler {
     }
 
     fn delete_remote_file(&self, server_id: &str, path: &str, intent: &str) -> Result<(), String> {
-        validate_remote_path(path)?;
-        self.deps.authorize_server_id(server_id)?;
-        let po = self.deps.server_po(server_id)?;
+        validate_remote_path_any(path)?;
+        let (po, is_windows) = self.resolve_target(server_id, path)?;
 
         // 1. 拉取原文件（必须存在；§4.6 删除前快照）
-        let (exists, old) = self.fetch_remote(server_id, path)?;
+        let (exists, old) = self.fetch_remote(server_id, path, is_windows)?;
         if !exists {
             return Err(format!("远程文件不存在或不可读: {path}"));
         }
@@ -819,8 +828,8 @@ impl OpsFileHandler for TauriOpsFileHandler {
 
         // 3. 风险判定 + 确认流（根据模型判定等级 + 系统配置阈值决定是否需要确认）；
         //    判定串为语义化工具命令（与 enrich_start_args 预评估同串，命中判定缓存），
-        //    rm 命令仅用于执行
-        let remote_cmd = format!("rm -f -- \"{}\"", path);
+        //    rm / Remove-Item 命令仅用于执行
+        let remote_cmd = remove(path, is_windows);
         let tool_command = format!("deleteRemoteFile {}", path);
         let judged = self.deps.judge_risk(&[server_id.to_string()], &tool_command, intent);
         let verdict = OpsRiskVerdict {
@@ -845,17 +854,17 @@ impl OpsFileHandler for TauriOpsFileHandler {
         replacement: &str,
         intent: &str,
     ) -> Result<usize, String> {
-        validate_remote_path(path)?;
+        validate_remote_path_any(path)?;
         if pattern.trim().is_empty() {
             return Err("正则表达式不能为空".to_string());
         }
         // 按行匹配语义（与 sed/grep 一致）：(?m) 下 ^/$ 为行首/行尾锚；
         // 默认模式 $ 只匹配整个内容的末尾，带换行的文件上行尾锚会全部落空
         let re = Regex::new(&format!("(?m){pattern}")).map_err(|e| format!("正则表达式无效: {e}"))?;
-        self.deps.authorize_server_id(server_id)?;
+        let (_, is_windows) = self.resolve_target(server_id, path)?;
 
         // 1. 拉取原文件（必须存在；§4.6 替换前快照）
-        let (exists, old) = self.fetch_remote(server_id, path)?;
+        let (exists, old) = self.fetch_remote(server_id, path, is_windows)?;
         if !exists {
             return Err(format!("远程文件不存在或不可读: {path}"));
         }
@@ -876,8 +885,17 @@ impl OpsFileHandler for TauriOpsFileHandler {
             ));
         }
 
-        // 3. 备份 + 风险判定 + 确认流 + SSH 写回 + 审计（与 writeRemoteFile 同一执行段）
-        self.commit_remote_write(server_id, path, &new, intent, true, &old, "regexReplaceRemoteFile")?;
+        // 3. 备份 + 风险判定 + 确认流 + 写回 + 审计（与 writeRemoteFile 同一执行段）
+        self.commit_remote_write(
+            server_id,
+            path,
+            &new,
+            intent,
+            true,
+            &old,
+            "regexReplaceRemoteFile",
+            is_windows,
+        )?;
         Ok(count)
     }
 
@@ -893,5 +911,57 @@ impl OpsFileHandler for TauriOpsFileHandler {
             explanation: v.explanation,
             impact: v.impact,
         }
+    }
+}#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 解析器对 Linux `ls -la --time-style=long-iso` 真实输出（本文档实测抓取）
+    #[test]
+    fn parse_linux_long_iso_listing() {
+        let output = "total 214\n\
+drwxr-xr-x 1 pucong 197121      0 2026-09-26 20:56 .\n\
+drwxr-xr-x 1 pucong 197121      0 2026-09-26 20:59 ..\n\
+-rw-r--r-- 1 pucong 197121      3 2026-09-26 20:56 a&b (x).txt\n\
+-rw-r--r-- 1 pucong 197121 204820 2026-09-26 20:54 big.log\n\
+lrwxrwxrwx 1 root   root       11 2026-09-26 20:54 link -> big.log\n\
+drwxr-xr-x 1 pucong 197121      0 2026-09-26 20:54 中文 目录\n";
+        let entries = TauriOpsFileHandler::parse_dir_listing(output);
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        assert_eq!(entries[0].name, "a&b (x).txt");
+        assert_eq!(entries[0].entry_type, "file");
+        assert_eq!(entries[0].size, Some(3));
+        assert_eq!(entries[0].modify_time.as_deref(), Some("2026-09-26 20:56"));
+        assert_eq!(entries[1].name, "big.log");
+        assert_eq!(entries[1].size, Some(204820));
+        // 符号链接只展示 link 名，类型为 link
+        assert_eq!(entries[2].name, "link");
+        assert_eq!(entries[2].entry_type, "link");
+        assert_eq!(entries[3].name, "中文 目录");
+        assert_eq!(entries[3].entry_type, "dir");
+        assert_eq!(entries[3].size, None);
+    }
+
+    /// 解析器对 Windows 侧命令真实输出（cmd.exe /C 实测抓取）无需分叉即可复用
+    #[test]
+    fn parse_windows_aligned_listing() {
+        let output = "d--------- 1 - - 0 2026-09-26 20:54 sub\r\n\
+d--------- 1 - - 0 2026-09-26 20:54 中文 目录\r\n\
+---------- 1 - - 3 2026-09-26 20:56 a&b (x).txt\r\n\
+---------- 1 - - 204820 2026-09-26 20:54 big.log\r\n\
+---------- 1 - - 15 2026-09-26 20:54 crlf.txt\r\n";
+        let entries = TauriOpsFileHandler::parse_dir_listing(output);
+        assert_eq!(entries.len(), 5, "{entries:?}");
+        assert_eq!(entries[0].name, "sub");
+        assert_eq!(entries[0].entry_type, "dir");
+        assert_eq!(entries[0].size, None);
+        assert_eq!(entries[1].name, "中文 目录");
+        assert_eq!(entries[1].entry_type, "dir");
+        assert_eq!(entries[2].name, "a&b (x).txt");
+        assert_eq!(entries[2].size, Some(3));
+        assert_eq!(entries[2].modify_time.as_deref(), Some("2026-09-26 20:56"));
+        assert_eq!(entries[3].name, "big.log");
+        assert_eq!(entries[3].size, Some(204820));
+        assert_eq!(entries[4].name, "crlf.txt");
     }
 }

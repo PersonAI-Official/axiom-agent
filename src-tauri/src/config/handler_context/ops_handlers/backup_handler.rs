@@ -8,12 +8,13 @@ use crab_chatagent::handler::{
 use super::block_on_async;
 use super::shared::OpsSharedDeps;
 use super::utils::{
-    backup_remote, confirmed_remote_mutation, exec_remote_and_audit, validate_remote_path,
-    OpsRiskVerdict,
+    backup_remote, confirmed_remote_content_write, target_is_windows, validate_remote_path_os,
+    write_remote_content, OpsRiskVerdict,
 };
 use crate::config::file_backup::{
     BackupIndexEntry, BackupIndexReader, CHANGE_MODIFIED, MAX_LIST_ENTRIES,
 };
+use crate::config::os_commands::read_file;
 
 // ─── backup（备份管理） ──────────────────────────────────────
 
@@ -58,8 +59,12 @@ impl TauriOpsBackupHandler {
     }
 
     /// 恢复前置：版本校验 + 读取备份内容 + 恢复前再备份远程当前内容（保证可逆）。
-    /// 返回 (服务器, 远程写回命令, 工具命令名)
-    fn prepare_restore(&self, file_uuid: &str, version: &str) -> Result<(crab_storage::OpsServerPo, String, String), String> {
+    /// 返回 (服务器, 目标路径, 待写回内容, 工具命令名)
+    fn prepare_restore(
+        &self,
+        file_uuid: &str,
+        version: &str,
+    ) -> Result<(crab_storage::OpsServerPo, String, Vec<u8>, String), String> {
         if version != "old" && version != "new" {
             return Err(format!("version 只能为 old / new: {version}"));
         }
@@ -69,6 +74,7 @@ impl TauriOpsBackupHandler {
             .clone()
             .ok_or_else(|| "该备份条目为本地备份，请走本地恢复流程".to_string())?;
         let po = self.deps.server_po(&server_id)?;
+        let is_windows = target_is_windows(&self.deps, &server_id, &po.distro);
 
         let reader = BackupIndexReader::new(&self.deps.data_dir.to_string_lossy(), &quest_id);
         let content = reader
@@ -78,14 +84,14 @@ impl TauriOpsBackupHandler {
             return Err("备份内容超过 1MB，不允许自动恢复".to_string());
         }
         let path = entry.original_file_path.clone();
-        validate_remote_path(&path)?;
+        validate_remote_path_os(&path, is_windows)?;
 
         // 恢复前先把远程当前内容再备份一次（拉取失败中止）
-        let fetch = block_on_async(
-            self.deps
-                .ssh_pool
-                .exec(&server_id, &format!("cat -- \"{}\"", path), None),
-        )?;
+        let fetch = block_on_async(self.deps.ssh_pool.exec(
+            &server_id,
+            &read_file(&path, is_windows),
+            None,
+        ))?;
         let exists = fetch.exit_code == 0;
         if exists && fetch.stdout.len() > 1024 * 1024 {
             return Err("远程当前文件超过 1MB 备份上限，已中止恢复".to_string());
@@ -103,10 +109,8 @@ impl TauriOpsBackupHandler {
             CHANGE_MODIFIED,
         )?;
 
-        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &content);
-        let remote_cmd = format!("echo '{}' | base64 -d > \"{}\"", b64, path);
         let tool_command = format!("restoreRemoteBackup {} ({})", path, version);
-        Ok((po, remote_cmd, tool_command))
+        Ok((po, path, content, tool_command))
     }
 
     /// 恢复操作的风险裁定（explanation 优先取 intent）；
@@ -134,15 +138,18 @@ impl TauriOpsBackupHandler {
         version: &str,
         intent: &str,
     ) -> Result<(), String> {
-        let (po, remote_cmd, tool_command) = self.prepare_restore(file_uuid, version)?;
+        let (po, path, content, tool_command) = self.prepare_restore(file_uuid, version)?;
         let verdict = self.restore_verdict(&po.id, &tool_command, intent);
-        exec_remote_and_audit(
+        let is_windows = target_is_windows(&self.deps, &po.id, &po.distro);
+        write_remote_content(
             &self.deps,
             &po,
+            is_windows,
             &tool_command,
             intent,
             &verdict,
-            &remote_cmd,
+            &path,
+            &content,
             Some("user"),
         )
     }
@@ -212,13 +219,24 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
         version: &str,
         intent: &str,
     ) -> Result<(), String> {
-        let (po, remote_cmd, tool_command) = self.prepare_restore(file_uuid, version)?;
+        let (po, path, content, tool_command) = self.prepare_restore(file_uuid, version)?;
         // 绑定校验：恢复目标服务器必须在当前 quest 绑定的白名单内
         self.deps.authorize_server_id(&po.id)?;
         let verdict = self.restore_verdict(&po.id, &tool_command, intent);
-        // 确认门（非交互流程命中阈值即拒）-> SSH 写回 + 审计；
+        // 确认门（非交互流程命中阈值即拒）-> 写回 + 审计；
         // 交互式 agent 的确认由引擎权限卡承担
-        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "restoreRemoteBackup")
+        let is_windows = target_is_windows(&self.deps, &po.id, &po.distro);
+        confirmed_remote_content_write(
+            &self.deps,
+            &po,
+            is_windows,
+            &tool_command,
+            intent,
+            &verdict,
+            &path,
+            &content,
+            "restoreRemoteBackup",
+        )
     }
 
     fn assess_restore_risk(&self, file_uuid: &str, version: &str, intent: &str) -> OpsRiskAssessVo {

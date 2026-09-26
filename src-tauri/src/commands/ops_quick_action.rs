@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::config::os_probe::powershell;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
@@ -55,61 +56,106 @@ pub struct SaveQuickActionRequest {
     pub sort_order: Option<i32>,
 }
 
-/// 内置快捷操作定义
-fn builtin_actions() -> Vec<QuickAction> {
+/// 内置操作的元信息（id / 名称 / 图标 / 排序），命令按目标系统另取
+const BUILTIN_META: [(&str, &str, &str, i32); 5] = [
+    ("builtin:memory_usage", "查看内存使用", "memory", 1),
+    ("builtin:recent_logs", "查看最近系统日志", "logs", 2),
+    ("builtin:disk_usage", "检查磁盘占用", "disk", 3),
+    ("builtin:top_processes", "查看 TOP 进程", "cpu", 4),
+    ("builtin:ping_check", "Ping 连通性检查", "ping", 5),
+];
+
+/// 按目标系统返回内置操作命令
+///
+/// Windows 目标由插件以 `cmd.exe /C` 执行，Linux 命令一律失败；
+/// Windows 侧走 PowerShell（强制 UTF-8 输出，避免中文控制台代码页乱码），
+/// 其中 `CPU` 列为进程累计处理器时间（秒），非瞬时占比。
+fn builtin_commands(is_windows: bool) -> [String; 5] {
+    if is_windows {
+        [
+            powershell("$os=Get-CimInstance Win32_OperatingSystem; $t=$os.TotalVisibleMemorySize/1MB; $f=$os.FreePhysicalMemory/1MB; Write-Output ('Total: {0:N1} GB' -f $t); Write-Output ('Free:  {0:N1} GB' -f $f); Write-Output ('Used:  {0:P1}' -f (($t-$f)/$t))"),
+            powershell("Get-WinEvent -LogName System -MaxEvents 50 | Select-Object TimeCreated,Id,LevelDisplayName,ProviderName | Format-Table -AutoSize"),
+            powershell("Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { Write-Output ($_.DeviceID + ' Total: ' + [math]::Round($_.Size/1GB,1) + ' GB, Free: ' + [math]::Round($_.FreeSpace/1GB,1) + ' GB') }"),
+            powershell("Get-Process | Sort-Object CPU -Descending | Select-Object -First 20 Name,Id,CPU,@{n='Mem(MB)';e={[math]::Round($_.WorkingSet64/1MB,1)}} | Format-Table -AutoSize"),
+            "ping -n 3 8.8.8.8".to_string(),
+        ]
+    } else {
+        [
+            "free -h && echo '---' && cat /proc/meminfo | head -10".to_string(),
+            "journalctl --no-pager -n 50 --since '30 min ago'".to_string(),
+            "df -h && echo '---' && du -sh /var/log /tmp /home 2>/dev/null".to_string(),
+            "ps aux --sort=-%cpu | head -20".to_string(),
+            "ping -c 4 8.8.8.8 && echo '---' && ping -c 4 114.114.114.114".to_string(),
+        ]
+    }
+}
+
+/// 内置快捷操作定义（命令按目标系统选择）
+fn builtin_actions(is_windows: bool) -> Vec<QuickAction> {
+    let commands = builtin_commands(is_windows);
+    BUILTIN_META
+        .iter()
+        .zip(commands)
+        .map(|((id, name, icon, sort_order), command)| QuickAction {
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+            icon: Some((*icon).to_string()),
+            command,
+            builtin: true,
+            sort_order: *sort_order,
+        })
+        .collect()
+}
+
+/// 诊断检查项（Linux 目标）
+fn diagnose_commands() -> Vec<(&'static str, String)> {
     vec![
-        QuickAction {
-            id: "builtin:memory_usage".to_string(),
-            name: "查看内存使用".to_string(),
-            icon: Some("memory".to_string()),
-            command: "free -h && echo '---' && cat /proc/meminfo | head -10".to_string(),
-            builtin: true,
-            sort_order: 1,
-        },
-        QuickAction {
-            id: "builtin:recent_logs".to_string(),
-            name: "查看最近系统日志".to_string(),
-            icon: Some("logs".to_string()),
-            command: "journalctl --no-pager -n 50 --since '30 min ago'".to_string(),
-            builtin: true,
-            sort_order: 2,
-        },
-        QuickAction {
-            id: "builtin:disk_usage".to_string(),
-            name: "检查磁盘占用".to_string(),
-            icon: Some("disk".to_string()),
-            command: "df -h && echo '---' && du -sh /var/log /tmp /home 2>/dev/null".to_string(),
-            builtin: true,
-            sort_order: 3,
-        },
-        QuickAction {
-            id: "builtin:top_processes".to_string(),
-            name: "查看 TOP 进程".to_string(),
-            icon: Some("cpu".to_string()),
-            command: "ps aux --sort=-%cpu | head -20".to_string(),
-            builtin: true,
-            sort_order: 4,
-        },
-        QuickAction {
-            id: "builtin:ping_check".to_string(),
-            name: "Ping 连通性检查".to_string(),
-            icon: Some("ping".to_string()),
-            command: "ping -c 4 8.8.8.8 && echo '---' && ping -c 4 114.114.114.114".to_string(),
-            builtin: true,
-            sort_order: 5,
-        },
+        ("系统信息", "uname -a && uptime".to_string()),
+        (
+            "CPU 使用",
+            "top -bn1 | grep 'Cpu(s)' && echo '---' && cat /proc/loadavg".to_string(),
+        ),
+        ("内存使用", "free -h".to_string()),
+        ("磁盘使用", "df -h".to_string()),
+        ("网络连接", "ss -tlnp 2>/dev/null | head -20".to_string()),
+        (
+            "关键进程",
+            "systemctl list-units --type=service --state=running --no-pager | head -20".to_string(),
+        ),
     ]
 }
 
-/// 诊断检查项
-fn diagnose_commands() -> Vec<(&'static str, &'static str)> {
+/// 诊断检查项（Windows 目标）
+///
+/// 插件端以 `cmd.exe /C` 执行命令，上述 Linux 命令在 Windows 上必然失败，
+/// 这里改用等价的 PowerShell 命令（`powershell()` 已强制 UTF-8 输出，
+/// 避免中文控制台代码页经解码后出现乱码）。
+fn diagnose_commands_windows() -> Vec<(&'static str, String)> {
     vec![
-        ("系统信息", "uname -a && uptime"),
-        ("CPU 使用", "top -bn1 | grep 'Cpu(s)' && echo '---' && cat /proc/loadavg"),
-        ("内存使用", "free -h"),
-        ("磁盘使用", "df -h"),
-        ("网络连接", "ss -tlnp 2>/dev/null | head -20"),
-        ("关键进程", "systemctl list-units --type=service --state=running --no-pager | head -20"),
+        (
+            "系统信息",
+            powershell("$os=Get-CimInstance Win32_OperatingSystem; Write-Output ('Host: ' + $env:COMPUTERNAME); Write-Output ('OS: ' + $os.Caption + ' ' + $os.Version); $u=(Get-Date) - $os.LastBootUpTime; Write-Output ('Uptime: {0}d {1}h {2}m' -f $u.Days,$u.Hours,$u.Minutes)"),
+        ),
+        (
+            "CPU 使用",
+            powershell("$c=Get-CimInstance Win32_Processor | Select-Object -First 1; Write-Output ('CPU: ' + $c.Name); Write-Output ('Load: ' + $c.LoadPercentage + '%')"),
+        ),
+        (
+            "内存使用",
+            powershell("$os=Get-CimInstance Win32_OperatingSystem; $t=$os.TotalVisibleMemorySize/1MB; $f=$os.FreePhysicalMemory/1MB; Write-Output ('Total: {0:N1} GB' -f $t); Write-Output ('Free:  {0:N1} GB' -f $f); Write-Output ('Used:  {0:P1}' -f (($t-$f)/$t))"),
+        ),
+        (
+            "磁盘使用",
+            powershell("Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { Write-Output ($_.DeviceID + ' Total: ' + [math]::Round($_.Size/1GB,1) + ' GB, Free: ' + [math]::Round($_.FreeSpace/1GB,1) + ' GB') }"),
+        ),
+        (
+            "网络连接",
+            powershell("Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Select-Object -First 20 LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize"),
+        ),
+        (
+            "关键进程",
+            powershell("Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 20 Name,Id,@{n='Mem(MB)';e={[math]::Round($_.WorkingSet64/1MB,1)}} | Format-Table -AutoSize"),
+        ),
     ]
 }
 
@@ -135,11 +181,14 @@ async fn save_custom_actions(state: &AppState, actions: &[QuickAction]) -> Resul
 }
 
 /// 查询全部快捷操作（内置 + 自定义，按 sort_order 排序）
+///
+/// 列表接口没有服务器上下文，内置操作返回通用（Linux）命令文案；
+/// 实际执行由 `ops_quick_action_run` 按目标系统选择命令集。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_quick_action_list(
     state: State<'_, AppState>,
 ) -> Result<Res<Vec<QuickAction>>, AppError> {
-    let mut actions = builtin_actions();
+    let mut actions = builtin_actions(false);
     let mut custom = load_custom_actions(&state).await?;
     actions.append(&mut custom);
     actions.sort_by_key(|a| a.sort_order);
@@ -210,21 +259,25 @@ pub async fn ops_quick_action_run(
     action_id: String,
     server_id: String,
 ) -> Result<Res<QuickActionResult>, AppError> {
-    // 查找操作定义
-    let mut actions = builtin_actions();
-    let mut custom = load_custom_actions(&state).await?;
-    actions.append(&mut custom);
-    let action = actions
-        .into_iter()
-        .find(|a| a.id == action_id)
-        .ok_or_else(|| AppError::NotFound("快捷操作不存在".into()))?;
-
     // 校验服务器存在
     let server = state
         .ops_server_mapper
         .get_by_id(&server_id)
         .await?
         .ok_or_else(|| AppError::NotFound("服务器不存在".into()))?;
+
+    // 查找操作定义：内置操作按目标系统取对应命令集
+    let is_windows = state
+        .ssh_connection_pool
+        .server_is_windows(&server_id, &server.distro)
+        .await;
+    let mut actions = builtin_actions(is_windows);
+    let mut custom = load_custom_actions(&state).await?;
+    actions.append(&mut custom);
+    let action = actions
+        .into_iter()
+        .find(|a| a.id == action_id)
+        .ok_or_else(|| AppError::NotFound("快捷操作不存在".into()))?;
 
     // 变量替换
     let command = action
@@ -265,17 +318,29 @@ pub async fn ops_quick_diagnose(
     server_id: String,
 ) -> Result<Res<Vec<QuickActionResult>>, AppError> {
     // 校验服务器存在
-    let _server = state
+    let server = state
         .ops_server_mapper
         .get_by_id(&server_id)
         .await?
         .ok_or_else(|| AppError::NotFound("服务器不存在".into()))?;
 
-    let checks = diagnose_commands();
+    // 按目标系统选择命令集：Linux 命令在 Windows 目标上必然整体失败
+    let is_windows = state
+        .ssh_connection_pool
+        .server_is_windows(&server_id, &server.distro)
+        .await;
+    let checks = if is_windows {
+        diagnose_commands_windows()
+    } else {
+        diagnose_commands()
+    };
     let mut results = Vec::with_capacity(checks.len());
 
     for (name, command) in checks {
-        let result = state.ssh_connection_pool.exec(&server_id, command, None).await;
+        let result = state
+            .ssh_connection_pool
+            .exec(&server_id, &command, None)
+            .await;
         match result {
             Ok(r) => {
                 let ok = r.exit_code == 0;

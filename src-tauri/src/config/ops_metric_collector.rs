@@ -10,6 +10,15 @@
 //! 系统线程总数（/proc/PID/task 目录计数）与内核线程上限（/proc/sys/kernel/threads-max）、
 //! 网络最大带宽（up 状态物理网卡速率之和）。
 //!
+//! Windows 目标（连接测试回写含 windows 的 `distro`，或为空时由
+//! `SshConnectionPool::server_is_windows` 现场探测）改用 [`WINDOWS_COLLECT_SCRIPT`]：
+//! 插件端在目标机以 `cmd.exe /C` 执行，脚本由 `powershell -Command` 包装（见 `os_probe::powershell`），
+//! 数据全部取自 CIM / cmdlet（不使用 `wmic`、`dmidecode`、`/proc`、`/sys`），
+//! 分段名与解析出口与 Linux 版一致，解析走 [`parse_collect_output_windows`]。
+//! Windows 上取不到的维度：loadavg（无对应概念，置空）、文件描述符上限与内核线程上限
+//! （无对应限制，置 0，连接数/线程数占比告警自动跳过）、systemd 的 failed 服务状态
+//! （Win32_Service 无该状态，只区分 running/stopped）。
+//!
 //! 使用等级：指标采集全等级运行（服务器管理页水位/趋势数据的来源）；采集器内的
 //! 告警链路（阈值/突增/服务监控/失联告警）仅高级等级运行，低等级只采集指标与状态
 //! 供页面展示，不产生告警与通知（每轮循环重读等级，切换后下一轮生效）。
@@ -91,7 +100,7 @@ const FLAP_WINDOW_MIN: i64 = 10;
 /// 服务状态频繁变更默认次数阈值（窗口内变更次数达到即告警）
 const FLAP_COUNT: u32 = 4;
 
-/// 采样命令：一次 exec 顺序执行，@@标记@@ 分段
+/// 采样命令（Linux 目标；Windows 目标见 [`WINDOWS_COLLECT_SCRIPT`]）：一次 exec 顺序执行，@@标记@@ 分段
 /// SVC/DOCKER/PODMAN/PING 段放在 LOAD 前：无 systemd/docker/podman/ping 的主机对应命令失败
 /// 也不影响整体 exit_code（由最后的 cat /proc/loadavg 决定）
 /// PING 目标由 `system_config` 的 `opsNetPingTarget` 配置（默认 223.5.5.5），
@@ -135,6 +144,79 @@ fn build_collect_command(ping_target: &str) -> String {
     )
 }
 
+/// Windows 采样脚本（PowerShell 单行，由 [`build_collect_command_windows`] 经
+/// `os_probe::powershell` 包装后下发，插件端在目标机以 `cmd.exe /C` 执行）
+///
+/// 分段名与 Linux 版一一对应，数据形状尽量对齐既有解析器：MEM（`Mem: 总量 已用 可用`，MB）、
+/// DISK（df 风格一行，末列 `/` 代表系统盘）、PHYSMEM（每条内存一行 `Size: N MB`）、
+/// UPTIME/CPUINFO/MAXCONN/THREADS/MAXTHREADS/BW/PORTS/PROCS/DOCKER/PODMAN 直接复用既有解析器；
+/// 形状无法对齐的 CPU/DISKS/NET/DISKIO/CONN/PING/SVC 段由 `parse_windows_*` / `sum_windows_*` 解析。
+///
+/// 约束（见 `os_probe::powershell` 的说明）：脚本内不得出现 `%`（cmd 会做 `%VAR%` 展开），
+/// 故 df 表头的 `Use%` 写作 `Use`、数据行的百分号用 `[char]37` 拼接；字符串一律用单引号。
+/// 脚本内的 `|` / `&` / `{` 等 cmd 特殊字符都位于外层双引号内，cmd 不做解析。
+/// `@@LOAD@@` 为最后一段（Windows 无 loadavg，留空）：整条命令的 exit_code 由它决定（恒为 0），
+/// 单段失败只丢该段内容，不影响其余段与整体成败。
+const WINDOWS_COLLECT_SCRIPT: &str = concat!(
+    // 分段包装：先输出段标记再执行段体；段体异常被 try/catch 吞掉（该段为空，其余段继续）
+    "function Sec($n,$b){ '@@'+$n+'@@'; try { & $b } catch { } }; ",
+    // CPU 使用率：PerfOS 的 _Total 处理器时间（单次查询约 0.3s）；取不到时回退各插槽 LoadPercentage 均值
+    "Sec 'CPU' { $v=(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '_Total' }).PercentProcessorTime; if ($v -eq $null) { $v=(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average }; [math]::Round($v,1) }; ",
+    // 内存：free -m 的 Mem 行形状（总量/已用/可用 MB）；可用内存优先取 AvailableMBytes（含待机缓存，与任务管理器口径一致）
+    "Sec 'MEM' { $os=Get-CimInstance Win32_OperatingSystem; $t=[math]::Round($os.TotalVisibleMemorySize/1024); $a=[math]::Round($os.FreePhysicalMemory/1024); $m=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue; if ($m -and $m.AvailableMBytes -gt 0) { $a=$m.AvailableMBytes }; 'Mem: ' + $t + ' ' + ($t-$a) + ' ' + $a + ' 0 0 0' }; ",
+    // 系统盘（$env:SystemDrive）：df -m / 的形状；末列 / 是 parse_disk 选择根分区的哨兵，Windows 下代表系统盘
+    "Sec 'DISK' { $sd=$env:SystemDrive; $d=Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq $sd }; 'Filesystem 1M-blocks Used Available Use Mounted on'; $sd + ' ' + [math]::Round($d.Size/1MB) + ' ' + [math]::Round(($d.Size-$d.FreeSpace)/1MB) + ' ' + [math]::Round($d.FreeSpace/1MB) + ' ' + [math]::Round(100*($d.Size-$d.FreeSpace)/$d.Size) + [char]37 + ' /' }; ",
+    // 固定磁盘清单：设备|挂载点|总量MB|使用率（对应 df 的多分区列表）
+    "Sec 'DISKS' { Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DriveType -eq 3 } | ForEach-Object { $_.DeviceID + '|' + $_.DeviceID + '\\|' + [math]::Round($_.Size/1MB) + '|' + [math]::Round(100*($_.Size-$_.FreeSpace)/$_.Size,1) } }; ",
+    // 物理内存条：dmidecode 的 Size 行形状（每条内存一行）
+    "Sec 'PHYSMEM' { Get-CimInstance Win32_PhysicalMemory | ForEach-Object { 'Size: ' + [math]::Round($_.Capacity/1MB) + ' MB' } }; ",
+    // 无 dmidecode / SMBIOS 表可读，保留空段（解析为 0，物理内存总量已由 PHYSMEM 给出）
+    "Sec 'DMIRAW' { }; ",
+    // 网络累计字节：网卡名（可能含空格与中文）|收字节|发字节（RawData 类的 *Persec 列即累计计数）
+    "Sec 'NET' { Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface | ForEach-Object { $_.Name + '|' + $_.BytesReceivedPersec + '|' + $_.BytesSentPersec } }; ",
+    // 物理磁盘累计字节：磁盘实例名|读字节|写字节（_Total 实例由解析侧排除，避免翻倍）
+    "Sec 'DISKIO' { Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk | ForEach-Object { $_.Name + '|' + $_.DiskReadBytesPersec + '|' + $_.DiskWriteBytesPersec } }; ",
+    // 运行时间：LastBootUpTime 至今秒数（与 /proc/uptime 首列同量纲）
+    "Sec 'UPTIME' { $os=Get-CimInstance Win32_OperatingSystem; [int]((Get-Date)-$os.LastBootUpTime).TotalSeconds }; ",
+    // CPU 核数：逻辑处理器数（与 nproc 同口径）
+    "Sec 'CPUINFO' { (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors }; ",
+    // TCP 连接总数与 TIME_WAIT：MSFT_NetTCPConnection 的 State 枚举（11 = TimeWait，枚举值不受系统语言影响）
+    "Sec 'CONN' { try { $c=@(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -ErrorAction Stop); 'Total: ' + $c.Count; 'TimeWait: ' + @($c | Where-Object { $_.State -eq 11 }).Count } catch { '__NO_SS__' } }; ",
+    // 监听 TCP 端口（State 2 = Listen）；不可用时打 __NO_SS__ 标记，关键端口存活判定跳过
+    "Sec 'PORTS' { try { @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -ErrorAction Stop) | Where-Object { $_.State -eq 2 } | ForEach-Object { $_.LocalPort } | Sort-Object -Unique } catch { '__NO_SS__' } }; ",
+    // 进程名（不含 .exe，与 ps -o comm= 同口径）；不可用时打 __NO_PS__ 标记
+    "Sec 'PROCS' { $p=@(Get-Process -ErrorAction SilentlyContinue); if ($p.Count -eq 0) { '__NO_PS__' } else { $p.ProcessName | Sort-Object -Unique } }; ",
+    // Windows 无 ulimit -n（句柄上限不是文件描述符概念），置 0 → 连接数占比告警跳过
+    "Sec 'MAXCONN' { 0 }; ",
+    // 系统线程总数：各进程线程数之和（与 /proc/PID/task 计数同口径）
+    "Sec 'THREADS' { (Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.Threads.Count } | Measure-Object -Sum).Sum }; ",
+    // Windows 无内核线程上限（threads-max），置 0 → 线程数占比告警跳过
+    "Sec 'MAXTHREADS' { 0 }; ",
+    // 最大带宽：已连接（MediaConnectState 1）物理网卡（HardwareInterface）的速率，每行「接口索引 Mb/s」；
+    // 接口名随系统语言本地化（如「以太网」），故用与语言无关的接口索引，凑成 parse_max_bandwidth 的两列形状
+    "Sec 'BW' { Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter | Where-Object { $_.MediaConnectState -eq 1 -and $_.HardwareInterface -and $_.Speed -gt 0 } | ForEach-Object { $_.InterfaceIndex.ToString() + ' ' + [math]::Round($_.Speed/1000000) } }; ",
+    // 服务：全部 Running + 自动启动但未运行（异常信号）；按会话创建的用户服务（名字带 `_<会话十六进制>`
+    // 后缀，每次登录换名）排除，否则会话轮换会被误判为「服务已消失」而永久告警；
+    // 枚举失败打 __NO_SYSTEMD__ 标记并跳过基线对比，防误报
+    "Sec 'SVC' { $s=@(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue); if ($s.Count -eq 0) { '__NO_SYSTEMD__' } else { $s | Where-Object { ($_.State -eq 'Running' -or ($_.StartMode -eq 'Auto' -and $_.State -ne 'Running')) -and $_.Name -notmatch '_[0-9a-f]{5,}$' } | ForEach-Object { $_.Name + '|' + $_.State + '|' + $_.StartMode } } }; ",
+    // 容器：Windows 上 docker/podman 通常不存在（存在时同样用 --format 输出，形状与 Linux 版一致）；
+    // 命令不存在或执行失败（服务未启动，$LASTEXITCODE != 0）都打 __NO_XXX__ 占位跳过监控，
+    // 避免把「来源不可用」误判为「基线容器全部消失」（与 Linux 版 `|| echo __NO_DOCKER__` 同义）
+    "Sec 'DOCKER' { if (Get-Command docker -ErrorAction SilentlyContinue) { $o=docker ps -a --format '{{.Names}}|{{.Status}}'; if ($LASTEXITCODE -eq 0) { $o } else { '__NO_DOCKER__' } } else { '__NO_DOCKER__' } }; ",
+    "Sec 'PODMAN' { if (Get-Command podman -ErrorAction SilentlyContinue) { $o=podman ps -a --format '{{.Names}}|{{.Status}}'; if ($LASTEXITCODE -eq 0) { $o } else { '__NO_PODMAN__' } } else { '__NO_PODMAN__' } }; ",
+    // 网络质量：.NET Ping（不解析随系统语言本地化的 ping 文本），3 次取平均延迟与丢包率；整体异常打 __NO_PING__ 标记
+    "Sec 'PING' { try { $p=New-Object System.Net.NetworkInformation.Ping; $ok=0; $sum=0.0; 1..3 | ForEach-Object { $r=$p.Send('__PING_TARGET__',2000); if ($r.Status -eq 'Success') { $ok=$ok+1; $sum=$sum+$r.RoundtripTime } }; $avg=0; if ($ok -gt 0) { $avg=[math]::Round($sum/$ok) }; 'Latency: ' + $avg; 'Loss: ' + [math]::Round(100*(3-$ok)/3) } catch { '__NO_PING__' } }; ",
+    // 末段（决定整条命令 exit_code，恒为 0）：Windows 无 loadavg，留空段（解析为空字符串）
+    "Sec 'LOAD' { }",
+);
+
+/// 拼接 Windows 采样命令：PowerShell 单行脚本（填入 ping 目标后包装）
+/// ping 目标仅允许字母数字与 `.-:` 字符（见 `read_ping_target`），插入单引号字符串内不构成注入
+fn build_collect_command_windows(ping_target: &str) -> String {
+    let script = WINDOWS_COLLECT_SCRIPT.replace("__PING_TARGET__", ping_target);
+    crate::config::os_probe::powershell(&script)
+}
+
 /// 突增判定线 KB/s：基线 × (1 + 涨幅百分比/100) 与绝对下限取大者；≤0 视为不判定
 fn spike_threshold(baseline: f64, percent: f64, floor: f64) -> f64 {
     (baseline * (1.0 + percent / 100.0)).max(floor)
@@ -156,6 +238,7 @@ pub struct MetricSample {
     pub net_latency: f64,
     /// 网络丢包率 %（ping 不可用/全丢包为 100）
     pub net_loss: f64,
+    /// 系统负载（Linux `/proc/loadavg` 前三列；Windows 无对应概念，为空字符串）
     pub load_avg: String,
     /// 系统运行时间（秒）
     pub uptime_seconds: i64,
@@ -171,11 +254,13 @@ pub struct MetricSample {
     pub connections: i64,
     /// TCP TIME_WAIT 连接数
     pub tcp_time_wait: i64,
-    /// 服务器配置的最大连接数（`ulimit -n` 软限制文件描述符数，0 表示不可用）
+    /// 服务器配置的最大连接数（`ulimit -n` 软限制文件描述符数，0 表示不可用；
+    /// Windows 无文件描述符上限概念，恒为 0）
     pub max_conns: i64,
-    /// 系统线程总数（/proc/PID/task 目录计数，0 表示不可用）
+    /// 系统线程总数（Linux `/proc/PID/task` 目录计数；Windows 为各进程线程数之和，0 表示不可用）
     pub thread_count: i64,
-    /// 内核线程上限（/proc/sys/kernel/threads-max，0 表示不可用）
+    /// 内核线程上限（/proc/sys/kernel/threads-max，0 表示不可用；
+    /// Windows 无对应限制，恒为 0）
     pub max_threads: i64,
     /// 网络最大带宽 KB/s（up 状态物理网卡速率之和，Mb/s × 125；0 表示不可用）
     pub max_bandwidth: f64,
@@ -203,6 +288,7 @@ pub struct OpsMetricCollector {
     /// 上次网络计数（server_id -> (rx_bytes, tx_bytes, 采样时刻)），用于差值算速率
     prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
     /// 上次磁盘计数（server_id -> (读扇区数, 写扇区数, 采样时刻)），用于差值算读写速率
+    /// （Windows 的磁盘字节计数已折算为 512B 扇区，与 Linux 同量纲）
     prev_disk: Mutex<HashMap<String, (u64, u64, Instant)>>,
     /// 速率滑动窗口（server_id -> 最近 N 次 [net_in, net_out, disk_read, disk_write] KB/s），
     /// 窗口均值作为突增判定的基线
@@ -656,7 +742,17 @@ impl OpsMetricCollector {
         alerts_enabled: bool,
     ) -> Result<(), String> {
         let ping_target = self.read_ping_target().await;
-        let command = build_collect_command(&ping_target);
+        // Windows 目标（distro 含 windows，或 distro 为空时现场探测）改用 PowerShell 采样脚本；
+        // Linux 目标命令与解析均保持原样
+        let is_windows = self
+            .ssh_connection_pool
+            .server_is_windows(&server.id, &server.distro)
+            .await;
+        let command = if is_windows {
+            build_collect_command_windows(&ping_target)
+        } else {
+            build_collect_command(&ping_target)
+        };
         let result = self
             .ssh_connection_pool
             .exec(&server.id, &command, None)
@@ -664,11 +760,20 @@ impl OpsMetricCollector {
         if result.exit_code != 0 {
             return Err(format!("采样命令执行失败 (exit={}): {}", result.exit_code, result.stderr));
         }
-        let mut sample = parse_collect_output(&result.stdout)
-            .ok_or_else(|| "采样输出解析失败".to_string())?;
+        let mut sample = if is_windows {
+            parse_collect_output_windows(&result.stdout)
+        } else {
+            parse_collect_output(&result.stdout)
+        }
+        .ok_or_else(|| "采样输出解析失败".to_string())?;
 
-        // 网络速率：与上次计数差值 / 距上次采样的实际秒数（首次采样记 0）
-        let (rx_bytes, tx_bytes) = sum_net_dev(&result.stdout);
+        // 网络速率：与上次计数差值 / 距上次采样的实际秒数（首次采样记 0）；
+        // 计数来源 Linux 为 /proc/net/dev、Windows 为网卡累计字节，量纲同为字节
+        let (rx_bytes, tx_bytes) = if is_windows {
+            sum_windows_net(&result.stdout)
+        } else {
+            sum_net_dev(&result.stdout)
+        };
         {
             let mut prev = self.prev_net.lock().await;
             let now = Instant::now();
@@ -681,8 +786,15 @@ impl OpsMetricCollector {
             }
         }
 
-        // 磁盘读写速率：/proc/diskstats 扇区计数差值 * 512 / 距上次采样的实际秒数（首次记 0）
-        let (read_sectors, write_sectors) = sum_diskstats(&result.stdout);
+        // 磁盘读写速率：扇区计数差值 * 512 / 距上次采样的实际秒数（首次记 0）；
+        // 计数来源 Linux 为 /proc/diskstats 的 512B 扇区数、Windows 为物理磁盘累计字节数
+        // （换算为扇区后与 Linux 计数同量纲，速率计算共用同一段逻辑）
+        let (read_sectors, write_sectors) = if is_windows {
+            let (read_bytes, write_bytes) = sum_windows_diskio(&result.stdout);
+            (read_bytes / 512, write_bytes / 512)
+        } else {
+            sum_diskstats(&result.stdout)
+        };
         {
             let mut prev = self.prev_disk.lock().await;
             let now = Instant::now();
@@ -763,7 +875,7 @@ impl OpsMetricCollector {
             .delete_expired(retention_hours)
             .await;
 
-        // 采集日志：方式列放实际 SSH 采样命令（完整，截断上限取大于命令全长），
+        // 采集日志：方式列放实际采样命令（完整，截断上限取大于命令全长：Linux 约 1.7KB、Windows 脚本约 4KB），
         // 结果列放本轮采集到的指标值 + 服务/容器状态段的原始输出（与危险扫描日志同风格）
         let sections = split_sections(&result.stdout);
         let mut detail = format!(
@@ -796,7 +908,7 @@ impl OpsMetricCollector {
             "INFO",
             "指标采集",
             &server.name,
-            &super::ops_log_bridge::truncate(&command, 2000),
+            &super::ops_log_bridge::truncate(&command, if is_windows { 6000 } else { 2000 }),
             &detail,
         );
 
@@ -825,6 +937,7 @@ impl OpsMetricCollector {
                 &critical_procs,
                 flap_config,
                 spike_config,
+                is_windows,
             )
             .await;
         }
@@ -869,6 +982,7 @@ impl OpsMetricCollector {
         critical_procs: &[String],
         flap_config: (i64, u32),
         spike_config: (f64, f64, f64),
+        is_windows: bool,
     ) {
         // 连通恢复：恢复失联告警
         let _ = self
@@ -1049,8 +1163,8 @@ impl OpsMetricCollector {
             .await;
         }
 
-        // 服务状态监控：与基线对比，挂掉/异常/频繁变更触发告警
-        self.check_services(&server.id, stdout, flap_config)
+        // 服务状态监控：与基线对比，挂掉/异常/频繁变更触发告警（解析按目标平台选择）
+        self.check_services(&server.id, stdout, flap_config, is_windows)
             .await;
 
         // URL 可访问性探测：对绑定了 probe_url 的服务/容器发起 GET 探测，不可达 → critical 告警
@@ -1238,16 +1352,23 @@ impl OpsMetricCollector {
     /// - 恢复 running 自动 resolve 该服务/容器的全部未恢复告警
     /// 来源不可用时（无 systemd / 无 docker / 无 podman）跳过对应 install_type 的基线对比；
     /// 新发现的服务/容器只入基线不告警
+    /// `is_windows` 决定服务段用 systemctl 格式还是 Win32_Service 格式解析（Windows 无 failed 状态）
     async fn check_services(
         &self,
         server_id: &str,
         output: &str,
         flap_config: (i64, u32),
+        is_windows: bool,
     ) {
         // 三类来源分别解析；某来源不可用时对应 install_type 的基线行不参与本轮对比
         let mut current: Vec<ObservedService> = Vec::new();
         let mut observed_types: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        if let Some(mut items) = parse_service_section(output) {
+        let direct_services = if is_windows {
+            parse_windows_service_section(output)
+        } else {
+            parse_service_section(output)
+        };
+        if let Some(mut items) = direct_services {
             observed_types.insert("direct");
             current.append(&mut items);
         }
@@ -1681,6 +1802,86 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
     })
 }
 
+/// 解析 Windows 采样输出（`WINDOWS_COLLECT_SCRIPT`）：分段方式与 [`parse_collect_output`] 相同，
+/// 形状一致的段（MEM/DISK/PHYSMEM/UPTIME/CPUINFO/MAXCONN/THREADS/MAXTHREADS/BW/PORTS/PROCS 等）
+/// 复用同一批解析函数，形状不同的段改用 Windows 专用解析：
+/// CPU（单行百分比）、DISKS（`设备|挂载点|总量MB|使用率`）、CONN（`Total:` / `TimeWait:`）、
+/// PING（`Latency:` / `Loss:`）、SVC（`服务名|状态|启动类型`，见 `parse_windows_service_section`）；
+/// 网络与磁盘 IO 计数分别由 `sum_windows_net` / `sum_windows_diskio` 汇总。
+/// Windows 无 loadavg：`load_avg` 恒为空字符串。
+fn parse_collect_output_windows(output: &str) -> Option<MetricSample> {
+    let sections = split_sections(output);
+    let cpu = sections.get("CPU").and_then(|s| parse_windows_cpu(s))?;
+    let (memory, memory_total_mb) = sections
+        .get("MEM")
+        .and_then(|s| parse_memory(s))?;
+    let (disk, disk_total_mb) = sections.get("DISK").and_then(|s| parse_disk(s))?;
+    let (net_latency, net_loss) = sections
+        .get("PING")
+        .map(|s| parse_windows_ping(s))
+        .unwrap_or((0.0, 100.0));
+    let uptime_seconds = sections
+        .get("UPTIME")
+        .and_then(|s| parse_uptime(s))
+        .unwrap_or(0);
+    let cpu_cores = sections
+        .get("CPUINFO")
+        .and_then(|s| parse_cpu_cores(s))
+        .unwrap_or(0);
+    let (connections, tcp_time_wait) = sections
+        .get("CONN")
+        .map(|s| parse_windows_connections(s))
+        .unwrap_or((0, 0));
+    let max_conns = sections
+        .get("MAXCONN")
+        .and_then(|s| parse_max_conns(s))
+        .unwrap_or(0);
+    let thread_count = sections
+        .get("THREADS")
+        .and_then(|s| parse_thread_count(s))
+        .unwrap_or(0);
+    let max_threads = sections
+        .get("MAXTHREADS")
+        .and_then(|s| parse_thread_count(s))
+        .unwrap_or(0);
+    let max_bandwidth = sections
+        .get("BW")
+        .and_then(|s| parse_max_bandwidth(s))
+        .unwrap_or(0.0);
+    // 物理内存条明细直接由 Win32_PhysicalMemory 给出（无 dmidecode，故无 DMIRAW 回退）
+    let physical_memory_mb = sections
+        .get("PHYSMEM")
+        .map(|s| parse_physical_memory(s))
+        .unwrap_or(0.0);
+    Some(MetricSample {
+        cpu,
+        memory,
+        disk,
+        net_in: 0.0,
+        net_out: 0.0,
+        disk_read: 0.0,
+        disk_write: 0.0,
+        net_latency,
+        net_loss,
+        load_avg: String::new(),
+        uptime_seconds,
+        cpu_cores,
+        memory_total_mb,
+        disk_total_mb,
+        physical_memory_mb,
+        disks_json: sections
+            .get("DISKS")
+            .map(|s| parse_windows_disks(s))
+            .unwrap_or_else(|| "[]".into()),
+        connections,
+        tcp_time_wait,
+        max_conns,
+        thread_count,
+        max_threads,
+        max_bandwidth,
+    })
+}
+
 /// 按 `@@KEY@@` 标记把输出切分为段
 fn split_sections(output: &str) -> HashMap<String, String> {
     let mut sections = HashMap::new();
@@ -1715,6 +1916,19 @@ fn parse_cpu(output: &str) -> Option<f64> {
         .map(str::trim)
         .find_map(|part| part.strip_suffix(" id").and_then(|v| v.trim().parse::<f64>().ok()))?;
     Some((100.0 - idle).clamp(0.0, 100.0))
+}
+
+/// 解析 Windows `@@CPU@@` 段：PowerShell 输出的单行使用率百分比（`Win32_PerfFormattedData_PerfOS_Processor`
+/// 的 `_Total.PercentProcessorTime`，取不到时为 Win32_Processor 的 LoadPercentage 均值）
+/// 样例：`7.5`
+fn parse_windows_cpu(output: &str) -> Option<f64> {
+    let value = output
+        .lines()
+        .find(|l| !l.trim().is_empty())?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    Some(value.clamp(0.0, 100.0))
 }
 
 /// 解析 `free -m`：Mem 行 used/total，返回 (使用率 %, 总量 MB)
@@ -1827,6 +2041,39 @@ fn parse_disks(output: &str) -> String {
     serde_json::to_string(&disks).unwrap_or_else(|_| "[]".into())
 }
 
+/// 解析 Windows `@@DISKS@@` 段（Win32_LogicalDisk 固定磁盘）：每行 `设备|挂载点|总量MB|使用率`，
+/// 样例（Windows 11 zh-CN 实测）：
+/// ```text
+/// C:|C:\|476939|63.9
+/// D:|D:\|114472|3.4
+/// ```
+/// 输出与 `parse_disks` 同一 JSON 形状（device / mount / totalMb / usage），前端无需区分平台
+fn parse_windows_disks(output: &str) -> String {
+    let mut disks = Vec::new();
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split('|').collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let (Ok(total), Ok(usage)) = (
+            cols[2].trim().parse::<f64>(),
+            cols[3].trim().parse::<f64>(),
+        ) else {
+            continue;
+        };
+        let device = cols[0].trim();
+        // 总量为 0（不可访问/未格式化卷）不展示，避免使用率除零
+        if device.is_empty() || total <= 0.0 {
+            continue;
+        }
+        disks.push(serde_json::json!({
+            "device": device, "mount": cols[1].trim(),
+            "totalMb": total, "usage": usage.clamp(0.0, 100.0),
+        }));
+    }
+    serde_json::to_string(&disks).unwrap_or_else(|_| "[]".into())
+}
+
 fn parse_disk(output: &str) -> Option<(f64, f64)> {
     for line in output.lines().skip(1) {
         let cols: Vec<&str> = line.split_whitespace().collect();
@@ -1931,6 +2178,35 @@ fn parse_connections(output: &str) -> (i64, i64) {
         }
     }
     (total, timewait)
+}
+
+/// 解析 Windows `@@CONN@@` 段（MSFT_NetTCPConnection 枚举）：返回 (TCP 连接总数, TIME_WAIT 数)
+/// 样例（Windows 11 实测）：
+/// ```text
+/// Total: 196
+/// TimeWait: 44
+/// ```
+/// 来源不可用（段内含 `__NO_SS__` 标记）返回 (0, 0)，与 `parse_connections` 约定一致
+fn parse_windows_connections(output: &str) -> (i64, i64) {
+    if output.contains("__NO_SS__") {
+        return (0, 0);
+    }
+    let mut total = 0i64;
+    let mut time_wait = 0i64;
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let Ok(value) = value.trim().parse::<i64>() else {
+            continue;
+        };
+        match key.trim() {
+            "Total" => total = value,
+            "TimeWait" => time_wait = value,
+            _ => {}
+        }
+    }
+    (total, time_wait)
 }
 
 /// 从 ss -s 的 TCP 行中提取 timewait 数量
@@ -2074,6 +2350,51 @@ fn parse_container_section(
     Some(containers)
 }
 
+/// 解析 Windows `@@SVC@@` 段（`Win32_Service`，含全部 Running 与「自动启动但未运行」的服务）：
+/// 每行 `服务名|状态|启动类型`，样例（Windows 11 实测）：
+/// ```text
+/// Spooler|Running|Auto
+/// MapsBroker|Stopped|Auto
+/// Intel(R) TPM Provisioning Service|Stopped|Auto
+/// ```
+/// 状态映射：`Running` 与启动中的 `Start Pending` → running，其余（Stopped/Paused/…）→ stopped；
+/// Windows 无 systemd 的 failed 概念，故不产出 failed（自动启动却未运行只会显示 stopped，
+/// 由基线的 running → stopped 流转触发「已停止」告警）。
+/// 返回 None 表示服务枚举来源不可用（段内含 `__NO_SYSTEMD__` 标记）或段缺失，上层跳过基线对比
+fn parse_windows_service_section(output: &str) -> Option<Vec<ObservedService>> {
+    let sections = split_sections(output);
+    let svc = sections.get("SVC")?;
+    if svc.contains("__NO_SYSTEMD__") {
+        return None;
+    }
+    let mut services = Vec::new();
+    for line in svc.lines() {
+        let cols: Vec<&str> = line.split('|').collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let name = cols[0].trim();
+        if name.is_empty() {
+            continue;
+        }
+        let state = cols[1].trim();
+        let start_mode = cols.get(2).map(|s| s.trim()).unwrap_or("");
+        let status = if state == "Running" || state == "Start Pending" {
+            "running"
+        } else {
+            "stopped"
+        };
+        services.push(ObservedService {
+            name: name.to_string(),
+            install_type: "direct".to_string(),
+            status: status.to_string(),
+            // 原始状态文案与 Linux 版「active running」同列展示（状态 + 启动类型）
+            status_text: format!("{state} {start_mode}").trim().to_string(),
+        });
+    }
+    Some(services)
+}
+
 /// 汇总 `/proc/net/dev` 全部接口（排除 lo）的收/发字节数
 fn sum_net_dev(output: &str) -> (u64, u64) {
     let sections = split_sections(output);
@@ -2099,6 +2420,34 @@ fn sum_net_dev(output: &str) -> (u64, u64) {
     (rx_total, tx_total)
 }
 
+/// 汇总 Windows `@@NET@@` 段的网卡累计收/发字节数：
+/// 每行 `网卡名|收字节|发字节`（`Win32_PerfRawData_Tcpip_NetworkInterface` 的累计计数），
+/// 网卡名可能含空格与中文（如 `以太网`、`Realtek PCIe GbE Family Controller`），故取每行最后两列。
+/// 段缺失返回 (0, 0)（不回退整段输出：DISKIO/DISKS 段同样含 `|` 分隔数字，混入会串味）
+fn sum_windows_net(output: &str) -> (u64, u64) {
+    let sections = split_sections(output);
+    let Some(net) = sections.get("NET") else {
+        return (0, 0);
+    };
+    let mut rx_total = 0u64;
+    let mut tx_total = 0u64;
+    for line in net.lines() {
+        let cols: Vec<&str> = line.split('|').collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let (Ok(rx), Ok(tx)) = (
+            cols[cols.len() - 2].trim().parse::<u64>(),
+            cols[cols.len() - 1].trim().parse::<u64>(),
+        ) else {
+            continue;
+        };
+        rx_total += rx;
+        tx_total += tx;
+    }
+    (rx_total, tx_total)
+}
+
 /// 汇总 `/proc/diskstats` 整块磁盘（排除分区与 loop/ram/dm/sr 等虚拟设备）的读/写扇区数
 /// 每行格式：`major minor name reads reads_merged sectors_read time_read writes writes_merged sectors_written ...`
 fn sum_diskstats(output: &str) -> (u64, u64) {
@@ -2115,6 +2464,34 @@ fn sum_diskstats(output: &str) -> (u64, u64) {
             read_total += cols[5].parse::<u64>().unwrap_or(0);
             write_total += cols[9].parse::<u64>().unwrap_or(0);
         }
+    }
+    (read_total, write_total)
+}
+
+/// 汇总 Windows `@@DISKIO@@` 段的物理磁盘累计读/写字节数：
+/// 每行 `磁盘实例名|读字节|写字节`（`Win32_PerfRawData_PerfDisk_PhysicalDisk` 的累计计数），
+/// 跳过 `_Total` 实例（其值等于各物理磁盘之和，计入会翻倍）。
+/// 段缺失返回 (0, 0)（理由同 `sum_windows_net`）
+fn sum_windows_diskio(output: &str) -> (u64, u64) {
+    let sections = split_sections(output);
+    let Some(diskio) = sections.get("DISKIO") else {
+        return (0, 0);
+    };
+    let mut read_total = 0u64;
+    let mut write_total = 0u64;
+    for line in diskio.lines() {
+        let cols: Vec<&str> = line.split('|').collect();
+        if cols.len() < 3 || cols[0].trim().eq_ignore_ascii_case("_total") {
+            continue;
+        }
+        let (Ok(read), Ok(write)) = (
+            cols[cols.len() - 2].trim().parse::<u64>(),
+            cols[cols.len() - 1].trim().parse::<u64>(),
+        ) else {
+            continue;
+        };
+        read_total += read;
+        write_total += write;
     }
     (read_total, write_total)
 }
@@ -2170,6 +2547,32 @@ fn parse_ping(output: &str) -> (f64, f64) {
         .and_then(|avg| avg.trim().parse::<f64>().ok())
         .unwrap_or(0.0);
     (latency, loss)
+}
+
+/// 解析 Windows `@@PING@@` 段（`System.Net.NetworkInformation.Ping`，避免解析随系统语言本地化的 ping 文本），
+/// 返回 (平均延迟 ms, 丢包率 %)：
+/// ```text
+/// Latency: 20
+/// Loss: 0
+/// ```
+/// ping 不可用（`__NO_PING__`）或段缺失 → (0.0, 100.0)，与 `parse_ping` 约定一致
+fn parse_windows_ping(output: &str) -> (f64, f64) {
+    if output.contains("__NO_PING__") {
+        return (0.0, 100.0);
+    }
+    let mut latency = 0.0f64;
+    let mut loss = 100.0f64;
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        match key.trim() {
+            "Latency" => latency = value.trim().parse().unwrap_or(0.0),
+            "Loss" => loss = value.trim().parse().unwrap_or(100.0),
+            _ => {}
+        }
+    }
+    (latency.max(0.0), loss.clamp(0.0, 100.0))
 }
 
 
@@ -2640,5 +3043,294 @@ flaky|Restarting (1) 5 seconds ago\n";
         assert_eq!(spike_threshold(1.0, 300.0, 1024.0), 1024.0);
         // 基线与下限均为 0 → 判定线 0，check_spike 中视为不判定
         assert_eq!(spike_threshold(0.0, 300.0, 0.0), 0.0);
+    }
+
+    // ================= Windows 指标采集 =================
+
+    /// Windows 采样输出：2026-09-26 在本机（zh-CN Windows 11 企业版 10.0.26200 + PowerShell 5.1）
+    /// 按插件同样的机制（`cmd.exe /C` + `raw_arg`）实测抓取，仅把 PORTS/PROCS/SVC 三个长列表截短。
+    /// 保留中文网卡名（`以太网`）、含空格与括号的服务名，用于验证 UTF-8 输出与解析；
+    /// 会话级用户服务（`*_<会话十六进制>`，如同批抓取到的 `WpnUserService_4fead`）已由采集脚本过滤，故不在固件中
+    const SAMPLE_WINDOWS_FULL: &str = "@@CPU@@\n\
+         100\n\
+         @@MEM@@\n\
+         Mem: 16347 12809 3538 0 0 0\n\
+         @@DISK@@\n\
+         Filesystem 1M-blocks Used Available Use Mounted on\n\
+         C: 476939 304588 172351 64% /\n\
+         @@DISKS@@\n\
+         C:|C:\\|476939|63.9\n\
+         D:|D:\\|114472|3.4\n\
+         @@PHYSMEM@@\n\
+         Size: 8192 MB\n\
+         Size: 8192 MB\n\
+         @@DMIRAW@@\n\
+         @@NET@@\n\
+         Realtek PCIe GbE Family Controller|6383595179|3345840859\n\
+         @@DISKIO@@\n\
+         0 D:|2131553280|944385024\n\
+         1 C:|316292688384|324417778688\n\
+         _Total|318424241664|325362163712\n\
+         @@UPTIME@@\n\
+         177484\n\
+         @@CPUINFO@@\n\
+         4\n\
+         @@CONN@@\n\
+         Total: 196\n\
+         TimeWait: 44\n\
+         @@PORTS@@\n\
+         135\n\
+         139\n\
+         445\n\
+         4709\n\
+         5040\n\
+         @@PROCS@@\n\
+         AggregatorHost\n\
+         chrome\n\
+         explorer\n\
+         svchost\n\
+         @@MAXCONN@@\n\
+         0\n\
+         @@THREADS@@\n\
+         4920\n\
+         @@MAXTHREADS@@\n\
+         0\n\
+         @@BW@@\n\
+         4 100\n\
+         @@SVC@@\n\
+         2285|Stopped|Auto\n\
+         Appinfo|Running|Manual\n\
+         Intel(R) TPM Provisioning Service|Stopped|Auto\n\
+         Spooler|Running|Auto\n\
+         Winmgmt|Running|Auto\n\
+         @@DOCKER@@\n\
+         __NO_DOCKER__\n\
+         @@PODMAN@@\n\
+         __NO_PODMAN__\n\
+         @@PING@@\n\
+         Latency: 20\n\
+         Loss: 0\n\
+         @@LOAD@@\n";
+
+    /// 提取 Linux 命令中的 `@@X@@` 段标记（源码里的字面量形式）
+    fn linux_command_markers(command: &str) -> Vec<String> {
+        let mut markers = Vec::new();
+        let mut rest = command;
+        while let Some(start) = rest.find("@@") {
+            let after = &rest[start + 2..];
+            let Some(end) = after.find("@@") else {
+                break;
+            };
+            markers.push(after[..end].to_string());
+            rest = &after[end + 2..];
+        }
+        markers
+    }
+
+    /// 提取 Windows 脚本中的段标记（`Sec 'X' { ... }` 形式，运行时才拼出 `@@X@@`）
+    fn windows_command_markers(command: &str) -> Vec<String> {
+        let mut markers = Vec::new();
+        let mut rest = command;
+        while let Some(pos) = rest.find("Sec '") {
+            let after = &rest[pos + 5..];
+            let Some(end) = after.find('\'') else {
+                break;
+            };
+            markers.push(after[..end].to_string());
+            rest = &after[end..];
+        }
+        markers
+    }
+
+    #[test]
+    fn test_build_collect_command_windows_shape() {
+        let cmd = build_collect_command_windows("223.5.5.5");
+        assert!(cmd.starts_with(
+            "powershell -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+        ));
+        assert!(cmd.ends_with('"'));
+        // cmd /C 会做 %VAR% 展开：整条 Windows 命令不得出现百分号（DISK 段的 % 由 [char]37 拼出）
+        assert!(!cmd.contains('%'));
+        // ping 目标插入单引号字符串内
+        assert!(cmd.contains("$p.Send('223.5.5.5',2000)"));
+        // 不使用 Windows 上已移除/不存在的工具与路径
+        for banned in ["wmic", "dmidecode", "/proc/", "/sys/", "systemctl", "top -bn1", "ss -s"] {
+            assert!(!cmd.contains(banned), "Windows 命令不应包含 {banned}");
+        }
+    }
+
+    #[test]
+    fn test_windows_command_sections_match_linux() {
+        // 分段名与顺序必须与 Linux 版完全一致（解析器与告警链路按同一套段名工作）
+        assert_eq!(
+            linux_command_markers(&build_collect_command("223.5.5.5")),
+            windows_command_markers(&build_collect_command_windows("223.5.5.5"))
+        );
+        assert_eq!(
+            windows_command_markers(&build_collect_command_windows("223.5.5.5")).last().unwrap(),
+            "LOAD"
+        );
+    }
+
+    #[test]
+    fn test_parse_collect_output_windows() {
+        let sample = parse_collect_output_windows(SAMPLE_WINDOWS_FULL).unwrap();
+        assert_eq!(sample.cpu, 100.0);
+        assert!((sample.memory - 12809.0 / 16347.0 * 100.0).abs() < 0.01);
+        assert_eq!(sample.memory_total_mb, 16347.0);
+        assert_eq!(sample.disk, 64.0);
+        assert_eq!(sample.disk_total_mb, 476939.0);
+        assert_eq!(sample.net_latency, 20.0);
+        assert_eq!(sample.net_loss, 0.0);
+        // Windows 无 loadavg
+        assert_eq!(sample.load_avg, "");
+        assert_eq!(sample.uptime_seconds, 177484);
+        assert_eq!(sample.cpu_cores, 4);
+        assert_eq!(sample.connections, 196);
+        assert_eq!(sample.tcp_time_wait, 44);
+        assert_eq!(sample.thread_count, 4920);
+        // 无 ulimit -n / threads-max 对应概念：置 0 → 占比告警跳过
+        assert_eq!(sample.max_conns, 0);
+        assert_eq!(sample.max_threads, 0);
+        // 物理内存条：两条 8192 MB（dmidecode 明细由 Win32_PhysicalMemory 等效给出）
+        assert_eq!(sample.physical_memory_mb, 16384.0);
+        // 接口索引 4 速率 100 Mb/s → 100 × 125 KB/s
+        assert_eq!(sample.max_bandwidth, 12500.0);
+        // 网络/磁盘计数由独立函数汇总（此处仍为 0，落库前由 collect_server 计算速率）
+        assert_eq!(sample.net_in, 0.0);
+        assert_eq!(sample.disk_read, 0.0);
+        let disks: serde_json::Value = serde_json::from_str(&sample.disks_json).unwrap();
+        assert_eq!(disks.as_array().unwrap().len(), 2);
+        assert_eq!(disks[0]["device"], "C:");
+        assert_eq!(disks[0]["mount"], "C:\\");
+        assert_eq!(disks[0]["totalMb"], 476939.0);
+        assert_eq!(disks[0]["usage"], 63.9);
+        assert_eq!(disks[1]["mount"], "D:\\");
+    }
+
+    #[test]
+    fn test_parse_collect_output_windows_missing_mandatory_section() {
+        // 与 Linux 版同样要求 CPU/MEM/DISK 三段齐全（缺一即判采样失败，不计入指标）
+        let output = "@@CPU@@\n7.5\n@@MEM@@\nMem: 16347 12809 3538 0 0 0\n";
+        assert_eq!(parse_collect_output_windows(output), None);
+        // Linux 解析器放到 Windows 输出上取不到 `Cpu(s)` 行，必然失败（两个平台必须分开解析）
+        assert_eq!(parse_collect_output(SAMPLE_WINDOWS_FULL), None);
+    }
+
+    #[test]
+    fn test_parse_collect_output_windows_sections_unavailable() {
+        // 可选段全缺失（服务/端口/进程/连接来源不可用）时仍能产出核心指标，不误报
+        let output = "@@CPU@@\n7.5\n@@MEM@@\nMem: 1000 500 500 0 0 0\n\
+             @@DISK@@\nFilesystem 1M-blocks Used Available Use Mounted on\nC: 1000 500 500 50% /\n\
+             @@DMIRAW@@\n@@THREADS@@\n0\n@@MAXTHREADS@@\n0\n@@MAXCONN@@\n0\n\
+             @@CONN@@\n__NO_SS__\n@@PING@@\n__NO_PING__\n@@LOAD@@\n";
+        let sample = parse_collect_output_windows(output).unwrap();
+        assert_eq!(sample.cpu, 7.5);
+        assert_eq!(sample.connections, 0);
+        assert_eq!(sample.tcp_time_wait, 0);
+        assert_eq!(sample.net_loss, 100.0);
+        assert_eq!(sample.physical_memory_mb, 0.0);
+        assert_eq!(sample.disks_json, "[]");
+        assert_eq!(sample.max_bandwidth, 0.0);
+    }
+
+    #[test]
+    fn test_parse_windows_cpu() {
+        assert_eq!(parse_windows_cpu("100\n"), Some(100.0));
+        assert_eq!(parse_windows_cpu("7.5\n"), Some(7.5));
+        // 越界值截断到 0..100
+        assert_eq!(parse_windows_cpu("120"), Some(100.0));
+        assert_eq!(parse_windows_cpu("\n  \n3\n"), Some(3.0));
+        assert_eq!(parse_windows_cpu(""), None);
+        assert_eq!(parse_windows_cpu("abc"), None);
+    }
+
+    #[test]
+    fn test_parse_windows_ping() {
+        assert_eq!(parse_windows_ping("Latency: 20\nLoss: 0\n"), (20.0, 0.0));
+        // 全丢包：三次 Ping 都未 Success → 延迟 0、丢包 100
+        assert_eq!(parse_windows_ping("Latency: 0\nLoss: 100\n"), (0.0, 100.0));
+        // Ping 类不可用 / 段为空 → 视为不可用（evaluate_alerts 见 __NO_PING__ 跳过网络质量判定）
+        assert_eq!(parse_windows_ping("__NO_PING__"), (0.0, 100.0));
+        assert_eq!(parse_windows_ping(""), (0.0, 100.0));
+        // 只有延迟行（丢包行缺失）时丢包按 100 处理，避免误判为链路正常
+        assert_eq!(parse_windows_ping("Latency: 8\n"), (8.0, 100.0));
+    }
+
+    #[test]
+    fn test_parse_windows_connections() {
+        assert_eq!(parse_windows_connections("Total: 196\nTimeWait: 44\n"), (196, 44));
+        assert_eq!(parse_windows_connections(""), (0, 0));
+        assert_eq!(parse_windows_connections("__NO_SS__\n"), (0, 0));
+        // 非数字行跳过
+        assert_eq!(parse_windows_connections("Total: abc\nTimeWait: \n"), (0, 0));
+    }
+
+    #[test]
+    fn test_sum_windows_net() {
+        let (rx, tx) = sum_windows_net(SAMPLE_WINDOWS_FULL);
+        assert_eq!(rx, 6_383_595_179);
+        assert_eq!(tx, 3_345_840_859);
+        // 多网卡相加；网卡名含空格与中文也不影响（取每行最后两列）
+        let multi = "@@NET@@\n以太网|100|200\nRealtek PCIe GbE Family Controller|1|2\n@@LOAD@@\n";
+        assert_eq!(sum_windows_net(multi), (101, 202));
+        // 段缺失 / 坏行：返回 0，不回退整段输出（避免把 DISKIO/DISKS 的数字算成网络流量）
+        assert_eq!(sum_windows_net("@@DISKIO@@\n0 D:|100|200\n@@LOAD@@\n"), (0, 0));
+        assert_eq!(sum_windows_net("@@NET@@\n以太网|abc|def\n@@LOAD@@\n"), (0, 0));
+    }
+
+    #[test]
+    fn test_sum_windows_diskio_excludes_total() {
+        let (read, write) = sum_windows_diskio(SAMPLE_WINDOWS_FULL);
+        // 两块物理盘之和正好等于 _Total（若把 _Total 计入则会翻倍）
+        assert_eq!(read, 2_131_553_280 + 316_292_688_384);
+        assert_eq!(write, 944_385_024 + 324_417_778_688);
+        assert_eq!(read, 318_424_241_664);
+        assert_eq!(write, 325_362_163_712);
+        assert_eq!(sum_windows_diskio(""), (0, 0));
+        // 仅 _Total 时不计入
+        assert_eq!(sum_windows_diskio("@@DISKIO@@\n_Total|100|200\n@@LOAD@@\n"), (0, 0));
+    }
+
+    #[test]
+    fn test_parse_windows_disks() {
+        let disks: serde_json::Value =
+            serde_json::from_str(&parse_windows_disks("@@DISKS@@\nC:|C:\\|476939|63.9\nD:|D:\\|114472|3.4\n")).unwrap();
+        assert_eq!(disks.as_array().unwrap().len(), 2);
+        assert_eq!(disks[1]["device"], "D:");
+        assert_eq!(disks[1]["totalMb"], 114472.0);
+        assert_eq!(disks[1]["usage"], 3.4);
+        // 使用率越界截断；坏行与总量为 0 的卷跳过
+        let disks: serde_json::Value =
+            serde_json::from_str(&parse_windows_disks("E:|E:\\|1000|103\nbad-line\nF:|F:\\|0|0\n")).unwrap();
+        assert_eq!(disks.as_array().unwrap().len(), 1);
+        assert_eq!(disks[0]["usage"], 100.0);
+    }
+
+    #[test]
+    fn test_parse_windows_service_section() {
+        let output = "@@SVC@@\n@@LOAD@@\n";
+        assert_eq!(parse_windows_service_section(output), Some(vec![]));
+        let services = parse_windows_service_section(SAMPLE_WINDOWS_FULL).unwrap();
+        assert_eq!(services.len(), 5);
+        assert_eq!(services[0], observed("2285", "direct", "stopped", "Stopped Auto"));
+        assert_eq!(services[1], observed("Appinfo", "direct", "running", "Running Manual"));
+        // 含空格与括号的服务名原样保留
+        assert_eq!(
+            services[2],
+            observed("Intel(R) TPM Provisioning Service", "direct", "stopped", "Stopped Auto")
+        );
+        assert_eq!(services[3], observed("Spooler", "direct", "running", "Running Auto"));
+        assert_eq!(services[4], observed("Winmgmt", "direct", "running", "Running Auto"));
+        // 启动中视为 running，避免重启瞬间误报「已停止」（Start Pending 为 Win32_Service 文档状态值）
+        let starting = "@@SVC@@\nSpooler|Start Pending|Auto\n@@LOAD@@\n";
+        assert_eq!(
+            parse_windows_service_section(starting),
+            Some(vec![observed("Spooler", "direct", "running", "Start Pending Auto")])
+        );
+        // 服务枚举来源不可用 / 段缺失 → None（跳过基线对比，不把基线服务判为消失）
+        let unavailable = "@@SVC@@\n__NO_SYSTEMD__\n@@LOAD@@\n";
+        assert_eq!(parse_windows_service_section(unavailable), None);
+        assert_eq!(parse_windows_service_section("@@CPU@@\n7.5"), None);
     }
 }

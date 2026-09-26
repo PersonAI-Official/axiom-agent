@@ -16,8 +16,9 @@ use super::shared::{
     OPS_EVENT_FINISHED,
 };
 use super::utils::{
-    command_event_payload, exec_strategy, truncate_chars, truncate_output, OpsRiskVerdict,
+    command_event_payload, exec_strategy, truncate_output, OpsRiskVerdict,
 };
+use crate::config::os_commands::terminate_by_command;
 
 // ─── exec（远程执行） ────────────────────────────────────────
 
@@ -393,15 +394,26 @@ impl OpsExecHandler for TauriOpsExecHandler {
             (h.server_ids.clone(), h.command.clone())
         };
 
-        // 尽力而为：向目标服务器后台发送 SIGTERM（单台失败不影响其余）。
-        // 不阻塞等待：运行中命令持有该服务器的 SSH 会话锁，SIGTERM 排队至其结束后送达
+        // 尽力而为：向目标服务器后台发送终止信号（单台失败不影响其余）。
+        // 不阻塞等待：运行中命令持有该服务器的 SSH 会话锁，终止命令排队至其结束后送达
         let pool = self.deps.ssh_pool.clone();
+        let mapper = self.deps.ops_server_mapper.clone();
         tokio::spawn(async move {
-            let quoted = command.replace('\'', r"'\''");
             for sid in server_ids {
-                let cmd = format!("pkill -TERM -f '{}'", truncate_chars(&quoted, 200));
+                // 目标系统判定：distro 优先，缺失（从未连接测试）时由 server_is_windows
+                // 自行发探测命令；判定失败按非 Windows 处理（与 os_probe 口径一致）
+                let distro = mapper
+                    .get_by_id(&sid)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|po| po.distro)
+                    .unwrap_or_default();
+                let is_windows = pool.server_is_windows(&sid, &distro).await;
+                // Linux：pkill -TERM -f；Windows：命令行子串匹配后强杀（排除自身祖先链）
+                let cmd = terminate_by_command(&command, is_windows);
                 if let Err(e) = pool.exec(&sid, &cmd, None).await {
-                    tracing::warn!(server_id = %sid, error = %e, "[ops] stopExec 远程 SIGTERM 失败");
+                    tracing::warn!(server_id = %sid, error = %e, "[ops] stopExec 远程终止进程失败");
                 }
             }
         });

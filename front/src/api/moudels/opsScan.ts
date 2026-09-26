@@ -1,5 +1,8 @@
 import { invokeCommand } from '@/utils/invoke'
 
+/** 规则适用操作系统：linux / windows 为对应系统专用，any 为通用 */
+export type ScanPlatform = 'linux' | 'windows' | 'any'
+
 /** 扫描规则（与后端 ScanRuleVo serde camelCase 一致） */
 export interface ScanRuleVo {
     id: string
@@ -15,6 +18,8 @@ export interface ScanRuleVo {
     enabled: boolean
     /** 是否数据库规则（经数据源连接执行） */
     database: boolean
+    /** 适用操作系统（引擎按目标服务器系统选用规则集） */
+    platform: ScanPlatform
 }
 
 /** 自动扫描任务（与后端 ScanTaskVo serde camelCase 一致） */

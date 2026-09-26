@@ -48,7 +48,7 @@ pub struct OpsRiskHistoryItem {
     pub risk: String,
 }
 
-const JUDGE_PROMPT: &str = r#"你是服务器运维命令风险审查员。对下面这条将在 Linux 服务器上执行的 shell 命令做风险分级，并给出命令解释与影响说明。
+const JUDGE_PROMPT: &str = r#"你是服务器运维命令风险审查员。对下面这条将在目标服务器（Linux 或 Windows）上执行的操作命令做风险分级，并给出命令解释与影响说明。
 
 风险等级（五选一）：
 - critical：不可逆破坏性操作（rm -rf 关键路径、mkfs、dd 写设备、fork 炸弹、关机等）

@@ -228,7 +228,7 @@
 
 | 命令 | 说明 |
 |------|------|
-| `ops_scan_rule_list` / `ops_scan_rule_set_enabled` | 内置扫描规则目录 / 启停单条规则（heavy 重规则默认禁用） |
+| `ops_scan_rule_list` / `ops_scan_rule_set_enabled` | 内置扫描规则目录（含 `platform` 平台分类，前端按 Linux / Windows 筛选）/ 启停单条规则（heavy 重规则默认禁用） |
 | `ops_scan_task_list` / `ops_scan_task_save` / `ops_scan_task_delete` / `ops_scan_task_run` | 扫描任务列表 / 保存（无 id 为新建）/ 删除 / 立即触发一次扫描 |
 | `ops_finding_list` / `ops_finding_update_status` / `ops_finding_batch_update_status` | 隐患（finding）分页查询 / 状态更新（open / resolved / ignored）/ 批量状态更新 |
 

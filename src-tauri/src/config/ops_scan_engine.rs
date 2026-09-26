@@ -61,8 +61,9 @@ use super::db_adapter::{DatasourceConfig, DbType, DbValue};
 use super::db_scan_queries;
 use super::notify::NotifyDispatcher;
 use super::ops_scan_rules::{
-    builtin_rules, parse_rule_states, rule_enabled, RuleProbe, ScanRule, VirusFingerprints,
-    RULE_STATES_KEY, VIRUS_FILE_PATTERN_KEY, VIRUS_LKM_FP_KEY, VIRUS_PROC_FP_KEY,
+    builtin_rules, parse_rule_states, rule_enabled, rules_for_platform, RulePlatform, RuleProbe,
+    ScanRule, VirusFingerprints, RULE_STATES_KEY, VIRUS_FILE_PATTERN_KEY, VIRUS_LKM_FP_KEY,
+    VIRUS_PROC_FP_KEY,
 };
 use super::ssh_connection_pool::SshConnectionPool;
 
@@ -639,16 +640,49 @@ impl OpsScanEngine {
             return Ok(());
         }
 
-        // 规则总数 = 每个目标执行全部规则 × 目标数；每完成一个目标累加该目标规则数
-        let total_targets = targets.len();
-        let rules_per_target = rules.len();
-        let total_rules = rules_per_target * total_targets;
+        // 按目标平台过滤规则（服务器任务）：Linux 目标取 Linux/Any 规则，Windows 目标取
+        // Windows/Any 规则。平台不匹配的规则不执行、不判定、不自动恢复；各目标规则数可能不同，
+        // 因此进度与日志的「规则条数」按实际执行条数逐目标累加，不把另一个平台的规则算进来。
+        // 数据源任务不涉及目标 OS（Sql 规则 platform 均为 Any），沿用同一份规则集。
+        let mut plans: Vec<(String, Vec<ScanRule>)> = Vec::with_capacity(targets.len());
+        for target_id in targets {
+            let target_rules: Vec<ScanRule> = if datasource_scope {
+                rules.clone()
+            } else {
+                let platform = self.server_platform(&target_id).await;
+                rules_for_platform(&rules, platform)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            };
+            if target_rules.is_empty() {
+                tracing::info!(
+                    target_id = %target_id,
+                    task_id = %task.id,
+                    "[ops] 目标平台无可执行规则，跳过该目标"
+                );
+                continue;
+            }
+            plans.push((target_id, target_rules));
+        }
+        if plans.is_empty() {
+            tracing::info!(task_id = %task.id, "[ops] 全部目标均无可执行规则，跳过");
+            let _ = self
+                .ops_scan_task_mapper
+                .update_last_run(&task.id, "ok")
+                .await;
+            return Ok(());
+        }
+
+        // 规则总数 = 各目标实际执行规则数之和；每完成一个目标累加该目标的规则数
+        let total_targets = plans.len();
+        let total_rules: usize = plans.iter().map(|(_, rules)| rules.len()).sum();
         super::ops_log_bridge::emit_collect_log(
             "INFO",
             "危险扫描",
             &task.name,
             "定时任务",
-            &format!("开始扫描：{} 条规则 × {} 个目标", rules_per_target, total_targets),
+            &format!("开始扫描：{} 条规则 × {} 个目标", total_rules, total_targets),
         );
         // 标记 running：应用在扫描中途重启后，启动恢复据此识别未完成任务并补跑
         if let Err(e) = self
@@ -664,11 +698,12 @@ impl OpsScanEngine {
         let ds_configs = Arc::new(ds_configs);
 
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
-        let mut handles = Vec::with_capacity(targets.len());
-        for target_id in targets {
+        let mut handles = Vec::with_capacity(total_targets);
+        for (target_id, target_rules) in plans {
             let engine = self.clone();
             let task_id = task.id.clone();
-            let rules = rules.clone();
+            let rules_per_target = target_rules.len();
+            let rules = target_rules;
             let virus_fps = virus_fps.clone();
             let ds_configs = ds_configs.clone();
             let executed_rules = executed_rules.clone();
@@ -822,8 +857,29 @@ impl OpsScanEngine {
         Ok(targets)
     }
 
-    /// 扫描单台服务器：一次 SSH exec 执行全部规则命令，分段解析后 upsert / 自动恢复隐患；
-    /// 结束后把本轮全部命中（含 touch 的老项）聚合为一条 ops_alert 告警
+    /// 目标服务器平台：`distro` 优先（连接测试回写，含 windows 判为 Windows），
+    /// `distro` 为空时由 `server_is_windows` 现场探测一次；服务器查询失败或探测
+    /// 往返失败一律按 Linux 处理（与 `os_probe` 的判定口径一致）
+    async fn server_platform(&self, server_id: &str) -> RulePlatform {
+        match self.ops_server_mapper.get_by_id(server_id).await {
+            Ok(Some(po)) => {
+                if self
+                    .ssh_connection_pool
+                    .server_is_windows(server_id, &po.distro)
+                    .await
+                {
+                    RulePlatform::Windows
+                } else {
+                    RulePlatform::Linux
+                }
+            }
+            _ => RulePlatform::Linux,
+        }
+    }
+
+    /// 扫描单台服务器：一次 SSH exec（Windows 目标按行长度上限分块）执行本平台全部规则
+    /// 命令，分段解析后 upsert / 自动恢复隐患；结束后把本轮全部命中（含 touch 的老项）
+    /// 聚合为一条 ops_alert 告警
     async fn scan_server(
         &self,
         server_id: &str,
@@ -831,26 +887,61 @@ impl OpsScanEngine {
         rules: &[ScanRule],
         virus_fps: &VirusFingerprints,
     ) -> Result<(), String> {
+        // 目标平台按 OS 判定：只执行与本平台匹配的规则（Linux 规则是 /etc/passwd、proc/ss 类
+        // 探测，Windows 规则是 PowerShell 探测）。另一个平台的规则**不执行、不判定、也不自动
+        // 恢复**——否则必然失败的命令会被判成「未命中，目标正常」，同时误恢复既有隐患。
+        let platform = self.server_platform(server_id).await;
+        let is_windows = platform == RulePlatform::Windows;
         // 防御性过滤：服务器扫描只执行 Shell 规则（Sql 规则的 command 是检查项描述，不是命令）
-        let rules: Vec<&ScanRule> = rules
-            .iter()
+        let rules: Vec<&ScanRule> = rules_for_platform(rules, platform)
+            .into_iter()
             .filter(|r| r.probe == RuleProbe::Shell)
             .collect();
-        let mut command = String::new();
-        for rule in &rules {
-            // 名单型病毒规则的 @@VIRUS_*@@ 占位符在执行前替换为指纹名单
-            command.push_str(&format!(
-                "echo '@@RULE_{}@@'; {}; ",
-                rule.id,
-                virus_fps.substitute(rule.command)
-            ));
+        if rules.is_empty() {
+            tracing::info!(
+                server_id,
+                platform = platform.as_str(),
+                "[ops] 该目标平台无可执行规则，跳过本轮扫描（不判定、不自动恢复）"
+            );
+            return Ok(());
         }
-        // 不校验 exit_code：grep 无匹配等只读探测非零退出属正常
-        let result = self
-            .ssh_connection_pool
-            .exec(server_id, &command, None)
-            .await?;
-        let sections = split_sections(&result.stdout);
+
+        // 命令拼接按目标 shell 语法分叉：
+        // - Linux（sh）：`;` 分隔，标记用单引号包裹；
+        // - Windows（cmd.exe /C）：`&` 分隔，标记不加引号（单引号在 cmd 中是普通字符）。
+        //   Windows 另有 cmd 单行约 8191 字符上限（见 os_commands::write_file_b64 注释的实测），
+        //   规则数多时按 `WINDOWS_CMD_MAX_LEN` 分块多次 exec，stdout 顺序拼接后统一分段解析。
+        let segments: Vec<String> = rules
+            .iter()
+            .map(|rule| {
+                // 名单型病毒规则的 @@VIRUS_*@@ 占位符在执行前替换为指纹名单
+                let rule_command = virus_fps.substitute(rule.command);
+                if is_windows {
+                    format!("echo @@RULE_{}@@ & {} & ", rule.id, rule_command)
+                } else {
+                    format!("echo '@@RULE_{}@@'; {}; ", rule.id, rule_command)
+                }
+            })
+            .collect();
+        let batches = batch_commands(
+            &segments,
+            if is_windows {
+                Some(WINDOWS_CMD_MAX_LEN)
+            } else {
+                None
+            },
+        );
+        let mut stdout = String::new();
+        for batch in &batches {
+            // 不校验 exit_code：grep 无匹配等只读探测非零退出属正常
+            let result = self
+                .ssh_connection_pool
+                .exec(server_id, batch, None)
+                .await?;
+            stdout.push_str(&result.stdout);
+            stdout.push('\n');
+        }
+        let sections = split_sections(&stdout);
 
         let mut hits: Vec<(&str, &str, &str)> = Vec::new();
         for rule in &rules {
@@ -1421,6 +1512,35 @@ fn to_datasource_config(ds: &OpsDatasourcePo) -> Result<DatasourceConfig, String
     })
 }
 
+/// Windows 目标 `cmd.exe /C` 单行命令长度上限
+///
+/// 实测超出约 8191 字符时报 `The command line is too long.`（退出码 1，见
+/// `os_commands::write_file_b64` / `ops_handlers::utils::write_remote_content` 注释），
+/// 这里留出余量按 7000 字符分批下发。
+const WINDOWS_CMD_MAX_LEN: usize = 7000;
+
+/// 按单批长度上限把「每规则一段」的命令段切成若干批次
+///
+/// `max_len = None`（Linux 目标）不切分：全部规则一次 exec 下发，保持既有行为；
+/// 单段自身超过上限时仍单独成批（宁可超限也不截断命令，避免破坏命令语义）。
+fn batch_commands(segments: &[String], max_len: Option<usize>) -> Vec<String> {
+    let Some(max_len) = max_len else {
+        return vec![segments.concat()];
+    };
+    let mut batches = Vec::new();
+    let mut current = String::new();
+    for segment in segments {
+        if !current.is_empty() && current.len() + segment.len() > max_len {
+            batches.push(std::mem::take(&mut current));
+        }
+        current.push_str(segment);
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
 /// 按 `@@KEY@@` 标记把输出切分为段
 fn split_sections(output: &str) -> HashMap<String, String> {
     let mut sections = HashMap::new();
@@ -1447,6 +1567,49 @@ fn split_sections(output: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_batch_commands_split() {
+        // 不分块（Linux）：全部段拼成一条命令，行为与改造前一致
+        let segments = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(batch_commands(&segments, None), vec!["abc".to_string()]);
+        // 分块（Windows）：按上限切分，段本身不截断
+        let chunks = batch_commands(&segments, Some(2));
+        assert_eq!(
+            chunks,
+            vec!["ab".to_string(), "c".to_string()],
+            "超限才切分，且不拆散命令段"
+        );
+        // 单段超限时单独成批，不与其他段混拼
+        let long = vec!["aaaaaaaaaa".to_string(), "b".to_string()];
+        assert_eq!(
+            batch_commands(&long, Some(4)),
+            vec!["aaaaaaaaaa".to_string(), "b".to_string()]
+        );
+        // 空输入
+        assert!(batch_commands(&[], Some(10)).is_empty());
+    }
+
+    #[test]
+    fn test_windows_rule_batches_fit_cmd_limit() {
+        // Windows 规则按引擎的分段/分块逻辑拼接后，每批长度必须在 cmd.exe 单行上限内，
+        // 且每批都只含本平台的 win_ 规则标记、不含 Linux 规则标记
+        let windows = rules_for_platform(builtin_rules(), RulePlatform::Windows);
+        let segments: Vec<String> = windows
+            .iter()
+            .filter(|r| r.probe == RuleProbe::Shell)
+            .map(|rule| format!("echo @@RULE_{}@@ & {} & ", rule.id, rule.command))
+            .collect();
+        let batches = batch_commands(&segments, Some(WINDOWS_CMD_MAX_LEN));
+        assert!(batches.len() > 1, "Windows 规则需分多批下发");
+        for batch in &batches {
+            assert!(batch.len() <= WINDOWS_CMD_MAX_LEN);
+            assert!(!batch.contains("%"), "cmd 会展开百分号");
+            assert!(batch.contains("@@RULE_win_"));
+        }
+        let linux = rules_for_platform(builtin_rules(), RulePlatform::Linux);
+        assert!(linux.iter().all(|r| !r.id.starts_with("win_")));
+    }
 
     #[test]
     fn test_select_rules() {

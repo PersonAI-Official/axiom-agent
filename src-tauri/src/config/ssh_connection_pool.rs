@@ -137,6 +137,21 @@ impl SshConnectionPool {
         Ok(holder)
     }
 
+    /// 判断目标服务器是否为 Windows
+    ///
+    /// 优先使用连接测试回写的 `distro`（插件目标为 `Windows 10.0.26200 AMD64` 之类），
+    /// `distro` 为空（从未连接测试）时发一次 Windows 探测命令；探测往返失败按非
+    /// Windows 处理（与 `os_probe` 的判定口径一致）。
+    pub async fn server_is_windows(&self, server_id: &str, distro: &str) -> bool {
+        if !distro.trim().is_empty() {
+            return crate::config::os_probe::is_windows_distro(distro);
+        }
+        self.exec(server_id, crate::config::os_probe::PROBE_WINDOWS, None)
+            .await
+            .map(|r| r.exit_code == 0)
+            .unwrap_or(false)
+    }
+
     /// 在指定服务器上执行命令
     ///
     /// `on_output` 可选：命令执行期间 stdout/stderr 增量实时回调（TOOL_CALL_CHUNK 通道），
