@@ -389,6 +389,8 @@ pub async fn get_chat_models(
         let result = reqwest::Client::new()
             .get(&url)
             .bearer_auth(&token)
+            .header("X-Product-Code", crate::updater::PRODUCT_CODE)
+            .header("X-Product-Version", crate::updater::PRODUCT_VERSION)
             .query(&[("quality_type", "high")])
             .send()
             .await;

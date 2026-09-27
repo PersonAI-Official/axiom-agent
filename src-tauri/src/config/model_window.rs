@@ -139,6 +139,8 @@ pub async fn refresh_model_context_window_cache(
     let resp = match client
         .get(&url)
         .bearer_auth(&token)
+        .header("X-Product-Code", crate::updater::PRODUCT_CODE)
+        .header("X-Product-Version", crate::updater::PRODUCT_VERSION)
         .query(&[("quality_type", "high")])
         .send()
         .await
