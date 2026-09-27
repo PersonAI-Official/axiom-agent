@@ -193,15 +193,17 @@ impl ChannelInterface for WeixinChannel {
                             .and_then(|resp| resp.typing_ticket)
                     };
 
-                    if let Some(ref ticket) = typing_ticket {
-                        let c = client.read().await;
-                        let _ = c.send_typing(&from_user_id, ticket).await;
+                    let typing_task = if let Some(ref ticket) = typing_ticket {
+                        {
+                            let c = client.read().await;
+                            let _ = c.send_typing(&from_user_id, ticket).await;
+                        }
 
                         let c2 = client.clone();
                         let uid = from_user_id.clone();
                         let ticket2 = ticket.clone();
                         let stop2 = stop.clone();
-                        tokio::spawn(async move {
+                        Some(tokio::spawn(async move {
                             let mut interval =
                                 tokio::time::interval(Duration::from_secs(4));
                             loop {
@@ -212,8 +214,10 @@ impl ChannelInterface for WeixinChannel {
                                 let c = c2.read().await;
                                 let _ = c.send_typing(&uid, &ticket2).await;
                             }
-                        });
-                    }
+                        }))
+                    } else {
+                        None
+                    };
 
                     // 串行发送队列：里程碑进度消息 + 最终回复
                     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -277,6 +281,11 @@ impl ChannelInterface for WeixinChannel {
                     drop(tx);
                     let _ = tokio::time::timeout(Duration::from_secs(15), sender_task).await;
 
+                    // 先终止输入态心跳再发取消，否则心跳会在取消之后继续续期，导致"正在输入"永不消失
+                    if let Some(task) = typing_task {
+                        task.abort();
+                        let _ = task.await;
+                    }
                     if let Some(ref ticket) = typing_ticket {
                         let c = client.read().await;
                         let _ = c.send_typing_cancel(&from_user_id, ticket).await;

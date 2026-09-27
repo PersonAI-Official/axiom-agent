@@ -41,6 +41,8 @@ pub struct FeishuConfigVo {
     pub receive_id_type: Option<String>,
     pub receive_id: Option<String>,
     pub configured: Option<bool>,
+    pub verification_token_configured: Option<bool>,
+    pub encrypt_key_configured: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -53,6 +55,7 @@ pub struct WeixinConfigVo {
     pub account_id: Option<String>,
     pub user_id: Option<String>,
     pub configured: Option<bool>,
+    pub client_running: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -60,6 +63,7 @@ pub struct WeixinConfigVo {
 pub struct WeixinQrLoginStatusVo {
     pub status: String,
     pub uuid: Option<String>,
+    pub qr_url: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -156,8 +160,8 @@ pub async fn get_wecom_config(
     state: State<'_, AppState>,
 ) -> Result<Res<WeComConfigVo>, AppError> {
     let attrs = get_channel_attributes(&state, "wecom").await;
-    let configured = attrs.get("agentId").map(|v| !v.is_empty()).unwrap_or(false)
-        || attrs.get("secret").map(|v| !v.is_empty()).unwrap_or(false);
+    // 前端用于判断 Secret 是否已配置（留空则沿用），因此只看 secret 本身
+    let configured = attrs.get("secret").map(|v| !v.is_empty()).unwrap_or(false);
     Ok(Res::ok(WeComConfigVo {
         enabled: attrs.get("enabled").map(|v| v == "true"),
         corp_id: attrs.get("corpId").cloned(),
@@ -193,7 +197,8 @@ pub async fn get_feishu_config(
     state: State<'_, AppState>,
 ) -> Result<Res<FeishuConfigVo>, AppError> {
     let attrs = get_channel_attributes(&state, "feishu").await;
-    let configured = attrs.get("appId").map(|v| !v.is_empty()).unwrap_or(false);
+    // 敏感值不回显明文，但需回传"是否已配置"，否则前端会误判为未配置而强制重新输入
+    let non_empty = |key: &str| attrs.get(key).map(|v| !v.is_empty()).unwrap_or(false);
     Ok(Res::ok(FeishuConfigVo {
         enabled: attrs.get("enabled").map(|v| v == "true"),
         app_id: attrs.get("appId").cloned(),
@@ -202,7 +207,9 @@ pub async fn get_feishu_config(
         encrypt_key: Some(String::new()), // 敏感字段不返回
         receive_id_type: attrs.get("receiveIdType").cloned(),
         receive_id: attrs.get("receiveId").cloned(),
-        configured: Some(configured),
+        configured: Some(non_empty("appSecret")),
+        verification_token_configured: Some(non_empty("verificationToken")),
+        encrypt_key_configured: Some(non_empty("encryptKey")),
     }))
 }
 
@@ -239,35 +246,20 @@ pub async fn get_weixin_config(
     state: State<'_, AppState>,
 ) -> Result<Res<WeixinConfigVo>, AppError> {
     let attrs = get_channel_attributes(&state, "weixin").await;
-    // 微信凭证由扫码登录写入 channel 表（snake_case），此处回读 account_id/user_id 与配置状态
-    let channel_config = state
-        .channel_mapper
-        .select_by_type("weixin")
-        .await
-        .ok()
-        .flatten()
-        .and_then(|po| po.config)
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-    let get_str = |key: &str| {
-        channel_config
-            .as_ref()
-            .and_then(|c| c.get(key))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-    };
-    let configured = get_str("bot_token").is_some();
+    let configured = !get_weixin_attr(&attrs, "botToken", "bot_token").is_empty();
+    let client_running = state
+        .channel_runtime
+        .is_running(DEFAULT_AGENT_ID, "weixin")
+        .await;
     Ok(Res::ok(WeixinConfigVo {
         enabled: attrs.get("enabled").map(|v| v == "true"),
         app_id: attrs.get("appId").cloned(),
         app_secret: Some(String::new()),
-        base_url: attrs
-            .get("baseUrl")
-            .or_else(|| attrs.get("base_url"))
-            .cloned(),
-        account_id: get_str("account_id"),
-        user_id: get_str("user_id"),
+        base_url: Some(get_weixin_base_url(&attrs)),
+        account_id: Some(get_weixin_attr(&attrs, "accountId", "account_id")),
+        user_id: Some(get_weixin_attr(&attrs, "userId", "user_id")),
         configured: Some(configured),
+        client_running: Some(client_running),
     }))
 }
 
@@ -397,11 +389,7 @@ pub async fn start_weixin_qr_login(
     state: State<'_, AppState>,
 ) -> Result<Res<WeixinQrLoginVo>, AppError> {
     let attrs = get_channel_attributes(&state, "weixin").await;
-    let base_url = attrs
-        .get("baseUrl")
-        .cloned()
-        .or_else(|| attrs.get("base_url").cloned())
-        .unwrap_or_default();
+    let base_url = get_weixin_base_url(&attrs);
 
     // baseUrl 未配置时使用 SDK 官方默认协议服务地址（ilinkai.weixin.qq.com），
     // 如需连接自建微信协议网关再在微信渠道配置中填写
@@ -409,32 +397,7 @@ pub async fn start_weixin_qr_login(
         tracing::info!("[agent_config] 微信渠道未配置 baseUrl，使用 SDK 官方默认协议服务地址");
     }
 
-    let existing_config = state
-        .channel_mapper
-        .select_by_type("weixin")
-        .await
-        .ok()
-        .flatten()
-        .and_then(|po| po.config)
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-
-    let (bot_token, account_id, user_id, get_updates_buf) = match &existing_config {
-        Some(cfg) => (
-            cfg.get("bot_token").and_then(|v| v.as_str()).map(String::from),
-            cfg.get("account_id").and_then(|v| v.as_str()).map(String::from),
-            cfg.get("user_id").and_then(|v| v.as_str()).map(String::from),
-            cfg.get("get_updates_buf").and_then(|v| v.as_str()).map(String::from),
-        ),
-        None => (None, None, None, None),
-    };
-
-    let weixin_config = crab_channels::weixin::WeixinConfig {
-        base_url,
-        bot_token,
-        account_id,
-        user_id,
-        get_updates_buf,
-    };
+    let weixin_config = build_weixin_config(&attrs);
 
     let (uuid, qr_url) = state
         .weixin_qr_login_manager
@@ -459,21 +422,25 @@ pub async fn get_weixin_qr_login_status(
         None => return Ok(Res::ok(WeixinQrLoginStatusVo {
             status: "not_started".into(),
             uuid: None,
+            qr_url: None,
         })),
     };
 
-    let status_str = match status {
-        crab_channels::weixin::qr_login::QrLoginStatus::Idle => "not_started",
-        crab_channels::weixin::qr_login::QrLoginStatus::WaitingForScan(_) => "waiting",
-        crab_channels::weixin::qr_login::QrLoginStatus::Scanned => "scanned",
-        crab_channels::weixin::qr_login::QrLoginStatus::Success => "success",
-        crab_channels::weixin::qr_login::QrLoginStatus::Failed(_) => "failed",
-        crab_channels::weixin::qr_login::QrLoginStatus::Cancelled => "cancelled",
+    let (status_str, qr_url) = match status {
+        crab_channels::weixin::qr_login::QrLoginStatus::Idle => ("not_started", None),
+        crab_channels::weixin::qr_login::QrLoginStatus::WaitingForScan { content, .. } => {
+            ("waiting", Some(content))
+        }
+        crab_channels::weixin::qr_login::QrLoginStatus::Scanned => ("scanned", None),
+        crab_channels::weixin::qr_login::QrLoginStatus::Success => ("success", None),
+        crab_channels::weixin::qr_login::QrLoginStatus::Failed(_) => ("failed", None),
+        crab_channels::weixin::qr_login::QrLoginStatus::Cancelled => ("cancelled", None),
     };
 
     Ok(Res::ok(WeixinQrLoginStatusVo {
         status: status_str.into(),
         uuid,
+        qr_url,
     }))
 }
 
@@ -494,7 +461,7 @@ pub async fn get_weixin_qr_login_image(
     };
 
     let qr_url = match status {
-        crab_channels::weixin::qr_login::QrLoginStatus::WaitingForScan(url) => url,
+        crab_channels::weixin::qr_login::QrLoginStatus::WaitingForScan { content, .. } => content,
         crab_channels::weixin::qr_login::QrLoginStatus::Idle => {
             return Err(AppError::Business("扫码登录尚未启动".into()));
         }
@@ -580,6 +547,34 @@ async fn get_channel_attributes(
         .unwrap_or_default()
 }
 
+fn get_weixin_attr(
+    attrs: &std::collections::HashMap<String, String>,
+    camel: &str,
+    snake: &str,
+) -> String {
+    attrs
+        .get(camel)
+        .or_else(|| attrs.get(snake))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn get_weixin_base_url(attrs: &std::collections::HashMap<String, String>) -> String {
+    get_weixin_attr(attrs, "baseUrl", "base_url")
+}
+
+fn build_weixin_config(attrs: &std::collections::HashMap<String, String>) -> WeixinConfig {
+    WeixinConfig {
+        base_url: get_weixin_base_url(attrs),
+        bot_token: Some(get_weixin_attr(attrs, "botToken", "bot_token")).filter(|s| !s.is_empty()),
+        account_id: Some(get_weixin_attr(attrs, "accountId", "account_id"))
+            .filter(|s| !s.is_empty()),
+        user_id: Some(get_weixin_attr(attrs, "userId", "user_id")).filter(|s| !s.is_empty()),
+        get_updates_buf: Some(get_weixin_attr(attrs, "getUpdatesBuf", "get_updates_buf"))
+            .filter(|s| !s.is_empty()),
+    }
+}
+
 /// 刷新渠道运行时
 ///
 /// 对应 Java: `ChannelRuntime.refreshWecom/refreshFeishu/refreshWeixin(agentId)`
@@ -660,33 +655,7 @@ async fn refresh_channel_runtime(
                 receive_id,
             })
         }
-        "weixin" => {
-            let base_url = attrs.get("baseUrl").cloned().unwrap_or_default();
-            let (bot_token, account_id, user_id, get_updates_buf) = match state
-                .channel_mapper
-                .select_by_type("weixin")
-                .await
-                .ok()
-                .flatten()
-                .and_then(|po| po.config)
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            {
-                Some(cfg) => (
-                    cfg.get("bot_token").and_then(|v| v.as_str()).map(String::from),
-                    cfg.get("account_id").and_then(|v| v.as_str()).map(String::from),
-                    cfg.get("user_id").and_then(|v| v.as_str()).map(String::from),
-                    cfg.get("get_updates_buf").and_then(|v| v.as_str()).map(String::from),
-                ),
-                None => (None, None, None, None),
-            };
-            ChannelConfig::Weixin(WeixinConfig {
-                base_url,
-                bot_token,
-                account_id,
-                user_id,
-                get_updates_buf,
-            })
-        }
+        "weixin" => ChannelConfig::Weixin(build_weixin_config(attrs)),
         _ => return,
     };
 

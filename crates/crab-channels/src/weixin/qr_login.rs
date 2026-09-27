@@ -10,14 +10,15 @@ use tokio::sync::RwLock;
 
 use super::client::{WechatClientWrapper, WeixinConfig};
 use crate::{ChannelError, Result};
-use crab_storage::ChannelMapper;
+use crab_storage::{ChannelMapper, SystemConfigMapper};
 
 /// 扫码登录状态
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum QrLoginStatus {
     Idle,
-    WaitingForScan(String),
+    /// 等待扫码：`qrcode` 用于轮询状态，`content` 是给用户扫描的二维码内容
+    WaitingForScan { qrcode: String, content: String },
     Scanned,
     Success,
     Failed(String),
@@ -57,9 +58,14 @@ impl QrLoginManager {
     where
         F: FnOnce(&str) -> Result<()>,
     {
-        *self.status.write().await = QrLoginStatus::WaitingForScan(String::new());
+        *self.status.write().await = QrLoginStatus::WaitingForScan {
+            qrcode: String::new(),
+            content: String::new(),
+        };
 
-        // 确保有 SDK 客户端可用于扫码
+        // 确保有 SDK 客户端可用于扫码与后续状态轮询。
+        // 注意：未登录时 wrapper 尚无客户端，这里创建的实例必须写回 wrapper，
+        // 否则 poll_login_status 拿不到客户端，永远无法感知扫码结果。
         if wrapper.sdk_client().is_none() {
             // 未配置协议服务地址时使用 SDK 官方默认地址（ilinkai.weixin.qq.com）
             let base_url = if config.base_url.is_empty() {
@@ -70,36 +76,44 @@ impl QrLoginManager {
             let options = wx_aibot_rust_sdk::weixin::WeixinClientOptions::builder()
                 .base_url(base_url)
                 .build();
-            let temp_client = wx_aibot_rust_sdk::weixin::WeixinClient::new(options)
+            let login_client = wx_aibot_rust_sdk::weixin::WeixinClient::new(options)
                 .map_err(|e| ChannelError::Other(format!("创建扫码客户端失败: {e}")))?;
-
-            let qr_result = temp_client
-                .start_qr_login()
-                .await
-                .map_err(|e| ChannelError::Other(format!("获取二维码失败: {e}")))?;
-
-            let qr_url = qr_result
-                .qrcode_img_content
-                .or(qr_result.qrcode)
-                .ok_or_else(|| ChannelError::Other("未获取到二维码内容".into()))?;
-
-            *self.status.write().await = QrLoginStatus::WaitingForScan(qr_url.clone());
-            on_qr_url(&qr_url)?;
-        } else {
-            let client = wrapper.sdk_client().unwrap();
-            let qr_result = client
-                .start_qr_login()
-                .await
-                .map_err(|e| ChannelError::Other(format!("获取二维码失败: {e}")))?;
-
-            let qr_url = qr_result
-                .qrcode_img_content
-                .or(qr_result.qrcode)
-                .ok_or_else(|| ChannelError::Other("未获取到二维码内容".into()))?;
-
-            *self.status.write().await = QrLoginStatus::WaitingForScan(qr_url.clone());
-            on_qr_url(&qr_url)?;
+            wrapper.set_sdk_client(login_client);
         }
+
+        let client = wrapper
+            .sdk_client()
+            .ok_or_else(|| ChannelError::Other("扫码客户端未初始化".into()))?;
+        let qr_result = client
+            .start_qr_login()
+            .await
+            .map_err(|e| ChannelError::Other(format!("获取二维码失败: {e}")))?;
+
+        // 关键：`qrcode` 才是轮询扫码状态的标识，`qrcode_img_content` 是给用户扫描的
+        // 二维码内容（SDK README/示例均以 qrcode 调用 poll_qr_login_status）。
+        // 之前把两者混用，导致扫码确认后状态永远查不到。
+        let qr_content = qr_result
+            .qrcode_img_content
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| qr_result.qrcode.clone().filter(|s| !s.is_empty()))
+            .ok_or_else(|| ChannelError::Other("未获取到二维码内容".into()))?;
+        let qrcode = qr_result
+            .qrcode
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                tracing::warn!(
+                    "[weixin] 扫码响应缺少 qrcode 字段，回退用二维码内容轮询，可能无法感知扫码结果"
+                );
+                qr_content.clone()
+            });
+
+        *self.status.write().await = QrLoginStatus::WaitingForScan {
+            qrcode,
+            content: qr_content.clone(),
+        };
+        on_qr_url(&qr_content)?;
 
         Ok(())
     }
@@ -121,8 +135,8 @@ impl QrLoginManager {
                 | QrLoginStatus::Success
                 | QrLoginStatus::Failed(_)
                 | QrLoginStatus::Cancelled => break,
-                QrLoginStatus::WaitingForScan(ref qr_url) => {
-                    let qrcode = qr_url.clone();
+                QrLoginStatus::WaitingForScan { ref qrcode, .. } => {
+                    let qrcode = qrcode.clone();
                     if qrcode.is_empty() {
                         continue;
                     }
@@ -242,6 +256,70 @@ impl QrLoginManager {
             }
             Err(e) => {
                 tracing::error!("查询微信渠道记录失败: {e}");
+            }
+        }
+
+        self.persist_system_config(db, config).await;
+    }
+
+    async fn persist_system_config(
+        &self,
+        db: &Arc<crab_storage::DbPool>,
+        config: &WeixinConfig,
+    ) {
+        let key = "weixinConfig";
+        let mapper = crab_storage::SystemConfigMapperImpl::new(db.clone());
+        let mut value: serde_json::Value = match mapper.select_by_key(key).await {
+            Ok(Some(po)) => po
+                .config_value
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(serde_json::json!({})),
+            _ => serde_json::json!({}),
+        };
+        if let Some(obj) = value.as_object_mut() {
+            if let Some(token) = &config.bot_token {
+                obj.insert("botToken".into(), token.as_str().into());
+            }
+            if let Some(account_id) = &config.account_id {
+                obj.insert("accountId".into(), account_id.as_str().into());
+            }
+            if let Some(user_id) = &config.user_id {
+                obj.insert("userId".into(), user_id.as_str().into());
+            }
+            if !config.base_url.is_empty() {
+                obj.insert("baseUrl".into(), config.base_url.as_str().into());
+            }
+            if let Some(buf) = &config.get_updates_buf {
+                if !buf.is_empty() {
+                    obj.insert("getUpdatesBuf".into(), buf.as_str().into());
+                }
+            }
+        }
+
+        let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        match mapper.select_by_key(key).await {
+            Ok(Some(mut po)) => {
+                po.config_value = Some(value.to_string());
+                po.update_time = Some(now);
+                if let Err(e) = mapper.update(&po).await {
+                    tracing::error!("持久化微信配置失败: {e}");
+                }
+            }
+            Ok(None) => {
+                let po = crab_storage::SystemConfigPo {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    config_key: key.to_string(),
+                    config_value: Some(value.to_string()),
+                    config_desc: Some("微信通道配置(JSON)".into()),
+                    create_time: Some(now.clone()),
+                    update_time: Some(now),
+                };
+                if let Err(e) = mapper.insert(&po).await {
+                    tracing::error!("持久化微信配置失败: {e}");
+                }
+            }
+            Err(e) => {
+                tracing::error!("查询微信配置失败: {e}");
             }
         }
     }

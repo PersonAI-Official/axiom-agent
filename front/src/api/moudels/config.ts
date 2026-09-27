@@ -299,6 +299,7 @@ const config = {
             accountId: res?.accountId || '',
             userId: res?.userId || '',
             tokenConfigured: !!res?.configured,
+            clientRunning: !!res?.clientRunning,
             runtimeError: '',
         }
     },
@@ -328,6 +329,8 @@ const config = {
         }
         return {
             status: statusMap[String(res?.status || 'not_started')] || 'idle',
+            qrcode: res?.qrUrl || '',
+            qrcodeUrl: res?.qrUrl || '',
             tokenConfigured: String(res?.status) === 'success',
         }
     },

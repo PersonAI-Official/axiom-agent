@@ -37,12 +37,15 @@ const errorMessage = ref('')
 const updatedAt = ref<number | null>(null)
 
 let pollTimer: number | null = null
-const isPollingStatus = computed(() => ['pending', 'scanned', 'waiting_scan', 'waiting_confirm'].includes(qrStatus.value))
+// 与后端 QrLoginStatus 映射后的取值保持一致：waiting/scanned 表示进行中，
+// confirmed/failed/expired/idle 为终态，收到后应停止轮询。
+const isPollingStatus = computed(() => ['waiting', 'scanned', 'pending', 'waiting_scan', 'waiting_confirm'].includes(qrStatus.value))
 const isQrPageUrl = computed(() => /^https?:\/\//i.test(qrcodeUrl.value))
 const qrPayload = computed(() => qrcodeUrl.value || qrcode.value)
 
 const statusText = computed(() => {
     switch (qrStatus.value) {
+    case 'waiting':
     case 'pending':
         return '等待扫码'
     case 'scanned':
@@ -95,7 +98,10 @@ const applyStatus = (res: any) => {
     qrStatus.value = String(res?.status || (tokenConfigured.value ? 'confirmed' : 'idle'))
     qrcode.value = String(res?.qrcode || '')
     qrcodeUrl.value = String(res?.qrcodeUrl || '')
-    tokenConfigured.value = Boolean(res?.tokenConfigured ?? tokenConfigured.value)
+    // 绑定状态以配置回读为准，状态轮询只做「升级为已绑定」，避免未启动扫码会话时把已绑定误判为未绑定
+    if (res?.tokenConfigured === true) {
+        tokenConfigured.value = true
+    }
     baseUrl.value = String(res?.baseUrl || baseUrl.value || '')
     accountId.value = String(res?.accountId || accountId.value || '')
     userId.value = String(res?.userId || userId.value || '')

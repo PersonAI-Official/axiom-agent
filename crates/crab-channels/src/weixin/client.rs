@@ -207,4 +207,9 @@ impl WechatClientWrapper {
     pub fn sdk_client(&self) -> Option<&WeixinClient> {
         self.client.as_ref()
     }
+
+    /// 设置 SDK 客户端（扫码登录阶段注入，后续状态轮询复用同一实例）
+    pub fn set_sdk_client(&mut self, client: WeixinClient) {
+        self.client = Some(client);
+    }
 }
