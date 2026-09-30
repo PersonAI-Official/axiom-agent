@@ -24,6 +24,7 @@ export interface SkinInfo {
     author?: string
     description?: string
     tags: string[]
+    tagline?: string | null
     hasPreview: boolean
     isBuiltin: boolean
     isActive: boolean
@@ -42,6 +43,8 @@ export interface SkinResources {
     fonts?: SkinFont[]
     sounds?: Record<string, string>
     icons?: Record<string, string>
+    /** 品牌图片资源：banner（首页横幅）、polaroid（角落拍立得照片） */
+    images?: Record<string, string>
 }
 
 export interface SkinJson {
@@ -56,6 +59,8 @@ export interface SkinJson {
     colors?: Record<string, string>
     layout?: Record<string, string>
     resources?: SkinResources
+    /** 品牌文案：heroTitle/heroSubtitle（首页横幅标语）、slogan（右上口号）、tagline（皮肤副标题）、inputPlaceholder（输入框占位）、watermark（平铺水印）、polaroidCaption（拍立得题字） */
+    texts?: Record<string, string>
 }
 
 export interface SkinData {

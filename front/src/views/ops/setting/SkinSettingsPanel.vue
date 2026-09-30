@@ -7,6 +7,7 @@ import type { SkinInfo, SkinJson } from '@/api/moudels/skin'
 import { useSkinStore } from '@/config/pinia/skin'
 import SkinMarketPanel from './SkinMarketPanel.vue'
 import SkinEditorDialog from './SkinEditorDialog.vue'
+import { MagicStick, Upload, ShoppingBag, Check } from '@element-plus/icons-vue'
 
 const skinStore = useSkinStore()
 
@@ -132,38 +133,44 @@ const handleEdit = (id: string) => {
     editorVisible.value = true
 }
 
-const handleMoreCommand = (cmd: string, skin: SkinInfo) => {
-    if (cmd === 'edit') handleEdit(skin.id)
-    else if (cmd === 'export') handleExport(skin.id)
-    else if (cmd === 'uninstall') handleUninstall(skin.id, skin.name)
-}
-
 const DEFAULT_COLORS: Record<string, string> = {
-    '--el-color-primary': '#409eff',
-    '--el-color-primary-light-3': '#79bbff',
-    '--el-color-primary-light-5': '#a0cfff',
-    '--el-color-primary-light-7': '#c6e2ff',
-    '--el-color-primary-light-8': '#d9ecff',
-    '--el-color-primary-light-9': '#ecf5ff',
-    '--el-color-primary-dark-2': '#337ecc',
-    '--el-bg-color': '#ffffff',
-    '--el-bg-color-page': '#f2f3f5',
-    '--el-bg-color-overlay': '#ffffff',
-    '--el-fill-color-blank': '#ffffff',
-    '--el-fill-color-light': '#f5f7fa',
-    '--el-fill-color-lighter': '#fafafa',
-    '--el-fill-color-dark': '#ebedf0',
-    '--el-text-color-primary': '#303133',
-    '--el-text-color-regular': '#606266',
-    '--el-text-color-secondary': '#909399',
-    '--el-text-color-placeholder': '#a8abb2',
-    '--el-border-color': '#dcdfe6',
-    '--el-border-color-light': '#e4e7ed',
-    '--el-border-color-lighter': '#ebeef5',
-    '--el-border-radius-base': '4px',
+    '--el-color-primary': '#2b2b2f',
+    '--el-color-primary-rgb': '43, 43, 47',
+    '--el-color-primary-light-3': '#4a4a50',
+    '--el-color-primary-light-5': '#6a6a71',
+    '--el-color-primary-light-7': '#96969c',
+    '--el-color-primary-light-8': '#b8b8bd',
+    '--el-color-primary-light-9': '#d7d7db',
+    '--el-color-primary-dark-2': '#232327',
+    '--el-bg-color': '#f8f8fa',
+    '--el-bg-color-page': '#e7e7eb',
+    '--el-bg-color-overlay': 'rgba(241, 241, 244, 0.98)',
+    '--el-fill-color-blank': 'rgba(248, 248, 250, 0.98)',
+    '--el-fill-color-light': 'rgba(242, 242, 246, 0.98)',
+    '--el-fill-color-lighter': 'rgba(246, 246, 248, 0.98)',
+    '--el-fill-color-dark': 'rgba(29, 29, 31, 0.08)',
+    '--el-text-color-primary': '#1d1d1f',
+    '--el-text-color-regular': 'rgba(29, 29, 31, 0.78)',
+    '--el-text-color-secondary': 'rgba(29, 29, 31, 0.56)',
+    '--el-text-color-placeholder': 'rgba(29, 29, 31, 0.36)',
+    '--el-border-color': 'rgba(29, 29, 31, 0.08)',
+    '--el-border-color-light': 'rgba(29, 29, 31, 0.06)',
+    '--el-border-color-lighter': 'rgba(29, 29, 31, 0.04)',
+    '--el-border-radius-base': '14px',
     '--el-border-radius-round': '999px',
-    '--el-box-shadow': '0 12px 32px rgba(0,0,0,0.1)',
-    '--el-mask-color': 'rgba(0,0,0,0.5)'
+    '--el-mask-color': 'rgba(34, 34, 38, 0.18)',
+    '--app-font-family': '\'Noto Sans CJK SC\', \'Microsoft YaHei UI\', \'Microsoft YaHei\', \'PingFang SC\', \'Helvetica Neue\', Arial',
+    '--app-code-font-family': '\'Cascadia Code\', \'Cascadia Mono\', \'JetBrains Mono\', \'Fira Code\', Consolas, \'SFMono-Regular\', Menlo, Monaco, monospace',
+    '--app-font-size-xs': '12px',
+    '--app-font-size-sm': '13px',
+    '--app-font-size-content': '13px',
+    '--app-font-size-base': '14px',
+    '--app-font-size-md': '15px',
+    '--app-font-size-lg': '16px',
+    '--app-font-size-stat': '24px',
+    '--app-font-size-title': '26px',
+    '--app-font-size-main': 'clamp(18px, 2.4vw, 26px)',
+    '--app-font-weight-bold': '700'
 }
 
 const handleCreateBlank = async () => {
@@ -269,7 +276,7 @@ onMounted(async () => {
                 <div class="panel-title">皮肤</div>
                 <div class="panel-actions">
                     <el-dropdown size="small" @command="(cmd: string) => cmd === 'blank' ? handleCreateBlank() : handleCreateFromCurrent()">
-                        <el-button size="small" type="success">新建皮肤</el-button>
+                        <el-button size="small" type="success" :icon="MagicStick">新建皮肤</el-button>
                         <template #dropdown>
                             <el-dropdown-menu>
                                 <el-dropdown-item command="blank">空白模板</el-dropdown-item>
@@ -277,8 +284,8 @@ onMounted(async () => {
                             </el-dropdown-menu>
                         </template>
                     </el-dropdown>
-                    <el-button size="small" @click="handleImport">本地导入</el-button>
-                    <el-button size="small" @click="view = 'market'">皮肤市场</el-button>
+                    <el-button size="small" :icon="Upload" @click="handleImport">本地导入</el-button>
+                    <el-button size="small" :icon="ShoppingBag" @click="view = 'market'">皮肤市场</el-button>
                     <el-button size="small" type="primary" :loading="aiGenerating" @click="handleAiGenerate">AI 生成皮肤</el-button>
                 </div>
             </div>
@@ -303,29 +310,26 @@ onMounted(async () => {
                         </el-tooltip>
                     </div>
                     <div class="skin-meta">
-                        <div class="skin-name" :title="skin.name">{{ skin.name }}</div>
+                        <div class="skin-name" :title="skin.name">
+                            {{ skin.name }}
+                            <span v-if="skin.tagline" class="skin-tagline">{{ skin.tagline }}</span>
+                        </div>
                         <div class="skin-version">{{ skin.version ? `v${skin.version}` : '' }}</div>
                     </div>
                     <div class="skin-ops">
                         <el-button
                             size="small"
                             type="primary"
+                            :icon="Check"
                             :disabled="skin.id === skinStore.activeSkinId || !!skin.error"
                             :loading="applyingId === skin.id"
                             @click="handleApply(skin.id)"
                         >
                             应用
                         </el-button>
-                        <el-dropdown size="small" trigger="click" @command="(cmd: string) => handleMoreCommand(cmd, skin)">
-                            <el-button size="small">更多</el-button>
-                            <template #dropdown>
-                                <el-dropdown-menu>
-                                    <el-dropdown-item command="edit">编辑</el-dropdown-item>
-                                    <el-dropdown-item command="export">导出</el-dropdown-item>
-                                    <el-dropdown-item v-if="!skin.isBuiltin" command="uninstall" divided>卸载</el-dropdown-item>
-                                </el-dropdown-menu>
-                            </template>
-                        </el-dropdown>
+                        <el-button size="small" @click="handleEdit(skin.id)">编辑</el-button>
+                        <el-button size="small" @click="handleExport(skin.id)">导出</el-button>
+                        <el-button v-if="!skin.isBuiltin" size="small" @click="handleUninstall(skin.id, skin.name)">卸载</el-button>
                     </div>
                 </div>
                 <el-empty v-if="!skinStore.isLoading && !skinStore.installedSkins.length" description="暂无已安装皮肤" />
@@ -354,7 +358,7 @@ onMounted(async () => {
 }
 
 .panel-title {
-    font-size: 16px;
+    font-size: var(--app-font-size-lg);
     font-weight: 700;
     color: var(--el-text-color-primary);
 }
@@ -366,7 +370,7 @@ onMounted(async () => {
 
 .skin-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 14px;
 }
 
@@ -409,7 +413,7 @@ onMounted(async () => {
     top: 8px;
     right: 8px;
     padding: 2px 8px;
-    font-size: 12px;
+    font-size: var(--app-font-size-xs);
     color: var(--app-white);
     background: var(--el-color-primary);
     border-radius: var(--app-radius-xs);
@@ -420,7 +424,7 @@ onMounted(async () => {
     top: 8px;
     left: 8px;
     padding: 2px 8px;
-    font-size: 12px;
+    font-size: var(--app-font-size-xs);
     color: var(--app-white);
     background: var(--el-color-danger);
     border-radius: var(--app-radius-xs);
@@ -434,16 +438,29 @@ onMounted(async () => {
 }
 
 .skin-name {
-    font-size: 14px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: var(--app-font-size-base);
     font-weight: 600;
     color: var(--el-text-color-primary);
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.skin-tagline {
+    flex-shrink: 0;
+    padding: 1px 6px;
+    font-size: var(--app-font-size-xs);
+    font-weight: 400;
+    color: var(--el-color-primary);
+    background: var(--el-color-primary-light-9);
+    border-radius: var(--app-radius-xs);
+}
+
 .skin-version {
-    font-size: 12px;
+    font-size: var(--app-font-size-xs);
     color: var(--el-text-color-secondary);
     flex-shrink: 0;
 }
@@ -456,9 +473,9 @@ onMounted(async () => {
     .el-button {
         margin-left: 0;
         min-height: 34px;
-        padding: 0 12px !important;
+        padding: 0 10px !important;
         border-radius: var(--app-radius-sm) !important;
-        font-size: 13px;
+        font-size: var(--app-font-size-sm);
         font-weight: 500;
     }
 }

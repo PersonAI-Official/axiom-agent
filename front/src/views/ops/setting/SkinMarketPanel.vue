@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useSkinStore } from '@/config/pinia/skin'
 import { SkinExistsError } from '@/api/moudels/skin'
 import type { MarketSkin } from '@/api/moudels/skin'
+import { Back, Download } from '@element-plus/icons-vue'
 
 const emit = defineEmits<{
     (e: 'back'): void
@@ -104,7 +105,7 @@ onMounted(fetchPage)
     <div class="skin-market-panel">
         <div class="panel-toolbar">
             <div class="panel-title">
-                <el-button size="small" text @click="emit('back')">返回</el-button>
+                <el-button size="small" text :icon="Back" @click="emit('back')">返回</el-button>
                 <span>皮肤市场</span>
             </div>
             <el-input
@@ -151,6 +152,7 @@ onMounted(fetchPage)
                     <el-button
                         size="small"
                         type="primary"
+                        :icon="Download"
                         :loading="installingId === item.id"
                         :disabled="!!installingId && installingId !== item.id"
                         @click="handleInstall(item)"
@@ -191,7 +193,7 @@ onMounted(fetchPage)
     display: flex;
     align-items: center;
     gap: 4px;
-    font-size: 16px;
+    font-size: var(--app-font-size-lg);
     font-weight: 700;
     color: var(--el-text-color-primary);
 }
@@ -213,7 +215,7 @@ onMounted(fetchPage)
 
 .market-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
     gap: 14px;
 }
 
@@ -251,7 +253,7 @@ onMounted(fetchPage)
 }
 
 .market-name {
-    font-size: 14px;
+    font-size: var(--app-font-size-base);
     font-weight: 600;
     color: var(--el-text-color-primary);
     overflow: hidden;
@@ -260,7 +262,7 @@ onMounted(fetchPage)
 }
 
 .market-author {
-    font-size: 12px;
+    font-size: var(--app-font-size-xs);
     color: var(--el-text-color-secondary);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -271,7 +273,7 @@ onMounted(fetchPage)
     display: flex;
     gap: 12px;
     padding: 4px 12px 0;
-    font-size: 12px;
+    font-size: var(--app-font-size-xs);
     color: var(--el-text-color-secondary);
 }
 

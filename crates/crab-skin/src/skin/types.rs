@@ -9,8 +9,10 @@ pub const DEFAULT_SKIN_ID: &str = "default";
 
 /// 内置默认皮肤的兜底内容，编译期内嵌自 resources/skins/default/skin.json，
 /// 保证内嵌副本与资源目录中的文件始终一致
-pub const DEFAULT_SKIN_JSON: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/skins/default/skin.json"));
+pub const DEFAULT_SKIN_JSON: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../resources/skins/default/skin.json"
+));
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +36,8 @@ pub struct SkinManifest {
     pub layout: Option<serde_json::Value>,
     #[serde(default)]
     pub resources: Option<serde_json::Value>,
+    #[serde(default)]
+    pub texts: Option<serde_json::Value>,
 }
 
 impl SkinManifest {
@@ -55,9 +59,9 @@ impl SkinManifest {
             }
         }
         if let Some(schema_version) = obj.get("schemaVersion") {
-            let sv = schema_version.as_i64().ok_or_else(|| {
-                SkinError::InvalidSkinJson("schemaVersion必须是整数".into())
-            })?;
+            let sv = schema_version
+                .as_i64()
+                .ok_or_else(|| SkinError::InvalidSkinJson("schemaVersion必须是整数".into()))?;
             if sv > 1 {
                 return Err(SkinError::InvalidSkinJson(format!(
                     "schemaVersion={}高于当前支持的版本1",
@@ -105,10 +109,19 @@ impl SkinManifest {
         if let Some(layout) = &self.layout {
             validate_css_vars(layout, "layout")?;
         }
+        if let Some(texts) = &self.texts {
+            validate_texts(texts)?;
+        }
         Ok(())
     }
 
     pub(crate) fn to_info(&self, dir: &Path) -> SkinInfo {
+        let tagline = self
+            .texts
+            .as_ref()
+            .and_then(|t| t.get("tagline"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         SkinInfo {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -116,6 +129,7 @@ impl SkinManifest {
             author: self.author.clone(),
             description: self.description.clone(),
             tags: self.tags.clone(),
+            tagline,
             has_preview: dir.join("preview.png").exists(),
             preview_url: self
                 .preview
@@ -158,6 +172,8 @@ pub struct SkinInfo {
     pub description: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub tagline: Option<String>,
     pub has_preview: bool,
     pub preview_url: Option<String>,
     #[serde(default)]

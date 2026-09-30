@@ -119,3 +119,47 @@ pub(crate) fn is_forbidden_css_value(val: &str) -> bool {
         || lower.contains("expression(")
         || lower.contains("javascript:")
 }
+
+/// 品牌文案允许的 key 与长度上限（watermark 平铺水印不宜过长，单独收紧）
+const TEXT_KEY_RULES: &[(&str, usize)] = &[
+    ("heroTitle", 60),
+    ("heroSubtitle", 120),
+    ("slogan", 60),
+    ("tagline", 60),
+    ("inputPlaceholder", 120),
+    ("watermark", 40),
+    ("polaroidCaption", 60),
+];
+
+pub(crate) fn validate_texts(value: &serde_json::Value) -> Result<()> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| SkinError::InvalidSkinJson("texts必须是对象".into()))?;
+    for (key, v) in map {
+        let max_len = TEXT_KEY_RULES
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, len)| *len);
+        let max_len = max_len.ok_or_else(|| {
+            SkinError::InvalidSkinJson(format!(
+                "texts包含不支持的key: {}（允许：{}）",
+                key,
+                TEXT_KEY_RULES
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ))
+        })?;
+        let val = v.as_str().ok_or_else(|| {
+            SkinError::InvalidSkinJson(format!("texts的值必须是字符串: {}", key))
+        })?;
+        if val.chars().count() > max_len {
+            return Err(SkinError::InvalidSkinJson(format!(
+                "texts.{}长度超过上限{}字符",
+                key, max_len
+            )));
+        }
+    }
+    Ok(())
+}

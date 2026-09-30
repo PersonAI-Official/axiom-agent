@@ -1,5 +1,5 @@
-use super::*;
 use super::validate::*;
+use super::*;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
@@ -59,16 +59,21 @@ fn resource_path_requires_resources_prefix() {
 #[test]
 fn write_resource_writes_under_resources_only() {
     let m = manager();
-    let info = m.create_skin("写入测试", Some(&valid_json("write-res"))).unwrap();
+    let info = m
+        .create_skin("写入测试", Some(&valid_json("write-res")))
+        .unwrap();
     let id = info.id.as_str();
-    m.write_resource(id, "resources/images/bg.png", b"png-bytes").unwrap();
+    m.write_resource(id, "resources/images/bg.png", b"png-bytes")
+        .unwrap();
     let bytes = m.read_resource(id, "resources/images/bg.png").unwrap();
     assert_eq!(bytes, b"png-bytes");
     assert!(m.write_resource(id, "skin.json", b"x").is_err());
     assert!(m.write_resource(id, "preview.png", b"x").is_err());
     assert!(m.write_resource(id, "../evil.png", b"x").is_err());
     assert!(m.write_resource(id, "resources/", b"x").is_err());
-    assert!(m.write_resource("missing-skin", "resources/a.png", b"x").is_err());
+    assert!(m
+        .write_resource("missing-skin", "resources/a.png", b"x")
+        .is_err());
     let _ = std::fs::remove_dir_all(m.root());
 }
 
@@ -225,8 +230,8 @@ fn skin_info_derives_preview_url() {
 #[test]
 fn ensure_default_creates_default_and_active() {
     let m = manager();
-    assert!(m.root().join("default").join("skin.json").exists());
-    assert_eq!(m.active_id(), "default");
+    assert!(m.root().join(DEFAULT_SKIN_ID).join("skin.json").exists());
+    assert_eq!(m.active_id(), DEFAULT_SKIN_ID);
 }
 
 #[test]
@@ -268,7 +273,7 @@ fn activate_missing_skin_fails() {
 #[test]
 fn uninstall_default_forbidden() {
     let m = manager();
-    assert!(m.uninstall("default").is_err());
+    assert!(m.uninstall(DEFAULT_SKIN_ID).is_err());
 }
 
 #[test]
@@ -277,21 +282,31 @@ fn uninstall_active_falls_back_to_default() {
     m.install_files(&valid_json("temp"), None).unwrap();
     m.activate_skin("temp").unwrap();
     m.uninstall("temp").unwrap();
-    assert_eq!(m.active_id(), "default");
+    assert_eq!(m.active_id(), DEFAULT_SKIN_ID);
+    // active.json 应被实际重写，而非残留指向已删除皮肤的脏指针
+    // （active_id 的存在性校验会掩盖脏指针，靠读取文件内容验证）
+    let active_json = fs::read_to_string(m.root().join("active.json")).unwrap();
+    assert!(
+        active_json.contains(DEFAULT_SKIN_ID),
+        "实际: {}",
+        active_json
+    );
 }
 
 #[test]
 fn read_resource_rejects_path_traversal() {
     let m = manager();
-    assert!(m.read_resource("default", "../../../etc/passwd").is_err());
-    assert!(m.read_resource("default", "skin.json").is_ok());
+    assert!(m
+        .read_resource(DEFAULT_SKIN_ID, "../../../etc/passwd")
+        .is_err());
+    assert!(m.read_resource(DEFAULT_SKIN_ID, "skin.json").is_ok());
 }
 
 #[test]
 fn get_active_skin_falls_back_to_default() {
     let m = manager();
     let (info, _) = m.get_active_skin().unwrap();
-    assert_eq!(info.id, "default");
+    assert_eq!(info.id, DEFAULT_SKIN_ID);
 }
 
 #[test]
@@ -318,11 +333,17 @@ fn concurrent_install_same_id_is_serialized() {
     let shared: Vec<_> = skins.iter().filter(|s| s.id == "shared").collect();
     assert_eq!(shared.len(), 1);
     assert!(shared[0].error.is_none());
-    let names: Vec<_> = results.iter().map(|r| r.as_ref().unwrap().name.clone()).collect();
+    let names: Vec<_> = results
+        .iter()
+        .map(|r| r.as_ref().unwrap().name.clone())
+        .collect();
     assert!(names.contains(&shared[0].name));
-    let tmp_leftover = fs::read_dir(m.root())
-        .unwrap()
-        .any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".tmp-"));
+    let tmp_leftover = fs::read_dir(m.root()).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".tmp-")
+    });
     assert!(!tmp_leftover);
 }
 
@@ -377,7 +398,11 @@ fn broken_skin_listed_with_error_and_uninstallable() {
     assert!(broken.preview_url.is_none());
     m.uninstall("broken-skin").unwrap();
     assert!(!dir.exists());
-    assert!(m.list_skins().unwrap().iter().all(|s| s.id != "broken-skin"));
+    assert!(m
+        .list_skins()
+        .unwrap()
+        .iter()
+        .all(|s| s.id != "broken-skin"));
 }
 
 #[test]
@@ -461,6 +486,52 @@ fn manifest_roundtrip_fields() {
     assert!(serialized.get("schema_version").is_none());
 }
 
+#[test]
+fn manifest_accepts_texts_and_images() {
+    let v = serde_json::json!({
+        "id": "x", "name": "x", "version": "1.0.0",
+        "texts": {
+            "heroTitle": "我们应该构建什么？",
+            "heroSubtitle": "与灵感一起，把故事写进每一天",
+            "slogan": "Fiona Sit ♡",
+            "inputPlaceholder": "随心输入…",
+            "watermark": "初心如磐 · 智启未来",
+            "polaroidCaption": "My Sweet Fiona"
+        },
+        "resources": { "images": { "banner": "resources/images/banner.svg" } }
+    });
+    let manifest = SkinManifest::parse(&v).unwrap();
+    assert!(manifest.texts.is_some());
+    let serialized = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(serialized["texts"]["heroTitle"], "我们应该构建什么？");
+}
+
+#[test]
+fn manifest_rejects_unknown_text_key() {
+    let v = serde_json::json!({
+        "id": "x", "name": "x", "version": "1.0.0",
+        "texts": { "evilKey": "<script>alert(1)</script>" }
+    });
+    let err = SkinManifest::parse(&v).unwrap_err().to_string();
+    assert!(err.contains("texts包含不支持的key"), "错误信息: {}", err);
+}
+
+#[test]
+fn manifest_rejects_overlong_and_non_string_texts() {
+    let overlong = serde_json::json!({
+        "id": "x", "name": "x", "version": "1.0.0",
+        "texts": { "watermark": "超".repeat(41) }
+    });
+    let err = SkinManifest::parse(&overlong).unwrap_err().to_string();
+    assert!(err.contains("watermark长度超过上限"), "错误信息: {}", err);
+    let non_str = serde_json::json!({
+        "id": "x", "name": "x", "version": "1.0.0",
+        "texts": { "slogan": 123 }
+    });
+    let err = SkinManifest::parse(&non_str).unwrap_err().to_string();
+    assert!(err.contains("必须是字符串"), "错误信息: {}", err);
+}
+
 fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
@@ -535,7 +606,7 @@ fn seed_builtin_skins_copies_missing_and_marks_builtin() {
     assert!(m.root().join("ocean-blue").join("skin.json").exists());
     assert!(m.is_builtin("dark-night"));
     assert!(m.is_builtin("ocean-blue"));
-    assert!(m.is_builtin("default"));
+    assert!(m.is_builtin(DEFAULT_SKIN_ID));
     assert!(!m.is_builtin("user-skin"));
     assert!(m.uninstall("dark-night").is_err());
     let ids: Vec<_> = m.list_skins().unwrap().into_iter().map(|s| s.id).collect();
@@ -546,21 +617,114 @@ fn seed_builtin_skins_copies_missing_and_marks_builtin() {
 }
 
 #[test]
-fn seed_builtin_skins_does_not_overwrite_existing() {
+fn seed_builtin_skins_preserves_local_changes_when_source_unchanged() {
     let source = builtin_source_dir(&[("dark-night", &valid_json("dark-night"))]);
     let m = manager();
-    m.install_files(
+    m.seed_builtin_skins(&source).unwrap();
+    assert!(m
+        .root()
+        .join("dark-night")
+        .join(".builtin-fingerprint")
+        .exists());
+
+    // 模拟用户/运行期修改本地内置皮肤副本
+    m.update_skin_json(
+        "dark-night",
         &serde_json::json!({
             "id": "dark-night", "name": "用户修改版", "version": "9.9.9"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 内置内容未变化时再次播种：保留本地修改
+    m.seed_builtin_skins(&source).unwrap();
+    let (info, _) = m.get_skin("dark-night").unwrap();
+    assert_eq!(info.name, "用户修改版");
+    assert!(m.is_builtin("dark-night"));
+    let _ = fs::remove_dir_all(m.root());
+    let _ = fs::remove_dir_all(&source);
+}
+
+#[test]
+fn seed_builtin_skins_refreshes_when_source_changed() {
+    let source = builtin_source_dir(&[("dark-night", &valid_json("dark-night"))]);
+    let m = manager();
+    m.seed_builtin_skins(&source).unwrap();
+
+    // 应用更新了内置皮肤：新增资源文件 + 修改 manifest
+    let updated_json = serde_json::json!({
+        "id": "dark-night", "name": "内置更新版", "version": "2.0.0",
+        "colors": { "--el-color-primary": "#7c3aed" }
+    })
+    .to_string();
+    fs::write(source.join("dark-night").join("skin.json"), &updated_json).unwrap();
+    fs::create_dir_all(source.join("dark-night").join("resources/images")).unwrap();
+    fs::write(
+        source.join("dark-night").join("resources/images/banner.svg"),
+        "<svg/>",
+    )
+    .unwrap();
+
+    m.seed_builtin_skins(&source).unwrap();
+    let (info, value) = m.get_skin("dark-night").unwrap();
+    assert_eq!(info.name, "内置更新版");
+    assert_eq!(info.version, "2.0.0");
+    assert_eq!(value["colors"]["--el-color-primary"], "#7c3aed");
+    assert!(m
+        .root()
+        .join("dark-night")
+        .join("resources/images/banner.svg")
+        .exists());
+    // 刷新后基线同步为最新内容，再次播种进入保留分支
+    m.update_skin_json(
+        "dark-night",
+        &serde_json::json!({
+            "id": "dark-night", "name": "再次用户修改", "version": "2.0.0"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    m.seed_builtin_skins(&source).unwrap();
+    let (info, _) = m.get_skin("dark-night").unwrap();
+    assert_eq!(info.name, "再次用户修改");
+    let _ = fs::remove_dir_all(m.root());
+    let _ = fs::remove_dir_all(&source);
+}
+
+#[test]
+fn seed_builtin_skins_refreshes_legacy_copy_without_baseline() {
+    let source = builtin_source_dir(&[("dark-night", &valid_json("dark-night"))]);
+    let m = manager();
+    // 模拟旧版本播种/安装的副本：无基线文件且内容与源不一致（过期）
+    m.install_files(
+        &serde_json::json!({
+            "id": "dark-night", "name": "旧版内置皮肤", "version": "0.9.0"
         })
         .to_string(),
         None,
     )
     .unwrap();
+
     m.seed_builtin_skins(&source).unwrap();
     let (info, _) = m.get_skin("dark-night").unwrap();
-    assert_eq!(info.name, "用户修改版");
-    assert!(m.is_builtin("dark-night"));
+    assert_eq!(info.name, "测试皮肤");
+    assert!(m
+        .root()
+        .join("dark-night")
+        .join(".builtin-fingerprint")
+        .exists());
+
+    // 内容与源一致的无基线副本：只补写基线，不触发刷新
+    fs::remove_file(m.root().join("dark-night").join(".builtin-fingerprint")).unwrap();
+    m.seed_builtin_skins(&source).unwrap();
+    let (info, _) = m.get_skin("dark-night").unwrap();
+    assert_eq!(info.name, "测试皮肤");
+    assert!(m
+        .root()
+        .join("dark-night")
+        .join(".builtin-fingerprint")
+        .exists());
     let _ = fs::remove_dir_all(m.root());
     let _ = fs::remove_dir_all(&source);
 }
@@ -576,7 +740,8 @@ fn seed_builtin_skins_skips_broken_and_missing_source() {
     assert!(m.root().join("good").join("skin.json").exists());
     assert!(!m.root().join("broken").exists());
     assert!(!m.is_builtin("broken"));
-    m.seed_builtin_skins(&temp_root().join("not-exist")).unwrap();
+    m.seed_builtin_skins(&temp_root().join("not-exist"))
+        .unwrap();
     let _ = fs::remove_dir_all(m.root());
     let _ = fs::remove_dir_all(&source);
 }
@@ -585,4 +750,31 @@ fn seed_builtin_skins_skips_broken_and_missing_source() {
 fn embedded_default_skin_json_matches_resource_file() {
     let manifest = SkinManifest::parse(&serde_json::from_str(DEFAULT_SKIN_JSON).unwrap()).unwrap();
     assert_eq!(manifest.id, DEFAULT_SKIN_ID);
+}
+
+/// resources/skins 下的全部内置皮肤必须能通过校验，且目录名与皮肤 id 一致
+#[test]
+fn all_builtin_resource_skins_are_valid() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/skins");
+    let mut checked = 0;
+    for entry in fs::read_dir(&dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let skin_json = path.join("skin.json");
+        if !skin_json.exists() {
+            continue;
+        }
+        let content = fs::read_to_string(&skin_json).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&content).unwrap();
+        let manifest = SkinManifest::parse(&value)
+            .unwrap_or_else(|e| panic!("内置皮肤 {} 校验失败: {}", path.display(), e));
+        assert_eq!(
+            manifest.id,
+            entry.file_name().to_string_lossy(),
+            "内置皮肤目录名与 id 需一致: {}",
+            path.display()
+        );
+        checked += 1;
+    }
+    assert!(checked >= 5, "内置皮肤数量异常: {}", checked);
 }

@@ -11,6 +11,76 @@ const MAX_ZIP_ENTRIES: usize = 500;
 const MAX_ZIP_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_ZIP_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
 
+/// 内置皮肤目录中的播种基线文件：记录上次播种时资源目录的内容指纹。
+/// 仅用于自动更新的新旧内容对比，不参与皮肤列表与资源读取。
+const BUILTIN_FINGERPRINT_FILE: &str = ".builtin-fingerprint";
+
+/// FNV-1a 64 位哈希：跨 Rust 版本与进程稳定（标准库 DefaultHasher 无此保证），
+/// 指纹只在同一输入上比对等值，无需抗碰撞
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// 计算目录内容指纹：递归收集全部文件，按相对路径（`/` 分隔）排序后依次混入
+/// 路径与文件字节。`skip_file` 为参与对比时需要忽略的文件名（如基线文件自身）。
+fn dir_fingerprint(dir: &Path, skip_file: Option<&str>) -> Result<String> {
+    fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                collect_files(&path, out)?;
+            } else {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    let mut files = Vec::new();
+    collect_files(dir, &mut files)?;
+    files.sort();
+    let mut mixed: Vec<u8> = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(dir)
+            .unwrap_or(&path)
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        if skip_file == Some(rel.as_str()) {
+            continue;
+        }
+        mixed.extend_from_slice(rel.as_bytes());
+        mixed.push(0);
+        mixed.extend_from_slice(&fs::read(&path)?);
+        mixed.push(0);
+    }
+    Ok(format!("{:016x}", fnv1a64(&mixed)))
+}
+
+/// 读取皮肤目录中记录的播种基线指纹，缺失或读取失败返回 None
+fn read_builtin_fingerprint(skin_dir: &Path) -> Option<String> {
+    fs::read_to_string(skin_dir.join(BUILTIN_FINGERPRINT_FILE))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 将播种基线指纹写入皮肤目录
+fn write_builtin_fingerprint(skin_dir: &Path, fingerprint: &str) -> Result<()> {
+    fs::write(
+        skin_dir.join(BUILTIN_FINGERPRINT_FILE),
+        format!("{fingerprint}\n"),
+    )?;
+    Ok(())
+}
+
 pub struct SkinManager {
     root: PathBuf,
     install_lock: Mutex<()>,
@@ -41,9 +111,12 @@ impl SkinManager {
             .contains(id)
     }
 
-    /// 从内置皮肤目录（resources/skins）播种皮肤：将缺失的内置皮肤复制到皮肤根目录。
-    /// 已存在的同名皮肤不会被覆盖，内置皮肤 id 会被记录（用于卸载保护与列表标记）。
-    /// 单个皮肤损坏时跳过，不影响其他皮肤与启动流程。
+    /// 从内置皮肤目录（resources/skins）播种皮肤，并保证与内置内容自动同步：
+    /// - 本地缺失的内置皮肤从资源目录复制；
+    /// - 本地已存在时对比内容指纹（基线文件 `.builtin-fingerprint` 记录上次播种内容）：
+    ///   应用内置内容有变化则原子刷新本地副本，内容未变化则保留（含用户/运行期的本地修改）；
+    /// - 旧版本播种的副本无基线文件，直接与当前源内容比对，不一致即刷新（修复历史遗留的过期内置皮肤）。
+    /// 内置皮肤 id 会被记录（用于卸载保护与列表标记）。单个皮肤损坏时跳过，不影响其他皮肤与启动流程。
     pub fn seed_builtin_skins(&self, source_dir: &Path) -> Result<()> {
         if !self.root.exists() {
             fs::create_dir_all(&self.root)?;
@@ -65,17 +138,62 @@ impl SkinManager {
                 Ok(m) => m,
                 Err(_) => continue,
             };
+            let source_fingerprint = dir_fingerprint(&dir, None)?;
             self.builtin_ids
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(manifest.id.clone());
             let target = self.root.join(&manifest.id);
             if target.join("skin.json").exists() {
-                continue;
+                let needs_refresh = match read_builtin_fingerprint(&target) {
+                    Some(stored) => stored != source_fingerprint,
+                    // 无基线文件（旧版本播种）：与当前源内容比对，一致时仅补写基线
+                    None => {
+                        if dir_fingerprint(&target, Some(BUILTIN_FINGERPRINT_FILE))?
+                            == source_fingerprint
+                        {
+                            write_builtin_fingerprint(&target, &source_fingerprint)?;
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                };
+                if !needs_refresh {
+                    continue;
+                }
+                self.refresh_builtin_skin(&dir, &manifest.id, &source_fingerprint)?;
+            } else {
+                Self::copy_dir_recursive(&dir, &target)?;
+                write_builtin_fingerprint(&target, &source_fingerprint)?;
             }
-            Self::copy_dir_recursive(&dir, &target)?;
         }
         Ok(())
+    }
+
+    /// 用资源目录内容原子替换本地内置皮肤副本（.tmp-* 暂存 + .bak-* 回滚），并写入新基线
+    fn refresh_builtin_skin(
+        &self,
+        source: &Path,
+        id: &str,
+        source_fingerprint: &str,
+    ) -> Result<()> {
+        let tmp_dir = self.root.join(format!(".tmp-{}", id));
+        if tmp_dir.exists() {
+            fs::remove_dir_all(&tmp_dir)?;
+        }
+        fs::create_dir_all(&tmp_dir)?;
+        let fill_result = (|| -> Result<()> {
+            Self::copy_dir_recursive(source, &tmp_dir)?;
+            write_builtin_fingerprint(&tmp_dir, source_fingerprint)
+        })();
+        match fill_result {
+            Ok(()) => self.finalize_install(&tmp_dir, id),
+            Err(e) => {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                Err(e)
+            }
+        }
     }
 
     fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
@@ -136,6 +254,7 @@ impl SkinManager {
                     author: None,
                     description: None,
                     tags: Vec::new(),
+                    tagline: None,
                     has_preview: dir.join("preview.png").exists(),
                     preview_url: None,
                     error: Some(e.to_string()),
@@ -193,7 +312,11 @@ impl SkinManager {
         self.install_with_overwrite(zip_bytes, true)
     }
 
-    pub fn install_with_overwrite(&self, zip_bytes: &[u8], allow_overwrite: bool) -> Result<SkinInfo> {
+    pub fn install_with_overwrite(
+        &self,
+        zip_bytes: &[u8],
+        allow_overwrite: bool,
+    ) -> Result<SkinInfo> {
         if zip_bytes.len() as u64 > MAX_ZIP_INPUT_BYTES {
             return Err(SkinError::TooLarge(format!(
                 "ZIP包大小{}字节，超过上限{}字节",
@@ -221,7 +344,10 @@ impl SkinManager {
         }
 
         // 支持把整个文件夹压缩成 ZIP 的情况：所有条目位于同一个顶层目录下时自动剥离该前缀
-        let prefix = if rel_paths.iter().any(|p| p.as_path() == Path::new("skin.json")) {
+        let prefix = if rel_paths
+            .iter()
+            .any(|p| p.as_path() == Path::new("skin.json"))
+        {
             PathBuf::new()
         } else {
             let mut top_dirs = std::collections::BTreeSet::new();
@@ -243,7 +369,8 @@ impl SkinManager {
                 PathBuf::from(top_dirs.iter().next().unwrap())
             } else {
                 return Err(SkinError::InvalidSkinJson(
-                    "ZIP包缺少skin.json（请直接压缩皮肤文件，或确保ZIP内只有一个皮肤文件夹）".into(),
+                    "ZIP包缺少skin.json（请直接压缩皮肤文件，或确保ZIP内只有一个皮肤文件夹）"
+                        .into(),
                 ));
             }
         };
@@ -263,8 +390,8 @@ impl SkinManager {
                 break;
             }
         }
-        let skin_json_str = skin_json_str
-            .ok_or_else(|| SkinError::InvalidSkinJson("ZIP包缺少skin.json".into()))?;
+        let skin_json_str =
+            skin_json_str.ok_or_else(|| SkinError::InvalidSkinJson("ZIP包缺少skin.json".into()))?;
         let value: serde_json::Value = serde_json::from_str(&skin_json_str)
             .map_err(|e| SkinError::InvalidSkinJson(format!("skin.json解析失败: {}", e)))?;
         let manifest = SkinManifest::parse(&value)?;
@@ -386,7 +513,10 @@ impl SkinManager {
                 .map_err(|e| SkinError::InvalidSkinJson(format!("skin.json解析失败: {}", e)))?;
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("id".to_string(), serde_json::Value::String(id.clone()));
-                obj.insert("name".to_string(), serde_json::Value::String(name.to_string()));
+                obj.insert(
+                    "name".to_string(),
+                    serde_json::Value::String(name.to_string()),
+                );
             }
             v
         } else {
@@ -417,8 +547,10 @@ impl SkinManager {
         if !dir.is_dir() {
             return Err(SkinError::NotFound(id.to_string()));
         }
+        // 先判断再删除：active_id() 会校验皮肤目录是否存在，删除后判断恒为否
+        let was_active = self.active_id() == id;
         fs::remove_dir_all(&dir)?;
-        if self.active_id() == id {
+        if was_active {
             self.write_active_id(DEFAULT_SKIN_ID)?;
         }
         Ok(())
@@ -590,9 +722,7 @@ impl SkinManager {
     }
 
     fn lock_install(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.install_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.install_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn zip_dir(

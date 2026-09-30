@@ -10,6 +10,7 @@ use crab_serverapi::gateway::QualityType;
 
 use crate::config::AppState;
 use crate::error::{AppError, Res};
+use crate::updater::{PRODUCT_CODE, PRODUCT_VERSION};
 
 // ==================== 响应类型 ====================
 
@@ -22,6 +23,7 @@ pub struct SkinInfoVo {
     pub author: Option<String>,
     pub description: Option<String>,
     pub tags: Vec<String>,
+    pub tagline: Option<String>,
     pub has_preview: bool,
     pub preview_url: Option<String>,
     pub is_builtin: bool,
@@ -62,7 +64,11 @@ pub struct MarketPageVo {
 
 // ==================== 内部工具 ====================
 
-fn to_info_vo(manager: &crab_skin::SkinManager, info: crab_skin::SkinInfo, active_id: &str) -> SkinInfoVo {
+fn to_info_vo(
+    manager: &crab_skin::SkinManager,
+    info: crab_skin::SkinInfo,
+    active_id: &str,
+) -> SkinInfoVo {
     SkinInfoVo {
         is_builtin: manager.is_builtin(&info.id),
         is_active: info.id == active_id,
@@ -72,6 +78,7 @@ fn to_info_vo(manager: &crab_skin::SkinManager, info: crab_skin::SkinInfo, activ
         author: info.author,
         description: info.description,
         tags: info.tags,
+        tagline: info.tagline,
         has_preview: info.has_preview,
         preview_url: info.preview_url,
         error: info.error,
@@ -109,8 +116,8 @@ async fn build_market_client(
         .map_err(|e| AppError::Business(format!("创建皮肤市场客户端失败: {}", e)))?;
     let context = crab_serverapi::AuthorizedClientContext::new()
         .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE)
-        .with_product_version(crate::updater::PRODUCT_VERSION);
+        .with_product_code(PRODUCT_CODE)
+        .with_product_version(PRODUCT_VERSION);
     Ok((client, context))
 }
 
