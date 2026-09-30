@@ -55,7 +55,6 @@ import {
     type ShortcutModifiers,
 } from '../stores/keyboardShortcuts'
 import { formatFullTime, formatTime } from '../meta'
-import { openExternalUrl } from '@/utils/tauri'
 import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
 import SystemIntroTip from './SystemIntroTip.vue'
 
@@ -71,9 +70,6 @@ const showSkinSubmenu = ref(false)
 const pressedShortcutModifiers = ref<ShortcutModifiers>({ meta: false, ctrl: false, alt: false, shift: false })
 const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi; updater: typeof updaterApi; config: typeof configApi }
 
-// 获取积分跳转地址（Web 门户积分页）
-const CREDITS_URL = 'https://personai.chat/person-ai-index/user/home/credits'
-
 // 当前积分展示：登录后展示剩余积分，按 万/亿 换算避免过长显示
 const creditsText = computed(() => {
     if (!account.value) return ''
@@ -83,9 +79,10 @@ const creditsText = computed(() => {
     return tokens.toLocaleString(undefined, { maximumFractionDigits: 2 })
 })
 
-const openCreditsPage = () => {
+// 点击用户卡片菜单项：进入「我的积分」页（积分使用情况 / 每日签到 / 消耗记录）
+function openCreditsPage() {
     showUserMenu.value = false
-    void openExternalUrl(CREDITS_URL)
+    router.push({ name: 'ops-credits' })
 }
 
 // 用户菜单关闭时同步收起皮肤二级菜单

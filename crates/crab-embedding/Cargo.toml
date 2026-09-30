@@ -17,7 +17,7 @@ tracing = "0.1"
 # 错误处理
 thiserror = "2"
 # 内部依赖
-crab-serverapi = { git = "https://gitee.com/person-ai/person-ai-index-rust-sdk.git", rev = "3bb215d181a2e283c431968826ad54fcb9a4dc8d" }
+crab-serverapi = { git = "https://gitee.com/person-ai/person-ai-index-rust-sdk.git", rev = "ddb2f8d4d1de8e8336d97b3df566fe0c7ffed0e9" }
 
 [dev-dependencies]
 tracing-subscriber = "0.3"

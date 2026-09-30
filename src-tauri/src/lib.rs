@@ -1880,6 +1880,11 @@ pub fn run() {
             commands::feedback::feedback_unread_count,
             commands::feedback::feedback_messages,
             commands::feedback::feedback_send_message,
+            // 积分中心（crab-serverapi UsageClient / CheckinClient：配额概览、消耗记录与每日签到）
+            commands::credits::get_credits_quota,
+            commands::credits::get_credits_history,
+            commands::credits::get_checkin_status,
+            commands::credits::daily_checkin,
             // 应用通知（服务端通知拉取与标记已读）
             commands::notifications::notification_unread,
             commands::notifications::notification_mark_read,

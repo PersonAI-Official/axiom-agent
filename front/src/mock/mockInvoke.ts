@@ -323,6 +323,49 @@ export async function handleMockCommand<T = unknown>(
     case 'get_embedding_vendors':
         return delay(mock.mockEmbeddingVendors as unknown as T)
 
+        // ---- 积分中心（配额 / 消耗记录 / 签到） ----
+    case 'get_credits_quota':
+        return delay({
+            membership: { level: 'vip', levelName: 'VIP', tokenQuota: 50000, startedAt: '2026-04-01T00:00:00+08:00', expiredAt: '2026-05-01T00:00:00+08:00', isActive: true },
+            today: { totalRequests: 12, totalTokens: 34500, totalPoints: 123.5, estimatedCost: 0.06 },
+            period: { totalRequests: 210, totalTokens: 989900, totalPoints: 9991.0, estimatedCost: 4.99 },
+            usedTokens: 989900,
+            usedPoints: 9991.0,
+            remainingTokens: 40009.0,
+            usagePercent: 20,
+            remainingDays: 12,
+        } as unknown as T)
+    case 'get_credits_history':
+        return delay({
+            items: [
+                { id: uid('rec'), modelId: 'gpt-x', modelName: 'GPT-X', requestType: 'chat', productCode: 'axiom-agent', productVersion: '1.9.2', promptTokens: 1200, completionTokens: 2300, cachedTokens: 600, totalTokens: 3500, points: 12.5, estimatedCost: 0.01, latencyMs: 1230, createdAt: new Date().toISOString().replace('T', ' ').slice(0, 19) },
+                { id: uid('rec'), modelId: 'embed-y', modelName: 'Embed-Y', requestType: 'embedding', productCode: 'axiom-agent', productVersion: '1.9.2', promptTokens: null, completionTokens: null, cachedTokens: null, totalTokens: 1024, points: 0.5, estimatedCost: 0.0005, latencyMs: 120, createdAt: new Date(Date.now() - 3600_000).toISOString().replace('T', ' ').slice(0, 19) },
+                { id: uid('rec'), modelId: 'stt-z', modelName: 'STT-Z', requestType: 'stt', productCode: 'axiom-agent', productVersion: '1.9.2', promptTokens: null, completionTokens: null, cachedTokens: null, totalTokens: 800, points: 2.0, estimatedCost: 0.001, latencyMs: 3200, createdAt: new Date(Date.now() - 7200_000).toISOString().replace('T', ' ').slice(0, 19) },
+            ],
+            total: 3,
+        } as unknown as T)
+    case 'get_checkin_status':
+        return delay({
+            todayCheckedIn: false,
+            continuousDays: 4,
+            totalPoints: 260.0,
+            totalDays: 12,
+            todayRewardPoints: 20,
+            nextRuleMinDays: 7,
+            nextRulePoints: 50,
+            rules: [
+                { minContinuousDays: 1, rewardPoints: 10 },
+                { minContinuousDays: 3, rewardPoints: 20 },
+                { minContinuousDays: 7, rewardPoints: 50 },
+            ],
+            recentRecords: [
+                { id: uid('ck'), checkinDate: '2026-04-15', continuousDays: 4, points: 20.0, createdAt: '2026-04-15T08:00:00+08:00' },
+                { id: uid('ck'), checkinDate: '2026-04-14', continuousDays: 3, points: 20.0, createdAt: '2026-04-14T08:00:00+08:00' },
+            ],
+        } as unknown as T)
+    case 'daily_checkin':
+        return delay({ id: uid('ck'), checkinDate: new Date().toISOString().slice(0, 10), continuousDays: 5, points: 20.0, createdAt: new Date().toISOString().replace('T', ' ').slice(0, 19) } as unknown as T)
+
         // ---- 定时任务 ----
     case 'list_schedule_tasks':
         return delay([] as unknown as T)

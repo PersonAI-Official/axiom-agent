@@ -6,6 +6,7 @@ pub mod agent_init;
 pub mod channel;
 pub mod chat;
 pub mod config;
+pub mod credits;
 pub mod datasource;
 pub mod feedback;
 pub mod file;

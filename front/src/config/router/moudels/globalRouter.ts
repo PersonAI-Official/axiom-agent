@@ -143,6 +143,14 @@ export default [
                 meta: {
                     title: '系统配置'
                 }
+            },
+            {
+                path: 'credits',
+                name: 'ops-credits',
+                component: () => import('@/views/ops/pages/CreditsPage.vue'),
+                meta: {
+                    title: '我的积分'
+                }
             }
         ]
     }
