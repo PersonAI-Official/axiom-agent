@@ -904,8 +904,6 @@ export async function handleMockCommand<T = unknown>(
         return delay(true as unknown as T)
     case 'widget_close_desktop_window':
         return delay(true as unknown as T)
-    case 'widget_create_desktop_shortcut':
-        return delay('已在桌面创建快捷方式「Mock 看板」' as unknown as T)
 
     // ---- 兜底 ----
     default:

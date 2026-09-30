@@ -150,7 +150,7 @@ const LEVEL_MATRIX: LevelMatrixRow[] = [
     },
     {
         feature: '看板管理',
-        note: '看板编辑与桌面看板（悬浮置顶窗口、桌面快捷方式）',
+        note: '看板编辑与桌面看板（悬浮置顶窗口）',
         basic: false,
         intermediate: false,
         advanced: true,

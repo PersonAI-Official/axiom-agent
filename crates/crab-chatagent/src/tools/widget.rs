@@ -266,7 +266,7 @@ impl FunctionTool for DeleteWidgetTool {
     }
 
     fn description(&self) -> &str {
-        "删除看板：传入看板 id 删除该看板（固定在桌面的窗口与桌面快捷方式一并失效）；用户明确要求删除看板时使用"
+        "删除看板：传入看板 id 删除该看板（固定在桌面的窗口一并失效）；用户明确要求删除看板时使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

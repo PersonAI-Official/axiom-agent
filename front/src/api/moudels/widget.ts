@@ -64,10 +64,6 @@ const widget = {
     setAlwaysOnTop(id: string, alwaysOnTop: boolean) {
         return invokeCommand<boolean>('widget_set_always_on_top', { id, alwaysOnTop })
     },
-    /** 固定为桌面快捷方式：双击直达该看板窗口（只读），返回提示文案 */
-    createDesktopShortcut(id: string) {
-        return invokeCommand<string>('widget_create_desktop_shortcut', { id })
-    },
 }
 
 export default widget

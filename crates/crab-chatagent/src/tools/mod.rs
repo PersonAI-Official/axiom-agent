@@ -259,7 +259,7 @@ impl ToolCategoryType {
     pub const WIDGET: Self = Self {
         category_id: "widgetBoard",
         display_name: "看板管理",
-        description: "创建/修改/删除看板，列出与查看已有看板；看板为整页自包含 HTML（可含多个卡片区块），保存后可从看板管理页打开窗口或固定为桌面快捷方式（createBoard, updateBoard, deleteBoard, listBoards, getBoard）",
+        description: "创建/修改/删除看板，列出与查看已有看板；看板为整页自包含 HTML（可含多个卡片区块），保存后可从看板管理页打开独立窗口（createBoard, updateBoard, deleteBoard, listBoards, getBoard）",
     };
 
     pub const MCP_SERVER_CONFIG: Self = Self {
@@ -1100,11 +1100,11 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "widgetBoard",
             category_name: "看板管理",
-            description: "创建/修改/删除看板，列出与查看已有看板；看板为整页自包含 HTML（可含多个卡片区块），保存后可从看板管理页打开窗口或固定为桌面快捷方式（createBoard, updateBoard, deleteBoard, listBoards, getBoard）",
+            description: "创建/修改/删除看板，列出与查看已有看板；看板为整页自包含 HTML（可含多个卡片区块），保存后可从看板管理页打开独立窗口（createBoard, updateBoard, deleteBoard, listBoards, getBoard）",
             tools: vec![
                 ToolMeta { name: "createBoard", description: "创建新看板：传入名称、描述与完整自包含 HTML 页面（内联 CSS/JS，禁止外部资源引用，可网格布局多个卡片区块）" },
                 ToolMeta { name: "updateBoard", description: "修改看板：先用 getBoard 获取现有整页 HTML，局部修改后整体写回（名称与描述不变）" },
-                ToolMeta { name: "deleteBoard", description: "删除看板：传入看板 id 删除（固定窗口与桌面快捷方式一并失效）" },
+                ToolMeta { name: "deleteBoard", description: "删除看板：传入看板 id 删除（固定窗口一并失效）" },
                 ToolMeta { name: "listBoards", description: "列出全部看板（id/name/描述/是否固定，不含 HTML 正文），查找目标看板时使用" },
                 ToolMeta { name: "getBoard", description: "获取指定看板完整信息（含整页 HTML 源码），在现有看板基础上修改时使用" },
             ],

@@ -13,7 +13,6 @@ import {
     Edit3,
     TextCursorInput,
     ExternalLink,
-    Link,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import WidgetFrame from '../components/WidgetFrame.vue'
@@ -126,16 +125,6 @@ async function renameBoard(w: OpsWidget) {
     }
 }
 
-// ---- 桌面快捷方式：双击直达看板窗口 ----
-async function createShortcut(w: OpsWidget) {
-    try {
-        const msg = await $api.widget.createDesktopShortcut(w.id)
-        ElMessage.success(msg || '已在桌面创建快捷方式')
-    } catch {
-        // 错误提示由 invoke 层统一处理
-    }
-}
-
 // ---- 桌面窗口置顶 ----
 async function toggleAlwaysOnTop(w: OpsWidget) {
     const on = w.alwaysOnTop === 0
@@ -151,7 +140,7 @@ async function toggleAlwaysOnTop(w: OpsWidget) {
 // ---- 删除 ----
 async function removeBoard(w: OpsWidget) {
     try {
-        await ElMessageBox.confirm(`删除看板「${w.name}」？其桌面窗口与快捷方式将一并失效，且不可恢复。`, '删除看板', {
+        await ElMessageBox.confirm(`删除看板「${w.name}」？其桌面窗口将一并失效，且不可恢复。`, '删除看板', {
             confirmButtonText: '删除',
             cancelButtonText: '取消',
             type: 'warning',
@@ -201,7 +190,7 @@ onUnmounted(() => {
         <PageHeader
             eyebrow="AI BOARD"
             title="看板管理"
-            subtitle="对话创建的整页看板，跨会话保存与迭代；可打开独立窗口、固定桌面快捷方式"
+            subtitle="对话创建的整页看板，跨会话保存与迭代；可打开独立窗口"
         >
             <template #actions>
                 <button class="ops-btn-ghost board-btn" :disabled="loading" @click="load">
@@ -260,9 +249,6 @@ onUnmounted(() => {
                         </button>
                         <button class="board-card-btn" title="重命名" @click="renameBoard(w)">
                             <TextCursorInput :size="13" />
-                        </button>
-                        <button class="board-card-btn" title="创建桌面快捷方式" @click="createShortcut(w)">
-                            <Link :size="13" />
                         </button>
                         <button
                             v-if="w.pinned === 1"

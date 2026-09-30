@@ -907,23 +907,9 @@ pub fn run() {
     app_log("axiom运维智能体 桌面应用启动中 (Rust 原生后端)...");
 
     let app = tauri::Builder::default()
-        // 单实例：必须最先注册。桌面快捷方式（--board <id>）在已有实例运行时点击，
-        // 由本回调把启动参数转交给现有进程，直接打开对应看板窗口而不是启动第二个实例
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            tracing::info!("[widget] 单实例回调收到启动参数: {:?}", args);
-            if let Some(id) = commands::widget::board_id_from_args(&args) {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let mapper = {
-                        let Some(state) = app.try_state::<config::AppState>() else {
-                            tracing::warn!("[widget] 单实例回调时 AppState 尚未就绪，忽略看板窗口打开");
-                            return;
-                        };
-                        state.ops_widget_mapper.clone()
-                    };
-                    commands::widget::open_board_window_by_id(&app, &mapper, &id).await;
-                });
-            }
+        // 单实例：必须最先注册，已有实例运行时再次启动只记录参数，不启动第二个进程
+        .plugin(tauri_plugin_single_instance::init(|_app, args, _cwd| {
+            tracing::info!("[single-instance] 收到二次启动参数: {:?}", args);
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1056,14 +1042,6 @@ pub fn run() {
                             Arc::new(init_db.clone()),
                         )) as Arc<dyn crab_storage::OpsWidgetMapper>;
                         commands::widget::restore_pinned_windows(&init_app, &widget_mapper).await;
-
-                        // 桌面快捷方式冷启动：--board <id> 直接打开对应看板窗口
-                        let cli_args: Vec<String> = std::env::args().collect();
-                        tracing::info!("[widget] 冷启动参数: {:?}", cli_args);
-                        if let Some(id) = commands::widget::board_id_from_args(&cli_args) {
-                            commands::widget::open_board_window_by_id(&init_app, &widget_mapper, &id)
-                                .await;
-                        }
                     }
 
                     // 图谱初始化（固定节点 + 关系边 + embedding 向量，幂等）：
@@ -1867,7 +1845,6 @@ pub fn run() {
             commands::widget::widget_reorder,
             commands::widget::widget_open_desktop_window,
             commands::widget::widget_close_desktop_window,
-            commands::widget::widget_create_desktop_shortcut,
             // 检查更新
             commands::updater::get_app_version,
             commands::updater::check_update,
