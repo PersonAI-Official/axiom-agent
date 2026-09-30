@@ -1,7 +1,12 @@
 """Prepare the pinned, offline JDBC runtime for one Tauri target.
 
-Downloads are verified against publisher checksum sidecars. The output is
-resources/runtime/{jre,jdbc}; Tauri bundles that directory as application data.
+Drivers come from Maven Central and are verified against publisher checksum
+sidecars plus the pinned DRIVER_SHA256 hashes. The JRE comes from a mirror
+list (Tsinghua TUNA first so domestic networks work without GitHub access,
+Adoptium GitHub releases as fallback) and is verified against the pinned
+JRE_SHA256 hashes, which are the integrity gate regardless of source. The
+output is resources/runtime/{jre,jdbc}; Tauri bundles that directory as
+application data.
 """
 from __future__ import annotations
 
@@ -51,6 +56,17 @@ def download(url: str) -> bytes:
         return response.read()
 
 
+def download_first(urls: list[str]) -> bytes:
+    """Fetch from the first reachable source; callers enforce the pinned checksums."""
+    failures = []
+    for url in urls:
+        try:
+            return download(url)
+        except OSError as error:
+            failures.append(f"{url}: {error}")
+    raise RuntimeError("All download sources failed:\n" + "\n".join(failures))
+
+
 def verified(url: str, algorithm: str) -> bytes:
     expected = download(url + (".sha256.txt" if algorithm == "sha256" else ".sha1")).decode().split()[0].lower()
     if len(expected) != hashlib.new(algorithm).digest_size * 2:
@@ -94,9 +110,12 @@ def prepare(target: str) -> None:
     if system not in {"windows", "linux", "mac"} or arch not in {"x64", "aarch64"}:
         raise RuntimeError(f"Unsupported target: {target}")
     archive_name = f"OpenJDK21U-jre_{arch}_{system}_hotspot_{JRE_VERSION}." + ("zip" if system == "windows" else "tar.gz")
-    url = f"https://github.com/adoptium/temurin21-binaries/releases/download/{JRE_TAG}/{archive_name}"
+    sources = [
+        f"https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jre/{arch}/{system}/{archive_name}",
+        f"https://github.com/adoptium/temurin21-binaries/releases/download/{JRE_TAG}/{archive_name}",
+    ]
     print(f"Downloading and verifying {archive_name}", flush=True)
-    jre_data = verified(url, "sha256")
+    jre_data = download_first(sources)
     if hashlib.sha256(jre_data).hexdigest() != JRE_SHA256[target]:
         raise RuntimeError("Pinned Temurin JRE checksum mismatch")
     unpack_jre(jre_data, archive_name, RUNTIME / "jre")
@@ -124,7 +143,10 @@ def prepare(target: str) -> None:
                 (jdbc / f"{name}-{Path(entry).name}").write_bytes(jar.read(entry))
         if name.startswith("oceanbase-client") and not license_files:
             # The 2.4.18 JAR omits the LGPL text; bundle the driver's upstream LICENSE.
-            license_text = download("https://raw.githubusercontent.com/oceanbase/obconnector-j/master/LICENSE")
+            license_text = download_first([
+                "https://raw.githubusercontent.com/oceanbase/obconnector-j/master/LICENSE",
+                "https://cdn.jsdelivr.net/gh/oceanbase/obconnector-j@master/LICENSE",
+            ])
             if hashlib.sha256(license_text).hexdigest() != "c8cfa082f122323774057c2808eb7e796703bde9459fa04ff6f2c9cc25f74eff":
                 raise RuntimeError("OceanBase LGPL license checksum mismatch")
             (jdbc / f"{name}-LICENSE.txt").write_bytes(license_text)
