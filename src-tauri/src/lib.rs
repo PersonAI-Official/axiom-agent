@@ -296,7 +296,8 @@ fn read_desktop_log() -> Result<String, String> {
 /// 数据库迁移：首启建表 + systemId 初始化
 ///
 /// 在 `DbPool::initialize` 中于扩展（sqlite-vec/libsimple）加载完成后执行——
-/// 首启的 init.sql 含 FTS5 jieba 分词器虚拟表，必须在 libsimple 加载之后执行。
+/// 首启的 init.sql 含 vec0 向量虚拟表，必须在 sqlite-vec 加载之后执行
+/// （FTS 表均为 trigram 内置分词器，不依赖 libsimple/jieba）。
 ///
 /// 无存量用户：init.sql 即完整基线（表结构与配置种子全部内联），启动仅需首启建表，
 /// 不保留任何旧库升级的增量迁移。

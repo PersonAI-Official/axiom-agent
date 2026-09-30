@@ -1,0 +1,8 @@
+# AGENTS.md
+
+> 供 AI 智能体 / 开发者快速熟悉 axiom-agent（axiom运维智能体）项目。完整设计说明见 `docs/`。
+
+## 关键约定（改动前必读）
+
+- **libsimple 词典路径编码（Windows 中文安装目录）**：libsimple 内部 cppjieba 用窄字符 `std::ifstream` 按系统 ANSI 代码页解释路径，且加载失败会 FATAL abort 崩溃整个进程（表现为安装到中文目录时启动白屏闪退）。传给 `jieba_dict(?)` 的词典路径必须经 `crab-storage::ffi::libsimple` 的编码适配函数传入（ASCII 原样 TEXT / 非 ASCII 转系统代码页字节 BLOB / 不可转换则降级跳过），不得绕过该函数直接传 UTF-8 路径；降级后运行期不得再调用 `jieba_query`（DLL 内会以默认词典路径构造 cppjieba 并 abort）。当前所有 FTS 表均使用 trigram 分词器，运行期不依赖 jieba。新增 C/C++ FFI 扩展读写文件路径时同样注意窄字符 API 的代码页问题。
+- **数据库迁移顺序**：`run_migrations` 必须在扩展（sqlite-vec / libsimple）加载完成后执行——首启 init.sql 含 vec0 向量虚拟表，依赖 sqlite-vec 先加载（FTS 表为 trigram 内置分词器，不依赖 libsimple/jieba）。
