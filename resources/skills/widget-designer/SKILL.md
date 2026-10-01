@@ -81,8 +81,8 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 | 风格 | 资源文件 | 适用场景 | 视觉特征 |
 |------|----------|----------|----------|
 | 极简商务 | `references/template-clean.md` | 日常总览、汇报型看板 | 细边框、大留白、单一强调色、迷你进度条 |
-| 暗夜大屏 | `references/template-dark-noc.md` | 独立窗口/投屏监控、告警中心 | 深色表面、霓虹青、发光数字、脉冲状态点 |
-| 玻璃拟态 | `references/template-glass.md` | 轻量状态卡、桌面常驻小部件 | 毛玻璃、紫青渐变、CSS 圆环进度 |
+| 暗夜大屏 | `references/template-dark-noc.md` | 独立窗口/投屏监控、告警中心 | 深色表面、霓虹青、重点数字微光、脉冲状态点 |
+| 玻璃拟态 | `references/template-glass.md` | 轻量状态卡、桌面常驻小部件 | 毛玻璃、单强调色、CSS 圆环进度、克制投影 |
 | 终端极客 | `references/template-terminal.md` | 个人运维台、命令行爱好者 | 等宽字体、荧光绿、`$` 提示符、文本徽章 |
 | 数据密集 | `references/template-dense.md` | 隐患/审计/待办等列表型看板 | 12px 紧凑表格、斑马纹、行内状态点 |
 
@@ -90,11 +90,28 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 - 每份模板 = 风格说明 + 可直接创建的整页 HTML（已含深浅色适配与数据绑定示例）+ 改造要点
 - 用 `getSkillResource` 读取选定模板，**在模板基础上替换卡片与数据绑定**后 `createBoard`，不要从零手写样式；风格混搭时以一种模板为基底，只借入另一风格的个别元素（配色/圆角）
 
+### 设计审美规范（模板已内置，自写卡片沿用）
+
+以下规范裁剪自通用设计审美技能 **taste-skill**（面向营销页/作品集等页面型 HTML，可用 `getSkill` 加载全文；看板不要用它，用本节即可）：
+
+1. **单一强调色**：一个看板只用一个 `--accent`；状态色 `--ok/--warn/--bad` 只表达真实语义（健康/水位/故障），不与强调色混用、不做装饰铺色
+2. **对比度达标**：正文与标签对背景 ≥ 4.5:1；12px 灰字别用中灰（浅色下弱化色不低于 `rgba(85,85,92,.92)` 的深浅，深色下不低于 `rgba(165,165,175,.95)`）
+3. **数字可读性**：数值一律 `font-variant-numeric:tabular-nums`；单位用 `<small>` 缩小弱化；示例数据用自然值（34.2%、1 847 这类），不要 99.99%/50% 式假精确
+4. **层级克制**：字号集中在 11/12/13/14/18/24/32 几档，层级靠字号+字重+颜色表达，不靠装饰
+5. **一族圆角**：同一看板统一圆角体系（如全 12px 或全 18px），不混搭
+6. **动效有据且可降级**：动效只为语义服务（放不下的轮播、告警脉冲、终端光标），只动 transform/opacity，必须带 `@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}` 降级；不给所有元素加循环动画
+7. **发光克制**：辉光只给关键指标（微光）与告警状态（强光），其余文字不发光；阴影用带底色调的柔和阴影，禁止纯黑投影
+8. **状态圆点只表语义**：服务器/告警/风险等级可用；装饰性圆点一律不加
+9. **空态/错误态有样式**：`getData` 失败显示「数据暂不可用」类占位，空列表显示「暂无 XX」，不留白卡；不用 emoji（✨/🚀 等）做装饰
+10. **文案纪律**：禁 em-dash（—）；分隔点 `·` 每行最多 1 个；占位符统一 `--`
+
+写完自查四项：强调色唯一？对比度达标？动效可降级？空态有样式？——通过后再 `createBoard`/`updateBoard`。
+
 ## 工作流
 
 1. 明确看板用途与要展示的信息区块；先 `listBoards` 避免重复创建
 2. 选定风格模板并 `getSkillResource` 读取；按需 `getSkillResource` 读取数据源分组契约
-3. 在模板基础上编写完整整页 HTML（自查：内联、无外链、整页自适应、无滚动条（放不下的内容用轮播）、多卡片网格、含 `</html>`）
+3. 在模板基础上编写完整整页 HTML（自查：内联、无外链、整页自适应、无滚动条（放不下的内容用轮播）、多卡片网格、含 `</html>`；审美四项见「设计审美规范」）
 4. `createBoard` 创建；校验失败按错误修正重试
 5. 用户要调整时：收到批注消息只改选中区域；整体调整则 `getBoard` 取回 → `updateBoard` 写回
 6. 告知用户：看板已保存，可在看板管理页打开窗口或编辑
@@ -105,7 +122,7 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 
 ```html
 <!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;height:100%;font:14px/1.4 system-ui,sans-serif;color:inherit}
+html,body{margin:0;height:100%;font:14px/1.4 system-ui,sans-serif;color:inherit;font-variant-numeric:tabular-nums}
 .grid{height:100%;box-sizing:border-box;padding:16px;display:grid;gap:12px;
       grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
 .card{border:1px solid rgba(128,128,128,.25);border-radius:10px;padding:14px;

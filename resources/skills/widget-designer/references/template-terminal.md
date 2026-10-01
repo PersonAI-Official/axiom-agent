@@ -7,10 +7,11 @@
 
 ```html
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
-html,body{margin:0;height:100%}
-body{font:13px/1.6 ui-monospace,"Cascadia Mono",Consolas,"Courier New",monospace;color:inherit;background:transparent}
-:root{--fg:#1a7f37;--panel:#f6f2e3;--line:#c9c2a9;--dim:#8a8468;--alert:#b45309;--crit:#b91c1c}
+html,body{margin:0;height:100%;overflow:hidden}
+body{font:13px/1.6 ui-monospace,"Cascadia Mono",Consolas,"Courier New",monospace;color:inherit;background:transparent;font-variant-numeric:tabular-nums}
+:root{--fg:#166534;--panel:#f6f2e3;--line:#c9c2a9;--dim:#6b664d;--alert:#b45309;--crit:#b91c1c}
 @media (prefers-color-scheme:dark){:root{--fg:#4ade80;--panel:rgba(3,12,6,.88);--line:rgba(74,222,128,.35);--dim:rgba(110,200,140,.6);--alert:#fbbf24;--crit:#f87171}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .wrap{height:100%;box-sizing:border-box;padding:14px;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));grid-auto-rows:min-content;align-content:start}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px;color:var(--fg);min-width:0}
 .panel h3{margin:0 0 8px;font-size:12px;font-weight:400;color:var(--dim)}
@@ -75,4 +76,5 @@ refresh();setInterval(refresh,30000)
 - 面板是原子单元：每个 `.panel` = `h3`（命令名标题）+ 若干 `.row`（键值行）；复制即加卡
 - 状态一律用文本徽章 `.tag ok/warn/bad`（渲染成 `[ OK ]` 等），不要引入图形图标，保持终端感
 - 命令名标题按真实语义命名（`df -h`、`docker ps`），比「磁盘卡」更有味道
-- 变体：荧光青把 `--fg` 换 `#22d3ee` 系；琥珀屏换 `#fbbf24` 系（深浅两组同步）
+- 变体：荧光青把 `--fg` 换 `#22d3ee` 系；琥珀屏换 `#fbbf24` 系（深浅两组同步，浅色侧按 AA 对比度取深色值）
+- 光标闪烁已配 `prefers-reduced-motion` 降级；浅色下前景 `--fg`/弱化 `--dim` 已按 ≥4.5:1 对比度取值，调色时保持

@@ -9,8 +9,9 @@
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 html,body{margin:0;height:100%}
 body{font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:inherit;background:transparent;font-variant-numeric:tabular-nums}
-:root{--line:rgba(128,128,128,.22);--muted:rgba(128,128,128,.95);--accent:#2563eb;--warn:#d97706;--bad:#dc2626;--ok:#16a34a;--fill:rgba(128,128,128,.1)}
+:root{--line:rgba(128,128,128,.22);--muted:rgba(85,85,92,.92);--accent:#2563eb;--warn:#d97706;--bad:#dc2626;--ok:#16a34a;--fill:rgba(128,128,128,.1)}
 @media (prefers-color-scheme:dark){:root{--accent:#60a5fa;--warn:#fbbf24;--bad:#f87171;--ok:#4ade80;--muted:rgba(160,160,170,.95);--fill:rgba(160,160,170,.12)}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .wrap{height:100%;box-sizing:border-box;padding:16px;display:flex;flex-direction:column;gap:12px}
 .grid{flex:1;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
 .card{border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:8px;min-width:0}
@@ -24,11 +25,13 @@ body{font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:inherit;b
 .headline{display:flex;gap:16px;align-items:baseline;font-size:13px;color:var(--muted)}
 .headline b{font-size:16px;color:inherit}
 .headline .num{color:var(--accent)}
+.netstate{color:var(--warn);font-size:12px}
 </style></head><body>
 <div class="wrap">
   <div class="headline">
     <b>运维总览</b><span>在线 <span class="num" id="online">--</span>/<span id="total">--</span> 台</span>
     <span>未恢复告警 <span class="num" id="alerts">--</span></span>
+    <span class="netstate" id="netState" hidden>数据暂不可用，稍后自动重试</span>
   </div>
   <div class="grid">
     <div class="card"><div class="label">CPU 使用率 · 全服平均</div><div class="value" id="cpu">--</div><div class="bar"><i id="cpuBar" style="width:0"></i></div></div>
@@ -55,8 +58,9 @@ async function refresh(){
     const t=stats?.total??0,d=stats?.done??0
     $('alerts').textContent=t
     $('alertDone').innerHTML=d+' <small>/ '+t+'</small>'
-    $('alertRatio').textContent=t?Math.round(d/t*100)+'%':'—'
-  }catch(e){/* 拉取失败保留占位，不抛错 */}
+    $('alertRatio').textContent=t?Math.round(d/t*100)+'%':'--'
+    $('netState').hidden=true
+  }catch(e){$('netState').hidden=false/* 拉取失败保留占位，不抛错 */}
 }
 refresh();setInterval(refresh,30000)
 </script></body></html>
