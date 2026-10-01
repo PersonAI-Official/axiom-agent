@@ -1,7 +1,7 @@
 # 风格模板 · 数据密集表格（dense）
 
 - **适用场景**：隐患清单、审计流水、待办、报告索引等列表型看板；用户说「列表」「表格」「信息密一点」「一屏看全」时选它
-- **视觉特征**：12px 紧凑字号、斑马纹、卡片内滚动、行内状态圆点、右对齐时间；牺牲留白换信息量
+- **视觉特征**：12px 紧凑字号、斑马纹、卡片内自动轮播（无滚动条）、行内状态圆点、右对齐时间；牺牲留白换信息量
 - **深浅色策略**：表面/斑马纹/边框全部走变量，`prefers-color-scheme` 整组切换；底色 `transparent`
 - **演示数据源**：`findings`（未处理隐患表）、`auditLogs`（最近操作流水）、`metricLatest`（顶部统计条）
 
@@ -20,9 +20,12 @@ body{font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:inherit;b
 .card{border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;min-width:0;min-height:0}
 .card h3{margin:0;padding:8px 12px;font-size:12px;font-weight:600;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}
 .card h3 em{font-style:normal;color:var(--muted);font-weight:400}
-.scroll{flex:1;min-height:0;overflow:auto}
+.scroll{flex:1;min-height:0;overflow:hidden}
 table{width:100%;border-collapse:collapse}
-th{position:sticky;top:0;text-align:left;font-weight:500;color:var(--muted);padding:6px 12px;background:rgba(128,128,128,.04);backdrop-filter:blur(4px)}
+th{text-align:left;font-weight:500;color:var(--muted);padding:6px 12px;background:rgba(128,128,128,.04)}
+tbody.roll{animation:roll var(--dur,16s) linear infinite}
+.scroll:hover .roll{animation-play-state:paused}
+@keyframes roll{to{transform:translateY(-50%)}}
 td{padding:5px 12px;border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
 tbody tr:hover{background:var(--hover)}
 tr.zebra:nth-child(even){background:var(--zebra)}
@@ -54,6 +57,18 @@ const $=id=>document.getElementById(id)
 const esc=s=>String(s??'').replace(/</g,'&lt;')
 const hhmm=t=>t?String(t).slice(11,19):'--'
 const dot=(cls,txt)=>'<i class="dot d-'+cls+'"></i>'+txt
+// 无滚动条轮播：内容超出卡高时把行复制一份接尾，translateY(-50%) 无缝循环；放得下则静态平铺
+function roll(body){
+  body.querySelectorAll('tr[data-clone]').forEach(tr=>tr.remove())
+  body.classList.remove('roll')
+  const rows=[...body.rows]
+  if(rows.length<2) return
+  const wrap=body.closest('.scroll')
+  if(body.scrollHeight<=wrap.clientHeight+1) return
+  rows.forEach(r=>{const c=r.cloneNode(true);c.setAttribute('data-clone','1');body.appendChild(c)})
+  body.style.setProperty('--dur',Math.max(10,rows.length*1.8)+'s')
+  body.classList.add('roll')
+}
 async function refresh(){
   try{
     const [f,a,pts,servers]=await Promise.all([
@@ -73,6 +88,7 @@ async function refresh(){
     $('fBody').innerHTML='<tr><td colspan="4" class="empty">数据暂不可用</td></tr>'
     $('aBody').innerHTML='<tr><td colspan="4" class="empty">数据暂不可用</td></tr>'
   }
+  roll($('fBody'));roll($('aBody'))
 }
 refresh();setInterval(refresh,30000)
 </script></body></html>
@@ -82,6 +98,7 @@ refresh();setInterval(refresh,30000)
 
 - 表卡是原子单元：`.card > h3 + .scroll > table`；换数据源只改 `refresh()` 里对应段落与列定义
 - 常见替换：`todos`（标题/状态/时间）、`reports`（标题/摘要/时间）、`backups`（文件路径/变更类型/时间）
-- 分页参数 `size` 按宿主上限设置（auditLogs ≤ 50），表卡内滚动，不要一次拉全量
+- 分页参数 `size` 按宿主上限设置（auditLogs ≤ 50），不要一次拉全量
+- 无滚动条轮播：`.scroll` 固定 `overflow:hidden`，`roll()` 在行数超出卡高时把行复制一份接尾、`translateY(-50%)` 无缝循环并按行数调速（hover 暂停），放得下则静态平铺；`refresh()` 末尾对每个列表 tbody 重跑 `roll()` 即可，换列表数据源无需关心
 - 风险行整行着色（`risk-high/critical`）仅用于需要一眼定位的场景，颜色别超过两种语义
 - 状态圆点 class 规约：`d-<level>`（d-high/d-open/d-resolved…），新增状态在 CSS 补一条 `.d-xxx`

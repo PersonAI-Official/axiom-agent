@@ -32,6 +32,7 @@ description: 设计并生成 axiom运维智能体 的看板。当用户想创建
 5. **多卡片布局**：多个信息区块用 CSS Grid 编排（`display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;padding:16px`）
 6. **深浅色兼容**：底色用 `transparent`，文字色用 `currentColor` 或 `prefers-color-scheme` 适配
 7. **只读展示**：看板不执行任何写操作；需要操作时引导用户回对话完成
+8. **无滚动条**：页面任何位置不得出现滚动条——全部内容严格收纳在 100% 视口内（flex/grid 自适应收缩，内容不得溢出容器），涉及滚动的容器一律 `overflow:hidden`，禁止 `overflow:auto`/`overflow:scroll`；列表、流水等单屏放不下的内容用**轮播展示**代替滚动：整块无缝自动上移循环（行复制一份接尾 + `translateY(-50%)` 关键帧动画，hover 暂停）、分页轮换或逐条滚动均可，内容放得下时直接平铺不做动画（实现参考数据密集模板的 `roll()`）
 
 ## 数据桥：window.axiom（宿主自动注入，直接使用）
 
@@ -93,7 +94,7 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 
 1. 明确看板用途与要展示的信息区块；先 `listBoards` 避免重复创建
 2. 选定风格模板并 `getSkillResource` 读取；按需 `getSkillResource` 读取数据源分组契约
-3. 在模板基础上编写完整整页 HTML（自查：内联、无外链、整页自适应、多卡片网格、含 `</html>`）
+3. 在模板基础上编写完整整页 HTML（自查：内联、无外链、整页自适应、无滚动条（放不下的内容用轮播）、多卡片网格、含 `</html>`）
 4. `createBoard` 创建；校验失败按错误修正重试
 5. 用户要调整时：收到批注消息只改选中区域；整体调整则 `getBoard` 取回 → `updateBoard` 写回
 6. 告知用户：看板已保存，可在看板管理页打开窗口或编辑
