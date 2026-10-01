@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" width="1600" height="1000">
+  <defs>
+    <linearGradient id="wash" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b0834d" stop-opacity="0.07"/><stop offset="1" stop-color="#b0834d" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="blob">
+      <stop offset="0" stop-color="#b0834d" stop-opacity="0.10"/><stop offset="1" stop-color="#b0834d" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="1000" fill="#faf7f0"/>
+  <rect width="1600" height="1000" fill="url(#wash)"/>
+  <circle cx="280" cy="160" r="300" fill="url(#blob)"/> <circle cx="1400" cy="300" r="360" fill="url(#blob)"/> <circle cx="520" cy="860" r="340" fill="url(#blob)"/> <circle cx="1240" cy="920" r="280" fill="url(#blob)"/>
+  <text x="160" y="220" font-family="Segoe UI Symbol,sans-serif" font-size="26" fill="#b0834d" fill-opacity="0.14">✦</text> <text x="1460" y="160" font-family="Segoe UI Symbol,sans-serif" font-size="22" fill="#b0834d" fill-opacity="0.14">✦</text> <text x="900" y="120" font-family="Segoe UI Symbol,sans-serif" font-size="18" fill="#b0834d" fill-opacity="0.14">✦</text> <text x="300" y="760" font-family="Segoe UI Symbol,sans-serif" font-size="20" fill="#b0834d" fill-opacity="0.14">✦</text> <text x="1240" y="680" font-family="Segoe UI Symbol,sans-serif" font-size="24" fill="#b0834d" fill-opacity="0.14">✦</text> <text x="640" y="420" font-family="Segoe UI Symbol,sans-serif" font-size="16" fill="#b0834d" fill-opacity="0.14">✦</text>
+</svg>

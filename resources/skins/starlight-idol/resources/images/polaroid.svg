@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 420" width="400" height="420">
+  <defs>
+    <linearGradient id="photo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8a35c2"/>
+      <stop offset="0.55" stop-color="#c063dd"/>
+      <stop offset="1" stop-color="#f394cd"/>
+    </linearGradient>
+    <radialGradient id="spot" cx="0.5" cy="0.32" r="0.6">
+      <stop offset="0" stop-color="#ffe9fa" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffe9fa" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="400" height="420" rx="10" fill="#fdf8fe"/>
+  <rect x="22" y="22" width="356" height="330" rx="6" fill="url(#photo)"/>
+  <rect x="22" y="22" width="356" height="330" rx="6" fill="url(#spot)"/>
+
+  <!-- 舞台光束 -->
+  <polygon points="150,22 190,22 110,352 60,352" fill="#ffffff" opacity="0.22"/>
+  <polygon points="250,22 290,22 340,352 290,352" fill="#ffffff" opacity="0.16"/>
+
+  <!-- 蝴蝶结 -->
+  <g transform="translate(200 150)">
+    <path d="M0 0 C -62 -52 -116 -30 -110 12 C -104 52 -52 44 0 0 Z" fill="#e84d9e"/>
+    <path d="M0 0 C 62 -52 116 -30 110 12 C 104 52 52 44 0 0 Z" fill="#e84d9e"/>
+    <path d="M0 0 C -62 -52 -116 -30 -110 12 C -104 52 -52 44 0 0 Z" fill="#ffffff" opacity="0.14"/>
+    <path d="M0 0 C 62 -52 116 -30 110 12 C 104 52 52 44 0 0 Z" fill="#ffffff" opacity="0.14"/>
+    <circle r="17" fill="#c23a8a"/>
+    <circle r="17" fill="#ffffff" opacity="0.18"/>
+  </g>
+
+  <!-- 星光与音符 -->
+  <text x="60" y="80" font-family="'Segoe UI Symbol',sans-serif" font-size="26" fill="#ffe9fa" opacity="0.9">✦</text>
+  <text x="320" y="70" font-family="'Segoe UI Symbol',sans-serif" font-size="20" fill="#ffffff" opacity="0.8">✧</text>
+  <text x="330" y="290" font-family="'Segoe UI Symbol',sans-serif" font-size="24" fill="#ffe9fa" opacity="0.85">✦</text>
+  <text x="52" y="300" font-family="'Segoe UI Symbol',sans-serif" font-size="18" fill="#ffd9f0" opacity="0.7">✧</text>
+  <text x="300" y="150" font-family="'Segoe UI Symbol','Microsoft YaHei',sans-serif" font-size="26" fill="#ffe9fa" opacity="0.8" transform="rotate(12 300 150)">♪</text>
+
+  <!-- 底部签名 -->
+  <text x="200" y="396" text-anchor="middle" font-family="'Segoe Script','Brush Script MT',cursive" font-size="30" font-style="italic" fill="#b06ac0">Sweet Stage</text>
+</svg>

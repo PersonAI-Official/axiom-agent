@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1680 480" width="1680" height="480">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f0c06"/>
+      <stop offset="0.55" stop-color="#221a0c"/>
+      <stop offset="1" stop-color="#3a2c12"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.74" cy="0.34" r="0.62">
+      <stop offset="0" stop-color="#e8c76a" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#e8c76a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4dd9a" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#f4dd9a" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f6e3a8"/>
+      <stop offset="0.5" stop-color="#d4af37"/>
+      <stop offset="1" stop-color="#9c7a1e"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1680" height="480" fill="url(#bg)"/>
+  <rect width="1680" height="480" fill="url(#glow)"/>
+
+  <!-- 聚光光束 -->
+  <polygon points="1120,-60 1270,-60 1000,480 820,480" fill="url(#beam)" opacity="0.55"/>
+  <polygon points="1400,-60 1560,-60 1340,480 1150,480" fill="url(#beam)" opacity="0.35"/>
+  <polygon points="900,-60 990,-60 690,480 570,480" fill="url(#beam)" opacity="0.22"/>
+
+  <!-- 舞台地面 -->
+  <ellipse cx="1270" cy="486" rx="470" ry="72" fill="#000000" opacity="0.5"/>
+  <ellipse cx="1270" cy="466" rx="340" ry="44" fill="#d4af37" opacity="0.1"/>
+
+  <!-- 手写金色签名 -->
+  <text x="1060" y="170" font-family="'Segoe Script','Brush Script MT','Comic Sans MS',cursive" font-size="104" font-style="italic" fill="url(#gold)" opacity="0.95" transform="rotate(-7 1060 170)">Golden</text>
+  <path d="M1064 200 q50 34 104 -6" stroke="#d4af37" stroke-width="6" fill="none" opacity="0.85" stroke-linecap="round"/>
+
+  <!-- 专属徽章 -->
+  <circle cx="1556" cy="96" r="66" fill="none" stroke="#d4af37" stroke-width="3" opacity="0.9"/>
+  <circle cx="1556" cy="96" r="53" fill="#d4af37" opacity="0.1"/>
+  <text x="1556" y="88" text-anchor="middle" font-family="Arial, sans-serif" font-size="17" font-weight="bold" fill="#f6e3a8" letter-spacing="1">EXCLUSIVE</text>
+  <text x="1556" y="112" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#e0c25e" letter-spacing="2">STAGE</text>
+
+  <!-- 麦克风 -->
+  <g transform="translate(1462 300) rotate(24)" opacity="0.9">
+    <rect x="-9" y="18" width="18" height="70" rx="9" fill="#8a6d24"/>
+    <circle cx="0" cy="0" r="24" fill="url(#gold)"/>
+    <circle cx="0" cy="0" r="24" fill="none" stroke="#6e5618" stroke-width="2"/>
+    <path d="M-14 -8 h28 M-16 0 h32 M-14 8 h28" stroke="#6e5618" stroke-width="2" opacity="0.7"/>
+  </g>
+
+  <!-- 星光 -->
+  <text x="180" y="96" font-family="'Segoe UI Symbol',sans-serif" font-size="40" fill="#f6e3a8" opacity="0.85">✦</text>
+  <text x="330" y="210" font-family="'Segoe UI Symbol',sans-serif" font-size="22" fill="#e0c25e" opacity="0.7">✧</text>
+  <text x="120" y="330" font-family="'Segoe UI Symbol',sans-serif" font-size="28" fill="#d4af37" opacity="0.6">✦</text>
+  <text x="520" y="120" font-family="'Segoe UI Symbol',sans-serif" font-size="22" fill="#f6e3a8" opacity="0.6">✧</text>
+  <text x="620" y="390" font-family="'Segoe UI Symbol',sans-serif" font-size="26" fill="#e0c25e" opacity="0.55">✦</text>
+  <text x="1330" y="240" font-family="'Segoe UI Symbol',sans-serif" font-size="30" fill="#f6e3a8" opacity="0.75">✦</text>
+  <text x="1180" y="360" font-family="'Segoe UI Symbol',sans-serif" font-size="22" fill="#d4af37" opacity="0.6">✧</text>
+
+  <!-- 金色粒子 -->
+  <circle cx="240" cy="400" r="10" fill="#d4af37" opacity="0.3"/>
+  <circle cx="420" cy="290" r="7" fill="#f6e3a8" opacity="0.35"/>
+  <circle cx="960" cy="250" r="8" fill="#f6e3a8" opacity="0.3"/>
+  <circle cx="1620" cy="380" r="12" fill="#d4af37" opacity="0.25"/>
+  <circle cx="820" cy="160" r="6" fill="#f6e3a8" opacity="0.3"/>
+</svg>

@@ -17,10 +17,13 @@ const backgroundSelectors: Record<string, string | string[]> = {
  * 部分目标容器的子面板自带不透明底（scoped 样式，如侧栏的品牌区/菜单/Quest 列表/底部、
  * 功能页面的内容卡片），会把父层背景图完全盖住；
  * 注入背景时需一并透明化，让父层的背景图透出来。
+ * 透明化规则必须限定在页面容器（.ops-page）内：Drawer/Modal/右键菜单等同样使用
+ * ops-card 的浮层会 Teleport 到 body（在 .ops-page 之外），全局透明会让抽屉/弹窗
+ * 面板透出底层页面内容（星光应援等带页面背景的皮肤下右侧抽屉透明透底的根因）。
  */
 const backgroundTransparentRules: Record<string, string[]> = {
     sidebar: ['.sidebar-brand', '.menu-nav', '.nav', '.sidebar-foot'],
-    page: ['.ops-card']
+    page: ['.ops-page .ops-card']
 }
 
 /** 皮肤品牌文案：与后端 validate_texts 的 key 白名单保持一致 */
