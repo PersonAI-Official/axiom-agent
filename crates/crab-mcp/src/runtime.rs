@@ -640,6 +640,9 @@ impl McpRuntime {
                         }
                     }
                 }
+                // Windows GUI 主进程无控制台可继承，CREATE_NO_WINDOW 抑制 MCP stdio 子进程弹命令行窗口
+                #[cfg(windows)]
+                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
                 let transport = TokioChildProcess::new(cmd)
                     .map_err(|e| McpError::Connect(format!("子进程启动失败: {e}")))?;
                 self.new_client_handler(hash)

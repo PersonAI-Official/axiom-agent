@@ -205,6 +205,10 @@ async fn execute_command(
         cmd.stderr(Stdio::null());
     }
 
+    // Windows GUI 主进程无控制台可继承，CREATE_NO_WINDOW 抑制子进程弹命令行窗口
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+
     let output = if let Some(t) = timeout {
         match tokio::time::timeout(t, cmd.output()).await {
             Ok(result) => result?,
@@ -259,6 +263,10 @@ async fn execute_shell(
     for (key, value) in extra_environment {
         cmd.env(key, value);
     }
+
+    // Windows GUI 主进程无控制台可继承，CREATE_NO_WINDOW 抑制子 shell 弹命令行窗口
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 
     let start = std::time::Instant::now();
     let output = if let Some(t) = timeout {

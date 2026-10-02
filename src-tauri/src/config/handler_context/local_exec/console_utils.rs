@@ -10,11 +10,13 @@ use super::command_types::push_capped;
 /// 其他平台只能终止 shell 自身，其子孙进程可能存活
 #[cfg(target_os = "windows")]
 pub(super) fn kill_process_tree(pid: u32) {
-    let _ = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
+        .creation_flags(0x08000000); // CREATE_NO_WINDOW，避免 GUI 主进程下闪现命令行窗口
+    let _ = cmd.status();
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -55,6 +57,13 @@ pub(super) fn new_shell_command(command: &str, dir: std::path::PathBuf) -> std::
         .current_dir(dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // Windows GUI 主进程无控制台可继承，系统会为子 shell 新建控制台窗口（弹黑框）；
+    // CREATE_NO_WINDOW 抑制窗口分配，stdout/stderr 走管道的输出捕获不受影响
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
     process
 }
 

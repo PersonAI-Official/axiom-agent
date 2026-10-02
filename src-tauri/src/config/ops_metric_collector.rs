@@ -143,9 +143,16 @@ const COLLECT_COMMAND: &str = concat!(
 const DEFAULT_PING_TARGET: &str = "223.5.5.5";
 
 /// 拼接完整采样命令：固定段 + ping 段 + 末尾 loadavg（决定 exit_code）
+///
+/// 开头统一 `export LC_ALL=C`：SSH exec 经 pam_env 注入目标机 /etc/default/locale，
+/// 非英文 locale（如 zh_CN.UTF-8）下 top/free/df/ping/systemctl 输出会本地化
+/// （`Mem:` 变「内存：」、failed 列变「失败」、丢包行变中文），解析按英文形状匹配
+/// 取不到 CPU/MEM/DISK 必填段 → 判采样失败 → 连续 3 次误置离线。
+/// DISKS/PHYSMEM/DMIRAW 段自带的 LC_ALL=C 由此变为冗余，保留无害。
 fn build_collect_command(ping_target: &str) -> String {
     format!(
-        "{COLLECT_COMMAND}\
+        "export LC_ALL=C; \
+         {COLLECT_COMMAND}\
          echo '@@PING@@'; (ping -c 3 -W 2 {ping_target} 2>/dev/null | tail -n 2 || echo '__NO_PING__'); \
          echo '@@LOAD@@'; cat /proc/loadavg"
     )
@@ -2975,6 +2982,9 @@ rtt min/avg/max/mdev = 0.412/0.487/0.530/0.042 ms\n";
     #[test]
     fn test_build_collect_command_sanitized_target() {
         let cmd = build_collect_command("223.5.5.5");
+        // 非英文 locale 目标机的 top/free/ping/systemctl 输出会本地化，解析按英文形状匹配：
+        // 整条命令必须开头强制 C locale，否则必填段解析失败、连续 3 次后误置离线
+        assert!(cmd.starts_with("export LC_ALL=C; "));
         assert!(cmd.contains("@@PING@@"));
         assert!(cmd.contains("ping -c 3 -W 2 223.5.5.5"));
         // loadavg 仍由最后的 cat 决定 exit_code

@@ -142,6 +142,9 @@ impl ShellSessionPool {
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         cmd.stdin(Stdio::null());
+        // Windows GUI 主进程无控制台可继承，CREATE_NO_WINDOW 抑制子进程弹命令行窗口
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 
         // 注入 bundled 运行时（node/python）到 PATH
         if let Some(ref resource_dir) = self.resource_dir {
