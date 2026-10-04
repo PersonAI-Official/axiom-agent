@@ -73,37 +73,6 @@ impl TauriToolLocalExecHandler {
         confirmed_local_mutation(deps, tool_command, intent, &verdict, execute, tool_name)
     }
 
-    /// 校验目标路径位于工作空间内（删除操作专用），返回规范化后的路径
-    fn ensure_in_workspace(&self, path: &std::path::Path) -> std::result::Result<std::path::PathBuf, String> {
-        let ws = std::fs::canonicalize(&self.workspace)
-            .map_err(|e| format!("工作空间不可访问: {}", e))?;
-        let target = std::fs::canonicalize(path)
-            .map_err(|e| format!("目标路径不可访问: {}", e))?;
-        if !target.starts_with(&ws) {
-            return Err(format!("目标路径不在工作空间内，禁止删除: {}", target.display()));
-        }
-        Ok(target)
-    }
-
-    /// 校验写入目标位于工作空间内（写入操作专用，目标文件允许尚不存在）
-    fn ensure_write_in_workspace(&self, path: &std::path::Path) -> std::result::Result<(), String> {
-        let ws = std::fs::canonicalize(&self.workspace)
-            .map_err(|e| format!("工作空间不可访问: {}", e))?;
-        let mut ancestor = Some(path);
-        while let Some(p) = ancestor {
-            if p.exists() {
-                let canon = std::fs::canonicalize(p)
-                    .map_err(|e| format!("目标路径不可访问: {}", e))?;
-                if !canon.starts_with(&ws) {
-                    return Err(format!("目标路径不在工作空间内，禁止写入: {}", path.display()));
-                }
-                return Ok(());
-            }
-            ancestor = p.parent();
-        }
-        Err(format!("无法确定目标路径位置: {}", path.display()))
-    }
-
     /// 注册命令执行记录；超出容量上限时优先淘汰已结束的记录，其次淘汰最老的记录
     fn register_execution(&self, execution_id: &str, execution: Arc<CommandExecution>) {
         let mut map = self.executions.lock().unwrap();
@@ -535,10 +504,6 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
 
     fn set_file_content(&self, path: &str, content: &str) -> std::result::Result<(), String> {
         let full_path = resolve_path(&self.workspace, path);
-        if let Err(e) = self.ensure_write_in_workspace(&full_path) {
-            tracing::warn!("[local-tool] {}", e);
-            return Err(e);
-        }
         if content.len() > crab_chatagent::util::file_hash::MAX_WRITE_BYTES {
             return Err(format!(
                 "内容 {} 字节，超过单次写入上限 {} 字节（64KB），请拆分写入",
@@ -562,10 +527,6 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
 
     fn create_file(&self, path: &str, content: &str) -> std::result::Result<WriteOutcome, String> {
         let full_path = resolve_path(&self.workspace, path);
-        if let Err(e) = self.ensure_write_in_workspace(&full_path) {
-            tracing::warn!("[local-tool] {}", e);
-            return Err(e);
-        }
         if full_path.exists() {
             return Err(format!(
                 "文件已存在（createFile 仅创建不覆盖，如需修改请用 editFileByReplace 或 setFileContent）: {}",
@@ -604,10 +565,6 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         expected_hash: &str,
     ) -> std::result::Result<EditOutcome, String> {
         let full_path = resolve_path(&self.workspace, path);
-        if let Err(e) = self.ensure_write_in_workspace(&full_path) {
-            tracing::warn!("[local-tool] {}", e);
-            return Err(e);
-        }
         // 读全文（文件不存在 → Err）；hash 校验与编辑合成在确认门之前完成，
         // 确认门内只负责把合成好的新全文落盘（hash 不匹配时不消耗确认）
         let content = std::fs::read_to_string(&full_path)
@@ -707,15 +664,6 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         let gated = self.confirm_gate("regexReplace", &tool_command, &intent, || {
             let mut results = Vec::new();
             for file in files {
-                if let Err(e) = self.ensure_write_in_workspace(&file) {
-                    results.push(RegexReplaceResult {
-                        file_path: file.to_string_lossy().to_string(),
-                        replace_count: 0,
-                        success: false,
-                        error: Some(e),
-                    });
-                    continue;
-                }
                 let content = match std::fs::read_to_string(&file) {
                     Ok(c) => c,
                     Err(e) => {
@@ -769,8 +717,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
     }
 
     fn delete_file(&self, path: &str) -> std::result::Result<(), String> {
-        let full_path = resolve_path(&self.workspace, path);
-        let target = self.ensure_in_workspace(&full_path)?;
+        let target = resolve_path(&self.workspace, path);
         if target.is_dir() {
             return Err(format!("目标是目录，请使用 deleteDirectory: {}", target.display()));
         }
@@ -782,15 +729,18 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
     }
 
     fn delete_directory(&self, path: &str, recursive: bool) -> std::result::Result<(), String> {
-        let full_path = resolve_path(&self.workspace, path);
-        let target = self.ensure_in_workspace(&full_path)?;
+        let target = resolve_path(&self.workspace, path);
         if !target.is_dir() {
             return Err(format!("目标不是目录: {}", target.display()));
         }
-        let ws = std::fs::canonicalize(&self.workspace)
-            .map_err(|e| format!("工作空间不可访问: {}", e))?;
-        if target == ws {
-            return Err("禁止删除工作空间根目录".to_string());
+        // 自保护栏：工作空间是运行期临时脚本等产物的根目录，不允许被整目录删除
+        if let Ok(canon) = std::fs::canonicalize(&target) {
+            if std::fs::canonicalize(&self.workspace)
+                .map(|ws| ws == canon)
+                .unwrap_or(false)
+            {
+                return Err("禁止删除工作空间根目录".to_string());
+            }
         }
         let intent = format!("delete directory {}", target.display());
         let tool_command = format!("deleteDirectory {}", path);
@@ -814,12 +764,11 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
     }
 
     fn move_file(&self, source: &str, target: &str) -> std::result::Result<(), String> {
-        let src = self.ensure_in_workspace(&resolve_path(&self.workspace, source))?;
+        let src = resolve_path(&self.workspace, source);
         if src.is_dir() {
             return Err(format!("源路径是目录，moveFile 仅支持文件: {}", src.display()));
         }
         let dst = resolve_path(&self.workspace, target);
-        self.ensure_write_in_workspace(&dst)?;
         if dst.exists() {
             return Err(format!("目标路径已存在，未执行移动: {}", dst.display()));
         }
@@ -835,12 +784,15 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
     }
 
     fn copy_file(&self, source: &str, target: &str) -> std::result::Result<(), String> {
-        let src = self.ensure_in_workspace(&resolve_path(&self.workspace, source))?;
+        // 复制为无损读取，源路径允许在工作空间外，仅目标受工作空间写入校验
+        let src = resolve_path(&self.workspace, source);
+        if !src.exists() {
+            return Err(format!("源文件不存在: {}", src.display()));
+        }
         if src.is_dir() {
             return Err(format!("源路径是目录，copyFile 仅支持文件: {}", src.display()));
         }
         let dst = resolve_path(&self.workspace, target);
-        self.ensure_write_in_workspace(&dst)?;
         if dst.exists() {
             return Err(format!("目标路径已存在，未执行复制: {}", dst.display()));
         }

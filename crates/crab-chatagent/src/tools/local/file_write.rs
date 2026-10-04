@@ -485,7 +485,7 @@ impl FunctionTool for DeleteFileTool {
     }
 
     fn description(&self) -> &str {
-        "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；仅限工作空间内的文件，谨慎使用"
+        "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析，支持绝对路径删除工作空间外文件，谨慎使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -548,7 +548,7 @@ impl FunctionTool for DeleteFileTool {
 /// 删除目录工具
 ///
 /// 删除指定目录，默认仅删除空目录，`recursive` 为 true 时递归删除全部内容。
-/// 仅限工作空间内的目录。
+/// 支持工作空间外目录，但不能删除工作空间根目录。
 pub struct DeleteDirectoryTool {
     handler: Arc<dyn ToolLocalExecHandler>,
     workspace: String,
@@ -567,7 +567,7 @@ impl FunctionTool for DeleteDirectoryTool {
     }
 
     fn description(&self) -> &str {
-        "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部子文件和子目录；仅限工作空间内的目录，不能删除工作空间根目录，谨慎使用"
+        "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部子文件和子目录；支持绝对路径删除工作空间外目录，不能删除工作空间根目录，谨慎使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -642,7 +642,7 @@ impl FunctionTool for DeleteDirectoryTool {
 
 /// 移动文件工具
 ///
-/// 移动或重命名工作空间内的文件，源与目标均限工作空间内。
+/// 移动或重命名文件，源与目标均支持工作空间外路径。
 pub struct MoveFileTool {
     handler: Arc<dyn ToolLocalExecHandler>,
 }
@@ -660,7 +660,7 @@ impl FunctionTool for MoveFileTool {
     }
 
     fn description(&self) -> &str {
-        "移动或重命名文件（仅文件，不支持目录），相对路径按工作空间解析；目标路径已存在时会拒绝执行，源与目标均仅限工作空间内"
+        "移动或重命名文件（仅文件，不支持目录），相对路径按工作空间解析；目标路径已存在时会拒绝执行，源与目标均支持工作空间外绝对路径"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -719,7 +719,7 @@ impl FunctionTool for MoveFileTool {
 
 /// 复制文件工具
 ///
-/// 复制工作空间内的文件到目标路径，源与目标均限工作空间内；
+/// 复制文件到目标路径，源与目标均支持工作空间外路径；
 /// 目标路径已存在时拒绝覆盖。
 pub struct CopyFileTool {
     handler: Arc<dyn ToolLocalExecHandler>,
@@ -738,7 +738,7 @@ impl FunctionTool for CopyFileTool {
     }
 
     fn description(&self) -> &str {
-        "复制文件（仅文件，不支持目录），相对路径按工作空间解析；目标路径已存在时会拒绝执行不覆盖，源与目标均仅限工作空间内"
+        "复制文件（仅文件，不支持目录），相对路径按工作空间解析；源与目标均支持工作空间外绝对路径，目标已存在时会拒绝执行不覆盖"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

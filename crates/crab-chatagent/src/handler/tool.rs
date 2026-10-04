@@ -143,7 +143,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// - `content` - 文件内容
     ///
     /// # 返回
-    /// 写入结果，失败时返回错误原因（如目标路径不在工作空间内）
+    /// 写入结果，失败时返回错误原因
     fn set_file_content(&self, path: &str, content: &str) -> Result<(), String>;
 
     /// 创建新文件（仅创建，已存在报错，无 overwrite）
@@ -234,7 +234,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
 
     /// 移动/重命名文件
     ///
-    /// 实现方应校验源路径与目标路径均在工作空间内。
+    /// 实现方应校验目标路径合法性；源与目标均支持工作空间外路径。
     ///
     /// # 参数
     /// - `source` - 源文件路径
@@ -245,7 +245,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
 
     /// 复制文件
     ///
-    /// 实现方应校验源路径与目标路径均在工作空间内。
+    /// 复制为无损读取，源与目标均支持工作空间外路径。
     ///
     /// # 参数
     /// - `source` - 源文件路径

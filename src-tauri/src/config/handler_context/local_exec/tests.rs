@@ -610,6 +610,33 @@ mod tests {
         // 目标已存在时拒绝覆盖
         assert!(handler.copy_file("a.txt", "sub/b.txt").is_err());
 
+        // 源与目标均可在工作空间外，复制后源文件保留
+        let external_dir = root.parent().unwrap().join(format!("move-copy-stat-ext-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&external_dir).unwrap();
+        std::fs::write(external_dir.join("ext.txt"), "ext").unwrap();
+        handler
+            .copy_file(external_dir.join("ext.txt").to_str().unwrap(), "from-ext.txt")
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("from-ext.txt")).unwrap(), "ext");
+        assert!(external_dir.join("ext.txt").exists());
+
+        // 目标也可在工作空间外
+        handler
+            .copy_file("a.txt", external_dir.join("into-ext.txt").to_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(external_dir.join("into-ext.txt")).unwrap(),
+            "l1\nl2"
+        );
+
+        // 写入 / 删除等工作空间外路径同样放行
+        let ext_write = external_dir.join("write-ext.txt");
+        handler.set_file_content(ext_write.to_str().unwrap(), "w").unwrap();
+        assert_eq!(std::fs::read_to_string(&ext_write).unwrap(), "w");
+        handler.delete_file(ext_write.to_str().unwrap()).unwrap();
+        assert!(!ext_write.exists());
+        let _ = std::fs::remove_dir_all(&external_dir);
+
         handler.move_file("a.txt", "c.txt").unwrap();
         assert!(!src.exists());
         assert_eq!(std::fs::read_to_string(root.join("c.txt")).unwrap(), "l1\nl2");
