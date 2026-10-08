@@ -71,7 +71,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 webpki-roots = "1"
 
 # 数据库数据源管理（见 docs/服务器运维智能体设计文档/03-后端模块设计.md §4.12）
-mysql = { version = "25", default-features = false, features = ["minimal-rust"] }  # MySQL / MariaDB 客户端（同步，配合 spawn_blocking，与 ssh2 同思路；minimal-rust = flate2 rust_backend，不含 TLS——当前未配置 ssl_opts）
+mysql = { version = "25", default-features = false, features = ["minimal-rust"] }  # MySQL / MariaDB 客户端（同步，配合 spawn_blocking；minimal-rust = flate2 rust_backend，不含 TLS——当前未配置 ssl_opts）
 postgres = { version = "0.19", features = ["with-chrono-0_4"] }  # PostgreSQL（同步）
 redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }  # Redis（async，ConnectionManager 需 connection-manager feature）
 # MSSQL（async）：default-features=false 去掉默认的 native-tls，改用 rustls；
