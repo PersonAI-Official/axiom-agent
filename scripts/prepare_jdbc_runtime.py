@@ -6,7 +6,9 @@ list (Tsinghua TUNA first so domestic networks work without GitHub access,
 Adoptium GitHub releases as fallback) and is verified against the pinned
 JRE_SHA256 hashes, which are the integrity gate regardless of source. The
 output is resources/runtime/{jre,jdbc}; Tauri bundles that directory as
-application data.
+application data. Compiling the bridge class needs a local JDK (javac >= 21),
+found via JAVA_HOME, PATH, or common install directories; the bundled runtime
+itself is only a JRE.
 """
 from __future__ import annotations
 
@@ -14,8 +16,10 @@ import argparse
 import base64
 import hashlib
 import io
+import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
@@ -49,6 +53,7 @@ DRIVER_SHA256 = {
 }
 ARCHES = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}
 SYSTEMS = {"Windows": "windows", "Linux": "linux", "Darwin": "mac"}
+JAVAC_RELEASE = 21
 
 
 def download(url: str) -> bytes:
@@ -105,6 +110,61 @@ def unpack_jre(data: bytes, archive_name: str, target: Path) -> None:
             raise RuntimeError("Temurin license files missing from JRE")
 
 
+def javac_version(javac: Path) -> Optional[tuple[int, ...]]:
+    """Return the javac version tuple, or None when the binary cannot run or be parsed."""
+    try:
+        result = subprocess.run([str(javac), "-version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.search(r"javac (\d+(?:\.\d+)*)", result.stdout + result.stderr)
+    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+
+
+def find_javac() -> Path:
+    """Locate a JDK javac able to target release 21; the bundled runtime is a JRE and ships no compiler."""
+    system = platform.system()
+    name = "javac.exe" if system == "Windows" else "javac"
+    java_home = os.environ.get("JAVA_HOME")
+    homes = [Path(java_home)] if java_home else []
+    on_path = shutil.which(name)
+    if on_path:
+        homes.append(Path(on_path).parents[1])
+    roots = [Path.home() / ".jdks"]
+    if system == "Windows":
+        roots += [Path("C:/Program Files/Java"), Path("C:/Program Files/Eclipse Adoptium")]
+    elif system == "Linux":
+        roots.append(Path("/usr/lib/jvm"))
+    elif system == "Darwin":
+        roots.append(Path("/Library/Java/JavaVirtualMachines"))
+    homes += [home for root in roots for home in root.glob("*") if home.is_dir()]
+    home_root = Path(java_home).resolve() if java_home else None
+    best: Optional[tuple[tuple[int, ...], Path]] = None
+    seen = set()
+    for home in homes:
+        javac = home / "bin" / name
+        if not javac.is_file() and system == "Darwin":
+            javac = home / "Contents" / "Home" / "bin" / name
+        if not javac.is_file():
+            continue
+        resolved = javac.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        version = javac_version(javac)
+        if not version or version < (JAVAC_RELEASE,):
+            continue
+        if home_root and resolved.is_relative_to(home_root):
+            return javac
+        if best is None or version > best[0]:
+            best = (version, javac)
+    if best:
+        return best[1]
+    raise RuntimeError(
+        f"No JDK with javac >= {JAVAC_RELEASE} found for compiling jdbc-bridge; the downloaded "
+        "runtime is a JRE and cannot compile it. Install a JDK 21+ or set JAVA_HOME to one."
+    )
+
+
 def prepare(target: str) -> None:
     system, arch = target.split("-", 1)
     if system not in {"windows", "linux", "mac"} or arch not in {"x64", "aarch64"}:
@@ -153,7 +213,9 @@ def prepare(target: str) -> None:
     (jdbc / "THIRD-PARTY-NOTICES.txt").write_text("JDBC runtime bundled for offline operation.\n" + "\n".join(notices) + "\nTemurin JRE 21: Eclipse Public License 2.0 and GPLv2 with Classpath Exception; see jre/legal.\n", encoding="utf-8")
 
     with tempfile.TemporaryDirectory() as build:
-        subprocess.run(["javac", "--release", "21", "-d", build, str(ROOT / "jdbc-bridge" / "JdbcBridge.java")], check=True)
+        javac = find_javac()
+        print(f"Compiling JdbcBridge with {javac}", flush=True)
+        subprocess.run([str(javac), "--release", str(JAVAC_RELEASE), "-d", build, str(ROOT / "jdbc-bridge" / "JdbcBridge.java")], check=True)
         with zipfile.ZipFile(jdbc / "jdbc-bridge.jar", "w", compression=zipfile.ZIP_DEFLATED) as jar:
             jar.write(Path(build) / "JdbcBridge.class", "JdbcBridge.class")
     native = SYSTEMS.get(platform.system()) == system and ARCHES.get(platform.machine().lower()) == arch
