@@ -342,8 +342,8 @@ const templates: ScheduleTemplate[] = [
     {
         id: 't2',
         name: 'Web 服务可用性巡检',
-        description: '每 10 分钟探测关键 Web / API 接口的可用性与响应耗时，异常自动写入告警。',
-        cronExpression: '*/10 * * * *',
+        description: '每 30 分钟探测关键 Web / API 接口的可用性与响应耗时，异常自动写入告警。',
+        cronExpression: '*/30 * * * *',
         taskContent: '探测服务器上关键 Web 与 API 接口的可访问性与响应耗时，接口不可达或响应过慢时写入告警并分析原因',
         icon: Globe,
     },

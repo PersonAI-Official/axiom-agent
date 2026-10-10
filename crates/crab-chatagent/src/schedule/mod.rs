@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, Local, Timelike};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
@@ -229,6 +229,55 @@ impl CronExpression {
     }
 }
 
+// ─── Cron 表达式校验 ─────────────────────────────────────────
+
+/// 定时任务允许的最小触发间隔（分钟）
+///
+/// 创建/更新定时任务时强制校验：任意相邻两次触发间隔低于该值的高频任务一律拒绝，
+/// 调度引擎注册时以此为兜底（最快每半小时执行一次）。
+pub const MIN_SCHEDULE_INTERVAL_MINUTES: u32 = 30;
+
+/// 校验 Cron 表达式语法与最小触发间隔
+///
+/// 语法非法，或任意相邻两次触发的间隔低于 [`MIN_SCHEDULE_INTERVAL_MINUTES`] 时返回错误。
+pub fn validate_cron_interval(expr: &str) -> Result<(), String> {
+    validate_cron_min_interval(expr, MIN_SCHEDULE_INTERVAL_MINUTES)
+}
+
+/// 校验 Cron 表达式语法，并要求任意相邻两次触发间隔不小于 `min_minutes` 分钟
+///
+/// 通过逐分钟模拟未来触发点检查相邻间隔：扫描窗口 63 天，保证
+/// 「31 日→次月 1 日」等跨日/跨月的小间隔组合必然在窗口内完整出现
+/// （任意相邻两个自然月末的 31 日相距不超过 61 天）。
+/// 高频表达式在首个违规间隔处即提前返回，扫描开销可忽略。
+pub fn validate_cron_min_interval(expr: &str, min_minutes: u32) -> Result<(), String> {
+    let cron = CronExpression::parse(expr)?;
+    let min_gap = i64::from(min_minutes);
+    let start = Local::now();
+    let window_minutes: i64 = 63 * 24 * 60;
+    let mut last_fire: Option<DateTime<Local>> = None;
+    for offset in 1..=window_minutes {
+        let t = start + chrono::Duration::minutes(offset);
+        if !cron.matches(&t) {
+            continue;
+        }
+        if let Some(last) = last_fire {
+            let gap = (t - last).num_minutes();
+            if gap < min_gap {
+                return Err(format!(
+                    "定时任务触发频率过高: cron 表达式 \"{}\" 相邻两次触发的最小间隔为 {} 分钟，低于系统限制的 {} 分钟（最快每半小时执行一次）。请将触发间隔调整为至少 {} 分钟，例如每 30 分钟一次用 \"*/30 * * * *\"",
+                    expr.trim(),
+                    gap,
+                    min_minutes,
+                    min_minutes
+                ));
+            }
+        }
+        last_fire = Some(t);
+    }
+    Ok(())
+}
+
 // ─── 定时任务引擎 ─────────────────────────────────────────────
 
 /// 定时任务引擎
@@ -353,13 +402,20 @@ impl ScheduleEngine {
     /// 对应 Java: `ScheduleEngine.addScheduleTask(ScheduleTask)`
     ///
     /// 若已存在相同 ID 的任务, 将先移除旧任务再添加新任务。
-    /// 引擎已停止时将拒绝添加。
+    /// 引擎已停止时将拒绝添加；Cron 表达式语法非法或触发间隔低于
+    /// [`MIN_SCHEDULE_INTERVAL_MINUTES`] 的高频任务同样拒绝注册
+    /// （创建/更新入口已前置校验，此处为运行期兜底，历史遗留任务在启动加载时被拦下）。
     ///
     /// # 参数
     /// - `task`: 要添加的定时任务
     pub fn add_task(&self, task: ScheduleTask) {
         if task.id.trim().is_empty() || task.cron.trim().is_empty() {
             warn!("任务 ID 或 Cron 表达式为空, 跳过添加");
+            return;
+        }
+
+        if let Err(e) = validate_cron_interval(&task.cron) {
+            warn!("任务 {} 触发间隔低于最小限制, 拒绝添加: {}", task.id, e);
             return;
         }
 

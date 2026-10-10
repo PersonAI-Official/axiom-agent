@@ -109,6 +109,10 @@ pub async fn create_schedule_task(
     state: State<'_, AppState>,
     req: CreateScheduleTaskRequest,
 ) -> Result<Res<String>, AppError> {
+    // 语法 + 最小触发间隔（30 分钟）校验：拒绝高频任务
+    crab_chatagent::schedule::validate_cron_interval(&req.cron_expression)
+        .map_err(AppError::Validation)?;
+
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
@@ -140,6 +144,10 @@ pub async fn update_schedule_task(
     state: State<'_, AppState>,
     req: UpdateScheduleTaskRequest,
 ) -> Result<Res<bool>, AppError> {
+    // 语法 + 最小触发间隔（30 分钟）校验：拒绝高频任务
+    crab_chatagent::schedule::validate_cron_interval(&req.cron_expression)
+        .map_err(AppError::Validation)?;
+
     let existing = state.schedule_task_mapper.get_by_id(&req.id).await?.ok_or_else(|| AppError::NotFound("定时任务不存在".into()))?;
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 

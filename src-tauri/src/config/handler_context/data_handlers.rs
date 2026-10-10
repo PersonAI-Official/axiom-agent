@@ -107,10 +107,10 @@ impl ScheduleHandler for TauriScheduleHandler {
             Ok(Some(po)) => po,
             _ => return false,
         };
-        // 留空字段表示保持不变（UpdateScheduleTaskCronTool 仅更新 cron）
+        // 留空字段表示保持不变（UpdateScheduleTaskCronTool 仅更新 cron，UpdateScheduleTaskTool 不带 cron）
         let po = ScheduleTaskPo {
             name: if request.name.is_empty() { existing.name.clone() } else { request.name },
-            cron_expression: request.cron_expression,
+            cron_expression: if request.cron_expression.is_empty() { existing.cron_expression.clone() } else { request.cron_expression },
             task_content: if request.task_content.is_empty() { existing.task_content.clone() } else { Some(request.task_content) },
             update_time: Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
             ..existing

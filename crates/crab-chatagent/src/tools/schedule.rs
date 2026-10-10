@@ -50,7 +50,7 @@ impl FunctionTool for AddScheduleTaskTool {
                 "cronExpression",
                 "string",
                 Some(true),
-                "5 段 cron 表达式『分 时 日 月 周』，不含秒，按本地时区触发，示例：0 9 * * 1-5（工作日 9 点）",
+                "5 段 cron 表达式『分 时 日 月 周』，不含秒，按本地时区触发；最小触发间隔 30 分钟，更高频的表达式会被系统拒绝；示例：0 9 * * 1-5（工作日 9 点）、*/30 * * * *（每 30 分钟）",
             ),
             FunctionToolParam::new(
                 "taskContent",
@@ -83,6 +83,11 @@ impl FunctionTool for AddScheduleTaskTool {
                 "name, cronExpression and taskContent are all required",
                 EXECUTOR_ID,
             );
+        }
+
+        // 语法 + 最小触发间隔（30 分钟）校验：拒绝高频任务
+        if let Err(e) = crate::schedule::validate_cron_interval(&cron_expression) {
+            return FunctionToolResult::failure(e, EXECUTOR_ID);
         }
 
         let dto = ScheduleTaskSaveDto {
@@ -223,7 +228,7 @@ impl FunctionTool for UpdateScheduleTaskCronTool {
                 "cronExpression",
                 "string",
                 Some(true),
-                "新的 cron 表达式",
+                "新的 cron 表达式（5 段『分 时 日 月 周』）；最小触发间隔 30 分钟，更高频的表达式会被系统拒绝",
             ),
         ]
     }
@@ -245,6 +250,11 @@ impl FunctionTool for UpdateScheduleTaskCronTool {
         }
         if cron_expression.is_empty() {
             return FunctionToolResult::failure("cronExpression is required", EXECUTOR_ID);
+        }
+
+        // 语法 + 最小触发间隔（30 分钟）校验：拒绝高频任务
+        if let Err(e) = crate::schedule::validate_cron_interval(&cron_expression) {
+            return FunctionToolResult::failure(e, EXECUTOR_ID);
         }
 
         // 仅更新 cron 表达式，其余字段留空

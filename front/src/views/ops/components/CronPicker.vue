@@ -28,7 +28,8 @@ const freqOptions: { value: Freq; label: string }[] = [
     { value: 'custom', label: '自定义表达式' },
 ]
 
-const intervalMinOptions = [5, 10, 15, 20, 30]
+// 最小触发间隔 30 分钟（后端强制校验，更快会被拒绝），不提供更低频的分钟选项
+const intervalMinOptions = [30]
 const intervalHourOptions = [2, 3, 4, 6, 8, 12]
 const minuteOptions = Array.from({ length: 60 }, (_, i) => i)
 const hourOptions = Array.from({ length: 24 }, (_, i) => i)
@@ -99,12 +100,16 @@ function applyExternal(expr: string) {
     }
     const [m, h, dom, mon, dow] = parts
     const num = (s: string) => (/^\d+$/.test(s) ? Number(s) : NaN)
+    let match: RegExpExecArray | null
 
-    let match = /^\*\/(\d+)$/.exec(m)
+    match = /^\*\/(\d+)$/.exec(m)
     if (match && h === '*' && dom === '*' && mon === '*' && dow === '*') {
-        intervalMin.value = Number(match[1])
-        freq.value = 'interval-min'
-        return
+        // 低于 30 分钟的高频表达式不做结构化回显，回退自定义输入由用户调整
+        if (Number(match[1]) >= 30) {
+            intervalMin.value = Number(match[1])
+            freq.value = 'interval-min'
+            return
+        }
     }
     match = /^\*\/(\d+)$/.exec(h)
     if (!isNaN(num(m)) && match && dom === '*' && mon === '*' && dow === '*') {
@@ -236,6 +241,7 @@ onMounted(() => {
       <CalendarClock :size="12" class="ops-tone-accent" />
       <code v-if="cron" class="ops-mono cron-code">{{ cron }}</code>
       <span class="cron-human">{{ humanText }}</span>
+      <span class="cron-hint">最快每 30 分钟执行一次</span>
     </div>
   </div>
 </template>
@@ -298,5 +304,12 @@ onMounted(() => {
 .cron-human {
   font-size: 12px;
   color: var(--app-text-secondary);
+}
+
+.cron-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--app-text-secondary);
+  white-space: nowrap;
 }
 </style>

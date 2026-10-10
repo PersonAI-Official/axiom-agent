@@ -35,7 +35,7 @@ pub use handler::{
 pub use protocol::{
     AgentPhase, AguiEvent, EventVisibility, InternalToAguiEventAdaptor, ProtocolEventAdaptor,
 };
-pub use schedule::{ScheduleEngine, ScheduleTask};
+pub use schedule::{ScheduleEngine, ScheduleTask, MIN_SCHEDULE_INTERVAL_MINUTES, validate_cron_interval, validate_cron_min_interval};
 pub use system_prompt::SystemPromptHandler;
 pub use sub_agent_manager::{
     ActiveSubAgentRegistry, ConfiguredDelegationHandler, SubAgentChatHandlerImpl, SubAgentChatRouter,
