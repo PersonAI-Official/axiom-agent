@@ -19,6 +19,7 @@ use crate::util::memory_text;
 const READ_EXECUTOR_ID: &str = "graphRead";
 const WRITE_EXECUTOR_ID: &str = "graphWrite";
 const RAW_MEMORY_CHAR_BUDGET: usize = 6000;
+const GRAPH_QUERY_CHAR_BUDGET: usize = 6000;
 
 // ─── 参数提取辅助函数 ────────────────────────────────────────
 
@@ -140,7 +141,14 @@ impl FunctionTool for GraphQueryTool {
                 output.push_str("  status: 已失效（已被替代，内容仅供历史参考）\n");
             }
         }
-        FunctionToolResult::success(output, READ_EXECUTOR_ID)
+        FunctionToolResult::success(
+            memory_text::truncate_with_hint(
+                &output,
+                GRAPH_QUERY_CHAR_BUDGET,
+                memory_text::QUERY_RESULT_TRUNCATED_HINT,
+            ),
+            READ_EXECUTOR_ID,
+        )
     }
 }
 

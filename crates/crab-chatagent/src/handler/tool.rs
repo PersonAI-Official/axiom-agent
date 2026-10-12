@@ -489,6 +489,12 @@ pub fn read_picture_as_data_url(path: &std::path::Path) -> Result<String, String
     Ok(format!("data:{};base64,{}", mime, b64))
 }
 
+/// grep 工具单次返回的最大匹配条数
+pub const GREP_MAX_RESULTS: usize = 50;
+
+/// searchCode 工具单次返回的最大文件数
+pub const SEARCH_CODE_MAX_FILES: usize = 10;
+
 /// Grep 搜索选项
 ///
 /// 用于控制 `ToolLocalExecHandler::grep` 的搜索行为。

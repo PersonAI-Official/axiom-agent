@@ -781,4 +781,65 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn grep_limits_results_to_max() {
+        let root = temp_workspace("grep-max");
+        let content: String = (0..GREP_MAX_RESULTS + 30)
+            .map(|i| format!("hit line {}\n", i))
+            .collect();
+        std::fs::write(root.join("a.txt"), content).unwrap();
+
+        let matcher = GrepMatcher::new("hit", &GrepOptions::default());
+        let mut results = Vec::new();
+        grep_recursive(&root, &matcher, None, &mut results);
+        assert_eq!(results.len(), GREP_MAX_RESULTS);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_code_limits_files_to_max() {
+        let root = temp_workspace("search-code-max");
+        for i in 0..SEARCH_CODE_MAX_FILES + 5 {
+            std::fs::write(root.join(format!("m{}.rs", i)), "let target = 1;\n").unwrap();
+        }
+
+        let mut results = Vec::new();
+        search_code_recursive(&root, "target", &mut results);
+        assert_eq!(results.len(), SEARCH_CODE_MAX_FILES);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_file_range_caps_whole_file_output() {
+        let root = temp_workspace("read-cap");
+        let handler = test_handler(&root, std::time::Duration::from_secs(30));
+        let content: String = (0..2000).map(|i| format!("line-{i:026}\n")).collect();
+        let file = root.join("big.txt");
+        std::fs::write(&file, &content).unwrap();
+
+        let outcome = handler.read_file_range(file.to_str().unwrap(), 1, usize::MAX).unwrap();
+        assert!(outcome.content.contains("文件内容过长，已截断"), "unexpected: {}", outcome.content.chars().take(200).collect::<String>());
+        assert!(outcome.content.contains("续读请使用 startLine="));
+        assert!(!outcome.hash.is_empty());
+        assert!(outcome.content.chars().count() < 31_500);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    const BIG_OUTPUT_CMD: &str = "i=0; while [ $i -lt 3000 ]; do echo 0123456789$i; i=$((i+1)); done";
+
+    #[test]
+    fn run_command_foreground_caps_output() {
+        let root = temp_workspace("cmd-cap");
+        let handler = test_handler(&root, std::time::Duration::from_secs(30));
+
+        let out = handler.run_command_streaming(BIG_OUTPUT_CMD, Some(root.to_str().unwrap()), None, false, None);
+        assert!(out.contains("仅显示尾部 6000"), "unexpected: {}", out.chars().take(200).collect::<String>());
+        assert!(out.chars().count() < 7_500);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

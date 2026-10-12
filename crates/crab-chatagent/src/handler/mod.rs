@@ -66,8 +66,9 @@ pub use todo::{TodoHandler, TodoItemSaveDto, TodoItemVo};
 pub use widget::{WidgetBriefVo, WidgetEventHandler, WidgetHandler, WidgetSaveDto, WidgetVo};
 pub use tool::{
     read_picture_as_data_url, CodeSearchResult, EditOutcome, FileStatInfo,
-    GrepOptions, GrepResult, MultiChannelHandler, ReadRangeOutcome, RegexReplaceResult,
-    ScriptExecRecordMeta, SecretKeyInfo, ToolLocalExecHandler, WriteOutcome,
+    GrepOptions, GrepResult, GREP_MAX_RESULTS, MultiChannelHandler, ReadRangeOutcome,
+    RegexReplaceResult, SEARCH_CODE_MAX_FILES, ScriptExecRecordMeta, SecretKeyInfo,
+    ToolLocalExecHandler, WriteOutcome,
 };
 
 // ─── 搜索客户端占位接口 ─────────────────────────────────────────────

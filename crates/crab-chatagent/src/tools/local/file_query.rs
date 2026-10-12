@@ -7,9 +7,28 @@ use crab_chatmodel::{
 };
 use serde_json::Value;
 
-use crate::handler::{GrepOptions, ToolLocalExecHandler};
+use crate::handler::{GrepOptions, ToolLocalExecHandler, GREP_MAX_RESULTS, SEARCH_CODE_MAX_FILES};
 
 use super::EXECUTOR_ID;
+
+/// glob 工具单次返回的最大路径条数
+const GLOB_MAX_RESULTS: usize = 200;
+
+/// 工具文本输出最大字符数，超出截断
+const TOOL_OUTPUT_MAX_CHARS: usize = 30_000;
+
+/// 输出超限截断提示
+const TOOL_OUTPUT_TRUNCATE_NOTICE: &str = "\n[提示] 输出超过 30000 字符上限，已截断";
+
+/// 输出超过上限时按字符截断并附加提示
+fn truncate_tool_output(output: String) -> String {
+    if output.chars().count() <= TOOL_OUTPUT_MAX_CHARS {
+        return output;
+    }
+    let mut truncated: String = output.chars().take(TOOL_OUTPUT_MAX_CHARS).collect();
+    truncated.push_str(TOOL_OUTPUT_TRUNCATE_NOTICE);
+    truncated
+}
 
 /// 获取文件内容树工具
 ///
@@ -31,7 +50,7 @@ impl FunctionTool for GetContentTreeTool {
     }
 
     fn description(&self) -> &str {
-        "提取文件内容树结构（标题/类/函数/方法及所在行号），支持 md、html、rs、ts、js、vue、java、py 等；无需读取全文即可快速了解文件结构，处理大文件时优先使用，可配合 readFileRange 按行号读取"
+        "提取文件内容树结构（标题/类/函数/方法及所在行号），支持 md、html、rs、ts、js、vue、java、py 等；无需读取全文即可快速了解文件结构，处理大文件时优先使用，可配合 readFileRange 按行号读取；输出最长 30000 字符，超出截断"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -80,7 +99,7 @@ impl FunctionTool for GetDirectoryTreeTool {
     }
 
     fn description(&self) -> &str {
-        "获取目录树结构，缺省以工作空间为根目录；了解项目或目录布局时使用"
+        "获取目录树结构，缺省以工作空间为根目录；了解项目或目录布局时使用；输出最长 30000 字符，超出截断"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -106,7 +125,7 @@ impl FunctionTool for GetDirectoryTreeTool {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(self.workspace.as_str());
 
-        let max_depth = arguments["maxDepth"].as_u64().unwrap_or(3) as usize;
+        let max_depth = arguments["maxDepth"].as_u64().unwrap_or(3).clamp(1, 6) as usize;
         let result = self
             .handler
             .get_directory_tree(root_path, Some(max_depth));
@@ -135,7 +154,7 @@ impl FunctionTool for GlobTool {
     }
 
     fn description(&self) -> &str {
-        "按 Glob 模式搜索文件（如 **/*.rs）；按文件名或扩展名定位文件时使用"
+        "按 Glob 模式搜索文件（如 **/*.rs）；按文件名或扩展名定位文件时使用，最多返回 200 条"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -170,8 +189,13 @@ impl FunctionTool for GlobTool {
             .as_str()
             .unwrap_or(self.workspace.as_str());
 
-        let results = self.handler.glob(pattern, path);
-        let output = results.join("\n");
+        let mut results = self.handler.glob(pattern, path);
+        let total = results.len();
+        results.truncate(GLOB_MAX_RESULTS);
+        let mut output = results.join("\n");
+        if total > GLOB_MAX_RESULTS {
+            output.push_str(&format!("\n[提示] 共 {} 个文件，仅显示前 {} 个，请缩小 pattern 范围", total, GLOB_MAX_RESULTS));
+        }
         FunctionToolResult::success(output, EXECUTOR_ID)
     }
 }
@@ -197,7 +221,7 @@ impl FunctionTool for GrepTool {
     }
 
     fn description(&self) -> &str {
-        "递归搜索文件内容，返回 path:line:content 格式，支持正则表达式；按关键字或模式定位代码位置时使用"
+        "递归搜索文件内容，返回 path:line:content 格式，支持正则表达式，最多返回 50 条；按关键字或模式定位代码位置时使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -244,12 +268,13 @@ impl FunctionTool for GrepTool {
             options.file_pattern = Some(include.to_string());
         }
 
-        let results = self.handler.grep(pattern, path, Some(options));
-        let output = results
+        let mut results = self.handler.grep(pattern, path, Some(options));
+        results.truncate(GREP_MAX_RESULTS);
+        let output = truncate_tool_output(results
             .iter()
             .map(|r| format!("{}:{}:{}", r.file_path, r.line_number, r.line_content))
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("\n"));
 
         FunctionToolResult::success(output, EXECUTOR_ID)
     }
@@ -275,7 +300,7 @@ impl FunctionTool for ReadFileRangeTool {
     }
 
     fn description(&self) -> &str {
-        "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；输出头部含总行数、字节数与内容 hash（编辑文件时把该 hash 作为 editFileByReplace 的 expectedHash）；已知大致位置后读取具体内容时使用（位置可先用 getContentTree 看文件结构、或用 grep/searchCode 按关键字定位）"
+        "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；读取内容最长 30000 字符，超出自动截断；输出头部含总行数、字节数与内容 hash（编辑文件时把该 hash 作为 editFileByReplace 的 expectedHash）；已知大致位置后读取具体内容时使用（位置可先用 getContentTree 看文件结构、或用 grep/searchCode 按关键字定位）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -600,7 +625,7 @@ impl FunctionTool for SearchCodeTool {
     }
 
     fn description(&self) -> &str {
-        "按关键字搜索代码（大小写不敏感子串匹配），每文件返回首条命中的代码片段；不确定确切关键字、需要查找代码位置时使用"
+        "按关键字搜索代码（大小写不敏感子串匹配），每文件返回首条命中的代码片段，最多返回 10 个文件；不确定确切关键字、需要查找代码位置时使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -635,8 +660,9 @@ impl FunctionTool for SearchCodeTool {
             .as_str()
             .unwrap_or(self.workspace.as_str());
 
-        let results = self.handler.search_code(query, path);
-        let output = if results.is_empty() {
+        let mut results = self.handler.search_code(query, path);
+        results.truncate(SEARCH_CODE_MAX_FILES);
+        let output = truncate_tool_output(if results.is_empty() {
             format!("未找到包含 \"{query}\" 的代码（仅搜索代码文件类型，每文件返回首条命中）")
         } else {
             results
@@ -649,7 +675,7 @@ impl FunctionTool for SearchCodeTool {
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
-        };
+        });
 
         FunctionToolResult::success(output, EXECUTOR_ID)
     }

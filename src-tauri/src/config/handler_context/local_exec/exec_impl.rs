@@ -9,11 +9,26 @@ use super::super::block_on_async;
 use super::super::ops_handlers::{
     confirmed_local_mutation, truncate_chars, LOCAL_SERVER_ID, OpsRiskVerdict, OpsSharedDeps,
 };
-use super::command_types::{tail_capped, CommandExecution, CommandStatus};
+use super::command_types::{tail_capped, CommandExecution, CommandStatus, CONSOLE_OUTPUT_MAX_CHARS};
 use super::console_utils::{new_shell_command, spawn_output_reader};
 use super::file_ops::{collect_files, resolve_path, slice_lines};
 use super::search_ops::{glob_recursive, grep_recursive, search_code_in_file, search_code_recursive, GrepMatcher};
 use super::tree_ops::{build_content_tree, build_directory_tree};
+
+/// readFileRange/getContentTree 文件内容返回给模型的最大字符数（保留头部）
+const FILE_CONTENT_MAX_CHARS: usize = 30_000;
+
+/// getDirectoryTree 目录树返回给模型的最大字符数（保留头部）
+const DIRECTORY_TREE_MAX_CHARS: usize = 30_000;
+
+/// 按字符数保留头部截断，返回截断结果与是否发生截断
+fn head_capped(s: &str, max_chars: usize) -> (String, bool) {
+    let total = s.chars().count();
+    if total <= max_chars {
+        return (s.to_string(), false);
+    }
+    (s.chars().take(max_chars).collect(), true)
+}
 
 // ==================== TauriToolLocalExecHandler ====================
 
@@ -317,9 +332,18 @@ impl TauriToolLocalExecHandler {
                     );
                 }
                 return if code == 0 {
-                    Ok(if stdout.is_empty() { "(无输出)".to_string() } else { stdout })
+                    Ok(if stdout.is_empty() {
+                        "(无输出)".to_string()
+                    } else {
+                        tail_capped(&stdout, CONSOLE_OUTPUT_MAX_CHARS)
+                    })
                 } else {
-                    Err(format!("退出码: {}\nstdout: {}\nstderr: {}", code, stdout, stderr))
+                    Err(format!(
+                        "退出码: {}\nstdout: {}\nstderr: {}",
+                        code,
+                        tail_capped(&stdout, CONSOLE_OUTPUT_MAX_CHARS),
+                        tail_capped(&stderr, 2000)
+                    ))
                 };
             }
             if std::time::Instant::now() >= deadline {
@@ -488,8 +512,18 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
                 start, total
             ));
         }
+        let body = slice_lines(&content, start, end);
+        let (body, content_truncated) = head_capped(&body, FILE_CONTENT_MAX_CHARS);
         Ok(ReadRangeOutcome {
-            content: slice_lines(&content, start, end),
+            content: if content_truncated {
+                format!(
+                    "{}\n[提示] 文件内容过长，已截断；续读请使用 startLine={}",
+                    body,
+                    start + body.lines().count()
+                )
+            } else {
+                body
+            },
             total_lines: total,
             size_bytes,
             hash,
@@ -858,7 +892,11 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
     fn get_directory_tree(&self, path: &str, max_depth: Option<usize>) -> String {
         let full_path = resolve_path(&self.workspace, path);
         let depth = max_depth.unwrap_or(3);
-        build_directory_tree(&full_path, 0, depth)
+        let (tree, truncated) = head_capped(&build_directory_tree(&full_path, 0, depth), DIRECTORY_TREE_MAX_CHARS);
+        if truncated {
+            return format!("{}\n[提示] 目录树过大，已截断；可用 rootPath 收窄范围或减小 maxDepth", tree);
+        }
+        tree
     }
 
     fn get_content_tree(&self, path: &str) -> String {
@@ -875,13 +913,22 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
                     if tree.is_empty() {
                         format!("无法从 {} 提取结构树（不支持的文件格式或文件中没有可识别的结构）", path)
                     } else {
-                        tree
+                        let (capped, truncated) = head_capped(&tree, FILE_CONTENT_MAX_CHARS);
+                        if truncated {
+                            format!("{}\n[提示] 内容树过长，已截断", capped)
+                        } else {
+                            capped
+                        }
                     }
                 }
                 Err(e) => format!("读取文件失败: {}", e),
             };
         }
-        build_content_tree(&full_path, &extractor, 0, 2)
+        let (tree, truncated) = head_capped(&build_content_tree(&full_path, &extractor, 0, 2), DIRECTORY_TREE_MAX_CHARS);
+        if truncated {
+            return format!("{}\n[提示] 内容树过大，已截断；请缩小 rootPath 范围", tree);
+        }
+        tree
     }
 
     fn secret_key_list(&self) -> Vec<SecretKeyInfo> {

@@ -42,7 +42,7 @@ impl FunctionTool for RunCommandTool {
     }
 
     fn description(&self) -> &str {
-        "在本地执行终端命令；需要构建、运行脚本或执行系统命令时使用。已配置的密钥会以同名环境变量自动注入执行进程（变量名=密钥名称，cmd 用 %名称%、sh 用 $名称 引用），脚本需要密钥时直接引用环境变量，不要把密钥明文写进命令。预知执行时间很长的任务设 asyncRun=true 立即转入后台执行并返回执行ID；未设置时执行超过约10分钟也会自动转后台。命令转入后台后：用 waitCurrentCommand 阻塞等待执行完成，getCurrentConsoleOutput 仅用于查看一次当前输出快照，stopCurrentCommand 停止"
+        "在本地执行终端命令；需要构建、运行脚本或执行系统命令时使用，输出超长时仅返回尾部 6000 字符。已配置的密钥会以同名环境变量自动注入执行进程（变量名=密钥名称，cmd 用 %名称%、sh 用 $名称 引用），脚本需要密钥时直接引用环境变量，不要把密钥明文写进命令。预知执行时间很长的任务设 asyncRun=true 立即转入后台执行并返回执行ID；未设置时执行超过约10分钟也会自动转后台。命令转入后台后：用 waitCurrentCommand 阻塞等待执行完成，getCurrentConsoleOutput 仅用于查看一次当前输出快照，stopCurrentCommand 停止"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

@@ -11,8 +11,15 @@ use serde_json::Value;
 
 use crate::handler::{HttpExecHandler, SearchClient, WebFetchHandler};
 use crate::tools::ToolBuildContext;
+use crate::util::memory_text::truncate_with_hint;
 
 const EXECUTOR_ID: &str = "http";
+
+/// httpRequest 响应体返回给模型的最大字符数（保留头部）
+const HTTP_BODY_MAX_CHARS: usize = 8_000;
+
+/// fetchWebPage 网页文本返回给模型的最大字符数（保留头部）
+const WEB_PAGE_MAX_CHARS: usize = 30_000;
 
 /// 构建网络访问工具列表
 pub fn build_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
@@ -48,7 +55,7 @@ impl HttpRequestTool {
 #[async_trait::async_trait]
 impl FunctionTool for HttpRequestTool {
     fn name(&self) -> &str { "httpRequest" }
-    fn description(&self) -> &str { "发送 HTTP 请求并返回响应结果" }
+    fn description(&self) -> &str { "发送 HTTP 请求并返回响应结果；响应体最长返回 8000 字符，超出自动截断" }
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![
             FunctionToolParam::new("method", "string", Some(true), "请求方法: GET/POST/PUT/DELETE"),
@@ -71,9 +78,15 @@ impl FunctionTool for HttpRequestTool {
 
         let response = self.handler.execute(method, url, headers, params, body);
 
+        let body = truncate_with_hint(
+            &response.body,
+            HTTP_BODY_MAX_CHARS,
+            "[提示] 响应体过长，已截断；请改用更精确的请求（分页参数、Range 头等）获取所需数据",
+        );
+
         let mut result = serde_json::Map::new();
         result.insert("statusCode".to_string(), Value::Number(response.status_code.into()));
-        result.insert("body".to_string(), Value::String(response.body));
+        result.insert("body".to_string(), Value::String(body));
         result.insert("headers".to_string(), serde_json::to_value(&response.headers).unwrap_or_default());
 
         FunctionToolResult::success(
@@ -98,7 +111,7 @@ impl FetchWebPageTool {
 #[async_trait::async_trait]
 impl FunctionTool for FetchWebPageTool {
     fn name(&self) -> &str { "fetchWebPage" }
-    fn description(&self) -> &str { "抓取指定 URL 网页并转换为可读文本；已知网址、需要获取页面正文内容时优先使用，比浏览器工具更轻量高效" }
+    fn description(&self) -> &str { "抓取指定 URL 网页并转换为可读文本；已知网址、需要获取页面正文内容时优先使用，比浏览器工具更轻量高效；正文最长返回 30000 字符，超出自动截断" }
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![FunctionToolParam::new("url", "string", Some(true), "要抓取的网页 URL")]
     }
@@ -108,7 +121,14 @@ impl FunctionTool for FetchWebPageTool {
             return FunctionToolResult::failure("url 不能为空", EXECUTOR_ID);
         }
         match self.handler.fetch(url) {
-            Ok(text) => FunctionToolResult::success(text, EXECUTOR_ID),
+            Ok(text) => FunctionToolResult::success(
+                truncate_with_hint(
+                    &text,
+                    WEB_PAGE_MAX_CHARS,
+                    "[提示] 网页内容过长，已截断；可用更具体的正文 URL 重试",
+                ),
+                EXECUTOR_ID,
+            ),
             Err(e) => FunctionToolResult::failure(format!("抓取网页失败: {}", e), EXECUTOR_ID),
         }
     }

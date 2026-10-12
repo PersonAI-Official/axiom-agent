@@ -1,5 +1,7 @@
 use super::file_ops::is_excluded_dir;
-use crab_chatagent::handler::{CodeSearchResult, GrepOptions, GrepResult};
+use crab_chatagent::handler::{
+    CodeSearchResult, GrepOptions, GrepResult, GREP_MAX_RESULTS, SEARCH_CODE_MAX_FILES,
+};
 
 // ==================== GrepMatcher ====================
 
@@ -50,6 +52,9 @@ impl GrepMatcher {
 pub(super) fn grep_recursive(dir: &std::path::Path, matcher: &GrepMatcher, file_pattern: Option<&str>, results: &mut Vec<GrepResult>) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
+            if results.len() >= GREP_MAX_RESULTS {
+                return;
+            }
             let path = entry.path();
             if path.is_dir() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -67,6 +72,9 @@ pub(super) fn grep_recursive(dir: &std::path::Path, matcher: &GrepMatcher, file_
                 }
                 if let Ok(content) = std::fs::read_to_string(&path) {
                     for (i, line) in content.lines().enumerate() {
+                        if results.len() >= GREP_MAX_RESULTS {
+                            return;
+                        }
                         if matcher.is_match(line) {
                             results.push(GrepResult {
                                 file_path: path.to_string_lossy().to_string(),
@@ -179,6 +187,9 @@ fn match_glob_segment(pat: &str, name: &str) -> bool {
 pub(super) fn search_code_recursive(dir: &std::path::Path, query: &str, results: &mut Vec<CodeSearchResult>) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
+            if results.len() >= SEARCH_CODE_MAX_FILES {
+                return;
+            }
             let path = entry.path();
             if path.is_dir() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
