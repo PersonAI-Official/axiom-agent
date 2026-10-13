@@ -21,9 +21,11 @@
 #    APPLE_TEAM_ID 可触发自动公证 notarize）：
 #      SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" ./package-macos.sh
 #
-#  产物路径（version 取自 src-tauri/tauri.conf.json）：
-#    src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/axiom-agent_<v>_aarch64.dmg
-#    src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/axiom-agent_<v>_x64.dmg
+#  产物路径（version 取自 src-tauri/tauri.conf.json；实际目录以
+#  cargo metadata 报告的 target_directory 为准，仓库 .cargo/config.toml
+#  将产物池重定向到了仓库外的 ../../.cargo/target/axiom-agent/target）：
+#    <target_dir>/aarch64-apple-darwin/release/bundle/dmg/axiom-agent_<v>_aarch64.dmg
+#    <target_dir>/x86_64-apple-darwin/release/bundle/dmg/axiom-agent_<v>_x64.dmg
 #    （各自 bundle/macos/ 下还有同内容的 .app，可直接拷贝使用）
 # ==================================================
 set -euo pipefail
@@ -115,6 +117,11 @@ fi
 # --bundles app,dmg 同时产出 .app 与 .dmg（仅 dmg 时 tauri 会清理 .app）；
 # 该参数会整体覆盖 tauri.conf.json 的 bundle.targets（其中为 Windows 的 nsis），
 # 使脚本不依赖配置文件即可在 macOS 正确打包。
+# .cargo/config.toml 的 target-dir 会把产物重定向到仓库外（macOS/Linux 上
+# src-tauri/target 并不存在），必须以 cargo metadata 报告的位置为准
+TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+
 ARTIFACTS=()
 for t in "${TARGETS[@]}"; do
     echo ""
@@ -130,7 +137,7 @@ for t in "${TARGETS[@]}"; do
     fi
     "${CMD[@]}"
 
-    bundle_root="src-tauri/target/${t}/release/bundle"
+    bundle_root="${TARGET_DIR}/${t}/release/bundle"
     for f in "$bundle_root/macos/"*.app "$bundle_root/dmg/"*.dmg; do
         if [[ -e "$f" ]]; then
             ARTIFACTS+=("$f")
