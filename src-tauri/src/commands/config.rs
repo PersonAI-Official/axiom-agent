@@ -2,6 +2,8 @@
 //!
 //! 对应 Java: `ConfigController` + `ConfigManager`
 
+use std::time::Duration;
+
 use crab_storage::SystemConfigPo;
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -54,6 +56,30 @@ pub struct LocalHighModelItemVo {
 
 fn default_true() -> bool {
     true
+}
+
+/// 测试自定义模型请求（设置页「测试连接」按钮，使用表单当前值，未保存也可测试）
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TestLocalModelVo {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub api_key: String,
+    /// 该项密钥此前已配置且本次未输入新密钥 → 后端按名称沿用已存密钥
+    #[serde(default)]
+    pub api_key_configured: bool,
+}
+
+/// 测试自定义模型结果（连通失败属于业务结果，以 success=false + message 返回，不抛 Err）
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TestLocalModelResultVo {
+    pub success: bool,
+    /// 请求耗时（毫秒）
+    pub latency_ms: u64,
+    /// 成功为服务端信息摘要（可含模型名称核对提醒），失败为原因说明
+    pub message: String,
 }
 
 /// 系统配置项
@@ -325,6 +351,126 @@ pub async fn update_model_config(
 
     state.refresh_config_cache().await;
     Ok(Res::ok(true))
+}
+
+/// 测试自定义模型连通性（设置页自定义模型卡片的「测试连接」）
+///
+/// 用表单当前值 GET `{url}/models`（地址归一化口径与 `OpenChatAiChat` 一致：
+/// 先按 chat/completions 归一化再回退一级拼 /models）：HTTP 2xx 即视为连通
+/// （同时验证服务地址与 API Key），轻量无推理耗时。响应体为 OpenAI 标准
+/// 模型列表（`data[].id`）时附带数量与模型名称核对提醒。
+/// 测试不落库、不写 chatLog。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn test_local_model(
+    state: State<'_, AppState>,
+    config: TestLocalModelVo,
+) -> Result<Res<TestLocalModelResultVo>, AppError> {
+    let name = config.name.trim();
+    let url = config.url.trim();
+    if name.is_empty() || url.is_empty() {
+        return Err(AppError::Validation("请先填写模型名称与服务地址".into()));
+    }
+    // API Key：新输入优先；留空且此前已配置 → 按名称沿用已存密钥（与 update_model_config 同口径）
+    let mut api_key = config.api_key.trim().to_string();
+    if api_key.is_empty() && config.api_key_configured {
+        api_key = model_config::read_local_high_models(&state.system_config_mapper)
+            .await
+            .into_iter()
+            .find(|o| o.name == name)
+            .map(|o| o.api_key)
+            .unwrap_or_default();
+    }
+
+    // 归一化出 /models 地址：…/v1 或 …/v1/chat/completions 均落为 …/v1/models
+    let chat_url = crab_chatmodel::vendors::common::normalize_chat_completions_url(url);
+    let models_url = chat_url
+        .strip_suffix("/chat/completions")
+        .map(|base| format!("{base}/models"))
+        .unwrap_or(chat_url);
+
+    let started = std::time::Instant::now();
+    let send = reqwest::Client::new()
+        .get(&models_url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    let fail = |message: String| TestLocalModelResultVo {
+        success: false,
+        latency_ms,
+        message,
+    };
+
+    let resp = match send {
+        Ok(resp) => resp,
+        Err(e) => {
+            let message = if e.is_timeout() {
+                "连接超时（30 秒无响应），请确认服务地址可达且服务已启动".to_string()
+            } else {
+                format!(
+                    "无法连接服务：{}",
+                    crab_chatmodel::core::model::format_error_chain(&e)
+                )
+            };
+            return Ok(Res::ok(fail(message)));
+        }
+    };
+
+    let status = resp.status();
+    let resp_text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let hint = match status.as_u16() {
+            401 | 403 => "（API Key 无效或无权限）",
+            404 => "（服务地址可能有误，通常需以 /v1 结尾，如 http://localhost:11434/v1）",
+            429 => "（请求过于频繁或额度不足）",
+            _ => "",
+        };
+        let snippet: String = resp_text.chars().take(300).collect();
+        return Ok(Res::ok(fail(format!(
+            "服务返回 HTTP {status}{hint}：{snippet}"
+        ))));
+    }
+
+    // 2xx：解析模型列表（OpenAI 标准形态 data[].id），附带数量与名称核对提醒
+    let parsed: serde_json::Value = match serde_json::from_str(&resp_text) {
+        Ok(v) => v,
+        Err(_) => {
+            return Ok(Res::ok(fail(
+                "服务响应不是有效的 JSON，请确认地址为 OpenAI 兼容接口（通常以 /v1 结尾）".into(),
+            )));
+        }
+    };
+    let ids: Vec<String> = parsed
+        .get("data")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let lower_name = name.to_lowercase();
+    let found = ids
+        .iter()
+        .any(|id| id.to_lowercase().contains(&lower_name));
+    let message = if ids.is_empty() {
+        "服务可用".to_string()
+    } else if found {
+        format!("服务端返回 {} 个可用模型", ids.len())
+    } else {
+        format!(
+            "服务端返回 {} 个可用模型；未在列表中找到「{name}」，请核对模型名称",
+            ids.len()
+        )
+    };
+    Ok(Res::ok(TestLocalModelResultVo {
+        success: true,
+        latency_ms,
+        message,
+    }))
 }
 
 /// 更新嵌入模型配置（对应 `PUT /api/config/embedding`）

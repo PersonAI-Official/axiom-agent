@@ -1566,6 +1566,7 @@ pub fn run() {
             commands::config::update_system_config,
             commands::config::get_config_list,
             commands::config::update_model_config,
+            commands::config::test_local_model,
             commands::config::update_embedding_config,
             commands::config::get_chat_models,
             commands::config::get_embedding_vendors,

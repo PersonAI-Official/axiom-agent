@@ -53,6 +53,17 @@ export interface LocalHighModelVo {
 }
 
 /**
+ * 自定义模型连通性测试结果（testLocalModel 返回结构）
+ */
+export interface TestLocalModelResult {
+    success: boolean
+    /** 请求耗时（毫秒） */
+    latencyMs: number
+    /** 成功为服务端信息摘要（可含模型名称核对提醒），失败为原因说明 */
+    message: string
+}
+
+/**
  * 系统配置接口（Tauri IPC 版本）
  *
  * 单智能体（内置「运维助手」）：agentId 参数已移除，
@@ -243,6 +254,21 @@ const config = {
      */
     getChatModels(): Promise<ChatModelOption[]> {
         return invokeCommand<ChatModelOption[]>('get_chat_models')
+    },
+    /**
+     * 测试自定义模型连通性（GET {url}/models，轻量无推理耗时；
+     * 使用表单当前值，未保存也可测试；apiKey 留空且 apiKeySet=true 时后端按名称沿用已存密钥）
+     */
+    async testLocalModel({name, url, apiKey, apiKeySet, params = {}, config: _config = {}}: {name?: string, url?: string, apiKey?: string, apiKeySet?: boolean, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
+        return await invokeCommand<TestLocalModelResult>('test_local_model', {
+            config: {
+                name,
+                url,
+                apiKey,
+                apiKeyConfigured: Boolean(apiKeySet),
+            },
+            ...params,
+        })
     },
     /**
      * 更新嵌入模型配置

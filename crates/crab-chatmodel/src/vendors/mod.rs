@@ -2,7 +2,7 @@
 //!
 //! 包含厂商枚举、构建器和所有厂商的对话模型实现。
 
-pub(crate) mod common;
+pub mod common;
 pub mod vendor;
 pub mod builder;
 pub mod openai;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Connection, Delete, Plus } from '@element-plus/icons-vue'
 import type { SettingsForm } from './useSettingsForm'
 import apiList from '@/api/apiList'
@@ -49,6 +50,14 @@ const updateLocalModel = (index: number, patch: Partial<LocalHighModelFormItem>)
 
 const removeLocalModel = (index: number) => {
     updateForm('localModelHighList', props.form.localModelHighList.filter((_, i) => i !== index))
+    // 同步前移测试状态，避免删除后索引错位
+    const next: typeof testStates.value = {}
+    for (const [k, v] of Object.entries(testStates.value)) {
+        const i = Number(k)
+        if (i === index) continue
+        next[i > index ? i - 1 : i] = v
+    }
+    testStates.value = next
 }
 
 const addLocalModel = () => {
@@ -56,6 +65,37 @@ const addLocalModel = () => {
         ...props.form.localModelHighList,
         { name: '', url: '', apiKey: '', apiKeySet: false, multimodal: true, contextLength: 0 },
     ])
+}
+
+// 连通性测试：按卡片索引记录测试状态与结果（使用表单当前值，无需先保存）
+const testStates = ref<Record<number, { loading: boolean, ok: boolean | null, text: string }>>({})
+
+const testModel = async (index: number) => {
+    const model = localModels.value[index]
+    if (!model) return
+    if (!model.name?.trim() || !model.url?.trim()) {
+        ElMessage.warning('请先填写模型名称与服务地址')
+        return
+    }
+    testStates.value[index] = { loading: true, ok: null, text: '正在测试连接…' }
+    try {
+        const result = await (apiList as any).config?.testLocalModel?.({
+            name: model.name.trim(),
+            url: model.url.trim(),
+            apiKey: model.apiKey || '',
+            apiKeySet: Boolean(model.apiKeySet),
+        })
+        if (result?.success) {
+            const parts = [`连接成功 · ${(result.latencyMs / 1000).toFixed(1)}s`]
+            if (result.message) parts.push(result.message)
+            testStates.value[index] = { loading: false, ok: true, text: parts.join('，') }
+        } else {
+            testStates.value[index] = { loading: false, ok: false, text: result?.message || '连接失败' }
+        }
+    } catch (e: any) {
+        // 校验类错误（名称/地址为空）由 invokeCommand 统一弹窗，此处只更新卡片内结果
+        testStates.value[index] = { loading: false, ok: false, text: e?.message || '连接失败' }
+    }
 }
 </script>
 
@@ -137,6 +177,15 @@ const addLocalModel = () => {
                         <span class="card-index">{{ index + 1 }}</span>
                         <span class="card-title">{{ model.name?.trim() || '未命名模型' }}</span>
                         <el-button
+                            class="card-test"
+                            link
+                            :disabled="testStates[index]?.loading"
+                            title="测试连接（使用当前填写的信息，无需保存）"
+                            @click="testModel(index)"
+                        >
+                            <el-icon :size="15" :class="{ 'is-loading': testStates[index]?.loading }"><Connection /></el-icon>
+                        </el-button>
+                        <el-button
                             class="card-remove"
                             link
                             :disabled="localModels.length <= 1"
@@ -194,6 +243,13 @@ const addLocalModel = () => {
                                 <span class="switch-text">{{ model.multimodal ? '支持图片识别与读取' : '仅文本' }}</span>
                             </div>
                         </div>
+                    </div>
+                    <div
+                        v-if="testStates[index]?.text"
+                        class="test-result"
+                        :class="{ 'is-ok': testStates[index]?.ok === true, 'is-fail': testStates[index]?.ok === false }"
+                    >
+                        {{ testStates[index]?.text }}
                     </div>
                 </article>
             </div>
@@ -444,6 +500,35 @@ const addLocalModel = () => {
 
     &.is-disabled {
         opacity: 0.35;
+    }
+}
+
+.card-test {
+    flex-shrink: 0;
+    padding: 4px;
+    color: var(--app-text-tertiary);
+
+    &:hover:not(.is-disabled) {
+        color: var(--app-accent);
+    }
+}
+
+.test-result {
+    margin-top: 12px;
+    padding: 8px 10px;
+    border-radius: var(--app-radius-sm);
+    font-size: 13px;
+    line-height: 1.6;
+    word-break: break-all;
+
+    &.is-ok {
+        color: var(--app-success-deep, var(--app-success));
+        background: rgba(var(--app-success-rgb), 0.08);
+    }
+
+    &.is-fail {
+        color: var(--app-danger-deep, var(--app-danger));
+        background: rgba(var(--app-danger-rgb), 0.08);
     }
 }
 

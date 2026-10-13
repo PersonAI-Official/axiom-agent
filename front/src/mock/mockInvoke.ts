@@ -314,6 +314,12 @@ export async function handleMockCommand<T = unknown>(
         }
         return delay(true as unknown as T)
     }
+    case 'test_local_model':
+        return delay({
+            success: true,
+            latencyMs: 120,
+            message: '服务端返回 8 个可用模型',
+        } as unknown as T)
     case 'update_quest_model':
         return delay(true as unknown as T)
     case 'update_embedding_config':
