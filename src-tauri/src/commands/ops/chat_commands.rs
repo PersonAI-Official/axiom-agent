@@ -19,17 +19,28 @@ pub async fn ops_chat_session_list(
     state: State<'_, AppState>,
 ) -> Result<Res<Vec<OpsChatSessionVo>>, AppError> {
     let sessions = state.ops_chat_session_mapper.select_all().await?;
-    let mut vos = Vec::with_capacity(sessions.len());
-    for po in &sessions {
-        let quest = state
-            .quest_info_mapper
-            .get_by_id(&po.id)
-            .await
-            .ok()
-            .flatten();
-        vos.push(session_to_vo(po, quest.as_ref()));
-    }
-    Ok(Res::ok(vos))
+    Ok(Res::ok(sessions_to_vos(&state, &sessions).await))
+}
+
+/// 批量组装会话 VO：一次 IN 查询取回全部 quest_info 后内存关联，
+/// 避免逐会话 get_by_id 的 N+1 查询（quest 查询失败时降级为 None，
+/// 仅影响标题/类型回退显示，与原逐条查询的容错语义一致）
+async fn sessions_to_vos(
+    state: &AppState,
+    sessions: &[crab_storage::OpsChatSessionPo],
+) -> Vec<OpsChatSessionVo> {
+    let ids: Vec<String> = sessions.iter().map(|po| po.id.clone()).collect();
+    let quests = state
+        .quest_info_mapper
+        .select_by_ids(&ids)
+        .await
+        .unwrap_or_default();
+    let quest_map: std::collections::HashMap<&str, &crab_storage::QuestInfoPo> =
+        quests.iter().map(|q| (q.id.as_str(), q)).collect();
+    sessions
+        .iter()
+        .map(|po| session_to_vo(po, quest_map.get(po.id.as_str()).copied()))
+        .collect()
 }
 
 /// 创建运维会话：quest_info（运维助手默认工作空间）+ ops_chat_session 绑定（同 id）
@@ -148,17 +159,7 @@ pub async fn ops_chat_session_search(
     keyword: String,
 ) -> Result<Res<Vec<OpsChatSessionVo>>, AppError> {
     let sessions = state.ops_chat_session_mapper.search(&keyword).await?;
-    let mut vos = Vec::with_capacity(sessions.len());
-    for po in &sessions {
-        let quest = state
-            .quest_info_mapper
-            .get_by_id(&po.id)
-            .await
-            .ok()
-            .flatten();
-        vos.push(session_to_vo(po, quest.as_ref()));
-    }
-    Ok(Res::ok(vos))
+    Ok(Res::ok(sessions_to_vos(&state, &sessions).await))
 }
 
 /// 导出运维会话为 Markdown（会话元数据 + 绑定服务器清单 + 对话过程）
@@ -193,26 +194,25 @@ pub async fn ops_chat_session_export(
         po.title.clone()
     };
 
-    // 查询绑定服务器名称
-    let server_names: Vec<String> = po
+    // 查询绑定服务器名称（一次 IN 批量查询后内存关联，避免逐台 get_by_id 的 N+1 查询；
+    // 已删除/缺失的服务器回退显示 ID）
+    let server_ids: Vec<String> = po
         .server_ids
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(|sid| sid.clone())
         .collect();
-    let mut server_lines = Vec::new();
-    for sid in &server_names {
-        let name = state
-            .ops_server_mapper
-            .get_by_id(sid)
-            .await
-            .ok()
-            .flatten()
-            .map(|s| s.name)
-            .unwrap_or_else(|| sid.clone());
-        server_lines.push(format!("- {} ({})", name, sid));
-    }
+    let name_map: std::collections::HashMap<String, String> = state
+        .ops_server_mapper
+        .select_names_by_ids(&server_ids)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let server_lines: Vec<String> = server_ids
+        .iter()
+        .map(|sid| format!("- {} ({})", name_map.get(sid).unwrap_or(sid), sid))
+        .collect();
 
     let create_time = local_time_any(
         po.create_time

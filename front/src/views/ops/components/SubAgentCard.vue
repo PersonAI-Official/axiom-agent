@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed } from 'vue'
 import {
     Bot,
     Brain,
@@ -22,14 +22,8 @@ const props = defineProps<{
   execution: SubAgentExecution
 }>()
 
-// ---- 卡片展开/折叠：运行中默认展开，结束/出错后自动折叠，用户可手动切换 ----
-const expanded = ref(!!props.execution.running)
-watch(
-    () => props.execution.running,
-    (running) => {
-        expanded.value = !!running
-    }
-)
+// ---- 子智能体过程默认收起，用户可手动展开 ----
+const expanded = ref(false)
 function toggleExpanded() {
     expanded.value = !expanded.value
 }
@@ -67,26 +61,19 @@ const cardStatus = computed(() => {
 // ---- 思考过程（展示区 1：思考） ----
 const reasoningExpanded = ref(false)
 const showReasoning = computed(() => !!props.execution.reasoning)
-const reasoningOpen = computed(
-    () => !!props.execution.reasoningStreaming || reasoningExpanded.value
-)
+const reasoningOpen = computed(() => reasoningExpanded.value)
 function toggleReasoning() {
-    if (props.execution.reasoningStreaming) return
     reasoningExpanded.value = !reasoningExpanded.value
 }
 
 // ---- 工具执行（展示区 2：执行；区 3：执行结果） ----
 const expandedTools = ref<number[]>([])
 function toggleTool(idx: number) {
-    const tool = props.execution.toolCalls[idx]
-    if (tool?.status === 'running') return
     const i = expandedTools.value.indexOf(idx)
     if (i >= 0) expandedTools.value.splice(i, 1)
     else expandedTools.value.push(idx)
 }
 function isToolExpanded(idx: number) {
-    const tool = props.execution.toolCalls[idx]
-    if (tool?.status === 'running') return true
     return expandedTools.value.includes(idx)
 }
 

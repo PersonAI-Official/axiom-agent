@@ -149,22 +149,6 @@ const turnReceived = computed<Record<string, boolean>>(() => {
     return map
 })
 
-// 自动折叠：仅当"是否已收到最终回答"状态翻转时更新（未收到→收到：收起；收到→未收到：展开），
-// 避免覆盖用户对已完成回合的手动展开/收起
-watch(
-    () => turns.value.map((t) => `${t.id}:${turnReceived.value[t.id] ?? false}`),
-    (entries, prev) => {
-        const prevMap = new Map((prev ?? []).map((e) => e.split(':') as [string, string]))
-        for (const e of entries) {
-            const [id, received] = e.split(':')
-            if (prevMap.get(id) !== received) {
-                turnOpen[id] = received === 'true' ? false : true
-            }
-        }
-    },
-    { immediate: true }
-)
-
 /** 回合内的 agent 消息列表（供折叠头做回合级摘要统计：工具数/思考/过程文本等） */
 const turnAgentMsgs = computed<Record<string, ChatMessageType[]>>(() => {
     const map: Record<string, ChatMessageType[]> = {}
@@ -269,7 +253,7 @@ function shouldShowMeta(turn: ChatTurn, msg: ChatMessageType): boolean {
 }
 
 function toggleTurn(turnId: string) {
-    turnOpen[turnId] = !(turnOpen[turnId] ?? true)
+    turnOpen[turnId] = !(turnOpen[turnId] ?? false)
 }
 
 // ---- 回合导航与回到底部：对话变长后快速跳转 ----
@@ -311,8 +295,8 @@ function backToBottom() {
     scrollRef.value?.scrollTo({ top: scrollRef.value.scrollHeight, behavior: 'smooth' })
 }
 
-/** 是否存在展开的"执行过程"折叠（一键收起按钮的显示条件；未初始化的回合默认展开） */
-const anyProcessOpen = computed(() => turns.value.some((t) => turnOpen[t.id] ?? true))
+/** 是否存在展开的"执行过程"折叠（一键收起按钮的显示条件；未初始化的回合默认收起） */
+const anyProcessOpen = computed(() => turns.value.some((t) => turnOpen[t.id] ?? false))
 
 /** 一键收起全部展开的"执行过程"折叠（固定卡如待确认/待提问仍按原逻辑留在折叠区外） */
 function collapseAllProcesses() {
@@ -1623,7 +1607,7 @@ onBeforeUnmount(() => {
             :message="entry.msg"
             :server-name="targetLabel"
             :show-meta="shouldShowMeta(turn, entry.msg)"
-            :process-open="turnOpen[turn.id] ?? true"
+            :process-open="turnOpen[turn.id] ?? false"
             :process-header="turnHeaderMsg(turn) === entry.msg"
             :turn-answering="turnAnswering[turn.id] ?? false"
             :process-only="isProcessOnly(turn, entry.msg)"

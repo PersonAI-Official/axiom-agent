@@ -679,6 +679,12 @@ mod tests {
         async fn get_by_id(&self, id: &str) -> crab_storage::Result<Option<OpsServerPo>> {
             Ok((id == self.po.id).then(|| self.po.clone()))
         }
+        async fn select_names_by_ids(
+            &self,
+            _ids: &[String],
+        ) -> crab_storage::Result<Vec<(String, String)>> {
+            unimplemented!()
+        }
         async fn insert(&self, _po: &OpsServerPo) -> crab_storage::Result<()> {
             unimplemented!()
         }

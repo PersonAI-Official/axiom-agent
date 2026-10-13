@@ -242,20 +242,6 @@ fn init_tracing() {
 
 // ==================== 基础 Tauri 命令 ====================
 
-/// 原生目录选择对话框
-#[tauri::command]
-fn select_directory(app_handle: tauri::AppHandle) -> Result<Option<String>, String> {
-    let result = app_handle
-        .dialog()
-        .file()
-        .set_title("选择工作空间目录")
-        .blocking_pick_folder();
-    match result {
-        Some(path) => Ok(Some(path.to_string())),
-        None => Ok(None),
-    }
-}
-
 /// 前端写入应用日志
 #[tauri::command]
 fn write_app_log(message: &str) {
@@ -1559,7 +1545,6 @@ pub fn run() {
         // 5. 注册所有 command（对应原 19 个 Controller 的 78 个端点）
         .invoke_handler(tauri::generate_handler![
             // 基础命令
-            select_directory,
             write_app_log,
             read_desktop_log,
             // 对话 (ChatController)

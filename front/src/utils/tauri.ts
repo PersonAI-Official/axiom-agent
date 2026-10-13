@@ -71,7 +71,7 @@ export function setCachedSystemId(id: string): void {
 /**
  * 原生目录选择对话框（仅 Tauri 环境）
  *
- * 用于创建工作空间时选择本地磁盘路径。
+ * 用于选择技能目录；通过 Tauri 异步文件对话框选择本地磁盘路径。
  * 浏览器环境下返回 null，由调用方回退到手动输入。
  *
  * @returns 选中的目录绝对路径，或 null（用户取消/浏览器环境）
@@ -79,9 +79,13 @@ export function setCachedSystemId(id: string): void {
 export async function selectDirectory(): Promise<string | null> {
     if (!isTauri) return null
 
-    const { invoke } = await import('@tauri-apps/api/core')
-    const result = await invoke<string | null>('select_directory')
-    return result
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const result = await open({
+        directory: true,
+        multiple: false,
+        title: '选择技能目录',
+    })
+    return typeof result === 'string' ? result : null
 }
 
 /**

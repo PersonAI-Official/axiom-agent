@@ -19,6 +19,9 @@ pub trait QuestInfoMapper: Send + Sync {
         limit: i64,
     ) -> Result<Vec<QuestInfoPo>>;
     async fn get_by_id(&self, id: &str) -> Result<Option<QuestInfoPo>>;
+    /// 批量按 ID 查询 quest（一次 IN 查询，仅返回存在的记录；
+    /// 供运维会话列表/搜索批量关联 quest_info，避免逐条 N+1 查询）
+    async fn select_by_ids(&self, ids: &[String]) -> Result<Vec<QuestInfoPo>>;
     /// 关键词模糊检索 quest：匹配标题（quest_info.name）或对话内容（short_term_memory.content）
     async fn search_by_keyword(&self, keyword: &str, limit: i64) -> Result<Vec<QuestInfoPo>>;
     async fn insert(&self, po: &QuestInfoPo) -> Result<()>;
@@ -131,6 +134,35 @@ impl QuestInfoMapper for QuestInfoMapperImpl {
                     Some(row) => Ok(Some(row?)),
                     None => Ok(None),
                 }
+            })
+            .await
+    }
+
+    async fn select_by_ids(&self, ids: &[String]) -> Result<Vec<QuestInfoPo>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = ids.to_vec();
+        self.db
+            .query(move |conn| {
+                let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+                let sql = format!(
+                    "SELECT id, name, quest_type, model_code, model_type, create_time \
+                     FROM quest_info WHERE id IN ({})",
+                    placeholders
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                    Ok(QuestInfoPo {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        quest_type: row.get(2)?,
+                        model_code: row.get(3)?,
+                        model_type: row.get(4)?,
+                        create_time: row.get(5)?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
     }
@@ -263,6 +295,28 @@ mod tests {
         .await
         .unwrap();
         QuestInfoMapperImpl::new(db)
+    }
+
+    #[tokio::test]
+    async fn test_select_by_ids() {
+        let mapper = test_mapper().await;
+
+        let rows = mapper
+            .select_by_ids(&[
+                "q3".to_string(),
+                "q1".to_string(),
+                "missing".to_string(),
+            ])
+            .await
+            .unwrap();
+        let mut ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["q1", "q3"], "仅返回存在的 quest，缺失 ID 被忽略");
+
+        assert!(
+            mapper.select_by_ids(&[]).await.unwrap().is_empty(),
+            "空入参不触发查询，返回空集"
+        );
     }
 
     #[tokio::test]

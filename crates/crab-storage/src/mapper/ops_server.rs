@@ -14,6 +14,9 @@ pub trait OpsServerMapper: Send + Sync {
     async fn select_all(&self) -> Result<Vec<OpsServerPo>>;
     async fn select_by_keyword(&self, keyword: &str) -> Result<Vec<OpsServerPo>>;
     async fn get_by_id(&self, id: &str) -> Result<Option<OpsServerPo>>;
+    /// 批量按 ID 查询服务器名称（一次 IN 查询，返回 (id, name)，仅含存在的记录；
+    /// 供会话导出等场景批量取名，避免逐台 get_by_id 的 N+1 查询）
+    async fn select_names_by_ids(&self, ids: &[String]) -> Result<Vec<(String, String)>>;
     async fn insert(&self, po: &OpsServerPo) -> Result<()>;
     async fn update(&self, po: &OpsServerPo) -> Result<()>;
     async fn update_status(
@@ -112,6 +115,27 @@ impl OpsServerMapper for OpsServerMapperImpl {
                     Some(row) => Ok(Some(row?)),
                     None => Ok(None),
                 }
+            })
+            .await
+    }
+
+    async fn select_names_by_ids(&self, ids: &[String]) -> Result<Vec<(String, String)>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = ids.to_vec();
+        self.db
+            .query(move |conn| {
+                let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+                let sql = format!(
+                    "SELECT id, name FROM ops_server WHERE id IN ({})",
+                    placeholders
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
     }
@@ -365,10 +389,43 @@ mod tests {
         assert_eq!(found.name, "prod-web-02");
         assert_eq!(found.status, "warning");
 
-        let hits = mapper.select_by_keyword("nginx").await.unwrap();
+        // 关键词仅匹配 name/host（tag 过滤由 list_servers 的 tag 参数承担，不再走关键词）
+        let hits = mapper.select_by_keyword("web-02").await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "srv-1");
+        assert!(mapper.select_by_keyword("nginx").await.unwrap().is_empty());
         assert_eq!(mapper.select_all().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_select_names_by_ids() {
+        let db = test_db().await;
+        let mapper = OpsServerMapperImpl::new(db);
+        mapper.insert(&server_po("srv-1", "prod-web-01", "online")).await.unwrap();
+        mapper.insert(&server_po("srv-2", "prod-db-01", "offline")).await.unwrap();
+
+        let mut pairs = mapper
+            .select_names_by_ids(&[
+                "srv-2".to_string(),
+                "srv-1".to_string(),
+                "missing".to_string(),
+            ])
+            .await
+            .unwrap();
+        pairs.sort();
+        assert_eq!(
+            pairs,
+            vec![
+                ("srv-1".to_string(), "prod-web-01".to_string()),
+                ("srv-2".to_string(), "prod-db-01".to_string()),
+            ],
+            "仅返回存在的服务器，缺失 ID 被忽略"
+        );
+
+        assert!(
+            mapper.select_names_by_ids(&[]).await.unwrap().is_empty(),
+            "空入参不触发查询，返回空集"
+        );
     }
 
     #[tokio::test]

@@ -121,14 +121,10 @@ const isAnswering = computed(
     () => props.turnAnswering ?? isMessageAnswering(props.message)
 )
 
-/** 过程区展开状态：初始展开，回答完成后自动折叠；用户可手动切换 */
-const processExpanded = ref(isAnswering.value)
-watch(isAnswering, (v) => {
-    if (v) processExpanded.value = true
-    else processExpanded.value = false
-})
+/** 过程区默认收起，用户可手动展开查看 */
+const processExpanded = ref(false)
 // 回合级折叠状态由父级（ChatPage）共享管理；未提供时退化为本消息独立折叠
-const processOpen = computed(() => props.processOpen ?? (isAnswering.value || processExpanded.value))
+const processOpen = computed(() => props.processOpen ?? processExpanded.value)
 /** 是否渲染"执行过程"折叠头部（每个回答仅一条消息渲染，其余只渲染过程内容） */
 const showProcessHeader = computed(() => props.processHeader ?? true)
 function toggleProcess() {
@@ -401,8 +397,8 @@ async function downloadFile(info: FileDownloadInfo) {
 }
 
 // ---- 命令卡片展开/折叠（与工具卡片合并展示） ----
-// 确认执行卡片默认展开，便于用户直接看到命令内容与确认按钮
-const commandExpanded = ref(true)
+// 命令内容默认收起，用户可展开查看参数与确认操作
+const commandExpanded = ref(false)
 function toggleCommand() {
     commandExpanded.value = !commandExpanded.value
 }
@@ -417,15 +413,11 @@ const toolStatusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> =
 }
 
 // ---- 思考过程面板（REASONING_* 事件聚合） ----
-/** 用户手动展开标记；流式输出中强制展开，结束后自动折叠，用户可手动展开 */
+/** 思考过程默认收起，用户可手动展开 */
 const reasoningExpanded = ref(false)
 const showReasoning = computed(() => !isUser.value && !!props.message.reasoning)
-const reasoningOpen = computed(
-    () => !!props.message.reasoningStreaming || reasoningExpanded.value
-)
+const reasoningOpen = computed(() => reasoningExpanded.value)
 function toggleReasoning() {
-    // 流式输出中不允许折叠，避免内容抖动
-    if (props.message.reasoningStreaming) return
     reasoningExpanded.value = !reasoningExpanded.value
 }
 
@@ -445,30 +437,14 @@ watch(
 )
 
 const expandedTools = ref<number[]>([])
-// searchContext 检索结果默认展开（含完成后），记录用户手动折叠的索引
-const collapsedSearchTools = ref<number[]>([])
 function toggleTool(idx: number) {
     const tool = props.message.toolCalls?.[idx]
     if (!tool) return
-    // searchContext：无流式日志，运行中也允许折叠
-    if (tool.name === 'searchContext') {
-        const i = collapsedSearchTools.value.indexOf(idx)
-        if (i >= 0) collapsedSearchTools.value.splice(i, 1)
-        else collapsedSearchTools.value.push(idx)
-        return
-    }
-    // 执行中默认展开，不允许折叠
-    if (tool.status === 'running') return
     const i = expandedTools.value.indexOf(idx)
     if (i >= 0) expandedTools.value.splice(i, 1)
     else expandedTools.value.push(idx)
 }
 function isToolExpanded(idx: number) {
-    const tool = props.message.toolCalls?.[idx]
-    // searchContext 默认展开，便于直接看到入参/检索结果
-    if (tool?.name === 'searchContext') return !collapsedSearchTools.value.includes(idx)
-    // 执行中强制展开；完成后默认折叠，由用户手动展开
-    if (tool?.status === 'running') return true
     return expandedTools.value.includes(idx)
 }
 
@@ -690,7 +666,7 @@ async function onRejectTool(tool: ToolCallInfo) {
       </div>
 
       <!-- ===== 智能体回答过程区（可折叠：思考/子智能体/命令/工具/结果等；最终回答在折叠区外始终可见） =====
-           初始展开，回答完成后自动折叠；折叠后仅保留固定卡（脚本执行确认 / askUser 提问）显示在外面。
+           默认收起；折叠后仅保留固定卡（脚本执行确认 / askUser 提问）显示在外面。
            一个回答（回合）内的所有消息共享同一个折叠状态，仅一条消息渲染"执行过程"折叠头部。 -->
       <div
         v-if="!isUser && hasProcess"
@@ -707,7 +683,7 @@ async function onRejectTool(tool: ToolCallInfo) {
             {{ processSummary }}
           </span>
           <Loader2 v-if="isAnswering" :size="11" class="ops-animate-spin process-spin" />
-          <span v-if="!isAnswering" class="ops-mono-tag process-toggle-hint">
+          <span class="ops-mono-tag process-toggle-hint">
             {{ processOpen ? '折叠' : '展开' }}
           </span>
           <component

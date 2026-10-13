@@ -16,7 +16,7 @@ pub struct SecretKeyListVo {
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn add_secret_key(state: State<'_, AppState>, name: String, content: String, description: Option<String>) -> Result<Res<String>, AppError> {
-    if !name.chars().all(|c| c.is_ascii_alphabetic()) { return Err(AppError::Validation("密钥名称仅允许英文字母".into())); }
+    if !name.chars().all(|c| c.is_ascii_alphabetic() || c == '_') { return Err(AppError::Validation("密钥名称仅允许英文字母和下划线".into())); }
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let id = uuid::Uuid::new_v4().to_string().replace("-", "");
     let po = crab_storage::SecretKeyPo { id: id.clone(), name: name.clone(), content, description, create_time: Some(now.clone()), update_time: Some(now) };
@@ -28,7 +28,7 @@ pub async fn add_secret_key(state: State<'_, AppState>, name: String, content: S
 pub async fn update_secret_key_basic(state: State<'_, AppState>, id: String, name: Option<String>, description: Option<String>) -> Result<Res<bool>, AppError> {
     let mut po = state.secret_key_mapper.list(100).await?.into_iter().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("密钥不存在".into()))?;
     if let Some(n) = name {
-        if !n.chars().all(|c| c.is_ascii_alphabetic()) { return Err(AppError::Validation("密钥名称仅允许英文字母".into())); }
+        if !n.chars().all(|c| c.is_ascii_alphabetic() || c == '_') { return Err(AppError::Validation("密钥名称仅允许英文字母和下划线".into())); }
         po.name = n;
     }
     if let Some(d) = description { po.description = Some(d); }

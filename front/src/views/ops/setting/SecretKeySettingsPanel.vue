@@ -52,7 +52,7 @@ const getErrorMessage = (error: any, fallback: string) => {
     return error?.msg || error?.message || fallback
 }
 
-const isSecretKeyNameValid = (name: string) => /^[A-Za-z]+$/.test(name)
+const isSecretKeyNameValid = (name: string) => /^[A-Za-z_]+$/.test(name)
 
 const resetCreateForm = () => {
     createForm.name = ''
@@ -79,7 +79,7 @@ const ensureCreateValid = () => {
         return false
     }
     if (!isSecretKeyNameValid(normalizedName)) {
-        ElMessage.warning('密钥名称只能是大小写英文字母')
+        ElMessage.warning('密钥名称只能包含英文字母和下划线')
         return false
     }
     if (!createForm.content.trim()) {
@@ -96,7 +96,7 @@ const ensureBasicValid = () => {
         return false
     }
     if (!isSecretKeyNameValid(normalizedName)) {
-        ElMessage.warning('密钥名称只能是大小写英文字母')
+        ElMessage.warning('密钥名称只能包含英文字母和下划线')
         return false
     }
     return true
