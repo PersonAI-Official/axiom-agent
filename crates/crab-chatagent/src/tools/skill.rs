@@ -36,9 +36,27 @@ fn require_str(args: &Value, key: &str, executor_id: &str) -> Result<String, Fun
     }
 }
 
+/// 将技能名称清洗为 `.skills/` 下的一级目录名
+///
+/// 非法（含路径分隔符/盘符/控制字符，或清洗后为空）时返回 None，防止落盘时逃出 `.skills` 目录
+fn skill_dir_name(name: &str) -> Option<String> {
+    // 去首尾空白与结尾的 `.`/空格（Windows 建目录时会吞掉，避免路径前后不一致）
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    if name.is_empty() {
+        return None;
+    }
+    if name
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | ':' | '\0') || c.is_control())
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
 // ─── 读取工具 ────────────────────────────────────────────────
 
-/// 将数据库技能资源同步到本地文件目录
+/// 将数据库技能资源同步到工作空间 `.skills/<技能名>/` 目录
 pub struct LoadSkillToFilesTool {
     handler: Arc<dyn SkillHandler>,
     workspace: String,
@@ -51,7 +69,7 @@ impl FunctionTool for LoadSkillToFilesTool {
     }
 
     fn description(&self) -> &str {
-        "将数据库中的技能资源同步到本地文件目录；需要直接在文件系统访问技能文件时使用"
+        "将数据库中的技能资源同步到工作空间 `.skills/<技能名>/` 目录；需要直接在文件系统访问技能文件时使用"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -77,10 +95,23 @@ impl FunctionTool for LoadSkillToFilesTool {
                 )
             }
         };
-        let success = self.handler.load_skill_to_files(&detail.id, &self.workspace);
+        let dir_name = match skill_dir_name(&detail.name) {
+            Some(d) => d,
+            None => {
+                return FunctionToolResult::failure(
+                    format!("技能名称含非法路径字符，无法同步: {}", name),
+                    READ_EXECUTOR_ID,
+                )
+            }
+        };
+        let target_dir = std::path::Path::new(&self.workspace)
+            .join(".skills")
+            .join(&dir_name);
+        let target = target_dir.to_string_lossy().to_string();
+        let success = self.handler.load_skill_to_files(&detail.id, &target);
         if success {
             FunctionToolResult::success(
-                format!("技能资源已同步到目录: {}", self.workspace),
+                format!("技能资源已同步到目录: {}", target),
                 READ_EXECUTOR_ID,
             )
         } else {

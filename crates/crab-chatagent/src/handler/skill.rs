@@ -141,7 +141,7 @@ pub trait SkillHandler: Send + Sync {
     ///
     /// # 参数
     /// - `skill_id` - 技能唯一标识
-    /// - `target_dir` - 目标目录
+    /// - `target_dir` - 目标目录，由调用方决定布局（工具层约定为 `工作空间/.skills/<技能名>/`，实现按原样写入该目录）
     ///
     /// # 返回
     /// 是否保存成功

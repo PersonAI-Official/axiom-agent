@@ -33,6 +33,24 @@ async fn test_load_skill_to_files_success() {
     let tool = find_tool(&tools, "loadSkillToFiles");
     let result = tool.execute(json!({"name": "mock skill"})).await;
     assert!(result.success);
+    let expected = std::path::Path::new("/mock/workspace")
+        .join(".skills")
+        .join("mock skill");
+    assert!(
+        result.result.contains(expected.to_string_lossy().as_ref()),
+        "落盘目录应位于工作空间 .skills/<技能名>/ 下，实际: {}",
+        result.result
+    );
+}
+
+#[tokio::test]
+async fn test_load_skill_to_files_illegal_name() {
+    let tools = build_all();
+    let tool = find_tool(&tools, "loadSkillToFiles");
+    for name in ["a/b", "..", "nul:", "  "] {
+        let result = tool.execute(json!({"name": name})).await;
+        assert!(!result.success, "非法技能名应失败: {}", name);
+    }
 }
 
 #[tokio::test]

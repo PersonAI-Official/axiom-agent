@@ -88,7 +88,7 @@
 
 - 凡下方技能列表中存在与当前任务相关的技能，必须先获取并按指导执行，不得跳过或用其他工具替代。
 - 先 `searchSkill` 检索；命中则 `getSkill`。
-- `getSkill` 直接返回技能正文（SKILL.md）；额外资源用 `getSkillResource` 读取，需落地用 `loadSkillToFiles`。
+- `getSkill` 直接返回技能正文（SKILL.md）；额外资源用 `getSkillResource` 读取，需落地用 `loadSkillToFiles`（同步到工作空间 `.skills/技能名/` 目录）。
 - 不加载无关技能；已加载的不重复获取。
 
 ### 已注册技能列表

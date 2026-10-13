@@ -913,7 +913,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             category_name: "技能读取",
             description: "查询/检索/安装远程技能，查看技能详情与资源，同步技能资源到本地目录（searchSkill, queryRemoteSkills, getSkill, getSkillResource, installRemoteSkill, loadSkillToFiles 等）",
             tools: vec![
-                ToolMeta { name: "loadSkillToFiles", description: "将数据库中的技能资源同步到本地文件目录；需要直接在文件系统访问技能文件时使用" },
+                ToolMeta { name: "loadSkillToFiles", description: "将数据库中的技能资源同步到工作空间 `.skills/<技能名>/` 目录；需要直接在文件系统访问技能文件时使用" },
                 ToolMeta { name: "queryRemoteSkills", description: "按关键字模糊搜索远程技能仓库中的可用技能；需要引入新能力时先搜索是否已有现成技能" },
                 ToolMeta { name: "getSkill", description: "根据技能名称获取技能详情，返回技能正文（SKILL.md）与资源文件清单；获取后按正文指导行动" },
                 ToolMeta { name: "getSkillResource", description: "获取指定技能资源文件的内容；读取技能正文（SKILL.md）之外的资源文件（脚本、模板等）时使用" },

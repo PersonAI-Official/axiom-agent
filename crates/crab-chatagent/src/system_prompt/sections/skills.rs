@@ -44,6 +44,7 @@ impl SystemPromptHandler {
             } else {
                 resource_line.push_str("；需落地用 `loadSkillToFiles`");
             }
+            resource_line.push_str("（同步到工作空间 `.skills/技能名/` 目录）");
         }
         resource_line.push('。');
         lines.push(resource_line);
