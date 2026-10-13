@@ -569,6 +569,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             role: 'user',
             content: text,
             attachments,
+            // 运行中追加的消息需要等待 ReAct 循环消费，明确显示其排队状态。
+            queued: wasResponding,
             ts: Date.now(),
         })
         session.updatedAt = Date.now()
@@ -810,6 +812,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         session.isResponding = false
         session.waitingAskUser = false
         session.messages.forEach((m) => {
+            if (m.queued) m.queued = false
             if (m.pending && !m.result) {
                 m.pending = false
                 m.result = { output: '已停止运行', status: 'cancelled' }

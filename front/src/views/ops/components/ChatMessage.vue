@@ -686,6 +686,7 @@ async function onRejectTool(tool: ToolCallInfo) {
         </span>
         <span v-if="!isUser && serverName" class="ops-mono-tag ops-text-faint">on {{ serverName }}</span>
         <span class="ops-mono-tag ops-text-faint">{{ formatTime(message.ts) }}</span>
+        <span v-if="isUser && message.queued" class="ops-mono-tag ops-text-faint">排队中，当前步骤完成后处理</span>
       </div>
 
       <!-- ===== 智能体回答过程区（可折叠：思考/子智能体/命令/工具/结果等；最终回答在折叠区外始终可见） =====

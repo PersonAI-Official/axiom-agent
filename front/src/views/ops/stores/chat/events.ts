@@ -456,8 +456,9 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         if (convId) {
             for (let i = session.messages.length - 1; i >= 0; i--) {
                 const m = session.messages[i]
-                if (m.role === 'user') {
+                if (m.role === 'user' && !m.conversationId && !m.queued) {
                     if (!m.conversationId) m.conversationId = convId
+                    m.queued = false
                     break
                 }
             }
@@ -775,8 +776,16 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             session.isResponding = false
             session.waitingAskUser = true
         } else if (name === 'USER_MESSAGE') {
-            // 运行中追加发送的用户消息：send() 已乐观渲染，此处不重复建消息；
-            // 该消息将在 ReAct 下一轮迭代插入上下文，保持"正在回复"状态
+            // 运行中追加发送的用户消息：send() 已乐观渲染。收到此事件表示消息已被
+            // ReAct 循环插入上下文，清除排队标记；兼容未找到乐观消息的事件回放路径。
+            const question =
+                typeof value?.question === 'string' ? value.question : ''
+            const queuedMessage = [...session.messages]
+                .reverse()
+                .find((message) => message.role === 'user' && message.queued && message.content === question)
+            if (queuedMessage) {
+                queuedMessage.queued = false
+            }
             session.isResponding = true
         } else if (name === 'ASK_USER_ANSWERED') {
             const toolCallId = typeof value?.toolCallId === 'string' ? value.toolCallId : ''
@@ -877,6 +886,9 @@ function settleRun(payload: AguiPayload, session: ChatSession, deps: EventHandle
     deps.settlePending(session)
     session.isResponding = false
     session.waitingAskUser = false
+    session.messages.forEach((message) => {
+        if (message.queued) message.queued = false
+    })
     const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
     if (convId) deps.convToSession.delete(convId)
     if (deps.expectingSessionId === session.id) deps.setExpectingSessionId('')

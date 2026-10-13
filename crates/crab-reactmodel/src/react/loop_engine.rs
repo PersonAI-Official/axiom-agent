@@ -149,28 +149,38 @@ impl ReactFunctionCallText {
                     }
                     match self.parse_tool_calls(&tools_answer.tool_calls).await {
                         Ok(tool_call_actions) => {
-                            // 死循环检测：连续相同工具 + 相同参数 + 相邻间隔小于阈值，
-                            // 判定 LLM 陷入死循环，主动停止并报错
-                            if let Err(e) = self.check_loop_detection(&tool_call_actions).await {
-                                return Err(e);
-                            }
+                            // 用户可能在本轮模型生成工具调用期间发送 steer 消息。
+                            // 在执行刚生成的工具前先消费新输入，避免旧计划先落地；
+                            // 下一轮模型将基于追加消息重新判断是否仍需调用这些工具。
+                            if self.drain_pending_user_messages().await {
+                                next_prompt = Some(
+                                    "用户在工具执行前补充了新的指令。请优先处理最新消息，并重新判断后续操作。"
+                                        .to_string(),
+                                );
+                            } else {
+                                // 死循环检测：连续相同工具 + 相同参数 + 相邻间隔小于阈值，
+                                // 判定 LLM 陷入死循环，主动停止并报错
+                                if let Err(e) = self.check_loop_detection(&tool_call_actions).await {
+                                    return Err(e);
+                                }
 
-                            // 添加助手工具调用消息到上下文
-                            let cm = self.ai_model.context_manager().await;
-                            cm.write().await.add_assistant_tool_call_message(
-                                &tools_answer.content,
-                                self.build_assistant_tool_calls(&tool_call_actions),
-                                tools_answer.reasoning_content.as_deref(),
-                            );
+                                // 添加助手工具调用消息到上下文
+                                let cm = self.ai_model.context_manager().await;
+                                cm.write().await.add_assistant_tool_call_message(
+                                    &tools_answer.content,
+                                    self.build_assistant_tool_calls(&tool_call_actions),
+                                    tools_answer.reasoning_content.as_deref(),
+                                );
 
-                            // 处理工具调用
-                            self.handle_tool_call_response(tool_call_actions).await;
+                                // 处理工具调用
+                                self.handle_tool_call_response(tool_call_actions).await;
 
-                            // askUser 工具触发或挂起退出后立即结束循环
-                            if self.awaiting_user_input.load(std::sync::atomic::Ordering::Relaxed)
-                                || self.suspended.load(std::sync::atomic::Ordering::Relaxed)
-                            {
-                                break;
+                                // askUser 工具触发或挂起退出后立即结束循环
+                                if self.awaiting_user_input.load(std::sync::atomic::Ordering::Relaxed)
+                                    || self.suspended.load(std::sync::atomic::Ordering::Relaxed)
+                                {
+                                    break;
+                                }
                             }
                         }
                         Err(e) => {
@@ -2259,7 +2269,7 @@ mod tests {
             .max_time(5)
             .system_prompt("test prompt")
             .ai_model(model.clone())
-            .tool_categories(vec![recording_category(&["listServers", "addServer"], executed)])
+            .tool_categories(vec![recording_category(&["pageServer", "addServer"], executed)])
             .conversation_id("conv-test")
             .agent_id("agent-test")
             .event_dispatcher(recording_dispatcher(events))
@@ -2303,7 +2313,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["listServers".to_string(), "addServer".to_string()],
+            vec!["pageServer".to_string(), "addServer".to_string()],
             "历史加载的分类工具应被重新安装"
         );
 
@@ -2321,7 +2331,7 @@ mod tests {
             .max_time(5)
             .system_prompt("test prompt")
             .ai_model(model.clone())
-            .tool_categories(vec![recording_category(&["listServers"], executed)])
+            .tool_categories(vec![recording_category(&["pageServer"], executed)])
             .conversation_id("conv-test")
             .agent_id("agent-test")
             .event_dispatcher(recording_dispatcher(events))
