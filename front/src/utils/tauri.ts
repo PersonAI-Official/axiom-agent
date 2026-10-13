@@ -94,9 +94,12 @@ export async function selectDirectory(): Promise<string | null> {
 export async function selectSkillImportFile(): Promise<string | null> {
     if (!isTauri) return null
 
-    const { invoke } = await import('@tauri-apps/api/core')
-    const result = await invoke<string | null>('select_skill_import_file')
-    return result
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const result = await open({
+        multiple: false,
+        filters: [{ name: '技能压缩包', extensions: ['zip'] }],
+    })
+    return typeof result === 'string' ? result : null
 }
 
 /**

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { SettingsForm } from './useSettingsForm'
 import {
@@ -23,6 +23,11 @@ const shortcutGroups = [
     { id: 'main', label: '主菜单', actions: SHORTCUT_ACTIONS.filter((action) => action.group === 'main') },
     { id: 'more', label: '更多菜单', actions: SHORTCUT_ACTIONS.filter((action) => action.group === 'more') },
 ]
+
+function startRecording(event: MouseEvent, action: ShortcutAction) {
+    ;(event.currentTarget as HTMLButtonElement).focus()
+    shortcutRecording.value = action
+}
 
 function patchShortcut(action: ShortcutAction, binding: ShortcutBinding | null) {
     const next = { ...props.form.keyboardShortcuts, [action]: binding }
@@ -64,6 +69,19 @@ function recordShortcut(event: KeyboardEvent, action: ShortcutAction) {
     shortcutRecording.value = null
 }
 
+function onRecordingKeydown(event: KeyboardEvent) {
+    const action = shortcutRecording.value
+    if (!action) return
+    // 在捕获阶段处理，避免 WebView 未将焦点交给按钮时录制失效，
+    // 也避免同一按键继续触发 OpsShell 的全局快捷键。
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    recordShortcut(event, action)
+}
+
+onMounted(() => document.addEventListener('keydown', onRecordingKeydown, true))
+onUnmounted(() => document.removeEventListener('keydown', onRecordingKeydown, true))
+
 function restoreDefaultShortcuts() {
     emit('update:form', { keyboardShortcuts: defaultShortcutMap() })
     shortcutRecording.value = null
@@ -89,8 +107,7 @@ function restoreDefaultShortcuts() {
                         :class="{ 'is-recording': shortcutRecording === action.id }"
                         :data-shortcut-recorder="shortcutRecording === action.id ? 'true' : undefined"
                         type="button"
-                        @click="shortcutRecording = action.id"
-                        @keydown="recordShortcut($event, action.id)"
+                        @click="startRecording($event, action.id)"
                     >
                         {{ shortcutRecording === action.id ? '请按下快捷键…' : formatShortcut(props.form.keyboardShortcuts[action.id]) }}
                     </button>
