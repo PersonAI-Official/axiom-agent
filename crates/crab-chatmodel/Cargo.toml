@@ -1,6 +1,6 @@
 [package]
 name = "crab-chatmodel"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 description = "axiom运维智能体 对话模型，对应 Java 模块 crab-ai-engine-chatmodel"
 

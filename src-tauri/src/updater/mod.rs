@@ -25,8 +25,9 @@ pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
 /// 桌面端产品编码（版本查询按产品隔离；网关/授权请求亦随 `X-Product-Code` 头上报，用于用量来源统计）
 pub const PRODUCT_CODE: &str = "axiom-agent";
 
-/// 桌面端产品版本号（与产品编码搭配，随 `X-Product-Version` 头上报，用于用量来源统计）
-pub const PRODUCT_VERSION: &str = "1.9.2";
+/// 桌面端产品版本号（与产品编码搭配，随 `X-Product-Version` 头上报，用于用量来源统计；
+/// 取 Cargo 包版本，与发版版本号同源，避免手写常量与服务端最低版本校验脱节）
+pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// 更新状态机
 #[derive(Debug, Clone, Serialize)]

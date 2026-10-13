@@ -22,8 +22,9 @@ const DEFAULT_DIMENSION: i32 = 1024;
 /// 产品编码（可选，随网关请求头 `X-Product-Code` 上报，服务端据此在用量记录中标注调用来源产品）
 const PRODUCT_CODE: &str = "axiom-agent";
 
-/// 产品版本号（可选，与产品编码搭配，随网关请求头 `X-Product-Version` 上报，服务端据此在用量记录中标注调用来源产品）
-const PRODUCT_VERSION: &str = "1.9.2";
+/// 产品版本号（可选，与产品编码搭配，随网关请求头 `X-Product-Version` 上报，服务端据此在用量记录中标注调用来源产品；
+/// 取 Cargo 包版本（与工作区版本同源），避免手写常量与服务端最低版本校验脱节）
+const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// 嵌入模型服务
 pub struct EmbeddingModel {
