@@ -2,7 +2,7 @@
 //! 对应 Java: `SkillController`
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crab_serverapi::skill::{SkillRepositoryClient, SkillResourceItem};
 use crab_serverapi::AuthorizedClientContext;
@@ -86,6 +86,7 @@ pub async fn list_skills(
 /// 卸载（删除）技能及其资源、向量数据
 #[tauri::command(rename_all = "camelCase")]
 pub async fn delete_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Res<()>, AppError> {
@@ -95,6 +96,7 @@ pub async fn delete_skill(
     let _ = state.skill_resource_mapper.delete_by_skill_id(&id).await;
     let _ = state.skill_vec_mapper.delete(&id).await;
     state.skill_mapper.delete(&id).await?;
+    let _ = app.emit("skills-changed", ());
     Ok(Res::ok(()))
 }
 
@@ -187,6 +189,7 @@ pub async fn search_remote_skills(
 /// 对应 Java: `SkillRepositoryClient.download` + `SkillHandler.save`
 #[tauri::command(rename_all = "camelCase")]
 pub async fn install_remote_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     skill_id: String,
 ) -> Result<Res<String>, AppError> {
@@ -204,6 +207,7 @@ pub async fn install_remote_skill(
     )
     .await?;
 
+    let _ = app.emit("skills-changed", ());
     Ok(Res::ok(format!("技能「{}」安装成功", po.name)))
 }
 
@@ -344,6 +348,7 @@ pub struct LocalSkillImportVo {
 /// `skill_resource` 表（顶层目录为 `scripts` 时 type=1，其余 type=0）。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn import_local_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<Res<LocalSkillImportVo>, AppError> {
@@ -437,6 +442,9 @@ pub async fn import_local_skill(
         }
     }
 
+    if !imported.is_empty() {
+        let _ = app.emit("skills-changed", ());
+    }
     Ok(Res::ok(LocalSkillImportVo { imported, skipped }))
 }
 

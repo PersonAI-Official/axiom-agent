@@ -49,6 +49,7 @@ import configApi from '@/api/moudels/config'
 import type { ChatModelOption } from '@/api/moudels/config'
 import { isTauri } from '@/utils/tauri'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 // keep-alive 按组件名缓存：切换路由时对话页不卸载，AG-UI 事件流保持接收
 defineOptions({ name: 'OpsChatPage' })
@@ -326,6 +327,8 @@ const senderText = ref('')
 const skillOptions = ref<TriggerItem[]>([])
 const mcpServers = ref<McpServerItem[]>([])
 let senderInstance: XSender | null = null
+/** skills-changed 事件反注册函数（后端技能增删后刷新 / 候选） */
+let unlistenSkillsChanged: UnlistenFn | undefined
 const SENDER_BUS_KEY = 'OpsChatPage'
 const SENDER_PLACEHOLDER = '描述你要执行的操作，Enter 发送，Shift+Enter 换行；/ 检索技能，@ 检索 MCP 服务器'
 
@@ -784,6 +787,18 @@ async function loadMcpServers() {
     } catch {
         mcpServers.value = []
     }
+}
+
+// 技能列表的变更入口不止对话页：技能页安装/导入/删除，以及对话内智能体工具
+// （addSkill/installRemoteSkill/deleteSkill 等）。而 x-sender 的 / 候选在创建时拷贝进
+// TriggerDialog，不会自动感知外部变更，需重拉后 updateConfig 重建弹层；
+// @ 的 MCP 候选走 asyncMatch 闭包读 mcpServers.value，重拉即生效。
+async function refreshTriggerOptions() {
+    await Promise.all([loadSkillOptions(), loadMcpServers()])
+    if (!senderInstance) return
+    senderInstance.updateConfig({
+        triggerConfig: [{ dialogTitle: '搜索技能', key: '/', options: skillOptions.value }],
+    })
 }
 
 // @ 候选走本地过滤（进入页面预加载全量，避免每次击键发 IPC）；未连接的服务器在名称后标注
@@ -1461,12 +1476,20 @@ watch(showResponding, () => scrollToBottom())
 // 此时 onMounted 不会重新执行，消息也可能已加载完毕、无任何 watcher 触发
 onActivated(() => {
     void scrollToBottom()
+    // 兜底刷新输入框候选：技能页/MCP 页的增删改可能未经过 skills-changed 事件（如 MCP 连接状态）
+    void refreshTriggerOptions()
 })
 
 onMounted(() => {
     void chat.init()
     void initSender()
     void loadModelOptions()
+    // 技能变更（技能页安装/导入/删除、对话内智能体工具增删）时刷新输入框 / 候选
+    if (isTauri) {
+        listen('skills-changed', () => { void refreshTriggerOptions() })
+            .then((unlisten) => { unlistenSkillsChanged = unlisten })
+            .catch(() => {})
+    }
 })
 
 // chat-main 随会话有无销毁/重建：会话出现时（重新）挂载 x-sender，消失时销毁
@@ -1479,6 +1502,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
+    unlistenSkillsChanged?.()
+    unlistenSkillsChanged = undefined
     destroySender()
 })
 </script>

@@ -49,6 +49,8 @@ pub struct TauriHandlerContextBuilder {
     skill_repo: Option<Arc<SkillRepoClient>>,
     /// 运维确认流共享依赖（注入后本地命令/文件变更走五级风险确认流；None 维持旧行为）
     ops_deps: Option<Arc<OpsSharedDeps>>,
+    /// AppHandle（可选）：技能列表变更后向前端广播 skills-changed；CLI 等无窗口场景不注入
+    app: Option<tauri::AppHandle>,
 }
 
 pub struct MemoryGraphExtras {
@@ -103,6 +105,7 @@ impl TauriHandlerContextBuilder {
             resource_dir: None,
             skill_repo: None,
             ops_deps: None,
+            app: None,
         }
     }
 
@@ -237,6 +240,12 @@ impl TauriHandlerContextBuilder {
         self
     }
 
+    /// 注入 AppHandle，技能列表变更后向前端广播 skills-changed（CLI 等无窗口场景不注入）
+    pub fn app_handle(mut self, app: tauri::AppHandle) -> Self {
+        self.app = Some(app);
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn with_mappers(
         mut self,
@@ -342,6 +351,7 @@ impl TauriHandlerContextBuilder {
                 app_metadata_mapper: extras.as_ref().map(|e| e.app_metadata_mapper.clone()),
                 embedding_model,
                 skill_repo: self.skill_repo.clone(),
+                app: self.app.clone(),
             }),
             todo: Arc::new(TauriTodoHandler {
                 todo_item_mapper: m.todo_item_mapper,

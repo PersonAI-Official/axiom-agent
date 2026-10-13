@@ -723,6 +723,7 @@ pub async fn build_chat_agent_only(
     )
     .resource_dir(data.resource_dir.clone())
     .ops_deps(data.ops_handlers.deps.clone())
+    .app_handle(app.clone())
     .memory_graph_extras(MemoryGraphExtras {
         entities_vec_mapper: data.entities_vec_mapper.clone(),
         app_metadata_mapper: data.app_metadata_mapper.clone(),

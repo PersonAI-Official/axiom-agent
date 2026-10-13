@@ -11,6 +11,7 @@ use chrono::Utc;
 use super::block_on_async;
 use super::memory_handlers::parse_timestamp_millis;
 use crate::commands::agent_init::ensure_embedder_identity;
+use tauri::Emitter;
 
 // ==================== MultiChannelHandler ====================
 
@@ -199,6 +200,8 @@ pub(super) struct TauriSkillHandler {
     pub(super) app_metadata_mapper: Option<Arc<dyn AppMetadataMapper>>,
     pub(super) embedding_model: Option<Arc<crab_embedding::EmbeddingModel>>,
     pub(super) skill_repo: Option<Arc<SkillRepoClient>>,
+    /// AppHandle（可选）：技能列表变更后向前端广播 skills-changed；CLI 等无窗口场景为 None
+    pub(super) app: Option<tauri::AppHandle>,
 }
 
 impl TauriSkillHandler {
@@ -253,6 +256,13 @@ impl TauriSkillHandler {
         }
     }
 
+    /// 技能列表变更后广播 skills-changed（对话内工具增删技能时通知前端刷新 / 候选）
+    fn notify_skills_changed(&self) {
+        if let Some(app) = &self.app {
+            let _ = app.emit("skills-changed", ());
+        }
+    }
+
     /// 存量技能向量回填：向量检索无命中时后台补写全部技能的向量
     fn spawn_vec_backfill(&self) {
         let (Some(vec_mapper), Some(model), Some(metadata_mapper)) = (
@@ -302,6 +312,7 @@ impl SkillHandler for TauriSkillHandler {
         };
         let _ = block_on_async(self.skill_mapper.insert(&po));
         self.sync_skill_vec(&id, &po.name, po.description.as_deref().unwrap_or_default());
+        self.notify_skills_changed();
         id
     }
 
@@ -412,6 +423,7 @@ impl SkillHandler for TauriSkillHandler {
         let ok = block_on_async(self.skill_mapper.update(&po)).is_ok();
         if ok {
             self.sync_skill_vec(id, &po.name, po.description.as_deref().unwrap_or_default());
+            self.notify_skills_changed();
         }
         ok
     }
@@ -491,7 +503,11 @@ impl SkillHandler for TauriSkillHandler {
         if let Some(vec_mapper) = &self.skill_vec_mapper {
             let _ = block_on_async(vec_mapper.delete(id));
         }
-        block_on_async(self.skill_mapper.delete(id)).is_ok()
+        let ok = block_on_async(self.skill_mapper.delete(id)).is_ok();
+        if ok {
+            self.notify_skills_changed();
+        }
+        ok
     }
 
     fn get_resource(&self, skill_id: &str, resource_id: &str) -> Option<String> {
@@ -598,6 +614,7 @@ impl SkillHandler for TauriSkillHandler {
         )) {
             Ok(po) => {
                 self.sync_skill_vec(&po.id, &po.name, po.description.as_deref().unwrap_or_default());
+                self.notify_skills_changed();
                 format!("技能「{}」安装成功", po.name)
             }
             Err(e) => format!("远程技能安装失败: {}", e),
@@ -884,6 +901,7 @@ mod tests {
             app_metadata_mapper: None,
             embedding_model: None,
             skill_repo: None,
+            app: None,
         }
     }
 
