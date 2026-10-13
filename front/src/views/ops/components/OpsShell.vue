@@ -44,15 +44,14 @@ import { useOpsConfigStore, pageAllowed } from '../stores/config'
 import { useOpsServersStore, parseMetricTime } from '../stores/servers'
 import { useSkinStore } from '@/config/pinia/skin'
 import {
+    formatShortcut,
     matchesShortcut,
     parseShortcutConfig,
-    remainingShortcutKeys,
     SHORTCUT_ACTIONS,
     shortcutBindings,
     shortcutBindingsRevision,
     setShortcutBindings,
     type ShortcutAction,
-    type ShortcutModifiers,
 } from '../stores/keyboardShortcuts'
 import { formatFullTime, formatTime } from '../meta'
 import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
@@ -67,7 +66,6 @@ const skinStore = useSkinStore()
 const showMoreMenu = ref(false)
 const showUserMenu = ref(false)
 const showSkinSubmenu = ref(false)
-const pressedShortcutModifiers = ref<ShortcutModifiers>({ meta: false, ctrl: false, alt: false, shift: false })
 const $api = apiList as { ops: typeof opsApi; serverAuth: typeof serverAuthApi; updater: typeof updaterApi; config: typeof configApi }
 
 // 当前积分展示：登录后展示剩余积分，按 万/亿 换算避免过长显示
@@ -196,25 +194,12 @@ async function loadKeyboardShortcuts() {
     }
 }
 
-function syncShortcutModifiers(event: KeyboardEvent) {
-    pressedShortcutModifiers.value = {
-        meta: event.metaKey,
-        ctrl: event.ctrlKey,
-        alt: event.altKey,
-        shift: event.shiftKey,
-    }
-}
-
-function clearShortcutModifiers() {
-    pressedShortcutModifiers.value = { meta: false, ctrl: false, alt: false, shift: false }
-}
-
 function shortcutHint(action: ShortcutAction): string | null {
-    return remainingShortcutKeys(shortcutBindings.value[action], pressedShortcutModifiers.value)
+    const binding = shortcutBindings.value[action]
+    return binding ? formatShortcut(binding) : null
 }
 
 function onGlobalShortcut(event: KeyboardEvent) {
-    syncShortcutModifiers(event)
     if (event.repeat) return
     const target = event.target
     if (target instanceof Element && target.closest('[data-shortcut-recorder="true"]')) return
@@ -339,8 +324,6 @@ onMounted(() => {
     gatewayTimer = setInterval(refreshGateway, 60_000)
     document.addEventListener('click', onDocClick)
     document.addEventListener('keydown', onGlobalShortcut)
-    document.addEventListener('keyup', syncShortcutModifiers)
-    window.addEventListener('blur', clearShortcutModifiers)
     // 使用等级：驱动菜单裁剪（读取失败缺省 advanced）
     opsConfig.ensureLoaded()
     // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
@@ -356,8 +339,6 @@ onUnmounted(() => {
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
     document.removeEventListener('keydown', onGlobalShortcut)
-    document.removeEventListener('keyup', syncShortcutModifiers)
-    window.removeEventListener('blur', clearShortcutModifiers)
 })
 </script>
 
