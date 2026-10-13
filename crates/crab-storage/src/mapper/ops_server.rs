@@ -88,11 +88,11 @@ impl OpsServerMapper for OpsServerMapperImpl {
             .query(move |conn| {
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {SELECT_COLUMNS} FROM ops_server \
-                     WHERE name LIKE ? OR host LIKE ? OR distro LIKE ? OR tags LIKE ? \
+                     WHERE name LIKE ? OR host LIKE ? \
                      ORDER BY create_time DESC"
                 ))?;
                 let rows = stmt.query_map(
-                    rusqlite::params![keyword, keyword, keyword, keyword],
+                    rusqlite::params![keyword, keyword],
                     map_row,
                 )?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)

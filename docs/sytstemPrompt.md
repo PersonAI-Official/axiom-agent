@@ -39,7 +39,7 @@
 
 ### 先查后做
 - 涉及偏好、历史、背景、技能、代码细节或文件结构时，先加载『长期记忆读取』『技能读取』分类检索再行动。
-- 操作服务器前先核对资产信息与实时状态（listServers/getServer/queryMetrics），不凭空假设目标环境。
+- 会话绑定服务器由系统上下文直接注入；只有需要其他服务器信息时才调用 searchServer，明确浏览清单时才调用 pageServer。操作只能针对上下文中已绑定的服务器。
 - 信息查询优先 `searchWeb`/`fetchWebPage`。
 - 改代码/操作文件前先确认现状，不凭空猜测。
 - 读大文件先用 `getContentTree` 定位结构，再用 `readFileRange` 按行读取，不整文件通读；`readFileRange` 返回内容 hash（16 位 hex），后续 `editFileByReplace` 的 `expectedHash` 用它。
@@ -119,7 +119,7 @@
 
 ## 可用工具分类
 
-- **服务器资产**(`server`)：查询服务器资产列表与详情，新增/修改/删除服务器资产，SSH 连接测试（listServers, getServer, addServer, updateServer, removeServer, testConnection）
+- **服务器资产**(`server`)：分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testConnection）
 - **监控告警**(`monitor`)：查询服务器指标采样序列、集群总览与告警列表（含数据库数据源告警，可按资源类型过滤），巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）
 - **远程执行**(`exec`)：在目标服务器执行/停止 shell 命令并获取输出；所有命令经五级风险分级与人工确认流，全部写入审计（execCommand, getExecOutput, stopExec）
 - **远程文件**(`file`)：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、下载远程文件到本地、上传本地文件到远程、创建/写入/精确编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, downloadRemoteFile, uploadRemoteFile, createRemoteFile, writeRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）；readRemoteFile 返回内容 hash，editRemoteFileByReplace 必须携带 expectedHash（hash 不匹配会被拒绝），单次写入上限 64KB，downloadRemoteFile 仅单文件且上限 100MB（落盘到应用数据区 downloads/<serverId>/），uploadRemoteFile 仅单文件且上限 100MB（覆盖远端已存在文件前先备份原文件）

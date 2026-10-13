@@ -212,7 +212,7 @@ async fn list_servers_not_filtered_by_whitelist() {
         .await
         .unwrap();
 
-    // 白名单会话（如 agent-report 告警处理）：listServers 不做白名单过滤，返回全部服务器
+    // 白名单会话（如 agent-report 告警处理）：服务器资产列表不做白名单过滤，返回全部服务器
     deps.set_context(
         Some("q1".to_string()),
         "agent-report",

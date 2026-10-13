@@ -9,7 +9,7 @@ use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::handler::{OpsServerAddDto, OpsServerHandler};
+use crate::handler::{OpsServerAddDto, OpsServerHandler, OpsServerPageVo};
 use crate::tools::{require_str, ToolBuildContext};
 
 /// 执行器标识
@@ -19,47 +19,139 @@ fn to_json_text<T: Serialize>(v: &T) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|e| format!("序列化失败: {}", e))
 }
 
-// ─── listServers ─────────────────────────────────────────────
+// ─── pageServer / searchServer ────────────────────────────────
 
-/// 查询服务器资产列表工具
-pub struct ListServersTool {
+fn page_arg(arguments: &Value, name: &str, default: u32) -> Result<u32, String> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("{name} 必须是正整数")),
+    }
+}
+
+fn build_page_result(result: Result<OpsServerPageVo, String>) -> FunctionToolResult {
+    match result {
+        Ok(page) => FunctionToolResult::success(to_json_text(&page), EXECUTOR_ID),
+        Err(error) => FunctionToolResult::failure(error, EXECUTOR_ID),
+    }
+}
+
+/// 分页列出服务器资产；仅在用户需要浏览服务器清单时调用。
+pub struct PageServersTool {
     handler: Arc<dyn OpsServerHandler>,
 }
 
-impl ListServersTool {
+impl PageServersTool {
     pub fn new(handler: Arc<dyn OpsServerHandler>) -> Self {
         Self { handler }
     }
 }
 
 #[async_trait::async_trait]
-impl FunctionTool for ListServersTool {
+impl FunctionTool for PageServersTool {
     fn name(&self) -> &str {
-        "listServers"
+        "pageServer"
     }
-
     fn description(&self) -> &str {
-        "查询服务器资产列表与实时状态（名称/地址/系统/标签/资源水位）；了解集群规模或按标签定位目标服务器时使用"
+        "分页浏览全部服务器资产摘要（名称/IP/系统/标签/状态/资源水位）。仅在用户明确要求浏览服务器清单时调用；会话已绑定服务器信息已在系统上下文中提供。每页最多 100 条。"
     }
-
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![
-            FunctionToolParam::new("keyword", "string", Some(false), "按名称/IP/系统过滤"),
-            FunctionToolParam::new("tag", "string", Some(false), "按标签过滤"),
+            FunctionToolParam::new("page", "integer", Some(false), "页码，从 1 开始，默认 1"),
+            FunctionToolParam::new(
+                "pageSize",
+                "integer",
+                Some(false),
+                "每页数量，默认 50，最大 100",
+            ),
         ]
     }
-
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
-        let keyword = arguments["keyword"].as_str();
-        let tag = arguments["tag"].as_str();
-
-        match self.handler.list_servers(keyword, tag) {
-            Ok(servers) if servers.is_empty() => {
-                FunctionToolResult::success("无服务器资产记录", EXECUTOR_ID)
+        let (page, page_size) = match (
+            page_arg(&arguments, "page", 1),
+            page_arg(&arguments, "pageSize", 50),
+        ) {
+            (Ok(page), Ok(size)) => (page, size),
+            (Err(error), _) | (_, Err(error)) => {
+                return FunctionToolResult::failure(error, EXECUTOR_ID)
             }
-            Ok(servers) => FunctionToolResult::success(to_json_text(&servers), EXECUTOR_ID),
-            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+        };
+        build_page_result(self.handler.page_servers(page, page_size))
+    }
+}
+
+/// 按名称/IP、标签或 IP 网段检索服务器，并分页返回摘要。
+pub struct SearchServersTool {
+    handler: Arc<dyn OpsServerHandler>,
+}
+
+impl SearchServersTool {
+    pub fn new(handler: Arc<dyn OpsServerHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for SearchServersTool {
+    fn name(&self) -> &str {
+        "searchServer"
+    }
+    fn description(&self) -> &str {
+        "按服务器名称/IP 关键词、标签或 CIDR 网段检索资产；支持组合条件和分页。CIDR 例如 10.20.0.0/16。仅在需要查询当前会话绑定目标之外的服务器资产信息时调用；检索结果不代表可操作授权。每页最多 100 条。"
+    }
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("keyword", "string", Some(false), "名称或 IP 地址关键词"),
+            FunctionToolParam::new("tag", "string", Some(false), "服务器标签精确匹配"),
+            FunctionToolParam::new(
+                "cidr",
+                "string",
+                Some(false),
+                "IP 网段，如 10.20.0.0/16 或 2001:db8::/32",
+            ),
+            FunctionToolParam::new("page", "integer", Some(false), "页码，从 1 开始，默认 1"),
+            FunctionToolParam::new(
+                "pageSize",
+                "integer",
+                Some(false),
+                "每页数量，默认 50，最大 100",
+            ),
+        ]
+    }
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let keyword = arguments["keyword"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let tag = arguments["tag"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let cidr = arguments["cidr"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if keyword.is_none() && tag.is_none() && cidr.is_none() {
+            return FunctionToolResult::failure(
+                "至少提供 keyword、tag、cidr 中的一个检索条件",
+                EXECUTOR_ID,
+            );
         }
+        let (page, page_size) = match (
+            page_arg(&arguments, "page", 1),
+            page_arg(&arguments, "pageSize", 50),
+        ) {
+            (Ok(page), Ok(size)) => (page, size),
+            (Err(error), _) | (_, Err(error)) => {
+                return FunctionToolResult::failure(error, EXECUTOR_ID)
+            }
+        };
+        build_page_result(
+            self.handler
+                .search_servers(keyword, tag, cidr, page, page_size),
+        )
     }
 }
 
@@ -396,7 +488,8 @@ impl FunctionTool for TestConnectionTool {
 pub fn build_ops_server_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
     match &ctx.ops_server_handler {
         Some(handler) => vec![
-            Arc::new(ListServersTool::new(handler.clone())),
+            Arc::new(PageServersTool::new(handler.clone())),
+            Arc::new(SearchServersTool::new(handler.clone())),
             Arc::new(GetServerTool::new(handler.clone())),
             Arc::new(AddServerTool::new(handler.clone())),
             Arc::new(UpdateServerTool::new(handler.clone())),

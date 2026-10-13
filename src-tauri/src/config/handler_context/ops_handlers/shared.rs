@@ -464,7 +464,7 @@ impl OpsSharedDeps {
     /// 清单/总览查询据此过滤结果，使智能体只能看到白名单内的服务器）：
     /// - `None`：未启用绑定校验（自动排查 / 定时巡检），不过滤
     /// - `Some(set)`：仅保留集合内服务器（空集 = 全部不可见）
-    /// 注：listServers 不按白名单过滤（服务器资产清单对全部会话可见）。
+    /// 注：pageServer/searchServer 为资产检索工具，清单查询不按白名单过滤。
     pub fn allowed_servers(&self) -> Option<HashSet<String>> {
         self.drive_context
             .lock()
@@ -493,7 +493,7 @@ impl OpsSharedDeps {
     /// 在所有带 serverId 参数的变更/执行类工具执行前调用（execCommand、远程文件读/写/删、
     /// 日志查询、备份恢复、服务器资产变更/删除、指标/告警查询与上报），与命令空值校验同级，
     /// 失败直接返回 Err，不进入风险判定 / 确认流 / 审计。
-    /// listServers / getServer / testConnection / getClusterOverview / listAlerts(无 serverId)
+    /// pageServer / searchServer / getServer / testConnection / getClusterOverview / listAlerts(无 serverId)
     /// 等清单/详情/连接测试查询不校验（服务器资产查询不受白名单限制）。
     pub fn authorize_server_id(&self, server_id: &str) -> Result<(), String> {
         let ctx = self.drive_context.lock().unwrap();

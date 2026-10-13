@@ -91,8 +91,8 @@ pub use ops_file::{
 };
 pub use ops_monitor::{GetClusterOverviewTool, ListAlertsTool, QueryMetricsTool, ReportAlertTool};
 pub use ops_server::{
-    AddServerTool, GetServerTool, ListServersTool, RemoveServerTool, TestConnectionTool,
-    UpdateServerTool,
+    AddServerTool, GetServerTool, PageServersTool, RemoveServerTool, SearchServersTool,
+    TestConnectionTool, UpdateServerTool,
 };
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
@@ -138,7 +138,7 @@ impl ToolCategoryType {
     pub const OPS_SERVER: Self = Self {
         category_id: "server",
         display_name: "服务器资产",
-        description: "查询服务器资产列表与详情，新增/修改/删除服务器资产，SSH 连接测试（listServers, getServer, addServer, updateServer, removeServer, testConnection）",
+        description: "分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testConnection）",
     };
 
     pub const OPS_MONITOR: Self = Self {
@@ -827,9 +827,10 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "server",
             category_name: "服务器资产",
-            description: "查询服务器资产列表与详情，新增/修改/删除服务器资产，SSH 连接测试（listServers, getServer, addServer, updateServer, removeServer, testConnection）",
+            description: "分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testConnection）",
             tools: vec![
-                ToolMeta { name: "listServers", description: "查询服务器资产列表与实时状态（名称/地址/系统/标签/资源水位）；了解集群规模或按标签定位目标服务器时使用" },
+                ToolMeta { name: "pageServer", description: "分页浏览全部服务器资产摘要；每页最多 100 条" },
+                ToolMeta { name: "searchServer", description: "按名称/IP 关键词、标签或 CIDR 网段检索服务器并分页" },
                 ToolMeta { name: "getServer", description: "查询单台服务器详情（连接信息、最新指标、最近操作）" },
                 ToolMeta { name: "addServer", description: "新增服务器资产（密码/私钥/客户端插件授权码，写入后自动做连接测试与系统识别）" },
                 ToolMeta { name: "updateServer", description: "修改服务器资产信息（标签、位置、连接参数）；不影响主机本身" },

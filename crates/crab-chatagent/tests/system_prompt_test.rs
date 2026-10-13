@@ -606,8 +606,8 @@ fn usage_level_basic_injects_capability_boundary_and_hides_gated_sections() {
     assert!(!prompt.contains("## 技能使用"));
     assert!(!prompt.contains("需要技能时先 `searchSkill`"));
     assert!(!prompt.contains("『技能读取』"));
-    assert!(!prompt.contains("（listServers/getServer/queryMetrics）"), "初级不点名监控工具");
-    assert!(prompt.contains("（listServers/getServer）"), "资产查询工具不受等级限制");
+    assert!(!prompt.contains("需要指标数据时调用 queryMetrics"), "初级不点名监控工具");
+    assert!(prompt.contains("只有用户需要其他服务器资产信息时才调用 searchServer"));
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn usage_level_intermediate_keeps_schedule_and_skill_sections() {
     assert!(prompt.contains("## 定时任务管理"));
     assert!(prompt.contains("## 技能使用"));
     assert!(prompt.contains("『长期记忆读取』『技能读取』"));
-    assert!(!prompt.contains("（listServers/getServer/queryMetrics）"), "中级不点名监控工具");
+    assert!(!prompt.contains("需要指标数据时调用 queryMetrics"), "中级不点名监控工具");
     // 中级下巡检会话没有监控工具，巡检定位降级为命令级
     assert!(prompt.contains("用 execCommand 等远程工具"));
     assert!(!prompt.contains("queryMetrics、getClusterOverview、execCommand"));
@@ -634,7 +634,7 @@ fn usage_level_advanced_omits_capability_section_and_names_monitor_tools() {
     let handler = make_handler().with_usage_level(UsageLevel::Advanced);
     let prompt = handler.build_system_prompt(&[], None);
     assert!(!prompt.contains("## 当前版本能力"), "高级全量时无需能力边界说明");
-    assert!(prompt.contains("（listServers/getServer/queryMetrics）"));
+    assert!(prompt.contains("需要指标数据时调用 queryMetrics"));
     assert!(prompt.contains("## 定时任务管理"));
     assert!(prompt.contains("## 技能使用"));
     assert!(prompt.contains("queryMetrics、getClusterOverview、execCommand"), "高级巡检点名监控工具");
@@ -646,7 +646,7 @@ fn usage_level_prunes_metric_tools_from_bound_servers_section() {
         .with_usage_level(UsageLevel::Advanced)
         .with_bound_servers_prompt(Some("- srv-1（192.168.1.10）".to_string()));
     let prompt = advanced.build_system_prompt(&[], None);
-    assert!(prompt.contains("## 目标服务器"));
+    assert!(prompt.contains("## 当前会话绑定的目标服务器"));
     assert!(prompt.contains("queryMetrics、reportAlert、updateServer"));
 
     let basic = make_handler()

@@ -52,7 +52,7 @@ pub use ops::{
     OpsExecOutputVo,
     OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo, OpsMonitorHandler,
     OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsRiskAssessVo, OpsServerAddDto,
-    OpsServerDetailVo, OpsServerHandler, OpsServerVo, OpsSlowSqlVo, OpsSqlRecordBriefVo,
+    OpsServerDetailVo, OpsServerHandler, OpsServerPageVo, OpsServerVo, OpsSlowSqlVo, OpsSqlRecordBriefVo,
     OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionVo, OpsTopConsumerVo, RemoteDownloadOutcome,
     RemoteReadOutcome, RemoteUploadOutcome,
 };

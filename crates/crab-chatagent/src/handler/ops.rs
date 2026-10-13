@@ -28,13 +28,35 @@ pub trait OpsServerHandler: Send + Sync {
     /// 查询服务器资产列表与实时状态
     ///
     /// # 参数
-    /// - `keyword` - 按名称/IP/系统过滤（可选）
+    /// - `keyword` - 按服务器名称/IP 过滤（可选）
     /// - `tag` - 按标签过滤（可选）
     fn list_servers(
         &self,
         keyword: Option<&str>,
         tag: Option<&str>,
     ) -> Result<Vec<OpsServerVo>, String>;
+
+    /// 分页列出服务器资产；page 从 1 开始，page_size 由调用方限制上限。
+    fn page_servers(&self, page: u32, page_size: u32) -> Result<OpsServerPageVo, String> {
+        paginate_servers(self.list_servers(None, None)?, page, page_size)
+    }
+
+    /// 按名称/IP、标签和 CIDR 检索服务器，并分页返回结果。
+    fn search_servers(
+        &self,
+        keyword: Option<&str>,
+        tag: Option<&str>,
+        cidr: Option<&str>,
+        page: u32,
+        page_size: u32,
+    ) -> Result<OpsServerPageVo, String> {
+        let mut servers = self.list_servers(keyword, tag)?;
+        if let Some(cidr) = cidr.map(str::trim).filter(|s| !s.is_empty()) {
+            let (network, prefix) = parse_cidr(cidr)?;
+            servers.retain(|server| cidr_contains(network, prefix, &server.host));
+        }
+        paginate_servers(servers, page, page_size)
+    }
 
     /// 查询单台服务器详情（连接信息、最新指标、最近操作）
     ///
@@ -61,6 +83,92 @@ pub trait OpsServerHandler: Send + Sync {
 
     /// 对指定服务器发起 SSH 连接测试，返回连通性、延迟与系统发行版
     fn test_connection(&self, server_id: &str) -> Result<OpsTestConnectionVo, String>;
+}
+
+/// 服务器分页结果
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsServerPageVo {
+    pub page: u32,
+    pub page_size: u32,
+    pub total: u64,
+    pub has_more: bool,
+    pub records: Vec<OpsServerVo>,
+}
+
+fn paginate_servers(
+    mut servers: Vec<OpsServerVo>,
+    page: u32,
+    page_size: u32,
+) -> Result<OpsServerPageVo, String> {
+    if page == 0 || page_size == 0 || page_size > 100 {
+        return Err("page 必须大于 0，pageSize 必须在 1 到 100 之间".into());
+    }
+    let total = servers.len() as u64;
+    let start = (page as usize - 1)
+        .checked_mul(page_size as usize)
+        .ok_or_else(|| "分页参数超出范围".to_string())?;
+    let records = if start >= servers.len() {
+        Vec::new()
+    } else {
+        servers.drain(start..).take(page_size as usize).collect()
+    };
+    let has_more = start.saturating_add(records.len()) < total as usize;
+    Ok(OpsServerPageVo {
+        page,
+        page_size,
+        total,
+        has_more,
+        records,
+    })
+}
+
+fn parse_cidr(cidr: &str) -> Result<(std::net::IpAddr, u8), String> {
+    use std::net::IpAddr;
+    use std::str::FromStr;
+
+    let (network, prefix) = cidr
+        .split_once('/')
+        .ok_or_else(|| format!("CIDR 格式无效: {cidr}"))?;
+    let network =
+        IpAddr::from_str(network.trim()).map_err(|_| format!("CIDR 网络地址无效: {cidr}"))?;
+    let prefix: u8 = prefix
+        .parse()
+        .map_err(|_| format!("CIDR 前缀长度无效: {cidr}"))?;
+    match network {
+        IpAddr::V4(_) if prefix <= 32 => Ok((network, prefix)),
+        IpAddr::V6(_) if prefix <= 128 => Ok((network, prefix)),
+        _ => Err(format!("CIDR 前缀长度超出范围: {cidr}")),
+    }
+}
+
+fn cidr_contains(network: std::net::IpAddr, prefix: u8, host: &str) -> bool {
+    use std::net::IpAddr;
+    use std::str::FromStr;
+
+    let host = match IpAddr::from_str(host.trim()) {
+        Ok(host) => host,
+        Err(_) => return false,
+    };
+    match (network, host) {
+        (IpAddr::V4(network), IpAddr::V4(host)) => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            u32::from(network) & mask == u32::from(host) & mask
+        }
+        (IpAddr::V6(network), IpAddr::V6(host)) => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            u128::from(network) & mask == u128::from(host) & mask
+        }
+        _ => false,
+    }
 }
 
 /// 新增服务器资产请求 DTO

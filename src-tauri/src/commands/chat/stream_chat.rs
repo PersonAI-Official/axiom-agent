@@ -858,12 +858,10 @@ pub async fn build_chat_agent_only(
     // 供长期记忆检索做「本机优先/跨机降权」与出处标注，修复跨机记忆串台
     let session_scope: Option<Arc<SessionMemoryScope>> = {
         let server_ids = handler_context.get_session_server_ids(&quest_id);
-        (!server_ids.is_empty()).then(|| {
-            Arc::new(SessionMemoryScope {
-                quest_id: quest_id.clone(),
-                server_ids,
-            })
-        })
+        Some(Arc::new(SessionMemoryScope {
+            quest_id: quest_id.clone(),
+            server_ids,
+        }))
     };
     let tool_build_ctx = ToolBuildContext {
         workspace: workspace.clone(),
