@@ -486,7 +486,7 @@ const builtinTasks: BuiltinTask[] = [
         id: 'b5',
         name: '告警分析处理',
         description: '超阈值告警自动联动 AI 排查，可自动修复场景内故障。',
-        detail: '后台按轮询间隔（opsAnalyzePollIntervalSec，默认 5 分钟）扫描待排查告警，驱动运维智能体分析根因并回写结论；同服务器同指标在防抖窗口（opsAnalyzeDebounceMin）内只排查一次，并发上限受 opsAnalyzeConcurrency 控制；开启自动处理（opsAlertAutoHandle=true，默认）时可在允许场景内执行修复性命令，失联告警始终只读。',
+        detail: '后台按轮询间隔（opsAnalyzePollIntervalSec，默认 5 分钟）扫描待排查告警；仅开启「智能分析」后才启动运维智能体分析根因并回写结论。同服务器同指标在防抖窗口（opsAnalyzeDebounceMin）内只排查一次，并发上限受 opsAnalyzeConcurrency 控制；开启自动处理（opsAlertAutoHandle=true，默认）时可在允许场景内执行修复性命令，失联告警始终只读。',
         icon: BellRing,
     },
     {
@@ -526,6 +526,7 @@ const builtinConfig = ref<BuiltinScheduleConfig>({
     analyzeDebounceMin: 30,
     analyzeConcurrency: 2,
     analyzePollSec: 300,
+    smartAnalysis: false,
     alertAutoHandle: true,
     scriptConfirmLevelExec: 'low',
     scriptConfirmPermissionExec: 'run',
@@ -631,6 +632,7 @@ async function loadBuiltinConfig() {
         analyzeDebounceMin: numVal('opsAnalyzeDebounceMin', 30),
         analyzeConcurrency: numVal('opsAnalyzeConcurrency', 2),
         analyzePollSec: numVal('opsAnalyzePollIntervalSec', 300),
+        smartAnalysis: map['opsAlertSmartAnalysis'] === 'true',
         alertAutoHandle: map['opsAlertAutoHandle'] !== 'false',
         scriptConfirmLevelExec: execInfo.level,
         scriptConfirmPermissionExec: execInfo.permission,
@@ -662,7 +664,7 @@ const builtinSchedules = computed<Record<string, string>>(() => ({
     b2: `每 ${formatInterval(builtinConfig.value.aggregateHourlySec)} + 每 ${formatInterval(builtinConfig.value.aggregateDailySec)}`,
     b3: `每 ${formatInterval(builtinConfig.value.predictionSec)}`,
     b4: `日报 ${builtinConfig.value.reportDailyTime} / 周报 周一 ${builtinConfig.value.reportWeeklyTime} / 月报 每月 1 日 ${builtinConfig.value.reportMonthlyTime}`,
-    b5: `每 ${formatInterval(builtinConfig.value.analyzePollSec)} 轮询 · 防抖 ${builtinConfig.value.analyzeDebounceMin} 分钟 · 并发 ${builtinConfig.value.analyzeConcurrency}`,
+    b5: `${builtinConfig.value.smartAnalysis ? '智能分析已开启' : '智能分析已关闭'} · 每 ${formatInterval(builtinConfig.value.analyzePollSec)} 轮询 · 防抖 ${builtinConfig.value.analyzeDebounceMin} 分钟 · 并发 ${builtinConfig.value.analyzeConcurrency}`,
     b6: `每 ${formatInterval(builtinConfig.value.dbCollectSec)}`,
     b7: `每 ${formatInterval(builtinConfig.value.dbAggregateHourlySec)} + 每 ${formatInterval(builtinConfig.value.dbAggregateDailySec)}`,
     b8: `每 ${formatInterval(builtinConfig.value.dbScanSec)}`,
@@ -703,6 +705,7 @@ const editingBuiltin = ref<BuiltinTask | null>(null)
 const editIntervals = ref<IntervalEditField[]>([])
 const editTimes = ref<TimeEditField[]>([])
 const editCounts = ref<CountEditField[]>([])
+const editSmartAnalysis = ref(false)
 const editSaving = ref(false)
 
 // 秒数拆成「数值 + 最大可整除单位」，便于编辑
@@ -715,6 +718,7 @@ function toIntervalValue(sec: number): { value: number; unit: IntervalUnit } {
 
 function openBuiltinEdit(t: BuiltinTask) {
     const cfg = builtinConfig.value
+    editSmartAnalysis.value = cfg.smartAnalysis
     const interval = (
         cfgKey: IntervalEditField['cfgKey'],
         configKey: string,
@@ -791,6 +795,7 @@ async function submitBuiltinEdit() {
         }
         payload[f.configKey] = String(f.value)
     }
+    if (t.id === 'b5') payload.opsAlertSmartAnalysis = String(editSmartAnalysis.value)
     editSaving.value = true
     try {
         await $api.config.updateSystemConfig(payload)
@@ -798,6 +803,7 @@ async function submitBuiltinEdit() {
         for (const f of editIntervals.value) builtinConfig.value[f.cfgKey] = f.value * UNIT_SECONDS[f.unit]
         for (const f of editTimes.value) builtinConfig.value[f.cfgKey] = f.value
         for (const f of editCounts.value) builtinConfig.value[f.cfgKey] = f.value
+        if (t.id === 'b5') builtinConfig.value.smartAnalysis = editSmartAnalysis.value
         editingBuiltin.value = null
         ElMessage.success('周期已更新，保存后立即生效')
     } catch {
@@ -1482,6 +1488,13 @@ async function removeTask(t: ScheduleTask) {
           <label class="ops-mono-tag form-label">{{ f.label }}（{{ f.min }} – {{ f.max }}）</label>
           <el-input-number v-model="f.value" :min="f.min" :max="f.max" :step="1" style="width: 100%" />
         </div>
+        <div v-if="editingBuiltin?.id === 'b5'" class="smart-analysis-toggle">
+          <div>
+            <div class="form-label">智能分析</div>
+            <div class="form-hint">开启后，待排查告警会交由运维智能体分析</div>
+          </div>
+          <el-switch v-model="editSmartAnalysis" />
+        </div>
         <div class="form-tip">
           <Cog :size="13" class="tip-icon" />
           周期保存后写入系统配置并立即生效，无需重启应用。
@@ -2045,6 +2058,22 @@ async function removeTask(t: ScheduleTask) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.smart-analysis-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  padding: 12px;
+}
+
+.form-hint {
+  color: var(--app-text-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .detail-stack {

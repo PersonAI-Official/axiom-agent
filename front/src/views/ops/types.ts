@@ -229,6 +229,8 @@ export interface ChatMessage {
   conversationId?: string
   /** 用户消息附带的文件/图片 */
   attachments?: ChatAttachment[]
+  /** 运行中的追加消息尚未被 ReAct 循环消费时显示排队状态 */
+  queued?: boolean
   command?: ChatCommand
   result?: ChatResult
   /** AGUI TOOL_CALL_* 事件聚合的工具调用列表 */
@@ -400,6 +402,8 @@ export interface BuiltinScheduleConfig {
   analyzeConcurrency: number
   /** 待排查告警轮询间隔（秒），opsAnalyzePollIntervalSec */
   analyzePollSec: number
+  /** 告警触发时是否启动智能体分析，opsAlertSmartAnalysis（默认关闭） */
+  smartAnalysis: boolean
   /** 告警自动处理开关，opsAlertAutoHandle（false 时关闭自动修复） */
   alertAutoHandle: boolean
   /** 远程脚本执行确认等级（execCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */

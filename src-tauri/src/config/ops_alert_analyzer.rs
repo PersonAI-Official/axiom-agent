@@ -270,6 +270,19 @@ impl OpsAlertAnalyzer {
     /// 不同服务器组并发下发，由并发信号量（opsAnalyzeConcurrency）限流并发组数，
     /// 全部结束后下一轮才顺延
     async fn poll_pending(self: &Arc<Self>) {
+        let smart_analysis_enabled = self
+            .system_config_mapper
+            .select_by_key("opsAlertSmartAnalysis")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .map(|value| value.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !smart_analysis_enabled {
+            tracing::debug!("[ops] 智能分析开关关闭，跳过告警智能体分析");
+            return;
+        }
         self.refresh_runtime_config().await;
         let alerts = match self.ops_alert_mapper.select_pending().await {
             Ok(list) => list,

@@ -590,7 +590,8 @@ Redis 缓存异常：自动清理过期 key 或执行低危清理命令。
         ('96', 'opsAlertFixRejectLevel', 'high', '服务器告警分析处理-开启自动修复时脚本执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的脚本直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
         ('97', 'opsAlertAnalyzeRejectLevel', 'medium', '服务器告警分析处理-关闭自动修复（仅分析）时脚本执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的脚本直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
         ('98', 'opsDbFixRejectLevel', 'high', '数据库告警分析处理-开启自动修复时命令执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的命令直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-        ('99', 'opsDbAnalyzeRejectLevel', 'medium', '数据库告警分析处理-关闭自动修复（仅分析）时命令执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的命令直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        ('99', 'opsDbAnalyzeRejectLevel', 'medium', '数据库告警分析处理-关闭自动修复（仅分析）时命令执行等级限制（safe/low/medium/high/critical），该值为允许自动执行的最高等级，无人值守流程中超过该等级的命令直接拒绝执行', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('104', 'opsAlertSmartAnalysis', 'false', '告警触发时是否启动运维智能体分析（默认关闭）', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
         "#,
     )?;
 
