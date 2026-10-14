@@ -857,6 +857,11 @@ fn fit_main_window_to_screen(app: &tauri::App) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    // 强制取消由 macOS 窗口状态恢复（或旧 maximized 配置）带来的最大化态，
+    // 否则 set_size 可能被忽略，窗口仍会顶到菜单栏上方、超出屏幕。
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
     let Ok(Some(monitor)) = window.current_monitor() else {
         return;
     };
