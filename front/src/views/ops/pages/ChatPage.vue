@@ -254,7 +254,9 @@ function shouldShowMeta(turn: ChatTurn, msg: ChatMessageType): boolean {
 }
 
 function toggleTurn(turnId: string) {
-    turnOpen[turnId] = !(turnOpen[turnId] ?? false)
+    const opening = !(turnOpen[turnId] ?? false)
+    if (opening) followLatestMessages.value = false
+    turnOpen[turnId] = opening
 }
 
 // ---- 回合导航与回到底部：对话变长后快速跳转 ----
@@ -286,13 +288,19 @@ function scrollToTurn(anchorId: string) {
 
 /** 距底部超过阈值时显示"回到底部"悬浮按钮 */
 const showBackToBottom = ref(false)
+/** 用户主动离开底部后暂停自动跟随，避免流式内容或展开过程抢回滚动位置 */
+const followLatestMessages = ref(true)
+const AUTO_FOLLOW_THRESHOLD = 64
 
 function updateBackToBottom() {
     const el = scrollRef.value
-    showBackToBottom.value = !!el && el.scrollHeight - el.scrollTop - el.clientHeight > 240
+    const distanceToBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0
+    showBackToBottom.value = !!el && distanceToBottom > 240
+    followLatestMessages.value = distanceToBottom <= AUTO_FOLLOW_THRESHOLD
 }
 
 function backToBottom() {
+    followLatestMessages.value = true
     scrollRef.value?.scrollTo({ top: scrollRef.value.scrollHeight, behavior: 'smooth' })
 }
 
@@ -1549,16 +1557,20 @@ async function exportCurrentSession() {
     }
 }
 
-async function scrollToBottom() {
+async function scrollToBottom(force = false) {
+    if (!force && !followLatestMessages.value) return
     await nextTick()
-    if (scrollRef.value) scrollRef.value.scrollTop = scrollRef.value.scrollHeight
+    if (scrollRef.value) {
+        scrollRef.value.scrollTop = scrollRef.value.scrollHeight
+        followLatestMessages.value = true
+    }
 }
 
 // 切换会话（点击 Quest）时始终滚动到底部：新旧会话消息条数相同时
 // messages.length 不会变化，按会话 ID 变化兜底触发
 watch(
     () => chat.current?.id,
-    () => scrollToBottom()
+    () => scrollToBottom(true)
 )
 
 watch(
@@ -1585,7 +1597,7 @@ watch(showResponding, () => scrollToBottom())
 // keep-alive 重新激活（在其他页面点击 Quest 跳回对话页）时滚动到底部；
 // 此时 onMounted 不会重新执行，消息也可能已加载完毕、无任何 watcher 触发
 onActivated(() => {
-    void scrollToBottom()
+    void scrollToBottom(true)
     // 兜底刷新输入框候选：技能页/MCP 页的增删改可能未经过 skills-changed 事件（如 MCP 连接状态）
     void refreshTriggerOptions()
 })
