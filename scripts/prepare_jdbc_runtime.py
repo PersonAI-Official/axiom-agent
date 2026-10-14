@@ -38,6 +38,12 @@ DRIVERS = {
     "DmJdbcDriver8-8.1.5.45": "com/dameng/DmJdbcDriver8/8.1.5.45",
     "ojdbc11-23.26.3.0.0": "com/oracle/database/jdbc/ojdbc11/23.26.3.0.0",
 }
+# Maven Central 对国内网络常有间歇性 TLS 重置；阿里云镜像同源同校验文件，
+# 固定的 DRIVER_SHA256 是最终完整性门禁，镜像顺序不影响安全性。
+MAVEN_MIRRORS = [
+    "https://maven.aliyun.com/repository/central",
+    "https://repo.maven.apache.org/maven2",
+]
 JRE_SHA256 = {
     "windows-x64": "d35f31e712f0fcf6ac5a093edc90204fbff22f720ba3950bd09d331d5e621636",
     "windows-aarch64": "e82cc17e0bf89a25b0b0ed106d072f2ea420587d0a6870534b71b1dce3ae28c3",
@@ -56,9 +62,17 @@ SYSTEMS = {"Windows": "windows", "Linux": "linux", "Darwin": "mac"}
 JAVAC_RELEASE = 21
 
 
-def download(url: str) -> bytes:
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "axiom-agent-build"}), timeout=120) as response:
-        return response.read()
+def download(url: str, attempts: int = 3) -> bytes:
+    # 单源瞬时 TLS 重置/抖动重试：间歇性网络干扰下避免整次打包作废
+    last_error: OSError | None = None
+    for _ in range(attempts):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "axiom-agent-build"}), timeout=120) as response:
+                return response.read()
+        except OSError as error:
+            last_error = error
+    assert last_error is not None
+    raise last_error
 
 
 def download_first(urls: list[str]) -> bytes:
@@ -72,14 +86,17 @@ def download_first(urls: list[str]) -> bytes:
     raise RuntimeError("All download sources failed:\n" + "\n".join(failures))
 
 
-def verified(url: str, algorithm: str) -> bytes:
-    expected = download(url + (".sha256.txt" if algorithm == "sha256" else ".sha1")).decode().split()[0].lower()
+def verified(urls: list[str], algorithm: str) -> bytes:
+    """校验并返回构件：校验 sidecar 与构件均从首个可达镜像取（镜像间内容一致），
+    调用方持有的固定 SHA256 是跨镜像的最终完整性门禁。"""
+    suffix = ".sha256.txt" if algorithm == "sha256" else ".sha1"
+    expected = download_first([url + suffix for url in urls]).decode().split()[0].lower()
     if len(expected) != hashlib.new(algorithm).digest_size * 2:
-        raise RuntimeError(f"Invalid {algorithm} checksum published for {url}")
-    data = download(url)
+        raise RuntimeError(f"Invalid {algorithm} checksum published for {urls[0]}")
+    data = download_first(urls)
     actual = hashlib.new(algorithm, data).hexdigest()
     if actual != expected:
-        raise RuntimeError(f"Checksum mismatch for {url}: {actual} != {expected}")
+        raise RuntimeError(f"Checksum mismatch for {urls[0]}: {actual} != {expected}")
     return data
 
 
@@ -185,9 +202,9 @@ def prepare(target: str) -> None:
     notices = []
     for name, path in DRIVERS.items():
         for ext in ("jar", "pom"):
-            source = f"https://repo.maven.apache.org/maven2/{path}/{name}.{ext}"
+            sources = [f"{mirror}/{path}/{name}.{ext}" for mirror in MAVEN_MIRRORS]
             print(f"Downloading and verifying {name}.{ext}", flush=True)
-            content = verified(source, "sha1")
+            content = verified(sources, "sha1")
             if ext == "jar" and hashlib.sha256(content).hexdigest() != DRIVER_SHA256[name]:
                 raise RuntimeError(f"Pinned JDBC driver checksum mismatch: {name}")
             (jdbc / f"{name}.{ext}").write_bytes(content)
