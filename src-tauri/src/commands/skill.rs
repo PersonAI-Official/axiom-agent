@@ -79,13 +79,14 @@ pub async fn get_skill_by_id(
 pub async fn list_skills(
     state: State<'_, AppState>,
 ) -> Result<Res<Vec<crab_storage::SkillPo>>, AppError> {
-    // 技能列表会在首次发送聊天消息前加载；提前幂等补装内置技能，
+    // 技能列表会在首次发送聊天消息前加载；提前幂等同步内置技能（安装/升级/补装），
     // 也能在已有自定义技能、但尚缺某个内置技能的情况下补齐候选。
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
     crate::commands::agent_init::initialize_builtin_skills(
         &state.resource_dir,
         &state.skill_mapper,
         &state.skill_resource_mapper,
+        &state.system_config_mapper,
         &now,
     )
     .await;

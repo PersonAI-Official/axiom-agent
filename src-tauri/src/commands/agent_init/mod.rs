@@ -123,11 +123,12 @@ pub async fn initialize_agent(ctx: &AgentInitContext, embedding_model: Option<&E
     graph::initialize_graph(ctx, &now, embedding_model).await;
     migration::ensure_existing_agent_default_configs(ctx, &now).await;
 
-    // 4. 内置技能初始化（逐技能幂等：已存在跳过，新增的内置技能补装）
+    // 4. 内置技能初始化与升级（按版本记录判定用户是否改过：未改升级、改过保留、缺失补装）
     skills::initialize_builtin_skills(
         &ctx.resource_dir,
         &ctx.skill_mapper,
         &ctx.skill_resource_mapper,
+        &ctx.system_config_mapper,
         &now,
     )
     .await;
