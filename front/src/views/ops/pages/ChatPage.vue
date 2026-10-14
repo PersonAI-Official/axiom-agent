@@ -125,7 +125,7 @@ const turnPinned = computed<Record<string, boolean>>(() => {
 })
 
 /**
- * 回合是否已收到最终回答（收到后执行过程才自动收起）。
+ * 回合是否已收到最终回答（驱动执行过程的默认展开/收起：回答中默认展开，收到后自动收起）。
  * 非末尾回合：后续已有新问答，必然已收到最终回答；
  * 末尾回合：需同时满足"不再回答 + 运行已结束（非挂起等待用户）+ 无待确认/待回答操作（含提交中）"。
  * 执行中与暂停等待（脚本确认 / askUser 提问 / 工具权限确认）期间均判定未收到，保持展开。
@@ -150,7 +150,7 @@ const turnReceived = computed<Record<string, boolean>>(() => {
     return map
 })
 
-/** 回合内的 agent 消息列表（供折叠头做回合级摘要统计：工具数/思考/过程文本等） */
+/** 回合内的 agent 消息列表（供折叠头做回合级摘要统计：工具数/思考段数等） */
 const turnAgentMsgs = computed<Record<string, ChatMessageType[]>>(() => {
     const map: Record<string, ChatMessageType[]> = {}
     for (const t of turns.value) {
@@ -304,8 +304,10 @@ function backToBottom() {
     scrollRef.value?.scrollTo({ top: scrollRef.value.scrollHeight, behavior: 'smooth' })
 }
 
-/** 是否存在展开的"执行过程"折叠（一键收起按钮的显示条件；未初始化的回合默认收起） */
-const anyProcessOpen = computed(() => turns.value.some((t) => turnOpen[t.id] ?? false))
+/** 是否存在展开的"执行过程"折叠（一键收起按钮的显示条件；未手动操作过的回合按默认状态：回答中展开、已结束收起） */
+const anyProcessOpen = computed(() =>
+    turns.value.some((t) => turnOpen[t.id] ?? !turnReceived.value[t.id])
+)
 
 /** 一键收起全部展开的"执行过程"折叠（固定卡如待确认/待提问仍按原逻辑留在折叠区外） */
 function collapseAllProcesses() {
@@ -1745,7 +1747,7 @@ onBeforeUnmount(() => {
             :message="entry.msg"
             :server-name="targetLabel"
             :show-meta="shouldShowMeta(turn, entry.msg)"
-            :process-open="turnOpen[turn.id] ?? false"
+            :process-open="turnOpen[turn.id] ?? !turnReceived[turn.id]"
             :process-header="turnHeaderMsg(turn) === entry.msg"
             :turn-answering="turnAnswering[turn.id] ?? false"
             :process-only="isProcessOnly(turn, entry.msg)"

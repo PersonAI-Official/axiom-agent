@@ -197,21 +197,20 @@ function formatDuration(ms: number): string {
     return `${Math.floor(s / 60)}m ${s % 60}s`
 }
 
-/** 过程区头部摘要（回合级聚合：思考/子智能体/工具/命令/结果/中间文本 + 耗时） */
+/** 过程区头部摘要（回合级聚合：思考段数/子智能体/工具/命令/结果 + 耗时） */
 const processSummary = computed(() => {
     // 工具/思考等过程内容分散在回合内多条消息上（工具复用最近一条 agent 消息作宿主），
     // 仅统计折叠头消息自身会漏计，因此按父级传入的回合消息聚合；未提供时退化为本消息
     const msgs = props.turnMessages ?? [props.message]
     const parts: string[] = []
-    if (msgs.some((m) => m.reasoning)) parts.push('思考')
+    // 思考段数 = 回合内含非空 reasoning 的 agent 消息数（即折叠区内「思考过程」卡片数）
+    const reasoningCount = msgs.filter((m) => m.reasoning).length
+    if (reasoningCount) parts.push(`思考 ${reasoningCount} 段`)
     if (msgs.some((m) => m.subAgent)) parts.push('子智能体')
     const n = msgs.reduce((acc, m) => acc + (m.toolCalls?.length ?? 0), 0)
     if (n) parts.push(`工具 ${n}`)
     if (msgs.some((m) => m.command)) parts.push('命令')
     if (msgs.some((m) => m.result)) parts.push('结果')
-    // 过程文本：最终回答（回合内最后一条有内容的 agent 消息）之外仍有文本内容
-    const contentCount = msgs.reduce((acc, m) => acc + (m.content ? 1 : 0), 0)
-    if (contentCount > 1) parts.unshift('过程文本')
     if (props.turnDurationMs && props.turnDurationMs > 0) {
         parts.push(`耗时 ${formatDuration(props.turnDurationMs)}`)
     }
