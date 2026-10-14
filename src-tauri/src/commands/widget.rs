@@ -238,3 +238,354 @@ pub async fn restore_pinned_windows(
         }
     }
 }
+
+// ==================== 看板 HTTP 数据源代理（受控外网取数） ====================
+//
+// 看板 HTML 是模型生成代码，运行在 sandbox iframe（无网络依赖、无 IPC 能力），
+// window.axiom.getData('http', ...) 经 widgetBridge 白名单转发到本命令，是本机
+// 为看板发起外部 HTTP 请求的唯一出口。管控：
+// 1. 域名白名单：system_config.widgetHttpAllowlist（每行一条：host 或 scheme://host[:port]），空 = 全部拒绝
+// 2. SSRF 防护：仅 http/https；拒绝回环/私网/链路本地/组播/未指定地址（域名先 DNS 解析再逐 IP 校验）
+// 3. 方法白名单 GET/POST；请求头仅透传 Authorization / Content-Type / Accept
+// 4. 限制：超时 ≤ 10s、请求体 ≤ 64KB、响应 ≤ 1MB、重定向逐跳重新校验（最多 5 跳）
+
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+/// 系统配置键：看板 HTTP 数据源域名白名单
+pub const WIDGET_HTTP_ALLOWLIST_KEY: &str = "widgetHttpAllowlist";
+
+/// 请求体大小上限（字节）
+const WIDGET_HTTP_MAX_BODY_BYTES: usize = 64 * 1024;
+/// 响应大小上限（字节）
+const WIDGET_HTTP_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// 超时上限（毫秒）
+const WIDGET_HTTP_MAX_TIMEOUT_MS: u64 = 10_000;
+/// 重定向最大跳数
+const WIDGET_HTTP_MAX_REDIRECTS: usize = 5;
+
+/// 看板 HTTP 取数请求（参数形状固定，由 widgetBridge 白名单化后传入）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetHttpFetchReq {
+    pub url: String,
+    /// 仅 GET / POST，缺省 GET
+    #[serde(default)]
+    pub method: Option<String>,
+    /// 仅透传 Authorization / Content-Type / Accept，其余丢弃
+    #[serde(default)]
+    pub headers: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// 超时（毫秒），钳制到 100..10000，缺省 10000
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// 看板 HTTP 取数响应（仅文本/JSON 语义，二进制不代理）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetHttpFetchRes {
+    pub status: u16,
+    pub body: String,
+}
+
+/// 解析白名单配置文本为条目列表（小写、去空行）
+fn parse_http_allowlist(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+/// 白名单匹配：条目为 `scheme://host[:port]` 时要求 scheme+host+port 全等（条目省略端口则不限端口）；
+/// 条目为裸 host 时仅匹配 host（不限 scheme/端口）
+fn allowlist_allows(entries: &[String], url: &url::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    entries.iter().any(|entry| {
+        if let Some(rest) = entry
+            .strip_prefix("http://")
+            .or_else(|| entry.strip_prefix("https://"))
+        {
+            // 带 scheme 条目：scheme 必须一致
+            let entry_scheme = if entry.starts_with("http://") { "http" } else { "https" };
+            if entry_scheme != url.scheme() {
+                return false;
+            }
+            let (entry_host, entry_port) = split_host_port(rest);
+            if !entry_host.eq_ignore_ascii_case(host) {
+                return false;
+            }
+            match entry_port {
+                Some(p) => url.port_or_known_default() == Some(p),
+                None => true,
+            }
+        } else {
+            // 裸 host 条目不允许携带路径等杂质
+            !rest_has_path_or_scheme(entry) && split_host_port(entry).0.eq_ignore_ascii_case(host)
+        }
+    })
+}
+
+fn rest_has_path_or_scheme(entry: &str) -> bool {
+    entry.contains('/') || entry.contains("://")
+}
+
+/// `host:port` 拆分（IPv6 形如 `[::1]:8080`）；端口非法按无端口处理
+fn split_host_port(s: &str) -> (&str, Option<u16>) {
+    if s.starts_with('[') {
+        if let Some(end) = s.find(']') {
+            let host = &s[..end + 1];
+            let port = s[end + 1..]
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok());
+            return (host, port);
+        }
+        return (s, None);
+    }
+    match s.rsplit_once(':') {
+        Some((h, p)) => match p.parse::<u16>() {
+            Ok(port) => (h, Some(port)),
+            Err(_) => (s, None),
+        },
+        None => (s, None),
+    }
+}
+
+/// SSRF：是否属于禁止访问的地址（回环/私网/链路本地/组播/未指定；v4-mapped v6 按其 v4 判断）
+fn ip_is_blocked(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_unspecified()
+                || v4.octets()[0] == 0 // 0.0.0.0/8
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+                return true;
+            }
+            // fc00::/7 唯一本地地址
+            if v6.segments()[0] & 0xfe00 == 0xfc00 {
+                return true;
+            }
+            // ::ffff:a.b.c.d 映射的 v4 地址按其 v4 判断
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return ip_is_blocked(IpAddr::V4(mapped));
+            }
+            false
+        }
+    }
+}
+
+/// 校验目标 URL：scheme + 白名单 + 解析后逐 IP SSRF 检查。通过返回 (url, ip_addrs)
+async fn validate_http_target(
+    url: url::Url,
+    entries: &[String],
+) -> Result<url::Url, AppError> {
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err(AppError::Validation("仅允许 http/https 协议".into()));
+    }
+    if !allowlist_allows(entries, &url) {
+        return Err(AppError::Validation(format!(
+            "目标 {} 不在看板 HTTP 白名单中，请在 设置-看板 HTTP 白名单 中添加",
+            url.host_str().unwrap_or("?")
+        )));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| AppError::Validation("URL 缺少主机名".into()))?;
+    // IP 字面量直接判断；域名解析后校验全部结果（防 DNS 指向内网）
+    let ips: Vec<IpAddr> = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(ip) => vec![ip],
+        Err(_) => {
+            let port = url
+                .port_or_known_default()
+                .ok_or_else(|| AppError::Validation("无法确定目标端口".into()))?;
+            let addrs = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|e| AppError::Validation(format!("域名解析失败 {host}: {e}")))?;
+            addrs.map(|a| a.ip()).collect()
+        }
+    };
+    if ips.is_empty() {
+        return Err(AppError::Validation(format!("域名无解析结果：{host}")));
+    }
+    if ips.iter().any(|ip| ip_is_blocked(*ip)) {
+        return Err(AppError::Validation(format!(
+            "禁止访问内网/保留地址（{host} 解析含受限 IP）"
+        )));
+    }
+    Ok(url)
+}
+
+/// 看板 HTTP 数据源代理命令（widgetBridge 的 `http` 数据源经此出网）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn widget_http_fetch(
+    state: State<'_, AppState>,
+    req: WidgetHttpFetchReq,
+) -> Result<Res<WidgetHttpFetchRes>, AppError> {
+    let raw_allowlist = state.get_config_value(WIDGET_HTTP_ALLOWLIST_KEY).await;
+    let entries = parse_http_allowlist(raw_allowlist.as_deref().unwrap_or(""));
+    if entries.is_empty() {
+        return Err(AppError::Validation(
+            "看板 HTTP 白名单为空：请先在 设置-看板 HTTP 白名单 中添加允许的域名".into(),
+        ));
+    }
+
+    let method = req.method.clone().unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
+    if method != "GET" && method != "POST" {
+        return Err(AppError::Validation("仅允许 GET / POST 方法".into()));
+    }
+    if let Some(body) = &req.body {
+        if body.len() > WIDGET_HTTP_MAX_BODY_BYTES {
+            return Err(AppError::Validation("请求体超过 64KB 上限".into()));
+        }
+    }
+    let timeout_ms = req.timeout_ms.unwrap_or(WIDGET_HTTP_MAX_TIMEOUT_MS).clamp(100, WIDGET_HTTP_MAX_TIMEOUT_MS);
+
+    let mut current = validate_http_target(
+        url::Url::parse(&req.url).map_err(|e| AppError::Validation(format!("URL 非法: {e}")))?,
+        &entries,
+    )
+    .await?;
+    let mut current_method = method.as_str();
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none()) // 手动逐跳校验重定向
+        .timeout(std::time::Duration::from_millis(timeout_ms))
+        .build()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    for _hop in 0..=WIDGET_HTTP_MAX_REDIRECTS {
+        let mut builder = client.request(
+            reqwest::Method::from_bytes(current_method.as_bytes())
+                .map_err(|e| AppError::Validation(format!("方法非法: {e}")))?,
+            current.as_str(),
+        );
+        // 请求头白名单透传
+        for (k, v) in req.headers.iter().flatten() {
+            match k.to_ascii_lowercase().as_str() {
+                "authorization" | "content-type" | "accept" => {
+                    builder = builder.header(k.as_str(), v.as_str());
+                }
+                _ => {}
+            }
+        }
+        if matches!(current_method, "POST") {
+            if let Some(body) = &req.body {
+                builder = builder.body(body.clone());
+            }
+        }
+        let resp = builder
+            .send()
+            .await
+            .map_err(|e| AppError::Business(format!("HTTP 请求失败: {e}")))?;
+        let status = resp.status();
+        // 3xx：Location 重新走完整校验（scheme/白名单/SSRF）后跟随
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| AppError::Business("重定向响应缺少 Location".into()))?;
+            let next = current
+                .join(location)
+                .map_err(|e| AppError::Business(format!("重定向地址非法: {e}")))?;
+            // 301/302/303 的后续请求按惯例转 GET 且丢弃请求体
+            if status.as_u16() != 307 && status.as_u16() != 308 {
+                current_method = "GET";
+            }
+            current = validate_http_target(next, &entries).await?;
+            continue;
+        }
+        // 响应体限 1MB，逐块读取
+        let bytes = read_capped(resp).await?;
+        return Ok(Res::ok(WidgetHttpFetchRes {
+            status: status.as_u16(),
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }));
+    }
+    Err(AppError::Business("重定向次数超过上限".into()))
+}
+
+/// 逐块读取响应体，超过上限即报错
+async fn read_capped(
+    mut resp: reqwest::Response,
+) -> Result<Vec<u8>, AppError> {
+    if let Some(len) = resp.content_length() {
+        if len > WIDGET_HTTP_MAX_RESPONSE_BYTES as u64 {
+            return Err(AppError::Business("响应超过 1MB 上限".into()));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| AppError::Business(format!("读取响应失败: {e}")))?
+    {
+        if buf.len() + chunk.len() > WIDGET_HTTP_MAX_RESPONSE_BYTES {
+            return Err(AppError::Business("响应超过 1MB 上限".into()));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod http_fetch_tests {
+    use super::*;
+
+    fn url_of(s: &str) -> url::Url {
+        url::Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn allowlist_parsing_and_matching() {
+        let entries = parse_http_allowlist(
+            "# 注释\n  prom.example.com \nhttps://api.internal.io:8443\nlocalhost.local\n",
+        );
+        assert_eq!(entries.len(), 3);
+        // 裸 host：不限 scheme/端口
+        assert!(allowlist_allows(&entries, &url_of("https://prom.example.com/api/v1/query")));
+        assert!(allowlist_allows(&entries, &url_of("http://prom.example.com:9090/x")));
+        // scheme://host:port：三段全等
+        assert!(allowlist_allows(&entries, &url_of("https://api.internal.io:8443/q")));
+        assert!(!allowlist_allows(&entries, &url_of("https://api.internal.io/q")));
+        assert!(!allowlist_allows(&entries, &url_of("http://api.internal.io:8443/q")));
+        // 未登记域名与子域名伪装
+        assert!(!allowlist_allows(&entries, &url_of("https://evil.com/")));
+        assert!(!allowlist_allows(&entries, &url_of("https://evil.com/prom.example.com")));
+        assert!(!allowlist_allows(&entries, &url_of("https://sub.prom.example.com/")));
+    }
+
+    #[test]
+    fn blocked_ips() {
+        let blocked = [
+            "127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.1.1", "169.254.1.1",
+            "0.0.0.0", "224.0.0.1", "::1", "fc00::1", "fd12:3456::7", "ff02::1",
+            "::ffff:127.0.0.1", "::ffff:192.168.0.1",
+        ];
+        for s in blocked {
+            assert!(ip_is_blocked(s.parse::<IpAddr>().unwrap()), "{s} 应被拒绝");
+        }
+        let allowed = ["8.8.8.8", "1.1.1.1", "172.32.0.1", "100.64.0.1", "2606:4700::1136"];
+        for s in allowed {
+            assert!(!ip_is_blocked(s.parse::<IpAddr>().unwrap()), "{s} 应放行");
+        }
+    }
+
+    #[test]
+    fn split_host_port_cases() {
+        assert_eq!(split_host_port("example.com"), ("example.com", None));
+        assert_eq!(split_host_port("example.com:8443"), ("example.com", Some(8443)));
+        // 端口非法：整体作为 host 返回（条目永远匹配不上任何真实 host，等于无效条目，安全）
+        assert_eq!(split_host_port("example.com:http"), ("example.com:http", None));
+        assert_eq!(split_host_port("[::1]:8080"), ("[::1]", Some(8080)));
+        assert_eq!(split_host_port("[::1]"), ("[::1]", None));
+    }
+}

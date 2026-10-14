@@ -81,6 +81,8 @@ export type SettingsForm = {
     opsVirusProcFp: string
     opsVirusLkmFp: string
     opsVirusFilePattern: string
+    /** 看板 HTTP 数据源域名白名单（每行一条：host 或 scheme://host[:port]），空 = 拒绝全部 */
+    widgetHttpAllowlist: string
     notifyDisplayEnabled: boolean
     usageLevel: UsageLevel
     keyboardShortcuts: ShortcutMap
@@ -142,6 +144,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusProcFp: DEFAULT_OPS_VIRUS_PROC_FP,
         opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
+        widgetHttpAllowlist: '',
         notifyDisplayEnabled: true,
         usageLevel: 'basic',
         keyboardShortcuts: parseShortcutConfig(),
@@ -260,6 +263,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusProcFp: configMap['opsVirusProcFp'] || DEFAULT_OPS_VIRUS_PROC_FP,
                 opsVirusLkmFp: configMap['opsVirusLkmFp'] || DEFAULT_OPS_VIRUS_LKM_FP,
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
+                widgetHttpAllowlist: configMap['widgetHttpAllowlist'] || '',
                 // 通知显示：缺省（未配置过）默认显示
                 notifyDisplayEnabled: configMap['notifyDisplayEnabled'] !== 'false',
                 // 使用等级：缺省回退初级（与后端解析规则一致）
@@ -457,6 +461,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsVirusProcFp: settingsForm.value.opsVirusProcFp,
                     opsVirusLkmFp: settingsForm.value.opsVirusLkmFp,
                     opsVirusFilePattern: settingsForm.value.opsVirusFilePattern,
+                    widgetHttpAllowlist: settingsForm.value.widgetHttpAllowlist,
                 })
             }
             if (currentTab === 'soul') {

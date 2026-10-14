@@ -910,6 +910,18 @@ export async function handleMockCommand<T = unknown>(
         return delay(true as unknown as T)
     case 'widget_close_desktop_window':
         return delay(true as unknown as T)
+    case 'widget_http_fetch': {
+        // Mock：回一段假 JSON（形状对齐真实响应 { status, body }），供看板开发联调
+        const url = typeof args?.req?.url === 'string' ? args.req.url : ''
+        const mockBody = JSON.stringify({
+            mock: true,
+            url,
+            status: 'up',
+            value: Math.round(Math.random() * 1000) / 10,
+            timestamp: new Date().toISOString(),
+        })
+        return delay({ status: 200, body: mockBody } as unknown as T)
+    }
 
     // ---- 兜底 ----
     default:

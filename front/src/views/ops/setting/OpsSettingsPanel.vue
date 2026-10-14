@@ -602,6 +602,30 @@ const DB_REJECT_LEVEL_OPTIONS = [
             </el-form-item>
         </div>
     </section>
+    <section class="section-card">
+        <div class="section-title">看板 HTTP 数据源</div>
+        <div class="section-grid">
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>域名白名单</span>
+                    <el-tooltip
+                        content="看板通过 window.axiom.getData('http', …) 拉取外部接口数据时，仅允许访问此白名单内的域名。每行一条：裸 host（如 prom.example.com，不限协议端口）或 scheme://host[:port]（精确匹配）。留空表示全部拒绝。禁止访问内网/回环地址。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-input
+                    type="textarea"
+                    :rows="4"
+                    :model-value="props.form.widgetHttpAllowlist"
+                    placeholder="例如：&#10;prom.example.com&#10;https://api.internal.io:8443"
+                    @update:model-value="(value: string) => updateForm('widgetHttpAllowlist', value)"
+                />
+                <div class="hint">保存后即时生效；不在白名单的请求会被拒绝并在看板显示占位提示</div>
+            </el-form-item>
+        </div>
+    </section>
 </template>
 
 <style scoped>

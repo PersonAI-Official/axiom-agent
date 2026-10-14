@@ -1862,6 +1862,7 @@ pub fn run() {
             commands::widget::widget_reorder,
             commands::widget::widget_open_desktop_window,
             commands::widget::widget_close_desktop_window,
+            commands::widget::widget_http_fetch,
             // 检查更新
             commands::updater::get_app_version,
             commands::updater::check_update,

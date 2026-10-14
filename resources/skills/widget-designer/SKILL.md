@@ -26,7 +26,7 @@ description: 设计并生成 axiom运维智能体 的看板。当用户想创建
 ## 看板硬性规范（createBoard/updateBoard 会校验，违反即拒绝）
 
 1. **完整文档**：`<!doctype html>` 开头、`</html>` 结尾；CSS 与 JS 全部内联
-2. **禁止外部资源**：不允许任何 `src`/`href` 指向 http(s)——脚本样式内联、图标用内联 SVG 或 emoji、图片用 data: URL
+2. **禁止外部资源**：不允许任何 `src`/`href` 指向 http(s)——脚本样式内联、图标用内联 SVG 或 emoji、图片用 data: URL；看板代码自身也不得直接 `fetch`/`XMLHttpRequest` 外部地址，外部数据一律走 `http` 数据源（见「数据源分组索引」HTTP 分组）
 3. **大小上限**：单文件 ≤ 512KB
 4. **整页自适应**：容器大小不确定（管理页缩略图/独立窗口），必须 `html,body{height:100%;margin:0}` + 百分比/flex/grid 布局，不要写死像素宽度
 5. **多卡片布局**：多个信息区块用 CSS Grid 编排（`display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;padding:16px`）
@@ -42,6 +42,10 @@ const latest = await window.axiom.getData('metricLatest')
 
 // 定时刷新（行情/监控类自行决定刷新间隔，建议 ≥ 15s）
 setInterval(refresh, 30000)
+
+// 外部接口取数（受控代理：域名须在 设置-看板 HTTP 白名单，契约见数据源索引「HTTP」分组）
+const res = await window.axiom.getData('http', { url: 'https://prom.example.com/api/v1/query?query=up' })
+// res = { status, body }，body 为响应文本，JSON 接口自行 JSON.parse
 
 // 推送订阅（可选；宿主转发采样轮次/告警分析等事件时触发，收到后刷新即可）
 window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
@@ -73,6 +77,7 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 | 历史 | `references/data-sources-history.md` | metricDailySeries、predictions、capacity | 历史曲线与容量预测 |
 | 工作流 | `references/data-sources-workflow.md` | findings、scanTasks、reports、auditLogs、backups、schedules、todos、notifications | 隐患、报告、审计、待办、通知 |
 | 本地 | `references/data-sources-local.md` | theme、clock（含禁用清单） | 主题跟随、本地时间 |
+| HTTP | `references/data-sources-http.md` | http | 受控外网取数代理（域名白名单前提，实时看板拉外部接口） |
 
 用 `getSkillResource`（技能名 widget-designer，资源名即上表文件名）读取所需分组的契约。**一个看板通常只需要 1~2 组**，按需求取用。
 

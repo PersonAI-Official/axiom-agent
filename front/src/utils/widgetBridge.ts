@@ -6,8 +6,9 @@
  *
  * 职责：
  * 1. 注入 SDK：把 window.axiom（getData/onPush）bootstrap 脚本拼进组件 HTML
- * 2. 白名单转发：组件请求的 source 白名单映射到现有 Tauri 命令，多余参数丢弃
- * 3. 限流与缓存：同一 source 最小间隔内复用上次结果，防止组件刷爆 IPC
+ * 2. 白名单转发：组件请求的 source 白名单映射到现有 Tauri 命令，多余参数丢弃；
+ *    特殊 source `http` 走 widget_http_fetch 受控外网代理（域名白名单 + SSRF 校验在 Rust 侧）
+ * 3. 限流与缓存：同一数据源（http 按 URL）最小间隔内复用上次结果，防止组件刷爆 IPC
  * 4. Mock 兼容：白名单函数统一走 invokeCommand，VITE_MOCK=true 时自动回 mock 数据
  */
 
@@ -45,6 +46,9 @@ interface WidgetResponse {
 
 /** 同一 source 的最小取数间隔（ms），窗口内直接复用缓存 */
 const RATE_LIMIT_MS = 3000
+
+/** http 数据源按 URL 的最小取数间隔（ms）：实时看板轮询外部接口用，比内置数据源更宽松 */
+const HTTP_RATE_LIMIT_MS = 1000
 
 // ─── 白名单：source → 后端命令（参数只取固定形状，多余丢弃） ──
 
@@ -125,6 +129,37 @@ const ALLOWED_SOURCES: Record<string, SourceHandler> = {
             colors: collectAppColors(),
         }),
     clock: () => Promise.resolve({ now: new Date().toISOString(), timestamp: Date.now() }),
+}
+
+/**
+ * HTTP 数据源（特殊 source）：受控外网取数代理，走 widget_http_fetch 命令。
+ * 域名白名单在 设置-看板 HTTP 白名单 维护（system_config.widgetHttpAllowlist）；
+ * 参数在此白名单化（形状固定），headers 仅透传 Authorization/Content-Type/Accept（Rust 侧再过滤）。
+ */
+async function fetchHttpSource(params: Record<string, unknown>): Promise<unknown> {
+    const url = str(params.url)
+    if (!url) throw new Error('http 数据源缺少 url 参数')
+    const method = (str(params.method) ?? 'GET').toUpperCase()
+    if (method !== 'GET' && method !== 'POST') throw new Error('http 数据源仅支持 GET/POST')
+    const headers: Record<string, string> = {}
+    const rawHeaders = params.headers
+    if (rawHeaders && typeof rawHeaders === 'object') {
+        for (const [k, v] of Object.entries(rawHeaders as Record<string, unknown>)) {
+            const key = k.toLowerCase()
+            if ((key === 'authorization' || key === 'content-type' || key === 'accept') && typeof v === 'string') {
+                headers[key] = v
+            }
+        }
+    }
+    return invoker('widget_http_fetch', {
+        req: {
+            url,
+            method,
+            headers,
+            body: typeof params.body === 'string' ? params.body : undefined,
+            timeoutMs: typeof params.timeoutMs === 'number' ? params.timeoutMs : undefined,
+        },
+    })
 }
 
 /** 采集应用皮肤关键变量（组件主题对齐用，取不到时返回空表） */
@@ -345,19 +380,22 @@ export function mountWidget(
     const inflight = new Map<string, Promise<unknown>>()
 
     async function resolveSource(source: string, params: Record<string, unknown>): Promise<unknown> {
-        const handler = ALLOWED_SOURCES[source]
-        if (!handler) throw new Error(`未知数据源：${source}`)
-        const cached = cache.get(source)
-        if (cached && Date.now() - cached.at < RATE_LIMIT_MS) return cached.data
-        const running = inflight.get(source)
+        const isHttp = source === 'http'
+        if (!isHttp && !ALLOWED_SOURCES[source]) throw new Error(`未知数据源：${source}`)
+        // http 数据源按 URL 分别限流缓存（同一看板可能轮询多个接口）；其余 source 按名缓存
+        const cacheKey = isHttp ? `http:${String(params.url ?? '')}` : source
+        const limitMs = isHttp ? HTTP_RATE_LIMIT_MS : RATE_LIMIT_MS
+        const cached = cache.get(cacheKey)
+        if (cached && Date.now() - cached.at < limitMs) return cached.data
+        const running = inflight.get(cacheKey)
         if (running) return running
-        const task = handler(params)
+        const task = (isHttp ? fetchHttpSource(params) : ALLOWED_SOURCES[source](params))
             .then((data) => {
-                cache.set(source, { at: Date.now(), data })
+                cache.set(cacheKey, { at: Date.now(), data })
                 return data
             })
-            .finally(() => inflight.delete(source))
-        inflight.set(source, task)
+            .finally(() => inflight.delete(cacheKey))
+        inflight.set(cacheKey, task)
         return task
     }
 
