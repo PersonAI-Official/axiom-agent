@@ -11,6 +11,22 @@
   - `headers`：仅透传 `Authorization` / `Content-Type` / `Accept`，其余丢弃
   - `body`：POST 请求体字符串（≤ 64KB）
   - `timeoutMs`：超时毫秒，默认与上限 10000
+
+### 密钥占位符 `${name}`（鉴权 Token 不落看板）
+
+接口需要鉴权（如波塞冬等平台的 ACCESS TOKEN）时，**绝不要把真实 Token 写进看板 HTML**——看板内容会被存储、可能被导出。在 `url` / `headers` 值 / `body` 中写占位符 `${密钥名}`（名称限英文字母数字下划线），宿主发请求时自动从 **设置 → 密钥管理** 取值替换：
+
+```js
+const res = await window.axiom.getData('http', {
+  url: 'https://poseidon.example.com/api/v1/apps?pageNum=1&pageSize=10',
+  headers: { Authorization: 'Bearer ${poseidon_token}' },
+})
+```
+
+- 密钥名须先在密钥管理中登记，未登记时报错「密钥占位符 ${...} 未在密钥管理中登记」，看板显示占位并提示用户去添加
+- Token 真实值只存在于密钥管理与请求内存中，不出现在看板 HTML、数据库或导出内容里；密钥更新后无需改看板，下次请求自动生效
+- 创建带鉴权接口的看板前，提醒用户在密钥管理中添加对应密钥
+
 - 返回：`{ status: number, body: string }`——`status` 为 HTTP 状态码，`body` 为响应文本（JSON 接口需自行 `JSON.parse`）；非 2xx 不 reject，由看板按 `status` 判断
 - 限制：响应 ≤ 1MB；同一 URL 最小取数间隔 1 秒（间隔内复用缓存）；只读查询语义，不要用它调用任何有副作用的接口（写操作一律引导回对话）
 - 示例（Prometheus 即时查询）：

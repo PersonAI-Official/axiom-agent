@@ -248,6 +248,9 @@ pub async fn restore_pinned_windows(
 // 2. SSRF 防护：仅 http/https；拒绝回环/私网/链路本地/组播/未指定地址（域名先 DNS 解析再逐 IP 校验）
 // 3. 方法白名单 GET/POST；请求头仅透传 Authorization / Content-Type / Accept
 // 4. 限制：超时 ≤ 10s、请求体 ≤ 64KB、响应 ≤ 1MB、重定向逐跳重新校验（最多 5 跳）
+// 5. 密钥占位符：${name} 在本命令内从密钥管理取值替换（url/请求头/请求体），
+//    看板只保存占位符（可安全存储/导出），密钥值不进前端 webview；
+//    错误信息一律回显占位符形式，防止密钥经错误消息回流看板
 
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -382,9 +385,14 @@ fn ip_is_blocked(ip: IpAddr) -> bool {
     }
 }
 
-/// 校验目标 URL：scheme + 白名单 + 解析后逐 IP SSRF 检查。通过返回 (url, ip_addrs)
+/// 校验目标 URL：scheme + 白名单 + 解析后逐 IP SSRF 检查。
+///
+/// `display_host` 仅用于错误信息回显（占位符形式的原始 host）：
+/// 密钥占位符替换发生在校验前，错误消息若回显解析后的 host 可能携带密钥，
+/// 经 iframe 的 catch 回流到看板造成泄露，因此一律以占位符形式展示。
 async fn validate_http_target(
     url: url::Url,
+    display_host: &str,
     entries: &[String],
 ) -> Result<url::Url, AppError> {
     if url.scheme() != "http" && url.scheme() != "https" {
@@ -393,7 +401,7 @@ async fn validate_http_target(
     if !allowlist_allows(entries, &url) {
         return Err(AppError::Validation(format!(
             "目标 {} 不在看板 HTTP 白名单中，请在 设置-看板 HTTP 白名单 中添加",
-            url.host_str().unwrap_or("?")
+            display_host
         )));
     }
     let host = url
@@ -408,22 +416,89 @@ async fn validate_http_target(
                 .ok_or_else(|| AppError::Validation("无法确定目标端口".into()))?;
             let addrs = tokio::net::lookup_host((host, port))
                 .await
-                .map_err(|e| AppError::Validation(format!("域名解析失败 {host}: {e}")))?;
+                .map_err(|e| AppError::Validation(format!("域名解析失败 {display_host}: {e}")))?;
             addrs.map(|a| a.ip()).collect()
         }
     };
     if ips.is_empty() {
-        return Err(AppError::Validation(format!("域名无解析结果：{host}")));
+        return Err(AppError::Validation(format!("域名无解析结果：{display_host}")));
     }
     if ips.iter().any(|ip| ip_is_blocked(*ip)) {
         return Err(AppError::Validation(format!(
-            "禁止访问内网/保留地址（{host} 解析含受限 IP）"
+            "禁止访问内网/保留地址（{display_host} 解析含受限 IP）"
         )));
     }
     Ok(url)
 }
 
+// ─── 密钥占位符注入（看板只保存 ${name}，密钥值不落看板 HTML/数据库） ───
+
+/// 读取密钥管理全部密钥（name → content）。每次请求实时读取，改动即时生效。
+async fn load_secret_map(state: &State<'_, AppState>) -> std::collections::HashMap<String, String> {
+    state
+        .secret_key_mapper
+        .list(100)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|po| (po.name, po.content))
+        .collect()
+}
+
+/// 解析字符串中的密钥占位符：`${name}`（name 限 ASCII 字母数字下划线）替换为密钥值。
+///
+/// - 未登记的名称 → 报错（不静默发送占位符原文，避免上游把占位符当凭证造成困惑）
+/// - 名称为空或含其他字符的 `${...}` → 视为普通文本原样保留
+/// - 只做单趟替换，密钥值中的 `${...}` 不再展开（防递归注入）
+fn resolve_secret_placeholders(
+    input: &str,
+    secrets: &std::collections::HashMap<String, String>,
+) -> Result<String, AppError> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find('}') {
+            let name = &after[..end];
+            if !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                match secrets.get(name) {
+                    Some(value) => out.push_str(value),
+                    None => {
+                        return Err(AppError::Validation(format!(
+                            "密钥占位符 ${{{name}}} 未在密钥管理中登记，请先在 设置-密钥管理 中添加"
+                        )))
+                    }
+                }
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        // 非法占位符形态：原样输出 "${" 并继续扫描其余部分
+        out.push_str("${");
+        rest = after;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// 错误消息脱敏：reqwest 错误通常内嵌完整请求 URL（含替换后的密钥），
+/// 将解析后的 URL 整串替换回占位符形式，防止密钥经错误消息回流到看板。
+fn sanitize_error_message(msg: String, resolved_url: &str, placeholder_url: &str) -> String {
+    if resolved_url != placeholder_url {
+        msg.replace(resolved_url, placeholder_url)
+    } else {
+        msg
+    }
+}
+
 /// 看板 HTTP 数据源代理命令（widgetBridge 的 `http` 数据源经此出网）
+///
+/// 密钥占位符注入：看板 HTML/数据库中只保存 `${name}` 形式的占位符，
+/// url / 请求头 / 请求体在此处（Rust 进程内）从密钥管理取值替换后再发请求，
+/// 密钥值不进入前端 webview、不落看板内容；错误信息一律回显占位符形式防泄露。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn widget_http_fetch(
     state: State<'_, AppState>,
@@ -441,15 +516,40 @@ pub async fn widget_http_fetch(
     if method != "GET" && method != "POST" {
         return Err(AppError::Validation("仅允许 GET / POST 方法".into()));
     }
-    if let Some(body) = &req.body {
+
+    // ── 密钥占位符解析（占位符形式的原始值保留用于错误回显与脱敏） ──
+    let secrets = load_secret_map(&state).await;
+    let resolved_url = resolve_secret_placeholders(&req.url, &secrets)?;
+    let resolved_headers: Option<std::collections::HashMap<String, String>> = match &req.headers {
+        Some(headers) => {
+            let mut resolved = std::collections::HashMap::with_capacity(headers.len());
+            for (k, v) in headers {
+                resolved.insert(k.clone(), resolve_secret_placeholders(v, &secrets)?);
+            }
+            Some(resolved)
+        }
+        None => None,
+    };
+    let resolved_body = match &req.body {
+        Some(body) => Some(resolve_secret_placeholders(body, &secrets)?),
+        None => None,
+    };
+    // 请求体大小以替换后的为准（密钥值可能远长于占位符）
+    if let Some(body) = &resolved_body {
         if body.len() > WIDGET_HTTP_MAX_BODY_BYTES {
             return Err(AppError::Validation("请求体超过 64KB 上限".into()));
         }
     }
     let timeout_ms = req.timeout_ms.unwrap_or(WIDGET_HTTP_MAX_TIMEOUT_MS).clamp(100, WIDGET_HTTP_MAX_TIMEOUT_MS);
 
+    // 错误回显用占位符形式的 host（占位符在 host 位置时原 URL 可能无法解析，回退 "?"）
+    let display_host = url::Url::parse(&req.url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| "?".into());
     let mut current = validate_http_target(
-        url::Url::parse(&req.url).map_err(|e| AppError::Validation(format!("URL 非法: {e}")))?,
+        url::Url::parse(&resolved_url).map_err(|e| AppError::Validation(format!("URL 非法: {e}")))?,
+        &display_host,
         &entries,
     )
     .await?;
@@ -467,8 +567,8 @@ pub async fn widget_http_fetch(
                 .map_err(|e| AppError::Validation(format!("方法非法: {e}")))?,
             current.as_str(),
         );
-        // 请求头白名单透传
-        for (k, v) in req.headers.iter().flatten() {
+        // 请求头白名单透传（值已替换密钥占位符）
+        for (k, v) in resolved_headers.iter().flatten() {
             match k.to_ascii_lowercase().as_str() {
                 "authorization" | "content-type" | "accept" => {
                     builder = builder.header(k.as_str(), v.as_str());
@@ -477,16 +577,22 @@ pub async fn widget_http_fetch(
             }
         }
         if matches!(current_method, "POST") {
-            if let Some(body) = &req.body {
+            if let Some(body) = &resolved_body {
                 builder = builder.body(body.clone());
             }
         }
         let resp = builder
             .send()
             .await
-            .map_err(|e| AppError::Business(format!("HTTP 请求失败: {e}")))?;
+            .map_err(|e| {
+                AppError::Business(format!(
+                    "HTTP 请求失败: {}",
+                    sanitize_error_message(e.to_string(), &resolved_url, &req.url)
+                ))
+            })?;
         let status = resp.status();
-        // 3xx：Location 重新走完整校验（scheme/白名单/SSRF）后跟随
+        // 3xx：Location 重新走完整校验（scheme/白名单/SSRF）后跟随；
+        // Location 是服务端控制值，不做占位符替换（防止密钥被注入到重定向目标）
         if status.is_redirection() {
             let location = resp
                 .headers()
@@ -496,15 +602,23 @@ pub async fn widget_http_fetch(
             let next = current
                 .join(location)
                 .map_err(|e| AppError::Business(format!("重定向地址非法: {e}")))?;
+            let next_display = next.host_str().unwrap_or("?").to_string();
             // 301/302/303 的后续请求按惯例转 GET 且丢弃请求体
             if status.as_u16() != 307 && status.as_u16() != 308 {
                 current_method = "GET";
             }
-            current = validate_http_target(next, &entries).await?;
+            current = validate_http_target(next, &next_display, &entries).await?;
             continue;
         }
         // 响应体限 1MB，逐块读取
-        let bytes = read_capped(resp).await?;
+        let bytes = read_capped(resp)
+            .await
+            .map_err(|e| {
+                AppError::Business(format!(
+                    "读取响应失败: {}",
+                    sanitize_error_message(e, &resolved_url, &req.url)
+                ))
+            })?;
         return Ok(Res::ok(WidgetHttpFetchRes {
             status: status.as_u16(),
             body: String::from_utf8_lossy(&bytes).into_owned(),
@@ -513,23 +627,23 @@ pub async fn widget_http_fetch(
     Err(AppError::Business("重定向次数超过上限".into()))
 }
 
-/// 逐块读取响应体，超过上限即报错
+/// 逐块读取响应体，超过上限即报错（错误为原始消息文本，由调用方脱敏后包装）
 async fn read_capped(
     mut resp: reqwest::Response,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<Vec<u8>, String> {
     if let Some(len) = resp.content_length() {
         if len > WIDGET_HTTP_MAX_RESPONSE_BYTES as u64 {
-            return Err(AppError::Business("响应超过 1MB 上限".into()));
+            return Err("响应超过 1MB 上限".into());
         }
     }
     let mut buf = Vec::new();
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| AppError::Business(format!("读取响应失败: {e}")))?
+        .map_err(|e| e.to_string())?
     {
         if buf.len() + chunk.len() > WIDGET_HTTP_MAX_RESPONSE_BYTES {
-            return Err(AppError::Business("响应超过 1MB 上限".into()));
+            return Err("响应超过 1MB 上限".into());
         }
         buf.extend_from_slice(&chunk);
     }
@@ -587,5 +701,72 @@ mod http_fetch_tests {
         assert_eq!(split_host_port("example.com:http"), ("example.com:http", None));
         assert_eq!(split_host_port("[::1]:8080"), ("[::1]", Some(8080)));
         assert_eq!(split_host_port("[::1]"), ("[::1]", None));
+    }
+
+    fn secret_map(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn secret_placeholder_resolution() {
+        let secrets = secret_map(&[("poseidon_token", "SECRET_TOK"), ("api_key2", "k-2")]);
+
+        // 单个/多个占位符替换，前后文本保留
+        assert_eq!(
+            resolve_secret_placeholders("https://api.io/q?token=${poseidon_token}", &secrets).unwrap(),
+            "https://api.io/q?token=SECRET_TOK"
+        );
+        assert_eq!(
+            resolve_secret_placeholders("Bearer ${poseidon_token} tail ${api_key2}", &secrets).unwrap(),
+            "Bearer SECRET_TOK tail k-2"
+        );
+        // 密钥值中的占位符不做递归展开
+        let recursive = secret_map(&[("a", "${a}x")]);
+        assert_eq!(
+            resolve_secret_placeholders("${a}", &recursive).unwrap(),
+            "${a}x"
+        );
+        // 名称含非法字符 / 空 / 无右花括号 → 按普通文本保留
+        assert_eq!(
+            resolve_secret_placeholders("${not-a-secret} ${} ${unclosed", &secrets).unwrap(),
+            "${not-a-secret} ${} ${unclosed"
+        );
+        // 无占位符
+        assert_eq!(
+            resolve_secret_placeholders("plain text", &secrets).unwrap(),
+            "plain text"
+        );
+
+        // 未登记的合法名称 → 报错且点名
+        let err = resolve_secret_placeholders("${missing_key}", &secrets).unwrap_err();
+        let msg = match err {
+            AppError::Validation(m) => m,
+            other => panic!("应为 Validation 错误，实际: {other:?}"),
+        };
+        assert!(msg.contains("missing_key"), "错误信息应包含占位符名: {msg}");
+    }
+
+    #[test]
+    fn error_message_sanitization() {
+        // reqwest 错误内嵌完整 URL（含密钥）→ 替换回占位符形式
+        let msg = format!("error sending request for url (https://api.io/q?token=SECRET_TOK)");
+        let sanitized = sanitize_error_message(
+            msg,
+            "https://api.io/q?token=SECRET_TOK",
+            "https://api.io/q?token=${poseidon_token}",
+        );
+        assert_eq!(
+            sanitized,
+            "error sending request for url (https://api.io/q?token=${poseidon_token})"
+        );
+        assert!(!sanitized.contains("SECRET_TOK"));
+        // URL 与占位符一致（无密钥替换）时原样返回
+        assert_eq!(
+            sanitize_error_message("x".into(), "https://a.io/", "https://a.io/"),
+            "x"
+        );
     }
 }

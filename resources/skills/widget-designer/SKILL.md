@@ -46,6 +46,11 @@ setInterval(refresh, 30000)
 // 外部接口取数（受控代理：域名须在 设置-看板 HTTP 白名单，契约见数据源索引「HTTP」分组）
 const res = await window.axiom.getData('http', { url: 'https://prom.example.com/api/v1/query?query=up' })
 // res = { status, body }，body 为响应文本，JSON 接口自行 JSON.parse
+// 鉴权 Token 用 ${密钥名} 占位符（密钥管理中登记），严禁把真实 Token 写进看板 HTML：
+const auth = await window.axiom.getData('http', {
+  url: 'https://poseidon.example.com/api/v1/apps',
+  headers: { Authorization: 'Bearer ${poseidon_token}' },
+})
 
 // 推送订阅（可选；宿主转发采样轮次/告警分析等事件时触发，收到后刷新即可）
 window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
