@@ -2,7 +2,7 @@
 import { ref, computed, nextTick, watch, reactive, onMounted, onActivated, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import XSender from 'x-sender'
-import type { Options as XSenderOptions, MentionItem, TriggerItem } from 'x-sender'
+import type { Options as XSenderOptions, MentionItem, TriggerItem, TriggerConfig } from 'x-sender'
 import 'x-sender/lib/XSender.css'
 import {
     Send,
@@ -40,7 +40,8 @@ import { riskMeta } from '../meta'
 import type { QuickTemplate } from '../types'
 import type { ChatMessage as ChatMessageType } from '../types'
 import { hasProcessContent, isMessageAnswering, hasPinnedCards } from '../stores/chat/types'
-import type { ChatUploadFile } from '@/api/moudels/ops'
+import opsApi from '@/api/moudels/ops'
+import type { ChatUploadFile, QuickAction } from '@/api/moudels/ops'
 import type { ChatAttachment } from '../types'
 import skillApi from '@/api/moudels/skill'
 import mcpApi from '@/api/moudels/mcp'
@@ -303,18 +304,26 @@ function collapseAllProcesses() {
     for (const t of turns.value) turnOpen[t.id] = false
 }
 
-// ---- x-sender 输入框（/ 检索技能，@ 检索 MCP 服务器）----
+// ---- x-sender 输入框（/ 检索命令和技能，$ 仅检索技能，@ 检索 MCP 服务器）----
 const senderMountRef = ref<HTMLElement | null>(null)
 const xsenderWrapperRef = ref<HTMLElement | null>(null)
 /** 输入框当前文本（由 EVENT_COMMON_CHANGE 维护），用于 canSend 判断 */
 const senderText = ref('')
-const skillOptions = ref<TriggerItem[]>([])
+type SkillTriggerOption = TriggerItem & { description: string }
+const skillOptions = ref<SkillTriggerOption[]>([])
+const quickActions = ref<QuickAction[]>([])
 const mcpServers = ref<McpServerItem[]>([])
+const skillShortNames: Record<string, string> = {
+    'skin-designer': '皮肤设计器',
+    'widget-designer': '看板设计器',
+    'writing-skills': '编写技能',
+}
 let senderInstance: XSender | null = null
+let triggerDialogObserver: MutationObserver | null = null
 /** skills-changed 事件反注册函数（后端技能增删后刷新 / 候选） */
 let unlistenSkillsChanged: UnlistenFn | undefined
 const SENDER_BUS_KEY = 'OpsChatPage'
-const SENDER_PLACEHOLDER = '描述你要执行的操作，Enter 发送，Shift+Enter 换行；/ 检索技能，@ 检索 MCP 服务器'
+const SENDER_PLACEHOLDER = '描述你要执行的操作，Enter 发送，Shift+Enter 换行；/ 检索命令和技能，$ 检索技能，@ 检索 MCP 服务器'
 
 // ---- IME 组合输入（中文输入法）防吞字 ----
 // x-sender 的 compositionend 只重置内部标志、不做任何同步；组合提交后若最终 input 事件未触发
@@ -772,10 +781,75 @@ const selectedModelKey = computed({
 async function loadSkillOptions() {
     try {
         const list = await skillApi.list()
-        skillOptions.value = list.map((s) => ({ id: s.id, name: s.name }))
+        skillOptions.value = list
+            .map((s) => ({ id: `skill:${s.id}`, name: s.name, description: s.description ?? '' }))
+            .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
     } catch {
         // mock 等环境下无对应命令，联想列表置空即可
         skillOptions.value = []
+    }
+}
+
+async function loadQuickActions() {
+    try {
+        quickActions.value = (await opsApi.quickActionList()) ?? []
+    } catch {
+        quickActions.value = []
+    }
+}
+
+/** `/` 下内置命令排在自定义命令前，之后是技能；分类前缀直接参与过滤。 */
+function buildTriggerConfigs(): TriggerConfig[] {
+    const commandOptions = quickActions.value
+        .slice()
+        .sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'zh-CN'))
+        .map((action) => ({ id: `command:${action.id}`, name: action.name }))
+    const skillTriggerOptions = skillOptions.value.map((skill) => ({
+        ...skill,
+    }))
+    return [
+        { dialogTitle: '检索命令和技能', key: '/', options: [...commandOptions, ...skillTriggerOptions] },
+        { dialogTitle: '检索技能', key: '$', options: skillTriggerOptions },
+    ]
+}
+
+/** x-sender 的 TriggerConfig 只支持平铺选项；用首个可见行的伪元素显示分类标题。 */
+function syncTriggerDialogCategories() {
+    const main = senderMountRef.value?.querySelector<HTMLElement>('.chat-trigger-dialog-main')
+    if (!main) return
+
+    const rows = Array.from(main.querySelectorAll<HTMLElement>(':scope > .chat-trigger-dialog-item'))
+    const visibleRows = rows.filter((row) => getComputedStyle(row).display !== 'none')
+    let previousKind: 'command' | 'skill' | null = null
+
+    for (const row of rows) row.removeAttribute('data-category-label')
+    for (const row of visibleRows) {
+        const id = row.dataset.id ?? ''
+        const kind = id.startsWith('command:') ? 'command' : id.startsWith('skill:') ? 'skill' : null
+        if (!kind) continue
+        const name = row.dataset.name ?? ''
+        const option = kind === 'command'
+            ? quickActions.value.find((action) => `command:${action.id}` === id)
+            : skillOptions.value.find((skill) => skill.id === id)
+        const skillOption = kind === 'skill' ? option as SkillTriggerOption | undefined : undefined
+        const description = skillOption?.description ?? ''
+        const shortName = skillOption ? skillShortNames[skillOption.id.replace(/^skill:/, '')] ?? '' : ''
+        const displayName = `${kind === 'command' ? '/' : '$'}${name}${shortName ? `  ${shortName}` : ''}`
+        const presentationKey = `${kind}\u0000${name}\u0000${shortName}`
+        row.title = description ? `${displayName}\n${description}` : displayName
+        if (row.dataset.presentationKey !== presentationKey) {
+            const nameElement = row.querySelector<HTMLElement>('.chat-trigger-dialog-item-name')
+            if (nameElement) {
+                nameElement.replaceChildren()
+                const label = document.createElement('span')
+                label.className = 'ops-trigger-item-label'
+                label.textContent = displayName
+                nameElement.appendChild(label)
+                row.dataset.presentationKey = presentationKey
+            }
+        }
+        if (previousKind !== kind) row.dataset.categoryLabel = kind === 'command' ? '命令' : '技能'
+        previousKind = kind
     }
 }
 
@@ -793,10 +867,10 @@ async function loadMcpServers() {
 // TriggerDialog，不会自动感知外部变更，需重拉后 updateConfig 重建弹层；
 // @ 的 MCP 候选走 asyncMatch 闭包读 mcpServers.value，重拉即生效。
 async function refreshTriggerOptions() {
-    await Promise.all([loadSkillOptions(), loadMcpServers()])
+    await Promise.all([loadSkillOptions(), loadQuickActions(), loadMcpServers()])
     if (!senderInstance) return
     senderInstance.updateConfig({
-        triggerConfig: [{ dialogTitle: '搜索技能', key: '/', options: skillOptions.value }],
+        triggerConfig: buildTriggerConfigs(),
     })
 }
 
@@ -825,8 +899,17 @@ const ComponentBase = XSender.Component as unknown as new (...args: unknown[]) =
 // /技能 卡片：隐藏 span 携带技能名，使 getText()（取 textContent）把技能名带进发送文本
 class SkillTriggerComponent extends ComponentBase {
     render(): string {
-        const data = this.data as unknown as { id: string; name: string }
-        return `<span style="display:inline-flex;align-items:center;gap:2px;border:1px solid rgba(var(--app-success-rgb),.4);background:rgba(var(--app-success-rgb),.08);border-radius:6px;padding:1px 8px;margin:0 2px;font-size:12px;line-height:1.6"><span style="color:var(--app-success-deep);font-weight:600">/技能: </span><span>${escapeHtml(data.name)}</span><span style="display:none">${escapeHtml(data.name)}</span></span>`
+        const data = this.data as unknown as { id: string; name: string; key: string }
+        const marker = data.key === '$' ? '$技能: ' : '/技能: '
+        return `<span style="display:inline-flex;align-items:center;gap:2px;border:1px solid rgba(var(--app-success-rgb),.4);background:rgba(var(--app-success-rgb),.08);border-radius:6px;padding:1px 8px;margin:0 2px;font-size:12px;line-height:1.6"><span style="color:var(--app-success-deep);font-weight:600">${marker}</span><span>${escapeHtml(data.name)}</span><span style="display:none">${escapeHtml(data.name)}</span></span>`
+    }
+}
+
+// 命令卡的隐藏文本保留实际命令，发送后仍由对话智能体理解并走原有权限审查流程。
+class QuickActionTriggerComponent extends ComponentBase {
+    render(): string {
+        const data = this.data as unknown as { name: string; command: string }
+        return `<span style="display:inline-flex;align-items:center;gap:2px;border:1px solid rgba(var(--app-accent-rgb),.4);background:rgba(var(--app-accent-rgb),.08);border-radius:6px;padding:1px 8px;margin:0 2px;font-size:12px;line-height:1.6"><span style="color:var(--app-accent);font-weight:600">/命令: </span><span>${escapeHtml(data.name)}</span><span style="display:none">\n执行快捷命令：${escapeHtml(data.command)}</span></span>`
     }
 }
 
@@ -850,7 +933,7 @@ async function initSender() {
     senderInitPromise = (async () => {
         await nextTick()
         if (!senderMountRef.value) return
-        await Promise.all([loadSkillOptions(), loadMcpServers()])
+        await Promise.all([loadSkillOptions(), loadQuickActions(), loadMcpServers()])
         if (!senderMountRef.value || senderInstance) return
 
         const options: XSenderOptions = {
@@ -859,7 +942,7 @@ async function initSender() {
             device: 'pc',
             maxLength: 10000,
             mentionConfig: buildMentionConfig(),
-            triggerConfig: [{ dialogTitle: '搜索技能', key: '/', options: skillOptions.value }],
+            triggerConfig: buildTriggerConfigs(),
             // Enter 发送，Shift/Ctrl+Enter 换行
             keyboardSendFun: (event: KeyboardEvent) =>
                 !event.shiftKey && !event.ctrlKey && (event.key === 'Enter' || event.code === 'NumpadEnter'),
@@ -869,7 +952,17 @@ async function initSender() {
 
         senderInstance = new XSender(senderMountRef.value, options)
         senderInstance.useComponent('skill-trigger', SkillTriggerComponent as unknown as typeof XSender.Component)
+        senderInstance.useComponent('quick-action-trigger', QuickActionTriggerComponent as unknown as typeof XSender.Component)
         senderInstance.useComponent('mcp-mention', McpMentionComponent as unknown as typeof XSender.Component)
+
+        triggerDialogObserver?.disconnect()
+        triggerDialogObserver = new MutationObserver(syncTriggerDialogCategories)
+        triggerDialogObserver.observe(senderMountRef.value, {
+            attributes: true,
+            attributeFilter: ['style'],
+            childList: true,
+            subtree: true,
+        })
 
         senderInstance.bus.on(SENDER_BUS_KEY, XSender.EventSet.EVENT_COMMON_SEND, () => {
             void send()
@@ -879,13 +972,29 @@ async function initSender() {
             if (senderComposing) return
             senderText.value = senderInstance?.getText() ?? ''
         })
-        // 选中 /技能：移除默认标签，换成自定义卡片
+        // 选中 /命令、/技能 或 $技能：移除默认标签，换成带有安全文本的自定义卡片
         senderInstance.bus.on(SENDER_BUS_KEY, XSender.EventSet.EVENT_EDITOR_INSERT_TRIGGER, async (data: { id: string; name: string; key: string }) => {
             if (!senderInstance) return
+            const [kind, id] = data.id.split(/:(.*)/s, 2)
+            if (kind === 'command') {
+                const action = quickActions.value.find((item) => item.id === id)
+                if (!action) return
+                await senderInstance.nextTick()
+                await senderInstance.removeTrigger(data.key, [data.id])
+                senderInstance.focus()
+                await senderInstance.setComponent('quick-action-trigger', {
+                    name: action.name,
+                    command: action.command,
+                })
+                return
+            }
+            if (kind !== 'skill') return
+            const skill = skillOptions.value.find((item) => item.id === data.id)
+            if (!skill) return
             await senderInstance.nextTick()
             await senderInstance.removeTrigger(data.key, [data.id])
             senderInstance.focus()
-            await senderInstance.setComponent('skill-trigger', { id: data.id, name: data.name })
+            await senderInstance.setComponent('skill-trigger', { id: skill.id, name: skill.name, key: data.key })
         })
         // 选中 @MCP：同上，用干净的服务器名（下拉项可能带「（未连接）」后缀）
         senderInstance.bus.on(SENDER_BUS_KEY, XSender.EventSet.EVENT_EDITOR_INSERT_MENTION, async (data: { id: string; name: string }) => {
@@ -922,6 +1031,8 @@ async function initSender() {
 }
 
 function destroySender() {
+    triggerDialogObserver?.disconnect()
+    triggerDialogObserver = null
     xsenderWrapperRef.value?.removeEventListener('paste', onPaste, true)
     senderMountRef.value?.removeEventListener('keydown', handleEditorKeyDownCapture, true)
     if (!senderInstance) return
@@ -1833,7 +1944,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="input-foot">
-          <span class="ops-mono-tag ops-text-faint">/ 检索技能，@ 检索 MCP 服务器；支持上传图片和文本文件，可直接粘贴</span>
+          <span class="ops-mono-tag ops-text-faint">/ 检索命令和技能，$ 仅检索技能，@ 检索 MCP 服务器；支持上传图片和文本文件，可直接粘贴</span>
           <span v-if="tokenUsage" class="token-stats ops-mono-tag ops-text-faint">
             <span
               v-if="contextPercent !== undefined"
@@ -2609,6 +2720,49 @@ onBeforeUnmount(() => {
 
 :deep(.chat-mention-dialog-empty .empty-label) {
   color: var(--app-text-tertiary);
+}
+
+:deep(.chat-trigger-dialog-main .chat-trigger-dialog-item[data-category-label]) {
+  flex-wrap: wrap;
+  padding-top: 5px;
+}
+
+:deep(.chat-trigger-dialog-wrap) {
+  max-width: calc(100vw - 24px);
+}
+
+:deep(.chat-trigger-dialog-main) {
+  width: min(380px, calc(100vw - 32px));
+  max-width: 100%;
+}
+
+:deep(.chat-trigger-dialog-main .chat-trigger-dialog-item[data-category-label]::before) {
+  content: attr(data-category-label);
+  display: block;
+  flex: 0 0 100%;
+  padding: 0 4px 2px;
+  color: var(--app-text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  user-select: none;
+}
+
+:deep(.chat-trigger-dialog-main .chat-trigger-dialog-item[data-category-label] .chat-trigger-dialog-item-name) {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+:deep(.chat-trigger-dialog-main .ops-trigger-item-label) {
+  flex: 0 0 auto;
+}
+
+:deep(.chat-trigger-dialog-main .chat-trigger-dialog-item-name) {
+  font-size: 13px !important;
+  line-height: 20px !important;
 }
 
 :deep(.chat-rich-text::-webkit-scrollbar) {
