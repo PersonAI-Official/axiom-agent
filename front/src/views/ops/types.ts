@@ -1,3 +1,5 @@
+import type { ChatAnnotation } from '@/utils/chatAnnotations'
+
 // 服务器状态
 export type ServerStatus = "online" | "offline" | "warning"
 
@@ -229,6 +231,8 @@ export interface ChatMessage {
   conversationId?: string
   /** 用户消息附带的文件/图片 */
   attachments?: ChatAttachment[]
+  /** 用户消息随发评论（对历史消息选中文字的批注，content 发送时拼接自包含块） */
+  annotations?: ChatAnnotation[]
   /** 运行中的追加消息尚未被 ReAct 循环消费时显示排队状态 */
   queued?: boolean
   command?: ChatCommand

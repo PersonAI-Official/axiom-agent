@@ -1,0 +1,155 @@
+/* 对话评论气泡/编辑器/预览（body 挂载的全局样式，配合 utils/chatAnnotations.ts） */
+
+.ax-annotation-popover {
+    position: fixed;
+    z-index: 3000;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid var(--el-border-color-light);
+    background: var(--el-bg-color-overlay, var(--el-bg-color));
+    box-shadow: var(--el-box-shadow-light);
+    font-size: 12px;
+    color: var(--el-text-color-primary);
+}
+
+.ax-annotation-popover[data-mode='toolbar'] {
+    flex-direction: row;
+    padding: 4px;
+}
+
+.ax-annotation-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--el-color-primary);
+    color: var(--el-color-white);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.ax-annotation-trigger:hover {
+    background: var(--el-color-primary-light-3);
+}
+
+.ax-annotation-popover blockquote {
+    margin: 0;
+    padding: 6px 8px;
+    max-height: 88px;
+    overflow: hidden;
+    border-left: 2px solid var(--el-color-primary-light-5);
+    border-radius: 0 4px 4px 0;
+    background: var(--el-fill-color-light);
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.ax-annotation-popover textarea {
+    width: 296px;
+    height: 64px;
+    padding: 6px 8px;
+    border: 1px solid var(--el-border-color);
+    border-radius: 6px;
+    background: var(--el-fill-color-blank);
+    color: var(--el-text-color-primary);
+    font: 12px/1.5 inherit;
+    resize: none;
+    box-sizing: border-box;
+}
+
+.ax-annotation-popover textarea:focus {
+    outline: none;
+    border-color: var(--el-color-primary);
+}
+
+.ax-annotation-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.ax-annotation-actions button {
+    padding: 4px 12px;
+    border: 1px solid var(--el-border-color);
+    border-radius: 6px;
+    background: var(--el-fill-color-blank);
+    color: var(--el-text-color-regular);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.ax-annotation-actions .ax-annotation-save {
+    border-color: var(--el-color-primary);
+    background: var(--el-color-primary);
+    color: var(--el-color-white);
+}
+
+.ax-annotation-actions .ax-annotation-save:disabled {
+    border-color: var(--el-border-color-lighter);
+    background: var(--el-fill-color-light);
+    color: var(--el-text-color-placeholder);
+    cursor: not-allowed;
+}
+
+/* 评论 chip（消息气泡上的引用标记 / 输入区待发送条目） */
+.ax-annotation-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 320px;
+    padding: 2px 8px;
+    border: 1px solid var(--el-color-primary-light-7);
+    border-radius: 10px;
+    background: var(--el-color-primary-light-9);
+    color: var(--el-text-color-regular);
+    font-size: 11px;
+    line-height: 1.4;
+    cursor: pointer;
+    user-select: none;
+}
+
+.ax-annotation-chip:hover {
+    border-color: var(--el-color-primary-light-5);
+}
+
+.ax-annotation-chip .ax-annotation-chip-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 悬浮预览 tooltip（body 挂载） */
+.ax-annotation-tooltip {
+    position: fixed;
+    z-index: 3000;
+    max-width: 340px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--el-border-color-light);
+    background: var(--el-bg-color-overlay, var(--el-bg-color));
+    box-shadow: var(--el-box-shadow-light);
+    color: var(--el-text-color-primary);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-all;
+    pointer-events: auto;
+}
+
+/* 跳转高亮目标消息正文容器 */
+.ax-annotation-highlight {
+    outline: 2px solid var(--el-color-primary-light-5);
+    outline-offset: 2px;
+    border-radius: 8px;
+    transition: outline-color 0.3s;
+}

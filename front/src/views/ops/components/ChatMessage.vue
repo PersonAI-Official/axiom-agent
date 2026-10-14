@@ -19,6 +19,7 @@ import {
     HelpCircle,
     Undo2,
     Quote,
+    MessageSquareText,
 } from 'lucide-vue-next'
 import Badge from './Badge.vue'
 import MarkdownContent from './MarkdownContent.vue'
@@ -26,6 +27,7 @@ import SubAgentCard from './SubAgentCard.vue'
 import RunCommandCard from './RunCommandCard.vue'
 import WidgetToolCard from './WidgetToolCard.vue'
 import ExecSqlCard from './ExecSqlCard.vue'
+import { annotationTooltip } from '@/utils/chatAnnotations'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
 import type { ChatMessage, FileDownloadInfo, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
 import { hasProcessContent, isMessageAnswering, hasPinnedCards as msgHasPinnedCards, isPinnedPermission, isPinnedAskUser, isPinnedScriptConfirm } from '../stores/chat/types'
@@ -1125,6 +1127,9 @@ async function onRejectTool(tool: ToolCallInfo) {
           v-if="message.content || isUser"
           class="bubble"
           :class="isUser ? 'bubble--user' : 'bubble--agent'"
+          :data-annotation-source="message.streaming ? undefined : 'true'"
+          :data-streaming="message.streaming ? 'true' : undefined"
+          :data-message-id="message.id"
         >
           <MarkdownContent
             v-if="!isUser"
@@ -1132,6 +1137,25 @@ async function onRejectTool(tool: ToolCallInfo) {
             :animate="!!message.streaming"
           />
           <template v-else>{{ message.content }}</template>
+        </div>
+        <!-- 随消息发送的评论（对历史消息选中文字的批注）：chip 可 hover 预览、点击跳转高亮原消息 -->
+        <div
+          v-if="isUser && message.annotations?.length"
+          class="bubble-annotations"
+        >
+          <span
+            v-for="(annotation, idx) in message.annotations"
+            :key="annotation.id"
+            class="ax-annotation-chip"
+            role="button"
+            tabindex="0"
+            :data-annotation-source-id="annotation.messageId"
+            :data-annotation-tooltip="annotationTooltip(annotation)"
+            :title="`评论 ${idx + 1}`"
+          >
+            <MessageSquareText :size="12" />
+            <span class="ax-annotation-chip-text">{{ annotation.comment }}</span>
+          </span>
         </div>
         <button
           v-if="isUser && message.conversationId"
@@ -1323,6 +1347,14 @@ async function onRejectTool(tool: ToolCallInfo) {
     right: 42px;
     left: auto;
   }
+}
+
+/* 用户消息随发评论 chips（hover 预览与点击跳转由 chatAnnotations 全局委托处理） */
+.bubble-annotations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .bubble-copy-btn {

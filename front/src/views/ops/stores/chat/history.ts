@@ -3,6 +3,7 @@ import type { AguiPayload, MsgRef } from './types'
 import { applySubAgentEvent } from './sub_agent'
 import { buildDedupId, captureTokenUsage, findExecSqlHost } from './events'
 import { formatToolArgs, mapExecStatus, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, parseExecVoStatus, detectDetachedRunning, uid } from './types'
+import { stripAnnotatedContent } from '@/utils/chatAnnotations'
 
 /**
  * 回放一页子智能体历史事件：聚合执行卡片并入消息流（按 ts 归位），
@@ -106,10 +107,13 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             const input = p.input as { question?: unknown } | undefined
             const q = typeof input?.question === 'string' ? input.question : ''
             if (q) {
+                // 评论随 content 自包含拼接落库，回放时拆解恢复原文与评论元数据
+                const { content, annotations } = stripAnnotatedContent(q)
                 messages.push({
                     id: uid(),
                     role: 'user',
-                    content: q,
+                    content,
+                    annotations: annotations.length ? annotations : undefined,
                     conversationId: strVal(p.conversationId) || undefined,
                     ts: tsOf(p),
                 })
@@ -309,10 +313,13 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             if (customName === 'USER_MESSAGE') {
                 const q = strVal(value?.question)
                 if (q) {
+                    // 与 RUN_STARTED 同源：评论自包含块拆解恢复
+                    const { content, annotations } = stripAnnotatedContent(q)
                     messages.push({
                         id: uid(),
                         role: 'user',
-                        content: q,
+                        content,
+                        annotations: annotations.length ? annotations : undefined,
                         conversationId: strVal(p.conversationId) || undefined,
                         ts: tsOf(p),
                     })

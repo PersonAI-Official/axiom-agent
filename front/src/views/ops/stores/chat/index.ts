@@ -9,6 +9,7 @@ import { isMock } from '@/mock'
 import type { ChatMessage, ChatSession, SubAgentExecution, SubAgentRef } from '../../types'
 import type { ChatUploadFile } from '@/api/moudels/ops'
 import type { ChatAttachment } from '../../types'
+import { composeAnnotatedContent, type ChatAnnotation } from '@/utils/chatAnnotations'
 import type { AguiPayload, MsgRef, SubAgentPageState } from './types'
 import { uid, formatToolArgs } from './types'
 import type { EventHandlerDeps } from './events'
@@ -557,7 +558,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         text: string,
         files?: ChatUploadFile[],
         attachments?: ChatAttachment[],
-        model?: { code: string; type: 'remote' | 'local' } | null
+        model?: { code: string; type: 'remote' | 'local' } | null,
+        annotations?: ChatAnnotation[]
     ) {
         await init()
         const session = current.value
@@ -569,6 +571,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
             role: 'user',
             content: text,
             attachments,
+            // 评论元数据仅前端展示用；发送文本由 composeAnnotatedContent 自包含拼接
+            annotations: annotations?.length ? annotations : undefined,
             // 运行中追加的消息需要等待 ReAct 循环消费，明确显示其排队状态。
             queued: wasResponding,
             ts: Date.now(),
@@ -581,7 +585,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         try {
             await $api.ops.chatSend(
                 session.id,
-                text,
+                // 评论随 content 拼接发送（落库/回放/模型上下文自包含，回放时拆解恢复）
+                composeAnnotatedContent(text, annotations ?? []),
                 files,
                 model?.code ?? null,
                 model?.type ?? null

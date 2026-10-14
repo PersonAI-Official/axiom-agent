@@ -30,6 +30,7 @@ import {
     ChevronsDownUp,
     Lock,
     Quote,
+    MessageSquareText,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -40,6 +41,14 @@ import { riskMeta } from '../meta'
 import type { QuickTemplate } from '../types'
 import type { ChatMessage as ChatMessageType } from '../types'
 import { hasProcessContent, isMessageAnswering, hasPinnedCards } from '../stores/chat/types'
+import {
+    mountChatAnnotationSelection,
+    mountChatAnnotationPreviews,
+    openChatAnnotationEditor,
+    annotationTooltip,
+    type ChatAnnotation,
+} from '@/utils/chatAnnotations'
+import '@/utils/chatAnnotations.css'
 import opsApi from '@/api/moudels/ops'
 import type { ChatUploadFile, QuickAction } from '@/api/moudels/ops'
 import type { ChatAttachment } from '../types'
@@ -1186,6 +1195,32 @@ const QUOTE_MAX_LEN = 200
 /** 待发送的引用回答（截断后的文本）；发送时拼接为「你之前回答 ```引用``` 用户输入」 */
 const pendingQuote = ref<string | null>(null)
 
+// ---- 对话评论：消息正文选中文字撰写评论，随下一条消息发送 ----
+
+/** 待发送评论（选中正文 → 气泡撰写）；发送时由 store 拼接为自包含评论块 */
+const pendingAnnotations = ref<ChatAnnotation[]>([])
+/** 待发送评论编辑器销毁函数（同时只开一个编辑器） */
+let annotationEditorDispose: (() => void) | null = null
+/** 选中评论气泡/预览挂载的销毁函数（onMounted 挂载、onBeforeUnmount 销毁） */
+let destroyAnnotationSelection: (() => void) | null = null
+let destroyAnnotationPreviews: (() => void) | null = null
+
+function addPendingAnnotation(annotation: ChatAnnotation) {
+    pendingAnnotations.value.push(annotation)
+}
+
+function removePendingAnnotation(id: string) {
+    pendingAnnotations.value = pendingAnnotations.value.filter((a) => a.id !== id)
+}
+
+function editPendingAnnotation(annotation: ChatAnnotation, event: Event) {
+    annotationEditorDispose?.()
+    const anchor = event.currentTarget as HTMLElement
+    annotationEditorDispose = openChatAnnotationEditor(anchor, annotation, (updated) => {
+        pendingAnnotations.value = pendingAnnotations.value.map((a) => (a.id === updated.id ? updated : a))
+    })
+}
+
 function handleQuote(content: string) {
     const text = content.trim()
     if (!text) return
@@ -1193,11 +1228,12 @@ function handleQuote(content: string) {
     senderInstance?.focus()
 }
 
-// 切换会话时清空引用，避免把其他会话的回答带进新会话
+// 切换会话时清空引用与待发送评论，避免把其他会话的内容带进新会话
 watch(
     () => chat.current?.id,
     () => {
         pendingQuote.value = null
+        pendingAnnotations.value = []
     }
 )
 
@@ -1209,7 +1245,7 @@ const isAutoAnalysisSession = computed(() => chat.current?.questType === QUEST_T
 const canSend = computed(
     () =>
         !isAutoAnalysisSession.value &&
-        (!!senderText.value.trim() || pendingFiles.value.length > 0 || !!pendingQuote.value)
+        (!!senderText.value.trim() || pendingFiles.value.length > 0 || !!pendingQuote.value || pendingAnnotations.value.length > 0)
 )
 
 const isResponding = computed(() => !!chat.current?.isResponding)
@@ -1390,7 +1426,9 @@ async function send(text?: string) {
         ? `你之前回答\n\n\`\`\`\n${quote}\n\`\`\`${input ? `\n\n${input}` : ''}`
         : input
     const files = pendingFiles.value.slice()
-    if ((!content && files.length === 0) || sending.value) return
+    // 评论与正文/引用/文件一样构成可发送内容
+    const annotations = pendingAnnotations.value.slice()
+    if ((!content && files.length === 0 && annotations.length === 0) || sending.value) return
     // 回答中也允许发送：新消息由后端入队，ReAct 循环在下一轮请求前插入上下文继续对话
     // 同批用户输入（工具权限 / askUser 提问）未全部提交前不允许继续问答（防止打断待确认批次）
     if (hasPendingInput.value) return
@@ -1410,6 +1448,7 @@ async function send(text?: string) {
     }
     pendingFiles.value = []
     pendingQuote.value = null
+    pendingAnnotations.value = []
     sending.value = true
     try {
         // 构建上传文件列表 + 附件展示信息
@@ -1429,7 +1468,7 @@ async function send(text?: string) {
                 size: f.size,
             }))
             : undefined
-        await chat.send(content, uploadFiles, attachments, model)
+        await chat.send(content, uploadFiles, attachments, model, annotations)
     } catch {
         // 发送失败：上方已清空输入框，这里回填内容避免用户输入丢失；
         // 错误提示由 invoke 层统一弹出，不再重复提示
@@ -1437,6 +1476,7 @@ async function send(text?: string) {
             const draft = senderInstance.getText().trim()
             await senderInstance.setText(draft ? `${content}\n${draft}` : content)
         }
+        pendingAnnotations.value = annotations
         return
     } finally {
         sending.value = false
@@ -1625,10 +1665,34 @@ watch(
     }
 )
 
+// 对话评论交互（选中气泡 + chip 预览/跳转）挂载在消息流滚动容器上，
+// 该容器同样随会话有无销毁/重建，会话出现后等 DOM 就绪再（重新）挂载
+watch(
+    () => !!chat.current,
+    async (hasSession) => {
+        await nextTick()
+        destroyAnnotationSelection?.()
+        destroyAnnotationPreviews?.()
+        destroyAnnotationSelection = null
+        destroyAnnotationPreviews = null
+        if (hasSession && scrollRef.value) {
+            destroyAnnotationSelection = mountChatAnnotationSelection(scrollRef.value, addPendingAnnotation)
+            destroyAnnotationPreviews = mountChatAnnotationPreviews(scrollRef.value)
+        }
+    },
+    { immediate: true }
+)
+
 onBeforeUnmount(() => {
     unlistenSkillsChanged?.()
     unlistenSkillsChanged = undefined
     destroySender()
+    annotationEditorDispose?.()
+    annotationEditorDispose = null
+    destroyAnnotationSelection?.()
+    destroyAnnotationSelection = null
+    destroyAnnotationPreviews?.()
+    destroyAnnotationPreviews = null
 })
 </script>
 
@@ -1832,6 +1896,30 @@ onBeforeUnmount(() => {
           <ShieldCheck :size="12" />
           <span>{{ pendingInputHint }}</span>
         </div>
+        <!-- 待发送评论（消息正文选中文字的批注，随下一条消息一起发送） -->
+        <div v-if="pendingAnnotations.length" class="pending-annotations">
+          <div
+            v-for="(annotation, idx) in pendingAnnotations"
+            :key="annotation.id"
+            class="ax-annotation-chip pending-annotation-chip"
+            role="button"
+            tabindex="0"
+            :data-annotation-tooltip="annotationTooltip(annotation)"
+            :title="`编辑评论 ${idx + 1}`"
+            @click="editPendingAnnotation(annotation, $event)"
+          >
+            <MessageSquareText :size="12" />
+            <span class="ax-annotation-chip-text">{{ annotation.comment }}</span>
+            <button
+              class="pending-annotation-remove"
+              type="button"
+              :title="`移除评论 ${idx + 1}`"
+              @click.stop="removePendingAnnotation(annotation.id)"
+            >
+              <X :size="10" />
+            </button>
+          </div>
+        </div>
         <!-- 待发送引用卡片（引用 AI 回答，随下一条消息一起发送） -->
         <div v-if="pendingQuote" class="quote-card">
           <Quote :size="13" class="quote-card-icon" />
@@ -1992,6 +2080,37 @@ onBeforeUnmount(() => {
 .chat-page {
   display: flex;
   height: 100%;
+}
+
+/* ---- 待发送评论（复用全局 ax-annotation-chip 基础样式，追加布局） ---- */
+.pending-annotations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 2px 0;
+}
+
+.pending-annotation-chip {
+  cursor: pointer;
+}
+
+.pending-annotation-remove {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  flex: none;
+
+  &:hover {
+    background: var(--el-fill-color-dark);
+    color: var(--el-text-color-primary);
+  }
 }
 
 /* ---- 无会话：系统核心功能说明页 ---- */
