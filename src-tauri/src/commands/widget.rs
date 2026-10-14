@@ -151,15 +151,25 @@ pub fn open_widget_window(
         return Ok(false);
     }
 
-    // 默认位置：主屏右下角留边放置；有持久化几何则恢复
+    // 几何全程使用逻辑像素（builder 的 position/inner_size 语义）：
+    // monitor.size() 是物理像素，HiDPI 屏必须除以 scale_factor，否则默认位置
+    // 会跑到屏幕外；持久化几何（前端按逻辑像素回写）也钳制回屏内，
+    // 防护跨不同分辨率/缩放屏幕保存的旧几何超屏或出屏
     let (mut x, mut y) = (100.0_f64, 100.0_f64);
     let (mut w, mut h) = (WIDGET_WINDOW_DEFAULT_W, WIDGET_WINDOW_DEFAULT_H);
     if let Ok(Some(monitor)) = app.primary_monitor() {
-        let size = monitor.size();
-        x = (size.width as f64 - WIDGET_WINDOW_DEFAULT_W - 40.0).max(0.0);
-        y = (size.height as f64 - WIDGET_WINDOW_DEFAULT_H - 60.0).max(0.0);
-    }
-    if let (Some(gx), Some(gy), Some(gw), Some(gh)) = (po.win_x, po.win_y, po.win_w, po.win_h) {
+        let scale = monitor.scale_factor().max(1.0);
+        let screen_w = monitor.size().width as f64 / scale;
+        let screen_h = monitor.size().height as f64 / scale;
+        x = (screen_w - WIDGET_WINDOW_DEFAULT_W - 40.0).max(0.0);
+        y = (screen_h - WIDGET_WINDOW_DEFAULT_H - 60.0).max(0.0);
+        if let (Some(gx), Some(gy), Some(gw), Some(gh)) = (po.win_x, po.win_y, po.win_w, po.win_h) {
+            w = (gw.max(160) as f64).min(screen_w);
+            h = (gh.max(120) as f64).min(screen_h);
+            x = (gx as f64).clamp(0.0, (screen_w - w).max(0.0));
+            y = (gy as f64).clamp(0.0, (screen_h - h).max(0.0));
+        }
+    } else if let (Some(gx), Some(gy), Some(gw), Some(gh)) = (po.win_x, po.win_y, po.win_w, po.win_h) {
         x = gx as f64;
         y = gy as f64;
         w = gw.max(160) as f64;

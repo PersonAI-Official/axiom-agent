@@ -624,10 +624,25 @@ function handleCompositionEnd(e: CompositionEvent) {
 
 /** 组合期间的 Enter 是 IME 候选确认键：部分引擎 keydown.isComposing 不可靠（缺失或为 false），
  *  放行会让 x-sender 直接触发 EVENT_COMMON_SEND——组合文本尚未落入 DOM，整段丢失。
- *  x-sender 的 keydown 绑在编辑器元素上（同一元素目标阶段无法抢先），必须在祖先捕获阶段拦截 */
+ *  x-sender 的 keydown 绑在编辑器元素上；IME Enter 和原生选区键都在祖先捕获阶段处理 */
 function handleEditorKeyDownCapture(e: KeyboardEvent) {
-    if (!senderComposing) return
-    if (e.key === 'Enter' || e.code === 'NumpadEnter') e.stopPropagation()
+    if (senderComposing && (e.key === 'Enter' || e.code === 'NumpadEnter')) {
+        e.stopPropagation()
+        return
+    }
+
+    // x-sender implements Ctrl/Meta+A and left/right movement itself. Its custom
+    // selection code drops Shift and does not account for Home/End, so preserve
+    // the browser's native contenteditable selection and caret behavior here.
+    const selectAll = (e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A' || e.code === 'KeyA')
+    const homeOrEnd = e.key === 'Home' || e.key === 'End'
+    const shiftedArrow = e.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)
+    if (selectAll || homeOrEnd || shiftedArrow) {
+        // Stop x-sender's target listener (and global shortcut handlers) while
+        // leaving the default action untouched for the browser.
+        e.stopPropagation()
+        e.stopImmediatePropagation()
+    }
 }
 
 /** 发送前兜底：组合刚结束（内部模型可能滞后于 DOM）时，先合并碎片节点再补发 input 并等一帧，

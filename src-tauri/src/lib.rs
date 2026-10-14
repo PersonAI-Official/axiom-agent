@@ -844,6 +844,44 @@ mod migration_tests {
     }
 }
 
+// ==================== 启动窗口适配 ====================
+
+/// 主窗口启动尺寸适配：把窗口钳制到所在屏幕逻辑分辨率内并居中。
+///
+/// 不再使用 tauri.conf.json 的 `maximized: true`：macOS 上它经 tao 主线程
+/// 异步 `zoom()` 实现，创建期窗口尚未落到目标屏幕，标准帧存在时序/多屏
+/// 不确定性，实测会出现与配置和屏幕都对不上的超屏窗口（如 1428×937）。
+/// 这里改为显式按显示器逻辑分辨率近似可用区（tao 不暴露 visibleFrame，
+/// 预留菜单栏/标题栏/Dock 余量）钳制尺寸，行为跨平台跨屏幕确定。
+fn fit_main_window_to_screen(app: &tauri::App) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let scale = monitor.scale_factor().max(1.0);
+    let screen_w = monitor.size().width as f64 / scale;
+    let screen_h = monitor.size().height as f64 / scale;
+    // 可用区预留：宽 40（窗口边框），高 100（菜单栏 ~37 + 标题栏 ~28 + Dock 余量）
+    let avail_w = (screen_w - 40.0).max(640.0);
+    let avail_h = (screen_h - 100.0).max(480.0);
+    let Ok(inner) = window.inner_size() else {
+        return;
+    };
+    let (w, h) = (
+        (inner.width as f64 / scale).min(avail_w),
+        (inner.height as f64 / scale).min(avail_h),
+    );
+    // 未超屏时保持配置尺寸，不动用户窗口
+    if (w - inner.width as f64 / scale).abs() > 0.5
+        || (h - inner.height as f64 / scale).abs() > 0.5
+    {
+        let _ = window.set_size(tauri::LogicalSize::new(w, h));
+    }
+    let _ = window.center();
+}
+
 // ==================== 应用入口 ====================
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -886,6 +924,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // 0. 主窗口启动尺寸适配（钳制到屏幕可用区并居中，见函数注释）
+            fit_main_window_to_screen(app);
+
             // 1. 初始化路径（对应 Java RuntimePathUtils.initializeSystemProperties）
             // resources 与 .vite-dev-port 基于项目根（打包=安装目录，开发=仓库根）；
             // data 目录单独用 get_data_root()：打包=安装目录，开发固定 target/<profile>/data；
