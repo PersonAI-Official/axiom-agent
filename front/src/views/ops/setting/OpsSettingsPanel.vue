@@ -609,7 +609,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 <template #label>
                     <span>域名白名单</span>
                     <el-tooltip
-                        content="看板通过 window.axiom.getData('http', …) 拉取外部接口数据时，仅允许访问此白名单内的域名。每行一条：裸 host（如 prom.example.com，不限协议端口）或 scheme://host[:port]（精确匹配）。留空表示全部拒绝。禁止访问内网/回环地址。"
+                        content="看板通过 window.axiom.getData('http', …) 拉取外部接口数据时，仅允许访问此白名单内的域名。每行一条：裸 host（如 prom.example.com，不限协议端口）或 scheme://host[:port]（精确匹配）。留空表示全部拒绝。内网地址由下方「允许访问内网地址」控制（默认允许）。"
                         placement="top"
                     >
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
@@ -623,6 +623,22 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     @update:model-value="(value: string) => updateForm('widgetHttpAllowlist', value)"
                 />
                 <div class="hint">保存后即时生效；不在白名单的请求会被拒绝并在看板显示占位提示</div>
+            </el-form-item>
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>允许访问内网地址</span>
+                    <el-tooltip
+                        content="看板拉取的数据接口部署在内网（域名解析到 10.x、192.168.x 等保留地址）时的处理：默认允许，白名单内目标直接放行；关闭后恢复严格防护，解析到内网/保留地址一律拒绝。仅对白名单内目标生效。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <el-switch
+                    :model-value="props.form.widgetHttpAllowIntranet"
+                    @update:model-value="(value: boolean) => updateForm('widgetHttpAllowIntranet', value)"
+                />
+                <div class="hint">内网服务（如内网部署的波塞冬、Prometheus）保持开启即可；关闭后仅可访问公网地址</div>
             </el-form-item>
         </div>
     </section>

@@ -83,6 +83,8 @@ export type SettingsForm = {
     opsVirusFilePattern: string
     /** 看板 HTTP 数据源域名白名单（每行一条：host 或 scheme://host[:port]），空 = 拒绝全部 */
     widgetHttpAllowlist: string
+    /** 允许看板访问内网地址（默认开：白名单目标解析到内网/保留地址时放行） */
+    widgetHttpAllowIntranet: boolean
     notifyDisplayEnabled: boolean
     usageLevel: UsageLevel
     keyboardShortcuts: ShortcutMap
@@ -145,6 +147,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
         widgetHttpAllowlist: '',
+        // 缺省视为开启（与后端解析规则一致：显式 false 才关闭）
+        widgetHttpAllowIntranet: true,
         notifyDisplayEnabled: true,
         usageLevel: 'basic',
         keyboardShortcuts: parseShortcutConfig(),
@@ -264,6 +268,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusLkmFp: configMap['opsVirusLkmFp'] || DEFAULT_OPS_VIRUS_LKM_FP,
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
                 widgetHttpAllowlist: configMap['widgetHttpAllowlist'] || '',
+                // 缺省（未配置过）默认允许，显式 false 关闭
+                widgetHttpAllowIntranet: configMap['widgetHttpAllowIntranet'] !== 'false',
                 // 通知显示：缺省（未配置过）默认显示
                 notifyDisplayEnabled: configMap['notifyDisplayEnabled'] !== 'false',
                 // 使用等级：缺省回退初级（与后端解析规则一致）
@@ -462,6 +468,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsVirusLkmFp: settingsForm.value.opsVirusLkmFp,
                     opsVirusFilePattern: settingsForm.value.opsVirusFilePattern,
                     widgetHttpAllowlist: settingsForm.value.widgetHttpAllowlist,
+                    widgetHttpAllowIntranet: settingsForm.value.widgetHttpAllowIntranet,
                 })
             }
             if (currentTab === 'soul') {

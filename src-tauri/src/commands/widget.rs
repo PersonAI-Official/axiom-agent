@@ -245,7 +245,9 @@ pub async fn restore_pinned_windows(
 // window.axiom.getData('http', ...) 经 widgetBridge 白名单转发到本命令，是本机
 // 为看板发起外部 HTTP 请求的唯一出口。管控：
 // 1. 域名白名单：system_config.widgetHttpAllowlist（每行一条：host 或 scheme://host[:port]），空 = 全部拒绝
-// 2. SSRF 防护：仅 http/https；拒绝回环/私网/链路本地/组播/未指定地址（域名先 DNS 解析再逐 IP 校验）
+// 2. SSRF 防护：仅 http/https；回环/私网/链路本地/组播/未指定地址默认拒绝（域名先 DNS 解析再逐 IP 校验）；
+//    应用为本地单机部署、白名单即用户信任清单，「允许访问内网地址」默认开启
+//    （system_config.widgetHttpAllowIntranet 置 false 关闭），内网服务（如内网波塞冬）可直接使用
 // 3. 方法白名单 GET/POST；请求头仅透传 Authorization / Content-Type / Accept
 // 4. 限制：超时 ≤ 10s、请求体 ≤ 64KB、响应 ≤ 1MB、重定向逐跳重新校验（最多 5 跳）
 // 5. 密钥占位符：${name} 在本命令内从密钥管理取值替换（url/请求头/请求体），
@@ -257,6 +259,9 @@ use std::net::IpAddr;
 
 /// 系统配置键：看板 HTTP 数据源域名白名单
 pub const WIDGET_HTTP_ALLOWLIST_KEY: &str = "widgetHttpAllowlist";
+
+/// 系统配置键：是否允许白名单目标解析到内网/保留地址（默认允许，置 "false" 关闭）
+pub const WIDGET_HTTP_ALLOW_INTRANET_KEY: &str = "widgetHttpAllowIntranet";
 
 /// 请求体大小上限（字节）
 const WIDGET_HTTP_MAX_BODY_BYTES: usize = 64 * 1024;
@@ -385,15 +390,18 @@ fn ip_is_blocked(ip: IpAddr) -> bool {
     }
 }
 
-/// 校验目标 URL：scheme + 白名单 + 解析后逐 IP SSRF 检查。
+/// 校验目标 URL：scheme + 白名单 + （可选）解析后逐 IP SSRF 检查。
 ///
 /// `display_host` 仅用于错误信息回显（占位符形式的原始 host）：
 /// 密钥占位符替换发生在校验前，错误消息若回显解析后的 host 可能携带密钥，
 /// 经 iframe 的 catch 回流到看板造成泄露，因此一律以占位符形式展示。
+/// `allow_intranet` 为用户在设置中开启的「允许访问内网地址」：开启时跳过
+/// DNS 解析与内网地址拒绝（仅对已过白名单的目标生效，企业内网服务场景）。
 async fn validate_http_target(
     url: url::Url,
     display_host: &str,
     entries: &[String],
+    allow_intranet: bool,
 ) -> Result<url::Url, AppError> {
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(AppError::Validation("仅允许 http/https 协议".into()));
@@ -403,6 +411,10 @@ async fn validate_http_target(
             "目标 {} 不在看板 HTTP 白名单中，请在 设置-看板 HTTP 白名单 中添加",
             display_host
         )));
+    }
+    if allow_intranet {
+        // 用户明确放行内网：跳过解析与内网地址拒绝，其余门禁（scheme/白名单/重定向校验）照常
+        return Ok(url);
     }
     let host = url
         .host_str()
@@ -425,7 +437,7 @@ async fn validate_http_target(
     }
     if ips.iter().any(|ip| ip_is_blocked(*ip)) {
         return Err(AppError::Validation(format!(
-            "禁止访问内网/保留地址（{display_host} 解析含受限 IP）"
+            "禁止访问内网/保留地址（{display_host} 解析含受限 IP）。如需访问内网服务，请确认 设置-看板 HTTP 数据源 的「允许访问内网地址」已开启（默认开启）"
         )));
     }
     Ok(url)
@@ -511,6 +523,14 @@ pub async fn widget_http_fetch(
             "看板 HTTP 白名单为空：请先在 设置-看板 HTTP 白名单 中添加允许的域名".into(),
         ));
     }
+    // 「允许访问内网地址」全局开关（默认开，显式 false 才关闭）：
+    // 本应用为本地单机部署，白名单本身即用户 curated 的信任清单，内网服务是常见场景；
+    // 关闭后对解析到内网/保留地址的白名单目标恢复拒绝（严格 SSRF 防护）
+    let allow_intranet = state
+        .get_config_value(WIDGET_HTTP_ALLOW_INTRANET_KEY)
+        .await
+        .as_deref()
+        != Some("false");
 
     let method = req.method.clone().unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
     if method != "GET" && method != "POST" {
@@ -551,6 +571,7 @@ pub async fn widget_http_fetch(
         url::Url::parse(&resolved_url).map_err(|e| AppError::Validation(format!("URL 非法: {e}")))?,
         &display_host,
         &entries,
+        allow_intranet,
     )
     .await?;
     let mut current_method = method.as_str();
@@ -607,7 +628,7 @@ pub async fn widget_http_fetch(
             if status.as_u16() != 307 && status.as_u16() != 308 {
                 current_method = "GET";
             }
-            current = validate_http_target(next, &next_display, &entries).await?;
+            current = validate_http_target(next, &next_display, &entries, allow_intranet).await?;
             continue;
         }
         // 响应体限 1MB，逐块读取
