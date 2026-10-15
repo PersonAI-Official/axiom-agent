@@ -1,4 +1,6 @@
-/* 对话评论气泡/编辑器/预览（body 挂载的全局样式，配合 utils/chatAnnotations.ts） */
+/* 对话评论气泡/编辑器/预览（body 挂载的全局样式，配合 utils/chatAnnotations.ts）
+ * 视觉遵循 axiom 前端风格：--app-* 皮肤变量（app-vars.scss，:root 级全局可用）、
+ * ops-btn-primary 式主按钮、quote-card 式强调卡片、12px 辅助文本 */
 
 .ax-annotation-popover {
     position: fixed;
@@ -7,48 +9,54 @@
     flex-direction: column;
     gap: 8px;
     padding: 10px;
-    border-radius: 10px;
-    border: 1px solid var(--el-border-color-light);
-    background: var(--el-bg-color-overlay, var(--el-bg-color));
-    box-shadow: var(--el-box-shadow-light);
+    border: 1px solid var(--app-line-dark);
+    border-radius: var(--app-radius-card);
+    background: var(--app-white);
+    box-shadow: 0 12px 32px rgba(var(--app-text-rgb), 0.08), 0 1px 4px rgba(var(--app-text-rgb), 0.04);
     font-size: 12px;
-    color: var(--el-text-color-primary);
+    color: var(--app-text);
 }
 
 .ax-annotation-popover[data-mode='toolbar'] {
     flex-direction: row;
     padding: 4px;
+    gap: 0;
 }
 
+/* 触发按钮：ops-btn-primary 同款（accent 底、白字、radius-sm、600 字重） */
 .ax-annotation-trigger {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 4px 10px;
-    border: 0;
-    border-radius: 6px;
-    background: var(--el-color-primary);
-    color: var(--el-color-white);
+    padding: 5px 10px;
+    border: none;
+    border-radius: var(--app-radius-sm);
+    background: var(--app-accent);
+    color: var(--app-white);
     font-size: 12px;
+    font-weight: 600;
     line-height: 1;
     cursor: pointer;
+    transition: background 0.2s;
 }
 
 .ax-annotation-trigger:hover {
-    background: var(--el-color-primary-light-3);
+    background: var(--app-accent-dark);
 }
 
+/* 引用块：quote-card 同款（accent 左侧竖线 + 浅底） */
 .ax-annotation-popover blockquote {
     margin: 0;
-    padding: 6px 8px;
+    padding: 6px 10px;
     max-height: 88px;
     overflow: hidden;
-    border-left: 2px solid var(--el-color-primary-light-5);
-    border-radius: 0 4px 4px 0;
-    background: var(--el-fill-color-light);
-    color: var(--el-text-color-secondary);
+    border: 1px solid rgba(var(--app-accent-rgb), 0.25);
+    border-left: 3px solid rgba(var(--app-accent-rgb), 0.55);
+    border-radius: var(--app-radius-xs);
+    background: rgba(var(--app-accent-rgb), 0.05);
+    color: var(--app-text-secondary);
     font-size: 12px;
-    line-height: 1.5;
+    line-height: 1.6;
     white-space: pre-wrap;
     word-break: break-all;
 }
@@ -57,18 +65,25 @@
     width: 296px;
     height: 64px;
     padding: 6px 8px;
-    border: 1px solid var(--el-border-color);
-    border-radius: 6px;
-    background: var(--el-fill-color-blank);
-    color: var(--el-text-color-primary);
-    font: 12px/1.5 inherit;
+    border: 1px solid var(--app-line-dark);
+    border-radius: var(--app-radius-xs);
+    background: var(--app-bg-subtle);
+    color: var(--app-text);
+    font-size: 12px;
+    line-height: 1.5;
     resize: none;
     box-sizing: border-box;
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.ax-annotation-popover textarea::placeholder {
+    color: var(--app-text-placeholder);
 }
 
 .ax-annotation-popover textarea:focus {
     outline: none;
-    border-color: var(--el-color-primary);
+    border-color: rgba(var(--app-accent-rgb), 0.55);
+    background: var(--app-white);
 }
 
 .ax-annotation-actions {
@@ -77,49 +92,63 @@
     gap: 8px;
 }
 
+/* 取消：幽灵按钮（中性底 + 次要文本色）；保存：主按钮（accent） */
 .ax-annotation-actions button {
-    padding: 4px 12px;
-    border: 1px solid var(--el-border-color);
-    border-radius: 6px;
-    background: var(--el-fill-color-blank);
-    color: var(--el-text-color-regular);
+    padding: 5px 12px;
+    border: none;
+    border-radius: var(--app-radius-sm);
+    background: var(--app-bg-fill);
+    color: var(--app-text-secondary);
     font-size: 12px;
+    font-weight: 500;
     line-height: 1;
     cursor: pointer;
+    transition: background 0.2s, color 0.2s;
+}
+
+.ax-annotation-actions button:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
 }
 
 .ax-annotation-actions .ax-annotation-save {
-    border-color: var(--el-color-primary);
-    background: var(--el-color-primary);
-    color: var(--el-color-white);
+    background: var(--app-accent);
+    color: var(--app-white);
+    font-weight: 600;
+}
+
+.ax-annotation-actions .ax-annotation-save:hover {
+    background: var(--app-accent-dark);
+    color: var(--app-white);
 }
 
 .ax-annotation-actions .ax-annotation-save:disabled {
-    border-color: var(--el-border-color-lighter);
-    background: var(--el-fill-color-light);
-    color: var(--el-text-color-placeholder);
+    background: var(--app-bg-fill);
+    color: var(--app-text-placeholder);
     cursor: not-allowed;
 }
 
-/* 评论 chip（消息气泡上的引用标记 / 输入区待发送条目） */
+/* 评论 chip（消息气泡上的引用标记 / 输入区待发送条目）：quote-card 式强调卡片 */
 .ax-annotation-chip {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     max-width: 320px;
     padding: 2px 8px;
-    border: 1px solid var(--el-color-primary-light-7);
-    border-radius: 10px;
-    background: var(--el-color-primary-light-9);
-    color: var(--el-text-color-regular);
-    font-size: 11px;
+    border: 1px solid rgba(var(--app-accent-rgb), 0.25);
+    border-radius: var(--app-radius-xs);
+    background: rgba(var(--app-accent-rgb), 0.05);
+    color: var(--app-text-secondary);
+    font-size: 12px;
     line-height: 1.4;
     cursor: pointer;
     user-select: none;
+    transition: border-color 0.2s, background 0.2s;
 }
 
 .ax-annotation-chip:hover {
-    border-color: var(--el-color-primary-light-5);
+    border-color: rgba(var(--app-accent-rgb), 0.55);
+    background: rgba(var(--app-accent-rgb), 0.08);
 }
 
 .ax-annotation-chip .ax-annotation-chip-text {
@@ -134,11 +163,11 @@
     z-index: 3000;
     max-width: 340px;
     padding: 8px 10px;
-    border-radius: 8px;
-    border: 1px solid var(--el-border-color-light);
-    background: var(--el-bg-color-overlay, var(--el-bg-color));
-    box-shadow: var(--el-box-shadow-light);
-    color: var(--el-text-color-primary);
+    border: 1px solid var(--app-line-dark);
+    border-radius: var(--app-radius-xs);
+    background: var(--app-white);
+    box-shadow: 0 12px 32px rgba(var(--app-text-rgb), 0.08), 0 1px 4px rgba(var(--app-text-rgb), 0.04);
+    color: var(--app-text);
     font-size: 12px;
     line-height: 1.6;
     white-space: pre-wrap;
@@ -148,8 +177,8 @@
 
 /* 跳转高亮目标消息正文容器 */
 .ax-annotation-highlight {
-    outline: 2px solid var(--el-color-primary-light-5);
+    outline: 2px solid rgba(var(--app-accent-rgb), 0.55);
     outline-offset: 2px;
-    border-radius: 8px;
+    border-radius: var(--app-radius-xs);
     transition: outline-color 0.3s;
 }

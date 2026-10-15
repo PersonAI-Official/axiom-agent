@@ -650,12 +650,28 @@ function handleCompositionEnd(e: CompositionEvent) {
     })
 }
 
-/** 组合期间的 Enter 是 IME 候选确认键：部分引擎 keydown.isComposing 不可靠（缺失或为 false），
- *  放行会让 x-sender 直接触发 EVENT_COMMON_SEND——组合文本尚未落入 DOM，整段丢失。
- *  x-sender 的 keydown 绑在编辑器元素上；IME Enter 和原生选区键都在祖先捕获阶段处理 */
+/** WebKit 时序兼容窗口：compositionend 先于 keydown 触发，组合结束后极短时间内到达的
+ *  keydown（如确认候选词的 Enter）仍属于组合的一部分（毫秒级，人为按键远大于此间隔） */
+const IME_KEY_GRACE_MS = 60
+
+/** IME 组合键兜底（捕获阶段，先于 x-sender 的编辑器监听）：
+ *  - 组合期间（以 compositionstart/end 为准，比 keydown.isComposing 可靠）：一切按键交给 IME
+ *    原生处理。x-sender keydown 处理器首行用 t.isComposing 覆盖其组合标记（WebKit 上报为
+ *    false），Backspace/Delete 会走手动模型删除分支——preventDefault 吞掉 IME 原生删除、
+ *    syncNode 擅自改写预编辑 DOM，IME 会话与 DOM 脱钩后组合结束状态错乱，表现为「按一次
+ *    退格多删一个字」；Enter 则直接触发 EVENT_COMMON_SEND，组合文本整段丢失。
+ *    此处 stopPropagation 不 preventDefault：浏览器默认动作（IME 预编辑处理）保持原生。
+ *  - 组合刚结束的 Enter：WebKit 中 IME 确认候选词的回车在 compositionend 之后才派发 keydown
+ *    （isComposing 已为 false），放行仍会被当作发送键；组合已结束，Enter 的默认换行也一并拦截 */
 function handleEditorKeyDownCapture(e: KeyboardEvent) {
-    if (senderComposing && (e.key === 'Enter' || e.code === 'NumpadEnter')) {
+    if (senderComposing) {
         e.stopPropagation()
+        return
+    }
+    const justComposed = Date.now() - lastCompositionEndAt < IME_KEY_GRACE_MS
+    if (justComposed && (e.key === 'Enter' || e.code === 'NumpadEnter')) {
+        e.stopPropagation()
+        e.preventDefault()
         return
     }
 
@@ -2103,13 +2119,13 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: var(--el-text-color-secondary);
+  color: var(--app-text-tertiary);
   cursor: pointer;
   flex: none;
 
   &:hover {
-    background: var(--el-fill-color-dark);
-    color: var(--el-text-color-primary);
+    background: var(--app-bg-fill);
+    color: var(--app-text);
   }
 }
 
