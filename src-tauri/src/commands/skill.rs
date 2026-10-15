@@ -477,8 +477,9 @@ fn collect_skill_dirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// 递归收集技能目录下的资源文件（相对路径使用 `/` 分隔，跳过 SKILL.md）
-fn collect_skill_resource_files(skill_dir: &std::path::Path) -> Vec<(String, String)> {
+/// 递归收集技能目录下的资源文件（相对路径使用 `/` 分隔，跳过 SKILL.md）。
+/// 内置技能初始化（agent_init/skills.rs）与本地导入共用此约定，保证两侧资源名一致。
+pub(crate) fn collect_skill_resource_files(skill_dir: &std::path::Path) -> Vec<(String, String)> {
     let mut files = Vec::new();
     let mut stack = vec![skill_dir.to_path_buf()];
     while let Some(dir) = stack.pop() {

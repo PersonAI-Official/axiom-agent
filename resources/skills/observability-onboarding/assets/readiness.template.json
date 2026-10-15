@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0",
+  "status": "DRAFT",
+  "validated_at": null,
+  "execution_context": null,
+  "skill_loaded": false,
+  "accepted_scope": {
+    "description": null,
+    "mode": null,
+    "source_ids": [],
+    "capability_ids": []
+  },
+  "scope_accepted": false,
+  "scope_evidence": null,
+  "limitations": [],
+  "blockers": [],
+  "evidence_refs": [],
+  "notes": "只有真实证据满足已批准范围才升级状态；静态脚本通过不是实时就绪证明。"
+}

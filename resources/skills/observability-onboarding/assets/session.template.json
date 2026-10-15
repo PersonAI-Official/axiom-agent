@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "session_id": null,
+  "updated_at": null,
+  "phase": 0,
+  "execution_mode": "plan_only",
+  "work_directory": null,
+  "actors": {
+    "onboarding_agent": null,
+    "analysis_agent": null,
+    "tool_executor": null
+  },
+  "host_capabilities": [],
+  "goal": {
+    "primary_scenario": null,
+    "must_have": [],
+    "optional": [],
+    "out_of_scope": [],
+    "success_criteria": []
+  },
+  "facts": [],
+  "fact_record_shape": {
+    "key": null,
+    "value": null,
+    "status": "unknown",
+    "evidence_ref": null,
+    "recorded_at": null,
+    "execution_context": null
+  },
+  "source_contract_files": [],
+  "dependency_plan_file": null,
+  "approvals": [],
+  "approval_record_shape": {
+    "id": null,
+    "kind": null,
+    "plan_hash": null,
+    "scope": null,
+    "actor": null,
+    "recorded_at": null,
+    "expires_at": null,
+    "evidence_ref": null
+  },
+  "decisions": [],
+  "blockers": [],
+  "completed_gates": [],
+  "next_action": null,
+  "notes": "记录真实事实；无秘密。状态：reported / observed / unknown / proposed。安装批准绑定具体计划及目标。"
+}

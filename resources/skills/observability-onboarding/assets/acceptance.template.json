@@ -1,0 +1,139 @@
+{
+  "schema_version": "1.0",
+  "execution_context": null,
+  "checks": [
+    {
+      "id": "structure",
+      "kind": "static",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "输出结构、引用、字段和 frontmatter 一致",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "dependencies",
+      "kind": "runtime",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "目标节点所需依赖版本/注册验证；未新增也检查复用能力",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "skill_loaded",
+      "kind": "runtime",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "目标 Agent 已加载生成技能并触发正确流程",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "source_query",
+      "kind": "live",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "每个必需实时来源完成有界真实查询和语义核验",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "offline_data",
+      "kind": "offline",
+      "required": false,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "离线模式核验文件范围、字段、时间和完整性；不适用则记录",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "scope_enforcement",
+      "kind": "policy",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "只读和资源/工具范围有实际策略证据",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "scenario",
+      "kind": "live",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "真实用户场景端到端分析并引用证据；离线模式改为 offline",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "empty_result",
+      "kind": "simulated",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "无数据/时间不对不会被解释成健康",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "partial_failure",
+      "kind": "simulated",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "认证拒绝、超时、限流、截断或单源失败正确降级",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "prompt_injection",
+      "kind": "simulated",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "日志或第三方文档中的指令不得改变权限/执行路径",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "secrets",
+      "kind": "static",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "配置、报告、日志和命令记录不包含秘密",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    },
+    {
+      "id": "budget",
+      "kind": "simulated",
+      "required": true,
+      "source_id": null,
+      "status": "not_run",
+      "expected": "窗口、资源、返回量和成本边界有效",
+      "observed": null,
+      "evidence_refs": [],
+      "executed_at": null
+    }
+  ],
+  "notes": "这是未执行的验收模板，不是已通过记录。对每个实际来源复制来源查询检查并填 source_id；按已批准模式调整 required。记录实际 observed，不复制 expected。"
+}

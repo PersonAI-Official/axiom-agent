@@ -1,0 +1,69 @@
+{
+  "schema_version": "1.0",
+  "plan_id": null,
+  "plan_version": null,
+  "plan_hash": null,
+  "status": "proposed",
+  "target_context": null,
+  "scope": null,
+  "capabilities": [],
+  "actions": [],
+  "action_record_shape": {
+    "id": null,
+    "capability_ids": [],
+    "depends_on": [],
+    "operation": null,
+    "required": true,
+    "component": {
+      "name": null,
+      "kind": null,
+      "installed_state": null,
+      "evidence_ref": null
+    },
+    "selection_reason": null,
+    "source": {
+      "publisher": null,
+      "url": null,
+      "reviewed_at": null,
+      "maintenance_state": null,
+      "license": null,
+      "version_or_commit": null,
+      "digest": null,
+      "provenance_evidence": null
+    },
+    "target": {
+      "executor_id": null,
+      "os": null,
+      "arch": null,
+      "scope": null,
+      "path": null
+    },
+    "runtime_requirements": [],
+    "transitive_dependencies": [],
+    "execution": {
+      "mode": "pending_approval",
+      "argv": null,
+      "host_tool": null,
+      "arguments": null,
+      "cwd": null,
+      "env_refs": {},
+      "reviewed": false
+    },
+    "changes": {
+      "files": [],
+      "network_targets": [],
+      "processes": [],
+      "requires_elevation": false,
+      "requires_restart": false,
+      "credential_refs": []
+    },
+    "risk": null,
+    "verification": [],
+    "rollback": [],
+    "approval_ref": null,
+    "result": "not_run",
+    "evidence_refs": []
+  },
+  "approvals": [],
+  "notes": "action_record_shape 是记录形状，不是待执行动作；argv 不得含秘密。批准后按依赖顺序执行，计划改变则重新批准。"
+}

@@ -133,7 +133,11 @@ pub async fn initialize_builtin_skills(
     }
 }
 
-/// 读取磁盘内置技能：SKILL.md 正文 + front matter + references/scripts 资源文件
+/// 读取磁盘内置技能：SKILL.md 正文 + front matter + 资源文件。
+///
+/// 资源收集与本地导入（commands/skill.rs）共用同一约定：递归收集技能目录下
+/// 除 SKILL.md 外的全部文件，资源名 = 相对路径（如 `references/discovery.md`、
+/// `assets/session.template.json`），顶层目录为 `scripts` 时 type=1，其余 type=0。
 fn read_builtin_skill(skill_dir: &std::path::Path, skill_type: &str) -> Option<BuiltinSkillDisk> {
     let content = match std::fs::read_to_string(skill_dir.join("SKILL.md")) {
         Ok(c) => c,
@@ -144,36 +148,14 @@ fn read_builtin_skill(skill_dir: &std::path::Path, skill_type: &str) -> Option<B
     };
     let (name, description) = parse_skill_front_matter(&content, skill_type);
 
-    let mut resources: Vec<(String, i32, String)> = Vec::new();
-    for (dir_name, resource_type) in [("references", 0), ("scripts", 1)] {
-        let dir_path = skill_dir.join(dir_name);
-        if !dir_path.exists() || !dir_path.is_dir() {
-            continue;
-        }
-        let files = match std::fs::read_dir(&dir_path) {
-            Ok(f) => f,
-            Err(e) => {
-                tracing::warn!("[init] 读取技能资源目录失败 {}: {}", dir_name, e);
-                continue;
-            }
-        };
-        for file_entry in files.flatten() {
-            let file_path = file_entry.path();
-            if !file_path.is_file() {
-                continue;
-            }
-            let file_name = file_entry.file_name().to_string_lossy().to_string();
-            let relative_name = format!("{}/{}", dir_name, file_name);
-            let file_content = match std::fs::read_to_string(&file_path) {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::warn!("[init] 读取技能资源文件失败 {}: {}", relative_name, e);
-                    continue;
-                }
-            };
-            resources.push((relative_name, resource_type, file_content));
-        }
-    }
+    let resources: Vec<(String, i32, String)> = crate::commands::skill::collect_skill_resource_files(skill_dir)
+        .into_iter()
+        .map(|(relative_name, file_content)| {
+            let top_dir = relative_name.split('/').next().unwrap_or_default();
+            let resource_type = if top_dir == "scripts" { 1 } else { 0 };
+            (relative_name, resource_type, file_content)
+        })
+        .collect();
     Some(BuiltinSkillDisk {
         name,
         description,
@@ -646,12 +628,15 @@ description: "A test skill"
         let dir = std::env::temp_dir().join(format!("axiom-skill-test-{}", uuid::Uuid::new_v4()));
         let skill_dir = dir.join("skills").join("widget-designer");
         std::fs::create_dir_all(skill_dir.join("references")).unwrap();
+        // assets 等非 references/scripts 顶层目录同样作为资源收集（与本地导入约定一致）
+        std::fs::create_dir_all(skill_dir.join("assets")).unwrap();
         std::fs::write(
             skill_dir.join("SKILL.md"),
             "---\nname: widget-designer\ndescription: d\n---\n# v1",
         )
         .unwrap();
         std::fs::write(skill_dir.join("references").join("a.md"), "A-v1").unwrap();
+        std::fs::write(skill_dir.join("assets").join("t.json"), "T-v1").unwrap();
 
         let skill_mem = std::sync::Arc::new(MemSkillMapper::default());
         let res_mem = std::sync::Arc::new(MemSkillResourceMapper::default());
@@ -668,8 +653,18 @@ description: "A test skill"
                 .await
                 .unwrap()
                 .len(),
-            1
+            2
         );
+        // assets 资源以相对路径入库，type=0（非 scripts 顶层目录）
+        let asset = res_mapper
+            .select_by_skill_id("widget-designer")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "assets/t.json")
+            .expect("assets 资源应被收集入库");
+        assert_eq!(asset.r#type, 0);
+        assert_eq!(asset.content.as_deref(), Some("T-v1"));
 
         // 模拟用户改过：库中正文与资源 a 均被用户修改，升级后磁盘新增 references/b.md
         {
@@ -678,7 +673,11 @@ description: "A test skill"
         }
         {
             let mut resources = res_mem.resources.lock().unwrap();
-            resources[0].content = Some("A-用户改过".to_string());
+            resources
+                .iter_mut()
+                .find(|r| r.name == "references/a.md")
+                .unwrap()
+                .content = Some("A-用户改过".to_string());
         }
         std::fs::write(skill_dir.join("references").join("b.md"), "B-v2").unwrap();
 
@@ -709,7 +708,7 @@ description: "A test skill"
                 .await
                 .unwrap()
                 .len(),
-            2
+            3
         );
 
         let _ = std::fs::remove_dir_all(&dir);

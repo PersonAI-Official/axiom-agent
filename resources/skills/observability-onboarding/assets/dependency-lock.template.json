@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "plan_id": null,
+  "plan_hash": null,
+  "dependencies": [],
+  "dependency_record_shape": {
+    "id": null,
+    "required": true,
+    "name": null,
+    "kind": null,
+    "resolution": {
+      "version": null,
+      "commit": null,
+      "digest": null,
+      "schema_fingerprint": null
+    },
+    "source": null,
+    "operation": null,
+    "verified": false,
+    "evidence": [],
+    "location": null,
+    "depends_on": []
+  },
+  "notes": "记录实际复用/安装组件的固定版本或实际工具 schema 指纹；不要把此模板形状当作已安装依赖。"
+}

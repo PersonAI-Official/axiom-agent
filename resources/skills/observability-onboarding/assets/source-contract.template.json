@@ -1,0 +1,76 @@
+{
+  "id": null,
+  "required": true,
+  "product": null,
+  "version": null,
+  "owner": null,
+  "deployment_state": "unknown",
+  "mode": null,
+  "status": "DOCUMENTED_UNTESTED",
+  "interface": {
+    "kind": null,
+    "documentation_ref": null,
+    "base_url_ref": null,
+    "operation": null,
+    "method": null,
+    "request_schema": null,
+    "response_schema": null,
+    "error_contract": null,
+    "pagination": null
+  },
+  "binding": {
+    "executor_id": null,
+    "kind": null,
+    "tool_or_command": null,
+    "argument_mapping": {},
+    "verified": false,
+    "evidence_ref": null
+  },
+  "auth": {
+    "mechanism": null,
+    "credential_ref": null,
+    "resource_scope": [],
+    "read_only_enforced": false,
+    "policy_evidence_ref": null
+  },
+  "network": {
+    "execution_context": null,
+    "reachability": "unknown",
+    "tls_verified": false,
+    "ca_ref": null,
+    "proxy_ref": null,
+    "allowed_targets": []
+  },
+  "data": {
+    "signals": [],
+    "resource_allowlist": [],
+    "time_field": null,
+    "timezone": null,
+    "units": {},
+    "field_mapping": {},
+    "join_keys": [],
+    "retention": null,
+    "expected_freshness": null
+  },
+  "query_budget": {
+    "approved": false,
+    "max_window_seconds": null,
+    "max_rows": null,
+    "max_series": null,
+    "max_response_bytes": null,
+    "timeout_seconds": null,
+    "max_concurrency": null,
+    "other_limits": []
+  },
+  "data_handling": {
+    "model_processing_approved": false,
+    "sensitive_fields": [],
+    "redaction_rules": [],
+    "storage_scope": null
+  },
+  "capability_ids": [],
+  "validated_at": null,
+  "evidence_refs": [],
+  "limitations": [],
+  "blockers": []
+}
