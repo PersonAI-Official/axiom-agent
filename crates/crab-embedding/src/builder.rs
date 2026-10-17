@@ -5,9 +5,6 @@
 use crate::config::EmbeddingConfig;
 use crate::model::EmbeddingModel;
 
-/// SERVER_REMOTE 模式下的默认模型编码
-const DEFAULT_REMOTE_MODEL_CODE: &str = "default";
-
 /// 嵌入模型构建器
 pub struct EmbeddingModelBuilder {
     vendor: Option<String>,
@@ -87,23 +84,15 @@ impl EmbeddingModelBuilder {
             .map(|v| v.eq_ignore_ascii_case("server_remote"))
             .unwrap_or(false);
 
-        // SERVER_REMOTE 模式下 modelCode 默认为 "default"
-        let model_code = if is_server_remote && self.model_code.is_none() {
-            Some(DEFAULT_REMOTE_MODEL_CODE.to_string())
-        } else {
-            self.model_code.clone()
-        };
-
-        // modelCode 不能为空
-        if model_code.is_none() {
-            return Err("modelCode 不能为空".into());
+        // 远程模式下模型编码可留空：请求会省略 `model` 字段，由服务端在启用中的嵌入模型间路由
+        // （历史遗留的占位值 `default` 同样按“未指定”处理，见 model.rs AUTO_MODEL_PLACEHOLDER）。
+        // 直连模式必须显式指定模型编码。
+        if !is_server_remote && self.model_code.is_none() {
+            return Err("直连模式下 modelCode 不能为空".into());
         }
 
-        // 非 SERVER_REMOTE 模式下 apiKey 不能为空
-        if !is_server_remote && self.api_key.is_none() {
-            return Err("直连模式下 apiKey 不能为空".into());
-        }
-
+        // 直连模式的 apiKey 允许为空（本地/内网的 OpenAI 兼容嵌入服务通常不鉴权）；
+        // 远程模式不使用该字段，鉴权走 remote_server_api_key。
         // dimension 若非空必须 > 0
         if let Some(dim) = self.dimension {
             if dim <= 0 {
@@ -113,7 +102,7 @@ impl EmbeddingModelBuilder {
 
         let config = EmbeddingConfig {
             vendor: self.vendor,
-            model_code,
+            model_code: self.model_code.clone(),
             api_key: self.api_key,
             dimension: self.dimension,
             custom_url: self.custom_url,

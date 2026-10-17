@@ -16,6 +16,10 @@ export const mockConfigList = [
     { id: '4', configKey: 'sessionMinOriWindowSize', configValue: '3' },
     { id: '6', configKey: 'modelVendor', configValue: 'server_remote' },
     { id: '7', configKey: 'embeddingVendor', configValue: 'server_remote' },
+    { id: '7-2', configKey: 'embeddingModelCode', configValue: 'bge-m3' },
+    { id: '7-3', configKey: 'embeddingModelUrl', configValue: '' },
+    { id: '7-4', configKey: 'embeddingApiKey', configValue: '' },
+    { id: '7-5', configKey: 'embeddingDimension', configValue: '1024' },
     { id: '8', configKey: 'systemId', configValue: 'mock-system-id' },
     { id: '14', configKey: 'userAgreement', configValue: 'true' },
     { id: '19', configKey: 'serverUrl', configValue: 'https://personai.chat/person-ai-index' },
@@ -60,6 +64,12 @@ export const mockEmbeddingVendors = [
     { code: 'openai', desc: 'OpenAI', embeddingModel: 'text-embedding-3-small' },
     { code: 'doubao', desc: '豆包', embeddingModel: 'doubao-embedding' },
     { code: 'glm', desc: '智谱 GLM', embeddingModel: 'embedding-3' },
+]
+
+/** 远程启用中的嵌入模型（getEmbeddingModels 返回结构） */
+export const mockEmbeddingModels = [
+    { modelId: 'emb-bge-m3', modelCode: 'bge-m3', modelName: 'BGE-M3 文本向量', dimension: 1024 },
+    { modelId: 'emb-text-v4', modelCode: 'text-embedding-v4', modelName: '通义 text-embedding-v4', dimension: 1024 },
 ]
 
 // ============================================================

@@ -322,12 +322,40 @@ export async function handleMockCommand<T = unknown>(
         } as unknown as T)
     case 'update_quest_model':
         return delay(true as unknown as T)
-    case 'update_embedding_config':
+    case 'update_embedding_config': {
+        // 嵌入模型配置写入 mockConfigList（apiKey 与后端一致：落库后读取按 ****** 掩码回显）
+        const cfg = (args?.config || {}) as Record<string, unknown>
+        const keyMapping: Record<string, string> = {
+            vendor: 'embeddingVendor',
+            modelCode: 'embeddingModelCode',
+            modelUrl: 'embeddingModelUrl',
+        }
+        for (const [field, configKey] of Object.entries(keyMapping)) {
+            const val = cfg[field]
+            if (val === undefined || val === null) continue
+            const item = mock.mockConfigList.find((c) => c.configKey === configKey)
+            if (item) item.configValue = String(val)
+            else mock.mockConfigList.push({ id: uid('cfg'), configKey, configValue: String(val) })
+        }
+        if (typeof cfg.apiKey === 'string' && cfg.apiKey.trim()) {
+            const item = mock.mockConfigList.find((c) => c.configKey === 'embeddingApiKey')
+            if (item) item.configValue = '******'
+            else mock.mockConfigList.push({ id: uid('cfg'), configKey: 'embeddingApiKey', configValue: '******' })
+        }
         return delay((args?.config || {}) as unknown as T)
+    }
     case 'get_chat_models':
         return delay(mock.mockChatModels as unknown as T)
     case 'get_embedding_vendors':
         return delay(mock.mockEmbeddingVendors as unknown as T)
+    case 'get_embedding_models':
+        return delay(mock.mockEmbeddingModels as unknown as T)
+    case 'test_embedding_config':
+        return delay({
+            success: true,
+            latencyMs: 260,
+            message: '嵌入成功，返回 1024 维向量',
+        } as unknown as T)
 
         // ---- 积分中心（配额 / 消耗记录 / 签到） ----
     case 'get_credits_quota':

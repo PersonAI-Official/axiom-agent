@@ -18,6 +18,10 @@ use crab_embedding::EmbeddingModel;
 use crab_storage::*;
 
 pub use embedding::build_embedding_model;
+pub use embedding::{
+    is_custom_vendor, resolve_embedding_config, EmbeddingOverrides, EMBEDDING_VENDOR_CUSTOM,
+    EMBEDDING_VENDOR_REMOTE,
+};
 pub use embedding::{TauriEmbeddingProvider, ensure_embedder_identity};
 pub use skills::initialize_builtin_skills;
 

@@ -82,6 +82,46 @@ pub struct TestLocalModelResultVo {
     pub message: String,
 }
 
+/// 远程嵌入模型下拉项（`GET /api/v1/multimedia/models?media_type=6` 公开字段）
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingModelOptionVo {
+    /// 模型 ID（服务端多媒体模型主键，可用于 `model_id` 显式指定）
+    pub model_id: String,
+    /// 模型编码（投递到网关 `model` 字段的值）
+    pub model_code: String,
+    /// 模型名称（展示用）
+    pub model_name: String,
+    /// 向量维度（服务端仅嵌入模型下发，可能为空）
+    pub dimension: Option<i32>,
+}
+
+/// 测试嵌入模型连通性请求（设置页「测试连接」，使用表单当前值，未保存也可测试）
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TestEmbeddingConfigVo {
+    /// 嵌入来源：`server_remote`（远程，缺省）/ 其余按自定义直连处理
+    pub vendor: Option<String>,
+    pub model_code: Option<String>,
+    /// 自定义直连的服务地址（远程模式忽略）
+    pub model_url: Option<String>,
+    /// 自定义直连的 API Key（留空时沿用已存密钥）
+    #[serde(default)]
+    pub api_key: String,
+    pub dimension: Option<i32>,
+}
+
+/// 测试嵌入模型连通性结果（连通/鉴权失败属于业务结果，以 success=false + message 返回，不抛 Err）
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TestEmbeddingResultVo {
+    pub success: bool,
+    /// 请求耗时（毫秒）
+    pub latency_ms: u64,
+    /// 成功为向量维度摘要（维度与向量表不一致时给出提示），失败为错误原文
+    pub message: String,
+}
+
 /// 系统配置项
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -125,9 +165,16 @@ pub async fn get_initialized_status(
         }
         url_ok && token.is_some()
     };
-    // 对话模型：本地高档已配置，或网关授权齐备（远程）；嵌入模型仅走远程网关，随网关可用
+    // 对话模型：本地高档已配置，或网关授权齐备（远程）
     let model_configured = if use_remote { gateway_ok } else { local_configured };
-    let embedding_configured = gateway_ok;
+    // 嵌入模型：远程模式随网关授权；自定义模式按地址与模型编码判断（不依赖网关）
+    let embedding_vendor = state.get_config_value("embeddingVendor").await.unwrap_or_default();
+    let embedding_configured = if crate::commands::agent_init::is_custom_vendor(&embedding_vendor) {
+        !state.get_config_value("embeddingModelUrl").await.unwrap_or_default().trim().is_empty()
+            && !state.get_config_value("embeddingModelCode").await.unwrap_or_default().trim().is_empty()
+    } else {
+        gateway_ok
+    };
 
     Ok(Res::ok(model_configured && embedding_configured))
 }
@@ -646,6 +693,170 @@ pub async fn get_chat_models(
     }
 
     Ok(Res::ok(models))
+}
+
+/// 嵌入模型在多媒体模型表中的类型编码（对应服务端 `MultimediaMediaType.EMBEDDING`）
+const EMBEDDING_MEDIA_TYPE: i32 = 6;
+
+/// 嵌入连通性测试文本（发送真实嵌入请求，返回向量即视为配置可用）
+const EMBEDDING_TEST_TEXT: &str = "服务器运维智能体嵌入连通性测试";
+
+/// 查询远程网关启用中的嵌入模型列表（`GET /api/v1/multimedia/models?media_type=6`）
+///
+/// 返回当前用户套餐分配的启用嵌入模型公开信息（含向量维度），供设置页「远程」下拉选择。
+/// 不走 SDK 的 MultimediaModelInfo 反序列化（其结构体会丢弃 dimension 字段），直接解析原始 JSON。
+/// 未授权或服务端不可用时降级为空列表并告警，不影响自定义嵌入模型的使用。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_embedding_models(
+    state: State<'_, AppState>,
+) -> Result<Res<Vec<EmbeddingModelOptionVo>>, AppError> {
+    let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
+    let mut token = state
+        .get_config_value("serverAuthRemoteKey")
+        .await
+        .filter(|v| !v.is_empty());
+    if token.is_none() {
+        token = state.get_config_value("serverAuthToken").await.filter(|v| !v.is_empty());
+    }
+    let token = token.unwrap_or_default();
+
+    if server_url.trim().is_empty() || token.is_empty() {
+        tracing::info!("[config] get_embedding_models 跳过：网关地址或授权缺失");
+        return Ok(Res::ok(vec![]));
+    }
+
+    let url = format!(
+        "{}/api/v1/multimedia/models",
+        server_url.trim().trim_end_matches('/')
+    );
+    let result = reqwest::Client::new()
+        .get(&url)
+        .bearer_auth(&token)
+        .header("X-Product-Code", crate::updater::PRODUCT_CODE)
+        .header("X-Product-Version", crate::updater::PRODUCT_VERSION)
+        .query(&[("media_type", EMBEDDING_MEDIA_TYPE)])
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await;
+
+    let body = match result {
+        Ok(resp) => {
+            let status = resp.status();
+            match resp.json::<serde_json::Value>().await {
+                Ok(body) => body,
+                Err(e) => {
+                    tracing::warn!("[config] 嵌入模型列表响应解析失败: http_status={}, {e}", status);
+                    return Ok(Res::ok(vec![]));
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!("[config] 查询嵌入模型列表失败: {e}");
+            return Ok(Res::ok(vec![]));
+        }
+    };
+
+    let code = body.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if code != 0 && code != 200 {
+        let message = body.get("message").and_then(|v| v.as_str()).unwrap_or_default();
+        tracing::warn!("[config] 嵌入模型列表返回业务错误: code={code}, message={message}");
+        return Ok(Res::ok(vec![]));
+    }
+
+    let models: Vec<EmbeddingModelOptionVo> = body
+        .get("data")
+        .and_then(|d| d.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let model_code = item.get("model_code").and_then(|v| v.as_str()).unwrap_or_default();
+                    if model_code.is_empty() {
+                        return None;
+                    }
+                    let model_id = item.get("model_id").and_then(|v| v.as_str()).unwrap_or_default();
+                    let model_name = item
+                        .get("model_name")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(model_code);
+                    let dimension = item.get("dimension").and_then(|v| v.as_i64()).map(|v| v as i32);
+                    Some(EmbeddingModelOptionVo {
+                        model_id: model_id.to_string(),
+                        model_code: model_code.to_string(),
+                        model_name: model_name.to_string(),
+                        dimension,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    tracing::info!("[config] 远程启用嵌入模型条数: {}", models.len());
+    Ok(Res::ok(models))
+}
+
+/// 测试嵌入模型连通性（设置页「测试连接」）
+///
+/// 使用表单当前值（未保存也可测试）发起一次真实嵌入请求：返回向量即成功，
+/// 同时回报维度；维度与本地向量表（1024 维）不一致时给出明确提示。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn test_embedding_config(
+    state: State<'_, AppState>,
+    config: TestEmbeddingConfigVo,
+) -> Result<Res<TestEmbeddingResultVo>, AppError> {
+    let overrides = crate::commands::agent_init::EmbeddingOverrides {
+        vendor: config.vendor.clone(),
+        model_code: config.model_code.clone(),
+        model_url: config.model_url.clone(),
+        api_key: Some(config.api_key.clone()).filter(|v| !v.trim().is_empty()),
+        dimension: config.dimension,
+    };
+
+    let embedding_config = match crate::commands::agent_init::resolve_embedding_config(
+        &state.system_config_mapper,
+        Some(overrides),
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(message) => {
+            return Ok(Res::ok(TestEmbeddingResultVo {
+                success: false,
+                latency_ms: 0,
+                message,
+            }))
+        }
+    };
+
+    let model = crab_embedding::EmbeddingModel::new(embedding_config);
+    let expected_dimension = model.get_dimension();
+    let started = std::time::Instant::now();
+    let result = model.embed_checked(EMBEDDING_TEST_TEXT).await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    Ok(Res::ok(match result {
+        Ok(vector) => {
+            let dimension = vector.len() as i32;
+            let message = if dimension == expected_dimension {
+                format!("嵌入成功，返回 {dimension} 维向量")
+            } else {
+                format!(
+                    "嵌入成功，但返回 {dimension} 维向量，与向量表维度 {expected_dimension} 不一致，写入向量索引会失败，请改用 {expected_dimension} 维的嵌入模型"
+                )
+            };
+            TestEmbeddingResultVo {
+                success: true,
+                latency_ms,
+                message,
+            }
+        }
+        Err(message) => TestEmbeddingResultVo {
+            success: false,
+            latency_ms,
+            message,
+        },
+    }))
 }
 
 /// 获取嵌入模型厂商列表（对应 `GET /api/config/embedding/vendors`）
