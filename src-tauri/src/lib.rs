@@ -1616,6 +1616,8 @@ pub fn run() {
             commands::config::update_embedding_config,
             commands::config::get_chat_models,
             commands::config::get_embedding_vendors,
+            commands::config::get_embedding_models,
+            commands::config::test_embedding_config,
             // 记忆图谱
             commands::memory::get_memory_graph_node_detail,
             commands::memory::get_memory_graph_all,

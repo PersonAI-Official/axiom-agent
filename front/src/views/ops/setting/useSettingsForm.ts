@@ -36,6 +36,10 @@ export const DEFAULT_OPS_VIRUS_LKM_FP = 'diamorphine|suterusu|reptile|adore|knar
 export const DEFAULT_OPS_VIRUS_FILE_PATTERN =
     'kinsing|kdevtmpfsi|xmrig|minerd|watchbog|kthreaddi|sysguard|gates\\.lod|moni\\.lod|masscan'
 
+/** 嵌入模型来源取值（对应 system_config.embeddingVendor）：远程网关（默认）/ 自定义直连 */
+export const EMBEDDING_VENDOR_REMOTE = 'server_remote'
+export const EMBEDDING_VENDOR_CUSTOM = 'openai'
+
 export type SettingsForm = {
     modelVendor: string
     modelUrl: string
@@ -44,6 +48,16 @@ export type SettingsForm = {
     modelMultimodal: boolean
     useRemoteModel: boolean
     localModelHighList: LocalHighModelFormItem[]
+    /** 嵌入模型来源：server_remote=远程网关（默认，服务端托管模型与密钥）/ openai=自定义直连 */
+    embeddingVendor: string
+    /** 嵌入模型编码：远程为下拉所选模型编码，自定义为服务端要求的模型名 */
+    embeddingModelCode: string
+    /** 自定义嵌入模型的服务地址（OpenAI 兼容 base 或完整 /embeddings 地址） */
+    embeddingModelUrl: string
+    /** 自定义嵌入模型的 API Key（读取时已掩码） */
+    embeddingApiKey: string
+    /** 嵌入 API Key 此前已配置：留空保存表示沿用旧密钥 */
+    embeddingApiKeySet: boolean
     systemId: string
     baseUrl: string
     reactMaxIterations: number
@@ -109,6 +123,11 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         modelMultimodal: false,
         useRemoteModel: true,
         localModelHighList: [{ name: '', url: '', apiKey: '', apiKeySet: false, multimodal: true, contextLength: 0 }],
+        embeddingVendor: EMBEDDING_VENDOR_REMOTE,
+        embeddingModelCode: '',
+        embeddingModelUrl: '',
+        embeddingApiKey: '',
+        embeddingApiKeySet: false,
         systemId: '',
         baseUrl: '',
         reactMaxIterations: 100,
@@ -229,6 +248,15 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     ? configMap['useRemoteModel'] === 'true'
                     : (configMap['modelVendor'] || 'server_remote') === 'server_remote',
                 localModelHighList,
+                // 嵌入模型：来源缺省按远程网关；旧库 embeddingModelCode 可能是占位值 default，
+                // 由模型配置页在加载远程模型列表后纠正为真实编码
+                embeddingVendor: configMap['embeddingVendor'] === EMBEDDING_VENDOR_CUSTOM
+                    ? EMBEDDING_VENDOR_CUSTOM
+                    : EMBEDDING_VENDOR_REMOTE,
+                embeddingModelCode: configMap['embeddingModelCode'] || '',
+                embeddingModelUrl: cleanUrl(configMap['embeddingModelUrl'] || ''),
+                embeddingApiKey: configMap['embeddingApiKey'] === '******' ? '' : (configMap['embeddingApiKey'] || ''),
+                embeddingApiKeySet: configMap['embeddingApiKey'] === '******',
                 systemId: configMap['systemId'] || '',
                 baseUrl: configMap['baseUrl'] || '',
                 reactMaxIterations: Number(configMap['reactMaxIterations']) || 100,
@@ -307,6 +335,21 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                             ElMessage.warning(`请填写第 ${i + 1} 条本地高档模型的 API Key`)
                             return
                         }
+                    }
+                }
+                // 嵌入模型：自定义直连需地址/模型编码/API Key（远程模式由服务端托管，无需填写）
+                if (settingsForm.value.embeddingVendor === EMBEDDING_VENDOR_CUSTOM) {
+                    if (!settingsForm.value.embeddingModelUrl.trim()) {
+                        ElMessage.warning('请填写自定义嵌入模型的服务地址')
+                        return
+                    }
+                    if (!settingsForm.value.embeddingModelCode.trim()) {
+                        ElMessage.warning('请填写自定义嵌入模型的模型编码')
+                        return
+                    }
+                    if (!settingsForm.value.embeddingApiKey.trim() && !settingsForm.value.embeddingApiKeySet) {
+                        ElMessage.warning('请填写自定义嵌入模型的 API Key')
+                        return
                     }
                 }
             }
@@ -395,7 +438,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 const localMode = settingsForm.value.useRemoteModel === false
                     || localModelHighList.some(it => it.name.trim() || it.url.trim())
                 if (localMode) {
-                    // 本地模型模式：可多条高档模型；中/低档与嵌入模型均走远程网关
+                    // 本地模型模式：可多条高档模型；中/低档走远程网关
                     const list: LocalHighModelVo[] = localModelHighList.map(it => ({
                         name: it.name.trim(),
                         url: it.url.trim(),
@@ -415,7 +458,20 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                         modelVendor: 'server_remote',
                     })
                 }
-                // 嵌入模型不在此页维护，直接使用服务端远程网关默认配置
+                // 嵌入模型：远程（默认，服务端托管）/ 自定义（OpenAI 兼容直连）。
+                // apiKey 留空且此前已配置 → 不提交该字段，后端保留旧密钥；
+                // 远程模式不写地址与密钥，也不清空模型编码（远程列表为空时保留库中原值，
+                // 由服务端在启用模型间路由），避免覆盖用户曾填写的自定义配置。
+                await $api.config.updateEmbeddingConfig({
+                    vendor: settingsForm.value.embeddingVendor === EMBEDDING_VENDOR_CUSTOM
+                        ? EMBEDDING_VENDOR_CUSTOM
+                        : EMBEDDING_VENDOR_REMOTE,
+                    modelCode: settingsForm.value.embeddingModelCode.trim() || undefined,
+                    customUrl: settingsForm.value.embeddingVendor === EMBEDDING_VENDOR_CUSTOM
+                        ? settingsForm.value.embeddingModelUrl.trim()
+                        : undefined,
+                    apiKey: settingsForm.value.embeddingApiKey.trim() || undefined,
+                })
             }
 
             if (currentTab === 'system') {

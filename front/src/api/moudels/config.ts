@@ -63,6 +63,31 @@ export interface TestLocalModelResult {
     message: string
 }
 
+/** 嵌入模型来源：远程网关（服务端托管，默认）/ 自定义直连（OpenAI 兼容接口） */
+export type EmbeddingVendor = 'server_remote' | 'openai'
+
+/**
+ * 远程嵌入模型下拉项（getEmbeddingModels 返回结构）
+ * `modelCode` 为投递到网关的模型编码；`dimension` 由服务端仅对嵌入模型下发
+ */
+export interface EmbeddingModelOption {
+    modelId: string
+    modelCode: string
+    modelName: string
+    dimension?: number
+}
+
+/**
+ * 嵌入模型连通性测试结果（testEmbeddingConfig 返回结构）
+ */
+export interface TestEmbeddingResult {
+    success: boolean
+    /** 请求耗时（毫秒） */
+    latencyMs: number
+    /** 成功为向量维度摘要（维度与向量表不一致时含提示），失败为错误原文 */
+    message: string
+}
+
 /**
  * 系统配置接口（Tauri IPC 版本）
  *
@@ -252,6 +277,28 @@ const config = {
      */
     getEmbeddingVendors() {
         return invokeCommand('get_embedding_vendors')
+    },
+    /**
+     * 查询远程网关启用中的嵌入模型列表（嵌入模型来源选「远程」时的下拉数据源）
+     */
+    getEmbeddingModels(): Promise<EmbeddingModelOption[]> {
+        return invokeCommand<EmbeddingModelOption[]>('get_embedding_models')
+    },
+    /**
+     * 测试嵌入模型连通性（发送测试文本，返回向量即成功；
+     * 使用表单当前值，未保存也可测试；apiKey 留空时后端沿用已存密钥）
+     */
+    async testEmbeddingConfig({vendor, modelCode, modelUrl, apiKey, dimension, params = {}, config: _config = {}}: {vendor?: string, modelCode?: string, modelUrl?: string, apiKey?: string, dimension?: number, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
+        return await invokeCommand<TestEmbeddingResult>('test_embedding_config', {
+            config: {
+                vendor,
+                modelCode,
+                modelUrl,
+                apiKey,
+                dimension,
+            },
+            ...params,
+        })
     },
     /**
      * 获取可选择的对话模型列表（远程高质量模型 + 本地高档模型）

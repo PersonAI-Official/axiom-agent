@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Connection, Delete, Plus } from '@element-plus/icons-vue'
 import type { SettingsForm } from './useSettingsForm'
+import { EMBEDDING_VENDOR_CUSTOM, EMBEDDING_VENDOR_REMOTE } from './useSettingsForm'
 import apiList from '@/api/apiList'
-import type { ChatModelOption, LocalHighModelFormItem } from '@/api/moudels/config'
+import type { ChatModelOption, EmbeddingModelOption, LocalHighModelFormItem } from '@/api/moudels/config'
 
 const props = defineProps<{
     form: SettingsForm
@@ -36,9 +37,105 @@ const loadRemoteModels = async () => {
     }
 }
 
-onMounted(loadRemoteModels)
+onMounted(() => {
+    loadRemoteModels()
+    loadEmbeddingModels()
+})
 
 const formatContextLength = (value: number) => (value && value > 0) ? value.toLocaleString() : '未设置'
+
+// ─── 嵌入模型（远程网关为默认，可选自定义直连） ───
+
+const embeddingModels = ref<EmbeddingModelOption[]>([])
+const embeddingLoading = ref(false)
+
+const formatDimension = (dimension?: number) => (dimension && dimension > 0 ? `${dimension} 维` : '维度未知')
+
+/**
+ * 远程嵌入模型默认选中：优先 bge-m3，缺失时退回列表第一项；
+ * 已保存的编码仍在列表中时保持不变（避免覆盖用户选择）
+ */
+const applyDefaultEmbeddingModel = (models: EmbeddingModelOption[] = embeddingModels.value) => {
+    if (!models.length) return
+    const current = props.form.embeddingModelCode?.trim()
+    if (current && models.some(m => m.modelCode === current)) return
+    const preferred = models.find(m => m.modelCode.trim().toLowerCase() === 'bge-m3') || models[0]
+    updateForm('embeddingModelCode', preferred.modelCode)
+}
+
+const loadEmbeddingModels = async () => {
+    embeddingLoading.value = true
+    try {
+        const models = await (apiList as any).config?.getEmbeddingModels?.()
+        embeddingModels.value = Array.isArray(models) ? models : []
+        if (props.form.embeddingVendor !== EMBEDDING_VENDOR_CUSTOM) {
+            applyDefaultEmbeddingModel()
+        }
+    } catch {
+        embeddingModels.value = []
+    } finally {
+        embeddingLoading.value = false
+    }
+}
+
+const onEmbeddingVendorChange = (value: string | number | boolean | undefined) => {
+    const vendor = String(value || '')
+    updateForm('embeddingVendor', vendor === EMBEDDING_VENDOR_CUSTOM ? EMBEDDING_VENDOR_CUSTOM : EMBEDDING_VENDOR_REMOTE)
+    // 切回远程时若当前编码不在远程列表中（如旧库占位值 default），纠正为默认选中项
+    if (vendor !== EMBEDDING_VENDOR_CUSTOM) {
+        applyDefaultEmbeddingModel()
+    }
+}
+
+// 配置异步加载完成（或保存后回填）会整体替换表单对象，此处在列表就绪后重新校正默认选中项；
+// 选中的编码已在列表内时 applyDefaultEmbeddingModel 直接返回，不会形成循环
+watch(
+    () => [props.form.embeddingVendor, props.form.embeddingModelCode, embeddingModels.value.length],
+    () => {
+        if (props.form.embeddingVendor !== EMBEDDING_VENDOR_CUSTOM) {
+            applyDefaultEmbeddingModel()
+        }
+    },
+)
+
+// 嵌入连通性测试：发送测试文本，返回向量即成功（使用表单当前值，无需先保存）
+const embeddingTest = ref<{ loading: boolean, ok: boolean | null, text: string }>({ loading: false, ok: null, text: '' })
+
+const testEmbedding = async () => {
+    const custom = props.form.embeddingVendor === EMBEDDING_VENDOR_CUSTOM
+    if (custom) {
+        if (!props.form.embeddingModelUrl?.trim() || !props.form.embeddingModelCode?.trim()) {
+            ElMessage.warning('请先填写服务地址与模型编码')
+            return
+        }
+        if (!props.form.embeddingApiKey?.trim() && !props.form.embeddingApiKeySet) {
+            ElMessage.warning('请先填写 API Key')
+            return
+        }
+    } else if (!props.form.embeddingModelCode?.trim()) {
+        ElMessage.warning('请先选择远程嵌入模型')
+        return
+    }
+    embeddingTest.value = { loading: true, ok: null, text: '正在发送测试文本…' }
+    try {
+        const result = await (apiList as any).config?.testEmbeddingConfig?.({
+            vendor: custom ? EMBEDDING_VENDOR_CUSTOM : EMBEDDING_VENDOR_REMOTE,
+            modelCode: props.form.embeddingModelCode?.trim() || '',
+            modelUrl: custom ? props.form.embeddingModelUrl?.trim() || '' : '',
+            apiKey: props.form.embeddingApiKey?.trim() || '',
+        })
+        if (result?.success) {
+            const parts = [`测试成功 · ${(result.latencyMs / 1000).toFixed(1)}s`]
+            if (result.message) parts.push(result.message)
+            embeddingTest.value = { loading: false, ok: true, text: parts.join('，') }
+        } else {
+            embeddingTest.value = { loading: false, ok: false, text: result?.message || '测试失败' }
+        }
+    } catch (e: any) {
+        // 校验类错误由 invokeCommand 统一弹窗，此处只更新卡片内结果
+        embeddingTest.value = { loading: false, ok: false, text: e?.message || '测试失败' }
+    }
+}
 
 // 本地高档模型列表（可多条，均为高档）
 const localModels = computed(() => props.form.localModelHighList)
@@ -256,6 +353,109 @@ const testModel = async (index: number) => {
 
             <p class="group-note">
                 可配置多条高档本地模型，对话页面输入框的模型选择器中会逐条展示，可指定使用其中任意一条；选择「自动」时不传模型编码，由后端优先使用列表第一条。关闭多模态后，该模型不提供图片识别/读取能力，对话时也不支持上传图片。中、低档任务全部由远程网关按质量档位选型。
+            </p>
+        </section>
+
+        <!-- 嵌入模型（默认远程网关，可选自定义直连） -->
+        <section class="model-group">
+            <header class="group-head">
+                <div class="group-heading">
+                    <span class="group-kicker">EMBEDDING</span>
+                    <div class="group-title-row">
+                        <h3 class="group-title">嵌入模型</h3>
+                    </div>
+                </div>
+                <el-radio-group
+                    :model-value="form.embeddingVendor"
+                    size="small"
+                    @update:model-value="onEmbeddingVendorChange"
+                >
+                    <el-radio-button :value="EMBEDDING_VENDOR_REMOTE">远程</el-radio-button>
+                    <el-radio-button :value="EMBEDDING_VENDOR_CUSTOM">自定义</el-radio-button>
+                </el-radio-group>
+            </header>
+            <p class="group-desc">
+                用于知识图谱、记忆检索与技能匹配的文本向量化。远程由服务端托管模型与密钥（推荐）；自定义直连需自行提供 OpenAI 兼容的嵌入接口。
+            </p>
+
+            <div class="embedding-fields">
+                <template v-if="form.embeddingVendor !== EMBEDDING_VENDOR_CUSTOM">
+                    <div class="field">
+                        <span class="field-label">远程嵌入模型</span>
+                        <el-select
+                            :model-value="form.embeddingModelCode"
+                            :loading="embeddingLoading"
+                            filterable
+                            placeholder="请选择远程嵌入模型"
+                            style="width: 100%"
+                            @update:model-value="(value) => updateForm('embeddingModelCode', String(value || ''))"
+                        >
+                            <el-option
+                                v-for="item in embeddingModels"
+                                :key="item.modelCode"
+                                :label="`${item.modelName || item.modelCode}（${formatDimension(item.dimension)}）`"
+                                :value="item.modelCode"
+                            />
+                            <template #empty>
+                                <p>未获取到远程嵌入模型</p>
+                            </template>
+                        </el-select>
+                        <p v-if="!embeddingLoading && !embeddingModels.length" class="field-hint">
+                            未获取到远程嵌入模型（服务端未启用或未分配）：可在服务端启用嵌入模型后重新打开本页，或改用自定义直连。
+                        </p>
+                    </div>
+                </template>
+                <template v-else>
+                    <div class="field">
+                        <span class="field-label">服务地址</span>
+                        <el-input
+                            :model-value="form.embeddingModelUrl"
+                            placeholder="例如: https://api.openai.com/v1 或完整 /embeddings 地址"
+                            @update:model-value="(value) => updateForm('embeddingModelUrl', value)"
+                        />
+                    </div>
+                    <div class="field">
+                        <span class="field-label">API Key</span>
+                        <el-input
+                            :model-value="form.embeddingApiKey"
+                            type="password"
+                            show-password
+                            :placeholder="form.embeddingApiKeySet ? '已配置（留空沿用）' : '请输入 API Key'"
+                            @update:model-value="(value) => updateForm('embeddingApiKey', value)"
+                        />
+                    </div>
+                    <div class="field">
+                        <span class="field-label">模型编码</span>
+                        <el-input
+                            :model-value="form.embeddingModelCode"
+                            placeholder="例如: bge-m3"
+                            @update:model-value="(value) => updateForm('embeddingModelCode', value)"
+                        />
+                    </div>
+                </template>
+            </div>
+
+            <div class="embedding-actions">
+                <el-button
+                    size="small"
+                    :icon="Connection"
+                    :loading="embeddingTest.loading"
+                    @click="testEmbedding"
+                >
+                    测试连接
+                </el-button>
+                <span class="group-note-inline">发送一条测试文本，返回向量即视为可用</span>
+            </div>
+            <div
+                v-if="embeddingTest.text"
+                class="test-result"
+                :class="{ 'is-ok': embeddingTest.ok === true, 'is-fail': embeddingTest.ok === false }"
+            >
+                {{ embeddingTest.text }}
+            </div>
+
+            <p class="group-note">
+                向量表固定 1024 维，请选择维度一致的模型；更换嵌入模型会改变向量空间，需重建向量索引。远程模式下模型与密钥由服务端托管，本机不保存密钥。
             </p>
         </section>
     </div>
@@ -538,6 +738,27 @@ const testModel = async (index: number) => {
     gap: 12px;
 }
 
+.embedding-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.embedding-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.field-hint {
+    margin: 6px 0 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--app-text-tertiary);
+}
+
 .field {
     min-width: 0;
 }
@@ -581,6 +802,10 @@ const testModel = async (index: number) => {
     }
 
     .card-fields {
+        grid-template-columns: 1fr;
+    }
+
+    .embedding-fields {
         grid-template-columns: 1fr;
     }
 

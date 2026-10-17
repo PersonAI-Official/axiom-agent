@@ -27,16 +27,18 @@
 
 > **注意**：这组是通用对话通道。当前运维模式的对话走 `ops_chat_send`（见 6.16），前端 `front/src` 中没有任何对这组命令的调用，属于已注册但前端未使用的保留能力。
 
-### 6.3 系统配置（8 个，commands/config.rs，lib.rs:969-977）
+### 6.3 系统配置（10 个，commands/config.rs，lib.rs:1610-1622）
 
 | 命令 | 说明 |
 |------|------|
-| `get_initialized_status` | 模型 + 嵌入模型是否已配置 |
+| `get_initialized_status` | 对话模型 + 嵌入模型是否已配置（嵌入按来源判定：远程随网关授权，自定义按地址与模型编码） |
 | `get_system_id` | 系统唯一标识 |
 | `update_system_config` | 逐项 upsert（通用写入口） |
 | `get_config_list` | 全量列出配置，敏感值掩码 |
-| `update_model_config` / `update_embedding_config` | 模型 / 嵌入模型专用写入口（含连通性校验） |
-| `get_chat_models` / `get_embedding_vendors` | 可选模型与厂商列表 |
+| `update_model_config` / `update_embedding_config` | 模型 / 嵌入模型专用写入口（嵌入模型含来源 `embeddingVendor`、模型编码、自定义地址与密钥） |
+| `get_chat_models` / `get_embedding_vendors` | 对话可选模型与嵌入厂商列表 |
+| `get_embedding_models` | 远程启用中的嵌入模型列表（`GET /api/v1/multimedia/models?media_type=6`），供「远程」下拉选择 |
+| `test_embedding_config` | 嵌入模型连通性测试（发送测试文本，返回向量即成功，并校验维度与向量表是否一致） |
 
 ### 6.4 记忆图谱（2 个，commands/memory.rs，lib.rs:978-980）
 
