@@ -23,6 +23,15 @@
     gap: 0;
 }
 
+/* 编辑态：必须固定宽度。气泡是 position:fixed + width:auto（shrink-to-fit），
+ * 而 blockquote 是 pre-wrap 的长段落：其 max-content（整段不换行的宽度）会参与
+ * 收缩计算，于是面板被撑到「视口剩余宽度」，textarea 孤零零贴在左边缘、按钮被
+ * flex-end 推到屏幕最右侧，整块看起来像坏掉的空面板。 */
+.ax-annotation-popover[data-mode='editor'] {
+    width: 360px;
+    max-width: calc(100vw - 16px);
+}
+
 /* 触发按钮：ops-btn-primary 同款（accent 底、白字、radius-sm、600 字重） */
 .ax-annotation-trigger {
     display: inline-flex;
@@ -44,12 +53,14 @@
     background: var(--app-accent-dark);
 }
 
-/* 引用块：quote-card 同款（accent 左侧竖线 + 浅底） */
+/* 引用块：quote-card 同款（accent 左侧竖线 + 浅底）。
+ * 超长选区改为可滚动：原 overflow: hidden 在 88px 之后静默截断，用户看不到自己选了什么 */
 .ax-annotation-popover blockquote {
     margin: 0;
     padding: 6px 10px;
-    max-height: 88px;
-    overflow: hidden;
+    max-height: 96px;
+    overflow: auto;
+    overscroll-behavior: contain;
     border: 1px solid rgba(var(--app-accent-rgb), 0.25);
     border-left: 3px solid rgba(var(--app-accent-rgb), 0.55);
     border-radius: var(--app-radius-xs);
@@ -58,11 +69,12 @@
     font-size: 12px;
     line-height: 1.6;
     white-space: pre-wrap;
-    word-break: break-all;
+    /* anywhere 而非 break-all：CJK 照常断行，英文单词/路径尽量整词换行 */
+    overflow-wrap: anywhere;
 }
 
 .ax-annotation-popover textarea {
-    width: 296px;
+    width: 100%;
     height: 64px;
     padding: 6px 8px;
     border: 1px solid var(--app-line-dark);
