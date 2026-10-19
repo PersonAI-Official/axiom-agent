@@ -511,6 +511,28 @@ pub struct OpsMetricSourceGlobalVo {
     pub api_type: String,
 }
 
+/// 测试外部指标源连通性请求（表单当前值；Token 留空则用已保存的）
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestMetricSourceRequest {
+    pub url: String,
+    pub token: Option<String>,
+    pub allowlist: String,
+    pub allow_intranet: bool,
+    /// 查询 API 形态：prometheus（原生）/ poseidon（业务封装）；缺省回原生
+    pub api_type: Option<String>,
+}
+
+/// 外部指标源连通性测试返回
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsMetricSourceTestVo {
+    /// 测试查询耗时（毫秒）
+    pub elapsed_ms: u64,
+    /// 测试查询（promql=up）返回的序列数
+    pub series_count: usize,
+}
+
 async fn get_system_config(
     state: &State<'_, AppState>,
     key: &str,
@@ -638,6 +660,53 @@ pub async fn ops_metric_source_global_set(
         }
     }
     Ok(Res::ok(()))
+}
+
+/// 测试外部指标源连通性（用表单当前值；Token 留空则用已保存的）。
+/// 跑一次最小查询（promql=up）验证地址 / Token / 白名单配置，返回耗时与序列数
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_source_test(
+    state: State<'_, AppState>,
+    req: TestMetricSourceRequest,
+) -> Result<Res<OpsMetricSourceTestVo>, AppError> {
+    require_advanced(&state).await?;
+    let trimmed_url = req.url.trim();
+    if trimmed_url.is_empty() {
+        return Err(AppError::Validation("请先填写 API 地址".into()));
+    }
+    url::Url::parse(trimmed_url)
+        .map_err(|e| AppError::Validation(format!("API 地址非法: {e}")))?;
+    // Token 留空：沿用已保存的（credential_crypto 解密），与保存语义一致
+    let token = match req.token.as_deref().map(str::trim) {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => {
+            let encrypted = get_system_config(&state, "opsMetricSourceToken")
+                .await
+                .unwrap_or_default();
+            if encrypted.is_empty() {
+                String::new()
+            } else {
+                credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+            }
+        }
+    };
+    let provider = crate::config::prometheus_metric_provider::PrometheusMetricProvider::new(
+        trimmed_url.to_string(),
+        if token.is_empty() { None } else { Some(token) },
+        crate::config::http_egress::parse_allowlist(&req.allowlist),
+        req.allow_intranet,
+        crate::config::prometheus_metric_provider::QueryApi::from_config(
+            req.api_type.as_deref().unwrap_or(""),
+        ),
+    );
+    let report = provider
+        .test_connection()
+        .await
+        .map_err(AppError::Business)?;
+    Ok(Res::ok(OpsMetricSourceTestVo {
+        elapsed_ms: report.elapsed_ms,
+        series_count: report.series_count,
+    }))
 }
 
 /// 更新单台服务器的指标源模式/实例（高级功能）

@@ -7,6 +7,7 @@ import type opsApi from '@/api/moudels/ops'
 const $api = apiList as { ops: typeof opsApi }
 const loading = ref(false)
 const saving = ref(false)
+const testing = ref(false)
 const config = ref({ url: '', allowlist: '', allowIntranet: false, tokenSet: false, apiType: 'prometheus' as 'prometheus' | 'poseidon' })
 const form = ref({ url: '', token: '', allowlist: '', allowIntranet: false, apiType: 'prometheus' as 'prometheus' | 'poseidon' })
 
@@ -51,6 +52,25 @@ async function save() {
     }
 }
 
+async function testConnection() {
+    try {
+        testing.value = true
+        // 测试用表单当前值（未保存也可测）；Token 留空由后端沿用已保存的
+        const res = await $api.ops.metricSourceTest({
+            url: form.value.url.trim(),
+            token: form.value.token || undefined,
+            allowlist: form.value.allowlist.trim(),
+            allowIntranet: form.value.allowIntranet,
+            apiType: form.value.apiType,
+        })
+        ElMessage.success(`连接成功：耗时 ${res.elapsedMs}ms，返回 ${res.seriesCount} 条序列`)
+    } catch {
+        /* invokeCommand 已统一弹错（解析失败时会带响应体片段，便于定位形状） */
+    } finally {
+        testing.value = false
+    }
+}
+
 onMounted(loadConfig)
 </script>
 
@@ -58,11 +78,10 @@ onMounted(loadConfig)
   <div class="metric-source-panel">
     <el-form :model="form" label-width="140px" label-position="left" class="settings-form-inner">
       <el-form-item label="API 类型" prop="apiType">
-        <el-radio-group v-model="form.apiType" :disabled="saving">
+        <el-radio-group v-model="form.apiType" :disabled="saving || testing">
           <el-radio-button value="prometheus">Prometheus 原生</el-radio-button>
           <el-radio-button value="poseidon">业务封装（Poseidon）</el-radio-button>
         </el-radio-group>
-        <div class="form-hint">原生：/api/v1/query + Bearer；业务封装：query_range 端点 + Token 鉴权</div>
       </el-form-item>
       <el-form-item label="API 地址" prop="url">
         <el-input
@@ -99,6 +118,7 @@ onMounted(loadConfig)
       </el-form-item>
       <el-form-item>
         <el-button type="primary" :loading="saving" @click="save" :disabled="!form.url.trim()">保存配置</el-button>
+        <el-button :loading="testing" @click="testConnection" :disabled="!form.url.trim()">测试连接</el-button>
         <el-button @click="loadConfig" :disabled="loading">刷新</el-button>
       </el-form-item>
     </el-form>

@@ -74,6 +74,14 @@ export interface SetMetricSourceGlobalRequest {
     apiType: 'prometheus' | 'poseidon'
 }
 
+/** 外部指标源连通性测试返回 */
+export interface OpsMetricSourceTestVo {
+    /** 测试查询耗时（毫秒） */
+    elapsedMs: number
+    /** 测试查询（promql=up）返回的序列数 */
+    seriesCount: number
+}
+
 /** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */
 export interface OpsServerService {
     id: string
@@ -616,6 +624,10 @@ const ops = {
     },
     metricSourceGlobalSet(req: SetMetricSourceGlobalRequest) {
         return invokeCommand<null>('ops_metric_source_global_set', { req })
+    },
+    /** 测试外部指标源连通性（表单当前值；Token 留空用已保存的） */
+    metricSourceTest(req: SetMetricSourceGlobalRequest) {
+        return invokeCommand<OpsMetricSourceTestVo>('ops_metric_source_test', { req })
     },
     /** 更新单台服务器指标源模式/实例（高级） */
     serverMetricSourceUpdate(

@@ -37,6 +37,15 @@ impl QueryApi {
     }
 }
 
+/// 连通性测试结果（「测试连接」用）
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MetricSourceTestReport {
+    /// 测试查询耗时（毫秒）
+    pub elapsed_ms: u64,
+    /// 测试查询（promql=up）返回的序列数
+    pub series_count: usize,
+}
+
 /// Prometheus 指标源
 pub struct PrometheusMetricProvider {
     base_url: String,
@@ -109,26 +118,34 @@ impl PrometheusMetricProvider {
         }
     }
 
-    /// 业务封装查询（Poseidon query_range）：Token 鉴权，
-    /// 参数 promql / start / end（Unix 毫秒）/ step；取时间窗内最后一个采样点为当前值。
-    /// 端点：配置为完整 query_range 端点则直接使用，
+    /// 业务封装端点：配置为完整 query_range 端点则直接使用，
     /// 只填网关地址则按业务网关路径拼接（正确路径为 /api/monitor/prometheus/query_range/）
-    async fn query_first_value_poseidon(&self, query: &str) -> Result<f64, String> {
+    fn poseidon_endpoint(&self) -> String {
+        let base = self.base_url.trim_end_matches('/');
+        if base.contains("query_range") {
+            base.to_string()
+        } else {
+            format!("{base}/api/monitor/prometheus/query_range/")
+        }
+    }
+
+    /// 查询时间窗 (start, end)：end=当前时刻，start=5 分钟前（Unix 毫秒）
+    fn time_window() -> (u64, u64) {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let start_ms = now_ms.saturating_sub(5 * 60 * 1000);
+        (now_ms.saturating_sub(5 * 60 * 1000), now_ms)
+    }
+
+    /// 业务封装查询（Poseidon query_range）：Token 鉴权，
+    /// 参数 promql / start / end（Unix 毫秒）/ step；取时间窗内最后一个采样点为当前值
+    async fn query_first_value_poseidon(&self, query: &str) -> Result<f64, String> {
+        let (start_ms, end_ms) = Self::time_window();
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let base = self.base_url.trim_end_matches('/');
-        let endpoint = if base.contains("query_range") {
-            base.to_string()
-        } else {
-            format!("{base}/api/monitor/prometheus/query_range/")
-        };
         let url = format!(
-            "{}?promql={encoded}&start={start_ms}&end={now_ms}&step=60",
-            endpoint
+            "{}?promql={encoded}&start={start_ms}&end={end_ms}&step=60",
+            self.poseidon_endpoint()
         );
         let (status, body) = http_egress::fetch_text(
             &url,
@@ -145,6 +162,51 @@ impl PrometheusMetricProvider {
             Some(value) => Ok(value),
             None => Err(format!("Poseidon 查询无匹配序列: {query}")),
         }
+    }
+
+    /// 连通性测试：用最小查询（promql=up）探测配置的端点，返回耗时与序列数。
+    /// 供「测试连接」按钮在保存前验证地址 / Token / 白名单配置是否可用
+    pub async fn test_connection(&self) -> Result<MetricSourceTestReport, String> {
+        let started = Instant::now();
+        let (status, body) = match self.api {
+            QueryApi::Native => {
+                let url = format!("{}/api/v1/query?query=up", self.base_url);
+                http_egress::fetch_text(
+                    &url,
+                    &self.allowlist,
+                    self.allow_intranet,
+                    self.token.as_deref().map(|t| ("Bearer", t)),
+                )
+                .await
+                .map_err(|e| format!("{e}"))?
+            }
+            QueryApi::Poseidon => {
+                let (start_ms, end_ms) = Self::time_window();
+                let url = format!(
+                    "{}?promql=up&start={start_ms}&end={end_ms}&step=60",
+                    self.poseidon_endpoint()
+                );
+                http_egress::fetch_text(
+                    &url,
+                    &self.allowlist,
+                    self.allow_intranet,
+                    self.token.as_deref().map(|t| ("Token", t)),
+                )
+                .await
+                .map_err(|e| format!("{e}"))?
+            }
+        };
+        if status != 200 {
+            return Err(format!("返回非 200: {status}"));
+        }
+        let series_count = parse_series_count(&body).ok_or_else(|| {
+            let excerpt: String = body.chars().take(200).collect();
+            format!("响应解析失败，响应体片段: {excerpt}")
+        })?;
+        Ok(MetricSourceTestReport {
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            series_count,
+        })
     }
 }
 
@@ -333,9 +395,18 @@ fn parse_business_value(body: &str) -> Result<Option<f64>, String> {
     Err(format!("Poseidon 响应解析失败，响应体片段: {excerpt}"))
 }
 
+/// 解析响应中的序列数（data.result 数组长度；业务信封 {code,msg,data} 的 data.result 同样命中）
+fn parse_series_count(body: &str) -> Option<usize> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    v.get("data")
+        .and_then(|d| d.get("result"))
+        .and_then(|r| r.as_array())
+        .map(|arr| arr.len())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_business_value, parse_first_value, parse_last_matrix_value, QueryApi};
+    use super::{parse_business_value, parse_first_value, parse_last_matrix_value, parse_series_count, QueryApi};
 
     #[test]
     fn parse_first_value_reads_first_vector_sample() {
@@ -389,5 +460,16 @@ mod tests {
         assert_eq!(QueryApi::from_config("prometheus"), QueryApi::Native);
         assert_eq!(QueryApi::from_config(""), QueryApi::Native);
         assert_eq!(QueryApi::from_config("unknown"), QueryApi::Native);
+    }
+
+    /// 序列数解析：原生形状与业务信封均命中 data.result 数组长度
+    #[test]
+    fn parse_series_count_reads_result_array() {
+        let native = r#"{"status":"success","data":{"resultType":"vector",
+            "result":[{"metric":{},"value":[1,"1"]},{"metric":{},"value":[2,"2"]},{"metric":{},"value":[3,"3"]}]}}"#;
+        assert_eq!(parse_series_count(native), Some(3));
+        let envelope = r#"{"code":0,"msg":"ok","data":{"result":[{"values":[]}]}}"#;
+        assert_eq!(parse_series_count(envelope), Some(1));
+        assert_eq!(parse_series_count(r#"{"code":0,"data":{}}"#), None);
     }
 }

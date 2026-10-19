@@ -1755,6 +1755,7 @@ pub fn run() {
             commands::ops::ops_overview_trends,
             commands::ops::ops_metric_source_global_get,
             commands::ops::ops_metric_source_global_set,
+            commands::ops::ops_metric_source_test,
             commands::ops::ops_server_metric_source_update,
             commands::ops::ops_alert_list,
             commands::ops::ops_alert_stats,
