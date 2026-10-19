@@ -120,6 +120,8 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         location: po.location,
         groupId: po.groupId || '',
         notifyChannelIds: po.notifyChannelIds || '',
+        metricSource: po.metricSource || 'ssh',
+        metricInstance: po.metricInstance || '',
     }
 }
 

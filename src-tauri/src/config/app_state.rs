@@ -385,6 +385,7 @@ impl AppState {
             ops_alert_mapper.clone(),
             ops_server_service_mapper.clone(),
             system_config_mapper.clone(),
+            data_dir.clone(),
         ));
 
         // 运维模式：后台执行注册表 / 5 个 Handler 实现

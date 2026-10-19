@@ -16,6 +16,13 @@ pub trait OpsReportMapper: Send + Sync {
     async fn select_by_type(&self, report_type: &str, limit: i64) -> Result<Vec<OpsReportPo>>;
     /// 按 id 取报表
     async fn get_by_id(&self, id: &str) -> Result<Option<OpsReportPo>>;
+    /// 按时间桶统计生成报表数（仪表盘趋势用）
+    async fn count_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>>;
 }
 
 pub struct OpsReportMapperImpl {
@@ -90,6 +97,31 @@ impl OpsReportMapper for OpsReportMapperImpl {
                     Some(row) => Ok(Some(row?)),
                     None => Ok(None),
                 }
+            })
+            .await
+    }
+
+    async fn count_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let from = from.to_string();
+        let to = to.to_string();
+        let bucket_secs = bucket_secs.max(1);
+        self.db
+            .query(move |conn| {
+                let sql = "SELECT CAST(strftime('%s', created_at) / ? AS INTEGER) AS bucket, \
+                           COUNT(*) AS cnt \
+                           FROM ops_report \
+                           WHERE created_at >= ? AND created_at <= ? \
+                           GROUP BY bucket ORDER BY bucket";
+                let mut stmt = conn.prepare(sql)?;
+                let rows = stmt.query_map(rusqlite::params![bucket_secs, from, to], |row| {
+                    Ok((row.get::<_, i64>(0)?.to_string(), row.get::<_, i64>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
     }

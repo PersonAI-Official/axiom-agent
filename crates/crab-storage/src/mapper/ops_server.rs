@@ -48,7 +48,7 @@ impl OpsServerMapperImpl {
 
 const SELECT_COLUMNS: &str =
     "id, name, host, port, username, auth_type, credential, distro, tags, location, \
-     status, last_connected_at, create_time, update_time, group_id, notify_channel_ids";
+     status, last_connected_at, create_time, update_time, group_id, notify_channel_ids, metric_source, metric_instance";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsServerPo> {
     Ok(OpsServerPo {
@@ -68,6 +68,8 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsServerPo> {
         update_time: row.get(13)?,
         group_id: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
         notify_channel_ids: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+        metric_source: row.get::<_, Option<String>>(16)?.unwrap_or("ssh".to_string()),
+        metric_instance: row.get::<_, Option<String>>(17)?.unwrap_or_default(),
     })
 }
 
@@ -147,9 +149,10 @@ impl OpsServerMapper for OpsServerMapperImpl {
                 conn.execute(
                     "INSERT INTO ops_server (id, name, host, port, username, auth_type, \
                      credential, distro, tags, location, status, last_connected_at, \
-                     create_time, update_time, group_id, notify_channel_ids) \
+                     create_time, update_time, group_id, notify_channel_ids, \
+                     metric_source, metric_instance) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?, ?)",
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?, ?, ?, ?)",
                     rusqlite::params![
                         po.id,
                         po.name,
@@ -167,6 +170,8 @@ impl OpsServerMapper for OpsServerMapperImpl {
                         po.update_time,
                         po.group_id,
                         po.notify_channel_ids,
+                        po.metric_source,
+                        po.metric_instance,
                     ],
                 )?;
                 Ok(())
@@ -182,7 +187,8 @@ impl OpsServerMapper for OpsServerMapperImpl {
                     "UPDATE ops_server SET name = ?, host = ?, port = ?, username = ?, \
                      auth_type = ?, credential = ?, distro = ?, tags = ?, location = ?, \
                      status = ?, last_connected_at = ?, group_id = ?, \
-                     notify_channel_ids = ?, update_time = CURRENT_TIMESTAMP \
+                     notify_channel_ids = ?, metric_source = ?, metric_instance = ?, \
+                     update_time = CURRENT_TIMESTAMP \
                      WHERE id = ?",
                     rusqlite::params![
                         po.name,
@@ -198,6 +204,8 @@ impl OpsServerMapper for OpsServerMapperImpl {
                         po.last_connected_at,
                         po.group_id,
                         po.notify_channel_ids,
+                        po.metric_source,
+                        po.metric_instance,
                         po.id,
                     ],
                 )?;
@@ -324,7 +332,9 @@ mod tests {
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `group_id` VARCHAR(60) NOT NULL DEFAULT '',
-            `notify_channel_ids` TEXT NOT NULL DEFAULT ''
+            `notify_channel_ids` TEXT NOT NULL DEFAULT '',
+            `metric_source` VARCHAR(20) NOT NULL DEFAULT 'ssh',
+            `metric_instance` VARCHAR(500) NOT NULL DEFAULT ''
         );
     "#;
 
@@ -346,6 +356,8 @@ mod tests {
             update_time: None,
             notify_channel_ids: String::new(),
             group_id: String::new(),
+            metric_source: "ssh".to_string(),
+            metric_instance: String::new(),
         }
     }
 

@@ -94,6 +94,19 @@ pub struct OpsAlertStatsVo {
     pub done: i64,
 }
 
+/// 仪表盘趋势（近 60min/5min + 近 24h/2h 各 12 点）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsOverviewTrendsVo {
+    pub servers: Vec<i64>,
+    pub datasources: Vec<i64>,
+    pub alerts: Vec<i64>,
+    pub reports: Vec<i64>,
+    pub findings: Vec<i64>,
+    pub online_bucket_seconds: i64,
+    pub event_bucket_seconds: i64,
+}
+
 /// 默认会话标题（创建时占位，首条消息后自动替换）
 const DEFAULT_SESSION_TITLE: &str = "新会话";
 

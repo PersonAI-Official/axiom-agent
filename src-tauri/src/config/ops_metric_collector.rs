@@ -57,6 +57,19 @@ use crab_storage::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
+use crate::config::credential_crypto;
+use crate::config::http_egress;
+use crate::config::metric_provider::{MetricProvider, MetricSample};
+
+/// 外部 Prometheus 指标源配置（采集器每轮对比，变更时重建 Provider）
+#[derive(Debug, Clone, PartialEq)]
+struct PrometheusConfig {
+    base_url: String,
+    token: String,
+    allowlist: Vec<String>,
+    allow_intranet: bool,
+}
+
 use super::notify::NotifyDispatcher;
 use super::ssh_connection_pool::SshConnectionPool;
 
@@ -236,50 +249,6 @@ fn spike_threshold(baseline: f64, percent: f64, floor: f64) -> f64 {
     (baseline * (1.0 + percent / 100.0)).max(floor)
 }
 
-/// 一次采样的解析结果
-#[derive(Debug, Clone, PartialEq)]
-pub struct MetricSample {
-    pub cpu: f64,
-    pub memory: f64,
-    pub disk: f64,
-    pub net_in: f64,
-    pub net_out: f64,
-    /// 磁盘读速率 KB/s（与上次采样差值计算，首次为 0）
-    pub disk_read: f64,
-    /// 磁盘写速率 KB/s（与上次采样差值计算，首次为 0）
-    pub disk_write: f64,
-    /// 网络延迟 ms（ping 目标均值；ping 不可用/全丢包为 0）
-    pub net_latency: f64,
-    /// 网络丢包率 %（ping 不可用/全丢包为 100）
-    pub net_loss: f64,
-    /// 系统负载（Linux `/proc/loadavg` 前三列；Windows 无对应概念，为空字符串）
-    pub load_avg: String,
-    /// 系统运行时间（秒）
-    pub uptime_seconds: i64,
-    /// CPU 核心数
-    pub cpu_cores: i64,
-    /// 内存总量（MB）
-    pub memory_total_mb: f64,
-    /// 磁盘总量（MB，根分区）
-    pub disk_total_mb: f64,
-    pub physical_memory_mb: f64,
-    pub disks_json: String,
-    /// TCP 连接总数
-    pub connections: i64,
-    /// TCP TIME_WAIT 连接数
-    pub tcp_time_wait: i64,
-    /// 服务器配置的最大连接数（`ulimit -n` 软限制文件描述符数，0 表示不可用；
-    /// Windows 无文件描述符上限概念，恒为 0）
-    pub max_conns: i64,
-    /// 系统线程总数（Linux `/proc/PID/task` 目录计数；Windows 为各进程线程数之和，0 表示不可用）
-    pub thread_count: i64,
-    /// 内核线程上限（/proc/sys/kernel/threads-max，0 表示不可用；
-    /// Windows 无对应限制，恒为 0）
-    pub max_threads: i64,
-    /// 网络最大带宽 KB/s（up 状态物理网卡速率之和，Mb/s × 125；0 表示不可用）
-    pub max_bandwidth: f64,
-}
-
 /// 手动刷新单台/全部的结果
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,6 +256,103 @@ pub struct OpsRefreshResult {
     pub server_id: String,
     pub ok: bool,
     pub error: Option<String>,
+}
+
+/// 基于 SSH 的指标采集 Provider
+pub struct SshMetricProvider {
+    pool: Arc<SshConnectionPool>,
+    /// 上次网络计数（server_id -> (rx_bytes, tx_bytes, 采样时刻)），用于差值算速率
+    prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
+    /// 上次磁盘计数（server_id -> (读扇区数, 写扇区数, 采样时刻)），用于差值算读写速率
+    /// （Windows 的磁盘字节计数已折算为 512B 扇区，与 Linux 同量纲）
+    prev_disk: Mutex<HashMap<String, (u64, u64, Instant)>>,
+}
+
+impl SshMetricProvider {
+    pub fn new(pool: Arc<SshConnectionPool>) -> Self {
+        Self {
+            pool,
+            prev_net: Mutex::new(HashMap::new()),
+            prev_disk: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl MetricProvider for SshMetricProvider {
+    async fn collect(&self, server: &OpsServerPo, ping_target: &str) -> Result<MetricSample, String> {
+        let is_windows = self
+            .pool
+            .server_is_windows(&server.id, &server.distro)
+            .await;
+        let command = if is_windows {
+            build_collect_command_windows(ping_target)
+        } else {
+            build_collect_command(ping_target)
+        };
+        let result = self
+            .pool
+            .exec(&server.id, &command, None)
+            .await
+            .map_err(|e| format!("SSH exec 失败: {e}"))?;
+        if result.exit_code != 0 {
+            return Err(format!(
+                "采样命令执行失败 (exit={}): {}",
+                result.exit_code, result.stderr
+            ));
+        }
+        let mut sample = if is_windows {
+            parse_collect_output_windows(&result.stdout)
+        } else {
+            parse_collect_output(&result.stdout)
+        }
+        .ok_or_else(|| "采样输出解析失败".to_string())?;
+
+        // 网络速率：与上次计数差值 / 距上次采样的实际秒数（首次采样记 0）
+        let (rx_bytes, tx_bytes) = if is_windows {
+            sum_windows_net(&result.stdout)
+        } else {
+            sum_net_dev(&result.stdout)
+        };
+        {
+            let mut prev = self.prev_net.lock().await;
+            let now = Instant::now();
+            if let Some((prev_rx, prev_tx, prev_at)) =
+                prev.insert(server.id.clone(), (rx_bytes, tx_bytes, now))
+            {
+                let elapsed = prev_at.elapsed().as_secs_f64().max(1.0);
+                sample.net_in = rx_bytes.saturating_sub(prev_rx) as f64 / 1024.0 / elapsed;
+                sample.net_out = tx_bytes.saturating_sub(prev_tx) as f64 / 1024.0 / elapsed;
+            }
+        }
+
+        // 磁盘读写速率：扇区计数差值 * 512 / 距上次采样的实际秒数（首次记 0）
+        let (read_sectors, write_sectors) = if is_windows {
+            let (read_bytes, write_bytes) = sum_windows_diskio(&result.stdout);
+            (read_bytes / 512, write_bytes / 512)
+        } else {
+            sum_diskstats(&result.stdout)
+        };
+        {
+            let mut prev = self.prev_disk.lock().await;
+            let now = Instant::now();
+            if let Some((prev_read, prev_write, prev_at)) =
+                prev.insert(server.id.clone(), (read_sectors, write_sectors, now))
+            {
+                let elapsed = prev_at.elapsed().as_secs_f64().max(1.0);
+                sample.disk_read =
+                    read_sectors.saturating_sub(prev_read) as f64 * 512.0 / 1024.0 / elapsed;
+                sample.disk_write =
+                    write_sectors.saturating_sub(prev_write) as f64 * 512.0 / 1024.0 / elapsed;
+            }
+        }
+
+        sample.is_windows = is_windows;
+        sample.raw_output = result.stdout;
+        sample.command = command;
+        sample.source = "ssh".to_string();
+        Ok(sample)
+    }
 }
 
 /// 运维指标采集器
@@ -299,11 +365,12 @@ pub struct OpsMetricCollector {
     system_config_mapper: Arc<dyn SystemConfigMapper>,
     /// 单台连续采样失败计数
     fail_counts: Mutex<HashMap<String, u32>>,
-    /// 上次网络计数（server_id -> (rx_bytes, tx_bytes, 采样时刻)），用于差值算速率
-    prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
-    /// 上次磁盘计数（server_id -> (读扇区数, 写扇区数, 采样时刻)），用于差值算读写速率
-    /// （Windows 的磁盘字节计数已折算为 512B 扇区，与 Linux 同量纲）
-    prev_disk: Mutex<HashMap<String, (u64, u64, Instant)>>,
+    /// SSH 指标 Provider（含 SSH 连接池、网络/磁盘计数状态）
+    ssh_provider: SshMetricProvider,
+    /// 外部 Prometheus 指标 Provider（None 表示未启用）
+    prom_provider: std::sync::Mutex<Option<Arc<super::prometheus_metric_provider::PrometheusMetricProvider>>>,
+    /// 当前 Prometheus 配置（用于检测配置变更并重建 Provider）
+    prom_config: std::sync::Mutex<Option<PrometheusConfig>>,
     /// 速率滑动窗口（server_id -> 最近 N 次 [net_in, net_out, disk_read, disk_write] KB/s），
     /// 窗口均值作为突增判定的基线
     rate_history: Mutex<HashMap<String, VecDeque<[f64; 4]>>>,
@@ -313,6 +380,8 @@ pub struct OpsMetricCollector {
     notify_dispatcher: std::sync::Mutex<Option<Arc<NotifyDispatcher>>>,
     /// 数据更新事件发射器（延迟注入：采样轮次结束后广播 ops-widget-data，供看板组件推送刷新）
     event_emitter: std::sync::Mutex<Option<tauri::AppHandle>>,
+    /// 应用数据目录（用于解密外部指标源 Token）
+    data_dir: std::path::PathBuf,
 }
 
 impl OpsMetricCollector {
@@ -323,17 +392,20 @@ impl OpsMetricCollector {
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
+        data_dir: std::path::PathBuf,
     ) -> Self {
         Self {
+            ssh_provider: SshMetricProvider::new(ssh_connection_pool.clone()),
+            prom_provider: std::sync::Mutex::new(None),
+            prom_config: std::sync::Mutex::new(None),
             ssh_connection_pool,
+            data_dir,
             ops_server_mapper,
             ops_server_metric_mapper,
             ops_alert_mapper,
             ops_server_service_mapper,
             system_config_mapper,
             fail_counts: Mutex::new(HashMap::new()),
-            prev_net: Mutex::new(HashMap::new()),
-            prev_disk: Mutex::new(HashMap::new()),
             rate_history: Mutex::new(HashMap::new()),
             service_transitions: Mutex::new(HashMap::new()),
             notify_dispatcher: std::sync::Mutex::new(None),
@@ -533,6 +605,46 @@ impl OpsMetricCollector {
             .unwrap_or(default)
     }
 
+    async fn read_string_config(&self, key: &str, default: &str) -> String {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .map(|v| v.trim().to_string())
+            .unwrap_or_else(|| default.to_string())
+    }
+
+    async fn read_bool_config(&self, key: &str, default: bool) -> bool {
+        self.system_config_mapper
+            .select_by_key(key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|po| po.config_value)
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"))
+            .unwrap_or(default)
+    }
+
+    /// 外部 Prometheus 指标源配置
+    async fn read_prometheus_config(&self) -> PrometheusConfig {
+        let encrypted_token = self.read_string_config("opsMetricSourceToken", "").await;
+        let token = if encrypted_token.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&self.data_dir, &encrypted_token).unwrap_or_default()
+        };
+        PrometheusConfig {
+            base_url: self.read_string_config("opsMetricSourceUrl", "").await,
+            token,
+            allowlist: http_egress::parse_allowlist(
+                &self.read_string_config("opsMetricSourceAllowlist", "").await,
+            ),
+            allow_intranet: self.read_bool_config("opsMetricSourceAllowIntranet", false).await,
+        }
+    }
+
     /// 网络质量告警配置（延迟阈值 ms, 丢包率阈值 %）
     async fn read_net_config(&self) -> (f64, f64) {
         let latency = self
@@ -686,6 +798,27 @@ impl OpsMetricCollector {
         let (critical_ports, critical_procs) = self.read_critical_lists().await;
         let flap_config = self.read_flap_config().await;
         let spike_config = self.read_spike_config().await;
+
+        // 外部 Prometheus 指标源：配置变更时重建 Provider，保持网络/磁盘 prev 计数状态
+        let prom_config = self.read_prometheus_config().await;
+        {
+            let mut current = self.prom_config.lock().unwrap();
+            let changed = current.as_ref() != Some(&prom_config);
+            if changed {
+                let provider = super::prometheus_metric_provider::PrometheusMetricProvider::new(
+                    prom_config.base_url.clone(),
+                    if prom_config.token.is_empty() {
+                        None
+                    } else {
+                        Some(prom_config.token.clone())
+                    },
+                    prom_config.allowlist.clone(),
+                    prom_config.allow_intranet,
+                );
+                *self.prom_provider.lock().unwrap() = Some(Arc::new(provider));
+                *current = Some(prom_config);
+            }
+        }
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
         for server in targets {
@@ -768,72 +901,24 @@ impl OpsMetricCollector {
         alerts_enabled: bool,
     ) -> Result<(), String> {
         let ping_target = self.read_ping_target().await;
-        // Windows 目标（distro 含 windows，或 distro 为空时现场探测）改用 PowerShell 采样脚本；
-        // Linux 目标命令与解析均保持原样
-        let is_windows = self
-            .ssh_connection_pool
-            .server_is_windows(&server.id, &server.distro)
-            .await;
-        let command = if is_windows {
-            build_collect_command_windows(&ping_target)
-        } else {
-            build_collect_command(&ping_target)
-        };
-        let result = self
-            .ssh_connection_pool
-            .exec(&server.id, &command, None)
-            .await?;
-        if result.exit_code != 0 {
-            return Err(format!("采样命令执行失败 (exit={}): {}", result.exit_code, result.stderr));
-        }
-        let mut sample = if is_windows {
-            parse_collect_output_windows(&result.stdout)
-        } else {
-            parse_collect_output(&result.stdout)
-        }
-        .ok_or_else(|| "采样输出解析失败".to_string())?;
+        let mut sample = self.ssh_provider.collect(server, &ping_target).await?;
+        let is_windows = sample.is_windows;
+        let command = sample.command.clone();
 
-        // 网络速率：与上次计数差值 / 距上次采样的实际秒数（首次采样记 0）；
-        // 计数来源 Linux 为 /proc/net/dev、Windows 为网卡累计字节，量纲同为字节
-        let (rx_bytes, tx_bytes) = if is_windows {
-            sum_windows_net(&result.stdout)
-        } else {
-            sum_net_dev(&result.stdout)
-        };
-        {
-            let mut prev = self.prev_net.lock().await;
-            let now = Instant::now();
-            if let Some((prev_rx, prev_tx, prev_at)) =
-                prev.insert(server.id.clone(), (rx_bytes, tx_bytes, now))
-            {
-                let elapsed = prev_at.elapsed().as_secs_f64().max(1.0);
-                sample.net_in = rx_bytes.saturating_sub(prev_rx) as f64 / 1024.0 / elapsed;
-                sample.net_out = tx_bytes.saturating_sub(prev_tx) as f64 / 1024.0 / elapsed;
+        // 外部 Prometheus 指标源：字段级混合（merge），SSH 保持服务/容器/URL 探测字段
+        let prom_provider = self.prom_provider.lock().unwrap().clone();
+        if alerts_enabled && (server.metric_source == "prometheus" || server.metric_source == "mixed") {
+            if let Some(provider) = prom_provider {
+            match provider.collect(server, &ping_target).await {
+                Ok(external) => {
+                    sample = merge_with_external(sample, external);
+                }
+                Err(e) => {
+                    tracing::warn!(server_id = %server.id, error = %e, "[ops] Prometheus 指标采集失败，回退到 SSH");
+                }
             }
         }
-
-        // 磁盘读写速率：扇区计数差值 * 512 / 距上次采样的实际秒数（首次记 0）；
-        // 计数来源 Linux 为 /proc/diskstats 的 512B 扇区数、Windows 为物理磁盘累计字节数
-        // （换算为扇区后与 Linux 计数同量纲，速率计算共用同一段逻辑）
-        let (read_sectors, write_sectors) = if is_windows {
-            let (read_bytes, write_bytes) = sum_windows_diskio(&result.stdout);
-            (read_bytes / 512, write_bytes / 512)
-        } else {
-            sum_diskstats(&result.stdout)
-        };
-        {
-            let mut prev = self.prev_disk.lock().await;
-            let now = Instant::now();
-            if let Some((prev_read, prev_write, prev_at)) =
-                prev.insert(server.id.clone(), (read_sectors, write_sectors, now))
-            {
-                let elapsed = prev_at.elapsed().as_secs_f64().max(1.0);
-                sample.disk_read =
-                    read_sectors.saturating_sub(prev_read) as f64 * 512.0 / 1024.0 / elapsed;
-                sample.disk_write =
-                    write_sectors.saturating_sub(prev_write) as f64 * 512.0 / 1024.0 / elapsed;
-            }
-        }
+    }
 
         // 突增基线：当前样本入窗前的窗口均值（样本不足 SPIKE_MIN_SAMPLES 时为 None，不判定）
         let rate_baseline = {
@@ -890,6 +975,7 @@ impl OpsMetricCollector {
             thread_count: sample.thread_count,
             max_threads: sample.max_threads,
             max_bandwidth: sample.max_bandwidth,
+            source: "ssh".to_string(),
             create_time: None,
         };
         self.ops_server_metric_mapper
@@ -903,7 +989,7 @@ impl OpsMetricCollector {
 
         // 采集日志：方式列放实际采样命令（完整，截断上限取大于命令全长：Linux 约 1.7KB、Windows 脚本约 4KB），
         // 结果列放本轮采集到的指标值 + 服务/容器状态段的原始输出（与危险扫描日志同风格）
-        let sections = split_sections(&result.stdout);
+        let sections = split_sections(&sample.raw_output);
         let mut detail = format!(
             "CPU {:.1}% · 内存 {:.1}% · 磁盘 {:.1}% · 网络入 {:.0}KB/s · 网络出 {:.0}KB/s · 磁盘读 {:.0}KB/s · 磁盘写 {:.0}KB/s · 连接数 {} · 线程数 {}",
             sample.cpu,
@@ -949,7 +1035,7 @@ impl OpsMetricCollector {
         if alerts_enabled {
             self.evaluate_alerts(
                 server,
-                &result.stdout,
+                &sample.raw_output,
                 &sample,
                 rate_baseline,
                 cpu_threshold,
@@ -1825,6 +1911,10 @@ fn parse_collect_output(output: &str) -> Option<MetricSample> {
         thread_count,
         max_threads,
         max_bandwidth,
+        is_windows: false,
+        source: "ssh".to_string(),
+        raw_output: String::new(),
+        command: String::new(),
     })
 }
 
@@ -1905,6 +1995,10 @@ fn parse_collect_output_windows(output: &str) -> Option<MetricSample> {
         thread_count,
         max_threads,
         max_bandwidth,
+        is_windows: true,
+        source: "ssh".to_string(),
+        raw_output: String::new(),
+        command: String::new(),
     })
 }
 
@@ -2610,6 +2704,42 @@ fn parse_loadavg(output: &str) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// 将 SSH 全量采样与外部资源采样按字段级混合：
+/// 外部 Provider 仅覆盖资源类字段，SSH 保持服务/容器/URL 探测相关字段。
+fn merge_with_external(ssh: MetricSample, external: MetricSample) -> MetricSample {
+    MetricSample {
+        // 资源类字段：以 Prometheus 为准
+        cpu: external.cpu,
+        memory: external.memory,
+        disk: external.disk,
+        net_in: external.net_in,
+        net_out: external.net_out,
+        disk_read: external.disk_read,
+        disk_write: external.disk_write,
+        net_latency: external.net_latency,
+        net_loss: external.net_loss,
+        load_avg: external.load_avg,
+        uptime_seconds: external.uptime_seconds,
+        cpu_cores: external.cpu_cores,
+        memory_total_mb: external.memory_total_mb,
+        disk_total_mb: external.disk_total_mb,
+        physical_memory_mb: external.physical_memory_mb,
+        disks_json: external.disks_json,
+        max_bandwidth: external.max_bandwidth,
+        // 服务/连接/线程类字段：SSH 不可替代
+        connections: ssh.connections,
+        tcp_time_wait: ssh.tcp_time_wait,
+        max_conns: ssh.max_conns,
+        thread_count: ssh.thread_count,
+        max_threads: ssh.max_threads,
+        // 元信息：来源标记为外部，原始输出保留 SSH 的用于服务解析
+        source: external.source,
+        is_windows: ssh.is_windows,
+        raw_output: ssh.raw_output,
+        command: format!("{} | {}", ssh.command, external.command),
+    }
 }
 
 #[cfg(test)]

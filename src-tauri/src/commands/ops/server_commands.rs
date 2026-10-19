@@ -7,6 +7,32 @@ use crate::config::ssh_connection_pool::TestConnectionResult;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
+const ONLINE_BUCKET_SECONDS: i64 = 300; // 5min
+const ONLINE_BUCKET_COUNT: i64 = 12;
+const EVENT_BUCKET_SECONDS: i64 = 7200; // 2h
+const EVENT_BUCKET_COUNT: i64 = 12;
+
+/// 将数据库返回的时间桶 (bucket_index, count) 补齐为定长序列
+fn fill_buckets(raw: Vec<(String, i64)>, start_bucket: i64, count: usize) -> Vec<i64> {
+    let map: std::collections::HashMap<i64, i64> = raw
+        .into_iter()
+        .filter_map(|(k, v)| k.parse::<i64>().ok().map(|b| (b, v)))
+        .collect();
+    (0..count)
+        .map(|i| map.get(&(start_bucket + i as i64)).copied().unwrap_or(0))
+        .collect()
+}
+
+fn align_utc_bucket(dt: chrono::DateTime<chrono::Utc>, bucket_secs: i64) -> chrono::DateTime<chrono::Utc> {
+    let ts = dt.timestamp();
+    let aligned = (ts / bucket_secs) * bucket_secs;
+    chrono::DateTime::from_timestamp(aligned, 0).unwrap_or(dt)
+}
+
+fn fmt_utc(dt: chrono::DateTime<chrono::Utc>) -> String {
+    dt.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_server_list(
     state: State<'_, AppState>,
@@ -85,6 +111,8 @@ async fn insert_server(
         update_time: Some(now.to_string()),
         notify_channel_ids: String::new(),
         group_id: String::new(),
+        metric_source: "ssh".to_string(),
+        metric_instance: String::new(),
     };
     state.ops_server_mapper.insert(&po).await?;
 
@@ -397,4 +425,211 @@ pub async fn ops_gateway_status(
         total_servers,
         last_sample_time,
     }))
+}
+
+/// 运维仪表盘统计卡趋势：在线数/数据源 60min/5min + 告警/报告/隐患 24h/2h
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_overview_trends(
+    state: State<'_, AppState>,
+) -> Result<Res<OpsOverviewTrendsVo>, AppError> {
+    let now = chrono::Utc::now();
+
+    // 在线类：60min / 5min ×12
+    let online_end = align_utc_bucket(now, ONLINE_BUCKET_SECONDS);
+    let online_start = align_utc_bucket(
+        online_end - chrono::Duration::seconds(ONLINE_BUCKET_SECONDS * ONLINE_BUCKET_COUNT),
+        ONLINE_BUCKET_SECONDS,
+    );
+    let online_from_str = fmt_utc(online_start);
+    let online_to_str = fmt_utc(online_end);
+    let online_start_bucket = online_start.timestamp() / ONLINE_BUCKET_SECONDS;
+
+    let servers_raw = state
+        .ops_server_metric_mapper
+        .count_distinct_servers_bucketed(&online_from_str, &online_to_str, ONLINE_BUCKET_SECONDS)
+        .await?;
+    let datasources_raw = state
+        .ops_datasource_metric_mapper
+        .count_distinct_datasources_bucketed(&online_from_str, &online_to_str, ONLINE_BUCKET_SECONDS)
+        .await?;
+
+    // 事件类：24h / 2h ×12
+    let event_end = align_utc_bucket(now, EVENT_BUCKET_SECONDS);
+    let event_start = align_utc_bucket(
+        event_end - chrono::Duration::seconds(EVENT_BUCKET_SECONDS * EVENT_BUCKET_COUNT),
+        EVENT_BUCKET_SECONDS,
+    );
+    let event_from_str = fmt_utc(event_start);
+    let event_to_str = fmt_utc(event_end);
+    let event_start_bucket = event_start.timestamp() / EVENT_BUCKET_SECONDS;
+
+    let alerts_raw = state
+        .ops_alert_mapper
+        .count_bucketed(&event_from_str, &event_to_str, EVENT_BUCKET_SECONDS)
+        .await?;
+    let reports_raw = state
+        .ops_report_mapper
+        .count_bucketed(&event_from_str, &event_to_str, EVENT_BUCKET_SECONDS)
+        .await?;
+    let findings_raw = state
+        .ops_finding_mapper
+        .count_bucketed(&event_from_str, &event_to_str, EVENT_BUCKET_SECONDS)
+        .await?;
+
+    Ok(Res::ok(OpsOverviewTrendsVo {
+        servers: fill_buckets(servers_raw, online_start_bucket, ONLINE_BUCKET_COUNT as usize),
+        datasources: fill_buckets(datasources_raw, online_start_bucket, ONLINE_BUCKET_COUNT as usize),
+        alerts: fill_buckets(alerts_raw, event_start_bucket, EVENT_BUCKET_COUNT as usize),
+        reports: fill_buckets(reports_raw, event_start_bucket, EVENT_BUCKET_COUNT as usize),
+        findings: fill_buckets(findings_raw, event_start_bucket, EVENT_BUCKET_COUNT as usize),
+        online_bucket_seconds: ONLINE_BUCKET_SECONDS,
+        event_bucket_seconds: EVENT_BUCKET_SECONDS,
+    }))
+}
+
+/// 外部指标源全局配置（高级功能）
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetMetricSourceGlobalRequest {
+    pub url: String,
+    pub token: Option<String>,
+    pub allowlist: String,
+    pub allow_intranet: bool,
+}
+
+/// 外部指标源全局配置返回（Token 不下发，仅回显是否已设置）
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsMetricSourceGlobalVo {
+    pub url: String,
+    pub allowlist: String,
+    pub allow_intranet: bool,
+    pub token_set: bool,
+}
+
+async fn get_system_config(
+    state: &State<'_, AppState>,
+    key: &str,
+) -> Option<String> {
+    state
+        .system_config_mapper
+        .select_by_key(key)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|po| po.config_value)
+}
+
+async fn set_system_config(
+    state: &State<'_, AppState>,
+    key: &str,
+    value: &str,
+) -> Result<(), AppError> {
+    if let Some(mut po) = state.system_config_mapper.select_by_key(key).await? {
+        po.config_value = Some(value.to_string());
+        state.system_config_mapper.update(&po).await?;
+    } else {
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let po = crab_storage::SystemConfigPo {
+            id: uuid::Uuid::new_v4().to_string(),
+            config_key: key.to_string(),
+            config_value: Some(value.to_string()),
+            config_desc: None,
+            create_time: Some(now.clone()),
+            update_time: Some(now),
+        };
+        state.system_config_mapper.insert(&po).await?;
+    }
+    Ok(())
+}
+
+async fn require_advanced(state: &State<'_, AppState>) -> Result<(), AppError> {
+    use crate::config::usage_level;
+    if !usage_level::read_usage_level(&state.system_config_mapper)
+        .await
+        .at_least(crab_chatagent::UsageLevel::Advanced)
+    {
+        return Err(AppError::Validation("该功能仅高级使用等级可用".into()));
+    }
+    Ok(())
+}
+
+/// 读取外部指标源全局配置
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_source_global_get(
+    state: State<'_, AppState>,
+) -> Result<Res<OpsMetricSourceGlobalVo>, AppError> {
+    require_advanced(&state).await?;
+    let url = get_system_config(&state, "opsMetricSourceUrl").await.unwrap_or_default();
+    let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
+        .await
+        .unwrap_or_default();
+    let allow_intranet = get_system_config(&state, "opsMetricSourceAllowIntranet")
+        .await
+        .unwrap_or_else(|| "false".to_string())
+        == "true";
+    let token_set = get_system_config(&state, "opsMetricSourceToken")
+        .await
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    Ok(Res::ok(OpsMetricSourceGlobalVo {
+        url,
+        allowlist,
+        allow_intranet,
+        token_set,
+    }))
+}
+
+/// 保存外部指标源全局配置（Token 经 credential_crypto 加密存储）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_source_global_set(
+    state: State<'_, AppState>,
+    req: SetMetricSourceGlobalRequest,
+) -> Result<Res<()>, AppError> {
+    require_advanced(&state).await?;
+    use crate::config::credential_crypto;
+    // URL 基础校验
+    let trimmed_url = req.url.trim();
+    if !trimmed_url.is_empty() {
+        let _ = url::Url::parse(trimmed_url)
+            .map_err(|e| AppError::Validation(format!("Prometheus 地址非法: {e}")))?;
+    }
+    set_system_config(&state, "opsMetricSourceUrl", trimmed_url).await?;
+    set_system_config(&state, "opsMetricSourceAllowlist", req.allowlist.trim()).await?;
+    set_system_config(
+        &state,
+        "opsMetricSourceAllowIntranet",
+        if req.allow_intranet { "true" } else { "false" },
+    )
+    .await?;
+    if let Some(token) = req.token {
+        if !token.is_empty() {
+            let encrypted = credential_crypto::encrypt(&state.data_dir, &token)
+                .map_err(AppError::Internal)?;
+            set_system_config(&state, "opsMetricSourceToken", &encrypted).await?;
+        }
+    }
+    Ok(Res::ok(()))
+}
+
+/// 更新单台服务器的指标源模式/实例（高级功能）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_metric_source_update(
+    state: State<'_, AppState>,
+    id: String,
+    metric_source: String,
+    metric_instance: Option<String>,
+) -> Result<Res<()>, AppError> {
+    require_advanced(&state).await?;
+    let mut po = state
+        .ops_server_mapper
+        .get_by_id(&id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("服务器不存在".into()))?;
+    po.metric_source = metric_source;
+    if let Some(instance) = metric_instance {
+        po.metric_instance = instance;
+    }
+    state.ops_server_mapper.update(&po).await?;
+    Ok(Res::ok(()))
 }

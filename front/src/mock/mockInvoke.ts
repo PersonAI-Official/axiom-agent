@@ -486,6 +486,26 @@ export async function handleMockCommand<T = unknown>(
     }
     case 'ops_metric_latest':
         return delay([] as unknown as T)
+    case 'ops_overview_trends':
+        return delay({
+            servers: [5, 5, 5, 6, 6, 6, 7, 7, 6, 6, 6, 6],
+            datasources: [2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5],
+            alerts: [1, 2, 1, 3, 2, 4, 3, 5, 4, 3, 4, 5],
+            reports: [2, 3, 2, 4, 3, 3, 5, 4, 5, 4, 5, 6],
+            findings: [3, 4, 3, 5, 4, 6, 5, 6, 5, 4, 5, 4],
+            onlineBucketSeconds: 300,
+            eventBucketSeconds: 7200,
+        } as unknown as T)
+    case 'ops_metric_source_global_get':
+        return delay({
+            url: '',
+            allowlist: '',
+            allowIntranet: true,
+            tokenSet: false,
+        } as unknown as T)
+    case 'ops_metric_source_global_set':
+    case 'ops_server_metric_source_update':
+        return delay(null as unknown as T)
     case 'ops_alert_list': {
         const now = Date.now()
         const pad = (n: number) => String(n).padStart(2, '0')

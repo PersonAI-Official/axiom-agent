@@ -354,6 +354,10 @@ pub struct OpsServerPo {
     pub notify_channel_ids: String,
     /// 所属分组 ID（空表示未分组）
     pub group_id: String,
+    /// 指标来源模式（ssh / prometheus / mixed）
+    pub metric_source: String,
+    /// Prometheus 实例标签（空=继承 host:port）
+    pub metric_instance: String,
 }
 
 // ─── Table: ops_server_metric ────────────────────────────────
@@ -403,7 +407,14 @@ pub struct OpsServerMetricPo {
     pub max_threads: i64,
     /// 网络最大带宽 KB/s（up 状态物理网卡速率之和，0 表示不可用）
     pub max_bandwidth: f64,
+    /// 指标来源（ssh / prometheus / ...）
+    #[serde(default = "default_metric_source")]
+    pub source: String,
     pub create_time: Option<String>,
+}
+
+fn default_metric_source() -> String {
+    "ssh".to_string()
 }
 
 // ─── Table: ops_alert ────────────────────────────────────────

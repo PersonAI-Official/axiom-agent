@@ -160,6 +160,8 @@ impl OpsServerHandler for TauriOpsServerHandler {
             update_time: Some(now),
             notify_channel_ids: String::new(),
             group_id: String::new(),
+            metric_source: "ssh".to_string(),
+            metric_instance: String::new(),
         };
         block_on_async(self.deps.ops_server_mapper.insert(&po))
             .map_err(|e| format!("写入服务器资产失败: {e}"))?;

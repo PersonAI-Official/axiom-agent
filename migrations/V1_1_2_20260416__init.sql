@@ -306,7 +306,9 @@ CREATE TABLE IF NOT EXISTS `ops_server` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `group_id` VARCHAR(60) NOT NULL DEFAULT '',       -- 所属分组（空=未分组）
-    `notify_channel_ids` TEXT NOT NULL DEFAULT ''    -- 通知渠道ID列表(JSON数组字符串，空=继承全局)
+    `notify_channel_ids` TEXT NOT NULL DEFAULT '',    -- 通知渠道ID列表(JSON数组字符串，空=继承全局)
+    `metric_source` VARCHAR(20) NOT NULL DEFAULT 'ssh', -- 指标来源模式：ssh / prometheus / mixed
+    `metric_instance` VARCHAR(500) NOT NULL DEFAULT ''    -- Prometheus 实例标签（空=继承 host:port）
 );
 
 CREATE INDEX IF NOT EXISTS `idx_ops_server_status` ON `ops_server` (`status`);
@@ -357,6 +359,7 @@ CREATE TABLE IF NOT EXISTS `ops_server_metric` (
     `thread_count` INTEGER NOT NULL DEFAULT 0,   -- 系统线程总数（/proc/PID/task 目录计数，0 表示不可用）
     `max_threads` INTEGER NOT NULL DEFAULT 0,    -- 内核线程上限（/proc/sys/kernel/threads-max，0 表示不可用）
     `max_bandwidth` REAL NOT NULL DEFAULT 0,     -- 网络最大带宽 KB/s（up 状态物理网卡速率之和，0 表示不可用）
+    `source` VARCHAR(20) NOT NULL DEFAULT 'ssh', -- 指标来源（ssh / prometheus / ...）
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 采样时间
 );
 

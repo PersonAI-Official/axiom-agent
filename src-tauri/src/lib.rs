@@ -327,6 +327,12 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 指标采样表补齐磁盘总量列（资源水位展示用；新库 init.sql 已含该列，存量库幂等加列）
     migrate_server_metric_disk_total(conn)?;
 
+    // 指标采样表增加来源列（外部指标源用；新库 init.sql 已含该列，存量库幂等加列）
+    migrate_server_metric_source(conn)?;
+
+    // 服务器资产表增加指标来源/实例列（外部指标源用；新库 init.sql 已含该列，存量库幂等加列）
+    migrate_server_metric_columns(conn)?;
+
     // 长期记忆节点补齐来源出处列（资源/会话隔离，修复跨机记忆串台；
     // 新库 init.sql 已含该列，存量库幂等加列）
     migrate_kg_scope_columns(conn)?;
@@ -362,6 +368,39 @@ fn migrate_server_metric_disk_total(conn: &crab_storage::Connection) -> crab_sto
         conn.execute_batch(
             "ALTER TABLE ops_server_metric ADD COLUMN disk_total_mb REAL NOT NULL DEFAULT 0",
         )?;
+    }
+    Ok(())
+}
+
+/// 老库迁移：ops_server_metric 增加指标来源列（幂等）
+fn migrate_server_metric_source(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    let has_source: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('ops_server_metric') WHERE name = 'source'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_source == 0 {
+        conn.execute_batch(
+            "ALTER TABLE ops_server_metric ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'ssh'",
+        )?;
+    }
+    Ok(())
+}
+
+/// 老库迁移：ops_server 增加指标来源/实例列（幂等）
+fn migrate_server_metric_columns(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    for (column, sql) in [
+        ("metric_source", "ALTER TABLE ops_server ADD COLUMN metric_source VARCHAR(20) NOT NULL DEFAULT 'ssh'"),
+        ("metric_instance", "ALTER TABLE ops_server ADD COLUMN metric_instance VARCHAR(500) NOT NULL DEFAULT ''"),
+    ] {
+        let has_column: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('ops_server') WHERE name = ?",
+            [column],
+            |row| row.get(0),
+        )?;
+        if has_column == 0 {
+            conn.execute_batch(sql)?;
+        }
     }
     Ok(())
 }
@@ -1713,6 +1752,10 @@ pub fn run() {
             commands::ops::ops_server_refresh,
             commands::ops::ops_metric_series,
             commands::ops::ops_metric_latest,
+            commands::ops::ops_overview_trends,
+            commands::ops::ops_metric_source_global_get,
+            commands::ops::ops_metric_source_global_set,
+            commands::ops::ops_server_metric_source_update,
             commands::ops::ops_alert_list,
             commands::ops::ops_alert_stats,
             commands::ops::ops_alert_retry_analysis,

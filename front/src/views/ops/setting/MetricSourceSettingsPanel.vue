@@ -1,0 +1,101 @@
+<script setup lang="ts">
+import { ref, onMounted, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { CopyDocument } from 'lucide-vue-next'
+import apiList from '@/api/apiList'
+import type opsApi from '@/api/moudels/ops'
+
+const $api = apiList as { ops: typeof opsApi }
+const loading = ref(false)
+const saving = ref(false)
+const config = ref({ url: '', allowlist: '', allowIntranet: false, tokenSet: false })
+const form = ref({ url: '', token: '', allowlist: '', allowIntranet: false })
+
+async function loadConfig() {
+    try {
+        loading.value = true
+        const res = await $api.ops.metricSourceGlobalGet()
+        if (res?.code === 0 && res.data) {
+            config.value = res.data
+            form.value.url = config.value.url
+            form.value.allowlist = config.value.allowlist
+            form.value.allowIntranet = config.value.allowIntranet
+            form.value.token = ''
+        }
+    } catch (e) {
+        ElMessage.error('加载失败')
+    } finally {
+        loading.value = false
+    }
+}
+
+async function save() {
+    try {
+        saving.value = true
+        const res = await $api.ops.metricSourceGlobalSet({
+            url: form.value.url.trim(),
+            token: form.value.token || undefined,
+            allowlist: form.value.allowlist.trim(),
+            allowIntranet: form.value.allowIntranet,
+        })
+        if (res?.code === 0) {
+            ElMessage.success('保存成功')
+            await loadConfig()
+        } else {
+            ElMessage.error(res?.msg || '保存失败')
+        }
+    } catch (e) {
+        ElMessage.error('保存失败')
+    } finally {
+        saving.value = false
+    }
+}
+
+onMounted(loadConfig)
+</script>
+
+<template>
+  <div class="metric-source-panel">
+    <el-form :model="form" label-width="140px" label-position="left" class="settings-form-inner">
+      <el-form-item label="Prometheus 地址" prop="url">
+        <div class="input-with-btn">
+          <el-input v-model="form.url" placeholder="http://prometheus:9090" clearable :disabled="saving" />
+        </div>
+        <div class="form-hint">Prometheus / VictoriaMetrics 根地址</div>
+      </el-form-item>
+      <el-form-item label="Bearer Token" prop="token">
+        <el-input v-model="form.token" type="password" placeholder="留空表示不修改" clearable :disabled="saving" show-password />
+        <div class="form-hint">可选；设置后经 credential_crypto 加密存储</div>
+      </el-form-item>
+      <el-form-item label="域名白名单" prop="allowlist">
+        <el-input v-model="form.allowlist" type="textarea" :rows="4" placeholder="example.com&#10;api.internal:8080" :disabled="saving" />
+        <div class="form-hint">一行一个，支持 host / https://host:port / CIDR</div>
+      </el-form-item>
+      <el-form-item label="允许访问内网" prop="allowIntranet">
+        <el-switch v-model="form.allowIntranet" :disabled="saving" />
+      </el-form-item>
+      <el-form-item label="当前状态">
+        <div class="status-block">
+          <div class="status-row"><span class="label">地址：</span><span class="value">{{ config.url || '未配置' }}</span></div>
+          <div class="status-row"><span class="label">白名单条数：</span><span class="value">{{ config.allowlist ? config.allowlist.split('\n').filter(Boolean).length : 0 }}</span></div>
+          <div class="status-row"><span class="label">允许内网：</span><span class="value">{{ config.allowIntranet ? '是' : '否' }}</span></div>
+          <div class="status-row"><span class="label">Token：</span><span class="value">{{ config.tokenSet ? '已设置（加密）' : '未设置' }}</span></div>
+        </div>
+      </el-form-item>
+      <el-form-item>
+        <el-button type="primary" :loading="saving" @click="save" :disabled="!form.url.trim()">保存配置</el-button>
+        <el-button @click="loadConfig" :disabled="loading">刷新</el-button>
+      </el-form-item>
+    </el-form>
+  </div>
+</template>
+
+<style scoped>
+.metric-source-panel { padding: 8px 0; }
+.form-hint { margin-top: 6px; font-size: 12px; color: var(--el-text-color-placeholder); line-height: 1.7; }
+.input-with-btn { display: flex; gap: 8px; align-items: center; }
+.status-block { background: var(--el-fill-light); border-radius: 6px; padding: 12px 16px; }
+.status-row { display: flex; gap: 8px; margin: 6px 0; }
+.status-row .label { color: var(--el-text-color-secondary); min-width: 100px; }
+.status-row .value { color: var(--el-text-color-primary); word-break: break-all; }
+</style>

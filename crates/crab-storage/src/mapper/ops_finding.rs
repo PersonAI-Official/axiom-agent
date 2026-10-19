@@ -64,6 +64,13 @@ pub trait OpsFindingMapper: Send + Sync {
         database: Option<bool>,
         status: &str,
     ) -> Result<u64>;
+    /// 按时间桶统计新增隐患数（仪表盘趋势用）
+    async fn count_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>>;
 }
 
 /// 统一隐患 Mapper 实现
@@ -392,6 +399,31 @@ impl OpsFindingMapper for OpsFindingMapperImpl {
                     ],
                 )?;
                 Ok(updated as u64)
+            })
+            .await
+    }
+
+    async fn count_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let from = from.to_string();
+        let to = to.to_string();
+        let bucket_secs = bucket_secs.max(1);
+        self.db
+            .query(move |conn| {
+                let sql = "SELECT CAST(strftime('%s', first_seen) / ? AS INTEGER) AS bucket, \
+                           COUNT(*) AS cnt \
+                           FROM ops_finding \
+                           WHERE first_seen >= ? AND first_seen <= ? \
+                           GROUP BY bucket ORDER BY bucket";
+                let mut stmt = conn.prepare(sql)?;
+                let rows = stmt.query_map(rusqlite::params![bucket_secs, from, to], |row| {
+                    Ok((row.get::<_, i64>(0)?.to_string(), row.get::<_, i64>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
     }

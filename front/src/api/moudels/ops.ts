@@ -22,6 +22,10 @@ export interface OpsServer {
     groupId: string
     /** 通知渠道 ID 列表（JSON 数组字符串，空=继承全局） */
     notifyChannelIds: string
+    /** 指标来源模式：ssh / prometheus / mixed */
+    metricSource: 'ssh' | 'prometheus' | 'mixed'
+    /** Prometheus 实例标签（空=继承 host:port） */
+    metricInstance: string
 }
 
 /** SSH 连接测试结果 */
@@ -38,6 +42,32 @@ export interface OpsRefreshResult {
     serverId: string
     ok: boolean
     error?: string
+}
+
+/** 运维仪表盘统计卡趋势（与后端 OpsOverviewTrendsVo serde camelCase 一致） */
+export interface OpsOverviewTrends {
+    servers: number[]
+    datasources: number[]
+    alerts: number[]
+    reports: number[]
+    findings: number[]
+    onlineBucketSeconds: number
+    eventBucketSeconds: number
+}
+
+/** 外部指标源全局配置 */
+export interface OpsMetricSourceGlobal {
+    url: string
+    allowlist: string
+    allowIntranet: boolean
+    tokenSet: boolean
+}
+
+export interface SetMetricSourceGlobalRequest {
+    url: string
+    token?: string
+    allowlist: string
+    allowIntranet: boolean
 }
 
 /** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */
@@ -571,6 +601,25 @@ const ops = {
     /** 每台服务器最新一条采样 */
     metricLatest() {
         return invokeCommand<OpsMetricPoint[]>('ops_metric_latest')
+    },
+    /** 运维仪表盘统计卡趋势：在线数/数据源 60min/5min + 告警/报告/隐患 24h/2h */
+    overviewTrends() {
+        return invokeCommand<OpsOverviewTrends>('ops_overview_trends')
+    },
+    /** 外部指标源全局配置（高级） */
+    metricSourceGlobalGet() {
+        return invokeCommand<OpsMetricSourceGlobal>('ops_metric_source_global_get')
+    },
+    metricSourceGlobalSet(req: SetMetricSourceGlobalRequest) {
+        return invokeCommand<null>('ops_metric_source_global_set', { req })
+    },
+    /** 更新单台服务器指标源模式/实例（高级） */
+    serverMetricSourceUpdate(
+        id: string,
+        metricSource: 'ssh' | 'prometheus' | 'mixed',
+        metricInstance?: string,
+    ) {
+        return invokeCommand<null>('ops_server_metric_source_update', { id, metricSource, metricInstance })
     },
     /** 服务/容器状态基线列表（采集器周期刷新） */
     serviceList(serverId: string) {

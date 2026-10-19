@@ -179,6 +179,13 @@ pub trait OpsDatasourceMetricMapper: Send + Sync {
     async fn delete_expired(&self, retention_hours: i64) -> Result<u64>;
     /// 删除指定数据源的全部明细（数据源删除联动用）
     async fn delete_by_datasource(&self, datasource_id: &str) -> Result<u64>;
+    /// 按时间桶统计有采样的 distinct datasource_id 数量（仪表盘趋势用）
+    async fn count_distinct_datasources_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>>;
 }
 
 /// 数据源指标采样 Mapper 实现
@@ -441,6 +448,31 @@ impl OpsDatasourceMetricMapper for OpsDatasourceMetricMapperImpl {
                     rusqlite::params![datasource_id],
                 )?;
                 Ok(deleted as u64)
+            })
+            .await
+    }
+
+    async fn count_distinct_datasources_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let from = from.to_string();
+        let to = to.to_string();
+        let bucket_secs = bucket_secs.max(1);
+        self.db
+            .query(move |conn| {
+                let sql = "SELECT CAST(strftime('%s', create_time) / ? AS INTEGER) AS bucket, \
+                           COUNT(DISTINCT datasource_id) AS cnt \
+                           FROM ops_datasource_metric \
+                           WHERE create_time >= ? AND create_time <= ? \
+                           GROUP BY bucket ORDER BY bucket";
+                let mut stmt = conn.prepare(sql)?;
+                let rows = stmt.query_map(rusqlite::params![bucket_secs, from, to], |row| {
+                    Ok((row.get::<_, i64>(0)?.to_string(), row.get::<_, i64>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
     }

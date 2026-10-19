@@ -101,10 +101,23 @@ function toAlertStatus(v: string | undefined): AlertAnalyzeStatus {
     return v === 'analyzing' || v === 'done' || v === 'failed' || v === 'skipped' ? v : 'pending'
 }
 
+function visibleTrend(arr: number[]): number[] | undefined {
+    return arr.length && arr.some((v) => v > 0) ? arr : undefined
+}
+
 async function loadDashboard() {
     await loadThresholds()
     // 数据源列表与最新水位随仪表盘 60s 定时刷新一并更新
     await dsStore.load().catch(() => {})
+    // 真实趋势数据
+    const trends = await $api.ops.overviewTrends().catch(() => null)
+    if (trends) {
+        onlineTrend.value = trends.servers
+        dsTrend.value = trends.datasources
+        alertTrend.value = trends.alerts
+        reportTrend.value = trends.reports
+        findingTrend.value = trends.findings
+    }
     // 最近告警：后端 LIMIT 3（未恢复、按时间倒序）
     const alertPos = await $api.ops.alertList(undefined, false, 3).catch(() => [])
     // server_id → 名称映射同时覆盖数据源（数据源告警的 server_id 存 datasource_id，§5.3）
@@ -196,11 +209,12 @@ function gotoReport() {
     router.push({ name: 'ops-reports', query: { type: 'alert', date } })
 }
 
-const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
-const dsTrend = [2, 3, 4, 3, 5, 4, 6, 5, 4, 5, 6, 5]
-const alertTrend = [1, 2, 1, 3, 2, 4, 3, 5, 4, 3, 4, 5]
-const reportTrend = [2, 3, 2, 4, 3, 3, 5, 4, 5, 4, 5, 6]
-const findingTrend = [3, 4, 3, 5, 4, 6, 5, 6, 5, 4, 5, 4]
+// 真实趋势数据（运维仪表盘统计卡）
+const onlineTrend = ref<number[]>([])
+const dsTrend = ref<number[]>([])
+const alertTrend = ref<number[]>([])
+const reportTrend = ref<number[]>([])
+const findingTrend = ref<number[]>([])
 
 // ─── 服务器资源行（每个服务器一行展示资源使用，过高红色高亮，点击弹窗堆叠图） ─────
 interface ServerMetrics {
@@ -652,7 +666,7 @@ function gotoFindings() {
         unit="台"
         :icon="ServerIcon"
         tone="accent"
-        :trend="onlineTrend"
+        :trend="visibleTrend(onlineTrend)"
         :foot="`在线 ${s.online} · 离线 ${s.offline} · 告警 ${s.warning}`"
         clickable
         @click="goto('servers')"
@@ -663,7 +677,7 @@ function gotoFindings() {
         unit="个"
         :icon="Database"
         :tone="dsStats.offline > 0 || dsAlertUnresolved > 0 ? 'warn' : 'accent'"
-        :trend="dsTrend"
+        :trend="visibleTrend(dsTrend)"
         :foot="`在线 ${dsStats.online} · 离线 ${dsStats.offline} · 未恢复告警 ${dsAlertUnresolved}`"
         clickable
         @click="goto('datasources')"
@@ -674,7 +688,7 @@ function gotoFindings() {
         unit="条"
         :icon="TriangleAlert"
         :tone="alertUndone > 0 ? 'warn' : 'ok'"
-        :trend="alertTrend"
+        :trend="visibleTrend(alertTrend)"
         :foot="`已排查 ${alertStats.done} · 未排查 ${alertUndone}`"
         clickable
         @click="goto('alerts')"
@@ -685,7 +699,7 @@ function gotoFindings() {
         unit="份"
         :icon="FileBarChart"
         tone="accent"
-        :trend="reportTrend"
+        :trend="visibleTrend(reportTrend)"
         foot="告警分析报告"
         clickable
         @click="gotoReports"
@@ -696,7 +710,7 @@ function gotoFindings() {
         unit="项"
         :icon="ShieldAlert"
         :tone="findingOpen > 0 ? 'warn' : 'ok'"
-        :trend="findingTrend"
+        :trend="visibleTrend(findingTrend)"
         :foot="`待处理 ${findingOpen} · 已处理 ${findingResolved} · 已忽略 ${findingIgnored}`"
         clickable
         @click="gotoFindings"

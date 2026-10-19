@@ -61,6 +61,10 @@ export interface Server {
   groupId: string
   /** 通知渠道 ID 列表（JSON 数组字符串，空=继承全局配置） */
   notifyChannelIds: string
+  /** 指标来源模式：ssh / prometheus / mixed */
+  metricSource: 'ssh' | 'prometheus' | 'mixed'
+  /** Prometheus 实例标签（空=继承 host:port） */
+  metricInstance: string
 }
 
 // 服务器详情扩展

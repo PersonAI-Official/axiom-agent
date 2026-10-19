@@ -62,6 +62,13 @@ pub trait OpsAlertMapper: Send + Sync {
     /// 定时轮询：analyze_status 为 pending 的告警（按触发时间正序）
     async fn select_pending(&self) -> Result<Vec<OpsAlertPo>>;
     async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
+    /// 按时间桶统计新增告警数（仪表盘趋势用）
+    async fn count_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>>;
 }
 
 /// 运维告警 Mapper 实现
@@ -423,6 +430,31 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
                     rusqlite::params![server_id],
                 )?;
                 Ok(deleted as u64)
+            })
+            .await
+    }
+
+    async fn count_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let from = from.to_string();
+        let to = to.to_string();
+        let bucket_secs = bucket_secs.max(1);
+        self.db
+            .query(move |conn| {
+                let sql = "SELECT CAST(strftime('%s', create_time) / ? AS INTEGER) AS bucket, \
+                           COUNT(*) AS cnt \
+                           FROM ops_alert \
+                           WHERE create_time >= ? AND create_time <= ? \
+                           GROUP BY bucket ORDER BY bucket";
+                let mut stmt = conn.prepare(sql)?;
+                let rows = stmt.query_map(rusqlite::params![bucket_secs, from, to], |row| {
+                    Ok((row.get::<_, i64>(0)?.to_string(), row.get::<_, i64>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
             .await
     }
