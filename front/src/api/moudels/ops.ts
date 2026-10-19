@@ -107,6 +107,28 @@ export interface OpsTraceSourceTestVo {
     authScheme: string
 }
 
+/** 指标序列（ad-hoc 查询结果） */
+export interface OpsMetricSeries {
+    /** 序列标签（按 key 排序） */
+    labels: [string, string][]
+    /** 采样点 [Unix 毫秒, 值] */
+    points: [number, number][]
+}
+
+/** 链路查询原始响应 */
+export interface OpsTraceQueryVo {
+    /** HTTP 状态码 */
+    statusCode: number
+    /** 请求耗时（毫秒） */
+    elapsedMs: number
+    /** 实际使用的鉴权 scheme：''（无鉴权）/ Bearer / Token */
+    authScheme: string
+    /** 响应体（超过 200_000 字符截断） */
+    body: string
+    /** 响应体是否被截断 */
+    truncated: boolean
+}
+
 /** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */
 export interface OpsServerService {
     id: string
@@ -664,6 +686,14 @@ const ops = {
     /** 测试链路查询连通性（表单当前值；Token 留空用已保存的） */
     traceSourceTest(req: SetTraceSourceGlobalRequest) {
         return invokeCommand<OpsTraceSourceTestVo>('ops_trace_source_test', { req })
+    },
+    /** Ad-hoc 指标查询（已保存全局指标源；rangeMinutes 缺省即时查询，原生/业务封装自适应） */
+    metricQuery(query: string, rangeMinutes?: number, stepSecs?: number, limit?: number) {
+        return invokeCommand<OpsMetricSeries[]>('ops_metric_query', { query, rangeMinutes, stepSecs, limit })
+    },
+    /** 链路查询原始控制台（已保存地址 GET，可带 query 参数） */
+    traceQuery(params?: string) {
+        return invokeCommand<OpsTraceQueryVo>('ops_trace_query', { params })
     },
     /** 更新单台服务器指标源模式/实例（高级） */
     serverMetricSourceUpdate(

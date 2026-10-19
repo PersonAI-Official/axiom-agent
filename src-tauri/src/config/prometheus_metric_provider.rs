@@ -37,6 +37,16 @@ impl QueryApi {
     }
 }
 
+/// 指标序列查询结果（ad-hoc 查询控制台用）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricSeries {
+    /// 序列标签（按 key 排序）
+    pub labels: Vec<(String, String)>,
+    /// 采样点 [Unix 毫秒, 值]
+    pub points: Vec<(i64, f64)>,
+}
+
 /// 连通性测试结果（「测试连接」用）
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MetricSourceTestReport {
@@ -206,6 +216,58 @@ impl PrometheusMetricProvider {
         Ok(MetricSourceTestReport {
             elapsed_ms: started.elapsed().as_millis() as u64,
             series_count,
+        })
+    }
+
+    /// Ad-hoc 指标查询：原生走 /api/v1/query（即时）或 /api/v1/query_range（范围），
+    /// 业务封装统一走 query_range（start 缺省近 5 分钟）。limit 限制返回序列数（0 = 不限制）
+    pub async fn query_series(
+        &self,
+        promql: &str,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        step_secs: u64,
+        limit: usize,
+    ) -> Result<Vec<MetricSeries>, String> {
+        let encoded: String = url::form_urlencoded::byte_serialize(promql.as_bytes()).collect();
+        let (url, scheme) = match self.api {
+            QueryApi::Native => match (start_ms, end_ms) {
+                (Some(s), Some(e)) => (
+                    format!(
+                        "{}/api/v1/query_range?query={encoded}&start={s}&end={e}&step={step_secs}",
+                        self.base_url
+                    ),
+                    "Bearer",
+                ),
+                _ => (format!("{}/api/v1/query?query={encoded}", self.base_url), "Bearer"),
+            },
+            QueryApi::Poseidon => {
+                let (default_start, default_end) = Self::time_window();
+                let start = start_ms.unwrap_or(default_start);
+                let end = end_ms.unwrap_or(default_end);
+                (
+                    format!(
+                        "{}?promql={encoded}&start={start}&end={end}&step={step_secs}",
+                        self.poseidon_endpoint()
+                    ),
+                    "Token",
+                )
+            }
+        };
+        let (status, body) = http_egress::fetch_text(
+            &url,
+            &self.allowlist,
+            self.allow_intranet,
+            self.token.as_deref().map(|t| (scheme, t)),
+        )
+        .await
+        .map_err(|e| format!("{e}"))?;
+        if status != 200 {
+            return Err(format!("指标查询返回非 200: {status}"));
+        }
+        parse_series_results(&body, limit).ok_or_else(|| {
+            let excerpt: String = body.chars().take(200).collect();
+            format!("响应解析失败，响应体片段: {excerpt}")
         })
     }
 }
@@ -404,9 +466,63 @@ fn parse_series_count(body: &str) -> Option<usize> {
         .map(|arr| arr.len())
 }
 
+/// 采样时间戳归一为 Unix 毫秒：Prometheus 原生为秒（浮点），业务封装可能直接回毫秒
+/// （> 1e11 视为已是毫秒直通，秒值 ×1000）
+fn sample_ts_to_ms(ts: f64) -> i64 {
+    if ts > 1e11 {
+        ts as i64
+    } else {
+        (ts * 1000.0).round() as i64
+    }
+}
+
+/// 解析完整序列结果：兼容即时向量 value（[ts, "val"]）与矩阵 values（[[ts,"val"],...]），
+/// 信封 {code,msg,data} 同样命中；limit 限制序列数（0 = 不限制）
+fn parse_series_results(body: &str, limit: usize) -> Option<Vec<MetricSeries>> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let arr = v.get("data")?.get("result")?.as_array()?;
+    let mut out = Vec::new();
+    for item in arr {
+        if limit > 0 && out.len() >= limit {
+            break;
+        }
+        let mut labels: Vec<(String, String)> = item
+            .get("metric")
+            .and_then(|m| m.as_object())
+            .map(|m| {
+                m.iter()
+                    .map(|(k, val)| (k.clone(), val.as_str().unwrap_or_default().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        labels.sort();
+        let mut points: Vec<(i64, f64)> = Vec::new();
+        let mut push_point = |pair: Option<(&serde_json::Value, &serde_json::Value)>| {
+            if let Some((ts, raw)) = pair {
+                if let (Some(ts), Ok(num)) = (ts.as_f64(), raw.as_str().unwrap_or_default().parse::<f64>()) {
+                    points.push((sample_ts_to_ms(ts), num));
+                }
+            }
+        };
+        if let Some(val) = item.get("value").and_then(|x| x.as_array()) {
+            push_point(val.first().zip(val.get(1)));
+        }
+        if let Some(vals) = item.get("values").and_then(|x| x.as_array()) {
+            for val in vals.iter().filter_map(|v| v.as_array()) {
+                push_point(val.first().zip(val.get(1)));
+            }
+        }
+        out.push(MetricSeries { labels, points });
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_business_value, parse_first_value, parse_last_matrix_value, parse_series_count, QueryApi};
+    use super::{
+        parse_business_value, parse_first_value, parse_last_matrix_value, parse_series_count,
+        parse_series_results, QueryApi,
+    };
 
     #[test]
     fn parse_first_value_reads_first_vector_sample() {
@@ -471,5 +587,26 @@ mod tests {
         let envelope = r#"{"code":0,"msg":"ok","data":{"result":[{"values":[]}]}}"#;
         assert_eq!(parse_series_count(envelope), Some(1));
         assert_eq!(parse_series_count(r#"{"code":0,"data":{}}"#), None);
+    }
+
+    /// 完整序列解析：即时向量 value / 矩阵 values / 信封均命中，limit 生效
+    #[test]
+    fn parse_series_results_reads_vector_matrix_and_envelope() {
+        let vector = r#"{"status":"success","data":{"resultType":"vector","result":[
+            {"metric":{"__name__":"up","job":"node"},"value":[1760000000.5,"1"]},
+            {"metric":{"__name__":"up","job":"db"},"value":[1760000000.5,"0"]}]}}"#;
+        let series = parse_series_results(vector, 0).unwrap();
+        assert_eq!(series.len(), 2);
+        assert_eq!(series[0].labels, vec![("__name__".to_string(), "up".to_string()), ("job".to_string(), "node".to_string())]);
+        assert_eq!(series[0].points, vec![(1760000000500, 1.0)]);
+        let matrix = r#"{"status":"success","data":{"resultType":"matrix","result":[
+            {"metric":{"job":"node"},"values":[[1760000000,"1"],[1760000060,"2"]]}]}}"#;
+        let series = parse_series_results(matrix, 0).unwrap();
+        assert_eq!(series[0].points.len(), 2);
+        assert_eq!(series[0].points[1], (1760000060000, 2.0));
+        let envelope = r#"{"code":0,"msg":"ok","data":{"result":[{"metric":{"app":"web"},"values":[[1760000000,"3"]]}]}}"#;
+        assert_eq!(parse_series_results(envelope, 0).unwrap()[0].points, vec![(1760000000000, 3.0)]);
+        assert_eq!(parse_series_results(vector, 1).unwrap().len(), 1);
+        assert!(parse_series_results(r#"{"code":0,"data":{}}"#, 0).is_none());
     }
 }

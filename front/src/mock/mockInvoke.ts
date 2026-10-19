@@ -515,6 +515,22 @@ export async function handleMockCommand<T = unknown>(
         } as unknown as T)
     case 'ops_trace_source_test':
         return delay({ elapsedMs: 66, statusCode: 200, authScheme: 'Bearer' } as unknown as T)
+    case 'ops_metric_query':
+        return delay([{
+            labels: [['job', 'node-exporter'], ['instance', '10.0.0.1:9100']],
+            points: [[Date.now() - 60_000, 0.42], [Date.now(), 0.45]],
+        }, {
+            labels: [['job', 'node-exporter'], ['instance', '10.0.0.2:9100']],
+            points: [[Date.now() - 60_000, 0.87], [Date.now(), 0.9]],
+        }] as unknown as T)
+    case 'ops_trace_query':
+        return delay({
+            statusCode: 200,
+            elapsedMs: 88,
+            authScheme: 'Bearer',
+            body: '{"code":0,"msg":"ok","data":{"traces":[{"traceId":"abc123","service":"order-svc","durationMs":132,"spanCount":18}]}}',
+            truncated: false,
+        } as unknown as T)
     case 'ops_trace_source_global_set':
     case 'ops_metric_source_global_set':
     case 'ops_server_metric_source_update':

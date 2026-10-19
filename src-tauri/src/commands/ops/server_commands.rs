@@ -771,6 +771,42 @@ pub struct OpsTraceSourceTestVo {
     pub auth_scheme: String,
 }
 
+/// 链路查询请求公共助手：先 Bearer，401/403 换 Token scheme 重试
+/// （业务网关鉴权 scheme 未定稿前的兼容策略）；无 Token 时不带鉴权头。
+/// 返回 (HTTP 状态码, 响应体, 实际鉴权 scheme："", "Bearer" / "Token")
+async fn trace_fetch(
+    url: &str,
+    allowlist: &[String],
+    allow_intranet: bool,
+    token: &str,
+) -> Result<(u16, String, String), AppError> {
+    if token.is_empty() {
+        let (status, body) =
+            crate::config::http_egress::fetch_text(url, allowlist, allow_intranet, None).await?;
+        Ok((status, body, String::new()))
+    } else {
+        let (first, body) = crate::config::http_egress::fetch_text(
+            url,
+            allowlist,
+            allow_intranet,
+            Some(("Bearer", token)),
+        )
+        .await?;
+        if first == 401 || first == 403 {
+            let (retry, body) = crate::config::http_egress::fetch_text(
+                url,
+                allowlist,
+                allow_intranet,
+                Some(("Token", token)),
+            )
+            .await?;
+            Ok((retry, body, "Token".to_string()))
+        } else {
+            Ok((first, body, "Bearer".to_string()))
+        }
+    }
+}
+
 /// 读取链路查询全局配置（单源，高级）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_trace_source_global_get(
@@ -857,39 +893,165 @@ pub async fn ops_trace_source_test(
     };
     let allowlist = crate::config::http_egress::parse_allowlist(&req.allowlist);
     let started = std::time::Instant::now();
-    let (status, auth_scheme) = if token.is_empty() {
-        let (status, _body) = crate::config::http_egress::fetch_text(
-            trimmed_url,
-            &allowlist,
-            req.allow_intranet,
-            None,
-        )
-        .await?;
-        (status, String::new())
-    } else {
-        let (first_status, _body) = crate::config::http_egress::fetch_text(
-            trimmed_url,
-            &allowlist,
-            req.allow_intranet,
-            Some(("Bearer", &token)),
-        )
-        .await?;
-        if first_status == 401 || first_status == 403 {
-            let (retry_status, _body) = crate::config::http_egress::fetch_text(
-                trimmed_url,
-                &allowlist,
-                req.allow_intranet,
-                Some(("Token", &token)),
-            )
-            .await?;
-            (retry_status, "Token".to_string())
-        } else {
-            (first_status, "Bearer".to_string())
-        }
-    };
+    let (status, _body, auth_scheme) =
+        trace_fetch(trimmed_url, &allowlist, req.allow_intranet, &token).await?;
     Ok(Res::ok(OpsTraceSourceTestVo {
         elapsed_ms: started.elapsed().as_millis() as u64,
         status_code: status,
         auth_scheme,
+    }))
+}
+
+// ─── 查询控制台（可观测管理「实用页面」） ───────────────────────────
+
+/// 链路查询原始响应
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTraceQueryVo {
+    /// HTTP 状态码
+    pub status_code: u16,
+    /// 请求耗时（毫秒）
+    pub elapsed_ms: u64,
+    /// 实际使用的鉴权 scheme：""（无鉴权）/ Bearer / Token
+    pub auth_scheme: String,
+    /// 响应体（超过 200_000 字符截断）
+    pub body: String,
+    /// 响应体是否被截断
+    pub truncated: bool,
+}
+
+/// Ad-hoc 指标查询（高级）：按已保存的全局指标源执行 PromQL。
+/// 原生：rangeMinutes 缺省走 /api/v1/query 即时查询，传入则走 query_range；
+/// 业务封装：统一走 query_range（缺省近 5 分钟）。limit 限制序列数（默认 20，上限 100）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_query(
+    state: State<'_, AppState>,
+    query: String,
+    range_minutes: Option<u64>,
+    step_secs: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Res<Vec<crate::config::prometheus_metric_provider::MetricSeries>>, AppError> {
+    use crate::config::prometheus_metric_provider::{PrometheusMetricProvider, QueryApi};
+    require_advanced(&state).await?;
+    let promql = query.trim();
+    if promql.is_empty() {
+        return Err(AppError::Validation("请输入 PromQL 查询".into()));
+    }
+    let url = get_system_config(&state, "opsMetricSourceUrl")
+        .await
+        .unwrap_or_default();
+    if url.trim().is_empty() {
+        return Err(AppError::Validation(
+            "请先在「配置」页填写外部指标源地址".into(),
+        ));
+    }
+    let token = {
+        let encrypted = get_system_config(&state, "opsMetricSourceToken")
+            .await
+            .unwrap_or_default();
+        if encrypted.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+        }
+    };
+    let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
+        .await
+        .unwrap_or_default();
+    let allow_intranet = get_system_config(&state, "opsMetricSourceAllowIntranet")
+        .await
+        .unwrap_or_else(|| "false".to_string())
+        == "true";
+    let api_type = get_system_config(&state, "opsMetricSourceApiType")
+        .await
+        .unwrap_or_else(|| "prometheus".to_string());
+    let provider = PrometheusMetricProvider::new(
+        url.trim().to_string(),
+        if token.is_empty() { None } else { Some(token) },
+        crate::config::http_egress::parse_allowlist(&allowlist),
+        allow_intranet,
+        QueryApi::from_config(&api_type),
+    );
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let (start_ms, end_ms, step) = match range_minutes {
+        Some(mins) => {
+            let step = step_secs.unwrap_or(if mins <= 5 {
+                15
+            } else if mins <= 60 {
+                60
+            } else {
+                300
+            });
+            (
+                Some(now_ms.saturating_sub(mins * 60 * 1000)),
+                Some(now_ms),
+                step,
+            )
+        }
+        None => (None, None, 60),
+    };
+    let limit = limit.unwrap_or(20).clamp(1, 100);
+    let series = provider
+        .query_series(promql, start_ms, end_ms, step, limit)
+        .await
+        .map_err(AppError::Business)?;
+    Ok(Res::ok(series))
+}
+
+/// 链路查询原始控制台（高级）：按已保存的链路查询地址 GET（可带 query 参数），
+/// 返回状态码 / 耗时 / 鉴权方式 / 响应体（截断 200KB）；兼作业务 API 形状探索
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_trace_query(
+    state: State<'_, AppState>,
+    params: Option<String>,
+) -> Result<Res<OpsTraceQueryVo>, AppError> {
+    require_advanced(&state).await?;
+    let base = get_system_config(&state, "opsTraceSourceUrl")
+        .await
+        .unwrap_or_default();
+    let base = base.trim().to_string();
+    if base.is_empty() {
+        return Err(AppError::Validation("请先在「配置」页填写链路查询地址".into()));
+    }
+    let token = {
+        let encrypted = get_system_config(&state, "opsTraceSourceToken")
+            .await
+            .unwrap_or_default();
+        if encrypted.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+        }
+    };
+    let raw_allowlist = get_system_config(&state, "opsTraceSourceAllowlist")
+        .await
+        .unwrap_or_default();
+    let allow_intranet = get_system_config(&state, "opsTraceSourceAllowIntranet")
+        .await
+        .unwrap_or_else(|| "false".to_string())
+        == "true";
+    let url = match params.as_deref().map(str::trim) {
+        Some(p) if !p.is_empty() => {
+            let sep = if base.contains('?') { '&' } else { '?' };
+            format!("{base}{sep}{p}")
+        }
+        _ => base,
+    };
+    let allowlist = crate::config::http_egress::parse_allowlist(&raw_allowlist);
+    let started = std::time::Instant::now();
+    let (status, body, auth_scheme) =
+        trace_fetch(&url, &allowlist, allow_intranet, &token).await?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let truncated = body.chars().count() > 200_000;
+    let body: String = body.chars().take(200_000).collect();
+    Ok(Res::ok(OpsTraceQueryVo {
+        status_code: status,
+        elapsed_ms,
+        auth_scheme,
+        body,
+        truncated,
     }))
 }

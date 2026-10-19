@@ -1760,6 +1760,8 @@ pub fn run() {
             commands::ops::ops_trace_source_global_get,
             commands::ops::ops_trace_source_global_set,
             commands::ops::ops_trace_source_test,
+            commands::ops::ops_metric_query,
+            commands::ops::ops_trace_query,
             commands::ops::ops_alert_list,
             commands::ops::ops_alert_stats,
             commands::ops::ops_alert_retry_analysis,
