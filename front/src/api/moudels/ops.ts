@@ -55,27 +55,25 @@ export interface OpsOverviewTrends {
     eventBucketSeconds: number
 }
 
-/** 外部指标源全局配置 */
+/** 外部指标源全局配置（内网访问为默认行为） */
 export interface OpsMetricSourceGlobal {
     url: string
     allowlist: string
-    allowIntranet: boolean
     tokenSet: boolean
     /** 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点） */
     apiType: 'prometheus' | 'custom'
-    /** 业务封装鉴权方式：none / bearer / token */
-    authScheme?: 'none' | 'bearer' | 'token'
+    /** 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer） */
+    authScheme?: 'none' | 'bearer'
 }
 
 export interface SetMetricSourceGlobalRequest {
     url: string
     token?: string
     allowlist: string
-    allowIntranet: boolean
     /** 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点） */
     apiType: 'prometheus' | 'custom'
-    /** 业务封装鉴权方式：none / bearer / token */
-    authScheme?: 'none' | 'bearer' | 'token'
+    /** 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer） */
+    authScheme?: 'none' | 'bearer'
 }
 
 /** 外部指标源连通性测试返回（批量工具单项，metrics 类型） */
@@ -85,11 +83,10 @@ export interface ObsSourceTestItem {
     url: string
     token?: string
     allowlist: string
-    allowIntranet: boolean
     /** metrics 专用：prometheus（原生）/ custom（业务封装） */
     apiType?: 'prometheus' | 'custom'
-    /** metrics 专用（业务封装）：鉴权方式 none / bearer / token */
-    authScheme?: 'none' | 'bearer' | 'token'
+    /** metrics 专用（业务封装）：鉴权方式 none / bearer */
+    authScheme?: 'none' | 'bearer'
 }
 
 /** 批量连通性测试单项结果（逐项独立，单项失败不中断批量） */
@@ -110,11 +107,10 @@ export interface ObsSourceTestItemResult {
     authScheme: string
 }
 
-/** 链路查询全局配置（单源，高级） */
+/** 链路查询全局配置（单源，高级；内网访问为默认行为） */
 export interface OpsTraceSourceGlobal {
     url: string
     allowlist: string
-    allowIntranet: boolean
     tokenSet: boolean
 }
 
@@ -122,7 +118,6 @@ export interface SetTraceSourceGlobalRequest {
     url: string
     token?: string
     allowlist: string
-    allowIntranet: boolean
 }
 
 /** 指标序列（ad-hoc 查询结果） */

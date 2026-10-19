@@ -48,7 +48,6 @@ async function testAll() {
                 kind: 'metrics' as const,
                 url: metricCfg.value.url,
                 allowlist: metricCfg.value.allowlist,
-                allowIntranet: metricCfg.value.allowIntranet,
                 apiType: metricCfg.value.apiType,
             })
         }
@@ -57,7 +56,6 @@ async function testAll() {
                 kind: 'tracing' as const,
                 url: traceCfg.value.url,
                 allowlist: traceCfg.value.allowlist,
-                allowIntranet: traceCfg.value.allowIntranet,
             })
         }
         if (!items.length) {

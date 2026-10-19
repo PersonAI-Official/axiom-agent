@@ -44,19 +44,16 @@ impl QueryApi {
 pub enum AuthScheme {
     /// 不带鉴权头
     None,
-    /// Authorization: Bearer <token>
+    /// Authorization: Bearer <token>（历史值 "token" 方案已并入 Bearer）
     Bearer,
-    /// Authorization: Token <token>（业务网关惯例）
-    Token,
 }
 
 impl AuthScheme {
-    /// 解析配置的鉴权方式；缺省 / 非法值回退 Token（业务网关惯例）
+    /// 解析配置的鉴权方式；缺省 / 非法值 / 历史值 "token" 均回退 Bearer
     pub fn from_config(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "none" | "no" => AuthScheme::None,
-            "bearer" => AuthScheme::Bearer,
-            _ => AuthScheme::Token,
+            _ => AuthScheme::Bearer,
         }
     }
 }
@@ -128,7 +125,6 @@ impl PrometheusMetricProvider {
             QueryApi::Native => "Bearer",
             QueryApi::Custom => match self.auth_scheme {
                 AuthScheme::Bearer => "Bearer",
-                AuthScheme::Token => "Token",
                 AuthScheme::None => return None,
             },
         };

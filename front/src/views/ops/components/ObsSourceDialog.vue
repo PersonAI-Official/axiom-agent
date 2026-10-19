@@ -28,16 +28,14 @@ const testResult = ref<{ ok: boolean; message: string } | null>(null)
 const tokenSet = ref(false)
 const form = ref({
     apiType: 'prometheus' as 'prometheus' | 'custom',
-    authScheme: 'token' as 'none' | 'bearer' | 'token',
+    authScheme: 'bearer' as 'none' | 'bearer',
     url: '',
     token: '',
     allowlist: '',
-    allowIntranet: false,
 })
 
 const authSchemeOptions = [
     { label: 'Bearer', value: 'bearer' },
-    { label: 'Token', value: 'token' },
     { label: '无鉴权', value: 'none' },
 ]
 
@@ -60,10 +58,9 @@ async function loadConfig() {
             const data = await $api.ops.metricSourceGlobalGet()
             if (data) {
                 form.value.apiType = data.apiType
-                form.value.authScheme = (data.authScheme as 'none' | 'bearer' | 'token') || 'token'
+                form.value.authScheme = (data.authScheme as 'none' | 'bearer') || 'bearer'
                 form.value.url = data.url
                 form.value.allowlist = data.allowlist
-                form.value.allowIntranet = data.allowIntranet
                 tokenSet.value = data.tokenSet
             }
         } else {
@@ -71,7 +68,6 @@ async function loadConfig() {
             if (data) {
                 form.value.url = data.url
                 form.value.allowlist = data.allowlist
-                form.value.allowIntranet = data.allowIntranet
                 tokenSet.value = data.tokenSet
             }
         }
@@ -94,7 +90,6 @@ async function testConnection() {
                     url: form.value.url.trim(),
                     token: form.value.token || undefined,
                     allowlist: form.value.allowlist.trim(),
-                    allowIntranet: form.value.allowIntranet,
                     apiType: form.value.apiType,
                     authScheme: form.value.authScheme,
                 }
@@ -103,7 +98,6 @@ async function testConnection() {
                     url: form.value.url.trim(),
                     token: form.value.token || undefined,
                     allowlist: form.value.allowlist.trim(),
-                    allowIntranet: form.value.allowIntranet,
                 },
         ])
         const r = res?.[0]
@@ -129,7 +123,6 @@ async function save() {
                 url: form.value.url.trim(),
                 token: form.value.token || undefined,
                 allowlist: form.value.allowlist.trim(),
-                allowIntranet: form.value.allowIntranet,
                 apiType: form.value.apiType,
                 authScheme: form.value.apiType === 'custom' ? form.value.authScheme : undefined,
             })
@@ -138,7 +131,6 @@ async function save() {
                 url: form.value.url.trim(),
                 token: form.value.token || undefined,
                 allowlist: form.value.allowlist.trim(),
-                allowIntranet: form.value.allowIntranet,
             })
         }
         ElMessage.success('保存成功')
@@ -187,7 +179,7 @@ async function save() {
         </div>
       </div>
       <div v-if="!(kind === 'metrics' && form.apiType === 'custom' && form.authScheme === 'none')">
-        <label class="ops-mono-tag form-label">{{ kind === 'metrics' ? (form.apiType === 'custom' ? (form.authScheme === 'bearer' ? 'Bearer Token' : 'Access Token') : 'Bearer Token') : '鉴权 Token' }}</label>
+        <label class="ops-mono-tag form-label">{{ kind === 'metrics' ? 'Bearer Token' : '鉴权 Token' }}</label>
         <input
           v-model="form.token"
           type="password"
@@ -206,10 +198,6 @@ async function save() {
         <div class="form-tip">
           出网门禁按此白名单校验，一行一个，支持 host / https://host:port / CIDR
         </div>
-      </div>
-      <div class="form-switch-row">
-        <label class="ops-mono-tag form-label">允许访问内网</label>
-        <el-switch v-model="form.allowIntranet" :disabled="saving || testing" />
       </div>
       <div v-if="testResult" class="test-result" :class="testResult.ok ? 'test-result--ok' : 'test-result--error'">
         {{ testResult.ok ? '✓' : '✕' }} {{ testResult.message }}

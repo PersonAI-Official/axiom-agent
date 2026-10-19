@@ -500,7 +500,6 @@ export async function handleMockCommand<T = unknown>(
         return delay({
             url: '',
             allowlist: '',
-            allowIntranet: true,
             tokenSet: false,
             apiType: 'prometheus',
         } as unknown as T)
@@ -519,7 +518,6 @@ export async function handleMockCommand<T = unknown>(
         return delay({
             url: '',
             allowlist: '',
-            allowIntranet: true,
             tokenSet: false,
         } as unknown as T)
     case 'ops_metric_query':

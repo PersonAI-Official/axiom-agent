@@ -70,7 +70,7 @@ struct PrometheusConfig {
     allow_intranet: bool,
     /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点，历史值 poseidon 已归一）
     api_type: String,
-    /// 业务封装鉴权方式：none / bearer / token（缺省 token，业务网关惯例）
+    /// 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer）
     auth_scheme: String,
 }
 
@@ -645,7 +645,8 @@ impl OpsMetricCollector {
             allowlist: http_egress::parse_allowlist(
                 &self.read_string_config("opsMetricSourceAllowlist", "").await,
             ),
-            allow_intranet: self.read_bool_config("opsMetricSourceAllowIntranet", false).await,
+            // 内网访问为默认行为（不再提供配置项）
+            allow_intranet: true,
             api_type: {
                 let v = self.read_string_config("opsMetricSourceApiType", "prometheus").await;
                 let lower = v.trim().to_ascii_lowercase();
@@ -657,12 +658,11 @@ impl OpsMetricCollector {
             },
             auth_scheme: {
                 let v = self
-                    .read_string_config("opsMetricSourceAuthScheme", "token")
+                    .read_string_config("opsMetricSourceAuthScheme", "bearer")
                     .await;
                 match v.trim().to_ascii_lowercase().as_str() {
                     "none" | "no" => "none".to_string(),
-                    "bearer" => "bearer".to_string(),
-                    _ => "token".to_string(),
+                    _ => "bearer".to_string(),
                 }
             },
         }

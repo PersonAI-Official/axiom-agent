@@ -494,29 +494,27 @@ pub struct SetMetricSourceGlobalRequest {
     pub url: String,
     pub token: Option<String>,
     pub allowlist: String,
-    pub allow_intranet: bool,
     /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点）；缺省回原生
     pub api_type: Option<String>,
-    /// 业务封装鉴权方式：none / bearer / token；缺省 token（业务网关惯例）
+    /// 业务封装鉴权方式：none / bearer；缺省 bearer
     pub auth_scheme: Option<String>,
 }
 
-/// 外部指标源全局配置返回（Token 不下发，仅回显是否已设置）
+/// 外部指标源全局配置返回（Token 不下发，仅回显是否已设置；内网访问为默认行为不回显）
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsMetricSourceGlobalVo {
     pub url: String,
     pub allowlist: String,
-    pub allow_intranet: bool,
     pub token_set: bool,
     /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点）
     pub api_type: String,
-    /// 业务封装鉴权方式：none / bearer / token
+    /// 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer）
     pub auth_scheme: String,
 }
 
 /// 批量连通性测试项：kind = metrics（指标）/ tracing（链路），其余字段为表单当前值。
-/// Token 留空沿用对应类型的已保存配置
+/// Token 留空沿用对应类型的已保存配置；内网访问为默认行为
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObsSourceTestItem {
@@ -525,10 +523,9 @@ pub struct ObsSourceTestItem {
     pub url: String,
     pub token: Option<String>,
     pub allowlist: String,
-    pub allow_intranet: bool,
     /// metrics 专用：prometheus（原生）/ custom（业务封装，历史值 poseidon 兼容）；缺省回原生
     pub api_type: Option<String>,
-    /// metrics 专用（业务封装）：鉴权方式 none / bearer / token；缺省 token（业务网关惯例）
+    /// metrics 专用（业务封装）：鉴权方式 none / bearer；缺省 bearer
     pub auth_scheme: Option<String>,
 }
 
@@ -610,10 +607,6 @@ pub async fn ops_metric_source_global_get(
     let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
         .await
         .unwrap_or_default();
-    let allow_intranet = get_system_config(&state, "opsMetricSourceAllowIntranet")
-        .await
-        .unwrap_or_else(|| "false".to_string())
-        == "true";
     let token_set = get_system_config(&state, "opsMetricSourceToken")
         .await
         .map(|v| !v.is_empty())
@@ -635,14 +628,12 @@ pub async fn ops_metric_source_global_get(
             .unwrap_or_default();
         match v.trim().to_ascii_lowercase().as_str() {
             "none" | "no" => "none".to_string(),
-            "bearer" => "bearer".to_string(),
-            _ => "token".to_string(),
+            _ => "bearer".to_string(),
         }
     };
     Ok(Res::ok(OpsMetricSourceGlobalVo {
         url,
         allowlist,
-        allow_intranet,
         token_set,
         api_type,
         auth_scheme,
@@ -665,12 +656,6 @@ pub async fn ops_metric_source_global_set(
     }
     set_system_config(&state, "opsMetricSourceUrl", trimmed_url).await?;
     set_system_config(&state, "opsMetricSourceAllowlist", req.allowlist.trim()).await?;
-    set_system_config(
-        &state,
-        "opsMetricSourceAllowIntranet",
-        if req.allow_intranet { "true" } else { "false" },
-    )
-    .await?;
     // API 形态白名单校验后落库（custom / 历史值 poseidon 归一为 custom；缺省回原生 prometheus）
     let api_type = req
         .api_type
@@ -688,18 +673,17 @@ pub async fn ops_metric_source_global_set(
         }
     };
     set_system_config(&state, "opsMetricSourceApiType", &api_type).await?;
-    // 业务封装鉴权方式（缺省 token，业务网关惯例）
+    // 业务封装鉴权方式（历史值 token 并入 bearer；缺省 bearer）
     let auth_scheme = match req
         .auth_scheme
         .as_deref()
-        .unwrap_or("token")
+        .unwrap_or("bearer")
         .trim()
         .to_ascii_lowercase()
         .as_str()
     {
         "none" | "no" => "none",
-        "bearer" => "bearer",
-        _ => "token",
+        _ => "bearer",
     };
     set_system_config(&state, "opsMetricSourceAuthScheme", auth_scheme).await?;
     if let Some(token) = req.token {
@@ -782,12 +766,12 @@ async fn run_obs_item_test(
             trimmed_url.to_string(),
             if token.is_empty() { None } else { Some(token) },
             crate::config::http_egress::parse_allowlist(&item.allowlist),
-            item.allow_intranet,
+            true,
             crate::config::prometheus_metric_provider::QueryApi::from_config(
                 item.api_type.as_deref().unwrap_or(""),
             ),
             crate::config::prometheus_metric_provider::AuthScheme::from_config(
-                item.auth_scheme.as_deref().unwrap_or("token"),
+                item.auth_scheme.as_deref().unwrap_or("bearer"),
             ),
         );
         match provider.test_connection().await {
@@ -807,7 +791,7 @@ async fn run_obs_item_test(
         }
     } else {
         let allowlist = crate::config::http_egress::parse_allowlist(&item.allowlist);
-        match trace_fetch(trimmed_url, &allowlist, item.allow_intranet, &token).await {
+        match trace_fetch(trimmed_url, &allowlist, true, &token).await {
             Ok((status, _body, scheme)) => {
                 result.elapsed_ms = started.elapsed().as_millis() as u64;
                 result.status_code = status;
@@ -861,13 +845,12 @@ pub async fn ops_server_metric_source_update(
 
 // ─── 链路查询全局配置（单源，高级） ─────────────────────────────────
 
-/// 链路查询全局配置返回（Token 不下发，仅回显是否已设置）
+/// 链路查询全局配置返回（Token 不下发，仅回显是否已设置；内网访问为默认行为不回显）
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsTraceSourceGlobalVo {
     pub url: String,
     pub allowlist: String,
-    pub allow_intranet: bool,
     pub token_set: bool,
 }
 
@@ -878,7 +861,6 @@ pub struct SetTraceSourceGlobalRequest {
     pub url: String,
     pub token: Option<String>,
     pub allowlist: String,
-    pub allow_intranet: bool,
 }
 
 /// 链路查询请求公共助手：先 Bearer，401/403 换 Token scheme 重试
@@ -930,10 +912,6 @@ pub async fn ops_trace_source_global_get(
     let allowlist = get_system_config(&state, "opsTraceSourceAllowlist")
         .await
         .unwrap_or_default();
-    let allow_intranet = get_system_config(&state, "opsTraceSourceAllowIntranet")
-        .await
-        .unwrap_or_else(|| "false".to_string())
-        == "true";
     let token_set = get_system_config(&state, "opsTraceSourceToken")
         .await
         .map(|v| !v.is_empty())
@@ -941,7 +919,6 @@ pub async fn ops_trace_source_global_get(
     Ok(Res::ok(OpsTraceSourceGlobalVo {
         url,
         allowlist,
-        allow_intranet,
         token_set,
     }))
 }
@@ -960,12 +937,6 @@ pub async fn ops_trace_source_global_set(
     }
     set_system_config(&state, "opsTraceSourceUrl", trimmed_url).await?;
     set_system_config(&state, "opsTraceSourceAllowlist", req.allowlist.trim()).await?;
-    set_system_config(
-        &state,
-        "opsTraceSourceAllowIntranet",
-        if req.allow_intranet { "true" } else { "false" },
-    )
-    .await?;
     if let Some(token) = req.token {
         if !token.is_empty() {
             let encrypted = credential_crypto::encrypt(&state.data_dir, &token)
@@ -1032,21 +1003,17 @@ pub async fn ops_metric_query(
     let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
         .await
         .unwrap_or_default();
-    let allow_intranet = get_system_config(&state, "opsMetricSourceAllowIntranet")
-        .await
-        .unwrap_or_else(|| "false".to_string())
-        == "true";
     let api_type = get_system_config(&state, "opsMetricSourceApiType")
         .await
         .unwrap_or_else(|| "prometheus".to_string());
     let auth_scheme = get_system_config(&state, "opsMetricSourceAuthScheme")
         .await
-        .unwrap_or_else(|| "token".to_string());
+        .unwrap_or_else(|| "bearer".to_string());
     let provider = PrometheusMetricProvider::new(
         url.trim().to_string(),
         if token.is_empty() { None } else { Some(token) },
         crate::config::http_egress::parse_allowlist(&allowlist),
-        allow_intranet,
+        true,
         QueryApi::from_config(&api_type),
         AuthScheme::from_config(&auth_scheme),
     );
@@ -1107,10 +1074,6 @@ pub async fn ops_trace_query(
     let raw_allowlist = get_system_config(&state, "opsTraceSourceAllowlist")
         .await
         .unwrap_or_default();
-    let allow_intranet = get_system_config(&state, "opsTraceSourceAllowIntranet")
-        .await
-        .unwrap_or_else(|| "false".to_string())
-        == "true";
     let url = match params.as_deref().map(str::trim) {
         Some(p) if !p.is_empty() => {
             let sep = if base.contains('?') { '&' } else { '?' };
@@ -1121,7 +1084,7 @@ pub async fn ops_trace_query(
     let allowlist = crate::config::http_egress::parse_allowlist(&raw_allowlist);
     let started = std::time::Instant::now();
     let (status, body, auth_scheme) =
-        trace_fetch(&url, &allowlist, allow_intranet, &token).await?;
+        trace_fetch(&url, &allowlist, true, &token).await?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let truncated = body.chars().count() > 200_000;
     let body: String = body.chars().take(200_000).collect();
