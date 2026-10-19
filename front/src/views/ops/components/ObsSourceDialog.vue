@@ -6,6 +6,7 @@ export type ObsSourceKind = 'metrics' | 'tracing'
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { QuestionFilled } from '@element-plus/icons-vue'
 import Modal from './Modal.vue'
 import JsonPathTree from './JsonPathTree.vue'
 import apiList from '@/api/apiList'
@@ -117,7 +118,28 @@ async function loadConfig() {
     }
 }
 
+/** 保存 / 测试连接前的必填校验：API 地址（格式）、域名白名单（留空将拒绝全部出网） */
+function validateForm(): boolean {
+    const url = form.value.url.trim()
+    if (!url) {
+        ElMessage.warning('请填写 API 地址')
+        return false
+    }
+    try {
+        new URL(url)
+    } catch {
+        ElMessage.warning('API 地址格式不正确，需包含协议（如 https://host/...）')
+        return false
+    }
+    if (!form.value.allowlist.trim()) {
+        ElMessage.warning('请填写域名白名单，留空将拒绝全部出网请求')
+        return false
+    }
+    return true
+}
+
 async function testConnection() {
+    if (!validateForm()) return
     try {
         testing.value = true
         testResult.value = null
@@ -156,6 +178,7 @@ async function testConnection() {
 }
 
 async function save() {
+    if (!validateForm()) return
     try {
         saving.value = true
         if (props.kind === 'metrics') {
@@ -207,7 +230,14 @@ async function save() {
         </el-radio-group>
       </div>
       <div>
-        <label class="ops-mono-tag form-label">API 地址</label>
+        <label class="ops-mono-tag form-label">
+          API 地址<span class="req">*</span>
+          <el-tooltip placement="top" :content="kind === 'metrics' && form.apiType === 'custom'
+            ? '填完整 query 端点（不做路径拼接）；参数约定 promql / start / end（Unix 毫秒）/ step'
+            : (kind === 'metrics' ? '标准 Prometheus 端点，如 http://prometheus:9090（后端自动补 /api/v1/...）' : '链路查询完整端点')">
+            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </label>
         <input
           v-model="form.url"
           class="ops-input ops-mono form-input"
@@ -215,9 +245,6 @@ async function save() {
             ? (form.apiType === 'custom' ? 'https://host/api/monitor/prometheus/query_range/' : 'http://prometheus:9090')
             : 'https://trace.example.com/api/traces'"
         />
-        <div v-if="kind === 'metrics' && form.apiType === 'custom'" class="form-tip">
-          填完整 query 端点（不做路径拼接）；参数约定 promql / start / end（Unix 毫秒）/ step
-        </div>
       </div>
       <div v-if="!(kind === 'metrics' && form.apiType === 'custom' && form.authScheme === 'none')">
         <label class="ops-mono-tag form-label">{{ kind === 'metrics' ? 'Bearer Token' : '鉴权 Token' }}</label>
@@ -229,19 +256,26 @@ async function save() {
         />
       </div>
       <div>
-        <label class="ops-mono-tag form-label">域名白名单</label>
+        <label class="ops-mono-tag form-label">
+          域名白名单<span class="req">*</span>
+          <el-tooltip placement="top" content="出网门禁按此白名单校验，一行一个，支持 host / https://host:port / CIDR；留空将拒绝全部出网请求">
+            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </label>
         <textarea
           v-model="form.allowlist"
           class="ops-input ops-mono form-input form-textarea"
           rows="4"
           placeholder="一行一个：example.com / https://host:port / CIDR"
         ></textarea>
-        <div class="form-tip">
-          出网门禁按此白名单校验，一行一个，支持 host / https://host:port / CIDR
-        </div>
       </div>
       <div v-if="kind === 'metrics' && form.apiType === 'custom'">
-        <label class="ops-mono-tag form-label">响应结构映射（序列数组路径）</label>
+        <label class="ops-mono-tag form-label">
+          响应结构映射（序列数组路径）
+          <el-tooltip placement="top" content="填好地址/Token 后点「调用一次」，在响应树中点选「序列数组」所在节点自动生成路径；缺省 data。测试连接与采集均按此路径严格解析，不再猜测">
+            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </label>
         <div class="mapping-row">
           <input
             v-model="form.seriesPath"
@@ -251,9 +285,6 @@ async function save() {
           <button class="ops-btn-ghost header-btn" :disabled="probing || saving || testing || !form.url.trim()" @click="probe">
             {{ probing ? '调用中…' : '调用一次' }}
           </button>
-        </div>
-        <div class="form-tip">
-          填好地址/Token 后点「调用一次」，在响应树中点选「序列数组」所在节点自动生成路径；缺省 data。测试连接与采集均按此路径严格解析，不再猜测
         </div>
         <div v-if="probeVo" class="probe-meta">
           探测状态 {{ probeVo.statusCode }} · 耗时 {{ probeVo.elapsedMs }}ms · 鉴权 {{ probeVo.authScheme || '无' }}
@@ -272,12 +303,12 @@ async function save() {
         {{ testResult.ok ? '✓' : '✕' }} {{ testResult.message }}
       </div>
       <div class="form-actions">
-        <button class="ops-btn-ghost header-btn" :disabled="testing || !form.url.trim()" @click="testConnection">
+        <button class="ops-btn-ghost header-btn" :disabled="testing" @click="testConnection">
           {{ testing ? '测试中…' : '测试连接' }}
         </button>
         <span class="actions-spacer"></span>
         <button class="ops-btn-ghost header-btn" @click="emit('update:modelValue', false)">取消</button>
-        <button class="ops-btn-primary header-btn" :disabled="saving || !form.url.trim()" @click="save">保存</button>
+        <button class="ops-btn-primary header-btn" :disabled="saving" @click="save">保存</button>
       </div>
     </div>
   </Modal>
@@ -302,6 +333,18 @@ async function save() {
   color: var(--app-text-secondary);
 }
 
+.req {
+  color: var(--el-color-danger, #ef4444);
+  margin-left: 2px;
+}
+
+.label-tip-icon {
+  margin-left: 4px;
+  color: var(--el-text-color-secondary);
+  cursor: help;
+  vertical-align: -2px;
+}
+
 .form-input {
   font-size: 14px;
   width: 100%;
@@ -320,16 +363,6 @@ async function save() {
 
 .form-switch-row .form-label {
   margin-bottom: 0;
-}
-
-.form-tip {
-  border-radius: var(--app-radius-xs);
-  border: 1px solid rgba(var(--app-info-rgb), 0.3);
-  background: rgba(var(--app-info-rgb), 0.06);
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--app-info);
-  line-height: 1.7;
 }
 
 .mapping-row {
