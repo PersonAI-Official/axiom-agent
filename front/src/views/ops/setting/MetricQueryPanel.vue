@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { OpsMetricSeries } from '@/api/moudels/ops'
 import Sparkline from '../components/Sparkline.vue'
+import MultiSeriesChart, { CHART_PALETTE } from '../components/MultiSeriesChart.vue'
 
 /**
- * 指标查询面板：预设指标面板库（中间件 / 业务应用点选即查）+ 自定义 PromQL 控制台。
- * 结果按序列卡片化展示（最新值 + 趋势折线）。
+ * 指标查询面板：指标名搜索（原生数据源发现全部指标名）+ 预设常用起点 + 自定义 PromQL。
+ * 结果按序列卡片全量展示（可滚动），卡片内标签可点选下钻（重建 {k="v"} 选择器）。
  * 定位：基于指标数据源的中间件与应用可观测，区别于服务器 SSH 采集与数据库 SQL 指标。
  */
 const $api = apiList as { ops: typeof opsApi }
@@ -18,6 +19,17 @@ const range = ref(0)
 const series = ref<OpsMetricSeries[]>([])
 const queried = ref(false)
 const activePreset = ref('')
+
+// 指标名发现（原生数据源；业务封装端点不支持 → 隐藏搜索）
+const metricNames = ref<string[]>([])
+const namesAvailable = ref(false)
+const nameFilter = ref('')
+
+const filteredNames = computed(() => {
+    const f = nameFilter.value.trim().toLowerCase()
+    if (!f) return []
+    return metricNames.value.filter((n) => n.toLowerCase().includes(f)).slice(0, 100)
+})
 
 const ranges = [
     { label: '即时', minutes: 0 },
@@ -76,23 +88,41 @@ const presetGroups: Array<{ label: string; presets: Array<{ label: string; query
     },
 ]
 
-const MAX_CARDS = 12
-
-const cards = computed(() =>
-    series.value.slice(0, MAX_CARDS).map((s, i) => {
+/** 图例行：颜色与图表一致（按序列下标取模），点色块显隐，标签可下钻 */
+const legendRows = computed(() =>
+    series.value.map((s, i) => {
         const last = s.points[s.points.length - 1]
-        const label = s.labels.length
-            ? s.labels.map(([k, v]) => `${k}=${v}`).join(', ')
-            : '（无标签）'
+        const metricName = s.labels.find(([k]) => k === '__name__')?.[1] ?? ''
+        const tagPairs = s.labels.filter(([k]) => k !== '__name__')
         return {
-            key: `${label}#${i}`,
-            label,
+            idx: i,
+            name: s.labels.length ? s.labels.map(([k, v]) => `${k}=${v}`).join(', ') : '（无标签）',
+            color: CHART_PALETTE[i % CHART_PALETTE.length],
+            metricName,
+            tags: tagPairs.slice(0, 8),
+            overflow: Math.max(tagPairs.length - 8, 0),
             latest: last ? (Number.isFinite(last[1]) ? String(Math.round(last[1] * 10000) / 10000) : String(last[1])) : '—',
-            points: s.points.length > 1 ? s.points.map((p) => p[1]) : [],
-            sampleCount: s.points.length,
+            pointCount: s.points.length,
         }
     }),
 )
+
+const chartSeries = computed(() =>
+    series.value.map((s) => ({
+        name: s.labels.length ? s.labels.map(([k, v]) => `${k}=${v}`).join(', ') : '（无标签）',
+        points: s.points,
+    })),
+)
+
+const hasChart = computed(() => range.value > 0 && chartSeries.value.some((s) => s.points.length > 1))
+
+const hiddenIds = ref<number[]>([])
+
+function toggleSeries(idx: number) {
+    hiddenIds.value = hiddenIds.value.includes(idx)
+        ? hiddenIds.value.filter((i) => i !== idx)
+        : [...hiddenIds.value, idx]
+}
 
 async function run() {
     if (!promql.value.trim()) {
@@ -104,6 +134,7 @@ async function run() {
         // 已保存的全局指标源（原生/业务封装自适应）；业务失败由 invokeCommand 统一弹错
         const res = await $api.ops.metricQuery(promql.value.trim(), range.value || undefined)
         series.value = res ?? []
+        hiddenIds.value = []
         queried.value = true
         if (!series.value.length) ElMessage.info('查询成功：无匹配序列')
     } catch {
@@ -119,6 +150,30 @@ function runPreset(p: { label: string; query: string }) {
     activePreset.value = p.label
     run()
 }
+
+/** 点选指标名：即时查询该指标 */
+function runName(name: string) {
+    promql.value = name
+    run()
+}
+
+/** tag 下钻：以该序列的 __name__ + 点选标签重建简单查询（不改写表达式，语义可预期） */
+function drill(row: (typeof legendRows.value)[number], k: string, v: string) {
+    if (!row.metricName) return
+    promql.value = k === '__name__' ? v : `${row.metricName}{${k}="${v}"}`
+    run()
+}
+
+onMounted(async () => {
+    // 原生数据源拉取全部指标名（业务封装端点不支持 → 保持隐藏，提示直接输入）
+    try {
+        const res = await $api.ops.metricNames()
+        metricNames.value = res?.names ?? []
+        namesAvailable.value = metricNames.value.length > 0
+    } catch {
+        namesAvailable.value = false
+    }
+})
 </script>
 
 <template>
@@ -140,6 +195,33 @@ function runPreset(p: { label: string; query: string }) {
       </div>
     </div>
 
+    <!-- 指标名搜索：原生数据源发现全部指标名，以数据源为准不做硬编码枚举 -->
+    <div v-if="namesAvailable" class="preset-group name-search-group">
+      <span class="preset-group-label">指标搜索</span>
+      <div class="name-search-box">
+        <el-input
+          v-model="nameFilter"
+          placeholder="输入指标名关键字过滤（如 redis、http、node_），点选即查"
+          clearable
+          size="small"
+        />
+        <div v-if="filteredNames.length" class="name-chips">
+          <button
+            v-for="n in filteredNames"
+            :key="n"
+            class="preset-chip name-chip"
+            :disabled="loading"
+            @click="runName(n)"
+          >{{ n }}</button>
+        </div>
+        <div v-else-if="nameFilter.trim()" class="name-hint">无匹配指标名</div>
+        <div v-else class="name-hint">共 {{ metricNames.length }} 个指标名，输入关键字过滤</div>
+      </div>
+    </div>
+    <div v-else class="name-fallback">
+      业务封装端点不提供指标名发现：用上方预设或直接输入 PromQL；查询结果中的标签可点选下钻
+    </div>
+
     <el-form label-width="140px" label-position="left" :disabled="loading" class="query-form">
       <el-form-item label="自定义 PromQL">
         <el-input
@@ -159,20 +241,47 @@ function runPreset(p: { label: string; query: string }) {
 
     <div v-if="queried" class="result-block">
       <div class="result-meta">
-        {{ series.length }} 条序列
-        <span v-if="series.length > MAX_CARDS">（仅展示前 {{ MAX_CARDS }} 条）</span>
+        {{ series.length }} 条序列（全量展示，可滚动）
+        <span v-if="hasChart">· 点图例色块显隐序列</span>
       </div>
-      <div v-if="cards.length" class="cards-grid">
-        <div v-for="c in cards" :key="c.key" class="series-card">
-          <div class="series-card-head">
-            <span class="ops-mono series-label" :title="c.label">{{ c.label }}</span>
-            <span class="ops-mono series-latest">{{ c.latest }}</span>
+      <MultiSeriesChart
+        v-if="hasChart"
+        :series="chartSeries"
+        :hidden-ids="hiddenIds"
+        :height="300"
+        class="result-chart"
+      />
+      <div v-else class="chart-note">即时查询只看最新值；选择时间范围（如近 5 分钟）查看多序列趋势图</div>
+      <div class="legend-list">
+        <div
+          v-for="r in legendRows"
+          :key="r.idx"
+          class="legend-row"
+          :class="{ 'legend-row--off': hiddenIds.includes(r.idx) }"
+        >
+          <button
+            class="legend-toggle"
+            :title="hiddenIds.includes(r.idx) ? '显示该序列' : '隐藏该序列'"
+            @click="toggleSeries(r.idx)"
+          >
+            <span class="legend-dot" :style="{ background: r.color }"></span>
+          </button>
+          <span class="ops-mono legend-name" :title="r.name">{{ r.name }}</span>
+          <span class="ops-mono legend-latest">{{ r.latest }}</span>
+          <div class="legend-tags">
+            <button
+              v-for="[k, v] in r.tags"
+              :key="k"
+              class="tag-chip"
+              :title="`点击下钻：${r.metricName}{${k}=&quot;${v}&quot;}`"
+              :disabled="loading"
+              @click="drill(r, k, v)"
+            >{{ k }}={{ v }}</button>
+            <span v-if="r.overflow > 0" class="tag-more">+{{ r.overflow }}</span>
+            <span v-if="!hasChart" class="tag-more">{{ r.pointCount }} 个采样点</span>
           </div>
-          <Sparkline v-if="c.points.length > 1" :data="c.points" :height="40" />
-          <div v-else class="ops-mono-tag series-samples">{{ c.sampleCount }} 个采样点</div>
         </div>
       </div>
-      <div v-else class="empty-tip">无匹配序列</div>
     </div>
     <div v-else class="empty-tip">点选上方预设指标立即查询；时间范围决定折线图窗口（即时只看最新值）</div>
   </div>
@@ -211,46 +320,88 @@ function runPreset(p: { label: string; query: string }) {
 .query-form { margin-top: 4px; }
 .run-btn { margin-left: 12px; }
 
+.name-search-group { margin-top: 10px; margin-bottom: 12px; }
+.name-search-box { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.name-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 96px;
+  overflow: auto;
+}
+.name-chip { font-family: var(--el-font-family, monospace); }
+.name-hint { font-size: 12px; color: var(--app-text-tertiary); }
+.name-fallback { font-size: 12px; color: var(--app-text-tertiary); margin: 6px 0 10px; }
+
 .result-block { margin-top: 16px; }
 .result-meta { font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 8px; }
 
-.cards-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
+.result-chart { margin-bottom: 12px; }
+.chart-note { font-size: 12px; color: var(--app-text-tertiary); margin-bottom: 10px; }
+
+.legend-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 420px;
+  overflow: auto;
 }
-.series-card {
-  border: 1px solid var(--app-line-dark);
-  border-radius: var(--app-radius-xs, 4px);
-  background: var(--app-bg-muted, transparent);
-  padding: 8px 10px;
-}
-.series-card-head {
+.legend-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 4px;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
 }
-.series-label {
+.legend-row:hover { background: rgba(127, 127, 127, 0.06); }
+.legend-row--off { opacity: 0.4; }
+.legend-toggle {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 2px;
+}
+.legend-dot { display: block; width: 10px; height: 10px; border-radius: 2px; }
+.legend-name {
+  flex: 1 1 240px;
   font-size: 12px;
   color: var(--app-text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.series-latest {
-  flex: 0 0 auto;
-  font-size: 13px;
+.legend-latest {
+  flex: 0 0 90px;
+  text-align: right;
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.series-samples {
-  display: grid;
-  min-height: 40px;
-  place-items: center;
-  color: var(--app-text-tertiary);
+.legend-tags {
+  flex: 2 1 320px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
 }
+.tag-chip {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-chip:hover { border-color: var(--app-accent); color: var(--app-accent); }
+.tag-chip:disabled { opacity: 0.5; cursor: default; }
+.tag-more { font-size: 11px; color: var(--app-text-tertiary); line-height: 20px; }
 
 .empty-tip { margin-top: 16px; font-size: 13px; color: var(--el-text-color-placeholder); }
 </style>

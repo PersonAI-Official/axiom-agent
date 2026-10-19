@@ -505,6 +505,10 @@ export async function handleMockCommand<T = unknown>(
             authScheme: 'bearer',
             seriesPath: 'data',
         } as unknown as T)
+    case 'ops_metric_names':
+        return delay({
+            names: ['up', 'redis_connected_clients', 'redis_memory_used_bytes', 'mysql_global_status_threads_connected'],
+        } as unknown as T)
     case 'ops_metric_probe':
         return delay({
             statusCode: 200,

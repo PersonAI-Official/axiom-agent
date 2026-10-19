@@ -136,6 +136,11 @@ export interface OpsMetricProbeVo {
     truncated: boolean
 }
 
+/** 指标名发现返回（原生数据源全部指标名） */
+export interface OpsMetricNamesVo {
+    names: string[]
+}
+
 /** 指标序列（ad-hoc 查询结果） */
 export interface OpsMetricSeries {
     /** 序列标签（按 key 排序） */
@@ -719,6 +724,11 @@ const ops = {
     /** 指标源探测「调用一次」（按表单当前值，Token 留空沿用已保存；返回真实响应供可视化映射） */
     metricProbe(item: ObsSourceTestItem, query?: string) {
         return invokeCommand<OpsMetricProbeVo>('ops_metric_probe', { item, query })
+    },
+
+    /** 指标名发现（原生数据源拉取全部指标名，面板搜索点选用；业务封装端点不支持） */
+    metricNames() {
+        return invokeCommand<OpsMetricNamesVo>('ops_metric_names')
     },
     /** 链路查询原始控制台（已保存地址 GET，可带 query 参数） */
     traceQuery(params?: string) {

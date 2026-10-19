@@ -1190,12 +1190,103 @@ pub async fn ops_metric_query(
         }
         None => (None, None, 60),
     };
-    let limit = limit.unwrap_or(20).clamp(1, 100);
+    // limit 0 = 不限制（控制台全量展示，前端滚动渲染；响应体有 16MB 出网上限兜底）
+    let limit = limit.unwrap_or(0);
     let series = provider
         .query_series(promql, start_ms, end_ms, step, limit)
         .await
         .map_err(AppError::Business)?;
     Ok(Res::ok(series))
+}
+
+/// 指标名发现返回（原生数据源 /api/v1/label/__name__/values）
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsMetricNamesVo {
+    /// 全部指标名（通常数千个，前端本地过滤）
+    pub names: Vec<String>,
+}
+
+/// 指标名发现（高级）：原生 Prometheus 拉取全部指标名，供指标查询面板搜索点选 ——
+/// 指标系统指标成千上万，不做硬编码枚举，以数据源为准
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_names(
+    state: State<'_, AppState>,
+) -> Result<Res<OpsMetricNamesVo>, AppError> {
+    require_advanced(&state).await?;
+    use crate::config::prometheus_metric_provider::{AuthScheme, QueryApi};
+    let base = get_system_config(&state, "opsMetricSourceUrl")
+        .await
+        .unwrap_or_default();
+    let base = base.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err(AppError::Validation(
+            "请先在「配置」弹窗中填写指标源地址并保存".into(),
+        ));
+    }
+    let api_type = get_system_config(&state, "opsMetricSourceApiType")
+        .await
+        .unwrap_or_else(|| "prometheus".to_string());
+    if QueryApi::from_config(&api_type) == QueryApi::Custom {
+        return Err(AppError::Validation(
+            "业务封装端点为单一查询端点，不提供指标名发现；请用预设或直接输入 PromQL".into(),
+        ));
+    }
+    let token = {
+        let encrypted = get_system_config(&state, "opsMetricSourceToken")
+            .await
+            .unwrap_or_default();
+        if encrypted.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+        }
+    };
+    let raw_allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
+        .await
+        .unwrap_or_default();
+    let url = format!("{base}/api/v1/label/__name__/values");
+    let allow = crate::config::http_egress::parse_allowlist(&raw_allowlist);
+    let auth: Option<(&str, &str)> =
+        if token.is_empty() { None } else { Some(("Bearer", token.as_str())) };
+    let (mut status, body) = crate::config::http_egress::fetch_text(
+        &url,
+        &allow,
+        true,
+        auth,
+        Some(crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
+    )
+    .await?;
+    // 401/403 → Token scheme 重试（与指标查询同一兼容策略）
+    let (status, body) = if matches!(status, 401 | 403) && !token.is_empty() {
+        crate::config::http_egress::fetch_text(
+            &url,
+            &allow,
+            true,
+            Some(("Token", token.as_str())),
+            Some(crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
+        )
+        .await?
+    } else {
+        (status, body)
+    };
+    if status != 200 {
+        return Err(AppError::Business(format!(
+            "指标名发现返回非 200: {status}"
+        )));
+    }
+    let names: Vec<String> = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| {
+            v.get("data")
+                .and_then(|d| d.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        })
+        .ok_or_else(|| {
+            let excerpt: String = body.chars().take(200).collect();
+            AppError::Business(format!("指标名响应解析失败，响应体片段: {excerpt}"))
+        })?;
+    Ok(Res::ok(OpsMetricNamesVo { names }))
 }
 
 /// 链路查询原始控制台（高级）：按已保存的链路查询地址 GET（可带 query 参数），
