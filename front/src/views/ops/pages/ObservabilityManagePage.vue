@@ -87,7 +87,7 @@ onMounted(loadConfigs)
     <PageHeader
       eyebrow="// observability"
       title="可观测管理"
-      subtitle="指标与链路查询接入——来源配置、PromQL 控制台与链路原始查询"
+      subtitle="中间件与应用监控告警（指标面板 / 链路分析 / 阈值告警）——基于指标与链路数据源，区别于服务器 SSH 采集与数据库 SQL 指标"
     >
       <template #actions>
         <button class="ops-btn-ghost header-btn" :disabled="testingAll" @click="testAll">
