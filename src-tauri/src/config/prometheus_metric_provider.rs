@@ -75,6 +75,8 @@ pub struct MetricSourceTestReport {
     pub elapsed_ms: u64,
     /// 测试查询（vector(1)）返回的序列数（恒 1）
     pub series_count: usize,
+    /// 实际鉴权 scheme："Bearer" / "Token" / ""（无鉴权）
+    pub auth_scheme: String,
 }
 
 /// Prometheus 指标源
@@ -144,6 +146,43 @@ impl PrometheusMetricProvider {
         Some((scheme, token))
     }
 
+    /// 业务封装取响应：先按配置鉴权（Bearer / 无），401/403 自动换 Token scheme 重试
+    /// （业务网关鉴权 scheme 各异的兼容策略，与链路查询 trace_fetch 一致）。
+    /// 返回 (HTTP 状态码, 响应体, 实际鉴权 scheme："Bearer" / "Token" / ""（无鉴权）)
+    async fn fetch_custom(
+        &self,
+        url: &str,
+        max_bytes: Option<usize>,
+    ) -> Result<(u16, String, &'static str), String> {
+        let (status, body) = http_egress::fetch_text(
+            url,
+            &self.allowlist,
+            self.allow_intranet,
+            self.auth_pair(),
+            max_bytes,
+        )
+        .await
+        .map_err(|e| format!("{e}"))?;
+        let has_token = self.token.as_deref().is_some_and(|t| !t.is_empty());
+        let used_bearer = self.auth_pair().is_some();
+        if !(matches!(status, 401 | 403) && has_token) {
+            return Ok((status, body, if used_bearer { "Bearer" } else { "" }));
+        }
+        let (status, body) = http_egress::fetch_text(
+            url,
+            &self.allowlist,
+            self.allow_intranet,
+            self.token
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .map(|t| ("Token", t)),
+            max_bytes,
+        )
+        .await
+        .map_err(|e| format!("{e}"))?;
+        Ok((status, body, "Token"))
+    }
+
     fn instance_label(&self, server: &OpsServerPo) -> String {
         if server.metric_instance.is_empty() {
             format!("{}:{}", server.host, server.port)
@@ -203,15 +242,7 @@ impl PrometheusMetricProvider {
             self.base_url,
             if self.base_url.contains('?') { "&" } else { "?" }
         );
-        let (status, body) = http_egress::fetch_text(
-            &url,
-            &self.allowlist,
-            self.allow_intranet,
-            self.auth_pair(),
-            None,
-        )
-        .await
-        .map_err(|e| format!("{e}"))?;
+        let (status, body, _scheme) = self.fetch_custom(&url, None).await?;
         if status != 200 {
             return Err(format!("业务封装指标查询返回非 200: {status}"));
         }
@@ -229,10 +260,10 @@ impl PrometheusMetricProvider {
         let started = Instant::now();
         let test_promql = "vector(1)";
         let encoded: String = url::form_urlencoded::byte_serialize(test_promql.as_bytes()).collect();
-        let (status, body) = match self.api {
+        let (status, body, auth_used) = match self.api {
             QueryApi::Native => {
                 let url = format!("{}/api/v1/query?query={encoded}", self.base_url);
-                http_egress::fetch_text(
+                let (status, body) = http_egress::fetch_text(
                     &url,
                     &self.allowlist,
                     self.allow_intranet,
@@ -240,7 +271,8 @@ impl PrometheusMetricProvider {
                     None,
                 )
                 .await
-                .map_err(|e| format!("{e}"))?
+                .map_err(|e| format!("{e}"))?;
+                (status, body, "Bearer")
             }
             QueryApi::Custom => {
                 let (start_ms, end_ms) = Self::time_window();
@@ -249,15 +281,8 @@ impl PrometheusMetricProvider {
                     self.base_url,
                     if self.base_url.contains('?') { "&" } else { "?" }
                 );
-                http_egress::fetch_text(
-                    &url,
-                    &self.allowlist,
-                    self.allow_intranet,
-                    self.auth_pair(),
-                    None,
-                )
-                .await
-                .map_err(|e| format!("{e}"))?
+                let (status, body, scheme) = self.fetch_custom(&url, None).await?;
+                (status, body, scheme)
             }
         };
         if status != 200 {
@@ -270,6 +295,7 @@ impl PrometheusMetricProvider {
         Ok(MetricSourceTestReport {
             elapsed_ms: started.elapsed().as_millis() as u64,
             series_count,
+            auth_scheme: auth_used.to_string(),
         })
     }
 
@@ -303,15 +329,23 @@ impl PrometheusMetricProvider {
                 )
             }
         };
-        let (status, body) = http_egress::fetch_text(
-            &url,
-            &self.allowlist,
-            self.allow_intranet,
-            self.auth_pair(),
-            Some(http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
-        )
-        .await
-        .map_err(|e| format!("{e}"))?;
+        let (status, body) = match self.api {
+            QueryApi::Native => http_egress::fetch_text(
+                &url,
+                &self.allowlist,
+                self.allow_intranet,
+                self.auth_pair(),
+                Some(http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
+            )
+            .await
+            .map_err(|e| format!("{e}"))?,
+            QueryApi::Custom => {
+                let (status, body, _scheme) =
+                    self.fetch_custom(&url, Some(http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES))
+                        .await?;
+                (status, body)
+            }
+        };
         if status != 200 {
             return Err(format!("指标查询返回非 200: {status}"));
         }

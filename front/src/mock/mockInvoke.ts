@@ -509,6 +509,7 @@ export async function handleMockCommand<T = unknown>(
         return delay({
             statusCode: 200,
             elapsedMs: 42,
+            authScheme: 'Bearer',
             body: JSON.stringify({
                 message: 'success',
                 code: 0,

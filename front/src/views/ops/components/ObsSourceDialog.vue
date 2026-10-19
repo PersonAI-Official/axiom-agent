@@ -38,7 +38,7 @@ const form = ref({
 
 // 「调用一次」探测：拉真实响应渲染 JSON 树，点选生成序列数组映射路径
 const probing = ref(false)
-const probeVo = ref<{ statusCode: number; elapsedMs: number; body: string; truncated: boolean } | null>(null)
+const probeVo = ref<{ statusCode: number; elapsedMs: number; authScheme: string; body: string; truncated: boolean } | null>(null)
 const probeJson = ref<unknown>(null)
 
 async function probe() {
@@ -47,7 +47,16 @@ async function probe() {
         probeVo.value = null
         probeJson.value = null
         // invokeCommand 已解包 Res 并只返回 data（成功码 200，见 utils/invoke.ts）
-        const data = await $api.ops.metricProbe()
+        // 按表单当前值探测（Token 留空由后端沿用已保存，与测试连接一致），无需先保存
+        const data = await $api.ops.metricProbe({
+            kind: 'metrics' as const,
+            url: form.value.url.trim(),
+            token: form.value.token || undefined,
+            allowlist: form.value.allowlist.trim(),
+            apiType: form.value.apiType,
+            authScheme: form.value.authScheme,
+            seriesPath: form.value.seriesPath.trim(),
+        })
         probeVo.value = data
         try {
             probeJson.value = JSON.parse(data.body)
@@ -136,8 +145,8 @@ async function testConnection() {
             testResult.value = { ok: false, message: '测试无返回' }
             return
         }
-        // 批量单项失败不抛异常，逐项回 ok/message，需自行展示
-        const scheme = props.kind === 'tracing' && r.authScheme ? `（${r.authScheme}）` : ''
+        // 批量单项失败不抛异常，逐项回 ok/message，需自行展示；成功时回显实际鉴权 scheme
+        const scheme = r.ok && r.authScheme ? `（${r.authScheme}）` : ''
         testResult.value = { ok: r.ok, message: r.ok ? `${r.message}${scheme}` : r.message }
     } catch {
         /* invokeCommand 已统一弹错 */
@@ -197,34 +206,6 @@ async function save() {
           <el-radio-button v-for="opt in authSchemeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</el-radio-button>
         </el-radio-group>
       </div>
-      <div v-if="kind === 'metrics' && form.apiType === 'custom'">
-        <label class="ops-mono-tag form-label">响应结构映射（序列数组路径）</label>
-        <div class="mapping-row">
-          <input
-            v-model="form.seriesPath"
-            class="ops-input ops-mono mapping-input"
-            placeholder="data（业务封装惯例，点路径 a.b.c）"
-          />
-          <button class="ops-btn-ghost header-btn" :disabled="probing || saving || testing" @click="probe">
-            {{ probing ? '调用中…' : '调用一次' }}
-          </button>
-        </div>
-        <div class="form-tip">
-          在响应树中点选「序列数组」所在节点自动生成路径；缺省 data。测试连接与采集均按此路径严格解析，不再猜测
-        </div>
-        <div v-if="probeVo" class="probe-meta">
-          探测状态 {{ probeVo.statusCode }} · 耗时 {{ probeVo.elapsedMs }}ms
-          <span v-if="probeVo.truncated">（响应体已截断展示）</span>
-        </div>
-        <div v-if="probeJson !== null" class="probe-tree">
-          <JsonPathTree
-            :value="probeJson"
-            path=""
-            :selected="form.seriesPath.trim()"
-            @select="(p: string) => (form.seriesPath = p)"
-          />
-        </div>
-      </div>
       <div>
         <label class="ops-mono-tag form-label">API 地址</label>
         <input
@@ -257,6 +238,34 @@ async function save() {
         ></textarea>
         <div class="form-tip">
           出网门禁按此白名单校验，一行一个，支持 host / https://host:port / CIDR
+        </div>
+      </div>
+      <div v-if="kind === 'metrics' && form.apiType === 'custom'">
+        <label class="ops-mono-tag form-label">响应结构映射（序列数组路径）</label>
+        <div class="mapping-row">
+          <input
+            v-model="form.seriesPath"
+            class="ops-input ops-mono mapping-input"
+            placeholder="data（业务封装惯例，点路径 a.b.c）"
+          />
+          <button class="ops-btn-ghost header-btn" :disabled="probing || saving || testing || !form.url.trim()" @click="probe">
+            {{ probing ? '调用中…' : '调用一次' }}
+          </button>
+        </div>
+        <div class="form-tip">
+          填好地址/Token 后点「调用一次」，在响应树中点选「序列数组」所在节点自动生成路径；缺省 data。测试连接与采集均按此路径严格解析，不再猜测
+        </div>
+        <div v-if="probeVo" class="probe-meta">
+          探测状态 {{ probeVo.statusCode }} · 耗时 {{ probeVo.elapsedMs }}ms · 鉴权 {{ probeVo.authScheme || '无' }}
+          <span v-if="probeVo.truncated">（响应体已截断展示）</span>
+        </div>
+        <div v-if="probeJson !== null" class="probe-tree">
+          <JsonPathTree
+            :value="probeJson"
+            path=""
+            :selected="form.seriesPath.trim()"
+            @select="(p: string) => (form.seriesPath = p)"
+          />
         </div>
       </div>
       <div v-if="testResult" class="test-result" :class="testResult.ok ? 'test-result--ok' : 'test-result--error'">

@@ -800,8 +800,14 @@ async fn run_obs_item_test(
                 result.elapsed_ms = report.elapsed_ms;
                 result.status_code = 200;
                 result.series_count = Some(report.series_count);
+                result.auth_scheme = report.auth_scheme.clone();
+                let scheme = if report.auth_scheme.is_empty() {
+                    String::new()
+                } else {
+                    format!("（{}）", report.auth_scheme)
+                };
                 result.message = format!(
-                    "查询成功：耗时 {}ms，返回 {} 条序列",
+                    "查询成功：耗时 {}ms，返回 {} 条序列{scheme}",
                     report.elapsed_ms, report.series_count
                 );
             }
@@ -975,56 +981,52 @@ pub struct OpsMetricProbeVo {
     pub status_code: u16,
     /// 耗时（毫秒）
     pub elapsed_ms: u64,
+    /// 实际鉴权 scheme："Bearer" / "Token" / ""（无鉴权）
+    pub auth_scheme: String,
     /// 响应体（截断 20000 字符）
     pub body: String,
     /// 是否被截断
     pub truncated: bool,
 }
 
-/// 指标源探测（高级）：按已保存的指标源配置 GET 一次最小查询（缺省 vector(1)，可自定义），
-/// 返回真实响应（截断），供用户在 JSON 树上点选「序列数组路径」完成映射
+/// 指标源探测（高级）：按表单当前值（Token 留空沿用已保存，与批量测试一致）
+/// GET 一次最小查询（缺省 vector(1)，可自定义），返回真实响应（截断），
+/// 供用户在 JSON 树上点选「序列数组路径」完成映射 —— 无需先保存配置
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_metric_probe(
     state: State<'_, AppState>,
+    item: ObsSourceTestItem,
     query: Option<String>,
 ) -> Result<Res<OpsMetricProbeVo>, AppError> {
     require_advanced(&state).await?;
     use crate::config::prometheus_metric_provider::{AuthScheme, QueryApi};
-    let url = get_system_config(&state, "opsMetricSourceUrl")
-        .await
-        .unwrap_or_default();
-    let url = url.trim().to_string();
+    let url = item.url.trim().to_string();
     if url.is_empty() {
-        return Err(AppError::Validation(
-            "请先在「配置」弹窗中填写来源地址并保存".into(),
-        ));
+        return Err(AppError::Validation("请先填写来源地址".into()));
     }
-    let token = {
-        let encrypted = get_system_config(&state, "opsMetricSourceToken")
-            .await
-            .unwrap_or_default();
-        if encrypted.is_empty() {
-            String::new()
-        } else {
-            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+    url::Url::parse(&url).map_err(|e| AppError::Validation(format!("API 地址非法: {e}")))?;
+    // Token 留空沿用已保存配置（与批量测试 run_obs_item_test 一致）
+    let token = match item.token.as_deref() {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => {
+            let encrypted = get_system_config(&state, "opsMetricSourceToken")
+                .await
+                .unwrap_or_default();
+            if encrypted.is_empty() {
+                String::new()
+            } else {
+                credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+            }
         }
     };
-    let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
-        .await
-        .unwrap_or_default();
-    let api_type = get_system_config(&state, "opsMetricSourceApiType")
-        .await
-        .unwrap_or_else(|| "prometheus".to_string());
-    let auth_scheme = get_system_config(&state, "opsMetricSourceAuthScheme")
-        .await
-        .unwrap_or_else(|| "bearer".to_string());
+    let api = QueryApi::from_config(item.api_type.as_deref().unwrap_or(""));
+    let auth_scheme_cfg = item.auth_scheme.as_deref().unwrap_or("bearer");
     let promql = query
         .as_deref()
         .map(str::trim)
         .filter(|q| !q.is_empty())
         .unwrap_or("vector(1)");
     let encoded: String = url::form_urlencoded::byte_serialize(promql.as_bytes()).collect();
-    let api = QueryApi::from_config(&api_type);
     let base = url.trim_end_matches('/').to_string();
     let target = match api {
         QueryApi::Native => format!("{base}/api/v1/query?query={encoded}"),
@@ -1042,15 +1044,18 @@ pub async fn ops_metric_probe(
             )
         }
     };
-    // 鉴权：Bearer / 无（历史值 token 已并入 Bearer）
-    let auth: Option<(&str, &str)> = if token.is_empty() || api == QueryApi::Custom && AuthScheme::from_config(&auth_scheme) == AuthScheme::None {
-        None
-    } else {
-        Some(("Bearer", token.as_str()))
-    };
-    let allow = crate::config::http_egress::parse_allowlist(&allowlist);
+    // 鉴权：Bearer（按配置）/ 无（历史值 token 已并入 Bearer）
+    let auth: Option<(&str, &str)> =
+        if token.is_empty()
+            || api == QueryApi::Custom && AuthScheme::from_config(auth_scheme_cfg) == AuthScheme::None
+        {
+            None
+        } else {
+            Some(("Bearer", token.as_str()))
+        };
+    let allow = crate::config::http_egress::parse_allowlist(&item.allowlist);
     let started = std::time::Instant::now();
-    let (status, body) = crate::config::http_egress::fetch_text(
+    let (mut status, mut body) = crate::config::http_egress::fetch_text(
         &target,
         &allow,
         true,
@@ -1058,12 +1063,28 @@ pub async fn ops_metric_probe(
         Some(crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
     )
     .await?;
+    let mut scheme = if auth.is_some() { "Bearer".to_string() } else { String::new() };
+    // 业务网关鉴权 scheme 兼容：401/403 自动换 Token scheme 重试（与链路查询一致）
+    if matches!(status, 401 | 403) && !token.is_empty() {
+        let (retry_status, retry_body) = crate::config::http_egress::fetch_text(
+            &target,
+            &allow,
+            true,
+            Some(("Token", token.as_str())),
+            Some(crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
+        )
+        .await?;
+        status = retry_status;
+        body = retry_body;
+        scheme = "Token".to_string();
+    }
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let truncated = body.chars().count() > 20_000;
     let body: String = body.chars().take(20_000).collect();
     Ok(Res::ok(OpsMetricProbeVo {
         status_code: status,
         elapsed_ms,
+        auth_scheme: scheme,
         body,
         truncated,
     }))

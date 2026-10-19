@@ -130,6 +130,8 @@ export interface SetTraceSourceGlobalRequest {
 export interface OpsMetricProbeVo {
     statusCode: number
     elapsedMs: number
+    /** 实际鉴权 scheme：''（无鉴权）/ Bearer / Token（401/403 自动重试） */
+    authScheme: string
     body: string
     truncated: boolean
 }
@@ -714,9 +716,9 @@ const ops = {
     metricQuery(query: string, rangeMinutes?: number, stepSecs?: number, limit?: number) {
         return invokeCommand<OpsMetricSeries[]>('ops_metric_query', { query, rangeMinutes, stepSecs, limit })
     },
-    /** 指标源探测「调用一次」（已保存配置 GET 一次最小查询，返回真实响应供可视化映射） */
-    metricProbe(query?: string) {
-        return invokeCommand<OpsMetricProbeVo>('ops_metric_probe', { query })
+    /** 指标源探测「调用一次」（按表单当前值，Token 留空沿用已保存；返回真实响应供可视化映射） */
+    metricProbe(item: ObsSourceTestItem, query?: string) {
+        return invokeCommand<OpsMetricProbeVo>('ops_metric_probe', { item, query })
     },
     /** 链路查询原始控制台（已保存地址 GET，可带 query 参数） */
     traceQuery(params?: string) {
