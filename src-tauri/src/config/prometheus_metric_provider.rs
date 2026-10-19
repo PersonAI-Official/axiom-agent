@@ -1,8 +1,9 @@
 //! Prometheus 外部指标 Provider
 //!
 //! 支持两种查询 API 形态（同一套字段级 merge 逻辑，仅传输层不同）：
-//! - `Native`：Prometheus / VictoriaMetrics 原生即时查询（GET /api/v1/query，Bearer）
-//! - `Poseidon`：业务封装的 query_range 接口（Token 鉴权，参数 promql/start/end/step）
+//! - `Native`：Prometheus / VictoriaMetrics 原生即时查询（GET {base}/api/v1/query，Bearer 可选）
+//! - `Custom`：业务封装的自定义 query 端点（URL 由用户配置完整端点，鉴权方式可选无/Bearer/Token，
+//!   参数约定 promql / start / end（Unix 毫秒）/ step，响应形状兼容解析）
 //!
 //! 通过 HTTP 查询 node_exporter 风格的资源指标，
 //! 仅覆盖资源维度；服务/容器/URL 探测仍由 SSH Provider 提供，采集侧做字段级混合。
@@ -19,20 +20,43 @@ use super::metric_provider::{MetricProvider, MetricSample};
 /// 查询 API 形态
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryApi {
-    /// 原生 Prometheus / VictoriaMetrics：GET {base}/api/v1/query?query=...，Bearer 鉴权
+    /// 原生 Prometheus / VictoriaMetrics：GET {base}/api/v1/query?query=...，Bearer 可选
     Native,
-    /// 业务封装（Poseidon）：GET {配置的完整 query_range 端点}，Token 鉴权，
-    /// 参数 promql / start / end（Unix 毫秒）/ step
-    Poseidon,
+    /// 业务封装（自定义端点）：GET {用户配置的完整 query 端点}，
+    /// 鉴权方式可选（无 / Bearer / Token），参数约定 promql / start / end（Unix 毫秒）/ step
+    Custom,
 }
 
 impl QueryApi {
-    /// 解析全局配置的 apiType；缺省或非法值回退原生 Prometheus
+    /// 解析全局配置的 apiType；"custom"（及历史值 "poseidon"）→ 业务封装，其余回退原生
     pub fn from_config(value: &str) -> Self {
-        if value.trim().eq_ignore_ascii_case("poseidon") {
-            QueryApi::Poseidon
+        let v = value.trim();
+        if v.eq_ignore_ascii_case("custom") || v.eq_ignore_ascii_case("poseidon") {
+            QueryApi::Custom
         } else {
             QueryApi::Native
+        }
+    }
+}
+
+/// 业务封装鉴权方式（自定义端点用；原生恒为 Bearer 可选）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthScheme {
+    /// 不带鉴权头
+    None,
+    /// Authorization: Bearer <token>
+    Bearer,
+    /// Authorization: Token <token>（业务网关惯例）
+    Token,
+}
+
+impl AuthScheme {
+    /// 解析配置的鉴权方式；缺省 / 非法值回退 Token（业务网关惯例）
+    pub fn from_config(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" | "no" => AuthScheme::None,
+            "bearer" => AuthScheme::Bearer,
+            _ => AuthScheme::Token,
         }
     }
 }
@@ -64,6 +88,8 @@ pub struct PrometheusMetricProvider {
     allow_intranet: bool,
     /// 查询 API 形态（配置变更时上层会重建 Provider）
     api: QueryApi,
+    /// 业务封装鉴权方式（原生恒为 Bearer 可选；配置变更时上层会重建 Provider）
+    auth_scheme: AuthScheme,
     /// 上次网络累计字节数（server_id -> (rx_bytes, tx_bytes, 采样时刻)）
     prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
     /// 上次磁盘累计字节数（server_id -> (read_bytes, write_bytes, 采样时刻)）
@@ -77,6 +103,7 @@ impl PrometheusMetricProvider {
         allowlist: Vec<String>,
         allow_intranet: bool,
         api: QueryApi,
+        auth_scheme: AuthScheme,
     ) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -84,9 +111,28 @@ impl PrometheusMetricProvider {
             allowlist,
             allow_intranet,
             api,
+            auth_scheme,
             prev_net: Mutex::new(HashMap::new()),
             prev_disk: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 鉴权头 (scheme, token)：原生恒为 Bearer；业务封装按配置（None = 不带鉴权头）。
+    /// 无 Token 或鉴权方式为 None 时返回 None
+    fn auth_pair(&self) -> Option<(&'static str, &str)> {
+        let token = self.token.as_deref()?;
+        if token.is_empty() {
+            return None;
+        }
+        let scheme = match self.api {
+            QueryApi::Native => "Bearer",
+            QueryApi::Custom => match self.auth_scheme {
+                AuthScheme::Bearer => "Bearer",
+                AuthScheme::Token => "Token",
+                AuthScheme::None => return None,
+            },
+        };
+        Some((scheme, token))
     }
 
     fn instance_label(&self, server: &OpsServerPo) -> String {
@@ -101,7 +147,7 @@ impl PrometheusMetricProvider {
     async fn query_first_value(&self, query: &str) -> Result<f64, String> {
         match self.api {
             QueryApi::Native => self.query_first_value_native(query).await,
-            QueryApi::Poseidon => self.query_first_value_poseidon(query).await,
+            QueryApi::Custom => self.query_first_value_custom(query).await,
         }
     }
 
@@ -113,7 +159,7 @@ impl PrometheusMetricProvider {
             &url,
             &self.allowlist,
             self.allow_intranet,
-            self.token.as_deref().map(|t| ("Bearer", t)),
+            self.auth_pair(),
             None,
         )
         .await
@@ -129,17 +175,6 @@ impl PrometheusMetricProvider {
         }
     }
 
-    /// 业务封装端点：配置为完整 query_range 端点则直接使用，
-    /// 只填网关地址则按业务网关路径拼接（正确路径为 /api/monitor/prometheus/query_range/）
-    fn poseidon_endpoint(&self) -> String {
-        let base = self.base_url.trim_end_matches('/');
-        if base.contains("query_range") {
-            base.to_string()
-        } else {
-            format!("{base}/api/monitor/prometheus/query_range/")
-        }
-    }
-
     /// 查询时间窗 (start, end)：end=当前时刻，start=5 分钟前（Unix 毫秒）
     fn time_window() -> (u64, u64) {
         let now_ms = std::time::SystemTime::now()
@@ -149,30 +184,31 @@ impl PrometheusMetricProvider {
         (now_ms.saturating_sub(5 * 60 * 1000), now_ms)
     }
 
-    /// 业务封装查询（Poseidon query_range）：Token 鉴权，
-    /// 参数 promql / start / end（Unix 毫秒）/ step；取时间窗内最后一个采样点为当前值
-    async fn query_first_value_poseidon(&self, query: &str) -> Result<f64, String> {
+    /// 业务封装查询（自定义端点）：URL 为用户配置的完整 query 端点（不做路径拼接），
+    /// 参数约定 promql / start / end（Unix 毫秒）/ step；鉴权按配置；取时间窗内最后一个采样点为当前值
+    async fn query_first_value_custom(&self, query: &str) -> Result<f64, String> {
         let (start_ms, end_ms) = Self::time_window();
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
         let url = format!(
-            "{}?promql={encoded}&start={start_ms}&end={end_ms}&step=60",
-            self.poseidon_endpoint()
+            "{}{}promql={encoded}&start={start_ms}&end={end_ms}&step=60",
+            self.base_url,
+            if self.base_url.contains('?') { "&" } else { "?" }
         );
         let (status, body) = http_egress::fetch_text(
             &url,
             &self.allowlist,
             self.allow_intranet,
-            self.token.as_deref().map(|t| ("Token", t)),
+            self.auth_pair(),
             None,
         )
         .await
         .map_err(|e| format!("{e}"))?;
         if status != 200 {
-            return Err(format!("Poseidon 指标查询返回非 200: {status}"));
+            return Err(format!("业务封装指标查询返回非 200: {status}"));
         }
         match parse_business_value(&body)? {
             Some(value) => Ok(value),
-            None => Err(format!("Poseidon 查询无匹配序列: {query}")),
+            None => Err(format!("业务封装查询无匹配序列: {query}")),
         }
     }
 
@@ -191,23 +227,24 @@ impl PrometheusMetricProvider {
                     &url,
                     &self.allowlist,
                     self.allow_intranet,
-                    self.token.as_deref().map(|t| ("Bearer", t)),
+                    self.auth_pair(),
                     None,
                 )
                 .await
                 .map_err(|e| format!("{e}"))?
             }
-            QueryApi::Poseidon => {
+            QueryApi::Custom => {
                 let (start_ms, end_ms) = Self::time_window();
                 let url = format!(
-                    "{}?promql={encoded}&start={start_ms}&end={end_ms}&step=60",
-                    self.poseidon_endpoint()
+                    "{}{}promql={encoded}&start={start_ms}&end={end_ms}&step=60",
+                    self.base_url,
+                    if self.base_url.contains('?') { "&" } else { "?" }
                 );
                 http_egress::fetch_text(
                     &url,
                     &self.allowlist,
                     self.allow_intranet,
-                    self.token.as_deref().map(|t| ("Token", t)),
+                    self.auth_pair(),
                     None,
                 )
                 .await
@@ -238,27 +275,22 @@ impl PrometheusMetricProvider {
         limit: usize,
     ) -> Result<Vec<MetricSeries>, String> {
         let encoded: String = url::form_urlencoded::byte_serialize(promql.as_bytes()).collect();
-        let (url, scheme) = match self.api {
+        let url = match self.api {
             QueryApi::Native => match (start_ms, end_ms) {
-                (Some(s), Some(e)) => (
-                    format!(
-                        "{}/api/v1/query_range?query={encoded}&start={s}&end={e}&step={step_secs}",
-                        self.base_url
-                    ),
-                    "Bearer",
+                (Some(s), Some(e)) => format!(
+                    "{}/api/v1/query_range?query={encoded}&start={s}&end={e}&step={step_secs}",
+                    self.base_url
                 ),
-                _ => (format!("{}/api/v1/query?query={encoded}", self.base_url), "Bearer"),
+                _ => format!("{}/api/v1/query?query={encoded}", self.base_url),
             },
-            QueryApi::Poseidon => {
+            QueryApi::Custom => {
                 let (default_start, default_end) = Self::time_window();
                 let start = start_ms.unwrap_or(default_start);
                 let end = end_ms.unwrap_or(default_end);
-                (
-                    format!(
-                        "{}?promql={encoded}&start={start}&end={end}&step={step_secs}",
-                        self.poseidon_endpoint()
-                    ),
-                    "Token",
+                format!(
+                    "{}{}promql={encoded}&start={start}&end={end}&step={step_secs}",
+                    self.base_url,
+                    if self.base_url.contains('?') { "&" } else { "?" }
                 )
             }
         };
@@ -266,7 +298,7 @@ impl PrometheusMetricProvider {
             &url,
             &self.allowlist,
             self.allow_intranet,
-            self.token.as_deref().map(|t| (scheme, t)),
+            self.auth_pair(),
             Some(http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
         )
         .await
@@ -405,12 +437,22 @@ impl MetricProvider for PrometheusMetricProvider {
     }
 }
 
-fn parse_first_value(body: &str) -> Result<Option<f64>, String> {
-    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("JSON 解析失败: {e}"))?;
-    let value = v
+/// 解析响应中的序列数组：Prometheus 原生为 data.result；
+/// 业务封装（真实形状 {"message","code","data":[{metric,values}]}）为 data 直接承载序列数组
+fn result_series_array(v: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
+    if let Some(arr) = v
         .get("data")
         .and_then(|d| d.get("result"))
         .and_then(|r| r.as_array())
+    {
+        return Some(arr);
+    }
+    v.get("data").and_then(|d| d.as_array())
+}
+
+fn parse_first_value(body: &str) -> Result<Option<f64>, String> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("JSON 解析失败: {e}"))?;
+    let value = result_series_array(&v)
         .and_then(|arr| arr.first())
         .and_then(|first| first.get("value"))
         .and_then(|val| val.as_array())
@@ -420,13 +462,10 @@ fn parse_first_value(body: &str) -> Result<Option<f64>, String> {
     Ok(value)
 }
 
-/// query_range 返回矩阵（result.values = [[ts, "v"], ...]）：取首条序列的最后一个采样点
+/// query_range 返回矩阵（values = [[ts, "v"], ...]）：取首条序列的最后一个采样点
 fn parse_last_matrix_value(body: &str) -> Result<Option<f64>, String> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("JSON 解析失败: {e}"))?;
-    let value = v
-        .get("data")
-        .and_then(|d| d.get("result"))
-        .and_then(|r| r.as_array())
+    let value = result_series_array(&v)
         .and_then(|arr| arr.first())
         .and_then(|first| first.get("values"))
         .and_then(|vals| vals.as_array())
@@ -438,10 +477,10 @@ fn parse_last_matrix_value(body: &str) -> Result<Option<f64>, String> {
     Ok(value)
 }
 
-/// 业务封装响应解析（响应形状尚未最终确认：业务在 Prometheus 之外又包了一层信封）。
-/// 依次尝试：① 原生 Prometheus JSON（vector value / matrix values 末点）；
-/// ② 业务信封 {code, msg, data} —— data 内容再按 ① 解析。
-/// 解析失败返回 Err 并附响应体片段（采集日志可见真实形状，便于最终适配解析层）
+/// 业务封装响应解析（真实形状已确认：{"message","code","data":[{metric,values}]}）。
+/// 解析器兼容 data.result（Prometheus 原生）与 data 直接承载序列数组（业务封装）两种形状；
+/// 依次尝试：① 即时向量 value 末点 / ② 矩阵 values 末点 / ③ 信封 {code,msg,data} 剥壳再按 ①②。
+/// 解析失败返回 Err 并附响应体片段（便于定位新形状）
 fn parse_business_value(body: &str) -> Result<Option<f64>, String> {
     // ① 直接按原生形状解析（注意：None = 形状不匹配，需继续尝试，不得提前返回）
     if let Some(v) = parse_first_value(body)? {
@@ -463,16 +502,13 @@ fn parse_business_value(body: &str) -> Result<Option<f64>, String> {
         }
     }
     let excerpt: String = body.chars().take(200).collect();
-    Err(format!("Poseidon 响应解析失败，响应体片段: {excerpt}"))
+    Err(format!("业务封装响应解析失败，响应体片段: {excerpt}"))
 }
 
-/// 解析响应中的序列数（data.result 数组长度；业务信封 {code,msg,data} 的 data.result 同样命中）
+/// 解析响应中的序列数（data.result / data 数组长度，两种形状均命中）
 fn parse_series_count(body: &str) -> Option<usize> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
-    v.get("data")
-        .and_then(|d| d.get("result"))
-        .and_then(|r| r.as_array())
-        .map(|arr| arr.len())
+    result_series_array(&v).map(|arr| arr.len())
 }
 
 /// 采样时间戳归一为 Unix 毫秒：Prometheus 原生为秒（浮点），业务封装可能直接回毫秒
@@ -486,10 +522,10 @@ fn sample_ts_to_ms(ts: f64) -> i64 {
 }
 
 /// 解析完整序列结果：兼容即时向量 value（[ts, "val"]）与矩阵 values（[[ts,"val"],...]），
-/// 信封 {code,msg,data} 同样命中；limit 限制序列数（0 = 不限制）
+/// data.result（原生）/ data 直接承载序列数组（业务封装）两种形状均命中；limit 限制序列数（0 = 不限制）
 fn parse_series_results(body: &str, limit: usize) -> Option<Vec<MetricSeries>> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
-    let arr = v.get("data")?.get("result")?.as_array()?;
+    let arr = result_series_array(&v)?;
     let mut out = Vec::new();
     for item in arr {
         if limit > 0 && out.len() >= limit {
@@ -559,6 +595,10 @@ mod tests {
         let body = r#"{"status":"success","data":{"resultType":"matrix",
             "result":[{"metric":{},"values":[[1760000000,"1.0"],[1760000060,"42.5"]]}]}}"#;
         assert_eq!(parse_last_matrix_value(body), Ok(Some(42.5)));
+        // Poseidon 业务封装真实形状：data 直接承载序列数组
+        let poseidon = r#"{"message":"success","code":0,"data":[
+            {"metric":{},"values":[[1792414601.131,"1"],[1792414901.131,"1"]]}]}"#;
+        assert_eq!(parse_last_matrix_value(poseidon), Ok(Some(1.0)));
     }
 
     /// 业务信封 {code,msg,data} 包裹的原生形状可被剥壳解析
@@ -567,6 +607,16 @@ mod tests {
         let body = r#"{"code":0,"msg":"ok","data":{"resultType":"matrix",
             "result":[{"metric":{},"values":[[1760000000,"1.0"],[1760000060,"7.25"]]}]}}"#;
         assert_eq!(parse_business_value(body), Ok(Some(7.25)));
+    }
+
+    /// Poseidon 业务封装真实形状（测试连接 vector(1) 的实际响应）：
+    /// data 直接承载序列数组，矩阵 values 末点即当前值
+    #[test]
+    fn parse_business_value_reads_poseidon_direct_array() {
+        let body = r#"{"message":"success","code":0,"data":[
+            {"metric":{},"values":[[1792414601.131,"1"],[1792414661.131,"1"],[1792414721.131,"1"],
+            [1792414781.131,"1"],[1792414841.131,"1"],[1792414901.131,"1"]]}]}"#;
+        assert_eq!(parse_business_value(body), Ok(Some(1.0)));
     }
 
     /// 业务信封 + 非原生形状：报错并携带响应体片段（用于确认真实形状）
@@ -578,16 +628,17 @@ mod tests {
         assert!(err.contains("rows"));
     }
 
-    /// apiType 解析：缺省 / 非法值回退原生
+    /// apiType 解析：custom（及历史值 poseidon）→ 业务封装，缺省 / 非法值回退原生
     #[test]
     fn query_api_from_config_defaults_to_native() {
-        assert_eq!(QueryApi::from_config("poseidon"), QueryApi::Poseidon);
+        assert_eq!(QueryApi::from_config("custom"), QueryApi::Custom);
+        assert_eq!(QueryApi::from_config("poseidon"), QueryApi::Custom);
         assert_eq!(QueryApi::from_config("prometheus"), QueryApi::Native);
         assert_eq!(QueryApi::from_config(""), QueryApi::Native);
         assert_eq!(QueryApi::from_config("unknown"), QueryApi::Native);
     }
 
-    /// 序列数解析：原生形状与业务信封均命中 data.result 数组长度
+    /// 序列数解析：原生 data.result 与业务封装 data 直接数组均命中
     #[test]
     fn parse_series_count_reads_result_array() {
         let native = r#"{"status":"success","data":{"resultType":"vector",
@@ -595,6 +646,8 @@ mod tests {
         assert_eq!(parse_series_count(native), Some(3));
         let envelope = r#"{"code":0,"msg":"ok","data":{"result":[{"values":[]}]}}"#;
         assert_eq!(parse_series_count(envelope), Some(1));
+        let poseidon = r#"{"message":"success","code":0,"data":[{"metric":{},"values":[[1,"1"]]}]}"#;
+        assert_eq!(parse_series_count(poseidon), Some(1));
         assert_eq!(parse_series_count(r#"{"code":0,"data":{}}"#), None);
     }
 
@@ -615,6 +668,12 @@ mod tests {
         assert_eq!(series[0].points[1], (1760000060000, 2.0));
         let envelope = r#"{"code":0,"msg":"ok","data":{"result":[{"metric":{"app":"web"},"values":[[1760000000,"3"]]}]}}"#;
         assert_eq!(parse_series_results(envelope, 0).unwrap()[0].points, vec![(1760000000000, 3.0)]);
+        // Poseidon 业务封装真实形状：data 直接承载序列数组，秒浮点时间戳 ×1000 归一
+        let poseidon = r#"{"message":"success","code":0,"data":[
+            {"metric":{},"values":[[1792414601.131,"1"],[1792414901.131,"2"]]}]}"#;
+        let series = parse_series_results(poseidon, 0).unwrap();
+        assert_eq!(series[0].points.len(), 2);
+        assert_eq!(series[0].points[1], (1792414901131, 2.0));
         assert_eq!(parse_series_results(vector, 1).unwrap().len(), 1);
         assert!(parse_series_results(r#"{"code":0,"data":{}}"#, 0).is_none());
     }

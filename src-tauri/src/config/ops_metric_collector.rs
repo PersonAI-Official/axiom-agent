@@ -68,8 +68,10 @@ struct PrometheusConfig {
     token: String,
     allowlist: Vec<String>,
     allow_intranet: bool,
-    /// 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range）
+    /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点，历史值 poseidon 已归一）
     api_type: String,
+    /// 业务封装鉴权方式：none / bearer / token（缺省 token，业务网关惯例）
+    auth_scheme: String,
 }
 
 use super::notify::NotifyDispatcher;
@@ -646,10 +648,21 @@ impl OpsMetricCollector {
             allow_intranet: self.read_bool_config("opsMetricSourceAllowIntranet", false).await,
             api_type: {
                 let v = self.read_string_config("opsMetricSourceApiType", "prometheus").await;
-                if v.trim().eq_ignore_ascii_case("poseidon") {
-                    "poseidon".to_string()
+                let lower = v.trim().to_ascii_lowercase();
+                if lower == "custom" || lower == "poseidon" {
+                    "custom".to_string()
                 } else {
                     "prometheus".to_string()
+                }
+            },
+            auth_scheme: {
+                let v = self
+                    .read_string_config("opsMetricSourceAuthScheme", "token")
+                    .await;
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "none" | "no" => "none".to_string(),
+                    "bearer" => "bearer".to_string(),
+                    _ => "token".to_string(),
                 }
             },
         }
@@ -815,7 +828,9 @@ impl OpsMetricCollector {
             let mut current = self.prom_config.lock().unwrap();
             let changed = current.as_ref() != Some(&prom_config);
             if changed {
-                let api = super::prometheus_metric_provider::QueryApi::from_config(&prom_config.api_type);
+                use super::prometheus_metric_provider::{AuthScheme, QueryApi};
+                let api = QueryApi::from_config(&prom_config.api_type);
+                let auth_scheme = AuthScheme::from_config(&prom_config.auth_scheme);
                 let provider = super::prometheus_metric_provider::PrometheusMetricProvider::new(
                     prom_config.base_url.clone(),
                     if prom_config.token.is_empty() {
@@ -826,6 +841,7 @@ impl OpsMetricCollector {
                     prom_config.allowlist.clone(),
                     prom_config.allow_intranet,
                     api,
+                    auth_scheme,
                 );
                 *self.prom_provider.lock().unwrap() = Some(Arc::new(provider));
                 *current = Some(prom_config);

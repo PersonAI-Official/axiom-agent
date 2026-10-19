@@ -61,8 +61,10 @@ export interface OpsMetricSourceGlobal {
     allowlist: string
     allowIntranet: boolean
     tokenSet: boolean
-    /** 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range） */
-    apiType: 'prometheus' | 'poseidon'
+    /** 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点） */
+    apiType: 'prometheus' | 'custom'
+    /** 业务封装鉴权方式：none / bearer / token */
+    authScheme?: 'none' | 'bearer' | 'token'
 }
 
 export interface SetMetricSourceGlobalRequest {
@@ -70,8 +72,10 @@ export interface SetMetricSourceGlobalRequest {
     token?: string
     allowlist: string
     allowIntranet: boolean
-    /** 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range） */
-    apiType: 'prometheus' | 'poseidon'
+    /** 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点） */
+    apiType: 'prometheus' | 'custom'
+    /** 业务封装鉴权方式：none / bearer / token */
+    authScheme?: 'none' | 'bearer' | 'token'
 }
 
 /** 外部指标源连通性测试返回（批量工具单项，metrics 类型） */
@@ -82,8 +86,10 @@ export interface ObsSourceTestItem {
     token?: string
     allowlist: string
     allowIntranet: boolean
-    /** metrics 专用：prometheus（原生）/ poseidon（业务封装） */
-    apiType?: 'prometheus' | 'poseidon'
+    /** metrics 专用：prometheus（原生）/ custom（业务封装） */
+    apiType?: 'prometheus' | 'custom'
+    /** metrics 专用（业务封装）：鉴权方式 none / bearer / token */
+    authScheme?: 'none' | 'bearer' | 'token'
 }
 
 /** 批量连通性测试单项结果（逐项独立，单项失败不中断批量） */

@@ -27,12 +27,19 @@ const testing = ref(false)
 const testResult = ref<{ ok: boolean; message: string } | null>(null)
 const tokenSet = ref(false)
 const form = ref({
-    apiType: 'prometheus' as 'prometheus' | 'poseidon',
+    apiType: 'prometheus' as 'prometheus' | 'custom',
+    authScheme: 'token' as 'none' | 'bearer' | 'token',
     url: '',
     token: '',
     allowlist: '',
     allowIntranet: false,
 })
+
+const authSchemeOptions = [
+    { label: 'Bearer', value: 'bearer' },
+    { label: 'Token', value: 'token' },
+    { label: '无鉴权', value: 'none' },
+]
 
 // 打开时拉取对应类型的已保存配置回填（Token 不回显，仅回显是否已设置）
 watch(
@@ -53,6 +60,7 @@ async function loadConfig() {
             const data = await $api.ops.metricSourceGlobalGet()
             if (data) {
                 form.value.apiType = data.apiType
+                form.value.authScheme = (data.authScheme as 'none' | 'bearer' | 'token') || 'token'
                 form.value.url = data.url
                 form.value.allowlist = data.allowlist
                 form.value.allowIntranet = data.allowIntranet
@@ -88,6 +96,7 @@ async function testConnection() {
                     allowlist: form.value.allowlist.trim(),
                     allowIntranet: form.value.allowIntranet,
                     apiType: form.value.apiType,
+                    authScheme: form.value.authScheme,
                 }
                 : {
                     kind: 'tracing' as const,
@@ -122,6 +131,7 @@ async function save() {
                 allowlist: form.value.allowlist.trim(),
                 allowIntranet: form.value.allowIntranet,
                 apiType: form.value.apiType,
+                authScheme: form.value.apiType === 'custom' ? form.value.authScheme : undefined,
             })
         } else {
             await $api.ops.traceSourceGlobalSet({
@@ -154,7 +164,13 @@ async function save() {
         <label class="ops-mono-tag form-label">API 类型</label>
         <el-radio-group v-model="form.apiType" :disabled="saving || testing">
           <el-radio-button value="prometheus">Prometheus 原生</el-radio-button>
-          <el-radio-button value="poseidon">业务封装（Poseidon）</el-radio-button>
+          <el-radio-button value="custom">业务封装（自定义端点）</el-radio-button>
+        </el-radio-group>
+      </div>
+      <div v-if="kind === 'metrics' && form.apiType === 'custom'">
+        <label class="ops-mono-tag form-label">鉴权方式</label>
+        <el-radio-group v-model="form.authScheme" :disabled="saving || testing">
+          <el-radio-button v-for="opt in authSchemeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</el-radio-button>
         </el-radio-group>
       </div>
       <div>
@@ -163,12 +179,15 @@ async function save() {
           v-model="form.url"
           class="ops-input ops-mono form-input"
           :placeholder="kind === 'metrics'
-            ? (form.apiType === 'poseidon' ? 'https://poseidon.example.com' : 'http://prometheus:9090')
+            ? (form.apiType === 'custom' ? 'https://host/api/monitor/prometheus/query_range/' : 'http://prometheus:9090')
             : 'https://trace.example.com/api/traces'"
         />
+        <div v-if="kind === 'metrics' && form.apiType === 'custom'" class="form-tip">
+          填完整 query 端点（不做路径拼接）；参数约定 promql / start / end（Unix 毫秒）/ step
+        </div>
       </div>
-      <div>
-        <label class="ops-mono-tag form-label">{{ kind === 'metrics' ? (form.apiType === 'poseidon' ? 'Access Token' : 'Bearer Token') : '鉴权 Token' }}</label>
+      <div v-if="!(kind === 'metrics' && form.apiType === 'custom' && form.authScheme === 'none')">
+        <label class="ops-mono-tag form-label">{{ kind === 'metrics' ? (form.apiType === 'custom' ? (form.authScheme === 'bearer' ? 'Bearer Token' : 'Access Token') : 'Bearer Token') : '鉴权 Token' }}</label>
         <input
           v-model="form.token"
           type="password"

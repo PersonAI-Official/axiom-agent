@@ -104,7 +104,7 @@ onMounted(loadConfigs)
       <div class="source-status">
         <span class="ops-dot" :class="metricCfg?.url ? 'ops-dot--ok' : 'ops-dot--faint'"></span>
         <span class="status-name">指标源</span>
-        <span class="status-value">{{ metricCfg?.url ? `${metricCfg.apiType === 'poseidon' ? '业务封装' : '原生'} · 已配置` : '未配置' }}</span>
+        <span class="status-value">{{ metricCfg?.url ? `${metricCfg.apiType === 'custom' ? '业务封装' : '原生'} · 已配置` : '未配置' }}</span>
         <button class="ops-btn-ghost header-btn" @click="openDialog('metrics')">配置</button>
       </div>
       <div class="status-divider"></div>

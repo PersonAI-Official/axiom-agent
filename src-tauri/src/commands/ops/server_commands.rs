@@ -495,8 +495,10 @@ pub struct SetMetricSourceGlobalRequest {
     pub token: Option<String>,
     pub allowlist: String,
     pub allow_intranet: bool,
-    /// 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range）；缺省回原生
+    /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点）；缺省回原生
     pub api_type: Option<String>,
+    /// 业务封装鉴权方式：none / bearer / token；缺省 token（业务网关惯例）
+    pub auth_scheme: Option<String>,
 }
 
 /// 外部指标源全局配置返回（Token 不下发，仅回显是否已设置）
@@ -507,8 +509,10 @@ pub struct OpsMetricSourceGlobalVo {
     pub allowlist: String,
     pub allow_intranet: bool,
     pub token_set: bool,
-    /// 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range）
+    /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点）
     pub api_type: String,
+    /// 业务封装鉴权方式：none / bearer / token
+    pub auth_scheme: String,
 }
 
 /// 批量连通性测试项：kind = metrics（指标）/ tracing（链路），其余字段为表单当前值。
@@ -522,8 +526,10 @@ pub struct ObsSourceTestItem {
     pub token: Option<String>,
     pub allowlist: String,
     pub allow_intranet: bool,
-    /// metrics 专用：prometheus（原生）/ poseidon（业务封装）；缺省回原生
+    /// metrics 专用：prometheus（原生）/ custom（业务封装，历史值 poseidon 兼容）；缺省回原生
     pub api_type: Option<String>,
+    /// metrics 专用（业务封装）：鉴权方式 none / bearer / token；缺省 token（业务网关惯例）
+    pub auth_scheme: Option<String>,
 }
 
 /// 批量连通性测试单项结果（逐项独立，单项失败不中断批量）
@@ -616,10 +622,21 @@ pub async fn ops_metric_source_global_get(
         let v = get_system_config(&state, "opsMetricSourceApiType")
             .await
             .unwrap_or_default();
-        if v.trim().eq_ignore_ascii_case("poseidon") {
-            "poseidon".to_string()
+        let lower = v.trim().to_ascii_lowercase();
+        if lower == "custom" || lower == "poseidon" {
+            "custom".to_string()
         } else {
             "prometheus".to_string()
+        }
+    };
+    let auth_scheme = {
+        let v = get_system_config(&state, "opsMetricSourceAuthScheme")
+            .await
+            .unwrap_or_default();
+        match v.trim().to_ascii_lowercase().as_str() {
+            "none" | "no" => "none".to_string(),
+            "bearer" => "bearer".to_string(),
+            _ => "token".to_string(),
         }
     };
     Ok(Res::ok(OpsMetricSourceGlobalVo {
@@ -628,6 +645,7 @@ pub async fn ops_metric_source_global_get(
         allow_intranet,
         token_set,
         api_type,
+        auth_scheme,
     }))
 }
 
@@ -653,19 +671,37 @@ pub async fn ops_metric_source_global_set(
         if req.allow_intranet { "true" } else { "false" },
     )
     .await?;
-    // API 形态白名单校验后落库（缺省回原生 prometheus）
+    // API 形态白名单校验后落库（custom / 历史值 poseidon 归一为 custom；缺省回原生 prometheus）
     let api_type = req
         .api_type
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .unwrap_or("prometheus");
-    if !matches!(api_type, "prometheus" | "poseidon") {
-        return Err(AppError::Validation(format!(
-            "apiType 仅支持 prometheus/poseidon，收到: {api_type}"
-        )));
-    }
-    set_system_config(&state, "opsMetricSourceApiType", api_type).await?;
+    let api_type = match api_type.to_ascii_lowercase().as_str() {
+        "custom" | "poseidon" => "custom".to_string(),
+        "prometheus" => "prometheus".to_string(),
+        other => {
+            return Err(AppError::Validation(format!(
+                "apiType 仅支持 prometheus/custom，收到: {other}"
+            )))
+        }
+    };
+    set_system_config(&state, "opsMetricSourceApiType", &api_type).await?;
+    // 业务封装鉴权方式（缺省 token，业务网关惯例）
+    let auth_scheme = match req
+        .auth_scheme
+        .as_deref()
+        .unwrap_or("token")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "none" | "no" => "none",
+        "bearer" => "bearer",
+        _ => "token",
+    };
+    set_system_config(&state, "opsMetricSourceAuthScheme", auth_scheme).await?;
     if let Some(token) = req.token {
         if !token.is_empty() {
             let encrypted = credential_crypto::encrypt(&state.data_dir, &token)
@@ -749,6 +785,9 @@ async fn run_obs_item_test(
             item.allow_intranet,
             crate::config::prometheus_metric_provider::QueryApi::from_config(
                 item.api_type.as_deref().unwrap_or(""),
+            ),
+            crate::config::prometheus_metric_provider::AuthScheme::from_config(
+                item.auth_scheme.as_deref().unwrap_or("token"),
             ),
         );
         match provider.test_connection().await {
@@ -966,7 +1005,7 @@ pub async fn ops_metric_query(
     step_secs: Option<u64>,
     limit: Option<usize>,
 ) -> Result<Res<Vec<crate::config::prometheus_metric_provider::MetricSeries>>, AppError> {
-    use crate::config::prometheus_metric_provider::{PrometheusMetricProvider, QueryApi};
+    use crate::config::prometheus_metric_provider::{AuthScheme, PrometheusMetricProvider, QueryApi};
     require_advanced(&state).await?;
     let promql = query.trim();
     if promql.is_empty() {
@@ -1000,12 +1039,16 @@ pub async fn ops_metric_query(
     let api_type = get_system_config(&state, "opsMetricSourceApiType")
         .await
         .unwrap_or_else(|| "prometheus".to_string());
+    let auth_scheme = get_system_config(&state, "opsMetricSourceAuthScheme")
+        .await
+        .unwrap_or_else(|| "token".to_string());
     let provider = PrometheusMetricProvider::new(
         url.trim().to_string(),
         if token.is_empty() { None } else { Some(token) },
         crate::config::http_egress::parse_allowlist(&allowlist),
         allow_intranet,
         QueryApi::from_config(&api_type),
+        AuthScheme::from_config(&auth_scheme),
     );
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
