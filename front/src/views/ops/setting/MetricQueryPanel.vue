@@ -151,12 +151,28 @@ const legendRows = computed(() =>
     }),
 )
 
-const chartSeries = computed(() =>
-    series.value.map((s) => ({
-        name: s.labels.length ? s.labels.map(([k, v]) => `${k}=${v}`).join(', ') : '（无标签）',
-        points: s.points,
-    })),
-)
+const chartSeries = computed(() => {
+    const all = series.value
+    const fullName = (s: OpsMetricSeries) =>
+        s.labels.length ? s.labels.map(([k, v]) => `${k}=${v}`).join(', ') : '（无标签）'
+    if (all.length <= 1) return all.map((s) => ({ name: fullName(s), points: s.points }))
+    // 多序列：选区分度最高的标签做短名（值互不相同；优先 id），hover 与图例更可读
+    const tagEntries = all.map((s) => s.labels.filter(([k]) => k !== '__name__'))
+    const keys = [...new Set(tagEntries.flat().map(([k]) => k))]
+    let bestKey = ''
+    for (const k of keys) {
+        const vals = tagEntries.map((tags) => tags.find(([tk]) => tk === k)?.[1] ?? '')
+        if (new Set(vals).size === all.length && (k === 'id' || !bestKey)) bestKey = k
+        if (bestKey === 'id') break
+    }
+    return all.map((s, i) => {
+        if (bestKey) {
+            const v = tagEntries[i].find(([tk]) => tk === bestKey)?.[1] ?? ''
+            if (v) return { name: `${bestKey}=${v}`, points: s.points }
+        }
+        return { name: fullName(s), points: s.points }
+    })
+})
 
 const hasChart = computed(() => range.value > 0 && chartSeries.value.some((s) => s.points.length > 1))
 
