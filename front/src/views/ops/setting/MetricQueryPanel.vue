@@ -15,7 +15,8 @@ import MultiSeriesChart, { CHART_PALETTE } from '../components/MultiSeriesChart.
 const $api = apiList as { ops: typeof opsApi }
 const loading = ref(false)
 const promql = ref('')
-const range = ref(0)
+// 缺省近 5 分钟（Grafana 惯例）：点预设直接出趋势图；即时只看最新值（无图）
+const range = ref(5)
 const series = ref<OpsMetricSeries[]>([])
 const queried = ref(false)
 const activePreset = ref('')
