@@ -527,12 +527,14 @@ pub struct ObsSourceTestItem {
     pub url: String,
     pub token: Option<String>,
     pub allowlist: String,
-    /// metrics 专用：prometheus（原生）/ custom（业务封装，历史值 poseidon 兼容）；缺省回原生
+    /// metrics/tracing 专用：prometheus|jaeger（原生）/ custom（业务封装）；缺省回原生
     pub api_type: Option<String>,
     /// metrics 专用（业务封装）：鉴权方式 none / bearer；缺省 bearer
     pub auth_scheme: Option<String>,
     /// metrics 专用（业务封装）：映射路径（序列数组点路径）；空 = 缺省 data
     pub series_path: Option<String>,
+    /// tracing 专用（业务封装）：请求模板 JSON（含必填参数/固定参数/自定义头）
+    pub request_template: Option<String>,
 }
 
 /// 批量连通性测试单项结果（逐项独立，单项失败不中断批量）
@@ -817,8 +819,33 @@ async fn run_obs_item_test(
         }
     } else {
         let allowlist = crate::config::http_egress::parse_allowlist(&item.allowlist);
-        match trace_fetch(trimmed_url, &allowlist, true, &token).await {
-            Ok((status, _body, scheme)) => {
+        // API 类型：业务封装（custom）按请求模板发样例查询（裸 GET 常因缺必填参数 500）；
+        // 标准（jaeger）探测根地址
+        let api_type = item.api_type.as_deref().unwrap_or("jaeger");
+        let template = item.request_template.as_deref().unwrap_or("");
+        let sample = OpsTraceSearchParams {
+            service: None,
+            operation: None,
+            state: Some("all".into()),
+            min_duration_ms: None,
+            limit: Some(2),
+            lookback_minutes: Some(10),
+            trace_id: None,
+        };
+        let fetch_result = if api_type == "custom" {
+            match build_trace_request(trimmed_url, "custom", template, &sample) {
+                Ok((url, method, headers, body)) => {
+                    let raw_headers: Vec<(&str, &str)> =
+                        headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    trace_fetch_with(&url, method.as_str(), &raw_headers, body.as_deref(), &allowlist, &token).await
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            trace_fetch(trimmed_url, &allowlist, true, &token).await
+        };
+        match fetch_result {
+            Ok((status, body, scheme)) => {
                 result.elapsed_ms = started.elapsed().as_millis() as u64;
                 result.status_code = status;
                 result.auth_scheme = scheme;
@@ -827,8 +854,10 @@ async fn run_obs_item_test(
                     result.message =
                         format!("连通正常：HTTP {}，耗时 {}ms", status, result.elapsed_ms);
                 } else {
+                    // 展示端点自己的错误信息（业务封装的参数约束常在响应体里）
+                    let excerpt: String = body.chars().take(160).collect();
                     result.message = format!(
-                        "已连通但返回 HTTP {}，耗时 {}ms",
+                        "已连通但返回 HTTP {}，耗时 {}ms，响应片段: {excerpt}",
                         status, result.elapsed_ms
                     );
                 }
@@ -878,6 +907,11 @@ pub struct OpsTraceSourceGlobalVo {
     pub url: String,
     pub allowlist: String,
     pub token_set: bool,
+    /// 标准协议类型："jaeger"（标准 Jaeger HTTP API）| "custom"（业务封装端点）
+    pub api_type: String,
+    /// 业务封装请求模板（JSON）：method/params/headers/timeUnit；
+    /// params 值支持占位符 {service} {operation} {start} {end} {minDuration} {limit} {state} {traceId}
+    pub request_template: String,
 }
 
 /// 保存链路查询全局配置请求（Token 留空表示不修改）
@@ -887,6 +921,8 @@ pub struct SetTraceSourceGlobalRequest {
     pub url: String,
     pub token: Option<String>,
     pub allowlist: String,
+    pub api_type: Option<String>,
+    pub request_template: Option<String>,
 }
 
 /// 链路查询请求公共助手：先 Bearer，401/403 换 Token scheme 重试
@@ -947,10 +983,18 @@ pub async fn ops_trace_source_global_get(
         .await
         .map(|v| !v.is_empty())
         .unwrap_or(false);
+    let api_type = get_system_config(&state, "opsTraceSourceApiType")
+        .await
+        .unwrap_or_else(|| "jaeger".to_string());
+    let request_template = get_system_config(&state, "opsTraceSourceRequestTemplate")
+        .await
+        .unwrap_or_default();
     Ok(Res::ok(OpsTraceSourceGlobalVo {
         url,
         allowlist,
         token_set,
+        api_type,
+        request_template,
     }))
 }
 
@@ -966,7 +1010,23 @@ pub async fn ops_trace_source_global_set(
         url::Url::parse(trimmed_url)
             .map_err(|e| AppError::Validation(format!("链路查询地址非法: {e}")))?;
     }
+    let api_type = req.api_type.as_deref().unwrap_or("jaeger");
+    if !matches!(api_type, "jaeger" | "custom") {
+        return Err(AppError::Validation(format!(
+            "链路 API 类型仅支持 jaeger/custom，收到: {api_type}"
+        )));
+    }
+    if let Some(tpl) = &req.request_template {
+        let tpl = tpl.trim();
+        if !tpl.is_empty() {
+            serde_json::from_str::<serde_json::Value>(tpl).map_err(|e| {
+                AppError::Validation(format!("请求模板不是合法 JSON: {e}"))
+            })?;
+        }
+        set_system_config(&state, "opsTraceSourceRequestTemplate", tpl).await?;
+    }
     set_system_config(&state, "opsTraceSourceUrl", trimmed_url).await?;
+    set_system_config(&state, "opsTraceSourceApiType", api_type).await?;
     set_system_config(&state, "opsTraceSourceAllowlist", req.allowlist.trim()).await?;
     if let Some(token) = req.token {
         if !token.is_empty() {
@@ -976,6 +1036,549 @@ pub async fn ops_trace_source_global_set(
         }
     }
     Ok(Res::ok(()))
+}
+
+// ─── 链路结构化搜索（标准/业务封装自适应） ─────────────────────────
+
+/// 结构化链路查询参数（自然语言由智能体填充；高级表单手填同一结构）
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTraceSearchParams {
+    /// 服务/应用名（业务封装端点必填，如 app-datapulse-ai）
+    pub service: Option<String>,
+    /// 操作/接口名（可选）
+    pub operation: Option<String>,
+    /// 结果状态过滤："all" | "error" | "success"
+    pub state: Option<String>,
+    /// 最小耗时（毫秒，可选）
+    pub min_duration_ms: Option<u64>,
+    /// 返回条数（可选，默认 15，上限 100）
+    pub limit: Option<u32>,
+    /// 回看窗口（分钟，可选，默认 30）
+    pub lookback_minutes: Option<u64>,
+    /// 精确 traceId（可选，优先于其他条件）
+    pub trace_id: Option<String>,
+}
+
+/// 按 API 类型把结构化参数转为实际请求：标准 Jaeger → /api/traces（微秒）；
+/// 业务封装 → 请求模板 JSON（params 占位符替换 + 固定参数 + 自定义头）。
+/// 返回 (url, method, 额外头, POST body)
+#[allow(clippy::type_complexity)]
+fn build_trace_request(
+    base: &str,
+    api_type: &str,
+    template: &str,
+    q: &OpsTraceSearchParams,
+) -> Result<(String, String, Vec<(String, String)>, Option<String>), AppError> {
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let lookback = q.lookback_minutes.unwrap_or(30).max(1);
+    let start_s = now_s.saturating_sub(lookback * 60);
+    let limit = q.limit.unwrap_or(15).clamp(1, 100);
+    let state = q.state.as_deref().unwrap_or("all");
+    let service = q.service.as_deref().unwrap_or("").trim();
+    if api_type == "custom" {
+        // 业务封装：请求模板 JSON（占位符替换）
+        let tpl: serde_json::Value = if template.trim().is_empty() {
+            return Err(AppError::Validation(
+                "业务封装链路端点需要「请求模板」：在「配置」弹窗中按接口约束填写（含 start/end 等必填参数）".into(),
+            ));
+        } else {
+            serde_json::from_str(template.trim())
+                .map_err(|e| AppError::Validation(format!("请求模板不是合法 JSON: {e}")))?
+        };
+        let method = tpl
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("get")
+            .to_lowercase();
+        let time_unit = tpl.get("timeUnit").and_then(|v| v.as_str()).unwrap_or("s");
+        let unit_div = match time_unit {
+            "ms" => 1000u64,
+            "us" => 1_000_000,
+            _ => 1,
+        };
+        // 占位符值（按 timeUnit 换算 start/end/minDuration；state 可经 stateMap 映射枚举值）
+        let state_map = tpl.get("stateMap").and_then(|m| m.as_object());
+        let fill = |name: &str| -> Option<String> {
+            match name {
+                "service" => (!service.is_empty()).then(|| service.to_string()),
+                "operation" => q.operation.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+                "start" => Some((start_s * unit_div).to_string()),
+                "end" => Some((now_s * unit_div).to_string()),
+                "minDuration" => q.min_duration_ms.map(|ms| (ms * unit_div).to_string()),
+                "limit" => Some(limit.to_string()),
+                "state" => Some(match state_map.and_then(|m| m.get(state)).and_then(|x| x.as_str()) {
+                    Some(mapped) => mapped.to_string(),
+                    None => state.to_string(),
+                }),
+                "traceId" => q.trace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+                _ => None,
+            }
+        };
+        let subst = |v: &serde_json::Value| -> Option<String> {
+            let s = v.as_str()?;
+            let mut out = String::new();
+            let mut rest = s;
+            while let Some(l) = rest.find('{') {
+                out.push_str(rest.get(..l)?);
+                let close = rest.get(l..)?.find('}')? + l;
+                let name = rest.get(l + 1..close)?;
+                match fill(name.trim()) {
+                    Some(val) => out.push_str(&val),
+                    // 占位符无值（如未填操作名）→ 整个参数省略
+                    None => return None,
+                }
+                rest = rest.get(close + 1..)?;
+            }
+            out.push_str(rest);
+            Some(out)
+        };
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        if let Some(params) = tpl.get("params").and_then(|v| v.as_object()) {
+            for (k, v) in params {
+                let val = match v {
+                    serde_json::Value::String(_) => subst(v),
+                    other => Some(match other {
+                        serde_json::Value::String(s) => s.clone(),
+                        o => o.to_string(),
+                    }),
+                };
+                if let Some(val) = val {
+                    pairs.push((k.clone(), val));
+                }
+            }
+        }
+        let mut headers: Vec<(String, String)> = Vec::new();
+        if let Some(hs) = tpl.get("headers").and_then(|v| v.as_object()) {
+            for (k, v) in hs {
+                if let Some(vs) = v.as_str() {
+                    headers.push((k.clone(), vs.to_string()));
+                }
+            }
+        }
+        if method == "post_json" {
+            let obj: serde_json::Map<String, serde_json::Value> = pairs
+                .into_iter()
+                .map(|(k, raw)| {
+                    (
+                        k,
+                        serde_json::from_str::<serde_json::Value>(&raw)
+                            .unwrap_or(serde_json::Value::String(raw)),
+                    )
+                })
+                .collect();
+            let body = serde_json::Value::Object(obj).to_string();
+            return Ok((base.trim_end_matches('/').to_string(), "post_json".to_string(), headers, Some(body)));
+        }
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let qs: String = pairs
+            .iter()
+            .map(|(k, v)| format!("{}={}", urlencoding_encode(k), urlencoding_encode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let url = format!("{}{sep}{qs}", base.trim_end_matches('/'));
+        return Ok((url, "get".to_string(), headers, None));
+    }
+    // 标准 Jaeger：/api/traces，start/end 微秒
+    if service.is_empty() {
+        return Err(AppError::Validation(
+            "标准 Jaeger 查询需要服务名（service）".into(),
+        ));
+    }
+    let start_us = start_s * 1_000_000;
+    let end_us = now_s * 1_000_000;
+    if let Some(tid) = q.trace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok((
+            format!("{}/api/trace/{}", base.trim_end_matches('/'), tid),
+            "get".to_string(),
+            Vec::new(),
+            None,
+        ));
+    }
+    let mut qs = vec![format!("service={}", urlencoding_encode(service))];
+    if let Some(op) = q.operation.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        qs.push(format!("operation={}", urlencoding_encode(op)));
+    }
+    qs.push(format!("start={start_us}"));
+    qs.push(format!("end={end_us}"));
+    if let Some(ms) = q.min_duration_ms {
+        qs.push(format!("minDuration={}", ms * 1000));
+    }
+    if state == "error" {
+        qs.push(format!("tags={}", urlencoding_encode(r#"{"error":"true"}"#)));
+    }
+    qs.push(format!("limit={limit}"));
+    let url = format!("{}/api/traces?{}", base.trim_end_matches('/'), qs.join("&"));
+    Ok((url, "get".to_string(), Vec::new(), None))
+}
+
+/// 最小 URL 编码（保留字母数字与 -_.~）
+fn urlencoding_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// 链路搜索返回：原始响应（前端按 Jaeger/业务封装形状自适应解析）
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTraceSearchVo {
+    pub raw: String,
+    pub truncated: bool,
+    pub elapsed_ms: u64,
+    pub auth_scheme: String,
+    /// 实际请求的 URL/参数说明（调试用）
+    pub request_url: String,
+}
+
+/// 链路结构化搜索（高级）：标准 Jaeger / 业务封装端点自适应；鉴权 Bearer→Token 兼容
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_trace_search(
+    state: State<'_, AppState>,
+    req: OpsTraceSearchParams,
+) -> Result<Res<OpsTraceSearchVo>, AppError> {
+    require_advanced(&state).await?;
+    let base = get_system_config(&state, "opsTraceSourceUrl")
+        .await
+        .unwrap_or_default();
+    let base = base.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err(AppError::Validation(
+            "请先在「配置」弹窗中填写链路源地址并保存".into(),
+        ));
+    }
+    let api_type = get_system_config(&state, "opsTraceSourceApiType")
+        .await
+        .unwrap_or_else(|| "jaeger".to_string());
+    let template = get_system_config(&state, "opsTraceSourceRequestTemplate")
+        .await
+        .unwrap_or_default();
+    let token = {
+        let encrypted = get_system_config(&state, "opsTraceSourceToken")
+            .await
+            .unwrap_or_default();
+        if encrypted.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+        }
+    };
+    let allowlist = crate::config::http_egress::parse_allowlist(
+        &get_system_config(&state, "opsTraceSourceAllowlist")
+            .await
+            .unwrap_or_default(),
+    );
+    let (url, method, extra_headers, body) = build_trace_request(&base, &api_type, &template, &req)?;
+    let raw_headers: Vec<(&str, &str)> =
+        extra_headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let body_ref = body.as_deref();
+    let (status, resp, scheme) = trace_fetch_with(&url, method.as_str(), &raw_headers, body_ref, &allowlist, &token).await?;
+    if status != 200 {
+        let excerpt: String = resp.chars().take(200).collect();
+        return Err(AppError::Business(format!(
+            "链路查询返回 HTTP {status}，响应片段: {excerpt}"
+        )));
+    }
+    let truncated = resp.len() > 400_000;
+    let raw: String = if truncated {
+        resp.chars().take(400_000).collect()
+    } else {
+        resp
+    };
+    Ok(Res::ok(OpsTraceSearchVo {
+        raw,
+        truncated,
+        elapsed_ms: 0,
+        auth_scheme: scheme,
+        request_url: if url.len() > 300 {
+            url.chars().take(300).collect()
+        } else {
+            url
+        },
+    }))
+}
+
+/// 带「模板自定义头 + 请求体」的链路请求：先 Bearer，401/403 换 Token scheme 重试
+async fn trace_fetch_with(
+    url: &str,
+    method: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&str>,
+    allowlist: &[String],
+    token: &str,
+) -> Result<(u16, String, String), AppError> {
+    use crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES;
+    let is_post = method == "post_json";
+    async fn one_fetch(
+        scheme: Option<(&str, &str)>,
+        url: &str,
+        extra_headers: &[(&str, &str)],
+        body: Option<&str>,
+        is_post: bool,
+        allowlist: &[String],
+    ) -> Result<(u16, String), AppError> {
+        crate::config::http_egress::fetch_json_request(
+            url,
+            extra_headers,
+            if is_post { body } else { None },
+            allowlist,
+            true,
+            scheme,
+            Some(HTTP_MAX_QUERY_RESPONSE_BYTES),
+        )
+        .await
+    }
+    if token.is_empty() {
+        let (status, resp) = one_fetch(None, url, extra_headers, body, is_post, allowlist).await?;
+        Ok((status, resp, String::new()))
+    } else {
+        let (first, resp) =
+            one_fetch(Some(("Bearer", token)), url, extra_headers, body, is_post, allowlist).await?;
+        if first == 401 || first == 403 {
+            let (retry, resp) =
+                one_fetch(Some(("Token", token)), url, extra_headers, body, is_post, allowlist).await?;
+            Ok((retry, resp, "Token".to_string()))
+        } else {
+            Ok((first, resp, "Bearer".to_string()))
+        }
+    }
+}
+
+/// 自然语言查链路返回：智能体生成的结构化参数 + 一句话解释 + 原始响应
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTraceNlVo {
+    /// 生成的结构化查询参数（前端回填表单，可改）
+    pub params: OpsTraceSearchParams,
+    /// 一句话解释
+    pub explain: String,
+    /// 查询原始响应（与 ops_trace_search 相同，前端自适应解析）
+    pub raw: String,
+    pub truncated: bool,
+    pub auth_scheme: String,
+    pub request_url: String,
+}
+
+/// 自然语言查链路（高级）：智能体（low 档快速模型）把问题转成结构化链路查询并执行。
+/// 上下文：端点请求模板（业务封装的参数名/固定参数/约束）+ 标准协议惯例 + 会话内
+/// 见过的服务名样例。模型未配置时报错提示。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_trace_nl_query(
+    state: State<'_, AppState>,
+    question: String,
+    recent: Option<serde_json::Value>,
+) -> Result<Res<OpsTraceNlVo>, AppError> {
+    use crate::commands::chat::stream_chat::{
+        build_chat_ai_model_config, resolve_model_mode, ModelMode, ModelTier,
+    };
+    use crab_chatmodel::{ChatAiModel, ChatAiModelBuilder, ChatContextManager};
+    require_advanced(&state).await?;
+    let question = question.trim().to_string();
+    if question.is_empty() {
+        return Err(AppError::Validation("请描述要查询的链路".into()));
+    }
+    let vendor = get_system_config(&state, "modelVendor").await.unwrap_or_default();
+    let name = get_system_config(&state, "modelName").await.unwrap_or_default();
+    let url = get_system_config(&state, "modelUrl").await.unwrap_or_default();
+    let api_key = get_system_config(&state, "apiKey").await.unwrap_or_default();
+    let mode = resolve_model_mode(&state.system_config_mapper, &vendor).await;
+    let configured = match mode {
+        ModelMode::Remote => !vendor.is_empty(),
+        ModelMode::Local => !crate::commands::model_config::read_local_high_models(&state.system_config_mapper)
+            .await
+            .is_empty(),
+        ModelMode::Direct => !name.is_empty(),
+    };
+    if !configured {
+        return Err(AppError::Validation("AI 模型未配置，请先在模型配置中完成设置".into()));
+    }
+    // 端点合同：业务封装给模板原文（参数名/固定值/约束都在里面），标准给 Jaeger 惯例
+    let api_type = get_system_config(&state, "opsTraceSourceApiType")
+        .await
+        .unwrap_or_else(|| "jaeger".to_string());
+    let template = get_system_config(&state, "opsTraceSourceRequestTemplate")
+        .await
+        .unwrap_or_default();
+    let contract = if api_type == "custom" {
+        if template.trim().is_empty() {
+            return Err(AppError::Validation(
+                "业务封装链路端点需要「请求模板」，请在「配置」弹窗中填写".into(),
+            ));
+        }
+        format!(
+            "本端点为业务封装查询端点，其请求模板（JSON）如下——参数名、取值范围、必填项以模板为准：\n{template}"
+        )
+    } else {
+        "本端点为标准 Jaeger HTTP API：查询参数为 service/operation/start/end(微秒)/minDuration(微秒)/limit，\
+         state=error 时以 tags={\"error\":\"true\"} 过滤。"
+            .to_string()
+    };
+    let recent_ctx = recent
+        .as_ref()
+        .map(|r| serde_json::to_string(r).unwrap_or_default())
+        .unwrap_or_default();
+    let prompt = format!(
+        "你是运维链路查询助手。把用户的自然语言问题转换成结构化链路查询参数。\n\
+         {contract}\n\
+         只输出一行 JSON：{{\"service\":\"\",\"operation\":\"\",\"state\":\"all|error|success\",\"minDurationMs\":0,\"limit\":15,\"lookbackMinutes\":30,\"traceId\":\"\",\"explain\":\"一句话解释\"}}\n\
+         规则：\n\
+         1. 不确定的字段留空或 0；service 通常必填（应用/服务名）\n\
+         2. 用户没提错误/成功过滤时 state 用 all；提到「报错/失败」用 error，「成功」用 success\n\
+         3. 「最近 10 分钟」→ lookbackMinutes=10；「超过 500ms」→ minDurationMs=500\n\
+         4. 用户提到的应用名原样填 service；traceId 出现时其他条件置空\n\
+         5. minDurationMs/lookbackMinutes/limit 为整数，不要单位\n\
+         {recent_ctx_section}\n用户问题：{question}",
+        recent_ctx_section = if recent_ctx.is_empty() {
+            String::new()
+        } else {
+            format!("本会话最近出现过的服务/应用名样例（JSON）：{recent_ctx}\n")
+        },
+    );
+    let mut ctx = ChatContextManager::new();
+    ctx.add_user_message(&prompt);
+    let config = build_chat_ai_model_config(
+        &vendor,
+        &name,
+        &url,
+        &api_key,
+        &state.system_config_mapper,
+        ModelTier::Low,
+        None,
+    )
+    .await;
+    let mut builder = ChatAiModelBuilder::new()
+        .vendor(config.vendor.clone().unwrap_or_else(|| "openai".to_string()))
+        .model_code(config.model_code.clone().unwrap_or_default())
+        .context_manager(ctx)
+        .quality(crab_serverapi::gateway::QualityType::Low);
+    if let Some(v) = &config.api_key {
+        builder = builder.api_key(v.clone());
+    }
+    if let Some(v) = &config.model_url {
+        builder = builder.model_url(v.clone());
+    }
+    if let Some(v) = &config.remote_server_api_key {
+        builder = builder.remote_server_api_key(v.clone());
+    }
+    if let Some(v) = &config.client_id {
+        builder = builder.client_id(v.clone());
+    }
+    if let Some(v) = &config.public_key {
+        builder = builder.public_key(v.clone());
+    }
+    let instance = builder
+        .build()
+        .map_err(|e| AppError::Business(format!("构建链路查询模型失败: {e}")))?;
+    let answer = match instance {
+        crab_chatmodel::builder::ChatModelInstance::OpenAi(m) => m.send_to_ai("ops-trace-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::DeepSeek(m) => m.send_to_ai("ops-trace-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::Doubao(m) => m.send_to_ai("ops-trace-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::GLM(m) => m.send_to_ai("ops-trace-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::Kimi(m) => m.send_to_ai("ops-trace-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::MiniMax(m) => m.send_to_ai("ops-trace-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::Qwen(m) => m.send_to_ai("ops-trace-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::OpenRouter(m) => m.send_to_ai("ops-trace-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::ServerRemote(m) => m.send_to_ai("ops-trace-nl").await,
+    }
+    .map_err(|e| AppError::Business(format!("智能体生成查询失败: {e}")))?;
+    let answer_text = answer.text_content().trim().to_string();
+    let (params, explain) = parse_trace_nl(&answer_text).ok_or_else(|| {
+        let excerpt: String = answer_text.chars().take(160).collect();
+        AppError::Business(format!("智能体未返回有效查询参数，回答片段: {excerpt}"))
+    })?;
+    // 执行（复用结构化搜索）
+    let base = get_system_config(&state, "opsTraceSourceUrl")
+        .await
+        .unwrap_or_default();
+    let base = base.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err(AppError::Validation("请先在「配置」弹窗中填写链路源地址".into()));
+    }
+    let token = {
+        let encrypted = get_system_config(&state, "opsTraceSourceToken")
+            .await
+            .unwrap_or_default();
+        if encrypted.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+        }
+    };
+    let allowlist = crate::config::http_egress::parse_allowlist(
+        &get_system_config(&state, "opsTraceSourceAllowlist")
+            .await
+            .unwrap_or_default(),
+    );
+    let (req_url, method, extra_headers, body) =
+        build_trace_request(&base, &api_type, &template, &params)?;
+    let raw_headers: Vec<(&str, &str)> =
+        extra_headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let body_ref = body.as_deref();
+    let (status, resp, scheme) =
+        trace_fetch_with(&req_url, method.as_str(), &raw_headers, body_ref, &allowlist, &token).await?;
+    if status != 200 {
+        let excerpt: String = resp.chars().take(200).collect();
+        return Err(AppError::Business(format!(
+            "链路查询返回 HTTP {status}，响应片段: {excerpt}"
+        )));
+    }
+    let truncated = resp.len() > 400_000;
+    let raw: String = if truncated { resp.chars().take(400_000).collect() } else { resp };
+    Ok(Res::ok(OpsTraceNlVo {
+        params,
+        explain,
+        raw,
+        truncated,
+        auth_scheme: scheme,
+        request_url: if req_url.len() > 300 { req_url.chars().take(300).collect() } else { req_url },
+    }))
+}
+
+/// 解析智能体的链路查询 JSON（容忍围栏与前后缀）
+fn parse_trace_nl(answer: &str) -> Option<(OpsTraceSearchParams, String)> {
+    let trimmed = answer.trim();
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed.get(start..=end)?).ok()?;
+    let pick_str = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .find_map(|k| v.get(*k))
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let params = OpsTraceSearchParams {
+        service: pick_str(&["service", "app", "serviceName"]),
+        operation: pick_str(&["operation", "operationName", "endpoint"]),
+        state: pick_str(&["state", "traceState"]).filter(|s| matches!(s.as_str(), "all" | "error" | "success")),
+        min_duration_ms: v.get("minDurationMs").and_then(|x| x.as_u64()).filter(|n| *n > 0),
+        limit: v.get("limit").and_then(|x| x.as_u64()).map(|n| n.clamp(1, 100) as u32),
+        lookback_minutes: v.get("lookbackMinutes").and_then(|x| x.as_u64()).filter(|n| *n > 0),
+        trace_id: pick_str(&["traceId", "traceID", "trace_id"]),
+    };
+    if params.service.is_none() && params.trace_id.is_none() {
+        return None;
+    }
+    let explain = v
+        .get("explain")
+        .and_then(|e| e.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Some((params, explain))
 }
 
 /// 指标源探测返回（可观测管理「调用一次」）

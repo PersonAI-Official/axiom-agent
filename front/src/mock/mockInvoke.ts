@@ -509,6 +509,35 @@ export async function handleMockCommand<T = unknown>(
         return delay({
             names: ['up', 'redis_connected_clients', 'redis_memory_used_bytes', 'mysql_global_status_threads_connected'],
         } as unknown as T)
+    case 'ops_trace_search':
+        return delay({
+            raw: JSON.stringify({
+                data: {
+                    traces: [
+                        {
+                            traceId: 'mock-trace-0001',
+                            service: 'collie-api',
+                            operation: 'GET /api/v1/orders',
+                            duration: 486,
+                            start: Date.now() - 60000,
+                        },
+                    ],
+                },
+            }),
+            truncated: false,
+            elapsedMs: 230,
+            authScheme: 'Bearer',
+            requestUrl: 'mock://trace/search',
+        } as unknown as T)
+    case 'ops_trace_nl_query':
+        return delay({
+            params: { service: 'collie-api', state: 'all', limit: 15, lookbackMinutes: 10 },
+            explain: '查询 collie-api 最近 10 分钟的全部链路，按开始时间排序',
+            raw: JSON.stringify({ data: { traces: [] } }),
+            truncated: false,
+            authScheme: 'Bearer',
+            requestUrl: 'mock://trace/nl',
+        } as unknown as T)
     case 'ops_metric_nl_query':
         return delay({
             promql: 'sum(jvm_memory_used_bytes{area="heap"}) by (application) / 1024 / 1024',

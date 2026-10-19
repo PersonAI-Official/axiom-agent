@@ -205,6 +205,69 @@ pub async fn fetch_text(
     Err(AppError::Business("重定向次数超过上限".into()))
 }
 
+/// 发起安全出网请求（GET 或 POST JSON），支持额外自定义头，返回 (status, body)
+///
+/// `extra_headers` 为模板自定义头（如 x-poseidon-env）；`json_body` 非空时用
+/// POST（application/json），否则 GET。`authorization` 为 (鉴权 scheme, 凭据)。
+pub async fn fetch_json_request(
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    json_body: Option<&str>,
+    allowlist: &[String],
+    allow_intranet: bool,
+    authorization: Option<(&str, &str)>,
+    max_bytes: Option<usize>,
+) -> Result<(u16, String), AppError> {
+    let parsed = url::Url::parse(url).map_err(|e| AppError::Validation(format!("URL 非法: {e}")))?;
+    let display_host = parsed.host_str().unwrap_or("?").to_string();
+    let mut current = validate_http_target(parsed, &display_host, allowlist, allow_intranet).await?;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_millis(HTTP_MAX_TIMEOUT_MS))
+        .build()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    for _hop in 0..=HTTP_MAX_REDIRECTS {
+        let mut builder = if json_body.is_some() {
+            client
+                .post(current.as_str())
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(json_body.unwrap().to_string())
+        } else {
+            client.get(current.as_str())
+        };
+        if let Some((scheme, token)) = authorization {
+            builder = builder.header(reqwest::header::AUTHORIZATION, format!("{scheme} {token}"));
+        }
+        for (k, v) in extra_headers {
+            builder = builder.header(*k, *v);
+        }
+        let resp = builder.send().await.map_err(|e| {
+            AppError::Business(format!("HTTP 请求失败: {e}"))
+        })?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| AppError::Business("重定向响应缺少 Location".into()))?;
+            let next = current
+                .join(location)
+                .map_err(|e| AppError::Business(format!("重定向地址非法: {e}")))?;
+            let next_display = next.host_str().unwrap_or("?").to_string();
+            current = validate_http_target(next, &next_display, allowlist, allow_intranet).await?;
+            continue;
+        }
+        let bytes = read_capped(resp, max_bytes.unwrap_or(HTTP_MAX_RESPONSE_BYTES)).await.map_err(|e| {
+            AppError::Business(format!("读取响应失败: {e}"))
+        })?;
+        return Ok((status.as_u16(), String::from_utf8_lossy(&bytes).into_owned()));
+    }
+    Err(AppError::Business("重定向次数超过上限".into()))
+}
+
 async fn read_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
     let limit_mb = max_bytes / 1024 / 1024;
     if let Some(len) = resp.content_length() {

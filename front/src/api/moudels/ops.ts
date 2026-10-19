@@ -87,12 +87,14 @@ export interface ObsSourceTestItem {
     url: string
     token?: string
     allowlist: string
-    /** metrics 专用：prometheus（原生）/ custom（业务封装） */
-    apiType?: 'prometheus' | 'custom'
+    /** metrics: prometheus（原生）/ custom（业务封装）；tracing: jaeger（标准）/ custom（业务封装） */
+    apiType?: 'prometheus' | 'custom' | 'jaeger'
     /** metrics 专用（业务封装）：鉴权方式 none / bearer */
     authScheme?: 'none' | 'bearer'
     /** metrics 专用（业务封装）：映射路径（序列数组点路径）；空 = 缺省 data */
     seriesPath?: string
+    /** tracing 专用（业务封装）：请求模板 JSON */
+    requestTemplate?: string
 }
 
 /** 批量连通性测试单项结果（逐项独立，单项失败不中断批量） */
@@ -118,12 +120,20 @@ export interface OpsTraceSourceGlobal {
     url: string
     allowlist: string
     tokenSet: boolean
+    /** jaeger（标准）/ custom（业务封装） */
+    apiType: string
+    /** 业务封装请求模板 JSON（占位符/固定参数/自定义头） */
+    requestTemplate: string
 }
 
 export interface SetTraceSourceGlobalRequest {
     url: string
     token?: string
     allowlist: string
+    /** jaeger / custom（缺省 jaeger） */
+    apiType?: string
+    /** 业务封装请求模板 JSON */
+    requestTemplate?: string
 }
 
 /** 指标源探测返回（「调用一次」，响应体截断 20000 字符） */
@@ -171,6 +181,46 @@ export interface OpsTraceQueryVo {
     body: string
     /** 响应体是否被截断 */
     truncated: boolean
+}
+
+/** 结构化链路查询参数（自然语言由智能体填充，高级表单手填同一结构） */
+export interface OpsTraceSearchParams {
+    /** 服务/应用名（业务封装端点必填） */
+    service?: string
+    /** 操作/接口名（可选） */
+    operation?: string
+    /** 结果状态过滤：all | error | success */
+    state?: 'all' | 'error' | 'success'
+    /** 最小耗时（毫秒，可选） */
+    minDurationMs?: number
+    /** 返回条数（默认 15，上限 100） */
+    limit?: number
+    /** 回看窗口（分钟，默认 30） */
+    lookbackMinutes?: number
+    /** 精确 traceId（可选，优先于其他条件） */
+    traceId?: string
+}
+
+/** 链路结构化搜索返回（原始响应，前端按 Jaeger/业务封装形状自适应解析） */
+export interface OpsTraceSearchVo {
+    raw: string
+    truncated: boolean
+    elapsedMs: number
+    authScheme: string
+    requestUrl: string
+}
+
+/** 自然语言查链路返回（智能体生成结构化参数并执行） */
+export interface OpsTraceNlVo {
+    /** 生成的结构化参数（前端回填表单，可改） */
+    params: OpsTraceSearchParams
+    /** 一句话解释 */
+    explain: string
+    /** 查询原始响应 */
+    raw: string
+    truncated: boolean
+    authScheme: string
+    requestUrl: string
 }
 
 /** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */
@@ -748,6 +798,14 @@ const ops = {
     /** 链路查询原始控制台（已保存地址 GET，可带 query 参数） */
     traceQuery(params?: string) {
         return invokeCommand<OpsTraceQueryVo>('ops_trace_query', { params })
+    },
+    /** 链路结构化搜索（标准 Jaeger / 业务封装端点自适应） */
+    traceSearch(req: OpsTraceSearchParams) {
+        return invokeCommand<OpsTraceSearchVo>('ops_trace_search', { req })
+    },
+    /** 自然语言查链路：智能体生成结构化参数并执行，返回可编辑参数 + 一句话解释 */
+    traceNlQuery(question: string, recent?: { services: string[] }) {
+        return invokeCommand<OpsTraceNlVo>('ops_trace_nl_query', { question, recent })
     },
     /** 更新单台服务器指标源模式/实例（高级） */
     serverMetricSourceUpdate(
