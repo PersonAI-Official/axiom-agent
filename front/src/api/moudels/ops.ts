@@ -55,7 +55,7 @@ export interface OpsOverviewTrends {
     eventBucketSeconds: number
 }
 
-/** 外部指标源全局配置（内网访问为默认行为） */
+/** 指标源全局配置（内网访问为默认行为） */
 export interface OpsMetricSourceGlobal {
     url: string
     allowlist: string
@@ -64,6 +64,8 @@ export interface OpsMetricSourceGlobal {
     apiType: 'prometheus' | 'custom'
     /** 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer） */
     authScheme?: 'none' | 'bearer'
+    /** 业务封装映射路径（序列数组点路径；空 = 缺省 data） */
+    seriesPath?: string
 }
 
 export interface SetMetricSourceGlobalRequest {
@@ -74,6 +76,8 @@ export interface SetMetricSourceGlobalRequest {
     apiType: 'prometheus' | 'custom'
     /** 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer） */
     authScheme?: 'none' | 'bearer'
+    /** 业务封装映射路径（序列数组点路径；空 = 缺省 data） */
+    seriesPath?: string
 }
 
 /** 外部指标源连通性测试返回（批量工具单项，metrics 类型） */
@@ -87,6 +91,8 @@ export interface ObsSourceTestItem {
     apiType?: 'prometheus' | 'custom'
     /** metrics 专用（业务封装）：鉴权方式 none / bearer */
     authScheme?: 'none' | 'bearer'
+    /** metrics 专用（业务封装）：映射路径（序列数组点路径）；空 = 缺省 data */
+    seriesPath?: string
 }
 
 /** 批量连通性测试单项结果（逐项独立，单项失败不中断批量） */
@@ -118,6 +124,14 @@ export interface SetTraceSourceGlobalRequest {
     url: string
     token?: string
     allowlist: string
+}
+
+/** 指标源探测返回（「调用一次」，响应体截断 20000 字符） */
+export interface OpsMetricProbeVo {
+    statusCode: number
+    elapsedMs: number
+    body: string
+    truncated: boolean
 }
 
 /** 指标序列（ad-hoc 查询结果） */
@@ -699,6 +713,10 @@ const ops = {
     /** Ad-hoc 指标查询（已保存全局指标源；rangeMinutes 缺省即时查询，原生/业务封装自适应） */
     metricQuery(query: string, rangeMinutes?: number, stepSecs?: number, limit?: number) {
         return invokeCommand<OpsMetricSeries[]>('ops_metric_query', { query, rangeMinutes, stepSecs, limit })
+    },
+    /** 指标源探测「调用一次」（已保存配置 GET 一次最小查询，返回真实响应供可视化映射） */
+    metricProbe(query?: string) {
+        return invokeCommand<OpsMetricProbeVo>('ops_metric_probe', { query })
     },
     /** 链路查询原始控制台（已保存地址 GET，可带 query 参数） */
     traceQuery(params?: string) {

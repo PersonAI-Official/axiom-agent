@@ -87,6 +87,8 @@ pub struct PrometheusMetricProvider {
     api: QueryApi,
     /// 业务封装鉴权方式（原生恒为 Bearer 可选；配置变更时上层会重建 Provider）
     auth_scheme: AuthScheme,
+    /// 业务封装映射路径（序列数组点路径，如 data / data.result；None = 原生 data.result）
+    series_path: Option<String>,
     /// 上次网络累计字节数（server_id -> (rx_bytes, tx_bytes, 采样时刻)）
     prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
     /// 上次磁盘累计字节数（server_id -> (read_bytes, write_bytes, 采样时刻)）
@@ -101,7 +103,17 @@ impl PrometheusMetricProvider {
         allow_intranet: bool,
         api: QueryApi,
         auth_scheme: AuthScheme,
+        series_path: Option<String>,
     ) -> Self {
+        // 原生恒用标准形状 data.result；业务封装按映射路径导航（缺省 data，业务封装惯例）
+        let series_path = match api {
+            QueryApi::Native => None,
+            QueryApi::Custom => Some(
+                series_path
+                    .filter(|p| !p.trim().is_empty())
+                    .unwrap_or_else(|| "data".to_string()),
+            ),
+        };
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
@@ -109,6 +121,7 @@ impl PrometheusMetricProvider {
             allow_intranet,
             api,
             auth_scheme,
+            series_path,
             prev_net: Mutex::new(HashMap::new()),
             prev_disk: Mutex::new(HashMap::new()),
         }
@@ -163,7 +176,7 @@ impl PrometheusMetricProvider {
         if status != 200 {
             return Err(format!("Prometheus 查询返回非 200: {status}"));
         }
-        match parse_first_value(&body)? {
+        match parse_first_value(&body, None)? {
             Some(value) => Ok(value),
             // 200 + 空 result 说明 instance 标签不匹配或指标缺失：必须报错走 SSH 回退，
             // 禁止静默回 0.0 —— 那会把「采集失败」伪装成「主机空闲」并压制阈值告警（评审 A[2]）
@@ -202,7 +215,7 @@ impl PrometheusMetricProvider {
         if status != 200 {
             return Err(format!("业务封装指标查询返回非 200: {status}"));
         }
-        match parse_business_value(&body)? {
+        match parse_business_value(&body, self.series_path.as_deref())? {
             Some(value) => Ok(value),
             None => Err(format!("业务封装查询无匹配序列: {query}")),
         }
@@ -250,7 +263,7 @@ impl PrometheusMetricProvider {
         if status != 200 {
             return Err(format!("返回非 200: {status}"));
         }
-        let series_count = parse_series_count(&body).ok_or_else(|| {
+        let series_count = parse_series_count(&body, self.series_path.as_deref()).ok_or_else(|| {
             let excerpt: String = body.chars().take(200).collect();
             format!("响应解析失败，响应体片段: {excerpt}")
         })?;
@@ -302,7 +315,7 @@ impl PrometheusMetricProvider {
         if status != 200 {
             return Err(format!("指标查询返回非 200: {status}"));
         }
-        parse_series_results(&body, limit).ok_or_else(|| {
+        parse_series_results(&body, limit, self.series_path.as_deref()).ok_or_else(|| {
             let excerpt: String = body.chars().take(200).collect();
             format!("响应解析失败，响应体片段: {excerpt}")
         })
@@ -433,22 +446,33 @@ impl MetricProvider for PrometheusMetricProvider {
     }
 }
 
-/// 解析响应中的序列数组：Prometheus 原生为 data.result；
-/// 业务封装（真实形状 {"message","code","data":[{metric,values}]}）为 data 直接承载序列数组
-fn result_series_array(v: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
-    if let Some(arr) = v
-        .get("data")
-        .and_then(|d| d.get("result"))
-        .and_then(|r| r.as_array())
-    {
-        return Some(arr);
+/// 按点路径（a.b.c）导航 JSON 值
+fn navigate_dot_path<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut cur = v;
+    for seg in path.split('.').filter(|s| !s.is_empty()) {
+        cur = cur.get(seg)?;
     }
-    v.get("data").and_then(|d| d.as_array())
+    Some(cur)
 }
 
-fn parse_first_value(body: &str) -> Result<Option<f64>, String> {
+/// 定位响应中的序列数组：path=None（原生 Prometheus）→ data.result（标准形状，不猜测）；
+/// path=Some(点路径)（业务封装映射）→ 严格按用户配置的映射导航（不猜测）
+fn result_series_array<'a>(
+    v: &'a serde_json::Value,
+    path: Option<&str>,
+) -> Option<&'a Vec<serde_json::Value>> {
+    match path {
+        Some(p) => navigate_dot_path(v, p)?.as_array(),
+        None => v
+            .get("data")
+            .and_then(|d| d.get("result"))
+            .and_then(|r| r.as_array()),
+    }
+}
+
+fn parse_first_value(body: &str, path: Option<&str>) -> Result<Option<f64>, String> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("JSON 解析失败: {e}"))?;
-    let value = result_series_array(&v)
+    let value = result_series_array(&v, path)
         .and_then(|arr| arr.first())
         .and_then(|first| first.get("value"))
         .and_then(|val| val.as_array())
@@ -459,9 +483,9 @@ fn parse_first_value(body: &str) -> Result<Option<f64>, String> {
 }
 
 /// query_range 返回矩阵（values = [[ts, "v"], ...]）：取首条序列的最后一个采样点
-fn parse_last_matrix_value(body: &str) -> Result<Option<f64>, String> {
+fn parse_last_matrix_value(body: &str, path: Option<&str>) -> Result<Option<f64>, String> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("JSON 解析失败: {e}"))?;
-    let value = result_series_array(&v)
+    let value = result_series_array(&v, path)
         .and_then(|arr| arr.first())
         .and_then(|first| first.get("values"))
         .and_then(|vals| vals.as_array())
@@ -473,38 +497,24 @@ fn parse_last_matrix_value(body: &str) -> Result<Option<f64>, String> {
     Ok(value)
 }
 
-/// 业务封装响应解析（真实形状已确认：{"message","code","data":[{metric,values}]}）。
-/// 解析器兼容 data.result（Prometheus 原生）与 data 直接承载序列数组（业务封装）两种形状；
-/// 依次尝试：① 即时向量 value 末点 / ② 矩阵 values 末点 / ③ 信封 {code,msg,data} 剥壳再按 ①②。
-/// 解析失败返回 Err 并附响应体片段（便于定位新形状）
-fn parse_business_value(body: &str) -> Result<Option<f64>, String> {
-    // ① 直接按原生形状解析（注意：None = 形状不匹配，需继续尝试，不得提前返回）
-    if let Some(v) = parse_first_value(body)? {
+/// 业务封装响应解析：严格按映射路径（序列数组点路径）导航后取值，
+/// 依次尝试：① 即时向量 value 末点 / ② 矩阵 values 末点。
+/// 解析失败返回 Err 并附响应体片段（供映射调试）
+fn parse_business_value(body: &str, path: Option<&str>) -> Result<Option<f64>, String> {
+    if let Some(v) = parse_first_value(body, path)? {
         return Ok(Some(v));
     }
-    if let Some(v) = parse_last_matrix_value(body)? {
+    if let Some(v) = parse_last_matrix_value(body, path)? {
         return Ok(Some(v));
-    }
-    // ② 信封包裹：剥掉 {code, msg, data} 外壳，data 内容再按原生形状解析
-    if let Ok(envelope) = serde_json::from_str::<serde_json::Value>(body) {
-        if let Some(data) = envelope.get("data") {
-            let data_str = data.to_string();
-            if let Some(v) = parse_first_value(&data_str)? {
-                return Ok(Some(v));
-            }
-            if let Some(v) = parse_last_matrix_value(&data_str)? {
-                return Ok(Some(v));
-            }
-        }
     }
     let excerpt: String = body.chars().take(200).collect();
     Err(format!("业务封装响应解析失败，响应体片段: {excerpt}"))
 }
 
-/// 解析响应中的序列数（data.result / data 数组长度，两种形状均命中）
-fn parse_series_count(body: &str) -> Option<usize> {
+/// 解析响应中的序列数（按映射路径 / 原生 data.result 定位数组长度）
+fn parse_series_count(body: &str, path: Option<&str>) -> Option<usize> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
-    result_series_array(&v).map(|arr| arr.len())
+    result_series_array(&v, path).map(|arr| arr.len())
 }
 
 /// 采样时间戳归一为 Unix 毫秒：Prometheus 原生为秒（浮点），业务封装可能直接回毫秒
@@ -517,11 +527,11 @@ fn sample_ts_to_ms(ts: f64) -> i64 {
     }
 }
 
-/// 解析完整序列结果：兼容即时向量 value（[ts, "val"]）与矩阵 values（[[ts,"val"],...]），
-/// data.result（原生）/ data 直接承载序列数组（业务封装）两种形状均命中；limit 限制序列数（0 = 不限制）
-fn parse_series_results(body: &str, limit: usize) -> Option<Vec<MetricSeries>> {
+/// 解析完整序列结果：按映射路径 / 原生 data.result 定位序列数组；
+/// 兼容即时向量 value（[ts, "val"]）与矩阵 values（[[ts,"val"],...]）；limit 限制序列数（0 = 不限制）
+fn parse_series_results(body: &str, limit: usize, path: Option<&str>) -> Option<Vec<MetricSeries>> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
-    let arr = result_series_array(&v)?;
+    let arr = result_series_array(&v, path)?;
     let mut out = Vec::new();
     for item in arr {
         if limit > 0 && out.len() >= limit {
@@ -561,15 +571,29 @@ fn parse_series_results(body: &str, limit: usize) -> Option<Vec<MetricSeries>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_business_value, parse_first_value, parse_last_matrix_value, parse_series_count,
-        parse_series_results, QueryApi,
+        navigate_dot_path, parse_business_value, parse_first_value, parse_last_matrix_value,
+        parse_series_count, parse_series_results, AuthScheme, QueryApi,
     };
+
+    /// 点路径导航：逐段下钻，缺段返回 None
+    #[test]
+    fn navigate_dot_path_walks_segments() {
+        let v: serde_json::Value =
+            serde_json::from_str(r#"{"a":{"b":{"c":[1,2]}}}"#).unwrap();
+        assert!(navigate_dot_path(&v, "a.b").is_some());
+        assert_eq!(
+            navigate_dot_path(&v, "a.b.c").and_then(|x| x.as_array()).map(|a| a.len()),
+            Some(2)
+        );
+        assert!(navigate_dot_path(&v, "").is_some());
+        assert!(navigate_dot_path(&v, "a.x.y").is_none());
+    }
 
     #[test]
     fn parse_first_value_reads_first_vector_sample() {
         let body = r#"{"status":"success","data":{"resultType":"vector",
             "result":[{"metric":{"__name__":"up"},"value":[1760000000,"12.5"]}]}}"#;
-        assert_eq!(parse_first_value(body), Ok(Some(12.5)));
+        assert_eq!(parse_first_value(body, None), Ok(Some(12.5)));
     }
 
     /// 200 + 空 result（instance 不匹配 / 指标缺失）必须返回 None 而非 0，
@@ -577,51 +601,58 @@ mod tests {
     #[test]
     fn parse_first_value_empty_result_is_none() {
         let body = r#"{"status":"success","data":{"resultType":"vector","result":[]}}"#;
-        assert_eq!(parse_first_value(body), Ok(None));
+        assert_eq!(parse_first_value(body, None), Ok(None));
     }
 
     #[test]
     fn parse_first_value_rejects_invalid_json() {
-        assert!(parse_first_value("not json").is_err());
+        assert!(parse_first_value("not json", None).is_err());
     }
 
-    /// query_range 矩阵取最后一个采样点
+    /// query_range 矩阵取最后一个采样点；业务封装按映射路径导航
     #[test]
     fn parse_last_matrix_value_reads_last_point() {
         let body = r#"{"status":"success","data":{"resultType":"matrix",
             "result":[{"metric":{},"values":[[1760000000,"1.0"],[1760000060,"42.5"]]}]}}"#;
-        assert_eq!(parse_last_matrix_value(body), Ok(Some(42.5)));
-        // Poseidon 业务封装真实形状：data 直接承载序列数组
+        assert_eq!(parse_last_matrix_value(body, None), Ok(Some(42.5)));
+        // 业务封装真实形状：映射路径 data → data 直接承载序列数组
         let poseidon = r#"{"message":"success","code":0,"data":[
             {"metric":{},"values":[[1792414601.131,"1"],[1792414901.131,"1"]]}]}"#;
-        assert_eq!(parse_last_matrix_value(poseidon), Ok(Some(1.0)));
+        assert_eq!(parse_last_matrix_value(poseidon, Some("data")), Ok(Some(1.0)));
     }
 
-    /// 业务信封 {code,msg,data} 包裹的原生形状可被剥壳解析
+    /// 原生形状（data.result）在 code/msg 外壳下仍按标准形状解析
     #[test]
-    fn parse_business_value_unwraps_envelope() {
+    fn parse_business_value_reads_native_result_shape() {
         let body = r#"{"code":0,"msg":"ok","data":{"resultType":"matrix",
             "result":[{"metric":{},"values":[[1760000000,"1.0"],[1760000060,"7.25"]]}]}}"#;
-        assert_eq!(parse_business_value(body), Ok(Some(7.25)));
+        assert_eq!(parse_business_value(body, None), Ok(Some(7.25)));
     }
 
-    /// Poseidon 业务封装真实形状（测试连接 vector(1) 的实际响应）：
-    /// data 直接承载序列数组，矩阵 values 末点即当前值
+    /// 业务封装真实形状（测试连接 vector(1) 的实际响应）：
+    /// 按映射路径 data 导航，矩阵 values 末点即当前值
     #[test]
     fn parse_business_value_reads_poseidon_direct_array() {
         let body = r#"{"message":"success","code":0,"data":[
             {"metric":{},"values":[[1792414601.131,"1"],[1792414661.131,"1"],[1792414721.131,"1"],
             [1792414781.131,"1"],[1792414841.131,"1"],[1792414901.131,"1"]]}]}"#;
-        assert_eq!(parse_business_value(body), Ok(Some(1.0)));
+        assert_eq!(parse_business_value(body, Some("data")), Ok(Some(1.0)));
     }
 
-    /// 业务信封 + 非原生形状：报错并携带响应体片段（用于确认真实形状）
+    /// 映射路径不匹配：报错并携带响应体片段（供用户调整映射）
     #[test]
     fn parse_business_value_reports_excerpt_on_unknown_shape() {
         let body = r#"{"code":0,"msg":"ok","data":{"rows":[{"v":"3.14"}]}}"#;
-        let err = parse_business_value(body).unwrap_err();
+        let err = parse_business_value(body, Some("data")).unwrap_err();
         assert!(err.contains("响应解析失败"));
         assert!(err.contains("rows"));
+    }
+
+    /// 映射路径严格性：路径配错（data.result 但实际是 data 直接数组）必须失败，不猜测
+    #[test]
+    fn parse_business_value_strict_on_wrong_mapping() {
+        let body = r#"{"message":"success","code":0,"data":[{"metric":{},"values":[[1,"1"]]}]}"#;
+        assert!(parse_business_value(body, Some("data.result")).is_err());
     }
 
     /// apiType 解析：custom（及历史值 poseidon）→ 业务封装，缺省 / 非法值回退原生
@@ -634,43 +665,52 @@ mod tests {
         assert_eq!(QueryApi::from_config("unknown"), QueryApi::Native);
     }
 
-    /// 序列数解析：原生 data.result 与业务封装 data 直接数组均命中
+    /// 鉴权方式解析：历史值 token 并入 bearer，none 显式无鉴权
+    #[test]
+    fn auth_scheme_from_config_merges_legacy_token_into_bearer() {
+        assert_eq!(AuthScheme::from_config("bearer"), AuthScheme::Bearer);
+        assert_eq!(AuthScheme::from_config("token"), AuthScheme::Bearer);
+        assert_eq!(AuthScheme::from_config(""), AuthScheme::Bearer);
+        assert_eq!(AuthScheme::from_config("none"), AuthScheme::None);
+    }
+
+    /// 序列数解析：原生 data.result 与映射路径均命中
     #[test]
     fn parse_series_count_reads_result_array() {
         let native = r#"{"status":"success","data":{"resultType":"vector",
             "result":[{"metric":{},"value":[1,"1"]},{"metric":{},"value":[2,"2"]},{"metric":{},"value":[3,"3"]}]}}"#;
-        assert_eq!(parse_series_count(native), Some(3));
+        assert_eq!(parse_series_count(native, None), Some(3));
         let envelope = r#"{"code":0,"msg":"ok","data":{"result":[{"values":[]}]}}"#;
-        assert_eq!(parse_series_count(envelope), Some(1));
+        assert_eq!(parse_series_count(envelope, None), Some(1));
         let poseidon = r#"{"message":"success","code":0,"data":[{"metric":{},"values":[[1,"1"]]}]}"#;
-        assert_eq!(parse_series_count(poseidon), Some(1));
-        assert_eq!(parse_series_count(r#"{"code":0,"data":{}}"#), None);
+        assert_eq!(parse_series_count(poseidon, Some("data")), Some(1));
+        assert_eq!(parse_series_count(r#"{"code":0,"data":{}}"#, None), None);
     }
 
-    /// 完整序列解析：即时向量 value / 矩阵 values / 信封均命中，limit 生效
+    /// 完整序列解析：即时向量 value / 矩阵 values / 映射路径均命中，limit 生效
     #[test]
     fn parse_series_results_reads_vector_matrix_and_envelope() {
         let vector = r#"{"status":"success","data":{"resultType":"vector","result":[
             {"metric":{"__name__":"up","job":"node"},"value":[1760000000.5,"1"]},
             {"metric":{"__name__":"up","job":"db"},"value":[1760000000.5,"0"]}]}}"#;
-        let series = parse_series_results(vector, 0).unwrap();
+        let series = parse_series_results(vector, 0, None).unwrap();
         assert_eq!(series.len(), 2);
         assert_eq!(series[0].labels, vec![("__name__".to_string(), "up".to_string()), ("job".to_string(), "node".to_string())]);
         assert_eq!(series[0].points, vec![(1760000000500, 1.0)]);
         let matrix = r#"{"status":"success","data":{"resultType":"matrix","result":[
             {"metric":{"job":"node"},"values":[[1760000000,"1"],[1760000060,"2"]]}]}}"#;
-        let series = parse_series_results(matrix, 0).unwrap();
+        let series = parse_series_results(matrix, 0, None).unwrap();
         assert_eq!(series[0].points.len(), 2);
         assert_eq!(series[0].points[1], (1760000060000, 2.0));
         let envelope = r#"{"code":0,"msg":"ok","data":{"result":[{"metric":{"app":"web"},"values":[[1760000000,"3"]]}]}}"#;
-        assert_eq!(parse_series_results(envelope, 0).unwrap()[0].points, vec![(1760000000000, 3.0)]);
-        // Poseidon 业务封装真实形状：data 直接承载序列数组，秒浮点时间戳 ×1000 归一
+        assert_eq!(parse_series_results(envelope, 0, None).unwrap()[0].points, vec![(1760000000000, 3.0)]);
+        // 业务封装真实形状：映射路径 data，秒浮点时间戳 ×1000 归一
         let poseidon = r#"{"message":"success","code":0,"data":[
             {"metric":{},"values":[[1792414601.131,"1"],[1792414901.131,"2"]]}]}"#;
-        let series = parse_series_results(poseidon, 0).unwrap();
+        let series = parse_series_results(poseidon, 0, Some("data")).unwrap();
         assert_eq!(series[0].points.len(), 2);
         assert_eq!(series[0].points[1], (1792414901131, 2.0));
-        assert_eq!(parse_series_results(vector, 1).unwrap().len(), 1);
-        assert!(parse_series_results(r#"{"code":0,"data":{}}"#, 0).is_none());
+        assert_eq!(parse_series_results(vector, 1, None).unwrap().len(), 1);
+        assert!(parse_series_results(r#"{"code":0,"data":{}}"#, 0, None).is_none());
     }
 }

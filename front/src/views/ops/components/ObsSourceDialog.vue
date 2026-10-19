@@ -7,6 +7,7 @@ export type ObsSourceKind = 'metrics' | 'tracing'
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import Modal from './Modal.vue'
+import JsonPathTree from './JsonPathTree.vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 
@@ -29,10 +30,36 @@ const tokenSet = ref(false)
 const form = ref({
     apiType: 'prometheus' as 'prometheus' | 'custom',
     authScheme: 'bearer' as 'none' | 'bearer',
+    seriesPath: '',
     url: '',
     token: '',
     allowlist: '',
 })
+
+// 「调用一次」探测：拉真实响应渲染 JSON 树，点选生成序列数组映射路径
+const probing = ref(false)
+const probeVo = ref<{ statusCode: number; elapsedMs: number; body: string; truncated: boolean } | null>(null)
+const probeJson = ref<unknown>(null)
+
+async function probe() {
+    try {
+        probing.value = true
+        probeVo.value = null
+        probeJson.value = null
+        // invokeCommand 已解包 Res 并只返回 data（成功码 200，见 utils/invoke.ts）
+        const data = await $api.ops.metricProbe()
+        probeVo.value = data
+        try {
+            probeJson.value = JSON.parse(data.body)
+        } catch {
+            ElMessage.warning('响应体不是合法 JSON，无法渲染结构树')
+        }
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    } finally {
+        probing.value = false
+    }
+}
 
 const authSchemeOptions = [
     { label: 'Bearer', value: 'bearer' },
@@ -46,6 +73,8 @@ watch(
         if (!open) return
         testResult.value = null
         form.value.token = ''
+        probeVo.value = null
+        probeJson.value = null
         await loadConfig()
     },
 )
@@ -59,6 +88,7 @@ async function loadConfig() {
             if (data) {
                 form.value.apiType = data.apiType
                 form.value.authScheme = (data.authScheme as 'none' | 'bearer') || 'bearer'
+                form.value.seriesPath = data.seriesPath || ''
                 form.value.url = data.url
                 form.value.allowlist = data.allowlist
                 tokenSet.value = data.tokenSet
@@ -92,6 +122,7 @@ async function testConnection() {
                     allowlist: form.value.allowlist.trim(),
                     apiType: form.value.apiType,
                     authScheme: form.value.authScheme,
+                    seriesPath: form.value.seriesPath.trim(),
                 }
                 : {
                     kind: 'tracing' as const,
@@ -125,6 +156,7 @@ async function save() {
                 allowlist: form.value.allowlist.trim(),
                 apiType: form.value.apiType,
                 authScheme: form.value.apiType === 'custom' ? form.value.authScheme : undefined,
+                seriesPath: form.value.apiType === 'custom' ? form.value.seriesPath.trim() : undefined,
             })
         } else {
             await $api.ops.traceSourceGlobalSet({
@@ -164,6 +196,34 @@ async function save() {
         <el-radio-group v-model="form.authScheme" :disabled="saving || testing">
           <el-radio-button v-for="opt in authSchemeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</el-radio-button>
         </el-radio-group>
+      </div>
+      <div v-if="kind === 'metrics' && form.apiType === 'custom'">
+        <label class="ops-mono-tag form-label">响应结构映射（序列数组路径）</label>
+        <div class="mapping-row">
+          <input
+            v-model="form.seriesPath"
+            class="ops-input ops-mono mapping-input"
+            placeholder="data（业务封装惯例，点路径 a.b.c）"
+          />
+          <button class="ops-btn-ghost header-btn" :disabled="probing || saving || testing" @click="probe">
+            {{ probing ? '调用中…' : '调用一次' }}
+          </button>
+        </div>
+        <div class="form-tip">
+          在响应树中点选「序列数组」所在节点自动生成路径；缺省 data。测试连接与采集均按此路径严格解析，不再猜测
+        </div>
+        <div v-if="probeVo" class="probe-meta">
+          探测状态 {{ probeVo.statusCode }} · 耗时 {{ probeVo.elapsedMs }}ms
+          <span v-if="probeVo.truncated">（响应体已截断展示）</span>
+        </div>
+        <div v-if="probeJson !== null" class="probe-tree">
+          <JsonPathTree
+            :value="probeJson"
+            path=""
+            :selected="form.seriesPath.trim()"
+            @select="(p: string) => (form.seriesPath = p)"
+          />
+        </div>
       </div>
       <div>
         <label class="ops-mono-tag form-label">API 地址</label>
@@ -261,6 +321,32 @@ async function save() {
   font-size: 12px;
   color: var(--app-info);
   line-height: 1.7;
+}
+
+.mapping-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.mapping-input {
+  flex: 1;
+}
+
+.probe-meta {
+  font-size: 12px;
+  color: var(--app-text-secondary, var(--el-text-color-secondary, #888));
+  margin-top: 6px;
+}
+
+.probe-tree {
+  margin-top: 6px;
+  border-radius: var(--app-radius-xs);
+  border: 1px solid var(--app-border, rgba(127, 127, 127, 0.25));
+  background: rgba(127, 127, 127, 0.04);
+  padding: 6px 4px;
+  max-height: 260px;
+  overflow: auto;
 }
 
 .test-result {

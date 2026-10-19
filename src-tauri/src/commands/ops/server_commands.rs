@@ -498,6 +498,8 @@ pub struct SetMetricSourceGlobalRequest {
     pub api_type: Option<String>,
     /// 业务封装鉴权方式：none / bearer；缺省 bearer
     pub auth_scheme: Option<String>,
+    /// 业务封装映射路径（序列数组点路径，如 data / data.result）；空 = 缺省 data
+    pub series_path: Option<String>,
 }
 
 /// 外部指标源全局配置返回（Token 不下发，仅回显是否已设置；内网访问为默认行为不回显）
@@ -511,6 +513,8 @@ pub struct OpsMetricSourceGlobalVo {
     pub api_type: String,
     /// 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer）
     pub auth_scheme: String,
+    /// 业务封装映射路径（序列数组点路径；空 = 缺省 data）
+    pub series_path: String,
 }
 
 /// 批量连通性测试项：kind = metrics（指标）/ tracing（链路），其余字段为表单当前值。
@@ -527,6 +531,8 @@ pub struct ObsSourceTestItem {
     pub api_type: Option<String>,
     /// metrics 专用（业务封装）：鉴权方式 none / bearer；缺省 bearer
     pub auth_scheme: Option<String>,
+    /// metrics 专用（业务封装）：映射路径（序列数组点路径）；空 = 缺省 data
+    pub series_path: Option<String>,
 }
 
 /// 批量连通性测试单项结果（逐项独立，单项失败不中断批量）
@@ -631,12 +637,18 @@ pub async fn ops_metric_source_global_get(
             _ => "bearer".to_string(),
         }
     };
+    let series_path = get_system_config(&state, "opsMetricSourceSeriesPath")
+        .await
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     Ok(Res::ok(OpsMetricSourceGlobalVo {
         url,
         allowlist,
         token_set,
         api_type,
         auth_scheme,
+        series_path,
     }))
 }
 
@@ -686,6 +698,13 @@ pub async fn ops_metric_source_global_set(
         _ => "bearer",
     };
     set_system_config(&state, "opsMetricSourceAuthScheme", auth_scheme).await?;
+    // 业务封装映射路径（序列数组点路径；空 = 缺省 data）
+    set_system_config(
+        &state,
+        "opsMetricSourceSeriesPath",
+        req.series_path.as_deref().unwrap_or("").trim(),
+    )
+    .await?;
     if let Some(token) = req.token {
         if !token.is_empty() {
             let encrypted = credential_crypto::encrypt(&state.data_dir, &token)
@@ -773,6 +792,7 @@ async fn run_obs_item_test(
             crate::config::prometheus_metric_provider::AuthScheme::from_config(
                 item.auth_scheme.as_deref().unwrap_or("bearer"),
             ),
+            Some(item.series_path.clone().unwrap_or_default()),
         );
         match provider.test_connection().await {
             Ok(report) => {
@@ -947,6 +967,108 @@ pub async fn ops_trace_source_global_set(
     Ok(Res::ok(()))
 }
 
+/// 指标源探测返回（可观测管理「调用一次」）
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsMetricProbeVo {
+    /// HTTP 状态码
+    pub status_code: u16,
+    /// 耗时（毫秒）
+    pub elapsed_ms: u64,
+    /// 响应体（截断 20000 字符）
+    pub body: String,
+    /// 是否被截断
+    pub truncated: bool,
+}
+
+/// 指标源探测（高级）：按已保存的指标源配置 GET 一次最小查询（缺省 vector(1)，可自定义），
+/// 返回真实响应（截断），供用户在 JSON 树上点选「序列数组路径」完成映射
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_probe(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> Result<Res<OpsMetricProbeVo>, AppError> {
+    require_advanced(&state).await?;
+    use crate::config::prometheus_metric_provider::{AuthScheme, QueryApi};
+    let url = get_system_config(&state, "opsMetricSourceUrl")
+        .await
+        .unwrap_or_default();
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return Err(AppError::Validation(
+            "请先在「配置」弹窗中填写来源地址并保存".into(),
+        ));
+    }
+    let token = {
+        let encrypted = get_system_config(&state, "opsMetricSourceToken")
+            .await
+            .unwrap_or_default();
+        if encrypted.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+        }
+    };
+    let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
+        .await
+        .unwrap_or_default();
+    let api_type = get_system_config(&state, "opsMetricSourceApiType")
+        .await
+        .unwrap_or_else(|| "prometheus".to_string());
+    let auth_scheme = get_system_config(&state, "opsMetricSourceAuthScheme")
+        .await
+        .unwrap_or_else(|| "bearer".to_string());
+    let promql = query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .unwrap_or("vector(1)");
+    let encoded: String = url::form_urlencoded::byte_serialize(promql.as_bytes()).collect();
+    let api = QueryApi::from_config(&api_type);
+    let base = url.trim_end_matches('/').to_string();
+    let target = match api {
+        QueryApi::Native => format!("{base}/api/v1/query?query={encoded}"),
+        QueryApi::Custom => {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            format!(
+                "{}{}promql={encoded}&start={}&end={}&step=60",
+                base,
+                if base.contains('?') { "&" } else { "?" },
+                now_ms.saturating_sub(5 * 60 * 1000),
+                now_ms
+            )
+        }
+    };
+    // 鉴权：Bearer / 无（历史值 token 已并入 Bearer）
+    let auth: Option<(&str, &str)> = if token.is_empty() || api == QueryApi::Custom && AuthScheme::from_config(&auth_scheme) == AuthScheme::None {
+        None
+    } else {
+        Some(("Bearer", token.as_str()))
+    };
+    let allow = crate::config::http_egress::parse_allowlist(&allowlist);
+    let started = std::time::Instant::now();
+    let (status, body) = crate::config::http_egress::fetch_text(
+        &target,
+        &allow,
+        true,
+        auth,
+        Some(crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
+    )
+    .await?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let truncated = body.chars().count() > 20_000;
+    let body: String = body.chars().take(20_000).collect();
+    Ok(Res::ok(OpsMetricProbeVo {
+        status_code: status,
+        elapsed_ms,
+        body,
+        truncated,
+    }))
+}
+
 // ─── 查询控制台（可观测管理「实用页面」） ───────────────────────────
 
 /// 链路查询原始响应
@@ -1009,6 +1131,9 @@ pub async fn ops_metric_query(
     let auth_scheme = get_system_config(&state, "opsMetricSourceAuthScheme")
         .await
         .unwrap_or_else(|| "bearer".to_string());
+    let series_path = get_system_config(&state, "opsMetricSourceSeriesPath")
+        .await
+        .unwrap_or_default();
     let provider = PrometheusMetricProvider::new(
         url.trim().to_string(),
         if token.is_empty() { None } else { Some(token) },
@@ -1016,6 +1141,7 @@ pub async fn ops_metric_query(
         true,
         QueryApi::from_config(&api_type),
         AuthScheme::from_config(&auth_scheme),
+        Some(series_path),
     );
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

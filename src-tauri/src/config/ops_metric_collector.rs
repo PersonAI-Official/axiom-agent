@@ -72,6 +72,8 @@ struct PrometheusConfig {
     api_type: String,
     /// 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer）
     auth_scheme: String,
+    /// 业务封装映射路径（序列数组点路径；空 = 缺省 data）
+    series_path: String,
 }
 
 use super::notify::NotifyDispatcher;
@@ -620,17 +622,6 @@ impl OpsMetricCollector {
             .unwrap_or_else(|| default.to_string())
     }
 
-    async fn read_bool_config(&self, key: &str, default: bool) -> bool {
-        self.system_config_mapper
-            .select_by_key(key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|po| po.config_value)
-            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"))
-            .unwrap_or(default)
-    }
-
     /// 外部 Prometheus 指标源配置
     async fn read_prometheus_config(&self) -> PrometheusConfig {
         let encrypted_token = self.read_string_config("opsMetricSourceToken", "").await;
@@ -665,6 +656,11 @@ impl OpsMetricCollector {
                     _ => "bearer".to_string(),
                 }
             },
+            series_path: self
+                .read_string_config("opsMetricSourceSeriesPath", "")
+                .await
+                .trim()
+                .to_string(),
         }
     }
 
@@ -842,6 +838,7 @@ impl OpsMetricCollector {
                     prom_config.allow_intranet,
                     api,
                     auth_scheme,
+                    Some(prom_config.series_path.clone()),
                 );
                 *self.prom_provider.lock().unwrap() = Some(Arc::new(provider));
                 *current = Some(prom_config);

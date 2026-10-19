@@ -502,6 +502,19 @@ export async function handleMockCommand<T = unknown>(
             allowlist: '',
             tokenSet: false,
             apiType: 'prometheus',
+            authScheme: 'bearer',
+            seriesPath: 'data',
+        } as unknown as T)
+    case 'ops_metric_probe':
+        return delay({
+            statusCode: 200,
+            elapsedMs: 42,
+            body: JSON.stringify({
+                message: 'success',
+                code: 0,
+                data: [{ metric: {}, values: [[1792414601.131, '1'], [1792414901.131, '1']] }],
+            }),
+            truncated: false,
         } as unknown as T)
     case 'ops_obs_source_test_batch':
         return delay(((args?.items as Array<{ kind?: string }> | undefined) ?? []).map((it, index) => ({
