@@ -504,8 +504,17 @@ export async function handleMockCommand<T = unknown>(
             tokenSet: false,
             apiType: 'prometheus',
         } as unknown as T)
-    case 'ops_metric_source_test':
-        return delay({ elapsedMs: 42, seriesCount: 3 } as unknown as T)
+    case 'ops_obs_source_test_batch':
+        return delay(((args?.items as Array<{ kind?: string }> | undefined) ?? []).map((it, index) => ({
+            index,
+            kind: it?.kind ?? 'metrics',
+            ok: true,
+            message: '连接成功（mock）：耗时 42ms，返回 3 条序列',
+            elapsedMs: 42,
+            statusCode: 200,
+            seriesCount: it?.kind === 'tracing' ? undefined : 3,
+            authScheme: it?.kind === 'tracing' ? 'Bearer' : '',
+        })) as unknown as T)
     case 'ops_trace_source_global_get':
         return delay({
             url: '',
@@ -513,8 +522,6 @@ export async function handleMockCommand<T = unknown>(
             allowIntranet: true,
             tokenSet: false,
         } as unknown as T)
-    case 'ops_trace_source_test':
-        return delay({ elapsedMs: 66, statusCode: 200, authScheme: 'Bearer' } as unknown as T)
     case 'ops_metric_query':
         return delay([{
             labels: [['job', 'node-exporter'], ['instance', '10.0.0.1:9100']],

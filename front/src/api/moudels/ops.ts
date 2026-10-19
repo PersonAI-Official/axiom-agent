@@ -74,12 +74,34 @@ export interface SetMetricSourceGlobalRequest {
     apiType: 'prometheus' | 'poseidon'
 }
 
-/** 外部指标源连通性测试返回 */
-export interface OpsMetricSourceTestVo {
-    /** 测试查询耗时（毫秒） */
+/** 外部指标源连通性测试返回（批量工具单项，metrics 类型） */
+export interface ObsSourceTestItem {
+    /** 来源类型：metrics（指标）/ tracing（链路） */
+    kind: 'metrics' | 'tracing'
+    url: string
+    token?: string
+    allowlist: string
+    allowIntranet: boolean
+    /** metrics 专用：prometheus（原生）/ poseidon（业务封装） */
+    apiType?: 'prometheus' | 'poseidon'
+}
+
+/** 批量连通性测试单项结果（逐项独立，单项失败不中断批量） */
+export interface ObsSourceTestItemResult {
+    index: number
+    kind: 'metrics' | 'tracing'
+    /** 测试是否通过（tracing 以 2xx 为通过） */
+    ok: boolean
+    /** 成功摘要或失败原因 */
+    message: string
+    /** 测试耗时（毫秒） */
     elapsedMs: number
-    /** 测试查询（promql=up）返回的序列数 */
-    seriesCount: number
+    /** tracing 的 HTTP 状态码（metrics 成功时恒 200，失败时 0） */
+    statusCode: number
+    /** metrics 类型返回的序列数 */
+    seriesCount?: number
+    /** tracing 实际鉴权 scheme：''（无鉴权）/ Bearer / Token */
+    authScheme: string
 }
 
 /** 链路查询全局配置（单源，高级） */
@@ -95,16 +117,6 @@ export interface SetTraceSourceGlobalRequest {
     token?: string
     allowlist: string
     allowIntranet: boolean
-}
-
-/** 链路查询连通性测试返回 */
-export interface OpsTraceSourceTestVo {
-    /** 测试请求耗时（毫秒） */
-    elapsedMs: number
-    /** HTTP 状态码 */
-    statusCode: number
-    /** 实际使用的鉴权 scheme：''（无鉴权）/ Bearer / Token */
-    authScheme: string
 }
 
 /** 指标序列（ad-hoc 查询结果） */
@@ -672,9 +684,9 @@ const ops = {
     metricSourceGlobalSet(req: SetMetricSourceGlobalRequest) {
         return invokeCommand<null>('ops_metric_source_global_set', { req })
     },
-    /** 测试外部指标源连通性（表单当前值；Token 留空用已保存的） */
-    metricSourceTest(req: SetMetricSourceGlobalRequest) {
-        return invokeCommand<OpsMetricSourceTestVo>('ops_metric_source_test', { req })
+    /** 批量测试可观测来源连通性（单项测试即传单项；逐项独立返回，单项失败不中断批量） */
+    obsSourceTestBatch(items: ObsSourceTestItem[]) {
+        return invokeCommand<ObsSourceTestItemResult[]>('ops_obs_source_test_batch', { items })
     },
     /** 链路查询全局配置（单源，高级） */
     traceSourceGlobalGet() {
@@ -682,10 +694,6 @@ const ops = {
     },
     traceSourceGlobalSet(req: SetTraceSourceGlobalRequest) {
         return invokeCommand<null>('ops_trace_source_global_set', { req })
-    },
-    /** 测试链路查询连通性（表单当前值；Token 留空用已保存的） */
-    traceSourceTest(req: SetTraceSourceGlobalRequest) {
-        return invokeCommand<OpsTraceSourceTestVo>('ops_trace_source_test', { req })
     },
     /** Ad-hoc 指标查询（已保存全局指标源；rangeMinutes 缺省即时查询，原生/业务封装自适应） */
     metricQuery(query: string, rangeMinutes?: number, stepSecs?: number, limit?: number) {

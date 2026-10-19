@@ -511,26 +511,40 @@ pub struct OpsMetricSourceGlobalVo {
     pub api_type: String,
 }
 
-/// 测试外部指标源连通性请求（表单当前值；Token 留空则用已保存的）
+/// 批量连通性测试项：kind = metrics（指标）/ tracing（链路），其余字段为表单当前值。
+/// Token 留空沿用对应类型的已保存配置
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TestMetricSourceRequest {
+pub struct ObsSourceTestItem {
+    /// 来源类型：metrics / tracing
+    pub kind: String,
     pub url: String,
     pub token: Option<String>,
     pub allowlist: String,
     pub allow_intranet: bool,
-    /// 查询 API 形态：prometheus（原生）/ poseidon（业务封装）；缺省回原生
+    /// metrics 专用：prometheus（原生）/ poseidon（业务封装）；缺省回原生
     pub api_type: Option<String>,
 }
 
-/// 外部指标源连通性测试返回
+/// 批量连通性测试单项结果（逐项独立，单项失败不中断批量）
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpsMetricSourceTestVo {
-    /// 测试查询耗时（毫秒）
+pub struct ObsSourceTestItemResult {
+    pub index: usize,
+    /// metrics / tracing
+    pub kind: String,
+    /// 测试是否通过（tracing 以 2xx 为通过）
+    pub ok: bool,
+    /// 成功摘要或失败原因
+    pub message: String,
+    /// 测试耗时（毫秒）
     pub elapsed_ms: u64,
-    /// 测试查询（promql=up）返回的序列数
-    pub series_count: usize,
+    /// tracing 的 HTTP 状态码（metrics 成功时恒 200，失败时 0）
+    pub status_code: u16,
+    /// metrics 类型返回的序列数
+    pub series_count: Option<usize>,
+    /// tracing 实际鉴权 scheme：""（无鉴权）/ Bearer / Token
+    pub auth_scheme: String,
 }
 
 async fn get_system_config(
@@ -662,27 +676,63 @@ pub async fn ops_metric_source_global_set(
     Ok(Res::ok(()))
 }
 
-/// 测试外部指标源连通性（用表单当前值；Token 留空则用已保存的）。
-/// 跑一次最小查询（promql=up）验证地址 / Token / 白名单配置，返回耗时与序列数
+/// 批量测试可观测来源连通性（高级）：逐项独立执行，单项失败不中断其余项。
+/// metrics 跑 promql=up 返回序列数；tracing 做连通性探测（Bearer→Token 401/403 重试）。
+/// 单个测试即批量工具的单项调用（前端「测试连接」传单项）
 #[tauri::command(rename_all = "camelCase")]
-pub async fn ops_metric_source_test(
+pub async fn ops_obs_source_test_batch(
     state: State<'_, AppState>,
-    req: TestMetricSourceRequest,
-) -> Result<Res<OpsMetricSourceTestVo>, AppError> {
+    items: Vec<ObsSourceTestItem>,
+) -> Result<Res<Vec<ObsSourceTestItemResult>>, AppError> {
     require_advanced(&state).await?;
-    let trimmed_url = req.url.trim();
-    if trimmed_url.is_empty() {
-        return Err(AppError::Validation("请先填写 API 地址".into()));
+    let mut results = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let mut result = run_obs_item_test(&state, item).await;
+        result.index = index;
+        results.push(result);
     }
-    url::Url::parse(trimmed_url)
-        .map_err(|e| AppError::Validation(format!("API 地址非法: {e}")))?;
-    // Token 留空：沿用已保存的（credential_crypto 解密），与保存语义一致
-    let token = match req.token.as_deref().map(str::trim) {
+    Ok(Res::ok(results))
+}
+
+/// 批量单项测试：错误捕获为 ok=false，不中断批量
+async fn run_obs_item_test(
+    state: &State<'_, AppState>,
+    item: &ObsSourceTestItem,
+) -> ObsSourceTestItemResult {
+    let kind = item.kind.as_str();
+    let mut result = ObsSourceTestItemResult {
+        index: 0,
+        kind: item.kind.clone(),
+        ok: false,
+        message: String::new(),
+        elapsed_ms: 0,
+        status_code: 0,
+        series_count: None,
+        auth_scheme: String::new(),
+    };
+    let trimmed_url = item.url.trim();
+    if trimmed_url.is_empty() {
+        result.message = "请先填写 API 地址".into();
+        return result;
+    }
+    if let Err(e) = url::Url::parse(trimmed_url) {
+        result.message = format!("API 地址非法: {e}");
+        return result;
+    }
+    if !matches!(kind, "metrics" | "tracing") {
+        result.message = format!("kind 仅支持 metrics/tracing，收到: {kind}");
+        return result;
+    }
+    // Token 留空：沿用对应类型的已保存配置（credential_crypto 解密），与保存语义一致
+    let token = match item.token.as_deref().map(str::trim) {
         Some(t) if !t.is_empty() => t.to_string(),
         _ => {
-            let encrypted = get_system_config(&state, "opsMetricSourceToken")
-                .await
-                .unwrap_or_default();
+            let key = if kind == "metrics" {
+                "opsMetricSourceToken"
+            } else {
+                "opsTraceSourceToken"
+            };
+            let encrypted = get_system_config(state, key).await.unwrap_or_default();
             if encrypted.is_empty() {
                 String::new()
             } else {
@@ -690,23 +740,56 @@ pub async fn ops_metric_source_test(
             }
         }
     };
-    let provider = crate::config::prometheus_metric_provider::PrometheusMetricProvider::new(
-        trimmed_url.to_string(),
-        if token.is_empty() { None } else { Some(token) },
-        crate::config::http_egress::parse_allowlist(&req.allowlist),
-        req.allow_intranet,
-        crate::config::prometheus_metric_provider::QueryApi::from_config(
-            req.api_type.as_deref().unwrap_or(""),
-        ),
-    );
-    let report = provider
-        .test_connection()
-        .await
-        .map_err(AppError::Business)?;
-    Ok(Res::ok(OpsMetricSourceTestVo {
-        elapsed_ms: report.elapsed_ms,
-        series_count: report.series_count,
-    }))
+    let started = std::time::Instant::now();
+    if kind == "metrics" {
+        let provider = crate::config::prometheus_metric_provider::PrometheusMetricProvider::new(
+            trimmed_url.to_string(),
+            if token.is_empty() { None } else { Some(token) },
+            crate::config::http_egress::parse_allowlist(&item.allowlist),
+            item.allow_intranet,
+            crate::config::prometheus_metric_provider::QueryApi::from_config(
+                item.api_type.as_deref().unwrap_or(""),
+            ),
+        );
+        match provider.test_connection().await {
+            Ok(report) => {
+                result.ok = true;
+                result.elapsed_ms = report.elapsed_ms;
+                result.status_code = 200;
+                result.series_count = Some(report.series_count);
+                result.message = format!(
+                    "查询成功：耗时 {}ms，返回 {} 条序列",
+                    report.elapsed_ms, report.series_count
+                );
+            }
+            Err(message) => {
+                result.message = message;
+            }
+        }
+    } else {
+        let allowlist = crate::config::http_egress::parse_allowlist(&item.allowlist);
+        match trace_fetch(trimmed_url, &allowlist, item.allow_intranet, &token).await {
+            Ok((status, _body, scheme)) => {
+                result.elapsed_ms = started.elapsed().as_millis() as u64;
+                result.status_code = status;
+                result.auth_scheme = scheme;
+                if (200..300).contains(&status) {
+                    result.ok = true;
+                    result.message =
+                        format!("连通正常：HTTP {}，耗时 {}ms", status, result.elapsed_ms);
+                } else {
+                    result.message = format!(
+                        "已连通但返回 HTTP {}，耗时 {}ms",
+                        status, result.elapsed_ms
+                    );
+                }
+            }
+            Err(e) => {
+                result.message = format!("{e}");
+            }
+        }
+    }
+    result
 }
 
 /// 更新单台服务器的指标源模式/实例（高级功能）
@@ -757,18 +840,6 @@ pub struct SetTraceSourceGlobalRequest {
     pub token: Option<String>,
     pub allowlist: String,
     pub allow_intranet: bool,
-}
-
-/// 链路查询连通性测试返回
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsTraceSourceTestVo {
-    /// 测试请求耗时（毫秒）
-    pub elapsed_ms: u64,
-    /// HTTP 状态码
-    pub status_code: u16,
-    /// 实际使用的鉴权 scheme：""（无鉴权）/ Bearer / Token
-    pub auth_scheme: String,
 }
 
 /// 链路查询请求公共助手：先 Bearer，401/403 换 Token scheme 重试
@@ -861,45 +932,6 @@ pub async fn ops_trace_source_global_set(
         }
     }
     Ok(Res::ok(()))
-}
-
-/// 测试链路查询地址连通性（用表单当前值；Token 留空则用已保存的）。
-/// 先按 Bearer 发送，401/403 换 Token scheme 重试（业务网关鉴权 scheme 未定稿前的兼容策略）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_trace_source_test(
-    state: State<'_, AppState>,
-    req: SetTraceSourceGlobalRequest,
-) -> Result<Res<OpsTraceSourceTestVo>, AppError> {
-    require_advanced(&state).await?;
-    let trimmed_url = req.url.trim();
-    if trimmed_url.is_empty() {
-        return Err(AppError::Validation("请先填写链路查询地址".into()));
-    }
-    url::Url::parse(trimmed_url)
-        .map_err(|e| AppError::Validation(format!("链路查询地址非法: {e}")))?;
-    // Token 留空：沿用已保存的（credential_crypto 解密），与保存语义一致
-    let token = match req.token.as_deref().map(str::trim) {
-        Some(t) if !t.is_empty() => t.to_string(),
-        _ => {
-            let encrypted = get_system_config(&state, "opsTraceSourceToken")
-                .await
-                .unwrap_or_default();
-            if encrypted.is_empty() {
-                String::new()
-            } else {
-                credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
-            }
-        }
-    };
-    let allowlist = crate::config::http_egress::parse_allowlist(&req.allowlist);
-    let started = std::time::Instant::now();
-    let (status, _body, auth_scheme) =
-        trace_fetch(trimmed_url, &allowlist, req.allow_intranet, &token).await?;
-    Ok(Res::ok(OpsTraceSourceTestVo {
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        status_code: status,
-        auth_scheme,
-    }))
 }
 
 // ─── 查询控制台（可观测管理「实用页面」） ───────────────────────────
