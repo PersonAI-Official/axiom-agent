@@ -68,6 +68,8 @@ struct PrometheusConfig {
     token: String,
     allowlist: Vec<String>,
     allow_intranet: bool,
+    /// 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range）
+    api_type: String,
 }
 
 use super::notify::NotifyDispatcher;
@@ -642,6 +644,14 @@ impl OpsMetricCollector {
                 &self.read_string_config("opsMetricSourceAllowlist", "").await,
             ),
             allow_intranet: self.read_bool_config("opsMetricSourceAllowIntranet", false).await,
+            api_type: {
+                let v = self.read_string_config("opsMetricSourceApiType", "prometheus").await;
+                if v.trim().eq_ignore_ascii_case("poseidon") {
+                    "poseidon".to_string()
+                } else {
+                    "prometheus".to_string()
+                }
+            },
         }
     }
 
@@ -805,6 +815,7 @@ impl OpsMetricCollector {
             let mut current = self.prom_config.lock().unwrap();
             let changed = current.as_ref() != Some(&prom_config);
             if changed {
+                let api = super::prometheus_metric_provider::QueryApi::from_config(&prom_config.api_type);
                 let provider = super::prometheus_metric_provider::PrometheusMetricProvider::new(
                     prom_config.base_url.clone(),
                     if prom_config.token.is_empty() {
@@ -814,6 +825,7 @@ impl OpsMetricCollector {
                     },
                     prom_config.allowlist.clone(),
                     prom_config.allow_intranet,
+                    api,
                 );
                 *self.prom_provider.lock().unwrap() = Some(Arc::new(provider));
                 *current = Some(prom_config);

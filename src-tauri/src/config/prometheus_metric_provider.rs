@@ -1,6 +1,10 @@
 //! Prometheus 外部指标 Provider
 //!
-//! 通过 Prometheus HTTP Query API 查询 node_exporter 风格的资源指标，
+//! 支持两种查询 API 形态（同一套字段级 merge 逻辑，仅传输层不同）：
+//! - `Native`：Prometheus / VictoriaMetrics 原生即时查询（GET /api/v1/query，Bearer）
+//! - `Poseidon`：业务封装的 query_range 接口（Token 鉴权，参数 promql/start/end/step）
+//!
+//! 通过 HTTP 查询 node_exporter 风格的资源指标，
 //! 仅覆盖资源维度；服务/容器/URL 探测仍由 SSH Provider 提供，采集侧做字段级混合。
 
 use std::collections::HashMap;
@@ -12,12 +16,35 @@ use tokio::sync::Mutex;
 use super::http_egress;
 use super::metric_provider::{MetricProvider, MetricSample};
 
+/// 查询 API 形态
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryApi {
+    /// 原生 Prometheus / VictoriaMetrics：GET {base}/api/v1/query?query=...，Bearer 鉴权
+    Native,
+    /// 业务封装（Poseidon）：GET {配置的完整 query_range 端点}，Token 鉴权，
+    /// 参数 promql / start / end（Unix 毫秒）/ step
+    Poseidon,
+}
+
+impl QueryApi {
+    /// 解析全局配置的 apiType；缺省或非法值回退原生 Prometheus
+    pub fn from_config(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("poseidon") {
+            QueryApi::Poseidon
+        } else {
+            QueryApi::Native
+        }
+    }
+}
+
 /// Prometheus 指标源
 pub struct PrometheusMetricProvider {
     base_url: String,
     token: Option<String>,
     allowlist: Vec<String>,
     allow_intranet: bool,
+    /// 查询 API 形态（配置变更时上层会重建 Provider）
+    api: QueryApi,
     /// 上次网络累计字节数（server_id -> (rx_bytes, tx_bytes, 采样时刻)）
     prev_net: Mutex<HashMap<String, (u64, u64, Instant)>>,
     /// 上次磁盘累计字节数（server_id -> (read_bytes, write_bytes, 采样时刻)）
@@ -30,12 +57,14 @@ impl PrometheusMetricProvider {
         token: Option<String>,
         allowlist: Vec<String>,
         allow_intranet: bool,
+        api: QueryApi,
     ) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
             allowlist,
             allow_intranet,
+            api,
             prev_net: Mutex::new(HashMap::new()),
             prev_disk: Mutex::new(HashMap::new()),
         }
@@ -49,14 +78,23 @@ impl PrometheusMetricProvider {
         }
     }
 
+    /// 查询单值：按 API 形态分发到原生 / 业务封装实现
     async fn query_first_value(&self, query: &str) -> Result<f64, String> {
+        match self.api {
+            QueryApi::Native => self.query_first_value_native(query).await,
+            QueryApi::Poseidon => self.query_first_value_poseidon(query).await,
+        }
+    }
+
+    /// 原生 Prometheus 即时查询：GET {base}/api/v1/query?query=...，Bearer 鉴权
+    async fn query_first_value_native(&self, query: &str) -> Result<f64, String> {
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
         let url = format!("{}/api/v1/query?query={encoded}", self.base_url);
         let (status, body) = http_egress::fetch_text(
             &url,
             &self.allowlist,
             self.allow_intranet,
-            self.token.as_deref(),
+            self.token.as_deref().map(|t| ("Bearer", t)),
         )
         .await
         .map_err(|e| format!("{e}"))?;
@@ -68,6 +106,44 @@ impl PrometheusMetricProvider {
             // 200 + 空 result 说明 instance 标签不匹配或指标缺失：必须报错走 SSH 回退，
             // 禁止静默回 0.0 —— 那会把「采集失败」伪装成「主机空闲」并压制阈值告警（评审 A[2]）
             None => Err(format!("Prometheus 查询无匹配序列: {query}")),
+        }
+    }
+
+    /// 业务封装查询（Poseidon query_range）：Token 鉴权，
+    /// 参数 promql / start / end（Unix 毫秒）/ step；取时间窗内最后一个采样点为当前值。
+    /// 端点：配置为完整 query_range 端点则直接使用，
+    /// 只填网关地址则按业务网关路径拼接（正确路径为 /api/monitor/prometheus/query_range/）
+    async fn query_first_value_poseidon(&self, query: &str) -> Result<f64, String> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let start_ms = now_ms.saturating_sub(5 * 60 * 1000);
+        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        let base = self.base_url.trim_end_matches('/');
+        let endpoint = if base.contains("query_range") {
+            base.to_string()
+        } else {
+            format!("{base}/api/monitor/prometheus/query_range/")
+        };
+        let url = format!(
+            "{}?promql={encoded}&start={start_ms}&end={now_ms}&step=60",
+            endpoint
+        );
+        let (status, body) = http_egress::fetch_text(
+            &url,
+            &self.allowlist,
+            self.allow_intranet,
+            self.token.as_deref().map(|t| ("Token", t)),
+        )
+        .await
+        .map_err(|e| format!("{e}"))?;
+        if status != 200 {
+            return Err(format!("Poseidon 指标查询返回非 200: {status}"));
+        }
+        match parse_business_value(&body)? {
+            Some(value) => Ok(value),
+            None => Err(format!("Poseidon 查询无匹配序列: {query}")),
         }
     }
 }
@@ -211,9 +287,55 @@ fn parse_first_value(body: &str) -> Result<Option<f64>, String> {
     Ok(value)
 }
 
+/// query_range 返回矩阵（result.values = [[ts, "v"], ...]）：取首条序列的最后一个采样点
+fn parse_last_matrix_value(body: &str) -> Result<Option<f64>, String> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("JSON 解析失败: {e}"))?;
+    let value = v
+        .get("data")
+        .and_then(|d| d.get("result"))
+        .and_then(|r| r.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|first| first.get("values"))
+        .and_then(|vals| vals.as_array())
+        .and_then(|arr| arr.last())
+        .and_then(|point| point.as_array())
+        .and_then(|arr| arr.get(1))
+        .and_then(|s| s.as_str())
+        .and_then(|s| s.parse::<f64>().ok());
+    Ok(value)
+}
+
+/// 业务封装响应解析（响应形状尚未最终确认：业务在 Prometheus 之外又包了一层信封）。
+/// 依次尝试：① 原生 Prometheus JSON（vector value / matrix values 末点）；
+/// ② 业务信封 {code, msg, data} —— data 内容再按 ① 解析。
+/// 解析失败返回 Err 并附响应体片段（采集日志可见真实形状，便于最终适配解析层）
+fn parse_business_value(body: &str) -> Result<Option<f64>, String> {
+    // ① 直接按原生形状解析（注意：None = 形状不匹配，需继续尝试，不得提前返回）
+    if let Some(v) = parse_first_value(body)? {
+        return Ok(Some(v));
+    }
+    if let Some(v) = parse_last_matrix_value(body)? {
+        return Ok(Some(v));
+    }
+    // ② 信封包裹：剥掉 {code, msg, data} 外壳，data 内容再按原生形状解析
+    if let Ok(envelope) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(data) = envelope.get("data") {
+            let data_str = data.to_string();
+            if let Some(v) = parse_first_value(&data_str)? {
+                return Ok(Some(v));
+            }
+            if let Some(v) = parse_last_matrix_value(&data_str)? {
+                return Ok(Some(v));
+            }
+        }
+    }
+    let excerpt: String = body.chars().take(200).collect();
+    Err(format!("Poseidon 响应解析失败，响应体片段: {excerpt}"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_first_value;
+    use super::{parse_business_value, parse_first_value, parse_last_matrix_value, QueryApi};
 
     #[test]
     fn parse_first_value_reads_first_vector_sample() {
@@ -233,5 +355,39 @@ mod tests {
     #[test]
     fn parse_first_value_rejects_invalid_json() {
         assert!(parse_first_value("not json").is_err());
+    }
+
+    /// query_range 矩阵取最后一个采样点
+    #[test]
+    fn parse_last_matrix_value_reads_last_point() {
+        let body = r#"{"status":"success","data":{"resultType":"matrix",
+            "result":[{"metric":{},"values":[[1760000000,"1.0"],[1760000060,"42.5"]]}]}}"#;
+        assert_eq!(parse_last_matrix_value(body), Ok(Some(42.5)));
+    }
+
+    /// 业务信封 {code,msg,data} 包裹的原生形状可被剥壳解析
+    #[test]
+    fn parse_business_value_unwraps_envelope() {
+        let body = r#"{"code":0,"msg":"ok","data":{"resultType":"matrix",
+            "result":[{"metric":{},"values":[[1760000000,"1.0"],[1760000060,"7.25"]]}]}}"#;
+        assert_eq!(parse_business_value(body), Ok(Some(7.25)));
+    }
+
+    /// 业务信封 + 非原生形状：报错并携带响应体片段（用于确认真实形状）
+    #[test]
+    fn parse_business_value_reports_excerpt_on_unknown_shape() {
+        let body = r#"{"code":0,"msg":"ok","data":{"rows":[{"v":"3.14"}]}}"#;
+        let err = parse_business_value(body).unwrap_err();
+        assert!(err.contains("响应解析失败"));
+        assert!(err.contains("rows"));
+    }
+
+    /// apiType 解析：缺省 / 非法值回退原生
+    #[test]
+    fn query_api_from_config_defaults_to_native() {
+        assert_eq!(QueryApi::from_config("poseidon"), QueryApi::Poseidon);
+        assert_eq!(QueryApi::from_config("prometheus"), QueryApi::Native);
+        assert_eq!(QueryApi::from_config(""), QueryApi::Native);
+        assert_eq!(QueryApi::from_config("unknown"), QueryApi::Native);
     }
 }

@@ -61,6 +61,8 @@ export interface OpsMetricSourceGlobal {
     allowlist: string
     allowIntranet: boolean
     tokenSet: boolean
+    /** 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range） */
+    apiType: 'prometheus' | 'poseidon'
 }
 
 export interface SetMetricSourceGlobalRequest {
@@ -68,6 +70,8 @@ export interface SetMetricSourceGlobalRequest {
     token?: string
     allowlist: string
     allowIntranet: boolean
+    /** 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range） */
+    apiType: 'prometheus' | 'poseidon'
 }
 
 /** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */

@@ -150,11 +150,14 @@ async fn validate_http_target(
 }
 
 /// 发起安全出网 GET 请求，返回 (status, body)
+///
+/// `authorization` 为 (鉴权 scheme, 凭据)，如 `("Bearer", token)` / `("Token", token)`；
+/// 拼接为 `Authorization: {scheme} {token}` 请求头
 pub async fn fetch_text(
     url: &str,
     allowlist: &[String],
     allow_intranet: bool,
-    authorization: Option<&str>,
+    authorization: Option<(&str, &str)>,
 ) -> Result<(u16, String), AppError> {
     let parsed = url::Url::parse(url).map_err(|e| AppError::Validation(format!("URL 非法: {e}")))?;
     let display_host = parsed.host_str().unwrap_or("?").to_string();
@@ -168,8 +171,8 @@ pub async fn fetch_text(
 
     for _hop in 0..=HTTP_MAX_REDIRECTS {
         let mut builder = client.get(current.as_str());
-        if let Some(token) = authorization {
-            builder = builder.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some((scheme, token)) = authorization {
+            builder = builder.header(reqwest::header::AUTHORIZATION, format!("{scheme} {token}"));
         }
         let resp = builder.send().await.map_err(|e| {
             AppError::Business(format!("HTTP 请求失败: {e}"))

@@ -495,6 +495,8 @@ pub struct SetMetricSourceGlobalRequest {
     pub token: Option<String>,
     pub allowlist: String,
     pub allow_intranet: bool,
+    /// 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range）；缺省回原生
+    pub api_type: Option<String>,
 }
 
 /// 外部指标源全局配置返回（Token 不下发，仅回显是否已设置）
@@ -505,6 +507,8 @@ pub struct OpsMetricSourceGlobalVo {
     pub allowlist: String,
     pub allow_intranet: bool,
     pub token_set: bool,
+    /// 查询 API 形态：prometheus（原生）/ poseidon（业务封装 query_range）
+    pub api_type: String,
 }
 
 async fn get_system_config(
@@ -572,11 +576,22 @@ pub async fn ops_metric_source_global_get(
         .await
         .map(|v| !v.is_empty())
         .unwrap_or(false);
+    let api_type = {
+        let v = get_system_config(&state, "opsMetricSourceApiType")
+            .await
+            .unwrap_or_default();
+        if v.trim().eq_ignore_ascii_case("poseidon") {
+            "poseidon".to_string()
+        } else {
+            "prometheus".to_string()
+        }
+    };
     Ok(Res::ok(OpsMetricSourceGlobalVo {
         url,
         allowlist,
         allow_intranet,
         token_set,
+        api_type,
     }))
 }
 
@@ -602,6 +617,19 @@ pub async fn ops_metric_source_global_set(
         if req.allow_intranet { "true" } else { "false" },
     )
     .await?;
+    // API 形态白名单校验后落库（缺省回原生 prometheus）
+    let api_type = req
+        .api_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("prometheus");
+    if !matches!(api_type, "prometheus" | "poseidon") {
+        return Err(AppError::Validation(format!(
+            "apiType 仅支持 prometheus/poseidon，收到: {api_type}"
+        )));
+    }
+    set_system_config(&state, "opsMetricSourceApiType", api_type).await?;
     if let Some(token) = req.token {
         if !token.is_empty() {
             let encrypted = credential_crypto::encrypt(&state.data_dir, &token)
@@ -621,6 +649,12 @@ pub async fn ops_server_metric_source_update(
     metric_instance: Option<String>,
 ) -> Result<Res<()>, AppError> {
     require_advanced(&state).await?;
+    // 指标源白名单校验（评审 M7：防止写入任意值导致采集分支不可达）
+    if !matches!(metric_source.as_str(), "ssh" | "prometheus" | "mixed") {
+        return Err(AppError::Validation(format!(
+            "metric_source 仅支持 ssh/prometheus/mixed，收到: {metric_source}"
+        )));
+    }
     let mut po = state
         .ops_server_mapper
         .get_by_id(&id)
