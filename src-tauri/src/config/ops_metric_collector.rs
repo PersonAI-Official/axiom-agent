@@ -975,7 +975,9 @@ impl OpsMetricCollector {
             thread_count: sample.thread_count,
             max_threads: sample.max_threads,
             max_bandwidth: sample.max_bandwidth,
-            source: "ssh".to_string(),
+            // 落库保留真实来源：merge 后 sample.source 已标为 prometheus（merge_with_external），
+            // 不得写死 "ssh"，否则 source 列永不为 prometheus（评审 A[1]/B[1]/C[F08]）
+            source: sample.source.clone(),
             create_time: None,
         };
         self.ops_server_metric_mapper

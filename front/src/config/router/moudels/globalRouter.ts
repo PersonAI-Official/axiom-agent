@@ -49,6 +49,14 @@ export default [
                 }
             },
             {
+                path: 'middleware',
+                name: 'ops-middleware',
+                component: () => import('@/views/ops/pages/MiddlewareManagePage.vue'),
+                meta: {
+                    title: '中间件管理'
+                }
+            },
+            {
                 path: 'chat',
                 name: 'ops-chat',
                 component: () => import('@/views/ops/pages/ChatPage.vue'),

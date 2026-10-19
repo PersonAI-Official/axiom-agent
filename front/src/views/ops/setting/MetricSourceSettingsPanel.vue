@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 
@@ -14,9 +13,11 @@ const form = ref({ url: '', token: '', allowlist: '', allowIntranet: false })
 async function loadConfig() {
     try {
         loading.value = true
-        const res = await $api.ops.metricSourceGlobalGet()
-        if (res?.code === 0 && res.data) {
-            config.value = res.data
+        // invokeCommand 已解包 Res 并只返回 data（成功码 200，见 utils/invoke.ts），
+        // 直接使用返回值，不得再按 { code, data } 壳解析（评审 C[F01]）
+        const data = await $api.ops.metricSourceGlobalGet()
+        if (data) {
+            config.value = data
             form.value.url = config.value.url
             form.value.allowlist = config.value.allowlist
             form.value.allowIntranet = config.value.allowIntranet
@@ -32,20 +33,17 @@ async function loadConfig() {
 async function save() {
     try {
         saving.value = true
-        const res = await $api.ops.metricSourceGlobalSet({
+        // set 返回 null、无返回值可判成功：invokeCommand 业务失败会 throw，无异常即成功（评审 C[F01]）
+        await $api.ops.metricSourceGlobalSet({
             url: form.value.url.trim(),
             token: form.value.token || undefined,
             allowlist: form.value.allowlist.trim(),
             allowIntranet: form.value.allowIntranet,
         })
-        if (res?.code === 0) {
-            ElMessage.success('保存成功')
-            await loadConfig()
-        } else {
-            ElMessage.error(res?.msg || '保存失败')
-        }
+        ElMessage.success('保存成功')
+        await loadConfig()
     } catch (e) {
-        ElMessage.error('保存失败')
+        ElMessage.error(e instanceof Error && e.message ? e.message : '保存失败')
     } finally {
         saving.value = false
     }

@@ -63,7 +63,12 @@ impl PrometheusMetricProvider {
         if status != 200 {
             return Err(format!("Prometheus 查询返回非 200: {status}"));
         }
-        parse_first_value(&body)?.map(Ok).unwrap_or(Ok(0.0))
+        match parse_first_value(&body)? {
+            Some(value) => Ok(value),
+            // 200 + 空 result 说明 instance 标签不匹配或指标缺失：必须报错走 SSH 回退，
+            // 禁止静默回 0.0 —— 那会把「采集失败」伪装成「主机空闲」并压制阈值告警（评审 A[2]）
+            None => Err(format!("Prometheus 查询无匹配序列: {query}")),
+        }
     }
 }
 
@@ -144,8 +149,7 @@ impl MetricProvider for PrometheusMetricProvider {
         // 负载、运行时间、CPU 核心数
         let load1 = self
             .query_first_value(&format!(r#"node_load1{{instance="{inst}"}}"#))
-            .await
-            .unwrap_or(0.0);
+            .await?;
         let load_avg = format!("{:.2}, 0.00, 0.00", load1);
 
         let uptime_query = format!(
@@ -205,4 +209,29 @@ fn parse_first_value(body: &str) -> Result<Option<f64>, String> {
         .and_then(|s| s.as_str())
         .and_then(|s| s.parse::<f64>().ok());
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_first_value;
+
+    #[test]
+    fn parse_first_value_reads_first_vector_sample() {
+        let body = r#"{"status":"success","data":{"resultType":"vector",
+            "result":[{"metric":{"__name__":"up"},"value":[1760000000,"12.5"]}]}}"#;
+        assert_eq!(parse_first_value(body), Ok(Some(12.5)));
+    }
+
+    /// 200 + 空 result（instance 不匹配 / 指标缺失）必须返回 None 而非 0，
+    /// 由 query_first_value 转为 Err 走 SSH 回退（评审 A[2]）
+    #[test]
+    fn parse_first_value_empty_result_is_none() {
+        let body = r#"{"status":"success","data":{"resultType":"vector","result":[]}}"#;
+        assert_eq!(parse_first_value(body), Ok(None));
+    }
+
+    #[test]
+    fn parse_first_value_rejects_invalid_json() {
+        assert!(parse_first_value("not json").is_err());
+    }
 }

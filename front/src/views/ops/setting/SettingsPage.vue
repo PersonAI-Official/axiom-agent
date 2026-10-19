@@ -17,7 +17,6 @@ import { useSettingsForm } from './useSettingsForm'
 import ChannelSettingsPanel from './ChannelSettingsPanel.vue'
 import SecretKeySettingsPanel from './SecretKeySettingsPanel.vue'
 import ToolPermissionPanel from './ToolPermissionPanel.vue'
-import MetricSourceSettingsPanel from './MetricSourceSettingsPanel.vue'
 
 const emit = defineEmits<{
     (e: 'close'): void
@@ -44,7 +43,7 @@ const {
 // 支持 ?tab=xxx 深链打开指定页签（如用户菜单“更多皮肤”进入设置-皮肤）；
 // 已在设置页时若 query 变化同样生效，无 tab 参数时回退系统配置
 const route = useRoute()
-const SETTINGS_TABS = ['system', 'usageLevel', 'model', 'soul', 'ops', 'notify', 'channel', 'secretKey', 'metricSource', 'toolPermission', 'skin', 'shortcuts', 'about']
+const SETTINGS_TABS = ['system', 'usageLevel', 'model', 'soul', 'ops', 'notify', 'channel', 'secretKey', 'toolPermission', 'skin', 'shortcuts', 'about']
 watch(() => route.query.tab, (t) => {
     const tab = String(t ?? '')
     activeTab.value = SETTINGS_TABS.includes(tab) ? tab : 'system'
@@ -303,13 +302,6 @@ const close = () => {
                 </div>
                 <div
                     class="sidebar-item"
-                    :class="{ active: activeTab === 'metricSource' }"
-                    @click="activeTab = 'metricSource'"
-                >
-                    外部指标源
-                </div>
-                <div
-                    class="sidebar-item"
                     :class="{ active: activeTab === 'notify' }"
                     @click="activeTab = 'notify'"
                 >
@@ -411,10 +403,6 @@ const close = () => {
                             :feishu-encrypt-key-configured="feishuEncryptKeyConfigured"
                             @update:form="applyChannelFormPatch"
                         />
-                    </div>
-
-                    <div v-show="activeTab === 'metricSource'">
-                        <MetricSourceSettingsPanel :form="settingsForm" :visible="visible" />
                     </div>
 
                     <div v-show="activeTab === 'secretKey'">

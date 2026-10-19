@@ -26,6 +26,8 @@ const OPS_DDL: &str = r#"
         `last_connected_at` DATETIME,
         `notify_channel_ids` VARCHAR(500) NOT NULL DEFAULT '',
         `group_id` VARCHAR(60) NOT NULL DEFAULT '',
+        `metric_source` VARCHAR(20) NOT NULL DEFAULT 'ssh',
+        `metric_instance` VARCHAR(500) NOT NULL DEFAULT '',
         `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
         `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
     );

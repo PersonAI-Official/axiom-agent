@@ -1381,6 +1381,7 @@ mod tests {
             thread_count: 0,
             max_threads: 0,
             max_bandwidth: 0.0,
+            source: "ssh".to_string(),
             create_time: Some(time.to_string()),
         }
     }
