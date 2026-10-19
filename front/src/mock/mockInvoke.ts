@@ -509,6 +509,17 @@ export async function handleMockCommand<T = unknown>(
         return delay({
             names: ['up', 'redis_connected_clients', 'redis_memory_used_bytes', 'mysql_global_status_threads_connected'],
         } as unknown as T)
+    case 'ops_metric_nl_query':
+        return delay({
+            promql: 'sum(jvm_memory_used_bytes{area="heap"}) by (application) / 1024 / 1024',
+            explain: '按 application 标签聚合 JVM 堆内存并换算为 MB，返回近 5 分钟趋势',
+            series: [
+                {
+                    labels: [['__name__', 'jvm_memory_used_bytes'], ['application', 'collie-api']],
+                    points: [[1792414401, 611.46], [1792414701, 620.11], [1792415001, 618.72]],
+                },
+            ],
+        } as unknown as T)
     case 'ops_metric_probe':
         return delay({
             statusCode: 200,

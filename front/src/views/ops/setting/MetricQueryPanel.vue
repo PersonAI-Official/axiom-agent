@@ -4,12 +4,11 @@ import { ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { OpsMetricSeries } from '@/api/moudels/ops'
-import Sparkline from '../components/Sparkline.vue'
 import MultiSeriesChart, { CHART_PALETTE } from '../components/MultiSeriesChart.vue'
 
 /**
- * 指标查询面板：指标名搜索（原生数据源发现全部指标名）+ 预设常用起点 + 自定义 PromQL。
- * 结果按序列卡片全量展示（可滚动），卡片内标签可点选下钻（重建 {k="v"} 选择器）。
+ * 指标查询面板（智能体驱动）：自然语言查指标（agent 生成 PromQL 并执行，回填可改）+
+ * 指标名搜索（原生数据源发现）+ 我的常用（收藏/历史带自然语言标签）。
  * 定位：基于指标数据源的中间件与应用可观测，区别于服务器 SSH 采集与数据库 SQL 指标。
  */
 const $api = apiList as { ops: typeof opsApi }
@@ -19,9 +18,15 @@ const promql = ref('')
 const range = ref(5)
 const series = ref<OpsMetricSeries[]>([])
 const queried = ref(false)
-const activePreset = ref('')
 
-// 指标名发现（原生数据源；业务封装端点不支持 → 隐藏搜索）
+// ─── 自然语言查询 ───────────────────────────────────────
+const nlText = ref('')
+const nlLoading = ref(false)
+const nlExplain = ref('')
+const promqlOrigin = ref<'nl' | 'manual'>('manual')
+const lastQuestion = ref('')
+
+// ─── 指标名发现（原生数据源） ──────────────────────────
 const metricNames = ref<string[]>([])
 const namesAvailable = ref(false)
 const nameFilter = ref('')
@@ -32,62 +37,100 @@ const filteredNames = computed(() => {
     return metricNames.value.filter((n) => n.toLowerCase().includes(f)).slice(0, 100)
 })
 
-const ranges = [
-    { label: '即时', minutes: 0 },
-    { label: '近 5 分钟', minutes: 5 },
-    { label: '近 1 小时', minutes: 60 },
-    { label: '近 6 小时', minutes: 360 },
-]
+// ─── 我的常用（收藏/历史，自然语言标签） ────────────────
+interface SavedQuery {
+    label: string
+    query: string
+}
+const FAV_KEY = 'obs.metric.favorites.v2'
+const HIST_KEY = 'obs.metric.history.v2'
+const favorites = ref<SavedQuery[]>([])
+const history = ref<SavedQuery[]>([])
 
-/** 预设指标面板库：标准 exporter 指标名，作为常用起点，可在此基础上改 PromQL */
-const presetGroups: Array<{ label: string; presets: Array<{ label: string; query: string }> }> = [
-    {
-        label: '目标存活',
-        presets: [
-            { label: '各 job 存活数', query: 'sum(up) by (job)' },
-            { label: '存活目标数', query: 'sum(up)' },
-        ],
-    },
-    {
-        label: '节点',
-        presets: [
-            { label: 'CPU 使用率 %', query: '100 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100' },
-            { label: '内存使用率 %', query: '100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)' },
-            { label: '磁盘使用率 %（各挂载点）', query: '100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"})' },
-            { label: '负载（1 分钟）', query: 'node_load1' },
-        ],
-    },
-    {
-        label: '容器',
-        presets: [
-            { label: 'CPU 使用率 %（各容器）', query: 'sum(rate(container_cpu_usage_seconds_total{name!=""}[5m])) by (name) * 100' },
-            { label: '内存使用 MB（各容器）', query: 'sum(container_memory_usage_bytes{name!=""}) by (name) / 1024 / 1024' },
-        ],
-    },
-    {
-        label: '中间件',
-        presets: [
-            { label: 'Redis 连接数', query: 'redis_connected_clients' },
-            { label: 'Redis 内存 MB', query: 'redis_memory_used_bytes / 1024 / 1024' },
-            { label: 'Redis 命中率 %', query: '100 * rate(redis_keyspace_hits_total[5m]) / (rate(redis_keyspace_hits_total[5m]) + rate(redis_keyspace_misses_total[5m]))' },
-            { label: 'MySQL 连接数', query: 'mysql_global_status_threads_connected' },
-            { label: 'MySQL QPS', query: 'rate(mysql_global_status_queries[5m])' },
-            { label: 'MySQL 慢查询/秒', query: 'rate(mysql_global_status_slow_queries[5m])' },
-            { label: 'Kafka 未同步分区', query: 'kafka_server_replicamanager_underreplicatedpartitions' },
-            { label: 'Nginx 活跃连接', query: 'nginx_connections_active' },
-            { label: 'Nginx QPS', query: 'rate(nginx_http_requests_total[5m])' },
-        ],
-    },
-    {
-        label: '业务应用',
-        presets: [
-            { label: 'HTTP QPS（各接口）', query: 'sum(rate(http_server_requests_seconds_count[5m])) by (uri)' },
-            { label: 'HTTP P95 延迟 s', query: 'histogram_quantile(0.95, sum(rate(http_server_requests_seconds_bucket[5m])) by (le, uri))' },
-            { label: 'HTTP 5xx 错误率 %', query: '100 * sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m])) / sum(rate(http_server_requests_seconds_count[5m]))' },
-            { label: 'JVM 堆内存 MB（各应用）', query: 'sum(jvm_memory_used_bytes{area="heap"}) by (application) / 1024 / 1024' },
-        ],
-    },
-]
+function loadStored() {
+    const parse = (raw: string | null): SavedQuery[] => {
+        try {
+            const arr = JSON.parse(raw ?? '[]')
+            // 兼容 v1 纯字符串格式
+            return (Array.isArray(arr) ? arr : []).map((it: unknown) =>
+                typeof it === 'string' ? { label: it, query: it } : (it as SavedQuery),
+            )
+        } catch {
+            return []
+        }
+    }
+    favorites.value = parse(localStorage.getItem(FAV_KEY))
+    history.value = parse(localStorage.getItem(HIST_KEY))
+}
+
+function isFavorite(): boolean {
+    return favorites.value.some((f) => f.query === promql.value.trim())
+}
+
+function toggleFavorite() {
+    const q = promql.value.trim()
+    if (!q) return
+    if (isFavorite()) {
+        favorites.value = favorites.value.filter((f) => f.query !== q)
+    } else {
+        // 自然语言来的查询用问题做标签，手写的用表达式本身
+        const label = promqlOrigin.value === 'nl' && lastQuestion.value ? lastQuestion.value : q
+        favorites.value = [{ label, query: q }, ...favorites.value].slice(0, 20)
+    }
+    localStorage.setItem(FAV_KEY, JSON.stringify(favorites.value))
+}
+
+function removeFavorite(f: SavedQuery) {
+    favorites.value = favorites.value.filter((it) => it.query !== f.query)
+    localStorage.setItem(FAV_KEY, JSON.stringify(favorites.value))
+}
+
+function rememberQuery(item: SavedQuery) {
+    history.value = [item, ...history.value.filter((h) => h.query !== item.query)].slice(0, 8)
+    localStorage.setItem(HIST_KEY, JSON.stringify(history.value))
+}
+
+loadStored()
+
+/** 会话内指标上下文：最近一次结果的指标名与标签样例，供智能体生成查询参考 */
+const recentContext = computed(() => {
+    const names = new Set<string>()
+    const tags: string[] = []
+    for (const s of series.value) {
+        const name = s.labels.find(([k]) => k === '__name__')?.[1]
+        if (name) names.add(name)
+        for (const [k, v] of s.labels) {
+            if (k !== '__name__' && tags.length < 30) tags.push(`${k}=${v}`)
+        }
+    }
+    return { metricNames: [...names], tagSamples: tags }
+})
+
+async function askNl() {
+    const q = nlText.value.trim()
+    if (!q) {
+        ElMessage.warning('请描述要查询的指标，如：prod 环境 collie-api 的 JVM 堆内存')
+        return
+    }
+    try {
+        nlLoading.value = true
+        // 智能体生成 PromQL 并执行；已配置的指标源（原生/业务封装自适应）
+        const res = await $api.ops.metricNlQuery(q, queried.value ? recentContext.value : undefined)
+        promql.value = res.promql
+        promqlOrigin.value = 'nl'
+        lastQuestion.value = q
+        nlExplain.value = res.explain
+        series.value = res.series ?? []
+        hiddenIds.value = []
+        queried.value = true
+        rememberQuery({ label: q, query: res.promql })
+        if (!series.value.length) ElMessage.info('查询成功：无匹配序列')
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    } finally {
+        nlLoading.value = false
+    }
+}
 
 /** 图例行：颜色与图表一致（按序列下标取模），点色块显隐，标签可下钻 */
 const legendRows = computed(() =>
@@ -117,45 +160,6 @@ const chartSeries = computed(() =>
 
 const hasChart = computed(() => range.value > 0 && chartSeries.value.some((s) => s.points.length > 1))
 
-// 我的常用：收藏 + 最近查询（localStorage 持久化）—— 预设是起步模板，常用由使用积累
-const FAV_KEY = 'obs.metric.favorites'
-const HIST_KEY = 'obs.metric.history'
-const favorites = ref<string[]>([])
-const history = ref<string[]>([])
-
-function loadStored() {
-    try {
-        favorites.value = JSON.parse(localStorage.getItem(FAV_KEY) ?? '[]')
-        history.value = JSON.parse(localStorage.getItem(HIST_KEY) ?? '[]')
-    } catch {
-        favorites.value = []
-        history.value = []
-    }
-}
-
-function isFavorite(q: string): boolean {
-    return favorites.value.includes(q)
-}
-
-function toggleFavorite() {
-    const q = promql.value.trim()
-    if (!q) return
-    favorites.value = isFavorite(q) ? favorites.value.filter((f) => f !== q) : [q, ...favorites.value].slice(0, 20)
-    localStorage.setItem(FAV_KEY, JSON.stringify(favorites.value))
-}
-
-function removeFavorite(q: string) {
-    favorites.value = favorites.value.filter((f) => f !== q)
-    localStorage.setItem(FAV_KEY, JSON.stringify(favorites.value))
-}
-
-function rememberQuery(q: string) {
-    history.value = [q, ...history.value.filter((h) => h !== q)].slice(0, 8)
-    localStorage.setItem(HIST_KEY, JSON.stringify(history.value))
-}
-
-loadStored()
-
 const hiddenIds = ref<number[]>([])
 
 function toggleSeries(idx: number) {
@@ -176,7 +180,8 @@ async function run() {
         series.value = res ?? []
         hiddenIds.value = []
         queried.value = true
-        rememberQuery(promql.value.trim())
+        promqlOrigin.value = 'manual'
+        rememberQuery({ label: promql.value.trim(), query: promql.value.trim() })
         if (!series.value.length) ElMessage.info('查询成功：无匹配序列')
     } catch {
         /* invokeCommand 已统一弹错（解析失败会带响应体片段） */
@@ -185,27 +190,16 @@ async function run() {
     }
 }
 
-/** 点选预设：填入 PromQL 并立即执行 */
-function runPreset(p: { label: string; query: string }) {
-    promql.value = p.query
-    activePreset.value = p.label
-    run()
-}
-
-/** 点选指标名：即时查询该指标 */
+/** 点选指标名：填入并执行 */
 function runName(name: string) {
     promql.value = name
     run()
 }
 
 /** 点选我的常用（收藏/历史） */
-function runFavorite(q: string) {
-    promql.value = q
+function runSaved(item: SavedQuery) {
+    promql.value = item.query
     run()
-}
-
-function shortQuery(q: string): string {
-    return q.length > 26 ? `${q.slice(0, 26)}…` : q
 }
 
 /** tag 下钻：以该序列的 __name__ + 点选标签重建简单查询（不改写表达式，语义可预期） */
@@ -229,46 +223,17 @@ onMounted(async () => {
 
 <template>
   <div class="metric-query-panel">
-    <!-- 预设指标面板库：分类点选即查 -->
-    <div class="preset-area">
-      <div v-for="g in presetGroups" :key="g.label" class="preset-group">
-        <span class="preset-group-label">{{ g.label }}</span>
-        <div class="preset-chips">
-          <button
-            v-for="p in g.presets"
-            :key="p.query"
-            class="preset-chip"
-            :class="{ 'preset-chip--active': activePreset === p.label }"
-            :disabled="loading"
-            @click="runPreset(p)"
-          >{{ p.label }}</button>
-        </div>
-      </div>
+    <!-- 自然语言查询：智能体生成 PromQL 并执行，避免人工编写 -->
+    <div class="nl-bar">
+      <el-input
+        v-model="nlText"
+        placeholder="用自然语言查指标，如：prod 环境 collie-api 的 JVM 堆内存趋势"
+        clearable
+        @keyup.enter="askNl"
+      />
+      <el-button type="primary" :loading="nlLoading" @click="askNl">问一问</el-button>
     </div>
-
-    <!-- 我的常用：收藏 + 最近查询，使用中积累，替代写死的预设枚举 -->
-    <div v-if="favorites.length || history.length" class="preset-group">
-      <span class="preset-group-label">我的常用</span>
-      <div class="preset-chips">
-        <span v-for="q in favorites" :key="`f-${q}`" class="fav-chip-wrap">
-          <button
-            class="preset-chip preset-chip--fav"
-            :disabled="loading"
-            :title="q"
-            @click="runFavorite(q)"
-          >{{ shortQuery(q) }}</button>
-          <button class="fav-remove" title="取消收藏" @click="removeFavorite(q)">×</button>
-        </span>
-        <button
-          v-for="q in history"
-          :key="`h-${q}`"
-          class="preset-chip preset-chip--hist"
-          :disabled="loading"
-          :title="q"
-          @click="runFavorite(q)"
-        >{{ shortQuery(q) }}</button>
-      </div>
-    </div>
+    <div v-if="nlExplain" class="nl-explain">智能体：{{ nlExplain }}</div>
 
     <!-- 指标名搜索：原生数据源发现全部指标名，以数据源为准不做硬编码枚举 -->
     <div v-if="namesAvailable" class="preset-group name-search-group">
@@ -293,30 +258,54 @@ onMounted(async () => {
         <div v-else class="name-hint">共 {{ metricNames.length }} 个指标名，输入关键字过滤</div>
       </div>
     </div>
-    <div v-else class="name-fallback">
-      业务封装端点不提供指标名发现：用上方预设或直接输入 PromQL；查询结果中的标签可点选下钻
+
+    <!-- 我的常用：收藏 + 最近查询（自然语言标签），使用中积累 -->
+    <div v-if="favorites.length || history.length" class="preset-group">
+      <span class="preset-group-label">我的常用</span>
+      <div class="preset-chips">
+        <span v-for="f in favorites" :key="`f-${f.query}`" class="fav-chip-wrap">
+          <button
+            class="preset-chip preset-chip--fav"
+            :disabled="loading"
+            :title="`${f.label}\n${f.query}`"
+            @click="runSaved(f)"
+          >{{ f.label }}</button>
+          <button class="fav-remove" title="取消收藏" @click="removeFavorite(f)">×</button>
+        </span>
+        <button
+          v-for="h in history"
+          :key="`h-${h.query}`"
+          class="preset-chip preset-chip--hist"
+          :disabled="loading"
+          :title="`${h.label}\n${h.query}`"
+          @click="runSaved(h)"
+        >{{ h.label }}</button>
+      </div>
     </div>
 
     <el-form label-width="140px" label-position="left" :disabled="loading" class="query-form">
-      <el-form-item label="自定义 PromQL">
+      <el-form-item label="PromQL（可改）">
         <el-input
           v-model="promql"
-          placeholder='在预设基础上修改，或输入完整 PromQL，如：100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)'
+          placeholder="由智能体生成，也可直接输入完整 PromQL"
           clearable
           @keyup.enter="run"
         />
       </el-form-item>
       <el-form-item label="时间范围">
         <el-radio-group v-model="range">
-          <el-radio-button v-for="r in ranges" :key="r.minutes" :value="r.minutes">{{ r.label }}</el-radio-button>
+          <el-radio-button :value="0">即时</el-radio-button>
+          <el-radio-button :value="5">近 5 分钟</el-radio-button>
+          <el-radio-button :value="60">近 1 小时</el-radio-button>
+          <el-radio-button :value="360">近 6 小时</el-radio-button>
         </el-radio-group>
         <el-button type="primary" :loading="loading" class="run-btn" @click="run">执行查询</el-button>
         <button
           class="ops-btn-ghost run-btn fav-btn"
-          :title="isFavorite(promql.trim()) ? '取消收藏' : '收藏当前 PromQL 到我的常用'"
+          :title="isFavorite() ? '取消收藏' : '收藏当前查询到我的常用'"
           :disabled="loading || !promql.trim()"
           @click="toggleFavorite"
-        >{{ isFavorite(promql.trim()) ? '★ 已收藏' : '☆ 收藏' }}</button>
+        >{{ isFavorite() ? '★ 已收藏' : '☆ 收藏' }}</button>
       </el-form-item>
     </el-form>
 
@@ -364,15 +353,22 @@ onMounted(async () => {
         </div>
       </div>
     </div>
-    <div v-else class="empty-tip">点选上方预设指标立即查询；时间范围决定折线图窗口（即时只看最新值）</div>
+    <div v-else class="empty-tip">描述你想看的指标，智能体生成查询；也可直接输入 PromQL</div>
   </div>
 </template>
 
 <style scoped>
 .metric-query-panel { padding: 8px 0; }
 
-.preset-area { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
-.preset-group { display: flex; align-items: flex-start; gap: 10px; }
+.nl-bar { display: flex; gap: 8px; margin-bottom: 6px; }
+.nl-explain {
+  font-size: 12px;
+  color: var(--app-info, var(--el-color-primary));
+  margin-bottom: 6px;
+  line-height: 1.7;
+}
+
+.preset-group { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 8px; }
 .preset-group-label {
   flex: 0 0 64px;
   font-size: 12px;
@@ -389,13 +385,12 @@ onMounted(async () => {
   background: transparent;
   color: var(--app-text-secondary);
   cursor: pointer;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .preset-chip:hover { border-color: var(--app-accent); color: var(--app-accent); }
-.preset-chip--active {
-  border-color: var(--app-accent);
-  background: rgba(var(--app-accent-rgb, 59 130 246), 0.1);
-  color: var(--app-accent);
-}
 .preset-chip:disabled { opacity: 0.5; cursor: default; }
 
 .fav-chip-wrap { position: relative; display: inline-flex; align-items: center; }
@@ -419,12 +414,8 @@ onMounted(async () => {
 }
 .fav-remove:hover { color: var(--app-danger, #ef4444); }
 .preset-chip--hist { border-style: dashed; color: var(--app-text-tertiary); }
-.fav-btn { margin-left: 8px; }
 
-.query-form { margin-top: 4px; }
-.run-btn { margin-left: 12px; }
-
-.name-search-group { margin-top: 10px; margin-bottom: 12px; }
+.name-search-group { margin-top: 10px; margin-bottom: 8px; }
 .name-search-box { flex: 1; display: flex; flex-direction: column; gap: 6px; }
 .name-chips {
   display: flex;
@@ -435,7 +426,10 @@ onMounted(async () => {
 }
 .name-chip { font-family: var(--el-font-family, monospace); }
 .name-hint { font-size: 12px; color: var(--app-text-tertiary); }
-.name-fallback { font-size: 12px; color: var(--app-text-tertiary); margin: 6px 0 10px; }
+
+.query-form { margin-top: 4px; }
+.run-btn { margin-left: 12px; }
+.fav-btn { margin-left: 8px; }
 
 .result-block { margin-top: 16px; }
 .result-meta { font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 8px; }

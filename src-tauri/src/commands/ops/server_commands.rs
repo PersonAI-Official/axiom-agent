@@ -1214,8 +1214,14 @@ pub async fn ops_metric_names(
     state: State<'_, AppState>,
 ) -> Result<Res<OpsMetricNamesVo>, AppError> {
     require_advanced(&state).await?;
-    use crate::config::prometheus_metric_provider::{AuthScheme, QueryApi};
-    let base = get_system_config(&state, "opsMetricSourceUrl")
+    let names = fetch_metric_names(&state).await?;
+    Ok(Res::ok(OpsMetricNamesVo { names }))
+}
+
+/// 拉取原生指标源的全部指标名（/api/v1/label/__name__/values，含 401/403 Token 重试）
+async fn fetch_metric_names(state: &State<'_, AppState>) -> Result<Vec<String>, AppError> {
+    use crate::config::prometheus_metric_provider::QueryApi;
+    let base = get_system_config(state, "opsMetricSourceUrl")
         .await
         .unwrap_or_default();
     let base = base.trim().trim_end_matches('/').to_string();
@@ -1224,7 +1230,7 @@ pub async fn ops_metric_names(
             "请先在「配置」弹窗中填写指标源地址并保存".into(),
         ));
     }
-    let api_type = get_system_config(&state, "opsMetricSourceApiType")
+    let api_type = get_system_config(state, "opsMetricSourceApiType")
         .await
         .unwrap_or_else(|| "prometheus".to_string());
     if QueryApi::from_config(&api_type) == QueryApi::Custom {
@@ -1233,7 +1239,7 @@ pub async fn ops_metric_names(
         ));
     }
     let token = {
-        let encrypted = get_system_config(&state, "opsMetricSourceToken")
+        let encrypted = get_system_config(state, "opsMetricSourceToken")
             .await
             .unwrap_or_default();
         if encrypted.is_empty() {
@@ -1242,7 +1248,7 @@ pub async fn ops_metric_names(
             credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
         }
     };
-    let raw_allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
+    let raw_allowlist = get_system_config(state, "opsMetricSourceAllowlist")
         .await
         .unwrap_or_default();
     let url = format!("{base}/api/v1/label/__name__/values");
@@ -1275,7 +1281,7 @@ pub async fn ops_metric_names(
             "指标名发现返回非 200: {status}"
         )));
     }
-    let names: Vec<String> = serde_json::from_str::<serde_json::Value>(&body)
+    serde_json::from_str::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| {
             v.get("data")
@@ -1285,8 +1291,227 @@ pub async fn ops_metric_names(
         .ok_or_else(|| {
             let excerpt: String = body.chars().take(200).collect();
             AppError::Business(format!("指标名响应解析失败，响应体片段: {excerpt}"))
-        })?;
-    Ok(Res::ok(OpsMetricNamesVo { names }))
+        })
+}
+
+/// 自然语言查指标返回：智能体生成的 PromQL + 一句话解释 + 查询结果
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsMetricNlVo {
+    /// 智能体生成的 PromQL（前端回填自定义输入框，可继续修改）
+    pub promql: String,
+    /// 一句话解释（问题到指标的映射思路）
+    pub explain: String,
+    /// 查询结果（与 ops_metric_query 相同结构，范围查询近 5 分钟）
+    pub series: Vec<crate::config::prometheus_metric_provider::MetricSeries>,
+}
+
+/// 从模型回答中提取严格 JSON（容忍 ```json 围栏与前后缀文本）
+fn extract_nl_json(answer: &str) -> Option<(String, String)> {
+    let trimmed = answer.trim();
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed.get(start..=end)?).ok()?;
+    let promql = v.get("promql")?.as_str()?.trim().to_string();
+    if promql.is_empty() {
+        return None;
+    }
+    let explain = v
+        .get("explain")
+        .and_then(|e| e.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Some((promql, explain))
+}
+
+/// 自然语言查指标（高级）：智能体（low 档快速模型）把问题转成 PromQL 并立即执行。
+/// 上下文：原生数据源注入按问题关键词节选的指标名；业务封装注入前端传来的
+/// 最近查询指标名与标签样例（会话内积累）。模型未配置时报错提示。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_nl_query(
+    state: State<'_, AppState>,
+    question: String,
+    recent: Option<serde_json::Value>,
+) -> Result<Res<OpsMetricNlVo>, AppError> {
+    use crate::commands::chat::stream_chat::{
+        build_chat_ai_model_config, resolve_model_mode, ModelMode, ModelTier,
+    };
+    use crab_chatmodel::{ChatAiModel, ChatAiModelBuilder, ChatContextManager};
+    use crate::config::prometheus_metric_provider::{AuthScheme, PrometheusMetricProvider, QueryApi};
+    require_advanced(&state).await?;
+    let question = question.trim().to_string();
+    if question.is_empty() {
+        return Err(AppError::Validation("请描述要查询的指标".into()));
+    }
+    // 模型配置（与命令风险判定同一来源；未配置报错）
+    let vendor = get_system_config(&state, "modelVendor")
+        .await
+        .unwrap_or_default();
+    let name = get_system_config(&state, "modelName")
+        .await
+        .unwrap_or_default();
+    let url = get_system_config(&state, "modelUrl")
+        .await
+        .unwrap_or_default();
+    let api_key = get_system_config(&state, "apiKey")
+        .await
+        .unwrap_or_default();
+    let mode = resolve_model_mode(&state.system_config_mapper, &vendor).await;
+    let configured = match mode {
+        ModelMode::Remote => !vendor.is_empty(),
+        ModelMode::Local => !crate::commands::model_config::read_local_high_models(&state.system_config_mapper)
+            .await
+            .is_empty(),
+        ModelMode::Direct => !name.is_empty(),
+    };
+    if !configured {
+        return Err(AppError::Validation(
+            "AI 模型未配置，请先在模型配置中完成设置".into(),
+        ));
+    }
+    // 指标上下文：原生拉指标名（按问题关键词节选 ≤80）；业务封装用前端会话内积累
+    let api_type = get_system_config(&state, "opsMetricSourceApiType")
+        .await
+        .unwrap_or_else(|| "prometheus".to_string());
+    let mut metric_context = String::new();
+    if QueryApi::from_config(&api_type) == QueryApi::Native {
+        if let Ok(names) = fetch_metric_names(&state).await {
+            let keys: Vec<&str> = question
+                .split(|c: char| c.is_whitespace() || "，。、：？！（）(){}".contains(c))
+                .filter(|w| w.chars().count() >= 2)
+                .collect();
+            let picked: Vec<&String> = names
+                .iter()
+                .filter(|n| keys.is_empty() || keys.iter().any(|k| n.to_lowercase().contains(&k.to_lowercase())))
+                .take(80)
+                .collect();
+            let shown: Vec<&str> = picked.iter().map(|s| s.as_str()).collect();
+            if !shown.is_empty() {
+                metric_context = format!("可用指标名（节选）：{}", shown.join(", "));
+            }
+        }
+    } else if let Some(recent) = &recent {
+        metric_context = format!(
+            "本会话最近查询出现过的指标名与标签样例（JSON）：{}",
+            serde_json::to_string(recent).unwrap_or_default()
+        );
+    }
+    // 智能体生成 PromQL
+    let prompt = format!(
+        "你是运维指标查询助手。把用户的自然语言问题转换成一条 Prometheus PromQL 查询。\n\
+         要求：\n\
+         1. 只输出一行 JSON：{{\"promql\":\"...\",\"explain\":\"一句话解释映射思路\"}}，不要输出其他任何内容\n\
+         2. 指标名优先从「可用指标名」里选最匹配的；未提供时按 Prometheus 社区标准命名习惯（node_/redis_/mysql_/http_server_requests_ 等）\n\
+         3. 用标签过滤锁定目标（如 {{env=\"prod\", application=\"xxx\"}}），标签键值以「最近标签样例」为准，不确定就不过滤\n\
+         4. rate/increase 等区间函数保留 [5m]；查当前值（瞬时）不写区间\n\
+         5. 用户说「近 5 分钟/近 1 小时」等时间范围由系统控制，不要写进 PromQL\n\
+         {metric_context}\n\n用户问题：{question}"
+    );
+    let mut ctx = ChatContextManager::new();
+    ctx.add_user_message(&prompt);
+    let config = build_chat_ai_model_config(
+        &vendor,
+        &name,
+        &url,
+        &api_key,
+        &state.system_config_mapper,
+        ModelTier::Low,
+        None,
+    )
+    .await;
+    let mut builder = ChatAiModelBuilder::new()
+        .vendor(config.vendor.clone().unwrap_or_else(|| "openai".to_string()))
+        .model_code(config.model_code.clone().unwrap_or_default())
+        .context_manager(ctx)
+        .quality(crab_serverapi::gateway::QualityType::Low);
+    if let Some(v) = &config.api_key {
+        builder = builder.api_key(v.clone());
+    }
+    if let Some(v) = &config.model_url {
+        builder = builder.model_url(v.clone());
+    }
+    if let Some(v) = &config.remote_server_api_key {
+        builder = builder.remote_server_api_key(v.clone());
+    }
+    if let Some(v) = &config.client_id {
+        builder = builder.client_id(v.clone());
+    }
+    if let Some(v) = &config.public_key {
+        builder = builder.public_key(v.clone());
+    }
+    let instance = builder.build()
+        .map_err(|e| AppError::Business(format!("构建指标查询模型失败: {e}")))?;
+    let answer = match instance {
+        crab_chatmodel::builder::ChatModelInstance::OpenAi(m) => m.send_to_ai("ops-metric-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::DeepSeek(m) => m.send_to_ai("ops-metric-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::Doubao(m) => m.send_to_ai("ops-metric-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::GLM(m) => m.send_to_ai("ops-metric-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::Kimi(m) => m.send_to_ai("ops-metric-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::MiniMax(m) => m.send_to_ai("ops-metric-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::Qwen(m) => m.send_to_ai("ops-metric-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::OpenRouter(m) => m.send_to_ai("ops-metric-nl").await,
+        crab_chatmodel::builder::ChatModelInstance::ServerRemote(m) => m.send_to_ai("ops-metric-nl").await,
+    }
+    .map_err(|e| AppError::Business(format!("智能体生成查询失败: {e}")))?;
+    let answer_text = answer.text_content().trim().to_string();
+    let (promql, explain) = extract_nl_json(&answer_text).ok_or_else(|| {
+        let excerpt: String = answer_text.chars().take(160).collect();
+        AppError::Business(format!("智能体未返回有效查询，回答片段: {excerpt}"))
+    })?;
+    // 执行（近 5 分钟范围查询；step 15s，图更顺滑）
+    let src_url = get_system_config(&state, "opsMetricSourceUrl")
+        .await
+        .unwrap_or_default();
+    if src_url.trim().is_empty() {
+        return Err(AppError::Validation("请先在「配置」弹窗中填写指标源地址".into()));
+    }
+    let token = {
+        let encrypted = get_system_config(&state, "opsMetricSourceToken")
+            .await
+            .unwrap_or_default();
+        if encrypted.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+        }
+    };
+    let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
+        .await
+        .unwrap_or_default();
+    let auth_scheme = get_system_config(&state, "opsMetricSourceAuthScheme")
+        .await
+        .unwrap_or_else(|| "bearer".to_string());
+    let series_path = get_system_config(&state, "opsMetricSourceSeriesPath")
+        .await
+        .unwrap_or_default();
+    let provider = PrometheusMetricProvider::new(
+        src_url.trim().to_string(),
+        if token.is_empty() { None } else { Some(token) },
+        crate::config::http_egress::parse_allowlist(&allowlist),
+        true,
+        QueryApi::from_config(&api_type),
+        AuthScheme::from_config(&auth_scheme),
+        Some(series_path),
+    );
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let series = provider
+        .query_series(
+            &promql,
+            Some(now_ms.saturating_sub(5 * 60 * 1000)),
+            Some(now_ms),
+            15,
+            0,
+        )
+        .await
+        .map_err(AppError::Business)?;
+    Ok(Res::ok(OpsMetricNlVo { promql, explain, series }))
 }
 
 /// 链路查询原始控制台（高级）：按已保存的链路查询地址 GET（可带 query 参数），

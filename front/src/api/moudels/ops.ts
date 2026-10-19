@@ -141,6 +141,16 @@ export interface OpsMetricNamesVo {
     names: string[]
 }
 
+/** 自然语言查指标返回（智能体生成 PromQL 并执行） */
+export interface OpsMetricNlVo {
+    /** 生成的 PromQL（前端回填可改） */
+    promql: string
+    /** 一句话解释（问题到指标的映射思路） */
+    explain: string
+    /** 查询结果（近 5 分钟范围） */
+    series: OpsMetricSeries[]
+}
+
 /** 指标序列（ad-hoc 查询结果） */
 export interface OpsMetricSeries {
     /** 序列标签（按 key 排序） */
@@ -729,6 +739,11 @@ const ops = {
     /** 指标名发现（原生数据源拉取全部指标名，面板搜索点选用；业务封装端点不支持） */
     metricNames() {
         return invokeCommand<OpsMetricNamesVo>('ops_metric_names')
+    },
+
+    /** 自然语言查指标：智能体（low 档模型）生成 PromQL 并执行，返回可编辑查询 + 一句话解释 */
+    metricNlQuery(question: string, recent?: { metricNames: string[]; tagSamples: string[] }) {
+        return invokeCommand<OpsMetricNlVo>('ops_metric_nl_query', { question, recent })
     },
     /** 链路查询原始控制台（已保存地址 GET，可带 query 参数） */
     traceQuery(params?: string) {
