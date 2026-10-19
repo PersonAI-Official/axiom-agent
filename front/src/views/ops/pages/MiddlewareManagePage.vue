@@ -22,5 +22,5 @@ import MetricSourceSettingsPanel from '../setting/MetricSourceSettingsPanel.vue'
 </template>
 
 <style scoped>
-.middleware-card { margin-top: 16px; }
+.middleware-card { margin-top: 16px; padding: 20px 24px; }
 </style>

@@ -65,14 +65,12 @@ onMounted(loadConfig)
         <div class="form-hint">原生：/api/v1/query + Bearer；业务封装：query_range 端点 + Token 鉴权</div>
       </el-form-item>
       <el-form-item label="API 地址" prop="url">
-        <div class="input-with-btn">
-          <el-input
-            v-model="form.url"
-            :placeholder="form.apiType === 'poseidon' ? 'https://poseidon.example.com' : 'http://prometheus:9090'"
-            clearable
-            :disabled="saving"
-          />
-        </div>
+        <el-input
+          v-model="form.url"
+          :placeholder="form.apiType === 'poseidon' ? 'https://poseidon.example.com' : 'http://prometheus:9090'"
+          clearable
+          :disabled="saving"
+        />
         <div class="form-hint">
           {{ form.apiType === 'poseidon'
             ? '业务网关地址（自动拼接 /api/monitor/prometheus/query_range/，也可填完整 query_range 端点）'
@@ -110,7 +108,6 @@ onMounted(loadConfig)
 <style scoped>
 .metric-source-panel { padding: 8px 0; }
 .form-hint { margin-top: 6px; font-size: 12px; color: var(--el-text-color-placeholder); line-height: 1.7; }
-.input-with-btn { display: flex; gap: 8px; align-items: center; }
 .status-block { background: var(--el-fill-light); border-radius: 6px; padding: 12px 16px; }
 .status-row { display: flex; gap: 8px; margin: 6px 0; }
 .status-row .label { color: var(--el-text-color-secondary); min-width: 100px; }
