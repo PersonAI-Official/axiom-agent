@@ -117,6 +117,45 @@ const chartSeries = computed(() =>
 
 const hasChart = computed(() => range.value > 0 && chartSeries.value.some((s) => s.points.length > 1))
 
+// 我的常用：收藏 + 最近查询（localStorage 持久化）—— 预设是起步模板，常用由使用积累
+const FAV_KEY = 'obs.metric.favorites'
+const HIST_KEY = 'obs.metric.history'
+const favorites = ref<string[]>([])
+const history = ref<string[]>([])
+
+function loadStored() {
+    try {
+        favorites.value = JSON.parse(localStorage.getItem(FAV_KEY) ?? '[]')
+        history.value = JSON.parse(localStorage.getItem(HIST_KEY) ?? '[]')
+    } catch {
+        favorites.value = []
+        history.value = []
+    }
+}
+
+function isFavorite(q: string): boolean {
+    return favorites.value.includes(q)
+}
+
+function toggleFavorite() {
+    const q = promql.value.trim()
+    if (!q) return
+    favorites.value = isFavorite(q) ? favorites.value.filter((f) => f !== q) : [q, ...favorites.value].slice(0, 20)
+    localStorage.setItem(FAV_KEY, JSON.stringify(favorites.value))
+}
+
+function removeFavorite(q: string) {
+    favorites.value = favorites.value.filter((f) => f !== q)
+    localStorage.setItem(FAV_KEY, JSON.stringify(favorites.value))
+}
+
+function rememberQuery(q: string) {
+    history.value = [q, ...history.value.filter((h) => h !== q)].slice(0, 8)
+    localStorage.setItem(HIST_KEY, JSON.stringify(history.value))
+}
+
+loadStored()
+
 const hiddenIds = ref<number[]>([])
 
 function toggleSeries(idx: number) {
@@ -137,6 +176,7 @@ async function run() {
         series.value = res ?? []
         hiddenIds.value = []
         queried.value = true
+        rememberQuery(promql.value.trim())
         if (!series.value.length) ElMessage.info('查询成功：无匹配序列')
     } catch {
         /* invokeCommand 已统一弹错（解析失败会带响应体片段） */
@@ -156,6 +196,16 @@ function runPreset(p: { label: string; query: string }) {
 function runName(name: string) {
     promql.value = name
     run()
+}
+
+/** 点选我的常用（收藏/历史） */
+function runFavorite(q: string) {
+    promql.value = q
+    run()
+}
+
+function shortQuery(q: string): string {
+    return q.length > 26 ? `${q.slice(0, 26)}…` : q
 }
 
 /** tag 下钻：以该序列的 __name__ + 点选标签重建简单查询（不改写表达式，语义可预期） */
@@ -193,6 +243,30 @@ onMounted(async () => {
             @click="runPreset(p)"
           >{{ p.label }}</button>
         </div>
+      </div>
+    </div>
+
+    <!-- 我的常用：收藏 + 最近查询，使用中积累，替代写死的预设枚举 -->
+    <div v-if="favorites.length || history.length" class="preset-group">
+      <span class="preset-group-label">我的常用</span>
+      <div class="preset-chips">
+        <span v-for="q in favorites" :key="`f-${q}`" class="fav-chip-wrap">
+          <button
+            class="preset-chip preset-chip--fav"
+            :disabled="loading"
+            :title="q"
+            @click="runFavorite(q)"
+          >{{ shortQuery(q) }}</button>
+          <button class="fav-remove" title="取消收藏" @click="removeFavorite(q)">×</button>
+        </span>
+        <button
+          v-for="q in history"
+          :key="`h-${q}`"
+          class="preset-chip preset-chip--hist"
+          :disabled="loading"
+          :title="q"
+          @click="runFavorite(q)"
+        >{{ shortQuery(q) }}</button>
       </div>
     </div>
 
@@ -237,6 +311,12 @@ onMounted(async () => {
           <el-radio-button v-for="r in ranges" :key="r.minutes" :value="r.minutes">{{ r.label }}</el-radio-button>
         </el-radio-group>
         <el-button type="primary" :loading="loading" class="run-btn" @click="run">执行查询</el-button>
+        <button
+          class="ops-btn-ghost run-btn fav-btn"
+          :title="isFavorite(promql.trim()) ? '取消收藏' : '收藏当前 PromQL 到我的常用'"
+          :disabled="loading || !promql.trim()"
+          @click="toggleFavorite"
+        >{{ isFavorite(promql.trim()) ? '★ 已收藏' : '☆ 收藏' }}</button>
       </el-form-item>
     </el-form>
 
@@ -317,6 +397,29 @@ onMounted(async () => {
   color: var(--app-accent);
 }
 .preset-chip:disabled { opacity: 0.5; cursor: default; }
+
+.fav-chip-wrap { position: relative; display: inline-flex; align-items: center; }
+.preset-chip--fav {
+  border-color: rgba(var(--app-accent-rgb, 59 130 246), 0.5);
+  color: var(--app-accent);
+  padding-right: 20px;
+}
+.fav-remove {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px;
+}
+.fav-remove:hover { color: var(--app-danger, #ef4444); }
+.preset-chip--hist { border-style: dashed; color: var(--app-text-tertiary); }
+.fav-btn { margin-left: 8px; }
 
 .query-form { margin-top: 4px; }
 .run-btn { margin-left: 12px; }
