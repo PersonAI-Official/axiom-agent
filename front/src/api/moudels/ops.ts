@@ -82,6 +82,31 @@ export interface OpsMetricSourceTestVo {
     seriesCount: number
 }
 
+/** 链路查询全局配置（单源，高级） */
+export interface OpsTraceSourceGlobal {
+    url: string
+    allowlist: string
+    allowIntranet: boolean
+    tokenSet: boolean
+}
+
+export interface SetTraceSourceGlobalRequest {
+    url: string
+    token?: string
+    allowlist: string
+    allowIntranet: boolean
+}
+
+/** 链路查询连通性测试返回 */
+export interface OpsTraceSourceTestVo {
+    /** 测试请求耗时（毫秒） */
+    elapsedMs: number
+    /** HTTP 状态码 */
+    statusCode: number
+    /** 实际使用的鉴权 scheme：''（无鉴权）/ Bearer / Token */
+    authScheme: string
+}
+
 /** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */
 export interface OpsServerService {
     id: string
@@ -628,6 +653,17 @@ const ops = {
     /** 测试外部指标源连通性（表单当前值；Token 留空用已保存的） */
     metricSourceTest(req: SetMetricSourceGlobalRequest) {
         return invokeCommand<OpsMetricSourceTestVo>('ops_metric_source_test', { req })
+    },
+    /** 链路查询全局配置（单源，高级） */
+    traceSourceGlobalGet() {
+        return invokeCommand<OpsTraceSourceGlobal>('ops_trace_source_global_get')
+    },
+    traceSourceGlobalSet(req: SetTraceSourceGlobalRequest) {
+        return invokeCommand<null>('ops_trace_source_global_set', { req })
+    },
+    /** 测试链路查询连通性（表单当前值；Token 留空用已保存的） */
+    traceSourceTest(req: SetTraceSourceGlobalRequest) {
+        return invokeCommand<OpsTraceSourceTestVo>('ops_trace_source_test', { req })
     },
     /** 更新单台服务器指标源模式/实例（高级） */
     serverMetricSourceUpdate(

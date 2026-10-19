@@ -506,6 +506,16 @@ export async function handleMockCommand<T = unknown>(
         } as unknown as T)
     case 'ops_metric_source_test':
         return delay({ elapsedMs: 42, seriesCount: 3 } as unknown as T)
+    case 'ops_trace_source_global_get':
+        return delay({
+            url: '',
+            allowlist: '',
+            allowIntranet: true,
+            tokenSet: false,
+        } as unknown as T)
+    case 'ops_trace_source_test':
+        return delay({ elapsedMs: 66, statusCode: 200, authScheme: 'Bearer' } as unknown as T)
+    case 'ops_trace_source_global_set':
     case 'ops_metric_source_global_set':
     case 'ops_server_metric_source_update':
         return delay(null as unknown as T)

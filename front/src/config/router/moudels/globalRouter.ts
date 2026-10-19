@@ -49,11 +49,11 @@ export default [
                 }
             },
             {
-                path: 'middleware',
-                name: 'ops-middleware',
-                component: () => import('@/views/ops/pages/MiddlewareManagePage.vue'),
+                path: 'observability',
+                name: 'ops-observability',
+                component: () => import('@/views/ops/pages/ObservabilityManagePage.vue'),
                 meta: {
-                    title: '中间件管理'
+                    title: '可观测管理'
                 }
             },
             {

@@ -736,3 +736,160 @@ pub async fn ops_server_metric_source_update(
     state.ops_server_mapper.update(&po).await?;
     Ok(Res::ok(()))
 }
+
+// ─── 链路查询全局配置（单源，高级） ─────────────────────────────────
+
+/// 链路查询全局配置返回（Token 不下发，仅回显是否已设置）
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTraceSourceGlobalVo {
+    pub url: String,
+    pub allowlist: String,
+    pub allow_intranet: bool,
+    pub token_set: bool,
+}
+
+/// 保存链路查询全局配置请求（Token 留空表示不修改）
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetTraceSourceGlobalRequest {
+    pub url: String,
+    pub token: Option<String>,
+    pub allowlist: String,
+    pub allow_intranet: bool,
+}
+
+/// 链路查询连通性测试返回
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTraceSourceTestVo {
+    /// 测试请求耗时（毫秒）
+    pub elapsed_ms: u64,
+    /// HTTP 状态码
+    pub status_code: u16,
+    /// 实际使用的鉴权 scheme：""（无鉴权）/ Bearer / Token
+    pub auth_scheme: String,
+}
+
+/// 读取链路查询全局配置（单源，高级）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_trace_source_global_get(
+    state: State<'_, AppState>,
+) -> Result<Res<OpsTraceSourceGlobalVo>, AppError> {
+    require_advanced(&state).await?;
+    let url = get_system_config(&state, "opsTraceSourceUrl").await.unwrap_or_default();
+    let allowlist = get_system_config(&state, "opsTraceSourceAllowlist")
+        .await
+        .unwrap_or_default();
+    let allow_intranet = get_system_config(&state, "opsTraceSourceAllowIntranet")
+        .await
+        .unwrap_or_else(|| "false".to_string())
+        == "true";
+    let token_set = get_system_config(&state, "opsTraceSourceToken")
+        .await
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    Ok(Res::ok(OpsTraceSourceGlobalVo {
+        url,
+        allowlist,
+        allow_intranet,
+        token_set,
+    }))
+}
+
+/// 保存链路查询全局配置（Token 经 credential_crypto 加密存储；单源，高级）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_trace_source_global_set(
+    state: State<'_, AppState>,
+    req: SetTraceSourceGlobalRequest,
+) -> Result<Res<()>, AppError> {
+    require_advanced(&state).await?;
+    let trimmed_url = req.url.trim();
+    if !trimmed_url.is_empty() {
+        url::Url::parse(trimmed_url)
+            .map_err(|e| AppError::Validation(format!("链路查询地址非法: {e}")))?;
+    }
+    set_system_config(&state, "opsTraceSourceUrl", trimmed_url).await?;
+    set_system_config(&state, "opsTraceSourceAllowlist", req.allowlist.trim()).await?;
+    set_system_config(
+        &state,
+        "opsTraceSourceAllowIntranet",
+        if req.allow_intranet { "true" } else { "false" },
+    )
+    .await?;
+    if let Some(token) = req.token {
+        if !token.is_empty() {
+            let encrypted = credential_crypto::encrypt(&state.data_dir, &token)
+                .map_err(AppError::Internal)?;
+            set_system_config(&state, "opsTraceSourceToken", &encrypted).await?;
+        }
+    }
+    Ok(Res::ok(()))
+}
+
+/// 测试链路查询地址连通性（用表单当前值；Token 留空则用已保存的）。
+/// 先按 Bearer 发送，401/403 换 Token scheme 重试（业务网关鉴权 scheme 未定稿前的兼容策略）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_trace_source_test(
+    state: State<'_, AppState>,
+    req: SetTraceSourceGlobalRequest,
+) -> Result<Res<OpsTraceSourceTestVo>, AppError> {
+    require_advanced(&state).await?;
+    let trimmed_url = req.url.trim();
+    if trimmed_url.is_empty() {
+        return Err(AppError::Validation("请先填写链路查询地址".into()));
+    }
+    url::Url::parse(trimmed_url)
+        .map_err(|e| AppError::Validation(format!("链路查询地址非法: {e}")))?;
+    // Token 留空：沿用已保存的（credential_crypto 解密），与保存语义一致
+    let token = match req.token.as_deref().map(str::trim) {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => {
+            let encrypted = get_system_config(&state, "opsTraceSourceToken")
+                .await
+                .unwrap_or_default();
+            if encrypted.is_empty() {
+                String::new()
+            } else {
+                credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+            }
+        }
+    };
+    let allowlist = crate::config::http_egress::parse_allowlist(&req.allowlist);
+    let started = std::time::Instant::now();
+    let (status, auth_scheme) = if token.is_empty() {
+        let (status, _body) = crate::config::http_egress::fetch_text(
+            trimmed_url,
+            &allowlist,
+            req.allow_intranet,
+            None,
+        )
+        .await?;
+        (status, String::new())
+    } else {
+        let (first_status, _body) = crate::config::http_egress::fetch_text(
+            trimmed_url,
+            &allowlist,
+            req.allow_intranet,
+            Some(("Bearer", &token)),
+        )
+        .await?;
+        if first_status == 401 || first_status == 403 {
+            let (retry_status, _body) = crate::config::http_egress::fetch_text(
+                trimmed_url,
+                &allowlist,
+                req.allow_intranet,
+                Some(("Token", &token)),
+            )
+            .await?;
+            (retry_status, "Token".to_string())
+        } else {
+            (first_status, "Bearer".to_string())
+        }
+    };
+    Ok(Res::ok(OpsTraceSourceTestVo {
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        status_code: status,
+        auth_scheme,
+    }))
+}
