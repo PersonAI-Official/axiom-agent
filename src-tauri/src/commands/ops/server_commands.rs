@@ -853,7 +853,8 @@ async fn trace_fetch(
 ) -> Result<(u16, String, String), AppError> {
     if token.is_empty() {
         let (status, body) =
-            crate::config::http_egress::fetch_text(url, allowlist, allow_intranet, None).await?;
+            crate::config::http_egress::fetch_text(url, allowlist, allow_intranet, None, None)
+                .await?;
         Ok((status, body, String::new()))
     } else {
         let (first, body) = crate::config::http_egress::fetch_text(
@@ -861,6 +862,7 @@ async fn trace_fetch(
             allowlist,
             allow_intranet,
             Some(("Bearer", token)),
+            None,
         )
         .await?;
         if first == 401 || first == 403 {
@@ -869,6 +871,7 @@ async fn trace_fetch(
                 allowlist,
                 allow_intranet,
                 Some(("Token", token)),
+                None,
             )
             .await?;
             Ok((retry, body, "Token".to_string()))

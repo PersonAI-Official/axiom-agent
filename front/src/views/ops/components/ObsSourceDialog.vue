@@ -82,20 +82,20 @@ async function testConnection() {
         const res = await $api.ops.obsSourceTestBatch([
             props.kind === 'metrics'
                 ? {
-                      kind: 'metrics' as const,
-                      url: form.value.url.trim(),
-                      token: form.value.token || undefined,
-                      allowlist: form.value.allowlist.trim(),
-                      allowIntranet: form.value.allowIntranet,
-                      apiType: form.value.apiType,
-                  }
+                    kind: 'metrics' as const,
+                    url: form.value.url.trim(),
+                    token: form.value.token || undefined,
+                    allowlist: form.value.allowlist.trim(),
+                    allowIntranet: form.value.allowIntranet,
+                    apiType: form.value.apiType,
+                }
                 : {
-                      kind: 'tracing' as const,
-                      url: form.value.url.trim(),
-                      token: form.value.token || undefined,
-                      allowlist: form.value.allowlist.trim(),
-                      allowIntranet: form.value.allowIntranet,
-                  },
+                    kind: 'tracing' as const,
+                    url: form.value.url.trim(),
+                    token: form.value.token || undefined,
+                    allowlist: form.value.allowlist.trim(),
+                    allowIntranet: form.value.allowIntranet,
+                },
         ])
         const r = res?.[0]
         if (!r) {

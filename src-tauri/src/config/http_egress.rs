@@ -13,6 +13,10 @@ const HTTP_MAX_TIMEOUT_MS: u64 = 10_000;
 const HTTP_MAX_REDIRECTS: usize = 5;
 const HTTP_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
+/// 指标查询控制台放宽上限：用户配置的可信观测端点（白名单 + 高级等级门禁），
+/// 聚合前的原始查询可能返回 MB 级大响应
+pub const HTTP_MAX_QUERY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
 /// 解析白名单配置文本为条目列表（小写、去空行、去注释）
 pub fn parse_allowlist(raw: &str) -> Vec<String> {
     raw.lines()
@@ -152,12 +156,14 @@ async fn validate_http_target(
 /// 发起安全出网 GET 请求，返回 (status, body)
 ///
 /// `authorization` 为 (鉴权 scheme, 凭据)，如 `("Bearer", token)` / `("Token", token)`；
-/// 拼接为 `Authorization: {scheme} {token}` 请求头
+/// 拼接为 `Authorization: {scheme} {token}` 请求头。
+/// `max_bytes` 响应体上限（None = 默认 1MB；指标查询控制台传 HTTP_MAX_QUERY_RESPONSE_BYTES）
 pub async fn fetch_text(
     url: &str,
     allowlist: &[String],
     allow_intranet: bool,
     authorization: Option<(&str, &str)>,
+    max_bytes: Option<usize>,
 ) -> Result<(u16, String), AppError> {
     let parsed = url::Url::parse(url).map_err(|e| AppError::Validation(format!("URL 非法: {e}")))?;
     let display_host = parsed.host_str().unwrap_or("?").to_string();
@@ -191,7 +197,7 @@ pub async fn fetch_text(
             current = validate_http_target(next, &next_display, allowlist, allow_intranet).await?;
             continue;
         }
-        let bytes = read_capped(resp).await.map_err(|e| {
+        let bytes = read_capped(resp, max_bytes.unwrap_or(HTTP_MAX_RESPONSE_BYTES)).await.map_err(|e| {
             AppError::Business(format!("读取响应失败: {e}"))
         })?;
         return Ok((status.as_u16(), String::from_utf8_lossy(&bytes).into_owned()));
@@ -199,18 +205,19 @@ pub async fn fetch_text(
     Err(AppError::Business("重定向次数超过上限".into()))
 }
 
-async fn read_capped(resp: reqwest::Response) -> Result<Vec<u8>, String> {
+async fn read_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let limit_mb = max_bytes / 1024 / 1024;
     if let Some(len) = resp.content_length() {
-        if len > HTTP_MAX_RESPONSE_BYTES as u64 {
-            return Err("响应超过 1MB 上限".into());
+        if len > max_bytes as u64 {
+            return Err(format!("响应超过 {limit_mb}MB 上限"));
         }
     }
     let mut buf = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| e.to_string())?;
-        if buf.len() + chunk.len() > HTTP_MAX_RESPONSE_BYTES {
-            return Err("响应超过 1MB 上限".into());
+        if buf.len() + chunk.len() > max_bytes {
+            return Err(format!("响应超过 {limit_mb}MB 上限"));
         }
         buf.extend_from_slice(&chunk);
     }

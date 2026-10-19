@@ -52,7 +52,7 @@ pub struct MetricSeries {
 pub struct MetricSourceTestReport {
     /// 测试查询耗时（毫秒）
     pub elapsed_ms: u64,
-    /// 测试查询（promql=up）返回的序列数
+    /// 测试查询（vector(1)）返回的序列数（恒 1）
     pub series_count: usize,
 }
 
@@ -114,6 +114,7 @@ impl PrometheusMetricProvider {
             &self.allowlist,
             self.allow_intranet,
             self.token.as_deref().map(|t| ("Bearer", t)),
+            None,
         )
         .await
         .map_err(|e| format!("{e}"))?;
@@ -162,6 +163,7 @@ impl PrometheusMetricProvider {
             &self.allowlist,
             self.allow_intranet,
             self.token.as_deref().map(|t| ("Token", t)),
+            None,
         )
         .await
         .map_err(|e| format!("{e}"))?;
@@ -174,18 +176,23 @@ impl PrometheusMetricProvider {
         }
     }
 
-    /// 连通性测试：用最小查询（promql=up）探测配置的端点，返回耗时与序列数。
-    /// 供「测试连接」按钮在保存前验证地址 / Token / 白名单配置是否可用
+    /// 连通性测试：用最小查询（vector(1)，纯引擎常量、零 TSDB 读取）探测配置的端点，
+    /// 完整走通「传输 → 鉴权 → 查询引擎 → 解析」链路。
+    /// 不用 up（返回全部目标序列，响应可达 MB 级触发 1MB 出网上限，且无谓消耗后端算力）。
+    /// 供「测试连接」在保存前验证地址 / Token / 白名单配置
     pub async fn test_connection(&self) -> Result<MetricSourceTestReport, String> {
         let started = Instant::now();
+        let test_promql = "vector(1)";
+        let encoded: String = url::form_urlencoded::byte_serialize(test_promql.as_bytes()).collect();
         let (status, body) = match self.api {
             QueryApi::Native => {
-                let url = format!("{}/api/v1/query?query=up", self.base_url);
+                let url = format!("{}/api/v1/query?query={encoded}", self.base_url);
                 http_egress::fetch_text(
                     &url,
                     &self.allowlist,
                     self.allow_intranet,
                     self.token.as_deref().map(|t| ("Bearer", t)),
+                    None,
                 )
                 .await
                 .map_err(|e| format!("{e}"))?
@@ -193,7 +200,7 @@ impl PrometheusMetricProvider {
             QueryApi::Poseidon => {
                 let (start_ms, end_ms) = Self::time_window();
                 let url = format!(
-                    "{}?promql=up&start={start_ms}&end={end_ms}&step=60",
+                    "{}?promql={encoded}&start={start_ms}&end={end_ms}&step=60",
                     self.poseidon_endpoint()
                 );
                 http_egress::fetch_text(
@@ -201,6 +208,7 @@ impl PrometheusMetricProvider {
                     &self.allowlist,
                     self.allow_intranet,
                     self.token.as_deref().map(|t| ("Token", t)),
+                    None,
                 )
                 .await
                 .map_err(|e| format!("{e}"))?
@@ -259,6 +267,7 @@ impl PrometheusMetricProvider {
             &self.allowlist,
             self.allow_intranet,
             self.token.as_deref().map(|t| (scheme, t)),
+            Some(http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
         )
         .await
         .map_err(|e| format!("{e}"))?;
