@@ -638,6 +638,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="采集" name="collect">
             <section class="section-block">
                 <div class="section-title">采集与排查配置</div>
+                <p class="section-desc">决定采集节奏与数据留存：多久采一次、要不要探测服务、明细与预测留多久；告警排查的防抖与并发也在这里调。</p>
                 <div class="section-grid">
                     <el-form-item>
                         <template #label>
@@ -751,6 +752,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="指标源" name="metrics">
             <section class="section-block">
                 <div class="section-subtitle">指标来源</div>
+                <p class="section-desc">默认用 SSH 采集；接入外部指标源后，资源指标改由它提供，SSH 继续负责服务、进程与端口探测。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
                         <template #label>
@@ -844,6 +846,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane v-if="isAdvanced" label="链路源" name="trace">
             <section class="section-block">
                 <div class="section-title">链路来源</div>
+                <p class="section-desc">接入链路服务后，可追踪一次请求在各服务间的耗时，定位慢在哪一跳。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
                         <template #label>
@@ -884,6 +887,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="安全" name="security">
             <section class="section-block">
                 <div class="section-title">病毒特征库（危险扫描）</div>
+                <p class="section-desc">配置危险扫描的识别特征：可疑进程、内核模块与文件命名，扫描命中即记为隐患。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
                         <template #label>
@@ -948,6 +952,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="看板" name="board">
             <section class="section-block">
                 <div class="section-title">看板 HTTP 数据源</div>
+                <p class="section-desc">控制看板能访问哪些外部接口：不在白名单内的请求一律拒绝，内网地址可单独放开或收紧。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
                         <template #label>
