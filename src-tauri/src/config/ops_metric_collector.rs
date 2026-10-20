@@ -57,85 +57,11 @@ use crab_storage::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::config::credential_crypto;
-use crate::config::http_egress;
 use crate::config::metric_provider::{MetricProvider, MetricSample};
 
-/// 外部 Prometheus 指标源配置（采集器每轮对比，变更时重建 Provider）
-#[derive(Debug, Clone, PartialEq)]
-struct PrometheusConfig {
-    base_url: String,
-    token: String,
-    allowlist: Vec<String>,
-    allow_intranet: bool,
-    /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点，历史值 poseidon 已归一）
-    api_type: String,
-    /// 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer）
-    auth_scheme: String,
-    /// 业务封装映射路径（序列数组点路径；空 = 缺省 data）
-    series_path: String,
-}
-
-/// 单台服务器一轮采集的「有效来源」（需求 8：配置外部指标源后资源指标改由外部源提供）
-///
-/// - `Ssh`：仅 SSH 采集（未配置外部源、非高级等级，或服务器级显式 `ssh`）
-/// - `Mixed`：SSH 全量采样 + 外部资源字段级 merge —— SSH 仍运行以保留服务/进程/端口
-///   探测与相关告警，仅资源类字段（CPU/内存/磁盘/网络/磁盘 IO 等）以外部源为准
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceKind {
-    Ssh,
-    Mixed,
-}
-
-impl SourceKind {
-    /// 有效来源标识（调试日志用）。注意落库 `ops_server_metric.source` 由 Provider 填充：
-    /// SSH 采到 `ssh`、外部采到 `prometheus`（`mixed` 双源 merge 后取外部来源，见
-    /// [`merge_with_external`]），因此不能用本函数的结果直接写死落库列。
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SourceKind::Ssh => "ssh",
-            SourceKind::Mixed => "mixed",
-        }
-    }
-
-    /// 是否需要外部指标源采集（SSH 两种来源下均运行，故无 `needs_ssh`）
-    pub fn needs_external(self) -> bool {
-        !matches!(self, SourceKind::Ssh)
-    }
-}
-
-/// 解析本轮采集的有效来源（需求 2 / 需求 8，用户决策：mixed 语义）。
-///
-/// 语义真值表：
-///
-/// | 高级等级 | 全局指标源地址非空 | server.metric_source | 有效来源 |
-/// |---------|------------------|----------------------|---------|
-/// | 否      | —                | 任意                  | ssh     |
-/// | 是      | 否                | 任意                  | ssh     |
-/// | 是      | 是                | 显式 `ssh`           | ssh（尊重显式选择）|
-/// | 是      | 是                | 空 / `prometheus` / `mixed` / 未知 | mixed |
-///
-/// 即：其他使用等级与未配置外部源时一律纯 SSH；一旦高级模式下配置了全局指标源地址，
-/// 资源指标改由外部指标源提供，**SSH 仍运行**（mixed：服务/进程/端口探测与告警依赖 SSH）。
-/// 服务器级显式 `ssh` 被尊重（覆盖回纯 SSH）；取消全局指标源配置即整体回到纯 SSH（可逆）。
-pub fn resolve_effective_source(
-    server_metric_source: &str,
-    usage_level: crab_chatagent::UsageLevel,
-    global_url_configured: bool,
-) -> SourceKind {
-    if !usage_level.at_least(crab_chatagent::UsageLevel::Advanced) {
-        return SourceKind::Ssh;
-    }
-    if !global_url_configured {
-        return SourceKind::Ssh;
-    }
-    // 服务器级显式 ssh：尊重显式选择，不启用外部源
-    if server_metric_source.trim().eq_ignore_ascii_case("ssh") {
-        return SourceKind::Ssh;
-    }
-    // 空 / prometheus / mixed / 未知值 → 双源（外部提供资源指标，SSH 保留探测）
-    SourceKind::Mixed
-}
+// 采集侧说明：外部指标源**不参与服务器指标采集**（用户决策：运维页面恒 SSH 采集），
+// 外部指标源仅用于智能体工具与看板查询（Phase 2 多源清单 + 指定源查询）。
+// `PrometheusMetricProvider` / `metric_provider.rs` 因此仍保留，只是不再被采集器调用。
 
 use super::notify::NotifyDispatcher;
 use super::ssh_connection_pool::SshConnectionPool;
@@ -434,10 +360,6 @@ pub struct OpsMetricCollector {
     fail_counts: Mutex<HashMap<String, u32>>,
     /// SSH 指标 Provider（含 SSH 连接池、网络/磁盘计数状态）
     ssh_provider: SshMetricProvider,
-    /// 外部 Prometheus 指标 Provider（None 表示未启用）
-    prom_provider: std::sync::Mutex<Option<Arc<super::prometheus_metric_provider::PrometheusMetricProvider>>>,
-    /// 当前 Prometheus 配置（用于检测配置变更并重建 Provider）
-    prom_config: std::sync::Mutex<Option<PrometheusConfig>>,
     /// 速率滑动窗口（server_id -> 最近 N 次 [net_in, net_out, disk_read, disk_write] KB/s），
     /// 窗口均值作为突增判定的基线
     rate_history: Mutex<HashMap<String, VecDeque<[f64; 4]>>>,
@@ -447,8 +369,6 @@ pub struct OpsMetricCollector {
     notify_dispatcher: std::sync::Mutex<Option<Arc<NotifyDispatcher>>>,
     /// 数据更新事件发射器（延迟注入：采样轮次结束后广播 ops-widget-data，供看板组件推送刷新）
     event_emitter: std::sync::Mutex<Option<tauri::AppHandle>>,
-    /// 应用数据目录（用于解密外部指标源 Token）
-    data_dir: std::path::PathBuf,
 }
 
 impl OpsMetricCollector {
@@ -459,14 +379,12 @@ impl OpsMetricCollector {
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
-        data_dir: std::path::PathBuf,
+        // Phase 2（多源 CRUD/查询）会重新需要数据目录解密 token；采集侧已无此需求
+        _data_dir: std::path::PathBuf,
     ) -> Self {
         Self {
             ssh_provider: SshMetricProvider::new(ssh_connection_pool.clone()),
-            prom_provider: std::sync::Mutex::new(None),
-            prom_config: std::sync::Mutex::new(None),
             ssh_connection_pool,
-            data_dir,
             ops_server_mapper,
             ops_server_metric_mapper,
             ops_alert_mapper,
@@ -672,59 +590,6 @@ impl OpsMetricCollector {
             .unwrap_or(default)
     }
 
-    async fn read_string_config(&self, key: &str, default: &str) -> String {
-        self.system_config_mapper
-            .select_by_key(key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|po| po.config_value)
-            .map(|v| v.trim().to_string())
-            .unwrap_or_else(|| default.to_string())
-    }
-
-    /// 外部 Prometheus 指标源配置
-    async fn read_prometheus_config(&self) -> PrometheusConfig {
-        let encrypted_token = self.read_string_config("opsMetricSourceToken", "").await;
-        let token = if encrypted_token.is_empty() {
-            String::new()
-        } else {
-            credential_crypto::decrypt(&self.data_dir, &encrypted_token).unwrap_or_default()
-        };
-        PrometheusConfig {
-            base_url: self.read_string_config("opsMetricSourceUrl", "").await,
-            token,
-            allowlist: http_egress::parse_allowlist(
-                &self.read_string_config("opsMetricSourceAllowlist", "").await,
-            ),
-            // 内网访问为默认行为（不再提供配置项）
-            allow_intranet: true,
-            api_type: {
-                let v = self.read_string_config("opsMetricSourceApiType", "prometheus").await;
-                let lower = v.trim().to_ascii_lowercase();
-                if lower == "custom" || lower == "poseidon" {
-                    "custom".to_string()
-                } else {
-                    "prometheus".to_string()
-                }
-            },
-            auth_scheme: {
-                let v = self
-                    .read_string_config("opsMetricSourceAuthScheme", "bearer")
-                    .await;
-                match v.trim().to_ascii_lowercase().as_str() {
-                    "none" | "no" => "none".to_string(),
-                    _ => "bearer".to_string(),
-                }
-            },
-            series_path: self
-                .read_string_config("opsMetricSourceSeriesPath", "")
-                .await
-                .trim()
-                .to_string(),
-        }
-    }
-
     /// 网络质量告警配置（延迟阈值 ms, 丢包率阈值 %）
     async fn read_net_config(&self) -> (f64, f64) {
         let latency = self
@@ -881,34 +746,7 @@ impl OpsMetricCollector {
         let flap_config = self.read_flap_config().await;
         let spike_config = self.read_spike_config().await;
 
-        // 外部 Prometheus 指标源：配置变更时重建 Provider，保持网络/磁盘 prev 计数状态
-        let prom_config = self.read_prometheus_config().await;
-        // 需求 8：全局指标源地址非空 + 高级 → 资源指标改由外部来源提供（见 resolve_effective_source）
-        let global_url_configured = !prom_config.base_url.trim().is_empty();
-        {
-            let mut current = self.prom_config.lock().unwrap();
-            let changed = current.as_ref() != Some(&prom_config);
-            if changed {
-                use super::prometheus_metric_provider::{AuthScheme, QueryApi};
-                let api = QueryApi::from_config(&prom_config.api_type);
-                let auth_scheme = AuthScheme::from_config(&prom_config.auth_scheme);
-                let provider = super::prometheus_metric_provider::PrometheusMetricProvider::new(
-                    prom_config.base_url.clone(),
-                    if prom_config.token.is_empty() {
-                        None
-                    } else {
-                        Some(prom_config.token.clone())
-                    },
-                    prom_config.allowlist.clone(),
-                    prom_config.allow_intranet,
-                    api,
-                    auth_scheme,
-                    Some(prom_config.series_path.clone()),
-                );
-                *self.prom_provider.lock().unwrap() = Some(Arc::new(provider));
-                *current = Some(prom_config);
-            }
-        }
+        // 采集恒 SSH：外部指标源不参与采集（仅用于 agent 工具 / 看板查询），故无来源解析与 Provider 重建
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut handles = Vec::with_capacity(targets.len());
         for server in targets {
@@ -916,15 +754,6 @@ impl OpsMetricCollector {
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             let critical_ports = critical_ports.clone();
             let critical_procs = critical_procs.clone();
-            // 每台解析本轮有效来源（高级 + 全局指标源地址非空 → mixed：外部给资源指标，SSH 仍跑探测）
-            let effective_source =
-                resolve_effective_source(&server.metric_source, usage_level, global_url_configured);
-            tracing::debug!(
-                server_id = %server.id,
-                configured = %server.metric_source,
-                effective = effective_source.as_str(),
-                "[ops] 本轮指标采集来源"
-            );
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 // 按台硬超时：底层 SSH/gRPC exec 无超时，连接半开时会无限挂起并
@@ -946,7 +775,6 @@ impl OpsMetricCollector {
                         flap_config,
                         spike_config,
                         alerts_enabled,
-                        effective_source,
                     ),
                 )
                 .await
@@ -999,41 +827,13 @@ impl OpsMetricCollector {
         flap_config: (i64, u32),
         spike_config: (f64, f64, f64),
         alerts_enabled: bool,
-        effective_source: SourceKind,
     ) -> Result<(), String> {
         let ping_target = self.read_ping_target().await;
-        let prom_provider = self.prom_provider.lock().unwrap().clone();
 
-        // SSH 恒运行：mixed 语义下资源指标由外部源覆盖，但服务/容器/URL 探测与
-        // 关键端口/进程存活告警仍依赖 SSH 全量采样
-        let mut sample = self.ssh_provider.collect(server, &ping_target).await?;
+        // 采集恒 SSH 全量采样：外部指标源不参与服务器采集（用户决策），
+        // 阈值/突增/失联等告警判定全部基于 SSH 采样值
+        let sample = self.ssh_provider.collect(server, &ping_target).await?;
 
-        // 需求 8（用户决策：mixed 语义）：高级 + 已配置全局指标源 → 资源类字段以外部源为准，
-        // 与 SSH 采样做字段级 merge
-        if effective_source.needs_external() {
-            match prom_provider {
-                Some(provider) => match provider.collect(server, &ping_target).await {
-                    Ok(external) => {
-                        sample = merge_with_external(sample, external);
-                    }
-                    // blocker：外部源（Prometheus）抖动/失败绝不能算作本机采样失败 ——
-                    // 保留 SSH 采样，不判失联、不触发「主机失联」critical
-                    Err(e) => {
-                        tracing::warn!(
-                            server_id = %server.id,
-                            error = %e,
-                            "[ops] 外部指标源采集失败，保留 SSH 采样（不计采样失败）"
-                        );
-                    }
-                },
-                None => {
-                    tracing::warn!(
-                        server_id = %server.id,
-                        "[ops] 已配置全局指标源但 Provider 未就绪，本轮仅 SSH 采样"
-                    );
-                }
-            }
-        }
         let is_windows = sample.is_windows;
         let command = sample.command.clone();
 
@@ -1092,8 +892,7 @@ impl OpsMetricCollector {
             thread_count: sample.thread_count,
             max_threads: sample.max_threads,
             max_bandwidth: sample.max_bandwidth,
-            // 落库保留真实来源：merge 后 sample.source 已标为 prometheus（merge_with_external），
-            // 不得写死 "ssh"，否则 source 列永不为 prometheus（评审 A[1]/B[1]/C[F08]）
+            // 采集恒 SSH，source 恒为 'ssh'（由 SshMetricProvider::collect 固定写入）
             source: sample.source.clone(),
             create_time: None,
         };
@@ -2823,42 +2622,6 @@ fn parse_loadavg(output: &str) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// 将 SSH 全量采样与外部资源采样按字段级混合：
-/// 外部 Provider 仅覆盖资源类字段，SSH 保持服务/容器/URL 探测相关字段。
-fn merge_with_external(ssh: MetricSample, external: MetricSample) -> MetricSample {
-    MetricSample {
-        // 资源类字段：以 Prometheus 为准
-        cpu: external.cpu,
-        memory: external.memory,
-        disk: external.disk,
-        net_in: external.net_in,
-        net_out: external.net_out,
-        disk_read: external.disk_read,
-        disk_write: external.disk_write,
-        net_latency: external.net_latency,
-        net_loss: external.net_loss,
-        load_avg: external.load_avg,
-        uptime_seconds: external.uptime_seconds,
-        cpu_cores: external.cpu_cores,
-        memory_total_mb: external.memory_total_mb,
-        disk_total_mb: external.disk_total_mb,
-        physical_memory_mb: external.physical_memory_mb,
-        disks_json: external.disks_json,
-        max_bandwidth: external.max_bandwidth,
-        // 服务/连接/线程类字段：SSH 不可替代
-        connections: ssh.connections,
-        tcp_time_wait: ssh.tcp_time_wait,
-        max_conns: ssh.max_conns,
-        thread_count: ssh.thread_count,
-        max_threads: ssh.max_threads,
-        // 元信息：来源标记为外部，原始输出保留 SSH 的用于服务解析
-        source: external.source,
-        is_windows: ssh.is_windows,
-        raw_output: ssh.raw_output,
-        command: format!("{} | {}", ssh.command, external.command),
-    }
 }
 
 #[cfg(test)]

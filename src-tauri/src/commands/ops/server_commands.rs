@@ -111,7 +111,10 @@ async fn insert_server(
         update_time: Some(now.to_string()),
         notify_channel_ids: String::new(),
         group_id: String::new(),
-        metric_source: "ssh".to_string(),
+        // 已废弃：外部指标源不再参与服务器采集（仅用于 agent 工具/看板查询），
+        // 这两列仅为兼容保留列、不参与任何逻辑；但 OpsServerPo 是外部 crate 的结构体，
+        // 字面量必须给出字段值，故写中性空值（crates/** 不在本次写入范围）
+        metric_source: String::new(),
         metric_instance: String::new(),
     };
     state.ops_server_mapper.insert(&po).await?;
@@ -895,34 +898,6 @@ async fn run_obs_item_test(
         }
     }
     result
-}
-
-/// 更新单台服务器的指标源模式/实例（高级功能）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_server_metric_source_update(
-    state: State<'_, AppState>,
-    id: String,
-    metric_source: String,
-    metric_instance: Option<String>,
-) -> Result<Res<()>, AppError> {
-    require_advanced(&state).await?;
-    // 指标源白名单校验（评审 M7：防止写入任意值导致采集分支不可达）
-    if !matches!(metric_source.as_str(), "ssh" | "prometheus" | "mixed") {
-        return Err(AppError::Validation(format!(
-            "metric_source 仅支持 ssh/prometheus/mixed，收到: {metric_source}"
-        )));
-    }
-    let mut po = state
-        .ops_server_mapper
-        .get_by_id(&id)
-        .await?
-        .ok_or_else(|| AppError::NotFound("服务器不存在".into()))?;
-    po.metric_source = metric_source;
-    if let Some(instance) = metric_instance {
-        po.metric_instance = instance;
-    }
-    state.ops_server_mapper.update(&po).await?;
-    Ok(Res::ok(()))
 }
 
 // ─── 链路查询全局配置（单源，高级） ─────────────────────────────────

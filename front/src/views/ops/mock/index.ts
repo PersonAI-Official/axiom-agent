@@ -42,7 +42,7 @@ export const mockServers: Server[] = [
         location: '北京-A',
         groupId: '',
         notifyChannelIds: '',
-        metricSource: 'ssh',
+        metricSource: '',
         metricInstance: '',
     },
     {
@@ -74,7 +74,7 @@ export const mockServers: Server[] = [
         location: '北京-A',
         groupId: '',
         notifyChannelIds: '',
-        metricSource: 'ssh',
+        metricSource: '',
         metricInstance: '',
     },
     {
@@ -106,7 +106,7 @@ export const mockServers: Server[] = [
         location: '上海-B',
         groupId: '',
         notifyChannelIds: '',
-        metricSource: 'ssh',
+        metricSource: '',
         metricInstance: '',
     },
     {
@@ -138,7 +138,7 @@ export const mockServers: Server[] = [
         location: '上海-B',
         groupId: '',
         notifyChannelIds: '',
-        metricSource: 'ssh',
+        metricSource: '',
         metricInstance: '',
     },
     {
@@ -170,7 +170,7 @@ export const mockServers: Server[] = [
         location: '北京-A',
         groupId: '',
         notifyChannelIds: '',
-        metricSource: 'ssh',
+        metricSource: '',
         metricInstance: '',
     },
     {
@@ -202,7 +202,7 @@ export const mockServers: Server[] = [
         location: '上海-B',
         groupId: '',
         notifyChannelIds: '',
-        metricSource: 'ssh',
+        metricSource: '',
         metricInstance: '',
     },
 ]

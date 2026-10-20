@@ -22,9 +22,9 @@ export interface OpsServer {
     groupId: string
     /** 通知渠道 ID 列表（JSON 数组字符串，空=继承全局） */
     notifyChannelIds: string
-    /** 指标来源模式：ssh / prometheus / mixed */
-    metricSource: 'ssh' | 'prometheus' | 'mixed'
-    /** Prometheus 实例标签（空=继承 host:port） */
+    /** 已废弃：服务器级指标源不再参与采集（采集恒为 SSH 脚本）；字段保留仅为兼容后端返回 */
+    metricSource: '' | 'ssh' | 'prometheus' | 'mixed'
+    /** 已废弃：同上（Prometheus 实例标签） */
     metricInstance: string
 }
 
@@ -786,14 +786,6 @@ const ops = {
 
     traceServices() {
         return invokeCommand<OpsTraceServicesVo>('ops_trace_services')
-    },
-    /** 更新单台服务器指标源模式/实例（高级） */
-    serverMetricSourceUpdate(
-        id: string,
-        metricSource: 'ssh' | 'prometheus' | 'mixed',
-        metricInstance?: string,
-    ) {
-        return invokeCommand<null>('ops_server_metric_source_update', { id, metricSource, metricInstance })
     },
     /** 服务/容器状态基线列表（采集器周期刷新） */
     serviceList(serverId: string) {

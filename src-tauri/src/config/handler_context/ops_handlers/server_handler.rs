@@ -163,7 +163,9 @@ impl OpsServerHandler for TauriOpsServerHandler {
             update_time: Some(now),
             notify_channel_ids: String::new(),
             group_id: String::new(),
-            metric_source: "ssh".to_string(),
+            // 已废弃：外部指标源不再参与服务器采集（仅用于 agent 工具/看板查询）；
+            // OpsServerPo 字段来自外部 crate，字面量必须给出中性空值
+            metric_source: String::new(),
             metric_instance: String::new(),
         };
         block_on_async(self.deps.ops_server_mapper.insert(&po))

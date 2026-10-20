@@ -415,6 +415,10 @@ export async function handleMockCommand<T = unknown>(
         return delay(true as unknown as T)
 
         // ---- 服务器运维模式 ----
+    case 'ops_group_tree':
+        // 未覆盖时返回 null 会让 ServersPage 的 flatGroups 计算属性抛 TypeError（mock 下渲染报错），
+        // 这里给一个空分组树（mock 无分组数据）
+        return delay([] as unknown as T)
     case 'ops_server_list':
         return delay([] as unknown as T)
     case 'ops_server_export':
@@ -613,7 +617,6 @@ export async function handleMockCommand<T = unknown>(
         }] as unknown as T)
     case 'ops_trace_source_global_set':
     case 'ops_metric_source_global_set':
-    case 'ops_server_metric_source_update':
         return delay(null as unknown as T)
     case 'ops_alert_list': {
         const now = Date.now()

@@ -30,7 +30,8 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
 }
 
 // ---- 指标来源 / 链路来源（设置 → 运维配置 → 采集） ----
-// 仅高级模式可配置外部源；其余等级指标统一 SSH 采集，链路来源整块不渲染。
+// 这两个源只服务于智能体工具与看板查询，不参与服务器采集（采集恒为 SSH 脚本）；
+// 仅高级模式可配置，非高级不渲染链路来源整块。
 const $api = apiList as { ops: typeof opsApi }
 const opsConfig = useOpsConfigStore()
 const isAdvanced = computed(() => opsConfig.usageLevel === 'advanced')
@@ -94,14 +95,11 @@ function hostOf(url: string): string {
     }
 }
 
-/** 是否已配置外部指标源（非高级模式一律视为 SSH 采集） */
+/** 是否已配置外部指标源（仅用于智能体工具与看板查询；服务器采集恒为 SSH） */
 const metricConfigured = computed(() => isAdvanced.value && Boolean(metricCfg.value?.url?.trim()))
 
-/** 当前指标采集方式：未配置外部指标源即 SSH 采集 */
-const metricSourceText = computed(() => {
-    const url = isAdvanced.value ? metricCfg.value?.url?.trim() : ''
-    return url ? `外部指标源：${hostOf(url)}` : 'SSH 采集'
-})
+/** 当前指标采集方式：恒为 SSH 脚本采集（外部指标源只服务智能体工具与看板查询，不参与采集） */
+const metricSourceText = computed(() => 'SSH 脚本采集（完整采集脚本，含服务/容器/端口与访问探测）')
 
 /**
  * 指标来源形态（标签从哪来）：
@@ -133,8 +131,8 @@ function errorReason(err: unknown): string {
 const tagsCount = computed(() => metricTags.value.length)
 
 async function loadSources() {
-    // 来源接口均要求高级等级（后端 require_advanced）：非高级模式固定 SSH 采集，
-    // 不发起调用（否则开页即弹「该功能仅高级使用等级可用」），仅展示只读提示。
+    // 来源接口均要求高级等级（后端 require_advanced）：非高级不请求来源接口
+    // （否则开页即弹「该功能仅高级使用等级可用」），仅展示只读提示。
     if (!isAdvanced.value) {
         metricCfg.value = null
         traceCfg.value = null
@@ -738,21 +736,21 @@ const DB_REJECT_LEVEL_OPTIONS = [
             </section>
             <section class="section-block">
                 <div class="section-subtitle">指标来源</div>
-                <p class="section-desc">默认用 SSH 采集；接入外部指标源后，资源指标改由它提供，SSH 继续负责服务、进程与端口探测。</p>
+                <p class="section-desc">服务器指标采集恒为 SSH 脚本（完整采集脚本，含服务/容器/端口与访问探测）；此处配置的外部指标源仅用于智能体工具与看板查询，不参与服务器采集。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
                         <template #label>
                             <span>当前采集方式</span>
                             <el-tooltip
-                                content="未配置外部指标源时统一使用 SSH 采集（运行完整采集脚本，服务/容器/访问探测不可替代）；配置外部指标源后为混合采集（mixed）：资源指标取自外部源并与 SSH 采集做字段级 merge，SSH 采集继续运行，仍负责服务/进程/端口探测与告警。"
+                                content="服务器指标采集恒为 SSH 脚本采集（运行完整采集脚本，服务/容器/访问探测不可替代），不受外部指标源影响；外部指标源仅用于智能体工具与看板查询。"
                                 placement="top"
                             >
                                 <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                             </el-tooltip>
                         </template>
                         <div class="source-row">
-                            <el-tag :type="metricConfigured ? 'success' : 'info'" size="small" effect="plain">
-                                {{ metricConfigured ? '外部指标源' : 'SSH 采集' }}
+                            <el-tag type="info" size="small" effect="plain">
+                                SSH 采集
                             </el-tag>
                             <span class="ops-mono source-value">{{ metricSourceText }}</span>
                             <button
@@ -764,7 +762,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                                 配置
                             </button>
                         </div>
-                        <div v-if="!isAdvanced" class="hint">当前等级固定使用 SSH 采集；升级到高级模式可配置外部指标源。</div>
+                        <div v-if="!isAdvanced" class="hint">采集方式对所有等级均为 SSH 脚本；升级到高级模式可配置供智能体工具与看板查询的外部指标源。</div>
                     </el-form-item>
                     <el-form-item v-if="isAdvanced" class="span-2">
                         <template #label>
@@ -830,7 +828,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
             </section>
             <section v-if="isAdvanced" class="section-block">
                 <div class="section-subtitle">链路来源</div>
-                <p class="section-desc">接入链路服务后，可追踪一次请求在各服务间的耗时，定位慢在哪一跳。</p>
+                <p class="section-desc">链路源仅用于智能体工具与看板查询（按 TraceID 或条件检索链路），不参与服务器采集；接入后可追踪一次请求在各服务间的耗时，定位慢在哪一跳。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
                         <template #label>

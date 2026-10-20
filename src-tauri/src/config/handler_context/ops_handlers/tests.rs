@@ -165,7 +165,8 @@ fn server_po(id: &str, name: &str, status: &str, tags: &str) -> OpsServerPo {
         update_time: None,
         notify_channel_ids: String::new(),
         group_id: String::new(),
-        metric_source: "ssh".to_string(),
+        // 已废弃：两列仅为兼容保留（外部源不参与采集），测试替身写中性空值
+        metric_source: String::new(),
         metric_instance: String::new(),
     }
 }
@@ -1577,58 +1578,6 @@ fn migrate_tool_permissions_value_rewrites_legacy_keys() {
 
 
 // ─── 可观测 / 采集切换（需求 3 / 4 / 8） ──────────────────────
-
-/// 有效来源真值表（用户决策：mixed 语义 —— 外部提供资源指标，SSH 仍运行保留探测与告警）
-#[test]
-fn resolve_effective_source_truth_table() {
-    use crate::config::ops_metric_collector::{resolve_effective_source, SourceKind};
-    use crab_chatagent::UsageLevel;
-
-    // 非高级：无论服务器级配置与全局地址如何，一律 SSH（需求 2）
-    for configured in ["ssh", "prometheus", "mixed", ""] {
-        for url_configured in [false, true] {
-            assert_eq!(
-                resolve_effective_source(configured, UsageLevel::Basic, url_configured),
-                SourceKind::Ssh,
-                "非高级等级应恒为 SSH: configured={configured} url={url_configured}"
-            );
-        }
-    }
-    // 高级但未配置全局指标源地址：一律 SSH（可逆：取消配置即回退）
-    for configured in ["ssh", "prometheus", "mixed", ""] {
-        assert_eq!(
-            resolve_effective_source(configured, UsageLevel::Advanced, false),
-            SourceKind::Ssh,
-            "未配置全局指标源时应回退 SSH: configured={configured}"
-        );
-    }
-    // 高级 + 已配置全局指标源：服务器级显式 ssh 被尊重（不再被无条件覆盖）
-    for explicit in ["ssh", "SSH", " ssh "] {
-        assert_eq!(
-            resolve_effective_source(explicit, UsageLevel::Advanced, true),
-            SourceKind::Ssh,
-            "服务器级显式 ssh 必须被尊重: configured={explicit:?}"
-        );
-    }
-    // 其余（空 / prometheus / mixed / 未知值）→ mixed：资源指标取外部，SSH 仍运行
-    for configured in ["", "prometheus", "mixed", "unknown", "PROMETHEUS"] {
-        assert_eq!(
-            resolve_effective_source(configured, UsageLevel::Advanced, true),
-            SourceKind::Mixed,
-            "高级 + 全局指标源已配置应为 mixed 双源: configured={configured:?}"
-        );
-    }
-    // 中间等级同样不启用外部源
-    assert_eq!(
-        resolve_effective_source("prometheus", UsageLevel::Intermediate, true),
-        SourceKind::Ssh
-    );
-    // SourceKind 辅助语义
-    assert!(!SourceKind::Ssh.needs_external());
-    assert!(SourceKind::Mixed.needs_external());
-    assert_eq!(SourceKind::Ssh.as_str(), "ssh");
-    assert_eq!(SourceKind::Mixed.as_str(), "mixed");
-}
 
 /// 标签深钻：`/api/v1/labels` 响应 → 标签名列表
 #[test]

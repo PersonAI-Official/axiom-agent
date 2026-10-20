@@ -282,12 +282,12 @@ impl PrometheusMetricProvider {
         Ok((status, body, "Token"))
     }
 
+    /// 服务器实例标签：恒用 `host:port`。
+    ///
+    /// 已废弃：服务器级「指标实例」（`ops_server.metric_instance`）随「服务器级指标源」概念一并移除
+    /// （外部指标源不再参与服务器采集），本函数不再读取该列，列仅为兼容保留。
     fn instance_label(&self, server: &OpsServerPo) -> String {
-        if server.metric_instance.is_empty() {
-            format!("{}:{}", server.host, server.port)
-        } else {
-            server.metric_instance.clone()
-        }
+        format!("{}:{}", server.host, server.port)
     }
 
     /// 查询单值：按 API 形态分发到原生 / 业务封装实现
@@ -457,6 +457,9 @@ impl PrometheusMetricProvider {
     }
 }
 
+/// ⚠️ 服务器采集已恒为 SSH（用户决策：外部指标源不参与服务器采集，仅用于 agent 工具与看板查询），
+/// 因此本实现**不再处于采集路径上**；保留其查询/解析能力供后续「多源查询」复用
+/// （Phase 2 的主要入口是 [`PrometheusMetricProvider::query_series`] / `test_connection`）。
 #[async_trait::async_trait]
 impl MetricProvider for PrometheusMetricProvider {
     async fn collect(&self, server: &OpsServerPo, _ping_target: &str) -> Result<MetricSample, String> {

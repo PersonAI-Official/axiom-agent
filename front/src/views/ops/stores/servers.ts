@@ -120,7 +120,8 @@ function toServer(po: OpsServer, latest?: OpsMetricPoint): Server {
         location: po.location,
         groupId: po.groupId || '',
         notifyChannelIds: po.notifyChannelIds || '',
-        metricSource: po.metricSource || 'ssh',
+        // 已废弃：服务器级指标源不再参与采集（采集恒为 SSH），仅为兼容后端返回保留原样透传
+        metricSource: po.metricSource || '',
         metricInstance: po.metricInstance || '',
     }
 }

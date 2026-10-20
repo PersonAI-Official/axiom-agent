@@ -5,8 +5,7 @@ import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type { QuickAction, QuickActionResult, GroupTreeNode, OpsNotifyChannel } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
-import { useOpsConfigStore } from '../stores/config'
-import { Search, Plus, MessageSquare, MoreVertical, RefreshCw, Trash2, Plug, Folder, Pencil, Download, Upload, ChevronDown, Copy, Gauge } from 'lucide-vue-next'
+import { Search, Plus, MessageSquare, MoreVertical, RefreshCw, Trash2, Plug, Folder, Pencil, Download, Upload, ChevronDown, Copy } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
@@ -16,7 +15,6 @@ import ServerDetailDrawer from '../components/ServerDetailDrawer.vue'
 import ServerAddDialog from '../components/ServerAddDialog.vue'
 import ServerImportDialog from '../components/ServerImportDialog.vue'
 import ServerQuickActionDialog from '../components/ServerQuickActionDialog.vue'
-import ServerMetricSourceDialog from '../components/ServerMetricSourceDialog.vue'
 import ServiceProbeUrlDialog, { type ProbeUrlTarget } from '../components/ServiceProbeUrlDialog.vue'
 import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import ExcelJS from 'exceljs'
@@ -27,7 +25,6 @@ import type { Server, ServerDetail } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
 const opsNav = useOpsNavStore()
-const opsConfig = useOpsConfigStore()
 const store = useOpsServersStore()
 const chat = useOpsChatStore()
 
@@ -306,7 +303,7 @@ const flatGroups = computed(() => {
             if (n.children?.length) walk(n.children, depth + 1)
         })
     }
-    walk(groupTree.value, 0)
+    walk(groupTree.value ?? [], 0)
     return result
 })
 
@@ -506,28 +503,6 @@ async function saveProbeUrl(url: string | null) {
         if (activeId.value) {
             activeDetail.value = await store.detail(activeId.value)
         }
-    } catch {
-        /* invokeCommand 已统一弹错 */
-    }
-}
-
-// ─── 服务器指标源设置（高级功能，评审 M9） ─────────────────────────────────
-const metricSourceDialogOpen = ref(false)
-const metricSourceTarget = ref<Server | null>(null)
-
-function openMetricSource(srv: Server) {
-    metricSourceTarget.value = srv
-    metricSourceDialogOpen.value = true
-}
-
-async function saveMetricSource(source: 'ssh' | 'prometheus' | 'mixed', instance: string) {
-    const target = metricSourceTarget.value
-    if (!target) return
-    try {
-        await $api.ops.serverMetricSourceUpdate(target.id, source, instance)
-        metricSourceDialogOpen.value = false
-        ElMessage.success('指标源已更新，下一轮采集生效')
-        await store.load().catch(() => {})
     } catch {
         /* invokeCommand 已统一弹错 */
     }
@@ -770,13 +745,6 @@ async function saveMetricSource(source: 'ssh' | 'prometheus' | 'mixed', instance
                     <button class="menu-item" @click="reconnect(srv)">
                       <Plug :size="13" /> 连接测试
                     </button>
-                    <button
-                      v-if="opsConfig.usageLevel === 'advanced'"
-                      class="menu-item"
-                      @click="openMetricSource(srv)"
-                    >
-                      <Gauge :size="13" /> 指标源设置
-                    </button>
                     <div class="menu-divider" />
                     <button class="menu-item menu-item--danger" @click="removeServer(srv)">
                       <Trash2 :size="13" /> 删除
@@ -830,13 +798,6 @@ async function saveMetricSource(source: 'ssh' | 'prometheus' | 'mixed', instance
 
     <!-- 新增快捷操作弹窗 -->
     <ServerQuickActionDialog ref="quickActionDialogRef" v-model="quickActionModalOpen" @save="saveQuickAction" />
-
-    <!-- 指标源设置弹窗（高级） -->
-    <ServerMetricSourceDialog
-      v-model="metricSourceDialogOpen"
-      :target="metricSourceTarget"
-      @save="saveMetricSource"
-    />
 
     <!-- 绑定探测 URL 弹窗 -->
     <ServiceProbeUrlDialog v-model="probeUrlModalOpen" :target="probeUrlTarget" @save="saveProbeUrl" />
