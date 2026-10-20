@@ -676,8 +676,8 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     </el-form-item>
                     <el-form-item class="compact-switch">
                         <template #label>
-                            <span>开启服务 URL 探测</span>
-                            <el-tooltip content="指标采集时对已绑定 URL 的服务/容器做 HTTP 可访问性探测，失败触发告警，默认开启。" placement="top">
+                            <span>开启服务访问探测</span>
+                            <el-tooltip content="在「服务器管理」里给服务/容器填过「探测地址」（一般是它的健康检查页地址）后，采集时会顺带访问这个地址：连不上、超时或返回 5xx 就告警，恢复正常后自动消除。" placement="top">
                                 <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                             </el-tooltip>
                         </template>
@@ -685,12 +685,12 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             :model-value="props.form.opsUrlProbeEnabled"
                             @update:model-value="(value) => updateForm('opsUrlProbeEnabled', Boolean(value))"
                         />
-                        <span class="inline-hint">开启后探测已绑定 URL 的服务/容器可访问性</span>
+                        <span class="inline-hint">定期访问服务/容器上登记的探测地址，通了就正常、不通就告警</span>
                     </el-form-item>
                     <el-form-item>
                         <template #label>
-                            <span>URL 探测超时时间（秒）</span>
-                            <el-tooltip content="URL 探测超时时间（秒），范围 1-60，默认 5。" placement="top">
+                            <span>访问探测超时时间（秒）</span>
+                            <el-tooltip content="访问探测多久没响应就算失败（秒），范围 1-60，默认 5。" placement="top">
                                 <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                             </el-tooltip>
                         </template>
@@ -745,7 +745,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                         <template #label>
                             <span>当前采集方式</span>
                             <el-tooltip
-                                content="未配置外部指标源时统一使用 SSH 采集（运行完整采集脚本，服务/容器/URL 探测不可替代）；配置外部指标源后为混合采集（mixed）：资源指标取自外部源并与 SSH 采集做字段级 merge，SSH 采集继续运行，仍负责服务/进程/端口探测与告警。"
+                                content="未配置外部指标源时统一使用 SSH 采集（运行完整采集脚本，服务/容器/访问探测不可替代）；配置外部指标源后为混合采集（mixed）：资源指标取自外部源并与 SSH 采集做字段级 merge，SSH 采集继续运行，仍负责服务/进程/端口探测与告警。"
                                 placement="top"
                             >
                                 <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>

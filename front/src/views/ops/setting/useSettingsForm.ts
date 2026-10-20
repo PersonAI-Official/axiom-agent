@@ -404,7 +404,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     return
                 }
                 if (!Number.isInteger(settingsForm.value.opsUrlProbeTimeoutSec) || settingsForm.value.opsUrlProbeTimeoutSec < 1 || settingsForm.value.opsUrlProbeTimeoutSec > 60) {
-                    ElMessage.warning('URL 探测超时时间必须为 1-60 的整数')
+                    ElMessage.warning('访问探测超时时间必须为 1-60 的整数')
                     return
                 }
                 if (!settingsForm.value.opsMetricRetentionHours || settingsForm.value.opsMetricRetentionHours < 1) {

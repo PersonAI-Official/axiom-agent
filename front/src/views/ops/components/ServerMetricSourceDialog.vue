@@ -63,7 +63,7 @@ function onSave() {
           <el-radio-button value="mixed">混合</el-radio-button>
         </el-radio-group>
         <div class="form-tip">
-          SSH：运行完整采集脚本（服务/容器/URL 探测不可替代）；Prometheus：仅覆盖资源指标；混合：SSH 全量 + Prometheus 覆盖资源字段。Prometheus 需先在「设置 → 运维配置 → 指标来源」配置全局地址。
+          SSH：运行完整采集脚本（服务/容器/访问探测不可替代）；Prometheus：仅覆盖资源指标；混合：SSH 全量 + Prometheus 覆盖资源字段。Prometheus 需先在「设置 → 运维配置 → 指标来源」配置全局地址。
         </div>
       </div>
       <div>
