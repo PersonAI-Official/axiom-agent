@@ -2061,9 +2061,15 @@ async fn custom_provider_over_local_http_extracts_tags_with_bearer() {
     let req = gateway.request();
     let lower = req.to_ascii_lowercase();
     assert!(lower.starts_with("get "), "{req}");
+    // task-16：custom 端点按配置**原样**使用，配置里的尾斜杠不得被规整掉
+    // （真实网关对缺尾斜杠形式返回 301，而出网层 Policy::none 有意不跟随）
     assert!(
-        req.contains("/api/monitor/prometheus/query_range?promql=up"),
-        "{req}"
+        req.contains("/api/monitor/prometheus/query_range/?promql=up"),
+        "尾斜杠被规整掉（会撞网关 301）：{req}"
+    );
+    assert!(
+        !req.contains("query_range?promql"),
+        "端点被改写：{req}"
     );
     assert!(
         req.contains("start=1760000000000") && req.contains("end=1760000900000"),

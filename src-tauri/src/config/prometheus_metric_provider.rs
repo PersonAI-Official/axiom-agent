@@ -155,8 +155,15 @@ impl PrometheusMetricProvider {
                     .unwrap_or_else(|| "data".to_string()),
             ),
         };
+        // 业务封装端点由用户按网关要求配置（尾斜杠可能是语义的一部分——真实网关对缺斜杠
+        // 形式会 301，而出网层有意不跟随重定向），故**原样使用**；原生形态需要拼接
+        // `/api/v1/...` 路径，去掉尾斜杠避免出现 `//api`。
+        let base_url = match api {
+            QueryApi::Native => base_url.trim_end_matches('/').to_string(),
+            QueryApi::Custom => base_url,
+        };
         Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url,
             token,
             allowlist,
             allow_intranet,
@@ -183,6 +190,23 @@ impl PrometheusMetricProvider {
             },
         };
         Some((scheme, token))
+    }
+
+    /// 业务封装查询 URL：**原样使用**用户配置的端点（含尾斜杠，不做路径改写；
+    /// 真实网关对缺尾斜杠形式会 301，而出网层有意不跟随重定向），
+    /// 端点自带 query 串时用 `&` 追加参数。
+    fn custom_query_url(
+        base_url: &str,
+        encoded_promql: &str,
+        start_ms: u64,
+        end_ms: u64,
+        step_secs: u64,
+    ) -> String {
+        format!(
+            "{}{}promql={encoded_promql}&start={start_ms}&end={end_ms}&step={step_secs}",
+            base_url,
+            if base_url.contains('?') { "&" } else { "?" }
+        )
     }
 
     /// 业务封装取响应：先按配置鉴权（Bearer / 无），401/403 自动换 Token scheme 重试
@@ -276,14 +300,14 @@ impl PrometheusMetricProvider {
     async fn query_first_value_custom(&self, query: &str) -> Result<f64, String> {
         let (start_ms, end_ms) = Self::time_window();
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let url = format!(
-            "{}{}promql={encoded}&start={start_ms}&end={end_ms}&step=60",
-            self.base_url,
-            if self.base_url.contains('?') { "&" } else { "?" }
-        );
+        let url = Self::custom_query_url(&self.base_url, &encoded, start_ms, end_ms, 60);
         let (status, body, _scheme) = self.fetch_custom(&url, None).await?;
         if status != 200 {
-            return Err(format!("业务封装指标查询返回非 200: {status}"));
+            // 携带响应片段：301（缺尾斜杠）/401（鉴权 scheme）/网关错误都能直接看出来
+            let excerpt: String = body.chars().take(200).collect();
+            return Err(format!(
+                "业务封装指标查询返回非 200: {status}，响应片段: {excerpt}"
+            ));
         }
         match parse_business_value(&body, self.series_path.as_deref())? {
             Some(value) => Ok(value),
@@ -315,11 +339,7 @@ impl PrometheusMetricProvider {
             }
             QueryApi::Custom => {
                 let (start_ms, end_ms) = Self::time_window();
-                let url = format!(
-                    "{}{}promql={encoded}&start={start_ms}&end={end_ms}&step=60",
-                    self.base_url,
-                    if self.base_url.contains('?') { "&" } else { "?" }
-                );
+                let url = Self::custom_query_url(&self.base_url, &encoded, start_ms, end_ms, 60);
                 let (status, body, scheme) = self.fetch_custom(&url, None).await?;
                 (status, body, scheme)
             }
@@ -361,11 +381,7 @@ impl PrometheusMetricProvider {
                 let (default_start, default_end) = Self::time_window();
                 let start = start_ms.unwrap_or(default_start);
                 let end = end_ms.unwrap_or(default_end);
-                format!(
-                    "{}{}promql={encoded}&start={start}&end={end}&step={step_secs}",
-                    self.base_url,
-                    if self.base_url.contains('?') { "&" } else { "?" }
-                )
+                Self::custom_query_url(&self.base_url, &encoded, start, end, step_secs)
             }
         };
         let (status, body) = match self.api {
@@ -647,8 +663,49 @@ fn parse_series_results(body: &str, limit: usize, path: Option<&str>) -> Option<
 mod tests {
     use super::{
         merge_series_label_values, navigate_dot_path, parse_business_value, parse_first_value,
-        parse_last_matrix_value, parse_series_count, parse_series_results, AuthScheme, QueryApi,
+        parse_last_matrix_value, parse_series_count, parse_series_results, AuthScheme,
+        PrometheusMetricProvider, QueryApi,
     };
+
+    /// 端点规整（task-16）：业务封装**原样保留**用户配置的端点（尾斜杠可能语义相关——
+    /// 真实网关对缺尾斜杠形式会 301，而出网层 Policy::none 有意不跟随）；
+    /// 原生形态仍去尾斜杠，避免拼出 `//api/v1/...`
+    #[test]
+    fn provider_url_keeps_custom_endpoint_verbatim_and_trims_native() {
+        let custom = PrometheusMetricProvider::new(
+            "https://gw.example.com/api/monitor/prometheus/query_range/".to_string(),
+            None,
+            vec!["gw.example.com".to_string()],
+            true,
+            QueryApi::Custom,
+            AuthScheme::Bearer,
+            Some("data".to_string()),
+        );
+        assert_eq!(
+            custom.base_url,
+            "https://gw.example.com/api/monitor/prometheus/query_range/"
+        );
+        assert_eq!(
+            PrometheusMetricProvider::custom_query_url(&custom.base_url, "up", 1, 2, 60),
+            "https://gw.example.com/api/monitor/prometheus/query_range/?promql=up&start=1&end=2&step=60"
+        );
+        // 端点自带 query 串 → 用 `&` 追加，不破坏既有参数
+        assert_eq!(
+            PrometheusMetricProvider::custom_query_url("https://gw.example.com/q?token=1", "up", 1, 2, 60),
+            "https://gw.example.com/q?token=1&promql=up&start=1&end=2&step=60"
+        );
+
+        let native = PrometheusMetricProvider::new(
+            "https://prom.example.com/prom/".to_string(),
+            None,
+            vec!["prom.example.com".to_string()],
+            true,
+            QueryApi::Native,
+            AuthScheme::Bearer,
+            None,
+        );
+        assert_eq!(native.base_url, "https://prom.example.com/prom");
+    }
 
     /// 点路径导航：逐段下钻，缺段返回 None
     #[test]
