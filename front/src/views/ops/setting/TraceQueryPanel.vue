@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
@@ -40,16 +40,46 @@ const viewRaw = ref(false)
 // 会话内出现过的服务名（NL 上下文）
 const seenServices = ref<string[]>([])
 
+// ─── 服务列表（数据源拉取；业务封装端点因接口而异） ──────
+const serviceOptions = ref<string[]>([])
+const servicesSupported = ref(false)
+const servicesLoading = ref(false)
+
+async function loadServices() {
+    if (servicesLoading.value) return
+    try {
+        servicesLoading.value = true
+        const res = await $api.ops.traceServices()
+        servicesSupported.value = res?.supported ?? false
+        serviceOptions.value = res?.services ?? []
+    } catch {
+        servicesSupported.value = false
+    } finally {
+        servicesLoading.value = false
+    }
+}
+
+/** 下拉选项 = 数据源服务列表 + 会话内出现过的服务名（去重） */
+const serviceSelectOptions = computed(() => {
+    const all = [...serviceOptions.value, ...seenServices.value]
+    return [...new Set(all)]
+})
+
 function rememberService(s: string | undefined) {
     if (s && !seenServices.value.includes(s)) {
         seenServices.value = [s, ...seenServices.value].slice(0, 12)
     }
 }
 
+// 进入面板即拉取服务列表（标准 Jaeger 端点）；失败静默，用户仍可手输
+onMounted(() => {
+    void loadServices()
+})
+
 async function askNl() {
     const q = nlText.value.trim()
     if (!q) {
-        ElMessage.warning('请描述要查询的链路，如：collie-api 最近 10 分钟超过 500ms 的链路')
+        ElMessage.warning('请描述要查询的链路，如：order-service 最近 10 分钟超过 500ms 的链路')
         return
     }
     try {
@@ -376,7 +406,7 @@ function durationText(ms: number): string {
     <div class="nl-bar">
       <el-input
         v-model="nlText"
-        placeholder="用自然语言查链路，如：collie-api 最近 10 分钟超过 500ms 的链路"
+        placeholder="用自然语言查链路，如：order-service 最近 10 分钟超过 500ms 的链路"
         clearable
         @keyup.enter="askNl"
       />
@@ -386,8 +416,20 @@ function durationText(ms: number): string {
 
     <!-- 结构化高级表单：与智能体生成同结构，回填后可改再查 -->
     <el-form label-width="110px" label-position="left" :disabled="loading || nlLoading" class="adv-form">
-      <el-form-item label="服务/应用">
-        <el-input v-model="form.service" placeholder="服务/应用名（业务封装端点必填，如 collie-api）" clearable @keyup.enter="runSearch" />
+      <el-form-item label="服务">
+        <el-select
+          v-model="form.service"
+          class="service-select"
+          :placeholder="servicesSupported ? '选择服务，可输入过滤；留空查全部服务' : '服务名，留空查全部服务'"
+          clearable
+          filterable
+          allow-create
+          default-first-option
+          :loading="servicesLoading"
+          @visible-change="(v: boolean) => v && !serviceOptions.length && servicesSupported && loadServices()"
+        >
+          <el-option v-for="s in serviceSelectOptions" :key="s" :label="s" :value="s" />
+        </el-select>
       </el-form-item>
       <el-form-item label="操作（可选）">
         <el-input v-model="form.operation" placeholder="接口/操作名，可空" clearable @keyup.enter="runSearch" />
@@ -476,7 +518,7 @@ function durationText(ms: number): string {
         </div>
       </template>
       <template v-else>
-        <div v-if="emptyResult && !viewRaw" class="parse-hint">时间范围内没有链路记录，可调整条件或时间范围后重试</div>
+        <div v-if="emptyResult && !viewRaw" class="empty-hint">该时间范围内没有链路记录</div>
         <div v-else-if="parseFailed && !viewRaw" class="parse-hint">无法按已知结构解析响应，展示原始 JSON（可在「配置」中调整请求模板或反馈响应结构）</div>
         <pre class="ops-mono json-view">{{ prettyBody(result.raw) }}</pre>
       </template>
@@ -514,6 +556,8 @@ function durationText(ms: number): string {
 .truncated-tag { color: var(--el-color-warning); }
 .raw-toggle { height: 24px; padding: 0 8px; font-size: 12px; }
 .parse-hint { font-size: 12px; color: var(--el-color-warning); margin-bottom: 8px; }
+.empty-hint { font-size: 12px; color: var(--app-text-secondary, var(--el-text-color-secondary)); margin-bottom: 8px; }
+.service-select { width: 100%; }
 
 .trace-list { display: flex; flex-direction: column; gap: 6px; }
 .trace-item {

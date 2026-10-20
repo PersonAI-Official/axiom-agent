@@ -223,6 +223,15 @@ export interface OpsTraceNlVo {
     requestUrl: string
 }
 
+/** 链路服务列表返回（标准 Jaeger 提供；业务封装端点因接口而异） */
+export interface OpsTraceServicesVo {
+    services: string[]
+    supported: boolean
+    elapsedMs: number
+    authScheme: string
+    requestUrl: string
+}
+
 /** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */
 export interface OpsServerService {
     id: string
@@ -806,6 +815,10 @@ const ops = {
     /** 自然语言查链路：智能体生成结构化参数并执行，返回可编辑参数 + 一句话解释 */
     traceNlQuery(question: string, recent?: { services: string[] }) {
         return invokeCommand<OpsTraceNlVo>('ops_trace_nl_query', { question, recent })
+    },
+
+    traceServices() {
+        return invokeCommand<OpsTraceServicesVo>('ops_trace_services')
     },
     /** 更新单台服务器指标源模式/实例（高级） */
     serverMetricSourceUpdate(

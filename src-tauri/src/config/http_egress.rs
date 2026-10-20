@@ -207,7 +207,7 @@ pub async fn fetch_text(
 
 /// 发起安全出网请求（GET 或 POST JSON），支持额外自定义头，返回 (status, body)
 ///
-/// `extra_headers` 为模板自定义头（如 x-poseidon-env）；`json_body` 非空时用
+/// `extra_headers` 为模板自定义头（如 x-custom-env）；`json_body` 非空时用
 /// POST（application/json），否则 GET。`authorization` 为 (鉴权 scheme, 凭据)。
 pub async fn fetch_json_request(
     url: &str,

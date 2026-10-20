@@ -516,7 +516,7 @@ export async function handleMockCommand<T = unknown>(
                     traces: [
                         {
                             traceId: 'mock-trace-0001',
-                            service: 'collie-api',
+                            service: 'order-service',
                             operation: 'GET /api/v1/orders',
                             duration: 486,
                             start: Date.now() - 60000,
@@ -529,10 +529,18 @@ export async function handleMockCommand<T = unknown>(
             authScheme: 'Bearer',
             requestUrl: 'mock://trace/search',
         } as unknown as T)
+    case 'ops_trace_services':
+        return delay({
+            services: ['order-service', 'user-service', 'gateway'],
+            supported: true,
+            elapsedMs: 120,
+            authScheme: '',
+            requestUrl: 'mock://trace/services',
+        } as unknown as T)
     case 'ops_trace_nl_query':
         return delay({
-            params: { service: 'collie-api', state: 'all', limit: 15, lookbackMinutes: 10 },
-            explain: '查询 collie-api 最近 10 分钟的全部链路，按开始时间排序',
+            params: { service: 'order-service', state: 'all', limit: 15, lookbackMinutes: 10 },
+            explain: '查询 order-service 最近 10 分钟的全部链路，按开始时间排序',
             raw: JSON.stringify({ data: { traces: [] } }),
             truncated: false,
             authScheme: 'Bearer',
@@ -544,7 +552,7 @@ export async function handleMockCommand<T = unknown>(
             explain: '按 application 标签聚合 JVM 堆内存并换算为 MB，返回近 5 分钟趋势',
             series: [
                 {
-                    labels: [['__name__', 'jvm_memory_used_bytes'], ['application', 'collie-api']],
+                    labels: [['__name__', 'jvm_memory_used_bytes'], ['application', 'order-service']],
                     points: [[1792414401, 611.46], [1792414701, 620.11], [1792415001, 618.72]],
                 },
             ],

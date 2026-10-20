@@ -109,7 +109,7 @@ const recentContext = computed(() => {
 async function askNl() {
     const q = nlText.value.trim()
     if (!q) {
-        ElMessage.warning('请描述要查询的指标，如：prod 环境 collie-api 的 JVM 堆内存')
+        ElMessage.warning('请描述要查询的指标，如：prod 环境 order-service 的 JVM 堆内存')
         return
     }
     try {
@@ -243,7 +243,7 @@ onMounted(async () => {
     <div class="nl-bar">
       <el-input
         v-model="nlText"
-        placeholder="用自然语言查指标，如：prod 环境 collie-api 的 JVM 堆内存趋势"
+        placeholder="用自然语言查指标，如：prod 环境 order-service 的 JVM 堆内存趋势"
         clearable
         @keyup.enter="askNl"
       />

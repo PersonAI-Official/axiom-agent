@@ -1044,7 +1044,7 @@ pub async fn ops_trace_source_global_set(
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsTraceSearchParams {
-    /// 服务/应用名（业务封装端点必填，如 app-datapulse-ai）
+    /// 服务名（可空：不填查全部服务；业务封装端点是否必填依接口约定）
     pub service: Option<String>,
     /// 操作/接口名（可选）
     pub operation: Option<String>,
@@ -1308,6 +1308,118 @@ pub async fn ops_trace_search(
     }))
 }
 
+/// 链路服务列表返回
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTraceServicesVo {
+    /// 服务名列表
+    pub services: Vec<String>,
+    /// 数据源是否提供服务列表接口（业务封装端点因接口而异，通常不可用）
+    pub supported: bool,
+    /// 耗时（毫秒）
+    pub elapsed_ms: u64,
+    /// 实际鉴权 scheme："Bearer" / "Token" / ""（无鉴权）
+    pub auth_scheme: String,
+    /// 实际请求 URL（截断 300）
+    pub request_url: String,
+}
+
+/// 链路服务列表（高级）：标准 Jaeger → GET {base}/api/services；
+/// 业务封装端点的服务列表接口因端点而异（无通用约定），返回 supported=false 交由用户手填
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_trace_services(state: State<'_, AppState>) -> Result<Res<OpsTraceServicesVo>, AppError> {
+    require_advanced(&state).await?;
+    let base = get_system_config(&state, "opsTraceSourceUrl")
+        .await
+        .unwrap_or_default();
+    let base = base.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err(AppError::Validation(
+            "请先在「配置」弹窗中填写链路源地址并保存".into(),
+        ));
+    }
+    let api_type = get_system_config(&state, "opsTraceSourceApiType")
+        .await
+        .unwrap_or_else(|| "jaeger".to_string());
+    if api_type != "jaeger" {
+        return Ok(Res::ok(OpsTraceServicesVo {
+            services: vec![],
+            supported: false,
+            elapsed_ms: 0,
+            auth_scheme: String::new(),
+            request_url: String::new(),
+        }));
+    }
+    let token = {
+        let encrypted = get_system_config(&state, "opsTraceSourceToken")
+            .await
+            .unwrap_or_default();
+        if encrypted.is_empty() {
+            String::new()
+        } else {
+            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+        }
+    };
+    let allowlist = crate::config::http_egress::parse_allowlist(
+        &get_system_config(&state, "opsTraceSourceAllowlist")
+            .await
+            .unwrap_or_default(),
+    );
+    let url = format!("{base}/api/services");
+    let t0 = std::time::Instant::now();
+    let (status, resp, scheme) = trace_fetch_with(&url, "get", &[], None, &allowlist, &token).await?;
+    let elapsed = t0.elapsed().as_millis() as u64;
+    if status != 200 {
+        let excerpt: String = resp.chars().take(200).collect();
+        return Err(AppError::Business(format!(
+            "服务列表接口返回 HTTP {status}，响应片段: {excerpt}"
+        )));
+    }
+    let services = parse_trace_services(&resp);
+    Ok(Res::ok(OpsTraceServicesVo {
+        services,
+        supported: true,
+        elapsed_ms: elapsed,
+        auth_scheme: scheme,
+        request_url: if url.len() > 300 {
+            url.chars().take(300).collect()
+        } else {
+            url
+        },
+    }))
+}
+
+/// 服务列表解析：兼容 {"data":["svc",..]} / 顶层数组 / {"data":[{"serviceName"|"name":..}]}
+fn parse_trace_services(resp: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(resp) else {
+        return vec![];
+    };
+    let arr = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| v.as_array());
+    let mut out: Vec<String> = arr
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    if let Some(s) = x.as_str() {
+                        Some(s.to_string())
+                    } else {
+                        x.get("serviceName")
+                            .or_else(|| x.get("name"))
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string)
+                    }
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// 带「模板自定义头 + 请求体」的链路请求：先 Bearer，401/403 换 Token scheme 重试
 async fn trace_fetch_with(
     url: &str,
@@ -1432,7 +1544,7 @@ pub async fn ops_trace_nl_query(
          {contract}\n\
          只输出一行 JSON：{{\"service\":\"\",\"operation\":\"\",\"state\":\"all|error|success\",\"minDurationMs\":0,\"limit\":15,\"lookbackMinutes\":30,\"traceId\":\"\",\"explain\":\"一句话解释\"}}\n\
          规则：\n\
-         1. 不确定的字段留空或 0；service 通常必填（应用/服务名）\n\
+         1. 不确定的字段留空或 0；service 可空——用户没指明服务名时不填（将查询全部服务，不要猜测）\n\
          2. 用户没提错误/成功过滤时 state 用 all；提到「报错/失败」用 error，「成功」用 success\n\
          3. 「最近 10 分钟」→ lookbackMinutes=10；「超过 500ms」→ minDurationMs=500\n\
          4. 用户提到的应用名原样填 service；traceId 出现时其他条件置空\n\
@@ -1441,7 +1553,7 @@ pub async fn ops_trace_nl_query(
         recent_ctx_section = if recent_ctx.is_empty() {
             String::new()
         } else {
-            format!("本会话最近出现过的服务/应用名样例（JSON）：{recent_ctx}\n")
+            format!("本会话最近出现过的服务名样例（JSON）：{recent_ctx}\n")
         },
     );
     let mut ctx = ChatContextManager::new();
@@ -1575,9 +1687,7 @@ fn parse_trace_nl(answer: &str) -> Option<(OpsTraceSearchParams, String)> {
         lookback_minutes: v.get("lookbackMinutes").and_then(|x| x.as_u64()).filter(|n| *n > 0),
         trace_id: pick_str(&["traceId", "traceID", "trace_id"]),
     };
-    if params.service.is_none() && params.trace_id.is_none() {
-        return None;
-    }
+    // service/traceId 均空也放行：service 缺省 = 查询全部服务（{service} 占位符自动省略）
     let explain = v
         .get("explain")
         .and_then(|e| e.as_str())
