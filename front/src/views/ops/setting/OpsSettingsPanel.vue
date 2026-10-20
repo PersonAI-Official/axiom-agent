@@ -55,10 +55,6 @@ const traceServicesSupported = ref(true)
 const servicesProbed = ref(false)
 const servicesLoading = ref(false)
 
-/** 看板取数示例（可复制；近实时：宿主秒级轮询，同一参数在 RATE_LIMIT_MS 窗口内复用缓存） */
-const PROMQL_SNIPPET = 'window.axiom.getData(\'promql\', { query: \'up\', rangeMinutes: 5, stepSecs: 15 })'
-const TRACES_SNIPPET = 'window.axiom.getData(\'traces\', { service: \'order-service\', limit: 15, lookbackMinutes: 30 })'
-
 /** 取地址 host（非法地址原样展示） */
 function hostOf(url: string): string {
     try {
@@ -171,15 +167,6 @@ async function loadTraceServices() {
 function openObsDialog(kind: ObsSourceKind) {
     dialogKind.value = kind
     dialogOpen.value = true
-}
-
-async function copySnippet(text: string) {
-    try {
-        await navigator.clipboard.writeText(text)
-        ElMessage.success('已复制')
-    } catch {
-        ElMessage.warning('复制失败，请手动选择文本复制')
-    }
 }
 
 // 设置页在该面板可见且切到「运维配置」页签时才拉取来源配置（等级切换后即时重算）
@@ -801,21 +788,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     <template v-else>尚未配置指标源：请先在「当前采集方式」点「配置」填写地址与白名单，再刷新标签。</template>
                 </div>
             </el-form-item>
-            <el-form-item class="span-2">
-                <template #label>
-                    <span>看板调用示例</span>
-                    <el-tooltip
-                        content="看板组件 HTML 中调用 window.axiom.getData('promql', …) 取指标数据；刷新语义为近实时（秒级轮询），宿主按「数据源 + 参数」分键，同一参数在 RATE_LIMIT_MS（3 秒）窗口内复用缓存（不同 query 各自独立取数）。"
-                        placement="top"
-                    >
-                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                </template>
-                <div class="snippet-row">
-                    <code class="snippet">{{ PROMQL_SNIPPET }}</code>
-                    <button type="button" class="ops-btn-ghost source-btn" @click="copySnippet(PROMQL_SNIPPET)">复制</button>
-                </div>
-            </el-form-item>
         </div>
     </section>
     <section v-if="isAdvanced" class="section-card">
@@ -853,21 +825,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     <template v-if="!traceServicesSupported">该链路源未提供标准服务列表接口</template>
                     <template v-else-if="traceServices.length">已发现 {{ traceServices.length }} 个服务：{{ traceServices.join('、') }}</template>
                     <template v-else>未发现服务（检查地址/白名单或该实例暂无数据）</template>
-                </div>
-            </el-form-item>
-            <el-form-item class="span-2">
-                <template #label>
-                    <span>看板调用示例</span>
-                    <el-tooltip
-                        content="看板组件 HTML 中调用 window.axiom.getData('traces', …) 取链路数据；刷新语义为近实时（秒级轮询），宿主按「数据源 + 参数」分键，同一参数在 RATE_LIMIT_MS（3 秒）窗口内复用缓存（不同查询条件各自独立取数）。"
-                        placement="top"
-                    >
-                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                </template>
-                <div class="snippet-row">
-                    <code class="snippet">{{ TRACES_SNIPPET }}</code>
-                    <button type="button" class="ops-btn-ghost source-btn" @click="copySnippet(TRACES_SNIPPET)">复制</button>
                 </div>
             </el-form-item>
         </div>
@@ -1063,25 +1020,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
 .tag-values {
     color: var(--app-text-secondary);
     word-break: break-all;
-}
-
-.snippet-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.snippet {
-    flex: 1;
-    min-width: 0;
-    overflow-x: auto;
-    white-space: nowrap;
-    padding: 6px 10px;
-    font-size: 12px;
-    color: var(--app-text);
-    border: 1px solid var(--app-line);
-    border-radius: var(--app-radius-xs);
-    background: rgba(var(--app-text-rgb), 0.04);
 }
 </style>
 
