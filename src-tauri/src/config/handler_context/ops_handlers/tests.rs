@@ -1928,6 +1928,285 @@ fn trace_source_set_request_tolerates_legacy_fields() {
     assert!(req.token.is_none());
 }
 
+// ─── task-15：本地真实 HTTP 端到端（真实 TCP/HTTP 栈 + 真 Provider，零外网） ─────
+
+/// 网关替身返回的真实业务封装信封（`series_path=data`）：
+/// 第 2 条与第 1 条标签重复（验证去重）、第 3 条含 `__name__`（验证非 `__` 优先）
+const GATEWAY_ENVELOPE: &str = r#"{"message":"success","code":0,"data":[
+    {"metric":{"app":"web","job":"api","instance":"10.0.0.1:9100"},"values":[[1760000000,"1"]]},
+    {"metric":{"app":"web","job":"api"},"values":[[1760000060,"1"]]},
+    {"metric":{"__name__":"biz_metric","app":"web"},"values":[[1760000060,"1"]]}]}"#;
+
+/// 本地封装网关替身：[`std::net::TcpListener`] 绑 `127.0.0.1:0` 动态端口，
+/// 按序服务给定响应后退出（读完请求头即回，`Connection: close`），全程零外网。
+struct LocalGateway {
+    port: u16,
+    req_rx: std::sync::mpsc::Receiver<String>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+impl LocalGateway {
+    fn start(responses: Vec<(&'static str, String)>) -> Self {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        listener.set_nonblocking(true).expect("accept 非阻塞");
+        let port = listener.local_addr().expect("读取本地端口").port();
+        let (tx, req_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            // 用例未发够请求时不阻塞：最多等 5s 即退出并释放 listener
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut served = 0usize;
+            while served < responses.len() {
+                let accepted: Option<std::net::TcpStream> = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break Some(stream),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if std::time::Instant::now() >= deadline {
+                                break None;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(_) => break None,
+                    }
+                };
+                let Some(mut stream) = accepted else { return };
+                // accept 出的 socket 需显式回到阻塞模式（listener 上设过 nonblocking，避免
+                // 「客户端还没发字节就 WouldBlock → 误读成空请求」的竞态），再设读超时兜底
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                // 空连接（本机代理探活等）不消耗响应
+                if buf.is_empty() {
+                    continue;
+                }
+                let (status, body) = &responses[served];
+                let _ = tx.send(String::from_utf8_lossy(&buf).to_string());
+                let resp = format!(
+                    "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                served += 1;
+            }
+        });
+        Self {
+            port,
+            req_rx,
+            handle,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// 取下一个请求原文（5s 上限，避免用例挂死）
+    fn request(&self) -> String {
+        self.req_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("本地网关应在 5s 内收到请求")
+    }
+
+    fn finish(self) {
+        self.handle.join().expect("本地网关线程正常退出");
+    }
+}
+
+/// 真 HTTP 端到端成功路径：`build_metric_provider(cfg).query_series(..)`（即
+/// `refresh_metric_tags_custom` 的同一条链路）→ 本地网关 → 信封解析 → 标签并集。
+/// 断言请求含查询参数与 `Authorization: Bearer`，响应标签非 `__` 优先且去重。
+#[tokio::test]
+async fn custom_provider_over_local_http_extracts_tags_with_bearer() {
+    use crate::commands::ops::{
+        build_metric_provider, MetricSourceConfig, MAX_METRIC_TAG_LABELS, MAX_METRIC_TAG_VALUES,
+    };
+    use crate::config::prometheus_metric_provider::merge_series_label_values;
+
+    let gateway = LocalGateway::start(vec![("HTTP/1.1 200 OK", GATEWAY_ENVELOPE.to_string())]);
+    let token = "t-local-e2e-secret";
+    let cfg = MetricSourceConfig {
+        // 带末尾 '/'（用户真实配置形状）验证 Provider 会规整
+        base_url: gateway.url("/api/monitor/prometheus/query_range/"),
+        token: token.to_string(),
+        allowlist: "127.0.0.1".to_string(),
+        api_type: "custom".to_string(),
+        auth_scheme: "bearer".to_string(),
+        series_path: "data".to_string(),
+    };
+
+    let series = build_metric_provider(&cfg)
+        .query_series("up", Some(1760000000000), Some(1760000900000), 60, 50)
+        .await
+        .expect("本地封装网关应返回可解析序列");
+    let tags = merge_series_label_values(&series, MAX_METRIC_TAG_LABELS, MAX_METRIC_TAG_VALUES);
+    assert_eq!(
+        tags,
+        vec![
+            ("app".to_string(), vec!["web".to_string()]),
+            ("instance".to_string(), vec!["10.0.0.1:9100".to_string()]),
+            ("job".to_string(), vec!["api".to_string()]),
+            ("__name__".to_string(), vec!["biz_metric".to_string()]),
+        ]
+    );
+
+    let req = gateway.request();
+    let lower = req.to_ascii_lowercase();
+    assert!(lower.starts_with("get "), "{req}");
+    assert!(
+        req.contains("/api/monitor/prometheus/query_range?promql=up"),
+        "{req}"
+    );
+    assert!(
+        req.contains("start=1760000000000") && req.contains("end=1760000900000"),
+        "{req}"
+    );
+    assert!(req.contains("step=60"), "{req}");
+    // 鉴权走请求头
+    assert!(
+        lower.contains(&format!(
+            "authorization: bearer {}",
+            token.to_ascii_lowercase()
+        )),
+        "{req}"
+    );
+    gateway.finish();
+}
+
+/// 真 HTTP 失败诊断：网关回 502 → Provider 错误串含 HTTP 状态 + 响应片段，且不含 token
+#[tokio::test]
+async fn custom_provider_over_local_http_reports_502_without_leaking_token() {
+    use crate::commands::ops::{build_metric_provider, MetricSourceConfig};
+
+    let gateway = LocalGateway::start(vec![(
+        "HTTP/1.1 502 Bad Gateway",
+        "<html>bad gateway from local stub</html>".to_string(),
+    )]);
+    let token = "t-local-e2e-secret";
+    let cfg = MetricSourceConfig {
+        base_url: gateway.url("/api/monitor/prometheus/query_range"),
+        token: token.to_string(),
+        allowlist: "127.0.0.1".to_string(),
+        api_type: "custom".to_string(),
+        auth_scheme: "bearer".to_string(),
+        series_path: "data".to_string(),
+    };
+
+    // 不传窗口 → 走 Provider 缺省 5 分钟窗口分支
+    let err = build_metric_provider(&cfg)
+        .query_series("up", None, None, 60, 50)
+        .await
+        .unwrap_err();
+    assert!(err.contains("502"), "{err}");
+    assert!(err.contains("bad gateway from local stub"), "{err}");
+    assert!(!err.contains(token), "{err}");
+
+    // 失败请求同样带鉴权头，但错误串不回显
+    let req = gateway.request().to_ascii_lowercase();
+    assert!(
+        req.contains("authorization: bearer t-local-e2e-secret"),
+        "{req}"
+    );
+    assert!(!err.to_ascii_lowercase().contains("authorization"), "{err}");
+    gateway.finish();
+}
+
+/// 生产入口 `refresh_metric_tags` 真 HTTP 端到端（配置读自临时库 + 密文 token）：
+/// 首个发现查询（`up`）返回空序列 → 宽选择器兜底 → 标签提取 + 落缓存。
+/// 断言两次请求 promql 不同（真的在网络上按序兜底）且都带 Bearer。
+#[tokio::test]
+async fn refresh_metric_tags_custom_over_local_http_falls_back_and_caches() {
+    use crate::commands::ops::{read_metric_tags_cache, refresh_metric_tags, write_system_config};
+
+    let gateway = LocalGateway::start(vec![
+        (
+            "HTTP/1.1 200 OK",
+            r#"{"message":"success","code":0,"data":[]}"#.to_string(),
+        ),
+        ("HTTP/1.1 200 OK", GATEWAY_ENVELOPE.to_string()),
+    ]);
+
+    let dir = std::env::temp_dir().join(format!("ops-tags-e2e-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
+    let token = "tok-e2e-must-not-leak";
+
+    write_system_config(
+        mapper,
+        "opsMetricSourceUrl",
+        &gateway.url("/api/monitor/prometheus/query_range/"),
+    )
+    .await
+    .unwrap();
+    write_system_config(mapper, "opsMetricSourceApiType", "custom")
+        .await
+        .unwrap();
+    write_system_config(mapper, "opsMetricSourceSeriesPath", "data")
+        .await
+        .unwrap();
+    write_system_config(mapper, "opsMetricSourceAllowlist", "127.0.0.1")
+        .await
+        .unwrap();
+    // token 以密文形式落库（与真实保存路径一致），由 read_metric_source_config 解密
+    let encrypted = crate::config::credential_crypto::encrypt(&dir, token).expect("加密 token");
+    write_system_config(mapper, "opsMetricSourceToken", &encrypted)
+        .await
+        .unwrap();
+
+    let vo = refresh_metric_tags(mapper, &dir)
+        .await
+        .expect("本地网关应完成标签深钻");
+    assert_eq!(
+        vo.labels
+            .iter()
+            .map(|l| (l.name.as_str(), l.values.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("app", vec!["web".to_string()]),
+            ("instance", vec!["10.0.0.1:9100".to_string()]),
+            ("job", vec!["api".to_string()]),
+            ("__name__", vec!["biz_metric".to_string()]),
+        ]
+    );
+    assert!(!vo.refreshed_at.is_empty());
+
+    // 第 1 次请求 `up`（空序列）→ 第 2 次宽选择器兜底，均在网络上真实发生且带鉴权头
+    let first = gateway.request().to_ascii_lowercase();
+    let second = gateway.request().to_ascii_lowercase();
+    assert!(
+        first.contains("promql=up") && first.contains("step=60"),
+        "{first}"
+    );
+    assert!(
+        second.contains("promql=%7b") && second.contains("__name__"),
+        "{second}"
+    );
+    assert!(!second.contains("promql=up"), "{second}");
+    for req in [&first, &second] {
+        assert!(
+            req.contains("authorization: bearer tok-e2e-must-not-leak"),
+            "{req}"
+        );
+        // 15 分钟窗口 + step 60（轻量、有上限）
+        assert!(req.contains("step=60"), "{req}");
+    }
+
+    // 成功结果落缓存（同一信封 / TTL 语义），且缓存内容不含 token
+    let cached = read_metric_tags_cache(mapper).await.expect("应写入标签缓存");
+    assert_eq!(cached.labels.len(), vo.labels.len());
+    let raw = serde_json::to_string(&cached).unwrap();
+    assert!(!raw.contains(token) && !raw.contains(&encrypted), "{raw}");
+    gateway.finish();
+}
+
 // ─── task-13：业务封装（custom）指标源标签深钻（全部离线 fixture，不联网） ─────
 
 /// custom 形态必须走「查询响应提取标签」链路（旧实现直接返回「不提供标准接口」的 Err）。
