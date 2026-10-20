@@ -272,6 +272,9 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="告警" name="alert">
             <section class="section-block">
                 <div class="section-title">告警配置</div>
+                <p class="section-desc">
+                    本页签定义告警怎么判、判出来怎么处置。采集后按阈值判定 CPU、内存、磁盘、连接数、线程数、带宽水位，并识别网络 / 磁盘 IO 速率突增（样本不少于 3 次、涨幅超过设定百分比且不低于设定下限）；连续采集失败达到「主机失联判定失败次数」即判定服务器离线。下方开关决定告警分析之后是否自动处置：开启后按「允许自动修复说明」的场景范围自动修复，风险高于「自动修复执行等级限制」的动作直接拒绝；关闭则只分析不处理，受「仅分析执行等级限制」约束。SQL 控制台只读模式作用于控制台手写 SQL，开启后非 SELECT 语句一律需人工确认。
+                </p>
                 <div class="section-grid">
                     <el-form-item>
                         <template #label>
