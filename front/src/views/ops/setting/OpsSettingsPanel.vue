@@ -656,7 +656,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         </el-tab-pane>
         <el-tab-pane label="采集" name="collect">
             <section class="section-block">
-                <div class="section-title">采集与排查配置</div>
+                <div class="section-title">采集配置</div>
                 <p class="section-desc">决定采集节奏与数据留存：多久采一次、要不要探测服务、明细与预测留多久。</p>
                 <div class="section-grid">
                     <el-form-item>
@@ -870,7 +870,11 @@ const DB_REJECT_LEVEL_OPTIONS = [
         </el-tab-pane>
         <el-tab-pane label="安全" name="security">
             <section class="section-block">
-                <div class="section-title">病毒特征库（危险扫描）</div>
+                <div class="section-title">安全配置</div>
+                <p class="section-desc">统一管理危险扫描的识别特征与数据库控制台的安全策略。</p>
+            </section>
+            <section class="section-block">
+                <div class="section-subtitle">病毒特征库（危险扫描）</div>
                 <p class="section-desc">配置危险扫描的识别特征：可疑进程、内核模块与文件命名，扫描命中即记为隐患。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
@@ -933,7 +937,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 </div>
             </section>
             <section class="section-block">
-                <div class="section-title">SQL 控制台</div>
+                <div class="section-subtitle">SQL 控制台</div>
                 <p class="section-desc">控制台手写 SQL 的安全策略：开启只读模式后，非 SELECT 语句一律需人工确认。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2 compact-switch">
@@ -954,7 +958,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         </el-tab-pane>
         <el-tab-pane label="看板" name="board">
             <section class="section-block">
-                <div class="section-title">看板 HTTP 数据源</div>
+                <div class="section-title">看板配置</div>
                 <p class="section-desc">控制看板能访问哪些外部接口：不在白名单内的请求一律拒绝，内网地址可单独放开或收紧。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
