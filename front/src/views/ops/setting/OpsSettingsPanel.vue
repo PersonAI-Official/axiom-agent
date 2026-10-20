@@ -43,7 +43,7 @@ const dialogKind = ref<ObsSourceKind>('metrics')
 // ---- 顶部页签（信息架构拆分）：记住上次停留，非法值回退第一个 ----
 const OPS_SETTINGS_TAB_KEY = 'axiom.opsSettings.tab'
 // 指标源 / 链路源已并入「采集」，不再是独立页签
-const OPS_TABS = ['patrol', 'alert', 'collect', 'security', 'board'] as const
+const OPS_TABS = ['patrol', 'alert', 'heal', 'collect', 'security', 'board'] as const
 type OpsSettingsTab = (typeof OPS_TABS)[number]
 const DEFAULT_OPS_TAB: OpsSettingsTab = OPS_TABS[0]
 
@@ -263,7 +263,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="告警" name="alert">
             <section class="section-block">
                 <div class="section-title">告警配置</div>
-                <p class="section-desc">指标越线或异常波动自动告警，并按防抖窗口限流自动排查；开启自动修复后，常见故障交由智能体处置，高风险动作按等级拦截。</p>
+                <p class="section-desc">指标越线或异常波动自动告警，并按防抖窗口限流自动排查；告警后的自动修复与等级限制在「自愈」页签配置。</p>
                 <div class="section-grid">
                     <el-form-item>
                         <template #label>
@@ -453,6 +453,14 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             @update:model-value="(value) => updateForm('opsAnalyzeConcurrency', value)"
                         />
                     </el-form-item>
+                </div>
+            </section>
+        </el-tab-pane>
+        <el-tab-pane label="自愈" name="heal">
+            <section class="section-block">
+                <div class="section-title">自愈配置</div>
+                <p class="section-desc">让智能体在告警后自己动手：按提示词划定的范围自动修复常见故障，高风险动作按等级拦下。</p>
+                <div class="section-grid">
                     <el-form-item class="span-2 compact-switch">
                         <template #label>
                             <span>开启服务器告警分析 LLM 自动修复</span>
