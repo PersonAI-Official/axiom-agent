@@ -725,13 +725,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     </button>
                 </div>
                 <div v-if="!isAdvanced" class="hint">当前等级固定使用 SSH 采集；升级到高级模式可配置外部指标源。</div>
-                <template v-else>
-                    <div class="hint">混合采集（mixed）：资源指标（CPU/内存/磁盘/网络等）由外部指标源提供，SSH 采集继续运行，仍负责服务/进程/端口探测与告警；Prometheus 原生端点与业务封装端点（鉴权/序列路径映射）均在此配置。</div>
-                    <div class="hint">
-                        <template v-if="metricConfigured">来源形态：{{ metricSourceForm }}。</template>
-                        <template v-else>尚未配置外部指标源：点「配置」填写地址与域名白名单后即可发现标签。</template>
-                    </div>
-                </template>
             </el-form-item>
             <el-form-item v-if="isAdvanced" class="span-2">
                 <template #label>
