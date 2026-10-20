@@ -650,19 +650,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             </el-option>
                         </el-select>
                     </el-form-item>
-                    <el-form-item class="span-2 compact-switch">
-                        <template #label>
-                            <span>开启 SQL 控制台只读模式</span>
-                            <el-tooltip content="开启后，在 SQL 控制台手动执行的非 SELECT 语句一律需要人工确认；仅作用于 SQL 控制台手动执行，不影响 LLM 工具的确认判定（由工具权限与确认等级控制），默认开启。" placement="top">
-                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                            </el-tooltip>
-                        </template>
-                        <el-switch
-                            :model-value="props.form.opsDbReadOnlyEnabled"
-                            @update:model-value="(value) => updateForm('opsDbReadOnlyEnabled', Boolean(value))"
-                        />
-                        <span class="inline-hint">开启后控制台手写 SQL 的写操作需人工确认；关闭则按确认等级阈值判定</span>
-                    </el-form-item>
                 </div>
             </section>
         </el-tab-pane>
@@ -945,6 +932,25 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             @update:model-value="(value: string) => updateForm('opsVirusFilePattern', value)"
                         />
                         <div class="hint">留空保存后恢复内置默认名单；修改对下一次扫描生效</div>
+                    </el-form-item>
+                </div>
+            </section>
+            <section class="section-block">
+                <div class="section-title">SQL 控制台</div>
+                <p class="section-desc">控制台手写 SQL 的安全策略：开启只读模式后，非 SELECT 语句一律需人工确认。</p>
+                <div class="section-grid">
+                    <el-form-item class="span-2 compact-switch">
+                        <template #label>
+                            <span>开启 SQL 控制台只读模式</span>
+                            <el-tooltip content="开启后，在 SQL 控制台手动执行的非 SELECT 语句一律需要人工确认；仅作用于 SQL 控制台手动执行，不影响 LLM 工具的确认判定（由工具权限与确认等级控制），默认开启。" placement="top">
+                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                            </el-tooltip>
+                        </template>
+                        <el-switch
+                            :model-value="props.form.opsDbReadOnlyEnabled"
+                            @update:model-value="(value) => updateForm('opsDbReadOnlyEnabled', Boolean(value))"
+                        />
+                        <span class="inline-hint">开启后控制台手写 SQL 的写操作需人工确认；关闭则按确认等级阈值判定</span>
                     </el-form-item>
                 </div>
             </section>
