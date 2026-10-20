@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crab_storage::{
     DbPool, EventRecordMapperImpl, OpsAlertMapperImpl, OpsAuditLogMapperImpl, OpsAuditQueryFilter,
-    OpsServerMapperImpl, OpsServerMetricMapperImpl, OpsServerPo, SystemConfigMapperImpl,
-    SystemConfigPo,
+    ObsSourceMapperImpl, OpsServerMapperImpl, OpsServerMetricMapperImpl, OpsServerPo,
+    SystemConfigMapperImpl, SystemConfigPo,
 };
 
 use super::*;
@@ -12,6 +12,25 @@ use crate::config::ssh_connection_pool::SshConnectionPool;
 use crab_chatagent::handler::MAX_BATCH_TEST_SERVERS;
 
 const OPS_DDL: &str = r#"
+    CREATE TABLE IF NOT EXISTS `ops_obs_source` (
+        `id` INTEGER PRIMARY KEY AUTOINCREMENT,
+        `code` TEXT NOT NULL,
+        `kind` TEXT NOT NULL,
+        `name` TEXT NOT NULL DEFAULT '',
+        `tags` TEXT NOT NULL DEFAULT '',
+        `api_type` TEXT NOT NULL DEFAULT 'prometheus',
+        `base_url` TEXT NOT NULL DEFAULT '',
+        `series_path` TEXT NOT NULL DEFAULT '',
+        `tag_queries` TEXT NOT NULL DEFAULT '',
+        `auth_scheme` TEXT NOT NULL DEFAULT 'bearer',
+        `token` TEXT NOT NULL DEFAULT '',
+        `allowlist` TEXT NOT NULL DEFAULT '',
+        `allow_intranet` INTEGER NOT NULL DEFAULT 1,
+        `remark` TEXT NOT NULL DEFAULT '',
+        `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+        `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS `uq_obs_source_kind_code` ON `ops_obs_source` (`kind`, lower(trim(`code`)));
     CREATE TABLE IF NOT EXISTS `ops_server` (
         `id` VARCHAR(60) PRIMARY KEY,
         `name` VARCHAR(300) NOT NULL,
@@ -96,6 +115,48 @@ const OPS_DDL: &str = r#"
     );
 "#;
 
+/// 测试用：向可观测源表写入一条记录（默认编码 default；token 以密文落库，与保存路径一致）
+#[allow(clippy::too_many_arguments)]
+async fn seed_obs_source(
+    deps: &OpsSharedDeps,
+    data_dir: &std::path::Path,
+    kind: &str,
+    code: &str,
+    base_url: &str,
+    api_type: &str,
+    series_path: &str,
+    allowlist: &str,
+    tag_queries: &str,
+    token_plain: &str,
+) {
+    let token = if token_plain.is_empty() {
+        String::new()
+    } else {
+        crate::config::credential_crypto::encrypt(data_dir, token_plain).expect("加密 token")
+    };
+    deps.obs_source_mapper
+        .insert(&crab_storage::ObsSourcePo {
+            id: 0,
+            code: code.to_string(),
+            kind: kind.to_string(),
+            name: format!("测试源 {code}"),
+            tags: "测试".to_string(),
+            api_type: api_type.to_string(),
+            base_url: base_url.to_string(),
+            series_path: series_path.to_string(),
+            tag_queries: tag_queries.to_string(),
+            auth_scheme: "bearer".to_string(),
+            token,
+            allowlist: allowlist.to_string(),
+            allow_intranet: true,
+            remark: String::new(),
+            create_time: None,
+            update_time: None,
+        })
+        .await
+        .expect("写入测试可观测源");
+}
+
 async fn test_deps(
     data_dir: &std::path::Path,
     resource_dir: &std::path::Path,
@@ -125,6 +186,8 @@ async fn test_deps(
         Arc::new(SystemConfigMapperImpl::new(db.clone()));
     let event_record_mapper: Arc<dyn crab_storage::EventRecordMapper> =
         Arc::new(EventRecordMapperImpl::new(db.clone()));
+    let obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper> =
+        Arc::new(ObsSourceMapperImpl::new(db.clone()));
 
     let ssh_pool = Arc::new(SshConnectionPool::new(
         ops_server_mapper.clone(),
@@ -138,6 +201,7 @@ async fn test_deps(
         ops_alert_mapper,
         ops_audit_log_mapper.clone(),
         system_config_mapper,
+        obs_source_mapper,
         Arc::new(OpsExecutorRegistry::new()),
         data_dir.to_path_buf(),
         resource_dir.to_path_buf(),
@@ -1818,7 +1882,7 @@ async fn metric_tags_cache_respects_ttl() {
     let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
 
     // 未缓存 → None
-    assert!(read_metric_tags_cache(mapper).await.is_none());
+    assert!(read_metric_tags_cache(mapper, "").await.is_none());
 
     let tags = r#"{"refreshedAt":"2026-10-20 17:00:00","labels":[{"name":"job","values":["node-exporter"]}]}"#;
     // 新鲜缓存 → 命中且字段反序列化正确
@@ -1826,7 +1890,7 @@ async fn metric_tags_cache_respects_ttl() {
     write_system_config(mapper, METRIC_TAG_CACHE_KEY, &fresh)
         .await
         .unwrap();
-    let cached = read_metric_tags_cache(mapper)
+    let cached = read_metric_tags_cache(mapper, "")
         .await
         .expect("新鲜缓存应命中");
     assert_eq!(cached.labels.len(), 1);
@@ -1841,7 +1905,7 @@ async fn metric_tags_cache_respects_ttl() {
         .await
         .unwrap();
     assert!(
-        read_metric_tags_cache(mapper).await.is_none(),
+        read_metric_tags_cache(mapper, "").await.is_none(),
         "过期缓存必须视为未命中"
     );
 
@@ -1849,32 +1913,31 @@ async fn metric_tags_cache_respects_ttl() {
     write_system_config(mapper, METRIC_TAG_CACHE_KEY, tags)
         .await
         .unwrap();
-    assert!(read_metric_tags_cache(mapper).await.is_none());
+    assert!(read_metric_tags_cache(mapper, "").await.is_none());
 
     // 非法 JSON → 未命中
     write_system_config(mapper, METRIC_TAG_CACHE_KEY, "not-json")
         .await
         .unwrap();
-    assert!(read_metric_tags_cache(mapper).await.is_none());
+    assert!(read_metric_tags_cache(mapper, "").await.is_none());
 }
 
-/// 链路源保存请求：已删除的旧字段（apiType / requestTemplate）被 serde 忽略而不报错，
-/// 保证旧调用方仍可保存（task-10 删除兼容字段后的容错回归）
+/// 可观测源保存请求：旧调用方携带的历史字段（apiType / requestTemplate / url）被 serde 忽略而不报错
 #[test]
-fn trace_source_set_request_tolerates_legacy_fields() {
-    use crate::commands::ops::SetTraceSourceGlobalRequest;
+fn save_obs_source_request_tolerates_legacy_and_missing_fields() {
+    use crate::commands::ops::SaveObsSourceRequest;
 
-    let json = r#"{"url":"http://jaeger:16686","token":"t","allowlist":"","apiType":"custom","requestTemplate":"{\"path\":\"/x\"}"}"#;
-    let req: SetTraceSourceGlobalRequest =
-        serde_json::from_str(json).expect("旧调用方携带已删除字段不应反序列化失败");
-    assert_eq!(req.url, "http://jaeger:16686");
-    assert_eq!(req.token.as_deref(), Some("t"));
-    assert_eq!(req.allowlist, "");
+    // 最小载荷（code/kind 必填，其余缺省）
+    let req: SaveObsSourceRequest =
+        serde_json::from_str(r#"{"code":"prod","kind":"metric"}"#).unwrap();
+    assert_eq!(req.code, "prod");
+    assert!(req.id.is_none() && req.token.is_none() && req.base_url.is_empty());
 
-    // 最小载荷（前端现状）同样可解析
-    let req: SetTraceSourceGlobalRequest =
-        serde_json::from_str(r#"{"url":"","allowlist":""}"#).unwrap();
-    assert!(req.token.is_none());
+    // 旧表单字段被忽略（无 deny_unknown_fields）
+    let json = r#"{"code":"prod","kind":"metric","baseUrl":"http://p:9090","apiType":"prometheus","tagQueries":"up","requestTemplate":"{\"path\":\"/x\"}","url":"http://old"}"#;
+    let req: SaveObsSourceRequest = serde_json::from_str(json).expect("旧字段不应解析失败");
+    assert_eq!(req.api_type.as_deref(), Some("prometheus"));
+    assert_eq!(req.tag_queries.as_deref(), Some("up"));
 }
 
 // ─── task-15：本地真实 HTTP 端到端（真实 TCP/HTTP 栈 + 真 Provider，零外网） ─────
@@ -2083,7 +2146,7 @@ async fn custom_provider_over_local_http_reports_502_without_leaking_token() {
 /// 断言两次请求 promql 不同（真的在网络上按序兜底）且都带 Bearer。
 #[tokio::test]
 async fn refresh_metric_tags_custom_over_local_http_falls_back_and_caches() {
-    use crate::commands::ops::{read_metric_tags_cache, refresh_metric_tags, write_system_config};
+    use crate::commands::ops::{read_metric_tags_cache, refresh_metric_tags};
 
     let gateway = LocalGateway::start(vec![
         (
@@ -2098,29 +2161,22 @@ async fn refresh_metric_tags_custom_over_local_http_falls_back_and_caches() {
     let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
     let token = "tok-e2e-must-not-leak";
 
-    write_system_config(
-        mapper,
-        "opsMetricSourceUrl",
+    // 源配置落 ops_obs_source（默认编码 default）；token 以密文落库，由 read_metric_source_config 解密
+    seed_obs_source(
+        &deps,
+        &dir,
+        "metric",
+        "default",
         &gateway.url("/api/monitor/prometheus/query_range/"),
+        "custom",
+        "data",
+        "127.0.0.1",
+        "",
+        token,
     )
-    .await
-    .unwrap();
-    write_system_config(mapper, "opsMetricSourceApiType", "custom")
-        .await
-        .unwrap();
-    write_system_config(mapper, "opsMetricSourceSeriesPath", "data")
-        .await
-        .unwrap();
-    write_system_config(mapper, "opsMetricSourceAllowlist", "127.0.0.1")
-        .await
-        .unwrap();
-    // token 以密文形式落库（与真实保存路径一致），由 read_metric_source_config 解密
-    let encrypted = crate::config::credential_crypto::encrypt(&dir, token).expect("加密 token");
-    write_system_config(mapper, "opsMetricSourceToken", &encrypted)
-        .await
-        .unwrap();
+    .await;
 
-    let vo = refresh_metric_tags(mapper, &dir)
+    let vo = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, "")
         .await
         .expect("本地网关应完成标签深钻");
     assert_eq!(
@@ -2159,10 +2215,12 @@ async fn refresh_metric_tags_custom_over_local_http_falls_back_and_caches() {
     }
 
     // 成功结果落缓存（同一信封 / TTL 语义），且缓存内容不含 token
-    let cached = read_metric_tags_cache(mapper).await.expect("应写入标签缓存");
+    let cached = read_metric_tags_cache(mapper, "")
+        .await
+        .expect("应写入标签缓存");
     assert_eq!(cached.labels.len(), vo.labels.len());
     let raw = serde_json::to_string(&cached).unwrap();
-    assert!(!raw.contains(token) && !raw.contains(&encrypted), "{raw}");
+    assert!(!raw.contains(token), "{raw}");
     gateway.finish();
 }
 
@@ -2174,7 +2232,7 @@ async fn refresh_metric_tags_custom_over_local_http_falls_back_and_caches() {
 #[tokio::test]
 async fn refresh_metric_tags_custom_source_runs_discovery_queries() {
     use crate::commands::ops::{
-        read_metric_tags_cache, refresh_metric_tags, write_system_config,
+        read_metric_tags_cache, refresh_metric_tags,
     };
 
     let dir = std::env::temp_dir().join(format!("ops-tags-custom-{}", uuid::Uuid::new_v4()));
@@ -2182,30 +2240,29 @@ async fn refresh_metric_tags_custom_source_runs_discovery_queries() {
     let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
 
     // 未配置指标源 → 明确提示，不发任何请求
-    assert!(refresh_metric_tags(mapper, &dir)
+    assert!(refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, "")
         .await
         .unwrap_err()
-        .contains("未配置外部指标源"));
+        .contains("未配置指标源"));
 
     // 业务封装源：端点被出网白名单拒绝（校验先于 DNS/socket），两个发现查询都会失败
-    write_system_config(
-        mapper,
-        "opsMetricSourceUrl",
+    seed_obs_source(
+        &deps,
+        &dir,
+        "metric",
+        "default",
         "https://blocked.invalid/prometheus/query_range",
+        "custom",
+        "data",
+        "allowed.example.com",
+        "",
+        "",
     )
-    .await
-    .unwrap();
-    write_system_config(mapper, "opsMetricSourceApiType", "custom")
-        .await
-        .unwrap();
-    write_system_config(mapper, "opsMetricSourceSeriesPath", "data")
-        .await
-        .unwrap();
-    write_system_config(mapper, "opsMetricSourceAllowlist", "allowed.example.com")
-        .await
-        .unwrap();
+    .await;
 
-    let err = refresh_metric_tags(mapper, &dir).await.unwrap_err();
+    let err = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, "")
+        .await
+        .unwrap_err();
     // 走的是新的发现链路：报「标签发现失败 + 已尝试查询」，不再是「不支持」
     assert!(err.contains("标签发现失败"), "{err}");
     assert!(err.contains("已尝试 2 个查询"), "{err}");
@@ -2213,33 +2270,35 @@ async fn refresh_metric_tags_custom_source_runs_discovery_queries() {
     assert!(err.contains("白名单"), "{err}");
     assert!(!err.contains("不提供标准"), "{err}");
     // 失败不写缓存：调用方下次仍会重试，不会把失败固化 30 分钟
-    assert!(read_metric_tags_cache(mapper).await.is_none());
+    assert!(read_metric_tags_cache(mapper, "").await.is_none());
 }
 
 /// 原生（prometheus）路径回归：仍走标准 `/api/v1/labels`，不受 custom 分支改动影响
 #[tokio::test]
 async fn refresh_metric_tags_native_source_uses_labels_endpoint() {
-    use crate::commands::ops::{refresh_metric_tags, write_system_config};
+    use crate::commands::ops::refresh_metric_tags;
 
     let dir = std::env::temp_dir().join(format!("ops-tags-native-{}", uuid::Uuid::new_v4()));
     let (deps, _, _) = test_deps(&dir, &dir, None).await;
     let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
 
-    write_system_config(
-        mapper,
-        "opsMetricSourceUrl",
+    seed_obs_source(
+        &deps,
+        &dir,
+        "metric",
+        "default",
         "https://blocked.invalid/prometheus/",
+        "prometheus",
+        "",
+        "allowed.example.com",
+        "",
+        "",
     )
-    .await
-    .unwrap();
-    write_system_config(mapper, "opsMetricSourceApiType", "prometheus")
-        .await
-        .unwrap();
-    write_system_config(mapper, "opsMetricSourceAllowlist", "allowed.example.com")
-        .await
-        .unwrap();
+    .await;
 
-    let err = refresh_metric_tags(mapper, &dir).await.unwrap_err();
+    let err = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, "")
+        .await
+        .unwrap_err();
     // 原生分支仍请求标准 labels 接口（末尾 '/' 规整后拼接），失败信息可诊断
     assert!(
         err.contains("https://blocked.invalid/prometheus/api/v1/labels"),
@@ -2400,7 +2459,7 @@ async fn discover_metric_tags_never_fabricates_on_empty_results() {
 /// 且 `totalValues == values.len()`；控制台/看板取数同样全量（`limit=None`）
 #[tokio::test]
 async fn no_truncation_for_tags_and_metric_query() {
-    use crate::commands::ops::{query_metric_series, tag_labels_from_union, write_system_config};
+    use crate::commands::ops::{query_metric_series, tag_labels_from_union};
     use crate::config::prometheus_metric_provider::{merge_series_label_values, MetricSeries};
 
     // 离线：150 个不同标签名 + 一个含 150 个取值的公共标签，另有重复项验证去重
@@ -2437,29 +2496,22 @@ async fn no_truncation_for_tags_and_metric_query() {
 
     let dir = std::env::temp_dir().join(format!("ops-tags-nocap-{}", uuid::Uuid::new_v4()));
     let (deps, _, _) = test_deps(&dir, &dir, None).await;
-    let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
-    write_system_config(
-        mapper,
-        "opsMetricSourceUrl",
-        &gateway.url("/api/monitor/prometheus/query_range/"),
-    )
-    .await
-    .unwrap();
-    write_system_config(mapper, "opsMetricSourceApiType", "custom")
-        .await
-        .unwrap();
-    write_system_config(mapper, "opsMetricSourceSeriesPath", "data")
-        .await
-        .unwrap();
-    write_system_config(mapper, "opsMetricSourceAllowlist", "127.0.0.1")
-        .await
-        .unwrap();
     // 用户把标签发现查询配成别的指标，也不得改变控制台取数行为
-    write_system_config(mapper, "opsMetricSourceTagQueries", "node_load1\nnode_load5")
-        .await
-        .unwrap();
+    seed_obs_source(
+        &deps,
+        &dir,
+        "metric",
+        "default",
+        &gateway.url("/api/monitor/prometheus/query_range/"),
+        "custom",
+        "data",
+        "127.0.0.1",
+        "node_load1\nnode_load5",
+        "",
+    )
+    .await;
 
-    let series = query_metric_series(mapper, &dir, "up", Some(15), Some(60), None)
+    let series = query_metric_series(&*deps.obs_source_mapper, &dir, "", "up", Some(15), Some(60), None)
         .await
         .expect("控制台查询应成功");
     assert_eq!(series.len(), 150, "控制台/看板取数不得被截断");
@@ -2575,4 +2627,137 @@ fn total_counts_equal_full_lengths_and_legacy_cache_still_parses() {
     })
     .unwrap();
     assert!(json.contains("\"totalValues\":1"), "{json}");
+}
+
+// ─── 可观测 handler（Phase 3：源清单 + 必填 sourceCode） ──────
+
+/// 源清单（`list_sources`）只回显安全字段：按 kind 分离、tags 拆分、**绝不含 token**
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observability_list_sources_excludes_token_and_splits_kind() {
+    use crab_chatagent::handler::OpsObservabilityHandler;
+
+    let dir = std::env::temp_dir().join(format!("ops-obs-src-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    seed_obs_source(
+        &deps,
+        &dir,
+        "metric",
+        "prod",
+        "http://p:9090",
+        "prometheus",
+        "",
+        "example.com",
+        "",
+        "s3cr3t-token",
+    )
+    .await;
+    seed_obs_source(
+        &deps,
+        &dir,
+        "trace",
+        "trace-a",
+        "http://j:16686",
+        "jaeger",
+        "",
+        "example.com",
+        "",
+        "",
+    )
+    .await;
+    let handler = TauriOpsObservabilityHandler::new(deps);
+
+    let metrics = handler.list_sources("metric").unwrap();
+    assert_eq!(metrics.len(), 1, "只返回指标源");
+    assert_eq!(metrics[0].code, "prod");
+    assert_eq!(metrics[0].kind, "metric");
+    assert_eq!(metrics[0].api_type, "prometheus");
+    assert_eq!(metrics[0].base_url, "http://p:9090");
+    assert_eq!(metrics[0].tags, vec!["测试".to_string()]);
+
+    // 序列化结果绝不含 token 明文，也不含任何凭据字段名
+    let json = serde_json::to_string(&metrics).unwrap();
+    assert!(!json.contains("s3cr3t-token"), "{json}");
+    assert!(!json.to_ascii_lowercase().contains("token"), "{json}");
+
+    let traces = handler.list_sources("trace").unwrap();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].code, "trace-a");
+    assert_eq!(traces[0].api_type, "jaeger");
+
+    // 历史别名兼容；非法 kind 报错
+    assert_eq!(handler.list_sources("metrics").unwrap().len(), 1);
+    assert!(handler.list_sources("log").is_err());
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 空编码一律拒绝（**不回退默认源**）；编码不存在时明确报错
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observability_queries_reject_blank_source_code_without_default_fallback() {
+    use crab_chatagent::handler::OpsObservabilityHandler;
+
+    let dir = std::env::temp_dir().join(format!("ops-obs-code-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    let handler = TauriOpsObservabilityHandler::new(deps.clone());
+
+    // 空 / 纯空白编码：明确要求指定编码
+    for raw in ["", "   "] {
+        let err = handler.query_metrics(raw, "up", None, None, None).unwrap_err();
+        assert!(err.contains("未指定指标源编码"), "{err}");
+    }
+    let err = handler.list_metric_tags("").unwrap_err();
+    assert!(err.contains("未指定指标源编码"), "{err}");
+    let err = handler.query_traces("", &Default::default()).unwrap_err();
+    assert!(err.contains("未指定链路源编码"), "{err}");
+
+    // 已配置源但编码不存在：精确报错，不静默回退到已配置源
+    seed_obs_source(&deps, &dir, "metric", "prod", "http://p:9090", "prometheus", "", "", "", "").await;
+    let err = handler
+        .query_metrics("nope", "up", None, None, None)
+        .unwrap_err();
+    assert!(err.contains("未找到编码为 nope"), "{err}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 指定已存在编码：handler 按该源配置发起真 HTTP 查询（本地网关假响应），不回显 token
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observability_query_metrics_uses_the_named_source() {
+    use crab_chatagent::handler::OpsObservabilityHandler;
+
+    let gateway = LocalGateway::start(vec![("HTTP/1.1 200 OK", GATEWAY_ENVELOPE.to_string())]);
+    let dir = std::env::temp_dir().join(format!("ops-obs-e2e-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    let token = "tok-obs-must-not-leak";
+    seed_obs_source(
+        &deps,
+        &dir,
+        "metric",
+        "prod",
+        &gateway.url("/api/monitor/prometheus/query_range/"),
+        "custom",
+        "data",
+        "127.0.0.1",
+        "",
+        token,
+    )
+    .await;
+    let handler = TauriOpsObservabilityHandler::new(deps);
+
+    let value = handler
+        .query_metrics("prod", "up", None, None, Some(50))
+        .expect("按编码查询应成功");
+    let json = serde_json::to_string(&value).unwrap();
+    assert!(json.contains("biz_metric"), "{json}");
+    assert!(!json.contains(token), "查询结果不得回显 token：{json}");
+
+    // 请求确实带上了该源的 Bearer token（证明确实使用了这条源配置）
+    let req = gateway.request().to_ascii_lowercase();
+    assert!(
+        req.contains(&format!("authorization: bearer {token}")),
+        "{req}"
+    );
+    gateway.finish();
+
+    std::fs::remove_dir_all(&dir).ok();
 }

@@ -362,29 +362,64 @@ pub trait OpsMonitorHandler: Send + Sync {
 
 /// 可观测查询处理器（指标 + 链路）：高级模式「可观测」工具分类的数据依赖。
 ///
-/// 数据来源为「系统配置 → 运维配置」中保存的外部指标源与链路源（标准协议）。
-/// 全部只读；未配置数据源或查询失败时返回 `Err`，由工具层转为 failure 供智能体解释原因。
+/// 数据来源为「系统配置 → 运维配置」中保存的外部指标源与链路源（多源清单，按编码指定）。
+/// 全部只读；未配置数据源、源编码不存在或查询失败时返回 `Err`，由工具层转为 failure
+/// 供智能体解释原因。查询方法**不做默认源静默回退**：调用方（工具层）必须传入已校验的
+/// `source_code`，实现方按该编码精确取源。
 pub trait OpsObservabilityHandler: Send + Sync {
-    /// 执行 PromQL 指标查询（外部指标源）
+    /// 数据源清单（`kind`：metric = 指标源 / trace = 链路源）
+    ///
+    /// 供「可观测」清单工具（listMetricSources / listTraceSources）展示，
+    /// 也供查询工具做编码校验与「可用编码」提示；**实现方不得返回 token 等凭据**。
+    fn list_sources(&self, kind: &str) -> Result<Vec<OpsObsSourceVo>, String>;
+
+    /// 执行 PromQL 指标查询（按 `source_code` 指定外部指标源）
     ///
     /// # 参数
+    /// - `source_code` - 指标源编码（必填；大小写不敏感去空格，实现方按编码取源）
     /// - `promql` - PromQL 表达式
     /// - `range_minutes` - 回看时长（分钟）；缺省走即时查询
     /// - `step_secs` - 步长（秒，可选）
     /// - `limit` - 序列数上限（可选；实现方按上限 100 截断）
     fn query_metrics(
         &self,
+        source_code: &str,
         promql: &str,
         range_minutes: Option<u64>,
         step_secs: Option<u64>,
         limit: Option<usize>,
     ) -> Result<serde_json::Value, String>;
 
-    /// 查询链路：`trace_id` 存在时按 TraceID 精确查询，否则按条件 + 时间范围过滤
-    fn query_traces(&self, req: &OpsTraceQueryReq) -> Result<serde_json::Value, String>;
+    /// 查询链路（按 `source_code` 指定链路源）：`trace_id` 存在时按 TraceID 精确查询，
+    /// 否则按条件 + 时间范围过滤
+    fn query_traces(
+        &self,
+        source_code: &str,
+        req: &OpsTraceQueryReq,
+    ) -> Result<serde_json::Value, String>;
 
-    /// 指标源已有标签（tag）清单：标签名 + 采样取值，供智能体选择过滤维度
-    fn list_metric_tags(&self) -> Result<serde_json::Value, String>;
+    /// 指定指标源已有标签（tag）清单：标签名 + 采样取值，供智能体选择过滤维度
+    fn list_metric_tags(&self, source_code: &str) -> Result<serde_json::Value, String>;
+}
+
+/// 可观测数据源简要信息（清单工具返回；**不含 token 等凭据**）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsObsSourceVo {
+    /// 唯一编码（查询工具按它指定从哪个源查询）
+    pub code: String,
+    /// 源类型：metric（指标源）/ trace（链路源）
+    pub kind: String,
+    /// 源名称
+    pub name: String,
+    /// 标签
+    pub tags: Vec<String>,
+    /// metric: prometheus（原生）/ custom（业务封装）；trace: jaeger
+    pub api_type: String,
+    /// 基地址
+    pub base_url: String,
+    /// 备注
+    pub remark: String,
 }
 
 /// 链路查询条件（全部可选；`trace_id` 存在时优先按 TraceID 精确查询）

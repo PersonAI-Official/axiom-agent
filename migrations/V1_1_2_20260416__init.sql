@@ -726,3 +726,28 @@ CREATE TABLE IF NOT EXISTS `ops_widget` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ============================================
+-- 可观测数据源清单（指标源 / 链路源；工具与看板按 code 指定源查询；不参与服务器采集）
+-- ============================================
+CREATE TABLE IF NOT EXISTS `ops_obs_source` (
+    `id` INTEGER PRIMARY KEY AUTOINCREMENT,
+    `code` TEXT NOT NULL,                          -- 唯一编码（大小写不敏感、去空格后唯一）
+    `kind` TEXT NOT NULL,                          -- 'metric' 指标源 / 'trace' 链路源
+    `name` TEXT NOT NULL DEFAULT '',               -- 显示名
+    `tags` TEXT NOT NULL DEFAULT '',               -- 逗号分隔标签
+    `api_type` TEXT NOT NULL DEFAULT 'prometheus', -- prometheus 原生 / custom 业务封装 / jaeger
+    `base_url` TEXT NOT NULL DEFAULT '',
+    `series_path` TEXT NOT NULL DEFAULT '',        -- 业务封装信封路径（如 data）
+    `tag_queries` TEXT NOT NULL DEFAULT '',        -- 标签发现查询（一行一个 PromQL；空 = 内置默认 up）
+    `auth_scheme` TEXT NOT NULL DEFAULT 'bearer',  -- none / bearer
+    `token` TEXT NOT NULL DEFAULT '',              -- 密文（v1: 前缀），禁止明文
+    `allowlist` TEXT NOT NULL DEFAULT '',          -- 出网白名单，每行一条
+    `allow_intranet` INTEGER NOT NULL DEFAULT 1,
+    `remark` TEXT NOT NULL DEFAULT '',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS `uq_ops_obs_source_kind_code`
+    ON `ops_obs_source` (`kind`, lower(trim(`code`)));

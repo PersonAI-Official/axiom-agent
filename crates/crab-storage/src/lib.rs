@@ -23,7 +23,7 @@ pub use rusqlite::Connection;
 // 重新导出实体类型
 pub use entity::{
     ChannelPo, EntitiesVecPo, EventRecordPo, KgEntityContentPo, KgEntityPo, KgRelationPo,
-    McpServerPo, OpsAlertPo, OpsAlertReportPo, OpsAuditLogPo, OpsChatSessionPo,
+    McpServerPo, ObsSourcePo, OpsAlertPo, OpsAlertReportPo, OpsAuditLogPo, OpsChatSessionPo,
     OpsDatasourceMetricPo, OpsDatasourcePo, OpsDynamicGroupRulePo, OpsFindingPo, OpsMetricDailyPo,
     OpsMetricHourlyPo, OpsNotifyChannelPo, OpsNotifyLogPo, OpsPredictionResultPo, OpsReportPo,
     OpsScanTaskPo, OpsServerGroupPo, OpsServerMetricPo, OpsServerPo, OpsServerServicePo,
@@ -40,7 +40,7 @@ pub use mapper::{
     OpsChatSessionMapper, OpsDatasourceFilter, OpsDatasourceMapper, OpsDatasourceMetricDailyMapper,
     OpsDatasourceMetricDailyPo, OpsDatasourceMetricHourlyMapper, OpsDatasourceMetricHourlyPo,
     OpsDatasourceMetricMapper, OpsDynamicGroupRuleMapper, OpsFindingMapper, OpsMetricDailyMapper,
-    OpsMetricHourlyMapper, OpsNotifyChannelMapper, OpsNotifyLogMapper, OpsPredictionResultMapper,
+    ObsSourceMapper, OpsMetricHourlyMapper, OpsNotifyChannelMapper, OpsNotifyLogMapper, OpsPredictionResultMapper,
     OpsReportMapper, OpsScanTaskMapper, OpsServerGroupMapper, OpsServerMapper,
     OpsServerMetricMapper, OpsServerServiceMapper, OpsServerStatusLogMapper, OpsSqlExecQueryFilter,
     OpsSqlExecRecordMapper, OpsSqlExecRecordPage, OpsWidgetMapper, QuestInfoMapper,
@@ -57,7 +57,7 @@ pub use mapper::{
     OpsDatasourceMapperImpl, OpsDatasourceMetricDailyMapperImpl,
     OpsDatasourceMetricHourlyMapperImpl, OpsDatasourceMetricMapperImpl,
     OpsDynamicGroupRuleMapperImpl, OpsFindingMapperImpl, OpsMetricDailyMapperImpl,
-    OpsMetricHourlyMapperImpl, OpsNotifyChannelMapperImpl, OpsNotifyLogMapperImpl,
+    ObsSourceMapperImpl, OpsMetricHourlyMapperImpl, OpsNotifyChannelMapperImpl, OpsNotifyLogMapperImpl,
     OpsPredictionResultMapperImpl, OpsReportMapperImpl, OpsScanTaskMapperImpl,
     OpsServerGroupMapperImpl, OpsServerMapperImpl, OpsServerMetricMapperImpl,
     OpsServerServiceMapperImpl, OpsServerStatusLogMapperImpl, OpsSqlExecRecordMapperImpl,

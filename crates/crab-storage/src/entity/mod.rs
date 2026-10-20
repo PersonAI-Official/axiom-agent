@@ -908,3 +908,42 @@ pub struct OpsWidgetPo {
     pub create_time: Option<String>,
     pub update_time: Option<String>,
 }
+
+// ─── Table: ops_obs_source ───────────────────────────────────
+
+/// 可观测数据源 PO（指标源 / 链路源共用一张表，`kind` 区分；一条记录 = 一个源）
+///
+/// 用户可配置多个源（dev / test / prod 等），每个源有唯一编码 `code`；
+/// 工具与看板按 `code` 指定从哪个源查询。**不参与服务器指标采集**（采集恒 SSH）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObsSourcePo {
+    pub id: i64,
+    /// 唯一编码（用户填写；大小写不敏感、去空格后唯一）
+    pub code: String,
+    /// 源类型：`metric` 指标源 / `trace` 链路源
+    pub kind: String,
+    /// 显示名
+    pub name: String,
+    /// 逗号分隔标签（与服务器资产 tags 同风格）
+    pub tags: String,
+    /// metric: prometheus（原生）/ custom（业务封装）；trace: jaeger（标准协议）
+    pub api_type: String,
+    pub base_url: String,
+    /// 业务封装信封路径（如 data；空 = 缺省）
+    pub series_path: String,
+    /// 标签发现查询（一行一个 PromQL；空 = 内置默认 `up`）
+    pub tag_queries: String,
+    /// 鉴权方式：none / bearer
+    pub auth_scheme: String,
+    /// 密文 token（`v1:` 前缀，沿用 credential_crypto）；对外一律不返回
+    pub token: String,
+    /// 出网白名单（每行一条）
+    pub allowlist: String,
+    /// 是否允许内网地址（默认允许）
+    pub allow_intranet: bool,
+    /// 备注
+    pub remark: String,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}

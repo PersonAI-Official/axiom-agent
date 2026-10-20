@@ -497,40 +497,6 @@ pub async fn ops_overview_trends(
     }))
 }
 
-/// 外部指标源全局配置（高级功能）
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetMetricSourceGlobalRequest {
-    pub url: String,
-    pub token: Option<String>,
-    pub allowlist: String,
-    /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点）；缺省回原生
-    pub api_type: Option<String>,
-    /// 业务封装鉴权方式：none / bearer；缺省 bearer
-    pub auth_scheme: Option<String>,
-    /// 业务封装映射路径（序列数组点路径，如 data / data.result）；空 = 缺省 data
-    pub series_path: Option<String>,
-    /// 标签发现查询（一行一个 PromQL；空串 = 恢复内置默认 `up`）
-    pub tag_queries: Option<String>,
-}
-
-/// 外部指标源全局配置返回（Token 不下发，仅回显是否已设置；内网访问为默认行为不回显）
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsMetricSourceGlobalVo {
-    pub url: String,
-    pub allowlist: String,
-    pub token_set: bool,
-    /// 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点）
-    pub api_type: String,
-    /// 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer）
-    pub auth_scheme: String,
-    /// 业务封装映射路径（序列数组点路径；空 = 缺省 data）
-    pub series_path: String,
-    /// 标签发现查询列表（一行一个 PromQL；空数组 = 使用内置默认 `up`）
-    pub tag_queries: Vec<String>,
-}
-
 /// 批量连通性测试项：kind = metrics（指标）/ tracing（链路），其余字段为表单当前值。
 /// Token 留空沿用对应类型的已保存配置；内网访问为默认行为
 #[derive(Debug, serde::Deserialize)]
@@ -538,6 +504,8 @@ pub struct OpsMetricSourceGlobalVo {
 pub struct ObsSourceTestItem {
     /// 来源类型：metrics / tracing
     pub kind: String,
+    /// 可选：已保存源的 id（Token 留空时沿用该源的 token；缺省沿用该类型默认源）
+    pub id: Option<i64>,
     pub url: String,
     pub token: Option<String>,
     pub allowlist: String,
@@ -568,13 +536,6 @@ pub struct ObsSourceTestItemResult {
     pub series_count: Option<usize>,
     /// tracing 实际鉴权 scheme：""（无鉴权）/ Bearer / Token
     pub auth_scheme: String,
-}
-
-async fn get_system_config(
-    state: &State<'_, AppState>,
-    key: &str,
-) -> Option<String> {
-    read_system_config(&*state.system_config_mapper, key).await
 }
 
 /// 按 key 读取系统配置原始值（纯 mapper 版本；命令与可观测 handler 共用）
@@ -614,15 +575,7 @@ pub(crate) async fn write_system_config(
     Ok(())
 }
 
-async fn set_system_config(
-    state: &State<'_, AppState>,
-    key: &str,
-    value: &str,
-) -> Result<(), AppError> {
-    write_system_config(&*state.system_config_mapper, key, value).await
-}
-
-async fn require_advanced(state: &State<'_, AppState>) -> Result<(), AppError> {
+pub(crate) async fn require_advanced(state: &State<'_, AppState>) -> Result<(), AppError> {
     use crate::config::usage_level;
     if !usage_level::read_usage_level(&state.system_config_mapper)
         .await
@@ -631,143 +584,6 @@ async fn require_advanced(state: &State<'_, AppState>) -> Result<(), AppError> {
         return Err(AppError::Validation("该功能仅高级使用等级可用".into()));
     }
     Ok(())
-}
-
-/// 读取外部指标源全局配置
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_metric_source_global_get(
-    state: State<'_, AppState>,
-) -> Result<Res<OpsMetricSourceGlobalVo>, AppError> {
-    require_advanced(&state).await?;
-    let url = get_system_config(&state, "opsMetricSourceUrl").await.unwrap_or_default();
-    let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
-        .await
-        .unwrap_or_default();
-    let token_set = get_system_config(&state, "opsMetricSourceToken")
-        .await
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
-    let api_type = {
-        let v = get_system_config(&state, "opsMetricSourceApiType")
-            .await
-            .unwrap_or_default();
-        let lower = v.trim().to_ascii_lowercase();
-        if lower == "custom" || lower == "poseidon" {
-            "custom".to_string()
-        } else {
-            "prometheus".to_string()
-        }
-    };
-    let auth_scheme = {
-        let v = get_system_config(&state, "opsMetricSourceAuthScheme")
-            .await
-            .unwrap_or_default();
-        match v.trim().to_ascii_lowercase().as_str() {
-            "none" | "no" => "none".to_string(),
-            _ => "bearer".to_string(),
-        }
-    };
-    let series_path = get_system_config(&state, "opsMetricSourceSeriesPath")
-        .await
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    // 标签发现查询列表（一行一个 PromQL；空 = 用内置默认，由前端展示占位）
-    let tag_queries = parse_tag_queries(
-        &get_system_config(&state, "opsMetricSourceTagQueries")
-            .await
-            .unwrap_or_default(),
-    );
-    Ok(Res::ok(OpsMetricSourceGlobalVo {
-        url,
-        allowlist,
-        token_set,
-        api_type,
-        auth_scheme,
-        series_path,
-        tag_queries,
-    }))
-}
-
-/// 保存外部指标源全局配置（Token 经 credential_crypto 加密存储）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_metric_source_global_set(
-    state: State<'_, AppState>,
-    req: SetMetricSourceGlobalRequest,
-) -> Result<Res<()>, AppError> {
-    require_advanced(&state).await?;
-    use crate::config::credential_crypto;
-    // URL 基础校验
-    let trimmed_url = req.url.trim();
-    if !trimmed_url.is_empty() {
-        let _ = url::Url::parse(trimmed_url)
-            .map_err(|e| AppError::Validation(format!("Prometheus 地址非法: {e}")))?;
-    }
-    set_system_config(&state, "opsMetricSourceUrl", trimmed_url).await?;
-    set_system_config(&state, "opsMetricSourceAllowlist", req.allowlist.trim()).await?;
-    // API 形态白名单校验后落库（custom / 历史值 poseidon 归一为 custom；缺省回原生 prometheus）
-    let api_type = req
-        .api_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("prometheus");
-    let api_type = match api_type.to_ascii_lowercase().as_str() {
-        "custom" | "poseidon" => "custom".to_string(),
-        "prometheus" => "prometheus".to_string(),
-        other => {
-            return Err(AppError::Validation(format!(
-                "apiType 仅支持 prometheus/custom，收到: {other}"
-            )))
-        }
-    };
-    set_system_config(&state, "opsMetricSourceApiType", &api_type).await?;
-    // 业务封装鉴权方式（历史值 token 并入 bearer；缺省 bearer）
-    let auth_scheme = match req
-        .auth_scheme
-        .as_deref()
-        .unwrap_or("bearer")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "none" | "no" => "none",
-        _ => "bearer",
-    };
-    set_system_config(&state, "opsMetricSourceAuthScheme", auth_scheme).await?;
-    // 业务封装映射路径（序列数组点路径；空 = 缺省 data）
-    set_system_config(
-        &state,
-        "opsMetricSourceSeriesPath",
-        req.series_path.as_deref().unwrap_or("").trim(),
-    )
-    .await?;
-    // 标签发现查询（一行一个 PromQL；空串 = 恢复内置默认 `up`）
-    set_system_config(
-        &state,
-        "opsMetricSourceTagQueries",
-        req.tag_queries.as_deref().unwrap_or("").trim(),
-    )
-    .await?;
-    if let Some(token) = req.token {
-        if !token.is_empty() {
-            let encrypted = credential_crypto::encrypt(&state.data_dir, &token)
-                .map_err(AppError::Internal)?;
-            set_system_config(&state, "opsMetricSourceToken", &encrypted).await?;
-        }
-    }
-    // 需求 3：保存成功后尽力而为刷新一次标签深钻缓存（失败不影响保存，只记日志；
-    // 后台执行避免 20+ 次标签取值请求拖慢保存响应）
-    {
-        let mapper = state.system_config_mapper.clone();
-        let data_dir = state.data_dir.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) = refresh_metric_tags(&*mapper, &data_dir).await {
-                tracing::warn!(error = %e, "[ops] 指标源标签缓存刷新失败（保存已生效）");
-            }
-        });
-    }
-    Ok(Res::ok(()))
 }
 
 /// 批量测试可观测来源连通性（高级）：逐项独立执行，单项失败不中断其余项。
@@ -789,7 +605,7 @@ pub async fn ops_obs_source_test_batch(
 }
 
 /// 批量单项测试：错误捕获为 ok=false，不中断批量
-async fn run_obs_item_test(
+pub(crate) async fn run_obs_item_test(
     state: &State<'_, AppState>,
     item: &ObsSourceTestItem,
 ) -> ObsSourceTestItemResult {
@@ -817,20 +633,32 @@ async fn run_obs_item_test(
         result.message = format!("kind 仅支持 metrics/tracing，收到: {kind}");
         return result;
     }
-    // Token 留空：沿用对应类型的已保存配置（credential_crypto 解密），与保存语义一致
+    // Token 留空：沿用已保存源的 token（`id` 指定源；缺省取该类型默认源），与保存语义一致
     let token = match item.token.as_deref().map(str::trim) {
         Some(t) if !t.is_empty() => t.to_string(),
         _ => {
-            let key = if kind == "metrics" {
-                "opsMetricSourceToken"
+            let kind_key = if kind == "metrics" {
+                OBS_SOURCE_KIND_METRIC
             } else {
-                "opsTraceSourceToken"
+                OBS_SOURCE_KIND_TRACE
             };
-            let encrypted = get_system_config(state, key).await.unwrap_or_default();
-            if encrypted.is_empty() {
-                String::new()
-            } else {
-                credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+            let saved = match item.id {
+                Some(id) => state
+                    .obs_source_mapper
+                    .get_by_id(id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|po| po.kind == kind_key),
+                None => resolve_obs_source(&*state.obs_source_mapper, kind_key, "")
+                    .await
+                    .ok(),
+            };
+            match saved {
+                Some(po) if !po.token.trim().is_empty() => {
+                    credential_crypto::decrypt(&state.data_dir, &po.token).unwrap_or_default()
+                }
+                _ => String::new(),
             }
         }
     };
@@ -900,32 +728,6 @@ async fn run_obs_item_test(
     result
 }
 
-// ─── 链路查询全局配置（单源，高级） ─────────────────────────────────
-
-/// 链路查询全局配置返回（Token 不下发，仅回显是否已设置；内网访问为默认行为不回显）
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsTraceSourceGlobalVo {
-    pub url: String,
-    pub allowlist: String,
-    pub token_set: bool,
-    /// 协议类型：恒为 "jaeger"（需求 4：链路源只保留标准 Jaeger HTTP API）
-    pub api_type: String,
-}
-
-/// 保存链路查询全局配置请求（Token 留空表示不修改）
-///
-/// 需求 4：链路源只保留标准协议模式，已不再接收 `apiType` / `requestTemplate`。
-/// 旧调用方若仍携带这两个键，serde 默认忽略未知字段（无 `deny_unknown_fields`），
-/// 不会反序列化失败（见 tests.rs::trace_source_set_request_tolerates_legacy_fields）。
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetTraceSourceGlobalRequest {
-    pub url: String,
-    pub token: Option<String>,
-    pub allowlist: String,
-}
-
 /// 链路查询请求公共助手：先 Bearer，401/403 换 Token scheme 重试
 /// （业务网关鉴权 scheme 未定稿前的兼容策略）；无 Token 时不带鉴权头。
 /// 返回 (HTTP 状态码, 响应体, 实际鉴权 scheme："", "Bearer" / "Token")
@@ -968,58 +770,6 @@ async fn trace_fetch(
             Ok((first, body, "Bearer".to_string()))
         }
     }
-}
-
-/// 读取链路查询全局配置（单源，高级）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_trace_source_global_get(
-    state: State<'_, AppState>,
-) -> Result<Res<OpsTraceSourceGlobalVo>, AppError> {
-    require_advanced(&state).await?;
-    let url = get_system_config(&state, "opsTraceSourceUrl").await.unwrap_or_default();
-    let allowlist = get_system_config(&state, "opsTraceSourceAllowlist")
-        .await
-        .unwrap_or_default();
-    let token_set = get_system_config(&state, "opsTraceSourceToken")
-        .await
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
-    // 需求 4：协议恒为标准 Jaeger；历史 apiType/请求模板不再回显
-    Ok(Res::ok(OpsTraceSourceGlobalVo {
-        url,
-        allowlist,
-        token_set,
-        api_type: "jaeger".to_string(),
-    }))
-}
-
-/// 保存链路查询全局配置（Token 经 credential_crypto 加密存储；单源，高级）
-///
-/// 需求 4：只支持标准 Jaeger HTTP API —— 不再接收/保存请求模板与 apiType
-/// （入参保留可容错忽略，旧前端仍可能传）。
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_trace_source_global_set(
-    state: State<'_, AppState>,
-    req: SetTraceSourceGlobalRequest,
-) -> Result<Res<()>, AppError> {
-    require_advanced(&state).await?;
-    let trimmed_url = req.url.trim();
-    if !trimmed_url.is_empty() {
-        url::Url::parse(trimmed_url)
-            .map_err(|e| AppError::Validation(format!("链路查询地址非法: {e}")))?;
-    }
-    // 归一历史值：曾存过 custom 的配置在下次保存时收敛为 jaeger
-    set_system_config(&state, "opsTraceSourceUrl", trimmed_url).await?;
-    set_system_config(&state, "opsTraceSourceApiType", "jaeger").await?;
-    set_system_config(&state, "opsTraceSourceAllowlist", req.allowlist.trim()).await?;
-    if let Some(token) = req.token {
-        if !token.is_empty() {
-            let encrypted = credential_crypto::encrypt(&state.data_dir, &token)
-                .map_err(AppError::Internal)?;
-            set_system_config(&state, "opsTraceSourceToken", &encrypted).await?;
-        }
-    }
-    Ok(Res::ok(()))
 }
 
 // ─── 链路结构化搜索（标准/业务封装自适应） ─────────────────────────
@@ -1168,32 +918,21 @@ pub struct OpsTraceSearchVo {
 pub async fn ops_trace_search(
     state: State<'_, AppState>,
     req: OpsTraceSearchParams,
+    // 源编码（可选）：缺省/空串 = 默认链路源；传不存在的编码直接报错列出可用编码
+    code: Option<String>,
 ) -> Result<Res<OpsTraceSearchVo>, AppError> {
     require_advanced(&state).await?;
-    let base = get_system_config(&state, "opsTraceSourceUrl")
-        .await
-        .unwrap_or_default();
-    let base = base.trim().trim_end_matches('/').to_string();
-    if base.is_empty() {
-        return Err(AppError::Validation(
-            "请先在「配置」弹窗中填写链路源地址并保存".into(),
-        ));
-    }
-    let token = {
-        let encrypted = get_system_config(&state, "opsTraceSourceToken")
-            .await
-            .unwrap_or_default();
-        if encrypted.is_empty() {
-            String::new()
-        } else {
-            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
-        }
-    };
-    let allowlist = crate::config::http_egress::parse_allowlist(
-        &get_system_config(&state, "opsTraceSourceAllowlist")
-            .await
-            .unwrap_or_default(),
-    );
+    let rt = read_obs_source_runtime(
+        &*state.obs_source_mapper,
+        &state.data_dir,
+        OBS_SOURCE_KIND_TRACE,
+        code.as_deref().unwrap_or(""),
+    )
+    .await
+    .map_err(AppError::Validation)?;
+    let base = rt.po.base_url.trim().trim_end_matches('/').to_string();
+    let token = rt.token;
+    let allowlist = rt.allowlist;
     let (url, method, extra_headers, body) = build_trace_request(&base, &req)?;
     let raw_headers: Vec<(&str, &str)> =
         extra_headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -1242,32 +981,23 @@ pub struct OpsTraceServicesVo {
 
 /// 链路服务列表（高级）：标准 Jaeger → GET {base}/api/services
 #[tauri::command(rename_all = "camelCase")]
-pub async fn ops_trace_services(state: State<'_, AppState>) -> Result<Res<OpsTraceServicesVo>, AppError> {
+pub async fn ops_trace_services(
+    state: State<'_, AppState>,
+    // 源编码（可选）：缺省/空串 = 默认链路源；传不存在的编码直接报错列出可用编码
+    code: Option<String>,
+) -> Result<Res<OpsTraceServicesVo>, AppError> {
     require_advanced(&state).await?;
-    let base = get_system_config(&state, "opsTraceSourceUrl")
-        .await
-        .unwrap_or_default();
-    let base = base.trim().trim_end_matches('/').to_string();
-    if base.is_empty() {
-        return Err(AppError::Validation(
-            "请先在「配置」弹窗中填写链路源地址并保存".into(),
-        ));
-    }
-    let token = {
-        let encrypted = get_system_config(&state, "opsTraceSourceToken")
-            .await
-            .unwrap_or_default();
-        if encrypted.is_empty() {
-            String::new()
-        } else {
-            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
-        }
-    };
-    let allowlist = crate::config::http_egress::parse_allowlist(
-        &get_system_config(&state, "opsTraceSourceAllowlist")
-            .await
-            .unwrap_or_default(),
-    );
+    let rt = read_obs_source_runtime(
+        &*state.obs_source_mapper,
+        &state.data_dir,
+        OBS_SOURCE_KIND_TRACE,
+        code.as_deref().unwrap_or(""),
+    )
+    .await
+    .map_err(AppError::Validation)?;
+    let base = rt.po.base_url.trim().trim_end_matches('/').to_string();
+    let token = rt.token;
+    let allowlist = rt.allowlist;
     let url = format!("{base}/api/services");
     let t0 = std::time::Instant::now();
     let (status, resp, scheme) = trace_fetch_with(&url, "get", &[], None, &allowlist, &token).await?;
@@ -1375,32 +1105,16 @@ pub(crate) const TRACE_RESPONSE_MAX_CHARS: usize = 400_000;
 /// 链路查询（可观测 handler 的 queryTraces 共用实现）：
 /// 读全局链路源配置 → 标准 Jaeger 请求 → 解析为 JSON。
 pub(crate) async fn query_traces_json(
-    mapper: &dyn crab_storage::SystemConfigMapper,
+    mapper: &dyn crab_storage::ObsSourceMapper,
     data_dir: &std::path::Path,
+    source_code: &str,
     params: &OpsTraceSearchParams,
 ) -> Result<serde_json::Value, String> {
-    let base = read_system_config(mapper, "opsTraceSourceUrl")
-        .await
-        .unwrap_or_default();
-    let base = base.trim().trim_end_matches('/').to_string();
-    if base.is_empty() {
-        return Err(
-            "未配置链路源：请先在「系统配置 → 运维配置」中填写链路查询地址并保存".into(),
-        );
-    }
-    let encrypted = read_system_config(mapper, "opsTraceSourceToken")
-        .await
-        .unwrap_or_default();
-    let token = if encrypted.is_empty() {
-        String::new()
-    } else {
-        credential_crypto::decrypt(data_dir, &encrypted).unwrap_or_default()
-    };
-    let allowlist = crate::config::http_egress::parse_allowlist(
-        &read_system_config(mapper, "opsTraceSourceAllowlist")
-            .await
-            .unwrap_or_default(),
-    );
+    // `source_code` 空 = 默认链路源（编码 default，缺省取最早创建的源）
+    let rt = read_obs_source_runtime(mapper, data_dir, OBS_SOURCE_KIND_TRACE, source_code).await?;
+    let base = rt.po.base_url.trim().trim_end_matches('/').to_string();
+    let token = rt.token;
+    let allowlist = rt.allowlist;
     let (url, method, extra_headers, body) =
         build_trace_request(&base, params).map_err(|e| e.to_string())?;
     let raw_headers: Vec<(&str, &str)> = extra_headers
@@ -1478,6 +1192,8 @@ pub async fn ops_metric_probe(
     state: State<'_, AppState>,
     item: ObsSourceTestItem,
     query: Option<String>,
+    // 源编码（可选）：`item.token` 未填时按它取已保存源的 token；缺省/空串 = 默认源
+    code: Option<String>,
 ) -> Result<Res<OpsMetricProbeVo>, AppError> {
     require_advanced(&state).await?;
     use crate::config::prometheus_metric_provider::{AuthScheme, QueryApi};
@@ -1486,17 +1202,31 @@ pub async fn ops_metric_probe(
         return Err(AppError::Validation("请先填写来源地址".into()));
     }
     url::Url::parse(&url).map_err(|e| AppError::Validation(format!("API 地址非法: {e}")))?;
-    // Token 留空沿用已保存配置（与批量测试 run_obs_item_test 一致）
+    // Token 留空沿用已保存源的 token：`item.id` 优先，其次顶层 `code`，最后默认指标源
     let token = match item.token.as_deref() {
         Some(t) if !t.is_empty() => t.to_string(),
         _ => {
-            let encrypted = get_system_config(&state, "opsMetricSourceToken")
+            let saved = match item.id {
+                Some(id) => state
+                    .obs_source_mapper
+                    .get_by_id(id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|po| po.kind == OBS_SOURCE_KIND_METRIC),
+                None => resolve_obs_source(
+                    &*state.obs_source_mapper,
+                    OBS_SOURCE_KIND_METRIC,
+                    code.as_deref().unwrap_or(""),
+                )
                 .await
-                .unwrap_or_default();
-            if encrypted.is_empty() {
-                String::new()
-            } else {
-                credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
+                .ok(),
+            };
+            match saved {
+                Some(po) if !po.token.trim().is_empty() => {
+                    credential_crypto::decrypt(&state.data_dir, &po.token).unwrap_or_default()
+                }
+                _ => String::new(),
             }
         }
     };
@@ -1583,11 +1313,15 @@ pub async fn ops_metric_query(
     range_minutes: Option<u64>,
     step_secs: Option<u64>,
     limit: Option<usize>,
+    // 源编码（可选）：缺省/空串 = 默认源；传不存在的编码直接报错列出可用编码
+    code: Option<String>,
 ) -> Result<Res<Vec<crate::config::prometheus_metric_provider::MetricSeries>>, AppError> {
     require_advanced(&state).await?;
     let series = query_metric_series(
-        &*state.system_config_mapper,
+        &*state.obs_source_mapper,
         &state.data_dir,
+        // 控制台缺省查默认源；看板按 code 指定多源之一
+        code.as_deref().unwrap_or(""),
         query.trim(),
         range_minutes,
         step_secs,
@@ -1618,42 +1352,134 @@ pub(crate) struct MetricSourceConfig {
     pub tag_queries: String,
 }
 
-/// 读取外部指标源全局配置（Token 解密）
-pub(crate) async fn read_metric_source_config(
-    mapper: &dyn crab_storage::SystemConfigMapper,
+// ─── 可观测数据源（指标源 / 链路源）配置解析 ─────────────────────
+//
+// 配置真相源为 `ops_obs_source` 表（多源清单，见 `crate::commands::ops::obs_source_commands`），
+// 旧单条 `system_config[opsMetricSource*]` / `[opsTraceSource*]` 仅由迁移一次性搬到表里（保留兜底，不再读写）。
+
+/// 默认源编码（存量配置迁移生成的记录编码）：未显式指定 code 时用它
+pub(crate) const DEFAULT_OBS_SOURCE_CODE: &str = "default";
+/// 源类型：指标源
+pub(crate) const OBS_SOURCE_KIND_METRIC: &str = "metric";
+/// 源类型：链路源
+pub(crate) const OBS_SOURCE_KIND_TRACE: &str = "trace";
+
+/// 源类型中文名（错误信息用）
+pub(crate) fn obs_kind_label(kind: &str) -> &'static str {
+    if kind == OBS_SOURCE_KIND_TRACE {
+        "链路源"
+    } else {
+        "指标源"
+    }
+}
+
+/// 可观测源运行时配置：行记录 + 解密 token + 解析后的出网白名单
+pub(crate) struct ObsSourceRuntime {
+    pub po: crab_storage::ObsSourcePo,
+    pub token: String,
+    pub allowlist: Vec<String>,
+}
+
+/// 按编码解析源记录：
+/// - `code` 空 → 默认源（编码 `default`；该编码不存在时取该类型最早创建的一条）
+/// - `code` 非空 → 精确匹配（大小写不敏感）；不存在直接报错
+///
+/// 返回的源地址为空时同样报错（未配置完成的源不可用于查询）。
+pub(crate) async fn resolve_obs_source(
+    mapper: &dyn crab_storage::ObsSourceMapper,
+    kind: &str,
+    code: &str,
+) -> Result<crab_storage::ObsSourcePo, String> {
+    let label = obs_kind_label(kind);
+    let code = code.trim();
+    let po = if code.is_empty() {
+        match mapper
+            .select_by_code(kind, DEFAULT_OBS_SOURCE_CODE)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(po) => Some(po),
+            None => mapper
+                .select_first_by_kind(kind)
+                .await
+                .map_err(|e| e.to_string())?,
+        }
+        .ok_or_else(|| {
+            format!("未配置{label}：请先在「系统配置 → 运维配置 → 采集」中添加并保存")
+        })?
+    } else {
+        match mapper
+            .select_by_code(kind, code)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(po) => po,
+            None => {
+                // 明确报错并列出可用编码：绝不静默回退默认源（工具/看板按 code 指定源）
+                let mut codes: Vec<String> = mapper
+                    .select_all(Some(kind))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .map(|po| po.code)
+                    .collect();
+                codes.sort();
+                let available = if codes.is_empty() {
+                    "（该类型暂无可用编码）".to_string()
+                } else {
+                    codes.join(", ")
+                };
+                return Err(format!(
+                    "未找到编码为 {code} 的{label}；可用编码：{available}"
+                ));
+            }
+        }
+    };
+    if po.base_url.trim().is_empty() {
+        return Err(format!("{label} {} 未填写地址，请先保存配置", po.code));
+    }
+    Ok(po)
+}
+
+/// 解析源并解密 token / 白名单（`code` 空 = 默认源）
+pub(crate) async fn read_obs_source_runtime(
+    mapper: &dyn crab_storage::ObsSourceMapper,
     data_dir: &std::path::Path,
-) -> MetricSourceConfig {
-    let encrypted_token = read_system_config(mapper, "opsMetricSourceToken")
-        .await
-        .unwrap_or_default();
-    let token = if encrypted_token.is_empty() {
+    kind: &str,
+    code: &str,
+) -> Result<ObsSourceRuntime, String> {
+    let po = resolve_obs_source(mapper, kind, code).await?;
+    let token = if po.token.trim().is_empty() {
         String::new()
     } else {
-        credential_crypto::decrypt(data_dir, &encrypted_token).unwrap_or_default()
+        credential_crypto::decrypt(data_dir, &po.token).unwrap_or_default()
     };
-    MetricSourceConfig {
-        base_url: read_system_config(mapper, "opsMetricSourceUrl")
-            .await
-            .unwrap_or_default()
-            .trim()
-            .to_string(),
+    let allowlist = crate::config::http_egress::parse_allowlist(&po.allowlist);
+    Ok(ObsSourceRuntime {
+        po,
         token,
-        allowlist: read_system_config(mapper, "opsMetricSourceAllowlist")
-            .await
-            .unwrap_or_default(),
-        api_type: read_system_config(mapper, "opsMetricSourceApiType")
-            .await
-            .unwrap_or_else(|| "prometheus".to_string()),
-        auth_scheme: read_system_config(mapper, "opsMetricSourceAuthScheme")
-            .await
-            .unwrap_or_else(|| "bearer".to_string()),
-        series_path: read_system_config(mapper, "opsMetricSourceSeriesPath")
-            .await
-            .unwrap_or_default(),
-        tag_queries: read_system_config(mapper, "opsMetricSourceTagQueries")
-            .await
-            .unwrap_or_default(),
-    }
+        allowlist,
+    })
+}
+
+/// 指标源配置（Provider 构建用；`code` 空 = 默认源）。
+/// 返回 (源记录, Provider 配置快照) —— 源记录供上层回显编码/名称。
+pub(crate) async fn read_metric_source_config(
+    mapper: &dyn crab_storage::ObsSourceMapper,
+    data_dir: &std::path::Path,
+    code: &str,
+) -> Result<(crab_storage::ObsSourcePo, MetricSourceConfig), String> {
+    let rt = read_obs_source_runtime(mapper, data_dir, OBS_SOURCE_KIND_METRIC, code).await?;
+    let cfg = MetricSourceConfig {
+        base_url: rt.po.base_url.trim().to_string(),
+        token: rt.token,
+        allowlist: rt.po.allowlist.clone(),
+        api_type: rt.po.api_type.trim().to_ascii_lowercase(),
+        auth_scheme: rt.po.auth_scheme.trim().to_ascii_lowercase(),
+        series_path: rt.po.series_path.clone(),
+        tag_queries: rt.po.tag_queries.clone(),
+    };
+    Ok((rt.po, cfg))
 }
 
 /// 按配置快照构建 Provider（命令与可观测 handler 共用）
@@ -1679,8 +1505,9 @@ pub(crate) fn build_metric_provider(
 /// PromQL 查询（外部指标源）：`limit` 为 `None` 时不限制（控制台全量展示）。
 /// 命令 `ops_metric_query` 与可观测 handler 的 queryMetrics 共用同一实现。
 pub(crate) async fn query_metric_series(
-    mapper: &dyn crab_storage::SystemConfigMapper,
+    mapper: &dyn crab_storage::ObsSourceMapper,
     data_dir: &std::path::Path,
+    source_code: &str,
     promql: &str,
     range_minutes: Option<u64>,
     step_secs: Option<u64>,
@@ -1689,12 +1516,8 @@ pub(crate) async fn query_metric_series(
     if promql.trim().is_empty() {
         return Err("请输入 PromQL 查询".into());
     }
-    let cfg = read_metric_source_config(mapper, data_dir).await;
-    if cfg.base_url.trim().is_empty() {
-        return Err(
-            "未配置外部指标源：请先在「系统配置 → 运维配置」中填写指标源地址并保存".into(),
-        );
-    }
+    // `source_code` 空 = 默认指标源（编码 default，缺省取最早创建的源）
+    let (_po, cfg) = read_metric_source_config(mapper, data_dir, source_code).await?;
     let provider = build_metric_provider(&cfg);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1726,6 +1549,17 @@ pub(crate) async fn query_metric_series(
 
 /// 标签缓存 system_config key（JSON：`OpsMetricTagsVo`）
 pub(crate) const METRIC_TAG_CACHE_KEY: &str = "opsMetricTagCache";
+
+/// 指定源的标签缓存键：默认源沿用历史键 `opsMetricTagCache`（兼容既有缓存），
+/// 其余源按编码区分 `opsMetricTagCache:<code>`，避免多源互相覆盖。
+pub(crate) fn metric_tag_cache_key(code: &str) -> String {
+    let code = code.trim().to_ascii_lowercase();
+    if code.is_empty() || code == DEFAULT_OBS_SOURCE_CODE {
+        METRIC_TAG_CACHE_KEY.to_string()
+    } else {
+        format!("{METRIC_TAG_CACHE_KEY}:{code}")
+    }
+}
 /// 标签发现默认查询（通用 Prometheus 指标，不含任何业务专有指标名）
 pub(crate) const TAG_DISCOVERY_DEFAULT_QUERY: &str = "up";
 /// 最后兜底宽选择器：仅在全部配置查询都拿不到标签时才尝试（大源上可能 400，属预期）
@@ -1858,8 +1692,9 @@ pub(crate) fn now_epoch_ms() -> u64 {
 /// 均返回 None，调用方据此主动刷新（避免智能体长期读到陈旧标签）。
 pub(crate) async fn read_metric_tags_cache(
     mapper: &dyn crab_storage::SystemConfigMapper,
+    code: &str,
 ) -> Option<OpsMetricTagsVo> {
-    let raw = read_system_config(mapper, METRIC_TAG_CACHE_KEY).await?;
+    let raw = read_system_config(mapper, &metric_tag_cache_key(code)).await?;
     if raw.trim().is_empty() {
         return None;
     }
@@ -1880,21 +1715,19 @@ pub(crate) async fn read_metric_tags_cache(
 /// - 两条路径都写入同一缓存信封（TTL 见 [`METRIC_TAG_CACHE_TTL_SECS`]），语义一致
 /// - **无任何上限/截断**：标签名与取值全量返回；`totalLabels` / `totalValues` 即实际全量
 pub(crate) async fn refresh_metric_tags(
-    mapper: &dyn crab_storage::SystemConfigMapper,
+    obs_mapper: &dyn crab_storage::ObsSourceMapper,
+    cache_mapper: &dyn crab_storage::SystemConfigMapper,
     data_dir: &std::path::Path,
+    code: &str,
 ) -> Result<OpsMetricTagsVo, String> {
     use crate::config::prometheus_metric_provider::QueryApi;
-    let cfg = read_metric_source_config(mapper, data_dir).await;
-    if cfg.base_url.trim().is_empty() {
-        return Err(
-            "未配置外部指标源：请先在「系统配置 → 运维配置」中填写指标源地址并保存".into(),
-        );
-    }
+    // `code` 空 = 默认指标源；标签缓存按源编码分开存，多源互不覆盖
+    let (po, cfg) = read_metric_source_config(obs_mapper, data_dir, code).await?;
     let labels = match QueryApi::from_config(&cfg.api_type) {
         QueryApi::Custom => refresh_metric_tags_custom(&cfg).await?,
         QueryApi::Native => refresh_metric_tags_native(&cfg).await?,
     };
-    cache_metric_tags_result(mapper, labels).await
+    cache_metric_tags_result(cache_mapper, &po.code, labels).await
 }
 
 /// 原生 Prometheus：标准 labels 接口深钻标签名 + **并发**逐个取值（无上限、无截断）
@@ -2108,6 +1941,7 @@ where
 /// `totalLabels` 即实际全量标签名数（深钻不做任何截断）
 async fn cache_metric_tags_result(
     mapper: &dyn crab_storage::SystemConfigMapper,
+    code: &str,
     labels: Vec<OpsMetricLabelVo>,
 ) -> Result<OpsMetricTagsVo, String> {
     let vo = OpsMetricTagsVo {
@@ -2123,7 +1957,7 @@ async fn cache_metric_tags_result(
         tags: vo.clone(),
     };
     if let Ok(json) = serde_json::to_string(&entry) {
-        if let Err(e) = write_system_config(mapper, METRIC_TAG_CACHE_KEY, &json).await {
+        if let Err(e) = write_system_config(mapper, &metric_tag_cache_key(code), &json).await {
             tracing::warn!(error = %e, "[ops] 标签缓存写入失败");
         }
     }
@@ -2177,15 +2011,252 @@ pub async fn ops_metric_tags(
     state: State<'_, AppState>,
     // Option：前端可省略该入参（缺省语义等同 false，命中缓存）
     refresh: Option<bool>,
+    // 可选：源编码；缺省 = 默认指标源（缓存按源区分，见 [`metric_tag_cache_key`]）
+    code: Option<String>,
 ) -> Result<Res<OpsMetricTagsVo>, AppError> {
     require_advanced(&state).await?;
+    let code = code.unwrap_or_default();
     if !refresh.unwrap_or(false) {
-        if let Some(cached) = read_metric_tags_cache(&*state.system_config_mapper).await {
+        if let Some(cached) = read_metric_tags_cache(&*state.system_config_mapper, &code).await {
             return Ok(Res::ok(cached));
         }
     }
-    let vo = refresh_metric_tags(&*state.system_config_mapper, &state.data_dir)
-        .await
-        .map_err(AppError::Business)?;
+    let vo = refresh_metric_tags(
+        &*state.obs_source_mapper,
+        &*state.system_config_mapper,
+        &state.data_dir,
+        &code,
+    )
+    .await
+    .map_err(AppError::Business)?;
     Ok(Res::ok(vo))
+}
+
+// ─── 单测：查询入口按 `code` 取源（缺省 = 默认源；未知编码报错列出可用编码） ─────
+
+#[cfg(test)]
+mod code_selection_tests {
+    use super::*;
+    use crab_storage::{DbPool, ObsSourceMapper, ObsSourceMapperImpl, ObsSourcePo};
+    use std::sync::Arc;
+
+    const DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_obs_source` (
+            `id` INTEGER PRIMARY KEY AUTOINCREMENT,
+            `code` TEXT NOT NULL,
+            `kind` TEXT NOT NULL,
+            `name` TEXT NOT NULL DEFAULT '',
+            `tags` TEXT NOT NULL DEFAULT '',
+            `api_type` TEXT NOT NULL DEFAULT 'prometheus',
+            `base_url` TEXT NOT NULL DEFAULT '',
+            `series_path` TEXT NOT NULL DEFAULT '',
+            `tag_queries` TEXT NOT NULL DEFAULT '',
+            `auth_scheme` TEXT NOT NULL DEFAULT 'bearer',
+            `token` TEXT NOT NULL DEFAULT '',
+            `allowlist` TEXT NOT NULL DEFAULT '',
+            `allow_intranet` INTEGER NOT NULL DEFAULT 1,
+            `remark` TEXT NOT NULL DEFAULT '',
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS `uq_obs_source_kind_code`
+            ON `ops_obs_source` (`kind`, lower(trim(`code`)));
+    "#;
+
+    async fn mapper_with(sources: &[(&str, &str, &str)]) -> Arc<dyn ObsSourceMapper> {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let mapper: Arc<dyn ObsSourceMapper> = Arc::new(ObsSourceMapperImpl::new(db.clone()));
+        for (kind, code, base_url) in sources {
+            mapper
+                .insert(&ObsSourcePo {
+                    id: 0,
+                    code: (*code).to_string(),
+                    kind: (*kind).to_string(),
+                    name: format!("源 {code}"),
+                    tags: String::new(),
+                    api_type: if *kind == OBS_SOURCE_KIND_TRACE {
+                        "jaeger".to_string()
+                    } else {
+                        "prometheus".to_string()
+                    },
+                    base_url: (*base_url).to_string(),
+                    series_path: String::new(),
+                    tag_queries: String::new(),
+                    auth_scheme: "bearer".to_string(),
+                    token: String::new(),
+                    // 非空且不匹配的白名单：出网校验先于 DNS/socket，用例完全离线
+                    allowlist: "only-this.example.org".to_string(),
+                    allow_intranet: true,
+                    remark: String::new(),
+                    create_time: None,
+                    update_time: None,
+                })
+                .await
+                .unwrap();
+        }
+        mapper
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("ops-code-{tag}-{}", uuid::Uuid::new_v4()))
+    }
+
+    /// 指标查询：传 code 走该源，缺省/空串走默认源（此处用「被白名单拒绝的地址」定位实际取到的源）
+    #[tokio::test]
+    async fn metric_query_code_selects_source_else_default() {
+        let mapper = mapper_with(&[
+            (
+                OBS_SOURCE_KIND_METRIC,
+                "default",
+                "https://default-metric.example.com/prometheus",
+            ),
+            (
+                OBS_SOURCE_KIND_METRIC,
+                "prod",
+                "https://prod-metric.example.com/prometheus",
+            ),
+            (
+                OBS_SOURCE_KIND_TRACE,
+                "default",
+                "https://default-trace.example.com",
+            ),
+        ])
+        .await;
+        let dir = temp_dir("metric");
+
+        // 指定 prod → 用 prod 的地址（错误串里出现 prod 主机、不出现 default 主机）
+        let err = query_metric_series(&*mapper, &dir, "prod", "up", None, None, Some(1))
+            .await
+            .unwrap_err();
+        assert!(err.contains("prod-metric.example.com"), "{err}");
+        assert!(!err.contains("default-metric.example.com"), "{err}");
+
+        // 缺省（空串）→ 走默认源
+        let err = query_metric_series(&*mapper, &dir, "", "up", None, None, Some(1))
+            .await
+            .unwrap_err();
+        assert!(err.contains("default-metric.example.com"), "{err}");
+        assert!(!err.contains("prod-metric.example.com"), "{err}");
+
+        // 编码大小写不敏感 + 去空格
+        let err = query_metric_series(&*mapper, &dir, " PROD ", "up", None, None, Some(1))
+            .await
+            .unwrap_err();
+        assert!(err.contains("prod-metric.example.com"), "{err}");
+    }
+
+    /// 指标查询：不存在的 code 明确报错并列出可用编码（绝不静默回退默认源）
+    #[tokio::test]
+    async fn metric_query_unknown_code_lists_available() {
+        let mapper = mapper_with(&[
+            (
+                OBS_SOURCE_KIND_METRIC,
+                "default",
+                "https://default-metric.example.com/prometheus",
+            ),
+            (
+                OBS_SOURCE_KIND_METRIC,
+                "test",
+                "https://test-metric.example.com/prometheus",
+            ),
+            (
+                OBS_SOURCE_KIND_TRACE,
+                "only-trace",
+                "https://default-trace.example.com",
+            ),
+        ])
+        .await;
+        let dir = temp_dir("unknown");
+
+        let err = query_metric_series(&*mapper, &dir, "nope", "up", None, None, Some(1))
+            .await
+            .unwrap_err();
+        assert!(err.contains("未找到编码为 nope 的指标源"), "{err}");
+        assert!(err.contains("可用编码"), "{err}");
+        assert!(err.contains("default") && err.contains("test"), "{err}");
+        assert!(!err.contains("only-trace"), "只列同类型编码: {err}");
+        assert!(!err.contains("default-metric.example.com"), "不得回退默认源: {err}");
+    }
+
+    /// 链路查询（`query_traces_json`，`ops_trace_search` / `ops_trace_services` 共用入口）同上口径
+    #[tokio::test]
+    async fn trace_query_code_selects_source_else_default() {
+        let mapper = mapper_with(&[
+            (
+                OBS_SOURCE_KIND_TRACE,
+                "default",
+                "https://default-trace.example.com",
+            ),
+            (
+                OBS_SOURCE_KIND_TRACE,
+                "prod",
+                "https://prod-trace.example.com",
+            ),
+        ])
+        .await;
+        let dir = temp_dir("trace");
+        // 带服务名才会走到出网校验（否则先在参数校验阶段返回，测不到取源结果）
+        let params = OpsTraceSearchParams {
+            service: Some("svc".into()),
+            ..Default::default()
+        };
+
+        let err = query_traces_json(&*mapper, &dir, "prod", &params)
+            .await
+            .unwrap_err();
+        assert!(err.contains("prod-trace.example.com"), "{err}");
+        assert!(!err.contains("default-trace.example.com"), "{err}");
+
+        let err = query_traces_json(&*mapper, &dir, "", &params)
+            .await
+            .unwrap_err();
+        assert!(err.contains("default-trace.example.com"), "{err}");
+
+        let err = query_traces_json(&*mapper, &dir, "nope", &params)
+            .await
+            .unwrap_err();
+        assert!(err.contains("未找到编码为 nope 的链路源"), "{err}");
+        assert!(err.contains("可用编码：default, prod"), "{err}");
+    }
+
+    /// 无任何源的场景：错误串给出「暂无可用编码」提示，而不是空列表
+    #[tokio::test]
+    async fn unknown_code_without_sources_reports_empty_available() {
+        let mapper = mapper_with(&[]).await;
+        let dir = temp_dir("empty");
+        let err = query_metric_series(&*mapper, &dir, "nope", "up", None, None, Some(1))
+            .await
+            .unwrap_err();
+        assert!(err.contains("未找到编码为 nope 的指标源"), "{err}");
+        assert!(err.contains("（该类型暂无可用编码）"), "{err}");
+
+        // 缺省源未配置时的提示保持不变
+        let err = query_metric_series(&*mapper, &dir, "", "up", None, None, Some(1))
+            .await
+            .unwrap_err();
+        assert!(err.contains("未配置指标源"), "{err}");
+    }
+
+    /// 链路源未配置 / 未填地址的提示（`ops_trace_services` 行内入口依赖）
+    #[tokio::test]
+    async fn trace_source_missing_and_blank_url_messages() {
+        let dir = temp_dir("blank");
+        let mapper = mapper_with(&[]).await;
+        let err = query_traces_json(&*mapper, &dir, "", &OpsTraceSearchParams::default())
+            .await
+            .unwrap_err();
+        assert!(err.contains("未配置链路源"), "{err}");
+
+        let mapper = mapper_with(&[(OBS_SOURCE_KIND_TRACE, "draft", "")]).await;
+        let err = query_traces_json(&*mapper, &dir, "draft", &OpsTraceSearchParams::default())
+            .await
+            .unwrap_err();
+        assert!(err.contains("未填写地址"), "{err}");
+    }
 }

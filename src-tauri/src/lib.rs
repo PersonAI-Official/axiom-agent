@@ -337,6 +337,51 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 新库 init.sql 已含该列，存量库幂等加列）
     migrate_kg_scope_columns(conn)?;
 
+    // 升版 V1_1_7：可观测数据源清单表 ops_obs_source（新库 init.sql 已含该表）+ 旧单条全局
+    // 配置一次性迁移为各 1 条记录（幂等：按 kind 标记位 + 该 kind 无记录 + 旧地址非空）
+    migrate_obs_sources(conn)?;
+
+    Ok(())
+}
+
+/// 老库迁移：可观测数据源清单表 + 旧单条全局配置一次性迁移（幂等）
+///
+/// 表结构与一次性数据迁移语句都在 `migrations/V1_1_7_20261021__ops_obs_source.sql` 中，
+/// 对全新库（init.sql 已建表、无旧配置）与存量库（有旧配置）都安全：
+/// - 建表 / 唯一索引：`IF NOT EXISTS`；
+/// - 数据迁移：仅当「标记位未写、该 kind 无记录、旧地址非空」三者同时成立才插入。
+fn migrate_obs_sources(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    // 表已存在（早期版本建过表）时先补齐缺失列——紧随其后的数据迁移会引用这些列
+    let table_exists: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ops_obs_source'",
+        [],
+        |row| row.get(0),
+    )?;
+    if table_exists > 0 {
+        ensure_obs_source_columns(conn)?;
+    }
+    conn.execute_batch(include_str!(
+        "../../migrations/V1_1_7_20261021__ops_obs_source.sql"
+    ))?;
+    Ok(())
+}
+
+/// 老库迁移：ops_obs_source 补齐缺失列（幂等；仅表已存在时调用）
+fn ensure_obs_source_columns(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    for (column, sql) in [(
+        "tag_queries",
+        "ALTER TABLE ops_obs_source ADD COLUMN tag_queries TEXT NOT NULL DEFAULT ''",
+    )] {
+        let has_column: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('ops_obs_source') WHERE name = ?",
+            [column],
+            |row| row.get(0),
+        )?;
+        if has_column == 0 {
+            conn.execute_batch(sql)?;
+            app_log(&format!("表 ops_obs_source 幂等加列 {column} 完成"));
+        }
+    }
     Ok(())
 }
 
@@ -850,7 +895,7 @@ fn ensure_server_url(conn: &crab_storage::Connection) -> crab_storage::Result<()
 
 #[cfg(test)]
 mod migration_tests {
-    use super::ensure_server_url;
+    use super::{ensure_server_url, migrate_obs_sources};
 
     fn config_db() -> crab_storage::Connection {
         let conn = crab_storage::Connection::open_in_memory().unwrap();
@@ -871,6 +916,128 @@ mod migration_tests {
         ensure_server_url(&conn).unwrap();
         let url: String = conn.query_row("SELECT config_value FROM system_config WHERE config_key = 'serverurl'", [], |row| row.get(0)).unwrap();
         assert_eq!(url, "https://personai.chat/person-ai-index");
+    }
+
+    /// 旧单条全局配置 → ops_obs_source 各 1 条记录：字段原样搬运（含密文 token）、幂等、不复活
+    #[test]
+    fn obs_source_migration_copies_legacy_single_config_once() {
+        let conn = config_db();
+        conn.execute_batch(
+            "INSERT INTO system_config (id, config_key, config_value) VALUES \
+                ('m1', 'opsMetricSourceUrl', 'https://poseidon.example.com/api/monitor/prometheus/query_range/'), \
+                ('m2', 'opsMetricSourceApiType', 'custom'), \
+                ('m3', 'opsMetricSourceSeriesPath', 'data'), \
+                ('m4', 'opsMetricSourceAuthScheme', 'bearer'), \
+                ('m5', 'opsMetricSourceToken', 'v1:metric-cipher'), \
+                ('m6', 'opsMetricSourceAllowlist', 'poseidon.example.com'), \
+                ('m7', 'opsMetricSourceTagQueries', 'up\nnode_load1'), \
+                ('t1', 'opsTraceSourceUrl', 'http://jaeger.example.com:16686/'), \
+                ('t2', 'opsTraceSourceApiType', 'jaeger'), \
+                ('t3', 'opsTraceSourceToken', 'v1:trace-cipher'), \
+                ('t4', 'opsTraceSourceAllowlist', 'jaeger.example.com');",
+        )
+        .unwrap();
+
+        migrate_obs_sources(&conn).unwrap();
+
+        let rows: Vec<(String, String, String, String, String, String, String, i64)> = conn
+            .prepare(
+                "SELECT code, kind, name, tags, api_type, base_url, token, allow_intranet \
+                 FROM ops_obs_source ORDER BY kind",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
+                    r.get(7)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2, "指标源 / 链路源各迁 1 条");
+        // 指标源（kind 升序：metric 在前）
+        assert_eq!(rows[0].0, "default");
+        assert_eq!(rows[0].1, "metric");
+        assert_eq!(rows[0].2, "默认指标源（迁移自原配置）");
+        assert_eq!(rows[0].3, "迁移");
+        assert_eq!(rows[0].4, "custom");
+        assert_eq!(
+            rows[0].5,
+            "https://poseidon.example.com/api/monitor/prometheus/query_range/"
+        );
+        assert_eq!(rows[0].6, "v1:metric-cipher", "密文 token 原样搬，不解密再加密");
+        // 链路源
+        assert_eq!(rows[1].1, "trace");
+        assert_eq!(rows[1].2, "默认链路源（迁移自原配置）");
+        assert_eq!(rows[1].4, "jaeger");
+        assert_eq!(rows[1].6, "v1:trace-cipher");
+        // 旧 key 保留兜底（未删除）
+        let kept: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM system_config WHERE config_key LIKE 'opsMetricSource%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 7);
+        // 迁移查询 / seriesPath / tagQueries 也搬过来
+        let tag_queries: String = conn
+            .query_row(
+                "SELECT tag_queries FROM ops_obs_source WHERE kind = 'metric'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag_queries, "up\nnode_load1");
+
+        // 二次迁移：标记位 + 「该 kind 已有记录」双重保证 → 不重复插入
+        migrate_obs_sources(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ops_obs_source", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2, "幂等：重复迁移不得再插一条");
+
+        // 用户删除迁移出来的记录后重启：标记位存在 → 不把旧配置「复活」
+        conn.execute_batch("DELETE FROM ops_obs_source;").unwrap();
+        migrate_obs_sources(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ops_obs_source", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "已删除的源不得因重启被旧配置复活");
+    }
+
+    /// 全新库（无旧配置）：不插记录，但仍写标记位（幂等）
+    #[test]
+    fn obs_source_migration_no_legacy_config_inserts_nothing() {
+        let conn = config_db();
+        migrate_obs_sources(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ops_obs_source", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        for key in ["opsObsSourceMigratedMetric", "opsObsSourceMigratedTrace"] {
+            let marker: String = conn
+                .query_row(
+                    "SELECT config_value FROM system_config WHERE config_key = ?",
+                    [key],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(marker, "1", "按 kind 的迁移标记应写入: {key}");
+        }
+
+        // 迁移后新增旧 key（异常场景）也不应再触发迁移
+        conn.execute_batch(
+            "INSERT INTO system_config (id, config_key, config_value) \
+             VALUES ('x1', 'opsMetricSourceUrl', 'https://late.example.com');",
+        )
+        .unwrap();
+        migrate_obs_sources(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ops_obs_source", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "标记位已写 → 不再迁移");
     }
 
     #[test]
@@ -1755,11 +1922,12 @@ pub fn run() {
             commands::ops::ops_metric_series,
             commands::ops::ops_metric_latest,
             commands::ops::ops_overview_trends,
-            commands::ops::ops_metric_source_global_get,
-            commands::ops::ops_metric_source_global_set,
+            commands::ops::ops_obs_source_list,
+            commands::ops::ops_obs_source_save,
+            commands::ops::ops_obs_source_delete,
+            commands::ops::ops_obs_source_test,
             commands::ops::ops_obs_source_test_batch,
-            commands::ops::ops_trace_source_global_get,
-            commands::ops::ops_trace_source_global_set,
+            commands::ops::ops_metric_tags_refresh,
             commands::ops::ops_metric_query,
             commands::ops::ops_metric_probe,
             commands::ops::ops_metric_tags,

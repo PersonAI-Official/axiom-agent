@@ -109,6 +109,8 @@ pub struct AppState {
     pub ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
     /// 运行软件/服务状态基线（采集器对比监控 + 删除服务器时清理）
     pub ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
+    /// 可观测数据源清单（指标源 / 链路源；工具与看板按 code 指定源查询，不参与采集）
+    pub obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper>,
 
     // ==================== 运维增强 Mapper（Sprint 1~3）====================
     pub ops_notify_channel_mapper: Arc<dyn OpsNotifyChannelMapper>,
@@ -393,6 +395,10 @@ impl AppState {
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
         let ops_executor_registry =
             Arc::new(super::handler_context::ops_handlers::OpsExecutorRegistry::new());
+        // 可观测数据源清单（指标源 / 链路源）：工具与看板按 code 指定源查询；不参与服务器采集
+        let obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper> =
+            Arc::new(ObsSourceMapperImpl::new(db.clone()));
+
         let ops_shared_deps = Arc::new(super::handler_context::ops_handlers::OpsSharedDeps::new(
             ssh_connection_pool.clone(),
             ops_server_mapper.clone(),
@@ -400,6 +406,7 @@ impl AppState {
             ops_alert_mapper.clone(),
             ops_audit_log_mapper.clone(),
             system_config_mapper.clone(),
+            obs_source_mapper.clone(),
             ops_executor_registry.clone(),
             data_dir.clone(),
             resource_dir.clone(),
@@ -567,6 +574,7 @@ impl AppState {
             ops_chat_session_mapper: Arc::new(OpsChatSessionMapperImpl::new(db.clone())),
             ops_audit_log_mapper,
             ops_server_service_mapper,
+            obs_source_mapper,
             ops_notify_channel_mapper,
             ops_notify_log_mapper,
             ops_metric_hourly_mapper,
