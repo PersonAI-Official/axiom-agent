@@ -29,7 +29,7 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
 
-// ---- 指标来源 / 链路来源（设置 → 运维配置） ----
+// ---- 指标来源 / 链路来源（设置 → 运维配置 → 采集） ----
 // 仅高级模式可配置外部源；其余等级指标统一 SSH 采集，链路来源整块不渲染。
 const $api = apiList as { ops: typeof opsApi }
 const opsConfig = useOpsConfigStore()
@@ -40,36 +40,29 @@ const traceCfg = ref<OpsTraceSourceGlobal | null>(null)
 const dialogOpen = ref(false)
 const dialogKind = ref<ObsSourceKind>('metrics')
 
-// ---- 顶部页签（信息架构拆分）：记住上次停留，非法/不可见值回退第一个 ----
+// ---- 顶部页签（信息架构拆分）：记住上次停留，非法值回退第一个 ----
 const OPS_SETTINGS_TAB_KEY = 'axiom.opsSettings.tab'
-const OPS_TABS = ['patrol', 'alert', 'collect', 'metrics', 'trace', 'security', 'board'] as const
+// 指标源 / 链路源已并入「采集」，不再是独立页签
+const OPS_TABS = ['patrol', 'alert', 'collect', 'security', 'board'] as const
 type OpsSettingsTab = (typeof OPS_TABS)[number]
 const DEFAULT_OPS_TAB: OpsSettingsTab = OPS_TABS[0]
 
-/** 可见页签：链路源仅高级可见，其余页签对所有等级可见（指标源要能体现 SSH / 外部源） */
-const visibleTabNames = computed<OpsSettingsTab[]>(() =>
-    isAdvanced.value ? [...OPS_TABS] : OPS_TABS.filter((name) => name !== 'trace'),
-)
+/** 旧版独立页签的记忆值迁移到「采集」，避免升级后停在别的页签 */
+const LEGACY_TAB_MAP: Record<string, OpsSettingsTab> = { metrics: 'collect', trace: 'collect' }
 
 /** 读取上次停留页签；存储不可用或值非法时回退第一个 */
 function readStoredTab(): OpsSettingsTab {
     try {
-        const saved = localStorage.getItem(OPS_SETTINGS_TAB_KEY)
-        return OPS_TABS.includes(saved as OpsSettingsTab) ? (saved as OpsSettingsTab) : DEFAULT_OPS_TAB
+        const saved = localStorage.getItem(OPS_SETTINGS_TAB_KEY) ?? ''
+        const name = LEGACY_TAB_MAP[saved] ?? saved
+        return OPS_TABS.includes(name as OpsSettingsTab) ? (name as OpsSettingsTab) : DEFAULT_OPS_TAB
     } catch {
         return DEFAULT_OPS_TAB
     }
 }
 
-// lastTab 记「用户上次选的页签」，渲染时按可见性兜底：等级切换/降级不会出现空面板或报错
-const lastTab = ref<OpsSettingsTab>(readStoredTab())
-const activeTab = computed<OpsSettingsTab>({
-    get: () => (visibleTabNames.value.includes(lastTab.value) ? lastTab.value : visibleTabNames.value[0] ?? DEFAULT_OPS_TAB),
-    set: (name) => {
-        lastTab.value = name
-    },
-})
-watch(lastTab, (name) => {
+const activeTab = ref<OpsSettingsTab>(readStoredTab())
+watch(activeTab, (name) => {
     try {
         localStorage.setItem(OPS_SETTINGS_TAB_KEY, name)
     } catch {
@@ -209,7 +202,7 @@ function openObsDialog(kind: ObsSourceKind) {
     dialogOpen.value = true
 }
 
-// 设置页在该面板可见且切到「运维配置」页签时才拉取来源配置（等级切换后即时重算）
+// 设置页在该面板可见且切到「运维配置」时才拉取来源配置（等级切换后即时重算）
 watch(
     [() => props.active, () => props.visible, () => opsConfig.usageLevel],
     ([active, visible]) => {
@@ -735,8 +728,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     </el-form-item>
                 </div>
             </section>
-        </el-tab-pane>
-        <el-tab-pane label="指标源" name="metrics">
             <section class="section-block">
                 <div class="section-subtitle">指标来源</div>
                 <p class="section-desc">默认用 SSH 采集；接入外部指标源后，资源指标改由它提供，SSH 继续负责服务、进程与端口探测。</p>
@@ -829,10 +820,8 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     </el-form-item>
                 </div>
             </section>
-        </el-tab-pane>
-        <el-tab-pane v-if="isAdvanced" label="链路源" name="trace">
-            <section class="section-block">
-                <div class="section-title">链路来源</div>
+            <section v-if="isAdvanced" class="section-block">
+                <div class="section-subtitle">链路来源</div>
                 <p class="section-desc">接入链路服务后，可追踪一次请求在各服务间的耗时，定位慢在哪一跳。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
@@ -1036,13 +1025,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
     font-size: 13px;
     line-height: 1.6;
     color: var(--el-text-color-secondary);
-}
-
-/* 作为页签首个元素的分隔标题不再画分隔线（原为卡片内子区块之间的分隔） */
-.section-block > .section-subtitle:first-child {
-    margin-top: 0;
-    padding-top: 0;
-    border-top: none;
 }
 
 /* 卡片内子区块标题（如「采集与排查配置」内的「指标来源」） */
