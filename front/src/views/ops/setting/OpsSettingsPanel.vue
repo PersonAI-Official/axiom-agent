@@ -247,6 +247,9 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="巡检" name="patrol">
             <section class="section-block">
                 <div class="section-title">巡检配置</div>
+                <p class="section-desc">
+                    这里的参数作用于「定时巡检」：定时任务到点后自动发起一次巡检会话，对已纳管的服务器做远程监控分析与指标采集，发现异常时上报告警。超时时间为单次巡检会话的最长执行时间，超出即中止本次巡检，下个周期照常触发。
+                </p>
                 <div class="section-grid">
                     <el-form-item>
                         <template #label>
@@ -1014,6 +1017,15 @@ const DB_REJECT_LEVEL_OPTIONS = [
 /* 页签内区块：不再套 .section-card 外壳，避免「卡片套页签」双层边框 */
 .section-block {
     padding: 2px 0 0;
+}
+
+/* 页签顶部的说明描述（讲清该页签的配置是做什么的） */
+.section-desc {
+    margin: -4px 0 14px;
+    max-width: 900px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--el-text-color-secondary);
 }
 
 /* 作为页签首个元素的分隔标题不再画分隔线（原为卡片内子区块之间的分隔） */
