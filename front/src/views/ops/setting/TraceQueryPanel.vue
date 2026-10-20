@@ -208,7 +208,9 @@ function extractTraceArray(raw: string): JaegerTrace[] | null {
         candidates.push(b.data, d?.data, d?.traces, b.traces, d?.results, b.results)
     }
     for (const c of candidates) {
-        if (Array.isArray(c) && c.length && typeof c[0] === 'object') return c as JaegerTrace[]
+        if (!Array.isArray(c)) continue
+        // 空数组也算识别成功（区分「无数据」与「结构未知」）
+        if (!c.length || typeof c[0] === 'object') return c as JaegerTrace[]
     }
     return null
 }
@@ -337,9 +339,16 @@ const traces = computed<TraceRow[]>(() => {
     return rows
 })
 
+/** 响应可识别但为空数组：时间范围内无链路 */
+const emptyResult = computed(() => {
+    if (!result.value) return false
+    const arr = extractTraceArray(result.value.raw)
+    return arr !== null && arr.length === 0
+})
+
 const parseFailed = computed(() => {
     if (!result.value) return false
-    return traces.value.length === 0
+    return traces.value.length === 0 && !emptyResult.value
 })
 
 const MAX_WATERFALL_SPANS = 30
@@ -467,7 +476,8 @@ function durationText(ms: number): string {
         </div>
       </template>
       <template v-else>
-        <div v-if="parseFailed && !viewRaw" class="parse-hint">无法按已知结构解析响应，展示原始 JSON（可在「配置」中调整请求模板或反馈响应结构）</div>
+        <div v-if="emptyResult && !viewRaw" class="parse-hint">时间范围内没有链路记录，可调整条件或时间范围后重试</div>
+        <div v-else-if="parseFailed && !viewRaw" class="parse-hint">无法按已知结构解析响应，展示原始 JSON（可在「配置」中调整请求模板或反馈响应结构）</div>
         <pre class="ops-mono json-view">{{ prettyBody(result.raw) }}</pre>
       </template>
     </div>

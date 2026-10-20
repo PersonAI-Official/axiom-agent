@@ -1492,6 +1492,10 @@ pub async fn ops_trace_nl_query(
     }
     .map_err(|e| AppError::Business(format!("智能体生成查询失败: {e}")))?;
     let answer_text = answer.text_content().trim().to_string();
+    eprintln!(
+        "[ops_trace_nl] answer: {}",
+        answer_text.chars().take(300).collect::<String>()
+    );
     let (params, explain) = parse_trace_nl(&answer_text).ok_or_else(|| {
         let excerpt: String = answer_text.chars().take(160).collect();
         AppError::Business(format!("智能体未返回有效查询参数，回答片段: {excerpt}"))
@@ -1521,6 +1525,7 @@ pub async fn ops_trace_nl_query(
     );
     let (req_url, method, extra_headers, body) =
         build_trace_request(&base, &api_type, &template, &params)?;
+    eprintln!("[ops_trace_nl] {method} {req_url}");
     let raw_headers: Vec<(&str, &str)> =
         extra_headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let body_ref = body.as_deref();
@@ -1528,6 +1533,7 @@ pub async fn ops_trace_nl_query(
         trace_fetch_with(&req_url, method.as_str(), &raw_headers, body_ref, &allowlist, &token).await?;
     if status != 200 {
         let excerpt: String = resp.chars().take(200).collect();
+        eprintln!("[ops_trace_nl] http {status}: {excerpt}");
         return Err(AppError::Business(format!(
             "链路查询返回 HTTP {status}，响应片段: {excerpt}"
         )));

@@ -31,7 +31,7 @@ import {
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import { ElMessage } from 'element-plus'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type opsApi from '@/api/moudels/ops'
 import type serverAuthApi from '@/api/moudels/serverAuth'
@@ -59,11 +59,20 @@ import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
 import SystemIntroTip from './SystemIntroTip.vue'
 
 const router = useRouter()
+const route = useRoute()
 const opsNav = useOpsNavStore()
 const chat = useOpsChatStore()
 const opsConfig = useOpsConfigStore()
 const servers = useOpsServersStore()
 const skinStore = useSkinStore()
+// 使用等级初始加载失败（如启动时后端忙）时菜单会一直停留在 basic 裁剪态：
+// 路由变化时重拉（ensureLoaded 成功后短路，无额外开销），失败自动重试
+watch(
+    () => route.fullPath,
+    () => {
+        void opsConfig.ensureLoaded()
+    },
+)
 const showMoreMenu = ref(false)
 const showUserMenu = ref(false)
 const showSkinSubmenu = ref(false)
