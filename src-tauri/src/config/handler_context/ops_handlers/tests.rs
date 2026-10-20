@@ -1927,3 +1927,189 @@ fn trace_source_set_request_tolerates_legacy_fields() {
         serde_json::from_str(r#"{"url":"","allowlist":""}"#).unwrap();
     assert!(req.token.is_none());
 }
+
+// ─── task-13：业务封装（custom）指标源标签深钻（全部离线 fixture，不联网） ─────
+
+/// custom 形态必须走「查询响应提取标签」链路（旧实现直接返回「不提供标准接口」的 Err）。
+/// 出网被白名单拒绝时，聚合 Err 列出已尝试查询与上游诊断；白名单校验在任何网络 I/O 之前，
+/// 因此本用例完全不联网（task-13 要求）。
+#[tokio::test]
+async fn refresh_metric_tags_custom_source_runs_discovery_queries() {
+    use crate::commands::ops::{
+        read_metric_tags_cache, refresh_metric_tags, write_system_config,
+    };
+
+    let dir = std::env::temp_dir().join(format!("ops-tags-custom-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
+
+    // 未配置指标源 → 明确提示，不发任何请求
+    assert!(refresh_metric_tags(mapper, &dir)
+        .await
+        .unwrap_err()
+        .contains("未配置外部指标源"));
+
+    // 业务封装源：端点被出网白名单拒绝（校验先于 DNS/socket），两个发现查询都会失败
+    write_system_config(
+        mapper,
+        "opsMetricSourceUrl",
+        "https://blocked.invalid/prometheus/query_range",
+    )
+    .await
+    .unwrap();
+    write_system_config(mapper, "opsMetricSourceApiType", "custom")
+        .await
+        .unwrap();
+    write_system_config(mapper, "opsMetricSourceSeriesPath", "data")
+        .await
+        .unwrap();
+    write_system_config(mapper, "opsMetricSourceAllowlist", "allowed.example.com")
+        .await
+        .unwrap();
+
+    let err = refresh_metric_tags(mapper, &dir).await.unwrap_err();
+    // 走的是新的发现链路：报「标签发现失败 + 已尝试查询」，不再是「不支持」
+    assert!(err.contains("标签发现失败"), "{err}");
+    assert!(err.contains("已尝试 2 个查询"), "{err}");
+    assert!(err.contains("up") && err.contains("__name__"), "{err}");
+    assert!(err.contains("白名单"), "{err}");
+    assert!(!err.contains("不提供标准"), "{err}");
+    // 失败不写缓存：调用方下次仍会重试，不会把失败固化 30 分钟
+    assert!(read_metric_tags_cache(mapper).await.is_none());
+}
+
+/// 原生（prometheus）路径回归：仍走标准 `/api/v1/labels`，不受 custom 分支改动影响
+#[tokio::test]
+async fn refresh_metric_tags_native_source_uses_labels_endpoint() {
+    use crate::commands::ops::{refresh_metric_tags, write_system_config};
+
+    let dir = std::env::temp_dir().join(format!("ops-tags-native-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
+
+    write_system_config(
+        mapper,
+        "opsMetricSourceUrl",
+        "https://blocked.invalid/prometheus/",
+    )
+    .await
+    .unwrap();
+    write_system_config(mapper, "opsMetricSourceApiType", "prometheus")
+        .await
+        .unwrap();
+    write_system_config(mapper, "opsMetricSourceAllowlist", "allowed.example.com")
+        .await
+        .unwrap();
+
+    let err = refresh_metric_tags(mapper, &dir).await.unwrap_err();
+    // 原生分支仍请求标准 labels 接口（末尾 '/' 规整后拼接），失败信息可诊断
+    assert!(
+        err.contains("https://blocked.invalid/prometheus/api/v1/labels"),
+        "{err}"
+    );
+    assert!(err.contains("白名单"), "{err}");
+}
+
+/// 宽选择器兜底：首个查询（`up`）无序列时必须继续尝试次个查询，并对序列标签做并集
+#[tokio::test]
+async fn discover_metric_tags_falls_back_to_wider_query() {
+    use crate::commands::ops::{discover_metric_tags_with, TAG_DISCOVERY_QUERIES};
+    use crate::config::prometheus_metric_provider::MetricSeries;
+
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
+    let tags = discover_metric_tags_with(TAG_DISCOVERY_QUERIES, move |promql: String| {
+        let seen = seen.clone();
+        async move {
+            seen.lock().unwrap().push(promql.clone());
+            if promql == "up" {
+                // 业务封装源上 up 无序列（非 Prometheus 原生指标）→ 必须继续兜底
+                Ok(Vec::new())
+            } else {
+                Ok(vec![
+                    MetricSeries {
+                        labels: vec![
+                            ("app".to_string(), "web".to_string()),
+                            ("job".to_string(), "api".to_string()),
+                        ],
+                        points: vec![],
+                    },
+                    MetricSeries {
+                        labels: vec![
+                            ("job".to_string(), "db".to_string()),
+                            ("env".to_string(), "prod".to_string()),
+                        ],
+                        points: vec![],
+                    },
+                ])
+            }
+        }
+    })
+    .await
+    .expect("宽选择器兜底应提取到标签");
+
+    assert_eq!(
+        calls.lock().unwrap().clone(),
+        vec!["up".to_string(), TAG_DISCOVERY_QUERIES[1].to_string()]
+    );
+    assert_eq!(
+        tags.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+        vec!["app", "env", "job"]
+    );
+    assert_eq!(
+        tags.iter().find(|l| l.name == "job").unwrap().values,
+        vec!["api".to_string(), "db".to_string()]
+    );
+}
+
+/// 全部查询失败：Err 必须带上游 HTTP 状态 + 响应片段 + 已尝试查询，且不含 token
+#[tokio::test]
+async fn discover_metric_tags_reports_http_diagnostics_without_token() {
+    use crate::commands::ops::{discover_metric_tags_with, TAG_DISCOVERY_QUERIES};
+    use crate::config::prometheus_metric_provider::MetricSeries;
+
+    let err = discover_metric_tags_with(TAG_DISCOVERY_QUERIES, |_q: String| async move {
+        // 与 PrometheusMetricProvider::query_series 的真实错误形状一致：状态 + 响应片段
+        Err::<Vec<MetricSeries>, String>(
+            "指标查询返回非 200: 502，响应片段: <html>bad gateway</html>".to_string(),
+        )
+    })
+    .await
+    .unwrap_err();
+
+    assert!(err.contains("502"), "{err}");
+    assert!(err.contains("bad gateway"), "{err}");
+    assert!(err.contains("up") && err.contains(r#"{__name__=~".+"}"#), "{err}");
+    assert!(err.contains("已尝试 2 个查询"), "{err}");
+    // 鉴权只走请求头，错误串不得回显任何鉴权material
+    assert!(
+        !err.contains("Bearer") && !err.contains("Authorization") && !err.contains("token"),
+        "{err}"
+    );
+}
+
+/// 查询成功但无序列 / 序列无标签：返回可诊断 Err，绝不编造标签
+#[tokio::test]
+async fn discover_metric_tags_never_fabricates_on_empty_results() {
+    use crate::commands::ops::{discover_metric_tags_with, TAG_DISCOVERY_QUERIES};
+    use crate::config::prometheus_metric_provider::MetricSeries;
+
+    let none = discover_metric_tags_with(TAG_DISCOVERY_QUERIES, |_q: String| async move {
+        Ok::<Vec<MetricSeries>, String>(Vec::new())
+    })
+    .await
+    .unwrap_err();
+    assert!(none.contains("已尝试 2 个查询"), "{none}");
+    assert!(none.contains("0 条序列"), "{none}");
+
+    // 有序列但 metric 标签为空（封装源常见）→ 同样不编造
+    let no_labels = discover_metric_tags_with(TAG_DISCOVERY_QUERIES, |_q: String| async move {
+        Ok::<Vec<MetricSeries>, String>(vec![MetricSeries {
+            labels: vec![],
+            points: vec![],
+        }])
+    })
+    .await
+    .unwrap_err();
+    assert!(no_labels.contains("不含任何标签"), "{no_labels}");
+}

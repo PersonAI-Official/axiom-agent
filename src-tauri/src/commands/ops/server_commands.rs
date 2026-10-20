@@ -1607,6 +1607,7 @@ pub async fn ops_metric_query(
 }
 
 /// 外部指标源配置快照（命令与可观测 handler 共用）
+#[derive(Debug, Clone)]
 pub(crate) struct MetricSourceConfig {
     /// 数据源根地址（原生 Prometheus 为 base；业务封装为完整 query 端点）
     pub base_url: String,
@@ -1844,11 +1845,12 @@ pub(crate) async fn read_metric_tags_cache(
 
 /// 标准 Prometheus 协议下深钻标签名 + 采样取值，并写入 system_config 缓存。
 ///
-/// - `GET {base}/api/v1/labels` 取标签名（上限 [`MAX_METRIC_TAG_LABELS`]，非内部标签优先）
-/// - 逐个 `GET {base}/api/v1/label/<name>/values` 取采样取值（上限 [`MAX_METRIC_TAG_VALUES`]）
-/// - 401/403 走 Bearer→Token 重试（与指标名发现同一兼容策略）
-///
-/// 业务封装（custom）形态没有标准 labels 接口 → 返回 Err，不编造标签。
+/// - 原生（prometheus）：`GET {base}/api/v1/labels` 取标签名（上限 [`MAX_METRIC_TAG_LABELS`]，
+///   非内部标签优先），逐个 `GET {base}/api/v1/label/<name>/values` 取采样取值
+///   （上限 [`MAX_METRIC_TAG_VALUES`]），401/403 走 Bearer→Token 重试
+/// - 业务封装（custom）：无标准 labels 接口，改为**从一次真实查询响应里提取标签**
+///   （与指标控制台 `queryPromql` 同一条 Provider 查询链路，见 [`refresh_metric_tags_custom`]）
+/// - 两条路径都写入同一缓存信封（TTL 见 [`METRIC_TAG_CACHE_TTL_SECS`]），语义一致
 pub(crate) async fn refresh_metric_tags(
     mapper: &dyn crab_storage::SystemConfigMapper,
     data_dir: &std::path::Path,
@@ -1860,13 +1862,17 @@ pub(crate) async fn refresh_metric_tags(
             "未配置外部指标源：请先在「系统配置 → 运维配置」中填写指标源地址并保存".into(),
         );
     }
-    if QueryApi::from_config(&cfg.api_type) == QueryApi::Custom {
-        return Err(
-            "业务封装指标源为单一查询端点，不提供标准 /api/v1/labels 接口，无法深钻标签；\
-             请改用原生 Prometheus 协议"
-                .into(),
-        );
-    }
+    let labels = match QueryApi::from_config(&cfg.api_type) {
+        QueryApi::Custom => refresh_metric_tags_custom(&cfg).await?,
+        QueryApi::Native => refresh_metric_tags_native(&cfg).await?,
+    };
+    cache_metric_tags_result(mapper, labels).await
+}
+
+/// 原生 Prometheus：标准 labels 接口深钻标签名 + 逐个取值
+async fn refresh_metric_tags_native(
+    cfg: &MetricSourceConfig,
+) -> Result<Vec<OpsMetricLabelVo>, String> {
     let base = cfg.base_url.trim().trim_end_matches('/').to_string();
     let allow = crate::config::http_egress::parse_allowlist(&cfg.allowlist);
     let token = cfg.token.trim();
@@ -1906,7 +1912,111 @@ pub(crate) async fn refresh_metric_tags(
             }
         }
     }
+    Ok(labels)
+}
 
+/// 业务封装（custom）：复用指标控制台同一条查询链路
+/// （`PrometheusMetricProvider::query_series` → 鉴权 / allowlist / 出网响应上限 /
+/// `series_path` 信封解析全部一致），从查询响应的序列标签聚合深钻结果。
+async fn refresh_metric_tags_custom(
+    cfg: &MetricSourceConfig,
+) -> Result<Vec<OpsMetricLabelVo>, String> {
+    let now_ms = now_epoch_ms();
+    let start_ms = now_ms.saturating_sub(
+        TAG_DISCOVERY_WINDOW_MINUTES
+            .saturating_mul(60)
+            .saturating_mul(1000),
+    );
+    let cfg = cfg.clone();
+    discover_metric_tags_with(TAG_DISCOVERY_QUERIES, |promql: String| {
+        // 每次尝试独立构建 Provider（纯值结构，构造廉价）：避免返回的 future 借用局部变量
+        let cfg = cfg.clone();
+        async move {
+            build_metric_provider(&cfg)
+                .query_series(
+                    &promql,
+                    Some(start_ms),
+                    Some(now_ms),
+                    TAG_DISCOVERY_STEP_SECS,
+                    TAG_DISCOVERY_SERIES_LIMIT,
+                )
+                .await
+        }
+    })
+    .await
+}
+
+/// 业务封装标签发现：按序尝试的查询（`up` 最常见，宽选择器兜底），全部短小轻量且有序列数上限
+pub(crate) const TAG_DISCOVERY_QUERIES: &[&str] = &["up", r#"{__name__=~".+"}"#];
+/// 标签发现查询时间窗（分钟）：近 15 分钟
+pub(crate) const TAG_DISCOVERY_WINDOW_MINUTES: u64 = 15;
+/// 标签发现查询 step（秒）
+pub(crate) const TAG_DISCOVERY_STEP_SECS: u64 = 60;
+/// 标签发现单次查询返回序列数上限
+pub(crate) const TAG_DISCOVERY_SERIES_LIMIT: usize = 50;
+
+/// 按序执行发现查询，取**首个返回序列**的查询作为标签来源；从序列标签聚合标签名与取值并集。
+///
+/// 全部尝试都拿不到标签（查询失败 / 200 但无序列 / 序列无标签）时返回聚合 Err，
+/// 其中包含上游 HTTP 状态与响应片段、以及已尝试的查询名，绝不编造标签；token 不进错误串。
+///
+/// `run` 是查询执行器（生产走 `PrometheusMetricProvider::query_series`，单测注入 fixture JSON），
+/// 便于在**不联网**的前提下覆盖「宽选择器兜底」与「全部失败诊断」两条路径。
+pub(crate) async fn discover_metric_tags_with<F, Fut>(
+    queries: &[&str],
+    run: F,
+) -> Result<Vec<OpsMetricLabelVo>, String>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<
+        Output = Result<Vec<crate::config::prometheus_metric_provider::MetricSeries>, String>,
+    >,
+{
+    let mut attempts: Vec<String> = Vec::with_capacity(queries.len());
+    let mut hit: Option<Vec<crate::config::prometheus_metric_provider::MetricSeries>> = None;
+    for promql in queries {
+        match run((*promql).to_string()).await {
+            Ok(series) => {
+                attempts.push(format!("`{promql}`：{} 条序列", series.len()));
+                if !series.is_empty() {
+                    hit = Some(series);
+                    break;
+                }
+            }
+            Err(e) => attempts.push(format!("`{promql}`：{e}")),
+        }
+    }
+    let detail = attempts.join("；");
+    let Some(series) = hit else {
+        tracing::warn!(detail = %detail, "[ops] 业务封装指标源标签发现失败");
+        return Err(format!(
+            "业务封装指标源标签发现失败（已尝试 {} 个查询）：{detail}",
+            queries.len()
+        ));
+    };
+    let merged = crate::config::prometheus_metric_provider::merge_series_label_values(
+        &series,
+        MAX_METRIC_TAG_LABELS,
+        MAX_METRIC_TAG_VALUES,
+    );
+    if merged.is_empty() {
+        tracing::warn!(detail = %detail, "[ops] 业务封装指标源序列不含标签");
+        return Err(format!(
+            "业务封装指标源查询成功（{detail}）但序列不含任何标签，无法深钻；\
+             请确认指标源映射路径与查询窗口"
+        ));
+    }
+    Ok(merged
+        .into_iter()
+        .map(|(name, values)| OpsMetricLabelVo { name, values })
+        .collect())
+}
+
+/// 标签深钻结果落库缓存（信封带 cachedAtMs 供 TTL 判定）并回传
+async fn cache_metric_tags_result(
+    mapper: &dyn crab_storage::SystemConfigMapper,
+    labels: Vec<OpsMetricLabelVo>,
+) -> Result<OpsMetricTagsVo, String> {
     let vo = OpsMetricTagsVo {
         refreshed_at: chrono::Local::now()
             .format("%Y-%m-%d %H:%M:%S")

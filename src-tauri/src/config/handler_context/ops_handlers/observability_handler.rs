@@ -4,7 +4,8 @@
 //! - `query_metrics`    PromQL 指标查询（外部指标源，复用 `ops_metric_query` 同一套配置与 Provider）
 //! - `query_traces`     链路查询（标准 Jaeger HTTP API：TraceID 精确查询 / 条件 + 时间范围过滤）
 //! - `list_metric_tags` 指标源标签深钻（读 `system_config.opsMetricTagCache`，缓存带 30 分钟 TTL，
-//!   命中新鲜缓存直接返回，过期/缺失时触发一次刷新）
+//!   命中新鲜缓存直接返回，过期/缺失时触发一次刷新；原生 Prometheus 走标准 labels 接口，
+//!   业务封装（custom）源从一次真实查询响应的序列标签聚合，两条路径共用同一缓存）
 //!
 //! 数据源为「系统配置 → 运维配置」中保存的外部指标源与链路源；全部只读，
 //! 未配置或查询失败时返回 `Err`，由工具层转为 failure 供智能体解释原因。

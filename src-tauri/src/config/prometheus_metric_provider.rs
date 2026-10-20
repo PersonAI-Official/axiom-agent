@@ -8,7 +8,7 @@
 //! 通过 HTTP 查询 node_exporter 风格的资源指标，
 //! 仅覆盖资源维度；服务/容器/URL 探测仍由 SSH Provider 提供，采集侧做字段级混合。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use crab_storage::OpsServerPo;
@@ -66,6 +66,45 @@ pub struct MetricSeries {
     pub labels: Vec<(String, String)>,
     /// 采样点 [Unix 毫秒, 值]
     pub points: Vec<(i64, f64)>,
+}
+
+/// 从查询响应的序列标签聚合「标签名 → 取值并集」（业务封装（custom）指标源深钻标签用，纯函数）。
+///
+/// - 输入是 `parse_series_results` 解析出的序列 → 与指标控制台查询共用同一信封解析口径，
+///   不针对某个具体网关接口硬编码；
+/// - 取值：同一标签名下按出现顺序去重，空值忽略，超出 `max_values` 截断；
+/// - 标签名：非 `__` 开头优先（内部标签靠后），组内字典序，超出 `max_labels` 截断。
+pub fn merge_series_label_values(
+    series: &[MetricSeries],
+    max_labels: usize,
+    max_values: usize,
+) -> Vec<(String, Vec<String>)> {
+    let mut acc: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for s in series {
+        for (name, value) in &s.labels {
+            let name = name.trim();
+            let value = value.trim();
+            if name.is_empty() || value.is_empty() {
+                continue;
+            }
+            if seen.insert((name.to_string(), value.to_string())) {
+                acc.entry(name.to_string()).or_default().push(value.to_string());
+            }
+        }
+    }
+    // BTreeMap 迭代即字典序；再稳定排序把非 `__` 内部标签压到后面（组内保持字典序）
+    let mut names: Vec<String> = acc.keys().cloned().collect();
+    names.sort_by_key(|n| n.starts_with("__"));
+    names.truncate(max_labels);
+    names
+        .into_iter()
+        .map(|name| {
+            let mut values = acc.remove(&name).unwrap_or_default();
+            values.truncate(max_values);
+            (name, values)
+        })
+        .collect()
 }
 
 /// 连通性测试结果（「测试连接」用）
@@ -347,7 +386,9 @@ impl PrometheusMetricProvider {
             }
         };
         if status != 200 {
-            return Err(format!("指标查询返回非 200: {status}"));
+            // 携带响应片段便于定位（网关 502 / 鉴权页 / 映射路径不符均可从片段看出）
+            let excerpt: String = body.chars().take(200).collect();
+            return Err(format!("指标查询返回非 200: {status}，响应片段: {excerpt}"));
         }
         parse_series_results(&body, limit, self.series_path.as_deref()).ok_or_else(|| {
             let excerpt: String = body.chars().take(200).collect();
@@ -605,8 +646,8 @@ fn parse_series_results(body: &str, limit: usize, path: Option<&str>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::{
-        navigate_dot_path, parse_business_value, parse_first_value, parse_last_matrix_value,
-        parse_series_count, parse_series_results, AuthScheme, QueryApi,
+        merge_series_label_values, navigate_dot_path, parse_business_value, parse_first_value,
+        parse_last_matrix_value, parse_series_count, parse_series_results, AuthScheme, QueryApi,
     };
 
     /// 点路径导航：逐段下钻，缺段返回 None
@@ -746,5 +787,47 @@ mod tests {
         assert_eq!(series[0].points[1], (1792414901131, 2.0));
         assert_eq!(parse_series_results(vector, 1, None).unwrap().len(), 1);
         assert!(parse_series_results(r#"{"code":0,"data":{}}"#, 0, None).is_none());
+    }
+
+    /// 业务封装（custom）信封 → 标签深钻：从序列 metric 标签映射取并集，
+    /// 非 `__` 内部标签优先，同标签多取值按出现顺序去重
+    #[test]
+    fn merge_series_label_values_extracts_custom_envelope_tags() {
+        let body = r#"{"code":0,"msg":"ok","data":[
+            {"metric":{"app":"web","job":"api"},"values":[[1760000000,"1"]]},
+            {"metric":{"__name__":"up","app":"web","job":"db","env":"prod"},"values":[[1760000060,"1"]]}]}"#;
+        let series = parse_series_results(body, 50, Some("data")).unwrap();
+        let tags = merge_series_label_values(&series, 20, 50);
+        assert_eq!(
+            tags,
+            vec![
+                ("app".to_string(), vec!["web".to_string()]),
+                ("env".to_string(), vec!["prod".to_string()]),
+                ("job".to_string(), vec!["api".to_string(), "db".to_string()]),
+                ("__name__".to_string(), vec!["up".to_string()]),
+            ]
+        );
+    }
+
+    /// 标签名 / 取值上限截断；空序列与异常 JSON 不编造标签
+    #[test]
+    fn merge_series_label_values_truncates_and_tolerates_bad_input() {
+        let body = r#"{"code":0,"msg":"ok","data":[
+            {"metric":{"app":"web","job":"api","env":"prod","zone":"az1"},"values":[[1,"1"]]}]}"#;
+        let series = parse_series_results(body, 0, Some("data")).unwrap();
+        let tags = merge_series_label_values(&series, 2, 1);
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].0, "app");
+        assert_eq!(tags[1].0, "env");
+        assert!(tags.iter().all(|(_, v)| v.len() == 1));
+
+        // 空值标签忽略（与标准 /api/v1/label/<name>/values 的过滤口径一致）
+        let empty_value = r#"{"code":0,"data":[{"metric":{"app":""},"values":[[1,"1"]]}]}"#;
+        let series = parse_series_results(empty_value, 0, Some("data")).unwrap();
+        assert!(merge_series_label_values(&series, 20, 50).is_empty());
+
+        assert!(merge_series_label_values(&[], 20, 50).is_empty());
+        assert!(parse_series_results("not json", 0, Some("data")).is_none());
+        assert!(parse_series_results(r#"{"code":0,"msg":"ok"}"#, 0, Some("data")).is_none());
     }
 }

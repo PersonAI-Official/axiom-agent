@@ -44,6 +44,10 @@ const dialogKind = ref<ObsSourceKind>('metrics')
 const metricTags = ref<{ name: string; values: string[] }[]>([])
 const tagsRefreshedAt = ref('')
 const tagsLoading = ref(false)
+// 标签发现失败原因：区块内联展示（全局 toast 在错误弹窗 errorDialogShowing 时会被抑制）
+const tagsError = ref('')
+// 是否成功拉取过一次（区分「尚未刷新」与「已刷新但未发现标签」）
+const tagsLoaded = ref(false)
 
 // 链路服务列表回显（标准协议）
 const traceServices = ref<string[]>([])
@@ -73,6 +77,32 @@ const metricSourceText = computed(() => {
     return url ? `外部指标源：${hostOf(url)}` : 'SSH 采集'
 })
 
+/**
+ * 指标来源形态（标签从哪来）：
+ * 原生 Prometheus 走 /api/v1/labels + /api/v1/label/<name>/values 发现标签；
+ * 业务封装自定义端点无标准 labels 接口，后端发起轻量查询、从响应序列的标签里提取
+ */
+const metricSourceForm = computed(() => {
+    if (!metricConfigured.value) return ''
+    return metricCfg.value?.apiType === 'custom'
+        ? '业务封装自定义端点（后端发起轻量查询，从响应序列中提取标签）'
+        : 'Prometheus 原生（标签走 /api/v1/labels）'
+})
+
+/** 标签区块状态：idle（尚未刷新）/ loading（刷新中）/ error（失败）/ ok（已发现）/ empty（未发现） */
+const tagsState = computed<'idle' | 'loading' | 'error' | 'ok' | 'empty'>(() => {
+    if (tagsLoading.value) return 'loading'
+    if (tagsError.value) return 'error'
+    if (!tagsLoaded.value) return 'idle'
+    return metricTags.value.length ? 'ok' : 'empty'
+})
+
+/** 从 invokeCommand 抛出的错误取可展示原因（业务错误与原生错误都已带 message） */
+function errorReason(err: unknown): string {
+    const msg = err instanceof Error ? err.message : String(err ?? '')
+    return msg.trim() || '未知错误'
+}
+
 async function loadSources() {
     // 来源接口均要求高级等级（后端 require_advanced）：非高级模式固定 SSH 采集，
     // 不发起调用（否则开页即弹「该功能仅高级使用等级可用」），仅展示只读提示。
@@ -81,6 +111,8 @@ async function loadSources() {
         traceCfg.value = null
         metricTags.value = []
         tagsRefreshedAt.value = ''
+        tagsError.value = ''
+        tagsLoaded.value = false
         traceServices.value = []
         servicesProbed.value = false
         return
@@ -100,13 +132,23 @@ async function loadSources() {
 }
 
 async function loadTags(refresh: boolean) {
+    // 未配置外部指标源：明确提示，不空跑（后端标签发现依赖已保存的指标源配置）
+    if (!metricConfigured.value) {
+        tagsError.value = '请先配置指标源'
+        ElMessage.warning('请先配置指标源')
+        return
+    }
+    tagsError.value = ''
     try {
         tagsLoading.value = true
         const data = await $api.ops.metricTags(refresh)
         metricTags.value = data?.labels ?? []
         tagsRefreshedAt.value = data?.refreshedAt ?? ''
-    } catch {
-        /* invokeCommand 已统一弹错 */
+        tagsLoaded.value = true
+    } catch (err) {
+        // 全局提示仍由 invokeCommand 负责（不吞），这里补区块内联原因：
+        // errorDialogShowing 为真时 toast 会被抑制，只靠全局提示会看起来「没反应」
+        tagsError.value = errorReason(err)
     } finally {
         tagsLoading.value = false
     }
@@ -696,20 +738,32 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     </button>
                 </div>
                 <div v-if="!isAdvanced" class="hint">当前等级固定使用 SSH 采集；升级到高级模式可配置外部指标源。</div>
-                <div v-else class="hint">混合采集（mixed）：资源指标（CPU/内存/磁盘/网络等）由外部指标源提供，SSH 采集继续运行，仍负责服务/进程/端口探测与告警；Prometheus 原生端点与业务封装端点（鉴权/序列路径映射）均在此配置。</div>
+                <template v-else>
+                    <div class="hint">混合采集（mixed）：资源指标（CPU/内存/磁盘/网络等）由外部指标源提供，SSH 采集继续运行，仍负责服务/进程/端口探测与告警；Prometheus 原生端点与业务封装端点（鉴权/序列路径映射）均在此配置。</div>
+                    <div class="hint">
+                        <template v-if="metricConfigured">来源形态：{{ metricSourceForm }}。</template>
+                        <template v-else>尚未配置外部指标源：点「配置」填写地址与域名白名单后即可发现标签。</template>
+                    </div>
+                </template>
             </el-form-item>
             <el-form-item v-if="isAdvanced" class="span-2">
                 <template #label>
                     <span>指标标签（tag）</span>
                     <el-tooltip
-                        content="已配置指标源上发现的标签名与取值，用于按维度过滤深钻（如 instance / job / application）。"
+                        content="标签用于按维度过滤深钻（如 instance / job / application）：Prometheus 原生源走 /api/v1/labels + /api/v1/label/{name}/values 发现；业务封装自定义端点无标准 labels 接口，后端发起轻量查询、从响应序列的标签里提取。"
                         placement="top"
                     >
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>
                 <div class="source-row">
-                    <span class="ops-mono-tag tags-time">{{ tagsRefreshedAt ? `刷新于 ${tagsRefreshedAt}` : '尚未刷新' }}</span>
+                    <span class="ops-mono-tag tags-time" :class="{ 'tags-time--error': tagsState === 'error' }">
+                        <template v-if="tagsState === 'loading'">正在刷新标签…</template>
+                        <template v-else-if="tagsState === 'error'">刷新失败</template>
+                        <template v-else-if="tagsState === 'ok'">共 {{ metricTags.length }} 个标签<template v-if="tagsRefreshedAt"> · 刷新于 {{ tagsRefreshedAt }}</template></template>
+                        <template v-else-if="tagsState === 'empty'">未发现标签<template v-if="tagsRefreshedAt"> · 刷新于 {{ tagsRefreshedAt }}</template></template>
+                        <template v-else>尚未刷新</template>
+                    </span>
                     <button
                         type="button"
                         class="ops-btn-ghost source-btn"
@@ -718,15 +772,33 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     >
                         {{ tagsLoading ? '刷新中…' : '刷新标签' }}
                     </button>
+                    <button
+                        v-if="tagsState === 'error'"
+                        type="button"
+                        class="ops-btn-ghost source-btn"
+                        :disabled="tagsLoading"
+                        @click="loadTags(true)"
+                    >
+                        重试
+                    </button>
                 </div>
-                <div v-if="metricTags.length" class="tag-list">
+                <!-- 失败：区块内联原因 + 重试（全局提示在错误弹窗显示时会被抑制，必须就地可见） -->
+                <div v-if="tagsState === 'error'" class="hint hint-error">
+                    刷新失败：{{ tagsError }}
+                    <template v-if="!metricConfigured">（请先在「当前采集方式」点「配置」填写指标源地址与域名白名单）</template>
+                </div>
+                <div v-else-if="tagsState === 'ok'" class="tag-list">
                     <div v-for="tag in metricTags" :key="tag.name" class="tag-item">
                         <span class="ops-mono tag-name">{{ tag.name }}</span>
                         <span class="tag-values">{{ tag.values.join('、') || '—' }}</span>
                     </div>
                 </div>
-                <div v-else class="hint">
-                    {{ metricConfigured ? '暂无标签，点击「刷新标签」重新发现' : '配置外部指标源后可发现标签' }}
+                <div v-else-if="tagsState === 'empty'" class="hint">
+                    未发现标签：指标源可连通，但本次发现未取到标签。原生源查 /api/v1/labels，业务封装端点从轻量查询的响应序列中提取；确认该端点近期有数据后可重试。
+                </div>
+                <div v-else-if="tagsState === 'idle'" class="hint">
+                    <template v-if="metricConfigured">点「刷新标签」按来源形态发现标签：{{ metricSourceForm }}。</template>
+                    <template v-else>尚未配置指标源：请先在「当前采集方式」点「配置」填写地址与白名单，再刷新标签。</template>
                 </div>
             </el-form-item>
             <el-form-item class="span-2">
@@ -951,6 +1023,15 @@ const DB_REJECT_LEVEL_OPTIONS = [
 
 .tags-time {
     color: var(--app-text-tertiary);
+}
+
+/* 标签区块失败态：区块内联可见（不依赖全局 toast） */
+.tags-time--error {
+    color: var(--el-color-danger);
+}
+
+.hint-error {
+    color: var(--el-color-danger);
 }
 
 .tag-list {
