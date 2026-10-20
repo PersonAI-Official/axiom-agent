@@ -247,9 +247,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="巡检" name="patrol">
             <section class="section-block">
                 <div class="section-title">巡检配置</div>
-                <p class="section-desc">
-                    这里的参数作用于「定时巡检」：定时任务到点后自动发起一次巡检会话，对已纳管的服务器做远程监控分析与指标采集，发现异常时上报告警。超时时间为单次巡检会话的最长执行时间，超出即中止本次巡检，下个周期照常触发。
-                </p>
+                <p class="section-desc">按周期自动巡检服务器：提前发现隐患、异常主动上报，无需人工盯盘。</p>
                 <div class="section-grid">
                     <el-form-item>
                         <template #label>
@@ -272,9 +270,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="告警" name="alert">
             <section class="section-block">
                 <div class="section-title">告警配置</div>
-                <p class="section-desc">
-                    本页签定义告警怎么判、判出来怎么处置。采集后按阈值判定 CPU、内存、磁盘、连接数、线程数、带宽水位，并识别网络 / 磁盘 IO 速率突增（样本不少于 3 次、涨幅超过设定百分比且不低于设定下限）；连续采集失败达到「主机失联判定失败次数」即判定服务器离线。下方开关决定告警分析之后是否自动处置：开启后按「允许自动修复说明」的场景范围自动修复，风险高于「自动修复执行等级限制」的动作直接拒绝；关闭则只分析不处理，受「仅分析执行等级限制」约束。SQL 控制台只读模式作用于控制台手写 SQL，开启后非 SELECT 语句一律需人工确认。
-                </p>
+                <p class="section-desc">指标越线或异常波动自动告警；开启自动修复后，常见故障交由智能体处置，高风险动作按等级拦截。</p>
                 <div class="section-grid">
                     <el-form-item>
                         <template #label>
@@ -1022,12 +1018,12 @@ const DB_REJECT_LEVEL_OPTIONS = [
     padding: 2px 0 0;
 }
 
-/* 页签顶部的说明描述（讲清该页签的配置是做什么的） */
+/* 页签顶部的一句话产品描述（讲清这块配置是干嘛的，细节留给各字段的 ? 提示） */
 .section-desc {
-    margin: -4px 0 14px;
+    margin: -4px 0 16px;
     max-width: 900px;
-    font-size: 12px;
-    line-height: 1.7;
+    font-size: 13px;
+    line-height: 1.6;
     color: var(--el-text-color-secondary);
 }
 
