@@ -66,6 +66,11 @@ export interface OpsMetricSourceGlobal {
     authScheme?: 'none' | 'bearer'
     /** 业务封装映射路径（序列数组点路径；空 = 缺省 data） */
     seriesPath?: string
+    /**
+     * 业务封装：标签发现查询（一行一个 PromQL，按序尝试）。
+     * 空数组 = 用默认 `up`；后端未落地该配置键时缺省（前端按空处理）
+     */
+    tagQueries?: string[]
 }
 
 export interface SetMetricSourceGlobalRequest {
@@ -78,6 +83,11 @@ export interface SetMetricSourceGlobalRequest {
     authScheme?: 'none' | 'bearer'
     /** 业务封装映射路径（序列数组点路径；空 = 缺省 data） */
     seriesPath?: string
+    /**
+     * 业务封装：标签发现查询（一行一个 PromQL）。
+     * 空串 = 恢复默认 `up`；**缺省（不传）= 保持原值**，故仅业务封装分支提交
+     */
+    tagQueries?: string
 }
 
 /** 外部指标源连通性测试返回（批量工具单项，metrics 类型） */
@@ -139,11 +149,22 @@ export interface OpsMetricProbeVo {
     truncated: boolean
 }
 
+/** 指标标签项：标签名 + 该标签的**全量**取值（后端不做截断） */
+export interface OpsMetricLabelVo {
+    name: string
+    /** 该标签的全量取值（去重后，后端不做截断） */
+    values: string[]
+    /** 取值总数（与 values.length 一致，兼容字段；缺省回退 values.length） */
+    totalValues?: number
+}
+
 /** 指标源已有标签清单（标签名 + 采样取值），供按维度过滤深钻 */
 export interface OpsMetricTagsVo {
     /** 标签清单刷新时间 */
     refreshedAt: string
-    labels: { name: string; values: string[] }[]
+    /** 标签总数（与 labels.length 一致，兼容字段；缺省回退 labels.length） */
+    totalLabels?: number
+    labels: OpsMetricLabelVo[]
 }
 
 /** 指标序列（ad-hoc 查询结果） */

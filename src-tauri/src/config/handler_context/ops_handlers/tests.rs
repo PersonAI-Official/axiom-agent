@@ -2026,9 +2026,7 @@ impl LocalGateway {
 /// 断言请求含查询参数与 `Authorization: Bearer`，响应标签非 `__` 优先且去重。
 #[tokio::test]
 async fn custom_provider_over_local_http_extracts_tags_with_bearer() {
-    use crate::commands::ops::{
-        build_metric_provider, MetricSourceConfig, MAX_METRIC_TAG_LABELS, MAX_METRIC_TAG_VALUES,
-    };
+    use crate::commands::ops::{build_metric_provider, MetricSourceConfig};
     use crate::config::prometheus_metric_provider::merge_series_label_values;
 
     let gateway = LocalGateway::start(vec![("HTTP/1.1 200 OK", GATEWAY_ENVELOPE.to_string())]);
@@ -2041,22 +2039,27 @@ async fn custom_provider_over_local_http_extracts_tags_with_bearer() {
         api_type: "custom".to_string(),
         auth_scheme: "bearer".to_string(),
         series_path: "data".to_string(),
+        tag_queries: String::new(), // 空 = 内置默认发现查询 `up`
     };
 
     let series = build_metric_provider(&cfg)
         .query_series("up", Some(1760000000000), Some(1760000900000), 60, 50)
         .await
         .expect("本地封装网关应返回可解析序列");
-    let tags = merge_series_label_values(&series, MAX_METRIC_TAG_LABELS, MAX_METRIC_TAG_VALUES);
+    let tags = crate::commands::ops::tag_labels_from_union(merge_series_label_values(&series));
     assert_eq!(
-        tags,
+        tags.iter()
+            .map(|l| (l.name.as_str(), l.values.clone()))
+            .collect::<Vec<_>>(),
         vec![
-            ("app".to_string(), vec!["web".to_string()]),
-            ("instance".to_string(), vec!["10.0.0.1:9100".to_string()]),
-            ("job".to_string(), vec!["api".to_string()]),
-            ("__name__".to_string(), vec!["biz_metric".to_string()]),
+            ("app", vec!["web".to_string()]),
+            ("instance", vec!["10.0.0.1:9100".to_string()]),
+            ("job", vec!["api".to_string()]),
+            ("__name__", vec!["biz_metric".to_string()]),
         ]
     );
+    // task-19：全量、无截断
+    assert!(tags.iter().all(|l| l.total_values == l.values.len()));
 
     let req = gateway.request();
     let lower = req.to_ascii_lowercase();
@@ -2104,6 +2107,7 @@ async fn custom_provider_over_local_http_reports_502_without_leaking_token() {
         api_type: "custom".to_string(),
         auth_scheme: "bearer".to_string(),
         series_path: "data".to_string(),
+        tag_queries: String::new(), // 空 = 内置默认发现查询 `up`
     };
 
     // 不传窗口 → 走 Provider 缺省 5 分钟窗口分支
@@ -2295,65 +2299,106 @@ async fn refresh_metric_tags_native_source_uses_labels_endpoint() {
     assert!(err.contains("白名单"), "{err}");
 }
 
-/// 宽选择器兜底：首个查询（`up`）无序列时必须继续尝试次个查询，并对序列标签做并集
+/// task-17：多查询**并集**（不再首个成功即停）+ 宽选择器只在并集为空时兜底
 #[tokio::test]
-async fn discover_metric_tags_falls_back_to_wider_query() {
-    use crate::commands::ops::{discover_metric_tags_with, TAG_DISCOVERY_QUERIES};
+async fn discover_metric_tags_unions_all_queries_and_only_falls_back_when_empty() {
+    use crate::commands::ops::{
+        discover_metric_tags_with, TAG_DISCOVERY_WIDE_QUERY,
+    };
     use crate::config::prometheus_metric_provider::MetricSeries;
 
+    let series_of = |ls: Vec<(&str, &str)>| MetricSeries {
+        labels: ls
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        points: vec![],
+    };
+    // 两个配置查询各贡献一部分标签 → 并集必须同时包含两边
+    let queries = vec!["up".to_string(), "node_load1".to_string()];
     let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let seen = calls.clone();
-    let tags = discover_metric_tags_with(TAG_DISCOVERY_QUERIES, move |promql: String| {
+    let tags = discover_metric_tags_with(&queries, move |promql: String| {
         let seen = seen.clone();
         async move {
             seen.lock().unwrap().push(promql.clone());
-            if promql == "up" {
-                // 业务封装源上 up 无序列（非 Prometheus 原生指标）→ 必须继续兜底
-                Ok(Vec::new())
+            Ok(vec![if promql == "up" {
+                series_of(vec![("job", "k8s-node-exporter"), ("instance", "n1")])
             } else {
-                Ok(vec![
-                    MetricSeries {
-                        labels: vec![
-                            ("app".to_string(), "web".to_string()),
-                            ("job".to_string(), "api".to_string()),
-                        ],
-                        points: vec![],
-                    },
-                    MetricSeries {
-                        labels: vec![
-                            ("job".to_string(), "db".to_string()),
-                            ("env".to_string(), "prod".to_string()),
-                        ],
-                        points: vec![],
-                    },
-                ])
+                series_of(vec![("mountpoint", "/data"), ("instance", "n2")])
+            }])
+        }
+    })
+    .await
+    .expect("多查询并集应成功");
+    assert_eq!(
+        tags.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        vec!["instance", "job", "mountpoint"]
+    );
+    assert_eq!(tags[0].1, vec!["n1".to_string(), "n2".to_string()]);
+    // 已有结果 → 宽选择器不得被调用（大源上它会 400）
+    assert_eq!(
+        calls.lock().unwrap().clone(),
+        vec!["up".to_string(), "node_load1".to_string()]
+    );
+
+    // 全部配置查询都无果 → 才尝试宽选择器
+    let calls2 = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen2 = calls2.clone();
+    let tags2 = discover_metric_tags_with(&queries, move |promql: String| {
+        let seen2 = seen2.clone();
+        async move {
+            let wide = promql == TAG_DISCOVERY_WIDE_QUERY;
+            seen2.lock().unwrap().push(promql.clone());
+            if wide {
+                Ok(vec![series_of(vec![("fallback", "yes")])])
+            } else {
+                Ok(Vec::new())
             }
         }
     })
     .await
-    .expect("宽选择器兜底应提取到标签");
+    .expect("宽选择器兜底应成功");
+    assert_eq!(tags2, vec![("fallback".to_string(), vec!["yes".to_string()])]);
+    assert_eq!(
+        calls2.lock().unwrap().clone(),
+        vec!["up".to_string(), "node_load1".to_string(), TAG_DISCOVERY_WIDE_QUERY.to_string()]
+    );
+}
 
-    assert_eq!(
-        calls.lock().unwrap().clone(),
-        vec!["up".to_string(), TAG_DISCOVERY_QUERIES[1].to_string()]
-    );
-    assert_eq!(
-        tags.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
-        vec!["app", "env", "job"]
-    );
-    assert_eq!(
-        tags.iter().find(|l| l.name == "job").unwrap().values,
-        vec!["api".to_string(), "db".to_string()]
-    );
+/// task-17：部分查询失败（含宽选择器 400）但并集非空 ⇒ 成功返回，失败只 warn
+#[tokio::test]
+async fn discover_metric_tags_partial_failure_still_succeeds() {
+    use crate::commands::ops::discover_metric_tags_with;
+    use crate::config::prometheus_metric_provider::MetricSeries;
+
+    let queries = vec!["up".to_string(), "broken_metric".to_string()];
+    let tags = discover_metric_tags_with(&queries, |promql: String| async move {
+        if promql == "up" {
+            Ok(vec![MetricSeries {
+                labels: vec![("job".to_string(), "k8s-node-exporter".to_string())],
+                points: vec![],
+            }])
+        } else {
+            Err::<Vec<MetricSeries>, String>(
+                "指标查询返回非 200: 400，响应片段: number of matching timeseries exceeds 300000"
+                    .to_string(),
+            )
+        }
+    })
+    .await
+    .expect("部分失败不应让整体失败");
+    assert_eq!(tags, vec![("job".to_string(), vec!["k8s-node-exporter".to_string()])]);
 }
 
 /// 全部查询失败：Err 必须带上游 HTTP 状态 + 响应片段 + 已尝试查询，且不含 token
 #[tokio::test]
 async fn discover_metric_tags_reports_http_diagnostics_without_token() {
-    use crate::commands::ops::{discover_metric_tags_with, TAG_DISCOVERY_QUERIES};
+    use crate::commands::ops::discover_metric_tags_with;
     use crate::config::prometheus_metric_provider::MetricSeries;
 
-    let err = discover_metric_tags_with(TAG_DISCOVERY_QUERIES, |_q: String| async move {
+    let queries = vec!["up".to_string()];
+    let err = discover_metric_tags_with(&queries, |_q: String| async move {
         // 与 PrometheusMetricProvider::query_series 的真实错误形状一致：状态 + 响应片段
         Err::<Vec<MetricSeries>, String>(
             "指标查询返回非 200: 502，响应片段: <html>bad gateway</html>".to_string(),
@@ -2364,6 +2409,7 @@ async fn discover_metric_tags_reports_http_diagnostics_without_token() {
 
     assert!(err.contains("502"), "{err}");
     assert!(err.contains("bad gateway"), "{err}");
+    // 聚合错误里同时列出配置查询与最后兜底的宽选择器
     assert!(err.contains("up") && err.contains(r#"{__name__=~".+"}"#), "{err}");
     assert!(err.contains("已尝试 2 个查询"), "{err}");
     // 鉴权只走请求头，错误串不得回显任何鉴权material
@@ -2376,19 +2422,21 @@ async fn discover_metric_tags_reports_http_diagnostics_without_token() {
 /// 查询成功但无序列 / 序列无标签：返回可诊断 Err，绝不编造标签
 #[tokio::test]
 async fn discover_metric_tags_never_fabricates_on_empty_results() {
-    use crate::commands::ops::{discover_metric_tags_with, TAG_DISCOVERY_QUERIES};
+    use crate::commands::ops::discover_metric_tags_with;
     use crate::config::prometheus_metric_provider::MetricSeries;
 
-    let none = discover_metric_tags_with(TAG_DISCOVERY_QUERIES, |_q: String| async move {
+    let queries = vec!["up".to_string()];
+    let none = discover_metric_tags_with(&queries, |_q: String| async move {
         Ok::<Vec<MetricSeries>, String>(Vec::new())
     })
     .await
     .unwrap_err();
+    // up + 宽选择器兜底 = 2 次尝试
     assert!(none.contains("已尝试 2 个查询"), "{none}");
     assert!(none.contains("0 条序列"), "{none}");
 
     // 有序列但 metric 标签为空（封装源常见）→ 同样不编造
-    let no_labels = discover_metric_tags_with(TAG_DISCOVERY_QUERIES, |_q: String| async move {
+    let no_labels = discover_metric_tags_with(&queries, |_q: String| async move {
         Ok::<Vec<MetricSeries>, String>(vec![MetricSeries {
             labels: vec![],
             points: vec![],
@@ -2397,4 +2445,185 @@ async fn discover_metric_tags_never_fabricates_on_empty_results() {
     .await
     .unwrap_err();
     assert!(no_labels.contains("不含任何标签"), "{no_labels}");
+}
+
+/// task-19：深钻**无任何截断**——150 个不同标签名 + 单标签 150 个取值全部返回，
+/// 且 `totalValues == values.len()`；控制台/看板取数同样全量（`limit=None`）
+#[tokio::test]
+async fn no_truncation_for_tags_and_metric_query() {
+    use crate::commands::ops::{query_metric_series, tag_labels_from_union, write_system_config};
+    use crate::config::prometheus_metric_provider::{merge_series_label_values, MetricSeries};
+
+    // 离线：150 个不同标签名 + 一个含 150 个取值的公共标签，另有重复项验证去重
+    let mut series: Vec<MetricSeries> = (0..150)
+        .map(|i| MetricSeries {
+            labels: vec![
+                (format!("lbl_{i:03}"), "v".to_string()),
+                ("instance".to_string(), format!("n{i:03}")),
+            ],
+            points: vec![],
+        })
+        .collect();
+    series.push(series[0].clone());
+    let labels = tag_labels_from_union(merge_series_label_values(&series));
+    assert_eq!(labels.len(), 151, "150 个 lbl_* + instance 全部返回");
+    let inst = labels.iter().find(|l| l.name == "instance").unwrap();
+    assert_eq!(inst.values.len(), 150, "取值全量且去重");
+    assert_eq!(inst.total_values, inst.values.len());
+    assert!(labels.iter().all(|l| l.total_values == l.values.len()));
+
+    // 真 HTTP：150 条序列（每条一个不同标签名）→ 控制台路径全量解析，深钻并集同样全量
+    let items: Vec<String> = (0..150)
+        .map(|i| {
+            format!(
+                r#"{{"metric":{{"lbl_{i:03}":"v","role":"worker"}},"values":[[1760000000,"1"]]}}"#
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"{{"message":"success","code":0,"data":[{}]}}"#,
+        items.join(",")
+    );
+    let gateway = LocalGateway::start(vec![("HTTP/1.1 200 OK", body)]);
+
+    let dir = std::env::temp_dir().join(format!("ops-tags-nocap-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
+    write_system_config(
+        mapper,
+        "opsMetricSourceUrl",
+        &gateway.url("/api/monitor/prometheus/query_range/"),
+    )
+    .await
+    .unwrap();
+    write_system_config(mapper, "opsMetricSourceApiType", "custom")
+        .await
+        .unwrap();
+    write_system_config(mapper, "opsMetricSourceSeriesPath", "data")
+        .await
+        .unwrap();
+    write_system_config(mapper, "opsMetricSourceAllowlist", "127.0.0.1")
+        .await
+        .unwrap();
+    // 用户把标签发现查询配成别的指标，也不得改变控制台取数行为
+    write_system_config(mapper, "opsMetricSourceTagQueries", "node_load1\nnode_load5")
+        .await
+        .unwrap();
+
+    let series = query_metric_series(mapper, &dir, "up", Some(15), Some(60), None)
+        .await
+        .expect("控制台查询应成功");
+    assert_eq!(series.len(), 150, "控制台/看板取数不得被截断");
+    assert_eq!(
+        tag_labels_from_union(merge_series_label_values(&series)).len(),
+        151,
+        "150 个 lbl_* + role"
+    );
+    // 请求里用的是控制台自己的 promql（不是发现查询列表）
+    let req = gateway.request();
+    assert!(req.contains("promql=up"), "{req}");
+    gateway.finish();
+}
+
+/// task-19：并行归并分支（> 512 条序列走 `std::thread::scope`）必须无损：
+/// 全量取值、去重、字典序、非 `__` 前缀优先
+#[test]
+fn parallel_union_merge_is_lossless() {
+    use crate::config::prometheus_metric_provider::{merge_series_label_values, MetricSeries};
+
+    let mut series: Vec<MetricSeries> = (0..1500)
+        .map(|i| MetricSeries {
+            labels: vec![
+                ("instance".to_string(), format!("n{i}")),
+                ("shard".to_string(), format!("s{}", i % 3)),
+                ("__name__".to_string(), "up".to_string()),
+            ],
+            points: vec![],
+        })
+        .collect();
+    series.push(series[0].clone()); // 重复项验证去重
+
+    let out = merge_series_label_values(&series);
+    assert_eq!(
+        out.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        vec!["instance", "shard", "__name__"],
+        "非 __ 前缀优先 + 字典序"
+    );
+    let inst = &out[0].1;
+    assert_eq!(inst.len(), 1500, "全量取值、去重");
+    assert!(inst.windows(2).all(|w| w[0] < w[1]), "取值按字典序");
+    assert_eq!(
+        out[1].1,
+        vec!["s0".to_string(), "s1".to_string(), "s2".to_string()]
+    );
+}
+
+/// task-19：发现查询列表解析（空 / 换行 / 逗号 / 去重，**无条数上限**）与有效列表（默认 `up` 前置）
+#[test]
+fn parse_and_effective_tag_queries_normalize_user_input() {
+    use crate::commands::ops::{effective_tag_queries, parse_tag_queries};
+
+    assert!(parse_tag_queries("").is_empty());
+    assert!(parse_tag_queries("  \n , \n").is_empty());
+    assert_eq!(
+        parse_tag_queries("up\nnode_load1,\n  node_memory_MemAvailable_bytes  \n"),
+        vec![
+            "up".to_string(),
+            "node_load1".to_string(),
+            "node_memory_MemAvailable_bytes".to_string()
+        ]
+    );
+    // 去重（换行/逗号混用）
+    assert_eq!(
+        parse_tag_queries("up,up\nnode_load1\nnode_load1"),
+        vec!["up".to_string(), "node_load1".to_string()]
+    );
+    // 无条数上限：50 条配置查询全部保留
+    let many = (0..50)
+        .map(|i| format!("m{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(parse_tag_queries(&many).len(), 50);
+
+    // 空配置 → 仅默认 up
+    assert_eq!(effective_tag_queries(""), vec!["up".to_string()]);
+    // 用户列表 → 默认 up 前置且去重
+    assert_eq!(
+        effective_tag_queries("node_load1\nup"),
+        vec!["up".to_string(), "node_load1".to_string()]
+    );
+}
+
+/// task-19：`totalLabels` / `totalValues` 语义 = 实际全量；旧缓存 JSON 仍可反序列化（additive）
+#[test]
+fn total_counts_equal_full_lengths_and_legacy_cache_still_parses() {
+    use crate::commands::ops::{tag_labels_from_union, OpsMetricLabelVo, OpsMetricTagsVo};
+
+    let merged = vec![
+        (
+            "instance".to_string(),
+            (0..2006).map(|i| format!("node-{i}")).collect::<Vec<_>>(),
+        ),
+        ("job".to_string(), vec!["k8s-node-exporter".to_string()]),
+        ("zone".to_string(), vec!["az1".to_string()]),
+    ];
+    let labels = tag_labels_from_union(merged);
+    assert_eq!(labels.len(), 3, "标签名全量");
+    assert_eq!(labels[0].values.len(), 2006, "取值全量");
+    assert_eq!(labels[0].total_values, 2006);
+    assert!(labels.iter().all(|l| l.total_values == l.values.len()));
+
+    // 旧缓存（只有 refreshedAt/labels/name/values）仍能解析
+    let legacy = r#"{"refreshedAt":"2026-10-20 17:00:00","labels":[{"name":"job","values":["n"]}]}"#;
+    let vo: OpsMetricTagsVo = serde_json::from_str(legacy).expect("旧缓存必须兼容");
+    assert_eq!(vo.total_labels, 0);
+    assert_eq!(vo.labels[0].total_values, 0);
+    // 新字段按 camelCase 下发
+    let json = serde_json::to_string(&OpsMetricLabelVo {
+        name: "instance".to_string(),
+        values: vec!["n1".to_string()],
+        total_values: 1,
+    })
+    .unwrap();
+    assert!(json.contains("\"totalValues\":1"), "{json}");
 }

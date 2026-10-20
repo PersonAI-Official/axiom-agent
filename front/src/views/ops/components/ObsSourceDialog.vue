@@ -32,10 +32,21 @@ const form = ref({
     apiType: 'prometheus' as 'prometheus' | 'custom',
     authScheme: 'bearer' as 'none' | 'bearer',
     seriesPath: '',
+    // 业务封装：标签发现查询（多行文本，一行一个 PromQL；空 = 后端用默认 up）
+    tagQueries: '',
     url: '',
     token: '',
     allowlist: '',
 })
+
+/** 多行文本 → 逐行去空白、丢空行（一行一个 PromQL）；结果为空串表示「恢复默认」 */
+function normalizeTagQueries(text: string): string {
+    return text
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join('\n')
+}
 
 // 「调用一次」探测：拉真实响应渲染 JSON 树，点选生成序列数组映射路径
 const probing = ref(false)
@@ -99,6 +110,8 @@ async function loadConfig() {
                 form.value.apiType = data.apiType
                 form.value.authScheme = (data.authScheme as 'none' | 'bearer') || 'bearer'
                 form.value.seriesPath = data.seriesPath || ''
+                // 契约：读为 string[]（空数组 = 默认 up）；后端未落地时缺省 → 空
+                form.value.tagQueries = Array.isArray(data.tagQueries) ? data.tagQueries.join('\n') : ''
                 form.value.url = data.url
                 form.value.allowlist = data.allowlist
                 tokenSet.value = data.tokenSet
@@ -191,6 +204,8 @@ async function save() {
                 apiType: form.value.apiType,
                 authScheme: form.value.apiType === 'custom' ? form.value.authScheme : undefined,
                 seriesPath: form.value.apiType === 'custom' ? form.value.seriesPath.trim() : undefined,
+                // 契约：空串 = 恢复默认 up；非业务封装不传（缺省 = 保持原值），与「Token 留空 = 不修改」一致
+                tagQueries: form.value.apiType === 'custom' ? normalizeTagQueries(form.value.tagQueries) : undefined,
             })
         } else {
             // 链路源仅支持标准协议（Jaeger HTTP API），无业务封装模板；apiType 由后端固定
@@ -305,6 +320,22 @@ async function save() {
             @select="(p: string) => (form.seriesPath = p)"
           />
         </div>
+      </div>
+      <div v-if="kind === 'metrics' && form.apiType === 'custom'">
+        <label class="ops-mono-tag form-label">
+          标签发现查询
+          <el-tooltip placement="top" content="用于从指标源响应中发现标签（设置页「指标标签」深钻的数据来源）：一行一个 PromQL，按序尝试直到取到序列；留空 = 用默认 up。宽泛无界的正则选择器在超大源上可能因超过上游 timeseries 上限被拒绝，此时改填更具体的指标名。">
+            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </label>
+        <textarea
+          v-model="form.tagQueries"
+          class="ops-input ops-mono form-input form-textarea"
+          rows="3"
+          :disabled="saving || testing"
+          :placeholder="'up（默认，留空即用）\n你希望深钻的业务指标名（一行一个）'"
+        ></textarea>
+        <div class="form-tip-line">一行一个 PromQL；留空 = 默认 up。宽泛无界的正则选择器（如 {__name__=~".+"}）在超大源上可能被上游拒绝（超过 timeseries 上限），可改填更具体的指标名。</div>
       </div>
       <div v-if="testResult" class="test-result" :class="testResult.ok ? 'test-result--ok' : 'test-result--error'">
         {{ testResult.ok ? '✓' : '✕' }} {{ testResult.message }}

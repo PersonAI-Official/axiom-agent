@@ -532,14 +532,18 @@ export async function handleMockCommand<T = unknown>(
             apiType: 'prometheus',
             authScheme: 'bearer',
             seriesPath: 'data',
+            // 业务封装标签发现查询（契约：string[]，空数组 = 默认 up）
+            tagQueries: ['up'],
         } as unknown as T)
     case 'ops_metric_tags':
+        // 全量返回，不做截断：totalLabels / totalValues 与实际条数一致
         return delay({
             refreshedAt: '2026-10-20 16:30:00',
+            totalLabels: 3,
             labels: [
-                { name: 'instance', values: ['10.0.0.1:9100', '10.0.0.2:9100'] },
-                { name: 'job', values: ['node-exporter', 'mysql-exporter'] },
-                { name: 'application', values: ['order-service', 'user-service'] },
+                { name: 'instance', values: ['10.0.0.1:9100', '10.0.0.2:9100'], totalValues: 2 },
+                { name: 'job', values: ['node-exporter', 'mysql-exporter'], totalValues: 2 },
+                { name: 'application', values: ['order-service', 'user-service'], totalValues: 2 },
             ],
         } as unknown as T)
     case 'ops_trace_search':

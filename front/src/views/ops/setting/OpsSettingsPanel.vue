@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
-import type { OpsMetricSourceGlobal, OpsTraceSourceGlobal } from '@/api/moudels/ops'
+import type { OpsMetricLabelVo, OpsMetricSourceGlobal, OpsTraceSourceGlobal } from '@/api/moudels/ops'
 import type { SettingsForm } from './useSettingsForm'
 import {
     DEFAULT_OPS_VIRUS_PROC_FP,
@@ -41,7 +41,7 @@ const dialogOpen = ref(false)
 const dialogKind = ref<ObsSourceKind>('metrics')
 
 // 指标标签深钻（标签名 + 取值）
-const metricTags = ref<{ name: string; values: string[] }[]>([])
+const metricTags = ref<OpsMetricLabelVo[]>([])
 const tagsRefreshedAt = ref('')
 const tagsLoading = ref(false)
 // 标签发现失败原因：区块内联展示（全局 toast 在错误弹窗 errorDialogShowing 时会被抑制）
@@ -76,12 +76,12 @@ const metricSourceText = computed(() => {
 /**
  * 指标来源形态（标签从哪来）：
  * 原生 Prometheus 走 /api/v1/labels + /api/v1/label/<name>/values 发现标签；
- * 业务封装自定义端点无标准 labels 接口，后端发起轻量查询、从响应序列的标签里提取
+ * 业务封装自定义端点无标准 labels 接口，按「标签发现查询」（缺省 up）查询后从响应序列的标签里提取
  */
 const metricSourceForm = computed(() => {
     if (!metricConfigured.value) return ''
     return metricCfg.value?.apiType === 'custom'
-        ? '业务封装自定义端点（后端发起轻量查询，从响应序列中提取标签）'
+        ? '业务封装自定义端点（按「标签发现查询」发起查询，从响应序列中提取标签）'
         : 'Prometheus 原生（标签走 /api/v1/labels）'
 })
 
@@ -98,6 +98,9 @@ function errorReason(err: unknown): string {
     const msg = err instanceof Error ? err.message : String(err ?? '')
     return msg.trim() || '未知错误'
 }
+
+/** 标签头行数量：后端不做截断，按实际返回条数展示 */
+const tagsCount = computed(() => metricTags.value.length)
 
 async function loadSources() {
     // 来源接口均要求高级等级（后端 require_advanced）：非高级模式固定 SSH 采集，
@@ -730,7 +733,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 <template #label>
                     <span>指标标签（tag）</span>
                     <el-tooltip
-                        content="标签用于按维度过滤深钻（如 instance / job / application）：Prometheus 原生源走 /api/v1/labels + /api/v1/label/{name}/values 发现；业务封装自定义端点无标准 labels 接口，后端发起轻量查询、从响应序列的标签里提取。"
+                        content="标签用于按维度过滤深钻（如 instance / job / application）：Prometheus 原生源走 /api/v1/labels + /api/v1/label/{name}/values 发现；业务封装自定义端点无标准 labels 接口，由「标签发现查询」（缺省 up）发起查询后从响应序列的标签里提取。标签与每标签取值均全量返回（不做截断），列表可滚动查看。"
                         placement="top"
                     >
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
@@ -740,7 +743,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     <span class="ops-mono-tag tags-time" :class="{ 'tags-time--error': tagsState === 'error' }">
                         <template v-if="tagsState === 'loading'">正在刷新标签…</template>
                         <template v-else-if="tagsState === 'error'">刷新失败</template>
-                        <template v-else-if="tagsState === 'ok'">共 {{ metricTags.length }} 个标签<template v-if="tagsRefreshedAt"> · 刷新于 {{ tagsRefreshedAt }}</template></template>
+                        <template v-else-if="tagsState === 'ok'">共 {{ tagsCount }} 个标签<template v-if="tagsRefreshedAt"> · 刷新于 {{ tagsRefreshedAt }}</template></template>
                         <template v-else-if="tagsState === 'empty'">未发现标签<template v-if="tagsRefreshedAt"> · 刷新于 {{ tagsRefreshedAt }}</template></template>
                         <template v-else>尚未刷新</template>
                     </span>
@@ -770,7 +773,12 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 <div v-else-if="tagsState === 'ok'" class="tag-list">
                     <div v-for="tag in metricTags" :key="tag.name" class="tag-item">
                         <span class="ops-mono tag-name">{{ tag.name }}</span>
-                        <span class="tag-values">{{ tag.values.join('、') || '—' }}</span>
+                        <span class="tag-values">
+                            <span class="tag-count">
+                                取值 {{ tag.values.length }} 个：
+                            </span>
+                            <span class="tag-value-list">{{ tag.values.join('、') || '—' }}</span>
+                        </span>
                     </div>
                 </div>
                 <div v-else-if="tagsState === 'empty'" class="hint">
@@ -986,8 +994,10 @@ const DB_REJECT_LEVEL_OPTIONS = [
 .tag-list {
     margin-top: 6px;
     padding: 8px 10px;
-    max-height: 200px;
-    overflow: auto;
+    /* 标签上限提升后列表可能很长：限高 + 纵向滚动，避免把页面撑爆 */
+    max-height: 240px;
+    overflow-y: auto;
+    overflow-x: hidden;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -998,6 +1008,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
 
 .tag-item {
     display: flex;
+    align-items: flex-start;
     gap: 10px;
     font-size: 12px;
     line-height: 1.5;
@@ -1010,7 +1021,20 @@ const DB_REJECT_LEVEL_OPTIONS = [
 }
 
 .tag-values {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
     color: var(--app-text-secondary);
+    word-break: break-all;
+}
+
+/* 取值数 */
+.tag-count {
+    color: var(--app-text-tertiary);
+}
+
+.tag-value-list {
     word-break: break-all;
 }
 </style>
