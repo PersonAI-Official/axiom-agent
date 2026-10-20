@@ -475,8 +475,8 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     </el-form-item>
                     <el-form-item class="span-2">
                         <template #label>
-                            <span>允许服务器告警分析处理 LLM 自动修复说明</span>
-                            <el-tooltip content="该说明会注入服务器告警分析处理智能体的提示词，限定允许自动修复的场景范围；范围外的问题仅分析原因并给出建议。" placement="top">
+                            <span>自动修复提示词</span>
+                            <el-tooltip content="这段文字会作为提示词交给服务器告警分析智能体，划定它可以自行修复的场景；范围外的问题只分析原因、给出建议。" placement="top">
                                 <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                             </el-tooltip>
                         </template>
@@ -570,8 +570,8 @@ const DB_REJECT_LEVEL_OPTIONS = [
                     </el-form-item>
                     <el-form-item class="span-2">
                         <template #label>
-                            <span>允许数据库告警分析处理 LLM 自动修复说明</span>
-                            <el-tooltip content="该说明会注入数据源告警分析处理智能体的提示词，限定允许自动修复的场景范围；范围外的问题仅分析原因并给出建议，以此控制数据库修复范围。" placement="top">
+                            <span>自动修复提示词</span>
+                            <el-tooltip content="这段文字会作为提示词交给数据库告警分析智能体，划定它可以自行修复的场景；范围外的问题只分析原因、给出建议。" placement="top">
                                 <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                             </el-tooltip>
                         </template>
