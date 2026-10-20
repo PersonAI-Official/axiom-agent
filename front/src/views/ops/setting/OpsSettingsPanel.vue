@@ -270,7 +270,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="告警" name="alert">
             <section class="section-block">
                 <div class="section-title">告警配置</div>
-                <p class="section-desc">指标越线或异常波动自动告警；开启自动修复后，常见故障交由智能体处置，高风险动作按等级拦截。</p>
+                <p class="section-desc">指标越线或异常波动自动告警，并按防抖窗口限流自动排查；开启自动修复后，常见故障交由智能体处置，高风险动作按等级拦截。</p>
                 <div class="section-grid">
                     <el-form-item>
                         <template #label>
@@ -427,6 +427,37 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             :step="1"
                             style="width: 100%"
                             @update:model-value="(value) => updateForm('opsAlertOfflineFailCount', value)"
+                        />
+                    </el-form-item>
+                    <el-form-item>
+                        <template #label>
+                            <span>告警排查防抖窗口（分钟）</span>
+                            <el-tooltip content="告警自动排查的防抖窗口时间（分钟），同一主机在同一告警类型（如 CPU、内存、磁盘）的窗口内仅触发一次排查，默认 120（2 小时）。" placement="top">
+                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                            </el-tooltip>
+                        </template>
+                        <el-input-number
+                            :model-value="props.form.opsAnalyzeDebounceMin"
+                            :min="1"
+                            :step="5"
+                            style="width: 100%"
+                            @update:model-value="(value) => updateForm('opsAnalyzeDebounceMin', value)"
+                        />
+                    </el-form-item>
+                    <el-form-item>
+                        <template #label>
+                            <span>告警排查并发上限</span>
+                            <el-tooltip content="告警自动排查的最大并发数，范围 1-50，默认 2。" placement="top">
+                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                            </el-tooltip>
+                        </template>
+                        <el-input-number
+                            :model-value="props.form.opsAnalyzeConcurrency"
+                            :min="1"
+                            :max="50"
+                            :step="1"
+                            style="width: 100%"
+                            @update:model-value="(value) => updateForm('opsAnalyzeConcurrency', value)"
                         />
                     </el-form-item>
                     <el-form-item class="span-2 compact-switch">
@@ -638,7 +669,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="采集" name="collect">
             <section class="section-block">
                 <div class="section-title">采集与排查配置</div>
-                <p class="section-desc">决定采集节奏与数据留存：多久采一次、要不要探测服务、明细与预测留多久；告警排查的防抖与并发也在这里调。</p>
+                <p class="section-desc">决定采集节奏与数据留存：多久采一次、要不要探测服务、明细与预测留多久。</p>
                 <div class="section-grid">
                     <el-form-item>
                         <template #label>
@@ -713,37 +744,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             :step="1"
                             style="width: 100%"
                             @update:model-value="(value) => updateForm('opsPredictionRetentionDays', value)"
-                        />
-                    </el-form-item>
-                    <el-form-item>
-                        <template #label>
-                            <span>告警排查防抖窗口（分钟）</span>
-                            <el-tooltip content="告警自动排查的防抖窗口时间（分钟），同一主机在同一告警类型（如 CPU、内存、磁盘）的窗口内仅触发一次排查，默认 120（2 小时）。" placement="top">
-                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                            </el-tooltip>
-                        </template>
-                        <el-input-number
-                            :model-value="props.form.opsAnalyzeDebounceMin"
-                            :min="1"
-                            :step="5"
-                            style="width: 100%"
-                            @update:model-value="(value) => updateForm('opsAnalyzeDebounceMin', value)"
-                        />
-                    </el-form-item>
-                    <el-form-item>
-                        <template #label>
-                            <span>告警排查并发上限</span>
-                            <el-tooltip content="告警自动排查的最大并发数，范围 1-50，默认 2。" placement="top">
-                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                            </el-tooltip>
-                        </template>
-                        <el-input-number
-                            :model-value="props.form.opsAnalyzeConcurrency"
-                            :min="1"
-                            :max="50"
-                            :step="1"
-                            style="width: 100%"
-                            @update:model-value="(value) => updateForm('opsAnalyzeConcurrency', value)"
                         />
                     </el-form-item>
                 </div>
