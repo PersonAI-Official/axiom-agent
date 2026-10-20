@@ -55,50 +55,83 @@ export interface OpsOverviewTrends {
     eventBucketSeconds: number
 }
 
-/** 指标源全局配置（内网访问为默认行为） */
-export interface OpsMetricSourceGlobal {
-    url: string
+/** 可观测源类型：metric（指标源）/ trace（链路源） */
+export type ObsSourceKind = 'metric' | 'trace'
+
+/** 源形态：metric 用 prometheus（原生）/ custom（业务封装）；trace 恒为 jaeger */
+export type ObsSourceApiType = 'prometheus' | 'custom' | 'jaeger'
+
+/**
+ * 可观测源清单项（指标源 / 链路源，Phase 2 多源改造）。
+ * 编码 `code` 在各自 kind 内唯一（大小写不敏感）；**绝不返回 token 明文**，仅 `hasToken`
+ */
+export interface ObsSourceVo {
+    id: number
+    /** 唯一编码（智能体工具与看板按它指定源） */
+    code: string
+    kind: ObsSourceKind
+    name: string
+    /** 标签（与服务器资产 tags 同风格，后端已解析为数组） */
+    tags: string[]
+    apiType: ObsSourceApiType
+    baseUrl: string
+    /** 业务封装信封路径（空 = 缺省 data） */
+    seriesPath: string
+    /** none / bearer（历史值 token 已并入 bearer） */
+    authScheme: 'none' | 'bearer'
+    hasToken: boolean
+    /** 出网白名单（每行一条） */
     allowlist: string
-    tokenSet: boolean
-    /** 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点） */
-    apiType: 'prometheus' | 'custom'
-    /** 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer） */
-    authScheme?: 'none' | 'bearer'
-    /** 业务封装映射路径（序列数组点路径；空 = 缺省 data） */
-    seriesPath?: string
-    /**
-     * 业务封装：标签发现查询（一行一个 PromQL，按序尝试）。
-     * 空数组 = 用默认 `up`；后端未落地该配置键时缺省（前端按空处理）
-     */
-    tagQueries?: string[]
+    /** 标签发现查询（一行一个 PromQL；空 = 内置默认 up） */
+    tagQueries: string
+    allowIntranet: boolean
+    remark: string
+    createTime?: string
+    updatedAt?: string
 }
 
-export interface SetMetricSourceGlobalRequest {
-    url: string
-    token?: string
-    allowlist: string
-    /** 查询 API 形态：prometheus（原生）/ custom（业务封装自定义端点） */
-    apiType: 'prometheus' | 'custom'
-    /** 业务封装鉴权方式：none / bearer（历史值 token 已并入 bearer） */
-    authScheme?: 'none' | 'bearer'
-    /** 业务封装映射路径（序列数组点路径；空 = 缺省 data） */
+/**
+ * 新增 / 更新可观测源入参。
+ * `token` 缺省或空串 = **保持原 token 不变**（编辑时不要回填 token）
+ */
+export interface SaveObsSourceRequest {
+    id?: number
+    code: string
+    kind: ObsSourceKind
+    name?: string
+    tags?: string[]
+    apiType?: ObsSourceApiType
+    baseUrl?: string
     seriesPath?: string
-    /**
-     * 业务封装：标签发现查询（一行一个 PromQL）。
-     * 空串 = 恢复默认 `up`；**缺省（不传）= 保持原值**，故仅业务封装分支提交
-     */
+    authScheme?: 'none' | 'bearer'
     tagQueries?: string
+    token?: string
+    allowlist?: string
+    allowIntranet?: boolean
+    remark?: string
+}
+
+/** 已保存源连通性测试返回 */
+export interface ObsSourceTestVo {
+    ok: boolean
+    message: string
+    latencyMs: number
+    statusCode: number
+    seriesCount?: number
+    authScheme: string
 }
 
 /** 外部指标源连通性测试返回（批量工具单项，metrics 类型） */
 export interface ObsSourceTestItem {
     /** 来源类型：metrics（指标）/ tracing（链路） */
     kind: 'metrics' | 'tracing'
+    /** 可选：已保存源的 id（token 留空时沿用该源 token） */
+    id?: number
     url: string
     token?: string
     allowlist: string
     /** metrics: prometheus（原生）/ custom（业务封装）；tracing 不传（固定标准协议 Jaeger） */
-    apiType?: 'prometheus' | 'custom'
+    apiType?: 'prometheus' | 'custom' | 'jaeger'
     /** metrics 专用（业务封装）：鉴权方式 none / bearer */
     authScheme?: 'none' | 'bearer'
     /** metrics 专用（业务封装）：映射路径（序列数组点路径）；空 = 缺省 data */
@@ -121,22 +154,6 @@ export interface ObsSourceTestItemResult {
     seriesCount?: number
     /** tracing 实际鉴权 scheme：''（无鉴权）/ Bearer / Token */
     authScheme: string
-}
-
-/**
- * 链路查询全局配置（单源，高级；内网访问为默认行为）。
- * 协议恒为标准 Jaeger HTTP API：不再有 apiType / 请求模板，后端回包里的 apiType 前端不再使用
- */
-export interface OpsTraceSourceGlobal {
-    url: string
-    allowlist: string
-    tokenSet: boolean
-}
-
-export interface SetTraceSourceGlobalRequest {
-    url: string
-    token?: string
-    allowlist: string
 }
 
 /** 指标源探测返回（「调用一次」，响应体截断 20000 字符） */
@@ -187,10 +204,14 @@ export interface OpsTraceSearchParams {
     minDurationMs?: number
     /** 返回条数（默认 15，上限 100） */
     limit?: number
-    /** 回看窗口（分钟，默认 30） */
+    /** 回看窗口（分钟，默认 30）；startMs/endMs 齐备时不生效 */
     lookbackMinutes?: number
     /** 精确 traceId（可选，优先于其他条件） */
     traceId?: string
+    /** 时间范围起点（Unix 毫秒，可选；与 endMs 齐备时优先于 lookbackMinutes） */
+    startMs?: number
+    /** 时间范围终点（Unix 毫秒，可选；与 startMs 齐备时优先于 lookbackMinutes） */
+    endMs?: number
 }
 
 /** 链路结构化搜索返回（原始响应，前端按标准 Jaeger 响应解析） */
@@ -747,45 +768,51 @@ const ops = {
     overviewTrends() {
         return invokeCommand<OpsOverviewTrends>('ops_overview_trends')
     },
-    /** 外部指标源全局配置（高级） */
-    metricSourceGlobalGet() {
-        return invokeCommand<OpsMetricSourceGlobal>('ops_metric_source_global_get')
+    /** 可观测源清单（kind 缺省 = 全部；**不含 token 明文**，仅回显 hasToken） */
+    obsSourceList(kind?: ObsSourceKind) {
+        return invokeCommand<ObsSourceVo[]>('ops_obs_source_list', { kind })
     },
-    metricSourceGlobalSet(req: SetMetricSourceGlobalRequest) {
-        return invokeCommand<null>('ops_metric_source_global_set', { req })
+    /** 新增 / 保存可观测源（token 缺省或空串 = 保持原 token 不变），返回保存后的记录 */
+    obsSourceSave(req: SaveObsSourceRequest) {
+        return invokeCommand<ObsSourceVo>('ops_obs_source_save', { req })
     },
-    /** 批量测试可观测来源连通性（单项测试即传单项；逐项独立返回，单项失败不中断批量） */
+    obsSourceDelete(id: number) {
+        return invokeCommand<null>('ops_obs_source_delete', { id })
+    },
+    /** 已保存源的连通性测试（就地展示 ok / message / latencyMs） */
+    obsSourceTest(id: number) {
+        return invokeCommand<ObsSourceTestVo>('ops_obs_source_test', { id })
+    },
+    /** 批量测试可观测来源连通性（未保存草稿的「测试连接」；逐项独立返回，单项失败不中断批量） */
     obsSourceTestBatch(items: ObsSourceTestItem[]) {
         return invokeCommand<ObsSourceTestItemResult[]>('ops_obs_source_test_batch', { items })
     },
-    /** 链路查询全局配置（单源，高级） */
-    traceSourceGlobalGet() {
-        return invokeCommand<OpsTraceSourceGlobal>('ops_trace_source_global_get')
+    /** 按源编码刷新指标标签缓存（多源互不覆盖；结果按源就地展示） */
+    metricTagsRefresh(code: string) {
+        return invokeCommand<OpsMetricTagsVo>('ops_metric_tags_refresh', { code })
     },
-    traceSourceGlobalSet(req: SetTraceSourceGlobalRequest) {
-        return invokeCommand<null>('ops_trace_source_global_set', { req })
+    /** Ad-hoc 指标查询（rangeMinutes 缺省即时查询，原生/业务封装自适应；code 指定源，缺省 = 默认源） */
+    metricQuery(query: string, code?: string, rangeMinutes?: number, stepSecs?: number, limit?: number) {
+        return invokeCommand<OpsMetricSeries[]>('ops_metric_query', { query, code, rangeMinutes, stepSecs, limit })
     },
-    /** Ad-hoc 指标查询（已保存全局指标源；rangeMinutes 缺省即时查询，原生/业务封装自适应） */
-    metricQuery(query: string, rangeMinutes?: number, stepSecs?: number, limit?: number) {
-        return invokeCommand<OpsMetricSeries[]>('ops_metric_query', { query, rangeMinutes, stepSecs, limit })
-    },
-    /** 指标源探测「调用一次」（按表单当前值，Token 留空沿用已保存；返回真实响应供可视化映射） */
-    metricProbe(item: ObsSourceTestItem, query?: string) {
-        return invokeCommand<OpsMetricProbeVo>('ops_metric_probe', { item, query })
+    /** 指标源探测「调用一次」（按表单当前值，Token 留空沿用已保存；code 指定源，缺省 = 默认源） */
+    metricProbe(item: ObsSourceTestItem, query?: string, code?: string) {
+        return invokeCommand<OpsMetricProbeVo>('ops_metric_probe', { item, query, code })
     },
 
-    /** 指标源已有标签清单（标签名 + 采样取值，refresh=true 强制重新发现） */
-    metricTags(refresh?: boolean) {
-        return invokeCommand<OpsMetricTagsVo>('ops_metric_tags', { refresh })
+    /** 指标源已有标签清单（标签名 + 采样取值，refresh=true 强制重新发现；code 指定源，缺省 = 默认源） */
+    metricTags(refresh?: boolean, code?: string) {
+        return invokeCommand<OpsMetricTagsVo>('ops_metric_tags', { refresh, code })
     },
 
-    /** 链路结构化搜索（标准 Jaeger，仅支持标准协议） */
-    traceSearch(req: OpsTraceSearchParams) {
-        return invokeCommand<OpsTraceSearchVo>('ops_trace_search', { req })
+    /** 链路结构化搜索（标准 Jaeger，仅支持标准协议；code 为**顶层**可选参数，缺省 = 默认链路源） */
+    traceSearch(req: OpsTraceSearchParams, code?: string) {
+        return invokeCommand<OpsTraceSearchVo>('ops_trace_search', { req, code })
     },
 
-    traceServices() {
-        return invokeCommand<OpsTraceServicesVo>('ops_trace_services')
+    /** 链路服务列表（标准 Jaeger；code 指定源，缺省 = 默认链路源） */
+    traceServices(code?: string) {
+        return invokeCommand<OpsTraceServicesVo>('ops_trace_services', { code })
     },
     /** 服务/容器状态基线列表（采集器周期刷新） */
     serviceList(serverId: string) {

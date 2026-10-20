@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
-import type { OpsMetricLabelVo, OpsMetricSourceGlobal, OpsTraceSourceGlobal } from '@/api/moudels/ops'
+import type { ObsSourceVo, OpsMetricLabelVo } from '@/api/moudels/ops'
 import type { SettingsForm } from './useSettingsForm'
 import {
     DEFAULT_OPS_VIRUS_PROC_FP,
@@ -29,17 +29,50 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
 
-// ---- 指标来源 / 链路来源（设置 → 运维配置 → 采集） ----
+// ---- 指标来源 / 链路来源清单（设置 → 运维配置 → 采集，Phase 2 多源） ----
 // 这两个源只服务于智能体工具与看板查询，不参与服务器采集（采集恒为 SSH 脚本）；
-// 仅高级模式可配置，非高级不渲染链路来源整块。
+// 仅高级模式可配置，非高级只读。编码按 kind 唯一：指标来源与链路来源各自独立维护编码空间。
 const $api = apiList as { ops: typeof opsApi }
 const opsConfig = useOpsConfigStore()
 const isAdvanced = computed(() => opsConfig.usageLevel === 'advanced')
 
-const metricCfg = ref<OpsMetricSourceGlobal | null>(null)
-const traceCfg = ref<OpsTraceSourceGlobal | null>(null)
+/** 全部源清单（后端一次返回全部，前端按 kind 分两组渲染） */
+const obsSources = ref<ObsSourceVo[]>([])
+const sourcesLoading = ref(false)
+/** 清单加载失败原因：区块内联展示（不依赖全局 toast） */
+const sourcesError = ref('')
+/** 各自的快速筛选（编码 / 名称 / 标签） */
+const metricFilter = ref('')
+const traceFilter = ref('')
 const dialogOpen = ref(false)
-const dialogKind = ref<ObsSourceKind>('metrics')
+const dialogKind = ref<ObsSourceKind>('metric')
+/** 弹窗编辑目标；null = 新增 */
+const dialogTarget = ref<ObsSourceVo | null>(null)
+
+/** 每源就地的连通测试结果（按源 id 存，多源互不覆盖；'loading' = 测试中；undefined = 未测） */
+const testState = ref<Record<number, { ok: boolean; message: string } | 'loading' | undefined>>({})
+/** 每源就地的标签刷新结果（按源 id 存，多源不得互相覆盖；undefined = 尚未刷新） */
+const tagsStateBySource = ref<Record<number, {
+    state: 'loading' | 'ok' | 'empty' | 'error'
+    refreshedAt: string
+    labels: OpsMetricLabelVo[]
+    error: string
+} | undefined>>({})
+/** 每源就地的「探测服务列表」结果（链路源；ops_trace_services 传 code，多源互不覆盖） */
+const servicesStateBySource = ref<Record<number, {
+    state: 'loading' | 'ok' | 'error'
+    services: string[]
+    supported: boolean
+    elapsedMs: number
+    error: string
+} | undefined>>({})
+/** 每源 ad-hoc 指标查询（ops_metric_query 传 code）：展开态 / 查询语句 / 执行中 / 结果 */
+const sourceQueryOpen = ref<Record<number, boolean | undefined>>({})
+const sourceQueryText = ref<Record<number, string | undefined>>({})
+const sourceQueryRunning = ref<Record<number, boolean | undefined>>({})
+const sourceQueryResult = ref<Record<number, { ok: boolean; text: string } | undefined>>({})
+/** ad-hoc 查询默认语句：只取一条最通用的目标存活指标，避免误伤业务 */
+const SOURCE_QUERY_DEFAULT = 'up'
 
 // ---- 顶部页签（信息架构拆分）：记住上次停留，非法值回退第一个 ----
 const OPS_SETTINGS_TAB_KEY = 'axiom.opsSettings.tab'
@@ -71,55 +104,8 @@ watch(activeTab, (name) => {
     }
 })
 
-// 指标标签深钻（标签名 + 取值）
-const metricTags = ref<OpsMetricLabelVo[]>([])
-const tagsRefreshedAt = ref('')
-const tagsLoading = ref(false)
-// 标签发现失败原因：区块内联展示（全局 toast 在错误弹窗 errorDialogShowing 时会被抑制）
-const tagsError = ref('')
-// 是否成功拉取过一次（区分「尚未刷新」与「已刷新但未发现标签」）
-const tagsLoaded = ref(false)
-
-// 链路服务列表回显（标准协议）
-const traceServices = ref<string[]>([])
-const traceServicesSupported = ref(true)
-const servicesProbed = ref(false)
-const servicesLoading = ref(false)
-
-/** 取地址 host（非法地址原样展示） */
-function hostOf(url: string): string {
-    try {
-        return new URL(url).host || url
-    } catch {
-        return url
-    }
-}
-
-/** 是否已配置外部指标源（仅用于智能体工具与看板查询；服务器采集恒为 SSH） */
-const metricConfigured = computed(() => isAdvanced.value && Boolean(metricCfg.value?.url?.trim()))
-
 /** 当前指标采集方式：恒为 SSH 脚本采集（外部指标源只服务智能体工具与看板查询，不参与采集） */
 const metricSourceText = computed(() => 'SSH 脚本采集（完整采集脚本，含服务/容器/端口与访问探测）')
-
-/**
- * 指标来源形态（标签从哪来）：
- * 原生 Prometheus 走 /api/v1/labels + /api/v1/label/<name>/values 发现标签；
- * 业务封装自定义端点无标准 labels 接口，按「标签发现查询」（缺省 up）查询后从响应序列的标签里提取
- */
-const metricSourceForm = computed(() => {
-    if (!metricConfigured.value) return ''
-    return metricCfg.value?.apiType === 'custom'
-        ? '业务封装自定义端点（按「标签发现查询」发起查询，从响应序列中提取标签）'
-        : 'Prometheus 原生（标签走 /api/v1/labels）'
-})
-
-/** 标签区块状态：idle（尚未刷新）/ loading（刷新中）/ error（失败）/ ok（已发现）/ empty（未发现） */
-const tagsState = computed<'idle' | 'loading' | 'error' | 'ok' | 'empty'>(() => {
-    if (tagsLoading.value) return 'loading'
-    if (tagsError.value) return 'error'
-    if (!tagsLoaded.value) return 'idle'
-    return metricTags.value.length ? 'ok' : 'empty'
-})
 
 /** 从 invokeCommand 抛出的错误取可展示原因（业务错误与原生错误都已带 message） */
 function errorReason(err: unknown): string {
@@ -127,80 +113,260 @@ function errorReason(err: unknown): string {
     return msg.trim() || '未知错误'
 }
 
-/** 标签头行数量：后端不做截断，按实际返回条数展示 */
-const tagsCount = computed(() => metricTags.value.length)
+/** 单源的展示形态 */
+function apiTypeLabel(source: ObsSourceVo): string {
+    if (source.kind === 'trace') return '标准 Jaeger HTTP API'
+    return source.apiType === 'custom' ? '业务封装自定义端点' : 'Prometheus 原生'
+}
+
+/** 快速筛选：编码 / 名称 / 标签任一命中即保留 */
+function matchFilter(source: ObsSourceVo, keyword: string): boolean {
+    const q = keyword.trim().toLowerCase()
+    if (!q) return true
+    return (
+        source.code.toLowerCase().includes(q) ||
+        source.name.toLowerCase().includes(q) ||
+        source.tags.some((t) => t.toLowerCase().includes(q))
+    )
+}
+
+const metricSources = computed(() => obsSources.value.filter((s) => s.kind === 'metric' && matchFilter(s, metricFilter.value)))
+const traceSources = computed(() => obsSources.value.filter((s) => s.kind === 'trace' && matchFilter(s, traceFilter.value)))
+const metricTotal = computed(() => obsSources.value.filter((s) => s.kind === 'metric').length)
+const traceTotal = computed(() => obsSources.value.filter((s) => s.kind === 'trace').length)
+
+interface InlineTest {
+    ok: boolean
+    message: string
+}
+interface InlineTags {
+    state: 'loading' | 'ok' | 'empty' | 'error'
+    refreshedAt: string
+    labels: OpsMetricLabelVo[]
+    error: string
+}
+interface InlineServices {
+    state: 'loading' | 'ok' | 'error'
+    services: string[]
+    supported: boolean
+    elapsedMs: number
+    error: string
+}
+/** 清单行：源 + 该源就地的测试 / 标签 / 服务列表状态（多源互不覆盖） */
+interface SourceRow {
+    source: ObsSourceVo
+    /** 测试完成后的结果（测试中为 null，配合 testing 展示进度） */
+    test: InlineTest | null
+    testing: boolean
+    tags: InlineTags | null
+    tagsLoading: boolean
+    services: InlineServices | null
+    servicesLoading: boolean
+}
+
+function buildRows(list: ObsSourceVo[]): SourceRow[] {
+    return list.map((source) => {
+        const rawTest = testState.value[source.id] ?? null
+        const tags = tagsStateBySource.value[source.id] ?? null
+        const services = servicesStateBySource.value[source.id] ?? null
+        return {
+            source,
+            test: rawTest && rawTest !== 'loading' ? rawTest : null,
+            testing: rawTest === 'loading',
+            tags,
+            tagsLoading: tags?.state === 'loading',
+            services: services && services.state !== 'loading' ? services : null,
+            servicesLoading: services?.state === 'loading',
+        }
+    })
+}
+
+const metricRows = computed(() => buildRows(metricSources.value))
+const traceRows = computed(() => buildRows(traceSources.value))
+
+/** 清掉已删除源的就地结果（全部按源 id 存，避免残留串源） */
+function pruneSourceState(ids: Set<number>) {
+    const prune = (rec: Record<number, unknown>) => {
+        for (const key of Object.keys(rec)) {
+            if (!ids.has(Number(key))) delete rec[Number(key)]
+        }
+    }
+    prune(testState.value)
+    prune(tagsStateBySource.value)
+    prune(servicesStateBySource.value)
+    prune(sourceQueryOpen.value)
+    prune(sourceQueryText.value)
+    prune(sourceQueryRunning.value)
+    prune(sourceQueryResult.value)
+}
 
 async function loadSources() {
     // 来源接口均要求高级等级（后端 require_advanced）：非高级不请求来源接口
     // （否则开页即弹「该功能仅高级使用等级可用」），仅展示只读提示。
     if (!isAdvanced.value) {
-        metricCfg.value = null
-        traceCfg.value = null
-        metricTags.value = []
-        tagsRefreshedAt.value = ''
-        tagsError.value = ''
-        tagsLoaded.value = false
-        traceServices.value = []
-        servicesProbed.value = false
+        obsSources.value = []
+        sourcesError.value = ''
         return
     }
     try {
-        metricCfg.value = await $api.ops.metricSourceGlobalGet()
-    } catch {
-        /* invokeCommand 已统一弹错 */
-    }
-    try {
-        traceCfg.value = await $api.ops.traceSourceGlobalGet()
-    } catch {
-        /* invokeCommand 已统一弹错 */
-    }
-    // 未配置外部指标源时不去发现标签（避免无谓报错），由「刷新标签」按需触发
-    if (metricCfg.value?.url?.trim()) void loadTags(false)
-}
-
-async function loadTags(refresh: boolean) {
-    // 未配置外部指标源：明确提示，不空跑（后端标签发现依赖已保存的指标源配置）
-    if (!metricConfigured.value) {
-        tagsError.value = '请先配置指标源'
-        ElMessage.warning('请先配置指标源')
-        return
-    }
-    tagsError.value = ''
-    try {
-        tagsLoading.value = true
-        const data = await $api.ops.metricTags(refresh)
-        metricTags.value = data?.labels ?? []
-        tagsRefreshedAt.value = data?.refreshedAt ?? ''
-        tagsLoaded.value = true
+        sourcesLoading.value = true
+        sourcesError.value = ''
+        obsSources.value = await $api.ops.obsSourceList()
+        // 清理已删除源的就地结果，避免残留（按 id 存，多源互不覆盖）
+        pruneSourceState(new Set(obsSources.value.map((s) => s.id)))
     } catch (err) {
-        // 全局提示仍由 invokeCommand 负责（不吞），这里补区块内联原因：
-        // errorDialogShowing 为真时 toast 会被抑制，只靠全局提示会看起来「没反应」
-        tagsError.value = errorReason(err)
+        // 全局提示仍由 invokeCommand 负责（不吞），这里补区块内联原因
+        sourcesError.value = errorReason(err)
     } finally {
-        tagsLoading.value = false
+        sourcesLoading.value = false
     }
 }
 
-async function loadTraceServices() {
-    try {
-        servicesLoading.value = true
-        const data = await $api.ops.traceServices()
-        traceServices.value = data?.services ?? []
-        traceServicesSupported.value = data?.supported !== false
-        servicesProbed.value = true
-    } catch {
-        /* invokeCommand 已统一弹错 */
-    } finally {
-        servicesLoading.value = false
-    }
-}
-
-function openObsDialog(kind: ObsSourceKind) {
+function openObsDialog(kind: ObsSourceKind, source: ObsSourceVo | null = null) {
     dialogKind.value = kind
+    dialogTarget.value = source
     dialogOpen.value = true
 }
 
-// 设置页在该面板可见且切到「运维配置」时才拉取来源配置（等级切换后即时重算）
+/** 保存成功：刷新清单 + 清掉该源旧的就地结果 + 明确反馈 */
+function onSourceSaved(saved: ObsSourceVo) {
+    delete testState.value[saved.id]
+    delete tagsStateBySource.value[saved.id]
+    delete servicesStateBySource.value[saved.id]
+    delete sourceQueryResult.value[saved.id]
+    ElMessage.success(`已保存源「${saved.code}」`)
+    void loadSources()
+}
+
+/** 已保存源的连通测试：结果就地展示（成功回延迟，失败回后端原因） */
+async function testSource(source: ObsSourceVo) {
+    testState.value = { ...testState.value, [source.id]: 'loading' }
+    try {
+        const r = await $api.ops.obsSourceTest(source.id)
+        const scheme = r.ok && r.authScheme ? `（${r.authScheme}）` : ''
+        testState.value = {
+            ...testState.value,
+            [source.id]: { ok: r.ok, message: r.ok ? `${r.message}${scheme}` : r.message },
+        }
+    } catch (err) {
+        // 失败就地可见（全局提示在错误弹窗显示时会被抑制）
+        testState.value = { ...testState.value, [source.id]: { ok: false, message: errorReason(err) } }
+    }
+}
+
+/** 按源刷新指标标签（后端按 code 缓存，多源互不覆盖） */
+async function refreshSourceTags(source: ObsSourceVo) {
+    tagsStateBySource.value = {
+        ...tagsStateBySource.value,
+        [source.id]: { state: 'loading', refreshedAt: '', labels: [], error: '' },
+    }
+    try {
+        const data = await $api.ops.metricTagsRefresh(source.code)
+        const labels = data?.labels ?? []
+        tagsStateBySource.value = {
+            ...tagsStateBySource.value,
+            [source.id]: {
+                state: labels.length ? 'ok' : 'empty',
+                refreshedAt: data?.refreshedAt ?? '',
+                labels,
+                error: '',
+            },
+        }
+    } catch (err) {
+        tagsStateBySource.value = {
+            ...tagsStateBySource.value,
+            [source.id]: { state: 'error', refreshedAt: '', labels: [], error: errorReason(err) },
+        }
+    }
+}
+
+/** 按源探测链路服务列表（ops_trace_services 传 code；结果按源就地展示，多源互不覆盖） */
+async function probeServices(source: ObsSourceVo) {
+    servicesStateBySource.value = {
+        ...servicesStateBySource.value,
+        [source.id]: { state: 'loading', services: [], supported: true, elapsedMs: 0, error: '' },
+    }
+    try {
+        const data = await $api.ops.traceServices(source.code)
+        servicesStateBySource.value = {
+            ...servicesStateBySource.value,
+            [source.id]: {
+                state: 'ok',
+                services: data?.services ?? [],
+                supported: data?.supported !== false,
+                elapsedMs: data?.elapsedMs ?? 0,
+                error: '',
+            },
+        }
+    } catch (err) {
+        servicesStateBySource.value = {
+            ...servicesStateBySource.value,
+            [source.id]: { state: 'error', services: [], supported: true, elapsedMs: 0, error: errorReason(err) },
+        }
+    }
+}
+
+/** 展开 / 收起某源的 ad-hoc 指标查询（默认语句 up，首次展开时填充） */
+function toggleSourceQuery(source: ObsSourceVo) {
+    const open = !sourceQueryOpen.value[source.id]
+    sourceQueryOpen.value = { ...sourceQueryOpen.value, [source.id]: open }
+    if (open && !sourceQueryText.value[source.id]) {
+        sourceQueryText.value = { ...sourceQueryText.value, [source.id]: SOURCE_QUERY_DEFAULT }
+    }
+}
+
+/** 按源执行一次 ad-hoc 指标查询（ops_metric_query 传 code）：就地回条数与序列摘要 */
+async function runSourceQuery(source: ObsSourceVo) {
+    const query = (sourceQueryText.value[source.id] ?? '').trim() || SOURCE_QUERY_DEFAULT
+    sourceQueryRunning.value = { ...sourceQueryRunning.value, [source.id]: true }
+    sourceQueryResult.value = { ...sourceQueryResult.value, [source.id]: undefined }
+    try {
+        const series = await $api.ops.metricQuery(query, source.code, 5, 15, 10)
+        const list = series ?? []
+        const sample = list
+            .slice(0, 3)
+            .map((s) => s.labels.map(([k, v]) => `${k}=${v}`).join(','))
+            .join(' | ')
+        sourceQueryResult.value = {
+            ...sourceQueryResult.value,
+            [source.id]: {
+                ok: true,
+                text: list.length
+                    ? `✓ 返回 ${list.length} 条序列${sample ? `：${sample}` : ''}`
+                    : `✓ 查询成功，无匹配序列（${query}）`,
+            },
+        }
+    } catch (err) {
+        sourceQueryResult.value = {
+            ...sourceQueryResult.value,
+            [source.id]: { ok: false, text: `✕ 查询失败：${errorReason(err)}` },
+        }
+    } finally {
+        sourceQueryRunning.value = { ...sourceQueryRunning.value, [source.id]: false }
+    }
+}
+
+/** 删除源（二次确认）：智能体工具与看板后续无法再按该编码查询 */
+async function removeSource(source: ObsSourceVo) {
+    try {
+        await ElMessageBox.confirm(
+            `删除源「${source.code}」后，智能体工具与看板将无法再按该编码查询（数据库唯一索引同时释放）。`,
+            '删除确认',
+            { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+        )
+    } catch {
+        return // 用户取消
+    }
+    try {
+        await $api.ops.obsSourceDelete(source.id)
+        ElMessage.success(`已删除源「${source.code}」`)
+        void loadSources()
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+}
+
+// 设置页在该面板可见且切到「运维配置」时才拉取来源清单（等级切换后即时重算）
 watch(
     [() => props.active, () => props.visible, () => opsConfig.usageLevel],
     ([active, visible]) => {
@@ -753,116 +919,195 @@ const DB_REJECT_LEVEL_OPTIONS = [
                                 SSH 采集
                             </el-tag>
                             <span class="ops-mono source-value">{{ metricSourceText }}</span>
-                            <button
-                                type="button"
-                                v-if="isAdvanced"
-                                class="ops-btn-ghost source-btn"
-                                @click="openObsDialog('metrics')"
-                            >
-                                配置
-                            </button>
                         </div>
                         <div v-if="!isAdvanced" class="hint">采集方式对所有等级均为 SSH 脚本；升级到高级模式可配置供智能体工具与看板查询的外部指标源。</div>
                     </el-form-item>
-                    <el-form-item v-if="isAdvanced" class="span-2">
-                        <template #label>
-                            <span>指标标签（tag）</span>
-                            <el-tooltip
-                                content="标签用于按维度过滤深钻（如 instance / job / application）：Prometheus 原生源走 /api/v1/labels + /api/v1/label/{name}/values 发现；业务封装自定义端点无标准 labels 接口，由「标签发现查询」（缺省 up）发起查询后从响应序列的标签里提取。标签与每标签取值均全量返回（不做截断），列表可滚动查看。"
-                                placement="top"
-                            >
-                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                            </el-tooltip>
-                        </template>
-                        <div class="source-row">
-                            <span class="ops-mono-tag tags-time" :class="{ 'tags-time--error': tagsState === 'error' }">
-                                <template v-if="tagsState === 'loading'">正在刷新标签…</template>
-                                <template v-else-if="tagsState === 'error'">刷新失败</template>
-                                <template v-else-if="tagsState === 'ok'">共 {{ tagsCount }} 个标签<template v-if="tagsRefreshedAt"> · 刷新于 {{ tagsRefreshedAt }}</template></template>
-                                <template v-else-if="tagsState === 'empty'">未发现标签<template v-if="tagsRefreshedAt"> · 刷新于 {{ tagsRefreshedAt }}</template></template>
-                                <template v-else>尚未刷新</template>
-                            </span>
+                </div>
+                <!-- 源清单（多源）：编码按类型唯一，工具 / 看板按编码选用 -->
+                <div class="source-toolbar">
+                    <el-input
+                        v-model="metricFilter"
+                        class="source-filter"
+                        size="small"
+                        clearable
+                        placeholder="筛选编码 / 名称 / 标签"
+                    />
+                    <span class="source-count">{{ metricTotal }} 个源</span>
+                    <span class="toolbar-spacer"></span>
+                    <button v-if="isAdvanced" type="button" class="ops-btn-ghost source-btn" @click="openObsDialog('metric')">
+                        + 新增源
+                    </button>
+                </div>
+                <!-- 非高级：只读（与「采集」页签其它高级项一致的提示风格） -->
+                <div v-if="!isAdvanced" class="hint">非高级使用等级：来源清单只读。升级到高级后可新增 / 编辑 / 删除 / 连通测试，并按源刷新标签。</div>
+                <div v-else-if="sourcesLoading && !obsSources.length" class="hint">正在加载来源清单…</div>
+                <div v-else-if="sourcesError" class="hint hint-error">
+                    加载失败：{{ sourcesError }}
+                    <button type="button" class="ops-btn-ghost source-btn" @click="loadSources">重试</button>
+                </div>
+                <div v-else-if="!metricSources.length" class="hint">
+                    <template v-if="metricFilter.trim()">没有匹配「{{ metricFilter.trim() }}」的指标源：换个编码 / 名称 / 标签试试。</template>
+                    <template v-else>还没有指标源：点「+ 新增源」填唯一编码与 API 地址，保存后智能体工具与看板即可按编码查询（开发 / 测试 / 正式可各配一个）。</template>
+                </div>
+                <div v-else class="source-list">
+                    <div v-for="row in metricRows" :key="row.source.id" class="source-item">
+                        <div class="source-head">
+                            <span class="ops-mono tag source-code">{{ row.source.code }}</span>
+                            <span class="source-name">{{ row.source.name || '未命名' }}</span>
+                            <span v-for="t in row.source.tags" :key="t" class="ops-mono tag">{{ t }}</span>
+                            <span class="ops-mono source-shape">{{ apiTypeLabel(row.source) }}</span>
+                            <el-tag :type="row.source.hasToken ? 'success' : 'info'" size="small" effect="plain">
+                                {{ row.source.hasToken ? '鉴权已配置' : '无鉴权' }}
+                            </el-tag>
+                        </div>
+                        <div class="source-meta">
+                            <span class="ops-mono source-value">{{ row.source.baseUrl || '未填地址' }}</span>
+                            <span v-if="row.source.remark" class="source-remark">{{ row.source.remark }}</span>
+                            <span v-if="row.source.updatedAt" class="source-updated">更新于 {{ row.source.updatedAt }}</span>
+                        </div>
+                        <div class="source-row source-actions">
+                            <button type="button" class="ops-btn-ghost source-btn" @click="openObsDialog('metric', row.source)">编辑</button>
+                            <button type="button" class="ops-btn-ghost source-btn" :disabled="row.testing" @click="testSource(row.source)">
+                                {{ row.testing ? '测试中…' : '连通测试' }}
+                            </button>
+                            <button type="button" class="ops-btn-ghost source-btn" :disabled="row.tagsLoading" @click="refreshSourceTags(row.source)">
+                                {{ row.tagsLoading ? '刷新中…' : '刷新标签' }}
+                            </button>
+                            <button type="button" class="ops-btn-ghost source-btn" @click="toggleSourceQuery(row.source)">
+                                {{ sourceQueryOpen[row.source.id] ? '收起查询' : '按源查询' }}
+                            </button>
+                            <button type="button" class="ops-btn-ghost source-btn source-btn--danger" @click="removeSource(row.source)">删除</button>
+                        </div>
+                        <!-- 按源 ad-hoc 查询（ops_metric_query 带 code）：验证该源上某条 PromQL 能不能出数 -->
+                        <div v-if="sourceQueryOpen[row.source.id]" class="source-query">
+                            <el-input
+                                v-model="sourceQueryText[row.source.id]"
+                                class="source-query-input"
+                                size="small"
+                                :placeholder="`PromQL，默认 ${SOURCE_QUERY_DEFAULT}`"
+                                @keyup.enter="runSourceQuery(row.source)"
+                            />
                             <button
                                 type="button"
                                 class="ops-btn-ghost source-btn"
-                                :disabled="tagsLoading"
-                                @click="loadTags(true)"
+                                :disabled="sourceQueryRunning[row.source.id]"
+                                @click="runSourceQuery(row.source)"
                             >
-                                {{ tagsLoading ? '刷新中…' : '刷新标签' }}
+                                {{ sourceQueryRunning[row.source.id] ? '查询中…' : '查询' }}
                             </button>
-                            <button
-                                v-if="tagsState === 'error'"
-                                type="button"
-                                class="ops-btn-ghost source-btn"
-                                :disabled="tagsLoading"
-                                @click="loadTags(true)"
-                            >
-                                重试
-                            </button>
+                            <span class="source-query-tip">按编码「{{ row.source.code }}」查询该源</span>
                         </div>
-                        <!-- 失败：区块内联原因 + 重试（全局提示在错误弹窗显示时会被抑制，必须就地可见） -->
-                        <div v-if="tagsState === 'error'" class="hint hint-error">
-                            刷新失败：{{ tagsError }}
-                            <template v-if="!metricConfigured">（请先在「当前采集方式」点「配置」填写指标源地址与域名白名单）</template>
+                        <div
+                            v-if="sourceQueryResult[row.source.id]"
+                            class="source-result"
+                            :class="sourceQueryResult[row.source.id]?.ok ? 'source-result--ok' : 'source-result--error'"
+                        >
+                            {{ sourceQueryResult[row.source.id]?.text }}
                         </div>
-                        <div v-else-if="tagsState === 'ok'" class="tag-list">
-                            <div v-for="tag in metricTags" :key="tag.name" class="tag-item">
-                                <span class="ops-mono tag-name">{{ tag.name }}</span>
-                                <span class="tag-values">
-                                    <span class="tag-count">
-                                        取值 {{ tag.values.length }} 个：
-                                    </span>
-                                    <span class="tag-value-list">{{ tag.values.join('、') || '—' }}</span>
-                                </span>
-                            </div>
+                        <!-- 连通测试失败：就地展示后端原因（全局提示在错误弹窗显示时会被抑制） -->
+                        <div v-if="row.test" class="source-result" :class="row.test.ok ? 'source-result--ok' : 'source-result--error'">
+                            {{ row.test.ok ? '✓' : '✕' }} {{ row.test.message }}
                         </div>
-                        <div v-else-if="tagsState === 'empty'" class="hint">
-                            未发现标签：指标源可连通，但本次发现未取到标签。原生源查 /api/v1/labels，业务封装端点从轻量查询的响应序列中提取；确认该端点近期有数据后可重试。
+                        <!-- 标签发现结果按源就地展示（多源互不覆盖） -->
+                        <div v-if="row.tags" class="source-tags">
+                            <template v-if="row.tags.state === 'loading'">正在刷新标签…</template>
+                            <template v-else-if="row.tags.state === 'error'">
+                                <span class="hint-error">✕ 刷新失败：{{ row.tags.error }}</span>
+                            </template>
+                            <template v-else>
+                                <div class="source-tags-head">
+                                    {{ row.tags.state === 'ok' ? `共 ${row.tags.labels.length} 个标签` : '未发现标签' }}
+                                    <span v-if="row.tags.refreshedAt"> · 刷新于 {{ row.tags.refreshedAt }}</span>
+                                </div>
+                                <div v-if="row.tags.labels.length" class="tag-list">
+                                    <div v-for="tag in row.tags.labels" :key="tag.name" class="tag-item">
+                                        <span class="ops-mono tag-name">{{ tag.name }}</span>
+                                        <span class="tag-values">
+                                            <span class="tag-count">取值 {{ tag.values.length }} 个：</span>
+                                            <span class="tag-value-list">{{ tag.values.join('、') || '—' }}</span>
+                                        </span>
+                                    </div>
+                                </div>
+                            </template>
                         </div>
-                        <div v-else-if="tagsState === 'idle'" class="hint">
-                            <template v-if="metricConfigured">点「刷新标签」按来源形态发现标签：{{ metricSourceForm }}。</template>
-                            <template v-else>尚未配置指标源：请先在「当前采集方式」点「配置」填写地址与白名单，再刷新标签。</template>
-                        </div>
-                    </el-form-item>
+                    </div>
                 </div>
             </section>
             <section v-if="isAdvanced" class="section-block">
                 <div class="section-subtitle">链路来源</div>
-                <p class="section-desc">链路源仅用于智能体工具与看板查询（按 TraceID 或条件检索链路），不参与服务器采集；接入后可追踪一次请求在各服务间的耗时，定位慢在哪一跳。</p>
-                <div class="section-grid">
-                    <el-form-item class="span-2">
-                        <template #label>
-                            <span>当前链路源</span>
-                            <el-tooltip
-                                content="链路源仅支持标准协议（Jaeger HTTP API）：填 Jaeger Query 服务地址，后端自动补 /api/... 路径；不支持业务封装 / 自定义端点。"
-                                placement="top"
-                            >
-                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                            </el-tooltip>
-                        </template>
-                        <div class="source-row">
-                            <el-tag :type="traceCfg?.url ? 'success' : 'info'" size="small" effect="plain">
-                                {{ traceCfg?.url ? '已配置' : '未配置' }}
+                <p class="section-desc">链路源仅用于智能体工具与看板查询（按 TraceID 或条件检索链路），不参与服务器采集；接入后可追踪一次请求在各服务间的耗时，定位慢在哪一跳。可按开发 / 测试 / 正式配置多个源，各用唯一编码区分（与指标源各自独立，编码可同名）。</p>
+                <!-- 源清单（多源）：与指标来源同款交互（编辑 / 连通测试 / 删除） -->
+                <div class="source-toolbar">
+                    <el-input
+                        v-model="traceFilter"
+                        class="source-filter"
+                        size="small"
+                        clearable
+                        placeholder="筛选编码 / 名称 / 标签"
+                    />
+                    <span class="source-count">{{ traceTotal }} 个源</span>
+                    <span class="toolbar-spacer"></span>
+                    <button v-if="isAdvanced" type="button" class="ops-btn-ghost source-btn" @click="openObsDialog('trace')">
+                        + 新增源
+                    </button>
+                </div>
+                <div v-if="sourcesLoading && !obsSources.length" class="hint">正在加载来源清单…</div>
+                <div v-else-if="sourcesError" class="hint hint-error">
+                    加载失败：{{ sourcesError }}
+                    <button type="button" class="ops-btn-ghost source-btn" @click="loadSources">重试</button>
+                </div>
+                <div v-else-if="!traceSources.length" class="hint">
+                    <template v-if="traceFilter.trim()">没有匹配「{{ traceFilter.trim() }}」的链路源：换个编码 / 名称 / 标签试试。</template>
+                    <template v-else>还没有链路源：点「+ 新增源」填唯一编码与 Jaeger Query 地址，保存后智能体工具与看板即可按编码检索链路。</template>
+                </div>
+                <div v-else class="source-list">
+                    <div v-for="row in traceRows" :key="row.source.id" class="source-item">
+                        <div class="source-head">
+                            <span class="ops-mono tag source-code">{{ row.source.code }}</span>
+                            <span class="source-name">{{ row.source.name || '未命名' }}</span>
+                            <span v-for="t in row.source.tags" :key="t" class="ops-mono tag">{{ t }}</span>
+                            <span class="ops-mono source-shape">{{ apiTypeLabel(row.source) }}</span>
+                            <el-tag :type="row.source.hasToken ? 'success' : 'info'" size="small" effect="plain">
+                                {{ row.source.hasToken ? '鉴权已配置' : '无鉴权' }}
                             </el-tag>
-                            <span class="ops-mono source-value">
-                                {{ traceCfg?.url ? `标准 Jaeger · ${hostOf(traceCfg.url)}` : '标准协议（Jaeger HTTP API）' }}
-                            </span>
-                            <button type="button" class="ops-btn-ghost source-btn" @click="openObsDialog('tracing')">配置</button>
-                            <button
-                                type="button"
-                                class="ops-btn-ghost source-btn"
-                                :disabled="servicesLoading || !traceCfg?.url"
-                                @click="loadTraceServices"
-                            >
-                                {{ servicesLoading ? '探测中…' : '探测服务列表' }}
+                        </div>
+                        <div class="source-meta">
+                            <span class="ops-mono source-value">{{ row.source.baseUrl || '未填地址' }}</span>
+                            <span v-if="row.source.remark" class="source-remark">{{ row.source.remark }}</span>
+                            <span v-if="row.source.updatedAt" class="source-updated">更新于 {{ row.source.updatedAt }}</span>
+                        </div>
+                        <div class="source-row source-actions">
+                            <button type="button" class="ops-btn-ghost source-btn" @click="openObsDialog('trace', row.source)">编辑</button>
+                            <button type="button" class="ops-btn-ghost source-btn" :disabled="row.testing" @click="testSource(row.source)">
+                                {{ row.testing ? '测试中…' : '连通测试' }}
                             </button>
+                            <button type="button" class="ops-btn-ghost source-btn" :disabled="row.servicesLoading" @click="probeServices(row.source)">
+                                {{ row.servicesLoading ? '探测中…' : '探测服务' }}
+                            </button>
+                            <button type="button" class="ops-btn-ghost source-btn source-btn--danger" @click="removeSource(row.source)">删除</button>
                         </div>
-                        <div v-if="servicesProbed" class="hint">
-                            <template v-if="!traceServicesSupported">该链路源未提供标准服务列表接口</template>
-                            <template v-else-if="traceServices.length">已发现 {{ traceServices.length }} 个服务：{{ traceServices.join('、') }}</template>
-                            <template v-else>未发现服务（检查地址/白名单或该实例暂无数据）</template>
+                        <div v-if="row.test" class="source-result" :class="row.test.ok ? 'source-result--ok' : 'source-result--error'">
+                            {{ row.test.ok ? '✓' : '✕' }} {{ row.test.message }}
                         </div>
-                    </el-form-item>
+                        <!-- 服务列表探测按源就地展示（ops_trace_services 带 code，多源互不覆盖） -->
+                        <div v-if="row.services" class="source-tags">
+                            <template v-if="row.services.state === 'error'">
+                                <span class="hint-error">✕ 探测失败：{{ row.services.error }}</span>
+                            </template>
+                            <template v-else>
+                                <div class="source-tags-head">
+                                    <template v-if="!row.services.supported">该链路源不支持服务列表查询</template>
+                                    <template v-else-if="row.services.services.length">
+                                        共 {{ row.services.services.length }} 个服务<span v-if="row.services.elapsedMs"> · 耗时 {{ row.services.elapsedMs }}ms</span>
+                                    </template>
+                                    <template v-else>未发现服务</template>
+                                </div>
+                                <div v-if="row.services.services.length" class="tag-list">
+                                    <span v-for="name in row.services.services" :key="name" class="ops-mono tag">{{ name }}</span>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
                 </div>
             </section>
         </el-tab-pane>
@@ -999,7 +1244,8 @@ const DB_REJECT_LEVEL_OPTIONS = [
         </el-tab-pane>
     </el-tabs>
 
-    <ObsSourceDialog v-model="dialogOpen" :kind="dialogKind" @saved="loadSources" />
+    <!-- 单源编辑弹窗：dialogTarget = null 表示新增 -->
+    <ObsSourceDialog v-model="dialogOpen" :kind="dialogKind" :source="dialogTarget" @saved="onSourceSaved" />
 </template>
 
 <style scoped>
@@ -1079,15 +1325,141 @@ const DB_REJECT_LEVEL_OPTIONS = [
     flex-shrink: 0;
 }
 
-.tags-time {
+/* ---- 源清单（指标来源 / 链路来源，Phase 2 多源） ---- */
+.source-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0 8px;
+}
+
+.source-filter {
+    width: 220px;
+    flex-shrink: 0;
+}
+
+.source-count {
+    font-size: 12px;
     color: var(--app-text-tertiary);
 }
 
-/* 标签区块失败态：区块内联可见（不依赖全局 toast） */
-.tags-time--error {
-    color: var(--el-color-danger);
+.toolbar-spacer {
+    flex: 1;
 }
 
+.source-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.source-item {
+    border: 1px solid var(--app-line);
+    border-radius: var(--app-radius-xs);
+    background: rgba(var(--app-text-rgb), 0.02);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.source-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+/* 唯一编码：等宽 + 高亮边框，便于与标签区分 */
+.source-code {
+    color: var(--app-text);
+    border-color: rgba(var(--app-accent-rgb), 0.45);
+}
+
+.source-name {
+    font-size: 13px;
+    color: var(--app-text);
+    margin-right: 2px;
+}
+
+.source-shape {
+    font-size: 12px;
+    color: var(--app-text-tertiary);
+}
+
+.source-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+}
+
+.source-remark {
+    color: var(--app-text-secondary);
+}
+
+.source-updated {
+    color: var(--app-text-tertiary);
+}
+
+.source-actions {
+    margin-top: 2px;
+}
+
+.source-btn--danger {
+    color: var(--el-color-danger, #ef4444);
+}
+
+/* 连通测试结果：就地展示（成功回延迟，失败回后端原因） */
+.source-result {
+    border-radius: var(--app-radius-xs);
+    padding: 6px 10px;
+    font-size: 12px;
+    line-height: 1.6;
+    word-break: break-all;
+}
+
+.source-result--ok {
+    border: 1px solid rgba(var(--app-success-rgb, 34 197 94), 0.35);
+    background: rgba(34, 197, 94, 0.06);
+    color: var(--app-success);
+}
+
+.source-result--error {
+    border: 1px solid rgba(var(--app-danger-rgb, 239 68 68), 0.35);
+    background: rgba(239, 68, 68, 0.06);
+    color: var(--app-danger);
+}
+
+.source-tags {
+    font-size: 12px;
+    color: var(--app-text-secondary);
+    line-height: 1.6;
+}
+
+/* 按源 ad-hoc 查询：行内展开输入 + 查询按钮 + 按编码提示 */
+.source-query {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.source-query-input {
+    max-width: 420px;
+}
+
+.source-query-tip {
+    font-size: 12px;
+    color: var(--app-text-tertiary);
+}
+
+.source-tags-head {
+    color: var(--app-text-tertiary);
+    margin-bottom: 4px;
+}
+
+/* 来源清单失败态：区块内联可见（不依赖全局 toast） */
 .hint-error {
     color: var(--el-color-danger);
 }

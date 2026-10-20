@@ -248,6 +248,147 @@ const mockFeedbackMessages: Array<{
     createdAt: string
 }> = []
 
+/** 可观测源（指标源 / 链路源）mock 清单：内存态，供清单 UI 增删改测；编码按 kind 唯一，token 仅以 hasToken 暴露 */
+interface MockObsSourceRow {
+    id: number
+    code: string
+    kind: 'metric' | 'trace'
+    name: string
+    tags: string[]
+    apiType: string
+    baseUrl: string
+    seriesPath: string
+    authScheme: 'none' | 'bearer'
+    /** mock 内部留存明文（真实后端加密存储且不回传），仅用于推 hasToken */
+    token: string
+    allowlist: string
+    tagQueries: string
+    allowIntranet: boolean
+    remark: string
+    createTime: string
+    updatedAt: string
+}
+
+const mockObsSources: MockObsSourceRow[] = []
+let mockObsSourceSeq = 1
+
+function mockObsTimestamp(): string {
+    const d = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+/** 落库行 → 清单 VO（**绝不带 token 明文**） */
+function mockObsVoOf(s: MockObsSourceRow) {
+    const { token, ...rest } = s
+    return { ...rest, hasToken: Boolean(token.trim()) }
+}
+
+function mockObsLabels() {
+    return [
+        { name: 'instance', values: ['10.0.0.1:9100', '10.0.0.2:9100'], totalValues: 2 },
+        { name: 'job', values: ['node-exporter', 'mysql-exporter'], totalValues: 2 },
+        { name: 'application', values: ['order-service', 'user-service'], totalValues: 2 },
+    ]
+}
+
+/**
+ * 按编码解析已保存的源（看板查询 / 服务列表 / 标签用），语义与后端 `resolve_obs_source` 逐条对齐：
+ * 缺省编码 = `default` 源，不存在则取最早一条（id ASC）；编码不存在 → 报错并列出**排序后**的可用编码；
+ * 该 kind 一个源都没有 → 提示去「运维配置 → 采集」先配置；源未填地址 → 提示先保存配置。
+ */
+function mockResolveObsSource(kind: 'metric' | 'trace', code?: unknown): MockObsSourceRow {
+    const rows = mockObsSources.filter((s) => s.kind === kind)
+    const label = kind === 'metric' ? '指标源' : '链路源'
+    const wanted = String(code ?? '').trim()
+    let hit: MockObsSourceRow | undefined
+    if (!wanted) {
+        hit = rows.find((s) => s.code.toLowerCase() === 'default') ?? rows[0]
+        if (!hit) {
+            throw new Error(`未配置${label}：请先在「系统配置 → 运维配置 → 采集」中添加并保存`)
+        }
+    } else {
+        hit = rows.find((s) => s.code.toLowerCase() === wanted.toLowerCase())
+        if (!hit) {
+            const codes = rows.map((s) => s.code).sort()
+            throw new Error(
+                `未找到编码为 ${wanted} 的${label}；可用编码：${codes.length ? codes.join(', ') : '（该类型暂无可用编码）'}`,
+            )
+        }
+    }
+    if (!hit.baseUrl.trim()) {
+        throw new Error(`${label} ${hit.code} 未填写地址，请先保存配置`)
+    }
+    return hit
+}
+
+/** mock 保存：与后端同款校验（编码必填/长度/空白、按 kind 唯一、形态白名单、地址 URL） */
+function mockObsSave(args?: Record<string, unknown>) {
+    const req = (args?.req ?? {}) as Record<string, unknown>
+    const kind: 'metric' | 'trace' = String(req.kind ?? '').trim().toLowerCase() === 'trace' ? 'trace' : 'metric'
+    const code = String(req.code ?? '').trim()
+    if (!code) throw new Error('请填写唯一编码')
+    if (code.length > 64) throw new Error('编码最长 64 个字符')
+    if (/\s/.test(code)) throw new Error('编码不允许包含空格或控制字符')
+    if (!/^[A-Za-z0-9_-]+$/.test(code)) {
+        throw new Error('编码仅允许字母、数字、下划线和短横线（1-64 个字符）')
+    }
+    const id = req.id === undefined || req.id === null ? null : Number(req.id)
+    const dup = mockObsSources.some(
+        (s) => s.kind === kind && s.code.toLowerCase() === code.toLowerCase() && s.id !== id,
+    )
+    if (dup) throw new Error(`编码已存在：${code}`)
+    const apiType = String(req.apiType ?? '').trim().toLowerCase() || (kind === 'trace' ? 'jaeger' : 'prometheus')
+    if (kind === 'metric' && !['prometheus', 'custom'].includes(apiType)) {
+        throw new Error(`指标源 apiType 仅支持 prometheus/custom，收到: ${apiType}`)
+    }
+    if (kind === 'trace' && apiType !== 'jaeger') {
+        throw new Error(`链路源 apiType 仅支持 jaeger，收到: ${apiType}`)
+    }
+    const baseUrl = String(req.baseUrl ?? '').trim()
+    if (baseUrl) {
+        try {
+            new URL(baseUrl)
+        } catch (e) {
+            throw new Error(`地址非法: ${(e as Error).message}`)
+        }
+    }
+    const tags = Array.isArray(req.tags)
+        ? (req.tags as unknown[]).map((t) => String(t).trim()).filter((t) => t)
+        : []
+    const token = String(req.token ?? '').trim()
+    const patch = {
+        code,
+        kind,
+        name: String(req.name ?? '').trim(),
+        tags,
+        apiType,
+        baseUrl,
+        seriesPath: String(req.seriesPath ?? '').trim(),
+        authScheme: String(req.authScheme ?? '').trim().toLowerCase() === 'none' ? ('none' as const) : ('bearer' as const),
+        allowlist: String(req.allowlist ?? '').trim(),
+        tagQueries: String(req.tagQueries ?? '').trim(),
+        allowIntranet: req.allowIntranet === undefined ? true : Boolean(req.allowIntranet),
+        remark: String(req.remark ?? '').trim(),
+        updatedAt: mockObsTimestamp(),
+    }
+    const existing = id === null ? null : mockObsSources.find((s) => s.id === id)
+    if (id !== null && !existing) throw new Error('可观测数据源不存在')
+    if (existing) {
+        // token 留空 = 保持原 token 不变（与后端 apply_token 语义一致）
+        Object.assign(existing, patch, { token: token || existing.token })
+        return mockObsVoOf(existing)
+    }
+    const row: MockObsSourceRow = {
+        id: mockObsSourceSeq++,
+        createTime: patch.updatedAt,
+        token,
+        ...patch,
+    }
+    mockObsSources.push(row)
+    return mockObsVoOf(row)
+}
+
 export async function handleMockCommand<T = unknown>(
     command: string,
     args?: Record<string, unknown>
@@ -528,17 +669,50 @@ export async function handleMockCommand<T = unknown>(
             onlineBucketSeconds: 300,
             eventBucketSeconds: 7200,
         } as unknown as T)
-    case 'ops_metric_source_global_get':
+    case 'ops_obs_source_list': {
+        const kind = String(args?.kind ?? '').trim().toLowerCase()
+        const list = mockObsSources.filter((s) => !kind || s.kind === kind).map(mockObsVoOf)
+        return delay(list as unknown as T)
+    }
+    case 'ops_obs_source_save':
+        return delay(mockObsSave(args) as unknown as T)
+    case 'ops_obs_source_delete': {
+        const index = mockObsSources.findIndex((s) => s.id === Number(args?.id))
+        if (index < 0) throw new Error('可观测数据源不存在')
+        mockObsSources.splice(index, 1)
+        return delay(null as unknown as T)
+    }
+    case 'ops_obs_source_test': {
+        const source = mockObsSources.find((s) => s.id === Number(args?.id))
+        if (!source) throw new Error('可观测数据源不存在')
+        // 地址为空按失败返回（与后端一致：就地展示原因，而不是抛异常）
+        if (!source.baseUrl.trim()) {
+            return delay({
+                ok: false,
+                message: `${source.kind === 'trace' ? '链路源' : '指标源'} ${source.code} 未填写地址`,
+                latencyMs: 0,
+                statusCode: 0,
+                authScheme: '',
+            } as unknown as T)
+        }
         return delay({
-            url: '',
-            allowlist: '',
-            tokenSet: false,
-            apiType: 'prometheus',
-            authScheme: 'bearer',
-            seriesPath: 'data',
-            // 业务封装标签发现查询（契约：string[]，空数组 = 默认 up）
-            tagQueries: ['up'],
+            ok: true,
+            message: '连接成功（mock）：耗时 42ms，返回 3 条序列',
+            latencyMs: 42,
+            statusCode: 200,
+            seriesCount: source.kind === 'metric' ? 3 : undefined,
+            authScheme: source.token ? 'Bearer' : '',
         } as unknown as T)
+    }
+    case 'ops_metric_tags_refresh': {
+        // code 必填（前端按行传该行编码）；解析语义与 ops_metric_query 一致（未知编码列出可用编码）
+        mockResolveObsSource('metric', args?.code)
+        return delay({
+            refreshedAt: mockObsTimestamp(),
+            totalLabels: mockObsLabels().length,
+            labels: mockObsLabels(),
+        } as unknown as T)
+    }
     case 'ops_metric_tags':
         // 全量返回，不做截断：totalLabels / totalValues 与实际条数一致
         return delay({
@@ -550,34 +724,44 @@ export async function handleMockCommand<T = unknown>(
                 { name: 'application', values: ['order-service', 'user-service'], totalValues: 2 },
             ],
         } as unknown as T)
-    case 'ops_trace_search':
+    case 'ops_trace_search': {
+        // code 是顶层可选参数（缺省 = 默认链路源）；标准 Jaeger 响应形状：{ data: [ { traceID, spans, processes } ] }
+        const req = (args?.req ?? {}) as Record<string, unknown>
+        const s = mockResolveObsSource('trace', args?.code)
         return delay({
             raw: JSON.stringify({
-                data: {
-                    traces: [
-                        {
-                            traceId: 'mock-trace-0001',
-                            service: 'order-service',
-                            operation: 'GET /api/v1/orders',
-                            duration: 486,
-                            start: Date.now() - 60000,
-                        },
-                    ],
-                },
+                data: [
+                    {
+                        traceID: 'mock-trace-0001',
+                        spans: [
+                            {
+                                operationName: 'GET /api/v1/orders',
+                                duration: 486_000,
+                                startTime: (Date.now() - 60_000) * 1000,
+                                tags: [{ key: 'error', type: 'bool', value: false }],
+                            },
+                        ],
+                        processes: { 'p1': { serviceName: 'order-service' } },
+                    },
+                ],
             }),
             truncated: false,
             elapsedMs: 230,
-            authScheme: 'Bearer',
-            requestUrl: 'mock://trace/search',
+            authScheme: s.authScheme === 'bearer' ? 'Bearer' : '',
+            requestUrl: `mock://trace/search?code=${s.code}`,
         } as unknown as T)
-    case 'ops_trace_services':
+    }
+    case 'ops_trace_services': {
+        // code 指定链路源（缺省 = 默认链路源），与 ops_trace_search 同一解析语义
+        const s = mockResolveObsSource('trace', args?.code)
         return delay({
             services: ['order-service', 'user-service', 'gateway'],
             supported: true,
             elapsedMs: 120,
-            authScheme: '',
-            requestUrl: 'mock://trace/services',
+            authScheme: s.authScheme === 'bearer' ? 'Bearer' : '',
+            requestUrl: `mock://trace/services?code=${s.code}`,
         } as unknown as T)
+    }
     case 'ops_metric_probe':
         return delay({
             statusCode: 200,
@@ -601,23 +785,17 @@ export async function handleMockCommand<T = unknown>(
             seriesCount: it?.kind === 'tracing' ? undefined : 3,
             authScheme: it?.kind === 'tracing' ? 'Bearer' : '',
         })) as unknown as T)
-    case 'ops_trace_source_global_get':
-        return delay({
-            url: '',
-            allowlist: '',
-            tokenSet: false,
-        } as unknown as T)
-    case 'ops_metric_query':
+    case 'ops_metric_query': {
+        // code 指定指标源（缺省 = 默认指标源，控制台行为不变）；未知编码报错并列出可用编码
+        const s = mockResolveObsSource('metric', args?.code)
         return delay([{
-            labels: [['job', 'node-exporter'], ['instance', '10.0.0.1:9100']],
+            labels: [['job', 'node-exporter'], ['instance', '10.0.0.1:9100'], ['source', s.code]],
             points: [[Date.now() - 60_000, 0.42], [Date.now(), 0.45]],
         }, {
-            labels: [['job', 'node-exporter'], ['instance', '10.0.0.2:9100']],
+            labels: [['job', 'node-exporter'], ['instance', '10.0.0.2:9100'], ['source', s.code]],
             points: [[Date.now() - 60_000, 0.87], [Date.now(), 0.9]],
         }] as unknown as T)
-    case 'ops_trace_source_global_set':
-    case 'ops_metric_source_global_set':
-        return delay(null as unknown as T)
+    }
     case 'ops_alert_list': {
         const now = Date.now()
         const pad = (n: number) => String(n).padStart(2, '0')

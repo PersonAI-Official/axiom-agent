@@ -8,6 +8,8 @@
  * 1. 注入 SDK：把 window.axiom（getData/onPush）bootstrap 脚本拼进组件 HTML
  * 2. 白名单转发：组件请求的 source 白名单映射到现有 Tauri 命令，多余参数丢弃；
  *    特殊 source `http` 走 widget_http_fetch 受控外网代理（域名白名单 + SSRF 校验在 Rust 侧）
+ *    （可观测桥 `metricSources`/`traceSources`/`promql`/`traces` 不经过看板 HTTP 白名单：
+ *     它们走指标源/链路源自己的出网白名单与 http_egress 校验）
  * 3. 限流与缓存：同一数据源的「同一参数」最小间隔内复用上次结果（http 按 URL，
  *    内置源按 source + 实际请求参数指纹），防止组件刷爆 IPC，同时避免同源不同参数串数据
  * 4. Mock 兼容：白名单函数统一走 invokeCommand，VITE_MOCK=true 时自动回 mock 数据
@@ -134,10 +136,18 @@ const IPC_SOURCES: Record<string, SourcePlanner> = {
     }),
     notifications: () => ({ command: 'notification_unread', args: {} }),
     // ── 可观测分组（高级模式：指标 / 链路近实时看板；秒级轮询，按参数指纹独立限流缓存） ──
+    // 源编码 `code` 由组件传入（通常来自 metricSources / traceSources 清单桥的选择器）：
+    // 这里**不猜、不注入缺省源**——缺省交给后端（= 默认源，控制台行为一致），
+    // 未知编码由后端报错（错误串含可用编码），原样抛给组件渲染，避免静默空数据。
+    // 出网安全：指标/链路源走该源自己的 allowlist + Rust 侧 http_egress，
+    // **不经过**看板 HTTP 白名单（那道白名单只约束 `http` 源）。
+    metricSources: () => ({ command: 'ops_obs_source_list', args: { kind: 'metric' } }),
+    traceSources: () => ({ command: 'ops_obs_source_list', args: { kind: 'trace' } }),
     promql: (p) => ({
         command: 'ops_metric_query',
         args: {
             query: str(p.query) ?? '',
+            code: str(p.code),
             rangeMinutes: num(p.rangeMinutes, 5),
             stepSecs: num(p.stepSecs, 15),
             limit: Math.min(num(p.limit, 20), 100),
@@ -146,6 +156,9 @@ const IPC_SOURCES: Record<string, SourcePlanner> = {
     traces: (p) => ({
         command: 'ops_trace_search',
         args: {
+            // `code` 是 `ops_trace_search` 的**顶层**可选参数（`OpsTraceSearchParams` 内无 code 字段，
+            // 该结构体还被 tools 侧穷举字面量构造）
+            code: str(p.code),
             req: {
                 traceId: str(p.traceId),
                 service: str(p.service),
