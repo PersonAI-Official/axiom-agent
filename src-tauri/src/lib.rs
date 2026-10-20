@@ -1638,6 +1638,41 @@ pub fn run() {
                 .ops_alert_report_engine
                 .set_app_handle(app.handle().clone());
 
+            // 3.1.5b 渠道运行时预加载：按 system_config 中已启用的渠道（微信/企微/飞书）创建并启动实例。
+            // 此前 preload_enabled_agents 无任何调用点，进程内不创建渠道实例，
+            // 表现为「渠道已启用、配置正确却收不到消息」，只有再保存一次渠道配置才会启动；
+            // 单个渠道启动失败已在 preload 内部隔离并记录 last_error，这里只做整体兜底日志。
+            {
+                let channel_runtime = app_state.channel_runtime.clone();
+                let handler: Arc<dyn crab_channels::ChannelHandler> = Arc::new(
+                    config::channel_handler::AgentChannelHandler::new(
+                        app.handle().clone(),
+                        app_state.extract_run_data(),
+                    ),
+                );
+                tauri::async_runtime::spawn(async move {
+                    match channel_runtime
+                        .preload_enabled_agents(config::DEFAULT_AGENT_ID, handler)
+                        .await
+                    {
+                        Ok(list) if list.is_empty() => {
+                            tracing::info!("[channel] 启动时无已启用渠道");
+                            // 控制台层过滤为 WARN+（见 init_tracing），info 只进 desktop.log；
+                            // app_log 同时进控制台与日志文件，便于确认启动预加载确实跑过
+                            app_log("渠道运行时预加载完成：无已启用渠道");
+                        }
+                        Ok(list) => {
+                            tracing::info!("[channel] 启动时已恢复渠道: {:?}", list);
+                            app_log(&format!("渠道运行时预加载完成：已恢复渠道 {list:?}"));
+                        }
+                        Err(e) => {
+                            tracing::error!("[channel] 启动时预加载渠道失败: {e}");
+                            app_log(&format!("渠道运行时预加载失败：{e}"));
+                        }
+                    }
+                });
+            }
+
             app.manage(app_state);
             app_log("AppState 初始化完成");
             commands::server_auth::start_heartbeat(app.handle().clone());

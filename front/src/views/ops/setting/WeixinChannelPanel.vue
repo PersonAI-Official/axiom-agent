@@ -179,7 +179,9 @@ const pollStatus = async () => {
                 qrDialogVisible.value = false
                 ElMessage.success('微信扫码绑定成功')
             }
-            await loadConfigOnly()
+            // 扫码成功后后端已自动落 enabled=true 并启动渠道，必须同步回读开关，
+            // 否则随后点「保存」会用旧值(false)覆盖回去、把刚启动的渠道停掉
+            await loadConfigOnly(true)
         }
     } catch (error: any) {
         errorMessage.value = error?.msg || error?.message || '查询扫码状态失败'

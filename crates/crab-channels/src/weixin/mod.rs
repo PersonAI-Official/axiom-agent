@@ -20,8 +20,27 @@ use tokio::sync::RwLock;
 use crate::{ChannelError, ChannelHandler, ChannelInterface, Result, UnifiedMessage};
 use crab_storage::ChannelMapper;
 
-pub use client::{WechatClientWrapper, WeixinConfig};
+pub use client::{channel_enabled, WechatClientWrapper, WeixinConfig};
 pub use typing::OutboundContext;
+
+/// 游标失效后「重置游标 + 立即重拉」的最大连续次数，超过则转入长退避
+const MAX_CURSOR_RESET_STREAK: u32 = 3;
+/// 单次游标失效后的短退避（避免服务端连返 `{"ret":-1}` 时形成热循环）
+const CURSOR_RESET_DELAY: Duration = Duration::from_secs(1);
+/// 游标连续失效超限后的长退避
+const CURSOR_RESET_BACKOFF: Duration = Duration::from_secs(30);
+
+/// 游标连续失效时的处理策略
+///
+/// 返回 `(是否重置游标, 本轮退避时长)`：前 [`MAX_CURSOR_RESET_STREAK`] 次重置游标并短退避，
+/// 之后不再重置（重置已证明无效）只做长退避，保证不会变成无间隔热循环。
+fn cursor_reset_backoff(streak: u32) -> (bool, Duration) {
+    if streak > MAX_CURSOR_RESET_STREAK {
+        (false, CURSOR_RESET_BACKOFF)
+    } else {
+        (true, CURSOR_RESET_DELAY)
+    }
+}
 
 /// 微信渠道
 pub struct WeixinChannel {
@@ -29,9 +48,10 @@ pub struct WeixinChannel {
     client: Arc<RwLock<WechatClientWrapper>>,
     config: WeixinConfig,
     stop_flag: Arc<AtomicBool>,
-    #[allow(dead_code)]
     db: Arc<crab_storage::DbPool>,
     last_outbound: Arc<RwLock<Option<OutboundContext>>>,
+    /// 运行期最近一次失败原因（Token 失效、发送被网关拒绝等），供 UI 展示
+    runtime_error: Arc<RwLock<Option<String>>>,
 }
 
 impl WeixinChannel {
@@ -44,6 +64,7 @@ impl WeixinChannel {
             stop_flag: Arc::new(AtomicBool::new(false)),
             db,
             last_outbound: Arc::new(RwLock::new(None)),
+            runtime_error: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -75,6 +96,39 @@ impl WeixinChannel {
             }
         }
     }
+
+    /// 游标落库：写入 `system_config.weixinConfig`（`getUpdatesBuf`，并同步历史键 `cursor`）
+    ///
+    /// 游标此前只存在于内存，渠道重建/应用重启后必然从空游标重新拉取，
+    /// 停机期间到达的消息会永久丢失（实测空游标即「从当前位置开始」）。
+    async fn persist_cursor(db: &Arc<crab_storage::DbPool>, buf: &str) {
+        use crab_storage::SystemConfigMapper;
+
+        let key = "weixinConfig";
+        let mapper = crab_storage::SystemConfigMapperImpl::new(db.clone());
+        let Some(mut po) = mapper.select_by_key(key).await.ok().flatten() else {
+            return;
+        };
+        let mut value: serde_json::Value = po
+            .config_value
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        let Some(obj) = value.as_object_mut() else {
+            return;
+        };
+        if obj.get("getUpdatesBuf").and_then(|v| v.as_str()) == Some(buf) {
+            return;
+        }
+        obj.insert("getUpdatesBuf".into(), buf.into());
+        obj.insert("cursor".into(), buf.into());
+
+        po.config_value = Some(value.to_string());
+        po.update_time = Some(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string());
+        if let Err(e) = mapper.update(&po).await {
+            tracing::error!("微信游标落库失败: {e}");
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -102,16 +156,31 @@ impl ChannelInterface for WeixinChannel {
     async fn send_msg(&self, _agent_id: &str, content: &str) -> Result<()> {
         let client = self.client.read().await;
         let outbound = self.last_outbound.read().await;
-        let user_id = outbound
-            .as_ref()
-            .ok_or(ChannelError::NoContext)?
-            .user_id
-            .as_str();
-        client.send_text_message(user_id, content, None).await
+        let ctx = outbound.as_ref().ok_or(ChannelError::NoContext)?;
+        // 必须带上入站消息的 context_token/session_id，否则网关返回
+        // {"ret":-2,"errmsg":"prepare failed"}（实测）
+        client
+            .send_text_message_with_session(
+                &ctx.user_id,
+                content,
+                ctx.context_token.as_deref(),
+                ctx.session_id.as_deref(),
+            )
+            .await
+    }
+
+    async fn last_error(&self) -> Option<String> {
+        self.runtime_error.read().await.clone()
+    }
+
+    fn credential_fingerprint(&self) -> Option<String> {
+        // 内存内比对用（重新扫码后 bot_token 变化 → 需要重建实例），禁止落日志
+        self.config.bot_token.clone()
     }
 
     async fn start(&self, handler: Arc<dyn ChannelHandler>) -> Result<()> {
         self.stop_flag.store(false, Ordering::Relaxed);
+        *self.runtime_error.write().await = None;
 
         {
             let client = self.client.read().await;
@@ -132,35 +201,83 @@ impl ChannelInterface for WeixinChannel {
         let stop = self.stop_flag.clone();
         let last_outbound = self.last_outbound.clone();
         let agent_id = self.agent_id.clone();
+        let db = self.db.clone();
+        let runtime_error = self.runtime_error.clone();
 
         tokio::spawn(async move {
             tracing::info!("微信长轮询启动: agent_id={}", agent_id);
+            // 游标连续失效计数：`CursorInvalid` 分支会 `continue`，若不加计数与退避，
+            // 服务端持续返回 {"ret":-1} 时这里会变成无间隔热循环（打满网络与 CPU）
+            let mut cursor_reset_streak: u32 = 0;
             loop {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
 
-                let messages = {
+                let fetched = {
                     let c = client.read().await;
-                    match c.get_updates().await {
-                        Ok(msgs) => msgs,
-                        Err(e) => {
-                            let err_str = format!("{e}");
-                            if Self::is_auth_error_from_str(&err_str) {
+                    c.get_updates().await
+                };
+
+                let messages = match fetched {
+                    Ok(msgs) => {
+                        cursor_reset_streak = 0;
+                        msgs
+                    }
+                    Err(e) => {
+                        let err_str = format!("{e}");
+                        match e {
+                            ChannelError::SessionExpired(_) => {
                                 let mut c = client.write().await;
                                 c.clear_auth_state();
-                                tracing::error!(
-                                    "微信 Token 失效，已清空登录态: agent_id={}",
-                                    agent_id
-                                );
+                                let msg = format!("微信会话已失效（{err_str}），请重新扫码登录");
+                                *runtime_error.write().await = Some(msg.clone());
+                                tracing::error!("{msg}: agent_id={agent_id}");
                                 break;
                             }
-                            tracing::error!("微信长轮询错误: {e}");
-                            tokio::time::sleep(Duration::from_secs(5)).await;
-                            continue;
+                            ChannelError::CursorInvalid(_) => {
+                                // 服务端不认识该游标：重置为空游标重新拉取（实测空游标从最新位置开始）
+                                cursor_reset_streak += 1;
+                                let (reset, delay) = cursor_reset_backoff(cursor_reset_streak);
+                                if reset {
+                                    client.write().await.reset_cursor().await;
+                                    tracing::warn!(
+                                        "微信游标失效，已重置游标重拉（第 {cursor_reset_streak} 次）: \
+                                         agent_id={agent_id}, {err_str}"
+                                    );
+                                } else {
+                                    tracing::error!(
+                                        "微信游标连续失效 {cursor_reset_streak} 次，退避 {}s 后重试: \
+                                         agent_id={agent_id}, {err_str}",
+                                        delay.as_secs()
+                                    );
+                                }
+                                tokio::time::sleep(delay).await;
+                                continue;
+                            }
+                            _ => {}
                         }
+                        if Self::is_auth_error_from_str(&err_str) {
+                            let mut c = client.write().await;
+                            c.clear_auth_state();
+                            let msg = format!("微信 Token 失效，已清空登录态（{err_str}）");
+                            *runtime_error.write().await = Some(msg.clone());
+                            tracing::error!("{msg}: agent_id={agent_id}");
+                            break;
+                        }
+                        tracing::error!("微信长轮询错误: {e}");
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        continue;
                     }
                 };
+
+                // 游标落库：只在真正消费到消息后写，重启/重编译后可续拉，避免漏消息
+                if !messages.is_empty() {
+                    let cursor = client.read().await.cursor().await;
+                    if let Some(buf) = cursor {
+                        WeixinChannel::persist_cursor(&db, &buf).await;
+                    }
+                }
 
                 for msg in messages {
                     let content = WechatClientWrapper::extract_text_content(&msg);
@@ -170,10 +287,24 @@ impl ChannelInterface for WeixinChannel {
 
                     let from_user_id = msg.from_user_id.clone().unwrap_or_default();
                     let message_id = msg.message_id.map(|id| id.to_string()).unwrap_or_default();
+                    // 入站凭证：回复必须原样带回 context_token/session_id（见 OutboundContext 说明）
+                    let context_token = msg
+                        .context_token
+                        .clone()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let session_id = msg
+                        .session_id
+                        .clone()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
 
-                    *last_outbound.write().await = Some(OutboundContext {
+                    let outbound = OutboundContext {
                         user_id: from_user_id.clone(),
-                    });
+                        context_token: context_token.clone(),
+                        session_id: session_id.clone(),
+                    };
+                    *last_outbound.write().await = Some(outbound.clone());
 
                     let unified = UnifiedMessage {
                         channel_name: "weixin".into(),
@@ -187,7 +318,7 @@ impl ChannelInterface for WeixinChannel {
                     // 启动输入态
                     let typing_ticket = {
                         let c = client.read().await;
-                        c.get_config(&from_user_id, msg.context_token.as_deref())
+                        c.get_config(&from_user_id, context_token.as_deref())
                             .await
                             .ok()
                             .and_then(|resp| resp.typing_ticket)
@@ -223,11 +354,25 @@ impl ChannelInterface for WeixinChannel {
                     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
                     let sender_task = {
                         let client = client.clone();
-                        let uid = from_user_id.clone();
+                        let outbound = outbound.clone();
+                        let runtime_error = runtime_error.clone();
                         tokio::spawn(async move {
                             while let Some(text) = rx.recv().await {
                                 let c = client.read().await;
-                                let _ = c.send_text_message(&uid, &text, None).await;
+                                if let Err(e) = c
+                                    .send_text_message_with_session(
+                                        &outbound.user_id,
+                                        &text,
+                                        outbound.context_token.as_deref(),
+                                        outbound.session_id.as_deref(),
+                                    )
+                                    .await
+                                {
+                                    // 出站失败必须可见：此前为 `let _ =`，网关拒绝被完全吞掉
+                                    let msg = format!("微信回复发送失败: {e}");
+                                    *runtime_error.write().await = Some(msg.clone());
+                                    tracing::error!("{msg}: user_id={}", outbound.user_id);
+                                }
                             }
                         })
                     };
@@ -313,7 +458,47 @@ impl WeixinChannel {
         msg.contains("401")
             || msg.contains("403")
             || msg.contains("unauthorized")
-            || (msg.contains("token")
+            || msg.contains("session timeout")
+            || msg.contains("session expired")
+            || !msg.contains("游标") && (msg.contains("token")
                 && (msg.contains("invalid") || msg.contains("expired")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 游标连续失效必须有退避，否则 `continue` 会变成无间隔热循环
+    #[test]
+    fn cursor_reset_has_backoff_and_stops_resetting() {
+        for streak in 1..=MAX_CURSOR_RESET_STREAK {
+            let (reset, delay) = cursor_reset_backoff(streak);
+            assert!(reset, "第 {streak} 次应重置游标");
+            assert_eq!(delay, CURSOR_RESET_DELAY);
+            assert!(!delay.is_zero(), "退避时长不得为零（热循环风险）");
+        }
+        let (reset, delay) = cursor_reset_backoff(MAX_CURSOR_RESET_STREAK + 1);
+        assert!(!reset, "重置已证明无效后不应继续重置");
+        assert_eq!(delay, CURSOR_RESET_BACKOFF);
+        assert!(CURSOR_RESET_BACKOFF > CURSOR_RESET_DELAY);
+    }
+
+    /// 失效 Token 判定：既覆盖网关 errcode/-14 文案，也覆盖 SDK 的 HTTP 文案
+    #[test]
+    fn auth_error_detection_covers_gateway_and_http_messages() {
+        for msg in [
+            "渠道会话已失效: getUpdates 被网关拒绝: errcode=Some(-14) errmsg=Some(\"session timeout\")",
+            "session expired",
+            "HTTP 调用失败: 401 Unauthorized",
+            "invalid token",
+            "token expired",
+        ] {
+            assert!(WeixinChannel::is_auth_error_from_str(msg), "应判为鉴权失败: {msg}");
+        }
+        // 游标类错误不得误判为鉴权失败（否则会清空登录态并停掉渠道）
+        assert!(!WeixinChannel::is_auth_error_from_str(
+            "getUpdates 被网关拒绝: ret=Some(-1)"
+        ));
     }
 }
