@@ -259,7 +259,14 @@ pub async fn ops_server_test_connection(
 
     // 强制新建连接做测试
     state.ssh_connection_pool.disconnect(&id).await;
-    let result = state.ssh_connection_pool.test_connection(&id).await?;
+    let result = match state.ssh_connection_pool.test_connection(&id).await {
+        Ok(result) => result,
+        Err(error) => {
+            // 连接层直接报错（非 ok=false）：同样置离线，避免状态停留在旧值
+            helpers::write_back_test_error(&state.ops_server_mapper, &id).await;
+            return Err(error.into());
+        }
+    };
     helpers::write_back_test_result(&state.ops_server_mapper, &id, &result).await;
     Ok(Res::ok(result))
 }
@@ -562,8 +569,15 @@ async fn get_system_config(
     state: &State<'_, AppState>,
     key: &str,
 ) -> Option<String> {
-    state
-        .system_config_mapper
+    read_system_config(&*state.system_config_mapper, key).await
+}
+
+/// 按 key 读取系统配置原始值（纯 mapper 版本；命令与可观测 handler 共用）
+pub(crate) async fn read_system_config(
+    mapper: &dyn crab_storage::SystemConfigMapper,
+    key: &str,
+) -> Option<String> {
+    mapper
         .select_by_key(key)
         .await
         .ok()
@@ -571,14 +585,15 @@ async fn get_system_config(
         .and_then(|po| po.config_value)
 }
 
-async fn set_system_config(
-    state: &State<'_, AppState>,
+/// 按 key upsert 系统配置（纯 mapper 版本；命令与可观测 handler 共用）
+pub(crate) async fn write_system_config(
+    mapper: &dyn crab_storage::SystemConfigMapper,
     key: &str,
     value: &str,
 ) -> Result<(), AppError> {
-    if let Some(mut po) = state.system_config_mapper.select_by_key(key).await? {
+    if let Some(mut po) = mapper.select_by_key(key).await? {
         po.config_value = Some(value.to_string());
-        state.system_config_mapper.update(&po).await?;
+        mapper.update(&po).await?;
     } else {
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let po = crab_storage::SystemConfigPo {
@@ -589,9 +604,17 @@ async fn set_system_config(
             create_time: Some(now.clone()),
             update_time: Some(now),
         };
-        state.system_config_mapper.insert(&po).await?;
+        mapper.insert(&po).await?;
     }
     Ok(())
+}
+
+async fn set_system_config(
+    state: &State<'_, AppState>,
+    key: &str,
+    value: &str,
+) -> Result<(), AppError> {
+    write_system_config(&*state.system_config_mapper, key, value).await
 }
 
 async fn require_advanced(state: &State<'_, AppState>) -> Result<(), AppError> {
@@ -714,6 +737,17 @@ pub async fn ops_metric_source_global_set(
             set_system_config(&state, "opsMetricSourceToken", &encrypted).await?;
         }
     }
+    // 需求 3：保存成功后尽力而为刷新一次标签深钻缓存（失败不影响保存，只记日志；
+    // 后台执行避免 20+ 次标签取值请求拖慢保存响应）
+    {
+        let mapper = state.system_config_mapper.clone();
+        let data_dir = state.data_dir.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = refresh_metric_tags(&*mapper, &data_dir).await {
+                tracing::warn!(error = %e, "[ops] 指标源标签缓存刷新失败（保存已生效）");
+            }
+        });
+    }
     Ok(Res::ok(()))
 }
 
@@ -819,31 +853,8 @@ async fn run_obs_item_test(
         }
     } else {
         let allowlist = crate::config::http_egress::parse_allowlist(&item.allowlist);
-        // API 类型：业务封装（custom）按请求模板发样例查询（裸 GET 常因缺必填参数 500）；
-        // 标准（jaeger）探测根地址
-        let api_type = item.api_type.as_deref().unwrap_or("jaeger");
-        let template = item.request_template.as_deref().unwrap_or("");
-        let sample = OpsTraceSearchParams {
-            service: None,
-            operation: None,
-            state: Some("all".into()),
-            min_duration_ms: None,
-            limit: Some(2),
-            lookback_minutes: Some(10),
-            trace_id: None,
-        };
-        let fetch_result = if api_type == "custom" {
-            match build_trace_request(trimmed_url, "custom", template, &sample) {
-                Ok((url, method, headers, body)) => {
-                    let raw_headers: Vec<(&str, &str)> =
-                        headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                    trace_fetch_with(&url, method.as_str(), &raw_headers, body.as_deref(), &allowlist, &token).await
-                }
-                Err(e) => Err(e),
-            }
-        } else {
-            trace_fetch(trimmed_url, &allowlist, true, &token).await
-        };
+        // 需求 4：链路源只保留标准 Jaeger HTTP API，探测根地址（不再支持业务封装请求模板）
+        let fetch_result = trace_fetch(trimmed_url, &allowlist, true, &token).await;
         match fetch_result {
             Ok((status, body, scheme)) => {
                 result.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -907,21 +918,25 @@ pub struct OpsTraceSourceGlobalVo {
     pub url: String,
     pub allowlist: String,
     pub token_set: bool,
-    /// 标准协议类型："jaeger"（标准 Jaeger HTTP API）| "custom"（业务封装端点）
+    /// 协议类型：恒为 "jaeger"（需求 4：链路源只保留标准 Jaeger HTTP API）
     pub api_type: String,
-    /// 业务封装请求模板（JSON）：method/params/headers/timeUnit；
-    /// params 值支持占位符 {service} {operation} {start} {end} {minDuration} {limit} {state} {traceId}
+    /// 业务封装请求模板：已下线，恒为空串（字段保留仅为兼容旧前端读取）
     pub request_template: String,
 }
 
 /// 保存链路查询全局配置请求（Token 留空表示不修改）
+///
+/// 需求 4：链路源只保留标准协议模式，`api_type` / `request_template` 入参保留但**忽略**
+/// （旧前端仍可能传，不报错）。
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetTraceSourceGlobalRequest {
     pub url: String,
     pub token: Option<String>,
     pub allowlist: String,
+    #[serde(default)]
     pub api_type: Option<String>,
+    #[serde(default)]
     pub request_template: Option<String>,
 }
 
@@ -983,22 +998,20 @@ pub async fn ops_trace_source_global_get(
         .await
         .map(|v| !v.is_empty())
         .unwrap_or(false);
-    let api_type = get_system_config(&state, "opsTraceSourceApiType")
-        .await
-        .unwrap_or_else(|| "jaeger".to_string());
-    let request_template = get_system_config(&state, "opsTraceSourceRequestTemplate")
-        .await
-        .unwrap_or_default();
+    // 需求 4：协议恒为标准 Jaeger；历史 apiType/请求模板不再回显
     Ok(Res::ok(OpsTraceSourceGlobalVo {
         url,
         allowlist,
         token_set,
-        api_type,
-        request_template,
+        api_type: "jaeger".to_string(),
+        request_template: String::new(),
     }))
 }
 
 /// 保存链路查询全局配置（Token 经 credential_crypto 加密存储；单源，高级）
+///
+/// 需求 4：只支持标准 Jaeger HTTP API —— 不再接收/保存请求模板与 apiType
+/// （入参保留可容错忽略，旧前端仍可能传）。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_trace_source_global_set(
     state: State<'_, AppState>,
@@ -1010,23 +1023,9 @@ pub async fn ops_trace_source_global_set(
         url::Url::parse(trimmed_url)
             .map_err(|e| AppError::Validation(format!("链路查询地址非法: {e}")))?;
     }
-    let api_type = req.api_type.as_deref().unwrap_or("jaeger");
-    if !matches!(api_type, "jaeger" | "custom") {
-        return Err(AppError::Validation(format!(
-            "链路 API 类型仅支持 jaeger/custom，收到: {api_type}"
-        )));
-    }
-    if let Some(tpl) = &req.request_template {
-        let tpl = tpl.trim();
-        if !tpl.is_empty() {
-            serde_json::from_str::<serde_json::Value>(tpl).map_err(|e| {
-                AppError::Validation(format!("请求模板不是合法 JSON: {e}"))
-            })?;
-        }
-        set_system_config(&state, "opsTraceSourceRequestTemplate", tpl).await?;
-    }
+    // 归一历史值：曾存过 custom 的配置在下次保存时收敛为 jaeger
     set_system_config(&state, "opsTraceSourceUrl", trimmed_url).await?;
-    set_system_config(&state, "opsTraceSourceApiType", api_type).await?;
+    set_system_config(&state, "opsTraceSourceApiType", "jaeger").await?;
     set_system_config(&state, "opsTraceSourceAllowlist", req.allowlist.trim()).await?;
     if let Some(token) = req.token {
         if !token.is_empty() {
@@ -1044,7 +1043,7 @@ pub async fn ops_trace_source_global_set(
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsTraceSearchParams {
-    /// 服务名（可空：不填查全部服务；业务封装端点是否必填依接口约定）
+    /// 服务名（可空：不填查全部服务）
     pub service: Option<String>,
     /// 操作/接口名（可选）
     pub operation: Option<String>,
@@ -1054,148 +1053,81 @@ pub struct OpsTraceSearchParams {
     pub min_duration_ms: Option<u64>,
     /// 返回条数（可选，默认 15，上限 100）
     pub limit: Option<u32>,
-    /// 回看窗口（分钟，可选，默认 30）
+    /// 回看窗口（分钟，可选，默认 30）；`start_ms`/`end_ms` 齐备时不生效
     pub lookback_minutes: Option<u64>,
     /// 精确 traceId（可选，优先于其他条件）
     pub trace_id: Option<String>,
+    /// 时间范围起点（Unix 毫秒，可选；与 `end_ms` 齐备时优先于 `lookback_minutes`）
+    pub start_ms: Option<u64>,
+    /// 时间范围终点（Unix 毫秒，可选；与 `start_ms` 齐备时优先于 `lookback_minutes`）
+    pub end_ms: Option<u64>,
 }
 
-/// 按 API 类型把结构化参数转为实际请求：标准 Jaeger → /api/traces（微秒）；
-/// 业务封装 → 请求模板 JSON（params 占位符替换 + 固定参数 + 自定义头）。
+/// 链路查询回看窗口上限（分钟，1 天）：防 LLM 传入巨值导致换算溢出
+pub const MAX_TRACE_LOOKBACK_MINUTES: u64 = 1440;
+/// 链路查询 minDurationMs 上限（1 天）：毫秒→微秒换算前的限幅
+pub const MAX_TRACE_MIN_DURATION_MS: u64 = 86_400_000;
+
+/// 按标准 Jaeger HTTP API 约定把结构化参数转为实际请求（需求 4：链路源只保留标准协议）：
+/// service/operation/start/end(微秒)/minDuration(微秒)/tags={"error":"true"|"false"}/limit；
+/// `trace_id` 有值时按 `GET {base}/api/trace/{traceId}` 精确查询，不要求 service。
+/// 时间范围：`start_ms`/`end_ms` 齐备（且 end > start）时优先于 `lookback_minutes`。
+///
+/// 输入健壮性：LLM/表单可能传入任意大的数值（debug 下算术溢出会 panic），
+/// 故所有换算走 `saturating_mul`，并对 lookback（≤1440 分钟）与 minDuration（≤1 天）限幅；
+/// `trace_id` 仅允许 `[A-Za-z0-9_-]`（非法即 Validation 错误），拼 URL 前再做一次编码。
 /// 返回 (url, method, 额外头, POST body)
 #[allow(clippy::type_complexity)]
-fn build_trace_request(
+pub fn build_trace_request(
     base: &str,
-    api_type: &str,
-    template: &str,
     q: &OpsTraceSearchParams,
 ) -> Result<(String, String, Vec<(String, String)>, Option<String>), AppError> {
-    let now_s = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let lookback = q.lookback_minutes.unwrap_or(30).max(1);
-    let start_s = now_s.saturating_sub(lookback * 60);
+    let base = base.trim_end_matches('/');
+    let (start_us, end_us) = match (q.start_ms, q.end_ms) {
+        (Some(start), Some(end)) if end > start => {
+            (start.saturating_mul(1000), end.saturating_mul(1000))
+        }
+        _ => {
+            // lookbackMinutes 限幅 ≤1440（1 天），避免巨值换算溢出
+            let lookback_minutes = q
+                .lookback_minutes
+                .unwrap_or(30)
+                .clamp(1, MAX_TRACE_LOOKBACK_MINUTES);
+            let now_s = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            (
+                now_s
+                    .saturating_sub(lookback_minutes.saturating_mul(60))
+                    .saturating_mul(1_000_000),
+                now_s.saturating_mul(1_000_000),
+            )
+        }
+    };
     let limit = q.limit.unwrap_or(15).clamp(1, 100);
     let state = q.state.as_deref().unwrap_or("all");
-    let service = q.service.as_deref().unwrap_or("").trim();
-    if api_type == "custom" {
-        // 业务封装：请求模板 JSON（占位符替换）
-        let tpl: serde_json::Value = if template.trim().is_empty() {
-            return Err(AppError::Validation(
-                "业务封装链路端点需要「请求模板」：在「配置」弹窗中按接口约束填写（含 start/end 等必填参数）".into(),
-            ));
-        } else {
-            serde_json::from_str(template.trim())
-                .map_err(|e| AppError::Validation(format!("请求模板不是合法 JSON: {e}")))?
-        };
-        let method = tpl
-            .get("method")
-            .and_then(|v| v.as_str())
-            .unwrap_or("get")
-            .to_lowercase();
-        let time_unit = tpl.get("timeUnit").and_then(|v| v.as_str()).unwrap_or("s");
-        let unit_div = match time_unit {
-            "ms" => 1000u64,
-            "us" => 1_000_000,
-            _ => 1,
-        };
-        // 占位符值（按 timeUnit 换算 start/end/minDuration；state 可经 stateMap 映射枚举值）
-        let state_map = tpl.get("stateMap").and_then(|m| m.as_object());
-        let fill = |name: &str| -> Option<String> {
-            match name {
-                "service" => (!service.is_empty()).then(|| service.to_string()),
-                "operation" => q.operation.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
-                "start" => Some((start_s * unit_div).to_string()),
-                "end" => Some((now_s * unit_div).to_string()),
-                "minDuration" => q.min_duration_ms.map(|ms| (ms * unit_div).to_string()),
-                "limit" => Some(limit.to_string()),
-                "state" => Some(match state_map.and_then(|m| m.get(state)).and_then(|x| x.as_str()) {
-                    Some(mapped) => mapped.to_string(),
-                    None => state.to_string(),
-                }),
-                "traceId" => q.trace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
-                _ => None,
-            }
-        };
-        let subst = |v: &serde_json::Value| -> Option<String> {
-            let s = v.as_str()?;
-            let mut out = String::new();
-            let mut rest = s;
-            while let Some(l) = rest.find('{') {
-                out.push_str(rest.get(..l)?);
-                let close = rest.get(l..)?.find('}')? + l;
-                let name = rest.get(l + 1..close)?;
-                match fill(name.trim()) {
-                    Some(val) => out.push_str(&val),
-                    // 占位符无值（如未填操作名）→ 整个参数省略
-                    None => return None,
-                }
-                rest = rest.get(close + 1..)?;
-            }
-            out.push_str(rest);
-            Some(out)
-        };
-        let mut pairs: Vec<(String, String)> = Vec::new();
-        if let Some(params) = tpl.get("params").and_then(|v| v.as_object()) {
-            for (k, v) in params {
-                let val = match v {
-                    serde_json::Value::String(_) => subst(v),
-                    other => Some(match other {
-                        serde_json::Value::String(s) => s.clone(),
-                        o => o.to_string(),
-                    }),
-                };
-                if let Some(val) = val {
-                    pairs.push((k.clone(), val));
-                }
-            }
-        }
-        let mut headers: Vec<(String, String)> = Vec::new();
-        if let Some(hs) = tpl.get("headers").and_then(|v| v.as_object()) {
-            for (k, v) in hs {
-                if let Some(vs) = v.as_str() {
-                    headers.push((k.clone(), vs.to_string()));
-                }
-            }
-        }
-        if method == "post_json" {
-            let obj: serde_json::Map<String, serde_json::Value> = pairs
-                .into_iter()
-                .map(|(k, raw)| {
-                    (
-                        k,
-                        serde_json::from_str::<serde_json::Value>(&raw)
-                            .unwrap_or(serde_json::Value::String(raw)),
-                    )
-                })
-                .collect();
-            let body = serde_json::Value::Object(obj).to_string();
-            return Ok((base.trim_end_matches('/').to_string(), "post_json".to_string(), headers, Some(body)));
-        }
-        let sep = if base.contains('?') { '&' } else { '?' };
-        let qs: String = pairs
-            .iter()
-            .map(|(k, v)| format!("{}={}", urlencoding_encode(k), urlencoding_encode(v)))
-            .collect::<Vec<_>>()
-            .join("&");
-        let url = format!("{}{sep}{qs}", base.trim_end_matches('/'));
-        return Ok((url, "get".to_string(), headers, None));
-    }
-    // 标准 Jaeger：/api/traces，start/end 微秒
-    if service.is_empty() {
-        return Err(AppError::Validation(
-            "标准 Jaeger 查询需要服务名（service）".into(),
-        ));
-    }
-    let start_us = start_s * 1_000_000;
-    let end_us = now_s * 1_000_000;
     if let Some(tid) = q.trace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        // TraceID 白名单校验：非法字符既可能破坏 URL 结构，也可能是注入尝试
+        if !tid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(AppError::Validation(
+                "traceId 仅允许字母、数字、连字符与下划线".into(),
+            ));
+        }
         return Ok((
-            format!("{}/api/trace/{}", base.trim_end_matches('/'), tid),
+            format!("{base}/api/trace/{}", urlencoding_encode(tid)),
             "get".to_string(),
             Vec::new(),
             None,
+        ));
+    }
+    let service = q.service.as_deref().unwrap_or("").trim();
+    if service.is_empty() {
+        return Err(AppError::Validation(
+            "标准 Jaeger 查询需要服务名（service）".into(),
         ));
     }
     let mut qs = vec![format!("service={}", urlencoding_encode(service))];
@@ -1204,14 +1136,19 @@ fn build_trace_request(
     }
     qs.push(format!("start={start_us}"));
     qs.push(format!("end={end_us}"));
-    if let Some(ms) = q.min_duration_ms {
-        qs.push(format!("minDuration={}", ms * 1000));
+    // minDurationMs 限幅 ≤1 天，毫秒→微秒换算走 saturating_mul
+    if let Some(ms) = q.min_duration_ms.filter(|ms| *ms > 0) {
+        let ms = ms.min(MAX_TRACE_MIN_DURATION_MS);
+        qs.push(format!("minDuration={}", ms.saturating_mul(1000)));
     }
-    if state == "error" {
-        qs.push(format!("tags={}", urlencoding_encode(r#"{"error":"true"}"#)));
+    // state=error → 只看失败；state=success → 只看成功（error=false）；all/其他不过滤
+    match state {
+        "error" => qs.push(format!("tags={}", urlencoding_encode(r#"{"error":"true"}"#))),
+        "success" => qs.push(format!("tags={}", urlencoding_encode(r#"{"error":"false"}"#))),
+        _ => {}
     }
     qs.push(format!("limit={limit}"));
-    let url = format!("{}/api/traces?{}", base.trim_end_matches('/'), qs.join("&"));
+    let url = format!("{base}/api/traces?{}", qs.join("&"));
     Ok((url, "get".to_string(), Vec::new(), None))
 }
 
@@ -1257,12 +1194,6 @@ pub async fn ops_trace_search(
             "请先在「配置」弹窗中填写链路源地址并保存".into(),
         ));
     }
-    let api_type = get_system_config(&state, "opsTraceSourceApiType")
-        .await
-        .unwrap_or_else(|| "jaeger".to_string());
-    let template = get_system_config(&state, "opsTraceSourceRequestTemplate")
-        .await
-        .unwrap_or_default();
     let token = {
         let encrypted = get_system_config(&state, "opsTraceSourceToken")
             .await
@@ -1278,7 +1209,7 @@ pub async fn ops_trace_search(
             .await
             .unwrap_or_default(),
     );
-    let (url, method, extra_headers, body) = build_trace_request(&base, &api_type, &template, &req)?;
+    let (url, method, extra_headers, body) = build_trace_request(&base, &req)?;
     let raw_headers: Vec<(&str, &str)> =
         extra_headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let body_ref = body.as_deref();
@@ -1314,7 +1245,7 @@ pub async fn ops_trace_search(
 pub struct OpsTraceServicesVo {
     /// 服务名列表
     pub services: Vec<String>,
-    /// 数据源是否提供服务列表接口（业务封装端点因接口而异，通常不可用）
+    /// 数据源是否提供服务列表接口：标准 Jaeger 恒为 true（需求 4 收敛后无业务封装分支）
     pub supported: bool,
     /// 耗时（毫秒）
     pub elapsed_ms: u64,
@@ -1324,8 +1255,7 @@ pub struct OpsTraceServicesVo {
     pub request_url: String,
 }
 
-/// 链路服务列表（高级）：标准 Jaeger → GET {base}/api/services；
-/// 业务封装端点的服务列表接口因端点而异（无通用约定），返回 supported=false 交由用户手填
+/// 链路服务列表（高级）：标准 Jaeger → GET {base}/api/services
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_trace_services(state: State<'_, AppState>) -> Result<Res<OpsTraceServicesVo>, AppError> {
     require_advanced(&state).await?;
@@ -1337,18 +1267,6 @@ pub async fn ops_trace_services(state: State<'_, AppState>) -> Result<Res<OpsTra
         return Err(AppError::Validation(
             "请先在「配置」弹窗中填写链路源地址并保存".into(),
         ));
-    }
-    let api_type = get_system_config(&state, "opsTraceSourceApiType")
-        .await
-        .unwrap_or_else(|| "jaeger".to_string());
-    if api_type != "jaeger" {
-        return Ok(Res::ok(OpsTraceServicesVo {
-            services: vec![],
-            supported: false,
-            elapsed_ms: 0,
-            auth_scheme: String::new(),
-            request_url: String::new(),
-        }));
     }
     let token = {
         let encrypted = get_system_config(&state, "opsTraceSourceToken")
@@ -1466,6 +1384,91 @@ async fn trace_fetch_with(
     }
 }
 
+/// 链路查询原始响应最大字符数（超出截断并标注）
+pub(crate) const TRACE_RESPONSE_MAX_CHARS: usize = 400_000;
+
+/// 链路查询（可观测 handler 的 queryTraces 共用实现）：
+/// 读全局链路源配置 → 标准 Jaeger 请求 → 解析为 JSON。
+pub(crate) async fn query_traces_json(
+    mapper: &dyn crab_storage::SystemConfigMapper,
+    data_dir: &std::path::Path,
+    params: &OpsTraceSearchParams,
+) -> Result<serde_json::Value, String> {
+    let base = read_system_config(mapper, "opsTraceSourceUrl")
+        .await
+        .unwrap_or_default();
+    let base = base.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err(
+            "未配置链路源：请先在「系统配置 → 运维配置」中填写链路查询地址并保存".into(),
+        );
+    }
+    let encrypted = read_system_config(mapper, "opsTraceSourceToken")
+        .await
+        .unwrap_or_default();
+    let token = if encrypted.is_empty() {
+        String::new()
+    } else {
+        credential_crypto::decrypt(data_dir, &encrypted).unwrap_or_default()
+    };
+    let allowlist = crate::config::http_egress::parse_allowlist(
+        &read_system_config(mapper, "opsTraceSourceAllowlist")
+            .await
+            .unwrap_or_default(),
+    );
+    let (url, method, extra_headers, body) =
+        build_trace_request(&base, params).map_err(|e| e.to_string())?;
+    let raw_headers: Vec<(&str, &str)> = extra_headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let (status, resp, _scheme) = trace_fetch_with(
+        &url,
+        method.as_str(),
+        &raw_headers,
+        body.as_deref(),
+        &allowlist,
+        &token,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if status != 200 {
+        let excerpt: String = resp.chars().take(200).collect();
+        return Err(format!("链路查询返回 HTTP {status}，响应片段: {excerpt}"));
+    }
+    Ok(parse_trace_query_response(&resp))
+}
+
+/// 解析链路查询响应：识别出 traces 数组（`data` 数组或顶层数组）→ 包装为
+/// `{count, truncated, traces}`；JSON 但结构无法识别 → `{truncated, raw}`；
+/// 非 JSON → `{truncated, rawText}`。
+pub fn parse_trace_query_response(body: &str) -> serde_json::Value {
+    let truncated = body.chars().count() > TRACE_RESPONSE_MAX_CHARS;
+    let text: String = if truncated {
+        body.chars().take(TRACE_RESPONSE_MAX_CHARS).collect()
+    } else {
+        body.to_string()
+    };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) => {
+            let traces = v
+                .get("data")
+                .and_then(|d| d.as_array())
+                .cloned()
+                .or_else(|| v.as_array().cloned());
+            match traces {
+                Some(arr) => serde_json::json!({
+                    "count": arr.len(),
+                    "truncated": truncated,
+                    "traces": arr,
+                }),
+                None => serde_json::json!({ "truncated": truncated, "raw": v }),
+            }
+        }
+        Err(_) => serde_json::json!({ "truncated": truncated, "rawText": text }),
+    }
+}
+
 /// 自然语言查链路返回：智能体生成的结构化参数 + 一句话解释 + 原始响应
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1514,27 +1517,9 @@ pub async fn ops_trace_nl_query(
     if !configured {
         return Err(AppError::Validation("AI 模型未配置，请先在模型配置中完成设置".into()));
     }
-    // 端点合同：业务封装给模板原文（参数名/固定值/约束都在里面），标准给 Jaeger 惯例
-    let api_type = get_system_config(&state, "opsTraceSourceApiType")
-        .await
-        .unwrap_or_else(|| "jaeger".to_string());
-    let template = get_system_config(&state, "opsTraceSourceRequestTemplate")
-        .await
-        .unwrap_or_default();
-    let contract = if api_type == "custom" {
-        if template.trim().is_empty() {
-            return Err(AppError::Validation(
-                "业务封装链路端点需要「请求模板」，请在「配置」弹窗中填写".into(),
-            ));
-        }
-        format!(
-            "本端点为业务封装查询端点，其请求模板（JSON）如下——参数名、取值范围、必填项以模板为准：\n{template}"
-        )
-    } else {
-        "本端点为标准 Jaeger HTTP API：查询参数为 service/operation/start/end(微秒)/minDuration(微秒)/limit，\
-         state=error 时以 tags={\"error\":\"true\"} 过滤。"
-            .to_string()
-    };
+    // 端点合同（需求 4：只保留标准 Jaeger HTTP API）
+    let contract = "本端点为标准 Jaeger HTTP API：查询参数为 service/operation/start/end(微秒)/minDuration(微秒)/limit，\
+         state=error 时以 tags={\"error\":\"true\"} 过滤；traceId 有值时为精确查询路径 /api/trace/{traceId}。";
     let recent_ctx = recent
         .as_ref()
         .map(|r| serde_json::to_string(r).unwrap_or_default())
@@ -1635,8 +1620,7 @@ pub async fn ops_trace_nl_query(
             .await
             .unwrap_or_default(),
     );
-    let (req_url, method, extra_headers, body) =
-        build_trace_request(&base, &api_type, &template, &params)?;
+    let (req_url, method, extra_headers, body) = build_trace_request(&base, &params)?;
     eprintln!("[ops_trace_nl] {method} {req_url}");
     let raw_headers: Vec<(&str, &str)> =
         extra_headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -1686,8 +1670,11 @@ fn parse_trace_nl(answer: &str) -> Option<(OpsTraceSearchParams, String)> {
         limit: v.get("limit").and_then(|x| x.as_u64()).map(|n| n.clamp(1, 100) as u32),
         lookback_minutes: v.get("lookbackMinutes").and_then(|x| x.as_u64()).filter(|n| *n > 0),
         trace_id: pick_str(&["traceId", "traceID", "trace_id"]),
+        // 模型仅产出 lookbackMinutes；startMs/endMs 由高级表单手填（时间范围过滤）
+        start_ms: v.get("startMs").and_then(|x| x.as_u64()).filter(|n| *n > 0),
+        end_ms: v.get("endMs").and_then(|x| x.as_u64()).filter(|n| *n > 0),
     };
-    // service/traceId 均空也放行：service 缺省 = 查询全部服务（{service} 占位符自动省略）
+    // service/traceId 均空也放行：traceId 精确查询不要求服务名
     let explain = v
         .get("explain")
         .and_then(|e| e.as_str())
@@ -1843,51 +1830,112 @@ pub async fn ops_metric_query(
     step_secs: Option<u64>,
     limit: Option<usize>,
 ) -> Result<Res<Vec<crate::config::prometheus_metric_provider::MetricSeries>>, AppError> {
-    use crate::config::prometheus_metric_provider::{AuthScheme, PrometheusMetricProvider, QueryApi};
     require_advanced(&state).await?;
-    let promql = query.trim();
-    if promql.is_empty() {
-        return Err(AppError::Validation("请输入 PromQL 查询".into()));
-    }
-    let url = get_system_config(&state, "opsMetricSourceUrl")
+    let series = query_metric_series(
+        &*state.system_config_mapper,
+        &state.data_dir,
+        query.trim(),
+        range_minutes,
+        step_secs,
+        // limit 0 = 不限制（控制台全量展示，前端滚动渲染；响应体有 16MB 出网上限兜底）
+        Some(limit.unwrap_or(0)),
+    )
+    .await
+    .map_err(AppError::Business)?;
+    Ok(Res::ok(series))
+}
+
+/// 外部指标源配置快照（命令与可观测 handler 共用）
+pub(crate) struct MetricSourceConfig {
+    /// 数据源根地址（原生 Prometheus 为 base；业务封装为完整 query 端点）
+    pub base_url: String,
+    /// 解密后的 Token（未配置为空串）
+    pub token: String,
+    /// 出网白名单原始串
+    pub allowlist: String,
+    /// 查询 API 形态：prometheus（原生）/ custom（业务封装）
+    pub api_type: String,
+    /// 鉴权方式：none / bearer
+    pub auth_scheme: String,
+    /// 业务封装序列数组映射路径（空 = 缺省 data）
+    pub series_path: String,
+}
+
+/// 读取外部指标源全局配置（Token 解密）
+pub(crate) async fn read_metric_source_config(
+    mapper: &dyn crab_storage::SystemConfigMapper,
+    data_dir: &std::path::Path,
+) -> MetricSourceConfig {
+    let encrypted_token = read_system_config(mapper, "opsMetricSourceToken")
         .await
         .unwrap_or_default();
-    if url.trim().is_empty() {
-        return Err(AppError::Validation(
-            "请先在「配置」页填写外部指标源地址".into(),
-        ));
-    }
-    let token = {
-        let encrypted = get_system_config(&state, "opsMetricSourceToken")
-            .await
-            .unwrap_or_default();
-        if encrypted.is_empty() {
-            String::new()
-        } else {
-            credential_crypto::decrypt(&state.data_dir, &encrypted).unwrap_or_default()
-        }
+    let token = if encrypted_token.is_empty() {
+        String::new()
+    } else {
+        credential_crypto::decrypt(data_dir, &encrypted_token).unwrap_or_default()
     };
-    let allowlist = get_system_config(&state, "opsMetricSourceAllowlist")
-        .await
-        .unwrap_or_default();
-    let api_type = get_system_config(&state, "opsMetricSourceApiType")
-        .await
-        .unwrap_or_else(|| "prometheus".to_string());
-    let auth_scheme = get_system_config(&state, "opsMetricSourceAuthScheme")
-        .await
-        .unwrap_or_else(|| "bearer".to_string());
-    let series_path = get_system_config(&state, "opsMetricSourceSeriesPath")
-        .await
-        .unwrap_or_default();
-    let provider = PrometheusMetricProvider::new(
-        url.trim().to_string(),
-        if token.is_empty() { None } else { Some(token) },
-        crate::config::http_egress::parse_allowlist(&allowlist),
+    MetricSourceConfig {
+        base_url: read_system_config(mapper, "opsMetricSourceUrl")
+            .await
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        token,
+        allowlist: read_system_config(mapper, "opsMetricSourceAllowlist")
+            .await
+            .unwrap_or_default(),
+        api_type: read_system_config(mapper, "opsMetricSourceApiType")
+            .await
+            .unwrap_or_else(|| "prometheus".to_string()),
+        auth_scheme: read_system_config(mapper, "opsMetricSourceAuthScheme")
+            .await
+            .unwrap_or_else(|| "bearer".to_string()),
+        series_path: read_system_config(mapper, "opsMetricSourceSeriesPath")
+            .await
+            .unwrap_or_default(),
+    }
+}
+
+/// 按配置快照构建 Provider（命令与可观测 handler 共用）
+pub(crate) fn build_metric_provider(
+    cfg: &MetricSourceConfig,
+) -> crate::config::prometheus_metric_provider::PrometheusMetricProvider {
+    use crate::config::prometheus_metric_provider::{AuthScheme, PrometheusMetricProvider, QueryApi};
+    PrometheusMetricProvider::new(
+        cfg.base_url.trim().to_string(),
+        if cfg.token.is_empty() {
+            None
+        } else {
+            Some(cfg.token.clone())
+        },
+        crate::config::http_egress::parse_allowlist(&cfg.allowlist),
         true,
-        QueryApi::from_config(&api_type),
-        AuthScheme::from_config(&auth_scheme),
-        Some(series_path),
-    );
+        QueryApi::from_config(&cfg.api_type),
+        AuthScheme::from_config(&cfg.auth_scheme),
+        Some(cfg.series_path.trim().to_string()),
+    )
+}
+
+/// PromQL 查询（外部指标源）：`limit` 为 `None` 时不限制（控制台全量展示）。
+/// 命令 `ops_metric_query` 与可观测 handler 的 queryMetrics 共用同一实现。
+pub(crate) async fn query_metric_series(
+    mapper: &dyn crab_storage::SystemConfigMapper,
+    data_dir: &std::path::Path,
+    promql: &str,
+    range_minutes: Option<u64>,
+    step_secs: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::config::prometheus_metric_provider::MetricSeries>, String> {
+    if promql.trim().is_empty() {
+        return Err("请输入 PromQL 查询".into());
+    }
+    let cfg = read_metric_source_config(mapper, data_dir).await;
+    if cfg.base_url.trim().is_empty() {
+        return Err(
+            "未配置外部指标源：请先在「系统配置 → 运维配置」中填写指标源地址并保存".into(),
+        );
+    }
+    let provider = build_metric_provider(&cfg);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1902,20 +1950,279 @@ pub async fn ops_metric_query(
                 300
             });
             (
-                Some(now_ms.saturating_sub(mins * 60 * 1000)),
+                Some(now_ms.saturating_sub(mins.saturating_mul(60 * 1000))),
                 Some(now_ms),
                 step,
             )
         }
         None => (None, None, 60),
     };
-    // limit 0 = 不限制（控制台全量展示，前端滚动渲染；响应体有 16MB 出网上限兜底）
-    let limit = limit.unwrap_or(0);
-    let series = provider
-        .query_series(promql, start_ms, end_ms, step, limit)
+    provider
+        .query_series(promql, start_ms, end_ms, step, limit.unwrap_or(0))
+        .await
+}
+
+// ─── 标签深钻（需求 3：采集指标源已有 tag 信息） ─────────────────────
+
+/// 标签缓存 system_config key（JSON：`OpsMetricTagsVo`）
+pub(crate) const METRIC_TAG_CACHE_KEY: &str = "opsMetricTagCache";
+/// 深钻标签名上限（避免标签成千上万时逐标签取值拖垮保存/查询）
+pub(crate) const MAX_METRIC_TAG_LABELS: usize = 20;
+/// 单个标签采样取值上限
+pub(crate) const MAX_METRIC_TAG_VALUES: usize = 50;
+
+/// 指标标签视图（标签名 + 采样取值）
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsMetricLabelVo {
+    /// 标签名（如 instance / job / env）
+    pub name: String,
+    /// 采样取值（上限 [`MAX_METRIC_TAG_VALUES`]）
+    pub values: Vec<String>,
+}
+
+/// 指标标签深钻结果（缓存进 system_config）
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsMetricTagsVo {
+    /// 刷新时间（本地时间，展示用）
+    pub refreshed_at: String,
+    /// 标签清单
+    pub labels: Vec<OpsMetricLabelVo>,
+}
+
+/// 解析 `GET {base}/api/v1/labels` 响应 → 标签名列表（容忍 `data` 数组/顶层数组/对象数组）
+pub fn parse_metric_label_names(body: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let arr = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| v.as_array());
+    let mut out: Vec<String> = arr
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    x.as_str().map(str::to_string).or_else(|| {
+                        x.get("name")
+                            .or_else(|| x.get("label"))
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string)
+                    })
+                })
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 解析 `GET {base}/api/v1/label/<name>/values` 响应 → 取值列表（去重，保留源顺序）
+pub fn parse_metric_label_values(body: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let arr = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| v.as_array());
+    let mut seen = std::collections::HashSet::new();
+    arr.map(|a| {
+        a.iter()
+            .filter_map(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|s| seen.insert(s.to_string()))
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// 标签缓存时效（秒，30 分钟）：过期视为未缓存，由调用方主动刷新
+pub(crate) const METRIC_TAG_CACHE_TTL_SECS: u64 = 30 * 60;
+
+/// 标签缓存落库信封（在 `OpsMetricTagsVo` 外附加写入时间，供 TTL 判定）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpsMetricTagCacheEntry {
+    /// 写入时间（Unix 毫秒）
+    cached_at_ms: u64,
+    /// 标签深钻结果
+    tags: OpsMetricTagsVo,
+}
+
+/// 当前 Unix 毫秒（标签缓存 TTL 判定用）
+pub(crate) fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// 读取标签缓存：未缓存、解析失败或**已过期**（超过 [`METRIC_TAG_CACHE_TTL_SECS`]）
+/// 均返回 None，调用方据此主动刷新（避免智能体长期读到陈旧标签）。
+pub(crate) async fn read_metric_tags_cache(
+    mapper: &dyn crab_storage::SystemConfigMapper,
+) -> Option<OpsMetricTagsVo> {
+    let raw = read_system_config(mapper, METRIC_TAG_CACHE_KEY).await?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let entry: OpsMetricTagCacheEntry = serde_json::from_str(&raw).ok()?;
+    let age_ms = now_epoch_ms().saturating_sub(entry.cached_at_ms);
+    if age_ms > METRIC_TAG_CACHE_TTL_SECS.saturating_mul(1000) {
+        return None;
+    }
+    Some(entry.tags)
+}
+
+/// 标准 Prometheus 协议下深钻标签名 + 采样取值，并写入 system_config 缓存。
+///
+/// - `GET {base}/api/v1/labels` 取标签名（上限 [`MAX_METRIC_TAG_LABELS`]，非内部标签优先）
+/// - 逐个 `GET {base}/api/v1/label/<name>/values` 取采样取值（上限 [`MAX_METRIC_TAG_VALUES`]）
+/// - 401/403 走 Bearer→Token 重试（与指标名发现同一兼容策略）
+///
+/// 业务封装（custom）形态没有标准 labels 接口 → 返回 Err，不编造标签。
+pub(crate) async fn refresh_metric_tags(
+    mapper: &dyn crab_storage::SystemConfigMapper,
+    data_dir: &std::path::Path,
+) -> Result<OpsMetricTagsVo, String> {
+    use crate::config::prometheus_metric_provider::QueryApi;
+    let cfg = read_metric_source_config(mapper, data_dir).await;
+    if cfg.base_url.trim().is_empty() {
+        return Err(
+            "未配置外部指标源：请先在「系统配置 → 运维配置」中填写指标源地址并保存".into(),
+        );
+    }
+    if QueryApi::from_config(&cfg.api_type) == QueryApi::Custom {
+        return Err(
+            "业务封装指标源为单一查询端点，不提供标准 /api/v1/labels 接口，无法深钻标签；\
+             请改用原生 Prometheus 协议"
+                .into(),
+        );
+    }
+    let base = cfg.base_url.trim().trim_end_matches('/').to_string();
+    let allow = crate::config::http_egress::parse_allowlist(&cfg.allowlist);
+    let token = cfg.token.trim();
+
+    let names_body = prometheus_get(&format!("{base}/api/v1/labels"), &allow, token).await?;
+    let mut names = parse_metric_label_names(&names_body);
+    // 非内部标签（不以 "__" 开头）优先，保证 20 个上限优先落在真实业务 tag 上
+    names.sort_by(|a, b| {
+        a.starts_with("__")
+            .cmp(&b.starts_with("__"))
+            .then_with(|| a.cmp(b))
+    });
+    names.truncate(MAX_METRIC_TAG_LABELS);
+
+    let mut labels = Vec::with_capacity(names.len());
+    for name in names {
+        let encoded: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+        match prometheus_get(
+            &format!("{base}/api/v1/label/{encoded}/values"),
+            &allow,
+            token,
+        )
+        .await
+        {
+            Ok(body) => {
+                let mut values = parse_metric_label_values(&body);
+                values.truncate(MAX_METRIC_TAG_VALUES);
+                labels.push(OpsMetricLabelVo { name, values });
+            }
+            // 单个标签取值失败不拖垮整体（如权限受限的内部标签）
+            Err(e) => {
+                tracing::warn!(label = %name, error = %e, "[ops] 标签取值获取失败，跳过");
+                labels.push(OpsMetricLabelVo {
+                    name,
+                    values: Vec::new(),
+                });
+            }
+        }
+    }
+
+    let vo = OpsMetricTagsVo {
+        refreshed_at: chrono::Local::now()
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        labels,
+    };
+    // 落库信封带 cachedAtMs（TTL 判定），TTL 见 METRIC_TAG_CACHE_TTL_SECS
+    let entry = OpsMetricTagCacheEntry {
+        cached_at_ms: now_epoch_ms(),
+        tags: vo.clone(),
+    };
+    if let Ok(json) = serde_json::to_string(&entry) {
+        if let Err(e) = write_system_config(mapper, METRIC_TAG_CACHE_KEY, &json).await {
+            tracing::warn!(error = %e, "[ops] 标签缓存写入失败");
+        }
+    }
+    Ok(vo)
+}
+
+/// Prometheus 标准 GET（Bearer 优先，401/403 换 Token 重试）
+async fn prometheus_get(
+    url: &str,
+    allowlist: &[String],
+    token: &str,
+) -> Result<String, String> {
+    use crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES;
+    let auth: Option<(&str, &str)> = if token.is_empty() {
+        None
+    } else {
+        Some(("Bearer", token))
+    };
+    let (status, body) = crate::config::http_egress::fetch_text(
+        url,
+        allowlist,
+        true,
+        auth,
+        Some(HTTP_MAX_QUERY_RESPONSE_BYTES),
+    )
+    .await
+    .map_err(|e| format!("请求 {url} 失败: {e}"))?;
+    let (status, body) = if matches!(status, 401 | 403) && !token.is_empty() {
+        crate::config::http_egress::fetch_text(
+            url,
+            allowlist,
+            true,
+            Some(("Token", token)),
+            Some(HTTP_MAX_QUERY_RESPONSE_BYTES),
+        )
+        .await
+        .map_err(|e| format!("请求 {url} 失败: {e}"))?
+    } else {
+        (status, body)
+    };
+    if status != 200 {
+        let excerpt: String = body.chars().take(200).collect();
+        return Err(format!("{url} 返回 HTTP {status}，响应片段: {excerpt}"));
+    }
+    Ok(body)
+}
+
+/// 指标标签深钻（高级）：`refresh=false`（或缺省）且有缓存时直接回缓存，否则重新拉取并缓存
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_metric_tags(
+    state: State<'_, AppState>,
+    // Option：前端可省略该入参（缺省语义等同 false，命中缓存）
+    refresh: Option<bool>,
+) -> Result<Res<OpsMetricTagsVo>, AppError> {
+    require_advanced(&state).await?;
+    if !refresh.unwrap_or(false) {
+        if let Some(cached) = read_metric_tags_cache(&*state.system_config_mapper).await {
+            return Ok(Res::ok(cached));
+        }
+    }
+    let vo = refresh_metric_tags(&*state.system_config_mapper, &state.data_dir)
         .await
         .map_err(AppError::Business)?;
-    Ok(Res::ok(series))
+    Ok(Res::ok(vo))
 }
 
 /// 指标名发现返回（原生数据源 /api/v1/label/__name__/values）

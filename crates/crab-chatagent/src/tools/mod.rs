@@ -16,6 +16,7 @@
 //! - 看板组件 ([`widget`])
 //! - MCP 服务器配置管理 ([`mcp_server`])
 //! - 服务器运维 ([`ops_server`] / [`ops_monitor`] / [`ops_exec`] / [`ops_file`] / [`ops_backup`] / [`ops_datasource`])
+//! - 可观测（指标 + 链路） ([`observability`])
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,9 +29,9 @@ use crate::handler::{
     AgentSiteHandler, EmbeddingProvider, HttpExecHandler, McpHandler,
     McpServerConfigHandler, MemoryGraphHandler, MemoryOriHandler, MultiChannelHandler,
     MultimediaHandler, OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler,
-    OpsMonitorHandler, OpsServerHandler, ScheduleHandler, SearchClient, SkillHandler,
-    SkinEventHandler, SubAgentChatHandler, SubAgentHandler, TodoHandler, ToolLocalExecHandler,
-    WebFetchHandler, WidgetEventHandler, WidgetHandler,
+    OpsMonitorHandler, OpsObservabilityHandler, OpsServerHandler, ScheduleHandler, SearchClient,
+    SkillHandler, SkinEventHandler, SubAgentChatHandler, SubAgentHandler, TodoHandler,
+    ToolLocalExecHandler, WebFetchHandler, WidgetEventHandler, WidgetHandler,
 };
 use crate::usage::UsageLevel;
 
@@ -42,6 +43,7 @@ pub mod local;
 pub mod mcp;
 pub mod mcp_server;
 pub mod multimedia;
+pub mod observability;
 pub mod ops_backup;
 pub mod ops_datasource;
 pub mod ops_exec;
@@ -77,6 +79,9 @@ pub use mcp_server::{
     UpdateMcpServerTool,
 };
 pub use multimedia::GenerateImageTool;
+pub use observability::{
+    ListMetricTagsTool, QueryPromqlTool, QueryTraceByIdTool, SearchTracesTool,
+};
 pub use ops_backup::{GetRemoteBackupContentTool, ListRemoteBackupsTool, RestoreRemoteBackupTool};
 pub use ops_datasource::{
     AddDatasourceTool, DescribeTableTool, ExecSqlTool, GetDatasourceTool, KillSessionTool,
@@ -92,7 +97,7 @@ pub use ops_file::{
 pub use ops_monitor::{GetClusterOverviewTool, ListAlertsTool, QueryMetricsTool, ReportAlertTool};
 pub use ops_server::{
     AddServerTool, GetServerTool, PageServersTool, RemoveServerTool, SearchServersTool,
-    TestConnectionTool, UpdateServerTool,
+    TestServersConnectionTool, UpdateServerTool,
 };
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
@@ -138,13 +143,19 @@ impl ToolCategoryType {
     pub const OPS_SERVER: Self = Self {
         category_id: "server",
         display_name: "服务器资产",
-        description: "分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testConnection）",
+        description: "分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，批量 SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testServersConnection）",
     };
 
     pub const OPS_MONITOR: Self = Self {
         category_id: "monitor",
         display_name: "监控告警",
         description: "查询服务器指标采样序列、集群总览与告警列表（含数据库数据源告警，可按资源类型过滤），巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）",
+    };
+
+    pub const OPS_OBSERVABILITY: Self = Self {
+        category_id: "observability",
+        display_name: "可观测",
+        description: "查询外部指标源的 PromQL 时序数据（即时/范围），以及链路（Trace）数据：按 TraceID 精确查询链路、按服务/操作/状态/耗时与时间范围检索链路、列出指标源标签维度（queryPromql, queryTraceById, searchTraces, listMetricTags）",
     };
 
     pub const OPS_EXEC: Self = Self {
@@ -272,6 +283,7 @@ impl ToolCategoryType {
     pub const ALL: &[Self] = &[
         Self::OPS_SERVER,
         Self::OPS_MONITOR,
+        Self::OPS_OBSERVABILITY,
         Self::OPS_EXEC,
         Self::OPS_FILE,
         Self::OPS_BACKUP,
@@ -299,6 +311,7 @@ impl ToolCategoryType {
         match category_id {
             "server" => 1,
             "monitor" => 2,
+            "observability" => 3,
             "exec" => 3,
             "file" => 4,
             "backup" => 5,
@@ -450,6 +463,8 @@ pub struct ToolBuildContext {
     pub ops_backup_handler: Option<Arc<dyn OpsBackupHandler>>,
     /// 数据库数据源处理器（可选，运维模式数据源工具）
     pub ops_datasource_handler: Option<Arc<dyn OpsDatasourceHandler>>,
+    /// 可观测处理器（可选，高级模式提供 PromQL 指标查询与链路查询工具）
+    pub ops_observability_handler: Option<Arc<dyn OpsObservabilityHandler>>,
     /// 工具权限配置 Map
     pub permission_map: HashMap<String, ToolPermissionType>,
     /// 工具权限原始配置值（toolName → "ALLOW"/"ASK"/"DENY"）
@@ -506,6 +521,15 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         categories.push(build_category(
             &ToolCategoryType::OPS_MONITOR,
             ops_monitor::build_ops_monitor_tools(ctx),
+            permission_map,
+        ));
+    }
+
+    // 可观测工具（PromQL 指标 + 链路查询；使用等级：仅高级开放，且需注入可观测处理器）
+    if ctx.ops_observability_handler.is_some() && ctx.usage_level.at_least(UsageLevel::Advanced) {
+        categories.push(build_category(
+            &ToolCategoryType::OPS_OBSERVABILITY,
+            observability::build_ops_observability_tools(ctx),
             permission_map,
         ));
     }
@@ -827,7 +851,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "server",
             category_name: "服务器资产",
-            description: "分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testConnection）",
+            description: "分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，批量 SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testServersConnection）",
             tools: vec![
                 ToolMeta { name: "pageServer", description: "分页浏览全部服务器资产摘要；每页最多 100 条" },
                 ToolMeta { name: "searchServer", description: "按名称/IP 关键词、标签或 CIDR 网段检索服务器并分页" },
@@ -835,7 +859,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "addServer", description: "新增服务器资产（密码/私钥/客户端插件授权码，写入后自动做连接测试与系统识别）" },
                 ToolMeta { name: "updateServer", description: "修改服务器资产信息（标签、位置、连接参数）；不影响主机本身" },
                 ToolMeta { name: "removeServer", description: "删除服务器资产（同时清理其指标与告警数据，审计保留）；不可逆" },
-                ToolMeta { name: "testConnection", description: "对指定服务器发起 SSH 连接测试，返回连通性、延迟与系统发行版" },
+                ToolMeta { name: "testServersConnection", description: "批量测试服务器 SSH 连接（单台亦可），逐台独立返回连通性、延迟与系统发行版；不传 serverIds 时测试全部服务器，单次最多 50 台（超出需分批）" },
             ],
         },
         ToolCategoryMeta {
@@ -847,6 +871,17 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "getClusterOverview", description: "获取集群总览（服务器总数、在线/告警/离线分布、平均资源水位、TOP 占用主机）；回答整体状况类问题时优先使用" },
                 ToolMeta { name: "listAlerts", description: "查询告警列表（服务器与数据库数据源，可按 source=server/datasource 过滤资源类型，不传查全部），默认仅未恢复告警" },
                 ToolMeta { name: "reportAlert", description: "巡检发现服务/主机异常时上报告警，自动触发原因排查；仅落库一行告警" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "observability",
+            category_name: "可观测",
+            description: "查询外部指标源的 PromQL 时序数据（即时/范围），以及链路（Trace）数据：按 TraceID 精确查询链路、按服务/操作/状态/耗时与时间范围检索链路、列出指标源标签维度（queryPromql, queryTraceById, searchTraces, listMetricTags）",
+            tools: vec![
+                ToolMeta { name: "queryPromql", description: "使用 PromQL 查询外部指标源的时序数据；rangeMinutes 缺省为即时查询（返回当前值与标签），指定后按回看时长做范围查询；结果含序列标签与数据点（时间/值）" },
+                ToolMeta { name: "queryTraceById", description: "按 TraceID 精确查询链路，返回该链路的 span 结构（服务、操作、耗时、状态与父子调用关系）" },
+                ToolMeta { name: "searchTraces", description: "按条件与时间范围过滤检索链路（Trace）：可按服务/操作/状态/最小耗时过滤；startMs/endMs 指定 Unix 毫秒时间窗口，两者均缺省时按 lookbackMinutes 回看（默认 30 分钟）；limit 默认 15、上限 100" },
+                ToolMeta { name: "listMetricTags", description: "列出外部指标源已有的标签（tag）名与采样取值，用于选择 PromQL 的过滤维度；构造 PromQL 前不确定标签名时先调用" },
             ],
         },
         ToolCategoryMeta {

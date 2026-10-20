@@ -902,6 +902,8 @@ pub async fn build_chat_agent_only(
         ops_backup_handler: Some(data.ops_handlers.backup_handler()),
         // 数据源 handler（database 分类工具，04-运维智能体设计 §5.2.5b）
         ops_datasource_handler: Some(data.ops_handlers.datasource_handler()),
+        // 可观测 handler（指标 PromQL 查询 / 链路查询 / 标签深钻，高级「可观测」工具分类）
+        ops_observability_handler: Some(data.ops_handlers.observability_handler()),
         permission_map: permissions_map,
         tool_permissions,
         cron_inspection,

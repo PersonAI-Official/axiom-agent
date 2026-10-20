@@ -3,13 +3,32 @@
 //! 为工具测试提供所有 handler trait 的 Mock 实现。
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use crab_chatagent::handler::*;
 use crab_chatagent::tools::ToolBuildContext;
 use crab_chatagent::util::edit_engine::{self, FileEdit};
 use crab_chatagent::util::file_hash::{self, MAX_WRITE_BYTES};
+
+/// `MockSkillHandler::search` 收到的 embedding 入参记录（按 query 串键控，
+/// 避免并行用例相互干扰）：`None` = 调用时未带向量，`Some(len)` = 带了向量。
+pub static SEARCH_EMBEDDING_CALLS: Mutex<Vec<(String, Option<usize>)>> = Mutex::new(Vec::new());
+
+/// 查询某个 query 最近一次 `search` 调用收到的 embedding 入参
+/// （外层 `None` = 该 query 从未被检索过）
+pub fn last_search_embedding(query: &str) -> Option<Option<usize>> {
+    SEARCH_EMBEDDING_CALLS
+        .lock()
+        .ok()
+        .and_then(|calls| {
+            calls
+                .iter()
+                .rev()
+                .find(|(q, _)| q == query)
+                .map(|(_, emb)| *emb)
+        })
+}
 
 // ─── 本地文件操作的真实 fs 实现（两个 Mock handler 共用） ──────────
 //
@@ -543,7 +562,11 @@ impl SkillHandler for MockSkillHandler {
             resources: vec!["resource.md".to_string()],
         })
     }
-    fn search(&self, _query: &str, _embedding: Option<&[f32]>) -> Vec<skill::SkillVo> {
+    fn search(&self, query: &str, embedding: Option<&[f32]>) -> Vec<skill::SkillVo> {
+        // 记录入参，供测试断言「降级时传入的是 None」而非仅忽略
+        if let Ok(mut calls) = SEARCH_EMBEDDING_CALLS.lock() {
+            calls.push((query.to_string(), embedding.map(|e| e.len())));
+        }
         vec![skill::SkillVo {
             id: "skill-1".to_string(),
             name: "mock skill".to_string(),
@@ -836,6 +859,7 @@ pub fn build_mock_context() -> ToolBuildContext {
         ops_file_handler: None,
         ops_backup_handler: None,
         ops_datasource_handler: None,
+        ops_observability_handler: None,
         permission_map: HashMap::new(),
         tool_permissions: HashMap::new(),
         cron_inspection: false,

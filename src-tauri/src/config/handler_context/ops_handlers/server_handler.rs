@@ -1,11 +1,13 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use futures_util::StreamExt;
 use serde_json::Value;
 
 use crab_chatagent::handler::{
     OpsAuditBriefVo, OpsServerAddDto, OpsServerDetailVo, OpsServerHandler, OpsServerVo,
-    OpsTestConnectionVo,
+    OpsTestConnectionItemVo, OpsTestConnectionsVo, MAX_BATCH_TEST_SERVERS,
 };
 
 use crab_storage::OpsServerMetricPo;
@@ -17,7 +19,8 @@ use super::shared::{
 use crate::config::credential_crypto;
 use crate::config::time_format::local_time;
 use super::utils::{
-    metric_po_to_vo, normalize_auth_type, now_string, server_po_to_vo, write_back_test_result,
+    metric_po_to_vo, normalize_auth_type, now_string, server_po_to_vo, write_back_test_error,
+    write_back_test_result,
 };
 
 // ─── server（服务器资产） ────────────────────────────────────
@@ -305,25 +308,103 @@ impl OpsServerHandler for TauriOpsServerHandler {
         Ok(())
     }
 
-    fn test_connection(&self, server_id: &str) -> Result<OpsTestConnectionVo, String> {
-        self.deps.server_po(server_id)?;
-        // 强制新建连接做测试
-        block_on_async(self.deps.ssh_pool.disconnect(server_id));
-        let result = block_on_async(self.deps.ssh_pool.test_connection(server_id))?;
-        block_on_async(write_back_test_result(
-            &self.deps.ops_server_mapper,
-            server_id,
-            &result,
-        ));
-        Ok(OpsTestConnectionVo {
-            success: result.ok,
-            latency_ms: Some(result.latency_ms),
-            os_release: if result.distro.is_empty() {
-                None
-            } else {
-                Some(result.distro)
-            },
-            error: result.error,
+    fn test_connections(&self, server_ids: &[String]) -> Result<OpsTestConnectionsVo, String> {
+        if server_ids.is_empty() {
+            return Err("serverIds 不能为空，至少测试一台服务器".to_string());
+        }
+        // 入参去重保序（工具层已去重，此处再收口一次：直连调用重复 ID 会对同一台并发建连）
+        let mut seen = HashSet::new();
+        let ids: Vec<String> = server_ids
+            .iter()
+            .filter(|server_id| seen.insert(server_id.as_str()))
+            .cloned()
+            .collect();
+        if ids.len() > MAX_BATCH_TEST_SERVERS {
+            return Err(format!(
+                "单次最多测试 {MAX_BATCH_TEST_SERVERS} 台服务器，请分批调用"
+            ));
+        }
+        // 逐台并发测试并限流：单台失败不中断其余台，结果按入参顺序返回
+        let deps = self.deps.clone();
+        block_on_async(async move {
+            let results = futures_util::stream::iter(ids.into_iter().map(|server_id| {
+                let deps = deps.clone();
+                async move { test_one_connection(&deps, &server_id).await }
+            }))
+            .buffered(BATCH_TEST_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+            Ok::<OpsTestConnectionsVo, String>(summarize_test_results(results))
         })
+    }
+}
+
+/// 批量连接测试的并发上限（避免同时向大量主机发起 SSH 连接）
+const BATCH_TEST_CONCURRENCY: usize = 5;
+
+/// 批量连接测试 · 单台：服务器不存在/查询失败直接生成失败项，不发起连接
+async fn test_one_connection(deps: &Arc<OpsSharedDeps>, server_id: &str) -> OpsTestConnectionItemVo {
+    let po = match deps.ops_server_mapper.get_by_id(server_id).await {
+        Ok(Some(po)) => po,
+        Ok(None) => {
+            return failed_connection_item(server_id, "", "", format!("服务器不存在: {server_id}"))
+        }
+        Err(e) => {
+            return failed_connection_item(server_id, "", "", format!("查询服务器失败: {e}"))
+        }
+    };
+
+    // 强制新建连接做测试（同单台测试语义）
+    deps.ssh_pool.disconnect(server_id).await;
+    match deps.ssh_pool.test_connection(server_id).await {
+        Ok(result) => {
+            write_back_test_result(&deps.ops_server_mapper, server_id, &result).await;
+            OpsTestConnectionItemVo {
+                server_id: server_id.to_string(),
+                name: po.name.clone(),
+                host: po.host.clone(),
+                success: result.ok,
+                latency_ms: Some(result.latency_ms),
+                os_release: (!result.distro.is_empty()).then(|| result.distro.clone()),
+                error: result.error.clone(),
+            }
+        }
+        Err(e) => {
+            // 连接层直接报错（非 ok=false，如插件通道异常）：同样置离线，避免状态停留在旧值
+            write_back_test_error(&deps.ops_server_mapper, server_id).await;
+            failed_connection_item(server_id, &po.name, &po.host, e)
+        }
+    }
+}
+
+/// 构造连接测试失败项（未发起连接 / 连接层报错）
+fn failed_connection_item(
+    server_id: &str,
+    name: &str,
+    host: &str,
+    error: String,
+) -> OpsTestConnectionItemVo {
+    OpsTestConnectionItemVo {
+        server_id: server_id.to_string(),
+        name: name.to_string(),
+        host: host.to_string(),
+        success: false,
+        latency_ms: None,
+        os_release: None,
+        error: Some(error),
+    }
+}
+
+/// 汇总逐台结果（保持入参顺序）并生成一句话统计
+fn summarize_test_results(results: Vec<OpsTestConnectionItemVo>) -> OpsTestConnectionsVo {
+    let total = results.len();
+    let success_count = results.iter().filter(|item| item.success).count();
+    let failed_count = total - success_count;
+    OpsTestConnectionsVo {
+        total,
+        success_count,
+        failed_count,
+        summary: format!("批量连接测试完成：共 {total} 台，成功 {success_count} 台，失败 {failed_count} 台"),
+        results,
     }
 }

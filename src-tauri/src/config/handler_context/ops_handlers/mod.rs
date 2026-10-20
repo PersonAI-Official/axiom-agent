@@ -19,6 +19,7 @@ pub mod db_handler;
 pub mod exec_handler;
 pub mod file_handler;
 pub mod monitor_handler;
+pub mod observability_handler;
 pub mod server_handler;
 pub mod shared;
 pub mod utils;
@@ -28,6 +29,7 @@ pub use db_handler::*;
 pub use exec_handler::*;
 pub use file_handler::*;
 pub use monitor_handler::*;
+pub use observability_handler::*;
 pub use server_handler::*;
 pub use shared::*;
 pub use utils::*;
@@ -40,7 +42,7 @@ use std::sync::Arc;
 
 use crab_chatagent::handler::{
     OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler, OpsMonitorHandler,
-    OpsServerHandler,
+    OpsObservabilityHandler, OpsServerHandler,
 };
 
 #[cfg(test)]
@@ -56,6 +58,7 @@ pub struct OpsHandlers {
     file: Arc<TauriOpsFileHandler>,
     backup: Arc<TauriOpsBackupHandler>,
     datasource: Arc<TauriOpsDatasourceHandler>,
+    observability: Arc<TauriOpsObservabilityHandler>,
 }
 
 impl OpsHandlers {
@@ -67,6 +70,7 @@ impl OpsHandlers {
             file: Arc::new(TauriOpsFileHandler::new(deps.clone())),
             backup: Arc::new(TauriOpsBackupHandler::new(deps.clone())),
             datasource: Arc::new(TauriOpsDatasourceHandler::new(deps.clone())),
+            observability: Arc::new(TauriOpsObservabilityHandler::new(deps.clone())),
             deps,
         }
     }
@@ -128,6 +132,11 @@ impl OpsHandlers {
 
     pub fn datasource_handler(&self) -> Arc<dyn OpsDatasourceHandler> {
         self.datasource.clone()
+    }
+
+    /// 可观测 handler（指标 PromQL 查询 / 链路查询 / 标签深钻，高级「可观测」工具分类）
+    pub fn observability_handler(&self) -> Arc<dyn OpsObservabilityHandler> {
+        self.observability.clone()
     }
 
     /// 页面直连恢复（阶段 7 `ops_backup_restore` 命令）：跳过确认流，仍保留再备份与审计

@@ -8,7 +8,6 @@ export type OpsPage =
     | 'boardEdit'
     | 'servers'
     | 'datasources'
-    | 'observability'
     | 'chat'
     | 'schedule'
     | 'scan'
@@ -27,7 +26,6 @@ const opsPages: OpsPage[] = [
     'boardEdit',
     'servers',
     'datasources',
-    'observability',
     'chat',
     'schedule',
     'scan',

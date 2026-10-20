@@ -1206,7 +1206,7 @@ function gotoFindings() {
   pointer-events: none;
 }
 
-.head-search-input {
+.head-search .head-search-input {
   height: 24px;
   width: 160px;
   padding-left: 26px;
@@ -1257,6 +1257,8 @@ function gotoFindings() {
   flex: none;
   max-height: 360px;
   overflow: auto;
+  /* 滚到边界时不把滚动链传递给外层页面（否则页面会跟着一起滚） */
+  overscroll-behavior: contain;
 }
 
 .metric-table {
@@ -1277,7 +1279,8 @@ function gotoFindings() {
     position: sticky;
     top: 0;
     z-index: 1;
-    background: var(--app-bg-soft);
+    /* 粘性表头必须是不透明背景：原先引用的 --app-bg-soft 未定义，整条声明失效导致滚动时透出下方行 */
+    background: var(--app-white);
     font-size: 12px;
     font-weight: 600;
     color: var(--app-text-secondary);
@@ -1300,7 +1303,7 @@ function gotoFindings() {
 }
 
 thead th.col-server {
-  background: var(--app-bg-soft);
+  background: var(--app-white);
   z-index: 2;
 }
 

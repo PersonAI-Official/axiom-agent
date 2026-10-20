@@ -960,7 +960,7 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
   pointer-events: none;
 }
 
-.search-input {
+.search-box .search-input {
   padding-left: 36px;
   font-size: 14px;
 }

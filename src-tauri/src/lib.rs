@@ -1764,6 +1764,7 @@ pub fn run() {
             commands::ops::ops_metric_query,
             commands::ops::ops_metric_probe,
             commands::ops::ops_metric_names,
+            commands::ops::ops_metric_tags,
             commands::ops::ops_metric_nl_query,
             commands::ops::ops_trace_search,
             commands::ops::ops_trace_services,

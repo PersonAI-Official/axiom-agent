@@ -51,9 +51,11 @@ pub use ops::{
     OpsDatasourceVo, OpsDbSessionVo, OpsDeadlockInfoVo, OpsExecAcceptedVo, OpsExecHandler,
     OpsExecOutputVo,
     OpsExecRequestDto, OpsFileHandler, OpsMetricSampleVo, OpsMonitorHandler,
+    OpsObservabilityHandler, OpsTraceQueryReq,
     OpsRemoteBackupEntryVo, OpsRemoteDirEntryVo, OpsRiskAssessVo, OpsServerAddDto,
     OpsServerDetailVo, OpsServerHandler, OpsServerPageVo, OpsServerVo, OpsSlowSqlVo, OpsSqlRecordBriefVo,
-    OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionVo, OpsTopConsumerVo, RemoteDownloadOutcome,
+    OpsSqlResultVo, OpsTableInfoVo, OpsTestConnectionItemVo, OpsTestConnectionsVo,
+    OpsTestConnectionVo, OpsTopConsumerVo, MAX_BATCH_TEST_SERVERS, RemoteDownloadOutcome,
     RemoteReadOutcome, RemoteUploadOutcome,
 };
 pub use schedule::{ScheduleHandler, ScheduleTaskSaveDto, ScheduleTaskVo};

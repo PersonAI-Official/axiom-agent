@@ -76,6 +76,67 @@ struct PrometheusConfig {
     series_path: String,
 }
 
+/// 单台服务器一轮采集的「有效来源」（需求 8：配置外部指标源后资源指标改由外部源提供）
+///
+/// - `Ssh`：仅 SSH 采集（未配置外部源、非高级等级，或服务器级显式 `ssh`）
+/// - `Mixed`：SSH 全量采样 + 外部资源字段级 merge —— SSH 仍运行以保留服务/进程/端口
+///   探测与相关告警，仅资源类字段（CPU/内存/磁盘/网络/磁盘 IO 等）以外部源为准
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    Ssh,
+    Mixed,
+}
+
+impl SourceKind {
+    /// 有效来源标识（调试日志用）。注意落库 `ops_server_metric.source` 由 Provider 填充：
+    /// SSH 采到 `ssh`、外部采到 `prometheus`（`mixed` 双源 merge 后取外部来源，见
+    /// [`merge_with_external`]），因此不能用本函数的结果直接写死落库列。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceKind::Ssh => "ssh",
+            SourceKind::Mixed => "mixed",
+        }
+    }
+
+    /// 是否需要外部指标源采集（SSH 两种来源下均运行，故无 `needs_ssh`）
+    pub fn needs_external(self) -> bool {
+        !matches!(self, SourceKind::Ssh)
+    }
+}
+
+/// 解析本轮采集的有效来源（需求 2 / 需求 8，用户决策：mixed 语义）。
+///
+/// 语义真值表：
+///
+/// | 高级等级 | 全局指标源地址非空 | server.metric_source | 有效来源 |
+/// |---------|------------------|----------------------|---------|
+/// | 否      | —                | 任意                  | ssh     |
+/// | 是      | 否                | 任意                  | ssh     |
+/// | 是      | 是                | 显式 `ssh`           | ssh（尊重显式选择）|
+/// | 是      | 是                | 空 / `prometheus` / `mixed` / 未知 | mixed |
+///
+/// 即：其他使用等级与未配置外部源时一律纯 SSH；一旦高级模式下配置了全局指标源地址，
+/// 资源指标改由外部指标源提供，**SSH 仍运行**（mixed：服务/进程/端口探测与告警依赖 SSH）。
+/// 服务器级显式 `ssh` 被尊重（覆盖回纯 SSH）；取消全局指标源配置即整体回到纯 SSH（可逆）。
+pub fn resolve_effective_source(
+    server_metric_source: &str,
+    usage_level: crab_chatagent::UsageLevel,
+    global_url_configured: bool,
+) -> SourceKind {
+    if !usage_level.at_least(crab_chatagent::UsageLevel::Advanced) {
+        return SourceKind::Ssh;
+    }
+    if !global_url_configured {
+        return SourceKind::Ssh;
+    }
+    // 服务器级显式 ssh：尊重显式选择，不启用外部源
+    if server_metric_source.trim().eq_ignore_ascii_case("ssh") {
+        return SourceKind::Ssh;
+    }
+    // 空 / prometheus / mixed / 未知值 → 双源（外部提供资源指标，SSH 保留探测）
+    SourceKind::Mixed
+}
+
 use super::notify::NotifyDispatcher;
 use super::ssh_connection_pool::SshConnectionPool;
 
@@ -732,10 +793,9 @@ impl OpsMetricCollector {
     /// 采集全部非离线服务器（信号量限流 8 并发）；
     /// 有未恢复「主机失联」告警的离线服务器也一并探测，恢复连通即可自动转 online
     pub async fn collect_all(self: &Arc<Self>) -> Result<(), String> {
-        // 使用等级每轮重读：告警链路仅高级运行（等级切换后下一轮生效，无需重启）
-        let alerts_enabled = super::usage_level::read_usage_level(&self.system_config_mapper)
-            .await
-            .at_least(crab_chatagent::UsageLevel::Advanced);
+        // 使用等级每轮重读：告警链路与外部指标源切换均仅高级运行（切换后下一轮生效，无需重启）
+        let usage_level = super::usage_level::read_usage_level(&self.system_config_mapper).await;
+        let alerts_enabled = usage_level.at_least(crab_chatagent::UsageLevel::Advanced);
         let servers = self
             .ops_server_mapper
             .select_all()
@@ -760,7 +820,7 @@ impl OpsMetricCollector {
             // 恢复连通后由状态流转自动转回 online
             servers
         };
-        self.collect_targets(targets, alerts_enabled).await;
+        self.collect_targets(targets, usage_level).await;
         self.emit_data_updated("collect");
         Ok(())
     }
@@ -785,10 +845,8 @@ impl OpsMetricCollector {
         for sid in &ids {
             self.ssh_connection_pool.disconnect(sid).await;
         }
-        let alerts_enabled = super::usage_level::read_usage_level(&self.system_config_mapper)
-            .await
-            .at_least(crab_chatagent::UsageLevel::Advanced);
-        self.collect_targets(targets, alerts_enabled).await;
+        let usage_level = super::usage_level::read_usage_level(&self.system_config_mapper).await;
+        self.collect_targets(targets, usage_level).await;
         self.emit_data_updated("refresh");
 
         let fail_counts = self.fail_counts.lock().await;
@@ -810,7 +868,12 @@ impl OpsMetricCollector {
         Ok(results)
     }
 
-    async fn collect_targets(self: &Arc<Self>, targets: Vec<OpsServerPo>, alerts_enabled: bool) {
+    async fn collect_targets(
+        self: &Arc<Self>,
+        targets: Vec<OpsServerPo>,
+        usage_level: crab_chatagent::UsageLevel,
+    ) {
+        let alerts_enabled = usage_level.at_least(crab_chatagent::UsageLevel::Advanced);
         let (cpu_threshold, memory_threshold, disk_threshold, conn_threshold, thread_threshold, bandwidth_threshold, max_fail_count, retention_hours) =
             self.read_thresholds().await;
         let net_config = self.read_net_config().await;
@@ -820,6 +883,8 @@ impl OpsMetricCollector {
 
         // 外部 Prometheus 指标源：配置变更时重建 Provider，保持网络/磁盘 prev 计数状态
         let prom_config = self.read_prometheus_config().await;
+        // 需求 8：全局指标源地址非空 + 高级 → 资源指标改由外部来源提供（见 resolve_effective_source）
+        let global_url_configured = !prom_config.base_url.trim().is_empty();
         {
             let mut current = self.prom_config.lock().unwrap();
             let changed = current.as_ref() != Some(&prom_config);
@@ -851,6 +916,15 @@ impl OpsMetricCollector {
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             let critical_ports = critical_ports.clone();
             let critical_procs = critical_procs.clone();
+            // 每台解析本轮有效来源（高级 + 全局指标源地址非空 → mixed：外部给资源指标，SSH 仍跑探测）
+            let effective_source =
+                resolve_effective_source(&server.metric_source, usage_level, global_url_configured);
+            tracing::debug!(
+                server_id = %server.id,
+                configured = %server.metric_source,
+                effective = effective_source.as_str(),
+                "[ops] 本轮指标采集来源"
+            );
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 // 按台硬超时：底层 SSH/gRPC exec 无超时，连接半开时会无限挂起并
@@ -872,6 +946,7 @@ impl OpsMetricCollector {
                         flap_config,
                         spike_config,
                         alerts_enabled,
+                        effective_source,
                     ),
                 )
                 .await
@@ -924,26 +999,43 @@ impl OpsMetricCollector {
         flap_config: (i64, u32),
         spike_config: (f64, f64, f64),
         alerts_enabled: bool,
+        effective_source: SourceKind,
     ) -> Result<(), String> {
         let ping_target = self.read_ping_target().await;
-        let mut sample = self.ssh_provider.collect(server, &ping_target).await?;
-        let is_windows = sample.is_windows;
-        let command = sample.command.clone();
-
-        // 外部 Prometheus 指标源：字段级混合（merge），SSH 保持服务/容器/URL 探测字段
         let prom_provider = self.prom_provider.lock().unwrap().clone();
-        if alerts_enabled && (server.metric_source == "prometheus" || server.metric_source == "mixed") {
-            if let Some(provider) = prom_provider {
-            match provider.collect(server, &ping_target).await {
-                Ok(external) => {
-                    sample = merge_with_external(sample, external);
-                }
-                Err(e) => {
-                    tracing::warn!(server_id = %server.id, error = %e, "[ops] Prometheus 指标采集失败，回退到 SSH");
+
+        // SSH 恒运行：mixed 语义下资源指标由外部源覆盖，但服务/容器/URL 探测与
+        // 关键端口/进程存活告警仍依赖 SSH 全量采样
+        let mut sample = self.ssh_provider.collect(server, &ping_target).await?;
+
+        // 需求 8（用户决策：mixed 语义）：高级 + 已配置全局指标源 → 资源类字段以外部源为准，
+        // 与 SSH 采样做字段级 merge
+        if effective_source.needs_external() {
+            match prom_provider {
+                Some(provider) => match provider.collect(server, &ping_target).await {
+                    Ok(external) => {
+                        sample = merge_with_external(sample, external);
+                    }
+                    // blocker：外部源（Prometheus）抖动/失败绝不能算作本机采样失败 ——
+                    // 保留 SSH 采样，不判失联、不触发「主机失联」critical
+                    Err(e) => {
+                        tracing::warn!(
+                            server_id = %server.id,
+                            error = %e,
+                            "[ops] 外部指标源采集失败，保留 SSH 采样（不计采样失败）"
+                        );
+                    }
+                },
+                None => {
+                    tracing::warn!(
+                        server_id = %server.id,
+                        "[ops] 已配置全局指标源但 Provider 未就绪，本轮仅 SSH 采样"
+                    );
                 }
             }
         }
-    }
+        let is_windows = sample.is_windows;
+        let command = sample.command.clone();
 
         // 突增基线：当前样本入窗前的窗口均值（样本不足 SPIKE_MIN_SAMPLES 时为 None，不判定）
         let rate_baseline = {

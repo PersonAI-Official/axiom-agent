@@ -24,7 +24,6 @@ export const PAGE_MIN_LEVEL: Record<string, UsageLevel> = {
     trends: 'advanced',
     reports: 'advanced',
     collectLog: 'advanced',
-    observability: 'advanced',
 }
 
 /** 指标采集相关能力（数据源指标图表 / 手动采集）全等级开放：

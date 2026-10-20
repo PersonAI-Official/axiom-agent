@@ -48,6 +48,23 @@ pub async fn write_back_test_result(
     }
 }
 
+/// 连接测试在**连接层直接报错**（`Err`，非 `ok=false`）时的状态回写：一律置离线。
+///
+/// 与 handler 侧 `ops_handlers::utils::write_back_test_error` 同逻辑：`Err` 同属
+/// 「连不上」，不回写会让 `ops_server.status` 停留在旧值（如仍显示在线）；
+/// `last_connected_at` 保留最近一次成功连接时间（传 `None` 不覆写该列）。
+pub async fn write_back_test_error(
+    ops_server_mapper: &Arc<dyn crab_storage::OpsServerMapper>,
+    server_id: &str,
+) {
+    if let Err(e) = ops_server_mapper
+        .update_status(server_id, "offline", None)
+        .await
+    {
+        tracing::warn!(server_id, error = %e, "[ops] 回写服务器离线状态失败（连接测试报错）");
+    }
+}
+
 /// 确保内置「运维助手」的运行时初始化完成（幂等）：
 /// 智能体身份由常量 [`OPS_AGENT_ID`] / [`OPS_AGENT_NAME`] 表达（ai_agent 表已移除）。
 /// 初始化内容：创建工作空间目录；system_config 的 `workspacePath` 为空时写入该路径；

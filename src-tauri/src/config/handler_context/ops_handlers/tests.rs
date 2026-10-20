@@ -9,6 +9,7 @@ use crab_storage::{
 
 use super::*;
 use crate::config::ssh_connection_pool::SshConnectionPool;
+use crab_chatagent::handler::MAX_BATCH_TEST_SERVERS;
 
 const OPS_DDL: &str = r#"
     CREATE TABLE IF NOT EXISTS `ops_server` (
@@ -1259,8 +1260,20 @@ async fn server_handler_rejects_unbound_server() {
     );
 
     let handler = TauriOpsServerHandler::new(deps.clone());
-    // getServer / testConnection 不做白名单校验（updateServer / removeServer 仍校验）
+    // getServer / testServersConnection 不做白名单校验（updateServer / removeServer 仍校验）
     assert!(handler.get_server("srv-2").unwrap().is_some());
+    // 批量连接测试按「服务器不存在」逐台失败返回，而非白名单拒绝（证明未走 authorize_server_id）
+    let batch = handler.test_connections(&["ghost".to_string()]).unwrap();
+    assert_eq!((batch.total, batch.failed_count), (1, 1));
+    assert!(
+        batch.results[0]
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("服务器不存在"),
+        "连接测试不受会话绑定白名单限制：{:?}",
+        batch.results[0].error
+    );
     let err = handler
         .update_server("srv-2", serde_json::json!({"name": "x"}))
         .unwrap_err();
@@ -1275,6 +1288,81 @@ async fn server_handler_rejects_unbound_server() {
         .unwrap();
 
     deps.clear_context_if("q1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_handler_batch_test_connections_validates_input_and_isolates_failures() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+    server_mapper
+        .insert(&server_po("srv-1", "web-01", "online", ""))
+        .await
+        .unwrap();
+
+    let handler = TauriOpsServerHandler::new(deps.clone());
+    // 空列表直接拒绝
+    assert!(handler
+        .test_connections(&[])
+        .unwrap_err()
+        .contains("不能为空"));
+    // 超过单次上限直接拒绝（避免一次同步发起过多 SSH 连接）
+    let too_many: Vec<String> = (0..=MAX_BATCH_TEST_SERVERS)
+        .map(|index| format!("srv-{index}"))
+        .collect();
+    assert_eq!(too_many.len(), MAX_BATCH_TEST_SERVERS + 1);
+    assert!(handler
+        .test_connections(&too_many)
+        .unwrap_err()
+        .contains("最多测试"));
+    // cap 按去重后长度判断：51 个重复 ID 去重后只剩 1 台，放行且只测一次
+    // （用不存在的 ghost 保证不发起 SSH）
+    let repeated = vec!["ghost".to_string(); MAX_BATCH_TEST_SERVERS + 1];
+    let deduped = handler.test_connections(&repeated).unwrap();
+    assert_eq!(
+        (deduped.total, deduped.failed_count),
+        (1, 1),
+        "重复 ID 去重后只测一台"
+    );
+    // 不存在的服务器逐台失败返回（不发起连接），结果与入参顺序一致、其余项不受影响
+    let vo = handler
+        .test_connections(&["ghost-a".to_string(), "ghost-b".to_string()])
+        .unwrap();
+    assert_eq!((vo.total, vo.success_count, vo.failed_count), (2, 0, 2));
+    assert!(vo.summary.contains("共 2 台"));
+    assert_eq!(vo.results[0].server_id, "ghost-a");
+    assert_eq!(vo.results[1].server_id, "ghost-b");
+    assert!(vo
+        .results
+        .iter()
+        .all(|item| !item.success && item.latency_ms.is_none() && item.error.is_some()));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn write_back_test_error_marks_server_offline() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, _) = test_deps(&dir, &dir, None).await;
+    let mut po = server_po("srv-1", "web-01", "online", "");
+    po.last_connected_at = Some("2026-01-01 00:00:00".to_string());
+    server_mapper.insert(&po).await.unwrap();
+
+    // 连接层报错（Err，非 ok=false）：状态由 online 回退为 offline
+    write_back_test_error(&deps.ops_server_mapper, "srv-1").await;
+    let after = server_mapper.get_by_id("srv-1").await.unwrap().unwrap();
+    assert_eq!(after.status, "offline", "连接测试 Err 也要置离线");
+    // last_connected_at 保留最近一次成功连接时间（mapper 传 None 不覆写该列，
+    // 与既有 ok=false 分支一致）
+    assert_eq!(
+        after.last_connected_at.as_deref(),
+        Some("2026-01-01 00:00:00"),
+        "离线不清空最近连接时间"
+    );
+
+    // 资产不存在时不 panic（UPDATE 影响 0 行）
+    write_back_test_error(&deps.ops_server_mapper, "ghost").await;
+
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1459,10 +1547,12 @@ fn agent_gate_tools_registers_file_write_tools() {
 
 #[test]
 fn migrate_tool_permissions_value_rewrites_legacy_keys() {
-    // 旧 key：replaceFileContent → editFileByReplace（值保留）；writeFileRange 残留删除；其余原样
+    // 旧 key：replaceFileContent → editFileByReplace（值保留）；writeFileRange 残留删除；
+    // testConnection 更名为 testServersConnection（值保留）；其余原样
     let v = serde_json::json!({
         "replaceFileContent": {"permission": "ask", "confirmLevel": "high"},
         "writeFileRange": "ask",
+        "testConnection": "ask",
         "deleteFile": "run"
     });
     let migrated = migrate_tool_permissions_value(v);
@@ -1472,6 +1562,11 @@ fn migrate_tool_permissions_value_rewrites_legacy_keys() {
     );
     assert!(migrated.get("replaceFileContent").is_none());
     assert!(migrated.get("writeFileRange").is_none());
+    assert_eq!(
+        migrated.get("testServersConnection").unwrap(),
+        &serde_json::json!("ask")
+    );
+    assert!(migrated.get("testConnection").is_none());
     assert_eq!(migrated.get("deleteFile").unwrap(), &serde_json::json!("run"));
     // 非对象输入原样返回
     assert_eq!(
@@ -1480,3 +1575,336 @@ fn migrate_tool_permissions_value_rewrites_legacy_keys() {
     );
 }
 
+
+// ─── 可观测 / 采集切换（需求 3 / 4 / 8） ──────────────────────
+
+/// 有效来源真值表（用户决策：mixed 语义 —— 外部提供资源指标，SSH 仍运行保留探测与告警）
+#[test]
+fn resolve_effective_source_truth_table() {
+    use crate::config::ops_metric_collector::{resolve_effective_source, SourceKind};
+    use crab_chatagent::UsageLevel;
+
+    // 非高级：无论服务器级配置与全局地址如何，一律 SSH（需求 2）
+    for configured in ["ssh", "prometheus", "mixed", ""] {
+        for url_configured in [false, true] {
+            assert_eq!(
+                resolve_effective_source(configured, UsageLevel::Basic, url_configured),
+                SourceKind::Ssh,
+                "非高级等级应恒为 SSH: configured={configured} url={url_configured}"
+            );
+        }
+    }
+    // 高级但未配置全局指标源地址：一律 SSH（可逆：取消配置即回退）
+    for configured in ["ssh", "prometheus", "mixed", ""] {
+        assert_eq!(
+            resolve_effective_source(configured, UsageLevel::Advanced, false),
+            SourceKind::Ssh,
+            "未配置全局指标源时应回退 SSH: configured={configured}"
+        );
+    }
+    // 高级 + 已配置全局指标源：服务器级显式 ssh 被尊重（不再被无条件覆盖）
+    for explicit in ["ssh", "SSH", " ssh "] {
+        assert_eq!(
+            resolve_effective_source(explicit, UsageLevel::Advanced, true),
+            SourceKind::Ssh,
+            "服务器级显式 ssh 必须被尊重: configured={explicit:?}"
+        );
+    }
+    // 其余（空 / prometheus / mixed / 未知值）→ mixed：资源指标取外部，SSH 仍运行
+    for configured in ["", "prometheus", "mixed", "unknown", "PROMETHEUS"] {
+        assert_eq!(
+            resolve_effective_source(configured, UsageLevel::Advanced, true),
+            SourceKind::Mixed,
+            "高级 + 全局指标源已配置应为 mixed 双源: configured={configured:?}"
+        );
+    }
+    // 中间等级同样不启用外部源
+    assert_eq!(
+        resolve_effective_source("prometheus", UsageLevel::Intermediate, true),
+        SourceKind::Ssh
+    );
+    // SourceKind 辅助语义
+    assert!(!SourceKind::Ssh.needs_external());
+    assert!(SourceKind::Mixed.needs_external());
+    assert_eq!(SourceKind::Ssh.as_str(), "ssh");
+    assert_eq!(SourceKind::Mixed.as_str(), "mixed");
+}
+
+/// 标签深钻：`/api/v1/labels` 响应 → 标签名列表
+#[test]
+fn parse_metric_label_names_from_prometheus_response() {
+    use crate::commands::ops::parse_metric_label_names;
+
+    // 标准 Prometheus 形状：{"status":"success","data":[...]}
+    let names = parse_metric_label_names(
+        r#"{"status":"success","data":["job","instance","__name__","instance","env",""]}"#,
+    );
+    assert_eq!(names, vec!["__name__", "env", "instance", "job"]);
+    // 顶层数组与对象数组（{"name":..}）兼容
+    let names = parse_metric_label_names(r#"["b","a"]"#);
+    assert_eq!(names, vec!["a", "b"]);
+    let names = parse_metric_label_names(r#"{"data":[{"name":"job"},{"label":"env"},{"x":1}]}"#);
+    assert_eq!(names, vec!["env", "job"]);
+    // 无法识别 / 非 JSON → 空列表（不编造）
+    assert!(parse_metric_label_names(r#"{"status":"success"}"#).is_empty());
+    assert!(parse_metric_label_names("boom").is_empty());
+    assert!(parse_metric_label_names("").is_empty());
+}
+
+/// 标签深钻：`/api/v1/label/<name>/values` 响应 → 取值列表（去重、保留源顺序）
+#[test]
+fn parse_metric_label_values_dedupes_and_keeps_order() {
+    use crate::commands::ops::parse_metric_label_values;
+
+    let values = parse_metric_label_values(
+        r#"{"status":"success","data":["prod","dev","prod"," staging ",""]}"#,
+    );
+    assert_eq!(values, vec!["prod", "dev", "staging"]);
+    assert!(parse_metric_label_values("[]").is_empty());
+    assert!(parse_metric_label_values("{bad json").is_empty());
+}
+
+/// 时间范围优先级：startMs/endMs 齐备时覆盖 lookbackMinutes（需求 5）
+#[test]
+fn trace_request_prefers_explicit_time_range_over_lookback() {
+    use crate::commands::ops::{build_trace_request, OpsTraceSearchParams};
+
+    let start_ms = 1_700_000_000_000u64;
+    let end_ms = 1_700_000_600_000u64;
+    let params = OpsTraceSearchParams {
+        service: Some("checkout".into()),
+        state: Some("error".into()),
+        min_duration_ms: Some(500),
+        limit: Some(5),
+        // lookback 与显式范围同时给出：显式范围优先
+        lookback_minutes: Some(1),
+        start_ms: Some(start_ms),
+        end_ms: Some(end_ms),
+        ..Default::default()
+    };
+    let (url, method, headers, body) = build_trace_request("http://jaeger:16686/", &params).unwrap();
+    assert_eq!(method, "get");
+    assert!(headers.is_empty());
+    assert!(body.is_none());
+    assert!(url.starts_with("http://jaeger:16686/api/traces?"), "url={url}");
+    // Jaeger 约定：微秒
+    assert!(url.contains("start=1700000000000000"), "url={url}");
+    assert!(url.contains("end=1700000600000000"), "url={url}");
+    assert!(url.contains("service=checkout"));
+    assert!(url.contains("minDuration=500000"));
+    assert!(url.contains("limit=5"));
+    // state=error → tags={"error":"true"}（URL 编码）
+    assert!(url.contains("tags=%7B%22error%22%3A%22true%22%7D"), "url={url}");
+
+    // 二者不齐备（仅 end）→ 回退 lookback，不再使用显式值
+    let params = OpsTraceSearchParams {
+        service: Some("checkout".into()),
+        lookback_minutes: Some(30),
+        end_ms: Some(end_ms),
+        ..Default::default()
+    };
+    let (url, _, _, _) = build_trace_request("http://jaeger:16686", &params).unwrap();
+    assert!(!url.contains("end=1700000600000000"), "url={url}");
+
+    // end <= start 视为无效范围 → 回退 lookback
+    let params = OpsTraceSearchParams {
+        service: Some("checkout".into()),
+        lookback_minutes: Some(30),
+        start_ms: Some(end_ms),
+        end_ms: Some(start_ms),
+        ..Default::default()
+    };
+    let (url, _, _, _) = build_trace_request("http://jaeger:16686", &params).unwrap();
+    assert!(!url.contains("start=1700000600000000"), "url={url}");
+}
+
+/// 链路标准协议收敛：TraceID 精确查询不要求 service，缺 service 的条件查询报错（需求 4）
+#[test]
+fn trace_request_by_trace_id_without_service() {
+    use crate::commands::ops::{build_trace_request, OpsTraceSearchParams};
+
+    let params = OpsTraceSearchParams {
+        trace_id: Some("abc123".into()),
+        ..Default::default()
+    };
+    let (url, _, _, _) = build_trace_request("http://jaeger:16686", &params).unwrap();
+    assert_eq!(url, "http://jaeger:16686/api/trace/abc123");
+
+    let params = OpsTraceSearchParams {
+        service: Some("   ".into()),
+        ..Default::default()
+    };
+    let err = build_trace_request("http://jaeger:16686", &params).unwrap_err();
+    assert!(format!("{err}").contains("服务名"), "实际报错: {err}");
+}
+
+/// 链路响应解析：识别 traces 数组 / 无法识别结构降级 raw / 非 JSON 降级 rawText
+#[test]
+fn parse_trace_query_response_shapes() {
+    use crate::commands::ops::parse_trace_query_response;
+
+    let v = parse_trace_query_response(r#"{"data":[{"traceID":"a"},{"traceID":"b"}]}"#);
+    assert_eq!(v["count"], 2);
+    assert_eq!(v["traces"][0]["traceID"], "a");
+    assert_eq!(v["truncated"], false);
+
+    let v = parse_trace_query_response(r#"[{"traceID":"a"}]"#);
+    assert_eq!(v["count"], 1);
+
+    let v = parse_trace_query_response(r#"{"status":"success"}"#);
+    assert_eq!(v["raw"]["status"], "success");
+
+    let v = parse_trace_query_response("<html>bad gateway</html>");
+    assert_eq!(v["rawText"], "<html>bad gateway</html>");
+}
+
+/// 链路 state 过滤：error → error=true；success → error=false；all/其他不下发 tags
+#[test]
+fn trace_request_state_filters_error_true_and_false() {
+    use crate::commands::ops::{build_trace_request, OpsTraceSearchParams};
+
+    let build = |state: &str| {
+        let params = OpsTraceSearchParams {
+            service: Some("checkout".into()),
+            state: Some(state.into()),
+            ..Default::default()
+        };
+        build_trace_request("http://jaeger:16686", &params).unwrap().0
+    };
+
+    assert!(
+        build("error").contains("tags=%7B%22error%22%3A%22true%22%7D"),
+        "state=error 应下发 error=true"
+    );
+    let url = build("success");
+    assert!(
+        url.contains("tags=%7B%22error%22%3A%22false%22%7D"),
+        "state=success 应下发 error=false（不能静默等价 all）: {url}"
+    );
+    for state in ["all", "unknown", ""] {
+        assert!(
+            !build(state).contains("tags="),
+            "state={state} 不应下发 tags 过滤"
+        );
+    }
+}
+
+/// 链路输入健壮性：traceId 白名单校验、巨值限幅 + saturating 换算（不 panic）
+#[test]
+fn trace_request_validates_trace_id_and_saturates_huge_inputs() {
+    use crate::commands::ops::{
+        build_trace_request, OpsTraceSearchParams, MAX_TRACE_LOOKBACK_MINUTES,
+        MAX_TRACE_MIN_DURATION_MS,
+    };
+
+    // 1) traceId 非法字符 → Validation，且不拼进 URL
+    for bad in ["abc/../etc", "a b", "x?y=1", "trace#1", "中文"] {
+        let params = OpsTraceSearchParams {
+            trace_id: Some(bad.into()),
+            ..Default::default()
+        };
+        let err = build_trace_request("http://jaeger:16686", &params).unwrap_err();
+        assert!(
+            format!("{err}").contains("traceId"),
+            "非法 traceId {bad:?} 应报 traceId 校验错误，实际: {err}"
+        );
+    }
+    // 合法字符（含 - _）正常，且拼接前编码
+    let params = OpsTraceSearchParams {
+        trace_id: Some("abc-123_XY".into()),
+        ..Default::default()
+    };
+    let (url, _, _, _) = build_trace_request("http://jaeger:16686/", &params).unwrap();
+    assert_eq!(url, "http://jaeger:16686/api/trace/abc-123_XY");
+
+    // 2) 巨值不 panic：lookback 限幅 ≤1440 分钟、minDuration 限幅 ≤1 天
+    let params = OpsTraceSearchParams {
+        service: Some("svc".into()),
+        lookback_minutes: Some(u64::MAX),
+        min_duration_ms: Some(u64::MAX),
+        ..Default::default()
+    };
+    let (url, _, _, _) = build_trace_request("http://jaeger:16686", &params).unwrap();
+    let qs_num = |key: &str| -> u64 {
+        url.split(&format!("{key}="))
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("URL 缺少 {key}: {url}"))
+    };
+    assert_eq!(qs_num("limit"), 15);
+    assert_eq!(
+        qs_num("minDuration"),
+        MAX_TRACE_MIN_DURATION_MS.saturating_mul(1000),
+        "minDuration 应限幅到 1 天: {url}"
+    );
+    let span_us = qs_num("end") - qs_num("start");
+    assert_eq!(
+        span_us,
+        MAX_TRACE_LOOKBACK_MINUTES.saturating_mul(60).saturating_mul(1_000_000),
+        "lookback 应限幅到 1440 分钟: {url}"
+    );
+
+    // 3) start/end 巨值走 saturating_mul，不 panic
+    let params = OpsTraceSearchParams {
+        service: Some("svc".into()),
+        start_ms: Some(u64::MAX - 1),
+        end_ms: Some(u64::MAX),
+        ..Default::default()
+    };
+    let (url, _, _, _) = build_trace_request("http://jaeger:16686", &params).unwrap();
+    assert!(url.contains("start=") && url.contains("end="));
+}
+
+/// 标签缓存 TTL：新鲜缓存命中、过期缓存视为未命中（触发主动刷新）、旧格式安全降级
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metric_tags_cache_respects_ttl() {
+    use crate::commands::ops::{
+        now_epoch_ms, read_metric_tags_cache, write_system_config, METRIC_TAG_CACHE_KEY,
+        METRIC_TAG_CACHE_TTL_SECS,
+    };
+
+    let dir = std::env::temp_dir().join(format!("ops-tags-ttl-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
+
+    // 未缓存 → None
+    assert!(read_metric_tags_cache(mapper).await.is_none());
+
+    let tags = r#"{"refreshedAt":"2026-10-20 17:00:00","labels":[{"name":"job","values":["node-exporter"]}]}"#;
+    // 新鲜缓存 → 命中且字段反序列化正确
+    let fresh = format!(r#"{{"cachedAtMs":{},"tags":{tags}}}"#, now_epoch_ms());
+    write_system_config(mapper, METRIC_TAG_CACHE_KEY, &fresh)
+        .await
+        .unwrap();
+    let cached = read_metric_tags_cache(mapper)
+        .await
+        .expect("新鲜缓存应命中");
+    assert_eq!(cached.labels.len(), 1);
+    assert_eq!(cached.labels[0].name, "job");
+    assert_eq!(cached.labels[0].values, vec!["node-exporter".to_string()]);
+
+    // 超出 TTL（TTL+1s）→ None（调用方据此主动刷新，不再永远读旧值）
+    let expired_ms = now_epoch_ms()
+        .saturating_sub(METRIC_TAG_CACHE_TTL_SECS.saturating_mul(1000).saturating_add(1000));
+    let expired = format!(r#"{{"cachedAtMs":{expired_ms},"tags":{tags}}}"#);
+    write_system_config(mapper, METRIC_TAG_CACHE_KEY, &expired)
+        .await
+        .unwrap();
+    assert!(
+        read_metric_tags_cache(mapper).await.is_none(),
+        "过期缓存必须视为未命中"
+    );
+
+    // 旧格式（task-6 无 cachedAtMs）→ 安全降级为未命中，不 panic
+    write_system_config(mapper, METRIC_TAG_CACHE_KEY, tags)
+        .await
+        .unwrap();
+    assert!(read_metric_tags_cache(mapper).await.is_none());
+
+    // 非法 JSON → 未命中
+    write_system_config(mapper, METRIC_TAG_CACHE_KEY, "not-json")
+        .await
+        .unwrap();
+    assert!(read_metric_tags_cache(mapper).await.is_none());
+}

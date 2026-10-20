@@ -949,7 +949,7 @@ async function saveMetricSource(source: 'ssh' | 'prometheus' | 'mixed', instance
   pointer-events: none;
 }
 
-.search-input {
+.search-box .search-input {
   padding-left: 36px;
   font-size: 14px;
 }

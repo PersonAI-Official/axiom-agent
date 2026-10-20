@@ -1,6 +1,6 @@
 //! 服务器资产工具模块（运维模式）
 //!
-//! 对应设计文档 §5.2.1，提供服务器资产的查询、增删改与 SSH 连接测试。
+//! 对应设计文档 §5.2.1，提供服务器资产的查询、增删改与 SSH 批量连接测试。
 //! 增删改的风险审查、人工确认与审计在 src-tauri 侧 handler 实现内部完成。
 
 use std::sync::Arc;
@@ -9,7 +9,9 @@ use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::handler::{OpsServerAddDto, OpsServerHandler, OpsServerPageVo};
+use crate::handler::{
+    OpsServerAddDto, OpsServerHandler, OpsServerPageVo, MAX_BATCH_TEST_SERVERS,
+};
 use crate::tools::{require_str, ToolBuildContext};
 
 /// 执行器标识
@@ -437,47 +439,93 @@ impl FunctionTool for RemoveServerTool {
     }
 }
 
-// ─── testConnection ──────────────────────────────────────────
+// ─── testServersConnection ───────────────────────────────────
 
-/// SSH 连接测试工具
-pub struct TestConnectionTool {
+/// 批量 SSH 连接测试工具（单台测试同样使用本工具）
+pub struct TestServersConnectionTool {
     handler: Arc<dyn OpsServerHandler>,
 }
 
-impl TestConnectionTool {
+impl TestServersConnectionTool {
     pub fn new(handler: Arc<dyn OpsServerHandler>) -> Self {
         Self { handler }
     }
 }
 
+/// 解析 serverIds 入参：缺省/空数组返回空列表（由调用方展开为全量资产），
+/// 非法元素直接报错；重复 ID 去重并保留首次出现顺序。
+fn parse_server_ids(arguments: &Value) -> Result<Vec<String>, String> {
+    let items = match arguments.get("serverIds") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err("serverIds 必须是服务器 ID 字符串数组".to_string()),
+    };
+    let mut ids: Vec<String> = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(raw) = item.as_str() else {
+            return Err(format!("serverIds[{index}] 必须是服务器 ID 字符串"));
+        };
+        let id = raw.trim();
+        if id.is_empty() {
+            return Err(format!("serverIds[{index}] 不能为空"));
+        }
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_string());
+        }
+    }
+    Ok(ids)
+}
+
 #[async_trait::async_trait]
-impl FunctionTool for TestConnectionTool {
+impl FunctionTool for TestServersConnectionTool {
     fn name(&self) -> &str {
-        "testConnection"
+        "testServersConnection"
     }
 
     fn description(&self) -> &str {
-        "对指定服务器发起 SSH 连接测试，返回连通性、延迟与系统发行版"
+        "批量测试服务器 SSH 连接（单台测试也用它）：逐台独立测试并返回每台的连通性、延迟与系统发行版，单台失败不影响其余台；测试结果会刷新相应服务器的在线状态（失败置离线）。不传 serverIds 时测试服务器资产中的全部服务器，单次最多 50 台，资产超过 50 台时必须用 serverIds 分批。"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![FunctionToolParam::new(
-            "serverId",
-            "string",
-            Some(true),
-            "服务器 ID",
+            "serverIds",
+            "array",
+            Some(false),
+            "待测试的服务器 ID 字符串数组；省略或传空数组表示测试服务器资产中的全部服务器（资产超过 50 台时会报错，需改用 serverIds 分批），单次最多 50 台",
         )]
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
-        let server_id = match require_str(&arguments, "serverId", EXECUTOR_ID) {
-            Ok(s) => s,
-            Err(e) => return e,
+        let requested = match parse_server_ids(&arguments) {
+            Ok(ids) => ids,
+            Err(error) => return FunctionToolResult::failure(error, EXECUTOR_ID),
         };
+        // 未指定目标：展开为全量资产（数量上限统一在下方拦截）
+        let server_ids = if requested.is_empty() {
+            match self.handler.list_servers(None, None) {
+                Ok(servers) => servers.into_iter().map(|server| server.id).collect(),
+                Err(error) => return FunctionToolResult::failure(error, EXECUTOR_ID),
+            }
+        } else {
+            requested
+        };
+        if server_ids.is_empty() {
+            return FunctionToolResult::failure("服务器资产为空，没有可测试的服务器", EXECUTOR_ID);
+        }
+        if server_ids.len() > MAX_BATCH_TEST_SERVERS {
+            return FunctionToolResult::failure(
+                format!(
+                    "本次需测试 {} 台服务器，超过单次上限 {} 台，请用 serverIds 分批测试",
+                    server_ids.len(),
+                    MAX_BATCH_TEST_SERVERS
+                ),
+                EXECUTOR_ID,
+            );
+        }
 
-        match self.handler.test_connection(server_id) {
+        match self.handler.test_connections(&server_ids) {
             Ok(vo) => FunctionToolResult::success(to_json_text(&vo), EXECUTOR_ID),
-            Err(e) => FunctionToolResult::failure(e, EXECUTOR_ID),
+            Err(error) => FunctionToolResult::failure(error, EXECUTOR_ID),
         }
     }
 }
@@ -494,7 +542,7 @@ pub fn build_ops_server_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionToo
             Arc::new(AddServerTool::new(handler.clone())),
             Arc::new(UpdateServerTool::new(handler.clone())),
             Arc::new(RemoveServerTool::new(handler.clone())),
-            Arc::new(TestConnectionTool::new(handler.clone())),
+            Arc::new(TestServersConnectionTool::new(handler.clone())),
         ],
         None => vec![],
     }

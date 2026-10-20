@@ -533,9 +533,14 @@ export async function handleMockCommand<T = unknown>(
             authScheme: 'bearer',
             seriesPath: 'data',
         } as unknown as T)
-    case 'ops_metric_names':
+    case 'ops_metric_tags':
         return delay({
-            names: ['up', 'redis_connected_clients', 'redis_memory_used_bytes', 'mysql_global_status_threads_connected'],
+            refreshedAt: '2026-10-20 16:30:00',
+            labels: [
+                { name: 'instance', values: ['10.0.0.1:9100', '10.0.0.2:9100'] },
+                { name: 'job', values: ['node-exporter', 'mysql-exporter'] },
+                { name: 'application', values: ['order-service', 'user-service'] },
+            ],
         } as unknown as T)
     case 'ops_trace_search':
         return delay({
@@ -564,26 +569,6 @@ export async function handleMockCommand<T = unknown>(
             elapsedMs: 120,
             authScheme: '',
             requestUrl: 'mock://trace/services',
-        } as unknown as T)
-    case 'ops_trace_nl_query':
-        return delay({
-            params: { service: 'order-service', state: 'all', limit: 15, lookbackMinutes: 10 },
-            explain: '查询 order-service 最近 10 分钟的全部链路，按开始时间排序',
-            raw: JSON.stringify({ data: { traces: [] } }),
-            truncated: false,
-            authScheme: 'Bearer',
-            requestUrl: 'mock://trace/nl',
-        } as unknown as T)
-    case 'ops_metric_nl_query':
-        return delay({
-            promql: 'sum(jvm_memory_used_bytes{area="heap"}) by (application) / 1024 / 1024',
-            explain: '按 application 标签聚合 JVM 堆内存并换算为 MB，返回近 5 分钟趋势',
-            series: [
-                {
-                    labels: [['__name__', 'jvm_memory_used_bytes'], ['application', 'order-service']],
-                    points: [[1792414401, 611.46], [1792414701, 620.11], [1792415001, 618.72]],
-                },
-            ],
         } as unknown as T)
     case 'ops_metric_probe':
         return delay({
@@ -622,14 +607,6 @@ export async function handleMockCommand<T = unknown>(
             labels: [['job', 'node-exporter'], ['instance', '10.0.0.2:9100']],
             points: [[Date.now() - 60_000, 0.87], [Date.now(), 0.9]],
         }] as unknown as T)
-    case 'ops_trace_query':
-        return delay({
-            statusCode: 200,
-            elapsedMs: 88,
-            authScheme: 'Bearer',
-            body: '{"code":0,"msg":"ok","data":{"traces":[{"traceId":"abc123","service":"order-svc","durationMs":132,"spanCount":18}]}}',
-            truncated: false,
-        } as unknown as T)
     case 'ops_trace_source_global_set':
     case 'ops_metric_source_global_set':
     case 'ops_server_metric_source_update':

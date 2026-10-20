@@ -357,19 +357,16 @@ impl FunctionTool for SearchSkillTool {
             Err(r) => return r,
         };
 
-        // 如果有向量嵌入处理器，先生成查询向量
-        let embedding: Option<Vec<f32>> = if let Some(ref provider) = self.embedding_provider {
-            match provider.embed(&query).await {
+        // 如果有向量嵌入处理器，生成查询向量；embed 失败降级为纯分词检索（与 graphQuery 一致）
+        let embedding: Option<Vec<f32>> = match &self.embedding_provider {
+            Some(provider) => match provider.embed(&query).await {
                 Ok(emb) => Some(emb),
                 Err(e) => {
-                    return FunctionToolResult::failure(
-                        format!("生成查询向量失败: {}", e),
-                        READ_EXECUTOR_ID,
-                    );
+                    tracing::warn!("技能检索查询向量生成失败，降级为纯分词检索: {}", e);
+                    None
                 }
-            }
-        } else {
-            None
+            },
+            None => None,
         };
 
         let results = self.handler.search(&query, embedding.as_deref());

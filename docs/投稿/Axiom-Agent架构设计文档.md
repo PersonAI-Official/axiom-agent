@@ -106,7 +106,7 @@ axiom运维智能体 是单内置「运维助手」智能体架构的 Tauri v2 �
 
 | 分类 | 工具数 | 代表工具 |
 |---|---|---|
-| 服务器资产 server | 7 | pageServer / searchServer / getServer / addServer / testConnection |
+| 服务器资产 server | 7 | pageServer / searchServer / getServer / addServer / testServersConnection |
 | 监控告警 monitor | 4 | queryMetrics / getClusterOverview / listAlerts / reportAlert |
 | 远程执行 exec | 3 | execCommand / getExecOutput / stopExec |
 | 远程文件 file | 10 | readRemoteFile / queryLogs / grepRemoteFile / editRemoteFileByReplace / regexReplaceRemoteFile |

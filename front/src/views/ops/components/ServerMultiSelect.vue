@@ -367,7 +367,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   pointer-events: none;
 }
 
-.search-input {
+.search-box .search-input {
   padding: 6px 8px 6px 30px;
   font-size: 12px;
 }

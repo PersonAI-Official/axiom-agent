@@ -5,7 +5,6 @@ import {
     LayoutGrid,
     Server,
     Database,
-    Activity,
     CalendarClock,
     ScanSearch,
     Archive,
@@ -125,7 +124,6 @@ const mainMenuItems = [
     { key: 'dashboard', label: '运维仪表盘', icon: LayoutDashboard },
     { key: 'servers', label: '服务器管理', icon: Server },
     { key: 'datasources', label: '数据源管理', icon: Database },
-    { key: 'observability', label: '可观测管理', icon: Activity },
     { key: 'schedule', label: '自动化', icon: CalendarClock },
 ]
 

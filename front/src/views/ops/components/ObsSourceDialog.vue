@@ -32,30 +32,10 @@ const form = ref({
     apiType: 'prometheus' as 'prometheus' | 'custom',
     authScheme: 'bearer' as 'none' | 'bearer',
     seriesPath: '',
-    // tracing 专用：jaeger（标准）/ custom（业务封装）
-    traceApiType: 'jaeger' as 'jaeger' | 'custom',
-    traceTemplate: '',
     url: '',
     token: '',
     allowlist: '',
 })
-
-/** 业务封装链路请求模板默认值（中性骨架；按各自接口约束修改参数名/固定值/请求头） */
-const TRACE_TEMPLATE_DEFAULT = `{
-  "method": "get",
-  "timeUnit": "ms",
-  "params": {
-    "service": "{service}",
-    "startTime": "{start}",
-    "endTime": "{end}",
-    "minDuration": "{minDuration}",
-    "limit": "{limit}"
-  },
-  "headers": {}
-}`
-
-/** 占位符说明（模板 tooltip） */
-const TRACE_TEMPLATE_HINT = '通用请求模板：params 的「键」改成你们接口的参数名，「值」可使用占位符 —— {service} 服务/应用名、{operation} 操作、{start}/{end} 起止时间（单位由 timeUnit 决定：s/ms/us）、{minDuration} 最小耗时、{limit} 条数、{state} 结果状态（可经 stateMap 映射成接口枚举，如 {"error":"ERROR"}）、{traceId}；占位符无值时该参数自动省略；固定值原样传递；headers 放自定义请求头；method 支持 get / post_json（post 时 params 组成 JSON 请求体）'
 
 // 「调用一次」探测：拉真实响应渲染 JSON 树，点选生成序列数组映射路径
 const probing = ref(false)
@@ -124,12 +104,11 @@ async function loadConfig() {
                 tokenSet.value = data.tokenSet
             }
         } else {
+            // 链路源仅支持标准协议（Jaeger HTTP API）：只回显地址 / 白名单 / Token 是否已设置
             const data = await $api.ops.traceSourceGlobalGet()
             if (data) {
                 form.value.url = data.url
                 form.value.allowlist = data.allowlist
-                form.value.traceApiType = (data.apiType as 'jaeger' | 'custom') || 'jaeger'
-                form.value.traceTemplate = data.requestTemplate || TRACE_TEMPLATE_DEFAULT
                 tokenSet.value = data.tokenSet
             }
         }
@@ -182,8 +161,8 @@ async function testConnection() {
                     url: form.value.url.trim(),
                     token: form.value.token || undefined,
                     allowlist: form.value.allowlist.trim(),
-                    apiType: form.value.traceApiType,
-                    requestTemplate: form.value.traceApiType === 'custom' ? form.value.traceTemplate.trim() : undefined,
+                    // 链路源仅支持标准协议
+                    apiType: 'jaeger' as const,
                 },
         ])
         const r = res?.[0]
@@ -215,21 +194,12 @@ async function save() {
                 seriesPath: form.value.apiType === 'custom' ? form.value.seriesPath.trim() : undefined,
             })
         } else {
-            // 业务封装模板校验（后端也会校验，这里提前拦截）
-            if (form.value.traceApiType === 'custom' && form.value.traceTemplate.trim()) {
-                try {
-                    JSON.parse(form.value.traceTemplate.trim())
-                } catch {
-                    ElMessage.warning('请求模板不是合法 JSON，请检查后保存')
-                    return
-                }
-            }
+            // 链路源仅支持标准协议（Jaeger HTTP API），无业务封装模板
             await $api.ops.traceSourceGlobalSet({
                 url: form.value.url.trim(),
                 token: form.value.token || undefined,
                 allowlist: form.value.allowlist.trim(),
-                apiType: form.value.traceApiType,
-                requestTemplate: form.value.traceApiType === 'custom' ? form.value.traceTemplate.trim() : undefined,
+                apiType: 'jaeger',
             })
         }
         ElMessage.success('保存成功')
@@ -260,25 +230,7 @@ async function save() {
       </div>
       <div v-if="kind !== 'metrics'">
         <label class="ops-mono-tag form-label">API 类型</label>
-        <el-radio-group v-model="form.traceApiType" :disabled="saving || testing">
-          <el-radio-button value="jaeger">标准 Jaeger</el-radio-button>
-          <el-radio-button value="custom">业务封装（自定义端点）</el-radio-button>
-        </el-radio-group>
-      </div>
-      <div v-if="kind !== 'metrics' && form.traceApiType === 'custom'">
-        <label class="ops-mono-tag form-label">
-          请求模板（按接口约束）
-          <el-tooltip placement="top" :content="TRACE_TEMPLATE_HINT">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-          </el-tooltip>
-        </label>
-        <textarea
-          v-model="form.traceTemplate"
-          class="ops-input ops-mono form-input form-textarea template-textarea"
-          rows="12"
-          spellcheck="false"
-        ></textarea>
-        <div class="form-hint">占位符 {service}/{start}/{end}/{limit}/{state}/{traceId} 由自然语言查询自动填充；固定值与 headers 原样发送</div>
+        <div class="form-tip-line">标准协议：Jaeger HTTP API（仅支持标准协议，不支持业务封装 / 自定义端点）</div>
       </div>
       <div v-if="kind === 'metrics' && form.apiType === 'custom'">
         <label class="ops-mono-tag form-label">鉴权方式</label>
@@ -291,7 +243,7 @@ async function save() {
           API 地址<span class="req">*</span>
           <el-tooltip placement="top" :content="kind === 'metrics' && form.apiType === 'custom'
             ? '填完整 query 端点（不做路径拼接）；参数约定 promql / start / end（Unix 毫秒）/ step'
-            : (kind === 'metrics' ? '标准 Prometheus 端点，如 http://prometheus:9090（后端自动补 /api/v1/...）' : '链路查询完整端点')">
+            : (kind === 'metrics' ? '标准 Prometheus 端点，如 http://prometheus:9090（后端自动补 /api/v1/...）' : '链路查询标准端点：Jaeger Query 服务地址，如 http://jaeger:16686（后端自动补 /api/...）')">
             <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
@@ -300,7 +252,7 @@ async function save() {
           class="ops-input ops-mono form-input"
           :placeholder="kind === 'metrics'
             ? (form.apiType === 'custom' ? 'https://host/your/metrics/query/endpoint' : 'http://prometheus:9090')
-            : (form.traceApiType === 'custom' ? 'https://host/your/trace/query/endpoint' : 'http://jaeger:16686')"
+            : 'http://jaeger:16686'"
         />
       </div>
       <div v-if="!(kind === 'metrics' && form.apiType === 'custom' && form.authScheme === 'none')">
@@ -411,11 +363,10 @@ async function save() {
   resize: vertical;
   line-height: 1.7;
 }
-.template-textarea {
+.form-tip-line {
   font-size: 12px;
   line-height: 1.6;
-  min-height: 220px;
-  white-space: pre;
+  color: var(--app-text-secondary, var(--el-text-color-secondary, #888));
 }
 
 .form-switch-row {

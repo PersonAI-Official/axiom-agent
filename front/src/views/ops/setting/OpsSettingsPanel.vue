@@ -1,11 +1,19 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
+import apiList from '@/api/apiList'
+import type opsApi from '@/api/moudels/ops'
+import type { OpsMetricSourceGlobal, OpsTraceSourceGlobal } from '@/api/moudels/ops'
 import type { SettingsForm } from './useSettingsForm'
 import {
     DEFAULT_OPS_VIRUS_PROC_FP,
     DEFAULT_OPS_VIRUS_LKM_FP,
     DEFAULT_OPS_VIRUS_FILE_PATTERN,
 } from './useSettingsForm'
+import ObsSourceDialog from '../components/ObsSourceDialog.vue'
+import type { ObsSourceKind } from '../components/ObsSourceDialog.vue'
+import { useOpsConfigStore } from '../stores/config'
 
 const props = defineProps<{
     form: SettingsForm
@@ -20,6 +28,128 @@ const emit = defineEmits<{
 const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]) => {
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
+
+// ---- 指标来源 / 链路来源（设置 → 运维配置） ----
+// 仅高级模式可配置外部源；其余等级指标统一 SSH 采集，链路来源整块不渲染。
+const $api = apiList as { ops: typeof opsApi }
+const opsConfig = useOpsConfigStore()
+const isAdvanced = computed(() => opsConfig.usageLevel === 'advanced')
+
+const metricCfg = ref<OpsMetricSourceGlobal | null>(null)
+const traceCfg = ref<OpsTraceSourceGlobal | null>(null)
+const dialogOpen = ref(false)
+const dialogKind = ref<ObsSourceKind>('metrics')
+
+// 指标标签深钻（标签名 + 取值）
+const metricTags = ref<{ name: string; values: string[] }[]>([])
+const tagsRefreshedAt = ref('')
+const tagsLoading = ref(false)
+
+// 链路服务列表回显（标准协议）
+const traceServices = ref<string[]>([])
+const traceServicesSupported = ref(true)
+const servicesProbed = ref(false)
+const servicesLoading = ref(false)
+
+/** 看板取数示例（可复制；近实时：宿主秒级轮询，同一参数在 RATE_LIMIT_MS 窗口内复用缓存） */
+const PROMQL_SNIPPET = 'window.axiom.getData(\'promql\', { query: \'up\', rangeMinutes: 5, stepSecs: 15 })'
+const TRACES_SNIPPET = 'window.axiom.getData(\'traces\', { service: \'order-service\', limit: 15, lookbackMinutes: 30 })'
+
+/** 取地址 host（非法地址原样展示） */
+function hostOf(url: string): string {
+    try {
+        return new URL(url).host || url
+    } catch {
+        return url
+    }
+}
+
+/** 是否已配置外部指标源（非高级模式一律视为 SSH 采集） */
+const metricConfigured = computed(() => isAdvanced.value && Boolean(metricCfg.value?.url?.trim()))
+
+/** 当前指标采集方式：未配置外部指标源即 SSH 采集 */
+const metricSourceText = computed(() => {
+    const url = isAdvanced.value ? metricCfg.value?.url?.trim() : ''
+    return url ? `外部指标源：${hostOf(url)}` : 'SSH 采集'
+})
+
+async function loadSources() {
+    // 来源接口均要求高级等级（后端 require_advanced）：非高级模式固定 SSH 采集，
+    // 不发起调用（否则开页即弹「该功能仅高级使用等级可用」），仅展示只读提示。
+    if (!isAdvanced.value) {
+        metricCfg.value = null
+        traceCfg.value = null
+        metricTags.value = []
+        tagsRefreshedAt.value = ''
+        traceServices.value = []
+        servicesProbed.value = false
+        return
+    }
+    try {
+        metricCfg.value = await $api.ops.metricSourceGlobalGet()
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+    try {
+        traceCfg.value = await $api.ops.traceSourceGlobalGet()
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    }
+    // 未配置外部指标源时不去发现标签（避免无谓报错），由「刷新标签」按需触发
+    if (metricCfg.value?.url?.trim()) void loadTags(false)
+}
+
+async function loadTags(refresh: boolean) {
+    try {
+        tagsLoading.value = true
+        const data = await $api.ops.metricTags(refresh)
+        metricTags.value = data?.labels ?? []
+        tagsRefreshedAt.value = data?.refreshedAt ?? ''
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    } finally {
+        tagsLoading.value = false
+    }
+}
+
+async function loadTraceServices() {
+    try {
+        servicesLoading.value = true
+        const data = await $api.ops.traceServices()
+        traceServices.value = data?.services ?? []
+        traceServicesSupported.value = data?.supported !== false
+        servicesProbed.value = true
+    } catch {
+        /* invokeCommand 已统一弹错 */
+    } finally {
+        servicesLoading.value = false
+    }
+}
+
+function openObsDialog(kind: ObsSourceKind) {
+    dialogKind.value = kind
+    dialogOpen.value = true
+}
+
+async function copySnippet(text: string) {
+    try {
+        await navigator.clipboard.writeText(text)
+        ElMessage.success('已复制')
+    } catch {
+        ElMessage.warning('复制失败，请手动选择文本复制')
+    }
+}
+
+// 设置页在该面板可见且切到「运维配置」页签时才拉取来源配置（等级切换后即时重算）
+watch(
+    [() => props.active, () => props.visible, () => opsConfig.usageLevel],
+    ([active, visible]) => {
+        if (!active || !visible) return
+        void opsConfig.ensureLoaded()
+        void loadSources()
+    },
+    { immediate: true },
+)
 
 /** 无人值守告警分析处理的执行等级限制选项（配置值为允许自动执行的最高等级，超过才直接拒绝执行） */
 /** 无人值守告警分析处理的执行等级限制选项（配置值为允许自动执行的最高等级，超过才直接拒绝执行）。
@@ -539,6 +669,136 @@ const DB_REJECT_LEVEL_OPTIONS = [
                 />
             </el-form-item>
         </div>
+        <div class="section-subtitle">指标来源</div>
+        <div class="section-grid">
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>当前采集方式</span>
+                    <el-tooltip
+                        content="未配置外部指标源时统一使用 SSH 采集（运行完整采集脚本，服务/容器/URL 探测不可替代）；配置外部指标源后为混合采集（mixed）：资源指标取自外部源并与 SSH 采集做字段级 merge，SSH 采集继续运行，仍负责服务/进程/端口探测与告警。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <div class="source-row">
+                    <el-tag :type="metricConfigured ? 'success' : 'info'" size="small" effect="plain">
+                        {{ metricConfigured ? '外部指标源' : 'SSH 采集' }}
+                    </el-tag>
+                    <span class="ops-mono source-value">{{ metricSourceText }}</span>
+                    <button
+                        type="button"
+                        v-if="isAdvanced"
+                        class="ops-btn-ghost source-btn"
+                        @click="openObsDialog('metrics')"
+                    >
+                        配置
+                    </button>
+                </div>
+                <div v-if="!isAdvanced" class="hint">当前等级固定使用 SSH 采集；升级到高级模式可配置外部指标源。</div>
+                <div v-else class="hint">混合采集（mixed）：资源指标（CPU/内存/磁盘/网络等）由外部指标源提供，SSH 采集继续运行，仍负责服务/进程/端口探测与告警；Prometheus 原生端点与业务封装端点（鉴权/序列路径映射）均在此配置。</div>
+            </el-form-item>
+            <el-form-item v-if="isAdvanced" class="span-2">
+                <template #label>
+                    <span>指标标签（tag）</span>
+                    <el-tooltip
+                        content="已配置指标源上发现的标签名与取值，用于按维度过滤深钻（如 instance / job / application）。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <div class="source-row">
+                    <span class="ops-mono-tag tags-time">{{ tagsRefreshedAt ? `刷新于 ${tagsRefreshedAt}` : '尚未刷新' }}</span>
+                    <button
+                        type="button"
+                        class="ops-btn-ghost source-btn"
+                        :disabled="tagsLoading"
+                        @click="loadTags(true)"
+                    >
+                        {{ tagsLoading ? '刷新中…' : '刷新标签' }}
+                    </button>
+                </div>
+                <div v-if="metricTags.length" class="tag-list">
+                    <div v-for="tag in metricTags" :key="tag.name" class="tag-item">
+                        <span class="ops-mono tag-name">{{ tag.name }}</span>
+                        <span class="tag-values">{{ tag.values.join('、') || '—' }}</span>
+                    </div>
+                </div>
+                <div v-else class="hint">
+                    {{ metricConfigured ? '暂无标签，点击「刷新标签」重新发现' : '配置外部指标源后可发现标签' }}
+                </div>
+            </el-form-item>
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>看板调用示例</span>
+                    <el-tooltip
+                        content="看板组件 HTML 中调用 window.axiom.getData('promql', …) 取指标数据；刷新语义为近实时（秒级轮询），宿主按「数据源 + 参数」分键，同一参数在 RATE_LIMIT_MS（3 秒）窗口内复用缓存（不同 query 各自独立取数）。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <div class="snippet-row">
+                    <code class="snippet">{{ PROMQL_SNIPPET }}</code>
+                    <button type="button" class="ops-btn-ghost source-btn" @click="copySnippet(PROMQL_SNIPPET)">复制</button>
+                </div>
+            </el-form-item>
+        </div>
+    </section>
+    <section v-if="isAdvanced" class="section-card">
+        <div class="section-title">链路来源</div>
+        <div class="section-grid">
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>当前链路源</span>
+                    <el-tooltip
+                        content="链路源仅支持标准协议（Jaeger HTTP API）：填 Jaeger Query 服务地址，后端自动补 /api/... 路径；不支持业务封装 / 自定义端点。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <div class="source-row">
+                    <el-tag :type="traceCfg?.url ? 'success' : 'info'" size="small" effect="plain">
+                        {{ traceCfg?.url ? '已配置' : '未配置' }}
+                    </el-tag>
+                    <span class="ops-mono source-value">
+                        {{ traceCfg?.url ? `标准 Jaeger · ${hostOf(traceCfg.url)}` : '标准协议（Jaeger HTTP API）' }}
+                    </span>
+                    <button type="button" class="ops-btn-ghost source-btn" @click="openObsDialog('tracing')">配置</button>
+                    <button
+                        type="button"
+                        class="ops-btn-ghost source-btn"
+                        :disabled="servicesLoading || !traceCfg?.url"
+                        @click="loadTraceServices"
+                    >
+                        {{ servicesLoading ? '探测中…' : '探测服务列表' }}
+                    </button>
+                </div>
+                <div class="hint">链路来源仅高级模式可见；先只支持标准协议，不支持业务封装 / 自定义端点。</div>
+                <div v-if="servicesProbed" class="hint">
+                    <template v-if="!traceServicesSupported">该链路源未提供标准服务列表接口</template>
+                    <template v-else-if="traceServices.length">已发现 {{ traceServices.length }} 个服务：{{ traceServices.join('、') }}</template>
+                    <template v-else>未发现服务（检查地址/白名单或该实例暂无数据）</template>
+                </div>
+            </el-form-item>
+            <el-form-item class="span-2">
+                <template #label>
+                    <span>看板调用示例</span>
+                    <el-tooltip
+                        content="看板组件 HTML 中调用 window.axiom.getData('traces', …) 取链路数据；刷新语义为近实时（秒级轮询），宿主按「数据源 + 参数」分键，同一参数在 RATE_LIMIT_MS（3 秒）窗口内复用缓存（不同查询条件各自独立取数）。"
+                        placement="top"
+                    >
+                        <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                </template>
+                <div class="snippet-row">
+                    <code class="snippet">{{ TRACES_SNIPPET }}</code>
+                    <button type="button" class="ops-btn-ghost source-btn" @click="copySnippet(TRACES_SNIPPET)">复制</button>
+                </div>
+            </el-form-item>
+        </div>
     </section>
     <section class="section-card">
         <div class="section-title">病毒特征库（危险扫描）</div>
@@ -642,14 +902,105 @@ const DB_REJECT_LEVEL_OPTIONS = [
             </el-form-item>
         </div>
     </section>
+
+    <ObsSourceDialog v-model="dialogOpen" :kind="dialogKind" @saved="loadSources" />
 </template>
 
 <style scoped>
+/* 卡片内子区块标题（如「采集与排查配置」内的「指标来源」） */
+.section-subtitle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 20px 0 12px;
+    padding-top: 16px;
+    border-top: 1px solid var(--app-line);
+    color: var(--app-text);
+    font-size: 14px;
+    font-weight: 700;
+}
+
 .label-tip-icon {
     margin-left: 4px;
     color: var(--el-text-color-secondary);
     cursor: help;
     vertical-align: -2px;
+}
+
+/* 来源状态行：标签 + 地址 + 操作按钮 */
+.source-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-height: 32px;
+}
+
+.source-value {
+    font-size: 12px;
+    color: var(--app-text-secondary);
+    word-break: break-all;
+}
+
+.source-btn {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    flex-shrink: 0;
+}
+
+.tags-time {
+    color: var(--app-text-tertiary);
+}
+
+.tag-list {
+    margin-top: 6px;
+    padding: 8px 10px;
+    max-height: 200px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border: 1px solid var(--app-line);
+    border-radius: var(--app-radius-xs);
+    background: rgba(var(--app-text-rgb), 0.03);
+}
+
+.tag-item {
+    display: flex;
+    gap: 10px;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.tag-name {
+    flex-shrink: 0;
+    min-width: 96px;
+    color: var(--app-text);
+}
+
+.tag-values {
+    color: var(--app-text-secondary);
+    word-break: break-all;
+}
+
+.snippet-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.snippet {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding: 6px 10px;
+    font-size: 12px;
+    color: var(--app-text);
+    border: 1px solid var(--app-line);
+    border-radius: var(--app-radius-xs);
+    background: rgba(var(--app-text-rgb), 0.04);
 }
 </style>
 

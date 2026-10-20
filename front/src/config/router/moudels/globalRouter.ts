@@ -49,14 +49,6 @@ export default [
                 }
             },
             {
-                path: 'observability',
-                name: 'ops-observability',
-                component: () => import('@/views/ops/pages/ObservabilityManagePage.vue'),
-                meta: {
-                    title: '可观测管理'
-                }
-            },
-            {
                 path: 'chat',
                 name: 'ops-chat',
                 component: () => import('@/views/ops/pages/ChatPage.vue'),

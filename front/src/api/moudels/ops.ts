@@ -151,6 +151,13 @@ export interface OpsMetricNamesVo {
     names: string[]
 }
 
+/** 指标源已有标签清单（标签名 + 采样取值），供按维度过滤深钻 */
+export interface OpsMetricTagsVo {
+    /** 标签清单刷新时间 */
+    refreshedAt: string
+    labels: { name: string; values: string[] }[]
+}
+
 /** 自然语言查指标返回（智能体生成 PromQL 并执行） */
 export interface OpsMetricNlVo {
     /** 生成的 PromQL（前端回填可改） */
@@ -798,6 +805,11 @@ const ops = {
     /** 指标名发现（原生数据源拉取全部指标名，面板搜索点选用；业务封装端点不支持） */
     metricNames() {
         return invokeCommand<OpsMetricNamesVo>('ops_metric_names')
+    },
+
+    /** 指标源已有标签清单（标签名 + 采样取值，refresh=true 强制重新发现） */
+    metricTags(refresh?: boolean) {
+        return invokeCommand<OpsMetricTagsVo>('ops_metric_tags', { refresh })
     },
 
     /** 自然语言查指标：智能体（low 档模型）生成 PromQL 并执行，返回可编辑查询 + 一句话解释 */

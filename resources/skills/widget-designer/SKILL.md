@@ -82,9 +82,12 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 | 历史 | `references/data-sources-history.md` | metricDailySeries、predictions、capacity | 历史曲线与容量预测 |
 | 工作流 | `references/data-sources-workflow.md` | findings、scanTasks、reports、auditLogs、backups、schedules、todos、notifications | 隐患、报告、审计、待办、通知 |
 | 本地 | `references/data-sources-local.md` | theme、clock（含禁用清单） | 主题跟随、本地时间 |
+| 可观测 | `references/data-sources-observability.md` | promql、traces | 指标 / 链路近实时看板（秒级轮询；需高级等级并先在 设置 → 运维配置 配置来源） |
 | HTTP | `references/data-sources-http.md` | http | 受控外网取数代理（域名白名单前提，实时看板拉外部接口） |
 
 用 `getSkillResource`（技能名 widget-designer，资源名即上表文件名）读取所需分组的契约。**一个看板通常只需要 1~2 组**，按需求取用。
+
+可观测分组的两个源仅**高级使用等级**可用（内部指标源未配置时 Promise reject，看板按空态兜底）：需要真正的指标/链路近实时面板时用它，不要绕道 `http` 直接打 Prometheus/Jaeger。
 
 ## 风格模板（选定 1 份读取，不要全部加载）
 

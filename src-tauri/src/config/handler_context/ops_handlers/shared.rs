@@ -116,6 +116,8 @@ pub(crate) fn migrate_tool_permission_key(key: &str) -> Option<Option<&'static s
         "replaceFileContent" => Some(Some("editFileByReplace")),
         // writeFileRange 是幽灵工具名（行范围写入已随 setFileContent 收窄而移除）：残留条目删除
         "writeFileRange" => Some(None),
+        // testConnection 合并为批量工具 testServersConnection（单台测试能力保留）：配置随名迁移
+        "testConnection" => Some(Some("testServersConnection")),
         _ => None,
     }
 }
@@ -493,7 +495,7 @@ impl OpsSharedDeps {
     /// 在所有带 serverId 参数的变更/执行类工具执行前调用（execCommand、远程文件读/写/删、
     /// 日志查询、备份恢复、服务器资产变更/删除、指标/告警查询与上报），与命令空值校验同级，
     /// 失败直接返回 Err，不进入风险判定 / 确认流 / 审计。
-    /// pageServer / searchServer / getServer / testConnection / getClusterOverview / listAlerts(无 serverId)
+    /// pageServer / searchServer / getServer / testServersConnection / getClusterOverview / listAlerts(无 serverId)
     /// 等清单/详情/连接测试查询不校验（服务器资产查询不受白名单限制）。
     pub fn authorize_server_id(&self, server_id: &str) -> Result<(), String> {
         let ctx = self.drive_context.lock().unwrap();
