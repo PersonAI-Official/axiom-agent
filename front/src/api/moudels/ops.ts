@@ -87,14 +87,12 @@ export interface ObsSourceTestItem {
     url: string
     token?: string
     allowlist: string
-    /** metrics: prometheus（原生）/ custom（业务封装）；tracing: jaeger（标准）/ custom（业务封装） */
-    apiType?: 'prometheus' | 'custom' | 'jaeger'
+    /** metrics: prometheus（原生）/ custom（业务封装）；tracing 不传（固定标准协议 Jaeger） */
+    apiType?: 'prometheus' | 'custom'
     /** metrics 专用（业务封装）：鉴权方式 none / bearer */
     authScheme?: 'none' | 'bearer'
     /** metrics 专用（业务封装）：映射路径（序列数组点路径）；空 = 缺省 data */
     seriesPath?: string
-    /** tracing 专用（业务封装）：请求模板 JSON */
-    requestTemplate?: string
 }
 
 /** 批量连通性测试单项结果（逐项独立，单项失败不中断批量） */
@@ -115,25 +113,20 @@ export interface ObsSourceTestItemResult {
     authScheme: string
 }
 
-/** 链路查询全局配置（单源，高级；内网访问为默认行为） */
+/**
+ * 链路查询全局配置（单源，高级；内网访问为默认行为）。
+ * 协议恒为标准 Jaeger HTTP API：不再有 apiType / 请求模板，后端回包里的 apiType 前端不再使用
+ */
 export interface OpsTraceSourceGlobal {
     url: string
     allowlist: string
     tokenSet: boolean
-    /** jaeger（标准）/ custom（业务封装） */
-    apiType: string
-    /** 业务封装请求模板 JSON（占位符/固定参数/自定义头） */
-    requestTemplate: string
 }
 
 export interface SetTraceSourceGlobalRequest {
     url: string
     token?: string
     allowlist: string
-    /** jaeger / custom（缺省 jaeger） */
-    apiType?: string
-    /** 业务封装请求模板 JSON */
-    requestTemplate?: string
 }
 
 /** 指标源探测返回（「调用一次」，响应体截断 20000 字符） */
@@ -146,26 +139,11 @@ export interface OpsMetricProbeVo {
     truncated: boolean
 }
 
-/** 指标名发现返回（原生数据源全部指标名） */
-export interface OpsMetricNamesVo {
-    names: string[]
-}
-
 /** 指标源已有标签清单（标签名 + 采样取值），供按维度过滤深钻 */
 export interface OpsMetricTagsVo {
     /** 标签清单刷新时间 */
     refreshedAt: string
     labels: { name: string; values: string[] }[]
-}
-
-/** 自然语言查指标返回（智能体生成 PromQL 并执行） */
-export interface OpsMetricNlVo {
-    /** 生成的 PromQL（前端回填可改） */
-    promql: string
-    /** 一句话解释（问题到指标的映射思路） */
-    explain: string
-    /** 查询结果（近 5 分钟范围） */
-    series: OpsMetricSeries[]
 }
 
 /** 指标序列（ad-hoc 查询结果） */
@@ -176,23 +154,9 @@ export interface OpsMetricSeries {
     points: [number, number][]
 }
 
-/** 链路查询原始响应 */
-export interface OpsTraceQueryVo {
-    /** HTTP 状态码 */
-    statusCode: number
-    /** 请求耗时（毫秒） */
-    elapsedMs: number
-    /** 实际使用的鉴权 scheme：''（无鉴权）/ Bearer / Token */
-    authScheme: string
-    /** 响应体（超过 200_000 字符截断） */
-    body: string
-    /** 响应体是否被截断 */
-    truncated: boolean
-}
-
-/** 结构化链路查询参数（自然语言由智能体填充，高级表单手填同一结构） */
+/** 结构化链路查询参数（高级表单手填；标准 Jaeger API） */
 export interface OpsTraceSearchParams {
-    /** 服务/应用名（业务封装端点必填） */
+    /** 服务/应用名（可选，用于过滤） */
     service?: string
     /** 操作/接口名（可选） */
     operation?: string
@@ -208,7 +172,7 @@ export interface OpsTraceSearchParams {
     traceId?: string
 }
 
-/** 链路结构化搜索返回（原始响应，前端按 Jaeger/业务封装形状自适应解析） */
+/** 链路结构化搜索返回（原始响应，前端按标准 Jaeger 响应解析） */
 export interface OpsTraceSearchVo {
     raw: string
     truncated: boolean
@@ -217,20 +181,7 @@ export interface OpsTraceSearchVo {
     requestUrl: string
 }
 
-/** 自然语言查链路返回（智能体生成结构化参数并执行） */
-export interface OpsTraceNlVo {
-    /** 生成的结构化参数（前端回填表单，可改） */
-    params: OpsTraceSearchParams
-    /** 一句话解释 */
-    explain: string
-    /** 查询原始响应 */
-    raw: string
-    truncated: boolean
-    authScheme: string
-    requestUrl: string
-}
-
-/** 链路服务列表返回（标准 Jaeger 提供；业务封装端点因接口而异） */
+/** 链路服务列表返回（标准 Jaeger /api/services 提供） */
 export interface OpsTraceServicesVo {
     services: string[]
     supported: boolean
@@ -802,31 +753,14 @@ const ops = {
         return invokeCommand<OpsMetricProbeVo>('ops_metric_probe', { item, query })
     },
 
-    /** 指标名发现（原生数据源拉取全部指标名，面板搜索点选用；业务封装端点不支持） */
-    metricNames() {
-        return invokeCommand<OpsMetricNamesVo>('ops_metric_names')
-    },
-
     /** 指标源已有标签清单（标签名 + 采样取值，refresh=true 强制重新发现） */
     metricTags(refresh?: boolean) {
         return invokeCommand<OpsMetricTagsVo>('ops_metric_tags', { refresh })
     },
 
-    /** 自然语言查指标：智能体（low 档模型）生成 PromQL 并执行，返回可编辑查询 + 一句话解释 */
-    metricNlQuery(question: string, recent?: { metricNames: string[]; tagSamples: string[] }) {
-        return invokeCommand<OpsMetricNlVo>('ops_metric_nl_query', { question, recent })
-    },
-    /** 链路查询原始控制台（已保存地址 GET，可带 query 参数） */
-    traceQuery(params?: string) {
-        return invokeCommand<OpsTraceQueryVo>('ops_trace_query', { params })
-    },
-    /** 链路结构化搜索（标准 Jaeger / 业务封装端点自适应） */
+    /** 链路结构化搜索（标准 Jaeger，仅支持标准协议） */
     traceSearch(req: OpsTraceSearchParams) {
         return invokeCommand<OpsTraceSearchVo>('ops_trace_search', { req })
-    },
-    /** 自然语言查链路：智能体生成结构化参数并执行，返回可编辑参数 + 一句话解释 */
-    traceNlQuery(question: string, recent?: { services: string[] }) {
-        return invokeCommand<OpsTraceNlVo>('ops_trace_nl_query', { question, recent })
     },
 
     traceServices() {

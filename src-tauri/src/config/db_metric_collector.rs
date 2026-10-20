@@ -775,7 +775,8 @@ impl OpsDbMetricCollector {
         let timeout = Duration::from_secs(config.test_timeout_secs);
         // 采集日志用的方式与结果明细（方式=探测/采集手段，结果=采集到的内容）
         let mut log_method = format!("指标 SQL 采集（{}）", ds.db_type);
-        let mut log_detail = String::new();
+        // 两个分支都会在读取前赋值
+        let log_detail;
         // 适配器无采集能力 / 未注册类型：只做连通探测（§5.1）
         let capability = self
             .adapter_registry

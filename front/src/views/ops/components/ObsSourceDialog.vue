@@ -161,8 +161,7 @@ async function testConnection() {
                     url: form.value.url.trim(),
                     token: form.value.token || undefined,
                     allowlist: form.value.allowlist.trim(),
-                    // 链路源仅支持标准协议
-                    apiType: 'jaeger' as const,
+                    // 链路源仅支持标准协议（Jaeger HTTP API）：不再传 apiType / 请求模板
                 },
         ])
         const r = res?.[0]
@@ -194,12 +193,11 @@ async function save() {
                 seriesPath: form.value.apiType === 'custom' ? form.value.seriesPath.trim() : undefined,
             })
         } else {
-            // 链路源仅支持标准协议（Jaeger HTTP API），无业务封装模板
+            // 链路源仅支持标准协议（Jaeger HTTP API），无业务封装模板；apiType 由后端固定
             await $api.ops.traceSourceGlobalSet({
                 url: form.value.url.trim(),
                 token: form.value.token || undefined,
                 allowlist: form.value.allowlist.trim(),
-                apiType: 'jaeger',
             })
         }
         ElMessage.success('保存成功')

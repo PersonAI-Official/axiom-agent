@@ -80,7 +80,7 @@ impl OpsHandlers {
         self.deps.set_event_sink(sink);
     }
 
-    /// 设置当前驱动上下文（ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
+    /// 设置当前驱动上下文（ops_chat_send / run_ops_agent_quest_full 驱动智能体前调用）
     ///
     /// `allowed_server_ids`：当前 quest 绑定的服务器白名单（`None` 不启用校验，
     /// 仅交互式会话传 `Some(set)`）。

@@ -410,7 +410,7 @@
 | SqlConsoleDialog | 数据源 SQL 控制台：只读直跑、写/DDL 渲染确认卡走 `ops_db_command_*` 事件流（`SqlConsoleDialog.vue:79-187`），执行记录可查 |
 | RemoteSkillDialog | 远程技能仓库检索与安装（经 `search_remote_skills` / `install_remote_skill`），由 SkillPage 卡片式列表的「远程技能」按钮打开（`SkillPage.vue:107-111`） |
 | MarkdownContent | 流式 Markdown 渲染 |
-| Drawer / Modal / PageDialog / PageHeader | 布局容器 |
+| Drawer / Modal / PageHeader | 布局容器 |
 
 ### 7.7 事件订阅（后端 → 前端）
 

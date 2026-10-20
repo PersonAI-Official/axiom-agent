@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufStream};
 
-
 /// 渠道类型枚举
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -32,15 +31,6 @@ impl NotifyChannelType {
             "webhook" => Some(Self::Webhook),
             "email" => Some(Self::Email),
             _ => None,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Desktop => "desktop",
-            Self::Webhook => "webhook",
-            Self::Email => "email",
         }
     }
 }
@@ -70,9 +60,6 @@ pub struct NotifyMessage {
 /// 3. 返回发送结果（成功 / 失败原因）
 #[async_trait]
 pub trait NotifyChannel: Send + Sync {
-    /// 渠道类型
-    fn channel_type(&self) -> NotifyChannelType;
-
     /// 发送通知
     ///
     /// # 参数
@@ -162,10 +149,6 @@ impl Default for WebhookNotifier {
 
 #[async_trait]
 impl NotifyChannel for WebhookNotifier {
-    fn channel_type(&self) -> NotifyChannelType {
-        NotifyChannelType::Webhook
-    }
-
     async fn send(&self, config_json: &str, message: &NotifyMessage) -> Result<(), String> {
         let config: WebhookConfig = serde_json::from_str(config_json)
             .map_err(|e| format!("Webhook 配置解析失败: {e}"))?;
@@ -387,10 +370,6 @@ where
 
 #[async_trait]
 impl NotifyChannel for EmailNotifier {
-    fn channel_type(&self) -> NotifyChannelType {
-        NotifyChannelType::Email
-    }
-
     async fn send(&self, config_json: &str, message: &NotifyMessage) -> Result<(), String> {
         let config: EmailConfig = serde_json::from_str(config_json)
             .map_err(|e| format!("邮件配置解析失败: {e}"))?;

@@ -11,9 +11,8 @@
 use std::sync::Arc;
 
 use crab_storage::{
-    OpsAlertMapper, OpsAlertPo, OpsMetricDailyMapper, OpsMetricHourlyMapper,
-    OpsPredictionResultMapper, OpsPredictionResultPo, OpsServerMapper, OpsServerPo,
-    SystemConfigMapper,
+    OpsAlertMapper, OpsAlertPo, OpsMetricDailyMapper, OpsPredictionResultMapper,
+    OpsPredictionResultPo, OpsServerMapper, OpsServerPo, SystemConfigMapper,
 };
 
 /// 趋势型指标（线性回归预测耗尽天数）
@@ -37,7 +36,6 @@ const DEFAULT_PREDICTION_INTERVAL_SECS: i64 = 86400;
 pub struct OpsPredictionEngine {
     ops_server_mapper: Arc<dyn OpsServerMapper>,
     ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
-    ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
     ops_prediction_result_mapper: Arc<dyn OpsPredictionResultMapper>,
     ops_alert_mapper: Arc<dyn OpsAlertMapper>,
     system_config_mapper: Arc<dyn SystemConfigMapper>,
@@ -47,7 +45,6 @@ impl OpsPredictionEngine {
     pub fn new(
         ops_server_mapper: Arc<dyn OpsServerMapper>,
         ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
-        ops_metric_hourly_mapper: Arc<dyn OpsMetricHourlyMapper>,
         ops_prediction_result_mapper: Arc<dyn OpsPredictionResultMapper>,
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
@@ -55,7 +52,6 @@ impl OpsPredictionEngine {
         Self {
             ops_server_mapper,
             ops_metric_daily_mapper,
-            ops_metric_hourly_mapper,
             ops_prediction_result_mapper,
             ops_alert_mapper,
             system_config_mapper,

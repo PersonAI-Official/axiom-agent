@@ -1,14 +1,10 @@
-//! 指标采集 Provider 抽象与注册表
+//! 指标采集 Provider 抽象
 //!
 //! 运维指标采集支持多源接入：
 //! - `Ssh`：通过 SSH exec 采集完整采样（含资源、服务、容器、URL 探测等），
 //!   服务/容器/URL 探测不可替代；
 //! - `Prometheus`：通过 Prometheus HTTP Query API 采集资源类指标，
 //!   仅覆盖资源维度，最终与 SSH 采样做字段级混合（merge）。
-//!
-//! Provider 注册表是编译期封闭的枚举，不支持动态加载/脚本。
-
-use std::fmt;
 
 use crab_storage::OpsServerPo;
 
@@ -106,49 +102,4 @@ pub trait MetricProvider: Send + Sync {
         server: &OpsServerPo,
         ping_target: &str,
     ) -> Result<MetricSample, String>;
-}
-
-/// 编译期封闭的 Provider 类型枚举
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MetricProviderKind {
-    Ssh,
-    Prometheus,
-}
-
-impl MetricProviderKind {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            MetricProviderKind::Ssh => "ssh",
-            MetricProviderKind::Prometheus => "prometheus",
-        }
-    }
-}
-
-impl fmt::Display for MetricProviderKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl std::str::FromStr for MetricProviderKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "ssh" => Ok(MetricProviderKind::Ssh),
-            "prometheus" => Ok(MetricProviderKind::Prometheus),
-            _ => Err(format!("unknown metric provider kind: {s}")),
-        }
-    }
-}
-
-/// Provider 注册表：按服务器配置决定激活哪些 Provider
-pub struct MetricProviderRegistry;
-
-impl MetricProviderRegistry {
-    /// 返回某台服务器需要执行的 Provider 类型列表
-    pub fn providers_for(_server: &OpsServerPo) -> Vec<MetricProviderKind> {
-        // 当前仅 SSH，Prometheus 在下一组修改中接入
-        vec![MetricProviderKind::Ssh]
-    }
 }

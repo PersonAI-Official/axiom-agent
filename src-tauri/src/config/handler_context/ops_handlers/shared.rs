@@ -425,7 +425,7 @@ impl OpsSharedDeps {
             .ok_or_else(|| "数据源功能未初始化（datasource_deps 未注入）".to_string())
     }
 
-    /// 设置当前驱动上下文（4b2 ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
+    /// 设置当前驱动上下文（4b2 ops_chat_send / run_ops_agent_quest_full 驱动智能体前调用）
     ///
     /// `allowed_server_ids`：当前 quest 绑定的服务器白名单。
     /// `allowed_datasource_ids`：当前 quest 绑定的数据源白名单（§10.6）。

@@ -503,7 +503,6 @@ impl AppState {
         let ops_prediction_engine = Arc::new(OpsPredictionEngine::new(
             ops_server_mapper.clone(),
             ops_metric_daily_mapper.clone(),
-            ops_metric_hourly_mapper.clone(),
             ops_prediction_result_mapper.clone(),
             ops_alert_mapper.clone(),
             system_config_mapper.clone(),
@@ -513,7 +512,6 @@ impl AppState {
             ops_alert_mapper.clone(),
             ops_audit_log_mapper.clone(),
             ops_server_status_log_mapper.clone(),
-            ops_metric_daily_mapper.clone(),
             ops_report_mapper.clone(),
             system_config_mapper.clone(),
             ops_datasource_mapper.clone(),

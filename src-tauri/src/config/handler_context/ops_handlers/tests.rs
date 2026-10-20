@@ -1908,3 +1908,22 @@ async fn metric_tags_cache_respects_ttl() {
         .unwrap();
     assert!(read_metric_tags_cache(mapper).await.is_none());
 }
+
+/// 链路源保存请求：已删除的旧字段（apiType / requestTemplate）被 serde 忽略而不报错，
+/// 保证旧调用方仍可保存（task-10 删除兼容字段后的容错回归）
+#[test]
+fn trace_source_set_request_tolerates_legacy_fields() {
+    use crate::commands::ops::SetTraceSourceGlobalRequest;
+
+    let json = r#"{"url":"http://jaeger:16686","token":"t","allowlist":"","apiType":"custom","requestTemplate":"{\"path\":\"/x\"}"}"#;
+    let req: SetTraceSourceGlobalRequest =
+        serde_json::from_str(json).expect("旧调用方携带已删除字段不应反序列化失败");
+    assert_eq!(req.url, "http://jaeger:16686");
+    assert_eq!(req.token.as_deref(), Some("t"));
+    assert_eq!(req.allowlist, "");
+
+    // 最小载荷（前端现状）同样可解析
+    let req: SetTraceSourceGlobalRequest =
+        serde_json::from_str(r#"{"url":"","allowlist":""}"#).unwrap();
+    assert!(req.token.is_none());
+}

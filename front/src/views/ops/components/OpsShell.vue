@@ -212,7 +212,7 @@ function onGlobalShortcut(event: KeyboardEvent) {
     if (event.repeat) return
     const target = event.target
     if (target instanceof Element && target.closest('[data-shortcut-recorder="true"]')) return
-    if (document.querySelector('.intro-layer, .ops-modal-mask, .ops-drawer-mask, .page-mask, .el-overlay, .gen-mask, .capacity-mask, [role="dialog"]')) return
+    if (document.querySelector('.intro-layer, .ops-modal-mask, .ops-drawer-mask, .el-overlay, .gen-mask, .capacity-mask, [role="dialog"]')) return
 
     const editableTarget = target instanceof Element
         && Boolean(target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'))

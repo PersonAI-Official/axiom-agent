@@ -284,30 +284,15 @@ async fn drive_ops_chat(
     Ok(())
 }
 
-/// 驱动运维智能体完成一次任务（阶段 5 告警联动排查、阶段 6 定时巡检复用）
+/// 驱动运维智能体完成一次任务（阶段 5 告警联动排查、阶段 6 定时巡检复用；完整版）
 ///
 /// - `quest_id`：会话 ID；若 `ops_chat_session` 无此记录则同时创建 quest_info + 绑定（标题取 `title`）
 /// - `operator`：审计操作人，自动排查传 'agent-auto'，定时巡检传 'agent-cron'，告警分析处理传 'agent-report'
 /// - `server_ids`：创建会话时绑定的服务器 ID 列表（逗号分隔，无绑定传空串）；
 ///   'agent-report' 会话会以此作为白名单，智能体仅能操作/看到绑定的服务器
-pub(crate) async fn run_ops_agent_quest(
-    app: tauri::AppHandle,
-    state: &AppState,
-    quest_id: String,
-    title: String,
-    content: String,
-    operator: &str,
-    server_ids: String,
-) -> Result<(), String> {
-    run_ops_agent_quest_full(
-        app, state, quest_id, title, content, operator, server_ids, "",
-    )
-    .await
-}
-
-/// [`run_ops_agent_quest`] 完整版：额外绑定数据源白名单（§10.6，逗号分隔，无绑定传空串）。
-/// 数据源告警排查（§5.3b）创建会话时绑定 `datasource_ids`（`server_ids` 传空串），
-/// 会话内数据源工具仅能操作绑定的数据源（空集 = 拒绝全部）。
+/// - `datasource_ids`：额外绑定数据源白名单（§10.6，逗号分隔，无绑定传空串）；
+///   数据源告警排查（§5.3b）创建会话时绑定 `datasource_ids`（`server_ids` 传空串），
+///   会话内数据源工具仅能操作绑定的数据源（空集 = 拒绝全部）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_ops_agent_quest_full(
     app: tauri::AppHandle,

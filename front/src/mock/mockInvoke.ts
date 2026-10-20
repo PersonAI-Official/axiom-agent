@@ -689,9 +689,6 @@ export async function handleMockCommand<T = unknown>(
         return delay('# 新会话\n\n> 消息记录请于应用内查看\n' as unknown as T)
     case 'ops_chat_send':
         return delay(null as unknown as T)
-    case 'ops_chat_confirm':
-    case 'ops_chat_cancel':
-        return delay(true as unknown as T)
     case 'ops_get_exec_output':
         return delay({
             executorId: args?.executorId || '',
@@ -958,8 +955,6 @@ export async function handleMockCommand<T = unknown>(
     }
 
         // ---- 技能本地导入 ----
-    case 'select_skill_import_file':
-        return delay('/mock/selected/skill.zip' as unknown as T)
     case 'import_local_skill':
         return delay({ imported: ['Mock技能'], skipped: [] } as unknown as T)
 

@@ -36,12 +36,8 @@ pub const SQL_TYPE_REDIS_COMMAND: &str = "redis_command";
 
 /// SQL 执行确认等级阈值配置键
 pub const CONFIRM_LEVEL_CONFIG_KEY: &str = "opsDbConfirmLevel";
-/// 只读模式开关配置键
-pub const READ_ONLY_CONFIG_KEY: &str = "opsDbReadOnlyEnabled";
 /// 确认等级阈值默认值
 pub const DEFAULT_CONFIRM_LEVEL: &str = LEVEL_MEDIUM;
-/// 只读模式默认值
-pub const DEFAULT_READ_ONLY_ENABLED: bool = true;
 
 /// 危险关键字：出现于语句任意位置（引号/注释之外）即整体提升为 critical
 const CRITICAL_KEYWORDS: &[&str] = &["LOAD_FILE", "OUTFILE", "DUMPFILE", "XP_CMDSHELL"];
