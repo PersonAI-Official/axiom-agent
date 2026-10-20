@@ -820,7 +820,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                         {{ servicesLoading ? '探测中…' : '探测服务列表' }}
                     </button>
                 </div>
-                <div class="hint">链路来源仅高级模式可见；先只支持标准协议，不支持业务封装 / 自定义端点。</div>
                 <div v-if="servicesProbed" class="hint">
                     <template v-if="!traceServicesSupported">该链路源未提供标准服务列表接口</template>
                     <template v-else-if="traceServices.length">已发现 {{ traceServices.length }} 个服务：{{ traceServices.join('、') }}</template>
