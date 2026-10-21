@@ -190,6 +190,13 @@ const saveChannelSettings = async () => {
             enabled: false
         })
 
+        // 通用「消息展示」小节（task-85）：并入**既有**保存流程（不新增第二个保存按钮）。
+        // 面板未挂载时跳过，避免用 false 覆盖用户在其它入口改过的值。
+        const channelDisplayPayload = channelPanelRef.value?.getChannelDisplayPayload?.()
+        if (channelDisplayPayload) {
+            await $api.config.updateChannelDisplayConfig(channelDisplayPayload)
+        }
+
         ElMessage.success('配置已保存')
         emit('close')
         emit('saved')

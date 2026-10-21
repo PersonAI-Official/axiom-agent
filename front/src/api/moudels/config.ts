@@ -378,14 +378,29 @@ const config = {
             tokenConfigured: !!res?.configured,
             clientRunning: !!res?.clientRunning,
             runtimeError: '',
-            // 渠道消息开关：与 enabled 同一命令回读；缺失（旧后端/未配置）⇒ false，不得当成 true
+        }
+    },
+    async updateWeixinConfig({enabled, baseUrl}: {enabled?: boolean, baseUrl?: string}) {
+        return await invokeCommand('update_weixin_config', {
+            config: { enabled, baseUrl },
+        })
+    },
+    /**
+     * 通用「消息展示」配置（task-85）：**对所有渠道生效**，不属于任何单一渠道。
+     * 后端 task-84 冻结契约：`get_channel_display_config` → `{showThinkingSummary, showToolProgress}`，
+     * `update_channel_display_config` ← 同形（`Option<bool>` + `serde(default)`：缺字段＝不覆盖）。
+     * 回读严格 `=== true`：字段缺失 ⇒ false。
+     */
+    async getChannelDisplayConfig() {
+        const res: any = await invokeCommand('get_channel_display_config')
+        return {
             showThinkingSummary: res?.showThinkingSummary === true,
             showToolProgress: res?.showToolProgress === true,
         }
     },
-    async updateWeixinConfig({enabled, baseUrl, showThinkingSummary, showToolProgress}: {enabled?: boolean, baseUrl?: string, showThinkingSummary?: boolean, showToolProgress?: boolean}) {
-        return await invokeCommand('update_weixin_config', {
-            config: { enabled, baseUrl, showThinkingSummary, showToolProgress },
+    async updateChannelDisplayConfig({showThinkingSummary, showToolProgress}: {showThinkingSummary?: boolean, showToolProgress?: boolean}) {
+        return await invokeCommand('update_channel_display_config', {
+            config: { showThinkingSummary, showToolProgress },
         })
     },
     async startWeixinQrLogin() {

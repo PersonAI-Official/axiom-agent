@@ -130,6 +130,97 @@ impl ChannelConfig {
 /// 支持的渠道类型（`system_config` 键为 `{type}Config`）
 pub const CHANNEL_TYPES: [&str; 3] = ["weixin", "wecom", "feishu"];
 
+// ─── 渠道通用「消息展示」配置（与具体渠道无关） ─────────────────
+
+/// 渠道通用展示配置的 `system_config` 键（JSON 属性表）
+///
+/// **与渠道无关**：这是所有渠道共享的消息展示策略（今天 weixin 消费，
+/// 将来 wecom/其它渠道同样遵守），不得写进某个渠道自己的配置段。
+pub const CHANNEL_DISPLAY_CONFIG_KEY: &str = "channelDisplayConfig";
+
+/// 「展示思考摘要」键（线上 camelCase，与前端字段名一致）
+pub const SHOW_THINKING_SUMMARY_KEY: &str = "showThinkingSummary";
+/// 同上，蛇形写法（兼容手写配置）
+pub const SHOW_THINKING_SUMMARY_KEY_SNAKE: &str = "show_thinking_summary";
+/// 「展示工具调用过程」键（线上 camelCase）
+pub const SHOW_TOOL_PROGRESS_KEY: &str = "showToolProgress";
+/// 同上，蛇形写法
+pub const SHOW_TOOL_PROGRESS_KEY_SNAKE: &str = "show_tool_progress";
+
+/// 属性表里的布尔开关：**camelCase 优先、蛇形兜底**，兼容 `true`/`1`/`yes`/`on`
+/// （大小写与首尾空白不敏感）；缺失或非法值一律 `false`。
+///
+/// 口径与 [`weixin::channel_enabled`]（专读 `enabled`）一致，避免同一份配置表里
+/// 两种布尔写法互相打架。
+pub fn attr_flag(attrs: &HashMap<String, String>, camel: &str, snake: &str) -> bool {
+    matches!(
+        attrs
+            .get(camel)
+            .or_else(|| attrs.get(snake))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("true") | Some("1") | Some("yes") | Some("on")
+    )
+}
+
+/// 渠道通用「消息展示」配置：**两开关默认全关（`false`）**，配置缺失即 `false`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChannelDisplayConfig {
+    /// 是否把思考摘要段（`💭 思考摘要：`）随最终回复外发
+    pub show_thinking_summary: bool,
+    /// 是否外发工具调用进度消息（`🔧 调用工具：…` / `✅ … 执行完成…`）
+    pub show_tool_progress: bool,
+}
+
+impl ChannelDisplayConfig {
+    /// 思考摘要段是否随最终回复外发（**默认 false**）
+    ///
+    /// 这是「思考摘要段是否组装」的**决策点**，位于渠道通用层；具体渠道只消费结果。
+    pub fn summary_enabled(&self) -> bool {
+        self.show_thinking_summary
+    }
+
+    /// 某条里程碑文本是否应外发到渠道（**决策点，位于渠道通用层**）
+    ///
+    /// 关闭「展示工具调用过程」时只拦**进度**类（`🔧 调用工具：…` / `✅ … 执行完成…`）；
+    /// 其余里程碑（子智能体切换、`❌` 失败、`⚠️` 权限确认）一律照发 —— 失败与待确认属**告警**，
+    /// 刻意保持可见，避免用户漏掉需要处理的事情。
+    pub fn should_send_milestone(&self, text: &str) -> bool {
+        self.show_tool_progress || !event_format::is_tool_progress_message(text)
+    }
+}
+
+/// 实时读渠道通用展示配置（**每条入站消息读一次**）
+///
+/// 读 `system_config.channelDisplayConfig`（与渠道无关），不做进程内单例快照
+/// ⇒ 设置保存后**下一轮回复即生效**，无需重建渠道运行时。
+/// 读失败/键缺失/非法值一律 `false`（保守：不外发）。
+pub async fn channel_display_config(db: &Arc<crab_storage::DbPool>) -> ChannelDisplayConfig {
+    use crab_storage::SystemConfigMapper;
+
+    let mapper = crab_storage::SystemConfigMapperImpl::new(db.clone());
+    let attrs: HashMap<String, String> =
+        match mapper.select_by_key(CHANNEL_DISPLAY_CONFIG_KEY).await {
+            Ok(Some(po)) => po
+                .config_value
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default(),
+            Ok(None) => HashMap::new(),
+            Err(e) => {
+                tracing::debug!("[channel] 读取渠道展示配置失败（按默认关闭处理）: {e}");
+                HashMap::new()
+            }
+        };
+    ChannelDisplayConfig {
+        show_thinking_summary: attr_flag(
+            &attrs,
+            SHOW_THINKING_SUMMARY_KEY,
+            SHOW_THINKING_SUMMARY_KEY_SNAKE,
+        ),
+        show_tool_progress: attr_flag(&attrs, SHOW_TOOL_PROGRESS_KEY, SHOW_TOOL_PROGRESS_KEY_SNAKE),
+    }
+}
+
 /// 由 `system_config.{channel_type}Config` 属性表构造渠道配置
 ///
 /// 返回 `None` 表示「未启用」或渠道类型未知。启用判定统一走
@@ -548,6 +639,198 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    // ─── 渠道通用展示配置（默认关闭；与渠道无关） ──────────────
+
+    /// ① 缺失即 false（**不得**把缺失当 true）；两键独立；非法值一律 false；camelCase 优先
+    #[test]
+    fn display_config_defaults_off_and_keys_are_independent() {
+        let default_cfg = ChannelDisplayConfig::default();
+        assert!(!default_cfg.summary_enabled(), "默认不展示思考摘要");
+        assert!(!default_cfg.show_tool_progress, "默认不展示工具进度");
+
+        let mut attrs = HashMap::new();
+        assert!(!attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE));
+        assert!(!attr_flag(&attrs, SHOW_TOOL_PROGRESS_KEY, SHOW_TOOL_PROGRESS_KEY_SNAKE));
+
+        // 只开摘要：进度仍 false
+        attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), "true".into());
+        assert!(attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE));
+        assert!(!attr_flag(&attrs, SHOW_TOOL_PROGRESS_KEY, SHOW_TOOL_PROGRESS_KEY_SNAKE));
+
+        // 只开进度：摘要仍 false
+        attrs.clear();
+        attrs.insert(SHOW_TOOL_PROGRESS_KEY.into(), "1".into());
+        assert!(!attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE));
+        assert!(attr_flag(&attrs, SHOW_TOOL_PROGRESS_KEY, SHOW_TOOL_PROGRESS_KEY_SNAKE));
+
+        // 真值写法
+        for truthy in ["true", "TRUE", " 1 ", "yes", "On"] {
+            attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), truthy.into());
+            assert!(
+                attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE),
+                "{truthy:?} 应判真"
+            );
+        }
+        // 非法/空值一律 false
+        for falsy in ["false", "0", "no", "off", "", "  "] {
+            attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), falsy.into());
+            assert!(
+                !attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE),
+                "{falsy:?} 应判假"
+            );
+        }
+        // camelCase 优先于蛇形
+        attrs.clear();
+        attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), "false".into());
+        attrs.insert(SHOW_THINKING_SUMMARY_KEY_SNAKE.into(), "true".into());
+        assert!(
+            !attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE),
+            "camelCase 优先"
+        );
+    }
+
+    /// ② 读取 helper 走 `system_config.channelDisplayConfig`：缺失 ⇒ 全关；写入后立即生效且互不覆盖
+    #[tokio::test]
+    async fn channel_display_config_reads_system_config_live() {
+        use crab_storage::DbPool;
+
+        let db = DbPool::open_in_memory().unwrap();
+        db.query(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE system_config (\
+                     id VARCHAR(60) PRIMARY KEY,\
+                     config_key VARCHAR(300) NOT NULL UNIQUE,\
+                     config_value TEXT,\
+                     config_desc VARCHAR(500),\
+                     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,\
+                     update_time DATETIME DEFAULT CURRENT_TIMESTAMP\
+                 );",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let db = Arc::new(db);
+
+        // 配置段缺失 ⇒ 全关（不得当 true）
+        let cfg = channel_display_config(&db).await;
+        assert!(!cfg.summary_enabled());
+        assert!(!cfg.show_tool_progress);
+
+        // 只写摘要键 ⇒ 摘要开、进度仍关
+        db.query(|conn| {
+            conn.execute_batch(
+                r#"INSERT INTO system_config (id, config_key, config_value)
+                   VALUES ('cfg-1', 'channelDisplayConfig', '{"showThinkingSummary":"true"}');"#,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let cfg = channel_display_config(&db).await;
+        assert!(cfg.summary_enabled(), "写入后立即读到 true");
+        assert!(!cfg.show_tool_progress, "另一键不受影响");
+
+        // 再写进度键 ⇒ 两者都开
+        db.query(|conn| {
+            conn.execute_batch(
+                r#"UPDATE system_config SET config_value =
+                     '{"showThinkingSummary":"true","showToolProgress":"true"}'
+                   WHERE config_key = 'channelDisplayConfig';"#,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let cfg = channel_display_config(&db).await;
+        assert!(cfg.summary_enabled());
+        assert!(cfg.show_tool_progress);
+
+        // 删掉整段 ⇒ 回到全关（保存/删除均即时生效）
+        db.query(|conn| {
+            conn.execute_batch("DELETE FROM system_config WHERE config_key = 'channelDisplayConfig';")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let cfg = channel_display_config(&db).await;
+        assert!(!cfg.summary_enabled() && !cfg.show_tool_progress);
+    }
+
+    /// ③ 工具进度判定：只拦 🔧/✅；❌ 失败 / ⚠️ 权限确认 / 🤖 子智能体一律照发
+    #[test]
+    fn display_config_gates_only_tool_progress_messages() {
+        let off = ChannelDisplayConfig {
+            show_thinking_summary: false,
+            show_tool_progress: false,
+        };
+        let on = ChannelDisplayConfig {
+            show_thinking_summary: true,
+            show_tool_progress: true,
+        };
+        for text in [
+            "🔧 调用工具：getCurrentTime",
+            "✅ getCurrentTime 执行完成：[getCurrentTime] 当前时间：2026-10-21 17:06:07",
+            "【巡检】✅ getCurrentTime 执行完成：ok",
+            "🤖 进入子智能体「巡检」\n🔧 调用工具：getCurrentTime",
+        ] {
+            assert!(!off.should_send_milestone(text), "关闭时不得外发: {text}");
+            assert!(on.should_send_milestone(text), "开启时必须外发: {text}");
+        }
+        for text in [
+            "❌ runCommand 执行失败：权限不足",
+            "❌ 运行出错：boom",
+            "⚠️ 工具 runCommand 需要权限确认，请在桌面端处理",
+            "🤖 进入子智能体「巡检」\n",
+            "💭 思考摘要：\n思考\n",
+        ] {
+            assert!(off.should_send_milestone(text), "非进度类必须照发: {text}");
+            assert!(on.should_send_milestone(text));
+        }
+    }
+
+    /// ④ 翻转后下一批文本即按新值（配置每轮实时读，判定为纯函数）
+    #[test]
+    fn display_config_flip_applies_to_next_message() {
+        let text = "🔧 调用工具：loadToolCategoryTools";
+        let off = ChannelDisplayConfig::default();
+        let on = ChannelDisplayConfig {
+            show_thinking_summary: false,
+            show_tool_progress: true,
+        };
+        assert!(!off.should_send_milestone(text));
+        assert!(on.should_send_milestone(text));
+        assert!(!off.should_send_milestone(text));
+    }
+
+    /// ⑤ 两开关**互不联动**（交叉反例）：关进度+开摘要 / 开进度+关摘要
+    #[test]
+    fn summary_and_tool_progress_switches_are_independent() {
+        let progress = "🔧 调用工具：getCurrentTime";
+        let answer = "现在是 2026-10-21 17:06:02（周二），下午五点刚过。";
+
+        // 关进度 + 开摘要 ⇒ 进度不发、摘要照发、答案逐字不变
+        let cfg = ChannelDisplayConfig {
+            show_thinking_summary: true,
+            show_tool_progress: false,
+        };
+        let with_summary =
+            event_format::compose_final_reply(answer, Some("思考"), cfg.summary_enabled());
+        assert!(!cfg.should_send_milestone(progress), "关进度：进度不发");
+        assert!(with_summary.starts_with("💭 思考摘要："), "开摘要：摘要照发");
+        assert!(with_summary.ends_with(answer), "答案逐字不变");
+
+        // 开进度 + 关摘要 ⇒ 进度照发、摘要不发、答案逐字不变
+        let cfg = ChannelDisplayConfig {
+            show_thinking_summary: false,
+            show_tool_progress: true,
+        };
+        let no_summary =
+            event_format::compose_final_reply(answer, Some("思考"), cfg.summary_enabled());
+        assert!(cfg.should_send_milestone(progress), "开进度：进度照发");
+        assert_eq!(no_summary, answer, "关摘要：摘要不发且答案逐字不变");
     }
 
     /// 启动预加载：只有 enabled 为真且配置能解析时才返回渠道配置

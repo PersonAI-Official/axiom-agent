@@ -101,96 +101,6 @@ pub(crate) fn clear_session_expired(session_expired: &AtomicBool) -> bool {
     session_expired.swap(false, Ordering::Relaxed)
 }
 
-// ─── 「展示思考摘要」开关（默认关闭） ──────────────────────────
-
-/// 「展示思考摘要」开关的配置键（线上 camelCase，与前端设置项字段名一致）
-pub const SHOW_THINKING_SUMMARY_KEY: &str = "showThinkingSummary";
-/// 同上，蛇形写法（兼容手写/历史配置，口径与 [`WeixinConfig::from_attrs`] 一致）
-pub const SHOW_THINKING_SUMMARY_KEY_SNAKE: &str = "show_thinking_summary";
-/// 「展示工具调用过程」开关的配置键（线上 camelCase，与前端设置项字段名一致）
-pub const SHOW_TOOL_PROGRESS_KEY: &str = "showToolProgress";
-/// 同上，蛇形写法（兼容手写/历史配置）
-pub const SHOW_TOOL_PROGRESS_KEY_SNAKE: &str = "show_tool_progress";
-
-/// 渠道属性表中的布尔开关：**camelCase 优先、蛇形兜底**，兼容 `true`/`1`/`yes`/`on`
-/// （大小写与首尾空白不敏感）；缺失或非法值一律 `false`。
-///
-/// 口径与 [`crate::weixin::channel_enabled`]（专读 `enabled`）一致，避免同一份配置表里
-/// 两种布尔写法互相打架。
-pub fn attr_flag(attrs: &HashMap<String, String>, camel: &str, snake: &str) -> bool {
-    matches!(
-        attrs
-            .get(camel)
-            .or_else(|| attrs.get(snake))
-            .map(|v| v.trim().to_ascii_lowercase())
-            .as_deref(),
-        Some("true") | Some("1") | Some("yes") | Some("on")
-    )
-}
-
-/// 读微信渠道配置里的一个布尔开关（camelCase 键 / 蛇形兜底）：**默认 `false`（关闭）**
-///
-/// 每条入站消息处理前**实时**读 `system_config.weixinConfig`（复用微信设置既有配置载体与
-/// 读法，不做进程内单例快照）⇒ 设置保存后**下一轮回复即生效**，无需重建渠道运行时。
-/// 读失败/键缺失/非法值一律按 `false` 处理（保守：不外发）。
-async fn channel_flag_enabled(db: &Arc<crab_storage::DbPool>, camel: &str, snake: &str) -> bool {
-    use crab_storage::SystemConfigMapper;
-
-    let mapper = crab_storage::SystemConfigMapperImpl::new(db.clone());
-    let attrs: HashMap<String, String> = match mapper.select_by_key("weixinConfig").await {
-        Ok(Some(po)) => po
-            .config_value
-            .and_then(|v| serde_json::from_str(&v).ok())
-            .unwrap_or_default(),
-        Ok(None) => HashMap::new(),
-        Err(e) => {
-            tracing::debug!("[channel] 读取微信渠道配置失败（展示开关按默认关闭处理）: {e}");
-            HashMap::new()
-        }
-    };
-    attr_flag(&attrs, camel, snake)
-}
-
-/// 里程碑文本是否应外发到渠道
-///
-/// 关闭「展示工具调用过程」时只拦**进度**类（`🔧 调用工具：…` / `✅ … 执行完成…`）；
-/// 其余里程碑（子智能体切换、`❌` 失败、`⚠️` 权限确认）一律照发 —— 失败与待确认属**告警**，
-/// 刻意保持可见，避免用户漏掉需要处理的事情。
-///
-/// **已知边界（按契约接受，不做按行拆分）**：谓词按"包含标记"判断，而 `MilestoneFormatter`
-/// 会把子智能体切换通知与工具行**拼在同一条**里（如 `🤖 进入子智能体「巡检」\n🔧 调用工具：x`）
-/// ⇒ 该条会被整体拦下，连同那半句子智能体通知一起隐藏。二者同属"过程通知"，且契约要求
-/// "不发送任何 `🔧`/`✅` 消息"，故整体隐藏；若将来要保住那半句，需改成按行拆分（会改动消息内容）。
-pub(crate) fn should_send_milestone(text: &str, show_tool_progress: bool) -> bool {
-    show_tool_progress || !crate::event_format::is_tool_progress_message(text)
-}
-
-/// 最终回复拼装：思考摘要段（受开关控制） + 最终答案
-///
-/// - `show_thinking_summary == false`（**默认**）⇒ 只发最终答案，`💭 思考摘要：` 段完全不出现；
-/// - `true` ⇒ 与开关引入前的行为**完全一致**（`💭 思考摘要：\n{摘要}\n\n{正文}`）；
-/// - 无论开关如何，**正文逐字不变**（`reply.trim()`；空回复回退 `（无回复）`）。
-pub(crate) fn compose_final_reply(
-    reply: &str,
-    summary: Option<&str>,
-    show_thinking_summary: bool,
-) -> String {
-    let mut final_msg = String::new();
-    if show_thinking_summary {
-        if let Some(summary) = summary {
-            final_msg.push_str("💭 思考摘要：\n");
-            final_msg.push_str(summary);
-            final_msg.push_str("\n\n");
-        }
-    }
-    final_msg.push_str(if reply.trim().is_empty() {
-        "（无回复）"
-    } else {
-        reply.trim()
-    });
-    final_msg
-}
-
 /// 微信渠道
 pub struct WeixinChannel {
     agent_id: String,
@@ -625,21 +535,11 @@ impl ChannelInterface for WeixinChannel {
                         })
                     };
 
-                    // 「展示思考摘要」/「展示工具调用过程」开关：**每条入站消息读一次**
-                    // （实时读 `system_config.weixinConfig`）⇒ 设置保存后下一轮即生效，
-                    // **无需重建渠道运行时**。两个开关相互独立、互不联动。
-                    let show_thinking_summary = channel_flag_enabled(
-                        &db,
-                        SHOW_THINKING_SUMMARY_KEY,
-                        SHOW_THINKING_SUMMARY_KEY_SNAKE,
-                    )
-                    .await;
-                    let show_tool_progress = channel_flag_enabled(
-                        &db,
-                        SHOW_TOOL_PROGRESS_KEY,
-                        SHOW_TOOL_PROGRESS_KEY_SNAKE,
-                    )
-                    .await;
+                    // 渠道通用展示配置：**每条入站消息读一次**（实时读
+                    // `system_config.channelDisplayConfig`，与渠道无关）。
+                    // 决策（是否发进度、是否带摘要）在通用层 `ChannelDisplayConfig`，
+                    // 本渠道只消费 ⇒ 保存后下一轮即生效，无需重建渠道运行时。
+                    let display = crate::channel_display_config(&db).await;
 
                     // AGUI 事件 -> 里程碑进度消息（工具调用/子智能体/错误）
                     let milestones = Arc::new(std::sync::Mutex::new(
@@ -656,10 +556,10 @@ impl ChannelInterface for WeixinChannel {
                                 Err(_) => None,
                             };
                             if let Some(text) = msg {
+                                // 发送判定在渠道通用层（`ChannelDisplayConfig::should_send_milestone`）：
                                 // 只有进度类（🔧/✅）受开关控制；❌ 失败、⚠️ 权限确认刻意保留。
-                                // 注：子智能体通知与工具行同处一条时整条隐藏（已知边界，见
-                                // `should_send_milestone` 文档）
-                                if should_send_milestone(&text, show_tool_progress) {
+                                // 注：子智能体通知与工具行同处一条时整条隐藏（已知边界见该函数文档）
+                                if display.should_send_milestone(&text) {
                                     let _ = tx.send(text);
                                 }
                             }
@@ -669,18 +569,17 @@ impl ChannelInterface for WeixinChannel {
                     // AI 处理并发送回复
                     match handler.handle_message(unified, sink).await {
                         Ok(reply) => {
-                            // 最终回复：思考摘要（受「展示思考摘要」开关控制，**默认关闭**）
-                            // + 最终答案，超长拆分为多条。开关每轮实时读
-                            // `system_config.weixinConfig` ⇒ 保存后下一轮回复即生效，
-                            // **无需重建渠道运行时**。
+                            // 最终回复：思考摘要（是否组装由渠道通用层决策，**默认不发**）
+                            // + 最终答案，超长拆分为多条。`display` 是本条消息开始前实时读到的
+                            // `system_config.channelDisplayConfig` ⇒ 保存后下一轮回复即生效。
                             let summary = milestones
                                 .lock()
                                 .ok()
                                 .and_then(|m| m.thinking_summary(800));
-                            let final_msg = compose_final_reply(
+                            let final_msg = crate::event_format::compose_final_reply(
                                 &reply,
                                 summary.as_deref(),
-                                show_thinking_summary,
+                                display.summary_enabled(),
                             );
                             for part in crate::event_format::split_message(&final_msg, 1500) {
                                 let _ = tx.send(part);
@@ -812,177 +711,6 @@ fn merge_inbound_credentials(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ─── 「展示思考摘要」开关（默认关闭） ─────────────────────
-
-    /// ① 默认关闭（`false`）：回复**不含** `💭 思考摘要` 段
-    #[test]
-    fn compose_final_reply_hides_summary_when_switch_off() {
-        let out = compose_final_reply("最终答案", Some("我思考了一会儿"), false);
-        assert_eq!(out, "最终答案");
-        assert!(!out.contains("💭"), "关闭时不得出现思考摘要段: {out}");
-        assert!(!out.contains("思考摘要"));
-    }
-
-    /// ② 开启：与开关引入前的行为**完全一致**（摘要 + 空行 + 正文）
-    #[test]
-    fn compose_final_reply_matches_legacy_behavior_when_switch_on() {
-        assert_eq!(
-            compose_final_reply("最终答案", Some("我思考了一会儿"), true),
-            "💭 思考摘要：\n我思考了一会儿\n\n最终答案"
-        );
-        // 无思考内容时不额外插空段（与旧行为一致）
-        assert_eq!(compose_final_reply("最终答案", None, true), "最终答案");
-    }
-
-    /// ⑤ 关闭时正文**逐字不变**（多行/含空白/空回复回退都不受影响）
-    #[test]
-    fn compose_final_reply_keeps_body_verbatim_when_switch_off() {
-        let body = "第一行\n第二行  带空格\n\n第四行";
-        assert_eq!(compose_final_reply(body, Some("思考"), false), body.trim());
-        assert_eq!(compose_final_reply("   ", Some("思考"), false), "（无回复）");
-        // 开启时与旧行为一致：摘要照发，正文为空才回退「（无回复）」
-        assert_eq!(
-            compose_final_reply("   ", Some("思考"), true),
-            "💭 思考摘要：\n思考\n\n（无回复）"
-        );
-        // 只有摘要段消失，其余字节完全一致
-        let with_summary = compose_final_reply(body, Some("思考"), true);
-        assert!(with_summary.ends_with(&compose_final_reply(body, None, true)));
-    }
-
-    /// ③ 开关翻转后**下一轮回复**即按新值（纯函数级：同一正文，两次取值只差摘要段）
-    ///
-    /// 生产侧每轮回复都调 `show_thinking_summary_enabled`（实时读 `system_config`），
-    /// 故无需重建渠道运行时即可生效。
-    #[test]
-    fn switch_flip_applies_to_next_reply() {
-        let body = "最终答案";
-        let off = compose_final_reply(body, Some("思考"), false);
-        let on = compose_final_reply(body, Some("思考"), true);
-        assert_eq!(off, body);
-        assert!(on.starts_with("💭 思考摘要："));
-        assert!(on.ends_with(body), "正文必须逐字保留: {on}");
-        // 再翻回关闭 ⇒ 立即回到只发正文
-        assert_eq!(compose_final_reply(body, Some("思考"), false), off);
-    }
-
-    /// 配置口径：camelCase 优先、蛇形兜底；`true/1/yes/on` 为真；缺失/非法一律 false
-    #[test]
-    fn attr_flag_follows_channel_boolean_convention() {
-        let mut attrs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        assert!(
-            !attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE),
-            "键缺失 ⇒ false（默认关闭）"
-        );
-        for truthy in ["true", "TRUE", " 1 ", "yes", "On"] {
-            attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), truthy.into());
-            assert!(
-                attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE),
-                "{truthy:?} 应判真"
-            );
-        }
-        for falsy in ["false", "0", "no", "off", "", "  "] {
-            attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), falsy.into());
-            assert!(
-                !attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE),
-                "{falsy:?} 应判假"
-            );
-        }
-        // 蛇形兜底（手写/历史配置）
-        attrs.clear();
-        attrs.insert(SHOW_THINKING_SUMMARY_KEY_SNAKE.into(), "true".into());
-        assert!(attr_flag(
-            &attrs,
-            SHOW_THINKING_SUMMARY_KEY,
-            SHOW_THINKING_SUMMARY_KEY_SNAKE
-        ));
-        // camelCase 优先于蛇形
-        attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), "false".into());
-        assert!(
-            !attr_flag(&attrs, SHOW_THINKING_SUMMARY_KEY, SHOW_THINKING_SUMMARY_KEY_SNAKE),
-            "camelCase 优先"
-        );
-    }
-
-    // ─── 「展示工具调用过程」开关（默认关闭，独立于摘要开关） ──────
-
-    /// task-78 ①/②：进度类（🔧/✅）关则拦、开则原样放（逐字不改格式由 event_format 用例断言）；
-    /// 非进度类（❌ 失败、⚠️ 权限确认、🤖 子智能体、摘要块）**任何取值都照发**
-    #[test]
-    fn tool_progress_switch_only_gates_progress_messages() {
-        for text in [
-            "🔧 调用工具：getCurrentTime",
-            "✅ getCurrentTime 执行完成：[getCurrentTime] 当前时间：2026-10-21 17:06:07",
-            "【巡检】✅ getCurrentTime 执行完成：ok",
-            "🤖 进入子智能体「巡检」\n🔧 调用工具：getCurrentTime",
-        ] {
-            assert!(
-                crate::event_format::is_tool_progress_message(text),
-                "应判为工具进度: {text}"
-            );
-            assert!(!should_send_milestone(text, false), "关闭时不得外发: {text}");
-            assert!(should_send_milestone(text, true), "开启时必须外发: {text}");
-        }
-        for text in [
-            "❌ runCommand 执行失败：权限不足",
-            "❌ 运行出错：boom",
-            "⚠️ 工具 runCommand 需要权限确认，请在桌面端处理",
-            "🤖 进入子智能体「巡检」\n",
-            "💭 思考摘要：\n思考\n",
-        ] {
-            assert!(
-                !crate::event_format::is_tool_progress_message(text),
-                "不应判为工具进度: {text}"
-            );
-            assert!(should_send_milestone(text, false), "非进度类必须照发: {text}");
-            assert!(should_send_milestone(text, true));
-        }
-    }
-
-    /// task-78 ③：翻转后下一轮（下一批文本）即按新值
-    #[test]
-    fn tool_progress_switch_flip_applies_to_next_message() {
-        let text = "🔧 调用工具：loadToolCategoryTools";
-        assert!(!should_send_milestone(text, false));
-        assert!(should_send_milestone(text, true));
-        assert!(!should_send_milestone(text, false));
-    }
-
-    /// task-78 ⑤：两开关**互不联动**的两条交叉反例
-    /// - 关进度 + 开摘要 ⇒ 进度不发、摘要照发、答案逐字不变
-    /// - 开进度 + 关摘要 ⇒ 进度照发、摘要不发、答案逐字不变
-    #[test]
-    fn summary_and_tool_progress_switches_are_independent() {
-        let progress = "🔧 调用工具：getCurrentTime";
-        let answer = "现在是 2026-10-21 17:06:02（周二），下午五点刚过。";
-
-        // 关进度 + 开摘要
-        let with_summary = compose_final_reply(answer, Some("思考"), true);
-        assert!(!should_send_milestone(progress, false), "关进度：进度不发");
-        assert!(with_summary.starts_with("💭 思考摘要："), "开摘要：摘要照发");
-        assert!(with_summary.ends_with(answer), "答案逐字不变");
-
-        // 开进度 + 关摘要
-        let no_summary = compose_final_reply(answer, Some("思考"), false);
-        assert!(should_send_milestone(progress, true), "开进度：进度照发");
-        assert_eq!(no_summary, answer, "关摘要：摘要不发且答案逐字不变");
-    }
-
-    /// 游标连续失效必须有退避，否则 `continue` 会变成无间隔热循环
-    #[test]
-    fn cursor_reset_has_backoff_and_stops_resetting() {
-        for streak in 1..=MAX_CURSOR_RESET_STREAK {
-            let (reset, delay) = cursor_reset_backoff(streak);
-            assert!(reset, "第 {streak} 次应重置游标");
-            assert_eq!(delay, CURSOR_RESET_DELAY);
-            assert!(!delay.is_zero(), "退避时长不得为零（热循环风险）");
-        }
-        let (reset, delay) = cursor_reset_backoff(MAX_CURSOR_RESET_STREAK + 1);
-        assert!(!reset, "重置已证明无效后不应继续重置");
-        assert_eq!(delay, CURSOR_RESET_BACKOFF);
-        assert!(CURSOR_RESET_BACKOFF > CURSOR_RESET_DELAY);
-    }
 
     /// 失效 Token 判定：既覆盖网关 errcode/-14 文案，也覆盖 SDK 的 HTTP 文案
     #[test]

@@ -384,6 +384,35 @@ pub fn split_message(text: &str, max: usize) -> Vec<String> {
     parts
 }
 
+/// 最终回复拼装：思考摘要段（受渠道通用开关控制） + 最终答案
+///
+/// **渠道通用层**：判定的输入由 [`crate::ChannelDisplayConfig::summary_enabled`] 给出，
+/// 具体渠道（今天 weixin）只消费结果。
+///
+/// - `show_thinking_summary == false`（**默认**）⇒ 只发最终答案，`💭 思考摘要：` 段完全不出现；
+/// - `true` ⇒ 与开关引入前的行为**完全一致**（`💭 思考摘要：\n{摘要}\n\n{正文}`）；
+/// - 无论开关如何，**正文逐字不变**（`reply.trim()`；空回复回退 `（无回复）`）。
+pub fn compose_final_reply(
+    reply: &str,
+    summary: Option<&str>,
+    show_thinking_summary: bool,
+) -> String {
+    let mut final_msg = String::new();
+    if show_thinking_summary {
+        if let Some(summary) = summary {
+            final_msg.push_str("💭 思考摘要：\n");
+            final_msg.push_str(summary);
+            final_msg.push_str("\n\n");
+        }
+    }
+    final_msg.push_str(if reply.trim().is_empty() {
+        "（无回复）"
+    } else {
+        reply.trim()
+    });
+    final_msg
+}
+
 /// 该里程碑文本是否属于「工具调用进度」类
 ///
 /// 只认微信侧实际外发的两种进度形态（**按标记包含判断**，因为文本前面可能拼了
@@ -402,6 +431,56 @@ pub fn is_tool_progress_message(text: &str) -> bool {
 mod tests {
     use super::*;
     use crab_chatagent::AgentPhase;
+
+    // ─── 最终回复组装（渠道通用） ─────────────────────────────
+
+    /// ① 默认关闭（`false`）：回复**不含** `💭 思考摘要` 段
+    #[test]
+    fn compose_final_reply_hides_summary_when_switch_off() {
+        let out = compose_final_reply("最终答案", Some("我思考了一会儿"), false);
+        assert_eq!(out, "最终答案");
+        assert!(!out.contains("💭"), "关闭时不得出现思考摘要段: {out}");
+        assert!(!out.contains("思考摘要"));
+    }
+
+    /// ② 开启：与开关引入前的行为**完全一致**（摘要 + 空行 + 正文）
+    #[test]
+    fn compose_final_reply_matches_legacy_behavior_when_switch_on() {
+        assert_eq!(
+            compose_final_reply("最终答案", Some("我思考了一会儿"), true),
+            "💭 思考摘要：\n我思考了一会儿\n\n最终答案"
+        );
+        // 无思考内容时不额外插空段（与旧行为一致）
+        assert_eq!(compose_final_reply("最终答案", None, true), "最终答案");
+    }
+
+    /// ⑤ 关闭时正文**逐字不变**（多行/含空白/空回复回退都不受影响）
+    #[test]
+    fn compose_final_reply_keeps_body_verbatim_when_switch_off() {
+        let body = "第一行\n第二行  带空格\n\n第四行";
+        assert_eq!(compose_final_reply(body, Some("思考"), false), body.trim());
+        assert_eq!(compose_final_reply("   ", Some("思考"), false), "（无回复）");
+        // 开启时与旧行为一致：摘要照发，正文为空才回退「（无回复）」
+        assert_eq!(
+            compose_final_reply("   ", Some("思考"), true),
+            "💭 思考摘要：\n思考\n\n（无回复）"
+        );
+        // 只有摘要段消失，其余字节完全一致
+        let with_summary = compose_final_reply(body, Some("思考"), true);
+        assert!(with_summary.ends_with(&compose_final_reply(body, None, true)));
+    }
+
+    /// ③ 开关翻转后**下一轮回复**即按新值（同一正文，两次取值只差摘要段）
+    #[test]
+    fn switch_flip_applies_to_next_reply() {
+        let body = "最终答案";
+        let off = compose_final_reply(body, Some("思考"), false);
+        let on = compose_final_reply(body, Some("思考"), true);
+        assert_eq!(off, body);
+        assert!(on.starts_with("💭 思考摘要："));
+        assert!(on.ends_with(body), "正文必须逐字保留: {on}");
+        assert_eq!(compose_final_reply(body, Some("思考"), false), off);
+    }
 
     /// 工具进度判定：只认 🔧/✅（含子智能体前缀/拼接形态）；❌/⚠️/🤖 一律不算
     #[test]

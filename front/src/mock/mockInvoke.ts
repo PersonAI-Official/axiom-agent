@@ -22,12 +22,20 @@ function uid(prefix = 'mock'): string {
 }
 
 /**
- * 微信渠道配置（mock）：与真实后端同形 —— 除 `enabled` 外还承载两个渠道消息开关。
- * 默认**全部关闭**；`update_weixin_config` 写入后 `get_weixin_config` 能回读到新值。
- * 后端未返回某字段时前端按 false 处理（见 `WeixinChannelPanel.applyConfig`）。
+ * 微信渠道配置（mock）：与真实后端同形 —— **仅微信自身设置**（`enabled`）。
+ * task-85：`showThinkingSummary` / `showToolProgress` 已移出微信配置，改为下面的
+ * `mockChannelDisplayConfig`（全渠道通用，各自独立命令）。
  */
 const mockWeixinConfig = {
     enabled: false,
+}
+
+/**
+ * 通用「消息展示」配置（mock，task-85）：**对所有渠道生效**，默认两键均为 false；
+ * `update_channel_display_config` 写入后 `get_channel_display_config` 能回读到新值。
+ * 字段缺失时前端按 false 处理（`=== true` 回读，见 `ChannelDisplayPanel.load`）。
+ */
+const mockChannelDisplayConfig = {
     showThinkingSummary: false,
     showToolProgress: false,
 }
@@ -675,20 +683,29 @@ export async function handleMockCommand<T = unknown>(
     case 'get_config_list':
         return delay(mock.mockConfigList as unknown as T)
 
-        // ---- 微信渠道配置（enabled + 两个渠道消息开关，同一套 get/save）----
+        // ---- 微信渠道配置（仅微信自身设置；task-85 起两个展示开关已移出）----
     case 'get_weixin_config':
         return delay({
             enabled: mockWeixinConfig.enabled,
             configured: mockWeixinConfig.enabled,
-            showThinkingSummary: mockWeixinConfig.showThinkingSummary,
-            showToolProgress: mockWeixinConfig.showToolProgress,
         } as unknown as T)
     case 'update_weixin_config': {
         // 只接受布尔值：缺字段 / 非布尔不覆盖既有值（与后端 Option<bool> 语义一致）
         const config = (args?.config || {}) as Record<string, unknown>
         if (typeof config.enabled === 'boolean') mockWeixinConfig.enabled = config.enabled
-        if (typeof config.showThinkingSummary === 'boolean') mockWeixinConfig.showThinkingSummary = config.showThinkingSummary
-        if (typeof config.showToolProgress === 'boolean') mockWeixinConfig.showToolProgress = config.showToolProgress
+        return delay(true as unknown as T)
+    }
+    // ---- 通用「消息展示」配置（task-85：对所有渠道生效，独立 get/save 命令）----
+    case 'get_channel_display_config':
+        return delay({
+            showThinkingSummary: mockChannelDisplayConfig.showThinkingSummary,
+            showToolProgress: mockChannelDisplayConfig.showToolProgress,
+        } as unknown as T)
+    case 'update_channel_display_config': {
+        // 同样只接受布尔值：缺字段 / 非布尔不覆盖既有值（对齐后端 Option<bool> + serde(default)）
+        const config = (args?.config || {}) as Record<string, unknown>
+        if (typeof config.showThinkingSummary === 'boolean') mockChannelDisplayConfig.showThinkingSummary = config.showThinkingSummary
+        if (typeof config.showToolProgress === 'boolean') mockChannelDisplayConfig.showToolProgress = config.showToolProgress
         return delay(true as unknown as T)
     }
     case 'update_system_config': {

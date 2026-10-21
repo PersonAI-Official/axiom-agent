@@ -1936,6 +1936,9 @@ pub fn run() {
             commands::agent_config::update_feishu_config,
             commands::agent_config::get_weixin_config,
             commands::agent_config::update_weixin_config,
+            // 渠道通用「消息展示」配置（与具体渠道无关）
+            commands::agent_config::get_channel_display_config,
+            commands::agent_config::update_channel_display_config,
             commands::agent_config::get_tool_categories,
             commands::agent_config::get_tool_permissions,
             commands::agent_config::update_tool_permissions,

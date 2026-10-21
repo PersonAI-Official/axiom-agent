@@ -28,10 +28,10 @@ const baseUrl = ref('')
 const accountId = ref('')
 const userId = ref('')
 const runtimeError = ref('')
-// 渠道消息开关（与 enabled 同一套 get/save 载荷）：默认关闭，两者**相互独立、互不联动**。
-// 字段缺失（旧后端未返回）一律按 false —— 即「不发给微信」，不得当成 true。
-const showThinkingSummary = ref(false)
-const showToolProgress = ref(false)
+// task-85：两个「渠道消息展示」开关已移出本面板（它们是**对所有渠道生效**的通用配置），
+// 现由通道配置页顶部独立的 `ChannelDisplayPanel.vue` 承载并走
+// `get_channel_display_config` / `update_channel_display_config`。
+// 本面板只保留微信自身设置（启用 / 重新扫码 / 绑定状态）。
 // 会话是否已失效（后端类型化标志，来自网关 errcode=-14）：Token 已保存 ≠ 会话可用
 const sessionExpired = ref(false)
 const qrStatus = ref('idle')
@@ -115,9 +115,6 @@ const applyConfig = (res: any, syncEnabled = false) => {
     accountId.value = String(res?.accountId || '')
     userId.value = String(res?.userId || '')
     runtimeError.value = String(res?.runtimeError || '')
-    // 严格 `=== true`：字段缺失 / null / 非布尔一律按 false（关闭），不因缺失把消息发给微信
-    showThinkingSummary.value = res?.showThinkingSummary === true
-    showToolProgress.value = res?.showToolProgress === true
     sessionExpired.value = Boolean(res?.sessionExpired)
 }
 
@@ -257,10 +254,9 @@ const validate = () => {
 }
 
 const getPayload = () => ({
-    enabled: enabled.value,
-    // 与 enabled 同一载荷、随既有「保存」一起提交（无第二个保存按钮）；两者各自独立上报
-    showThinkingSummary: showThinkingSummary.value,
-    showToolProgress: showToolProgress.value
+    // task-85：仅微信自身设置（enabled）；展示开关已移到全渠道通用配置，
+    // 由 `ChannelDisplayPanel.getPayload()` 经 `update_channel_display_config` 上报
+    enabled: enabled.value
 })
 
 defineExpose({
@@ -286,18 +282,9 @@ watch(qrPayload, (value) => {
             <span class="hint inline-hint">开启后使用扫码绑定的微信账号接收并回复消息</span>
         </el-form-item>
 
-        <!-- 渠道消息开关：与「启用微信」同一套 get/save 载荷，随底部「保存」一起提交。
-             二者相互独立、互不联动；默认关闭（后端未返回该字段时按 false）。 -->
-        <el-form-item label="展示思考摘要">
-            <el-switch v-model="showThinkingSummary" />
-            <span class="hint inline-hint">关闭后不向微信发送「💭 思考摘要」，仅发送最终答案。</span>
-        </el-form-item>
-
-        <el-form-item label="展示工具调用过程">
-            <el-switch v-model="showToolProgress" />
-            <span class="hint inline-hint">关闭后不向微信发送「🔧 调用工具…」与「✅ 执行完成…」进度消息。</span>
-        </el-form-item>
-
+        <!-- task-85：两个「渠道消息展示」开关已从本面板移除 —— 它们是**
+             对所有渠道生效**的通用配置，现位于通道配置页顶部独立小节
+             `ChannelDisplayPanel.vue`（不隶属任何具体渠道分组）。 -->
         <template v-if="enabled">
             <div class="weixin-toolbar">
                 <el-button type="primary" plain size="small" :loading="starting || loading" @click="startQrLogin">
