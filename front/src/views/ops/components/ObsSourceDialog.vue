@@ -248,7 +248,8 @@ async function save() {
         emit('saved', saved)
         emit('update:modelValue', false)
     } catch (err) {
-        // 就地提示：编码冲突 / 地址非法 / 非高级等后端错误串原样展示
+        // 就地提示：编码冲突 / 地址非法 / 非高级 / Token 占位符未登记或写法非法等后端错误串**原样展示**
+        // （不在前端改写文案，也不在前端复制占位符校验规则，后端是唯一权威）
         saveError.value = errorReason(err)
     } finally {
         saving.value = false
@@ -384,7 +385,12 @@ async function save() {
         </el-radio-group>
       </div>
       <div v-if="form.authScheme !== 'none'">
-        <label class="ops-mono-tag form-label">Token</label>
+        <label class="ops-mono-tag form-label">
+          Token
+          <el-tooltip placement="top" content="Token 两种写法都支持：① 明文 Token（保存时加密落库）；② ${密钥名} 占位符（如 ${my_token}）—— 引用「设置 → 密钥管理」里已登记的密钥，源配置里只保存占位符本身，发起查询时才解析成真实密钥，不会把密钥明文写进源配置。占位符未登记或写法非法（如 ${}、${a b}、未闭合）会在保存时报错（由后端校验）。">
+            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </label>
         <input
           v-model="form.token"
           type="password"
@@ -393,6 +399,10 @@ async function save() {
         />
         <div class="form-tip-line">
           {{ tokenSet ? '已保存 Token，留空保存 = 保持原 Token 不变。' : '留空保存 = 不带 Token。' }}
+        </div>
+        <div class="form-tip-line">
+          可填明文 Token，也可填 ${密钥名} 占位符（如 ${my_token}）：占位符引用「设置 → 密钥管理」中已登记的密钥，
+          查询时才解析成真实密钥，源配置里只保存占位符本身，不会把密钥明文存进源配置。
         </div>
       </div>
       <div>
