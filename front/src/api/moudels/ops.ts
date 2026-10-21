@@ -198,8 +198,9 @@ export interface OpsTraceSearchParams {
     service?: string
     /** 操作/接口名（可选） */
     operation?: string
-    /** 结果状态过滤：all | error | success */
-    state?: 'all' | 'error' | 'success'
+    /** 结果状态过滤：all | error（**不支持 success**：Jaeger 的标签过滤只能正向匹配，
+     *  无法表达「非 error」；传 success 后端会明确报错并给出替代） */
+    state?: 'all' | 'error'
     /** 最小耗时（毫秒，可选） */
     minDurationMs?: number
     /** 返回条数（默认 15，上限 100） */
@@ -857,6 +858,16 @@ const ops = {
     /** 归档/恢复运维会话（归档后列表默认隐藏，数据保留） */
     chatSessionArchive(id: string, archived: boolean) {
         return invokeCommand<OpsChatSession>('ops_chat_session_archive', { id, archived })
+    },
+    /**
+     * 重命名运维会话（用户备注名）。
+     *
+     * 标题是**用户资产**：渠道入站只推进 `update_time`、绝不重写 `title`，所以这里写进去的
+     * 备注名会被长期保留（后端同时同步 `quest_info.name`）。返回更新后的会话 VO。
+     * 空/纯空白与超长由后端逐字报错（`参数校验失败: …`），前端只做前置拦截，不改写文案。
+     */
+    chatSessionRename(id: string, title: string) {
+        return invokeCommand<OpsChatSession>('ops_chat_session_rename', { id, title })
     },
     /** 重新绑定运维会话的目标服务器/数据源 */
     chatSessionBindServers(id: string, serverIds: string[], datasourceIds?: string[]) {

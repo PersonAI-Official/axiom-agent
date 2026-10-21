@@ -515,6 +515,8 @@ pub struct ObsSourceTestItem {
     pub auth_scheme: Option<String>,
     /// metrics 专用（业务封装）：映射路径（序列数组点路径）；空 = 缺省 data
     pub series_path: Option<String>,
+    /// 「允许访问内网地址」草稿值（可选）：缺省时沿用已保存源的同名配置
+    pub allow_intranet: Option<bool>,
 }
 
 /// 批量连通性测试单项结果（逐项独立，单项失败不中断批量）
@@ -633,34 +635,45 @@ pub(crate) async fn run_obs_item_test(
         result.message = format!("kind 仅支持 metrics/tracing，收到: {kind}");
         return result;
     }
-    // Token 留空：沿用已保存源的 token（`id` 指定源；缺省取该类型默认源），与保存语义一致
+    // 已保存源（`id` 指定源；缺省取该类型默认源）：Token 留空时沿用其 token（与保存语义一致）；
+    // 出网开关未随草稿下发时也以它为准——否则探测结果会与真实查询口径不一致（见 task-63）
+    let kind_key = if kind == "metrics" {
+        OBS_SOURCE_KIND_METRIC
+    } else {
+        OBS_SOURCE_KIND_TRACE
+    };
+    let saved_po = if item.token.as_deref().map(str::trim).map_or(true, |t| t.is_empty())
+        || item.allow_intranet.is_none()
+    {
+        match item.id {
+            Some(id) => state
+                .obs_source_mapper
+                .get_by_id(id)
+                .await
+                .ok()
+                .flatten()
+                .filter(|po| po.kind == kind_key),
+            None => resolve_obs_source(&*state.obs_source_mapper, kind_key, "")
+                .await
+                .ok(),
+        }
+    } else {
+        None
+    };
+    // 「允许访问内网地址」口径：草稿显式带值优先 → 沿用已保存源 → 历史缺省（放行）。
+    // 不再硬编码 `true`：那会让设置页开关对探测与真实查询都形同虚设。
+    let probe_allow_intranet = item
+        .allow_intranet
+        .or(saved_po.as_ref().map(|po| po.allow_intranet))
+        .unwrap_or(true);
     let token = match item.token.as_deref().map(str::trim) {
         Some(t) if !t.is_empty() => t.to_string(),
-        _ => {
-            let kind_key = if kind == "metrics" {
-                OBS_SOURCE_KIND_METRIC
-            } else {
-                OBS_SOURCE_KIND_TRACE
-            };
-            let saved = match item.id {
-                Some(id) => state
-                    .obs_source_mapper
-                    .get_by_id(id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|po| po.kind == kind_key),
-                None => resolve_obs_source(&*state.obs_source_mapper, kind_key, "")
-                    .await
-                    .ok(),
-            };
-            match saved {
-                Some(po) if !po.token.trim().is_empty() => {
-                    credential_crypto::decrypt(&state.data_dir, &po.token).unwrap_or_default()
-                }
-                _ => String::new(),
+        _ => match &saved_po {
+            Some(po) if !po.token.trim().is_empty() => {
+                credential_crypto::decrypt(&state.data_dir, &po.token).unwrap_or_default()
             }
-        }
+            _ => String::new(),
+        },
     };
     let started = std::time::Instant::now();
     if kind == "metrics" {
@@ -668,7 +681,7 @@ pub(crate) async fn run_obs_item_test(
             trimmed_url.to_string(),
             if token.is_empty() { None } else { Some(token) },
             crate::config::http_egress::parse_allowlist(&item.allowlist),
-            true,
+            probe_allow_intranet,
             crate::config::prometheus_metric_provider::QueryApi::from_config(
                 item.api_type.as_deref().unwrap_or(""),
             ),
@@ -700,8 +713,10 @@ pub(crate) async fn run_obs_item_test(
         }
     } else {
         let allowlist = crate::config::http_egress::parse_allowlist(&item.allowlist);
-        // 需求 4：链路源只保留标准 Jaeger HTTP API，探测根地址（不再支持业务封装请求模板）
-        let fetch_result = trace_fetch(trimmed_url, &allowlist, true, &token).await;
+        // 需求 4：链路源只保留标准 Jaeger HTTP API。探测端点用标准服务列表 `/api/services`：
+        // 真例根地址 `/` 也返回 200（SPA 首页 text/html），只看 2xx 会把任意 HTTP 站点判成「连通正常」
+        let probe_url = trace_probe_url(trimmed_url);
+        let fetch_result = trace_fetch(&probe_url, &allowlist, probe_allow_intranet, &token).await;
         match fetch_result {
             Ok((status, body, scheme)) => {
                 result.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -803,10 +818,29 @@ pub const MAX_TRACE_LOOKBACK_MINUTES: u64 = 1440;
 /// 链路查询 minDurationMs 上限（1 天）：毫秒→微秒换算前的限幅
 pub const MAX_TRACE_MIN_DURATION_MS: u64 = 86_400_000;
 
+/// 链路源连通性探测地址：标准 Jaeger 的**服务列表**端点 `GET {base}/api/services`。
+///
+/// 不用根地址 `/`：真例的根地址返回 200 + `text/html`（SPA 首页 4490B），只按 2xx 判定
+/// 会把任意 HTTP 站点（甚至 Prometheus 端口）判成「链路源连通正常」。`/api/services`
+/// 是标准 Jaeger HTTP API，非 Jaeger 服务会以非 2xx 或非 JSON 响应暴露出来。
+fn trace_probe_url(base: &str) -> String {
+    format!("{}/api/services", base.trim().trim_end_matches('/'))
+}
+
 /// 按标准 Jaeger HTTP API 约定把结构化参数转为实际请求（需求 4：链路源只保留标准协议）：
-/// service/operation/start/end(微秒)/minDuration(微秒)/tags={"error":"true"|"false"}/limit；
-/// `trace_id` 有值时按 `GET {base}/api/trace/{traceId}` 精确查询，不要求 service。
+/// service/operation/start/end(微秒)/minDuration(**Go duration 字符串**，如 `1500ms`)/
+/// `tags={"error":"true"}`（仅 state=error 时）/limit；
+/// `trace_id` 有值时按 `GET {base}/api/traces/{traceId}` 精确查询（**复数**端点），不要求 service。
 /// 时间范围：`start_ms`/`end_ms` 齐备（且 end > start）时优先于 `lookback_minutes`。
+/// `state`：大小写/空白归一后 `error` → 只看失败；`all`/缺省/未知值 → 不过滤；
+/// **`success` → Validation 拒绝**（Jaeger 的 tags 只能正向过滤「存在该标签且值相等」，
+/// 无法表达「非 error」；正常链路不打 error 标签，`error=false` 只会返回空列表 = 假成功）。
+///
+/// 单位与端点口径以本地真例（Jaeger all-in-one，`:16686`）curl 复核：
+/// ① `minDuration` 发裸数字被拒（400 `time: missing unit in duration "1000"`），必须带 Go 单位；
+/// ② 单数 `/api/trace/{id}` 返回 **200 + text/html**（SPA 首页 4490B）而非 JSON，会在状态码检查处被放行；
+/// ③ `tags={"error":"false"}` 对 `otel.status_code=OK`（未打 error 标签）的种子 span 返回 0 条；
+/// 单测见本文件 `protocol_url_tests`。
 ///
 /// 输入健壮性：LLM/表单可能传入任意大的数值（debug 下算术溢出会 panic），
 /// 故所有换算走 `saturating_mul`，并对 lookback（≤1440 分钟）与 minDuration（≤1 天）限幅；
@@ -841,7 +875,20 @@ pub fn build_trace_request(
         }
     };
     let limit = q.limit.unwrap_or(15).clamp(1, 100);
-    let state = q.state.as_deref().unwrap_or("all");
+    // state 归一：大小写不敏感、去首尾空白（` Success ` 与 `success` 同判）
+    let state = q.state.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
+    // state=success **显式拒绝**，不透传也不静默忽略：Jaeger 的 `tags` 只能按标签**正向**过滤
+    // （「存在该标签且值相等」），没有服务端「非 error」语义；正常链路通常根本不打 `error`
+    // 标签，发 `tags={"error":"false"}` 只会得到空列表（真例 v1.76.0 实测：`otel.status_code=OK`
+    // 的种子 span 用 error=false 查不到），那等于「假装能按成功过滤」。
+    if state == "success" {
+        return Err(AppError::Validation(
+            "状态过滤 state=success 不受支持：Jaeger 只能按标签正向过滤，无法筛选「未标记失败」的链路；\
+             正常链路通常不带 error 标签，发 tags={\"error\":\"false\"} 只会返回空列表。\
+             请改用 state=error 只看失败，或省略 state 查全部。"
+                .into(),
+        ));
+    }
     if let Some(tid) = q.trace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         // TraceID 白名单校验：非法字符既可能破坏 URL 结构，也可能是注入尝试
         if !tid
@@ -853,7 +900,9 @@ pub fn build_trace_request(
             ));
         }
         return Ok((
-            format!("{base}/api/trace/{}", urlencoding_encode(tid)),
+            // 复数端点：单数 `/api/trace/{id}` 在真例上返回 200 + text/html（SPA 首页），
+            // 会被上层的 `status != 200` 检查放行，最终变成 JSON 解析失败
+            format!("{base}/api/traces/{}", urlencoding_encode(tid)),
             "get".to_string(),
             Vec::new(),
             None,
@@ -871,16 +920,16 @@ pub fn build_trace_request(
     }
     qs.push(format!("start={start_us}"));
     qs.push(format!("end={end_us}"));
-    // minDurationMs 限幅 ≤1 天，毫秒→微秒换算走 saturating_mul
+    // minDurationMs 限幅 ≤1 天。Jaeger 的 minDuration 是 Go duration 字符串
+    // （真例实测裸数字 → 400 `time: missing unit in duration "1000"`），故发 `{ms}ms`；
+    // 毫秒与 Go 的 ms 单位一一对应，不做微秒换算（本站不接受微秒裸值）
     if let Some(ms) = q.min_duration_ms.filter(|ms| *ms > 0) {
         let ms = ms.min(MAX_TRACE_MIN_DURATION_MS);
-        qs.push(format!("minDuration={}", ms.saturating_mul(1000)));
+        qs.push(format!("minDuration={ms}ms"));
     }
-    // state=error → 只看失败；state=success → 只看成功（error=false）；all/其他不过滤
-    match state {
-        "error" => qs.push(format!("tags={}", urlencoding_encode(r#"{"error":"true"}"#))),
-        "success" => qs.push(format!("tags={}", urlencoding_encode(r#"{"error":"false"}"#))),
-        _ => {}
+    // state=error → 只看失败；all/缺省/未知值不过滤（success 已在上方显式拒绝，不做透传）
+    if state == "error" {
+        qs.push(format!("tags={}", urlencoding_encode(r#"{"error":"true"}"#)));
     }
     qs.push(format!("limit={limit}"));
     let url = format!("{base}/api/traces?{}", qs.join("&"));
@@ -931,13 +980,24 @@ pub async fn ops_trace_search(
     .await
     .map_err(AppError::Validation)?;
     let base = rt.po.base_url.trim().trim_end_matches('/').to_string();
+    // 「允许访问内网地址」取**源自身配置**（与指标源同口径）；不再硬编码 true
+    let allow_intranet = rt.po.allow_intranet;
     let token = rt.token;
     let allowlist = rt.allowlist;
     let (url, method, extra_headers, body) = build_trace_request(&base, &req)?;
     let raw_headers: Vec<(&str, &str)> =
         extra_headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let body_ref = body.as_deref();
-    let (status, resp, scheme) = trace_fetch_with(&url, method.as_str(), &raw_headers, body_ref, &allowlist, &token).await?;
+    let (status, resp, scheme) = trace_fetch_with(
+        &url,
+        method.as_str(),
+        &raw_headers,
+        body_ref,
+        &allowlist,
+        allow_intranet,
+        &token,
+    )
+    .await?;
     if status != 200 {
         let excerpt: String = resp.chars().take(200).collect();
         return Err(AppError::Business(format!(
@@ -996,11 +1056,14 @@ pub async fn ops_trace_services(
     .await
     .map_err(AppError::Validation)?;
     let base = rt.po.base_url.trim().trim_end_matches('/').to_string();
+    // 「允许访问内网地址」取**源自身配置**（与指标源同口径）；不再硬编码 true
+    let allow_intranet = rt.po.allow_intranet;
     let token = rt.token;
     let allowlist = rt.allowlist;
     let url = format!("{base}/api/services");
     let t0 = std::time::Instant::now();
-    let (status, resp, scheme) = trace_fetch_with(&url, "get", &[], None, &allowlist, &token).await?;
+    let (status, resp, scheme) =
+        trace_fetch_with(&url, "get", &[], None, &allowlist, allow_intranet, &token).await?;
     let elapsed = t0.elapsed().as_millis() as u64;
     if status != 200 {
         let excerpt: String = resp.chars().take(200).collect();
@@ -1053,13 +1116,16 @@ fn parse_trace_services(resp: &str) -> Vec<String> {
     out
 }
 
-/// 带「模板自定义头 + 请求体」的链路请求：先 Bearer，401/403 换 Token scheme 重试
+/// 带「模板自定义头 + 请求体」的链路请求：先 Bearer，401/403 换 Token scheme 重试。
+/// `allow_intranet` 由**调用方传入该链路源自身的配置**（不再硬编码 true：那会让
+/// 设置页的「允许访问内网地址」开关对链路查询/服务清单形同虚设）。
 async fn trace_fetch_with(
     url: &str,
     method: &str,
     extra_headers: &[(&str, &str)],
     body: Option<&str>,
     allowlist: &[String],
+    allow_intranet: bool,
     token: &str,
 ) -> Result<(u16, String, String), AppError> {
     use crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES;
@@ -1071,27 +1137,44 @@ async fn trace_fetch_with(
         body: Option<&str>,
         is_post: bool,
         allowlist: &[String],
+        allow_intranet: bool,
     ) -> Result<(u16, String), AppError> {
         crate::config::http_egress::fetch_json_request(
             url,
             extra_headers,
             if is_post { body } else { None },
             allowlist,
-            true,
+            allow_intranet,
             scheme,
             Some(HTTP_MAX_QUERY_RESPONSE_BYTES),
         )
         .await
     }
     if token.is_empty() {
-        let (status, resp) = one_fetch(None, url, extra_headers, body, is_post, allowlist).await?;
+        let (status, resp) = one_fetch(None, url, extra_headers, body, is_post, allowlist, allow_intranet).await?;
         Ok((status, resp, String::new()))
     } else {
-        let (first, resp) =
-            one_fetch(Some(("Bearer", token)), url, extra_headers, body, is_post, allowlist).await?;
+        let (first, resp) = one_fetch(
+            Some(("Bearer", token)),
+            url,
+            extra_headers,
+            body,
+            is_post,
+            allowlist,
+            allow_intranet,
+        )
+        .await?;
         if first == 401 || first == 403 {
-            let (retry, resp) =
-                one_fetch(Some(("Token", token)), url, extra_headers, body, is_post, allowlist).await?;
+            let (retry, resp) = one_fetch(
+                Some(("Token", token)),
+                url,
+                extra_headers,
+                body,
+                is_post,
+                allowlist,
+                allow_intranet,
+            )
+            .await?;
             Ok((retry, resp, "Token".to_string()))
         } else {
             Ok((first, resp, "Bearer".to_string()))
@@ -1113,6 +1196,8 @@ pub(crate) async fn query_traces_json(
     // `source_code` 空 = 默认链路源（编码 default，缺省取最早创建的源）
     let rt = read_obs_source_runtime(mapper, data_dir, OBS_SOURCE_KIND_TRACE, source_code).await?;
     let base = rt.po.base_url.trim().trim_end_matches('/').to_string();
+    // 「允许访问内网地址」取**源自身配置**（与指标源同口径）；不再硬编码 true
+    let allow_intranet = rt.po.allow_intranet;
     let token = rt.token;
     let allowlist = rt.allowlist;
     let (url, method, extra_headers, body) =
@@ -1127,6 +1212,7 @@ pub(crate) async fn query_traces_json(
         &raw_headers,
         body.as_deref(),
         &allowlist,
+        allow_intranet,
         &token,
     )
     .await
@@ -1202,33 +1288,43 @@ pub async fn ops_metric_probe(
         return Err(AppError::Validation("请先填写来源地址".into()));
     }
     url::Url::parse(&url).map_err(|e| AppError::Validation(format!("API 地址非法: {e}")))?;
-    // Token 留空沿用已保存源的 token：`item.id` 优先，其次顶层 `code`，最后默认指标源
+    // 已保存指标源：`item.id` 优先，其次顶层 `code`，最后默认源。
+    // Token 留空沿用它的 token（与批量测试一致）；出网开关未随草稿下发时也以它为准。
+    let saved_po = if item.token.as_deref().map(str::trim).map_or(true, |t| t.is_empty())
+        || item.allow_intranet.is_none()
+    {
+        match item.id {
+            Some(id) => state
+                .obs_source_mapper
+                .get_by_id(id)
+                .await
+                .ok()
+                .flatten()
+                .filter(|po| po.kind == OBS_SOURCE_KIND_METRIC),
+            None => resolve_obs_source(
+                &*state.obs_source_mapper,
+                OBS_SOURCE_KIND_METRIC,
+                code.as_deref().unwrap_or(""),
+            )
+            .await
+            .ok(),
+        }
+    } else {
+        None
+    };
+    // 「允许访问内网地址」：草稿显式带值 → 已保存源 → 历史缺省（放行）
+    let probe_allow_intranet = item
+        .allow_intranet
+        .or(saved_po.as_ref().map(|po| po.allow_intranet))
+        .unwrap_or(true);
     let token = match item.token.as_deref() {
         Some(t) if !t.is_empty() => t.to_string(),
-        _ => {
-            let saved = match item.id {
-                Some(id) => state
-                    .obs_source_mapper
-                    .get_by_id(id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|po| po.kind == OBS_SOURCE_KIND_METRIC),
-                None => resolve_obs_source(
-                    &*state.obs_source_mapper,
-                    OBS_SOURCE_KIND_METRIC,
-                    code.as_deref().unwrap_or(""),
-                )
-                .await
-                .ok(),
-            };
-            match saved {
-                Some(po) if !po.token.trim().is_empty() => {
-                    credential_crypto::decrypt(&state.data_dir, &po.token).unwrap_or_default()
-                }
-                _ => String::new(),
+        _ => match &saved_po {
+            Some(po) if !po.token.trim().is_empty() => {
+                credential_crypto::decrypt(&state.data_dir, &po.token).unwrap_or_default()
             }
-        }
+            _ => String::new(),
+        },
     };
     let api = QueryApi::from_config(item.api_type.as_deref().unwrap_or(""));
     let auth_scheme_cfg = item.auth_scheme.as_deref().unwrap_or("bearer");
@@ -1269,7 +1365,7 @@ pub async fn ops_metric_probe(
     let (mut status, mut body) = crate::config::http_egress::fetch_text(
         &target,
         &allow,
-        true,
+        probe_allow_intranet,
         auth,
         Some(crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
     )
@@ -1280,7 +1376,7 @@ pub async fn ops_metric_probe(
         let (retry_status, retry_body) = crate::config::http_egress::fetch_text(
             &target,
             &allow,
-            true,
+            probe_allow_intranet,
             Some(("Token", token.as_str())),
             Some(crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES),
         )
@@ -1350,6 +1446,9 @@ pub(crate) struct MetricSourceConfig {
     pub series_path: String,
     /// 标签发现查询原始串（一行一个 PromQL；空 = 内置默认 `up`）
     pub tag_queries: String,
+    /// 「允许访问内网地址」（源配置）：出网开关随快照传递，构建 Provider 时直接读它，
+    /// 不得在 Provider 构造处写死（task-63：「配置假装生效」）
+    pub allow_intranet: bool,
 }
 
 // ─── 可观测数据源（指标源 / 链路源）配置解析 ─────────────────────
@@ -1478,11 +1577,16 @@ pub(crate) async fn read_metric_source_config(
         auth_scheme: rt.po.auth_scheme.trim().to_ascii_lowercase(),
         series_path: rt.po.series_path.clone(),
         tag_queries: rt.po.tag_queries.clone(),
+        allow_intranet: rt.po.allow_intranet,
     };
     Ok((rt.po, cfg))
 }
 
-/// 按配置快照构建 Provider（命令与可观测 handler 共用）
+/// 按配置快照构建 Provider（命令与可观测 handler 共用）。
+///
+/// 快照里的 `allow_intranet` 就是源上的「允许访问内网地址」：此前 Provider 构造处把它
+/// 硬编码成 `true`，导致设置页开关对指标查询/探测/标签深钻都不生效（"配置假装生效"，task-63）。
+/// 现与链路路径同口径：一律读源配置。
 pub(crate) fn build_metric_provider(
     cfg: &MetricSourceConfig,
 ) -> crate::config::prometheus_metric_provider::PrometheusMetricProvider {
@@ -1495,7 +1599,7 @@ pub(crate) fn build_metric_provider(
             Some(cfg.token.clone())
         },
         crate::config::http_egress::parse_allowlist(&cfg.allowlist),
-        true,
+        cfg.allow_intranet,
         QueryApi::from_config(&cfg.api_type),
         AuthScheme::from_config(&cfg.auth_scheme),
         Some(cfg.series_path.trim().to_string()),
@@ -1518,6 +1622,7 @@ pub(crate) async fn query_metric_series(
     }
     // `source_code` 空 = 默认指标源（编码 default，缺省取最早创建的源）
     let (_po, cfg) = read_metric_source_config(mapper, data_dir, source_code).await?;
+    // 出网开关随配置快照传入（此前 Provider 构造处硬编码 true → 指标查询忽略设置页开关）
     let provider = build_metric_provider(&cfg);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1540,8 +1645,20 @@ pub(crate) async fn query_metric_series(
         }
         None => (None, None, 60),
     };
+    // provider 契约：`query_series(start, end, ...)` 的入参按**毫秒**解释（业务封装端点直接用毫秒），
+    // 但原生 Prometheus 的 `/api/v1/query_range` 只接受 **Unix 秒**（或 RFC3339）；
+    // 发毫秒会被判 bad_data（本地真例 Prometheus 3.15 实测：`exceeded maximum resolution of
+    // 11,000 points per timeseries`）。故按协议分派单位：原生 → 秒，业务封装 → 保持毫秒。
+    let (start_arg, end_arg) = match crate::config::prometheus_metric_provider::QueryApi::from_config(
+        &cfg.api_type,
+    ) {
+        crate::config::prometheus_metric_provider::QueryApi::Native => {
+            (start_ms.map(|v| v / 1000), end_ms.map(|v| v / 1000))
+        }
+        crate::config::prometheus_metric_provider::QueryApi::Custom => (start_ms, end_ms),
+    };
     provider
-        .query_series(promql, start_ms, end_ms, step, limit.unwrap_or(0))
+        .query_series(promql, start_arg, end_arg, step, limit.unwrap_or(0))
         .await
 }
 
@@ -1737,8 +1854,16 @@ async fn refresh_metric_tags_native(cfg: &MetricSourceConfig) -> Result<Vec<OpsM
     let base = cfg.base_url.trim().trim_end_matches('/').to_string();
     let allow = crate::config::http_egress::parse_allowlist(&cfg.allowlist);
     let token = cfg.token.trim().to_string();
+    // 出网开关取源配置（此前 prometheus_get 内部写死 true）
+    let allow_intranet = cfg.allow_intranet;
 
-    let names_body = prometheus_get(&format!("{base}/api/v1/labels"), &allow, &token).await?;
+    let names_body = prometheus_get(
+        &format!("{base}/api/v1/labels"),
+        &allow,
+        allow_intranet,
+        &token,
+    )
+    .await?;
     let mut names = parse_metric_label_names(&names_body);
     // 非内部标签（不以 "__" 开头）优先，组内字典序；标签名全量处理，不截断
     names.sort_by(|a, b| {
@@ -1763,6 +1888,7 @@ async fn refresh_metric_tags_native(cfg: &MetricSourceConfig) -> Result<Vec<OpsM
             let res = prometheus_get(
                 &format!("{base}/api/v1/label/{encoded}/values"),
                 &allow,
+                allow_intranet,
                 &token,
             )
             .await;
@@ -1968,6 +2094,7 @@ async fn cache_metric_tags_result(
 async fn prometheus_get(
     url: &str,
     allowlist: &[String],
+    allow_intranet: bool,
     token: &str,
 ) -> Result<String, String> {
     use crate::config::http_egress::HTTP_MAX_QUERY_RESPONSE_BYTES;
@@ -1979,7 +2106,7 @@ async fn prometheus_get(
     let (status, body) = crate::config::http_egress::fetch_text(
         url,
         allowlist,
-        true,
+        allow_intranet,
         auth,
         Some(HTTP_MAX_QUERY_RESPONSE_BYTES),
     )
@@ -1989,7 +2116,7 @@ async fn prometheus_get(
         crate::config::http_egress::fetch_text(
             url,
             allowlist,
-            true,
+            allow_intranet,
             Some(("Token", token)),
             Some(HTTP_MAX_QUERY_RESPONSE_BYTES),
         )
@@ -2258,5 +2385,560 @@ mod code_selection_tests {
             .await
             .unwrap_err();
         assert!(err.contains("未填写地址"), "{err}");
+    }
+}
+
+/// 真机协议一致性（URL 层面）：URL 字符串断言 + 本地 loopback 桩收到的**实际请求行**断言。
+///
+/// 口径来自本地真例 `e2e-jaeger`(:16686) / `e2e-prom`(:9090) 的 curl 实测（task-51 审计表）：
+/// Jaeger 的 `minDuration` 收 Go duration 字符串、traceId 直查用复数 `/api/traces/{id}`；
+/// Prometheus 的 `query_range` 的 start/end 收 Unix **秒**。
+#[cfg(test)]
+mod protocol_url_tests {
+    use super::*;
+    use crab_storage::{DbPool, ObsSourceMapper, ObsSourceMapperImpl, ObsSourcePo};
+    use std::sync::Arc;
+
+    const URL_TEST_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_obs_source` (
+            `id` INTEGER PRIMARY KEY AUTOINCREMENT,
+            `code` TEXT NOT NULL,
+            `kind` TEXT NOT NULL,
+            `name` TEXT NOT NULL DEFAULT '',
+            `tags` TEXT NOT NULL DEFAULT '',
+            `api_type` TEXT NOT NULL DEFAULT 'prometheus',
+            `base_url` TEXT NOT NULL DEFAULT '',
+            `series_path` TEXT NOT NULL DEFAULT '',
+            `tag_queries` TEXT NOT NULL DEFAULT '',
+            `auth_scheme` TEXT NOT NULL DEFAULT 'bearer',
+            `token` TEXT NOT NULL DEFAULT '',
+            `allowlist` TEXT NOT NULL DEFAULT '',
+            `allow_intranet` INTEGER NOT NULL DEFAULT 1,
+            `remark` TEXT NOT NULL DEFAULT '',
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    "#;
+
+    /// 单行指标源（code 固定默认值），base_url 与 allowlist 由用例指定（出网开关 = 放行）
+    async fn seed_metric_source(
+        api_type: &str,
+        base_url: &str,
+        allowlist: &str,
+    ) -> (Arc<dyn ObsSourceMapper>, std::path::PathBuf) {
+        seed_source(OBS_SOURCE_KIND_METRIC, api_type, base_url, allowlist, true).await
+    }
+
+    /// 单行链路源（jaeger）：出网开关由用例指定（task-63 起必须逐源生效）
+    async fn seed_trace_source(
+        base_url: &str,
+        allowlist: &str,
+        allow_intranet: bool,
+    ) -> (Arc<dyn ObsSourceMapper>, std::path::PathBuf) {
+        seed_source(OBS_SOURCE_KIND_TRACE, "jaeger", base_url, allowlist, allow_intranet).await
+    }
+
+    /// 单行数据源（code 固定默认值），kind/api_type/base_url/allowlist/allow_intranet 由用例指定
+    async fn seed_source(
+        kind: &str,
+        api_type: &str,
+        base_url: &str,
+        allowlist: &str,
+        allow_intranet: bool,
+    ) -> (Arc<dyn ObsSourceMapper>, std::path::PathBuf) {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(URL_TEST_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let mapper: Arc<dyn ObsSourceMapper> = Arc::new(ObsSourceMapperImpl::new(db.clone()));
+        mapper
+            .insert(&ObsSourcePo {
+                id: 0,
+                code: DEFAULT_OBS_SOURCE_CODE.to_string(),
+                kind: kind.to_string(),
+                name: "url-test".to_string(),
+                tags: String::new(),
+                api_type: api_type.to_string(),
+                base_url: base_url.to_string(),
+                series_path: String::new(),
+                tag_queries: String::new(),
+                auth_scheme: "bearer".to_string(),
+                token: String::new(),
+                allowlist: allowlist.to_string(),
+                allow_intranet,
+                remark: String::new(),
+                create_time: None,
+                update_time: None,
+            })
+            .await
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("ops-url-audit-{}", uuid::Uuid::new_v4()));
+        (mapper, dir)
+    }
+
+    /// 单请求 HTTP 桩：记录请求原文（请求行 + 头），回一段固定 JSON
+    fn spawn_http_stub(body: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定 loopback 端口失败");
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut sock, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = vec![0u8; 16 * 1024];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    fn now_seconds() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    /// 从请求行 `GET /p?query=up&start=..&end=..&step=..` 里取数值型参数
+    fn query_param(request: &str, key: &str) -> Option<u64> {
+        let path = request.lines().next()?.split(' ').nth(1)?;
+        let (_p, qs) = path.split_once('?')?;
+        qs.split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find_map(|(k, v)| if k == key { v.parse::<u64>().ok() } else { None })
+    }
+
+    /// 搜索 URL：`minDuration` 必须是 Go duration 字符串，其余参数逐字锁定。
+    /// 真例证据：`minDuration=1000` → 400 `time: missing unit in duration "1000"`；`1500ms` → 200。
+    #[test]
+    fn trace_search_url_uses_go_duration_string() {
+        let q = OpsTraceSearchParams {
+            service: Some("svc-a".to_string()),
+            operation: Some("GET /e2e-demo".to_string()),
+            state: Some("error".to_string()),
+            min_duration_ms: Some(1500),
+            start_ms: Some(1_700_000_000_000),
+            end_ms: Some(1_700_000_060_000),
+            limit: Some(15),
+            ..Default::default()
+        };
+        let (url, method, headers, body) =
+            build_trace_request("http://127.0.0.1:16686/", &q).unwrap();
+        assert_eq!(method, "get");
+        assert!(headers.is_empty(), "{headers:?}");
+        assert!(body.is_none());
+        assert_eq!(
+            url,
+            "http://127.0.0.1:16686/api/traces?service=svc-a&operation=GET%20%2Fe2e-demo&start=1700000000000000&end=1700000060000000&minDuration=1500ms&tags=%7B%22error%22%3A%22true%22%7D&limit=15"
+        );
+        // 反向守卫：不得再发裸数字（含旧实现的「毫秒×1000 裸微秒」写法）
+        assert!(url.contains("minDuration=1500ms"), "{url}");
+        assert!(!url.contains("minDuration=1500000"), "{url}");
+    }
+
+    /// traceId 直查必须走**复数**端点 `/api/traces/{id}`：
+    /// 真例单数 `/api/trace/{id}` → 200 + `text/html`（SPA 首页 4490B），会被状态码检查放行成 JSON 解析失败。
+    #[test]
+    fn trace_id_query_uses_plural_endpoint() {
+        let q = OpsTraceSearchParams {
+            trace_id: Some("5b8efff798038103d269b633813fc60c".to_string()),
+            ..Default::default()
+        };
+        let (url, method, _headers, body) =
+            build_trace_request("http://127.0.0.1:16686", &q).unwrap();
+        assert_eq!(method, "get");
+        assert!(body.is_none());
+        assert_eq!(
+            url,
+            "http://127.0.0.1:16686/api/traces/5b8efff798038103d269b633813fc60c"
+        );
+        assert!(!url.contains("/api/trace/"), "单数端点在真例返回 HTML：{url}");
+    }
+
+    /// 原生 range：start/end 必须发 **Unix 秒**（真例 Prometheus 3.15 收毫秒 → bad_data
+    /// `exceeded maximum resolution of 11,000 points per timeseries`）；
+    /// 同一用例顺带证明 allowlist=127.0.0.1 + allow_intranet 时 loopback 不会被出网校验拦住。
+    #[tokio::test]
+    async fn native_range_query_sends_unix_seconds_over_loopback() {
+        let (base, rx) = spawn_http_stub(
+            r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"up","job":"p"},"values":[[1700000000,"1"]]}]}}"#,
+        );
+        let (mapper, dir) = seed_metric_source("prometheus", &base, "127.0.0.1").await;
+        let series = query_metric_series(
+            &*mapper,
+            &dir,
+            DEFAULT_OBS_SOURCE_CODE,
+            "up",
+            Some(5),
+            Some(15),
+            None,
+        )
+        .await
+        .expect("原生 range 查询应成功（loopback 应被放行）");
+        assert_eq!(series.len(), 1);
+        let req = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("本地桩未收到请求（出网被拦？）");
+        assert!(
+            req.starts_with("GET /api/v1/query_range?query=up&start="),
+            "range 路径或参数形状变了：{req}"
+        );
+        let start = query_param(&req, "start").expect("缺 start");
+        let end = query_param(&req, "end").expect("缺 end");
+        // 结构不变量（与机器时钟无关，避免高负载/时钟抖动下的偶发红）：
+        // Native 契约要求**秒**；若退回毫秒形状，差值会是 300_000 而不是 300
+        assert_eq!(
+            end.checked_sub(start),
+            Some(300),
+            "start/end 必须保持 5 分钟窗口的**秒**差（毫秒形状是 300_000）：start={start} end={end}\n{req}"
+        );
+        // 量级守卫：秒级时间戳 ≈1.5e9~1e10；毫秒形状会落到 1e12+
+        assert!(
+            1_500_000_000 < start && end < 10_000_000_000,
+            "回到毫秒形状（真例会 bad_data）：start={start} end={end}\n{req}"
+        );
+        // 时钟锚点用宽裕容差（60s）：只断言"锚定在当前时刻附近"，不做秒级精确比较
+        let now = now_seconds();
+        assert!(
+            (end as i64 - now as i64).abs() <= 60,
+            "end 应锚定当前 Unix 秒：end={end} now={now}\n{req}"
+        );
+        assert_eq!(query_param(&req, "step"), Some(15), "{req}");
+    }
+
+    /// 业务封装（custom）：端点与**毫秒**单位保持原样（网关信封约定就是毫秒，不得被上面的秒换算波及）
+    #[tokio::test]
+    async fn custom_range_query_keeps_milliseconds() {
+        let (base, rx) = spawn_http_stub(
+            r#"{"message":"success","code":0,"data":[{"metric":{"__name__":"up","job":"p"},"values":[[1700000000,"1"]]}]}"#,
+        );
+        let endpoint = format!("{base}/api/monitor/prometheus/query_range/");
+        let (mapper, dir) = seed_metric_source("custom", &endpoint, "127.0.0.1").await;
+        let series = query_metric_series(
+            &*mapper,
+            &dir,
+            DEFAULT_OBS_SOURCE_CODE,
+            "up",
+            Some(5),
+            Some(60),
+            None,
+        )
+        .await
+        .expect("业务封装查询应成功");
+        assert_eq!(series.len(), 1);
+        let req = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("本地桩未收到请求");
+        assert!(
+            req.starts_with("GET /api/monitor/prometheus/query_range/?promql=up&start="),
+            "custom 端点形状变了（尾斜杠/参数名）：{req}"
+        );
+        let start = query_param(&req, "start").expect("缺 start");
+        assert!(start > 10_000_000_000, "custom 端点按毫秒：start={start}\n{req}");
+        assert_eq!(query_param(&req, "step"), Some(60), "{req}");
+    }
+
+    /// 出网白名单：loopback 主机同样必须命中白名单（不匹配 → 明确 Validation，绝不静默直连）
+    #[tokio::test]
+    async fn loopback_host_must_match_allowlist() {
+        let (mapper, dir) =
+            seed_metric_source("prometheus", "http://127.0.0.1:9/", "only-this.example.org")
+                .await;
+        let err = query_metric_series(
+            &*mapper,
+            &dir,
+            DEFAULT_OBS_SOURCE_CODE,
+            "up",
+            Some(5),
+            Some(15),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("不在 HTTP 出网白名单中"), "{err}");
+        assert!(err.contains("127.0.0.1"), "错误串应点名目标主机：{err}");
+    }
+
+    /// 链路源探测端点：必须是标准服务列表 `/api/services`（根地址在真例返回 200 + HTML，
+    /// 只看 2xx 会把任意 HTTP 站点判成「连通正常」）；尾斜杠需规整
+    #[test]
+    fn trace_probe_url_uses_services_endpoint() {
+        assert_eq!(
+            trace_probe_url("http://127.0.0.1:16686"),
+            "http://127.0.0.1:16686/api/services"
+        );
+        assert_eq!(
+            trace_probe_url("  http://127.0.0.1:16686/  "),
+            "http://127.0.0.1:16686/api/services"
+        );
+        // 反向守卫：不得再探测根地址（真例 `/` → 200 text/html）
+        assert!(!trace_probe_url("http://127.0.0.1:16686").ends_with("16686"));
+    }
+
+    /// state=success 必须**显式拒绝**并给出替代（大小写/空白变体同判）：
+    /// Jaeger 的 tags 只能正向过滤，`error=false` 对未打标签的正常链路返回空列表 → 假成功
+    #[test]
+    fn trace_state_success_is_rejected_with_alternatives() {
+        for raw in ["success", " Success ", "SUCCESS", "\tsuccess\n"] {
+            let q = OpsTraceSearchParams {
+                service: Some("svc".into()),
+                state: Some(raw.to_string()),
+                ..Default::default()
+            };
+            let err = build_trace_request("http://jaeger:16686", &q)
+                .expect_err("state=success 应被拒绝（不得透传也不得静默忽略）");
+            let msg = format!("{err}");
+            assert!(msg.contains("不受支持"), "{raw:?}: {msg}");
+            assert!(msg.contains("正向过滤"), "应说明为什么不支持: {raw:?}: {msg}");
+            assert!(msg.contains("state=error"), "应给出可执行替代: {raw:?}: {msg}");
+            assert!(msg.contains("省略 state"), "{raw:?}: {msg}");
+        }
+        // traceId 直查同样被拦：state 在 traceId 分支之前判定，避免「路径相关」的行为
+        let q = OpsTraceSearchParams {
+            trace_id: Some("abc123".into()),
+            state: Some("success".into()),
+            ..Default::default()
+        };
+        assert!(
+            build_trace_request("http://jaeger:16686", &q).is_err(),
+            "traceId + state=success 也不得静默忽略 state"
+        );
+    }
+
+    /// error / all / 缺省 / 未知值行为不变；且任何合法 state 都不得再发出 `error=false`
+    #[test]
+    fn trace_state_error_and_all_unchanged_and_never_emit_error_false() {
+        let build = |state: Option<&str>| {
+            let q = OpsTraceSearchParams {
+                service: Some("svc".into()),
+                state: state.map(str::to_string),
+                ..Default::default()
+            };
+            build_trace_request("http://jaeger:16686", &q).unwrap().0
+        };
+        // error（含大小写/空白变体）→ error=true
+        for raw in ["error", " ERROR ", "Error"] {
+            let url = build(Some(raw));
+            assert!(
+                url.contains("tags=%7B%22error%22%3A%22true%22%7D"),
+                "{raw}: {url}"
+            );
+        }
+        // all / 缺省 / 未知值 / 空串 → 不下发 tags（保持既有语义）
+        for raw in [None, Some("all"), Some(" ALL "), Some("unknown"), Some("")] {
+            let url = build(raw);
+            assert!(!url.contains("tags="), "{raw:?}: {url}");
+            assert!(!url.contains("false"), "{raw:?}: {url}");
+        }
+        // 反向守卫：合法 state 一律不得产生 error=false（真例上只会匹配显式打标 span → 空列表）
+        for raw in ["error", "all", "unknown", ""] {
+            assert!(
+                !build(Some(raw)).contains("error%22%3A%22false"),
+                "{raw}: 不得再发 error=false"
+            );
+        }
+    }
+
+    /// **真例集成（默认 `#[ignore]`，需本地真例）**：
+    /// `cargo test -p axiom-agent-desktop --lib -- --ignored real_instance_protocol_roundtrip`
+    ///
+    /// 前置：`e2e-jaeger`(:16686, jaeger v1.76.0) + `e2e-prom`(:9090, Prometheus 3.15.0)；
+    /// ① 的 traceID 需存在（task-51 用 OTLP 种入），②③ 不依赖种子数据。
+    #[tokio::test]
+    #[ignore = "需要本地真例（jaeger :16686 / prometheus :9090），默认不跑"]
+    async fn real_instance_protocol_roundtrip() {
+        let (mapper, dir) = seed_source(
+            OBS_SOURCE_KIND_TRACE,
+            "jaeger",
+            "http://127.0.0.1:16686",
+            "127.0.0.1",
+            true,
+        )
+        .await;
+        // ① 复数端点直查：单数端点在真例返回 200 + text/html（此处会解析成 rawText 而非 count）
+        let params = OpsTraceSearchParams {
+            trace_id: Some("5b8efff798038103d269b633813fc60c".into()),
+            ..Default::default()
+        };
+        let v = query_traces_json(&*mapper, &dir, DEFAULT_OBS_SOURCE_CODE, &params)
+            .await
+            .expect("真例 traceId 直查应 200（单数端点返回 HTML 时不是这个错误）");
+        assert!(
+            v["count"].as_u64().unwrap_or(0) >= 1,
+            "复数端点应取到 trace：{v}"
+        );
+
+        // ② minDuration 口径：确定的历史窗口（不依赖种子数据）——裸数字在真例是 400，
+        //    `1500ms` 恒 200（0 条也算成功）
+        let params = OpsTraceSearchParams {
+            service: Some("axiom-e2e-demo".into()),
+            min_duration_ms: Some(1500),
+            start_ms: Some(1_700_000_000_000),
+            end_ms: Some(1_700_000_060_000),
+            ..Default::default()
+        };
+        let v = query_traces_json(&*mapper, &dir, DEFAULT_OBS_SOURCE_CODE, &params)
+            .await
+            .expect("minDuration=1500ms 在真例应 200（裸数字会 400）");
+        assert!(v.get("count").is_some(), "应识别为 Jaeger 结构：{v}");
+
+        // ③ 原生 range：真例 Prometheus 的 start/end 必须是秒（毫秒会 400 bad_data）
+        let (mapper, dir) =
+            seed_metric_source("prometheus", "http://127.0.0.1:9090", "127.0.0.1").await;
+        let series = query_metric_series(
+            &*mapper,
+            &dir,
+            DEFAULT_OBS_SOURCE_CODE,
+            "up",
+            Some(5),
+            Some(15),
+            None,
+        )
+        .await
+        .expect("真例 range 查询应成功");
+        assert!(!series.is_empty(), "真例 `up` 应至少返回一条序列");
+    }
+
+    /// task-63：链路出网必须读**源自身的** `allow_intranet`（此前在出网层硬编码 `true`，
+    /// 设置页「允许访问内网地址」开关对链路查询/服务清单完全不生效）。
+    ///
+    /// 证据类别：真 loopback 桩抓**实际请求行** + 错误串原文；两条端点形状各一例，行为必须一致。
+    /// - 关闭：请求**不得发出**（桩收到连接即算失败），错误含既有文案「内网/保留地址」+ 开关指引
+    /// - 打开：请求发出且请求行逐字符合标准 Jaeger 形状
+    #[tokio::test]
+    async fn trace_egress_reads_source_allow_intranet_on_both_endpoints() {
+        const SERVICES_BODY: &str = r#"{"data":["axiom-e2e-demo"]}"#;
+        const TRACES_BODY: &str =
+            r#"{"data":[{"traceID":"5b8efff798038103d269b633813fc60c","spans":[]}]}"#;
+        let allow = vec!["127.0.0.1".to_string()];
+
+        // ① 关闭开关：两条端点都不得发请求，且报既有内网指引
+        for (path, body) in [
+            ("/api/services", SERVICES_BODY),
+            ("/api/traces?service=axiom-e2e-demo", TRACES_BODY),
+        ] {
+            let (base, rx) = spawn_http_stub(body);
+            let url = format!("{base}{path}");
+            let err = trace_fetch_with(&url, "get", &[], None, &allow, false, "")
+                .await
+                .expect_err("allow_intranet=false + 内网目标必须被拒");
+            let msg = format!("{err}");
+            assert!(msg.contains("内网/保留地址"), "{path}: {msg}");
+            assert!(msg.contains("允许访问内网地址"), "{path}: 应给出开关指引: {msg}");
+            assert!(
+                rx.recv_timeout(std::time::Duration::from_millis(400)).is_err(),
+                "{path}: 关闭内网开关时不得发出任何请求（桩收到连接）"
+            );
+        }
+
+        // ② 打开开关：两条端点都必须发出请求，请求行必须是标准 Jaeger 形状
+        for (path, body, line) in [
+            ("/api/services", SERVICES_BODY, "GET /api/services HTTP/1.1"),
+            (
+                "/api/traces?service=axiom-e2e-demo",
+                TRACES_BODY,
+                "GET /api/traces?service=axiom-e2e-demo HTTP/1.1",
+            ),
+        ] {
+            let (base, rx) = spawn_http_stub(body);
+            let url = format!("{base}{path}");
+            let (status, _resp, _scheme) = trace_fetch_with(&url, "get", &[], None, &allow, true, "")
+                .await
+                .expect("allow_intranet=true 时白名单内的 loopback 应放行");
+            assert_eq!(status, 200, "{path}");
+            let req = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("本地桩未收到请求");
+            assert!(req.starts_with(line), "{path}: 请求行不符: {req}");
+        }
+    }
+
+    /// task-63 调用方回归守卫：`query_traces_json` 必须把**源上的**开关读出来传给链路请求。
+    /// 若有人再把 `trace_fetch_with` 的实参写死成 `true`，第 ① 段立刻变红（桩会收到请求）。
+    #[tokio::test]
+    async fn trace_query_uses_source_allow_intranet_not_hardcoded_true() {
+        const TRACES_BODY: &str = r#"{"data":[{"traceID":"t-1","spans":[]}]}"#;
+        let params = OpsTraceSearchParams {
+            service: Some("axiom-e2e-demo".into()),
+            ..Default::default()
+        };
+
+        // 源上关闭开关 → 拒绝且不发请求
+        let (base, rx) = spawn_http_stub(TRACES_BODY);
+        let (mapper, dir) = seed_trace_source(&base, "127.0.0.1", false).await;
+        let err = query_traces_json(&*mapper, &dir, DEFAULT_OBS_SOURCE_CODE, &params)
+            .await
+            .unwrap_err();
+        assert!(err.contains("内网/保留地址"), "{err}");
+        assert!(err.contains("允许访问内网地址"), "{err}");
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(400)).is_err(),
+            "源上关闭开关时不得发出请求"
+        );
+
+        // 同一 URL 形状，源上打开开关 → 放行并抓到请求行
+        let (base, rx) = spawn_http_stub(TRACES_BODY);
+        let (mapper, dir) = seed_trace_source(&base, "127.0.0.1", true).await;
+        let value = query_traces_json(&*mapper, &dir, DEFAULT_OBS_SOURCE_CODE, &params)
+            .await
+            .expect("源上开启开关时 loopback 应放行");
+        assert_eq!(value.get("count").and_then(|c| c.as_u64()), Some(1), "{value}");
+        let req = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("本地桩未收到请求");
+        // 保形校验（不锁死全部参数）：真实查询会补默认时间窗与 limit，只校验端点/服务名/
+        // 协议行形状；start/end/limit 是产品真实行为，断言里不得抹掉它们。
+        assert!(
+            req.starts_with("GET /api/traces?service=axiom-e2e-demo"),
+            "端点与服务名形状不符: {req}"
+        );
+        assert!(
+            req.contains("start=") && req.contains("end=") && req.contains("limit="),
+            "真实查询应带默认时间窗与 limit: {req}"
+        );
+        assert!(req.contains(" HTTP/1.1"), "HTTP 请求行形状不符: {req}");
+    }
+
+    /// 反向守卫：开关**不得误拦公网地址**（两种取值都必须通过校验、进入真实出网尝试）。
+    ///
+    /// 测试环境对公网 IP 无路由/连通（等待即超时），故判定口径为「错误不是内网拦截」：
+    /// - 立即返回的内网文案 = 误拦 → 失败
+    /// - 返回传输层错误、或 500ms 内仍在连接 = 已通过校验 → 通过
+    /// 公网 IP 直连端到端成功需要真实网络，违背测试自给自足，故不作成功断言。
+    #[tokio::test]
+    async fn public_address_is_never_blocked_by_intranet_switch() {
+        const PUBLIC_IP: &str = "8.8.8.8";
+        let allow = vec![PUBLIC_IP.to_string()];
+        for allow_intranet in [false, true] {
+            // 具名绑定：`fetch_json_request` 的 future 借用 url，不能接临时值（E0716）
+            let url = format!("http://{PUBLIC_IP}/");
+            let fut = crate::config::http_egress::fetch_json_request(
+                &url,
+                &[],
+                None,
+                &allow,
+                allow_intranet,
+                None,
+                Some(1024),
+            );
+            match tokio::time::timeout(std::time::Duration::from_millis(500), fut).await {
+                Ok(Ok(_)) | Err(_) => {}
+                Ok(Err(e)) => assert!(
+                    !e.to_string().contains("内网/保留地址"),
+                    "allow_intranet={allow_intranet} 误拦公网地址: {e}"
+                ),
+            }
+        }
     }
 }

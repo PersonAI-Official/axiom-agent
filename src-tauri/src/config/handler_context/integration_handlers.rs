@@ -432,6 +432,48 @@ fn resolve_secrets_in_place(
     Ok(())
 }
 
+/// 解析 HTTP 方法：**大小写不敏感**（`get`/`Get`/`GET` 均可）、允许首尾空白；
+/// 无法识别 → 明确报错并列出实际支持的方法集合（不再静默降级成 GET）。
+fn parse_http_method(raw: &str) -> Result<reqwest::Method, String> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "GET" => Ok(reqwest::Method::GET),
+        "POST" => Ok(reqwest::Method::POST),
+        "PUT" => Ok(reqwest::Method::PUT),
+        "DELETE" => Ok(reqwest::Method::DELETE),
+        "PATCH" => Ok(reqwest::Method::PATCH),
+        "HEAD" => Ok(reqwest::Method::HEAD),
+        _ => Err(format!(
+            "不支持的 HTTP 方法「{raw}」（支持 GET / POST / PUT / DELETE / PATCH / HEAD，大小写不敏感）"
+        )),
+    }
+}
+
+/// 把请求头 / query 参数的值统一成字符串：
+/// - 标量（字符串 / 数字 / 布尔）→ 转成字符串发出（`page=1`、`page_size=15`、`start/end` 常写成数字）
+/// - 对象 / 数组 / null → **明确报错并列出键名**，不静默丢弃
+fn scalar_strings(
+    map: &serde_json::Map<String, serde_json::Value>,
+    what: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::with_capacity(map.len());
+    let mut invalid: Vec<String> = Vec::new();
+    for (k, v) in map {
+        match v {
+            serde_json::Value::String(s) => out.push((k.clone(), s.clone())),
+            serde_json::Value::Number(n) => out.push((k.clone(), n.to_string())),
+            serde_json::Value::Bool(b) => out.push((k.clone(), b.to_string())),
+            _ => invalid.push(format!("「{k}」")),
+        }
+    }
+    if !invalid.is_empty() {
+        return Err(format!(
+            "{what}中{}的值不是标量（仅支持字符串 / 数字 / 布尔；对象、数组、null 不受支持）",
+            invalid.join("、")
+        ));
+    }
+    Ok(out)
+}
+
 impl HttpExecHandler for TauriHttpExecHandler {
     fn execute(
         &self,
@@ -450,14 +492,40 @@ impl HttpExecHandler for TauriHttpExecHandler {
         let secret_mapper = self.secret_key_mapper.clone();
 
         block_on_async(async move {
-            let method = match method.to_uppercase().as_str() {
-                "GET" => reqwest::Method::GET,
-                "POST" => reqwest::Method::POST,
-                "PUT" => reqwest::Method::PUT,
-                "DELETE" => reqwest::Method::DELETE,
-                "PATCH" => reqwest::Method::PATCH,
-                "HEAD" => reqwest::Method::HEAD,
-                _ => reqwest::Method::GET,
+            // 不支持的方法 → 明确报错（原先静默按 GET 发出）
+            let method = match parse_http_method(&method) {
+                Ok(m) => m,
+                Err(e) => {
+                    return HttpResponse {
+                        status_code: 0,
+                        headers: HashMap::new(),
+                        body: format!("未发起请求: {e}"),
+                    }
+                }
+            };
+
+            // 请求头 / query 值的类型校验：标量转字符串，对象/数组/null 明确报错（不静默丢弃）
+            let header_pairs = match headers.as_ref().map(|h| scalar_strings(h, "请求头")) {
+                Some(Ok(pairs)) => pairs,
+                Some(Err(e)) => {
+                    return HttpResponse {
+                        status_code: 0,
+                        headers: HashMap::new(),
+                        body: format!("未发起请求: {e}"),
+                    }
+                }
+                None => Vec::new(),
+            };
+            let param_pairs = match params.as_ref().map(|p| scalar_strings(p, "query 参数")) {
+                Some(Ok(pairs)) => pairs,
+                Some(Err(e)) => {
+                    return HttpResponse {
+                        status_code: 0,
+                        headers: HashMap::new(),
+                        body: format!("未发起请求: {e}"),
+                    }
+                }
+                None => Vec::new(),
             };
 
             // ── 密钥占位符解析（仅当文本真的含 `${` 时才读密钥库） ──
@@ -469,6 +537,8 @@ impl HttpExecHandler for TauriHttpExecHandler {
             let mut body = body;
             let placeholder_names =
                 collect_http_exec_placeholder_names(&url, headers.as_ref(), params.as_ref(), body.as_deref());
+            // 本次实际用到的密钥真值：供响应回显脱敏（空 = 本次请求不含占位符）
+            let mut used_secrets: HashMap<String, String> = HashMap::new();
             if !placeholder_names.is_empty() {
                 let Some(mapper) = secret_mapper.as_ref() else {
                     return HttpResponse {
@@ -496,22 +566,41 @@ impl HttpExecHandler for TauriHttpExecHandler {
                         body: format!("未发起请求: {e}"),
                     };
                 }
+                used_secrets = secrets;
             }
 
             let mut req = client.request(method, &url);
 
-            if let Some(ref h) = headers {
-                for (k, v) in h {
-                    if let Some(val) = v.as_str() {
-                        req = req.header(k.as_str(), val);
+            // 头名 / 头值非法（换行、非法字符等）→ 明确报错，避免 reqwest 侧 panic
+            for (k, v) in &header_pairs {
+                let name = match reqwest::header::HeaderName::from_bytes(k.as_bytes()) {
+                    Ok(name) => name,
+                    Err(e) => {
+                        return HttpResponse {
+                            status_code: 0,
+                            headers: HashMap::new(),
+                            body: format!("未发起请求: 请求头名「{k}」非法: {e}"),
+                        }
                     }
-                }
+                };
+                let value = match reqwest::header::HeaderValue::from_str(v) {
+                    Ok(value) => value,
+                    Err(e) => {
+                        return HttpResponse {
+                            status_code: 0,
+                            headers: HashMap::new(),
+                            body: format!("未发起请求: 请求头「{k}」的值非法: {e}"),
+                        }
+                    }
+                };
+                req = req.header(name, value);
             }
 
-            if let Some(ref p) = params {
-                let query: Vec<(&str, &str)> = p.iter().filter_map(|(k, v)| {
-                    v.as_str().map(|s| (k.as_str(), s))
-                }).collect();
+            if !param_pairs.is_empty() {
+                let query: Vec<(&str, &str)> = param_pairs
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
                 req = req.query(&query);
             }
 
@@ -522,19 +611,30 @@ impl HttpExecHandler for TauriHttpExecHandler {
             match req.send().await {
                 Ok(resp) => {
                     let status_code = resp.status().as_u16();
+                    // 响应头 + 响应体都做回显脱敏：上游把 URL / 头 / token 回显出来时替换回 `${name}`
                     let resp_headers: HashMap<String, String> = resp.headers().iter().map(|(k, v)| {
-                        (k.as_str().to_string(), v.to_str().unwrap_or_default().to_string())
+                        (
+                            k.as_str().to_string(),
+                            crate::commands::widget::redact_secrets_in_text(
+                                v.to_str().unwrap_or_default(),
+                                &used_secrets,
+                            ),
+                        )
                     }).collect();
-                    let body = resp.text().await.unwrap_or_default();
+                    let body = crate::commands::widget::redact_secrets_in_text(
+                        &resp.text().await.unwrap_or_default(),
+                        &used_secrets,
+                    );
                     HttpResponse { status_code, headers: resp_headers, body }
                 }
                 Err(e) => {
-                    // 错误消息可能内嵌已替换密钥的 URL → 替换回占位符形式，防密钥回流对话
+                    // 错误消息可能内嵌已替换密钥的 URL / 头值 → 先回显占位符 URL，再抹掉密钥真值
                     let msg = crate::commands::widget::sanitize_error_message(
                         e.to_string(),
                         &url,
                         &placeholder_url,
                     );
+                    let msg = crate::commands::widget::redact_secrets_in_text(&msg, &used_secrets);
                     HttpResponse { status_code: 0, headers: HashMap::new(), body: format!("请求失败: {msg}") }
                 }
             }
@@ -849,6 +949,139 @@ mod tests {
             .collect()
     }
 
+    /// 方法解析：大小写不敏感、允许首尾空白；不支持 → 明确报错并列出支持集合（不静默降级 GET）
+    #[test]
+    fn http_method_parsing_is_case_insensitive_and_fails_loudly() {
+        for raw in ["GET", "get", "Get", " get ", "POST", "post", "PUT", "DELETE", "PATCH", "HEAD"] {
+            assert!(parse_http_method(raw).is_ok(), "{raw} 应被接受");
+        }
+        let err = parse_http_method("FOO").unwrap_err();
+        assert_eq!(
+            err,
+            "不支持的 HTTP 方法「FOO」（支持 GET / POST / PUT / DELETE / PATCH / HEAD，大小写不敏感）"
+        );
+        // 空串同样明确报错（不再静默变 GET）
+        assert!(parse_http_method("").is_err());
+        // 大小写不敏感但不做未知词兜底
+        assert!(parse_http_method("getx").is_err());
+    }
+
+    /// 请求头 / query 值：标量转字符串；对象/数组/null 明确报错并列键名
+    #[test]
+    fn scalar_values_are_stringified_and_composites_are_rejected() {
+        let map: serde_json::Map<String, serde_json::Value> = [
+            ("page", serde_json::json!(1)),
+            ("page_size", serde_json::json!(15)),
+            ("flag", serde_json::json!(true)),
+            ("q", serde_json::json!("keyword")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let pairs = scalar_strings(&map, "query 参数").unwrap();
+        let got: std::collections::HashMap<_, _> = pairs.into_iter().collect();
+        assert_eq!(got.get("page").map(String::as_str), Some("1"));
+        assert_eq!(got.get("page_size").map(String::as_str), Some("15"));
+        assert_eq!(got.get("flag").map(String::as_str), Some("true"));
+        assert_eq!(got.get("q").map(String::as_str), Some("keyword"));
+
+        for bad in [serde_json::json!({"a": 1}), serde_json::json!([1, 2]), serde_json::Value::Null] {
+            let map: serde_json::Map<String, serde_json::Value> =
+                [("obj", bad.clone()), ("ok", serde_json::json!(1))]
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect();
+            let err = scalar_strings(&map, "请求头").unwrap_err();
+            assert_eq!(
+                err,
+                "请求头中「obj」的值不是标量（仅支持字符串 / 数字 / 布尔；对象、数组、null 不受支持）",
+                "{bad}"
+            );
+        }
+        // 多个非法键一次性列全
+        let map: serde_json::Map<String, serde_json::Value> =
+            [("a", serde_json::json!({})), ("b", serde_json::json!([]))]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+        let err = scalar_strings(&map, "query 参数").unwrap_err();
+        assert_eq!(
+            err,
+            "query 参数中「a」、「b」的值不是标量（仅支持字符串 / 数字 / 布尔；对象、数组、null 不受支持）"
+        );
+    }
+
+
+    /// 单次响应桩服务：绑 `127.0.0.1:0`，服务一个请求后退出；join 返回收到的原始请求文本
+    fn stub_once(response: String) -> (u16, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let port = listener.local_addr().expect("读取端口").port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("应收到连接");
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (port, handle)
+    }
+
+    /// 端到端：上游把密钥回显在**响应头与响应体**里，`execute` 返回的两处都应是 `${name}`
+    /// （看板桥只看正文，因为它的响应契约里没有响应头）
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn execute_redacts_echoed_secret_in_headers_and_body() {
+        use crate::config::handler_context::integration_handlers::TauriHttpExecHandler;
+        let secret = "SECRET_TOKEN_LONG_1";
+        let (port, handle) = stub_once(format!(
+            "HTTP/1.1 200 OK\r\nX-Echo: {secret}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{secret}",
+            secret.len()
+        ));
+        let mapper: Arc<dyn crab_storage::SecretKeyMapper> = Arc::new(ManySecretsMapper {
+            count: 1,
+            prefix: "SECRET_TOKEN_LONG_".to_string(),
+        });
+        let handler = TauriHttpExecHandler::new().with_secret_key_mapper(mapper);
+        let resp = handler.execute(
+            "GET",
+            &format!("http://127.0.0.1:{port}/echo?t=${{secret_1}}"),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(resp.status_code, 200);
+        assert_eq!(resp.body, "${secret_1}");
+        assert_eq!(resp.headers.get("x-echo").map(String::as_str), Some("${secret_1}"));
+        assert!(!resp.body.contains(secret), "正文不得含真值: {}", resp.body);
+        let req = handle.join().expect("桩线程应结束");
+        assert!(req.starts_with("GET /echo?t="), "{req}");
+    }
+
+    /// 响应回显脱敏的接线：响应头与响应体都过 `redact_secrets_in_text`（此处直接验证复用函数口径一致）
+    #[test]
+    fn response_redaction_reuses_widget_semantics() {
+        let mut secrets = HashMap::new();
+        secrets.insert("tok".to_string(), "SECRET_TOKEN_1234".to_string());
+        secrets.insert("one".to_string(), "1".to_string());
+        let body = crate::commands::widget::redact_secrets_in_text(
+            r#"{"url":"https://h/?t=SECRET_TOKEN_1234","n":1}"#,
+            &secrets,
+        );
+        assert_eq!(body, r#"{"url":"https://h/?t=${tok}","n":1}"#);
+        let header = crate::commands::widget::redact_secrets_in_text("Bearer SECRET_TOKEN_1234", &secrets);
+        assert_eq!(header, "Bearer ${tok}");
+        // 短值不参与（`1` 未被替换）
+        assert!(body.contains(r#""n":1"#));
+    }
+
     /// 预扫描：四处（URL / 头 / query / body）都扫，去重；非法形态与无占位符不产生名字
     #[test]
     fn http_exec_placeholder_names_collected_from_all_four_sources() {
@@ -882,7 +1115,10 @@ mod tests {
     /// （旧实现先 `list(100)` 再查 map，会把 secret_150 误报成「未登记」）
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn secret_lookup_by_name_ignores_list_limit() {
-        let mapper: Arc<dyn crab_storage::SecretKeyMapper> = Arc::new(ManySecretsMapper { count: 150 });
+        let mapper: Arc<dyn crab_storage::SecretKeyMapper> = Arc::new(ManySecretsMapper {
+            count: 150,
+            prefix: "v".to_string(),
+        });
         // 复现隐患：list 上限截断，前 100 条之外看不到
         assert_eq!(mapper.list(100).await.unwrap().len(), 100);
         assert!(!mapper.list(100).await.unwrap().iter().any(|po| po.name == "secret_150"));
@@ -913,6 +1149,8 @@ mod tests {
     /// 测试替身：可造出"密钥数 > list 上限"的场景
     struct ManySecretsMapper {
         count: usize,
+        /// 值前缀；默认 `v`（既有断言期望 `v150`），回显脱敏用例用长前缀造 ≥8 字符的真值
+        prefix: String,
     }
 
     #[async_trait::async_trait]
@@ -923,7 +1161,7 @@ mod tests {
         ) -> crab_storage::Result<Option<String>> {
             let idx: usize = name.trim_start_matches("secret_").parse().unwrap_or(0);
             if (1..=self.count).contains(&idx) {
-                Ok(Some(format!("v{idx}")))
+                Ok(Some(format!("{}{idx}", self.prefix)))
             } else {
                 Ok(None)
             }
@@ -934,7 +1172,7 @@ mod tests {
                 .map(|i| crab_storage::SecretKeyPo {
                     id: format!("id{i}"),
                     name: format!("secret_{i}"),
-                    content: format!("v{i}"),
+                    content: format!("{}{i}", self.prefix),
                     description: None,
                     create_time: None,
                     update_time: None,

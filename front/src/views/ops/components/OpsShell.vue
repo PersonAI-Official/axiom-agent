@@ -28,9 +28,11 @@ import {
     ChevronRight,
     Check,
     Pin,
+    Pencil,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { isMock } from '@/mock'
 import { useRouter, useRoute } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type opsApi from '@/api/moudels/ops'
@@ -56,6 +58,7 @@ import {
 } from '../stores/keyboardShortcuts'
 import { isMenuPinned, loadPinnedMenu, pinnedMenuKeys, togglePinnedMenuItem } from '../stores/pinnedMenu'
 import { formatFullTime, formatTime } from '../meta'
+import type { ChatSession } from '../types'
 import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
 import SystemIntroTip from './SystemIntroTip.vue'
 
@@ -210,6 +213,49 @@ async function newSession() {
 }
 
 let creatingSession = false
+
+/** 会话标题上限：与后端 `chat_commands.rs:171` `OPS_CHAT_SESSION_TITLE_MAX_CHARS` 一致（60 个字符，按 Unicode 码点计） */
+const SESSION_TITLE_MAX_CHARS = 60
+
+/**
+ * 重命名会话（用户备注名）。
+ *
+ * - 默认值 = 当前标题；空/纯空白与超长在**客户端**先拦下并提示，**不发命令**；
+ * - 成功后由 store 就地更新标题（不整页重载），失败按后端逐字文案提示（不吞错）。
+ * - 标题是用户资产：渠道入站只推进 update_time，不会覆盖这里改的名字。
+ */
+async function renameSession(s: ChatSession) {
+    let title: string
+    try {
+        const { value } = await ElMessageBox.prompt('输入新的会话名称（渠道消息不会覆盖该备注名）', '重命名会话', {
+            confirmButtonText: '确定',
+            cancelButtonText: '取消',
+            inputValue: s.title,
+            inputValidator: (v: string) => {
+                const t = v.trim()
+                if (!t) return '名称不能为空'
+                const len = [...t].length
+                if (len > SESSION_TITLE_MAX_CHARS) {
+                    return `名称过长：最多 ${SESSION_TITLE_MAX_CHARS} 个字符，当前 ${len} 个`
+                }
+                return true
+            },
+        })
+        title = value.trim()
+    } catch {
+        return // 用户取消
+    }
+    if (title === s.title) return
+    try {
+        await chat.renameSession(s.id, title)
+        ElMessage.success('已重命名')
+    } catch (e) {
+        // 真实模式：invoke 层 `handleBusinessError` 已统一弹出后端逐字文案，这里不重复弹；
+        // mock 模式：`invokeCommand` 短路到 handleMockCommand、不经过错误提示层，
+        // 因此这里补弹一次，保证「不吞错」在 mock 回归下同样可验。
+        if (isMock) ElMessage.error(e instanceof Error ? e.message : String(e))
+    }
+}
 
 async function loadKeyboardShortcuts() {
     const revision = shortcutBindingsRevision
@@ -493,25 +539,37 @@ onUnmounted(() => {
         </div>
 
         <div class="session-list">
-          <button
-            v-for="s in chat.visibleSessions"
-            :key="s.id"
-            class="session-item"
-            :class="{
-              'session-item--active': s.id === chat.currentId,
-              'session-item--archived': s.archived,
-            }"
-            :title="s.archived ? '双击恢复会话' : '双击归档会话'"
-            @click="selectSession(s.id)"
-            @dblclick="chat.toggleArchive(s.id)"
-          >
-            <div class="session-title-row">
-              <MessageSquare :size="11" :class="s.isResponding ? 'ops-tone-ok' : 'ops-text-faint'" />
-              <span class="ops-mono session-title">{{ s.title }}</span>
-              <Archive v-if="s.archived" :size="11" class="session-archive-icon" />
-            </div>
-            <span class="ops-mono-tag session-time">{{ formatTime(s.updatedAt) }}</span>
-          </button>
+          <!-- 每行 = 会话按钮 + 兄弟「重命名」按钮：**不把 button 嵌进 button**（非法 HTML），
+               会话按钮本身保持原样，重命名入口悬浮显示在行右侧 -->
+          <div v-for="s in chat.visibleSessions" :key="s.id" class="session-row" :data-session-id="s.id">
+            <button
+              class="session-item"
+              :class="{
+                'session-item--active': s.id === chat.currentId,
+                'session-item--archived': s.archived,
+              }"
+              :title="s.archived ? '双击恢复会话' : '双击归档会话'"
+              @click="selectSession(s.id)"
+              @dblclick="chat.toggleArchive(s.id)"
+            >
+              <div class="session-title-row">
+                <MessageSquare :size="11" :class="s.isResponding ? 'ops-tone-ok' : 'ops-text-faint'" />
+                <span class="ops-mono session-title">{{ s.title }}</span>
+                <Archive v-if="s.archived" :size="11" class="session-archive-icon" />
+              </div>
+              <span class="ops-mono-tag session-time">{{ formatTime(s.updatedAt) }}</span>
+            </button>
+            <button
+              class="session-rename"
+              type="button"
+              title="重命名会话"
+              aria-label="重命名会话"
+              data-session-rename
+              @click.stop="renameSession(s)"
+            >
+              <Pencil :size="11" />
+            </button>
+          </div>
           <div v-if="!chat.visibleSessions.length" class="ops-mono-tag session-empty">
             {{ chat.keyword ? '无匹配会话' : '暂无会话' }}
           </div>
@@ -897,6 +955,41 @@ onUnmounted(() => {
   padding: 16px 0;
   text-align: center;
   color: var(--app-text-tertiary);
+}
+
+/* 会话行：容纳「会话按钮 + 重命名按钮」，重命名入口绝对定位在右侧、悬浮/聚焦时显示 */
+.session-row {
+  position: relative;
+  display: flex;
+}
+
+.session-rename {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s, color 0.2s, background 0.2s;
+
+  &:hover {
+    color: var(--app-accent);
+    background: var(--app-bg-hover);
+  }
+}
+
+.session-row:hover .session-rename,
+.session-rename:focus-visible {
+  opacity: 1;
 }
 
 .session-item {

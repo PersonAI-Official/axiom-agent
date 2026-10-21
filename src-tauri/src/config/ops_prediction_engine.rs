@@ -435,7 +435,9 @@ mod tests {
         let values = vec![1.0, 2.0, 3.0, 4.0, 5.0];
         let (mean, std) = mean_std(&values);
         assert!((mean - 3.0).abs() < 1e-6);
-        assert!((std - 1.41421356).abs() < 1e-5);
+        // 样本标准差恰为 √2：用具名常量而非字面量（字面量 1.41421356 会触发 clippy 的
+        // approx_constant（deny-by-default），使 --all-targets 门禁恒红）
+        assert!((std - core::f64::consts::SQRT_2).abs() < 1e-5);
     }
 
     #[test]

@@ -62,6 +62,13 @@ mod tests {
         })
         .await
         .unwrap();
+        // task-62：每个测试实例一个**唯一** temp 根（`data`/`resources` 为其子目录），
+        // 避免跨用例 / 跨进程共享同一 temp 根——将来有人在本模块加文件读写时会踩成
+        // 共享状态（正是 task-59 排查的那类 flaky 根源）。风格与仓库既有测试一致
+        // （如 `ops-handlers-{uuid}`、`crab-storage-{tag}-{uuid}.db`）。
+        // 本模块测试当前无任何文件 I/O，故**只构造路径、不创建目录**（不为隔离引入 I/O）。
+        let temp_root =
+            std::env::temp_dir().join(format!("agent-init-migration-{}", uuid::Uuid::new_v4()));
         AgentInitContext {
             app_metadata_mapper: Arc::new(AppMetadataMapperImpl::new(db.clone())),
             system_config_mapper: Arc::new(SystemConfigMapperImpl::new(db.clone())),
@@ -70,9 +77,25 @@ mod tests {
             kg_relations_mapper: Arc::new(KgRelationsMapperImpl::new(db.clone())),
             skill_mapper: Arc::new(SkillMapperImpl::new(db.clone())),
             skill_resource_mapper: Arc::new(SkillResourceMapperImpl::new(db)),
-            data_dir: std::env::temp_dir(),
-            resource_dir: std::env::temp_dir(),
+            data_dir: temp_root.join("data"),
+            resource_dir: temp_root.join("resources"),
         }
+    }
+
+    /// task-62：两个测试实例的 temp 根必须互不相同（防止回退成共享 `std::env::temp_dir()`）
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_ctx_temp_roots_are_unique_per_instance() {
+        let a = test_ctx().await;
+        let b = test_ctx().await;
+        assert_ne!(a.data_dir, b.data_dir, "两个实例的 data_dir 不得共享同一 temp 根");
+        assert_ne!(
+            a.resource_dir, b.resource_dir,
+            "两个实例的 resource_dir 不得共享同一 temp 根"
+        );
+        // data 与 resource 也必须彼此分离（同一实例内不得指向同一目录）
+        assert_ne!(a.data_dir, a.resource_dir, "data_dir 与 resource_dir 必须分离");
+        // 且不得就是系统 temp 根本身
+        assert_ne!(a.data_dir, std::env::temp_dir(), "data_dir 不得为系统 temp 根");
     }
 
     /// 未配置 / 旧默认空串 → 回填远程/本地脚本「每次询问+高门槛」默认；用户已配置 → 不覆盖

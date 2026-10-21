@@ -162,6 +162,55 @@ pub async fn ops_chat_session_search(
     Ok(Res::ok(sessions_to_vos(&state, &sessions).await))
 }
 
+/// 会话标题（备注名）最大字符数
+///
+/// 理由：会话列表项是单行标题，宽度有限；`quest_info.name` / `ops_chat_session.title` 虽为
+/// VARCHAR(300)，但超长标题会把列表布局撑坏、也无实际备注价值。60 个字符足够写中文备注名
+/// （如「张三（支付组）」），留有余量又不失控。按 **Unicode 字符数**（`chars().count()`）
+/// 而非字节数计算，避免中文标题被误判超长。
+const OPS_CHAT_SESSION_TITLE_MAX_CHARS: usize = 60;
+
+/// 校验并归一化会话标题：去首尾空白；空/纯空白与超长都明确报错（不得静默写空）
+fn normalize_session_title(title: &str) -> Result<String, AppError> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation("会话标题不能为空".into()));
+    }
+    let len = trimmed.chars().count();
+    if len > OPS_CHAT_SESSION_TITLE_MAX_CHARS {
+        return Err(AppError::Validation(format!(
+            "会话标题过长：最多 {OPS_CHAT_SESSION_TITLE_MAX_CHARS} 个字符，当前 {len} 个"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 重命名运维会话（用户备注名）
+///
+/// 标题是「用户资产」：渠道入站只推进 `update_time`、**绝不重写 `title`**
+/// （见 `config::channel_handler::ensure_channel_session`），所以这里写进去的备注名会被长期保留。
+/// 同时同步 `quest_info.name`，避免只改一处导致其它读 quest 名称的位置仍显示旧名。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_chat_session_rename(
+    state: State<'_, AppState>,
+    id: String,
+    title: String,
+) -> Result<Res<OpsChatSessionVo>, AppError> {
+    let title = normalize_session_title(&title)?;
+    let mut po = state
+        .ops_chat_session_mapper
+        .get_by_id(&id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
+    po.title = title.clone();
+    state.ops_chat_session_mapper.update(&po).await?;
+    // quest_info 同名同步：会话列表 VO 仅在 title 为空时才回退 quest.name，
+    // 但「QUEST 列表」/搜索等位置直接读 quest_info.name，不同步会出现两处名字不一致
+    state.quest_info_mapper.update_name(&po.id, &title).await?;
+    let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
+    Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
+}
+
 /// 导出运维会话为 Markdown（会话元数据 + 绑定服务器清单 + 对话过程）
 ///
 /// 对话过程从 event_record 重放主智能体 AGUI 事件生成（与 ops_chat_history 同一
@@ -758,4 +807,193 @@ fn render_conversation_markdown(records: &[crab_storage::EventRecordPo]) -> Stri
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crab_storage::{
+        DbPool, OpsChatSessionMapper, OpsChatSessionMapperImpl, OpsChatSessionPo, QuestInfoMapper,
+        QuestInfoMapperImpl, QuestInfoPo,
+    };
+    use std::sync::Arc;
+
+    const TABLES_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `ops_chat_session` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `title` VARCHAR(300) NOT NULL DEFAULT '新会话',
+            `server_ids` VARCHAR(2000) NOT NULL DEFAULT '',
+            `datasource_ids` VARCHAR(2000) NOT NULL DEFAULT '',
+            `archived` INTEGER NOT NULL DEFAULT 0,
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS `quest_info` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `name` VARCHAR(300) NOT NULL,
+            `quest_type` VARCHAR(30) DEFAULT '',
+            `model_code` VARCHAR(200) DEFAULT NULL,
+            `model_type` VARCHAR(20) DEFAULT NULL,
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    "#;
+
+    /// 标题校验：空/纯空白与超长都必须明确报错，且按字符数（非字节数）计算
+    #[test]
+    fn normalize_session_title_rejects_blank_and_too_long() {
+        for blank in ["", "   ", "\t\n", "　"] {
+            let err = normalize_session_title(blank).unwrap_err();
+            assert!(matches!(err, AppError::Validation(_)), "空标题必须是校验错误: {err}");
+            assert_eq!(err.to_string(), "参数校验失败: 会话标题不能为空");
+        }
+
+        let over = "字".repeat(OPS_CHAT_SESSION_TITLE_MAX_CHARS + 1);
+        let err = normalize_session_title(&over).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "参数校验失败: 会话标题过长：最多 {OPS_CHAT_SESSION_TITLE_MAX_CHARS} 个字符，当前 {} 个",
+                OPS_CHAT_SESSION_TITLE_MAX_CHARS + 1
+            )
+        );
+
+        // 边界：正好上限（60 个中文 = 180 字节）必须通过 —— 证明按字符数而非字节数
+        let exact = "字".repeat(OPS_CHAT_SESSION_TITLE_MAX_CHARS);
+        assert_eq!(
+            normalize_session_title(&exact).unwrap().chars().count(),
+            OPS_CHAT_SESSION_TITLE_MAX_CHARS
+        );
+        // 去首尾空白后写入
+        assert_eq!(normalize_session_title("  张三（支付组） ").unwrap(), "张三（支付组）");
+    }
+
+    /// 改名落库：ops_chat_session.title 与 quest_info.name 同步更新；不存在的会话由调用方转 NotFound
+    #[tokio::test]
+    async fn rename_writes_session_title_and_syncs_quest_name() {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(TABLES_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let sessions: Arc<dyn OpsChatSessionMapper> =
+            Arc::new(OpsChatSessionMapperImpl::new(db.clone()));
+        let quests: Arc<dyn QuestInfoMapper> = Arc::new(QuestInfoMapperImpl::new(db));
+
+        let id = "channel-weixin-alice@im.wechat";
+        sessions
+            .insert(&OpsChatSessionPo {
+                id: id.to_string(),
+                title: "微信 · alice…".to_string(),
+                server_ids: String::new(),
+                datasource_ids: String::new(),
+                archived: false,
+                create_time: None,
+                update_time: None,
+            })
+            .await
+            .unwrap();
+        quests
+            .insert(&QuestInfoPo {
+                id: id.to_string(),
+                name: "微信 · alice…".to_string(),
+                quest_type: None,
+                model_code: None,
+                model_type: None,
+                create_time: None,
+            })
+            .await
+            .unwrap();
+
+        // 模拟 ops_chat_session_rename 的落库动作
+        let title = normalize_session_title("  张三（支付组） ").unwrap();
+        let mut po = sessions.get_by_id(id).await.unwrap().expect("会话存在");
+        po.title = title.clone();
+        sessions.update(&po).await.unwrap();
+        quests.update_name(id, &title).await.unwrap();
+
+        assert_eq!(
+            sessions.get_by_id(id).await.unwrap().unwrap().title,
+            "张三（支付组）",
+            "ops_chat_session.title 必须写成备注名"
+        );
+        assert_eq!(
+            quests.get_by_id(id).await.unwrap().unwrap().name,
+            "张三（支付组）",
+            "quest_info.name 必须同步，否则别处仍显示旧名"
+        );
+        // 不存在的 id：命令侧据此返回 NotFound「运维会话不存在」
+        assert!(sessions.get_by_id("not-exist").await.unwrap().is_none());
+    }
+
+    /// 命令层真实返回：三条错误在 **wire 上**的逐字形状 `{ code, msg }`
+    ///
+    /// 前端 `invokeCommand` 拿到的是 serde 序列化的 `AppError`（字段名是 `msg`，不是 `message`），
+    /// 并把 `msg` 作为 `Error.message` 抛给调用方 —— 所以这里断言的是**前端会看到的原文**。
+    /// 用 tauri mock runtime + 内存库直接调用命令函数本体（不依赖 GUI/真库）。
+    ///
+    /// 注：`AppState::new` 内部走 `block_on_sync` → `block_in_place`，只在多线程运行时合法
+    /// （见 `config/app_state.rs` 同处注释），因此这里必须用 multi_thread flavor。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rename_command_wire_errors_are_verbatim() {
+        use tauri::Manager;
+
+        /// `Res<T>` 未实现 Debug，不能用 `unwrap_err()`，这里手工取错误分支
+        async fn err_of(res: Result<Res<OpsChatSessionVo>, AppError>) -> AppError {
+            match res {
+                Ok(_) => panic!("该入参必须返回错误"),
+                Err(e) => e,
+            }
+        }
+
+        let db = DbPool::open_in_memory().unwrap();
+        db.query(|conn| {
+            conn.execute_batch(TABLES_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let dir = std::env::temp_dir().join("axiom-rename-cmd-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new(db, dir.clone(), dir));
+
+        // 1) 空 / 纯空白
+        for blank in ["", "   ", "\t\n", "　"] {
+            let err = err_of(
+                ops_chat_session_rename(app.state::<AppState>(), "any".into(), blank.into()).await,
+            )
+            .await;
+            assert_eq!(
+                serde_json::to_value(&err).unwrap(),
+                serde_json::json!({ "code": 400, "msg": "会话标题不能为空" }),
+                "空标题的 wire 文案必须逐字一致"
+            );
+        }
+
+        // 2) 超长（按字符数）
+        let over = "字".repeat(OPS_CHAT_SESSION_TITLE_MAX_CHARS + 1);
+        let err = err_of(ops_chat_session_rename(app.state::<AppState>(), "any".into(), over).await).await;
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            serde_json::json!({
+                "code": 400,
+                "msg": format!("会话标题过长：最多 {OPS_CHAT_SESSION_TITLE_MAX_CHARS} 个字符，当前 {} 个", OPS_CHAT_SESSION_TITLE_MAX_CHARS + 1)
+            })
+        );
+
+        // 3) 会话不存在（合法标题，但不存在的 id）
+        let err = err_of(
+            ops_chat_session_rename(app.state::<AppState>(), "not-exist".into(), "张三".into()).await,
+        )
+        .await;
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            serde_json::json!({ "code": 404, "msg": "运维会话不存在" })
+        );
+    }
 }

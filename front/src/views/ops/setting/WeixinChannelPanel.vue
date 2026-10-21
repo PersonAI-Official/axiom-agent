@@ -28,6 +28,8 @@ const baseUrl = ref('')
 const accountId = ref('')
 const userId = ref('')
 const runtimeError = ref('')
+// 会话是否已失效（后端类型化标志，来自网关 errcode=-14）：Token 已保存 ≠ 会话可用
+const sessionExpired = ref(false)
 const qrStatus = ref('idle')
 const qrcode = ref('')
 const qrcodeUrl = ref('')
@@ -44,6 +46,11 @@ const isQrPageUrl = computed(() => /^https?:\/\//i.test(qrcodeUrl.value))
 const qrPayload = computed(() => qrcodeUrl.value || qrcode.value)
 
 const statusText = computed(() => {
+    // 会话已失效优先于「已绑定」：网关 errcode=-14 后 Token 仍在，但收发消息都不会成功。
+    // 正在走扫码流程（waiting/scanned）时让位给扫码状态，避免与二维码提示互相打架。
+    if (sessionExpired.value && tokenConfigured.value && !isPollingStatus.value) {
+        return '会话已失效'
+    }
     switch (qrStatus.value) {
     case 'waiting':
     case 'pending':
@@ -63,6 +70,9 @@ const statusText = computed(() => {
 })
 
 const statusClass = computed(() => {
+    if (sessionExpired.value && tokenConfigured.value && !isPollingStatus.value) {
+        return 'danger'
+    }
     if (qrStatus.value === 'confirmed' || tokenConfigured.value) {
         return 'success'
     }
@@ -73,6 +83,15 @@ const statusClass = computed(() => {
         return 'pending'
     }
     return 'idle'
+})
+
+// 「客户端」显示的是实例是否存在；会话失效后长轮询已退出，实例仍存在（is_running 只看实例），
+// 直接显示「运行中」会误导用户，这里按失效态改写文案。
+const clientStatusText = computed(() => {
+    if (sessionExpired.value) {
+        return '已停止（会话失效）'
+    }
+    return clientRunning.value ? '运行中' : '未启动'
 })
 
 const openQrDialog = () => {
@@ -92,6 +111,7 @@ const applyConfig = (res: any, syncEnabled = false) => {
     accountId.value = String(res?.accountId || '')
     userId.value = String(res?.userId || '')
     runtimeError.value = String(res?.runtimeError || '')
+    sessionExpired.value = Boolean(res?.sessionExpired)
 }
 
 const applyStatus = (res: any) => {
@@ -275,6 +295,22 @@ watch(qrPayload, (value) => {
 
             <div v-if="errorMessage" class="hint error-text">{{ errorMessage }}</div>
             <div v-if="runtimeError" class="hint error-text">运行异常：{{ runtimeError }}</div>
+            <div
+                v-if="sessionExpired && tokenConfigured && !isPollingStatus"
+                class="hint error-text"
+            >
+                会话已失效，请重新扫码：Token 已保存但微信网关已拒绝该会话（errcode -14 session
+                timeout）。该会话有效期由微信网关决定，无法自动续期，只能重新扫码登录。
+                <el-button
+                    type="primary"
+                    plain
+                    size="small"
+                    :loading="starting || loading"
+                    @click="startQrLogin"
+                >
+                    重新扫码
+                </el-button>
+            </div>
             <div v-if="qrPayload && isPollingStatus" class="hint qr-entry-hint">二维码已生成，可点击“查看二维码”继续扫码</div>
 
             <div class="meta-grid">
@@ -284,7 +320,7 @@ watch(qrPayload, (value) => {
                 </div>
                 <div class="meta-item">
                     <span class="meta-label">客户端</span>
-                    <span class="meta-value">{{ clientRunning ? '运行中' : '未启动' }}</span>
+                    <span class="meta-value" :class="{ 'error-text': sessionExpired }">{{ clientStatusText }}</span>
                 </div>
                 <div class="meta-item">
                     <span class="meta-label">账号 ID</span>

@@ -196,7 +196,7 @@ const series = await window.axiom.getData('promql', {
 | service | string | 条件检索必填 | 服务名；**先经 `traceServices` 取列表**。缺失时后端 reject：`标准 Jaeger 查询需要服务名（service）` |
 | traceId | string | - | 有值时按 TraceID 精确查询（优先于其他条件，可不填 service） |
 | operation | string | - | 操作名过滤 |
-| state | string | `all` | `all` / `error` / `success` |
+| state | string | `all` | `all` / `error`；**不支持 `success`**（Jaeger 只能按标签正向匹配，无法表达「非 error」。传 `success` 后端会明确报错并给出替代：看失败用 `error`，看全部省略本参数） |
 | minDurationMs | number | - | 最小耗时（毫秒） |
 | startMs / endMs | number | - | 时间范围（Unix 毫秒）；二者齐备时优先于 lookbackMinutes |
 | lookbackMinutes | number | 30 | 回看窗口（分钟） |
@@ -230,7 +230,7 @@ const one = await window.axiom.getData('traces', { code: 'dev', traceId: 'a1b2c3
 
 ## 出网安全（与 `http` 源的区别）
 
-`promql` / `traces` / `traceServices` / `metricTags` **不经过**看板 HTTP 白名单（`http` 源专用的那道域名白名单）：它们走**该源自己在 设置 → 运维配置 → 采集 里配置的出网白名单**与服务端 `http_egress` 校验（内网/明文等策略）。
+`promql` / `traces` / `traceServices` / `metricTags` **不经过** `http` 源那条通道：它们走**该源自己在 设置 → 运维配置 → 采集 里配置的出网白名单**与服务端 `http_egress` 校验（内网/明文等策略）。
 
 - 该源白名单为空或目标域名不在其中 → 出网被拒，`getData` reject，错误原因原样透出给组件；
 - 组件要把这类错误显示出来（「数据源错误：…」），**不要静默显示空数据**；

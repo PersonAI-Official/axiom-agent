@@ -837,13 +837,17 @@ mod tests {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
         eprintln!("[live-e3] 开始监听真实入站消息，窗口 {secs}s …");
-        loop {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "监听窗口 {secs}s 内未捕获到任何入站消息"
-            );
+        // 窗口内轮询：每次拉到消息就回复一条自检文本并结束；窗口耗尽仍无消息则失败。
+        // 注意循环形态：用 `while 未到 deadline` + 循环外断言，避免 `loop { assert!(now < deadline) … }`
+        // 被 clippy::never_loop 判定为「永不循环」（原写法所有路径都在第一轮 return/panic）。
+        let mut replied = false;
+        while std::time::Instant::now() < deadline {
             let msgs = wrapper.get_updates().await.expect("getUpdates 应成功");
             for msg in msgs {
+                // 一次自检只回一条，避免同轮多条消息时连发
+                if replied {
+                    continue;
+                }
                 let content = WechatClientWrapper::extract_text_content(&msg);
                 let from = msg.from_user_id.clone().unwrap_or_default();
                 let ctx = msg
@@ -882,12 +886,16 @@ mod tests {
                 match res {
                     Ok(()) => {
                         eprintln!("[live-e3] 回复成功（网关未回 ret/errcode 即视为接受），用户应已收到该文本");
-                        return;
+                        replied = true;
                     }
                     Err(e) => panic!("携带真实 context_token 回复仍失败: {e}"),
                 }
             }
+            if replied {
+                return;
+            }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
+        panic!("监听窗口 {secs}s 内未捕获到任何入站消息");
     }
 }

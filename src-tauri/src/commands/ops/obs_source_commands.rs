@@ -434,6 +434,9 @@ pub async fn ops_obs_source_test(
         api_type: Some(po.api_type.clone()),
         auth_scheme: Some(po.auth_scheme.clone()),
         series_path: Some(po.series_path.clone()),
+        // 该构造点由**已保存源**回填 ⇒ 直接把源上的出网开关带上
+        // （task-63：链路/指标出网已改为读源配置，这里若写死/丢字段就会让探测与真实查询口径不一致）
+        allow_intranet: Some(po.allow_intranet),
     };
     let result = run_obs_item_test(&state, &item).await;
     Ok(Res::ok(ObsSourceTestVo {

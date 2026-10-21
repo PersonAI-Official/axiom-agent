@@ -11,6 +11,7 @@ pub mod qr_decode;
 pub mod qr_login;
 pub mod typing;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +31,23 @@ const CURSOR_RESET_DELAY: Duration = Duration::from_secs(1);
 /// 游标连续失效超限后的长退避
 const CURSOR_RESET_BACKOFF: Duration = Duration::from_secs(30);
 
+/// 会话失效（网关 `errcode=-14`）后的**有限**恢复尝试次数
+///
+/// 实测（2026-10-21 11:59:36 报 -14、12:00:07 渠道重建后即恢复，并在 12:01:58 成功收到
+/// 用户消息）：该网关的 -14 并不总是「token 已死」的终态，也可能来自连接/会话态问题。
+/// 因此只重建客户端重试 [`MAX_SESSION_RECOVERY_ATTEMPTS`] 次；仍失败才判终态失效，
+/// 既避免「一次抖动就永久停轮询」，也避免无意义的重试风暴。
+const MAX_SESSION_RECOVERY_ATTEMPTS: u32 = 1;
+/// 会话失效后重建客户端前的短等待（给网关连接池一点收敛时间）
+const SESSION_RECOVERY_DELAY: Duration = Duration::from_secs(2);
+
+/// 凭证回落缓存的最大 `user_id` 条目数
+///
+/// `context_token`/`session_id` 是**会话级**凭证，按联系人记住最近一次非空值，
+/// 供「网关后续消息不再下发凭证」时回落（见 [`merge_inbound_credentials`]）。
+/// 这是短命会话数据：条目数超限就整体丢弃，下次从网关重新学习，避免无限增长。
+const MAX_REMEMBERED_CREDENTIAL_USERS: usize = 64;
+
 /// 游标连续失效时的处理策略
 ///
 /// 返回 `(是否重置游标, 本轮退避时长)`：前 [`MAX_CURSOR_RESET_STREAK`] 次重置游标并短退避，
@@ -42,6 +60,47 @@ fn cursor_reset_backoff(streak: u32) -> (bool, Duration) {
     }
 }
 
+/// 会话失效（`errcode=-14`）后的下一步动作
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionExpiryAction {
+    /// 重建客户端后重试一次
+    RetryAfterReinit,
+    /// 判终态失效：清登录态、置失效标志、停止长轮询
+    MarkExpired,
+}
+
+/// 由「本轮失效事件已用恢复次数」决定下一步动作
+///
+/// 纯函数：把「最多重试几次」这类策略从轮询循环里抽出来，便于回归测试。
+pub(crate) fn session_expiry_action(attempts_used: u32) -> SessionExpiryAction {
+    if attempts_used < MAX_SESSION_RECOVERY_ATTEMPTS {
+        SessionExpiryAction::RetryAfterReinit
+    } else {
+        SessionExpiryAction::MarkExpired
+    }
+}
+
+/// 置为**终态失效**：写类型化标志（供 UI / 桌面通知读取）并记录最近失败原因
+///
+/// 返回写好的用户可读文案，便于调用方直接打日志。
+pub(crate) async fn mark_session_expired(
+    session_expired: &AtomicBool,
+    runtime_error: &RwLock<Option<String>>,
+    err_str: &str,
+) -> String {
+    session_expired.store(true, Ordering::Relaxed);
+    let msg = format!("微信会话已失效（{err_str}），请重新扫码登录");
+    *runtime_error.write().await = Some(msg.clone());
+    msg
+}
+
+/// 会话恢复可用（成功拉到消息）时**复位**失效标志
+///
+/// 必须复位，否则面板会一直显示「会话已失效」。返回复位前的值，便于调用方判断是否发生过恢复。
+pub(crate) fn clear_session_expired(session_expired: &AtomicBool) -> bool {
+    session_expired.swap(false, Ordering::Relaxed)
+}
+
 /// 微信渠道
 pub struct WeixinChannel {
     agent_id: String,
@@ -50,8 +109,20 @@ pub struct WeixinChannel {
     stop_flag: Arc<AtomicBool>,
     db: Arc<crab_storage::DbPool>,
     last_outbound: Arc<RwLock<Option<OutboundContext>>>,
+    /// 按 `user_id` 记忆的最近一次**非空**入站凭证 `(context_token, session_id)`
+    ///
+    /// 用途：这两个是**会话级**凭证，网关对同一会话的后续入站消息可能不再重复下发；
+    /// 本条缺失时若不回落，出站 `sendMessage` 会被网关以
+    /// `{"ret":-2,"errmsg":"prepare failed"}` 拒绝（见 `send_msg` 注释，实测）。
+    /// **只按 `user_id` 取值，不同用户绝不串用**（串号会把回复发给错误的人）。
+    last_credentials: Arc<RwLock<HashMap<String, (Option<String>, Option<String>)>>>,
     /// 运行期最近一次失败原因（Token 失效、发送被网关拒绝等），供 UI 展示
     runtime_error: Arc<RwLock<Option<String>>>,
+    /// 会话是否已失效（网关 `errcode=-14 session timeout` 且恢复尝试失败）
+    ///
+    /// 类型化标志：供 UI 把「Token 已保存/已绑定」与「会话仍可用」解耦，
+    /// 不依赖错误文案匹配。启动/恢复成功时复位。
+    session_expired: Arc<AtomicBool>,
 }
 
 impl WeixinChannel {
@@ -64,7 +135,9 @@ impl WeixinChannel {
             stop_flag: Arc::new(AtomicBool::new(false)),
             db,
             last_outbound: Arc::new(RwLock::new(None)),
+            last_credentials: Arc::new(RwLock::new(HashMap::new())),
             runtime_error: Arc::new(RwLock::new(None)),
+            session_expired: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -173,6 +246,10 @@ impl ChannelInterface for WeixinChannel {
         self.runtime_error.read().await.clone()
     }
 
+    fn session_expired(&self) -> bool {
+        self.session_expired.load(Ordering::Relaxed)
+    }
+
     fn credential_fingerprint(&self) -> Option<String> {
         // 内存内比对用（重新扫码后 bot_token 变化 → 需要重建实例），禁止落日志
         self.config.bot_token.clone()
@@ -181,6 +258,7 @@ impl ChannelInterface for WeixinChannel {
     async fn start(&self, handler: Arc<dyn ChannelHandler>) -> Result<()> {
         self.stop_flag.store(false, Ordering::Relaxed);
         *self.runtime_error.write().await = None;
+        self.session_expired.store(false, Ordering::Relaxed);
 
         {
             let client = self.client.read().await;
@@ -200,15 +278,20 @@ impl ChannelInterface for WeixinChannel {
         let client = self.client.clone();
         let stop = self.stop_flag.clone();
         let last_outbound = self.last_outbound.clone();
+        let last_credentials = self.last_credentials.clone();
         let agent_id = self.agent_id.clone();
         let db = self.db.clone();
         let runtime_error = self.runtime_error.clone();
+        let session_expired = self.session_expired.clone();
+        let config = self.config.clone();
 
         tokio::spawn(async move {
             tracing::info!("微信长轮询启动: agent_id={}", agent_id);
             // 游标连续失效计数：`CursorInvalid` 分支会 `continue`，若不加计数与退避，
             // 服务端持续返回 {"ret":-1} 时这里会变成无间隔热循环（打满网络与 CPU）
             let mut cursor_reset_streak: u32 = 0;
+            // 会话失效后的有限恢复计数（见 MAX_SESSION_RECOVERY_ATTEMPTS 说明）
+            let mut session_recovery_attempts: u32 = 0;
             loop {
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -222,16 +305,50 @@ impl ChannelInterface for WeixinChannel {
                 let messages = match fetched {
                     Ok(msgs) => {
                         cursor_reset_streak = 0;
+                        // 成功拉到（含空列表）即视为会话可用：复位失效标志与恢复计数，
+                        // 使恢复预算按「每次失效事件」重置（连续两次 -14 才判终态，避免抖动即永久停）
+                        clear_session_expired(&session_expired);
+                        session_recovery_attempts = 0;
                         msgs
                     }
                     Err(e) => {
                         let err_str = format!("{e}");
                         match e {
                             ChannelError::SessionExpired(_) => {
+                                // 先做有限恢复：-14 可能是连接/会话态问题（实测重建客户端即可恢复），
+                                // 只有在恢复尝试用尽后才判终态失效，避免一次抖动就永久停轮询。
+                                match session_expiry_action(session_recovery_attempts) {
+                                    SessionExpiryAction::RetryAfterReinit => {
+                                        session_recovery_attempts += 1;
+                                        tracing::warn!(
+                                            "微信会话失效，重建客户端后重试（第 {session_recovery_attempts}/\
+                                             {MAX_SESSION_RECOVERY_ATTEMPTS} 次，暂不判终态）: \
+                                             agent_id={agent_id}, {err_str}"
+                                        );
+                                        let reinit_err = {
+                                            let mut c = client.write().await;
+                                            c.reinit(&config).err().map(|e| e.to_string())
+                                        };
+                                        if let Some(e) = reinit_err {
+                                            tracing::error!(
+                                                "微信会话失效且重建客户端失败: {e}: agent_id={agent_id}"
+                                            );
+                                        }
+                                        tokio::time::sleep(SESSION_RECOVERY_DELAY).await;
+                                        continue;
+                                    }
+                                    SessionExpiryAction::MarkExpired => {}
+                                }
                                 let mut c = client.write().await;
                                 c.clear_auth_state();
-                                let msg = format!("微信会话已失效（{err_str}），请重新扫码登录");
-                                *runtime_error.write().await = Some(msg.clone());
+                                // 类型化终态：供 UI 把「已绑定」改为「会话已失效，请重新扫码」，
+                                // 也供桌面通知监听读取
+                                let msg = mark_session_expired(
+                                    &session_expired,
+                                    &runtime_error,
+                                    &err_str,
+                                )
+                                .await;
                                 tracing::error!("{msg}: agent_id={agent_id}");
                                 break;
                             }
@@ -298,6 +415,34 @@ impl ChannelInterface for WeixinChannel {
                         .clone()
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty());
+                    // 群/群聊 ID（SDK WeixinMessage.group_id，见
+                    // …/wx-aibot-rust-sdk/src/weixin/message.rs:25）：单聊为空 → None
+                    let group_id = msg
+                        .group_id
+                        .clone()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+
+                    // 会话级凭证回落（task-65）：`context_token`/`session_id` 是**会话级**凭证，
+                    // 网关对同一会话的后续入站消息可能不再下发；本条缺失时沿用同一 `user_id`
+                    // 最近一次非空凭证，否则出站 `sendMessage` 会被网关以 `ret=-2 prepare failed`
+                    // 拒绝（见 `send_msg` 上的实测注释），整轮回复全丢且用户侧无感。
+                    // 只按 `user_id` 取历史槽位：**不同用户绝不串用**。
+                    let (context_token, session_id, reused_credentials) = {
+                        let mut store = last_credentials.write().await;
+                        if store.len() >= MAX_REMEMBERED_CREDENTIAL_USERS
+                            && !store.contains_key(&from_user_id)
+                        {
+                            store.clear();
+                        }
+                        let (ctx, ses, reused) = merge_inbound_credentials(
+                            context_token.as_deref(),
+                            session_id.as_deref(),
+                            remembered_credentials_for(&store, &from_user_id),
+                        );
+                        store.insert(from_user_id.clone(), (ctx.clone(), ses.clone()));
+                        (ctx, ses, reused)
+                    };
 
                     let outbound = OutboundContext {
                         user_id: from_user_id.clone(),
@@ -311,6 +456,7 @@ impl ChannelInterface for WeixinChannel {
                         agent_id: agent_id.clone(),
                         content: content.clone(),
                         sender_id: from_user_id.clone(),
+                        group_id,
                         msg_id: format!("weixin-{message_id}"),
                         files: vec![],
                     };
@@ -323,6 +469,18 @@ impl ChannelInterface for WeixinChannel {
                             .ok()
                             .and_then(|resp| resp.typing_ticket)
                     };
+
+                    // 凭证取证（task-65，**只记有无、绝不记值**）：把「网关没给 token ⇒
+                    // prepare failed」从推论变成实证，并记录本次是否沿用了历史凭证。
+                    tracing::info!(
+                        "{}",
+                        inbound_credentials_log(
+                            &context_token,
+                            &session_id,
+                            &typing_ticket,
+                            reused_credentials
+                        )
+                    );
 
                     let typing_task = if let Some(ref ticket) = typing_ticket {
                         {
@@ -465,6 +623,80 @@ impl WeixinChannel {
     }
 }
 
+/// `Some/None` → `present/absent`（仅用于日志文案，**绝不打印凭证值**）
+fn presence(value: &Option<String>) -> &'static str {
+    if value.is_some() {
+        "present"
+    } else {
+        "absent"
+    }
+}
+
+/// 入站凭证诊断文案（**纯函数**，便于单测反向断言「不含凭证值」）
+fn inbound_credentials_log(
+    context_token: &Option<String>,
+    session_id: &Option<String>,
+    typing_ticket: &Option<String>,
+    reused_credentials: bool,
+) -> String {
+    format!(
+        "[channel] 微信入站凭证: context_token={}, session_id={}, typing_ticket={}, reused_remembered_credentials={}",
+        presence(context_token),
+        presence(session_id),
+        presence(typing_ticket),
+        reused_credentials
+    )
+}
+
+/// 按 `user_id` 取历史凭证：**只按键取，不同用户天然取不到**（防串号的实现点）
+fn remembered_credentials_for<'a>(
+    store: &'a HashMap<String, (Option<String>, Option<String>)>,
+    user_id: &str,
+) -> Option<&'a (Option<String>, Option<String>)> {
+    store.get(user_id)
+}
+
+/// 合并本条入站凭证与历史凭证（**纯函数**，便于单测）
+///
+/// 语义：`context_token`/`session_id` 是**会话级**凭证；本条缺失（`None` 或空串）时
+/// 沿用**同一 `user_id`** 最近一次的非空值（逐字段回落）。本条自带值优先，永不被历史值覆盖。
+/// **不同 `user_id` 绝不串用**：调用方只用 [`remembered_credentials_for`] 取同 id 的槽位。
+///
+/// 返回 `(生效的 context_token, 生效的 session_id, 是否真的沿用了历史值)`。
+fn merge_inbound_credentials(
+    current_context_token: Option<&str>,
+    current_session_id: Option<&str>,
+    remembered: Option<&(Option<String>, Option<String>)>,
+) -> (Option<String>, Option<String>, bool) {
+    /// 空串/纯空白等价于缺失（网关的空白凭证与缺失同义）
+    fn non_empty(value: Option<&str>) -> Option<String> {
+        value
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    let (context_token, reused_context_token) = match non_empty(current_context_token) {
+        Some(current) => (Some(current), false),
+        None => match remembered.and_then(|(ctx, _)| ctx.clone()) {
+            Some(remembered) => (Some(remembered), true),
+            None => (None, false),
+        },
+    };
+    let (session_id, reused_session_id) = match non_empty(current_session_id) {
+        Some(current) => (Some(current), false),
+        None => match remembered.and_then(|(_, session)| session.clone()) {
+            Some(remembered) => (Some(remembered), true),
+            None => (None, false),
+        },
+    };
+    (
+        context_token,
+        session_id,
+        reused_context_token || reused_session_id,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,5 +732,164 @@ mod tests {
         assert!(!WeixinChannel::is_auth_error_from_str(
             "getUpdates 被网关拒绝: ret=Some(-1)"
         ));
+    }
+
+    /// 会话失效：最多重建客户端重试 1 次，之后判终态失效（不得重试风暴）
+    #[test]
+    fn session_expiry_retries_at_most_once_then_terminal() {
+        assert_eq!(
+            session_expiry_action(0),
+            SessionExpiryAction::RetryAfterReinit,
+            "首次 -14 应重建客户端重试一次（实测该网关 -14 可能是瞬时态）"
+        );
+        for used in 1..=5 {
+            assert_eq!(
+                session_expiry_action(used),
+                SessionExpiryAction::MarkExpired,
+                "已用 {used} 次恢复后必须判终态，避免重试风暴"
+            );
+        }
+        assert_eq!(MAX_SESSION_RECOVERY_ATTEMPTS, 1);
+        assert!(!SESSION_RECOVERY_DELAY.is_zero(), "重试前应有短等待");
+    }
+
+    /// 终态失效必须写「类型化标志 + 最近失败原因」，两者都要能被 UI/通知读到
+    #[tokio::test]
+    async fn mark_session_expired_sets_flag_and_user_readable_message() {
+        let flag = AtomicBool::new(false);
+        let runtime_error: RwLock<Option<String>> = RwLock::new(None);
+        let msg = mark_session_expired(
+            &flag,
+            &runtime_error,
+            "渠道会话已失效: errcode=Some(-14) errmsg=Some(\"session timeout\")",
+        )
+        .await;
+        assert!(flag.load(Ordering::Relaxed), "失效标志必须置位（面板据此显示失效态）");
+        assert!(msg.contains("请重新扫码登录"), "文案要给出用户动作: {msg}");
+        assert!(msg.contains("-14"), "文案应保留网关原始判定依据: {msg}");
+        assert_eq!(
+            runtime_error.read().await.clone().as_deref(),
+            Some(msg.as_str()),
+            "最近失败原因必须与返回文案一致"
+        );
+    }
+
+    /// 恢复路径：成功拉到消息后标志必须复位（否则面板会一直显示「会话已失效」）
+    #[tokio::test]
+    async fn clear_session_expired_resets_flag_after_successful_fetch() {
+        let flag = AtomicBool::new(false);
+        let runtime_error: RwLock<Option<String>> = RwLock::new(None);
+        // 先进入失效态
+        mark_session_expired(&flag, &runtime_error, "session timeout").await;
+        assert!(flag.load(Ordering::Relaxed));
+        // 模拟 Ok(msgs) 分支：复位，并告知调用方确实发生过恢复
+        assert!(clear_session_expired(&flag), "应返回复位前的值 true（发生过恢复）");
+        assert!(!flag.load(Ordering::Relaxed), "恢复后标志必须为 false");
+        // 幂等：健康态下再次调用不应报错、也不应置位
+        assert!(!clear_session_expired(&flag));
+        assert!(!flag.load(Ordering::Relaxed));
+    }
+
+    /// task-65：本条凭证存在 → 原样使用，**不得**被历史凭证覆盖；空串按缺失处理
+    #[test]
+    fn inbound_credentials_win_over_remembered() {
+        let remembered = (
+            Some("ctx-old".to_string()),
+            Some("session-old".to_string()),
+        );
+        let (ctx, session, reused) = merge_inbound_credentials(
+            Some("ctx-new"),
+            Some("session-new"),
+            Some(&remembered),
+        );
+        assert_eq!(ctx.as_deref(), Some("ctx-new"));
+        assert_eq!(session.as_deref(), Some("session-new"));
+        assert!(!reused, "本条自带凭证时不得算作沿用");
+
+        let (ctx_blank, session_blank, reused_blank) =
+            merge_inbound_credentials(Some("   "), None, Some(&remembered));
+        assert_eq!(ctx_blank.as_deref(), Some("ctx-old"), "空白等同缺失，应回落");
+        assert_eq!(session_blank.as_deref(), Some("session-old"));
+        assert!(reused_blank);
+    }
+
+    /// task-65：本条缺失且存在**同 user_id** 历史凭证 → 沿用（逐字段回落）
+    #[test]
+    fn missing_credentials_fall_back_to_same_user_history() {
+        let mut store: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+        store.insert(
+            "o9cq806@im.wechat".to_string(),
+            (Some("ctx-1".to_string()), Some("session-1".to_string())),
+        );
+
+        let (ctx, session, reused) = merge_inbound_credentials(
+            None,
+            None,
+            remembered_credentials_for(&store, "o9cq806@im.wechat"),
+        );
+        assert_eq!(ctx.as_deref(), Some("ctx-1"), "应沿用同一 user_id 的 context_token");
+        assert_eq!(
+            session.as_deref(),
+            Some("session-1"),
+            "应沿用同一 user_id 的 session_id"
+        );
+        assert!(reused, "沿用历史凭证必须被标记出来（供日志与验收）");
+
+        let (ctx2, session2, reused2) = merge_inbound_credentials(
+            Some("ctx-2"),
+            None,
+            remembered_credentials_for(&store, "o9cq806@im.wechat"),
+        );
+        assert_eq!(ctx2.as_deref(), Some("ctx-2"), "本条值优先");
+        assert_eq!(session2.as_deref(), Some("session-1"), "缺失字段回落");
+        assert!(reused2);
+    }
+
+    /// task-65 **必测反例**：历史凭证属于**另一 user_id** → 绝不沿用（否则回复发给错误的人）
+    #[test]
+    fn credentials_are_never_reused_across_users() {
+        let mut store: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+        store.insert(
+            "alice@im.wechat".to_string(),
+            (
+                Some("ctx-alice".to_string()),
+                Some("session-alice".to_string()),
+            ),
+        );
+
+        assert!(
+            remembered_credentials_for(&store, "bob@im.wechat").is_none(),
+            "不同 user_id 不得取到别人的凭证槽"
+        );
+        let (ctx, session, reused) = merge_inbound_credentials(
+            None,
+            None,
+            remembered_credentials_for(&store, "bob@im.wechat"),
+        );
+        assert_eq!(ctx, None, "不同 user_id 绝不能拿到别人的 context_token");
+        assert_eq!(session, None, "不同 user_id 绝不能拿到别人的 session_id");
+        assert!(!reused);
+    }
+
+    /// task-65：诊断日志只记有无/是否沿用，**不得**出现凭证字面量
+    #[test]
+    fn credentials_log_has_no_secret_values() {
+        let log = inbound_credentials_log(
+            &Some("ctx-secret-token".to_string()),
+            &Some("session-secret-token".to_string()),
+            &None,
+            true,
+        );
+        assert!(log.contains("context_token=present"), "应记录有无: {log}");
+        assert!(log.contains("session_id=present"), "应记录有无: {log}");
+        assert!(log.contains("typing_ticket=absent"), "应记录有无: {log}");
+        assert!(
+            log.contains("reused_remembered_credentials=true"),
+            "应记录是否沿用: {log}"
+        );
+        assert!(
+            !log.contains("ctx-secret-token") && !log.contains("session-secret-token"),
+            "日志绝不能出现凭证值: {log}"
+        );
     }
 }

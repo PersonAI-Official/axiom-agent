@@ -23,6 +23,7 @@ import {
     removeSession as sessionRemoveSession,
     removeMessagesFrom as sessionRemoveMessagesFrom,
     toggleArchive as sessionToggleArchive,
+    renameSession as sessionRenameSession,
     bindTargets as sessionBindTargets,
     searchSessions as sessionSearchSessions,
     exportSession as sessionExportSession,
@@ -517,6 +518,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return sessionToggleArchive(id, sessionDeps)
     }
 
+    /** 重命名会话（用户备注名；成功后就地更新标题，不整页重载） */
+    async function renameSession(id: string, title: string) {
+        return sessionRenameSession(id, title, sessionDeps)
+    }
+
     async function bindTargets(serverIds: string[], datasourceIds: string[]) {
         return sessionBindTargets(serverIds, datasourceIds, sessionDeps)
     }
@@ -877,6 +883,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         removeSession,
         removeMessagesFrom,
         toggleArchive,
+        renameSession,
         bindTargets,
         updateModelPreference,
         exportSession,

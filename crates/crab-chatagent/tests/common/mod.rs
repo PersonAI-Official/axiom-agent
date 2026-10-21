@@ -649,6 +649,68 @@ impl HttpExecHandler for MockHttpExecHandler {
     }
 }
 
+/// 一次 `httpRequest` → handler 的入参快照（`RecordingHttpExecHandler` 记录）
+#[derive(Debug, Clone, Default)]
+pub struct RecordedHttpCall {
+    pub method: String,
+    pub url: String,
+    pub headers: Option<serde_json::Map<String, serde_json::Value>>,
+    pub params: Option<serde_json::Map<String, serde_json::Value>>,
+    pub body: Option<String>,
+}
+
+/// **记录入参**的 HTTP handler 替身：`MockHttpExecHandler` 忽略全部入参，
+/// 无法验证"工具是否把参数原样交给 handler"这类行为，故单列此实现。
+/// 用于断言 `method/url/headers/params/body` 确实抵达 handler 且形状不变。
+#[derive(Default)]
+pub struct RecordingHttpExecHandler {
+    calls: Mutex<Vec<RecordedHttpCall>>,
+}
+
+impl RecordingHttpExecHandler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 已记录的调用（按发生顺序）
+    pub fn calls(&self) -> Vec<RecordedHttpCall> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// 最近一次调用的入参（未调用过 = `None`）
+    pub fn last_call(&self) -> Option<RecordedHttpCall> {
+        self.calls.lock().unwrap().last().cloned()
+    }
+
+    pub fn call_count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+impl HttpExecHandler for RecordingHttpExecHandler {
+    fn execute(
+        &self,
+        method: &str,
+        url: &str,
+        headers: Option<&serde_json::Map<String, serde_json::Value>>,
+        params: Option<&serde_json::Map<String, serde_json::Value>>,
+        body: Option<&str>,
+    ) -> HttpResponse {
+        self.calls.lock().unwrap().push(RecordedHttpCall {
+            method: method.to_string(),
+            url: url.to_string(),
+            headers: headers.cloned(),
+            params: params.cloned(),
+            body: body.map(|s| s.to_string()),
+        });
+        HttpResponse {
+            status_code: 200,
+            headers: HashMap::new(),
+            body: "{\"result\": \"mock\"}".to_string(),
+        }
+    }
+}
+
 // ─── MockWebFetchHandler ──────────────────────────────────────
 
 pub struct MockWebFetchHandler;

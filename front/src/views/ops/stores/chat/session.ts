@@ -57,6 +57,7 @@ export interface SessionDeps {
         chatSessionDelete: (id: string) => Promise<void>
         chatMessagesDelete: (conversationId: string, questId: string) => Promise<boolean>
         chatSessionArchive: (id: string, archived: boolean) => Promise<OpsChatSession>
+        chatSessionRename: (id: string, title: string) => Promise<OpsChatSession>
         chatSessionBindServers: (id: string, serverIds: string[], datasourceIds?: string[]) => Promise<OpsChatSession>
         chatSessionSearch: (kw: string) => Promise<OpsChatSession[]>
         chatSessionExport: (id: string, savePath?: string) => Promise<string>
@@ -232,6 +233,22 @@ export async function toggleArchive(id: string, deps: SessionDeps) {
             deps.sessionsRef.value.find((s) => !s.archived)?.id ?? ''
         )
     }
+}
+
+/**
+ * 重命名会话（用户备注名）。
+ *
+ * 成功后**就地**更新标题与更新时间（`ops_chat_session_rename` 返回更新后的 VO），
+ * 不整页重载、不重拉列表；`title` 以 VO 为准（后端会 trim）。失败原样抛出，由调用方/`invoke` 层提示。
+ */
+export async function renameSession(id: string, title: string, deps: SessionDeps) {
+    const vo = await deps.$api.ops.chatSessionRename(id, title)
+    const session = deps.findSession(id)
+    if (session) {
+        session.title = vo.title ?? title
+        session.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
+    }
+    return vo
 }
 
 /** 重新绑定当前会话的目标资源（服务器 + 数据源），持久化到后端 */

@@ -7,8 +7,8 @@
  * 职责：
  * 1. 注入 SDK：把 window.axiom（getData/onPush）bootstrap 脚本拼进组件 HTML
  * 2. 白名单转发：组件请求的 source 白名单映射到现有 Tauri 命令，多余参数丢弃；
- *    特殊 source `http` 走 widget_http_fetch 受控外网代理（域名白名单 + SSRF 校验在 Rust 侧）
- *    （可观测桥 `metricSources`/`traceSources`/`promql`/`traces` 不经过看板 HTTP 白名单：
+ *    特殊 source `http` 走 widget_http_fetch 受控外网取数代理（主机不限制；SSRF/内网与请求头放行在 Rust 侧）
+ *    （可观测桥 `metricSources`/`traceSources`/`promql`/`traces` 不走看板 http 桥：
  *     它们走指标源/链路源自己的出网白名单与 http_egress 校验）
  * 3. 限流与缓存：同一数据源的「同一参数」最小间隔内复用上次结果（http 按 URL，
  *    内置源按 source + 实际请求参数指纹），防止组件刷爆 IPC，同时避免同源不同参数串数据
@@ -173,6 +173,8 @@ const IPC_SOURCES: Record<string, SourcePlanner> = {
                 traceId: str(p.traceId),
                 service: str(p.service),
                 operation: str(p.operation),
+                // state 仅支持 'all' / 'error'（**不支持 success**：Jaeger 无服务端「非 error」过滤）；
+                // 这里原样透传、由后端明确报错，前端**不**把它静默降级成 'all'
                 state: str(p.state),
                 minDurationMs: typeof p.minDurationMs === 'number' ? p.minDurationMs : undefined,
                 limit: Math.min(num(p.limit, 15), 100),
@@ -210,7 +212,7 @@ function stableKey(value: unknown): string {
 
 /**
  * HTTP 数据源（特殊 source）：受控外网取数代理，走 widget_http_fetch 命令。
- * 域名白名单在 设置 → 运维配置 → 看板 → 域名白名单 维护（system_config.widgetHttpAllowlist）；
+ * **主机不限制**（任意 http/https；内网/保留地址由「允许访问内网地址」开关控制，Rust 侧校验）；
  * 请求头白名单在 设置 → 运维配置 → 看板 → 请求头白名单 维护（system_config.widgetHttpHeaderAllowlist）；
  * 参数在此白名单化（形状固定），headers 全量透传（仅做字符串值过滤，**头名原样透传**），
  * 放行/拒绝一律由 Rust 侧按请求头白名单判定（大小写不敏感匹配，未放行的头名按调用方原始写法点名报错）。

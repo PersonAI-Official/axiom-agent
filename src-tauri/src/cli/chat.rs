@@ -1,6 +1,6 @@
 //! CLI Chat / Resume 实现及智能体构建
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,52 @@ struct CliAguiFlags {
     ask_user_call_id: Arc<Mutex<Option<String>>>,
 }
 
+/// 按 `message_id` 去重的 stdout 文本决策器（task-61 B）。
+///
+/// 一条助手消息会收到**两类**事件（见 `crab_chatagent::protocol`）：
+/// - `ModelMessageDelta` → `TextMessageChunk { delta }`：流式增量（多个）；
+/// - `ModelMessageCompleted` → `TextMessageContent { content }`：完成时携带**整段**内容。
+///
+/// 两者都打印就会把同一条回答输出两遍（task-50 验收实测：stdout 两份，而 LLM 日志只有
+/// 一份 599 字符 content / output_token 290 / 3 轮 —— 即**纯重复打印**，不是真跑两遍）。
+/// 规则：流式过则完成事件不再整段重复；未流式（非流式 provider 或无 delta）则在完成时
+/// 输出一次。两种情况都**恰好一份**，且重复的完成事件也不会二次输出。
+#[derive(Default)]
+struct StdoutTextState {
+    /// 已按 delta 流式输出过的消息
+    streamed: HashSet<String>,
+    /// 已按完成事件整段输出过的消息
+    completed: HashSet<String>,
+}
+
+impl StdoutTextState {
+    /// 本次事件应写出的文本；`None` = 不输出（重复的整段 / 已被流式覆盖）
+    fn next_text<'a>(
+        &mut self,
+        message_id: &str,
+        chunk_delta: Option<&'a str>,
+        completed_content: Option<&'a str>,
+    ) -> Option<&'a str> {
+        if let Some(delta) = chunk_delta {
+            self.streamed.insert(message_id.to_string());
+            return Some(delta);
+        }
+        if let Some(content) = completed_content {
+            // 已流式输出过 → 完成事件只是同一份内容的整段回放，不得再打一遍
+            if self.streamed.remove(message_id) {
+                return None;
+            }
+            // 首个完成事件输出一次；重复的完成事件（同一 message_id）不再输出
+            return if self.completed.insert(message_id.to_string()) {
+                Some(content)
+            } else {
+                None
+            };
+        }
+        None
+    }
+}
+
 fn create_stdout_agui_handler() -> (AguiEventHandler, CliAguiFlags) {
     let flags = CliAguiFlags {
         run_error: Arc::new(Mutex::new(false)),
@@ -41,21 +87,37 @@ fn create_stdout_agui_handler() -> (AguiEventHandler, CliAguiFlags) {
     let error_clone = flags.run_error.clone();
     let awaiting_clone = flags.awaiting_input.clone();
     let ask_user_clone = flags.ask_user_call_id.clone();
+    let text_state = Arc::new(Mutex::new(StdoutTextState::default()));
 
     let handler: AguiEventHandler = Arc::new(move |event: AguiEvent| match &event {
+        // 子智能体的输出不上屏（`sub_agent: Some(..)` 落到末尾 `_ => {}`）
         AguiEvent::TextMessageContent {
-            content, sub_agent, ..
+            content,
+            sub_agent: None,
+            message_id,
+            ..
         } => {
-            if sub_agent.is_none() {
-                print!("{}", content);
+            let text = text_state
+                .lock()
+                .unwrap()
+                .next_text(message_id, None, Some(content.as_str()));
+            if let Some(text) = text {
+                print!("{}", text);
                 let _ = io::stdout().flush();
             }
         }
         AguiEvent::TextMessageChunk {
-            delta, sub_agent, ..
+            delta,
+            sub_agent: None,
+            message_id,
+            ..
         } => {
-            if sub_agent.is_none() {
-                print!("{}", delta);
+            let text = text_state
+                .lock()
+                .unwrap()
+                .next_text(message_id, Some(delta.as_str()), None);
+            if let Some(text) = text {
+                print!("{}", text);
                 let _ = io::stdout().flush();
             }
         }
@@ -743,4 +805,58 @@ fn is_error_result(result: &str) -> bool {
         "恢复执行错误:",
     ];
     ERR_PREFIXES.iter().any(|p| result.starts_with(p))
+}
+
+#[cfg(test)]
+mod stdout_text_state_tests {
+    use super::StdoutTextState;
+
+    /// task-61 B 取证结论是「只重复打印」：流式 delta 已经输出了整条回答，
+    /// 完成事件的整段内容**不得**再输出，否则 stdout 出现两份（实测形态）。
+    #[test]
+    fn completion_after_streaming_does_not_print_second_copy() {
+        let mut st = StdoutTextState::default();
+        // 流式两段
+        let mut out = String::new();
+        out.push_str(st.next_text("m1", Some("两项查询已完成，"), None).unwrap());
+        out.push_str(st.next_text("m1", Some("结果如下："), None).unwrap());
+        // 完成事件携带整段（同一 message_id）→ 必须不输出
+        assert_eq!(
+            st.next_text("m1", None, Some("两项查询已完成，结果如下：")),
+            None,
+            "流式已输出整条，完成事件不得再整段重复"
+        );
+        assert_eq!(out, "两项查询已完成，结果如下：", "恰好一份");
+    }
+
+    /// 非流式（无 delta）时，完成事件仍必须输出，保证任何 provider 都有一份输出。
+    #[test]
+    fn completion_without_streaming_prints_once() {
+        let mut st = StdoutTextState::default();
+        assert_eq!(st.next_text("m1", None, Some("答案")), Some("答案"));
+    }
+
+    /// 重复的完成事件（同一 message_id 再来一次）不得二次输出。
+    #[test]
+    fn duplicate_completion_event_prints_once() {
+        let mut st = StdoutTextState::default();
+        assert_eq!(st.next_text("m1", None, Some("答案")), Some("答案"));
+        assert_eq!(st.next_text("m1", None, Some("答案")), None, "重复完成事件应被抑制");
+    }
+
+    /// 多条消息互不影响：上一条走了流式，不影响下一条的完成事件输出。
+    #[test]
+    fn state_is_per_message_id() {
+        let mut st = StdoutTextState::default();
+        assert_eq!(st.next_text("m1", Some("a"), None), Some("a"));
+        assert_eq!(st.next_text("m1", None, Some("a")), None, "m1 已流式覆盖");
+        assert_eq!(st.next_text("m2", None, Some("b")), Some("b"), "m2 未流式，应输出");
+    }
+
+    /// 无文本的事件（如仅 ToolCallStart 之类）不应输出任何东西。
+    #[test]
+    fn no_text_events_emit_nothing() {
+        let mut st = StdoutTextState::default();
+        assert_eq!(st.next_text("m1", None, None), None);
+    }
 }

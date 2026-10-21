@@ -643,12 +643,12 @@ async fn search_traces_forwards_filters_and_time_range() {
 
     // 空白字符串视为未提供
     let result = tool
-        .execute(json!({ "sourceCode": "trace-a", "service": "  ", "operation": "", "state": "success" }))
+        .execute(json!({ "sourceCode": "trace-a", "service": "  ", "operation": "", "state": "all" }))
         .await;
     assert!(result.success, "{}", result.result);
     let (_, req) = handler.last_trace_call();
     assert!(req.service.is_none() && req.operation.is_none());
-    assert_eq!(req.state.as_deref(), Some("success"));
+    assert_eq!(req.state.as_deref(), Some("all"));
 }
 
 #[tokio::test]
@@ -656,21 +656,202 @@ async fn search_traces_rejects_invalid_state_without_touching_handler() {
     let handler = MockObservabilityHandler::with_sources(&[("trace", "trace-a")]);
     let tool = SearchTracesTool::new(handler.clone());
 
-    for state in ["failed", "ERROR", "all ", "1"] {
+    // 非法值：无法识别 / 已退役的 success 取值
+    for state in ["failed", "1", "bogus", "success"] {
         let result = tool
             .execute(json!({ "sourceCode": "trace-a", "state": state }))
             .await;
-        if state.trim() == "all" {
-            assert!(result.success, "{state} 裁剪后合法");
-        } else {
-            assert!(!result.success, "应拒绝 state = {state}");
-            assert!(result.result.contains("state"), "{}", result.result);
-        }
+        assert!(!result.success, "应拒绝 state = {state}");
+        assert!(result.result.contains("state"), "{}", result.result);
+    }
+
+    // 合法值：大小写/空白归一后判定（task-61 A 的**有意行为变更**：
+    // `"ERROR"` 从"参数非法"变为"放行并归一为 error"，与后端 `to_ascii_lowercase` 对齐）
+    for state in ["all ", "ERROR"] {
+        let result = tool
+            .execute(json!({ "sourceCode": "trace-a", "state": state }))
+            .await;
+        assert!(result.success, "{state} 归一后合法：{}", result.result);
     }
     assert_eq!(
         handler.trace_calls.lock().unwrap().len(),
-        1,
-        "仅合法入参触达 handler"
+        2,
+        "仅合法入参触达 handler（all / ERROR）"
+    );
+}
+
+/// `state=success` 必须**明确拒绝并给替代方案**（task-54 交付 B）：
+/// 真机（Jaeger v1.76.0）实测 `tags={"error":"false"}` 只匹配显式打了该标签的 span，
+/// 正常链路不打 → 选「成功」得到空列表（误导，看起来像"没有链路"）。
+/// Jaeger 只能按标签**正向**匹配，无法表达"非 error"，故工具侧不得再宣传 success。
+#[tokio::test]
+async fn search_traces_rejects_success_state_with_alternatives() {
+    let handler = MockObservabilityHandler::with_sources(&[("trace", "trace-a")]);
+    let tool = SearchTracesTool::new(handler.clone());
+
+    let result = tool
+        .execute(json!({ "sourceCode": "trace-a", "service": "order", "state": "success" }))
+        .await;
+
+    assert!(!result.success, "state=success 必须明确失败：{}", result.result);
+    assert!(
+        result.result.contains("state=success 不受支持"),
+        "须点名不支持成功过滤：{}",
+        result.result
+    );
+    assert!(
+        result.result.contains("state=error"),
+        "须给出替代方案（只看失败）：{}",
+        result.result
+    );
+    assert!(
+        result.result.contains("省略 state"),
+        "须给出替代方案（查全部）：{}",
+        result.result
+    );
+    assert_eq!(
+        handler.trace_calls.lock().unwrap().len(),
+        0,
+        "拒绝时必须不触达 handler（不得静默下发 error=false）"
+    );
+}
+
+/// task-61 A：`state` 归一化（`trim` + `to_ascii_lowercase`）与后端对齐。
+///
+/// 有意行为变更：`" Success "` / `"SUCCESS"` / `"sUcCeSs"` 从"参数非法"改为
+/// 与后端一致的「不受支持 + 替代方案」；`"ERROR"` 放行并按 `error` 下发。
+#[tokio::test]
+async fn search_traces_normalizes_state_case_and_whitespace() {
+    let handler = MockObservabilityHandler::with_sources(&[("trace", "trace-a")]);
+    let tool = SearchTracesTool::new(handler.clone());
+
+    // 大小写/空白变体的 success → 同一条"不受支持 + 替代"文案，且不触达 handler
+    for raw in [" Success ", "SUCCESS", "sUcCeSs", "success"] {
+        let result = tool
+            .execute(json!({ "sourceCode": "trace-a", "service": "order", "state": raw }))
+            .await;
+        assert!(!result.success, "{raw} 必须失败：{}", result.result);
+        assert!(
+            result.result.contains("state=success 不受支持"),
+            "{raw} 应拿到「能识别但不支持」的统一文案：{}",
+            result.result
+        );
+        assert!(
+            result.result.contains("state=error") && result.result.contains("省略 state"),
+            "{raw} 须给出替代方案：{}",
+            result.result
+        );
+        assert!(
+            !result.result.contains("参数非法"),
+            "{raw} 属能识别的输入，不应报笼统的参数非法：{}",
+            result.result
+        );
+    }
+    assert_eq!(
+        handler.trace_calls.lock().unwrap().len(),
+        0,
+        "success 变体一律不得触达 handler"
+    );
+
+    // "ERROR" 放行，且下发归一化后的 "error"（与后端 to_ascii_lowercase 口径一致）
+    let result = tool
+        .execute(json!({ "sourceCode": "trace-a", "service": "order", "state": "ERROR" }))
+        .await;
+    assert!(result.success, "ERROR 应放行：{}", result.result);
+    let (_, req) = handler.last_trace_call();
+    assert_eq!(req.state.as_deref(), Some("error"), "下发值应已归一化为小写");
+
+    // " All " 同理
+    let result = tool
+        .execute(json!({ "sourceCode": "trace-a", "service": "order", "state": " All " }))
+        .await;
+    assert!(result.success, "All 应放行：{}", result.result);
+    assert_eq!(handler.last_trace_call().1.state.as_deref(), Some("all"));
+
+    // 仍无法识别的值 → 仍然非法（并列出实际支持的集合）
+    let result = tool
+        .execute(json!({ "sourceCode": "trace-a", "service": "order", "state": "bogus" }))
+        .await;
+    assert!(!result.success, "bogus 应非法：{}", result.result);
+    assert!(
+        result.result.contains("仅支持 all / error"),
+        "非法值须列出实际支持的集合：{}",
+        result.result
+    );
+}
+
+/// 文案锁定（task-54）：`searchTraces` 的描述必须如实写「service 必要」与
+/// 「不支持按成功过滤」，且不得再出现把 `success` 当取值的措辞。
+#[test]
+fn search_traces_description_states_service_requirement_and_no_success_filter() {
+    let handler = MockObservabilityHandler::with_sources(&[("trace", "trace-a")]);
+    let tool = SearchTracesTool::new(handler);
+
+    let desc = tool.description();
+    // 既有要点逐字保留
+    assert!(desc.contains("startMs/endMs 指定 Unix 毫秒时间窗口"), "{desc}");
+    assert!(desc.contains("回看（默认 30 分钟）"), "{desc}");
+    assert!(desc.contains("limit 默认 15、上限 100"), "{desc}");
+    // A：service 是本工具的必要条件 + 指向 queryTraceById（本工具不支持按 TraceID 查）
+    assert!(desc.contains("service 是本工具的必要条件"), "{desc}");
+    assert!(desc.contains("queryTraceById"), "{desc}");
+    // B：state 只支持 all/error
+    assert!(
+        desc.contains("state 仅支持 all（全部，缺省）/ error（只失败）"),
+        "{desc}"
+    );
+    assert!(desc.contains("不支持按成功过滤"), "{desc}");
+    // 反向守卫：模型可读文本里不得再出现 success 取值
+    assert!(
+        !desc.contains("success"),
+        "描述不得再宣传 state=success：{desc}"
+    );
+
+    let params = tool.parameters();
+
+    let service = params
+        .iter()
+        .find(|p| p.name == "service")
+        .expect("service 参数存在");
+    assert_eq!(
+        service.required,
+        Some(false),
+        "schema 保持非必填（保持既有契约，由后端错误引导补 service）"
+    );
+    assert!(
+        service.description.contains("必须给 service"),
+        "service 说明须写明必要性：{}",
+        service.description
+    );
+    assert!(
+        !service.description.contains("可选"),
+        "service 说明不得暗示可省：{}",
+        service.description
+    );
+    assert!(
+        service.description.contains("queryTraceById"),
+        "service 说明须给出按 TraceID 查的正确工具：{}",
+        service.description
+    );
+
+    let state = params
+        .iter()
+        .find(|p| p.name == "state")
+        .expect("state 参数存在");
+    assert!(
+        state.description.contains("all（全部，缺省）/ error（只失败）"),
+        "state 说明须只列 all/error：{}",
+        state.description
+    );
+    assert!(
+        state.description.contains("不支持按成功过滤"),
+        "state 说明须写明不支持成功过滤：{}",
+        state.description
+    );
+    assert!(
+        !state.description.contains("success"),
+        "state 说明不得再出现 success：{}",
+        state.description
     );
 }
 
@@ -744,4 +925,185 @@ async fn error_sample_lists_actual_available_codes() {
     println!("[样例-不存在] {}", unknown.result);
     assert!(unknown.result.contains("可用编码：default, prod"), "{}", unknown.result);
     assert!(unknown.result.contains("未找到编码为 staging"), "{}", unknown.result);
+}
+// ─── task-64：可选字段类型不符不得静默按缺省 ─────────────────
+//
+// 与 task-46/49（httpRequest）同一口径：字段**存在**但类型不符 → `failure` 并点名
+// 「字段 + 期望类型 + 收到的类型」，且**不得派出查询**（handler 调用数 0）；
+// `null` / 缺席仍按"未提供"（保持既有语义）。
+
+/// `searchTraces`：可选字段类型不符 → 失败 + 点名 + handler 调用数 0
+#[tokio::test]
+async fn search_traces_rejects_wrong_typed_optionals() {
+    let cases: Vec<(&str, Value, &str)> = vec![
+        ("state", json!(123), "收到 数字"),
+        ("state", json!(true), "收到 布尔"),
+        ("service", json!(123), "收到 数字"),
+        ("operation", json!(["a"]), "收到 数组"),
+        ("limit", json!("50"), "收到 字符串"),
+        ("startMs", json!("1700000000000"), "收到 字符串"),
+        ("endMs", json!({ "a": 1 }), "收到 对象"),
+        ("lookbackMinutes", json!("30"), "收到 字符串"),
+        ("minDurationMs", json!(true), "收到 布尔"),
+    ];
+
+    for (key, bad_value, expect_type) in cases {
+        let handler = MockObservabilityHandler::with_sources(&[("trace", "trace-a")]);
+        let tool = SearchTracesTool::new(handler.clone());
+
+        let mut args = json!({ "sourceCode": "trace-a", "service": "order" });
+        args[key] = bad_value;
+        let result = tool.execute(args).await;
+
+        assert!(
+            !result.success,
+            "{key} 类型不符必须失败（不得静默按缺省）：{}",
+            result.result
+        );
+        let expect_head = if key == "state" || key == "service" || key == "operation" {
+            format!("参数 {key} 必须是字符串")
+        } else {
+            format!("参数 {key} 必须是数字")
+        };
+        assert!(
+            result.result.contains(&expect_head),
+            "{key} 须点名期望类型：{}",
+            result.result
+        );
+        assert!(
+            result.result.contains(expect_type),
+            "{key} 须点名收到的类型：{}",
+            result.result
+        );
+        assert_eq!(
+            handler.query_call_count(),
+            0,
+            "{key} 类型不符时不得派出查询"
+        );
+    }
+}
+
+/// 数字字段的"是数字但非非负整数"（小数 / 负数）同样不得静默按缺省
+#[tokio::test]
+async fn search_traces_rejects_non_u64_numbers() {
+    for (key, bad_value) in [
+        ("limit", json!(1.5)),
+        ("startMs", json!(-1)),
+        ("lookbackMinutes", json!(2.7)),
+    ] {
+        let shown = bad_value.to_string();
+        let handler = MockObservabilityHandler::with_sources(&[("trace", "trace-a")]);
+        let tool = SearchTracesTool::new(handler.clone());
+
+        let mut args = json!({ "sourceCode": "trace-a", "service": "order" });
+        args[key] = bad_value;
+        let result = tool.execute(args).await;
+
+        assert!(!result.success, "{key}={shown} 必须失败：{}", result.result);
+        assert!(
+            result.result.contains(&format!("参数 {key} 必须是数字（非负整数）")),
+            "{key} 须说明要求非负整数：{}",
+            result.result
+        );
+        assert_eq!(handler.query_call_count(), 0, "{key} 不得派出查询");
+    }
+}
+
+/// `queryPromql`：可选数字字段类型不符 → 失败 + 点名 + handler 调用数 0
+#[tokio::test]
+async fn query_promql_rejects_wrong_typed_optionals() {
+    for (key, bad_value, expect_type) in [
+        ("rangeMinutes", json!("15"), "收到 字符串"),
+        ("stepSecs", json!(true), "收到 布尔"),
+        ("limit", json!([1]), "收到 数组"),
+    ] {
+        let handler = MockObservabilityHandler::with_sources(&[("metric", "metric-a")]);
+        let tool = QueryPromqlTool::new(handler.clone());
+
+        let mut args = json!({ "sourceCode": "metric-a", "promql": "up" });
+        args[key] = bad_value;
+        let result = tool.execute(args).await;
+
+        assert!(!result.success, "{key} 类型不符必须失败：{}", result.result);
+        assert!(
+            result.result.contains(&format!("参数 {key} 必须是数字")),
+            "{key} 须点名期望类型：{}",
+            result.result
+        );
+        assert!(
+            result.result.contains(expect_type),
+            "{key} 须点名收到的类型：{}",
+            result.result
+        );
+        assert_eq!(handler.query_call_count(), 0, "{key} 不得派出查询");
+    }
+}
+
+/// 反向守卫：**数字字面量必须通过**（`"50"` 失败 vs `50` 通过），且缺省值不变
+#[tokio::test]
+async fn numeric_optionals_accept_numbers_and_keep_defaults() {
+    let handler = MockObservabilityHandler::with_sources(&[("trace", "trace-a")]);
+    let tool = SearchTracesTool::new(handler.clone());
+
+    // 合法数字 → 通过并原样下发
+    let result = tool
+        .execute(json!({
+            "sourceCode": "trace-a", "service": "order",
+            "limit": 50, "lookbackMinutes": 5, "minDurationMs": 800
+        }))
+        .await;
+    assert!(result.success, "合法数字必须通过：{}", result.result);
+    let (_, req) = handler.last_trace_call();
+    assert_eq!(req.limit, Some(50));
+    assert_eq!(req.lookback_minutes, Some(5));
+    assert_eq!(req.min_duration_ms, Some(800));
+
+    // 全部显式 null → 与缺席一致（不得变成错误），走既有缺省
+    let result = tool
+        .execute(json!({
+            "sourceCode": "trace-a", "service": "order",
+            "state": null, "operation": null, "limit": null,
+            "startMs": null, "endMs": null, "lookbackMinutes": null, "minDurationMs": null
+        }))
+        .await;
+    assert!(result.success, "显式 null 应按未提供：{}", result.result);
+    let (_, req) = handler.last_trace_call();
+    assert!(req.state.is_none() && req.operation.is_none() && req.min_duration_ms.is_none());
+    assert!(req.start_ms.is_none() && req.end_ms.is_none());
+    assert_eq!(req.limit, Some(15), "缺省 limit 应为 15");
+    assert_eq!(req.lookback_minutes, Some(30), "缺省回看应为 30 分钟");
+}
+
+/// `sourceCode` 类型不符**不得**退化成误导的"未指定"（同类：task-49 的 `url` 非字符串）
+#[tokio::test]
+async fn source_code_wrong_type_is_not_reported_as_missing() {
+    for bad_value in [json!(123), json!(true), json!(["metric-a"])] {
+        let shown = bad_value.to_string();
+        let handler = MockObservabilityHandler::with_sources(&[("metric", "metric-a")]);
+        let tool = QueryPromqlTool::new(handler.clone());
+
+        let mut args = json!({ "promql": "up" });
+        args["sourceCode"] = bad_value;
+        let result = tool.execute(args).await;
+
+        assert!(!result.success, "sourceCode={shown} 必须失败：{}", result.result);
+        assert!(
+            result.result.contains("参数 sourceCode 必须是字符串"),
+            "须点名类型不符：{}",
+            result.result
+        );
+        assert!(
+            !result.result.contains("未指定"),
+            "不得退化成误导的「未指定」：{}",
+            result.result
+        );
+        assert_eq!(handler.query_call_count(), 0, "sourceCode={shown} 不得派出查询");
+    }
+
+    // 缺席 / null 仍是既有的"未指定"文案（保持既有语义）
+    let handler = MockObservabilityHandler::with_sources(&[("metric", "metric-a")]);
+    let tool = QueryPromqlTool::new(handler.clone());
+    let result = tool.execute(json!({ "promql": "up", "sourceCode": null })).await;
+    assert!(!result.success);
+    assert!(result.result.contains("未指定"), "{}", result.result);
 }

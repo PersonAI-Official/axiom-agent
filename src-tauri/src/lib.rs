@@ -228,9 +228,18 @@ fn init_tracing() {
     if let Ok(mut g) = TRACING_GUARD.lock() {
         *g = Some(guard);
     }
+    // 文件层过滤器：此处原先没有任何过滤，导致依赖库的 DEBUG/TRACE（russh 的逐帧
+    // `reading, seqn = ...`、h2/hyper 连接池、rustls 握手等）全量落盘 —— desktop.log
+    // 因此涨到数百 MB，真正的渠道 ERROR（如微信会话失效）被淹没在噪声里。
+    // 默认 `info`：保留本应用的 INFO/WARN/ERROR 与依赖的 WARN+；把最吵的 SSH 库压到 warn。
+    // 需要深挖时用环境变量覆盖，例如 `RUST_LOG=debug,russh=trace`。
+    let file_filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("info,russh=warn,russh_keys=warn")
+    });
     let file_layer = tracing_subscriber::fmt::layer()
         .with_writer(nb)
-        .with_ansi(false);
+        .with_ansi(false)
+        .with_filter(file_filter);
     let console_layer = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stdout)
         .with_filter(tracing_subscriber::filter::LevelFilter::WARN);
@@ -1134,6 +1143,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // 桌面通知：官方插件（macOS 走 UNUserNotificationCenter，署名=本应用）
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // 0. 主窗口启动尺寸适配（钳制到屏幕可用区并居中，见函数注释）
             fit_main_window_to_screen(app);
@@ -1673,6 +1684,54 @@ pub fn run() {
                 });
             }
 
+            // 3.1.5c 微信会话失效桌面通知
+            //
+            // 「Token 已保存但会话被网关拒绝（errcode=-14 session timeout）」此前对用户完全
+            // 不可见：只在日志里写一行，面板仍显示「已绑定」。这里轮询渠道侧的类型化失效标志
+            // （crab-channels 置位、成功拉取后自动复位），在**由可用变为失效**时弹一次系统通知，
+            // 同一失效期内不重复弹；恢复后复位，允许下次再弹。
+            // 发送为异步且不阻塞渠道主流程；失败只记 WARN（绝不静默）。
+            {
+                let channel_runtime = app_state.channel_runtime.clone();
+                // 注入 AppHandle：桌面通知走官方插件（task-60），不再外部调用 osascript
+                let notifier_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use config::notify::channel::{DesktopNotifier, NotifyChannel};
+
+                    let notifier = DesktopNotifier::new(notifier_app);
+                    let mut state = config::notify::channel::SessionExpiryNotifier::default();
+                    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(10));
+                    tracing::info!("[channel] 微信会话失效桌面通知监听已启动（10s 轮询渠道失效标志）");
+                    loop {
+                        ticker.tick().await;
+                        let expired = channel_runtime
+                            .session_expired(config::DEFAULT_AGENT_ID, "weixin")
+                            .await;
+                        if !state.should_notify(expired) {
+                            continue;
+                        }
+                        // 逐字文案由纯函数产出（`channel.rs::weixin_session_expired_message` 单测锁定）
+                        let message = config::notify::channel::weixin_session_expired_message(
+                            chrono::Local::now()
+                                .format("%Y-%m-%d %H:%M:%S")
+                                .to_string(),
+                        );
+                        match notifier.send("{}", &message).await {
+                            Ok(()) => {
+                                tracing::warn!(
+                                    "[channel] 微信会话已失效，已弹出桌面通知（需重新扫码）"
+                                );
+                                app_log("微信会话已失效，已弹出桌面通知：请重新扫码登录");
+                            }
+                            Err(e) => {
+                                tracing::warn!("[channel] 微信会话已失效，但桌面通知发送失败: {e}");
+                                app_log(&format!("微信会话已失效，但桌面通知发送失败：{e}"));
+                            }
+                        }
+                    }
+                });
+            }
+
             app.manage(app_state);
             app_log("AppState 初始化完成");
             commands::server_auth::start_heartbeat(app.handle().clone());
@@ -1982,6 +2041,7 @@ pub fn run() {
             commands::ops::ops_chat_session_bind_servers,
             commands::ops::ops_chat_session_search,
             commands::ops::ops_chat_session_export,
+            commands::ops::ops_chat_session_rename,
             commands::ops::ops_chat_history,
             commands::ops::ops_sub_agent_history,
             commands::ops::ops_chat_send,
@@ -2147,7 +2207,26 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             let state = app_handle.state::<config::AppState>();
+            // 退出路径的同步桥：此处可以安全 `block_on`，**不需要** `config::app_state::block_on_sync`
+            // 那套 `Handle::try_current()`/`block_in_place` 保护。依据（已逐层核对上游源码）：
+            // 1) `tauri::App::run` 先记录 `main_thread_id` 再直接进 tao 事件循环
+            //    （tauri-2.11.5/src/app.rs:1366-1374），而本文件的调用点 `main.rs:32` 是从
+            //    `fn main()` 直接调 `run()`（**没有** `#[tokio::main]`）→ 事件循环线程从未进入
+            //    过 tokio 运行时上下文，`Handle::try_current()` 在此为 `Err`；
+            // 2) `RunEvent::Exit` 由 tao `Event::LoopDestroyed` 在事件循环回调里同步发出
+            //    （tauri-runtime-wry-2.11.4/src/lib.rs:4185-4187 → app.rs:1430-1433
+            //    `make_run_event_loop_callback`），回调包装层不 enter 运行时；且 tauri-runtime-wry
+            //    全文**没有**任何 `async_runtime` 引用；
+            // 3) tauri 内唯一的 `.enter()` 是 `async_runtime.rs:110/207` 里 `spawn` 的局部守卫，
+            //    立即释放，不会跨事件循环持有。
+            // 于是这里走的是全局多线程运行时的 `Runtime::block_on`，不会触发
+            // 「Cannot start a runtime from within a runtime」（task-50 修的正是相反情形：
+            // 自建/嵌套运行时内再 block_on）。旁证：dev 日志 grep "Cannot start a runtime" = 0 命中。
+            // ⚠️ 若将来把 `run()` 挪进运行时上下文（如 `#[tokio::main]`），上述结论立刻失效 ——
+            // 那时必须改用 `config::app_state::block_on_sync`（现为模块私有，需同步放宽可见性）。
+            tracing::info!("[exit] 开始优雅退出：断开全部数据源连接");
             tauri::async_runtime::block_on(state.datasource_pool.disconnect_all());
+            tracing::info!("[exit] 优雅退出完成：数据源连接已全部断开");
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {

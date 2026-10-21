@@ -96,11 +96,9 @@ export type SettingsForm = {
     opsVirusProcFp: string
     opsVirusLkmFp: string
     opsVirusFilePattern: string
-    /** 看板 HTTP 数据源域名白名单（每行一条：host 或 scheme://host[:port]），空 = 拒绝全部 */
-    widgetHttpAllowlist: string
     /** 看板 HTTP 请求头白名单（每行一个头名，大小写不敏感）：在内置放行的三头之外**追加**放行；空 = 只有内置三头 */
     widgetHttpHeaderAllowlist: string
-    /** 允许看板访问内网地址（默认开：白名单目标解析到内网/保留地址时放行） */
+    /** 允许看板访问内网地址（默认开：目标解析到内网/保留地址时放行） */
     widgetHttpAllowIntranet: boolean
     notifyDisplayEnabled: boolean
     usageLevel: UsageLevel
@@ -168,7 +166,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusProcFp: DEFAULT_OPS_VIRUS_PROC_FP,
         opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
-        widgetHttpAllowlist: '',
         // 空 = 只有内置三头 authorization/content-type/accept（追加放行，不是「全部拒绝」也不是「取代内置头」）
         widgetHttpHeaderAllowlist: '',
         // 缺省视为开启（与后端解析规则一致：显式 false 才关闭）
@@ -300,7 +297,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusProcFp: configMap['opsVirusProcFp'] || DEFAULT_OPS_VIRUS_PROC_FP,
                 opsVirusLkmFp: configMap['opsVirusLkmFp'] || DEFAULT_OPS_VIRUS_LKM_FP,
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
-                widgetHttpAllowlist: configMap['widgetHttpAllowlist'] || '',
                 // 未配置 = 空串（后端仍按内置三头放行），不在前端补默认值以免「看起来已配置」
                 widgetHttpHeaderAllowlist: configMap['widgetHttpHeaderAllowlist'] || '',
                 // 缺省（未配置过）默认允许，显式 false 关闭
@@ -536,7 +532,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsVirusProcFp: settingsForm.value.opsVirusProcFp,
                     opsVirusLkmFp: settingsForm.value.opsVirusLkmFp,
                     opsVirusFilePattern: settingsForm.value.opsVirusFilePattern,
-                    widgetHttpAllowlist: settingsForm.value.widgetHttpAllowlist,
                     // 规范化：逐行 trim、丢空行；非法头名已在上面的校验里拦下（不会静默过滤）
                     widgetHttpHeaderAllowlist: normalizeHeaderAllowlist(settingsForm.value.widgetHttpHeaderAllowlist),
                     widgetHttpAllowIntranet: settingsForm.value.widgetHttpAllowIntranet,

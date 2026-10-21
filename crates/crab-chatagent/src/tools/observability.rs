@@ -37,12 +37,71 @@ fn to_json_text<T: Serialize>(v: &T) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|e| format!("序列化失败: {}", e))
 }
 
-/// 读取可选字符串参数（缺省、空串与纯空白均视为未提供）
-fn opt_str<'a>(arguments: &'a Value, key: &str) -> Option<&'a str> {
-    arguments[key]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+/// JSON 值的类型中文名（用于「当前类型不符（收到 X）」）
+fn value_type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "布尔",
+        Value::Number(_) => "数字",
+        Value::String(_) => "字符串",
+        Value::Array(_) => "数组",
+        Value::Object(_) => "对象",
+    }
+}
+
+/// 读取**可选字符串**参数：
+/// - 缺席 / 显式 `null` → `Ok(None)`（按「未提供」，保持既有语义）；
+/// - 字符串 → 去首尾空白，空串视为未提供；
+/// - **存在但类型不符** → `Err(failure)`，点名字段、期望类型与**收到的类型**。
+///
+/// 口径与 task-46/49 的 `httpRequest` 一致：类型不符**不得**静默当作没传
+/// （旧实现用 `opt_str`，`service: 123` 会静默变成"未给 service"，再让后端回
+/// 「需要服务名（service）」，把模型引向错误结论）。
+fn optional_str_arg<'a>(
+    arguments: &'a Value,
+    key: &str,
+) -> Result<Option<&'a str>, FunctionToolResult> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            Ok(if trimmed.is_empty() { None } else { Some(trimmed) })
+        }
+        Some(other) => Err(FunctionToolResult::failure(
+            format!(
+                "参数 {} 必须是字符串；当前类型不符（收到 {}），请传字符串",
+                key,
+                value_type_name(other)
+            ),
+            EXECUTOR_ID,
+        )),
+    }
+}
+
+/// 读取**可选数字**（非负整数）参数：缺席 / `null` → `Ok(None)`；
+/// 存在但非数字（含数字字符串 `"50"`）或数字但非非负整数（小数 / 负数）→ `Err(failure)`。
+fn optional_u64_arg(arguments: &Value, key: &str) -> Result<Option<u64>, FunctionToolResult> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(v) => Ok(Some(v)),
+            None => Err(FunctionToolResult::failure(
+                format!(
+                    "参数 {} 必须是数字（非负整数）；当前取值 {} 不符，请传非负整数",
+                    key, n
+                ),
+                EXECUTOR_ID,
+            )),
+        },
+        Some(other) => Err(FunctionToolResult::failure(
+            format!(
+                "参数 {} 必须是数字；当前类型不符（收到 {}），请传数字",
+                key,
+                value_type_name(other)
+            ),
+            EXECUTOR_ID,
+        )),
+    }
 }
 
 // ─── 源类型与编码校验 ─────────────────────────────────────────
@@ -107,7 +166,10 @@ fn require_source_code(
     };
     let codes: Vec<&str> = sources.iter().map(|s| s.code.as_str()).collect();
 
-    match opt_str(arguments, "sourceCode") {
+    // sourceCode 是必填项：缺席 / `null` / 空串 → 既有的"未指定"文案；
+    // 但**存在且类型不符**（如 `sourceCode: 123`）不得退化成"未指定"这种误导文案。
+    let raw = optional_str_arg(arguments, "sourceCode")?;
+    match raw {
         None => Err(FunctionToolResult::failure(
             format!(
                 "未指定{}编码（sourceCode 必填，不回退默认源）；请先调用 {} 获取可用编码；{}",
@@ -294,9 +356,18 @@ impl FunctionTool for QueryPromqlTool {
             Ok(s) => s,
             Err(e) => return e,
         };
-        let range_minutes = arguments["rangeMinutes"].as_u64();
-        let step_secs = arguments["stepSecs"].as_u64();
-        let limit = arguments["limit"].as_u64().map(|v| v as usize);
+        let range_minutes = match optional_u64_arg(&arguments, "rangeMinutes") {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let step_secs = match optional_u64_arg(&arguments, "stepSecs") {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let limit = match optional_u64_arg(&arguments, "limit") {
+            Ok(v) => v.map(|v| v as usize),
+            Err(e) => return e,
+        };
 
         match self
             .handler
@@ -384,13 +455,18 @@ impl FunctionTool for SearchTracesTool {
     }
 
     fn description(&self) -> &str {
-        "从指定链路源按条件与时间范围过滤检索链路（先用 listTraceSources 拿 sourceCode）：可按服务/操作/状态/最小耗时过滤；startMs/endMs 指定 Unix 毫秒时间窗口，两者均缺省时按 lookbackMinutes 回看（默认 30 分钟）；limit 默认 15、上限 100"
+        "从指定链路源按条件与时间范围过滤检索链路（先用 listTraceSources 拿 sourceCode）：可按服务/操作/状态/最小耗时过滤；startMs/endMs 指定 Unix 毫秒时间窗口，两者均缺省时按 lookbackMinutes 回看（默认 30 分钟）；limit 默认 15、上限 100。service 是本工具的必要条件（Jaeger 需要服务名）：只给时间范围会被后端拒绝，错误会点名 service；按 TraceID 精确查询请改用 queryTraceById。state 仅支持 all（全部，缺省）/ error（只失败），不支持按成功过滤：Jaeger 只能按标签正向匹配，正常链路通常不带 error 标签，查「成功」只会得到空列表。"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![
             source_code_param(SourceKind::Trace),
-            FunctionToolParam::new("service", "string", Some(false), "按服务名过滤（可选）"),
+            FunctionToolParam::new(
+                "service",
+                "string",
+                Some(false),
+                "按服务名过滤：本工具（时间范围检索）必须给 service（Jaeger 需要服务名，只给时间范围会被后端拒绝并点名 service）；按 TraceID 精确查询请改用 queryTraceById",
+            ),
             FunctionToolParam::new(
                 "operation",
                 "string",
@@ -401,7 +477,7 @@ impl FunctionTool for SearchTracesTool {
                 "state",
                 "string",
                 Some(false),
-                "按状态过滤：all（全部）/ error（异常）/ success（成功）；不传为全部",
+                "按状态过滤：all（全部，缺省）/ error（只失败）；不支持按成功过滤——Jaeger 只能按标签正向匹配，正常链路通常不带 error 标签，传 error=false 只会得到空列表，要看失败用 error，看全部省略本参数",
             ),
             FunctionToolParam::new(
                 "minDurationMs",
@@ -442,40 +518,80 @@ impl FunctionTool for SearchTracesTool {
             Err(e) => return e,
         };
 
-        let state = opt_str(&arguments, "state");
-        if let Some(s) = state {
-            if !matches!(s, "all" | "error" | "success") {
-                return FunctionToolResult::failure(
-                    "error: state 参数非法，仅支持 all / error / success",
-                    EXECUTOR_ID,
-                );
+        // 类型不符（非字符串）→ 明确失败，不得静默当作未提供；`null`/缺席仍按未提供。
+        // 归一化：`trim` 由助手完成，此处补 `to_ascii_lowercase`，与后端
+        // `build_trace_request` 的 `trim().to_ascii_lowercase()` 口径一致 ——
+        // `"Success"`/`"SUCCESS"` 属于**能识别**的输入，应拿到同一条"不受支持 + 替代"文案，
+        // 而不是笼统的"参数非法"；下发的也是归一化后的值，保证两端语义一致。
+        let state = match optional_str_arg(&arguments, "state") {
+            Ok(v) => v.map(|s| s.to_ascii_lowercase()),
+            Err(e) => return e,
+        };
+        if let Some(s) = state.as_deref() {
+            match s {
+                "all" | "error" => {}
+                // state=success **显式拒绝并给替代方案**（与后端同一口径，见
+                // `commands/ops/server_commands.rs::build_trace_request`）：
+                // Jaeger 的 tags 只能正向匹配（存在该标签且值相等），没有"非 error"语义；
+                // 正常链路根本不打 error 标签，发 tags={"error":"false"} 只会得到空列表。
+                "success" => {
+                    return FunctionToolResult::failure(
+                        "state=success 不受支持：Jaeger 只能按标签正向过滤，无法筛选「未标记失败」的链路（正常链路通常不带 error 标签，传 error=false 只会返回空列表）；请改用 state=error 只看失败，或省略 state 查全部。",
+                        EXECUTOR_ID,
+                    )
+                }
+                _ => {
+                    return FunctionToolResult::failure(
+                        "error: state 参数非法，仅支持 all / error",
+                        EXECUTOR_ID,
+                    )
+                }
             }
         }
 
-        let limit = arguments["limit"]
-            .as_u64()
-            .map(|v| v.clamp(1, MAX_SEARCH_LIMIT) as u32)
-            .unwrap_or(DEFAULT_SEARCH_LIMIT as u32);
-        let start_ms = arguments["startMs"].as_u64();
-        let end_ms = arguments["endMs"].as_u64();
+        let limit = match optional_u64_arg(&arguments, "limit") {
+            Ok(v) => v
+                .map(|v| v.clamp(1, MAX_SEARCH_LIMIT) as u32)
+                .unwrap_or(DEFAULT_SEARCH_LIMIT as u32),
+            Err(e) => return e,
+        };
+        let start_ms = match optional_u64_arg(&arguments, "startMs") {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let end_ms = match optional_u64_arg(&arguments, "endMs") {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
         // lookbackMinutes 仅在显式时间窗口缺省时下发，避免与 startMs/endMs 语义冲突
         let lookback_minutes = if start_ms.is_none() && end_ms.is_none() {
-            Some(
-                arguments["lookbackMinutes"]
-                    .as_u64()
-                    .map(|v| v.max(1))
-                    .unwrap_or(DEFAULT_LOOKBACK_MINUTES),
-            )
+            match optional_u64_arg(&arguments, "lookbackMinutes") {
+                Ok(v) => Some(v.map(|v| v.max(1)).unwrap_or(DEFAULT_LOOKBACK_MINUTES)),
+                Err(e) => return e,
+            }
         } else {
             None
         };
 
+        let service = match optional_str_arg(&arguments, "service") {
+            Ok(v) => v.map(str::to_string),
+            Err(e) => return e,
+        };
+        let operation = match optional_str_arg(&arguments, "operation") {
+            Ok(v) => v.map(str::to_string),
+            Err(e) => return e,
+        };
+        let min_duration_ms = match optional_u64_arg(&arguments, "minDurationMs") {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+
         let req = OpsTraceQueryReq {
             trace_id: None,
-            service: opt_str(&arguments, "service").map(str::to_string),
-            operation: opt_str(&arguments, "operation").map(str::to_string),
-            state: state.map(str::to_string),
-            min_duration_ms: arguments["minDurationMs"].as_u64(),
+            service,
+            operation,
+            state: state.clone(),
+            min_duration_ms,
             start_ms,
             end_ms,
             lookback_minutes,

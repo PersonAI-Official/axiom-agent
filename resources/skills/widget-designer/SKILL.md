@@ -43,7 +43,7 @@ const latest = await window.axiom.getData('metricLatest')
 // 定时刷新（行情/监控类自行决定刷新间隔，建议 ≥ 15s）
 setInterval(refresh, 30000)
 
-// 外部接口取数（受控代理：主机须在 设置 → 运维配置 → 看板 → 域名白名单；其余请求头须在 设置 → 运维配置 → 看板 → 请求头白名单追加登记，
+// 外部接口取数（受控代理：主机不限制，直接写 url 即可；自定义请求头须在 设置 → 运维配置 → 看板 → 请求头白名单追加登记，
 // authorization/content-type/accept 内置始终放行，未放行的头会被后端明确拒绝并报错；契约见数据源索引「HTTP」分组）
 const res = await window.axiom.getData('http', { url: 'https://<host>/api/v1/query?query=up' })
 // res = { status, body }，body 为响应文本，JSON 接口自行 JSON.parse
@@ -84,7 +84,7 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 | 工作流 | `references/data-sources-workflow.md` | findings、scanTasks、reports、auditLogs、backups、schedules、todos、notifications | 隐患、报告、审计、待办、通知 |
 | 本地 | `references/data-sources-local.md` | theme、clock（含禁用清单） | 主题跟随、本地时间 |
 | 可观测 | `references/data-sources-observability.md` | metricSources、traceSources、traceServices、metricTags、promql、traces | 指标 / 链路近实时看板（源清单→选择器→按源编码查询；链路需再取服务列表；秒级轮询；需高级等级并在 设置 → 运维配置 配置来源） |
-| HTTP | `references/data-sources-http.md` | http | 受控外网取数代理（域名白名单前提，实时看板拉外部接口） |
+| HTTP | `references/data-sources-http.md` | http | 受控外网取数代理（主机不限制；请求头白名单 + 密钥占位符，实时看板拉外部接口） |
 
 用 `getSkillResource`（技能名 widget-designer，资源名即上表文件名）读取所需分组的契约。**一个看板通常只需要 1~2 组**，按需求取用。
 

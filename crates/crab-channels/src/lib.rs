@@ -83,6 +83,11 @@ pub struct UnifiedMessage {
     pub content: String,
     /// 发送者 ID
     pub sender_id: String,
+    /// 群/群聊 ID（微信 SDK `group_id` 透传）；单聊为 `None`
+    ///
+    /// 用于把渠道会话按「联系人 / 群」拆分：单聊按 [`Self::sender_id`] 建会话，
+    /// 群聊按本字段建（同一群里不同人发的消息应进同一会话）。其它渠道目前填 `None`。
+    pub group_id: Option<String>,
     /// 消息唯一标识（用于幂等去重）
     pub msg_id: String,
     /// 附件文件列表
@@ -231,6 +236,15 @@ pub trait ChannelInterface: Send + Sync {
         None
     }
 
+    /// 渠道会话是否已失效、需要用户重新登录（如微信网关 `errcode=-14 session timeout`）
+    ///
+    /// 与 [`Self::last_error`] 的区别：这是**类型化**的终态标志，由渠道在拿到结构化业务码
+    /// （而非解析错误文案）时置位。前端据此把「已绑定」改成「会话已失效，请重新扫码」，
+    /// 避免「Token 仍在、会话已死」时界面仍显示正常。默认实现返回 `false`。
+    fn session_expired(&self) -> bool {
+        false
+    }
+
     /// 运行实例当前使用的凭据指纹（如微信 bot_token）
     ///
     /// 用于判断「重新扫码登录后是否需要用新凭据重建实例」：默认实现返回 `None`，
@@ -295,6 +309,18 @@ impl ChannelRuntime {
         match channel {
             Some(channel) => channel.last_error().await,
             None => None,
+        }
+    }
+
+    /// 渠道会话是否已失效（需要用户重新登录，如重新扫码）。无实例时返回 `false`
+    ///
+    /// 供 UI 把「已绑定」与「会话仍然有效」解耦：Token 存在不等于会话可用。
+    pub async fn session_expired(&self, agent_id: &str, channel_type: &str) -> bool {
+        let key = Self::make_key(agent_id, channel_type);
+        let channel = self.channels.read().await.get(&key).cloned();
+        match channel {
+            Some(channel) => channel.session_expired(),
+            None => false,
         }
     }
 

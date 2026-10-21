@@ -311,6 +311,100 @@ function resolveMockSecretPlaceholders(raw: string): string {
     }
 }
 
+/**
+ * IPv4 字面量是否属于内网/保留地址——对应后端 `ip_is_blocked` 的 v4 分支
+ * （`widget.rs:430-439`：环回 / 私有 / 链路本地 / 组播 / 未指定 / 0.0.0.0-8）。
+ * mock 不做 DNS，只能按字面量判；域名解析出的内网 IP 无法模拟（见回报「不可模拟清单」）。
+ */
+function mockIpv4IsBlocked(v4: string): boolean {
+    const parts = v4.split('.')
+    if (parts.length !== 4) return false
+    const nums = parts.map((p) => Number(p))
+    if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+    const [a, b] = nums
+    return (
+        a === 127 || // 环回 127.0.0.0/8
+        a === 10 || // 私有 10.0.0.0/8
+        (a === 192 && b === 168) || // 私有 192.168.0.0/16
+        (a === 172 && b >= 16 && b <= 31) || // 私有 172.16.0.0/12
+        (a === 169 && b === 254) || // 链路本地 169.254.0.0/16
+        a === 0 // 0.0.0.0/8（含未指定）
+    )
+}
+
+/**
+ * 主机**字面量**是否属于内网/保留地址（mock 无 DNS）：
+ * 覆盖 `localhost`（含 `*.localhost`）、`ip_is_blocked` 的 v4 分支、`::1` 环回、`::ffff:a.b.c.d` 映射。
+ * **不覆盖**：域名解析结果、`fc00::/7`、其余 v6 组播/未指定形态——见回报「不可模拟清单」。
+ */
+function mockHostIsBlockedLiteral(hostname: string): boolean {
+    const host = hostname.replace(/^\[/, '').replace(/\]$/, '').toLowerCase()
+    if (host === 'localhost' || host.endsWith('.localhost')) return true
+    if (host === '::1' || /^(0:){7}1$/.test(host)) return true
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
+    if (mapped) {
+        const hi = parseInt(mapped[1], 16)
+        const lo = parseInt(mapped[2], 16)
+        return mockIpv4IsBlocked([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'))
+    }
+    return mockIpv4IsBlocked(host)
+}
+
+/**
+ * mock 模式的内存会话表（对齐后端 `ops_chat_session` 行）：
+ * 会话相关命令**全部**落到它上面 —— 否则 create/archive/rename 各自临时造对象、改完即丢，
+ * 「改名成功 → list 回读一致」「空标题被拦 → 内存标题未变」这类断言在 mock 下会失真（假成功）。
+ * 种子为演示会话，使 mock 下「QUEST 列表」非空、可演示备注名。
+ */
+interface MockChatSessionRow {
+    id: string
+    title: string
+    serverIds: string[]
+    datasourceIds: string[]
+    questType?: string
+    archived: boolean
+    createTime: string
+    updateTime: string
+}
+
+/** 会话标题上限：与后端 `chat_commands.rs:171` `OPS_CHAT_SESSION_TITLE_MAX_CHARS` 一致（60 个字符，按码点计） */
+const MOCK_SESSION_TITLE_MAX_CHARS = 60
+
+const mockChatSessions: MockChatSessionRow[] = [
+    {
+        id: 'ops-session-demo-1',
+        title: '服务器巡检演示',
+        serverIds: [],
+        datasourceIds: [],
+        archived: false,
+        createTime: mockUtcTime(Date.now() - 3_600_000),
+        updateTime: mockUtcTime(Date.now() - 300_000),
+    },
+    {
+        id: 'ops-session-demo-2',
+        title: '微信 · demo-contact',
+        serverIds: [],
+        datasourceIds: [],
+        archived: false,
+        createTime: mockUtcTime(Date.now() - 1_800_000),
+        updateTime: mockUtcTime(Date.now() - 60_000),
+    },
+]
+
+/** 会话行 → VO（字段对齐后端 `session_to_vo`；mock 不返回消息内容） */
+function mockChatSessionVo(s: MockChatSessionRow) {
+    return {
+        id: s.id,
+        title: s.title,
+        serverIds: s.serverIds,
+        datasourceIds: s.datasourceIds,
+        questType: s.questType,
+        archived: s.archived,
+        createTime: s.createTime,
+        updateTime: s.updateTime,
+    }
+}
+
 function mockObsTimestamp(): string {
     const d = new Date()
     const pad = (n: number) => String(n).padStart(2, '0')
@@ -770,19 +864,44 @@ export async function handleMockCommand<T = unknown>(
         if (!String(req.traceId ?? '').trim() && !String(req.service ?? '').trim()) {
             throw new Error('标准 Jaeger 查询需要服务名（service）')
         }
+        // state=success 后端**显式拒绝**（Jaeger 的 tags 只能正向过滤，没有服务端「非 error」语义，
+        // 发 tags={"error":"false"} 对正常链路只会返回空列表）。mock 必须同文案同行为，否则
+        // 「success 看起来还能用」= mock 与后端漂移。文案逐字来源：
+        // src-tauri/src/commands/ops/server_commands.rs:871-878（task-56，真例 Jaeger v1.76.0 实测）
+        const state = String(req.state ?? 'all').trim().toLowerCase()
+        if (state === 'success') {
+            throw new Error(
+                '状态过滤 state=success 不受支持：Jaeger 只能按标签正向过滤，无法筛选「未标记失败」的链路；' +
+                    '正常链路通常不带 error 标签，发 tags={"error":"false"} 只会返回空列表。' +
+                    '请改用 state=error 只看失败，或省略 state 查全部。'
+            )
+        }
+        // error → 只见失败样本；all/缺省/未知 → 正常样本。样本不再无条件带 error=false 标签
+        // （那正是「success 能用」的误导来源）
+        const spans =
+            state === 'error'
+                ? [
+                      {
+                          operationName: 'POST /api/v1/orders',
+                          duration: 1_320_000,
+                          startTime: (Date.now() - 60_000) * 1000,
+                          tags: [{ key: 'error', type: 'bool', value: true }],
+                      },
+                  ]
+                : [
+                      {
+                          operationName: 'GET /api/v1/orders',
+                          duration: 486_000,
+                          startTime: (Date.now() - 60_000) * 1000,
+                          tags: [],
+                      },
+                  ]
         return delay({
             raw: JSON.stringify({
                 data: [
                     {
                         traceID: 'mock-trace-0001',
-                        spans: [
-                            {
-                                operationName: 'GET /api/v1/orders',
-                                duration: 486_000,
-                                startTime: (Date.now() - 60_000) * 1000,
-                                tags: [{ key: 'error', type: 'bool', value: false }],
-                            },
-                        ],
+                        spans,
                         processes: { 'p1': { serviceName: 'order-service' } },
                     },
                 ],
@@ -884,34 +1003,73 @@ export async function handleMockCommand<T = unknown>(
     case 'ops_agent_ensure':
         return delay({ id: 'ops-assistant', name: '运维助手' } as unknown as T)
     case 'ops_chat_session_list':
-        return delay([] as unknown as T)
-    case 'ops_chat_session_create':
-        return delay({
+        // 读内存会话表（种子 + 运行期新建/归档/改名都反映在这里）
+        return delay(mockChatSessions.map(mockChatSessionVo) as unknown as T)
+    case 'ops_chat_session_create': {
+        const now = mockUtcTime(Date.now())
+        const row: MockChatSessionRow = {
             id: uid('ops-session'),
-            title: (args?.title as string) || '新会话',
+            title: String(args?.title ?? '').trim() || '新会话',
             serverIds: (args?.serverIds as string[]) || [],
             datasourceIds: (args?.datasourceIds as string[]) || [],
-        } as unknown as T)
-    case 'ops_chat_session_delete':
+            archived: false,
+            createTime: now,
+            updateTime: now,
+        }
+        mockChatSessions.unshift(row)
+        return delay(mockChatSessionVo(row) as unknown as T)
+    }
+    case 'ops_chat_session_delete': {
+        const index = mockChatSessions.findIndex((s) => s.id === String(args?.id ?? ''))
+        if (index >= 0) mockChatSessions.splice(index, 1)
         return delay(true as unknown as T)
+    }
     case 'delete_chat_messages':
         return delay(true as unknown as T)
-    case 'ops_chat_session_archive':
-        return delay({
-            id: args?.id,
-            title: '新会话',
-            serverIds: [],
-            archived: (args?.archived as boolean) ?? false,
-        } as unknown as T)
-    case 'ops_chat_session_bind_servers':
-        return delay({
-            id: args?.id,
-            title: '新会话',
-            serverIds: (args?.serverIds as string[]) || [],
-            datasourceIds: (args?.datasourceIds as string[]) || [],
-        } as unknown as T)
-    case 'ops_chat_session_search':
-        return delay([] as unknown as T)
+    case 'ops_chat_session_archive': {
+        const row = mockChatSessions.find((s) => s.id === String(args?.id ?? ''))
+        if (row) {
+            row.archived = (args?.archived as boolean) ?? false
+            row.updateTime = mockUtcTime(Date.now())
+            return delay(mockChatSessionVo(row) as unknown as T)
+        }
+        throw new Error('未找到资源: 运维会话不存在')
+    }
+    case 'ops_chat_session_bind_servers': {
+        const row = mockChatSessions.find((s) => s.id === String(args?.id ?? ''))
+        if (row) {
+            row.serverIds = (args?.serverIds as string[]) || []
+            row.datasourceIds = (args?.datasourceIds as string[]) || []
+            row.updateTime = mockUtcTime(Date.now())
+            return delay(mockChatSessionVo(row) as unknown as T)
+        }
+        throw new Error('未找到资源: 运维会话不存在')
+    }
+    case 'ops_chat_session_rename': {
+        // 逐字文案与后端 `chat_commands.rs` 一致（含 `AppError` Display 前缀）：
+        // :177 空/纯空白 → 「参数校验失败: 会话标题不能为空」；:182 超长 →
+        // 「参数校验失败: 会话标题过长：最多 60 个字符，当前 {len} 个」（{len} 按码点计，与 chars().count() 一致）；
+        // :204 不存在 → 「未找到资源: 运维会话不存在」。成功则**真改**内存表里的标题（不回显假值）。
+        const raw = String(args?.title ?? '')
+        const title = raw.trim()
+        if (!title) throw new Error('参数校验失败: 会话标题不能为空')
+        const len = [...title].length
+        if (len > MOCK_SESSION_TITLE_MAX_CHARS) {
+            throw new Error(
+                `参数校验失败: 会话标题过长：最多 ${MOCK_SESSION_TITLE_MAX_CHARS} 个字符，当前 ${len} 个`,
+            )
+        }
+        const row = mockChatSessions.find((s) => s.id === String(args?.id ?? ''))
+        if (!row) throw new Error('未找到资源: 运维会话不存在')
+        row.title = title
+        row.updateTime = mockUtcTime(Date.now())
+        return delay(mockChatSessionVo(row) as unknown as T)
+    }
+    case 'ops_chat_session_search': {
+        const kw = String(args?.keyword ?? '').trim().toLowerCase()
+        const hit = kw ? mockChatSessions.filter((s) => s.title.toLowerCase().includes(kw)) : mockChatSessions
+        return delay(hit.map(mockChatSessionVo) as unknown as T)
+    }
     case 'ops_chat_session_export':
         return delay('# 新会话\n\n> 消息记录请于应用内查看\n' as unknown as T)
     case 'ops_chat_send':
@@ -1258,20 +1416,23 @@ export async function handleMockCommand<T = unknown>(
     case 'widget_close_desktop_window':
         return delay(true as unknown as T)
     case 'widget_http_fetch': {
-        // 请求头白名单（system_config.widgetHttpHeaderAllowlist）：生效放行集合 =
+        const req = (args?.req ?? {}) as Record<string, unknown>
+        const reqHeaders = (req.headers ?? {}) as Record<string, unknown>
+        // ① 方法白名单（后端 `widget.rs:671-673` 逐字；大小写不敏感，缺省 GET）
+        const method = String(req.method ?? 'GET').toUpperCase()
+        if (method !== 'GET' && method !== 'POST') throw new Error('仅允许 GET / POST 方法')
+        // ② 密钥占位符先解析（与后端同序：先替换密钥，再做请求头放行校验）；解析结果只用于校验与
+        //    主机判定，假响应的 url 仍用**占位符形式**回显——避免密钥经响应/错误消息回流看板
+        const resolvedUrl = typeof req.url === 'string' ? resolveMockSecretPlaceholders(req.url) : ''
+        for (const value of Object.values(reqHeaders)) {
+            if (typeof value === 'string') resolveMockSecretPlaceholders(value)
+        }
+        const resolvedBody = typeof req.body === 'string' ? resolveMockSecretPlaceholders(req.body) : undefined
+        // ③ 请求头白名单（system_config.widgetHttpHeaderAllowlist）：生效放行集合 =
         // 内置三头（authorization/content-type/accept）∪ 登记名单（追加放行，大小写不敏感）；
         // 解析同后端 parse_header_allowlist（trim + 小写、忽略空行与 `#` 注释行）；
         // 拒绝文案与后端 widget.rs:364（`filter_allowed_headers`）**逐字一致**：分隔符「、」、
 // 设置入口路径「设置 → 运维配置 → 看板 → 请求头白名单」、内置三头署名「始终放行」
-        const req = (args?.req ?? {}) as Record<string, unknown>
-        const reqHeaders = (req.headers ?? {}) as Record<string, unknown>
-        // 密钥占位符先解析（与后端同序：先替换密钥，再做请求头放行校验）；解析结果只用于校验，
-        // 假响应的 url 仍用**占位符形式**回显——避免密钥经响应/错误消息回流看板
-        if (typeof req.url === 'string') resolveMockSecretPlaceholders(req.url)
-        for (const value of Object.values(reqHeaders)) {
-            if (typeof value === 'string') resolveMockSecretPlaceholders(value)
-        }
-        if (typeof req.body === 'string') resolveMockSecretPlaceholders(req.body)
         const configured = String(
             mock.mockConfigList.find((c) => c.configKey === 'widgetHttpHeaderAllowlist')?.configValue ?? '',
         )
@@ -1288,11 +1449,54 @@ export async function handleMockCommand<T = unknown>(
                 `看板 HTTP 请求头未放行：${blocked.join('、')}（请在 设置 → 运维配置 → 看板 → 请求头白名单 中追加登记，每行一个头名，大小写不敏感；authorization / content-type / accept 始终放行）`,
             )
         }
+        // ④ 请求体大小：以密钥替换后的为准（后端 `widget.rs:717-719` 逐字）
+        if (resolvedBody !== undefined && new TextEncoder().encode(resolvedBody).length > 64 * 1024) {
+            throw new Error('请求体超过 64KB 上限')
+        }
+        // ⑤ 超时夹取（后端 `widget.rs:722` `unwrap_or(10_000).clamp(100, 10_000)`）：
+        //    mock 只夹取值并回显在假响应里（便于联调核对），**不会真的超时**（无真实网络）
+        const timeoutMs = Math.min(
+            Math.max(typeof req.timeoutMs === 'number' ? req.timeoutMs : 10_000, 100),
+            10_000,
+        )
+        // ⑥ 目标校验：主机**不做任何白名单校验**（后端 task-41 删除域名白名单后两边一致）；
+        //    仅 http/https（`widget.rs:471`）；「允许访问内网地址」显式 false 时拒内网/保留地址
+        //    字面量（`widget.rs:503`，mock 无 DNS 故只判字面量）
+        const parsedTarget = ((): URL => {
+            try {
+                return new URL(resolvedUrl)
+            } catch (e) {
+                // 后端同结构：`URL 非法: {解析器错误}`（widget.rs:735）；内层错误文本来自各自解析器
+                throw new Error(`URL 非法: ${(e as Error).message}`)
+            }
+        })()
+        if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+            throw new Error('仅允许 http/https 协议')
+        }
+        // 开关语义同后端（`widget.rs:665-667`）：未配置或非 "false" 都视为开启
+        const intranetAllowed =
+            String(
+                mock.mockConfigList.find((c) => c.configKey === 'widgetHttpAllowIntranet')?.configValue ?? '',
+            ) !== 'false'
+        if (!intranetAllowed && mockHostIsBlockedLiteral(parsedTarget.hostname)) {
+            const displayHost = (() => {
+                try {
+                    return new URL(String(req.url ?? '')).hostname
+                } catch {
+                    return '?'
+                }
+            })()
+            throw new Error(
+                `禁止访问内网/保留地址（${displayHost} 解析含受限 IP）。如需访问内网服务（如自建监控 / 指标服务），请确认 设置 → 运维配置 → 看板 的「允许访问内网地址」已开启（默认开启）`,
+            )
+        }
         // Mock：回一段假 JSON（形状对齐真实响应 { status, body }），供看板开发联调
-        const url = typeof args?.req?.url === 'string' ? args.req.url : ''
+        // （`url` 保持占位符形式；`timeoutMs` 是夹取后的回显，真实响应的 body 是上游原文、无此字段）
+        const url = typeof req.url === 'string' ? req.url : ''
         const mockBody = JSON.stringify({
             mock: true,
             url,
+            timeoutMs,
             status: 'up',
             value: Math.round(Math.random() * 1000) / 10,
             timestamp: new Date().toISOString(),

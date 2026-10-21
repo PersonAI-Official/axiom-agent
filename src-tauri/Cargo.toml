@@ -22,6 +22,18 @@ protoc-bin-vendored = "3"
 tauri = { version = "2.11", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2.7"
+# 桌面通知（官方插件）：macOS 走 UNUserNotificationCenter
+# （插件 → notify-rust → mac-notification-sys，objc2 系 API），通知署名 = 本应用，
+# 不再是 `osascript` 的「脚本编辑器」；Rust 侧直接投递，不依赖 webview 存活。
+# 精确钉 2.4.0：2.5.0+ 声明 `tauri ^2.12`，cargo 会连带把 tauri 从 2.11.5 升到 2.12.x
+# （框架升级，非本卡范围，故用 `=` 钉死）。
+tauri-plugin-notification = "=2.4.0"
+# 让 notify-rust 走 macOS **现代** UNUserNotificationCenter（插件自身未开启该 feature，
+# 其默认后端是已弃用的 NSUserNotificationCenter：mac-notification-sys objc/notify.m:79）。
+# 不引入新的第三方生态：notify-rust 本就是 tauri-plugin-notification 拉入的同一个 crate，
+# 这里只打开它官方提供的 feature（会多 mac-usernotifications / objc2-user-notifications 等包）。
+# 该 feature 名为 preview-* ⇒ 仅经由 channel.rs 的薄封装调用，失败显式降级并打 WARN。
+notify-rust = { version = "4", features = ["preview-macos-un"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-trait = "0.1"

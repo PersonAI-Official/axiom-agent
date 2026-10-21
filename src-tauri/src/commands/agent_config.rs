@@ -58,6 +58,8 @@ pub struct WeixinConfigVo {
     pub client_running: Option<bool>,
     /// 运行期最近一次失败原因（Token 失效、客户端启动/发送失败），前端「运行异常」直接展示
     pub runtime_error: Option<String>,
+    /// 会话是否已失效（需重新扫码）：Token 仍在 ≠ 会话可用，前端据此替换「已绑定」文案
+    pub session_expired: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -261,6 +263,10 @@ pub async fn get_weixin_config(
         .channel_runtime
         .last_error(DEFAULT_AGENT_ID, "weixin")
         .await;
+    let session_expired = state
+        .channel_runtime
+        .session_expired(DEFAULT_AGENT_ID, "weixin")
+        .await;
     Ok(Res::ok(WeixinConfigVo {
         enabled: Some(channel_enabled(&attrs)),
         app_id: attrs.get("appId").cloned(),
@@ -271,6 +277,7 @@ pub async fn get_weixin_config(
         configured: Some(configured),
         client_running: Some(client_running),
         runtime_error,
+        session_expired: Some(session_expired),
     }))
 }
 
@@ -302,7 +309,26 @@ pub async fn update_weixin_config(
             "微信配置已保存，但渠道客户端启动失败：{e}"
         )));
     }
-    Ok(Res::ok(config))
+    // 回读运行期真实状态再返回：入参 VO 里这几个字段可能是 null/旧值，
+    // 若原样回显会让前端在「刚保存」的瞬间显示错误的绑定/失效状态
+    let mut vo = config;
+    vo.client_running = Some(
+        state
+            .channel_runtime
+            .is_running(DEFAULT_AGENT_ID, "weixin")
+            .await,
+    );
+    vo.session_expired = Some(
+        state
+            .channel_runtime
+            .session_expired(DEFAULT_AGENT_ID, "weixin")
+            .await,
+    );
+    vo.runtime_error = state
+        .channel_runtime
+        .last_error(DEFAULT_AGENT_ID, "weixin")
+        .await;
+    Ok(Res::ok(vo))
 }
 
 /// 获取工具分类（对应 `GET /api/agent/toolCategories`）
@@ -793,5 +819,31 @@ mod tests {
         assert!(!channel_enabled(&attrs));
         attrs.insert("enabled".into(), "true".into());
         assert!(channel_enabled(&attrs));
+    }
+
+    /// `get_weixin_config` 返回体必须带 `sessionExpired` 字段（前端据此替换「已绑定」文案）
+    ///
+    /// 契约测试：字段名走 camelCase，且 false 也必须出现（前端按 `Boolean(res?.sessionExpired)`
+    /// 读取；字段缺失与 false 在 JS 侧等价，但显式返回可避免前端改动时误判）。
+    #[test]
+    fn weixin_config_vo_exposes_session_expired_as_camel_case() {
+        let vo = WeixinConfigVo {
+            enabled: Some(true),
+            app_id: None,
+            app_secret: None,
+            base_url: None,
+            account_id: None,
+            user_id: None,
+            configured: Some(true),
+            client_running: Some(true),
+            runtime_error: None,
+            session_expired: Some(false),
+        };
+        let value = serde_json::to_value(&vo).expect("序列化 WeixinConfigVo");
+        assert_eq!(value["sessionExpired"], serde_json::json!(false));
+        assert!(
+            value.get("sessionExpired").is_some(),
+            "sessionExpired 字段必须存在: {value}"
+        );
     }
 }

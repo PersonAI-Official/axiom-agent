@@ -191,7 +191,9 @@ async fn test_deps(
 
     let ssh_pool = Arc::new(SshConnectionPool::new(
         ops_server_mapper.clone(),
-        std::env::temp_dir().join("ops-test-known_hosts"),
+        // 与生产同布局（`AppState` 用 `data_dir/known_hosts`）；`data_dir` 每个测试都带 uuid，
+        // 不再用固定的 `temp_dir/ops-test-known_hosts`（那是跨测试/跨进程共享的可变状态）
+        data_dir.join("known_hosts"),
         data_dir.to_path_buf(),
     ));
     let deps = Arc::new(OpsSharedDeps::new(
@@ -1704,7 +1706,12 @@ fn trace_request_prefers_explicit_time_range_over_lookback() {
     assert!(url.contains("start=1700000000000000"), "url={url}");
     assert!(url.contains("end=1700000600000000"), "url={url}");
     assert!(url.contains("service=checkout"));
-    assert!(url.contains("minDuration=500000"));
+    // Jaeger 的 minDuration 是 Go duration 字符串（本地真例 v1.76.0 实测：裸数字被拒
+    // `400 time: missing unit in duration "500"`，`500ms` 正常返回）
+    assert!(url.contains("minDuration=500ms"), "url={url}");
+    // 反向守卫：不得再发裸毫秒/裸微秒（真例 400）
+    assert!(!url.contains("minDuration=500000"), "url={url}");
+    assert!(!url.contains("minDuration=500&"), "url={url}");
     assert!(url.contains("limit=5"));
     // state=error → tags={"error":"true"}（URL 编码）
     assert!(url.contains("tags=%7B%22error%22%3A%22true%22%7D"), "url={url}");
@@ -1741,7 +1748,10 @@ fn trace_request_by_trace_id_without_service() {
         ..Default::default()
     };
     let (url, _, _, _) = build_trace_request("http://jaeger:16686", &params).unwrap();
-    assert_eq!(url, "http://jaeger:16686/api/trace/abc123");
+    // 复数端点：本地真例 v1.76.0 上单数 `/api/trace/{id}` 返回 200 + text/html（SPA 首页 4490B），
+    // 会被 `status != 200` 检查放行成 JSON 解析失败；`/api/traces/{id}` 返回 200 + application/json
+    assert_eq!(url, "http://jaeger:16686/api/traces/abc123");
+    assert!(!url.contains("/api/trace/"), "不得回退单数端点: {url}");
 
     let params = OpsTraceSearchParams {
         service: Some("   ".into()),
@@ -1771,9 +1781,10 @@ fn parse_trace_query_response_shapes() {
     assert_eq!(v["rawText"], "<html>bad gateway</html>");
 }
 
-/// 链路 state 过滤：error → error=true；success → error=false；all/其他不下发 tags
+/// 链路 state 过滤：error → error=true；success **显式拒绝**（Jaeger 只能按标签正向过滤，
+/// 无法表达「非 error」，真例上 `tags={"error":"false"}` 只会返回空列表）；all/其他不下发 tags
 #[test]
-fn trace_request_state_filters_error_true_and_false() {
+fn trace_request_state_error_true_and_rejects_success() {
     use crate::commands::ops::{build_trace_request, OpsTraceSearchParams};
 
     let build = |state: &str| {
@@ -1789,11 +1800,22 @@ fn trace_request_state_filters_error_true_and_false() {
         build("error").contains("tags=%7B%22error%22%3A%22true%22%7D"),
         "state=error 应下发 error=true"
     );
-    let url = build("success");
-    assert!(
-        url.contains("tags=%7B%22error%22%3A%22false%22%7D"),
-        "state=success 应下发 error=false（不能静默等价 all）: {url}"
-    );
+    // success → Validation 拒绝（不得下发 error=false：真例上只匹配显式打标 span → 空列表）
+    for raw in ["success", " Success ", "SUCCESS"] {
+        let params = OpsTraceSearchParams {
+            service: Some("checkout".into()),
+            state: Some(raw.into()),
+            ..Default::default()
+        };
+        let msg = format!(
+            "{}",
+            build_trace_request("http://jaeger:16686", &params).unwrap_err()
+        );
+        assert!(
+            msg.contains("不受支持") && msg.contains("state=error"),
+            "{raw}: {msg}"
+        );
+    }
     for state in ["all", "unknown", ""] {
         assert!(
             !build(state).contains("tags="),
@@ -1828,7 +1850,8 @@ fn trace_request_validates_trace_id_and_saturates_huge_inputs() {
         ..Default::default()
     };
     let (url, _, _, _) = build_trace_request("http://jaeger:16686/", &params).unwrap();
-    assert_eq!(url, "http://jaeger:16686/api/trace/abc-123_XY");
+    assert_eq!(url, "http://jaeger:16686/api/traces/abc-123_XY");
+    assert!(!url.contains("/api/trace/"), "不得回退单数端点: {url}");
 
     // 2) 巨值不 panic：lookback 限幅 ≤1440 分钟、minDuration 限幅 ≤1 天
     let params = OpsTraceSearchParams {
@@ -1838,18 +1861,29 @@ fn trace_request_validates_trace_id_and_saturates_huge_inputs() {
         ..Default::default()
     };
     let (url, _, _, _) = build_trace_request("http://jaeger:16686", &params).unwrap();
-    let qs_num = |key: &str| -> u64 {
+    let qs_raw = |key: &str| -> String {
         url.split(&format!("{key}="))
             .nth(1)
             .and_then(|rest| rest.split('&').next())
-            .and_then(|v| v.parse().ok())
             .unwrap_or_else(|| panic!("URL 缺少 {key}: {url}"))
+            .to_string()
+    };
+    let qs_num = |key: &str| -> u64 {
+        qs_raw(key)
+            .parse()
+            .unwrap_or_else(|_| panic!("URL 的 {key} 不是纯数字: {url}"))
     };
     assert_eq!(qs_num("limit"), 15);
+    // minDuration 是 **Go duration 字符串**（真例 v1.76.0：裸数字 400 `time: missing unit
+    // in duration`），限幅 ≤1 天仍生效，但必须带 `ms` 单位
     assert_eq!(
-        qs_num("minDuration"),
-        MAX_TRACE_MIN_DURATION_MS.saturating_mul(1000),
-        "minDuration 应限幅到 1 天: {url}"
+        qs_raw("minDuration"),
+        format!("{}ms", MAX_TRACE_MIN_DURATION_MS),
+        "minDuration 应限幅到 1 天且带 Go 单位: {url}"
+    );
+    assert!(
+        !qs_raw("minDuration").chars().all(|c| c.is_ascii_digit()),
+        "不得回退裸数字 minDuration: {url}"
     );
     let span_us = qs_num("end") - qs_num("start");
     assert_eq!(
@@ -2052,6 +2086,8 @@ async fn custom_provider_over_local_http_extracts_tags_with_bearer() {
         auth_scheme: "bearer".to_string(),
         series_path: "data".to_string(),
         tag_queries: String::new(), // 空 = 内置默认发现查询 `up`
+        // 该用例走 loopback 网关（白名单 127.0.0.1）⇒ 源上开关必须是「放行」
+        allow_intranet: true,
     };
 
     let series = build_metric_provider(&cfg)
@@ -2120,6 +2156,8 @@ async fn custom_provider_over_local_http_reports_502_without_leaking_token() {
         auth_scheme: "bearer".to_string(),
         series_path: "data".to_string(),
         tag_queries: String::new(), // 空 = 内置默认发现查询 `up`
+        // 该用例走 loopback 网关（白名单 127.0.0.1）⇒ 源上开关必须是「放行」
+        allow_intranet: true,
     };
 
     // 不传窗口 → 走 Provider 缺省 5 分钟窗口分支
