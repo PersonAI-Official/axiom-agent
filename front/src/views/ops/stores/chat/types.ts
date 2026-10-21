@@ -261,45 +261,65 @@ export function isBoardTool(t: ToolCallInfo): boolean {
 }
 
 /**
- * 看板归并键（task-90）：同一块看板的多次操作（创建→修改→再修改）归到同一个键。
+ * 看板卡是否"成功"：**直接沿用工具结果既有标记** `ToolCallInfo.status`
+ * （live `events.ts:731` / 回放 `history.ts:270` 均按 AGUI `success === false` 写 `failed`，否则 `success`）。
+ * 不自行解析错误文案（task-91 追加要求）。失败/未完成的卡片一律不参与提升。
+ */
+export function isSucceededBoardTool(t: ToolCallInfo): boolean {
+    return t.status === 'success'
+}
+
+/**
+ * 看板 id（task-90 / task-91）：同一块看板的多次操作（创建→修改→再修改）据此归并。
+ * **取不到时返回空串**（调用方据此把该条目排除在提升集合之外，不再退化成"同工具名+参数"键）。
  *
  * **id 字段来源（实测，不编造）**：
  * - `updateBoard` / `deleteBoard`：**参数 `id`**（后端工具定义 `crates/crab-chatagent/src/tools/widget.rs:199`（update）/`:273-278`（delete），均为必填）；
  * - `createBoard`：**参数里没有 id**（widget.rs:118-121 只有 name/description/html），
  *   id 只出现在**工具结果文本**里 —— `看板创建成功：id=<uuid>，name=…`（widget.rs:171-176）；
- *   update/delete 的结果同样带 `id=<uuid>`（widget.rs:232-236 / :292），故结果文本作为参数缺失时的兜底；
- * - 两处都取不到 id ⇒ **退化**为「同工具名 + 同参数」视为同一块看板（不编造 id）。
+ *   update/delete 的结果同样带 `id=<uuid>`（widget.rs:232-236 / :292），故结果文本作为参数缺失时的兜底。
  */
-export function boardMergeKeyOf(t: ToolCallInfo): string {
+export function boardIdOf(t: ToolCallInfo): string {
     const args = (t.args ?? {}) as Record<string, unknown>
     const argId = typeof args.id === 'string' ? args.id.trim() : ''
     if (argId) return argId
     const matched = /id=([0-9A-Za-z_-]{8,})/.exec(String(t.result ?? ''))
     if (matched) return matched[1]
-    return `${t.name}:${JSON.stringify(args)}`
+    return ''
 }
 
 /**
- * 回合内每块看板只保留**最后一张**结果卡（task-90）：
+ * 回合内每块看板只保留**最后一张成功的结果卡**（task-90 + task-91）：
  * - 输入 = 回合内全部看板类工具调用（`isBoardTool`，跨消息，按原始发生顺序）；
- * - 按归并键分组取最后一次出现的那个；输出顺序 = 各键**首次出现顺序**；
- * - 某键最后一步是删除（`deleteBoard` 不是结果卡）⇒ 该键不进入结果 ⇒ 其卡片留在过程折叠块内、不提升；
- * - 未被提升的卡片不做任何处理（仍在过程区照旧渲染，不丢信息）。
+ * - **只看有真实 id 的条目**：`boardIdOf` 为空（退化键）⇒ 不参与、也不提升（task-91：id 不可知的卡显示出来没意义）；
+ * - **只看成功的条目**：失败/未完成的卡不参与"最后一张"判定、也不提升（task-91 追加：
+ *   例如「创建成功 → 修改失败」提升那张**成功**的；该看板只有失败卡 ⇒ 该键不提升）；
+ * - 分组取最后一次出现的成功结果卡；输出顺序 = 各键首次出现（成功卡）顺序；
+ * - 某看板**最终被成功删除**（该 id 最后一个动作是成功的 `deleteBoard`）⇒ 不提升其卡片；
+ *   失败的删除不算"已删除"（看板仍在），仍提升最后一张成功卡；
+ * - 未进入提升集合的卡片不做任何处理：仍在执行过程折叠块内照旧渲染，不删不隐藏（信息不丢）。
  */
 export function pickFinalResultCards(boardTools: ToolCallInfo[]): ToolCallInfo[] {
-    const lastByKey = new Map<string, ToolCallInfo>()
+    const lastSuccessCardByBoardId = new Map<string, ToolCallInfo>()
+    const lastActionByBoardId = new Map<string, ToolCallInfo>()
     const firstSeenOrder: string[] = []
     for (const t of boardTools) {
-        const key = boardMergeKeyOf(t)
-        if (!lastByKey.has(key)) firstSeenOrder.push(key)
-        lastByKey.set(key, t)
+        const boardId = boardIdOf(t)
+        if (!boardId) continue
+        lastActionByBoardId.set(boardId, t)
+        if (!isSucceededBoardTool(t)) continue
+        if (!isResultCardTool(t)) continue
+        if (!lastSuccessCardByBoardId.has(boardId)) firstSeenOrder.push(boardId)
+        lastSuccessCardByBoardId.set(boardId, t)
     }
     const winners: ToolCallInfo[] = []
-    for (const key of firstSeenOrder) {
-        const last = lastByKey.get(key)
-        // 最后一步不是"结果卡"（即该看板本回合最终被删除）⇒ 不提升
-        if (!last || !isResultCardTool(last)) continue
-        winners.push(last)
+    for (const boardId of firstSeenOrder) {
+        const lastAction = lastActionByBoardId.get(boardId)
+        const deleted = !!lastAction && lastAction.name === 'deleteBoard' && isSucceededBoardTool(lastAction)
+        if (deleted) continue
+        const lastSuccess = lastSuccessCardByBoardId.get(boardId)
+        if (!lastSuccess) continue
+        winners.push(lastSuccess)
     }
     return winners
 }

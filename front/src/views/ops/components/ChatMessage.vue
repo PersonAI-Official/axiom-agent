@@ -159,9 +159,10 @@ const turnBoardTools = computed(() =>
 )
 
 /**
- * 回合最终卡片（task-90）：按看板 id 归并，**每块看板只留最后一张**，输出顺序＝各键首次出现顺序。
+ * 回合最终卡片（task-90 / task-91）：按看板 id 归并，**每块看板只留最后一张成功卡**，
+ * 输出顺序＝各键首次出现顺序。**id 不可知（task-91）或调用失败（task-91 追加）的卡片不进入此集合** ——
+ * 它们照旧留在执行过程折叠块内渲染（不删不隐藏），只是不再提升到最终答复之前。
  * 仅完成态归并 —— 流式进行中为空数组（卡片仍按原样在过程区内实时出现，不做实时归并）。
- * 被取代的卡片不做任何处理：它们继续留在执行过程折叠块内照旧渲染（展开仍能看到）。
  */
 const finalResultCards = computed(() =>
     props.processComplete === true ? pickFinalResultCards(turnBoardTools.value) : []
@@ -1068,8 +1069,9 @@ async function onRejectTool(tool: ToolCallInfo) {
           />
         </div>
         <!-- createBoard / updateBoard 专用组件卡片：实时预览渲染效果与保存结果，避免 HTML 参数刷屏。
-             完成态下**只有被提升的那张**（本块看板的最终卡片，见下方 result-cards 块）在此排除，
-             保证每张卡片只渲染一次；**被取代的卡片照旧在这里渲染**（留在过程折叠块内，不丢信息）。
+             完成态下**只有被提升的那张**（该看板的最终成功卡，见下方 result-cards 块）在此排除，
+             保证每张卡片只渲染一次；**被取代的 / id 不可知的 / 失败的卡片照旧在这里渲染**
+             （留在过程折叠块内，展开可见，不丢信息）。
              流式进行中不排除任何卡片，行为与改动前一致。 -->
         <template v-else-if="isResultCardTool(tool)">
           <div
