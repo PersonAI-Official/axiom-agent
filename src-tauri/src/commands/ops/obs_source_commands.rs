@@ -267,6 +267,7 @@ fn apply_token(
 pub(crate) async fn save_obs_source_core(
     mapper: &dyn crab_storage::ObsSourceMapper,
     data_dir: &std::path::Path,
+    secret_mapper: &std::sync::Arc<dyn crab_storage::SecretKeyMapper>,
     req: SaveObsSourceRequest,
 ) -> Result<ObsSourceVo, AppError> {
     let n = normalize_save_request(&req)?;
@@ -278,6 +279,16 @@ pub(crate) async fn save_obs_source_core(
         .map_err(|e| AppError::Internal(e.to_string()))?
     {
         return Err(AppError::Business(format!("编码已存在：{}", n.code)));
+    }
+
+    // 写前占位符校验：**设置页命令与工具路径共用的唯一判定入口**。
+    // token 里若写了 `${name}`，形态必须合法、引用的密钥必须已在密钥管理登记；
+    // 未登记 ⇒ 点名占位符、不落库（文案与工具路径逐字一致）。
+    // 留空/缺省 = 保持原 token（update 语义）⇒ 不校验、不清空；无 `${` 的明文 token 不额外查库。
+    if let Some(token) = req.token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        crate::config::secret_placeholders::ensure_registered(secret_mapper, token)
+            .await
+            .map_err(AppError::Validation)?;
     }
 
     let saved_id = match req.id {
@@ -349,7 +360,13 @@ pub async fn ops_obs_source_save(
     req: SaveObsSourceRequest,
 ) -> Result<Res<ObsSourceVo>, AppError> {
     require_advanced(&state).await?;
-    let vo = save_obs_source_core(&*state.obs_source_mapper, &state.data_dir, req).await?;
+    let vo = save_obs_source_core(
+        &*state.obs_source_mapper,
+        &state.data_dir,
+        &state.secret_key_mapper,
+        req,
+    )
+    .await?;
     Ok(Res::ok(vo))
 }
 
@@ -512,16 +529,73 @@ mod tests {
             ON `ops_obs_source` (`kind`, lower(trim(`code`)));
     "#;
 
+    /// 密钥管理表（与 `migrations/V1_1_2_20260416__init.sql` 一致）：占位符校验的真实来源
+    const SECRET_KEY_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `mutil_work_secret_key` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `name` VARCHAR(300) NOT NULL,
+            `content` TEXT NOT NULL,
+            `description` VARCHAR(500),
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (`name`)
+        );
+    "#;
+
     async fn test_mapper() -> (Arc<DbPool>, Arc<dyn ObsSourceMapper>) {
         let db = Arc::new(DbPool::open_in_memory().unwrap());
         db.query(|conn| {
-            conn.execute_batch(OBS_SOURCE_DDL)?;
+            conn.execute_batch(&format!("{OBS_SOURCE_DDL}\n{SECRET_KEY_DDL}"))?;
             Ok(())
         })
         .await
         .unwrap();
         let mapper: Arc<dyn ObsSourceMapper> = Arc::new(ObsSourceMapperImpl::new(db.clone()));
         (db, mapper)
+    }
+
+    fn test_secret_mapper(db: &Arc<DbPool>) -> Arc<dyn crab_storage::SecretKeyMapper> {
+        Arc::new(crab_storage::SecretKeyMapperImpl::new(db.clone()))
+    }
+
+    fn secret_po(name: &str, content: &str) -> crab_storage::SecretKeyPo {
+        crab_storage::SecretKeyPo {
+            id: format!("sk-{name}"),
+            name: name.to_string(),
+            content: content.to_string(),
+            description: None,
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "axiom-obs-src-{tag}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 设置页保存请求（`id: None` = 新增；`token: None` = 不修改 token）
+    fn save_req(code: &str, token: Option<&str>) -> SaveObsSourceRequest {
+        SaveObsSourceRequest {
+            id: None,
+            code: code.to_string(),
+            kind: OBS_SOURCE_KIND_METRIC.to_string(),
+            name: format!("源 {code}"),
+            tags: Vec::new(),
+            api_type: Some("prometheus".to_string()),
+            base_url: "http://127.0.0.1:9090".to_string(),
+            series_path: None,
+            auth_scheme: None,
+            tag_queries: None,
+            token: token.map(|t| t.to_string()),
+            allowlist: None,
+            allow_intranet: None,
+            remark: None,
+        }
     }
 
     fn sample_po(code: &str, kind: &str, base_url: &str, token: &str) -> crab_storage::ObsSourcePo {
@@ -864,5 +938,162 @@ mod tests {
             format!("{METRIC_TAG_CACHE_KEY}:prod")
         );
         assert_ne!(metric_tag_cache_key("prod"), metric_tag_cache_key("test"));
+    }
+
+    // ─── task-92：设置页保存路径的 `${name}` 占位符写前校验（与工具路径同一套判定） ─────
+
+    /// task-92 ①：未登记的占位符 ⇒ 报错**点名占位符**且**不落库**
+    #[tokio::test]
+    async fn save_source_core_rejects_unregistered_placeholder_without_persisting() {
+        let (db, mapper) = test_mapper().await;
+        let secrets = test_secret_mapper(&db);
+        let dir = temp_dir("ph-reject");
+        let err = save_obs_source_core(
+            &*mapper,
+            &dir,
+            &secrets,
+            save_req("ph-bad", Some("${nope_missing}")),
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("密钥占位符 ${nope_missing} 未在密钥管理中登记"),
+            "{msg}"
+        );
+        assert!(
+            mapper
+                .select_by_code(OBS_SOURCE_KIND_METRIC, "ph-bad")
+                .await
+                .unwrap()
+                .is_none(),
+            "占位符校验失败绝不落库"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// task-92 ②③：已登记的占位符 ⇒ 保存成功且**库里存的是占位符本身**（非明文、非解析值）；
+    /// 明文 token 老路径不回归
+    #[tokio::test]
+    async fn save_source_core_stores_placeholder_itself_and_keeps_plaintext_path() {
+        const PLAIN: &str = "sk-PLAIN-1234567890";
+        let (db, mapper) = test_mapper().await;
+        let secrets = test_secret_mapper(&db);
+        secrets
+            .insert(&secret_po("known_one", PLAIN))
+            .await
+            .unwrap();
+        let dir = temp_dir("ph-store");
+
+        // ② 已登记占位符
+        let vo = save_obs_source_core(
+            &*mapper,
+            &dir,
+            &secrets,
+            save_req("ph-ok", Some("${known_one}")),
+        )
+        .await
+        .expect("已登记占位符应保存成功");
+        assert_eq!(vo.code, "ph-ok");
+        let po = mapper
+            .select_by_code(OBS_SOURCE_KIND_METRIC, "ph-ok")
+            .await
+            .unwrap()
+            .expect("应落库");
+        let stored = crate::config::credential_crypto::decrypt(&dir, &po.token).expect("解密");
+        assert_eq!(stored, "${known_one}", "落库必须是占位符本身");
+        assert!(!stored.contains(PLAIN), "绝不落库明文");
+        assert!(!vo.has_token == false, "回读 VO 只报「有没有 token」，不含值");
+
+        // ③ 明文 token 仍可保存
+        save_obs_source_core(&*mapper, &dir, &secrets, save_req("plain-src", Some(PLAIN)))
+            .await
+            .expect("明文 token 不得回归");
+        let plain_po = mapper
+            .select_by_code(OBS_SOURCE_KIND_METRIC, "plain-src")
+            .await
+            .unwrap()
+            .expect("应落库");
+        assert_eq!(
+            crate::config::credential_crypto::decrypt(&dir, &plain_po.token).unwrap(),
+            PLAIN
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// task-92 ④：**update 传空 token = 保持原值** —— 不得触发校验、不得清空
+    /// （用「把密钥删掉」构造：若空 token 仍走校验，这里必然报「未登记」）
+    #[tokio::test]
+    async fn update_with_empty_token_keeps_original_and_skips_validation() {
+        const PLAIN: &str = "sk-PLAIN-1234567890";
+        let (db, mapper) = test_mapper().await;
+        let secrets = test_secret_mapper(&db);
+        secrets
+            .insert(&secret_po("known_one", PLAIN))
+            .await
+            .unwrap();
+        let dir = temp_dir("ph-update");
+        let id = mapper
+            .insert(&sample_po(
+                "ph-keep",
+                OBS_SOURCE_KIND_METRIC,
+                "http://127.0.0.1:9090",
+                &crate::config::credential_crypto::encrypt(&dir, "${known_one}").unwrap(),
+            ))
+            .await
+            .unwrap();
+        let before = mapper
+            .select_by_code(OBS_SOURCE_KIND_METRIC, "ph-keep")
+            .await
+            .unwrap()
+            .unwrap()
+            .token
+            .clone();
+        // 删掉被引用的密钥：此后任何"校验存值"的行为都会报未登记
+        secrets.delete_by_name("known_one").await.unwrap();
+
+        for empty in [None, Some(""), Some("   ")] {
+            let mut req = save_req("ph-keep", empty);
+            req.id = Some(id);
+            let vo = save_obs_source_core(&*mapper, &dir, &secrets, req)
+                .await
+                .expect("空 token 必须保持原值且不触发占位符校验");
+            assert_eq!(vo.code, "ph-keep");
+            let after = mapper
+                .select_by_code(OBS_SOURCE_KIND_METRIC, "ph-keep")
+                .await
+                .unwrap()
+                .unwrap()
+                .token;
+            assert_eq!(after, before, "空 token 不得清空原 token");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// task-92 ③（收紧）：畸形 `${` 形态（`${}` / `${a b}` / 未闭合 / 明文混写）在写前显式拒绝，
+    /// 不再按字面量落库（否则查询时会把字面量当密钥发出去）；错误不回显 token 值
+    #[tokio::test]
+    async fn save_source_core_rejects_malformed_placeholder_forms() {
+        let (db, mapper) = test_mapper().await;
+        let secrets = test_secret_mapper(&db);
+        let dir = temp_dir("ph-malformed");
+        for (idx, bad) in ["${}", "${a b}", "${unclosed", "sk-x${}"].iter().enumerate() {
+            let code = format!("bad-{idx}");
+            let err = save_obs_source_core(&*mapper, &dir, &secrets, save_req(&code, Some(bad)))
+                .await
+                .unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("形态非法"), "{bad} ⇒ {msg}");
+            assert!(!msg.contains(*bad), "错误不得回显 token：{bad} ⇒ {msg}");
+            assert!(
+                mapper
+                    .select_by_code(OBS_SOURCE_KIND_METRIC, &code)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{bad} 不得落库"
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

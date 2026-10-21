@@ -392,15 +392,9 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
         let update = req.update;
         let mapper = self.deps.obs_source_mapper.clone();
         let data_dir = self.deps.data_dir.clone();
-        // token 里若写了 `${name}` 占位符：被引用的密钥必须已在密钥管理登记——**创建/修改时**
-        // 就给明确错误（点名占位符），不必等查询时才发现。占位符本身照常加密落库（不落明文）；
-        // 解析结果在此丢弃，不回显、不外传。
-        if let Some(token) = req.token.clone().filter(|t| !t.trim().is_empty()) {
-            let secrets = self.deps.secret_key_mapper.clone();
-            block_on_async(async move {
-                crate::config::secret_placeholders::ensure_registered(&secrets, &token).await
-            })?;
-        }
+        // 占位符校验**不在这一层**：统一由共用的 `save_obs_source_core` 在落库前判定
+        // （设置页命令与本工具路径同一套规则、同一文案），避免两处判定漂移。
+        let secret_mapper = self.deps.secret_key_mapper.clone();
         let vo = block_on_async(async move {
             // 修改：先按 code 精确取既有 PO（复用查询侧同一解析；不存在即给出可用编码清单）
             let existing = if update {
@@ -467,9 +461,14 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
                     .clone()
                     .or_else(|| ex.map(|po| po.remark.clone())),
             };
-            save_obs_source_core(&*mapper, &data_dir, save_req)
+            save_obs_source_core(&*mapper, &data_dir, &secret_mapper, save_req)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| match e {
+                    // 校验/业务类错误只取正文：工具面向模型的文案不带 "参数校验失败: " 前缀
+                    crate::error::AppError::Validation(msg)
+                    | crate::error::AppError::Business(msg) => msg,
+                    other => other.to_string(),
+                })
         })?;
         Ok(OpsObsSourceVo {
             code: vo.code,
@@ -1269,5 +1268,58 @@ mod tests {
             "必须点名占位符、且停在解析阶段（不是连接错误）：{err}"
         );
         assert!(!err.contains(PLAIN), "错误不得含已登记密钥的值：{err}");
+    }
+
+    /// task-92 ③：畸形 `${` 形态两条路径**一起收紧**——工具写前拒绝（与设置页共用同一判定）
+    /// + 查询前拒绝（存量数据），错误都不回显 token 值
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn malformed_placeholder_is_rejected_on_write_and_query_paths() {
+        let dir = temp_data_dir("placeholder-malformed");
+        let (handler, obs_mapper, secret_mapper) = handler_with_real_db(&dir).await;
+        secret_mapper
+            .insert(&secret_po("known_one", "sk-whatever-1234"))
+            .await
+            .expect("登记密钥");
+
+        // 工具写前拒绝（走的是与设置页共用的 save_obs_source_core），且不落库
+        let err = handler
+            .save_source(
+                "metric",
+                OpsObsSourceSaveDto {
+                    update: false,
+                    code: "bad-src".to_string(),
+                    base_url: Some("http://127.0.0.1:9090".to_string()),
+                    api_type: Some("prometheus".to_string()),
+                    token: Some("${a b}".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(err.contains("形态非法"), "{err}");
+        assert!(!err.contains("${a b}"), "错误不得回显 token：{err}");
+        assert!(
+            obs_mapper
+                .select_by_code("metric", "bad-src")
+                .await
+                .unwrap()
+                .is_none(),
+            "畸形形态不得落库"
+        );
+
+        // 查询前拒绝：存量（本卡收紧前写入的）畸形 token；base_url 指向无人监听端口 ⇒ 未发请求
+        let cipher = crate::config::credential_crypto::encrypt(&dir, "${a b}").expect("加密");
+        obs_mapper
+            .insert(&placeholder_source_po(
+                "legacy-bad",
+                "http://127.0.0.1:9",
+                &cipher,
+            ))
+            .await
+            .expect("写存量源");
+        let err = handler.query_traces("legacy-bad", &svc_req()).unwrap_err();
+        assert!(
+            err.starts_with("token 里的 ${...} 形态非法"),
+            "必须停在解析阶段（不是连接错误）：{err}"
+        );
     }
 }
