@@ -257,8 +257,8 @@ async function renameSession(s: ChatSession) {
     }
 }
 
-/** 会话筛选（task-80）：三标签条已收进标题栏这个按钮 —— 「查看」勾谁看谁（渠道/自动化，
- *  不勾＝只显示普通会话），「归档」＝显示已归档。**任一查看项被勾选**时按钮高亮，
+/** 会话筛选（task-80）：三标签条已收进标题栏这个按钮 —— 「渠道/自动化」勾谁看谁，
+ *  不勾＝只显示普通会话，「归档」＝显示已归档。**任一勾选项被勾上**时按钮高亮，
  *  让用户知道列表为何被筛过（勾选语义与判定见 store 的 `viewKinds` / `matchesSessionView`）。 */
 const hasViewFilter = computed(() => chat.viewKinds.channel || chat.viewKinds.automation)
 
@@ -550,9 +550,10 @@ onUnmounted(() => {
         <div class="quest-head">
           <span class="ops-mono-tag nav-label">Quest 列表</span>
           <div class="quest-head-actions">
-            <!-- 会话筛选（task-80）：原三标签条（会话/排查/渠道）收进这里 ——
-                 「查看」勾谁看谁（渠道 / 自动化，没有「会话」项：不勾即为普通会话），
-                 「归档」＝显示已归档。任一查看项勾选时按钮高亮。
+            <!-- 会话筛选（task-80 / task-81）：原三标签条（会话/排查/渠道）收进这里 ——
+                 「渠道 / 自动化」勾谁看谁（没有「会话」项：不勾即为普通会话），
+                 「归档」＝显示已归档。任一勾选项勾上时按钮高亮。
+                 行样式（task-81）：**无复选框方框**，整行可点，选中时**行尾打勾 ✓**。
                  注：注释放在 el-popover 外层，#reference 槽内只保留一个根元素（ElOnlyChild 要求）。 -->
             <el-popover
               placement="bottom-end"
@@ -569,29 +570,38 @@ onUnmounted(() => {
                   <ListFilter :size="13" />
                 </button>
               </template>
+              <!-- 该组不带标题（task-81）：直接列出渠道 / 自动化 -->
               <div class="session-filter-group">
-                <div class="session-filter-title">查看</div>
-                <el-checkbox
-                  :model-value="chat.viewKinds.channel"
-                  @update:model-value="(value) => chat.setViewKind('channel', Boolean(value))"
+                <button
+                  type="button"
+                  class="session-filter-item"
+                  :class="{ 'session-filter-item--checked': chat.viewKinds.channel }"
+                  @click="chat.setViewKind('channel', !chat.viewKinds.channel)"
                 >
-                  渠道
-                </el-checkbox>
-                <el-checkbox
-                  :model-value="chat.viewKinds.automation"
-                  @update:model-value="(value) => chat.setViewKind('automation', Boolean(value))"
+                  <span class="session-filter-label">渠道</span>
+                  <Check v-if="chat.viewKinds.channel" :size="12" class="session-filter-check" />
+                </button>
+                <button
+                  type="button"
+                  class="session-filter-item"
+                  :class="{ 'session-filter-item--checked': chat.viewKinds.automation }"
+                  @click="chat.setViewKind('automation', !chat.viewKinds.automation)"
                 >
-                  自动化
-                </el-checkbox>
+                  <span class="session-filter-label">自动化</span>
+                  <Check v-if="chat.viewKinds.automation" :size="12" class="session-filter-check" />
+                </button>
               </div>
               <div class="session-filter-group">
                 <div class="session-filter-title">归档</div>
-                <el-checkbox
-                  :model-value="chat.showArchived"
-                  @update:model-value="(value) => (chat.showArchived = Boolean(value))"
+                <button
+                  type="button"
+                  class="session-filter-item"
+                  :class="{ 'session-filter-item--checked': chat.showArchived }"
+                  @click="chat.showArchived = !chat.showArchived"
                 >
-                  显示已归档
-                </el-checkbox>
+                  <span class="session-filter-label">显示已归档</span>
+                  <Check v-if="chat.showArchived" :size="12" class="session-filter-check" />
+                </button>
               </div>
             </el-popover>
             <button class="head-icon-btn head-icon-btn--accent" title="新建会话" @click="newSession">
@@ -997,8 +1007,9 @@ onUnmounted(() => {
   padding: 0 4px;
 }
 
-/* 会话筛选下拉（task-80）：三标签条已收进标题栏按钮，这里给分组标题与选项一点间距，
-   与 OPS 面板既有控件的观感一致（12px 字号 / tertiary 标题） */
+/* 会话筛选下拉（task-80 / task-81）：三标签条已收进标题栏按钮，这里给分组标题与选项一点间距，
+   与 OPS 面板既有控件的观感一致（12px 字号 / tertiary 标题）。
+   task-81：选项行**没有复选框方框** —— 整行可点，左侧文字、**选中时行尾打勾 ✓**。 */
 .session-filter-group {
   display: flex;
   flex-direction: column;
@@ -1016,6 +1027,45 @@ onUnmounted(() => {
   padding: 2px 0 4px;
   color: var(--app-text-tertiary);
   font-size: 12px;
+}
+
+/* 选项行：整行可点，hover 有底色；选中＝accent 文字 + 行尾 ✓ */
+.session-filter-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text-primary);
+  }
+
+  &--checked {
+    color: var(--app-accent);
+  }
+}
+
+.session-filter-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-filter-check {
+  flex: none;
 }
 
 /* 「激活中」标识：当前渠道会话（唯一长期会话），不可归档 */
