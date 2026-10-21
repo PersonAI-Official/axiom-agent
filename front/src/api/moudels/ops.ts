@@ -22,6 +22,10 @@ export interface OpsServer {
     groupId: string
     /** 通知渠道 ID 列表（JSON 数组字符串，空=继承全局） */
     notifyChannelIds: string
+    /** 已废弃：服务器级指标源不再参与采集（采集恒为 SSH 脚本）；字段保留仅为兼容后端返回 */
+    metricSource: '' | 'ssh' | 'prometheus' | 'mixed'
+    /** 已废弃：同上（Prometheus 实例标签） */
+    metricInstance: string
 }
 
 /** SSH 连接测试结果 */
@@ -38,6 +42,195 @@ export interface OpsRefreshResult {
     serverId: string
     ok: boolean
     error?: string
+}
+
+/** 运维仪表盘统计卡趋势（与后端 OpsOverviewTrendsVo serde camelCase 一致） */
+export interface OpsOverviewTrends {
+    servers: number[]
+    datasources: number[]
+    alerts: number[]
+    reports: number[]
+    findings: number[]
+    onlineBucketSeconds: number
+    eventBucketSeconds: number
+}
+
+/** 可观测源类型：metric（指标源）/ trace（链路源） */
+export type ObsSourceKind = 'metric' | 'trace'
+
+/** 源形态：metric 用 prometheus（原生）/ custom（业务封装）；trace 恒为 jaeger */
+export type ObsSourceApiType = 'prometheus' | 'custom' | 'jaeger'
+
+/**
+ * 可观测源清单项（指标源 / 链路源，Phase 2 多源改造）。
+ * 编码 `code` 在各自 kind 内唯一（大小写不敏感）；**绝不返回 token 明文**，仅 `hasToken`
+ */
+export interface ObsSourceVo {
+    id: number
+    /** 唯一编码（智能体工具与看板按它指定源） */
+    code: string
+    kind: ObsSourceKind
+    name: string
+    /** 标签（与服务器资产 tags 同风格，后端已解析为数组） */
+    tags: string[]
+    apiType: ObsSourceApiType
+    baseUrl: string
+    /** 业务封装信封路径（空 = 缺省 data） */
+    seriesPath: string
+    /** none / bearer（历史值 token 已并入 bearer） */
+    authScheme: 'none' | 'bearer'
+    hasToken: boolean
+    /** 出网白名单（每行一条） */
+    allowlist: string
+    /** 标签发现查询（一行一个 PromQL；空 = 内置默认 up） */
+    tagQueries: string
+    allowIntranet: boolean
+    remark: string
+    createTime?: string
+    updatedAt?: string
+}
+
+/**
+ * 新增 / 更新可观测源入参。
+ * `token` 缺省或空串 = **保持原 token 不变**（编辑时不要回填 token）
+ */
+export interface SaveObsSourceRequest {
+    id?: number
+    code: string
+    kind: ObsSourceKind
+    name?: string
+    tags?: string[]
+    apiType?: ObsSourceApiType
+    baseUrl?: string
+    seriesPath?: string
+    authScheme?: 'none' | 'bearer'
+    tagQueries?: string
+    token?: string
+    allowlist?: string
+    allowIntranet?: boolean
+    remark?: string
+}
+
+/** 已保存源连通性测试返回 */
+export interface ObsSourceTestVo {
+    ok: boolean
+    message: string
+    latencyMs: number
+    statusCode: number
+    seriesCount?: number
+    authScheme: string
+}
+
+/** 外部指标源连通性测试返回（批量工具单项，metrics 类型） */
+export interface ObsSourceTestItem {
+    /** 来源类型：metrics（指标）/ tracing（链路） */
+    kind: 'metrics' | 'tracing'
+    /** 可选：已保存源的 id（token 留空时沿用该源 token） */
+    id?: number
+    url: string
+    token?: string
+    allowlist: string
+    /** metrics: prometheus（原生）/ custom（业务封装）；tracing 不传（固定标准协议 Jaeger） */
+    apiType?: 'prometheus' | 'custom' | 'jaeger'
+    /** metrics 专用（业务封装）：鉴权方式 none / bearer */
+    authScheme?: 'none' | 'bearer'
+    /** metrics 专用（业务封装）：映射路径（序列数组点路径）；空 = 缺省 data */
+    seriesPath?: string
+}
+
+/** 批量连通性测试单项结果（逐项独立，单项失败不中断批量） */
+export interface ObsSourceTestItemResult {
+    index: number
+    kind: 'metrics' | 'tracing'
+    /** 测试是否通过（tracing 以 2xx 为通过） */
+    ok: boolean
+    /** 成功摘要或失败原因 */
+    message: string
+    /** 测试耗时（毫秒） */
+    elapsedMs: number
+    /** tracing 的 HTTP 状态码（metrics 成功时恒 200，失败时 0） */
+    statusCode: number
+    /** metrics 类型返回的序列数 */
+    seriesCount?: number
+    /** tracing 实际鉴权 scheme：''（无鉴权）/ Bearer / Token */
+    authScheme: string
+}
+
+/** 指标源探测返回（「调用一次」，响应体截断 20000 字符） */
+export interface OpsMetricProbeVo {
+    statusCode: number
+    elapsedMs: number
+    /** 实际鉴权 scheme：''（无鉴权）/ Bearer / Token（401/403 自动重试） */
+    authScheme: string
+    body: string
+    truncated: boolean
+}
+
+/** 指标标签项：标签名 + 该标签的**全量**取值（后端不做截断） */
+export interface OpsMetricLabelVo {
+    name: string
+    /** 该标签的全量取值（去重后，后端不做截断） */
+    values: string[]
+    /** 取值总数（与 values.length 一致，兼容字段；缺省回退 values.length） */
+    totalValues?: number
+}
+
+/** 指标源已有标签清单（标签名 + 采样取值），供按维度过滤深钻 */
+export interface OpsMetricTagsVo {
+    /** 标签清单刷新时间 */
+    refreshedAt: string
+    /** 标签总数（与 labels.length 一致，兼容字段；缺省回退 labels.length） */
+    totalLabels?: number
+    labels: OpsMetricLabelVo[]
+}
+
+/** 指标序列（ad-hoc 查询结果） */
+export interface OpsMetricSeries {
+    /** 序列标签（按 key 排序） */
+    labels: [string, string][]
+    /** 采样点 [Unix 毫秒, 值] */
+    points: [number, number][]
+}
+
+/** 结构化链路查询参数（高级表单手填；标准 Jaeger API） */
+export interface OpsTraceSearchParams {
+    /** 服务/应用名（可选，用于过滤） */
+    service?: string
+    /** 操作/接口名（可选） */
+    operation?: string
+    /** 结果状态过滤：all | error（**不支持 success**：Jaeger 的标签过滤只能正向匹配，
+     *  无法表达「非 error」；传 success 后端会明确报错并给出替代） */
+    state?: 'all' | 'error'
+    /** 最小耗时（毫秒，可选） */
+    minDurationMs?: number
+    /** 返回条数（默认 15，上限 100） */
+    limit?: number
+    /** 回看窗口（分钟，默认 30）；startMs/endMs 齐备时不生效 */
+    lookbackMinutes?: number
+    /** 精确 traceId（可选，优先于其他条件） */
+    traceId?: string
+    /** 时间范围起点（Unix 毫秒，可选；与 endMs 齐备时优先于 lookbackMinutes） */
+    startMs?: number
+    /** 时间范围终点（Unix 毫秒，可选；与 startMs 齐备时优先于 lookbackMinutes） */
+    endMs?: number
+}
+
+/** 链路结构化搜索返回（原始响应，前端按标准 Jaeger 响应解析） */
+export interface OpsTraceSearchVo {
+    raw: string
+    truncated: boolean
+    elapsedMs: number
+    authScheme: string
+    requestUrl: string
+}
+
+/** 链路服务列表返回（标准 Jaeger /api/services 提供） */
+export interface OpsTraceServicesVo {
+    services: string[]
+    supported: boolean
+    elapsedMs: number
+    authScheme: string
+    requestUrl: string
 }
 
 /** 服务/容器状态基线（与后端 OpsServerServicePo serde camelCase 一致） */
@@ -166,6 +359,18 @@ export interface OpsChatSession {
     datasourceIds?: string[]
     /** 任务类型（quest_info.quest_type，如「告警分析处理」；普通会话为空） */
     questType?: string
+    /**
+     * 会话类型（task-68 契约）：`channel` 渠道会话 / `inspection` 巡检会话 / `normal` 普通会话。
+     * 可选：旧后端/旧数据可能缺该字段，前端降级为「由 id 前缀 `channel-` 推断 channel，
+     * 其余按 normal」（`inspection` 无法由 id 推断 → 归入「会话」标签页）；
+     * **字段到位后一律以后端字段为准**。
+     */
+    sessionKind?: 'channel' | 'inspection' | 'normal'
+    /**
+     * 是否「激活中」的渠道会话（每个联系人仅一个长期会话，当前那个为 true）。
+     * 可选：缺字段一律按 false；激活中的渠道会话不可归档（后端返回 code 400）。
+     */
+    active?: boolean
     archived?: boolean
     createTime?: string
     updateTime?: string
@@ -572,6 +777,56 @@ const ops = {
     metricLatest() {
         return invokeCommand<OpsMetricPoint[]>('ops_metric_latest')
     },
+    /** 运维仪表盘统计卡趋势：在线数/数据源 60min/5min + 告警/报告/隐患 24h/2h */
+    overviewTrends() {
+        return invokeCommand<OpsOverviewTrends>('ops_overview_trends')
+    },
+    /** 可观测源清单（kind 缺省 = 全部；**不含 token 明文**，仅回显 hasToken） */
+    obsSourceList(kind?: ObsSourceKind) {
+        return invokeCommand<ObsSourceVo[]>('ops_obs_source_list', { kind })
+    },
+    /** 新增 / 保存可观测源（token 缺省或空串 = 保持原 token 不变），返回保存后的记录 */
+    obsSourceSave(req: SaveObsSourceRequest) {
+        return invokeCommand<ObsSourceVo>('ops_obs_source_save', { req })
+    },
+    obsSourceDelete(id: number) {
+        return invokeCommand<null>('ops_obs_source_delete', { id })
+    },
+    /** 已保存源的连通性测试（就地展示 ok / message / latencyMs） */
+    obsSourceTest(id: number) {
+        return invokeCommand<ObsSourceTestVo>('ops_obs_source_test', { id })
+    },
+    /** 批量测试可观测来源连通性（未保存草稿的「测试连接」；逐项独立返回，单项失败不中断批量） */
+    obsSourceTestBatch(items: ObsSourceTestItem[]) {
+        return invokeCommand<ObsSourceTestItemResult[]>('ops_obs_source_test_batch', { items })
+    },
+    /** 按源编码刷新指标标签缓存（多源互不覆盖；结果按源就地展示） */
+    metricTagsRefresh(code: string) {
+        return invokeCommand<OpsMetricTagsVo>('ops_metric_tags_refresh', { code })
+    },
+    /** Ad-hoc 指标查询（rangeMinutes 缺省即时查询，原生/业务封装自适应；code 指定源，缺省 = 默认源） */
+    metricQuery(query: string, code?: string, rangeMinutes?: number, stepSecs?: number, limit?: number) {
+        return invokeCommand<OpsMetricSeries[]>('ops_metric_query', { query, code, rangeMinutes, stepSecs, limit })
+    },
+    /** 指标源探测「调用一次」（按表单当前值，Token 留空沿用已保存；code 指定源，缺省 = 默认源） */
+    metricProbe(item: ObsSourceTestItem, query?: string, code?: string) {
+        return invokeCommand<OpsMetricProbeVo>('ops_metric_probe', { item, query, code })
+    },
+
+    /** 指标源已有标签清单（标签名 + 采样取值，refresh=true 强制重新发现；code 指定源，缺省 = 默认源） */
+    metricTags(refresh?: boolean, code?: string) {
+        return invokeCommand<OpsMetricTagsVo>('ops_metric_tags', { refresh, code })
+    },
+
+    /** 链路结构化搜索（标准 Jaeger，仅支持标准协议；code 为**顶层**可选参数，缺省 = 默认链路源） */
+    traceSearch(req: OpsTraceSearchParams, code?: string) {
+        return invokeCommand<OpsTraceSearchVo>('ops_trace_search', { req, code })
+    },
+
+    /** 链路服务列表（标准 Jaeger；code 指定源，缺省 = 默认链路源） */
+    traceServices(code?: string) {
+        return invokeCommand<OpsTraceServicesVo>('ops_trace_services', { code })
+    },
     /** 服务/容器状态基线列表（采集器周期刷新） */
     serviceList(serverId: string) {
         return invokeCommand<OpsServerService[]>('ops_service_list', { serverId })
@@ -615,6 +870,16 @@ const ops = {
     /** 归档/恢复运维会话（归档后列表默认隐藏，数据保留） */
     chatSessionArchive(id: string, archived: boolean) {
         return invokeCommand<OpsChatSession>('ops_chat_session_archive', { id, archived })
+    },
+    /**
+     * 重命名运维会话（用户备注名）。
+     *
+     * 标题是**用户资产**：渠道入站只推进 `update_time`、绝不重写 `title`，所以这里写进去的
+     * 备注名会被长期保留（后端同时同步 `quest_info.name`）。返回更新后的会话 VO。
+     * 空/纯空白与超长由后端逐字报错（`参数校验失败: …`），前端只做前置拦截，不改写文案。
+     */
+    chatSessionRename(id: string, title: string) {
+        return invokeCommand<OpsChatSession>('ops_chat_session_rename', { id, title })
     },
     /** 重新绑定运维会话的目标服务器/数据源 */
     chatSessionBindServers(id: string, serverIds: string[], datasourceIds?: string[]) {

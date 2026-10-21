@@ -116,6 +116,8 @@ pub(crate) fn migrate_tool_permission_key(key: &str) -> Option<Option<&'static s
         "replaceFileContent" => Some(Some("editFileByReplace")),
         // writeFileRange 是幽灵工具名（行范围写入已随 setFileContent 收窄而移除）：残留条目删除
         "writeFileRange" => Some(None),
+        // testConnection 合并为批量工具 testServersConnection（单台测试能力保留）：配置随名迁移
+        "testConnection" => Some(Some("testServersConnection")),
         _ => None,
     }
 }
@@ -292,6 +294,11 @@ pub struct OpsSharedDeps {
     pub ops_alert_mapper: Arc<dyn OpsAlertMapper>,
     pub ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
+    /// 可观测数据源清单（指标源 / 链路源；工具与看板按 code 指定源查询）
+    pub obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper>,
+    /// 密钥管理（`mutil_work_secret_key`）：可观测源 token 里的 `${name}` 占位符在
+    /// **发请求前**即时解析（与看板 http 桥接同一份密钥数据、同一套语法；明文 token 不查此库）
+    pub secret_key_mapper: Arc<dyn crab_storage::SecretKeyMapper>,
     pub executor_registry: Arc<OpsExecutorRegistry>,
     event_sink: RwLock<Option<OpsEventSink>>,
     drive_context: Mutex<OpsDriveContext>,
@@ -317,6 +324,8 @@ impl OpsSharedDeps {
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
+        obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper>,
+        secret_key_mapper: Arc<dyn crab_storage::SecretKeyMapper>,
         executor_registry: Arc<OpsExecutorRegistry>,
         data_dir: PathBuf,
         resource_dir: PathBuf,
@@ -329,6 +338,8 @@ impl OpsSharedDeps {
             ops_alert_mapper,
             ops_audit_log_mapper,
             system_config_mapper,
+            obs_source_mapper,
+            secret_key_mapper,
             executor_registry,
             event_sink: RwLock::new(None),
             drive_context: Mutex::new(OpsDriveContext {
@@ -423,7 +434,7 @@ impl OpsSharedDeps {
             .ok_or_else(|| "数据源功能未初始化（datasource_deps 未注入）".to_string())
     }
 
-    /// 设置当前驱动上下文（4b2 ops_chat_send / run_ops_agent_quest 驱动智能体前调用）
+    /// 设置当前驱动上下文（4b2 ops_chat_send / run_ops_agent_quest_full 驱动智能体前调用）
     ///
     /// `allowed_server_ids`：当前 quest 绑定的服务器白名单。
     /// `allowed_datasource_ids`：当前 quest 绑定的数据源白名单（§10.6）。
@@ -493,7 +504,7 @@ impl OpsSharedDeps {
     /// 在所有带 serverId 参数的变更/执行类工具执行前调用（execCommand、远程文件读/写/删、
     /// 日志查询、备份恢复、服务器资产变更/删除、指标/告警查询与上报），与命令空值校验同级，
     /// 失败直接返回 Err，不进入风险判定 / 确认流 / 审计。
-    /// pageServer / searchServer / getServer / testConnection / getClusterOverview / listAlerts(无 serverId)
+    /// pageServer / searchServer / getServer / testServersConnection / getClusterOverview / listAlerts(无 serverId)
     /// 等清单/详情/连接测试查询不校验（服务器资产查询不受白名单限制）。
     pub fn authorize_server_id(&self, server_id: &str) -> Result<(), String> {
         let ctx = self.drive_context.lock().unwrap();

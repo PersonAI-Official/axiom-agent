@@ -168,9 +168,12 @@ impl TauriHandlerContextBuilder {
         self
     }
 
-    /// 注入 HTTP 请求处理器和网页抓取处理器
-    pub fn network_handlers(mut self) -> Self {
-        self.http_handler = Some(Arc::new(TauriHttpExecHandler::new()));
+    /// 注入 HTTP 请求处理器和网页抓取处理器；`secret_key_mapper` 供 `httpRequest` 解析
+    /// `${name}` 密钥占位符（URL / 请求头 / query / 请求体，未登记即明确失败，不静默透传）
+    pub fn network_handlers(mut self, secret_key_mapper: Arc<dyn SecretKeyMapper>) -> Self {
+        self.http_handler = Some(Arc::new(
+            TauriHttpExecHandler::new().with_secret_key_mapper(secret_key_mapper),
+        ));
         self.web_fetch_handler = Some(Arc::new(TauriWebFetchHandler::new()));
         self
     }

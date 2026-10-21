@@ -12,9 +12,19 @@ use super::client::WechatClientWrapper;
 use crate::Result;
 
 /// 出站会话上下文（用于主动发送消息）
+///
+/// 微信机器人网关的 `sendmessage` 必须携带入站消息的 `context_token`
+/// （以及 `session_id`）才能把回复投递回原会话；缺失时网关返回
+/// `{"ret":-2,"errmsg":"prepare failed"}`，因此入站时必须把这两个字段留存下来。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboundContext {
     pub user_id: String,
+    /// 入站消息的 context_token（回复鉴权/路由凭证）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_token: Option<String>,
+    /// 入站消息的 session_id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// 输入态会话管理器

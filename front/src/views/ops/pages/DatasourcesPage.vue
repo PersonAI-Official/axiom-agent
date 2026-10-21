@@ -7,6 +7,7 @@ import type datasourceApi from '@/api/moudels/datasource'
 import type { GroupTreeNode } from '@/api/moudels/ops'
 import { useOpsNavStore } from '../stores/nav'
 import { useOpsChatStore } from '../stores/chat'
+import { useStartSession } from '../composables/useStartSession'
 import { useOpsConfigStore, metricAllowed } from '../stores/config'
 import {
     Search,
@@ -50,6 +51,8 @@ const opsNav = useOpsNavStore()
 const opsConfig = useOpsConfigStore()
 const store = useOpsDatasourcesStore()
 const chat = useOpsChatStore()
+// 「开始会话」类入口（详情抽屉「对话运维」）必须新建普通会话再进入对话页（task-83）
+const { startNewSession } = useStartSession()
 
 // 指标采集能力仅高级开放：隐藏手动采集入口（周期采集与指标查询工具同步裁剪）
 const metricEnabled = computed(() => metricAllowed(opsConfig.usageLevel))
@@ -550,7 +553,7 @@ function addrText(d: Datasource): string {
       @close="drawerOpen = false"
       @reconnect="testConnection"
       @open-console="openConsole"
-      @open-chat="opsNav.go('chat')"
+      @open-chat="startNewSession({ datasourceIds: activeDatasource ? [activeDatasource.id] : [] })"
     />
 
     <!-- 新增/编辑弹窗 -->
@@ -611,7 +614,7 @@ function addrText(d: Datasource): string {
   pointer-events: none;
 }
 
-.search-input {
+.search-box .search-input {
   padding-left: 36px;
   font-size: 14px;
 }

@@ -2116,7 +2116,7 @@ async function removeTask(t: ScheduleTask) {
   pointer-events: none;
 }
 
-.search-input {
+.search-box .search-input {
   padding-left: 36px;
   font-size: 14px;
 }

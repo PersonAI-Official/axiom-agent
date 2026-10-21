@@ -15,7 +15,11 @@ use crate::error::{AppError, Res};
 
 use crab_channels::feishu::FeishuConfig;
 use crab_channels::wecom::WeComConfig;
-use crab_channels::weixin::WeixinConfig;
+use crab_channels::weixin::{channel_enabled, WeixinConfig};
+use crab_channels::{
+    attr_flag, CHANNEL_DISPLAY_CONFIG_KEY, SHOW_THINKING_SUMMARY_KEY,
+    SHOW_THINKING_SUMMARY_KEY_SNAKE, SHOW_TOOL_PROGRESS_KEY, SHOW_TOOL_PROGRESS_KEY_SNAKE,
+};
 use crab_channels::{ChannelConfig, ChannelHandler};
 
 // ==================== 请求/响应类型 ====================
@@ -56,6 +60,10 @@ pub struct WeixinConfigVo {
     pub user_id: Option<String>,
     pub configured: Option<bool>,
     pub client_running: Option<bool>,
+    /// 运行期最近一次失败原因（Token 失效、客户端启动/发送失败），前端「运行异常」直接展示
+    pub runtime_error: Option<String>,
+    /// 会话是否已失效（需重新扫码）：Token 仍在 ≠ 会话可用，前端据此替换「已绑定」文案
+    pub session_expired: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -187,7 +195,9 @@ pub async fn update_wecom_config(
     }
     let json = serde_json::to_string(&attrs)?;
     upsert_agent_config(&state, "wecomConfig", &json).await?;
-    refresh_channel_runtime(&app, &state, "wecom", &attrs).await;
+    if let Err(e) = refresh_channel_runtime(&app, &state, "wecom", &attrs).await {
+        tracing::error!("企微渠道启动失败: {e}");
+    }
     Ok(Res::ok(config))
 }
 
@@ -236,7 +246,9 @@ pub async fn update_feishu_config(
     if let Some(v) = &config.receive_id { attrs.insert("receiveId".into(), v.clone()); }
     let json = serde_json::to_string(&attrs)?;
     upsert_agent_config(&state, "feishuConfig", &json).await?;
-    refresh_channel_runtime(&app, &state, "feishu", &attrs).await;
+    if let Err(e) = refresh_channel_runtime(&app, &state, "feishu", &attrs).await {
+        tracing::error!("飞书渠道启动失败: {e}");
+    }
     Ok(Res::ok(config))
 }
 
@@ -251,8 +263,16 @@ pub async fn get_weixin_config(
         .channel_runtime
         .is_running(DEFAULT_AGENT_ID, "weixin")
         .await;
+    let runtime_error = state
+        .channel_runtime
+        .last_error(DEFAULT_AGENT_ID, "weixin")
+        .await;
+    let session_expired = state
+        .channel_runtime
+        .session_expired(DEFAULT_AGENT_ID, "weixin")
+        .await;
     Ok(Res::ok(WeixinConfigVo {
-        enabled: attrs.get("enabled").map(|v| v == "true"),
+        enabled: Some(channel_enabled(&attrs)),
         app_id: attrs.get("appId").cloned(),
         app_secret: Some(String::new()),
         base_url: Some(get_weixin_base_url(&attrs)),
@@ -260,6 +280,8 @@ pub async fn get_weixin_config(
         user_id: Some(get_weixin_attr(&attrs, "userId", "user_id")),
         configured: Some(configured),
         client_running: Some(client_running),
+        runtime_error,
+        session_expired: Some(session_expired),
     }))
 }
 
@@ -284,8 +306,108 @@ pub async fn update_weixin_config(
     }
     let json = serde_json::to_string(&attrs)?;
     upsert_agent_config(&state, "weixinConfig", &json).await?;
-    refresh_channel_runtime(&app, &state, "weixin", &attrs).await;
-    Ok(Res::ok(config))
+    // 启用时若客户端起不来（缺 bot_token、Token 失效等），必须让调用方拿到失败，
+    // 否则前端只看到「配置已保存」而渠道一直不运行 —— 这正是「配置正确却收发不了」的观感来源
+    if let Err(e) = refresh_channel_runtime(&app, &state, "weixin", &attrs).await {
+        return Err(AppError::Business(format!(
+            "微信配置已保存，但渠道客户端启动失败：{e}"
+        )));
+    }
+    // 回读运行期真实状态再返回：入参 VO 里这几个字段可能是 null/旧值，
+    // 若原样回显会让前端在「刚保存」的瞬间显示错误的绑定/失效状态
+    let mut vo = config;
+    vo.client_running = Some(
+        state
+            .channel_runtime
+            .is_running(DEFAULT_AGENT_ID, "weixin")
+            .await,
+    );
+    vo.session_expired = Some(
+        state
+            .channel_runtime
+            .session_expired(DEFAULT_AGENT_ID, "weixin")
+            .await,
+    );
+    vo.runtime_error = state
+        .channel_runtime
+        .last_error(DEFAULT_AGENT_ID, "weixin")
+        .await;
+    Ok(Res::ok(vo))
+}
+
+// ==================== 渠道通用「消息展示」配置（与具体渠道无关） ====================
+
+/// 渠道通用展示配置 VO：`Option<bool>` 语义 —— 缺失不覆盖 / 按 false 回读
+///
+/// `serde(default)` 让**线上缺字段**也解析成功（缺失 ⇒ `None` ⇒ 不覆盖），
+/// 与契约「缺失不覆盖」一致。
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChannelDisplayConfigVo {
+    /// 「展示思考摘要」（**默认 false**）
+    pub show_thinking_summary: Option<bool>,
+    /// 「展示工具调用过程」（**默认 false**，与摘要开关相互独立）
+    pub show_tool_progress: Option<bool>,
+}
+
+/// 读 `system_config.channelDisplayConfig` 属性表
+async fn get_display_config_attributes(
+    state: &AppState,
+) -> std::collections::HashMap<String, String> {
+    get_config_str(state, CHANNEL_DISPLAY_CONFIG_KEY)
+        .await
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+/// 属性表 → VO（缺失/非法一律 false）
+fn display_config_vo(attrs: &std::collections::HashMap<String, String>) -> ChannelDisplayConfigVo {
+    ChannelDisplayConfigVo {
+        show_thinking_summary: Some(attr_flag(
+            attrs,
+            SHOW_THINKING_SUMMARY_KEY,
+            SHOW_THINKING_SUMMARY_KEY_SNAKE,
+        )),
+        show_tool_progress: Some(attr_flag(
+            attrs,
+            SHOW_TOOL_PROGRESS_KEY,
+            SHOW_TOOL_PROGRESS_KEY_SNAKE,
+        )),
+    }
+}
+
+/// 获取渠道通用展示配置（所有渠道共享：展示思考摘要 / 展示工具调用过程）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_channel_display_config(
+    state: State<'_, AppState>,
+) -> Result<Res<ChannelDisplayConfigVo>, AppError> {
+    let attrs = get_display_config_attributes(&state).await;
+    Ok(Res::ok(display_config_vo(&attrs)))
+}
+
+/// 更新渠道通用展示配置
+///
+/// 两个键**相互独立**，只写调用方明确给值的那个（`None` 不覆盖）；
+/// **无需重启渠道运行时**：各渠道在**每条入站消息**前实时读
+/// `system_config.channelDisplayConfig`（见 `crab_channels::channel_display_config`），
+/// 故保存后下一轮回复即生效。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn update_channel_display_config(
+    state: State<'_, AppState>,
+    config: ChannelDisplayConfigVo,
+) -> Result<Res<ChannelDisplayConfigVo>, AppError> {
+    let mut attrs = get_display_config_attributes(&state).await;
+    if let Some(v) = &config.show_thinking_summary {
+        attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), v.to_string());
+    }
+    if let Some(v) = &config.show_tool_progress {
+        attrs.insert(SHOW_TOOL_PROGRESS_KEY.into(), v.to_string());
+    }
+    let json = serde_json::to_string(&attrs)?;
+    upsert_agent_config(&state, CHANNEL_DISPLAY_CONFIG_KEY, &json).await?;
+    // 回读真实落库态：未传的键返回既有值（而不是调用方传进来的 None）
+    let attrs = get_display_config_attributes(&state).await;
+    Ok(Res::ok(display_config_vo(&attrs)))
 }
 
 /// 获取工具分类（对应 `GET /api/agent/toolCategories`）
@@ -411,6 +533,7 @@ pub async fn start_weixin_qr_login(
 /// 获取微信扫码登录状态
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_weixin_qr_login_status(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Res<WeixinQrLoginStatusVo>, AppError> {
     let (status, uuid) = match state
@@ -437,11 +560,83 @@ pub async fn get_weixin_qr_login_status(
         crab_channels::weixin::qr_login::QrLoginStatus::Cancelled => ("cancelled", None),
     };
 
+    // 扫码成功后必须把「已绑定」落实成「启用 + 渠道实例在跑」：
+    // QrLoginManager 只把 botToken/accountId/userId 落库（qr_login.rs:182/262），
+    // `enabled` 仍是扫码前的旧值，且不会创建任何渠道实例 —— 用户看到「已绑定」却始终收不到消息。
+    // 重建判据：实例不存在 / 实例用的还是旧 token / 实例已因失效退出后残留（last_error 非空）。
+    // 最后一条很关键：botToken 可能是账号级凭据，重新扫码后字符串不变，
+    // 若只比 token 就会把「已死的实例」误判为健康，用户重新扫码后依旧收不到消息。
+    if status_str == "success" {
+        let attrs = get_channel_attributes(&state, "weixin").await;
+        let persisted_token = get_weixin_attr(&attrs, "botToken", "bot_token");
+        let running_token = state
+            .channel_runtime
+            .credential_fingerprint(DEFAULT_AGENT_ID, "weixin")
+            .await;
+        let has_runtime_error = state
+            .channel_runtime
+            .last_error(DEFAULT_AGENT_ID, "weixin")
+            .await
+            .is_some();
+        if weixin_qr_login_needs_restart(
+            &persisted_token,
+            running_token.as_deref(),
+            has_runtime_error,
+        ) {
+            if let Err(e) = enable_and_start_weixin(&app, &state).await {
+                // 不打断状态轮询：失败原因已由 ChannelRuntime::last_error 记录，
+                // 前端在 confirmed 后紧接着的 get_weixin_config 会把它显示为「运行异常」
+                tracing::error!("扫码成功后启用微信渠道失败: {e}");
+            }
+        }
+    }
+
     Ok(Res::ok(WeixinQrLoginStatusVo {
         status: status_str.into(),
         uuid,
         qr_url,
     }))
+}
+
+/// 运行中的微信实例是否已使用最新落库的 bot_token
+///
+/// `running` 为 `None`（没有实例）或与 `persisted` 不一致（旧 token）时返回 `false`。
+fn weixin_qr_login_token_matches(persisted: &str, running: Option<&str>) -> bool {
+    match running {
+        Some(token) => !persisted.is_empty() && token == persisted,
+        None => false,
+    }
+}
+
+/// 扫码成功后是否需要（重新）启用并启动微信渠道
+///
+/// - 落库 token 为空 → 没有可用凭据，不启动；
+/// - 实例不存在 / 实例用旧 token → 需要启动；
+/// - 实例凭据一致但**已记录运行期错误**（Token 失效后长轮询已退出，实例残留在表中）→ 仍需重建，
+///   否则「重新扫码后依旧收不到消息」。
+fn weixin_qr_login_needs_restart(
+    persisted: &str,
+    running: Option<&str>,
+    has_runtime_error: bool,
+) -> bool {
+    if persisted.is_empty() {
+        return false;
+    }
+    !weixin_qr_login_token_matches(persisted, running) || has_runtime_error
+}
+
+/// 落库 `enabled=true` 并按最新配置启动微信渠道
+async fn enable_and_start_weixin(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> std::result::Result<(), String> {
+    let mut attrs = get_channel_attributes(state, "weixin").await;
+    attrs.insert("enabled".into(), "true".into());
+    let json = serde_json::to_string(&attrs).map_err(|e| e.to_string())?;
+    upsert_agent_config(state, "weixinConfig", &json)
+        .await
+        .map_err(|e| e.to_string())?;
+    refresh_channel_runtime(app, state, "weixin", &attrs).await
 }
 
 /// 获取微信扫码登录二维码图片（对应 Java `GET /api/agentConfig/weixin/qr-login/image`）
@@ -563,16 +758,12 @@ fn get_weixin_base_url(attrs: &std::collections::HashMap<String, String>) -> Str
     get_weixin_attr(attrs, "baseUrl", "base_url")
 }
 
+/// 渠道配置（`system_config.{channel}Config`）→ 微信配置
+///
+/// 口径统一收敛到 `crab_channels::weixin::WeixinConfig::from_attrs`
+/// （camelCase 优先、蛇形兜底、游标兼容历史键 `cursor`），避免两侧解析分叉。
 fn build_weixin_config(attrs: &std::collections::HashMap<String, String>) -> WeixinConfig {
-    WeixinConfig {
-        base_url: get_weixin_base_url(attrs),
-        bot_token: Some(get_weixin_attr(attrs, "botToken", "bot_token")).filter(|s| !s.is_empty()),
-        account_id: Some(get_weixin_attr(attrs, "accountId", "account_id"))
-            .filter(|s| !s.is_empty()),
-        user_id: Some(get_weixin_attr(attrs, "userId", "user_id")).filter(|s| !s.is_empty()),
-        get_updates_buf: Some(get_weixin_attr(attrs, "getUpdatesBuf", "get_updates_buf"))
-            .filter(|s| !s.is_empty()),
-    }
+    WeixinConfig::from_attrs(attrs)
 }
 
 /// 刷新渠道运行时
@@ -582,17 +773,18 @@ fn build_weixin_config(attrs: &std::collections::HashMap<String, String>) -> Wei
 /// 配置更新后调用：
 /// - 如果渠道未启用，停止运行中的实例
 /// - 如果渠道已启用，停止旧实例并用新配置创建并启动新实例
+///
+/// 返回 `Err` 表示「已启用但渠道实例启动失败」，调用方必须让用户看见，
+/// 否则表现为「配置已保存成功、实际没有任何渠道在跑」。
 async fn refresh_channel_runtime(
     app: &tauri::AppHandle,
     state: &AppState,
     channel_type: &str,
     attrs: &std::collections::HashMap<String, String>,
-) {
+) -> std::result::Result<(), String> {
     let agent_id = DEFAULT_AGENT_ID;
-    let enabled = attrs
-        .get("enabled")
-        .map(|v| v == "true")
-        .unwrap_or(false);
+    // `enabled` 以字符串存库（bool::to_string()），兼容 1/yes/on 等历史写法
+    let enabled = channel_enabled(attrs);
 
     if !enabled {
         if state
@@ -612,7 +804,7 @@ async fn refresh_channel_runtime(
                 );
             }
         }
-        return;
+        return Ok(());
     }
 
     let config = match channel_type {
@@ -656,20 +848,177 @@ async fn refresh_channel_runtime(
             })
         }
         "weixin" => ChannelConfig::Weixin(build_weixin_config(attrs)),
-        _ => return,
+        _ => return Ok(()),
     };
 
     let handler: Arc<dyn ChannelHandler> =
         Arc::new(AgentChannelHandler::new(app.clone(), state.extract_run_data()));
-    if let Err(e) = state
+    state
         .channel_runtime
         .restart_channel(agent_id, &config, handler)
         .await
-    {
-        tracing::error!(
-            "重启渠道失败: type={}, error={}",
-            channel_type,
-            e
+        .map_err(|e| {
+            tracing::error!(
+                "重启渠道失败: type={}, error={}",
+                channel_type,
+                e
+            );
+            e.to_string()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// task-84：渠道通用展示开关走 `system_config.channelDisplayConfig`，两个键互不联动，
+    /// 且 `Option` 语义正确（**未传的键不被覆盖**）
+    ///
+    /// **必须 multi_thread**：`AppState::new` 内部用 `block_in_place`（见 `config/app_state.rs`），
+    /// current_thread 运行时下会 panic —— 与 chat_commands / app_state 既有用例同款写法。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn channel_display_switches_persist_and_stay_independent() {
+        use tauri::Manager;
+
+        let db = crab_storage::DbPool::open_in_memory().unwrap();
+        db.query(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE system_config (\
+                     id VARCHAR(60) PRIMARY KEY,\
+                     config_key VARCHAR(300) NOT NULL UNIQUE,\
+                     config_value TEXT,\
+                     config_desc VARCHAR(500),\
+                     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,\
+                     update_time DATETIME DEFAULT CURRENT_TIMESTAMP\
+                 );",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let dir = std::env::temp_dir().join("axiom-channel-display-config-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new(db, dir.clone(), dir));
+
+        // 1) 配置段缺失 ⇒ 两个开关都按 false 回读（不得当 true）
+        let defaults = get_channel_display_config(app.state::<AppState>())
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(defaults.show_thinking_summary, Some(false), "摘要开关默认关闭");
+        assert_eq!(defaults.show_tool_progress, Some(false), "进度开关默认关闭");
+
+        // 2) 只开摘要（进度字段不传）⇒ 摘要 true、进度不受影响
+        let updated = update_channel_display_config(
+            app.state::<AppState>(),
+            ChannelDisplayConfigVo {
+                show_thinking_summary: Some(true),
+                show_tool_progress: None,
+            },
+        )
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+        assert_eq!(updated.show_thinking_summary, Some(true), "摘要开关已持久化为 true");
+        assert_eq!(updated.show_tool_progress, Some(false), "进度开关不受影响");
+
+        // 3) 只开进度（摘要字段不传）⇒ 进度 true、**摘要保持 true（缺失不覆盖）**
+        let updated = update_channel_display_config(
+            app.state::<AppState>(),
+            ChannelDisplayConfigVo {
+                show_thinking_summary: None,
+                show_tool_progress: Some(true),
+            },
+        )
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+        assert_eq!(updated.show_thinking_summary, Some(true), "未传的键不得被覆盖");
+        assert_eq!(updated.show_tool_progress, Some(true), "进度开关已持久化为 true");
+
+        // 4) 只关摘要 ⇒ 摘要 false、进度仍 true（互不联动）
+        let updated = update_channel_display_config(
+            app.state::<AppState>(),
+            ChannelDisplayConfigVo {
+                show_thinking_summary: Some(false),
+                show_tool_progress: None,
+            },
+        )
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+        assert_eq!(updated.show_thinking_summary, Some(false), "摘要开关已关闭");
+        assert_eq!(updated.show_tool_progress, Some(true), "进度开关不受影响");
+
+        // 5) 再读一次（不靠回显）⇒ 与上面一致，确认真落库
+        let reread = get_channel_display_config(app.state::<AppState>())
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(reread.show_thinking_summary, Some(false));
+        assert_eq!(reread.show_tool_progress, Some(true));
+    }
+
+    /// 扫码成功后是否需要（重建）渠道实例
+    #[test]
+    fn qr_login_success_triggers_channel_start() {
+        // 没有任何实例：必须启动（否则「已绑定」但没有任何轮询在跑）
+        assert!(weixin_qr_login_needs_restart("tok-new", None, false));
+        // 实例持有旧 token（重新扫码换 token）：必须用新凭据重建
+        assert!(weixin_qr_login_needs_restart("tok-new", Some("tok-old"), false));
+        // 实例已用最新 token 且健康：幂等跳过，避免每次状态轮询都重启渠道
+        assert!(!weixin_qr_login_needs_restart("tok-new", Some("tok-new"), false));
+        // 落库 token 为空：没有可用凭据，不启动
+        assert!(!weixin_qr_login_needs_restart("", None, false));
+        assert!(!weixin_qr_login_needs_restart("", Some(""), false));
+        // 关键回归：botToken 可能是账号级凭据，重新扫码后字符串不变；
+        // 此时实例因 Token 失效已退出但残留在表中，只看 token 会误判为健康
+        assert!(weixin_qr_login_needs_restart("tok-new", Some("tok-new"), true));
+        assert!(weixin_qr_login_needs_restart("tok-new", Some("tok-old"), true));
+    }
+
+    /// `enabled` 以字符串落库：只有 true/1/yes/on 视为启用
+    #[test]
+    fn enabled_attribute_gate() {
+        let mut attrs = std::collections::HashMap::new();
+        assert!(!channel_enabled(&attrs));
+        attrs.insert("enabled".into(), "false".into());
+        assert!(!channel_enabled(&attrs));
+        attrs.insert("enabled".into(), "true".into());
+        assert!(channel_enabled(&attrs));
+    }
+
+    /// `get_weixin_config` 返回体必须带 `sessionExpired` 字段（前端据此替换「已绑定」文案）
+    ///
+    /// 契约测试：字段名走 camelCase，且 false 也必须出现（前端按 `Boolean(res?.sessionExpired)`
+    /// 读取；字段缺失与 false 在 JS 侧等价，但显式返回可避免前端改动时误判）。
+    #[test]
+    fn weixin_config_vo_exposes_session_expired_as_camel_case() {
+        let vo = WeixinConfigVo {
+            enabled: Some(true),
+            app_id: None,
+            app_secret: None,
+            base_url: None,
+            account_id: None,
+            user_id: None,
+            configured: Some(true),
+            client_running: Some(true),
+            runtime_error: None,
+            session_expired: Some(false),
+        };
+        let value = serde_json::to_value(&vo).expect("序列化 WeixinConfigVo");
+        assert_eq!(value["sessionExpired"], serde_json::json!(false));
+        assert!(
+            value.get("sessionExpired").is_some(),
+            "sessionExpired 字段必须存在: {value}"
         );
     }
 }

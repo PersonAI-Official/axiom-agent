@@ -81,8 +81,16 @@ pub trait OpsServerHandler: Send + Sync {
     /// 删除服务器资产（同时清理其指标与告警数据，审计保留）；不可逆
     fn remove_server(&self, server_id: &str) -> Result<(), String>;
 
-    /// 对指定服务器发起 SSH 连接测试，返回连通性、延迟与系统发行版
-    fn test_connection(&self, server_id: &str) -> Result<OpsTestConnectionVo, String>;
+    /// 批量测试多台服务器的 SSH 连接（单台测试同样调用本方法）
+    ///
+    /// 逐台独立测试：单台不存在/失败不中断其余台，结果按去重后的传入顺序返回；
+    /// 每台测试完成后回写该服务器的在线状态与系统发行版。
+    ///
+    /// # 参数
+    /// - `server_ids` - 待测试的服务器 ID 列表，不能为空；重复 ID 由实现去重后
+    ///   只测试一次（保留首次出现顺序），**去重后**长度不超过
+    ///   [`MAX_BATCH_TEST_SERVERS`]（工具层在省略入参时展开为全量资产）
+    fn test_connections(&self, server_ids: &[String]) -> Result<OpsTestConnectionsVo, String>;
 }
 
 /// 服务器分页结果
@@ -250,6 +258,45 @@ pub struct OpsTestConnectionVo {
     pub error: Option<String>,
 }
 
+/// 单次批量连接测试的服务器数量上限（工具层与 handler 实现共用）
+pub const MAX_BATCH_TEST_SERVERS: usize = 50;
+
+/// 批量连接测试 · 单台结果
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTestConnectionItemVo {
+    /// 服务器 ID
+    pub server_id: String,
+    /// 主机名（服务器不存在时为空串）
+    pub name: String,
+    /// IP 或域名（服务器不存在时为空串）
+    pub host: String,
+    /// 是否连通
+    pub success: bool,
+    /// 连接延迟（毫秒，未发起连接时为 None）
+    pub latency_ms: Option<u64>,
+    /// 系统发行版（如 "Ubuntu 22.04 LTS"）
+    pub os_release: Option<String>,
+    /// 失败原因（单台失败不影响其余台）
+    pub error: Option<String>,
+}
+
+/// 批量连接测试汇总结果
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTestConnectionsVo {
+    /// 本次测试台数
+    pub total: usize,
+    /// 连通台数
+    pub success_count: usize,
+    /// 失败台数
+    pub failed_count: usize,
+    /// 一句话汇总（可直接展示）
+    pub summary: String,
+    /// 逐台结果（与入参顺序一致）
+    pub results: Vec<OpsTestConnectionItemVo>,
+}
+
 /// 审计摘要 VO（服务器详情「最近操作」用）
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -311,6 +358,139 @@ pub trait OpsMonitorHandler: Send + Sync {
     /// # 返回
     /// 新增告警 ID
     fn report_alert(&self, server_id: &str, level: &str, message: &str) -> Result<String, String>;
+}
+
+/// 可观测查询处理器（指标 + 链路）：高级模式「可观测」工具分类的数据依赖。
+///
+/// 数据来源为「系统配置 → 运维配置」中保存的外部指标源与链路源（多源清单，按编码指定）。
+/// 全部只读；未配置数据源、源编码不存在或查询失败时返回 `Err`，由工具层转为 failure
+/// 供智能体解释原因。查询方法**不做默认源静默回退**：调用方（工具层）必须传入已校验的
+/// `source_code`，实现方按该编码精确取源。
+pub trait OpsObservabilityHandler: Send + Sync {
+    /// 数据源清单（`kind`：metric = 指标源 / trace = 链路源）
+    ///
+    /// 供「可观测」清单工具（listMetricSources / listTraceSources）展示，
+    /// 也供查询工具做编码校验与「可用编码」提示；**实现方不得返回 token 等凭据**。
+    fn list_sources(&self, kind: &str) -> Result<Vec<OpsObsSourceVo>, String>;
+
+    /// 执行 PromQL 指标查询（按 `source_code` 指定外部指标源）
+    ///
+    /// # 参数
+    /// - `source_code` - 指标源编码（必填；大小写不敏感去空格，实现方按编码取源）
+    /// - `promql` - PromQL 表达式
+    /// - `range_minutes` - 回看时长（分钟）；缺省走即时查询
+    /// - `step_secs` - 步长（秒，可选）
+    /// - `limit` - 序列数上限（可选；实现方按上限 100 截断）
+    fn query_metrics(
+        &self,
+        source_code: &str,
+        promql: &str,
+        range_minutes: Option<u64>,
+        step_secs: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<serde_json::Value, String>;
+
+    /// 查询链路（按 `source_code` 指定链路源）：`trace_id` 存在时按 TraceID 精确查询，
+    /// 否则按条件 + 时间范围过滤
+    fn query_traces(
+        &self,
+        source_code: &str,
+        req: &OpsTraceQueryReq,
+    ) -> Result<serde_json::Value, String>;
+
+    /// 指定指标源已有标签（tag）清单：标签名 + 采样取值，供智能体选择过滤维度
+    fn list_metric_tags(&self, source_code: &str) -> Result<serde_json::Value, String>;
+
+    /// 新建 / 更新可观测源（指标源 / 链路源），返回**回读结果**（与 `list_sources` 同形，
+    /// **不含 token 等凭据**）
+    ///
+    /// - `kind`：`metric` / `trace`（实现方按 kind 归一；非此二者返回 `Err`）
+    /// - 实现方**必须**复用「系统配置 → 运维配置」设置页同一条写入/校验路径
+    ///   （`obs_source_commands.rs` 的保存核心），**不得**新写第二套落库逻辑
+    /// - `req.update == false`（新建）：`code` / `base_url` 必填；`code` 已存在 → `Err`
+    ///   （**拒绝重复，不得静默覆盖**）
+    /// - `req.update == true`（修改）：按 `code` 定位既有源（大小写不敏感去空格），不存在 → `Err`；
+    ///   **只覆盖已提供（`Some`）的字段**，未提供字段保持原值；`token` 为 `None`/空串时
+    ///   **保持原 token 不变**（不得用空串覆盖）
+    /// - 任意 `Err` 文案与返回值都**不得**包含 `token` 明文
+    fn save_source(&self, kind: &str, req: OpsObsSourceSaveDto)
+        -> Result<OpsObsSourceVo, String>;
+}
+
+/// 可观测数据源简要信息（清单工具返回；**不含 token 等凭据**）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsObsSourceVo {
+    /// 唯一编码（查询工具按它指定从哪个源查询）
+    pub code: String,
+    /// 源类型：metric（指标源）/ trace（链路源）
+    pub kind: String,
+    /// 源名称
+    pub name: String,
+    /// 标签
+    pub tags: Vec<String>,
+    /// metric: prometheus（原生）/ custom（业务封装）；trace: jaeger
+    pub api_type: String,
+    /// 基地址
+    pub base_url: String,
+    /// 备注
+    pub remark: String,
+}
+
+/// 可观测源写入请求（`createXxxSource`：`update = false`；`updateXxxSource`：`update = true`）
+///
+/// 语义见 [`OpsObservabilityHandler::save_source`]：新建时 `code` / `base_url` 必填、`code`
+/// 重复即拒绝；修改时按 `code` 定位并**只覆盖已提供（`Some`）的字段**，`token` 缺省/空串
+/// 表示保持原 token。`token` 明文**只进落库路径**，不得回显。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsObsSourceSaveDto {
+    /// true = 修改既有源（按 `code` 定位）；false = 新建
+    pub update: bool,
+    /// 源编码（唯一；修改时按它定位目标）
+    pub code: String,
+    pub name: Option<String>,
+    pub tags: Option<Vec<String>>,
+    /// 仅标准协议（metric: prometheus / trace: jaeger）；`None` 按 kind 取默认
+    pub api_type: Option<String>,
+    /// 基地址（新建必填）
+    pub base_url: Option<String>,
+    /// 业务封装信封路径（metric）
+    pub series_path: Option<String>,
+    /// 标签发现查询（metric）
+    pub tag_queries: Option<String>,
+    /// none / bearer
+    pub auth_scheme: Option<String>,
+    /// 明文 token（加密入库；不回显；`None`/空串 = 保持原值）
+    pub token: Option<String>,
+    /// 出网白名单（每行一条）
+    pub allowlist: Option<String>,
+    pub allow_intranet: Option<bool>,
+    pub remark: Option<String>,
+}
+
+/// 链路查询条件（全部可选；`trace_id` 存在时优先按 TraceID 精确查询）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTraceQueryReq {
+    /// 精确 TraceID（优先于其他条件）
+    pub trace_id: Option<String>,
+    /// 服务名（可选）
+    pub service: Option<String>,
+    /// 操作/接口名（可选）
+    pub operation: Option<String>,
+    /// 状态过滤：all / error / success（可选）
+    pub state: Option<String>,
+    /// 最小耗时（毫秒，可选）
+    pub min_duration_ms: Option<u64>,
+    /// 时间范围起点（Unix 毫秒，可选）
+    pub start_ms: Option<u64>,
+    /// 时间范围终点（Unix 毫秒，可选）
+    pub end_ms: Option<u64>,
+    /// 回看时长（分钟，可选；start_ms/end_ms 均缺省时生效）
+    pub lookback_minutes: Option<u64>,
+    /// 返回条数上限（可选）
+    pub limit: Option<u32>,
 }
 
 /// 指标采样 VO

@@ -183,6 +183,22 @@ pub async fn write_back_test_result(
     }
 }
 
+/// 连接测试在**连接层直接报错**（`Err`，非 `ok=false`）时的状态回写：一律置离线。
+///
+/// `SshConnectionPool::test_connection` 约定「连接/执行失败返回 `ok=false`」，
+/// 只有取资产失败、插件通道异常等才返回 `Err`；这些同属「连不上」，若不回写会让
+/// `ops_server.status` 停留在旧值（如仍显示在线），故与 [`write_back_test_result`]
+/// 的失败分支保持一致：`status=offline`（`last_connected_at` 保留最近一次成功连接时间，
+/// mapper 传 `None` 时不覆写该列）。
+pub async fn write_back_test_error(ops_server_mapper: &Arc<dyn OpsServerMapper>, server_id: &str) {
+    if let Err(e) = ops_server_mapper
+        .update_status(server_id, "offline", None)
+        .await
+    {
+        tracing::warn!(server_id, error = %e, "[ops] 回写服务器离线状态失败（连接测试报错）");
+    }
+}
+
 /// 路径/参数注入校验：禁 `;` `|` `` ` `` `$()` `>` `<` `"` 换行
 pub fn validate_no_injection(s: &str) -> Result<(), String> {
     for bad in [";", "|", "`", "$(", ">", "<", "\"", "\n", "\r"] {

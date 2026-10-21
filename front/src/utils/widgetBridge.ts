@@ -7,8 +7,11 @@
  * 职责：
  * 1. 注入 SDK：把 window.axiom（getData/onPush）bootstrap 脚本拼进组件 HTML
  * 2. 白名单转发：组件请求的 source 白名单映射到现有 Tauri 命令，多余参数丢弃；
- *    特殊 source `http` 走 widget_http_fetch 受控外网代理（域名白名单 + SSRF 校验在 Rust 侧）
- * 3. 限流与缓存：同一数据源（http 按 URL）最小间隔内复用上次结果，防止组件刷爆 IPC
+ *    特殊 source `http` 走 widget_http_fetch 受控外网取数代理（主机不限制；SSRF/内网与请求头放行在 Rust 侧）
+ *    （可观测桥 `metricSources`/`traceSources`/`promql`/`traces` 不走看板 http 桥：
+ *     它们走指标源/链路源自己的出网白名单与 http_egress 校验）
+ * 3. 限流与缓存：同一数据源的「同一参数」最小间隔内复用上次结果（http 按 URL，
+ *    内置源按 source + 实际请求参数指纹），防止组件刷爆 IPC，同时避免同源不同参数串数据
  * 4. Mock 兼容：白名单函数统一走 invokeCommand，VITE_MOCK=true 时自动回 mock 数据
  */
 
@@ -44,7 +47,7 @@ interface WidgetResponse {
     error?: string
 }
 
-/** 同一 source 的最小取数间隔（ms），窗口内直接复用缓存 */
+/** 同一数据源「同一参数」的最小取数间隔（ms），窗口内直接复用缓存 */
 const RATE_LIMIT_MS = 3000
 
 /** http 数据源按 URL 的最小取数间隔（ms）：实时看板轮询外部接口用，比内置数据源更宽松 */
@@ -52,77 +55,139 @@ const HTTP_RATE_LIMIT_MS = 1000
 
 // ─── 白名单：source → 后端命令（参数只取固定形状，多余丢弃） ──
 
-type SourceHandler = (params: Record<string, unknown>) => Promise<unknown>
+/**
+ * 取数计划：把组件参数一次性归一成实际请求（纯函数，不发 IPC）。
+ * 缓存键直接取自 `args`，因此「归一后的参数」与「缓存指纹」天然一致：
+ * 缺省值与显式默认值命中同一键；同一 source 的不同参数（如同一组件里两个 promql 面板的不同 query）
+ * 各自独立限流缓存，不会在限流窗口内互相串数据。
+ */
+type SourcePlan = { command: string; args: Record<string, unknown> }
+type SourcePlanner = (params: Record<string, unknown>) => SourcePlan
 
 const num = (v: unknown, fallback: number): number => (typeof v === 'number' && v > 0 ? v : fallback)
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 
-const ALLOWED_SOURCES: Record<string, SourceHandler> = {
+const IPC_SOURCES: Record<string, SourcePlanner> = {
     // ── 监控分组 ──
-    servers: () => invoker('ops_server_list', { keyword: undefined }),
-    metricLatest: () => invoker('ops_metric_latest'),
-    metricSeries: (p) =>
-        invoker('ops_metric_series', {
-            serverId: str(p.serverId) ?? '',
-            minutes: num(p.minutes, 60),
-        }),
-    services: (p) => invoker('ops_service_list', { serverId: str(p.serverId) ?? '' }),
-    alerts: (p) =>
-        invoker('ops_alert_list', {
-            serverId: str(p.serverId),
-            includeResolved: false,
-            limit: Math.min(num(p.limit, 20), 50),
-        }),
-    alertStats: (p) => invoker('ops_alert_stats', { serverId: str(p.serverId) }),
-    gatewayStatus: () => invoker('ops_gateway_status'),
+    servers: () => ({ command: 'ops_server_list', args: { keyword: undefined } }),
+    metricLatest: () => ({ command: 'ops_metric_latest', args: {} }),
+    metricSeries: (p) => ({
+        command: 'ops_metric_series',
+        args: { serverId: str(p.serverId) ?? '', minutes: num(p.minutes, 60) },
+    }),
+    services: (p) => ({ command: 'ops_service_list', args: { serverId: str(p.serverId) ?? '' } }),
+    alerts: (p) => ({
+        command: 'ops_alert_list',
+        args: { serverId: str(p.serverId), includeResolved: false, limit: Math.min(num(p.limit, 20), 50) },
+    }),
+    alertStats: (p) => ({ command: 'ops_alert_stats', args: { serverId: str(p.serverId) } }),
+    gatewayStatus: () => ({ command: 'ops_gateway_status', args: {} }),
     // ── 数据库分组 ──
-    datasources: () => invoker('datasource_list', { keyword: undefined }),
-    dbMetricLatest: () => invoker('datasource_metric_latest'),
-    dbMetricSeries: (p) =>
-        invoker('datasource_metric_series', {
-            datasourceId: str(p.datasourceId) ?? '',
-            minutes: num(p.minutes, 60),
-        }),
+    datasources: () => ({ command: 'datasource_list', args: { keyword: undefined } }),
+    dbMetricLatest: () => ({ command: 'datasource_metric_latest', args: {} }),
+    dbMetricSeries: (p) => ({
+        command: 'datasource_metric_series',
+        args: { datasourceId: str(p.datasourceId) ?? '', minutes: num(p.minutes, 60) },
+    }),
     // ── 历史与分析分组 ──
-    metricDailySeries: (p) =>
-        invoker('ops_metric_daily_series', {
+    metricDailySeries: (p) => ({
+        command: 'ops_metric_daily_series',
+        args: {
             serverId: str(p.serverId) ?? '',
             metric: str(p.metric) ?? 'cpu',
             fromDay: str(p.fromDay) ?? '',
             toDay: str(p.toDay) ?? '',
-        }),
-    predictions: () => invoker('ops_prediction_all'),
-    capacity: () => invoker('ops_analysis_capacity'),
+        },
+    }),
+    predictions: () => ({ command: 'ops_prediction_all', args: {} }),
+    capacity: () => ({ command: 'ops_analysis_capacity', args: {} }),
     // ── 工作流分组 ──
-    serverGroups: () => invoker('ops_group_tree'),
-    findings: (p) =>
-        invoker('ops_finding_list', { page: num(p.page, 1), pageSize: num(p.pageSize, 50) }),
-    scanTasks: () => invoker('ops_scan_task_list'),
-    reports: (p) =>
-        invoker('ops_report_list', { reportType: str(p.reportType) ?? 'daily', limit: Math.min(num(p.limit, 5), 20) }),
-    auditLogs: (p) =>
-        invoker('ops_audit_list', {
+    serverGroups: () => ({ command: 'ops_group_tree', args: {} }),
+    findings: (p) => ({
+        command: 'ops_finding_list',
+        args: { page: num(p.page, 1), pageSize: num(p.pageSize, 50) },
+    }),
+    scanTasks: () => ({ command: 'ops_scan_task_list', args: {} }),
+    reports: (p) => ({
+        command: 'ops_report_list',
+        args: { reportType: str(p.reportType) ?? 'daily', limit: Math.min(num(p.limit, 5), 20) },
+    }),
+    auditLogs: (p) => ({
+        command: 'ops_audit_list',
+        args: {
             filter: {
                 keyword: undefined,
                 page: num(p.page, 1),
                 size: Math.min(num(p.size, 10), 50),
             },
-        }),
-    backups: (p) =>
-        invoker('ops_backup_list', { serverId: str(p.serverId), filePath: undefined }),
-    schedules: (p) =>
-        invoker('page_schedule_tasks', {
-            page: num(p.page, 1),
-            size: Math.min(num(p.size, 20), 50),
-        }),
-    todos: (p) =>
-        invoker('page_todo_items', {
-            keyword: undefined,
-            page: num(p.page, 1),
-            size: Math.min(num(p.size, 20), 50),
-        }),
-    notifications: () => invoker('notification_unread', {}),
-    // ── 本地分组（宿主直接计算，不走后端） ──
+        },
+    }),
+    backups: (p) => ({
+        command: 'ops_backup_list',
+        args: { serverId: str(p.serverId), filePath: undefined },
+    }),
+    schedules: (p) => ({
+        command: 'page_schedule_tasks',
+        args: { page: num(p.page, 1), size: Math.min(num(p.size, 20), 50) },
+    }),
+    todos: (p) => ({
+        command: 'page_todo_items',
+        args: { keyword: undefined, page: num(p.page, 1), size: Math.min(num(p.size, 20), 50) },
+    }),
+    notifications: () => ({ command: 'notification_unread', args: {} }),
+    // ── 可观测分组（高级模式：指标 / 链路近实时看板；秒级轮询，按参数指纹独立限流缓存） ──
+    // 源编码 `code` 由组件传入（通常来自 metricSources / traceSources 清单桥的选择器）：
+    // 这里**不猜、不注入缺省源**——缺省交给后端（= 默认源，控制台行为一致），
+    // 未知编码由后端报错（错误串含可用编码），原样抛给组件渲染，避免静默空数据。
+    // 出网安全：指标/链路源走该源自己的 allowlist + Rust 侧 http_egress，
+    // **不经过**看板 HTTP 白名单（那道白名单只约束 `http` 源）。
+    metricSources: () => ({ command: 'ops_obs_source_list', args: { kind: 'metric' } }),
+    traceSources: () => ({ command: 'ops_obs_source_list', args: { kind: 'trace' } }),
+    // 链路服务清单：`traces` 条件检索要求 `service`（后端缺省会报
+    // 「标准 Jaeger 查询需要服务名（service）」），组件靠这个桥拿到服务名再查询——
+    // 否则「源清单 → 选择器 → 按源查询」在链路侧断掉。参数 `{ code }` 可选（缺省 = 默认链路源）。
+    traceServices: (p) => ({ command: 'ops_trace_services', args: { code: str(p.code) } }),
+    // 指标标签深钻（标签名 + 全部取值）：组件用它自动生成 PromQL 过滤维度。
+    // `refresh` 缺省 false = 命中后端缓存；true = 强制重新发现（会真打该源，轮询间隔别低于 60s）。
+    metricTags: (p) => ({
+        command: 'ops_metric_tags',
+        args: { refresh: p.refresh === true, code: str(p.code) },
+    }),
+    promql: (p) => ({
+        command: 'ops_metric_query',
+        args: {
+            query: str(p.query) ?? '',
+            code: str(p.code),
+            rangeMinutes: num(p.rangeMinutes, 5),
+            stepSecs: num(p.stepSecs, 15),
+            limit: Math.min(num(p.limit, 20), 100),
+        },
+    }),
+    traces: (p) => ({
+        command: 'ops_trace_search',
+        args: {
+            // `code` 是 `ops_trace_search` 的**顶层**可选参数（`OpsTraceSearchParams` 内无 code 字段，
+            // 该结构体还被 tools 侧穷举字面量构造）
+            code: str(p.code),
+            req: {
+                traceId: str(p.traceId),
+                service: str(p.service),
+                operation: str(p.operation),
+                // state 仅支持 'all' / 'error'（**不支持 success**：Jaeger 无服务端「非 error」过滤）；
+                // 这里原样透传、由后端明确报错，前端**不**把它静默降级成 'all'
+                state: str(p.state),
+                minDurationMs: typeof p.minDurationMs === 'number' ? p.minDurationMs : undefined,
+                limit: Math.min(num(p.limit, 15), 100),
+                lookbackMinutes: num(p.lookbackMinutes, 30),
+                startMs: typeof p.startMs === 'number' ? p.startMs : undefined,
+                endMs: typeof p.endMs === 'number' ? p.endMs : undefined,
+            },
+        },
+    }),
+}
+
+// ── 本地分组（宿主直接计算，不走后端；无参数，按 source 名缓存） ──
+const LOCAL_SOURCES: Record<string, () => Promise<unknown>> = {
     theme: () =>
         Promise.resolve({
             dark: window.matchMedia('(prefers-color-scheme: dark)').matches,
@@ -132,9 +197,25 @@ const ALLOWED_SOURCES: Record<string, SourceHandler> = {
 }
 
 /**
+ * 稳定序列化（对象键排序 + 丢弃 undefined）：把实际请求参数指纹化成缓存键的一部分。
+ * 丢弃 undefined 使「未传参数」与「显式 undefined」同键；排序保证参数书写顺序不影响键。
+ */
+function stableKey(value: unknown): string {
+    if (value === undefined) return ''
+    if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? ''
+    if (Array.isArray(value)) return `[${value.map(stableKey).join(',')}]`
+    const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableKey(v)}`).join(',')}}`
+}
+
+/**
  * HTTP 数据源（特殊 source）：受控外网取数代理，走 widget_http_fetch 命令。
- * 域名白名单在 设置-看板 HTTP 白名单 维护（system_config.widgetHttpAllowlist）；
- * 参数在此白名单化（形状固定），headers 仅透传 Authorization/Content-Type/Accept（Rust 侧再过滤）。
+ * **主机不限制**（任意 http/https；内网/保留地址由「允许访问内网地址」开关控制，Rust 侧校验）；
+ * 请求头白名单在 设置 → 运维配置 → 看板 → 请求头白名单 维护（system_config.widgetHttpHeaderAllowlist）；
+ * 参数在此白名单化（形状固定），headers 全量透传（仅做字符串值过滤，**头名原样透传**），
+ * 放行/拒绝一律由 Rust 侧按请求头白名单判定（大小写不敏感匹配，未放行的头名按调用方原始写法点名报错）。
  */
 async function fetchHttpSource(params: Record<string, unknown>): Promise<unknown> {
     const url = str(params.url)
@@ -145,10 +226,10 @@ async function fetchHttpSource(params: Record<string, unknown>): Promise<unknown
     const rawHeaders = params.headers
     if (rawHeaders && typeof rawHeaders === 'object') {
         for (const [k, v] of Object.entries(rawHeaders as Record<string, unknown>)) {
-            const key = k.toLowerCase()
-            if ((key === 'authorization' || key === 'content-type' || key === 'accept') && typeof v === 'string') {
-                headers[key] = v
-            }
+            // 只做字符串值过滤，头名**原样透传**（保留作者写法）——放行判定与大小写不敏感匹配都在 Rust 侧。
+            // 两点都不要在这里做：① 静默丢弃未放行的头会让白名单配置永远不生效（后端也报不出错）；
+            // ② toLowerCase 会把后端错误文案里的头名永远变成小写，与后端「按调用方原始大小写点名」的口径不一致。
+            if (typeof v === 'string') headers[k] = v
         }
     }
     return invoker('widget_http_fetch', {
@@ -381,15 +462,29 @@ export function mountWidget(
 
     async function resolveSource(source: string, params: Record<string, unknown>): Promise<unknown> {
         const isHttp = source === 'http'
-        if (!isHttp && !ALLOWED_SOURCES[source]) throw new Error(`未知数据源：${source}`)
-        // http 数据源按 URL 分别限流缓存（同一看板可能轮询多个接口）；其余 source 按名缓存
-        const cacheKey = isHttp ? `http:${String(params.url ?? '')}` : source
+        // 取数计划在这里一次性归一参数（缺省值填齐），缓存键直接取其 args
+        const plan = IPC_SOURCES[source]?.(params)
+        const local = LOCAL_SOURCES[source]
+        let run: () => Promise<unknown>
+        if (isHttp) run = () => fetchHttpSource(params)
+        else if (plan) run = () => invoker(plan.command, plan.args)
+        else if (local) run = local
+        else throw new Error(`未知数据源：${source}`)
+        // 缓存 / inflight 键：
+        // - http 按 URL 分键（既有语义，1s 限流）
+        // - 内置源按「source + 实际请求参数指纹」分键：同一组件内不同参数（如两个 promql 面板的不同 query）
+        //   各自独立缓存，不会在 3s 限流窗口内互相串数据；缺省与显式默认值同键，不产生重复请求
+        const cacheKey = isHttp
+            ? `http:${String(params.url ?? '')}`
+            : plan
+                ? `${source}:${stableKey(plan.args)}`
+                : source
         const limitMs = isHttp ? HTTP_RATE_LIMIT_MS : RATE_LIMIT_MS
         const cached = cache.get(cacheKey)
         if (cached && Date.now() - cached.at < limitMs) return cached.data
         const running = inflight.get(cacheKey)
         if (running) return running
-        const task = (isHttp ? fetchHttpSource(params) : ALLOWED_SOURCES[source](params))
+        const task = run()
             .then((data) => {
                 cache.set(cacheKey, { at: Date.now(), data })
                 return data
@@ -419,7 +514,15 @@ export function mountWidget(
         try {
             res.data = await resolveSource(String(req.source ?? ''), req.params ?? {})
         } catch (err) {
-            res.error = err instanceof Error ? err.message : String(err)
+            // 组件侧只拿得到文案，这里必须统一取出可读错误：Error.message → 后端 `{ code, message }`
+            // / `{ code, msg }` → 兜底字符串化；否则组件显示 `[object Object]`（后端文案被吃掉的假象）。
+            const raw = err as { message?: unknown; msg?: unknown } | null | undefined
+            let text = ''
+            if (err instanceof Error) text = err.message
+            else if (typeof raw?.message === 'string') text = raw.message
+            else if (typeof raw?.msg === 'string') text = raw.msg
+            else text = String(err)
+            res.error = text
         }
         iframe.contentWindow?.postMessage(res, '*')
     }

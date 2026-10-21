@@ -18,8 +18,8 @@ use chrono::Datelike;
 use crab_storage::{
     OpsAlertMapper, OpsAlertPo, OpsAuditLogMapper, OpsAuditLogPage, OpsAuditQueryFilter,
     OpsDatasourceMapper, OpsDatasourceMetricDailyMapper, OpsDatasourceMetricDailyPo,
-    OpsDatasourcePo, OpsMetricDailyMapper, OpsReportMapper, OpsReportPo, OpsServerMapper,
-    OpsServerPo, OpsServerStatusLogMapper, SystemConfigMapper,
+    OpsDatasourcePo, OpsReportMapper, OpsReportPo, OpsServerMapper, OpsServerPo,
+    OpsServerStatusLogMapper, SystemConfigMapper,
 };
 
 /// 报表类型
@@ -42,7 +42,6 @@ pub struct OpsReportEngine {
     ops_alert_mapper: Arc<dyn OpsAlertMapper>,
     ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
     ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
-    ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
     ops_report_mapper: Arc<dyn OpsReportMapper>,
     system_config_mapper: Arc<dyn SystemConfigMapper>,
     ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
@@ -56,7 +55,6 @@ impl OpsReportEngine {
         ops_alert_mapper: Arc<dyn OpsAlertMapper>,
         ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
         ops_server_status_log_mapper: Arc<dyn OpsServerStatusLogMapper>,
-        ops_metric_daily_mapper: Arc<dyn OpsMetricDailyMapper>,
         ops_report_mapper: Arc<dyn OpsReportMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
         ops_datasource_mapper: Arc<dyn OpsDatasourceMapper>,
@@ -67,7 +65,6 @@ impl OpsReportEngine {
             ops_alert_mapper,
             ops_audit_log_mapper,
             ops_server_status_log_mapper,
-            ops_metric_daily_mapper,
             ops_report_mapper,
             system_config_mapper,
             ops_datasource_mapper,

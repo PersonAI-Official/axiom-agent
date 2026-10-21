@@ -111,6 +111,8 @@
 .ops-root .ops-input:focus {
   border-color: rgba(var(--app-accent-rgb), 0.6);
 }
+/* 带前置图标的输入框：覆盖 padding-left 时必须用「两级类名」写法（如 .search-box .search-input），
+   否则与其上方 .ops-input 的 padding 简写同特异度，被覆盖后图标会压住 placeholder */
 
 /* 细网格背景 */
 .ops-root .ops-bg-grid {

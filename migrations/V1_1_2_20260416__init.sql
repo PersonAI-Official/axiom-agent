@@ -306,7 +306,9 @@ CREATE TABLE IF NOT EXISTS `ops_server` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `group_id` VARCHAR(60) NOT NULL DEFAULT '',       -- 所属分组（空=未分组）
-    `notify_channel_ids` TEXT NOT NULL DEFAULT ''    -- 通知渠道ID列表(JSON数组字符串，空=继承全局)
+    `notify_channel_ids` TEXT NOT NULL DEFAULT '',    -- 通知渠道ID列表(JSON数组字符串，空=继承全局)
+    `metric_source` VARCHAR(20) NOT NULL DEFAULT 'ssh', -- 指标来源模式：ssh / prometheus / mixed
+    `metric_instance` VARCHAR(500) NOT NULL DEFAULT ''    -- Prometheus 实例标签（空=继承 host:port）
 );
 
 CREATE INDEX IF NOT EXISTS `idx_ops_server_status` ON `ops_server` (`status`);
@@ -357,6 +359,7 @@ CREATE TABLE IF NOT EXISTS `ops_server_metric` (
     `thread_count` INTEGER NOT NULL DEFAULT 0,   -- 系统线程总数（/proc/PID/task 目录计数，0 表示不可用）
     `max_threads` INTEGER NOT NULL DEFAULT 0,    -- 内核线程上限（/proc/sys/kernel/threads-max，0 表示不可用）
     `max_bandwidth` REAL NOT NULL DEFAULT 0,     -- 网络最大带宽 KB/s（up 状态物理网卡速率之和，0 表示不可用）
+    `source` VARCHAR(20) NOT NULL DEFAULT 'ssh', -- 指标来源（ssh / prometheus / ...）
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP -- 采样时间
 );
 
@@ -723,3 +726,28 @@ CREATE TABLE IF NOT EXISTS `ops_widget` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ============================================
+-- 可观测数据源清单（指标源 / 链路源；工具与看板按 code 指定源查询；不参与服务器采集）
+-- ============================================
+CREATE TABLE IF NOT EXISTS `ops_obs_source` (
+    `id` INTEGER PRIMARY KEY AUTOINCREMENT,
+    `code` TEXT NOT NULL,                          -- 唯一编码（大小写不敏感、去空格后唯一）
+    `kind` TEXT NOT NULL,                          -- 'metric' 指标源 / 'trace' 链路源
+    `name` TEXT NOT NULL DEFAULT '',               -- 显示名
+    `tags` TEXT NOT NULL DEFAULT '',               -- 逗号分隔标签
+    `api_type` TEXT NOT NULL DEFAULT 'prometheus', -- prometheus 原生 / custom 业务封装 / jaeger
+    `base_url` TEXT NOT NULL DEFAULT '',
+    `series_path` TEXT NOT NULL DEFAULT '',        -- 业务封装信封路径（如 data）
+    `tag_queries` TEXT NOT NULL DEFAULT '',        -- 标签发现查询（一行一个 PromQL；空 = 内置默认 up）
+    `auth_scheme` TEXT NOT NULL DEFAULT 'bearer',  -- none / bearer
+    `token` TEXT NOT NULL DEFAULT '',              -- 密文（v1: 前缀），禁止明文
+    `allowlist` TEXT NOT NULL DEFAULT '',          -- 出网白名单，每行一条
+    `allow_intranet` INTEGER NOT NULL DEFAULT 1,
+    `remark` TEXT NOT NULL DEFAULT '',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS `uq_ops_obs_source_kind_code`
+    ON `ops_obs_source` (`kind`, lower(trim(`code`)));

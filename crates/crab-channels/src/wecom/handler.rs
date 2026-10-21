@@ -123,6 +123,8 @@ pub fn build_listener(
                 agent_id,
                 content: content.clone(),
                 sender_id: user_id.unwrap_or_default(),
+                // 企业微信暂不透传群 ID（后续需要按群拆会话时在这里填）
+                group_id: None,
                 msg_id,
                 files: vec![],
             };

@@ -28,6 +28,12 @@ const baseUrl = ref('')
 const accountId = ref('')
 const userId = ref('')
 const runtimeError = ref('')
+// task-85：两个「渠道消息展示」开关已移出本面板（它们是**对所有渠道生效**的通用配置），
+// 现由通道配置页顶部独立的 `ChannelDisplayPanel.vue` 承载并走
+// `get_channel_display_config` / `update_channel_display_config`。
+// 本面板只保留微信自身设置（启用 / 重新扫码 / 绑定状态）。
+// 会话是否已失效（后端类型化标志，来自网关 errcode=-14）：Token 已保存 ≠ 会话可用
+const sessionExpired = ref(false)
 const qrStatus = ref('idle')
 const qrcode = ref('')
 const qrcodeUrl = ref('')
@@ -44,6 +50,11 @@ const isQrPageUrl = computed(() => /^https?:\/\//i.test(qrcodeUrl.value))
 const qrPayload = computed(() => qrcodeUrl.value || qrcode.value)
 
 const statusText = computed(() => {
+    // 会话已失效优先于「已绑定」：网关 errcode=-14 后 Token 仍在，但收发消息都不会成功。
+    // 正在走扫码流程（waiting/scanned）时让位给扫码状态，避免与二维码提示互相打架。
+    if (sessionExpired.value && tokenConfigured.value && !isPollingStatus.value) {
+        return '会话已失效'
+    }
     switch (qrStatus.value) {
     case 'waiting':
     case 'pending':
@@ -63,6 +74,9 @@ const statusText = computed(() => {
 })
 
 const statusClass = computed(() => {
+    if (sessionExpired.value && tokenConfigured.value && !isPollingStatus.value) {
+        return 'danger'
+    }
     if (qrStatus.value === 'confirmed' || tokenConfigured.value) {
         return 'success'
     }
@@ -73,6 +87,15 @@ const statusClass = computed(() => {
         return 'pending'
     }
     return 'idle'
+})
+
+// 「客户端」显示的是实例是否存在；会话失效后长轮询已退出，实例仍存在（is_running 只看实例），
+// 直接显示「运行中」会误导用户，这里按失效态改写文案。
+const clientStatusText = computed(() => {
+    if (sessionExpired.value) {
+        return '已停止（会话失效）'
+    }
+    return clientRunning.value ? '运行中' : '未启动'
 })
 
 const openQrDialog = () => {
@@ -92,6 +115,7 @@ const applyConfig = (res: any, syncEnabled = false) => {
     accountId.value = String(res?.accountId || '')
     userId.value = String(res?.userId || '')
     runtimeError.value = String(res?.runtimeError || '')
+    sessionExpired.value = Boolean(res?.sessionExpired)
 }
 
 const applyStatus = (res: any) => {
@@ -179,7 +203,9 @@ const pollStatus = async () => {
                 qrDialogVisible.value = false
                 ElMessage.success('微信扫码绑定成功')
             }
-            await loadConfigOnly()
+            // 扫码成功后后端已自动落 enabled=true 并启动渠道，必须同步回读开关，
+            // 否则随后点「保存」会用旧值(false)覆盖回去、把刚启动的渠道停掉
+            await loadConfigOnly(true)
         }
     } catch (error: any) {
         errorMessage.value = error?.msg || error?.message || '查询扫码状态失败'
@@ -228,6 +254,8 @@ const validate = () => {
 }
 
 const getPayload = () => ({
+    // task-85：仅微信自身设置（enabled）；展示开关已移到全渠道通用配置，
+    // 由 `ChannelDisplayPanel.getPayload()` 经 `update_channel_display_config` 上报
     enabled: enabled.value
 })
 
@@ -254,6 +282,9 @@ watch(qrPayload, (value) => {
             <span class="hint inline-hint">开启后使用扫码绑定的微信账号接收并回复消息</span>
         </el-form-item>
 
+        <!-- task-85：两个「渠道消息展示」开关已从本面板移除 —— 它们是**
+             对所有渠道生效**的通用配置，现位于通道配置页顶部独立小节
+             `ChannelDisplayPanel.vue`（不隶属任何具体渠道分组）。 -->
         <template v-if="enabled">
             <div class="weixin-toolbar">
                 <el-button type="primary" plain size="small" :loading="starting || loading" @click="startQrLogin">
@@ -273,6 +304,22 @@ watch(qrPayload, (value) => {
 
             <div v-if="errorMessage" class="hint error-text">{{ errorMessage }}</div>
             <div v-if="runtimeError" class="hint error-text">运行异常：{{ runtimeError }}</div>
+            <div
+                v-if="sessionExpired && tokenConfigured && !isPollingStatus"
+                class="hint error-text"
+            >
+                会话已失效，请重新扫码：Token 已保存但微信网关已拒绝该会话（errcode -14 session
+                timeout）。该会话有效期由微信网关决定，无法自动续期，只能重新扫码登录。
+                <el-button
+                    type="primary"
+                    plain
+                    size="small"
+                    :loading="starting || loading"
+                    @click="startQrLogin"
+                >
+                    重新扫码
+                </el-button>
+            </div>
             <div v-if="qrPayload && isPollingStatus" class="hint qr-entry-hint">二维码已生成，可点击“查看二维码”继续扫码</div>
 
             <div class="meta-grid">
@@ -282,7 +329,7 @@ watch(qrPayload, (value) => {
                 </div>
                 <div class="meta-item">
                     <span class="meta-label">客户端</span>
-                    <span class="meta-value">{{ clientRunning ? '运行中' : '未启动' }}</span>
+                    <span class="meta-value" :class="{ 'error-text': sessionExpired }">{{ clientStatusText }}</span>
                 </div>
                 <div class="meta-item">
                     <span class="meta-label">账号 ID</span>

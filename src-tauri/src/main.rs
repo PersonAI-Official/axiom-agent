@@ -33,8 +33,16 @@ fn main() {
     }
 }
 
+/// 在同步入口里驱动 CLI 子命令的顶层 future。
+///
+/// 复用 tauri 全局运行时（多线程），**不再自建 `tokio::runtime::Runtime`**：
+/// 自建运行时会让 `AppState::new` 内部的同步桥（`block_on_sync`）处于"运行时内再
+/// block_on"的处境，历史缺陷是 CLI 全子命令 panic：
+/// 「Cannot start a runtime from within a runtime」(EXIT=101)。
+/// 现在 CLI 与桌面共用同一个多线程运行时，`block_on_sync` 走 `Handle::try_current()`
+/// + `block_in_place` 分支（见 `config/app_state.rs::block_on_sync`）。
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
-    tokio::runtime::Runtime::new().unwrap().block_on(fut)
+    tauri::async_runtime::block_on(fut)
 }
 
 /// Windows release 为 GUI 子系统、无控制台；CLI 子命令附着到父控制台以获得

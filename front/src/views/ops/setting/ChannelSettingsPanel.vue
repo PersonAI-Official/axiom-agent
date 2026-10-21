@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import ChannelDisplayPanel from './ChannelDisplayPanel.vue'
 import WeixinChannelPanel from './WeixinChannelPanel.vue'
 
 type ChannelForm = {
@@ -33,9 +34,12 @@ const updateForm = <K extends keyof ChannelForm>(key: K, value: ChannelForm[K]) 
 }
 
 const weixinPanelRef = ref<any>(null)
+// 通用「消息展示」小节（对所有渠道生效，task-85）：与微信面板并列的独立小节
+const displayPanelRef = ref<any>(null)
 
 const load = async () => {
     await weixinPanelRef.value?.load?.()
+    await displayPanelRef.value?.load?.()
 }
 
 const stopPolling = () => {
@@ -50,15 +54,29 @@ const getWeixinPayload = () => {
     return weixinPanelRef.value?.getPayload?.()
 }
 
+/** 通用「消息展示」保存载荷（task-85）：同样并入页面既有保存流程，无独立保存按钮 */
+const getChannelDisplayPayload = () => {
+    return displayPanelRef.value?.getPayload?.()
+}
+
 defineExpose({
     load,
     stopPolling,
     validate,
-    getWeixinPayload
+    getWeixinPayload,
+    getChannelDisplayPayload
 })
 </script>
 
 <template>
+    <!-- 通用「消息展示」小节（task-85）：位于通道配置页**顶部**、各渠道分组**之外**，
+         与「企业微信 / 微信 / 飞书」并列同级 —— 该配置对**所有渠道**生效，
+         故不得放进任何具体渠道分组内部。 -->
+    <section class="section-card">
+        <div class="section-title">消息展示（对所有渠道生效）</div>
+        <ChannelDisplayPanel ref="displayPanelRef" />
+    </section>
+
     <section class="section-card">
         <div class="section-title">企业微信</div>
         <div class="section-grid">

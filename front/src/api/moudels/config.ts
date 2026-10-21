@@ -194,7 +194,7 @@ const config = {
         opsVirusProcFp,
         opsVirusLkmFp,
         opsVirusFilePattern,
-        widgetHttpAllowlist,
+        widgetHttpHeaderAllowlist,
         widgetHttpAllowIntranet,
         opsNotifyRouteCritical,
         opsNotifyRouteWarning,
@@ -255,7 +255,7 @@ const config = {
                 opsVirusProcFp,
                 opsVirusLkmFp,
                 opsVirusFilePattern,
-                widgetHttpAllowlist,
+                widgetHttpHeaderAllowlist,
                 widgetHttpAllowIntranet,
                 opsNotifyRouteCritical,
                 opsNotifyRouteWarning,
@@ -383,6 +383,24 @@ const config = {
     async updateWeixinConfig({enabled, baseUrl}: {enabled?: boolean, baseUrl?: string}) {
         return await invokeCommand('update_weixin_config', {
             config: { enabled, baseUrl },
+        })
+    },
+    /**
+     * 通用「消息展示」配置（task-85）：**对所有渠道生效**，不属于任何单一渠道。
+     * 后端 task-84 冻结契约：`get_channel_display_config` → `{showThinkingSummary, showToolProgress}`，
+     * `update_channel_display_config` ← 同形（`Option<bool>` + `serde(default)`：缺字段＝不覆盖）。
+     * 回读严格 `=== true`：字段缺失 ⇒ false。
+     */
+    async getChannelDisplayConfig() {
+        const res: any = await invokeCommand('get_channel_display_config')
+        return {
+            showThinkingSummary: res?.showThinkingSummary === true,
+            showToolProgress: res?.showToolProgress === true,
+        }
+    },
+    async updateChannelDisplayConfig({showThinkingSummary, showToolProgress}: {showThinkingSummary?: boolean, showToolProgress?: boolean}) {
+        return await invokeCommand('update_channel_display_config', {
+            config: { showThinkingSummary, showToolProgress },
         })
     },
     async startWeixinQrLogin() {

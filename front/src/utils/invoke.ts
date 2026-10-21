@@ -79,6 +79,22 @@ export async function invokeCommand<T = unknown>(
             }
             throw err
         }
+        // 非 Error 的 reject：Rust 侧 `Err(AppError)` 经 serde 序列化为普通对象 `{ code, message }`
+        // （见 src-tauri/src/error.rs 的 Serialize 实现）。若不在此归一化，后端错误文案会一路丢失，
+        // 调用方只能拿到 `[object Object]`（看板组件、面板均受影响）。
+        const raw = err as { code?: number; message?: string; msg?: string } | null | undefined
+        const message = typeof raw?.message === 'string' && raw.message
+            ? raw.message
+            : (typeof raw?.msg === 'string' ? raw.msg : '')
+        if (message) {
+            const code = typeof raw?.code === 'number' ? raw.code : 500
+            handleBusinessError(code, message)
+            // 抛出真 Error（`err.message` 可读），同时保留 code/msg 字段，兼容既有 `error?.msg` 取值写法
+            const error = new Error(message) as Error & { code?: number; msg?: string }
+            error.code = code
+            error.msg = message
+            throw error
+        }
         throw err
     }
 }

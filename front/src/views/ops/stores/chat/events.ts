@@ -6,6 +6,25 @@ import type { OpsCommandFinishedPayload, AguiPayload, MsgRef } from './types'
 import { mapExecStatus, formatToolArgs, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, parseExecVoStatus, detectDetachedRunning, parseSessionTime, uid } from './types'
 import type { SubAgentDeps } from './sub_agent'
 import { handleSubAgentEvent } from './sub_agent'
+import type { SessionMetaInput } from './session'
+
+/** `ops_quest_created` 事件载荷（后端后台/渠道新建会话时推送；`sessionKind`/`active` 为 task-72 新增可选字段） */
+export interface QuestCreatedPayload {
+    questId?: unknown
+    title?: unknown
+    questType?: unknown
+    serverIds?: unknown
+    datasourceIds?: unknown
+    createTime?: unknown
+    sessionKind?: unknown
+    active?: unknown
+}
+
+/** `ops_session_title_updated` 事件载荷（标题变更：自动生成标题 / 渠道 `/新会话` 把旧代际改历史名） */
+export interface SessionTitleUpdatedPayload {
+    sessionId?: unknown
+    title?: unknown
+}
 
 /** 事件处理所需依赖（由 store 提供） */
 export interface EventHandlerDeps {
@@ -36,6 +55,16 @@ export interface EventHandlerDeps {
      * CHUNK 直接丢弃，避免在回放文本后重复追加（回放与实时流重叠场景）。
      */
     sealedChunks: Set<string>
+    /**
+     * 登记会话元信息（`sessionKind`/`active`）：`ops_quest_created` 新建行时透传后端字段，
+     * 让「渠道」页签归属与「激活中」标识**无需刷新**即正确（字段缺失时 store 侧按 id 前缀降级）。
+     */
+    recordSessionMeta: (list: SessionMetaInput[]) => void
+    /**
+     * 请求一次**去抖合并**的会话列表增量刷新（外部改了会话表却无本地动作时对账：
+     * 渠道 `/新会话`、渠道首条入站、后端异步建会话、标题事件指向未知会话等）。
+     */
+    scheduleSessionRefresh: (reason: string) => void
     // Methods
     findSession: (id: string) => ChatSession | undefined
     findMessage: (ref: MsgRef) => ChatMessage | undefined
@@ -258,13 +287,17 @@ export function onDbCommandFinished(p: OpsDbCommandFinishedPayload, deps: EventH
 // ---- agui-event 主处理 ----
 
 /**
- * 后端异步创建后台自动 quest 会话（告警分析处理/定时巡检等）时实时插入会话列表。
+ * 后端**新建**会话时实时插入会话列表，并补一次增量刷新。
+ *
+ * 触发方有两类：
+ * - 桌面侧后台自动 quest（告警分析处理/定时巡检等，`drive_ops_chat` 推送）；
+ * - 渠道侧新建代际（`/新会话` 或首条入站，task-72 起 `ensure_channel_session` 也会推本事件）。
+ *
+ * `sessionKind`/`active` 为可选字段：有则透传（渠道会话**不刷新就带「激活中」**），
+ * 缺失时由 store 侧按 id 前缀 `channel-` 降级推断（向后兼容旧后端），随后的一致性刷新再补齐。
  * 新会话不标记 loadedSessions，用户点击进入时由 loadHistory 重放历史事件。
  */
-export function onQuestCreated(
-    p: { questId?: unknown; title?: unknown; questType?: unknown; serverIds?: unknown; datasourceIds?: unknown; createTime?: unknown },
-    deps: EventHandlerDeps
-) {
+export function onQuestCreated(p: QuestCreatedPayload, deps: EventHandlerDeps) {
     const id = typeof p.questId === 'string' && p.questId ? p.questId : ''
     if (!id || deps.findSession(id)) return
     deps.sessions.push({
@@ -283,6 +316,33 @@ export function onQuestCreated(
             typeof p.createTime === 'string' ? p.createTime : undefined
         ),
     })
+    // 后端口径优先：透传新字段。`sessionKind` 缺失则留 undefined（由 store 按 id 前缀降级推断）；
+    // `active` 缺失则视为 false —— 本函数只对新插入的行调用（已有会话在上面就 return 了），
+    // 因此不存在"覆盖掉已知 active=true"的情况，随后的一致性刷新会用后端字段补齐。
+    const kind = p.sessionKind
+    deps.recordSessionMeta([{
+        id,
+        sessionKind: kind === 'channel' || kind === 'inspection' || kind === 'normal' ? kind : undefined,
+        active: p.active === true,
+    }])
+    // 再对账一次完整列表：补齐事件没带的字段（如渠道新代际的 active 计算、旧代际的历史名）
+    deps.scheduleSessionRefresh('quest-created:' + id)
+}
+
+/**
+ * 会话标题变更（后端自动生成标题 / 渠道 `/新会话` 把旧代际改名为「（历史 …）」）：
+ * 已知会话就地改标题；**本地还没有这条会话**时（渠道外部新建先于列表刷新）触发增量刷新补齐。
+ */
+export function onSessionTitleUpdated(p: SessionTitleUpdatedPayload, deps: EventHandlerDeps) {
+    const id = typeof p.sessionId === 'string' ? p.sessionId : ''
+    const title = typeof p.title === 'string' ? p.title : ''
+    if (!id || !title) return
+    const session = deps.findSession(id)
+    if (session) {
+        session.title = title
+        return
+    }
+    deps.scheduleSessionRefresh('title-updated:' + id)
 }
 
 /** 事件携带的时间戳（ISO 字符串）转毫秒，缺失/非法时回退为当前时间 */
@@ -900,35 +960,73 @@ function settleRun(payload: AguiPayload, session: ChatSession, deps: EventHandle
 
 // ---- 事件订阅（全局仅一次，按 messageId/executorId/conversationId 路由） ----
 
+/**
+ * mock/dev 模式下的事件总线：挂在 `globalThis` 上，**只做投递**。
+ *
+ * 为什么需要：`ensureListeners` 原先遇到 `deps.isMock` 直接 return，导致整条事件链在
+ * mock 下完全不可回归（渠道新会话/改名这类"无本地动作"的场景尤其无法验证）。
+ * 总线让 mock 复用**同一张 name→handler 表**（不写第二套假逻辑），由 `emitMockEvent`
+ * 或后端联调时的 dev 工具投递同名事件。
+ *
+ * 用 `globalThis` 而非模块级变量：dev 下同一模块可能被不同模块图各实例化一次
+ * （harness 直接 import 与 app 图），挂全局才能共享同一条总线。
+ */
+type MockEventHandler = (payload: unknown) => void
+const MOCK_EVENT_BUS_KEY = '__axiomMockEventBus'
+
+function mockEventBus(): Map<string, Set<MockEventHandler>> {
+    const g = globalThis as unknown as Record<string, Map<string, Set<MockEventHandler>> | undefined>
+    let bus = g[MOCK_EVENT_BUS_KEY]
+    if (!bus) {
+        bus = new Map<string, Set<MockEventHandler>>()
+        g[MOCK_EVENT_BUS_KEY] = bus
+    }
+    return bus
+}
+
+function mockBusListen(name: string, handler: MockEventHandler) {
+    const bus = mockEventBus()
+    const set = bus.get(name) ?? new Set<MockEventHandler>()
+    set.add(handler)
+    bus.set(name, set)
+}
+
+/**
+ * 投递一个 mock 事件（事件名与载荷同真实 Tauri 事件一致）。
+ * 返回是否有监听者消费（无监听者说明监听尚未注册，可据此判断时机）。
+ */
+export function emitMockEvent(name: string, payload: unknown): boolean {
+    const set = mockEventBus().get(name)
+    if (!set || !set.size) return false
+    set.forEach((handler) => handler(payload))
+    return true
+}
+
+/** 事件名 → 处理器：真实模式与 mock 模式**共用同一份函数引用**（不存在两套逻辑） */
+function eventHandlers(deps: EventHandlerDeps): Array<[string, MockEventHandler]> {
+    return [
+        ['agui-event', (p) => onAguiEvent(p as AguiPayload, deps)],
+        // 后台自动 quest（告警分析处理/定时巡检等）与渠道新代际的会话创建：实时插入 + 对账刷新
+        ['ops_quest_created', (p) => onQuestCreated(p as QuestCreatedPayload, deps)],
+        ['ops_command_finished', (p) => { void onCommandFinished(p as OpsCommandFinishedPayload, deps) }],
+        ['ops_db_command_pending', (p) => onDbCommandPending(p as OpsDbCommandPendingPayload, deps)],
+        ['ops_db_command_confirmed', (p) => onDbCommandConfirmed(p as OpsDbCommandResolvedPayload, deps)],
+        ['ops_db_command_cancelled', (p) => onDbCommandCancelled(p as OpsDbCommandResolvedPayload, deps)],
+        ['ops_db_command_finished', (p) => onDbCommandFinished(p as OpsDbCommandFinishedPayload, deps)],
+        // 标题变更：已知会话就地改名，未知会话触发增量刷新
+        ['ops_session_title_updated', (p) => onSessionTitleUpdated(p as SessionTitleUpdatedPayload, deps)],
+    ]
+}
+
 export async function ensureListeners(deps: EventHandlerDeps) {
-    if (deps.listenersStarted || deps.isMock) return
+    if (deps.listenersStarted) return
     deps.setListenersStarted(true)
-    deps.unlisteners.push(
-        await listen<AguiPayload>('agui-event', (e) => onAguiEvent(e.payload, deps)),
-        // 后台自动 quest（告警分析处理/定时巡检等）会话创建事件：实时插入会话列表
-        await listen<{ questId?: unknown; title?: unknown; questType?: unknown; serverIds?: unknown; createTime?: unknown }>(
-            'ops_quest_created',
-            (e) => onQuestCreated(e.payload, deps)
-        ),
-        await listen<OpsCommandFinishedPayload>('ops_command_finished', (e) => {
-            void onCommandFinished(e.payload, deps)
-        }),
-        await listen<OpsDbCommandPendingPayload>('ops_db_command_pending', (e) =>
-            onDbCommandPending(e.payload, deps)
-        ),
-        await listen<OpsDbCommandResolvedPayload>('ops_db_command_confirmed', (e) =>
-            onDbCommandConfirmed(e.payload, deps)
-        ),
-        await listen<OpsDbCommandResolvedPayload>('ops_db_command_cancelled', (e) =>
-            onDbCommandCancelled(e.payload, deps)
-        ),
-        await listen<OpsDbCommandFinishedPayload>('ops_db_command_finished', (e) =>
-            onDbCommandFinished(e.payload, deps)
-        ),
-        await listen<{ sessionId: string; title: string }>('ops_session_title_updated', (e) => {
-            const { sessionId, title } = e.payload
-            const session = deps.findSession(sessionId)
-            if (session) session.title = title
-        })
-    )
+    const handlers = eventHandlers(deps)
+    if (deps.isMock) {
+        handlers.forEach(([name, handler]) => mockBusListen(name, handler))
+        return
+    }
+    for (const [name, handler] of handlers) {
+        deps.unlisteners.push(await listen(name, (e) => handler((e as { payload: unknown }).payload)))
+    }
 }

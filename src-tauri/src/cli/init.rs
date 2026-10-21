@@ -84,12 +84,3 @@ pub fn build_app_state(db: DbPool) -> AppState {
     AppState::new(db, data_dir, resource_dir)
 }
 
-/// 单运维智能体：agent_id 恒为 default
-pub fn resolve_agent_id() -> String {
-    crate::config::DEFAULT_AGENT_ID.to_string()
-}
-
-/// 单默认工作空间：workspace_id 恒为 default
-pub fn resolve_workspace_id() -> String {
-    crate::config::DEFAULT_WORKSPACE_ID.to_string()
-}

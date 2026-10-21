@@ -20,6 +20,7 @@ import { downloadBinaryFile, downloadTextFile } from '@/utils/download'
 import ExcelJS from 'exceljs'
 import { useOpsServersStore, type AddServerInput, type EditServerInput } from '../stores/servers'
 import { useOpsChatStore } from '../stores/chat'
+import { useStartSession } from '../composables/useStartSession'
 import { formatCores, formatMbTotal, formatPhysicalMemory } from '../meta'
 import type { Server, ServerDetail } from '../types'
 
@@ -27,6 +28,8 @@ const $api = apiList as { ops: typeof opsApi }
 const opsNav = useOpsNavStore()
 const store = useOpsServersStore()
 const chat = useOpsChatStore()
+// 「开始会话」类入口（详情抽屉「对话运维」）必须新建普通会话再进入对话页（task-83）
+const { startNewSession } = useStartSession()
 
 onMounted(() => {
     store.load().catch(() => {
@@ -303,7 +306,7 @@ const flatGroups = computed(() => {
             if (n.children?.length) walk(n.children, depth + 1)
         })
     }
-    walk(groupTree.value, 0)
+    walk(groupTree.value ?? [], 0)
     return result
 })
 
@@ -781,7 +784,7 @@ async function saveProbeUrl(url: string | null) {
       @run-diagnose="runDiagnose"
       @remove-quick-action="removeQuickAction"
       @reconnect="reconnect"
-      @open-chat="opsNav.go('chat')"
+      @open-chat="startNewSession({ serverIds: activeServer ? [activeServer.id] : [] })"
       @bind-url="openProbeUrlDialog"
     />
 
@@ -910,7 +913,7 @@ async function saveProbeUrl(url: string | null) {
   pointer-events: none;
 }
 
-.search-input {
+.search-box .search-input {
   padding-left: 36px;
   font-size: 14px;
 }

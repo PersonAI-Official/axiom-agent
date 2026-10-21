@@ -744,6 +744,9 @@ mod tests {
             update_time: None,
             notify_channel_ids: String::new(),
             group_id: String::new(),
+            // 已废弃：两列仅为兼容保留（外部源不参与采集），测试替身写中性空值
+            metric_source: String::new(),
+            metric_instance: String::new(),
         }
     }
 

@@ -30,7 +30,7 @@ import ExecSqlCard from './ExecSqlCard.vue'
 import { annotationTooltip } from '@/utils/chatAnnotations'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
 import type { ChatMessage, FileDownloadInfo, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
-import { hasProcessContent, isMessageAnswering, hasPinnedCards as msgHasPinnedCards, isPinnedPermission, isPinnedAskUser, isPinnedScriptConfirm } from '../stores/chat/types'
+import { hasProcessContent, isMessageAnswering, hasPinnedCards as msgHasPinnedCards, isPinnedPermission, isPinnedAskUser, isPinnedScriptConfirm, isResultCardTool } from '../stores/chat/types'
 
 const props = defineProps<{
   message: ChatMessage
@@ -70,6 +70,12 @@ const props = defineProps<{
    * 与 Teleport 挂载/追加时机无关，保证执行过程始终按时间顺序展示。
    */
   processOrder?: number
+  /**
+   * 回合是否已收到最终回答（由父级按回合传入，同 `ChatPage.turnReceived`）。
+   * 仅用于"结果型卡片"（看板 createBoard / updateBoard）的提升判定：
+   * 完成态把卡片从执行过程折叠区提升到最终答复之前；流式进行中保持原行为（仍在过程区内）。
+   */
+  processComplete?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -143,6 +149,22 @@ function toggleProcess() {
 const hasPinnedCards = computed(() => msgHasPinnedCards(props.message))
 
 /**
+ * 本消息内的"结果型卡片"（看板 createBoard / updateBoard），按**原始工具调用顺序**排列。
+ * 卡片内容完全来自 `tool.args`（名称/ID/描述/HTML 预览）与 `tool.status`，无额外请求，
+ * 因此历史回放（`history.ts` TOOL_CALL_START 还原 args、TOOL_CALL_END 还原 status）后一致。
+ */
+const resultCardTools = computed(() => (props.message.toolCalls ?? []).filter(isResultCardTool))
+
+/**
+ * 完成态是否把结果型卡片提升到执行过程折叠区外（渲染在最终答复之前）。
+ * 仅当回合已收到最终回答（`processComplete`）时提升 —— 流式进行中卡片仍随过程实时出现在过程区内，
+ * 行为与改动前一致。提升后过程区内的同一张卡片被排除，保证每张卡片**只渲染一次**。
+ */
+const hoistResultCards = computed(
+    () => !isUser.value && props.processComplete === true && resultCardTools.value.length > 0
+)
+
+/**
  * 回合折叠框目标（折叠头消息渲染的 #foldId 容器）当前是否存在于文档中。
  * 目标元素由同回合的兄弟组件（折叠头消息）渲染，Teleport 挂载/启用时目标必须已在文档里，
  * 否则 Teleport 子节点永远不会被挂载，后续对这些"半生"节点的 patch/卸载会触发
@@ -188,6 +210,8 @@ const isRowEmpty = computed(
         !showProcessHeader.value &&
         (props.processOnly || !props.message.content) &&
         (usesFoldTeleport.value || (!processOpen.value && !hasPinnedCards.value)) &&
+        // 提升到折叠区外的结果型卡片仍在本行渲染，行不能判定为空（否则整行隐藏、卡片随之消失）
+        !hoistResultCards.value &&
         !fileDownloads.value.length
 )
 
@@ -1018,14 +1042,19 @@ async function onRejectTool(tool: ToolCallInfo) {
             @cancel="onCancel"
           />
         </div>
-        <!-- createBoard / updateBoard 专用组件卡片：实时预览渲染效果与保存结果，避免 HTML 参数刷屏 -->
-        <div
-          v-else-if="tool.name === 'createBoard' || tool.name === 'updateBoard'"
-          class="process-item"
-          :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
-        >
-          <WidgetToolCard :tool="tool" />
-        </div>
+        <!-- createBoard / updateBoard 专用组件卡片：实时预览渲染效果与保存结果，避免 HTML 参数刷屏。
+             完成态（回合已收到最终回答）时这些"结果型卡片"提升到执行过程折叠区外、最终答复之前
+             渲染（见下方 result-cards 块）；此处按同一条件排除，保证每张卡片只渲染一次。
+             流式进行中不提升，卡片仍按原行为随过程区实时出现。 -->
+        <template v-else-if="isResultCardTool(tool)">
+          <div
+            v-if="!hoistResultCards"
+            class="process-item"
+            :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
+          >
+            <WidgetToolCard :tool="tool" />
+          </div>
+        </template>
         <!-- 通用工具调用卡片 -->
         <div
           v-else
@@ -1114,6 +1143,20 @@ async function onRejectTool(tool: ToolCallInfo) {
           </div>
         </div>
         </Teleport>
+      </div>
+
+      <!-- 结果型卡片（看板 createBoard / updateBoard）提升区：回合收到最终回答后，
+           这些卡片从"执行过程"折叠区提升到这里 —— 位于最终答复**之前**、折叠区**之外**，
+           不随过程折叠隐藏，卡片上的「去看板查看」等按钮始终可点。
+           每张卡片只渲染一次（过程区内按同一条件已排除）；多张卡片保持原始调用顺序。 -->
+      <div v-if="hoistResultCards" class="result-cards">
+        <div
+          v-for="(tool, idx) in resultCardTools"
+          :key="`result-card-${tool.id}#${idx}`"
+          class="process-item result-cards-item"
+        >
+          <WidgetToolCard :tool="tool" />
+        </div>
       </div>
 
       <!-- 文本内容（助手消息按 Markdown 流式渲染，用户消息纯文本）——最终回答始终在折叠区外；
@@ -1549,6 +1592,15 @@ async function onRejectTool(tool: ToolCallInfo) {
   font-size: 13px;
   line-height: 1.6;
   color: var(--app-text-tertiary);
+}
+
+// 结果型卡片提升区（看板 createBoard / updateBoard）：位于执行过程折叠区之外、最终答复之前，
+// 回合完成后卡片不再随过程折叠隐藏。
+.result-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
 // 智能体回答过程区（可折叠：思考/子智能体/命令/工具/结果等；最终回答在折叠区外始终可见）

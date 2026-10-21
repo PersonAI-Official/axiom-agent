@@ -17,6 +17,7 @@ import {
 import PageHeader from '../components/PageHeader.vue'
 import WidgetFrame from '../components/WidgetFrame.vue'
 import { useOpsNavStore } from '../stores/nav'
+import { useStartSession } from '../composables/useStartSession'
 import apiList from '@/api/apiList'
 import type opsApi from '@/api/moudels/ops'
 import type widgetApi from '@/api/moudels/widget'
@@ -28,6 +29,8 @@ const $api = apiList as {
 }
 
 const opsNav = useOpsNavStore()
+// 「开始会话」类入口必须新建普通会话再进入对话页（task-83），不能只跳转
+const { startNewSession } = useStartSession()
 
 const widgets = ref<OpsWidget[]>([])
 const loading = ref(false)
@@ -197,7 +200,8 @@ onUnmounted(() => {
                     <RefreshCw :size="13" />
                     刷新
                 </button>
-                <button class="ops-btn-primary board-btn" @click="opsNav.go('chat')">
+                <!-- task-83：必须先新建普通会话再跳转，否则会落到默认选中的渠道会话「我的微信」 -->
+                <button class="ops-btn-primary board-btn" @click="startNewSession()">
                     <MessageSquarePlus :size="13" />
                     对话新建看板
                 </button>
@@ -212,7 +216,8 @@ onUnmounted(() => {
                 去对话里描述你想要的看板，例如「做一个运维总览看板：CPU、内存、最近告警三张卡」，
                 创建后会自动出现在这里
             </p>
-            <button class="ops-btn-primary board-btn" @click="opsNav.go('chat')">开始对话创建</button>
+            <!-- task-83：同上，新建普通会话后再进入对话页 -->
+            <button class="ops-btn-primary board-btn" @click="startNewSession()">开始对话创建</button>
         </div>
 
         <!-- 看板网格 -->

@@ -109,6 +109,8 @@ pub struct AppState {
     pub ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
     /// 运行软件/服务状态基线（采集器对比监控 + 删除服务器时清理）
     pub ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
+    /// 可观测数据源清单（指标源 / 链路源；工具与看板按 code 指定源查询，不参与采集）
+    pub obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper>,
 
     // ==================== 运维增强 Mapper（Sprint 1~3）====================
     pub ops_notify_channel_mapper: Arc<dyn OpsNotifyChannelMapper>,
@@ -233,6 +235,28 @@ pub struct AppState {
     pub model_context_windows: super::model_window::SharedModelContextWindowCache,
 }
 
+/// 在**同步上下文**里驱动一个 future（config 读取等无法改成 async 的场景）。
+///
+/// 必须**运行时感知**，否则会出现嵌套 block_on：
+/// - CLI：`main.rs` 在 tokio 运行时里驱动整个子命令 future，若这里再调
+///   `tauri::async_runtime::block_on`（内部就是 `Runtime::block_on`）→
+///   panic「Cannot start a runtime from within a runtime」，CLI 全子命令挂掉；
+/// - 桌面：`AppState::new` 由 Tauri setup 在**非运行时上下文**调用，走回原行为。
+///
+/// `block_in_place` 只在多线程运行时合法：CLI（`tokio::runtime::Runtime::new()` /
+/// tauri 全局运行时）与 Tauri 运行时都是多线程；`current_thread` 运行时（如
+/// 默认 `#[tokio::test]`）下它会 panic「can call blocking only when running on the
+/// multi-threaded runtime」——这与旧实现的嵌套 block_on panic 同属"不该这么调"，
+/// 见文件末尾 `block_on_sync_tests` 用 multi_thread flavor 覆盖。
+fn block_on_sync<F: std::future::Future>(fut: F) -> F::Output {
+    match tokio::runtime::Handle::try_current() {
+        // 已在运行时内：让出 worker 后驱动该 future（哨兵 handle 需在闭包外取）
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(fut)),
+        // 不在运行时内（桌面 setup 等）：保持既有行为，复用 tauri 全局运行时
+        Err(_) => tauri::async_runtime::block_on(fut),
+    }
+}
+
 fn read_i64_config(
     mapper: &Arc<dyn SystemConfigMapper>,
     key: &str,
@@ -240,7 +264,7 @@ fn read_i64_config(
     max: i64,
     default: i64,
 ) -> i64 {
-    tauri::async_runtime::block_on(mapper.select_by_key(key))
+    block_on_sync(mapper.select_by_key(key))
         .ok()
         .flatten()
         .and_then(|po| po.config_value)
@@ -256,7 +280,7 @@ fn read_usize_config(
     max: usize,
     default: usize,
 ) -> usize {
-    tauri::async_runtime::block_on(mapper.select_by_key(key))
+    block_on_sync(mapper.select_by_key(key))
         .ok()
         .flatten()
         .and_then(|po| po.config_value)
@@ -385,6 +409,7 @@ impl AppState {
             ops_alert_mapper.clone(),
             ops_server_service_mapper.clone(),
             system_config_mapper.clone(),
+            data_dir.clone(),
         ));
 
         // 运维模式：后台执行注册表 / 5 个 Handler 实现
@@ -392,6 +417,14 @@ impl AppState {
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
         let ops_executor_registry =
             Arc::new(super::handler_context::ops_handlers::OpsExecutorRegistry::new());
+        // 可观测数据源清单（指标源 / 链路源）：工具与看板按 code 指定源查询；不参与服务器采集
+        let obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper> =
+            Arc::new(ObsSourceMapperImpl::new(db.clone()));
+        // 密钥管理（`mutil_work_secret_key`）：可观测源 token 的 `${name}` 占位符在发请求前即时解析
+        // （与看板 http 桥接同一份密钥数据、同一套语法）
+        let secret_key_mapper: Arc<dyn SecretKeyMapper> =
+            Arc::new(SecretKeyMapperImpl::new(db.clone()));
+
         let ops_shared_deps = Arc::new(super::handler_context::ops_handlers::OpsSharedDeps::new(
             ssh_connection_pool.clone(),
             ops_server_mapper.clone(),
@@ -399,6 +432,8 @@ impl AppState {
             ops_alert_mapper.clone(),
             ops_audit_log_mapper.clone(),
             system_config_mapper.clone(),
+            obs_source_mapper.clone(),
+            secret_key_mapper.clone(),
             ops_executor_registry.clone(),
             data_dir.clone(),
             resource_dir.clone(),
@@ -502,7 +537,6 @@ impl AppState {
         let ops_prediction_engine = Arc::new(OpsPredictionEngine::new(
             ops_server_mapper.clone(),
             ops_metric_daily_mapper.clone(),
-            ops_metric_hourly_mapper.clone(),
             ops_prediction_result_mapper.clone(),
             ops_alert_mapper.clone(),
             system_config_mapper.clone(),
@@ -512,7 +546,6 @@ impl AppState {
             ops_alert_mapper.clone(),
             ops_audit_log_mapper.clone(),
             ops_server_status_log_mapper.clone(),
-            ops_metric_daily_mapper.clone(),
             ops_report_mapper.clone(),
             system_config_mapper.clone(),
             ops_datasource_mapper.clone(),
@@ -553,7 +586,7 @@ impl AppState {
             quest_info_mapper: Arc::new(QuestInfoMapperImpl::new(db.clone())),
             raw_memory_mapper: Arc::new(RawMemoryMapperImpl::new(db.clone())),
             schedule_task_mapper: Arc::new(ScheduleTaskMapperImpl::new(db.clone())),
-            secret_key_mapper: Arc::new(SecretKeyMapperImpl::new(db.clone())),
+            secret_key_mapper,
             script_exec_record_mapper: Arc::new(ScriptExecRecordMapperImpl::new(db.clone())),
             short_term_memory_mapper: Arc::new(ShortTermMemoryMapperImpl::new(db.clone())),
             skill_mapper: Arc::new(SkillMapperImpl::new(db.clone())),
@@ -568,6 +601,7 @@ impl AppState {
             ops_chat_session_mapper: Arc::new(OpsChatSessionMapperImpl::new(db.clone())),
             ops_audit_log_mapper,
             ops_server_service_mapper,
+            obs_source_mapper,
             ops_notify_channel_mapper,
             ops_notify_log_mapper,
             ops_metric_hourly_mapper,
@@ -800,3 +834,97 @@ async fn migrate_server_credentials_to_encrypted(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod block_on_sync_tests {
+    use super::*;
+    use crab_storage::entity::SystemConfigPo;
+    use crab_storage::error::Result as StorageResult;
+
+    /// 最小只读替身：让用例真正走到 `read_usize_config`（CLI 崩溃现场）
+    struct FixedConfigMapper(&'static str);
+
+    #[async_trait::async_trait]
+    impl SystemConfigMapper for FixedConfigMapper {
+        async fn select_by_key(&self, key: &str) -> StorageResult<Option<SystemConfigPo>> {
+            Ok(Some(SystemConfigPo {
+                id: "test".to_string(),
+                config_key: key.to_string(),
+                config_value: Some(self.0.to_string()),
+                config_desc: None,
+                create_time: None,
+                update_time: None,
+            }))
+        }
+        async fn select_all(&self) -> StorageResult<Vec<SystemConfigPo>> {
+            Ok(Vec::new())
+        }
+        async fn insert(&self, _po: &SystemConfigPo) -> StorageResult<()> {
+            Ok(())
+        }
+        async fn update(&self, _po: &SystemConfigPo) -> StorageResult<()> {
+            Ok(())
+        }
+        async fn delete_by_key(&self, _key: &str) -> StorageResult<()> {
+            Ok(())
+        }
+    }
+
+    /// **CLI 真凶回归**：复刻 `main.rs` 的调用形状——自建运行时 + 顶层 `block_on`，
+    /// 内部（`AppState::new` → `read_*_config`）再调同步桥。
+    /// 旧实现（桥里直接 `tauri::async_runtime::block_on`）在此 panic：
+    /// 「Cannot start a runtime from within a runtime」；CLI 全子命令因此 101 退出。
+    #[test]
+    fn block_on_sync_survives_private_runtime_block_on() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let v = rt.block_on(async { block_on_sync(async { 42u32 }) });
+        assert_eq!(v, 42);
+    }
+
+    /// 同形状下走**真正的崩溃点** `read_usize_config`
+    #[test]
+    fn read_usize_config_survives_private_runtime_block_on() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mapper: Arc<dyn SystemConfigMapper> = Arc::new(FixedConfigMapper("30"));
+
+        let inside = rt.block_on(async { read_usize_config(&mapper, "some.key", 1, 300, 5) });
+        assert_eq!(inside, 30, "运行时内应读到真实配置值，而不是默认值");
+
+        let outside = read_usize_config(&mapper, "some.key", 1, 300, 5);
+        assert_eq!(outside, 30, "无运行时上下文时应走 tauri 全局运行时分支");
+    }
+
+    /// 运行时内的 **worker 任务**里调用同样安全（多线程 flavor）
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_on_sync_works_inside_multi_thread_worker() {
+        let v = block_on_sync(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            7u32
+        });
+        assert_eq!(v, 7, "block_in_place 内应真正驱动 future 而非直接返回");
+    }
+
+    /// 边界（显式记录，不是默默接受）：**current_thread** 运行时下 `block_in_place`
+    /// 会 panic「can call blocking only when running on the multi-threaded runtime」。
+    /// 旧实现在同一上下文里也会 panic（嵌套 block_on），故非回归；CLI / 桌面 / 本文件
+    /// 其余用例均为多线程运行时。
+    /// 另已实测：`spawn_blocking` 线程内调用**安全**（返回值正常），故实际唯一不安全
+    /// 上下文是 current_thread / LocalSet。
+    #[tokio::test]
+    #[should_panic(expected = "can call blocking only when running on the multi-threaded runtime")]
+    async fn block_on_sync_panics_on_current_thread_runtime() {
+        let _ = block_on_sync(async { 1u32 });
+    }
+
+    /// 与**改后的 `main.rs` 完全同形**：tauri 全局运行时（`tauri::async_runtime::block_on`）
+    /// 里驱动子命令 future，内部再调同步桥 —— 即 CLI 修复后的真实调用路径。
+    #[test]
+    fn read_usize_config_survives_tauri_runtime_block_on() {
+        let mapper: Arc<dyn SystemConfigMapper> = Arc::new(FixedConfigMapper("30"));
+        let v = tauri::async_runtime::block_on(async {
+            read_usize_config(&mapper, "some.key", 1, 300, 5)
+        });
+        assert_eq!(v, 30);
+    }
+}
+

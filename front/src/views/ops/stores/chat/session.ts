@@ -39,6 +39,12 @@ export interface SessionDeps {
     readyRef: { value: boolean }
     // Methods
     findSession: (id: string) => ChatSession | undefined
+    /**
+     * 按 id 取会话类别（store 的 `sessionKindOfId`，依据 `sessionMeta`：后端 `sessionKind` 优先、
+     * 缺字段按 id 前缀降级）。用于「默认选中 / 删除后兜底选中」时排除渠道会话（task-83），
+     * 与 `init()` 同一口径，不另立标准、不按标题猜。
+     */
+    sessionKindOfId: (id: string) => SessionKind
     setCurrentId: (id: string) => void
     setAgentId: (id: string) => void
     setReady: (v: boolean) => void
@@ -50,6 +56,14 @@ export interface SessionDeps {
     addLoadedSession: (id: string) => void
     removeLoadedSession: (id: string) => void
     ensureListeners: () => Promise<void>
+    /**
+     * 记录会话元信息（`sessionKind` / `active`）：后端返回的 VO 列表在此登记，
+     * store 据此计算标签页归属与「激活中」标识（`ChatSession` 本体不带这两字段，
+     * 避免改动共享类型 `views/ops/types.ts`）。
+     *
+     * 入参只取 `id`/`sessionKind`/`active`，因此事件侧（如 `ops_quest_created`）可用最小对象登记。
+     */
+    recordSessionMeta: (list: SessionMetaInput[]) => void
     $api: { ops: {
         agentEnsure: () => Promise<{ id: string }>
         chatSessionList: () => Promise<OpsChatSession[]>
@@ -57,6 +71,7 @@ export interface SessionDeps {
         chatSessionDelete: (id: string) => Promise<void>
         chatMessagesDelete: (conversationId: string, questId: string) => Promise<boolean>
         chatSessionArchive: (id: string, archived: boolean) => Promise<OpsChatSession>
+        chatSessionRename: (id: string, title: string) => Promise<OpsChatSession>
         chatSessionBindServers: (id: string, serverIds: string[], datasourceIds?: string[]) => Promise<OpsChatSession>
         chatSessionSearch: (kw: string) => Promise<OpsChatSession[]>
         chatSessionExport: (id: string, savePath?: string) => Promise<string>
@@ -76,6 +91,30 @@ function toSession(vo: OpsChatSession): ChatSession {
         messages: [],
         updatedAt: parseSessionTime(vo.updateTime ?? vo.createTime),
     }
+}
+
+/** 会话类型（左侧会话历史标签页：会话 / 排查 / 渠道） */
+export type SessionKind = 'channel' | 'inspection' | 'normal'
+
+/** 会话元信息登记入参：只用到 `id` / `sessionKind` / `active`（VO 与事件最小对象均可满足） */
+export type SessionMetaInput = Pick<OpsChatSession, 'id' | 'sessionKind' | 'active'>
+
+/** 渠道会话 id 前缀（后端 task-68 约定 `channel-<contact>`，用于旧后端缺字段时降级推断） */
+const CHANNEL_SESSION_ID_PREFIX = 'channel-'
+
+/**
+ * VO → 会话类型：**后端字段优先**；缺字段时仅能由 id 前缀推断 `channel`，
+ * `inspection` 推断不出（避免把普通会话误判成巡检）→ 一律按 `normal` 归入「会话」。
+ */
+export function sessionKindOf(vo: Pick<OpsChatSession, 'id' | 'sessionKind'>): SessionKind {
+    const kind = vo.sessionKind
+    if (kind === 'channel' || kind === 'inspection' || kind === 'normal') return kind
+    return vo.id.startsWith(CHANNEL_SESSION_ID_PREFIX) ? 'channel' : 'normal'
+}
+
+/** VO → 是否「激活中」的渠道会话：缺字段一律按 false（不猜） */
+export function sessionActiveOf(vo: Pick<OpsChatSession, 'active'>): boolean {
+    return vo.active === true
 }
 
 /**
@@ -140,9 +179,21 @@ export async function init(deps: SessionDeps) {
         const agent = await deps.$api.ops.agentEnsure()
         deps.setAgentId(agent.id)
         const list = await deps.$api.ops.chatSessionList()
+        deps.recordSessionMeta(list)
         deps.sessionsRef.value = list.map(toSession)
-        // 默认选中第一个未归档的会话；无未归档会话时留空，由页面展示功能说明
-        deps.setCurrentId(deps.sessionsRef.value.find((s) => !s.archived)?.id ?? '')
+        // 默认选中「**最新的普通（非渠道）未归档会话**」；没有就留空，由页面展示功能说明。
+        // 取舍（task-83）：渠道会话（「我的微信」）只由用户显式点开、或由渠道侧（微信入站 / `/新会话`）
+        // 驱动，**不做默认选中** —— 否则从看板/详情等入口进来会莫名打开微信会话。
+        // 「最新」＝沿用列表顺序（后端 `ORDER BY create_time DESC`，见
+        // crates/crab-storage/src/mapper/ops_chat_session.rs:44）。
+        // 类别判定沿用既有 `sessionKindOf`（后端 `sessionKind` 优先、缺字段按 id 前缀降级），
+        // 不按标题猜、不另立标准。
+        const channelIds = new Set(
+            list.filter((vo) => sessionKindOf(vo) === 'channel').map((vo) => vo.id)
+        )
+        deps.setCurrentId(
+            deps.sessionsRef.value.find((s) => !s.archived && !channelIds.has(s.id))?.id ?? ''
+        )
         deps.setReady(true)
         // 回放当前会话历史，避免新进入页面时空白
         const id = deps.currentIdRef.value
@@ -156,6 +207,7 @@ export async function newSession(serverIds: string[], title: string, deps: Sessi
     await init(deps)
     const vo = await deps.$api.ops.chatSessionCreate(serverIds, title || '新会话', datasourceIds)
     const s = toSession(vo)
+    deps.recordSessionMeta([vo])
     deps.sessionsRef.value.unshift(s)
     deps.setCurrentId(s.id)
     deps.setActiveSessionId(s.id)
@@ -187,7 +239,14 @@ export async function removeSession(id: string, deps: SessionDeps) {
     if (deps.lastRunSessionId === id) deps.setLastRunSessionId('')
     if (deps.expectingSessionId === id) deps.setExpectingSessionId('')
     if (deps.currentIdRef.value === id) {
-        deps.setCurrentId(deps.sessionsRef.value.find((s) => !s.archived)?.id ?? '')
+        // 删除的是**当前**会话：兜底改选「**最新的普通（非渠道）未归档会话**」；没有就留空。
+        // 与 `init()` 默认选中同一口径（task-83）：删掉当前会话后不得切进渠道会话
+        //（渠道会话只由用户显式点开或渠道侧驱动）；类别判定复用 store 的 `sessionKindOfId`。
+        // 被删的那条已在上面从 `sessionsRef` 移除，故此处无需再排除它。
+        deps.setCurrentId(
+            deps.sessionsRef.value.find((s) => !s.archived && deps.sessionKindOfId(s.id) !== 'channel')
+                ?.id ?? ''
+        )
     }
 }
 
@@ -225,6 +284,7 @@ export async function toggleArchive(id: string, deps: SessionDeps) {
     if (!session) return
     const archived = !session.archived
     const vo = await deps.$api.ops.chatSessionArchive(id, archived)
+    deps.recordSessionMeta([vo])
     session.archived = vo.archived ?? archived
     session.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
     if (session.archived && !deps.showArchived && deps.currentIdRef.value === id) {
@@ -232,6 +292,22 @@ export async function toggleArchive(id: string, deps: SessionDeps) {
             deps.sessionsRef.value.find((s) => !s.archived)?.id ?? ''
         )
     }
+}
+
+/**
+ * 重命名会话（用户备注名）。
+ *
+ * 成功后**就地**更新标题与更新时间（`ops_chat_session_rename` 返回更新后的 VO），
+ * 不整页重载、不重拉列表；`title` 以 VO 为准（后端会 trim）。失败原样抛出，由调用方/`invoke` 层提示。
+ */
+export async function renameSession(id: string, title: string, deps: SessionDeps) {
+    const vo = await deps.$api.ops.chatSessionRename(id, title)
+    const session = deps.findSession(id)
+    if (session) {
+        session.title = vo.title ?? title
+        session.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
+    }
+    return vo
 }
 
 /** 重新绑定当前会话的目标资源（服务器 + 数据源），持久化到后端 */
@@ -245,16 +321,15 @@ export async function bindTargets(serverIds: string[], datasourceIds: string[], 
 
 // ---- 搜索 / 导出 ----
 
-/** 按关键词搜索会话（后端标题模糊匹配），合并结果保留内存消息 */
-export async function searchSessions(kw: string, deps: SessionDeps) {
-    const trimmed = kw.trim()
-    let list: OpsChatSession[]
-    if (trimmed) {
-        list = await deps.$api.ops.chatSessionSearch(trimmed)
-    } else {
-        list = await deps.$api.ops.chatSessionList()
-    }
-    // 合并：已存在的会话仅刷新元数据（保留消息），新会话加入列表
+/**
+ * 把后端会话列表**就地合并**进本地列表（搜索与增量刷新共用）：
+ * - 已存在的会话只刷新元数据（`title/serverIds/datasourceIds/archived/updatedAt`），**保留消息**；
+ * - 后端新增的会话追加进列表，并登记 `sessionKind`/`active` 元信息；
+ * - `prune=true` 时**就地**剔除后端已不存在的会话（完整列表场景）；
+ * - **不改 `currentId`、不动 `loadedSessions`、不整体替换数组** ⇒ 刷新不打断当前会话、不重置列表滚动。
+ */
+function mergeSessionList(list: OpsChatSession[], deps: SessionDeps, prune: boolean) {
+    deps.recordSessionMeta(list)
     const existingMap = new Map(deps.sessionsRef.value.map((s) => [s.id, s]))
     for (const vo of list) {
         const existing = existingMap.get(vo.id)
@@ -269,11 +344,35 @@ export async function searchSessions(kw: string, deps: SessionDeps) {
             deps.sessionsRef.value.push(toSession(vo))
         }
     }
-    // 关键词为空时（完整列表），移除后端已不存在的会话
-    if (!trimmed) {
+    if (prune) {
         const backendIds = new Set(list.map((vo) => vo.id))
-        deps.sessionsRef.value = deps.sessionsRef.value.filter((s) => backendIds.has(s.id))
+        for (let i = deps.sessionsRef.value.length - 1; i >= 0; i--) {
+            if (!backendIds.has(deps.sessionsRef.value[i].id)) deps.sessionsRef.value.splice(i, 1)
+        }
     }
+}
+
+/** 按关键词搜索会话（后端标题模糊匹配），合并结果保留内存消息 */
+export async function searchSessions(kw: string, deps: SessionDeps) {
+    const trimmed = kw.trim()
+    const list = trimmed
+        ? await deps.$api.ops.chatSessionSearch(trimmed)
+        : await deps.$api.ops.chatSessionList()
+    // 关键词为空时拿到的是完整列表，可剔除后端已不存在的会话
+    mergeSessionList(list, deps, !trimmed)
+}
+
+/**
+ * 会话列表**增量刷新**：重取一次完整列表并按 id 就地合并。
+ *
+ * 用于「外部改了会话表、而前端没有本地动作」的场景：渠道 `/新会话` 新建代际、
+ * 渠道首条入站建行、旧代际被改历史名、后端异步建会话等 —— 这些改动不经过前端 API，
+ * 只能在事件或对账时机主动重取。只改数据、不换数组：当前选中会话、已加载消息与
+ * 列表滚动位置均不受影响。
+ */
+export async function refreshSessions(deps: SessionDeps) {
+    const list = await deps.$api.ops.chatSessionList()
+    mergeSessionList(list, deps, true)
 }
 
 /** 导出会话为 Markdown；传入 savePath 时由后端直接写入该路径并返回文件路径 */

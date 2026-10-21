@@ -653,7 +653,9 @@ fn usage_level_prunes_metric_tools_from_bound_servers_section() {
         .with_usage_level(UsageLevel::Basic)
         .with_bound_servers_prompt(Some("- srv-1（192.168.1.10）".to_string()));
     let prompt = basic.build_system_prompt(&[], None);
-    assert!(prompt.contains("## 目标服务器"));
+    // 初级同样注入绑定段（标题与高级一致：## 当前会话绑定的目标服务器；
+    // 旧断言 "## 目标服务器" 是 7706520 改名前的遗留，已失效）
+    assert!(prompt.contains("## 当前会话绑定的目标服务器"));
     assert!(!prompt.contains("queryMetrics、reportAlert、updateServer"), "初级下绑定段不点名监控工具");
     assert!(prompt.contains("updateServer、removeServer 等资产变更"), "其余点名清单保持完整");
 }

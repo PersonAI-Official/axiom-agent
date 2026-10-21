@@ -21,6 +21,7 @@ pub mod ops_datasource_metric;
 pub mod ops_dynamic_group_rule;
 pub mod ops_finding;
 pub mod ops_metric_aggregation;
+pub mod obs_source;
 pub mod ops_notify_channel;
 pub mod ops_notify_log;
 pub mod ops_prediction_result;
@@ -67,6 +68,7 @@ pub use ops_datasource_metric::{
 pub use ops_dynamic_group_rule::OpsDynamicGroupRuleMapper;
 pub use ops_finding::OpsFindingMapper;
 pub use ops_metric_aggregation::{MetricAggRow, OpsMetricDailyMapper, OpsMetricHourlyMapper};
+pub use obs_source::{ObsSourceMapper, ObsSourceMapperImpl};
 pub use ops_notify_channel::OpsNotifyChannelMapper;
 pub use ops_notify_log::OpsNotifyLogMapper;
 pub use ops_prediction_result::OpsPredictionResultMapper;

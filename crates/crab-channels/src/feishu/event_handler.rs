@@ -124,6 +124,8 @@ pub async fn handle_message_receive(
         agent_id: agent_id.to_string(),
         content: text.to_string(),
         sender_id: sender.sender_id.open_id.clone(),
+        // 飞书暂不透传群 ID（后续需要按群拆会话时在这里填 chat_id）
+        group_id: None,
         msg_id: msg.message_id.clone(),
         files: extract_feishu_files(msg),
     };

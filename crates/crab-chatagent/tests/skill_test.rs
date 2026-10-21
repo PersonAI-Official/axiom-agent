@@ -1,6 +1,8 @@
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use crab_chatagent::handler::EmbeddingProvider;
 use crab_chatagent::tools::skill;
 use crab_chatmodel::FunctionTool;
 use common::*;
@@ -178,6 +180,49 @@ async fn test_search_skill_success() {
     let result = tool.execute(json!({"query": "test"})).await;
     assert!(result.success);
     assert!(result.result.contains("mock skill"));
+}
+
+/// 向量生成失败时降级为纯分词检索（与 graphQuery 一致），不再整体失败
+#[tokio::test]
+async fn test_search_skill_degrades_when_embedding_fails() {
+    struct FailingEmbeddingProvider(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for FailingEmbeddingProvider {
+        async fn embed(&self, _text: &str) -> Result<Vec<f32>, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err("embedding 生成失败".to_string())
+        }
+    }
+
+    let mut ctx = build_mock_context();
+    let provider = Arc::new(FailingEmbeddingProvider(AtomicUsize::new(0)));
+    ctx.embedding_provider = Some(provider.clone());
+    let tools = skill::build_read_tools(&ctx);
+    let tool = find_tool(&tools, "searchSkill");
+
+    let result = tool.execute(json!({"query": "degrade-embed-none"})).await;
+    assert!(
+        result.success,
+        "向量失败应降级而非整体失败，实际: {}",
+        result.result
+    );
+    assert!(
+        result.result.contains("mock skill"),
+        "降级后应返回分词检索结果，实际: {}",
+        result.result
+    );
+    assert_eq!(
+        provider.0.load(Ordering::SeqCst),
+        1,
+        "应确实调用过向量生成（确认走的是失败降级分支，而不是未配置 provider 的分支）"
+    );
+    // 必须把 None 交给 handler.search：若误传 Some(vec![])（空向量召回）本断言会失败
+    assert_eq!(
+        last_search_embedding("degrade-embed-none"),
+        Some(None),
+        "降级时应向 handler.search 传 None（纯分词检索）"
+    );
 }
 
 // ─── addSkill ─────────────────────────────────────────────────

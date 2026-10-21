@@ -228,9 +228,18 @@ fn init_tracing() {
     if let Ok(mut g) = TRACING_GUARD.lock() {
         *g = Some(guard);
     }
+    // 文件层过滤器：此处原先没有任何过滤，导致依赖库的 DEBUG/TRACE（russh 的逐帧
+    // `reading, seqn = ...`、h2/hyper 连接池、rustls 握手等）全量落盘 —— desktop.log
+    // 因此涨到数百 MB，真正的渠道 ERROR（如微信会话失效）被淹没在噪声里。
+    // 默认 `info`：保留本应用的 INFO/WARN/ERROR 与依赖的 WARN+；把最吵的 SSH 库压到 warn。
+    // 需要深挖时用环境变量覆盖，例如 `RUST_LOG=debug,russh=trace`。
+    let file_filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("info,russh=warn,russh_keys=warn")
+    });
     let file_layer = tracing_subscriber::fmt::layer()
         .with_writer(nb)
-        .with_ansi(false);
+        .with_ansi(false)
+        .with_filter(file_filter);
     let console_layer = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stdout)
         .with_filter(tracing_subscriber::filter::LevelFilter::WARN);
@@ -327,10 +336,61 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 指标采样表补齐磁盘总量列（资源水位展示用；新库 init.sql 已含该列，存量库幂等加列）
     migrate_server_metric_disk_total(conn)?;
 
+    // 指标采样表增加来源列（外部指标源用；新库 init.sql 已含该列，存量库幂等加列）
+    migrate_server_metric_source(conn)?;
+
+    // 服务器资产表增加指标来源/实例列（外部指标源用；新库 init.sql 已含该列，存量库幂等加列）
+    migrate_server_metric_columns(conn)?;
+
     // 长期记忆节点补齐来源出处列（资源/会话隔离，修复跨机记忆串台；
     // 新库 init.sql 已含该列，存量库幂等加列）
     migrate_kg_scope_columns(conn)?;
 
+    // 升版 V1_1_7：可观测数据源清单表 ops_obs_source（新库 init.sql 已含该表）+ 旧单条全局
+    // 配置一次性迁移为各 1 条记录（幂等：按 kind 标记位 + 该 kind 无记录 + 旧地址非空）
+    migrate_obs_sources(conn)?;
+
+    Ok(())
+}
+
+/// 老库迁移：可观测数据源清单表 + 旧单条全局配置一次性迁移（幂等）
+///
+/// 表结构与一次性数据迁移语句都在 `migrations/V1_1_7_20261021__ops_obs_source.sql` 中，
+/// 对全新库（init.sql 已建表、无旧配置）与存量库（有旧配置）都安全：
+/// - 建表 / 唯一索引：`IF NOT EXISTS`；
+/// - 数据迁移：仅当「标记位未写、该 kind 无记录、旧地址非空」三者同时成立才插入。
+fn migrate_obs_sources(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    // 表已存在（早期版本建过表）时先补齐缺失列——紧随其后的数据迁移会引用这些列
+    let table_exists: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ops_obs_source'",
+        [],
+        |row| row.get(0),
+    )?;
+    if table_exists > 0 {
+        ensure_obs_source_columns(conn)?;
+    }
+    conn.execute_batch(include_str!(
+        "../../migrations/V1_1_7_20261021__ops_obs_source.sql"
+    ))?;
+    Ok(())
+}
+
+/// 老库迁移：ops_obs_source 补齐缺失列（幂等；仅表已存在时调用）
+fn ensure_obs_source_columns(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    for (column, sql) in [(
+        "tag_queries",
+        "ALTER TABLE ops_obs_source ADD COLUMN tag_queries TEXT NOT NULL DEFAULT ''",
+    )] {
+        let has_column: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('ops_obs_source') WHERE name = ?",
+            [column],
+            |row| row.get(0),
+        )?;
+        if has_column == 0 {
+            conn.execute_batch(sql)?;
+            app_log(&format!("表 ops_obs_source 幂等加列 {column} 完成"));
+        }
+    }
     Ok(())
 }
 
@@ -362,6 +422,39 @@ fn migrate_server_metric_disk_total(conn: &crab_storage::Connection) -> crab_sto
         conn.execute_batch(
             "ALTER TABLE ops_server_metric ADD COLUMN disk_total_mb REAL NOT NULL DEFAULT 0",
         )?;
+    }
+    Ok(())
+}
+
+/// 老库迁移：ops_server_metric 增加指标来源列（幂等）
+fn migrate_server_metric_source(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    let has_source: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('ops_server_metric') WHERE name = 'source'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_source == 0 {
+        conn.execute_batch(
+            "ALTER TABLE ops_server_metric ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'ssh'",
+        )?;
+    }
+    Ok(())
+}
+
+/// 老库迁移：ops_server 增加指标来源/实例列（幂等）
+fn migrate_server_metric_columns(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    for (column, sql) in [
+        ("metric_source", "ALTER TABLE ops_server ADD COLUMN metric_source VARCHAR(20) NOT NULL DEFAULT 'ssh'"),
+        ("metric_instance", "ALTER TABLE ops_server ADD COLUMN metric_instance VARCHAR(500) NOT NULL DEFAULT ''"),
+    ] {
+        let has_column: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('ops_server') WHERE name = ?",
+            [column],
+            |row| row.get(0),
+        )?;
+        if has_column == 0 {
+            conn.execute_batch(sql)?;
+        }
     }
     Ok(())
 }
@@ -811,7 +904,7 @@ fn ensure_server_url(conn: &crab_storage::Connection) -> crab_storage::Result<()
 
 #[cfg(test)]
 mod migration_tests {
-    use super::ensure_server_url;
+    use super::{ensure_server_url, migrate_obs_sources};
 
     fn config_db() -> crab_storage::Connection {
         let conn = crab_storage::Connection::open_in_memory().unwrap();
@@ -832,6 +925,128 @@ mod migration_tests {
         ensure_server_url(&conn).unwrap();
         let url: String = conn.query_row("SELECT config_value FROM system_config WHERE config_key = 'serverurl'", [], |row| row.get(0)).unwrap();
         assert_eq!(url, "https://personai.chat/person-ai-index");
+    }
+
+    /// 旧单条全局配置 → ops_obs_source 各 1 条记录：字段原样搬运（含密文 token）、幂等、不复活
+    #[test]
+    fn obs_source_migration_copies_legacy_single_config_once() {
+        let conn = config_db();
+        conn.execute_batch(
+            "INSERT INTO system_config (id, config_key, config_value) VALUES \
+                ('m1', 'opsMetricSourceUrl', 'https://poseidon.example.com/api/monitor/prometheus/query_range/'), \
+                ('m2', 'opsMetricSourceApiType', 'custom'), \
+                ('m3', 'opsMetricSourceSeriesPath', 'data'), \
+                ('m4', 'opsMetricSourceAuthScheme', 'bearer'), \
+                ('m5', 'opsMetricSourceToken', 'v1:metric-cipher'), \
+                ('m6', 'opsMetricSourceAllowlist', 'poseidon.example.com'), \
+                ('m7', 'opsMetricSourceTagQueries', 'up\nnode_load1'), \
+                ('t1', 'opsTraceSourceUrl', 'http://jaeger.example.com:16686/'), \
+                ('t2', 'opsTraceSourceApiType', 'jaeger'), \
+                ('t3', 'opsTraceSourceToken', 'v1:trace-cipher'), \
+                ('t4', 'opsTraceSourceAllowlist', 'jaeger.example.com');",
+        )
+        .unwrap();
+
+        migrate_obs_sources(&conn).unwrap();
+
+        let rows: Vec<(String, String, String, String, String, String, String, i64)> = conn
+            .prepare(
+                "SELECT code, kind, name, tags, api_type, base_url, token, allow_intranet \
+                 FROM ops_obs_source ORDER BY kind",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
+                    r.get(7)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2, "指标源 / 链路源各迁 1 条");
+        // 指标源（kind 升序：metric 在前）
+        assert_eq!(rows[0].0, "default");
+        assert_eq!(rows[0].1, "metric");
+        assert_eq!(rows[0].2, "默认指标源（迁移自原配置）");
+        assert_eq!(rows[0].3, "迁移");
+        assert_eq!(rows[0].4, "custom");
+        assert_eq!(
+            rows[0].5,
+            "https://poseidon.example.com/api/monitor/prometheus/query_range/"
+        );
+        assert_eq!(rows[0].6, "v1:metric-cipher", "密文 token 原样搬，不解密再加密");
+        // 链路源
+        assert_eq!(rows[1].1, "trace");
+        assert_eq!(rows[1].2, "默认链路源（迁移自原配置）");
+        assert_eq!(rows[1].4, "jaeger");
+        assert_eq!(rows[1].6, "v1:trace-cipher");
+        // 旧 key 保留兜底（未删除）
+        let kept: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM system_config WHERE config_key LIKE 'opsMetricSource%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 7);
+        // 迁移查询 / seriesPath / tagQueries 也搬过来
+        let tag_queries: String = conn
+            .query_row(
+                "SELECT tag_queries FROM ops_obs_source WHERE kind = 'metric'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag_queries, "up\nnode_load1");
+
+        // 二次迁移：标记位 + 「该 kind 已有记录」双重保证 → 不重复插入
+        migrate_obs_sources(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ops_obs_source", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2, "幂等：重复迁移不得再插一条");
+
+        // 用户删除迁移出来的记录后重启：标记位存在 → 不把旧配置「复活」
+        conn.execute_batch("DELETE FROM ops_obs_source;").unwrap();
+        migrate_obs_sources(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ops_obs_source", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "已删除的源不得因重启被旧配置复活");
+    }
+
+    /// 全新库（无旧配置）：不插记录，但仍写标记位（幂等）
+    #[test]
+    fn obs_source_migration_no_legacy_config_inserts_nothing() {
+        let conn = config_db();
+        migrate_obs_sources(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ops_obs_source", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        for key in ["opsObsSourceMigratedMetric", "opsObsSourceMigratedTrace"] {
+            let marker: String = conn
+                .query_row(
+                    "SELECT config_value FROM system_config WHERE config_key = ?",
+                    [key],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(marker, "1", "按 kind 的迁移标记应写入: {key}");
+        }
+
+        // 迁移后新增旧 key（异常场景）也不应再触发迁移
+        conn.execute_batch(
+            "INSERT INTO system_config (id, config_key, config_value) \
+             VALUES ('x1', 'opsMetricSourceUrl', 'https://late.example.com');",
+        )
+        .unwrap();
+        migrate_obs_sources(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ops_obs_source", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "标记位已写 → 不再迁移");
     }
 
     #[test]
@@ -928,6 +1143,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // 桌面通知：官方插件（macOS 走 UNUserNotificationCenter，署名=本应用）
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // 0. 主窗口启动尺寸适配（钳制到屏幕可用区并居中，见函数注释）
             fit_main_window_to_screen(app);
@@ -1432,6 +1649,89 @@ pub fn run() {
                 .ops_alert_report_engine
                 .set_app_handle(app.handle().clone());
 
+            // 3.1.5b 渠道运行时预加载：按 system_config 中已启用的渠道（微信/企微/飞书）创建并启动实例。
+            // 此前 preload_enabled_agents 无任何调用点，进程内不创建渠道实例，
+            // 表现为「渠道已启用、配置正确却收不到消息」，只有再保存一次渠道配置才会启动；
+            // 单个渠道启动失败已在 preload 内部隔离并记录 last_error，这里只做整体兜底日志。
+            {
+                let channel_runtime = app_state.channel_runtime.clone();
+                let handler: Arc<dyn crab_channels::ChannelHandler> = Arc::new(
+                    config::channel_handler::AgentChannelHandler::new(
+                        app.handle().clone(),
+                        app_state.extract_run_data(),
+                    ),
+                );
+                tauri::async_runtime::spawn(async move {
+                    match channel_runtime
+                        .preload_enabled_agents(config::DEFAULT_AGENT_ID, handler)
+                        .await
+                    {
+                        Ok(list) if list.is_empty() => {
+                            tracing::info!("[channel] 启动时无已启用渠道");
+                            // 控制台层过滤为 WARN+（见 init_tracing），info 只进 desktop.log；
+                            // app_log 同时进控制台与日志文件，便于确认启动预加载确实跑过
+                            app_log("渠道运行时预加载完成：无已启用渠道");
+                        }
+                        Ok(list) => {
+                            tracing::info!("[channel] 启动时已恢复渠道: {:?}", list);
+                            app_log(&format!("渠道运行时预加载完成：已恢复渠道 {list:?}"));
+                        }
+                        Err(e) => {
+                            tracing::error!("[channel] 启动时预加载渠道失败: {e}");
+                            app_log(&format!("渠道运行时预加载失败：{e}"));
+                        }
+                    }
+                });
+            }
+
+            // 3.1.5c 微信会话失效桌面通知
+            //
+            // 「Token 已保存但会话被网关拒绝（errcode=-14 session timeout）」此前对用户完全
+            // 不可见：只在日志里写一行，面板仍显示「已绑定」。这里轮询渠道侧的类型化失效标志
+            // （crab-channels 置位、成功拉取后自动复位），在**由可用变为失效**时弹一次系统通知，
+            // 同一失效期内不重复弹；恢复后复位，允许下次再弹。
+            // 发送为异步且不阻塞渠道主流程；失败只记 WARN（绝不静默）。
+            {
+                let channel_runtime = app_state.channel_runtime.clone();
+                // 注入 AppHandle：桌面通知走官方插件（task-60），不再外部调用 osascript
+                let notifier_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use config::notify::channel::{DesktopNotifier, NotifyChannel};
+
+                    let notifier = DesktopNotifier::new(notifier_app);
+                    let mut state = config::notify::channel::SessionExpiryNotifier::default();
+                    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(10));
+                    tracing::info!("[channel] 微信会话失效桌面通知监听已启动（10s 轮询渠道失效标志）");
+                    loop {
+                        ticker.tick().await;
+                        let expired = channel_runtime
+                            .session_expired(config::DEFAULT_AGENT_ID, "weixin")
+                            .await;
+                        if !state.should_notify(expired) {
+                            continue;
+                        }
+                        // 逐字文案由纯函数产出（`channel.rs::weixin_session_expired_message` 单测锁定）
+                        let message = config::notify::channel::weixin_session_expired_message(
+                            chrono::Local::now()
+                                .format("%Y-%m-%d %H:%M:%S")
+                                .to_string(),
+                        );
+                        match notifier.send("{}", &message).await {
+                            Ok(()) => {
+                                tracing::warn!(
+                                    "[channel] 微信会话已失效，已弹出桌面通知（需重新扫码）"
+                                );
+                                app_log("微信会话已失效，已弹出桌面通知：请重新扫码登录");
+                            }
+                            Err(e) => {
+                                tracing::warn!("[channel] 微信会话已失效，但桌面通知发送失败: {e}");
+                                app_log(&format!("微信会话已失效，但桌面通知发送失败：{e}"));
+                            }
+                        }
+                    }
+                });
+            }
+
             app.manage(app_state);
             app_log("AppState 初始化完成");
             commands::server_auth::start_heartbeat(app.handle().clone());
@@ -1636,6 +1936,9 @@ pub fn run() {
             commands::agent_config::update_feishu_config,
             commands::agent_config::get_weixin_config,
             commands::agent_config::update_weixin_config,
+            // 渠道通用「消息展示」配置（与具体渠道无关）
+            commands::agent_config::get_channel_display_config,
+            commands::agent_config::update_channel_display_config,
             commands::agent_config::get_tool_categories,
             commands::agent_config::get_tool_permissions,
             commands::agent_config::update_tool_permissions,
@@ -1715,6 +2018,18 @@ pub fn run() {
             commands::ops::ops_server_refresh,
             commands::ops::ops_metric_series,
             commands::ops::ops_metric_latest,
+            commands::ops::ops_overview_trends,
+            commands::ops::ops_obs_source_list,
+            commands::ops::ops_obs_source_save,
+            commands::ops::ops_obs_source_delete,
+            commands::ops::ops_obs_source_test,
+            commands::ops::ops_obs_source_test_batch,
+            commands::ops::ops_metric_tags_refresh,
+            commands::ops::ops_metric_query,
+            commands::ops::ops_metric_probe,
+            commands::ops::ops_metric_tags,
+            commands::ops::ops_trace_search,
+            commands::ops::ops_trace_services,
             commands::ops::ops_alert_list,
             commands::ops::ops_alert_stats,
             commands::ops::ops_alert_retry_analysis,
@@ -1729,6 +2044,7 @@ pub fn run() {
             commands::ops::ops_chat_session_bind_servers,
             commands::ops::ops_chat_session_search,
             commands::ops::ops_chat_session_export,
+            commands::ops::ops_chat_session_rename,
             commands::ops::ops_chat_history,
             commands::ops::ops_sub_agent_history,
             commands::ops::ops_chat_send,
@@ -1894,7 +2210,26 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             let state = app_handle.state::<config::AppState>();
+            // 退出路径的同步桥：此处可以安全 `block_on`，**不需要** `config::app_state::block_on_sync`
+            // 那套 `Handle::try_current()`/`block_in_place` 保护。依据（已逐层核对上游源码）：
+            // 1) `tauri::App::run` 先记录 `main_thread_id` 再直接进 tao 事件循环
+            //    （tauri-2.11.5/src/app.rs:1366-1374），而本文件的调用点 `main.rs:32` 是从
+            //    `fn main()` 直接调 `run()`（**没有** `#[tokio::main]`）→ 事件循环线程从未进入
+            //    过 tokio 运行时上下文，`Handle::try_current()` 在此为 `Err`；
+            // 2) `RunEvent::Exit` 由 tao `Event::LoopDestroyed` 在事件循环回调里同步发出
+            //    （tauri-runtime-wry-2.11.4/src/lib.rs:4185-4187 → app.rs:1430-1433
+            //    `make_run_event_loop_callback`），回调包装层不 enter 运行时；且 tauri-runtime-wry
+            //    全文**没有**任何 `async_runtime` 引用；
+            // 3) tauri 内唯一的 `.enter()` 是 `async_runtime.rs:110/207` 里 `spawn` 的局部守卫，
+            //    立即释放，不会跨事件循环持有。
+            // 于是这里走的是全局多线程运行时的 `Runtime::block_on`，不会触发
+            // 「Cannot start a runtime from within a runtime」（task-50 修的正是相反情形：
+            // 自建/嵌套运行时内再 block_on）。旁证：dev 日志 grep "Cannot start a runtime" = 0 命中。
+            // ⚠️ 若将来把 `run()` 挪进运行时上下文（如 `#[tokio::main]`），上述结论立刻失效 ——
+            // 那时必须改用 `config::app_state::block_on_sync`（现为模块私有，需同步放宽可见性）。
+            tracing::info!("[exit] 开始优雅退出：断开全部数据源连接");
             tauri::async_runtime::block_on(state.datasource_pool.disconnect_all());
+            tracing::info!("[exit] 优雅退出完成：数据源连接已全部断开");
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {

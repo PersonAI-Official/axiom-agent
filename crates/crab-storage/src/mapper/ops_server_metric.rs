@@ -24,6 +24,13 @@ pub trait OpsServerMetricMapper: Send + Sync {
     async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
     /// 查询全部服务器指定时间范围内的指标采样（聚合用，按 create_time 正序）
     async fn select_all_time_range(&self, from: &str, to: &str) -> Result<Vec<OpsServerMetricPo>>;
+    /// 按时间桶统计有采样的 distinct server_id 数量（仪表盘趋势用）
+    async fn count_distinct_servers_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>>;
 }
 
 /// 运维服务器指标采样 Mapper 实现
@@ -47,8 +54,8 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     "INSERT INTO ops_server_metric (id, server_id, cpu, memory, disk, \
                      net_in, net_out, disk_read, disk_write, net_latency, net_loss, \
                      load_avg, uptime_seconds, cpu_cores, memory_total_mb, disk_total_mb, connections, \
-                     tcp_time_wait, max_conns, thread_count, max_threads, max_bandwidth, create_time, physical_memory_mb, disks_json) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                     tcp_time_wait, max_conns, thread_count, max_threads, max_bandwidth, source, create_time, physical_memory_mb, disks_json) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
                      COALESCE(?, CURRENT_TIMESTAMP), ?, ?)",
                     rusqlite::params![
                         po.id,
@@ -73,6 +80,7 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         po.thread_count,
                         po.max_threads,
                         po.max_bandwidth,
+                        po.source,
                         po.create_time,
                         po.physical_memory_mb,
                         po.disks_json,
@@ -98,7 +106,7 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     "SELECT id, server_id, cpu, memory, disk, net_in, net_out, \
                      disk_read, disk_write, net_latency, net_loss, load_avg, \
                      uptime_seconds, cpu_cores, memory_total_mb, disk_total_mb, connections, tcp_time_wait, \
-                     max_conns, thread_count, max_threads, max_bandwidth, create_time, physical_memory_mb, disks_json \
+                     max_conns, thread_count, max_threads, max_bandwidth, source, create_time, physical_memory_mb, disks_json \
                      FROM ops_server_metric \
                      WHERE server_id = ? AND create_time >= ? AND create_time <= ? \
                      ORDER BY create_time ASC",
@@ -129,9 +137,10 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                             thread_count: row.get(19)?,
                             max_threads: row.get(20)?,
                             max_bandwidth: row.get(21)?,
-                            create_time: row.get(22)?,
-                            physical_memory_mb: row.get(23)?,
-                            disks_json: row.get(24)?,
+                            source: row.get(22)?,
+                            create_time: row.get(23)?,
+                            physical_memory_mb: row.get(24)?,
+                            disks_json: row.get(25)?,
                         })
                     },
                 )?;
@@ -147,7 +156,7 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     "SELECT m.id, m.server_id, m.cpu, m.memory, m.disk, \
                      m.net_in, m.net_out, m.disk_read, m.disk_write, m.net_latency, m.net_loss, \
                      m.load_avg, m.uptime_seconds, m.cpu_cores, m.memory_total_mb, m.disk_total_mb, \
-                     m.connections, m.tcp_time_wait, m.max_conns, m.thread_count, m.max_threads, m.max_bandwidth, m.create_time, m.physical_memory_mb, m.disks_json \
+                     m.connections, m.tcp_time_wait, m.max_conns, m.thread_count, m.max_threads, m.max_bandwidth, m.source, m.create_time, m.physical_memory_mb, m.disks_json \
                      FROM ops_server_metric m \
                      INNER JOIN ( \
                          SELECT server_id, MAX(create_time) AS max_time \
@@ -179,9 +188,10 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         thread_count: row.get(19)?,
                         max_threads: row.get(20)?,
                         max_bandwidth: row.get(21)?,
-                        create_time: row.get(22)?,
-                            physical_memory_mb: row.get(23)?,
-                            disks_json: row.get(24)?,
+                        source: row.get(22)?,
+                        create_time: row.get(23)?,
+                            physical_memory_mb: row.get(24)?,
+                            disks_json: row.get(25)?,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
@@ -224,7 +234,7 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                     "SELECT id, server_id, cpu, memory, disk, net_in, net_out, \
                      disk_read, disk_write, net_latency, net_loss, load_avg, \
                      uptime_seconds, cpu_cores, memory_total_mb, disk_total_mb, connections, tcp_time_wait, \
-                     max_conns, thread_count, max_threads, max_bandwidth, create_time, physical_memory_mb, disks_json \
+                     max_conns, thread_count, max_threads, max_bandwidth, source, create_time, physical_memory_mb, disks_json \
                      FROM ops_server_metric \
                      WHERE create_time >= ? AND create_time <= ? ORDER BY create_time ASC",
                 )?;
@@ -252,10 +262,36 @@ impl OpsServerMetricMapper for OpsServerMetricMapperImpl {
                         thread_count: row.get(19)?,
                         max_threads: row.get(20)?,
                         max_bandwidth: row.get(21)?,
-                        create_time: row.get(22)?,
-                            physical_memory_mb: row.get(23)?,
-                            disks_json: row.get(24)?,
+                        source: row.get(22)?,
+                        create_time: row.get(23)?,
+                            physical_memory_mb: row.get(24)?,
+                            disks_json: row.get(25)?,
                     })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn count_distinct_servers_bucketed(
+        &self,
+        from: &str,
+        to: &str,
+        bucket_secs: i64,
+    ) -> Result<Vec<(String, i64)>> {
+        let from = from.to_string();
+        let to = to.to_string();
+        let bucket_secs = bucket_secs.max(1);
+        self.db
+            .query(move |conn| {
+                let sql = "SELECT CAST(strftime('%s', create_time) / ? AS INTEGER) AS bucket, \
+                           COUNT(DISTINCT server_id) AS cnt \
+                           FROM ops_server_metric \
+                           WHERE create_time >= ? AND create_time <= ? \
+                           GROUP BY bucket ORDER BY bucket";
+                let mut stmt = conn.prepare(sql)?;
+                let rows = stmt.query_map(rusqlite::params![bucket_secs, from, to], |row| {
+                    Ok((row.get::<_, i64>(0)?.to_string(), row.get::<_, i64>(1)?))
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StorageError::from)
             })
@@ -293,6 +329,7 @@ mod tests {
             `thread_count` INTEGER NOT NULL DEFAULT 0,
             `max_threads` INTEGER NOT NULL DEFAULT 0,
             `max_bandwidth` REAL NOT NULL DEFAULT 0,
+            `source` VARCHAR(20) NOT NULL DEFAULT 'ssh',
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
     "#;
@@ -323,6 +360,7 @@ mod tests {
             thread_count: 4123,
             max_threads: 254936,
             max_bandwidth: 125_000.0,
+            source: "ssh".to_string(),
             create_time: create_time.map(|t| t.to_string()),
         }
     }

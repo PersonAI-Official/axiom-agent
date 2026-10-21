@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { useOpsChatStore } from '../stores/chat'
+import { useStartSession } from '../composables/useStartSession'
 import {
     Server as ServerIcon,
     Search,
@@ -48,6 +49,8 @@ const opsNav = useOpsNavStore()
 const servers = useOpsServersStore()
 const dsStore = useOpsDatasourcesStore()
 const chat = useOpsChatStore()
+// 「开始会话」类入口必须新建普通会话再进入对话页（task-83），不能只跳转
+const { startNewSession } = useStartSession()
 const router = useRouter()
 // stats 是 store 的 computed，必须包一层保持响应式，否则初次加载时拿到的是空快照
 const s = computed(() => servers.stats)
@@ -101,10 +104,23 @@ function toAlertStatus(v: string | undefined): AlertAnalyzeStatus {
     return v === 'analyzing' || v === 'done' || v === 'failed' || v === 'skipped' ? v : 'pending'
 }
 
+function visibleTrend(arr: number[]): number[] | undefined {
+    return arr.length && arr.some((v) => v > 0) ? arr : undefined
+}
+
 async function loadDashboard() {
     await loadThresholds()
     // 数据源列表与最新水位随仪表盘 60s 定时刷新一并更新
     await dsStore.load().catch(() => {})
+    // 真实趋势数据
+    const trends = await $api.ops.overviewTrends().catch(() => null)
+    if (trends) {
+        onlineTrend.value = trends.servers
+        dsTrend.value = trends.datasources
+        alertTrend.value = trends.alerts
+        reportTrend.value = trends.reports
+        findingTrend.value = trends.findings
+    }
     // 最近告警：后端 LIMIT 3（未恢复、按时间倒序）
     const alertPos = await $api.ops.alertList(undefined, false, 3).catch(() => [])
     // server_id → 名称映射同时覆盖数据源（数据源告警的 server_id 存 datasource_id，§5.3）
@@ -169,9 +185,13 @@ function analysisSummary(a: Alert): string {
     return `${text.slice(0, 100)}…`
 }
 
-function openChatFromDetail() {
+// 告警详情「对话运维」（task-83）：必须**新建普通会话**再进入对话页，不能只跳转 ——
+// 只跳转会落到对话页默认选中的列表首条（后端按 create_time DESC 返回，渠道会话常在首），
+// 表现为「打开我的微信」。服务器绑定沿用同类入口口径：带上该告警所属服务器。
+async function openChatFromDetail() {
+    const serverId = detailAlert.value?.serverId
     detailAlert.value = null
-    goto('chat')
+    await startNewSession({ serverIds: serverId ? [serverId] : [] })
 }
 
 // 资源趋势弹窗「新建对话」：创建绑定当前服务器的新会话，并进入对话运维页
@@ -196,11 +216,12 @@ function gotoReport() {
     router.push({ name: 'ops-reports', query: { type: 'alert', date } })
 }
 
-const onlineTrend = [4, 5, 5, 4, 5, 5, 5, 5, 5, 4, 5, 5]
-const dsTrend = [2, 3, 4, 3, 5, 4, 6, 5, 4, 5, 6, 5]
-const alertTrend = [1, 2, 1, 3, 2, 4, 3, 5, 4, 3, 4, 5]
-const reportTrend = [2, 3, 2, 4, 3, 3, 5, 4, 5, 4, 5, 6]
-const findingTrend = [3, 4, 3, 5, 4, 6, 5, 6, 5, 4, 5, 4]
+// 真实趋势数据（运维仪表盘统计卡）
+const onlineTrend = ref<number[]>([])
+const dsTrend = ref<number[]>([])
+const alertTrend = ref<number[]>([])
+const reportTrend = ref<number[]>([])
+const findingTrend = ref<number[]>([])
 
 // ─── 服务器资源行（每个服务器一行展示资源使用，过高红色高亮，点击弹窗堆叠图） ─────
 interface ServerMetrics {
@@ -652,7 +673,7 @@ function gotoFindings() {
         unit="台"
         :icon="ServerIcon"
         tone="accent"
-        :trend="onlineTrend"
+        :trend="visibleTrend(onlineTrend)"
         :foot="`在线 ${s.online} · 离线 ${s.offline} · 告警 ${s.warning}`"
         clickable
         @click="goto('servers')"
@@ -663,7 +684,7 @@ function gotoFindings() {
         unit="个"
         :icon="Database"
         :tone="dsStats.offline > 0 || dsAlertUnresolved > 0 ? 'warn' : 'accent'"
-        :trend="dsTrend"
+        :trend="visibleTrend(dsTrend)"
         :foot="`在线 ${dsStats.online} · 离线 ${dsStats.offline} · 未恢复告警 ${dsAlertUnresolved}`"
         clickable
         @click="goto('datasources')"
@@ -674,7 +695,7 @@ function gotoFindings() {
         unit="条"
         :icon="TriangleAlert"
         :tone="alertUndone > 0 ? 'warn' : 'ok'"
-        :trend="alertTrend"
+        :trend="visibleTrend(alertTrend)"
         :foot="`已排查 ${alertStats.done} · 未排查 ${alertUndone}`"
         clickable
         @click="goto('alerts')"
@@ -685,7 +706,7 @@ function gotoFindings() {
         unit="份"
         :icon="FileBarChart"
         tone="accent"
-        :trend="reportTrend"
+        :trend="visibleTrend(reportTrend)"
         foot="告警分析报告"
         clickable
         @click="gotoReports"
@@ -696,7 +717,7 @@ function gotoFindings() {
         unit="项"
         :icon="ShieldAlert"
         :tone="findingOpen > 0 ? 'warn' : 'ok'"
-        :trend="findingTrend"
+        :trend="visibleTrend(findingTrend)"
         :foot="`待处理 ${findingOpen} · 已处理 ${findingResolved} · 已忽略 ${findingIgnored}`"
         clickable
         @click="gotoFindings"
@@ -1192,7 +1213,7 @@ function gotoFindings() {
   pointer-events: none;
 }
 
-.head-search-input {
+.head-search .head-search-input {
   height: 24px;
   width: 160px;
   padding-left: 26px;
@@ -1243,6 +1264,8 @@ function gotoFindings() {
   flex: none;
   max-height: 360px;
   overflow: auto;
+  /* 滚到边界时不把滚动链传递给外层页面（否则页面会跟着一起滚） */
+  overscroll-behavior: contain;
 }
 
 .metric-table {
@@ -1263,7 +1286,8 @@ function gotoFindings() {
     position: sticky;
     top: 0;
     z-index: 1;
-    background: var(--app-bg-soft);
+    /* 粘性表头必须是不透明背景：原先引用的 --app-bg-soft 未定义，整条声明失效导致滚动时透出下方行 */
+    background: var(--app-white);
     font-size: 12px;
     font-weight: 600;
     color: var(--app-text-secondary);
@@ -1286,7 +1310,7 @@ function gotoFindings() {
 }
 
 thead th.col-server {
-  background: var(--app-bg-soft);
+  background: var(--app-white);
   z-index: 2;
 }
 

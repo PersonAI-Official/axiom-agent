@@ -5,7 +5,7 @@
 //! 再按服务器分组：同一台服务器的多条未处理告警**合并为一个分析处理 quest** 排查，
 //! 整份结论回写组内每条告警；不同服务器组并发下发，由并发信号量 opsAnalyzeConcurrency 限流
 //! 并发组数，一轮全部结束后下一轮才顺延。
-//! 单组（同服务器）流程：置 analyzing → 按文档模板组装多告警排查处理消息 → `run_ops_agent_quest`
+//! 单组（同服务器）流程：置 analyzing → 按文档模板组装多告警排查处理消息 → `run_ops_agent_quest_full`
 //! 驱动运维智能体（operator='agent-auto'）→ 轮询 quest 运行结束（超时置 failed）
 //! → 取最后一条 agent 文本消息作为整份结论回写组内每条告警 `ops_alert.analysis`（analyze_status=done）。
 //! 排查成功（done，已回写智能体最终回答）后即时触发告警分析报告引擎为组内每条告警生成一份报告
@@ -1350,6 +1350,9 @@ mod tests {
             update_time: None,
             notify_channel_ids: String::new(),
             group_id: String::new(),
+            // 已废弃：两列仅为兼容保留（外部源不参与采集），测试替身写中性空值
+            metric_source: String::new(),
+            metric_instance: String::new(),
         }
     }
 
@@ -1379,6 +1382,7 @@ mod tests {
             thread_count: 0,
             max_threads: 0,
             max_bandwidth: 0.0,
+            source: "ssh".to_string(),
             create_time: Some(time.to_string()),
         }
     }

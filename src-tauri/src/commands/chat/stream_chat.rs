@@ -708,7 +708,7 @@ pub async fn build_chat_agent_only(
         server_client_id.clone(),
         server_public_key.clone(),
     )
-    .network_handlers()
+    .network_handlers(data.secret_key_mapper.clone())
     .skill_repo_client(server_url.clone(), server_token.clone())
     .multimedia_handler(
         server_url.clone(),
@@ -902,6 +902,8 @@ pub async fn build_chat_agent_only(
         ops_backup_handler: Some(data.ops_handlers.backup_handler()),
         // 数据源 handler（database 分类工具，04-运维智能体设计 §5.2.5b）
         ops_datasource_handler: Some(data.ops_handlers.datasource_handler()),
+        // 可观测 handler（指标 PromQL 查询 / 链路查询 / 标签深钻，高级「可观测」工具分类）
+        ops_observability_handler: Some(data.ops_handlers.observability_handler()),
         permission_map: permissions_map,
         tool_permissions,
         cron_inspection,
@@ -1207,12 +1209,36 @@ pub fn raw_tool_permissions(map: &HashMap<String, ToolPermissionType>) -> HashMa
         .collect()
 }
 
+/// 可观测源「写」工具（`createMetricSource` / `updateMetricSource` / `createTraceSource` /
+/// `updateTraceSource`）：属于**改状态**操作，未显式配置时默认「每次询问」。
+///
+/// 引擎侧只有 `Some(ToolPermissionType::Ask)` 才会挂人工确认（见
+/// `crab_reactmodel::react::loop_engine::handle_tool_call_response`）；权限表**没有 entry**
+/// 的工具会退化为「直接执行」，因此新增写工具必须显式补默认值，否则对存量用户无确认落库。
+/// 用户在 `toolPermissions` 里**显式**配置的取值（含 `no` / `allow`）优先，不得覆盖。
+pub const OBS_SOURCE_WRITE_TOOLS: [&str; 4] = [
+    "createMetricSource",
+    "updateMetricSource",
+    "createTraceSource",
+    "updateTraceSource",
+];
+
+/// 为 `toolPermissions` 解析结果补上写工具缺省：未配置 → `Ask`；已配置 → 保持用户取值。
+/// 只影响 [`OBS_SOURCE_WRITE_TOOLS`]，不改变其它工具的默认行为。
+pub fn apply_obs_source_write_defaults(map: &mut HashMap<String, ToolPermissionType>) {
+    for name in OBS_SOURCE_WRITE_TOOLS {
+        map.entry(name.to_string())
+            .or_insert(ToolPermissionType::Ask);
+    }
+}
+
 /// 读取工具权限配置（system_config.toolPermissions）
 ///
 /// ops 内部确认工具（AGENT_GATE_TOOLS）不再强制 Run：交互式 agent 下由引擎权限层
 /// 按「预评估风险 ≥ 该工具 confirmLevel 门槛」动态决定挂起确认或直接执行
 /// （见 HashMapPermissionChecker::decide_with_params）；execSql 例外，仍强制 Run，
 /// 其确认由 db 确认流（db_needs_confirm / DbConfirmManager）独立承担。
+/// 可观测源写工具另按 [`apply_obs_source_write_defaults`] 补「默认每次询问」。
 pub async fn read_tool_permissions(
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
 ) -> HashMap<String, ToolPermissionType> {
@@ -1246,6 +1272,8 @@ pub async fn read_tool_permissions(
             .collect();
     // execSql：引擎层不做「每次询问」，确认由 db 确认流独立承担（db_needs_confirm）
     map.insert("execSql".to_string(), ToolPermissionType::Run);
+    // 可观测源写工具：未显式配置 → 默认「每次询问」（显式配置优先；见函数文档）
+    apply_obs_source_write_defaults(&mut map);
     map
 }
 
@@ -1297,4 +1325,65 @@ pub async fn get_config_value(
         .ok()
         .flatten()
         .and_then(|po| po.config_value)
+}
+
+#[cfg(test)]
+mod ops_source_write_permission_tests {
+    use super::*;
+
+    /// 未显式配置 ⇒ 写工具默认「每次询问」
+    /// （引擎侧只有 `Some(Ask)` 才挂人工确认；无 entry 会退化为直接执行 = 无确认落库）
+    #[test]
+    fn obs_source_write_tools_default_to_ask_when_unconfigured() {
+        let mut map: HashMap<String, ToolPermissionType> = HashMap::new();
+        apply_obs_source_write_defaults(&mut map);
+        for name in OBS_SOURCE_WRITE_TOOLS {
+            assert!(
+                matches!(map.get(name), Some(ToolPermissionType::Ask)),
+                "{name} 未配置时应默认 Ask（实际 {:?}）",
+                map.get(name)
+            );
+        }
+    }
+
+    /// 用户显式配置优先：显式 `no` 不得被改成 Ask，显式 `allow` 不得被降级
+    #[test]
+    fn explicit_user_config_wins_over_default() {
+        let mut map: HashMap<String, ToolPermissionType> = HashMap::new();
+        map.insert("createMetricSource".to_string(), ToolPermissionType::No);
+        map.insert("updateTraceSource".to_string(), ToolPermissionType::Run);
+        apply_obs_source_write_defaults(&mut map);
+        assert!(matches!(
+            map.get("createMetricSource"),
+            Some(ToolPermissionType::No)
+        ));
+        assert!(matches!(
+            map.get("updateTraceSource"),
+            Some(ToolPermissionType::Run)
+        ));
+        // 未配置的另两个仍补 Ask
+        assert!(matches!(
+            map.get("createTraceSource"),
+            Some(ToolPermissionType::Ask)
+        ));
+        assert!(matches!(
+            map.get("updateMetricSource"),
+            Some(ToolPermissionType::Ask)
+        ));
+    }
+
+    /// 其它工具默认行为不变：本白名单不新增/不修改任何非写工具条目
+    #[test]
+    fn other_tools_are_unaffected() {
+        let mut map: HashMap<String, ToolPermissionType> = HashMap::new();
+        map.insert("execSql".to_string(), ToolPermissionType::Run);
+        apply_obs_source_write_defaults(&mut map);
+        assert_eq!(map.len(), 1 + OBS_SOURCE_WRITE_TOOLS.len());
+        assert!(matches!(map.get("execSql"), Some(ToolPermissionType::Run)));
+        assert!(
+            !map.contains_key("queryPromql"),
+            "查询工具不得被本白名单注入缺省"
+        );
+        assert!(!map.contains_key("searchTraces"));
+    }
 }

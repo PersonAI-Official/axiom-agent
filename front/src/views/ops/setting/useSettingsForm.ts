@@ -4,6 +4,7 @@ import apiList from '@/api/apiList'
 import type { LocalHighModelFormItem, LocalHighModelVo } from '@/api/moudels/config'
 import { normalizeLevel, type UsageLevel } from '../stores/config'
 import { parseShortcutConfig, setShortcutBindings, type ShortcutMap } from '../stores/keyboardShortcuts'
+import { headerAllowlistBlockingError, normalizeHeaderAllowlist } from './headerAllowlist'
 
 /** 允许告警分析处理 LLM 自动修复的场景说明默认值（与后端 DEFAULT_AUTO_FIX_SCOPE / init.sql 种子保持一致） */
 export const DEFAULT_OPS_ALERT_AUTO_FIX_SCOPE = `以下是可以自动修复的场景：
@@ -95,9 +96,9 @@ export type SettingsForm = {
     opsVirusProcFp: string
     opsVirusLkmFp: string
     opsVirusFilePattern: string
-    /** 看板 HTTP 数据源域名白名单（每行一条：host 或 scheme://host[:port]），空 = 拒绝全部 */
-    widgetHttpAllowlist: string
-    /** 允许看板访问内网地址（默认开：白名单目标解析到内网/保留地址时放行） */
+    /** 看板 HTTP 请求头白名单（每行一个头名，大小写不敏感）：在内置放行的三头之外**追加**放行；空 = 只有内置三头 */
+    widgetHttpHeaderAllowlist: string
+    /** 允许看板访问内网地址（默认开：目标解析到内网/保留地址时放行） */
     widgetHttpAllowIntranet: boolean
     notifyDisplayEnabled: boolean
     usageLevel: UsageLevel
@@ -165,7 +166,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusProcFp: DEFAULT_OPS_VIRUS_PROC_FP,
         opsVirusLkmFp: DEFAULT_OPS_VIRUS_LKM_FP,
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
-        widgetHttpAllowlist: '',
+        // 空 = 只有内置三头 authorization/content-type/accept（追加放行，不是「全部拒绝」也不是「取代内置头」）
+        widgetHttpHeaderAllowlist: '',
         // 缺省视为开启（与后端解析规则一致：显式 false 才关闭）
         widgetHttpAllowIntranet: true,
         notifyDisplayEnabled: true,
@@ -295,7 +297,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusProcFp: configMap['opsVirusProcFp'] || DEFAULT_OPS_VIRUS_PROC_FP,
                 opsVirusLkmFp: configMap['opsVirusLkmFp'] || DEFAULT_OPS_VIRUS_LKM_FP,
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
-                widgetHttpAllowlist: configMap['widgetHttpAllowlist'] || '',
+                // 未配置 = 空串（后端仍按内置三头放行），不在前端补默认值以免「看起来已配置」
+                widgetHttpHeaderAllowlist: configMap['widgetHttpHeaderAllowlist'] || '',
                 // 缺省（未配置过）默认允许，显式 false 关闭
                 widgetHttpAllowIntranet: configMap['widgetHttpAllowIntranet'] !== 'false',
                 // 通知显示：缺省（未配置过）默认显示
@@ -315,6 +318,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         let loading: ReturnType<typeof ElLoading.service> | null = null
         try {
             const currentTab = activeTab.value
+            // 看板 HTTP 请求头白名单：非法头名一律阻止保存（不允许静默过滤非法行后提交）
+            const headerInvalid = headerAllowlistBlockingError(settingsForm.value.widgetHttpHeaderAllowlist)
+            if (headerInvalid) {
+                ElMessage.warning(headerInvalid)
+                return
+            }
             if (currentTab === 'model') {
                 // 本地模式自动判定：本地高档模型列表有有效行（或旧 useRemoteModel=false）即视为本地模式
                 const localModelHighList = settingsForm.value.localModelHighList || []
@@ -404,7 +413,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     return
                 }
                 if (!Number.isInteger(settingsForm.value.opsUrlProbeTimeoutSec) || settingsForm.value.opsUrlProbeTimeoutSec < 1 || settingsForm.value.opsUrlProbeTimeoutSec > 60) {
-                    ElMessage.warning('URL 探测超时时间必须为 1-60 的整数')
+                    ElMessage.warning('访问探测超时时间必须为 1-60 的整数')
                     return
                 }
                 if (!settingsForm.value.opsMetricRetentionHours || settingsForm.value.opsMetricRetentionHours < 1) {
@@ -523,7 +532,8 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsVirusProcFp: settingsForm.value.opsVirusProcFp,
                     opsVirusLkmFp: settingsForm.value.opsVirusLkmFp,
                     opsVirusFilePattern: settingsForm.value.opsVirusFilePattern,
-                    widgetHttpAllowlist: settingsForm.value.widgetHttpAllowlist,
+                    // 规范化：逐行 trim、丢空行；非法头名已在上面的校验里拦下（不会静默过滤）
+                    widgetHttpHeaderAllowlist: normalizeHeaderAllowlist(settingsForm.value.widgetHttpHeaderAllowlist),
                     widgetHttpAllowIntranet: settingsForm.value.widgetHttpAllowIntranet,
                 })
             }

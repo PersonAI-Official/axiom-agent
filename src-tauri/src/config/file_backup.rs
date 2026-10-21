@@ -47,18 +47,6 @@ fn index_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// 删除 quest 的备份目录
-///
-/// 删除 `{data_dir}/back/{quest_id}/` 整个目录，包括索引文件和所有版本文件。
-/// 目录不存在时静默成功。
-pub fn remove_quest_backup_dir(data_dir: &str, quest_id: &str) -> std::io::Result<()> {
-    let quest_dir = Path::new(data_dir).join("back").join(quest_id);
-    if quest_dir.exists() {
-        std::fs::remove_dir_all(&quest_dir)?;
-    }
-    Ok(())
-}
-
 /// 单个 quest 的文件备份管理器
 ///
 /// 由运维共享依赖按会话构建，供远程文件写/删/替换前备份原文件。
@@ -192,7 +180,7 @@ impl FileBackupManager {
     }
 }
 
-/// `list_entries` 返回的条目数上限（按 `lastBackupTime` 倒序截断最近 N 条）
+/// 备份条目列表返回上限（按 `lastBackupTime` 倒序截断最近 N 条）
 pub const MAX_LIST_ENTRIES: usize = 100;
 
 /// 单个 quest 的备份索引访问器
@@ -216,28 +204,6 @@ impl BackupIndexReader {
             .and_then(|c| serde_json::from_str::<BackupIndex>(&c).ok())
             .map(|i| i.backups)
             .unwrap_or_default()
-    }
-
-    /// 列出备份条目
-    ///
-    /// - `conversation_id` 为 None 时聚合 quest 下所有会话
-    /// - `file_path` 非空时按 `originalFilePath` 子串过滤
-    /// - 结果按 `lastBackupTime` 倒序，最多返回最近 [`MAX_LIST_ENTRIES`] 条
-    pub fn list_entries(
-        &self,
-        conversation_id: Option<&str>,
-        file_path: Option<&str>,
-    ) -> Vec<BackupIndexEntry> {
-        let file_path = file_path.filter(|p| !p.is_empty());
-        let mut entries: Vec<BackupIndexEntry> = self
-            .read_index()
-            .into_iter()
-            .filter(|e| conversation_id.map_or(true, |c| e.conversation_id == c))
-            .filter(|e| file_path.map_or(true, |p| e.original_file_path.contains(p)))
-            .collect();
-        entries.sort_by(|a, b| b.last_backup_time.cmp(&a.last_backup_time));
-        entries.truncate(MAX_LIST_ENTRIES);
-        entries
     }
 
     /// 按 (conversationId, fileUuid) 定位单条
@@ -287,97 +253,6 @@ mod tests {
         std::env::temp_dir().join(format!("backup-reader-test-{}", uuid::Uuid::new_v4()))
     }
 
-    fn make_entry(conversation_id: &str, file_uuid: &str, path: &str, last_backup_time: &str) -> BackupIndexEntry {
-        BackupIndexEntry {
-            conversation_id: conversation_id.to_string(),
-            file_uuid: file_uuid.to_string(),
-            original_file_path: path.to_string(),
-            file_extension: "txt".to_string(),
-            change_type: CHANGE_MODIFIED.to_string(),
-            first_backup_time: last_backup_time.to_string(),
-            last_backup_time: last_backup_time.to_string(),
-            modify_count: 1,
-            server_id: None,
-        }
-    }
-
-    fn write_index(quest_dir: &Path, entries: Vec<BackupIndexEntry>) {
-        std::fs::create_dir_all(quest_dir).unwrap();
-        let index = BackupIndex { backups: entries };
-        std::fs::write(
-            quest_dir.join("backup-index.json"),
-            serde_json::to_string_pretty(&index).unwrap(),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn list_entries_empty_index_returns_empty() {
-        let dir = temp_data_dir();
-        let reader = BackupIndexReader::new(&dir.to_string_lossy(), "quest1");
-        assert!(reader.list_entries(None, None).is_empty());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn list_entries_filters_by_conversation_and_path() {
-        let dir = temp_data_dir();
-        let data_dir = dir.to_string_lossy().to_string();
-        let quest_dir = dir.join("back").join("quest1");
-        write_index(
-            &quest_dir,
-            vec![
-                make_entry("conv1", "u1", "C:/ws/src/a.rs", "2026-07-20T10:00:00+08:00"),
-                make_entry("conv2", "u2", "C:/ws/src/b.rs", "2026-07-20T11:00:00+08:00"),
-                make_entry("conv1", "u3", "C:/ws/docs/readme.md", "2026-07-20T12:00:00+08:00"),
-            ],
-        );
-
-        let reader = BackupIndexReader::new(&data_dir, "quest1");
-        assert_eq!(reader.list_entries(None, None).len(), 3);
-        assert_eq!(reader.list_entries(Some("conv1"), None).len(), 2);
-        assert_eq!(reader.list_entries(Some("conv2"), None).len(), 1);
-
-        let filtered = reader.list_entries(None, Some("src/"));
-        assert_eq!(filtered.len(), 2);
-        assert!(filtered.iter().all(|e| e.original_file_path.contains("src/")));
-
-        let both = reader.list_entries(Some("conv1"), Some("readme"));
-        assert_eq!(both.len(), 1);
-        assert_eq!(both[0].file_uuid, "u3");
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn list_entries_sorted_desc_and_truncated_to_100() {
-        let dir = temp_data_dir();
-        let data_dir = dir.to_string_lossy().to_string();
-        let quest_dir = dir.join("back").join("quest1");
-        let entries: Vec<BackupIndexEntry> = (0..105)
-            .map(|i| {
-                make_entry(
-                    "conv1",
-                    &format!("u{:03}", i),
-                    &format!("C:/ws/f{:03}.txt", i),
-                    &format!("2026-07-20T10:{:02}:{:02}+08:00", i / 60, i % 60),
-                )
-            })
-            .collect();
-        write_index(&quest_dir, entries);
-
-        let reader = BackupIndexReader::new(&data_dir, "quest1");
-        let listed = reader.list_entries(None, None);
-        assert_eq!(listed.len(), MAX_LIST_ENTRIES);
-        assert_eq!(listed[0].file_uuid, "u104");
-        assert_eq!(listed[99].file_uuid, "u005");
-        assert!(listed
-            .windows(2)
-            .all(|w| w[0].last_backup_time >= w[1].last_backup_time));
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
     #[test]
     fn read_content_missing_version_returns_none() {
         let dir = temp_data_dir();
@@ -387,7 +262,7 @@ mod tests {
             .unwrap();
 
         let reader = BackupIndexReader::new(&data_dir, "quest1");
-        let entry = reader.list_entries(None, None).pop().unwrap();
+        let entry = reader.read_index().pop().unwrap();
         assert!(reader.read_content("conv1", &entry.file_uuid, "old").is_none());
         assert_eq!(
             reader.read_content("conv1", &entry.file_uuid, "new").unwrap(),
@@ -407,34 +282,11 @@ mod tests {
             .unwrap();
 
         let reader = BackupIndexReader::new(&data_dir, "quest1");
-        let entry = reader.list_entries(None, None).pop().unwrap();
+        let entry = reader.read_index().pop().unwrap();
         assert_eq!(
             reader.read_content("conv1", &entry.file_uuid, "old"),
             Some(Vec::new())
         );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn remove_quest_backup_dir_deletes_directory() {
-        let dir = std::env::temp_dir().join(format!("backup-test-{}", uuid::Uuid::new_v4()));
-        let data_dir = dir.to_string_lossy().to_string();
-
-        // 创建备份
-        let mgr = FileBackupManager::new(&data_dir, "quest1", "conv1").unwrap();
-        mgr.backup_change_remote("/etc/a.txt", "srv-1", None, Some(b"v1"), CHANGE_ADDED)
-            .unwrap();
-
-        let quest_dir = dir.join("back").join("quest1");
-        assert!(quest_dir.exists());
-
-        // 删除备份目录
-        remove_quest_backup_dir(&data_dir, "quest1").unwrap();
-        assert!(!quest_dir.exists());
-
-        // 删除不存在的目录应静默成功
-        remove_quest_backup_dir(&data_dir, "nonexistent").unwrap();
 
         std::fs::remove_dir_all(&dir).ok();
     }
