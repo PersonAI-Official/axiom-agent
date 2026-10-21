@@ -175,8 +175,19 @@ export async function init(deps: SessionDeps) {
         const list = await deps.$api.ops.chatSessionList()
         deps.recordSessionMeta(list)
         deps.sessionsRef.value = list.map(toSession)
-        // 默认选中第一个未归档的会话；无未归档会话时留空，由页面展示功能说明
-        deps.setCurrentId(deps.sessionsRef.value.find((s) => !s.archived)?.id ?? '')
+        // 默认选中「**最新的普通（非渠道）未归档会话**」；没有就留空，由页面展示功能说明。
+        // 取舍（task-83）：渠道会话（「我的微信」）只由用户显式点开、或由渠道侧（微信入站 / `/新会话`）
+        // 驱动，**不做默认选中** —— 否则从看板/详情等入口进来会莫名打开微信会话。
+        // 「最新」＝沿用列表顺序（后端 `ORDER BY create_time DESC`，见
+        // crates/crab-storage/src/mapper/ops_chat_session.rs:44）。
+        // 类别判定沿用既有 `sessionKindOf`（后端 `sessionKind` 优先、缺字段按 id 前缀降级），
+        // 不按标题猜、不另立标准。
+        const channelIds = new Set(
+            list.filter((vo) => sessionKindOf(vo) === 'channel').map((vo) => vo.id)
+        )
+        deps.setCurrentId(
+            deps.sessionsRef.value.find((s) => !s.archived && !channelIds.has(s.id))?.id ?? ''
+        )
         deps.setReady(true)
         // 回放当前会话历史，避免新进入页面时空白
         const id = deps.currentIdRef.value

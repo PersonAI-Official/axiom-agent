@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { useOpsChatStore } from '../stores/chat'
+import { useStartSession } from '../composables/useStartSession'
 import {
     Server as ServerIcon,
     Search,
@@ -48,6 +49,8 @@ const opsNav = useOpsNavStore()
 const servers = useOpsServersStore()
 const dsStore = useOpsDatasourcesStore()
 const chat = useOpsChatStore()
+// 「开始会话」类入口必须新建普通会话再进入对话页（task-83），不能只跳转
+const { startNewSession } = useStartSession()
 const router = useRouter()
 // stats 是 store 的 computed，必须包一层保持响应式，否则初次加载时拿到的是空快照
 const s = computed(() => servers.stats)
@@ -182,9 +185,13 @@ function analysisSummary(a: Alert): string {
     return `${text.slice(0, 100)}…`
 }
 
-function openChatFromDetail() {
+// 告警详情「对话运维」（task-83）：必须**新建普通会话**再进入对话页，不能只跳转 ——
+// 只跳转会落到对话页默认选中的列表首条（后端按 create_time DESC 返回，渠道会话常在首），
+// 表现为「打开我的微信」。服务器绑定沿用同类入口口径：带上该告警所属服务器。
+async function openChatFromDetail() {
+    const serverId = detailAlert.value?.serverId
     detailAlert.value = null
-    goto('chat')
+    await startNewSession({ serverIds: serverId ? [serverId] : [] })
 }
 
 // 资源趋势弹窗「新建对话」：创建绑定当前服务器的新会话，并进入对话运维页

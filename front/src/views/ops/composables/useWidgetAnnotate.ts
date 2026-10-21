@@ -54,8 +54,11 @@ export async function runWidgetAnnotate(p: WidgetAnnotatePayload): Promise<void>
     const chat = useOpsChatStore()
     nav.go('chat')
     await nextTick()
-    // 无进行中的会话时先建一个（空绑定：批注针对看板，不预设目标服务器）
-    if (!chat.current) {
+    // 无进行中的会话时先建一个（空绑定：批注针对看板，不预设目标服务器）。
+    // task-83：**当前停在渠道会话时也必须另建普通会话** —— 渠道会话（「我的微信」）由微信侧驱动，
+    // 批注若复用它会把看板批注发进微信会话；判定沿用 store 的 `sessionKindOfId`，不另立标准。
+    const currentIsChannel = !!chat.current && chat.sessionKindOfId(chat.current.id) === 'channel'
+    if (!chat.current || currentIsChannel) {
         await chat.newSession([], '看板批注')
     }
     await chat.send(composeAnnotateText(p, requirement))
