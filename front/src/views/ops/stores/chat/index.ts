@@ -44,8 +44,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     const keyword = ref('')
     /** 是否展示已归档会话 */
     const showArchived = ref(false)
-    /** 左侧会话历史标签页（默认「会话」） */
-    const sessionTab = ref<'chat' | 'inspection' | 'channel'>('chat')
+    /**
+     * 「查看」筛选（勾谁看谁，task-80）：默认**全不勾** ⇒ 列表只显示普通会话。
+     * 勾「渠道」只看渠道会话；勾「自动化」只看自动化类；两个都勾 ⇒ 这两类显示、普通会话不出现。
+     */
+    const viewKinds = ref<{ channel: boolean; automation: boolean }>({ channel: false, automation: false })
     /**
      * 会话元信息（`sessionKind` / `active`）：由后端 VO 登记，供标签页归属与「激活中」标识使用。
      * 不放进 `ChatSession` 是为了不动共享类型 `views/ops/types.ts`；缺字段时按
@@ -141,12 +144,12 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     /**
-     * 切换会话历史标签页。切页签是「用户明确要看列表」的时机，顺带对账一次：
-     * 渠道/后端可能在别处新建或改过会话，切页签即应看到最新结果（无需手动刷新）。
+     * 切换「查看」勾选（勾谁看谁）。勾选变化是「用户明确要看列表」的时机，顺带对账一次：
+     * 渠道/后端可能在别处新建或改过会话，切换筛选即应看到最新结果（无需手动刷新）。
      */
-    function setSessionTab(tab: 'chat' | 'inspection' | 'channel') {
-        sessionTab.value = tab
-        void runSessionRefresh('tab:' + tab)
+    function setViewKind(kind: 'channel' | 'automation', checked: boolean) {
+        viewKinds.value = { ...viewKinds.value, [kind]: checked }
+        void runSessionRefresh('view:' + kind + '=' + checked)
     }
 
     function sessionKindOfId(id: string): SessionKind {
@@ -214,22 +217,27 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     /**
-     * 会话所属标签页（每个会话恰好归属一个，互不遗漏）：
-     * - `channel`：渠道会话；
-     * - `inspection`（**显示为「排查」**）：后端 `sessionKind === 'inspection'` **∪** 既有
-     *   `isAutoQuestSession`（告警联动自动排查/自动修复类会话一律并入「排查」，
-     *   这也是后端 `sessionKind` 尚未到位时它们仍能归位的原因）；
-     * - `chat`：其余普通会话。
+     * 会话是否属于当前「查看」筛选（勾谁看谁，task-80）：
+     * - `viewKinds` **全不勾** ⇒ 只显示普通会话（原「会话」页签的内容）；
+     * - 勾了类别则只显示已勾类别：`channel` → 渠道会话；`automation` → 原「排查」页签**全部**内容
+     *   （后端 `sessionKind === 'inspection'` **∪** 既有 `isAutoQuestSession`）；
+     * - 两类都勾 ⇒ 两类都显示，**普通会话不出现**。
+     * 归类沿用既有判定（`sessionKindOfId` / `isAutoQuestSession`），不另立第二套。
      */
-    function sessionTabOf(s: ChatSession): 'chat' | 'inspection' | 'channel' {
+    function matchesSessionView(s: ChatSession): boolean {
         const kind = sessionKindOfId(s.id)
-        if (kind === 'channel') return 'channel'
-        if (kind === 'inspection' || isAutoQuestSession(s)) return 'inspection'
-        return 'chat'
+        const isChannel = kind === 'channel'
+        const isAutomation = kind === 'inspection' || isAutoQuestSession(s)
+        if (!viewKinds.value.channel && !viewKinds.value.automation) {
+            return !isChannel && !isAutomation
+        }
+        if (viewKinds.value.channel && isChannel) return true
+        if (viewKinds.value.automation && isAutomation) return true
+        return false
     }
 
     /**
-     * 会话历史列表：按**当前标签页**（会话 / 排查 / 渠道）+ 归档开关（作用范围＝当前标签页）
+     * 会话历史列表：按**当前「查看」筛选**（不勾＝普通会话 / 渠道 / 自动化）+ 归档开关
      * + 关键词过滤，再排序输出。
      *
      * 排序键 = **激活中（active）恒在顶部 → 其余按 `updatedAt` 倒序**。
@@ -243,13 +251,13 @@ export const useOpsChatStore = defineStore('opsChat', () => {
      * pinned 字段，行渲染也不引用；`stores/pinnedMenu.ts` 的钉子只固定「更多菜单」里的菜单项，
      * 与会话排序无关。故本排序不存在「钉子 > 激活」的优先级冲突。
      *
-     * 该排序对三个标签页统一生效；非渠道页签没有 active 行，行为与改动前一致（纯时间倒序）。
+     * 该排序对三种筛选统一生效；非渠道筛选没有 active 行，行为与改动前一致（纯时间倒序）。
      */
     const visibleSessions = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
         return sessions.value
             .filter((s) => {
-                if (sessionTabOf(s) !== sessionTab.value) return false
+                if (!matchesSessionView(s)) return false
                 if (!showArchived.value && s.archived) return false
                 if (kw && !s.title.toLowerCase().includes(kw)) return false
                 return true
@@ -1025,8 +1033,9 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         ready,
         keyword,
         showArchived,
-        sessionTab,
-        setSessionTab,
+        viewKinds,
+        setViewKind,
+        matchesSessionView,
         sessionKindOfId,
         isActiveSession,
         visibleSessions,

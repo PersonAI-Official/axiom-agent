@@ -28,6 +28,7 @@ import {
     Check,
     Pin,
     Pencil,
+    ListFilter,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -256,13 +257,10 @@ async function renameSession(s: ChatSession) {
     }
 }
 
-/** 会话历史标签页（默认「会话」；归档开关与搜索的作用范围＝当前标签页）。
- *  「排查」页签 = 后端 sessionKind=inspection ∪ 既有自动排查/自动修复类会话（见 store 的 sessionTabOf） */
-const SESSION_TABS = [
-    { key: 'chat', label: '会话' },
-    { key: 'inspection', label: '排查' },
-    { key: 'channel', label: '渠道' },
-] as const
+/** 会话筛选（task-80）：三标签条已收进标题栏这个按钮 —— 「查看」勾谁看谁（渠道/自动化，
+ *  不勾＝只显示普通会话），「归档」＝显示已归档。**任一查看项被勾选**时按钮高亮，
+ *  让用户知道列表为何被筛过（勾选语义与判定见 store 的 `viewKinds` / `matchesSessionView`）。 */
+const hasViewFilter = computed(() => chat.viewKinds.channel || chat.viewKinds.automation)
 
 /** 激活中的渠道会话不可归档：与后端 400 文案逐字一致（含「发送 /新会话」指引） */
 const ACTIVE_CHANNEL_ARCHIVE_BLOCKED = '激活中的渠道会话不能归档；如需开启新会话，请在渠道内发送 /新会话'
@@ -552,23 +550,59 @@ onUnmounted(() => {
         <div class="quest-head">
           <span class="ops-mono-tag nav-label">Quest 列表</span>
           <div class="quest-head-actions">
-            <button
-              class="head-icon-btn"
-              :class="{ 'head-icon-btn--active': chat.showArchived }"
-              :title="chat.showArchived ? '隐藏已归档' : '显示已归档'"
-              @click="chat.showArchived = !chat.showArchived"
+            <!-- 会话筛选（task-80）：原三标签条（会话/排查/渠道）收进这里 ——
+                 「查看」勾谁看谁（渠道 / 自动化，没有「会话」项：不勾即为普通会话），
+                 「归档」＝显示已归档。任一查看项勾选时按钮高亮。
+                 注：注释放在 el-popover 外层，#reference 槽内只保留一个根元素（ElOnlyChild 要求）。 -->
+            <el-popover
+              placement="bottom-end"
+              trigger="click"
+              :width="168"
+              popper-class="session-filter-popover"
             >
-              <Archive :size="13" />
-            </button>
+              <template #reference>
+                <button
+                  class="head-icon-btn"
+                  :class="{ 'head-icon-btn--active': hasViewFilter }"
+                  title="会话筛选"
+                >
+                  <ListFilter :size="13" />
+                </button>
+              </template>
+              <div class="session-filter-group">
+                <div class="session-filter-title">查看</div>
+                <el-checkbox
+                  :model-value="chat.viewKinds.channel"
+                  @update:model-value="(value) => chat.setViewKind('channel', Boolean(value))"
+                >
+                  渠道
+                </el-checkbox>
+                <el-checkbox
+                  :model-value="chat.viewKinds.automation"
+                  @update:model-value="(value) => chat.setViewKind('automation', Boolean(value))"
+                >
+                  自动化
+                </el-checkbox>
+              </div>
+              <div class="session-filter-group">
+                <div class="session-filter-title">归档</div>
+                <el-checkbox
+                  :model-value="chat.showArchived"
+                  @update:model-value="(value) => (chat.showArchived = Boolean(value))"
+                >
+                  显示已归档
+                </el-checkbox>
+              </div>
+            </el-popover>
             <button class="head-icon-btn head-icon-btn--accent" title="新建会话" @click="newSession">
               <Plus :size="13" />
             </button>
           </div>
         </div>
 
-        <!-- 会话搜索框（task-74：置于标签条**上方**，即 QUEST 列表 → 搜索框 → 标签条 → 列表）。
-             与标签条同为 `.nav` 的 flex 兄弟，二者自身只有 padding: 0 4px、无 margin，
-             因此换位后间距仍由 `.nav` 的 row-gap 统一提供，不会出现双倍间距或贴死。 -->
+        <!-- 会话搜索框（task-74：位于标题栏下方；task-80 去掉标签条后仍在此位置）。
+             与下方会话列表同为 `.nav` 的 flex 兄弟，自身只有 padding: 0 4px、无 margin，
+             纵向间距由 `.nav` 的 row-gap 统一提供。 -->
         <div class="session-search">
           <div class="session-search-inner">
             <Search :size="12" class="session-search-icon" />
@@ -578,25 +612,6 @@ onUnmounted(() => {
               placeholder="搜索会话…"
             />
           </div>
-        </div>
-
-        <!-- 会话历史标签页：会话（默认）/ 排查 / 渠道。
-             「是否展示归档」按钮保留在其上（作用范围＝当前标签页，见 store 的 visibleSessions）；
-             搜索框在其上（task-74），搜索/过滤逻辑与绑定未变 -->
-        <div class="session-tabs" role="tablist" aria-label="会话历史分类">
-          <button
-            v-for="t in SESSION_TABS"
-            :key="t.key"
-            type="button"
-            class="session-tab"
-            :class="{ 'session-tab--active': chat.sessionTab === t.key }"
-            role="tab"
-            :aria-selected="chat.sessionTab === t.key"
-            :data-session-tab="t.key"
-            @click="chat.setSessionTab(t.key)"
-          >
-            {{ t.label }}
-          </button>
         </div>
 
         <div class="session-list">
@@ -982,37 +997,25 @@ onUnmounted(() => {
   padding: 0 4px;
 }
 
-/* 会话历史标签页：与 OPS 面板既有控件同款（4px 圆角 / accent 高亮） */
-.session-tabs {
+/* 会话筛选下拉（task-80）：三标签条已收进标题栏按钮，这里给分组标题与选项一点间距，
+   与 OPS 面板既有控件的观感一致（12px 字号 / tertiary 标题） */
+.session-filter-group {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 4px;
-  flex-shrink: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+
+  & + & {
+    border-top: 1px solid var(--app-line-dark);
+    margin-top: 4px;
+    padding-top: 6px;
+  }
 }
 
-.session-tab {
-  flex: 1;
-  height: 24px;
-  padding: 0 6px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
+.session-filter-title {
+  padding: 2px 0 4px;
   color: var(--app-text-tertiary);
   font-size: 12px;
-  cursor: pointer;
-  transition: color 0.2s, background 0.2s, border-color 0.2s;
-
-  &:hover {
-    background: var(--app-bg-hover);
-    color: var(--app-text-primary);
-  }
-
-  &--active {
-    color: var(--app-accent);
-    background: rgba(var(--app-accent-rgb), 0.1);
-    border-color: rgba(var(--app-accent-rgb), 0.25);
-  }
 }
 
 /* 「激活中」标识：当前渠道会话（唯一长期会话），不可归档 */
