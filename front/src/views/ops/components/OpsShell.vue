@@ -257,10 +257,13 @@ async function renameSession(s: ChatSession) {
     }
 }
 
-/** 会话筛选（task-80）：三标签条已收进标题栏这个按钮 —— 「渠道/自动化」勾谁看谁，
- *  不勾＝只显示普通会话，「归档」＝显示已归档。**任一勾选项被勾上**时按钮高亮，
- *  让用户知道列表为何被筛过（勾选语义与判定见 store 的 `viewKinds` / `matchesSessionView`）。 */
-const hasViewFilter = computed(() => chat.viewKinds.channel || chat.viewKinds.automation)
+/** 会话筛选（task-80 ~ task-82）：三标签条已收进标题栏这个按钮 —— 弹层内「会话 / 渠道 / 自动化」
+ *  三项各自独立勾选，列表显示**已勾类别的并集**（默认只勾「会话」⇒ 只显示普通会话；全不勾⇒空列表）；
+ *  「归档」＝显示已归档。**偏离默认状态**（勾了渠道/自动化，或取消勾了「会话」）时按钮高亮，
+ *  让用户知道列表为何被筛过（语义与判定见 store 的 `viewKinds` / `matchesSessionView`）。 */
+const hasViewFilter = computed(
+    () => chat.viewKinds.channel || chat.viewKinds.automation || !chat.viewKinds.normal
+)
 
 /** 激活中的渠道会话不可归档：与后端 400 文案逐字一致（含「发送 /新会话」指引） */
 const ACTIVE_CHANNEL_ARCHIVE_BLOCKED = '激活中的渠道会话不能归档；如需开启新会话，请在渠道内发送 /新会话'
@@ -550,9 +553,10 @@ onUnmounted(() => {
         <div class="quest-head">
           <span class="ops-mono-tag nav-label">Quest 列表</span>
           <div class="quest-head-actions">
-            <!-- 会话筛选（task-80 / task-81）：原三标签条（会话/排查/渠道）收进这里 ——
-                 「渠道 / 自动化」勾谁看谁（没有「会话」项：不勾即为普通会话），
-                 「归档」＝显示已归档。任一勾选项勾上时按钮高亮。
+            <!-- 会话筛选（task-80 ~ task-82）：原三标签条（会话/排查/渠道）收进这里 ——
+                 第一组三项平级：`会话`（**默认勾选**）、`渠道`、`自动化`，列表＝已勾类别的并集
+                 （默认只勾「会话」⇒ 只显示普通会话；全不勾 ⇒ 空列表）；
+                 「归档」＝显示已归档。偏离默认状态时按钮高亮。
                  行样式（task-81）：**无复选框方框**，整行可点，选中时**行尾打勾 ✓**。
                  注：注释放在 el-popover 外层，#reference 槽内只保留一个根元素（ElOnlyChild 要求）。 -->
             <el-popover
@@ -570,8 +574,17 @@ onUnmounted(() => {
                   <ListFilter :size="13" />
                 </button>
               </template>
-              <!-- 该组不带标题（task-81）：直接列出渠道 / 自动化 -->
+              <!-- 该组不带标题（task-81）：直接列出会话 / 渠道 / 自动化（task-82 加回「会话」，排最前） -->
               <div class="session-filter-group">
+                <button
+                  type="button"
+                  class="session-filter-item"
+                  :class="{ 'session-filter-item--checked': chat.viewKinds.normal }"
+                  @click="chat.setViewKind('normal', !chat.viewKinds.normal)"
+                >
+                  <span class="session-filter-label">会话</span>
+                  <Check v-if="chat.viewKinds.normal" :size="12" class="session-filter-check" />
+                </button>
                 <button
                   type="button"
                   class="session-filter-item"

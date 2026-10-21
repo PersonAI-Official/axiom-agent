@@ -45,10 +45,16 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     /** 是否展示已归档会话 */
     const showArchived = ref(false)
     /**
-     * 「查看」筛选（勾谁看谁，task-80）：默认**全不勾** ⇒ 列表只显示普通会话。
-     * 勾「渠道」只看渠道会话；勾「自动化」只看自动化类；两个都勾 ⇒ 这两类显示、普通会话不出现。
+     * 会话类别筛选（task-82 最终版：**已勾类别的并集**）：
+     * - 默认 **只勾「会话」** ⇒ 列表只显示普通会话（与 task-80/81 的默认表现一致）；
+     * - 勾 `channel` ⇒ 加上渠道会话；勾 `automation` ⇒ 加上自动化类；
+     * - **全不勾 ⇒ 列表为空**（允许，用户可随时再勾回来）。
      */
-    const viewKinds = ref<{ channel: boolean; automation: boolean }>({ channel: false, automation: false })
+    const viewKinds = ref<{ normal: boolean; channel: boolean; automation: boolean }>({
+        normal: true,
+        channel: false,
+        automation: false
+    })
     /**
      * 会话元信息（`sessionKind` / `active`）：由后端 VO 登记，供标签页归属与「激活中」标识使用。
      * 不放进 `ChatSession` 是为了不动共享类型 `views/ops/types.ts`；缺字段时按
@@ -144,10 +150,10 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     /**
-     * 切换「查看」勾选（勾谁看谁）。勾选变化是「用户明确要看列表」的时机，顺带对账一次：
-     * 渠道/后端可能在别处新建或改过会话，切换筛选即应看到最新结果（无需手动刷新）。
+     * 切换某个类别的勾选（task-82：显示＝已勾类别之并集）。勾选变化是「用户明确要看列表」的
+     * 时机，顺带对账一次：渠道/后端可能在别处新建或改过会话，切换筛选即应看到最新结果。
      */
-    function setViewKind(kind: 'channel' | 'automation', checked: boolean) {
+    function setViewKind(kind: 'normal' | 'channel' | 'automation', checked: boolean) {
         viewKinds.value = { ...viewKinds.value, [kind]: checked }
         void runSessionRefresh('view:' + kind + '=' + checked)
     }
@@ -217,28 +223,23 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     }
 
     /**
-     * 会话是否属于当前「查看」筛选（勾谁看谁，task-80）：
-     * - `viewKinds` **全不勾** ⇒ 只显示普通会话（原「会话」页签的内容）；
-     * - 勾了类别则只显示已勾类别：`channel` → 渠道会话；`automation` → 原「排查」页签**全部**内容
-     *   （后端 `sessionKind === 'inspection'` **∪** 既有 `isAutoQuestSession`）；
-     * - 两类都勾 ⇒ 两类都显示，**普通会话不出现**。
-     * 归类沿用既有判定（`sessionKindOfId` / `isAutoQuestSession`），不另立第二套。
+     * 会话是否属于当前筛选（task-82 最终版：**显示＝已勾类别的并集**）：
+     * - 默认只勾 `normal` ⇒ 只显示普通会话（与 task-80/81 默认表现一致）；
+     * - 勾 `channel` ⇒ 普通 + 渠道；勾 `automation` ⇒ 普通 + 自动化；三勾 ⇒ 三类都显示；
+     * - **全不勾 ⇒ 全部返回 false ⇒ 列表为空**（用户明确允许）。
+     * 归类沿用既有判定（`sessionKindOfId` / `isAutoQuestSession`），不另立第二套；
+     * `automation` = 后端 `sessionKind === 'inspection'` **∪** 既有 `isAutoQuestSession`。
      */
     function matchesSessionView(s: ChatSession): boolean {
         const kind = sessionKindOfId(s.id)
-        const isChannel = kind === 'channel'
-        const isAutomation = kind === 'inspection' || isAutoQuestSession(s)
-        if (!viewKinds.value.channel && !viewKinds.value.automation) {
-            return !isChannel && !isAutomation
-        }
-        if (viewKinds.value.channel && isChannel) return true
-        if (viewKinds.value.automation && isAutomation) return true
-        return false
+        if (kind === 'channel') return viewKinds.value.channel
+        if (kind === 'inspection' || isAutoQuestSession(s)) return viewKinds.value.automation
+        return viewKinds.value.normal
     }
 
     /**
-     * 会话历史列表：按**当前「查看」筛选**（不勾＝普通会话 / 渠道 / 自动化）+ 归档开关
-     * + 关键词过滤，再排序输出。
+     * 会话历史列表：按**当前勾选的类别并集**（task-82：默认只勾「会话」；全不勾＝空列表）
+     * + 归档开关 + 关键词过滤，再排序输出。
      *
      * 排序键 = **激活中（active）恒在顶部 → 其余按 `updatedAt` 倒序**。
      * 「active 优先」是用户明确要求（「激活的永远显示在顶部」）：渠道里当前代际是用户的
