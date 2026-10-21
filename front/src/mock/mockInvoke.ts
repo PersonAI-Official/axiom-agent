@@ -714,20 +714,23 @@ export async function handleMockCommand<T = unknown>(
         } as unknown as T)
     }
     case 'ops_metric_tags':
+        // 与真实命令同语义：code 指定源（缺省 = 默认指标源）；未知编码 / 无源 / 无地址 → 抛后端同款文案。
+        // refresh 仅决定是否强制重发现，mock 两种情况都回同一份标签
+        mockResolveObsSource('metric', args?.code)
         // 全量返回，不做截断：totalLabels / totalValues 与实际条数一致
         return delay({
             refreshedAt: '2026-10-20 16:30:00',
-            totalLabels: 3,
-            labels: [
-                { name: 'instance', values: ['10.0.0.1:9100', '10.0.0.2:9100'], totalValues: 2 },
-                { name: 'job', values: ['node-exporter', 'mysql-exporter'], totalValues: 2 },
-                { name: 'application', values: ['order-service', 'user-service'], totalValues: 2 },
-            ],
+            totalLabels: mockObsLabels().length,
+            labels: mockObsLabels(),
         } as unknown as T)
     case 'ops_trace_search': {
         // code 是顶层可选参数（缺省 = 默认链路源）；标准 Jaeger 响应形状：{ data: [ { traceID, spans, processes } ] }
         const req = (args?.req ?? {}) as Record<string, unknown>
         const s = mockResolveObsSource('trace', args?.code)
+        // 与后端同序同文案：先解析源（未知编码/无源先报错），再要求 traceId 或 service
+        if (!String(req.traceId ?? '').trim() && !String(req.service ?? '').trim()) {
+            throw new Error('标准 Jaeger 查询需要服务名（service）')
+        }
         return delay({
             raw: JSON.stringify({
                 data: [

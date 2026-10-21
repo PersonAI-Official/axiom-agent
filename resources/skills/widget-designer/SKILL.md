@@ -82,12 +82,12 @@ window.axiom.onPush((msg) => { if (msg?.kind === 'collect') refresh() })
 | 历史 | `references/data-sources-history.md` | metricDailySeries、predictions、capacity | 历史曲线与容量预测 |
 | 工作流 | `references/data-sources-workflow.md` | findings、scanTasks、reports、auditLogs、backups、schedules、todos、notifications | 隐患、报告、审计、待办、通知 |
 | 本地 | `references/data-sources-local.md` | theme、clock（含禁用清单） | 主题跟随、本地时间 |
-| 可观测 | `references/data-sources-observability.md` | metricSources、traceSources、promql、traces | 指标 / 链路近实时看板（选择器读源清单、查询按源编码；秒级轮询；需高级等级并在 设置 → 运维配置 配置来源） |
+| 可观测 | `references/data-sources-observability.md` | metricSources、traceSources、traceServices、metricTags、promql、traces | 指标 / 链路近实时看板（源清单→选择器→按源编码查询；链路需再取服务列表；秒级轮询；需高级等级并在 设置 → 运维配置 配置来源） |
 | HTTP | `references/data-sources-http.md` | http | 受控外网取数代理（域名白名单前提，实时看板拉外部接口） |
 
 用 `getSkillResource`（技能名 widget-designer，资源名即上表文件名）读取所需分组的契约。**一个看板通常只需要 1~2 组**，按需求取用。
 
-可观测分组的源仅**高级使用等级**可用：`metricSources` / `traceSources` 读用户在 设置 → 运维配置 配置的源清单，组件用清单渲染选择器、把选中的 `code` 传给 `promql` / `traces`（**不要硬编码源或地址，也不要省略 `code`**；编码错误时把后端的明确错误显示出来，不要显示空数据）：需要真正的指标/链路近实时面板时用它，不要绕道 `http` 直接打 Prometheus/Jaeger。
+可观测分组的源仅**高级使用等级**可用：`metricSources` / `traceSources` 读用户在 设置 → 运维配置 配置的源清单，组件用清单渲染选择器、把选中的 `code` 传给 `promql` / `traces`；链路条件检索要先用 `traceServices` 取服务名（`service` 必填），指标侧可用 `metricTags` 取标签维度拼选择器（**不要硬编码源或地址，也不要省略 `code`**；失败时 `getData` reject 的 `Error.message` 就是后端原始中文文案，**显示它，不要用空数据占位**）：需要真正的指标/链路近实时面板时用它，不要绕道 `http` 直接打 Prometheus/Jaeger。
 
 ## 风格模板（选定 1 份读取，不要全部加载）
 

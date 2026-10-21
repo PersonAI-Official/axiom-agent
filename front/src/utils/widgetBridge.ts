@@ -143,6 +143,16 @@ const IPC_SOURCES: Record<string, SourcePlanner> = {
     // **不经过**看板 HTTP 白名单（那道白名单只约束 `http` 源）。
     metricSources: () => ({ command: 'ops_obs_source_list', args: { kind: 'metric' } }),
     traceSources: () => ({ command: 'ops_obs_source_list', args: { kind: 'trace' } }),
+    // 链路服务清单：`traces` 条件检索要求 `service`（后端缺省会报
+    // 「标准 Jaeger 查询需要服务名（service）」），组件靠这个桥拿到服务名再查询——
+    // 否则「源清单 → 选择器 → 按源查询」在链路侧断掉。参数 `{ code }` 可选（缺省 = 默认链路源）。
+    traceServices: (p) => ({ command: 'ops_trace_services', args: { code: str(p.code) } }),
+    // 指标标签深钻（标签名 + 全部取值）：组件用它自动生成 PromQL 过滤维度。
+    // `refresh` 缺省 false = 命中后端缓存；true = 强制重新发现（会真打该源，轮询间隔别低于 60s）。
+    metricTags: (p) => ({
+        command: 'ops_metric_tags',
+        args: { refresh: p.refresh === true, code: str(p.code) },
+    }),
     promql: (p) => ({
         command: 'ops_metric_query',
         args: {
