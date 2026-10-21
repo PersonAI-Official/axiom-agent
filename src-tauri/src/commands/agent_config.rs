@@ -15,7 +15,10 @@ use crate::error::{AppError, Res};
 
 use crab_channels::feishu::FeishuConfig;
 use crab_channels::wecom::WeComConfig;
-use crab_channels::weixin::{channel_enabled, WeixinConfig};
+use crab_channels::weixin::{
+    attr_flag, channel_enabled, WeixinConfig, SHOW_THINKING_SUMMARY_KEY,
+    SHOW_THINKING_SUMMARY_KEY_SNAKE, SHOW_TOOL_PROGRESS_KEY, SHOW_TOOL_PROGRESS_KEY_SNAKE,
+};
 use crab_channels::{ChannelConfig, ChannelHandler};
 
 // ==================== 请求/响应类型 ====================
@@ -60,6 +63,12 @@ pub struct WeixinConfigVo {
     pub runtime_error: Option<String>,
     /// 会话是否已失效（需重新扫码）：Token 仍在 ≠ 会话可用，前端据此替换「已绑定」文案
     pub session_expired: Option<bool>,
+    /// 「展示思考摘要」开关（**默认 false**）：微信回复是否附带 `💭 思考摘要` 段
+    pub show_thinking_summary: Option<bool>,
+    /// 「展示工具调用过程」开关（**默认 false**）：是否发送 `🔧 调用工具：…` / `✅ … 执行完成：…`
+    ///
+    /// 与 `show_thinking_summary` **相互独立、互不联动**；两者都不影响最终答案。
+    pub show_tool_progress: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -278,18 +287,39 @@ pub async fn get_weixin_config(
         client_running: Some(client_running),
         runtime_error,
         session_expired: Some(session_expired),
+        // 开关按属性表实时读出（缺失 ⇒ false，即默认关闭）
+        show_thinking_summary: Some(attr_flag(
+            &attrs,
+            SHOW_THINKING_SUMMARY_KEY,
+            SHOW_THINKING_SUMMARY_KEY_SNAKE,
+        )),
+        show_tool_progress: Some(attr_flag(
+            &attrs,
+            SHOW_TOOL_PROGRESS_KEY,
+            SHOW_TOOL_PROGRESS_KEY_SNAKE,
+        )),
     }))
 }
 
-/// 更新微信配置
-#[tauri::command(rename_all = "camelCase")]
-pub async fn update_weixin_config(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    config: WeixinConfigVo,
-) -> Result<Res<WeixinConfigVo>, AppError> {
-    let mut attrs = get_channel_attributes(&state, "weixin").await;
+/// 组装微信配置属性表并落库（**只写 `system_config`，不碰渠道运行时**）
+///
+/// `update_weixin_config` 与单元测试共用这一段：命令随后按返回的 `attrs` 刷新渠道运行时；
+/// 测试只验证「保存 → 重新读取」这一段（不直接调命令，因为命令签名是具体 `AppHandle`(Wry)，
+/// 与单测用的 mock 运行时不同型）。
+async fn persist_weixin_config(
+    state: &AppState,
+    config: &WeixinConfigVo,
+) -> Result<std::collections::HashMap<String, String>, AppError> {
+    let mut attrs = get_channel_attributes(state, "weixin").await;
     if let Some(v) = &config.enabled { attrs.insert("enabled".into(), v.to_string()); }
+    // 展示开关与 `enabled` 同款存字符串（口径见 `crab_channels::weixin::attr_flag`）；
+    // 两个键相互独立，只写调用方明确给值的那个
+    if let Some(v) = &config.show_thinking_summary {
+        attrs.insert(SHOW_THINKING_SUMMARY_KEY.into(), v.to_string());
+    }
+    if let Some(v) = &config.show_tool_progress {
+        attrs.insert(SHOW_TOOL_PROGRESS_KEY.into(), v.to_string());
+    }
     if let Some(v) = &config.app_id { attrs.insert("appId".into(), v.clone()); }
     if let Some(v) = &config.app_secret {
         if !v.is_empty() { attrs.insert("appSecret".into(), v.clone()); }
@@ -301,7 +331,18 @@ pub async fn update_weixin_config(
         }
     }
     let json = serde_json::to_string(&attrs)?;
-    upsert_agent_config(&state, "weixinConfig", &json).await?;
+    upsert_agent_config(state, "weixinConfig", &json).await?;
+    Ok(attrs)
+}
+
+/// 更新微信配置
+#[tauri::command(rename_all = "camelCase")]
+pub async fn update_weixin_config(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    config: WeixinConfigVo,
+) -> Result<Res<WeixinConfigVo>, AppError> {
+    let attrs = persist_weixin_config(&state, &config).await?;
     // 启用时若客户端起不来（缺 bot_token、Token 失效等），必须让调用方拿到失败，
     // 否则前端只看到「配置已保存」而渠道一直不运行 —— 这正是「配置正确却收发不了」的观感来源
     if let Err(e) = refresh_channel_runtime(&app, &state, "weixin", &attrs).await {
@@ -792,6 +833,89 @@ async fn refresh_channel_runtime(
 mod tests {
     use super::*;
 
+    /// task-75 ④ / task-78 ④：两个展示开关走**既有 get/save 载荷**持久化，且**互不联动**
+    ///
+    /// 用 `enabled=false` 保存（未配置 botToken 时不会尝试启动渠道实例），
+    /// 保存路径与前端设置页完全同一条。
+    ///
+    /// **必须 multi_thread**：`AppState::new` 内部用 `block_in_place`（见 `config/app_state.rs`），
+    /// current_thread 运行时下会 panic —— 与 chat_commands / app_state 既有用例同款写法。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weixin_display_switches_persist_and_stay_independent() {
+        use tauri::Manager;
+
+        /// 当前读到的微信配置（走真实 `get_weixin_config`）
+        async fn read_current(app: &tauri::App<tauri::test::MockRuntime>) -> WeixinConfigVo {
+            get_weixin_config(app.state::<AppState>())
+                .await
+                .unwrap()
+                .data
+                .unwrap()
+        }
+
+        /// 「按命令同一条落库逻辑保存 → 真实 get 回读」——不直接调命令本身：
+        /// 命令签名是具体 `AppHandle`(Wry)，单测只有 mock 运行时（不同型）
+        async fn save_and_reread(
+            app: &tauri::App<tauri::test::MockRuntime>,
+            patch: &WeixinConfigVo,
+        ) -> WeixinConfigVo {
+            persist_weixin_config(&app.state::<AppState>(), patch)
+                .await
+                .unwrap();
+            read_current(app).await
+        }
+
+        let db = crab_storage::DbPool::open_in_memory().unwrap();
+        db.query(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE system_config (\
+                     id VARCHAR(60) PRIMARY KEY,\
+                     config_key VARCHAR(300) NOT NULL UNIQUE,\
+                     config_value TEXT,\
+                     config_desc VARCHAR(500),\
+                     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,\
+                     update_time DATETIME DEFAULT CURRENT_TIMESTAMP\
+                 );",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let dir = std::env::temp_dir().join("axiom-weixin-switch-persist-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new(db, dir.clone(), dir));
+
+        // 1) 默认：两个开关都读作 false（关闭）
+        let defaults = read_current(&app).await;
+        assert_eq!(defaults.show_thinking_summary, Some(false), "摘要开关默认关闭");
+        assert_eq!(defaults.show_tool_progress, Some(false), "进度开关默认关闭");
+
+        // 2) 只开摘要：进度必须保持 false（互不联动）；回读为 true 即持久化生效
+        let mut patch = defaults.clone();
+        patch.enabled = Some(false);
+        patch.show_thinking_summary = Some(true);
+        let reread = save_and_reread(&app, &patch).await;
+        assert_eq!(reread.show_thinking_summary, Some(true), "摘要开关已持久化为 true");
+        assert_eq!(reread.show_tool_progress, Some(false), "进度开关不受影响");
+
+        // 3) 再开进度：摘要保持 true（互不联动）
+        let mut patch = reread.clone();
+        patch.show_tool_progress = Some(true);
+        let reread = save_and_reread(&app, &patch).await;
+        assert_eq!(reread.show_thinking_summary, Some(true), "摘要开关不受影响");
+        assert_eq!(reread.show_tool_progress, Some(true), "进度开关已持久化为 true");
+
+        // 4) 关掉摘要：进度仍为 true
+        let mut patch = reread.clone();
+        patch.show_thinking_summary = Some(false);
+        let reread = save_and_reread(&app, &patch).await;
+        assert_eq!(reread.show_thinking_summary, Some(false), "摘要开关已关闭");
+        assert_eq!(reread.show_tool_progress, Some(true), "进度开关不受影响");
+    }
+
     /// 扫码成功后是否需要（重建）渠道实例
     #[test]
     fn qr_login_success_triggers_channel_start() {
@@ -838,6 +962,8 @@ mod tests {
             client_running: Some(true),
             runtime_error: None,
             session_expired: Some(false),
+            show_thinking_summary: None,
+            show_tool_progress: None,
         };
         let value = serde_json::to_value(&vo).expect("序列化 WeixinConfigVo");
         assert_eq!(value["sessionExpired"], serde_json::json!(false));

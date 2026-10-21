@@ -105,9 +105,6 @@ watch(activeTab, (name) => {
     }
 })
 
-/** 当前指标采集方式：恒为 SSH 脚本采集（外部指标源只服务智能体工具与看板查询，不参与采集） */
-const metricSourceText = computed(() => 'SSH 脚本采集（完整采集脚本，含服务/容器/端口与访问探测）')
-
 /** 看板 HTTP 请求头白名单的逐行校验结果：error 阻止保存，warn（重复头名）仅提示 */
 const headerAllowlistIssues = computed(() => inspectHeaderAllowlist(props.form.widgetHttpHeaderAllowlist))
 const headerAllowlistErrors = computed(() => headerAllowlistIssues.value.filter((issue) => issue.level === 'error'))
@@ -909,26 +906,8 @@ const DB_REJECT_LEVEL_OPTIONS = [
             <section class="section-block">
                 <div class="section-subtitle">指标来源</div>
                 <p class="section-desc">服务器指标采集恒为 SSH 脚本（完整采集脚本，含服务/容器/端口与访问探测）；此处配置的外部指标源仅用于智能体工具与看板查询，不参与服务器采集。</p>
-                <div class="section-grid">
-                    <el-form-item class="span-2">
-                        <template #label>
-                            <span>当前采集方式</span>
-                            <el-tooltip
-                                content="服务器指标采集恒为 SSH 脚本采集（运行完整采集脚本，服务/容器/访问探测不可替代），不受外部指标源影响；外部指标源仅用于智能体工具与看板查询。"
-                                placement="top"
-                            >
-                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                            </el-tooltip>
-                        </template>
-                        <div class="source-row">
-                            <el-tag type="info" size="small" effect="plain">
-                                SSH 采集
-                            </el-tag>
-                            <span class="ops-mono source-value">{{ metricSourceText }}</span>
-                        </div>
-                        <div v-if="!isAdvanced" class="hint">采集方式对所有等级均为 SSH 脚本；升级到高级模式可配置供智能体工具与看板查询的外部指标源。</div>
-                    </el-form-item>
-                </div>
+                <!-- task-77：按用户要求删除原「采集方式」展示块（徽标 + SSH 脚本采集说明 + ⓘ tooltip）。
+                     产品约定「服务器指标采集恒为 SSH 脚本」不变，仅不再在页面上展示，未改动任何采集行为/配置读写。 -->
                 <!-- 源清单（多源）：编码按类型唯一，工具 / 看板按编码选用 -->
                 <div class="source-toolbar">
                     <el-input

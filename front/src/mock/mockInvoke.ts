@@ -21,6 +21,17 @@ function uid(prefix = 'mock'): string {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+/**
+ * 微信渠道配置（mock）：与真实后端同形 —— 除 `enabled` 外还承载两个渠道消息开关。
+ * 默认**全部关闭**；`update_weixin_config` 写入后 `get_weixin_config` 能回读到新值。
+ * 后端未返回某字段时前端按 false 处理（见 `WeixinChannelPanel.applyConfig`）。
+ */
+const mockWeixinConfig = {
+    enabled: false,
+    showThinkingSummary: false,
+    showToolProgress: false,
+}
+
 /** 应用通知：未读通知（固定通知 3 条轮换 + 全部/指定各最多 3 条） */
 const mockNotifications = [
     { id: 'ntf-sticky-1', content: 'Axiom Agent 支持用自然语言描述运维需求，自动生成命令并经风险判定后执行。', imageUrls: [], targetType: 'sticky', createdAt: '2026-09-17T00:00:00Z' },
@@ -663,6 +674,23 @@ export async function handleMockCommand<T = unknown>(
         return delay('mock-system-id' as unknown as T)
     case 'get_config_list':
         return delay(mock.mockConfigList as unknown as T)
+
+        // ---- 微信渠道配置（enabled + 两个渠道消息开关，同一套 get/save）----
+    case 'get_weixin_config':
+        return delay({
+            enabled: mockWeixinConfig.enabled,
+            configured: mockWeixinConfig.enabled,
+            showThinkingSummary: mockWeixinConfig.showThinkingSummary,
+            showToolProgress: mockWeixinConfig.showToolProgress,
+        } as unknown as T)
+    case 'update_weixin_config': {
+        // 只接受布尔值：缺字段 / 非布尔不覆盖既有值（与后端 Option<bool> 语义一致）
+        const config = (args?.config || {}) as Record<string, unknown>
+        if (typeof config.enabled === 'boolean') mockWeixinConfig.enabled = config.enabled
+        if (typeof config.showThinkingSummary === 'boolean') mockWeixinConfig.showThinkingSummary = config.showThinkingSummary
+        if (typeof config.showToolProgress === 'boolean') mockWeixinConfig.showToolProgress = config.showToolProgress
+        return delay(true as unknown as T)
+    }
     case 'update_system_config': {
         // 按 key upsert 到 mockConfigList，保证再次读取时拿到更新后的值
         const cfg = (args?.config || {}) as Record<string, unknown>

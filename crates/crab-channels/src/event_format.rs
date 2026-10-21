@@ -384,10 +384,51 @@ pub fn split_message(text: &str, max: usize) -> Vec<String> {
     parts
 }
 
+/// 该里程碑文本是否属于「工具调用进度」类
+///
+/// 只认微信侧实际外发的两种进度形态（**按标记包含判断**，因为文本前面可能拼了
+/// 子智能体前缀/子智能体切换行，例如 `【巡检】✅ xxx 执行完成：…`、
+/// `🤖 进入子智能体「巡检」\n🔧 调用工具：xxx`）：
+/// - `🔧 调用工具：{工具名}`
+/// - `✅ {工具名} 执行完成[：结果]`
+///
+/// **刻意不包含** `❌ {工具名} 执行失败：…` 与 `⚠️ 工具 … 需要权限确认…`：
+/// 它们是**告警**而非进度，用户需要看到 —— 「展示工具调用过程」关闭时也照发。
+pub fn is_tool_progress_message(text: &str) -> bool {
+    text.contains("🔧 调用工具：") || (text.contains("✅ ") && text.contains(" 执行完成"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crab_chatagent::AgentPhase;
+
+    /// 工具进度判定：只认 🔧/✅（含子智能体前缀/拼接形态）；❌/⚠️/🤖 一律不算
+    #[test]
+    fn tool_progress_predicate_covers_progress_only() {
+        for text in [
+            "🔧 调用工具：getCurrentTime",
+            "🤖 进入子智能体「巡检」\n🔧 调用工具：getCurrentTime",
+            "✅ getCurrentTime 执行完成：[getCurrentTime] 当前时间：2026-10-21 17:06:07",
+            "【巡检】✅ getCurrentTime 执行完成：ok",
+            // 无结果摘要的收尾形态（`执行完成` 后无冒号）
+            "✅ getCurrentTime 执行完成",
+        ] {
+            assert!(is_tool_progress_message(text), "应判为工具进度: {text}");
+        }
+        for text in [
+            "❌ runCommand 执行失败：权限不足",
+            "【巡检】❌ runCommand 执行失败：权限不足",
+            "❌ 运行出错：boom",
+            "⚠️ 工具 runCommand 需要权限确认，请在桌面端处理",
+            "🤖 进入子智能体「巡检」\n",
+            "🤖 返回主智能体\n",
+            "💭 思考摘要：\n思考\n",
+            "普通回复文本",
+        ] {
+            assert!(!is_tool_progress_message(text), "不应判为工具进度: {text}");
+        }
+    }
 
     fn meta() -> (
         String,

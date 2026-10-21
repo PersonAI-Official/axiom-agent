@@ -378,11 +378,14 @@ const config = {
             tokenConfigured: !!res?.configured,
             clientRunning: !!res?.clientRunning,
             runtimeError: '',
+            // 渠道消息开关：与 enabled 同一命令回读；缺失（旧后端/未配置）⇒ false，不得当成 true
+            showThinkingSummary: res?.showThinkingSummary === true,
+            showToolProgress: res?.showToolProgress === true,
         }
     },
-    async updateWeixinConfig({enabled, baseUrl}: {enabled?: boolean, baseUrl?: string}) {
+    async updateWeixinConfig({enabled, baseUrl, showThinkingSummary, showToolProgress}: {enabled?: boolean, baseUrl?: string, showThinkingSummary?: boolean, showToolProgress?: boolean}) {
         return await invokeCommand('update_weixin_config', {
-            config: { enabled, baseUrl },
+            config: { enabled, baseUrl, showThinkingSummary, showToolProgress },
         })
     },
     async startWeixinQrLogin() {
