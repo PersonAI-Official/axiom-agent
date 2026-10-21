@@ -500,7 +500,15 @@ export function mountWidget(
         try {
             res.data = await resolveSource(String(req.source ?? ''), req.params ?? {})
         } catch (err) {
-            res.error = err instanceof Error ? err.message : String(err)
+            // 组件侧只拿得到文案，这里必须统一取出可读错误：Error.message → 后端 `{ code, message }`
+            // / `{ code, msg }` → 兜底字符串化；否则组件显示 `[object Object]`（后端文案被吃掉的假象）。
+            const raw = err as { message?: unknown; msg?: unknown } | null | undefined
+            let text = ''
+            if (err instanceof Error) text = err.message
+            else if (typeof raw?.message === 'string') text = raw.message
+            else if (typeof raw?.msg === 'string') text = raw.msg
+            else text = String(err)
+            res.error = text
         }
         iframe.contentWindow?.postMessage(res, '*')
     }
