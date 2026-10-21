@@ -253,6 +253,58 @@ export function isResultCardTool(t: ToolCallInfo): boolean {
 }
 
 /**
+ * 看板类工具（结果卡 + 删除类）：同回合归并时**必须把删除也算进来** ——
+ * 某块看板最后一步是 `deleteBoard` 时其卡片不应提升（见 `pickFinalResultCards`）。
+ */
+export function isBoardTool(t: ToolCallInfo): boolean {
+    return isResultCardTool(t) || t.name === 'deleteBoard'
+}
+
+/**
+ * 看板归并键（task-90）：同一块看板的多次操作（创建→修改→再修改）归到同一个键。
+ *
+ * **id 字段来源（实测，不编造）**：
+ * - `updateBoard` / `deleteBoard`：**参数 `id`**（后端工具定义 `crates/crab-chatagent/src/tools/widget.rs:199`（update）/`:273-278`（delete），均为必填）；
+ * - `createBoard`：**参数里没有 id**（widget.rs:118-121 只有 name/description/html），
+ *   id 只出现在**工具结果文本**里 —— `看板创建成功：id=<uuid>，name=…`（widget.rs:171-176）；
+ *   update/delete 的结果同样带 `id=<uuid>`（widget.rs:232-236 / :292），故结果文本作为参数缺失时的兜底；
+ * - 两处都取不到 id ⇒ **退化**为「同工具名 + 同参数」视为同一块看板（不编造 id）。
+ */
+export function boardMergeKeyOf(t: ToolCallInfo): string {
+    const args = (t.args ?? {}) as Record<string, unknown>
+    const argId = typeof args.id === 'string' ? args.id.trim() : ''
+    if (argId) return argId
+    const matched = /id=([0-9A-Za-z_-]{8,})/.exec(String(t.result ?? ''))
+    if (matched) return matched[1]
+    return `${t.name}:${JSON.stringify(args)}`
+}
+
+/**
+ * 回合内每块看板只保留**最后一张**结果卡（task-90）：
+ * - 输入 = 回合内全部看板类工具调用（`isBoardTool`，跨消息，按原始发生顺序）；
+ * - 按归并键分组取最后一次出现的那个；输出顺序 = 各键**首次出现顺序**；
+ * - 某键最后一步是删除（`deleteBoard` 不是结果卡）⇒ 该键不进入结果 ⇒ 其卡片留在过程折叠块内、不提升；
+ * - 未被提升的卡片不做任何处理（仍在过程区照旧渲染，不丢信息）。
+ */
+export function pickFinalResultCards(boardTools: ToolCallInfo[]): ToolCallInfo[] {
+    const lastByKey = new Map<string, ToolCallInfo>()
+    const firstSeenOrder: string[] = []
+    for (const t of boardTools) {
+        const key = boardMergeKeyOf(t)
+        if (!lastByKey.has(key)) firstSeenOrder.push(key)
+        lastByKey.set(key, t)
+    }
+    const winners: ToolCallInfo[] = []
+    for (const key of firstSeenOrder) {
+        const last = lastByKey.get(key)
+        // 最后一步不是"结果卡"（即该看板本回合最终被删除）⇒ 不提升
+        if (!last || !isResultCardTool(last)) continue
+        winners.push(last)
+    }
+    return winners
+}
+
+/**
  * 单条消息是否正处于"回答进行中"：文本/思考流式输出、子智能体运行、工具真正执行、命令执行中。
  * 等待用户操作（脚本执行确认 / askUser 提问）视为暂停，不算进行中，
  * 此时执行过程区折叠、确认/提问卡固定显示在外面。
