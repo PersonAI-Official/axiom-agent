@@ -61,6 +61,18 @@ const isTrace = computed(() => props.kind === 'trace')
 /** 业务封装自定义端点：信封路径 / 调用一次探测 / 鉴权方式仅对它有独立语义 */
 const isCustom = computed(() => !isTrace.value && form.value.apiType === 'custom')
 
+/**
+ * Token 字段 `?` 提示（task-94）：原先"输入框下方的常显说明"两条**逐字**迁到这里，hover / 键盘 focus 才展示。
+ * 前一段＝该 `?` 原有的写法口径（task-93）；后一段＝原常显说明行（明文 / 占位符 + 不落密钥明文）；
+ * 末尾按编辑 / 新增拼上原先"留空语义"那条常显说明（同样逐字）；该语义同时仍留在输入框 placeholder 内。
+ */
+const tokenTip = computed(
+    () =>
+        'Token 两种写法都支持：① 明文 Token（保存时加密落库）；② ${密钥名} 占位符（如 ${my_token}）—— 引用「设置 → 密钥管理」里已登记的密钥，源配置里只保存占位符本身，发起查询时才解析成真实密钥，不会把密钥明文写进源配置。占位符未登记或写法非法（如 ${}、${a b}、未闭合）会在保存时报错（由后端校验）。' +
+        '可填明文 Token，也可填 ${密钥名} 占位符（如 ${my_token}）：占位符引用「设置 → 密钥管理」中已登记的密钥，查询时才解析成真实密钥，源配置里只保存占位符本身，不会把密钥明文存进源配置。' +
+        (tokenSet.value ? '已保存 Token，留空保存 = 保持原 Token 不变。' : '留空保存 = 不带 Token。')
+)
+
 const authSchemeOptions = [
     { label: 'Bearer', value: 'bearer' },
     { label: '无鉴权', value: 'none' },
@@ -273,8 +285,8 @@ async function save() {
       <div>
         <label class="ops-mono-tag form-label">
           唯一编码<span class="req">*</span>
-          <el-tooltip placement="top" content="智能体工具与看板按编码指定从哪个源查询；同一类型（指标/链路）内不可重复，不同类型可用同名编码（如指标与链路各配一条 prod）。建议用 dev / test / prod 这类短编码。">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          <el-tooltip placement="top" :trigger="['hover', 'focus']" content="智能体工具与看板按编码指定从哪个源查询；同一类型（指标/链路）内不可重复，不同类型可用同名编码（如指标与链路各配一条 prod）。建议用 dev / test / prod 这类短编码。">
+            <el-icon class="label-tip-icon" tabindex="0"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
         <input
@@ -294,8 +306,8 @@ async function save() {
       <div>
         <label class="ops-mono-tag form-label">
           标签
-          <el-tooltip placement="top" content="与「服务器管理」的资产标签同款：逗号分隔多个，用于快速筛选源（如 生产,北京）。">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          <el-tooltip placement="top" :trigger="['hover', 'focus']" content="与「服务器管理」的资产标签同款：逗号分隔多个，用于快速筛选源（如 生产,北京）。">
+            <el-icon class="label-tip-icon" tabindex="0"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
         <input
@@ -318,12 +330,12 @@ async function save() {
       <div>
         <label class="ops-mono-tag form-label">
           API 地址<span class="req">*</span>
-          <el-tooltip placement="top" :content="isTrace
+          <el-tooltip placement="top" :trigger="['hover', 'focus']" :content="isTrace
             ? '链路查询标准端点：Jaeger Query 服务地址，如 http://jaeger:16686（后端自动补 /api/...）'
             : (isCustom
               ? '填完整 query 端点（不做路径拼接）；参数约定 promql / start / end（Unix 毫秒）/ step'
               : '标准 Prometheus 端点，如 http://prometheus:9090（后端自动补 /api/v1/...）')">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+            <el-icon class="label-tip-icon" tabindex="0"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
         <input
@@ -335,8 +347,8 @@ async function save() {
       <div v-if="isCustom">
         <label class="ops-mono-tag form-label">
           响应结构映射（序列数组路径）
-          <el-tooltip placement="top" content="填好地址/Token 后点「调用一次」，在响应树中点选「序列数组」所在节点自动生成路径；缺省 data。测试连接与查询均按此路径严格解析，不再猜测">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          <el-tooltip placement="top" :trigger="['hover', 'focus']" content="填好地址/Token 后点「调用一次」，在响应树中点选「序列数组」所在节点自动生成路径；缺省 data。测试连接与查询均按此路径严格解析，不再猜测">
+            <el-icon class="label-tip-icon" tabindex="0"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
         <div class="mapping-row">
@@ -365,8 +377,8 @@ async function save() {
       <div v-if="!isTrace">
         <label class="ops-mono-tag form-label">
           标签发现查询
-          <el-tooltip placement="top" content="用于从指标源响应中发现标签（「采集」页签里按源「刷新标签」的数据来源）：一行一个 PromQL，按序尝试直到取到序列；留空 = 用默认 up。宽泛无界的正则选择器在超大源上可能因超过上游 timeseries 上限被拒绝，此时改填更具体的指标名。原生源优先走 /api/v1/labels。">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          <el-tooltip placement="top" :trigger="['hover', 'focus']" content="用于从指标源响应中发现标签（「采集」页签里按源「刷新标签」的数据来源）：一行一个 PromQL，按序尝试直到取到序列；留空 = 用默认 up。宽泛无界的正则选择器在超大源上可能因超过上游 timeseries 上限被拒绝，此时改填更具体的指标名。原生源优先走 /api/v1/labels。可留空（用内置默认）；旧配置里的值会回填在这里，改动前请确认源的可查询性。">
+            <el-icon class="label-tip-icon" tabindex="0"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
         <textarea
@@ -376,7 +388,6 @@ async function save() {
           :disabled="saving || testing"
           placeholder="up（默认，留空即用）&#10;你希望深钻的业务指标名（一行一个）"
         ></textarea>
-        <div class="form-tip-line">可留空（用内置默认）；旧配置里的值会回填在这里，改动前请确认源的可查询性。</div>
       </div>
       <div>
         <label class="ops-mono-tag form-label">鉴权方式</label>
@@ -387,8 +398,8 @@ async function save() {
       <div v-if="form.authScheme !== 'none'">
         <label class="ops-mono-tag form-label">
           Token
-          <el-tooltip placement="top" content="Token 两种写法都支持：① 明文 Token（保存时加密落库）；② ${密钥名} 占位符（如 ${my_token}）—— 引用「设置 → 密钥管理」里已登记的密钥，源配置里只保存占位符本身，发起查询时才解析成真实密钥，不会把密钥明文写进源配置。占位符未登记或写法非法（如 ${}、${a b}、未闭合）会在保存时报错（由后端校验）。">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          <el-tooltip placement="top" :trigger="['hover', 'focus']" :content="tokenTip">
+            <el-icon class="label-tip-icon" tabindex="0"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
         <input
@@ -397,19 +408,12 @@ async function save() {
           class="ops-input ops-mono form-input"
           :placeholder="tokenSet ? '已设置，留空表示不修改' : '可选（留空 = 无 Token）'"
         />
-        <div class="form-tip-line">
-          {{ tokenSet ? '已保存 Token，留空保存 = 保持原 Token 不变。' : '留空保存 = 不带 Token。' }}
-        </div>
-        <div class="form-tip-line">
-          可填明文 Token，也可填 ${密钥名} 占位符（如 ${my_token}）：占位符引用「设置 → 密钥管理」中已登记的密钥，
-          查询时才解析成真实密钥，源配置里只保存占位符本身，不会把密钥明文存进源配置。
-        </div>
       </div>
       <div>
         <label class="ops-mono-tag form-label">
           出网白名单<span class="req">*</span>
-          <el-tooltip placement="top" content="出网门禁按此白名单校验，一行一个，支持 host / https://host:port / CIDR；留空将拒绝全部出网请求">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          <el-tooltip placement="top" :trigger="['hover', 'focus']" content="出网门禁按此白名单校验，一行一个，支持 host / https://host:port / CIDR；留空将拒绝全部出网请求">
+            <el-icon class="label-tip-icon" tabindex="0"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
         <textarea
@@ -422,8 +426,8 @@ async function save() {
       <div class="form-switch-row">
         <label class="ops-mono-tag form-label">
           允许访问内网地址
-          <el-tooltip placement="top" content="仅对所有来源 HTTP 操作生效：开启则内网地址只需命中白名单即可访问；关闭后内网地址一律拒绝（含解析到内网 IP 的域名）。">
-            <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+          <el-tooltip placement="top" :trigger="['hover', 'focus']" content="仅对所有来源 HTTP 操作生效：开启则内网地址只需命中白名单即可访问；关闭后内网地址一律拒绝（含解析到内网 IP 的域名）。">
+            <el-icon class="label-tip-icon" tabindex="0"><QuestionFilled /></el-icon>
           </el-tooltip>
         </label>
         <el-switch v-model="form.allowIntranet" :disabled="saving || testing" />
@@ -491,6 +495,13 @@ async function save() {
   color: var(--el-text-color-secondary);
   cursor: help;
   vertical-align: -2px;
+}
+
+/* task-94：字段说明改为 `?` hover/focus 展示后，图标必须键盘可达 —— 聚焦时给出可见焦点环 */
+.label-tip-icon:focus-visible {
+  outline: 1px solid var(--el-color-primary, #409eff);
+  outline-offset: 1px;
+  border-radius: 2px;
 }
 
 .form-input {
