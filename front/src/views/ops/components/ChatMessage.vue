@@ -30,7 +30,7 @@ import ExecSqlCard from './ExecSqlCard.vue'
 import { annotationTooltip } from '@/utils/chatAnnotations'
 import { riskMeta, execMeta, formatTime, type OpsTone } from '../meta'
 import type { ChatMessage, FileDownloadInfo, RiskLevel, ToolCallInfo, ToolCallStatus } from '../types'
-import { hasProcessContent, isMessageAnswering, hasPinnedCards as msgHasPinnedCards, isPinnedPermission, isPinnedAskUser, isPinnedScriptConfirm, isResultCardTool } from '../stores/chat/types'
+import { hasProcessContent, isMessageAnswering, hasPinnedCards as msgHasPinnedCards, isPinnedPermission, isPinnedAskUser, isPinnedScriptConfirm, isResultCardTool, isBoardTool, pickFinalResultCards } from '../stores/chat/types'
 
 const props = defineProps<{
   message: ChatMessage
@@ -149,19 +149,44 @@ function toggleProcess() {
 const hasPinnedCards = computed(() => msgHasPinnedCards(props.message))
 
 /**
- * 本消息内的"结果型卡片"（看板 createBoard / updateBoard），按**原始工具调用顺序**排列。
- * 卡片内容完全来自 `tool.args`（名称/ID/描述/HTML 预览）与 `tool.status`，无额外请求，
- * 因此历史回放（`history.ts` TOOL_CALL_START 还原 args、TOOL_CALL_END 还原 status）后一致。
+ * 回合内**全部**看板类工具调用（createBoard / updateBoard / deleteBoard），跨消息、按原始发生顺序。
+ * 归并需要全回合视角：同一块看板可能先在某条消息里创建、又在后面的消息里修改，
+ * 因此用父级传入的回合消息（`turnMessages`，缺省退化为本消息）而不是只看本消息。
+ * 删除类必须算进来：某块看板本回合最后一步是删除时，其卡片不应提升。
  */
-const resultCardTools = computed(() => (props.message.toolCalls ?? []).filter(isResultCardTool))
+const turnBoardTools = computed(() =>
+    (props.turnMessages ?? [props.message]).flatMap((m) => (m.toolCalls ?? []).filter(isBoardTool))
+)
 
 /**
- * 完成态是否把结果型卡片提升到执行过程折叠区外（渲染在最终答复之前）。
- * 仅当回合已收到最终回答（`processComplete`）时提升 —— 流式进行中卡片仍随过程实时出现在过程区内，
- * 行为与改动前一致。提升后过程区内的同一张卡片被排除，保证每张卡片**只渲染一次**。
+ * 回合最终卡片（task-90）：按看板 id 归并，**每块看板只留最后一张**，输出顺序＝各键首次出现顺序。
+ * 仅完成态归并 —— 流式进行中为空数组（卡片仍按原样在过程区内实时出现，不做实时归并）。
+ * 被取代的卡片不做任何处理：它们继续留在执行过程折叠块内照旧渲染（展开仍能看到）。
+ */
+const finalResultCards = computed(() =>
+    props.processComplete === true ? pickFinalResultCards(turnBoardTools.value) : []
+)
+
+/** 最终卡片的 toolCallId 集合：过程区据此排除已被提升的那几张（保证每张卡片只渲染一次） */
+const finalResultCardIds = computed(() => new Set(finalResultCards.value.map((t) => t.id)))
+
+/** 某工具是否已被提升（是 ⇒ 过程区内不再重复渲染） */
+function isFinalResultCard(tool: ToolCallInfo): boolean {
+    return finalResultCardIds.value.has(tool.id)
+}
+
+/**
+ * 完成态是否渲染提升区：仅**折叠头消息**渲染一次（避免同一张卡片被多条消息重复提升），
+ * 且回合已收到最终回答（`processComplete`）——
+ * 流式进行中不提升，卡片仍随过程实时出现在过程区内，行为与改动前一致。
+ * 提升区位于执行过程折叠区之外、最终答复之前。
  */
 const hoistResultCards = computed(
-    () => !isUser.value && props.processComplete === true && resultCardTools.value.length > 0
+    () =>
+        !isUser.value &&
+        props.processComplete === true &&
+        showProcessHeader.value &&
+        finalResultCards.value.length > 0
 )
 
 /**
@@ -210,7 +235,7 @@ const isRowEmpty = computed(
         !showProcessHeader.value &&
         (props.processOnly || !props.message.content) &&
         (usesFoldTeleport.value || (!processOpen.value && !hasPinnedCards.value)) &&
-        // 提升到折叠区外的结果型卡片仍在本行渲染，行不能判定为空（否则整行隐藏、卡片随之消失）
+        // 提升区渲染在折叠头消息行内（task-90 起统一由折叠头行渲染最终卡片），该行不判空
         !hoistResultCards.value &&
         !fileDownloads.value.length
 )
@@ -1043,12 +1068,12 @@ async function onRejectTool(tool: ToolCallInfo) {
           />
         </div>
         <!-- createBoard / updateBoard 专用组件卡片：实时预览渲染效果与保存结果，避免 HTML 参数刷屏。
-             完成态（回合已收到最终回答）时这些"结果型卡片"提升到执行过程折叠区外、最终答复之前
-             渲染（见下方 result-cards 块）；此处按同一条件排除，保证每张卡片只渲染一次。
-             流式进行中不提升，卡片仍按原行为随过程区实时出现。 -->
+             完成态下**只有被提升的那张**（本块看板的最终卡片，见下方 result-cards 块）在此排除，
+             保证每张卡片只渲染一次；**被取代的卡片照旧在这里渲染**（留在过程折叠块内，不丢信息）。
+             流式进行中不排除任何卡片，行为与改动前一致。 -->
         <template v-else-if="isResultCardTool(tool)">
           <div
-            v-if="!hoistResultCards"
+            v-if="!isFinalResultCard(tool)"
             class="process-item"
             :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
           >
@@ -1145,13 +1170,14 @@ async function onRejectTool(tool: ToolCallInfo) {
         </Teleport>
       </div>
 
-      <!-- 结果型卡片（看板 createBoard / updateBoard）提升区：回合收到最终回答后，
-           这些卡片从"执行过程"折叠区提升到这里 —— 位于最终答复**之前**、折叠区**之外**，
+      <!-- 结果型卡片提升区（task-87 / task-90）：回合收到最终回答后，
+           每块看板**只把最后一张**卡片提升到这里 —— 位于最终答复**之前**、折叠区**之外**，
            不随过程折叠隐藏，卡片上的「去看板查看」等按钮始终可点。
-           每张卡片只渲染一次（过程区内按同一条件已排除）；多张卡片保持原始调用顺序。 -->
+           顺序＝各看板首次出现的顺序；被取代的卡片不在此处出现（仍在过程折叠块内照旧可看）。
+           仅折叠头消息渲染一次，且每张卡在过程区已被同一 id 排除 ⇒ 只渲染一次。 -->
       <div v-if="hoistResultCards" class="result-cards">
         <div
-          v-for="(tool, idx) in resultCardTools"
+          v-for="(tool, idx) in finalResultCards"
           :key="`result-card-${tool.id}#${idx}`"
           class="process-item result-cards-item"
         >
