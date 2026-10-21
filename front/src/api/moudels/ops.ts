@@ -359,6 +359,18 @@ export interface OpsChatSession {
     datasourceIds?: string[]
     /** 任务类型（quest_info.quest_type，如「告警分析处理」；普通会话为空） */
     questType?: string
+    /**
+     * 会话类型（task-68 契约）：`channel` 渠道会话 / `inspection` 巡检会话 / `normal` 普通会话。
+     * 可选：旧后端/旧数据可能缺该字段，前端降级为「由 id 前缀 `channel-` 推断 channel，
+     * 其余按 normal」（`inspection` 无法由 id 推断 → 归入「会话」标签页）；
+     * **字段到位后一律以后端字段为准**。
+     */
+    sessionKind?: 'channel' | 'inspection' | 'normal'
+    /**
+     * 是否「激活中」的渠道会话（每个联系人仅一个长期会话，当前那个为 true）。
+     * 可选：缺字段一律按 false；激活中的渠道会话不可归档（后端返回 code 400）。
+     */
+    active?: boolean
     archived?: boolean
     createTime?: string
     updateTime?: string

@@ -37,10 +37,32 @@ async fn sessions_to_vos(
         .unwrap_or_default();
     let quest_map: std::collections::HashMap<&str, &crab_storage::QuestInfoPo> =
         quests.iter().map(|q| (q.id.as_str(), q)).collect();
+    // 「当前代际」在**同一次 select_all 结果**上统一计算；归档守卫复用同一纯函数，
+    // 避免「列表显示 active、归档却按另一套口径判定」的不一致
+    let active_ids = active_channel_session_ids(sessions);
     sessions
         .iter()
-        .map(|po| session_to_vo(po, quest_map.get(po.id.as_str()).copied()))
+        .map(|po| {
+            session_to_vo(
+                po,
+                quest_map.get(po.id.as_str()).copied(),
+                active_ids.contains(po.id.as_str()),
+            )
+        })
         .collect()
+}
+
+/// 单会话场景下的 `active`（列表场景走 `sessions_to_vos` 的批量计算，避免 N+1）
+///
+/// 查询失败按 `false` 处理并留下 WARN —— 不能因为算不出 active 就让接口整体失败。
+async fn is_active_channel_session(state: &AppState, id: &str) -> bool {
+    match state.ops_chat_session_mapper.select_all().await {
+        Ok(sessions) => active_channel_session_ids(&sessions).contains(id),
+        Err(e) => {
+            tracing::warn!("[ops] 计算渠道会话 active 失败（按 false 处理）: id={id}, error={e}");
+            false
+        }
+    }
 }
 
 /// 创建运维会话：quest_info（运维助手默认工作空间）+ ops_chat_session 绑定（同 id）
@@ -84,7 +106,11 @@ pub async fn ops_chat_session_create(
         update_time: Some(now),
     };
     state.ops_chat_session_mapper.insert(&po).await?;
-    Ok(Res::ok(session_to_vo(&po, Some(&quest))))
+    Ok(Res::ok(session_to_vo(
+        &po,
+        Some(&quest),
+        is_active_channel_session(&state, &po.id).await,
+    )))
 }
 
 /// 删除运维会话绑定（quest 与 event_record 保留）
@@ -109,6 +135,13 @@ pub async fn ops_chat_session_archive(
         .get_by_id(&id)
         .await?
         .ok_or_else(|| AppError::NotFound("运维会话不存在".into()))?;
+    // 归档守卫（契约冻结）：active 渠道会话是渠道入站消息的落点，归档它会让后续消息写进
+    // 「已归档」会话（用户表现为「发了没回复」）⇒ **明确报错**，不做静默归档。
+    // 恢复（archived=false）恒允许；非渠道会话与历史代际渠道会话（-gN）行为不变。
+    let active = is_active_channel_session(&state, &id).await;
+    if let Err(msg) = archive_guard(&id, archived, active) {
+        return Err(AppError::Validation(msg.to_string()));
+    }
     state
         .ops_chat_session_mapper
         .set_archived(&id, archived)
@@ -120,7 +153,11 @@ pub async fn ops_chat_session_archive(
         .await
         .ok()
         .flatten();
-    Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
+    Ok(Res::ok(session_to_vo(
+        &po,
+        quest.as_ref(),
+        is_active_channel_session(&state, &po.id).await,
+    )))
 }
 
 /// 重新绑定运维会话的目标服务器与数据源（§10.6 同一面板、同一保存链路；
@@ -149,7 +186,11 @@ pub async fn ops_chat_session_bind_servers(
         .await
         .ok()
         .flatten();
-    Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
+    Ok(Res::ok(session_to_vo(
+        &po,
+        quest.as_ref(),
+        is_active_channel_session(&state, &po.id).await,
+    )))
 }
 
 /// 按关键词搜索运维会话（标题模糊匹配）
@@ -208,7 +249,11 @@ pub async fn ops_chat_session_rename(
     // 但「QUEST 列表」/搜索等位置直接读 quest_info.name，不同步会出现两处名字不一致
     state.quest_info_mapper.update_name(&po.id, &title).await?;
     let quest = state.quest_info_mapper.get_by_id(&po.id).await.ok().flatten();
-    Ok(Res::ok(session_to_vo(&po, quest.as_ref())))
+    Ok(Res::ok(session_to_vo(
+        &po,
+        quest.as_ref(),
+        is_active_channel_session(&state, &po.id).await,
+    )))
 }
 
 /// 导出运维会话为 Markdown（会话元数据 + 绑定服务器清单 + 对话过程）
@@ -837,6 +882,176 @@ mod tests {
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
     "#;
+
+    fn session_po(id: &str, title: &str) -> OpsChatSessionPo {
+        OpsChatSessionPo {
+            id: id.to_string(),
+            title: title.to_string(),
+            server_ids: String::new(),
+            datasource_ids: String::new(),
+            archived: false,
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    /// 归档守卫（契约冻结）：active 渠道会话拒绝归档且 msg 逐字；恢复与历史代际恒允许
+    #[test]
+    fn archive_guard_blocks_active_channel_session_with_verbatim_msg() {
+        let active = "channel-weixin-alice@im.wechat-g2";
+        let msg = crate::commands::ops::archive_guard(active, true, true).unwrap_err();
+        assert_eq!(msg, "激活中的渠道会话不能归档；如需开启新会话，请在渠道内发送 /新会话");
+
+        // wire 形态：invoke.ts 解包后 Error.message 就是这句（无前缀）
+        let wire = serde_json::to_value(AppError::Validation(msg.to_string())).unwrap();
+        assert_eq!(wire["code"], 400);
+        assert_eq!(
+            wire["msg"],
+            "激活中的渠道会话不能归档；如需开启新会话，请在渠道内发送 /新会话"
+        );
+
+        // 恢复恒允许（即使它是 active）
+        assert!(crate::commands::ops::archive_guard(active, false, true).is_ok());
+        // 历史代际（非 active）可归档
+        assert!(crate::commands::ops::archive_guard("channel-weixin-alice@im.wechat-g1", true, false).is_ok());
+        // 非渠道会话不受影响
+        assert!(crate::commands::ops::archive_guard("3f2b-uuid", true, false).is_ok());
+        assert!(crate::commands::ops::archive_guard("uuid-inspection", true, false).is_ok());
+    }
+
+    /// 会话类型判据：渠道按 id 前缀；inspection 的**可靠判据是 quest_type 非空**；
+    /// 标题前缀仅在旧数据（无 quest_type）时兜底
+    #[test]
+    fn session_kind_of_prefers_quest_type_over_title_prefix() {
+        use crate::commands::ops::session_kind_of;
+        let uuid = "a".repeat(36);
+        // 可靠判据：两类自动 quest 的 quest_type
+        assert_eq!(session_kind_of(&uuid, "普通标题", Some("告警分析处理")), "inspection");
+        assert_eq!(session_kind_of(&uuid, "普通标题", Some("定时巡检")), "inspection");
+        // 旧数据兜底：无 quest_type 时看标题前缀
+        assert_eq!(session_kind_of(&uuid, "[定时巡检] 夜间磁盘检查", None), "inspection");
+        assert_eq!(session_kind_of(&uuid, "[定时巡检] 旧数据（用户已改名）", Some("")), "inspection");
+        // 普通会话
+        assert_eq!(session_kind_of(&uuid, "新会话", None), "normal");
+        assert_eq!(session_kind_of(&uuid, "", None), "normal");
+        assert_eq!(session_kind_of(&uuid, "普通标题", Some("   ")), "normal", "纯空白不算标记");
+        assert_eq!(
+            session_kind_of(&uuid, "[定时巡检] 前缀但用户已改名", None),
+            "inspection",
+            "旧数据口径：无标记时按标题前缀"
+        );
+    }
+
+    /// id 是唯一事实源：渠道会话即使带了巡检标记/标题也仍是 channel（渠道优先级最高）
+    #[test]
+    fn channel_kind_survives_user_rename() {
+        use crate::commands::ops::session_kind_of;
+        assert_eq!(
+            session_kind_of("channel-weixin-o9cq@im.wechat-g1", "[定时巡检] 被误改名", None),
+            "channel",
+            "渠道会话优先按 id 判类型"
+        );
+        assert_eq!(
+            session_kind_of("channel-weixin-o9cq@im.wechat-g1", "我的微信", Some("定时巡检")),
+            "channel",
+            "渠道优先级高于 quest_type"
+        );
+    }
+
+    /// 历史标题：`{原标题}（历史 MM-DD HH:mm）`；超长只截基底、后缀与时刻完整
+    #[test]
+    fn historical_title_truncates_base_and_keeps_suffix() {
+        use crate::commands::ops::{historical_session_title as hist, SESSION_TITLE_MAX_CHARS};
+        // 与 chat_commands 的标题上限常量必须一致（两处独立定义，靠本断言锁定）
+        assert_eq!(SESSION_TITLE_MAX_CHARS, OPS_CHAT_SESSION_TITLE_MAX_CHARS);
+
+        assert_eq!(hist("我的微信", "10-21 15:30"), "我的微信（历史 10-21 15:30）");
+
+        // 超长标题：总长压到上限，后缀完整保留（基底被截断）
+        let long = "字".repeat(200);
+        let suffix = "（历史 10-21 15:30）";
+        let out = hist(&long, "10-21 15:30");
+        assert_eq!(out.chars().count(), SESSION_TITLE_MAX_CHARS, "{out}");
+        assert!(out.ends_with(suffix), "后缀与时刻不得被截掉: {out}");
+        let base_part: String = out
+            .chars()
+            .take(SESSION_TITLE_MAX_CHARS - suffix.chars().count())
+            .collect();
+        assert!(long.starts_with(&base_part), "基底必须是原标题前缀: {base_part}");
+        assert!(!base_part.is_empty());
+    }
+
+    /// 历史标题幂等：已带 `（历史 …）` 后缀的标题不再叠加
+    #[test]
+    fn historical_title_is_idempotent() {
+        use crate::commands::ops::{has_historical_title_suffix, historical_session_title as hist};
+        let once = hist("我的微信", "10-21 15:30");
+        assert_eq!(hist(&once, "10-21 16:00"), once, "不得叠加第二个历史后缀");
+        assert_eq!(hist(&once, "10-21 16:00"), hist(&once, "10-21 16:00"));
+        // 幂等判据
+        assert!(has_historical_title_suffix(&once));
+        assert!(!has_historical_title_suffix("我的微信"));
+        assert!(!has_historical_title_suffix("（历史 "), "只有后缀标记不算已带后缀");
+        assert!(!has_historical_title_suffix("历史 10-21 15:30"));
+        // 其它括号结尾不算历史后缀
+        assert!(!has_historical_title_suffix("运维会话（生产）"));
+    }
+
+    /// 代际解析必须是**严格**后缀匹配（不做模糊）
+    #[test]
+    fn generation_parsing_is_strict_suffix() {
+        use crate::commands::ops::channel_session_generation as gen;
+        assert_eq!(gen("channel-weixin-peer"), Some(("channel-weixin-peer", 0)));
+        assert_eq!(gen("channel-weixin-peer-g12"), Some(("channel-weixin-peer", 12)));
+        // 对端 id 自身含 -g 时取**最后一个** -g{数字} 后缀
+        assert_eq!(gen("channel-weixin-peer-g1-g2"), Some(("channel-weixin-peer-g1", 2)));
+        assert_eq!(gen("channel-weixin-peer-g"), None);
+        assert_eq!(gen("channel-weixin-peer-gx"), None);
+        // 无 `-g{数字}` 后缀 = 基础代际 N=0（历史数据口径，见契约第 4 条）
+        assert_eq!(gen("channel-weixin-peer-1"), Some(("channel-weixin-peer-1", 0)));
+        assert_eq!(gen("uuid-1"), None, "非渠道 id 一律 None");
+    }
+
+    /// 每个对端各自取 N 最大者；非渠道会话不参与
+    #[test]
+    fn active_channel_session_ids_picks_latest_generation_per_peer() {
+        use crate::commands::ops::active_channel_session_ids;
+        let sessions = vec![
+            session_po("channel-weixin-a@im.wechat", "A"),
+            session_po("channel-weixin-a@im.wechat-g1", "A"),
+            session_po("channel-weixin-a@im.wechat-g2", "A"),
+            session_po("channel-weixin-b@im.wechat", "B"),
+            session_po("3f2b-uuid", "普通会话"),
+            session_po("uuid-cron", "[定时巡检] 夜间检查"),
+        ];
+        let active = active_channel_session_ids(&sessions);
+        assert!(active.contains("channel-weixin-a@im.wechat-g2"), "{active:?}");
+        assert!(!active.contains("channel-weixin-a@im.wechat-g1"));
+        assert!(!active.contains("channel-weixin-a@im.wechat"));
+        assert!(active.contains("channel-weixin-b@im.wechat"), "无代际=基础会话即当前");
+        assert_eq!(active.len(), 2, "非渠道会话必须不参与: {active:?}");
+    }
+
+    /// VO 线上契约：新增两个 camelCase 字段（前端 task 依赖）
+    #[test]
+    fn session_vo_wire_exposes_camel_case_session_kind_and_active() {
+        let vo = OpsChatSessionVo {
+            id: "channel-weixin-a@im.wechat-g1".to_string(),
+            title: "我的微信".to_string(),
+            server_ids: vec![],
+            datasource_ids: vec![],
+            quest_type: None,
+            archived: false,
+            create_time: None,
+            update_time: None,
+            session_kind: "channel".to_string(),
+            active: true,
+        };
+        let wire = serde_json::to_value(&vo).unwrap();
+        assert_eq!(wire["sessionKind"], "channel");
+        assert_eq!(wire["active"], true);
+        assert!(wire.get("session_kind").is_none(), "线上必须是 camelCase");
+    }
 
     /// 标题校验：空/纯空白与超长都必须明确报错，且按字符数（非字节数）计算
     #[test]

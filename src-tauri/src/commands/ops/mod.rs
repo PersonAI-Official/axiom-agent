@@ -77,6 +77,12 @@ pub struct OpsChatSessionVo {
     pub archived: bool,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
+    /// 会话类型：`channel`（渠道对端会话）| `inspection`（定时巡检）| `normal`（其余，缺省）
+    ///
+    /// 判据见 [`session_kind_of`]；`inspection` 目前只能靠标题前缀（脆弱判据，替代方案见其注释）。
+    pub session_kind: String,
+    /// 是否为所属渠道对端的**当前代际**会话（仅渠道会话可能为 `true`；其余恒 `false`）
+    pub active: bool,
 }
 
 /// 网关状态：在线数（online + warning，warning 仍可连接）/ 总数 / 最近采样时间
@@ -115,17 +121,187 @@ const DEFAULT_SESSION_TITLE: &str = "新会话";
 /// 标题生成 prompt：根据用户首条问题生成简短会话标题
 const TITLE_GEN_PROMPT: &str = "请根据用户的问题生成一个简短的会话标题（不超过10个字，只输出标题文字，不要加引号或标点符号）：\n\n用户问题：{content}";
 
+/// 渠道会话 id 前缀（`channel-{渠道}-{对端}`，见 `config::channel_handler::channel_session_key`）
+pub(crate) const CHANNEL_SESSION_PREFIX: &str = "channel-";
+
+/// 定时巡检会话标题前缀（触发处 `lib.rs`：`format!("[定时巡检] {task_name}")`）
+///
+/// ⚠️ 仅为**旧数据兜底**：`quest_type` 标记上线前创建的巡检 quest 没有类型标记，只能靠标题；
+/// 新数据一律由 `run_ops_agent_quest_full` 写 [`QUEST_TYPE_INSPECTION`]（见 `session_kind_of`）。
+pub(crate) const INSPECTION_TITLE_PREFIX: &str = "[定时巡检]";
+
+/// 定时巡检 quest 的 `quest_info.quest_type` 标记（`operator == "agent-cron"`）
+///
+/// 这是会话列表 `sessionKind = "inspection"` 的**可靠判据**（标题前缀会因用户改名而失效）。
+/// 与 [`crate::config::ops_alert_report::QUEST_TYPE_ALERT_ANALYSIS`]（"告警分析处理"）并列，
+/// 两者都由自动任务写入 —— 但**前端「禁用输入」只认"告警分析处理"的等值比较**
+/// （`front/src/views/ops/pages/ChatPage.vue:1259`、`stores/chat/index.ts:126`），
+/// 故新增本标记不会改变任何前端既有行为。
+pub(crate) const QUEST_TYPE_INSPECTION: &str = "定时巡检";
+
+/// 会话标题上限（**必须**与 `chat_commands::OPS_CHAT_SESSION_TITLE_MAX_CHARS` 相等，
+/// 有单测锁定二者一致）
+pub(crate) const SESSION_TITLE_MAX_CHARS: usize = 60;
+
+/// 历史会话标题的后缀起始标记（幂等判据用）
+pub(crate) const HISTORICAL_TITLE_MARK: &str = "（历史 ";
+
+/// 被顶替会话的历史标题：`{原标题}（历史 {MM-DD HH:mm}）`
+///
+/// 用户口径：「新创建会话后，历史会话自动重命名」。约定：
+/// - **幂等**：原标题已含 `（历史 …）` 后缀形态时原样返回，重复 `/新会话` 不叠后缀；
+/// - 总长 ≤ [`SESSION_TITLE_MAX_CHARS`] 个 **Unicode 字符**：超长时**只截断基底**，
+///   后缀的括号与时刻必须完整保留（不得从尾部截掉后缀）；
+/// - `superseded_at` 由调用方格式化为 `MM-DD HH:mm`（**本地时区**，用户可见）。
+pub(crate) fn historical_session_title(original: &str, superseded_at: &str) -> String {
+    let base = original.trim();
+    if has_historical_title_suffix(base) {
+        return base.to_string();
+    }
+    let suffix = format!("{HISTORICAL_TITLE_MARK}{superseded_at}）");
+    let keep = SESSION_TITLE_MAX_CHARS.saturating_sub(suffix.chars().count());
+    let truncated: String = base.chars().take(keep).collect();
+    format!("{truncated}{suffix}")
+}
+
+/// 是否已带历史后缀（`…（历史 …）` 结尾且前面有基底）—— 幂等判据
+pub(crate) fn has_historical_title_suffix(title: &str) -> bool {
+    title.ends_with('）')
+        && title
+            .rfind(HISTORICAL_TITLE_MARK)
+            .is_some_and(|pos| pos > 0 && title[pos..].ends_with('）'))
+}
+
+/// 归档被拒的**逐字**错误文案（契约冻结；前端 `invoke.ts` 解包后 `Error.message` 即此句）
+pub(crate) const ARCHIVE_ACTIVE_CHANNEL_SESSION_MSG: &str =
+    "激活中的渠道会话不能归档；如需开启新会话，请在渠道内发送 /新会话";
+
+/// 解析渠道会话代际：`channel-x-y` → `("channel-x-y", 0)`；`channel-x-y-g3` → `("channel-x-y", 3)`
+///
+/// 只认**末尾**的 `-g{纯数字}`；其余（`-g`、`-gx`、非渠道 id）返回 `None`。
+/// 已知格式歧义：对端 id 自身以 `-g{数字}` 结尾时会被解析成上一层的代际 —— 真实渠道对端
+/// （`…@im.wechat` / `…@chatroom_…`）不会这样，故当前无影响。
+pub(crate) fn channel_session_generation(id: &str) -> Option<(&str, u64)> {
+    if !id.starts_with(CHANNEL_SESSION_PREFIX) {
+        return None;
+    }
+    let Some(pos) = id.rfind("-g") else {
+        return Some((id, 0));
+    };
+    let (base, suffix) = id.split_at(pos);
+    let digits = &suffix[2..];
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        digits.parse::<u64>().ok().map(|n| (base, n))
+    } else {
+        None
+    }
+}
+
+/// 指定对端（基础 id `base`）的当前代际会话：(id, N)
+///
+/// 代际相同（如 `-g01` 与 `-g1` 并存，理论上被主键挡掉）时取 **id 字典序更大**者，
+/// 保证结果确定、不依赖 `select_all` 的行序。
+pub(crate) fn current_generation_for<'a>(
+    sessions: &'a [crab_storage::OpsChatSessionPo],
+    base: &str,
+) -> Option<(&'a str, u64)> {
+    let mut best: Option<(&str, u64)> = None;
+    for po in sessions {
+        let Some((b, n)) = channel_session_generation(&po.id) else {
+            continue;
+        };
+        if b != base {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((bid, bn)) => n > bn || (n == bn && po.id.as_str() > bid),
+        };
+        if better {
+            best = Some((po.id.as_str(), n));
+        }
+    }
+    best
+}
+
+/// 「当前代际」的渠道会话 id 集合（同一 `channel-{渠道}-{对端}` 里 N 最大者）
+///
+/// 列表（`active` 字段）与归档守卫（`archive_guard`）共用本函数 ⇒ 两边口径不可能不一致。
+/// 非渠道会话一律不参与。
+pub(crate) fn active_channel_session_ids(
+    sessions: &[crab_storage::OpsChatSessionPo],
+) -> std::collections::HashSet<String> {
+    let mut bases: Vec<&str> = Vec::new();
+    for po in sessions {
+        if let Some((base, _)) = channel_session_generation(&po.id) {
+            if !bases.contains(&base) {
+                bases.push(base);
+            }
+        }
+    }
+    bases
+        .into_iter()
+        .filter_map(|b| current_generation_for(sessions, b).map(|(id, _)| id.to_string()))
+        .collect()
+}
+
+/// 归档守卫（纯函数，便于定点单测）：`archived == true` 且目标是 active 渠道会话 → 拒绝
+///
+/// 理由：active 渠道会话是渠道入站消息的落点，归档它会让后续消息写进「已归档」的会话
+/// （用户表现为「发了没回复」），必须明确报错而不是静默；开启新会话走渠道内 `/新会话`。
+/// 恢复（`archived == false`）恒允许；非渠道会话与历史代际渠道会话行为不变。
+pub(crate) fn archive_guard(
+    id: &str,
+    archived: bool,
+    active: bool,
+) -> std::result::Result<(), &'static str> {
+    if archived && active && id.starts_with(CHANNEL_SESSION_PREFIX) {
+        Err(ARCHIVE_ACTIVE_CHANNEL_SESSION_MSG)
+    } else {
+        Ok(())
+    }
+}
+
+/// 会话类型判据（优先级自上而下）
+///
+/// 1. `channel`：id 以 `channel-` 开头（渠道会话 id 由 `channel_session_key` 生成，前缀唯一）；
+/// 2. `inspection`：`quest_info.quest_type` **非空** —— 目前只有两类自动 quest 会写：
+///    `"告警分析处理"`（`agent-auto` / `agent-report`）与 [`QUEST_TYPE_INSPECTION`]
+///    （`"定时巡检"`，`agent-cron`）。**可靠判据**，用户改名不影响；
+/// 3. `inspection`（**旧数据兜底**）：标题以 `[定时巡检]` 开头 —— 标记上线前的巡检 quest 没有
+///    `quest_type`，只能靠标题；用户重命名后会退化为 `normal`（不会误判成别的类型）；
+/// 4. 其余 `normal`。
+///
+/// 说明：告警分析类自动 quest 与定时巡检都归 `inspection`（前端「排查」页签），
+/// 与用户「三页签」口径一致。
+pub(crate) fn session_kind_of(id: &str, title: &str, quest_type: Option<&str>) -> &'static str {
+    if id.starts_with(CHANNEL_SESSION_PREFIX) {
+        "channel"
+    } else if quest_type.is_some_and(|t| !t.trim().is_empty()) {
+        "inspection"
+    } else if title.starts_with(INSPECTION_TITLE_PREFIX) {
+        "inspection"
+    } else {
+        "normal"
+    }
+}
+
 fn session_to_vo(
     po: &crab_storage::OpsChatSessionPo,
     quest: Option<&crab_storage::QuestInfoPo>,
+    active: bool,
 ) -> OpsChatSessionVo {
+    // 标题回退（po.title 空 → quest.name）先算出来：`sessionKind` 的巡检判据要按**显示标题**判定
+    let title = if po.title.is_empty() {
+        quest.map(|q| q.name.clone()).unwrap_or_default()
+    } else {
+        po.title.clone()
+    };
+    let quest_type = quest.and_then(|q| q.quest_type.clone());
+    let session_kind = session_kind_of(&po.id, &title, quest_type.as_deref()).to_string();
     OpsChatSessionVo {
         id: po.id.clone(),
-        title: if po.title.is_empty() {
-            quest.map(|q| q.name.clone()).unwrap_or_default()
-        } else {
-            po.title.clone()
-        },
+        title,
         server_ids: po
             .server_ids
             .split(',')
@@ -138,8 +314,10 @@ fn session_to_vo(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect(),
-        quest_type: quest.and_then(|q| q.quest_type.clone()),
+        quest_type,
         archived: po.archived,
+        session_kind,
+        active,
         create_time: po
             .create_time
             .clone()
@@ -318,9 +496,14 @@ pub(crate) async fn run_ops_agent_quest_full(
             .map_err(|e| e.to_string())?;
         let now = helpers::now_string();
         // 任务类型：告警联动排查处理（agent-auto）/ 告警分析处理（agent-report）标记为「告警分析处理」，
-        // 该类型 quest 执行时工具权限写死为全部直接执行（见 stream_chat::build_chat_agent_only）
+        // 该类型 quest 执行时工具权限写死为全部直接执行（见 stream_chat::build_chat_agent_only）；
+        // 定时巡检（agent-cron）标记为「定时巡检」—— 供会话列表 `sessionKind` 的**可靠判据**使用
+        // （此前只能靠标题前缀 `[定时巡检]` 判定，用户改名即失效）。
+        // 注：前端「禁用输入」只对 `"告警分析处理"` 做等值判断，新增本标记不改变其行为。
         let quest_type = if matches!(operator, "agent-auto" | "agent-report") {
             Some(QUEST_TYPE_ALERT_ANALYSIS.to_string())
+        } else if operator == "agent-cron" {
+            Some(QUEST_TYPE_INSPECTION.to_string())
         } else {
             None
         };

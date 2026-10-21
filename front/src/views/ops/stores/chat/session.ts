@@ -50,6 +50,12 @@ export interface SessionDeps {
     addLoadedSession: (id: string) => void
     removeLoadedSession: (id: string) => void
     ensureListeners: () => Promise<void>
+    /**
+     * 记录会话元信息（`sessionKind` / `active`）：后端返回的 VO 列表在此登记，
+     * store 据此计算标签页归属与「激活中」标识（`ChatSession` 本体不带这两字段，
+     * 避免改动共享类型 `views/ops/types.ts`）。
+     */
+    recordSessionMeta: (list: OpsChatSession[]) => void
     $api: { ops: {
         agentEnsure: () => Promise<{ id: string }>
         chatSessionList: () => Promise<OpsChatSession[]>
@@ -77,6 +83,27 @@ function toSession(vo: OpsChatSession): ChatSession {
         messages: [],
         updatedAt: parseSessionTime(vo.updateTime ?? vo.createTime),
     }
+}
+
+/** 会话类型（左侧会话历史标签页：会话 / 巡检 / 渠道） */
+export type SessionKind = 'channel' | 'inspection' | 'normal'
+
+/** 渠道会话 id 前缀（后端 task-68 约定 `channel-<contact>`，用于旧后端缺字段时降级推断） */
+const CHANNEL_SESSION_ID_PREFIX = 'channel-'
+
+/**
+ * VO → 会话类型：**后端字段优先**；缺字段时仅能由 id 前缀推断 `channel`，
+ * `inspection` 推断不出（避免把普通会话误判成巡检）→ 一律按 `normal` 归入「会话」。
+ */
+export function sessionKindOf(vo: Pick<OpsChatSession, 'id' | 'sessionKind'>): SessionKind {
+    const kind = vo.sessionKind
+    if (kind === 'channel' || kind === 'inspection' || kind === 'normal') return kind
+    return vo.id.startsWith(CHANNEL_SESSION_ID_PREFIX) ? 'channel' : 'normal'
+}
+
+/** VO → 是否「激活中」的渠道会话：缺字段一律按 false（不猜） */
+export function sessionActiveOf(vo: Pick<OpsChatSession, 'active'>): boolean {
+    return vo.active === true
 }
 
 /**
@@ -141,6 +168,7 @@ export async function init(deps: SessionDeps) {
         const agent = await deps.$api.ops.agentEnsure()
         deps.setAgentId(agent.id)
         const list = await deps.$api.ops.chatSessionList()
+        deps.recordSessionMeta(list)
         deps.sessionsRef.value = list.map(toSession)
         // 默认选中第一个未归档的会话；无未归档会话时留空，由页面展示功能说明
         deps.setCurrentId(deps.sessionsRef.value.find((s) => !s.archived)?.id ?? '')
@@ -157,6 +185,7 @@ export async function newSession(serverIds: string[], title: string, deps: Sessi
     await init(deps)
     const vo = await deps.$api.ops.chatSessionCreate(serverIds, title || '新会话', datasourceIds)
     const s = toSession(vo)
+    deps.recordSessionMeta([vo])
     deps.sessionsRef.value.unshift(s)
     deps.setCurrentId(s.id)
     deps.setActiveSessionId(s.id)
@@ -226,6 +255,7 @@ export async function toggleArchive(id: string, deps: SessionDeps) {
     if (!session) return
     const archived = !session.archived
     const vo = await deps.$api.ops.chatSessionArchive(id, archived)
+    deps.recordSessionMeta([vo])
     session.archived = vo.archived ?? archived
     session.updatedAt = parseSessionTime(vo.updateTime ?? vo.createTime)
     if (session.archived && !deps.showArchived && deps.currentIdRef.value === id) {
@@ -271,6 +301,7 @@ export async function searchSessions(kw: string, deps: SessionDeps) {
     } else {
         list = await deps.$api.ops.chatSessionList()
     }
+    deps.recordSessionMeta(list)
     // 合并：已存在的会话仅刷新元数据（保留消息），新会话加入列表
     const existingMap = new Map(deps.sessionsRef.value.map((s) => [s.id, s]))
     for (const vo of list) {

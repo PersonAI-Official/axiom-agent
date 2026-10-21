@@ -18,7 +18,6 @@ import {
     Plus,
     MessageSquare,
     Search,
-    BellOff,
     Sparkles,
     Settings,
     Terminal,
@@ -253,6 +252,44 @@ async function renameSession(s: ChatSession) {
         // 真实模式：invoke 层 `handleBusinessError` 已统一弹出后端逐字文案，这里不重复弹；
         // mock 模式：`invokeCommand` 短路到 handleMockCommand、不经过错误提示层，
         // 因此这里补弹一次，保证「不吞错」在 mock 回归下同样可验。
+        if (isMock) ElMessage.error(e instanceof Error ? e.message : String(e))
+    }
+}
+
+/** 会话历史标签页（默认「会话」；归档开关与搜索的作用范围＝当前标签页）。
+ *  「排查」页签 = 后端 sessionKind=inspection ∪ 既有自动排查/自动修复类会话（见 store 的 sessionTabOf） */
+const SESSION_TABS = [
+    { key: 'chat', label: '会话' },
+    { key: 'inspection', label: '排查' },
+    { key: 'channel', label: '渠道' },
+] as const
+
+/** 激活中的渠道会话不可归档：与后端 400 文案逐字一致（含「发送 /新会话」指引） */
+const ACTIVE_CHANNEL_ARCHIVE_BLOCKED = '激活中的渠道会话不能归档；如需开启新会话，请在渠道内发送 /新会话'
+
+/** 会话项 tooltip：激活中的渠道会话说明「不可归档」及出路，其余照旧（双击归档/恢复） */
+function archiveHint(s: ChatSession): string {
+    if (chat.isActiveSession(s.id)) return '激活中：不能归档（在渠道内发送 /新会话 可开启新会话）'
+    return s.archived ? '双击恢复会话' : '双击归档会话'
+}
+
+/**
+ * 双击会话：归档 / 恢复。
+ *
+ * - **激活中的渠道会话**：入口即禁用 —— 客户端直接按后端逐字文案提示并**不下发命令**
+ *   （后端同样拒绝：`ops_chat_session_archive` 返回 code 400）；
+ * - 后端仍返回 400（竞态：前端元信息过期）时把 `Error.message` 逐字透出，不吞错。
+ */
+async function onSessionDblClick(s: ChatSession) {
+    if (chat.isActiveSession(s.id)) {
+        ElMessage.warning(ACTIVE_CHANNEL_ARCHIVE_BLOCKED)
+        return
+    }
+    try {
+        await chat.toggleArchive(s.id)
+    } catch (e) {
+        // 真实模式：invoke 层 `handleBusinessError` 已统一弹出后端逐字文案，这里不重复弹；
+        // mock 模式：`invokeCommand` 短路到 handleMockCommand、不经过错误提示层，补弹一次。
         if (isMock) ElMessage.error(e instanceof Error ? e.message : String(e))
     }
 }
@@ -507,14 +544,6 @@ onUnmounted(() => {
           <div class="quest-head-actions">
             <button
               class="head-icon-btn"
-              :class="{ 'head-icon-btn--active': !chat.showAutoQuest }"
-              :title="chat.showAutoQuest ? '隐藏自动排查会话' : '显示自动排查会话'"
-              @click="chat.showAutoQuest = !chat.showAutoQuest"
-            >
-              <BellOff :size="13" />
-            </button>
-            <button
-              class="head-icon-btn"
               :class="{ 'head-icon-btn--active': chat.showArchived }"
               :title="chat.showArchived ? '隐藏已归档' : '显示已归档'"
               @click="chat.showArchived = !chat.showArchived"
@@ -525,6 +554,24 @@ onUnmounted(() => {
               <Plus :size="13" />
             </button>
           </div>
+        </div>
+
+        <!-- 会话历史标签页：会话（默认）/ 巡检 / 渠道。
+             「是否展示归档」按钮保留在其上，作用范围＝当前标签页（见 store 的 visibleSessions） -->
+        <div class="session-tabs" role="tablist" aria-label="会话历史分类">
+          <button
+            v-for="t in SESSION_TABS"
+            :key="t.key"
+            type="button"
+            class="session-tab"
+            :class="{ 'session-tab--active': chat.sessionTab === t.key }"
+            role="tab"
+            :aria-selected="chat.sessionTab === t.key"
+            :data-session-tab="t.key"
+            @click="chat.sessionTab = t.key"
+          >
+            {{ t.label }}
+          </button>
         </div>
 
         <div class="session-search">
@@ -548,13 +595,15 @@ onUnmounted(() => {
                 'session-item--active': s.id === chat.currentId,
                 'session-item--archived': s.archived,
               }"
-              :title="s.archived ? '双击恢复会话' : '双击归档会话'"
+              :title="archiveHint(s)"
               @click="selectSession(s.id)"
-              @dblclick="chat.toggleArchive(s.id)"
+              @dblclick="onSessionDblClick(s)"
             >
               <div class="session-title-row">
                 <MessageSquare :size="11" :class="s.isResponding ? 'ops-tone-ok' : 'ops-text-faint'" />
                 <span class="ops-mono session-title">{{ s.title }}</span>
+                <!-- 激活中的渠道会话：不可归档（唯一长期会话） -->
+                <span v-if="chat.isActiveSession(s.id)" class="session-active-tag" data-session-active>激活中</span>
                 <Archive v-if="s.archived" :size="11" class="session-archive-icon" />
               </div>
               <span class="ops-mono-tag session-time">{{ formatTime(s.updatedAt) }}</span>
@@ -917,6 +966,50 @@ onUnmounted(() => {
 .session-search {
   flex-shrink: 0;
   padding: 0 4px;
+}
+
+/* 会话历史标签页：与 OPS 面板既有控件同款（4px 圆角 / accent 高亮） */
+.session-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+
+.session-tab {
+  flex: 1;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.2s, background 0.2s, border-color 0.2s;
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text-primary);
+  }
+
+  &--active {
+    color: var(--app-accent);
+    background: rgba(var(--app-accent-rgb), 0.1);
+    border-color: rgba(var(--app-accent-rgb), 0.25);
+  }
+}
+
+/* 「激活中」标识：当前渠道会话（唯一长期会话），不可归档 */
+.session-active-tag {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(var(--app-accent-rgb), 0.14);
+  color: var(--app-accent);
+  font-size: 10px;
+  line-height: 14px;
 }
 
 .session-search-inner {

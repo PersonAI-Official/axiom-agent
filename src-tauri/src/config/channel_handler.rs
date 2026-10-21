@@ -9,10 +9,11 @@
 
 use async_trait::async_trait;
 use crab_channels::{ChannelError, ChannelHandler, Result, UnifiedMessage};
-use crab_storage::{OpsChatSessionMapper, QuestInfoMapper};
+use crab_storage::{EventRecordMapper, OpsChatSessionMapper, QuestInfoMapper};
 use std::sync::Arc;
 
 use crate::commands::agent_init::{self, AgentInitContext, build_embedding_model};
+use crate::commands::ops::{current_generation_for, historical_session_title};
 use crate::commands::chat::ChatRequest;
 use crate::commands::chat::stream_chat;
 use crate::config::AgentRunData;
@@ -40,7 +41,12 @@ impl ChannelHandler for AgentChannelHandler {
         msg: UnifiedMessage,
         sink: crab_channels::ChannelEventSink,
     ) -> Result<String> {
-        let quest_id = channel_session_key(&msg);
+        let base_id = channel_session_key(&msg);
+        // 入站必须落到该对端的**当前代际**会话：`/新会话` 之后的消息若仍写进上一条
+        // （已归档）会话，用户在新会话里将看不到任何反应。
+        let quest_id =
+            resolve_current_channel_session_id(&self.run_data.ops_chat_session_mapper, &base_id)
+                .await;
         let default_title = default_session_title(&msg.channel_name, &msg);
         tracing::info!(
             "[channel] 收到入站消息: channel={}, sender={}, group={}, quest_id={}, content_len={}",
@@ -50,6 +56,41 @@ impl ChannelHandler for AgentChannelHandler {
             quest_id,
             msg.content.len()
         );
+
+        // `/新会话` 指令拦截：位置**必须在 `ensure_channel_session` 与构建 ChatAgent
+        // （LLM + 事件流）之前** —— 它只切换会话代际，不进 LLM、不写任何事件。
+        // 确认回复由本函数返回，走正常出站路径 ⇒ task-65 的「缺 context_token 按 user_id 回落」
+        // 同样覆盖这条回复。
+        if is_new_session_command(&msg.content) {
+            return Ok(match apply_new_session_command(
+                &self.run_data.ops_chat_session_mapper,
+                &self.run_data.quest_info_mapper,
+                &self.run_data.event_record_mapper,
+                &base_id,
+                &default_title,
+            )
+            .await
+            {
+                Ok(outcome) => {
+                    tracing::info!(
+                        "[channel] /新会话: base={}, session={}, created={}, renamed={:?}, renamed_title={:?}",
+                        base_id,
+                        outcome.session_id,
+                        outcome.created,
+                        outcome.renamed,
+                        outcome.renamed_title
+                    );
+                    NEW_SESSION_CONFIRMATION.to_string()
+                }
+                Err(e) => {
+                    // 不静默、也不谎报成功：明确告知本次未切换会话并留 ERROR 日志
+                    tracing::error!(
+                        "[channel] /新会话 处理失败（会话未切换）: base={base_id}, error={e}"
+                    );
+                    NEW_SESSION_FAILED_REPLY.to_string()
+                }
+            });
+        }
 
         // 会话可见化（A 档）：**首个**入站就补 quest_info + ops_chat_session 两行（同 id 绑定，
         // 与 `ops_chat_session_create` 同一约定），此后每次入站只推进 update_time。
@@ -263,6 +304,184 @@ async fn ensure_channel_session(
     Ok(true)
 }
 
+/// `/新会话` 指令的**逐字**确认（渠道内回给用户；改动必须同步单测）
+///
+/// 用户口径更正：`/新会话` **不自动归档**旧会话（历史会话只改名、保持可见，
+/// 归档交由用户在 UI 里操作），故文案不含「已归档」。
+pub(crate) const NEW_SESSION_CONFIRMATION: &str = "已开启新会话。";
+
+/// `/新会话` 失败时的回复：不得与成功文案混用（不静默，也不谎报成功）
+pub(crate) const NEW_SESSION_FAILED_REPLY: &str = "开启新会话失败，请稍后重试。";
+
+/// `/新会话` 指令识别：**trim 后完全等于** `/新会话`（大小写不敏感）
+///
+/// 刻意不做前缀/模糊匹配：`/新会话x`、`/新会话 现在开`、多行正文都不算指令，
+/// 避免把用户正文误吞成指令（反例见单测）。
+pub(crate) fn is_new_session_command(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("/新会话")
+}
+
+/// `/新会话` 的执行计划（纯函数，便于定点单测）
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NewSessionPlan {
+    /// 当前会话为空 → 直接复用（不新建、不改名）：连续两次 `/新会话` 不会堆叠空会话
+    Reuse { current_id: String },
+    /// 新建 `new_id`；`rename` 非空时把旧会话改名为历史名（**不归档**）
+    Create {
+        new_id: String,
+        rename: Option<String>,
+        title: String,
+    },
+}
+
+/// 依据「当前代际会话」规划 `/新会话`（纯函数）
+///
+/// - 无当前会话 → 新建基础会话（id = `base`，即历史口径的 N=0，不写 `-g1`）；
+/// - 有当前会话且**已有内容** → 把旧会话改名为历史名（`archived` 保持 **0**），
+///   新建 `base-g{N+1}`（N 单调递增）；
+/// - 有当前会话但**为空** → 复用，不新建、不改名；
+/// - 新会话标题：沿用当前会话标题（用户改的备注名如「我的微信」在新代际延续），
+///   当前会话无标题时回退 `default_title`。
+///
+/// 「只改名不归档」的依据（用户口径）：「新创建会话后，历史会话自动重命名」+
+/// 「某个渠道只有一个会话时不能归档，**其他历史会话可以归档**」——要能归档，
+/// 历史会话就必须默认可见。
+pub(crate) fn plan_new_session(
+    base: &str,
+    current: Option<(&str, u64, &str, bool)>,
+    default_title: &str,
+) -> NewSessionPlan {
+    match current {
+        None => NewSessionPlan::Create {
+            new_id: base.to_string(),
+            rename: None,
+            title: default_title.to_string(),
+        },
+        Some((id, _, _, false)) => NewSessionPlan::Reuse {
+            current_id: id.to_string(),
+        },
+        Some((id, n, title, true)) => NewSessionPlan::Create {
+            new_id: format!("{base}-g{}", n + 1),
+            rename: Some(id.to_string()),
+            title: if title.trim().is_empty() {
+                default_title.to_string()
+            } else {
+                title.to_string()
+            },
+        },
+    }
+}
+
+/// `/新会话` 的执行结果（供日志与单测断言）
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NewSessionOutcome {
+    /// 切换后（或复用）的会话 id
+    pub session_id: String,
+    /// 是否真的新建了会话
+    pub created: bool,
+    /// 被改名为历史名的旧会话 id（无可改时 None）
+    pub renamed: Option<String>,
+    /// 旧会话改名后的标题（供日志/单测/真机锚点）
+    pub renamed_title: Option<String>,
+}
+
+/// 解析该对端「当前代际」的会话 id：`-gN` 里 N 最大者；无代际时回退基础 id
+///
+/// 同一渠道的入站是**单循环**顺序处理，跨渠道的对端各不相同；仍按「先查询、再取最大代际」
+/// 的确定性口径解析。极端并发下若两路同时新建同一代际，主键约束会让后者插入失败并留下
+/// ERROR 日志（不会产生重复行）。
+async fn resolve_current_channel_session_id(
+    session_mapper: &Arc<dyn OpsChatSessionMapper>,
+    base: &str,
+) -> String {
+    match session_mapper.select_all().await {
+        Ok(sessions) => current_generation_for(&sessions, base)
+            .map(|(id, _)| id.to_string())
+            .unwrap_or_else(|| base.to_string()),
+        Err(e) => {
+            tracing::warn!("[channel] 解析当前代际渠道会话失败，回退基础 id: base={base}, error={e}");
+            base.to_string()
+        }
+    }
+}
+
+/// 执行 `/新会话`：定位当前代际 → 按内容规划 → 旧代际改名为历史名 / 新建新代际
+///
+/// **不写任何事件、不调用 LLM**：只读写 `ops_chat_session` / `quest_info`，
+/// 对 `event_record` 只做「当前会话是否已有内容」的只读存在性查询（limit=1）。
+/// 旧会话**只改名（`archived` 保持 0）不归档**：历史会话必须默认可见，
+/// 用户才能在 UI 里自行归档「其他历史会话」。
+pub(crate) async fn apply_new_session_command(
+    session_mapper: &Arc<dyn OpsChatSessionMapper>,
+    quest_mapper: &Arc<dyn QuestInfoMapper>,
+    event_mapper: &Arc<dyn EventRecordMapper>,
+    base: &str,
+    default_title: &str,
+) -> std::result::Result<NewSessionOutcome, crab_storage::StorageError> {
+    let sessions = session_mapper.select_all().await?;
+    let current = current_generation_for(&sessions, base);
+    let current_id = current.map(|(id, _)| id);
+    let current_title = current_id
+        .and_then(|id| sessions.iter().find(|po| po.id == id))
+        .map(|po| po.title.as_str())
+        .unwrap_or("");
+    // 「已有内容」= 该会话已有事件：只取 1 条做存在性判断，不拉全量
+    let has_content = match current_id {
+        Some(id) => !event_mapper.select_by_quest(id, 1).await?.is_empty(),
+        None => false,
+    };
+    // 旧会话被顶替的时刻（本地时区，写进历史后缀，用户可见）
+    let superseded_at = chrono::Local::now().format("%m-%d %H:%M").to_string();
+    match plan_new_session(
+        base,
+        current.map(|(id, n)| (id, n, current_title, has_content)),
+        default_title,
+    ) {
+        NewSessionPlan::Reuse { current_id } => Ok(NewSessionOutcome {
+            session_id: current_id,
+            created: false,
+            renamed: None,
+            renamed_title: None,
+        }),
+        NewSessionPlan::Create {
+            new_id,
+            rename,
+            title,
+        } => {
+            // 旧会话**只改名为历史名、不归档**（`archived` 保持 0）
+            let mut renamed_title = None;
+            if let Some(old_id) = rename.as_deref() {
+                let old_title = sessions
+                    .iter()
+                    .find(|po| po.id == old_id)
+                    .map(|po| po.title.clone())
+                    .unwrap_or_default();
+                let historical = historical_session_title(&old_title, &superseded_at);
+                if let Some(mut po) = sessions.iter().find(|po| po.id == old_id).cloned() {
+                    po.title = historical.clone();
+                    session_mapper.update(&po).await?;
+                }
+                // quest_info.name 与会话标题同步（与 `ops_chat_session_rename` 同一口径）；
+                // 旧数据可能没有 quest_info 行（`update_name` 对缺失行报错），不阻断改名、留 WARN
+                if let Err(e) = quest_mapper.update_name(old_id, &historical).await {
+                    tracing::warn!(
+                        "[channel] /新会话: quest_info.name 同步失败（会话标题已改）: id={old_id}, error={e}"
+                    );
+                }
+                renamed_title = Some(historical);
+            }
+            let created =
+                ensure_channel_session(session_mapper, quest_mapper, &new_id, &title).await?;
+            Ok(NewSessionOutcome {
+                session_id: new_id,
+                created,
+                renamed: rename,
+                renamed_title,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +506,60 @@ mod tests {
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
         );
     "#;
+
+    const EVENT_TABLES_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `event_record` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `event_type` VARCHAR(60) NOT NULL,
+            `agent_type` VARCHAR(30) NOT NULL DEFAULT 'main',
+            `conversation_id` VARCHAR(60),
+            `agent_phase` VARCHAR(30),
+            `visibility` VARCHAR(30),
+            `payload` TEXT,
+            `sequence_no` INTEGER DEFAULT 0,
+            `quest_id` VARCHAR(60),
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    "#;
+
+    /// 三 mapper 共用同一内存库（`/新会话` 需要事件表判断「当前会话是否已有内容」）
+    async fn test_mappers_with_events() -> (
+        Arc<dyn OpsChatSessionMapper>,
+        Arc<dyn QuestInfoMapper>,
+        Arc<dyn EventRecordMapper>,
+    ) {
+        let db = Arc::new(DbPool::open_in_memory().unwrap());
+        db.query(|conn| {
+            conn.execute_batch(TABLES_DDL)?;
+            conn.execute_batch(EVENT_TABLES_DDL)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        (
+            Arc::new(OpsChatSessionMapperImpl::new(db.clone())),
+            Arc::new(QuestInfoMapperImpl::new(db.clone())),
+            Arc::new(crab_storage::EventRecordMapperImpl::new(db.clone())),
+        )
+    }
+
+    async fn insert_event(event_mapper: &Arc<dyn EventRecordMapper>, quest_id: &str) {
+        event_mapper
+            .insert(&crab_storage::EventRecordPo {
+                id: uuid::Uuid::new_v4().to_string(),
+                event_type: "TEXT_MESSAGE_CONTENT".to_string(),
+                agent_type: "main".to_string(),
+                conversation_id: None,
+                agent_phase: Some("OUTPUT".to_string()),
+                visibility: Some("SHOW".to_string()),
+                payload: Some("{}".to_string()),
+                sequence_no: 1,
+                quest_id: Some(quest_id.to_string()),
+                create_time: Some("2026-10-21 14:00:00".to_string()),
+            })
+            .await
+            .unwrap();
+    }
 
     async fn test_mappers() -> (Arc<dyn OpsChatSessionMapper>, Arc<dyn QuestInfoMapper>) {
         let db = Arc::new(DbPool::open_in_memory().unwrap());
@@ -403,5 +676,169 @@ mod tests {
             .unwrap();
         let after = sessions.get_by_id(key).await.unwrap().unwrap();
         assert_eq!(after.title, "张三", "备注名必须保留：入站只能推进 update_time");
+    }
+
+    /// 指令识别：trim 后完全相等才认（`/新会话x` 等一律不认）
+    #[test]
+    fn new_session_command_requires_exact_trimmed_match() {
+        assert!(is_new_session_command("/新会话"));
+        assert!(is_new_session_command("  /新会话 "), "首尾空白要 trim");
+        assert!(is_new_session_command("/新会话\n"));
+        assert!(is_new_session_command("\t/新会话\t"));
+        // 反例：不得模糊匹配
+        assert!(!is_new_session_command("/新会话x"));
+        assert!(!is_new_session_command("/新会话 现在开"));
+        assert!(!is_new_session_command("请执行 /新会话"));
+        assert!(!is_new_session_command("/新会话\n第二行"));
+        assert!(!is_new_session_command(""));
+        assert!(!is_new_session_command("   "));
+    }
+
+    /// 规划：无会话→基础会话；空会话→复用；有内容→归档并递增代际；空标题→回退默认标题
+    #[test]
+    fn plan_new_session_covers_create_reuse_and_increment() {
+        assert_eq!(
+            plan_new_session("channel-weixin-a", None, "微信 · a"),
+            NewSessionPlan::Create {
+                new_id: "channel-weixin-a".to_string(),
+                rename: None,
+                title: "微信 · a".to_string(),
+            }
+        );
+        assert_eq!(
+            plan_new_session(
+                "channel-weixin-a",
+                Some(("channel-weixin-a-g1", 1, "我的微信", false)),
+                "微信 · a"
+            ),
+            NewSessionPlan::Reuse {
+                current_id: "channel-weixin-a-g1".to_string(),
+            },
+            "空会话复用，不新建"
+        );
+        assert_eq!(
+            plan_new_session(
+                "channel-weixin-a",
+                Some(("channel-weixin-a-g1", 1, "我的微信", true)),
+                "微信 · a"
+            ),
+            NewSessionPlan::Create {
+                new_id: "channel-weixin-a-g2".to_string(),
+                rename: Some("channel-weixin-a-g1".to_string()),
+                title: "我的微信".to_string(),
+            },
+            "标题沿用备注名"
+        );
+        assert_eq!(
+            plan_new_session(
+                "channel-weixin-a",
+                Some(("channel-weixin-a", 0, "", true)),
+                "微信 · a"
+            ),
+            NewSessionPlan::Create {
+                new_id: "channel-weixin-a-g1".to_string(),
+                rename: Some("channel-weixin-a".to_string()),
+                title: "微信 · a".to_string(),
+            },
+            "无标题回退默认；N=0 → g1"
+        );
+    }
+
+    /// 真落库：旧会话**改名为历史名且不归档** + 新建 g1 + 第二次（当前为空）不新建 + 零事件写入
+    #[tokio::test]
+    async fn new_session_renames_previous_to_history_then_reuses_when_empty() {
+        let (sessions, quests, events) = test_mappers_with_events().await;
+        let base = "channel-weixin-alice@im.wechat";
+        ensure_channel_session(&sessions, &quests, base, "我的微信")
+            .await
+            .unwrap();
+        insert_event(&events, base).await; // 当前会话已有内容
+
+        let first = apply_new_session_command(&sessions, &quests, &events, base, "微信 · alice")
+            .await
+            .unwrap();
+        assert_eq!(first.session_id, format!("{base}-g1"));
+        assert!(first.created);
+        assert_eq!(first.renamed.as_deref(), Some(base));
+
+        let old = sessions.get_by_id(base).await.unwrap().unwrap();
+        assert!(
+            !old.archived,
+            "不得自动归档：历史会话必须默认可见，用户才能自行归档"
+        );
+        assert!(
+            old.title.starts_with("我的微信（历史 "),
+            "旧会话必须自动改名为历史名: {}",
+            old.title
+        );
+        assert!(old.title.ends_with('）'), "后缀括号必须完整: {}", old.title);
+        assert!(
+            old.title.chars().count() <= 60,
+            "标题总长受限: {} ({} 字)",
+            old.title,
+            old.title.chars().count()
+        );
+        assert_eq!(
+            Some(old.title.clone()),
+            first.renamed_title,
+            "返回值须与落库标题一致（真机锚点用）"
+        );
+
+        let created = sessions.get_by_id(&first.session_id).await.unwrap().unwrap();
+        assert_eq!(created.title, "我的微信", "新代际沿用备注名");
+        assert!(!created.archived);
+
+        // /新会话 不写任何事件（原事件按原 quest_id 只读保留）
+        assert!(
+            events
+                .select_by_quest(&first.session_id, 100)
+                .await
+                .unwrap()
+                .is_empty(),
+            "/新会话 不得产生任何事件"
+        );
+        assert_eq!(events.select_by_quest(base, 100).await.unwrap().len(), 1);
+
+        // 第二次：当前会话（g1）为空 → 复用，不新建、不改名
+        let second = apply_new_session_command(&sessions, &quests, &events, base, "微信 · alice")
+            .await
+            .unwrap();
+        assert_eq!(second.session_id, first.session_id);
+        assert!(!second.created);
+        assert!(second.renamed.is_none());
+        assert!(second.renamed_title.is_none());
+        let after = sessions.select_all().await.unwrap();
+        assert_eq!(after.len(), 2, "不得堆叠空会话");
+        let old_again = after.iter().find(|po| po.id == base).unwrap();
+        assert_eq!(old_again.title, old.title, "复用路径不得再次改名（幂等）");
+    }
+
+    /// 入站路由：同级对端互不影响；无代际会话时用基础 id；别的对端不受牵连
+    #[tokio::test]
+    async fn current_generation_routes_per_peer_and_ignores_others() {
+        let (sessions, quests) = test_mappers().await;
+        let alice = "channel-weixin-alice@im.wechat";
+        let bob = "channel-weixin-bob@im.wechat";
+        ensure_channel_session(&sessions, &quests, alice, "Alice").await.unwrap();
+        ensure_channel_session(&sessions, &quests, &format!("{alice}-g3"), "Alice g3")
+            .await
+            .unwrap();
+        ensure_channel_session(&sessions, &quests, bob, "Bob").await.unwrap();
+
+        assert_eq!(
+            resolve_current_channel_session_id(&sessions, alice).await,
+            format!("{alice}-g3"),
+            "取 N 最大者"
+        );
+        assert_eq!(
+            resolve_current_channel_session_id(&sessions, bob).await,
+            bob,
+            "无代际对端用基础 id"
+        );
+        assert_eq!(
+            resolve_current_channel_session_id(&sessions, "channel-weixin-carol@im.wechat").await,
+            "channel-weixin-carol@im.wechat",
+            "无任何会话时回退基础 id"
+        );
     }
 }

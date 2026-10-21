@@ -362,6 +362,15 @@ interface MockChatSessionRow {
     serverIds: string[]
     datasourceIds: string[]
     questType?: string
+    /** 会话类型（task-68 契约）：channel 渠道 / inspection 巡检 / normal 普通 */
+    sessionKind: 'channel' | 'inspection' | 'normal'
+    /** 是否「激活中」的渠道会话（每联系人仅一个长期会话，当前那个为 true；激活中不可归档） */
+    active: boolean
+    /**
+     * 模拟「后端尚未下发 sessionKind / active 字段」的旧行：VO 里两个字段都省略。
+     * 用于验证前端降级（id 前缀 `channel-` → channel / active=false）与归档竞态（后端仍按 active 拒绝）。
+     */
+    legacyVo?: boolean
     archived: boolean
     createTime: string
     updateTime: string
@@ -370,21 +379,107 @@ interface MockChatSessionRow {
 /** 会话标题上限：与后端 `chat_commands.rs:171` `OPS_CHAT_SESSION_TITLE_MAX_CHARS` 一致（60 个字符，按码点计） */
 const MOCK_SESSION_TITLE_MAX_CHARS = 60
 
+/**
+ * 会话种子（覆盖三个标签页：会话 / 巡检 / 渠道，含激活中渠道会话与已归档历史渠道会话）：
+ * - `channel-demo-contact`：当前渠道会话（active=true，显示「激活中」、不可归档）；
+ * - `channel-demo-history`：同联系人历史渠道会话（已归档，可恢复）；
+ * - `channel-legacy-contact`：模拟旧后端缺字段的行（id 前缀推断 channel、active 降级 false，
+ *   但后端仍按「激活中」拒绝归档 → 覆盖竞态报错路径）；
+ * - `ops-inspect-demo`（`[定时巡检]` 标题 + sessionKind=inspection）、`ops-auto-alert-quest`
+ *   （quest_type「告警分析处理」）与 `ops-auto-fix-quest`（`[自动排查]` 标题前缀）：均归「排查」页签
+ *   （前两者分别覆盖「后端 sessionKind=inspection」与「既有自动排查判定」两条归位路径）；
+ * - `ops-session-demo-1/2`：普通会话，归「会话」页签。
+ */
 const mockChatSessions: MockChatSessionRow[] = [
+    {
+        id: 'channel-demo-contact',
+        title: '微信 · demo-contact',
+        serverIds: [],
+        datasourceIds: [],
+        sessionKind: 'channel',
+        active: true,
+        archived: false,
+        createTime: mockUtcTime(Date.now() - 5_400_000),
+        updateTime: mockUtcTime(Date.now() - 30_000),
+    },
+    {
+        id: 'channel-demo-history',
+        title: '微信 · demo-contact（历史会话）',
+        serverIds: [],
+        datasourceIds: [],
+        sessionKind: 'channel',
+        active: false,
+        archived: true,
+        createTime: mockUtcTime(Date.now() - 86_400_000),
+        updateTime: mockUtcTime(Date.now() - 3_600_000),
+    },
+    {
+        id: 'channel-legacy-contact',
+        title: '微信 · legacy-contact（旧后端字段缺失）',
+        serverIds: [],
+        datasourceIds: [],
+        sessionKind: 'channel',
+        active: true,
+        legacyVo: true,
+        archived: false,
+        createTime: mockUtcTime(Date.now() - 2_700_000),
+        updateTime: mockUtcTime(Date.now() - 120_000),
+    },
+    {
+        id: 'ops-inspect-demo',
+        title: '[定时巡检] 夜间磁盘检查',
+        serverIds: [],
+        datasourceIds: [],
+        sessionKind: 'inspection',
+        active: false,
+        archived: false,
+        createTime: mockUtcTime(Date.now() - 3_600_000),
+        updateTime: mockUtcTime(Date.now() - 240_000),
+    },
+    {
+        // 自动排查类（quest_type「告警分析处理」= 后端 ops_alert_report::QUEST_TYPE_ALERT_ANALYSIS）：
+        // 后端 sessionKind 为 normal，前端按「排查类」判定并入「排查」页签
+        id: 'ops-auto-alert-quest',
+        title: '告警分析：订单服务 5xx 突增',
+        serverIds: [],
+        datasourceIds: [],
+        questType: '告警分析处理',
+        sessionKind: 'normal',
+        active: false,
+        archived: false,
+        createTime: mockUtcTime(Date.now() - 900_000),
+        updateTime: mockUtcTime(Date.now() - 180_000),
+    },
+    {
+        // 自动修复类（历史数据缺 quest_type，靠标题前缀「[自动排查]」兜底判定）
+        id: 'ops-auto-fix-quest',
+        title: '[自动排查] 磁盘占用自动修复',
+        serverIds: [],
+        datasourceIds: [],
+        sessionKind: 'normal',
+        active: false,
+        archived: false,
+        createTime: mockUtcTime(Date.now() - 1_200_000),
+        updateTime: mockUtcTime(Date.now() - 420_000),
+    },
     {
         id: 'ops-session-demo-1',
         title: '服务器巡检演示',
         serverIds: [],
         datasourceIds: [],
+        sessionKind: 'normal',
+        active: false,
         archived: false,
         createTime: mockUtcTime(Date.now() - 3_600_000),
         updateTime: mockUtcTime(Date.now() - 300_000),
     },
     {
         id: 'ops-session-demo-2',
-        title: '微信 · demo-contact',
+        title: '订单服务排障',
         serverIds: [],
         datasourceIds: [],
+        sessionKind: 'normal',
+        active: false,
         archived: false,
         createTime: mockUtcTime(Date.now() - 1_800_000),
         updateTime: mockUtcTime(Date.now() - 60_000),
@@ -399,6 +494,9 @@ function mockChatSessionVo(s: MockChatSessionRow) {
         serverIds: s.serverIds,
         datasourceIds: s.datasourceIds,
         questType: s.questType,
+        // legacyVo：整行省略这两个字段，模拟旧后端（前端须自行降级）
+        sessionKind: s.legacyVo ? undefined : s.sessionKind,
+        active: s.legacyVo ? undefined : s.active,
         archived: s.archived,
         createTime: s.createTime,
         updateTime: s.updateTime,
@@ -1012,6 +1110,8 @@ export async function handleMockCommand<T = unknown>(
             title: String(args?.title ?? '').trim() || '新会话',
             serverIds: (args?.serverIds as string[]) || [],
             datasourceIds: (args?.datasourceIds as string[]) || [],
+            sessionKind: 'normal',
+            active: false,
             archived: false,
             createTime: now,
             updateTime: now,
@@ -1029,6 +1129,11 @@ export async function handleMockCommand<T = unknown>(
     case 'ops_chat_session_archive': {
         const row = mockChatSessions.find((s) => s.id === String(args?.id ?? ''))
         if (row) {
+            // 激活中的渠道会话不可归档（后端 task-68：`ops_chat_session_archive` 返回 code 400，
+            // 解包后即 Error.message）——文案逐字对齐后端。
+            if (row.active && row.sessionKind === 'channel') {
+                throw new Error('激活中的渠道会话不能归档；如需开启新会话，请在渠道内发送 /新会话')
+            }
             row.archived = (args?.archived as boolean) ?? false
             row.updateTime = mockUtcTime(Date.now())
             return delay(mockChatSessionVo(row) as unknown as T)

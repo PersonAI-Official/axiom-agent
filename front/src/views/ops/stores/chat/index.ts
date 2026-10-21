@@ -14,7 +14,7 @@ import type { AguiPayload, MsgRef, SubAgentPageState } from './types'
 import { uid, formatToolArgs } from './types'
 import type { EventHandlerDeps } from './events'
 import { ensureListeners } from './events'
-import type { SessionDeps } from './session'
+import { sessionActiveOf, sessionKindOf, type SessionDeps, type SessionKind } from './session'
 import {
     loadHistory as sessionLoadHistory,
     init as sessionInit,
@@ -43,8 +43,33 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     const keyword = ref('')
     /** 是否展示已归档会话 */
     const showArchived = ref(false)
-    /** 是否展示自动排查会话（告警联动排查/修复自动创建的 quest，默认展示，可一键隐藏） */
-    const showAutoQuest = ref(true)
+    /** 左侧会话历史标签页（默认「会话」） */
+    const sessionTab = ref<'chat' | 'inspection' | 'channel'>('chat')
+    /**
+     * 会话元信息（`sessionKind` / `active`）：由后端 VO 登记，供标签页归属与「激活中」标识使用。
+     * 不放进 `ChatSession` 是为了不动共享类型 `views/ops/types.ts`；缺字段时按
+     * `sessionKindOf` 降级（id 前缀 `channel-` → channel，其余 → normal）、`active` 按 false。
+     */
+    const sessionMeta = ref<Record<string, { kind: SessionKind; active: boolean }>>({})
+
+    /** 登记后端返回的会话元信息（整体替换以触发响应式更新；只增改、不删） */
+    function recordSessionMeta(list: OpsChatSession[]) {
+        if (!list.length) return
+        const next = { ...sessionMeta.value }
+        for (const vo of list) {
+            next[vo.id] = { kind: sessionKindOf(vo), active: sessionActiveOf(vo) }
+        }
+        sessionMeta.value = next
+    }
+
+    function sessionKindOfId(id: string): SessionKind {
+        return sessionMeta.value[id]?.kind ?? 'normal'
+    }
+
+    /** 该会话是否为「激活中」的渠道会话（激活中的渠道会话不可归档） */
+    function isActiveSession(id: string): boolean {
+        return sessionMeta.value[id]?.active === true
+    }
 
     const current = computed(() => {
         // 仅考虑未归档的会话；全部归档时 current 为空，页面展示欢迎页
@@ -101,13 +126,31 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         return s.questType === '告警分析处理' || s.title.startsWith('[自动排查]')
     }
 
-    /** 会话历史列表：归档默认隐藏，自动排查会话可一键隐藏，关键词按标题过滤，按更新时间倒序 */
+    /**
+     * 会话所属标签页（每个会话恰好归属一个，互不遗漏）：
+     * - `channel`：渠道会话；
+     * - `inspection`（**显示为「排查」**）：后端 `sessionKind === 'inspection'` **∪** 既有
+     *   `isAutoQuestSession`（告警联动自动排查/自动修复类会话一律并入「排查」，
+     *   这也是后端 `sessionKind` 尚未到位时它们仍能归位的原因）；
+     * - `chat`：其余普通会话。
+     */
+    function sessionTabOf(s: ChatSession): 'chat' | 'inspection' | 'channel' {
+        const kind = sessionKindOfId(s.id)
+        if (kind === 'channel') return 'channel'
+        if (kind === 'inspection' || isAutoQuestSession(s)) return 'inspection'
+        return 'chat'
+    }
+
+    /**
+     * 会话历史列表：按**当前标签页**（会话 / 排查 / 渠道）+ 归档开关（作用范围＝当前标签页）
+     * + 关键词过滤，按更新时间倒序。
+     */
     const visibleSessions = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
         return sessions.value
             .filter((s) => {
+                if (sessionTabOf(s) !== sessionTab.value) return false
                 if (!showArchived.value && s.archived) return false
-                if (!showAutoQuest.value && isAutoQuestSession(s)) return false
                 if (kw && !s.title.toLowerCase().includes(kw)) return false
                 return true
             })
@@ -466,6 +509,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         addLoadedSession: (id: string) => { loadedSessions.add(id) },
         removeLoadedSession: (id: string) => { loadedSessions.delete(id) },
         ensureListeners: () => ensureListeners(eventDeps),
+        recordSessionMeta,
         $api: $api as unknown as SessionDeps['$api'],
     }
 
@@ -869,7 +913,9 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         ready,
         keyword,
         showArchived,
-        showAutoQuest,
+        sessionTab,
+        sessionKindOfId,
+        isActiveSession,
         visibleSessions,
         init,
         newSession,
