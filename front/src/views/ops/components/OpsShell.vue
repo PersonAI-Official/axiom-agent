@@ -27,6 +27,7 @@ import {
     LogOut,
     ChevronRight,
     Check,
+    Pin,
 } from 'lucide-vue-next'
 import apiList from '@/api/apiList'
 import { ElMessage } from 'element-plus'
@@ -53,6 +54,7 @@ import {
     setShortcutBindings,
     type ShortcutAction,
 } from '../stores/keyboardShortcuts'
+import { isMenuPinned, loadPinnedMenu, pinnedMenuKeys, togglePinnedMenuItem } from '../stores/pinnedMenu'
 import { formatFullTime, formatTime } from '../meta'
 import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
 import SystemIntroTip from './SystemIntroTip.vue'
@@ -152,6 +154,27 @@ const visibleMainMenuItems = computed(() =>
 const visibleMoreMenuItems = computed(() =>
     moreMenuItems.filter((item) => pageAllowed(opsConfig.usageLevel, item.key))
 )
+
+// 固定的「更多菜单」项：渲染在「自动化」之后，等级不足时同样裁剪
+const pinnedMenuItems = computed(() =>
+    pinnedMenuKeys.value
+        .map((key) => moreMenuItems.find((item) => item.key === key))
+        .filter((item): item is (typeof moreMenuItems)[number] =>
+            Boolean(item) && pageAllowed(opsConfig.usageLevel, item!.key)),
+)
+// 主菜单展示项 = 原主菜单项 + 固定在「自动化」之后的更多菜单项
+const displayMainMenuItems = computed(() => {
+    const items = [...visibleMainMenuItems.value]
+    const pinned = pinnedMenuItems.value
+    if (!pinned.length) return items
+    const anchor = items.findIndex((item) => item.key === 'schedule')
+    return anchor < 0
+        ? [...items, ...pinned]
+        : [...items.slice(0, anchor + 1), ...pinned, ...items.slice(anchor + 1)]
+})
+function toggleMenuPin(key: string) {
+    togglePinnedMenuItem(key)
+}
 
 async function refreshGateway() {
     try {
@@ -335,6 +358,8 @@ onMounted(() => {
     document.addEventListener('keydown', onGlobalShortcut)
     // 使用等级：驱动菜单裁剪（读取失败缺省 advanced）
     opsConfig.ensureLoaded()
+    // 固定到主菜单的「更多菜单」项：从 localStorage 恢复（幂等）
+    loadPinnedMenu()
     // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
     void chat.init().catch(() => {})
     // 预加载服务器列表，供新建会话使用
@@ -367,17 +392,30 @@ onUnmounted(() => {
 
       <!-- 功能菜单 -->
       <nav class="menu-nav">
-        <button
-          v-for="item in visibleMainMenuItems"
-          :key="item.key"
-          class="menu-item"
-          :class="{ 'menu-item--active': opsNav.activePage === item.key }"
-          @click="handleMenuSelect(item.key)"
-        >
-          <component :is="item.icon" :size="15" :stroke-width="1.75" />
-          <span>{{ item.label }}</span>
-          <span v-if="shortcutHint(item.key as ShortcutAction)" class="shortcut-hint">{{ shortcutHint(item.key as ShortcutAction) }}</span>
-        </button>
+        <template v-for="item in displayMainMenuItems" :key="item.key">
+          <div class="menu-item-wrap">
+            <button
+              class="menu-item"
+              :class="{ 'menu-item--active': opsNav.activePage === item.key }"
+              @click="handleMenuSelect(item.key)"
+            >
+              <component :is="item.icon" :size="15" :stroke-width="1.75" />
+              <span class="menu-item-label">{{ item.label }}</span>
+              <span v-if="shortcutHint(item.key as ShortcutAction)" class="shortcut-hint">{{ shortcutHint(item.key as ShortcutAction) }}</span>
+            </button>
+            <button
+              v-if="isMenuPinned(item.key)"
+              type="button"
+              class="menu-pin-btn menu-pin-btn--active"
+              :title="`取消固定「${item.label}」`"
+              :aria-label="`取消固定「${item.label}」`"
+              aria-pressed="true"
+              @click.stop="toggleMenuPin(item.key)"
+            >
+              <Pin :size="12" :stroke-width="1.75" />
+            </button>
+          </div>
+        </template>
         <div class="more-menu-wrap">
           <button
             class="menu-item"
@@ -389,17 +427,28 @@ onUnmounted(() => {
           </button>
           <Transition name="ops-fade">
             <div v-if="showMoreMenu" class="more-dropdown">
-              <button
-                v-for="item in visibleMoreMenuItems"
-                :key="item.key"
-                class="dropdown-item"
-                :class="{ 'dropdown-item--active': opsNav.activePage === item.key }"
-                @click="handleMenuSelect(item.key)"
-              >
-                <component :is="item.icon" :size="15" :stroke-width="1.75" />
-                <span>{{ item.label }}</span>
-                <span v-if="shortcutHint(item.key as ShortcutAction)" class="shortcut-hint">{{ shortcutHint(item.key as ShortcutAction) }}</span>
-              </button>
+              <div v-for="item in visibleMoreMenuItems" :key="item.key" class="dropdown-row">
+                <button
+                  class="dropdown-item"
+                  :class="{ 'dropdown-item--active': opsNav.activePage === item.key }"
+                  @click="handleMenuSelect(item.key)"
+                >
+                  <component :is="item.icon" :size="15" :stroke-width="1.75" />
+                  <span class="dropdown-item-label">{{ item.label }}</span>
+                  <span v-if="shortcutHint(item.key as ShortcutAction)" class="shortcut-hint">{{ shortcutHint(item.key as ShortcutAction) }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="menu-pin-btn"
+                  :class="{ 'menu-pin-btn--active': isMenuPinned(item.key) }"
+                  :title="isMenuPinned(item.key) ? `取消固定「${item.label}」` : `固定到主菜单「${item.label}」`"
+                  :aria-label="isMenuPinned(item.key) ? `取消固定「${item.label}」` : `固定到主菜单「${item.label}」`"
+                  :aria-pressed="isMenuPinned(item.key) ? 'true' : 'false'"
+                  @click.stop="toggleMenuPin(item.key)"
+                >
+                  <Pin :size="12" :stroke-width="1.75" />
+                </button>
+              </div>
             </div>
           </Transition>
         </div>
@@ -676,6 +725,82 @@ onUnmounted(() => {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.menu-item-label,
+.dropdown-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.menu-item-wrap {
+  position: relative;
+}
+
+.dropdown-row {
+  position: relative;
+}
+
+// 包裹层内的按钮为钉子让出右侧空间（不改全局 .menu-item / .dropdown-item 的 padding）
+.menu-item-wrap .menu-item {
+  padding-right: 30px;
+}
+
+.dropdown-row .dropdown-item {
+  padding-right: 32px;
+}
+
+.menu-pin-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  color: var(--app-pin-color);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s, color 0.15s, background 0.15s;
+
+  &:hover {
+    background: var(--app-pin-bg-hover);
+    color: var(--app-pin-color-hover);
+  }
+
+  &--active {
+    opacity: 1;
+    pointer-events: auto;
+    color: var(--app-pin-color-active);
+
+    svg {
+      fill: currentColor;
+    }
+
+    // 固定态 hover 保持强调色：避免 .menu-pin-btn:hover 覆盖 --active 的强调色
+    &:hover {
+      color: var(--app-pin-color-active);
+    }
+  }
+}
+
+.menu-item-wrap:hover .menu-pin-btn,
+.menu-item-wrap:focus-within .menu-pin-btn,
+.dropdown-row:hover .menu-pin-btn,
+.dropdown-row:focus-within .menu-pin-btn,
+.menu-pin-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .nav {

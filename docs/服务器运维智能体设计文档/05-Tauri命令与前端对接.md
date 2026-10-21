@@ -373,7 +373,7 @@
 | 系统配置 | `/ops/settings` 路由（SettingsPage） | - | 见 7.5 |
 | 图谱记忆 | `/ops/graph` 路由（GraphPage） | `stores/kg.ts` | 自绘 SVG 力导向图谱（`composables/useForceLayout.ts`），走 `ops_kg_graph`；导航直达路由页（原 KnowledgeGraphDialog 弹窗组件已删除） |
 
-导航壳 `OpsShell.vue` 定义全部导航项：主菜单 4 项（仪表盘/服务器/数据源/自动化，`OpsShell.vue:61-66`）+ 更多菜单 8 项（技能与工具/危险扫描/备份/审计/全部告警/趋势/报表/图谱，`OpsShell.vue:70-79`），系统配置经用户卡片进入 `/ops/settings`。
+导航壳 `OpsShell.vue` 定义全部导航项：主菜单 4 项（仪表盘/服务器/数据源/自动化）+ 更多菜单 10 项（看板管理/技能与工具/危险扫描/文件备份/审计日志/全部告警/趋势分析/报表中心/图谱记忆/采集日志），系统配置经用户卡片进入 `/ops/settings`。更多菜单项支持 hover 后点击右侧钉子固定到「自动化」之后（状态由 `stores/pinnedMenu.ts` 维护、localStorage 持久化，`OpsShell.vue` 渲染），可再次点击钉子取消固定。
 
 ### 7.5 设置面板
 

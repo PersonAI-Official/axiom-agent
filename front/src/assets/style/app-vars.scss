@@ -97,6 +97,13 @@
   --app-danger-pale: #ffb3b3;
   --app-purple: #5856d6;
 
+  /* 菜单钉子（更多菜单「固定/取消固定」按钮）：全部由主题基色派生，深浅主题自动适配。
+     注意不要用 --app-fill / --app-fill-rgb —— 内置皮肤均未覆盖它，深色主题下会露出近白色药丸底。 */
+  --app-pin-color: var(--app-text-tertiary);
+  --app-pin-color-hover: var(--app-text);
+  --app-pin-color-active: var(--app-accent);
+  --app-pin-bg-hover: rgba(var(--app-text-rgb), 0.08);
+
   --app-bubble-bg: rgba(var(--app-fill-rgb), 0.98);
   --app-bubble-text: var(--app-text);
 
