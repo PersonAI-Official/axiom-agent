@@ -9,6 +9,12 @@
 //! - 查询：`queryPromql` / `queryTraceById` / `searchTraces` / `listMetricTags`
 //!   —— 四者**必填 `sourceCode`**（先用清单工具拿编码）；编码未指定或不存在即 failure，
 //!   且错误串列出当前可用编码，**不回退默认源**。
+//! - 写入：`createMetricSource` / `updateMetricSource` / `createTraceSource` /
+//!   `updateTraceSource` —— 自然语言创建/修改外部源；**复用设置页同一条后端保存路径**
+//!   （`obs_source_commands::save_obs_source_core`），`apiType` 仅标准协议（prometheus /
+//!   jaeger）、`code` 重复即拒绝、密钥加密入库且**不回显**；属改状态操作，
+//!   经既有 `ToolPermissionType::Ask` 人工确认后才落库（未显式配置时默认每次询问，
+//!   见 `stream_chat::OBS_SOURCE_WRITE_TOOLS`）。**不提供删除源工具**。
 //!
 //! 数据依赖 [`OpsObservabilityHandler`]（由 src-tauri 侧注入「系统配置 → 运维配置」中
 //! 保存的可观测源清单）。handler 缺失时 [`build_ops_observability_tools`] 返回空，
@@ -20,6 +26,7 @@ use crab_chatmodel::{FunctionTool, FunctionToolParam, FunctionToolResult};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::handler::ops::OpsObsSourceSaveDto;
 use crate::handler::{OpsObservabilityHandler, OpsTraceQueryReq};
 use crate::tools::{require_str, ToolBuildContext};
 
@@ -455,7 +462,7 @@ impl FunctionTool for SearchTracesTool {
     }
 
     fn description(&self) -> &str {
-        "从指定链路源按条件与时间范围过滤检索链路（先用 listTraceSources 拿 sourceCode）：可按服务/操作/状态/最小耗时过滤；startMs/endMs 指定 Unix 毫秒时间窗口，两者均缺省时按 lookbackMinutes 回看（默认 30 分钟）；limit 默认 15、上限 100。service 是本工具的必要条件（Jaeger 需要服务名）：只给时间范围会被后端拒绝，错误会点名 service；按 TraceID 精确查询请改用 queryTraceById。state 仅支持 all（全部，缺省）/ error（只失败），不支持按成功过滤：Jaeger 只能按标签正向匹配，正常链路通常不带 error 标签，查「成功」只会得到空列表。"
+        "从指定链路源按条件与时间范围过滤检索链路（先用 listTraceSources 拿 sourceCode）：可按服务/操作/状态/最小耗时过滤；startMs/endMs 指定 Unix 毫秒时间窗口，两者均缺省时按 lookbackMinutes 回看——默认只查最近 30 分钟：要查更早的链路必须显式传更大的 lookbackMinutes 或 startMs/endMs，否则会返回空列表（空结果只表示该窗口内没有链路，不等于该源没有链路）；limit 默认 15、上限 100。service 是本工具的必要条件（Jaeger 需要服务名）：只给时间范围会被后端拒绝，错误会点名 service 并列出该源可用服务；按 TraceID 精确查询请改用 queryTraceById。state 仅支持 all（全部，缺省）/ error（只失败），不支持按成功过滤：Jaeger 只能按标签正向匹配，正常链路通常不带 error 标签，查「成功」只会得到空列表。"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -645,6 +652,446 @@ impl FunctionTool for ListMetricTagsTool {
     }
 }
 
+// ─── 源写入：create / update × metric / trace ────────────────
+
+/// 必填字符串：**中文文案点名缺失字段**（不使用 `require_str` 的英文缺省文案；
+/// 全库 `require_str` 英文文案的清理是另一张冻结卡）
+fn require_str_cn<'a>(
+    arguments: &'a Value,
+    key: &str,
+    hint: &str,
+) -> Result<&'a str, FunctionToolResult> {
+    match arguments
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => Ok(s),
+        None => Err(FunctionToolResult::failure(
+            format!("参数 {key} 必填（{hint}）"),
+            EXECUTOR_ID,
+        )),
+    }
+}
+
+/// 可选字符串数组（`tags`）：缺席 / `null` → `None`；存在但不是字符串数组 → 失败并点名类型
+fn optional_str_list_arg(
+    arguments: &Value,
+    key: &str,
+) -> Result<Option<Vec<String>>, FunctionToolResult> {
+    let Some(raw) = arguments.get(key) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let bad = || {
+        FunctionToolResult::failure(
+            format!(
+                "参数 {key} 必须是字符串数组；当前类型不符（收到 {}），请传字符串数组",
+                value_type_name(raw)
+            ),
+            EXECUTOR_ID,
+        )
+    };
+    let Some(items) = raw.as_array() else {
+        return Err(bad());
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item.as_str() {
+            Some(s) => out.push(s.trim().to_string()),
+            None => return Err(bad()),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// 可选布尔（`allowIntranet`）：缺席 / `null` → `None`；存在但非布尔 → 失败并点名类型
+fn optional_bool_arg(arguments: &Value, key: &str) -> Result<Option<bool>, FunctionToolResult> {
+    let Some(raw) = arguments.get(key) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    match raw.as_bool() {
+        Some(b) => Ok(Some(b)),
+        None => Err(FunctionToolResult::failure(
+            format!(
+                "参数 {key} 必须是布尔值 true/false；当前类型不符（收到 {}），请传布尔值",
+                value_type_name(raw)
+            ),
+            EXECUTOR_ID,
+        )),
+    }
+}
+
+/// 标准协议白名单：指标源仅 `prometheus`、链路源仅 `jaeger`。
+/// 其它值（含历史 `custom` / `poseidon` 与任意业务封装协议）**显式报错并列出支持集合**，
+/// 不静默降级、不猜测（见 AGENTS.md：外部源只承载标准协议）。
+fn standard_api_type(
+    kind: SourceKind,
+    raw: Option<&str>,
+) -> Result<Option<String>, FunctionToolResult> {
+    let value = raw.map(str::trim).unwrap_or("");
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let lower = value.to_ascii_lowercase();
+    if matches!(
+        (kind, lower.as_str()),
+        (SourceKind::Metric, "prometheus") | (SourceKind::Trace, "jaeger")
+    ) {
+        return Ok(Some(lower));
+    }
+    Err(FunctionToolResult::failure(
+        format!(
+            "参数 apiType 只接受标准协议：指标源仅支持 prometheus、链路源仅支持 jaeger；收到 {value}（不支持自定义/业务封装协议，此类接口请改用 httpRequest 调用）"
+        ),
+        EXECUTOR_ID,
+    ))
+}
+
+/// 组装写入 DTO（**绝不回显 token 或其它入参**；`baseUrl` 为主名，兼容 `url` 别名）
+fn obs_source_save_dto(
+    arguments: &Value,
+    kind: SourceKind,
+    update: bool,
+) -> Result<OpsObsSourceSaveDto, FunctionToolResult> {
+    let code = require_str_cn(
+        arguments,
+        "code",
+        "源编码，同一类型内唯一；修改时按它定位目标源",
+    )?
+    .to_string();
+    let mut base_url = optional_str_arg(arguments, "baseUrl")?.map(str::to_string);
+    if base_url.is_none() {
+        base_url = optional_str_arg(arguments, "url")?.map(str::to_string);
+    }
+    if !update && base_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err(FunctionToolResult::failure(
+            format!(
+                "参数 baseUrl 必填（{}：源基地址，如 http://127.0.0.1:9090）",
+                kind.label()
+            ),
+            EXECUTOR_ID,
+        ));
+    }
+    let api_type = standard_api_type(kind, optional_str_arg(arguments, "apiType")?.as_deref())?;
+    let token = optional_str_arg(arguments, "token")?;
+    // 可观测源查询路径不解析 `${...}` 占位符（只有看板 http 桥接解析）：直接拒绝，
+    // 避免把字面量当密钥发出去；错误文案不回显该值。
+    if token
+        .as_deref()
+        .map(|t| t.contains("${"))
+        .unwrap_or(false)
+    {
+        return Err(FunctionToolResult::failure(
+            "参数 token 不支持 ${...} 占位符（可观测源查询时不解析占位符）：请直接传密钥明文，入库时会加密存储、且永不回显".to_string(),
+            EXECUTOR_ID,
+        ));
+    }
+    Ok(OpsObsSourceSaveDto {
+        update,
+        code,
+        name: optional_str_arg(arguments, "name")?.map(str::to_string),
+        tags: optional_str_list_arg(arguments, "tags")?,
+        api_type,
+        base_url,
+        series_path: optional_str_arg(arguments, "seriesPath")?.map(str::to_string),
+        tag_queries: optional_str_arg(arguments, "tagQueries")?.map(str::to_string),
+        auth_scheme: optional_str_arg(arguments, "authScheme")?.map(str::to_string),
+        token: token.map(str::to_string),
+        allowlist: optional_str_arg(arguments, "allowlist")?.map(str::to_string),
+        allow_intranet: optional_bool_arg(arguments, "allowIntranet")?,
+        remark: optional_str_arg(arguments, "remark")?.map(str::to_string),
+    })
+}
+
+/// 执行写入并返回**回读结果**（`OpsObsSourceVo`，**不含 token**）
+fn save_source_result(
+    handler: &dyn OpsObservabilityHandler,
+    kind: SourceKind,
+    update: bool,
+    tool_name: &str,
+    arguments: &Value,
+) -> FunctionToolResult {
+    let dto = match obs_source_save_dto(arguments, kind, update) {
+        Ok(dto) => dto,
+        Err(e) => return e,
+    };
+    match handler.save_source(kind.key(), dto) {
+        Ok(vo) => {
+            let action = if update { "已更新" } else { "已创建" };
+            FunctionToolResult::success(
+                format!(
+                    "{}\n{action}{}「{}」；写配置属改状态操作，已按人工确认后落库",
+                    to_json_text(&vo),
+                    kind.label(),
+                    vo.code
+                ),
+                EXECUTOR_ID,
+            )
+        }
+        Err(e) => FunctionToolResult::failure(
+            format!(
+                "{tool_name} 失败：{e}（可先用 {} 确认现有编码）",
+                kind.list_tool()
+            ),
+            EXECUTOR_ID,
+        ),
+    }
+}
+
+/// 仅指标源暴露的字段（业务封装信封路径 / 标签发现查询）
+fn metric_only_params() -> Vec<FunctionToolParam> {
+    vec![
+        FunctionToolParam::new(
+            "seriesPath",
+            "string",
+            Some(false),
+            "业务封装信封路径（如 data）；缺省为空（标准 Prometheus 响应）",
+        ),
+        FunctionToolParam::new(
+            "tagQueries",
+            "string",
+            Some(false),
+            "标签发现查询（一行一个 PromQL）；缺省为空则用内置默认 up",
+        ),
+    ]
+}
+
+/// 写入工具通用参数（create 与 update 仅 required 不同）
+fn obs_source_write_params(kind: SourceKind, update: bool) -> Vec<FunctionToolParam> {
+    let mut params = vec![FunctionToolParam::new(
+        "code",
+        "string",
+        Some(true),
+        "源编码（同一类型内唯一）；修改时按它定位目标源",
+    )];
+    params.push(FunctionToolParam::new(
+        "baseUrl",
+        "string",
+        Some(!update),
+        "源基地址（指标源为 Prometheus HTTP API，如 http://127.0.0.1:9090；链路源为 Jaeger 查询地址，如 http://127.0.0.1:16686）；修改时不传则保持原值（亦可用别名 url）",
+    ));
+    if kind == SourceKind::Metric {
+        params.push(FunctionToolParam::new(
+            "apiType",
+            "string",
+            Some(false),
+            "API 形态：仅支持标准协议 prometheus（缺省即 prometheus）；自定义/业务封装协议不支持",
+        ));
+    } else {
+        params.push(FunctionToolParam::new(
+            "apiType",
+            "string",
+            Some(false),
+            "API 形态：仅支持标准协议 jaeger（缺省即 jaeger）",
+        ));
+    }
+    params.push(FunctionToolParam::new(
+        "name",
+        "string",
+        Some(false),
+        "源名称（缺省为空；修改时不传则保持原值）",
+    ));
+    params.push(FunctionToolParam::new(
+        "tags",
+        "array",
+        Some(false),
+        "标签（字符串数组）",
+    ));
+    params.push(FunctionToolParam::new(
+        "authScheme",
+        "string",
+        Some(false),
+        "鉴权方式：none / bearer（缺省 bearer）",
+    ));
+    params.push(FunctionToolParam::new(
+        "token",
+        "string",
+        Some(false),
+        "访问密钥明文；加密入库、永不回显（修改时不传/空串 = 保持原 token；不支持 ${...} 占位符）",
+    ));
+    params.push(FunctionToolParam::new(
+        "allowlist",
+        "string",
+        Some(false),
+        "出网白名单（每行一条主机名；空 = 不限主机）",
+    ));
+    params.push(FunctionToolParam::new(
+        "allowIntranet",
+        "boolean",
+        Some(false),
+        "是否允许访问内网地址（缺省 true）",
+    ));
+    params.push(FunctionToolParam::new(
+        "remark",
+        "string",
+        Some(false),
+        "备注",
+    ));
+    if kind == SourceKind::Metric {
+        params.extend(metric_only_params());
+    }
+    params
+}
+
+// ─── createMetricSource ─────────────────────────────────────
+
+/// 新建外部指标源（自然语言创建；落库走设置页同一条保存核心）
+pub struct CreateMetricSourceTool {
+    handler: Arc<dyn OpsObservabilityHandler>,
+}
+
+impl CreateMetricSourceTool {
+    pub fn new(handler: Arc<dyn OpsObservabilityHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for CreateMetricSourceTool {
+    fn name(&self) -> &str {
+        "createMetricSource"
+    }
+
+    fn description(&self) -> &str {
+        "新建外部指标源（Prometheus 协议）并落库到「系统配置 → 运维配置 → 采集」：code 唯一、重复即拒绝（不覆盖）；baseUrl 为 Prometheus HTTP API 基地址；token 加密入库且永不回显；apiType 只接受标准协议 prometheus。写配置属改状态操作，执行前需人工确认；返回创建后的回读结果（与 listMetricSources 同形）"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        obs_source_write_params(SourceKind::Metric, false)
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        save_source_result(
+            &*self.handler,
+            SourceKind::Metric,
+            false,
+            "createMetricSource",
+            &arguments,
+        )
+    }
+}
+
+// ─── updateMetricSource ─────────────────────────────────────
+
+/// 修改已保存的外部指标源（按 `code` 定位；只覆盖本次传入的字段）
+pub struct UpdateMetricSourceTool {
+    handler: Arc<dyn OpsObservabilityHandler>,
+}
+
+impl UpdateMetricSourceTool {
+    pub fn new(handler: Arc<dyn OpsObservabilityHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for UpdateMetricSourceTool {
+    fn name(&self) -> &str {
+        "updateMetricSource"
+    }
+
+    fn description(&self) -> &str {
+        "修改已保存的外部指标源：按 code 定位目标源（不存在则报错并列出可用编码），只覆盖本次传入的字段、其余保持原值；token 不传 = 保持原 token（不会用空串清空）；apiType 只接受 prometheus；改 code 即重命名。写配置需人工确认；返回更新后的回读结果（与 listMetricSources 同形）"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        obs_source_write_params(SourceKind::Metric, true)
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        save_source_result(
+            &*self.handler,
+            SourceKind::Metric,
+            true,
+            "updateMetricSource",
+            &arguments,
+        )
+    }
+}
+
+// ─── createTraceSource ──────────────────────────────────────
+
+/// 新建链路源（标准 Jaeger HTTP API；自然语言创建）
+pub struct CreateTraceSourceTool {
+    handler: Arc<dyn OpsObservabilityHandler>,
+}
+
+impl CreateTraceSourceTool {
+    pub fn new(handler: Arc<dyn OpsObservabilityHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for CreateTraceSourceTool {
+    fn name(&self) -> &str {
+        "createTraceSource"
+    }
+
+    fn description(&self) -> &str {
+        "新建链路源（标准 Jaeger HTTP API）并落库到「系统配置 → 运维配置 → 采集」：code 唯一、重复即拒绝（不覆盖）；baseUrl 为 Jaeger 查询地址（如 http://127.0.0.1:16686）；apiType 只接受标准协议 jaeger；token 加密入库且永不回显。写配置属改状态操作，执行前需人工确认；返回创建后的回读结果（与 listTraceSources 同形）"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        obs_source_write_params(SourceKind::Trace, false)
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        save_source_result(
+            &*self.handler,
+            SourceKind::Trace,
+            false,
+            "createTraceSource",
+            &arguments,
+        )
+    }
+}
+
+// ─── updateTraceSource ──────────────────────────────────────
+
+/// 修改已保存的链路源（按 `code` 定位；只覆盖本次传入的字段）
+pub struct UpdateTraceSourceTool {
+    handler: Arc<dyn OpsObservabilityHandler>,
+}
+
+impl UpdateTraceSourceTool {
+    pub fn new(handler: Arc<dyn OpsObservabilityHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for UpdateTraceSourceTool {
+    fn name(&self) -> &str {
+        "updateTraceSource"
+    }
+
+    fn description(&self) -> &str {
+        "修改已保存的链路源：按 code 定位目标源（不存在则报错并列出可用编码），只覆盖本次传入的字段、其余保持原值；token 不传 = 保持原 token；apiType 只接受 jaeger；改 code 即重命名。写配置需人工确认；返回更新后的回读结果（与 listTraceSources 同形）"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        obs_source_write_params(SourceKind::Trace, true)
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        save_source_result(
+            &*self.handler,
+            SourceKind::Trace,
+            true,
+            "updateTraceSource",
+            &arguments,
+        )
+    }
+}
+
 // ─── 工具构建 ────────────────────────────────────────────────
 
 /// 构建「可观测」分类的全部工具；handler 缺失时返回空（分类由外层隐藏）
@@ -657,6 +1104,11 @@ pub fn build_ops_observability_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn Func
             Arc::new(QueryTraceByIdTool::new(handler.clone())),
             Arc::new(SearchTracesTool::new(handler.clone())),
             Arc::new(ListMetricTagsTool::new(handler.clone())),
+            // 写工具（改状态）：经 `ToolPermissionType::Ask` 人工确认后执行
+            Arc::new(CreateMetricSourceTool::new(handler.clone())),
+            Arc::new(UpdateMetricSourceTool::new(handler.clone())),
+            Arc::new(CreateTraceSourceTool::new(handler.clone())),
+            Arc::new(UpdateTraceSourceTool::new(handler.clone())),
         ],
         None => vec![],
     }

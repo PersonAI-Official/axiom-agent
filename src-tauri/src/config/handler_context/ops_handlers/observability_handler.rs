@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use crab_chatagent::handler::ops::OpsObsSourceVo;
+use crab_chatagent::handler::ops::{OpsObsSourceSaveDto, OpsObsSourceVo};
 use crab_chatagent::handler::{OpsObservabilityHandler, OpsTraceQueryReq};
 use serde_json::Value;
 
@@ -25,7 +25,8 @@ use super::block_on_async;
 use super::shared::OpsSharedDeps;
 use crate::commands::ops::{
     query_metric_series, query_traces_json, read_metric_tags_cache, read_obs_source_runtime,
-    refresh_metric_tags, OpsTraceSearchParams, OBS_SOURCE_KIND_METRIC, OBS_SOURCE_KIND_TRACE,
+    refresh_metric_tags, resolve_obs_source, save_obs_source_core, OpsTraceSearchParams,
+    SaveObsSourceRequest, OBS_SOURCE_KIND_METRIC, OBS_SOURCE_KIND_TRACE,
 };
 
 /// queryMetrics 缺省返回序列数上限（智能体上下文友好）
@@ -357,6 +358,106 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
             }
         })?;
         serde_json::to_value(&vo).map_err(|e| format!("标签结果序列化失败: {e}"))
+    }
+
+    /// 新建 / 更新可观测源：**委托设置页同一条保存核心**（`save_obs_source_core`，
+    /// `src-tauri/src/commands/ops/obs_source_commands.rs`），不新写第二套落库逻辑。
+    ///
+    /// - 修改（`update = true`）：按 `code` 复用 `resolve_obs_source` 取既有 PO
+    ///   （不存在 → 报错并列出该 kind 可用编码）；**只覆盖已提供（`Some`）的字段**，
+    ///   未提供字段保持原值——`OpsObsSourceVo` 不含 `series_path` / `tag_queries` /
+    ///   `auth_scheme` / `allowlist` / `allow_intranet` / `id`，工具层无法自行读出这些
+    ///   现值，故合并必须在此处（后端唯一能拿到完整 PO 的地方）完成。
+    /// - 新建：`code` 重复由保存核心拒绝（`编码已存在：…`，不覆盖）。
+    /// - `token` 缺省/空串 → `apply_token` 语义「保持原 token」；返回值不含 token。
+    fn save_source(&self, kind: &str, req: OpsObsSourceSaveDto) -> Result<OpsObsSourceVo, String> {
+        let kind = normalize_source_kind(kind)?;
+        let code = req.code.trim().to_string();
+        if code.is_empty() {
+            return Err("源编码（code）必填，不能为空".to_string());
+        }
+        let update = req.update;
+        let mapper = self.deps.obs_source_mapper.clone();
+        let data_dir = self.deps.data_dir.clone();
+        let vo = block_on_async(async move {
+            // 修改：先按 code 精确取既有 PO（复用查询侧同一解析；不存在即给出可用编码清单）
+            let existing = if update {
+                Some(resolve_obs_source(&*mapper, kind, &code).await?)
+            } else {
+                None
+            };
+            let ex = existing.as_ref();
+            let save_req = SaveObsSourceRequest {
+                id: ex.map(|po| po.id),
+                code,
+                kind: kind.to_string(),
+                // 只覆盖已提供字段：未提供的沿用既有值（新建时既有值为空）
+                name: req
+                    .name
+                    .clone()
+                    .or_else(|| ex.map(|po| po.name.clone()))
+                    .unwrap_or_default(),
+                tags: req
+                    .tags
+                    .clone()
+                    .or_else(|| {
+                        ex.map(|po| {
+                            po.tags
+                                .split(',')
+                                .map(|t| t.trim().to_string())
+                                .filter(|t| !t.is_empty())
+                                .collect::<Vec<String>>()
+                        })
+                    })
+                    .unwrap_or_default(),
+                api_type: req
+                    .api_type
+                    .clone()
+                    .or_else(|| ex.map(|po| po.api_type.clone())),
+                base_url: req
+                    .base_url
+                    .clone()
+                    .or_else(|| ex.map(|po| po.base_url.clone()))
+                    .unwrap_or_default(),
+                series_path: req
+                    .series_path
+                    .clone()
+                    .or_else(|| ex.map(|po| po.series_path.clone())),
+                tag_queries: req
+                    .tag_queries
+                    .clone()
+                    .or_else(|| ex.map(|po| po.tag_queries.clone())),
+                auth_scheme: req
+                    .auth_scheme
+                    .clone()
+                    .or_else(|| ex.map(|po| po.auth_scheme.clone())),
+                // token：None/空串 → 保存核心保持原值（绝不用空串清空）
+                token: req.token.clone(),
+                allowlist: req
+                    .allowlist
+                    .clone()
+                    .or_else(|| ex.map(|po| po.allowlist.clone())),
+                allow_intranet: req
+                    .allow_intranet
+                    .or_else(|| ex.map(|po| po.allow_intranet)),
+                remark: req
+                    .remark
+                    .clone()
+                    .or_else(|| ex.map(|po| po.remark.clone())),
+            };
+            save_obs_source_core(&*mapper, &data_dir, save_req)
+                .await
+                .map_err(|e| e.to_string())
+        })?;
+        Ok(OpsObsSourceVo {
+            code: vo.code,
+            kind: vo.kind,
+            name: vo.name,
+            tags: vo.tags,
+            api_type: vo.api_type,
+            base_url: vo.base_url,
+            remark: vo.remark,
+        })
     }
 }
 
@@ -763,6 +864,167 @@ mod tests {
             raw.contains("authorization: bearer secret_token_1234"),
             "token 应真的发出去（否则本用例没有意义）: {raw}"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ─── task-86：写入（save_source → 设置页同一条保存核心）────────────────
+
+    /// 真实（内存）库上的 handler，不预置任何源；返回 handler 与源 mapper 供落库断言
+    async fn handler_with_real_db(
+        data_dir: &std::path::Path,
+    ) -> (
+        TauriOpsObservabilityHandler,
+        Arc<dyn crab_storage::ObsSourceMapper>,
+    ) {
+        let db = Arc::new(DbPool::open_in_memory().expect("内存库"));
+        db.query(|conn| {
+            conn.execute_batch(OBS_SOURCE_DDL)?;
+            Ok(())
+        })
+        .await
+        .expect("建表");
+        let obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper> =
+            Arc::new(ObsSourceMapperImpl::new(db.clone()));
+        let ops_server_mapper: Arc<dyn crab_storage::OpsServerMapper> =
+            Arc::new(OpsServerMapperImpl::new(db.clone()));
+        let deps = Arc::new(OpsSharedDeps::new(
+            Arc::new(SshConnectionPool::new(
+                ops_server_mapper.clone(),
+                data_dir.join("known_hosts"),
+                data_dir.to_path_buf(),
+            )),
+            ops_server_mapper,
+            Arc::new(OpsServerMetricMapperImpl::new(db.clone())),
+            Arc::new(OpsAlertMapperImpl::new(db.clone())),
+            Arc::new(OpsAuditLogMapperImpl::new(db.clone())),
+            Arc::new(SystemConfigMapperImpl::new(db.clone())),
+            obs_source_mapper.clone(),
+            Arc::new(OpsExecutorRegistry::new()),
+            data_dir.to_path_buf(),
+            data_dir.to_path_buf(),
+            Arc::new(EventRecordMapperImpl::new(db.clone())),
+        ));
+        (TauriOpsObservabilityHandler::new(deps), obs_source_mapper)
+    }
+
+    /// task-86 用例④（**真 DB**）：创建后 `list_sources` 读得到；重复 `code` 被拒（不覆盖）；
+    /// update 只覆盖已提供字段（未提供的**含 token** 一律保持原值）；不存在的 `code` 报错并列出可用编码；
+    /// token 密文落库（不含明文）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn save_source_persists_reads_back_and_update_keeps_untouched_fields() {
+        let dir = temp_data_dir("save-source");
+        let (handler, mapper) = handler_with_real_db(&dir).await;
+
+        let created = handler
+            .save_source(
+                "metric",
+                OpsObsSourceSaveDto {
+                    update: false,
+                    code: "m-real".to_string(),
+                    name: Some("真实指标源".to_string()),
+                    tags: Some(vec!["prod".to_string(), "核心".to_string()]),
+                    api_type: Some("prometheus".to_string()),
+                    base_url: Some("http://127.0.0.1:9090".to_string()),
+                    series_path: Some("data".to_string()),
+                    tag_queries: Some("up".to_string()),
+                    auth_scheme: Some("bearer".to_string()),
+                    token: Some("sk-real-PLAINTEXT".to_string()),
+                    allowlist: Some("127.0.0.1".to_string()),
+                    allow_intranet: Some(false),
+                    remark: Some("备注A".to_string()),
+                },
+            )
+            .expect("创建应成功");
+        assert_eq!(created.code, "m-real");
+        assert_eq!(created.kind, "metric");
+        assert_eq!(created.api_type, "prometheus");
+
+        // 落库证据：token 为密文（不含明文），其余字段按入参
+        let po = mapper
+            .select_by_code("metric", "m-real")
+            .await
+            .expect("查库")
+            .expect("应已落库");
+        assert!(
+            !po.token.is_empty() && !po.token.contains("sk-real-PLAINTEXT"),
+            "token 必须密文落库，实际：{}",
+            po.token
+        );
+        assert_eq!(po.allowlist, "127.0.0.1");
+        assert!(!po.allow_intranet);
+        assert_eq!(po.series_path, "data");
+        assert_eq!(po.tags, "prod,核心");
+
+        // ④ 清单（真 DB）读得到
+        let listed = handler.list_sources("metric").expect("清单");
+        assert!(listed.iter().any(|s| s.code == "m-real"), "{listed:?}");
+
+        // 重复 code ⇒ 拒绝且不覆盖
+        let dup = handler
+            .save_source(
+                "metric",
+                OpsObsSourceSaveDto {
+                    code: "m-real".to_string(),
+                    base_url: Some("http://other:9090".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(dup.contains("编码已存在"), "{dup}");
+        let untouched = mapper
+            .select_by_code("metric", "m-real")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            untouched.base_url, "http://127.0.0.1:9090",
+            "重复创建不得覆盖既有源"
+        );
+
+        // update：只覆盖 name，其余（含 token）保持原值
+        let updated = handler
+            .save_source(
+                "metric",
+                OpsObsSourceSaveDto {
+                    update: true,
+                    code: "m-real".to_string(),
+                    name: Some("改名B".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("更新应成功");
+        assert_eq!(updated.name, "改名B");
+        let po2 = mapper
+            .select_by_code("metric", "m-real")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(po2.name, "改名B");
+        assert_eq!(
+            po2.base_url, "http://127.0.0.1:9090",
+            "未提供的 baseUrl 必须保持原值"
+        );
+        assert_eq!(po2.series_path, "data", "未提供的 seriesPath 不得被清空");
+        assert_eq!(po2.tag_queries, "up");
+        assert_eq!(po2.auth_scheme, "bearer");
+        assert_eq!(po2.allowlist, "127.0.0.1");
+        assert_eq!(po2.remark, "备注A");
+        assert!(!po2.allow_intranet, "未提供的 allowIntranet 必须保持原值");
+        assert_eq!(po2.token, po.token, "token 不传 = 保持原 token");
+
+        // 不存在的 code ⇒ 报错并列出可用编码（绝不静默新建/回退）
+        let missing = handler
+            .save_source(
+                "metric",
+                OpsObsSourceSaveDto {
+                    update: true,
+                    code: "nope".to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(missing.contains("m-real"), "错误应列出可用编码：{missing}");
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

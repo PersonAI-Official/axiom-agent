@@ -15,7 +15,7 @@ use crab_reactmodel::ToolPermissionType;
 use crate::commands::agent_init::{self, build_embedding_model, AgentInitContext};
 use crate::commands::chat::stream_chat::{
     build_chat_ai_model_config, get_config_value, raw_tool_permissions, read_tool_permissions,
-    resolve_model_mode, ModelMode, ModelTier,
+    resolve_model_mode, ModelMode, ModelTier, OBS_SOURCE_WRITE_TOOLS,
 };
 use crate::commands::chat::ChatRequest;
 use crate::config::handler_context::TauriHandlerContextBuilder;
@@ -534,6 +534,12 @@ async fn build_and_run_agent_cli(
     // 确认/审计仍由 ops 执行层的门槛与无人值守拒绝逻辑承担
     for name in crate::config::handler_context::ops_handlers::AGENT_GATE_TOOLS {
         permissions_map.insert(name.to_string(), ToolPermissionType::Run);
+    }
+    // 可观测源「写」工具（改状态）：本通道无确认卡 UI —— 不能 Ask（会挂起等待无人响应的确认），
+    // 也不得 Run（等于无人工确认落库，违反「写配置必须确认」的硬要求），故在本通道置「无权限」：
+    // 工具不注册（分类裁剪），需要自然语言写源请在 GUI 交互式会话中确认后执行。
+    for name in OBS_SOURCE_WRITE_TOOLS {
+        permissions_map.insert(name.to_string(), ToolPermissionType::No);
     }
     let tool_permissions = raw_tool_permissions(&permissions_map);
 

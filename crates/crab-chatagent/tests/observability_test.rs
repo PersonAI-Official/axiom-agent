@@ -14,11 +14,13 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use crab_chatagent::handler::ops::OpsObsSourceVo;
+use crab_chatagent::handler::ops::{OpsObsSourceSaveDto, OpsObsSourceVo};
 use crab_chatagent::handler::{OpsObservabilityHandler, OpsTraceQueryReq};
 use crab_chatagent::tools::{
-    build_tool_categories, get_tool_categories_metadata, ListMetricSourcesTool, ListMetricTagsTool,
-    ListTraceSourcesTool, QueryPromqlTool, QueryTraceByIdTool, SearchTracesTool, ToolBuildContext,
+    build_tool_categories, get_tool_categories_metadata, CreateMetricSourceTool,
+    CreateTraceSourceTool, ListMetricSourcesTool, ListMetricTagsTool, ListTraceSourcesTool,
+    QueryPromqlTool, QueryTraceByIdTool, SearchTracesTool, ToolBuildContext, UpdateMetricSourceTool,
+    UpdateTraceSourceTool,
 };
 use crab_chatagent::UsageLevel;
 use crab_chatmodel::{FunctionTool, FunctionToolResult};
@@ -26,13 +28,18 @@ use crab_reactmodel::ToolPermissionType;
 use serde_json::{json, Value};
 
 /// 「可观测」分类的六个工具名（清单在前，便于提示词先给编码）
-const OBS_TOOL_NAMES: [&str; 6] = [
+const OBS_TOOL_NAMES: [&str; 10] = [
     "listMetricSources",
     "listTraceSources",
     "queryPromql",
     "queryTraceById",
     "searchTraces",
     "listMetricTags",
+    // task-86：自然语言写入（改状态，默认每次询问）
+    "createMetricSource",
+    "updateMetricSource",
+    "createTraceSource",
+    "updateTraceSource",
 ];
 
 /// `query_metrics` 实际收到的入参：(source_code, promql, range_minutes, step_secs, limit)
@@ -51,6 +58,12 @@ struct MockObservabilityHandler {
     tags_calls: Mutex<Vec<String>>,
     /// 每次 list_sources 的 kind
     list_calls: Mutex<Vec<String>>,
+    /// 每次 save_source 的入参（kind + DTO）
+    save_calls: Mutex<Vec<(String, OpsObsSourceSaveDto)>>,
+    /// 已成功写入的源（save_source 成功时追加/替换）——供清单读回，模拟「创建后 listXxxSources 读得到」
+    saved: Mutex<Vec<OpsObsSourceVo>>,
+    /// `Some(消息)` 时 save_source 返回该错误（模拟「编码已存在」等）
+    save_error: Option<String>,
     /// `Some(消息)` 时全部方法返回该错误（模拟「未配置数据源」）
     fail: Option<String>,
 }
@@ -120,12 +133,24 @@ impl OpsObservabilityHandler for MockObservabilityHandler {
         self.list_calls.lock().unwrap().push(kind.to_string());
         match &self.fail {
             Some(message) => Err(message.clone()),
-            None => Ok(self
-                .sources
-                .iter()
-                .filter(|s| s.kind == kind)
-                .cloned()
-                .collect()),
+            None => {
+                // 已保存的源也要能被清单读到（模拟「创建/修改后 listXxxSources 读得到」）
+                let mut rows: Vec<OpsObsSourceVo> = self
+                    .sources
+                    .iter()
+                    .filter(|s| s.kind == kind)
+                    .cloned()
+                    .collect();
+                rows.extend(
+                    self.saved
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|s| s.kind == kind)
+                        .cloned(),
+                );
+                Ok(rows)
+            }
         }
     }
 
@@ -178,6 +203,41 @@ impl OpsObservabilityHandler for MockObservabilityHandler {
             Some(message) => Err(message.clone()),
             None => Ok(json!({ "sourceCode": source_code, "tags": ["service", "instance"] })),
         }
+    }
+
+    /// 记录写入入参；`save_error` 优先（模拟后端拒绝），否则回读一份「已落库」VO
+    fn save_source(&self, kind: &str, req: OpsObsSourceSaveDto) -> Result<OpsObsSourceVo, String> {
+        // 先记账：请求确实到达了处理器（即使后端随后拒绝）
+        self.save_calls
+            .lock()
+            .unwrap()
+            .push((kind.to_string(), req.clone()));
+        if let Some(message) = &self.save_error {
+            return Err(message.clone());
+        }
+        if let Some(message) = &self.fail {
+            return Err(message.clone());
+        }
+        let code = req.code.clone();
+        let vo = OpsObsSourceVo {
+            code: code.clone(),
+            kind: kind.to_string(),
+            name: req.name.clone().unwrap_or_else(|| format!("源 {code}")),
+            tags: req.tags.clone().unwrap_or_default(),
+            api_type: req
+                .api_type
+                .clone()
+                .unwrap_or_else(|| if kind == "trace" { "jaeger" } else { "prometheus" }.to_string()),
+            base_url: req.base_url.clone().unwrap_or_default(),
+            remark: req.remark.clone().unwrap_or_default(),
+        };
+        // 写入成功 → 清单可读（update 时按 code 替换，create 时追加）
+        let mut saved = self.saved.lock().unwrap();
+        match saved.iter_mut().find(|s| s.code == vo.code && s.kind == vo.kind) {
+            Some(existing) => *existing = vo.clone(),
+            None => saved.push(vo.clone()),
+        }
+        Ok(vo)
     }
 }
 
@@ -790,8 +850,18 @@ fn search_traces_description_states_service_requirement_and_no_success_filter() 
     let desc = tool.description();
     // 既有要点逐字保留
     assert!(desc.contains("startMs/endMs 指定 Unix 毫秒时间窗口"), "{desc}");
-    assert!(desc.contains("回看（默认 30 分钟）"), "{desc}");
     assert!(desc.contains("limit 默认 15、上限 100"), "{desc}");
+    // task-67：默认时间窗口必须写明（30 分钟）+ 空结果不等于没有链路
+    // （原断言「回看（默认 30 分钟）」随本次文案强化而同步——有意变更）
+    assert!(desc.contains("默认只查最近 30 分钟"), "{desc}");
+    assert!(
+        desc.contains("要查更早的链路必须显式传更大的 lookbackMinutes 或 startMs/endMs"),
+        "{desc}"
+    );
+    assert!(
+        desc.contains("空结果只表示该窗口内没有链路，不等于该源没有链路"),
+        "{desc}"
+    );
     // A：service 是本工具的必要条件 + 指向 queryTraceById（本工具不支持按 TraceID 查）
     assert!(desc.contains("service 是本工具的必要条件"), "{desc}");
     assert!(desc.contains("queryTraceById"), "{desc}");
@@ -1106,4 +1176,301 @@ async fn source_code_wrong_type_is_not_reported_as_missing() {
     let result = tool.execute(json!({ "promql": "up", "sourceCode": null })).await;
     assert!(!result.success);
     assert!(result.result.contains("未指定"), "{}", result.result);
+}
+
+// ─── task-86：自然语言创建 / 修改指标源与链路源 ──────────────
+
+fn save_call_count(handler: &MockObservabilityHandler) -> usize {
+    handler.save_calls.lock().unwrap().len()
+}
+
+fn last_save_call(handler: &MockObservabilityHandler) -> (String, OpsObsSourceSaveDto) {
+    handler
+        .save_calls
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("save_source 未被调用")
+}
+
+/// 用例①：非标准 apiType 显式报错、**列出支持集合**，且校验失败不触达写入
+#[tokio::test]
+async fn create_metric_source_rejects_non_standard_api_type() {
+    for bad in ["custom", "poseidon", "native", "jaeger", "Prometheus-2"] {
+        let handler = MockObservabilityHandler::empty();
+        let tool = CreateMetricSourceTool::new(handler.clone());
+        let result = tool
+            .execute(json!({ "code": "m1", "baseUrl": "http://127.0.0.1:9090", "apiType": bad }))
+            .await;
+        assert!(!result.success, "apiType={bad} 必须被拒");
+        assert!(
+            result.result.contains("参数 apiType 只接受标准协议"),
+            "{}",
+            result.result
+        );
+        // 支持集合必须列出（指标 prometheus / 链路 jaeger）
+        assert!(
+            result.result.contains("prometheus") && result.result.contains("jaeger"),
+            "错误文案必须列出支持集合：{}",
+            result.result
+        );
+        assert_eq!(save_call_count(&handler), 0, "apiType={bad} 校验失败不得落库");
+    }
+}
+
+/// 用例①（链路侧）：链路源只接受 jaeger
+#[tokio::test]
+async fn create_trace_source_rejects_non_standard_api_type() {
+    for bad in ["prometheus", "zipkin", "custom"] {
+        let handler = MockObservabilityHandler::empty();
+        let tool = CreateTraceSourceTool::new(handler.clone());
+        let result = tool
+            .execute(json!({ "code": "t1", "baseUrl": "http://127.0.0.1:16686", "apiType": bad }))
+            .await;
+        assert!(!result.success, "apiType={bad} 必须被拒");
+        assert!(
+            result.result.contains("参数 apiType 只接受标准协议"),
+            "{}",
+            result.result
+        );
+        assert_eq!(save_call_count(&handler), 0);
+    }
+    // 反向守卫：标准协议通过
+    let handler = MockObservabilityHandler::empty();
+    let tool = CreateTraceSourceTool::new(handler.clone());
+    let ok = tool
+        .execute(json!({ "code": "t1", "baseUrl": "http://127.0.0.1:16686", "apiType": "Jaeger" }))
+        .await;
+    assert!(ok.success, "{}", ok.result);
+    assert_eq!(last_save_call(&handler).1.api_type.as_deref(), Some("jaeger"));
+}
+
+/// 用例③：缺必填字段时错误**点名该字段**（中文），且不触达写入
+#[tokio::test]
+async fn create_source_missing_required_fields_name_the_field() {
+    let handler = MockObservabilityHandler::empty();
+    let tool = CreateMetricSourceTool::new(handler.clone());
+
+    let no_code = tool.execute(json!({ "baseUrl": "http://127.0.0.1:9090" })).await;
+    assert!(!no_code.success);
+    assert!(no_code.result.contains("参数 code 必填"), "{}", no_code.result);
+
+    let no_url = tool.execute(json!({ "code": "m1" })).await;
+    assert!(!no_url.success);
+    assert!(
+        no_url.result.contains("参数 baseUrl 必填"),
+        "{}",
+        no_url.result
+    );
+
+    // code 类型不符同样点名该字段（不静默按缺省处理）
+    let wrong_type = tool.execute(json!({ "code": 123, "baseUrl": "http://x" })).await;
+    assert!(!wrong_type.success);
+    assert!(
+        wrong_type.result.contains("参数 code 必填"),
+        "{}",
+        wrong_type.result
+    );
+    assert_eq!(save_call_count(&handler), 0);
+}
+
+/// 用例③（反向守卫）：update 只要求 code，其余字段可缺省（未提供 = 保持原值）
+#[tokio::test]
+async fn update_source_requires_only_code_and_passes_only_provided_fields() {
+    let handler = MockObservabilityHandler::with_sources(&[("metric", "metric-a")]);
+    let tool = UpdateMetricSourceTool::new(handler.clone());
+    let result = tool
+        .execute(json!({ "code": "metric-a", "name": "新名称" }))
+        .await;
+    assert!(result.success, "{}", result.result);
+    let (kind, dto) = last_save_call(&handler);
+    assert_eq!(kind, "metric");
+    assert!(dto.update, "updateXxxSource 必须标记 update=true");
+    assert_eq!(dto.code, "metric-a");
+    assert_eq!(dto.name.as_deref(), Some("新名称"));
+    // 未提供字段一律 None（由 handler 侧 read-modify-write 保持原值）
+    assert!(dto.base_url.is_none());
+    assert!(dto.token.is_none(), "不传 token = 保持原 token");
+    assert!(dto.series_path.is_none());
+    assert!(dto.allow_intranet.is_none());
+}
+
+/// 用例②：code 重复 → 明确报错（透传后端「编码已存在」），不得静默覆盖
+#[tokio::test]
+async fn duplicate_code_is_rejected_and_not_overwritten() {
+    let handler = Arc::new(MockObservabilityHandler {
+        save_error: Some("编码已存在：dup-code".to_string()),
+        ..Default::default()
+    });
+    let tool = CreateMetricSourceTool::new(handler.clone());
+    let result = tool
+        .execute(json!({ "code": "dup-code", "baseUrl": "http://127.0.0.1:9090" }))
+        .await;
+    assert!(!result.success);
+    assert!(
+        result.result.contains("编码已存在：dup-code"),
+        "{}",
+        result.result
+    );
+    assert_eq!(save_call_count(&handler), 1, "请求应到达后端由其唯一性判定");
+}
+
+/// 用例④（契约层）：创建成功后 `listMetricSources` 能读到该源；update 后读到更新值
+#[tokio::test]
+async fn created_and_updated_source_is_readable_via_list_tool() {
+    let handler = MockObservabilityHandler::empty();
+    let create = CreateMetricSourceTool::new(handler.clone());
+    let result = create
+        .execute(json!({ "code": "m-new", "baseUrl": "http://127.0.0.1:9090", "name": "新指标源" }))
+        .await;
+    assert!(result.success, "{}", result.result);
+    // 回读结果与 listMetricSources 同形（且创建提示可执行）
+    assert!(result.result.contains("m-new"), "{}", result.result);
+
+    let list = ListMetricSourcesTool::new(handler.clone());
+    let listed = list.execute(json!({})).await;
+    assert!(listed.success, "{}", listed.result);
+    assert!(listed.result.contains("m-new"), "创建后清单应读得到：{}", listed.result);
+
+    let update = UpdateMetricSourceTool::new(handler.clone());
+    let renamed = update
+        .execute(json!({ "code": "m-new", "name": "改名后" }))
+        .await;
+    assert!(renamed.success, "{}", renamed.result);
+    let listed = list.execute(json!({})).await;
+    assert!(listed.result.contains("改名后"), "修改后清单应读到新值：{}", listed.result);
+    // 链路源同理（tool 一致性）
+    let create_trace = CreateTraceSourceTool::new(handler.clone());
+    let created_trace = create_trace
+        .execute(json!({ "code": "t-new", "baseUrl": "http://127.0.0.1:16686" }))
+        .await;
+    assert!(created_trace.success, "{}", created_trace.result);
+    let list_trace = ListTraceSourcesTool::new(handler.clone());
+    let listed_trace = list_trace.execute(json!({})).await;
+    assert!(listed_trace.result.contains("t-new"), "{}", listed_trace.result);
+    // 链路源修改同样走 update 分支
+    let update_trace = UpdateTraceSourceTool::new(handler.clone());
+    let renamed_trace = update_trace
+        .execute(json!({ "code": "t-new", "remark": "链路改名备注" }))
+        .await;
+    assert!(renamed_trace.success, "{}", renamed_trace.result);
+    let listed_trace = list_trace.execute(json!({})).await;
+    assert!(
+        listed_trace.result.contains("链路改名备注"),
+        "{}",
+        listed_trace.result
+    );
+}
+
+/// 用例⑤：密钥明文**绝不出现在工具结果**（成功路径），但会传往后端落库路径
+#[tokio::test]
+async fn token_plaintext_never_appears_in_tool_output() {
+    const SECRET: &str = "sk-live-PLAINTEXT-DEADBEEF-1234";
+    let handler = MockObservabilityHandler::empty();
+    let tool = CreateMetricSourceTool::new(handler.clone());
+    let result = tool
+        .execute(json!({
+            "code": "m-secret",
+            "baseUrl": "http://127.0.0.1:9090",
+            "authScheme": "bearer",
+            "token": SECRET
+        }))
+        .await;
+    assert!(result.success, "{}", result.result);
+    assert!(
+        !result.result.contains(SECRET),
+        "工具结果不得含密钥明文：{}",
+        result.result
+    );
+    assert!(!result.result.contains("token"), "{}", result.result);
+    // 但明文确实交给后端（加密落库由后端承担）
+    assert_eq!(last_save_call(&handler).1.token.as_deref(), Some(SECRET));
+}
+
+/// 安全守卫：`${...}` 占位符被显式拒绝（可观测源查询路径不解析占位符），且错误不回显该值
+#[tokio::test]
+async fn placeholder_token_is_rejected_without_echoing_value() {
+    let handler = MockObservabilityHandler::empty();
+    let tool = CreateMetricSourceTool::new(handler.clone());
+    let result = tool
+        .execute(json!({
+            "code": "m-ph",
+            "baseUrl": "http://127.0.0.1:9090",
+            "token": "${secret_auth}-SHOULD-NOT-ECHO"
+        }))
+        .await;
+    assert!(!result.success);
+    assert!(result.result.contains("不支持 ${...} 占位符"), "{}", result.result);
+    assert!(
+        !result.result.contains("SHOULD-NOT-ECHO"),
+        "错误文案不得回显该值：{}",
+        result.result
+    );
+    assert_eq!(save_call_count(&handler), 0);
+}
+
+/// 类型不符（tags / allowIntranet）显式报错点名类型，不静默缺省
+#[tokio::test]
+async fn write_source_rejects_wrong_typed_optionals() {
+    let cases: Vec<(&str, Value, &str)> = vec![
+        ("tags", json!("prod"), "参数 tags 必须是字符串数组"),
+        ("tags", json!([1, 2]), "参数 tags 必须是字符串数组"),
+        ("allowIntranet", json!("true"), "参数 allowIntranet 必须是布尔值"),
+        ("allowIntranet", json!(1), "参数 allowIntranet 必须是布尔值"),
+        ("baseUrl", json!(9090), "参数 baseUrl 必须"),
+    ];
+    for (key, bad, expect) in cases {
+        let handler = MockObservabilityHandler::empty();
+        let tool = CreateTraceSourceTool::new(handler.clone());
+        let mut args = json!({ "code": "t1", "baseUrl": "http://127.0.0.1:16686" });
+        args[key] = bad;
+        let result = tool.execute(args).await;
+        assert!(!result.success, "{key} 类型不符必须失败");
+        assert!(
+            result.result.contains(expect),
+            "{key} 文案应含「{expect}」，实际：{}",
+            result.result
+        );
+        assert_eq!(save_call_count(&handler), 0);
+    }
+}
+
+/// 注册：4 个写工具落在「可观测」分类（高级模式），基础模式不注册
+#[tokio::test]
+async fn write_tools_are_registered_in_observability_category() {
+    let handler = MockObservabilityHandler::with_sources(&[("metric", "metric-a")]);
+    let ctx = context_with(Some(handler.clone()), UsageLevel::Advanced);
+    let names = category_tool_names(&ctx, "observability");
+    for name in [
+        "createMetricSource",
+        "updateMetricSource",
+        "createTraceSource",
+        "updateTraceSource",
+    ] {
+        assert!(names.contains(&name.to_string()), "缺少写工具 {name}：{names:?}");
+    }
+    // 分类元数据也列出写工具（权限面板据此渲染、可逐工具配置权限）
+    let meta = get_tool_categories_metadata()
+        .into_iter()
+        .find(|c| c.category_id == "observability")
+        .expect("缺少 observability 分类元数据");
+    for name in [
+        "createMetricSource",
+        "updateMetricSource",
+        "createTraceSource",
+        "updateTraceSource",
+    ] {
+        assert!(
+            meta.tools.iter().any(|t| t.name == name),
+            "分类元数据缺少 {name}"
+        );
+    }
+    // 基础模式不注册（写工具仅在高级可观测分类内）
+    let basic = context_with(Some(handler), UsageLevel::Basic);
+    let basic_names = category_tool_names(&basic, "observability");
+    assert!(
+        !basic_names.contains(&"createMetricSource".to_string()),
+        "{basic_names:?}"
+    );
 }

@@ -259,15 +259,17 @@ fn apply_token(
     Ok(())
 }
 
-/// 新增 / 保存可观测源（指标源 / 链路源）
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_obs_source_save(
-    state: State<'_, AppState>,
+/// 保存核心：**设置页命令（`ops_obs_source_save`）与智能体工具（`save_source`）共用同一条
+/// 写入/校验路径**，避免第二套落库逻辑。
+///
+/// 不含「高级模式」校验——那由 Tauri 命令侧 `require_advanced` 承担（工具分类本身也只在
+/// 高级模式注册，见 `build_tool_categories`）。
+pub(crate) async fn save_obs_source_core(
+    mapper: &dyn crab_storage::ObsSourceMapper,
+    data_dir: &std::path::Path,
     req: SaveObsSourceRequest,
-) -> Result<Res<ObsSourceVo>, AppError> {
-    require_advanced(&state).await?;
+) -> Result<ObsSourceVo, AppError> {
     let n = normalize_save_request(&req)?;
-    let mapper = &*state.obs_source_mapper;
 
     // 编码唯一（大小写不敏感去空格；各 kind 独立）—— 数据库唯一索引兜底并发写入
     if mapper
@@ -298,7 +300,7 @@ pub async fn ops_obs_source_save(
             po.allow_intranet = n.allow_intranet;
             po.remark = n.remark;
             // token 留空 = 保持原 token
-            apply_token(&mut po, req.token.as_deref(), &state.data_dir)?;
+            apply_token(&mut po, req.token.as_deref(), data_dir)?;
             mapper
                 .update(&po)
                 .await
@@ -324,7 +326,7 @@ pub async fn ops_obs_source_save(
                 create_time: None,
                 update_time: None,
             };
-            apply_token(&mut po, req.token.as_deref(), &state.data_dir)?;
+            apply_token(&mut po, req.token.as_deref(), data_dir)?;
             mapper
                 .insert(&po)
                 .await
@@ -337,7 +339,18 @@ pub async fn ops_obs_source_save(
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?
         .ok_or_else(|| AppError::Internal("保存后可观测数据源读取失败".into()))?;
-    Ok(Res::ok(po_to_vo(&po)))
+    Ok(po_to_vo(&po))
+}
+
+/// 新增 / 保存可观测源（指标源 / 链路源）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_obs_source_save(
+    state: State<'_, AppState>,
+    req: SaveObsSourceRequest,
+) -> Result<Res<ObsSourceVo>, AppError> {
+    require_advanced(&state).await?;
+    let vo = save_obs_source_core(&*state.obs_source_mapper, &state.data_dir, req).await?;
+    Ok(Res::ok(vo))
 }
 
 /// 可观测源清单（`kind` 缺省 = 全部；**不含 token 明文**）

@@ -80,8 +80,9 @@ pub use mcp_server::{
 };
 pub use multimedia::GenerateImageTool;
 pub use observability::{
-    ListMetricSourcesTool, ListMetricTagsTool, ListTraceSourcesTool, QueryPromqlTool,
-    QueryTraceByIdTool, SearchTracesTool,
+    CreateMetricSourceTool, CreateTraceSourceTool, ListMetricSourcesTool, ListMetricTagsTool,
+    ListTraceSourcesTool, QueryPromqlTool, QueryTraceByIdTool, SearchTracesTool,
+    UpdateMetricSourceTool, UpdateTraceSourceTool,
 };
 pub use ops_backup::{GetRemoteBackupContentTool, ListRemoteBackupsTool, RestoreRemoteBackupTool};
 pub use ops_datasource::{
@@ -156,7 +157,7 @@ impl ToolCategoryType {
     pub const OPS_OBSERVABILITY: Self = Self {
         category_id: "observability",
         display_name: "可观测",
-        description: "查询外部指标源的 PromQL 时序数据（即时/范围），以及链路（Trace）数据：先列出指标源/链路源清单拿到源编码，再按编码查询（指标与链路查询工具必填 sourceCode）（listMetricSources, listTraceSources, queryPromql, queryTraceById, searchTraces, listMetricTags）",
+        description: "查询外部指标源的 PromQL 时序数据（即时/范围），以及链路（Trace）数据：先列出指标源/链路源清单拿到源编码，再按编码查询（指标与链路查询工具必填 sourceCode）；也可用自然语言创建/修改指标源与链路源（写配置经人工确认后落库，密钥加密且不回显）（listMetricSources, listTraceSources, queryPromql, queryTraceById, searchTraces, listMetricTags, createMetricSource, updateMetricSource, createTraceSource, updateTraceSource）",
     };
 
     pub const OPS_EXEC: Self = Self {
@@ -877,7 +878,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "observability",
             category_name: "可观测",
-            description: "查询外部指标源的 PromQL 时序数据（即时/范围），以及链路（Trace）数据：先列出指标源/链路源清单拿到源编码，再按编码查询（指标与链路查询工具必填 sourceCode）（listMetricSources, listTraceSources, queryPromql, queryTraceById, searchTraces, listMetricTags）",
+            description: "查询外部指标源的 PromQL 时序数据（即时/范围），以及链路（Trace）数据：先列出指标源/链路源清单拿到源编码，再按编码查询（指标与链路查询工具必填 sourceCode）；也可用自然语言创建/修改指标源与链路源（写配置经人工确认后落库，密钥加密且不回显）（listMetricSources, listTraceSources, queryPromql, queryTraceById, searchTraces, listMetricTags, createMetricSource, updateMetricSource, createTraceSource, updateTraceSource）",
             tools: vec![
                 ToolMeta { name: "listMetricSources", description: "列出已配置的外部指标源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询指标前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryPromql / listMetricTags" },
                 ToolMeta { name: "listTraceSources", description: "列出已配置的链路源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询链路前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryTraceById / searchTraces" },
@@ -885,6 +886,10 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
                 ToolMeta { name: "queryTraceById", description: "按 TraceID 从指定链路源（sourceCode 必填）精确查询链路，返回该链路的 span 结构（服务、操作、耗时、状态与父子调用关系）" },
                 ToolMeta { name: "searchTraces", description: "从指定链路源（sourceCode 必填）按条件与时间范围过滤检索链路（Trace）：可按服务/操作/状态/最小耗时过滤；startMs/endMs 指定 Unix 毫秒时间窗口，两者均缺省时按 lookbackMinutes 回看（默认 30 分钟）；limit 默认 15、上限 100" },
                 ToolMeta { name: "listMetricTags", description: "列出指定外部指标源（sourceCode 必填）已有的标签（tag）名与采样取值，用于选择 PromQL 的过滤维度；构造 PromQL 前不确定标签名时先调用" },
+                ToolMeta { name: "createMetricSource", description: "自然语言新建外部指标源（Prometheus 协议）：code 唯一、重复即拒绝（不覆盖）；baseUrl 为 Prometheus HTTP API 基地址；apiType 仅接受标准协议 prometheus；token 加密入库且永不回显；写配置属改状态操作，需人工确认后落库；返回创建后的回读结果" },
+                ToolMeta { name: "updateMetricSource", description: "自然语言修改已保存的外部指标源：按 code 定位（不存在则报错并列出可用编码），只覆盖传入字段、其余保持原值；token 不传 = 保持原 token；apiType 仅接受 prometheus；写配置需人工确认；返回更新后的回读结果" },
+                ToolMeta { name: "createTraceSource", description: "自然语言新建链路源（标准 Jaeger HTTP API）：code 唯一、重复即拒绝（不覆盖）；baseUrl 为 Jaeger 查询地址；apiType 仅接受标准协议 jaeger；token 加密入库且永不回显；写配置属改状态操作，需人工确认后落库；返回创建后的回读结果" },
+                ToolMeta { name: "updateTraceSource", description: "自然语言修改已保存的链路源：按 code 定位（不存在则报错并列出可用编码），只覆盖传入字段、其余保持原值；token 不传 = 保持原 token；apiType 仅接受 jaeger；写配置需人工确认；返回更新后的回读结果" },
             ],
         },
         ToolCategoryMeta {

@@ -400,6 +400,21 @@ pub trait OpsObservabilityHandler: Send + Sync {
 
     /// 指定指标源已有标签（tag）清单：标签名 + 采样取值，供智能体选择过滤维度
     fn list_metric_tags(&self, source_code: &str) -> Result<serde_json::Value, String>;
+
+    /// 新建 / 更新可观测源（指标源 / 链路源），返回**回读结果**（与 `list_sources` 同形，
+    /// **不含 token 等凭据**）
+    ///
+    /// - `kind`：`metric` / `trace`（实现方按 kind 归一；非此二者返回 `Err`）
+    /// - 实现方**必须**复用「系统配置 → 运维配置」设置页同一条写入/校验路径
+    ///   （`obs_source_commands.rs` 的保存核心），**不得**新写第二套落库逻辑
+    /// - `req.update == false`（新建）：`code` / `base_url` 必填；`code` 已存在 → `Err`
+    ///   （**拒绝重复，不得静默覆盖**）
+    /// - `req.update == true`（修改）：按 `code` 定位既有源（大小写不敏感去空格），不存在 → `Err`；
+    ///   **只覆盖已提供（`Some`）的字段**，未提供字段保持原值；`token` 为 `None`/空串时
+    ///   **保持原 token 不变**（不得用空串覆盖）
+    /// - 任意 `Err` 文案与返回值都**不得**包含 `token` 明文
+    fn save_source(&self, kind: &str, req: OpsObsSourceSaveDto)
+        -> Result<OpsObsSourceVo, String>;
 }
 
 /// 可观测数据源简要信息（清单工具返回；**不含 token 等凭据**）
@@ -420,6 +435,38 @@ pub struct OpsObsSourceVo {
     pub base_url: String,
     /// 备注
     pub remark: String,
+}
+
+/// 可观测源写入请求（`createXxxSource`：`update = false`；`updateXxxSource`：`update = true`）
+///
+/// 语义见 [`OpsObservabilityHandler::save_source`]：新建时 `code` / `base_url` 必填、`code`
+/// 重复即拒绝；修改时按 `code` 定位并**只覆盖已提供（`Some`）的字段**，`token` 缺省/空串
+/// 表示保持原 token。`token` 明文**只进落库路径**，不得回显。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsObsSourceSaveDto {
+    /// true = 修改既有源（按 `code` 定位）；false = 新建
+    pub update: bool,
+    /// 源编码（唯一；修改时按它定位目标）
+    pub code: String,
+    pub name: Option<String>,
+    pub tags: Option<Vec<String>>,
+    /// 仅标准协议（metric: prometheus / trace: jaeger）；`None` 按 kind 取默认
+    pub api_type: Option<String>,
+    /// 基地址（新建必填）
+    pub base_url: Option<String>,
+    /// 业务封装信封路径（metric）
+    pub series_path: Option<String>,
+    /// 标签发现查询（metric）
+    pub tag_queries: Option<String>,
+    /// none / bearer
+    pub auth_scheme: Option<String>,
+    /// 明文 token（加密入库；不回显；`None`/空串 = 保持原值）
+    pub token: Option<String>,
+    /// 出网白名单（每行一条）
+    pub allowlist: Option<String>,
+    pub allow_intranet: Option<bool>,
+    pub remark: Option<String>,
 }
 
 /// 链路查询条件（全部可选；`trace_id` 存在时优先按 TraceID 精确查询）
