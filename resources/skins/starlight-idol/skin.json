@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "starlight-idol",
   "name": "星光应援",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Novel-Agent",
   "description": "紫粉应援色主题，搭配首页星光舞台横幅、拍立得照片与平铺水印，为创作打 call",
   "tags": [
@@ -53,6 +53,7 @@
     "--app-bg-page": "#f3eaf8",
     "--app-bg-muted": "#f7f0fb",
     "--app-bg-hover": "#f4ecf9",
+    "--app-pin-bg-hover": "rgba(52, 38, 66, 0.08)",
     "--app-bg-fill": "#efe2f7",
     "--app-fill-rgb": "245, 236, 250",
     "--app-divider": "#f3e9f8",

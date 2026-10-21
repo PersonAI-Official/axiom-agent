@@ -7,6 +7,7 @@ export type ShortcutAction =
     | 'servers'
     | 'datasources'
     | 'schedule'
+    | 'board'
     | 'skillTools'
     | 'scan'
     | 'backup'
@@ -32,6 +33,7 @@ export type ShortcutMap = Record<ShortcutAction, ShortcutBinding | null>
 export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: string; group: 'main' | 'more' | 'session' }[] = [
     { id: 'newSession', label: '新建会话', group: 'session' },
     { id: 'settings', label: '打开设置', group: 'more' },
+    { id: 'board', label: '看板管理', group: 'more' },
     { id: 'dashboard', label: '运维仪表盘', group: 'main' },
     { id: 'servers', label: '服务器管理', group: 'main' },
     { id: 'datasources', label: '数据源管理', group: 'main' },

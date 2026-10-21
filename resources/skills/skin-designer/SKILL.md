@@ -1,6 +1,6 @@
 ---
 name: skin-designer
-description: 设计并生成 axiom运维智能体 应用皮肤。当用户想创建、定制、修改或生成应用界面皮肤/主题（如"赛博朋克风格深色主题"、"护眼绿色主题"、"把当前皮肤调亮一点"）时使用本技能，通过专用皮肤工具 createSkin/updateSkin/applySkin/listSkins/getSkin 完成创建、修改与激活，立即热更新生效。
+description: 设计并生成 axiom运维智能体 应用皮肤。当用户想创建、定制、修改或生成应用界面皮肤/主题（如"赛博朋克风格深色主题"、"护眼绿色主题"、"把当前皮肤调亮一点"）时使用本技能，通过专用皮肤工具 createSkin/updateSkin/applySkin/listSkins/getSkin 完成创建、修改与激活，立即热更新生效。并保证 hover/选中/填充等交互态（含菜单钉子 `--app-pin-*`）配色与主题成套适配，避免深色主题露出近白药丸底。
 ---
 
 # 皮肤设计器
@@ -117,6 +117,14 @@ description: 设计并生成 axiom运维智能体 应用皮肤。当用户想创
 **状态色**
 - `--app-accent`（强调色，默认与主色一致）、`--app-success` / `--app-warning` / `--app-danger` / `--app-info`（各带 `-rgb` 分量变量）
 
+**交互态 / 菜单钉子**
+- `--app-pin-color`（钉子图标常态，默认由 `--app-text-tertiary` 派生）
+- `--app-pin-color-hover`（钉子图标 hover，默认由 `--app-text` 派生）
+- `--app-pin-color-active`（已固定钉子，默认由 `--app-accent` 派生）
+- `--app-pin-bg-hover`（钉子 hover 底色，默认 `rgba(var(--app-text-rgb), 0.08)`；**深色皮肤建议显式覆盖为约 0.14**）
+
+**不要用 `--app-fill` / `--app-fill-rgb` 做 hover/浮层填充**：两个深色内置皮肤（`dark-night` / `gilded-stage`）均未覆盖这两个变量，其默认值恒为浅色 `242, 242, 246`（`--app-fill: rgba(var(--app-fill-rgb), 0.98)`），深色主题下会露出近白色药丸底。需要半透明填充时一律从 `--app-text-rgb`（中性）或 `--app-accent-rgb`（强调/选中）派生。
+
 完整清单以 `front/src/assets/style/app-vars.scss` 为准，可用 `readFileRange` 查看（路径 `front/src/assets/style/app-vars.scss`）。
 
 ### Element Plus 变量 `--el-*`
@@ -161,10 +169,20 @@ description: 设计并生成 axiom运维智能体 应用皮肤。当用户想创
 6. **`--el-border-color-*`** 全套
 7. **`--app-bg` + `--app-bg-rgb` + `--app-bg-page` + `--app-bg-muted`**（页面级背景）
 8. **`--app-bubble-bg` + `--app-bubble-text`**（聊天气泡）
-9. **`--el-color-primary` 全套**（主色 + light-3/5/7/8/9 + dark-2 + rgb 分量），注意 light 系列是"越浅越亮"，数值越大越接近白色
-10. **状态色**（`--app-success` / `--app-warning` / `--app-danger` 及其 rgb 分量），浅色默认值在深色背景上通常也可读，但建议同步调整为更深沉的版本
+9. **交互态填充（hover / 钉子）**：`--app-pin-bg-hover`（建议 `rgba(<你的 text-rgb>, 0.14)`）；如自行使用 `--app-fill` / `--app-bg-fill` / `--app-bg-hover` 做悬停底色，必须一并覆盖成深色版本
+10. **`--el-color-primary` 全套**（主色 + light-3/5/7/8/9 + dark-2 + rgb 分量），注意 light 系列是"越浅越亮"，数值越大越接近白色
+11. **状态色**（`--app-success` / `--app-warning` / `--app-danger` 及其 rgb 分量），浅色默认值在深色背景上通常也可读，但建议同步调整为更深沉的版本
 
 只改 `--el-*` 组件变量是最常见的错误——应用自绘的顶部栏、侧边栏、卡片、气泡等仍会是浅色。务必确认 `--app-white` 已覆盖。
+
+### 交互态（hover / 选中 / 填充）配色规则
+
+交互态最易漏改（钉子 hover 露白即典型事故），按以下量化约定执行：
+
+- **中性 hover 填充**：`rgba(var(--app-text-rgb), α)`；浅色主题 α≈0.06–0.10，深色主题 α≈0.10–0.16（如 `dark-night` 取 0.14）；深色皮肤建议显式覆盖 `--app-pin-bg-hover: rgba(<你的 text-rgb>, 0.14)`
+- **选中/激活底色**：`rgba(var(--app-accent-rgb), 0.10–0.16)`，文字与图标用 `--app-accent`
+- **对比度**：非文本图形（图标、描边）与被叠加底色 ≥ 3:1（WCAG 1.4.11）；正文文字 ≥ 4.5:1
+- **校验方式**：在深浅两档主题下分别确认"hover 底色相对常态底色有可感知台阶"，且**不出现深色主题下的浅色药丸**（典型反例：误用 `--app-fill` 做 hover 底色）
 
 ## 资源说明
 

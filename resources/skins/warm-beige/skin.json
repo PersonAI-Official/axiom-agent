@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "warm-beige",
   "name": "暖米色",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Novel-Agent",
   "description": "温暖米色主题，奶油米白底色搭配暖驼色主色，柔和舒适",
   "tags": [
@@ -43,6 +43,7 @@
     "--app-bg-page": "#f1ebdf",
     "--app-bg-muted": "#f5f0e6",
     "--app-bg-hover": "#f1ebe0",
+    "--app-pin-bg-hover": "rgba(61, 49, 37, 0.08)",
     "--app-bg-fill": "#ede5d5",
     "--app-fill-rgb": "243, 237, 226",
     "--app-divider": "#ede6d9",
