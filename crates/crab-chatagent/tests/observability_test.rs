@@ -1388,9 +1388,10 @@ async fn token_plaintext_never_appears_in_tool_output() {
     assert_eq!(last_save_call(&handler).1.token.as_deref(), Some(SECRET));
 }
 
-/// 安全守卫：`${...}` 占位符被显式拒绝（可观测源查询路径不解析占位符），且错误不回显该值
+/// 安全守卫（task-89）：`${...}` 占位符**被接受**（存占位符本身、查询前即时解析），
+/// 且工具结果绝不回显该引用值；后端未登记时的报错由后端给出（点名占位符）
 #[tokio::test]
-async fn placeholder_token_is_rejected_without_echoing_value() {
+async fn placeholder_token_is_accepted_and_never_echoed() {
     let handler = MockObservabilityHandler::empty();
     let tool = CreateMetricSourceTool::new(handler.clone());
     let result = tool
@@ -1400,14 +1401,33 @@ async fn placeholder_token_is_rejected_without_echoing_value() {
             "token": "${secret_auth}-SHOULD-NOT-ECHO"
         }))
         .await;
-    assert!(!result.success);
-    assert!(result.result.contains("不支持 ${...} 占位符"), "{}", result.result);
+    assert!(result.success, "占位符写法必须被接受：{}", result.result);
     assert!(
         !result.result.contains("SHOULD-NOT-ECHO"),
-        "错误文案不得回显该值：{}",
+        "工具结果不得回显 token：{}",
         result.result
     );
-    assert_eq!(save_call_count(&handler), 0);
+    // 原样交给后端（存占位符本身；解析发生在查询前，且未登记时后端报错点名占位符）
+    assert_eq!(
+        last_save_call(&handler).1.token.as_deref(),
+        Some("${secret_auth}-SHOULD-NOT-ECHO")
+    );
+
+    // 后端拒绝未登记的占位符时：透传错误文案、不回显命中值
+    let handler = Arc::new(MockObservabilityHandler {
+        save_error: Some("密钥占位符 ${missing_one} 未在密钥管理中登记，请先在 设置-密钥管理 中添加".to_string()),
+        ..Default::default()
+    });
+    let tool = UpdateTraceSourceTool::new(handler.clone());
+    let failed = tool
+        .execute(json!({ "code": "t1", "token": "${missing_one}" }))
+        .await;
+    assert!(!failed.success);
+    assert!(
+        failed.result.contains("密钥占位符 ${missing_one} 未在密钥管理中登记"),
+        "错误应点名占位符：{}",
+        failed.result
+    );
 }
 
 /// 类型不符（tags / allowIntranet）显式报错点名类型，不静默缺省

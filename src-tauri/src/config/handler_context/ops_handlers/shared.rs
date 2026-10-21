@@ -296,6 +296,9 @@ pub struct OpsSharedDeps {
     pub system_config_mapper: Arc<dyn SystemConfigMapper>,
     /// 可观测数据源清单（指标源 / 链路源；工具与看板按 code 指定源查询）
     pub obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper>,
+    /// 密钥管理（`mutil_work_secret_key`）：可观测源 token 里的 `${name}` 占位符在
+    /// **发请求前**即时解析（与看板 http 桥接同一份密钥数据、同一套语法；明文 token 不查此库）
+    pub secret_key_mapper: Arc<dyn crab_storage::SecretKeyMapper>,
     pub executor_registry: Arc<OpsExecutorRegistry>,
     event_sink: RwLock<Option<OpsEventSink>>,
     drive_context: Mutex<OpsDriveContext>,
@@ -322,6 +325,7 @@ impl OpsSharedDeps {
         ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper>,
         system_config_mapper: Arc<dyn SystemConfigMapper>,
         obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper>,
+        secret_key_mapper: Arc<dyn crab_storage::SecretKeyMapper>,
         executor_registry: Arc<OpsExecutorRegistry>,
         data_dir: PathBuf,
         resource_dir: PathBuf,
@@ -335,6 +339,7 @@ impl OpsSharedDeps {
             ops_audit_log_mapper,
             system_config_mapper,
             obs_source_mapper,
+            secret_key_mapper,
             executor_registry,
             event_sink: RwLock::new(None),
             drive_context: Mutex::new(OpsDriveContext {

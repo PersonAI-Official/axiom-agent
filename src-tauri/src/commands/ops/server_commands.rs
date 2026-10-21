@@ -974,6 +974,7 @@ pub async fn ops_trace_search(
     let rt = read_obs_source_runtime(
         &*state.obs_source_mapper,
         &state.data_dir,
+        &state.secret_key_mapper,
         OBS_SOURCE_KIND_TRACE,
         code.as_deref().unwrap_or(""),
     )
@@ -1050,6 +1051,7 @@ pub async fn ops_trace_services(
     let rt = read_obs_source_runtime(
         &*state.obs_source_mapper,
         &state.data_dir,
+        &state.secret_key_mapper,
         OBS_SOURCE_KIND_TRACE,
         code.as_deref().unwrap_or(""),
     )
@@ -1190,11 +1192,13 @@ pub(crate) const TRACE_RESPONSE_MAX_CHARS: usize = 400_000;
 pub(crate) async fn query_traces_json(
     mapper: &dyn crab_storage::ObsSourceMapper,
     data_dir: &std::path::Path,
+    secret_mapper: &Arc<dyn crab_storage::SecretKeyMapper>,
     source_code: &str,
     params: &OpsTraceSearchParams,
 ) -> Result<serde_json::Value, String> {
     // `source_code` 空 = 默认链路源（编码 default，缺省取最早创建的源）
-    let rt = read_obs_source_runtime(mapper, data_dir, OBS_SOURCE_KIND_TRACE, source_code).await?;
+    let rt = read_obs_source_runtime(mapper, data_dir, secret_mapper, OBS_SOURCE_KIND_TRACE, source_code)
+        .await?;
     let base = rt.po.base_url.trim().trim_end_matches('/').to_string();
     // 「允许访问内网地址」取**源自身配置**（与指标源同口径）；不再硬编码 true
     let allow_intranet = rt.po.allow_intranet;
@@ -1416,6 +1420,7 @@ pub async fn ops_metric_query(
     let series = query_metric_series(
         &*state.obs_source_mapper,
         &state.data_dir,
+        &state.secret_key_mapper,
         // 控制台缺省查默认源；看板按 code 指定多源之一
         code.as_deref().unwrap_or(""),
         query.trim(),
@@ -1544,6 +1549,7 @@ pub(crate) async fn resolve_obs_source(
 pub(crate) async fn read_obs_source_runtime(
     mapper: &dyn crab_storage::ObsSourceMapper,
     data_dir: &std::path::Path,
+    secret_mapper: &Arc<dyn crab_storage::SecretKeyMapper>,
     kind: &str,
     code: &str,
 ) -> Result<ObsSourceRuntime, String> {
@@ -1551,7 +1557,10 @@ pub(crate) async fn read_obs_source_runtime(
     let token = if po.token.trim().is_empty() {
         String::new()
     } else {
-        credential_crypto::decrypt(data_dir, &po.token).unwrap_or_default()
+        let decrypted = credential_crypto::decrypt(data_dir, &po.token).unwrap_or_default();
+        // just-in-time：token 里若存的是 `${name}` 占位符，在此刻解析成真实密钥，
+        // 只用于本次查询；明文 token 命中快速路径（不查密钥库），老路径行为不变。
+        crate::config::secret_placeholders::resolve(secret_mapper, &decrypted).await?
     };
     let allowlist = crate::config::http_egress::parse_allowlist(&po.allowlist);
     Ok(ObsSourceRuntime {
@@ -1566,9 +1575,11 @@ pub(crate) async fn read_obs_source_runtime(
 pub(crate) async fn read_metric_source_config(
     mapper: &dyn crab_storage::ObsSourceMapper,
     data_dir: &std::path::Path,
+    secret_mapper: &Arc<dyn crab_storage::SecretKeyMapper>,
     code: &str,
 ) -> Result<(crab_storage::ObsSourcePo, MetricSourceConfig), String> {
-    let rt = read_obs_source_runtime(mapper, data_dir, OBS_SOURCE_KIND_METRIC, code).await?;
+    let rt = read_obs_source_runtime(mapper, data_dir, secret_mapper, OBS_SOURCE_KIND_METRIC, code)
+        .await?;
     let cfg = MetricSourceConfig {
         base_url: rt.po.base_url.trim().to_string(),
         token: rt.token,
@@ -1611,6 +1622,7 @@ pub(crate) fn build_metric_provider(
 pub(crate) async fn query_metric_series(
     mapper: &dyn crab_storage::ObsSourceMapper,
     data_dir: &std::path::Path,
+    secret_mapper: &Arc<dyn crab_storage::SecretKeyMapper>,
     source_code: &str,
     promql: &str,
     range_minutes: Option<u64>,
@@ -1621,7 +1633,7 @@ pub(crate) async fn query_metric_series(
         return Err("请输入 PromQL 查询".into());
     }
     // `source_code` 空 = 默认指标源（编码 default，缺省取最早创建的源）
-    let (_po, cfg) = read_metric_source_config(mapper, data_dir, source_code).await?;
+    let (_po, cfg) = read_metric_source_config(mapper, data_dir, secret_mapper, source_code).await?;
     // 出网开关随配置快照传入（此前 Provider 构造处硬编码 true → 指标查询忽略设置页开关）
     let provider = build_metric_provider(&cfg);
     let now_ms = std::time::SystemTime::now()
@@ -1835,11 +1847,12 @@ pub(crate) async fn refresh_metric_tags(
     obs_mapper: &dyn crab_storage::ObsSourceMapper,
     cache_mapper: &dyn crab_storage::SystemConfigMapper,
     data_dir: &std::path::Path,
+    secret_mapper: &Arc<dyn crab_storage::SecretKeyMapper>,
     code: &str,
 ) -> Result<OpsMetricTagsVo, String> {
     use crate::config::prometheus_metric_provider::QueryApi;
     // `code` 空 = 默认指标源；标签缓存按源编码分开存，多源互不覆盖
-    let (po, cfg) = read_metric_source_config(obs_mapper, data_dir, code).await?;
+    let (po, cfg) = read_metric_source_config(obs_mapper, data_dir, secret_mapper, code).await?;
     let labels = match QueryApi::from_config(&cfg.api_type) {
         QueryApi::Custom => refresh_metric_tags_custom(&cfg).await?,
         QueryApi::Native => refresh_metric_tags_native(&cfg).await?,
@@ -2152,6 +2165,7 @@ pub async fn ops_metric_tags(
         &*state.obs_source_mapper,
         &*state.system_config_mapper,
         &state.data_dir,
+        &state.secret_key_mapper,
         &code,
     )
     .await
@@ -2166,6 +2180,48 @@ mod code_selection_tests {
     use super::*;
     use crab_storage::{DbPool, ObsSourceMapper, ObsSourceMapperImpl, ObsSourcePo};
     use std::sync::Arc;
+
+    /// 测试用空密钥库：既有用例都是明文 token ⇒ 占位符解析走快速路径、不查库。
+    /// 需要验证占位符解析的用例请显式调 `super::query_*` 并传入带数据的密钥 mapper。
+    fn test_secret_mapper() -> Arc<dyn crab_storage::SecretKeyMapper> {
+        Arc::new(crab_storage::SecretKeyMapperImpl::new(Arc::new(
+            DbPool::open_in_memory().unwrap(),
+        )))
+    }
+
+    /// 影子封装：保持既有测试调用形态（注入空密钥 mapper）。
+    /// 生产路径**没有**这个默认值——每个调用点都必须显式给出密钥 mapper，不存在"忘记解析"的静默降级。
+    async fn query_metric_series(
+        mapper: &dyn ObsSourceMapper,
+        data_dir: &std::path::Path,
+        source_code: &str,
+        promql: &str,
+        range_minutes: Option<u64>,
+        step_secs: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<Vec<crate::config::prometheus_metric_provider::MetricSeries>, String> {
+        super::query_metric_series(
+            mapper,
+            data_dir,
+            &test_secret_mapper(),
+            source_code,
+            promql,
+            range_minutes,
+            step_secs,
+            limit,
+        )
+        .await
+    }
+
+    /// 影子封装（同 `query_metric_series`，见其上注释）
+    async fn query_traces_json(
+        mapper: &dyn ObsSourceMapper,
+        data_dir: &std::path::Path,
+        source_code: &str,
+        params: &OpsTraceSearchParams,
+    ) -> Result<serde_json::Value, String> {
+        super::query_traces_json(mapper, data_dir, &test_secret_mapper(), source_code, params).await
+    }
 
     const DDL: &str = r#"
         CREATE TABLE IF NOT EXISTS `ops_obs_source` (
@@ -2398,6 +2454,48 @@ mod protocol_url_tests {
     use super::*;
     use crab_storage::{DbPool, ObsSourceMapper, ObsSourceMapperImpl, ObsSourcePo};
     use std::sync::Arc;
+
+    /// 测试用空密钥库：既有用例都是明文 token ⇒ 占位符解析走快速路径、不查库。
+    /// 需要验证占位符解析的用例请显式调 `super::query_*` 并传入带数据的密钥 mapper。
+    fn test_secret_mapper() -> Arc<dyn crab_storage::SecretKeyMapper> {
+        Arc::new(crab_storage::SecretKeyMapperImpl::new(Arc::new(
+            DbPool::open_in_memory().unwrap(),
+        )))
+    }
+
+    /// 影子封装：保持既有测试调用形态（注入空密钥 mapper）。
+    /// 生产路径**没有**这个默认值——每个调用点都必须显式给出密钥 mapper，不存在"忘记解析"的静默降级。
+    async fn query_metric_series(
+        mapper: &dyn ObsSourceMapper,
+        data_dir: &std::path::Path,
+        source_code: &str,
+        promql: &str,
+        range_minutes: Option<u64>,
+        step_secs: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<Vec<crate::config::prometheus_metric_provider::MetricSeries>, String> {
+        super::query_metric_series(
+            mapper,
+            data_dir,
+            &test_secret_mapper(),
+            source_code,
+            promql,
+            range_minutes,
+            step_secs,
+            limit,
+        )
+        .await
+    }
+
+    /// 影子封装（同 `query_metric_series`，见其上注释）
+    async fn query_traces_json(
+        mapper: &dyn ObsSourceMapper,
+        data_dir: &std::path::Path,
+        source_code: &str,
+        params: &OpsTraceSearchParams,
+    ) -> Result<serde_json::Value, String> {
+        super::query_traces_json(mapper, data_dir, &test_secret_mapper(), source_code, params).await
+    }
 
     const URL_TEST_DDL: &str = r#"
         CREATE TABLE IF NOT EXISTS `ops_obs_source` (

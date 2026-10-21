@@ -473,6 +473,7 @@ pub async fn ops_metric_tags_refresh(
         &*state.obs_source_mapper,
         &*state.system_config_mapper,
         &state.data_dir,
+        &state.secret_key_mapper,
         &code,
     )
     .await

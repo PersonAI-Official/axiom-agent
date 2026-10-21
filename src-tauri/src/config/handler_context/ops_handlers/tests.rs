@@ -204,6 +204,7 @@ async fn test_deps(
         ops_audit_log_mapper.clone(),
         system_config_mapper,
         obs_source_mapper,
+        Arc::new(crab_storage::SecretKeyMapperImpl::new(db.clone())),
         Arc::new(OpsExecutorRegistry::new()),
         data_dir.to_path_buf(),
         resource_dir.to_path_buf(),
@@ -2214,7 +2215,7 @@ async fn refresh_metric_tags_custom_over_local_http_falls_back_and_caches() {
     )
     .await;
 
-    let vo = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, "")
+    let vo = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, &deps.secret_key_mapper, "")
         .await
         .expect("本地网关应完成标签深钻");
     assert_eq!(
@@ -2278,7 +2279,7 @@ async fn refresh_metric_tags_custom_source_runs_discovery_queries() {
     let mapper: &dyn crab_storage::SystemConfigMapper = &*deps.system_config_mapper;
 
     // 未配置指标源 → 明确提示，不发任何请求
-    assert!(refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, "")
+    assert!(refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, &deps.secret_key_mapper, "")
         .await
         .unwrap_err()
         .contains("未配置指标源"));
@@ -2298,7 +2299,7 @@ async fn refresh_metric_tags_custom_source_runs_discovery_queries() {
     )
     .await;
 
-    let err = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, "")
+    let err = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, &deps.secret_key_mapper, "")
         .await
         .unwrap_err();
     // 走的是新的发现链路：报「标签发现失败 + 已尝试查询」，不再是「不支持」
@@ -2334,7 +2335,7 @@ async fn refresh_metric_tags_native_source_uses_labels_endpoint() {
     )
     .await;
 
-    let err = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, "")
+    let err = refresh_metric_tags(&*deps.obs_source_mapper, mapper, &dir, &deps.secret_key_mapper, "")
         .await
         .unwrap_err();
     // 原生分支仍请求标准 labels 接口（末尾 '/' 规整后拼接），失败信息可诊断
@@ -2549,7 +2550,7 @@ async fn no_truncation_for_tags_and_metric_query() {
     )
     .await;
 
-    let series = query_metric_series(&*deps.obs_source_mapper, &dir, "", "up", Some(15), Some(60), None)
+    let series = query_metric_series(&*deps.obs_source_mapper, &dir, &deps.secret_key_mapper, "", "up", Some(15), Some(60), None)
         .await
         .expect("控制台查询应成功");
     assert_eq!(series.len(), 150, "控制台/看板取数不得被截断");

@@ -780,19 +780,10 @@ fn obs_source_save_dto(
         ));
     }
     let api_type = standard_api_type(kind, optional_str_arg(arguments, "apiType")?.as_deref())?;
+    // token 允许两种写法：密钥明文（加密入库）或 `${secretName}` 占位符（存占位符本身，
+    // 查询前即时解析成真实密钥、只用于该次请求）。占位符存在性由后端在落库前校验，
+    // 未登记的引用会明确报错并点名占位符；两种写法都永不回显。
     let token = optional_str_arg(arguments, "token")?;
-    // 可观测源查询路径不解析 `${...}` 占位符（只有看板 http 桥接解析）：直接拒绝，
-    // 避免把字面量当密钥发出去；错误文案不回显该值。
-    if token
-        .as_deref()
-        .map(|t| t.contains("${"))
-        .unwrap_or(false)
-    {
-        return Err(FunctionToolResult::failure(
-            "参数 token 不支持 ${...} 占位符（可观测源查询时不解析占位符）：请直接传密钥明文，入库时会加密存储、且永不回显".to_string(),
-            EXECUTOR_ID,
-        ));
-    }
     Ok(OpsObsSourceSaveDto {
         update,
         code,
@@ -914,7 +905,7 @@ fn obs_source_write_params(kind: SourceKind, update: bool) -> Vec<FunctionToolPa
         "token",
         "string",
         Some(false),
-        "访问密钥明文；加密入库、永不回显（修改时不传/空串 = 保持原 token；不支持 ${...} 占位符）",
+        "访问密钥：可传明文（加密入库），也可传 ${secretName} 占位符引用「设置-密钥管理」里的密钥（存占位符本身，查询前即时解析、只用于该次请求）；两种写法都永不回显。修改时不传/空串 = 保持原 token",
     ));
     params.push(FunctionToolParam::new(
         "allowlist",

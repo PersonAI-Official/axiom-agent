@@ -420,6 +420,10 @@ impl AppState {
         // 可观测数据源清单（指标源 / 链路源）：工具与看板按 code 指定源查询；不参与服务器采集
         let obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper> =
             Arc::new(ObsSourceMapperImpl::new(db.clone()));
+        // 密钥管理（`mutil_work_secret_key`）：可观测源 token 的 `${name}` 占位符在发请求前即时解析
+        // （与看板 http 桥接同一份密钥数据、同一套语法）
+        let secret_key_mapper: Arc<dyn SecretKeyMapper> =
+            Arc::new(SecretKeyMapperImpl::new(db.clone()));
 
         let ops_shared_deps = Arc::new(super::handler_context::ops_handlers::OpsSharedDeps::new(
             ssh_connection_pool.clone(),
@@ -429,6 +433,7 @@ impl AppState {
             ops_audit_log_mapper.clone(),
             system_config_mapper.clone(),
             obs_source_mapper.clone(),
+            secret_key_mapper.clone(),
             ops_executor_registry.clone(),
             data_dir.clone(),
             resource_dir.clone(),
@@ -581,7 +586,7 @@ impl AppState {
             quest_info_mapper: Arc::new(QuestInfoMapperImpl::new(db.clone())),
             raw_memory_mapper: Arc::new(RawMemoryMapperImpl::new(db.clone())),
             schedule_task_mapper: Arc::new(ScheduleTaskMapperImpl::new(db.clone())),
-            secret_key_mapper: Arc::new(SecretKeyMapperImpl::new(db.clone())),
+            secret_key_mapper,
             script_exec_record_mapper: Arc::new(ScriptExecRecordMapperImpl::new(db.clone())),
             short_term_memory_mapper: Arc::new(ShortTermMemoryMapperImpl::new(db.clone())),
             skill_mapper: Arc::new(SkillMapperImpl::new(db.clone())),

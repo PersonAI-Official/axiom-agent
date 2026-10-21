@@ -215,9 +215,17 @@ impl TauriOpsObservabilityHandler {
     fn missing_trace_scope_error(&self, source_code: &str) -> String {
         let mapper = self.deps.obs_source_mapper.clone();
         let data_dir = self.deps.data_dir.clone();
+        let secret_mapper = self.deps.secret_key_mapper.clone();
         let code = source_code.to_string();
         let listed = block_on_async(async move {
-            let rt = read_obs_source_runtime(&*mapper, &data_dir, OBS_SOURCE_KIND_TRACE, &code).await?;
+            let rt = read_obs_source_runtime(
+                &*mapper,
+                &data_dir,
+                &secret_mapper,
+                OBS_SOURCE_KIND_TRACE,
+                &code,
+            )
+            .await?;
             let base = rt.po.base_url.trim().trim_end_matches('/').to_string();
             let url = format!("{base}/api/services");
             let body = fetch_service_list(&url, &rt.token, &rt.allowlist, rt.po.allow_intranet)
@@ -293,6 +301,7 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
         let source_code = require_source_code(source_code, "指标源", "listMetricSources")?;
         let mapper = self.deps.obs_source_mapper.clone();
         let data_dir = self.deps.data_dir.clone();
+        let secret_mapper = self.deps.secret_key_mapper.clone();
         let promql = promql.trim().to_string();
         // 工具层默认值 20、上限 100（控制台直连查询仍走 ops_metric_query 的「不限制」语义）
         let limit = Some(limit.unwrap_or(DEFAULT_SERIES_LIMIT).clamp(1, MAX_SERIES_LIMIT));
@@ -301,6 +310,7 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
             query_metric_series(
                 &*mapper,
                 &data_dir,
+                &secret_mapper,
                 &source_code,
                 &promql,
                 range_minutes,
@@ -325,6 +335,7 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
         }
         let mapper = self.deps.obs_source_mapper.clone();
         let data_dir = self.deps.data_dir.clone();
+        let secret_mapper = self.deps.secret_key_mapper.clone();
         let params = OpsTraceSearchParams {
             service: req.service.clone(),
             operation: req.operation.clone(),
@@ -338,7 +349,7 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
         };
         // 按 sourceCode 精确取源查询（编码不存在时由底层报错，不回退默认源）
         block_on_async(async move {
-            query_traces_json(&*mapper, &data_dir, &source_code, &params).await
+            query_traces_json(&*mapper, &data_dir, &secret_mapper, &source_code, &params).await
         })
     }
 
@@ -347,13 +358,15 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
         let obs_mapper = self.deps.obs_source_mapper.clone();
         let cache_mapper = self.deps.system_config_mapper.clone();
         let data_dir = self.deps.data_dir.clone();
+        let secret_mapper = self.deps.secret_key_mapper.clone();
         // 缓存带 TTL（METRIC_TAG_CACHE_TTL_SECS，30 分钟）且按源编码分开存：read_metric_tags_cache
         // 对过期/缺失缓存返回 None → 此处按同一编码主动刷新，智能体不会长期读到陈旧标签
         let vo = block_on_async(async move {
             match read_metric_tags_cache(&*cache_mapper, &source_code).await {
                 Some(cached) => Ok(cached),
                 None => {
-                    refresh_metric_tags(&*obs_mapper, &*cache_mapper, &data_dir, &source_code).await
+                    refresh_metric_tags(&*obs_mapper, &*cache_mapper, &data_dir, &secret_mapper, &source_code)
+                        .await
                 }
             }
         })?;
@@ -379,6 +392,15 @@ impl OpsObservabilityHandler for TauriOpsObservabilityHandler {
         let update = req.update;
         let mapper = self.deps.obs_source_mapper.clone();
         let data_dir = self.deps.data_dir.clone();
+        // token 里若写了 `${name}` 占位符：被引用的密钥必须已在密钥管理登记——**创建/修改时**
+        // 就给明确错误（点名占位符），不必等查询时才发现。占位符本身照常加密落库（不落明文）；
+        // 解析结果在此丢弃，不回显、不外传。
+        if let Some(token) = req.token.clone().filter(|t| !t.trim().is_empty()) {
+            let secrets = self.deps.secret_key_mapper.clone();
+            block_on_async(async move {
+                crate::config::secret_placeholders::ensure_registered(&secrets, &token).await
+            })?;
+        }
         let vo = block_on_async(async move {
             // 修改：先按 code 精确取既有 PO（复用查询侧同一解析；不存在即给出可用编码清单）
             let existing = if update {
@@ -498,6 +520,19 @@ mod tests {
         );
     "#;
 
+    /// 密钥管理表（与 `migrations/V1_1_2_20260416__init.sql` 一致）：占位符解析的真实来源
+    const SECRET_KEY_DDL: &str = r#"
+        CREATE TABLE IF NOT EXISTS `mutil_work_secret_key` (
+            `id` VARCHAR(60) PRIMARY KEY,
+            `name` VARCHAR(300) NOT NULL,
+            `content` TEXT NOT NULL,
+            `description` VARCHAR(500),
+            `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (`name`)
+        );
+    "#;
+
     /// 单次响应桩（`127.0.0.1:0`）：服务一个请求后退出，join 返回收到的**原始请求文本**
     struct StubHttp {
         port: u16,
@@ -570,7 +605,7 @@ mod tests {
     ) -> TauriOpsObservabilityHandler {
         let db = Arc::new(DbPool::open_in_memory().expect("内存库"));
         db.query(|conn| {
-            conn.execute_batch(OBS_SOURCE_DDL)?;
+            conn.execute_batch(&format!("{OBS_SOURCE_DDL}\n{SECRET_KEY_DDL}"))?;
             Ok(())
         })
         .await
@@ -617,6 +652,7 @@ mod tests {
             Arc::new(OpsAuditLogMapperImpl::new(db.clone())),
             Arc::new(SystemConfigMapperImpl::new(db.clone())),
             obs_source_mapper,
+            Arc::new(crab_storage::SecretKeyMapperImpl::new(db.clone())),
             Arc::new(OpsExecutorRegistry::new()),
             data_dir.to_path_buf(),
             data_dir.to_path_buf(),
@@ -869,22 +905,26 @@ mod tests {
 
     // ─── task-86：写入（save_source → 设置页同一条保存核心）────────────────
 
-    /// 真实（内存）库上的 handler，不预置任何源；返回 handler 与源 mapper 供落库断言
+    /// 真实（内存）库上的 handler，不预置任何源；返回 handler、源 mapper（落库断言）
+    /// 与密钥 mapper（占位符用例插密钥用）
     async fn handler_with_real_db(
         data_dir: &std::path::Path,
     ) -> (
         TauriOpsObservabilityHandler,
         Arc<dyn crab_storage::ObsSourceMapper>,
+        Arc<dyn crab_storage::SecretKeyMapper>,
     ) {
         let db = Arc::new(DbPool::open_in_memory().expect("内存库"));
         db.query(|conn| {
-            conn.execute_batch(OBS_SOURCE_DDL)?;
+            conn.execute_batch(&format!("{OBS_SOURCE_DDL}\n{SECRET_KEY_DDL}"))?;
             Ok(())
         })
         .await
         .expect("建表");
         let obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper> =
             Arc::new(ObsSourceMapperImpl::new(db.clone()));
+        let secret_key_mapper: Arc<dyn crab_storage::SecretKeyMapper> =
+            Arc::new(crab_storage::SecretKeyMapperImpl::new(db.clone()));
         let ops_server_mapper: Arc<dyn crab_storage::OpsServerMapper> =
             Arc::new(OpsServerMapperImpl::new(db.clone()));
         let deps = Arc::new(OpsSharedDeps::new(
@@ -899,12 +939,17 @@ mod tests {
             Arc::new(OpsAuditLogMapperImpl::new(db.clone())),
             Arc::new(SystemConfigMapperImpl::new(db.clone())),
             obs_source_mapper.clone(),
+            secret_key_mapper.clone(),
             Arc::new(OpsExecutorRegistry::new()),
             data_dir.to_path_buf(),
             data_dir.to_path_buf(),
             Arc::new(EventRecordMapperImpl::new(db.clone())),
         ));
-        (TauriOpsObservabilityHandler::new(deps), obs_source_mapper)
+        (
+            TauriOpsObservabilityHandler::new(deps),
+            obs_source_mapper,
+            secret_key_mapper,
+        )
     }
 
     /// task-86 用例④（**真 DB**）：创建后 `list_sources` 读得到；重复 `code` 被拒（不覆盖）；
@@ -913,7 +958,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn save_source_persists_reads_back_and_update_keeps_untouched_fields() {
         let dir = temp_data_dir("save-source");
-        let (handler, mapper) = handler_with_real_db(&dir).await;
+        let (handler, mapper, _secrets) = handler_with_real_db(&dir).await;
 
         let created = handler
             .save_source(
@@ -1026,5 +1071,203 @@ mod tests {
         assert!(missing.contains("m-real"), "错误应列出可用编码：{missing}");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ─── task-89：token 里的 `${name}` 占位符（与看板 http 桥接同一套密钥机制） ──────────
+
+    /// 占位符用例用：链路源 PO（`token` 传密文；明文/占位符都由上层加密后写入）
+    fn placeholder_source_po(
+        code: &str,
+        base_url: &str,
+        token_cipher: &str,
+    ) -> crab_storage::ObsSourcePo {
+        crab_storage::ObsSourcePo {
+            id: 0,
+            code: code.to_string(),
+            kind: OBS_SOURCE_KIND_TRACE.to_string(),
+            name: "占位符测试源".to_string(),
+            tags: String::new(),
+            api_type: "jaeger".to_string(),
+            base_url: base_url.to_string(),
+            series_path: String::new(),
+            tag_queries: String::new(),
+            auth_scheme: "bearer".to_string(),
+            token: token_cipher.to_string(),
+            allowlist: "127.0.0.1".to_string(),
+            allow_intranet: true,
+            remark: String::new(),
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    /// 密钥管理里的登记项（`mutil_work_secret_key`）
+    fn secret_po(name: &str, content: &str) -> crab_storage::SecretKeyPo {
+        crab_storage::SecretKeyPo {
+            id: format!("sk-{name}"),
+            name: name.to_string(),
+            content: content.to_string(),
+            description: None,
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    fn svc_req() -> OpsTraceQueryReq {
+        OpsTraceQueryReq {
+            service: Some("svc".to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// task-89 ①+⑤：token 存 `${name}` 时**落库的是占位符本身**（不是明文、也不是解析值）；
+    /// 未登记的引用在**创建时**就点名报错且不落库；回读 VO 不含任何密钥字段。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn save_source_validates_placeholder_existence_and_stores_placeholder() {
+        const PLAIN: &str = "sk-SECRET-PLAIN-9876";
+        let dir = temp_data_dir("placeholder-save");
+        let (handler, obs_mapper, secret_mapper) = handler_with_real_db(&dir).await;
+        secret_mapper
+            .insert(&secret_po("known_one", PLAIN))
+            .await
+            .expect("登记密钥");
+
+        let dto = |code: &str, token: Option<&str>| OpsObsSourceSaveDto {
+            update: false,
+            code: code.to_string(),
+            api_type: Some("prometheus".to_string()),
+            base_url: Some("http://127.0.0.1:9090".to_string()),
+            token: token.map(|t| t.to_string()),
+            ..Default::default()
+        };
+
+        // 未登记 → 创建时即报错、点名占位符、不落库，且不含密钥值
+        let err = handler
+            .save_source("metric", dto("ph-bad", Some("${nope_missing}")))
+            .unwrap_err();
+        assert!(
+            err.contains("密钥占位符 ${nope_missing} 未在密钥管理中登记"),
+            "{err}"
+        );
+        assert!(!err.contains(PLAIN), "错误不得含密钥值：{err}");
+        assert!(
+            obs_mapper
+                .select_by_code("metric", "ph-bad")
+                .await
+                .unwrap()
+                .is_none(),
+            "占位符校验失败不得落库"
+        );
+
+        // 已登记 → 通过；库里存的就是占位符本身
+        let vo = handler
+            .save_source("metric", dto("ph-ok", Some("${known_one}")))
+            .expect("创建应成功");
+        assert_eq!(vo.code, "ph-ok");
+        let po = obs_mapper
+            .select_by_code("metric", "ph-ok")
+            .await
+            .unwrap()
+            .expect("应落库");
+        let stored = crate::config::credential_crypto::decrypt(&dir, &po.token).expect("解密");
+        assert_eq!(stored, "${known_one}", "落库必须是占位符本身");
+        assert!(!stored.contains(PLAIN), "绝不落库明文");
+        // ⑤ 回读 VO 不含 key/token 类字段（无密钥明文、也无解析值）
+        let vo_json = serde_json::to_string(&vo).unwrap();
+        assert!(
+            !vo_json.contains(PLAIN) && !vo_json.contains("known_one"),
+            "回读结果不得含密钥/占位符：{vo_json}"
+        );
+    }
+
+    /// task-89 ②④⑤：查询前**即时解析**——真实请求头里带的是解出的密钥（不是占位符字面量），
+    /// 返回值不含密钥；明文 token 老路径对照不回归。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn placeholder_token_is_resolved_into_request_header_but_never_returned() {
+        const PLAIN: &str = "sk-SECRET-PLAIN-9876";
+        const BODY: &str = r#"{"data":[{"traceID":"t-1","spans":[]}]}"#;
+        let dir = temp_data_dir("placeholder-query");
+        let (handler, obs_mapper, secret_mapper) = handler_with_real_db(&dir).await;
+        secret_mapper
+            .insert(&secret_po("secret_auth", PLAIN))
+            .await
+            .expect("登记密钥");
+
+        let stub = StubHttp::start(http_response("200 OK", BODY));
+        let cipher =
+            crate::config::credential_crypto::encrypt(&dir, "${secret_auth}").expect("加密占位符");
+        obs_mapper
+            .insert(&placeholder_source_po("ph-jaeger", &stub.base_url(), &cipher))
+            .await
+            .expect("写占位符源");
+
+        let value = handler.query_traces("ph-jaeger", &svc_req()).expect("查询应成功");
+        let raw = stub.request().to_ascii_lowercase();
+        // ② 请求头带的是**解出的密钥**
+        assert!(
+            raw.contains(&format!("authorization: bearer {}", PLAIN.to_ascii_lowercase())),
+            "请求头必须带解出的密钥：{raw}"
+        );
+        // 占位符名/字面量绝不发出去
+        assert!(
+            !raw.contains("secret_auth") && !raw.contains("${"),
+            "不得把占位符字面量发给上游：{raw}"
+        );
+        // ⑤ 返回结果里没有密钥（也没有占位符名）
+        let out = serde_json::to_string(&value).unwrap();
+        assert!(!out.contains(PLAIN), "返回结果不得含密钥：{out}");
+        assert!(!out.contains("secret_auth"), "{out}");
+
+        // ④ 明文 token 老路径：照旧解密后直接发（同一套请求构造，不受占位符改动影响）
+        let stub_plain = StubHttp::start(http_response("200 OK", BODY));
+        let plain_cipher =
+            crate::config::credential_crypto::encrypt(&dir, PLAIN).expect("加密明文");
+        obs_mapper
+            .insert(&placeholder_source_po(
+                "plain-jaeger",
+                &stub_plain.base_url(),
+                &plain_cipher,
+            ))
+            .await
+            .expect("写明文源");
+        handler
+            .query_traces("plain-jaeger", &svc_req())
+            .expect("明文路径查询应成功");
+        let raw_plain = stub_plain.request().to_ascii_lowercase();
+        assert!(
+            raw_plain.contains(&format!("authorization: bearer {}", PLAIN.to_ascii_lowercase())),
+            "明文路径必须照旧可用：{raw_plain}"
+        );
+    }
+
+    /// task-89 ③：引用的密钥不存在 ⇒ 明确报错并**点名占位符**；错误里不含已登记密钥的值，
+    /// 且**停在解析阶段没有发请求**（base_url 指向无人监听的端口，若先发请求会变成连接错误）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn missing_placeholder_reports_name_without_leaking_secret() {
+        const PLAIN: &str = "sk-SECRET-PLAIN-9876";
+        let dir = temp_data_dir("placeholder-missing");
+        let (handler, obs_mapper, secret_mapper) = handler_with_real_db(&dir).await;
+        secret_mapper
+            .insert(&secret_po("known_one", PLAIN))
+            .await
+            .expect("登记密钥");
+        // 同时引用「已登记」与「未登记」：报错只能点名未登记的那个，绝不能带出已登记密钥的值
+        let cipher = crate::config::credential_crypto::encrypt(&dir, "${known_one}-${nope_missing}")
+            .expect("加密");
+        obs_mapper
+            .insert(&placeholder_source_po(
+                "mix-jaeger",
+                "http://127.0.0.1:9",
+                &cipher,
+            ))
+            .await
+            .expect("写源");
+
+        let err = handler.query_traces("mix-jaeger", &svc_req()).unwrap_err();
+        assert!(
+            err.starts_with("密钥占位符 ${nope_missing} 未在密钥管理中登记"),
+            "必须点名占位符、且停在解析阶段（不是连接错误）：{err}"
+        );
+        assert!(!err.contains(PLAIN), "错误不得含已登记密钥的值：{err}");
     }
 }

@@ -32,6 +32,7 @@ pub mod ops_scan_rules;
 pub mod os_commands;
 pub mod os_probe;
 pub mod plugin_connection_pool;
+pub mod secret_placeholders;
 pub mod shell_session_pool;
 pub mod ssh_connection_pool;
 pub mod time_format;
