@@ -377,7 +377,10 @@ const config = {
             userId: res?.userId || '',
             tokenConfigured: !!res?.configured,
             clientRunning: !!res?.clientRunning,
-            runtimeError: '',
+            // 运行期最近一次失败原因（后端 WeixinConfigVo.runtimeError）：此前被硬编码为空串，面板永远看不到
+            runtimeError: res?.runtimeError || '',
+            // 会话是否已失效（后端类型化标志，网关 errcode=-14）：Token 已保存 ≠ 会话可用
+            sessionExpired: !!res?.sessionExpired,
         }
     },
     async updateWeixinConfig({enabled, baseUrl}: {enabled?: boolean, baseUrl?: string}) {

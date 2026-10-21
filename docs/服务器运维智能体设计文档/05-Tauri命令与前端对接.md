@@ -48,7 +48,7 @@
 
 > 前端未调用；运维侧的图谱弹窗实际使用 `ops_kg_graph` / `ops_kg_node_detail`（见 6.21）。
 
-### 6.5 智能体配置（20 个，commands/agent_config.rs，lib.rs:981-1001）
+### 6.5 智能体配置（22 个，commands/agent_config.rs，lib.rs:981-1001）
 
 | 命令 | 说明 |
 |------|------|
@@ -58,9 +58,10 @@
 | `get_agent_soul_content` / `update_agent_soul_content` | 灵魂内容（`soulContent` 配置项） |
 | `get_wecom_config` / `update_wecom_config` | 企业微信渠道配置 |
 | `get_feishu_config` / `update_feishu_config` | 飞书渠道配置 |
-| `get_weixin_config` / `update_weixin_config` | 微信渠道配置 |
+| `get_weixin_config` / `update_weixin_config` | 微信渠道配置（`weixinConfig`）；读取回传运行态 `clientRunning` / `runtimeError` / `sessionExpired`（该字段为 true 时前端把「已绑定」替换为「会话已失效，请重新扫码」）；`botToken` 等敏感字段置空不回传，保存后 `refresh_channel_runtime` 热重启，启动失败返回业务错误而非仅提示保存成功 |
+| `get_channel_display_config` / `update_channel_display_config` | 渠道通用「消息展示」配置（与具体渠道无关，存 `channelDisplayConfig`）；`update` 为 `Option<bool>` + `serde(default)`，**缺字段＝不覆盖**；保存后无需重启渠道（每条入站实时读取），两开关默认关闭（`agent_config.rs:379-411`） |
 | `get_tool_categories` / `get_tool_permissions` / `update_tool_permissions` | 工具分类与工具权限读写 |
-| `start_weixin_qr_login` / `get_weixin_qr_login_status` / `get_weixin_qr_login_image` | 微信扫码登录（`get_weixin_qr_login_image` 前端未调用） |
+| `start_weixin_qr_login` / `get_weixin_qr_login_status` / `get_weixin_qr_login_image` | 微信扫码登录；`status` 轮询到 `success` 即落 `enabled=true` 并启动渠道实例（无实例 / 旧 token / 残留运行错误时重建），扫码后无需再手动保存启用（`agent_config.rs:508-640`；`get_weixin_qr_login_image` 前端未调用） |
 
 ### 6.6 技能管理（6 个，commands/skill.rs，lib.rs:1002-1008）
 
@@ -332,7 +333,7 @@
 | ops | `api/moudels/ops.ts` | 运维全部命令：资产/指标/告警/对话/子智能体历史/审计/远程备份/网关/通知/快捷操作/分组/知识图谱/预测（日月年序列）/报表（含告警分析报告） |
 | datasource | `api/moudels/datasource.ts` | 数据源全部 17 个命令（与 6.24b 一一对应），并定义 `ops_db_command_*` 事件 payload 类型（仿 ops_command_*） |
 | opsScan | `api/moudels/opsScan.ts` | 自动扫描全部 9 个命令：规则列表/启停、任务列表/保存/删除/立即执行、隐患分页/状态更新/批量状态更新（与 6.24 一一对应） |
-| config | `api/moudels/config.ts` | 系统配置 + 智能体配置 + 工具权限 + wecom/feishu/weixin 渠道配置 + 微信扫码登录 |
+| config | `api/moudels/config.ts` | 系统配置 + 智能体配置 + 工具权限 + wecom/feishu/weixin 渠道配置 + 微信扫码登录 + 渠道通用消息展示（`get_channel_display_config` / `update_channel_display_config`） |
 | mcp | `api/moudels/mcp.ts` | MCP 服务器全部 13 个命令 |
 | schedule | `api/moudels/schedule.ts` | 定时任务命令 |
 | secretKey | `api/moudels/secretKey.ts` | 密钥管理命令 |
@@ -384,7 +385,7 @@
 | 系统配置 | SystemSettingsPanel | System ID、ReAct 参数、会话窗口等 |
 | 运维配置 | OpsSettingsPanel | 采集间隔、确认阈值、CPU/内存/磁盘阈值、失联判定、「自动处理告警」开关（`opsAlertAutoHandle`，默认 true，关闭则定时报表仅分析不处理，`OpsSettingsPanel.vue:131-143`）等；含「数据库指标采集」区块（数据源采集间隔/保留、SQL 执行确认等级 `opsDbConfirmLevel`、只读模式 `opsDbReadOnlyEnabled`、主密钥状态与重置——重置后已加密凭证不可解密需重新录入，`OpsSettingsPanel.vue:454-528`） |
 | 通知设置 | NotifySettingsPanel | 通知渠道管理 |
-| 通道配置 | ChannelSettingsPanel（+ WeixinChannelPanel） | 企业微信/飞书/微信渠道，微信扫码登录 |
+| 通道配置 | ChannelSettingsPanel（+ ChannelDisplayPanel / WeixinChannelPanel） | 顶部「消息展示」小节（`ChannelDisplayPanel.vue`，**所有渠道通用**、两开关默认关闭，并入页面既有保存流程、无独立保存按钮）+ 企业微信/飞书/微信渠道，微信扫码登录 |
 | 密钥配置 | SecretKeySettingsPanel | 密钥 CRUD |
 | 工具权限 | ToolPermissionPanel | 工具分类与按工具授权开关；脚本执行类工具（execCommand / runCommand / execSql，`ToolPermissionPanel.vue:47-48`）选「每次询问」时展示二级确认等级下拉（safe/low/medium/high/critical，不含 auto），存 `toolPermissions` 复合格式 |
 | 灵魂内容 | SoulSettingsPanel | 运维助手提示词（`soulContent`） |
@@ -444,4 +445,5 @@
 - **审计查询**：kw/risk/status 变更 200ms 防抖重新查询（`stores/audit.ts:47-50`）。
 - **网关状态卡 / 仪表盘**：均 60s 定时刷新；仪表盘另监听 `ops_alert_analyzed` 即时刷新。
 - **皮肤热更新**：`skin-changed` 事件触发前端重新加载激活皮肤的 CSS 变量，无需重启。
+- **微信会话失效可见性**：网关 `errcode=-14` 且有限恢复失败后，渠道置类型化 `sessionExpired` 标志并退出长轮询；通道配置页据此把状态显示为「会话已失效」并提示重新扫码，后端另每 10s 轮询该标志、由可用变失效时弹一次桌面通知（见 03 篇 §4.14）。
 - **告警分析报告**：ReportsPage 的第 4 种报表类型 `alert`（`ReportsPage.vue:27`）——**无手动生成入口**，报告由后端在每条告警排查成功（done）后即时生成（正文=智能体最终回答），完成经 `ops_alert_report_generated` 事件自动刷新列表；列表项以生成时间（createdAt）为主标题，一天可有多份；正文 Markdown 渲染（MarkdownContent），不显示统计摘要，不提供 Excel 导出（导出按钮仅 `type !== 'alert'` 时显示，`ReportsPage.vue:308`）。
