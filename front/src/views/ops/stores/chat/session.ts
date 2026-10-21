@@ -39,6 +39,12 @@ export interface SessionDeps {
     readyRef: { value: boolean }
     // Methods
     findSession: (id: string) => ChatSession | undefined
+    /**
+     * 按 id 取会话类别（store 的 `sessionKindOfId`，依据 `sessionMeta`：后端 `sessionKind` 优先、
+     * 缺字段按 id 前缀降级）。用于「默认选中 / 删除后兜底选中」时排除渠道会话（task-83），
+     * 与 `init()` 同一口径，不另立标准、不按标题猜。
+     */
+    sessionKindOfId: (id: string) => SessionKind
     setCurrentId: (id: string) => void
     setAgentId: (id: string) => void
     setReady: (v: boolean) => void
@@ -233,7 +239,14 @@ export async function removeSession(id: string, deps: SessionDeps) {
     if (deps.lastRunSessionId === id) deps.setLastRunSessionId('')
     if (deps.expectingSessionId === id) deps.setExpectingSessionId('')
     if (deps.currentIdRef.value === id) {
-        deps.setCurrentId(deps.sessionsRef.value.find((s) => !s.archived)?.id ?? '')
+        // 删除的是**当前**会话：兜底改选「**最新的普通（非渠道）未归档会话**」；没有就留空。
+        // 与 `init()` 默认选中同一口径（task-83）：删掉当前会话后不得切进渠道会话
+        //（渠道会话只由用户显式点开或渠道侧驱动）；类别判定复用 store 的 `sessionKindOfId`。
+        // 被删的那条已在上面从 `sessionsRef` 移除，故此处无需再排除它。
+        deps.setCurrentId(
+            deps.sessionsRef.value.find((s) => !s.archived && deps.sessionKindOfId(s.id) !== 'channel')
+                ?.id ?? ''
+        )
     }
 }
 

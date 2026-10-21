@@ -619,6 +619,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         agentIdRef: agentId,
         readyRef: ready,
         findSession,
+        sessionKindOfId,
         setCurrentId: (id: string) => { currentId.value = id },
         setAgentId: (id: string) => { agentId.value = id },
         setReady: (v: boolean) => { ready.value = v },
