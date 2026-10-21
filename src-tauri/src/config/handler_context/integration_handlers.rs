@@ -390,22 +390,19 @@ fn collect_http_exec_placeholder_names(
 
 /// 按名精确读取密钥值（`get_content_by_name`）：命中 → Some，未登记 → None。
 /// 只查本次请求真正用到的名字，条数不受任何 list 上限影响；读库失败 → Err（不静默降级）。
+///
+/// 实现收敛到 `config/secret_placeholders.rs`（**唯一一份 by-name 取密钥实现**），
+/// 这里只做错误类型转换，错误文案与收敛前逐字一致。
 async fn lookup_placeholder_secrets(
     mapper: &Arc<dyn crab_storage::SecretKeyMapper>,
     names: &[String],
 ) -> Result<HashMap<String, String>, String> {
-    let mut secrets = HashMap::with_capacity(names.len());
-    for name in names {
-        match mapper.get_content_by_name(name).await {
-            Ok(Some(content)) => {
-                secrets.insert(name.clone(), content);
-            }
-            // 未登记：不放进 map，交给解析器给出「未在密钥管理中登记」的明确错误
-            Ok(None) => {}
-            Err(e) => return Err(format!("读取密钥管理失败: {e}")),
-        }
-    }
-    Ok(secrets)
+    crate::config::secret_placeholders::load_secret_map_with(mapper, names)
+        .await
+        .map_err(|e| match e {
+            crate::error::AppError::Business(msg) | crate::error::AppError::Validation(msg) => msg,
+            other => other.to_string(),
+        })
 }
 
 /// 就地解析 URL / headers / params / body 中的 `${name}`（未登记 → `Validation` 错误点名）

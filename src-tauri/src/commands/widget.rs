@@ -447,88 +447,13 @@ async fn load_secret_map(
     load_secret_map_with(&state.secret_key_mapper, names).await
 }
 
-/// `load_secret_map` 的实现体（按名精确查；单独一层便于单测注入替身 mapper）
-async fn load_secret_map_with(
-    mapper: &std::sync::Arc<dyn crab_storage::SecretKeyMapper>,
-    names: &[String],
-) -> Result<std::collections::HashMap<String, String>, AppError> {
-    let mut secrets = std::collections::HashMap::with_capacity(names.len());
-    for name in names {
-        match mapper.get_content_by_name(name).await {
-            Ok(Some(content)) => {
-                secrets.insert(name.clone(), content);
-            }
-            // 未登记：不放进 map，交给 resolve_secret_placeholders 给出「未登记」文案
-            Ok(None) => {}
-            Err(e) => return Err(AppError::Business(format!("读取密钥管理失败: {e}"))),
-        }
-    }
-    Ok(secrets)
-}
-
-/// 解析字符串中的密钥占位符：`${name}`（name 限 ASCII 字母数字下划线）替换为密钥值。
-///
-/// - 未登记的名称 → 报错（不静默发送占位符原文，避免上游把占位符当凭证造成困惑）
-/// - 名称为空或含其他字符的 `${...}` → 视为普通文本原样保留
-/// - 只做单趟替换，密钥值中的 `${...}` 不再展开（防递归注入）
-pub(crate) fn resolve_secret_placeholders(
-    input: &str,
-    secrets: &std::collections::HashMap<String, String>,
-) -> Result<String, AppError> {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        if let Some((name, remain)) = take_placeholder_name(after) {
-            match secrets.get(name) {
-                Some(value) => out.push_str(value),
-                None => {
-                    return Err(AppError::Validation(format!(
-                        "密钥占位符 ${{{name}}} 未在密钥管理中登记，请先在 设置-密钥管理 中添加"
-                    )))
-                }
-            }
-            rest = remain;
-            continue;
-        }
-        // 非法占位符形态：原样输出 "${" 并继续扫描其余部分
-        out.push_str("${");
-        rest = after;
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-/// 从 `${` 之后的内容里取出一个合法占位符名：名称非空且仅字母数字下划线。
-/// 返回 `(名称, 剩余串)`；形态非法（空名 / 含非法字符 / 无 `}`）→ None（由调用方按普通文本处理）。
-/// 占位符名的字符集口径在此**单点定义**，解析与预扫描共用，避免两处规则漂移。
-fn take_placeholder_name(rest: &str) -> Option<(&str, &str)> {
-    let end = rest.find('}')?;
-    let name = &rest[..end];
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return None;
-    }
-    Some((name, &rest[end + 1..]))
-}
-
-/// 预扫描：收集文本中出现的全部 `${name}` 占位符名（去重、保持出现顺序）。
-/// 用于**按名精确查库**——避免 `list(limit)` 因条数截断把靠后的密钥误报成「未登记」。
-pub(crate) fn collect_placeholder_names(input: &str, out: &mut Vec<String>) {
-    let mut rest = input;
-    while let Some(start) = rest.find("${") {
-        let after = &rest[start + 2..];
-        match take_placeholder_name(after) {
-            Some((name, remain)) => {
-                if !out.iter().any(|n| n == name) {
-                    out.push(name.to_string());
-                }
-                rest = remain;
-            }
-            None => rest = after,
-        }
-    }
-}
+// 占位符的语法解析与「按名取密钥」实现已收敛到 `config/secret_placeholders.rs`（**唯一一份**）。
+// 这里只做同路径再导出，让看板桥接的既有调用点（本文件与 `integration_handlers.rs`）与
+// 既有单测无需改动；行为与文案完全不变（含 `[A-Za-z0-9_]` 口径、非法形态原样保留、
+// 「密钥占位符 ${name} 未在密钥管理中登记…」文案）。
+pub(crate) use crate::config::secret_placeholders::{
+    collect_placeholder_names, load_secret_map_with, resolve_secret_placeholders,
+};
 
 /// 错误消息脱敏：reqwest 错误通常内嵌完整请求 URL（含替换后的密钥），
 /// 将解析后的 URL 整串替换回占位符形式，防止密钥经错误消息回流到看板。
