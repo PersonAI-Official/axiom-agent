@@ -639,7 +639,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             :model-value="props.form.opsAlertAutoHandle"
                             @update:model-value="(value) => updateForm('opsAlertAutoHandle', Boolean(value))"
                         />
-                        <span class="inline-hint">开启后自动分析并修复未处理告警；关闭则仅分析不处理</span>
                     </el-form-item>
                     <el-form-item class="span-2">
                         <template #label>
@@ -734,7 +733,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             :model-value="props.form.opsDbAutoHandle"
                             @update:model-value="(value) => updateForm('opsDbAutoHandle', Boolean(value))"
                         />
-                        <span class="inline-hint">开启后自动分析并修复数据源告警；关闭则仅分析不处理</span>
                     </el-form-item>
                     <el-form-item class="span-2">
                         <template #label>
@@ -853,7 +851,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             :model-value="props.form.opsUrlProbeEnabled"
                             @update:model-value="(value) => updateForm('opsUrlProbeEnabled', Boolean(value))"
                         />
-                        <span class="inline-hint">定期访问服务/容器上登记的探测地址，通了就正常、不通就告警</span>
                     </el-form-item>
                     <el-form-item>
                         <template #label>
@@ -1230,7 +1227,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             :model-value="props.form.widgetHttpAllowIntranet"
                             @update:model-value="(value: boolean) => updateForm('widgetHttpAllowIntranet', value)"
                         />
-                        <div class="hint">内网服务（如内网部署的波塞冬、Prometheus）保持开启即可；关闭后仅可访问公网地址</div>
                     </el-form-item>
                 </div>
             </section>
