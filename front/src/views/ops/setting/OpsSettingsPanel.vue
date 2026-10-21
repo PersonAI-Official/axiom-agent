@@ -13,6 +13,7 @@ import {
 } from './useSettingsForm'
 import ObsSourceDialog from '../components/ObsSourceDialog.vue'
 import type { ObsSourceKind } from '../components/ObsSourceDialog.vue'
+import { inspectHeaderAllowlist } from './headerAllowlist'
 import { useOpsConfigStore } from '../stores/config'
 
 const props = defineProps<{
@@ -106,6 +107,11 @@ watch(activeTab, (name) => {
 
 /** 当前指标采集方式：恒为 SSH 脚本采集（外部指标源只服务智能体工具与看板查询，不参与采集） */
 const metricSourceText = computed(() => 'SSH 脚本采集（完整采集脚本，含服务/容器/端口与访问探测）')
+
+/** 看板 HTTP 请求头白名单的逐行校验结果：error 阻止保存，warn（重复头名）仅提示 */
+const headerAllowlistIssues = computed(() => inspectHeaderAllowlist(props.form.widgetHttpHeaderAllowlist))
+const headerAllowlistErrors = computed(() => headerAllowlistIssues.value.filter((issue) => issue.level === 'error'))
+const headerAllowlistWarns = computed(() => headerAllowlistIssues.value.filter((issue) => issue.level === 'warn'))
 
 /** 从 invokeCommand 抛出的错误取可展示原因（业务错误与原生错误都已带 message） */
 function errorReason(err: unknown): string {
@@ -1222,6 +1228,33 @@ const DB_REJECT_LEVEL_OPTIONS = [
                             @update:model-value="(value: string) => updateForm('widgetHttpAllowlist', value)"
                         />
                         <div class="hint">保存后即时生效；不在白名单的请求会被拒绝并在看板显示占位提示</div>
+                    </el-form-item>
+                    <el-form-item class="span-2">
+                        <template #label>
+                            <span>请求头白名单</span>
+                            <el-tooltip
+                                content="看板通过 window.axiom.getData('http', …) 取数时允许透传的请求头名（每行一个，大小写不敏感），用于透传业务网关自己的作用域/租户头。authorization / content-type / accept 三个内置头始终放行，下面的名单是在此之外**追加**放行；留空 = 只有内置三头。未放行的请求头会被后端明确拒绝并报错（不再静默丢弃），看板把该错误显示给用户即可。"
+                                placement="top"
+                            >
+                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
+                            </el-tooltip>
+                        </template>
+                        <el-input
+                            type="textarea"
+                            :rows="4"
+                            :model-value="props.form.widgetHttpHeaderAllowlist"
+                            placeholder="例如：&#10;x-vendor-project&#10;x-tenant-id"
+                            @update:model-value="(value: string) => updateForm('widgetHttpHeaderAllowlist', value)"
+                        />
+                        <div v-for="issue in headerAllowlistErrors" :key="`e${issue.line}`" class="hint-error">
+                            ✕ 第 {{ issue.line }} 行「{{ issue.text }}」：{{ issue.reason }}
+                        </div>
+                        <div v-for="issue in headerAllowlistWarns" :key="`w${issue.line}`" class="hint">
+                            ！第 {{ issue.line }} 行「{{ issue.text }}」：{{ issue.reason }}
+                        </div>
+                        <div class="hint">
+                            在内置放行 authorization / content-type / accept 之外，追加放行下列请求头名；留空 = 只有内置三头。头名须为 RFC 7230 token（不含冒号、空格、换行），空行与 # 开头的注释行忽略，存在非法行时保存会被拦下
+                        </div>
                     </el-form-item>
                     <el-form-item class="span-2">
                         <template #label>

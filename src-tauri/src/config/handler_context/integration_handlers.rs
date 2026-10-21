@@ -334,8 +334,12 @@ impl SearchClient for TauriSearchClient {
 /// HTTP 请求处理器实现
 ///
 /// 使用 `reqwest::Client` 执行通用 HTTP 请求。
+/// 密钥占位符：URL / headers / params / body 中的 `${name}` 在发出前由密钥管理取值替换
+/// （与看板 http 桥同一口径：未登记或未注入 → 明确失败，绝不把占位符原样发出）。
 pub(super) struct TauriHttpExecHandler {
     client: reqwest::Client,
+    /// 密钥管理（`${name}` 解析用）；None = 未注入（测试场景），此时出现占位符即失败
+    secret_key_mapper: Option<Arc<dyn crab_storage::SecretKeyMapper>>,
 }
 
 impl TauriHttpExecHandler {
@@ -345,8 +349,87 @@ impl TauriHttpExecHandler {
                 .danger_accept_invalid_certs(true)
                 .build()
                 .unwrap_or_default(),
+            secret_key_mapper: None,
         }
     }
+
+    /// 注入密钥管理，使 `httpRequest` 支持 `${name}` 占位符（URL / headers / params / body）
+    pub fn with_secret_key_mapper(
+        mut self,
+        mapper: Arc<dyn crab_storage::SecretKeyMapper>,
+    ) -> Self {
+        self.secret_key_mapper = Some(mapper);
+        self
+    }
+}
+
+/// 预扫描这批文本（URL / 头值 / query 值 / body）里出现过的 `${name}` 占位符名（去重）。
+/// 返回空 = 不需要密钥，本次请求不查库；返回非空则**按名精确查**（不用 `list(limit)`，
+/// 否则密钥多于上限时靠后的名字会被误报成「未登记」）。
+fn collect_http_exec_placeholder_names(
+    url: &str,
+    headers: Option<&serde_json::Map<String, serde_json::Value>>,
+    params: Option<&serde_json::Map<String, serde_json::Value>>,
+    body: Option<&str>,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    crate::commands::widget::collect_placeholder_names(url, &mut names);
+    if let Some(b) = body {
+        crate::commands::widget::collect_placeholder_names(b, &mut names);
+    }
+    let values = headers
+        .into_iter()
+        .flat_map(|m| m.values())
+        .chain(params.into_iter().flat_map(|m| m.values()))
+        .filter_map(|v| v.as_str());
+    for v in values {
+        crate::commands::widget::collect_placeholder_names(v, &mut names);
+    }
+    names
+}
+
+/// 按名精确读取密钥值（`get_content_by_name`）：命中 → Some，未登记 → None。
+/// 只查本次请求真正用到的名字，条数不受任何 list 上限影响；读库失败 → Err（不静默降级）。
+async fn lookup_placeholder_secrets(
+    mapper: &Arc<dyn crab_storage::SecretKeyMapper>,
+    names: &[String],
+) -> Result<HashMap<String, String>, String> {
+    let mut secrets = HashMap::with_capacity(names.len());
+    for name in names {
+        match mapper.get_content_by_name(name).await {
+            Ok(Some(content)) => {
+                secrets.insert(name.clone(), content);
+            }
+            // 未登记：不放进 map，交给解析器给出「未在密钥管理中登记」的明确错误
+            Ok(None) => {}
+            Err(e) => return Err(format!("读取密钥管理失败: {e}")),
+        }
+    }
+    Ok(secrets)
+}
+
+/// 就地解析 URL / headers / params / body 中的 `${name}`（未登记 → `Validation` 错误点名）
+fn resolve_secrets_in_place(
+    url: &mut String,
+    headers: &mut Option<serde_json::Map<String, serde_json::Value>>,
+    params: &mut Option<serde_json::Map<String, serde_json::Value>>,
+    body: &mut Option<String>,
+    secrets: &HashMap<String, String>,
+) -> Result<(), crate::error::AppError> {
+    *url = crate::commands::widget::resolve_secret_placeholders(url, secrets)?;
+    if let Some(b) = body.as_mut() {
+        *b = crate::commands::widget::resolve_secret_placeholders(b, secrets)?;
+    }
+    for map in [headers.as_mut(), params.as_mut()].into_iter().flatten() {
+        for value in map.values_mut() {
+            if let Some(s) = value.as_str() {
+                *value = serde_json::Value::String(
+                    crate::commands::widget::resolve_secret_placeholders(s, secrets)?,
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 impl HttpExecHandler for TauriHttpExecHandler {
@@ -364,6 +447,7 @@ impl HttpExecHandler for TauriHttpExecHandler {
         let headers = headers.cloned();
         let params = params.cloned();
         let body = body.map(|s| s.to_string());
+        let secret_mapper = self.secret_key_mapper.clone();
 
         block_on_async(async move {
             let method = match method.to_uppercase().as_str() {
@@ -375,6 +459,44 @@ impl HttpExecHandler for TauriHttpExecHandler {
                 "HEAD" => reqwest::Method::HEAD,
                 _ => reqwest::Method::GET,
             };
+
+            // ── 密钥占位符解析（仅当文本真的含 `${` 时才读密钥库） ──
+            // 未注入密钥管理 / 读库失败 / 占位符未登记 → 直接失败并说明原因，不发出占位符原文
+            let placeholder_url = url.clone();
+            let mut url = url;
+            let mut headers = headers;
+            let mut params = params;
+            let mut body = body;
+            let placeholder_names =
+                collect_http_exec_placeholder_names(&url, headers.as_ref(), params.as_ref(), body.as_deref());
+            if !placeholder_names.is_empty() {
+                let Some(mapper) = secret_mapper.as_ref() else {
+                    return HttpResponse {
+                        status_code: 0,
+                        headers: HashMap::new(),
+                        body: "未发起请求: 请求含 ${...} 密钥占位符，但当前上下文未注入密钥管理".to_string(),
+                    };
+                };
+                let secrets = match lookup_placeholder_secrets(mapper, &placeholder_names).await {
+                    Ok(secrets) => secrets,
+                    Err(e) => {
+                        return HttpResponse {
+                            status_code: 0,
+                            headers: HashMap::new(),
+                            body: format!("未发起请求: {e}"),
+                        }
+                    }
+                };
+                if let Err(e) =
+                    resolve_secrets_in_place(&mut url, &mut headers, &mut params, &mut body, &secrets)
+                {
+                    return HttpResponse {
+                        status_code: 0,
+                        headers: HashMap::new(),
+                        body: format!("未发起请求: {e}"),
+                    };
+                }
+            }
 
             let mut req = client.request(method, &url);
 
@@ -407,7 +529,13 @@ impl HttpExecHandler for TauriHttpExecHandler {
                     HttpResponse { status_code, headers: resp_headers, body }
                 }
                 Err(e) => {
-                    HttpResponse { status_code: 0, headers: HashMap::new(), body: format!("请求失败: {}", e) }
+                    // 错误消息可能内嵌已替换密钥的 URL → 替换回占位符形式，防密钥回流对话
+                    let msg = crate::commands::widget::sanitize_error_message(
+                        e.to_string(),
+                        &url,
+                        &placeholder_url,
+                    );
+                    HttpResponse { status_code: 0, headers: HashMap::new(), body: format!("请求失败: {msg}") }
                 }
             }
         })
@@ -706,5 +834,181 @@ mod tests {
     fn web_fetch_handler_unreachable_server_returns_error() {
         let handler = TauriWebFetchHandler::new();
         let _ = &handler.client;
+    }
+
+    // ==================== httpRequest 密钥占位符（${name}） ====================
+
+    fn secret_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn json_map(pairs: &[(&str, &str)]) -> serde_json::Map<String, serde_json::Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
+            .collect()
+    }
+
+    /// 预扫描：四处（URL / 头 / query / body）都扫，去重；非法形态与无占位符不产生名字
+    #[test]
+    fn http_exec_placeholder_names_collected_from_all_four_sources() {
+        assert_eq!(
+            collect_http_exec_placeholder_names("https://h/q?token=${tok}", None, None, None),
+            vec!["tok"]
+        );
+        let names = collect_http_exec_placeholder_names(
+            "https://h/${tok}",
+            Some(&json_map(&[("Authorization", "Bearer ${tok}"), ("X-Id", "${proj}")])),
+            Some(&json_map(&[("p", "${env}")])),
+            Some("{\"t\":\"${tok}\"}"),
+        );
+        // 去重且保持出现顺序：url 先，然后 headers/params/body
+        assert_eq!(names, vec!["tok", "proj", "env"]);
+        // 无占位符 / 非法形态（空名、含非法字符、未闭合）→ 空，不查库
+        assert!(collect_http_exec_placeholder_names(
+            "https://h/q?token=plain",
+            Some(&json_map(&[("X-A", "${}")])),
+            Some(&json_map(&[("b", "${not-a-secret}")])),
+            Some("${unclosed"),
+        )
+        .is_empty());
+        // 非字符串头值不参与（不会被替换，也不触发查库）
+        let mut num_map = serde_json::Map::new();
+        num_map.insert("X-N".to_string(), serde_json::Value::Number(1.into()));
+        assert!(collect_http_exec_placeholder_names("https://h/", Some(&num_map), None, None).is_empty());
+    }
+
+    /// 密钥数超过 `list(limit)` 上限时，按名查仍能命中靠后的名字
+    /// （旧实现先 `list(100)` 再查 map，会把 secret_150 误报成「未登记」）
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn secret_lookup_by_name_ignores_list_limit() {
+        let mapper: Arc<dyn crab_storage::SecretKeyMapper> = Arc::new(ManySecretsMapper { count: 150 });
+        // 复现隐患：list 上限截断，前 100 条之外看不到
+        assert_eq!(mapper.list(100).await.unwrap().len(), 100);
+        assert!(!mapper.list(100).await.unwrap().iter().any(|po| po.name == "secret_150"));
+        // 按名精确查：命中
+        let secrets = lookup_placeholder_secrets(&mapper, &["secret_150".to_string()]).await.unwrap();
+        assert_eq!(secrets.get("secret_150").map(String::as_str), Some("v150"));
+        // 未登记的名字：不报读库错误，交给解析器给出「未登记」文案
+        let secrets = lookup_placeholder_secrets(&mapper, &["secret_nope".to_string()]).await.unwrap();
+        assert!(secrets.is_empty());
+        let err = resolve_secrets_in_place(
+            &mut "https://h/?t=${secret_nope}".to_string(),
+            &mut None,
+            &mut None,
+            &mut None,
+            &secrets,
+        )
+        .unwrap_err();
+        // 逐字锁定未登记文案（与看板 http 桥共用同一句）
+        assert_eq!(
+            match &err {
+                crate::error::AppError::Validation(m) => m.as_str(),
+                other => panic!("应为 Validation 错误，实际: {other:?}"),
+            },
+            "密钥占位符 ${secret_nope} 未在密钥管理中登记，请先在 设置-密钥管理 中添加"
+        );
+    }
+
+    /// 测试替身：可造出"密钥数 > list 上限"的场景
+    struct ManySecretsMapper {
+        count: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl crab_storage::SecretKeyMapper for ManySecretsMapper {
+        async fn get_content_by_name(
+            &self,
+            name: &str,
+        ) -> crab_storage::Result<Option<String>> {
+            let idx: usize = name.trim_start_matches("secret_").parse().unwrap_or(0);
+            if (1..=self.count).contains(&idx) {
+                Ok(Some(format!("v{idx}")))
+            } else {
+                Ok(None)
+            }
+        }
+        async fn list(&self, limit: i64) -> crab_storage::Result<Vec<crab_storage::SecretKeyPo>> {
+            let n = (limit.max(0) as usize).min(self.count);
+            Ok((1..=n)
+                .map(|i| crab_storage::SecretKeyPo {
+                    id: format!("id{i}"),
+                    name: format!("secret_{i}"),
+                    content: format!("v{i}"),
+                    description: None,
+                    create_time: None,
+                    update_time: None,
+                })
+                .collect())
+        }
+        async fn insert(&self, _po: &crab_storage::SecretKeyPo) -> crab_storage::Result<()> {
+            Ok(())
+        }
+        async fn update(&self, _po: &crab_storage::SecretKeyPo) -> crab_storage::Result<()> {
+            Ok(())
+        }
+        async fn delete(&self, _id: &str) -> crab_storage::Result<()> {
+            Ok(())
+        }
+        async fn delete_by_name(&self, _name: &str) -> crab_storage::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 四处（URL / 头 / query / 体）都要替换；未登记 → 明确报错点名，不原样发送
+    #[test]
+    fn resolve_secrets_in_place_covers_url_headers_params_body() {
+        let secrets = secret_map(&[("tok", "S3CR3T")]);
+        let mut url = "https://h/api?token=${tok}".to_string();
+        let mut headers = Some(json_map(&[("Authorization", "Bearer ${tok}"), ("X-Plain", "keep")]));
+        let mut params = Some(json_map(&[("p", "${tok}")]));
+        let mut body = Some("{\"t\":\"${tok}\"}".to_string());
+        resolve_secrets_in_place(&mut url, &mut headers, &mut params, &mut body, &secrets).unwrap();
+        assert_eq!(url, "https://h/api?token=S3CR3T");
+        assert_eq!(
+            headers.as_ref().unwrap()["Authorization"].as_str(),
+            Some("Bearer S3CR3T")
+        );
+        assert_eq!(headers.as_ref().unwrap()["X-Plain"].as_str(), Some("keep"));
+        assert_eq!(params.as_ref().unwrap()["p"].as_str(), Some("S3CR3T"));
+        assert_eq!(body.as_deref(), Some("{\"t\":\"S3CR3T\"}"));
+
+        // 未登记的占位符 → Validation 错误且点名（绝不把 `${missing}` 发出去）
+        let mut bad_url = "https://h/?token=${missing}".to_string();
+        let err = resolve_secrets_in_place(
+            &mut bad_url,
+            &mut None,
+            &mut None,
+            &mut None,
+            &secrets,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, crate::error::AppError::Validation(ref m) if m.contains("missing")),
+            "{err:?}"
+        );
+    }
+
+    /// 未注入密钥管理时，含占位符的请求直接失败（不静默透传）；不含占位符不受影响
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_exec_without_secret_mapper_fails_fast_on_placeholder() {
+        let handler = TauriHttpExecHandler::new();
+        assert!(handler.secret_key_mapper.is_none());
+        // 无占位符 → 不需要密钥，不会因未注入而失败（走到网络层，返回 0/非 0 状态码均可）
+        let resp = handler.execute("GET", "http://127.0.0.1:1/plain", None, None, None);
+        assert!(!resp.body.contains("未注入密钥管理"), "{}", resp.body);
+        // 含占位符 → 明确失败且说明原因（status 0），不发生真实请求
+        let mut headers = serde_json::Map::new();
+        headers.insert(
+            "Authorization".to_string(),
+            serde_json::Value::String("Bearer ${tok}".to_string()),
+        );
+        let resp = handler.execute("GET", "http://127.0.0.1:1/x", Some(&headers), None, None);
+        assert_eq!(resp.status_code, 0);
+        // 逐字锁定（tools-obs 的 description 与此逐字对齐，改动必须双方同步）
+        assert_eq!(
+            resp.body,
+            "未发起请求: 请求含 ${...} 密钥占位符，但当前上下文未注入密钥管理"
+        );
     }
 }

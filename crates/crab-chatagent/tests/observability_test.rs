@@ -405,6 +405,20 @@ async fn list_trace_sources_is_kind_scoped_and_hints_when_empty() {
     assert!(result.success, "{}", result.result);
     assert!(result.result.contains("trace-prod"), "{}", result.result);
     assert!(!result.result.contains("\"code\": \"prod\""), "不得混入指标源");
+    // 智能体据此判断该源用哪种协议 → apiType 必须在；且**绝不回显 token/凭据**
+    assert!(
+        result.result.contains("\"apiType\": \"jaeger\""),
+        "清单缺 apiType：{}",
+        result.result
+    );
+    let lowered = result.result.to_ascii_lowercase();
+    for forbidden in ["token", "credential", "secret", "password"] {
+        assert!(
+            !lowered.contains(forbidden),
+            "链路源清单不得出现 {forbidden}：{}",
+            result.result
+        );
+    }
 
     // 空清单：空数组 + 可读提示
     let empty_tool = ListTraceSourcesTool::new(MockObservabilityHandler::empty());

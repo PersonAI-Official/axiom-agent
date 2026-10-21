@@ -55,14 +55,14 @@ impl HttpRequestTool {
 #[async_trait::async_trait]
 impl FunctionTool for HttpRequestTool {
     fn name(&self) -> &str { "httpRequest" }
-    fn description(&self) -> &str { "发送 HTTP 请求并返回响应结果；响应体最长返回 8000 字符，超出自动截断" }
+    fn description(&self) -> &str { "发送 HTTP 请求并返回响应结果；响应体最长返回 8000 字符，超出自动截断。url、headers、params、body 中的 ${密钥名} 占位符会在发出前由应用密钥表解析（例：headers 里写 \"Authorization\": \"Bearer ${myToken}\"）：模型只写占位符、绝不输出明文凭据；未登记的密钥名会导致请求不发出并返回说明，${ 的非法形态按普通文本处理。请求未发出或网络失败时不抛异常：返回 statusCode=0，body 原样给出后端中文说明（如「未发起请求: …」「请求失败: …」），请以该说明为准、不要凭空编造原因。本机不对目标主机做白名单限制，URL 由 skill 指引提供；非标准（各厂商自有的业务封装）接口用本工具，标准协议（Prometheus/Jaeger 等）请改用对应的指标/链路工具" }
     fn parameters(&self) -> Vec<FunctionToolParam> {
         vec![
-            FunctionToolParam::new("method", "string", Some(true), "请求方法: GET/POST/PUT/DELETE"),
-            FunctionToolParam::new("url", "string", Some(true), "请求 URL"),
-            FunctionToolParam::new("headers", "object", Some(false), "请求头 JSON 对象"),
-            FunctionToolParam::new("params", "object", Some(false), "查询参数 JSON 对象"),
-            FunctionToolParam::new("body", "string", Some(false), "请求体内容"),
+            FunctionToolParam::new("method", "string", Some(true), "请求方法：GET/POST/PUT/DELETE（其他值一律按 GET 发出）"),
+            FunctionToolParam::new("url", "string", Some(true), "请求 URL；可含 ${密钥名} 占位符（由应用密钥表解析），如 https://<host>/api/v1/query"),
+            FunctionToolParam::new("headers", "object", Some(false), "请求头 JSON 对象（可选；值须为字符串）：值支持 ${密钥名} 占位符，如 {\"Authorization\": \"Bearer ${secretName}\", \"x-<vendor>-project\": \"<project>\"}；未登记的密钥名会导致请求不发出并返回说明"),
+            FunctionToolParam::new("params", "object", Some(false), "查询参数 JSON 对象（可选；值须为字符串）：值支持 ${密钥名} 占位符"),
+            FunctionToolParam::new("body", "string", Some(false), "请求体内容（可选）：支持 ${密钥名} 占位符，如 {\"token\": \"${secretName}\"}"),
         ]
     }
     async fn execute(&self, arguments: Value) -> FunctionToolResult {

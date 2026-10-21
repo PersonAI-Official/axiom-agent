@@ -272,6 +272,45 @@ interface MockObsSourceRow {
 const mockObsSources: MockObsSourceRow[] = []
 let mockObsSourceSeq = 1
 
+/**
+ * mock 模式内置的演示密钥（真实密钥存储与占位符替换在 Rust `widget.rs`）：
+ * 仅为了让看板按文档里的 `${secretName}` 示例在 mock 下也能走通成功路径；
+ * 其余名称按后端**逐字**文案报「未登记」，避免 mock 假装成功。
+ */
+const mockSecretValues: Record<string, string> = { secretName: 'mock-secret-value' }
+
+/**
+ * 与后端 `resolve_secret_placeholders` 同语义：`${name}`（name 限字母数字下划线）替换为密钥值；
+ * 未登记的合法名称 → 逐字报错；非法形态（空名 / 含非法字符 / 无右花括号）按普通文本原样保留；
+ * 单次扫描、**不做递归展开**（密钥值里的 `${...}` 不再解析）。
+ */
+function resolveMockSecretPlaceholders(raw: string): string {
+    let out = ''
+    let rest = raw
+    for (;;) {
+        const start = rest.indexOf('${')
+        if (start < 0) {
+            out += rest
+            return out
+        }
+        out += rest.slice(0, start)
+        const after = rest.slice(start + 2)
+        const end = after.indexOf('}')
+        const name = end >= 0 ? after.slice(0, end) : ''
+        if (end >= 0 && name && /^[A-Za-z0-9_]+$/.test(name)) {
+            const value = mockSecretValues[name]
+            if (value === undefined) {
+                throw new Error(`密钥占位符 \${${name}} 未在密钥管理中登记，请先在 设置-密钥管理 中添加`)
+            }
+            out += value
+            rest = after.slice(end + 1)
+            continue
+        }
+        out += '${'
+        rest = after
+    }
+}
+
 function mockObsTimestamp(): string {
     const d = new Date()
     const pad = (n: number) => String(n).padStart(2, '0')
@@ -1219,6 +1258,36 @@ export async function handleMockCommand<T = unknown>(
     case 'widget_close_desktop_window':
         return delay(true as unknown as T)
     case 'widget_http_fetch': {
+        // 请求头白名单（system_config.widgetHttpHeaderAllowlist）：生效放行集合 =
+        // 内置三头（authorization/content-type/accept）∪ 登记名单（追加放行，大小写不敏感）；
+        // 解析同后端 parse_header_allowlist（trim + 小写、忽略空行与 `#` 注释行）；
+        // 拒绝文案与后端 widget.rs:364（`filter_allowed_headers`）**逐字一致**：分隔符「、」、
+// 设置入口路径「设置 → 运维配置 → 看板 → 请求头白名单」、内置三头署名「始终放行」
+        const req = (args?.req ?? {}) as Record<string, unknown>
+        const reqHeaders = (req.headers ?? {}) as Record<string, unknown>
+        // 密钥占位符先解析（与后端同序：先替换密钥，再做请求头放行校验）；解析结果只用于校验，
+        // 假响应的 url 仍用**占位符形式**回显——避免密钥经响应/错误消息回流看板
+        if (typeof req.url === 'string') resolveMockSecretPlaceholders(req.url)
+        for (const value of Object.values(reqHeaders)) {
+            if (typeof value === 'string') resolveMockSecretPlaceholders(value)
+        }
+        if (typeof req.body === 'string') resolveMockSecretPlaceholders(req.body)
+        const configured = String(
+            mock.mockConfigList.find((c) => c.configKey === 'widgetHttpHeaderAllowlist')?.configValue ?? '',
+        )
+            .split('\n')
+            .map((line) => line.trim().toLowerCase())
+            .filter((line) => Boolean(line) && !line.startsWith('#'))
+        const allowed = new Set(['authorization', 'content-type', 'accept'])
+        configured.forEach((name) => allowed.add(name))
+        const blocked = Object.keys(reqHeaders)
+            .filter((name) => !allowed.has(name.toLowerCase()))
+            .sort()
+        if (blocked.length) {
+            throw new Error(
+                `看板 HTTP 请求头未放行：${blocked.join('、')}（请在 设置 → 运维配置 → 看板 → 请求头白名单 中追加登记，每行一个头名，大小写不敏感；authorization / content-type / accept 始终放行）`,
+            )
+        }
         // Mock：回一段假 JSON（形状对齐真实响应 { status, body }），供看板开发联调
         const url = typeof args?.req?.url === 'string' ? args.req.url : ''
         const mockBody = JSON.stringify({

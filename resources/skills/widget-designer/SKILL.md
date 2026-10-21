@@ -43,13 +43,14 @@ const latest = await window.axiom.getData('metricLatest')
 // 定时刷新（行情/监控类自行决定刷新间隔，建议 ≥ 15s）
 setInterval(refresh, 30000)
 
-// 外部接口取数（受控代理：域名须在 设置-看板 HTTP 白名单，契约见数据源索引「HTTP」分组）
-const res = await window.axiom.getData('http', { url: 'https://prom.example.com/api/v1/query?query=up' })
+// 外部接口取数（受控代理：主机须在 设置 → 运维配置 → 看板 → 域名白名单；其余请求头须在 设置 → 运维配置 → 看板 → 请求头白名单追加登记，
+// authorization/content-type/accept 内置始终放行，未放行的头会被后端明确拒绝并报错；契约见数据源索引「HTTP」分组）
+const res = await window.axiom.getData('http', { url: 'https://<host>/api/v1/query?query=up' })
 // res = { status, body }，body 为响应文本，JSON 接口自行 JSON.parse
-// 鉴权 Token 用 ${密钥名} 占位符（密钥管理中登记），严禁把真实 Token 写进看板 HTML：
+// 凭据一律用 ${密钥名} 占位符（密钥管理中登记），严禁把真实 Token 写进看板 HTML：
 const auth = await window.axiom.getData('http', {
-  url: 'https://poseidon.example.com/api/v1/apps',
-  headers: { Authorization: 'Bearer ${poseidon_token}' },
+  url: 'https://<host>/api/monitor/<domain>/query/',
+  headers: { 'x-<vendor>-project': '${projectName}', Authorization: 'Bearer ${secretName}' },
 })
 
 // 推送订阅（可选；宿主转发采样轮次/告警分析等事件时触发，收到后刷新即可）

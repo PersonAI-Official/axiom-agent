@@ -248,7 +248,9 @@ pub async fn restore_pinned_windows(
 // 2. SSRF 防护：仅 http/https；回环/私网/链路本地/组播/未指定地址默认拒绝（域名先 DNS 解析再逐 IP 校验）；
 //    应用为本地单机部署、白名单即用户信任清单，「允许访问内网地址」默认开启
 //    （system_config.widgetHttpAllowIntranet 置 false 关闭），内网服务（如内网波塞冬）可直接使用
-// 3. 方法白名单 GET/POST；请求头仅透传 Authorization / Content-Type / Accept
+// 3. 方法白名单 GET/POST；请求头放行集合 = 内置 Authorization / Content-Type / Accept
+//    ∪ system_config.widgetHttpHeaderAllowlist（每行一个头名，大小写不敏感，忽略空行与
+//    # 注释；**追加放行**——登记业务头不会取消内置头）；未放行的头 → 明确报错并点名，不静默丢弃
 // 4. 限制：超时 ≤ 10s、请求体 ≤ 64KB、响应 ≤ 1MB、重定向逐跳重新校验（最多 5 跳）
 // 5. 密钥占位符：${name} 在本命令内从密钥管理取值替换（url/请求头/请求体），
 //    看板只保存占位符（可安全存储/导出），密钥值不进前端 webview；
@@ -262,6 +264,13 @@ pub const WIDGET_HTTP_ALLOWLIST_KEY: &str = "widgetHttpAllowlist";
 
 /// 系统配置键：是否允许白名单目标解析到内网/保留地址（默认允许，置 "false" 关闭）
 pub const WIDGET_HTTP_ALLOW_INTRANET_KEY: &str = "widgetHttpAllowIntranet";
+
+/// 系统配置键：看板 HTTP 请求头放行名单（每行一个头名，大小写不敏感，忽略空行与 `#` 注释；
+/// 空/未配置 = 回退 `DEFAULT_WIDGET_HTTP_HEADER_ALLOWLIST`，保证既有看板向后兼容）
+pub const WIDGET_HTTP_HEADER_ALLOWLIST_KEY: &str = "widgetHttpHeaderAllowlist";
+
+/// 未配置请求头放行名单时放行的头（历史行为，勿改：改了会让既有看板突然报错）
+const DEFAULT_WIDGET_HTTP_HEADER_ALLOWLIST: &[&str] = &["authorization", "content-type", "accept"];
 
 /// 请求体大小上限（字节）
 const WIDGET_HTTP_MAX_BODY_BYTES: usize = 64 * 1024;
@@ -280,7 +289,8 @@ pub struct WidgetHttpFetchReq {
     /// 仅 GET / POST，缺省 GET
     #[serde(default)]
     pub method: Option<String>,
-    /// 仅透传 Authorization / Content-Type / Accept，其余丢弃
+    /// 请求头（放行集合 = Authorization / Content-Type / Accept ∪
+    /// system_config.widgetHttpHeaderAllowlist，大小写不敏感；未放行的头会明确报错）
     #[serde(default)]
     pub headers: Option<std::collections::HashMap<String, String>>,
     #[serde(default)]
@@ -304,6 +314,60 @@ fn parse_http_allowlist(raw: &str) -> Vec<String> {
         .map(|l| l.trim().to_ascii_lowercase())
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect()
+}
+
+/// 解析请求头放行配置文本（每行一个头名：小写、trim、忽略空行与 `#` 注释行）
+fn parse_header_allowlist(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+/// 请求头放行名单（生效值）= **内置默认三头 ∪ 配置项**（大小写不敏感去重，内置在前）。
+///
+/// 语义是「**追加放行**」：登记一个业务头（如 `x-<vendor>-project`）**不会**影响
+/// `authorization` / `content-type` / `accept`——避免"加了业务头反而把带 token 的头打死"。
+/// 配置为空 / 未配置 / 全为注释行 → 只剩内置三头（向后兼容既有看板）。
+fn effective_header_allowlist(raw: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = DEFAULT_WIDGET_HTTP_HEADER_ALLOWLIST
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    for item in parse_header_allowlist(raw.unwrap_or("")) {
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&item)) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// 请求头放行校验：`allowed` 内的头（大小写不敏感，比较前 trim）原样保留下发；
+/// 存在未放行的头时**一次性列全**并返回明确 `Validation` 错误（绝不静默丢弃）。
+/// 返回顺序按头名小写排序，保证行为确定（HashMap 迭代顺序随机）。
+fn filter_allowed_headers<'a>(
+    headers: &'a std::collections::HashMap<String, String>,
+    allowed: &[String],
+) -> Result<Vec<(&'a str, &'a str)>, AppError> {
+    let mut kept: Vec<(&str, &str)> = Vec::new();
+    let mut rejected: Vec<&str> = Vec::new();
+    for (k, v) in headers {
+        if allowed.iter().any(|a| a.eq_ignore_ascii_case(k.trim())) {
+            kept.push((k.as_str(), v.as_str()));
+        } else {
+            rejected.push(k.as_str());
+        }
+    }
+    if !rejected.is_empty() {
+        rejected.sort_unstable();
+        return Err(AppError::Validation(format!(
+            "看板 HTTP 请求头未放行：{}（请在 设置 → 运维配置 → 看板 → 请求头白名单 中追加登记，每行一个头名，大小写不敏感；{} 始终放行）",
+            rejected.join("、"),
+            DEFAULT_WIDGET_HTTP_HEADER_ALLOWLIST.join(" / ")
+        )));
+    }
+    kept.sort_by_key(|(k, _)| k.to_ascii_lowercase());
+    Ok(kept)
 }
 
 /// 白名单匹配：条目为 `scheme://host[:port]` 时要求 scheme+host+port 全等（条目省略端口则不限端口）；
@@ -408,8 +472,7 @@ async fn validate_http_target(
     }
     if !allowlist_allows(entries, &url) {
         return Err(AppError::Validation(format!(
-            "目标 {} 不在看板 HTTP 白名单中，请在 设置-看板 HTTP 白名单 中添加",
-            display_host
+            "目标 {display_host} 不在看板 HTTP 域名白名单中（请在 设置 → 运维配置 → 看板 → 域名白名单 中添加，每行一条：裸 host 或 scheme://host[:port]）"
         )));
     }
     if allow_intranet {
@@ -437,7 +500,7 @@ async fn validate_http_target(
     }
     if ips.iter().any(|ip| ip_is_blocked(*ip)) {
         return Err(AppError::Validation(format!(
-            "禁止访问内网/保留地址（{display_host} 解析含受限 IP）。如需访问内网服务，请确认 设置-看板 HTTP 数据源 的「允许访问内网地址」已开启（默认开启）"
+            "禁止访问内网/保留地址（{display_host} 解析含受限 IP）。如需访问内网服务（如内网部署的 Prometheus、SkyWalking 这类自建服务），请确认 设置 → 运维配置 → 看板 的「允许访问内网地址」已开启（默认开启）"
         )));
     }
     Ok(url)
@@ -462,7 +525,7 @@ async fn load_secret_map(state: &State<'_, AppState>) -> std::collections::HashM
 /// - 未登记的名称 → 报错（不静默发送占位符原文，避免上游把占位符当凭证造成困惑）
 /// - 名称为空或含其他字符的 `${...}` → 视为普通文本原样保留
 /// - 只做单趟替换，密钥值中的 `${...}` 不再展开（防递归注入）
-fn resolve_secret_placeholders(
+pub(crate) fn resolve_secret_placeholders(
     input: &str,
     secrets: &std::collections::HashMap<String, String>,
 ) -> Result<String, AppError> {
@@ -471,22 +534,17 @@ fn resolve_secret_placeholders(
     while let Some(start) = rest.find("${") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        if let Some(end) = after.find('}') {
-            let name = &after[..end];
-            if !name.is_empty()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                match secrets.get(name) {
-                    Some(value) => out.push_str(value),
-                    None => {
-                        return Err(AppError::Validation(format!(
-                            "密钥占位符 ${{{name}}} 未在密钥管理中登记，请先在 设置-密钥管理 中添加"
-                        )))
-                    }
+        if let Some((name, remain)) = take_placeholder_name(after) {
+            match secrets.get(name) {
+                Some(value) => out.push_str(value),
+                None => {
+                    return Err(AppError::Validation(format!(
+                        "密钥占位符 ${{{name}}} 未在密钥管理中登记，请先在 设置-密钥管理 中添加"
+                    )))
                 }
-                rest = &after[end + 1..];
-                continue;
             }
+            rest = remain;
+            continue;
         }
         // 非法占位符形态：原样输出 "${" 并继续扫描其余部分
         out.push_str("${");
@@ -496,9 +554,39 @@ fn resolve_secret_placeholders(
     Ok(out)
 }
 
+/// 从 `${` 之后的内容里取出一个合法占位符名：名称非空且仅字母数字下划线。
+/// 返回 `(名称, 剩余串)`；形态非法（空名 / 含非法字符 / 无 `}`）→ None（由调用方按普通文本处理）。
+/// 占位符名的字符集口径在此**单点定义**，解析与预扫描共用，避免两处规则漂移。
+fn take_placeholder_name(rest: &str) -> Option<(&str, &str)> {
+    let end = rest.find('}')?;
+    let name = &rest[..end];
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((name, &rest[end + 1..]))
+}
+
+/// 预扫描：收集文本中出现的全部 `${name}` 占位符名（去重、保持出现顺序）。
+/// 用于**按名精确查库**——避免 `list(limit)` 因条数截断把靠后的密钥误报成「未登记」。
+pub(crate) fn collect_placeholder_names(input: &str, out: &mut Vec<String>) {
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        match take_placeholder_name(after) {
+            Some((name, remain)) => {
+                if !out.iter().any(|n| n == name) {
+                    out.push(name.to_string());
+                }
+                rest = remain;
+            }
+            None => rest = after,
+        }
+    }
+}
+
 /// 错误消息脱敏：reqwest 错误通常内嵌完整请求 URL（含替换后的密钥），
 /// 将解析后的 URL 整串替换回占位符形式，防止密钥经错误消息回流到看板。
-fn sanitize_error_message(msg: String, resolved_url: &str, placeholder_url: &str) -> String {
+pub(crate) fn sanitize_error_message(msg: String, resolved_url: &str, placeholder_url: &str) -> String {
     if resolved_url != placeholder_url {
         msg.replace(resolved_url, placeholder_url)
     } else {
@@ -520,7 +608,7 @@ pub async fn widget_http_fetch(
     let entries = parse_http_allowlist(raw_allowlist.as_deref().unwrap_or(""));
     if entries.is_empty() {
         return Err(AppError::Validation(
-            "看板 HTTP 白名单为空：请先在 设置-看板 HTTP 白名单 中添加允许的域名".into(),
+            "看板 HTTP 域名白名单为空：请先在 设置 → 运维配置 → 看板 → 域名白名单 中添加允许的域名（每行一条：裸 host 或 scheme://host[:port]）".into(),
         ));
     }
     // 「允许访问内网地址」全局开关（默认开，显式 false 才关闭）：
@@ -553,6 +641,18 @@ pub async fn widget_http_fetch(
     let resolved_body = match &req.body {
         Some(body) => Some(resolve_secret_placeholders(body, &secrets)?),
         None => None,
+    };
+    // ── 请求头放行校验（未放行的头一次性列全并明确报错，不静默丢弃） ──
+    // 放在任何网络动作之前：未放行即失败，避免"请求发出去了但头没带"的无声故障
+    let header_allowlist = effective_header_allowlist(
+        state
+            .get_config_value(WIDGET_HTTP_HEADER_ALLOWLIST_KEY)
+            .await
+            .as_deref(),
+    );
+    let allowed_headers: Vec<(&str, &str)> = match &resolved_headers {
+        Some(headers) => filter_allowed_headers(headers, &header_allowlist)?,
+        None => Vec::new(),
     };
     // 请求体大小以替换后的为准（密钥值可能远长于占位符）
     if let Some(body) = &resolved_body {
@@ -588,14 +688,9 @@ pub async fn widget_http_fetch(
                 .map_err(|e| AppError::Validation(format!("方法非法: {e}")))?,
             current.as_str(),
         );
-        // 请求头白名单透传（值已替换密钥占位符）
-        for (k, v) in resolved_headers.iter().flatten() {
-            match k.to_ascii_lowercase().as_str() {
-                "authorization" | "content-type" | "accept" => {
-                    builder = builder.header(k.as_str(), v.as_str());
-                }
-                _ => {}
-            }
+        // 请求头透传（已按 widgetHttpHeaderAllowlist 放行校验，值已替换密钥占位符）
+        for (k, v) in &allowed_headers {
+            builder = builder.header(*k, *v);
         }
         if matches!(current_method, "POST") {
             if let Some(body) = &resolved_body {
@@ -788,6 +883,118 @@ mod http_fetch_tests {
         assert_eq!(
             sanitize_error_message("x".into(), "https://a.io/", "https://a.io/"),
             "x"
+        );
+    }
+
+    // ─── 请求头白名单（system_config.widgetHttpHeaderAllowlist） ───
+
+    fn header_map(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn header_allowlist_parsing_and_fallback() {
+        // 每行一个头名：trim + 小写；忽略空行与 # 注释行（前端已按此语义对齐校验，勿改）
+        assert_eq!(
+            parse_header_allowlist("# 注释\n X-Vendor-Project \n\n x-vendor-env\n"),
+            vec!["x-vendor-project", "x-vendor-env"]
+        );
+        // 空 / 未配置 / 全为注释 → 只剩内置三头（既有看板向后兼容，行为不变）
+        for raw in [None, Some(""), Some("   \n# 只有注释\n")] {
+            assert_eq!(
+                effective_header_allowlist(raw),
+                vec!["authorization", "content-type", "accept"],
+                "{raw:?}"
+            );
+        }
+        // 配置非空 → 内置三头 ∪ 配置（追加放行；重复项去重、大小写不敏感、内置在前）
+        assert_eq!(
+            effective_header_allowlist(Some("X-Vendor-Project\n# 说明\nauthorization\n")),
+            vec!["authorization", "content-type", "accept", "x-vendor-project"]
+        );
+        // 脚枪回归：只登记业务头时，内置的 Authorization 等必须**仍然放行**
+        let only_business = effective_header_allowlist(Some("x-vendor-project"));
+        for builtin in DEFAULT_WIDGET_HTTP_HEADER_ALLOWLIST {
+            assert!(
+                only_business.iter().any(|h| h == builtin),
+                "内置头 {builtin} 不得被配置项取代: {only_business:?}"
+            );
+        }
+        assert!(only_business.iter().any(|h| h == "x-vendor-project"));
+    }
+
+    #[test]
+    fn header_filter_case_insensitive_and_lists_all_rejected() {
+        let headers = header_map(&[
+            ("X-Vendor-Project", "p1"),
+            ("content-TYPE", "application/json"),
+            ("X-Other-One", "a"),
+            ("x-other-two", "b"),
+        ]);
+        // 未放行的头一次性列全（排序确定），错误里给出设置入口
+        let err = filter_allowed_headers(
+            &headers,
+            &["x-vendor-project".to_string(), "content-type".to_string()],
+        )
+        .unwrap_err();
+        let msg = match err {
+            AppError::Validation(m) => m,
+            other => panic!("应为 Validation 错误，实际: {other:?}"),
+        };
+        assert!(
+            msg.to_lowercase().contains("x-other-one") && msg.to_lowercase().contains("x-other-two"),
+            "未放行的头必须列全: {msg}"
+        );
+        assert!(msg.contains("设置 → 运维配置 → 看板 → 请求头白名单"), "{msg}");
+        // 逐字锁定（front-obs 的 mock / 前端提示与此逐字对齐，改动必须双方同步）
+        assert_eq!(
+            msg,
+            "看板 HTTP 请求头未放行：X-Other-One、x-other-two（请在 设置 → 运维配置 → 看板 → 请求头白名单 中追加登记，每行一个头名，大小写不敏感；authorization / content-type / accept 始终放行）"
+        );
+        assert!(
+            !msg.contains("vendor-project"),
+            "已放行的头不得出现在拒绝清单: {msg}"
+        );
+        // 全部放行：大小写不敏感命中，原头名保留，顺序按小写头名确定
+        let allowed: Vec<String> = ["x-vendor-project", "content-type", "x-other-one", "x-other-two"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(
+            filter_allowed_headers(&headers, &allowed).unwrap(),
+            vec![
+                ("content-TYPE", "application/json"),
+                ("X-Other-One", "a"),
+                ("x-other-two", "b"),
+                ("X-Vendor-Project", "p1"),
+            ]
+        );
+        // 无请求头 → 空且不报错
+        assert!(filter_allowed_headers(&std::collections::HashMap::new(), &[])
+            .unwrap()
+            .is_empty());
+    }
+
+    /// 回归：业务网关的作用域头（如 `x-<vendor>-project`）在默认配置下**明确报错**，
+    /// 而不是像修复前那样被静默丢弃；配置放行后即可下发。
+    #[test]
+    fn business_scope_header_rejected_by_default_then_allowed() {
+        let headers = header_map(&[("x-vendor-project", "p1")]);
+        let err = filter_allowed_headers(&headers, &effective_header_allowlist(None)).unwrap_err();
+        let msg = match err {
+            AppError::Validation(m) => m,
+            other => panic!("应为 Validation 错误，实际: {other:?}"),
+        };
+        assert!(msg.contains("x-vendor-project"), "{msg}");
+        assert!(msg.contains("始终放行"), "{msg}");
+
+        let allowed = effective_header_allowlist(Some("# 业务网关作用域\nx-vendor-project\n"));
+        assert_eq!(
+            filter_allowed_headers(&headers, &allowed).unwrap(),
+            vec![("x-vendor-project", "p1")]
         );
     }
 }

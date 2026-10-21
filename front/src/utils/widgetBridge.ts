@@ -210,8 +210,10 @@ function stableKey(value: unknown): string {
 
 /**
  * HTTP 数据源（特殊 source）：受控外网取数代理，走 widget_http_fetch 命令。
- * 域名白名单在 设置-看板 HTTP 白名单 维护（system_config.widgetHttpAllowlist）；
- * 参数在此白名单化（形状固定），headers 仅透传 Authorization/Content-Type/Accept（Rust 侧再过滤）。
+ * 域名白名单在 设置 → 运维配置 → 看板 → 域名白名单 维护（system_config.widgetHttpAllowlist）；
+ * 请求头白名单在 设置 → 运维配置 → 看板 → 请求头白名单 维护（system_config.widgetHttpHeaderAllowlist）；
+ * 参数在此白名单化（形状固定），headers 全量透传（仅做字符串值过滤，**头名原样透传**），
+ * 放行/拒绝一律由 Rust 侧按请求头白名单判定（大小写不敏感匹配，未放行的头名按调用方原始写法点名报错）。
  */
 async function fetchHttpSource(params: Record<string, unknown>): Promise<unknown> {
     const url = str(params.url)
@@ -222,10 +224,10 @@ async function fetchHttpSource(params: Record<string, unknown>): Promise<unknown
     const rawHeaders = params.headers
     if (rawHeaders && typeof rawHeaders === 'object') {
         for (const [k, v] of Object.entries(rawHeaders as Record<string, unknown>)) {
-            const key = k.toLowerCase()
-            if ((key === 'authorization' || key === 'content-type' || key === 'accept') && typeof v === 'string') {
-                headers[key] = v
-            }
+            // 只做字符串值过滤，头名**原样透传**（保留作者写法）——放行判定与大小写不敏感匹配都在 Rust 侧。
+            // 两点都不要在这里做：① 静默丢弃未放行的头会让白名单配置永远不生效（后端也报不出错）；
+            // ② toLowerCase 会把后端错误文案里的头名永远变成小写，与后端「按调用方原始大小写点名」的口径不一致。
+            if (typeof v === 'string') headers[k] = v
         }
     }
     return invoker('widget_http_fetch', {

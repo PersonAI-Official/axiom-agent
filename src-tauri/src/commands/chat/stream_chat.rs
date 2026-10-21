@@ -708,7 +708,7 @@ pub async fn build_chat_agent_only(
         server_client_id.clone(),
         server_public_key.clone(),
     )
-    .network_handlers()
+    .network_handlers(data.secret_key_mapper.clone())
     .skill_repo_client(server_url.clone(), server_token.clone())
     .multimedia_handler(
         server_url.clone(),
