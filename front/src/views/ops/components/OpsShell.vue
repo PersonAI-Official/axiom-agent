@@ -422,6 +422,12 @@ function onDocClick(e: MouseEvent) {
 let gatewayTimer: ReturnType<typeof setInterval> | undefined
 let unlistenAuthInvalidated: UnlistenFn | undefined
 let unlistenWidgetAnnotate: UnlistenFn | undefined
+
+/** 应用重新可见（从后台切回 / 手机发完消息回到桌面）→ 会话列表对账一次 */
+function onVisibilityChange() {
+    if (document.visibilityState === 'visible') chat.scheduleSessionRefresh('visibility')
+}
+
 onMounted(() => {
     void listen('server-auth-invalidated', () => {
         ElMessage.warning('授权已失效，请重新登录')
@@ -439,6 +445,9 @@ onMounted(() => {
     gatewayTimer = setInterval(refreshGateway, 60_000)
     document.addEventListener('click', onDocClick)
     document.addEventListener('keydown', onGlobalShortcut)
+    // 从后台/手机回到桌面应用时对账一次会话列表：渠道 `/新会话`、渠道首条入站等
+    // 外部改动不经过前端 API，回到应用这一下正是用户期待看到最新列表的时刻
+    document.addEventListener('visibilitychange', onVisibilityChange)
     // 使用等级：驱动菜单裁剪（读取失败缺省 advanced）
     opsConfig.ensureLoaded()
     // 固定到主菜单的「更多菜单」项：从 localStorage 恢复（幂等）
@@ -456,6 +465,7 @@ onUnmounted(() => {
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
     document.removeEventListener('keydown', onGlobalShortcut)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 
@@ -556,8 +566,23 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 会话历史标签页：会话（默认）/ 巡检 / 渠道。
-             「是否展示归档」按钮保留在其上，作用范围＝当前标签页（见 store 的 visibleSessions） -->
+        <!-- 会话搜索框（task-74：置于标签条**上方**，即 QUEST 列表 → 搜索框 → 标签条 → 列表）。
+             与标签条同为 `.nav` 的 flex 兄弟，二者自身只有 padding: 0 4px、无 margin，
+             因此换位后间距仍由 `.nav` 的 row-gap 统一提供，不会出现双倍间距或贴死。 -->
+        <div class="session-search">
+          <div class="session-search-inner">
+            <Search :size="12" class="session-search-icon" />
+            <input
+              v-model="chat.keyword"
+              class="ops-input ops-mono session-search-input"
+              placeholder="搜索会话…"
+            />
+          </div>
+        </div>
+
+        <!-- 会话历史标签页：会话（默认）/ 排查 / 渠道。
+             「是否展示归档」按钮保留在其上（作用范围＝当前标签页，见 store 的 visibleSessions）；
+             搜索框在其上（task-74），搜索/过滤逻辑与绑定未变 -->
         <div class="session-tabs" role="tablist" aria-label="会话历史分类">
           <button
             v-for="t in SESSION_TABS"
@@ -568,21 +593,10 @@ onUnmounted(() => {
             role="tab"
             :aria-selected="chat.sessionTab === t.key"
             :data-session-tab="t.key"
-            @click="chat.sessionTab = t.key"
+            @click="chat.setSessionTab(t.key)"
           >
             {{ t.label }}
           </button>
-        </div>
-
-        <div class="session-search">
-          <div class="session-search-inner">
-            <Search :size="12" class="session-search-icon" />
-            <input
-              v-model="chat.keyword"
-              class="ops-input ops-mono session-search-input"
-              placeholder="搜索会话…"
-            />
-          </div>
         </div>
 
         <div class="session-list">

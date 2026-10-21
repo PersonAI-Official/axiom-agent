@@ -5,12 +5,26 @@
 //! 将入站渠道消息桥接到 `crab-chatagent` AI 引擎：
 //! 复用 `stream_chat::build_chat_agent_only` 构建智能体，
 //! AGUI 事件（思考/工具调用/文本增量/子智能体）通过 `ChannelEventSink`
-//! 实时转发给渠道展示，同时 emit 到桌面前端并写事件日志。
+//! 实时转发给渠道展示；同一条事件在 `build_chat_agent_only` 内还会补上 `questId`
+//! 后 `emit("agui-event")` 给桌面前端，并写事件日志
+//! （`commands/chat/stream_chat.rs:814-823`：先 emit 再写日志，**渠道会话同样执行**，
+//! 可用 `event_record` 里该渠道会话的事件条数核对）。
+//!
+//! 除上述 AGUI 事件外，**本模块自己只发两个事件**（task-72）：
+//! `/新会话` 成功时按既有前端契约推
+//! - `ops_quest_created`（另带 `sessionKind`/`active`，前端据此不刷新即插入「激活中」的渠道会话）；
+//! - `ops_session_title_updated`（被顶替的旧代际改名为历史名）。
+//!
+//! emit 失败只 WARN，**不影响会话切换**（事件仅用于前端 UI 同步）。
+//! **`/新会话` 之外的入站刻意不 emit**：首次入站建行（`ensure_channel_session`）不发
+//! `ops_quest_created` —— 前端已用「渠道入站必带 `questId` 的 AGUI 事件 → 未知 `questId` 对账」
+//! 及「切页签/回到应用时的对账」覆盖该场景，再加一根 emit 属重复信号。
 
 use async_trait::async_trait;
 use crab_channels::{ChannelError, ChannelHandler, Result, UnifiedMessage};
 use crab_storage::{EventRecordMapper, OpsChatSessionMapper, QuestInfoMapper};
 use std::sync::Arc;
+use tauri::Emitter;
 
 use crate::commands::agent_init::{self, AgentInitContext, build_embedding_model};
 use crate::commands::ops::{current_generation_for, historical_session_title};
@@ -80,6 +94,25 @@ impl ChannelHandler for AgentChannelHandler {
                         outcome.renamed,
                         outcome.renamed_title
                     );
+                    // 复用既有两条事件把「新会话 + 旧会话改名」推给前端，否则左侧列表要等手动刷新
+                    // （失败只 WARN：会话已切换成功，事件只是 UI 同步）
+                    let events = plan_session_sync_events(
+                        &outcome,
+                        &default_title,
+                        &crate::config::handler_context::ops_handlers::utils::now_string(),
+                    );
+                    if !events.is_empty() {
+                        let results = emit_session_sync_events(&self.app, &events);
+                        let names: Vec<&'static str> =
+                            results.iter().map(|(name, _)| *name).collect();
+                        let all_ok = results.iter().all(|(_, r)| r.is_ok());
+                        tracing::info!(
+                            "[channel] /新会话: 已推送前端同步事件 count={}, names={:?}, all_ok={}",
+                            results.len(),
+                            names,
+                            all_ok
+                        );
+                    }
                     NEW_SESSION_CONFIRMATION.to_string()
                 }
                 Err(e) => {
@@ -313,6 +346,99 @@ pub(crate) const NEW_SESSION_CONFIRMATION: &str = "已开启新会话。";
 /// `/新会话` 失败时的回复：不得与成功文案混用（不静默，也不谎报成功）
 pub(crate) const NEW_SESSION_FAILED_REPLY: &str = "开启新会话失败，请稍后重试。";
 
+/// 事件名：**既有契约**（前端 `front/src/views/ops/stores/chat/events.ts` 已按名监听），
+/// 改名即破坏前后端对接 —— 有单测锁死字面量
+pub(crate) const EVENT_QUEST_CREATED: &str = "ops_quest_created";
+/// 事件名：**既有契约**（前端监听后就地改会话标题），同上
+pub(crate) const EVENT_SESSION_TITLE_UPDATED: &str = "ops_session_title_updated";
+
+/// 待推送的前端同步事件（纯数据，便于定点断言 wire 形状）
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SessionSyncEvent {
+    /// 事件名（沿用既有契约，不新增事件类型）
+    pub name: &'static str,
+    /// camelCase 载荷（与既有 `ops_quest_created` 发射点同风格）
+    pub payload: serde_json::Value,
+}
+
+/// 规划 `/新会话` 成功后要推给前端的事件（纯函数）
+///
+/// **为什么复用既有事件而不是让前端轮询**：`ops_chat_session_list` 只在 `init`/搜索时拉取，
+/// 而 `/新会话` 发生在渠道内（前端没有任何用户动作可触发刷新）⇒ 必须由后端推。
+///
+/// - **新建代际** → `ops_quest_created`：前端 `onQuestCreated` 实时插入会话列表，
+///   且对已存在的 id 幂等跳过（重复推送不会插出重复行）。额外带
+///   `sessionKind = "channel"` 与 `active = true`（**可选字段**，向后兼容、老前端忽略即可）：
+///   让插进来的这条自带「激活中」标识、UI 不误给归档入口（服务端 `archive_guard` 始终权威，
+///   即使前端滞后也不会有数据风险）。
+/// - **旧代际改名** → `ops_session_title_updated`：前端就地改标题（该行本就在列表里）。
+/// - **复用路径**（当前会话为空、既未新建也未改名）→ 空 vec：前端无需任何同步。
+pub(crate) fn plan_session_sync_events(
+    outcome: &NewSessionOutcome,
+    default_title: &str,
+    create_time: &str,
+) -> Vec<SessionSyncEvent> {
+    let mut events = Vec::new();
+    if outcome.created {
+        let title = if outcome.session_title.trim().is_empty() {
+            default_title
+        } else {
+            outcome.session_title.as_str()
+        };
+        events.push(SessionSyncEvent {
+            name: EVENT_QUEST_CREATED,
+            payload: serde_json::json!({
+                "questId": outcome.session_id,
+                "title": title,
+                // 渠道会话没有任务类型（前端按"非字符串"即视为 undefined）
+                "questType": serde_json::Value::Null,
+                "serverIds": Vec::<String>::new(),
+                "datasourceIds": Vec::<String>::new(),
+                "createTime": create_time,
+                "sessionKind": "channel",
+                "active": true,
+            }),
+        });
+    }
+    if let (Some(renamed_id), Some(renamed_title)) =
+        (outcome.renamed.as_deref(), outcome.renamed_title.as_deref())
+    {
+        events.push(SessionSyncEvent {
+            name: EVENT_SESSION_TITLE_UPDATED,
+            payload: serde_json::json!({
+                "sessionId": renamed_id,
+                "title": renamed_title,
+            }),
+        });
+    }
+    events
+}
+
+/// 推送事件；**失败只 WARN，绝不让 `/新会话` 失败**（事件只是前端 UI 同步，
+/// 会话数据已在 `apply_new_session_command` 落库完成）
+///
+/// 返回每条事件的发送结果，供单测断言"各发一次"。
+pub(crate) fn emit_session_sync_events<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    events: &[SessionSyncEvent],
+) -> Vec<(&'static str, tauri::Result<()>)> {
+    events
+        .iter()
+        .map(|event| {
+            let result = app.emit(event.name, event.payload.clone());
+            if let Err(e) = &result {
+                // 与既有 `[ops] 推送新建 quest 会话事件失败` 同口径（同一 desktop.log 落盘）
+                tracing::warn!(
+                    event = event.name,
+                    error = %e,
+                    "[channel] /新会话: 推送会话同步事件失败（会话已切换，仅前端列表未即时刷新）"
+                );
+            }
+            (event.name, result)
+        })
+        .collect()
+}
+
 /// `/新会话` 指令识别：**trim 后完全等于** `/新会话`（大小写不敏感）
 ///
 /// 刻意不做前缀/模糊匹配：`/新会话x`、`/新会话 现在开`、多行正文都不算指令，
@@ -377,6 +503,8 @@ pub(crate) fn plan_new_session(
 pub(crate) struct NewSessionOutcome {
     /// 切换后（或复用）的会话 id
     pub session_id: String,
+    /// 切换后（或复用）会话的标题（推送前端事件要用）
+    pub session_title: String,
     /// 是否真的新建了会话
     pub created: bool,
     /// 被改名为历史名的旧会话 id（无可改时 None）
@@ -439,6 +567,7 @@ pub(crate) async fn apply_new_session_command(
     ) {
         NewSessionPlan::Reuse { current_id } => Ok(NewSessionOutcome {
             session_id: current_id,
+            session_title: current_title.to_string(),
             created: false,
             renamed: None,
             renamed_title: None,
@@ -474,6 +603,7 @@ pub(crate) async fn apply_new_session_command(
                 ensure_channel_session(session_mapper, quest_mapper, &new_id, &title).await?;
             Ok(NewSessionOutcome {
                 session_id: new_id,
+                session_title: title,
                 created,
                 renamed: rename,
                 renamed_title,
@@ -811,6 +941,106 @@ mod tests {
         assert_eq!(after.len(), 2, "不得堆叠空会话");
         let old_again = after.iter().find(|po| po.id == base).unwrap();
         assert_eq!(old_again.title, old.title, "复用路径不得再次改名（幂等）");
+    }
+
+    /// 事件名是**既有契约**（前端按名监听），改名即破坏前后端 —— 锁死字面量
+    #[test]
+    fn session_sync_event_names_are_frozen_contract() {
+        assert_eq!(EVENT_QUEST_CREATED, "ops_quest_created");
+        assert_eq!(EVENT_SESSION_TITLE_UPDATED, "ops_session_title_updated");
+    }
+
+    /// 事件规划：新建 → `ops_quest_created`（含本卡增强的 sessionKind/active）；改名 → `ops_session_title_updated`
+    #[test]
+    fn plan_session_sync_events_covers_create_and_rename() {
+        let outcome = NewSessionOutcome {
+            session_id: "channel-weixin-a-g1".to_string(),
+            session_title: "我的微信".to_string(),
+            created: true,
+            renamed: Some("channel-weixin-a".to_string()),
+            renamed_title: Some("我的微信（历史 10-21 16:06）".to_string()),
+        };
+        let events = plan_session_sync_events(&outcome, "微信 · a", "2026-10-21 16:06:02");
+        assert_eq!(events.len(), 2, "新建 + 改名各一条");
+
+        assert_eq!(events[0].name, EVENT_QUEST_CREATED);
+        let created = &events[0].payload;
+        assert_eq!(created["questId"], "channel-weixin-a-g1");
+        assert_eq!(created["title"], "我的微信", "新会话沿用备注名");
+        assert_eq!(
+            created["questType"],
+            serde_json::Value::Null,
+            "渠道会话无任务类型"
+        );
+        assert_eq!(created["serverIds"], serde_json::json!([]));
+        assert_eq!(created["datasourceIds"], serde_json::json!([]));
+        assert_eq!(created["createTime"], "2026-10-21 16:06:02");
+        // 本卡增强：前端据此显示「激活中」、不误给归档入口
+        assert_eq!(created["sessionKind"], "channel");
+        assert_eq!(created["active"], true);
+
+        assert_eq!(events[1].name, EVENT_SESSION_TITLE_UPDATED);
+        assert_eq!(
+            events[1].payload,
+            serde_json::json!({
+                "sessionId": "channel-weixin-a",
+                "title": "我的微信（历史 10-21 16:06）",
+            }),
+            "改名前缀事件的 wire 形状（前端 events.ts 按 sessionId/title 读取）"
+        );
+    }
+
+    /// 标题为空时事件回退默认标题（与落库口径一致）
+    #[test]
+    fn plan_session_sync_events_falls_back_to_default_title() {
+        let outcome = NewSessionOutcome {
+            session_id: "channel-weixin-b-g1".to_string(),
+            session_title: "   ".to_string(),
+            created: true,
+            renamed: None,
+            renamed_title: None,
+        };
+        let events = plan_session_sync_events(&outcome, "微信 · b", "2026-10-21 16:06:02");
+        assert_eq!(events.len(), 1, "只改名不新建时只有一条；此处只新建 → 一条");
+        assert_eq!(events[0].payload["title"], "微信 · b");
+        assert_eq!(events[0].payload["active"], true);
+    }
+
+    /// 复用路径：既未新建也未改名 → **不推任何事件**（避免前端插重复行/无谓刷新）
+    #[test]
+    fn plan_session_sync_events_is_empty_for_reuse() {
+        let outcome = NewSessionOutcome {
+            session_id: "channel-weixin-a".to_string(),
+            session_title: "我的微信".to_string(),
+            created: false,
+            renamed: None,
+            renamed_title: None,
+        };
+        assert!(plan_session_sync_events(&outcome, "微信 · a", "2026-10-21 16:06:02").is_empty());
+    }
+
+    /// 发射器：两条事件各发一次、顺序稳定（MockRuntime 下只断言调用与事件名，
+    /// 不依赖真实事件投递 —— 投递由前端 `listen` 承担）
+    #[test]
+    fn emit_session_sync_events_sends_each_once() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let handle = app.handle().clone();
+        let events = vec![
+            SessionSyncEvent {
+                name: EVENT_QUEST_CREATED,
+                payload: serde_json::json!({ "questId": "channel-weixin-a-g1" }),
+            },
+            SessionSyncEvent {
+                name: EVENT_SESSION_TITLE_UPDATED,
+                payload: serde_json::json!({ "sessionId": "channel-weixin-a" }),
+            },
+        ];
+        let results = emit_session_sync_events(&handle, &events);
+        assert_eq!(results.len(), 2, "两条事件各发一次");
+        assert_eq!(results[0].0, EVENT_QUEST_CREATED);
+        assert_eq!(results[1].0, EVENT_SESSION_TITLE_UPDATED);
     }
 
     /// 入站路由：同级对端互不影响；无代际会话时用基础 id；别的对端不受牵连

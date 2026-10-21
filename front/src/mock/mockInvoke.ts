@@ -389,6 +389,10 @@ const MOCK_SESSION_TITLE_MAX_CHARS = 60
  *   （quest_type「告警分析处理」）与 `ops-auto-fix-quest`（`[自动排查]` 标题前缀）：均归「排查」页签
  *   （前两者分别覆盖「后端 sessionKind=inspection」与「既有自动排查判定」两条归位路径）；
  * - `ops-session-demo-1/2`：普通会话，归「会话」页签。
+ *
+ * 排序夹具（task-73「激活的永远显示在顶部」）：`channel-demo-contact` 是**激活中**的渠道行，
+ * 其 `updateTime` 故意比非激活的 `channel-legacy-contact` **更旧** —— 只看时间倒序时它会掉到
+ * 历史行之后，正好复现用户真机看到的顺序问题；改为 active 优先后它必须恒排第一。
  */
 const mockChatSessions: MockChatSessionRow[] = [
     {
@@ -400,7 +404,10 @@ const mockChatSessions: MockChatSessionRow[] = [
         active: true,
         archived: false,
         createTime: mockUtcTime(Date.now() - 5_400_000),
-        updateTime: mockUtcTime(Date.now() - 30_000),
+        // updateTime **故意比下面那条非激活渠道行更旧**：「激活会话恒排顶部」的回归夹具 ——
+        // 若列表只按 updatedAt 倒序，这条激活会话会被时间更新的历史行压下去（用户真机反馈的顺序问题）。
+        // 不要"顺手"把它调新，否则该回归再也测不出来。
+        updateTime: mockUtcTime(Date.now() - 1_800_000),
     },
     {
         id: 'channel-demo-history',
@@ -423,6 +430,9 @@ const mockChatSessions: MockChatSessionRow[] = [
         legacyVo: true,
         archived: false,
         createTime: mockUtcTime(Date.now() - 2_700_000),
+        // legacyVo ⇒ 后端 VO 不带 sessionKind/active，前端降级为 channel + active=false
+        //（即用户眼里的「历史渠道行」）；时间**故意比上面的激活行更新**，构成
+        //「历史行时间更新、但必须仍排在激活行之后」的回归夹具。
         updateTime: mockUtcTime(Date.now() - 120_000),
     },
     {

@@ -14,7 +14,7 @@ import type { AguiPayload, MsgRef, SubAgentPageState } from './types'
 import { uid, formatToolArgs } from './types'
 import type { EventHandlerDeps } from './events'
 import { ensureListeners } from './events'
-import { sessionActiveOf, sessionKindOf, type SessionDeps, type SessionKind } from './session'
+import { sessionActiveOf, sessionKindOf, type SessionDeps, type SessionKind, type SessionMetaInput } from './session'
 import {
     loadHistory as sessionLoadHistory,
     init as sessionInit,
@@ -26,6 +26,7 @@ import {
     renameSession as sessionRenameSession,
     bindTargets as sessionBindTargets,
     searchSessions as sessionSearchSessions,
+    refreshSessions as sessionRefreshSessions,
     exportSession as sessionExportSession,
     loadMoreSubAgents as sessionLoadMoreSubAgents,
 } from './session'
@@ -53,13 +54,99 @@ export const useOpsChatStore = defineStore('opsChat', () => {
     const sessionMeta = ref<Record<string, { kind: SessionKind; active: boolean }>>({})
 
     /** 登记后端返回的会话元信息（整体替换以触发响应式更新；只增改、不删） */
-    function recordSessionMeta(list: OpsChatSession[]) {
+    function recordSessionMeta(list: SessionMetaInput[]) {
         if (!list.length) return
         const next = { ...sessionMeta.value }
         for (const vo of list) {
             next[vo.id] = { kind: sessionKindOf(vo), active: sessionActiveOf(vo) }
         }
         sessionMeta.value = next
+    }
+
+    // ---- 会话列表增量刷新（外部改了会话表、前端没有本地动作时对账） ----
+    //
+    // 典型来源：渠道 `/新会话` 新建代际、渠道首条入站建行、旧代际被改历史名、
+    // 后端异步建会话。这些改动**不经过前端 API**，只能靠事件或对账时机重取列表。
+    // 取舍：不做定时轮询（无谓的后台开销；wechat-obs 已在渠道侧补 emit，
+    // `ops_quest_created` / `ops_session_title_updated` 两个事件足以覆盖），
+    // 只在「有信号」或「用户明确要看的时机」（切页签 / 从手机回到应用）各对账一次。
+
+    /** 增量刷新去抖窗口：事件密集（一次渠道消息带多条 AGUI 事件）时合并为一次列表请求 */
+    const SESSION_REFRESH_DEBOUNCE_MS = 300
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null
+    let refreshRunning = false
+    let refreshAgain = false
+    /** 未知 questId 对账冷却窗口：同一 id 冷却期内只触发一次（见 `refreshUnknownQuestSession`） */
+    const UNKNOWN_QUEST_REFRESH_COOLDOWN_MS = 5000
+    /** 已对账过的未知 questId → 上次对账时间 */
+    const lastUnknownQuestRefresh = new Map<string, number>()
+
+    /**
+     * 排队一次增量刷新（去抖合并）。刷新是**后台对账**：失败只告警，绝不影响当前会话。
+     */
+    function scheduleSessionRefresh(reason: string) {
+        if (refreshTimer) clearTimeout(refreshTimer)
+        refreshTimer = setTimeout(() => {
+            refreshTimer = null
+            void runSessionRefresh(reason)
+        }, SESSION_REFRESH_DEBOUNCE_MS)
+    }
+
+    /** 立即增量刷新；单飞 + 尾部补跑（刷新期间到来的新请求会在本轮结束后再跑一次） */
+    async function runSessionRefresh(reason: string) {
+        if (refreshRunning) {
+            refreshAgain = true
+            return
+        }
+        refreshRunning = true
+        try {
+            do {
+                refreshAgain = false
+                await sessionRefreshSessions(sessionDeps)
+            } while (refreshAgain)
+        } catch (e) {
+            console.warn('[ops-chat] 会话列表增量刷新失败（不影响当前会话）', reason, e)
+        } finally {
+            refreshRunning = false
+        }
+    }
+
+    /** 立即刷新一次会话列表（供「切页签 / 回到应用」等需要确定性的时机直接调用） */
+    async function refreshSessions(reason = 'manual') {
+        await runSessionRefresh(reason)
+    }
+
+    /**
+     * 事件里的 `questId` 本地不存在时的对账（`resolveSession` 调用）。
+     *
+     * 加**冷却**：一次渠道/后台会话运行会推送成百上千条 AGUI 事件，若不限流就会把
+     * 「未知会话」放大成刷新风暴（虽然去抖 + 单飞已能吸收大部分，但长跑会话仍会持续发请求）。
+     * 同一 id 冷却期内只对账一次；该会话一旦落进列表（`findSession` 命中）就不再触发。
+     */
+    function refreshUnknownQuestSession(questId: string) {
+        const now = Date.now()
+        const last = lastUnknownQuestRefresh.get(questId)
+        if (last !== undefined && now - last < UNKNOWN_QUEST_REFRESH_COOLDOWN_MS) return
+        lastUnknownQuestRefresh.set(questId, now)
+        // 控制集合大小，避免无限增长（超过阈值时清理最早的一半）
+        if (lastUnknownQuestRefresh.size > 200) {
+            let i = 0
+            const half = lastUnknownQuestRefresh.size >> 1
+            for (const k of lastUnknownQuestRefresh.keys()) {
+                if (i++ < half) lastUnknownQuestRefresh.delete(k)
+                else break
+            }
+        }
+        scheduleSessionRefresh('unknown-quest:' + questId)
+    }
+
+    /**
+     * 切换会话历史标签页。切页签是「用户明确要看列表」的时机，顺带对账一次：
+     * 渠道/后端可能在别处新建或改过会话，切页签即应看到最新结果（无需手动刷新）。
+     */
+    function setSessionTab(tab: 'chat' | 'inspection' | 'channel') {
+        sessionTab.value = tab
+        void runSessionRefresh('tab:' + tab)
     }
 
     function sessionKindOfId(id: string): SessionKind {
@@ -143,7 +230,20 @@ export const useOpsChatStore = defineStore('opsChat', () => {
 
     /**
      * 会话历史列表：按**当前标签页**（会话 / 排查 / 渠道）+ 归档开关（作用范围＝当前标签页）
-     * + 关键词过滤，按更新时间倒序。
+     * + 关键词过滤，再排序输出。
+     *
+     * 排序键 = **激活中（active）恒在顶部 → 其余按 `updatedAt` 倒序**。
+     * 「active 优先」是用户明确要求（「激活的永远显示在顶部」）：渠道里当前代际是用户的
+     * 主入口，而 `/新会话` 会把旧代际改名并刷新其 `update_time`，只按时间倒序时刚被顶替的
+     * 历史行会压到激活行之上（真机截图的顺序问题）。`active` 判定沿用既有
+     * `isActiveSession()`（内部即 `sessionActiveOf` / 后端 `active` 字段 + id 前缀降级），
+     * 不另立第二套判定。
+     *
+     * 置顶说明：会话列表**没有**置顶（钉子）语义 —— `ChatSession` / `OpsChatSession` 均无
+     * pinned 字段，行渲染也不引用；`stores/pinnedMenu.ts` 的钉子只固定「更多菜单」里的菜单项，
+     * 与会话排序无关。故本排序不存在「钉子 > 激活」的优先级冲突。
+     *
+     * 该排序对三个标签页统一生效；非渠道页签没有 active 行，行为与改动前一致（纯时间倒序）。
      */
     const visibleSessions = computed(() => {
         const kw = keyword.value.trim().toLowerCase()
@@ -154,7 +254,12 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 if (kw && !s.title.toLowerCase().includes(kw)) return false
                 return true
             })
-            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .sort((a, b) => {
+                const aActive = isActiveSession(a.id)
+                const bActive = isActiveSession(b.id)
+                if (aActive !== bActive) return aActive ? -1 : 1
+                return b.updatedAt - a.updatedAt
+            })
     })
 
     let initPromise: Promise<void> | null = null
@@ -358,6 +463,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 lastRunSessionId = s.id
                 return s
             }
+            // questId 在本地不存在：该会话由**外部**建行（渠道 `/新会话` 的新代际、渠道首条入站、
+            // 后端异步建会话，或 `ops_quest_created` 尚未到达的竞态）。事件本身仍按原逻辑丢弃路由，
+            // 但这里触发一次增量刷新：新会话无需手动刷新即出现在对应页签（渠道会话带「激活中」）。
+            // 带冷却，避免长跑会话的流式事件把它放大成刷新风暴。
+            refreshUnknownQuestSession(questId)
         }
         const convId = typeof payload.conversationId === 'string' ? payload.conversationId : ''
         let session: ChatSession | undefined
@@ -452,6 +562,8 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         unlisteners,
         seenEvents,
         sealedChunks,
+        recordSessionMeta,
+        scheduleSessionRefresh,
         findSession,
         findMessage,
         ensureTextMessage,
@@ -914,9 +1026,12 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         keyword,
         showArchived,
         sessionTab,
+        setSessionTab,
         sessionKindOfId,
         isActiveSession,
         visibleSessions,
+        refreshSessions,
+        scheduleSessionRefresh,
         init,
         newSession,
         select,
