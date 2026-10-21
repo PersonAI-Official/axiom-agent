@@ -497,6 +497,8 @@ onUnmounted(() => {
               <span class="menu-item-label">{{ item.label }}</span>
               <span v-if="shortcutHint(item.key as ShortcutAction)" class="shortcut-hint">{{ shortcutHint(item.key as ShortcutAction) }}</span>
             </button>
+            <!-- 已固定的主菜单项渲染本按钮（未固定项不渲染，行为不变）；task-88：
+                 可见性由 CSS 统一为"仅 hover / 键盘 focus"（已固定也**不再常驻**），点击行为与写值不变。 -->
             <button
               v-if="isMenuPinned(item.key)"
               type="button"
@@ -531,6 +533,8 @@ onUnmounted(() => {
                   <span class="dropdown-item-label">{{ item.label }}</span>
                   <span v-if="shortcutHint(item.key as ShortcutAction)" class="shortcut-hint">{{ shortcutHint(item.key as ShortcutAction) }}</span>
                 </button>
+                <!-- 更多菜单项：固定/取消固定的钉子。task-88：无论是否已固定，都只在行 hover / 键盘 focus 时显示，
+                   移出即隐藏（点击行为与 localStorage 写值不变）。 -->
                 <button
                   type="button"
                   class="menu-pin-btn"
@@ -938,8 +942,8 @@ onUnmounted(() => {
   }
 
   &--active {
-    opacity: 1;
-    pointer-events: auto;
+    // task-88：已固定的钉子也**不再常驻** —— 可见性一律只由 hover / focus 决定（见下方规则），
+    // 这里只保留"已固定"的状态表现（强调色 + 实心图标）；鼠标移出即恢复不可见。
     color: var(--app-pin-color-active);
 
     svg {
@@ -953,6 +957,9 @@ onUnmounted(() => {
   }
 }
 
+/* 可见性规则（task-88）：同一行（主菜单项 / 更多菜单项）hover 或键盘 focus 时才显示钉子；
+   与"是否已固定"无关 —— 已固定与未固定都是 hover 前不可见、hover 后可见、移出后恢复不可见。
+   钉子本身绝对定位（right: 4px），行内已预留右侧 padding，因此显示/隐藏不会挤动标题或其它图标。 */
 .menu-item-wrap:hover .menu-pin-btn,
 .menu-item-wrap:focus-within .menu-pin-btn,
 .dropdown-row:hover .menu-pin-btn,
@@ -960,6 +967,15 @@ onUnmounted(() => {
 .menu-pin-btn:focus-visible {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* 无 hover 能力的设备（触摸）：没有 hover 状态可依赖，钉子保持可见可点，否则无法操作；
+   桌面端仍严格"仅 hover / 键盘 focus 时可见"。 */
+@media (hover: none) {
+  .menu-pin-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .nav {
