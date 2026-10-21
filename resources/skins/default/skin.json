@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "default",
   "name": "默认",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Axiom Agent",
   "description": "内置默认皮肤，浅色极简风格",
   "tags": ["浅色", "简约", "内置"],
@@ -31,6 +31,7 @@
     "--el-border-color-lighter": "rgba(29, 29, 31, 0.04)",
     "--el-border-radius-base": "14px",
     "--el-border-radius-round": "999px",
-    "--el-mask-color": "rgba(34, 34, 38, 0.18)"
+    "--el-mask-color": "rgba(34, 34, 38, 0.18)",
+    "--app-pin-bg-hover": "rgba(29, 29, 31, 0.08)"
   }
 }

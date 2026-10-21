@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "gilded-stage",
   "name": "鎏金现场",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Novel-Agent",
   "description": "暗金舞台主题，近黑暖底搭配鎏金主色，首页金色聚光横幅、拍立得照片与平铺水印，夜色里写就行",
   "tags": [
@@ -63,6 +63,7 @@
     "--app-bg-muted": "#211c14",
     "--app-bg-subtle": "#1e1a12",
     "--app-bg-hover": "#282217",
+    "--app-pin-bg-hover": "rgba(237, 228, 200, 0.14)",
     "--app-bg-fill": "#2a2418",
     "--app-bg-fill-2": "#251f15",
     "--app-border": "rgba(237, 228, 200, 0.08)",
