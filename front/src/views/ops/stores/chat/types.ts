@@ -241,6 +241,18 @@ export function hasPinnedCards(msg: ChatMessage): boolean {
 }
 
 /**
+ * 结果型卡片（看板 `createBoard` / `updateBoard`）：其卡片本身就是工作成果，
+ * 回合收到最终回答后要从"执行过程"折叠区提升到**最终答复之前**渲染
+ * （用户反馈：过程区一折叠卡片就看不见了），不随折叠隐藏。
+ *
+ * 注意与固定卡（`hasPinnedCards`）区分：固定卡是"等用户操作"（确认/提问）才临时露出，
+ * 提升也不会影响「回合是否已收到最终回答」的判定。
+ */
+export function isResultCardTool(t: ToolCallInfo): boolean {
+    return t.name === 'createBoard' || t.name === 'updateBoard'
+}
+
+/**
  * 单条消息是否正处于"回答进行中"：文本/思考流式输出、子智能体运行、工具真正执行、命令执行中。
  * 等待用户操作（脚本执行确认 / askUser 提问）视为暂停，不算进行中，
  * 此时执行过程区折叠、确认/提问卡固定显示在外面。

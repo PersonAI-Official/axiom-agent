@@ -1828,6 +1828,7 @@ onBeforeUnmount(() => {
             :server-name="targetLabel"
             :show-meta="shouldShowMeta(turn, entry.msg)"
             :process-open="turnOpen[turn.id] ?? !turnReceived[turn.id]"
+            :process-complete="turnReceived[turn.id] ?? true"
             :process-header="turnHeaderMsg(turn) === entry.msg"
             :turn-answering="turnAnswering[turn.id] ?? false"
             :process-only="isProcessOnly(turn, entry.msg)"
