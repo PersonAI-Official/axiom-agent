@@ -272,7 +272,7 @@ function scrollToBottom() {
 </script>
 
 <template>
-    <!-- 默认收进右侧，只保留窄把手；展开期间保留鼠标移动到按钮的通道。 -->
+    <!-- 小窗口收进右侧，只保留窄把手；宽窗口直接显示完整按钮。 -->
     <div class="feedback-dock" :class="{ 'is-open': visible, 'has-unread': !visible && unread > 0 }">
         <button
             class="feedback-fab"
@@ -454,6 +454,26 @@ function scrollToBottom() {
 
     &:hover {
         box-shadow: 0 10px 26px rgba(var(--app-text-rgb), 0.28);
+    }
+}
+
+@media (min-width: 1025px) {
+    .feedback-dock:hover {
+        pointer-events: none;
+    }
+
+    .feedback-fab {
+        transform: translateX(0);
+        box-shadow: 0 6px 20px rgba(var(--app-text-rgb), 0.22);
+
+        > svg,
+        .feedback-badge {
+            opacity: 1;
+        }
+
+        &::after {
+            display: none;
+        }
     }
 }
 
