@@ -60,7 +60,7 @@ function createDefaultShortcuts(): ShortcutMap {
     return {
         ...unbound,
         newSession: { code: 'KeyN', ...primary, alt: false, shift: false },
-        settings: { code: 'Comma', meta: false, ctrl: true, alt: false, shift: false },
+        settings: { code: 'Comma', ...primary, alt: false, shift: false },
         dashboard: { code: 'Digit1', ...primary, alt: false, shift: false },
         servers: { code: 'Digit2', ...primary, alt: false, shift: false },
         datasources: { code: 'Digit3', ...primary, alt: false, shift: false },
