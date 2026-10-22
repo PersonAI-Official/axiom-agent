@@ -32,6 +32,9 @@ import {
     Lock,
     Quote,
     MessageSquareText,
+    Gauge,
+    Database,
+    PieChart,
 } from 'lucide-vue-next'
 import ChatMessage from '../components/ChatMessage.vue'
 import ServerMultiSelect from '../components/ServerMultiSelect.vue'
@@ -1280,11 +1283,13 @@ const pendingInputHint = computed(() =>
 // ---- 上下文占比、缓存命中率与输出速度（token 消耗来自 AGUI REASONING_END / MODEL_RUN_FINISHED 事件）----
 
 const tokenUsage = computed(() => chat.current?.tokenUsage)
-/** 缓存命中率 = 命中缓存的输入 token / 总输入 token */
+/** 本会话累计 token（跨多次模型调用累加，缓存命中率按累积口径计算） */
+const tokenTotals = computed(() => chat.current?.tokenTotals)
+/** 缓存命中率 = 本会话累计命中缓存的输入 token / 累计输入 token */
 const cacheHitPercent = computed(() => {
-    const usage = tokenUsage.value
-    if (!usage || usage.cachedInputToken === undefined || usage.inputToken <= 0) return undefined
-    return Math.min(100, (usage.cachedInputToken / usage.inputToken) * 100)
+    const totals = tokenTotals.value
+    if (!totals || totals.cachedInputToken === undefined || totals.inputToken <= 0) return undefined
+    return Math.min(100, (totals.cachedInputToken / totals.inputToken) * 100)
 })
 
 /** 当前上下文窗口（token）：优先按实际上报模型解析，其次会话选中模型；
@@ -1991,15 +1996,16 @@ onBeforeUnmount(() => {
             @change="onFileSelect"
           />
           <div class="input-actions">
-            <button
-              class="attach-btn"
-              type="button"
-              title="上传图片或文本文件，也可直接粘贴"
-              @click="triggerFileInput"
-            >
-              <Paperclip :size="14" />
-              <span>附件</span>
-            </button>
+            <el-tooltip content="上传附件" placement="top" :show-after="150">
+              <button
+                class="attach-btn"
+                type="button"
+                aria-label="上传附件"
+                @click="triggerFileInput"
+              >
+                <Paperclip :size="15" />
+              </button>
+            </el-tooltip>
             <div class="input-actions-right">
               <el-select
                   v-model="selectedModelKey"
@@ -2075,30 +2081,41 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <div class="input-foot">
-          <span v-if="tokenUsage" class="token-stats ops-mono-tag ops-text-faint">
-            <span
-              v-if="contextPercent !== undefined"
-              class="token-stat"
-              :title="`最近一次请求输入 ${formatTokens(tokenUsage.inputToken)} / 上下文窗口 ${formatTokens(contextWindow ?? 0)} tokens`"
-            >上下文 {{ contextPercent.toFixed(0) }}%</span>
-            <span
-              v-else
-              class="token-stat"
-              :title="`最近一次请求输入 ${formatTokens(tokenUsage.inputToken)} tokens`"
-            >上下文 {{ formatTokens(tokenUsage.inputToken) }} tokens</span>
-            <span
-              v-if="cacheHitPercent !== undefined"
-              class="token-stat"
-              :title="`缓存命中：${formatTokens(tokenUsage.cachedInputToken ?? 0)} / ${formatTokens(tokenUsage.inputToken)} tokens`"
-            >缓存命中 {{ cacheHitPercent.toFixed(0) }}%</span>
+        <div v-if="tokenUsage" class="input-foot">
+          <span class="usage-stats">
             <span
               v-if="tokenUsage.outputSpeed !== undefined"
-              class="token-stat"
+              class="usage-stat"
               :title="`输出速度：${formatTokens(tokenUsage.outputToken ?? 0)} tokens / ${((tokenUsage.durationMs ?? 0) / 1000).toFixed(1)}s`"
-            >输出 {{ formatSpeed(tokenUsage.outputSpeed) }} t/s</span>
+            >
+              <Gauge :size="12" aria-hidden="true" />
+              {{ formatSpeed(tokenUsage.outputSpeed) }} tok/s
+            </span>
+            <span
+              v-if="cacheHitPercent !== undefined"
+              class="usage-stat"
+              :title="`本会话累计命中缓存：${formatTokens(tokenTotals?.cachedInputToken ?? 0)} / ${formatTokens(tokenTotals?.inputToken ?? 0)} tokens`"
+            >
+              <Database :size="12" aria-hidden="true" />
+              缓存 {{ cacheHitPercent.toFixed(0) }}%
+            </span>
+            <span
+              v-if="contextPercent !== undefined"
+              class="usage-stat"
+              :title="`最近一次请求输入 ${formatTokens(tokenUsage.inputToken)} / 上下文窗口 ${formatTokens(contextWindow ?? 0)} tokens`"
+            >
+              <PieChart :size="12" aria-hidden="true" />
+              上下文 {{ contextPercent.toFixed(1) }}%
+            </span>
+            <span
+              v-else
+              class="usage-stat"
+              :title="`最近一次请求输入 ${formatTokens(tokenUsage.inputToken)} tokens`"
+            >
+              <PieChart :size="12" aria-hidden="true" />
+              上下文 {{ formatTokens(tokenUsage.inputToken) }} tokens
+            </span>
           </span>
-          <span v-else class="ops-mono-tag ops-text-faint">powered by axiom-agent</span>
         </div>
       </div>
     </section>
@@ -2764,18 +2781,15 @@ onBeforeUnmount(() => {
   display: none;
 }
 
-/* 附件按钮：图标 + 文案，白底描边，与发送/模型选择器同高，避免只剩一个小图标难以发现 */
+/* 附件按钮：仅图标（hover 由 tooltip 提示「上传附件」），白底描边与模型选择器同款 */
 .attach-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+  display: grid;
+  place-items: center;
+  width: 32px;
   height: 32px;
-  padding: 0 10px;
   border: 1px solid var(--app-line-dark);
   border-radius: var(--app-radius-xs);
   background: var(--app-white);
-  font-size: 12px;
   color: var(--app-text-secondary);
   cursor: pointer;
   transition: border-color 0.2s, color 0.2s, background 0.2s;
@@ -3132,15 +3146,31 @@ onBeforeUnmount(() => {
 }
 
 .input-foot {
-  margin-top: 6px;
+  margin-top: 4px;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  padding: 0 4px;
+  padding: 0 6px;
 }
 
-.token-stats {
+.usage-stats {
   display: inline-flex;
-  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.usage-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-accent);
+
+  svg {
+    flex-shrink: 0;
+    opacity: 0.9;
+  }
 }
 </style>

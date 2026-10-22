@@ -280,6 +280,14 @@ export interface TokenUsage {
   ts: number
 }
 
+/** 本会话累计 token 消耗（按完整模型调用累加；缓存命中率按累积口径计算） */
+export interface TokenTotals {
+  /** 累计输入 token 数（各次模型调用的当前上下文大小之和） */
+  inputToken: number
+  /** 累计命中缓存的输入 token 数；模型从未上报缓存字段时为空 */
+  cachedInputToken?: number
+}
+
 // 会话
 export interface ChatSession {
   id: string
@@ -299,6 +307,8 @@ export interface ChatSession {
   waitingAskUser?: boolean
   /** 最近一次模型调用的 token 消耗 */
   tokenUsage?: TokenUsage
+  /** 本会话累计 token 消耗（跨多轮模型调用累加；缓存命中率按累积口径计算） */
+  tokenTotals?: TokenTotals
   /** 当前模型运行开始时间（MODEL_RUN_STARTED 事件时间戳，毫秒；运行结束清除），用于计算输出速度 */
   modelRunStartedAt?: number
 }

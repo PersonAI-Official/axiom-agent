@@ -380,6 +380,19 @@ export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts
         durationMs,
         ts,
     }
+    // 累计口径：一次模型调用可能同时产生 REASONING_END（顶层 token 字段）与
+    // MODEL_RUN_FINISHED（result 内 token 字段），二者是同一调用的重复上报；
+    // 只按 MODEL_RUN_FINISHED 累加，避免思考模型把同一次调用计两次。
+    if (payload.type === 'MODEL_RUN_FINISHED') {
+        const totals = session.tokenTotals ?? { inputToken: 0 }
+        session.tokenTotals = {
+            inputToken: totals.inputToken + inputToken,
+            cachedInputToken:
+                typeof cachedInputToken === 'number'
+                    ? (totals.cachedInputToken ?? 0) + cachedInputToken
+                    : totals.cachedInputToken,
+        }
+    }
 }
 
 /** 从事件 payload 提取幂等去重 key，返回空字符串表示不做去重（如 CHUNK 类增量事件）。
@@ -397,6 +410,13 @@ export function buildDedupId(type: string, payload: AguiPayload): string {
         // 按事件时间戳区分；同一事件的重复推送（回放/重发）时间戳相同，仍会被去重
         const ts = strVal(payload.timestamp)
         return ts ? `${type}:${convId}:${ts}` : `${type}:${convId}`
+    }
+    // 模型运行结束事件用于累计 token：按 conversationId + 时间戳去重，
+    // 防止重复推送被重复累加（回放会回填 seenEvents，迟到的实时重复事件被丢弃）
+    case 'MODEL_RUN_FINISHED': {
+        const convId = strVal(payload.conversationId)
+        const ts = strVal(payload.timestamp)
+        return convId && ts ? `${type}:${convId}:${ts}` : ''
     }
     case 'TEXT_MESSAGE_START':
     case 'TEXT_MESSAGE_END': {

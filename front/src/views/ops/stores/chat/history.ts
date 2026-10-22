@@ -90,6 +90,9 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
     }
     const strVal = (v: unknown): string => (typeof v === 'string' ? v : '')
 
+    // 累计 token 从事件流全量重建：清空后按正序累加，避免与 live 已累计的部分重复计数
+    session.tokenTotals = undefined
+
     for (const p of events) {
         const vis = typeof p.visibility === 'string' ? p.visibility.toUpperCase() : ''
         if (vis === 'HIDDEN') continue
