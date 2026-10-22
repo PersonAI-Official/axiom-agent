@@ -1066,7 +1066,7 @@
 
 /* 主题变量映射 - 跟随皮肤系统 (Skin System Aware) */
 .markdown-body {
-    color-scheme: light !important;
+    color-scheme: inherit !important;
 	--focus-outlineColor: var(--app-accent, #0969da) !important;
 	--fgColor-default: var(--app-text, #1f2328) !important;
 	--fgColor-muted: var(--app-text-secondary, #656d76) !important;
@@ -1199,11 +1199,13 @@
     background-color: transparent !important;
     padding: 0 !important;
     color: var(--fgColor-default) !important;
+    font-size: 13px !important;
+    line-height: 1.65;
 }
 
 /* 覆盖 x-markdown-vue 外层代码块样式，去掉双层边框 */
 .markdown-body .x-md-code-block {
-    background-color: var(--app-bg-fill-2, #ffffff) !important;
+    background-color: var(--md-code-bg, var(--app-bg-fill-2, #ffffff)) !important;
     border-radius: 12px !important;
     border: 1px solid var(--app-line, #e5e5ea) !important;
     box-shadow: 0 2px 8px rgba(0,0,0,0.04) !important;
@@ -1211,12 +1213,34 @@
 }
 
 .markdown-body .x-md-code-block--dark {
-    background-color: var(--app-bg, #1a1a1a) !important;
     border-color: var(--app-line, #333333) !important;
 }
 
+.markdown-body .x-md-code-header-wrapper--sticky,
+.markdown-body .x-md-code-header {
+    background-color: var(--app-bg-muted, #f5f5f7) !important;
+    color: var(--app-text-soft, #333333) !important;
+}
+
+.markdown-body .x-md-code-header {
+    border-bottom: 1px solid var(--app-line, #e5e5ea);
+}
+
+.markdown-body .x-md-code-lang,
+.markdown-body .x-md-copy-btn,
+.markdown-body .x-md-collapse-btn,
+.markdown-body .x-md-action-btn:not(.x-md-action-btn--disabled) {
+    opacity: 1 !important;
+}
+
+.markdown-body .x-md-copy-btn:hover,
+.markdown-body .x-md-collapse-btn:hover,
+.markdown-body .x-md-action-btn:hover {
+    background-color: rgba(var(--app-text-rgb, 29, 29, 31), 0.08) !important;
+}
+
 .markdown-body .x-md-code-body pre {
-    padding: 0px 16px !important;
+    padding: 12px 16px !important;
 }
 
 /* 列表样式 */

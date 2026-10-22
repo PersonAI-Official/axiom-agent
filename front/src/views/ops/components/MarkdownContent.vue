@@ -2,6 +2,7 @@
 // 流式 Markdown 渲染：x-markdown-vue + 打字机增量层（移植自 person-ai-rust MarkdownContent）
 import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { MarkdownRenderer } from 'x-markdown-vue'
+import { skinState } from '@/utils/skinEngine'
 import 'x-markdown-vue/style'
 import 'katex/dist/katex.min.css'
 
@@ -145,7 +146,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="markdown-content">
+  <div class="markdown-content" :class="{ 'is-dark': skinState.isDark }">
     <MarkdownRenderer
       class="markdown-body"
       :markdown="animate ? renderedMarkdown : (markdown || '')"
@@ -156,7 +157,8 @@ onBeforeUnmount(() => {
       :enable-animate="Boolean(animate)"
       :show-code-block-header="true"
       :enable-shiki="true"
-      :shiki-theme="['github-light', 'github-dark']"
+      :is-dark="skinState.isDark"
+      :shiki-theme="['github-light-default', 'github-dark-default']"
       :enable-mermaid="true"
     />
   </div>
@@ -164,9 +166,17 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 .markdown-content {
+  // 高亮主题需要与不透明代码底色配对，避免皮肤底图或气泡颜色削弱语法对比度。
+  --md-code-bg: #ffffff;
+  color-scheme: light;
   width: 100%;
   font-size: 13px;
   line-height: 1.6;
+
+  &.is-dark {
+    --md-code-bg: #0d1117;
+    color-scheme: dark;
+  }
 
   :deep(.markdown-body) {
     background: transparent;
