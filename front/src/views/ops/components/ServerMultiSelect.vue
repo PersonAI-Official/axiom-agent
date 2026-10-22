@@ -13,8 +13,7 @@ const props = defineProps<{
   refreshing?: boolean
 }>()
 const emit = defineEmits<{
-  'update:modelValue': [string[]]
-  'update:datasourceIds': [string[]]
+  change: [serverIds: string[], datasourceIds: string[]]
   refresh: []
 }>()
 
@@ -41,7 +40,10 @@ const summary = computed(() => {
     if (total === 0) return '选择目标资源'
     const first = selectedServers.value[0]?.name ?? selectedDatasources.value[0]?.name ?? ''
     if (total === 1) return first
-    return `${first} 等 ${total} 项`
+    return [
+        selectedServers.value.length ? `${selectedServers.value.length} 台服务器` : '',
+        selectedDatasources.value.length ? `${selectedDatasources.value.length} 个数据源` : '',
+    ].filter(Boolean).join(' · ')
 })
 
 const filteredServers = computed(() => {
@@ -67,32 +69,30 @@ function toggle(id: string) {
     const set = new Set(props.modelValue)
     if (set.has(id)) set.delete(id)
     else set.add(id)
-    emit('update:modelValue', [...set])
+    emit('change', [...set], props.datasourceIds)
 }
 
 function toggleDs(id: string) {
     const set = new Set(props.datasourceIds)
     if (set.has(id)) set.delete(id)
     else set.add(id)
-    emit('update:datasourceIds', [...set])
+    emit('change', props.modelValue, [...set])
 }
 
 function remove(id: string) {
-    emit('update:modelValue', props.modelValue.filter((x) => x !== id))
+    emit('change', props.modelValue.filter((x) => x !== id), props.datasourceIds)
 }
 
 function removeDs(id: string) {
-    emit('update:datasourceIds', props.datasourceIds.filter((x) => x !== id))
+    emit('change', props.modelValue, props.datasourceIds.filter((x) => x !== id))
 }
 
 function selectAll() {
-    emit('update:modelValue', filteredServers.value.map((s) => s.id))
-    emit('update:datasourceIds', filteredDatasources.value.map((d) => d.id))
+    emit('change', filteredServers.value.map((s) => s.id), filteredDatasources.value.map((d) => d.id))
 }
 
 function clear() {
-    emit('update:modelValue', [])
-    emit('update:datasourceIds', [])
+    emit('change', [], [])
 }
 
 function onDocClick(e: MouseEvent) {
@@ -103,32 +103,14 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 </script>
 
 <template>
-  <div ref="rootRef" class="server-multi-select">
+  <div ref="rootRef" class="server-multi-select" @keydown.esc="open = false">
     <!-- 触发按钮 -->
-    <button class="trigger" :class="{ 'trigger--open': open }" @click="open = !open">
+    <button class="trigger" :class="{ 'trigger--open': open }" aria-label="选择目标资源" :aria-expanded="open" :title="summary" @click="open = !open">
       <ServerIcon :size="13" :class="selectedCount ? 'ops-tone-accent' : 'ops-text-faint'" />
       <span class="ops-mono trigger-text">{{ summary }}</span>
       <span v-if="selectedCount" class="count-badge">{{ selectedCount }}</span>
       <ChevronDown :size="13" class="chevron ops-text-faint" :class="{ 'chevron--open': open }" />
     </button>
-
-    <!-- 已选芯片 -->
-    <div v-if="selectedCount" class="chips">
-      <span v-for="s in selectedServers" :key="s.id" class="chip">
-        <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[s.status].tone}`" />
-        <span class="ops-mono chip-name">{{ s.name }}</span>
-        <button class="chip-remove" @click="remove(s.id)">
-          <X :size="11" />
-        </button>
-      </span>
-      <span v-for="d in selectedDatasources" :key="d.id" class="chip">
-        <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[d.status].tone}`" />
-        <span class="ops-mono chip-name">{{ d.name }}</span>
-        <button class="chip-remove" @click="removeDs(d.id)">
-          <X :size="11" />
-        </button>
-      </span>
-    </div>
 
     <!-- 下拉面板 -->
     <Transition name="ops-dropdown">
@@ -153,6 +135,21 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
             </button>
           </div>
         </div>
+        <details v-if="selectedCount" class="selected-section">
+          <summary class="ops-mono-tag">已选 {{ selectedCount }} 项<span class="ops-text-faint">查看 / 移除</span></summary>
+          <div class="chips">
+            <span v-for="s in selectedServers" :key="s.id" class="chip">
+              <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[s.status].tone}`" />
+              <span class="ops-mono chip-name" :title="s.name">{{ s.name }}</span>
+              <button class="chip-remove" :aria-label="`移除服务器 ${s.name}`" @click="remove(s.id)"><X :size="12" /></button>
+            </span>
+            <span v-for="d in selectedDatasources" :key="d.id" class="chip">
+              <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[d.status].tone}`" />
+              <span class="ops-mono chip-name" :title="d.name">{{ d.name }}</span>
+              <button class="chip-remove" :aria-label="`移除数据源 ${d.name}`" @click="removeDs(d.id)"><X :size="12" /></button>
+            </span>
+          </div>
+        </details>
         <div class="dropdown-search">
           <div class="search-box">
             <Search :size="13" class="search-icon" />
@@ -167,7 +164,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
             </span>
             <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[s.status].tone}`" />
             <div class="server-info">
-              <div class="ops-mono server-name">{{ s.name }}</div>
+              <div class="ops-mono server-name" :title="s.name">{{ s.name }}</div>
               <div class="ops-mono-tag ops-text-faint">{{ s.ip }}</div>
             </div>
             <span class="ops-mono-tag ops-text-faint">{{ s.distro.split(' ')[0] }}</span>
@@ -180,7 +177,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
             </span>
             <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[d.status].tone}`" />
             <div class="server-info">
-              <div class="ops-mono server-name">{{ d.name }}</div>
+              <div class="ops-mono server-name" :title="d.name">{{ d.name }}</div>
               <div class="ops-mono-tag ops-text-faint">{{ d.host }}:{{ d.port }}</div>
             </div>
             <span class="ops-mono-tag ops-text-faint">{{ d.dbType }}</span>
@@ -202,9 +199,15 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 <style scoped lang="scss">
 .server-multi-select {
   position: relative;
+  width: 268px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .trigger {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -216,6 +219,8 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   cursor: pointer;
   transition: border-color 0.2s;
 
+  > svg { flex-shrink: 0; }
+
   &:hover {
     border-color: var(--app-gray-5);
   }
@@ -226,10 +231,17 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 }
 
 .trigger-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
   color: var(--app-text-soft);
 }
 
 .count-badge {
+  flex-shrink: 0;
   display: grid;
   place-items: center;
   height: 16px;
@@ -250,29 +262,53 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   }
 }
 
+.selected-section {
+  border-bottom: 1px solid var(--app-line-dark);
+
+  summary {
+    cursor: pointer;
+    padding: 10px 12px;
+    color: var(--app-text-soft);
+
+    > span { float: right; }
+  }
+}
+
 .chips {
-  margin-top: 8px;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 6px;
+  max-height: 120px;
+  overflow-y: auto;
+  padding: 0 12px 10px;
 }
 
 .chip {
+  min-width: 0;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
   border-radius: var(--app-radius-xs);
   border: 1px solid var(--app-line-dark);
   background: var(--app-bg-muted);
-  padding: 2px 6px;
+  padding: 5px 8px;
 }
 
 .chip-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--app-text-soft);
 }
 
 .chip-remove {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
   border: none;
@@ -292,7 +328,10 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   top: 100%;
   z-index: 30;
   margin-top: 6px;
-  width: 288px;
+  width: min(360px, calc(100vw - 32px));
+  max-height: calc(100vh - 140px);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
@@ -373,6 +412,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 }
 
 .dropdown-list {
+  min-height: 0;
   max-height: 256px;
   overflow-y: auto;
   padding: 4px 0;
@@ -433,6 +473,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 }
 
 .dropdown-foot {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;

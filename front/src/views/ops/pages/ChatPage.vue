@@ -18,7 +18,6 @@ import {
     ScrollText,
     Search,
     Bot,
-    Paperclip,
     X,
     ImageIcon,
     FileText,
@@ -62,6 +61,7 @@ import type { McpServerItem } from '@/api/moudels/mcp'
 import configApi from '@/api/moudels/config'
 import type { ChatModelOption } from '@/api/moudels/config'
 import { isTauri } from '@/utils/tauri'
+import { useFeedbackAvoidanceTarget } from '@/utils/feedbackAvoidance'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
@@ -330,6 +330,7 @@ function collapseAllProcesses() {
 // ---- x-sender 输入框（/ 检索命令和技能，$ 仅检索技能，@ 检索 MCP 服务器）----
 const senderMountRef = ref<HTMLElement | null>(null)
 const xsenderWrapperRef = ref<HTMLElement | null>(null)
+useFeedbackAvoidanceTarget(xsenderWrapperRef)
 /** 输入框当前文本（由 EVENT_COMMON_CHANGE 维护），用于 canSend 判断 */
 const senderText = ref('')
 type SkillTriggerOption = TriggerItem & { description: string }
@@ -1394,19 +1395,8 @@ async function createSession() {
 }
 
 // 目标资源多选（服务器 + 数据源，绑定到当前会话，持久化到后端）
-const selectedServerIds = computed<string[]>({
-    get: () => chat.current?.serverIds ?? [],
-    set: (v) => {
-        void chat.bindTargets(v, selectedDatasourceIds.value)
-    },
-})
-
-const selectedDatasourceIds = computed<string[]>({
-    get: () => chat.current?.datasourceIds ?? [],
-    set: (v) => {
-        void chat.bindTargets(selectedServerIds.value, v)
-    },
-})
+const selectedServerIds = computed(() => chat.current?.serverIds ?? [])
+const selectedDatasourceIds = computed(() => chat.current?.datasourceIds ?? [])
 
 // 刷新目标资源列表（服务器 + 数据源）
 const resourcesRefreshing = ref(false)
@@ -1773,11 +1763,12 @@ onBeforeUnmount(() => {
             <Download :size="13" />
           </button>
           <ServerMultiSelect
-            v-model="selectedServerIds"
-            v-model:datasource-ids="selectedDatasourceIds"
+            :model-value="selectedServerIds"
+            :datasource-ids="selectedDatasourceIds"
             :servers="servers.servers"
             :datasources="datasources.datasources"
             :refreshing="resourcesRefreshing"
+            @change="chat.bindTargets"
             @refresh="refreshResources"
           />
         </div>
@@ -2003,7 +1994,7 @@ onBeforeUnmount(() => {
                 aria-label="上传附件"
                 @click="triggerFileInput"
               >
-                <Paperclip :size="15" />
+                <Plus :size="17" />
               </button>
             </el-tooltip>
             <div class="input-actions-right">
@@ -2301,7 +2292,6 @@ onBeforeUnmount(() => {
 .chat-head {
   display: flex;
   flex-shrink: 0;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -2315,6 +2305,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   flex: 1;
   min-width: 0;
+  flex-wrap: wrap;
 
   .ops-mono-tag {
     flex-shrink: 0;
@@ -2325,7 +2316,15 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  flex: 0 1 300px;
+  max-width: 60%;
+  min-width: 0;
+  margin-left: auto;
+
+  > .server-multi-select {
+    flex: 1;
+    min-width: 0;
+  }
 }
 
 .chat-title {
@@ -2339,6 +2338,7 @@ onBeforeUnmount(() => {
 }
 
 .head-icon-btn {
+  flex-shrink: 0;
   display: grid;
   place-items: center;
   width: 24px;

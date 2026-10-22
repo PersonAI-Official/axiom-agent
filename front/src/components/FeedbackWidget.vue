@@ -10,6 +10,8 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useElementBounding, useWindowSize } from '@vueuse/core'
+import { feedbackAvoidanceTarget } from '@/utils/feedbackAvoidance'
 import { ChevronUp, ImagePlus, MessageSquareText, Plus, Send, X } from 'lucide-vue-next'
 import feedbackApi, { type FeedbackMessage } from '@/api/moudels/feedback'
 import serverAuthApi from '@/api/moudels/serverAuth'
@@ -20,6 +22,15 @@ const MAX_IMAGES = 9
 const MAX_IMAGE_CHARS = 50 * 1024
 
 const visible = ref(false)
+const inputBounds = useElementBounding(feedbackAvoidanceTarget)
+const viewport = useWindowSize()
+// 按完整按钮的位置测距，避免收起后距离变远又立即展开。
+const crowded = computed(() => {
+    if (!feedbackAvoidanceTarget.value || !inputBounds.width.value || !inputBounds.height.value) return false
+    const gapX = Math.max(inputBounds.left.value - (viewport.width.value - 20), viewport.width.value - 66 - inputBounds.right.value, 0)
+    const gapY = Math.max(inputBounds.top.value - (viewport.height.value - 20), viewport.height.value - 66 - inputBounds.bottom.value, 0)
+    return Math.hypot(gapX, gapY) < 24
+})
 const loggedIn = ref(true)
 const loading = ref(false)
 const loadingMore = ref(false)
@@ -272,8 +283,8 @@ function scrollToBottom() {
 </script>
 
 <template>
-    <!-- 小窗口收进右侧，只保留窄把手；宽窗口直接显示完整按钮。 -->
-    <div class="feedback-dock" :class="{ 'is-open': visible, 'has-unread': !visible && unread > 0 }">
+    <!-- 与对话输入框不足 24px 时收起，悬停、聚焦或打开面板时展开。 -->
+    <div class="feedback-dock" :class="{ 'is-open': visible, 'is-crowded': crowded, 'has-unread': !visible && unread > 0 }">
         <button
             class="feedback-fab"
             :title="visible ? '收起反馈' : '意见反馈'"
@@ -396,10 +407,11 @@ function scrollToBottom() {
     pointer-events: none;
 
     // 收起时只有露出的 6px 可交互，其余区域不拦截页面点击。
-    &:hover {
+    &.is-crowded:hover {
         pointer-events: auto;
     }
 
+    &:not(.is-crowded) .feedback-fab,
     &:hover .feedback-fab,
     &.is-open .feedback-fab,
     .feedback-fab:focus-visible {
@@ -454,26 +466,6 @@ function scrollToBottom() {
 
     &:hover {
         box-shadow: 0 10px 26px rgba(var(--app-text-rgb), 0.28);
-    }
-}
-
-@media (min-width: 1025px) {
-    .feedback-dock:hover {
-        pointer-events: none;
-    }
-
-    .feedback-fab {
-        transform: translateX(0);
-        box-shadow: 0 6px 20px rgba(var(--app-text-rgb), 0.22);
-
-        > svg,
-        .feedback-badge {
-            opacity: 1;
-        }
-
-        &::after {
-            display: none;
-        }
     }
 }
 
