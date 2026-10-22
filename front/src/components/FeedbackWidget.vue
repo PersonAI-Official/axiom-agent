@@ -272,12 +272,20 @@ function scrollToBottom() {
 </script>
 
 <template>
-    <!-- 悬浮按钮（右下角，带未读红点） -->
-    <button class="feedback-fab" :title="visible ? '收起反馈' : '意见反馈'" @click="toggle">
-        <X v-if="visible" :size="20" />
-        <MessageSquareText v-else :size="20" />
-        <span v-if="!visible && unread > 0" class="feedback-badge">{{ unread > 99 ? '99+' : unread }}</span>
-    </button>
+    <!-- 默认收进右侧，只保留窄把手；展开期间保留鼠标移动到按钮的通道。 -->
+    <div class="feedback-dock" :class="{ 'is-open': visible, 'has-unread': !visible && unread > 0 }">
+        <button
+            class="feedback-fab"
+            :title="visible ? '收起反馈' : '意见反馈'"
+            :aria-label="visible ? '收起反馈' : '意见反馈'"
+            :aria-expanded="visible"
+            @click="toggle"
+        >
+            <X v-if="visible" :size="20" />
+            <MessageSquareText v-else :size="20" />
+            <span v-if="!visible && unread > 0" class="feedback-badge">{{ unread > 99 ? '99+' : unread }}</span>
+        </button>
+    </div>
 
     <!-- 聊天式反馈面板 -->
     <Transition name="feedback-pop">
@@ -377,11 +385,53 @@ function scrollToBottom() {
 </template>
 
 <style lang="scss" scoped>
-.feedback-fab {
+.feedback-dock {
     position: fixed;
+    right: 0;
+    bottom: 0;
+    z-index: 1400;
+    width: 86px;
+    height: 86px;
+    overflow: hidden;
+    pointer-events: none;
+
+    // 收起时只有露出的 6px 可交互，其余区域不拦截页面点击。
+    &:hover {
+        pointer-events: auto;
+    }
+
+    &:hover .feedback-fab,
+    &.is-open .feedback-fab,
+    .feedback-fab:focus-visible {
+        transform: translateX(0);
+        box-shadow: 0 6px 20px rgba(var(--app-text-rgb), 0.22);
+
+        > svg,
+        .feedback-badge {
+            opacity: 1;
+        }
+
+        &::after {
+            opacity: 0;
+        }
+    }
+
+    &.has-unread .feedback-fab::after {
+        content: '';
+        position: absolute;
+        left: 1px;
+        top: 21px;
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: var(--app-danger);
+    }
+}
+
+.feedback-fab {
+    position: absolute;
     right: 20px;
     bottom: 20px;
-    z-index: 1400;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -392,12 +442,26 @@ function scrollToBottom() {
     background: var(--app-primary);
     color: var(--app-white);
     cursor: pointer;
-    box-shadow: 0 6px 20px rgba(var(--app-text-rgb), 0.22);
+    pointer-events: auto;
+    transform: translateX(60px);
     transition: transform 0.18s ease, box-shadow 0.18s ease;
 
+    > svg,
+    .feedback-badge {
+        opacity: 0;
+        transition: opacity 0.18s ease;
+    }
+
     &:hover {
-        transform: translateY(-2px);
         box-shadow: 0 10px 26px rgba(var(--app-text-rgb), 0.28);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .feedback-fab,
+    .feedback-fab > svg,
+    .feedback-badge {
+        transition: none;
     }
 }
 
