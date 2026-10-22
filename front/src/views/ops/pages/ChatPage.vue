@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, watch, reactive, onMounted, onActivated, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useResizeObserver, useScroll } from '@vueuse/core'
 import XSender from 'x-sender'
 import type { Options as XSenderOptions, MentionItem, TriggerItem, TriggerConfig } from 'x-sender'
 import 'x-sender/lib/XSender.css'
@@ -26,6 +27,8 @@ import {
     MoreHorizontal,
     ArrowDown,
     ChevronDown,
+    ChevronLeft,
+    ChevronRight,
     Sparkles,
     ChevronsDownUp,
     Lock,
@@ -40,8 +43,8 @@ import ServerMultiSelect from '../components/ServerMultiSelect.vue'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore } from '../stores/servers'
 import { useOpsDatasourcesStore } from '../stores/datasources'
-import { riskMeta } from '../meta'
-import type { QuickTemplate } from '../types'
+import { riskMeta, serverStatusMeta } from '../meta'
+import type { QuickTemplate, Server as OpsServer } from '../types'
 import type { ChatMessage as ChatMessageType } from '../types'
 import { hasProcessContent, isMessageAnswering, hasPinnedCards } from '../stores/chat/types'
 import {
@@ -1415,8 +1418,25 @@ async function refreshResources() {
 const selectedServers = computed(() =>
   selectedServerIds.value
       .map((id) => servers.servers.find((s) => s.id === id))
-      .filter(Boolean) as { id: string; name: string }[]
+      .filter(Boolean) as OpsServer[]
 )
+
+const selectedTargets = computed(() => [
+    ...selectedServers.value.map((s) => ({ key: `server:${s.id}`, name: s.name, address: s.ip, status: s.status, kind: '服务器' })),
+    ...selectedDatasourceIds.value.flatMap((id) => {
+        const d = datasources.datasources.find((item) => item.id === id)
+        return d ? [{ key: `datasource:${d.id}`, name: d.name, address: `${d.host}:${d.port}`, status: d.status, kind: '数据源' }] : []
+    }),
+])
+const workingTargetsRef = ref<HTMLElement | null>(null)
+const { arrivedState: targetScrollEdges, measure: measureTargetScroll } = useScroll(workingTargetsRef)
+useResizeObserver(workingTargetsRef, measureTargetScroll)
+watch(selectedTargets, () => { void nextTick(measureTargetScroll) }, { flush: 'post' })
+
+function scrollWorkingTargets(direction: number) {
+    const list = workingTargetsRef.value
+    if (list) list.scrollBy({ left: direction * list.clientWidth * 0.8, behavior: 'smooth' })
+}
 
 // 消息上展示的目标标签
 const targetLabel = computed(() => {
@@ -1772,6 +1792,19 @@ onBeforeUnmount(() => {
             @refresh="refreshResources"
           />
         </div>
+      </div>
+
+      <div v-if="selectedTargets.length > 1" class="working-targets" aria-label="当前工作目标">
+        <span class="working-targets-label">工作目标</span>
+        <button v-if="!targetScrollEdges.left || !targetScrollEdges.right" class="target-scroll-btn" :disabled="targetScrollEdges.left" aria-label="查看前面的工作目标" @click="scrollWorkingTargets(-1)"><ChevronLeft :size="14" /></button>
+        <div ref="workingTargetsRef" class="working-targets-list" role="region" aria-label="已选工作目标，可横向滚动" tabindex="0">
+          <span v-for="target in selectedTargets" :key="target.key" class="working-target" :title="`${target.kind}：${target.name}\n${target.address}\n${target.status === 'warning' ? '在线·告警' : serverStatusMeta[target.status].label}`">
+            <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[target.status].tone}`" />
+            <span class="ops-mono working-target-name">{{ target.name }}</span>
+            <span class="working-target-status" :class="`ops-tone-${serverStatusMeta[target.status].tone}`">{{ target.status === 'warning' ? '在线·告警' : serverStatusMeta[target.status].label }}</span>
+          </span>
+        </div>
+        <button v-if="!targetScrollEdges.left || !targetScrollEdges.right" class="target-scroll-btn" :disabled="targetScrollEdges.right" aria-label="查看后面的工作目标" @click="scrollWorkingTargets(1)"><ChevronRight :size="14" /></button>
       </div>
 
       <!-- 消息流（外层 wrap 承载右侧悬浮导航/回到底部按钮，不随滚动） -->
@@ -2335,6 +2368,75 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.working-targets {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-shrink: 0;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--app-line-dark);
+}
+
+.working-targets-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--app-text-tertiary);
+}
+
+.working-targets-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.target-scroll-btn {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: var(--app-bg-muted);
+  color: var(--app-text-secondary);
+  cursor: pointer;
+
+  &:hover:not(:disabled) { color: var(--app-accent); }
+  &:disabled { opacity: 0.3; cursor: default; }
+}
+
+.working-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 300px;
+  padding: 4px 8px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-bg-muted);
+  font-size: 11px;
+}
+
+.working-target-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--app-text-soft);
+}
+
+.working-target-status {
+  flex-shrink: 0;
+  font-size: 10px;
 }
 
 .head-icon-btn {

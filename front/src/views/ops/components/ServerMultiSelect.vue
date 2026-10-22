@@ -34,23 +34,21 @@ const selectedDatasources = computed(() =>
 )
 
 const selectedCount = computed(() => selectedServers.value.length + selectedDatasources.value.length)
+const selectedNames = computed(() => [...selectedServers.value, ...selectedDatasources.value].map((item) => item.name).join('\n'))
 
 const summary = computed(() => {
     const total = selectedCount.value
     if (total === 0) return '选择目标资源'
     const first = selectedServers.value[0]?.name ?? selectedDatasources.value[0]?.name ?? ''
     if (total === 1) return first
-    return [
-        selectedServers.value.length ? `${selectedServers.value.length} 台服务器` : '',
-        selectedDatasources.value.length ? `${selectedDatasources.value.length} 个数据源` : '',
-    ].filter(Boolean).join(' · ')
+    return '目标资源'
 })
 
 const filteredServers = computed(() => {
     const k = kw.value.trim().toLowerCase()
     return props.servers.filter(
         (s) => !k || s.name.toLowerCase().includes(k) || s.ip.includes(k) || s.distro.toLowerCase().includes(k)
-    )
+    ).sort((a, b) => Number(a.status === 'offline') - Number(b.status === 'offline'))
 })
 
 const filteredDatasources = computed(() => {
@@ -105,7 +103,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 <template>
   <div ref="rootRef" class="server-multi-select" @keydown.esc="open = false">
     <!-- 触发按钮 -->
-    <button class="trigger" :class="{ 'trigger--open': open }" aria-label="选择目标资源" :aria-expanded="open" :title="summary" @click="open = !open">
+    <button class="trigger" :class="{ 'trigger--open': open }" :aria-label="selectedCount ? `选择目标资源，已选 ${selectedCount} 项` : '选择目标资源'" :aria-expanded="open" :title="selectedNames || summary" @click="open = !open">
       <ServerIcon :size="13" :class="selectedCount ? 'ops-tone-accent' : 'ops-text-faint'" />
       <span class="ops-mono trigger-text">{{ summary }}</span>
       <span v-if="selectedCount" class="count-badge">{{ selectedCount }}</span>
@@ -141,11 +139,13 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
             <span v-for="s in selectedServers" :key="s.id" class="chip">
               <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[s.status].tone}`" />
               <span class="ops-mono chip-name" :title="s.name">{{ s.name }}</span>
+              <span class="resource-status" :class="`resource-status--${s.status}`">{{ s.status === 'warning' ? '在线·告警' : serverStatusMeta[s.status].label }}</span>
               <button class="chip-remove" :aria-label="`移除服务器 ${s.name}`" @click="remove(s.id)"><X :size="12" /></button>
             </span>
             <span v-for="d in selectedDatasources" :key="d.id" class="chip">
               <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[d.status].tone}`" />
               <span class="ops-mono chip-name" :title="d.name">{{ d.name }}</span>
+              <span class="resource-status" :class="`resource-status--${d.status}`">{{ d.status === 'warning' ? '在线·告警' : serverStatusMeta[d.status].label }}</span>
               <button class="chip-remove" :aria-label="`移除数据源 ${d.name}`" @click="removeDs(d.id)"><X :size="12" /></button>
             </span>
           </div>
@@ -158,29 +158,29 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
         </div>
         <div class="dropdown-list">
           <div class="group-label ops-mono-tag ops-text-faint">服务器</div>
-          <label v-for="s in filteredServers" :key="s.id" class="server-item">
+          <label v-for="s in filteredServers" :key="s.id" class="server-item" :class="{ 'is-offline': s.status === 'offline' }">
             <span class="checkbox" :class="{ 'checkbox--checked': modelValue.includes(s.id) }">
               <Check v-if="modelValue.includes(s.id)" :size="11" class="ops-tone-accent" />
             </span>
             <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[s.status].tone}`" />
             <div class="server-info">
               <div class="ops-mono server-name" :title="s.name">{{ s.name }}</div>
-              <div class="ops-mono-tag ops-text-faint">{{ s.ip }}</div>
+              <div class="ops-mono-tag ops-text-faint resource-address">{{ s.ip }}<span v-if="s.distro"> · {{ s.distro.split(' ')[0] }}</span></div>
             </div>
-            <span class="ops-mono-tag ops-text-faint">{{ s.distro.split(' ')[0] }}</span>
+            <span class="resource-status" :class="`resource-status--${s.status}`">{{ s.status === 'warning' ? '在线·告警' : serverStatusMeta[s.status].label }}</span>
             <input type="checkbox" class="sr-only" :checked="modelValue.includes(s.id)" @change="toggle(s.id)" />
           </label>
           <div class="group-label ops-mono-tag ops-text-faint">数据源</div>
-          <label v-for="d in filteredDatasources" :key="d.id" class="server-item">
+          <label v-for="d in filteredDatasources" :key="d.id" class="server-item" :class="{ 'is-offline': d.status === 'offline' }">
             <span class="checkbox" :class="{ 'checkbox--checked': datasourceIds.includes(d.id) }">
               <Check v-if="datasourceIds.includes(d.id)" :size="11" class="ops-tone-accent" />
             </span>
             <span class="ops-dot" :class="`ops-dot--${serverStatusMeta[d.status].tone}`" />
             <div class="server-info">
               <div class="ops-mono server-name" :title="d.name">{{ d.name }}</div>
-              <div class="ops-mono-tag ops-text-faint">{{ d.host }}:{{ d.port }}</div>
+              <div class="ops-mono-tag ops-text-faint resource-address">{{ d.host }}:{{ d.port }} · {{ d.dbType }}</div>
             </div>
-            <span class="ops-mono-tag ops-text-faint">{{ d.dbType }}</span>
+            <span class="resource-status" :class="`resource-status--${d.status}`">{{ d.status === 'warning' ? '在线·告警' : serverStatusMeta[d.status].label }}</span>
             <input type="checkbox" class="sr-only" :checked="datasourceIds.includes(d.id)" @change="toggleDs(d.id)" />
           </label>
           <div v-if="!filteredServers.length && !filteredDatasources.length" class="empty">无匹配资源</div>
@@ -455,6 +455,39 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 .server-info {
   min-width: 0;
   flex: 1;
+}
+
+.resource-address {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resource-status {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+
+  &--online {
+    color: var(--app-success);
+    background: rgba(var(--app-success-rgb), 0.1);
+  }
+
+  &--warning {
+    color: var(--app-warning);
+    background: rgba(var(--app-warning-rgb), 0.1);
+  }
+
+  &--offline {
+    color: var(--app-text-tertiary);
+    background: var(--app-bg-fill);
+  }
+}
+
+.is-offline .server-name {
+  color: var(--app-text-secondary);
 }
 
 .server-name {
