@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use tracing::{error, info, warn};
 
 use crab_chatmodel::{AiAnswer, AgentUploadFile};
 
-use crate::entity::{AiResultFunctionCall, QuestionStartExecutionRequest};
+use crate::entity::{AiResultFunctionCall, QuestionStartExecutionRequest, ToolRunResultExecutionRequest};
 use crate::protocol::InternalEvent;
 use crate::tools::ToolPermissionType;
 
@@ -124,6 +124,8 @@ impl ReactFunctionCallText {
         let mut current_ai_answer = initial_answer;
         let mut latest_reasoning = None;
         let mut empty_answer_seen = false;
+        // 本轮运行内按工具计数，参数变化和模型响应耗时均不能绕过失败循环检测。
+        let mut failure_detector = ToolFailureDetector::default();
 
         loop {
             if self.is_stop_requested()
@@ -173,14 +175,16 @@ impl ReactFunctionCallText {
                                 );
 
                                 // 处理工具调用
-                                self.handle_tool_call_response(tool_call_actions).await;
+                                let results = self.handle_tool_call_response(tool_call_actions).await;
 
-                                // askUser 工具触发或挂起退出后立即结束循环
-                                if self.awaiting_user_input.load(std::sync::atomic::Ordering::Relaxed)
+                                // 停止、askUser 或挂起优先正常退出，取消结果不计作失败循环。
+                                if self.is_stop_requested()
+                                    || self.awaiting_user_input.load(std::sync::atomic::Ordering::Relaxed)
                                     || self.suspended.load(std::sync::atomic::Ordering::Relaxed)
                                 {
                                     break;
                                 }
+                                failure_detector.record(&results)?;
                             }
                         }
                         Err(e) => {
@@ -512,7 +516,10 @@ impl ReactFunctionCallText {
     /// Ask 候选先补充参数（预评估注入 riskLevel 等）再经参数感知决策钩子判定
     /// （如风险等级门槛：低于门槛降级为 Run 直接执行）。
     /// 含 Delegate 的批次在派生后挂起退出；无状态挂起模式下 Ask 组同样挂起退出。
-    async fn handle_tool_call_response(&self, tool_call_actions: Vec<ToolCallAction>) {
+    async fn handle_tool_call_response(
+        &self,
+        tool_call_actions: Vec<ToolCallAction>,
+    ) -> Vec<ToolRunResultExecutionRequest> {
         // 三组分组：Delegate（委派工具）、Ask（需用户确认）、Run（直接执行）
         let mut delegate_actions = Vec::new();
         let mut ask_actions = Vec::new();
@@ -648,10 +655,38 @@ impl ReactFunctionCallText {
                 new_uuid(),
             ));
         }
+        results
     }
 }
 
 // ─── 辅助函数 ────────────────────────────────────────────────
+
+/// 同一工具连续失败 5 次即停止本轮运行；该工具成功后清零。
+/// 每条结果分别计数，覆盖同一批次和跨批次不断更换无效参数的调用。
+#[derive(Default)]
+struct ToolFailureDetector {
+    failures: HashMap<String, usize>,
+}
+
+impl ToolFailureDetector {
+    fn record(&mut self, results: &[ToolRunResultExecutionRequest]) -> ReactResult<()> {
+        for result in results {
+            if result.success() {
+                self.failures.remove(&result.tool_name);
+                continue;
+            }
+            let count = self.failures.entry(result.tool_name.clone()).or_default();
+            *count += 1;
+            if *count >= super::LOOP_DETECTION_REPEATS {
+                return Err(super::ReactModelError::LoopDetected(format!(
+                    "工具 {} 已连续失败 {} 次，即使更换参数也不再重试，已主动停止执行。请根据工具错误检查参数和前置条件。",
+                    result.tool_name, count
+                )));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// 生成 UUID (无连字符)
 pub(super) fn new_uuid() -> String {
@@ -1922,6 +1957,206 @@ mod tests {
     }
 
     // ─── 死循环检测 ──────────────────────────────────────────
+
+    struct ExecutionLookupTool {
+        executed: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl FunctionTool for ExecutionLookupTool {
+        fn name(&self) -> &str {
+            "getCurrentConsoleOutput"
+        }
+        fn description(&self) -> &str {
+            "查询执行 ID"
+        }
+        fn parameters(&self) -> Vec<FunctionToolParam> {
+            vec![FunctionToolParam::new(
+                "executorId",
+                "string",
+                Some(true),
+                "执行 ID",
+            )]
+        }
+        async fn execute(&self, arguments: Value) -> FunctionToolResult {
+            let id = arguments["executorId"].as_str().unwrap().to_string();
+            self.executed.lock().unwrap().push(id.clone());
+            if id == "valid" {
+                FunctionToolResult::success("[执行中]", "mock")
+            } else {
+                FunctionToolResult::failure(format!("未找到执行ID '{}'", id), "mock")
+            }
+        }
+    }
+
+    fn lookup_answer(ids: &[&str], batch: usize) -> AiAnswer {
+        let mut answer = tools_answer("getCurrentConsoleOutput", "unused");
+        if let AiAnswer::Tools(tools) = &mut answer {
+            tools.tool_calls = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| crab_chatmodel::ToolCall {
+                    id: format!("call-{}-{}", batch, i),
+                    r#type: "function".to_string(),
+                    function: crab_chatmodel::entity::ToolCallFunction {
+                        name: "getCurrentConsoleOutput".to_string(),
+                        arguments: json!({"executorId": id}).to_string(),
+                    },
+                })
+                .collect();
+        }
+        answer
+    }
+
+    async fn lookup_engine(batches: &[&[&str]]) -> EngineFixture {
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let model = MockReactModel::with_script(
+            batches
+                .iter()
+                .enumerate()
+                .map(|(i, ids)| Ok(lookup_answer(ids, i)))
+                .collect(),
+        );
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(20)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![ToolCategory {
+                category_id: "test".to_string(),
+                name: "test".to_string(),
+                desc: String::new(),
+                load_notice: None,
+                tools: vec![ToolDefinition::new(Arc::new(ExecutionLookupTool {
+                    executed: executed.clone(),
+                }))],
+            }])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .event_dispatcher(recording_dispatcher(events.clone()))
+            .build()
+            .await
+            .unwrap();
+        EngineFixture {
+            engine,
+            events,
+            executed,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invalid_execution_ids_stop_after_five_failures_and_preserve_results() {
+        // 同时覆盖逐轮换 ID 和单批多调用；第六个 ID 均不应再执行。
+        for batches in [
+            vec![
+                &["y"][..],
+                &["z"],
+                &["check"],
+                &["other"],
+                &["last"],
+                &["never"],
+            ],
+            vec![&["y", "z"][..], &["check", "other", "last"], &["never"]],
+        ] {
+            let fixture = lookup_engine(&batches).await;
+            let result = fixture.engine.run_react("查询命令输出", Vec::new()).await;
+            assert!(
+                matches!(result, Err(super::super::ReactModelError::LoopDetected(ref message))
+                if message.contains("连续失败 5 次")),
+                "result={:?}",
+                result
+            );
+            assert_eq!(fixture.executed.lock().unwrap().len(), 5);
+            assert!(!fixture
+                .executed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|id| id == "never"));
+            let events = fixture.events.lock().unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, InternalEvent::ToolCompleted { success: false, .. }))
+                    .count(),
+                5
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.event_type() == "RUN_ERROR")
+                    .count(),
+                1
+            );
+            assert!(!events.iter().any(|e| e.event_type() == "RUN_FINISHED"));
+            drop(events);
+            let contents = context_contents(&fixture.engine).await;
+            assert_eq!(
+                contents
+                    .iter()
+                    .filter(|text| text.contains("未找到执行ID"))
+                    .count(),
+                5,
+                "停止前应写入全部工具结果，保持 tool_calls 与结果配对"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn successful_lookup_resets_failures_and_new_run_starts_fresh() {
+        let fixture = lookup_engine(&[
+            &["a"],
+            &["b"],
+            &["c"],
+            &["d"],
+            &["valid"],
+            &["e"],
+            &["f"],
+            &["g"],
+            &["h"],
+        ])
+        .await;
+        assert!(fixture.engine.run_react("查询", Vec::new()).await.is_ok());
+        assert_eq!(fixture.executed.lock().unwrap().len(), 9);
+        // 上轮末尾有 4 次失败，新运行的首次失败不能继承计数。
+        let mut result = AiResultFunctionCall::default();
+        assert!(fixture
+            .engine
+            .process_structured_loop(lookup_answer(&["new-run"], 100), &mut result)
+            .await
+            .is_ok());
+        assert_eq!(fixture.executed.lock().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn failure_detector_tracks_tools_independently_and_resets_on_success() {
+        let mut detector = ToolFailureDetector::default();
+        let failed =
+            |tool: &str| ToolRunResultExecutionRequest::new("call", tool, json!({}), "失败", false);
+        for _ in 0..4 {
+            detector.record(&[failed("lookup")]).unwrap();
+            detector
+                .record(&[ToolRunResultExecutionRequest::new(
+                    "call",
+                    "other",
+                    json!({}),
+                    "成功",
+                    true,
+                )])
+                .unwrap();
+        }
+        assert!(detector.record(&[failed("lookup")]).is_err());
+        detector
+            .record(&[ToolRunResultExecutionRequest::new(
+                "call",
+                "lookup",
+                json!({}),
+                "成功",
+                true,
+            )])
+            .unwrap();
+        assert!(detector.record(&[failed("lookup")]).is_ok());
+    }
 
     #[test]
     fn loop_detector_triggers_after_five_identical_fast_calls() {

@@ -429,13 +429,16 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
     }
 
-    fn get_current_console_output(&self, execution_id: &str) -> String {
+    fn get_current_console_output(&self, execution_id: &str) -> std::result::Result<String, String> {
         let map = self.executions.lock().unwrap();
         match map.get(execution_id) {
-            Some(exec) => exec.snapshot(),
+            Some(exec) => Ok(exec.snapshot()),
             None => {
                 if map.is_empty() {
-                    return "当前没有任何命令执行记录".to_string();
+                    return Err(format!(
+                        "未找到执行ID '{}'：当前没有任何命令执行记录。只能使用 runCommand 返回的执行ID；不要猜测或遍历其他字符串。",
+                        execution_id
+                    ));
                 }
                 let known: Vec<String> = map
                     .iter()
@@ -448,16 +451,20 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
                         format!("{} ({})", id, label)
                     })
                     .collect();
-                format!(
-                    "未找到执行ID '{}' 对应的命令。已知执行记录: {}",
+                Err(format!(
+                    "未找到执行ID '{}' 对应的命令。只能使用 runCommand 返回的执行ID；不要猜测或遍历其他字符串。已知执行记录: {}",
                     execution_id,
                     known.join(", ")
-                )
+                ))
             }
         }
     }
 
-    fn wait_current_command(&self, execution_id: &str, timeout_secs: u64) -> String {
+    fn wait_current_command(
+        &self,
+        execution_id: &str,
+        timeout_secs: u64,
+    ) -> std::result::Result<String, String> {
         let execution = {
             let map = self.executions.lock().unwrap();
             map.get(execution_id).cloned()
@@ -472,14 +479,14 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         // 此处轮询 try_wait 会被该锁堵住直到进程自然结束
         loop {
             if !exec.is_running() {
-                return exec.snapshot();
+                return Ok(exec.snapshot());
             }
             if std::time::Instant::now() >= deadline {
-                return format!(
+                return Ok(format!(
                     "等待超时（{} 秒），命令仍在执行中，可再次调用 waitCurrentCommand 继续等待。\n{}",
                     timeout_secs,
                     exec.snapshot()
-                );
+                ));
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }

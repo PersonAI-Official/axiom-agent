@@ -275,6 +275,28 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     const LONG_RUNNING_CMD: &str = "sleep 30";
 
+    #[tokio::test]
+    async fn unknown_execution_ids_are_tool_failures_with_empty_registry() {
+        use crab_chatagent::tools::local::{GetCurrentConsoleOutputTool, WaitCurrentCommandTool};
+        use crab_chatmodel::FunctionTool;
+
+        let root = temp_workspace("cmd-missing");
+        let handler = Arc::new(test_handler(&root, std::time::Duration::from_secs(30)));
+        let query = GetCurrentConsoleOutputTool::new(handler.clone());
+        let wait = WaitCurrentCommandTool::new(handler.clone());
+        for id in ["y", "z", "check", "53b1c02d-f79a-469b-81d0-2b31e38edf4f"] {
+            for tool in [&query as &dyn FunctionTool, &wait as &dyn FunctionTool] {
+                let result = tool.execute(serde_json::json!({"executorId": id})).await;
+                assert!(!result.success, "{} 不应将未知 ID 标为成功", tool.name());
+                assert!(result.result.contains("当前没有任何命令执行记录"));
+                assert!(result.result.contains(id));
+                assert!(result.result.contains("不要猜测或遍历"));
+            }
+        }
+        assert!(handler.executions.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn run_command_quick_finish_returns_output_and_not_registered() {
         let root = temp_workspace("cmd-quick");
@@ -285,6 +307,7 @@ mod tests {
         assert!(handler.executions.lock().unwrap().is_empty());
         assert!(handler
             .get_current_console_output("nonexistent")
+            .unwrap_err()
             .contains("没有任何命令执行记录"));
 
         let _ = std::fs::remove_dir_all(&root);
@@ -304,18 +327,19 @@ mod tests {
             .trim()
             .to_string();
 
-        let console = handler.get_current_console_output(&execution_id);
+        let console = handler.get_current_console_output(&execution_id).unwrap();
         assert!(console.contains("[执行中]"), "unexpected console: {}", console);
 
         assert!(handler.stop_current_command(&execution_id));
         // 重复停止应失败（已不在运行状态）
         assert!(!handler.stop_current_command(&execution_id));
 
-        let console = handler.get_current_console_output(&execution_id);
+        let console = handler.get_current_console_output(&execution_id).unwrap();
         assert!(console.contains("[已停止]"), "unexpected console: {}", console);
 
-        let missing = handler.get_current_console_output("nonexistent");
+        let missing = handler.get_current_console_output("nonexistent").unwrap_err();
         assert!(missing.contains("未找到执行ID"), "unexpected: {}", missing);
+        assert!(missing.contains(&execution_id), "应提示有效执行 ID: {}", missing);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -340,7 +364,7 @@ mod tests {
             .trim()
             .to_string();
 
-        let console = handler.get_current_console_output(&execution_id);
+        let console = handler.get_current_console_output(&execution_id).unwrap();
         assert!(console.contains("[执行中]"), "unexpected console: {}", console);
 
         assert!(handler.stop_current_command(&execution_id));
@@ -363,18 +387,18 @@ mod tests {
 
         // 命令仍在运行：等待超时后返回当前快照
         let started_at = std::time::Instant::now();
-        let waited = handler.wait_current_command(&execution_id, 1);
+        let waited = handler.wait_current_command(&execution_id, 1).unwrap();
         assert!(started_at.elapsed() >= std::time::Duration::from_secs(1));
         assert!(waited.contains("等待超时"), "unexpected: {}", waited);
         assert!(waited.contains("[执行中]"), "unexpected: {}", waited);
 
         // 停止后等待立即返回最终状态
         assert!(handler.stop_current_command(&execution_id));
-        let waited = handler.wait_current_command(&execution_id, 10);
+        let waited = handler.wait_current_command(&execution_id, 10).unwrap();
         assert!(waited.contains("[已停止]"), "unexpected: {}", waited);
 
-        // 未知执行ID 退化为单次查询的未找到提示
-        let missing = handler.wait_current_command("nonexistent", 1);
+        // 未知执行 ID 必须返回错误，不能伪装成等待成功。
+        let missing = handler.wait_current_command("nonexistent", 1).unwrap_err();
         assert!(missing.contains("未找到执行ID"), "unexpected: {}", missing);
 
         let _ = std::fs::remove_dir_all(&root);

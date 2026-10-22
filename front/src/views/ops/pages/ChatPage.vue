@@ -7,7 +7,6 @@ import 'x-sender/lib/XSender.css'
 import {
     Send,
     MessageSquare,
-    CornerDownLeft,
     Square,
     Download,
     Plus,
@@ -342,7 +341,7 @@ let triggerDialogObserver: MutationObserver | null = null
 /** skills-changed 事件反注册函数（后端技能增删后刷新 / 候选） */
 let unlistenSkillsChanged: UnlistenFn | undefined
 const SENDER_BUS_KEY = 'OpsChatPage'
-const SENDER_PLACEHOLDER = '描述你要执行的操作，Enter 发送，Shift+Enter 换行；/ 检索命令和技能，$ 检索技能，@ 检索 MCP 服务器'
+const SENDER_PLACEHOLDER = '描述你要执行的操作，输入 / 唤起命令与技能'
 
 // ---- IME 组合输入（中文输入法）防吞字 ----
 // x-sender 的 compositionend 只重置内部标志、不做任何同步；组合提交后若最终 input 事件未触发
@@ -1993,77 +1992,77 @@ onBeforeUnmount(() => {
             <button
               class="attach-btn"
               type="button"
-              title="上传文件/图片"
+              title="上传图片或文本文件，也可直接粘贴"
               @click="triggerFileInput"
             >
               <Paperclip :size="14" />
+              <span>附件</span>
             </button>
-            <span v-if="!hasPendingInput && canSend" class="ops-mono send-hint">
-              <CornerDownLeft :size="11" /> 发送
-            </span>
-            <el-select
-                v-model="selectedModelKey"
-                class="model-select"
-                size="small"
-                :loading="modelsLoading"
-                :suffix-icon="ArrowDown"
-                popper-class="model-select-popper"
-                :title="selectedModelTitle"
-                @visible-change="handleModelDropdownVisible"
-            >
-                <el-option-group label="自动">
-                    <el-option label="自动选择" value="auto" />
-                </el-option-group>
-                <el-option-group v-for="g in modelGroups" :key="g.key" :label="g.label">
-                    <el-option
-                        v-for="m in g.models"
-                        :key="`${m.type}-${m.code}`"
-                        :value="`${m.type}::${m.code}`"
-                        :label="m.name || m.code"
-                    >
-                        <div class="model-option">
-                            <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(m.vendor || m.code) }">{{ modelAvatarLetter(m) }}</span>
-                            <span class="model-option-name">{{ m.name || m.code }}</span>
-                            <span v-if="m.rate != null" class="model-option-rate">{{ formatRate(m.rate) }}</span>
-                        </div>
-                    </el-option>
-                </el-option-group>
-                <el-option-group v-if="!modelGroups.length" label="暂无模型">
-                    <el-option label="请先在系统配置中维护模型" value="__empty__" :disabled="true" />
-                </el-option-group>
-            </el-select>
-            <button
-              v-if="isResponding"
-              class="stop-btn"
-              :disabled="stopping"
-              @click="stop()"
-            >
-              <Square :size="13" />
-              {{ stopping ? '正在停止…' : '停止' }}
-            </button>
-            <button
-              v-if="hasPendingInput"
-              class="send-btn"
-              disabled
-              title="请先完成所有待确认项"
-            >
-              <Loader2 :size="13" class="ops-animate-spin" />
-              待确认
-            </button>
-            <!-- 回答中同样可发送：新消息由后端入队，在 ReAct 下一轮迭代插入上下文 -->
-            <button
-              v-else
-              class="ops-btn-primary send-btn"
-              :disabled="!canSend || sending"
-              @click="send()"
-            >
-              <Send :size="13" />
-              {{ sending ? '处理中' : '发送' }}
-            </button>
+            <div class="input-actions-right">
+              <el-select
+                  v-model="selectedModelKey"
+                  class="model-select"
+                  size="small"
+                  :loading="modelsLoading"
+                  :suffix-icon="ArrowDown"
+                  popper-class="model-select-popper"
+                  :title="selectedModelTitle"
+                  @visible-change="handleModelDropdownVisible"
+              >
+                  <el-option-group label="自动">
+                      <el-option label="自动选择" value="auto" />
+                  </el-option-group>
+                  <el-option-group v-for="g in modelGroups" :key="g.key" :label="g.label">
+                      <el-option
+                          v-for="m in g.models"
+                          :key="`${m.type}-${m.code}`"
+                          :value="`${m.type}::${m.code}`"
+                          :label="m.name || m.code"
+                      >
+                          <div class="model-option">
+                              <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(m.vendor || m.code) }">{{ modelAvatarLetter(m) }}</span>
+                              <span class="model-option-name">{{ m.name || m.code }}</span>
+                              <span v-if="m.rate != null" class="model-option-rate">{{ formatRate(m.rate) }}</span>
+                          </div>
+                      </el-option>
+                  </el-option-group>
+                  <el-option-group v-if="!modelGroups.length" label="暂无模型">
+                      <el-option label="请先在系统配置中维护模型" value="__empty__" :disabled="true" />
+                  </el-option-group>
+              </el-select>
+              <button
+                v-if="isResponding"
+                class="stop-btn"
+                :disabled="stopping"
+                @click="stop()"
+              >
+                <Square :size="13" />
+                {{ stopping ? '正在停止…' : '停止' }}
+              </button>
+              <button
+                v-if="hasPendingInput"
+                class="send-btn"
+                disabled
+                title="请先完成所有待确认项"
+              >
+                <Loader2 :size="13" class="ops-animate-spin" />
+                待确认
+              </button>
+              <!-- 回答中同样可发送：新消息由后端入队，在 ReAct 下一轮迭代插入上下文 -->
+              <button
+                v-else
+                class="ops-btn-primary send-btn"
+                :disabled="!canSend || sending"
+                title="Enter 发送，Shift+Enter 换行"
+                @click="send()"
+              >
+                <Send :size="13" />
+                {{ sending ? '处理中' : '发送' }}
+              </button>
+            </div>
           </div>
         </div>
         <div class="input-foot">
-          <span class="ops-mono-tag ops-text-faint">/ 检索命令和技能，$ 仅检索技能，@ 检索 MCP 服务器；支持上传图片和文本文件，可直接粘贴</span>
           <span v-if="tokenUsage" class="token-stats ops-mono-tag ops-text-faint">
             <span
               v-if="contextPercent !== undefined"
@@ -2752,26 +2751,33 @@ onBeforeUnmount(() => {
   display: none;
 }
 
+/* 附件按钮：图标 + 文案，白底描边，与发送/模型选择器同高，避免只剩一个小图标难以发现 */
 .attach-btn {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
   border: 1px solid var(--app-line-dark);
   border-radius: var(--app-radius-xs);
-  background: transparent;
-  color: var(--app-text-tertiary);
+  background: var(--app-white);
+  font-size: 12px;
+  color: var(--app-text-secondary);
   cursor: pointer;
-  transition: border-color 0.2s, color 0.2s;
+  transition: border-color 0.2s, color 0.2s, background 0.2s;
 
   &:hover {
-    border-color: rgba(var(--app-accent-rgb), 0.4);
+    border-color: rgba(var(--app-accent-rgb), 0.45);
+    background: rgba(var(--app-accent-rgb), 0.06);
     color: var(--app-accent);
   }
 }
 
 .input-box {
   position: relative;
+  display: flex;
+  flex-direction: column;
   border-radius: var(--app-radius-sm);
   border: 1px solid var(--app-line-dark);
   background: var(--app-bg-muted);
@@ -2782,11 +2788,11 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 自动排查会话输入遮罩：盖住编辑器与操作区（.chat-area-wrap z-index:10），拦截一切输入交互 */
+/* 自动排查会话输入遮罩：盖住编辑器与操作区（.sender-mount z-index:21、.input-actions z-index:20），拦截一切输入交互 */
 .input-disabled-mask {
   position: absolute;
   inset: 0;
-  z-index: 20;
+  z-index: 30;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2816,9 +2822,11 @@ onBeforeUnmount(() => {
 }
 
 .sender-mount {
+  position: relative;
+  z-index: 21;
   width: 100%;
   min-height: 44px;
-  padding: 10px 100px 10px 12px;
+  padding: 10px 12px 4px;
   box-sizing: border-box;
   /* 不能 overflow 裁剪，否则 / 与 @ 弹窗（容器内绝对定位）会被裁掉；输入区滚动由 .chat-rich-text 自身承担 */
   overflow: visible;
@@ -2843,10 +2851,10 @@ onBeforeUnmount(() => {
   font-size: 14px;
   line-height: 22px;
   color: var(--app-text-placeholder);
-  /* 占位层是绝对定位，不随 .sender-mount 的 padding 偏移，需按 mount padding（10px 100px 10px 12px）手动对齐编辑区文本起点 */
+  /* 占位层是绝对定位，不随 .sender-mount 的 padding 偏移，需按 mount padding（10px 12px 4px 12px）手动对齐编辑区文本起点 */
   top: 10px;
   left: 12px;
-  right: 100px;
+  right: 12px;
   width: auto;
 }
 
@@ -2924,27 +2932,22 @@ onBeforeUnmount(() => {
   background: rgba(var(--app-text-rgb), 0.2);
 }
 
+/* 底部操作栏：编辑区下方独立一行（附件在左，模型选择与发送在右），不再绝对定位压住输入文本 */
 .input-actions {
-  position: absolute;
-  bottom: 8px;
-  right: 8px;
-  /* 需高于 x-sender 编辑器容器 .chat-area-wrap 的 z-index:10，否则按钮被编辑器覆盖、点击被拦截 */
+  position: relative;
   z-index: 20;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  padding: 0 8px 8px;
 }
 
-.send-hint {
-  display: none;
+.input-actions-right {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--app-text-tertiary);
-
-  @media (min-width: 640px) {
-    display: flex;
-  }
+  gap: 8px;
+  min-width: 0;
 }
 
 /* 模型选择器：与发送/停止按钮同高，选中后宽度自适应 */
@@ -3083,7 +3086,7 @@ onBeforeUnmount(() => {
   margin-top: 6px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   padding: 0 4px;
 }
 

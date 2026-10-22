@@ -171,8 +171,12 @@ impl ToolLocalExecHandler for MockToolLocalExecHandler {
     fn stop_current_command(&self, _execution_id: &str) -> bool {
         true
     }
-    fn get_current_console_output(&self, _execution_id: &str) -> String {
-        "mock console output".to_string()
+    fn get_current_console_output(&self, execution_id: &str) -> Result<String, String> {
+        if execution_id == "exec-1" {
+            Ok("mock console output".to_string())
+        } else {
+            Err(format!("未找到执行ID '{}'", execution_id))
+        }
     }
     fn read_file_range(&self, path: &str, start: usize, end: usize) -> Result<ReadRangeOutcome, String> {
         fs_read_file_range(path, start, end)
@@ -260,8 +264,8 @@ impl ToolLocalExecHandler for MockRunCommandCaptureHandler {
     fn stop_current_command(&self, _execution_id: &str) -> bool {
         true
     }
-    fn get_current_console_output(&self, _execution_id: &str) -> String {
-        "mock console output".to_string()
+    fn get_current_console_output(&self, execution_id: &str) -> Result<String, String> {
+        MockToolLocalExecHandler.get_current_console_output(execution_id)
     }
     fn read_file_range(&self, path: &str, start: usize, end: usize) -> Result<ReadRangeOutcome, String> {
         fs_read_file_range(path, start, end)

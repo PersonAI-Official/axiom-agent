@@ -634,6 +634,25 @@ async fn test_get_current_console_output_success() {
     assert!(result.success);
 }
 
+#[tokio::test]
+async fn test_get_current_console_output_unknown_executor_ids_fail() {
+    let tool = GetCurrentConsoleOutputTool::new(Arc::new(MockToolLocalExecHandler));
+    for executor_id in ["y", "z", "check", "53b1c02d-f79a-469b-81d0-2b31e38edf4f"] {
+        let result = tool.execute(json!({"executorId": executor_id})).await;
+        assert!(!result.success, "未知 ID 不应返回成功: {}", executor_id);
+        assert!(result.result.contains("未找到执行ID"));
+        assert!(result.result.contains(executor_id));
+    }
+}
+
+#[tokio::test]
+async fn test_get_current_console_output_missing_executor_id_fails() {
+    let tool = GetCurrentConsoleOutputTool::new(Arc::new(MockToolLocalExecHandler));
+    for arguments in [json!({}), json!({"executorId": ""}), json!({"executorId": "  "})] {
+        assert!(!tool.execute(arguments).await.success);
+    }
+}
+
 // ─── waitCurrentCommand ───────────────────────────────────────
 
 #[tokio::test]
@@ -650,6 +669,14 @@ async fn test_wait_current_command_missing_executor_id() {
     let tool = WaitCurrentCommandTool::new(Arc::new(MockToolLocalExecHandler));
     let result = tool.execute(json!({})).await;
     assert!(!result.success);
+}
+
+#[tokio::test]
+async fn test_wait_current_command_unknown_executor_id_fails() {
+    let tool = WaitCurrentCommandTool::new(Arc::new(MockToolLocalExecHandler));
+    let result = tool.execute(json!({"executorId": "check"})).await;
+    assert!(!result.success);
+    assert!(result.result.contains("未找到执行ID"));
 }
 
 // ─── stopCurrentCommand ───────────────────────────────────────

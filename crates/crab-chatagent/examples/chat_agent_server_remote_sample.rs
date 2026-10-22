@@ -372,7 +372,9 @@ struct NoOpToolLocalExecHandler;
 impl ToolLocalExecHandler for NoOpToolLocalExecHandler {
     fn run_command(&self, _: &str, _: Option<&str>) -> String { String::new() }
     fn stop_current_command(&self, _execution_id: &str) -> bool { false }
-    fn get_current_console_output(&self, _execution_id: &str) -> String { String::new() }
+    fn get_current_console_output(&self, _execution_id: &str) -> Result<String, String> {
+        Err("当前没有任何命令执行记录".to_string())
+    }
     fn read_file_range(&self, _: &str, _: usize, _: usize) -> Result<crab_chatagent::handler::ReadRangeOutcome, String> { Err("unsupported".to_string()) }
     fn set_file_content(&self, _: &str, _: &str) -> Result<(), String> { Err("unsupported".to_string()) }
     fn create_file(&self, _: &str, _: &str) -> Result<crab_chatagent::handler::WriteOutcome, String> { Err("unsupported".to_string()) }

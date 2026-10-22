@@ -94,8 +94,8 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// - `execution_id` - 执行 ID（runCommand 转入后台执行时返回）
     ///
     /// # 返回
-    /// 命令当前状态与已累计的控制台输出
-    fn get_current_console_output(&self, execution_id: &str) -> String;
+    /// 命令当前状态与已累计的控制台输出；执行 ID 不存在时返回 Err。
+    fn get_current_console_output(&self, execution_id: &str) -> Result<String, String>;
 
     /// 阻塞等待指定执行 ID 的命令执行完成
     ///
@@ -108,10 +108,10 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// - `timeout_secs` - 本次等待上限（秒）
     ///
     /// # 返回
-    /// 命令最终状态与输出，或等待超时时的当前输出快照
+    /// 命令最终状态与输出，或等待超时时的当前输出快照；执行 ID 不存在时返回 Err。
     ///
     /// 默认实现退化为单次查询（不支持阻塞等待的环境）。
-    fn wait_current_command(&self, execution_id: &str, timeout_secs: u64) -> String {
+    fn wait_current_command(&self, execution_id: &str, timeout_secs: u64) -> Result<String, String> {
         let _ = timeout_secs;
         self.get_current_console_output(execution_id)
     }

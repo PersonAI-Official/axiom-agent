@@ -268,7 +268,7 @@ impl FunctionTool for GetCurrentConsoleOutputTool {
             "executorId",
             "string",
             Some(true),
-            "命令执行ID（runCommand 转入后台执行时返回）",
+            "必须原样使用 runCommand 转入后台执行时返回的执行ID，不得猜测或使用命令内容、输出中的其他字符串",
         )]
     }
 
@@ -283,8 +283,10 @@ impl FunctionTool for GetCurrentConsoleOutputTool {
             }
         };
 
-        let output = self.handler.get_current_console_output(executor_id);
-        FunctionToolResult::success(output, EXECUTOR_ID)
+        match self.handler.get_current_console_output(executor_id) {
+            Ok(output) => FunctionToolResult::success(output, EXECUTOR_ID),
+            Err(error) => FunctionToolResult::failure(error, EXECUTOR_ID),
+        }
     }
 }
 
@@ -323,7 +325,7 @@ impl FunctionTool for WaitCurrentCommandTool {
                 "executorId",
                 "string",
                 Some(true),
-                "命令执行ID（runCommand 转入后台执行时返回）",
+                "必须原样使用 runCommand 转入后台执行时返回的执行ID，不得猜测或使用命令内容、输出中的其他字符串",
             ),
             FunctionToolParam::new(
                 "timeoutSeconds",
@@ -356,8 +358,11 @@ impl FunctionTool for WaitCurrentCommandTool {
             handler.wait_current_command(&executor_id, timeout_secs)
         })
         .await
-        .unwrap_or_else(|e| format!("等待命令执行失败: {}", e));
-        FunctionToolResult::success(output, EXECUTOR_ID)
+        .unwrap_or_else(|e| Err(format!("等待命令执行失败: {}", e)));
+        match output {
+            Ok(output) => FunctionToolResult::success(output, EXECUTOR_ID),
+            Err(error) => FunctionToolResult::failure(error, EXECUTOR_ID),
+        }
     }
 }
 
