@@ -26,6 +26,8 @@ import {
     Loader2,
     MoreHorizontal,
     ArrowDown,
+    ChevronDown,
+    Sparkles,
     ChevronsDownUp,
     Lock,
     Quote,
@@ -2002,15 +2004,26 @@ onBeforeUnmount(() => {
               <el-select
                   v-model="selectedModelKey"
                   class="model-select"
+                  :class="{ 'is-explicit': selectedModelKey !== 'auto' }"
                   size="small"
+                  aria-label="对话模型"
                   :loading="modelsLoading"
-                  :suffix-icon="ArrowDown"
+                  :suffix-icon="ChevronDown"
                   popper-class="model-select-popper"
                   :title="selectedModelTitle"
                   @visible-change="handleModelDropdownVisible"
               >
+                  <template #prefix>
+                      <Sparkles v-if="selectedModelKey === 'auto'" :size="14" class="model-select-icon" aria-hidden="true" />
+                      <Bot v-else :size="14" class="model-select-icon" aria-hidden="true" />
+                  </template>
                   <el-option-group label="自动">
-                      <el-option label="自动选择" value="auto" />
+                      <el-option label="自动选择" value="auto">
+                          <div class="model-option">
+                              <span class="model-option-avatar model-option-avatar-auto"><Sparkles :size="14" /></span>
+                              <span class="model-option-name">自动选择</span>
+                          </div>
+                      </el-option>
                   </el-option-group>
                   <el-option-group v-for="g in modelGroups" :key="g.key" :label="g.label">
                       <el-option
@@ -2950,26 +2963,57 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-/* 模型选择器：与发送/停止按钮同高，选中后宽度自适应 */
+/* 自动选择紧凑展示，指定模型时留出名称空间；与附件、发送按钮同高。 */
 .model-select {
-  width: 150px;
+  width: 132px;
+  max-width: 200px;
+  flex-shrink: 1;
+
+  &.is-explicit {
+    width: 200px;
+  }
 
   :deep(.el-select__wrapper) {
     height: 32px;
     min-height: 32px;
-    padding: 0 8px;
-    background: var(--app-bg-muted);
+    gap: 6px;
+    padding: 0 10px;
+    border: 1px solid var(--app-line-dark);
+    background: var(--app-white);
     box-shadow: none;
-    border-radius: var(--app-radius-sm);
+    border-radius: var(--app-radius-xs);
+    transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+
+    &:hover,
+    &.is-hovering {
+      border-color: rgba(var(--app-accent-rgb), 0.45);
+      background: rgba(var(--app-accent-rgb), 0.04);
+    }
+
+    &.is-focused {
+      border-color: rgba(var(--app-accent-rgb), 0.65);
+      box-shadow: 0 0 0 2px rgba(var(--app-accent-rgb), 0.1);
+    }
   }
 
-  :deep(.el-select__placeholder) {
+  :deep(.el-select__prefix),
+  :deep(.el-select__caret) {
     color: var(--app-text-secondary);
+  }
+
+  :deep(.el-select__caret) {
+    font-size: 12px;
   }
 
   :deep(.el-select__selected-item) {
     color: var(--app-text);
-    font-size: 13px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .model-select-icon {
+    flex-shrink: 0;
+    color: var(--app-accent);
   }
 }
 
@@ -3035,6 +3079,11 @@ onBeforeUnmount(() => {
   font-weight: 600;
   color: #fff;
   user-select: none;
+}
+
+:global(.model-select-popper .model-option-avatar-auto) {
+  background: rgba(var(--app-accent-rgb), 0.1);
+  color: var(--app-accent);
 }
 
 :global(.model-select-popper .model-option-name) {
