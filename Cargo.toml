@@ -14,7 +14,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-version = "1.10.2"
+version = "1.11.0"
 authors = ["pucong"]
 
 # 开发模式：优先编译速度
