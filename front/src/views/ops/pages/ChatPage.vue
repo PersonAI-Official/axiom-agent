@@ -352,6 +352,18 @@ let unlistenSkillsChanged: UnlistenFn | undefined
 const SENDER_BUS_KEY = 'OpsChatPage'
 const SENDER_PLACEHOLDER = '描述你要执行的操作，输入 / 唤起命令与技能'
 
+/** 外框、编辑区留白和工具栏空隙都可点击输入；具体控件与文字区保留各自的点击行为。 */
+function focusComposerFromBlank(event: MouseEvent) {
+    const editor = senderInstance?.chatElement.richText
+    const target = event.target
+    if (!editor || !(target instanceof Element) || isAutoAnalysisSession.value) return
+    if (editor.getAttribute('contenteditable') === 'false' || editor.contains(target)) return
+    if (target.closest('button, a, input, select, textarea, [role="button"], [role="combobox"], .el-select, .chat-dialog-wrap, .input-disabled-mask')) return
+    const selection = window.getSelection()
+    if (selection && !selection.isCollapsed && editor.contains(selection.anchorNode)) return
+    senderInstance?.focus()
+}
+
 // ---- IME 组合输入（中文输入法）防吞字 ----
 // x-sender 的 compositionend 只重置内部标志、不做任何同步；组合提交后若最终 input 事件未触发
 // （WebView2/WKWebView 对 contenteditable 的已知问题），内部文本模型与 EVENT_COMMON_CHANGE
@@ -2004,7 +2016,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-        <div ref="xsenderWrapperRef" class="input-box xsender-box">
+        <div ref="xsenderWrapperRef" class="input-box xsender-box" @click="focusComposerFromBlank">
           <div ref="senderMountRef" class="sender-mount"></div>
           <!-- 自动排查会话：遮罩禁用输入（排查进行中不遮罩，保留停止按钮可用） -->
           <div v-if="isAutoAnalysisSession && !isResponding" class="input-disabled-mask">
@@ -2910,6 +2922,7 @@ onBeforeUnmount(() => {
   border-radius: var(--app-radius-sm);
   border: 1px solid var(--app-line-dark);
   background: var(--app-bg-muted);
+  cursor: text;
   transition: border-color 0.2s;
 
   &:focus-within {
