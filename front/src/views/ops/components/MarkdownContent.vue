@@ -3,8 +3,19 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { MarkdownRenderer } from 'x-markdown-vue'
 import { skinState } from '@/utils/skinEngine'
+import MermaidBlock from './MermaidBlock.vue'
 import 'x-markdown-vue/style'
 import 'katex/dist/katex.min.css'
+
+/**
+ * mermaid 代码块走自研渲染器（Codex ELK 布局 + 主题适配 + 流式/错误兜底），
+ * 其余语言仍由 x-markdown-vue 处理。别名兼容智能体偶尔输出的大小写/简写围栏。
+ */
+const codeXRender = {
+    mermaid: MermaidBlock,
+    Mermaid: MermaidBlock,
+    mmd: MermaidBlock
+}
 
 const props = defineProps<{
     markdown: string
@@ -159,6 +170,7 @@ onBeforeUnmount(() => {
       :enable-shiki="true"
       :is-dark="skinState.isDark"
       :shiki-theme="['github-light-default', 'github-dark-default']"
+      :code-x-render="codeXRender"
       :enable-mermaid="true"
     />
   </div>

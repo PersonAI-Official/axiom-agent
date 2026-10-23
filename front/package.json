@@ -15,6 +15,7 @@
   "dependencies": {
     "@antv/g6": "^5.1.1",
     "@element-plus/icons-vue": "^2.3.1",
+    "@mermaid-js/layout-elk": "0.2.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2",
     "@tauri-apps/plugin-opener": "^2.5.4",
@@ -41,7 +42,7 @@
     "lowlight": "^3.3.0",
     "lucide-vue-next": "^0.577.0",
     "markdown-it": "^14.1.1",
-    "mermaid": "^11.13.0",
+    "mermaid": "11.16.0",
     "nprogress": "^0.2.0",
     "pinia": "^3.0.3",
     "pretty-bytes": "^6.1.1",

@@ -52,6 +52,10 @@ export default ({command, mode}) => {
             },
             // Rust 原生后端通过 Tauri IPC 通信，无需 HTTP 代理
         },
+        // 多个 dev server 并行时，默认共享 node_modules/.vite 会互相触发重预构建，
+        // 旧页面因此可能加载到两份预构建模块实例（Mermaid 布局注册表会静默失效）。
+        // 需要并行时用 VITE_DEV_CACHE_DIR 指向各自目录（如 /tmp/vite-cache-8093）。
+        cacheDir: process.env.VITE_DEV_CACHE_DIR || 'node_modules/.vite',
         build: {
         chunkSizeWarningLimit: 2000,
         rollupOptions: {
@@ -82,6 +86,9 @@ export default ({command, mode}) => {
                     if (!id.includes('node_modules')) return
                     if (id.includes('exceljs')) return 'exceljs'
                     if (id.includes('element-plus') || id.includes('@element-plus')) return 'element-plus'
+                    // ELK 布局引擎（含 elkjs）体积大，且只在对话里真正出现图表时才需要：
+                    // 独立 chunk，随 MermaidBlock 的懒加载按需下载，不并入 Markdown 主 chunk。
+                    if (/@mermaid-js\/layout-elk|node_modules\/elkjs\//.test(id)) return 'mermaid-elk'
                     // shiki 的语言 grammar(@shikijs/langs) 和主题(@shikijs/themes) 采用动态 import 按需加载，
                     // 不能强制归入 markdown chunk，否则 Rollup 无法正确解析动态 import，导致生产环境语言加载失败
                     if (/x-markdown-vue|mermaid|katex|shiki|lowlight|markdown-it/.test(id) && !/@shikijs/.test(id)) return 'markdown'
