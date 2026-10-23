@@ -327,8 +327,7 @@ fn session_to_vo(
 }
 
 /// 以运维助手驱动一次对话（复用 stream_chat 管线）：
-/// 校验会话存在 → 设置 ops 驱动上下文（审计 session_id / operator 从此取）→ handle_stream_chat
-/// → 守护任务等待该 quest 运行结束后清理上下文
+/// 校验会话存在 → 按会话派生独立的 ops 运行实例（白名单 / 审计归属互不共享）→ handle_stream_chat
 async fn drive_ops_chat(
     app: tauri::AppHandle,
     state: &AppState,
@@ -418,8 +417,11 @@ async fn drive_ops_chat(
     } else {
         None
     };
-    state.ops_handlers.set_context(
-        Some(session_id.to_string()),
+    // 本次运行使用**独立的** handler 实例（上下文快照），不再写进程级全局上下文：
+    // 并发运行（交互会话 / 告警自动排查 / 定时巡检）各持自己的白名单与审计归属，
+    // 后启动的运行不会覆盖先启动运行的绑定，也不会把别人的服务器当成「当前绑定」。
+    let run_handlers = state.ops_handlers.run_for(
+        session_id,
         operator,
         allowed,
         allowed_datasources,
@@ -441,26 +443,10 @@ async fn drive_ops_chat(
     {
         tracing::warn!(error = %e, "[ops] 刷新会话 update_time 失败");
     }
-    stream_chat::handle_stream_chat(app, state, req).await?;
-
-    // handle_stream_chat 返回时 stop_flag 已占位；守护任务轮询其移除（运行结束）后清理上下文
-    {
-        let ops_handlers = state.ops_handlers.clone();
-        let registry = state.chat_agent_registry.clone();
-        let flags = state.chat_stop_flags.clone();
-        let sid = session_id.to_string();
-        tokio::spawn(async move {
-            for _ in 0..7200 {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                let running =
-                    flags.lock().await.contains_key(&sid) || registry.is_running(&sid).await;
-                if !running {
-                    break;
-                }
-            }
-            ops_handlers.clear_context_if(&sid);
-        });
-    }
+    // 运行实例随 AgentRunData 进入本轮智能体与工具；运行结束无需清理全局上下文
+    // （旧实现的「运行结束守护任务 clear_context_if」会误清同一会话下一轮运行的上下文，
+    //  已随全局上下文一并移除）。
+    stream_chat::handle_stream_chat(app, state, req, Some(run_handlers)).await?;
     Ok(())
 }
 
@@ -644,14 +630,7 @@ pub(crate) async fn resume_ops_agent_quest(
         } else {
             None
         };
-    state.ops_handlers.set_context(
-        Some(quest_id.to_string()),
-        operator,
-        allowed,
-        allowed_datasources,
-    );
-
-    let run_data = state.extract_run_data();
+    let mut run_data = state.extract_run_data();
     // 并发检查 + stop_flag 占位在同一锁内完成（同 run_chat_in_background，消除竞态空窗）
     {
         let mut flags = run_data.chat_stop_flags.lock().await;
@@ -661,6 +640,15 @@ pub(crate) async fn resume_ops_agent_quest(
         }
         flags.insert(quest_id.to_string(), Arc::new(AtomicBool::new(false)));
     }
+
+    // 续跑同样使用独立的运行实例，与其它并发运行互不覆盖（见 drive_ops_chat）；
+    // 并发检查通过后再登记，避免被拒绝的续跑覆盖该会话已登记的快照。
+    run_data.ops_handlers = state.ops_handlers.run_for(
+        quest_id,
+        operator,
+        allowed,
+        allowed_datasources,
+    );
 
     let req = ChatRequest {
         content: content.to_string(),
@@ -720,23 +708,7 @@ pub(crate) async fn resume_ops_agent_quest(
             }
         });
     }
-    // 守护任务：quest 运行结束后清理 ops 上下文（同 drive_ops_chat）
-    {
-        let ops_handlers = state.ops_handlers.clone();
-        let registry = run_data.chat_agent_registry.clone();
-        let flags = run_data.chat_stop_flags.clone();
-        let sid = quest_id.to_string();
-        tokio::spawn(async move {
-            for _ in 0..7200 {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                let running =
-                    flags.lock().await.contains_key(&sid) || registry.is_running(&sid).await;
-                if !running {
-                    break;
-                }
-            }
-            ops_handlers.clear_context_if(&sid);
-        });
-    }
+    // 运行实例随 run_data 进入本轮智能体与工具；运行结束无需清理全局上下文
+    // （旧实现的守护任务会误清同一会话下一轮运行的上下文，已随全局上下文移除）
     Ok(())
 }

@@ -2800,3 +2800,199 @@ async fn observability_query_metrics_uses_the_named_source() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ─── 并发运行上下文隔离（回归：会话绑定白名单被并发运行覆盖） ───────────
+//
+// 线上事故：交互会话 q1 绑定 person-ai-prod 运行中，告警自动排查会话 q2（绑定
+// qa-X86 工作节点）启动并把进程级全局白名单改成 qa-X86，q1 的 execCommand 随即
+// 被「未绑定到当前会话」拒绝，智能体据此向用户报告「会话绑定切回去了」。
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fork_context_isolates_concurrent_runs() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+
+    // 两个并发运行各 fork 一份上下文快照
+    let interactive = deps.fork_with_context(
+        Some("q-person".to_string()),
+        "agent",
+        Some(allowed_set(&["person-ai-prod"])),
+        None,
+    );
+    let alert = deps.fork_with_context(
+        Some("q-alert".to_string()),
+        "agent-auto",
+        Some(allowed_set(&["qa-x86-worker"])),
+        None,
+    );
+
+    // 父实例（或第三个运行）之后切换上下文，不得影响已 fork 的运行
+    deps.set_context(
+        Some("q-cron".to_string()),
+        "agent-cron",
+        Some(allowed_set(&["cron-target"])),
+        None,
+    );
+
+    assert!(interactive.authorize_server_id("person-ai-prod").is_ok());
+    assert!(
+        interactive.authorize_server_id("qa-x86-worker").is_err(),
+        "交互会话不得被并发告警运行的白名单覆盖"
+    );
+    assert!(alert.authorize_server_id("qa-x86-worker").is_ok());
+    assert!(alert.authorize_server_id("person-ai-prod").is_err());
+
+    // 审计归属（session_id / operator）也各自独立
+    assert_eq!(interactive.current_operator(), "agent");
+    assert_eq!(alert.current_operator(), "agent-auto");
+    assert_eq!(deps.current_operator(), "agent-cron");
+
+    // 清父实例上下文不影响 fork 出的运行（旧实现 clear_context_if 会误清）
+    deps.clear_context_if("q-cron");
+    assert!(interactive.authorize_server_id("person-ai-prod").is_ok());
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_run_handlers_keep_their_own_snapshot() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, _, _) = test_deps(&dir, &dir, None).await;
+    let global = OpsHandlers::new(deps);
+
+    // 会话 A（交互）：绑定 srv-a
+    let run_a = global.run_for("q-a", "agent", Some(allowed_set(&["srv-a"])), None);
+    // 会话 B（告警自动排查）：并发登记绑定 srv-b
+    let run_b = global.run_for("q-b", "agent-auto", Some(allowed_set(&["srv-b"])), None);
+    // 会话 C（定时巡检）再登记，制造多次覆盖
+    let _run_c = global.run_for("q-c", "agent-cron", Some(allowed_set(&["srv-c"])), None);
+
+    // 先登记的运行快照不受后续登记影响
+    assert!(run_a.deps.authorize_server_id("srv-a").is_ok());
+    assert!(run_a.deps.authorize_server_id("srv-b").is_err());
+    assert!(run_b.deps.authorize_server_id("srv-b").is_ok());
+    assert!(run_b.deps.authorize_server_id("srv-a").is_err());
+    assert_eq!(run_a.current_operator(), "agent");
+    assert_eq!(run_b.current_operator(), "agent-auto");
+
+    // 续跑（askUser 回答 / 未决重算重建智能体）按会话取回同一份运行实例
+    let resumed = global.for_session("q-a").expect("会话运行实例应已登记");
+    assert!(Arc::ptr_eq(&run_a, &resumed), "续跑必须复用同一运行实例，而非新建默认上下文");
+    assert!(resumed.deps.authorize_server_id("srv-a").is_ok());
+
+    // 未登记的会话（非 ops 入口 / 应用重启后）回退 None，由调用方沿用全局实例
+    assert!(global.for_session("q-unknown").is_none());
+
+    // 会话删除后清掉注册表项
+    global.forget_session("q-a");
+    assert!(global.for_session("q-a").is_none());
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 复现线上事故时序：交互会话（person-ai-prod）运行中，另一会话（qa-X86）并发启动。
+/// 旧实现下后者的 `set_context` 会覆盖前者的白名单，导致前者的工具拒绝报错里列出
+/// 别人的服务器（智能体据此误报「会话绑定切回去了」），且审计 session_id 丢失。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incident_replay_concurrent_runs_keep_own_binding_and_audit() {
+    let dir = std::env::temp_dir().join(format!("ops-handlers-{}", uuid::Uuid::new_v4()));
+    let (deps, server_mapper, audit_mapper) = test_deps(&dir, &dir, None).await;
+    server_mapper
+        .insert(&server_po("person-ai-prod", "person-ai-prod", "online", ""))
+        .await
+        .unwrap();
+    server_mapper
+        .insert(&server_po("qa-x86-worker", "qa-X86-集群-02-工作节点", "online", ""))
+        .await
+        .unwrap();
+    let global = OpsHandlers::new(deps);
+
+    // ① 交互会话先启动，绑定 person-ai-prod
+    let person = global.run_for(
+        "q-person",
+        "agent",
+        Some(allowed_set(&["person-ai-prod"])),
+        None,
+    );
+    // ② 另一会话紧接着启动（线上由「新建会话自动绑最新服务器」得到 qa-X86）
+    let qa = global.run_for(
+        "q-qa",
+        "agent",
+        Some(allowed_set(&["qa-x86-worker"])),
+        None,
+    );
+
+    // ③ 交互会话的工具实例拒绝非本会话服务器时，报错只列自己的绑定
+    let person_exec = TauriOpsExecHandler::new(person.deps.clone());
+    let err = person_exec
+        .exec_command(crab_chatagent::handler::OpsExecRequestDto {
+            server_ids: vec!["qa-x86-worker".to_string()],
+            command: "docker compose up -d".to_string(),
+            intent: "部署 PersonAI".to_string(),
+            timeout_sec: None,
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(
+        err.contains("当前已绑定的服务器ID：person-ai-prod"),
+        "报错应列出本会话绑定：{err}"
+    );
+    assert!(
+        !err.contains("当前已绑定的服务器ID：qa-x86-worker"),
+        "报错不得把并发会话的服务器列为当前绑定：{err}"
+    );
+    // 交互会话对自己绑定的服务器照常放行
+    assert!(person.deps.authorize_server_id("person-ai-prod").is_ok());
+    assert!(qa.deps.authorize_server_id("qa-x86-worker").is_ok());
+
+    // ④ 审计归属：两个并发运行各写自己的 session_id / operator
+    let audit_entry = |server_id: &str| OpsAuditEntry {
+        session_id: None,
+        server_id: server_id.to_string(),
+        server_name: server_id.to_string(),
+        operator: String::new(),
+        intent: "部署".to_string(),
+        explanation: None,
+        command: "docker compose up -d".to_string(),
+        risk: "low".to_string(),
+        status: "success".to_string(),
+        output: None,
+        exit_code: Some(0),
+        duration_ms: 1,
+        confirmed_by: None,
+    };
+    person.deps.write_audit(audit_entry("person-ai-prod"));
+    qa.deps.write_audit(audit_entry("qa-x86-worker"));
+
+    let page = audit_mapper
+        .select_page(&OpsAuditQueryFilter::default())
+        .await
+        .unwrap();
+    let person_row = page
+        .records
+        .iter()
+        .find(|r| r.server_id == "person-ai-prod")
+        .expect("交互会话审计应落库");
+    let qa_row = page
+        .records
+        .iter()
+        .find(|r| r.server_id == "qa-x86-worker")
+        .expect("并发会话审计应落库");
+    assert_eq!(person_row.session_id.as_deref(), Some("q-person"));
+    assert_eq!(person_row.operator, "agent");
+    assert_eq!(qa_row.session_id.as_deref(), Some("q-qa"));
+    assert_eq!(qa_row.operator, "agent");
+
+    // ⑤ 父实例后续再切上下文 / 清理，均不影响两个运行实例
+    global.deps.set_context(
+        Some("q-cron".to_string()),
+        "agent-cron",
+        Some(allowed_set(&["cron-target"])),
+        None,
+    );
+    global.deps.clear_context_if("q-cron");
+    assert!(person.deps.authorize_server_id("person-ai-prod").is_ok());
+    assert!(qa.deps.authorize_server_id("qa-x86-worker").is_ok());
+
+    std::fs::remove_dir_all(&dir).ok();
+}

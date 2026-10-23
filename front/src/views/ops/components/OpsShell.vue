@@ -44,7 +44,7 @@ import type { ServerAuthAccountInfo } from '@/api/moudels/serverAuth'
 import { useOpsNavStore, type OpsPage } from '../stores/nav'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsConfigStore, pageAllowed } from '../stores/config'
-import { useOpsServersStore, parseMetricTime } from '../stores/servers'
+import { parseMetricTime } from '../stores/servers'
 import { useSkinStore } from '@/config/pinia/skin'
 import {
     formatShortcut,
@@ -67,7 +67,6 @@ const route = useRoute()
 const opsNav = useOpsNavStore()
 const chat = useOpsChatStore()
 const opsConfig = useOpsConfigStore()
-const servers = useOpsServersStore()
 const skinStore = useSkinStore()
 // 使用等级初始加载失败（如启动时后端忙）时菜单会一直停留在 basic 裁剪态：
 // 路由变化时重拉（ensureLoaded 成功后短路，无额外开销），失败自动重试
@@ -201,11 +200,10 @@ async function newSession() {
     if (creatingSession) return
     creatingSession = true
     try {
-        if (!servers.servers.length) {
-            await servers.load().catch(() => {})
-        }
-        const first = servers.servers[0]
-        await chat.newSession(first ? [first.id] : [], '新会话')
+        // 新会话不自动绑定任何服务器：绑定必须由用户在会话右上角显式选择。
+        // 旧实现把「列表首条服务器」（后端按 create_time DESC，实为最新接入的那台）
+        // 写进新会话，用户没选过却已绑定，智能体据此操作时会被当成「绑定跳变」。
+        await chat.newSession([], '新会话')
         opsNav.go('chat')
     } finally {
         creatingSession = false
@@ -455,10 +453,6 @@ onMounted(() => {
     loadPinnedMenu()
     // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
     void chat.init().catch(() => {})
-    // 预加载服务器列表，供新建会话使用
-    if (!servers.servers.length) {
-        servers.load().catch(() => {})
-    }
 })
 onUnmounted(() => {
     unlistenAuthInvalidated?.()

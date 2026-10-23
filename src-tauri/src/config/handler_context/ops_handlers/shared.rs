@@ -268,7 +268,8 @@ pub struct OpsSqlExecEntry {
     pub confirmed_by: Option<String>,
 }
 
-/// 当前驱动上下文：由 ops 对话命令（4b2）在驱动智能体前设置，审计写入时取用
+/// 当前驱动上下文：每个 ops 运行实例各持一份（见 [`OpsSharedDeps::fork_with_context`]），
+/// 审计写入 / 白名单校验 / 事件持久化都从本实例读取，并发运行之间互不影响。
 struct OpsDriveContext {
     /// 当前运维会话 ID（ops_chat_session.id）
     session_id: Option<String>,
@@ -286,6 +287,17 @@ struct OpsDriveContext {
     allowed_datasource_ids: Option<HashSet<String>>,
 }
 
+impl Default for OpsDriveContext {
+    fn default() -> Self {
+        Self {
+            session_id: None,
+            operator: "agent".to_string(),
+            allowed_server_ids: None,
+            allowed_datasource_ids: None,
+        }
+    }
+}
+
 /// 六个 handler 共享的依赖集合
 pub struct OpsSharedDeps {
     pub ssh_pool: Arc<SshConnectionPool>,
@@ -300,19 +312,24 @@ pub struct OpsSharedDeps {
     /// **发请求前**即时解析（与看板 http 桥接同一份密钥数据、同一套语法；明文 token 不查此库）
     pub secret_key_mapper: Arc<dyn crab_storage::SecretKeyMapper>,
     pub executor_registry: Arc<OpsExecutorRegistry>,
-    event_sink: RwLock<Option<OpsEventSink>>,
+    /// 事件推送 sink（app 启动后注入一次；fork 出的运行实例共享同一份，晚绑定也能生效）
+    event_sink: Arc<RwLock<Option<OpsEventSink>>>,
+    /// 当前实例的驱动上下文。**每个运行实例各持一份**：ops 运行启动时经
+    /// [`Self::fork_with_context`] 派生独立实例，并发运行（交互会话 / 告警自动排查 /
+    /// 定时巡检 / 重启续跑）各自读写自己的副本，不会互相覆盖白名单与审计归属。
     drive_context: Mutex<OpsDriveContext>,
     /// 自动扫描引擎（§3.2），app_state 构建后注入；addServer 后触发接入危险扫描
-    scan_engine: RwLock<Option<Arc<OpsScanEngine>>>,
+    scan_engine: Arc<RwLock<Option<Arc<OpsScanEngine>>>>,
     /// 数据库工具链依赖（§10.4），app_state 构建数据源组件后注入；未注入时数据库工具报错提示
-    datasource_deps: RwLock<Option<Arc<OpsDatasourceDeps>>>,
+    datasource_deps: Arc<RwLock<Option<Arc<OpsDatasourceDeps>>>>,
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
-    risk_judge: tokio::sync::OnceCell<Option<Arc<OpsCommandRiskJudge>>>,
+    /// 风险判定器懒构建缓存（跨运行实例共享，避免每次运行重复创建模型客户端）
+    risk_judge: Arc<tokio::sync::OnceCell<Option<Arc<OpsCommandRiskJudge>>>>,
     /// 事件记录 Mapper（ops_command_* 事件持久化，历史回放用）
     event_record_mapper: Arc<dyn EventRecordMapper>,
-    /// ops_command_* 事件持久化序号（与 AGUI 事件 sequence_no 独立计数）
-    event_seq: AtomicI64,
+    /// ops_command_* 事件持久化序号（与 AGUI 事件 sequence_no 独立计数；跨运行实例共享）
+    event_seq: Arc<AtomicI64>,
 }
 
 impl OpsSharedDeps {
@@ -341,21 +358,59 @@ impl OpsSharedDeps {
             obs_source_mapper,
             secret_key_mapper,
             executor_registry,
-            event_sink: RwLock::new(None),
-            drive_context: Mutex::new(OpsDriveContext {
-                session_id: None,
-                operator: "agent".to_string(),
-                allowed_server_ids: None,
-                allowed_datasource_ids: None,
-            }),
-            scan_engine: RwLock::new(None),
-            datasource_deps: RwLock::new(None),
+            event_sink: Arc::new(RwLock::new(None)),
+            drive_context: Mutex::new(OpsDriveContext::default()),
+            scan_engine: Arc::new(RwLock::new(None)),
+            datasource_deps: Arc::new(RwLock::new(None)),
             data_dir,
             resource_dir,
-            risk_judge: tokio::sync::OnceCell::new(),
+            risk_judge: Arc::new(tokio::sync::OnceCell::new()),
             event_record_mapper,
-            event_seq: AtomicI64::new(0),
+            event_seq: Arc::new(AtomicI64::new(0)),
         }
+    }
+
+    /// 派生一个**带独立驱动上下文**的共享依赖实例（供单次 ops 运行使用）。
+    ///
+    /// 所有 mapper / 连接池 / 共享缓存（事件序号、风险判定器、事件 sink、扫描引擎、
+    /// 数据源工具链）沿用父实例的 `Arc`，只有 `drive_context` 是本次运行专属快照：
+    /// - 并发运行各自持有自己的白名单 / 审计 session_id / operator，互不覆盖；
+    /// - 运行结束也没有全局清理动作，其他运行不会误清本运行的上下文；
+    /// - 工具实例被确认流/askUser 续跑复用时，上下文仍然有效。
+    ///
+    /// `allowed_*` 语义同 [`Self::set_context`]：`None` 不启用校验、`Some(空)` 拒绝全部。
+    pub fn fork_with_context(
+        &self,
+        session_id: Option<String>,
+        operator: &str,
+        allowed_server_ids: Option<HashSet<String>>,
+        allowed_datasource_ids: Option<HashSet<String>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            ssh_pool: self.ssh_pool.clone(),
+            ops_server_mapper: self.ops_server_mapper.clone(),
+            ops_server_metric_mapper: self.ops_server_metric_mapper.clone(),
+            ops_alert_mapper: self.ops_alert_mapper.clone(),
+            ops_audit_log_mapper: self.ops_audit_log_mapper.clone(),
+            system_config_mapper: self.system_config_mapper.clone(),
+            obs_source_mapper: self.obs_source_mapper.clone(),
+            secret_key_mapper: self.secret_key_mapper.clone(),
+            executor_registry: self.executor_registry.clone(),
+            event_sink: self.event_sink.clone(),
+            drive_context: Mutex::new(OpsDriveContext {
+                session_id,
+                operator: operator.to_string(),
+                allowed_server_ids,
+                allowed_datasource_ids,
+            }),
+            scan_engine: self.scan_engine.clone(),
+            datasource_deps: self.datasource_deps.clone(),
+            data_dir: self.data_dir.clone(),
+            resource_dir: self.resource_dir.clone(),
+            risk_judge: self.risk_judge.clone(),
+            event_record_mapper: self.event_record_mapper.clone(),
+            event_seq: self.event_seq.clone(),
+        })
     }
 
     /// 推送 AGUI 事件并持久化到 event_record（历史回放用）；未注入 sink 时仅持久化

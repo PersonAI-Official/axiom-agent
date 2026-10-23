@@ -1405,8 +1405,10 @@ async function createSession() {
     if (!datasources.datasources.length) {
         await datasources.load().catch(() => {})
     }
-    const first = servers.servers[0]
-    await chat.newSession(first ? [first.id] : [], '新会话')
+    // 新会话不自动绑定服务器：绑定必须由用户在右上角显式选择。
+    // 旧实现默认绑定 `servers.servers[0]`（后端按 create_time DESC，即最新接入的那台），
+    // 用户没切换却已绑定到一台完全无关的服务器。
+    await chat.newSession([], '新会话')
 }
 
 // 目标资源多选（服务器 + 数据源，绑定到当前会话，持久化到后端）

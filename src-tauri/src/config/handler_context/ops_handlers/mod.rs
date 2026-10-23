@@ -37,8 +37,8 @@ pub use utils::*;
 // Re-export block_on_async from parent module so sub-modules can use `super::block_on_async`
 pub(crate) use super::block_on_async;
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, RwLock};
 
 use crab_chatagent::handler::{
     OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler, OpsMonitorHandler,
@@ -50,6 +50,12 @@ mod tests;
 
 // ─── 集合体（挂 AppState，供 4b2 注入 ToolBuildContext） ─────
 
+/// 运维工具 handler 集合。
+///
+/// 每个实例绑定一份**不可变的驱动上下文**（`deps.drive_context`）：app 启动时建一份
+/// 无上下文的全局实例（页面直连命令用），每次 ops 运行再经 [`Self::run_for`] 派生独立实例，
+/// 由 `AgentRunData.ops_handlers` 带着走 ⇒ 并发运行（交互会话 / 告警自动排查 / 定时巡检）
+/// 各自的白名单、审计 session_id、operator 互不覆盖。
 pub struct OpsHandlers {
     pub deps: Arc<OpsSharedDeps>,
     server: Arc<TauriOpsServerHandler>,
@@ -59,10 +65,20 @@ pub struct OpsHandlers {
     backup: Arc<TauriOpsBackupHandler>,
     datasource: Arc<TauriOpsDatasourceHandler>,
     observability: Arc<TauriOpsObservabilityHandler>,
+    /// 按会话缓存的运行实例：供 askUser 回答 / 未决重算等「重建智能体」路径取回同一份
+    /// 运行上下文（应用重启后为空，回退全局默认实例，与改动前行为一致）。
+    session_runs: Arc<RwLock<HashMap<String, Arc<OpsHandlers>>>>,
 }
 
 impl OpsHandlers {
     pub fn new(deps: Arc<OpsSharedDeps>) -> Self {
+        Self::build(deps, Arc::new(RwLock::new(HashMap::new())))
+    }
+
+    fn build(
+        deps: Arc<OpsSharedDeps>,
+        session_runs: Arc<RwLock<HashMap<String, Arc<OpsHandlers>>>>,
+    ) -> Self {
         Self {
             server: Arc::new(TauriOpsServerHandler::new(deps.clone())),
             monitor: Arc::new(TauriOpsMonitorHandler::new(deps.clone())),
@@ -72,7 +88,43 @@ impl OpsHandlers {
             datasource: Arc::new(TauriOpsDatasourceHandler::new(deps.clone())),
             observability: Arc::new(TauriOpsObservabilityHandler::new(deps.clone())),
             deps,
+            session_runs,
         }
+    }
+
+    /// 为一次 ops 运行创建**上下文独立**的 handler 集合，并按会话登记以便续跑复用。
+    ///
+    /// `allowed_server_ids` / `allowed_datasource_ids`：本次运行的白名单
+    /// （`None` 不启用校验、`Some(空)` 拒绝全部，见 `OpsSharedDeps::set_context` 语义）。
+    pub fn run_for(
+        &self,
+        session_id: &str,
+        operator: &str,
+        allowed_server_ids: Option<HashSet<String>>,
+        allowed_datasource_ids: Option<HashSet<String>>,
+    ) -> Arc<OpsHandlers> {
+        let deps = self.deps.fork_with_context(
+            Some(session_id.to_string()),
+            operator,
+            allowed_server_ids,
+            allowed_datasource_ids,
+        );
+        let run = Arc::new(Self::build(deps, self.session_runs.clone()));
+        self.session_runs
+            .write()
+            .unwrap()
+            .insert(session_id.to_string(), run.clone());
+        run
+    }
+
+    /// 取该会话已登记的运行实例；未登记（非 ops 入口 / 应用重启后重建）返回 None。
+    pub fn for_session(&self, session_id: &str) -> Option<Arc<OpsHandlers>> {
+        self.session_runs.read().unwrap().get(session_id).cloned()
+    }
+
+    /// 删除会话时清掉其运行实例，避免注册表随会话数量无界增长。
+    pub fn forget_session(&self, session_id: &str) {
+        self.session_runs.write().unwrap().remove(session_id);
     }
 
     /// 4b2 注入真正的 app.emit 闭包
@@ -80,32 +132,9 @@ impl OpsHandlers {
         self.deps.set_event_sink(sink);
     }
 
-    /// 设置当前驱动上下文（ops_chat_send / run_ops_agent_quest_full 驱动智能体前调用）
+    /// 当前驱动上下文的操作人（'agent' / 'agent-auto' / 'agent-cron'）。
     ///
-    /// `allowed_server_ids`：当前 quest 绑定的服务器白名单（`None` 不启用校验，
-    /// 仅交互式会话传 `Some(set)`）。
-    /// `allowed_datasource_ids`：当前 quest 绑定的数据源白名单（§10.6，语义同上）。
-    pub fn set_context(
-        &self,
-        session_id: Option<String>,
-        operator: &str,
-        allowed_server_ids: Option<HashSet<String>>,
-        allowed_datasource_ids: Option<HashSet<String>>,
-    ) {
-        self.deps.set_context(
-            session_id,
-            operator,
-            allowed_server_ids,
-            allowed_datasource_ids,
-        );
-    }
-
-    /// 清理驱动上下文（仅当当前上下文仍属于该会话时）
-    pub fn clear_context_if(&self, session_id: &str) {
-        self.deps.clear_context_if(session_id);
-    }
-
-    /// 当前驱动上下文的操作人（'agent' / 'agent-auto' / 'agent-cron'）
+    /// 只应读取**本次运行实例**（`AgentRunData.ops_handlers`）的值；全局实例恒为 'agent'。
     pub fn current_operator(&self) -> String {
         self.deps.current_operator()
     }

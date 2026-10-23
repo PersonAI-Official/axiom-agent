@@ -96,12 +96,19 @@ pub async fn resolve_model_mode(
 ///
 /// 由 `chat.rs` 中的 `stream_chat_agui` 命令调用，
 /// 负责参数校验、创建停止标志、spawn 后台任务运行智能体。
+///
+/// `ops_handlers`：ops 运行入口（`commands/ops`）传入的**本次运行专属** handler 集合，
+/// 携带会话绑定白名单 / 审计归属快照；普通对话入口传 `None`，沿用全局默认实例。
 pub async fn handle_stream_chat(
     app: tauri::AppHandle,
     state: &AppState,
     req: ChatRequest,
+    ops_handlers: Option<Arc<crate::config::handler_context::ops_handlers::OpsHandlers>>,
 ) -> Result<(), crate::error::AppError> {
-    let run_data = state.extract_run_data();
+    let mut run_data = state.extract_run_data();
+    if let Some(handlers) = ops_handlers {
+        run_data.ops_handlers = handlers;
+    }
     run_chat_in_background(app, run_data, req).await
 }
 

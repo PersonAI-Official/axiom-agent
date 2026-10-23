@@ -30,7 +30,7 @@ pub async fn stream_chat_agui(
     state: State<'_, AppState>,
     req: ChatRequest,
 ) -> Result<Res<()>, AppError> {
-    stream_chat::handle_stream_chat(app, &state, req)
+    stream_chat::handle_stream_chat(app, &state, req, None)
         .await
         .map(|_| Res::ok(()))
 }
@@ -563,7 +563,11 @@ pub async fn answer_ask_user(
     //    保证重建上下文同时包含用户答案与冲刷的工具结果（tool_calls 配对完整）
 
     // 7. 提取运行依赖 + 构造 ChatRequest
-    let run_data = state.extract_run_data();
+    let mut run_data = state.extract_run_data();
+    // 重建智能体沿用该会话的运行实例（ops 绑定白名单 / 审计归属），与并发运行隔离
+    if let Some(handlers) = state.ops_handlers.for_session(&quest_id) {
+        run_data.ops_handlers = handlers;
+    }
     let chat_req = ChatRequest {
         content: String::new(),
         files: None,
@@ -905,7 +909,11 @@ async fn confirm_tool_execution_stateless(
     .await;
 
     // 3. 产出工具结果：确认则独立执行该调用，拒绝则写取消占位（保证上下文 tool_calls 配对完整）
-    let run_data = state.extract_run_data();
+    let mut run_data = state.extract_run_data();
+    // 无状态恢复按会话取回运行实例（ops 绑定白名单 / 审计归属），与并发运行隔离
+    if let Some(handlers) = state.ops_handlers.for_session(&quest_id) {
+        run_data.ops_handlers = handlers;
+    }
     let (result_text, success) = if req.confirmed {
         let chat_req = ChatRequest {
             content: String::new(),

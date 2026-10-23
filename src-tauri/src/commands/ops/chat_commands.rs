@@ -120,6 +120,8 @@ pub async fn ops_chat_session_delete(
     id: String,
 ) -> Result<Res<bool>, AppError> {
     state.ops_chat_session_mapper.delete(&id).await?;
+    // 会话已删，清掉其运行实例缓存（白名单快照），避免注册表随删除会话无界增长
+    state.ops_handlers.forget_session(&id);
     Ok(Res::ok(true))
 }
 
