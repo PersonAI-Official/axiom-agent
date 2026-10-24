@@ -426,6 +426,7 @@ const alertLevelLabel: Record<string, string> = {
           :warning="metricDef?.warning ?? null"
           :critical="metricDef?.critical ?? null"
           :empty-text="trendLoading ? '加载中…' : '该指标暂无采样数据（可能采集口径为仅探活）'"
+          :range="range"
         />
         <div v-else class="empty-line ops-mono-tag">暂无趋势</div>
       </div>

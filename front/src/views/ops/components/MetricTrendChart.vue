@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { parseMetricTime } from '@/views/ops/stores/servers'
 
 /**
  * 极简折线趋势图（SVG，无外部图表依赖）
@@ -19,6 +20,8 @@ const props = withDefaults(
         critical?: number | null
         /** 为空时展示空态文案 */
         emptyText?: string
+        /** 时间轴粒度：≤24h 显示时分，更长区间显示月日（库内时间为 UTC，展示转本地） */
+        range?: string
     }>(),
     {
         unit: '',
@@ -28,6 +31,7 @@ const props = withDefaults(
         warning: null,
         critical: null,
         emptyText: '暂无采样数据',
+        range: '1h',
     }
 )
 
@@ -108,8 +112,17 @@ const extremes = computed(() => {
         avg: sum / list.length,
     }
 })
-const firstTs = computed(() => props.points[0]?.ts ?? '')
-const lastTs = computed(() => props.points[props.points.length - 1]?.ts ?? '')
+/** 库内 create_time 是 UTC（CURRENT_TIMESTAMP 口径），轴标签按本地时间展示 */
+function fmtTs(ts: string): string {
+    if (!ts) return ''
+    const date = new Date(parseMetricTime(ts))
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const day = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+    return ['7d', '30d'].includes(props.range) ? day : time
+}
+const firstTs = computed(() => fmtTs(props.points[0]?.ts ?? ''))
+const lastTs = computed(() => fmtTs(props.points[props.points.length - 1]?.ts ?? ''))
 </script>
 
 <template>

@@ -162,7 +162,8 @@ const PORT_PROBE_LATENCY: MetricDef = m(
     1000.0,
     true,
 );
-const PORT_UP: MetricDef = m("probe_up", "可达性", "", 0, ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, false);
+// 可达性只作辅助字段：不占「首屏核心」也不抢列表的诊断指标位（诊断位留给真正反映水位的指标）
+const PORT_UP: MetricDef = m("probe_up", "可达性", "", 0, 0, NO_THRESHOLD, NO_THRESHOLD, false);
 const HTTP_UP: MetricDef = m("http_up", "接口可用", "", 0, ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, false);
 const HTTP_LATENCY: MetricDef = m(
     "http_latency_ms",
@@ -209,6 +210,7 @@ const REDIS_PROFILE: Profile = Profile {
     params_hint: "database：库序号 0-15（默认 0）；tls：true 时用 rediss://",
     probe_path: "",
     metrics: &[
+        PORT_UP,
         m("used_memory_pct", "内存使用率", "%", 1, ROLE_PINNED | ROLE_DIAGNOSTIC, 80.0, 90.0, true),
         m("connected_clients", "客户端连接数", "个", 0, ROLE_PINNED, 5000.0, 8000.0, true),
         m("hit_rate_pct", "缓存命中率", "%", 1, ROLE_PINNED, 90.0, 70.0, false),
@@ -268,6 +270,7 @@ const RABBITMQ_PROFILE: Profile = Profile {
     params_hint: "vhost：默认 /；use_tls：管理端 HTTPS",
     probe_path: "/api/overview",
     metrics: &[
+        PORT_UP,
         m("queues_ready_messages", "待消费积压", "条", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, 10000.0, 100000.0, true),
         m("messages_unacked", "未确认消息", "条", 0, ROLE_PINNED, 1000.0, 10000.0, true),
         m("publish_per_sec", "发布速率", "条/秒", 1, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, true),
@@ -323,6 +326,7 @@ const ELASTICSEARCH_PROFILE: Profile = Profile {
     params_hint: "use_tls：true 时用 https；ca_file 不支持，走系统根证书",
     probe_path: "/_cluster/health",
     metrics: &[
+        PORT_UP,
         m("cluster_status_code", "集群健康", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, true),
         m("unassigned_shards", "未分配分片", "个", 0, ROLE_PINNED, 1.0, 10.0, true),
         m("relocating_shards", "迁移中分片", "个", 0, 0, 5.0, 20.0, true),
@@ -353,6 +357,7 @@ const ZOOKEEPER_PROFILE: Profile = Profile {
     params_hint: "四字命令需服务端白名单（4lw.commands.whitelist）包含 mntr",
     probe_path: "",
     metrics: &[
+        PORT_UP,
         m("avg_latency_ms", "平均请求耗时", "ms", 1, ROLE_PINNED | ROLE_DIAGNOSTIC, 50.0, 200.0, true),
         m("max_latency_ms", "最大请求耗时", "ms", 0, ROLE_PINNED, 500.0, 2000.0, true),
         m("outstanding_requests", "积压请求数", "个", 0, ROLE_PINNED, 10.0, 100.0, true),
@@ -382,6 +387,7 @@ const ETCD_PROFILE: Profile = Profile {
     params_hint: "use_tls：true 时用 https（/health 与 /metrics 均支持）",
     probe_path: "/health",
     metrics: &[
+        PORT_UP,
         m("has_leader", "集群有 Leader", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, false),
         m("db_size_bytes", "数据库大小", "字节", 0, ROLE_PINNED, 6.0e9, 7.5e9, true),
         m("quota_backend_used_pct", "配额使用率", "%", 1, ROLE_PINNED, 80.0, 90.0, true),
@@ -411,6 +417,7 @@ const MINIO_PROFILE: Profile = Profile {
     params_hint: "use_tls：true 时用 https",
     probe_path: "/minio/health/cluster",
     metrics: &[
+        PORT_UP,
         m("http_up", "集群健康", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, false),
         HTTP_LATENCY,
         m("capacity_used_pct", "容量使用率", "%", 1, ROLE_PINNED, 80.0, 90.0, true),
@@ -438,6 +445,7 @@ const HAPROXY_PROFILE: Profile = Profile {
     params_hint: "stats_path：默认 /stats;csv；basic 认证账号密码填连接凭证",
     probe_path: "/stats;csv",
     metrics: &[
+        PORT_UP,
         m("backend_down_count", "下线后端数", "个", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, 1.0, 1.0, true),
         m("current_sessions", "当前会话数", "个", 0, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, true),
         m("qps", "每秒请求数", "次/秒", 1, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, true),
@@ -521,7 +529,12 @@ const GENERIC_HTTP_PROFILE: Profile = Profile {
     address_hint: "http://10.0.0.20:8080/health 或 10.0.0.20:8080",
     params_hint: "path：健康检查路径；method：GET/HEAD；expect_status：期望状态码（默认 2xx/3xx）",
     probe_path: "/",
-    metrics: &[HTTP_UP, HTTP_LATENCY, HTTP_STATUS],
+    metrics: &[
+        PORT_UP,
+        HTTP_UP,
+        HTTP_LATENCY,
+        HTTP_STATUS,
+    ],
     runbook: &[
         "接口不可用：先确认端口与路径、网关/防火墙，再看服务自身日志",
         "响应变慢：检查下游依赖与线程池，确认是否偶发 GC 或连接池耗尽",
@@ -541,6 +554,7 @@ const APP_PROFILE: Profile = Profile {
     params_hint: "owner：负责人；repo：代码仓库；probe_url：整体健康检查地址",
     probe_path: "/",
     metrics: &[
+        PORT_UP,
         // 应用是聚合视角：成员离线数比「应用整体是否可达」更能说明问题，故用前者做诊断指标
         m("members_offline", "离线成员数", "个", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, 1.0, 2.0, true),
         m("http_up", "应用整体可用", "", 0, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, false),

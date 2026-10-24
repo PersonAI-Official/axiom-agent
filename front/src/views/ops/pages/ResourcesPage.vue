@@ -148,6 +148,7 @@ async function quickTest(item: ResourceListItem) {
                 .map((s) => `${s.label} ${Number(s.value.toFixed(1))}${s.unit}`)
                 .join(' · ')}`
             : `${item.name} 检测失败：${result.statusText}`
+        await loadAll()
     } catch (e) {
         notice.value = String((e as Error)?.message ?? e)
     }
@@ -313,8 +314,8 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div v-if="notice" class="notice ops-mono-tag">{{ notice }}</div>
-    <div v-if="errorText" class="notice err ops-mono-tag">{{ errorText }}</div>
+    <div v-if="notice" class="notice ops-mono">{{ notice }}</div>
+    <div v-if="errorText" class="notice err ops-mono">{{ errorText }}</div>
 
     <!-- 问题清单 -->
     <div class="list ops-card">

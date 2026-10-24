@@ -225,7 +225,9 @@ impl OpsResourceCollector {
 
         match outcome {
             Ok(samples) => {
-                let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                // 与既有 ops_* 时间列一致：库内存 UTC（CURRENT_TIMESTAMP 口径），展示层再转本地。
+                // 混用本地时间会让保留期清理 / 趋势区间查询整体偏移一个时区。
+                let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
                 let rows: Vec<OpsResourceMetricPo> = samples
                     .iter()
                     .map(|s| OpsResourceMetricPo {
@@ -1246,7 +1248,8 @@ impl OpsResourceCollector {
 
     /// 小时/日聚合与过期清理（按自然小时/日推进，重复调用幂等）
     async fn tick_aggregates(&self) {
-        let now = chrono::Local::now();
+        // 聚合边界必须与明细 create_time 同一时区（UTC），否则小时桶对不上
+        let now = chrono::Utc::now();
         let current_hour = now.format("%Y-%m-%d %H:00:00").to_string();
         let yesterday = (now - chrono::Duration::days(1))
             .format("%Y-%m-%d")

@@ -274,12 +274,12 @@ const kindGroups = computed(() => {
         <button class="ops-btn-ghost" :disabled="!editing" @click="testNow">测试连接</button>
       </div>
 
-      <div v-if="profile" class="hint ops-mono-tag">
+      <div v-if="profile" class="hint ops-mono">
         {{ profile.label }}：{{ profile.dataPlaneLabel }}口径 · 默认端口 {{ profile.defaultPort }}
         <template v-if="profile.paramsHint"> · {{ profile.paramsHint }}</template>
       </div>
-      <div v-if="testResult" class="hint ops-mono-tag">{{ testResult }}</div>
-      <div v-if="errorText" class="hint err ops-mono-tag">{{ errorText }}</div>
+      <div v-if="testResult" class="hint ops-mono">{{ testResult }}</div>
+      <div v-if="errorText" class="hint err ops-mono">{{ errorText }}</div>
 
       <div class="footer">
         <button class="ops-btn-ghost" @click="emit('close')">取消</button>

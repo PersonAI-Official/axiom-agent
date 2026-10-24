@@ -411,7 +411,7 @@ async fn build_list_items(
             .map(|list| list.len() as i64)
             .unwrap_or(0);
         let trend = if with_trend && !diagnostic_key.is_empty() {
-            let from = (chrono::Local::now() - chrono::Duration::hours(1))
+            let from = (chrono::Utc::now() - chrono::Duration::hours(1))
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string();
             state
@@ -1078,7 +1078,11 @@ pub async fn ops_resource_test(
         .ok_or_else(|| AppError::NotFound(format!("资源不存在：{id}")))?;
     let profile = resource_profile::profile_for(&resource.type_code);
     match state.ops_resource_collector.sample_now(&resource).await {
-        Ok(samples) => Ok(Res::ok(ResourceTestVo {
+        Ok(samples) => {
+            // 「立即检测」不只是连通性验证：同步落一次指标/日志/状态/告警，
+            // 否则页面点完仍是「待采集」，用户会以为检测没生效。
+            state.ops_resource_collector.collect_one(&resource).await;
+            Ok(Res::ok(ResourceTestVo {
             ok: true,
             status_text: format!("检测成功，返回 {} 项指标", samples.len()),
             samples: samples
@@ -1094,7 +1098,8 @@ pub async fn ops_resource_test(
                     }
                 })
                 .collect(),
-        })),
+            }))
+        }
         Err(e) => Ok(Res::ok(ResourceTestVo {
             ok: false,
             status_text: e,
@@ -1301,23 +1306,23 @@ pub async fn ops_resource_metric_trend(
     let range = range.unwrap_or_else(|| "1h".to_string());
     let (from, source) = match range.as_str() {
         "6h" => (
-            (chrono::Local::now() - chrono::Duration::hours(6)).format("%Y-%m-%d %H:%M:%S").to_string(),
+            (chrono::Utc::now() - chrono::Duration::hours(6)).format("%Y-%m-%d %H:%M:%S").to_string(),
             "detail",
         ),
         "24h" => (
-            (chrono::Local::now() - chrono::Duration::hours(24)).format("%Y-%m-%d %H:%M:%S").to_string(),
+            (chrono::Utc::now() - chrono::Duration::hours(24)).format("%Y-%m-%d %H:%M:%S").to_string(),
             "detail",
         ),
         "7d" => (
-            (chrono::Local::now() - chrono::Duration::days(7)).format("%Y-%m-%d %H:00:00").to_string(),
+            (chrono::Utc::now() - chrono::Duration::days(7)).format("%Y-%m-%d %H:00:00").to_string(),
             "hourly",
         ),
         "30d" => (
-            (chrono::Local::now() - chrono::Duration::days(30)).format("%Y-%m-%d").to_string(),
+            (chrono::Utc::now() - chrono::Duration::days(30)).format("%Y-%m-%d").to_string(),
             "daily",
         ),
         _ => (
-            (chrono::Local::now() - chrono::Duration::hours(1)).format("%Y-%m-%d %H:%M:%S").to_string(),
+            (chrono::Utc::now() - chrono::Duration::hours(1)).format("%Y-%m-%d %H:%M:%S").to_string(),
             "detail",
         ),
     };
