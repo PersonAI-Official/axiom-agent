@@ -30,7 +30,6 @@ const TYPE_ICONS: Record<string, string> = {
     postgresql: 'postgres',
     sqlite: 'sqlite',
     mssql: 'sqlserver',
-    redis: 'redis',
     doris: 'doris',
     oceanbase: 'oceanbase',
     dameng8: 'dm',
@@ -66,18 +65,16 @@ const form = ref({
 
 /** SQLite 为本地文件库：host 填文件路径，端口隐藏、库名随文件路径 */
 const isSqlite = computed(() => form.value.dbType === 'sqlite')
-/** Redis 无库名语义，database 填 db 序号（0-15） */
-const isRedis = computed(() => form.value.dbType === 'redis')
 const isOceanbase = computed(() => form.value.dbType === 'oceanbase')
 const isOracle = computed(() => form.value.dbType === 'oracle')
 const isDameng = computed(() => form.value.dbType === 'dameng8')
 const isDoris = computed(() => form.value.dbType === 'doris')
 const isNewType = computed(() => isDoris.value || isOceanbase.value || isDameng.value || isOracle.value)
 const databaseRequired = computed(() => isNewType.value && !isDoris.value)
-const databaseLabel = computed(() => isRedis.value ? 'DB 序号（0-15）' : isOracle.value ? (oracleIdentifier.value === 'sid' ? 'SID' : 'Service Name') : isDameng.value || (isOceanbase.value && oceanbaseMode.value === 'oracle') ? '模式（Schema）' : '库名')
+const databaseLabel = computed(() => isOracle.value ? (oracleIdentifier.value === 'sid' ? 'SID' : 'Service Name') : isDameng.value || (isOceanbase.value && oceanbaseMode.value === 'oracle') ? '模式（Schema）' : '库名')
 /** no_auth 或 sqlite 时无需账号/凭证 */
 const needAuth = computed(() => !isSqlite.value && form.value.authType !== 'no_auth')
-const credentialRequired = computed(() => needAuth.value && !(isRedis.value && form.value.authType === 'password'))
+const credentialRequired = computed(() => needAuth.value)
 
 function onDbTypeChange() {
     form.value.port = DB_TYPE_PORTS[form.value.dbType] ?? 0
@@ -87,7 +84,7 @@ function onDbTypeChange() {
     }
     if (isSqlite.value) {
         form.value.authType = 'no_auth'
-    } else if (form.value.authType === 'no_auth' && !isRedis.value) {
+    } else if (form.value.authType === 'no_auth') {
         form.value.authType = 'password'
     }
 }
@@ -181,10 +178,10 @@ function onSubmit() {
         ElMessage.warning('请填写账号')
         return
     }
-    // sqlite：库名随文件路径；redis：库名默认为 db 序号 0
+    // sqlite：库名随文件路径
     const database = isSqlite.value
         ? host
-        : form.value.database.trim() || (isRedis.value ? '0' : '')
+        : form.value.database.trim()
     const base = {
         name: form.value.name.trim(),
         dbType: form.value.dbType,
@@ -268,7 +265,7 @@ function onSubmit() {
           <input
             v-model="form.database"
             class="ops-input ops-mono form-input"
-            :placeholder="isRedis ? '0' : isDoris ? '可选，留空不指定默认库' : 'app_db'"
+            :placeholder="isDoris ? '可选，留空不指定默认库' : 'app_db'"
           />
         </div>
         <div v-if="!isSqlite">
@@ -300,13 +297,13 @@ function onSubmit() {
             v-model="form.credential"
             :type="form.authType === 'ssl_client_cert' ? 'text' : 'password'"
             class="ops-input ops-mono form-input"
-            :placeholder="isEdit ? '留空则保留原凭证' : (form.authType === 'ssl_client_cert' ? '客户端证书内容' : isRedis ? '可选，无密码时留空' : '登录密码')"
+            :placeholder="isEdit ? '留空则保留原凭证' : (form.authType === 'ssl_client_cert' ? '客户端证书内容' : '登录密码')"
           />
         </div>
       </div>
 
       <div class="form-grid-2">
-        <div v-if="!isSqlite && !isRedis && !isNewType">
+        <div v-if="!isSqlite && !isNewType">
           <label class="ops-mono-tag form-label">SSL 模式</label>
           <select v-model="form.sslMode" class="ops-input ops-mono form-input form-select">
             <option v-for="o in SSL_MODE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>

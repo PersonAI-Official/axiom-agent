@@ -29,7 +29,6 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const $api = apiList as { datasource: typeof datasourceApi }
 const store = useOpsDatasourcesStore()
 
-const isRedis = computed(() => props.datasource?.dbType === 'redis')
 
 // ─── SQL 输入与执行 ─────────────────────────────────
 const sql = ref('')
@@ -151,7 +150,7 @@ async function runSql() {
     const ds = props.datasource
     const text = sql.value.trim()
     if (!ds || !text) {
-        ElMessage.warning(isRedis.value ? '请输入 Redis 命令' : '请输入 SQL')
+        ElMessage.warning('请输入 SQL')
         return
     }
     running.value = true
@@ -304,18 +303,12 @@ function fmtRecordTime(r: OpsSqlExecRecord): string {
         <Badge kind="status" :value="datasource.status" />
       </div>
 
-      <!-- Redis 命令模式提示 -->
-      <div v-if="isRedis" class="console-redis-tip">
-        Redis 数据源为命令模式：请输入命令而非 SQL，例如 <code>GET key</code>、<code>SCAN 0 MATCH user:*</code>、<code>INFO</code>；
-        FLUSHALL / CONFIG SET 等高危命令将按 critical 处理并需人工确认。
-      </div>
-
       <!-- SQL 输入 -->
       <div>
         <textarea
           v-model="sql"
           class="ops-input ops-mono sql-input"
-          :placeholder="isRedis ? 'GET mykey' : 'SELECT * FROM table_name LIMIT 100;'"
+          :placeholder="'SELECT * FROM table_name LIMIT 100;'"
           @keydown.ctrl.enter="runSql"
         />
         <div class="console-toolbar">
@@ -478,22 +471,6 @@ function fmtRecordTime(r: OpsSqlExecRecord): string {
   align-items: center;
   gap: 10px;
   color: var(--app-text-tertiary);
-}
-
-.console-redis-tip {
-  border-radius: var(--app-radius-xs);
-  border: 1px solid rgba(var(--app-info-rgb), 0.3);
-  background: rgba(var(--app-info-rgb), 0.06);
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--app-info);
-
-  code {
-    font-family: var(--app-code-font-family);
-    background: rgba(var(--app-info-rgb), 0.12);
-    border-radius: 3px;
-    padding: 0 4px;
-  }
 }
 
 .sql-input {

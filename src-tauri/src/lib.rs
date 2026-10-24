@@ -350,6 +350,63 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 配置一次性迁移为各 1 条记录（幂等：按 kind 标记位 + 该 kind 无记录 + 旧地址非空）
     migrate_obs_sources(conn)?;
 
+    // 升版 V1_1_8：中间件与应用资源管理（ops_resource / 通用指标 / 告警规则 / 采集日志），
+    // 并给 ops_alert 补齐实体化列（entity_type / entity_id / rule_key，幂等加列）
+    migrate_ops_resource(conn)?;
+
+    Ok(())
+}
+
+/// 老库迁移：中间件 / 应用资源管理表结构 + 告警实体化列（幂等）
+///
+/// 表结构语句在 `migrations/V1_1_8_20261023__ops_resource.sql`（全部 IF NOT EXISTS），
+/// 对全新库不会重复建表；`ops_alert` 的三列由 `ensure_alert_entity_columns` 以
+/// `PRAGMA table_info` 判列方式补齐（SQLite 无 ADD COLUMN IF NOT EXISTS）。
+fn migrate_ops_resource(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    ensure_alert_entity_columns(conn)?;
+    conn.execute_batch(include_str!(
+        "../../migrations/V1_1_8_20261023__ops_resource.sql"
+    ))?;
+    Ok(())
+}
+
+/// 老库迁移：ops_alert 增加实体化列（幂等；仅表已存在时调用）
+///
+/// 存量告警一律视为服务器告警：entity_type 默认 'server'，entity_id 留空，
+/// 读取侧用 `COALESCE(NULLIF(entity_id, ''), server_id)` 兼容，无需回填数据。
+fn ensure_alert_entity_columns(conn: &crab_storage::Connection) -> crab_storage::Result<()> {
+    let table_exists: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ops_alert'",
+        [],
+        |row| row.get(0),
+    )?;
+    if table_exists == 0 {
+        return Ok(());
+    }
+    for (column, sql) in [
+        (
+            "entity_type",
+            "ALTER TABLE ops_alert ADD COLUMN entity_type VARCHAR(20) NOT NULL DEFAULT 'server'",
+        ),
+        (
+            "entity_id",
+            "ALTER TABLE ops_alert ADD COLUMN entity_id VARCHAR(60) NOT NULL DEFAULT ''",
+        ),
+        (
+            "rule_key",
+            "ALTER TABLE ops_alert ADD COLUMN rule_key VARCHAR(120) NOT NULL DEFAULT ''",
+        ),
+    ] {
+        let has_column: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('ops_alert') WHERE name = ?",
+            [column],
+            |row| row.get(0),
+        )?;
+        if has_column == 0 {
+            conn.execute_batch(sql)?;
+            app_log(&format!("表 ops_alert 幂等加列 {column} 完成"));
+        }
+    }
     Ok(())
 }
 
@@ -904,7 +961,119 @@ fn ensure_server_url(conn: &crab_storage::Connection) -> crab_storage::Result<()
 
 #[cfg(test)]
 mod migration_tests {
-    use super::{ensure_server_url, migrate_obs_sources};
+    use super::{ensure_server_url, migrate_obs_sources, migrate_ops_resource};
+
+    /// V1_1_8：存量 Redis 数据源迁入 ops_resource（保留 id / 凭证 / 地址 / 库序号）、
+    /// 数据源行删除、历史告警归档，且重复执行幂等；ops_alert 三列由 ensure 补齐。
+    #[test]
+    fn ops_resource_migration_moves_redis_datasource_and_archives_alerts() {
+        let conn = config_db();
+        conn.execute_batch(
+            "CREATE TABLE ops_datasource (\
+                id VARCHAR(60) PRIMARY KEY, name VARCHAR(200) NOT NULL DEFAULT '', \
+                db_type VARCHAR(40) NOT NULL DEFAULT '', host VARCHAR(200) NOT NULL DEFAULT '', \
+                port INTEGER DEFAULT 0, database_name VARCHAR(200) NOT NULL DEFAULT '', \
+                username VARCHAR(200) NOT NULL DEFAULT '', credential_encrypted TEXT, \
+                status VARCHAR(20) NOT NULL DEFAULT 'unknown', tags VARCHAR(500) DEFAULT '', \
+                last_connected_at DATETIME, create_time DATETIME, update_time DATETIME\
+            );",
+        )
+        .unwrap();
+        // 实际列名是 database；上面先建基础表，再补列，避免与 SQLite 关键字冲突处理不一致
+        conn.execute_batch("ALTER TABLE ops_datasource ADD COLUMN database VARCHAR(200) NOT NULL DEFAULT '';").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ops_alert (\
+                id VARCHAR(60) PRIMARY KEY, server_id VARCHAR(60) NOT NULL DEFAULT '', \
+                level VARCHAR(20) NOT NULL DEFAULT 'warning', message TEXT, \
+                resolved INTEGER NOT NULL DEFAULT 0, resolved_at DATETIME, create_time DATETIME, update_time DATETIME\
+            );",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO ops_datasource (id, name, db_type, host, port, database, credential_encrypted, status, tags, last_connected_at, create_time) \
+             VALUES ('ds-redis-1', 'prod-cache', 'Redis', '10.0.0.9', 6379, '3', 'v1:cipher', 'online', '核心,缓存', '2026-10-20 10:00:00', '2026-09-01 08:00:00');",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO ops_datasource (id, name, db_type, host, port, database, credential_encrypted, status) \
+             VALUES ('ds-mysql-1', 'prod-db', 'mysql', '10.0.0.10', 3306, 'app_db', 'v1:mysql', 'online');",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO ops_alert (id, server_id, level, message, resolved, create_time) \
+             VALUES ('al-1', 'ds-redis-1', 'warning', '内存使用率 92% 超过阈值', 0, '2026-10-22 09:00:00');",
+        )
+        .unwrap();
+
+        migrate_ops_resource(&conn).unwrap();
+        // 二次执行：幂等（不重复迁入、不重复种配置、告警不会被二次追加后缀）
+        migrate_ops_resource(&conn).unwrap();
+
+        // 1) Redis 迁入资源表，id / 凭证 / 地址 / 库序号保留
+        let rows: Vec<(String, String, String, String, String, String, String)> = conn
+            .prepare("SELECT id, kind, type_code, name, address, credential, params_json FROM ops_resource")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 1, "只迁 Redis 一种类型");
+        assert_eq!(rows[0].0, "ds-redis-1", "保留原数据源 id，保证告警/审计可追溯");
+        assert_eq!(rows[0].1, "middleware");
+        assert_eq!(rows[0].2, "redis");
+        assert_eq!(rows[0].3, "prod-cache");
+        assert_eq!(rows[0].4, "10.0.0.9:6379");
+        assert_eq!(rows[0].5, "v1:cipher", "凭证密文原样搬运，不解密再加密");
+        let plane: String = conn
+            .query_row("SELECT data_plane FROM ops_resource WHERE id = 'ds-redis-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(plane, "collect", "Redis 应默认协议采集，而不是仅探活");
+        assert_eq!(rows[0].6, "{\"source\":\"datasource\",\"database\":\"3\"}");
+
+        // 2) 数据源侧 Redis 删除，MySQL 保留
+        let ds: Vec<String> = conn
+            .prepare("SELECT id FROM ops_datasource ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(ds, vec!["ds-mysql-1".to_string()]);
+
+        // 3) 历史 Redis 告警归档（resolved=1 且标注原因，不重复追加）
+        let (resolved, message): (i64, String) = conn
+            .query_row("SELECT resolved, message FROM ops_alert WHERE id = 'al-1'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(resolved, 1);
+        assert!(message.contains("历史告警归档"), "message={message}");
+        assert_eq!(message.matches("历史告警归档").count(), 1, "二次迁移不得重复追加后缀");
+
+        // 4) 新增 8 个配置键，且幂等
+        let keys: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM system_config WHERE config_key LIKE 'opsResource%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(keys, 8, "八个采集/聚合配置键各一条");
+
+        // 5) ops_alert 三列已补齐（ensure_alert_entity_columns）
+        let cols: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('ops_alert')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for col in ["entity_type", "entity_id", "rule_key"] {
+            assert!(cols.iter().any(|c| c == col), "缺少列 {col}: {cols:?}");
+        }
+    }
 
     fn config_db() -> crab_storage::Connection {
         let conn = crab_storage::Connection::open_in_memory().unwrap();
@@ -1597,6 +1766,34 @@ pub fn run() {
             app_state.ops_db_metric_collector.start();
             app_state.db_metric_aggregator.start();
 
+            // 3.1.1c 启动中间件 / 应用采集器（15-设计 §4：协议 / HTTP / SSH 三通道，
+            // 周期读 opsResourceCollectIntervalSec，默认 60s；图库不可用时仅拓扑视图降级）
+            {
+                let collector = app_state.ops_resource_collector.clone();
+                tauri::async_runtime::spawn(async move {
+                    collector.run().await;
+                });
+            }
+
+            // 3.1.1d 依赖拓扑启动对齐：补登记资源节点、清理指向已删除资源的悬挂边
+            // （边以图库为权威，SQLite 只做节点来源；此处只修剪，不凭空造边）
+            {
+                let graph = app_state.resource_topology.clone();
+                let resources = app_state.ops_resource_mapper.clone();
+                tauri::async_runtime::spawn(async move {
+                    let Some(graph) = graph else { return };
+                    match resources.select_all_for_graph().await {
+                        Ok(list) => match graph.reconcile(&list) {
+                            Ok((kept, pruned)) => {
+                                tracing::info!(kept, pruned, "[ops] 依赖拓扑启动对齐完成")
+                            }
+                            Err(e) => tracing::warn!(error = %e, "[ops] 依赖拓扑启动对齐失败"),
+                        },
+                        Err(e) => tracing::warn!(error = %e, "[ops] 读取资源清单失败，跳过拓扑对齐"),
+                    }
+                });
+            }
+
             // 3.1.2 告警联动排查器（§4.3）：注入 AppHandle，启动 5 分钟轮询循环
             // （扫描 pending 告警驱动排查），并做启动恢复扫描
             // （analyzing 补录「排查被应用重启中断」置 failed）
@@ -2020,6 +2217,30 @@ pub fn run() {
             commands::ops::ops_metric_latest,
             commands::ops::ops_overview_trends,
             commands::ops::ops_obs_source_list,
+            // 中间件 / 应用管理（15-设计 §5）
+            commands::ops::ops_resource_profiles,
+            commands::ops::ops_resource_list,
+            commands::ops::ops_resource_summary,
+            commands::ops::ops_resource_get,
+            commands::ops::ops_resource_create,
+            commands::ops::ops_resource_update,
+            commands::ops::ops_resource_delete,
+            commands::ops::ops_resource_set_enabled,
+            commands::ops::ops_resource_test,
+            commands::ops::ops_resource_discover,
+            commands::ops::ops_resource_import,
+            commands::ops::ops_resource_metric_trend,
+            commands::ops::ops_resource_rules,
+            commands::ops::ops_resource_rule_update,
+            commands::ops::ops_resource_rule_reset,
+            commands::ops::ops_resource_collect_logs,
+            commands::ops::ops_resource_alerts,
+            commands::ops::ops_resource_topology,
+            commands::ops::ops_resource_neighborhood,
+            commands::ops::ops_resource_dependency_add,
+            commands::ops::ops_resource_dependency_remove,
+            commands::ops::ops_resource_collect_all,
+            commands::ops::ops_server_resources,
             commands::ops::ops_obs_source_save,
             commands::ops::ops_obs_source_delete,
             commands::ops::ops_obs_source_test,
@@ -2239,4 +2460,5 @@ pub fn run() {
             }
         }
     });
+
 }

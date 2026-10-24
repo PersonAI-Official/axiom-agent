@@ -20,6 +20,8 @@ use super::ops_metric_collector::OpsMetricCollector;
 use super::ops_prediction_engine::OpsPredictionEngine;
 use super::ops_report_engine::OpsReportEngine;
 use super::ops_scan_engine::OpsScanEngine;
+use super::resource_collector::OpsResourceCollector;
+use super::resource_topology::ResourceTopology;
 use super::shell_session_pool::ShellSessionPool;
 use super::ssh_connection_pool::SshConnectionPool;
 use super::weixin_qr_login::WeixinQrLoginManager;
@@ -111,6 +113,14 @@ pub struct AppState {
     pub ops_server_service_mapper: Arc<dyn OpsServerServiceMapper>,
     /// 可观测数据源清单（指标源 / 链路源；工具与看板按 code 指定源查询，不参与采集）
     pub obs_source_mapper: Arc<dyn crab_storage::ObsSourceMapper>,
+    /// 中间件 / 应用资源实例（与服务器、SQL 数据源并列的第三类运维资产）
+    pub ops_resource_mapper: Arc<dyn OpsResourceMapper>,
+    /// 资源指标明细（通用键值模型：resource_id + metric_key）
+    pub ops_resource_metric_mapper: Arc<dyn OpsResourceMetricMapper>,
+    /// 资源告警规则（由类型 profile 建议值实例化，页面可改）
+    pub ops_resource_alert_rule_mapper: Arc<dyn OpsResourceAlertRuleMapper>,
+    /// 资源采集日志（执行了什么 / 耗时 / 失败原因）
+    pub ops_resource_collect_log_mapper: Arc<dyn OpsResourceCollectLogMapper>,
 
     // ==================== 运维增强 Mapper（Sprint 1~3）====================
     pub ops_notify_channel_mapper: Arc<dyn OpsNotifyChannelMapper>,
@@ -189,6 +199,13 @@ pub struct AppState {
 
     /// 运维指标采集器（定时采样 + 阈值告警）
     pub ops_metric_collector: Arc<OpsMetricCollector>,
+
+    /// 中间件 / 应用采集器（协议 / HTTP / SSH 三通道 + 阈值告警）
+    pub ops_resource_collector: Arc<OpsResourceCollector>,
+
+    /// 资源依赖拓扑（Grafeo 嵌入式图库 data/topology.grafeo；打开失败时降级为 None，
+    /// 页面隐藏「依赖」视图但资源管理其余功能不受影响）
+    pub resource_topology: Option<Arc<ResourceTopology>>,
 
     /// 告警联动排查器（§4.3：超阈值告警自动驱动运维智能体排查并回写结论）
     pub ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
@@ -412,6 +429,34 @@ impl AppState {
             data_dir.clone(),
         ));
 
+        // 中间件 / 应用资源：mapper 四件套 + 采集器 + 依赖拓扑图
+        let ops_resource_mapper: Arc<dyn OpsResourceMapper> =
+            Arc::new(OpsResourceMapperImpl::new(db.clone()));
+        let ops_resource_metric_mapper: Arc<dyn OpsResourceMetricMapper> =
+            Arc::new(OpsResourceMetricMapperImpl::new(db.clone()));
+        let ops_resource_alert_rule_mapper: Arc<dyn OpsResourceAlertRuleMapper> =
+            Arc::new(OpsResourceAlertRuleMapperImpl::new(db.clone()));
+        let ops_resource_collect_log_mapper: Arc<dyn OpsResourceCollectLogMapper> =
+            Arc::new(OpsResourceCollectLogMapperImpl::new(db.clone()));
+        let ops_resource_collector = Arc::new(OpsResourceCollector::new(
+            ops_resource_mapper.clone(),
+            ops_resource_metric_mapper.clone(),
+            ops_resource_alert_rule_mapper.clone(),
+            ops_resource_collect_log_mapper.clone(),
+            ops_alert_mapper.clone(),
+            system_config_mapper.clone(),
+            ssh_connection_pool.clone(),
+            data_dir.clone(),
+        ));
+        // 图库打开失败只降级拓扑视图，不影响资源 CRUD 与采集（不 panic，不阻塞启动）
+        let resource_topology = match ResourceTopology::open(data_dir.join("topology.grafeo")) {
+            Ok(graph) => Some(Arc::new(graph)),
+            Err(e) => {
+                tracing::warn!(error = %e, "[ops] 依赖拓扑图打开失败，拓扑视图降级不可用");
+                None
+            }
+        };
+
         // 运维模式：后台执行注册表 / 5 个 Handler 实现
         let ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper> =
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
@@ -481,6 +526,8 @@ impl AppState {
         ));
         // 回填通知调度器到指标采集器（告警产生时触发 dispatch_alert）
         ops_metric_collector.set_notify_dispatcher(notify_dispatcher.clone());
+        // 回填通知调度器到中间件/应用采集器（资源告警产生时触发 dispatch_alert）
+        ops_resource_collector.set_notify_dispatcher(notify_dispatcher.clone());
 
         // ─── 数据库安全管理（03-后端模块设计 §4.12 / §4.13）───
         let ops_datasource_mapper: Arc<dyn OpsDatasourceMapper> =
@@ -602,6 +649,12 @@ impl AppState {
             ops_audit_log_mapper,
             ops_server_service_mapper,
             obs_source_mapper,
+            ops_resource_mapper,
+            ops_resource_metric_mapper,
+            ops_resource_alert_rule_mapper,
+            ops_resource_collect_log_mapper,
+            ops_resource_collector,
+            resource_topology,
             ops_notify_channel_mapper,
             ops_notify_log_mapper,
             ops_metric_hourly_mapper,

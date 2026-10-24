@@ -17,12 +17,14 @@ mod backup_commands;
 mod chat_commands;
 mod helpers;
 mod obs_source_commands;
+mod resource_commands;
 mod server_commands;
 
 pub use backup_commands::*;
 pub use chat_commands::*;
 pub use helpers::*;
 pub use obs_source_commands::*;
+pub use resource_commands::*;
 pub use server_commands::*;
 
 #[derive(Debug, Deserialize)]

@@ -62,6 +62,30 @@ pub trait OpsAlertMapper: Send + Sync {
     /// 定时轮询：analyze_status 为 pending 的告警（按触发时间正序）
     async fn select_pending(&self) -> Result<Vec<OpsAlertPo>>;
     async fn delete_by_server(&self, server_id: &str) -> Result<u64>;
+    /// 按实体（类型 + id）取未恢复告警
+    async fn select_unresolved_by_entity(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+    ) -> Result<Vec<OpsAlertPo>>;
+    /// 实体 + 规则键去重：未恢复则刷新等级与内容（返回影响行数，0 = 需新插）
+    async fn refresh_unresolved_by_entity(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+        rule_key: &str,
+        level: &str,
+        message: &str,
+    ) -> Result<u64>;
+    /// 实体 + 规则键恢复（指标回落后自动 resolve）
+    async fn resolve_by_entity_rule(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+        rule_key: &str,
+    ) -> Result<u64>;
+    /// 删除某实体的全部告警（删除资源时清理）
+    async fn delete_by_entity(&self, entity_type: &str, entity_id: &str) -> Result<u64>;
     /// 按时间桶统计新增告警数（仪表盘趋势用）
     async fn count_bucketed(
         &self,
@@ -84,7 +108,10 @@ impl OpsAlertMapperImpl {
 
 const SELECT_COLUMNS: &str =
     "id, server_id, level, message, resolved, analyze_status, analysis, analyze_quest_id, \
-     create_time, update_time, resolved_at";
+     create_time, update_time, resolved_at, \
+     COALESCE(NULLIF(entity_type, ''), 'server') AS entity_type, \
+     COALESCE(NULLIF(entity_id, ''), server_id) AS entity_id, \
+     COALESCE(rule_key, '') AS rule_key";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
     Ok(OpsAlertPo {
@@ -99,6 +126,9 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<OpsAlertPo> {
         create_time: row.get(8)?,
         update_time: row.get(9)?,
         resolved_at: row.get::<_, Option<String>>(10)?,
+        entity_type: row.get(11)?,
+        entity_id: row.get(12)?,
+        rule_key: row.get(13)?,
     })
 }
 
@@ -110,9 +140,10 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
             .query(move |conn| {
                 conn.execute(
                     "INSERT INTO ops_alert (id, server_id, level, message, resolved, \
-                     analyze_status, analysis, create_time, update_time, resolved_at) \
+                     analyze_status, analysis, create_time, update_time, resolved_at, \
+                     entity_type, entity_id, rule_key) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, \
-                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?)",
+                     COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?, ?, ?, ?)",
                     rusqlite::params![
                         po.id,
                         po.server_id,
@@ -124,6 +155,9 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
                         po.create_time,
                         po.update_time,
                         po.resolved_at,
+                        if po.entity_type.trim().is_empty() { "server".to_string() } else { po.entity_type.clone() },
+                        po.entity_id,
+                        po.rule_key,
                     ],
                 )?;
                 Ok(())
@@ -434,6 +468,98 @@ impl OpsAlertMapper for OpsAlertMapperImpl {
             .await
     }
 
+    async fn select_unresolved_by_entity(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+    ) -> Result<Vec<OpsAlertPo>> {
+        let entity_type = entity_type.to_string();
+        let entity_id = entity_id.to_string();
+        self.db
+            .query(move |conn| {
+                let sql = format!(
+                    "SELECT {SELECT_COLUMNS} FROM ops_alert \
+                     WHERE resolved = 0 \
+                       AND COALESCE(NULLIF(entity_type, ''), 'server') = ?1 \
+                       AND COALESCE(NULLIF(entity_id, ''), server_id) = ?2 \
+                     ORDER BY create_time DESC"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params![entity_type, entity_id], map_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(StorageError::from)
+            })
+            .await
+    }
+
+    async fn refresh_unresolved_by_entity(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+        rule_key: &str,
+        level: &str,
+        message: &str,
+    ) -> Result<u64> {
+        let entity_type = entity_type.to_string();
+        let entity_id = entity_id.to_string();
+        let rule_key = rule_key.to_string();
+        let level = level.to_string();
+        let message = message.to_string();
+        self.db
+            .query(move |conn| {
+                let affected = conn.execute(
+                    "UPDATE ops_alert SET level = ?, message = ?, update_time = CURRENT_TIMESTAMP \
+                     WHERE resolved = 0 \
+                       AND COALESCE(NULLIF(entity_type, ''), 'server') = ? \
+                       AND COALESCE(NULLIF(entity_id, ''), server_id) = ? \
+                       AND rule_key = ?",
+                    rusqlite::params![level, message, entity_type, entity_id, rule_key],
+                )?;
+                Ok(affected as u64)
+            })
+            .await
+    }
+
+    async fn resolve_by_entity_rule(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+        rule_key: &str,
+    ) -> Result<u64> {
+        let entity_type = entity_type.to_string();
+        let entity_id = entity_id.to_string();
+        let rule_key = rule_key.to_string();
+        self.db
+            .query(move |conn| {
+                let affected = conn.execute(
+                    "UPDATE ops_alert SET resolved = 1, resolved_at = CURRENT_TIMESTAMP, \
+                     update_time = CURRENT_TIMESTAMP \
+                     WHERE resolved = 0 \
+                       AND COALESCE(NULLIF(entity_type, ''), 'server') = ? \
+                       AND COALESCE(NULLIF(entity_id, ''), server_id) = ? \
+                       AND rule_key = ?",
+                    rusqlite::params![entity_type, entity_id, rule_key],
+                )?;
+                Ok(affected as u64)
+            })
+            .await
+    }
+
+    async fn delete_by_entity(&self, entity_type: &str, entity_id: &str) -> Result<u64> {
+        let entity_type = entity_type.to_string();
+        let entity_id = entity_id.to_string();
+        self.db
+            .query(move |conn| {
+                let affected = conn.execute(
+                    "DELETE FROM ops_alert WHERE COALESCE(NULLIF(entity_type, ''), 'server') = ?1 \
+                     AND COALESCE(NULLIF(entity_id, ''), server_id) = ?2",
+                    rusqlite::params![entity_type, entity_id],
+                )?;
+                Ok(affected as u64)
+            })
+            .await
+    }
+
     async fn count_bucketed(
         &self,
         from: &str,
@@ -476,7 +602,10 @@ mod tests {
             `analyze_quest_id` VARCHAR(60),
             `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-            `resolved_at` DATETIME
+            `resolved_at` DATETIME,
+            `entity_type` VARCHAR(20) NOT NULL DEFAULT 'server',
+            `entity_id` VARCHAR(60) NOT NULL DEFAULT '',
+            `rule_key` VARCHAR(120) NOT NULL DEFAULT ''
         );
     "#;
 
@@ -484,6 +613,9 @@ mod tests {
         OpsAlertPo {
             id: id.to_string(),
             server_id: server_id.to_string(),
+            entity_type: "server".to_string(),
+            entity_id: String::new(),
+            rule_key: String::new(),
             level: "critical".to_string(),
             message: message.to_string(),
             resolved: 0,

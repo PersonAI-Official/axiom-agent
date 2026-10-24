@@ -49,6 +49,14 @@ export default [
                 }
             },
             {
+                path: 'resources',
+                name: 'ops-resources',
+                component: () => import('@/views/ops/pages/ResourcesPage.vue'),
+                meta: {
+                    title: '中间件与应用'
+                }
+            },
+            {
                 path: 'chat',
                 name: 'ops-chat',
                 component: () => import('@/views/ops/pages/ChatPage.vue'),

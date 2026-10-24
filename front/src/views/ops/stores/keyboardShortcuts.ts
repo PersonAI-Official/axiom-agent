@@ -6,6 +6,7 @@ export type ShortcutAction =
     | 'dashboard'
     | 'servers'
     | 'datasources'
+    | 'resources'
     | 'schedule'
     | 'board'
     | 'skillTools'
@@ -37,6 +38,7 @@ export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: string; group: 'main
     { id: 'dashboard', label: '运维仪表盘', group: 'main' },
     { id: 'servers', label: '服务器管理', group: 'main' },
     { id: 'datasources', label: '数据源管理', group: 'main' },
+    { id: 'resources', label: '中间件与应用', group: 'main' },
     { id: 'schedule', label: '自动化', group: 'main' },
     { id: 'skillTools', label: '技能与工具', group: 'more' },
     { id: 'scan', label: '危险扫描', group: 'more' },

@@ -1,0 +1,1674 @@
+//! 中间件 / 应用管理命令（15-中间件与应用管理设计 §5）
+//!
+//! 一个页面「中间件与应用」承载全部非主机、非 SQL 的运维资产：
+//! - 列表 = 问题清单（每行只带 1 个诊断指标 + 趋势微图，按严重度排序）
+//! - 详情 = 一句话结论 + 4 个核心信号 + 未恢复告警 + 1 张主趋势图，其余折叠
+//! - 指标走通用键值表（`ops_resource_metric`），类型语义由 `resource_profile` 解释
+//! - 依赖关系（DEPENDS_ON）只存 Grafeo 图库；承载主机 / 归属应用是一跳字段
+
+use std::collections::HashMap;
+
+use tauri::State;
+
+use crate::config::credential_crypto;
+use crate::config::resource_profile::{self, DataPlane, Profile};
+use crate::config::resource_topology::{TopologyEdge, TopologyNode};
+use crate::config::AppState;
+use crate::error::{AppError, Res};
+
+use crab_storage::{
+    OpsAlertPo, OpsResourceAlertRulePo, OpsResourcePo, OpsServerServicePo,
+};
+
+// ───────────────────────── 返回 VO ─────────────────────────
+
+/// 指标定义 VO（页面按它渲染标签 / 单位 / 精度 / 阈值建议）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricDefVo {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub precision: u8,
+    pub pinned: bool,
+    pub diagnostic: bool,
+    pub warning: Option<f64>,
+    pub critical: Option<f64>,
+}
+
+/// 类型 profile VO
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileVo {
+    pub type_code: String,
+    pub label: String,
+    pub kind: String,
+    pub default_port: u16,
+    pub data_plane: String,
+    pub data_plane_label: String,
+    pub requires_credential: bool,
+    pub address_hint: String,
+    pub params_hint: String,
+    pub probe_path: String,
+    pub runbook: Vec<String>,
+    pub metrics: Vec<MetricDefVo>,
+}
+
+fn profile_vo(profile: &Profile) -> ProfileVo {
+    ProfileVo {
+        type_code: profile.type_code.to_string(),
+        label: profile.label.to_string(),
+        kind: profile.kind.to_string(),
+        default_port: profile.default_port,
+        data_plane: profile.data_plane.as_str().to_string(),
+        data_plane_label: profile.data_plane.label().to_string(),
+        requires_credential: profile.requires_credential,
+        address_hint: profile.address_hint.to_string(),
+        params_hint: profile.params_hint.to_string(),
+        probe_path: profile.probe_path.to_string(),
+        runbook: profile.runbook.iter().map(|s| s.to_string()).collect(),
+        metrics: profile
+            .metrics
+            .iter()
+            .map(|d| MetricDefVo {
+                key: d.key.to_string(),
+                label: d.label.to_string(),
+                unit: d.unit.to_string(),
+                precision: d.precision,
+                pinned: d.is_pinned(),
+                diagnostic: d.is_diagnostic(),
+                warning: if d.warning.is_nan() { None } else { Some(d.warning) },
+                critical: if d.critical.is_nan() { None } else { Some(d.critical) },
+            })
+            .collect(),
+    }
+}
+
+/// 列表项 VO
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceListItemVo {
+    pub id: String,
+    pub kind: String,
+    pub type_code: String,
+    pub type_label: String,
+    pub name: String,
+    pub server_id: String,
+    pub server_name: Option<String>,
+    pub app_id: String,
+    pub app_name: Option<String>,
+    pub data_plane: String,
+    pub data_plane_label: String,
+    pub address: String,
+    pub status: String,
+    pub status_text: String,
+    pub install_type: String,
+    pub enabled: bool,
+    pub group_name: String,
+    pub tags: String,
+    pub last_collect_at: Option<String>,
+    pub last_probe_at: Option<String>,
+    /// 列表诊断指标（问题陈述用）
+    pub diagnostic_key: String,
+    pub diagnostic_label: String,
+    pub diagnostic_unit: String,
+    pub diagnostic_value: Option<f64>,
+    pub alert_count: i64,
+    /// 趋势微图数值（诊断指标最近若干个采样点，按时间正序）
+    pub trend: Vec<f64>,
+    /// 成员实例数（kind=app）
+    pub member_count: i64,
+}
+
+/// 指标当前值 VO
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricValueVo {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub precision: u8,
+    pub pinned: bool,
+    pub value: f64,
+    pub text: Option<String>,
+}
+
+/// 告警规则 VO
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleVo {
+    pub id: String,
+    pub resource_id: String,
+    pub metric_key: String,
+    pub metric_label: String,
+    pub op: String,
+    pub warning: Option<f64>,
+    pub critical: Option<f64>,
+    pub for_secs: i64,
+    pub enabled: bool,
+    pub notify_channel_ids: String,
+}
+
+/// 采集日志 VO
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectLogVo {
+    pub id: String,
+    pub resource_id: String,
+    pub data_plane: String,
+    pub command: Option<String>,
+    pub status: String,
+    pub duration_ms: i64,
+    pub metrics_count: i64,
+    pub error: Option<String>,
+    pub create_time: Option<String>,
+}
+
+/// 关系节点（上游 / 下游）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedNodeVo {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub type_label: String,
+}
+
+/// 资源详情 VO
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceDetailVo {
+    pub resource: ResourceListItemVo,
+    pub profile: ProfileVo,
+    pub rules: Vec<RuleVo>,
+    pub latest: Vec<MetricValueVo>,
+    pub alerts: Vec<OpsAlertPo>,
+    pub collect_logs: Vec<CollectLogVo>,
+    pub upstream: Vec<RelatedNodeVo>,
+    pub downstream: Vec<RelatedNodeVo>,
+    pub members: Vec<ResourceListItemVo>,
+    pub host: Option<RelatedNodeVo>,
+    /// 拓扑图是否可用（图库打开失败时页面隐藏依赖区）
+    pub topology_available: bool,
+}
+
+/// 概览统计
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceSummaryVo {
+    pub total: i64,
+    pub online: i64,
+    pub warning: i64,
+    pub offline: i64,
+    pub unknown: i64,
+    pub middleware_total: i64,
+    pub app_total: i64,
+}
+
+/// 列表筛选请求
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceFilterRequest {
+    pub kind: Option<String>,
+    pub type_code: Option<String>,
+    pub server_id: Option<String>,
+    pub app_id: Option<String>,
+    pub status: Option<String>,
+    pub keyword: Option<String>,
+    #[serde(default)]
+    pub enabled_only: bool,
+}
+
+/// 新增 / 更新请求
+///
+/// - `id` 缺省 = 新增
+/// - `credential` 缺省或空串 = 保持原凭证不变（新增时留空 = 无凭证）
+/// - `clear_credential = true` = 显式清空凭证
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceUpsertRequest {
+    pub id: Option<String>,
+    pub kind: Option<String>,
+    pub type_code: String,
+    pub name: String,
+    #[serde(default)]
+    pub server_id: String,
+    #[serde(default)]
+    pub app_id: String,
+    pub data_plane: Option<String>,
+    #[serde(default)]
+    pub address: String,
+    pub credential: Option<String>,
+    #[serde(default)]
+    pub clear_credential: bool,
+    pub install_type: Option<String>,
+    pub probe_url: Option<String>,
+    pub params_json: Option<String>,
+    pub tags: Option<String>,
+    pub group_name: Option<String>,
+    pub notify_channel_ids: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+/// 立即检测结果
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceTestVo {
+    pub ok: bool,
+    pub status_text: String,
+    pub samples: Vec<TestSampleVo>,
+}
+
+/// 立即检测的单条样本
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestSampleVo {
+    pub key: String,
+    pub label: String,
+    pub value: f64,
+    pub unit: String,
+    pub text: Option<String>,
+}
+
+/// 自动发现候选
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverItemVo {
+    pub type_code: String,
+    pub type_label: String,
+    pub name: String,
+    pub address: String,
+    pub install_type: String,
+    pub service_record_id: String,
+    pub server_id: String,
+    pub port: i64,
+    pub confidence: String,
+    pub reason: String,
+    /// 是否已纳管（同类型同名同主机）
+    pub managed: bool,
+}
+
+/// 批量导入结果
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResultVo {
+    pub created: i64,
+    pub skipped: i64,
+}
+
+/// 拓扑图 VO
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyVo {
+    pub nodes: Vec<TopologyNode>,
+    pub edges: Vec<TopologyEdge>,
+}
+
+/// 趋势 VO
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrendVo {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub precision: u8,
+    pub points: Vec<TrendPointVo>,
+    pub avg: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrendPointVo {
+    pub ts: String,
+    pub value: f64,
+}
+
+// ───────────────────────── 辅助 ─────────────────────────
+
+fn storage_err(context: &str, e: impl std::fmt::Display) -> AppError {
+    AppError::Database(crab_storage::StorageError::Other(format!("{context}: {e}")))
+}
+
+/// 列表项组装所需的一次性上下文
+struct ListContext {
+    server_names: HashMap<String, String>,
+    app_names: HashMap<String, String>,
+}
+
+impl ListContext {
+    async fn load(state: &AppState, resources: &[OpsResourcePo]) -> Result<Self, AppError> {
+        let server_ids: Vec<String> = resources
+            .iter()
+            .map(|r| r.server_id.clone())
+            .filter(|id| !id.is_empty())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        let server_names = if server_ids.is_empty() {
+            HashMap::new()
+        } else {
+            state
+                .ops_server_mapper
+                .select_names_by_ids(&server_ids)
+                .await
+                .map_err(|e| storage_err("查询主机名失败", e))?
+                .into_iter()
+                .collect()
+        };
+        let app_names: HashMap<String, String> = resources
+            .iter()
+            .filter(|r| r.kind == "app" && !r.name.is_empty())
+            .map(|r| (r.id.clone(), r.name.clone()))
+            .collect();
+        Ok(Self {
+            server_names,
+            app_names,
+        })
+    }
+}
+
+async fn build_list_items(
+    state: &AppState,
+    resources: Vec<OpsResourcePo>,
+    with_trend: bool,
+) -> Result<Vec<ResourceListItemVo>, AppError> {
+    let ctx = ListContext::load(state, &resources).await?;
+    let ids: Vec<String> = resources.iter().map(|r| r.id.clone()).collect();
+    let latest = state
+        .ops_resource_metric_mapper
+        .latest_by_resources(&ids)
+        .await
+        .map_err(|e| storage_err("查询资源最新指标失败", e))?;
+    let mut latest_map: HashMap<String, HashMap<String, (f64, Option<String>)>> = HashMap::new();
+    for po in latest {
+        latest_map
+            .entry(po.resource_id)
+            .or_default()
+            .insert(po.metric_key, (po.value_num, po.value_text));
+    }
+
+    let mut items = Vec::with_capacity(resources.len());
+    for resource in resources {
+        let profile = resource_profile::profile_for(&resource.type_code);
+        let values = latest_map.remove(&resource.id).unwrap_or_default();
+        let diagnostic = profile.and_then(|p| p.diagnostic());
+        let diagnostic_key = diagnostic
+            .map(|d| d.key.to_string())
+            .or_else(|| {
+                profile
+                    .and_then(|p| p.metrics.first())
+                    .map(|d| d.key.to_string())
+            })
+            .unwrap_or_default();
+        let diagnostic_value = values.get(&diagnostic_key).map(|(v, _)| *v);
+        // 未恢复告警数（资源实体维度）
+        let alert_count = state
+            .ops_alert_mapper
+            .select_unresolved_by_entity("resource", &resource.id)
+            .await
+            .map(|list| list.len() as i64)
+            .unwrap_or(0);
+        let trend = if with_trend && !diagnostic_key.is_empty() {
+            let from = (chrono::Local::now() - chrono::Duration::hours(1))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            state
+                .ops_resource_metric_mapper
+                .select_detail(&resource.id, &diagnostic_key, &from)
+                .await
+                .map(|points| {
+                    // 最多取 24 个点做微图（等距抽样）
+                    let step = (points.len() / 24).max(1);
+                    points
+                        .iter()
+                        .rev()
+                        .step_by(step)
+                        .take(24)
+                        .map(|p| p.value)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let member_count = if resource.kind == "app" {
+            state
+                .ops_resource_mapper
+                .select_by_app(&resource.id)
+                .await
+                .map(|list| list.len() as i64)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        items.push(ResourceListItemVo {
+            id: resource.id.clone(),
+            kind: resource.kind.clone(),
+            type_code: resource.type_code.clone(),
+            type_label: profile.map(|p| p.label.to_string()).unwrap_or_else(|| resource.type_code.clone()),
+            name: resource.name.clone(),
+            server_id: resource.server_id.clone(),
+            server_name: ctx.server_names.get(&resource.server_id).cloned(),
+            app_id: resource.app_id.clone(),
+            app_name: ctx.app_names.get(&resource.app_id).cloned(),
+            data_plane: resource.data_plane.clone(),
+            data_plane_label: DataPlane::parse(&resource.data_plane)
+                .map(|p| p.label().to_string())
+                .unwrap_or_else(|| resource.data_plane.clone()),
+            address: resource.address.clone(),
+            status: resource.status.clone(),
+            status_text: resource.status_text.clone(),
+            install_type: resource.install_type.clone(),
+            enabled: resource.enabled == 1,
+            group_name: resource.group_name.clone(),
+            tags: resource.tags.clone(),
+            last_collect_at: resource.last_collect_at.clone(),
+            last_probe_at: resource.last_probe_at.clone(),
+            diagnostic_key,
+            diagnostic_label: diagnostic.map(|d| d.label.to_string()).unwrap_or_default(),
+            diagnostic_unit: diagnostic.map(|d| d.unit.to_string()).unwrap_or_default(),
+            diagnostic_value,
+            alert_count,
+            trend,
+            member_count,
+        });
+    }
+    // 按严重度排序：offline → 有 critical 告警 → warning → 未知 → online，同级按名称
+    items.sort_by(|a, b| {
+        let rank = |item: &ResourceListItemVo| -> i32 {
+            match (item.status.as_str(), item.alert_count > 0) {
+                ("offline", _) => 0,
+                (_, true) if item.status == "warning" => 1,
+                ("warning", _) => 2,
+                ("unknown", _) => 3,
+                _ => 4,
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(items)
+}
+
+fn rule_vo(rule: OpsResourceAlertRulePo, profile: Option<&Profile>) -> RuleVo {
+    RuleVo {
+        metric_label: profile
+            .map(|p| p.metric_label(&rule.metric_key))
+            .unwrap_or_else(|| rule.metric_key.clone()),
+        id: rule.id,
+        resource_id: rule.resource_id,
+        metric_key: rule.metric_key,
+        op: rule.op,
+        warning: rule.warning,
+        critical: rule.critical,
+        for_secs: rule.for_secs,
+        enabled: rule.enabled == 1,
+        notify_channel_ids: rule.notify_channel_ids,
+    }
+}
+
+/// 从 profile 的建议值种规则（幂等：已存在同 key+op 不覆盖用户改过的阈值）
+async fn seed_rules(state: &AppState, resource: &OpsResourcePo) -> Result<(), AppError> {
+    let Some(profile) = resource_profile::profile_for(&resource.type_code) else {
+        return Ok(());
+    };
+    for def in profile.metrics {
+        if !def.has_threshold() {
+            continue;
+        }
+        let rule = OpsResourceAlertRulePo {
+            id: uuid::Uuid::new_v4().to_string(),
+            resource_id: resource.id.clone(),
+            metric_key: def.key.to_string(),
+            op: if def.higher_is_worse { "gte" } else { "lte" }.to_string(),
+            warning: if def.warning.is_nan() {
+                None
+            } else {
+                Some(def.warning)
+            },
+            critical: if def.critical.is_nan() {
+                None
+            } else {
+                Some(def.critical)
+            },
+            for_secs: 60,
+            enabled: 1,
+            notify_channel_ids: resource.notify_channel_ids.clone(),
+            create_time: None,
+            update_time: None,
+        };
+        state
+            .ops_resource_alert_rule_mapper
+            .insert_ignore(&rule)
+            .await
+            .map_err(|e| storage_err("种告警规则失败", e))?;
+    }
+    Ok(())
+}
+
+fn default_data_plane(type_code: &str) -> String {
+    resource_profile::profile_for(type_code)
+        .map(|p| p.data_plane.as_str().to_string())
+        .unwrap_or_else(|| "probe".to_string())
+}
+
+// ───────────────────────── 命令实现 ─────────────────────────
+
+/// 全部内置类型 profile（新增表单与详情页共用）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_profiles() -> Result<Res<Vec<ProfileVo>>, AppError> {
+    Ok(Res::ok(
+        resource_profile::all_profiles().iter().map(profile_vo).collect(),
+    ))
+}
+
+/// 资源列表（问题清单）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_list(
+    state: State<'_, AppState>,
+    filter: Option<ResourceFilterRequest>,
+) -> Result<Res<Vec<ResourceListItemVo>>, AppError> {
+    let filter = filter.unwrap_or_default();
+    let resources = state
+        .ops_resource_mapper
+        .select_filtered(&crab_storage::OpsResourceFilter {
+            kind: filter.kind,
+            type_code: filter.type_code,
+            server_id: filter.server_id,
+            app_id: filter.app_id,
+            status: filter.status,
+            keyword: filter.keyword,
+            enabled_only: filter.enabled_only,
+        })
+        .await
+        .map_err(|e| storage_err("查询资源列表失败", e))?;
+    Ok(Res::ok(build_list_items(&state, resources, true).await?))
+}
+
+/// 概览统计（页面顶部状态条）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_summary(
+    state: State<'_, AppState>,
+) -> Result<Res<ResourceSummaryVo>, AppError> {
+    let counts = state
+        .ops_resource_mapper
+        .count_by_status(None)
+        .await
+        .map_err(|e| storage_err("统计资源状态失败", e))?;
+    let mut vo = ResourceSummaryVo {
+        total: 0,
+        online: 0,
+        warning: 0,
+        offline: 0,
+        unknown: 0,
+        middleware_total: 0,
+        app_total: 0,
+    };
+    for (status, count) in counts {
+        vo.total += count;
+        match status.as_str() {
+            "online" => vo.online += count,
+            "warning" => vo.warning += count,
+            "offline" => vo.offline += count,
+            _ => vo.unknown += count,
+        }
+    }
+    vo.middleware_total = state
+        .ops_resource_mapper
+        .count_by_kind("middleware")
+        .await
+        .map_err(|e| storage_err("统计中间件数失败", e))?;
+    vo.app_total = state
+        .ops_resource_mapper
+        .count_by_kind("app")
+        .await
+        .map_err(|e| storage_err("统计应用数失败", e))?;
+    Ok(Res::ok(vo))
+}
+
+/// 资源详情（首屏结论 + 核心信号 + 告警 + 趋势所需的全部数据）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_get(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Res<ResourceDetailVo>, AppError> {
+    let resource = state
+        .ops_resource_mapper
+        .get_by_id(&id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{id}")))?;
+    let profile = resource_profile::profile_for(&resource.type_code);
+    let mut items = build_list_items(&state, vec![resource.clone()], true).await?;
+    let item = items.remove(0);
+    let profile_vo = profile.map(profile_vo).unwrap_or_else(|| ProfileVo {
+        type_code: resource.type_code.clone(),
+        label: resource.type_code.clone(),
+        kind: resource.kind.clone(),
+        default_port: 0,
+        data_plane: resource.data_plane.clone(),
+        data_plane_label: resource.data_plane.clone(),
+        requires_credential: false,
+        address_hint: String::new(),
+        params_hint: String::new(),
+        probe_path: String::new(),
+        runbook: Vec::new(),
+        metrics: Vec::new(),
+    });
+
+    let rules = state
+        .ops_resource_alert_rule_mapper
+        .select_by_resource(&id)
+        .await
+        .map_err(|e| storage_err("查询告警规则失败", e))?
+        .into_iter()
+        .map(|rule| rule_vo(rule, profile))
+        .collect();
+    let latest_pos = state
+        .ops_resource_metric_mapper
+        .latest_by_resource(&id)
+        .await
+        .map_err(|e| storage_err("查询最新指标失败", e))?;
+    let latest = latest_pos
+        .into_iter()
+        .map(|po| {
+            let def = profile.and_then(|p| p.metric(&po.metric_key));
+            MetricValueVo {
+                key: po.metric_key.clone(),
+                label: def.map(|d| d.label.to_string()).unwrap_or_else(|| po.metric_key.clone()),
+                unit: def.map(|d| d.unit.to_string()).unwrap_or_default(),
+                precision: def.map(|d| d.precision).unwrap_or(1),
+                pinned: def.map(|d| d.is_pinned()).unwrap_or(false),
+                value: po.value_num,
+                text: po.value_text,
+            }
+        })
+        .collect();
+    let alerts = state
+        .ops_alert_mapper
+        .select_unresolved_by_entity("resource", &id)
+        .await
+        .map_err(|e| storage_err("查询资源告警失败", e))?;
+    let collect_logs = state
+        .ops_resource_collect_log_mapper
+        .select_by_resource(&id, 20)
+        .await
+        .map_err(|e| storage_err("查询采集日志失败", e))?
+        .into_iter()
+        .map(|log| CollectLogVo {
+            id: log.id,
+            resource_id: log.resource_id,
+            data_plane: log.data_plane,
+            command: log.command,
+            status: log.status,
+            duration_ms: log.duration_ms,
+            metrics_count: log.metrics_count,
+            error: log.error,
+            create_time: log.create_time,
+        })
+        .collect();
+
+    // 依赖关系（图库）：上游 = 依赖本资源的人（故障影响面），下游 = 本资源依赖谁
+    let (mut upstream, mut downstream) = (Vec::new(), Vec::new());
+    let mut topology_available = false;
+    if let Some(graph) = state.resource_topology.as_ref() {
+        topology_available = true;
+        let all = state
+            .ops_resource_mapper
+            .select_all_for_graph()
+            .await
+            .map_err(|e| storage_err("查询资源清单失败", e))?;
+        let by_id: HashMap<String, OpsResourcePo> =
+            all.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let to_node = |rid: String| -> RelatedNodeVo {
+            match by_id.get(&rid) {
+                Some(r) => RelatedNodeVo {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    status: r.status.clone(),
+                    type_label: resource_profile::profile_for(&r.type_code)
+                        .map(|p| p.label.to_string())
+                        .unwrap_or_else(|| r.type_code.clone()),
+                },
+                None => RelatedNodeVo {
+                    id: rid.clone(),
+                    name: rid,
+                    status: "unknown".to_string(),
+                    type_label: String::new(),
+                },
+            }
+        };
+        upstream = graph.upstream_of(&id).unwrap_or_default().into_iter().map(to_node).collect();
+        downstream = graph
+            .downstream_of(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(to_node)
+            .collect();
+    }
+    let members = if resource.kind == "app" {
+        let list = state
+            .ops_resource_mapper
+            .select_by_app(&id)
+            .await
+            .map_err(|e| storage_err("查询应用成员失败", e))?;
+        build_list_items(&state, list, false).await?
+    } else {
+        Vec::new()
+    };
+    let host = if resource.server_id.is_empty() {
+        None
+    } else {
+        state
+            .ops_server_mapper
+            .get_by_id(&resource.server_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|server| RelatedNodeVo {
+                id: server.id,
+                name: server.name,
+                status: server.status,
+                type_label: "主机".to_string(),
+            })
+    };
+
+    Ok(Res::ok(ResourceDetailVo {
+        resource: item,
+        profile: profile_vo,
+        rules,
+        latest,
+        alerts,
+        collect_logs,
+        upstream,
+        downstream,
+        members,
+        host,
+        topology_available,
+    }))
+}
+
+/// 新增资源
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_create(
+    state: State<'_, AppState>,
+    payload: ResourceUpsertRequest,
+) -> Result<Res<ResourceDetailVo>, AppError> {
+    let profile = resource_profile::profile_for(&payload.type_code)
+        .ok_or_else(|| AppError::Validation(format!("不支持的类型：{}", payload.type_code)))?;
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::Validation("资源名称不能为空".to_string()));
+    }
+    let address = payload.address.trim().to_string();
+    if address.is_empty() && profile.kind != "app" {
+        return Err(AppError::Validation("连接地址不能为空".to_string()));
+    }
+    let server_id = payload.server_id.trim().to_string();
+    if state
+        .ops_resource_mapper
+        .name_exists(profile.kind, profile.type_code, &name, &server_id, None)
+        .await
+        .map_err(|e| storage_err("校验同名资源失败", e))?
+    {
+        return Err(AppError::Validation(format!(
+            "同一主机下已存在同名资源：{name}"
+        )));
+    }
+    let data_plane = payload
+        .data_plane
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| DataPlane::parse(v).is_some())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_data_plane(profile.type_code));
+    let credential = match payload.credential.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(plain) => Some(
+            credential_crypto::encrypt(&state.data_dir, plain)
+                .map_err(|e| AppError::Internal(format!("凭证加密失败: {e}")))?,
+        ),
+        None => None,
+    };
+    let resource = OpsResourcePo {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: profile.kind.to_string(),
+        type_code: profile.type_code.to_string(),
+        name: name.clone(),
+        server_id: server_id.clone(),
+        app_id: payload.app_id.trim().to_string(),
+        data_plane,
+        address,
+        credential,
+        install_type: payload
+            .install_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| matches!(*v, "direct" | "docker" | "podman"))
+            .unwrap_or("direct")
+            .to_string(),
+        service_record_id: String::new(),
+        probe_url: payload.probe_url.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+        params_json: payload
+            .params_json
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "{}".to_string()),
+        status: "unknown".to_string(),
+        status_text: String::new(),
+        enabled: if payload.enabled.unwrap_or(true) { 1 } else { 0 },
+        tags: payload.tags.unwrap_or_default(),
+        group_name: payload.group_name.unwrap_or_default(),
+        notify_channel_ids: payload.notify_channel_ids.unwrap_or_default(),
+        last_probe_at: None,
+        last_collect_at: None,
+        create_time: None,
+        update_time: None,
+    };
+    state
+        .ops_resource_mapper
+        .insert(&resource)
+        .await
+        .map_err(|e| storage_err("写入资源失败", e))?;
+    seed_rules(&state, &resource).await?;
+    if let Some(graph) = state.resource_topology.as_ref() {
+        let _ = graph.upsert_node(&TopologyNode {
+            id: resource.id.clone(),
+            name: resource.name.clone(),
+            kind: resource.kind.clone(),
+            type_code: resource.type_code.clone(),
+            status: resource.status.clone(),
+        });
+    }
+    Ok(Res::ok(ops_resource_get(state, resource.id).await?.data.unwrap()))
+}
+
+/// 更新资源
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_update(
+    state: State<'_, AppState>,
+    payload: ResourceUpsertRequest,
+) -> Result<Res<ResourceDetailVo>, AppError> {
+    let id = payload
+        .id
+        .as_deref()
+        .ok_or_else(|| AppError::Validation("缺少资源 id".to_string()))?
+        .to_string();
+    let mut resource = state
+        .ops_resource_mapper
+        .get_by_id(&id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{id}")))?;
+    let profile = resource_profile::profile_for(&payload.type_code)
+        .ok_or_else(|| AppError::Validation(format!("不支持的类型：{}", payload.type_code)))?;
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::Validation("资源名称不能为空".to_string()));
+    }
+    let server_id = payload.server_id.trim().to_string();
+    if state
+        .ops_resource_mapper
+        .name_exists(profile.kind, profile.type_code, &name, &server_id, Some(&id))
+        .await
+        .map_err(|e| storage_err("校验同名资源失败", e))?
+    {
+        return Err(AppError::Validation(format!(
+            "同一主机下已存在同名资源：{name}"
+        )));
+    }
+    resource.kind = profile.kind.to_string();
+    resource.type_code = profile.type_code.to_string();
+    resource.name = name;
+    resource.server_id = server_id;
+    resource.app_id = payload.app_id.trim().to_string();
+    resource.address = payload.address.trim().to_string();
+    if let Some(plane) = payload.data_plane.as_deref().and_then(DataPlane::parse) {
+        resource.data_plane = plane.as_str().to_string();
+    }
+    if let Some(install) = payload.install_type.as_deref() {
+        if matches!(install, "direct" | "docker" | "podman") {
+            resource.install_type = install.to_string();
+        }
+    }
+    resource.probe_url = payload.probe_url.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(params) = payload.params_json.map(|v| v.trim().to_string()) {
+        resource.params_json = if params.is_empty() {
+            "{}".to_string()
+        } else {
+            params
+        };
+    }
+    if let Some(tags) = payload.tags {
+        resource.tags = tags;
+    }
+    if let Some(group) = payload.group_name {
+        resource.group_name = group;
+    }
+    if let Some(channels) = payload.notify_channel_ids {
+        resource.notify_channel_ids = channels;
+    }
+    if let Some(enabled) = payload.enabled {
+        resource.enabled = if enabled { 1 } else { 0 };
+    }
+    state
+        .ops_resource_mapper
+        .update(&resource)
+        .await
+        .map_err(|e| storage_err("更新资源失败", e))?;
+    // 凭证：显式清空 > 新值 > 保持不变
+    if payload.clear_credential {
+        state
+            .ops_resource_mapper
+            .update_credential(&id, None)
+            .await
+            .map_err(|e| storage_err("清空资源凭证失败", e))?;
+    } else if let Some(plain) = payload
+        .credential
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let encrypted = credential_crypto::encrypt(&state.data_dir, plain)
+            .map_err(|e| AppError::Internal(format!("凭证加密失败: {e}")))?;
+        state
+            .ops_resource_mapper
+            .update_credential(&id, Some(&encrypted))
+            .await
+            .map_err(|e| storage_err("更新资源凭证失败", e))?;
+    }
+    if let Some(graph) = state.resource_topology.as_ref() {
+        let _ = graph.upsert_node(&TopologyNode {
+            id: resource.id.clone(),
+            name: resource.name.clone(),
+            kind: resource.kind.clone(),
+            type_code: resource.type_code.clone(),
+            status: resource.status.clone(),
+        });
+    }
+    Ok(Res::ok(ops_resource_get(state, id).await?.data.unwrap()))
+}
+
+/// 删除资源（连带清理规则 / 指标 / 采集日志 / 告警 / 图节点）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Res<()>, AppError> {
+    let resource = state
+        .ops_resource_mapper
+        .get_by_id(&id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{id}")))?;
+    state
+        .ops_resource_mapper
+        .delete(&id)
+        .await
+        .map_err(|e| storage_err("删除资源失败", e))?;
+    let _ = state
+        .ops_resource_alert_rule_mapper
+        .delete_by_resource(&id)
+        .await;
+    let _ = state.ops_resource_collect_log_mapper.delete_by_resource(&id).await;
+    let _ = state
+        .ops_alert_mapper
+        .delete_by_entity("resource", &id)
+        .await;
+    // 指标明细 / 聚合按资源清理（mapper 无单资源删除接口，直接按库清理，避免残留）
+    let resource_id = id.clone();
+    let _ = state
+        .db
+        .query(move |conn| {
+            for table in [
+                "ops_resource_metric",
+                "ops_resource_metric_hourly",
+                "ops_resource_metric_daily",
+            ] {
+                let sql = format!("DELETE FROM {table} WHERE resource_id = ?1");
+                let _ = conn.execute(&sql, rusqlite::params![resource_id]);
+            }
+            Ok(())
+        })
+        .await;
+    if let Some(graph) = state.resource_topology.as_ref() {
+        let _ = graph.delete_node(&resource.id);
+    }
+    Ok(Res::<()>::ok_empty())
+}
+
+/// 启用 / 停用资源
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_set_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<Res<()>, AppError> {
+    let mut resource = state
+        .ops_resource_mapper
+        .get_by_id(&id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{id}")))?;
+    resource.enabled = if enabled { 1 } else { 0 };
+    state
+        .ops_resource_mapper
+        .update(&resource)
+        .await
+        .map_err(|e| storage_err("更新资源启停失败", e))?;
+    Ok(Res::<()>::ok_empty())
+}
+
+/// 立即检测（真实采集一次，不落库；用于新增/改配置后的即时验证）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_test(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Res<ResourceTestVo>, AppError> {
+    let resource = state
+        .ops_resource_mapper
+        .get_by_id(&id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{id}")))?;
+    let profile = resource_profile::profile_for(&resource.type_code);
+    match state.ops_resource_collector.sample_now(&resource).await {
+        Ok(samples) => Ok(Res::ok(ResourceTestVo {
+            ok: true,
+            status_text: format!("检测成功，返回 {} 项指标", samples.len()),
+            samples: samples
+                .into_iter()
+                .map(|s| {
+                    let def = profile.and_then(|p| p.metric(&s.key));
+                    TestSampleVo {
+                        label: def.map(|d| d.label.to_string()).unwrap_or_else(|| s.key.clone()),
+                        unit: def.map(|d| d.unit.to_string()).unwrap_or_default(),
+                        key: s.key,
+                        value: s.num,
+                        text: s.text,
+                    }
+                })
+                .collect(),
+        })),
+        Err(e) => Ok(Res::ok(ResourceTestVo {
+            ok: false,
+            status_text: e,
+            samples: Vec::new(),
+        })),
+    }
+}
+
+/// 自动发现：从「已纳管主机 + 服务基线」中识别可纳管的中间件
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_discover(
+    state: State<'_, AppState>,
+    server_id: Option<String>,
+) -> Result<Res<Vec<DiscoverItemVo>>, AppError> {
+    let servers = match server_id.as_deref().filter(|v| !v.trim().is_empty()) {
+        Some(id) => state
+            .ops_server_mapper
+            .get_by_id(id)
+            .await
+            .map_err(|e| storage_err("查询主机失败", e))?
+            .into_iter()
+            .collect::<Vec<_>>(),
+        None => state
+            .ops_server_mapper
+            .select_all()
+            .await
+            .map_err(|e| storage_err("查询主机清单失败", e))?,
+    };
+    let mut items = Vec::new();
+    for server in servers {
+        let services = state
+            .ops_server_service_mapper
+            .select_by_server(&server.id)
+            .await
+            .map_err(|e| storage_err("查询服务基线失败", e))?;
+        for service in services {
+            let Some((type_code, confidence, reason)) = classify_service(&service) else {
+                continue;
+            };
+            let Some(profile) = resource_profile::profile_for(type_code) else {
+                continue;
+            };
+            let address = if server.host.is_empty() {
+                String::new()
+            } else {
+                format!("{}:{}", server.host, profile.default_port)
+            };
+            let managed = state
+                .ops_resource_mapper
+                .name_exists(profile.kind, profile.type_code, &service.name, &server.id, None)
+                .await
+                .unwrap_or(false);
+            items.push(DiscoverItemVo {
+                type_code: profile.type_code.to_string(),
+                type_label: profile.label.to_string(),
+                name: service.name.clone(),
+                address,
+                install_type: service.install_type.clone(),
+                service_record_id: service.id.clone(),
+                server_id: server.id.clone(),
+                port: profile.default_port as i64,
+                confidence: confidence.to_string(),
+                reason: reason.to_string(),
+                managed,
+            });
+        }
+    }
+    items.sort_by(|a, b| {
+        a.server_id
+            .cmp(&b.server_id)
+            .then_with(|| a.type_code.cmp(&b.type_code))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(Res::ok(items))
+}
+
+/// 服务名 → 资源类型识别（返回类型、置信度、依据）
+fn classify_service(service: &OpsServerServicePo) -> Option<(&'static str, &'static str, String)> {
+    let name = service.name.to_lowercase();
+    // 容器名通常带镜像特征，直接按关键字命中
+    let rules: &[(&str, &[&str])] = &[
+        ("redis", &["redis"]),
+        ("kafka", &["kafka", "redpanda"]),
+        ("rabbitmq", &["rabbitmq"]),
+        ("rocketmq", &["rocketmq", "namesrv", "broker"]),
+        ("elasticsearch", &["elasticsearch", "opensearch", "es-"]),
+        ("zookeeper", &["zookeeper", "zk-"]),
+        ("etcd", &["etcd"]),
+        ("minio", &["minio"]),
+        ("haproxy", &["haproxy"]),
+        ("mongodb", &["mongo"]),
+        ("tomcat", &["tomcat", "catalina", "java", "spring", "boot"]),
+    ];
+    for (type_code, keywords) in rules {
+        if keywords.iter().any(|keyword| name.contains(keyword)) {
+            return Some((
+                type_code,
+                "high",
+                format!("服务名命中关键字：{}", keywords.join(" / ")),
+            ));
+        }
+    }
+    None
+}
+
+/// 批量导入自动发现结果
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_import(
+    state: State<'_, AppState>,
+    server_id: String,
+    items: Vec<DiscoverItemVo>,
+) -> Result<Res<ImportResultVo>, AppError> {
+    let mut created = 0i64;
+    let mut skipped = 0i64;
+    for item in items {
+        let Some(profile) = resource_profile::profile_for(&item.type_code) else {
+            skipped += 1;
+            continue;
+        };
+        if state
+            .ops_resource_mapper
+            .name_exists(
+                profile.kind,
+                profile.type_code,
+                &item.name,
+                &server_id,
+                None,
+            )
+            .await
+            .map_err(|e| storage_err("校验同名资源失败", e))?
+        {
+            skipped += 1;
+            continue;
+        }
+        let resource = OpsResourcePo {
+            id: uuid::Uuid::new_v4().to_string(),
+            kind: profile.kind.to_string(),
+            type_code: profile.type_code.to_string(),
+            name: item.name.clone(),
+            server_id: server_id.clone(),
+            app_id: String::new(),
+            data_plane: default_data_plane(profile.type_code),
+            address: if item.address.trim().is_empty() {
+                item.port.to_string()
+            } else {
+                item.address.clone()
+            },
+            credential: None,
+            install_type: if item.install_type.trim().is_empty() {
+                "direct".to_string()
+            } else {
+                item.install_type.clone()
+            },
+            service_record_id: item.service_record_id.clone(),
+            probe_url: None,
+            params_json: "{}".to_string(),
+            status: "unknown".to_string(),
+            status_text: String::new(),
+            enabled: 1,
+            tags: String::new(),
+            group_name: String::new(),
+            notify_channel_ids: String::new(),
+            last_probe_at: None,
+            last_collect_at: None,
+            create_time: None,
+            update_time: None,
+        };
+        if let Err(e) = state.ops_resource_mapper.insert(&resource).await {
+            tracing::warn!(name = %resource.name, error = %e, "[ops] 导入资源失败");
+            skipped += 1;
+            continue;
+        }
+        seed_rules(&state, &resource).await?;
+        if let Some(graph) = state.resource_topology.as_ref() {
+            let _ = graph.upsert_node(&TopologyNode {
+                id: resource.id.clone(),
+                name: resource.name.clone(),
+                kind: resource.kind.clone(),
+                type_code: resource.type_code.clone(),
+                status: resource.status.clone(),
+            });
+        }
+        created += 1;
+    }
+    Ok(Res::ok(ImportResultVo { created, skipped }))
+}
+
+/// 指标趋势（明细 / 小时 / 日按时间范围自动切换）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_metric_trend(
+    state: State<'_, AppState>,
+    resource_id: String,
+    metric_key: String,
+    range: Option<String>,
+) -> Result<Res<TrendVo>, AppError> {
+    let resource = state
+        .ops_resource_mapper
+        .get_by_id(&resource_id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{resource_id}")))?;
+    let profile = resource_profile::profile_for(&resource.type_code);
+    let def = profile.and_then(|p| p.metric(&metric_key));
+    let range = range.unwrap_or_else(|| "1h".to_string());
+    let (from, source) = match range.as_str() {
+        "6h" => (
+            (chrono::Local::now() - chrono::Duration::hours(6)).format("%Y-%m-%d %H:%M:%S").to_string(),
+            "detail",
+        ),
+        "24h" => (
+            (chrono::Local::now() - chrono::Duration::hours(24)).format("%Y-%m-%d %H:%M:%S").to_string(),
+            "detail",
+        ),
+        "7d" => (
+            (chrono::Local::now() - chrono::Duration::days(7)).format("%Y-%m-%d %H:00:00").to_string(),
+            "hourly",
+        ),
+        "30d" => (
+            (chrono::Local::now() - chrono::Duration::days(30)).format("%Y-%m-%d").to_string(),
+            "daily",
+        ),
+        _ => (
+            (chrono::Local::now() - chrono::Duration::hours(1)).format("%Y-%m-%d %H:%M:%S").to_string(),
+            "detail",
+        ),
+    };
+    let points = match source {
+        "hourly" => state
+            .ops_resource_metric_mapper
+            .select_hourly(&resource_id, &metric_key, &from)
+            .await,
+        "daily" => state
+            .ops_resource_metric_mapper
+            .select_daily(&resource_id, &metric_key, &from)
+            .await,
+        _ => {
+            state
+                .ops_resource_metric_mapper
+                .select_detail(&resource_id, &metric_key, &from)
+                .await
+        }
+    }
+    .map_err(|e| storage_err("查询指标趋势失败", e))?;
+    let values: Vec<f64> = points.iter().map(|p| p.value).collect();
+    let avg = if values.is_empty() {
+        0.0
+    } else {
+        values.iter().sum::<f64>() / values.len() as f64
+    };
+    let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    Ok(Res::ok(TrendVo {
+        key: metric_key.clone(),
+        label: def.map(|d| d.label.to_string()).unwrap_or_else(|| metric_key.clone()),
+        unit: def.map(|d| d.unit.to_string()).unwrap_or_default(),
+        precision: def.map(|d| d.precision).unwrap_or(1),
+        points: points
+            .into_iter()
+            .map(|p| TrendPointVo {
+                ts: p.ts,
+                value: p.value,
+            })
+            .collect(),
+        avg: if values.is_empty() { 0.0 } else { avg },
+        min: if values.is_empty() { 0.0 } else { min },
+        max: if values.is_empty() { 0.0 } else { max },
+    }))
+}
+
+/// 告警规则清单
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_rules(
+    state: State<'_, AppState>,
+    resource_id: String,
+) -> Result<Res<Vec<RuleVo>>, AppError> {
+    let resource = state
+        .ops_resource_mapper
+        .get_by_id(&resource_id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{resource_id}")))?;
+    let profile = resource_profile::profile_for(&resource.type_code);
+    let rules = state
+        .ops_resource_alert_rule_mapper
+        .select_by_resource(&resource_id)
+        .await
+        .map_err(|e| storage_err("查询告警规则失败", e))?
+        .into_iter()
+        .map(|rule| rule_vo(rule, profile))
+        .collect();
+    Ok(Res::ok(rules))
+}
+
+/// 更新单条规则
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_rule_update(
+    state: State<'_, AppState>,
+    rule_id: String,
+    warning: Option<f64>,
+    critical: Option<f64>,
+    for_secs: Option<i64>,
+    enabled: Option<bool>,
+    notify_channel_ids: Option<String>,
+) -> Result<Res<RuleVo>, AppError> {
+    let rule = state
+        .ops_resource_alert_rule_mapper
+        .get_by_id(&rule_id)
+        .await
+        .map_err(|e| storage_err("查询告警规则失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("规则不存在：{rule_id}")))?;
+    state
+        .ops_resource_alert_rule_mapper
+        .update_threshold(
+            &rule_id,
+            warning,
+            critical,
+            for_secs.unwrap_or(rule.for_secs).clamp(0, 86400),
+            enabled.unwrap_or(rule.enabled == 1),
+            notify_channel_ids.as_deref().unwrap_or(&rule.notify_channel_ids),
+        )
+        .await
+        .map_err(|e| storage_err("更新告警规则失败", e))?;
+    let updated = state
+        .ops_resource_alert_rule_mapper
+        .get_by_id(&rule_id)
+        .await
+        .map_err(|e| storage_err("查询告警规则失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("规则不存在：{rule_id}")))?;
+    let resource = state
+        .ops_resource_mapper
+        .get_by_id(&updated.resource_id)
+        .await
+        .ok()
+        .flatten();
+    let profile = resource
+        .as_ref()
+        .and_then(|r| resource_profile::profile_for(&r.type_code));
+    Ok(Res::ok(rule_vo(updated, profile)))
+}
+
+/// 重置规则为 profile 建议值（先删后种）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_rule_reset(
+    state: State<'_, AppState>,
+    resource_id: String,
+) -> Result<Res<Vec<RuleVo>>, AppError> {
+    let resource = state
+        .ops_resource_mapper
+        .get_by_id(&resource_id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{resource_id}")))?;
+    state
+        .ops_resource_alert_rule_mapper
+        .delete_by_resource(&resource_id)
+        .await
+        .map_err(|e| storage_err("清理旧规则失败", e))?;
+    seed_rules(&state, &resource).await?;
+    ops_resource_rules(state, resource_id).await
+}
+
+/// 采集日志
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_collect_logs(
+    state: State<'_, AppState>,
+    resource_id: Option<String>,
+    limit: Option<i64>,
+) -> Result<Res<Vec<CollectLogVo>>, AppError> {
+    let limit = limit.unwrap_or(50).clamp(1, 500);
+    let logs = match resource_id.as_deref().filter(|v| !v.trim().is_empty()) {
+        Some(id) => state
+            .ops_resource_collect_log_mapper
+            .select_by_resource(id, limit)
+            .await
+            .map_err(|e| storage_err("查询采集日志失败", e))?,
+        None => state
+            .ops_resource_collect_log_mapper
+            .select_recent(limit)
+            .await
+            .map_err(|e| storage_err("查询采集日志失败", e))?,
+    };
+    Ok(Res::ok(
+        logs.into_iter()
+            .map(|log| CollectLogVo {
+                id: log.id,
+                resource_id: log.resource_id,
+                data_plane: log.data_plane,
+                command: log.command,
+                status: log.status,
+                duration_ms: log.duration_ms,
+                metrics_count: log.metrics_count,
+                error: log.error,
+                create_time: log.create_time,
+            })
+            .collect(),
+    ))
+}
+
+/// 资源未恢复告警
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_alerts(
+    state: State<'_, AppState>,
+    resource_id: String,
+) -> Result<Res<Vec<OpsAlertPo>>, AppError> {
+    let alerts = state
+        .ops_alert_mapper
+        .select_unresolved_by_entity("resource", &resource_id)
+        .await
+        .map_err(|e| storage_err("查询资源告警失败", e))?;
+    Ok(Res::ok(alerts))
+}
+
+/// 依赖拓扑全图
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_topology(
+    state: State<'_, AppState>,
+) -> Result<Res<TopologyVo>, AppError> {
+    let graph = state
+        .resource_topology
+        .as_ref()
+        .ok_or_else(|| AppError::Internal("依赖拓扑图不可用".to_string()))?;
+    let nodes = graph
+        .list_nodes()
+        .map_err(|e| AppError::Internal(format!("读取拓扑节点失败: {e}")))?;
+    let edges = graph
+        .list_edges()
+        .map_err(|e| AppError::Internal(format!("读取拓扑关系失败: {e}")))?;
+    Ok(Res::ok(TopologyVo { nodes, edges }))
+}
+
+/// 以某资源为中心的邻域
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_neighborhood(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Res<TopologyVo>, AppError> {
+    let graph = state
+        .resource_topology
+        .as_ref()
+        .ok_or_else(|| AppError::Internal("依赖拓扑图不可用".to_string()))?;
+    let (nodes, edges) = graph
+        .neighborhood(&id)
+        .map_err(|e| AppError::Internal(format!("读取拓扑邻域失败: {e}")))?;
+    Ok(Res::ok(TopologyVo { nodes, edges }))
+}
+
+/// 新增依赖关系（`from` 依赖 `to`）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_dependency_add(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+) -> Result<Res<()>, AppError> {
+    let graph = state
+        .resource_topology
+        .as_ref()
+        .ok_or_else(|| AppError::Internal("依赖拓扑图不可用".to_string()))?;
+    let from_resource = state
+        .ops_resource_mapper
+        .get_by_id(&from)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{from}")))?;
+    let to_resource = state
+        .ops_resource_mapper
+        .get_by_id(&to)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{to}")))?;
+    for resource in [&from_resource, &to_resource] {
+        let _ = graph.upsert_node(&TopologyNode {
+            id: resource.id.clone(),
+            name: resource.name.clone(),
+            kind: resource.kind.clone(),
+            type_code: resource.type_code.clone(),
+            status: resource.status.clone(),
+        });
+    }
+    graph
+        .add_edge(&from, &to)
+        .map_err(|e| AppError::Validation(format!("新增依赖失败: {e}")))?;
+    Ok(Res::<()>::ok_empty())
+}
+
+/// 删除依赖关系
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_dependency_remove(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+) -> Result<Res<()>, AppError> {
+    let graph = state
+        .resource_topology
+        .as_ref()
+        .ok_or_else(|| AppError::Internal("依赖拓扑图不可用".to_string()))?;
+    graph
+        .remove_edge(&from, &to)
+        .map_err(|e| AppError::Internal(format!("删除依赖失败: {e}")))?;
+    Ok(Res::<()>::ok_empty())
+}
+
+/// 服务器详情「承载资源」页签
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_server_resources(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Res<Vec<ResourceListItemVo>>, AppError> {
+    let resources = state
+        .ops_resource_mapper
+        .select_by_server(&server_id)
+        .await
+        .map_err(|e| storage_err("查询主机承载资源失败", e))?;
+    Ok(Res::ok(build_list_items(&state, resources, false).await?))
+}
+
+/// 手动触发全量采集（页面「立即刷新」按钮；也便于联调与实测）
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_collect_all(
+    state: State<'_, AppState>,
+) -> Result<Res<usize>, AppError> {
+    let count = state
+        .ops_resource_collector
+        .collect_all()
+        .await
+        .map_err(|e| AppError::Internal(format!("触发采集失败: {e}")))?;
+    Ok(Res::ok(count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(name: &str, install_type: &str) -> OpsServerServicePo {
+        OpsServerServicePo {
+            id: "svc-1".to_string(),
+            server_id: "srv-1".to_string(),
+            name: name.to_string(),
+            install_type: install_type.to_string(),
+            status: "running".to_string(),
+            status_text: String::new(),
+            probe_url: None,
+            first_seen_at: None,
+            last_seen_at: None,
+            last_change_at: None,
+            create_time: None,
+            update_time: None,
+        }
+    }
+
+    #[test]
+    fn classify_service_matches_known_types() {
+        assert_eq!(classify_service(&service("redis-server", "systemd")).unwrap().0, "redis");
+        assert_eq!(classify_service(&service("kafka", "docker")).unwrap().0, "kafka");
+        assert_eq!(
+            classify_service(&service("rocketmq-namesrv", "docker")).unwrap().0,
+            "rocketmq"
+        );
+        assert_eq!(
+            classify_service(&service("elasticsearch-node1", "systemd")).unwrap().0,
+            "elasticsearch"
+        );
+        assert_eq!(classify_service(&service("java-order-svc", "systemd")).unwrap().0, "tomcat");
+        assert!(classify_service(&service("nginx", "systemd")).is_none());
+        assert!(classify_service(&service("postgresql", "systemd")).is_none());
+    }
+
+    #[test]
+    fn profile_vo_exposes_thresholds() {
+        let profile = resource_profile::profile_for("redis").unwrap();
+        let vo = profile_vo(profile);
+        assert_eq!(vo.type_code, "redis");
+        assert_eq!(vo.data_plane, "collect");
+        assert!(vo.metrics.iter().any(|m| m.key == "used_memory_pct" && m.warning == Some(80.0)));
+        assert!(vo.metrics.iter().filter(|m| m.pinned).count() <= 4);
+        assert!(vo.metrics.iter().any(|m| m.diagnostic));
+    }
+}

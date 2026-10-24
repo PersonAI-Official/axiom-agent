@@ -319,7 +319,9 @@ pub fn build_default_registry(resource_dir: &std::path::Path) -> AdapterRegistry
     registry.register(Arc::new(postgres::PostgresAdapter::new()));
     registry.register(Arc::new(sqlite::SqliteAdapter::new()));
     registry.register(Arc::new(mssql::MssqlAdapter::new()));
-    registry.register(Arc::new(redis::RedisAdapter::new()));
+    // Redis 已迁至「中间件与应用」管理（15-设计 §3：数据源只保留 SQL 类连接），
+    // 这里不再注册 Redis 适配器：新建/采集 redis 数据源会以「未注册类型」失败，
+    // 存量行由 migrations/V1_1_8 迁入 ops_resource 后删除。
     registry.register(Arc::new(doris::DorisAdapter::new()));
     for db_type in [DbType::Oceanbase, DbType::Dameng8, DbType::Oracle] {
         registry.register(Arc::new(jdbc::JdbcAdapter::new(db_type, resource_dir.to_path_buf())));

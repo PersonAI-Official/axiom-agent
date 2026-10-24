@@ -348,6 +348,9 @@ impl OpsPredictionEngine {
         let alert = OpsAlertPo {
             id: uuid::Uuid::new_v4().to_string(),
             server_id: srv.id.clone(),
+            entity_type: "server".to_string(),
+            entity_id: String::new(),
+            rule_key: String::new(),
             level: "warning".to_string(),
             message,
             resolved: 0,

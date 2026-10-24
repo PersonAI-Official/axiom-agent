@@ -7,7 +7,7 @@ import { invokeCommand } from '@/utils/invoke'
  */
 
 /** 数据库类型（与后端 AdapterRegistry 注册一一对应） */
-export type DbType = 'mysql' | 'mariadb' | 'postgresql' | 'sqlite' | 'mssql' | 'redis' | 'doris' | 'oceanbase' | 'dameng8' | 'oracle'
+export type DbType = 'mysql' | 'mariadb' | 'postgresql' | 'sqlite' | 'mssql' | 'doris' | 'oceanbase' | 'dameng8' | 'oracle'
 
 /** SSL 模式 */
 export type DbSslMode = 'disabled' | 'prefer' | 'require' | 'verify_ca' | 'verify_full'
@@ -16,13 +16,13 @@ export type DbSslMode = 'disabled' | 'prefer' | 'require' | 'verify_ca' | 'verif
 export interface OpsDatasource {
     id: string
     name: string
-    /** mysql / mariadb / postgresql / sqlite / mssql / redis */
+    /** mysql / mariadb / postgresql / sqlite / mssql / doris / oceanbase / dameng8 / oracle */
     dbType: DbType | string
     /** 连接地址（sqlite 类型为文件路径） */
     host: string
     /** 端口（sqlite 为 0） */
     port: number
-    /** 库名 / 连接参数（sqlite 填文件路径；redis 填 db 序号 0-15） */
+    /** 库名 / 连接参数（sqlite 填文件路径） */
     database: string
     username: string
     /** password / ssl_client_cert / no_auth */
@@ -160,7 +160,7 @@ export interface OpsDatasourceMetric {
     connectionErrors: number
     rollbackRate: number
     openTables: number
-    /** 长尾指标 JSON（各库表大小 Top、阻塞明细、Redis 专属等） */
+    /** 长尾指标 JSON（各库表大小 Top、阻塞明细等） */
     extraJson?: string
     createTime?: string
 }
@@ -172,7 +172,7 @@ export interface OpsDbRefreshResult {
     error?: string
 }
 
-/** SQL 执行请求（datasource_exec_sql；Redis 数据源 sql 为命令文本，如 "GET key"） */
+/** SQL 执行请求（datasource_exec_sql） */
 export interface ExecSqlPayload {
     datasourceId: string
     /** 目标库（可选，默认数据源登记的库） */
@@ -260,7 +260,7 @@ export interface OpsSqlExecRecordPage {
     total: number
 }
 
-/** 表清单项（datasource_table_list；Redis 为 SCAN 键名） */
+/** 表清单项（datasource_table_list） */
 export interface OpsTableInfo {
     name: string
     /** 注释/类型说明（可选） */
@@ -269,7 +269,7 @@ export interface OpsTableInfo {
     rowCount?: number
 }
 
-/** 表结构列（datasource_table_desc；Redis 为 TYPE 结果） */
+/** 表结构列（datasource_table_desc） */
 export interface OpsColumnInfo {
     name: string
     type: string
@@ -364,7 +364,6 @@ const datasource = {
     },
     /**
      * SQL 执行：只读/低危直跑，中危/高危走确认流（needConfirm=true + ops_db_command_pending 事件）；
-     * Redis 数据源为命令模式（同接口，风险分级走命令关键字）
      */
     execSql(payload: ExecSqlPayload) {
         return invokeCommand<OpsSqlResult>('datasource_exec_sql', { req: payload })
@@ -381,11 +380,11 @@ const datasource = {
     sqlList(filter: OpsSqlExecQueryFilter) {
         return invokeCommand<OpsSqlExecRecordPage>('datasource_sql_list', { filter })
     },
-    /** 表清单（供 SQL 控制台与对话使用；Redis 为 SCAN 键清单） */
+    /** 表清单（供 SQL 控制台与对话使用） */
     tableList(datasourceId: string) {
         return invokeCommand<OpsTableInfo[]>('datasource_table_list', { datasourceId })
     },
-    /** 表结构（Redis 为键 TYPE 信息） */
+    /** 表结构 */
     tableDesc(datasourceId: string, table: string) {
         return invokeCommand<OpsColumnInfo[]>('datasource_table_desc', { datasourceId, table })
     },

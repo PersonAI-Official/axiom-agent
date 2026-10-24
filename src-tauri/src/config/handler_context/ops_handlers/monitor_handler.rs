@@ -239,6 +239,9 @@ impl OpsMonitorHandler for TauriOpsMonitorHandler {
         let alert = crab_storage::OpsAlertPo {
             id: uuid::Uuid::new_v4().to_string(),
             server_id: server_id.to_string(),
+            entity_type: "server".to_string(),
+            entity_id: String::new(),
+            rule_key: String::new(),
             level: level.to_string(),
             message: message.to_string(),
             resolved: 0,
