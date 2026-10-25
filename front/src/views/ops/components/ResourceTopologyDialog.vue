@@ -43,13 +43,15 @@ watch(() => props.open, (open) => {
     if (open) load()
 }, { immediate: true })
 
-const NODE_W = 132
-const NODE_H = 42
-const COL_GAP = 44
-const ROW_GAP = 18
-const PADDING = 24
+const NODE_W = 176
+const NODE_H = 52
+const COL_GAP = 60
+const ROW_GAP = 22
+const BAND_GAP = 40
+const PADDING = 28
 
 /** 按类型分列：同一列 = 同一种中间件类型，横向顺序稳定 */
+const MAX_COLS = 4
 const layout = computed(() => {
     const columns = new Map<string, ResourceTopologyNode[]>()
     for (const node of graph.value.nodes) {
@@ -57,20 +59,32 @@ const layout = computed(() => {
         list.push(node)
         columns.set(node.typeCode, list)
     }
+    // 节点多的类型排前面；超过 4 列就折到下一"行带"，避免一长条横向滚动
     const ordered = [...columns.entries()].sort((a, b) => b[1].length - a[1].length)
+    const bands: Array<Array<ResourceTopologyNode[]>> = []
+    for (let i = 0; i < ordered.length; i += MAX_COLS) {
+        bands.push(ordered.slice(i, i + MAX_COLS).map(([, nodes]) => nodes))
+    }
+
     const positions = new Map<string, { x: number; y: number }>()
-    let maxRows = 0
-    ordered.forEach(([, nodes], colIndex) => {
-        nodes.forEach((node, rowIndex) => {
-            positions.set(node.id, {
-                x: PADDING + colIndex * (NODE_W + COL_GAP),
-                y: PADDING + rowIndex * (NODE_H + ROW_GAP),
+    let yCursor = PADDING
+    let widthCols = 1
+    for (const band of bands) {
+        const rows = Math.max(1, ...band.map((nodes) => nodes.length))
+        widthCols = Math.max(widthCols, band.length)
+        band.forEach((nodes, colIndex) => {
+            nodes.forEach((node, rowIndex) => {
+                positions.set(node.id, {
+                    x: PADDING + colIndex * (NODE_W + COL_GAP),
+                    y: yCursor + rowIndex * (NODE_H + ROW_GAP),
+                })
             })
         })
-        maxRows = Math.max(maxRows, nodes.length)
-    })
-    const width = PADDING * 2 + Math.max(1, ordered.length) * NODE_W + (Math.max(1, ordered.length) - 1) * COL_GAP
-    const height = PADDING * 2 + Math.max(1, maxRows) * NODE_H + (Math.max(1, maxRows) - 1) * ROW_GAP
+        yCursor += rows * (NODE_H + ROW_GAP) - ROW_GAP + BAND_GAP
+    }
+
+    const width = PADDING * 2 + widthCols * NODE_W + (widthCols - 1) * COL_GAP
+    const height = Math.max(PADDING * 2 + NODE_H, yCursor - BAND_GAP + PADDING)
     return { positions, width, height }
 })
 
@@ -96,6 +110,28 @@ const edgesWithPath = computed(() =>
 )
 
 const nodeById = computed(() => new Map(graph.value.nodes.map((node) => [node.id, node])))
+
+/** 拓扑节点只有 typeCode，没有中文类型名；从列表数据里补一个，缺失时退回大写代号 */
+const typeLabelById = computed(() => {
+    const map = new Map<string, string>()
+    for (const item of props.allResources) map.set(item.id, item.typeLabel)
+    for (const node of graph.value.nodes) {
+        if (!map.has(node.id)) map.set(node.id, node.typeCode.toUpperCase())
+    }
+    return map
+})
+
+/** SVG 文本不会自动省略：按显示宽度截断（CJK 记 2 个宽度单位） */
+function truncate(name: string, limit = 22) {
+    let units = 0
+    let out = ''
+    for (const char of name) {
+        units += /[\u4e00-\u9fa5]/.test(char) ? 2 : 1
+        if (units > limit) return `${out.slice(0, -1)}…`
+        out += char
+    }
+    return out
+}
 
 function statusColor(status: string) {
     if (status === 'online') return 'var(--app-success)'
@@ -144,19 +180,25 @@ const kindOptions = computed(() => props.allResources.filter((item) => item.kind
       <div class="toolbar">
         <span class="ops-mono-tag hint">箭头 A → B：A 依赖 B（B 故障会顺着箭头反查影响面）</span>
         <div class="spacer" />
-        <button class="ops-btn-ghost" :disabled="loading" @click="load">
+        <button class="ops-btn-ghost header-btn" :disabled="loading" @click="load">
           <RefreshCw :size="13" /><span>刷新</span>
         </button>
       </div>
 
       <div v-if="errorText" class="msg err ops-mono-tag">{{ errorText }}</div>
 
-      <div class="canvas-wrap ops-card" :style="{ minHeight: '260px' }">
+      <div class="canvas-wrap ops-card">
         <div v-if="loading" class="empty ops-mono-tag">加载中…</div>
         <div v-else-if="!graph.nodes.length" class="empty ops-mono-tag">
           还没有可展示的资源节点：先新增中间件，再登记依赖关系
         </div>
-        <svg v-else :viewBox="`0 0 ${layout.width} ${layout.height}`" class="canvas">
+        <svg
+          v-else
+          :viewBox="`0 0 ${layout.width} ${layout.height}`"
+          :width="layout.width"
+          :height="layout.height"
+          class="canvas"
+        >
           <path
             v-for="item in edgesWithPath"
             :key="`${item.edge.from}-${item.edge.to}`"
@@ -175,26 +217,29 @@ const kindOptions = computed(() => props.allResources.filter((item) => item.kind
               :y="pos.y"
               :width="NODE_W"
               :height="NODE_H"
-              rx="6"
+              rx="8"
               class="node-box"
             />
-            <circle :cx="pos.x + 10" :cy="pos.y + NODE_H / 2" r="3" :fill="statusColor(nodeById.get(id)?.status ?? '')" />
-            <text :x="pos.x + 20" :y="pos.y + NODE_H / 2 + 4" class="node-label">
-              {{ nodeById.get(id)?.name ?? id }}
+            <circle :cx="pos.x + 14" :cy="pos.y + NODE_H / 2" r="3.5" :fill="statusColor(nodeById.get(id)?.status ?? '')" />
+            <text :x="pos.x + 26" :y="pos.y + 22" class="node-label">
+              {{ truncate(nodeById.get(id)?.name ?? id) }}
+            </text>
+            <text :x="pos.x + 26" :y="pos.y + 38" class="node-sub">
+              {{ truncate(typeLabelById.get(id) ?? '', 26) }}
             </text>
           </g>
         </svg>
       </div>
 
       <div class="editor">
-        <el-select v-model="fromId" size="small" placeholder="依赖方（A）" class="edge-select">
+        <el-select v-model="fromId" placeholder="依赖方（A）" class="edge-select">
           <el-option v-for="item in kindOptions" :key="item.id" :label="`${item.name}（${item.typeLabel}）`" :value="item.id" />
         </el-select>
         <Link2 :size="14" class="ops-text-faint" />
-        <el-select v-model="toId" size="small" placeholder="被依赖方（B）" class="edge-select">
+        <el-select v-model="toId" placeholder="被依赖方（B）" class="edge-select">
           <el-option v-for="item in kindOptions" :key="item.id" :label="`${item.name}（${item.typeLabel}）`" :value="item.id" />
         </el-select>
-        <button class="ops-btn-primary" :disabled="busy" @click="addEdge">新增依赖</button>
+        <button class="ops-btn-primary header-btn" :disabled="busy" @click="addEdge">新增依赖</button>
       </div>
 
       <div v-if="graph.edges.length" class="edge-list">
@@ -217,76 +262,92 @@ const kindOptions = computed(() => props.allResources.filter((item) => item.kind
 .topology {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
+
   .spacer { flex: 1; }
-  .hint { color: var(--app-text-tertiary); font-size: 11px; }
+  .hint { color: var(--app-text-secondary); font-size: 12px; }
 }
 
 .msg {
-  font-size: 11px;
-  &.err { color: var(--app-danger); }
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-danger-rgb), 0.35);
+  background: rgba(var(--app-danger-rgb), 0.08);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--app-danger);
 }
 
 .canvas-wrap {
-  padding: 8px;
+  padding: 12px;
   overflow: auto;
+  min-height: 280px;
 }
 
 .canvas {
   display: block;
-  width: 100%;
-  min-width: 520px;
+  max-width: none;
 }
 
 .empty {
-  padding: 80px 0;
+  padding: 88px 16px;
   text-align: center;
-  color: var(--app-text-tertiary);
+  color: var(--app-text-secondary);
+  font-size: 14px;
 }
 
 .edge {
   fill: none;
   stroke: var(--app-text-tertiary);
-  stroke-width: 1.2;
-  opacity: 0.75;
+  stroke-width: 1.4;
+  opacity: 0.8;
 }
 
 .node-box {
-  fill: var(--app-white);
+  fill: var(--app-bg-muted);
   stroke: var(--app-line-dark);
 }
 
 .node-label {
-  font-size: 10px;
+  font-size: 12px;
+  font-weight: 500;
   fill: var(--app-text);
+}
+
+.node-sub {
+  font-size: 10px;
+  fill: var(--app-text-tertiary);
   font-family: var(--app-code-font-family);
+  letter-spacing: 0.04em;
 }
 
 .editor {
   display: flex;
   align-items: center;
   gap: 8px;
-  .edge-select { width: 240px; }
+
+  .edge-select { width: 260px; }
 }
 
 .edge-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  .list-label { color: var(--app-text-tertiary); font-size: 11px; }
+  gap: 6px;
+
+  .list-label { color: var(--app-text-tertiary); font-size: 12px; }
 }
 
 .edge-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 13px;
+
   .spacer { flex: 1; }
 }
 
@@ -296,9 +357,10 @@ const kindOptions = computed(() => props.allResources.filter((item) => item.kind
   gap: 4px;
   border: none;
   background: transparent;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   color: var(--app-accent);
+
   &.danger { color: var(--app-danger); }
   &:disabled { opacity: 0.5; cursor: not-allowed; }
 }

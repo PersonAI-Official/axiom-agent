@@ -872,11 +872,6 @@ async function saveProbeUrl(url: string | null) {
   &:hover { color: var(--app-accent); background: var(--app-bg-muted); }
   &:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
 }
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .stat-grid {
   margin-bottom: 16px;

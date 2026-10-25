@@ -14,6 +14,7 @@ import {
 } from 'lucide-vue-next'
 import Drawer from './Drawer.vue'
 import MetricTrendChart from './MetricTrendChart.vue'
+import { parseMetricTime } from '../stores/servers'
 import resourceApi, {
     type ResourceDetail,
     type ResourceListItem,
@@ -136,17 +137,30 @@ const signals = computed(() => {
                 precision: def.precision,
                 value: value?.value ?? null,
                 text: value?.text ?? null,
-                tone: toneOf(def.key, value?.value ?? null, def.warning ?? null, def.critical ?? null),
+                tone: toneOf(
+                    def.key,
+                    value?.value ?? null,
+                    def.warning ?? null,
+                    def.critical ?? null,
+                    def.higherIsWorse ?? true,
+                ),
             }
         })
 })
 
-function toneOf(key: string, value: number | null, warning: number | null, critical: number | null): string {
+function toneOf(
+    key: string,
+    value: number | null,
+    warning: number | null,
+    critical: number | null,
+    higherWorseDefault: boolean,
+): string {
     if (value == null || !detail.value) return 'faint'
     const rule = detail.value.rules.find((r) => r.metricKey === key)
     const warn = rule?.warning ?? warning
     const crit = rule?.critical ?? critical
-    const higherWorse = (rule?.op ?? 'gte') === 'gte'
+    // 没有自定义规则时按指标定义的方向判定（命中率这类「越小越差」不能默认越大越差）
+    const higherWorse = rule?.op ? rule.op === 'gte' : higherWorseDefault
     if (crit != null) {
         if (higherWorse ? value >= crit : value <= crit) return 'danger'
     }
@@ -161,6 +175,19 @@ function fmt(value: number | null, precision = 1): string {
     return value.toFixed(precision)
 }
 
+/** 库内时间列是 UTC，展示统一转本地；空值给占位符 */
+function fmtTime(value?: string | null): string {
+    if (!value) return '无记录'
+    const date = new Date(parseMetricTime(value))
+    if (Number.isNaN(date.getTime())) return value
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function shortText(value: string, limit: number): string {
+    return value.length > limit ? `${value.slice(0, limit)}…` : value
+}
+
 /** 一句话结论：状态 + 最严重问题，避免用户自己拼判断 */
 const conclusion = computed(() => {
     const d = detail.value
@@ -171,7 +198,7 @@ const conclusion = computed(() => {
     if (item.status === 'offline') {
         return {
             tone: 'danger',
-            text: `${label} 采集失败：${item.statusText || '连续探测失败，资源不可达'}。最近一次成功采集：${item.lastCollectAt ?? '无记录'}。`,
+            text: `${label} 采集失败：${item.statusText || '连续探测失败，资源不可达'}。最近一次成功采集：${fmtTime(item.lastCollectAt)}。`,
         }
     }
     if (d.alerts.length) {
@@ -190,10 +217,10 @@ const conclusion = computed(() => {
     if (item.status === 'unknown') {
         return {
             tone: 'faint',
-            text: `${label} 还没有采集结果：${item.dataPlane === 'probe' ? '当前为「仅探活」，只能判断端口可达性。' : '等待下一轮采集，或点击「立即检测」。'}`,
+            text: `${label} 还没有采集结果：${item.dataPlane === 'probe' ? '当前为「探活 + SSH 辅助」，只能判断端口可达性（有承载主机时补磁盘/监听）。' : '等待下一轮采集，或点击「立即检测」。'}`,
         }
     }
-    return { tone: 'ok', text: `${label} 运行正常，最近采集：${item.lastCollectAt ?? '—'}。` }
+    return { tone: 'ok', text: `${label} 运行正常，最近采集：${fmtTime(item.lastCollectAt)}。` }
 })
 
 async function runTest() {
@@ -340,27 +367,27 @@ const alertLevelLabel: Record<string, string> = {
         <span>{{ conclusion.text }}</span>
       </div>
 
-      <div class="meta-row ops-mono-tag">
+      <div class="meta-row ops-mono">
         <span class="badge">{{ detail.resource.dataPlaneLabel }}</span>
         <span class="badge">{{ detail.resource.address || '未填地址' }}</span>
         <span v-if="detail.host" class="badge" :class="{ clickable: true }" @click="detail.host && emit('select', detail.host.id)">主机 {{ detail.host.name }}</span>
-        <span class="badge">{{ detail.resource.statusText || detail.resource.status }}</span>
+        <span class="badge">{{ shortText(detail.resource.statusText || detail.resource.status, 46) }}</span>
         <span v-if="detail.resource.installType !== 'direct'" class="badge">{{ detail.resource.installType }}</span>
       </div>
 
       <div class="actions-row">
-        <button class="ops-btn-ghost" :disabled="!detail.resource.enabled" @click="runTest">
+        <button class="ops-btn-ghost header-btn" :disabled="!detail.resource.enabled" @click="runTest">
           <Play :size="13" /><span>立即检测</span>
         </button>
-        <button class="ops-btn-ghost" @click="emit('edit', detail.resource)">
+        <button class="ops-btn-ghost header-btn" @click="emit('edit', detail.resource)">
           <Pencil :size="13" /><span>编辑</span>
         </button>
-        <button class="ops-btn-ghost" @click="toggleEnabled">
+        <button class="ops-btn-ghost header-btn" @click="toggleEnabled">
           <component :is="detail.resource.enabled ? Activity : RefreshCw" :size="13" />
           <span>{{ detail.resource.enabled ? '停用采集' : '启用采集' }}</span>
         </button>
         <div class="spacer" />
-        <button class="ops-btn-ghost danger" @click="removeResource">
+        <button class="ops-btn-ghost danger header-btn" @click="removeResource">
           <Trash2 :size="13" /><span>删除</span>
         </button>
       </div>
@@ -392,7 +419,7 @@ const alertLevelLabel: Record<string, string> = {
           <AlertTriangle :size="13" :class="alert.level === 'critical' ? 'ops-tone-danger' : 'ops-tone-warn'" />
           <span class="alert-level ops-mono">{{ alertLevelLabel[alert.level] ?? alert.level }}</span>
           <span class="alert-msg">{{ alert.message }}</span>
-          <span class="alert-time ops-mono-tag">{{ alert.createTime ?? '' }}</span>
+          <span class="alert-time ops-mono">{{ fmtTime(alert.createTime) }}</span>
         </div>
       </div>
       <div v-else class="empty-line ops-mono-tag">无未恢复告警</div>
@@ -401,7 +428,7 @@ const alertLevelLabel: Record<string, string> = {
       <div class="section-head">
         <div class="section-label ops-mono-tag">主趋势</div>
         <div class="chart-controls">
-          <el-select v-model="activeMetric" size="small" class="metric-select" placeholder="选择指标">
+          <el-select v-model="activeMetric" class="metric-select" placeholder="选择指标">
             <el-option v-for="m in profile?.metrics ?? []" :key="m.key" :label="m.label" :value="m.key" />
           </el-select>
           <div class="range-group">
@@ -425,7 +452,7 @@ const alertLevelLabel: Record<string, string> = {
           :precision="trend.precision"
           :warning="metricDef?.warning ?? null"
           :critical="metricDef?.critical ?? null"
-          :empty-text="trendLoading ? '加载中…' : '该指标暂无采样数据（可能采集口径为仅探活）'"
+          :empty-text="trendLoading ? '加载中…' : '该指标暂无采样数据（可能采集口径为探活 + SSH 辅助）'"
           :range="range"
         />
         <div v-else class="empty-line ops-mono-tag">暂无趋势</div>
@@ -474,7 +501,7 @@ const alertLevelLabel: Record<string, string> = {
         <div v-if="expanded.rules" class="collapse-body">
           <div class="rules-toolbar">
             <span class="ops-mono-tag ops-text-faint">阈值来自类型模板，可逐个调整；重置恢复模板建议值</span>
-            <button class="ops-btn-ghost" @click="resetRules"><RefreshCw :size="12" /><span>重置建议值</span></button>
+            <button class="ops-btn-ghost header-btn" @click="resetRules"><RefreshCw :size="12" /><span>重置建议值</span></button>
           </div>
           <div v-if="!detail.rules.length" class="empty-line ops-mono-tag">该类型没有可设阈值的指标</div>
           <div v-for="rule in detail.rules" :key="rule.id" class="rule-row">
@@ -524,10 +551,10 @@ const alertLevelLabel: Record<string, string> = {
               </div>
             </div>
             <div class="dep-add">
-              <el-select v-model="depTarget" size="small" class="dep-select" placeholder="选择被捕依赖的资源（本资源依赖它）">
+              <el-select v-model="depTarget" class="dep-select" placeholder="选择被捕依赖的资源（本资源依赖它）">
                 <el-option v-for="item in dependencyCandidates" :key="item.id" :label="`${item.name}（${item.typeLabel}）`" :value="item.id" />
               </el-select>
-              <button class="ops-btn-ghost" :disabled="!depTarget || depBusy" @click="addDependency">新增依赖</button>
+              <button class="ops-btn-ghost header-btn" :disabled="!depTarget || depBusy" @click="addDependency">新增依赖</button>
             </div>
           </template>
         </div>
@@ -572,7 +599,7 @@ const alertLevelLabel: Record<string, string> = {
 .detail {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   padding-bottom: 24px;
 }
 
@@ -604,12 +631,12 @@ const alertLevelLabel: Record<string, string> = {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-tertiary);
   .badge {
     border: 1px solid var(--app-line-dark);
     border-radius: 999px;
-    padding: 2px 8px;
+    padding: 3px 10px;
     &.clickable { cursor: pointer; }
   }
 }
@@ -623,52 +650,53 @@ const alertLevelLabel: Record<string, string> = {
 }
 
 .action-msg {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
 }
 
 .section-label {
-  color: var(--app-text-tertiary);
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  letter-spacing: 0.06em;
 }
 
 .signals {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .signal {
   border: 1px solid var(--app-line-dark);
   border-radius: var(--app-radius-sm);
-  padding: 10px;
+  padding: 12px;
   background: var(--app-white);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   &.tone--danger { border-color: var(--app-danger); }
   &.tone--warn { border-color: var(--app-warning); }
   &--empty { grid-column: span 4; }
 }
 
 .signal-label {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--app-text-tertiary);
 }
 
 .signal-value {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
+  line-height: 1.2;
   .unit {
-    font-size: 11px;
+    font-size: 12px;
     margin-left: 2px;
     color: var(--app-text-tertiary);
   }
 }
 
 .signal-text {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--app-text-secondary);
 }
 
@@ -682,19 +710,19 @@ const alertLevelLabel: Record<string, string> = {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 13px;
   border: 1px solid var(--app-line-dark);
   border-radius: var(--app-radius-sm);
-  padding: 6px 8px;
-  .alert-level { font-size: 11px; }
+  padding: 8px 10px;
+  .alert-level { font-size: 12px; }
   .alert-msg { flex: 1; }
-  .alert-time { font-size: 10px; color: var(--app-text-tertiary); }
+  .alert-time { font-size: 11px; color: var(--app-text-tertiary); }
 }
 
 .empty-line {
   color: var(--app-text-tertiary);
-  font-size: 11px;
-  padding: 8px 0;
+  font-size: 12px;
+  padding: 10px 0;
 }
 
 .section-head {
@@ -723,10 +751,13 @@ const alertLevelLabel: Record<string, string> = {
 .range-btn {
   border: none;
   background: transparent;
-  padding: 4px 8px;
-  font-size: 10px;
-  color: var(--app-text-tertiary);
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+
+  &:hover { background: var(--app-bg-hover); }
   &.active {
     background: var(--app-accent);
     color: var(--app-white);
@@ -734,7 +765,7 @@ const alertLevelLabel: Record<string, string> = {
 }
 
 .trend-box {
-  padding: 10px 12px;
+  padding: 12px 14px;
 }
 
 .collapse {
@@ -748,7 +779,7 @@ const alertLevelLabel: Record<string, string> = {
   gap: 6px;
   border: none;
   background: transparent;
-  padding: 6px 0;
+  padding: 8px 0;
   cursor: pointer;
   color: var(--app-text);
   width: 100%;
@@ -757,23 +788,32 @@ const alertLevelLabel: Record<string, string> = {
 }
 
 .collapse-body {
-  padding: 4px 0 8px 20px;
+  padding: 6px 0 10px 20px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .metric-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
-  th, td {
+  font-size: 13px;
+
+  th,
+  td {
     text-align: left;
-    padding: 4px 6px;
-    border-bottom: 1px solid var(--app-line-dark);
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--app-line);
     font-weight: 500;
   }
-  th { color: var(--app-text-tertiary); font-size: 10px; }
+
+  th {
+    border-bottom-color: var(--app-line-dark);
+    color: var(--app-text-secondary);
+    font-size: 12px;
+  }
+
+  tbody tr:last-child td { border-bottom: none; }
 }
 
 .link-btn {
@@ -781,7 +821,7 @@ const alertLevelLabel: Record<string, string> = {
   background: transparent;
   color: var(--app-accent);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   padding: 0;
   &.danger { color: var(--app-danger); }
   &:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -797,17 +837,17 @@ const alertLevelLabel: Record<string, string> = {
 .rule-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  .rule-name { min-width: 110px; }
+  gap: 8px;
+  font-size: 13px;
+  .rule-name { min-width: 120px; }
   .rule-op { color: var(--app-text-tertiary); }
 }
 
 .rule-input {
-  width: 72px;
-  padding: 2px 6px;
+  width: 76px;
+  padding: 4px 8px;
   font-size: 12px;
-  &--secs { width: 60px; }
+  &--secs { width: 64px; }
 }
 
 .dep-group {
@@ -820,8 +860,8 @@ const alertLevelLabel: Record<string, string> = {
 .dep-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 13px;
   .spacer { flex: 1; }
 }
 
@@ -837,7 +877,7 @@ const alertLevelLabel: Record<string, string> = {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12px;
   .log-time { color: var(--app-text-tertiary); }
   .log-cmd {
     flex: 1;
@@ -851,8 +891,8 @@ const alertLevelLabel: Record<string, string> = {
 .runbook {
   margin: 0;
   padding-left: 18px;
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.8;
   color: var(--app-text-secondary);
 }
 </style>

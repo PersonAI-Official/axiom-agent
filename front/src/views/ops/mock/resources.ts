@@ -2,7 +2,7 @@
  * 「中间件与应用」页面 mock 数据（VITE_MOCK=true 时生效）
  *
  * 目标：无后端也能完整演示页面每种状态 —— 正常 / 告警中 / 不可达 / 待采集，
- * 覆盖协议采集（collect）、仅探活（probe）与应用（app）三种口径。
+ * 覆盖协议采集（collect）、探活+SSH 辅助（probe）与应用（app）三种口径。
  * 写操作（新增/编辑/删除/规则/依赖）在内存里真实生效，便于走通交互后再联调。
  */
 import type {
@@ -73,13 +73,13 @@ export const mockProfiles: ResourceProfile[] = [
         kind: 'middleware',
         defaultPort: 9092,
         dataPlane: 'probe',
-        dataPlaneLabel: '仅探活',
+        dataPlaneLabel: '探活 + SSH 辅助',
         requiresCredential: false,
         addressHint: 'host:9092',
         paramsHint: '{}',
         probePath: '',
         runbook: [
-            '仅探活口径只能确认 broker 端口可达，吞吐/堆积需接 JMX 或外部指标源',
+            '探活口径只能确认 broker 端口可达，吞吐/堆积需接 JMX 或外部指标源',
             '消费堆积优先查消费组 lag（kafka-consumer-groups.sh --describe）',
             '磁盘使用率超过 80% 会触发日志段清理，必要时调整 retention.ms',
         ],
@@ -115,7 +115,7 @@ export const mockProfiles: ResourceProfile[] = [
         kind: 'middleware',
         defaultPort: 9876,
         dataPlane: 'probe',
-        dataPlaneLabel: '仅探活',
+        dataPlaneLabel: '探活 + SSH 辅助',
         requiresCredential: false,
         addressHint: 'namesrv host:9876',
         paramsHint: '{}',
@@ -154,7 +154,7 @@ export const mockProfiles: ResourceProfile[] = [
         kind: 'middleware',
         defaultPort: 8080,
         dataPlane: 'probe',
-        dataPlaneLabel: '仅探活',
+        dataPlaneLabel: '探活 + SSH 辅助',
         requiresCredential: false,
         addressHint: 'host:8080',
         paramsHint: '{}',
@@ -263,7 +263,7 @@ export const mockProfiles: ResourceProfile[] = [
         kind: 'middleware',
         defaultPort: 27017,
         dataPlane: 'probe',
-        dataPlaneLabel: '仅探活',
+        dataPlaneLabel: '探活 + SSH 辅助',
         requiresCredential: true,
         addressHint: 'host:27017',
         paramsHint: '{}',
@@ -277,7 +277,7 @@ export const mockProfiles: ResourceProfile[] = [
         kind: 'middleware',
         defaultPort: 80,
         dataPlane: 'probe',
-        dataPlaneLabel: '仅探活',
+        dataPlaneLabel: '探活 + SSH 辅助',
         requiresCredential: false,
         addressHint: 'host:port 或完整 URL',
         paramsHint: '{}',
@@ -294,7 +294,7 @@ export const mockProfiles: ResourceProfile[] = [
         kind: 'app',
         defaultPort: 0,
         dataPlane: 'probe',
-        dataPlaneLabel: '仅探活',
+        dataPlaneLabel: '探活 + SSH 辅助',
         requiresCredential: false,
         addressHint: '',
         paramsHint: '{}',

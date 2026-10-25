@@ -419,15 +419,6 @@ function onSubmit() {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-}
 
 .file-input {
   display: none;

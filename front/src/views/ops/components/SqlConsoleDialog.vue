@@ -451,14 +451,6 @@ function fmtRecordTime(r: OpsSqlExecRecord): string {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 32px;
-  padding: 0 12px;
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
 .console-stack {
   display: flex;

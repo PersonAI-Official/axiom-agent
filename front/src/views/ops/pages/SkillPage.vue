@@ -222,14 +222,6 @@ onMounted(() => {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
 .filter-bar {
   margin-bottom: 16px;

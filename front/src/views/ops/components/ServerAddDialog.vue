@@ -313,11 +313,6 @@ function onSubmit() {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .plugin-download {
   display: flex;

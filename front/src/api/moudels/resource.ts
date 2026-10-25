@@ -29,6 +29,8 @@ export interface ResourceMetricDef {
     diagnostic: boolean
     warning?: number | null
     critical?: number | null
+    /** 阈值方向：true = 越大越差（CPU/内存类），false = 越小越差（命中率类） */
+    higherIsWorse?: boolean
 }
 
 /** 类型 profile */

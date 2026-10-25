@@ -164,11 +164,6 @@ function statusLabel(status: string): string {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .detail-stack {
   display: flex;

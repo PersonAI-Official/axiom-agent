@@ -646,11 +646,6 @@ function fmtCreatedAt(v?: string): string {
   overflow: hidden;
 }
 
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .type-bar {
   display: flex;

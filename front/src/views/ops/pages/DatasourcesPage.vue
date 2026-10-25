@@ -573,11 +573,6 @@ function addrText(d: Datasource): string {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .stat-grid {
   margin-bottom: 16px;

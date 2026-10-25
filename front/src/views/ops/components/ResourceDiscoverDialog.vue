@@ -114,18 +114,18 @@ const confidenceLabel: Record<string, string> = {
 </script>
 
 <template>
-  <Modal :open="open" title="自动发现中间件" width="820px" @close="emit('close')">
+  <Modal :open="open" title="自动发现中间件" width="900px" @close="emit('close')">
     <div class="discover">
       <div class="toolbar">
         <el-select v-model="serverId" size="small" clearable placeholder="全部主机" class="server-select" @change="scan">
           <el-option v-for="server in servers" :key="server.id" :label="`${server.name}（${server.host}）`" :value="server.id" />
         </el-select>
-        <button class="ops-btn-ghost" :disabled="loading" @click="scan">
+        <button class="ops-btn-ghost header-btn" :disabled="loading" @click="scan">
           <Search :size="13" /><span>{{ loading ? '扫描中…' : '重新扫描' }}</span>
         </button>
         <div class="spacer" />
         <span class="ops-mono-tag counter">候选 {{ items.length }} 条 · 已选 {{ selectedCount }}</span>
-        <button class="ops-btn-primary" :disabled="importing || !selectedCount" @click="runImport">
+        <button class="ops-btn-primary header-btn" :disabled="importing || !selectedCount" @click="runImport">
           <Download :size="13" /><span>{{ importing ? '导入中…' : '导入所选' }}</span>
         </button>
       </div>
@@ -136,15 +136,15 @@ const confidenceLabel: Record<string, string> = {
       <table class="candidate-table">
         <thead>
           <tr>
-            <th class="check">
+            <th class="check col-check">
               <input type="checkbox" :checked="allSelected" aria-label="全选" @change="toggleAll" />
             </th>
-            <th>类型</th>
-            <th>名称</th>
-            <th>地址</th>
-            <th>置信度</th>
-            <th>识别依据</th>
-            <th>状态</th>
+            <th class="col-type">类型</th>
+            <th class="col-name">名称</th>
+            <th class="col-addr">地址</th>
+            <th class="col-confidence">置信度</th>
+            <th class="col-reason">识别依据</th>
+            <th class="col-status">状态</th>
           </tr>
         </thead>
         <tbody>
@@ -187,45 +187,107 @@ const confidenceLabel: Record<string, string> = {
 .discover {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
+
   .server-select { width: 260px; }
   .spacer { flex: 1; }
-  .counter { color: var(--app-text-tertiary); font-size: 11px; }
+  .counter {
+    color: var(--app-text-tertiary);
+    font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
 }
 
 .msg {
-  font-size: 11px;
-  color: var(--app-text-secondary);
-  &.err { color: var(--app-danger); }
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-info-rgb), 0.3);
+  background: rgba(var(--app-info-rgb), 0.06);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--app-info);
+
+  &.err {
+    border-color: rgba(var(--app-danger-rgb), 0.35);
+    background: rgba(var(--app-danger-rgb), 0.08);
+    color: var(--app-danger);
+  }
 }
 
 .candidate-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
-  font-size: 12px;
-  th, td {
-    text-align: left;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--app-line-dark);
-    font-weight: 500;
+  font-size: 13px;
+
+  .col-check { width: 40px; }
+  .col-type { width: 138px; }
+  .col-name { width: 148px; }
+  .col-addr { width: 168px; }
+  .col-confidence { width: 80px; }
+  .col-reason { width: auto; }
+  .col-status { width: 76px; }
+
+  td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  th { color: var(--app-text-tertiary); font-size: 10px; }
-  .check { width: 28px; }
+  td.reason {
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  th,
+  td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--app-line);
+  }
+
+  th {
+    border-bottom-color: var(--app-line-dark);
+    font-weight: 500;
+    color: var(--app-text-secondary);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover td { background: var(--app-bg-hover); }
+
+  .check {
+    width: 40px;
+    padding-left: 12px;
+  }
+
+  input[type='checkbox'] {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--app-accent);
+    cursor: pointer;
+  }
   .reason { color: var(--app-text-tertiary); }
-  .empty { text-align: center; color: var(--app-text-tertiary); }
+  .empty {
+    padding: 40px 16px;
+    text-align: center;
+    color: var(--app-text-secondary);
+    font-size: 14px;
+  }
 }
 
 .confidence {
-  font-size: 11px;
-  padding: 1px 6px;
+  padding: 1px 8px;
   border-radius: 999px;
   border: 1px solid var(--app-line-dark);
+  font-size: 12px;
+
   &--high { color: var(--app-success); border-color: var(--app-success); }
   &--medium { color: var(--app-warning); border-color: var(--app-warning); }
   &--low { color: var(--app-text-tertiary); }

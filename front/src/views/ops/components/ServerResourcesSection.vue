@@ -87,7 +87,7 @@ function statusDot(item: ResourceListItem) {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 4px;
+  padding: 8px 6px;
   border: none;
   border-bottom: 1px solid var(--app-line-dark);
   background: transparent;
@@ -95,7 +95,7 @@ function statusDot(item: ResourceListItem) {
   text-align: left;
   cursor: pointer;
   &:last-child { border-bottom: none; }
-  &:hover { background: var(--app-bg-soft, var(--app-bg)); }
+  &:hover { background: var(--app-bg-hover); }
   .spacer { flex: 1; }
 }
 
@@ -107,7 +107,7 @@ function statusDot(item: ResourceListItem) {
 }
 
 .resource-address {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--app-text-tertiary);
 }
 </style>

@@ -76,6 +76,17 @@
   cursor: not-allowed;
 }
 
+/* 页头/弹窗底部按钮统一尺寸（各页面原先各自复制一份，收到这里） */
+.ops-root .header-btn {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
 /* 次级描边按钮 */
 .ops-root .ops-btn-ghost {
   display: inline-flex;

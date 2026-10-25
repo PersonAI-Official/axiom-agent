@@ -39,6 +39,8 @@ const VW = 640
 
 const values = computed(() => props.points.map((p) => p.value))
 const hasData = computed(() => values.value.length > 0)
+/** 1 个点画不出趋势（只能画一条水平线），少于 2 个点直接给「待累积」提示 */
+const hasEnough = computed(() => values.value.length >= 2)
 
 /** 纵轴范围：贴合数据并容纳阈值线，避免阈值线跑到画布外 */
 const bounds = computed(() => {
@@ -49,8 +51,11 @@ const bounds = computed(() => {
     let min = Math.min(...list)
     let max = Math.max(...list)
     if (min === max) {
-        min -= 1
-        max += 1
+        // 只有一个采样点、或全部采样值相同：按量级给一段可视区间，
+        // 否则面积路径会从 0 一直填到画布底，看起来像一块蓝色色块。
+        const spread = Math.max(Math.abs(max) * 0.2, 0.5)
+        min -= spread
+        max += spread
     }
     const pad = (max - min) * 0.12
     return { min: min - pad, max: max + pad }
@@ -58,7 +63,7 @@ const bounds = computed(() => {
 
 function xAt(index: number): number {
     const n = values.value.length
-    if (n <= 1) return 0
+    if (n <= 1) return VW / 2
     return (index / (n - 1)) * VW
 }
 
@@ -78,8 +83,14 @@ const linePath = computed(() => {
     )
 })
 
+/** 数据是平的（全部相等）时面积会变成一整块色块，只保留线 */
+const flatSeries = computed(() => {
+    const list = values.value
+    return list.length > 0 && Math.max(...list) === Math.min(...list)
+})
+
 const areaPath = computed(() => {
-    if (!linePath.value) return ''
+    if (!linePath.value || flatSeries.value) return ''
     return `${linePath.value} L${VW},${props.height} L0,${props.height} Z`
 })
 
@@ -128,6 +139,14 @@ const lastTs = computed(() => fmtTs(props.points[props.points.length - 1]?.ts ??
 <template>
   <div class="trend-chart">
     <div v-if="!hasData" class="empty ops-mono-tag">{{ emptyText }}</div>
+    <template v-else-if="!hasEnough">
+      <div class="chart-head">
+        <span class="last ops-mono">
+          {{ format(lastValue ?? 0) }}<span class="unit">{{ unit }}</span>
+        </span>
+      </div>
+      <div class="empty">采样点不足（当前 {{ values.length }} 个），累积 2 个以上采样后展示趋势</div>
+    </template>
     <template v-else>
       <div class="chart-head">
         <span class="last ops-mono">

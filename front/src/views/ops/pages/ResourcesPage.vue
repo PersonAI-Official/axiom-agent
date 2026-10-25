@@ -2,10 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
+    Activity,
     AlertTriangle,
+    Boxes,
+    CircleCheck,
     Network,
     Pencil,
     Play,
+    PlugZap,
     Plus,
     RefreshCw,
     ScanSearch,
@@ -13,6 +17,7 @@ import {
     Trash2,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
+import StatCard from '../components/StatCard.vue'
 import Sparkline from '../components/Sparkline.vue'
 import ResourceDetailDrawer from '../components/ResourceDetailDrawer.vue'
 import ResourceUpsertDialog from '../components/ResourceUpsertDialog.vue'
@@ -236,167 +241,185 @@ onBeforeUnmount(() => {
 <template>
   <div class="resources-page">
     <PageHeader
+      eyebrow="// middleware & app"
       title="中间件与应用"
-      eyebrow="MIDDLEWARE & APP"
-      subtitle="Redis / Kafka / RabbitMQ / RocketMQ / Elasticsearch / Tomcat / ZooKeeper / etcd / MinIO / HAProxy / MongoDB 与业务应用的统一运维入口"
+      subtitle="中间件与业务应用的统一运维入口：采集、告警与依赖关系"
     >
       <template #actions>
-        <button class="ops-btn-ghost" :disabled="refreshing" @click="refreshCollect">
-          <RefreshCw :size="13" /><span>{{ refreshing ? '采集中…' : '立即刷新' }}</span>
+        <button class="ops-btn-ghost header-btn" :disabled="refreshing" @click="refreshCollect">
+          <RefreshCw :size="14" :class="{ 'ops-animate-spin': refreshing }" />
+          {{ refreshing ? '采集中…' : '立即刷新' }}
         </button>
-        <button class="ops-btn-ghost" @click="topologyOpen = true">
-          <Network :size="13" /><span>依赖拓扑</span>
+        <button class="ops-btn-ghost header-btn" @click="topologyOpen = true">
+          <Network :size="14" />
+          依赖拓扑
         </button>
-        <button class="ops-btn-ghost" @click="discoverOpen = true">
-          <ScanSearch :size="13" /><span>自动发现</span>
+        <button class="ops-btn-ghost header-btn" @click="discoverOpen = true">
+          <ScanSearch :size="14" />
+          自动发现
         </button>
-        <button class="ops-btn-primary" @click="openCreate">
-          <Plus :size="13" /><span>新增</span>
+        <button class="ops-btn-primary header-btn" @click="openCreate">
+          <Plus :size="14" />
+          新增资源
         </button>
       </template>
     </PageHeader>
 
-    <!-- 状态条：先用一句话回答"整体有没有问题" -->
-    <div class="summary-strip">
-      <div class="summary-item">
-        <span class="ops-mono-tag label">资产总数</span>
-        <span class="ops-mono value">{{ summary?.total ?? 0 }}</span>
-      </div>
-      <div class="summary-item">
-        <span class="ops-mono-tag label">中间件 / 应用</span>
-        <span class="ops-mono value">{{ summary?.middlewareTotal ?? 0 }} / {{ summary?.appTotal ?? 0 }}</span>
-      </div>
-      <div class="summary-item tone-ok">
-        <span class="ops-mono-tag label">正常</span>
-        <span class="ops-mono value">{{ summary?.online ?? 0 }}</span>
-      </div>
-      <div class="summary-item tone-warn">
-        <span class="ops-mono-tag label">告警中</span>
-        <span class="ops-mono value">{{ summary?.warning ?? 0 }}</span>
-      </div>
-      <div class="summary-item tone-danger">
-        <span class="ops-mono-tag label">不可达</span>
-        <span class="ops-mono value">{{ summary?.offline ?? 0 }}</span>
-      </div>
-      <div class="summary-item">
-        <span class="ops-mono-tag label">待采集</span>
-        <span class="ops-mono value">{{ summary?.unknown ?? 0 }}</span>
-      </div>
+    <!-- 状态卡 -->
+    <div class="stat-grid">
+      <StatCard
+        label="纳管资产"
+        :value="summary?.total ?? 0"
+        unit="个"
+        :icon="Boxes"
+        tone="accent"
+        :foot="`中间件 ${summary?.middlewareTotal ?? 0} · 应用 ${summary?.appTotal ?? 0} · 待采集 ${summary?.unknown ?? 0}`"
+      />
+      <StatCard label="正常" :value="summary?.online ?? 0" unit="个" :icon="CircleCheck" tone="ok" />
+      <StatCard
+        label="告警中"
+        :value="summary?.warning ?? 0"
+        unit="个"
+        :icon="AlertTriangle"
+        :tone="(summary?.warning ?? 0) > 0 ? 'warn' : 'ok'"
+      />
+      <StatCard
+        label="不可达"
+        :value="summary?.offline ?? 0"
+        unit="个"
+        :icon="PlugZap"
+        :tone="(summary?.offline ?? 0) > 0 ? 'danger' : 'ok'"
+      />
     </div>
 
     <!-- 筛选 -->
-    <div class="filters">
+    <div class="ops-card filter-bar">
       <div class="search-box">
-        <Search :size="13" class="ops-text-faint" />
+        <Search :size="14" class="search-icon" />
         <input
           v-model="keyword"
-          class="ops-input search-input"
+          class="ops-input ops-mono search-input"
           placeholder="搜索名称 / 地址"
           @keyup.enter="loadAll(false)"
         />
       </div>
-      <el-select v-model="kind" size="small" class="filter-select" placeholder="资产类型" @change="typeCode = ''; loadAll(false)">
+      <el-select v-model="kind" class="filter-select" placeholder="资产类型" @change="typeCode = ''; loadAll(false)">
         <el-option v-for="opt in kindOptions" :key="opt.key" :label="opt.label" :value="opt.key" />
       </el-select>
-      <el-select v-model="typeCode" size="small" class="filter-select" placeholder="具体类型" clearable @change="loadAll(false)">
+      <el-select v-model="typeCode" class="filter-select" placeholder="具体类型" clearable @change="loadAll(false)">
         <el-option v-for="opt in typeOptions" :key="opt.typeCode" :label="opt.label" :value="opt.typeCode" />
       </el-select>
-      <el-select v-model="status" size="small" class="filter-select" placeholder="状态" @change="loadAll(false)">
+      <el-select v-model="status" class="filter-select" placeholder="状态" @change="loadAll(false)">
         <el-option v-for="opt in statusOptions" :key="opt.key" :label="opt.label" :value="opt.key" />
       </el-select>
-      <label class="checkbox ops-mono-tag">
+      <label class="filter-check ops-mono-tag">
         <input v-model="onlyProblem" type="checkbox" />
         <span>只看有问题的</span>
       </label>
-      <div class="spacer" />
-      <button class="ops-btn-ghost" :disabled="loading" @click="loadAll()">
-        <RefreshCw :size="13" /><span>刷新</span>
+      <button class="ops-btn-ghost header-btn" :disabled="loading" @click="loadAll()">
+        <RefreshCw :size="14" :class="{ 'ops-animate-spin': loading }" />
+        刷新
       </button>
     </div>
 
-    <div v-if="notice" class="notice ops-mono">{{ notice }}</div>
-    <div v-if="errorText" class="notice err ops-mono">{{ errorText }}</div>
+    <div v-if="notice" class="page-notice">
+      <Activity :size="13" class="notice-icon" />
+      {{ notice }}
+    </div>
+    <div v-if="errorText" class="page-notice err">
+      <AlertTriangle :size="13" class="notice-icon" />
+      {{ errorText }}
+    </div>
 
     <!-- 问题清单 -->
-    <div class="list ops-card">
-      <div class="list-head row-grid ops-mono-tag">
-        <span>状态</span>
-        <span>名称 / 类型</span>
-        <span>地址</span>
-        <span>诊断指标</span>
-        <span>趋势</span>
-        <span>告警</span>
-        <span>承载主机</span>
-        <span>操作</span>
-      </div>
+    <div class="ops-card table-card">
+      <table class="asset-table">
+        <thead>
+          <tr>
+            <th class="ops-mono-tag">状态</th>
+            <th class="ops-mono-tag">名称 / 类型</th>
+            <th class="ops-mono-tag">地址</th>
+            <th class="ops-mono-tag">诊断指标</th>
+            <th class="ops-mono-tag">趋势（1h）</th>
+            <th class="ops-mono-tag">告警</th>
+            <th class="ops-mono-tag">承载主机</th>
+            <th class="ops-mono-tag th-right">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="item in visibleResources"
+            :key="item.id"
+            class="asset-row"
+            :class="{ 'is-problem': isProblem(item), 'is-disabled': !item.enabled }"
+            @click="openDetail(item)"
+          >
+            <td>
+              <span class="status-cell">
+                <span class="ops-dot" :class="statusDot(item)" />
+                <span class="status-text">{{ statusText(item) }}</span>
+                <span v-if="item.dataPlane !== 'collect'" class="plane-badge ops-mono-tag">{{ item.dataPlaneLabel }}</span>
+              </span>
+            </td>
+            <td>
+              <div class="name-cell">
+                <span class="name">{{ item.name }}</span>
+                <span class="sub ops-mono-tag">
+                  {{ item.typeLabel }}
+                  <template v-if="item.kind === 'app'"> · {{ item.memberCount }} 个实例</template>
+                  <template v-else-if="item.kind === 'middleware' && item.appName"> · 归属 {{ item.appName }}</template>
+                </span>
+              </div>
+            </td>
+            <td class="ops-mono addr">{{ item.address || '—' }}</td>
+            <td>
+              <div v-if="item.diagnosticLabel" class="metric-cell">
+                <span class="metric-label ops-mono-tag">{{ item.diagnosticLabel }}</span>
+                <span
+                  class="metric-value ops-mono"
+                  :class="{
+                    'ops-tone-danger': item.status === 'offline',
+                    'ops-tone-warn': item.status === 'warning',
+                  }"
+                >
+                  {{ formatMetric(item.diagnosticValue, item.diagnosticUnit) }}
+                </span>
+              </div>
+              <span v-else class="ops-mono-tag ops-text-faint">仅探活</span>
+            </td>
+            <td>
+              <Sparkline v-if="item.trend.length > 1" :data="item.trend" :height="24" :fill="false" />
+              <span v-else class="ops-mono-tag ops-text-faint">—</span>
+            </td>
+            <td>
+              <span v-if="item.alertCount" class="alert-badge" :class="{ critical: item.status === 'offline' }">
+                <AlertTriangle :size="11" />{{ item.alertCount }}
+              </span>
+              <span v-else class="ops-mono-tag ops-text-faint">—</span>
+            </td>
+            <td class="ops-mono-tag host">{{ item.serverName || '—' }}</td>
+            <td class="th-right">
+              <div class="row-actions" @click.stop>
+                <button class="icon-btn" title="立即检测" @click="quickTest(item)"><Play :size="14" /></button>
+                <button class="icon-btn" title="编辑" @click="openEdit(item)"><Pencil :size="14" /></button>
+                <button class="icon-btn danger" title="删除" @click="removeResource(item)"><Trash2 :size="14" /></button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
 
-      <div v-if="loading && !resources.length" class="empty ops-mono-tag">加载中…</div>
-      <div v-else-if="!visibleResources.length" class="empty ops-mono-tag">
+      <div v-if="loading && !resources.length" class="empty-row">加载中…</div>
+      <div v-else-if="!visibleResources.length" class="empty-row">
         <template v-if="onlyProblem">当前没有异常资产，全部采集正常</template>
         <template v-else>
-          还没有纳管任何中间件：点「自动发现」从已采集主机的服务基线里导入，或手动「新增」
+          还没有纳管任何中间件：点「自动发现」从已采集主机的服务基线里导入，或手动「新增资源」
         </template>
       </div>
 
-      <div
-        v-for="item in visibleResources"
-        :key="item.id"
-        class="row row-grid"
-        :class="{ 'row--problem': isProblem(item), 'row--disabled': !item.enabled }"
-        @click="openDetail(item)"
-      >
-        <span class="cell-status">
-          <span class="ops-dot" :class="statusDot(item)" />
-          <span class="ops-mono-tag status-text">{{ statusText(item) }}</span>
-          <span v-if="item.dataPlane !== 'collect'" class="ops-mono-tag plane-badge">{{ item.dataPlaneLabel }}</span>
-        </span>
-
-        <span class="cell-name">
-          <span class="name">{{ item.name }}</span>
-          <span class="ops-mono-tag sub">
-            {{ item.typeLabel }}
-            <template v-if="item.kind === 'app'"> · {{ item.memberCount }} 个实例</template>
-            <template v-else-if="item.kind === 'middleware' && item.appName"> · 归属 {{ item.appName }}</template>
-          </span>
-        </span>
-
-        <span class="ops-mono address">{{ item.address || '—' }}</span>
-
-        <span class="cell-metric">
-          <template v-if="item.diagnosticLabel">
-            <span class="ops-mono-tag metric-label">{{ item.diagnosticLabel }}</span>
-            <span
-              class="ops-mono metric-value"
-              :class="{
-                'ops-tone-danger': item.status === 'offline',
-                'ops-tone-warn': item.status === 'warning',
-              }"
-            >
-              {{ formatMetric(item.diagnosticValue, item.diagnosticUnit) }}
-            </span>
-          </template>
-          <span v-else class="ops-mono-tag ops-text-faint">仅探活</span>
-        </span>
-
-        <span class="cell-trend">
-          <Sparkline v-if="item.trend.length > 1" :data="item.trend" :height="22" />
-          <span v-else class="ops-mono-tag ops-text-faint">—</span>
-        </span>
-
-        <span class="cell-alert">
-          <span v-if="item.alertCount" class="alert-badge" :class="{ critical: item.status === 'offline' }">
-            <AlertTriangle :size="11" />{{ item.alertCount }}
-          </span>
-          <span v-else class="ops-mono-tag ops-text-faint">—</span>
-        </span>
-
-        <span class="ops-mono-tag host">{{ item.serverName || '—' }}</span>
-
-        <span class="cell-actions" @click.stop>
-          <button class="icon-btn" title="立即检测" @click="quickTest(item)"><Play :size="13" /></button>
-          <button class="icon-btn" title="编辑" @click="openEdit(item)"><Pencil :size="13" /></button>
-          <button class="icon-btn danger" title="删除" @click="removeResource(item)"><Trash2 :size="13" /></button>
-        </span>
+      <div class="table-foot">
+        <span>共 {{ visibleResources.length }} 个资产</span>
+        <span class="ops-mono-tag">click row -&gt; 详情</span>
       </div>
     </div>
 
@@ -424,194 +447,271 @@ onBeforeUnmount(() => {
     <ResourceTopologyDialog :open="topologyOpen" :all-resources="resources" @close="topologyOpen = false" />
   </div>
 </template>
-
 <style scoped lang="scss">
-.resources-page {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.stat-grid {
+  margin-bottom: 16px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+
+  @media (min-width: 1024px) {
+    grid-template-columns: repeat(4, 1fr);
+  }
 }
 
-.summary-strip {
+/* ---------- 筛选条 ---------- */
+
+.filter-bar {
+  margin-bottom: 12px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
-  padding: 12px 16px;
-  border: 1px solid var(--app-line-dark);
-  border-radius: var(--app-radius-card);
-  background: var(--app-white);
-}
-
-.summary-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  .label { font-size: 10px; color: var(--app-text-tertiary); }
-  .value { font-size: 18px; font-weight: 600; }
-  &.tone-ok .value { color: var(--app-success); }
-  &.tone-warn .value { color: var(--app-warning); }
-  &.tone-danger .value { color: var(--app-danger); }
-}
-
-.filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  .spacer { flex: 1; }
+  gap: 12px;
+  padding: 12px;
 }
 
 .search-box {
-  display: flex;
+  position: relative;
+  flex: 1 1 220px;
+  min-width: 200px;
+}
+
+.search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--app-text-tertiary);
+  pointer-events: none;
+}
+
+.search-box .search-input {
+  padding-left: 36px;
+  font-size: 14px;
+}
+
+.filter-select {
+  flex: 0 0 150px;
+  width: 150px;
+}
+
+.filter-check {
+  display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
-  border: 1px solid var(--app-line-dark);
-  border-radius: var(--app-radius-sm);
-  background: var(--app-white);
-  .search-input {
-    border: none;
-    background: transparent;
-    width: 180px;
-    outline: none;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  cursor: pointer;
+
+  input {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--app-accent);
   }
 }
 
-.filter-select { width: 120px; }
+/* ---------- 提示 ---------- */
 
-.checkbox {
-  display: inline-flex;
+.page-notice {
+  margin-bottom: 12px;
+  display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  padding: 8px 12px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-bg-muted);
+  font-size: 12px;
   color: var(--app-text-secondary);
+
+  .notice-icon {
+    flex-shrink: 0;
+    color: var(--app-accent);
+  }
+
+  &.err {
+    color: var(--app-danger);
+    .notice-icon { color: var(--app-danger); }
+  }
 }
 
-.notice {
-  font-size: 11px;
-  color: var(--app-text-secondary);
-  &.err { color: var(--app-danger); }
-}
+/* ---------- 表格 ---------- */
 
-.list {
+.table-card {
   overflow: hidden;
 }
 
-.row-grid {
-  display: grid;
-  grid-template-columns: 112px minmax(180px, 1.6fr) 150px 150px 90px 60px 110px 96px;
-  gap: 10px;
-  align-items: center;
-  padding: 9px 14px;
-}
+.asset-table {
+  width: 100%;
+  font-size: 14px;
+  border-collapse: collapse;
 
-.list-head {
-  background: var(--app-bg-soft, var(--app-bg));
-  color: var(--app-text-tertiary);
-  font-size: 10px;
-  border-bottom: 1px solid var(--app-line-dark);
-}
-
-.row {
-  border-bottom: 1px solid var(--app-line-dark);
-  cursor: pointer;
-  font-size: 12px;
-  &:last-child { border-bottom: none; }
-  &:hover { background: var(--app-bg-soft, var(--app-bg)); }
-  &--problem {
-    border-left: 2px solid var(--app-danger);
-    padding-left: 12px;
+  th {
+    border-bottom: 1px solid var(--app-line-dark);
+    padding: 12px 16px;
+    text-align: left;
+    font-weight: 500;
+    color: var(--app-text-secondary);
+    white-space: nowrap;
   }
-  &--disabled { opacity: 0.55; }
+
+  td {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--app-line);
+    vertical-align: middle;
+  }
+
+  tbody tr:last-child td {
+    border-bottom: none;
+  }
 }
 
-.cell-status {
-  display: flex;
+.th-right {
+  text-align: right;
+}
+
+.asset-row {
+  cursor: pointer;
+
+  &:hover td {
+    background: var(--app-bg-hover);
+  }
+
+  &.is-problem td:first-child {
+    box-shadow: inset 2px 0 0 var(--app-danger);
+  }
+
+  &.is-disabled {
+    opacity: 0.55;
+  }
+}
+
+.status-cell {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  .status-text { font-size: 10px; }
+  white-space: nowrap;
+
+  .status-text {
+    font-size: 13px;
+  }
+
   .plane-badge {
-    font-size: 9px;
+    font-size: 10px;
+    padding: 1px 6px;
     border: 1px solid var(--app-line-dark);
     border-radius: 999px;
-    padding: 0 5px;
     color: var(--app-text-tertiary);
   }
 }
 
-.cell-name {
+.name-cell {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+
   .name {
     font-weight: 600;
+    color: var(--app-text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .sub { font-size: 10px; color: var(--app-text-tertiary); }
+
+  .sub {
+    font-size: 11px;
+    color: var(--app-text-tertiary);
+  }
 }
 
-.address {
-  font-size: 11px;
+.addr {
+  font-size: 12px;
   color: var(--app-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.cell-metric {
+.metric-cell {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  .metric-label { font-size: 10px; color: var(--app-text-tertiary); }
-  .metric-value { font-size: 13px; font-weight: 600; }
-}
+  gap: 3px;
+  white-space: nowrap;
 
-.cell-trend { display: flex; align-items: center; }
+  .metric-label {
+    font-size: 10px;
+    color: var(--app-text-tertiary);
+  }
+
+  .metric-value {
+    font-size: 14px;
+    font-weight: 600;
+  }
+}
 
 .alert-badge {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
-  padding: 1px 6px;
+  padding: 1px 8px;
   border-radius: 999px;
-  color: var(--app-warning);
   border: 1px solid var(--app-warning);
+  color: var(--app-warning);
+  font-size: 12px;
+
   &.critical {
-    color: var(--app-danger);
     border-color: var(--app-danger);
+    color: var(--app-danger);
   }
 }
 
-.host { color: var(--app-text-tertiary); font-size: 10px; }
+.host {
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+  white-space: nowrap;
+}
 
-.cell-actions {
-  display: flex;
+.row-actions {
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
-  border: 1px solid transparent;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--app-radius-xs);
   background: transparent;
   color: var(--app-text-secondary);
   cursor: pointer;
-  &:hover { border-color: var(--app-line-dark); color: var(--app-text); }
-  &.danger:hover { color: var(--app-danger); border-color: var(--app-danger); }
+
+  &:hover {
+    background: var(--app-bg-hover);
+    color: var(--app-text);
+  }
+
+  &.danger:hover {
+    color: var(--app-danger);
+  }
 }
 
-.empty {
+.empty-row {
   padding: 48px 16px;
   text-align: center;
-  color: var(--app-text-tertiary);
-  line-height: 1.8;
+  font-size: 14px;
+  color: var(--app-text-secondary);
+}
+
+.table-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--app-line-dark);
+  padding: 12px 16px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
 }
 </style>

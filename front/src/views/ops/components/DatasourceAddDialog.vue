@@ -348,11 +348,6 @@ function onSubmit() {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 .type-picker { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
 .type-option { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 12px; border: 1px solid var(--app-line-dark); border-radius: var(--app-radius-xs); background: var(--app-bg-muted); color: var(--app-text); cursor: pointer; text-align: left; }
 .type-option:hover { border-color: var(--app-accent); }

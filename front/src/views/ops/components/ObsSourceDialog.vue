@@ -458,11 +458,6 @@ async function save() {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .form-stack {
   display: flex;

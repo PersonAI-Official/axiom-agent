@@ -179,7 +179,7 @@ const kindGroups = computed(() => {
       <div class="row">
         <label class="field">
           <span class="ops-mono-tag">类型</span>
-          <el-select v-model="typeCode" size="small" placeholder="选择类型" :disabled="Boolean(editing)">
+          <el-select v-model="typeCode" placeholder="选择类型" :disabled="Boolean(editing)">
             <el-option-group v-for="group in kindGroups" :key="group.label" :label="group.label">
               <el-option v-for="item in group.items" :key="item.typeCode" :label="item.label" :value="item.typeCode" />
             </el-option-group>
@@ -194,13 +194,13 @@ const kindGroups = computed(() => {
       <div class="row">
         <label class="field">
           <span class="ops-mono-tag">承载主机</span>
-          <el-select v-model="serverId" size="small" clearable placeholder="选择主机（用于 SSH 只读补充采集）" :disabled="isApp">
+          <el-select v-model="serverId" clearable placeholder="选择主机（用于 SSH 只读补充采集）" :disabled="isApp">
             <el-option v-for="server in servers" :key="server.id" :label="`${server.name}（${server.host}）`" :value="server.id" />
           </el-select>
         </label>
         <label v-if="!isApp" class="field">
           <span class="ops-mono-tag">归属应用</span>
-          <el-select v-model="appId" size="small" clearable placeholder="可选：该实例属于哪个业务应用">
+          <el-select v-model="appId" clearable placeholder="可选：该实例属于哪个业务应用">
             <el-option v-for="app in apps" :key="app.id" :label="app.name" :value="app.id" />
           </el-select>
         </label>
@@ -213,9 +213,9 @@ const kindGroups = computed(() => {
         </label>
         <label class="field">
           <span class="ops-mono-tag">采集口径</span>
-          <el-select v-model="dataPlane" size="small">
+          <el-select v-model="dataPlane" >
             <el-option label="协议采集" value="collect" />
-            <el-option label="仅探活" value="probe" />
+            <el-option label="探活 + SSH 辅助" value="probe" />
             <el-option label="外部查询" value="query" />
           </el-select>
         </label>
@@ -224,7 +224,7 @@ const kindGroups = computed(() => {
       <div v-if="!isApp" class="row">
         <label class="field">
           <span class="ops-mono-tag">部署方式</span>
-          <el-select v-model="installType" size="small">
+          <el-select v-model="installType" >
             <el-option label="直接部署" value="direct" />
             <el-option label="Docker" value="docker" />
             <el-option label="Podman" value="podman" />
@@ -271,7 +271,7 @@ const kindGroups = computed(() => {
           <span>启用采集与告警</span>
         </label>
         <div class="spacer" />
-        <button class="ops-btn-ghost" :disabled="!editing" @click="testNow">测试连接</button>
+        <button class="ops-btn-ghost header-btn" :disabled="!editing" @click="testNow">测试连接</button>
       </div>
 
       <div v-if="profile" class="hint ops-mono">
@@ -282,8 +282,8 @@ const kindGroups = computed(() => {
       <div v-if="errorText" class="hint err ops-mono">{{ errorText }}</div>
 
       <div class="footer">
-        <button class="ops-btn-ghost" @click="emit('close')">取消</button>
-        <button class="ops-btn-primary" :disabled="saving" @click="submit">
+        <button class="ops-btn-ghost header-btn" @click="emit('close')">取消</button>
+        <button class="ops-btn-primary header-btn" :disabled="saving" @click="submit">
           {{ saving ? '保存中…' : '保存' }}
         </button>
       </div>
@@ -292,48 +292,73 @@ const kindGroups = computed(() => {
 </template>
 
 <style scoped lang="scss">
+/* 与「服务器/数据源」弹窗同一套表单节奏：组间距 16、两列 12、标签 12px */
 .form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
 .row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+/* 单独一行放勾选/按钮的组合 */
+.row:has(.checkbox):has(.spacer) {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 180px;
-  flex: 1;
-  &--wide { flex: 1.6; }
+  min-width: 0;
+
+  > .ops-mono-tag {
+    margin-bottom: 6px;
+    color: var(--app-text-secondary);
+  }
+
   :deep(.el-select) { width: 100%; }
+  :deep(.ops-input) { font-size: 14px; }
 }
 
 .checkbox {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-text-secondary);
+  cursor: pointer;
+
+  input { accent-color: var(--app-accent); }
 }
 
 .spacer { flex: 1; }
 
 .hint {
-  font-size: 11px;
-  color: var(--app-text-tertiary);
-  &.err { color: var(--app-danger); }
+  border-radius: var(--app-radius-xs);
+  border: 1px solid rgba(var(--app-info-rgb), 0.3);
+  background: rgba(var(--app-info-rgb), 0.06);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--app-info);
+
+  &.err {
+    border-color: rgba(var(--app-danger-rgb), 0.35);
+    background: rgba(var(--app-danger-rgb), 0.08);
+    color: var(--app-danger);
+  }
 }
 
 .footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 6px;
+  border-top: 1px solid var(--app-line-dark);
+  padding-top: 16px;
 }
 </style>
