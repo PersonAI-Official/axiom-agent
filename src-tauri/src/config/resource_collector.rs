@@ -212,7 +212,9 @@ impl OpsResourceCollector {
     /// 立即采样一次并返回样本（页面「立即检测」用；不落库、不告警）
     pub async fn sample_now(&self, resource: &OpsResourcePo) -> Result<Vec<Sample>, String> {
         let profile = resource_profile::profile_for(&resource.type_code);
-        self.fetch_samples(resource, profile).await
+        self.fetch_samples(resource, profile)
+            .await
+            .map(|(samples, _via_ssh)| samples)
     }
 
     /// 采集单个资源：取指标 → 落库 → 写日志 → 刷新状态 → 判告警
@@ -220,13 +222,13 @@ impl OpsResourceCollector {
         let started = Instant::now();
         let profile = resource_profile::profile_for(&resource.type_code);
         let outcome = match self.fetch_samples(resource, profile).await {
-            Ok(samples) => Ok(samples),
+            Ok((samples, via_ssh)) => Ok((samples, via_ssh)),
             Err(e) => Err(e),
         };
         let duration_ms = started.elapsed().as_millis() as i64;
 
         match outcome {
-            Ok(samples) => {
+            Ok((samples, via_ssh)) => {
                 // 与既有 ops_* 时间列一致：库内存 UTC（CURRENT_TIMESTAMP 口径），展示层再转本地。
                 // 混用本地时间会让保留期清理 / 趋势区间查询整体偏移一个时区。
                 let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -250,7 +252,7 @@ impl OpsResourceCollector {
                     duration_ms,
                     samples.len() as i64,
                     None,
-                    &self.describe_plane(resource, profile),
+                    &self.describe_plane(resource, profile, via_ssh),
                 )
                 .await;
                 self.clear_fail(resource).await;
@@ -258,6 +260,8 @@ impl OpsResourceCollector {
                 let status = if alerting { "warning" } else { "online" };
                 let status_text = if alerting {
                     "存在未恢复告警".to_string()
+                } else if via_ssh {
+                    format!("采集正常，{} 项指标（SSH 通道）", samples.len())
                 } else {
                     format!("采集正常，{} 项指标", samples.len())
                 };
@@ -283,7 +287,7 @@ impl OpsResourceCollector {
                     duration_ms,
                     0,
                     Some(&e),
-                    &self.describe_plane(resource, profile),
+                    &self.describe_plane(resource, profile, false),
                 )
                 .await;
                 let status = if fails >= offline_after as i64 {
@@ -313,15 +317,21 @@ impl OpsResourceCollector {
     }
 
     /// 采集日志的"执行了什么"描述（凭证已脱敏，不含命令行密码）
-    fn describe_plane(&self, resource: &OpsResourcePo, profile: Option<&Profile>) -> String {
+    fn describe_plane(
+        &self,
+        resource: &OpsResourcePo,
+        profile: Option<&Profile>,
+        via_ssh: bool,
+    ) -> String {
         let plane = profile
             .map(|p| p.data_plane)
             .unwrap_or(DataPlane::Probe);
         format!(
-            "{} {} {}",
+            "{} {} {}{}",
             resource.type_code,
             plane.label(),
-            resource.address
+            resource.address,
+            if via_ssh { "（SSH 通道）" } else { "" }
         )
         .chars()
         .take(LOG_COMMAND_LIMIT)
@@ -355,7 +365,69 @@ impl OpsResourceCollector {
 
     // ───────────────────────── 采集分派 ─────────────────────────
 
+    /// 先直连；直连失败且资源绑定了主机时，自动改用 SSH 直连通道重试一次。
+    /// 返回 `(samples, 是否走了 SSH 通道)`。
     async fn fetch_samples(
+        &self,
+        resource: &OpsResourcePo,
+        profile: Option<&Profile>,
+    ) -> Result<(Vec<Sample>, bool), String> {
+        match self.fetch_direct(resource, profile).await {
+            Ok(samples) => Ok((samples, false)),
+            // 只有「连不上」才值得换通道重试：认证失败 / HTTP 4xx 换通道也不会变好
+            Err(direct_err) if !is_connectivity_error(&direct_err) => Err(direct_err),
+            Err(direct_err) => match self.fetch_via_ssh_tunnel(resource, profile).await {
+                Ok(samples) => Ok((samples, true)),
+                Err(tunnel_err) => {
+                    Err(format!("{direct_err}；SSH 通道重试失败：{tunnel_err}"))
+                }
+            },
+        }
+    }
+
+    /// 经 SSH 直连通道采集：远端多为 127.0.0.1 监听，先试 loopback，再试资源自身地址
+    async fn fetch_via_ssh_tunnel(
+        &self,
+        resource: &OpsResourcePo,
+        profile: Option<&Profile>,
+    ) -> Result<Vec<Sample>, String> {
+        if resource.server_id.trim().is_empty() {
+            return Err("资源未绑定主机，无法走 SSH 通道".to_string());
+        }
+        let (host, port) = split_address(&resource.address, profile.map(|p| p.default_port))?;
+        let Ok(port) = u16::try_from(port.clamp(1, 65535)) else {
+            return Err(format!("端口非法：{port}"));
+        };
+        let mut last_err = String::new();
+        for remote_host in ["127.0.0.1", host.as_str()] {
+            let tunnel = match self
+                .ssh_pool
+                .open_tunnel(&resource.server_id, remote_host, port)
+                .await
+            {
+                Ok(tunnel) => tunnel,
+                Err(e) => {
+                    last_err = e;
+                    continue;
+                }
+            };
+            let mut local = resource.clone();
+            local.address = tunnel.local_address();
+            local.probe_url = resource
+                .probe_url
+                .as_deref()
+                .filter(|url| !url.trim().is_empty())
+                .map(|url| rewrite_url_port(url, tunnel.local_port()));
+            match self.fetch_direct(&local, profile).await {
+                Ok(samples) => return Ok(samples),
+                Err(e) => last_err = format!("远端 {remote_host}:{port} → {e}"),
+            }
+        }
+        Err(last_err)
+    }
+
+    /// 直连采集（原逻辑，不做通道回退）
+    async fn fetch_direct(
         &self,
         resource: &OpsResourcePo,
         profile: Option<&Profile>,
@@ -397,9 +469,17 @@ impl OpsResourceCollector {
         if resource.server_id.trim().is_empty() {
             return Ok(samples);
         }
-        let port = parse_port(&resource.address).unwrap_or_else(|| {
+        // 走 SSH 通道时地址被改写成 127.0.0.1:<本地端口>，远端健康检查要用回真实端口
+        let port = if split_address(&resource.address, None)
+            .map(|(host, _)| host == "127.0.0.1")
+            .unwrap_or(false)
+        {
             profile.map(|p| p.default_port as i64).unwrap_or(0)
-        });
+        } else {
+            parse_port(&resource.address).unwrap_or_else(|| {
+                profile.map(|p| p.default_port as i64).unwrap_or(0)
+            })
+        };
         let data_dir = self.param(resource, "data_dir");
         match self.ssh_health(&resource.server_id, port, data_dir.as_deref()).await {
             Ok(mut extra) => samples.append(&mut extra),
@@ -1376,6 +1456,37 @@ fn format_num(value: f64, precision: u8) -> String {
 }
 
 /// 拆分 `host:port`（支持 URL 形式），缺端口时用默认端口
+/// 判断采集失败是否属于「网络连不上」（决定要不要换 SSH 通道重试）
+fn is_connectivity_error(err: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "error sending request",
+        "TCP 连接失败",
+        "TCP 连接超时",
+        "连接失败",
+        "连接超时",
+        "Connection refused",
+        "Connection reset",
+        "No route to host",
+        "timed out",
+        "timeout",
+        "EHOSTUNREACH",
+        "ENETUNREACH",
+    ];
+    MARKERS.iter().any(|marker| err.contains(marker))
+}
+
+/// 把 URL 的 host:port 改写成 `127.0.0.1:<port>`（SSH 通道本地端口），保留 path/query/userinfo
+fn rewrite_url_port(raw: &str, local_port: u16) -> String {
+    match url::Url::parse(raw.trim()) {
+        Ok(mut parsed) => {
+            let _ = parsed.set_host(Some("127.0.0.1"));
+            let _ = parsed.set_port(Some(local_port));
+            parsed.to_string()
+        }
+        Err(_) => format!("http://127.0.0.1:{local_port}"),
+    }
+}
+
 pub fn split_address(address: &str, default_port: Option<u16>) -> Result<(String, i64), String> {
     let raw = address.trim();
     if raw.is_empty() {
@@ -1599,6 +1710,39 @@ mod tests {
             Some("warning".to_string())
         );
         assert_eq!(match_threshold(&lower_is_worse, 100.0), None);
+    }
+
+    #[test]
+    fn connectivity_errors_trigger_tunnel_retry() {
+        assert!(is_connectivity_error(
+            "HTTP 请求失败（http://10.1.1.1:9200/x）：error sending request for url"
+        ));
+        assert!(is_connectivity_error("TCP 连接失败（10.1.1.1:9092）：Connection refused"));
+        assert!(is_connectivity_error("TCP 连接超时（10.1.1.1:6379）"));
+        // 认证 / 业务错误不该白开通道
+        assert!(!is_connectivity_error("Redis INFO 执行失败: NOAUTH: Authentication required."));
+        assert!(!is_connectivity_error("HTTP 返回异常（http://h:9200/x）：401"));
+        // ZooKeeper 连接被拒属于网络层，仍应换通道重试
+        assert!(is_connectivity_error(
+            "ZooKeeper 连接失败（h:2181）：Connection refused (os error 61)"
+        ));
+    }
+
+    #[test]
+    fn rewrite_url_port_keeps_path_and_userinfo() {
+        assert_eq!(
+            rewrite_url_port("http://10.1.1.1:9200/_cluster/health?level=indices", 45123),
+            "http://127.0.0.1:45123/_cluster/health?level=indices"
+        );
+        assert_eq!(
+            rewrite_url_port("http://admin:secret@es.internal:9200/stats", 45123),
+            "http://admin:secret@127.0.0.1:45123/stats"
+        );
+        assert_eq!(
+            rewrite_url_port("https://10.0.0.8:8443", 45123),
+            "https://127.0.0.1:45123/"
+        );
+        assert_eq!(rewrite_url_port("not a url", 45123), "http://127.0.0.1:45123");
     }
 
     #[test]

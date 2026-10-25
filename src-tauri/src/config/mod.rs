@@ -26,6 +26,7 @@ pub mod ops_metric_aggregator;
 pub mod ops_metric_collector;
 pub mod resource_collector;
 pub mod resource_discovery;
+pub mod ssh_tunnel;
 pub mod resource_profile;
 pub mod resource_topology;
 pub mod ops_prediction_engine;
