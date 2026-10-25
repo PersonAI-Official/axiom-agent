@@ -290,15 +290,20 @@ impl OpsResourceMapper for OpsResourceMapperImpl {
         let id = id.to_string();
         let status = status.to_string();
         let status_text = status_text.to_string();
-        let time_col = if touch == "probe" {
-            "last_probe_at"
-        } else {
-            "last_collect_at"
+        let time_col = match touch {
+            "none" => "",
+            "probe" => "last_probe_at",
+            _ => "last_collect_at",
         };
         self.db
             .query(move |conn| {
+                let touched = if time_col.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {time_col} = CURRENT_TIMESTAMP")
+                };
                 let sql = format!(
-                    "UPDATE ops_resource SET status = ?, status_text = ?, {time_col} = CURRENT_TIMESTAMP, \
+                    "UPDATE ops_resource SET status = ?, status_text = ?{touched}, \
                      update_time = CURRENT_TIMESTAMP WHERE id = ?"
                 );
                 conn.execute(&sql, rusqlite::params![status, status_text, id])?;

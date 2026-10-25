@@ -101,7 +101,7 @@ impl DataPlane {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Collect => "协议采集",
-            Self::Probe => "仅探活",
+            Self::Probe => "探活 + SSH 辅助",
             Self::Query => "外部查询",
         }
     }
@@ -423,11 +423,11 @@ const MINIO_PROFILE: Profile = Profile {
         m("capacity_used_pct", "容量使用率", "%", 1, ROLE_PINNED, 80.0, 90.0, true),
         m("drives_offline", "离线磁盘数", "个", 0, ROLE_PINNED, 1.0, 1.0, true),
         m("nodes_online", "在线节点数", "个", 0, 0, NO_THRESHOLD, NO_THRESHOLD, false),
-        m("heal_pending_objects", "待修复对象", "个", 0, 0, 1.0, 100.0, true),
+        m("healing_drives", "修复中磁盘数", "个", 0, 0, 1.0, 4.0, true),
     ],
     runbook: &[
         "集群健康接口失败：先确认节点数与磁盘挂载，单节点故障会降级但仍可读",
-        "离线磁盘 > 0：立即检查磁盘挂载与 dmesg，heal 期间不要删数据",
+        "离线磁盘 > 0：立即检查磁盘挂载与 dmesg，修复期间不要删数据",
         "容量 > 90%：MinIO 会拒绝写入，先扩容或清理历史对象",
     ],
 };
@@ -474,6 +474,11 @@ const TOMCAT_PROFILE: Profile = Profile {
     params_hint: "metrics_path：Spring Actuator 指标路径（如 /actuator/prometheus）；ssh_service：主机服务名",
     probe_path: "/",
     metrics: &[
+        // Probe 口径的主信号：TCP 探活恒有值；配了 probe_url 才补 http_*（http_up 因此排第一做诊断指标）。
+        // probe_* / disk_* 不占首屏核心（首屏留给 http 水位类指标），只作为补充信号。
+        m("probe_up", "可达性", "", 0, 0, NO_THRESHOLD, NO_THRESHOLD, false),
+        m("probe_latency_ms", "端口连通耗时", "ms", 0, ROLE_DIAGNOSTIC, 200.0, 1000.0, true),
+        m("disk_used_pct", "数据盘使用率", "%", 1, 0, 80.0, 90.0, true),
         m("http_up", "应用可用", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, false),
         HTTP_LATENCY,
         HTTP_STATUS,

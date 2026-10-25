@@ -294,7 +294,8 @@ impl OpsResourceCollector {
                 let text = format!("连续失败 {fails} 次：{e}");
                 if let Err(err) = self
                     .resource_mapper
-                    .update_status(&resource.id, status, &text, "collect")
+                    // 失败不动 last_collect_at：它表示「最近一次成功采集」
+                    .update_status(&resource.id, status, &text, "none")
                     .await
                 {
                     tracing::warn!(resource_id = %resource.id, error = %err, "[ops] 刷新资源状态失败");
@@ -363,9 +364,10 @@ impl OpsResourceCollector {
         if plane == DataPlane::Query {
             return Err("该资源配置为「外部查询」口径，不由本地采集器采集".to_string());
         }
-        // 仅探活口径：TCP +（有 probe_url 时）HTTP
+        // 探活口径：TCP +（有 probe_url 时）HTTP；主机已纳管时再补 SSH 只读健康检查
+        // （只在 server_id 非空时执行，无主机配置就等价于纯探活）
         if plane == DataPlane::Probe {
-            return self.probe_only(resource, profile).await;
+            return self.probe_with_ssh_fallback(resource, profile).await;
         }
         match resource.type_code.as_str() {
             "redis" => self.collect_redis(resource).await,
@@ -865,14 +867,18 @@ impl OpsResourceCollector {
                 ));
             }
         }
-        if let Some(v) = prom_value(&text, "minio_cluster_disk_offline_total", None) {
+        // MinIO 2025 版把 cluster_disk_offline 改名 cluster_drive_offline，两个名字都试
+        let offline_drives = prom_value(&text, "minio_cluster_drive_offline_total", None)
+            .or_else(|| prom_value(&text, "minio_cluster_disk_offline_total", None));
+        if let Some(v) = offline_drives {
             samples.push(Sample::new("drives_offline", v));
         }
         if let Some(v) = prom_value(&text, "minio_cluster_nodes_online_total", None) {
             samples.push(Sample::new("nodes_online", v));
         }
-        if let Some(v) = prom_value(&text, "minio_cluster_heal_objects_pending", None) {
-            samples.push(Sample::new("heal_pending_objects", v));
+        // 对象级 heal 指标在 /minio/v2/metrics/bucket，集群端点只有「修复中的磁盘数」
+        if let Some(v) = prom_value(&text, "minio_cluster_health_erasure_set_healing_drives", None) {
+            samples.push(Sample::new("healing_drives", v));
         }
         Ok(samples)
     }
@@ -905,8 +911,10 @@ impl OpsResourceCollector {
         let mut rtime_sum = 0.0;
         let mut rtime_count = 0.0;
         let mut queue = 0.0;
-        let mut backends_up = 0.0;
-        let mut backends_down = 0.0;
+        // pxname -> 该 proxy 是否有真实 SERVER 行：stats 页会为 `listen stats` 这类段
+        // 自动生成一条 BACKEND 聚合行，不算业务后端
+        let mut px_with_servers: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut backend_status: Vec<(String, String)> = Vec::new();
         for line in lines {
             let fields: Vec<&str> = line.split(',').map(str::trim).collect();
             let get = |name: &str| -> Option<&str> {
@@ -914,24 +922,45 @@ impl OpsResourceCollector {
             };
             let svname = get("svname").unwrap_or("");
             let pxname = get("pxname").unwrap_or("");
+            // stats 页自身的 `listen stats` 段不是业务流量，计入会污染 qps / 会话 / 后端数
+            if pxname == "stats" {
+                continue;
+            }
             if svname == "BACKEND" {
-                match get("status").unwrap_or("") {
-                    "UP" => backends_up += 1.0,
-                    "DOWN" => backends_down += 1.0,
-                    _ => {}
+                backend_status.push((pxname.to_string(), get("status").unwrap_or("").to_string()));
+                // FE 聚合行的 rtime 为空，平均响应耗时只能从 BACKEND 聚合行取
+                if let Some(rtime) = get("rtime").and_then(|v| v.parse::<f64>().ok()) {
+                    if rtime >= 0.0 {
+                        rtime_sum += rtime;
+                        rtime_count += 1.0;
+                    }
                 }
                 continue;
             }
-            if pxname == "FRONTEND" && svname == "FRONTEND" {
+            if svname == "FRONTEND" {
+                // 实测 CSV：FE 行是 pxname=<frontend 名>、svname=FRONTEND，
+                // 旧条件 pxname == "FRONTEND" 恒假，导致 qps / 会话 / 5xx 全为 0
                 sessions += get("scur").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
                 qps += get("req_rate").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
                 hrsp_5xx += get("hrsp_5xx").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
                 req_tot += get("req_tot").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
                 queue += get("qcur").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-                if let Some(rtime) = get("rtime").and_then(|v| v.parse::<f64>().ok()) {
-                    rtime_sum += rtime;
-                    rtime_count += 1.0;
-                }
+                continue;
+            }
+            if !pxname.is_empty() {
+                px_with_servers.insert(pxname.to_string());
+            }
+        }
+        let mut backends_up = 0.0;
+        let mut backends_down = 0.0;
+        for (pxname, status) in backend_status {
+            if !px_with_servers.contains(&pxname) {
+                continue;
+            }
+            match status.as_str() {
+                "UP" => backends_up += 1.0,
+                "DOWN" => backends_down += 1.0,
+                _ => {}
             }
         }
         let mut samples = vec![
@@ -1696,6 +1725,29 @@ mod live_tests {
         std::env::var(key).ok().filter(|v| !v.trim().is_empty())
     }
 
+    /// 打印采集结果并校验：每个指标 key 必须在 profile 里有定义，否则页面渲染出原始键名
+    fn assert_samples(type_code: &str, address: &str, samples: &[Sample]) {
+        assert!(
+            !samples.is_empty(),
+            "{type_code} 未返回任何指标（{address}）"
+        );
+        for sample in samples {
+            println!("[{type_code}] {:<28} {}", sample.key, sample.num);
+        }
+        let profile = resource_profile::profile_for(type_code).expect("profile 缺失");
+        for sample in samples {
+            // probe_up 是探活兜底键：既有口径允许 profile 不收录（页面只作辅助展示）
+            if sample.key == "probe_up" {
+                continue;
+            }
+            assert!(
+                profile.metric(&sample.key).is_some(),
+                "{type_code} 采集出未定义指标 {}（profile 未收录，页面无法展示）",
+                sample.key
+            );
+        }
+    }
+
     async fn assert_live(type_code: &str, env_addr: &str, env_secret: &str) {
         let Some(address) = env(env_addr) else {
             eprintln!("跳过 {type_code}：未设置 {env_addr}");
@@ -1708,22 +1760,38 @@ mod live_tests {
             .sample_now(&po)
             .await
             .unwrap_or_else(|e| panic!("{type_code} 真实采集失败（{address}）: {e}"));
-        assert!(!samples.is_empty(), "{type_code} 未返回任何指标");
-        for sample in &samples {
-            println!("[{type_code}] {:<28} {}", sample.key, sample.num);
-        }
-        // 指标 key 必须能在 profile 里找到定义，否则页面渲染不出标签/单位
-        let profile = resource_profile::profile_for(type_code).expect("profile 缺失");
-        for sample in &samples {
-            if sample.key == "probe_up" {
-                continue;
-            }
-            assert!(
-                profile.metric(&sample.key).is_some(),
-                "{type_code} 采集出未定义指标 {}（profile 未收录，页面无法展示）",
-                sample.key
-            );
-        }
+        assert_samples(type_code, &address, &samples);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 带 probe_url 的探活实测：TCP 探活之外还要拿到 HTTP 健康探测三项
+    async fn assert_live_http(type_code: &str, env_addr: &str, env_url: &str, env_secret: &str) {
+        let Some(address) = env(env_addr) else {
+            eprintln!("跳过 {type_code}：未设置 {env_addr}");
+            return;
+        };
+        let Some(probe_url) = env(env_url) else {
+            eprintln!("跳过 {type_code}：未设置 {env_url}");
+            return;
+        };
+        let (collector, dir) = collector().await;
+        let mut po = resource(
+            type_code,
+            &address,
+            "collect",
+            &dir.join("data"),
+            env(env_secret).as_deref(),
+        );
+        po.probe_url = Some(probe_url);
+        let samples = collector
+            .sample_now(&po)
+            .await
+            .unwrap_or_else(|e| panic!("{type_code} 真实采集失败（{address}）: {e}"));
+        assert_samples(type_code, &address, &samples);
+        assert!(
+            samples.iter().any(|s| s.key == "http_up"),
+            "{type_code} 配置 probe_url 后未采集到 http_up"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1803,6 +1871,57 @@ mod live_tests {
             println!("[generic-http] {:<24} {}", sample.key, sample.num);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ───────────── 仅「探活 / 探活 + SSH 补充」口径的中间件 ─────────────
+
+    /// Kafka 无内置协议采集：`fetch_samples` 对 kafka 走 `probe_with_ssh_fallback`
+    /// （TCP 探活 + 可选 probe_url；未绑主机 server_id 时没有 SSH 指标）。
+    #[tokio::test]
+    #[ignore = "需要真实 Kafka：AXIOM_LIVE_KAFKA=host:9092（+ 可选 _PASSWORD）"]
+    async fn live_middleware_kafka() {
+        assert_live("kafka", "AXIOM_LIVE_KAFKA", "AXIOM_LIVE_KAFKA_PASSWORD").await;
+    }
+
+    /// RocketMQ 同样走 `probe_with_ssh_fallback`：校验 NameServer 端口探活口径。
+    #[tokio::test]
+    #[ignore = "需要真实 RocketMQ NameServer：AXIOM_LIVE_ROCKETMQ=host:9876"]
+    async fn live_middleware_rocketmq() {
+        assert_live("rocketmq", "AXIOM_LIVE_ROCKETMQ", "AXIOM_LIVE_ROCKETMQ_PASSWORD").await;
+    }
+
+    /// Tomcat 走探活，配置 probe_url 后应额外产出 http_up / http_status_code / http_latency_ms。
+    #[tokio::test]
+    #[ignore = "需要真实 Tomcat：AXIOM_LIVE_TOMCAT=host:8080 + AXIOM_LIVE_TOMCAT_URL=http://host:8080/"]
+    async fn live_middleware_tomcat() {
+        assert_live_http(
+            "tomcat",
+            "AXIOM_LIVE_TOMCAT",
+            "AXIOM_LIVE_TOMCAT_URL",
+            "AXIOM_LIVE_TOMCAT_PASSWORD",
+        )
+        .await;
+    }
+
+    /// MongoDB 走 TCP 探活（带 root 认证不影响端口可达性结论）。
+    #[tokio::test]
+    #[ignore = "需要真实 MongoDB：AXIOM_LIVE_MONGODB=host:27017（+ 可选 _PASSWORD）"]
+    async fn live_middleware_mongodb() {
+        assert_live("mongodb", "AXIOM_LIVE_MONGODB", "AXIOM_LIVE_MONGODB_PASSWORD").await;
+    }
+
+    /// MinIO：健康端点无需认证；凭证（Bearer metrics token）配了才取深度指标。
+    #[tokio::test]
+    #[ignore = "需要真实 MinIO：AXIOM_LIVE_MINIO=host:9000（+ _TOKEN 取深度指标）"]
+    async fn live_middleware_minio() {
+        assert_live("minio", "AXIOM_LIVE_MINIO", "AXIOM_LIVE_MINIO_TOKEN").await;
+    }
+
+    /// HAProxy：stats 页 CSV（默认 /stats;csv，可用 params_json.stats_path 覆盖）。
+    #[tokio::test]
+    #[ignore = "需要真实 HAProxy stats 页：AXIOM_LIVE_HAPROXY=host:8404（+ 可选 _PASSWORD 走 Basic Auth）"]
+    async fn live_middleware_haproxy() {
+        assert_live("haproxy", "AXIOM_LIVE_HAPROXY", "AXIOM_LIVE_HAPROXY_PASSWORD").await;
     }
 }
 }

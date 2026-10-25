@@ -34,6 +34,8 @@ pub struct MetricDefVo {
     pub diagnostic: bool,
     pub warning: Option<f64>,
     pub critical: Option<f64>,
+    /// 阈值方向：true = 越大越差（CPU/内存类），false = 越小越差（命中率类）
+    pub higher_is_worse: bool,
 }
 
 /// 类型 profile VO
@@ -79,6 +81,7 @@ fn profile_vo(profile: &Profile) -> ProfileVo {
                 diagnostic: d.is_diagnostic(),
                 warning: if d.warning.is_nan() { None } else { Some(d.warning) },
                 critical: if d.critical.is_nan() { None } else { Some(d.critical) },
+                higher_is_worse: d.higher_is_worse,
             })
             .collect(),
     }
@@ -393,7 +396,19 @@ async fn build_list_items(
     for resource in resources {
         let profile = resource_profile::profile_for(&resource.type_code);
         let values = latest_map.remove(&resource.id).unwrap_or_default();
-        let diagnostic = profile.and_then(|p| p.diagnostic());
+        let mut diagnostic = profile.and_then(|p| p.diagnostic());
+        // 诊断指标本轮没采到（例如 tomcat 没配 probe_url → 没有 http_up）时，
+        // 退到「本轮第一个有值的指标」，避免列表固定显示一个永远为 — 的指标。
+        if diagnostic
+            .map(|d| !values.contains_key(d.key))
+            .unwrap_or(true)
+        {
+            if let Some(p) = profile {
+                if let Some(fallback) = p.metrics.iter().find(|d| values.contains_key(d.key)) {
+                    diagnostic = Some(fallback);
+                }
+            }
+        }
         let diagnostic_key = diagnostic
             .map(|d| d.key.to_string())
             .or_else(|| {
