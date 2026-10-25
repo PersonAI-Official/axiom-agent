@@ -655,6 +655,7 @@ async function saveProbeUrl(url: string | null) {
 
     <!-- 资产表格 -->
     <div class="ops-card table-card">
+      <div class="table-scroll">
       <table class="asset-table">
         <thead>
           <tr>
@@ -759,6 +760,7 @@ async function saveProbeUrl(url: string | null) {
           </tr>
         </tbody>
       </table>
+      </div>
       <div v-if="!store.filtered.length" class="empty-row">
         未匹配到服务器
       </div>

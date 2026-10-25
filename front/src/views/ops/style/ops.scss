@@ -17,6 +17,38 @@
   border-radius: var(--app-radius-card);
 }
 
+/* 表格横向滚动：窄窗口下列多时不再挤压/裁掉操作列 */
+.ops-root .table-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.ops-root .asset-table,
+.ops-root .alert-table,
+.ops-root .backup-table {
+  min-width: 1040px;
+}
+
+/* 操作列吸附在右侧，横向滚动时始终可见 */
+.ops-root .asset-table th.th-right,
+.ops-root .asset-table td.th-right,
+.ops-root .alert-table th.th-right,
+.ops-root .alert-table td.th-right,
+.ops-root .backup-table th.th-right,
+.ops-root .backup-table td.th-right {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--app-white);
+  box-shadow: inset 1px 0 0 var(--app-line-dark);
+}
+
+.ops-root .asset-table tbody tr:hover td.th-right,
+.ops-root .alert-table tbody tr:hover td.th-right,
+.ops-root .backup-table tbody tr:hover td.th-right {
+  background: var(--app-bg-hover);
+}
+
 .ops-root .ops-mono {
   font-family: var(--app-code-font-family);
 }

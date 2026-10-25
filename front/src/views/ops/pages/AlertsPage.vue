@@ -197,6 +197,7 @@ async function retryAnalyze() {
 
     <!-- 告警表格 -->
     <div class="ops-card table-card">
+      <div class="table-scroll">
       <table class="alert-table">
         <thead>
           <tr>
@@ -250,6 +251,7 @@ async function retryAnalyze() {
           </tr>
         </tbody>
       </table>
+      </div>
       <div v-if="!filtered.length" class="empty-row">无匹配的告警记录</div>
       <div class="table-foot">
         <span>显示 {{ filtered.length }} / {{ alerts.length }} 条</span>
