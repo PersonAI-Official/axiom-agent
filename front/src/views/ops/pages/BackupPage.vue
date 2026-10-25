@@ -139,7 +139,6 @@ async function restore(e: BackupEntry) {
       </div>
       <div class="table-foot">
         <span>显示 {{ store.filtered.length }} / {{ store.entries.length }} 条</span>
-        <span class="ops-mono-tag">click row → 内容预览</span>
       </div>
     </div>
 

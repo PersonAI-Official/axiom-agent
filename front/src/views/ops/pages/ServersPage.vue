@@ -764,7 +764,6 @@ async function saveProbeUrl(url: string | null) {
       </div>
       <div class="table-foot">
         <span>共 {{ store.filtered.length }} 台主机</span>
-        <span class="ops-mono-tag">click row -> 详情</span>
       </div>
     </div>
       </div>

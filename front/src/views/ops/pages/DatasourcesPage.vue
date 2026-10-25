@@ -540,7 +540,6 @@ function addrText(d: Datasource): string {
           </div>
           <div class="table-foot">
             <span>共 {{ store.filtered.length }} 个数据源</span>
-            <span class="ops-mono-tag">click row -> 详情</span>
           </div>
         </div>
       </div>

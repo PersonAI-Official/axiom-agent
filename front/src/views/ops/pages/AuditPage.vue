@@ -126,7 +126,6 @@ function openDetail(id: string) {
       </div>
       <div class="table-foot">
         <span>显示 {{ store.filtered.length }} / {{ store.total }} 条</span>
-        <span class="ops-mono-tag">click row → 回放</span>
       </div>
     </div>
 

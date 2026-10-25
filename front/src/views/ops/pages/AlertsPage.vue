@@ -253,7 +253,6 @@ async function retryAnalyze() {
       <div v-if="!filtered.length" class="empty-row">无匹配的告警记录</div>
       <div class="table-foot">
         <span>显示 {{ filtered.length }} / {{ alerts.length }} 条</span>
-        <span class="ops-mono-tag">click row → 详情</span>
       </div>
     </div>
 

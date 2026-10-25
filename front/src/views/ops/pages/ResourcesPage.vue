@@ -412,7 +412,6 @@ onBeforeUnmount(() => {
 
       <div class="table-foot">
         <span>共 {{ visibleResources.length }} 个资产</span>
-        <span class="ops-mono-tag">click row -&gt; 详情</span>
       </div>
     </div>
 
