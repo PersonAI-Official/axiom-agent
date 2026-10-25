@@ -7,6 +7,7 @@ import {
     AlertTriangle,
     Boxes,
     CircleCheck,
+    MessagesSquare,
     Pencil,
     Play,
     PlugZap,
@@ -23,6 +24,8 @@ import Sparkline from '../components/Sparkline.vue'
 import ResourceDetailDrawer from '../components/ResourceDetailDrawer.vue'
 import ResourceUpsertDialog from '../components/ResourceUpsertDialog.vue'
 import ResourceDiscoverDialog from '../components/ResourceDiscoverDialog.vue'
+import { useOpsChatStore } from '../stores/chat'
+import { useOpsNavStore } from '../stores/nav'
 import resourceApi, {
     type ResourceFilter,
     type ResourceListItem,
@@ -39,6 +42,8 @@ import resourceApi, {
  * 再让人点进详情看全量指标；不做成"指标大表格"，避免每类中间件指标异构导致列无效。
  */
 const route = useRoute()
+const chat = useOpsChatStore()
+const opsNav = useOpsNavStore()
 const resources = ref<ResourceListItem[]>([])
 const summary = ref<ResourceSummary | null>(null)
 const profiles = ref<ResourceProfile[]>([])
@@ -157,6 +162,28 @@ async function quickTest(item: ResourceListItem) {
         failure(e)
     }
 }
+
+/**
+ * 便捷排查：新建会话（自动绑定承载主机）→ 跳到会话页 → 发送带上下文的排查请求。
+ * 上下文由后端组装（资源 / 主机 / 最新指标 / 阈值 / 采集日志 / 告警），
+ * 智能体据此可直接对该主机执行只读排查命令。
+ */
+async function openChat(item: ResourceListItem) {
+    if (openingChat.value) return
+    openingChat.value = true
+    try {
+        const context = await resourceApi.chatContext(item.id)
+        await chat.newSession(context.serverIds, context.title)
+        opsNav.go('chat')
+        await chat.send(context.content)
+    } catch (e) {
+        failure(e)
+    } finally {
+        openingChat.value = false
+    }
+}
+
+const openingChat = ref(false)
 
 async function removeResource(item: ResourceListItem) {
     if (!window.confirm(`确认删除资源「${item.name}」？其指标、规则、采集日志与告警将一并清理。`)) return
@@ -319,6 +346,7 @@ onBeforeUnmount(() => {
 
     <!-- 问题清单 -->
     <div class="ops-card table-card">
+      <div class="table-scroll">
       <table class="asset-table">
         <thead>
           <tr>
@@ -386,6 +414,14 @@ onBeforeUnmount(() => {
             <td class="ops-mono-tag host">{{ item.serverName || '—' }}</td>
             <td class="th-right">
               <div class="row-actions" @click.stop>
+                <button
+                    class="icon-btn"
+                    title="会话：让智能体排查这个中间件"
+                    :disabled="openingChat"
+                    @click="openChat(item)"
+                >
+                    <MessagesSquare :size="14" />
+                </button>
                 <button class="icon-btn" title="立即检测" @click="quickTest(item)"><Play :size="14" /></button>
                 <button class="icon-btn" title="编辑" @click="openEdit(item)"><Pencil :size="14" /></button>
                 <button class="icon-btn danger" title="删除" @click="removeResource(item)"><Trash2 :size="14" /></button>
@@ -394,6 +430,7 @@ onBeforeUnmount(() => {
           </tr>
         </tbody>
       </table>
+      </div>
 
       <div v-if="loading && !resources.length" class="empty-row">加载中…</div>
       <div v-else-if="!visibleResources.length" class="empty-row">

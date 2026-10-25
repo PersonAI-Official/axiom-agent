@@ -717,6 +717,14 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
         const resource = findResource(String(args?.resourceId ?? ''))
         return resource ? alertsOf(resource) : []
     }
+    case 'ops_resource_chat_context': {
+        const resource = findResource(String(args?.resourceId ?? ''))
+        return {
+            title: `排查：${resource?.name ?? '资源'}`,
+            serverIds: resource?.serverId ? [resource.serverId] : [],
+            content: `请排查并分析这个中间件实例的当前状态与潜在问题：${resource?.name ?? ''}。\n\n（mock 上下文）`,
+        }
+    }
     case 'ops_resource_dependency_add':
         mockEdges = [...mockEdges, { from: String(args?.from ?? ''), to: String(args?.to ?? '') }]
         return null

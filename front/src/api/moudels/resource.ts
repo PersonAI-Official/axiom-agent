@@ -255,6 +255,13 @@ export interface ResourceTrend {
 export type ResourceTrendRange = '1h' | '6h' | '24h' | '7d' | '30d'
 
 /** 拓扑节点 / 边 */
+/** 「排查会话」上下文：新建会话时绑定承载主机并自动发送首条消息 */
+export interface ResourceChatContext {
+    title: string
+    serverIds: string[]
+    content: string
+}
+
 const resource = {
     /** 全部内置类型 profile（新增表单 / 详情页 / 规则页共用） */
     profiles() {
@@ -327,6 +334,10 @@ const resource = {
     },
     alerts(resourceId: string) {
         return invokeCommand<ResourceAlert[]>('ops_resource_alerts', { resourceId })
+    },
+    /** 组装「排查会话」上下文（资源 + 承载主机 + 指标 / 阈值 / 日志 / 告警） */
+    chatContext(resourceId: string) {
+        return invokeCommand<ResourceChatContext>('ops_resource_chat_context', { resourceId })
     },
     dependencyAdd(from: string, to: string) {
         return invokeCommand<null>('ops_resource_dependency_add', { from, to })

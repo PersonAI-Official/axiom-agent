@@ -2244,6 +2244,7 @@ pub fn run() {
             commands::ops::ops_resource_rule_reset,
             commands::ops::ops_resource_collect_logs,
             commands::ops::ops_resource_alerts,
+            commands::ops::ops_resource_chat_context,
             commands::ops::ops_resource_dependency_add,
             commands::ops::ops_resource_dependency_remove,
             commands::ops::ops_resource_collect_all,

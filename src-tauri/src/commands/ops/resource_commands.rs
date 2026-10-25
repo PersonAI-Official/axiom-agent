@@ -12,7 +12,7 @@ use tauri::State;
 
 use crate::config::credential_crypto;
 use crate::config::resource_profile::{self, DataPlane, Profile};
-use crate::config::resource_topology::{TopologyEdge, TopologyNode};
+use crate::config::resource_topology::TopologyNode;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
@@ -1417,6 +1417,229 @@ pub async fn ops_resource_collect_logs(
             })
             .collect(),
     ))
+}
+
+/// 「排查会话」上下文：前端据此新建会话（自动绑定承载主机）并发送首条消息
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceChatContextVo {
+    /// 会话标题（新建会话时使用）
+    pub title: String,
+    /// 需要绑定的主机 id（承载主机；无主机时为空）
+    pub server_ids: Vec<String>,
+    /// 首条消息内容：资源 / 主机 / 最新指标 / 阈值 / 采集日志 / 告警 + 排查要求
+    pub content: String,
+}
+
+
+/// 组装「中间件排查会话」上下文
+///
+/// 把资源本身、承载主机、最新指标、阈值规则、最近采集日志、未恢复告警打包成一段
+/// 可直接发给智能体的排查请求；前端建会话时绑定 `serverIds`，智能体就能直接对该主机
+/// 执行只读排查命令（SSH 通道已在采集侧验证可用）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_chat_context(
+    state: State<'_, AppState>,
+    resource_id: String,
+) -> Result<Res<ResourceChatContextVo>, AppError> {
+    let resource = state
+        .ops_resource_mapper
+        .get_by_id(&resource_id)
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?
+        .ok_or_else(|| AppError::NotFound(format!("资源不存在：{resource_id}")))?;
+    let profile = resource_profile::profile_for(&resource.type_code);
+    let type_label = profile
+        .map(|p| p.label.to_string())
+        .unwrap_or_else(|| resource.type_code.clone());
+    let server = if resource.server_id.trim().is_empty() {
+        None
+    } else {
+        state
+            .ops_server_mapper
+            .get_by_id(&resource.server_id)
+            .await
+            .ok()
+            .flatten()
+    };
+    let latest = state
+        .ops_resource_metric_mapper
+        .latest_by_resource(&resource.id)
+        .await
+        .unwrap_or_default();
+    let rules = state
+        .ops_resource_alert_rule_mapper
+        .select_by_resource(&resource.id)
+        .await
+        .unwrap_or_default();
+    let logs = state
+        .ops_resource_collect_log_mapper
+        .select_by_resource(&resource.id, 5)
+        .await
+        .unwrap_or_default();
+    let alerts = state
+        .ops_alert_mapper
+        .select_unresolved_by_entity("resource", &resource.id)
+        .await
+        .unwrap_or_default();
+
+    let mut out = String::new();
+    out.push_str(&format!(
+        "请排查并分析这个中间件实例的当前状态与潜在问题：{type_label}「{}」。\n\n",
+        resource.name
+    ));
+    out.push_str("## 资源信息\n");
+    out.push_str(&format!("- 类型：{type_label}（{}）\n", resource.type_code));
+    out.push_str(&format!(
+        "- 名称：{}\n- 地址：{}\n- 安装方式：{}\n- 采集口径：{}\n",
+        resource.name,
+        if resource.address.trim().is_empty() { "未填写" } else { resource.address.as_str() },
+        if resource.install_type.trim().is_empty() { "unknown" } else { resource.install_type.as_str() },
+        default_data_plane(&resource.type_code),
+    ));
+    out.push_str(&format!(
+        "- 当前状态：{}（{}）\n",
+        resource.status,
+        if resource.status_text.trim().is_empty() { "无状态说明" } else { resource.status_text.as_str() }
+    ));
+    out.push_str(&format!(
+        "- 最近成功采集：{}；最近探测：{}\n",
+        resource.last_collect_at.as_deref().unwrap_or("无记录"),
+        resource.last_probe_at.as_deref().unwrap_or("无记录"),
+    ));
+    if let Some(profile) = profile {
+        if !profile.runbook.is_empty() {
+            out.push_str(&format!("- 该类型处置手册：{}\n", profile.runbook.join("；")));
+        }
+    }
+
+    match server.as_ref() {
+        Some(server) => {
+            out.push_str("\n## 承载主机（会话已绑定，可直接只读排查）\n");
+            out.push_str(&format!(
+                "- 名称：{}\n- 地址：{}:{}\n- 登录用户：{}\n- 系统：{}\n- 主机状态：{}\n",
+                server.name,
+                server.host,
+                server.port,
+                server.username,
+                if server.distro.trim().is_empty() { "未知" } else { server.distro.as_str() },
+                server.status,
+            ));
+        }
+        None => {
+            out.push_str("\n## 承载主机\n- 未绑定主机：只能用已有指标判断，无法执行远程命令\n");
+        }
+    }
+
+    out.push_str("\n## 最新指标（最近一次成功采集）\n");
+    if latest.is_empty() {
+        out.push_str("- 暂无指标数据（采集失败或尚未采集）\n");
+    } else {
+        for metric in &latest {
+            let label = profile
+                .and_then(|p| p.metrics.iter().find(|m| m.key == metric.metric_key))
+                .map(|m| (m.label, m.unit))
+                .unwrap_or((metric.metric_key.as_str(), ""));
+            let value = metric
+                .value_text
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| format_plain_number(metric.value_num));
+            if label.1.is_empty() {
+                out.push_str(&format!("- {}：{}\n", label.0, value));
+            } else {
+                out.push_str(&format!("- {}：{} {}\n", label.0, value, label.1));
+            }
+        }
+    }
+
+    out.push_str("\n## 阈值规则\n");
+    if rules.is_empty() {
+        out.push_str("- 未配置阈值规则\n");
+    } else {
+        for rule in &rules {
+            let label = profile
+                .and_then(|p| p.metrics.iter().find(|m| m.key == rule.metric_key))
+                .map(|m| m.label)
+                .unwrap_or(rule.metric_key.as_str());
+            let op = match rule.op.as_str() {
+                "gte" => "≥",
+                "lte" => "≤",
+                "gt" => ">",
+                "lt" => "<",
+                other => other,
+            };
+            let threshold = |value: Option<f64>| match value {
+                Some(v) => format_plain_number(v),
+                None => "-".to_string(),
+            };
+            out.push_str(&format!(
+                "- {label} {op} 警告 {} / 严重 {}（{}）\n",
+                threshold(rule.warning),
+                threshold(rule.critical),
+                if rule.enabled == 1 { "启用" } else { "停用" }
+            ));
+        }
+    }
+
+    out.push_str("\n## 最近采集日志\n");
+    if logs.is_empty() {
+        out.push_str("- 无采集记录\n");
+    } else {
+        for log in &logs {
+            out.push_str(&format!(
+                "- {} {} · {}ms · {} 项{}\n",
+                log.create_time.as_deref().unwrap_or("-"),
+                if log.status == "success" { "成功" } else { "失败" },
+                log.duration_ms,
+                log.metrics_count,
+                log.error
+                    .as_deref()
+                    .filter(|e| !e.trim().is_empty())
+                    .map(|e| format!(" · {}", e.chars().take(200).collect::<String>()))
+                    .unwrap_or_default(),
+            ));
+        }
+    }
+
+    out.push_str("\n## 未恢复告警\n");
+    if alerts.is_empty() {
+        out.push_str("- 当前无未恢复告警\n");
+    } else {
+        for alert in &alerts {
+            out.push_str(&format!(
+                "- [{}] {}\n",
+                alert.level,
+                alert.message.chars().take(200).collect::<String>()
+            ));
+        }
+    }
+
+    out.push_str("\n## 排查要求\n");
+    out.push_str("1. 先用一句话给结论：健康 / 异常，以及最可能的原因。\n");
+    out.push_str("2. 列出可疑点并按可能性排序（结合指标、阈值、采集日志与主机侧证据）。\n");
+    out.push_str("3. 需要更多证据时直接在承载主机上执行**只读**命令（查看进程、端口监听、配置、日志），不要重启/删除/改配置。\n");
+    out.push_str("4. 最后给出可执行的下一步建议；若证据不足，明确说明还缺什么。\n");
+
+    Ok(Res::ok(ResourceChatContextVo {
+        title: format!("排查：{}", resource.name),
+        server_ids: if resource.server_id.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![resource.server_id.clone()]
+        },
+        content: out,
+    }))
+}
+
+/// 数字格式化（去掉多余小数位与 -0）
+fn format_plain_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        let text = format!("{value:.2}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
 }
 
 /// 资源未恢复告警
