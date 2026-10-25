@@ -339,13 +339,11 @@ impl ResourceAutoDiscover {
             // 这类实例多半是端口没监听/只开了别的管理面，纳管进来只会长期红点
             if !reachable {
                 outcome.skipped += 1;
-                tracing::info!(
+                tracing::debug!(
                     server_id = %candidate.server_id,
-                    name = %candidate.name,
-                    type_code = %candidate.type_code,
                     address = %candidate.address,
                     reason = %reason,
-                    "[ops] 自动发现跳过：端口不可达（不自动纳管）"
+                    "[ops] 自动发现跳过：端口不可达"
                 );
                 continue;
             }
@@ -455,6 +453,17 @@ impl ResourceAutoDiscover {
             }
         }
         let result = self.probe_candidate(candidate).await;
+        if !result.0 {
+            // 只在实际探测（缓存未命中）时记一次原因，避免每轮 60 秒重复刷同一批日志
+            tracing::info!(
+                server_id = %candidate.server_id,
+                name = %candidate.name,
+                type_code = %candidate.type_code,
+                address = %candidate.address,
+                reason = %result.1,
+                "[ops] 自动发现跳过：端口不可达（不自动纳管）"
+            );
+        }
         self.port_cache
             .lock()
             .unwrap()
