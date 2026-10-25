@@ -20,10 +20,15 @@ use crab_storage::{
     OpsResourceAlertRuleMapper, OpsResourceAlertRulePo, OpsResourceMapper, OpsResourcePo,
     OpsServerMapper, OpsServerServiceMapper, SystemConfigMapper, SystemConfigPo,
 };
+use futures_util::StreamExt;
+use std::sync::Mutex as StdMutex;
+use std::time::Instant;
+
 use tokio::time::{sleep, Duration};
 
 use super::resource_profile;
 use super::resource_topology::{ResourceTopology, TopologyNode};
+use super::ssh_connection_pool::SshConnectionPool;
 
 /// 置信度：高（可自动纳管）/ 中（只在手工弹窗里勾选）/ 低
 pub const CONFIDENCE_HIGH: &str = "high";
@@ -244,6 +249,10 @@ pub struct ResourceAutoDiscover {
     rule_mapper: Arc<dyn OpsResourceAlertRuleMapper>,
     config_mapper: Arc<dyn SystemConfigMapper>,
     topology: Option<Arc<ResourceTopology>>,
+    ssh_pool: Arc<SshConnectionPool>,
+    /// 候选端口可达性缓存：key = server_id|port，value = (是否可达, 检查时间)
+    /// 端口探不通的候选不自动纳管（避免页面挂一片红），10 分钟内不重复探测
+    port_cache: StdMutex<HashMap<String, (bool, Instant)>>,
 }
 
 impl ResourceAutoDiscover {
@@ -254,6 +263,7 @@ impl ResourceAutoDiscover {
         rule_mapper: Arc<dyn OpsResourceAlertRuleMapper>,
         config_mapper: Arc<dyn SystemConfigMapper>,
         topology: Option<Arc<ResourceTopology>>,
+        ssh_pool: Arc<SshConnectionPool>,
     ) -> Self {
         Self {
             server_mapper,
@@ -262,12 +272,16 @@ impl ResourceAutoDiscover {
             rule_mapper,
             config_mapper,
             topology,
+            ssh_pool,
+            port_cache: StdMutex::new(HashMap::new()),
         }
     }
 
     /// 后台循环：启动即跑一轮（服务基线是持久化的，重启后能立刻补纳管），
     /// 之后按配置周期重跑；开关关掉时只休眠不扫描。
     pub async fn run(self: Arc<Self>) {
+        // 启动后等一轮服务基线与 SSH 会话热身，避免首轮把几十个候选一次性打满
+        sleep(Duration::from_secs(10)).await;
         let mut first = true;
         loop {
             let interval = self.read_interval_secs().await;
@@ -299,12 +313,40 @@ impl ResourceAutoDiscover {
             discovered: candidates.len(),
             ..Default::default()
         };
+        let mut pending: Vec<Candidate> = Vec::new();
         for candidate in candidates {
             if candidate.confidence != CONFIDENCE_HIGH {
                 continue;
             }
             if skipped.contains(&skip_key(&candidate.server_id, candidate.type_code, &candidate.name)) {
                 outcome.skipped += 1;
+                continue;
+            }
+            pending.push(candidate);
+        }
+        // 可达性判断含 TCP 连接与 SSH 通道尝试，逐个串行会让首轮拖到几分钟：
+        // 限并发 4 探测，结果与候选一一对应
+        let probed: Vec<(Candidate, bool, String)> = futures_util::stream::iter(pending)
+            .map(|candidate| async move {
+                let (reachable, reason) = self.candidate_reachable_reason(&candidate).await;
+                (candidate, reachable, reason)
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+        for (candidate, reachable, reason) in probed {
+            // 端口探不通（直连 + SSH 通道都到不了）就不自动纳管：
+            // 这类实例多半是端口没监听/只开了别的管理面，纳管进来只会长期红点
+            if !reachable {
+                outcome.skipped += 1;
+                tracing::info!(
+                    server_id = %candidate.server_id,
+                    name = %candidate.name,
+                    type_code = %candidate.type_code,
+                    address = %candidate.address,
+                    reason = %reason,
+                    "[ops] 自动发现跳过：端口不可达（不自动纳管）"
+                );
                 continue;
             }
             match self.create_resource(&candidate).await {
@@ -388,6 +430,116 @@ impl ResourceAutoDiscover {
             }
         }
         Ok(items)
+    }
+
+    /// 候选端口是否可达：直连 TCP / HAProxy 远端统计 / SSH 直连通道（校验远端监听）
+    async fn candidate_reachable(&self, candidate: &Candidate) -> bool {
+        self.candidate_reachable_reason(candidate).await.0
+    }
+
+    /// 同上，同时返回不可达原因（纳管日志里带上，便于用户判断为什么没被自动纳管）
+    async fn candidate_reachable_reason(&self, candidate: &Candidate) -> (bool, String) {
+        if candidate.address.trim().is_empty() {
+            return (false, "地址为空".to_string());
+        }
+        let key = format!("{}|{}", candidate.server_id, candidate.port);
+        {
+            let cache = self.port_cache.lock().unwrap();
+            if let Some((ok, at)) = cache.get(&key) {
+                // 可达结果缓存 10 分钟；不可达只缓存 90 秒——启动期 SSH 连接池在热身，
+                // 一次瞬时失败不应该让候选整整 10 分钟都进不来
+                let ttl = if *ok { 600 } else { 90 };
+                if at.elapsed() < Duration::from_secs(ttl) {
+                    return (*ok, "缓存结果".to_string());
+                }
+            }
+        }
+        let result = self.probe_candidate(candidate).await;
+        self.port_cache
+            .lock()
+            .unwrap()
+            .insert(key, (result.0, Instant::now()));
+        result
+    }
+
+    async fn probe_candidate(&self, candidate: &Candidate) -> (bool, String) {
+        let Ok((host, port)) = super::resource_collector::split_address(
+            &candidate.address,
+            Some(candidate.port),
+        ) else {
+            return (false, "地址无法解析".to_string());
+        };
+        let Ok(port) = u16::try_from(port.clamp(1, 65535)) else {
+            return (false, "端口非法".to_string());
+        };
+        let mut reasons: Vec<String> = Vec::new();
+        // 1) 直连
+        if tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::net::TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok())
+        {
+            return (true, String::new());
+        }
+        reasons.push(format!("直连 {host}:{port} 失败"));
+        if candidate.server_id.trim().is_empty() {
+            return (false, reasons.join("；"));
+        }
+        // 2) HAProxy 特例：stats 通常只在 unix socket / 容器内，端口永远连不通；
+        //    用同一段远端 `show stat` 脚本验证「能采到」才纳管
+        if candidate.type_code == "haproxy" {
+            if let Ok(result) = self
+                .ssh_pool
+                .exec(
+                    &candidate.server_id,
+                    super::resource_collector::HAPROXY_REMOTE_STATS_CMD,
+                    None,
+                )
+                .await
+            {
+                if result.exit_code == 0 && result.stdout.contains("pxname") {
+                    return (true, String::new());
+                }
+                reasons.push("HAProxy 远端 show stat 无输出".to_string());
+            } else if let Err(e) = self
+                .ssh_pool
+                .exec(
+                    &candidate.server_id,
+                    "true",
+                    None,
+                )
+                .await
+            {
+                reasons.push(format!("SSH 执行失败：{e}"));
+            }
+        }
+        // 3) SSH 直连通道（远端 loopback 监听也能验证）；启动期会话可能在热身，
+        //    同一次探测重试一轮，避免瞬时失败把可达实例判死
+        for attempt in 0..2 {
+            if attempt > 0 {
+                sleep(Duration::from_millis(500)).await;
+            }
+            for remote_host in ["127.0.0.1", host.as_str()] {
+                match self
+                    .ssh_pool
+                    .open_tunnel(&candidate.server_id, remote_host, port)
+                    .await
+                {
+                    Ok(_) => return (true, String::new()),
+                    Err(e) => reasons.push(e),
+                }
+            }
+        }
+        // 原因去重，避免两轮重试把同一句话刷两遍
+        let mut seen: Vec<String> = Vec::new();
+        for reason in reasons {
+            if !seen.contains(&reason) {
+                seen.push(reason);
+            }
+        }
+        (false, seen.join("；"))
     }
 
     async fn create_resource(&self, candidate: &Candidate) -> Result<bool, String> {

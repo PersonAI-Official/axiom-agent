@@ -468,6 +468,7 @@ impl AppState {
             ops_resource_alert_rule_mapper.clone(),
             system_config_mapper.clone(),
             resource_topology.clone(),
+            ssh_connection_pool.clone(),
         ));
 
         // 运维模式：后台执行注册表 / 5 个 Handler 实现
