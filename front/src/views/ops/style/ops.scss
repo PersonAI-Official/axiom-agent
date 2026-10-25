@@ -20,7 +20,39 @@
 /* 表格横向滚动：窄窗口下列多时不再挤压/裁掉操作列 */
 .ops-root .table-scroll {
   overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior-x: contain;
+}
+
+/* macOS 默认是「悬浮滚动条」，不滚动时完全不可见、没法拖：
+   显式声明高度后会切换成常驻滚动条，始终可拖拽 */
+.ops-root .table-scroll::-webkit-scrollbar {
+  height: 10px;
+}
+
+.ops-root .table-scroll::-webkit-scrollbar-track {
+  background: var(--app-bg);
+  border-top: 1px solid var(--app-line);
+}
+
+.ops-root .table-scroll::-webkit-scrollbar-thumb {
+  background: var(--app-line-dark);
+  border: 2px solid var(--app-bg);
+  border-radius: 999px;
+}
+
+.ops-root .table-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--app-text-tertiary);
+}
+
+.ops-root .table-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Firefox：细滚动条，颜色跟随皮肤 */
+.ops-root .table-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-line-dark) var(--app-bg);
 }
 
 .ops-root .asset-table,
@@ -229,4 +261,9 @@
 @keyframes ops-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+/* 表格拖拽平移时的手型与选中抑制（逻辑见 composables/useTableScroll.ts） */
+.ops-root .table-scroll.is-dragging {
+  cursor: grabbing;
+  user-select: none;
 }
