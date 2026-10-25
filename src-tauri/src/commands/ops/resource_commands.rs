@@ -17,7 +17,7 @@ use crate::config::AppState;
 use crate::error::{AppError, Res};
 
 use crab_storage::{
-    OpsAlertPo, OpsResourceAlertRulePo, OpsResourcePo, OpsServerServicePo,
+    OpsAlertPo, OpsResourceAlertRulePo, OpsResourcePo,
 };
 
 // ───────────────────────── 返回 VO ─────────────────────────
@@ -530,41 +530,9 @@ fn rule_vo(rule: OpsResourceAlertRulePo, profile: Option<&Profile>) -> RuleVo {
 
 /// 从 profile 的建议值种规则（幂等：已存在同 key+op 不覆盖用户改过的阈值）
 async fn seed_rules(state: &AppState, resource: &OpsResourcePo) -> Result<(), AppError> {
-    let Some(profile) = resource_profile::profile_for(&resource.type_code) else {
-        return Ok(());
-    };
-    for def in profile.metrics {
-        if !def.has_threshold() {
-            continue;
-        }
-        let rule = OpsResourceAlertRulePo {
-            id: uuid::Uuid::new_v4().to_string(),
-            resource_id: resource.id.clone(),
-            metric_key: def.key.to_string(),
-            op: if def.higher_is_worse { "gte" } else { "lte" }.to_string(),
-            warning: if def.warning.is_nan() {
-                None
-            } else {
-                Some(def.warning)
-            },
-            critical: if def.critical.is_nan() {
-                None
-            } else {
-                Some(def.critical)
-            },
-            for_secs: 60,
-            enabled: 1,
-            notify_channel_ids: resource.notify_channel_ids.clone(),
-            create_time: None,
-            update_time: None,
-        };
-        state
-            .ops_resource_alert_rule_mapper
-            .insert_ignore(&rule)
-            .await
-            .map_err(|e| storage_err("种告警规则失败", e))?;
-    }
-    Ok(())
+    crate::config::resource_discovery::seed_rules(&state.ops_resource_alert_rule_mapper, resource)
+        .await
+        .map_err(AppError::Internal)
 }
 
 fn default_data_plane(type_code: &str) -> String {
@@ -1054,6 +1022,8 @@ pub async fn ops_resource_delete(
     if let Some(graph) = state.resource_topology.as_ref() {
         let _ = graph.delete_node(&resource.id);
     }
+    // 记入自动发现跳过清单：手工删除过的实例不再被后台自动纳管回来
+    state.ops_resource_discovery.remember_deleted(&resource).await;
     Ok(Res::<()>::ok_empty())
 }
 
@@ -1124,64 +1094,37 @@ pub async fn ops_resource_test(
 }
 
 /// 自动发现：从「已纳管主机 + 服务基线」中识别可纳管的中间件
+///
+/// 与后台自动纳管共用 `resource_discovery` 的识别 / 去重规则，这里只做
+/// 「按主机过滤 + 是否已纳管标记 + 转 VO」，不重复实现分类逻辑。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_resource_discover(
     state: State<'_, AppState>,
     server_id: Option<String>,
 ) -> Result<Res<Vec<DiscoverItemVo>>, AppError> {
-    let servers = match server_id.as_deref().filter(|v| !v.trim().is_empty()) {
-        Some(id) => state
-            .ops_server_mapper
-            .get_by_id(id)
-            .await
-            .map_err(|e| storage_err("查询主机失败", e))?
-            .into_iter()
-            .collect::<Vec<_>>(),
-        None => state
-            .ops_server_mapper
-            .select_all()
-            .await
-            .map_err(|e| storage_err("查询主机清单失败", e))?,
-    };
-    let mut items = Vec::new();
-    for server in servers {
-        let services = state
-            .ops_server_service_mapper
-            .select_by_server(&server.id)
-            .await
-            .map_err(|e| storage_err("查询服务基线失败", e))?;
-        for service in services {
-            let Some((type_code, confidence, reason)) = classify_service(&service) else {
-                continue;
-            };
-            let Some(profile) = resource_profile::profile_for(type_code) else {
-                continue;
-            };
-            let address = if server.host.is_empty() {
-                String::new()
-            } else {
-                format!("{}:{}", server.host, profile.default_port)
-            };
-            let managed = state
-                .ops_resource_mapper
-                .name_exists(profile.kind, profile.type_code, &service.name, &server.id, None)
-                .await
-                .unwrap_or(false);
-            items.push(DiscoverItemVo {
-                type_code: profile.type_code.to_string(),
-                type_label: profile.label.to_string(),
-                name: service.name.clone(),
-                address,
-                install_type: service.install_type.clone(),
-                service_record_id: service.id.clone(),
-                server_id: server.id.clone(),
-                port: profile.default_port as i64,
-                confidence: confidence.to_string(),
-                reason: reason.to_string(),
-                managed,
-            });
-        }
-    }
+    let scope = server_id.as_deref().filter(|value| !value.trim().is_empty());
+    let candidates = state
+        .ops_resource_discovery
+        .candidates_all()
+        .await
+        .map_err(AppError::Internal)?;
+    let mut items: Vec<DiscoverItemVo> = candidates
+        .into_iter()
+        .filter(|(candidate, _)| scope.is_none_or(|id| candidate.server_id == id))
+        .map(|(candidate, managed)| DiscoverItemVo {
+            type_code: candidate.type_code.to_string(),
+            type_label: candidate.type_label.to_string(),
+            name: candidate.name,
+            address: candidate.address,
+            install_type: candidate.install_type,
+            service_record_id: candidate.service_record_id,
+            server_id: candidate.server_id,
+            port: candidate.port as i64,
+            confidence: candidate.confidence.to_string(),
+            reason: candidate.reason,
+            managed,
+        })
+        .collect();
     items.sort_by(|a, b| {
         a.server_id
             .cmp(&b.server_id)
@@ -1189,35 +1132,6 @@ pub async fn ops_resource_discover(
             .then_with(|| a.name.cmp(&b.name))
     });
     Ok(Res::ok(items))
-}
-
-/// 服务名 → 资源类型识别（返回类型、置信度、依据）
-fn classify_service(service: &OpsServerServicePo) -> Option<(&'static str, &'static str, String)> {
-    let name = service.name.to_lowercase();
-    // 容器名通常带镜像特征，直接按关键字命中
-    let rules: &[(&str, &[&str])] = &[
-        ("redis", &["redis"]),
-        ("kafka", &["kafka", "redpanda"]),
-        ("rabbitmq", &["rabbitmq"]),
-        ("rocketmq", &["rocketmq", "namesrv", "broker"]),
-        ("elasticsearch", &["elasticsearch", "opensearch", "es-"]),
-        ("zookeeper", &["zookeeper", "zk-"]),
-        ("etcd", &["etcd"]),
-        ("minio", &["minio"]),
-        ("haproxy", &["haproxy"]),
-        ("mongodb", &["mongo"]),
-        ("tomcat", &["tomcat", "catalina", "java", "spring", "boot"]),
-    ];
-    for (type_code, keywords) in rules {
-        if keywords.iter().any(|keyword| name.contains(keyword)) {
-            return Some((
-                type_code,
-                "high",
-                format!("服务名命中关键字：{}", keywords.join(" / ")),
-            ));
-        }
-    }
-    None
 }
 
 /// 批量导入自动发现结果
@@ -1646,40 +1560,6 @@ pub async fn ops_resource_collect_all(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn service(name: &str, install_type: &str) -> OpsServerServicePo {
-        OpsServerServicePo {
-            id: "svc-1".to_string(),
-            server_id: "srv-1".to_string(),
-            name: name.to_string(),
-            install_type: install_type.to_string(),
-            status: "running".to_string(),
-            status_text: String::new(),
-            probe_url: None,
-            first_seen_at: None,
-            last_seen_at: None,
-            last_change_at: None,
-            create_time: None,
-            update_time: None,
-        }
-    }
-
-    #[test]
-    fn classify_service_matches_known_types() {
-        assert_eq!(classify_service(&service("redis-server", "systemd")).unwrap().0, "redis");
-        assert_eq!(classify_service(&service("kafka", "docker")).unwrap().0, "kafka");
-        assert_eq!(
-            classify_service(&service("rocketmq-namesrv", "docker")).unwrap().0,
-            "rocketmq"
-        );
-        assert_eq!(
-            classify_service(&service("elasticsearch-node1", "systemd")).unwrap().0,
-            "elasticsearch"
-        );
-        assert_eq!(classify_service(&service("java-order-svc", "systemd")).unwrap().0, "tomcat");
-        assert!(classify_service(&service("nginx", "systemd")).is_none());
-        assert!(classify_service(&service("postgresql", "systemd")).is_none());
-    }
 
     #[test]
     fn profile_vo_exposes_thresholds() {

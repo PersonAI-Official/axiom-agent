@@ -21,6 +21,7 @@ use super::ops_prediction_engine::OpsPredictionEngine;
 use super::ops_report_engine::OpsReportEngine;
 use super::ops_scan_engine::OpsScanEngine;
 use super::resource_collector::OpsResourceCollector;
+use super::resource_discovery::ResourceAutoDiscover;
 use super::resource_topology::ResourceTopology;
 use super::shell_session_pool::ShellSessionPool;
 use super::ssh_connection_pool::SshConnectionPool;
@@ -202,6 +203,9 @@ pub struct AppState {
 
     /// 中间件 / 应用采集器（协议 / HTTP / SSH 三通道 + 阈值告警）
     pub ops_resource_collector: Arc<OpsResourceCollector>,
+
+    /// 中间件 / 应用自动发现（服务基线 → 高置信度候选自动纳管；默认开启）
+    pub ops_resource_discovery: Arc<ResourceAutoDiscover>,
 
     /// 资源依赖拓扑（Grafeo 嵌入式图库 data/topology.grafeo；打开失败时降级为 None，
     /// 页面隐藏「依赖」视图但资源管理其余功能不受影响）
@@ -457,6 +461,15 @@ impl AppState {
             }
         };
 
+        let ops_resource_discovery = Arc::new(ResourceAutoDiscover::new(
+            ops_server_mapper.clone(),
+            ops_server_service_mapper.clone(),
+            ops_resource_mapper.clone(),
+            ops_resource_alert_rule_mapper.clone(),
+            system_config_mapper.clone(),
+            resource_topology.clone(),
+        ));
+
         // 运维模式：后台执行注册表 / 5 个 Handler 实现
         let ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper> =
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
@@ -654,6 +667,7 @@ impl AppState {
             ops_resource_alert_rule_mapper,
             ops_resource_collect_log_mapper,
             ops_resource_collector,
+            ops_resource_discovery,
             resource_topology,
             ops_notify_channel_mapper,
             ops_notify_log_mapper,

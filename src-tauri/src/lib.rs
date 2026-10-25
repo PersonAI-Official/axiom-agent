@@ -1775,6 +1775,15 @@ pub fn run() {
                 });
             }
 
+            // 3.1.1c-2 中间件 / 应用自动发现：服务基线 → 高置信度候选自动纳管
+            // （默认开启，周期读 opsAutoDiscoverIntervalSec；页面「自动发现」仍可手工补充）
+            {
+                let discovery = app_state.ops_resource_discovery.clone();
+                tauri::async_runtime::spawn(async move {
+                    discovery.run().await;
+                });
+            }
+
             // 3.1.1d 依赖拓扑启动对齐：补登记资源节点、清理指向已删除资源的悬挂边
             // （边以图库为权威，SQLite 只做节点来源；此处只修剪，不凭空造边）
             {

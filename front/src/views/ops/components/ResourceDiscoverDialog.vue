@@ -48,8 +48,11 @@ async function scan() {
     errorText.value = ''
     try {
         items.value = await resourceApi.discover(serverId.value || undefined)
+        // 默认只勾高置信度：低/中置信度（java 进程、名字带关键字的容器）交给人工判断
         selected.value = Object.fromEntries(
-            items.value.filter((item) => !item.managed).map((item) => [itemKey(item), true])
+            items.value
+                .filter((item) => !item.managed && item.confidence === 'high')
+                .map((item) => [itemKey(item), true])
         )
     } catch (e) {
         errorText.value = String((e as Error)?.message ?? e)
