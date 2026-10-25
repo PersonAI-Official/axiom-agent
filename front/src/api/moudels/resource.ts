@@ -65,6 +65,8 @@ export interface ResourceListItem {
     address: string
     status: ResourceStatus
     statusText: string
+    /** 采集失败属于鉴权问题（补凭据即可恢复，不是网络不通） */
+    needsAuth?: boolean
     installType: string
     enabled: boolean
     groupName: string

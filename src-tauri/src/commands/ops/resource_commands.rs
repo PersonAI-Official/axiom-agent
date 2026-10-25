@@ -105,6 +105,8 @@ pub struct ResourceListItemVo {
     pub address: String,
     pub status: String,
     pub status_text: String,
+    /// 采集失败原因属于「鉴权失败」：补凭据即可恢复，不是网络不通
+    pub needs_auth: bool,
     pub install_type: String,
     pub enabled: bool,
     pub group_name: String,
@@ -469,6 +471,7 @@ async fn build_list_items(
                 .unwrap_or_else(|| resource.data_plane.clone()),
             address: resource.address.clone(),
             status: resource.status.clone(),
+            needs_auth: is_auth_required_error(&resource.status_text),
             status_text: resource.status_text.clone(),
             install_type: resource.install_type.clone(),
             enabled: resource.enabled == 1,
@@ -501,6 +504,30 @@ async fn build_list_items(
             .then_with(|| a.name.cmp(&b.name))
     });
     Ok(items)
+}
+
+/// 采集失败是否属于「缺凭据 / 鉴权失败」
+///
+/// 以此区分「网络不通/端口没监听」与「通但没权限」：后者补凭据即可恢复，
+/// 列表状态列要单独打「需认证」标签，而不是笼统显示不可达让人去查网络。
+fn is_auth_required_error(status_text: &str) -> bool {
+    let lower = status_text.to_ascii_lowercase();
+    const MARKERS: [&str; 13] = [
+        "noauth",
+        "wrongpass",
+        "authentication required",
+        "authentication",
+        "unauthorized",
+        "401",
+        "invalid password",
+        "access denied",
+        "permission denied",
+        "auth failed",
+        "auth required",
+        "认证",
+        "鉴权",
+    ];
+    MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
 fn rule_vo(rule: OpsResourceAlertRulePo, profile: Option<&Profile>) -> RuleVo {
@@ -1751,5 +1778,19 @@ mod tests {
         assert!(vo.metrics.iter().any(|m| m.key == "used_memory_pct" && m.warning == Some(80.0)));
         assert!(vo.metrics.iter().filter(|m| m.pinned).count() <= 4);
         assert!(vo.metrics.iter().any(|m| m.diagnostic));
+    }
+
+    #[test]
+    fn auth_required_errors_are_recognized() {
+        // 真实采集日志里的两类鉴权失败必须识别成「需认证」
+        assert!(is_auth_required_error(
+            "连续失败 3 次：Redis INFO 执行失败: NOAUTH: Authentication required."
+        ));
+        assert!(is_auth_required_error("连续失败 3 次：HTTP 返回异常（http://10.106.251.86:15672/api/overview）：401"));
+        assert!(is_auth_required_error("WRONGPASS invalid username-password pair"));
+        // 网络类失败不能误判
+        assert!(!is_auth_required_error("连续失败 3 次：TCP 连接失败 10.106.251.87:9092: Connection refused"));
+        assert!(!is_auth_required_error("连续失败 3 次：error sending request"));
+        assert!(!is_auth_required_error(""));
     }
 }

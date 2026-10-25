@@ -372,6 +372,12 @@ onBeforeUnmount(() => {
               <span class="status-cell">
                 <span class="ops-dot" :class="statusDot(item)" />
                 <span class="status-text">{{ statusText(item) }}</span>
+                <span
+                  v-if="item.needsAuth"
+                  class="auth-badge"
+                  title="采集已连通但鉴权失败，点击补充账号/密码"
+                  @click.stop="openEdit(item)"
+                >需认证</span>
                 <span v-if="item.dataPlane !== 'collect'" class="plane-badge ops-mono-tag">{{ item.dataPlaneLabel }}</span>
               </span>
             </td>
@@ -590,6 +596,21 @@ onBeforeUnmount(() => {
 
   .status-text {
     font-size: 13px;
+  }
+
+  .auth-badge {
+    font-size: 10px;
+    line-height: 16px;
+    padding: 0 6px;
+    border: 1px solid color-mix(in srgb, var(--app-warning) 45%, transparent);
+    border-radius: 999px;
+    color: var(--app-warning);
+    background: color-mix(in srgb, var(--app-warning) 12%, transparent);
+    cursor: pointer;
+
+    &:hover {
+      background: color-mix(in srgb, var(--app-warning) 20%, transparent);
+    }
   }
 
   .plane-badge {
