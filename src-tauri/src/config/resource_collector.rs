@@ -973,93 +973,46 @@ impl OpsResourceCollector {
         let path = self
             .param(resource, "stats_path")
             .unwrap_or_else(|| "/stats;csv".to_string());
-        let text = self
+        let http = self
             .http_get_text(&format!("{base}{path}"), credential.as_deref())
-            .await?;
-        let mut lines = text.lines();
-        let Some(header) = lines.next() else {
-            return Err("HAProxy stats 返回为空".to_string());
-        };
-        let cols: Vec<&str> = header
-            .trim_start_matches('#')
-            .split(',')
-            .map(str::trim)
-            .collect();
-        let idx = |name: &str| cols.iter().position(|c| *c == name);
-        let mut sessions = 0.0;
-        let mut qps = 0.0;
-        let mut hrsp_5xx = 0.0;
-        let mut req_tot = 0.0;
-        let mut rtime_sum = 0.0;
-        let mut rtime_count = 0.0;
-        let mut queue = 0.0;
-        // pxname -> 该 proxy 是否有真实 SERVER 行：stats 页会为 `listen stats` 这类段
-        // 自动生成一条 BACKEND 聚合行，不算业务后端
-        let mut px_with_servers: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut backend_status: Vec<(String, String)> = Vec::new();
-        for line in lines {
-            let fields: Vec<&str> = line.split(',').map(str::trim).collect();
-            let get = |name: &str| -> Option<&str> {
-                idx(name).and_then(|i| fields.get(i).copied())
-            };
-            let svname = get("svname").unwrap_or("");
-            let pxname = get("pxname").unwrap_or("");
-            // stats 页自身的 `listen stats` 段不是业务流量，计入会污染 qps / 会话 / 后端数
-            if pxname == "stats" {
-                continue;
-            }
-            if svname == "BACKEND" {
-                backend_status.push((pxname.to_string(), get("status").unwrap_or("").to_string()));
-                // FE 聚合行的 rtime 为空，平均响应耗时只能从 BACKEND 聚合行取
-                if let Some(rtime) = get("rtime").and_then(|v| v.parse::<f64>().ok()) {
-                    if rtime >= 0.0 {
-                        rtime_sum += rtime;
-                        rtime_count += 1.0;
-                    }
+            .await;
+        match http {
+            Ok(text) => parse_haproxy_stats(&text),
+            Err(http_err) => {
+                // stats 页多为 `listen stats` 绑内网/本机，很多实例只开 unix socket：
+                // 直连与 SSH 隧道都拿不到时，走远端命令 `show stat`（socket / 容器）
+                if resource.server_id.trim().is_empty() {
+                    return Err(http_err);
                 }
-                continue;
-            }
-            if svname == "FRONTEND" {
-                // 实测 CSV：FE 行是 pxname=<frontend 名>、svname=FRONTEND，
-                // 旧条件 pxname == "FRONTEND" 恒假，导致 qps / 会话 / 5xx 全为 0
-                sessions += get("scur").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-                qps += get("req_rate").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-                hrsp_5xx += get("hrsp_5xx").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-                req_tot += get("req_tot").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-                queue += get("qcur").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-                continue;
-            }
-            if !pxname.is_empty() {
-                px_with_servers.insert(pxname.to_string());
+                match self.ssh_haproxy_stats(&resource.server_id).await {
+                    Ok(text) => parse_haproxy_stats(&text)
+                        .map_err(|e| format!("{http_err}；SSH 命令取 stats 成功但解析失败：{e}")),
+                    Err(ssh_err) => Err(format!("{http_err}；SSH 命令取 stats 失败：{ssh_err}")),
+                }
             }
         }
-        let mut backends_up = 0.0;
-        let mut backends_down = 0.0;
-        for (pxname, status) in backend_status {
-            if !px_with_servers.contains(&pxname) {
-                continue;
-            }
-            match status.as_str() {
-                "UP" => backends_up += 1.0,
-                "DOWN" => backends_down += 1.0,
-                _ => {}
-            }
+    }
+
+    /// SSH 远端命令取 HAProxy stats CSV
+    ///
+    /// 端口只绑本机 / 只开 unix socket / 容器内运行时，HTTP 与端口转发都拿不到，
+    /// 只能在远端执行 `show stat`。命令为内置固定模板（不拼接任何用户输入），
+    /// 依次尝试常见 socket 路径（socat / nc -U）与容器内执行。
+    async fn ssh_haproxy_stats(&self, server_id: &str) -> Result<String, String> {
+        let result = self
+            .ssh_pool
+            .exec(server_id, HAPROXY_REMOTE_STATS_CMD, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        if result.exit_code == 0 && result.stdout.contains("pxname") {
+            return Ok(result.stdout);
         }
-        let mut samples = vec![
-            Sample::new("probe_up", 1.0),
-            Sample::new("backend_up_count", backends_up),
-            Sample::new("backend_down_count", backends_down),
-            Sample::new("current_sessions", sessions),
-            Sample::new("qps", qps),
-            Sample::new("queue_size", queue),
-        ];
-        if req_tot > 0.0 {
-            samples.push(Sample::new("http_5xx_rate_pct", hrsp_5xx / req_tot * 100.0));
-        }
-        if rtime_count > 0.0 {
-            samples.push(Sample::new("response_time_ms", rtime_sum / rtime_count));
-        }
-        Ok(samples)
+        let stderr = result.stderr.trim();
+        Err(if stderr.is_empty() {
+            format!("命令退出码 {}，无 stats 输出", result.exit_code)
+        } else {
+            stderr.chars().take(300).collect::<String>()
+        })
     }
 
     // ───────────────────────── 通用 HTTP / 应用 ─────────────────────────
@@ -1475,6 +1428,76 @@ fn is_connectivity_error(err: &str) -> bool {
     MARKERS.iter().any(|marker| err.contains(marker))
 }
 
+/// SSH 远端取 HAProxy stats CSV 的命令模板（内置固定脚本，不拼接用户输入）
+///
+/// 供采集器与自动发现的可达性判断共用：能取到 `pxname` 表头即视为可采集。
+pub(crate) const HAPROXY_REMOTE_STATS_CMD: &str = r#"
+emit_unix() {
+  if command -v socat >/dev/null 2>&1; then
+    echo "show stat" | socat - UNIX-CONNECT:"$1" 2>/dev/null
+  elif command -v nc >/dev/null 2>&1; then
+    echo "show stat" | nc -U "$1" 2>/dev/null
+  else
+    return 1
+  fi
+}
+
+emit_tcp() {
+  h=${1%:*}; p=${1##*:}
+  [ "$h" = "$1" ] && h=127.0.0.1
+  if command -v socat >/dev/null 2>&1; then
+    echo "show stat" | socat - TCP:"$h":"$p" 2>/dev/null
+  elif command -v nc >/dev/null 2>&1; then
+    echo "show stat" | nc -w 2 "$h" "$p" 2>/dev/null
+  else
+    return 1
+  fi
+}
+
+try_endpoint() {
+  ep=$1
+  case "$ep" in
+    /*) [ -S "$ep" ] && emit_unix "$ep" ;;
+    *:*|*@*) ep=$(printf '%s' "$ep" | sed 's/^ipv4@//;s/^ipv6@//'); emit_tcp "$ep" ;;
+    *) return 1 ;;
+  esac
+}
+
+# 1) 常见默认 socket 路径
+for s in /var/run/haproxy.sock /var/run/haproxy/admin.sock /run/haproxy.sock /run/haproxy/admin.sock /var/run/haproxy/haproxy.sock /tmp/haproxy.sock; do
+  out=$(try_endpoint "$s") && [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
+done
+
+# 2) 从配置里找 `stats socket`（支持 unix 路径与 ipv4@host:port / :port 形式）
+for cfg in /etc/haproxy/haproxy.cfg /usr/local/etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.conf; do
+  [ -f "$cfg" ] || continue
+  grep -E '^[[:space:]]*stats[[:space:]]+socket' "$cfg" 2>/dev/null | while read -r _ _ ep _; do
+    printf '%s\n' "$ep"
+  done
+done > /tmp/.axiom_haproxy_eps 2>/dev/null
+if [ -s /tmp/.axiom_haproxy_eps ]; then
+  while read -r ep; do
+    out=$(try_endpoint "$ep") && [ -n "$out" ] && { printf '%s\n' "$out"; rm -f /tmp/.axiom_haproxy_eps; exit 0; }
+  done < /tmp/.axiom_haproxy_eps
+  rm -f /tmp/.axiom_haproxy_eps
+fi
+
+# 3) 容器内运行：找 haproxy 容器，在容器内用常见路径
+if command -v docker >/dev/null 2>&1; then
+  for c in $(docker ps --format '{{.Names}}' 2>/dev/null); do
+    case "$c" in
+      *haproxy*|*lb*)
+        out=$(docker exec "$c" sh -c 'for s in /var/run/haproxy.sock /var/run/haproxy/admin.sock /run/haproxy.sock /run/haproxy/admin.sock /var/run/haproxy/haproxy.sock /tmp/haproxy.sock; do [ -S "$s" ] || continue; if command -v socat >/dev/null 2>&1; then echo "show stat" | socat - UNIX-CONNECT:"$s" 2>/dev/null; elif command -v nc >/dev/null 2>&1; then echo "show stat" | nc -U "$s" 2>/dev/null; fi; exit 0; done; exit 1' 2>/dev/null)
+        [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
+        ;;
+    esac
+  done
+fi
+
+echo "未找到可用的 HAProxy stats 端点：请确认已配置 \"stats socket /var/run/haproxy.sock\" 或 http stats 监听（可参考本类型处置手册）" >&2
+exit 1
+"#;
+
 /// 把 URL 的 host:port 改写成 `127.0.0.1:<port>`（SSH 通道本地端口），保留 path/query/userinfo
 fn rewrite_url_port(raw: &str, local_port: u16) -> String {
     match url::Url::parse(raw.trim()) {
@@ -1521,6 +1544,86 @@ pub fn split_address(address: &str, default_port: Option<u16>) -> Result<(String
 
 fn parse_port(address: &str) -> Option<i64> {
     split_address(address, None).ok().map(|(_, port)| port)
+}
+
+/// 解析 HAProxy stats CSV（`/stats;csv` 与 unix socket `show stat` 输出同格式）
+fn parse_haproxy_stats(text: &str) -> Result<Vec<Sample>, String> {
+    let mut lines = text.lines();
+    let Some(header) = lines.next() else {
+        return Err("HAProxy stats 返回为空".to_string());
+    };
+    let cols: Vec<&str> = header
+        .trim_start_matches('#')
+        .split(',')
+        .map(str::trim)
+        .collect();
+    let idx = |name: &str| cols.iter().position(|c| *c == name);
+    let mut sessions = 0.0;
+    let mut qps = 0.0;
+    let mut hrsp_5xx = 0.0;
+    let mut req_tot = 0.0;
+    let mut rtime_sum = 0.0;
+    let mut rtime_count = 0.0;
+    let mut queue = 0.0;
+    let mut px_with_servers: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut backend_status: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        let get = |name: &str| -> Option<&str> { idx(name).and_then(|i| fields.get(i).copied()) };
+        let svname = get("svname").unwrap_or("");
+        let pxname = get("pxname").unwrap_or("");
+        if pxname == "stats" {
+            continue;
+        }
+        if svname == "BACKEND" {
+            backend_status.push((pxname.to_string(), get("status").unwrap_or("").to_string()));
+            if let Some(rtime) = get("rtime").and_then(|v| v.parse::<f64>().ok()) {
+                if rtime >= 0.0 {
+                    rtime_sum += rtime;
+                    rtime_count += 1.0;
+                }
+            }
+            continue;
+        }
+        if svname == "FRONTEND" {
+            sessions += get("scur").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            qps += get("req_rate").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            hrsp_5xx += get("hrsp_5xx").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            req_tot += get("req_tot").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            queue += get("qcur").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            continue;
+        }
+        if !pxname.is_empty() {
+            px_with_servers.insert(pxname.to_string());
+        }
+    }
+    let mut backends_up = 0.0;
+    let mut backends_down = 0.0;
+    for (pxname, status) in backend_status {
+        if !px_with_servers.contains(&pxname) {
+            continue;
+        }
+        match status.as_str() {
+            "UP" => backends_up += 1.0,
+            "DOWN" => backends_down += 1.0,
+            _ => {}
+        }
+    }
+    let mut samples = vec![
+        Sample::new("probe_up", 1.0),
+        Sample::new("backend_up_count", backends_up),
+        Sample::new("backend_down_count", backends_down),
+        Sample::new("current_sessions", sessions),
+        Sample::new("qps", qps),
+        Sample::new("queue_size", queue),
+    ];
+    if req_tot > 0.0 {
+        samples.push(Sample::new("http_5xx_rate_pct", hrsp_5xx / req_tot * 100.0));
+    }
+    if rtime_count > 0.0 {
+        samples.push(Sample::new("response_time_ms", rtime_sum / rtime_count));
+    }
+    Ok(samples)
 }
 
 /// 目录白名单（防止 SSH 命令注入）：仅允许字母数字与 `/_.-`
