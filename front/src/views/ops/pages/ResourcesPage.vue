@@ -15,6 +15,7 @@ import {
     ScanSearch,
     Search,
     Trash2,
+    X,
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import StatCard from '../components/StatCard.vue'
@@ -46,6 +47,24 @@ const loading = ref(false)
 const refreshing = ref(false)
 const errorText = ref('')
 const notice = ref('')
+/** 一次性提示（已删除/已触发采集/检测结果）自动消失，避免删完资源后横幅一直赖在页面上 */
+let noticeTimer: number | undefined
+function setNotice(text: string, autoClearMs = 6000) {
+    notice.value = text
+    if (noticeTimer) window.clearTimeout(noticeTimer)
+    noticeTimer = undefined
+    if (autoClearMs > 0) {
+        noticeTimer = window.setTimeout(() => {
+            notice.value = ''
+            noticeTimer = undefined
+        }, autoClearMs)
+    }
+}
+function clearNotice() {
+    if (noticeTimer) window.clearTimeout(noticeTimer)
+    noticeTimer = undefined
+    notice.value = ''
+}
 
 const keyword = ref('')
 const kind = ref<'' | 'middleware' | 'app'>('')
@@ -119,7 +138,11 @@ async function refreshCollect() {
     notice.value = ''
     try {
         const count = await resourceApi.collectAll()
-        notice.value = `已触发 ${count} 个资源的采集，稍后刷新查看结果`
+        setNotice(
+            count > 0
+                ? `已触发 ${count} 个资源的采集，稍后刷新查看结果`
+                : '当前没有启用的资源需要采集：先新增资源或打开「启用采集与告警」',
+        )
         window.setTimeout(() => loadAll(false), 1500)
     } catch (e) {
         errorText.value = String((e as Error)?.message ?? e)
@@ -144,18 +167,21 @@ function openEdit(item: ResourceListItem) {
 }
 
 async function quickTest(item: ResourceListItem) {
-    notice.value = `正在检测 ${item.name}…`
+    setNotice(`正在检测 ${item.name}…`, 0)
     try {
         const result = await resourceApi.test(item.id)
-        notice.value = result.ok
-            ? `${item.name} 检测成功：${result.samples
-                .slice(0, 4)
-                .map((s) => `${s.label} ${Number(s.value.toFixed(1))}${s.unit}`)
-                .join(' · ')}`
-            : `${item.name} 检测失败：${result.statusText}`
+        setNotice(
+            result.ok
+                ? `${item.name} 检测成功：${result.samples
+                    .slice(0, 4)
+                    .map((s) => `${s.label} ${Number(s.value.toFixed(1))}${s.unit}`)
+                    .join(' · ')}`
+                : `${item.name} 检测失败：${result.statusText}`,
+            8000,
+        )
         await loadAll()
     } catch (e) {
-        notice.value = String((e as Error)?.message ?? e)
+        setNotice(String((e as Error)?.message ?? e), 8000)
     }
 }
 
@@ -165,7 +191,7 @@ async function removeResource(item: ResourceListItem) {
         await resourceApi.remove(item.id)
         if (detailId.value === item.id) detailOpen.value = false
         await loadAll(false)
-        notice.value = `已删除 ${item.name}`
+        setNotice(`已删除 ${item.name}`)
     } catch (e) {
         errorText.value = String((e as Error)?.message ?? e)
     }
@@ -234,6 +260,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+    if (noticeTimer) window.clearTimeout(noticeTimer)
     if (timer) window.clearInterval(timer)
 })
 </script>
@@ -324,11 +351,17 @@ onBeforeUnmount(() => {
 
     <div v-if="notice" class="page-notice">
       <Activity :size="13" class="notice-icon" />
-      {{ notice }}
+      <span class="notice-text">{{ notice }}</span>
+      <button class="notice-close" title="关闭提示" @click="clearNotice">
+        <X :size="12" />
+      </button>
     </div>
     <div v-if="errorText" class="page-notice err">
       <AlertTriangle :size="13" class="notice-icon" />
-      {{ errorText }}
+      <span class="notice-text">{{ errorText }}</span>
+      <button class="notice-close" title="关闭提示" @click="errorText = ''">
+        <X :size="12" />
+      </button>
     </div>
 
     <!-- 问题清单 -->
@@ -528,6 +561,30 @@ onBeforeUnmount(() => {
   .notice-icon {
     flex-shrink: 0;
     color: var(--app-accent);
+  }
+
+  .notice-text {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .notice-close {
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--app-text-muted);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--app-text-primary);
+      background: var(--app-bg-hover);
+    }
   }
 
   &.err {
