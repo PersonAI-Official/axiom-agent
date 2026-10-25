@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import {
     Activity,
     AlertTriangle,
@@ -45,26 +46,8 @@ const summary = ref<ResourceSummary | null>(null)
 const profiles = ref<ResourceProfile[]>([])
 const loading = ref(false)
 const refreshing = ref(false)
-const errorText = ref('')
-const notice = ref('')
-/** 一次性提示（已删除/已触发采集/检测结果）自动消失，避免删完资源后横幅一直赖在页面上 */
-let noticeTimer: number | undefined
-function setNotice(text: string, autoClearMs = 6000) {
-    notice.value = text
-    if (noticeTimer) window.clearTimeout(noticeTimer)
-    noticeTimer = undefined
-    if (autoClearMs > 0) {
-        noticeTimer = window.setTimeout(() => {
-            notice.value = ''
-            noticeTimer = undefined
-        }, autoClearMs)
-    }
-}
-function clearNotice() {
-    if (noticeTimer) window.clearTimeout(noticeTimer)
-    noticeTimer = undefined
-    notice.value = ''
-}
+const failure = (e: unknown) => ElMessage.error(String((e as Error)?.message ?? e))
+const success = (text: string) => ElMessage.success(text)
 
 const keyword = ref('')
 const kind = ref<'' | 'middleware' | 'app'>('')
@@ -118,7 +101,6 @@ const visibleResources = computed(() =>
 
 async function loadAll(showLoading = true) {
     if (showLoading) loading.value = true
-    errorText.value = ''
     try {
         const [list, stat] = await Promise.all([
             resourceApi.list(currentFilter()),
@@ -127,7 +109,7 @@ async function loadAll(showLoading = true) {
         resources.value = list
         summary.value = stat
     } catch (e) {
-        errorText.value = String((e as Error)?.message ?? e)
+        failure(e)
     } finally {
         loading.value = false
     }
@@ -135,17 +117,11 @@ async function loadAll(showLoading = true) {
 
 async function refreshCollect() {
     refreshing.value = true
-    notice.value = ''
     try {
-        const count = await resourceApi.collectAll()
-        setNotice(
-            count > 0
-                ? `已触发 ${count} 个资源的采集，稍后刷新查看结果`
-                : '当前没有启用的资源需要采集：先新增资源或打开「启用采集与告警」',
-        )
+        await resourceApi.collectAll()
         window.setTimeout(() => loadAll(false), 1500)
     } catch (e) {
-        errorText.value = String((e as Error)?.message ?? e)
+        failure(e)
     } finally {
         refreshing.value = false
     }
@@ -167,21 +143,21 @@ function openEdit(item: ResourceListItem) {
 }
 
 async function quickTest(item: ResourceListItem) {
-    setNotice(`正在检测 ${item.name}…`, 0)
     try {
         const result = await resourceApi.test(item.id)
-        setNotice(
-            result.ok
-                ? `${item.name} 检测成功：${result.samples
+        if (result.ok) {
+            success(
+                `${item.name} 检测成功：${result.samples
                     .slice(0, 4)
                     .map((s) => `${s.label} ${Number(s.value.toFixed(1))}${s.unit}`)
-                    .join(' · ')}`
-                : `${item.name} 检测失败：${result.statusText}`,
-            8000,
-        )
+                    .join(' · ')}`,
+            )
+        } else {
+            failure(new Error(`${item.name} 检测失败：${result.statusText}`))
+        }
         await loadAll()
     } catch (e) {
-        setNotice(String((e as Error)?.message ?? e), 8000)
+        failure(e)
     }
 }
 
@@ -191,9 +167,9 @@ async function removeResource(item: ResourceListItem) {
         await resourceApi.remove(item.id)
         if (detailId.value === item.id) detailOpen.value = false
         await loadAll(false)
-        setNotice(`已删除 ${item.name}`)
+        success(`已删除 ${item.name}`)
     } catch (e) {
-        errorText.value = String((e as Error)?.message ?? e)
+        failure(e)
     }
 }
 
@@ -260,7 +236,6 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-    if (noticeTimer) window.clearTimeout(noticeTimer)
     if (timer) window.clearInterval(timer)
 })
 </script>
@@ -346,21 +321,6 @@ onBeforeUnmount(() => {
       <button class="ops-btn-ghost header-btn" :disabled="loading" @click="loadAll()">
         <RefreshCw :size="14" :class="{ 'ops-animate-spin': loading }" />
         刷新
-      </button>
-    </div>
-
-    <div v-if="notice" class="page-notice">
-      <Activity :size="13" class="notice-icon" />
-      <span class="notice-text">{{ notice }}</span>
-      <button class="notice-close" title="关闭提示" @click="clearNotice">
-        <X :size="12" />
-      </button>
-    </div>
-    <div v-if="errorText" class="page-notice err">
-      <AlertTriangle :size="13" class="notice-icon" />
-      <span class="notice-text">{{ errorText }}</span>
-      <button class="notice-close" title="关闭提示" @click="errorText = ''">
-        <X :size="12" />
       </button>
     </div>
 
@@ -541,55 +501,6 @@ onBeforeUnmount(() => {
     width: 14px;
     height: 14px;
     accent-color: var(--app-accent);
-  }
-}
-
-/* ---------- 提示 ---------- */
-
-.page-notice {
-  margin-bottom: 12px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border: 1px solid var(--app-line-dark);
-  border-radius: var(--app-radius-sm);
-  background: var(--app-bg-muted);
-  font-size: 12px;
-  color: var(--app-text-secondary);
-
-  .notice-icon {
-    flex-shrink: 0;
-    color: var(--app-accent);
-  }
-
-  .notice-text {
-    min-width: 0;
-    flex: 1;
-  }
-
-  .notice-close {
-    flex-shrink: 0;
-    display: grid;
-    place-items: center;
-    width: 18px;
-    height: 18px;
-    padding: 0;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--app-text-muted);
-    cursor: pointer;
-
-    &:hover {
-      color: var(--app-text-primary);
-      background: var(--app-bg-hover);
-    }
-  }
-
-  &.err {
-    color: var(--app-danger);
-    .notice-icon { color: var(--app-danger); }
   }
 }
 
