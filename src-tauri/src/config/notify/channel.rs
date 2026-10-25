@@ -462,6 +462,17 @@ impl<R: tauri::Runtime> DesktopNotifier<R> {
     }
 }
 
+/// 当前进程是否运行在 macOS `.app` 包内（`.../Foo.app/Contents/MacOS/foo`）
+///
+/// 通知中心 API 依赖 bundle identifier：`tauri dev` 的裸二进制没有 bundle，
+/// 调用 `UNUserNotificationCenter` 会以未捕获 ObjC 异常终止进程，故调用前必须判定。
+#[cfg(target_os = "macos")]
+fn running_in_app_bundle() -> bool {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+        .unwrap_or(false)
+}
+
 /// 通知标题 / 正文的构造（**纯函数**，便于单测锁定逐字文案）
 pub fn desktop_notification_text(message: &NotifyMessage) -> (String, String) {
     (message.title.clone(), message.message.clone())
@@ -485,14 +496,32 @@ impl<R: tauri::Runtime> NotifyChannel for DesktopNotifier<R> {
         use tauri_plugin_notification::NotificationExt;
 
         let (title, body) = desktop_notification_text(message);
-        // 薄封装：插件（preview-macos-un → UNUserNotificationCenter）是唯一正常路径
-        let result = self
+        // 薄封装：插件（preview-macos-un → UNUserNotificationCenter）是唯一正常路径。
+        // **macOS 未打包进程必须跳过**：`tauri dev` 跑的是裸二进制，进程无 bundle，
+        // `+[UNUserNotificationCenter currentNotificationCenter]` 会抛 NSInternalInconsistency
+        // （bundleProxyForCurrentProcess is nil）——ObjC 异常无法被 Rust 捕获，直接终止进程。
+        // 故此处先判定是否在 .app bundle 内，不在则按已知降级路径直连 osascript。
+        #[cfg(target_os = "macos")]
+        let result: Result<(), String> = if running_in_app_bundle() {
+            self.app
+                .notification()
+                .builder()
+                .title(title.clone())
+                .body(body.clone())
+                .show()
+                .map_err(|e| e.to_string())
+        } else {
+            Err("未在 .app bundle 内运行（tauri dev 裸二进制），跳过 UNUserNotificationCenter".to_string())
+        };
+        #[cfg(not(target_os = "macos"))]
+        let result: Result<(), String> = self
             .app
             .notification()
             .builder()
             .title(title.clone())
             .body(body.clone())
-            .show();
+            .show()
+            .map_err(|e| e.to_string());
         match result {
             Ok(()) => Ok(()),
             Err(e) => {
