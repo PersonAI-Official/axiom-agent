@@ -95,10 +95,12 @@ impl OpsResourceCollector {
         ssh_pool: Arc<SshConnectionPool>,
         data_dir: PathBuf,
     ) -> Self {
-        // 中间件多为自签证书（内网 ES / MQ 管理端），与集成工具同一放行口径
+        // 中间件多为自签证书（内网 ES / MQ 管理端），与集成工具同一放行口径；
+        // 内网地址不能走系统代理（代理会返回 502，把「端口不通」伪装成 HTTP 异常）
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .danger_accept_invalid_certs(true)
+            .no_proxy()
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {

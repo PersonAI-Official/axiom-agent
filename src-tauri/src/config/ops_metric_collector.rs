@@ -1591,6 +1591,8 @@ impl OpsMetricCollector {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(timeout_secs))
             .redirect(reqwest::redirect::Policy::limited(5))
+            // 内网 URL 探测必须直连：走系统代理会被代理改写为 502
+            .no_proxy()
             .build()
             .unwrap_or_else(|e| {
                 tracing::warn!(server_id, error = %e, "[ops] 构建 URL 探测 HTTP 客户端失败，使用默认客户端");
