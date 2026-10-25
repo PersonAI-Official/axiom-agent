@@ -255,24 +255,6 @@ export interface ResourceTrend {
 export type ResourceTrendRange = '1h' | '6h' | '24h' | '7d' | '30d'
 
 /** 拓扑节点 / 边 */
-export interface ResourceTopologyNode {
-    id: string
-    name: string
-    kind: string
-    typeCode: string
-    status: string
-}
-
-export interface ResourceTopologyEdge {
-    from: string
-    to: string
-}
-
-export interface ResourceTopology {
-    nodes: ResourceTopologyNode[]
-    edges: ResourceTopologyEdge[]
-}
-
 const resource = {
     /** 全部内置类型 profile（新增表单 / 详情页 / 规则页共用） */
     profiles() {
@@ -345,12 +327,6 @@ const resource = {
     },
     alerts(resourceId: string) {
         return invokeCommand<ResourceAlert[]>('ops_resource_alerts', { resourceId })
-    },
-    topology() {
-        return invokeCommand<ResourceTopology>('ops_resource_topology')
-    },
-    neighborhood(id: string) {
-        return invokeCommand<ResourceTopology>('ops_resource_neighborhood', { id })
     },
     dependencyAdd(from: string, to: string) {
         return invokeCommand<null>('ops_resource_dependency_add', { from, to })

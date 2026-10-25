@@ -7,7 +7,6 @@ import {
     AlertTriangle,
     Boxes,
     CircleCheck,
-    Network,
     Pencil,
     Play,
     PlugZap,
@@ -24,7 +23,6 @@ import Sparkline from '../components/Sparkline.vue'
 import ResourceDetailDrawer from '../components/ResourceDetailDrawer.vue'
 import ResourceUpsertDialog from '../components/ResourceUpsertDialog.vue'
 import ResourceDiscoverDialog from '../components/ResourceDiscoverDialog.vue'
-import ResourceTopologyDialog from '../components/ResourceTopologyDialog.vue'
 import resourceApi, {
     type ResourceFilter,
     type ResourceListItem,
@@ -60,7 +58,6 @@ const detailId = ref<string | null>(null)
 const upsertOpen = ref(false)
 const editing = ref<ResourceListItem | null>(null)
 const discoverOpen = ref(false)
-const topologyOpen = ref(false)
 
 const apps = computed(() => resources.value.filter((item) => item.kind === 'app'))
 
@@ -252,10 +249,6 @@ onBeforeUnmount(() => {
           <RefreshCw :size="14" :class="{ 'ops-animate-spin': refreshing }" />
           {{ refreshing ? '采集中…' : '立即刷新' }}
         </button>
-        <button class="ops-btn-ghost header-btn" @click="topologyOpen = true">
-          <Network :size="14" />
-          依赖拓扑
-        </button>
         <button class="ops-btn-ghost header-btn" @click="discoverOpen = true">
           <ScanSearch :size="14" />
           自动发现
@@ -435,8 +428,6 @@ onBeforeUnmount(() => {
     />
 
     <ResourceDiscoverDialog :open="discoverOpen" @close="discoverOpen = false" @imported="loadAll(false)" />
-
-    <ResourceTopologyDialog :open="topologyOpen" :all-resources="resources" @close="topologyOpen = false" />
   </div>
 </template>
 <style scoped lang="scss">

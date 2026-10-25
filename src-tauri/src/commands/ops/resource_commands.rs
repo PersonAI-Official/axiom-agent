@@ -299,14 +299,6 @@ pub struct ImportResultVo {
     pub skipped: i64,
 }
 
-/// 拓扑图 VO
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TopologyVo {
-    pub nodes: Vec<TopologyNode>,
-    pub edges: Vec<TopologyEdge>,
-}
-
 /// 趋势 VO
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1439,40 +1431,6 @@ pub async fn ops_resource_alerts(
         .await
         .map_err(|e| storage_err("查询资源告警失败", e))?;
     Ok(Res::ok(alerts))
-}
-
-/// 依赖拓扑全图
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_resource_topology(
-    state: State<'_, AppState>,
-) -> Result<Res<TopologyVo>, AppError> {
-    let graph = state
-        .resource_topology
-        .as_ref()
-        .ok_or_else(|| AppError::Internal("依赖拓扑图不可用".to_string()))?;
-    let nodes = graph
-        .list_nodes()
-        .map_err(|e| AppError::Internal(format!("读取拓扑节点失败: {e}")))?;
-    let edges = graph
-        .list_edges()
-        .map_err(|e| AppError::Internal(format!("读取拓扑关系失败: {e}")))?;
-    Ok(Res::ok(TopologyVo { nodes, edges }))
-}
-
-/// 以某资源为中心的邻域
-#[tauri::command(rename_all = "camelCase")]
-pub async fn ops_resource_neighborhood(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<Res<TopologyVo>, AppError> {
-    let graph = state
-        .resource_topology
-        .as_ref()
-        .ok_or_else(|| AppError::Internal("依赖拓扑图不可用".to_string()))?;
-    let (nodes, edges) = graph
-        .neighborhood(&id)
-        .map_err(|e| AppError::Internal(format!("读取拓扑邻域失败: {e}")))?;
-    Ok(Res::ok(TopologyVo { nodes, edges }))
 }
 
 /// 新增依赖关系（`from` 依赖 `to`）

@@ -1683,8 +1683,6 @@ export async function handleMockCommand<T = unknown>(
     case 'ops_resource_rule_reset':
     case 'ops_resource_collect_logs':
     case 'ops_resource_alerts':
-    case 'ops_resource_topology':
-    case 'ops_resource_neighborhood':
     case 'ops_resource_dependency_add':
     case 'ops_resource_dependency_remove':
     case 'ops_resource_collect_all':

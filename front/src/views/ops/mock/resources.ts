@@ -15,7 +15,6 @@ import type {
     ResourceMetricDef,
     ResourceProfile,
     ResourceRule,
-    ResourceTopology,
     ResourceTrend,
     ResourceTrendRange,
     ResourceUpsertPayload,
@@ -717,21 +716,6 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
     case 'ops_resource_alerts': {
         const resource = findResource(String(args?.resourceId ?? ''))
         return resource ? alertsOf(resource) : []
-    }
-    case 'ops_resource_topology':
-    case 'ops_resource_neighborhood': {
-        const nodes = mockResources
-            .filter((r) => r.kind !== 'app')
-            .map((r) => ({ id: r.id, name: r.name, kind: r.kind, typeCode: r.typeCode, status: r.status }))
-        const edges = mockEdges.filter((e) => nodes.some((n) => n.id === e.from) && nodes.some((n) => n.id === e.to))
-        if (command === 'ops_resource_neighborhood') {
-            const id = String(args?.id ?? '')
-            return {
-                nodes: nodes.filter((n) => n.id === id),
-                edges: edges.filter((e) => e.from === id || e.to === id),
-            }
-        }
-        return { nodes, edges } satisfies ResourceTopology
     }
     case 'ops_resource_dependency_add':
         mockEdges = [...mockEdges, { from: String(args?.from ?? ''), to: String(args?.to ?? '') }]
