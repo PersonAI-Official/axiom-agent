@@ -217,14 +217,19 @@ pub struct TopologyGraphNodeVo {
 /// 全局依赖拓扑：一条边
 /// 主机进程粗分类：进程名命中中间件/采集器关键词的，不当成业务应用
 fn classify_host_process(name: &str) -> &'static str {
+    // 监控 / 采集组件：既不承载业务流量（不是中间件），也不是业务前后端服务（不是应用）
+    const AGENT: &[&str] = &[
+        "exporter", "prometheus", "vmagent", "victoria", "logstash", "filebeat", "fluent",
+        "telegraf", "metricbeat", "jaeger", "skywalking", "loki", "grafana", "alloy", "otel",
+    ];
     const MIDDLEWARE: &[&str] = &[
         "redis", "sentinel", "kafka", "zookeeper", "zk", "etcd", "elastic", "es_", "mongo",
-        "rabbit", "amqp", "minio", "nacos", "prometheus", "vmagent", "victoria", "exporter",
-        "logstash", "filebeat", "fluent", "telegraf", "node_exporter", "metricbeat", "jaeger",
-        "skywalking", "loki", "grafana", "haproxy", "nginx", "mysql", "postgres", "clickhouse",
+        "rabbit", "amqp", "minio", "nacos", "haproxy", "nginx", "mysql", "postgres", "clickhouse",
     ];
     let lower = name.to_ascii_lowercase();
-    if MIDDLEWARE.iter().any(|keyword| lower.contains(keyword)) {
+    if AGENT.iter().any(|keyword| lower.contains(keyword)) {
+        "agent"
+    } else if MIDDLEWARE.iter().any(|keyword| lower.contains(keyword)) {
         "middleware"
     } else {
         "app"
@@ -314,10 +319,10 @@ pub async fn ops_resource_topology(
             id: app.id.clone(),
             name: app.name.clone(),
             kind: "app".to_string(),
-            sub: if classify_host_process(&app.name) == "middleware" {
-                "中间件进程".to_string()
-            } else {
-                "主机应用".to_string()
+            sub: match classify_host_process(&app.name) {
+                "middleware" => "中间件进程".to_string(),
+                "agent" => "监控组件".to_string(),
+                _ => "主机应用".to_string(),
             },
             status: "unknown".to_string(),
             server_id: app.server_id.clone(),

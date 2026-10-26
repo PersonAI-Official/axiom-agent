@@ -133,9 +133,11 @@ const discoveredRows = computed(() => {
             kindLabel:
                 node.kind === 'workload'
                     ? 'K8s 负载'
-                    : node.subKind === 'middleware'
-                        ? '中间件进程'
-                        : '主机应用',
+                    : node.subKind === 'agent'
+                        ? '监控组件'
+                        : node.subKind === 'middleware'
+                            ? '中间件进程'
+                            : '主机应用',
             sub: node.sub,
             hosts: (hosts.get(node.id) ?? []).join(' / '),
             deps: depCount.get(node.id) ?? 0,

@@ -63,6 +63,7 @@ const typeOptions: Array<{ value: NodeType; label: string }> = [
     { value: 'middleware', label: '中间件' },
     { value: 'app', label: '主机应用 / 应用资源' },
     { value: 'process', label: '中间件进程' },
+    { value: 'agent', label: '监控组件' },
     { value: 'workload', label: 'K8s 负载' },
 ]
 
@@ -77,20 +78,27 @@ const serverNameById = computed(
 )
 
 /* ---------- 节点类型颜色 ---------- */
-type NodeType = 'server' | 'middleware' | 'app' | 'process' | 'workload'
+type NodeType = 'server' | 'middleware' | 'app' | 'process' | 'agent' | 'workload'
 const TYPE_COLORS: Record<NodeType, string> = {
     server: '#6b7280',
     middleware: '#2f80ed',
     app: '#2fa98b',
     process: '#c78f2e',
+    agent: '#0891b2',
     workload: '#7c6cf0',
 }
 
 function nodeType(node: TopologyGraphNode): NodeType {
     if (node.kind === 'server') return 'server'
     if (node.kind === 'workload') return 'workload'
-    if (node.kind === 'resource') return node.subKind === 'app' ? 'app' : 'middleware'
-    return node.subKind === 'middleware' ? 'process' : 'app'
+    if (node.kind === 'resource') {
+        if (node.subKind === 'app') return 'app'
+        if (node.subKind === 'agent') return 'agent'
+        return 'middleware'
+    }
+    if (node.subKind === 'middleware') return 'process'
+    if (node.subKind === 'agent') return 'agent'
+    return 'app'
 }
 
 function nodeColor(node: TopologyGraphNode) {
@@ -105,8 +113,14 @@ function typeOfId(id: string): NodeType {
 function kindLabel(node: TopologyGraphNode) {
     if (node.kind === 'server') return '服务器'
     if (node.kind === 'workload') return 'K8s 负载'
-    if (node.kind === 'resource') return node.subKind === 'app' ? '应用资源' : '中间件'
-    return node.subKind === 'middleware' ? '中间件进程' : '主机应用'
+    if (node.kind === 'resource') {
+        if (node.subKind === 'app') return '应用资源'
+        if (node.subKind === 'agent') return '监控组件'
+        return '中间件'
+    }
+    if (node.subKind === 'middleware') return '中间件进程'
+    if (node.subKind === 'agent') return '监控组件'
+    return '主机应用'
 }
 
 function originLabel(origin: string) {
@@ -641,8 +655,9 @@ const stats = computed(() => {
     const nodes = graph.value.nodes
     return {
         servers: nodes.filter((n) => n.kind === 'server').length,
-        apps: nodes.filter((n) => n.kind === 'app' && n.subKind !== 'middleware').length,
+        apps: nodes.filter((n) => n.kind === 'app' && n.subKind !== 'middleware' && n.subKind !== 'agent').length,
         processes: nodes.filter((n) => n.kind === 'app' && n.subKind === 'middleware').length,
+        agents: nodes.filter((n) => n.kind === 'app' && n.subKind === 'agent').length,
         workloads: nodes.filter((n) => n.kind === 'workload').length,
         resources: nodes.filter((n) => n.kind === 'resource').length,
         depends: graph.value.edges.filter((e) => e.edgeKind === 'depends').length,
@@ -690,6 +705,7 @@ watch(viewMode, async (mode) => {
       <span><i class="type-dot type-server"></i><b>{{ stats.servers }}</b> 服务器</span>
       <span><i class="type-dot type-app"></i><b>{{ stats.apps }}</b> 主机应用</span>
       <span><i class="type-dot type-process"></i><b>{{ stats.processes }}</b> 中间件进程</span>
+      <span><i class="type-dot type-agent"></i><b>{{ stats.agents }}</b> 监控组件</span>
       <span><i class="type-dot type-workload"></i><b>{{ stats.workloads }}</b> K8s 负载</span>
       <span><i class="type-dot type-middleware"></i><b>{{ stats.resources }}</b> 中间件</span>
       <span><b>{{ stats.depends }}</b> 依赖边</span>
@@ -1110,6 +1126,10 @@ watch(viewMode, async (mode) => {
 
 .type-dot.type-app {
   background: #2fa98b;
+}
+
+.type-dot.type-agent {
+  background: #0891b2;
 }
 
 .type-dot.type-process {

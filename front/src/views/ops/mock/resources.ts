@@ -785,12 +785,16 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
             { id: 'hostapp:srv-2:9308', name: 'kafka-exporter :9308', serverId: 'srv-2', targets: ['res-rmq-1'] },
         ]
         for (const app of apps) {
-            const subKind = /sentinel|redis|kafka|exporter|vmagent|elastic/i.test(app.name) ? 'middleware' : 'app'
+            const subKind = /exporter|vmagent|prometheus|telegraf|filebeat|logstash|metricbeat|victoria/i.test(app.name)
+                ? 'agent'
+                : /sentinel|redis|kafka|elastic/i.test(app.name)
+                    ? 'middleware'
+                    : 'app'
             nodes.push({
                 id: app.id,
                 name: app.name,
                 kind: 'app',
-                sub: subKind === 'middleware' ? '中间件进程' : '主机应用',
+                sub: subKind === 'middleware' ? '中间件进程' : subKind === 'agent' ? '监控组件' : '主机应用',
                 status: 'unknown',
                 serverId: app.serverId,
                 subKind,
