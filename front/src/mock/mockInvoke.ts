@@ -1666,6 +1666,7 @@ export async function handleMockCommand<T = unknown>(
     }
 
     // ---- 中间件与应用（15-设计 §5）----
+    case 'ops_resource_topology':
     case 'ops_resource_profiles':
     case 'ops_resource_list':
     case 'ops_resource_summary':

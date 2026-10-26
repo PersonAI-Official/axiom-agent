@@ -18,6 +18,7 @@ import type {
     ResourceTrend,
     ResourceTrendRange,
     ResourceUpsertPayload,
+    TopologyGraph,
 } from '@/api/moudels/resource'
 
 interface MockResource extends ResourceListItem {
@@ -750,6 +751,59 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
     case 'ops_resource_dependency_remove':
         mockEdges = mockEdges.filter((e) => !(e.from === args?.from && e.to === args?.to))
         return null
+    case 'ops_resource_topology': {
+        const nodes: TopologyGraph['nodes'] = []
+        const edges: TopologyGraph['edges'] = []
+        const serverNames = new Map<string, string>()
+        for (const resource of mockResources) {
+            if (resource.serverId && !serverNames.has(resource.serverId)) {
+                serverNames.set(resource.serverId, resource.serverName ?? resource.serverId)
+            }
+        }
+        for (const [id, name] of serverNames) {
+            nodes.push({ id, name, kind: 'server', sub: '10.20.0.10', status: 'online', serverId: '' })
+        }
+        for (const resource of mockResources) {
+            nodes.push({
+                id: resource.id,
+                name: resource.name,
+                kind: 'resource',
+                sub: resource.typeLabel,
+                status: resource.status,
+                serverId: resource.serverId,
+            })
+            if (resource.serverId) {
+                edges.push({ from: resource.id, to: resource.serverId, origin: 'runs_on', edgeKind: 'runs_on', fromKind: 'resource' })
+            }
+        }
+        for (const edge of mockEdges) {
+            edges.push({ from: edge.from, to: edge.to, origin: 'auto', edgeKind: 'depends', fromKind: 'resource' })
+        }
+        const apps = [
+            { id: 'hostapp:srv-1:8080', name: 'java :8080', serverId: 'srv-1', targets: ['res-redis-1', 'res-es-1'] },
+            { id: 'hostapp:srv-2:9308', name: 'kafka-exporter :9308', serverId: 'srv-2', targets: ['res-rmq-1'] },
+        ]
+        for (const app of apps) {
+            nodes.push({ id: app.id, name: app.name, kind: 'app', sub: '主机应用', status: 'unknown', serverId: app.serverId })
+            edges.push({ from: app.id, to: app.serverId, origin: 'runs_on', edgeKind: 'runs_on', fromKind: 'app' })
+            for (const target of app.targets) {
+                edges.push({ from: app.id, to: target, origin: 'auto', edgeKind: 'depends', fromKind: 'app' })
+            }
+        }
+        const workloads = [
+            { id: 'k8s:mock:poseidon:Deployment.loki', name: 'poseidon/loki', targets: ['res-minio-1'], serverId: 'srv-2' },
+            { id: 'k8s:mock:istio-system:Deployment.ratelimit', name: 'istio-system/ratelimit', targets: ['res-redis-2'], serverId: 'srv-1' },
+            { id: 'k8s:mock:monitoring:Deployment.skywalking-oap', name: 'monitoring/skywalking-oap', targets: ['res-es-1'], serverId: 'srv-3' },
+        ]
+        for (const workload of workloads) {
+            nodes.push({ id: workload.id, name: workload.name, kind: 'workload', sub: 'Deployment · mock-cluster', status: 'unknown', serverId: '' })
+            edges.push({ from: workload.id, to: workload.serverId, origin: 'runs_on', edgeKind: 'runs_on', fromKind: 'workload' })
+            for (const target of workload.targets) {
+                edges.push({ from: workload.id, to: target, origin: 'k8s', edgeKind: 'depends', fromKind: 'workload' })
+            }
+        }
+        return { nodes, edges, message: '' } satisfies TopologyGraph
+    }
     case 'ops_resource_collect_all':
         return mockResources.filter((r) => r.enabled).length
     case 'ops_server_resources': {

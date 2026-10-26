@@ -49,6 +49,14 @@ export default [
                 }
             },
             {
+                path: 'topology',
+                name: 'ops-topology',
+                component: () => import('@/views/ops/pages/TopologyPage.vue'),
+                meta: {
+                    title: '依赖拓扑'
+                }
+            },
+            {
                 path: 'resources',
                 name: 'ops-resources',
                 component: () => import('@/views/ops/pages/ResourcesPage.vue'),

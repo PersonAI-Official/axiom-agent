@@ -197,6 +197,166 @@ pub struct RelatedNodeVo {
     pub node_kind: String,
 }
 
+/// 全局依赖拓扑：一层节点（服务器 / 资源 / 主机应用 / K8s 工作负载）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyGraphNodeVo {
+    pub id: String,
+    pub name: String,
+    /// `server` / `resource` / `app` / `workload`
+    pub kind: String,
+    /// 副标题：主机地址、类型名、Deployment · 集群
+    pub sub: String,
+    pub status: String,
+    /// 资源 / 应用 / 工作负载所属服务器（服务器节点为空）
+    pub server_id: String,
+}
+
+/// 全局依赖拓扑：一条边
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyGraphEdgeVo {
+    pub from: String,
+    pub to: String,
+    /// `auto` / `k8s` / `manual`；`runs_on` 表示部署关系
+    pub origin: String,
+    /// 边类型：`runs_on` / `depends`
+    pub edge_kind: String,
+    pub from_kind: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyGraphVo {
+    pub nodes: Vec<TopologyGraphNodeVo>,
+    pub edges: Vec<TopologyGraphEdgeVo>,
+    /// 图库不可用时的原因
+    pub message: String,
+}
+
+/// 全局依赖拓扑（服务器 → 应用/负载 → 中间件）
+#[tauri::command]
+pub async fn ops_resource_topology(
+    state: State<'_, AppState>,
+) -> Result<Res<TopologyGraphVo>, AppError> {
+    let Some(graph) = state.resource_topology.as_ref() else {
+        return Ok(Res::ok(TopologyGraphVo {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            message: "图库未启用".to_string(),
+        }));
+    };
+    let resources = state
+        .ops_resource_mapper
+        .select_all_for_graph()
+        .await
+        .map_err(|e| storage_err("查询资源失败", e))?;
+    let servers = graph.list_servers().unwrap_or_default();
+    let apps = graph.list_apps().unwrap_or_default();
+    let workloads = graph.list_workloads().unwrap_or_default();
+    let runs_on = graph.list_runs_on().unwrap_or_default();
+
+    let server_names: HashMap<String, String> = servers
+        .iter()
+        .map(|server| (server.id.clone(), server.name.clone()))
+        .collect();
+    let resource_server: HashMap<String, String> = resources
+        .iter()
+        .map(|resource| (resource.id.clone(), resource.server_id.clone()))
+        .collect();
+
+    let mut nodes = Vec::new();
+    for server in &servers {
+        nodes.push(TopologyGraphNodeVo {
+            id: server.id.clone(),
+            name: server.name.clone(),
+            kind: "server".to_string(),
+            sub: server.host.clone(),
+            status: server.status.clone(),
+            server_id: String::new(),
+        });
+    }
+    for resource in &resources {
+        let label = resource_profile::profile_for(&resource.type_code)
+            .map(|profile| profile.label.to_string())
+            .unwrap_or_else(|| resource.type_code.clone());
+        nodes.push(TopologyGraphNodeVo {
+            id: resource.id.clone(),
+            name: resource.name.clone(),
+            kind: "resource".to_string(),
+            sub: label,
+            status: resource.status.clone(),
+            server_id: resource.server_id.clone(),
+        });
+    }
+    for app in &apps {
+        nodes.push(TopologyGraphNodeVo {
+            id: app.id.clone(),
+            name: app.name.clone(),
+            kind: "app".to_string(),
+            sub: "主机应用".to_string(),
+            status: "unknown".to_string(),
+            server_id: app.server_id.clone(),
+        });
+    }
+    for workload in &workloads {
+        nodes.push(TopologyGraphNodeVo {
+            id: workload.id.clone(),
+            name: workload.name.clone(),
+            kind: "workload".to_string(),
+            sub: format!("{} · {}", workload.kind, workload.cluster),
+            status: "unknown".to_string(),
+            server_id: String::new(),
+        });
+    }
+
+    let resource_kind = |rid: &str| resource_server.contains_key(rid);
+    let mut edges = Vec::new();
+    for edge in &runs_on {
+        edges.push(TopologyGraphEdgeVo {
+            from: edge.from.clone(),
+            to: edge.to.clone(),
+            origin: "runs_on".to_string(),
+            edge_kind: "runs_on".to_string(),
+            from_kind: edge.from_kind.clone(),
+        });
+    }
+    for edge in graph.list_edges().unwrap_or_default() {
+        edges.push(TopologyGraphEdgeVo {
+            from: edge.from.clone(),
+            to: edge.to.clone(),
+            origin: edge.origin.clone(),
+            edge_kind: "depends".to_string(),
+            from_kind: "resource".to_string(),
+        });
+    }
+    for edge in graph.list_workload_edges().unwrap_or_default() {
+        edges.push(TopologyGraphEdgeVo {
+            from: edge.from.clone(),
+            to: edge.to.clone(),
+            origin: edge.origin.clone(),
+            edge_kind: "depends".to_string(),
+            from_kind: "workload".to_string(),
+        });
+    }
+    for edge in graph.list_app_edges().unwrap_or_default() {
+        edges.push(TopologyGraphEdgeVo {
+            from: edge.from.clone(),
+            to: edge.to.clone(),
+            origin: edge.origin.clone(),
+            edge_kind: "depends".to_string(),
+            from_kind: if resource_kind(&edge.from) { "resource" } else { "app" }.to_string(),
+        });
+    }
+    let _ = server_names;
+
+    Ok(Res::ok(TopologyGraphVo {
+        nodes,
+        edges,
+        message: String::new(),
+    }))
+}
+
 /// 资源详情 VO
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

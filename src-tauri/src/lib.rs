@@ -2249,6 +2249,7 @@ pub fn run() {
             commands::ops::ops_resource_list,
             commands::ops::ops_resource_summary,
             commands::ops::ops_resource_get,
+            commands::ops::ops_resource_topology,
             commands::ops::ops_resource_create,
             commands::ops::ops_resource_update,
             commands::ops::ops_resource_delete,

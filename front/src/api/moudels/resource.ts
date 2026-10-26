@@ -178,6 +178,34 @@ export interface ResourceDetail {
     topologyAvailable: boolean
 }
 
+/** 全局依赖拓扑节点（服务器 / 资源 / 主机应用 / K8s 工作负载） */
+export interface TopologyGraphNode {
+    id: string
+    name: string
+    kind: 'server' | 'resource' | 'app' | 'workload'
+    /** 副标题：主机地址 / 类型名 / Deployment · 集群 */
+    sub: string
+    status: string
+    /** 资源 / 应用所属服务器；服务器节点为空 */
+    serverId: string
+}
+
+/** 全局依赖拓扑边：runsOn = 部署关系，dependsOn = 依赖关系 */
+export interface TopologyGraphEdge {
+    from: string
+    to: string
+    /** auto / k8s / manual / runs_on */
+    origin: string
+    edgeKind: 'runs_on' | 'depends'
+    fromKind: string
+}
+
+export interface TopologyGraph {
+    nodes: TopologyGraphNode[]
+    edges: TopologyGraphEdge[]
+    message: string
+}
+
 /** 概览统计 */
 export interface ResourceSummary {
     total: number
@@ -356,6 +384,10 @@ const resource = {
     /** 组装「排查会话」上下文（资源 + 承载主机 + 指标 / 阈值 / 日志 / 告警） */
     chatContext(resourceId: string) {
         return invokeCommand<ResourceChatContext>('ops_resource_chat_context', { resourceId })
+    },
+    /** 全局依赖拓扑（服务器 → 应用/负载 → 中间件） */
+    topology() {
+        return invokeCommand<TopologyGraph>('ops_resource_topology')
     },
     dependencyAdd(from: string, to: string) {
         return invokeCommand<null>('ops_resource_dependency_add', { from, to })

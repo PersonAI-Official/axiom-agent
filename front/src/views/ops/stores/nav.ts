@@ -9,6 +9,7 @@ export type OpsPage =
     | 'servers'
     | 'datasources'
     | 'resources'
+    | 'topology'
     | 'chat'
     | 'schedule'
     | 'scan'
@@ -28,6 +29,7 @@ const opsPages: OpsPage[] = [
     'servers',
     'datasources',
     'resources',
+    'topology',
     'chat',
     'schedule',
     'scan',
