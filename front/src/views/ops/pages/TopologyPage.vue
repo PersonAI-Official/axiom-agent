@@ -19,7 +19,7 @@ import resourceApi, {
 const graph = ref<TopologyGraph>({ nodes: [], edges: [], message: '' })
 const loading = ref(false)
 const errorText = ref('')
-const onlyConnected = ref(true)
+const onlyConnected = ref(false)
 const keyword = ref('')
 const selectedServers = ref<string[]>([])
 const selectedTypes = ref<NodeType[]>([])
@@ -494,9 +494,7 @@ function endNetworkDrag() {
 }
 
 /* ---------- 环形图 ---------- */
-const circleNodes = computed(
-    () => graph.value.nodes.filter((node) => visibleNodeIds.value.has(node.id) && node.kind !== 'server')
-)
+const circleNodes = computed(() => graph.value.nodes.filter((node) => visibleNodeIds.value.has(node.id)))
 
 const inDegree = computed(() => {
     const map = new Map<string, number>()
@@ -512,7 +510,7 @@ const CIRCLE_SIZE = 780
 const CIRCLE_RADIUS = 306
 
 const circleLayout = computed(() => {
-    const groups: NodeType[] = ['workload', 'process', 'app', 'middleware']
+    const groups: NodeType[] = ['server', 'workload', 'process', 'app', 'middleware']
     const ordered: TopologyGraphNode[] = []
     for (const type of groups) {
         ordered.push(
@@ -552,7 +550,16 @@ function circlePoint(id: string) {
     return circleLayout.value.positions.get(id) ?? { x: CIRCLE_SIZE / 2, y: CIRCLE_SIZE / 2, type: 'middleware' as NodeType }
 }
 
+function showCircleLabel(node: TopologyGraphNode) {
+    if (activeIds.value) return isActiveNode(node.id)
+    if (circleNodes.value.length <= 90) {
+        return node.kind === 'server' || (inDegree.value.get(node.id) ?? 0) > 0
+    }
+    return (inDegree.value.get(node.id) ?? 0) > 0
+}
+
 function circleNodeRadius(node: TopologyGraphNode) {
+    if (node.kind === 'server') return 9
     return 6 + Math.min(14, (inDegree.value.get(node.id) ?? 0) * 2.6)
 }
 
@@ -566,6 +573,16 @@ const circleEdges = computed(() =>
     graph.value.edges.filter(
         (edge) =>
             edge.edgeKind === 'depends' &&
+            visibleNodeIds.value.has(edge.from) &&
+            visibleNodeIds.value.has(edge.to) &&
+            edgeOriginVisible(edge)
+    )
+)
+
+const circleDeployEdges = computed(() =>
+    graph.value.edges.filter(
+        (edge) =>
+            edge.edgeKind === 'runs_on' &&
             visibleNodeIds.value.has(edge.from) &&
             visibleNodeIds.value.has(edge.to) &&
             edgeOriginVisible(edge)
@@ -819,8 +836,8 @@ watch(viewMode, async (mode) => {
       <!-- 环形图 -->
       <div v-else class="circle-panel ops-card">
         <div class="map-tools">
-          <span class="ops-mono-tag">节点 {{ circleNodes.length }} · 依赖 {{ circleEdges.length }}</span>
-          <span class="map-hint">圆越大 = 被依赖越多；弦越密 = 这块依赖越重</span>
+          <span class="ops-mono-tag">节点 {{ circleNodes.length }}（服务器 {{ stats.servers }}） · 依赖 {{ circleEdges.length }} · 部署 {{ circleDeployEdges.length }}</span>
+          <span class="map-hint">圆越大 = 被依赖越多；服务器是灰色圆点，点它看部署关系</span>
           <div class="zoom-ctl">
             <button class="zoom-btn" title="缩小" @click="zoomButton('circle', 0.85)">−</button>
             <span class="zoom-value ops-mono-tag">{{ zoomPercent('circle') }}%</span>
@@ -875,7 +892,7 @@ watch(viewMode, async (mode) => {
                 stroke-width="1.5"
               />
               <text
-                v-if="(activeIds ? isActiveNode(node.id) : true) && ((inDegree.get(node.id) ?? 0) > 0 || hoveredId === node.id || selectedId === node.id)"
+                v-if="showCircleLabel(node)"
                 :x="circleLabel(node).x"
                 :y="circleLabel(node).y"
                 :text-anchor="circleLabel(node).anchor"

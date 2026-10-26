@@ -104,7 +104,7 @@ const visibleResources = computed(() =>
 
 /** 拓扑图里的「自动发现、尚未纳管」节点：主机应用 + K8s 负载 */
 const discovered = ref<TopologyGraph>({ nodes: [], edges: [], message: '' })
-const discoveredAll = ref(false)
+const showUnmanaged = ref(true)
 
 const discoveredRows = computed(() => {
     const servers = new Map(
@@ -143,12 +143,23 @@ const discoveredRows = computed(() => {
         .sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
 })
 
-/** 默认只展示有关系的（136 个 K8s 负载里大部分没有依赖，全展开没有信息量） */
-const visibleDiscovered = computed(() =>
-    discoveredAll.value
-        ? discoveredRows.value
-        : discoveredRows.value.filter((row) => row.deps > 0 || row.hosts)
-)
+/** 合并成一张表：纳管资产在前，自动发现（未纳管）在后 */
+const mergedRows = computed(() => {
+    const rows: Array<
+        | { key: string; type: 'managed'; item: ResourceListItem }
+        | { key: string; type: 'discovered'; row: (typeof discoveredRows.value)[number] }
+    > = visibleResources.value.map((item) => ({ key: `m:${item.id}`, type: 'managed', item }))
+    const filtered = Boolean(kind.value || typeCode.value || status.value || onlyProblem.value)
+    if (!showUnmanaged.value || filtered) return rows
+    const kw = keyword.value.trim().toLowerCase()
+    for (const row of discoveredRows.value) {
+        if (kw && !`${row.name} ${row.hosts}`.toLowerCase().includes(kw)) continue
+        rows.push({ key: `d:${row.id}`, type: 'discovered', row })
+    }
+    return rows
+})
+
+const unmanagedCount = computed(() => mergedRows.value.filter((row) => row.type === 'discovered').length)
 
 async function loadAll(showLoading = true) {
     if (showLoading) loading.value = true
@@ -413,6 +424,10 @@ onBeforeUnmount(() => {
         <input v-model="onlyProblem" type="checkbox" />
         <span>只看有问题的</span>
       </label>
+      <label class="filter-check ops-mono-tag" title="同时展示依赖拓扑里自动发现、尚未纳管的进程 / 应用 / K8s 负载">
+        <input v-model="showUnmanaged" type="checkbox" />
+        <span>显示未纳管</span>
+      </label>
       <button class="ops-btn-ghost header-btn" :disabled="loading" @click="loadAll()">
         <RefreshCw :size="14" :class="{ 'ops-animate-spin': loading }" />
         刷新
@@ -437,40 +452,45 @@ onBeforeUnmount(() => {
         </thead>
         <tbody>
           <tr
-            v-for="item in visibleResources"
-            :key="item.id"
+            v-for="entry in mergedRows"
+            :key="entry.key"
             class="asset-row"
-            :class="{ 'is-problem': isProblem(item), 'is-disabled': !item.enabled }"
-            @click="openDetail(item)"
+            :class="
+              entry.type === 'managed'
+                ? { 'is-problem': isProblem(entry.item), 'is-disabled': !entry.item.enabled }
+                : 'is-unmanaged'
+            "
+            @click="entry.type === 'managed' && openDetail(entry.item)"
           >
+            <template v-if="entry.type === 'managed'">
             <td>
               <span class="status-cell">
-                <span class="ops-dot" :class="statusDot(item)" />
-                <span class="status-text">{{ statusText(item) }}</span>
+                <span class="ops-dot" :class="statusDot(entry.item)" />
+                <span class="status-text">{{ statusText(entry.item) }}</span>
                 <span
-                  v-if="item.needsAuth"
+                  v-if="entry.item.needsAuth"
                   class="auth-badge"
                   title="采集已连通但鉴权失败，点击补充账号/密码"
-                  @click.stop="openEdit(item)"
+                  @click.stop="openEdit(entry.item)"
                 >需认证</span>
-                <span v-if="item.dataPlane !== 'collect'" class="plane-badge ops-mono-tag">{{ item.dataPlaneLabel }}</span>
+                <span v-if="entry.item.dataPlane !== 'collect'" class="plane-badge ops-mono-tag">{{ entry.item.dataPlaneLabel }}</span>
               </span>
             </td>
             <td>
               <div class="name-cell">
-                <span class="name">{{ item.name }}</span>
+                <span class="name">{{ entry.item.name }}</span>
                 <span class="sub ops-mono-tag">
-                  {{ item.typeLabel }}
-                  <template v-if="item.kind === 'app'"> · {{ item.memberCount }} 个实例</template>
-                  <template v-else-if="item.kind === 'middleware' && item.appName"> · 归属 {{ item.appName }}</template>
+                  {{ entry.item.typeLabel }}
+                  <template v-if="entry.item.kind === 'app'"> · {{ entry.item.memberCount }} 个实例</template>
+                  <template v-else-if="entry.item.kind === 'middleware' && entry.item.appName"> · 归属 {{ entry.item.appName }}</template>
                 </span>
               </div>
             </td>
-            <td class="ops-mono addr">{{ item.address || '—' }}</td>
+            <td class="ops-mono addr">{{ entry.item.address || '—' }}</td>
             <td>
-              <div v-if="diagnosticLines(item).length" class="metric-list">
+              <div v-if="diagnosticLines(entry.item).length" class="metric-list">
                 <div
-                  v-for="(diag, index) in diagnosticLines(item)"
+                  v-for="(diag, index) in diagnosticLines(entry.item)"
                   :key="diag.key"
                   class="metric-line"
                   :class="{ 'metric-line--primary': index === 0 }"
@@ -479,8 +499,8 @@ onBeforeUnmount(() => {
                   <span
                     class="metric-value"
                     :class="{
-                      'ops-tone-danger': item.status === 'offline' && index === 0,
-                      'ops-tone-warn': item.status === 'warning' && index === 0,
+                      'ops-tone-danger': entry.item.status === 'offline' && index === 0,
+                      'ops-tone-warn': entry.item.status === 'warning' && index === 0,
                     }"
                   >
                     {{ formatMetric(diag.value, '', diag.precision)
@@ -491,38 +511,63 @@ onBeforeUnmount(() => {
               <span v-else class="ops-mono-tag ops-text-faint">仅探活</span>
             </td>
             <td>
-              <Sparkline v-if="item.trend.length > 1" :data="item.trend" :height="24" :fill="false" />
+              <Sparkline v-if="entry.item.trend.length > 1" :data="entry.item.trend" :height="24" :fill="false" />
               <span v-else class="ops-mono-tag ops-text-faint">—</span>
             </td>
             <td>
-              <span v-if="item.alertCount" class="alert-badge" :class="{ critical: item.status === 'offline' }">
-                <AlertTriangle :size="11" />{{ item.alertCount }}
+              <span v-if="entry.item.alertCount" class="alert-badge" :class="{ critical: entry.item.status === 'offline' }">
+                <AlertTriangle :size="11" />{{ entry.item.alertCount }}
               </span>
               <span v-else class="ops-mono-tag ops-text-faint">—</span>
             </td>
-            <td class="ops-mono-tag host">{{ item.serverName || '—' }}</td>
+            <td class="ops-mono-tag host">{{ entry.item.serverName || '—' }}</td>
             <td class="th-right">
               <div class="row-actions" @click.stop>
                 <button
                     class="icon-btn"
                     title="会话：让智能体排查这个中间件"
                     :disabled="openingChat"
-                    @click="openChat(item)"
+                    @click="openChat(entry.item)"
                 >
                     <MessagesSquare :size="14" />
                 </button>
-                <button class="icon-btn" title="立即检测" @click="quickTest(item)"><Play :size="14" /></button>
-                <button class="icon-btn" title="编辑" @click="openEdit(item)"><Pencil :size="14" /></button>
-                <button class="icon-btn danger" title="删除" @click="removeResource(item)"><Trash2 :size="14" /></button>
+                <button class="icon-btn" title="立即检测" @click="quickTest(entry.item)"><Play :size="14" /></button>
+                <button class="icon-btn" title="编辑" @click="openEdit(entry.item)"><Pencil :size="14" /></button>
+                <button class="icon-btn danger" title="删除" @click="removeResource(entry.item)"><Trash2 :size="14" /></button>
               </div>
             </td>
+            </template>
+            <template v-else>
+              <td>
+                <span class="status-cell">
+                  <span class="ops-dot" />
+                  <span class="status-text">未纳管</span>
+                  <span class="plane-badge ops-mono-tag">自动发现</span>
+                </span>
+              </td>
+              <td>
+                <div class="name-cell">
+                  <span class="name">{{ entry.row.name }}</span>
+                  <span class="sub ops-mono-tag">
+                    {{ entry.row.kindLabel }} ·
+                    {{ entry.row.kind === 'workload' ? 'K8s 对象引用' : '连接观测' }}
+                  </span>
+                </div>
+              </td>
+              <td class="ops-mono addr">—</td>
+              <td><span class="ops-mono-tag">依赖 {{ entry.row.deps || 0 }} 个中间件</span></td>
+              <td><span class="ops-mono-tag ops-text-faint">—</span></td>
+              <td><span class="ops-mono-tag ops-text-faint">—</span></td>
+              <td class="ops-mono-tag host">{{ entry.row.hosts || '—' }}</td>
+              <td class="th-right"><span class="ops-mono-tag ops-text-faint">未纳管</span></td>
+            </template>
           </tr>
         </tbody>
       </table>
       </div>
 
       <div v-if="loading && !resources.length" class="empty-row">加载中…</div>
-      <div v-else-if="!visibleResources.length" class="empty-row">
+      <div v-else-if="!mergedRows.length" class="empty-row">
         <template v-if="onlyProblem">当前没有异常资产，全部采集正常</template>
         <template v-else>
           还没有纳管任何中间件：点「自动发现」从已采集主机的服务基线里导入，或手动「新增资源」
@@ -530,46 +575,10 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="table-foot">
-        <span>共 {{ visibleResources.length }} 个资产</span>
+        <span>
+          共 {{ visibleResources.length }} 个纳管资产<template v-if="unmanagedCount">，另有 {{ unmanagedCount }} 个自动发现（未纳管）</template>
+        </span>
       </div>
-    </div>
-
-    <!-- 拓扑图里有、但还没纳管的节点：主机应用 / K8s 负载（只读，避免和纳管清单混在一起） -->
-    <div class="ops-card discovered-card">
-      <div class="discovered-head">
-        <div>
-          <span class="discovered-title">自动发现的进程 / 应用 / K8s 负载</span>
-          <span class="discovered-sub">来自依赖拓扑，尚未纳管（无采集、无告警），可在拓扑页查看关系</span>
-        </div>
-        <label class="filter-check ops-mono-tag discovered-toggle">
-          <input v-model="discoveredAll" type="checkbox" />
-          <span>显示全部</span>
-        </label>
-        <span class="discovered-count ops-mono-tag">{{ visibleDiscovered.length }} / {{ discoveredRows.length }}</span>
-      </div>
-      <div v-if="visibleDiscovered.length" class="table-scroll">
-        <table class="asset-table discovered-table">
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>类型</th>
-              <th>运行主机</th>
-              <th>依赖中间件</th>
-              <th>发现来源</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in visibleDiscovered" :key="row.id">
-              <td class="discovered-name" :title="row.name">{{ row.name }}</td>
-              <td class="ops-mono-tag">{{ row.kindLabel }}</td>
-              <td class="ops-mono">{{ row.hosts || '—' }}</td>
-              <td class="ops-mono">{{ row.deps || '—' }}</td>
-              <td class="ops-mono-tag">{{ row.kind === 'workload' ? 'K8s 对象引用' : '连接观测' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div v-else class="empty-row">暂无有关联的自动发现进程 / 负载</div>
     </div>
 
     <ResourceDetailDrawer
@@ -874,44 +883,4 @@ onBeforeUnmount(() => {
   color: var(--app-text-secondary);
 }
 
-.discovered-card {
-  margin-top: 12px;
-}
-
-.discovered-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--app-line);
-}
-
-.discovered-title {
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--app-text);
-}
-
-.discovered-sub {
-  margin-left: 8px;
-  font-size: 11px;
-  color: var(--app-text-muted);
-}
-
-.discovered-count {
-  flex: 0 0 auto;
-}
-
-.discovered-toggle {
-  margin-left: auto;
-}
-
-.discovered-name {
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-}
 </style>
