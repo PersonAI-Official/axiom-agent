@@ -33,7 +33,7 @@ const dataPlane = ref<ResourceDataPlane>('collect')
 const address = ref('')
 const credential = ref('')
 const clearCredential = ref(false)
-const installType = ref<'direct' | 'docker' | 'podman'>('direct')
+const installType = ref<'direct' | 'docker' | 'podman' | 'k8s'>('direct')
 const probeUrl = ref('')
 const paramsJson = ref('{}')
 const tags = ref('')
@@ -63,7 +63,7 @@ function reset() {
     address.value = editing?.address ?? ''
     credential.value = ''
     clearCredential.value = false
-    installType.value = (editing?.installType as 'direct' | 'docker' | 'podman') ?? 'direct'
+    installType.value = (editing?.installType as 'direct' | 'docker' | 'podman' | 'k8s') ?? 'direct'
     probeUrl.value = ''
     paramsJson.value = '{}'
     tags.value = editing?.tags ?? ''
@@ -228,6 +228,7 @@ const kindGroups = computed(() => {
             <el-option label="直接部署" value="direct" />
             <el-option label="Docker" value="docker" />
             <el-option label="Podman" value="podman" />
+            <el-option label="K8s" value="k8s" />
           </el-select>
         </label>
         <label class="field field--wide">

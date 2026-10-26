@@ -6,7 +6,7 @@
 //! - 指标走通用键值表（`ops_resource_metric`），类型语义由 `resource_profile` 解释
 //! - 依赖关系（DEPENDS_ON）只存 Grafeo 图库；承载主机 / 归属应用是一跳字段
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tauri::State;
 
@@ -119,10 +119,23 @@ pub struct ResourceListItemVo {
     pub diagnostic_unit: String,
     pub diagnostic_value: Option<f64>,
     pub alert_count: i64,
+    /// 列表展示的多诊断指标（最多 3 个，按 profile 声明顺序；缺值的跳过）
+    pub diagnostics: Vec<DiagnosticItemVo>,
     /// 趋势微图数值（诊断指标最近若干个采样点，按时间正序）
     pub trend: Vec<f64>,
     /// 成员实例数（kind=app）
     pub member_count: i64,
+}
+
+/// 列表里的单个诊断指标（多诊断指标展示用）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticItemVo {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub value: f64,
+    pub text: Option<String>,
 }
 
 /// 指标当前值 VO
@@ -177,6 +190,8 @@ pub struct RelatedNodeVo {
     pub name: String,
     pub status: String,
     pub type_label: String,
+    /// 关系来源：`auto` = 运行期连接自动推断；`manual` = 人工登记
+    pub origin: String,
 }
 
 /// 资源详情 VO
@@ -412,6 +427,24 @@ async fn build_list_items(
             })
             .unwrap_or_default();
         let diagnostic_value = values.get(&diagnostic_key).map(|(v, _)| *v);
+        // 多诊断指标：profile 里标了 diagnostic 的按顺序取，最多 3 个；
+        // 目的不是堆指标，而是让「可达 / 连接堆积 / 磁盘水位」这类并列信号同屏可见。
+        let mut diagnostics: Vec<DiagnosticItemVo> = Vec::new();
+        if let Some(p) = profile {
+            for def in p.metrics.iter().filter(|d| d.is_diagnostic()) {
+                let Some((value, text)) = values.get(def.key) else { continue };
+                diagnostics.push(DiagnosticItemVo {
+                    key: def.key.to_string(),
+                    label: def.label.to_string(),
+                    unit: def.unit.to_string(),
+                    value: *value,
+                    text: text.clone(),
+                });
+                if diagnostics.len() >= 3 {
+                    break;
+                }
+            }
+        }
         // 未恢复告警数（资源实体维度）
         let alert_count = state
             .ops_alert_mapper
@@ -484,6 +517,7 @@ async fn build_list_items(
             diagnostic_unit: diagnostic.map(|d| d.unit.to_string()).unwrap_or_default(),
             diagnostic_value,
             alert_count,
+            diagnostics,
             trend,
             member_count,
         });
@@ -728,7 +762,20 @@ pub async fn ops_resource_get(
             .map_err(|e| storage_err("查询资源清单失败", e))?;
         let by_id: HashMap<String, OpsResourcePo> =
             all.into_iter().map(|r| (r.id.clone(), r)).collect();
-        let to_node = |rid: String| -> RelatedNodeVo {
+        // 自动推断边集合：(from,to)，用于在抽屉里标「自动」
+        let auto_pairs: HashSet<(String, String)> = graph
+            .list_edges()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.origin == crate::config::resource_topology::ORIGIN_AUTO)
+            .map(|e| (e.from, e.to))
+            .collect();
+        let to_node = |rid: String, from: &str, to: &str| -> RelatedNodeVo {
+            let origin = if auto_pairs.contains(&(from.to_string(), to.to_string())) {
+                crate::config::resource_topology::ORIGIN_AUTO
+            } else {
+                crate::config::resource_topology::ORIGIN_MANUAL
+            };
             match by_id.get(&rid) {
                 Some(r) => RelatedNodeVo {
                     id: r.id.clone(),
@@ -737,21 +784,28 @@ pub async fn ops_resource_get(
                     type_label: resource_profile::profile_for(&r.type_code)
                         .map(|p| p.label.to_string())
                         .unwrap_or_else(|| r.type_code.clone()),
+                    origin: origin.to_string(),
                 },
                 None => RelatedNodeVo {
                     id: rid.clone(),
                     name: rid,
                     status: "unknown".to_string(),
                     type_label: String::new(),
+                    origin: origin.to_string(),
                 },
             }
         };
-        upstream = graph.upstream_of(&id).unwrap_or_default().into_iter().map(to_node).collect();
+        upstream = graph
+            .upstream_of(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rid| to_node(rid.clone(), &rid, &id))
+            .collect();
         downstream = graph
             .downstream_of(&id)
             .unwrap_or_default()
             .into_iter()
-            .map(to_node)
+            .map(|rid| to_node(rid.clone(), &id, &rid))
             .collect();
     }
     let members = if resource.kind == "app" {
@@ -778,6 +832,7 @@ pub async fn ops_resource_get(
                 name: server.name,
                 status: server.status,
                 type_label: "主机".to_string(),
+                origin: String::new(),
             })
     };
 
@@ -851,7 +906,7 @@ pub async fn ops_resource_create(
             .install_type
             .as_deref()
             .map(str::trim)
-            .filter(|v| matches!(*v, "direct" | "docker" | "podman"))
+            .filter(|v| matches!(*v, "direct" | "docker" | "podman" | "k8s"))
             .unwrap_or("direct")
             .to_string(),
         service_record_id: String::new(),
@@ -934,7 +989,7 @@ pub async fn ops_resource_update(
         resource.data_plane = plane.as_str().to_string();
     }
     if let Some(install) = payload.install_type.as_deref() {
-        if matches!(install, "direct" | "docker" | "podman") {
+        if matches!(install, "direct" | "docker" | "podman" | "k8s") {
             resource.install_type = install.to_string();
         }
     }

@@ -184,6 +184,17 @@ function fmtTime(value?: string | null): string {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
+/** 部署方式展示名（库里存 code，页面不直接露出 k8s / docker 这类小写 code） */
+function installTypeLabel(value: string): string {
+    const labels: Record<string, string> = {
+        direct: '直接部署',
+        docker: 'Docker',
+        podman: 'Podman',
+        k8s: 'K8s',
+    }
+    return labels[value] ?? value
+}
+
 function shortText(value: string, limit: number): string {
     return value.length > limit ? `${value.slice(0, limit)}…` : value
 }
@@ -372,7 +383,7 @@ const alertLevelLabel: Record<string, string> = {
         <span class="badge">{{ detail.resource.address || '未填地址' }}</span>
         <span v-if="detail.host" class="badge" :class="{ clickable: true }" @click="detail.host && emit('select', detail.host.id)">主机 {{ detail.host.name }}</span>
         <span class="badge">{{ shortText(detail.resource.statusText || detail.resource.status, 46) }}</span>
-        <span v-if="detail.resource.installType !== 'direct'" class="badge">{{ detail.resource.installType }}</span>
+        <span v-if="detail.resource.installType !== 'direct'" class="badge">{{ installTypeLabel(detail.resource.installType) }}</span>
       </div>
 
       <div class="actions-row">
@@ -535,6 +546,7 @@ const alertLevelLabel: Record<string, string> = {
                 <span class="ops-dot" :class="node.status === 'online' ? 'ops-dot--ok' : node.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--danger'" />
                 <button class="link-btn" @click="emit('select', node.id)">{{ node.name }}</button>
                 <span class="ops-mono-tag ops-text-faint">{{ node.typeLabel }}</span>
+                <span v-if="node.origin === 'auto'" class="dep-auto ops-mono-tag">自动</span>
                 <div class="spacer" />
                 <button class="link-btn danger" :disabled="depBusy" @click="removeDependency(node.id, 'down')">解除</button>
               </div>
@@ -546,6 +558,7 @@ const alertLevelLabel: Record<string, string> = {
                 <span class="ops-dot" :class="node.status === 'online' ? 'ops-dot--ok' : node.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--danger'" />
                 <button class="link-btn" @click="emit('select', node.id)">{{ node.name }}</button>
                 <span class="ops-mono-tag ops-text-faint">{{ node.typeLabel }}</span>
+                <span v-if="node.origin === 'auto'" class="dep-auto ops-mono-tag">自动</span>
                 <div class="spacer" />
                 <button class="link-btn danger" :disabled="depBusy" @click="removeDependency(node.id, 'up')">解除</button>
               </div>
@@ -855,6 +868,14 @@ const alertLevelLabel: Record<string, string> = {
   flex-direction: column;
   gap: 4px;
   .dep-title { display: flex; align-items: center; gap: 4px; color: var(--app-text-tertiary); }
+}
+
+.dep-auto {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--app-line);
+  color: var(--app-text-tertiary);
 }
 
 .dep-row {
