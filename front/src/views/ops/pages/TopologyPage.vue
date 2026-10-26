@@ -19,7 +19,7 @@ import resourceApi, {
 const graph = ref<TopologyGraph>({ nodes: [], edges: [], message: '' })
 const loading = ref(false)
 const errorText = ref('')
-const onlyConnected = ref(false)
+const excludeOrphans = ref(true)
 const keyword = ref('')
 const selectedServers = ref<string[]>([])
 const selectedTypes = ref<NodeType[]>([])
@@ -123,6 +123,19 @@ function kindLabel(node: TopologyGraphNode) {
     return '主机应用'
 }
 
+function statusLabel(node: TopologyGraphNode) {
+    switch (node.status) {
+    case 'online':
+        return '正常'
+    case 'warning':
+        return '告警中'
+    case 'offline':
+        return '不可达'
+    default:
+        return node.kind === 'server' ? '未知' : '未采集'
+    }
+}
+
 function originLabel(origin: string) {
     if (origin === 'k8s') return 'K8s'
     if (origin === 'auto') return '自动'
@@ -194,26 +207,6 @@ const serverIdsByNode = computed(() => {
     return map
 })
 
-/** 真正参与依赖的节点（有 DEPENDS_ON 边） */
-const dependsNodeIds = computed(() => {
-    const set = new Set<string>()
-    for (const edge of graph.value.edges) {
-        if (edge.edgeKind !== 'depends') continue
-        set.add(edge.from)
-        set.add(edge.to)
-    }
-    return set
-})
-
-/** 依赖节点所在的服务器（默认视图保留这些服务器做归属） */
-const relevantServerIds = computed(() => {
-    const set = new Set<string>()
-    for (const id of dependsNodeIds.value) {
-        for (const serverId of serverIdsByNode.value.get(id) ?? []) set.add(serverId)
-    }
-    return set
-})
-
 const connectedIds = computed(() => {
     const set = new Set<string>()
     for (const edge of graph.value.edges) {
@@ -229,12 +222,8 @@ const visibleNodeIds = computed(() => {
     const typeFilter = new Set(selectedTypes.value)
     const set = new Set<string>()
     for (const node of graph.value.nodes) {
-        // 默认只保留有依赖关系的节点 + 它们所在服务器，避免把 130+ 个只有部署边的负载全画出来
-        if (onlyConnected.value) {
-            const relevant =
-                dependsNodeIds.value.has(node.id) || (node.kind === 'server' && relevantServerIds.value.has(node.id))
-            if (!relevant) continue
-        }
+        // 排除孤儿：没有任何一条边（依赖 / 部署都没有）的节点不入图
+        if (excludeOrphans.value && !connectedIds.value.has(node.id)) continue
         if (typeFilter.size && !typeFilter.has(nodeType(node))) continue
         if (serverFilter.size) {
             const hosts = serverIdsByNode.value.get(node.id) ?? new Set<string>()
@@ -771,9 +760,9 @@ watch(viewMode, async (mode) => {
       >
         <el-option v-for="item in originOptions" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
-      <label class="filter-check ops-mono-tag" title="只显示有 DEPENDS_ON 依赖边的节点及所在服务器">
-        <input v-model="onlyConnected" type="checkbox" />
-        <span>只看有依赖的</span>
+      <label class="filter-check ops-mono-tag" title="隐藏没有任何依赖或部署连线的孤立节点">
+        <input v-model="excludeOrphans" type="checkbox" />
+        <span>排除孤儿</span>
       </label>
       <div class="topo-legend ops-mono-tag">
         <span class="legend-item"><i class="legend-line auto"></i>自动依赖</span>
@@ -949,6 +938,10 @@ watch(viewMode, async (mode) => {
           <div>
             <div class="side-name">{{ selected.name }}</div>
             <div class="side-sub">{{ kindLabel(selected) }} · {{ selected.sub }}</div>
+            <div class="side-status" :class="`is-${selected.status || 'unknown'}`">
+              <i class="status-dot" />
+              {{ statusLabel(selected) }}
+            </div>
           </div>
           <button class="side-close" @click="selectedId = ''"><X :size="14" /></button>
         </div>
@@ -1358,6 +1351,52 @@ watch(viewMode, async (mode) => {
   margin-top: 3px;
   font-size: 11px;
   color: var(--app-text-muted);
+}
+
+.side-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--app-bg);
+  color: var(--app-text-muted);
+
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #9ca3af;
+  }
+
+  &.is-online {
+    color: #1f8a5b;
+    background: rgba(34, 160, 107, 0.1);
+
+    .status-dot {
+      background: #22a06b;
+    }
+  }
+
+  &.is-warning {
+    color: #b45309;
+    background: rgba(217, 119, 6, 0.12);
+
+    .status-dot {
+      background: #d97706;
+    }
+  }
+
+  &.is-offline {
+    color: #b91c1c;
+    background: rgba(220, 38, 38, 0.1);
+
+    .status-dot {
+      background: #dc2626;
+    }
+  }
 }
 
 .side-close {
