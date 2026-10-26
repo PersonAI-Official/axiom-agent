@@ -537,6 +537,7 @@ function detailOf(resource: MockResource): ResourceDetail {
             status: 'online',
             typeLabel: '主机',
             origin: '',
+            nodeKind: 'host',
         }
         : null
     return {

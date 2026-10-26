@@ -21,6 +21,8 @@ pub const EDGE_DEPENDS_ON: &str = "DEPENDS_ON";
 pub const ORIGIN_MANUAL: &str = "manual";
 /// 边来源：依赖自动发现（运行期连接观测）
 pub const ORIGIN_AUTO: &str = "auto";
+/// 边来源：K8s 对象（工作负载 env / ConfigMap 里的地址引用）
+pub const ORIGIN_K8S: &str = "k8s";
 
 /// 资源拓扑图
 pub struct ResourceTopology {
@@ -37,6 +39,17 @@ pub struct TopologyNode {
     pub kind: String,
     pub type_code: String,
     pub status: String,
+}
+
+/// K8s 工作负载节点（图内节点，非 SQLite 资源）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyWorkload {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub namespace: String,
+    pub cluster: String,
 }
 
 /// 一条依赖边
@@ -206,10 +219,10 @@ impl ResourceTopology {
             let to = value_to_string(row.get(1));
             let origin = {
                 let value = value_to_string(row.get(2));
-                if value == ORIGIN_AUTO {
-                    ORIGIN_AUTO.to_string()
-                } else {
-                    ORIGIN_MANUAL.to_string()
+                match value.as_str() {
+                    ORIGIN_AUTO => ORIGIN_AUTO.to_string(),
+                    ORIGIN_K8S => ORIGIN_K8S.to_string(),
+                    _ => ORIGIN_MANUAL.to_string(),
                 }
             };
             edges.push(TopologyEdge { from, to, origin });
@@ -231,6 +244,156 @@ impl ResourceTopology {
             "MATCH (a:Resource {{rid: '{from_id}'}})-[r:DEPENDS_ON]->(b:Resource {{rid: '{to_id}'}}) \
              WHERE r.origin = '{origin}' DELETE r"
         ))
+    }
+
+    /// 写入/刷新 K8s 工作负载节点（幂等）
+    ///
+    /// 工作负载不是 SQLite 资源：`ops_resource` 只登记中间件/应用，K8s 的 Deployment 等
+    /// 只存在于图里，用 `:Workload` 与资源节点区分，属性仅用于详情抽屉展示。
+    pub fn upsert_workload_node(
+        &self,
+        rid: &str,
+        name: &str,
+        kind: &str,
+        namespace: &str,
+        cluster: &str,
+    ) -> Result<(), String> {
+        let rid = escape(rid)?;
+        let name = escape_text(name)?;
+        let kind = escape_text(kind)?;
+        let namespace = escape_text(namespace)?;
+        let cluster = escape_text(cluster)?;
+        if self.workload_exists(&rid)? {
+            self.run(&format!(
+                "MATCH (n:Workload {{rid: '{rid}'}}) \
+                 SET n.name = '{name}', n.kind = '{kind}', n.namespace = '{namespace}', n.cluster = '{cluster}'"
+            ))
+        } else {
+            self.run(&format!(
+                "CREATE (:Workload {{rid: '{rid}', name: '{name}', kind: '{kind}', \
+                 namespace: '{namespace}', cluster: '{cluster}'}})"
+            ))
+        }
+    }
+
+    /// 删除工作负载节点及其全部边（幂等；清理已消失的 K8s 工作负载）
+    pub fn delete_workload_node(&self, rid: &str) -> Result<(), String> {
+        let rid = escape(rid)?;
+        self.run(&format!(
+            "MATCH (n:Workload {{rid: '{rid}'}}) DETACH DELETE n"
+        ))
+    }
+
+    /// 工作负载 → 资源 的依赖边（幂等；两端必须已存在，避免造出假的资源节点）
+    pub fn add_workload_edge(
+        &self,
+        workload_rid: &str,
+        resource_rid: &str,
+        origin: &str,
+    ) -> Result<bool, String> {
+        if workload_rid == resource_rid {
+            return Ok(false);
+        }
+        let from_id = escape(workload_rid)?;
+        let to_id = escape(resource_rid)?;
+        let origin = escape_origin(origin);
+        if !self.workload_exists(workload_rid)? || !self.node_exists(resource_rid)? {
+            return Ok(false);
+        }
+        if self.workload_edge_exists(workload_rid, resource_rid)? {
+            return Ok(false);
+        }
+        self.run(&format!(
+            "MATCH (a:Workload {{rid: '{from_id}'}}), (b:Resource {{rid: '{to_id}'}}) \
+             CREATE (a)-[:DEPENDS_ON {{origin: '{origin}'}}]->(b)"
+        ))?;
+        Ok(true)
+    }
+
+    fn workload_edge_exists(&self, workload_rid: &str, resource_rid: &str) -> Result<bool, String> {
+        let from_id = escape(workload_rid)?;
+        let to_id = escape(resource_rid)?;
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(&format!(
+                "MATCH (a:Workload {{rid: '{from_id}'}})-[r:DEPENDS_ON]->(b:Resource {{rid: '{to_id}'}}) \
+                 RETURN r"
+            ))
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(!result.rows().is_empty())
+    }
+
+    /// 删除指定来源的工作负载依赖边（清理用）
+    pub fn remove_workload_edge(
+        &self,
+        workload_rid: &str,
+        resource_rid: &str,
+        origin: &str,
+    ) -> Result<(), String> {
+        let from_id = escape(workload_rid)?;
+        let to_id = escape(resource_rid)?;
+        let origin = escape_origin(origin);
+        self.run(&format!(
+            "MATCH (a:Workload {{rid: '{from_id}'}})-[r:DEPENDS_ON]->(b:Resource {{rid: '{to_id}'}}) \
+             WHERE r.origin = '{origin}' DELETE r"
+        ))
+    }
+
+    /// 全部工作负载依赖边（from → to + 来源），详情抽屉标来源用
+    pub fn list_workload_edges(&self) -> Result<Vec<TopologyEdge>, String> {
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(
+                "MATCH (a:Workload)-[r:DEPENDS_ON]->(b:Resource) \
+                 RETURN a.rid AS from, b.rid AS to, r.origin AS origin",
+            )
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(result
+            .rows()
+            .iter()
+            .map(|row| TopologyEdge {
+                from: value_to_string(row.first()),
+                to: value_to_string(row.get(1)),
+                origin: match value_to_string(row.get(2)).as_str() {
+                    ORIGIN_AUTO => ORIGIN_AUTO.to_string(),
+                    ORIGIN_K8S => ORIGIN_K8S.to_string(),
+                    _ => ORIGIN_MANUAL.to_string(),
+                },
+            })
+            .collect())
+    }
+
+    pub fn workload_exists(&self, rid: &str) -> Result<bool, String> {
+        let rid = escape(rid)?;
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(&format!(
+                "MATCH (n:Workload {{rid: '{rid}'}}) RETURN n.rid AS rid"
+            ))
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(!result.rows().is_empty())
+    }
+
+    /// 全部 K8s 工作负载节点（节点属性：rid / name / kind / namespace / cluster）
+    pub fn list_workloads(&self) -> Result<Vec<TopologyWorkload>, String> {
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(
+                "MATCH (n:Workload) RETURN n.rid AS rid, n.name AS name, n.kind AS kind, \
+                 n.namespace AS namespace, n.cluster AS cluster",
+            )
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(result
+            .rows()
+            .iter()
+            .map(|row| TopologyWorkload {
+                id: value_to_string(row.first()),
+                name: value_to_string(row.get(1)),
+                kind: value_to_string(row.get(2)),
+                namespace: value_to_string(row.get(3)),
+                cluster: value_to_string(row.get(4)),
+            })
+            .collect())
     }
 
     /// 全部节点（图视图用；属性可能落后于 SQLite，页面以 SQLite 为准合并展示）
@@ -261,7 +424,7 @@ impl ResourceTopology {
         let session = self.db.session();
         let result = session
             .execute_cypher(&format!(
-                "MATCH (a:Resource)-[:DEPENDS_ON*1..3]->(b:Resource {{rid: '{rid}'}}) \
+                "MATCH (a)-[:DEPENDS_ON*1..3]->(b:Resource {{rid: '{rid}'}}) \
                  RETURN DISTINCT a.rid AS rid"
             ))
             .map_err(|e| format!("图库查询失败: {e}"))?;
@@ -338,14 +501,30 @@ impl ResourceTopology {
                 status: resource.status.clone(),
             })?;
         }
+        // 工作负载节点只存在于图里：它们的边同样有效，不能按「资源清单」修剪掉
+        let workloads: HashSet<String> = self
+            .list_workloads()?
+            .into_iter()
+            .map(|node| node.id)
+            .collect();
+        let known = |rid: &str| valid.contains(rid) || workloads.contains(rid);
         let mut pruned = 0usize;
         let mut kept = 0usize;
         for edge in self.list_edges()? {
-            if valid.contains(edge.from.as_str()) && valid.contains(edge.to.as_str()) {
+            if known(edge.from.as_str()) && known(edge.to.as_str()) {
                 kept += 1;
                 continue;
             }
             self.remove_edge(&edge.from, &edge.to)?;
+            pruned += 1;
+        }
+        // 工作负载边单独清理：目标资源已删除时不能留下悬挂边
+        for edge in self.list_workload_edges()? {
+            if valid.contains(edge.to.as_str()) && workloads.contains(edge.from.as_str()) {
+                kept += 1;
+                continue;
+            }
+            self.remove_workload_edge(&edge.from, &edge.to, &edge.origin)?;
             pruned += 1;
         }
         Ok((kept, pruned))
@@ -353,11 +532,26 @@ impl ResourceTopology {
 }
 
 /// 边来源只允许两个常量值，其余一律降级为人工边
+/// 展示用字符串转义（工作负载名含 `/`，不能用 id 白名单校验）
+fn escape_text(raw: &str) -> Result<String, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("展示文本为空".to_string());
+    }
+    if text.len() > 200 {
+        return Err("展示文本过长".to_string());
+    }
+    if text.chars().any(char::is_control) {
+        return Err("展示文本含控制字符".to_string());
+    }
+    Ok(text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
 fn escape_origin(origin: &str) -> String {
-    if origin == ORIGIN_AUTO {
-        ORIGIN_AUTO.to_string()
-    } else {
-        ORIGIN_MANUAL.to_string()
+    match origin {
+        ORIGIN_AUTO => ORIGIN_AUTO.to_string(),
+        ORIGIN_K8S => ORIGIN_K8S.to_string(),
+        _ => ORIGIN_MANUAL.to_string(),
     }
 }
 
@@ -480,5 +674,36 @@ mod tests {
         assert!(escape("abc-123_x.y:z").is_ok());
         assert!(escape("a' OR 1=1 --").is_err());
         assert!(escape("").is_err());
+    }
+}
+#[cfg(test)]
+mod graph_dump {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn dump_k8s_graph() {
+        let path = std::env::var("AXIOM_GRAPH")
+            .unwrap_or_else(|_| "/tmp/topology.grafeo".to_string());
+        let graph = ResourceTopology::open(path).unwrap();
+        let workloads = graph.list_workloads().unwrap();
+        println!("workloads={}", workloads.len());
+        for node in workloads.iter().take(5) {
+            println!("  {} [{}] {}", node.name, node.kind, node.id);
+        }
+        let edges = graph.list_workload_edges().unwrap();
+        println!("workload_edges={}", edges.len());
+        let names: std::collections::HashMap<String, String> = workloads
+            .iter()
+            .map(|node| (node.id.clone(), node.name.clone()))
+            .collect();
+        for edge in &edges {
+            println!(
+                "  {} -[{:?}]-> {}",
+                names.get(&edge.from).cloned().unwrap_or(edge.from.clone()),
+                edge.origin,
+                edge.to
+            );
+        }
     }
 }

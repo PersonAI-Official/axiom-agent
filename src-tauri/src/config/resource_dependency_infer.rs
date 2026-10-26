@@ -491,7 +491,7 @@ fn parse_pid(token: &str) -> Option<u32> {
     None
 }
 
-fn normalize_host(raw: &str) -> String {
+pub(crate) fn normalize_host(raw: &str) -> String {
     let host = raw
         .trim()
         .trim_start_matches('[')

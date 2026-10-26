@@ -543,24 +543,28 @@ const alertLevelLabel: Record<string, string> = {
               <div class="ops-mono-tag dep-title"><ArrowLeftRight :size="12" /> 下游（本资源依赖谁）</div>
               <div v-if="!detail.downstream.length" class="ops-mono-tag ops-text-faint">未登记依赖</div>
               <div v-for="node in detail.downstream" :key="node.id" class="dep-row">
-                <span class="ops-dot" :class="node.status === 'online' ? 'ops-dot--ok' : node.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--danger'" />
-                <button class="link-btn" @click="emit('select', node.id)">{{ node.name }}</button>
+                <span class="ops-dot" :class="node.nodeKind === 'workload' ? 'ops-dot--faint' : node.status === 'online' ? 'ops-dot--ok' : node.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--danger'" />
+                <button v-if="node.nodeKind === 'resource'" class="link-btn" @click="emit('select', node.id)">{{ node.name }}</button>
+                <span v-else class="dep-name-readonly">{{ node.name }}</span>
                 <span class="ops-mono-tag ops-text-faint">{{ node.typeLabel }}</span>
                 <span v-if="node.origin === 'auto'" class="dep-auto ops-mono-tag">自动</span>
+                <span v-else-if="node.origin === 'k8s'" class="dep-auto ops-mono-tag">K8s</span>
                 <div class="spacer" />
-                <button class="link-btn danger" :disabled="depBusy" @click="removeDependency(node.id, 'down')">解除</button>
+                <button v-if="node.origin !== 'auto' && node.origin !== 'k8s'" class="link-btn danger" :disabled="depBusy" @click="removeDependency(node.id, 'down')">解除</button>
               </div>
             </div>
             <div class="dep-group">
               <div class="ops-mono-tag dep-title"><Link2 :size="12" /> 上游（谁依赖本资源：故障影响面）</div>
               <div v-if="!detail.upstream.length" class="ops-mono-tag ops-text-faint">没有登记依赖本资源的对象</div>
               <div v-for="node in detail.upstream" :key="node.id" class="dep-row">
-                <span class="ops-dot" :class="node.status === 'online' ? 'ops-dot--ok' : node.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--danger'" />
-                <button class="link-btn" @click="emit('select', node.id)">{{ node.name }}</button>
+                <span class="ops-dot" :class="node.nodeKind === 'workload' ? 'ops-dot--faint' : node.status === 'online' ? 'ops-dot--ok' : node.status === 'warning' ? 'ops-dot--warn' : 'ops-dot--danger'" />
+                <button v-if="node.nodeKind === 'resource'" class="link-btn" @click="emit('select', node.id)">{{ node.name }}</button>
+                <span v-else class="dep-name-readonly">{{ node.name }}</span>
                 <span class="ops-mono-tag ops-text-faint">{{ node.typeLabel }}</span>
                 <span v-if="node.origin === 'auto'" class="dep-auto ops-mono-tag">自动</span>
+                <span v-else-if="node.origin === 'k8s'" class="dep-auto ops-mono-tag">K8s</span>
                 <div class="spacer" />
-                <button class="link-btn danger" :disabled="depBusy" @click="removeDependency(node.id, 'up')">解除</button>
+                <button v-if="node.origin !== 'auto' && node.origin !== 'k8s'" class="link-btn danger" :disabled="depBusy" @click="removeDependency(node.id, 'up')">解除</button>
               </div>
             </div>
             <div class="dep-add">
@@ -876,6 +880,10 @@ const alertLevelLabel: Record<string, string> = {
   border-radius: 999px;
   border: 1px solid var(--app-line);
   color: var(--app-text-tertiary);
+}
+
+.dep-name-readonly {
+  color: var(--app-text-secondary);
 }
 
 .dep-row {

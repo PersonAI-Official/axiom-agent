@@ -6,7 +6,7 @@
 //! - 指标走通用键值表（`ops_resource_metric`），类型语义由 `resource_profile` 解释
 //! - 依赖关系（DEPENDS_ON）只存 Grafeo 图库；承载主机 / 归属应用是一跳字段
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use tauri::State;
 
@@ -191,8 +191,10 @@ pub struct RelatedNodeVo {
     pub name: String,
     pub status: String,
     pub type_label: String,
-    /// 关系来源：`auto` = 运行期连接自动推断；`manual` = 人工登记
+    /// 关系来源：`auto` = 运行期连接观测；`k8s` = K8s 对象引用；`manual` = 人工登记
     pub origin: String,
+    /// 节点种类：`resource` = 纳管资源；`workload` = K8s 工作负载；`host` = 主机
+    pub node_kind: String,
 }
 
 /// 资源详情 VO
@@ -764,37 +766,58 @@ pub async fn ops_resource_get(
             .map_err(|e| storage_err("查询资源清单失败", e))?;
         let by_id: HashMap<String, OpsResourcePo> =
             all.into_iter().map(|r| (r.id.clone(), r)).collect();
-        // 自动推断边集合：(from,to)，用于在抽屉里标「自动」
-        let auto_pairs: HashSet<(String, String)> = graph
+        // 边来源：资源↔资源（auto/manual）与 工作负载→资源（k8s）
+        let edge_origin: HashMap<(String, String), String> = graph
             .list_edges()
             .unwrap_or_default()
             .into_iter()
-            .filter(|e| e.origin == crate::config::resource_topology::ORIGIN_AUTO)
-            .map(|e| (e.from, e.to))
+            .chain(graph.list_workload_edges().unwrap_or_default())
+            .map(|e| ((e.from, e.to), e.origin))
             .collect();
+        // K8s 工作负载只存在于图库：详情抽屉把它展示成「谁依赖本资源」
+        let workload_nodes: HashMap<String, crate::config::resource_topology::TopologyWorkload> =
+            graph
+                .list_workloads()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|node| (node.id.clone(), node))
+                .collect();
         let to_node = |rid: String, from: &str, to: &str| -> RelatedNodeVo {
-            let origin = if auto_pairs.contains(&(from.to_string(), to.to_string())) {
-                crate::config::resource_topology::ORIGIN_AUTO
-            } else {
-                crate::config::resource_topology::ORIGIN_MANUAL
-            };
-            match by_id.get(&rid) {
-                Some(r) => RelatedNodeVo {
+            let origin = edge_origin
+                .get(&(from.to_string(), to.to_string()))
+                .cloned()
+                .unwrap_or_else(|| {
+                    crate::config::resource_topology::ORIGIN_MANUAL.to_string()
+                });
+            if let Some(r) = by_id.get(&rid) {
+                return RelatedNodeVo {
                     id: r.id.clone(),
                     name: r.name.clone(),
                     status: r.status.clone(),
                     type_label: resource_profile::profile_for(&r.type_code)
                         .map(|p| p.label.to_string())
                         .unwrap_or_else(|| r.type_code.clone()),
-                    origin: origin.to_string(),
-                },
-                None => RelatedNodeVo {
-                    id: rid.clone(),
-                    name: rid,
+                    origin,
+                    node_kind: "resource".to_string(),
+                };
+            }
+            if let Some(w) = workload_nodes.get(&rid) {
+                return RelatedNodeVo {
+                    id: w.id.clone(),
+                    name: w.name.clone(),
                     status: "unknown".to_string(),
-                    type_label: String::new(),
-                    origin: origin.to_string(),
-                },
+                    type_label: format!("{} · {}", w.kind, w.cluster),
+                    origin,
+                    node_kind: "workload".to_string(),
+                };
+            }
+            RelatedNodeVo {
+                id: rid.clone(),
+                name: rid,
+                status: "unknown".to_string(),
+                type_label: String::new(),
+                origin,
+                node_kind: "resource".to_string(),
             }
         };
         upstream = graph
@@ -835,6 +858,7 @@ pub async fn ops_resource_get(
                 status: server.status,
                 type_label: "主机".to_string(),
                 origin: String::new(),
+                node_kind: "host".to_string(),
             })
     };
 

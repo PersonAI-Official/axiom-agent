@@ -1793,6 +1793,15 @@ pub fn run() {
                 });
             }
 
+            // 3.1.1c-4 K8s 业务负载依赖发现：pods / configmaps 里的地址引用 → 图库 k8s 边
+            // （开关 opsK8sDependencyEnabled，周期 opsK8sDependencyIntervalSec）
+            {
+                let infer = app_state.ops_k8s_dependency_infer.clone();
+                tauri::async_runtime::spawn(async move {
+                    infer.run().await;
+                });
+            }
+
             // 3.1.1d 依赖拓扑启动对齐：补登记资源节点、清理指向已删除资源的悬挂边
             // （边以图库为权威，SQLite 只做节点来源；此处只修剪，不凭空造边）
             {

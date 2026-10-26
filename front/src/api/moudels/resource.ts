@@ -140,8 +140,10 @@ export interface ResourceRelatedNode {
     name: string
     status: string
     typeLabel: string
-    /** auto = 运行期连接自动推断；manual = 人工登记 */
+    /** auto = 运行期连接观测；k8s = K8s 对象引用；manual = 人工登记 */
     origin: string
+    /** resource = 纳管资源；workload = K8s 工作负载（只读）；host = 主机 */
+    nodeKind: string
 }
 
 /** 运维告警（沿用 ops_alert 结构，仅取页面需要的字段） */
