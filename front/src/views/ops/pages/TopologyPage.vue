@@ -247,6 +247,19 @@ const visibleNodeIds = computed(() => {
         }
         set.add(node.id)
     }
+    // 选中节点的上下文始终上图：点服务器要能看到「本机承载」的所有负载，
+    // 即使它们因为「只看有依赖的」/类型筛选被暂时隐藏
+    const focusId = selectedId.value
+    if (focusId) {
+        set.add(focusId)
+        for (const edge of graph.value.edges) {
+            if (edge.from === focusId) set.add(edge.to)
+            else if (edge.to === focusId) set.add(edge.from)
+        }
+        for (const node of graph.value.nodes) {
+            if (node.serverId === focusId) set.add(node.id)
+        }
+    }
     return set
 })
 
@@ -277,6 +290,10 @@ const activeIds = computed(() => {
         set.add(edge.to)
         const owner = nodeById.value.get(edge.to)?.serverId
         if (owner) set.add(owner)
+    }
+    // 服务器：本机承载的节点全部算相关
+    for (const node of graph.value.nodes) {
+        if (node.serverId === id) set.add(node.id)
     }
     return set
 })
