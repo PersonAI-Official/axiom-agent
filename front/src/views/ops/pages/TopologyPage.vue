@@ -7,7 +7,7 @@
  * 默认只显示「有关系的」节点（41 台服务器、136 个工作负载里大部分是空节点），
  * 关掉开关才展开全量；点击节点看它依赖谁、被谁依赖。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Network, RefreshCw, Search, X } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import resourceApi, {
@@ -23,12 +23,79 @@ const onlyConnected = ref(true)
 const keyword = ref('')
 const hoveredId = ref('')
 const selectedId = ref('')
+type ViewMode = 'columns' | 'tree' | 'table' | 'network' | 'circle'
+const viewMode = ref<ViewMode>('tree')
+const expanded = ref<Set<string>>(new Set())
+
+const viewTabs: Array<{ key: ViewMode; label: string; hint: string }> = [
+    { key: 'tree', label: '树形', hint: '按服务器展开，适合数据多时逐层看' },
+    { key: 'table', label: '关系表', hint: '每条关系一行，可搜索筛选' },
+    { key: 'columns', label: '分栏图', hint: '服务器 / 应用 / 中间件三列连线' },
+    { key: 'network', label: '网状图', hint: '自由布局，看整体聚集；节点可拖动' },
+    { key: 'circle', label: '环形图', hint: '节点排在圆周上，看谁被依赖最多' },
+]
+
+const viewHint = computed(() => viewTabs.find((tab) => tab.key === viewMode.value)?.hint ?? '')
+
+/* ---------- 节点类型颜色：五种类型一眼区分 ---------- */
+type NodeType = 'server' | 'middleware' | 'app' | 'process' | 'workload'
+const TYPE_COLORS: Record<NodeType, string> = {
+    server: '#6b7280',
+    middleware: '#2f80ed',
+    app: '#2fa98b',
+    process: '#c78f2e',
+    workload: '#7c6cf0',
+}
+const TYPE_LABELS: Record<NodeType, string> = {
+    server: '服务器',
+    middleware: '中间件',
+    app: '应用',
+    process: '中间件进程',
+    workload: 'K8s 负载',
+}
+
+function nodeType(node: TopologyGraphNode): NodeType {
+    if (node.kind === 'server') return 'server'
+    if (node.kind === 'workload') return 'workload'
+    if (node.kind === 'resource') return node.subKind === 'app' ? 'app' : 'middleware'
+    return node.subKind === 'middleware' ? 'process' : 'app'
+}
+
+function nodeColor(node: TopologyGraphNode) {
+    return TYPE_COLORS[nodeType(node)]
+}
+
+function nodeTypeClass(node: TopologyGraphNode) {
+    return `type-${nodeType(node)}`
+}
+
+function colorOfId(id: string) {
+    const node = nodeById.value.get(id)
+    return node ? nodeColor(node) : '#9aa0aa'
+}
+
+function typeOfId(id: string): NodeType {
+    const node = nodeById.value.get(id)
+    return node ? nodeType(node) : 'app'
+}
+
+function badgeClass(label: string) {
+    if (label === '服务器') return 'type-server'
+    if (label === '中间件' || label === 'K8s 负载') return label === '中间件' ? 'type-middleware' : 'type-workload'
+    if (label === '应用资源' || label === '主机应用') return 'type-app'
+    if (label === '中间件进程') return 'type-process'
+    return 'type-app'
+}
 
 async function load() {
     loading.value = true
     errorText.value = ''
     try {
         graph.value = await resourceApi.topology()
+        if (!expanded.value.size) {
+            const firstServer = graph.value.nodes.find((node) => node.kind === 'server')
+            if (firstServer) expanded.value = new Set([firstServer.id])
+        }
     } catch (e) {
         errorText.value = String((e as Error)?.message ?? e)
         graph.value = { nodes: [], edges: [], message: '' }
@@ -37,6 +104,7 @@ async function load() {
     }
 }
 onMounted(load)
+
 
 const nodeById = computed(() => new Map(graph.value.nodes.map((node) => [node.id, node])))
 const serverNameById = computed(
@@ -116,6 +184,179 @@ const holdingsByServer = computed(() => {
         map.set(edge.to, current)
     }
     return map
+})
+
+/** 服务器承载的应用 / 负载节点列表 */
+const hostedByServer = computed(() => {
+    const map = new Map<string, TopologyGraphNode[]>()
+    for (const edge of graph.value.edges) {
+        if (edge.edgeKind !== 'runs_on') continue
+        const from = nodeById.value.get(edge.from)
+        if (!from) continue
+        if (from.kind !== 'app' && from.kind !== 'workload') continue
+        const list = map.get(edge.to) ?? []
+        if (!list.some((node) => node.id === from.id)) list.push(from)
+        map.set(edge.to, list)
+    }
+    for (const list of map.values()) list.sort((a, b) => a.name.localeCompare(b.name))
+    return map
+})
+
+/** 节点依赖了几个中间件（树形/表格里显示数量） */
+const depCountByNode = computed(() => {
+    const map = new Map<string, number>()
+    for (const edge of graph.value.edges) {
+        if (edge.edgeKind !== 'depends') continue
+        map.set(edge.from, (map.get(edge.from) ?? 0) + 1)
+    }
+    return map
+})
+
+function toggleExpanded(id: string) {
+    const next = new Set(expanded.value)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    expanded.value = next
+}
+
+function expandAll() {
+    const ids = new Set<string>()
+    for (const server of graph.value.nodes) {
+        if (server.kind !== 'server') continue
+        ids.add(server.id)
+        for (const child of hostedByServer.value.get(server.id) ?? []) ids.add(child.id)
+        for (const child of resourcesByServer.value.get(server.id) ?? []) ids.add(child.id)
+    }
+    expanded.value = ids
+}
+
+function collapseAll() {
+    expanded.value = new Set()
+}
+
+interface TreeRow {
+    key: string
+    nodeId: string
+    depth: number
+    name: string
+    sub: string
+    badge: string
+    count?: number
+    expandable: boolean
+    expanded: boolean
+}
+
+const treeRows = computed(() => {
+    const rows: TreeRow[] = []
+    const kw = keyword.value.trim().toLowerCase()
+    const match = (node: TopologyGraphNode) =>
+        !kw || node.name.toLowerCase().includes(kw) || node.sub.toLowerCase().includes(kw)
+    const servers = graph.value.nodes
+        .filter((node) => node.kind === 'server')
+        .sort((a, b) => a.name.localeCompare(b.name))
+    for (const server of servers) {
+        const resources = resourcesByServer.value.get(server.id) ?? []
+        const hosted = hostedByServer.value.get(server.id) ?? []
+        const total = resources.length + hosted.length
+        const relevant = match(server) || resources.some(match) || hosted.some(match)
+        if (onlyConnected.value && !connectedIds.value.has(server.id)) continue
+        if (!relevant) continue
+        const isOpen = expanded.value.has(server.id)
+        rows.push({
+            key: `server:${server.id}`,
+            nodeId: server.id,
+            depth: 0,
+            name: server.name,
+            sub: server.sub,
+            badge: '服务器',
+            count: total,
+            expandable: true,
+            expanded: isOpen,
+        })
+        if (!isOpen) continue
+        for (const resource of resources) {
+            if (!match(resource) && kw) continue
+            rows.push({
+                key: `res:${resource.id}`,
+                nodeId: resource.id,
+                depth: 1,
+                name: resource.name,
+                sub: resource.sub,
+                badge: tagLabel(resource),
+                count: depCountByNode.value.get(resource.id),
+                expandable: true,
+                expanded: expanded.value.has(resource.id),
+            })
+        }
+        for (const child of hosted) {
+            if (!match(child) && kw) continue
+            rows.push({
+                key: `child:${child.id}`,
+                nodeId: child.id,
+                depth: 1,
+                name: child.name,
+                sub: hostLabel(child),
+                badge: tagLabel(child),
+                count: depCountByNode.value.get(child.id),
+                expandable: true,
+                expanded: expanded.value.has(child.id),
+            })
+        }
+    }
+    return rows
+})
+
+/** 树形视图展开节点时，它依赖的中间件行 */
+const treeDeps = computed(() => {
+    const map = new Map<string, Array<{ id: string; label: string; origin: string }>>()
+    for (const edge of graph.value.edges) {
+        if (edge.edgeKind !== 'depends') continue
+        const target = nodeById.value.get(edge.to)
+        if (!target) continue
+        const list = map.get(edge.from) ?? []
+        list.push({ id: target.id, label: target.name, origin: edge.origin })
+        map.set(edge.from, list)
+    }
+    return map
+})
+
+interface TableRow {
+    key: string
+    fromId: string
+    fromName: string
+    fromBadge: string
+    relation: string
+    toId: string
+    toName: string
+    toBadge: string
+    host: string
+    origin: string
+}
+
+const tableRows = computed(() => {
+    const kw = keyword.value.trim().toLowerCase()
+    const rows: TableRow[] = []
+    for (const edge of graph.value.edges) {
+        const from = nodeById.value.get(edge.from)
+        const to = nodeById.value.get(edge.to)
+        if (!from || !to) continue
+        const row: TableRow = {
+            key: `${edge.edgeKind}:${edge.from}:${edge.to}`,
+            fromId: from.id,
+            fromName: from.name,
+            fromBadge: tagLabel(from),
+            relation: edge.edgeKind === 'depends' ? '依赖' : '部署',
+            toId: to.id,
+            toName: to.name,
+            toBadge: tagLabel(to),
+            host: edge.edgeKind === 'depends' ? hostLabel(from) : '',
+            origin: edge.edgeKind === 'runs_on' ? '部署' : originLabel(edge.origin),
+        }
+        if (kw && !`${row.fromName} ${row.toName} ${row.host} ${row.fromBadge} ${row.toBadge}`.toLowerCase().includes(kw)) continue
+        rows.push(row)
+    }
+    rows.sort((a, b) => a.fromBadge.localeCompare(b.fromBadge) || a.fromName.localeCompare(b.fromName) || a.relation.localeCompare(b.relation))
+    return rows
 })
 
 function serverAssets(serverId: string): string {
@@ -284,6 +525,265 @@ function nameOf(id: string) {
     return nodeById.value.get(id)?.name ?? id
 }
 
+/** 当前筛选下可见的节点集合（网状图/环形图） */
+const visibleNodeIds = computed(() => {
+    const kw = keyword.value.trim().toLowerCase()
+    const set = new Set<string>()
+    for (const node of graph.value.nodes) {
+        if (onlyConnected.value && !connectedIds.value.has(node.id)) continue
+        if (kw) {
+            const text = `${node.name} ${node.sub}`.toLowerCase()
+            if (!text.includes(kw)) continue
+        }
+        set.add(node.id)
+    }
+    return set
+})
+
+const networkNodes = computed(() => graph.value.nodes.filter((node) => visibleNodeIds.value.has(node.id)))
+const networkEdges = computed(() =>
+    graph.value.edges.filter((edge) => visibleNodeIds.value.has(edge.from) && visibleNodeIds.value.has(edge.to))
+)
+
+const NET_W = 860
+const NET_H = 760
+const networkPos = ref<Map<string, { x: number; y: number }>>(new Map())
+const draggingId = ref('')
+const networkSvg = ref<SVGSVGElement | null>(null)
+
+/** 简单力导向：斥力 + 边弹簧 + 向心力，跑 260 轮后固定下来（不引入布局库） */
+function computeNetworkLayout() {
+    const nodes = networkNodes.value
+    if (!nodes.length) {
+        networkPos.value = new Map()
+        return
+    }
+    const positions = nodes.map((node, index) => {
+        const angle = (index / nodes.length) * Math.PI * 2
+        const radius = Math.min(NET_W, NET_H) * 0.32
+        return { id: node.id, x: NET_W / 2 + Math.cos(angle) * radius, y: NET_H / 2 + Math.sin(angle) * radius }
+    })
+    const indexById = new Map(positions.map((pos, index) => [pos.id, index]))
+    const links = networkEdges.value
+        .filter((edge) => edge.edgeKind === 'depends')
+        .map((edge) => ({ a: indexById.get(edge.from), b: indexById.get(edge.to) }))
+        .filter((link): link is { a: number; b: number } => link.a !== undefined && link.b !== undefined)
+    const centerX = NET_W / 2
+    const centerY = NET_H / 2
+    const repulsion = 9000
+    const springLength = 105
+    for (let round = 0; round < 260; round += 1) {
+        for (let i = 0; i < positions.length; i += 1) {
+            for (let j = i + 1; j < positions.length; j += 1) {
+                const a = positions[i]
+                const b = positions[j]
+                let dx = a.x - b.x
+                let dy = a.y - b.y
+                let dist = Math.hypot(dx, dy)
+                if (dist < 1) {
+                    dx = Math.random() - 0.5
+                    dy = Math.random() - 0.5
+                    dist = 1
+                }
+                if (dist > 320) continue
+                const force = repulsion / (dist * dist)
+                const fx = (dx / dist) * Math.min(force, 4)
+                const fy = (dy / dist) * Math.min(force, 4)
+                a.x += fx
+                a.y += fy
+                b.x -= fx
+                b.y -= fy
+            }
+        }
+        for (const link of links) {
+            const a = positions[link.a]
+            const b = positions[link.b]
+            const dx = b.x - a.x
+            const dy = b.y - a.y
+            const dist = Math.max(1, Math.hypot(dx, dy))
+            const force = (dist - springLength) * 0.02
+            const fx = (dx / dist) * force
+            const fy = (dy / dist) * force
+            a.x += fx
+            a.y += fy
+            b.x -= fx
+            b.y -= fy
+        }
+        for (const pos of positions) {
+            pos.x += (centerX - pos.x) * 0.002
+            pos.y += (centerY - pos.y) * 0.002
+        }
+    }
+    const xs = positions.map((pos) => pos.x)
+    const ys = positions.map((pos) => pos.y)
+    const minX = Math.min(...xs)
+    const maxX = Math.max(...xs)
+    const minY = Math.min(...ys)
+    const maxY = Math.max(...ys)
+    const padding = 56
+    const scaleX = (NET_W - padding * 2) / Math.max(1, maxX - minX)
+    const scaleY = (NET_H - padding * 2) / Math.max(1, maxY - minY)
+    const scale = Math.min(scaleX, scaleY, 1.6)
+    const result = new Map<string, { x: number; y: number }>()
+    for (const pos of positions) {
+        result.set(pos.id, {
+            x: padding + (pos.x - minX) * scale,
+            y: padding + (pos.y - minY) * scale,
+        })
+    }
+    networkPos.value = result
+}
+
+function networkPoint(id: string) {
+    return networkPos.value.get(id) ?? { x: NET_W / 2, y: NET_H / 2 }
+}
+
+function networkNodeRadius(node: TopologyGraphNode) {
+    if (node.kind === 'server') return 12
+    if (node.kind === 'workload') return 7
+    if (node.kind === 'resource') return 9
+    return 7.5
+}
+
+function startNetworkDrag(event: PointerEvent, id: string) {
+    draggingId.value = id
+    ;(event.currentTarget as Element).setPointerCapture?.(event.pointerId)
+}
+
+function onNetworkMove(event: PointerEvent) {
+    if (!draggingId.value || !networkSvg.value) return
+    const rect = networkSvg.value.getBoundingClientRect()
+    const x = ((event.clientX - rect.left) / rect.width) * NET_W
+    const y = ((event.clientY - rect.top) / rect.height) * NET_H
+    const next = new Map(networkPos.value)
+    next.set(draggingId.value, { x, y })
+    networkPos.value = next
+}
+
+function endNetworkDrag() {
+    draggingId.value = ''
+}
+
+/* ---------- 环形布局：按类型分扇区，越靠外越按被依赖次数排序 ---------- */
+const circleNodes = computed(() =>
+    graph.value.nodes.filter(
+        (node) => visibleNodeIds.value.has(node.id) && node.kind !== 'server'
+    )
+)
+
+const inDegree = computed(() => {
+    const map = new Map<string, number>()
+    for (const edge of graph.value.edges) {
+        if (edge.edgeKind !== 'depends') continue
+        if (!visibleNodeIds.value.has(edge.from) || !visibleNodeIds.value.has(edge.to)) continue
+        map.set(edge.to, (map.get(edge.to) ?? 0) + 1)
+    }
+    return map
+})
+
+const CIRCLE_SIZE = 780
+const CIRCLE_RADIUS = 306
+
+const circleLayout = computed(() => {
+    const groups: NodeType[] = ['workload', 'process', 'app', 'middleware']
+    const ordered: TopologyGraphNode[] = []
+    for (const type of groups) {
+        ordered.push(
+            ...circleNodes.value
+                .filter((node) => nodeType(node) === type)
+                .sort((a, b) => (inDegree.value.get(b.id) ?? 0) - (inDegree.value.get(a.id) ?? 0) || a.name.localeCompare(b.name))
+        )
+    }
+    const positions = new Map<string, { x: number; y: number; type: NodeType }>()
+    const total = ordered.length
+    if (!total) return { positions, labels: [] as Array<{ x: number; y: number; text: string; anchor: string }> }
+    const gap = 8
+    const usable = 360 - gap * groups.length
+    let cursor = -90
+    const counts = groups.map((type) => ordered.filter((node) => nodeType(node) === type).length)
+    let index = 0
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+        const count = counts[groupIndex]
+        if (!count) continue
+        const span = usable / total
+        for (let k = 0; k < count; k += 1) {
+            const node = ordered[index]
+            const angle = ((cursor + span * (k + 0.5)) * Math.PI) / 180
+            positions.set(node.id, {
+                x: CIRCLE_SIZE / 2 + Math.cos(angle) * CIRCLE_RADIUS,
+                y: CIRCLE_SIZE / 2 + Math.sin(angle) * CIRCLE_RADIUS,
+                type: nodeType(node),
+            })
+            index += 1
+        }
+        cursor += span * count + gap
+    }
+    return { positions, labels: [] as Array<{ x: number; y: number; text: string; anchor: string }> }
+})
+
+function circlePoint(id: string) {
+    return circleLayout.value.positions.get(id) ?? { x: CIRCLE_SIZE / 2, y: CIRCLE_SIZE / 2, type: 'middleware' as NodeType }
+}
+
+function circleNodeRadius(node: TopologyGraphNode) {
+    const degree = inDegree.value.get(node.id) ?? 0
+    return 6 + Math.min(14, degree * 2.6)
+}
+
+const circleEdges = computed(() =>
+    graph.value.edges.filter(
+        (edge) =>
+            edge.edgeKind === 'depends' &&
+            visibleNodeIds.value.has(edge.from) &&
+            visibleNodeIds.value.has(edge.to)
+    )
+)
+
+function edgeColor(edge: TopologyGraphEdge) {
+    if (edge.edgeKind === 'runs_on') return '#9aa0aa'
+    if (edge.origin === 'k8s') return '#7c6cf0'
+    if (edge.origin === 'manual') return '#c78f2e'
+    return '#2fa98b'
+}
+
+function chordPath(edge: TopologyGraphEdge) {
+    const a = circlePoint(edge.from)
+    const b = circlePoint(edge.to)
+    const center = CIRCLE_SIZE / 2
+    return `M${a.x},${a.y} Q${center},${center} ${b.x},${b.y}`
+}
+
+function circleLabel(node: TopologyGraphNode) {
+    const p = circlePoint(node.id)
+    const dx = p.x - CIRCLE_SIZE / 2
+    const anchor = dx >= 0 ? 'start' : 'end'
+    return { x: p.x + (dx >= 0 ? 10 : -10), y: p.y + 3, anchor }
+}
+
+const topDependents = computed(() =>
+    [...inDegree.value.entries()]
+        .map(([id, count]) => ({ id, name: nodeById.value.get(id)?.name ?? id, count, type: typeOfId(id) }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 6)
+        .filter((item) => item.count > 0)
+)
+
+watch(
+    [networkNodes, networkEdges],
+    async () => {
+        if (viewMode.value !== 'network') return
+        await nextTick()
+        computeNetworkLayout()
+    },
+    { immediate: true }
+)
+
+watch(viewMode, async (mode) => {
+    if (mode !== 'network') return
+    await nextTick()
+    computeNetworkLayout()
+})
+
 const stats = computed(() => {
     const nodes = graph.value.nodes
     return {
@@ -353,9 +853,9 @@ function originLabel(origin: string) {
     </PageHeader>
 
     <div class="topo-stats">
-      <span><b>{{ stats.servers }}</b> 服务器</span>
-      <span><b>{{ stats.apps }}</b> 主机应用</span>
-      <span><b>{{ stats.processes }}</b> 中间件进程</span>
+      <span><i class="type-dot type-server"></i><b>{{ stats.servers }}</b> 服务器</span>
+      <span><i class="type-dot type-app"></i><b>{{ stats.apps }}</b> 主机应用</span>
+      <span><i class="type-dot type-process"></i><b>{{ stats.processes }}</b> 中间件进程</span>
       <span><b>{{ stats.workloads }}</b> K8s 工作负载</span>
       <span><b>{{ stats.resources }}</b> 中间件 / 资源</span>
       <span><b>{{ stats.depends }}</b> 依赖边</span>
@@ -379,12 +879,25 @@ function originLabel(origin: string) {
       </div>
     </div>
 
+    <div class="view-tabs">
+      <button
+        v-for="tab in viewTabs"
+        :key="tab.key"
+        class="view-tab"
+        :class="{ active: viewMode === tab.key }"
+        @click="viewMode = tab.key"
+      >
+        {{ tab.label }}
+      </button>
+      <span class="view-hint">{{ viewHint }}</span>
+    </div>
+
     <div v-if="graph.message" class="ops-card topo-empty">{{ graph.message }}</div>
     <div v-else-if="errorText" class="ops-card topo-empty">加载失败：{{ errorText }}</div>
     <div v-else-if="!visibleNodes.length && !loading" class="ops-card topo-empty">当前筛选下没有节点</div>
 
     <div v-else class="topo-main">
-      <div class="topo-scroll">
+      <div v-if="viewMode === 'columns'" class="topo-scroll">
         <div class="topo-canvas" :style="{ width: `${layout.width}px`, height: `${layout.height}px` }">
           <div class="topo-col-head" :style="{ left: `${COL_X.server}px` }">服务器</div>
           <div class="topo-col-head" :style="{ left: `${COL_X.middle}px` }">进程 / 应用 / 负载</div>
@@ -424,6 +937,7 @@ function originLabel(origin: string) {
             class="topo-node"
             :class="[
               `kind-${node.kind}`,
+              nodeTypeClass(node),
               {
                 'is-selected': selectedId === node.id,
                 'is-faded': !isActiveNode(node.id),
@@ -437,7 +951,7 @@ function originLabel(origin: string) {
             <div class="node-head">
               <span class="node-dot" :class="`status-${node.status}`"></span>
               <span class="node-name" :title="node.name">{{ node.name }}</span>
-              <span class="node-tag">{{ tagLabel(node) }}</span>
+              <span class="node-tag" :class="nodeTypeClass(node)">{{ tagLabel(node) }}</span>
             </div>
             <div class="node-sub">
               <template v-if="node.kind === 'app'">{{ hostLabel(node) || '未识别运行主机' }}</template>
@@ -450,6 +964,196 @@ function originLabel(origin: string) {
               {{ serverAssets(node.id) }}
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- 树形：服务器 → 承载资产 → 依赖的中间件，逐层展开 -->
+      <div v-else-if="viewMode === 'tree'" class="tree-panel ops-card">
+        <div class="tree-tools">
+          <button class="ops-btn-ghost" @click="expandAll">全部展开</button>
+          <button class="ops-btn-ghost" @click="collapseAll">全部收起</button>
+          <span class="tree-total ops-mono-tag">{{ stats.servers }} 台服务器 · {{ treeRows.length }} 行</span>
+        </div>
+        <div class="tree-scroll">
+          <div v-if="!treeRows.length" class="empty-row">当前筛选下没有服务器</div>
+          <template v-for="row in treeRows" :key="row.key">
+            <div class="tree-row" :class="`depth-${row.depth}`" @click="selectNode(row.nodeId)">
+              <span class="tree-caret">
+                <button v-if="row.expandable" class="caret-btn" @click.stop="toggleExpanded(row.nodeId)">
+                  {{ row.expanded ? '▾' : '▸' }}
+                </button>
+              </span>
+              <span class="type-dot" :style="{ background: colorOfId(row.nodeId) }"></span>
+              <span class="tree-name">{{ row.name }}</span>
+              <span class="tree-badge" :class="badgeClass(row.badge)">{{ row.badge }}</span>
+              <span class="tree-sub">{{ row.sub }}</span>
+              <span v-if="row.count" class="tree-count ops-mono-tag">{{ row.count }}</span>
+            </div>
+            <template v-if="row.expandable && row.expanded">
+              <div
+                v-for="dep in treeDeps.get(row.nodeId) ?? []"
+                :key="`dep:${row.nodeId}:${dep.id}`"
+                class="tree-row dep-row"
+                :class="`depth-${row.depth + 1}`"
+                @click="selectNode(dep.id)"
+              >
+                <span class="tree-caret"></span>
+                <span class="dep-arrow">↳</span>
+                <span class="tree-name">{{ dep.label }}</span>
+                <span
+                  class="tree-badge"
+                  :class="dep.origin === 'k8s' ? 'type-workload' : dep.origin === 'auto' ? 'type-app' : 'type-process'"
+                >{{ dep.origin === 'k8s' ? 'K8s 引用' : dep.origin === 'auto' ? '自动发现' : '人工' }}</span>
+              </div>
+            </template>
+          </template>
+        </div>
+      </div>
+
+      <!-- 关系表：一条关系一行，适合按列扫 -->
+      <div v-else-if="viewMode === 'table'" class="table-panel ops-card">
+        <div class="table-scroll">
+          <table class="topo-table">
+            <thead>
+              <tr>
+                <th>来源</th>
+                <th>类型</th>
+                <th>关系</th>
+                <th>目标</th>
+                <th>目标类型</th>
+                <th>运行主机</th>
+                <th>判定</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in tableRows" :key="row.key" @click="selectNode(row.fromId)">
+                <td class="t-name">{{ row.fromName }}</td>
+                <td><span class="tree-badge" :class="badgeClass(row.fromBadge)">{{ row.fromBadge }}</span></td>
+                <td><span class="rel-tag" :class="row.relation === '部署' ? 'rel-runs' : 'rel-dep'">{{ row.relation }}</span></td>
+                <td class="t-name">{{ row.toName }}</td>
+                <td><span class="tree-badge" :class="badgeClass(row.toBadge)">{{ row.toBadge }}</span></td>
+                <td class="t-mono">{{ row.host || '—' }}</td>
+                <td><span class="tree-badge" :class="row.origin === 'K8s' ? 'type-workload' : row.origin === '部署' ? 'type-server' : row.origin === '人工' ? 'type-process' : 'type-app'">{{ row.origin }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="!tableRows.length" class="empty-row">当前筛选下没有关系</div>
+        </div>
+        <div class="table-foot"><span>共 {{ tableRows.length }} 条关系</span></div>
+      </div>
+
+      <!-- 网状图：力导向自由布局 -->
+      <div v-else-if="viewMode === 'network'" class="network-panel ops-card">
+        <div class="map-tools">
+          <span class="ops-mono-tag">节点 {{ networkNodes.length }} · 关系 {{ networkEdges.length }}</span>
+          <span class="map-hint">拖动节点可挪位置，点节点看详情</span>
+        </div>
+        <svg
+          ref="networkSvg"
+          class="network-svg"
+          :viewBox="`0 0 ${NET_W} ${NET_H}`"
+          @pointermove="onNetworkMove"
+          @pointerup="endNetworkDrag"
+          @pointerleave="endNetworkDrag"
+        >
+          <line
+            v-for="edge in networkEdges"
+            :key="`net:${edge.edgeKind}:${edge.from}:${edge.to}`"
+            :x1="networkPoint(edge.from).x"
+            :y1="networkPoint(edge.from).y"
+            :x2="networkPoint(edge.to).x"
+            :y2="networkPoint(edge.to).y"
+            :stroke="edgeColor(edge)"
+            :stroke-dasharray="edge.edgeKind === 'runs_on' ? '4 4' : undefined"
+            :stroke-opacity="isActiveEdge(edge) ? 0.6 : 0.06"
+            stroke-width="1.2"
+          />
+          <g
+            v-for="node in networkNodes"
+            :key="node.id"
+            class="network-node"
+            :class="{ 'is-on': isActiveNode(node.id) }"
+            @pointerdown.stop="startNetworkDrag($event, node.id)"
+            @click="selectNode(node.id)"
+            @mouseenter="hoveredId = node.id"
+            @mouseleave="hoveredId = ''"
+          >
+            <circle
+              :cx="networkPoint(node.id).x"
+              :cy="networkPoint(node.id).y"
+              :r="networkNodeRadius(node)"
+              :fill="nodeColor(node)"
+              :fill-opacity="isActiveNode(node.id) ? 0.9 : 0.25"
+              :stroke="selectedId === node.id ? '#111827' : '#ffffff'"
+              stroke-width="1.5"
+            />
+            <text
+              :x="networkPoint(node.id).x"
+              :y="networkPoint(node.id).y + networkNodeRadius(node) + 11"
+              class="network-label"
+              :class="{ dim: !isActiveNode(node.id) }"
+            >{{ node.name }}</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- 环形图：节点排圆周，弦表示依赖；圆越大 = 被依赖越多 -->
+      <div v-else-if="viewMode === 'circle'" class="circle-panel ops-card">
+        <div class="map-tools">
+          <span class="ops-mono-tag">节点 {{ circleNodes.length }} · 依赖 {{ circleEdges.length }}</span>
+          <span class="map-hint">圆越大 = 被依赖越多；弦越密 = 这块依赖越重</span>
+        </div>
+        <svg class="circle-svg" :viewBox="`0 0 ${CIRCLE_SIZE} ${CIRCLE_SIZE}`">
+          <circle
+            :cx="CIRCLE_SIZE / 2"
+            :cy="CIRCLE_SIZE / 2"
+            :r="CIRCLE_RADIUS"
+            fill="none"
+            stroke="var(--app-line-dark)"
+            stroke-dasharray="2 4"
+          />
+          <path
+            v-for="edge in circleEdges"
+            :key="`circle:${edge.from}:${edge.to}`"
+            :d="chordPath(edge)"
+            fill="none"
+            :stroke="edgeColor(edge)"
+            :stroke-opacity="isActiveEdge(edge) ? 0.45 : 0.05"
+            stroke-width="1.1"
+          />
+          <g
+            v-for="node in circleNodes"
+            :key="node.id"
+            class="circle-node"
+            @click="selectNode(node.id)"
+            @mouseenter="hoveredId = node.id"
+            @mouseleave="hoveredId = ''"
+          >
+            <circle
+              :cx="circlePoint(node.id).x"
+              :cy="circlePoint(node.id).y"
+              :r="circleNodeRadius(node)"
+              :fill="nodeColor(node)"
+              :fill-opacity="isActiveNode(node.id) ? 0.95 : 0.3"
+              :stroke="selectedId === node.id ? '#111827' : '#ffffff'"
+              stroke-width="1.5"
+            />
+            <text
+              v-if="(inDegree.get(node.id) ?? 0) > 0 || hoveredId === node.id || selectedId === node.id"
+              :x="circleLabel(node).x"
+              :y="circleLabel(node).y"
+              :text-anchor="circleLabel(node).anchor"
+              class="circle-label"
+              :class="{ dim: !isActiveNode(node.id) }"
+            >{{ node.name }}</text>
+          </g>
+        </svg>
+        <div class="circle-rank">
+          <span class="rank-head ops-mono-tag">被依赖最多</span>
+          <button v-for="item in topDependents" :key="item.id" class="rank-item" @click="selectNode(item.id)">
+            <i class="type-dot" :style="{ background: item.type ? TYPE_COLORS[item.type] : '#9aa0aa' }"></i>
+            {{ item.name }} <b>{{ item.count }}</b>
+          </button>
         </div>
       </div>
 
@@ -849,5 +1553,455 @@ function originLabel(origin: string) {
   padding: 24px;
   color: var(--app-text-muted);
   font-size: 13px;
+}
+
+/* ---------- 视图切换 ---------- */
+.view-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.view-tab {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: 5px;
+  background: var(--app-white);
+  color: var(--app-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+
+  &:hover {
+    color: var(--app-text);
+    border-color: var(--app-accent);
+  }
+
+  &.active {
+    color: var(--app-white);
+    border-color: var(--app-accent);
+    background: var(--app-accent);
+  }
+}
+
+.view-hint {
+  font-size: 11px;
+  color: var(--app-text-muted);
+  margin-left: 4px;
+}
+
+/* ---------- 节点类型颜色 ---------- */
+.type-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: 1px;
+}
+
+.type-dot.type-server {
+  background: #6b7280;
+}
+
+.type-dot.type-middleware {
+  background: #2f80ed;
+}
+
+.type-dot.type-app {
+  background: #2fa98b;
+}
+
+.type-dot.type-process {
+  background: #c78f2e;
+}
+
+.type-dot.type-workload {
+  background: #7c6cf0;
+}
+
+.topo-node {
+  &.type-server {
+    border-left-color: #6b7280;
+  }
+
+  &.type-middleware {
+    border-left-color: #2f80ed;
+  }
+
+  &.type-app {
+    border-left-color: #2fa98b;
+  }
+
+  &.type-process {
+    border-left-color: #c78f2e;
+  }
+
+  &.type-workload {
+    border-left-color: #7c6cf0;
+  }
+}
+
+.node-tag.type-server {
+  color: #6b7280;
+  border-color: #d5d8dd;
+}
+
+.node-tag.type-middleware {
+  color: #2f80ed;
+  border-color: #bcd6fb;
+  background: #f2f7ff;
+}
+
+.node-tag.type-app {
+  color: #23896f;
+  border-color: #b7e3d7;
+  background: #f1faf7;
+}
+
+.node-tag.type-process {
+  color: #a5741f;
+  border-color: #ecd9b3;
+  background: #fdf8ee;
+}
+
+.node-tag.type-workload {
+  color: #6455e0;
+  border-color: #cfc8fb;
+  background: #f4f2ff;
+}
+
+.tree-badge {
+  flex: 0 0 auto;
+  font-family: var(--app-font-mono, monospace);
+  font-size: 9px;
+  line-height: 15px;
+  padding: 0 4px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: 3px;
+  color: var(--app-text-muted);
+
+  &.type-server {
+    color: #6b7280;
+    border-color: #d5d8dd;
+  }
+
+  &.type-middleware {
+    color: #2f80ed;
+    border-color: #bcd6fb;
+    background: #f2f7ff;
+  }
+
+  &.type-app {
+    color: #23896f;
+    border-color: #b7e3d7;
+    background: #f1faf7;
+  }
+
+  &.type-process {
+    color: #a5741f;
+    border-color: #ecd9b3;
+    background: #fdf8ee;
+  }
+
+  &.type-workload {
+    color: #6455e0;
+    border-color: #cfc8fb;
+    background: #f4f2ff;
+  }
+}
+
+/* ---------- 树形 ---------- */
+.tree-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tree-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--app-line);
+}
+
+.tree-total {
+  margin-left: auto;
+}
+
+.tree-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 4px 0 12px;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-bottom: 1px dashed var(--app-line);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-hover);
+  }
+
+  &.depth-1 {
+    padding-left: 40px;
+    background: color-mix(in srgb, var(--app-white) 60%, transparent);
+  }
+
+  &.depth-2 {
+    padding-left: 66px;
+  }
+}
+
+.tree-caret {
+  flex: 0 0 16px;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.caret-btn {
+  border: none;
+  background: transparent;
+  color: var(--app-text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0;
+  width: 16px;
+}
+
+.tree-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--app-text);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-sub {
+  font-family: var(--app-font-mono, monospace);
+  font-size: 10.5px;
+  color: var(--app-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-count {
+  margin-left: auto;
+}
+
+.dep-row .tree-name {
+  font-weight: 500;
+  color: var(--app-text-muted);
+}
+
+.dep-arrow {
+  flex: 0 0 16px;
+  color: var(--app-text-muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* ---------- 关系表 ---------- */
+.table-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.table-panel .table-scroll {
+  flex: 1;
+  overflow: auto;
+}
+
+.topo-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    text-align: left;
+    font-family: var(--app-font-mono, monospace);
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--app-text-muted);
+    background: var(--app-white);
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--app-line-dark);
+    white-space: nowrap;
+  }
+
+  td {
+    padding: 8px 12px;
+    border-bottom: 1px dashed var(--app-line);
+    color: var(--app-text);
+  }
+
+  tbody tr {
+    cursor: pointer;
+
+    &:hover {
+      background: var(--app-hover);
+    }
+  }
+}
+
+.t-name {
+  font-weight: 600;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t-mono {
+  font-family: var(--app-font-mono, monospace);
+  font-size: 10.5px;
+  color: var(--app-text-muted);
+}
+
+.rel-tag {
+  font-family: var(--app-font-mono, monospace);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.rel-dep {
+  color: #2fa98b;
+  background: #eefaf6;
+}
+
+.rel-runs {
+  color: #6b7280;
+  background: #f3f4f6;
+}
+
+/* ---------- 网状图 / 环形图 ---------- */
+.network-panel,
+.circle-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 0 8px;
+}
+
+.map-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--app-line);
+}
+
+.map-hint {
+  font-size: 11px;
+  color: var(--app-text-muted);
+}
+
+.network-svg {
+  flex: 0 0 auto;
+  width: 100%;
+  height: calc(100vh - 340px);
+  min-height: 400px;
+  touch-action: none;
+}
+
+.network-node {
+  cursor: grab;
+
+  &:active {
+    cursor: grabbing;
+  }
+}
+
+.network-label {
+  font-size: 11px;
+  fill: var(--app-text-muted);
+  text-anchor: middle;
+  pointer-events: none;
+
+  &.dim {
+    opacity: 0.15;
+  }
+}
+
+.circle-svg {
+  flex: 0 0 auto;
+  width: 100%;
+  height: calc(100vh - 390px);
+  min-height: 380px;
+  max-width: 900px;
+  margin: 0 auto;
+  display: block;
+}
+
+.circle-node {
+  cursor: pointer;
+}
+
+.circle-label {
+  font-size: 11.5px;
+  fill: var(--app-text-muted);
+
+  &.dim {
+    opacity: 0.15;
+  }
+}
+
+.circle-rank {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px 10px;
+  border-top: 1px dashed var(--app-line);
+}
+
+.rank-head {
+  margin-right: 2px;
+}
+
+.rank-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--app-line-dark);
+  border-radius: 4px;
+  background: var(--app-white);
+  color: var(--app-text);
+  font-size: 11px;
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--app-accent);
+  }
+
+  b {
+    color: var(--app-text-muted);
+    margin-left: 2px;
+  }
 }
 </style>
