@@ -1784,6 +1784,15 @@ pub fn run() {
                 });
             }
 
+            // 3.1.1c-3 依赖自动发现：运行期连接观测 → 图库 DEPENDS_ON(auto) 边
+            // （人工登记只兜底；开关 opsAutoDependencyEnabled，周期 opsAutoDependencyIntervalSec）
+            {
+                let infer = app_state.ops_resource_dependency_infer.clone();
+                tauri::async_runtime::spawn(async move {
+                    infer.run().await;
+                });
+            }
+
             // 3.1.1d 依赖拓扑启动对齐：补登记资源节点、清理指向已删除资源的悬挂边
             // （边以图库为权威，SQLite 只做节点来源；此处只修剪，不凭空造边）
             {

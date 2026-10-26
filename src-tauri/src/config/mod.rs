@@ -25,6 +25,7 @@ pub mod ops_log_bridge;
 pub mod ops_metric_aggregator;
 pub mod ops_metric_collector;
 pub mod resource_collector;
+pub mod resource_dependency_infer;
 pub mod resource_discovery;
 pub mod ssh_tunnel;
 pub mod resource_profile;

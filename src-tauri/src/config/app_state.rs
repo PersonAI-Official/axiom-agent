@@ -21,6 +21,7 @@ use super::ops_prediction_engine::OpsPredictionEngine;
 use super::ops_report_engine::OpsReportEngine;
 use super::ops_scan_engine::OpsScanEngine;
 use super::resource_collector::OpsResourceCollector;
+use super::resource_dependency_infer::ResourceDependencyInfer;
 use super::resource_discovery::ResourceAutoDiscover;
 use super::resource_topology::ResourceTopology;
 use super::shell_session_pool::ShellSessionPool;
@@ -210,6 +211,9 @@ pub struct AppState {
     /// 资源依赖拓扑（Grafeo 嵌入式图库 data/topology.grafeo；打开失败时降级为 None，
     /// 页面隐藏「依赖」视图但资源管理其余功能不受影响）
     pub resource_topology: Option<Arc<ResourceTopology>>,
+
+    /// 依赖自动发现（运行期连接观测 → 图库 auto 边；人工登记只兜底）
+    pub ops_resource_dependency_infer: Arc<ResourceDependencyInfer>,
 
     /// 告警联动排查器（§4.3：超阈值告警自动驱动运维智能体排查并回写结论）
     pub ops_alert_analyzer: Arc<OpsAlertAnalyzer>,
@@ -461,6 +465,14 @@ impl AppState {
             }
         };
 
+        let ops_resource_dependency_infer = Arc::new(ResourceDependencyInfer::new(
+            ops_server_mapper.clone(),
+            ops_resource_mapper.clone(),
+            system_config_mapper.clone(),
+            resource_topology.clone(),
+            ssh_connection_pool.clone(),
+        ));
+
         let ops_resource_discovery = Arc::new(ResourceAutoDiscover::new(
             ops_server_mapper.clone(),
             ops_server_service_mapper.clone(),
@@ -670,6 +682,7 @@ impl AppState {
             ops_resource_collector,
             ops_resource_discovery,
             resource_topology,
+            ops_resource_dependency_infer,
             ops_notify_channel_mapper,
             ops_notify_log_mapper,
             ops_metric_hourly_mapper,

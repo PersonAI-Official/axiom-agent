@@ -17,6 +17,11 @@ use grafeo::GrafeoDB;
 /// 依赖方向语义：`A -[:DEPENDS_ON]-> B` 表示 A 依赖 B（B 故障 → A 受影响）
 pub const EDGE_DEPENDS_ON: &str = "DEPENDS_ON";
 
+/// 边来源：人工在详情页登记（历史边无属性时也按此处理）
+pub const ORIGIN_MANUAL: &str = "manual";
+/// 边来源：依赖自动发现（运行期连接观测）
+pub const ORIGIN_AUTO: &str = "auto";
+
 /// 资源拓扑图
 pub struct ResourceTopology {
     db: GrafeoDB,
@@ -40,6 +45,9 @@ pub struct TopologyNode {
 pub struct TopologyEdge {
     pub from: String,
     pub to: String,
+    /// 边来源：`auto` = 运行期连接自动推断；`manual` = 人工登记（历史无边属性的按 manual 处理）
+    #[serde(default)]
+    pub origin: String,
 }
 
 impl ResourceTopology {
@@ -114,8 +122,18 @@ impl ResourceTopology {
         ))
     }
 
-    /// 新增依赖边（幂等：已存在则跳过）
+    /// 新增人工依赖边（幂等：已存在则跳过）
     pub fn add_edge(&self, from: &str, to: &str) -> Result<bool, String> {
+        self.add_edge_with_origin(from, to, ORIGIN_MANUAL)
+    }
+
+    /// 新增依赖边并记录来源（幂等：已存在则不改写来源，人工边优先）
+    pub fn add_edge_with_origin(
+        &self,
+        from: &str,
+        to: &str,
+        origin: &str,
+    ) -> Result<bool, String> {
         if from == to {
             return Err("不能依赖自身".to_string());
         }
@@ -143,9 +161,10 @@ impl ResourceTopology {
                 status: "unknown".to_string(),
             })?;
         }
+        let origin = escape_origin(origin);
         self.run(&format!(
             "MATCH (a:Resource {{rid: '{from_id}'}}), (b:Resource {{rid: '{to_id}'}}) \
-             CREATE (a)-[:DEPENDS_ON]->(b)"
+             CREATE (a)-[:DEPENDS_ON {{origin: '{origin}'}}]->(b)"
         ))?;
         Ok(true)
     }
@@ -172,21 +191,46 @@ impl ResourceTopology {
         ))
     }
 
-    /// 全部依赖边（图视图用）
+    /// 全部依赖边（含来源；历史无 origin 属性的边按人工边处理）
     pub fn list_edges(&self) -> Result<Vec<TopologyEdge>, String> {
         let session = self.db.session();
         let result = session
             .execute_cypher(
-                "MATCH (a:Resource)-[:DEPENDS_ON]->(b:Resource) RETURN a.rid AS from, b.rid AS to",
+                "MATCH (a:Resource)-[r:DEPENDS_ON]->(b:Resource) \
+                 RETURN a.rid AS from, b.rid AS to, r.origin AS origin",
             )
             .map_err(|e| format!("图库查询失败: {e}"))?;
         let mut edges = Vec::with_capacity(result.rows().len());
         for row in result.rows() {
             let from = value_to_string(row.first());
             let to = value_to_string(row.get(1));
-            edges.push(TopologyEdge { from, to });
+            let origin = {
+                let value = value_to_string(row.get(2));
+                if value == ORIGIN_AUTO {
+                    ORIGIN_AUTO.to_string()
+                } else {
+                    ORIGIN_MANUAL.to_string()
+                }
+            };
+            edges.push(TopologyEdge { from, to, origin });
         }
         Ok(edges)
+    }
+
+    /// 删除指定来源的边（自动推断边清理用；人工边不动）
+    pub fn remove_edge_by_origin(
+        &self,
+        from: &str,
+        to: &str,
+        origin: &str,
+    ) -> Result<(), String> {
+        let from_id = escape(from)?;
+        let to_id = escape(to)?;
+        let origin = escape_origin(origin);
+        self.run(&format!(
+            "MATCH (a:Resource {{rid: '{from_id}'}})-[r:DEPENDS_ON]->(b:Resource {{rid: '{to_id}'}}) \
+             WHERE r.origin = '{origin}' DELETE r"
+        ))
     }
 
     /// 全部节点（图视图用；属性可能落后于 SQLite，页面以 SQLite 为准合并展示）
@@ -266,7 +310,11 @@ impl ResourceTopology {
             let to = value_to_string(row.get(1));
             ids.insert(from.clone());
             ids.insert(to.clone());
-            edges.push(TopologyEdge { from, to });
+            edges.push(TopologyEdge {
+                from,
+                to,
+                origin: ORIGIN_MANUAL.to_string(),
+            });
         }
         let all_nodes = self.list_nodes()?;
         let nodes = all_nodes
@@ -301,6 +349,15 @@ impl ResourceTopology {
             pruned += 1;
         }
         Ok((kept, pruned))
+    }
+}
+
+/// 边来源只允许两个常量值，其余一律降级为人工边
+fn escape_origin(origin: &str) -> String {
+    if origin == ORIGIN_AUTO {
+        ORIGIN_AUTO.to_string()
+    } else {
+        ORIGIN_MANUAL.to_string()
     }
 }
 
