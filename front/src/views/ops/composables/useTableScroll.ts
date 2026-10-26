@@ -5,9 +5,12 @@
  * macOS 默认「悬浮滚动条」不滚动时不显示，用户既拖不到、鼠标滚轮又只会纵向滚页面，
  * 于是右侧列（尤其操作列）看起来「滚不动」。
  *
- * 这里补两条不改变「滚轮职责」的通道：
- * 1) Shift + 滚轮在表格上 → 横向滚动（普通滚轮仍然是页面的上下滚动，不抢）；
- * 2) 在表格上按住拖拽 → 横向平移，拖拽后吞掉这次 click，避免误触打开详情抽屉。
+ * 滚轮职责：
+ * 1) 普通滚轮在表格上 → 滚动外层页面（上下），由本文件手动转发：全局
+ *    `overscroll-behavior: contain` 会让 `.table-scroll`（横向滚动容器）把滚轮吞掉，
+ *    不再向 `.main-inner--page` 冒泡，导致鼠标在表格里滚不动页面；
+ * 2) Shift + 滚轮 → 横向滚动表格；
+ * 3) 在表格上按住拖拽 → 横向平移，拖拽后吞掉这次 click，避免误触打开详情抽屉。
  *
  * 滚动条本身在 `style/ops.scss` 里显式声明高度，切换成常驻可拖拽的滚动条。
  */
@@ -24,15 +27,27 @@ function xScroller(target: EventTarget | null): HTMLElement | null {
 
 export function attachTableScroll(): () => void {
     function onWheel(e: WheelEvent) {
-        // 普通滚轮 = 页面上下滚动，不要接管；只有按住 Shift 才是「我要横向」
-        if (!e.shiftKey) return
-        const scroller = xScroller(e.target)
-        if (!scroller) return
+        const target = e.target as HTMLElement | null
+        const table = target?.closest?.('.table-scroll') as HTMLElement | null
+        if (!table) return
+        const page = target?.closest?.('.main-inner--page') as HTMLElement | null
+
+        if (!e.shiftKey) {
+            // 普通滚轮：手动把纵向滚动转发给页面（表格容器会吞掉滚轮，见文件头说明）
+            if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+            if (!page || page.scrollHeight <= page.clientHeight + 1) return
+            page.scrollTop += e.deltaY
+            e.preventDefault()
+            return
+        }
+
+        // Shift + 滚轮：横向滚动表格
+        const scroller = table
+        if (scroller.scrollWidth <= scroller.clientWidth + 1) return
         const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
         if (delta === 0) return
         const max = scroller.scrollWidth - scroller.clientWidth
         const next = scroller.scrollLeft + delta
-        // 已经在两端还继续滚：不拦截，让页面正常纵向滚动
         if (next < 0 || next > max) return
         scroller.scrollLeft = next
         e.preventDefault()
