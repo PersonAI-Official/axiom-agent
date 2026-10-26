@@ -29,6 +29,7 @@ import { useOpsNavStore } from '../stores/nav'
 import resourceApi, {
     type ResourceFilter,
     type ResourceListItem,
+    type TopologyGraph,
     type ResourceProfile,
     type ResourceStatus,
     type ResourceSummary,
@@ -101,15 +102,52 @@ const visibleResources = computed(() =>
     onlyProblem.value ? resources.value.filter(isProblem) : resources.value
 )
 
+/** 拓扑图里的「自动发现、尚未纳管」节点：主机应用 + K8s 负载 */
+const discovered = ref<TopologyGraph>({ nodes: [], edges: [], message: '' })
+
+const discoveredRows = computed(() => {
+    const servers = new Map(
+        discovered.value.nodes.filter((node) => node.kind === 'server').map((node) => [node.id, node.name])
+    )
+    const hosts = new Map<string, string[]>()
+    const depCount = new Map<string, number>()
+    for (const edge of discovered.value.edges) {
+        if (edge.edgeKind === 'runs_on') {
+            const name = servers.get(edge.to)
+            if (!name) continue
+            const list = hosts.get(edge.from) ?? []
+            if (!list.includes(name)) list.push(name)
+            hosts.set(edge.from, list)
+        }
+        if (edge.edgeKind === 'depends') {
+            depCount.set(edge.from, (depCount.get(edge.from) ?? 0) + 1)
+        }
+    }
+    return discovered.value.nodes
+        .filter((node) => node.kind === 'app' || node.kind === 'workload')
+        .map((node) => ({
+            id: node.id,
+            name: node.name,
+            kind: node.kind,
+            kindLabel: node.kind === 'app' ? '主机应用' : 'K8s 负载',
+            sub: node.sub,
+            hosts: (hosts.get(node.id) ?? []).join(' / '),
+            deps: depCount.get(node.id) ?? 0,
+        }))
+        .sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
+})
+
 async function loadAll(showLoading = true) {
     if (showLoading) loading.value = true
     try {
-        const [list, stat] = await Promise.all([
+        const [list, stat, graph] = await Promise.all([
             resourceApi.list(currentFilter()),
             resourceApi.summary(),
+            resourceApi.topology().catch(() => ({ nodes: [], edges: [], message: '' }) as TopologyGraph),
         ])
         resources.value = list
         summary.value = stat
+        discovered.value = graph
     } catch (e) {
         failure(e)
     } finally {
@@ -483,6 +521,40 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!-- 拓扑图里有、但还没纳管的节点：主机应用 / K8s 负载（只读，避免和纳管清单混在一起） -->
+    <div class="ops-card discovered-card">
+      <div class="discovered-head">
+        <div>
+          <span class="discovered-title">自动发现的应用 / K8s 负载</span>
+          <span class="discovered-sub">来自依赖拓扑，尚未纳管（无采集、无告警），可在拓扑页查看关系</span>
+        </div>
+        <span class="discovered-count ops-mono-tag">{{ discoveredRows.length }} 个</span>
+      </div>
+      <div v-if="discoveredRows.length" class="table-scroll">
+        <table class="asset-table discovered-table">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>类型</th>
+              <th>运行主机</th>
+              <th>依赖中间件</th>
+              <th>发现来源</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in discoveredRows" :key="row.id">
+              <td class="discovered-name" :title="row.name">{{ row.name }}</td>
+              <td class="ops-mono-tag">{{ row.kindLabel }}</td>
+              <td class="ops-mono">{{ row.hosts || '—' }}</td>
+              <td class="ops-mono">{{ row.deps || '—' }}</td>
+              <td class="ops-mono-tag">{{ row.kind === 'workload' ? 'K8s 对象引用' : '连接观测' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="empty-row">暂无自动发现的应用 / 负载</div>
+    </div>
+
     <ResourceDetailDrawer
       :open="detailOpen"
       :resource-id="detailId"
@@ -783,5 +855,42 @@ onBeforeUnmount(() => {
   padding: 12px 16px;
   font-size: 12px;
   color: var(--app-text-secondary);
+}
+
+.discovered-card {
+  margin-top: 12px;
+}
+
+.discovered-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--app-line);
+}
+
+.discovered-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--app-text);
+}
+
+.discovered-sub {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--app-text-muted);
+}
+
+.discovered-count {
+  flex: 0 0 auto;
+}
+
+.discovered-name {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
 }
 </style>

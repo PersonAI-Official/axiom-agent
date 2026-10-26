@@ -91,9 +91,46 @@ const visibleNodes = computed(() => {
     })
 })
 
+/** 每个服务器承载的中间件（按类型汇总） */
+const resourcesByServer = computed(() => {
+    const map = new Map<string, TopologyGraphNode[]>()
+    for (const node of graph.value.nodes) {
+        if (node.kind !== 'resource' || !node.serverId) continue
+        const list = map.get(node.serverId) ?? []
+        list.push(node)
+        map.set(node.serverId, list)
+    }
+    return map
+})
+
+/** 服务器直接部署的应用 / 工作负载数量（来自 RUNS_ON） */
+const holdingsByServer = computed(() => {
+    const map = new Map<string, { apps: number; workloads: number }>()
+    for (const edge of graph.value.edges) {
+        if (edge.edgeKind !== 'runs_on') continue
+        const from = nodeById.value.get(edge.from)
+        if (!from) continue
+        const current = map.get(edge.to) ?? { apps: 0, workloads: 0 }
+        if (from.kind === 'app') current.apps += 1
+        if (from.kind === 'workload') current.workloads += 1
+        map.set(edge.to, current)
+    }
+    return map
+})
+
+function serverAssets(serverId: string): string {
+    const resources = resourcesByServer.value.get(serverId) ?? []
+    const holdings = holdingsByServer.value.get(serverId)
+    const parts: string[] = []
+    if (resources.length) parts.push(`中间件 ${resources.map((r) => r.sub).filter((v, i, a) => a.indexOf(v) === i).slice(0, 3).join(' / ')}`)
+    if (holdings?.apps) parts.push(`应用 ${holdings.apps}`)
+    if (holdings?.workloads) parts.push(`负载 ${holdings.workloads}`)
+    return parts.length ? parts.join(' · ') : '无承载资产'
+}
+
 const COL_X = { server: 16, middle: 376, resource: 736 }
 const NODE_W = 304
-const NODE_H = 56
+const NODE_H = 68
 const ROW_GAP = 12
 const HEADER_H = 34
 const PAD = 16
@@ -147,9 +184,21 @@ function boxOf(nodeId: string) {
 const edgePaths = computed(() => {
     const out: Array<{ edge: TopologyGraphEdge; d: string; key: string }> = []
     for (const edge of graph.value.edges) {
-        // 部署边（RUNS_ON）不画线：服务器关系体现在节点副标题「· 主机名」和右侧详情里，
-        // 否则 200+ 条部署线会把依赖线埋掉。这里只画真正的 DEPENDS_ON。
-        if (edge.edgeKind !== 'depends') continue
+        const fromNode = nodeById.value.get(edge.from)
+        if (edge.edgeKind !== 'depends') {
+            // 部署边：应用 / K8s 负载 → 服务器，画出来服务器才有关系；
+            // 资源的部署位置已经写进服务器卡片里，不再从右列横穿整张图。
+            if (!fromNode || (fromNode.kind !== 'app' && fromNode.kind !== 'workload')) continue
+            const a = boxOf(edge.from)
+            const b = boxOf(edge.to)
+            if (!a || !b) continue
+            out.push({
+                edge,
+                key: `runs_on:${edge.from}:${edge.to}`,
+                d: `M${a.x},${a.cy} C${a.x - 36},${a.cy} ${b.x + b.w + 36},${b.cy} ${b.x + b.w},${b.cy}`,
+            })
+            continue
+        }
         const a = boxOf(edge.from)
         const b = boxOf(edge.to)
         if (!a || !b) continue
@@ -199,6 +248,20 @@ function isActiveEdge(edge: TopologyGraphEdge) {
 }
 
 const selected = computed(() => (selectedId.value ? nodeById.value.get(selectedId.value) ?? null : null))
+
+/** 选中服务器时：本机承载的中间件 / 应用 / 负载 */
+const selectedHosted = computed(() => {
+    const node = selected.value
+    if (!node || node.kind !== 'server') return [] as TopologyGraphNode[]
+    const hosted = [...(resourcesByServer.value.get(node.id) ?? [])]
+    for (const edge of graph.value.edges) {
+        if (edge.edgeKind === 'runs_on' && edge.to === node.id) {
+            const from = nodeById.value.get(edge.from)
+            if (from) hosted.push(from)
+        }
+    }
+    return hosted
+})
 
 const selectedLinks = computed(() => {
     const id = selectedId.value
@@ -302,6 +365,7 @@ function originLabel(origin: string) {
         <span class="legend-item"><i class="legend-line auto"></i>自动（连接观测）</span>
         <span class="legend-item"><i class="legend-line k8s"></i>K8s（对象引用）</span>
         <span class="legend-item"><i class="legend-line manual"></i>人工</span>
+        <span class="legend-item"><i class="legend-line runs"></i>部署</span>
       </div>
     </div>
 
@@ -369,6 +433,9 @@ function originLabel(origin: string) {
               {{ node.sub }}
               <template v-if="hostLabel(node)"> · {{ hostLabel(node) }}</template>
             </div>
+            <div v-if="node.kind === 'server'" class="node-assets" :title="serverAssets(node.id)">
+              {{ serverAssets(node.id) }}
+            </div>
           </div>
         </div>
       </div>
@@ -380,6 +447,13 @@ function originLabel(origin: string) {
             <div class="side-sub">{{ kindLabel(selected.kind) }} · {{ selected.sub }}</div>
           </div>
           <button class="side-close" @click="selectedId = ''"><X :size="14" /></button>
+        </div>
+        <div v-if="selectedHosted.length" class="side-block">
+          <div class="side-label">本机承载（{{ selectedHosted.length }}）</div>
+          <div v-for="item in selectedHosted" :key="item.id" class="side-row side-link" @click="selectNode(item.id)">
+            <span>{{ item.name }}</span>
+            <span class="side-origin">{{ kindLabel(item.kind) }}</span>
+          </div>
         </div>
         <div v-if="selectedLinks.hosts.length" class="side-block">
           <div class="side-label">运行在</div>
@@ -573,7 +647,7 @@ function originLabel(origin: string) {
 .topo-node {
   position: absolute;
   width: 304px;
-  height: 56px;
+  height: 68px;
   padding: 8px 10px;
   box-sizing: border-box;
   border: 1px solid var(--app-line-dark);
@@ -660,6 +734,16 @@ function originLabel(origin: string) {
   border-radius: 3px;
   padding: 0 3px;
   line-height: 14px;
+}
+
+.node-assets {
+  margin-top: 3px;
+  font-family: var(--app-font-mono, monospace);
+  font-size: 9.5px;
+  color: var(--app-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .node-sub {
