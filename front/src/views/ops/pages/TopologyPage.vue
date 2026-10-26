@@ -288,7 +288,8 @@ const stats = computed(() => {
     const nodes = graph.value.nodes
     return {
         servers: nodes.filter((n) => n.kind === 'server').length,
-        apps: nodes.filter((n) => n.kind === 'app').length,
+        processes: nodes.filter((n) => n.kind === 'app' && n.subKind === 'middleware').length,
+        apps: nodes.filter((n) => n.kind === 'app' && n.subKind !== 'middleware').length,
         workloads: nodes.filter((n) => n.kind === 'workload').length,
         resources: nodes.filter((n) => n.kind === 'resource').length,
         depends: graph.value.edges.filter((e) => e.edgeKind === 'depends').length,
@@ -320,6 +321,14 @@ function kindLabel(kind: string) {
                 : '主机应用'
 }
 
+/** 节点右上角标签：按细分类别标「中间件 / 应用资源 / 中间件进程 / 主机应用」 */
+function tagLabel(node: TopologyGraphNode) {
+    if (node.kind === 'server') return '服务器'
+    if (node.kind === 'workload') return 'K8s 负载'
+    if (node.kind === 'resource') return node.subKind === 'app' ? '应用资源' : '中间件'
+    return node.subKind === 'middleware' ? '中间件进程' : '主机应用'
+}
+
 function originLabel(origin: string) {
     if (origin === 'k8s') return 'K8s'
     if (origin === 'auto') return '自动'
@@ -333,7 +342,7 @@ function originLabel(origin: string) {
     <PageHeader
       eyebrow="// dependency graph"
       title="依赖拓扑"
-      subtitle="服务器 → 应用 / 负载 → 中间件：自动发现的整体部署与依赖关系"
+      subtitle="服务器 → 进程 / 应用 / 负载 → 中间件：自动发现的整体部署与依赖关系"
     >
       <template #actions>
         <button class="ops-btn-ghost header-btn" :disabled="loading" @click="load">
@@ -346,6 +355,7 @@ function originLabel(origin: string) {
     <div class="topo-stats">
       <span><b>{{ stats.servers }}</b> 服务器</span>
       <span><b>{{ stats.apps }}</b> 主机应用</span>
+      <span><b>{{ stats.processes }}</b> 中间件进程</span>
       <span><b>{{ stats.workloads }}</b> K8s 工作负载</span>
       <span><b>{{ stats.resources }}</b> 中间件 / 资源</span>
       <span><b>{{ stats.depends }}</b> 依赖边</span>
@@ -377,7 +387,7 @@ function originLabel(origin: string) {
       <div class="topo-scroll">
         <div class="topo-canvas" :style="{ width: `${layout.width}px`, height: `${layout.height}px` }">
           <div class="topo-col-head" :style="{ left: `${COL_X.server}px` }">服务器</div>
-          <div class="topo-col-head" :style="{ left: `${COL_X.middle}px` }">应用 / 负载</div>
+          <div class="topo-col-head" :style="{ left: `${COL_X.middle}px` }">进程 / 应用 / 负载</div>
           <div class="topo-col-head" :style="{ left: `${COL_X.resource}px` }">中间件</div>
 
           <svg class="topo-edges" :width="layout.width" :height="layout.height">
@@ -427,11 +437,14 @@ function originLabel(origin: string) {
             <div class="node-head">
               <span class="node-dot" :class="`status-${node.status}`"></span>
               <span class="node-name" :title="node.name">{{ node.name }}</span>
-              <span class="node-tag">{{ kindLabel(node.kind) }}</span>
+              <span class="node-tag">{{ tagLabel(node) }}</span>
             </div>
             <div class="node-sub">
-              {{ node.sub }}
-              <template v-if="hostLabel(node)"> · {{ hostLabel(node) }}</template>
+              <template v-if="node.kind === 'app'">{{ hostLabel(node) || '未识别运行主机' }}</template>
+              <template v-else>
+                {{ node.sub }}
+                <template v-if="hostLabel(node)"> · {{ hostLabel(node) }}</template>
+              </template>
             </div>
             <div v-if="node.kind === 'server'" class="node-assets" :title="serverAssets(node.id)">
               {{ serverAssets(node.id) }}

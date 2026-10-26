@@ -104,6 +104,7 @@ const visibleResources = computed(() =>
 
 /** 拓扑图里的「自动发现、尚未纳管」节点：主机应用 + K8s 负载 */
 const discovered = ref<TopologyGraph>({ nodes: [], edges: [], message: '' })
+const discoveredAll = ref(false)
 
 const discoveredRows = computed(() => {
     const servers = new Map(
@@ -129,13 +130,25 @@ const discoveredRows = computed(() => {
             id: node.id,
             name: node.name,
             kind: node.kind,
-            kindLabel: node.kind === 'app' ? '主机应用' : 'K8s 负载',
+            kindLabel:
+                node.kind === 'workload'
+                    ? 'K8s 负载'
+                    : node.subKind === 'middleware'
+                        ? '中间件进程'
+                        : '主机应用',
             sub: node.sub,
             hosts: (hosts.get(node.id) ?? []).join(' / '),
             deps: depCount.get(node.id) ?? 0,
         }))
         .sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
 })
+
+/** 默认只展示有关系的（136 个 K8s 负载里大部分没有依赖，全展开没有信息量） */
+const visibleDiscovered = computed(() =>
+    discoveredAll.value
+        ? discoveredRows.value
+        : discoveredRows.value.filter((row) => row.deps > 0 || row.hosts)
+)
 
 async function loadAll(showLoading = true) {
     if (showLoading) loading.value = true
@@ -525,12 +538,16 @@ onBeforeUnmount(() => {
     <div class="ops-card discovered-card">
       <div class="discovered-head">
         <div>
-          <span class="discovered-title">自动发现的应用 / K8s 负载</span>
+          <span class="discovered-title">自动发现的进程 / 应用 / K8s 负载</span>
           <span class="discovered-sub">来自依赖拓扑，尚未纳管（无采集、无告警），可在拓扑页查看关系</span>
         </div>
-        <span class="discovered-count ops-mono-tag">{{ discoveredRows.length }} 个</span>
+        <label class="filter-check ops-mono-tag discovered-toggle">
+          <input v-model="discoveredAll" type="checkbox" />
+          <span>显示全部</span>
+        </label>
+        <span class="discovered-count ops-mono-tag">{{ visibleDiscovered.length }} / {{ discoveredRows.length }}</span>
       </div>
-      <div v-if="discoveredRows.length" class="table-scroll">
+      <div v-if="visibleDiscovered.length" class="table-scroll">
         <table class="asset-table discovered-table">
           <thead>
             <tr>
@@ -542,7 +559,7 @@ onBeforeUnmount(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in discoveredRows" :key="row.id">
+            <tr v-for="row in visibleDiscovered" :key="row.id">
               <td class="discovered-name" :title="row.name">{{ row.name }}</td>
               <td class="ops-mono-tag">{{ row.kindLabel }}</td>
               <td class="ops-mono">{{ row.hosts || '—' }}</td>
@@ -552,7 +569,7 @@ onBeforeUnmount(() => {
           </tbody>
         </table>
       </div>
-      <div v-else class="empty-row">暂无自动发现的应用 / 负载</div>
+      <div v-else class="empty-row">暂无有关联的自动发现进程 / 负载</div>
     </div>
 
     <ResourceDetailDrawer
@@ -884,6 +901,10 @@ onBeforeUnmount(() => {
 
 .discovered-count {
   flex: 0 0 auto;
+}
+
+.discovered-toggle {
+  margin-left: auto;
 }
 
 .discovered-name {

@@ -761,7 +761,7 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
             }
         }
         for (const [id, name] of serverNames) {
-            nodes.push({ id, name, kind: 'server', sub: '10.20.0.10', status: 'online', serverId: '' })
+            nodes.push({ id, name, kind: 'server', sub: '10.20.0.10', status: 'online', serverId: '', subKind: '' })
         }
         for (const resource of mockResources) {
             nodes.push({
@@ -771,6 +771,7 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
                 sub: resource.typeLabel,
                 status: resource.status,
                 serverId: resource.serverId,
+                subKind: resource.kind,
             })
             if (resource.serverId) {
                 edges.push({ from: resource.id, to: resource.serverId, origin: 'runs_on', edgeKind: 'runs_on', fromKind: 'resource' })
@@ -784,7 +785,16 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
             { id: 'hostapp:srv-2:9308', name: 'kafka-exporter :9308', serverId: 'srv-2', targets: ['res-rmq-1'] },
         ]
         for (const app of apps) {
-            nodes.push({ id: app.id, name: app.name, kind: 'app', sub: '主机应用', status: 'unknown', serverId: app.serverId })
+            const subKind = /sentinel|redis|kafka|exporter|vmagent|elastic/i.test(app.name) ? 'middleware' : 'app'
+            nodes.push({
+                id: app.id,
+                name: app.name,
+                kind: 'app',
+                sub: subKind === 'middleware' ? '中间件进程' : '主机应用',
+                status: 'unknown',
+                serverId: app.serverId,
+                subKind,
+            })
             edges.push({ from: app.id, to: app.serverId, origin: 'runs_on', edgeKind: 'runs_on', fromKind: 'app' })
             for (const target of app.targets) {
                 edges.push({ from: app.id, to: target, origin: 'auto', edgeKind: 'depends', fromKind: 'app' })
@@ -796,7 +806,7 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
             { id: 'k8s:mock:monitoring:Deployment.skywalking-oap', name: 'monitoring/skywalking-oap', targets: ['res-es-1'], serverId: 'srv-3' },
         ]
         for (const workload of workloads) {
-            nodes.push({ id: workload.id, name: workload.name, kind: 'workload', sub: 'Deployment · mock-cluster', status: 'unknown', serverId: '' })
+            nodes.push({ id: workload.id, name: workload.name, kind: 'workload', sub: 'Deployment · mock-cluster', status: 'unknown', serverId: '', subKind: 'workload' })
             edges.push({ from: workload.id, to: workload.serverId, origin: 'runs_on', edgeKind: 'runs_on', fromKind: 'workload' })
             for (const target of workload.targets) {
                 edges.push({ from: workload.id, to: target, origin: 'k8s', edgeKind: 'depends', fromKind: 'workload' })

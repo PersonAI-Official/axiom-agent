@@ -188,6 +188,8 @@ export interface TopologyGraphNode {
     status: string
     /** 资源 / 应用所属服务器；服务器节点为空 */
     serverId: string
+    /** 细分类型：middleware / app（资源与主机进程）、workload、空（服务器） */
+    subKind: string
 }
 
 /** 全局依赖拓扑边：runsOn = 部署关系，dependsOn = 依赖关系 */

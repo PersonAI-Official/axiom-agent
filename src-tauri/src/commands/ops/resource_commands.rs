@@ -210,9 +210,27 @@ pub struct TopologyGraphNodeVo {
     pub status: String,
     /// 资源 / 应用 / 工作负载所属服务器（服务器节点为空）
     pub server_id: String,
+    /// 细分类型：`middleware` / `app`（资源与主机进程）、`workload`、空（服务器）
+    pub sub_kind: String,
 }
 
 /// 全局依赖拓扑：一条边
+/// 主机进程粗分类：进程名命中中间件/采集器关键词的，不当成业务应用
+fn classify_host_process(name: &str) -> &'static str {
+    const MIDDLEWARE: &[&str] = &[
+        "redis", "sentinel", "kafka", "zookeeper", "zk", "etcd", "elastic", "es_", "mongo",
+        "rabbit", "amqp", "minio", "nacos", "prometheus", "vmagent", "victoria", "exporter",
+        "logstash", "filebeat", "fluent", "telegraf", "node_exporter", "metricbeat", "jaeger",
+        "skywalking", "loki", "grafana", "haproxy", "nginx", "mysql", "postgres", "clickhouse",
+    ];
+    let lower = name.to_ascii_lowercase();
+    if MIDDLEWARE.iter().any(|keyword| lower.contains(keyword)) {
+        "middleware"
+    } else {
+        "app"
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TopologyGraphEdgeVo {
@@ -274,6 +292,7 @@ pub async fn ops_resource_topology(
             sub: server.host.clone(),
             status: server.status.clone(),
             server_id: String::new(),
+            sub_kind: String::new(),
         });
     }
     for resource in &resources {
@@ -287,6 +306,7 @@ pub async fn ops_resource_topology(
             sub: label,
             status: resource.status.clone(),
             server_id: resource.server_id.clone(),
+            sub_kind: resource.kind.clone(),
         });
     }
     for app in &apps {
@@ -294,9 +314,14 @@ pub async fn ops_resource_topology(
             id: app.id.clone(),
             name: app.name.clone(),
             kind: "app".to_string(),
-            sub: "主机应用".to_string(),
+            sub: if classify_host_process(&app.name) == "middleware" {
+                "中间件进程".to_string()
+            } else {
+                "主机应用".to_string()
+            },
             status: "unknown".to_string(),
             server_id: app.server_id.clone(),
+            sub_kind: classify_host_process(&app.name).to_string(),
         });
     }
     for workload in &workloads {
@@ -307,6 +332,7 @@ pub async fn ops_resource_topology(
             sub: format!("{} · {}", workload.kind, workload.cluster),
             status: "unknown".to_string(),
             server_id: String::new(),
+            sub_kind: "workload".to_string(),
         });
     }
 
