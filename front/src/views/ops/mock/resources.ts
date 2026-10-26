@@ -310,7 +310,23 @@ let mockResources: MockResource[] = [
     mk('res-redis-1', 'redis', 'prod-cache-01', '10.20.0.11:6379', 'online', { serverId: 'srv-1', serverName: 'web-01', groupName: '核心链路', tags: '核心,缓存', diagnosticValue: 62.4, alertCount: 0, trend: gen(38, 68) }),
     mk('res-redis-2', 'redis', 'prod-cache-02', '10.20.0.12:6379', 'warning', { serverId: 'srv-2', serverName: 'db-01', diagnosticValue: 87.1, alertCount: 1, trend: gen(55, 88), statusText: '内存使用率 87.1% 超过预警线' }),
     mk('res-es-1', 'elasticsearch', 'search-cluster-01', '10.20.1.21:9200', 'warning', { serverId: 'srv-1', serverName: 'web-01', diagnosticValue: 78.3, alertCount: 2, trend: gen(50, 80) }),
-    mk('res-kafka-1', 'kafka', 'mq-kafka-01', '10.20.2.31:9092', 'offline', { serverId: 'srv-3', serverName: 'bf-01', diagnosticValue: null, alertCount: 1, trend: [], needsAuth: true, statusText: '连续失败 3 次：NOAUTH: Authentication required.' }),
+    mk('res-kafka-1', 'kafka', 'mq-kafka-01', '10.20.2.31:9092', 'offline', {
+        serverId: 'srv-3',
+        serverName: 'bf-01',
+        diagnosticKey: 'probe_up',
+        diagnosticLabel: 'Broker 可达',
+        diagnosticUnit: '',
+        diagnosticValue: 1,
+        alertCount: 1,
+        trend: [],
+        needsAuth: true,
+        statusText: '连续失败 3 次：NOAUTH: Authentication required.',
+        diagnostics: [
+            { key: 'probe_up', label: 'Broker 可达', unit: '', value: 1 },
+            { key: 'client_connections', label: '客户端连接数', unit: '个', value: 42 },
+            { key: 'disk_used_pct', label: '数据盘使用率', unit: '%', value: 61.2 },
+        ],
+    }),
     mk('res-rmq-1', 'rabbitmq', 'mq-rabbit-01', '10.20.2.32:15672', 'online', { serverId: 'srv-2', serverName: 'db-01', diagnosticValue: 126, alertCount: 0, trend: gen(80, 200) }),
     mk('res-zk-1', 'zookeeper', 'zk-cluster-01', '10.20.2.41:2181', 'online', { serverId: 'srv-1', serverName: 'web-01', diagnosticValue: 6.2, alertCount: 0, trend: gen(3, 12) }),
     mk('res-etcd-1', 'etcd', 'k8s-etcd-01', '10.20.3.51:2379', 'unknown', { serverId: 'srv-3', serverName: 'bf-01', diagnosticValue: null, alertCount: 0, trend: [] }),
@@ -520,6 +536,7 @@ function detailOf(resource: MockResource): ResourceDetail {
             name: resource.serverName ?? resource.serverId,
             status: 'online',
             typeLabel: '主机',
+            origin: '',
         }
         : null
     return {

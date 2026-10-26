@@ -51,6 +51,24 @@ impl Sample {
     }
 }
 
+/// SSH 只读进程诊断命令（探活口径补充，固定模板，仅端口为整数插值）
+///
+/// 目的：kafka / rocketmq / tomcat / mongodb 这类拿不到协议深度指标的类型，
+/// 至少能回答「进程还在不在、客户端连接有没有堆积、句柄/内存有没有异常、磁盘是否将满」。
+/// 只读 /proc 与 ss，不执行任何中间件命令（避免 JVM 启动开销与版本差异）。
+pub(crate) const PROCESS_DIAG_CMD: &str = r#"port=__PORT__
+pid=$(ss -Hltnp 2>/dev/null | grep -F ":$port " | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -n1)
+echo "PID:${pid:-0}"
+if [ -n "$pid" ]; then
+  echo "RSS_KB:$(sed -n 's/^VmRSS:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/$pid/status 2>/dev/null | head -n1)"
+  echo "THREADS:$(sed -n 's/^Threads:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/$pid/status 2>/dev/null | head -n1)"
+  echo "FDS:$(ls /proc/$pid/fd 2>/dev/null | wc -l)"
+  echo "CPU_TICKS:$(awk '{print $14+$15}' /proc/$pid/stat 2>/dev/null)"
+fi
+echo "CONNS:$(ss -Htn state established "( sport = :$port )" 2>/dev/null | wc -l)"
+echo "LISTEN:$(ss -Hltn 2>/dev/null | grep -c -F ":$port ")"
+"#;
+
 /// 采集器内部可变状态（无持久化意义，重启即清空）
 #[derive(Default)]
 struct CollectorState {
@@ -488,6 +506,12 @@ impl OpsResourceCollector {
                 tracing::debug!(resource_id = %resource.id, error = %e, "[ops] SSH 健康检查失败");
             }
         }
+        match self.ssh_process_stats(&resource, port).await {
+            Ok(mut extra) => samples.append(&mut extra),
+            Err(e) => {
+                tracing::debug!(resource_id = %resource.id, error = %e, "[ops] SSH 进程诊断失败");
+            }
+        }
         Ok(samples)
     }
 
@@ -581,6 +605,75 @@ impl OpsResourceCollector {
                 .and_then(|f| f.trim_end_matches('%').parse::<f64>().ok())
             {
                 samples.push(Sample::new("disk_used_pct", pct));
+            }
+        }
+        Ok(samples)
+    }
+
+    /// SSH 只读进程诊断：客户端连接数 / 进程 CPU / 内存 / 线程 / 句柄
+    ///
+    /// - `client_connections`：该端口 established 连接数，客户端堆积/泄漏的最直接信号；
+    /// - 进程类指标只在 `install_type = direct` 时采：容器场景 `ss` 命中的是 docker-proxy
+    ///   （RSS 几十 MB），采了反而误导，容器内进程应由容器采集口径负责；
+    /// - CPU 用 `/proc/<pid>/stat` 的 utime+stime 差分算百分比（USER_HZ=100）。
+    async fn ssh_process_stats(
+        &self,
+        resource: &OpsResourcePo,
+        port: i64,
+    ) -> Result<Vec<Sample>, String> {
+        let port = port.clamp(1, 65535);
+        let command = PROCESS_DIAG_CMD.replace("__PORT__", &port.to_string());
+        let result = self
+            .ssh_pool
+            .exec(&resource.server_id, &command, None)
+            .await
+            .map_err(|e| format!("SSH 执行失败: {e}"))?;
+        if result.exit_code != 0 {
+            return Err(format!(
+                "SSH 进程诊断命令失败（exit={}）：{}",
+                result.exit_code,
+                result.stderr.trim()
+            ));
+        }
+        let mut values: HashMap<&str, f64> = HashMap::new();
+        for line in result.stdout.lines() {
+            if let Some((key, value)) = line.split_once(':') {
+                if let Ok(num) = value.trim().parse::<f64>() {
+                    values.insert(key.trim(), num);
+                }
+            }
+        }
+        let mut samples = Vec::new();
+        if let Some(conns) = values.get("CONNS") {
+            samples.push(Sample::new("client_connections", *conns));
+        }
+        // 容器安装：进程口径不可信（命中的是 docker-proxy），只保留连接数
+        if resource.install_type == "direct" {
+            if let Some(rss_kb) = values.get("RSS_KB").filter(|v| **v > 0.0) {
+                samples.push(Sample::new("process_rss_mb", rss_kb / 1024.0));
+            }
+            if let Some(threads) = values.get("THREADS").filter(|v| **v > 0.0) {
+                samples.push(Sample::new("thread_count", *threads));
+            }
+            if let Some(fds) = values.get("FDS") {
+                samples.push(Sample::new("open_fds", *fds));
+            }
+            if let Some(ticks) = values.get("CPU_TICKS") {
+                let now = Instant::now();
+                let key = format!("{}|proc_cpu_ticks", resource.id);
+                let prev = {
+                    let mut state = self.state.lock().unwrap();
+                    state.last_raw.insert(key, (*ticks, now))
+                };
+                if let Some((prev_ticks, prev_at)) = prev {
+                    let elapsed = now.duration_since(prev_at).as_secs_f64();
+                    if elapsed >= 1.0 && *ticks >= prev_ticks {
+                        samples.push(Sample::new(
+                            "process_cpu_pct",
+                            (*ticks - prev_ticks) / elapsed,
+                        ));
+                    }
+                }
             }
         }
         Ok(samples)

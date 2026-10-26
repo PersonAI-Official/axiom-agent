@@ -186,6 +186,52 @@ const HTTP_5XX_RATE: MetricDef = m(
     5.0,
     true,
 );
+/// 探活口径的通用进程/连接诊断（SSH 只读采集，不依赖 JMX / 驱动）
+///
+/// kafka / rocketmq / tomcat / mongodb 这类只能探活 + SSH 的类型，仅靠「端口可达」
+/// 无法判断健康度：进程还活着但句柄打满、客户端连接堆积、磁盘将满都是常见故障前兆。
+/// 这些指标只要求主机已纳管（server_id 非空），采集命令固定模板、端口为整数。
+const PROCESS_CPU_PCT: MetricDef = m(
+    "process_cpu_pct",
+    "进程 CPU",
+    "%",
+    1,
+    0,
+    NO_THRESHOLD,
+    NO_THRESHOLD,
+    true,
+);
+const PROCESS_RSS_MB: MetricDef = m(
+    "process_rss_mb",
+    "进程内存",
+    "MB",
+    1,
+    0,
+    NO_THRESHOLD,
+    NO_THRESHOLD,
+    true,
+);
+const DISK_USED_PCT_DIAG: MetricDef = m(
+    "disk_used_pct",
+    "数据盘使用率",
+    "%",
+    1,
+    ROLE_PINNED | ROLE_DIAGNOSTIC,
+    80.0,
+    90.0,
+    true,
+);
+const OPEN_FDS: MetricDef = m(
+    "open_fds",
+    "打开句柄数",
+    "个",
+    0,
+    0,
+    8192.0,
+    16384.0,
+    true,
+);
+
 const DISK_USED_PCT: MetricDef = m(
     "disk_used_pct",
     "数据盘使用率",
@@ -248,7 +294,12 @@ const KAFKA_PROFILE: Profile = Profile {
         m("active_controller_count", "Controller 数量", "个", 0, 0, NO_THRESHOLD, NO_THRESHOLD, true),
         m("isr_shrink_per_sec", "ISR 收缩频率", "次/秒", 2, 0, 1.0, 10.0, true),
         m("messages_in_per_sec", "每秒写入消息数", "条/秒", 0, 0, NO_THRESHOLD, NO_THRESHOLD, false),
-        DISK_USED_PCT,
+        // JMX 不可得时的 SSH 只读补充：连接堆积 / 进程异常 / 句柄泄漏 / 数据盘水位
+        m("client_connections", "客户端连接数", "个", 0, ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, true),
+        PROCESS_CPU_PCT,
+        PROCESS_RSS_MB,
+        OPEN_FDS,
+        DISK_USED_PCT_DIAG,
     ],
     runbook: &[
         "离线分区 > 0：先确认 broker 进程与磁盘可用性，再看 controller 是否唯一",
@@ -304,7 +355,11 @@ const ROCKETMQ_PROFILE: Profile = Profile {
         PORT_PROBE_LATENCY,
         m("broker_status_ok", "Broker 注册正常", "", 0, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, false),
         m("consumer_lag", "消费堆积量", "条", 0, ROLE_PINNED, 10000.0, 100000.0, true),
-        DISK_USED_PCT,
+        m("client_connections", "客户端连接数", "个", 0, ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, true),
+        PROCESS_CPU_PCT,
+        PROCESS_RSS_MB,
+        OPEN_FDS,
+        DISK_USED_PCT_DIAG,
     ],
     runbook: &[
         "Broker 未注册：NameServer 与 broker 网络/配置不一致，看 broker 启动日志 registerBroker",
@@ -487,6 +542,11 @@ const TOMCAT_PROFILE: Profile = Profile {
         m("thread_count", "线程数", "个", 0, 0, 500.0, 1000.0, true),
         m("http_qps", "每秒请求数", "次/秒", 1, 0, NO_THRESHOLD, NO_THRESHOLD, true),
         HTTP_5XX_RATE,
+        // SSH 只读补充（主机已纳管即生效）：入口连接数 / JVM 进程水位 / 句柄
+        m("client_connections", "客户端连接数", "个", 0, ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, true),
+        PROCESS_CPU_PCT,
+        PROCESS_RSS_MB,
+        OPEN_FDS,
     ],
     runbook: &[
         "堆使用率持续 > 90%：先抓 heap dump 比对，确认是否内存泄漏或缓存无上限",
@@ -513,7 +573,11 @@ const MONGODB_PROFILE: Profile = Profile {
         m("repl_lag_sec", "副本延迟", "秒", 1, ROLE_PINNED, 10.0, 60.0, true),
         m("connections_pct", "连接数占比", "%", 1, ROLE_PINNED, 80.0, 90.0, true),
         m("wt_cache_used_pct", "WiredTiger 缓存使用率", "%", 1, 0, 80.0, 95.0, true),
-        DISK_USED_PCT,
+        m("client_connections", "客户端连接数", "个", 0, ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, true),
+        PROCESS_CPU_PCT,
+        PROCESS_RSS_MB,
+        OPEN_FDS,
+        DISK_USED_PCT_DIAG,
     ],
     runbook: &[
         "副本延迟升高：从节点写不过来（IO/网络），查 secondary 的 applyOps 速率",

@@ -27,6 +27,7 @@ import ResourceDiscoverDialog from '../components/ResourceDiscoverDialog.vue'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsNavStore } from '../stores/nav'
 import resourceApi, {
+    type ResourceDiagnostic,
     type ResourceFilter,
     type ResourceListItem,
     type ResourceProfile,
@@ -240,6 +241,13 @@ function formatMetric(value: number | null | undefined, unit: string, precision 
     return `${value.toFixed(precision)}${unit}`
 }
 
+/// 多诊断指标的次要行：主指标之外最多 2 个（profile 已按重要性排序）
+function secondaryDiagnostics(item: ResourceListItem): ResourceDiagnostic[] {
+    const list = item.diagnostics ?? []
+    if (list.length > 1) return list.slice(1, 3)
+    return []
+}
+
 let timer: number | undefined
 
 onMounted(async () => {
@@ -405,7 +413,12 @@ onBeforeUnmount(() => {
                   {{ formatMetric(item.diagnosticValue, item.diagnosticUnit) }}
                 </span>
               </div>
-              <span v-else class="ops-mono-tag ops-text-faint">仅探活</span>
+              <div v-if="secondaryDiagnostics(item).length" class="metric-sub ops-mono-tag">
+                <span v-for="diag in secondaryDiagnostics(item)" :key="diag.key">
+                  {{ diag.label }} {{ formatMetric(diag.value, diag.unit) }}
+                </span>
+              </div>
+              <span v-if="!item.diagnosticLabel" class="ops-mono-tag ops-text-faint">仅探活</span>
             </td>
             <td>
               <Sparkline v-if="item.trend.length > 1" :data="item.trend" :height="24" :fill="false" />
@@ -662,6 +675,20 @@ onBeforeUnmount(() => {
   .metric-value {
     font-size: 14px;
     font-weight: 600;
+  }
+}
+
+.metric-sub {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--app-text-tertiary);
+  white-space: nowrap;
+
+  span + span::before {
+    content: '·';
+    margin: 0 5px;
   }
 }
 

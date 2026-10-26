@@ -78,9 +78,20 @@ export interface ResourceListItem {
     diagnosticUnit: string
     diagnosticValue?: number | null
     alertCount: number
+    /** 列表多诊断指标（最多 3 个，按 profile 顺序；缺值的已过滤） */
+    diagnostics?: ResourceDiagnostic[]
     /** 诊断指标最近采样点（时间正序，用于微图） */
     trend: number[]
     memberCount: number
+}
+
+/** 列表里的单个诊断指标 */
+export interface ResourceDiagnostic {
+    key: string
+    label: string
+    unit: string
+    value: number
+    text?: string | null
 }
 
 /** 指标当前值 */
@@ -128,6 +139,8 @@ export interface ResourceRelatedNode {
     name: string
     status: string
     typeLabel: string
+    /** auto = 运行期连接自动推断；manual = 人工登记 */
+    origin: string
 }
 
 /** 运维告警（沿用 ops_alert 结构，仅取页面需要的字段） */
@@ -197,7 +210,7 @@ export interface ResourceUpsertPayload {
     /** 明文凭证（仅传输；后端加密落库，绝不回传） */
     credential?: string
     clearCredential?: boolean
-    installType?: 'direct' | 'docker' | 'podman'
+    installType?: 'direct' | 'docker' | 'podman' | 'k8s'
     probeUrl?: string
     paramsJson?: string
     tags?: string
