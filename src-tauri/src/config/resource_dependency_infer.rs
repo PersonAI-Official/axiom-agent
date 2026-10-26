@@ -59,6 +59,8 @@ pub(crate) struct Endpoint {
 pub(crate) struct ListenEntry {
     pub port: i64,
     pub pid: Option<u32>,
+    /// `ss -p` 里的进程名（判断「这是哪个应用」用；netstat 没有）
+    pub comm: Option<String>,
 }
 
 /// 已建立连接：本端端口 + 对端 + 本端进程 pid
@@ -67,6 +69,7 @@ pub(crate) struct ConnEntry {
     pub local_port: i64,
     pub peer: Endpoint,
     pub pid: Option<u32>,
+    pub comm: Option<String>,
 }
 
 /// 一轮扫描的产出
@@ -80,6 +83,9 @@ pub struct DependencyInferOutcome {
     /// 新落库的自动边 / 清理掉的自动边
     pub added: usize,
     pub removed: usize,
+    /// 本轮看到的主机应用数 / 应用→中间件边数
+    pub apps: usize,
+    pub app_edges: usize,
 }
 
 pub struct ResourceDependencyInfer {
@@ -112,6 +118,9 @@ impl ResourceDependencyInfer {
         sleep(Duration::from_secs(90)).await;
         let mut observed_streak: HashMap<(String, String), u64> = HashMap::new();
         let mut miss_streak: HashMap<(String, String), u64> = HashMap::new();
+        let mut app_streak: HashMap<(String, String), u64> = HashMap::new();
+        let mut app_miss: HashMap<(String, String), u64> = HashMap::new();
+        let mut app_seen: HashMap<String, u64> = HashMap::new();
         let mut first = true;
         loop {
             let interval = self.read_interval_secs().await;
@@ -123,7 +132,13 @@ impl ResourceDependencyInfer {
                 continue;
             }
             match self
-                .scan_once(&mut observed_streak, &mut miss_streak)
+                .scan_once(
+                    &mut observed_streak,
+                    &mut miss_streak,
+                    &mut app_streak,
+                    &mut app_miss,
+                    &mut app_seen,
+                )
                 .await
             {
                 Ok(outcome) if outcome.added > 0 || outcome.removed > 0 => tracing::info!(
@@ -132,6 +147,8 @@ impl ResourceDependencyInfer {
                     observed = outcome.observed,
                     added = outcome.added,
                     removed = outcome.removed,
+                    apps = outcome.apps,
+                    app_edges = outcome.app_edges,
                     "[ops] 依赖自动发现：已更新图库边"
                 ),
                 // 每轮一条 info：让运维能确认「自动发现是否在跑、扫了几台、看到几对」
@@ -141,6 +158,8 @@ impl ResourceDependencyInfer {
                     observed = outcome.observed,
                     added = outcome.added,
                     removed = outcome.removed,
+                    apps = outcome.apps,
+                    app_edges = outcome.app_edges,
                     "[ops] 依赖自动发现：一轮完成"
                 ),
                 Err(e) => tracing::warn!(error = %e, "[ops] 依赖自动发现失败"),
@@ -153,6 +172,9 @@ impl ResourceDependencyInfer {
         &self,
         observed_streak: &mut HashMap<(String, String), u64>,
         miss_streak: &mut HashMap<(String, String), u64>,
+        app_streak: &mut HashMap<(String, String), u64>,
+        app_miss: &mut HashMap<(String, String), u64>,
+        app_seen: &mut HashMap<String, u64>,
     ) -> Result<DependencyInferOutcome, String> {
         let Some(graph) = self.topology.clone() else {
             return Ok(DependencyInferOutcome::default());
@@ -167,6 +189,24 @@ impl ResourceDependencyInfer {
             .select_all_for_graph()
             .await
             .map_err(|e| format!("查询资源清单失败：{e}"))?;
+
+        // 图里的「整体关系」：先补齐服务器节点，以及资源 → 服务器 的部署边
+        for server in &servers {
+            if let Err(e) = graph.upsert_server_node(
+                &server.id,
+                &server.name,
+                &server.host,
+                &server.status,
+            ) {
+                tracing::debug!(server = %server.name, error = %e, "[ops] 依赖自动发现：服务器节点写入失败");
+            }
+        }
+        for resource in &resources {
+            if resource.server_id.trim().is_empty() {
+                continue;
+            }
+            let _ = graph.add_runs_on(&resource.id, &resource.server_id, "resource");
+        }
 
         let index = ResourceIndex::build(&servers, &resources);
         let targets: Vec<OpsServerPo> = servers
@@ -191,6 +231,9 @@ impl ResourceDependencyInfer {
             .await;
 
         let mut observed: HashSet<(String, String)> = HashSet::new();
+        let mut app_observed: HashSet<(String, String)> = HashSet::new();
+        let mut seen_apps: HashSet<String> = HashSet::new();
+        let mut healthy_servers: HashSet<String> = HashSet::new();
         for (server, result) in scans {
             let result = match result {
                 Ok(result) if result.exit_code == 0 => result,
@@ -214,6 +257,7 @@ impl ResourceDependencyInfer {
                     continue;
                 }
             };
+            healthy_servers.insert(server.id.clone());
             let (listens, conns) = parse_scan(&result.stdout);
             tracing::debug!(
                 server = %server.name,
@@ -225,9 +269,13 @@ impl ResourceDependencyInfer {
                 "[ops] 依赖自动发现：解析结果"
             );
             let mut pid_ports: HashMap<u32, Vec<i64>> = HashMap::new();
+            let mut pid_comm: HashMap<u32, String> = HashMap::new();
             for listen in listens {
                 if let Some(pid) = listen.pid {
                     pid_ports.entry(pid).or_default().push(listen.port);
+                    if let Some(comm) = listen.comm {
+                        pid_comm.entry(pid).or_insert(comm);
+                    }
                 }
             }
             for conn in conns {
@@ -238,14 +286,37 @@ impl ResourceDependencyInfer {
                 let Some(target) = index.resolve_peer(&server.id, &conn.peer) else {
                     continue;
                 };
+                let comm = pid_comm
+                    .get(&pid)
+                    .cloned()
+                    .or(conn.comm.clone())
+                    .unwrap_or_else(|| format!("pid-{pid}"));
                 for port in ports {
-                    let Some(source) = index.resource_on_server_port(&server.id, *port) else {
-                        continue;
-                    };
-                    if source == target {
-                        continue;
+                    match index.resource_on_server_port(&server.id, *port) {
+                        Some(source) => {
+                            if source == target {
+                                continue;
+                            }
+                            observed.insert((source.to_string(), target.to_string()));
+                        }
+                        None => {
+                            // 不是已纳管资源的进程：把「主机应用」本身建成节点，
+                            // 这样图里能看到「哪个应用跑在哪台服务器、依赖哪个中间件」
+                            let rid = format!("hostapp:{}:{}", server.id, port);
+                            if let Err(e) = graph.upsert_app_node(
+                                &rid,
+                                &format!("{comm} :{port}"),
+                                "host-app",
+                                &server.id,
+                            ) {
+                                tracing::debug!(app = %rid, error = %e, "[ops] 依赖自动发现：应用节点写入失败");
+                                continue;
+                            }
+                            let _ = graph.add_runs_on(&rid, &server.id, "app");
+                            seen_apps.insert(rid.clone());
+                            app_observed.insert((rid, target.to_string()));
+                        }
                     }
-                    observed.insert((source.to_string(), target.to_string()));
                 }
             }
         }
@@ -298,6 +369,60 @@ impl ResourceDependencyInfer {
             miss_streak.remove(&pair);
             observed_streak.remove(&pair);
         }
+
+        // 3) 主机应用 → 中间件：应用节点本轮已建好，这里只做边的稳定确认
+        for pair in &app_observed {
+            let streak = app_streak.entry(pair.clone()).or_insert(0);
+            *streak += 1;
+            if *streak < CONFIRM_ROUNDS {
+                continue;
+            }
+            if graph
+                .add_app_edge(&pair.0, &pair.1, ORIGIN_AUTO)
+                .unwrap_or(false)
+            {
+                outcome.app_edges += 1;
+                tracing::info!(
+                    app = %pair.0,
+                    to = %pair.1,
+                    "[ops] 依赖自动发现：新增应用依赖边"
+                );
+            }
+            app_miss.remove(pair);
+        }
+        for edge in graph.list_app_edges().unwrap_or_default() {
+            let pair = (edge.from.clone(), edge.to.clone());
+            if app_observed.contains(&pair) {
+                continue;
+            }
+            let miss = app_miss.entry(pair.clone()).or_insert(0);
+            *miss += 1;
+            if *miss < EXPIRE_ROUNDS {
+                continue;
+            }
+            let _ = graph.remove_app_edge(&edge.from, &edge.to, ORIGIN_AUTO);
+            app_miss.remove(&pair);
+            app_streak.remove(&pair);
+        }
+
+        // 4) 消失的主机应用节点清理（只看本轮扫描成功的主机；连续 3 轮没看到才删）
+        for app in graph.list_apps().unwrap_or_default() {
+            let server_healthy = healthy_servers.contains(&app.server_id);
+            if seen_apps.contains(&app.id) {
+                app_seen.remove(&app.id);
+                continue;
+            }
+            if !server_healthy {
+                continue;
+            }
+            let miss = app_seen.entry(app.id.clone()).or_insert(0);
+            *miss += 1;
+            if *miss >= EXPIRE_ROUNDS {
+                let _ = graph.delete_app_node(&app.id);
+                app_seen.remove(&app.id);
+            }
+        }
+        outcome.apps = seen_apps.len();
 
         Ok(outcome)
     }
@@ -426,13 +551,19 @@ pub(crate) fn parse_scan(text: &str) -> (Vec<ListenEntry>, Vec<ConnEntry>) {
         let Some((_, local_port)) = split_host_port(fields[local_idx]) else {
             continue;
         };
-        let pid = parse_pid(fields[fields.len() - 1]);
+        let process_token = fields[fields.len() - 1];
+        let pid = parse_pid(process_token);
+        let comm = parse_comm(process_token);
         if section == "listen" {
             // netstat 的监听行状态在第 6 列；ss 已是 LISTEN
             if is_netstat && fields.get(5).map(|s| *s != "LISTEN").unwrap_or(true) {
                 continue;
             }
-            listens.push(ListenEntry { port: local_port, pid });
+            listens.push(ListenEntry {
+                port: local_port,
+                pid,
+                comm,
+            });
         } else if section == "estab" {
             if is_netstat {
                 let state = fields.get(5).copied().unwrap_or("");
@@ -450,6 +581,7 @@ pub(crate) fn parse_scan(text: &str) -> (Vec<ListenEntry>, Vec<ConnEntry>) {
                 local_port,
                 peer,
                 pid,
+                comm,
             });
         }
     }
@@ -474,6 +606,28 @@ pub(crate) fn split_host_port(raw: &str) -> Option<(String, i64)> {
 }
 
 /// 解析进程 pid：ss 的 `users:(("java",pid=1234,fd=88))` 或 netstat 的 `1234/java`
+/// 从 `users:(("nginx",pid=123,fd=4))` 里取进程名；netstat 的 `123/nginx` 取斜杠后
+pub(crate) fn parse_comm(token: &str) -> Option<String> {
+    if token.contains("users:((") {
+        let start = token.find("users:((\"")? + "users:((\"".len();
+        let rest = &token[start..];
+        let end = rest.find('"')?;
+        let comm = rest[..end].trim();
+        if comm.is_empty() {
+            return None;
+        }
+        return Some(comm.to_string());
+    }
+    if token.contains('/') {
+        let comm = token.split('/').nth(1)?.trim();
+        if comm.is_empty() {
+            return None;
+        }
+        return Some(comm.to_string());
+    }
+    None
+}
+
 fn parse_pid(token: &str) -> Option<u32> {
     if let Some(idx) = token.find("pid=") {
         let digits: String = token[idx + 4..]
@@ -542,6 +696,20 @@ LISTEN 0 128 10.106.251.189:6379 0.0.0.0:* users:((\"redis-server\",pid=2554,fd=
         assert_eq!(conns[0].peer.host, "10.106.251.87");
         assert_eq!(conns[0].peer.port, 6379);
         assert_eq!(conns[0].pid, Some(2554));
+    }
+
+    #[test]
+    fn parses_process_comm() {
+        assert_eq!(
+            parse_comm("users:((\"java\",pid=1234,fd=88))"),
+            Some("java".to_string())
+        );
+        assert_eq!(
+            parse_comm("users:((\"nginx\",pid=1,fd=6),(\"nginx\",pid=2,fd=6))"),
+            Some("nginx".to_string())
+        );
+        assert_eq!(parse_comm("1234/java"), Some("java".to_string()));
+        assert_eq!(parse_comm("-"), None);
     }
 
     #[test]

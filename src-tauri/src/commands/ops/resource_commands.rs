@@ -772,9 +772,41 @@ pub async fn ops_resource_get(
             .unwrap_or_default()
             .into_iter()
             .chain(graph.list_workload_edges().unwrap_or_default())
+            .chain(graph.list_app_edges().unwrap_or_default())
             .map(|e| ((e.from, e.to), e.origin))
             .collect();
         // K8s 工作负载只存在于图库：详情抽屉把它展示成「谁依赖本资源」
+        // 主机应用（连接观测自动发现）与它们跑在哪台服务器
+        let app_nodes: HashMap<String, crate::config::resource_topology::TopologyApp> = graph
+            .list_apps()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|app| (app.id.clone(), app))
+            .collect();
+        let server_names: HashMap<String, String> = graph
+            .list_servers()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|server| (server.id.clone(), server.name))
+            .collect();
+        let runs_on: HashMap<String, String> = graph
+            .list_runs_on()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|edge| (edge.from, edge.to))
+            .collect();
+        let workload_hosts_of: HashMap<String, Vec<String>> = {
+            let mut map: HashMap<String, Vec<String>> = HashMap::new();
+            for edge in graph.list_runs_on().unwrap_or_default() {
+                if edge.from_kind != "workload" {
+                    continue;
+                }
+                if let Some(name) = server_names.get(&edge.to) {
+                    map.entry(edge.from).or_default().push(name.clone());
+                }
+            }
+            map
+        };
         let workload_nodes: HashMap<String, crate::config::resource_topology::TopologyWorkload> =
             graph
                 .list_workloads()
@@ -801,12 +833,39 @@ pub async fn ops_resource_get(
                     node_kind: "resource".to_string(),
                 };
             }
+            if let Some(app) = app_nodes.get(&rid) {
+                let host = runs_on
+                    .get(&rid)
+                    .and_then(|server_id| server_names.get(server_id))
+                    .cloned()
+                    .unwrap_or_default();
+                return RelatedNodeVo {
+                    id: app.id.clone(),
+                    name: app.name.clone(),
+                    status: "unknown".to_string(),
+                    type_label: if host.is_empty() {
+                        "主机应用".to_string()
+                    } else {
+                        format!("主机应用 · {host}")
+                    },
+                    origin,
+                    node_kind: "app".to_string(),
+                };
+            }
             if let Some(w) = workload_nodes.get(&rid) {
+                let hosts = workload_hosts_of
+                    .get(&rid)
+                    .cloned()
+                    .unwrap_or_default();
                 return RelatedNodeVo {
                     id: w.id.clone(),
                     name: w.name.clone(),
                     status: "unknown".to_string(),
-                    type_label: format!("{} · {}", w.kind, w.cluster),
+                    type_label: if hosts.is_empty() {
+                        format!("{} · {}", w.kind, w.cluster)
+                    } else {
+                        format!("{} · {}", w.kind, hosts.join("/"))
+                    },
                     origin,
                     node_kind: "workload".to_string(),
                 };

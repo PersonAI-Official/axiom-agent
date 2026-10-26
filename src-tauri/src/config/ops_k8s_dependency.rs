@@ -102,6 +102,8 @@ pub(crate) struct WorkloadRefs {
     pub name: String,
     pub kind: String,
     pub namespace: String,
+    /// 该工作负载的 pod 所在节点 IP（用于 RUNS_ON → 服务器）
+    pub hosts: Vec<String>,
     pub refs: Vec<(String, Option<i64>)>,
 }
 
@@ -320,6 +322,21 @@ impl K8sDependencyInfer {
             .await
             .map_err(|e| format!("查询资源清单失败：{e}"))?;
         let index = TargetIndex::build(&resources);
+        // 工作负载 → 服务器：pod 的 status.hostIP 对齐 ops_server.host
+        let servers = self
+            .server_mapper
+            .select_all()
+            .await
+            .map_err(|e| format!("查询主机清单失败：{e}"))?;
+        let mut server_by_host: HashMap<String, String> = HashMap::new();
+        for server in &servers {
+            let host = normalize_host(&server.host);
+            if !host.is_empty() {
+                server_by_host
+                    .entry(host)
+                    .or_insert_with(|| server.id.clone());
+            }
+        }
 
         let mut outcome = K8sDependencyOutcome {
             clusters: clusters.len(),
@@ -383,6 +400,11 @@ impl K8sDependencyInfer {
                     continue;
                 }
                 seen_workloads.insert(workload.rid.clone());
+                for host_ip in &workload.hosts {
+                    if let Some(server_id) = server_by_host.get(&normalize_host(host_ip)) {
+                        let _ = graph.add_runs_on(&workload.rid, server_id, "workload");
+                    }
+                }
                 for (host, port) in workload.refs {
                     match index.resolve(&host, port) {
                         Some(target) => {
@@ -547,8 +569,14 @@ pub(crate) fn extract_workloads(cluster: &str, pods: &Value, configmaps: &Value)
                 name: format!("{namespace}/{name}"),
                 kind: kind.clone(),
                 namespace: namespace.clone(),
+                hosts: Vec::new(),
                 refs: Vec::new(),
             });
+            if let Some(host_ip) = pod.pointer("/status/hostIP").and_then(Value::as_str) {
+                if !entry.hosts.iter().any(|existing| existing == host_ip) {
+                    entry.hosts.push(host_ip.to_string());
+                }
+            }
             collect_pod_refs(pod, &mut entry.refs);
             for cm_name in configmap_users(pod) {
                 cm_users

@@ -52,6 +52,35 @@ pub struct TopologyWorkload {
     pub cluster: String,
 }
 
+/// 服务器节点（图内节点，与 ops_server 对齐）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyServer {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub status: String,
+}
+
+/// 主机上的应用节点（由连接观测自动发现，非 SQLite 资源）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyApp {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub server_id: String,
+}
+
+/// `RUNS_ON` 边（资源 / 工作负载 / 应用 → 服务器）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyRunsOn {
+    pub from: String,
+    pub to: String,
+    pub from_kind: String,
+}
+
 /// 一条依赖边
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,6 +313,181 @@ impl ResourceTopology {
         ))
     }
 
+    /// 写入/刷新服务器节点（幂等）
+    pub fn upsert_server_node(
+        &self,
+        rid: &str,
+        name: &str,
+        host: &str,
+        status: &str,
+    ) -> Result<(), String> {
+        let rid = escape(rid)?;
+        let name = escape_text(name)?;
+        let host = escape_text(host)?;
+        let status = escape_text(status)?;
+        if self.server_exists(&rid)? {
+            self.run(&format!(
+                "MATCH (n:Server {{rid: '{rid}'}})                  SET n.name = '{name}', n.host = '{host}', n.status = '{status}'"
+            ))
+        } else {
+            self.run(&format!(
+                "CREATE (:Server {{rid: '{rid}', name: '{name}', host: '{host}', status: '{status}'}})"
+            ))
+        }
+    }
+
+    fn server_exists(&self, rid: &str) -> Result<bool, String> {
+        let rid = escape(rid)?;
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(&format!(
+                "MATCH (n:Server {{rid: '{rid}'}}) RETURN n.rid AS rid"
+            ))
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(!result.rows().is_empty())
+    }
+
+    /// 全部服务器节点
+    pub fn list_servers(&self) -> Result<Vec<TopologyServer>, String> {
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(
+                "MATCH (n:Server) RETURN n.rid AS rid, n.name AS name, n.host AS host, n.status AS status",
+            )
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(result
+            .rows()
+            .iter()
+            .map(|row| TopologyServer {
+                id: value_to_string(row.first()),
+                name: value_to_string(row.get(1)),
+                host: value_to_string(row.get(2)),
+                status: value_to_string(row.get(3)),
+            })
+            .collect())
+    }
+
+    /// 写入/刷新主机应用节点（幂等）
+    pub fn upsert_app_node(
+        &self,
+        rid: &str,
+        name: &str,
+        kind: &str,
+        server_id: &str,
+    ) -> Result<(), String> {
+        let rid = escape(rid)?;
+        let name = escape_text(name)?;
+        let kind = escape_text(kind)?;
+        let server_id = escape_text(server_id)?;
+        if self.app_exists(&rid)? {
+            self.run(&format!(
+                "MATCH (n:App {{rid: '{rid}'}})                  SET n.name = '{name}', n.kind = '{kind}', n.server_id = '{server_id}'"
+            ))
+        } else {
+            self.run(&format!(
+                "CREATE (:App {{rid: '{rid}', name: '{name}', kind: '{kind}', server_id: '{server_id}'}})"
+            ))
+        }
+    }
+
+    fn app_exists(&self, rid: &str) -> Result<bool, String> {
+        let rid = escape(rid)?;
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(&format!(
+                "MATCH (n:App {{rid: '{rid}'}}) RETURN n.rid AS rid"
+            ))
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(!result.rows().is_empty())
+    }
+
+    pub fn list_apps(&self) -> Result<Vec<TopologyApp>, String> {
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(
+                "MATCH (n:App) RETURN n.rid AS rid, n.name AS name, n.kind AS kind, n.server_id AS server_id",
+            )
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(result
+            .rows()
+            .iter()
+            .map(|row| TopologyApp {
+                id: value_to_string(row.first()),
+                name: value_to_string(row.get(1)),
+                kind: value_to_string(row.get(2)),
+                server_id: value_to_string(row.get(3)),
+            })
+            .collect())
+    }
+
+    /// 删除主机应用节点及其边（消失清理）
+    pub fn delete_app_node(&self, rid: &str) -> Result<(), String> {
+        let rid = escape(rid)?;
+        self.run(&format!("MATCH (n:App {{rid: '{rid}'}}) DETACH DELETE n"))
+    }
+
+    /// 写入 RUNS_ON 边（from 节点可以是 Resource / Workload / App）
+    pub fn add_runs_on(
+        &self,
+        from_rid: &str,
+        server_rid: &str,
+        from_kind: &str,
+    ) -> Result<bool, String> {
+        let from_id = escape(from_rid)?;
+        let server_id = escape(server_rid)?;
+        let kind = escape_text(from_kind)?;
+        if self.runs_on_exists(from_rid, server_rid)? {
+            return Ok(false);
+        }
+        if !self.server_exists(server_rid)? {
+            return Ok(false);
+        }
+        if !(self.node_exists(from_rid)? || self.workload_exists(from_rid)? || self.app_exists(from_rid)?) {
+            return Ok(false);
+        }
+        self.run(&format!(
+            "MATCH (a {{rid: '{from_id}'}}), (b:Server {{rid: '{server_id}'}})              CREATE (a)-[:RUNS_ON {{kind: '{kind}'}}]->(b)"
+        ))?;
+        Ok(true)
+    }
+
+    fn runs_on_exists(&self, from_rid: &str, server_rid: &str) -> Result<bool, String> {
+        let from_id = escape(from_rid)?;
+        let server_id = escape(server_rid)?;
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(&format!(
+                "MATCH (a {{rid: '{from_id}'}})-[r:RUNS_ON]->(b:Server {{rid: '{server_id}'}}) RETURN r"
+            ))
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(!result.rows().is_empty())
+    }
+
+    pub fn remove_runs_on(&self, from_rid: &str, server_rid: &str) -> Result<(), String> {
+        let from_id = escape(from_rid)?;
+        let server_id = escape(server_rid)?;
+        self.run(&format!(
+            "MATCH (a {{rid: '{from_id}'}})-[r:RUNS_ON]->(b:Server {{rid: '{server_id}'}}) DELETE r"
+        ))
+    }
+
+    /// 全部 RUNS_ON 边
+    pub fn list_runs_on(&self) -> Result<Vec<TopologyRunsOn>, String> {
+        let session = self.db.session();
+        let result = session
+            .execute_cypher("MATCH (a)-[r:RUNS_ON]->(b:Server) RETURN a.rid AS from, b.rid AS to, r.kind AS kind")
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(result
+            .rows()
+            .iter()
+            .map(|row| TopologyRunsOn {
+                from: value_to_string(row.first()),
+                to: value_to_string(row.get(1)),
+                from_kind: value_to_string(row.get(2)),
+            })
+            .collect())
+    }
+
     /// 工作负载 → 资源 的依赖边（幂等；两端必须已存在，避免造出假的资源节点）
     pub fn add_workload_edge(
         &self,
@@ -337,6 +541,79 @@ impl ResourceTopology {
             "MATCH (a:Workload {{rid: '{from_id}'}})-[r:DEPENDS_ON]->(b:Resource {{rid: '{to_id}'}}) \
              WHERE r.origin = '{origin}' DELETE r"
         ))
+    }
+
+    /// 主机应用 → 资源 的依赖边（幂等；App 节点与资源节点都必须存在）
+    pub fn add_app_edge(
+        &self,
+        app_rid: &str,
+        resource_rid: &str,
+        origin: &str,
+    ) -> Result<bool, String> {
+        let from_id = escape(app_rid)?;
+        let to_id = escape(resource_rid)?;
+        let origin = escape_origin(origin);
+        if !self.app_exists(app_rid)? || !self.node_exists(resource_rid)? {
+            return Ok(false);
+        }
+        if self.app_edge_exists(app_rid, resource_rid)? {
+            return Ok(false);
+        }
+        self.run(&format!(
+            "MATCH (a:App {{rid: '{from_id}'}}), (b:Resource {{rid: '{to_id}'}}) \
+             CREATE (a)-[:DEPENDS_ON {{origin: '{origin}'}}]->(b)"
+        ))?;
+        Ok(true)
+    }
+
+    fn app_edge_exists(&self, app_rid: &str, resource_rid: &str) -> Result<bool, String> {
+        let from_id = escape(app_rid)?;
+        let to_id = escape(resource_rid)?;
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(&format!(
+                "MATCH (a:App {{rid: '{from_id}'}})-[r:DEPENDS_ON]->(b:Resource {{rid: '{to_id}'}}) RETURN r"
+            ))
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(!result.rows().is_empty())
+    }
+
+    pub fn remove_app_edge(
+        &self,
+        app_rid: &str,
+        resource_rid: &str,
+        origin: &str,
+    ) -> Result<(), String> {
+        let from_id = escape(app_rid)?;
+        let to_id = escape(resource_rid)?;
+        let origin = escape_origin(origin);
+        self.run(&format!(
+            "MATCH (a:App {{rid: '{from_id}'}})-[r:DEPENDS_ON]->(b:Resource {{rid: '{to_id}'}}) \
+             WHERE r.origin = '{origin}' DELETE r"
+        ))
+    }
+
+    /// 全部应用依赖边
+    pub fn list_app_edges(&self) -> Result<Vec<TopologyEdge>, String> {
+        let session = self.db.session();
+        let result = session
+            .execute_cypher(
+                "MATCH (a:App)-[r:DEPENDS_ON]->(b:Resource) RETURN a.rid AS from, b.rid AS to, r.origin AS origin",
+            )
+            .map_err(|e| format!("图库查询失败: {e}"))?;
+        Ok(result
+            .rows()
+            .iter()
+            .map(|row| TopologyEdge {
+                from: value_to_string(row.first()),
+                to: value_to_string(row.get(1)),
+                origin: match value_to_string(row.get(2)).as_str() {
+                    ORIGIN_AUTO => ORIGIN_AUTO.to_string(),
+                    ORIGIN_K8S => ORIGIN_K8S.to_string(),
+                    _ => ORIGIN_MANUAL.to_string(),
+                },
+            })
+            .collect())
     }
 
     /// 全部工作负载依赖边（from → to + 来源），详情抽屉标来源用
@@ -508,15 +785,41 @@ impl ResourceTopology {
             .map(|node| node.id)
             .collect();
         let known = |rid: &str| valid.contains(rid) || workloads.contains(rid);
-        let mut pruned = 0usize;
+        let mut pruned_dep = 0usize;
         let mut kept = 0usize;
+        let servers = self.list_servers()?;
+        let server_ids: HashSet<String> = servers.iter().map(|server| server.id.clone()).collect();
+        let apps: HashSet<String> = self
+            .list_apps()?
+            .into_iter()
+            .map(|app| app.id)
+            .collect();
+        // 服务器已删除的 RUNS_ON 边、以及来源节点已消失的 RUNS_ON 边都要清理
+        for edge in self.list_runs_on()? {
+            let from_known = valid.contains(edge.from.as_str())
+                || workloads.contains(edge.from.as_str())
+                || apps.contains(edge.from.as_str());
+            if from_known && server_ids.contains(edge.to.as_str()) {
+                continue;
+            }
+            self.remove_runs_on(&edge.from, &edge.to)?;
+            pruned_dep += 1;
+        }
         for edge in self.list_edges()? {
             if known(edge.from.as_str()) && known(edge.to.as_str()) {
                 kept += 1;
                 continue;
             }
             self.remove_edge(&edge.from, &edge.to)?;
-            pruned += 1;
+            pruned_dep += 1;
+        }
+        // 应用边清理：目标资源已删除时不能留下悬挂边
+        for edge in self.list_app_edges()? {
+            if valid.contains(edge.to.as_str()) && apps.contains(edge.from.as_str()) {
+                continue;
+            }
+            self.remove_app_edge(&edge.from, &edge.to, &edge.origin)?;
+            pruned_dep += 1;
         }
         // 工作负载边单独清理：目标资源已删除时不能留下悬挂边
         for edge in self.list_workload_edges()? {
@@ -525,9 +828,9 @@ impl ResourceTopology {
                 continue;
             }
             self.remove_workload_edge(&edge.from, &edge.to, &edge.origin)?;
-            pruned += 1;
+            pruned_dep += 1;
         }
-        Ok((kept, pruned))
+        Ok((kept, pruned_dep))
     }
 }
 
@@ -690,6 +993,35 @@ mod graph_dump {
         println!("workloads={}", workloads.len());
         for node in workloads.iter().take(5) {
             println!("  {} [{}] {}", node.name, node.kind, node.id);
+        }
+        let servers = graph.list_servers().unwrap();
+        println!("servers={}", servers.len());
+        let apps = graph.list_apps().unwrap();
+        println!("apps={}", apps.len());
+        for app in apps.iter().take(8) {
+            println!("  app {} [{}]", app.name, app.kind);
+        }
+        let runs_on = graph.list_runs_on().unwrap();
+        println!(
+            "runs_on={} (resource={} workload={} app={})",
+            runs_on.len(),
+            runs_on.iter().filter(|e| e.from_kind == "resource").count(),
+            runs_on.iter().filter(|e| e.from_kind == "workload").count(),
+            runs_on.iter().filter(|e| e.from_kind == "app").count()
+        );
+        let app_edges = graph.list_app_edges().unwrap();
+        println!("app_edges={}", app_edges.len());
+        let names: std::collections::HashMap<String, String> = apps
+            .iter()
+            .map(|app| (app.id.clone(), app.name.clone()))
+            .collect();
+        for edge in app_edges.iter().take(8) {
+            println!(
+                "  {} -[{:?}]-> {}",
+                names.get(&edge.from).cloned().unwrap_or(edge.from.clone()),
+                edge.origin,
+                edge.to
+            );
         }
         let edges = graph.list_workload_edges().unwrap();
         println!("workload_edges={}", edges.len());
