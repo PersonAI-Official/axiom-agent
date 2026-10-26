@@ -90,6 +90,7 @@ export interface ResourceDiagnostic {
     key: string
     label: string
     unit: string
+    precision: number
     value: number
     text?: string | null
 }

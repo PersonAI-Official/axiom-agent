@@ -322,9 +322,9 @@ let mockResources: MockResource[] = [
         needsAuth: true,
         statusText: '连续失败 3 次：NOAUTH: Authentication required.',
         diagnostics: [
-            { key: 'probe_up', label: 'Broker 可达', unit: '', value: 1 },
-            { key: 'client_connections', label: '客户端连接数', unit: '个', value: 42 },
-            { key: 'disk_used_pct', label: '数据盘使用率', unit: '%', value: 61.2 },
+            { key: 'probe_up', label: 'Broker 可达', unit: '', precision: 0, value: 1 },
+            { key: 'client_connections', label: '客户端连接数', unit: '个', precision: 0, value: 42 },
+            { key: 'disk_used_pct', label: '数据盘使用率', unit: '%', precision: 1, value: 61.2 },
         ],
     }),
     mk('res-rmq-1', 'rabbitmq', 'mq-rabbit-01', '10.20.2.32:15672', 'online', { serverId: 'srv-2', serverName: 'db-01', diagnosticValue: 126, alertCount: 0, trend: gen(80, 200) }),

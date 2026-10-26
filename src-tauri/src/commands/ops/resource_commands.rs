@@ -134,6 +134,7 @@ pub struct DiagnosticItemVo {
     pub key: String,
     pub label: String,
     pub unit: String,
+    pub precision: u8,
     pub value: f64,
     pub text: Option<String>,
 }
@@ -437,6 +438,7 @@ async fn build_list_items(
                     key: def.key.to_string(),
                     label: def.label.to_string(),
                     unit: def.unit.to_string(),
+                    precision: def.precision,
                     value: *value,
                     text: text.clone(),
                 });

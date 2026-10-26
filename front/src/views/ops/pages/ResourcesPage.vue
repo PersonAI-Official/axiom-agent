@@ -27,7 +27,6 @@ import ResourceDiscoverDialog from '../components/ResourceDiscoverDialog.vue'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsNavStore } from '../stores/nav'
 import resourceApi, {
-    type ResourceDiagnostic,
     type ResourceFilter,
     type ResourceListItem,
     type ResourceProfile,
@@ -241,11 +240,28 @@ function formatMetric(value: number | null | undefined, unit: string, precision 
     return `${value.toFixed(precision)}${unit}`
 }
 
-/// 多诊断指标的次要行：主指标之外最多 2 个（profile 已按重要性排序）
-function secondaryDiagnostics(item: ResourceListItem): ResourceDiagnostic[] {
+interface DiagnosticLine {
+    key: string
+    label: string
+    unit: string
+    precision: number
+    value: number | null | undefined
+}
+
+/// 诊断指标行：优先用后端多诊断指标；老数据退回单指标字段
+function diagnosticLines(item: ResourceListItem): DiagnosticLine[] {
     const list = item.diagnostics ?? []
-    if (list.length > 1) return list.slice(1, 3)
-    return []
+    if (list.length) {
+        return list.map((d) => ({ key: d.key, label: d.label, unit: d.unit, precision: d.precision ?? 1, value: d.value }))
+    }
+    if (!item.diagnosticLabel) return []
+    return [{
+        key: item.diagnosticKey,
+        label: item.diagnosticLabel,
+        unit: item.diagnosticUnit,
+        precision: 1,
+        value: item.diagnosticValue,
+    }]
 }
 
 let timer: number | undefined
@@ -401,24 +417,27 @@ onBeforeUnmount(() => {
             </td>
             <td class="ops-mono addr">{{ item.address || '—' }}</td>
             <td>
-              <div v-if="item.diagnosticLabel" class="metric-cell">
-                <span class="metric-label ops-mono-tag">{{ item.diagnosticLabel }}</span>
-                <span
-                  class="metric-value ops-mono"
-                  :class="{
-                    'ops-tone-danger': item.status === 'offline',
-                    'ops-tone-warn': item.status === 'warning',
-                  }"
+              <div v-if="diagnosticLines(item).length" class="metric-list">
+                <div
+                  v-for="(diag, index) in diagnosticLines(item)"
+                  :key="diag.key"
+                  class="metric-line"
+                  :class="{ 'metric-line--primary': index === 0 }"
                 >
-                  {{ formatMetric(item.diagnosticValue, item.diagnosticUnit) }}
-                </span>
+                  <span class="metric-label">{{ diag.label }}</span>
+                  <span
+                    class="metric-value"
+                    :class="{
+                      'ops-tone-danger': item.status === 'offline' && index === 0,
+                      'ops-tone-warn': item.status === 'warning' && index === 0,
+                    }"
+                  >
+                    {{ formatMetric(diag.value, '', diag.precision)
+                    }}<small v-if="diag.unit" class="metric-unit">{{ diag.unit }}</small>
+                  </span>
+                </div>
               </div>
-              <div v-if="secondaryDiagnostics(item).length" class="metric-sub ops-mono-tag">
-                <span v-for="diag in secondaryDiagnostics(item)" :key="diag.key">
-                  {{ diag.label }} {{ formatMetric(diag.value, diag.unit) }}
-                </span>
-              </div>
-              <span v-if="!item.diagnosticLabel" class="ops-mono-tag ops-text-faint">仅探活</span>
+              <span v-else class="ops-mono-tag ops-text-faint">仅探活</span>
             </td>
             <td>
               <Sparkline v-if="item.trend.length > 1" :data="item.trend" :height="24" :fill="false" />
@@ -661,35 +680,43 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.metric-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+// 诊断指标：两列小表（标签左对齐、数值紧跟其后），多指标时数值起始位置对齐
+.metric-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  row-gap: 3px;
+  align-items: baseline;
   white-space: nowrap;
-
-  .metric-label {
-    font-size: 10px;
-    color: var(--app-text-tertiary);
-  }
-
-  .metric-value {
-    font-size: 14px;
-    font-weight: 600;
-  }
 }
 
-.metric-sub {
-  display: flex;
-  flex-wrap: wrap;
-  margin-top: 1px;
+.metric-line {
+  display: contents;
+}
+
+.metric-label {
   font-size: 10px;
   color: var(--app-text-tertiary);
-  white-space: nowrap;
+}
 
-  span + span::before {
-    content: '·';
-    margin: 0 5px;
-  }
+.metric-value {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-unit {
+  margin-left: 1px;
+  font-size: 9px;
+  font-weight: 500;
+  color: var(--app-text-tertiary);
+}
+
+.metric-line--primary .metric-value {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--app-text);
 }
 
 .alert-badge {

@@ -5,8 +5,8 @@
  * macOS 默认「悬浮滚动条」不滚动时不显示，用户既拖不到、鼠标滚轮又只会纵向滚页面，
  * 于是右侧列（尤其操作列）看起来「滚不动」。
  *
- * 这里补两条不改变布局的通道：
- * 1) 鼠标滚轮在表格上 → 转为横向滚动（到两端后把剩余滚动让给页面，避免把用户困在表格里）；
+ * 这里补两条不改变「滚轮职责」的通道：
+ * 1) Shift + 滚轮在表格上 → 横向滚动（普通滚轮仍然是页面的上下滚动，不抢）；
  * 2) 在表格上按住拖拽 → 横向平移，拖拽后吞掉这次 click，避免误触打开详情抽屉。
  *
  * 滚动条本身在 `style/ops.scss` 里显式声明高度，切换成常驻可拖拽的滚动条。
@@ -24,9 +24,10 @@ function xScroller(target: EventTarget | null): HTMLElement | null {
 
 export function attachTableScroll(): () => void {
     function onWheel(e: WheelEvent) {
+        // 普通滚轮 = 页面上下滚动，不要接管；只有按住 Shift 才是「我要横向」
+        if (!e.shiftKey) return
         const scroller = xScroller(e.target)
         if (!scroller) return
-        // 触控板横向手势交给浏览器；这里只补「只有纵向 delta 的鼠标滚轮」
         const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
         if (delta === 0) return
         const max = scroller.scrollWidth - scroller.clientWidth
