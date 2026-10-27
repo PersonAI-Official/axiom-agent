@@ -911,4 +911,62 @@ impl OpsResourceHandler for TauriOpsResourceHandler {
             None => Err(format!("资源不存在：{id_or_name}")),
         }
     }
+
+    fn add_dependency(&self, from: &str, to: &str) -> Result<(), String> {
+        let graph = self
+            .deps
+            .resource_topology
+            .as_ref()
+            .ok_or_else(|| "依赖拓扑图不可用（图库打开失败）".to_string())?;
+        let from_po = self
+            .find_resource(from)?
+            .ok_or_else(|| format!("上游资源不存在：{from}"))?;
+        let to_po = self
+            .find_resource(to)?
+            .ok_or_else(|| format!("下游资源不存在：{to}"))?;
+        if from_po.id == to_po.id {
+            return Err("不能依赖自身".to_string());
+        }
+        for resource in [&from_po, &to_po] {
+            let _ = graph.upsert_node(&TopologyNode {
+                id: resource.id.clone(),
+                name: resource.name.clone(),
+                kind: resource.kind.clone(),
+                type_code: resource.type_code.clone(),
+                status: resource.status.clone(),
+            });
+        }
+        graph
+            .add_edge(&from_po.id, &to_po.id)
+            .map_err(|e| format!("新增依赖失败: {e}"))?;
+        self.audit(
+            &from_po,
+            format!("addDependency {} -> {}", from_po.name, to_po.name),
+            AUDIT_SUCCESS,
+        );
+        Ok(())
+    }
+
+    fn remove_dependency(&self, from: &str, to: &str) -> Result<(), String> {
+        let graph = self
+            .deps
+            .resource_topology
+            .as_ref()
+            .ok_or_else(|| "依赖拓扑图不可用（图库打开失败）".to_string())?;
+        let from_po = self
+            .find_resource(from)?
+            .ok_or_else(|| format!("上游资源不存在：{from}"))?;
+        let to_po = self
+            .find_resource(to)?
+            .ok_or_else(|| format!("下游资源不存在：{to}"))?;
+        graph
+            .remove_edge(&from_po.id, &to_po.id)
+            .map_err(|e| format!("删除依赖失败: {e}"))?;
+        self.audit(
+            &from_po,
+            format!("removeDependency {} -> {}", from_po.name, to_po.name),
+            AUDIT_SUCCESS,
+        );
+        Ok(())
+    }
 }

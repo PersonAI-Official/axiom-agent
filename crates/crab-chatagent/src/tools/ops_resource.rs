@@ -578,6 +578,102 @@ impl FunctionTool for GetResourceRelationsTool {
     }
 }
 
+// ─── addDependency ──────────────────────────────────────────
+
+pub struct AddDependencyTool {
+    handler: Arc<dyn OpsResourceHandler>,
+}
+
+impl AddDependencyTool {
+    pub fn new(handler: Arc<dyn OpsResourceHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for AddDependencyTool {
+    fn name(&self) -> &str {
+        "addDependency"
+    }
+
+    fn description(&self) -> &str {
+        "新增资源依赖边：from 依赖 to（如业务应用依赖 Redis/Kafka）。两端口径须为已纳管资源 ID 或名称，自动补建图节点；只改依赖关系，不修改资源本身。"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("from", "string", Some(true), "上游资源 ID 或名称（依赖方）"),
+            FunctionToolParam::new("to", "string", Some(true), "下游资源 ID 或名称（被依赖方）"),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let from = match require_str(&arguments, "from", EXECUTOR_TOPOLOGY) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let to = match require_str(&arguments, "to", EXECUTOR_TOPOLOGY) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match self.handler.add_dependency(from, to) {
+            Ok(()) => FunctionToolResult::success(
+                format!("已新增依赖：{} -> {}", from, to),
+                EXECUTOR_TOPOLOGY,
+            ),
+            Err(error) => FunctionToolResult::failure(error, EXECUTOR_TOPOLOGY),
+        }
+    }
+}
+
+// ─── removeDependency ───────────────────────────────────────
+
+pub struct RemoveDependencyTool {
+    handler: Arc<dyn OpsResourceHandler>,
+}
+
+impl RemoveDependencyTool {
+    pub fn new(handler: Arc<dyn OpsResourceHandler>) -> Self {
+        Self { handler }
+    }
+}
+
+#[async_trait::async_trait]
+impl FunctionTool for RemoveDependencyTool {
+    fn name(&self) -> &str {
+        "removeDependency"
+    }
+
+    fn description(&self) -> &str {
+        "删除资源依赖边（from 依赖 to），人工登记与自动推断的边都可删；只改依赖关系，不删除资源。先用 queryTopology 或 getResourceRelations 确认方向。"
+    }
+
+    fn parameters(&self) -> Vec<FunctionToolParam> {
+        vec![
+            FunctionToolParam::new("from", "string", Some(true), "上游资源 ID 或名称（依赖方）"),
+            FunctionToolParam::new("to", "string", Some(true), "下游资源 ID 或名称（被依赖方）"),
+        ]
+    }
+
+    async fn execute(&self, arguments: Value) -> FunctionToolResult {
+        let from = match require_str(&arguments, "from", EXECUTOR_TOPOLOGY) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let to = match require_str(&arguments, "to", EXECUTOR_TOPOLOGY) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match self.handler.remove_dependency(from, to) {
+            Ok(()) => FunctionToolResult::success(
+                format!("已删除依赖：{} -> {}", from, to),
+                EXECUTOR_TOPOLOGY,
+            ),
+            Err(error) => FunctionToolResult::failure(error, EXECUTOR_TOPOLOGY),
+        }
+    }
+}
+
 // ─── 工具构建 ────────────────────────────────────────────────
 
 /// 中间件 / 应用资产分类工具；handler 缺失时返回空（分类由外层隐藏）
@@ -602,6 +698,8 @@ pub fn build_ops_topology_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionT
         Some(handler) => vec![
             Arc::new(QueryTopologyTool::new(handler.clone())),
             Arc::new(GetResourceRelationsTool::new(handler.clone())),
+            Arc::new(AddDependencyTool::new(handler.clone())),
+            Arc::new(RemoveDependencyTool::new(handler.clone())),
         ],
         None => vec![],
     }

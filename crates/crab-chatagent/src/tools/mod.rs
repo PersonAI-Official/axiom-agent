@@ -104,9 +104,9 @@ pub use ops_server::{
     TestServersConnectionTool, UpdateServerTool,
 };
 pub use ops_resource::{
-    AddResourceTool, GetResourceRelationsTool, GetResourceTool, ListResourceTypesTool,
-    QueryTopologyTool, RemoveResourceTool, SearchResourcesTool, TestResourceConnectionTool,
-    UpdateResourceTool,
+    AddDependencyTool, AddResourceTool, GetResourceRelationsTool, GetResourceTool,
+    ListResourceTypesTool, QueryTopologyTool, RemoveDependencyTool, RemoveResourceTool,
+    SearchResourcesTool, TestResourceConnectionTool, UpdateResourceTool,
 };
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
@@ -164,7 +164,7 @@ impl ToolCategoryType {
     pub const OPS_TOPOLOGY: Self = Self {
         category_id: "topology",
         display_name: "依赖拓扑",
-        description: "查询依赖拓扑节点与边（业务依赖 / 部署关系），按服务器或节点类型过滤，查看单资源上下游与同机资源（queryTopology, getResourceRelations）",
+        description: "查询依赖拓扑节点与边（业务依赖 / 部署关系），按服务器或节点类型过滤，查看单资源上下游与同机资源（queryTopology, getResourceRelations, addDependency, removeDependency）",
     };
 
     pub const OPS_MONITOR: Self = Self {

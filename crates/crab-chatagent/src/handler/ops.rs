@@ -1734,4 +1734,10 @@ pub trait OpsResourceHandler: Send + Sync {
 
     /// 查询单节点上下游（资源 ID 或名称）
     fn resource_relations(&self, id_or_name: &str) -> Result<OpsResourceDetailVo, String>;
+
+    /// 新增人工依赖边（`from` 依赖 `to`，两端须为已纳管资源；幂等）
+    fn add_dependency(&self, from: &str, to: &str) -> Result<(), String>;
+
+    /// 删除依赖边（人工 / 自动推断的边都可删除；幂等）
+    fn remove_dependency(&self, from: &str, to: &str) -> Result<(), String>;
 }
