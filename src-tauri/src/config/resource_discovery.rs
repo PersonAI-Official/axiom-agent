@@ -13,7 +13,7 @@
 //! - **可关闭**：`opsAutoDiscoverEnabled` 默认 1，置 0 即停止自动纳管（手工「自动发现」仍可用），
 //!   轮询周期读 `opsAutoDiscoverIntervalSec`（默认 60s，最小 30s）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crab_storage::{
@@ -154,6 +154,46 @@ pub struct AutoDiscoverOutcome {
     pub discovered: usize,
     pub created: usize,
     pub skipped: usize,
+}
+
+/// 连接观测到的进程名 → 可采集类型（只导入确实有采集器的对象）
+///
+/// 输入形如 `kafka_exporter :9308` / `java :8080`：端口取自监听端口；
+/// 识别不出来的（业务未知进程）不进入候选，继续留在拓扑里作为「仅观测」。
+fn classify_observed_process(name: &str, port: u16) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("sentinel") || port == 26379 {
+        return Some("redis-sentinel");
+    }
+    if lower.starts_with("java") || lower.contains(" java") {
+        return Some("java-app");
+    }
+    const EXPORTER_PORTS: &[u16] = &[
+        9100, 9104, 9113, 9114, 9121, 9153, 9187, 9256, 9273, 9308, 8429, 7070, 9900, 4040,
+    ];
+    let exporter_name = [
+        "exporter",
+        "vmagent",
+        "telegraf",
+        "filebeat",
+        "logstash",
+        "prometheus",
+        "metricbeat",
+        "victoria",
+        "alloy",
+        "otel",
+    ]
+    .iter()
+    .any(|keyword| lower.contains(keyword));
+    if exporter_name || EXPORTER_PORTS.contains(&port) {
+        return Some("exporter");
+    }
+    None
+}
+
+fn observed_port(name: &str) -> Option<u16> {
+    let (_, port) = name.rsplit_once(':')?;
+    port.trim().parse::<u16>().ok()
 }
 
 /// 服务基线 → 候选：识别 + 同主机同类型去重（direct > docker > podman，高置信度优先）
@@ -407,7 +447,53 @@ impl ResourceAutoDiscover {
                 );
             }
         }
-        let items = build_candidates(&lite, &services);
+        let mut items = build_candidates(&lite, &services);
+        // 依赖推断已经观测到的主机监听进程：识别得出的（Sentinel / Java / exporter）
+        // 也进入候选，探活成功后自动纳管，不再只停留在「未纳管」列表里
+        if let Some(graph) = self.topology.as_ref() {
+            if let Ok(apps) = graph.list_apps() {
+                let hosts: HashMap<&str, &str> = lite
+                    .iter()
+                    .map(|server| (server.id.as_str(), server.host.as_str()))
+                    .collect();
+                let mut seen: HashSet<(String, &'static str, u16)> = items
+                    .iter()
+                    .map(|item| (item.server_id.clone(), item.type_code, item.port))
+                    .collect();
+                for app in apps {
+                    let Some(port) = observed_port(&app.name) else {
+                        continue;
+                    };
+                    let Some(type_code) = classify_observed_process(&app.name, port) else {
+                        continue;
+                    };
+                    let Some(profile) = resource_profile::profile_for(type_code) else {
+                        continue;
+                    };
+                    if !seen.insert((app.server_id.clone(), type_code, port)) {
+                        continue;
+                    }
+                    let host = hosts.get(app.server_id.as_str()).copied().unwrap_or("");
+                    items.push(Candidate {
+                        server_id: app.server_id.clone(),
+                        server_host: host.to_string(),
+                        type_code,
+                        type_label: profile.label,
+                        name: app.name.clone(),
+                        address: if host.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{host}:{port}")
+                        },
+                        install_type: "direct".to_string(),
+                        service_record_id: String::new(),
+                        port,
+                        confidence: CONFIDENCE_HIGH,
+                        reason: "连接观测：监听进程命中可采集类型".to_string(),
+                    });
+                }
+            }
+        }
         Ok(items
             .into_iter()
             .map(|item| {

@@ -469,6 +469,9 @@ impl OpsResourceCollector {
             "etcd" => self.collect_etcd(resource).await,
             "haproxy" => self.collect_haproxy(resource).await,
             "minio" => self.collect_minio(resource).await,
+            "exporter" => self.collect_exporter(resource).await,
+            "redis-sentinel" => self.collect_redis_sentinel(resource).await,
+            "java-app" => self.collect_java_app(resource).await,
             "generic-http" => self.collect_generic_http(resource).await,
             "app" => self.collect_app(resource).await,
             // kafka / rocketmq / tomcat / mongodb：协议深度指标需要 JMX / 驱动 / 管理端认证，
@@ -1110,6 +1113,154 @@ impl OpsResourceCollector {
 
     // ───────────────────────── 通用 HTTP / 应用 ─────────────────────────
 
+
+    // ───────────────────────── 监控组件 / Sentinel / Java 应用 ─────────────────────────
+
+    /// Prometheus exporter 健康采集：只看端点是否正常，不落业务指标
+    async fn collect_exporter(&self, resource: &OpsResourcePo) -> Result<Vec<Sample>, String> {
+        let url = self.probe_url(resource, "/metrics");
+        let started = Instant::now();
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("抓取 {url} 失败: {e}"))?;
+        let status = resp.status().as_u16() as i64;
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("读取 {url} 响应失败: {e}"))?;
+        let latency = started.elapsed().as_millis() as f64;
+        let bytes = body.len() as f64;
+        // 至少有一条「指标 值」样本，且不是错误页/空页面
+        let samples_total = body
+            .lines()
+            .filter(|line| {
+                let line = line.trim();
+                !line.is_empty() && !line.starts_with('#') && line.contains(' ')
+            })
+            .count() as f64;
+        let ok = (200..400).contains(&status) && samples_total > 0.0;
+        Ok(vec![
+            Sample::new("exporter_up", if ok { 1.0 } else { 0.0 }),
+            Sample::new("http_status_code", status as f64),
+            Sample::new("scrape_latency_ms", latency),
+            Sample::new("scrape_bytes", bytes),
+            Sample::new("samples_total", samples_total),
+            Sample::new("probe_up", 1.0),
+        ])
+    }
+
+    /// Redis Sentinel：INFO + SENTINEL MASTERS / REPLICAS，统计主库与下线状态
+    async fn collect_redis_sentinel(&self, resource: &OpsResourcePo) -> Result<Vec<Sample>, String> {
+        let (host, port) = split_address(&resource.address, Some(26379))?;
+        let use_tls = self.param(resource, "tls").map(|v| v == "true").unwrap_or(false);
+        let credential = self.credential(resource);
+        let scheme = if use_tls { "rediss" } else { "redis" };
+        let url = match credential.as_deref() {
+            Some(cred) if cred.contains(':') => {
+                let (user, pass) = cred.split_once(':').unwrap();
+                format!("{scheme}://{user}:{pass}@{host}:{port}/0")
+            }
+            Some(pass) => format!("{scheme}://:{pass}@{host}:{port}/0"),
+            None => format!("{scheme}://{host}:{port}/0"),
+        };
+        let client = redis::Client::open(url).map_err(|e| format!("构造 Sentinel 连接失败: {e}"))?;
+        let mut conn = client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| format!("Sentinel 连接失败: {e}"))?;
+        let masters: redis::Value = redis::cmd("SENTINEL")
+            .arg("MASTERS")
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| format!("SENTINEL MASTERS 执行失败: {e}"))?;
+        let master_list = redis_array(&masters);
+        let mut s_down = 0.0;
+        let mut o_down = 0.0;
+        let mut replicas = 0.0;
+        for master in &master_list {
+            let pairs = redis_pairs(master);
+            let name = pairs
+                .iter()
+                .find(|(k, _)| k == "name")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            let flags = pairs
+                .iter()
+                .find(|(k, _)| k == "flags")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            if flags.contains("s_down") {
+                s_down += 1.0;
+            }
+            if flags.contains("o_down") {
+                o_down += 1.0;
+            }
+            if !name.is_empty() {
+                if let Ok(value) = redis::cmd("SENTINEL")
+                    .arg("REPLICAS")
+                    .arg(&name)
+                    .query_async::<redis::Value>(&mut conn)
+                    .await
+                {
+                    replicas += redis_array(&value).len() as f64;
+                }
+            }
+        }
+        Ok(vec![
+            Sample::new("sentinel_masters", master_list.len() as f64),
+            Sample::new("sentinel_replicas", replicas),
+            Sample::new("sentinel_s_down", s_down),
+            Sample::new("sentinel_o_down", o_down),
+            Sample::new("probe_up", 1.0),
+        ])
+    }
+
+    /// Java 应用：依次尝试 actuator/prometheus、actuator/health、/metrics、/
+    async fn collect_java_app(&self, resource: &OpsResourcePo) -> Result<Vec<Sample>, String> {
+        let paths = ["/actuator/prometheus", "/actuator/health", "/metrics", "/"];
+        let mut last_error = String::new();
+        for path in paths {
+            let url = self.probe_url(resource, path);
+            let started = Instant::now();
+            let resp = match self.http.get(&url).timeout(Duration::from_secs(8)).send().await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    last_error = format!("{path} 请求失败: {e}");
+                    continue;
+                }
+            };
+            let status = resp.status().as_u16() as i64;
+            if !(200..400).contains(&status) {
+                last_error = format!("{path} 返回 {status}");
+                continue;
+            }
+            let body = resp.text().await.unwrap_or_default();
+            let latency = started.elapsed().as_millis() as f64;
+            let mut samples = vec![
+                Sample::new("java_up", 1.0),
+                Sample::new("http_status_code", status as f64),
+                Sample::new("http_latency_ms", latency),
+                Sample::new("probe_up", 1.0),
+            ];
+            if path == "/actuator/prometheus" {
+                if let Some(pct) = parse_prometheus_heap_pct(&body) {
+                    samples.push(Sample::new("jvm_heap_pct", pct));
+                }
+                if let Some(count) = parse_prometheus_metric_sum(&body, "jvm_gc_pause_seconds_count") {
+                    samples.push(Sample::new("jvm_gc_count", count));
+                }
+            }
+            return Ok(samples);
+        }
+        Err(format!(
+            "Java 应用端口可达，但未发现可采集端点（已尝试 actuator/prometheus、actuator/health、/metrics、/）：{last_error}"
+        ))
+    }
+
     async fn collect_generic_http(&self, resource: &OpsResourcePo) -> Result<Vec<Sample>, String> {
         let url = self.probe_url(resource, "/");
         let (up, status, latency) = self.http_probe(&url).await?;
@@ -1725,6 +1876,99 @@ fn sanitize_path(raw: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-'))
         .take(200)
         .collect()
+}
+
+
+fn redis_string(value: &redis::Value) -> Option<String> {
+    match value {
+        redis::Value::BulkString(bytes) => Some(String::from_utf8_lossy(bytes).to_string()),
+        redis::Value::SimpleString(text) => Some(text.clone()),
+        redis::Value::Int(number) => Some(number.to_string()),
+        redis::Value::Double(number) => Some(number.to_string()),
+        redis::Value::Boolean(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+fn redis_array(value: &redis::Value) -> Vec<&redis::Value> {
+    match value {
+        redis::Value::Array(items) | redis::Value::Set(items) => items.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// RESP2/RESP3 的 map 都展开成键值对（RESP2 是扁平数组）
+fn redis_pairs(value: &redis::Value) -> Vec<(String, String)> {
+    match value {
+        redis::Value::Map(entries) => entries
+            .iter()
+            .filter_map(|(key, val)| Some((redis_string(key)?, redis_string(val)?)))
+            .collect(),
+        redis::Value::Array(items) => items
+            .chunks(2)
+            .filter_map(|pair| match pair {
+                [key, val] => Some((redis_string(key)?, redis_string(val)?)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 解析 Prometheus 文本里的单条样本值（最后一个空格后的数字）
+fn prometheus_line_value(line: &str) -> Option<f64> {
+    line.rsplit_once(' ')?.1.trim().parse::<f64>().ok()
+}
+
+/// 指名指标的样本值求和（忽略 label 维度）
+fn parse_prometheus_metric_sum(text: &str, metric: &str) -> Option<f64> {
+    let prefix_brace = format!("{metric}{{");
+    let prefix_space = format!("{metric} ");
+    let mut found = false;
+    let mut sum = 0.0;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with(&prefix_brace) || line.starts_with(&prefix_space) {
+            if let Some(value) = prometheus_line_value(line) {
+                found = true;
+                sum += value;
+            }
+        }
+    }
+    found.then_some(sum)
+}
+
+/// JVM 堆使用率（%）：jvm_memory_used_bytes{area="heap"} / jvm_memory_max_bytes{area="heap"}
+fn parse_prometheus_heap_pct(text: &str) -> Option<f64> {
+    let mut used = 0.0;
+    let mut max = 0.0;
+    let mut used_found = false;
+    let mut max_found = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') || !line.contains("area=\"heap\"") {
+            continue;
+        }
+        if line.starts_with("jvm_memory_used_bytes{") {
+            if let Some(value) = prometheus_line_value(line) {
+                used += value;
+                used_found = true;
+            }
+        } else if line.starts_with("jvm_memory_max_bytes{") {
+            if let Some(value) = prometheus_line_value(line) {
+                max += value;
+                max_found = true;
+            }
+        }
+    }
+    if used_found && max_found && max > 0.0 {
+        Some(used / max * 100.0)
+    } else {
+        None
+    }
 }
 
 fn parse_info(text: &str) -> HashMap<String, String> {

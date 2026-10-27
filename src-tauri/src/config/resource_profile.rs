@@ -638,6 +638,81 @@ const APP_PROFILE: Profile = Profile {
     ],
 };
 
+
+// ─────────────────────────── 监控组件（exporter） ───────────────────────────
+
+const EXPORTER_PROFILE: Profile = Profile {
+    type_code: "exporter",
+    label: "Prometheus Exporter",
+    kind: "agent",
+    default_port: 9100,
+    data_plane: DataPlane::Collect,
+    requires_credential: false,
+    address_hint: "10.0.0.20:9308（自动发现会按监听端口填写）",
+    params_hint: "path：指标路径（默认 /metrics）",
+    probe_path: "/metrics",
+    metrics: &[
+        m("exporter_up", "Exporter 可用", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, 1.0, 0.5, false),
+        m("scrape_latency_ms", "抓取耗时", "ms", 0, ROLE_PINNED, 3000.0, 8000.0, true),
+        m("samples_total", "指标样本数", "个", 0, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, false),
+        HTTP_STATUS,
+        m("scrape_bytes", "响应字节数", "字节", 0, 0, NO_THRESHOLD, NO_THRESHOLD, false),
+    ],
+    runbook: &[
+        "Exporter 不可用：先确认进程是否在运行、监听端口是否变化",
+        "返回非 200 或解析不出样本：检查 /metrics 路径、被采集目标的配置与日志",
+    ],
+};
+
+// ─────────────────────────── Redis Sentinel ───────────────────────────
+
+const REDIS_SENTINEL_PROFILE: Profile = Profile {
+    type_code: "redis-sentinel",
+    label: "Redis Sentinel",
+    kind: "middleware",
+    default_port: 26379,
+    data_plane: DataPlane::Collect,
+    requires_credential: false,
+    address_hint: "10.0.0.20:26379",
+    params_hint: "tls：true/false；credential：requirepass（如有）",
+    probe_path: "",
+    metrics: &[
+        m("sentinel_masters", "被监控主库数", "个", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, true),
+        m("sentinel_replicas", "从库总数", "个", 0, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, false),
+        m("sentinel_s_down", "主观下线数", "个", 0, ROLE_PINNED, 1.0, 3.0, true),
+        m("sentinel_o_down", "客观下线数", "个", 0, ROLE_PINNED, 1.0, 2.0, true),
+    ],
+    runbook: &[
+        "主观下线：确认 Sentinel 到 Redis 的网络与 timeout 配置",
+        "客观下线：检查主库进程、复制链路与故障转移状态",
+    ],
+};
+
+// ─────────────────────────── Java 应用 ───────────────────────────
+
+const JAVA_APP_PROFILE: Profile = Profile {
+    type_code: "java-app",
+    label: "Java 应用",
+    kind: "app",
+    default_port: 8080,
+    data_plane: DataPlane::Collect,
+    requires_credential: false,
+    address_hint: "10.0.0.20:8080（自动发现会按监听端口填写）",
+    params_hint: "actuator_path：健康路径前缀（默认 /actuator）",
+    probe_path: "/actuator/health",
+    metrics: &[
+        m("java_up", "应用可用", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, 1.0, 0.5, false),
+        m("http_status_code", "HTTP 状态码", "", 0, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, false),
+        m("http_latency_ms", "响应耗时", "ms", 0, ROLE_PINNED, 500.0, 2000.0, true),
+        m("jvm_heap_pct", "堆内存使用率", "%", 0, ROLE_PINNED, 80.0, 92.0, true),
+        m("jvm_gc_count", "GC 次数", "次", 0, 0, NO_THRESHOLD, NO_THRESHOLD, true),
+    ],
+    runbook: &[
+        "未发现 actuator：确认是否引入 spring-boot-actuator 并暴露 health/prometheus",
+        "堆内存高：结合 GC 次数与线程 dump 判断是否内存泄漏",
+    ],
+};
+
 /// 全部内置类型（顺序即页面下拉顺序：先中间件，后应用）
 pub fn all_profiles() -> &'static [Profile] {
     &[
@@ -654,6 +729,9 @@ pub fn all_profiles() -> &'static [Profile] {
         MONGODB_PROFILE,
         GENERIC_HTTP_PROFILE,
         APP_PROFILE,
+        EXPORTER_PROFILE,
+        REDIS_SENTINEL_PROFILE,
+        JAVA_APP_PROFILE,
     ]
 }
 

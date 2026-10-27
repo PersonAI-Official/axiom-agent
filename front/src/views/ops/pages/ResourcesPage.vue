@@ -75,10 +75,11 @@ const statusOptions: Array<{ key: '' | ResourceStatus; label: string }> = [
     { key: 'unknown', label: '待采集' },
 ]
 
-const kindOptions: Array<{ key: '' | 'middleware' | 'app'; label: string }> = [
+const kindOptions: Array<{ key: '' | 'middleware' | 'app' | 'agent'; label: string }> = [
     { key: '', label: '全部资产' },
     { key: 'middleware', label: '中间件' },
     { key: 'app', label: '应用' },
+    { key: 'agent', label: '监控组件' },
 ]
 
 /** 类型下拉只列当前 kind 下的类型，避免选了「应用」却出现 Redis */
@@ -426,9 +427,9 @@ onBeforeUnmount(() => {
         <input v-model="onlyProblem" type="checkbox" />
         <span>只看有问题的</span>
       </label>
-      <label class="filter-check ops-mono-tag" title="同时展示依赖拓扑里自动发现、尚未纳管的进程 / 应用 / K8s 负载">
+      <label class="filter-check ops-mono-tag" title="同时展示依赖拓扑里发现、但还没有采集器的进程 / 应用 / K8s 负载">
         <input v-model="showUnmanaged" type="checkbox" />
-        <span>显示未纳管</span>
+        <span>显示仅观测</span>
       </label>
       <button class="ops-btn-ghost header-btn" :disabled="loading" @click="loadAll()">
         <RefreshCw :size="14" :class="{ 'ops-animate-spin': loading }" />
@@ -543,7 +544,7 @@ onBeforeUnmount(() => {
               <td>
                 <span class="status-cell">
                   <span class="ops-dot" />
-                  <span class="status-text">未纳管</span>
+                  <span class="status-text">仅观测</span>
                   <span class="plane-badge ops-mono-tag">自动发现</span>
                 </span>
               </td>
@@ -561,7 +562,7 @@ onBeforeUnmount(() => {
               <td><span class="ops-mono-tag ops-text-faint">—</span></td>
               <td><span class="ops-mono-tag ops-text-faint">—</span></td>
               <td class="ops-mono-tag host">{{ entry.row.hosts || '—' }}</td>
-              <td class="th-right"><span class="ops-mono-tag ops-text-faint">未纳管</span></td>
+              <td class="th-right"><span class="ops-mono-tag ops-text-faint">—</span></td>
             </template>
           </tr>
         </tbody>
@@ -578,7 +579,7 @@ onBeforeUnmount(() => {
 
       <div class="table-foot">
         <span>
-          共 {{ visibleResources.length }} 个纳管资产<template v-if="unmanagedCount">，另有 {{ unmanagedCount }} 个自动发现（未纳管）</template>
+          共 {{ visibleResources.length }} 个纳管资产<template v-if="unmanagedCount">，另有 {{ unmanagedCount }} 个仅观测对象</template>
         </span>
       </div>
     </div>
