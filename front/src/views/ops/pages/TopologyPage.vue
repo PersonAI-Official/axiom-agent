@@ -287,16 +287,27 @@ const activeIds = computed(() => {
     return set
 })
 
+/** hover / 选中时只标当前节点和它的依赖邻居，不把整台主机的负载标签全弹出来 */
+const labelFocusIds = computed(() => {
+    const id = hoveredId.value || selectedId.value
+    if (!id) return null
+    const set = new Set<string>([id])
+    for (const edge of graph.value.edges) {
+        if (edge.edgeKind !== 'depends') continue
+        if (edge.from === id) set.add(edge.to)
+        if (edge.to === id) set.add(edge.from)
+    }
+    return set
+})
+
 /**
- * 节点多时不再把 200 个标签全画出来：
- * - 服务器、资源、应用默认显示；
- * - K8s 负载数量最多，只在 hover / 选中 / 放大后显示，避免标签糊成一片。
+ * 204 个节点时标签会糊满画布，默认只标服务器；
+ * 放大到 135% 才显示全部节点名，hover / 选中只显示当前节点和依赖邻居。
  */
 function showNetworkLabel(node: TopologyGraphNode) {
-    if (activeIds.value) return isActiveNode(node.id)
-    if (networkNodes.value.length <= 70) return true
-    if (node.kind === 'workload') return netView.value.scale >= 1.25
-    return true
+    if (activeIds.value) return labelFocusIds.value?.has(node.id) ?? false
+    if (netView.value.scale >= 1.35) return true
+    return node.kind === 'server'
 }
 
 function isActiveNode(id: string) {
@@ -963,7 +974,7 @@ watch(viewMode, async (mode) => {
       <div v-if="viewMode === 'network'" class="network-panel ops-card">
         <div class="map-tools">
           <span class="ops-mono-tag">节点 {{ networkNodes.length }} · 关系 {{ networkEdges.length }}</span>
-          <span class="map-hint">拖动节点可挪位置，拖空白处平移</span>
+          <span class="map-hint">拖动节点可挪位置，拖空白处平移；放大到 135% 显示全部节点名</span>
           <div class="zoom-ctl">
             <button class="zoom-btn" title="缩小" @click="zoomButton('network', 0.85)">−</button>
             <span class="zoom-value ops-mono-tag">{{ zoomPercent('network') }}%</span>
