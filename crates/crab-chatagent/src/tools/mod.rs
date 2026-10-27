@@ -541,8 +541,8 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         ));
     }
 
-    // 中间件 / 应用资产与依赖拓扑工具
-    if ctx.ops_resource_handler.is_some() {
+    // 中间件 / 应用资产与依赖拓扑工具（使用等级：仅高级开放，与页面入口一致）
+    if ctx.ops_resource_handler.is_some() && ctx.usage_level.at_least(UsageLevel::Advanced) {
         categories.push(build_category(
             &ToolCategoryType::OPS_RESOURCE,
             ops_resource::build_ops_resource_tools(ctx),
