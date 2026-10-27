@@ -8,6 +8,7 @@ import {
     Boxes,
     CircleCheck,
     MessagesSquare,
+    MoreVertical,
     Pencil,
     Play,
     PlugZap,
@@ -284,6 +285,34 @@ function openCreateFromObserved(row: (typeof discoveredRows.value)[number]) {
     upsertOpen.value = true
 }
 
+/* 行内操作菜单：参考服务器管理，Teleport 到 body + fixed 定位，避免被卡片 overflow 裁剪 */
+const menuId = ref<string | null>(null)
+const MENU_WIDTH = 148
+const MENU_HEIGHT = 128
+const menuPos = ref<{ left: number; top?: number; bottom?: number }>({ left: 0 })
+const menuStyle = computed(() => {
+    const style: Record<string, string> = { left: `${menuPos.value.left}px` }
+    if (menuPos.value.top !== undefined) style.top = `${menuPos.value.top}px`
+    if (menuPos.value.bottom !== undefined) style.bottom = `${menuPos.value.bottom}px`
+    return style
+})
+
+function toggleMenu(id: string, e: MouseEvent) {
+    if (menuId.value === id) {
+        menuId.value = null
+        return
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const left = Math.max(8, rect.right - MENU_WIDTH)
+    const spaceBelow = window.innerHeight - rect.bottom
+    if (spaceBelow >= MENU_HEIGHT + 8 || rect.top < MENU_HEIGHT + 8) {
+        menuPos.value = { left, top: rect.bottom + 4 }
+    } else {
+        menuPos.value = { left, bottom: window.innerHeight - rect.top + 4 }
+    }
+    menuId.value = id
+}
+
 function openEdit(item: ResourceListItem) {
     editing.value = item
     createPreset.value = null
@@ -440,7 +469,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="resources-page">
+  <div class="resources-page" @click="menuId = null">
     <PageHeader
       eyebrow="// middleware & app"
       title="中间件与应用"
@@ -619,9 +648,23 @@ onBeforeUnmount(() => {
                 >
                     <MessagesSquare :size="14" />
                 </button>
-                <button class="icon-btn" title="立即检测" @click="quickTest(entry.item)"><Play :size="14" /></button>
-                <button class="icon-btn" title="编辑" @click="openEdit(entry.item)"><Pencil :size="14" /></button>
-                <button class="icon-btn danger" title="删除" @click="removeResource(entry.item)"><Trash2 :size="14" /></button>
+                <button class="icon-btn" title="更多操作" @click="toggleMenu(entry.item.id, $event)">
+                    <MoreVertical :size="14" />
+                </button>
+                <Teleport to="body">
+                  <div v-if="menuId === entry.item.id" class="ops-card context-menu" :style="menuStyle">
+                    <button class="menu-item" @click="menuId = null; quickTest(entry.item)">
+                      <Play :size="13" /> 立即检测
+                    </button>
+                    <button class="menu-item" @click="menuId = null; openEdit(entry.item)">
+                      <Pencil :size="13" /> 编辑
+                    </button>
+                    <div class="menu-divider" />
+                    <button class="menu-item menu-item--danger" @click="menuId = null; removeResource(entry.item)">
+                      <Trash2 :size="13" /> 删除
+                    </button>
+                  </div>
+                </Teleport>
               </div>
             </td>
             </template>
@@ -952,6 +995,45 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 2000;
+  width: 148px;
+  overflow: hidden;
+  padding: 4px 0;
+  background: var(--app-white);
+  border: 1px solid var(--app-line-dark);
+  border-radius: var(--app-radius-card);
+  box-shadow: 0 8px 24px rgba(var(--app-black-rgb), 0.12);
+}
+
+.menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--app-text-soft);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-bg-hover);
+  }
+}
+
+.menu-item--danger {
+  color: var(--app-danger);
+}
+
+.menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--app-line-dark);
 }
 
 .icon-btn {
