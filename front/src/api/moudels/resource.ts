@@ -341,6 +341,10 @@ const resource = {
     test(id: string) {
         return invokeCommand<ResourceTestResult>('ops_resource_test', { id })
     },
+    /** 测试表单里尚未保存的地址 / 凭证（编辑时改了配置也能直接测） */
+    probeDraft(payload: ResourceUpsertPayload) {
+        return invokeCommand<ResourceTestResult>('ops_resource_probe_draft', { payload })
+    },
     discover(serverId?: string) {
         return invokeCommand<ResourceDiscoverItem[]>('ops_resource_discover', { serverId: serverId ?? null })
     },

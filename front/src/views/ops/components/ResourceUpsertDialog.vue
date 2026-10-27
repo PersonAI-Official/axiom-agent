@@ -21,6 +21,8 @@ const props = defineProps<{
     editing: ResourceListItem | null
     /** 可选归属应用（kind=app 的清单） */
     apps: ResourceListItem[]
+    /** 从「仅观测」行点「纳管」时预填的类型 / 名称 / 地址 */
+    preset?: { typeCode: string; name: string; address: string; serverId: string } | null
 }>()
 
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -69,6 +71,13 @@ function reset() {
     tags.value = editing?.tags ?? ''
     groupName.value = editing?.groupName ?? ''
     enabled.value = editing?.enabled ?? true
+    if (!editing && props.preset) {
+        typeCode.value = props.preset.typeCode
+        name.value = props.preset.name
+        address.value = props.preset.address
+        serverId.value = props.preset.serverId
+        dataPlane.value = profile.value?.dataPlane ?? 'collect'
+    }
     errorText.value = ''
     testResult.value = ''
 }
@@ -108,6 +117,26 @@ watch(serverId, () => {
     }
 })
 
+function buildPayload() {
+    return {
+        id: props.editing?.id,
+        typeCode: typeCode.value,
+        name: name.value.trim(),
+        serverId: isApp.value ? '' : serverId.value,
+        appId: isApp.value ? '' : appId.value,
+        dataPlane: dataPlane.value,
+        address: isApp.value ? '' : address.value.trim(),
+        credential: credential.value.trim() || undefined,
+        clearCredential: clearCredential.value || undefined,
+        installType: installType.value,
+        probeUrl: probeUrl.value.trim() || undefined,
+        paramsJson: paramsJson.value.trim() || '{}',
+        tags: tags.value,
+        groupName: groupName.value,
+        enabled: enabled.value,
+    }
+}
+
 async function submit() {
     if (!name.value.trim()) {
         errorText.value = '资源名称不能为空'
@@ -120,23 +149,7 @@ async function submit() {
     saving.value = true
     errorText.value = ''
     try {
-        const payload = {
-            id: props.editing?.id,
-            typeCode: typeCode.value,
-            name: name.value.trim(),
-            serverId: isApp.value ? '' : serverId.value,
-            appId: isApp.value ? '' : appId.value,
-            dataPlane: dataPlane.value,
-            address: isApp.value ? '' : address.value.trim(),
-            credential: credential.value.trim() || undefined,
-            clearCredential: clearCredential.value || undefined,
-            installType: installType.value,
-            probeUrl: probeUrl.value.trim() || undefined,
-            paramsJson: paramsJson.value.trim() || '{}',
-            tags: tags.value,
-            groupName: groupName.value,
-            enabled: enabled.value,
-        }
+        const payload = buildPayload()
         if (props.editing) await resourceApi.update(payload)
         else await resourceApi.create(payload)
         emit('saved')
@@ -149,13 +162,14 @@ async function submit() {
 }
 
 async function testNow() {
-    if (!props.editing) {
-        testResult.value = '请先保存，再测试连接'
+    if (!isApp.value && !address.value.trim()) {
+        testResult.value = '请先填写连接地址'
         return
     }
     testResult.value = '检测中…'
     try {
-        const result = await resourceApi.test(props.editing.id)
+        // 用表单当前值测试，而不是已保存的旧配置：改完地址 / 凭证可以直接验证
+        const result = await resourceApi.probeDraft(buildPayload())
         testResult.value = result.ok
             ? `成功：${result.samples.map((s) => `${s.label} ${s.value}${s.unit}`).join(' · ')}`
             : `失败：${result.statusText}`
@@ -272,7 +286,7 @@ const kindGroups = computed(() => {
           <span>启用采集与告警</span>
         </label>
         <div class="spacer" />
-        <button class="ops-btn-ghost header-btn" :disabled="!editing" @click="testNow">测试连接</button>
+        <button class="ops-btn-ghost header-btn" @click="testNow">测试连接</button>
       </div>
 
       <div v-if="profile" class="hint ops-mono">

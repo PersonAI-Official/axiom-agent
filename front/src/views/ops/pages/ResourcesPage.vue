@@ -20,7 +20,6 @@ import {
 } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import StatCard from '../components/StatCard.vue'
-import Sparkline from '../components/Sparkline.vue'
 import ResourceDetailDrawer from '../components/ResourceDetailDrawer.vue'
 import ResourceUpsertDialog from '../components/ResourceUpsertDialog.vue'
 import ResourceDiscoverDialog from '../components/ResourceDiscoverDialog.vue'
@@ -30,6 +29,7 @@ import resourceApi, {
     type ResourceFilter,
     type ResourceListItem,
     type TopologyGraph,
+    type TopologyGraphNode,
     type ResourceProfile,
     type ResourceStatus,
     type ResourceSummary,
@@ -64,6 +64,8 @@ const detailOpen = ref(false)
 const detailId = ref<string | null>(null)
 const upsertOpen = ref(false)
 const editing = ref<ResourceListItem | null>(null)
+/** 从「仅观测」行点「纳管」时预填到新增弹窗 */
+const createPreset = ref<{ typeCode: string; name: string; address: string; serverId: string } | null>(null)
 const discoverOpen = ref(false)
 
 const apps = computed(() => resources.value.filter((item) => item.kind === 'app'))
@@ -116,19 +118,45 @@ function compactHosts(value: string | undefined, limit = 1): string {
 const discovered = ref<TopologyGraph>({ nodes: [], edges: [], message: '' })
 const showUnmanaged = ref(true)
 
+/** 从「进程名 :端口」里取端口（拓扑节点名形如 redis-sentinel :26379） */
+function portFromName(name: string): number {
+    const match = name.match(/:\s*(\d{2,5})\s*$/)
+    return match ? Number(match[1]) : 0
+}
+
+/** 观测进程能直接纳管的类型：有采集器才给「纳管」，其余保持只读观察 */
+function manageableTypeCode(node: TopologyGraphNode): string {
+    if (node.kind === 'workload') return ''
+    if (node.subKind === 'agent') return 'exporter'
+    const lower = node.name.toLowerCase()
+    if (lower.includes('sentinel') || portFromName(node.name) === 26379) return 'redis-sentinel'
+    if (lower.startsWith('java') || lower.includes('java ') || portFromName(node.name) === 8080) {
+        return 'java-app'
+    }
+    return ''
+}
+
 const discoveredRows = computed(() => {
     const servers = new Map(
-        discovered.value.nodes.filter((node) => node.kind === 'server').map((node) => [node.id, node.name])
+        discovered.value.nodes
+            .filter((node) => node.kind === 'server')
+            .map((node) => [node.id, { name: node.name, host: node.sub || '' }])
     )
     const hosts = new Map<string, string[]>()
+    const hostIds = new Map<string, string[]>()
+    const hostAddress = new Map<string, string>()
     const depCount = new Map<string, number>()
     for (const edge of discovered.value.edges) {
         if (edge.edgeKind === 'runs_on') {
-            const name = servers.get(edge.to)
-            if (!name) continue
-            const list = hosts.get(edge.from) ?? []
-            if (!list.includes(name)) list.push(name)
-            hosts.set(edge.from, list)
+            const server = servers.get(edge.to)
+            if (!server) continue
+            const names = hosts.get(edge.from) ?? []
+            if (!names.includes(server.name)) names.push(server.name)
+            hosts.set(edge.from, names)
+            const ids = hostIds.get(edge.from) ?? []
+            if (!ids.includes(edge.to)) ids.push(edge.to)
+            hostIds.set(edge.from, ids)
+            if (server.host && !hostAddress.has(edge.from)) hostAddress.set(edge.from, server.host)
         }
         if (edge.edgeKind === 'depends') {
             depCount.set(edge.from, (depCount.get(edge.from) ?? 0) + 1)
@@ -136,22 +164,29 @@ const discoveredRows = computed(() => {
     }
     return discovered.value.nodes
         .filter((node) => node.kind === 'app' || node.kind === 'workload')
-        .map((node) => ({
-            id: node.id,
-            name: node.name,
-            kind: node.kind,
-            kindLabel:
-                node.kind === 'workload'
-                    ? 'K8s 负载'
-                    : node.subKind === 'agent'
-                        ? '监控组件'
-                        : node.subKind === 'middleware'
-                            ? '中间件进程'
-                            : '主机应用',
-            sub: node.sub,
-            hosts: (hosts.get(node.id) ?? []).join(' / '),
-            deps: depCount.get(node.id) ?? 0,
-        }))
+        .map((node) => {
+            const port = portFromName(node.name)
+            const host = hostAddress.get(node.id) ?? ''
+            return {
+                id: node.id,
+                name: node.name,
+                kind: node.kind,
+                kindLabel:
+                    node.kind === 'workload'
+                        ? 'K8s 负载'
+                        : node.subKind === 'agent'
+                            ? '监控组件'
+                            : node.subKind === 'middleware'
+                                ? '中间件进程'
+                                : '主机应用',
+                sub: node.sub,
+                hosts: (hosts.get(node.id) ?? []).join(' / '),
+                deps: depCount.get(node.id) ?? 0,
+                typeCode: manageableTypeCode(node),
+                serverId: hostIds.get(node.id)?.[0] ?? node.serverId ?? '',
+                address: host && port ? `${host}:${port}` : '',
+            }
+        })
         .sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
 })
 
@@ -164,8 +199,18 @@ const mergedRows = computed(() => {
     const filtered = Boolean(kind.value || typeCode.value || status.value || onlyProblem.value)
     if (!showUnmanaged.value || filtered) return rows
     const kw = keyword.value.trim().toLowerCase()
+    // 已经在「纳管资产」里的同名同地址对象不再重复列成「仅观测」
+    // （自动纳管成功后，拓扑里仍留着原始进程节点）
+    const managedAddresses = new Set(
+        visibleResources.value.map((item) => item.address.trim()).filter(Boolean)
+    )
+    const managedNames = new Set(
+        visibleResources.value.map((item) => `${item.serverName ?? ''}|${item.name.trim()}`)
+    )
     for (const row of discoveredRows.value) {
         if (kw && !`${row.name} ${row.hosts}`.toLowerCase().includes(kw)) continue
+        if (row.address && managedAddresses.has(row.address)) continue
+        if (managedNames.has(`${row.hosts.split(' / ')[0] ?? ''}|${row.name.trim()}`)) continue
         rows.push({ key: `d:${row.id}`, type: 'discovered', row })
     }
     return rows
@@ -216,11 +261,26 @@ function openDetail(item: ResourceListItem) {
 
 function openCreate() {
     editing.value = null
+    createPreset.value = null
+    upsertOpen.value = true
+}
+
+/** 仅观测对象 → 带类型 / 名称 / 地址的无损预填，用户补凭证后保存即可 */
+function openCreateFromObserved(row: (typeof discoveredRows.value)[number]) {
+    if (!row.typeCode) return
+    editing.value = null
+    createPreset.value = {
+        typeCode: row.typeCode,
+        name: row.name,
+        address: row.address,
+        serverId: row.serverId,
+    }
     upsertOpen.value = true
 }
 
 function openEdit(item: ResourceListItem) {
     editing.value = item
+    createPreset.value = null
     upsertOpen.value = true
 }
 
@@ -467,8 +527,6 @@ onBeforeUnmount(() => {
             <th class="ops-mono-tag">名称 / 类型</th>
             <th class="ops-mono-tag">地址</th>
             <th class="ops-mono-tag">诊断指标</th>
-            <th class="ops-mono-tag">趋势（1h）</th>
-            <th class="ops-mono-tag">告警</th>
             <th class="ops-mono-tag">承载主机</th>
             <th class="ops-mono-tag th-right">操作</th>
           </tr>
@@ -497,6 +555,15 @@ onBeforeUnmount(() => {
                   @click.stop="openEdit(entry.item)"
                 >需认证</span>
                 <span v-if="entry.item.dataPlane !== 'collect'" class="plane-badge ops-mono-tag">{{ entry.item.dataPlaneLabel }}</span>
+                <span
+                  v-if="entry.item.alertCount"
+                  class="alert-badge"
+                  :class="{ critical: entry.item.status === 'offline' }"
+                  :title="`${entry.item.alertCount} 个未恢复告警`"
+                  @click.stop="openDetail(entry.item)"
+                >
+                  <AlertTriangle :size="11" />{{ entry.item.alertCount }}
+                </span>
               </span>
             </td>
             <td>
@@ -532,16 +599,6 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <span v-else class="ops-mono-tag ops-text-faint">仅探活</span>
-            </td>
-            <td>
-              <Sparkline v-if="entry.item.trend.length > 1" :data="entry.item.trend" :height="24" :fill="false" />
-              <span v-else class="ops-mono-tag ops-text-faint">—</span>
-            </td>
-            <td>
-              <span v-if="entry.item.alertCount" class="alert-badge" :class="{ critical: entry.item.status === 'offline' }">
-                <AlertTriangle :size="11" />{{ entry.item.alertCount }}
-              </span>
-              <span v-else class="ops-mono-tag ops-text-faint">—</span>
             </td>
             <td class="host-cell">
               <span class="ops-mono-tag host-text" :title="entry.item.serverName || '—'">{{ compactHosts(entry.item.serverName) }}</span>
@@ -579,14 +636,22 @@ onBeforeUnmount(() => {
                   </span>
                 </div>
               </td>
-              <td class="ops-mono addr">—</td>
+              <td class="ops-mono addr">{{ entry.row.address || '—' }}</td>
               <td><span class="ops-mono-tag">依赖 {{ entry.row.deps || 0 }} 个中间件</span></td>
-              <td><span class="ops-mono-tag ops-text-faint">—</span></td>
-              <td><span class="ops-mono-tag ops-text-faint">—</span></td>
               <td class="host-cell">
                 <span class="ops-mono-tag host-text" :title="entry.row.hosts || '—'">{{ compactHosts(entry.row.hosts) }}</span>
               </td>
-              <td class="th-right"><span class="ops-mono-tag ops-text-faint">—</span></td>
+              <td class="th-right">
+                <button
+                  v-if="entry.row.typeCode"
+                  class="ops-btn-ghost header-btn observed-action"
+                  title="用这个进程的地址 / 端口新建资源，补凭证后即可采集"
+                  @click.stop="openCreateFromObserved(entry.row)"
+                >
+                  纳管
+                </button>
+                <span v-else class="ops-mono-tag ops-text-faint">—</span>
+              </td>
             </template>
           </tr>
         </tbody>
@@ -624,6 +689,7 @@ onBeforeUnmount(() => {
       :profiles="profiles"
       :editing="editing"
       :apps="apps"
+      :preset="createPreset"
       @close="upsertOpen = false"
       @saved="loadAll(false)"
     />

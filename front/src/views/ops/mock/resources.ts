@@ -440,6 +440,26 @@ function valueOf(resource: MockResource, metric: ResourceMetricDef): number {
 
 function listItem(item: MockResource): ResourceListItem {
     const { credentialSet: _c, probeUrl: _p, paramsJson: _j, notifyChannelIds: _n, ...rest } = item
+    // 与后端一致：有承载主机的资源展示「CPU / 内存 / 专属指标」三件套
+    if (item.serverId && !item.diagnostics?.length) {
+        const seed = [...item.id].reduce((sum, ch) => sum + ch.charCodeAt(0), 0)
+        const profile = mockProfiles.find((p) => p.typeCode === item.typeCode)
+        const core = profile?.metrics.find((m) => m.diagnostic)
+        const diagnostics = [
+            { key: 'host_cpu', label: 'CPU', unit: '%', precision: 1, value: 30 + (seed % 35) },
+            { key: 'host_memory', label: '内存', unit: '%', precision: 1, value: 45 + (seed % 30) },
+        ]
+        if (core) {
+            diagnostics.push({
+                key: core.key,
+                label: core.label,
+                unit: core.unit,
+                precision: core.precision,
+                value: item.diagnosticValue ?? 0,
+            })
+        }
+        return { ...rest, diagnostics }
+    }
     return rest
 }
 

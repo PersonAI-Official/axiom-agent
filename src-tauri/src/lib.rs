@@ -2255,6 +2255,7 @@ pub fn run() {
             commands::ops::ops_resource_delete,
             commands::ops::ops_resource_set_enabled,
             commands::ops::ops_resource_test,
+            commands::ops::ops_resource_probe_draft,
             commands::ops::ops_resource_discover,
             commands::ops::ops_resource_import,
             commands::ops::ops_resource_metric_trend,

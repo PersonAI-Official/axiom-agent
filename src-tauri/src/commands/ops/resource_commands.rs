@@ -541,6 +541,8 @@ fn storage_err(context: &str, e: impl std::fmt::Display) -> AppError {
 struct ListContext {
     server_names: HashMap<String, String>,
     app_names: HashMap<String, String>,
+    /// 承载主机最近一次 CPU / 内存使用率（%），用于列表「CPU / 内存 / 专属指标」三件套
+    server_metrics: HashMap<String, (f64, f64)>,
 }
 
 impl ListContext {
@@ -568,9 +570,18 @@ impl ListContext {
             .filter(|r| r.kind == "app" && !r.name.is_empty())
             .map(|r| (r.id.clone(), r.name.clone()))
             .collect();
+        let server_metrics = state
+            .ops_server_metric_mapper
+            .select_latest_all()
+            .await
+            .map_err(|e| storage_err("查询主机最新指标失败", e))?
+            .into_iter()
+            .map(|po| (po.server_id, (po.cpu, po.memory)))
+            .collect();
         Ok(Self {
             server_names,
             app_names,
+            server_metrics,
         })
     }
 }
@@ -638,6 +649,32 @@ async fn build_list_items(
                 if diagnostics.len() >= 3 {
                     break;
                 }
+            }
+        }
+        // 列表诊断三件套：承载主机 CPU、内存 + 该类型最核心的专属指标。
+        // 应用是逻辑分组（server_id 为空），沿用 profile 里的成员视角，不硬塞主机指标。
+        if !resource.server_id.is_empty() {
+            if let Some((cpu, memory)) = ctx.server_metrics.get(&resource.server_id) {
+                let specific: Vec<DiagnosticItemVo> = diagnostics.into_iter().take(1).collect();
+                diagnostics = vec![
+                    DiagnosticItemVo {
+                        key: "host_cpu".to_string(),
+                        label: "CPU".to_string(),
+                        unit: "%".to_string(),
+                        precision: 1,
+                        value: *cpu,
+                        text: None,
+                    },
+                    DiagnosticItemVo {
+                        key: "host_memory".to_string(),
+                        label: "内存".to_string(),
+                        unit: "%".to_string(),
+                        precision: 1,
+                        value: *memory,
+                        text: None,
+                    },
+                ];
+                diagnostics.extend(specific);
             }
         }
         // 未恢复告警数（资源实体维度）
@@ -1435,6 +1472,122 @@ pub async fn ops_resource_test(
                 .collect(),
             }))
         }
+        Err(e) => Ok(Res::ok(ResourceTestVo {
+            ok: false,
+            status_text: e,
+            samples: Vec::new(),
+        })),
+    }
+}
+
+/// 测试「表单里尚未保存的配置」（编辑时改了地址 / 凭证，点测试不应拿旧值）
+///
+/// 只走 `sample_now`，不落指标、不改状态；凭证若填了新的用新的，
+/// 没填则沿用已保存的加密凭证，兼容「只改地址不改密码」的场景。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ops_resource_probe_draft(
+    state: State<'_, AppState>,
+    payload: ResourceUpsertRequest,
+) -> Result<Res<ResourceTestVo>, AppError> {
+    let profile = resource_profile::profile_for(&payload.type_code)
+        .ok_or_else(|| AppError::Validation(format!("不支持的类型：{}", payload.type_code)))?;
+    let name = payload.name.trim().to_string();
+    let address = payload.address.trim().to_string();
+    if address.is_empty() && profile.kind != "app" {
+        return Err(AppError::Validation("连接地址不能为空".to_string()));
+    }
+    let existing = match payload.id.as_deref() {
+        Some(id) if !id.is_empty() => state
+            .ops_resource_mapper
+            .get_by_id(id)
+            .await
+            .map_err(|e| storage_err("查询资源失败", e))?,
+        _ => None,
+    };
+    let saved_credential = existing.as_ref().and_then(|r| r.credential.clone());
+    let credential = if payload.clear_credential {
+        None
+    } else {
+        match payload
+            .credential
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            Some(plain) => Some(
+                credential_crypto::encrypt(&state.data_dir, plain)
+                    .map_err(|e| AppError::Internal(format!("凭证加密失败: {e}")))?,
+            ),
+            None => saved_credential,
+        }
+    };
+    let data_plane = payload
+        .data_plane
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| DataPlane::parse(v).is_some())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_data_plane(profile.type_code));
+    let resource = OpsResourcePo {
+        id: payload
+            .id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| format!("draft-{}", uuid::Uuid::new_v4())),
+        kind: profile.kind.to_string(),
+        type_code: profile.type_code.to_string(),
+        name,
+        server_id: payload.server_id.trim().to_string(),
+        app_id: payload.app_id.trim().to_string(),
+        data_plane,
+        address,
+        credential,
+        install_type: payload
+            .install_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| matches!(*v, "direct" | "docker" | "podman" | "k8s"))
+            .unwrap_or("direct")
+            .to_string(),
+        service_record_id: String::new(),
+        probe_url: payload
+            .probe_url
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty()),
+        params_json: payload
+            .params_json
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "{}".to_string()),
+        status: "unknown".to_string(),
+        status_text: String::new(),
+        enabled: 1,
+        tags: String::new(),
+        group_name: String::new(),
+        notify_channel_ids: String::new(),
+        last_probe_at: None,
+        last_collect_at: None,
+        create_time: None,
+        update_time: None,
+    };
+    match state.ops_resource_collector.sample_now(&resource).await {
+        Ok(samples) => Ok(Res::ok(ResourceTestVo {
+            ok: true,
+            status_text: format!("检测成功，返回 {} 项指标", samples.len()),
+            samples: samples
+                .into_iter()
+                .map(|sample| {
+                    let def = profile.metric(&sample.key);
+                    TestSampleVo {
+                        label: def.map(|d| d.label.to_string()).unwrap_or_else(|| sample.key.clone()),
+                        unit: def.map(|d| d.unit.to_string()).unwrap_or_default(),
+                        key: sample.key,
+                        value: sample.num,
+                        text: sample.text,
+                    }
+                })
+                .collect(),
+        })),
         Err(e) => Ok(Res::ok(ResourceTestVo {
             ok: false,
             status_text: e,
