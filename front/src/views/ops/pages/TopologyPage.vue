@@ -643,39 +643,71 @@ const inDegree = computed(() => {
 const CIRCLE_SIZE = 780
 const CIRCLE_RADIUS = 306
 
+/**
+ * 环形图排序：按「服务器 + 它承载的节点」成段排列。
+ *
+ * 之前按节点类型分段（服务器一段、负载一段……），部署线全是通过圆心的长弦，
+ * 一屏 243 条根本画不清晰，看起来像只有几条依赖线。
+ * 现在同一台机器的节点相邻，部署关系变成圆周上的短连线；
+ * 业务依赖仍然穿圆心，少数几条反而更突出。
+ */
 const circleLayout = computed(() => {
-    const groups: NodeType[] = ['server', 'workload', 'process', 'app', 'middleware']
-    const ordered: TopologyGraphNode[] = []
-    for (const type of groups) {
-        ordered.push(
-            ...circleNodes.value
-                .filter((node) => nodeType(node) === type)
-                .sort((a, b) => (inDegree.value.get(b.id) ?? 0) - (inDegree.value.get(a.id) ?? 0) || a.name.localeCompare(b.name))
-        )
+    const nodes = circleNodes.value
+    const serverNodes = nodes
+        .filter((node) => node.kind === 'server')
+        .sort((a, b) => a.name.localeCompare(b.name))
+    const serverIds = new Set(serverNodes.map((node) => node.id))
+    const ownerOf = new Map<string, string>()
+    for (const edge of graph.value.edges) {
+        if (edge.edgeKind !== 'runs_on' || !serverIds.has(edge.to)) continue
+        ownerOf.set(edge.from, edge.to)
     }
+    for (const node of nodes) {
+        if (!ownerOf.has(node.id) && node.serverId && serverIds.has(node.serverId)) {
+            ownerOf.set(node.id, node.serverId)
+        }
+    }
+    const hosted = new Map<string, TopologyGraphNode[]>()
+    const unassigned: TopologyGraphNode[] = []
+    for (const node of nodes) {
+        if (node.kind === 'server') continue
+        const owner = ownerOf.get(node.id)
+        if (!owner) {
+            unassigned.push(node)
+            continue
+        }
+        const list = hosted.get(owner) ?? []
+        list.push(node)
+        hosted.set(owner, list)
+    }
+    const ordered: TopologyGraphNode[] = []
+    for (const server of serverNodes) {
+        ordered.push(server)
+        const children = (hosted.get(server.id) ?? []).sort(
+            (a, b) =>
+                (inDegree.value.get(b.id) ?? 0) - (inDegree.value.get(a.id) ?? 0) ||
+                a.name.localeCompare(b.name)
+        )
+        ordered.push(...children)
+    }
+    ordered.push(
+        ...unassigned.sort(
+            (a, b) =>
+                (inDegree.value.get(b.id) ?? 0) - (inDegree.value.get(a.id) ?? 0) ||
+                a.name.localeCompare(b.name)
+        )
+    )
     const positions = new Map<string, { x: number; y: number; type: NodeType }>()
     const total = ordered.length
     if (!total) return { positions }
-    const gap = 8
-    const usable = 360 - gap * groups.length
-    let cursor = -90
-    const counts = groups.map((type) => ordered.filter((node) => nodeType(node) === type).length)
-    let index = 0
-    for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
-        const count = counts[groupIndex]
-        if (!count) continue
-        const span = usable / total
-        for (let k = 0; k < count; k += 1) {
-            const node = ordered[index]
-            const angle = ((cursor + span * (k + 0.5)) * Math.PI) / 180
-            positions.set(node.id, {
-                x: CIRCLE_SIZE / 2 + Math.cos(angle) * CIRCLE_RADIUS,
-                y: CIRCLE_SIZE / 2 + Math.sin(angle) * CIRCLE_RADIUS,
-                type: nodeType(node),
-            })
-            index += 1
-        }
-        cursor += span * count + gap
+    for (let index = 0; index < total; index += 1) {
+        const node = ordered[index]
+        const angle = ((index / total) * 360 - 90) * (Math.PI / 180)
+        positions.set(node.id, {
+            x: CIRCLE_SIZE / 2 + Math.cos(angle) * CIRCLE_RADIUS,
+            y: CIRCLE_SIZE / 2 + Math.sin(angle) * CIRCLE_RADIUS,
+            type: nodeType(node),
+        })
     }
     return { positions }
 })
@@ -689,7 +721,7 @@ function showCircleLabel(node: TopologyGraphNode) {
     if (circleNodes.value.length <= 90) {
         return node.kind === 'server' || (inDegree.value.get(node.id) ?? 0) > 0
     }
-    return (inDegree.value.get(node.id) ?? 0) > 0
+    return node.kind === 'server' || (inDegree.value.get(node.id) ?? 0) > 0
 }
 
 function circleNodeRadius(node: TopologyGraphNode) {
@@ -974,7 +1006,7 @@ watch(viewMode, async (mode) => {
       <div v-else class="circle-panel ops-card">
         <div class="map-tools">
           <span class="ops-mono-tag">节点 {{ circleNodes.length }}（服务器 {{ stats.servers }}） · 依赖 {{ circleEdges.length }} · 部署 {{ circleDeployEdges.length }}</span>
-          <span class="map-hint">圆越大 = 被依赖越多；服务器是灰色圆点，点它看部署关系</span>
+          <span class="map-hint">同一台机器的节点相邻排列：虚线沿圆周是部署关系，彩色弦穿圆心是业务依赖；圆越大 = 被依赖越多</span>
           <div class="zoom-ctl">
             <button class="zoom-btn" title="缩小" @click="zoomButton('circle', 0.85)">−</button>
             <span class="zoom-value ops-mono-tag">{{ zoomPercent('circle') }}%</span>
@@ -1000,6 +1032,16 @@ watch(viewMode, async (mode) => {
               fill="none"
               stroke="var(--app-line-dark)"
               stroke-dasharray="2 4"
+            />
+            <path
+              v-for="edge in circleDeployEdges"
+              :key="`circle-deploy:${edge.from}:${edge.to}`"
+              :d="chordPath(edge)"
+              fill="none"
+              stroke="#9aa0aa"
+              :stroke-opacity="activeIds ? (isActiveEdge(edge) ? 0.7 : 0.05) : 0.3"
+              :stroke-width="activeIds && isActiveEdge(edge) ? 1.4 : 1"
+              stroke-dasharray="3 3"
             />
             <path
               v-for="edge in circleEdges"
