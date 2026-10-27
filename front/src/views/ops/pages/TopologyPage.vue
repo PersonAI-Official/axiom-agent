@@ -287,11 +287,16 @@ const activeIds = computed(() => {
     return set
 })
 
-/** 节点多时只显示服务器和当前高亮节点的文字，避免标签糊成一片 */
+/**
+ * 节点多时不再把 200 个标签全画出来：
+ * - 服务器、资源、应用默认显示；
+ * - K8s 负载数量最多，只在 hover / 选中 / 放大后显示，避免标签糊成一片。
+ */
 function showNetworkLabel(node: TopologyGraphNode) {
-    if (networkNodes.value.length <= 90) return true
     if (activeIds.value) return isActiveNode(node.id)
-    return node.kind === 'server'
+    if (networkNodes.value.length <= 70) return true
+    if (node.kind === 'workload') return netView.value.scale >= 1.25
+    return true
 }
 
 function isActiveNode(id: string) {
@@ -301,6 +306,14 @@ function isActiveNode(id: string) {
 function isActiveEdge(edge: TopologyGraphEdge) {
     if (!activeIds.value) return true
     return activeIds.value.has(edge.from) && activeIds.value.has(edge.to)
+}
+
+/** 部署边数量最多，默认压得很淡，只作为「这台机器上跑了什么」的底纹 */
+function edgeOpacity(edge: TopologyGraphEdge) {
+    const deploy = edge.edgeKind === 'runs_on'
+    if (!activeIds.value) return deploy ? 0.1 : 0.55
+    if (!isActiveEdge(edge)) return 0.03
+    return deploy ? 0.4 : 0.95
 }
 
 /* ---------- 缩放 / 平移 ---------- */
@@ -392,28 +405,106 @@ const NET_H = 760
 const networkPos = ref<Map<string, { x: number; y: number }>>(new Map())
 const draggingId = ref('')
 
-/** 简单力导向：斥力 + 边弹簧 + 向心力，跑 260 轮后固定下来 */
+/**
+ * 网状图布局：以「承载主机」为中心的簇状布局，再做短程力导向消解重叠。
+ *
+ * 之前只按 DEPENDS_ON 做弹簧，runs_on（部署关系）不参与，导致：
+ * - K8s 负载、中间件、服务器各自被斥力推到一边，同类型堆在一起；
+ * - 节点只看依赖，跟「跑在哪台机器上」无关，图上读不出部署结构。
+ *
+ * 现在：
+ * 1. 服务器均匀铺在椭圆轨道上作为锚点；
+ * 2. 每台服务器承载的负载 / 资源 / 应用，初始放在它周围（runs_on 决定归属）；
+ * 3. 迭代时保留依赖弹簧、部署弹簧、主机锚定和碰撞排斥，节点不重叠；
+ * 4. 无承载主机的节点放在中心备用轨道，避免全挤到服务器上。
+ */
 function computeNetworkLayout() {
     const nodes = networkNodes.value
     if (!nodes.length) {
         networkPos.value = new Map()
         return
     }
-    const positions = nodes.map((node, index) => {
-        const angle = (index / nodes.length) * Math.PI * 2
-        const radius = Math.min(NET_W, NET_H) * 0.32
-        return { id: node.id, x: NET_W / 2 + Math.cos(angle) * radius, y: NET_H / 2 + Math.sin(angle) * radius }
+    const servers = nodes.filter((node) => node.kind === 'server')
+    const centerX = NET_W / 2
+    const centerY = NET_H / 2
+    const radiusX = NET_W * 0.4
+    const radiusY = NET_H * 0.4
+
+    const serverTarget = new Map<string, { x: number; y: number }>()
+    servers.forEach((server, index) => {
+        const angle = (index / Math.max(1, servers.length)) * Math.PI * 2 - Math.PI / 2
+        serverTarget.set(server.id, {
+            x: centerX + Math.cos(angle) * radiusX,
+            y: centerY + Math.sin(angle) * radiusY,
+        })
     })
+
+    /** 节点归属主机：runs_on 边优先，其次 node.serverId */
+    const ownerOf = new Map<string, string>()
+    for (const edge of networkEdges.value) {
+        if (edge.edgeKind !== 'runs_on') continue
+        if (serverTarget.has(edge.to)) ownerOf.set(edge.from, edge.to)
+    }
+    for (const node of nodes) {
+        if (!ownerOf.has(node.id) && node.serverId && serverTarget.has(node.serverId)) {
+            ownerOf.set(node.id, node.serverId)
+        }
+    }
+
+    const siblings = new Map<string, string[]>()
+    for (const node of nodes) {
+        if (node.kind === 'server') continue
+        const owner = ownerOf.get(node.id)
+        if (!owner) continue
+        const list = siblings.get(owner) ?? []
+        list.push(node.id)
+        siblings.set(owner, list)
+    }
+
+    const positions = nodes.map((node) => {
+        const target = serverTarget.get(node.id)
+        if (target) return { id: node.id, x: target.x, y: target.y }
+        const owner = ownerOf.get(node.id)
+        const ownerPoint = owner ? serverTarget.get(owner) : undefined
+        const index = owner ? (siblings.get(owner) ?? []).indexOf(node.id) : -1
+        if (ownerPoint && index >= 0) {
+            const count = Math.max(1, siblings.get(owner)?.length ?? 1)
+            const angle = (index / count) * Math.PI * 2
+            const radius = 26 + Math.min(46, index * 7)
+            return {
+                id: node.id,
+                x: ownerPoint.x + Math.cos(angle) * radius,
+                y: ownerPoint.y + Math.sin(angle) * radius,
+            }
+        }
+        // 无承载主机：围绕中心的备用环，按节点序错开
+        const angle = (nodes.indexOf(node) / Math.max(1, nodes.length)) * Math.PI * 2
+        return {
+            id: node.id,
+            x: centerX + Math.cos(angle) * (radiusX * 0.45),
+            y: centerY + Math.sin(angle) * (radiusY * 0.45),
+        }
+    })
+
     const indexById = new Map(positions.map((pos, index) => [pos.id, index]))
-    const links = networkEdges.value
+    const depends = networkEdges.value
         .filter((edge) => edge.edgeKind === 'depends')
         .map((edge) => ({ a: indexById.get(edge.from), b: indexById.get(edge.to) }))
         .filter((link): link is { a: number; b: number } => link.a !== undefined && link.b !== undefined)
-    const centerX = NET_W / 2
-    const centerY = NET_H / 2
-    const repulsion = 9000
-    const springLength = 105
-    for (let round = 0; round < 260; round += 1) {
+    const deploys = networkEdges.value
+        .filter((edge) => edge.edgeKind === 'runs_on')
+        .map((edge) => ({ a: indexById.get(edge.from), b: indexById.get(edge.to) }))
+        .filter((link): link is { a: number; b: number } => link.a !== undefined && link.b !== undefined)
+
+    const minGap = 20
+    const anchorOf = new Map<number, { x: number; y: number }>()
+    for (const [id, point] of serverTarget) {
+        const index = indexById.get(id)
+        if (index !== undefined) anchorOf.set(index, point)
+    }
+
+    for (let round = 0; round < 240; round += 1) {
+        // 短程斥力 + 碰撞：所有节点至少隔开 minGap，近邻再额外推开
         for (let i = 0; i < positions.length; i += 1) {
             for (let j = i + 1; j < positions.length; j += 1) {
                 const a = positions[i]
@@ -421,28 +512,31 @@ function computeNetworkLayout() {
                 let dx = a.x - b.x
                 let dy = a.y - b.y
                 let dist = Math.hypot(dx, dy)
-                if (dist < 1) {
-                    dx = Math.random() - 0.5
-                    dy = Math.random() - 0.5
-                    dist = 1
+                if (dist < 0.8) {
+                    // 确定性抖动，避免完全重合时随机跳动
+                    const angle = ((i + 1) * (j + 3) * 37) % 360
+                    dx = Math.cos(angle)
+                    dy = Math.sin(angle)
+                    dist = 0.8
                 }
-                if (dist > 320) continue
-                const force = repulsion / (dist * dist)
-                const fx = (dx / dist) * Math.min(force, 4)
-                const fy = (dy / dist) * Math.min(force, 4)
+                if (dist > 150) continue
+                const force = dist < minGap ? (minGap - dist) * 0.55 : 2400 / (dist * dist)
+                const fx = (dx / dist) * Math.min(force, 5)
+                const fy = (dy / dist) * Math.min(force, 5)
                 a.x += fx
                 a.y += fy
                 b.x -= fx
                 b.y -= fy
             }
         }
-        for (const link of links) {
+        // 依赖弹簧（业务调用链）
+        for (const link of depends) {
             const a = positions[link.a]
             const b = positions[link.b]
             const dx = b.x - a.x
             const dy = b.y - a.y
             const dist = Math.max(1, Math.hypot(dx, dy))
-            const force = (dist - springLength) * 0.02
+            const force = (dist - 96) * 0.018
             const fx = (dx / dist) * force
             const fy = (dy / dist) * force
             a.x += fx
@@ -450,26 +544,46 @@ function computeNetworkLayout() {
             b.x -= fx
             b.y -= fy
         }
-        for (const pos of positions) {
-            pos.x += (centerX - pos.x) * 0.002
-            pos.y += (centerY - pos.y) * 0.002
+        // 部署弹簧：同主机的节点聚成簇，但比依赖弹簧弱，允许碰撞力把它撑开
+        for (const link of deploys) {
+            const a = positions[link.a]
+            const b = positions[link.b]
+            const dx = b.x - a.x
+            const dy = b.y - a.y
+            const dist = Math.max(1, Math.hypot(dx, dy))
+            const force = (dist - 46) * 0.012
+            const fx = (dx / dist) * force
+            const fy = (dy / dist) * force
+            a.x += fx
+            a.y += fy
+            b.x -= fx
+            b.y -= fy
+        }
+        // 服务器锚定在椭圆轨道上，保证整体骨架稳定
+        for (const [index, target] of anchorOf) {
+            const pos = positions[index]
+            pos.x += (target.x - pos.x) * 0.06
+            pos.y += (target.y - pos.y) * 0.06
         }
     }
+
     const xs = positions.map((pos) => pos.x)
     const ys = positions.map((pos) => pos.y)
     const minX = Math.min(...xs)
     const maxX = Math.max(...xs)
     const minY = Math.min(...ys)
     const maxY = Math.max(...ys)
-    const padding = 56
+    const padding = 60
     const scale = Math.min(
         (NET_W - padding * 2) / Math.max(1, maxX - minX),
-        (NET_H - padding * 2) / Math.max(1, maxY - minY),
-        1.6
+        (NET_H - padding * 2) / Math.max(1, maxY - minY)
     )
     const result = new Map<string, { x: number; y: number }>()
     for (const pos of positions) {
-        result.set(pos.id, { x: padding + (pos.x - minX) * scale, y: padding + (pos.y - minY) * scale })
+        result.set(pos.id, {
+            x: padding + (pos.x - minX) * scale,
+            y: padding + (pos.y - minY) * scale,
+        })
     }
     networkPos.value = result
 }
@@ -822,7 +936,7 @@ watch(viewMode, async (mode) => {
               :y2="networkPoint(edge.to).y"
               :stroke="edgeColor(edge)"
               :stroke-dasharray="edge.edgeKind === 'runs_on' ? '4 4' : undefined"
-              :stroke-opacity="activeIds ? (isActiveEdge(edge) ? 0.95 : 0.03) : 0.55"
+              :stroke-opacity="edgeOpacity(edge)"
               :stroke-width="activeIds && isActiveEdge(edge) ? 1.7 : 1.1"
             />
             <g
@@ -845,6 +959,7 @@ watch(viewMode, async (mode) => {
                 :stroke-width="selectedId === node.id ? 2.2 : 1.5"
               />
               <text
+                v-if="showNetworkLabel(node)"
                 :x="networkPoint(node.id).x"
                 :y="networkPoint(node.id).y + networkNodeRadius(node) + 11"
                 class="network-label"
