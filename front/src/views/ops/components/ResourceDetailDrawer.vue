@@ -41,6 +41,7 @@ const emit = defineEmits<{
     close: []
     edit: [item: ResourceListItem]
     deleted: [id: string]
+    missing: []
     select: [id: string]
 }>()
 
@@ -84,8 +85,15 @@ async function load() {
         )
         await loadTrend()
     } catch (e) {
-        errorText.value = String((e as Error)?.message ?? e)
+        const message = String((e as Error)?.message ?? e)
         detail.value = null
+        if (message.includes('资源不存在')) {
+            // 常见于旧链接 / 服务器详情跳转后资源已被删除：提示并让父组件收起抽屉
+            errorText.value = '该资源不存在或已被删除'
+            emit('missing')
+        } else {
+            errorText.value = message
+        }
     } finally {
         loading.value = false
     }

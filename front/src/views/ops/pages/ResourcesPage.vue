@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
     Activity,
@@ -43,6 +43,7 @@ import resourceApi, {
  * 再让人点进详情看全量指标；不做成"指标大表格"，避免每类中间件指标异构导致列无效。
  */
 const route = useRoute()
+const router = useRouter()
 const chat = useOpsChatStore()
 const opsNav = useOpsNavStore()
 const resources = ref<ResourceListItem[]>([])
@@ -202,6 +203,12 @@ async function refreshCollect() {
     }
 }
 
+function onDetailMissing() {
+    detailOpen.value = false
+    if (typeof route.query.id === 'string') void router.replace({ query: {} })
+    ElMessage.warning('该资源不存在或已被删除，已关闭详情')
+}
+
 function openDetail(item: ResourceListItem) {
     detailId.value = item.id
     detailOpen.value = true
@@ -348,9 +355,14 @@ onMounted(async () => {
     await loadAll()
     // 从服务器详情「承载资源」跳过来时自动展开详情（?id=xxx）
     const queryId = typeof route.query.id === 'string' ? route.query.id : ''
-    if (queryId && resources.value.some((item) => item.id === queryId)) {
-        detailId.value = queryId
-        detailOpen.value = true
+    if (queryId) {
+        if (resources.value.some((item) => item.id === queryId)) {
+            detailId.value = queryId
+            detailOpen.value = true
+        } else {
+            ElMessage.warning('该资源不存在或已被删除，已跳过打开详情')
+            void router.replace({ query: {} })
+        }
     }
     // 采集周期 60s，页面每 60s 轻量刷新一次（不打断详情抽屉的独立请求）
     timer = window.setInterval(() => loadAll(false), 60_000)
@@ -601,6 +613,7 @@ onBeforeUnmount(() => {
       :resource-id="detailId"
       :all-resources="resources"
       @close="detailOpen = false"
+      @missing="onDetailMissing"
       @edit="openEdit"
       @deleted="onDeleted"
       @select="onSelectRelated"
