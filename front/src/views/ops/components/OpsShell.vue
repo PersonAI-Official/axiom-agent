@@ -130,13 +130,13 @@ const mainMenuItems = [
     { key: 'dashboard', label: '运维仪表盘', icon: LayoutDashboard },
     { key: 'servers', label: '服务器管理', icon: Server },
     { key: 'datasources', label: '数据源管理', icon: Database },
-    { key: 'resources', label: '中间件与应用', icon: Boxes },
-    { key: 'topology', label: '依赖拓扑', icon: Network },
     { key: 'schedule', label: '自动化', icon: CalendarClock },
 ]
 
 // 更多菜单项
 const moreMenuItems = [
+    { key: 'resources', label: '中间件与应用', icon: Boxes },
+    { key: 'topology', label: '依赖拓扑', icon: Network },
     { key: 'board', label: '看板管理', icon: LayoutGrid },
     { key: 'skillTools', label: '技能与工具', icon: Sparkles },
     { key: 'scan', label: '危险扫描', icon: ScanSearch },
