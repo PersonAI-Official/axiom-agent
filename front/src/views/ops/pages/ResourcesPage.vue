@@ -103,6 +103,14 @@ const visibleResources = computed(() =>
     onlyProblem.value ? resources.value.filter(isProblem) : resources.value
 )
 
+
+/** 承载主机可能多个（K8s 负载分布在多节点）：表格里只显示第一个 +N，完整值放 tooltip */
+function compactHosts(value: string | undefined, limit = 1): string {
+    const parts = (value ?? '').split('/').map((part) => part.trim()).filter(Boolean)
+    if (!parts.length) return '—'
+    if (parts.length <= limit) return parts.join(' / ')
+    return `${parts[0]} +${parts.length - limit}`
+}
 /** 拓扑图里的「自动发现、尚未纳管」节点：主机应用 + K8s 负载 */
 const discovered = ref<TopologyGraph>({ nodes: [], edges: [], message: '' })
 const showUnmanaged = ref(true)
@@ -523,7 +531,9 @@ onBeforeUnmount(() => {
               </span>
               <span v-else class="ops-mono-tag ops-text-faint">—</span>
             </td>
-            <td class="ops-mono-tag host">{{ entry.item.serverName || '—' }}</td>
+            <td class="host-cell">
+              <span class="ops-mono-tag host-text" :title="entry.item.serverName || '—'">{{ compactHosts(entry.item.serverName) }}</span>
+            </td>
             <td class="th-right">
               <div class="row-actions" @click.stop>
                 <button
@@ -561,7 +571,9 @@ onBeforeUnmount(() => {
               <td><span class="ops-mono-tag">依赖 {{ entry.row.deps || 0 }} 个中间件</span></td>
               <td><span class="ops-mono-tag ops-text-faint">—</span></td>
               <td><span class="ops-mono-tag ops-text-faint">—</span></td>
-              <td class="ops-mono-tag host">{{ entry.row.hosts || '—' }}</td>
+              <td class="host-cell">
+                <span class="ops-mono-tag host-text" :title="entry.row.hosts || '—'">{{ compactHosts(entry.row.hosts) }}</span>
+              </td>
               <td class="th-right"><span class="ops-mono-tag ops-text-faint">—</span></td>
             </template>
           </tr>
@@ -836,10 +848,19 @@ onBeforeUnmount(() => {
   }
 }
 
-.host {
+.host-cell {
+  max-width: 170px;
+}
+
+.host-text {
+  display: inline-block;
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
   font-size: 12px;
   color: var(--app-text-tertiary);
-  white-space: nowrap;
 }
 
 .row-actions {

@@ -805,13 +805,16 @@ export function handleResourceMock(command: string, args?: Record<string, unknow
             }
         }
         const workloads = [
-            { id: 'k8s:mock:poseidon:Deployment.loki', name: 'poseidon/loki', targets: ['res-minio-1'], serverId: 'srv-2' },
-            { id: 'k8s:mock:istio-system:Deployment.ratelimit', name: 'istio-system/ratelimit', targets: ['res-redis-2'], serverId: 'srv-1' },
-            { id: 'k8s:mock:monitoring:Deployment.skywalking-oap', name: 'monitoring/skywalking-oap', targets: ['res-es-1'], serverId: 'srv-3' },
+            // loki 的 Pod 分布在两个节点，用来覆盖「多承载主机」的展示
+            { id: 'k8s:mock:poseidon:Deployment.loki', name: 'poseidon/loki', targets: ['res-minio-1'], servers: ['srv-2', 'srv-1'] },
+            { id: 'k8s:mock:istio-system:Deployment.ratelimit', name: 'istio-system/ratelimit', targets: ['res-redis-2'], servers: ['srv-1'] },
+            { id: 'k8s:mock:monitoring:Deployment.skywalking-oap', name: 'monitoring/skywalking-oap', targets: ['res-es-1'], servers: ['srv-3'] },
         ]
         for (const workload of workloads) {
             nodes.push({ id: workload.id, name: workload.name, kind: 'workload', sub: 'Deployment · mock-cluster', status: 'unknown', serverId: '', subKind: 'workload' })
-            edges.push({ from: workload.id, to: workload.serverId, origin: 'runs_on', edgeKind: 'runs_on', fromKind: 'workload' })
+            for (const serverId of workload.servers) {
+                edges.push({ from: workload.id, to: serverId, origin: 'runs_on', edgeKind: 'runs_on', fromKind: 'workload' })
+            }
             for (const target of workload.targets) {
                 edges.push({ from: workload.id, to: target, origin: 'k8s', edgeKind: 'depends', fromKind: 'workload' })
             }
