@@ -902,6 +902,31 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             ],
         },
         ToolCategoryMeta {
+            category_id: "resource",
+            category_name: "中间件与应用",
+            description: "查询/新增/修改/删除中间件与业务应用资产，查看最新指标、告警规则与连接测试（listResourceTypes, searchResources, getResource, addResource, updateResource, removeResource, testResourceConnection）",
+            tools: vec![
+                ToolMeta { name: "listResourceTypes", description: "列出内置的中间件 / 应用类型（typeCode、中文名、归属 kind、默认端口、地址填写示例、参数提示、核心指标）；新增资源前先确认 typeCode 与地址格式" },
+                ToolMeta { name: "searchResources", description: "检索中间件与应用资产（名称/地址/标签关键词，可按 kind、typeCode、状态、承载服务器过滤）并分页返回摘要与最新指标；结果含资源 id，后续修改/删除用该 id" },
+                ToolMeta { name: "getResource", description: "查询单个中间件 / 应用详情：基础信息、最新指标、告警规则、上下游依赖、同机资源、最近采集错误；可用资源 id 或名称" },
+                ToolMeta { name: "addResource", description: "新增中间件 / 应用资源：按 typeCode 落库并种默认告警规则，写入依赖图；凭证加密入库、不回显" },
+                ToolMeta { name: "updateResource", description: "修改中间件 / 应用资源；fields 只需传要改的字段，credential 传新值会覆盖并加密，clearCredential=true 清空凭证" },
+                ToolMeta { name: "removeResource", description: "删除中间件 / 应用资源（连带规则、指标、采集日志、告警与图节点），不可逆" },
+                ToolMeta { name: "testResourceConnection", description: "用已保存配置对中间件 / 应用真实采集一次（不落库、不改状态），验证地址与凭证是否可用" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "topology",
+            category_name: "依赖拓扑",
+            description: "查询依赖拓扑节点与边（业务依赖 / 部署关系），按服务器或节点类型过滤，查看单资源上下游与同机资源（queryTopology, getResourceRelations, addDependency, removeDependency）",
+            tools: vec![
+                ToolMeta { name: "queryTopology", description: "查询依赖拓扑节点与边（业务依赖 depends / 部署 runs_on）；可按承载服务器（ID/名称/IP）、节点类型、名称关键词过滤，默认包含 K8s 负载" },
+                ToolMeta { name: "getResourceRelations", description: "查询单个中间件 / 应用的上下游依赖与同机资源（含同机部署的其它中间件/应用），用于影响面分析" },
+                ToolMeta { name: "addDependency", description: "新增资源依赖边：from 依赖 to（如业务应用依赖 Redis/Kafka）；两端须为已纳管资源，自动补建图节点" },
+                ToolMeta { name: "removeDependency", description: "删除资源依赖边（from 依赖 to），人工登记与自动推断的边都可删；只改依赖关系，不删除资源" },
+            ],
+        },
+        ToolCategoryMeta {
             category_id: "monitor",
             category_name: "监控告警",
             description: "查询服务器指标采样序列、集群总览与告警列表（含数据库数据源告警，可按资源类型过滤），巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）",
