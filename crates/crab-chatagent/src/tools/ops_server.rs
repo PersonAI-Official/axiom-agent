@@ -177,7 +177,7 @@ impl FunctionTool for GetServerTool {
     }
 
     fn description(&self) -> &str {
-        "查询单台服务器详情（连接信息、最新指标、最近操作）"
+        "查询单台服务器详情（连接信息、最新指标、最近操作）。分析服务器状况时先调用本工具建立基线，再结合 queryMetrics、searchResources、queryTopology、listAlerts 及可观测工具交叉取证，不要只看 CPU/内存"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

@@ -239,7 +239,7 @@ impl FunctionTool for ListMetricSourcesTool {
     }
 
     fn description(&self) -> &str {
-        "列出已配置的外部指标源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询指标前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryPromql / listMetricTags"
+        "列出已配置的外部指标源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询指标前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryPromql / listMetricTags；分析服务器/服务异常时先调用本工具确认是否存在可用指标源"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -271,7 +271,7 @@ impl FunctionTool for ListTraceSourcesTool {
     }
 
     fn description(&self) -> &str {
-        "列出已配置的链路源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询链路前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryTraceById / searchTraces"
+        "列出已配置的链路源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询链路前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryTraceById / searchTraces；分析服务异常时先调用本工具确认是否存在可用链路源"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

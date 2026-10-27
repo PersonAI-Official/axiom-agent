@@ -894,7 +894,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             tools: vec![
                 ToolMeta { name: "pageServer", description: "分页浏览全部服务器资产摘要；每页最多 100 条" },
                 ToolMeta { name: "searchServer", description: "按名称/IP 关键词、标签或 CIDR 网段检索服务器并分页" },
-                ToolMeta { name: "getServer", description: "查询单台服务器详情（连接信息、最新指标、最近操作）" },
+                ToolMeta { name: "getServer", description: "查询单台服务器详情（连接信息、最新指标、最近操作）。分析服务器状况时先建立基线，再结合查询指标、承载资源、依赖拓扑与告警工具取证" },
                 ToolMeta { name: "addServer", description: "新增服务器资产（密码/私钥/客户端插件授权码，写入后自动做连接测试与系统识别）" },
                 ToolMeta { name: "updateServer", description: "修改服务器资产信息（标签、位置、连接参数）；不影响主机本身" },
                 ToolMeta { name: "removeServer", description: "删除服务器资产（同时清理其指标与告警数据，审计保留）；不可逆" },
@@ -931,7 +931,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             category_name: "监控告警",
             description: "查询服务器指标采样序列、集群总览与告警列表（含数据库数据源告警，可按资源类型过滤），巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）",
             tools: vec![
-                ToolMeta { name: "queryMetrics", description: "查询指定服务器的指标采样序列（CPU/内存/磁盘/网络/负载）" },
+                ToolMeta { name: "queryMetrics", description: "查询指定服务器的指标采样序列（CPU/内存/磁盘/网络/负载）。分析服务器状况时与承载资源、依赖拓扑、告警及可观测查询组合使用" },
                 ToolMeta { name: "getClusterOverview", description: "获取集群总览（服务器总数、在线/告警/离线分布、平均资源水位、TOP 占用主机）；回答整体状况类问题时优先使用" },
                 ToolMeta { name: "listAlerts", description: "查询告警列表（服务器与数据库数据源，可按 source=server/datasource 过滤资源类型，不传查全部），默认仅未恢复告警" },
                 ToolMeta { name: "reportAlert", description: "巡检发现服务/主机异常时上报告警，自动触发原因排查；仅落库一行告警" },
@@ -942,8 +942,8 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             category_name: "可观测",
             description: "查询外部指标源的 PromQL 时序数据（即时/范围），以及链路（Trace）数据：先列出指标源/链路源清单拿到源编码，再按编码查询（指标与链路查询工具必填 sourceCode）；也可用自然语言创建/修改指标源与链路源（写配置经人工确认后落库，密钥加密且不回显）（listMetricSources, listTraceSources, queryPromql, queryTraceById, searchTraces, listMetricTags, createMetricSource, updateMetricSource, createTraceSource, updateTraceSource）",
             tools: vec![
-                ToolMeta { name: "listMetricSources", description: "列出已配置的外部指标源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询指标前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryPromql / listMetricTags" },
-                ToolMeta { name: "listTraceSources", description: "列出已配置的链路源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询链路前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryTraceById / searchTraces" },
+                ToolMeta { name: "listMetricSources", description: "列出已配置的外部指标源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询指标前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryPromql / listMetricTags；分析服务器/服务异常时先确认是否存在可用指标源" },
+                ToolMeta { name: "listTraceSources", description: "列出已配置的链路源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询链路前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryTraceById / searchTraces；分析服务异常时先确认是否存在可用链路源" },
                 ToolMeta { name: "queryPromql", description: "使用 PromQL 查询指定外部指标源（sourceCode 必填）的时序数据；rangeMinutes 缺省为即时查询（返回当前值与标签），指定后按回看时长做范围查询；结果含序列标签与数据点（时间/值）" },
                 ToolMeta { name: "queryTraceById", description: "按 TraceID 从指定链路源（sourceCode 必填）精确查询链路，返回该链路的 span 结构（服务、操作、耗时、状态与父子调用关系）" },
                 ToolMeta { name: "searchTraces", description: "从指定链路源（sourceCode 必填）按条件与时间范围过滤检索链路（Trace）：可按服务/操作/状态/最小耗时过滤；startMs/endMs 指定 Unix 毫秒时间窗口，两者均缺省时按 lookbackMinutes 回看（默认 30 分钟）；limit 默认 15、上限 100" },

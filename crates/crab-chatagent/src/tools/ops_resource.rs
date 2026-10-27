@@ -92,7 +92,7 @@ impl FunctionTool for SearchResourcesTool {
     }
 
     fn description(&self) -> &str {
-        "检索中间件与应用资产（名称/地址/标签关键词，可按 kind、typeCode、状态、承载服务器过滤）并分页返回摘要与最新指标。回答「有哪些 Redis」「哪些资源告警」「10.x 上跑了什么」先调用它；结果里含 id，后续修改/删除用该 id。每页最多 100 条。"
+        "检索中间件与应用资产（名称/地址/标签关键词，可按 kind、typeCode、状态、承载服务器过滤）并分页返回摘要与最新指标。回答「有哪些 Redis」「哪些资源告警」「10.x 上跑了什么」或分析某台服务器状况（传 serverId）先调用它；结果里含 id，后续修改/删除用该 id。每页最多 100 条。"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -496,7 +496,7 @@ impl FunctionTool for QueryTopologyTool {
     }
 
     fn description(&self) -> &str {
-        "查询依赖拓扑节点与边（业务依赖 depends / 部署 runs_on）。可按承载服务器（ID/名称/IP）、节点类型、名称关键词过滤；默认包含 K8s 负载。回答「A 依赖谁 / 谁依赖 A / 这台机器上部署了什么 / 拓扑里有哪些中间件」优先用它；单节点上下游用 getResourceRelations。"
+        "查询依赖拓扑节点与边（业务依赖 depends / 部署 runs_on）。可按承载服务器（ID/名称/IP）、节点类型、名称关键词过滤；默认包含 K8s 负载。回答「A 依赖谁 / 谁依赖 A / 这台机器上部署了什么 / 拓扑里有哪些中间件」或分析服务器状况（server 传该机 ID/IP/名称）优先用它；单节点上下游用 getResourceRelations。"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
