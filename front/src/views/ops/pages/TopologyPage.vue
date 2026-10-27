@@ -7,7 +7,7 @@
  *  - 环形图：节点排圆周、弦表示依赖，看谁被依赖最多
  * 两个视图都支持滚轮缩放、拖空白平移、复位；明细点节点在右侧面板看。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Network, RefreshCw, Search, X } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import resourceApi, {
@@ -321,6 +321,21 @@ const netView = ref({ scale: 1, x: 0, y: 0 })
 const circleView = ref({ scale: 1, x: 0, y: 0 })
 const networkSvg = ref<SVGSVGElement | null>(null)
 const circleSvg = ref<SVGSVGElement | null>(null)
+
+// 环形图坐标系直接取 SVG 的 CSS 像素尺寸，避免固定 viewBox 在宽屏里留白
+let circleObserver: ResizeObserver | null = null
+watch(circleSvg, (el) => {
+    circleObserver?.disconnect()
+    if (!el || typeof ResizeObserver === 'undefined') return
+    circleObserver = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect
+        if (!rect || rect.width < 40 || rect.height < 40) return
+        const next = { w: Math.round(rect.width), h: Math.round(rect.height) }
+        if (next.w !== circleBox.value.w || next.h !== circleBox.value.h) circleBox.value = next
+    })
+    circleObserver.observe(el)
+})
+onUnmounted(() => circleObserver?.disconnect())
 const panState = ref<{ mode: ViewMode; startX: number; startY: number; x: number; y: number } | null>(null)
 
 function viewOf(mode: ViewMode) {
@@ -640,8 +655,10 @@ const inDegree = computed(() => {
     return map
 })
 
-const CIRCLE_SIZE = 780
-const CIRCLE_RADIUS = 306
+/** 环形图按 SVG 实际像素尺寸铺满容器（宽屏时用椭圆环，不浪费两侧空间） */
+const circleBox = ref({ w: 1160, h: 700 })
+const circleRx = computed(() => circleBox.value.w * 0.44)
+const circleRy = computed(() => circleBox.value.h * 0.44)
 
 /**
  * 环形图排序：按「服务器 + 它承载的节点」成段排列。
@@ -704,8 +721,8 @@ const circleLayout = computed(() => {
         const node = ordered[index]
         const angle = ((index / total) * 360 - 90) * (Math.PI / 180)
         positions.set(node.id, {
-            x: CIRCLE_SIZE / 2 + Math.cos(angle) * CIRCLE_RADIUS,
-            y: CIRCLE_SIZE / 2 + Math.sin(angle) * CIRCLE_RADIUS,
+            x: circleBox.value.w / 2 + Math.cos(angle) * circleRx.value,
+            y: circleBox.value.h / 2 + Math.sin(angle) * circleRy.value,
             type: nodeType(node),
         })
     }
@@ -713,7 +730,11 @@ const circleLayout = computed(() => {
 })
 
 function circlePoint(id: string) {
-    return circleLayout.value.positions.get(id) ?? { x: CIRCLE_SIZE / 2, y: CIRCLE_SIZE / 2, type: 'middleware' as NodeType }
+    return circleLayout.value.positions.get(id) ?? {
+        x: circleBox.value.w / 2,
+        y: circleBox.value.h / 2,
+        type: 'middleware' as NodeType,
+    }
 }
 
 function showCircleLabel(node: TopologyGraphNode) {
@@ -731,8 +752,9 @@ function circleNodeRadius(node: TopologyGraphNode) {
 
 function circleLabel(node: TopologyGraphNode) {
     const p = circlePoint(node.id)
-    const dx = p.x - CIRCLE_SIZE / 2
-    return { x: p.x + (dx >= 0 ? 10 : -10), y: p.y + 3, anchor: dx >= 0 ? 'start' : 'end' }
+    const dx = p.x - circleBox.value.w / 2
+    // 右侧节点标签朝圆内放，避免宽屏下贴边被裁掉
+    return { x: p.x + (dx >= 0 ? -10 : 10), y: p.y + 3, anchor: dx >= 0 ? 'end' : 'start' }
 }
 
 const circleEdges = computed(() =>
@@ -765,8 +787,9 @@ function edgeColor(edge: TopologyGraphEdge) {
 function chordPath(edge: TopologyGraphEdge) {
     const a = circlePoint(edge.from)
     const b = circlePoint(edge.to)
-    const center = CIRCLE_SIZE / 2
-    return `M${a.x},${a.y} Q${center},${center} ${b.x},${b.y}`
+    const centerX = circleBox.value.w / 2
+    const centerY = circleBox.value.h / 2
+    return `M${a.x},${a.y} Q${centerX},${centerY} ${b.x},${b.y}`
 }
 
 const topDependents = computed(() =>
@@ -1017,7 +1040,7 @@ watch(viewMode, async (mode) => {
         <svg
           ref="circleSvg"
           class="circle-svg"
-          :viewBox="`0 0 ${CIRCLE_SIZE} ${CIRCLE_SIZE}`"
+          :viewBox="`0 0 ${circleBox.w} ${circleBox.h}`"
           @wheel.prevent="onWheel($event, 'circle')"
           @pointerdown="startPan($event, 'circle')"
           @pointermove="onPanMove"
@@ -1025,10 +1048,11 @@ watch(viewMode, async (mode) => {
           @pointerleave="endPan"
         >
           <g :transform="transformOf('circle')">
-            <circle
-              :cx="CIRCLE_SIZE / 2"
-              :cy="CIRCLE_SIZE / 2"
-              :r="CIRCLE_RADIUS"
+            <ellipse
+              :cx="circleBox.w / 2"
+              :cy="circleBox.h / 2"
+              :rx="circleRx"
+              :ry="circleRy"
               fill="none"
               stroke="var(--app-line-dark)"
               stroke-dasharray="2 4"
@@ -1418,10 +1442,8 @@ watch(viewMode, async (mode) => {
 .circle-svg {
   flex: 0 0 auto;
   width: 100%;
-  height: calc(100vh - 400px);
+  height: calc(100vh - 350px);
   min-height: 380px;
-  max-width: 900px;
-  margin: 0 auto;
   display: block;
   touch-action: none;
   cursor: grab;
