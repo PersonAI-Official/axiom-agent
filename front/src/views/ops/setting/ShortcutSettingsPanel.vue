@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { X } from 'lucide-vue-next'
 import type { SettingsForm } from './useSettingsForm'
 import {
     SHORTCUT_ACTIONS,
@@ -111,12 +112,15 @@ function restoreDefaultShortcuts() {
                     >
                         {{ shortcutRecording === action.id ? '请按下快捷键…' : formatShortcut(props.form.keyboardShortcuts[action.id]) }}
                     </button>
-                    <el-button
+                    <button
                         v-if="props.form.keyboardShortcuts[action.id]"
-                        text
-                        size="small"
+                        type="button"
+                        class="shortcut-clear"
+                        title="清除快捷键"
+                        aria-label="清除快捷键"
                         @click="patchShortcut(action.id, null)"
-                    >清除</el-button>
+                    ><X :size="14" /></button>
+                    <span v-else class="shortcut-clear-placeholder" aria-hidden="true"></span>
                 </div>
             </div>
         </div>
@@ -165,21 +169,50 @@ function restoreDefaultShortcuts() {
 }
 
 .shortcut-controls {
-    gap: 4px;
+    flex: 0 0 auto;
+    gap: 6px;
 }
 
 .shortcut-record {
-    min-width: 112px;
+    box-sizing: border-box;
+    width: 144px;
+    min-width: 144px;
     padding: 6px 10px;
     border: 1px solid var(--el-border-color);
     border-radius: 6px;
     background: var(--el-fill-color-blank);
     color: var(--el-text-color-primary);
     cursor: pointer;
+    text-align: center;
+    white-space: nowrap;
 }
 
 .shortcut-record.is-recording {
     border-color: var(--el-color-primary);
     color: var(--el-color-primary);
+}
+
+.shortcut-clear,
+.shortcut-clear-placeholder {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+}
+
+.shortcut-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--el-text-color-secondary);
+    cursor: pointer;
+}
+
+.shortcut-clear:hover {
+    background: var(--el-fill-color-light);
+    color: var(--el-text-color-primary);
 }
 </style>
