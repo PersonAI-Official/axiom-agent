@@ -425,6 +425,12 @@ fn default_metric_source() -> String {
 pub struct OpsAlertPo {
     pub id: String,
     pub server_id: String,
+    /// 实体类型：server / datasource / resource（空 = server，兼容存量）
+    pub entity_type: String,
+    /// 实体 id（空 = 取 server_id；资源告警为 ops_resource.id）
+    pub entity_id: String,
+    /// 触发规则键（资源告警为 `<metric_key>:<op>`；其余为空）
+    pub rule_key: String,
     pub level: String,
     pub message: String,
     pub resolved: i64,
@@ -946,4 +952,136 @@ pub struct ObsSourcePo {
     pub remark: String,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
+}
+
+// ─── Table: ops_resource ─────────────────────────────────────
+
+/// 运维资源实例 PO（中间件 / 应用 / 工作负载）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourcePo {
+    pub id: String,
+    /// middleware / app / workload
+    pub kind: String,
+    /// 类型编码（redis / kafka / mongodb / jvm-app / generic-http / app ...）
+    pub type_code: String,
+    pub name: String,
+    /// 承载主机（空 = 外部托管 / 未绑定）
+    pub server_id: String,
+    /// 归属应用（kind='app' 的 resource.id，空 = 未归类）
+    pub app_id: String,
+    /// collect / probe / query
+    pub data_plane: String,
+    pub address: String,
+    /// 连接凭证密文（AES-256-GCM）
+    pub credential: Option<String>,
+    /// direct / docker / podman
+    pub install_type: String,
+    /// 关联 ops_server_service 发现行（升格溯源）
+    pub service_record_id: String,
+    pub probe_url: Option<String>,
+    /// 类型专属连接参数 JSON
+    pub params_json: String,
+    /// online / warning / offline / unknown
+    pub status: String,
+    pub status_text: String,
+    pub enabled: i64,
+    pub tags: String,
+    pub group_name: String,
+    pub notify_channel_ids: String,
+    pub last_probe_at: Option<String>,
+    pub last_collect_at: Option<String>,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+// ─── Table: ops_resource_metric ──────────────────────────────
+
+/// 资源指标明细 PO（通用键值：metric_key + value）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceMetricPo {
+    pub id: String,
+    pub resource_id: String,
+    pub metric_key: String,
+    pub value_num: f64,
+    pub value_text: Option<String>,
+    pub create_time: Option<String>,
+}
+
+/// 资源指标小时聚合 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceMetricHourlyPo {
+    pub id: String,
+    pub resource_id: String,
+    pub metric_key: String,
+    pub hour: String,
+    pub avg: f64,
+    pub min: f64,
+    pub max: f64,
+    pub p95: f64,
+    pub sample_count: i64,
+    pub create_time: Option<String>,
+}
+
+/// 资源指标日聚合 PO
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceMetricDailyPo {
+    pub id: String,
+    pub resource_id: String,
+    pub metric_key: String,
+    pub day: String,
+    pub avg: f64,
+    pub min: f64,
+    pub max: f64,
+    pub p95: f64,
+    pub sample_count: i64,
+    pub create_time: Option<String>,
+}
+
+// ─── Table: ops_resource_alert_rule ─────────────────────────
+
+/// 资源告警规则 PO（由类型 profile 建议值实例化，可编辑/停用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceAlertRulePo {
+    pub id: String,
+    pub resource_id: String,
+    pub metric_key: String,
+    /// gte / lte / gt / lt / eq / ne
+    pub op: String,
+    pub warning: Option<f64>,
+    pub critical: Option<f64>,
+    pub for_secs: i64,
+    pub enabled: i64,
+    pub notify_channel_ids: String,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+impl OpsResourceAlertRulePo {
+    /// 规则键（告警去重与恢复用）：`<metric_key>:<op>`
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.metric_key, self.op)
+    }
+}
+
+// ─── Table: ops_resource_collect_log ────────────────────────
+
+/// 资源采集日志 PO（执行了什么 / 耗时 / 失败原因）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceCollectLogPo {
+    pub id: String,
+    pub resource_id: String,
+    pub data_plane: String,
+    pub command: Option<String>,
+    /// success / failed / timeout / skipped
+    pub status: String,
+    pub duration_ms: i64,
+    pub metrics_count: i64,
+    pub error: Option<String>,
+    pub create_time: Option<String>,
 }

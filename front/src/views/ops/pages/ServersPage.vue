@@ -655,6 +655,7 @@ async function saveProbeUrl(url: string | null) {
 
     <!-- 资产表格 -->
     <div class="ops-card table-card">
+      <div class="table-scroll">
       <table class="asset-table">
         <thead>
           <tr>
@@ -759,12 +760,12 @@ async function saveProbeUrl(url: string | null) {
           </tr>
         </tbody>
       </table>
+      </div>
       <div v-if="!store.filtered.length" class="empty-row">
         未匹配到服务器
       </div>
       <div class="table-foot">
         <span>共 {{ store.filtered.length }} 台主机</span>
-        <span class="ops-mono-tag">click row -> 详情</span>
       </div>
     </div>
       </div>
@@ -871,11 +872,6 @@ async function saveProbeUrl(url: string | null) {
 
   &:hover { color: var(--app-accent); background: var(--app-bg-muted); }
   &:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
-}
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
 }
 
 .stat-grid {

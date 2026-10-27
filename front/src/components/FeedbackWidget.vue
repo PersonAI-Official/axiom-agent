@@ -6,12 +6,15 @@
  * - 打开面板拉取最新一页历史（查看即已读，红点清零）；
  * - 存在更早历史时「查看更早消息」递增页码加载并前插；
  * - 关闭面板后每 60s 轮询未读回复数，>0 时按钮显示红点；
- * - 支持附带图片（单条最多 9 张，本地压缩到单张 base64 ≤50KB 后上传）。
+ * - 支持附带图片（单条最多 9 张，本地压缩到单张 base64 ≤50KB 后上传）；
+ * - 收起判定：页面登记的避让目标（对话输入框）或按钮下方压着页面内容时，
+ *   按钮收起为右侧窄把手，避免遮挡任意页面的内容（见 utils/feedbackCrowding.ts）。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useElementBounding, useWindowSize } from '@vueuse/core'
 import { feedbackAvoidanceTarget } from '@/utils/feedbackAvoidance'
+import { useFeedbackCrowding } from '@/utils/feedbackCrowding'
 import { ChevronUp, ImagePlus, MessageSquareText, Plus, Send, X } from 'lucide-vue-next'
 import feedbackApi, { type FeedbackMessage } from '@/api/moudels/feedback'
 import serverAuthApi from '@/api/moudels/serverAuth'
@@ -22,15 +25,19 @@ const MAX_IMAGES = 9
 const MAX_IMAGE_CHARS = 50 * 1024
 
 const visible = ref(false)
+const dockRef = ref<HTMLElement | null>(null)
 const inputBounds = useElementBounding(feedbackAvoidanceTarget)
 const viewport = useWindowSize()
 // 按完整按钮的位置测距，避免收起后距离变远又立即展开。
-const crowded = computed(() => {
+const targetCrowded = computed(() => {
     if (!feedbackAvoidanceTarget.value || !inputBounds.width.value || !inputBounds.height.value) return false
     const gapX = Math.max(inputBounds.left.value - (viewport.width.value - 20), viewport.width.value - 66 - inputBounds.right.value, 0)
     const gapY = Math.max(inputBounds.top.value - (viewport.height.value - 20), viewport.height.value - 66 - inputBounds.bottom.value, 0)
     return Math.hypot(gapX, gapY) < 24
 })
+// 未登记避让目标的页面统一探测按钮下方是否压着页面内容
+const contentCrowded = useFeedbackCrowding(dockRef)
+const crowded = computed(() => targetCrowded.value || contentCrowded.value)
 const loggedIn = ref(true)
 const loading = ref(false)
 const loadingMore = ref(false)
@@ -283,8 +290,12 @@ function scrollToBottom() {
 </script>
 
 <template>
-    <!-- 与对话输入框不足 24px 时收起，悬停、聚焦或打开面板时展开。 -->
-    <div class="feedback-dock" :class="{ 'is-open': visible, 'is-crowded': crowded, 'has-unread': !visible && unread > 0 }">
+    <!-- 与页面内容（对话输入框、表格、表单等）不足安全间距时收起，悬停、聚焦或打开面板时展开。 -->
+    <div
+        ref="dockRef"
+        class="feedback-dock"
+        :class="{ 'is-open': visible, 'is-crowded': crowded, 'has-unread': !visible && unread > 0 }"
+    >
         <button
             class="feedback-fab"
             :title="visible ? '收起反馈' : '意见反馈'"
@@ -405,6 +416,11 @@ function scrollToBottom() {
     height: 86px;
     overflow: hidden;
     pointer-events: none;
+
+    // 探测按钮下方内容时让出命中测试（由 utils/feedbackCrowding.ts 同步增删，不会闪烁）
+    &.is-probing .feedback-fab {
+        pointer-events: none;
+    }
 
     // 收起时只有露出的 6px 可交互，其余区域不拦截页面点击。
     &.is-crowded:hover {

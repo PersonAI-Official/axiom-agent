@@ -5,6 +5,7 @@ import {
     LayoutGrid,
     Server,
     Database,
+    Boxes,
     CalendarClock,
     ScanSearch,
     Archive,
@@ -61,6 +62,7 @@ import { formatFullTime, formatTime } from '../meta'
 import type { ChatSession } from '../types'
 import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
 import SystemIntroTip from './SystemIntroTip.vue'
+import { attachTableScroll } from '../composables/useTableScroll'
 
 const router = useRouter()
 const route = useRoute()
@@ -133,6 +135,8 @@ const mainMenuItems = [
 
 // 更多菜单项
 const moreMenuItems = [
+    { key: 'resources', label: '中间件与应用', icon: Boxes },
+    { key: 'topology', label: '依赖拓扑', icon: Network },
     { key: 'board', label: '看板管理', icon: LayoutGrid },
     { key: 'skillTools', label: '技能与工具', icon: Sparkles },
     { key: 'scan', label: '危险扫描', icon: ScanSearch },
@@ -421,6 +425,7 @@ function onDocClick(e: MouseEvent) {
 let gatewayTimer: ReturnType<typeof setInterval> | undefined
 let unlistenAuthInvalidated: UnlistenFn | undefined
 let unlistenWidgetAnnotate: UnlistenFn | undefined
+let detachTableScroll: (() => void) | undefined
 
 /** 应用重新可见（从后台切回 / 手机发完消息回到桌面）→ 会话列表对账一次 */
 function onVisibilityChange() {
@@ -453,10 +458,13 @@ onMounted(() => {
     loadPinnedMenu()
     // 默认加载 Quest 列表（init 内部幂等，进入 ChatPage 时不会重复初始化）
     void chat.init().catch(() => {})
+    // 表格横向滚动：滚轮转横向 + 按住拖拽平移（滚动条样式见 style/ops.scss）
+    detachTableScroll = attachTableScroll()
 })
 onUnmounted(() => {
     unlistenAuthInvalidated?.()
     unlistenWidgetAnnotate?.()
+    detachTableScroll?.()
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
     document.removeEventListener('keydown', onGlobalShortcut)

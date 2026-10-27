@@ -17,6 +17,70 @@
   border-radius: var(--app-radius-card);
 }
 
+/* 表格横向滚动：窄窗口下列多时不再挤压/裁掉操作列 */
+.ops-root .table-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
+/* macOS 默认是「悬浮滚动条」，不滚动时完全不可见、没法拖：
+   显式声明高度后会切换成常驻滚动条，始终可拖拽 */
+.ops-root .table-scroll::-webkit-scrollbar {
+  height: 10px;
+}
+
+.ops-root .table-scroll::-webkit-scrollbar-track {
+  background: var(--app-bg);
+  border-top: 1px solid var(--app-line);
+}
+
+.ops-root .table-scroll::-webkit-scrollbar-thumb {
+  background: var(--app-line-dark);
+  border: 2px solid var(--app-bg);
+  border-radius: 999px;
+}
+
+.ops-root .table-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--app-text-tertiary);
+}
+
+.ops-root .table-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Firefox：细滚动条，颜色跟随皮肤 */
+.ops-root .table-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-line-dark) var(--app-bg);
+}
+
+.ops-root .asset-table,
+.ops-root .alert-table,
+.ops-root .backup-table {
+  min-width: 1040px;
+}
+
+/* 操作列吸附在右侧，横向滚动时始终可见 */
+.ops-root .asset-table th.th-right,
+.ops-root .asset-table td.th-right,
+.ops-root .alert-table th.th-right,
+.ops-root .alert-table td.th-right,
+.ops-root .backup-table th.th-right,
+.ops-root .backup-table td.th-right {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--app-white);
+  box-shadow: inset 1px 0 0 var(--app-line-dark);
+}
+
+.ops-root .asset-table tbody tr:hover td.th-right,
+.ops-root .alert-table tbody tr:hover td.th-right,
+.ops-root .backup-table tbody tr:hover td.th-right {
+  background: var(--app-bg-hover);
+}
+
 .ops-root .ops-mono {
   font-family: var(--app-code-font-family);
 }
@@ -74,6 +138,17 @@
 .ops-root .ops-btn-primary:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* 页头/弹窗底部按钮统一尺寸（各页面原先各自复制一份，收到这里） */
+.ops-root .header-btn {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 /* 次级描边按钮 */
@@ -186,4 +261,9 @@
 @keyframes ops-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+/* 表格拖拽平移时的手型与选中抑制（逻辑见 composables/useTableScroll.ts） */
+.ops-root .table-scroll.is-dragging {
+  cursor: grabbing;
+  user-select: none;
 }

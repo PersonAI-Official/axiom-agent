@@ -41,7 +41,8 @@ use std::time::Duration;
 
 use crab_storage::{
     EventRecordMapper, EventRecordPo, OpsAlertMapper, OpsAlertPo, OpsDatasourceMetricPo,
-    OpsDatasourcePo, OpsServerMapper, OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo,
+    OpsDatasourcePo, OpsResourceAlertRulePo, OpsResourceCollectLogPo, OpsResourceMetricPo,
+    OpsResourcePo, OpsServerMapper, OpsServerMetricMapper, OpsServerMetricPo, OpsServerPo,
     SystemConfigMapper,
 };
 use futures_util::future::join_all;
@@ -207,6 +208,30 @@ impl OpsAlertAnalyzer {
             .flatten()
     }
 
+    /// 资源告警（中间件 / 应用）识别：以 entity_type='resource' 为准，entity_id 取资源 id
+    async fn classify_resource(&self, group: &[OpsAlertPo]) -> Option<OpsResourcePo> {
+        let alert = group.first()?;
+        if alert.entity_type != "resource" {
+            return None;
+        }
+        let entity_id = if alert.entity_id.trim().is_empty() {
+            alert.server_id.clone()
+        } else {
+            alert.entity_id.clone()
+        };
+        if entity_id.trim().is_empty() {
+            return None;
+        }
+        let app = self.app_handle()?;
+        let state = app.state::<AppState>();
+        state
+            .ops_resource_mapper
+            .get_by_id(&entity_id)
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// 后台轮询循环：按 `opsAnalyzePollIntervalSec`（默认 5 分钟，每轮重读即时生效）扫描
     /// pending 告警，有则串行逐条排查
     /// （一轮未跑完下一轮自然顺延——循环体本身在 await 排查，不会并行重叠）
@@ -345,6 +370,8 @@ impl OpsAlertAnalyzer {
     async fn process_group(self: &Arc<Self>, server_id: String, group: Vec<OpsAlertPo>) {
         // §5.3b：server_id 能匹配 ops_datasource 的即数据源告警，走数据源排查分支
         let datasource = self.classify_datasource(&server_id).await;
+        // 中间件/应用告警（entity_type='resource'）：走资源排查分支，避免当成"查不到的服务器"
+        let resource = self.classify_resource(&group).await;
         for alert in &group {
             if let Err(e) = self
                 .ops_alert_mapper
@@ -362,7 +389,9 @@ impl OpsAlertAnalyzer {
             Ok(p) => p,
             Err(_) => return,
         };
-        let result = analyzer.do_analyze_group(&group, datasource.as_ref()).await;
+        let result = analyzer
+            .do_analyze_group(&group, datasource.as_ref(), resource.as_ref())
+            .await;
         drop(permit);
 
         let (status, analysis) = match result {
@@ -566,10 +595,15 @@ impl OpsAlertAnalyzer {
         &self,
         group: &[OpsAlertPo],
         datasource: Option<&OpsDatasourcePo>,
+        resource: Option<&OpsResourcePo>,
     ) -> Result<String, String> {
         // §5.3b 数据源告警分支
         if let Some(ds) = datasource {
             return self.do_analyze_db_group(group, ds).await;
+        }
+        // 中间件 / 应用告警分支（15-设计 §5）
+        if let Some(resource) = resource {
+            return self.do_analyze_resource_group(group, resource).await;
         }
         let server_id = &group[0].server_id;
         let server = self
@@ -761,6 +795,102 @@ impl OpsAlertAnalyzer {
             return Err(format!("排查超时（{} 分钟），已终止", timeout_secs / 60));
         }
 
+        let events = self
+            .event_record_mapper
+            .select_by_quest_id(&quest_id, 500)
+            .await
+            .map_err(|e| format!("查询排查会话事件失败: {e}"))?;
+        extract_last_assistant_text(&events).ok_or_else(|| "排查会话未产出文本结论".to_string())
+    }
+
+    /// 中间件 / 应用告警合并排查（15-设计 §5）
+    ///
+    /// 与数据源分支同一骨架：取指标 / 规则 / 采集日志 → 组装排查消息 → 驱动运维智能体 →
+    /// 取最后一条文本作为整份结论。会话绑定该资源的承载主机（server_ids），
+    /// 使主机只读命令可用；未绑定主机时 server_ids 为空串（工具侧不可操作主机）。
+    async fn do_analyze_resource_group(
+        &self,
+        group: &[OpsAlertPo],
+        resource: &OpsResourcePo,
+    ) -> Result<String, String> {
+        let app = self
+            .app_handle()
+            .ok_or_else(|| "AppHandle 未注入，无法驱动运维智能体".to_string())?;
+        let state = app.state::<AppState>();
+
+        let latest = state
+            .ops_resource_metric_mapper
+            .latest_by_resource(&resource.id)
+            .await
+            .map_err(|e| format!("查询资源指标失败: {e}"))?;
+        let rules = state
+            .ops_resource_alert_rule_mapper
+            .select_by_resource(&resource.id)
+            .await
+            .unwrap_or_default();
+        let logs = state
+            .ops_resource_collect_log_mapper
+            .select_by_resource(&resource.id, 10)
+            .await
+            .unwrap_or_default();
+
+        let auto_handle = get_config_value(&self.system_config_mapper, "opsAlertAutoHandle")
+            .await
+            .map(|v| v.trim() != "false")
+            .unwrap_or(true);
+        let auto_fix_scope = get_config_value(&self.system_config_mapper, "opsAlertAutoFixScope")
+            .await
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_AUTO_FIX_SCOPE.to_string());
+        let reject_level = if auto_handle {
+            read_reject_level(&self.system_config_mapper, REJECT_LEVEL_FIX_KEY, LEVEL_HIGH).await
+        } else {
+            LEVEL_HIGH.to_string()
+        };
+
+        let content = build_resource_analysis_content(
+            group,
+            resource,
+            &latest,
+            &rules,
+            &logs,
+            auto_handle,
+            &auto_fix_scope,
+            &reject_level,
+        );
+        let type_label = crate::config::resource_profile::profile_for(&resource.type_code)
+            .map(|p| p.label.to_string())
+            .unwrap_or_else(|| resource.type_code.clone());
+        let title = format!("{}排查：{}", type_label, resource.name);
+        let quest_id = uuid::Uuid::new_v4().to_string();
+        for alert in group {
+            let _ = self
+                .ops_alert_mapper
+                .update_analyze_quest(&alert.id, &quest_id)
+                .await;
+        }
+        run_ops_agent_quest_full(
+            app.clone(),
+            state.inner(),
+            quest_id.clone(),
+            title,
+            content,
+            "agent-auto",
+            resource.server_id.clone(),
+            "",
+        )
+        .await?;
+
+        let timeout_secs = if auto_handle {
+            AUTO_HANDLE_TIMEOUT_SECS
+        } else {
+            ANALYZE_TIMEOUT_SECS
+        };
+        if !self.wait_quest_finished(&quest_id, timeout_secs).await {
+            self.stop_quest(&quest_id).await;
+            return Err(format!("排查超时（{} 分钟），已终止", timeout_secs / 60));
+        }
         let events = self
             .event_record_mapper
             .select_by_quest_id(&quest_id, 500)
@@ -1048,6 +1178,135 @@ fn build_db_analysis_content(
 
 /// 组装一组（同数据源）多条告警的合并排查消息；单条复用 build_db_analysis_content，
 /// 多条列出告警清单 + 指标序列 + 排查要求（整份结论，回写组内每条告警共享）
+/// 中间件 / 应用排查消息（15-设计 §5）：资源画像 + 告警 + 指标 + 采集自证 + 处置手册
+fn build_resource_analysis_content(
+    group: &[OpsAlertPo],
+    resource: &OpsResourcePo,
+    latest: &[OpsResourceMetricPo],
+    rules: &[OpsResourceAlertRulePo],
+    logs: &[OpsResourceCollectLogPo],
+    auto_handle: bool,
+    auto_fix_scope: &str,
+    reject_level: &str,
+) -> String {
+    let profile = crate::config::resource_profile::profile_for(&resource.type_code);
+    let type_label = profile
+        .map(|p| p.label.to_string())
+        .unwrap_or_else(|| resource.type_code.clone());
+    let data_plane_label = crate::config::resource_profile::DataPlane::parse(&resource.data_plane)
+        .map(|p| p.label().to_string())
+        .unwrap_or_else(|| resource.data_plane.clone());
+    let status_label = crate::config::resource_profile::status_label(&resource.status);
+
+    let mut content = format!(
+        "[自动排查] 中间件/应用 {}（{}）触发 {} 条告警，请逐条排查原因。\n\n",
+        resource.name,
+        type_label,
+        group.len()
+    );
+    content.push_str("## 资源画像\n");
+    content.push_str(&format!("- 资源 ID：{}\n", resource.id));
+    content.push_str(&format!("- 类型：{}（{}）\n", type_label, resource.type_code));
+    content.push_str(&format!("- 连接地址：{}\n", resource.address));
+    if !resource.server_id.is_empty() {
+        content.push_str(&format!("- 承载主机 ID：{}\n", resource.server_id));
+    } else {
+        content.push_str("- 承载主机：未绑定（主机命令不可用，只能依据指标推断）\n");
+    }
+    content.push_str(&format!("- 采集口径：{}\n", data_plane_label));
+    content.push_str(&format!("- 当前状态：{}（{}）\n", status_label, resource.status_text));
+    if !resource.group_name.is_empty() {
+        content.push_str(&format!("- 分组：{}\n", resource.group_name));
+    }
+
+    content.push_str("\n## 告警列表\n");
+    for (i, alert) in group.iter().enumerate() {
+        content.push_str(&format!(
+            "- 告警 {}：级别：{}；内容：{}；首次触发：{}\n",
+            i + 1,
+            alert.level,
+            alert.message,
+            local_time(alert.create_time.as_deref()),
+        ));
+    }
+
+    content.push_str("\n## 当前指标（最近一次采集）\n");
+    if latest.is_empty() {
+        content.push_str("（无指标数据：检查采集口径与采集日志）\n");
+    } else {
+        for metric in latest {
+            let def = profile.and_then(|p| p.metric(&metric.metric_key));
+            let label = def
+                .map(|d| d.label.to_string())
+                .unwrap_or_else(|| metric.metric_key.clone());
+            let unit = def.map(|d| d.unit.to_string()).unwrap_or_default();
+            let rule = rules.iter().find(|r| r.metric_key == metric.metric_key);
+            let threshold_text = match rule {
+                Some(rule) => format!(
+                    "（阈值：warning {} / critical {}）",
+                    rule.warning
+                        .map(|v| format!("{v}"))
+                        .unwrap_or_else(|| "—".to_string()),
+                    rule.critical
+                        .map(|v| format!("{v}"))
+                        .unwrap_or_else(|| "—".to_string()),
+                ),
+                None => "（未设阈值）".to_string(),
+            };
+            content.push_str(&format!(
+                "- {}：{}{}{}\n",
+                label, metric.value_num, unit, threshold_text
+            ));
+        }
+    }
+
+    content.push_str("\n## 采集自证（最近采集日志）\n");
+    if logs.is_empty() {
+        content.push_str("（无采集日志）\n");
+    } else {
+        for log in logs {
+            content.push_str(&format!(
+                "- {} {} 耗时 {}ms 指标 {} 项{}：执行 `{}`\n",
+                local_time(log.create_time.as_deref()),
+                log.status,
+                log.duration_ms,
+                log.metrics_count,
+                log.error
+                    .as_deref()
+                    .filter(|e| !e.trim().is_empty())
+                    .map(|e| format!("（{e}）"))
+                    .unwrap_or_default(),
+                log.command.as_deref().unwrap_or(""),
+            ));
+        }
+    }
+
+    if let Some(profile) = profile {
+        if !profile.runbook.is_empty() {
+            content.push_str("\n## 该类型常见处置（参考，不替代实际排查）\n");
+            for (i, item) in profile.runbook.iter().enumerate() {
+                content.push_str(&format!("{}. {}\n", i + 1, item));
+            }
+        }
+    }
+
+    content.push_str("\n## 排查要求\n");
+    content.push_str(
+        "1. 先给一句结论（哪项指标异常、最可能原因），再列依据；\n         2. 依据必须引用上面的具体指标值 / 告警内容，不要泛泛而谈；\n         3. 给出可执行的修复步骤，优先只读命令（服务状态、日志、连接数），\
+         涉及写操作必须说明影响面与回滚方式；\n\
+         4. 若采集失败或指标缺失，先判断是采集中断还是资源本身故障；\n",
+    );
+    if auto_handle {
+        content.push_str(&format!(
+            "5. 允许在「{}」场景范围内自动执行修复命令，超出范围只给建议；\n             6. 自动执行受执行等级限制（拒绝等级：{}），超过限制的命令会被拒绝。\n",
+            auto_fix_scope, reject_level
+        ));
+    } else {
+        content.push_str("5. 当前为只读排查：只给分析结论与建议命令，不要执行任何修改性操作。\n");
+    }
+    content
+}
+
 fn build_db_group_analysis_content(
     group: &[OpsAlertPo],
     ds: &OpsDatasourcePo,
@@ -1320,6 +1579,9 @@ mod tests {
         OpsAlertPo {
             id: "a1".to_string(),
             server_id: "srv-1".to_string(),
+            entity_type: "server".to_string(),
+            entity_id: String::new(),
+            rule_key: String::new(),
             level: "critical".to_string(),
             message: message.to_string(),
             resolved: 0,
@@ -1748,6 +2010,7 @@ mod tests {
     fn db_alert_po(message: &str) -> OpsAlertPo {
         let mut alert = alert_po(message);
         alert.server_id = "ds-1".to_string();
+        alert.entity_type = "datasource".to_string();
         alert
     }
 

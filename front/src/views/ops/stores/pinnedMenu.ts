@@ -9,6 +9,8 @@ import { ref } from 'vue'
  * - 使用等级裁剪（pageAllowed）不在此处处理：等级不足时页面入口本就不渲染，由消费方过滤。
  */
 export type PinnableMenuKey =
+    | 'resources'
+    | 'topology'
     | 'board'
     | 'skillTools'
     | 'scan'
@@ -22,6 +24,8 @@ export type PinnableMenuKey =
 
 /** 可固定项全集：读写校验用，防止历史脏数据或跨版本 key 渗入 */
 export const PINNABLE_MENU_KEYS: PinnableMenuKey[] = [
+    'resources',
+    'topology',
     'board',
     'skillTools',
     'scan',

@@ -23,7 +23,7 @@ const LEVEL_OPTIONS: { value: UsageLevel; label: string; desc: string }[] = [
     {
         value: 'basic',
         label: '初级',
-        desc: '服务器管理、数据源管理（含指标采集与图表）、运维对话、图谱记忆、文件备份；不含自动化、监控告警与危险扫描。',
+        desc: '服务器管理、数据源管理（含指标采集与图表）、运维对话、图谱记忆、文件备份；不含自动化、监控告警、中间件与应用、依赖拓扑与危险扫描。',
     },
     {
         value: 'intermediate',
@@ -33,7 +33,7 @@ const LEVEL_OPTIONS: { value: UsageLevel; label: string; desc: string }[] = [
     {
         value: 'advanced',
         label: '高级',
-        desc: '全部功能：中级基础上增加监控告警、看板管理、危险扫描、运维仪表盘、趋势分析与报表中心。',
+        desc: '全部功能：中级基础上增加监控告警、中间件与应用、依赖拓扑、可观测查询、看板管理、危险扫描、运维仪表盘、趋势分析与报表中心。',
     },
 ]
 
@@ -101,7 +101,7 @@ const LEVEL_MATRIX: LevelMatrixRow[] = [
     },
     {
         feature: '自动化任务管理',
-        note: '中级仅任务管理；高级含自动化流程与采集/扫描类内置模板',
+        note: '创建、编辑、启停与查看定时任务',
         basic: false,
         intermediate: true,
         advanced: true,
@@ -135,6 +135,13 @@ const LEVEL_MATRIX: LevelMatrixRow[] = [
         advanced: true,
     },
     {
+        feature: '自动化流程与内置模板',
+        note: '「自动化流程」tab 与采集 / 扫描类内置任务模板',
+        basic: false,
+        intermediate: false,
+        advanced: true,
+    },
+    {
         feature: '监控告警',
         note: '全部告警页面 + 告警判定、自动排查、分析报告、通知推送',
         basic: false,
@@ -144,6 +151,34 @@ const LEVEL_MATRIX: LevelMatrixRow[] = [
     {
         feature: '监控告警智能体工具',
         note: 'queryMetrics / getClusterOverview / listAlerts / reportAlert',
+        basic: false,
+        intermediate: false,
+        advanced: true,
+    },
+    {
+        feature: '中间件与应用资产管理',
+        note: '中间件 / 业务应用查询、新增、修改、删除、连接检测与最新指标查看',
+        basic: false,
+        intermediate: false,
+        advanced: true,
+    },
+    {
+        feature: '依赖拓扑',
+        note: '业务依赖 / 部署关系查询、影响面分析与依赖边维护（新增 / 删除）',
+        basic: false,
+        intermediate: false,
+        advanced: true,
+    },
+    {
+        feature: '中间件 / 拓扑智能体工具',
+        note: 'searchResources / getResource / addResource / updateResource / removeResource / queryTopology / addDependency / removeDependency 等',
+        basic: false,
+        intermediate: false,
+        advanced: true,
+    },
+    {
+        feature: '可观测智能体工具',
+        note: 'PromQL 指标查询、链路检索与标签深钻（外部指标源 / 链路源）',
         basic: false,
         intermediate: false,
         advanced: true,

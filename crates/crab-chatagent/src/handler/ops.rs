@@ -1500,3 +1500,244 @@ pub struct OpsDatasourceMetricSampleVo {
     /// 长尾指标 JSON（各库表大小 Top、阻塞明细、Redis 专属等）
     pub extra_json: Option<String>,
 }
+
+// ─── resource（中间件 / 应用）与 topology（依赖拓扑） ─────────────
+
+/// 中间件 / 应用资源摘要（列表与详情共用）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceVo {
+    pub id: String,
+    /// middleware / app
+    pub kind: String,
+    pub type_code: String,
+    pub type_label: String,
+    pub name: String,
+    pub server_id: String,
+    pub server_name: Option<String>,
+    pub app_id: String,
+    pub address: String,
+    pub data_plane: String,
+    pub status: String,
+    pub status_text: String,
+    /// 是否需要凭证（凭证已保存 / 类型要求凭证但尚未保存）
+    pub needs_auth: bool,
+    pub enabled: bool,
+    pub install_type: String,
+    pub tags: Vec<String>,
+    pub group_name: Option<String>,
+    pub last_collect_at: Option<String>,
+    pub last_probe_at: Option<String>,
+    /// 未恢复告警数
+    pub alert_count: u32,
+    /// 最新指标（按 profile 指标顺序，最多约 12 项）
+    pub metrics: Vec<OpsResourceMetricVo>,
+}
+
+/// 资源最新指标
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceMetricVo {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub value: f64,
+    pub text: Option<String>,
+}
+
+/// 资源告警规则
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceRuleVo {
+    pub metric_key: String,
+    pub metric_label: String,
+    pub op: String,
+    pub warning: Option<f64>,
+    pub critical: Option<f64>,
+    pub for_secs: i64,
+    pub enabled: bool,
+}
+
+/// 资源上下游关系
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceRelationVo {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub type_code: String,
+    pub origin: String,
+}
+
+/// 资源详情（基础信息 + 指标 + 规则 + 依赖 + 承载主机上的邻居）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceDetailVo {
+    #[serde(flatten)]
+    pub resource: OpsResourceVo,
+    /// 依赖本资源的上游（故障影响面）
+    pub upstream: Vec<OpsResourceRelationVo>,
+    /// 本资源依赖的下游
+    pub downstream: Vec<OpsResourceRelationVo>,
+    /// 同机部署的其它资源（便于回答「这台机器上还有什么」）
+    pub co_located: Vec<OpsResourceRelationVo>,
+    pub rules: Vec<OpsResourceRuleVo>,
+    /// 最近一次采集错误（有则返回）
+    pub last_error: Option<String>,
+}
+
+/// 资源分页结果
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourcePageVo {
+    pub page: u32,
+    pub page_size: u32,
+    pub total: u64,
+    pub has_more: bool,
+    pub records: Vec<OpsResourceVo>,
+}
+
+/// 资源类型（profile）摘要，供智能体选择 typeCode 与填写地址/参数
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceTypeVo {
+    pub type_code: String,
+    pub label: String,
+    pub kind: String,
+    pub default_port: u16,
+    pub data_plane: String,
+    pub requires_credential: bool,
+    pub address_hint: String,
+    pub params_hint: String,
+    /// 核心指标键与中文名
+    pub metrics: Vec<String>,
+}
+
+/// 新增资源请求
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceAddDto {
+    pub type_code: String,
+    pub name: String,
+    pub server_id: String,
+    pub address: String,
+    pub credential: Option<String>,
+    pub params_json: Option<String>,
+    pub probe_url: Option<String>,
+    pub install_type: Option<String>,
+    pub data_plane: Option<String>,
+    pub app_id: Option<String>,
+    pub tags: Option<String>,
+    pub group_name: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+/// 资源连接测试结果
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceTestVo {
+    pub ok: bool,
+    pub status_text: String,
+    pub samples: Vec<OpsResourceTestSampleVo>,
+}
+
+/// 资源连接测试采样
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsResourceTestSampleVo {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub value: f64,
+    pub text: Option<String>,
+}
+
+/// 拓扑节点
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTopologyNodeVo {
+    pub id: String,
+    pub name: String,
+    /// server / resource / workload / app
+    pub kind: String,
+    pub type_code: String,
+    pub status: String,
+    pub server_id: Option<String>,
+    pub server_name: Option<String>,
+}
+
+/// 拓扑边
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTopologyEdgeVo {
+    pub from: String,
+    pub to: String,
+    /// depends / runs_on
+    pub edge_kind: String,
+    pub origin: String,
+}
+
+/// 拓扑图（可过滤）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsTopologyGraphVo {
+    pub nodes: Vec<OpsTopologyNodeVo>,
+    pub edges: Vec<OpsTopologyEdgeVo>,
+    pub total_nodes: usize,
+    pub total_edges: usize,
+    pub message: Option<String>,
+}
+
+/// 中间件 / 应用与依赖拓扑处理器
+///
+/// 查询只读直读 mapper / 图库；新增、修改、删除在 src-tauri 侧完成校验、凭证加密、
+/// 图库同步与审计，凭证永不回显。
+pub trait OpsResourceHandler: Send + Sync {
+    /// 全部内置资源类型（typeCode / 默认端口 / 地址示例 / 核心指标）
+    fn list_resource_types(&self) -> Result<Vec<OpsResourceTypeVo>, String>;
+
+    /// 分页 / 检索资源；所有过滤条件可组合
+    fn search_resources(
+        &self,
+        keyword: Option<&str>,
+        kind: Option<&str>,
+        type_code: Option<&str>,
+        status: Option<&str>,
+        server_id: Option<&str>,
+        page: u32,
+        page_size: u32,
+    ) -> Result<OpsResourcePageVo, String>;
+
+    /// 按资源 ID 或名称查询详情（名称重复时返回错误并提示用 ID）
+    fn get_resource(&self, id_or_name: &str) -> Result<Option<OpsResourceDetailVo>, String>;
+
+    /// 新增资源并种下默认告警规则；返回新资源 ID
+    fn add_resource(&self, request: OpsResourceAddDto) -> Result<String, String>;
+
+    /// 修改资源字段；fields 为部分更新 JSON
+    fn update_resource(&self, resource_id: &str, fields: Value) -> Result<(), String>;
+
+    /// 删除资源（连带规则 / 指标 / 采集日志 / 告警 / 图节点）；不可逆
+    fn remove_resource(&self, resource_id: &str) -> Result<(), String>;
+
+    /// 用已保存配置真实采集一次（不落库），验证地址 / 凭证
+    fn test_resource(&self, resource_id: &str) -> Result<OpsResourceTestVo, String>;
+
+    /// 查询依赖拓扑；server 支持服务器 ID / 名称 / IP，kind 支持 server/resource/workload/app
+    fn query_topology(
+        &self,
+        server: Option<&str>,
+        kind: Option<&str>,
+        keyword: Option<&str>,
+        include_workloads: bool,
+    ) -> Result<OpsTopologyGraphVo, String>;
+
+    /// 查询单节点上下游（资源 ID 或名称）
+    fn resource_relations(&self, id_or_name: &str) -> Result<OpsResourceDetailVo, String>;
+
+    /// 新增人工依赖边（`from` 依赖 `to`，两端须为已纳管资源；幂等）
+    fn add_dependency(&self, from: &str, to: &str) -> Result<(), String>;
+
+    /// 删除依赖边（人工 / 自动推断的边都可删除；幂等）
+    fn remove_dependency(&self, from: &str, to: &str) -> Result<(), String>;
+}

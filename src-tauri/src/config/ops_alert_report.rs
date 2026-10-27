@@ -182,6 +182,9 @@ mod tests {
         OpsAlertPo {
             id: "a1".to_string(),
             server_id: "srv-1".to_string(),
+            entity_type: "server".to_string(),
+            entity_id: String::new(),
+            rule_key: String::new(),
             level: "critical".to_string(),
             message: "CPU 使用率 96% 超过阈值 90%".to_string(),
             resolved: 0,

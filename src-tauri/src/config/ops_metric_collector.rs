@@ -1226,6 +1226,9 @@ impl OpsMetricCollector {
                 let alert = OpsAlertPo {
                     id: uuid::Uuid::new_v4().to_string(),
                     server_id: server_id.to_string(),
+                    entity_type: "server".to_string(),
+                    entity_id: String::new(),
+                    rule_key: String::new(),
                     level: level.to_string(),
                     message: format!(
                         "{keyword} {}{} 超过阈值 {}{}",
@@ -1280,6 +1283,9 @@ impl OpsMetricCollector {
                 let alert = OpsAlertPo {
                     id: uuid::Uuid::new_v4().to_string(),
                     server_id: server_id.to_string(),
+                    entity_type: "server".to_string(),
+                    entity_id: String::new(),
+                    rule_key: String::new(),
                     level: "warning".to_string(),
                     message: format!(
                         "{keyword} {} KB/s 突增（基线 {} KB/s，涨幅阈值 {}%）",
@@ -1585,6 +1591,8 @@ impl OpsMetricCollector {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(timeout_secs))
             .redirect(reqwest::redirect::Policy::limited(5))
+            // 内网 URL 探测必须直连：走系统代理会被代理改写为 502
+            .no_proxy()
             .build()
             .unwrap_or_else(|e| {
                 tracing::warn!(server_id, error = %e, "[ops] 构建 URL 探测 HTTP 客户端失败，使用默认客户端");
@@ -1680,6 +1688,9 @@ impl OpsMetricCollector {
         let alert = OpsAlertPo {
             id: uuid::Uuid::new_v4().to_string(),
             server_id: server_id.to_string(),
+            entity_type: "server".to_string(),
+            entity_id: String::new(),
+            rule_key: String::new(),
             level: level.to_string(),
             message,
             resolved: 0,
@@ -1733,6 +1744,9 @@ impl OpsMetricCollector {
             let alert = OpsAlertPo {
                 id: uuid::Uuid::new_v4().to_string(),
                 server_id: server_id.to_string(),
+                entity_type: "server".to_string(),
+                entity_id: String::new(),
+                rule_key: String::new(),
                 level: "critical".to_string(),
                 message: format!("主机失联，健康检查连续失败 {} 次", max_fail_count),
                 resolved: 0,

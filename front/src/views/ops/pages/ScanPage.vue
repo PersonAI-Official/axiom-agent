@@ -927,14 +927,6 @@ async function batchFindingStatus(status: 'ignored' | 'resolved') {
   }
 }
 
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
 .section-tabs {
   margin-bottom: 16px;

@@ -29,7 +29,8 @@ use crate::handler::{
     AgentSiteHandler, EmbeddingProvider, HttpExecHandler, McpHandler,
     McpServerConfigHandler, MemoryGraphHandler, MemoryOriHandler, MultiChannelHandler,
     MultimediaHandler, OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler,
-    OpsMonitorHandler, OpsObservabilityHandler, OpsServerHandler, ScheduleHandler, SearchClient,
+    OpsMonitorHandler, OpsObservabilityHandler, OpsResourceHandler, OpsServerHandler,
+    ScheduleHandler, SearchClient,
     SkillHandler, SkinEventHandler, SubAgentChatHandler, SubAgentHandler, TodoHandler,
     ToolLocalExecHandler, WebFetchHandler, WidgetEventHandler, WidgetHandler,
 };
@@ -49,6 +50,7 @@ pub mod ops_datasource;
 pub mod ops_exec;
 pub mod ops_file;
 pub mod ops_monitor;
+pub mod ops_resource;
 pub mod ops_server;
 pub mod schedule;
 pub mod skill;
@@ -101,6 +103,11 @@ pub use ops_server::{
     AddServerTool, GetServerTool, PageServersTool, RemoveServerTool, SearchServersTool,
     TestServersConnectionTool, UpdateServerTool,
 };
+pub use ops_resource::{
+    AddDependencyTool, AddResourceTool, GetResourceRelationsTool, GetResourceTool,
+    ListResourceTypesTool, QueryTopologyTool, RemoveDependencyTool, RemoveResourceTool,
+    SearchResourcesTool, TestResourceConnectionTool, UpdateResourceTool,
+};
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
     UpdateScheduleTaskCronTool, UpdateScheduleTaskTool,
@@ -146,6 +153,18 @@ impl ToolCategoryType {
         category_id: "server",
         display_name: "服务器资产",
         description: "分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，批量 SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testServersConnection）",
+    };
+
+    pub const OPS_RESOURCE: Self = Self {
+        category_id: "resource",
+        display_name: "中间件与应用",
+        description: "查询/新增/修改/删除中间件与业务应用资产，查看最新指标、告警规则与连接测试（listResourceTypes, searchResources, getResource, addResource, updateResource, removeResource, testResourceConnection）",
+    };
+
+    pub const OPS_TOPOLOGY: Self = Self {
+        category_id: "topology",
+        display_name: "依赖拓扑",
+        description: "查询依赖拓扑节点与边（业务依赖 / 部署关系），按服务器或节点类型过滤，查看单资源上下游与同机资源（queryTopology, getResourceRelations, addDependency, removeDependency）",
     };
 
     pub const OPS_MONITOR: Self = Self {
@@ -284,6 +303,8 @@ impl ToolCategoryType {
     /// 所有分类类型（按提示词优先级排序，最常用的排在最前面）
     pub const ALL: &[Self] = &[
         Self::OPS_SERVER,
+        Self::OPS_RESOURCE,
+        Self::OPS_TOPOLOGY,
         Self::OPS_MONITOR,
         Self::OPS_OBSERVABILITY,
         Self::OPS_EXEC,
@@ -455,6 +476,8 @@ pub struct ToolBuildContext {
     pub chat_ai_model_config: Option<ChatAiModelConfig>,
     /// 服务器资产处理器（可选，运维模式服务器资产工具）
     pub ops_server_handler: Option<Arc<dyn OpsServerHandler>>,
+    /// 中间件 / 应用与依赖拓扑处理器（可选）
+    pub ops_resource_handler: Option<Arc<dyn OpsResourceHandler>>,
     /// 监控告警处理器（可选，运维模式监控告警工具）
     pub ops_monitor_handler: Option<Arc<dyn OpsMonitorHandler>>,
     /// 远程执行处理器（可选，运维模式远程执行工具）
@@ -514,6 +537,20 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         categories.push(build_category(
             &ToolCategoryType::OPS_SERVER,
             ops_server::build_ops_server_tools(ctx),
+            permission_map,
+        ));
+    }
+
+    // 中间件 / 应用资产与依赖拓扑工具（使用等级：仅高级开放，与页面入口一致）
+    if ctx.ops_resource_handler.is_some() && ctx.usage_level.at_least(UsageLevel::Advanced) {
+        categories.push(build_category(
+            &ToolCategoryType::OPS_RESOURCE,
+            ops_resource::build_ops_resource_tools(ctx),
+            permission_map,
+        ));
+        categories.push(build_category(
+            &ToolCategoryType::OPS_TOPOLOGY,
+            ops_resource::build_ops_topology_tools(ctx),
             permission_map,
         ));
     }
@@ -857,7 +894,7 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             tools: vec![
                 ToolMeta { name: "pageServer", description: "分页浏览全部服务器资产摘要；每页最多 100 条" },
                 ToolMeta { name: "searchServer", description: "按名称/IP 关键词、标签或 CIDR 网段检索服务器并分页" },
-                ToolMeta { name: "getServer", description: "查询单台服务器详情（连接信息、最新指标、最近操作）" },
+                ToolMeta { name: "getServer", description: "查询单台服务器详情（连接信息、最新指标、最近操作）。分析服务器状况时先建立基线，再结合查询指标、承载资源、依赖拓扑与告警工具取证" },
                 ToolMeta { name: "addServer", description: "新增服务器资产（密码/私钥/客户端插件授权码，写入后自动做连接测试与系统识别）" },
                 ToolMeta { name: "updateServer", description: "修改服务器资产信息（标签、位置、连接参数）；不影响主机本身" },
                 ToolMeta { name: "removeServer", description: "删除服务器资产（同时清理其指标与告警数据，审计保留）；不可逆" },
@@ -865,11 +902,36 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             ],
         },
         ToolCategoryMeta {
+            category_id: "resource",
+            category_name: "中间件与应用",
+            description: "查询/新增/修改/删除中间件与业务应用资产，查看最新指标、告警规则与连接测试（listResourceTypes, searchResources, getResource, addResource, updateResource, removeResource, testResourceConnection）",
+            tools: vec![
+                ToolMeta { name: "listResourceTypes", description: "列出内置的中间件 / 应用类型（typeCode、中文名、归属 kind、默认端口、地址填写示例、参数提示、核心指标）；新增资源前先确认 typeCode 与地址格式" },
+                ToolMeta { name: "searchResources", description: "检索中间件与应用资产（名称/地址/标签关键词，可按 kind、typeCode、状态、承载服务器过滤）并分页返回摘要与最新指标；结果含资源 id，后续修改/删除用该 id" },
+                ToolMeta { name: "getResource", description: "查询单个中间件 / 应用详情：基础信息、最新指标、告警规则、上下游依赖、同机资源、最近采集错误；可用资源 id 或名称" },
+                ToolMeta { name: "addResource", description: "新增中间件 / 应用资源：按 typeCode 落库并种默认告警规则，写入依赖图；凭证加密入库、不回显" },
+                ToolMeta { name: "updateResource", description: "修改中间件 / 应用资源；fields 只需传要改的字段，credential 传新值会覆盖并加密，clearCredential=true 清空凭证" },
+                ToolMeta { name: "removeResource", description: "删除中间件 / 应用资源（连带规则、指标、采集日志、告警与图节点），不可逆" },
+                ToolMeta { name: "testResourceConnection", description: "用已保存配置对中间件 / 应用真实采集一次（不落库、不改状态），验证地址与凭证是否可用" },
+            ],
+        },
+        ToolCategoryMeta {
+            category_id: "topology",
+            category_name: "依赖拓扑",
+            description: "查询依赖拓扑节点与边（业务依赖 / 部署关系），按服务器或节点类型过滤，查看单资源上下游与同机资源（queryTopology, getResourceRelations, addDependency, removeDependency）",
+            tools: vec![
+                ToolMeta { name: "queryTopology", description: "查询依赖拓扑节点与边（业务依赖 depends / 部署 runs_on）；可按承载服务器（ID/名称/IP）、节点类型、名称关键词过滤，默认包含 K8s 负载" },
+                ToolMeta { name: "getResourceRelations", description: "查询单个中间件 / 应用的上下游依赖与同机资源（含同机部署的其它中间件/应用），用于影响面分析" },
+                ToolMeta { name: "addDependency", description: "新增资源依赖边：from 依赖 to（如业务应用依赖 Redis/Kafka）；两端须为已纳管资源，自动补建图节点" },
+                ToolMeta { name: "removeDependency", description: "删除资源依赖边（from 依赖 to），人工登记与自动推断的边都可删；只改依赖关系，不删除资源" },
+            ],
+        },
+        ToolCategoryMeta {
             category_id: "monitor",
             category_name: "监控告警",
             description: "查询服务器指标采样序列、集群总览与告警列表（含数据库数据源告警，可按资源类型过滤），巡检发现异常时上报告警（queryMetrics, getClusterOverview, listAlerts, reportAlert）",
             tools: vec![
-                ToolMeta { name: "queryMetrics", description: "查询指定服务器的指标采样序列（CPU/内存/磁盘/网络/负载）" },
+                ToolMeta { name: "queryMetrics", description: "查询指定服务器的指标采样序列（CPU/内存/磁盘/网络/负载）。分析服务器状况时与承载资源、依赖拓扑、告警及可观测查询组合使用" },
                 ToolMeta { name: "getClusterOverview", description: "获取集群总览（服务器总数、在线/告警/离线分布、平均资源水位、TOP 占用主机）；回答整体状况类问题时优先使用" },
                 ToolMeta { name: "listAlerts", description: "查询告警列表（服务器与数据库数据源，可按 source=server/datasource 过滤资源类型，不传查全部），默认仅未恢复告警" },
                 ToolMeta { name: "reportAlert", description: "巡检发现服务/主机异常时上报告警，自动触发原因排查；仅落库一行告警" },
@@ -880,8 +942,8 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
             category_name: "可观测",
             description: "查询外部指标源的 PromQL 时序数据（即时/范围），以及链路（Trace）数据：先列出指标源/链路源清单拿到源编码，再按编码查询（指标与链路查询工具必填 sourceCode）；也可用自然语言创建/修改指标源与链路源（写配置经人工确认后落库，密钥加密且不回显）（listMetricSources, listTraceSources, queryPromql, queryTraceById, searchTraces, listMetricTags, createMetricSource, updateMetricSource, createTraceSource, updateTraceSource）",
             tools: vec![
-                ToolMeta { name: "listMetricSources", description: "列出已配置的外部指标源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询指标前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryPromql / listMetricTags" },
-                ToolMeta { name: "listTraceSources", description: "列出已配置的链路源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询链路前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryTraceById / searchTraces" },
+                ToolMeta { name: "listMetricSources", description: "列出已配置的外部指标源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询指标前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryPromql / listMetricTags；分析服务器/服务异常时先确认是否存在可用指标源" },
+                ToolMeta { name: "listTraceSources", description: "列出已配置的链路源清单（code/kind/name/tags/apiType/baseUrl/remark，不含 token 等凭据）；查询链路前必须先调用本工具拿到源编码，再把 code 作为 sourceCode 传给 queryTraceById / searchTraces；分析服务异常时先确认是否存在可用链路源" },
                 ToolMeta { name: "queryPromql", description: "使用 PromQL 查询指定外部指标源（sourceCode 必填）的时序数据；rangeMinutes 缺省为即时查询（返回当前值与标签），指定后按回看时长做范围查询；结果含序列标签与数据点（时间/值）" },
                 ToolMeta { name: "queryTraceById", description: "按 TraceID 从指定链路源（sourceCode 必填）精确查询链路，返回该链路的 span 结构（服务、操作、耗时、状态与父子调用关系）" },
                 ToolMeta { name: "searchTraces", description: "从指定链路源（sourceCode 必填）按条件与时间范围过滤检索链路（Trace）：可按服务/操作/状态/最小耗时过滤；startMs/endMs 指定 Unix 毫秒时间窗口，两者均缺省时按 lookbackMinutes 回看（默认 30 分钟）；limit 默认 15、上限 100" },

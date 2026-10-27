@@ -60,8 +60,8 @@ pub struct TestConnectionResult {
 ///
 /// `Handle` 可并发开多个 channel（exec/SFTP 各自独立），无需互斥串行化。
 /// `last_used` 用标准库 Mutex（仅纳秒级读写，且在 retain 闭包等同步上下文中访问）。
-struct SshSessionHolder {
-    handle: russh::client::Handle<SshHostKeyHandler>,
+pub(crate) struct SshSessionHolder {
+    pub(crate) handle: russh::client::Handle<SshHostKeyHandler>,
     last_used: StdMutex<Instant>,
 }
 
@@ -180,6 +180,28 @@ impl SshConnectionPool {
             exit_code,
             duration_ms: started.elapsed().as_millis() as u64,
         })
+    }
+
+    /// 打开 SSH 直连通道（direct-tcpip）：本地随机端口 → 远端 host:port
+    ///
+    /// 用于采集中间件端口只监听 `127.0.0.1` 的场景（办公网直连必然失败）。
+    /// 插件通道（auth_type=plugin）没有 SSH 会话，返回 Err 由调用方走原路径。
+    pub async fn open_tunnel(
+        &self,
+        server_id: &str,
+        remote_host: &str,
+        remote_port: u16,
+    ) -> Result<crate::config::ssh_tunnel::SshTunnel, String> {
+        if self.load_po(server_id).await?.auth_type == "plugin" {
+            return Err("插件通道不支持 SSH 端口转发".to_string());
+        }
+        let holder = self.get_or_connect(server_id).await?;
+        crate::config::ssh_tunnel::spawn_forwarder(
+            holder,
+            remote_host.to_string(),
+            remote_port,
+        )
+        .await
     }
 
     /// 连接测试：建立连接并识别操作系统发行版、架构与主机名
@@ -448,7 +470,7 @@ fn verify_host_key(
 }
 
 /// 实现 russh 客户端 Handler：在握手回调中做 TOFU 主机密钥校验
-struct SshHostKeyHandler {
+pub(crate) struct SshHostKeyHandler {
     host: String,
     port: u16,
     known_hosts_path: PathBuf,
@@ -456,7 +478,7 @@ struct SshHostKeyHandler {
 
 /// Handler 错误类型：中文错误文案 + russh 内部错误（`From<russh::Error>` 约束所需）
 #[derive(Debug)]
-enum SshHandlerError {
+pub(crate) enum SshHandlerError {
     /// 携带面向用户的中文文案（如主机密钥校验失败）
     Message(String),
     /// russh 内部错误（握手/协议层）

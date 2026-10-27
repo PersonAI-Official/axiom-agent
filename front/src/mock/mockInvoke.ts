@@ -8,6 +8,7 @@
 
 import * as mock from './mockData'
 import { mockKnowledgeGraph } from '../views/ops/mock'
+import { handleResourceMock } from '../views/ops/mock/resources'
 
 /** 模拟异步延迟（ms），让 UI 有加载感 */
 const MOCK_DELAY = 150
@@ -1663,6 +1664,32 @@ export async function handleMockCommand<T = unknown>(
         })
         return delay({ status: 200, body: mockBody } as unknown as T)
     }
+
+    // ---- 中间件与应用（15-设计 §5）----
+    case 'ops_resource_topology':
+    case 'ops_resource_profiles':
+    case 'ops_resource_list':
+    case 'ops_resource_summary':
+    case 'ops_resource_get':
+    case 'ops_resource_create':
+    case 'ops_resource_update':
+    case 'ops_resource_delete':
+    case 'ops_resource_set_enabled':
+    case 'ops_resource_test':
+    case 'ops_resource_discover':
+    case 'ops_resource_import':
+    case 'ops_resource_metric_trend':
+    case 'ops_resource_rules':
+    case 'ops_resource_rule_update':
+    case 'ops_resource_rule_reset':
+    case 'ops_resource_collect_logs':
+    case 'ops_resource_alerts':
+    case 'ops_resource_chat_context':
+    case 'ops_resource_dependency_add':
+    case 'ops_resource_dependency_remove':
+    case 'ops_resource_collect_all':
+    case 'ops_server_resources':
+        return delay(handleResourceMock(command, args) as T)
 
     // ---- 兜底 ----
     default:

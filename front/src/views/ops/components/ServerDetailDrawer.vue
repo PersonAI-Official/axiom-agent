@@ -22,12 +22,20 @@ import {
 import Badge from '../components/Badge.vue'
 import ResourceBar from '../components/ResourceBar.vue'
 import Drawer from '../components/Drawer.vue'
+import ServerResourcesSection from '../components/ServerResourcesSection.vue'
 import { formatTime, formatCores, formatMbTotal, formatPhysicalMemory } from '../meta'
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import type { Server, ServerDetail } from '../types'
 
 const $api = apiList as { ops: typeof opsApi }
 const opsNav = useOpsNavStore()
+const router = useRouter()
+
+/** 跳转到「中间件与应用」并自动展开该资源详情 */
+function openResource(id: string) {
+    router.push({ name: 'ops-resources', query: { id } })
+}
 
 const props = defineProps<{
     server: Server | undefined
@@ -212,6 +220,9 @@ async function updateNotifyChannels(channelIds: string[]) {
         </div>
       </div>
 
+      <!-- 承载资源（中间件 / 应用，15-设计 §5） -->
+      <ServerResourcesSection v-if="server" :server-id="server.id" @open="openResource" />
+
       <!-- 容器 -->
       <div v-if="detail && detail.containers.length" class="ops-card detail-card">
         <div class="ops-mono-tag detail-section-label">容器</div>
@@ -305,11 +316,6 @@ async function updateNotifyChannels(channelIds: string[]) {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .detail-stack {
   display: flex;

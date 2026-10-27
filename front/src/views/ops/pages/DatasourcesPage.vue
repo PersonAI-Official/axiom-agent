@@ -456,6 +456,7 @@ function addrText(d: Datasource): string {
 
         <!-- 数据源表格 -->
         <div class="ops-card table-card">
+          <div class="table-scroll">
           <table class="asset-table">
             <thead>
               <tr>
@@ -535,12 +536,12 @@ function addrText(d: Datasource): string {
               </tr>
             </tbody>
           </table>
+          </div>
           <div v-if="!store.filtered.length" class="empty-row">
             未匹配到数据源
           </div>
           <div class="table-foot">
             <span>共 {{ store.filtered.length }} 个数据源</span>
-            <span class="ops-mono-tag">click row -> 详情</span>
           </div>
         </div>
       </div>
@@ -573,11 +574,6 @@ function addrText(d: Datasource): string {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .stat-grid {
   margin-bottom: 16px;

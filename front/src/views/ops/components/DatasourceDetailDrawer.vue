@@ -67,7 +67,7 @@ function statusLabel(status: string): string {
             </div>
           </div>
           <div>
-            <div class="detail-label">{{ datasource.dbType === 'redis' ? 'DB 序号' : datasource.dbType === 'oracle' ? (params.oracleIdentifier === 'sid' ? 'SID' : 'Service Name') : datasource.dbType === 'dameng8' || (datasource.dbType === 'oceanbase' && params.oceanbaseMode === 'oracle') ? '模式' : '库名' }}</div>
+            <div class="detail-label">{{ datasource.dbType === 'oracle' ? (params.oracleIdentifier === 'sid' ? 'SID' : 'Service Name') : datasource.dbType === 'dameng8' || (datasource.dbType === 'oceanbase' && params.oceanbaseMode === 'oracle') ? '模式' : '库名' }}</div>
             <div class="detail-value">{{ datasource.database || '-' }}</div>
           </div>
           <div>
@@ -164,11 +164,6 @@ function statusLabel(status: string): string {
 </template>
 
 <style scoped lang="scss">
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .detail-stack {
   display: flex;

@@ -418,11 +418,6 @@ watch([selectedServerId, selectedMetric, granularity], () => loadSeries())
   min-height: 100%;
 }
 
-.header-btn {
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
 
 .alert-banner {
   display: flex;

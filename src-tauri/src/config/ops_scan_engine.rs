@@ -1174,6 +1174,9 @@ impl OpsScanEngine {
         let alert = OpsAlertPo {
             id: uuid::Uuid::new_v4().to_string(),
             server_id: server_id.to_string(),
+            entity_type: "server".to_string(),
+            entity_id: String::new(),
+            rule_key: String::new(),
             level: level.clone(),
             message,
             resolved: 0,
@@ -1211,6 +1214,9 @@ impl OpsScanEngine {
         let alert = OpsAlertPo {
             id: uuid::Uuid::new_v4().to_string(),
             server_id: server_id.to_string(),
+            entity_type: "server".to_string(),
+            entity_id: String::new(),
+            rule_key: String::new(),
             level: "warning".to_string(),
             message: format!("{keyword} 扫描任务执行失败：{detail}"),
             resolved: 0,

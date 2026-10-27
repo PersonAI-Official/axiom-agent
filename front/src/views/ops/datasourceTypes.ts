@@ -4,7 +4,6 @@ export const DB_TYPES = [
     { value: 'postgresql', label: 'PostgreSQL', port: 5432 },
     { value: 'sqlite', label: 'SQLite', port: 0 },
     { value: 'mssql', label: 'SQL Server', port: 1433 },
-    { value: 'redis', label: 'Redis', port: 6379 },
     { value: 'doris', label: 'Apache Doris', port: 9030 },
     { value: 'oceanbase', label: 'OceanBase', port: 2883 },
     { value: 'dameng8', label: '达梦8', port: 5236 },

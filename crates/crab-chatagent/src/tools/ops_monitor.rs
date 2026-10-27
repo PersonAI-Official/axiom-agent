@@ -43,7 +43,7 @@ impl FunctionTool for QueryMetricsTool {
     }
 
     fn description(&self) -> &str {
-        "查询指定服务器的指标采样序列（CPU/内存/磁盘/网络/负载）"
+        "查询指定服务器的指标采样序列（CPU/内存/磁盘/网络/负载）。分析服务器状况时与 searchResources（承载中间件/应用）、queryTopology（依赖关系）、listAlerts（告警）及可观测工具组合使用，不能仅凭本工具下结论"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

@@ -91,6 +91,7 @@ async function restore(e: BackupEntry) {
 
     <!-- 备份表格 -->
     <div class="ops-card table-card">
+      <div class="table-scroll">
       <table class="backup-table">
         <thead>
           <tr>
@@ -134,12 +135,12 @@ async function restore(e: BackupEntry) {
           </tr>
         </tbody>
       </table>
+      </div>
       <div v-if="!store.filtered.length" class="empty-row">
         无匹配的备份记录
       </div>
       <div class="table-foot">
         <span>显示 {{ store.filtered.length }} / {{ store.entries.length }} 条</span>
-        <span class="ops-mono-tag">click row → 内容预览</span>
       </div>
     </div>
 
