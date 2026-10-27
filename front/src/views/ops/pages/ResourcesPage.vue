@@ -129,9 +129,15 @@ function manageableTypeCode(node: TopologyGraphNode): string {
     if (node.kind === 'workload') return ''
     if (node.subKind === 'agent') return 'exporter'
     const lower = node.name.toLowerCase()
-    if (lower.includes('sentinel') || portFromName(node.name) === 26379) return 'redis-sentinel'
-    if (lower.startsWith('java') || lower.includes('java ') || portFromName(node.name) === 8080) {
-        return 'java-app'
+    const port = portFromName(node.name)
+    if (lower.includes('sentinel') || port === 26379) return 'redis-sentinel'
+    if (lower.startsWith('java') || lower.includes('java ') || port === 8080) return 'java-app'
+    if (
+        lower.includes('exporter') ||
+        lower.includes('vmagent') ||
+        [9100, 9104, 9113, 9114, 9121, 9153, 9187, 9256, 9273, 9308, 8429].includes(port)
+    ) {
+        return 'exporter'
     }
     return ''
 }
