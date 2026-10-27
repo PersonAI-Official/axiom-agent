@@ -448,10 +448,12 @@ impl ResourceAutoDiscover {
             }
         }
         let mut items = build_candidates(&lite, &services);
+        let mut observed: Vec<Candidate> = Vec::new();
         // 依赖推断已经观测到的主机监听进程：识别得出的（Sentinel / Java / exporter）
         // 也进入候选，探活成功后自动纳管，不再只停留在「未纳管」列表里
         if let Some(graph) = self.topology.as_ref() {
             if let Ok(apps) = graph.list_apps() {
+                tracing::debug!(apps = apps.len(), "[ops] 自动发现：读取设备观测节点");
                 let hosts: HashMap<&str, &str> = lite
                     .iter()
                     .map(|server| (server.id.as_str(), server.host.as_str()))
@@ -462,9 +464,11 @@ impl ResourceAutoDiscover {
                     .collect();
                 for app in apps {
                     let Some(port) = observed_port(&app.name) else {
+                        tracing::debug!(name = %app.name, "[ops] 观测节点：无端口，跳过");
                         continue;
                     };
                     let Some(type_code) = classify_observed_process(&app.name, port) else {
+                        tracing::debug!(name = %app.name, port, "[ops] 观测节点：无法识别类型，跳过");
                         continue;
                     };
                     let Some(profile) = resource_profile::profile_for(type_code) else {
@@ -474,7 +478,7 @@ impl ResourceAutoDiscover {
                         continue;
                     }
                     let host = hosts.get(app.server_id.as_str()).copied().unwrap_or("");
-                    items.push(Candidate {
+                    observed.push(Candidate {
                         server_id: app.server_id.clone(),
                         server_host: host.to_string(),
                         type_code,
@@ -493,6 +497,10 @@ impl ResourceAutoDiscover {
                     });
                 }
             }
+        }
+        if !observed.is_empty() {
+            observed.extend(items);
+            items = observed;
         }
         Ok(items
             .into_iter()
