@@ -20,6 +20,7 @@ pub mod exec_handler;
 pub mod file_handler;
 pub mod monitor_handler;
 pub mod observability_handler;
+pub mod resource_handler;
 pub mod server_handler;
 pub mod shared;
 pub mod utils;
@@ -30,6 +31,7 @@ pub use exec_handler::*;
 pub use file_handler::*;
 pub use monitor_handler::*;
 pub use observability_handler::*;
+pub use resource_handler::*;
 pub use server_handler::*;
 pub use shared::*;
 pub use utils::*;
@@ -42,7 +44,7 @@ use std::sync::{Arc, RwLock};
 
 use crab_chatagent::handler::{
     OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler, OpsMonitorHandler,
-    OpsObservabilityHandler, OpsServerHandler,
+    OpsObservabilityHandler, OpsResourceHandler, OpsServerHandler,
 };
 
 #[cfg(test)]
@@ -65,6 +67,8 @@ pub struct OpsHandlers {
     backup: Arc<TauriOpsBackupHandler>,
     datasource: Arc<TauriOpsDatasourceHandler>,
     observability: Arc<TauriOpsObservabilityHandler>,
+    /// 中间件 / 应用与依赖拓扑 handler（app_state 资源组件构建完成后晚绑定）
+    resource: Arc<RwLock<Option<Arc<dyn OpsResourceHandler>>>>,
     /// 按会话缓存的运行实例：供 askUser 回答 / 未决重算等「重建智能体」路径取回同一份
     /// 运行上下文（应用重启后为空，回退全局默认实例，与改动前行为一致）。
     session_runs: Arc<RwLock<HashMap<String, Arc<OpsHandlers>>>>,
@@ -72,12 +76,17 @@ pub struct OpsHandlers {
 
 impl OpsHandlers {
     pub fn new(deps: Arc<OpsSharedDeps>) -> Self {
-        Self::build(deps, Arc::new(RwLock::new(HashMap::new())))
+        Self::build(
+            deps,
+            Arc::new(RwLock::new(HashMap::new())),
+            Arc::new(RwLock::new(None)),
+        )
     }
 
     fn build(
         deps: Arc<OpsSharedDeps>,
         session_runs: Arc<RwLock<HashMap<String, Arc<OpsHandlers>>>>,
+        resource: Arc<RwLock<Option<Arc<dyn OpsResourceHandler>>>>,
     ) -> Self {
         Self {
             server: Arc::new(TauriOpsServerHandler::new(deps.clone())),
@@ -87,6 +96,7 @@ impl OpsHandlers {
             backup: Arc::new(TauriOpsBackupHandler::new(deps.clone())),
             datasource: Arc::new(TauriOpsDatasourceHandler::new(deps.clone())),
             observability: Arc::new(TauriOpsObservabilityHandler::new(deps.clone())),
+            resource,
             deps,
             session_runs,
         }
@@ -109,7 +119,11 @@ impl OpsHandlers {
             allowed_server_ids,
             allowed_datasource_ids,
         );
-        let run = Arc::new(Self::build(deps, self.session_runs.clone()));
+        let run = Arc::new(Self::build(
+            deps,
+            self.session_runs.clone(),
+            self.resource.clone(),
+        ));
         self.session_runs
             .write()
             .unwrap()
@@ -166,6 +180,15 @@ impl OpsHandlers {
     /// 可观测 handler（指标 PromQL 查询 / 链路查询 / 标签深钻，高级「可观测」工具分类）
     pub fn observability_handler(&self) -> Arc<dyn OpsObservabilityHandler> {
         self.observability.clone()
+    }
+
+    /// app_state 资源组件构建完成后注入；之后创建的运行实例共享同一份 handler。
+    pub fn set_resource_handler(&self, handler: Arc<dyn OpsResourceHandler>) {
+        *self.resource.write().unwrap() = Some(handler);
+    }
+
+    pub fn resource_handler(&self) -> Option<Arc<dyn OpsResourceHandler>> {
+        self.resource.read().unwrap().clone()
     }
 
     /// 页面直连恢复（阶段 7 `ops_backup_restore` 命令）：跳过确认流，仍保留再备份与审计

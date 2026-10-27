@@ -525,6 +525,25 @@ impl AppState {
         let ops_handlers = Arc::new(super::handler_context::ops_handlers::OpsHandlers::new(
             ops_shared_deps.clone(),
         ));
+        // 中间件 / 应用 + 依赖拓扑工具（晚绑定资源组件依赖）
+        ops_handlers.set_resource_handler(Arc::new(
+            super::handler_context::ops_handlers::TauriOpsResourceHandler::new(
+                ops_shared_deps.clone(),
+                Arc::new(super::handler_context::ops_handlers::OpsResourceToolDeps {
+                    db: db.clone(),
+                    data_dir: data_dir.clone(),
+                    ops_resource_mapper: ops_resource_mapper.clone(),
+                    ops_resource_metric_mapper: ops_resource_metric_mapper.clone(),
+                    ops_resource_alert_rule_mapper: ops_resource_alert_rule_mapper.clone(),
+                    ops_resource_collect_log_mapper: ops_resource_collect_log_mapper.clone(),
+                    ops_alert_mapper: ops_alert_mapper.clone(),
+                    ops_server_mapper: ops_server_mapper.clone(),
+                    ops_resource_collector: ops_resource_collector.clone(),
+                    ops_resource_discovery: ops_resource_discovery.clone(),
+                    resource_topology: resource_topology.clone(),
+                }),
+            ),
+        ));
 
         // ─── Sprint 1~3 运维增强 mapper / 引擎 ───
         let ops_notify_channel_mapper: Arc<dyn OpsNotifyChannelMapper> =

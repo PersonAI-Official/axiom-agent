@@ -651,6 +651,7 @@ async fn build_and_run_agent_cli(
         agent_site_handler: handler_context.agent_site_handler_arc(),
         chat_ai_model_config: Some(chat_ai_model_config.clone()),
         ops_server_handler: Some(data.ops_handlers.server_handler()),
+        ops_resource_handler: data.ops_handlers.resource_handler(),
         ops_monitor_handler: Some(data.ops_handlers.monitor_handler()),
         ops_exec_handler: Some(data.ops_handlers.exec_handler()),
         ops_file_handler: Some(data.ops_handlers.file_handler()),

@@ -920,6 +920,7 @@ pub fn build_mock_context() -> ToolBuildContext {
         agent_site_handler: None,
         chat_ai_model_config: None,
         ops_server_handler: None,
+        ops_resource_handler: None,
         ops_monitor_handler: None,
         ops_exec_handler: None,
         ops_file_handler: None,

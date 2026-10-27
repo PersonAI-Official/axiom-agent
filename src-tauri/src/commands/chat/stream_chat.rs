@@ -903,6 +903,7 @@ pub async fn build_chat_agent_only(
         chat_ai_model_config: Some(chat_ai_model_config.clone()),
         // 单智能体即内置「运维助手」，始终挂载 5 个运维工具分类（§5.2.7）
         ops_server_handler: Some(data.ops_handlers.server_handler()),
+        ops_resource_handler: data.ops_handlers.resource_handler(),
         ops_monitor_handler: Some(data.ops_handlers.monitor_handler()),
         ops_exec_handler: Some(data.ops_handlers.exec_handler()),
         ops_file_handler: Some(data.ops_handlers.file_handler()),

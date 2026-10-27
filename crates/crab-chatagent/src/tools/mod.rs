@@ -29,7 +29,8 @@ use crate::handler::{
     AgentSiteHandler, EmbeddingProvider, HttpExecHandler, McpHandler,
     McpServerConfigHandler, MemoryGraphHandler, MemoryOriHandler, MultiChannelHandler,
     MultimediaHandler, OpsBackupHandler, OpsDatasourceHandler, OpsExecHandler, OpsFileHandler,
-    OpsMonitorHandler, OpsObservabilityHandler, OpsServerHandler, ScheduleHandler, SearchClient,
+    OpsMonitorHandler, OpsObservabilityHandler, OpsResourceHandler, OpsServerHandler,
+    ScheduleHandler, SearchClient,
     SkillHandler, SkinEventHandler, SubAgentChatHandler, SubAgentHandler, TodoHandler,
     ToolLocalExecHandler, WebFetchHandler, WidgetEventHandler, WidgetHandler,
 };
@@ -49,6 +50,7 @@ pub mod ops_datasource;
 pub mod ops_exec;
 pub mod ops_file;
 pub mod ops_monitor;
+pub mod ops_resource;
 pub mod ops_server;
 pub mod schedule;
 pub mod skill;
@@ -101,6 +103,11 @@ pub use ops_server::{
     AddServerTool, GetServerTool, PageServersTool, RemoveServerTool, SearchServersTool,
     TestServersConnectionTool, UpdateServerTool,
 };
+pub use ops_resource::{
+    AddResourceTool, GetResourceRelationsTool, GetResourceTool, ListResourceTypesTool,
+    QueryTopologyTool, RemoveResourceTool, SearchResourcesTool, TestResourceConnectionTool,
+    UpdateResourceTool,
+};
 pub use schedule::{
     AddScheduleTaskTool, DeleteScheduleTaskTool, GetScheduleTaskTool, ListScheduleTaskTool,
     UpdateScheduleTaskCronTool, UpdateScheduleTaskTool,
@@ -146,6 +153,18 @@ impl ToolCategoryType {
         category_id: "server",
         display_name: "服务器资产",
         description: "分页浏览/检索服务器资产与详情，新增/修改/删除服务器资产，批量 SSH 连接测试（pageServer, searchServer, getServer, addServer, updateServer, removeServer, testServersConnection）",
+    };
+
+    pub const OPS_RESOURCE: Self = Self {
+        category_id: "resource",
+        display_name: "中间件与应用",
+        description: "查询/新增/修改/删除中间件与业务应用资产，查看最新指标、告警规则与连接测试（listResourceTypes, searchResources, getResource, addResource, updateResource, removeResource, testResourceConnection）",
+    };
+
+    pub const OPS_TOPOLOGY: Self = Self {
+        category_id: "topology",
+        display_name: "依赖拓扑",
+        description: "查询依赖拓扑节点与边（业务依赖 / 部署关系），按服务器或节点类型过滤，查看单资源上下游与同机资源（queryTopology, getResourceRelations）",
     };
 
     pub const OPS_MONITOR: Self = Self {
@@ -284,6 +303,8 @@ impl ToolCategoryType {
     /// 所有分类类型（按提示词优先级排序，最常用的排在最前面）
     pub const ALL: &[Self] = &[
         Self::OPS_SERVER,
+        Self::OPS_RESOURCE,
+        Self::OPS_TOPOLOGY,
         Self::OPS_MONITOR,
         Self::OPS_OBSERVABILITY,
         Self::OPS_EXEC,
@@ -455,6 +476,8 @@ pub struct ToolBuildContext {
     pub chat_ai_model_config: Option<ChatAiModelConfig>,
     /// 服务器资产处理器（可选，运维模式服务器资产工具）
     pub ops_server_handler: Option<Arc<dyn OpsServerHandler>>,
+    /// 中间件 / 应用与依赖拓扑处理器（可选）
+    pub ops_resource_handler: Option<Arc<dyn OpsResourceHandler>>,
     /// 监控告警处理器（可选，运维模式监控告警工具）
     pub ops_monitor_handler: Option<Arc<dyn OpsMonitorHandler>>,
     /// 远程执行处理器（可选，运维模式远程执行工具）
@@ -514,6 +537,20 @@ pub fn build_tool_categories(ctx: &ToolBuildContext) -> Vec<ToolCategory> {
         categories.push(build_category(
             &ToolCategoryType::OPS_SERVER,
             ops_server::build_ops_server_tools(ctx),
+            permission_map,
+        ));
+    }
+
+    // 中间件 / 应用资产与依赖拓扑工具
+    if ctx.ops_resource_handler.is_some() {
+        categories.push(build_category(
+            &ToolCategoryType::OPS_RESOURCE,
+            ops_resource::build_ops_resource_tools(ctx),
+            permission_map,
+        ));
+        categories.push(build_category(
+            &ToolCategoryType::OPS_TOPOLOGY,
+            ops_resource::build_ops_topology_tools(ctx),
             permission_map,
         ));
     }
