@@ -2477,6 +2477,14 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+
+  /* 消息流内放开滚动链：全局 `* { overscroll-behavior: contain }`（common.scss）会让
+     markdown 渲染出的 pre/table（overflow:auto，且往往只有横向溢出）成为「滚轮黑洞」——
+     鼠标悬停在表格块/代码块上时滚轮被吞，消息流完全滚不动。这里恢复浏览器默认的
+     「滚到边界后交给外层」行为，contain 防穿透只保留在运维管理页表格里。 */
+  :deep(*) {
+    overscroll-behavior: auto;
+  }
 }
 
 /* 消息流外层容器：承载右侧悬浮控件（不随滚动） */

@@ -47,14 +47,16 @@ defineExpose({
 
 <template>
     <div class="channel-display-panel">
-        <el-form-item label="展示思考摘要">
-            <el-switch v-model="showThinkingSummary" />
-            <span class="hint inline-hint">关闭后不向渠道发送「💭 思考摘要」，仅发送最终答案。</span>
-        </el-form-item>
+        <div class="section-grid">
+            <el-form-item label="展示思考摘要" class="span-2 compact-switch">
+                <el-switch v-model="showThinkingSummary" />
+                <span class="hint inline-hint">关闭后不向渠道发送「💭 思考摘要」，仅发送最终答案。</span>
+            </el-form-item>
 
-        <el-form-item label="展示工具调用过程">
-            <el-switch v-model="showToolProgress" />
-            <span class="hint inline-hint">关闭后不向渠道发送「🔧 调用工具…」与「✅ 执行完成…」进度消息。</span>
-        </el-form-item>
+            <el-form-item label="展示工具调用过程" class="span-2 compact-switch">
+                <el-switch v-model="showToolProgress" />
+                <span class="hint inline-hint">关闭后不向渠道发送「🔧 调用工具…」与「✅ 执行完成…」进度消息。</span>
+            </el-form-item>
+        </div>
     </div>
 </template>

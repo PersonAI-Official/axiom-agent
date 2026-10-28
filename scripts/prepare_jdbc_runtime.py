@@ -223,6 +223,8 @@ def prepare(target: str) -> None:
             license_text = download_first([
                 "https://raw.githubusercontent.com/oceanbase/obconnector-j/master/LICENSE",
                 "https://cdn.jsdelivr.net/gh/oceanbase/obconnector-j@master/LICENSE",
+                "https://fastly.jsdelivr.net/gh/oceanbase/obconnector-j@master/LICENSE",
+                "https://gcore.jsdelivr.net/gh/oceanbase/obconnector-j@master/LICENSE",
             ])
             if hashlib.sha256(license_text).hexdigest() != "c8cfa082f122323774057c2808eb7e796703bde9459fa04ff6f2c9cc25f74eff":
                 raise RuntimeError("OceanBase LGPL license checksum mismatch")
