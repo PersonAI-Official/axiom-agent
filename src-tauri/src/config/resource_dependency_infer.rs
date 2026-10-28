@@ -201,6 +201,17 @@ impl ResourceDependencyInfer {
                 tracing::debug!(server = %server.name, error = %e, "[ops] 依赖自动发现：服务器节点写入失败");
             }
         }
+        // 已删除服务器的节点 / 主机应用 / 部署边：删除入口已即时清理，这里每轮兜底
+        // （覆盖旧版本残留、删除时图库不可用、进程中断等漏清场景）
+        let server_ids: HashSet<String> = servers.iter().map(|server| server.id.clone()).collect();
+        match graph.prune_servers(&server_ids) {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(
+                removed,
+                "[ops] 依赖自动发现：清理已删除服务器的图数据"
+            ),
+            Err(e) => tracing::warn!(error = %e, "[ops] 依赖自动发现：清理已删除服务器的图数据失败"),
+        }
         for resource in &resources {
             if resource.server_id.trim().is_empty() {
                 continue;

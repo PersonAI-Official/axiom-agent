@@ -286,11 +286,17 @@ impl OpsServerHandler for TauriOpsServerHandler {
         let po = self.deps.server_po(server_id)?;
 
         block_on_async(self.deps.ssh_pool.disconnect(server_id));
-        block_on_async(self.deps.ops_server_mapper.delete(server_id))
-            .map_err(|e| format!("删除服务器失败: {e}"))?;
-        // 凭证随 ops_server 行一并删除；关联指标、告警清理（审计保留）
-        let _ = block_on_async(self.deps.ops_server_metric_mapper.delete_by_server(server_id));
-        let _ = block_on_async(self.deps.ops_alert_mapper.delete_by_server(server_id));
+        match self.deps.asset_purge() {
+            // 统一清理：服务器行 / 指标 / 告警 / 服务基线 / 承载的中间件与应用 / 依赖拓扑
+            Some(purge) => block_on_async(purge.purge_server(server_id))?,
+            // 降级（清理器未注入，仅测试/早期启动）：至少保持原有清理行为
+            None => {
+                block_on_async(self.deps.ops_server_mapper.delete(server_id))
+                    .map_err(|e| format!("删除服务器失败: {e}"))?;
+                let _ = block_on_async(self.deps.ops_server_metric_mapper.delete_by_server(server_id));
+                let _ = block_on_async(self.deps.ops_alert_mapper.delete_by_server(server_id));
+            }
+        }
 
         self.deps.write_audit(OpsAuditEntry {
             session_id: None,

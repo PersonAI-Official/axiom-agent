@@ -22,6 +22,7 @@ use serde_json::Value;
 use super::block_on_async;
 use super::shared::{OpsAuditEntry, OpsSharedDeps, AUDIT_SUCCESS, LEVEL_HIGH};
 use crate::config::credential_crypto;
+use crate::config::ops_purge::OpsAssetPurge;
 use crate::config::resource_collector::OpsResourceCollector;
 use crate::config::resource_discovery::{seed_rules, ResourceAutoDiscover};
 use crate::config::resource_profile;
@@ -39,6 +40,8 @@ pub struct OpsResourceToolDeps {
     pub ops_server_mapper: Arc<dyn crab_storage::OpsServerMapper>,
     pub ops_resource_collector: Arc<OpsResourceCollector>,
     pub ops_resource_discovery: Arc<ResourceAutoDiscover>,
+    /// 资产删除清理器（与页面命令共用同一套派生数据清理语义）
+    pub asset_purge: Arc<OpsAssetPurge>,
     pub resource_topology: Option<Arc<ResourceTopology>>,
 }
 
@@ -612,40 +615,8 @@ impl OpsResourceHandler for TauriOpsResourceHandler {
         let po = block_on_async(self.deps.ops_resource_mapper.get_by_id(resource_id))
             .map_err(|e| format!("查询资源失败: {e}"))?
             .ok_or_else(|| format!("资源不存在：{resource_id}"))?;
-        block_on_async(self.deps.ops_resource_mapper.delete(resource_id))
-            .map_err(|e| format!("删除资源失败: {e}"))?;
-        let _ = block_on_async(
-            self.deps
-                .ops_resource_alert_rule_mapper
-                .delete_by_resource(resource_id),
-        );
-        let _ = block_on_async(
-            self.deps
-                .ops_resource_collect_log_mapper
-                .delete_by_resource(resource_id),
-        );
-        let _ = block_on_async(
-            self.deps
-                .ops_alert_mapper
-                .delete_by_entity("resource", resource_id),
-        );
-        let rid = resource_id.to_string();
-        let _ = block_on_async(self.deps.db.query(move |conn| {
-            for table in [
-                "ops_resource_metric",
-                "ops_resource_metric_hourly",
-                "ops_resource_metric_daily",
-            ] {
-                let sql = format!("DELETE FROM {table} WHERE resource_id = ?1");
-                let _ = conn.execute(&sql, rusqlite::params![rid]);
-            }
-            Ok(())
-        }));
-        if let Some(graph) = self.deps.resource_topology.as_ref() {
-            let _ = graph.delete_node(&po.id);
-        }
-        // 记入自动发现跳过清单：智能体手工删过的实例不再被后台自动纳管回来
-        let _ = block_on_async(self.deps.ops_resource_discovery.remember_deleted(&po));
+        // 与页面命令共用同一套清理：资源行 / 规则 / 采集日志 / 告警 / 指标 / 图节点
+        block_on_async(self.deps.asset_purge.purge_resource(&po))?;
         self.audit(&po, format!("removeResource {}", po.name), AUDIT_SUCCESS);
         Ok(())
     }

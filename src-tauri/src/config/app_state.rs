@@ -18,6 +18,7 @@ use super::ops_alert_report::OpsAlertReportEngine;
 use super::ops_metric_aggregator::OpsMetricAggregator;
 use super::ops_metric_collector::OpsMetricCollector;
 use super::ops_prediction_engine::OpsPredictionEngine;
+use super::ops_purge::OpsAssetPurge;
 use super::ops_report_engine::OpsReportEngine;
 use super::ops_scan_engine::OpsScanEngine;
 use super::resource_collector::OpsResourceCollector;
@@ -208,6 +209,9 @@ pub struct AppState {
 
     /// 中间件 / 应用自动发现（服务基线 → 高置信度候选自动纳管；默认开启）
     pub ops_resource_discovery: Arc<ResourceAutoDiscover>,
+
+    /// 运维资产删除的派生数据清理器（服务器 / 资源 → 指标、告警、规则、日志、拓扑）
+    pub ops_asset_purge: Arc<OpsAssetPurge>,
 
     /// 资源依赖拓扑（Grafeo 嵌入式图库 data/topology.grafeo；打开失败时降级为 None，
     /// 页面隐藏「依赖」视图但资源管理其余功能不受影响）
@@ -495,6 +499,15 @@ impl AppState {
             ssh_connection_pool.clone(),
         ));
 
+        // 运维资产删除的派生数据清理（服务器 / 资源 → 指标、告警、规则、日志、记忆、拓扑）：
+        // 页面命令与智能体 handler 共用同一套清理语义；SQLite 侧在单个事务内完成
+        let ops_asset_purge = Arc::new(OpsAssetPurge::new(
+            db.clone(),
+            ops_resource_mapper.clone(),
+            ops_resource_discovery.clone(),
+            resource_topology.clone(),
+        ));
+
         // 运维模式：后台执行注册表 / 5 个 Handler 实现
         let ops_audit_log_mapper: Arc<dyn OpsAuditLogMapper> =
             Arc::new(OpsAuditLogMapperImpl::new(db.clone()));
@@ -522,6 +535,8 @@ impl AppState {
             resource_dir.clone(),
             event_record_mapper.clone(),
         ));
+        // 删除类工具（removeServer / removeResource）共用同一套派生数据清理
+        ops_shared_deps.set_asset_purge(ops_asset_purge.clone());
         let ops_handlers = Arc::new(super::handler_context::ops_handlers::OpsHandlers::new(
             ops_shared_deps.clone(),
         ));
@@ -540,6 +555,7 @@ impl AppState {
                     ops_server_mapper: ops_server_mapper.clone(),
                     ops_resource_collector: ops_resource_collector.clone(),
                     ops_resource_discovery: ops_resource_discovery.clone(),
+                    asset_purge: ops_asset_purge.clone(),
                     resource_topology: resource_topology.clone(),
                 }),
             ),
@@ -712,6 +728,7 @@ impl AppState {
             ops_resource_collect_log_mapper,
             ops_resource_collector,
             ops_resource_discovery,
+            ops_asset_purge,
             resource_topology,
             ops_resource_dependency_infer,
             ops_k8s_dependency_infer,

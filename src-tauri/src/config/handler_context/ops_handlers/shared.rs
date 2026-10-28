@@ -41,6 +41,7 @@ use crate::config::ops_command_risk_judge::{
 };
 use crate::config::ops_command_risk_judge::{LEVEL_AUTO, LEVEL_CRITICAL, LEVEL_MEDIUM, LEVEL_SAFE};
 pub use crate::config::ops_command_risk_judge::{LEVEL_HIGH, LEVEL_LOW};
+use crate::config::ops_purge::OpsAssetPurge;
 use crate::config::ops_scan_engine::OpsScanEngine;
 use crate::config::ssh_connection_pool::SshConnectionPool;
 
@@ -322,6 +323,10 @@ pub struct OpsSharedDeps {
     scan_engine: Arc<RwLock<Option<Arc<OpsScanEngine>>>>,
     /// 数据库工具链依赖（§10.4），app_state 构建数据源组件后注入；未注入时数据库工具报错提示
     datasource_deps: Arc<RwLock<Option<Arc<OpsDatasourceDeps>>>>,
+    /// 运维资产删除清理器（app_state 构建 OpsAssetPurge 后注入）：
+    /// removeServer / removeResource 用它统一清理派生数据（指标、告警、承载资源、记忆、拓扑），
+    /// SQLite 侧在单个事务内完成
+    asset_purge: Arc<RwLock<Option<Arc<OpsAssetPurge>>>>,
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
     /// 风险判定器懒构建缓存（跨运行实例共享，避免每次运行重复创建模型客户端）
@@ -362,6 +367,7 @@ impl OpsSharedDeps {
             drive_context: Mutex::new(OpsDriveContext::default()),
             scan_engine: Arc::new(RwLock::new(None)),
             datasource_deps: Arc::new(RwLock::new(None)),
+            asset_purge: Arc::new(RwLock::new(None)),
             data_dir,
             resource_dir,
             risk_judge: Arc::new(tokio::sync::OnceCell::new()),
@@ -405,6 +411,7 @@ impl OpsSharedDeps {
             }),
             scan_engine: self.scan_engine.clone(),
             datasource_deps: self.datasource_deps.clone(),
+            asset_purge: self.asset_purge.clone(),
             data_dir: self.data_dir.clone(),
             resource_dir: self.resource_dir.clone(),
             risk_judge: self.risk_judge.clone(),
@@ -478,6 +485,16 @@ impl OpsSharedDeps {
     /// 注入数据库工具链依赖（app_state 构建 datasource_pool / db_confirm_manager 等后调用）
     pub fn set_datasource_deps(&self, deps: Arc<OpsDatasourceDeps>) {
         *self.datasource_deps.write().unwrap() = Some(deps);
+    }
+
+    /// 注入运维资产删除清理器（app_state 构建 OpsAssetPurge 后调用）
+    pub fn set_asset_purge(&self, purge: Arc<OpsAssetPurge>) {
+        *self.asset_purge.write().unwrap() = Some(purge);
+    }
+
+    /// 取运维资产删除清理器；未注入时返回 None（handler 回退到各入口自己的基础清理）
+    pub(crate) fn asset_purge(&self) -> Option<Arc<OpsAssetPurge>> {
+        self.asset_purge.read().unwrap().clone()
     }
 
     /// 取数据库工具链依赖；未注入时返回 Err（数据库工具直接报错提示）

@@ -154,7 +154,7 @@ async function removeServer(s: Server) {
     menuId.value = null
     try {
         await ElMessageBox.confirm(
-            `确定删除服务器「${s.name}」吗？此操作不可恢复。`,
+            `确定删除服务器「${s.name}」吗？其指标、告警、服务基线、承载的中间件/应用资源与依赖拓扑数据将一并清理，此操作不可恢复。`,
             '删除确认',
             { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
         )

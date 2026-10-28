@@ -1802,15 +1802,23 @@ pub fn run() {
                 });
             }
 
-            // 3.1.1d 依赖拓扑启动对齐：补登记资源节点、清理指向已删除资源的悬挂边
+            // 3.1.1d 依赖拓扑启动对齐：补登记资源 / 服务器节点、清理已删除服务器与资源的悬挂图数据
             // （边以图库为权威，SQLite 只做节点来源；此处只修剪，不凭空造边）
             {
                 let graph = app_state.resource_topology.clone();
                 let resources = app_state.ops_resource_mapper.clone();
+                let servers = app_state.ops_server_mapper.clone();
                 tauri::async_runtime::spawn(async move {
                     let Some(graph) = graph else { return };
+                    let servers = match servers.select_all().await {
+                        Ok(list) => list,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "[ops] 读取服务器清单失败，跳过拓扑对齐");
+                            return;
+                        }
+                    };
                     match resources.select_all_for_graph().await {
-                        Ok(list) => match graph.reconcile(&list) {
+                        Ok(list) => match graph.reconcile(&list, &servers) {
                             Ok((kept, pruned)) => {
                                 tracing::info!(kept, pruned, "[ops] 依赖拓扑启动对齐完成")
                             }

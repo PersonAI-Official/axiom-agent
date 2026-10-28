@@ -241,11 +241,14 @@ pub async fn ops_server_delete(
     }
 
     state.ssh_connection_pool.disconnect(&id).await;
-    state.ops_server_mapper.delete(&id).await?;
-    // 凭证随 ops_server 行一并删除；关联指标、告警、服务基线清理（审计日志保留）
-    state.ops_server_metric_mapper.delete_by_server(&id).await?;
-    state.ops_alert_mapper.delete_by_server(&id).await?;
-    state.ops_server_service_mapper.delete_by_server(&id).await?;
+    // 统一清理（单个数据库事务）：服务器行 / 凭证 / 指标与聚合 / 告警 / 状态日志 / 服务基线 /
+    // 预测结果 / 巡检发现 / 承载的中间件与应用及其派生数据 / 该主机的知识图谱记忆；
+    // 事务提交后清理依赖拓扑（审计日志保留；拓扑清理与启动对齐、依赖自动发现同一套 prune 逻辑）
+    state
+        .ops_asset_purge
+        .purge_server(&id)
+        .await
+        .map_err(AppError::Internal)?;
     Ok(Res::ok(true))
 }
 

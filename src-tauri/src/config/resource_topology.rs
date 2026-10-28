@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crab_storage::OpsResourcePo;
+use crab_storage::{OpsResourcePo, OpsServerPo};
 use grafeo::GrafeoDB;
 
 /// 依赖方向语义：`A -[:DEPENDS_ON]-> B` 表示 A 依赖 B（B 故障 → A 受影响）
@@ -365,6 +365,52 @@ impl ResourceTopology {
                 status: value_to_string(row.get(3)),
             })
             .collect())
+    }
+
+    /// 删除服务器节点及其全部边（幂等；服务器删除后必须调用，否则拓扑会残留已删主机）
+    pub fn delete_server_node(&self, rid: &str) -> Result<(), String> {
+        let rid = escape(rid)?;
+        self.run(&format!(
+            "MATCH (n:Server {{rid: '{rid}'}}) DETACH DELETE n"
+        ))
+    }
+
+    /// 清理某台服务器在图库里的全部派生数据：主机应用节点 + 服务器节点（部署边随 DETACH 清除）。
+    ///
+    /// 返回删除的主机应用节点数（服务器节点本身另计 1）。服务器已删除时也幂等。
+    pub fn purge_server(&self, server_rid: &str) -> Result<usize, String> {
+        let mut removed = 0usize;
+        for app in self.list_apps()? {
+            if app.server_id == server_rid {
+                self.delete_app_node(&app.id)?;
+                removed += 1;
+            }
+        }
+        self.delete_server_node(server_rid)?;
+        Ok(removed)
+    }
+
+    /// 与当前服务器清单对齐：清理已删除服务器的节点 / 主机应用（含悬挂部署边）。
+    ///
+    /// 返回清理的图元素数。启动对齐与依赖自动发现每轮调用，兜底页面删除之外的历史残留
+    /// （例如早期版本删除服务器时未清理图库）。**调用方必须传入完整的服务器清单**，
+    /// 传空清单会把图里的服务器节点全部清掉。
+    pub fn prune_servers(&self, server_ids: &HashSet<String>) -> Result<usize, String> {
+        let mut removed = 0usize;
+        for server in self.list_servers()? {
+            if server_ids.contains(&server.id) {
+                continue;
+            }
+            removed += self.purge_server(&server.id)? + 1;
+        }
+        // 服务器节点可能已不存在（历史上被单独删过），但主机应用还在：一并清理
+        for app in self.list_apps()? {
+            if !server_ids.contains(&app.server_id) {
+                self.delete_app_node(&app.id)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     /// 写入/刷新主机应用节点（幂等）
@@ -764,10 +810,21 @@ impl ResourceTopology {
         Ok((nodes, edges))
     }
 
-    /// 与 SQLite 对齐：补登记缺失节点、刷新属性、清理指向不存在资源的悬挂边
+    /// 与 SQLite 对齐：补登记缺失的资源 / 服务器节点、刷新属性、清理已删除服务器与资源的悬挂图数据
     ///
-    /// 边的权威在图库，所以这里是"按现有资源清单修剪"，不会凭空造边。
-    pub fn reconcile(&self, resources: &[OpsResourcePo]) -> Result<(usize, usize), String> {
+    /// 边的权威在图库，所以这里是"按现有清单修剪"，不会凭空造边。
+    /// `servers` 必须是**完整的**服务器清单（含离线主机）；传空清单会清掉图里全部服务器节点。
+    pub fn reconcile(
+        &self,
+        resources: &[OpsResourcePo],
+        servers: &[OpsServerPo],
+    ) -> Result<(usize, usize), String> {
+        let server_ids: HashSet<String> = servers.iter().map(|server| server.id.clone()).collect();
+        for server in servers {
+            self.upsert_server_node(&server.id, &server.name, &server.host, &server.status)?;
+        }
+        // 已删除服务器的节点 / 主机应用 / 部署边：历史版本删除服务器时没清理，靠启动对齐自愈
+        let mut pruned = self.prune_servers(&server_ids)?;
         let valid: HashSet<&str> = resources.iter().map(|r| r.id.as_str()).collect();
         for resource in resources {
             self.upsert_node(&TopologyNode {
@@ -785,10 +842,7 @@ impl ResourceTopology {
             .map(|node| node.id)
             .collect();
         let known = |rid: &str| valid.contains(rid) || workloads.contains(rid);
-        let mut pruned_dep = 0usize;
         let mut kept = 0usize;
-        let servers = self.list_servers()?;
-        let server_ids: HashSet<String> = servers.iter().map(|server| server.id.clone()).collect();
         let apps: HashSet<String> = self
             .list_apps()?
             .into_iter()
@@ -803,7 +857,7 @@ impl ResourceTopology {
                 continue;
             }
             self.remove_runs_on(&edge.from, &edge.to)?;
-            pruned_dep += 1;
+            pruned += 1;
         }
         for edge in self.list_edges()? {
             if known(edge.from.as_str()) && known(edge.to.as_str()) {
@@ -811,7 +865,7 @@ impl ResourceTopology {
                 continue;
             }
             self.remove_edge(&edge.from, &edge.to)?;
-            pruned_dep += 1;
+            pruned += 1;
         }
         // 应用边清理：目标资源已删除时不能留下悬挂边
         for edge in self.list_app_edges()? {
@@ -819,7 +873,7 @@ impl ResourceTopology {
                 continue;
             }
             self.remove_app_edge(&edge.from, &edge.to, &edge.origin)?;
-            pruned_dep += 1;
+            pruned += 1;
         }
         // 工作负载边单独清理：目标资源已删除时不能留下悬挂边
         for edge in self.list_workload_edges()? {
@@ -828,9 +882,9 @@ impl ResourceTopology {
                 continue;
             }
             self.remove_workload_edge(&edge.from, &edge.to, &edge.origin)?;
-            pruned_dep += 1;
+            pruned += 1;
         }
-        Ok((kept, pruned_dep))
+        Ok((kept, pruned))
     }
 }
 
@@ -934,6 +988,167 @@ mod tests {
         let _ = std::fs::remove_file(path.with_extension("grafeo.bak"));
     }
 
+    fn server_po(id: &str, name: &str, host: &str) -> OpsServerPo {
+        OpsServerPo {
+            id: id.to_string(),
+            name: name.to_string(),
+            host: host.to_string(),
+            port: 22,
+            username: "root".to_string(),
+            auth_type: "password".to_string(),
+            credential: None,
+            distro: String::new(),
+            tags: String::new(),
+            location: String::new(),
+            status: "online".to_string(),
+            last_connected_at: None,
+            create_time: None,
+            update_time: None,
+            notify_channel_ids: String::new(),
+            group_id: String::new(),
+            metric_source: "ssh".to_string(),
+            metric_instance: String::new(),
+        }
+    }
+
+    #[test]
+    fn purge_server_removes_node_apps_and_edges() {
+        let path = temp_path("purge-server");
+        let graph = ResourceTopology::open(&path).unwrap();
+        graph.upsert_node(&node("r1", "online")).unwrap();
+        graph
+            .upsert_server_node("s1", "web-01", "10.0.0.1", "online")
+            .unwrap();
+        graph
+            .upsert_server_node("s2", "web-02", "10.0.0.2", "online")
+            .unwrap();
+        graph.add_runs_on("r1", "s1", "resource").unwrap();
+        graph
+            .upsert_app_node("app1", "nginx :80", "host-app", "s1")
+            .unwrap();
+        graph
+            .upsert_app_node("app2", "redis :6379", "host-app", "s2")
+            .unwrap();
+        graph.add_app_edge("app1", "r1", ORIGIN_AUTO).unwrap();
+        graph.add_runs_on("app1", "s1", "app").unwrap();
+
+        assert_eq!(graph.purge_server("s1").unwrap(), 1);
+        assert!(
+            graph.list_servers().unwrap().iter().all(|s| s.id != "s1"),
+            "服务器节点应被删除"
+        );
+        assert!(
+            graph.list_apps().unwrap().iter().all(|a| a.id != "app1"),
+            "该机的主机应用节点应被删除"
+        );
+        assert_eq!(graph.list_apps().unwrap().len(), 1, "其他服务器的应用不受影响");
+        assert!(
+            graph.list_runs_on().unwrap().is_empty(),
+            "指向已删服务器的部署边应随服务器节点一并清除"
+        );
+        assert!(
+            graph.list_app_edges().unwrap().is_empty(),
+            "已删主机应用的依赖边应随节点一并清除"
+        );
+        assert_eq!(
+            graph.list_nodes().unwrap().len(),
+            1,
+            "资源节点属于资源模块，不随服务器删除（由资源删除入口清理）"
+        );
+        // 幂等：重复删除不报错
+        assert_eq!(graph.purge_server("s1").unwrap(), 0);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("grafeo.bak"));
+    }
+
+    #[test]
+    fn reconcile_prunes_deleted_server_data() {
+        let path = temp_path("reconcile-server");
+        let graph = ResourceTopology::open(&path).unwrap();
+        graph.upsert_node(&node("r1", "online")).unwrap();
+        graph.upsert_node(&node("r2", "online")).unwrap();
+        graph
+            .upsert_server_node("s1", "web-01", "10.0.0.1", "online")
+            .unwrap();
+        graph
+            .upsert_server_node("s2", "web-02", "10.0.0.2", "online")
+            .unwrap();
+        graph.add_runs_on("r1", "s1", "resource").unwrap();
+        graph.add_runs_on("r2", "s2", "resource").unwrap();
+        graph
+            .upsert_app_node("app1", "nginx :80", "host-app", "s1")
+            .unwrap();
+        graph
+            .upsert_app_node("app2", "java :8080", "host-app", "s2")
+            .unwrap();
+        graph.add_runs_on("app1", "s1", "app").unwrap();
+        graph.add_runs_on("app2", "s2", "app").unwrap();
+
+        // 服务器清单只剩 s2：s1 的节点 / 应用 / 部署边应由启动对齐清掉
+        let resource = |id: &str| OpsResourcePo {
+            id: id.to_string(),
+            kind: "middleware".into(),
+            type_code: "redis".into(),
+            name: format!("name-{id}"),
+            server_id: String::new(),
+            app_id: String::new(),
+            data_plane: "collect".into(),
+            address: String::new(),
+            credential: None,
+            install_type: "direct".into(),
+            service_record_id: String::new(),
+            probe_url: None,
+            params_json: "{}".into(),
+            status: "online".into(),
+            status_text: String::new(),
+            enabled: 1,
+            tags: String::new(),
+            group_name: String::new(),
+            notify_channel_ids: String::new(),
+            last_probe_at: None,
+            last_collect_at: None,
+            create_time: None,
+            update_time: None,
+        };
+        let (kept, pruned) = graph
+            .reconcile(
+                &[resource("r1")],
+                &[server_po("s2", "web-02-renamed", "10.0.0.2")],
+            )
+            .unwrap();
+        assert_eq!(kept, 0, "r2 不在资源清单里，r2→s2 部署边应被清理");
+        assert!(pruned >= 3, "s1 节点 + app1 + 指向已删节点的边都应计为清理");
+        let server_ids: HashSet<String> = graph
+            .list_servers()
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(server_ids, HashSet::from(["s2".to_string()]));
+        assert_eq!(
+            graph.list_servers().unwrap()[0].name,
+            "web-02-renamed",
+            "启动对齐应刷新服务器节点展示属性"
+        );
+        let app_ids: HashSet<String> = graph
+            .list_apps()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(app_ids, HashSet::from(["app2".to_string()]));
+        let runs_on = graph.list_runs_on().unwrap();
+        assert_eq!(
+            runs_on.len(),
+            1,
+            "r1→s1、app1→s1、r2→s2 的部署边都应清理，只剩 app2→s2"
+        );
+        assert_eq!(runs_on[0].from, "app2");
+        assert_eq!(runs_on[0].to, "s2");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("grafeo.bak"));
+    }
+
     #[test]
     fn reconcile_prunes_dangling_edges() {
         let path = temp_path("reconcile");
@@ -967,7 +1182,7 @@ mod tests {
             update_time: None,
         };
         // b 已不存在 → 悬挂边应被清理
-        let (kept, pruned) = graph.reconcile(&[resource("a")]).unwrap();
+        let (kept, pruned) = graph.reconcile(&[resource("a")], &[]).unwrap();
         assert_eq!((kept, pruned), (0, 1));
         let _ = std::fs::remove_file(&path);
     }

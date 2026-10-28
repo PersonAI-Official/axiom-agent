@@ -1376,41 +1376,12 @@ pub async fn ops_resource_delete(
         .await
         .map_err(|e| storage_err("查询资源失败", e))?
         .ok_or_else(|| AppError::NotFound(format!("资源不存在：{id}")))?;
+    // 规则 / 指标 / 采集日志 / 告警 / 图节点统一由清理器处理（与智能体 removeResource 同一套语义）
     state
-        .ops_resource_mapper
-        .delete(&id)
+        .ops_asset_purge
+        .purge_resource(&resource)
         .await
-        .map_err(|e| storage_err("删除资源失败", e))?;
-    let _ = state
-        .ops_resource_alert_rule_mapper
-        .delete_by_resource(&id)
-        .await;
-    let _ = state.ops_resource_collect_log_mapper.delete_by_resource(&id).await;
-    let _ = state
-        .ops_alert_mapper
-        .delete_by_entity("resource", &id)
-        .await;
-    // 指标明细 / 聚合按资源清理（mapper 无单资源删除接口，直接按库清理，避免残留）
-    let resource_id = id.clone();
-    let _ = state
-        .db
-        .query(move |conn| {
-            for table in [
-                "ops_resource_metric",
-                "ops_resource_metric_hourly",
-                "ops_resource_metric_daily",
-            ] {
-                let sql = format!("DELETE FROM {table} WHERE resource_id = ?1");
-                let _ = conn.execute(&sql, rusqlite::params![resource_id]);
-            }
-            Ok(())
-        })
-        .await;
-    if let Some(graph) = state.resource_topology.as_ref() {
-        let _ = graph.delete_node(&resource.id);
-    }
-    // 记入自动发现跳过清单：手工删除过的实例不再被后台自动纳管回来
-    state.ops_resource_discovery.remember_deleted(&resource).await;
+        .map_err(AppError::Internal)?;
     Ok(Res::<()>::ok_empty())
 }
 

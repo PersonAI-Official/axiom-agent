@@ -24,6 +24,7 @@ pub mod ops_command_risk_judge;
 pub mod ops_log_bridge;
 pub mod ops_metric_aggregator;
 pub mod ops_metric_collector;
+pub mod ops_purge;
 pub mod resource_collector;
 pub mod ops_k8s_dependency;
 pub mod resource_dependency_infer;
