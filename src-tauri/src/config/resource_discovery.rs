@@ -572,7 +572,17 @@ impl ResourceAutoDiscover {
                 }
             }
         }
-        let result = self.probe_candidate(candidate).await;
+        // 兜底超时：SSH 通道探测（channel_open_direct_tcpip）在会话异常时可能永不返回，
+        // 没有超时会让整轮自动发现卡死、后面所有候选都轮不到探测
+        let result = match tokio::time::timeout(
+            Duration::from_secs(15),
+            self.probe_candidate(candidate),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => (false, "探测超时（直连与 SSH 通道均无响应）".to_string()),
+        };
         if !result.0 {
             // 只在实际探测（缓存未命中）时记一次原因，避免每轮 60 秒重复刷同一批日志
             tracing::info!(
