@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use crab_storage::{OpsResourcePo, OpsServerPo};
 use grafeo::GrafeoDB;
 
-/// 依赖方向语义：`A -[:DEPENDS_ON]-> B` 表示 A 依赖 B（B 故障 → A 受影响）
-pub const EDGE_DEPENDS_ON: &str = "DEPENDS_ON";
+// 依赖方向语义：`A -[:DEPENDS_ON]-> B` 表示 A 依赖 B（B 故障 → A 受影响）
+// 图查询里的边标签直接用字面量（Cypher 模板内插值会破坏可读性），不再单独定义常量。
 
 /// 边来源：人工在详情页登记（历史边无属性时也按此处理）
 pub const ORIGIN_MANUAL: &str = "manual";

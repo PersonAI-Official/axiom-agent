@@ -311,7 +311,7 @@ impl Default for AdapterRegistry {
     }
 }
 
-/// 构建注册了全部六种适配器的默认工厂
+/// 构建默认适配器工厂：六种原生适配器 + 三种 JDBC 方言（Redis 不在此列，见函数内注释）
 pub fn build_default_registry(resource_dir: &std::path::Path) -> AdapterRegistry {
     let mut registry = AdapterRegistry::new();
     registry.register(Arc::new(mysql::MysqlAdapter::new()));
@@ -436,12 +436,23 @@ mod tests {
     }
 
     #[test]
-    fn test_default_registry_covers_ten_types() {
+    fn test_default_registry_covers_supported_types() {
         let registry = build_default_registry(std::path::Path::new("."));
         let mut types = registry.supported_types();
         types.sort_by_key(|t| t.as_str());
-        assert_eq!(types.len(), 10);
+        // 六种原生适配器（mysql / mariadb / postgresql / sqlite / mssql / doris）
+        // + 三种 JDBC 方言（oceanbase / dameng8 / oracle）；Redis 已迁至「中间件与应用」，
+        // 不再是数据源类型（见 build_default_registry 注释）
+        let names: Vec<&str> = types.iter().map(|t| t.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "dameng8", "doris", "mariadb", "mssql", "mysql", "oceanbase", "oracle",
+                "postgresql", "sqlite"
+            ]
+        );
         assert!(registry.get_by_str("postgresql").is_ok());
         assert!(registry.get_by_str("oracle").is_ok());
+        assert!(registry.get_by_str("redis").is_err());
     }
 }

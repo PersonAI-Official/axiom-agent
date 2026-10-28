@@ -73,7 +73,10 @@ const OPS_DDL: &str = r#"
         `analyze_quest_id` VARCHAR(60),
         `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
         `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-        `resolved_at` DATETIME
+        `resolved_at` DATETIME,
+        `entity_type` VARCHAR(20) NOT NULL DEFAULT 'server',
+        `entity_id` VARCHAR(60) NOT NULL DEFAULT '',
+        `rule_key` VARCHAR(120) NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS `ops_audit_log` (
         `id` VARCHAR(60) PRIMARY KEY,
