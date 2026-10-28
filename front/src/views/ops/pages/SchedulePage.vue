@@ -903,31 +903,39 @@ async function removeTask(t: ScheduleTask) {
           class="tpl-card tpl-card--builtin"
           @click="detailTask = t"
         >
-          <span class="tpl-icon">
-            <component :is="t.icon" :size="16" :stroke-width="1.75" />
-          </span>
-          <span class="tpl-meta">
-            <span class="tpl-name">
-              {{ t.name }}
-              <span class="builtin-tag">内置</span>
+          <div class="builtin-head">
+            <span class="tpl-icon">
+              <component :is="t.icon" :size="16" :stroke-width="1.75" />
             </span>
-            <span class="tpl-desc">{{ builtinSchedules[t.id] }} · {{ t.description }}</span>
-          </span>
-          <span class="builtin-actions">
-            <span
+            <span class="tpl-name" :title="t.name">{{ t.name }}</span>
+            <span class="builtin-tag">内置</span>
+          </div>
+          <p class="builtin-schedule" :title="builtinSchedules[t.id]">
+            <Clock :size="12" :stroke-width="2" class="builtin-schedule-icon" />
+            <span class="builtin-schedule-text">{{ builtinSchedules[t.id] }}</span>
+          </p>
+          <p class="builtin-desc" :title="t.description">{{ t.description }}</p>
+          <div class="builtin-actions">
+            <button
               v-if="t.editable !== false"
-              class="builtin-view builtin-edit"
-              title="编辑周期"
+              type="button"
+              class="builtin-action"
+              title="编辑执行周期"
               @click.stop="openBuiltinEdit(t)"
             >
-              <Pencil :size="13" />
-              编辑
-            </span>
-            <span class="builtin-view">
-              <Eye :size="13" />
+              <Pencil :size="12" />
+              编辑周期
+            </button>
+            <button
+              type="button"
+              class="builtin-action"
+              title="查看任务详情"
+              @click.stop="detailTask = t"
+            >
+              <Eye :size="12" />
               详情
-            </span>
-          </span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1938,9 +1946,21 @@ async function removeTask(t: ScheduleTask) {
   }
 }
 
-/* 系统内置任务：一行 4 个 */
+/* 系统内置任务：一行 4 个，宽窗口不足时按 3/2/1 列回落 */
 .tpl-grid--builtin {
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+
+  @media (max-width: 1240px) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  @media (max-width: 1024px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 720px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .tpl-card {
@@ -2001,49 +2021,131 @@ async function removeTask(t: ScheduleTask) {
   margin-bottom: 24px;
 }
 
+/* 内置任务卡片：纵向排布（标题 / 周期 / 描述 / 操作），内容占满卡片宽度 */
 .tpl-card--builtin {
-  cursor: default;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  height: 100%;
+  padding: 12px 14px 8px;
 
   &:hover {
     border-color: rgba(var(--app-accent-rgb), 0.4);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
   }
+
+  .tpl-icon {
+    width: 28px;
+    height: 28px;
+    border-color: rgba(var(--app-accent-rgb), 0.22);
+    border-radius: var(--app-radius-sm);
+    background: rgba(var(--app-accent-rgb), 0.08);
+    color: var(--app-accent);
+    transition: border-color 0.2s, background-color 0.2s;
+  }
+
+  &:hover .tpl-icon {
+    border-color: rgba(var(--app-accent-rgb), 0.4);
+    background: rgba(var(--app-accent-rgb), 0.14);
+  }
+
+  .tpl-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.builtin-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
 }
 
 .builtin-tag {
-  margin-left: 6px;
-  border-radius: 3px;
-  border: 1px solid rgba(var(--app-accent-rgb), 0.35);
-  background: rgba(var(--app-accent-rgb), 0.08);
-  padding: 0 4px;
-  font-size: 12px;
-  font-weight: 400;
+  flex-shrink: 0;
+  border: 1px solid rgba(var(--app-accent-rgb), 0.28);
+  border-radius: 4px;
+  background: rgba(var(--app-accent-rgb), 0.1);
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
   color: var(--app-accent);
-  vertical-align: 1px;
+}
+
+.builtin-schedule {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--app-text-secondary);
+}
+
+.builtin-schedule-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--app-text-tertiary);
+}
+
+.builtin-schedule-text {
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.builtin-desc {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin: 3px 0 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text-tertiary);
 }
 
 .builtin-actions {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-  margin-left: auto;
+  gap: 2px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--app-line-dark);
 }
 
-.builtin-view {
+.builtin-action {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  padding: 2px 6px;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--app-text-tertiary);
+  cursor: pointer;
+  transition: color 0.2s, background-color 0.2s;
 
-  .tpl-card--builtin:hover & {
+  &:first-child {
+    margin-left: -6px;
+  }
+
+  &:hover {
+    background: rgba(var(--app-accent-rgb), 0.1);
     color: var(--app-accent);
   }
-}
-
-.builtin-edit {
-  cursor: pointer;
 }
 
 .interval-row {
