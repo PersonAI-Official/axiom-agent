@@ -71,6 +71,14 @@ const CLASSIFY_RULES: &[(&str, &[&str], &str)] = &[
     ("minio", &["minio"], CONFIDENCE_HIGH),
     ("haproxy", &["haproxy"], CONFIDENCE_HIGH),
     ("mongodb", &["mongodb", "mongod", "mongo"], CONFIDENCE_HIGH),
+    // 常见关系型数据库与 Web 服务器：服务名/容器名如 mysql8 / mariadb / postgres / nginx80v3
+    ("mysql", &["mysql", "mariadb", "mysqld"], CONFIDENCE_HIGH),
+    (
+        "postgresql",
+        &["postgres", "postgresql", "pgsql", "pg"],
+        CONFIDENCE_HIGH,
+    ),
+    ("nginx", &["nginx"], CONFIDENCE_HIGH),
     // Java 进程 / 通用应用服务器：只给「中」，等人工确认
     (
         "tomcat",
@@ -101,10 +109,13 @@ fn token_matches(token: &str, keyword: &str) -> bool {
     if token == keyword {
         return true;
     }
-    match token.strip_prefix(keyword) {
-        Some(rest) => !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()),
-        None => false,
-    }
+    // 关键字 + 版本/变体后缀：纯数字（redis80 / kafka3）或以数字开头的字母数字
+    // （mysql8 / nginx80v3）；避免 mysqlrouter / pgbouncer 这类近似名误命中。
+    let Some(rest) = token.strip_prefix(keyword) else {
+        return false;
+    };
+    rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && rest.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// 服务名 → (资源类型, 置信度, 识别依据)
@@ -156,10 +167,12 @@ pub struct AutoDiscoverOutcome {
     pub skipped: usize,
 }
 
-/// 连接观测到的进程名 → 可采集类型（只导入确实有采集器的对象）
+/// 连接观测到的进程名 → 可采集类型。
 ///
-/// 输入形如 `kafka_exporter :9308` / `java :8080`：端口取自监听端口；
-/// 识别不出来的（业务未知进程）不进入候选，继续留在拓扑里作为「仅观测」。
+/// 输入形如 `kafka_exporter :9308` / `java :8080`：端口取自监听端口。
+/// 先复用服务名识别规则（`nginx :80` / `mysqld :3306` …），再补 Java / Sentinel / exporter；
+/// 识别不出来的业务进程归为「主机应用（观测）」`host-app`（中置信度，只进手工弹窗，
+/// 不会被自动纳管），而不是直接丢弃。
 fn classify_observed_process(name: &str, port: u16) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
     if lower.contains("sentinel") || port == 26379 {
@@ -188,7 +201,10 @@ fn classify_observed_process(name: &str, port: u16) -> Option<&'static str> {
     if exporter_name || EXPORTER_PORTS.contains(&port) {
         return Some("exporter");
     }
-    None
+    if let Some((type_code, _, _)) = classify_service_name(name) {
+        return Some(type_code);
+    }
+    Some("host-app")
 }
 
 fn observed_port(name: &str) -> Option<u16> {
@@ -478,6 +494,7 @@ impl ResourceAutoDiscover {
                         continue;
                     }
                     let host = hosts.get(app.server_id.as_str()).copied().unwrap_or("");
+                    let is_generic_app = type_code == "host-app";
                     observed.push(Candidate {
                         server_id: app.server_id.clone(),
                         server_host: host.to_string(),
@@ -492,8 +509,17 @@ impl ResourceAutoDiscover {
                         install_type: "direct".to_string(),
                         service_record_id: String::new(),
                         port,
-                        confidence: CONFIDENCE_HIGH,
-                        reason: "连接观测：监听进程命中可采集类型".to_string(),
+                        // 未知业务进程只给「中」置信度：只出现在手工弹窗，人工确认后再纳管
+                        confidence: if is_generic_app {
+                            CONFIDENCE_MEDIUM
+                        } else {
+                            CONFIDENCE_HIGH
+                        },
+                        reason: if is_generic_app {
+                            "连接观测：业务进程与已纳管资源存在调用关系".to_string()
+                        } else {
+                            "连接观测：监听进程命中可采集类型".to_string()
+                        },
                     });
                 }
             }
@@ -856,6 +882,17 @@ mod tests {
         assert_eq!(classify_service_name("minio").unwrap().0, "minio");
         assert_eq!(classify_service_name("zookeeper").unwrap().0, "zookeeper");
         assert_eq!(classify_service_name("redis80").unwrap().0, "redis");
+        // 常见数据库 / Web 服务器：版本后缀与容器名变体
+        assert_eq!(classify_service_name("mysql8").unwrap().0, "mysql");
+        assert_eq!(classify_service_name("mariadb").unwrap().0, "mysql");
+        assert_eq!(classify_service_name("mysqld.service").unwrap().0, "mysql");
+        assert_eq!(classify_service_name("postgres").unwrap().0, "postgresql");
+        assert_eq!(
+            classify_service_name("postgresql.service").unwrap().0,
+            "postgresql"
+        );
+        assert_eq!(classify_service_name("nginx80v3").unwrap().0, "nginx");
+        assert_eq!(classify_service_name("nginx.service").unwrap().0, "nginx");
     }
 
     #[test]
@@ -881,8 +918,31 @@ mod tests {
         assert!(classify_service_name("dbus-broker.service").is_none());
         assert!(classify_service_name("dbus.service").is_none());
         assert!(classify_service_name("systemd-journald.service").is_none());
-        assert!(classify_service_name("nginx").is_none());
-        assert!(classify_service_name("postgresql").is_none());
+        // 近似名（关键字后不是数字后缀）不能误命中
+        assert!(classify_service_name("mysqlrouter").is_none());
+        assert!(classify_service_name("pgbouncer").is_none());
+        assert!(classify_service_name("nginxproxy").is_none());
+    }
+
+    #[test]
+    fn observed_processes_classify_middleware_apps_and_generic() {
+        // 连接观测的进程名复用服务名规则
+        assert_eq!(classify_observed_process("nginx :80", 80), Some("nginx"));
+        assert_eq!(classify_observed_process("mysqld :3306", 3306), Some("mysql"));
+        assert_eq!(classify_observed_process("java :8080", 8080), Some("java-app"));
+        assert_eq!(
+            classify_observed_process("redis-sentinel :26379", 26379),
+            Some("redis-sentinel")
+        );
+        assert_eq!(
+            classify_observed_process("node_exporter :9100", 9100),
+            Some("exporter")
+        );
+        // 未知业务进程 → 主机应用（观测），中置信度手工导入
+        assert_eq!(
+            classify_observed_process("person-ai-index1 :8081", 8081),
+            Some("host-app")
+        );
     }
 
     #[test]
@@ -941,6 +1001,33 @@ mod tests {
         let items = build_candidates(&servers, &services);
         assert_eq!(items.len(), 1);
         assert!(items[0].address.is_empty());
+    }
+
+    /// 线上常见组合：docker 容器 mysql8 / postgres / nginx80v3 必须能识别出候选
+    /// （此前的识别规则里没有这三类，导致服务基线有数据但「自动发现」候选 0 条）。
+    #[test]
+    fn candidates_detect_common_databases_and_web_servers() {
+        let servers = vec![server("srv-3", "10.0.0.30")];
+        let mut services = HashMap::new();
+        services.insert(
+            "srv-3".to_string(),
+            vec![
+                row("svc-1", "mysql8", "docker"),
+                row("svc-2", "postgres", "docker"),
+                row("svc-3", "nginx80v3", "docker"),
+                row("svc-4", "person-ai-index1", "docker"),
+                row("svc-5", "sshd.service", "direct"),
+            ],
+        );
+        let items = build_candidates(&servers, &services);
+        assert_eq!(items.len(), 3, "应识别 mysql / postgresql / nginx：{items:?}");
+        let mysql = items.iter().find(|item| item.type_code == "mysql").unwrap();
+        assert_eq!(mysql.address, "10.0.0.30:3306");
+        let pg = items.iter().find(|item| item.type_code == "postgresql").unwrap();
+        assert_eq!(pg.address, "10.0.0.30:5432");
+        let nginx = items.iter().find(|item| item.type_code == "nginx").unwrap();
+        assert_eq!(nginx.address, "10.0.0.30:80");
+        assert!(items.iter().all(|item| item.confidence == CONFIDENCE_HIGH));
     }
 
     #[test]

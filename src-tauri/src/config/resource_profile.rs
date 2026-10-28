@@ -586,6 +586,123 @@ const MONGODB_PROFILE: Profile = Profile {
     ],
 };
 
+// ─────────────────────────── MySQL / MariaDB ───────────────────────────
+//
+// 协议深度指标需要驱动与账号（v1 未内置 MySQL 客户端采集），先走「探活 + SSH 只读健康检查」，
+// 与 kafka / tomcat / mongodb 同口径；服务名 mysql8 / mariadb / mysqld.service 均可识别。
+
+const MYSQL_PROFILE: Profile = Profile {
+    type_code: "mysql",
+    label: "MySQL / MariaDB",
+    kind: "middleware",
+    default_port: 3306,
+    data_plane: DataPlane::Probe,
+    requires_credential: false,
+    address_hint: "10.0.0.21:3306",
+    params_hint: "ssh_service：主机服务名（默认 mysql）；data_dir：数据目录（查磁盘水位）",
+    probe_path: "",
+    metrics: &[
+        PORT_UP,
+        PORT_PROBE_LATENCY,
+        m("client_connections", "客户端连接数", "个", 0, ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, true),
+        PROCESS_CPU_PCT,
+        PROCESS_RSS_MB,
+        OPEN_FDS,
+        DISK_USED_PCT_DIAG,
+    ],
+    runbook: &[
+        "端口不可达：确认 mysqld 进程与监听地址（bind-address）、防火墙与 Docker 端口映射",
+        "连接数持续升高：应用连接池泄漏或慢查询堆积，查 SHOW PROCESSLIST 与 max_connections",
+        "数据盘水位高：清理 binlog / 慢日志，确认是否开启过期清理",
+    ],
+};
+
+// ─────────────────────────── PostgreSQL ───────────────────────────
+
+const POSTGRESQL_PROFILE: Profile = Profile {
+    type_code: "postgresql",
+    label: "PostgreSQL",
+    kind: "middleware",
+    default_port: 5432,
+    data_plane: DataPlane::Probe,
+    requires_credential: false,
+    address_hint: "10.0.0.22:5432",
+    params_hint: "ssh_service：主机服务名（默认 postgresql）；data_dir：数据目录（查磁盘水位）",
+    probe_path: "",
+    metrics: &[
+        PORT_UP,
+        PORT_PROBE_LATENCY,
+        m("client_connections", "客户端连接数", "个", 0, ROLE_DIAGNOSTIC, NO_THRESHOLD, NO_THRESHOLD, true),
+        PROCESS_CPU_PCT,
+        PROCESS_RSS_MB,
+        OPEN_FDS,
+        DISK_USED_PCT_DIAG,
+    ],
+    runbook: &[
+        "端口不可达：确认 postmaster 进程与 listen_addresses、pg_hba 配置",
+        "连接数升高：检查连接池与 idle in transaction，查 pg_stat_activity",
+        "数据盘水位高：清理 WAL / 临时文件，确认归档与 autovacuum 状态",
+    ],
+};
+
+// ─────────────────────────── Nginx ───────────────────────────
+
+const NGINX_PROFILE: Profile = Profile {
+    type_code: "nginx",
+    label: "Nginx",
+    kind: "middleware",
+    default_port: 80,
+    data_plane: DataPlane::Probe,
+    requires_credential: false,
+    address_hint: "10.0.0.23:80",
+    params_hint: "ssh_service：主机服务名（默认 nginx）；data_dir：日志目录（查磁盘水位）",
+    probe_path: "",
+    metrics: &[
+        PORT_UP,
+        PORT_PROBE_LATENCY,
+        PROCESS_CPU_PCT,
+        PROCESS_RSS_MB,
+        OPEN_FDS,
+        DISK_USED_PCT_DIAG,
+    ],
+    runbook: &[
+        "端口不可达：确认 nginx 进程、监听端口与 upstream 配置",
+        "进程 CPU/句柄高：检查长连接与日志轮转，确认 worker_connections 是否被打满",
+        "数据盘水位高：清理 access/error 日志，确认 logrotate 生效",
+    ],
+};
+
+// ─────────────────────────── 主机应用（连接观测） ───────────────────────────
+//
+// 业务应用没有可枚举的默认端口，只能由依赖推断的「连接观测」建出主机应用节点：
+// 监听进程与已纳管中间件存在 established 连接 ⇒ 认为它是业务应用。
+// 只给「中」置信度，不自动纳管，用户在「自动发现」弹窗里手动勾选导入。
+
+const HOST_APP_PROFILE: Profile = Profile {
+    type_code: "host-app",
+    label: "主机应用（观测）",
+    kind: "app",
+    default_port: 0,
+    data_plane: DataPlane::Probe,
+    requires_credential: false,
+    address_hint: "自动观测得到 host:port（一般无需手填）",
+    params_hint: "ssh_service：主机进程名（可选）；probe_url：应用健康检查地址",
+    probe_path: "/",
+    metrics: &[
+        PORT_UP,
+        PORT_PROBE_LATENCY,
+        PROCESS_CPU_PCT,
+        PROCESS_RSS_MB,
+        OPEN_FDS,
+        DISK_USED_PCT_DIAG,
+    ],
+    runbook: &[
+        "应用端口不可达：确认进程是否存活、监听地址与端口映射",
+        "进程 CPU/内存持续升高：结合业务日志定位热点，确认是否需扩容",
+        "句柄数逼近上限：检查连接/文件是否泄漏",
+    ],
+};
+
 // ─────────────────────────── 通用 HTTP 探活 ───────────────────────────
 
 const GENERIC_HTTP_PROFILE: Profile = Profile {
@@ -727,6 +844,10 @@ pub fn all_profiles() -> &'static [Profile] {
         MINIO_PROFILE,
         HAPROXY_PROFILE,
         MONGODB_PROFILE,
+        MYSQL_PROFILE,
+        POSTGRESQL_PROFILE,
+        NGINX_PROFILE,
+        HOST_APP_PROFILE,
         GENERIC_HTTP_PROFILE,
         APP_PROFILE,
         EXPORTER_PROFILE,
@@ -825,12 +946,18 @@ mod tests {
             "minio",
             "haproxy",
             "mongodb",
+            "mysql",
+            "postgresql",
+            "nginx",
+            "host-app",
             "app",
         ] {
             assert!(profile_for(code).is_some(), "缺少类型 {code}");
         }
         assert!(profile_for("REDIS").is_some());
-        assert!(profile_for(" nginx ").is_none());
+        // 前后空格会被 trim 掉（服务名/手工输入容错）
+        assert!(profile_for(" nginx ").is_some());
+        assert!(profile_for("unknown-type").is_none());
     }
 
     #[test]
