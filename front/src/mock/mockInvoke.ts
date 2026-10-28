@@ -332,45 +332,6 @@ function resolveMockSecretPlaceholders(raw: string): string {
 }
 
 /**
- * IPv4 字面量是否属于内网/保留地址——对应后端 `ip_is_blocked` 的 v4 分支
- * （`widget.rs:430-439`：环回 / 私有 / 链路本地 / 组播 / 未指定 / 0.0.0.0-8）。
- * mock 不做 DNS，只能按字面量判；域名解析出的内网 IP 无法模拟（见回报「不可模拟清单」）。
- */
-function mockIpv4IsBlocked(v4: string): boolean {
-    const parts = v4.split('.')
-    if (parts.length !== 4) return false
-    const nums = parts.map((p) => Number(p))
-    if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
-    const [a, b] = nums
-    return (
-        a === 127 || // 环回 127.0.0.0/8
-        a === 10 || // 私有 10.0.0.0/8
-        (a === 192 && b === 168) || // 私有 192.168.0.0/16
-        (a === 172 && b >= 16 && b <= 31) || // 私有 172.16.0.0/12
-        (a === 169 && b === 254) || // 链路本地 169.254.0.0/16
-        a === 0 // 0.0.0.0/8（含未指定）
-    )
-}
-
-/**
- * 主机**字面量**是否属于内网/保留地址（mock 无 DNS）：
- * 覆盖 `localhost`（含 `*.localhost`）、`ip_is_blocked` 的 v4 分支、`::1` 环回、`::ffff:a.b.c.d` 映射。
- * **不覆盖**：域名解析结果、`fc00::/7`、其余 v6 组播/未指定形态——见回报「不可模拟清单」。
- */
-function mockHostIsBlockedLiteral(hostname: string): boolean {
-    const host = hostname.replace(/^\[/, '').replace(/\]$/, '').toLowerCase()
-    if (host === 'localhost' || host.endsWith('.localhost')) return true
-    if (host === '::1' || /^(0:){7}1$/.test(host)) return true
-    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
-    if (mapped) {
-        const hi = parseInt(mapped[1], 16)
-        const lo = parseInt(mapped[2], 16)
-        return mockIpv4IsBlocked([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'))
-    }
-    return mockIpv4IsBlocked(host)
-}
-
-/**
  * mock 模式的内存会话表（对齐后端 `ops_chat_session` 行）：
  * 会话相关命令**全部**落到它上面 —— 否则 create/archive/rename 各自临时造对象、改完即丢，
  * 「改名成功 → list 回读一致」「空标题被拦 → 内存标题未变」这类断言在 mock 下会失真（假成功）。
@@ -1621,8 +1582,7 @@ export async function handleMockCommand<T = unknown>(
             10_000,
         )
         // ⑥ 目标校验：主机**不做任何白名单校验**（后端 task-41 删除域名白名单后两边一致）；
-        //    仅 http/https（`widget.rs:471`）；「允许访问内网地址」显式 false 时拒内网/保留地址
-        //    字面量（`widget.rs:503`，mock 无 DNS 故只判字面量）
+        //    仅 http/https（`widget.rs:471`）；内网/保留地址为内置放行（无用户开关），mock 不做拦截
         const parsedTarget = ((): URL => {
             try {
                 return new URL(resolvedUrl)
@@ -1633,23 +1593,6 @@ export async function handleMockCommand<T = unknown>(
         })()
         if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
             throw new Error('仅允许 http/https 协议')
-        }
-        // 开关语义同后端（`widget.rs:665-667`）：未配置或非 "false" 都视为开启
-        const intranetAllowed =
-            String(
-                mock.mockConfigList.find((c) => c.configKey === 'widgetHttpAllowIntranet')?.configValue ?? '',
-            ) !== 'false'
-        if (!intranetAllowed && mockHostIsBlockedLiteral(parsedTarget.hostname)) {
-            const displayHost = (() => {
-                try {
-                    return new URL(String(req.url ?? '')).hostname
-                } catch {
-                    return '?'
-                }
-            })()
-            throw new Error(
-                `禁止访问内网/保留地址（${displayHost} 解析含受限 IP）。如需访问内网服务（如自建监控 / 指标服务），请确认 设置 → 运维配置 → 看板 的「允许访问内网地址」已开启（默认开启）`,
-            )
         }
         // Mock：回一段假 JSON（形状对齐真实响应 { status, body }），供看板开发联调
         // （`url` 保持占位符形式；`timeoutMs` 是夹取后的回显，真实响应的 body 是上游原文、无此字段）

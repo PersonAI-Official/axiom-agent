@@ -98,8 +98,6 @@ export type SettingsForm = {
     opsVirusFilePattern: string
     /** 看板 HTTP 请求头白名单（每行一个头名，大小写不敏感）：在内置放行的三头之外**追加**放行；空 = 只有内置三头 */
     widgetHttpHeaderAllowlist: string
-    /** 允许看板访问内网地址（默认开：目标解析到内网/保留地址时放行） */
-    widgetHttpAllowIntranet: boolean
     notifyDisplayEnabled: boolean
     usageLevel: UsageLevel
     keyboardShortcuts: ShortcutMap
@@ -168,8 +166,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         opsVirusFilePattern: DEFAULT_OPS_VIRUS_FILE_PATTERN,
         // 空 = 只有内置三头 authorization/content-type/accept（追加放行，不是「全部拒绝」也不是「取代内置头」）
         widgetHttpHeaderAllowlist: '',
-        // 缺省视为开启（与后端解析规则一致：显式 false 才关闭）
-        widgetHttpAllowIntranet: true,
         notifyDisplayEnabled: true,
         usageLevel: 'basic',
         keyboardShortcuts: parseShortcutConfig(),
@@ -299,8 +295,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 opsVirusFilePattern: configMap['opsVirusFilePattern'] || DEFAULT_OPS_VIRUS_FILE_PATTERN,
                 // 未配置 = 空串（后端仍按内置三头放行），不在前端补默认值以免「看起来已配置」
                 widgetHttpHeaderAllowlist: configMap['widgetHttpHeaderAllowlist'] || '',
-                // 缺省（未配置过）默认允许，显式 false 关闭
-                widgetHttpAllowIntranet: configMap['widgetHttpAllowIntranet'] !== 'false',
                 // 通知显示：缺省（未配置过）默认显示
                 notifyDisplayEnabled: configMap['notifyDisplayEnabled'] !== 'false',
                 // 使用等级：缺省回退初级（与后端解析规则一致）
@@ -534,7 +528,6 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                     opsVirusFilePattern: settingsForm.value.opsVirusFilePattern,
                     // 规范化：逐行 trim、丢空行；非法头名已在上面的校验里拦下（不会静默过滤）
                     widgetHttpHeaderAllowlist: normalizeHeaderAllowlist(settingsForm.value.widgetHttpHeaderAllowlist),
-                    widgetHttpAllowIntranet: settingsForm.value.widgetHttpAllowIntranet,
                 })
             }
             if (currentTab === 'soul') {

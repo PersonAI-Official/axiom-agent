@@ -1184,7 +1184,7 @@ const DB_REJECT_LEVEL_OPTIONS = [
         <el-tab-pane label="看板" name="board">
             <section class="section-block">
                 <div class="section-title">看板配置</div>
-                <p class="section-desc">控制看板能从外部接口取到什么数据：请求头按名单放行，内网地址可单独放开或收紧。</p>
+                <p class="section-desc">控制看板能从外部接口取到什么数据：请求头按名单放行；内网地址为内置放行，无需配置。</p>
                 <div class="section-grid">
                     <el-form-item class="span-2">
                         <template #label>
@@ -1212,21 +1212,6 @@ const DB_REJECT_LEVEL_OPTIONS = [
                         <div class="hint">
                             在内置放行 authorization / content-type / accept 之外，追加放行下列请求头名；留空 = 只有内置三头。头名须为 RFC 7230 token（不含冒号、空格、换行），空行与 # 开头的注释行忽略，存在非法行时保存会被拦下
                         </div>
-                    </el-form-item>
-                    <el-form-item class="span-2">
-                        <template #label>
-                            <span>允许访问内网地址</span>
-                            <el-tooltip
-                                content="看板拉取的数据接口部署在内网（域名解析到 10.x、192.168.x 等保留地址）时的处理：默认允许，直接放行；关闭后恢复严格防护，解析到内网/保留地址一律拒绝。"
-                                placement="top"
-                            >
-                                <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                            </el-tooltip>
-                        </template>
-                        <el-switch
-                            :model-value="props.form.widgetHttpAllowIntranet"
-                            @update:model-value="(value: boolean) => updateForm('widgetHttpAllowIntranet', value)"
-                        />
                     </el-form-item>
                 </div>
             </section>

@@ -212,7 +212,7 @@ function stableKey(value: unknown): string {
 
 /**
  * HTTP 数据源（特殊 source）：受控外网取数代理，走 widget_http_fetch 命令。
- * **主机不限制**（任意 http/https；内网/保留地址由「允许访问内网地址」开关控制，Rust 侧校验）；
+ * **主机不限制**（任意 http/https；内网/保留地址为内置放行，无用户开关，Rust 侧只校验协议）；
  * 请求头白名单在 设置 → 运维配置 → 看板 → 请求头白名单 维护（system_config.widgetHttpHeaderAllowlist）；
  * 参数在此白名单化（形状固定），headers 全量透传（仅做字符串值过滤，**头名原样透传**），
  * 放行/拒绝一律由 Rust 侧按请求头白名单判定（大小写不敏感匹配，未放行的头名按调用方原始写法点名报错）。

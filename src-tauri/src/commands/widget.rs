@@ -245,9 +245,9 @@ pub async fn restore_pinned_windows(
 // window.axiom.getData('http', ...) 经 widgetBridge 转发到本命令，是本机
 // 为看板发起外部 HTTP 请求的唯一出口。管控：
 // 1. **主机不限制**：任何 http/https 主机都可请求（用户决定：看板组件不必登记域名）
-// 2. SSRF 防护：仅 http/https；回环/私网/链路本地/组播/未指定地址默认拒绝（域名先 DNS 解析再逐 IP 校验）；
-//    应用为本地单机部署，「允许访问内网地址」默认开启
-//    （system_config.widgetHttpAllowIntranet 置 false 关闭），内网服务（如自建监控服务）可直接使用
+// 2. 协议限制：仅 http/https；内网/保留地址**一律放行**（内置默认行为：应用为本地单机部署，
+//    看板常访问自建监控 / 指标服务，不提供用户开关；system_config 不再读写
+//    widgetHttpAllowIntranet）
 // 3. 方法白名单 GET/POST；请求头放行集合 = 内置 Authorization / Content-Type / Accept
 //    ∪ system_config.widgetHttpHeaderAllowlist（每行一个头名，大小写不敏感，忽略空行与
 //    # 注释；**追加放行**——登记业务头不会取消内置头）；未放行的头 → 明确报错并点名，不静默丢弃
@@ -258,9 +258,6 @@ pub async fn restore_pinned_windows(
 
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
-
-/// 系统配置键：是否允许目标解析到内网/保留地址（默认允许，置 "false" 关闭）
-pub const WIDGET_HTTP_ALLOW_INTRANET_KEY: &str = "widgetHttpAllowIntranet";
 
 /// 系统配置键：看板 HTTP 请求头放行名单（每行一个头名，大小写不敏感，忽略空行与 `#` 注释；
 /// 空/未配置 = 回退 `DEFAULT_WIDGET_HTTP_HEADER_ALLOWLIST`，保证既有看板向后兼容）
@@ -387,14 +384,14 @@ fn ip_is_blocked(ip: IpAddr) -> bool {
     }
 }
 
-/// 校验目标 URL：scheme + （可选）解析后逐 IP SSRF 检查。**不做主机白名单校验**——
+/// 校验目标 URL：scheme + （可选）解析后逐 IP 检查。**不做主机白名单校验**——
 /// 主机不受限（用户决定），这里只负责协议与内网/保留地址闸门。
 ///
 /// `display_host` 仅用于错误信息回显（占位符形式的原始 host）：
 /// 密钥占位符替换发生在校验前，错误消息若回显解析后的 host 可能携带密钥，
 /// 经 iframe 的 catch 回流到看板造成泄露，因此一律以占位符形式展示。
-/// `allow_intranet` 为用户在设置中开启的「允许访问内网地址」：开启时跳过
-/// DNS 解析与内网地址拒绝（企业内网服务场景）。
+/// `allow_intranet` 目前恒为 `true`（内网一律放行是内置默认行为，用户开关已移除），
+/// 保留参数是为了让上游/单测仍能覆盖严格的 SSRF 拒绝分支。
 async fn validate_http_target(
     url: url::Url,
     display_host: &str,
@@ -404,7 +401,7 @@ async fn validate_http_target(
         return Err(AppError::Validation("仅允许 http/https 协议".into()));
     }
     if allow_intranet {
-        // 用户明确放行内网：跳过解析与内网地址拒绝，其余门禁（scheme/重定向校验）照常
+        // 内网默认放行：跳过解析与内网地址拒绝，其余门禁（scheme/重定向校验）照常
         return Ok(url);
     }
     let host = url
@@ -428,7 +425,7 @@ async fn validate_http_target(
     }
     if ips.iter().any(|ip| ip_is_blocked(*ip)) {
         return Err(AppError::Validation(format!(
-            "禁止访问内网/保留地址（{display_host} 解析含受限 IP）。如需访问内网服务（如自建监控 / 指标服务），请确认 设置 → 运维配置 → 看板 的「允许访问内网地址」已开启（默认开启）"
+            "禁止访问内网/保留地址（{display_host} 解析含受限 IP）"
         )));
     }
     Ok(url)
@@ -506,14 +503,9 @@ pub async fn widget_http_fetch(
     req: WidgetHttpFetchReq,
 ) -> Result<Res<WidgetHttpFetchRes>, AppError> {
     // 主机不限制（不做域名白名单校验，用户决定）。
-    // 「允许访问内网地址」全局开关（默认开，显式 false 才关闭）：
-    // 本应用为本地单机部署，内网服务是常见场景；
-    // 关闭后对解析到内网/保留地址的目标恢复拒绝（严格 SSRF 防护）
-    let allow_intranet = state
-        .get_config_value(WIDGET_HTTP_ALLOW_INTRANET_KEY)
-        .await
-        .as_deref()
-        != Some("false");
+    // 内网/保留地址一律放行：内置默认行为（本应用为本地单机部署，看板常访问自建监控 /
+    // 指标服务），不再提供用户开关，system_config 也不再读写 widgetHttpAllowIntranet。
+    let allow_intranet = true;
 
     let method = req.method.clone().unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
     if method != "GET" && method != "POST" {
