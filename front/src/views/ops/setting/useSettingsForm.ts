@@ -1,7 +1,7 @@
 import { ref, computed, watch, type Ref } from 'vue'
 import { ElLoading, ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
-import type { LocalHighModelFormItem, LocalHighModelVo } from '@/api/moudels/config'
+import type { LocalModelTier, LocalProviderFormItem, LocalProviderVo } from '@/api/moudels/config'
 import { normalizeLevel, type UsageLevel } from '../stores/config'
 import { parseShortcutConfig, setShortcutBindings, type ShortcutMap } from '../stores/keyboardShortcuts'
 import { headerAllowlistBlockingError, normalizeHeaderAllowlist } from './headerAllowlist'
@@ -41,6 +41,170 @@ export const DEFAULT_OPS_VIRUS_FILE_PATTERN =
 export const EMBEDDING_VENDOR_REMOTE = 'server_remote'
 export const EMBEDDING_VENDOR_CUSTOM = 'openai'
 
+// ─── 本地模型供应商（历史 localModelHighList 自动折算） ───
+
+/** 档位归一化：兼容中文/大写/medium 写法，非法值回退高档 */
+export const normalizeLocalTier = (raw: unknown): LocalModelTier => {
+    const v = String(raw ?? '').trim().toLowerCase()
+    if (['low', 'l', '低', '低档'].includes(v)) return 'low'
+    if (['middle', 'medium', 'mid', 'm', '中', '中档'].includes(v)) return 'middle'
+    return 'high'
+}
+
+/** 生成供应商稳定标识（编辑/删除与密钥沿用匹配） */
+export const newProviderId = () => `provider-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+
+/** 由接入地址推导供应商显示名（与后端 derive_provider_name 口径一致） */
+export const deriveProviderName = (url: string) => {
+    const lower = (url || '').trim().toLowerCase()
+    const keywords: Array<[string, string]> = [
+        ['deepseek', 'DeepSeek'],
+        ['dashscope', '通义千问'],
+        ['aliyuncs', '通义千问'],
+        ['bigmodel', '智谱GLM'],
+        ['moonshot', 'Kimi'],
+        ['minimax', 'MiniMax'],
+        ['volces', '火山'],
+        ['volcengine', '火山'],
+        ['openrouter', 'OpenRouter'],
+        ['openai', 'OpenAI'],
+        ['baidubce', '百度千帆'],
+        ['qianfan', '百度千帆'],
+    ]
+    const hit = keywords.find(([kw]) => lower.includes(kw))
+    if (hit) return hit[1]
+    const authority = lower.includes('://') ? lower.split('://')[1] : lower
+    const hostWithPort = authority.split(/[/?]/)[0] || ''
+    const host = hostWithPort.startsWith('[')
+        ? hostWithPort.split(']')[0].slice(1)
+        : hostWithPort.split(':')[0]
+    if (!host) return '自定义供应商'
+    const octets = host.split('.').map((s) => Number(s))
+    const isPrivateIp = octets.length === 4
+        && octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)
+        && (octets[0] === 127
+            || octets[0] === 10
+            || octets[0] === 0
+            || (octets[0] === 192 && octets[1] === 168)
+            || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31))
+    if (host === 'localhost' || host.endsWith('.local') || host === '0.0.0.0' || isPrivateIp) return '本地部署'
+    return host
+}
+
+/**
+ * 解析供应商列表配置（新键 localModelProviders）。
+ * 密钥读取时置空并只保留 apiKeySet 标记（后端下发掩码），保存时留空即沿用旧密钥。
+ */
+const parseLocalProviders = (raw: string): LocalProviderFormItem[] => {
+    try {
+        const list = JSON.parse(raw || '[]')
+        if (!Array.isArray(list)) return []
+        return list
+            .filter((p: any) => p && (p.url || p.name))
+            .map((p: any) => ({
+                id: String(p.id || newProviderId()),
+                builtinId: String(p.builtinId || ''),
+                name: String(p.name || ''),
+                url: String(p.url || ''),
+                apiKey: '',
+                apiKeySet: Boolean(p.apiKeySet) || Boolean(p.apiKey),
+                envKey: String(p.envKey || ''),
+                protocol: 'openai' as const,
+                models: Array.isArray(p.models)
+                    ? p.models
+                        .filter((m: any) => m && (m.code || m.name))
+                        .map((m: any) => ({
+                            code: String(m.code || m.name || ''),
+                            name: String(m.name || ''),
+                            tier: normalizeLocalTier(m.tier),
+                            multimodal: m.multimodal === undefined ? true : Boolean(m.multimodal),
+                            contextLength: Number(m.contextLength) || 0,
+                        }))
+                    : [],
+            }))
+    } catch {
+        return []
+    }
+}
+
+/**
+ * 历史数据折算：旧 localModelHighList / 旧单键 → 供应商列表。
+ * 同一接入地址合并为一个供应商，历史模型按高档（high）处理，密钥保留「已配置」标记。
+ */
+const legacyProvidersFromConfig = (configMap: Record<string, string>): LocalProviderFormItem[] => {
+    const legacyLocalUrl = configMap['localModelUrl'] || ''
+    const legacyLocalKeyConfigured = configMap['localModelApiKey'] === '******'
+    const legacyLocalKey = legacyLocalKeyConfigured ? '' : (configMap['localModelApiKey'] || '')
+    const legacyHighName = configMap['localModelHighName'] || ''
+    const legacyHighUrl = configMap['localModelHighUrl'] || legacyLocalUrl
+    const legacyHighKeyConfigured = configMap['localModelHighApiKey'] === '******' || legacyLocalKeyConfigured
+    const legacyHighKey = legacyHighKeyConfigured ? '' : (configMap['localModelHighApiKey'] || legacyLocalKey)
+    const legacyMultimodal = configMap['localModelHighMultimodal']
+        ? configMap['localModelHighMultimodal'] === 'true'
+        : true
+    const legacyContextLength = Number(configMap['localModelHighContextLength']) || 0
+
+    type LegacyItem = { name: string, url: string, apiKey: string, apiKeySet: boolean, multimodal: boolean, contextLength: number }
+    let items: LegacyItem[] = []
+    try {
+        const rawList = JSON.parse(configMap['localModelHighList'] || '[]')
+        if (Array.isArray(rawList)) {
+            items = rawList
+                .filter((it: any) => it && (it.name || it.url))
+                .map((it: any) => ({
+                    name: String(it.name || ''),
+                    url: String(it.url || ''),
+                    apiKey: '',
+                    apiKeySet: Boolean(it.apiKeySet),
+                    multimodal: it.multimodal === undefined ? true : Boolean(it.multimodal),
+                    contextLength: Number(it.contextLength) || 0,
+                }))
+        }
+    } catch {
+        items = []
+    }
+    if (items.length === 0 && legacyHighName) {
+        items = [{
+            name: legacyHighName,
+            url: legacyHighUrl,
+            apiKey: legacyHighKey,
+            apiKeySet: legacyHighKeyConfigured,
+            multimodal: legacyMultimodal,
+            contextLength: legacyContextLength,
+        }]
+    }
+
+    const providers: LocalProviderFormItem[] = []
+    for (const item of items) {
+        const url = item.url.trim()
+        if (!url || !item.name.trim()) continue
+        let provider = providers.find((p) => p.url.trim().toLowerCase() === url.toLowerCase())
+        if (!provider) {
+            provider = {
+                id: newProviderId(),
+                builtinId: '',
+                name: deriveProviderName(url),
+                url,
+                apiKey: '',
+                apiKeySet: false,
+                envKey: '',
+                protocol: 'openai',
+                models: [],
+            }
+            providers.push(provider)
+        }
+        if (item.apiKeySet) provider.apiKeySet = true
+        provider.models.push({
+            code: item.name.trim(),
+            name: item.name.trim(),
+            tier: 'high',
+            multimodal: item.multimodal,
+            contextLength: item.contextLength,
+        })
+    }
+    return providers
+}
+
 export type SettingsForm = {
     modelVendor: string
     modelUrl: string
@@ -48,7 +212,8 @@ export type SettingsForm = {
     apiKey: string
     modelMultimodal: boolean
     useRemoteModel: boolean
-    localModelHighList: LocalHighModelFormItem[]
+    /** 本地模型供应商（每个供应商维护高/中/低档模型目录） */
+    localModelProviders: LocalProviderFormItem[]
     /** 嵌入模型来源：server_remote=远程网关（默认，服务端托管模型与密钥）/ openai=自定义直连 */
     embeddingVendor: string
     /** 嵌入模型编码：远程为下拉所选模型编码，自定义为服务端要求的模型名 */
@@ -121,7 +286,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         apiKey: '',
         modelMultimodal: false,
         useRemoteModel: true,
-        localModelHighList: [{ name: '', url: '', apiKey: '', apiKeySet: false, multimodal: true, contextLength: 0 }],
+        localModelProviders: [],
         embeddingVendor: EMBEDDING_VENDOR_REMOTE,
         embeddingModelCode: '',
         embeddingModelUrl: '',
@@ -193,49 +358,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
             res.forEach((item: any) => {
                 configMap[item.configKey] = item.configValue
             })
-            // 旧共享键迁移：列表未配置时回退到旧 localModelHigh* 单键与旧 localModelUrl/localModelApiKey 共享键
-            const legacyLocalUrl = configMap['localModelUrl'] || ''
-            const legacyLocalKeyConfigured = configMap['localModelApiKey'] === '******'
-            const legacyLocalKey = legacyLocalKeyConfigured ? '' : (configMap['localModelApiKey'] || '')
-            const legacyHighName = configMap['localModelHighName'] || ''
-            const legacyHighUrl = configMap['localModelHighUrl'] || legacyLocalUrl
-            const legacyHighKeyConfigured = configMap['localModelHighApiKey'] === '******' || legacyLocalKeyConfigured
-            const legacyHighKey = legacyHighKeyConfigured ? '' : (configMap['localModelHighApiKey'] || legacyLocalKey)
-            const legacyMultimodal = configMap['localModelHighMultimodal']
-                ? configMap['localModelHighMultimodal'] === 'true'
-                : true
-            const legacyContextLength = Number(configMap['localModelHighContextLength']) || 0
-            let localModelHighList: LocalHighModelFormItem[] = []
-            try {
-                const rawList = JSON.parse(configMap['localModelHighList'] || '[]')
-                if (Array.isArray(rawList)) {
-                    localModelHighList = rawList
-                        .filter((it: any) => it && (it.name || it.url))
-                        .map((it: any) => ({
-                            name: String(it.name || ''),
-                            url: String(it.url || ''),
-                            apiKey: '',
-                            apiKeySet: Boolean(it.apiKeySet),
-                            multimodal: it.multimodal === undefined ? true : Boolean(it.multimodal),
-                            contextLength: Number(it.contextLength) || 0,
-                        }))
-                }
-            } catch {
-                localModelHighList = []
-            }
-            if (localModelHighList.length === 0 && legacyHighName) {
-                localModelHighList = [{
-                    name: legacyHighName,
-                    url: legacyHighUrl,
-                    apiKey: legacyHighKey,
-                    apiKeySet: legacyHighKeyConfigured,
-                    multimodal: legacyMultimodal,
-                    contextLength: legacyContextLength,
-                }]
-            }
-            if (localModelHighList.length === 0) {
-                localModelHighList = [{ name: '', url: '', apiKey: '', apiKeySet: false, multimodal: true, contextLength: 0 }]
-            }
+            // 供应商配置优先；新键不存在（或为空串）时把历史本地高档模型列表折算为供应商，
+            // 保证老用户升级后模型不丢失（档位记为 high）。
+            const hasProvidersKey = Object.prototype.hasOwnProperty.call(configMap, 'localModelProviders')
+            const localModelProviders = hasProvidersKey
+                ? parseLocalProviders(configMap['localModelProviders'] || '[]')
+                : legacyProvidersFromConfig(configMap)
             settingsForm.value = {
                 modelVendor: configMap['modelVendor'] || 'server_remote',
                 modelUrl: cleanUrl(configMap['modelUrl'] || ''),
@@ -245,7 +373,7 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 useRemoteModel: configMap['useRemoteModel']
                     ? configMap['useRemoteModel'] === 'true'
                     : (configMap['modelVendor'] || 'server_remote') === 'server_remote',
-                localModelHighList,
+                localModelProviders,
                 // 嵌入模型：来源缺省按远程网关；旧库 embeddingModelCode 可能是占位值 default，
                 // 由模型配置页在加载远程模型列表后纠正为真实编码
                 embeddingVendor: configMap['embeddingVendor'] === EMBEDDING_VENDOR_CUSTOM
@@ -305,6 +433,23 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         }
     }
 
+    /** 本地供应商校验：返回首个错误文案，全部合法返回 null（无供应商视为远程模式，不校验） */
+    const localProvidersValidationError = (): string | null => {
+        const providers = settingsForm.value.localModelProviders || []
+        for (let i = 0; i < providers.length; i++) {
+            const provider = providers[i]
+            const label = provider.name.trim() || `供应商 ${i + 1}`
+            if (!provider.url.trim()) return `请填写「${label}」的 API 地址`
+            if (!provider.models.length) return `「${label}」至少配置一个模型`
+            for (let j = 0; j < provider.models.length; j++) {
+                if (!provider.models[j].code.trim()) {
+                    return `请填写「${label}」第 ${j + 1} 个模型的模型编码`
+                }
+            }
+        }
+        return null
+    }
+
     const saveSettings = async () => {
         if (saving.value) {
             return
@@ -319,25 +464,12 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 return
             }
             if (currentTab === 'model') {
-                // 本地模式自动判定：本地高档模型列表有有效行（或旧 useRemoteModel=false）即视为本地模式
-                const localModelHighList = settingsForm.value.localModelHighList || []
-                const localMode = settingsForm.value.useRemoteModel === false
-                    || localModelHighList.some(it => it.name.trim() || it.url.trim())
-                if (localMode) {
-                    for (let i = 0; i < localModelHighList.length; i++) {
-                        const item = localModelHighList[i]
-                        if (!item.name.trim()) {
-                            ElMessage.warning(`请填写第 ${i + 1} 条本地高档模型的名称`)
-                            return
-                        }
-                        if (!item.url.trim()) {
-                            ElMessage.warning(`请填写第 ${i + 1} 条本地高档模型的服务地址`)
-                            return
-                        }
-                        if (!item.apiKey.trim() && !item.apiKeySet) {
-                            ElMessage.warning(`请填写第 ${i + 1} 条本地高档模型的 API Key`)
-                            return
-                        }
+                // 本地模式自动判定：存在供应商卡片即按本地模式保存（无供应商 = 远程模式）
+                if ((settingsForm.value.localModelProviders || []).length > 0) {
+                    const invalid = localProvidersValidationError()
+                    if (invalid) {
+                        ElMessage.warning(invalid)
+                        return
                     }
                 }
                 // 嵌入模型：自定义直连需地址/模型编码/API Key（远程模式由服务端托管，无需填写）
@@ -436,23 +568,30 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
             })
 
             if (currentTab === 'model') {
-                // 本地模式自动判定：本地高档模型列表有有效行（或旧 useRemoteModel=false）即按本地模式保存
-                const localModelHighList = settingsForm.value.localModelHighList || []
-                const localMode = settingsForm.value.useRemoteModel === false
-                    || localModelHighList.some(it => it.name.trim() || it.url.trim())
-                if (localMode) {
-                    // 本地模型模式：可多条高档模型；中/低档走远程网关
-                    const list: LocalHighModelVo[] = localModelHighList.map(it => ({
-                        name: it.name.trim(),
-                        url: it.url.trim(),
-                        apiKey: it.apiKeySet && !it.apiKey.trim() ? '' : it.apiKey.trim(),
-                        apiKeyConfigured: it.apiKeySet && !it.apiKey.trim(),
-                        multimodal: it.multimodal,
-                        contextLength: Number(it.contextLength) || 0,
+                // 存在供应商即本地模式（纯本地或混合）；无供应商 = 远程模式
+                const providers = settingsForm.value.localModelProviders || []
+                if (providers.length > 0) {
+                    // 本地模型模式：供应商 + 高/中/低档模型目录；密钥留空且此前已配置 → 后端沿用旧密钥
+                    const list: LocalProviderVo[] = providers.map(provider => ({
+                        id: provider.id,
+                        builtinId: provider.builtinId,
+                        name: provider.name.trim(),
+                        url: provider.url.trim(),
+                        apiKey: provider.apiKeySet && !provider.apiKey.trim() ? '' : provider.apiKey.trim(),
+                        apiKeyConfigured: provider.apiKeySet && !provider.apiKey.trim(),
+                        envKey: provider.envKey,
+                        protocol: provider.protocol || 'openai',
+                        models: provider.models.map(model => ({
+                            code: model.code.trim(),
+                            name: model.name.trim(),
+                            tier: model.tier,
+                            multimodal: model.multimodal,
+                            contextLength: Number(model.contextLength) || 0,
+                        })),
                     }))
                     await $api.config.updateModelConfig({
                         useRemoteModel: false,
-                        localModelHighList: list,
+                        localModelProviders: list,
                     })
                 } else {
                     // 远程模式：模型由服务端提供，仅记录使用方式与远程服务标识

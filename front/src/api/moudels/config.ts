@@ -24,6 +24,69 @@ export interface ChatModelOption {
     vendor?: string
     /** 计费倍率（仅远程模型由服务端下发，如 0.77 表示 0.77x） */
     rate?: number
+    /** 本地模型档位（high/middle/low；远程模型不携带） */
+    tier?: LocalModelTier
+}
+
+/** 本地模型档位：高档（主对话）/ 中档 / 低档（摘要、标题、风险判定等轻量任务） */
+export type LocalModelTier = 'high' | 'middle' | 'low'
+
+/** 供应商下的模型（设置页编辑态） */
+export interface LocalProviderModelFormItem {
+    /** 模型编码（OpenAI 兼容接口 model 字段） */
+    code: string
+    /** 展示名称（空则回退编码） */
+    name: string
+    /** 档位 */
+    tier: LocalModelTier
+    /** 是否支持多模态 */
+    multimodal: boolean
+    /** 上下文窗口（Token，0 = 未设置） */
+    contextLength: number
+}
+
+/** 本地模型供应商（设置页编辑态） */
+export interface LocalProviderFormItem {
+    /** 稳定标识（uuid），用于编辑/删除与密钥沿用 */
+    id: string
+    /** 内置供应商目录 id；空 = 自定义供应商 */
+    builtinId: string
+    /** 显示名称（空则按地址推导） */
+    name: string
+    /** OpenAI 兼容服务地址 */
+    url: string
+    /** API Key（读取时已掩码） */
+    apiKey: string
+    /** 密钥此前已配置：留空保存表示沿用旧密钥 */
+    apiKeySet: boolean
+    /** 内置目录声明的环境变量名（apiKey 留空时运行时回退） */
+    envKey: string
+    /** 接口协议：当前仅支持 openai */
+    protocol: 'openai'
+    /** 模型目录 */
+    models: LocalProviderModelFormItem[]
+}
+
+/** 供应商下的模型（updateModelConfig 提交项） */
+export interface LocalProviderModelVo {
+    code: string
+    name: string
+    tier: LocalModelTier
+    multimodal: boolean
+    contextLength: number
+}
+
+/** 本地模型供应商（updateModelConfig 提交项） */
+export interface LocalProviderVo {
+    id: string
+    builtinId: string
+    name: string
+    url: string
+    apiKey: string
+    apiKeyConfigured: boolean
+    envKey: string
+    protocol: string
+    models: LocalProviderModelVo[]
 }
 
 /**
@@ -61,6 +124,8 @@ export interface TestLocalModelResult {
     latencyMs: number
     /** 成功为服务端信息摘要（可含模型名称核对提醒），失败为原因说明 */
     message: string
+    /** 服务端返回的可用模型编码（用于「获取可用模型」） */
+    models: string[]
 }
 
 /** 嵌入模型来源：远程网关（服务端托管，默认）/ 自定义直连（OpenAI 兼容接口） */
@@ -111,7 +176,7 @@ const config = {
     getConfigList({params = {}, config: _config = {}} = {}) {
         return invokeCommand<SystemConfigItem[]>('get_config_list', params)
     },
-    async updateModelConfig({useRemoteModel, modelVendor, modelUrl, modelName, apiKey, modelMultimodal, localModelHighList, params = {}, config: _config = {}}: {useRemoteModel?: boolean, modelVendor?: string, modelUrl?: string, modelName?: string, apiKey?: string, modelMultimodal?: boolean, localModelHighList?: LocalHighModelVo[], params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
+    async updateModelConfig({useRemoteModel, modelVendor, modelUrl, modelName, apiKey, modelMultimodal, localModelProviders, localModelHighList, params = {}, config: _config = {}}: {useRemoteModel?: boolean, modelVendor?: string, modelUrl?: string, modelName?: string, apiKey?: string, modelMultimodal?: boolean, localModelProviders?: LocalProviderVo[], localModelHighList?: LocalHighModelVo[], params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
         return await invokeCommand('update_model_config', {
             useRemoteModel,
             modelVendor,
@@ -119,6 +184,7 @@ const config = {
             modelName,
             apiKey,
             modelMultimodal,
+            localModelProviders,
             localModelHighList,
             ...params,
         })
@@ -308,16 +374,24 @@ const config = {
      * 测试自定义模型连通性（GET {url}/models，轻量无推理耗时；
      * 使用表单当前值，未保存也可测试；apiKey 留空且 apiKeySet=true 时后端按名称沿用已存密钥）
      */
-    async testLocalModel({name, url, apiKey, apiKeySet, params = {}, config: _config = {}}: {name?: string, url?: string, apiKey?: string, apiKeySet?: boolean, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
+    async testLocalModel({name, url, apiKey, apiKeySet, providerId, envKey, params = {}, config: _config = {}}: {name?: string, url?: string, apiKey?: string, apiKeySet?: boolean, providerId?: string, envKey?: string, params?: Record<string, unknown>, config?: Record<string, unknown>} = {}) {
         return await invokeCommand<TestLocalModelResult>('test_local_model', {
             config: {
                 name,
                 url,
                 apiKey,
                 apiKeyConfigured: Boolean(apiKeySet),
+                providerId,
+                envKey,
             },
             ...params,
         })
+    },
+    /**
+     * 检查环境变量是否存在（内置供应商「留空使用环境认证」提示；仅返回变量名，不读值）
+     */
+    checkEnvKeys(keys: string[]): Promise<string[]> {
+        return invokeCommand<string[]>('check_env_keys', { keys })
     },
     /**
      * 更新嵌入模型配置

@@ -48,16 +48,28 @@ export const mockConfigList = [
     { id: '50', configKey: 'opsReportMonthlyTime', configValue: '00:15' },
     {
         id: '51',
-        configKey: 'localModelHighList',
-        configValue: '[{"name":"qwen2.5:72b","url":"http://localhost:11434/v1","apiKeySet":true,"multimodal":true,"contextLength":32768}]',
+        configKey: 'localModelProviders',
+        configValue: JSON.stringify([
+            {
+                id: 'mock-provider-local',
+                name: '本地部署',
+                url: 'http://localhost:11434/v1',
+                apiKey: '',
+                protocol: 'openai',
+                models: [
+                    { code: 'qwen2.5:72b', name: 'Qwen2.5 72B', tier: 'high', multimodal: true, contextLength: 32768 },
+                    { code: 'qwen2.5:32b', name: 'Qwen2.5 32B', tier: 'low', multimodal: false, contextLength: 32768 },
+                ],
+            },
+        ]),
     },
 ]
 
 export const mockChatModels = [
     { code: 'deepseek-v3', name: 'DeepSeek V3', contextLength: 65536, multimodal: true, type: 'remote', vendor: 'DeepSeek', rate: 0.39 },
     { code: 'qwen-max', name: '通义千问 Max', contextLength: 32768, multimodal: true, type: 'remote', vendor: '通义千问', rate: 0.77 },
-    { code: 'qwen2.5:72b', name: 'qwen2.5:72b', contextLength: 32768, multimodal: true, type: 'local', vendor: '本地部署' },
-    { code: 'qwen2.5:32b', name: 'qwen2.5:32b', contextLength: 32768, multimodal: false, type: 'local', vendor: '本地部署' },
+    { code: 'qwen2.5:72b', name: 'Qwen2.5 72B', contextLength: 32768, multimodal: true, type: 'local', vendor: '本地部署', tier: 'high' },
+    { code: 'qwen2.5:32b', name: 'Qwen2.5 32B', contextLength: 32768, multimodal: false, type: 'local', vendor: '本地部署', tier: 'low' },
 ]
 
 export const mockEmbeddingVendors = [

@@ -1,6 +1,6 @@
 //! 模型上下文窗口缓存与解析器
 //!
-//! 缓存远程网关 / 本地配置的高档模型上下文窗口（`context_length`），
+//! 缓存远程网关 / 本地供应商模型的上下文窗口（`context_length`），
 //! 供短期记忆压缩按「真实窗口 × 触发占比」计算预算（trait 注入引擎层）。
 //! 缓存无数据时解析返回 None，由引擎回退保守默认窗口
 //! （`crab_chatagent::util::FALLBACK_MODEL_CONTEXT_WINDOW`）。
@@ -18,7 +18,7 @@ use crate::commands::model_config;
 pub struct ModelContextWindowCache {
     /// 远程网关高档模型（get_chat_models 成功 / 启动刷新成功后整体替换）
     pub remote: BTreeMap<String, usize>,
-    /// 本地配置高档模型（本地模型配置变更 / 启动时重建）
+    /// 本地供应商模型（本地模型配置变更 / 启动时重建）
     pub local: BTreeMap<String, usize>,
 }
 
@@ -66,16 +66,16 @@ impl ModelContextWindowResolver for CachedModelContextWindowResolver {
     }
 }
 
-/// 用本地高档模型配置重建缓存的 local 部分（含 context_length > 0 的条目）
+/// 用本地供应商模型配置重建缓存的 local 部分（含 context_length > 0 的条目）
 pub async fn refresh_local_context_windows(
     system_config_mapper: &Arc<dyn SystemConfigMapper>,
     cache: &SharedModelContextWindowCache,
 ) {
-    let models = model_config::read_local_high_models(system_config_mapper).await;
+    let models = model_config::read_local_models(system_config_mapper).await;
     let local: BTreeMap<String, usize> = models
         .into_iter()
-        .filter(|m| m.context_length > 0 && !m.name.trim().is_empty())
-        .map(|m| (m.name.trim().to_lowercase(), m.context_length as usize))
+        .filter(|m| m.context_length > 0 && !m.code.trim().is_empty())
+        .map(|m| (m.code.trim().to_lowercase(), m.context_length as usize))
         .collect();
     if let Ok(mut guard) = cache.write() {
         guard.local = local;

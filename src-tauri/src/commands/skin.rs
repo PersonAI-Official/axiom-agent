@@ -8,6 +8,9 @@ use tauri::{AppHandle, Emitter, State};
 use crab_skin::{SkinManifest, DEFAULT_SKIN_JSON};
 use crab_serverapi::gateway::QualityType;
 
+use crate::commands::chat::stream_chat::{
+    build_chat_ai_model_config, resolve_model_mode, ModelMode, ModelTier,
+};
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 use crate::updater::{PRODUCT_CODE, PRODUCT_VERSION};
@@ -467,14 +470,13 @@ pub async fn ai_generate_skin(
     let model_name = state.get_config_value("modelName").await.unwrap_or_default();
     let api_key = state.get_config_value("apiKey").await.unwrap_or_default();
 
-    let use_server_remote = model_vendor.eq_ignore_ascii_case("server_remote");
-    let effective_vendor = if model_vendor.is_empty() {
-        "openai".to_string()
-    } else {
-        model_vendor.clone()
+    // 模型是否已配置：与对话/标题生成同口径——本地供应商目录、远程服务标识或旧直连 modelName
+    let model_configured = match resolve_model_mode(&state.system_config_mapper, &model_vendor).await {
+        ModelMode::Remote => !model_vendor.is_empty(),
+        ModelMode::Local => true,
+        ModelMode::Direct => !model_name.is_empty(),
     };
-
-    if model_name.is_empty() || (!use_server_remote && api_key.is_empty()) {
+    if !model_configured {
         return Err(AppError::Business("请先配置AI模型".into()));
     }
 
@@ -514,36 +516,42 @@ pub async fn ai_generate_skin(
     let mut ctx = crab_chatmodel::ChatContextManager::new();
     ctx.add_user_message(&format!("{}\n\n{}", system_prompt, user_prompt));
 
-    // server_remote 模式下需要补充远程授权参数，并用 serverurl 兜底模型地址（对齐 stream_chat 的构建逻辑）
+    // 与对话统一选型：皮肤生成属于中档任务。本地模式使用用户标注的中档模型
+    // （缺失时按最近档位回退），远程模式仍按 server_remote 中档质量参数选型。
+    let model_config = build_chat_ai_model_config(
+        &model_vendor,
+        &model_name,
+        &model_url,
+        &api_key,
+        &state.system_config_mapper,
+        ModelTier::Middle,
+        None,
+    )
+    .await;
     let mut builder = crab_chatmodel::ChatAiModelBuilder::new()
-        .vendor(&effective_vendor)
-        .model_code(&model_name)
-        .api_key(&api_key)
-        .model_url(&model_url)
+        .vendor(
+            model_config
+                .vendor
+                .clone()
+                .unwrap_or_else(|| "openai".to_string()),
+        )
+        .model_code(model_config.model_code.clone().unwrap_or_default())
         .quality(QualityType::Middle)
         .context_manager(ctx);
-    if use_server_remote {
-        let remote_key = match state.get_config_value("serverAuthRemoteKey").await {
-            Some(v) if !v.is_empty() => v,
-            _ => state
-                .get_config_value("serverAuthToken")
-                .await
-                .unwrap_or_default(),
-        };
-        let client_id = state
-            .get_config_value("serverAuthClientId")
-            .await
-            .unwrap_or_default();
-        let public_key = state
-            .get_config_value("serverAuthPublicKey")
-            .await
-            .unwrap_or_default();
-        let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
-        builder = builder
-            .remote_server_api_key(&remote_key)
-            .client_id(&client_id)
-            .public_key(&public_key)
-            .model_url(if model_url.is_empty() { &server_url } else { &model_url });
+    if let Some(key) = model_config.api_key.clone() {
+        builder = builder.api_key(key);
+    }
+    if let Some(url) = model_config.model_url.clone() {
+        builder = builder.model_url(url);
+    }
+    if let Some(key) = model_config.remote_server_api_key.clone() {
+        builder = builder.remote_server_api_key(key);
+    }
+    if let Some(client_id) = model_config.client_id.clone() {
+        builder = builder.client_id(client_id);
+    }
+    if let Some(public_key) = model_config.public_key.clone() {
+        builder = builder.public_key(public_key);
     }
     if cfg!(debug_assertions) {
         builder = builder.chat_log_dir(format!("{}/chatLog/system", state.data_dir.display()));

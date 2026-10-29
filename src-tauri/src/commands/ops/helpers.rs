@@ -131,11 +131,11 @@ pub async fn generate_quest_title(
     let model_url = stream_chat::get_config_value(config_mapper, "modelUrl").await.unwrap_or_default();
     let system_api_key = stream_chat::get_config_value(config_mapper, "apiKey").await.unwrap_or_default();
 
-    // 模型是否已配置：远程模式看服务端标识，本地模式看高档模型名，直连看 modelName
+    // 模型是否已配置：远程模式看服务端标识，本地模式看本地模型目录，直连看 modelName
     let model_configured = match stream_chat::resolve_model_mode(config_mapper, &model_vendor).await {
         stream_chat::ModelMode::Remote => !model_vendor.is_empty(),
         stream_chat::ModelMode::Local => {
-            !crate::commands::model_config::read_local_high_models(config_mapper)
+            !crate::commands::model_config::read_local_models(config_mapper)
                 .await
                 .is_empty()
         }

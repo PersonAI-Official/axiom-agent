@@ -38,9 +38,9 @@ use crab_chatagent::{SubAgentChatRouter, SubAgentManagerDefault};
 
 /// 对话模型档位
 ///
-/// 远程/直连模式下该档位影响 server_remote 请求中的质量参数；
-/// 本地模型模式（useRemoteModel=false）仅高档（High）使用本地模型，
-/// 中/低档任务一律走远程网关，由服务端按质量档位选型。
+/// 远程模式下该档位影响 server_remote 请求中的质量参数；
+/// 本地模型模式下高/中/低档分别选取用户标注的对应档位本地模型
+/// （未标注的档位按最近档位回退），不再强制中/低档走远程网关。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelTier {
     /// 高档：主对话与子智能体的复杂推理
@@ -51,12 +51,23 @@ pub enum ModelTier {
     Low,
 }
 
+impl ModelTier {
+    /// 对应 `localModelProviders` 中模型条目 `tier` 字段的取值
+    pub fn as_tier_str(self) -> &'static str {
+        match self {
+            ModelTier::High => model_config::TIER_HIGH,
+            ModelTier::Middle => model_config::TIER_MIDDLE,
+            ModelTier::Low => model_config::TIER_LOW,
+        }
+    }
+}
+
 /// 模型使用模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelMode {
     /// 远程服务模式（服务端提供模型）
     Remote,
-    /// 本地模型模式（OpenAI 兼容本地服务，仅高档对话模型）
+    /// 本地模型模式（OpenAI 兼容本地服务，供应商按高/中/低档维护模型目录）
     Local,
     /// 旧直连模式（openai/doubao/glm 等厂商直连，兼容旧配置）
     Direct,
@@ -64,15 +75,15 @@ pub enum ModelMode {
 
 /// 解析模型使用模式
 ///
-/// 新语义：本地高档模型已配置则默认本地模式（用户可在对话框显式切换远程/本地模型，
-/// 中/低档任务无论模式如何均走远程网关）；未配置本地模型时兼容旧数据：
-/// 优先读 useRemoteModel 配置，缺省按旧 modelVendor 推断。
+/// 新语义：本地模型供应商/模型目录已配置则默认本地模式（用户仍可在对话框显式
+/// 切换远程/本地模型；本地模式下高/中/低档任务分别按档位选型）；
+/// 未配置本地模型时兼容旧数据：优先读 useRemoteModel 配置，缺省按旧 modelVendor 推断。
 pub async fn resolve_model_mode(
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
     model_vendor: &str,
 ) -> ModelMode {
-    let local_highs = model_config::read_local_high_models(system_config_mapper).await;
-    if !local_highs.is_empty() {
+    let local_models = model_config::read_local_models(system_config_mapper).await;
+    if !local_models.is_empty() {
         return ModelMode::Local;
     }
     // 兼容旧数据：仅配置了本地服务地址（无模型名）同样视为本地模式
@@ -575,7 +586,7 @@ pub async fn build_chat_agent_only(
     };
 
     // 模型是否已配置：显式选择按所选类型校验；自动按模式判定。
-    // 远程可用 = serverurl + 服务端授权 token（新 server_auth 流程写入）；本地可用 = 本地高档已配置；
+    // 远程可用 = serverurl + 服务端授权 token（新 server_auth 流程写入）；本地可用 = 本地模型目录已配置；
     // 直连参考旧 modelName 配置。
     let server_base_url = get_config_value(&data.system_config_mapper, "serverurl").await.unwrap_or_default();
     let remote_auth_available = {
@@ -587,7 +598,7 @@ pub async fn build_chat_agent_only(
         }
         url_ok && token.is_some()
     };
-    let local_configured = !model_config::read_local_high_models(&data.system_config_mapper)
+    let local_configured = !model_config::read_local_models(&data.system_config_mapper)
         .await
         .is_empty();
     let model_configured = match selected {
@@ -1076,10 +1087,11 @@ pub async fn build_chat_agent_only(
 /// `selected`：用户在对话框显式选择的 `(模型编码, 类型)`，类型为 `remote` / `local`；
 /// 为 `None` 表示自动选择（按模式默认档位）。
 ///
-/// 档位语义（本地模型只维护高档）：
-/// - 高档任务（主对话）：显式选择「本地高档模型」或自动选择且模式为本地 → 使用本地高档模型；
-/// - 中/低档任务：一律走远程网关（server_remote），由服务端按质量档位选型；
-/// - 显式指定编码（remote / 未命中本地高档的 local）：按显式编码走远程网关；
+/// 档位语义（本地模型供应商按高/中/低档维护模型目录）：
+/// - 显式选择本地模型：直接使用该模型（不论档位）；
+/// - 本地模式自动选择：按任务档位选取对应档位模型（未配置时按最近档位回退），
+///   高档用于主对话，中/低档用于标题、摘要、风险判定等任务；
+/// - 显式指定编码（remote / 未命中本地模型目录的 local）：按显式编码走远程网关；
 /// - 远程模式自动选择：走远程网关，指定 `modelName` 或兜底 `default`；
 /// - 旧直连配置（未配置本地/远程，模式为 Direct）：保持直连不破坏老数据。
 pub async fn build_chat_ai_model_config(
@@ -1093,33 +1105,34 @@ pub async fn build_chat_ai_model_config(
 ) -> ChatAiModelConfig {
     let mode = resolve_model_mode(system_config_mapper, model_vendor).await;
 
-    // 本地高档判定：需同时满足「任务档位为 High」与「显式选中编码命中本地高档列表 / 未显式选择且模式为本地」
-    let local_highs = model_config::read_local_high_models(system_config_mapper).await;
-    let selected_local_high = matches!(
-        selected,
-        Some((code, "local")) if !code.is_empty() && local_highs.iter().any(|it| it.name == code)
-    );
-    let use_local = tier == ModelTier::High
-        && (selected_local_high || (selected.is_none() && mode == ModelMode::Local && !local_highs.is_empty()));
+    // 本地模型选型：显式选中本地模型优先；未显式选择且模式为本地时按任务档位选型
+    // （高档 → high、中档 → middle、低档 → low；该档未配置时按最近档位回退）
+    let local_models = model_config::read_local_models(system_config_mapper).await;
+    let selected_local = match selected {
+        Some((code, "local")) if !code.is_empty() => {
+            local_models.iter().find(|it| it.code == code).cloned()
+        }
+        _ => None,
+    };
+    let use_local = selected_local.is_some()
+        || (selected.is_none() && mode == ModelMode::Local && !local_models.is_empty());
 
     if use_local {
-        // 显式选中项优先，未显式选择默认第一项
-        let hit = selected
-            .and_then(|(code, _)| local_highs.iter().find(|it| it.name == code))
-            .cloned()
-            .or_else(|| local_highs.first().cloned())
-            .unwrap_or_default();
-        return build_local_high_config(hit).await;
+        if let Some(hit) = selected_local
+            .or_else(|| model_config::pick_tier_model(&local_models, tier.as_tier_str()))
+        {
+            return build_local_config(hit).await;
+        }
     }
 
-    // 显式指定了模型编码（remote，或未命中本地高档的 local）→ 按显式编码走远程网关
+    // 显式指定了模型编码（remote，或未命中本地模型目录的 local）→ 按显式编码走远程网关
     if let Some((code, _)) = selected {
         if !code.is_empty() {
             return build_server_remote_config(system_config_mapper, model_url, code).await;
         }
     }
 
-    // 自动选择：远程模式与本地模式的非高档任务走远程网关；旧直连模式保持直连
+    // 自动选择：远程模式（或本地模式无可用模型）走远程网关；旧直连模式保持直连
     match mode {
         ModelMode::Direct => {
             let multimodal = get_config_value(system_config_mapper, "modelMultimodal")
@@ -1144,15 +1157,15 @@ pub async fn build_chat_ai_model_config(
     }
 }
 
-/// 构建本地高档模型配置（OpenAI 兼容直连本地服务）
+/// 构建本地模型配置（OpenAI 兼容直连本地服务）
 ///
-/// 兼容旧共享键（localModelUrl/ApiKey）的解析已在 `model_config::read_local_high_models`
-/// 的旧键回退中完成，此处直接使用列表项
-async fn build_local_high_config(item: model_config::LocalHighModelItem) -> ChatAiModelConfig {
+/// 兼容旧共享键（localModelUrl/ApiKey）的解析已在 `model_config::read_local_providers`
+/// 的旧键回退中完成，此处直接使用供应商下的模型条目
+async fn build_local_config(item: model_config::LocalModelItem) -> ChatAiModelConfig {
     let model_key = item.api_key;
     ChatAiModelConfig {
         vendor: Some("openai".to_string()),
-        model_code: Some(item.name),
+        model_code: Some(item.code),
         api_key: Some(model_key),
         model_url: Some(item.url),
         remote_server_api_key: None,

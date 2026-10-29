@@ -682,21 +682,27 @@ export async function handleMockCommand<T = unknown>(
         return delay(true as unknown as T)
     }
     case 'update_model_config': {
-        // 本地高档模型列表写入 mockConfigList（掩码语义与后端一致：apiKey 清空 + apiKeySet 标记）
-        const list = (args?.localModelHighList || null) as Record<string, unknown>[] | null
-        if (Array.isArray(list)) {
-            const nextKey = list.length ? ('localModelHighList') : 'localModelHighList'
+        // 本地模型供应商写入 mockConfigList（掩码语义与后端一致：apiKey 清空 + apiKeySet 标记）
+        const providers = (args?.localModelProviders || null) as Record<string, unknown>[] | null
+        if (Array.isArray(providers)) {
             const value = JSON.stringify(
-                list.map((it) => ({
-                    ...it,
+                providers.map((provider) => ({
+                    id: provider.id,
+                    builtinId: provider.builtinId || '',
+                    name: provider.name,
+                    url: provider.url,
                     apiKey: '',
-                    apiKeySet: Boolean(it?.apiKeyConfigured) || Boolean(it?.apiKey),
+                    apiKeySet: Boolean(provider?.apiKeyConfigured) || Boolean(provider?.apiKey),
+                    envKey: provider.envKey || '',
+                    protocol: provider.protocol || 'openai',
+                    models: provider.models,
                 }))
             )
-            const item = mock.mockConfigList.find((c) => c.configKey === nextKey)
+            const item = mock.mockConfigList.find((c) => c.configKey === 'localModelProviders')
             if (item) item.configValue = value
-            else mock.mockConfigList.push({ id: uid('cfg'), configKey: nextKey, configValue: value })
-        } else if (args?.useRemoteModel !== undefined) {
+            else mock.mockConfigList.push({ id: uid('cfg'), configKey: 'localModelProviders', configValue: value })
+        }
+        if (args?.useRemoteModel !== undefined) {
             const item = mock.mockConfigList.find((c) => c.configKey === 'useRemoteModel')
             if (item) item.configValue = args.useRemoteModel ? 'true' : 'false'
             else mock.mockConfigList.push({ id: uid('cfg'), configKey: 'useRemoteModel', configValue: args.useRemoteModel ? 'true' : 'false' })
@@ -708,7 +714,10 @@ export async function handleMockCommand<T = unknown>(
             success: true,
             latencyMs: 120,
             message: '服务端返回 8 个可用模型',
+            models: ['qwen2.5:72b', 'qwen2.5:32b', 'qwen2.5:14b', 'deepseek-r1:14b'],
         } as unknown as T)
+    case 'check_env_keys':
+        return delay([] as unknown as T)
     case 'update_quest_model':
         return delay(true as unknown as T)
     case 'update_embedding_config': {

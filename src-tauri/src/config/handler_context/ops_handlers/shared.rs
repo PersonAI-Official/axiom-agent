@@ -723,11 +723,11 @@ impl OpsSharedDeps {
             let api_key = get_config_value(&mapper, "apiKey")
                 .await
                 .unwrap_or_default();
-            // 模型是否已配置：远程模式看服务端标识，本地模式看高档模型名，直连看 modelName
+            // 模型是否已配置：远程模式看服务端标识，本地模式看本地模型目录，直连看 modelName
             let configured = match resolve_model_mode(&mapper, &vendor).await {
                 ModelMode::Remote => !vendor.is_empty(),
                 ModelMode::Local => {
-                    !crate::commands::model_config::read_local_high_models(&mapper)
+                    !crate::commands::model_config::read_local_models(&mapper)
                         .await
                         .is_empty()
                 }

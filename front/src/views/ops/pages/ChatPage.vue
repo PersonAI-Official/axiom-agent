@@ -793,6 +793,9 @@ const handleModelDropdownVisible = (visible: boolean) => {
 // 计费倍率展示：保留两位小数并去掉多余的 0，如 0.77x / 2.5x
 const formatRate = (rate: number) => `${parseFloat(rate.toFixed(2))}x`
 
+// 本地模型档位角标（远程模型不带档位）
+const tierShortLabel = (tier: string) => (tier === 'low' ? '低' : tier === 'middle' ? '中' : '高')
+
 // 模型头像：取名称首字符，背景色按厂商（无厂商时按编码）散列取色（同厂商颜色一致）
 const MODEL_AVATAR_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6']
 const modelAvatarLetter = (m: ChatModelOption) => (m.name || m.code || '?').trim().charAt(0).toUpperCase()
@@ -2079,6 +2082,7 @@ onBeforeUnmount(() => {
                           <div class="model-option">
                               <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(m.vendor || m.code) }">{{ modelAvatarLetter(m) }}</span>
                               <span class="model-option-name">{{ m.name || m.code }}</span>
+                              <span v-if="m.tier" class="model-option-tier" :class="`is-${m.tier}`">{{ tierShortLabel(m.tier) }}</span>
                               <span v-if="m.rate != null" class="model-option-rate">{{ formatRate(m.rate) }}</span>
                           </div>
                       </el-option>
@@ -3238,6 +3242,31 @@ onBeforeUnmount(() => {
   font-family: var(--app-code-font-family);
   font-size: 12px;
   color: var(--app-text-tertiary);
+}
+
+:global(.model-select-popper .model-option-tier) {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--app-text-secondary);
+  background: rgba(var(--app-text-rgb), 0.06);
+}
+
+:global(.model-select-popper .model-option-tier.is-high) {
+  color: var(--app-accent);
+  background: rgba(var(--app-accent-rgb), 0.1);
+}
+
+:global(.model-select-popper .model-option-tier.is-middle) {
+  color: #6366f1;
+  background: rgba(99, 102, 241, 0.1);
+}
+
+:global(.model-select-popper .model-option-tier.is-low) {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.1);
 }
 
 .send-btn {

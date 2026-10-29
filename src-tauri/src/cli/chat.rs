@@ -508,7 +508,7 @@ async fn build_and_run_agent_cli(
     let model_configured = match resolve_model_mode(&data.system_config_mapper, &model_vendor).await {
         ModelMode::Remote => !model_vendor.is_empty(),
         ModelMode::Local => {
-            !crate::commands::model_config::read_local_high_models(&data.system_config_mapper)
+            !crate::commands::model_config::read_local_models(&data.system_config_mapper)
                 .await
                 .is_empty()
         }
