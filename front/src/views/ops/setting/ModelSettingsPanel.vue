@@ -252,7 +252,7 @@ const testModel = async (index: number) => {
                 <div class="group-heading">
                     <span class="group-kicker">LOCAL LLM</span>
                     <div class="group-title-row">
-                        <h3 class="group-title">本地对话模型</h3>
+                        <h3 class="group-title">自定义模型</h3>
                         <span class="count-badge">{{ localModels.length }}</span>
                     </div>
                 </div>
@@ -261,7 +261,7 @@ const testModel = async (index: number) => {
                 </el-button>
             </header>
             <p class="group-desc">
-                仅维护高档模型，用于主对话等复杂推理任务；中、低档任务（摘要、风险评估、标题生成等）由远程网关按质量档位选型。仅支持配置 OpenAI 协议接口（Ollama、LM Studio 等 OpenAI 兼容服务）。
+                仅支持配置 OpenAI 协议接口（Ollama、LM Studio 等 OpenAI 兼容服务）。
             </p>
 
             <div class="model-list">
