@@ -103,6 +103,10 @@ pub struct ResourceListItemVo {
     pub data_plane: String,
     pub data_plane_label: String,
     pub address: String,
+    /// 用户配置的探活 URL / 路径（应用类编辑回填，空表示按类型默认 actuator 路径）
+    pub probe_url: Option<String>,
+    /// 额外参数 JSON（actuator_path / path / use_tls 等）
+    pub params_json: String,
     pub status: String,
     pub status_text: String,
     /// 采集失败原因属于「鉴权失败」：补凭据即可恢复，不是网络不通
@@ -735,6 +739,8 @@ async fn build_list_items(
                 .map(|p| p.label().to_string())
                 .unwrap_or_else(|| resource.data_plane.clone()),
             address: resource.address.clone(),
+            probe_url: resource.probe_url.clone(),
+            params_json: resource.params_json.clone(),
             status: resource.status.clone(),
             needs_auth: is_auth_required_error(&resource.status_text),
             status_text: resource.status_text.clone(),
@@ -1297,7 +1303,14 @@ pub async fn ops_resource_update(
     resource.name = name;
     resource.server_id = server_id;
     resource.app_id = payload.app_id.trim().to_string();
-    resource.address = payload.address.trim().to_string();
+    // 应用类资源地址由自动发现写入（如容器 IP:端口），编辑弹窗不展示也不能被清空；
+    // 其它类型必须显式给地址
+    let address = payload.address.trim().to_string();
+    if !address.is_empty() {
+        resource.address = address;
+    } else if profile.kind != "app" {
+        return Err(AppError::Validation("连接地址不能为空".to_string()));
+    }
     if let Some(plane) = payload.data_plane.as_deref().and_then(DataPlane::parse) {
         resource.data_plane = plane.as_str().to_string();
     }
@@ -1306,7 +1319,10 @@ pub async fn ops_resource_update(
             resource.install_type = install.to_string();
         }
     }
-    resource.probe_url = payload.probe_url.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(url) = payload.probe_url {
+        // 显式传空字符串 = 清空，回退到类型默认探活路径
+        resource.probe_url = Some(url.trim().to_string()).filter(|v| !v.is_empty());
+    }
     if let Some(params) = payload.params_json.map(|v| v.trim().to_string()) {
         resource.params_json = if params.is_empty() {
             "{}".to_string()

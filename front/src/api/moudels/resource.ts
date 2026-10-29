@@ -63,6 +63,10 @@ export interface ResourceListItem {
     dataPlane: ResourceDataPlane
     dataPlaneLabel: string
     address: string
+    /** 用户配置的探活 URL / 路径（应用类编辑回填） */
+    probeUrl?: string | null
+    /** 额外参数 JSON（actuator_path / path / use_tls 等） */
+    paramsJson?: string
     status: ResourceStatus
     statusText: string
     /** 采集失败属于鉴权问题（补凭据即可恢复，不是网络不通） */

@@ -49,6 +49,13 @@ const testResult = ref('')
 
 const profile = computed(() => props.profiles.find((p) => p.typeCode === typeCode.value) ?? null)
 const isApp = computed(() => profile.value?.kind === 'app')
+/** 逻辑分组的「业务应用」：无地址、成员聚合；Java 应用/业务应用（观测）等实例型 app 仍有地址 */
+const isAggregateApp = computed(() => typeCode.value === 'app')
+const probePlaceholder = computed(() => {
+    if (typeCode.value === 'java-app') return '默认 /actuator/health，可填完整 http(s) 地址或路径'
+    if (profile.value?.probePath) return `默认 ${profile.value.probePath}，可填完整 http(s) 地址或路径`
+    return '可选：应用健康检查地址（完整 URL 或路径）'
+})
 const needsCredential = computed(() => Boolean(profile.value?.requiresCredential))
 const credentialHint = computed(() => {
     if (props.editing) return '留空表示不修改已保存的凭证'
@@ -66,8 +73,8 @@ function reset() {
     credential.value = ''
     clearCredential.value = false
     installType.value = (editing?.installType as 'direct' | 'docker' | 'podman' | 'k8s') ?? 'direct'
-    probeUrl.value = ''
-    paramsJson.value = '{}'
+    probeUrl.value = editing?.probeUrl ?? ''
+    paramsJson.value = editing?.paramsJson ?? '{}'
     tags.value = editing?.tags ?? ''
     groupName.value = editing?.groupName ?? ''
     enabled.value = editing?.enabled ?? true
@@ -122,14 +129,14 @@ function buildPayload() {
         id: props.editing?.id,
         typeCode: typeCode.value,
         name: name.value.trim(),
-        serverId: isApp.value ? '' : serverId.value,
+        serverId: isAggregateApp.value ? '' : serverId.value,
         appId: isApp.value ? '' : appId.value,
         dataPlane: dataPlane.value,
-        address: isApp.value ? '' : address.value.trim(),
+        address: isAggregateApp.value ? '' : address.value.trim(),
         credential: credential.value.trim() || undefined,
         clearCredential: clearCredential.value || undefined,
         installType: installType.value,
-        probeUrl: probeUrl.value.trim() || undefined,
+        probeUrl: probeUrl.value.trim(),
         paramsJson: paramsJson.value.trim() || '{}',
         tags: tags.value,
         groupName: groupName.value,
@@ -142,8 +149,10 @@ async function submit() {
         errorText.value = '资源名称不能为空'
         return
     }
-    if (isApp.value ? false : !address.value.trim()) {
-        errorText.value = '连接地址不能为空'
+    if (!isAggregateApp.value && !address.value.trim() && !probeUrl.value.trim().startsWith('http')) {
+        errorText.value = isApp.value
+            ? '请填写连接地址，或完整的探活 URL（http(s)://…）'
+            : '连接地址不能为空'
         return
     }
     saving.value = true
@@ -162,8 +171,8 @@ async function submit() {
 }
 
 async function testNow() {
-    if (!isApp.value && !address.value.trim()) {
-        testResult.value = '请先填写连接地址'
+    if (!isAggregateApp.value && !address.value.trim() && !probeUrl.value.trim().startsWith('http')) {
+        testResult.value = '请先填写连接地址或完整的探活 URL'
         return
     }
     testResult.value = '检测中…'
@@ -208,7 +217,7 @@ const kindGroups = computed(() => {
       <div class="row">
         <label class="field">
           <span class="ops-mono-tag">承载主机</span>
-          <el-select v-model="serverId" clearable placeholder="选择主机（用于 SSH 只读补充采集）" :disabled="isApp">
+          <el-select v-model="serverId" clearable placeholder="选择主机（用于 SSH 只读补充采集）" :disabled="isAggregateApp">
             <el-option v-for="server in servers" :key="server.id" :label="`${server.name}（${server.host}）`" :value="server.id" />
           </el-select>
         </label>
@@ -220,7 +229,7 @@ const kindGroups = computed(() => {
         </label>
       </div>
 
-      <div v-if="!isApp" class="row">
+      <div v-if="!isAggregateApp" class="row">
         <label class="field field--wide">
           <span class="ops-mono-tag">连接地址</span>
           <input v-model="address" class="ops-input" :placeholder="profile?.addressHint ?? 'host:port'" />
@@ -235,7 +244,7 @@ const kindGroups = computed(() => {
         </label>
       </div>
 
-      <div v-if="!isApp" class="row">
+      <div v-if="!isAggregateApp" class="row">
         <label class="field">
           <span class="ops-mono-tag">部署方式</span>
           <el-select v-model="installType" >
@@ -258,14 +267,14 @@ const kindGroups = computed(() => {
         </label>
       </div>
 
-      <div v-if="!isApp" class="row">
+      <div v-if="!isAggregateApp" class="row">
         <label class="field field--wide">
           <span class="ops-mono-tag">额外参数（JSON）</span>
           <input v-model="paramsJson" class="ops-input" :placeholder="profile?.paramsHint ?? '{}'" />
         </label>
         <label class="field">
-          <span class="ops-mono-tag">探活路径</span>
-          <input v-model="probeUrl" class="ops-input" :placeholder="profile?.probePath ?? '可选'" />
+          <span class="ops-mono-tag">探活 URL</span>
+          <input v-model="probeUrl" class="ops-input" :placeholder="probePlaceholder" />
         </label>
       </div>
 

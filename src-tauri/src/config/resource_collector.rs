@@ -115,10 +115,13 @@ impl OpsResourceCollector {
     ) -> Self {
         // 中间件多为自签证书（内网 ES / MQ 管理端），与集成工具同一放行口径；
         // 内网地址不能走系统代理（代理会返回 502，把「端口不通」伪装成 HTTP 异常）
+        // 探活不跟随跳转：301/302 本身就能证明服务存活；跟随 http→https 跳到本机
+        // 默认端口会失败，反而把「端口正常」误判成「连不上」
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .danger_accept_invalid_certs(true)
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -416,11 +419,42 @@ impl OpsResourceCollector {
         let Ok(port) = u16::try_from(port.clamp(1, 65535)) else {
             return Err(format!("端口非法：{port}"));
         };
+        // 用户显式配置了完整探活 URL（可能是另一个端口，如 actuator 管理口）时，
+        // 通道目标优先用 URL 自己的 host:port，否则再回落到资源地址/loopback
+        let mut targets: Vec<(String, u16)> = Vec::new();
+        if let Some(url) = resource
+            .probe_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        {
+            if let Ok((url_host, url_port)) = split_address(url, None) {
+                if let Ok(url_port) = u16::try_from(url_port.clamp(1, 65535)) {
+                    targets.push((url_host, url_port));
+                }
+            }
+        }
+        for target in [("127.0.0.1".to_string(), port), (host.clone(), port)] {
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+        if resource
+            .probe_url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("http://") || url.starts_with("https://"))
+        {
+            tracing::info!(
+                resource = %resource.name,
+                targets = ?targets.iter().map(|(h, p)| format!("{h}:{p}")).collect::<Vec<_>>(),
+                "[ops] 探活 URL 走 SSH 通道，目标按 URL 端口优先"
+            );
+        }
         let mut last_err = String::new();
-        for remote_host in ["127.0.0.1", host.as_str()] {
+        for (remote_host, remote_port) in targets {
             let tunnel = match self
                 .ssh_pool
-                .open_tunnel(&resource.server_id, remote_host, port)
+                .open_tunnel(&resource.server_id, &remote_host, remote_port)
                 .await
             {
                 Ok(tunnel) => tunnel,
@@ -438,7 +472,7 @@ impl OpsResourceCollector {
                 .map(|url| rewrite_url_port(url, tunnel.local_port()));
             match self.fetch_direct(&local, profile).await {
                 Ok(samples) => return Ok(samples),
-                Err(e) => last_err = format!("远端 {remote_host}:{port} → {e}"),
+                Err(e) => last_err = format!("远端 {remote_host}:{remote_port} → {e}"),
             }
         }
         Err(last_err)
@@ -1220,25 +1254,37 @@ impl OpsResourceCollector {
     }
 
     /// Java 应用：依次尝试 actuator/prometheus、actuator/health、/metrics、/
+    /// Java 应用的探活地址（按优先级）：
+    /// 1. 用户配置的探活 URL（完整 `http(s)://` 地址，或与地址拼起来的路径）；
+    /// 2. `params.actuator_path` 前缀（默认 `/actuator`）；
+    /// 3. actuator/prometheus、actuator/health、/metrics、/ 兜底。
+    fn java_probe_urls(&self, resource: &OpsResourcePo) -> Vec<String> {
+        let base = self.base_url(resource, 8080);
+        java_probe_urls_for(
+            &base,
+            resource.probe_url.as_deref(),
+            self.param(resource, "actuator_path").as_deref(),
+        )
+    }
+
     async fn collect_java_app(&self, resource: &OpsResourcePo) -> Result<Vec<Sample>, String> {
-        let paths = ["/actuator/prometheus", "/actuator/health", "/metrics", "/"];
+        let urls = self.java_probe_urls(resource);
         let mut last_error = String::new();
         // 端口上的 HTTP 响应（哪怕是 404）：说明进程存活，只是没开 actuator
         let mut last_http: Option<(i64, f64)> = None;
-        for path in paths {
-            let url = self.probe_url(resource, path);
+        for url in urls {
             let started = Instant::now();
             let resp = match self.http.get(&url).timeout(Duration::from_secs(8)).send().await {
                 Ok(resp) => resp,
                 Err(e) => {
-                    last_error = format!("{path} 请求失败: {e}");
+                    last_error = format!("{url} 请求失败: {e}");
                     continue;
                 }
             };
             let status = resp.status().as_u16() as i64;
             if !(200..400).contains(&status) {
                 last_http = Some((status, started.elapsed().as_millis() as f64));
-                last_error = format!("{path} 返回 {status}");
+                last_error = format!("{url} 返回 {status}");
                 continue;
             }
             let body = resp.text().await.unwrap_or_default();
@@ -1249,7 +1295,7 @@ impl OpsResourceCollector {
                 Sample::new("http_latency_ms", latency),
                 Sample::new("probe_up", 1.0),
             ];
-            if path == "/actuator/prometheus" {
+            if url.ends_with("/prometheus") {
                 if let Some(pct) = parse_prometheus_heap_pct(&body) {
                     samples.push(Sample::new("jvm_heap_pct", pct));
                 }
@@ -1270,7 +1316,7 @@ impl OpsResourceCollector {
             ]);
         }
         Err(format!(
-            "Java 应用端口可达，但未发现可采集端点（已尝试 actuator/prometheus、actuator/health、/metrics、/）：{last_error}"
+            "Java 应用端口可达，但未发现可采集端点（已尝试探活 URL、actuator/prometheus、actuator/health、/metrics、/）：{last_error}"
         ))
     }
 
@@ -1666,6 +1712,42 @@ fn format_num(value: f64, precision: u8) -> String {
 }
 
 /// 拆分 `host:port`（支持 URL 形式），缺端口时用默认端口
+/// Java 应用探活地址（纯函数，便于单测）：
+/// 用户配置的探活 URL 优先（完整 http(s) 地址，或与 base 拼起来的路径），
+/// 其次 `actuator_path` 前缀（默认 /actuator），最后固定兜底路径。
+fn java_probe_urls_for(base: &str, configured: Option<&str>, actuator_path: Option<&str>) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    let mut push = |url: String| {
+        let url = url.trim().to_string();
+        if !url.is_empty() && !urls.contains(&url) {
+            urls.push(url);
+        }
+    };
+    if let Some(configured) = configured.map(str::trim).filter(|url| !url.is_empty()) {
+        if configured.starts_with("http://") || configured.starts_with("https://") {
+            push(configured.to_string());
+        } else {
+            let path = if configured.starts_with('/') {
+                configured.to_string()
+            } else {
+                format!("/{configured}")
+            };
+            push(format!("{base}{path}"));
+        }
+    }
+    if let Some(prefix) = actuator_path
+        .map(|value| value.trim().trim_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+    {
+        push(format!("{base}/{prefix}/health"));
+        push(format!("{base}/{prefix}/prometheus"));
+    }
+    for path in ["/actuator/prometheus", "/actuator/health", "/metrics", "/"] {
+        push(format!("{base}{path}"));
+    }
+    urls
+}
+
 /// 判断采集失败是否属于「网络连不上」（决定要不要换 SSH 通道重试）
 fn is_connectivity_error(err: &str) -> bool {
     const MARKERS: &[&str] = &[
@@ -2069,6 +2151,44 @@ async fn zk_four_letter(host: &str, port: u16, cmd: &str) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_probe_urls_prefer_configured_url_then_actuator_path() {
+        let base = "http://10.0.0.5:8080";
+        // 完整 URL 优先，并按顺序保留兜底
+        let urls = java_probe_urls_for(base, Some("http://10.0.0.5:8080/actuator/health"), None);
+        assert_eq!(urls[0], "http://10.0.0.5:8080/actuator/health");
+        assert_eq!(urls.len(), 4, "配置地址与兜底重复时去重：{urls:?}");
+
+        // 只填路径时与地址拼接，重复的兜底路径会去重
+        let urls = java_probe_urls_for(base, Some("/actuator/health"), None);
+        assert_eq!(urls[0], "http://10.0.0.5:8080/actuator/health");
+        assert_eq!(
+            urls.iter().filter(|u| *u == "http://10.0.0.5:8080/actuator/health").count(),
+            1
+        );
+        // 没写前导斜杠也能拼对
+        let urls = java_probe_urls_for(base, Some("health"), None);
+        assert_eq!(urls[0], "http://10.0.0.5:8080/health");
+
+        // actuator_path 前缀在兜底前插入
+        let urls = java_probe_urls_for(base, None, Some("manage"));
+        assert_eq!(urls[0], "http://10.0.0.5:8080/manage/health");
+        assert_eq!(urls[1], "http://10.0.0.5:8080/manage/prometheus");
+        assert_eq!(urls[2], "http://10.0.0.5:8080/actuator/prometheus");
+
+        // 什么都不配就是默认 actuator 顺序
+        let urls = java_probe_urls_for(base, None, None);
+        assert_eq!(
+            urls,
+            vec![
+                "http://10.0.0.5:8080/actuator/prometheus",
+                "http://10.0.0.5:8080/actuator/health",
+                "http://10.0.0.5:8080/metrics",
+                "http://10.0.0.5:8080/",
+            ]
+        );
+    }
 
     #[test]
     fn split_address_handles_forms() {

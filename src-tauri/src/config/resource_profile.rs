@@ -838,7 +838,7 @@ const JAVA_APP_PROFILE: Profile = Profile {
     data_plane: DataPlane::Collect,
     requires_credential: false,
     address_hint: "10.0.0.20:8080（自动发现会按监听端口填写）",
-    params_hint: "actuator_path：健康路径前缀（默认 /actuator）",
+    params_hint: "probe_url：探活地址（默认 /actuator/health，可填完整 http(s) 地址或路径）；actuator_path：健康路径前缀（默认 /actuator）",
     probe_path: "/actuator/health",
     metrics: &[
         m("java_up", "应用可用", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, 1.0, 0.5, false),
