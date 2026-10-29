@@ -52,7 +52,7 @@ const isApp = computed(() => profile.value?.kind === 'app')
 /** 逻辑分组的「业务应用」：无地址、成员聚合；Java 应用/业务应用（观测）等实例型 app 仍有地址 */
 const isAggregateApp = computed(() => typeCode.value === 'app')
 const probePlaceholder = computed(() => {
-    if (typeCode.value === 'java-app') return '默认 /actuator/health，可填完整 http(s) 地址或路径'
+    if (typeCode.value === 'java-app') return '默认自动探测 /actuator（health / prometheus），可填完整 http(s) 地址或路径'
     if (profile.value?.probePath) return `默认 ${profile.value.probePath}，可填完整 http(s) 地址或路径`
     return '可选：应用健康检查地址（完整 URL 或路径）'
 })
