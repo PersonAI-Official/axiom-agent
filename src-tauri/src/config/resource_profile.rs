@@ -838,10 +838,11 @@ const JAVA_APP_PROFILE: Profile = Profile {
     data_plane: DataPlane::Collect,
     requires_credential: false,
     address_hint: "10.0.0.20:8080（自动发现会按监听端口填写）",
-    params_hint: "probe_url：探活地址（默认 /actuator/health，可填完整 http(s) 地址或路径）；actuator_path：健康路径前缀（默认 /actuator）",
+    params_hint: "probe_url：探活地址（默认自动探测 /actuator 端点，可填完整 http(s) 地址或路径）；actuator_path：健康路径前缀（默认 /actuator）",
     probe_path: "/actuator/health",
     metrics: &[
-        m("java_up", "应用可用", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, 1.0, 0.5, false),
+        // 可用性布尔指标：向下为异常，1 正常；阈值 0.5/0.0 避免「1 ≤ 1」恒告警
+        m("java_up", "应用可用", "", 0, ROLE_PINNED | ROLE_DIAGNOSTIC, 0.5, 0.0, false),
         m("http_status_code", "HTTP 状态码", "", 0, ROLE_PINNED, NO_THRESHOLD, NO_THRESHOLD, false),
         m("http_latency_ms", "响应耗时", "ms", 0, ROLE_PINNED, 500.0, 2000.0, true),
         m("jvm_heap_pct", "堆内存使用率", "%", 0, ROLE_PINNED, 80.0, 92.0, true),
