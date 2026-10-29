@@ -4,6 +4,7 @@ import { applySubAgentEvent } from './sub_agent'
 import { buildDedupId, captureTokenUsage, findExecSqlHost } from './events'
 import { formatToolArgs, mapExecStatus, parseAskUserResult, parseFileDownloadResult, parseExecutorId, parseExecVoExecutorId, parseExecVoStatus, detectDetachedRunning, uid } from './types'
 import { stripAnnotatedContent } from '@/utils/chatAnnotations'
+import { canonicalToolName } from './toolAlias'
 
 /**
  * 回放一页子智能体历史事件：聚合执行卡片并入消息流（按 ts 归位），
@@ -262,7 +263,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             const args = p.toolArgs
             host.toolCalls.push({
                 id: toolCallId,
-                name: strVal(p.toolCallName),
+                name: canonicalToolName(strVal(p.toolCallName)),
                 args,
                 argsText: formatToolArgs(args),
                 status: 'success',
@@ -290,8 +291,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                     const fileDownload = parseFileDownloadResult(tool.result)
                     if (fileDownload) tool.fileDownload = fileDownload
                 }
-                // runCommand 转后台（超时/asyncRun）：恢复 executorId 与 detached_running，卡片可继续轮询
-                if (tool.name === 'runCommand') {
+                // localRunCommand 转后台（超时/asyncRun）：恢复 executorId 与 detached_running，卡片可继续轮询
+                if (tool.name === 'localRunCommand') {
                     const executorId = parseExecutorId(tool.result)
                     if (executorId) tool.executorId = executorId
                     if (
@@ -302,8 +303,8 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                         tool.status = 'detached_running'
                     }
                 }
-                // execCommand：END result 是受理 VO JSON（{executorId,...}），恢复 executorId（与 live 路径一致）
-                if (tool.name === 'execCommand') {
+                // remoteRunCommand：END result 是受理 VO JSON（{executorId,...}），恢复 executorId（与 live 路径一致）
+                if (tool.name === 'remoteRunCommand') {
                     const executorId = parseExecVoExecutorId(tool.result)
                     if (executorId) {
                         tool.executorId = executorId
@@ -353,7 +354,7 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             if (customName === 'TOOL_PERMISSION_REQUEST') {
                 const toolCallId = strVal(value?.toolCallId)
                 if (!toolCallId) break
-                const toolName = strVal(value?.toolName)
+                const toolName = canonicalToolName(strVal(value?.toolName))
                 const args = value?.arguments
                 let host = toolHostById.get(toolCallId)
                 let tool = host?.toolCalls?.find((t) => t.id === toolCallId)

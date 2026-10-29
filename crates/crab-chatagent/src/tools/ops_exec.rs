@@ -20,7 +20,7 @@ fn to_json_text<T: Serialize>(v: &T) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|e| format!("序列化失败: {}", e))
 }
 
-// ─── execCommand ─────────────────────────────────────────────
+// ─── remoteRunCommand ─────────────────────────────────────────────
 
 /// 在目标服务器执行 shell 命令工具
 pub struct ExecCommandTool {
@@ -36,11 +36,11 @@ impl ExecCommandTool {
 #[async_trait::async_trait]
 impl FunctionTool for ExecCommandTool {
     fn name(&self) -> &str {
-        "execCommand"
+        "remoteRunCommand"
     }
 
     fn description(&self) -> &str {
-        "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。前台等待约 2 分钟后自动转入后台继续执行并返回 executorId（用 getExecOutput 轮询进度，完成后推送终态）；预知耗时很长的任务（镜像构建、大文件下载等）直接设 background=true 立即转后台。命令输出实时流式回传，不要用 `| tail` 之类的管道把输出憋到命令结束"
+        "【仅远程】在已绑定的目标服务器（SSH）执行 shell 命令；本机命令用 localRunCommand。多台服务器时逐台执行并汇总结果。前台等待约 2 分钟后自动转入后台继续执行并返回 executorId（用 remoteGetExecOutput 轮询进度，完成后推送终态）；预知耗时很长的任务（镜像构建、大文件下载等）直接设 background=true 立即转后台。命令输出实时流式回传，不要用 `| tail` 之类的管道把输出憋到命令结束"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -73,14 +73,14 @@ impl FunctionTool for ExecCommandTool {
                 "background",
                 "boolean",
                 Some(false),
-                "true 时立即转入后台执行并返回 executorId（适用于预知耗时很长的任务，如镜像构建、大文件下载），之后用 getExecOutput 轮询输出、stopExec 停止；默认 false 前台等待",
+                "true 时立即转入后台执行并返回 executorId（适用于预知耗时很长的任务，如镜像构建、大文件下载），之后用 remoteGetExecOutput 轮询输出、remoteStopExec 停止；默认 false 前台等待",
             ),
         ]
     }
 
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         // 执行前用与确认/审计一致的判定器预评估风险，随 TOOL_CALL_START 的
-        // tool_args 一并推送给前端执行卡片（对标本地 runCommand 的 scriptDesc/riskLevel）；
+        // tool_args 一并推送给前端执行卡片（对标本地 localRunCommand 的 scriptDesc/riskLevel）；
         // serverIds 一并传入，供判定器从审计日志查询该服务器的历史命令上下文
         let command = arguments["command"].as_str()?;
         let intent = arguments["intent"].as_str().unwrap_or("");
@@ -153,7 +153,7 @@ fn parse_server_ids(value: &Value) -> Result<Vec<String>, String> {
     }
 }
 
-// ─── getExecOutput ───────────────────────────────────────────
+// ─── remoteGetExecOutput ───────────────────────────────────────────
 
 /// 获取命令执行输出工具
 pub struct GetExecOutputTool {
@@ -169,11 +169,11 @@ impl GetExecOutputTool {
 #[async_trait::async_trait]
 impl FunctionTool for GetExecOutputTool {
     fn name(&self) -> &str {
-        "getExecOutput"
+        "remoteGetExecOutput"
     }
 
     fn description(&self) -> &str {
-        "获取后台执行中/已完成命令的输出（对标本地 getCurrentConsoleOutput）"
+        "获取后台执行中/已完成命令的输出（对标本地 localGetConsoleOutput）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -198,7 +198,7 @@ impl FunctionTool for GetExecOutputTool {
     }
 }
 
-// ─── stopExec ────────────────────────────────────────────────
+// ─── remoteStopExec ────────────────────────────────────────────────
 
 /// 停止后台执行命令工具
 pub struct StopExecTool {
@@ -214,7 +214,7 @@ impl StopExecTool {
 #[async_trait::async_trait]
 impl FunctionTool for StopExecTool {
     fn name(&self) -> &str {
-        "stopExec"
+        "remoteStopExec"
     }
 
     fn description(&self) -> &str {

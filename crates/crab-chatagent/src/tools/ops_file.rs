@@ -24,7 +24,7 @@ fn to_json_text<T: Serialize>(v: &T) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|e| format!("序列化失败: {}", e))
 }
 
-// ─── readRemoteFile ──────────────────────────────────────────
+// ─── remoteReadFile ──────────────────────────────────────────
 
 /// 读取远程文本文件工具
 pub struct ReadRemoteFileTool {
@@ -40,11 +40,11 @@ impl ReadRemoteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for ReadRemoteFileTool {
     fn name(&self) -> &str {
-        "readRemoteFile"
+        "remoteReadFile"
     }
 
     fn description(&self) -> &str {
-        "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断），输出头部含总行数/字节数/hash；hash 可作为 editRemoteFileByReplace 的 expectedHash（仅 ≤64KB 文件可编辑；>64KB 文件的 hash 为头/中/尾采样 hash，仅供信息展示）"
+        "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断），输出头部含总行数/字节数/hash；hash 可作为 remoteEditFileByReplace 的 expectedHash（仅 ≤64KB 文件可编辑；>64KB 文件的 hash 为头/中/尾采样 hash，仅供信息展示）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -95,7 +95,7 @@ impl FunctionTool for ReadRemoteFileTool {
     }
 }
 
-// ─── queryLogs ───────────────────────────────────────────────
+// ─── remoteQueryLogs ───────────────────────────────────────────────
 
 /// 读取远程日志工具
 pub struct QueryLogsTool {
@@ -111,7 +111,7 @@ impl QueryLogsTool {
 #[async_trait::async_trait]
 impl FunctionTool for QueryLogsTool {
     fn name(&self) -> &str {
-        "queryLogs"
+        "remoteQueryLogs"
     }
 
     fn description(&self) -> &str {
@@ -156,7 +156,7 @@ impl FunctionTool for QueryLogsTool {
     }
 }
 
-// ─── listRemoteDir ───────────────────────────────────────────
+// ─── remoteListDir ───────────────────────────────────────────
 
 /// 列出远程目录内容工具
 pub struct ListRemoteDirTool {
@@ -172,7 +172,7 @@ impl ListRemoteDirTool {
 #[async_trait::async_trait]
 impl FunctionTool for ListRemoteDirTool {
     fn name(&self) -> &str {
-        "listRemoteDir"
+        "remoteListDir"
     }
 
     fn description(&self) -> &str {
@@ -206,7 +206,7 @@ impl FunctionTool for ListRemoteDirTool {
     }
 }
 
-// ─── findRemoteFiles ─────────────────────────────────────────
+// ─── remoteFindFiles ─────────────────────────────────────────
 
 /// 远程目录下正则匹配文件名称工具
 pub struct FindRemoteFilesTool {
@@ -222,7 +222,7 @@ impl FindRemoteFilesTool {
 #[async_trait::async_trait]
 impl FunctionTool for FindRemoteFilesTool {
     fn name(&self) -> &str {
-        "findRemoteFiles"
+        "remoteFindFiles"
     }
 
     fn description(&self) -> &str {
@@ -276,7 +276,7 @@ impl FunctionTool for FindRemoteFilesTool {
     }
 }
 
-// ─── grepRemoteFile ──────────────────────────────────────────
+// ─── remoteGrepFile ──────────────────────────────────────────
 
 /// 远程文件内容正则搜索工具
 pub struct GrepRemoteFileTool {
@@ -292,7 +292,7 @@ impl GrepRemoteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for GrepRemoteFileTool {
     fn name(&self) -> &str {
-        "grepRemoteFile"
+        "remoteGrepFile"
     }
 
     fn description(&self) -> &str {
@@ -355,7 +355,7 @@ impl FunctionTool for GrepRemoteFileTool {
     }
 }
 
-// ─── downloadRemoteFile ──────────────────────────────────────
+// ─── remoteDownloadFile ──────────────────────────────────────
 
 /// 下载远程文件到本地工具
 pub struct DownloadRemoteFileTool {
@@ -371,7 +371,7 @@ impl DownloadRemoteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for DownloadRemoteFileTool {
     fn name(&self) -> &str {
-        "downloadRemoteFile"
+        "remoteDownloadFile"
     }
 
     fn description(&self) -> &str {
@@ -413,7 +413,7 @@ impl FunctionTool for DownloadRemoteFileTool {
     }
 }
 
-// ─── uploadRemoteFile ────────────────────────────────────────
+// ─── remoteUploadFile ────────────────────────────────────────
 
 /// 上传本地文件到远程服务器工具
 pub struct UploadRemoteFileTool {
@@ -429,11 +429,11 @@ impl UploadRemoteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for UploadRemoteFileTool {
     fn name(&self) -> &str {
-        "uploadRemoteFile"
+        "remoteUploadFile"
     }
 
     fn description(&self) -> &str {
-        "将本地单个文件上传到远程服务器的指定路径（SFTP 传输，支持二进制，单文件上限 100MB），返回本地路径/远程路径/字节数；远端已存在同路径文件时先备份原文件再覆盖（原文件超过 1MB 备份上限则拒绝覆盖），目录路径拒绝。部署本地安装包/配置文件/脚本到服务器，或把 downloadRemoteFile 下载的文件传回服务器时使用；localPath 是本机（智能体运行所在机器）的文件绝对路径"
+        "将本地单个文件上传到远程服务器的指定路径（SFTP 传输，支持二进制，单文件上限 100MB），返回本地路径/远程路径/字节数；远端已存在同路径文件时先备份原文件再覆盖（原文件超过 1MB 备份上限则拒绝覆盖），目录路径拒绝。部署本地安装包/配置文件/脚本到服务器，或把 remoteDownloadFile 下载的文件传回服务器时使用；localPath 是本机（智能体运行所在机器）的文件绝对路径"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -466,7 +466,7 @@ impl FunctionTool for UploadRemoteFileTool {
         let server_id = arguments["serverId"].as_str()?;
         let path = arguments["path"].as_str()?;
         let intent = arguments["intent"].as_str().unwrap_or("");
-        let tool_command = format!("uploadRemoteFile {path}");
+        let tool_command = format!("remoteUploadFile {path}");
         let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
         Some(serde_json::json!({
             "riskLevel": verdict.level,
@@ -509,7 +509,7 @@ impl FunctionTool for UploadRemoteFileTool {
     }
 }
 
-// ─── writeRemoteFile ─────────────────────────────────────────
+// ─── remoteWriteFile ─────────────────────────────────────────
 
 /// 写入远程文件工具
 pub struct WriteRemoteFileTool {
@@ -525,7 +525,7 @@ impl WriteRemoteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for WriteRemoteFileTool {
     fn name(&self) -> &str {
-        "writeRemoteFile"
+        "remoteWriteFile"
     }
 
     fn description(&self) -> &str {
@@ -557,7 +557,7 @@ impl FunctionTool for WriteRemoteFileTool {
         let server_id = arguments["serverId"].as_str()?;
         let path = arguments["path"].as_str()?;
         let intent = arguments["intent"].as_str().unwrap_or("");
-        let tool_command = format!("writeRemoteFile {}", path);
+        let tool_command = format!("remoteWriteFile {}", path);
         let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
         Some(serde_json::json!({
             "riskLevel": verdict.level,
@@ -599,7 +599,7 @@ impl FunctionTool for WriteRemoteFileTool {
     }
 }
 
-// ─── createRemoteFile ────────────────────────────────────────
+// ─── remoteCreateFile ────────────────────────────────────────
 
 /// 创建远程新文件工具
 ///
@@ -618,11 +618,11 @@ impl CreateRemoteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for CreateRemoteFileTool {
     fn name(&self) -> &str {
-        "createRemoteFile"
+        "remoteCreateFile"
     }
 
     fn description(&self) -> &str {
-        "在远程服务器创建新文件并一次性写入完整内容（仅创建，文件已存在时报错不覆盖；内容不超过 64KB；写前自动备份），返回路径/行数/字节数/hash。需要突破单次输出长度限制时：先写入占位符骨架（每段一个 <<<<SECTION_N>>>>，N 从 1 起全局唯一），再按编号用 editRemoteFileByReplace 逐段填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，无需重新读取；全部填充后用 grepRemoteFile 搜索 \"<<<<\" 确认无残留占位符（不要读全文确认）；成品文件仍不得超过 64KB"
+        "在远程服务器创建新文件并一次性写入完整内容（仅创建，文件已存在时报错不覆盖；内容不超过 64KB；写前自动备份），返回路径/行数/字节数/hash。需要突破单次输出长度限制时：先写入占位符骨架（每段一个 <<<<SECTION_N>>>>，N 从 1 起全局唯一），再按编号用 remoteEditFileByReplace 逐段填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，无需重新读取；全部填充后用 remoteGrepFile 搜索 \"<<<<\" 确认无残留占位符（不要读全文确认）；成品文件仍不得超过 64KB"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -654,7 +654,7 @@ impl FunctionTool for CreateRemoteFileTool {
         let server_id = arguments["serverId"].as_str()?;
         let path = arguments["path"].as_str()?;
         let intent = arguments["intent"].as_str().unwrap_or("");
-        let tool_command = format!("createRemoteFile {}", path);
+        let tool_command = format!("remoteCreateFile {}", path);
         let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
         Some(serde_json::json!({
             "riskLevel": verdict.level,
@@ -689,7 +689,7 @@ impl FunctionTool for CreateRemoteFileTool {
         match self.handler.create_remote_file(server_id, path, content, intent) {
             Ok(w) => FunctionToolResult::success(
                 format!(
-                    "远程文件已创建: {}，{} 行 / {} 字节，hash: {}（后续编辑请用 editRemoteFileByReplace 并携带该 hash 作为 expectedHash）",
+                    "远程文件已创建: {}，{} 行 / {} 字节，hash: {}（后续编辑请用 remoteEditFileByReplace 并携带该 hash 作为 expectedHash）",
                     w.path, w.line_count, w.size_bytes, w.hash
                 ),
                 EXECUTOR_ID,
@@ -699,7 +699,7 @@ impl FunctionTool for CreateRemoteFileTool {
     }
 }
 
-// ─── editRemoteFileByReplace ─────────────────────────────────
+// ─── remoteEditFileByReplace ─────────────────────────────────
 
 /// 精确匹配编辑远程文件工具
 ///
@@ -717,11 +717,11 @@ impl EditRemoteFileByReplaceTool {
 #[async_trait::async_trait]
 impl FunctionTool for EditRemoteFileByReplaceTool {
     fn name(&self) -> &str {
-        "editRemoteFileByReplace"
+        "remoteEditFileByReplace"
     }
 
     fn description(&self) -> &str {
-        "精确匹配编辑远程服务器上已存在文件：edits[] 顺序执行、原子写回（任一失败全部不生效）；oldString 逐字符精确匹配、默认要求唯一（多处匹配报错并列出所在行号，确认全替换时设 replaceAll=true）；expectedHash 必填——取最近一次 readRemoteFile/createRemoteFile/editRemoteFileByReplace 返回的 hash，不匹配即拒绝并返回当前 hash（此时须重新 readRemoteFile）；hash 是防过期编辑的防呆机制；文件或编辑结果不得超过 64KB；编辑前自动备份原文件；成功返回新 hash，链式编辑可直接复用为下一次的 expectedHash"
+        "精确匹配编辑远程服务器上已存在文件：edits[] 顺序执行、原子写回（任一失败全部不生效）；oldString 逐字符精确匹配、默认要求唯一（多处匹配报错并列出所在行号，确认全替换时设 replaceAll=true）；expectedHash 必填——取最近一次 remoteReadFile/remoteCreateFile/remoteEditFileByReplace 返回的 hash，不匹配即拒绝并返回当前 hash（此时须重新 remoteReadFile）；hash 是防过期编辑的防呆机制；文件或编辑结果不得超过 64KB；编辑前自动备份原文件；成功返回新 hash，链式编辑可直接复用为下一次的 expectedHash"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -755,7 +755,7 @@ impl FunctionTool for EditRemoteFileByReplaceTool {
                 "expectedHash",
                 "string",
                 Some(true),
-                "文件当前内容的 hash（16 位十六进制，取自最近一次 readRemoteFile/createRemoteFile/editRemoteFileByReplace 的返回）；不匹配即拒绝并返回当前 hash",
+                "文件当前内容的 hash（16 位十六进制，取自最近一次 remoteReadFile/remoteCreateFile/remoteEditFileByReplace 的返回）；不匹配即拒绝并返回当前 hash",
             ),
             FunctionToolParam::new(
                 "intent",
@@ -770,7 +770,7 @@ impl FunctionTool for EditRemoteFileByReplaceTool {
         let server_id = arguments["serverId"].as_str()?;
         let path = arguments["path"].as_str()?;
         let intent = arguments["intent"].as_str().unwrap_or("");
-        let tool_command = format!("editRemoteFileByReplace {}", path);
+        let tool_command = format!("remoteEditFileByReplace {}", path);
         let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
         Some(serde_json::json!({
             "riskLevel": verdict.level,
@@ -792,7 +792,7 @@ impl FunctionTool for EditRemoteFileByReplaceTool {
             Some(s) if !s.is_empty() => s,
             _ => {
                 return FunctionToolResult::failure(
-                    "Missing required parameter: expectedHash（先用 readRemoteFile 读取文件获取 hash，再携带该 hash 编辑）",
+                    "Missing required parameter: expectedHash（先用 remoteReadFile 读取文件获取 hash，再携带该 hash 编辑）",
                     EXECUTOR_ID,
                 )
             }
@@ -840,7 +840,7 @@ impl FunctionTool for EditRemoteFileByReplaceTool {
     }
 }
 
-// ─── deleteRemoteFile ────────────────────────────────────────
+// ─── remoteDeleteFile ────────────────────────────────────────
 
 /// 删除远程文件工具
 pub struct DeleteRemoteFileTool {
@@ -856,11 +856,11 @@ impl DeleteRemoteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for DeleteRemoteFileTool {
     fn name(&self) -> &str {
-        "deleteRemoteFile"
+        "remoteDeleteFile"
     }
 
     fn description(&self) -> &str {
-        "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除"
+        "删除远程服务器上的单个文件（目录删除走 remoteRunCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -885,7 +885,7 @@ impl FunctionTool for DeleteRemoteFileTool {
         let server_id = arguments["serverId"].as_str()?;
         let path = arguments["path"].as_str()?;
         let intent = arguments["intent"].as_str().unwrap_or("");
-        let tool_command = format!("deleteRemoteFile {}", path);
+        let tool_command = format!("remoteDeleteFile {}", path);
         let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
         Some(serde_json::json!({
             "riskLevel": verdict.level,
@@ -918,7 +918,7 @@ impl FunctionTool for DeleteRemoteFileTool {
     }
 }
 
-// ─── regexReplaceRemoteFile ──────────────────────────────────
+// ─── remoteRegexReplaceFile ──────────────────────────────────
 
 /// 远程文件内容正则替换工具
 pub struct RegexReplaceRemoteFileTool {
@@ -934,7 +934,7 @@ impl RegexReplaceRemoteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for RegexReplaceRemoteFileTool {
     fn name(&self) -> &str {
-        "regexReplaceRemoteFile"
+        "remoteRegexReplaceFile"
     }
 
     fn description(&self) -> &str {
@@ -975,7 +975,7 @@ impl FunctionTool for RegexReplaceRemoteFileTool {
         let server_id = arguments["serverId"].as_str()?;
         let path = arguments["path"].as_str()?;
         let intent = arguments["intent"].as_str().unwrap_or("");
-        let tool_command = format!("regexReplaceRemoteFile {}", path);
+        let tool_command = format!("remoteRegexReplaceFile {}", path);
         let verdict = self.handler.assess_mutation_risk(server_id, &tool_command, intent);
         Some(serde_json::json!({
             "riskLevel": verdict.level,

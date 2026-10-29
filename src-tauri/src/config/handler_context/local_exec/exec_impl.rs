@@ -15,10 +15,10 @@ use super::file_ops::{collect_files, resolve_path, slice_lines};
 use super::search_ops::{glob_recursive, grep_recursive, search_code_in_file, search_code_recursive, GrepMatcher};
 use super::tree_ops::{build_content_tree, build_directory_tree};
 
-/// readFileRange/getContentTree 文件内容返回给模型的最大字符数（保留头部）
+/// localReadFileRange/localGetContentTree 文件内容返回给模型的最大字符数（保留头部）
 const FILE_CONTENT_MAX_CHARS: usize = 30_000;
 
-/// getDirectoryTree 目录树返回给模型的最大字符数（保留头部）
+/// localGetDirectoryTree 目录树返回给模型的最大字符数（保留头部）
 const DIRECTORY_TREE_MAX_CHARS: usize = 30_000;
 
 /// 按字符数保留头部截断，返回截断结果与是否发生截断
@@ -298,7 +298,7 @@ impl TauriToolLocalExecHandler {
             self.register_pool_session(&execution_id, &execution);
             self.spawn_exec_watcher(&execution_id, &execution, has_record, stdout_reader, stderr_reader);
             return Ok(format!(
-                "命令已转入后台异步执行。\n执行ID: {}\n可通过 waitCurrentCommand(executorId=\"{}\") 阻塞等待命令执行完成（等待后台命令结束时必须用它，不要反复调用 getCurrentConsoleOutput 轮询），getCurrentConsoleOutput(executorId=\"{}\") 仅用于查看一次当前输出快照，stopCurrentCommand(executorId=\"{}\") 停止执行。",
+                "命令已转入后台异步执行。\n执行ID: {}\n可通过 localWaitCommand(executorId=\"{}\") 阻塞等待命令执行完成（等待后台命令结束时必须用它，不要反复调用 localGetConsoleOutput 轮询），localGetConsoleOutput(executorId=\"{}\") 仅用于查看一次当前输出快照，localStopCommand(executorId=\"{}\") 停止执行。",
                 execution_id, execution_id, execution_id, execution_id
             ));
         }
@@ -351,7 +351,7 @@ impl TauriToolLocalExecHandler {
                 let tail = tail_capped(&execution.stdout.lock().unwrap(), 2000);
                 self.spawn_exec_watcher(&execution_id, &execution, has_record, stdout_reader, stderr_reader);
                 return Ok(format!(
-                    "命令执行超过前台等待上限（约10分钟），已转入后台继续执行。\n执行ID: {}\n可通过 waitCurrentCommand(executorId=\"{}\") 阻塞等待命令执行完成（等待后台命令结束时必须用它，不要反复调用 getCurrentConsoleOutput 轮询），getCurrentConsoleOutput(executorId=\"{}\") 仅用于查看一次当前输出快照，stopCurrentCommand(executorId=\"{}\") 停止执行。\n--- 目前已产生的输出(尾部) ---\n{}",
+                    "命令执行超过前台等待上限（约10分钟），已转入后台继续执行。\n执行ID: {}\n可通过 localWaitCommand(executorId=\"{}\") 阻塞等待命令执行完成（等待后台命令结束时必须用它，不要反复调用 localGetConsoleOutput 轮询），localGetConsoleOutput(executorId=\"{}\") 仅用于查看一次当前输出快照，localStopCommand(executorId=\"{}\") 停止执行。\n--- 目前已产生的输出(尾部) ---\n{}",
                     execution_id, execution_id, execution_id, execution_id, tail
                 ));
             }
@@ -397,8 +397,8 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             .map(|r| r.script_desc.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "执行本地命令".to_string());
-        let tool_command = format!("runCommand {}", truncate_chars(command, 500));
-        match self.confirm_gate("runCommand", &tool_command, &intent, || {
+        let tool_command = format!("localRunCommand {}", truncate_chars(command, 500));
+        match self.confirm_gate("localRunCommand", &tool_command, &intent, || {
             self.run_command_streaming_exec(command, working_dir, on_output, background, record)
         }) {
             Ok(s) => s,
@@ -436,7 +436,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             None => {
                 if map.is_empty() {
                     return Err(format!(
-                        "未找到执行ID '{}'：当前没有任何命令执行记录。只能使用 runCommand 返回的执行ID；不要猜测或遍历其他字符串。",
+                        "未找到执行ID '{}'：当前没有任何命令执行记录。只能使用 localRunCommand 返回的执行ID；不要猜测或遍历其他字符串。",
                         execution_id
                     ));
                 }
@@ -452,7 +452,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
                     })
                     .collect();
                 Err(format!(
-                    "未找到执行ID '{}' 对应的命令。只能使用 runCommand 返回的执行ID；不要猜测或遍历其他字符串。已知执行记录: {}",
+                    "未找到执行ID '{}' 对应的命令。只能使用 localRunCommand 返回的执行ID；不要猜测或遍历其他字符串。已知执行记录: {}",
                     execution_id,
                     known.join(", ")
                 ))
@@ -483,7 +483,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             }
             if std::time::Instant::now() >= deadline {
                 return Ok(format!(
-                    "等待超时（{} 秒），命令仍在执行中，可再次调用 waitCurrentCommand 继续等待。\n{}",
+                    "等待超时（{} 秒），命令仍在执行中，可再次调用 localWaitCommand 继续等待。\n{}",
                     timeout_secs,
                     exec.snapshot()
                 ));
@@ -554,8 +554,8 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
         let intent = format!("write file {}", full_path.display());
         // 判定串用工具入参原始路径，与 enrich_start_args 预评估同串以命中判定缓存
-        let tool_command = format!("setFileContent {}", path);
-        self.confirm_gate("setFileContent", &tool_command, &intent, || {
+        let tool_command = format!("localSetFileContent {}", path);
+        self.confirm_gate("localSetFileContent", &tool_command, &intent, || {
             if let Some(parent) = full_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -570,7 +570,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         let full_path = resolve_path(&self.workspace, path);
         if full_path.exists() {
             return Err(format!(
-                "文件已存在（createFile 仅创建不覆盖，如需修改请用 editFileByReplace 或 setFileContent）: {}",
+                "文件已存在（localCreateFile 仅创建不覆盖，如需修改请用 localEditFileByReplace 或 localSetFileContent）: {}",
                 full_path.display()
             ));
         }
@@ -583,8 +583,8 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
         let intent = format!("create file {}", full_path.display());
         // 判定串用工具入参原始路径，与 enrich_start_args 预评估同串以命中判定缓存
-        let tool_command = format!("createFile {}", path);
-        self.confirm_gate("createFile", &tool_command, &intent, || {
+        let tool_command = format!("localCreateFile {}", path);
+        self.confirm_gate("localCreateFile", &tool_command, &intent, || {
             if let Some(parent) = full_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -612,7 +612,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             .map_err(|e| format!("读取文件失败: {} ({})", full_path.display(), e))?;
         if content.len() > crab_chatagent::util::file_hash::MAX_WRITE_BYTES {
             return Err(format!(
-                "文件过大（{} 字节），超出可编辑上限 {} 字节（64KB）；请用 readFileRange 分段查看后用 runCommand 等方式处理",
+                "文件过大（{} 字节），超出可编辑上限 {} 字节（64KB）；请用 localReadFileRange 分段查看后用 localRunCommand 等方式处理",
                 content.len(),
                 crab_chatagent::util::file_hash::MAX_WRITE_BYTES
             ));
@@ -621,7 +621,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         let current_hash = crab_chatagent::util::file_hash::hash_bytes(content.as_bytes());
         if current_hash != expected_hash {
             return Err(format!(
-                "hash 不匹配（当前 hash: {}，期望: {}），文件内容可能已变化，请用 readFileRange 重新读取拿到新 hash 后再编辑",
+                "hash 不匹配（当前 hash: {}，期望: {}），文件内容可能已变化，请用 localReadFileRange 重新读取拿到新 hash 后再编辑",
                 current_hash, expected_hash
             ));
         }
@@ -630,8 +630,8 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         let outcome = crab_chatagent::util::edit_engine::apply_edits(&content, &edits)?;
         let intent = format!("edit file {}", full_path.display());
         // 判定串用工具入参原始路径，与 enrich_start_args 预评估同串以命中判定缓存
-        let tool_command = format!("editFileByReplace {}", path);
-        self.confirm_gate("editFileByReplace", &tool_command, &intent, || {
+        let tool_command = format!("localEditFileByReplace {}", path);
+        self.confirm_gate("localEditFileByReplace", &tool_command, &intent, || {
             std::fs::write(&full_path, &outcome.new_content)
                 .map_err(|e| format!("写入文件失败: {} ({})", full_path.display(), e))?;
             Ok(EditOutcome {
@@ -678,8 +678,8 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
         }
 
         let intent = format!("regex replace in {}", full_path.display());
-        // 判定串与 enrich_start_args 预评估同串（工具名 regexReplace + 原始路径）以命中判定缓存
-        let tool_command = format!("regexReplace {}", path);
+        // 判定串与 enrich_start_args 预评估同串（工具名 localRegexReplace + 原始路径）以命中判定缓存
+        let tool_command = format!("localRegexReplace {}", path);
 
         let mut files = Vec::new();
         if full_path.is_file() {
@@ -702,7 +702,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             }];
         }
 
-        let gated = self.confirm_gate("regexReplace", &tool_command, &intent, || {
+        let gated = self.confirm_gate("localRegexReplace", &tool_command, &intent, || {
             let mut results = Vec::new();
             for file in files {
                 let content = match std::fs::read_to_string(&file) {
@@ -760,11 +760,11 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
     fn delete_file(&self, path: &str) -> std::result::Result<(), String> {
         let target = resolve_path(&self.workspace, path);
         if target.is_dir() {
-            return Err(format!("目标是目录，请使用 deleteDirectory: {}", target.display()));
+            return Err(format!("目标是目录，请使用 localDeleteDirectory: {}", target.display()));
         }
         let intent = format!("delete file {}", target.display());
-        let tool_command = format!("deleteFile {}", path);
-        self.confirm_gate("deleteFile", &tool_command, &intent, || {
+        let tool_command = format!("localDeleteFile {}", path);
+        self.confirm_gate("localDeleteFile", &tool_command, &intent, || {
             std::fs::remove_file(&target).map_err(|e| format!("删除失败: {}", e))
         })
     }
@@ -784,8 +784,8 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             }
         }
         let intent = format!("delete directory {}", target.display());
-        let tool_command = format!("deleteDirectory {}", path);
-        self.confirm_gate("deleteDirectory", &tool_command, &intent, || {
+        let tool_command = format!("localDeleteDirectory {}", path);
+        self.confirm_gate("localDeleteDirectory", &tool_command, &intent, || {
             if !recursive {
                 return std::fs::remove_dir(&target).map_err(|e| format!("删除失败: {}", e));
             }
@@ -795,7 +795,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             const MAX_DELETE_FILES: usize = 200;
             if files.len() > MAX_DELETE_FILES {
                 return Err(format!(
-                    "目录包含 {} 个文件，超过单次删除上限 {}，请拆分删除或使用 runCommand",
+                    "目录包含 {} 个文件，超过单次删除上限 {}，请拆分删除或使用 localRunCommand",
                     files.len(),
                     MAX_DELETE_FILES
                 ));
@@ -807,15 +807,15 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
     fn move_file(&self, source: &str, target: &str) -> std::result::Result<(), String> {
         let src = resolve_path(&self.workspace, source);
         if src.is_dir() {
-            return Err(format!("源路径是目录，moveFile 仅支持文件: {}", src.display()));
+            return Err(format!("源路径是目录，localMoveFile 仅支持文件: {}", src.display()));
         }
         let dst = resolve_path(&self.workspace, target);
         if dst.exists() {
             return Err(format!("目标路径已存在，未执行移动: {}", dst.display()));
         }
         let intent = format!("move file {} to {}", src.display(), dst.display());
-        let tool_command = format!("moveFile {} -> {}", source, target);
-        self.confirm_gate("moveFile", &tool_command, &intent, || {
+        let tool_command = format!("localMoveFile {} -> {}", source, target);
+        self.confirm_gate("localMoveFile", &tool_command, &intent, || {
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {}", e))?;
             }
@@ -831,7 +831,7 @@ impl ToolLocalExecHandler for TauriToolLocalExecHandler {
             return Err(format!("源文件不存在: {}", src.display()));
         }
         if src.is_dir() {
-            return Err(format!("源路径是目录，copyFile 仅支持文件: {}", src.display()));
+            return Err(format!("源路径是目录，localCopyFile 仅支持文件: {}", src.display()));
         }
         let dst = resolve_path(&self.workspace, target);
         if dst.exists() {

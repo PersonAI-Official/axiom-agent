@@ -27,7 +27,7 @@ impl FunctionTool for GetSecretKeyListTool {
     }
 
     fn description(&self) -> &str {
-        "获取密钥列表（仅 ID、名称、描述），不包含密钥值；密钥会以同名环境变量自动注入 runCommand 执行的进程，脚本内按名称引用环境变量即可（cmd 用 %名称%，sh 用 $名称）"
+        "获取密钥列表（仅 ID、名称、描述），不包含密钥值；密钥会以同名环境变量自动注入 localRunCommand 执行的进程，脚本内按名称引用环境变量即可（cmd 用 %名称%，sh 用 $名称）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

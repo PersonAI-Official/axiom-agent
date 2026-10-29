@@ -303,7 +303,7 @@ pub struct OpsTestConnectionsVo {
 pub struct OpsAuditBriefVo {
     /// 操作时间
     pub time: String,
-    /// 触发工具（execCommand / writeRemoteFile 等）
+    /// 触发工具（remoteRunCommand / remoteWriteFile 等）
     pub tool: String,
     /// 操作意图说明
     pub intent: String,
@@ -605,7 +605,7 @@ pub trait OpsExecHandler: Send + Sync {
     /// 受理结果（含 executorId 与当前状态；快速完成的命令可直接携带输出）
     fn exec_command(&self, request: OpsExecRequestDto) -> Result<OpsExecAcceptedVo, String>;
 
-    /// 获取后台执行中/已完成命令的输出（对标本地 getCurrentConsoleOutput）
+    /// 获取后台执行中/已完成命令的输出（对标本地 localGetConsoleOutput）
     fn get_exec_output(&self, executor_id: &str) -> Result<OpsExecOutputVo, String>;
 
     /// 停止指定后台执行中的命令（远程发送 SIGTERM）
@@ -649,7 +649,7 @@ pub struct OpsExecRequestDto {
     /// 命令意图说明，写入审计与确认卡片
     pub intent: String,
     /// 前台等待秒数（缺省由实现方按 120 处理）：超时后命令自动转入后台继续执行，
-    /// SSH 调用不中断，最终结果经审计与完成事件记录，输出可随时 getExecOutput 轮询
+    /// SSH 调用不中断，最终结果经审计与完成事件记录，输出可随时 remoteGetExecOutput 轮询
     pub timeout_sec: Option<u64>,
     /// 立即转入后台执行（适用于预知耗时很长的任务，如镜像构建、大文件下载），
     /// true 时受理后立即返回 executorId，不等前台预算
@@ -670,7 +670,7 @@ pub struct OpsExecRequestDto {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsExecAcceptedVo {
-    /// 执行 ID（用于 getExecOutput / stopExec）
+    /// 执行 ID（用于 remoteGetExecOutput / remoteStopExec）
     pub executor_id: String,
     /// 当前状态：pending / running / completed / failed / blocked / cancelled
     pub status: String,
@@ -732,7 +732,7 @@ pub trait OpsFileHandler: Send + Sync {
     /// 读取远程文本文件内容（单次最大返回 64KB，超出截断并标注 ...[truncated]）
     ///
     /// 返回内容、总字节数、总行数与 hash；hash 由实现方在本地计算
-    /// （≤64KB 全量，>64KB 头/中/尾采样），可作为 `editRemoteFileByReplace`
+    /// （≤64KB 全量，>64KB 头/中/尾采样），可作为 `remoteEditFileByReplace`
     /// 的 `expectedHash`（仅 ≤64KB 可编辑文件）。
     fn read_remote_file(&self, server_id: &str, path: &str) -> Result<RemoteReadOutcome, String>;
 
@@ -774,7 +774,7 @@ pub trait OpsFileHandler: Send + Sync {
     ///
     /// # 参数
     /// - `path` - 文件或目录绝对路径
-    /// - `pattern` - 正则表达式（禁注入字符，与 queryLogs grep 同级校验）
+    /// - `pattern` - 正则表达式（禁注入字符，与 remoteQueryLogs grep 同级校验）
     /// - `include` - 文件名过滤模式（可选，如 *.conf）
     /// - `max_results` - 最大返回条数（缺省 200，实现方按上限 1000 截断）
     fn grep_remote_file(
@@ -846,10 +846,10 @@ pub trait OpsFileHandler: Send + Sync {
         intent: &str,
     ) -> Result<WriteOutcome, String>;
 
-    /// 按精确匹配编辑远程已存在文件（`editRemoteFileByReplace`）
+    /// 按精确匹配编辑远程已存在文件（`remoteEditFileByReplace`）
     ///
     /// 实现方职责：拉取全文 → 文件 >64KB 拒绝（超出可编辑上限）→ **先校验
-    /// `expected_hash`**（不匹配返回当前 hash，提示重新 `readRemoteFile`，不进入
+    /// `expected_hash`**（不匹配返回当前 hash，提示重新 `remoteReadFile`，不进入
     /// 确认与写回流程）→ 调 `util::edit_engine::apply_edits` 逐条验证合成新全文
     /// （合成结果 >64KB 由引擎拒绝）→ **写回前重新拉取全文二次校验 hash**，
     /// 不符则中止 → 一次 `commit_remote_write` 写回（天然原子，含备份/确认/审计）。
@@ -859,7 +859,7 @@ pub trait OpsFileHandler: Send + Sync {
     ///
     /// # 参数
     /// - `edits` - 编辑列表，顺序执行、任一失败全部不落盘（原子）
-    /// - `expected_hash` - 必填，取自最近一次 readRemoteFile/createRemoteFile/editRemoteFileByReplace 返回的 hash
+    /// - `expected_hash` - 必填，取自最近一次 remoteReadFile/remoteCreateFile/remoteEditFileByReplace 返回的 hash
     /// - `intent` - 变更意图说明，写入审计与确认卡片
     ///
     /// # 返回
@@ -873,7 +873,7 @@ pub trait OpsFileHandler: Send + Sync {
         intent: &str,
     ) -> Result<EditOutcome, String>;
 
-    /// 删除远程服务器上的单个文件（目录删除走 execCommand）
+    /// 删除远程服务器上的单个文件（目录删除走 remoteRunCommand）
     ///
     /// 删除前自动备份原文件到本地备份区，备份失败中止删除。
     ///
@@ -907,7 +907,7 @@ pub trait OpsFileHandler: Send + Sync {
     ///
     /// # 参数
     /// - `server_id` - 目标服务器 ID
-    /// - `tool_command` - 语义化工具命令（如 `writeRemoteFile /path`），与执行路径判定串一致以命中判定缓存
+    /// - `tool_command` - 语义化工具命令（如 `remoteWriteFile /path`），与执行路径判定串一致以命中判定缓存
     /// - `intent` - 变更意图说明
     fn assess_mutation_risk(
         &self,

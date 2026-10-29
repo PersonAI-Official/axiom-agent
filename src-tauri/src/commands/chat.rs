@@ -752,8 +752,8 @@ pub async fn confirm_tool_executions(
             .unwrap_or_default();
         let reason = resolved_cancel_reason_str(item.cancel_reason.as_deref());
 
-        // 拒绝 runCommand 时落一条 cancelled 脚本执行记录（内容取 pending 调用的 arguments）
-        if !item.confirmed && tool_name == "runCommand" {
+        // 拒绝 localRunCommand 时落一条 cancelled 脚本执行记录（内容取 pending 调用的 arguments）
+        if !item.confirmed && tool_name == "localRunCommand" {
             let arguments = action
                 .as_ref()
                 .map(|a| a.tool_params.clone())
@@ -883,8 +883,8 @@ async fn confirm_tool_execution_stateless(
     let max_seq = records.iter().map(|r| r.sequence_no).max().unwrap_or(0);
     let reason = resolved_cancel_reason_str(req.cancel_reason.as_deref());
 
-    // 拒绝 runCommand 时落一条 cancelled 脚本执行记录（与有状态路径一致）
-    if !req.confirmed && tool_name == "runCommand" {
+    // 拒绝 localRunCommand 时落一条 cancelled 脚本执行记录（与有状态路径一致）
+    if !req.confirmed && tool_name == "localRunCommand" {
         insert_cancelled_script_record(&state.script_exec_record_mapper, &quest_id, &arguments, &reason).await;
     }
 
@@ -938,7 +938,7 @@ async fn confirm_tool_execution_stateless(
         let Some(tool) = chat_agent.get_tool(&tool_name) else {
             return Err(AppError::Business(format!("工具 {} 不存在或未加载", tool_name)));
         };
-        // 补充参数（如 runCommand 的风险评估字段），与引擎确认前派发行为一致
+        // 补充参数（如 localRunCommand 的风险评估字段），与引擎确认前派发行为一致
         let mut params = arguments.clone();
         if let Some(extra) = tool.enrich_start_args(&params).await {
             if let (Some(obj), Some(extra_obj)) = (params.as_object_mut(), extra.as_object()) {
@@ -994,7 +994,7 @@ pub(crate) fn resolved_cancel_reason_str(reason: Option<&str>) -> String {
         .to_string()
 }
 
-/// 拒绝执行 runCommand 时落一条 cancelled 脚本执行记录（内容从 pending 调用的 arguments 提取）
+/// 拒绝执行 localRunCommand 时落一条 cancelled 脚本执行记录（内容从 pending 调用的 arguments 提取）
 pub(crate) async fn insert_cancelled_script_record(
     mapper: &Arc<dyn crab_storage::ScriptExecRecordMapper>,
     quest_id: &str,

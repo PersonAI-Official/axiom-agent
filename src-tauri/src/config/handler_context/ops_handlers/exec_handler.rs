@@ -35,7 +35,7 @@ impl TauriOpsExecHandler {
 /// 逐台串行执行（前后台共用），结束后更新注册表并推送完成事件
 ///
 /// 单台不设执行超时：前台预算到点转后台后，SSH 调用继续等到远端命令结束，
-/// 输出与审计记录真实结果；远端卡死由 stopExec 发送 SIGTERM 兜底。
+/// 输出与审计记录真实结果；远端卡死由 remoteStopExec 发送 SIGTERM 兜底。
 /// 返回 (状态, 合并输出, stderr 流, 最后一台退出码)。
 #[allow(clippy::too_many_arguments)]
 async fn run_exec_all(
@@ -56,7 +56,7 @@ async fn run_exec_all(
     let mut stopped = false;
 
     // 实时输出发射器：透传 TOOL_CALL_CHUNK，同时把增量同步进注册表，
-    // 使 getExecOutput 在命令执行期间也能轮询到实时进度
+    // 使 remoteGetExecOutput 在命令执行期间也能轮询到实时进度
     let live_holder = holder.clone();
     let live_forward = output_emitter;
     let emitter: crab_chatmodel::ToolOutputEmitter =
@@ -136,7 +136,7 @@ async fn run_exec_all(
             }
         }
 
-        // 中间输出同步到注册表，供 getExecOutput 轮询
+        // 中间输出同步到注册表，供 remoteGetExecOutput 轮询
         holder.lock().unwrap().output = truncate_output(&agg);
     }
 
@@ -267,7 +267,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
         }
 
         // 非交互流程（agent-cron 等）命中确认阈值：无人可确认，直接拒绝并逐台写 blocked 审计
-        if self.deps.needs_confirm("execCommand", &verdict.level) {
+        if self.deps.needs_confirm("remoteRunCommand", &verdict.level) {
             let reason = format!(
                 "命令风险等级为{level}（{explanation}），需人工确认，当前流程无人值守，命令未执行",
                 level = verdict.level,
@@ -326,7 +326,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
             return Ok(OpsExecAcceptedVo {
                 executor_id,
                 status: "running".to_string(),
-                message: Some("已在后台执行，可通过 getExecOutput 查询进度".to_string()),
+                message: Some("已在后台执行，可通过 remoteGetExecOutput 查询进度".to_string()),
                 output: None,
                 exit_code: None,
                 stderr: None,
@@ -359,7 +359,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 executor_id: executor_id.clone(),
                 status: "running".to_string(),
                 message: Some(format!(
-                    "执行超过 {} 秒，已转入后台继续执行，可通过 getExecOutput 查询进度",
+                    "执行超过 {} 秒，已转入后台继续执行，可通过 remoteGetExecOutput 查询进度",
                     timeout_sec
                 )),
                 output: None,
@@ -435,7 +435,7 @@ impl OpsExecHandler for TauriOpsExecHandler {
                 // Linux：pkill -TERM -f；Windows：命令行子串匹配后强杀（排除自身祖先链）
                 let cmd = terminate_by_command(&command, is_windows);
                 if let Err(e) = pool.exec(&sid, &cmd, None).await {
-                    tracing::warn!(server_id = %sid, error = %e, "[ops] stopExec 远程终止进程失败");
+                    tracing::warn!(server_id = %sid, error = %e, "[ops] remoteStopExec 远程终止进程失败");
                 }
             }
         });

@@ -279,7 +279,7 @@ pub fn sample_large_file(path: &str, is_windows: bool) -> String {
     }
 }
 
-/// 按命令行内容终止进程（`stopExec` 的远程兜底）
+/// 按命令行内容终止进程（`remoteStopExec` 的远程兜底）
 ///
 /// Linux `pkill -TERM -f`（先转义单引号再截断 200 字符，与历史命令逐字节一致）；
 /// Windows 无 SIGTERM，按命令行子串匹配后 `Stop-Process -Force`，并把自身进程

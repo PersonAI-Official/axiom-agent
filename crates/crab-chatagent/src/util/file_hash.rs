@@ -17,8 +17,8 @@ use std::io::{Read, Seek, SeekFrom};
 
 /// 文件写入大小上限（64KB）
 ///
-/// 本地（`createFile`/`setFileContent`/`editFileByReplace`）与远程
-/// （`createRemoteFile`/`writeRemoteFile`/`editRemoteFileByReplace`）全部共用，
+/// 本地（`localCreateFile`/`localSetFileContent`/`localEditFileByReplace`）与远程
+/// （`remoteCreateFile`/`remoteWriteFile`/`remoteEditFileByReplace`）全部共用，
 /// 后端写死，不可配置；超限直接拒绝并返回说明性报错。
 pub const MAX_WRITE_BYTES: usize = 64 * 1024;
 

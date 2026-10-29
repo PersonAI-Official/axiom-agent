@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 pub trait ToolLocalExecHandler: Send + Sync {
     /// 本地执行终端命令
     ///
-    /// 对应 Java: `runCommand`
+    /// 对应 Java: `localRunCommand`
     ///
     /// # 参数
     /// - `command` - 需要执行的命令内容
@@ -31,7 +31,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// 预评估本地变更风险（供 TOOL_CALL_START 参数补充与引擎权限门槛判定）
     ///
     /// # 参数
-    /// - `tool_command` - 语义化工具命令（如 `setFileContent /path`），与执行路径判定串一致以命中判定缓存
+    /// - `tool_command` - 语义化工具命令（如 `localSetFileContent /path`），与执行路径判定串一致以命中判定缓存
     /// - `intent` - 变更意图说明
     ///
     /// # 返回
@@ -80,7 +80,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// 对应 Java: `stopCommandByExecutorId`
     ///
     /// # 参数
-    /// - `execution_id` - 执行 ID（runCommand 转入后台执行时返回）
+    /// - `execution_id` - 执行 ID（localRunCommand 转入后台执行时返回）
     ///
     /// # 返回
     /// 是否成功停止（执行 ID 不存在或命令已结束时返回 false）
@@ -91,7 +91,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// 对应 Java: `getCurrentConsoleOutputByExecutorId`
     ///
     /// # 参数
-    /// - `execution_id` - 执行 ID（runCommand 转入后台执行时返回）
+    /// - `execution_id` - 执行 ID（localRunCommand 转入后台执行时返回）
     ///
     /// # 返回
     /// 命令当前状态与已累计的控制台输出；执行 ID 不存在时返回 Err。
@@ -101,10 +101,10 @@ pub trait ToolLocalExecHandler: Send + Sync {
     ///
     /// 在等待上限内轮询进程退出状态，命令结束后返回最终状态与输出；
     /// 到达等待上限仍未结束时返回当前输出快照，调用方可再次调用继续等待。
-    /// 供 waitCurrentCommand 工具使用，避免反复轮询 `get_current_console_output`。
+    /// 供 localWaitCommand 工具使用，避免反复轮询 `get_current_console_output`。
     ///
     /// # 参数
-    /// - `execution_id` - 执行 ID（runCommand 转入后台执行时返回）
+    /// - `execution_id` - 执行 ID（localRunCommand 转入后台执行时返回）
     /// - `timeout_secs` - 本次等待上限（秒）
     ///
     /// # 返回
@@ -134,7 +134,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
 
     /// 设置文件内容（仅整文件覆盖）
     ///
-    /// 对应 Java: `setFileContent`
+    /// 对应 Java: `localSetFileContent`
     ///
     /// 内容不得超过 `util::file_hash::MAX_WRITE_BYTES`（64KB），超限拒绝。
     ///
@@ -160,7 +160,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
     /// 写入结果（路径 + 行数 + 字节数 + hash），失败时返回错误原因
     fn create_file(&self, path: &str, content: &str) -> Result<WriteOutcome, String>;
 
-    /// 按精确匹配编辑文件（`editFileByReplace`）
+    /// 按精确匹配编辑文件（`localEditFileByReplace`）
     ///
     /// 实现方职责：读全文 → **先校验 `expected_hash`**（不匹配返回当前 hash，
     /// 提示重新读取）→ 调 `util::edit_engine::apply_edits` 逐条验证合成新全文
@@ -318,7 +318,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
 
     /// 获取目录树结构
     ///
-    /// 对应 Java: `getDirectoryTree`
+    /// 对应 Java: `localGetDirectoryTree`
     ///
     /// # 参数
     /// - `path` - 目录绝对路径
@@ -361,7 +361,7 @@ pub trait ToolLocalExecHandler: Send + Sync {
 
 /// 脚本执行记录元信息
 ///
-/// runCommand 执行时随命令传递给执行处理器，用于落 `script_exec_record` 表。
+/// localRunCommand 执行时随命令传递给执行处理器，用于落 `script_exec_record` 表。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScriptExecRecordMeta {
     /// 脚本内容
@@ -376,7 +376,7 @@ pub struct ScriptExecRecordMeta {
 
 /// 文件片段读取结果
 ///
-/// 供 `readFileRange` 工具输出头部展示总行数、字节数与内容 hash。
+/// 供 `localReadFileRange` 工具输出头部展示总行数、字节数与内容 hash。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadRangeOutcome {
     /// 请求范围内的内容（含行号前缀）
@@ -393,7 +393,7 @@ pub struct ReadRangeOutcome {
 
 /// 文件创建/写入结果
 ///
-/// 供 `createFile` 工具返回路径、行数、字节数与 hash。
+/// 供 `localCreateFile` 工具返回路径、行数、字节数与 hash。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WriteOutcome {
     /// 文件路径
@@ -408,7 +408,7 @@ pub struct WriteOutcome {
 
 /// 精确匹配编辑结果
 ///
-/// 供 `editFileByReplace` 工具返回编辑处数、行数变化与新 hash。
+/// 供 `localEditFileByReplace` 工具返回编辑处数、行数变化与新 hash。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditOutcome {
     /// 成功应用的编辑条数
@@ -425,7 +425,7 @@ pub struct EditOutcome {
 
 /// 文件元信息
 ///
-/// 供 `getFileStat` 工具返回文件大小、行数与修改时间。
+/// 供 `localGetFileStat` 工具返回文件大小、行数与修改时间。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileStatInfo {
     /// 文件路径
@@ -489,10 +489,10 @@ pub fn read_picture_as_data_url(path: &std::path::Path) -> Result<String, String
     Ok(format!("data:{};base64,{}", mime, b64))
 }
 
-/// grep 工具单次返回的最大匹配条数
+/// localGrep 工具单次返回的最大匹配条数
 pub const GREP_MAX_RESULTS: usize = 50;
 
-/// searchCode 工具单次返回的最大文件数
+/// localSearchCode 工具单次返回的最大文件数
 pub const SEARCH_CODE_MAX_FILES: usize = 10;
 
 /// Grep 搜索选项

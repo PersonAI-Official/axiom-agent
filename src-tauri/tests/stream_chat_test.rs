@@ -302,12 +302,12 @@ async fn test_read_tool_permissions_case_insensitive() {
 #[tokio::test]
 async fn test_read_tool_permissions_frontend_vocabulary() {
     let mapper: Arc<dyn SystemConfigMapper> = Arc::new(MockSystemConfigMapper::new(vec![
-        ("toolPermissions", r#"{"runCommand":"run","tool_b":"ask","tool_c":"no"}"#),
+        ("toolPermissions", r#"{"localRunCommand":"run","tool_b":"ask","tool_c":"no"}"#),
     ]));
 
     let permissions = read_tool_permissions(&mapper).await;
 
-    assert_eq!(permissions["runCommand"], ToolPermissionType::Run, "前端『直接执行』存 run，必须解析为 Run 而非 No");
+    assert_eq!(permissions["localRunCommand"], ToolPermissionType::Run, "前端『直接执行』存 run，必须解析为 Run 而非 No");
     assert_eq!(permissions["tool_b"], ToolPermissionType::Ask);
     assert_eq!(permissions["tool_c"], ToolPermissionType::No);
 }

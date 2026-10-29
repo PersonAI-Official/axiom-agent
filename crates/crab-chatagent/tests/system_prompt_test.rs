@@ -211,7 +211,7 @@ fn build_system_prompt_searches_memory_and_skill_categories() {
 fn build_system_prompt_planning_requires_confirmation_by_default() {
     let handler = make_handler();
     let prompt = handler.build_system_prompt(&[], None);
-    assert!(prompt.contains("`setFileContent` 写计划文档"));
+    assert!(prompt.contains("`localSetFileContent` 写计划文档"));
     assert!(prompt.contains("与用户确认后再执行"));
     assert!(prompt.contains("注明「指令明确，直接执行」后跳过确认"));
     assert!(prompt.contains("计划文档属交付物，任务结束后保留；用户要求删除时才删"));
@@ -222,16 +222,16 @@ fn build_system_prompt_planning_keeps_ask_user_when_denied() {
     let handler = make_handler_with_permissions(&[("askUser", ToolPermissionType::No)]);
     let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 任务规划指南"));
-    assert!(prompt.contains("`setFileContent` 写计划文档"));
+    assert!(prompt.contains("`localSetFileContent` 写计划文档"));
     assert!(prompt.contains("与用户确认后再执行"));
 }
 
 #[test]
 fn build_system_prompt_planning_omits_file_tool_when_denied() {
-    let handler = make_handler_with_permissions(&[("setFileContent", ToolPermissionType::No)]);
+    let handler = make_handler_with_permissions(&[("localSetFileContent", ToolPermissionType::No)]);
     let prompt = handler.build_system_prompt(&[], None);
     assert!(prompt.contains("## 任务规划指南"));
-    assert!(!prompt.contains("`setFileContent` 写计划文档"));
+    assert!(!prompt.contains("`localSetFileContent` 写计划文档"));
     assert!(prompt.contains("与用户确认后再执行"));
 }
 
@@ -253,11 +253,22 @@ fn build_system_prompt_omits_workspace_path_but_keeps_time_hint() {
     assert!(!prompt.contains("- 工作空间："));
 }
 
+/// 工具名即作用域：本机/远程前缀规则必须进入工作环境段，避免模型把 remote* 工具当本机用
+#[test]
+fn build_system_prompt_declares_local_and_remote_tool_scope() {
+    let handler = make_handler();
+    let prompt = handler.build_system_prompt(&[], None);
+    assert!(prompt.contains("`local*` 只作用于本机"));
+    assert!(prompt.contains("`remote*` 只作用于会话已绑定的远程服务器"));
+    assert!(prompt.contains("localRunCommand"));
+    assert!(prompt.contains("remoteRunCommand"));
+}
+
 #[test]
 fn workspace_prompt_lines_contains_workspace_path() {
     let lines = workspace_prompt_lines(" D:/ws/test ");
     assert!(lines.contains("- 工作空间：D:/ws/test"));
-    assert!(!lines.contains("getDirectoryTree"));
+    assert!(!lines.contains("localGetDirectoryTree"));
 }
 
 #[test]
@@ -625,8 +636,8 @@ fn usage_level_intermediate_keeps_schedule_and_skill_sections() {
     assert!(prompt.contains("『长期记忆读取』『技能读取』"));
     assert!(!prompt.contains("需要指标数据时调用 queryMetrics"), "中级不点名监控工具");
     // 中级下巡检会话没有监控工具，巡检定位降级为命令级
-    assert!(prompt.contains("用 execCommand 等远程工具"));
-    assert!(!prompt.contains("queryMetrics、getClusterOverview、execCommand"));
+    assert!(prompt.contains("用 remoteRunCommand 等远程工具"));
+    assert!(!prompt.contains("queryMetrics、getClusterOverview、remoteRunCommand"));
 }
 
 #[test]
@@ -637,7 +648,7 @@ fn usage_level_advanced_omits_capability_section_and_names_monitor_tools() {
     assert!(prompt.contains("需要指标数据时调用 queryMetrics"));
     assert!(prompt.contains("## 定时任务管理"));
     assert!(prompt.contains("## 技能使用"));
-    assert!(prompt.contains("queryMetrics、getClusterOverview、execCommand"), "高级巡检点名监控工具");
+    assert!(prompt.contains("queryMetrics、getClusterOverview、remoteRunCommand"), "高级巡检点名监控工具");
 }
 
 #[test]

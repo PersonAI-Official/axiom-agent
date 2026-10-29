@@ -22,12 +22,12 @@ impl SystemPromptHandler {
         if can_ask {
             lines.push("确认：需求含糊或存在多种理解时，用 `askUser` 澄清。".to_string());
         }
-        let can_doc = self.tool_allowed("setFileContent");
+        let can_doc = self.tool_allowed("localSetFileContent");
         if self.tool_allowed("addTodoItem") {
             match (can_doc, can_ask) {
-                (true, true) => lines.push("计划：超过3步的复杂任务，用 `setFileContent` 写计划文档（含目标、步骤、验证），输出计划并与用户确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。计划文档属交付物，任务结束后保留；用户要求删除时才删。".to_string()),
+                (true, true) => lines.push("计划：超过3步的复杂任务，用 `localSetFileContent` 写计划文档（含目标、步骤、验证），输出计划并与用户确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。计划文档属交付物，任务结束后保留；用户要求删除时才删。".to_string()),
                 (false, true) => lines.push("计划：超过3步的复杂任务，输出计划（含目标、步骤、验证），与用户确认后再执行。例外：用户需求明确、不存在代价相当且方向相反的方案分支、不涉不可逆操作时，注明「指令明确，直接执行」后跳过确认。".to_string()),
-                (true, false) => lines.push("计划：超过3步的复杂任务，用 `setFileContent` 写计划文档（含目标、步骤、验证）后执行。".to_string()),
+                (true, false) => lines.push("计划：超过3步的复杂任务，用 `localSetFileContent` 写计划文档（含目标、步骤、验证）后执行。".to_string()),
                 (false, false) => lines.push("计划：超过3步的复杂任务，先输出计划（含目标、步骤、验证）再执行。".to_string()),
             }
             if self.tool_allowed("completeTodoItem") {
@@ -134,19 +134,19 @@ impl SystemPromptHandler {
         }
 
         // 5. 告警与日志
-        if has("listAlerts") || has("queryLogs") {
+        if has("listAlerts") || has("remoteQueryLogs") {
             if has("listAlerts") {
                 categories.push("「监控告警」（`monitor`）");
             }
-            if has("queryLogs") {
+            if has("remoteQueryLogs") {
                 categories.push("「远程文件」（`file`）");
             }
             let mut step = String::from("告警与日志：");
             if has("listAlerts") {
                 step.push_str("用 `listAlerts` 过滤该服务器及关联数据源的未恢复告警；");
             }
-            if has("queryLogs") {
-                step.push_str("需要时用 `queryLogs` 查看服务日志；");
+            if has("remoteQueryLogs") {
+                step.push_str("需要时用 `remoteQueryLogs` 查看服务日志；");
             }
             steps.push(step);
         }
@@ -242,9 +242,9 @@ impl SystemPromptHandler {
 - 操作服务器前先使用系统上下文中已注入的会话绑定服务器信息，不调用资产工具确认绑定目标；只有用户需要其他服务器资产信息时才调用 searchServer，用户明确要求浏览全量清单时才调用 pageServer。执行操作仅限上下文中已绑定的服务器。{server_check_clause}
 - 信息查询优先 `searchWeb`/`fetchWebPage`。
 - 改代码/操作文件前先确认现状，不凭空猜测。
-- 读大文件先用 `getContentTree` 定位结构，再用 `readFileRange` 按行读取，不整文件通读。
-- 新建文件用 `createFile` 一次性写入完整内容（不超过 64KB）；内容超长时先写占位符骨架（`<<<<SECTION_N>>>>`，N 从 1 起全局唯一），再用 `editFileByReplace` 按编号串行填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，全部填充后用 `grep` 搜 `<<<<` 确认无残留；成品文件不得超过 64KB。
-- 编辑已存在文件必须先 `readFileRange` 拿到内容 hash，再用 `editFileByReplace` 携带 expectedHash 精确匹配编辑；hash 不匹配被拒时重新读取再编辑，不用 `runCommand` 绕行文件修改。
+- 读大文件先用 `localGetContentTree` 定位结构，再用 `localReadFileRange` 按行读取，不整文件通读。
+- 新建文件用 `localCreateFile` 一次性写入完整内容（不超过 64KB）；内容超长时先写占位符骨架（`<<<<SECTION_N>>>>`，N 从 1 起全局唯一），再用 `localEditFileByReplace` 按编号串行填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，全部填充后用 `localGrep` 搜 `<<<<` 确认无残留；成品文件不得超过 64KB。
+- 编辑已存在文件必须先 `localReadFileRange` 拿到内容 hash，再用 `localEditFileByReplace` 携带 expectedHash 精确匹配编辑；hash 不匹配被拒时重新读取再编辑，不用 `localRunCommand` 绕行文件修改。
 - 最小改动：只改目标所必需，不顺手重构无关代码。
 
 ### 做完才算数
@@ -254,10 +254,10 @@ impl SystemPromptHandler {
 - 任务产生的临时文件收尾时清理；删除本次创建文件无需确认。
 
 ### 安全与边界
-- 系统命令须谨慎，不破坏系统；密钥明文不出现于回复/控制台/文件/命令；密钥由用户在应用设置中配置，用 `getSecretKeyList` 查询可用密钥名称，脚本内按同名环境变量引用（cmd 用 %名称%，sh 用 $名称，runCommand 已自动注入），不得把密钥值写进命令或脚本；需要新密钥时提示用户自行配置，你无法创建或修改密钥。
+- 系统命令须谨慎，不破坏系统；密钥明文不出现于回复/控制台/文件/命令；密钥由用户在应用设置中配置，用 `getSecretKeyList` 查询可用密钥名称，脚本内按同名环境变量引用（cmd 用 %名称%，sh 用 $名称，localRunCommand 已自动注入），不得把密钥值写进命令或脚本；需要新密钥时提示用户自行配置，你无法创建或修改密钥。
 - 执行远程命令须谨慎，不得破坏目标系统；高危命令被拦截时向用户说明原因，不尝试绕行。
 - 远程连接保护：禁止停止/禁用 sshd、修改 sshd_config、封禁 SSH 端口、修改 IP/网关/路由/DNS、杀掉当前 SSH 会话进程；确需变更网络或 SSH 配置时先说明影响与恢复方案，经用户明确确认并备好回退手段后执行。
-- 文件的创建、修改、删除、移动必须用专用文件工具；禁止用 `runCommand` 执行本应由文件工具完成的文件增删改移；构建、测试等命令执行产生的附带文件不在此限。
+- 文件的创建、修改、删除、移动必须用专用文件工具；禁止用 `localRunCommand` 执行本应由文件工具完成的文件增删改移；构建、测试等命令执行产生的附带文件不在此限。
 - 工具调用参数须 JSON 格式正确；用用户的语言回复；中间输出（工具调用之间面向用户的过程性说明，非最终答案）不超过50字，需调用工具时直接发起调用，不写铺垫。
             "#,
             ask_clause = ask_clause,

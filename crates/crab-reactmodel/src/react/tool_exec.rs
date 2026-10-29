@@ -22,7 +22,7 @@ use super::{
 use super::loop_engine::{new_uuid, preserve_tool_call_id};
 
 impl ReactFunctionCallText {
-    /// 工具开始/确认事件派发前的参数补充（如 runCommand 的脚本风险评估）
+    /// 工具开始/确认事件派发前的参数补充（如 localRunCommand 的脚本风险评估）
     ///
     /// 返回合并后的工具参数：补充字段随 TOOL_CALL_START / TOOL_PERMISSION_REQUEST
     /// 的 tool_args 一并推送前端，并作为执行参数传入工具。
@@ -57,7 +57,7 @@ impl ReactFunctionCallText {
             let exec_id = action.tool_call_id.clone();
             let tool_name = action.tool_name.clone();
             let raw_expression = action.raw_expression.clone();
-            // 工具开始事件派发前的参数补充（如 runCommand 的脚本风险评估）：
+            // 工具开始事件派发前的参数补充（如 localRunCommand 的脚本风险评估）：
             // 补充字段随 ToolStarted 的 tool_args 一并推送前端，并作为执行参数传入工具
             let tool_params = self.enrich_action_params(action).await;
 

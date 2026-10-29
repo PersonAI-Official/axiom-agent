@@ -562,7 +562,7 @@ const confirmLevelTextOf = (level: string): string => {
         return `确认阈值 ${level}`
     }
 }
-// 本地（runCommand）/ 远程（execCommand）脚本执行工具的确认执行等级：
+// 本地（localRunCommand）/ 远程（remoteRunCommand）脚本执行工具的确认执行等级：
 // 「每次询问」按等级门槛展示；「直接执行」= 自动执行（不确认）
 // 其他内部确认工具（文件/本地变更）配了「每次询问」的一并列出
 const otherAskTools = ref<Array<{ name: string; level: string }>>([])
@@ -571,7 +571,7 @@ const confirmLevelText = computed(() => {
         perm === 'ask' ? `每次询问 · ${confirmLevelTextOf(level)}` : '直接执行 · 自动执行（不确认）'
     const exec = builtinConfig.value.scriptConfirmPermissionExec
     const local = builtinConfig.value.scriptConfirmPermissionLocal
-    const base = `远程脚本执行（execCommand）：${describe(exec, builtinConfig.value.scriptConfirmLevelExec)}；本地脚本执行（runCommand）：${describe(local, builtinConfig.value.scriptConfirmLevelLocal)}`
+    const base = `远程脚本执行（remoteRunCommand）：${describe(exec, builtinConfig.value.scriptConfirmLevelExec)}；本地脚本执行（localRunCommand）：${describe(local, builtinConfig.value.scriptConfirmLevelLocal)}`
     const others = otherAskTools.value.map(
         (t) => `${t.name}：每次询问 · ${confirmLevelTextOf(t.level)}`
     )
@@ -608,14 +608,14 @@ async function loadBuiltinConfig() {
         // 未配置 / 直接执行 → 自动执行（等级字段保留兜底值仅作展示参考）
         return { permission: 'run', level: fallbackLevel }
     }
-    const execInfo = toolConfirmInfo('execCommand')
-    const localInfo = toolConfirmInfo('runCommand')
+    const execInfo = toolConfirmInfo('remoteRunCommand')
+    const localInfo = toolConfirmInfo('localRunCommand')
     // 其他内部确认工具（文件/本地变更）：仅列出配置了「每次询问」的
     const OTHER_CONFIRM_TOOLS = [
-        'writeRemoteFile', 'createRemoteFile', 'editRemoteFileByReplace',
-        'deleteRemoteFile', 'regexReplaceRemoteFile', 'uploadRemoteFile', 'restoreRemoteBackup',
-        'createFile', 'setFileContent', 'editFileByReplace', 'regexReplace',
-        'deleteFile', 'deleteDirectory', 'moveFile'
+        'remoteWriteFile', 'remoteCreateFile', 'remoteEditFileByReplace',
+        'remoteDeleteFile', 'remoteRegexReplaceFile', 'remoteUploadFile', 'remoteRestoreBackup',
+        'localCreateFile', 'localSetFileContent', 'localEditFileByReplace', 'localRegexReplace',
+        'localDeleteFile', 'localDeleteDirectory', 'localMoveFile'
     ]
     otherAskTools.value = OTHER_CONFIRM_TOOLS
         .map((name) => ({ name, ...toolConfirmInfo(name) }))

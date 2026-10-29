@@ -90,7 +90,7 @@ impl CommandExecution {
         true
     }
 
-    /// 状态与已累计输出的快照，供 getCurrentConsoleOutput 返回
+    /// 状态与已累计输出的快照，供 localGetConsoleOutput 返回
     pub(super) fn snapshot(&self) -> String {
         let mut out = match *self.status.lock().unwrap() {
             CommandStatus::Running => {

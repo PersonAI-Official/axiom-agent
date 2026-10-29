@@ -77,7 +77,7 @@ fn pending_all_unresolved() {
         1,
         vec![
             ("tc-1", "askUser", "{\"question\":\"?\"}"),
-            ("tc-2", "runCommand", "{\"command\":\"ls\"}"),
+            ("tc-2", "localRunCommand", "{\"command\":\"ls\"}"),
         ],
     )];
     let pending = derive_pending_tool_calls(&records);
@@ -93,7 +93,7 @@ fn pending_partially_resolved() {
             1,
             vec![
                 ("tc-1", "askUser", "{\"question\":\"?\"}"),
-                ("tc-2", "runCommand", "{\"command\":\"ls\"}"),
+                ("tc-2", "localRunCommand", "{\"command\":\"ls\"}"),
             ],
         ),
         tool_result_record(2, "tc-2"),
@@ -113,7 +113,7 @@ fn pending_ask_user_gates_mixed_batch_resume() {
             1,
             vec![
                 ("tc-1", "askUser", "{\"question\":\"?\"}"),
-                ("tc-2", "runCommand", "{\"command\":\"ls\"}"),
+                ("tc-2", "localRunCommand", "{\"command\":\"ls\"}"),
             ],
         ),
         // tc-2 已确认：结果推迟到 resume 路径冲刷，此时短期记忆尚无记录
@@ -139,7 +139,7 @@ fn pending_non_ask_user_gates_stateless_answer_resume() {
             1,
             vec![
                 ("tc-1", "askUser", "{\"question\":\"?\"}"),
-                ("tc-2", "runCommand", "{\"command\":\"ls\"}"),
+                ("tc-2", "localRunCommand", "{\"command\":\"ls\"}"),
             ],
         ),
         tool_result_record(2, "tc-1"),
@@ -157,7 +157,7 @@ fn pending_non_ask_user_gates_stateless_answer_resume() {
 #[test]
 fn pending_all_resolved_returns_empty() {
     let records = vec![
-        assistant_tools_record(1, vec![("tc-1", "runCommand", "{}")]),
+        assistant_tools_record(1, vec![("tc-1", "localRunCommand", "{}")]),
         tool_result_record(2, "tc-1"),
     ];
     assert!(derive_pending_tool_calls(&records).is_empty());
@@ -167,7 +167,7 @@ fn pending_all_resolved_returns_empty() {
 fn pending_duplicate_submission_detected() {
     // 已解决的 toolCallId 不在未决集合中 → 确认命令按重复提交拒绝
     let records = vec![
-        assistant_tools_record(1, vec![("tc-1", "runCommand", "{}")]),
+        assistant_tools_record(1, vec![("tc-1", "localRunCommand", "{}")]),
         tool_result_record(2, "tc-1"),
     ];
     let pending = derive_pending_tool_calls(&records);
@@ -178,7 +178,7 @@ fn pending_duplicate_submission_detected() {
 fn pending_uses_last_tools_message_only() {
     // 较早的 Tools 消息已全部解决，末条 Tools 消息才是未决判定的基准
     let records = vec![
-        assistant_tools_record(1, vec![("tc-old", "runCommand", "{}")]),
+        assistant_tools_record(1, vec![("tc-old", "localRunCommand", "{}")]),
         tool_result_record(2, "tc-old"),
         assistant_tools_record(3, vec![("tc-new", "askUser", "{\"question\":\"?\"}")]),
     ];
@@ -360,7 +360,7 @@ async fn recover_interrupted_delegation_closes_batch_and_cascades() {
     // 主会话：末条 assistant Tools 有未决 callSubAgent（被重启打断）
     let mut assistant = assistant_tools_record(1, vec![
         ("tc-1", "callSubAgent", "{\"subAgentId\":\"sub-a\"}"),
-        ("tc-2", "runCommand", "{\"command\":\"ls\"}"),
+        ("tc-2", "localRunCommand", "{\"command\":\"ls\"}"),
     ]);
     assistant.conversation_id = Some("conv-main".to_string());
     assistant.id = "a-main".to_string();
@@ -400,7 +400,7 @@ async fn recover_interrupted_delegation_closes_batch_and_cascades() {
 async fn recover_skips_non_delegate_pending_and_sub_agent_sessions() {
     let (stm, events) = test_mappers().await;
     // 主会话仅有 ASK 未决（非委派）——属用户可恢复确认，不补中断
-    let mut ask_only = assistant_tools_record(1, vec![("tc-9", "runCommand", "{}")]);
+    let mut ask_only = assistant_tools_record(1, vec![("tc-9", "localRunCommand", "{}")]);
     ask_only.conversation_id = Some("conv-ask".to_string());
     ask_only.id = "a-ask".to_string();
     stm.insert(&ask_only).await.unwrap();

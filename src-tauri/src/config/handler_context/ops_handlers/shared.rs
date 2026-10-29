@@ -49,15 +49,15 @@ use crate::config::ssh_connection_pool::SshConnectionPool;
 
 /// 远程返回内容 / 审计 output 截断上限（64KB）
 pub const OUTPUT_MAX_BYTES: usize = 64 * 1024;
-/// writeRemoteFile 单次内容上限（64KB）
+/// remoteWriteFile 单次内容上限（64KB）
 pub const REMOTE_WRITE_MAX_BYTES: usize = 64 * 1024;
 /// 单文件自动备份内容上限（1MB），超限不允许走文件工具
 pub const REMOTE_BACKUP_MAX_BYTES: usize = 1024 * 1024;
-/// downloadRemoteFile 单文件下载上限（100MB），超限提示改用 execCommand
+/// remoteDownloadFile 单文件下载上限（100MB），超限提示改用 remoteRunCommand
 pub const DOWNLOAD_MAX_BYTES: u64 = 100 * 1024 * 1024;
-/// uploadRemoteFile 单文件上传上限（100MB），超限提示改用 execCommand
+/// remoteUploadFile 单文件上传上限（100MB），超限提示改用 remoteRunCommand
 pub const UPLOAD_MAX_BYTES: u64 = 100 * 1024 * 1024;
-/// execCommand 默认单台超时（秒）
+/// remoteRunCommand 默认单台超时（秒）
 pub const DEFAULT_EXEC_TIMEOUT_SEC: u64 = 120;
 
 // 无人值守告警分析处理流程的脚本/命令执行等级限制配置键（§3.5，
@@ -85,26 +85,26 @@ pub const AUDIT_BLOCKED: &str = "blocked";
 pub const AUDIT_CANCELLED: &str = "cancelled";
 
 /// 交互式 agent 下按「脚本执行工具语义」判定的内部确认工具
-/// （execSql 走 db_needs_confirm，不在列；copyFile 无确认门，不在列）：
+/// （execSql 走 db_needs_confirm，不在列；localCopyFile 无确认门，不在列）：
 /// 「直接执行」= 自动执行；「每次询问」= 风险 ≥ 该工具确认等级才确认。
 /// 须与 stream_chat::read_tool_confirm_levels 展开的工具清单保持一致（扣除 execSql）。
 pub(crate) const AGENT_GATE_TOOLS: &[&str] = &[
-    "execCommand",
-    "runCommand",
-    "writeRemoteFile",
-    "createRemoteFile",
-    "editRemoteFileByReplace",
-    "deleteRemoteFile",
-    "regexReplaceRemoteFile",
-    "uploadRemoteFile",
-    "restoreRemoteBackup",
-    "setFileContent",
-    "createFile",
-    "editFileByReplace",
-    "regexReplace",
-    "deleteFile",
-    "deleteDirectory",
-    "moveFile",
+    "remoteRunCommand",
+    "localRunCommand",
+    "remoteWriteFile",
+    "remoteCreateFile",
+    "remoteEditFileByReplace",
+    "remoteDeleteFile",
+    "remoteRegexReplaceFile",
+    "remoteUploadFile",
+    "remoteRestoreBackup",
+    "localSetFileContent",
+    "localCreateFile",
+    "localEditFileByReplace",
+    "localRegexReplace",
+    "localDeleteFile",
+    "localDeleteDirectory",
+    "localMoveFile",
 ];
 
 /// 工具权限配置（system_config.toolPermissions）的旧 key 迁移映射（读取层兼容，无数据库 migration）。
@@ -113,9 +113,54 @@ pub(crate) const AGENT_GATE_TOOLS: &[&str] = &[
 /// 残留条目直接丢弃。未在映射中的 key 原样保留。
 pub(crate) fn migrate_tool_permission_key(key: &str) -> Option<Option<&'static str>> {
     match key {
-        // replaceFileContent 重写并更名 editFileByReplace：配置随名迁移
-        "replaceFileContent" => Some(Some("editFileByReplace")),
-        // writeFileRange 是幽灵工具名（行范围写入已随 setFileContent 收窄而移除）：残留条目删除
+        // ── 工具名加 local*/remote* 前缀（避免本机/远程混淆）后的旧 key 迁移 ──
+        // 本机命令
+        "runCommand" => Some(Some("localRunCommand")),
+        "waitCurrentCommand" => Some(Some("localWaitCommand")),
+        "getCurrentConsoleOutput" => Some(Some("localGetConsoleOutput")),
+        "stopCurrentCommand" => Some(Some("localStopCommand")),
+        // 远程命令
+        "execCommand" => Some(Some("remoteRunCommand")),
+        "getExecOutput" => Some(Some("remoteGetExecOutput")),
+        "stopExec" => Some(Some("remoteStopExec")),
+        // 本机文件
+        "readFileRange" => Some(Some("localReadFileRange")),
+        "createFile" => Some(Some("localCreateFile")),
+        "setFileContent" => Some(Some("localSetFileContent")),
+        "editFileByReplace" => Some(Some("localEditFileByReplace")),
+        "regexReplace" => Some(Some("localRegexReplace")),
+        "moveFile" => Some(Some("localMoveFile")),
+        "copyFile" => Some(Some("localCopyFile")),
+        "deleteFile" => Some(Some("localDeleteFile")),
+        "deleteDirectory" => Some(Some("localDeleteDirectory")),
+        "getContentTree" => Some(Some("localGetContentTree")),
+        "getDirectoryTree" => Some(Some("localGetDirectoryTree")),
+        "getFileStat" => Some(Some("localGetFileStat")),
+        "glob" => Some(Some("localGlob")),
+        "grep" => Some(Some("localGrep")),
+        "searchCode" => Some(Some("localSearchCode")),
+        "readPicture" => Some(Some("localReadPicture")),
+        "recognizeImage" => Some(Some("localRecognizeImage")),
+        // 远程文件 / 备份
+        "readRemoteFile" => Some(Some("remoteReadFile")),
+        "writeRemoteFile" => Some(Some("remoteWriteFile")),
+        "createRemoteFile" => Some(Some("remoteCreateFile")),
+        "editRemoteFileByReplace" => Some(Some("remoteEditFileByReplace")),
+        "deleteRemoteFile" => Some(Some("remoteDeleteFile")),
+        "regexReplaceRemoteFile" => Some(Some("remoteRegexReplaceFile")),
+        "listRemoteDir" => Some(Some("remoteListDir")),
+        "findRemoteFiles" => Some(Some("remoteFindFiles")),
+        "grepRemoteFile" => Some(Some("remoteGrepFile")),
+        "queryLogs" => Some(Some("remoteQueryLogs")),
+        "uploadRemoteFile" => Some(Some("remoteUploadFile")),
+        "downloadRemoteFile" => Some(Some("remoteDownloadFile")),
+        "listRemoteBackups" => Some(Some("remoteListBackups")),
+        "getRemoteBackupContent" => Some(Some("remoteGetBackupContent")),
+        "restoreRemoteBackup" => Some(Some("remoteRestoreBackup")),
+        // ── 更早的历史遗留 key ──
+        // replaceFileContent 重写并更名 localEditFileByReplace：配置随名迁移
+        "replaceFileContent" => Some(Some("localEditFileByReplace")),
+        // writeFileRange 是幽灵工具名（行范围写入已随 localSetFileContent 收窄而移除）：残留条目删除
         "writeFileRange" => Some(None),
         // testConnection 合并为批量工具 testServersConnection（单台测试能力保留）：配置随名迁移
         "testConnection" => Some(Some("testServersConnection")),
@@ -163,7 +208,7 @@ pub struct ExecHolder {
     pub stderr: String,
     pub exit_code: Option<i32>,
     pub stop_flag: Arc<AtomicBool>,
-    /// 涉及的服务器（stopExec 尽力 SIGTERM 用）
+    /// 涉及的服务器（remoteStopExec 尽力 SIGTERM 用）
     pub server_ids: Vec<String>,
     pub command: String,
 }
@@ -573,7 +618,7 @@ impl OpsSharedDeps {
     /// - 白名单为空集（会话未绑定任何服务器）-> 拒绝，提示先绑定服务器
     /// - 不在白名单内 -> 拒绝，提示仅能操作已绑定服务器
     ///
-    /// 在所有带 serverId 参数的变更/执行类工具执行前调用（execCommand、远程文件读/写/删、
+    /// 在所有带 serverId 参数的变更/执行类工具执行前调用（remoteRunCommand、远程文件读/写/删、
     /// 日志查询、备份恢复、服务器资产变更/删除、指标/告警查询与上报），与命令空值校验同级，
     /// 失败直接返回 Err，不进入风险判定 / 确认流 / 审计。
     /// pageServer / searchServer / getServer / testServersConnection / getClusterOverview / listAlerts(无 serverId)
@@ -847,7 +892,7 @@ impl OpsSharedDeps {
 
     /// 数据库 SQL 是否需要人工确认（§10.4 第 2 步，LLM 工具路径）：
     /// 仅按确认等级阈值判定（toolPermissions.execSql.confirmLevel 优先，回退 opsDbConfirmLevel）。
-    /// 「每次询问」不再叠加本道门（与 execCommand/runCommand 的 agent 语义一致）：
+    /// 「每次询问」不再叠加本道门（与 remoteRunCommand/localRunCommand 的 agent 语义一致）：
     /// 交互式 agent 下引擎级权限卡（TOOL_PERMISSION_REQUEST）已完成逐次确认，
     /// 此处再确认会阻塞在聊天页不可见的二次确认卡上（DbConfirmManager 空等至超时）。
     /// 注：只读模式 `opsDbReadOnlyEnabled` 只管前端 SQL 控制台手动执行（`commands/datasource.rs`），
@@ -906,7 +951,7 @@ impl OpsSharedDeps {
                 .unwrap_or_else(|| "{}".to_string())
         });
         let v: serde_json::Value = serde_json::from_str(&perms).ok()?;
-        // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 删除）
+        // 旧工具名 key 迁移（replaceFileContent→localEditFileByReplace，writeFileRange 删除）
         let v = migrate_tool_permissions_value(v);
         let tool_val = v.get(tool_name)?;
         // 复合格式：{"permission": "ask", "confirmLevel": "high"}
@@ -1010,7 +1055,7 @@ impl OpsSharedDeps {
                 .unwrap_or_else(|| "{}".to_string())
         });
         match serde_json::from_str::<serde_json::Value>(&perms) {
-            // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 删除）
+            // 旧工具名 key 迁移（replaceFileContent→localEditFileByReplace，writeFileRange 删除）
             Ok(v) => {
                 let v = migrate_tool_permissions_value(v);
                 let tool_val = match v.get(tool_name) {

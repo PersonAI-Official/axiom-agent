@@ -387,7 +387,7 @@
 | 通知设置 | NotifySettingsPanel | 通知渠道管理 |
 | 通道配置 | ChannelSettingsPanel（+ ChannelDisplayPanel / WeixinChannelPanel） | 顶部「消息展示」小节（`ChannelDisplayPanel.vue`，**所有渠道通用**、两开关默认关闭，并入页面既有保存流程、无独立保存按钮）+ 企业微信/飞书/微信渠道，微信扫码登录 |
 | 密钥配置 | SecretKeySettingsPanel | 密钥 CRUD |
-| 工具权限 | ToolPermissionPanel | 工具分类与按工具授权开关；脚本执行类工具（execCommand / runCommand / execSql，`ToolPermissionPanel.vue:47-48`）选「每次询问」时展示二级确认等级下拉（safe/low/medium/high/critical，不含 auto），存 `toolPermissions` 复合格式 |
+| 工具权限 | ToolPermissionPanel | 工具分类与按工具授权开关；脚本执行类工具（remoteRunCommand / localRunCommand / execSql，`ToolPermissionPanel.vue:47-48`）选「每次询问」时展示二级确认等级下拉（safe/low/medium/high/critical，不含 auto），存 `toolPermissions` 复合格式 |
 | 灵魂内容 | SoulSettingsPanel | 运维助手提示词（`soulContent`） |
 | 模型配置 | ModelSettingsPanel | 对话模型/嵌入模型 |
 | 皮肤 | SkinSettingsPanel（+ SkinMarketPanel + SkinEditorDialog） | 皮肤列表/市场/编辑器 |

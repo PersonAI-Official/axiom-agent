@@ -254,7 +254,7 @@ pub struct AppState {
     /// 数据源指标聚合器（小时/日两级聚合 + 明细与执行记录保留清理）
     pub db_metric_aggregator: Arc<DbMetricAggregator>,
 
-    /// 运维后台执行注册表（executorId -> 执行状态/输出，execCommand 转后台用）
+    /// 运维后台执行注册表（executorId -> 执行状态/输出，remoteRunCommand 转后台用）
     pub ops_executor_registry: Arc<super::handler_context::ops_handlers::OpsExecutorRegistry>,
 
     /// 运维模式 5 个 Handler 实现集合体（注入 ToolBuildContext 与 AGUI 事件 sink）

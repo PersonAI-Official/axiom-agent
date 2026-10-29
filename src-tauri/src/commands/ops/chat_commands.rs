@@ -495,7 +495,7 @@ pub async fn ops_get_exec_output(
     Ok(Res::ok(vo))
 }
 
-/// 停止远程后台执行中的命令（execCommand 转后台后卡片停止按钮用；远程尽力 SIGTERM）
+/// 停止远程后台执行中的命令（remoteRunCommand 转后台后卡片停止按钮用；远程尽力 SIGTERM）
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_stop_exec(
     state: State<'_, AppState>,

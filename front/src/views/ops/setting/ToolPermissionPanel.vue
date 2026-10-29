@@ -46,11 +46,11 @@ const CONFIRM_LEVEL_OPTIONS = [
 
 /** 选「每次询问」时可配置确认风险等级的内部确认工具（均走 LLM 五级风险判定 + ops 确认流） */
 const CONFIRM_LEVEL_TOOLS = [
-    'execCommand', 'runCommand', 'execSql',
-    'writeRemoteFile', 'createRemoteFile', 'editRemoteFileByReplace',
-    'deleteRemoteFile', 'regexReplaceRemoteFile', 'uploadRemoteFile', 'restoreRemoteBackup',
-    'createFile', 'setFileContent', 'editFileByReplace', 'regexReplace',
-    'deleteFile', 'deleteDirectory', 'moveFile'
+    'remoteRunCommand', 'localRunCommand', 'execSql',
+    'remoteWriteFile', 'remoteCreateFile', 'remoteEditFileByReplace',
+    'remoteDeleteFile', 'remoteRegexReplaceFile', 'remoteUploadFile', 'remoteRestoreBackup',
+    'localCreateFile', 'localSetFileContent', 'localEditFileByReplace', 'localRegexReplace',
+    'localDeleteFile', 'localDeleteDirectory', 'localMoveFile'
 ]
 
 const hasConfirmLevelConfig = (toolName: string) => CONFIRM_LEVEL_TOOLS.includes(toolName)

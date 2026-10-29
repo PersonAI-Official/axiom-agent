@@ -1080,7 +1080,7 @@ mod tests {
                 "inv-1",
             )),
             tool_call_id: "call-1".to_string(),
-            tool_call_name: "runCommand".to_string(),
+            tool_call_name: "localRunCommand".to_string(),
             tool_args: serde_json::json!({"command": "ls"}),
         };
         let value = serde_json::to_value(&tool_call).unwrap();
@@ -1115,7 +1115,7 @@ mod tests {
             "conv-1",
             None,
             "tc-1",
-            "runCommand",
+            "localRunCommand",
             serde_json::json!({}),
             "raw",
         );

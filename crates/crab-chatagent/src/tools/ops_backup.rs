@@ -15,7 +15,7 @@ use crate::tools::{require_str, ToolBuildContext};
 /// 执行器标识
 const EXECUTOR_ID: &str = "opsBackup";
 
-/// `getRemoteBackupContent` 单次返回行数上限（对齐 `readFileRange` 约定）
+/// `remoteGetBackupContent` 单次返回行数上限（对齐 `localReadFileRange` 约定）
 const MAX_CONTENT_LINES: usize = 200;
 
 fn to_json_text<T: Serialize>(v: &T) -> String {
@@ -33,7 +33,7 @@ fn check_version(version: Option<&str>) -> Result<&str, FunctionToolResult> {
     }
 }
 
-// ─── listRemoteBackups ───────────────────────────────────────
+// ─── remoteListBackups ───────────────────────────────────────
 
 /// 查询远程文件备份历史工具
 pub struct ListRemoteBackupsTool {
@@ -49,7 +49,7 @@ impl ListRemoteBackupsTool {
 #[async_trait::async_trait]
 impl FunctionTool for ListRemoteBackupsTool {
     fn name(&self) -> &str {
-        "listRemoteBackups"
+        "remoteListBackups"
     }
 
     fn description(&self) -> &str {
@@ -77,7 +77,7 @@ impl FunctionTool for ListRemoteBackupsTool {
     }
 }
 
-// ─── getRemoteBackupContent ──────────────────────────────────
+// ─── remoteGetBackupContent ──────────────────────────────────
 
 /// 读取远程备份版本内容工具
 pub struct GetRemoteBackupContentTool {
@@ -93,7 +93,7 @@ impl GetRemoteBackupContentTool {
 #[async_trait::async_trait]
 impl FunctionTool for GetRemoteBackupContentTool {
     fn name(&self) -> &str {
-        "getRemoteBackupContent"
+        "remoteGetBackupContent"
     }
 
     fn description(&self) -> &str {
@@ -106,7 +106,7 @@ impl FunctionTool for GetRemoteBackupContentTool {
                 "fileUuid",
                 "string",
                 Some(true),
-                "备份条目 ID（来自 listRemoteBackups）",
+                "备份条目 ID（来自 remoteListBackups）",
             ),
             FunctionToolParam::new(
                 "version",
@@ -147,7 +147,7 @@ impl FunctionTool for GetRemoteBackupContentTool {
     }
 }
 
-// ─── restoreRemoteBackup ─────────────────────────────────────
+// ─── remoteRestoreBackup ─────────────────────────────────────
 
 /// 恢复远程备份工具
 pub struct RestoreRemoteBackupTool {
@@ -163,7 +163,7 @@ impl RestoreRemoteBackupTool {
 #[async_trait::async_trait]
 impl FunctionTool for RestoreRemoteBackupTool {
     fn name(&self) -> &str {
-        "restoreRemoteBackup"
+        "remoteRestoreBackup"
     }
 
     fn description(&self) -> &str {

@@ -489,7 +489,7 @@ pub async fn get_tool_permissions(
         .await
         .unwrap_or_else(|| "{}".into());
     let map: serde_json::Value = serde_json::from_str(&permissions).unwrap_or(serde_json::json!({}));
-    // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 残留删除）
+    // 旧工具名 key 迁移（replaceFileContent→localEditFileByReplace，writeFileRange 残留删除）
     let map = crate::config::handler_context::ops_handlers::migrate_tool_permissions_value(map);
     Ok(Res::ok(map))
 }

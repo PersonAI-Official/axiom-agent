@@ -46,11 +46,11 @@ impl GetContentTreeTool {
 #[async_trait::async_trait]
 impl FunctionTool for GetContentTreeTool {
     fn name(&self) -> &str {
-        "getContentTree"
+        "localGetContentTree"
     }
 
     fn description(&self) -> &str {
-        "提取文件内容树结构（标题/类/函数/方法及所在行号），支持 md、html、rs、ts、js、vue、java、py 等；无需读取全文即可快速了解文件结构，处理大文件时优先使用，可配合 readFileRange 按行号读取；输出最长 30000 字符，超出截断"
+        "提取文件内容树结构（标题/类/函数/方法及所在行号），支持 md、html、rs、ts、js、vue、java、py 等；无需读取全文即可快速了解文件结构，处理大文件时优先使用，可配合 localReadFileRange 按行号读取；输出最长 30000 字符，超出截断"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -95,7 +95,7 @@ impl GetDirectoryTreeTool {
 #[async_trait::async_trait]
 impl FunctionTool for GetDirectoryTreeTool {
     fn name(&self) -> &str {
-        "getDirectoryTree"
+        "localGetDirectoryTree"
     }
 
     fn description(&self) -> &str {
@@ -150,7 +150,7 @@ impl GlobTool {
 #[async_trait::async_trait]
 impl FunctionTool for GlobTool {
     fn name(&self) -> &str {
-        "glob"
+        "localGlob"
     }
 
     fn description(&self) -> &str {
@@ -217,7 +217,7 @@ impl GrepTool {
 #[async_trait::async_trait]
 impl FunctionTool for GrepTool {
     fn name(&self) -> &str {
-        "grep"
+        "localGrep"
     }
 
     fn description(&self) -> &str {
@@ -296,11 +296,11 @@ impl ReadFileRangeTool {
 #[async_trait::async_trait]
 impl FunctionTool for ReadFileRangeTool {
     fn name(&self) -> &str {
-        "readFileRange"
+        "localReadFileRange"
     }
 
     fn description(&self) -> &str {
-        "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；读取内容最长 30000 字符，超出自动截断；输出头部含总行数、字节数与内容 hash（编辑文件时把该 hash 作为 editFileByReplace 的 expectedHash）；已知大致位置后读取具体内容时使用（位置可先用 getContentTree 看文件结构、或用 grep/searchCode 按关键字定位）"
+        "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；读取内容最长 30000 字符，超出自动截断；输出头部含总行数、字节数与内容 hash（编辑文件时把该 hash 作为 localEditFileByReplace 的 expectedHash）；已知大致位置后读取具体内容时使用（位置可先用 localGetContentTree 看文件结构、或用 localGrep/localSearchCode 按关键字定位）"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -371,7 +371,7 @@ impl FunctionTool for ReadFileRangeTool {
             Ok(o) => o,
             Err(e) => return FunctionToolResult::failure(e, EXECUTOR_ID),
         };
-        // 输出头部：总行数 / 字节数 / hash（编辑文件时把该 hash 作为 editFileByReplace 的 expectedHash）
+        // 输出头部：总行数 / 字节数 / hash（编辑文件时把该 hash 作为 localEditFileByReplace 的 expectedHash）
         let mut result = format!(
             "[文件信息] 总行数: {}，字节数: {}，hash: {}\n{}",
             outcome.total_lines, outcome.size_bytes, outcome.hash, outcome.content
@@ -409,7 +409,7 @@ impl ReadPictureTool {
 #[async_trait::async_trait]
 impl FunctionTool for ReadPictureTool {
     fn name(&self) -> &str {
-        "readPicture"
+        "localReadPicture"
     }
 
     fn description(&self) -> &str {
@@ -510,7 +510,7 @@ impl RecognizeImageTool {
 #[async_trait::async_trait]
 impl FunctionTool for RecognizeImageTool {
     fn name(&self) -> &str {
-        "recognizeImage"
+        "localRecognizeImage"
     }
 
     fn description(&self) -> &str {
@@ -621,7 +621,7 @@ impl SearchCodeTool {
 #[async_trait::async_trait]
 impl FunctionTool for SearchCodeTool {
     fn name(&self) -> &str {
-        "searchCode"
+        "localSearchCode"
     }
 
     fn description(&self) -> &str {
@@ -683,7 +683,7 @@ impl FunctionTool for SearchCodeTool {
 
 /// 获取文件元信息工具
 ///
-/// 返回文件大小、文本行数与最后修改时间，行数可用于 readFileRange 行号规划。
+/// 返回文件大小、文本行数与最后修改时间，行数可用于 localReadFileRange 行号规划。
 pub struct GetFileStatTool {
     handler: Arc<dyn ToolLocalExecHandler>,
 }
@@ -697,11 +697,11 @@ impl GetFileStatTool {
 #[async_trait::async_trait]
 impl FunctionTool for GetFileStatTool {
     fn name(&self) -> &str {
-        "getFileStat"
+        "localGetFileStat"
     }
 
     fn description(&self) -> &str {
-        "获取文件元信息（大小/文本行数/最后修改时间）；用 readFileRange 按行读取前可用它确认总行数，避免行号越界"
+        "获取文件元信息（大小/文本行数/最后修改时间）；用 localReadFileRange 按行读取前可用它确认总行数，避免行号越界"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {

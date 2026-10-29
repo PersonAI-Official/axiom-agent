@@ -780,9 +780,9 @@ mod tests {
             assert!(on.should_send_milestone(text), "开启时必须外发: {text}");
         }
         for text in [
-            "❌ runCommand 执行失败：权限不足",
+            "❌ localRunCommand 执行失败：权限不足",
             "❌ 运行出错：boom",
-            "⚠️ 工具 runCommand 需要权限确认，请在桌面端处理",
+            "⚠️ 工具 localRunCommand 需要权限确认，请在桌面端处理",
             "🤖 进入子智能体「巡检」\n",
             "💭 思考摘要：\n思考\n",
         ] {

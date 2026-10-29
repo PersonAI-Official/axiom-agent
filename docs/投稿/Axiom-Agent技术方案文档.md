@@ -74,9 +74,9 @@ axiom运维智能体 以「大模型推理 + ReAct 循环 + 工具集 + 后台�
 智能体引擎（crab-reactmodel）按「思考 → 行动 → 观察」循环工作：大模型基于每一步工具执行结果决定下一步排查动作，逐步收敛根因。排查过程可组合使用的只读手段：
 
 - `queryMetrics`：回看指标序列（最长 24h），识别异常时间窗；
-- `queryLogs` / `grepRemoteFile`：日志 tail 与正则检索；
-- `readRemoteFile` / `findRemoteFiles` / `listRemoteDir`：配置与文件系统核查；
-- `execCommand`：只读诊断命令（safe 级自动执行）；
+- `remoteQueryLogs` / `remoteGrepFile`：日志 tail 与正则检索；
+- `remoteReadFile` / `remoteFindFiles` / `remoteListDir`：配置与文件系统核查；
+- `remoteRunCommand`：只读诊断命令（safe 级自动执行）；
 - 知识图谱检索：历史同类故障的根因与处置经验复用；
 - `searchContext`：从长期记忆检索任务背景。
 
@@ -104,7 +104,7 @@ axiom运维智能体 以「大模型推理 + ReAct 循环 + 工具集 + 后台�
 
 - **五级风险判定**（`ops_command_risk_judge.rs`）：按目标主机最近 10 条历史命令组装上下文，low 档模型一次性输出「等级 | 命令解释 | 影响说明」；不做本地黑名单正则拦截（避免对引号内字符串误判）；模型不可用或解析失败回退保守 high 级。
 - **执行闸门（无人值守模式）**：确认等级固定 critical——safe/low/medium/high 级修复命令自动执行，critical 级直接拒绝并写 blocked 审计（不等待人工）；允许自动执行的最高等级可配（缺省 high）。交互模式下则为阈值制人工确认（5 分钟超时自动取消）。
-- **备份先行**：远程文件写/改/删/恢复前自动把原内容拉取到本地备份区（`data/back/`，单文件上限 1MB），备份失败即中止；`restoreRemoteBackup` 支持一键回滚（回滚前对当前内容再备份一次，保证全程可逆）。
+- **备份先行**：远程文件写/改/删/恢复前自动把原内容拉取到本地备份区（`data/back/`，单文件上限 1MB），备份失败即中止；`remoteRestoreBackup` 支持一键回滚（回滚前对当前内容再备份一次，保证全程可逆）。
 - **审计**：逐台写 `ops_audit_log`（operator / intent / explanation / command / risk / status / output≤64KB / exit_code / duration / confirmed_by），区分自动执行与人工确认。
 
 ### 6.2 修复验证闭环

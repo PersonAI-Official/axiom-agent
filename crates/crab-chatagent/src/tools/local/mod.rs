@@ -36,7 +36,7 @@ const EXECUTOR_ID: &str = "local";
 
 /// 构建本地文件读取/搜索工具列表
 ///
-/// 包含内容树、目录树、glob、grep、文件读取、图片读取、代码搜索工具。
+/// 包含内容树、目录树、localGlob、localGrep、文件读取、图片读取、代码搜索工具。
 pub fn build_local_file_read_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> {
     let h = ctx.local_tool_exec_handler.clone();
     let workspace = ctx.workspace.clone();
@@ -78,7 +78,7 @@ pub fn build_script_tools(ctx: &ToolBuildContext) -> Vec<Arc<dyn FunctionTool>> 
     let h = ctx.local_tool_exec_handler.clone();
     let exec_permission = ctx
         .tool_permissions
-        .get("runCommand")
+        .get("localRunCommand")
         .cloned()
         .unwrap_or_else(|| "ALLOW".to_string());
     vec![

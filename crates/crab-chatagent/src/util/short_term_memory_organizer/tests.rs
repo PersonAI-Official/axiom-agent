@@ -832,7 +832,7 @@ mod tests {
         assert_eq!(blocks[1].len(), 2, "第二块: user+assistant");
     }
 
-    // ─── 搜索类工具占位替换（本项目保留 searchCode/grep 工具） ───
+    // ─── 搜索类工具占位替换（本项目保留 localSearchCode/grep 工具） ───
 
     #[test]
     fn test_search_tool_result_replaced_with_placeholder() {
@@ -847,7 +847,7 @@ mod tests {
         let long_result = "x".repeat(200);
         let existing = vec![
             make_user_message("ctx-1", "q1", 0),
-            make_tool_result_with_name("ctx-1", "searchCode", &long_result, 1),
+            make_tool_result_with_name("ctx-1", "localSearchCode", &long_result, 1),
             make_assistant_message("ctx-1", "a1", 2),
             make_user_message("ctx-2", "q2", 3),
             make_assistant_message("ctx-2", "a2", 4),
@@ -878,7 +878,7 @@ mod tests {
             .expect("应存在 tool 记录");
         assert!(
             tool_record.content.contains("已省略"),
-            "searchCode 超长结果应被占位符替换"
+            "localSearchCode 超长结果应被占位符替换"
         );
         assert!(
             !tool_record.content.contains(&"x".repeat(200)),
@@ -903,7 +903,7 @@ mod tests {
         let long_result = "y".repeat(200);
         let existing = vec![
             make_user_message("ctx-1", "q1", 0),
-            make_tool_result_with_name("ctx-1", "grep", &long_result, 1),
+            make_tool_result_with_name("ctx-1", "localGrep", &long_result, 1),
             make_assistant_message("ctx-1", "a1", 2),
             make_user_message("ctx-2", "q2", 3),
             make_assistant_message("ctx-2", "a2", 4),
@@ -951,7 +951,7 @@ mod tests {
         let short_result = "short result";
         let existing = vec![
             make_user_message("ctx-1", "q1", 0),
-            make_tool_result_with_name("ctx-1", "searchCode", short_result, 1),
+            make_tool_result_with_name("ctx-1", "localSearchCode", short_result, 1),
             make_assistant_message("ctx-1", "a1", 2),
             make_user_message("ctx-2", "q2", 3),
             make_assistant_message("ctx-2", "a2", 4),

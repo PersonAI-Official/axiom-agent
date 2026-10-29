@@ -109,7 +109,7 @@ impl TauriOpsBackupHandler {
             CHANGE_MODIFIED,
         )?;
 
-        let tool_command = format!("restoreRemoteBackup {} ({})", path, version);
+        let tool_command = format!("remoteRestoreBackup {} ({})", path, version);
         Ok((po, path, content, tool_command))
     }
 
@@ -235,19 +235,19 @@ impl OpsBackupHandler for TauriOpsBackupHandler {
             &verdict,
             &path,
             &content,
-            "restoreRemoteBackup",
+            "remoteRestoreBackup",
         )
     }
 
     fn assess_restore_risk(&self, file_uuid: &str, version: &str, intent: &str) -> OpsRiskAssessVo {
-        // 与执行路径同一判定串：能解析到备份条目时按路径判定（restoreRemoteBackup <path> (<version>)），
+        // 与执行路径同一判定串：能解析到备份条目时按路径判定（remoteRestoreBackup <path> (<version>)），
         // 解析失败回退 uuid 语义串；判定失败本身不回退错误，judge_risk 内部已保守处理
         let (server_id, tool_command) = match self.find_remote_entry(file_uuid) {
             Ok((_, entry)) => {
                 let sid = entry.server_id.clone().unwrap_or_default();
-                (sid, format!("restoreRemoteBackup {} ({})", entry.original_file_path, version))
+                (sid, format!("remoteRestoreBackup {} ({})", entry.original_file_path, version))
             }
-            Err(_) => (String::new(), format!("restoreRemoteBackup {} {}", file_uuid, version)),
+            Err(_) => (String::new(), format!("remoteRestoreBackup {} {}", file_uuid, version)),
         };
         let server_ids = if server_id.is_empty() { Vec::new() } else { vec![server_id] };
         let v = self.deps.judge_risk(&server_ids, &tool_command, intent);

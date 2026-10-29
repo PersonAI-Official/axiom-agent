@@ -496,10 +496,10 @@ mod tests {
             assert!(is_tool_progress_message(text), "应判为工具进度: {text}");
         }
         for text in [
-            "❌ runCommand 执行失败：权限不足",
-            "【巡检】❌ runCommand 执行失败：权限不足",
+            "❌ localRunCommand 执行失败：权限不足",
+            "【巡检】❌ localRunCommand 执行失败：权限不足",
             "❌ 运行出错：boom",
-            "⚠️ 工具 runCommand 需要权限确认，请在桌面端处理",
+            "⚠️ 工具 localRunCommand 需要权限确认，请在桌面端处理",
             "🤖 进入子智能体「巡检」\n",
             "🤖 返回主智能体\n",
             "💭 思考摘要：\n思考\n",
@@ -599,7 +599,7 @@ mod tests {
             visibility: v.clone(),
             sub_agent: s.clone(),
             tool_call_id: "tc1".to_string(),
-            tool_call_name: "runCommand".to_string(),
+            tool_call_name: "localRunCommand".to_string(),
             tool_args: serde_json::json!({}),
         });
         r.on_event(&AguiEvent::ToolCallEnd {
@@ -614,8 +614,8 @@ mod tests {
             success: true,
         });
         let content = r.content();
-        assert!(content.contains("🔧 **调用工具** `runCommand`"));
-        assert!(content.contains("✅ **runCommand 执行完成**"));
+        assert!(content.contains("🔧 **调用工具** `localRunCommand`"));
+        assert!(content.contains("✅ **localRunCommand 执行完成**"));
         assert!(content.contains("ok"));
     }
 

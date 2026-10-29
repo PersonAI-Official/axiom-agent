@@ -26,8 +26,8 @@ pub(crate) type ExpiredSessionSplit = (
 use super::organizer::ShortTermMemoryOrganizer;
 
 /// 搜索类工具名称（结果通常较长，历史会话压缩时用占位符替换而非截断；
-/// 本项目仍提供 searchCode/grep 工具，保留该占位策略）
-const SEARCH_TOOL_NAMES: &[&str] = &["searchCode", "grep"];
+/// 本项目仍提供 localSearchCode/localGrep 工具，保留该占位策略）
+const SEARCH_TOOL_NAMES: &[&str] = &["localSearchCode", "localGrep"];
 
 impl ShortTermMemoryOrganizer {
     // ─── 核心压缩逻辑 ─────────────────────────────────────────
@@ -226,7 +226,7 @@ impl ShortTermMemoryOrganizer {
 
     /// 截断辅助记录的工具结果/思考内容
     ///
-    /// 搜索类工具（searchCode/grep）的超长结果用占位符替换，其余按字符数截断。
+    /// 搜索类工具（localSearchCode/localGrep）的超长结果用占位符替换，其余按字符数截断。
     fn truncate_auxiliary_records(&self, records: &mut [CompressibleRecord]) {
         for record in records.iter_mut() {
             if !self.is_auxiliary_record(record) {
@@ -255,7 +255,7 @@ impl ShortTermMemoryOrganizer {
         }
     }
 
-    /// 判断是否为搜索类工具（searchCode/grep）的结果
+    /// 判断是否为搜索类工具（localSearchCode/localGrep）的结果
     fn is_search_tool_result(&self, record: &CompressibleRecord) -> bool {
         if !record.role.eq_ignore_ascii_case("tool") {
             return false;

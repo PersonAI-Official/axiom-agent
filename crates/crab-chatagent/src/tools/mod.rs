@@ -183,19 +183,19 @@ impl ToolCategoryType {
         category_id: "exec",
         display_name: "远程执行",
         description:
-            "在目标服务器执行/停止 shell 命令并获取输出（execCommand, getExecOutput, stopExec）",
+            "在目标服务器执行/停止 shell 命令并获取输出（remoteRunCommand, remoteGetExecOutput, remoteStopExec）",
     };
 
     pub const OPS_FILE: Self = Self {
         category_id: "file",
         display_name: "远程文件",
-        description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，每个工具必须传 serverId；本机文件请用 localFileRead/localFileWrite，勿混用）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、下载远程文件到本地、上传本地文件到远程、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, downloadRemoteFile, uploadRemoteFile, writeRemoteFile, createRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）",
+        description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，每个工具必须传 serverId；本机文件请用 local* 工具（localReadFileRange/localCreateFile/localDeleteFile 等），勿混用）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、下载远程文件到本地、上传本地文件到远程、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（remoteReadFile, remoteQueryLogs, remoteListDir, remoteFindFiles, remoteGrepFile, remoteDownloadFile, remoteUploadFile, remoteWriteFile, remoteCreateFile, remoteEditFileByReplace, remoteDeleteFile, remoteRegexReplaceFile）",
     };
 
     pub const OPS_BACKUP: Self = Self {
         category_id: "backup",
         display_name: "远程备份管理",
-        description: "查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（listRemoteBackups, getRemoteBackupContent, restoreRemoteBackup）",
+        description: "查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（remoteListBackups, remoteGetBackupContent, remoteRestoreBackup）",
     };
 
     pub const OPS_DATASOURCE: Self = Self {
@@ -230,20 +230,20 @@ impl ToolCategoryType {
 
     pub const SCRIPT_EXECUTE: Self = Self {
         category_id: "scriptExecute",
-        display_name: "脚本执行",
-        description: "执行/停止本地终端命令，阻塞等待后台命令完成，查看命令控制台输出（runCommand, waitCurrentCommand, getCurrentConsoleOutput, stopCurrentCommand 等）",
+        display_name: "本地执行",
+        description: "在本机执行/停止终端命令，阻塞等待后台命令完成，查看命令控制台输出（localRunCommand, localWaitCommand, localGetConsoleOutput, localStopCommand 等）；与『远程执行』(exec) 互斥，本机操作不要用 remote* 工具",
     };
 
     pub const LOCAL_FILE_READ: Self = Self {
         category_id: "localFileRead",
         display_name: "本地文件读取",
-        description: "搜索代码与文件，按行读取文件片段，读取/识别图片到上下文，查看目录树与文件内容树，查询文件大小/行数/修改时间（getContentTree, readFileRange, searchCode, readPicture, recognizeImage, glob, grep, getDirectoryTree, getFileStat 等）；读大文件先用 getContentTree 看结构定位行号，再用 readFileRange 按行读取",
+        description: "搜索代码与文件，按行读取文件片段，读取/识别图片到上下文，查看目录树与文件内容树，查询文件大小/行数/修改时间（localGetContentTree, localReadFileRange, localSearchCode, localReadPicture, localRecognizeImage, localGlob, localGrep, localGetDirectoryTree, localGetFileStat 等）；读大文件先用 localGetContentTree 看结构定位行号，再用 localReadFileRange 按行读取",
     };
 
     pub const LOCAL_FILE_WRITE: Self = Self {
         category_id: "localFileWrite",
         display_name: "本地文件写入",
-        description: "创建/覆盖/精确匹配编辑/正则替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（createFile, setFileContent, editFileByReplace, regexReplace, moveFile, copyFile, deleteFile, deleteDirectory 等）；编辑已存在文件必须先 readFileRange 拿到 hash，再用 editFileByReplace 携带 expectedHash 编辑",
+        description: "创建/覆盖/精确匹配编辑/正则替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（localCreateFile, localSetFileContent, localEditFileByReplace, localRegexReplace, localMoveFile, localCopyFile, localDeleteFile, localDeleteDirectory 等）；编辑已存在文件必须先 localReadFileRange 拿到 hash，再用 localEditFileByReplace 携带 expectedHash 编辑",
     };
 
     pub const OTHER: Self = Self {
@@ -957,40 +957,40 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "exec",
             category_name: "远程执行",
-            description: "在目标服务器执行/停止 shell 命令并获取输出（execCommand, getExecOutput, stopExec）",
+            description: "在目标服务器执行/停止 shell 命令并获取输出（remoteRunCommand, remoteGetExecOutput, remoteStopExec）",
             tools: vec![
-                ToolMeta { name: "execCommand", description: "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。前台等待约 2 分钟后自动转入后台继续执行并返回 executorId；预知耗时很长的任务设 background=true 立即转后台" },
-                ToolMeta { name: "getExecOutput", description: "获取后台执行中/已完成命令的输出（对标本地 getCurrentConsoleOutput）" },
-                ToolMeta { name: "stopExec", description: "停止指定后台执行中的命令（远程发送 SIGTERM）" },
+                ToolMeta { name: "remoteRunCommand", description: "在目标服务器执行 shell 命令；多台服务器时逐台执行并汇总结果。前台等待约 2 分钟后自动转入后台继续执行并返回 executorId；预知耗时很长的任务设 background=true 立即转后台" },
+                ToolMeta { name: "remoteGetExecOutput", description: "获取后台执行中/已完成命令的输出（对标本地 localGetConsoleOutput）" },
+                ToolMeta { name: "remoteStopExec", description: "停止指定后台执行中的命令（远程发送 SIGTERM）" },
             ],
         },
         ToolCategoryMeta {
             category_id: "file",
             category_name: "远程文件",
-            description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，必须传 serverId；区别于本机 localFileRead/localFileWrite）：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、下载远程文件到本地、上传本地文件到远程、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（readRemoteFile, queryLogs, listRemoteDir, findRemoteFiles, grepRemoteFile, downloadRemoteFile, uploadRemoteFile, writeRemoteFile, createRemoteFile, editRemoteFileByReplace, deleteRemoteFile, regexReplaceRemoteFile）",
+            description: "作用于远程服务器的文件工具集（经 SSH 在目标服务器上执行，必须传 serverId；区别于本机 local* 工具（localReadFileRange/localCreateFile/localDeleteFile 等））：读取远程文件与日志、列出远程目录、按正则查找文件名/搜索内容、下载远程文件到本地、上传本地文件到远程、写入/创建/精确匹配编辑/删除/正则替换远程文件；写删替换前自动备份原文件（remoteReadFile, remoteQueryLogs, remoteListDir, remoteFindFiles, remoteGrepFile, remoteDownloadFile, remoteUploadFile, remoteWriteFile, remoteCreateFile, remoteEditFileByReplace, remoteDeleteFile, remoteRegexReplaceFile）",
             tools: vec![
-                ToolMeta { name: "readRemoteFile", description: "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断），输出头部含总行数/字节数/hash" },
-                ToolMeta { name: "queryLogs", description: "读取远程服务器上日志文件的末尾 N 行（tail 语义），排查服务器日志时使用" },
-                ToolMeta { name: "listRemoteDir", description: "列出远程服务器上的目录内容（名称/类型/大小/修改时间）" },
-                ToolMeta { name: "findRemoteFiles", description: "在远程服务器的目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表" },
-                ToolMeta { name: "grepRemoteFile", description: "在远程服务器的文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式" },
-                ToolMeta { name: "downloadRemoteFile", description: "将远程服务器上的单个文件下载到本地应用数据区（downloads/<serverId>/ 目录，保留原文件名，同名自动重命名不覆盖），返回本地保存路径，单文件上限 100MB" },
-                ToolMeta { name: "uploadRemoteFile", description: "将本地单个文件上传到远程服务器指定路径（SFTP，支持二进制，单文件上限 100MB）；覆盖已存在文件前先备份原文件（超过 1MB 备份上限拒绝覆盖），返回本地路径/远程路径/字节数" },
-                ToolMeta { name: "writeRemoteFile", description: "写入远程服务器上的文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入" },
-                ToolMeta { name: "createRemoteFile", description: "在远程服务器创建新文件并一次性写入完整内容（仅创建，已存在时报错不覆盖，不超过 64KB），返回路径/行数/字节数/hash" },
-                ToolMeta { name: "editRemoteFileByReplace", description: "精确匹配编辑远程服务器上已存在文件：edits[] 顺序执行、原子写回，expectedHash 必填（不匹配即拒绝并返回当前 hash），文件与编辑结果不得超过 64KB" },
-                ToolMeta { name: "deleteRemoteFile", description: "删除远程服务器上的单个文件（目录删除走 execCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除" },
-                ToolMeta { name: "regexReplaceRemoteFile", description: "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，^/$ 为行首/行尾锚、按行匹配；replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区" },
+                ToolMeta { name: "remoteReadFile", description: "读取远程服务器文本文件内容（单次最大返回 64KB，超出截断），输出头部含总行数/字节数/hash" },
+                ToolMeta { name: "remoteQueryLogs", description: "读取远程服务器上日志文件的末尾 N 行（tail 语义），排查服务器日志时使用" },
+                ToolMeta { name: "remoteListDir", description: "列出远程服务器上的目录内容（名称/类型/大小/修改时间）" },
+                ToolMeta { name: "remoteFindFiles", description: "在远程服务器的目录下递归查找文件：按正则匹配文件名（也匹配完整路径），返回匹配的完整路径列表" },
+                ToolMeta { name: "remoteGrepFile", description: "在远程服务器的文件或目录内容中按正则搜索（grep -rn -E），返回 path:line:content 格式" },
+                ToolMeta { name: "remoteDownloadFile", description: "将远程服务器上的单个文件下载到本地应用数据区（downloads/<serverId>/ 目录，保留原文件名，同名自动重命名不覆盖），返回本地保存路径，单文件上限 100MB" },
+                ToolMeta { name: "remoteUploadFile", description: "将本地单个文件上传到远程服务器指定路径（SFTP，支持二进制，单文件上限 100MB）；覆盖已存在文件前先备份原文件（超过 1MB 备份上限拒绝覆盖），返回本地路径/远程路径/字节数" },
+                ToolMeta { name: "remoteWriteFile", description: "写入远程服务器上的文本文件内容（全量覆盖，单次最大 64KB）；写入前自动备份原文件到本地备份区，备份失败中止写入" },
+                ToolMeta { name: "remoteCreateFile", description: "在远程服务器创建新文件并一次性写入完整内容（仅创建，已存在时报错不覆盖，不超过 64KB），返回路径/行数/字节数/hash" },
+                ToolMeta { name: "remoteEditFileByReplace", description: "精确匹配编辑远程服务器上已存在文件：edits[] 顺序执行、原子写回，expectedHash 必填（不匹配即拒绝并返回当前 hash），文件与编辑结果不得超过 64KB" },
+                ToolMeta { name: "remoteDeleteFile", description: "删除远程服务器上的单个文件（目录删除走 remoteRunCommand）；删除前自动备份原文件到本地备份区，备份失败中止删除" },
+                ToolMeta { name: "remoteRegexReplaceFile", description: "按正则表达式替换远程服务器上单文件的内容（替换全部匹配，^/$ 为行首/行尾锚、按行匹配；replacement 支持 $1/${name} 捕获组）；替换前自动备份原文件到本地备份区" },
             ],
         },
         ToolCategoryMeta {
             category_id: "backup",
             category_name: "远程备份管理",
-            description: "查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（listRemoteBackups, getRemoteBackupContent, restoreRemoteBackup）",
+            description: "查询远程文件备份历史，查看备份版本内容，将备份版本恢复写回来源服务器（remoteListBackups, remoteGetBackupContent, remoteRestoreBackup）",
             tools: vec![
-                ToolMeta { name: "listRemoteBackups", description: "查询远程文件备份历史（变更类型/时间/累计修改次数）；回答「这个文件之前改过吗、改过几次」类问题时使用" },
-                ToolMeta { name: "getRemoteBackupContent", description: "读取指定备份版本的内容（old = 变更前，new = 变更后；超过 200 行截断）" },
-                ToolMeta { name: "restoreRemoteBackup", description: "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆）" },
+                ToolMeta { name: "remoteListBackups", description: "查询远程文件备份历史（变更类型/时间/累计修改次数）；回答「这个文件之前改过吗、改过几次」类问题时使用" },
+                ToolMeta { name: "remoteGetBackupContent", description: "读取指定备份版本的内容（old = 变更前，new = 变更后；超过 200 行截断）" },
+                ToolMeta { name: "remoteRestoreBackup", description: "将备份版本恢复写回来源服务器的原路径；恢复前先把远程当前内容再备份一次（保证可逆）" },
             ],
         },
         ToolCategoryMeta {
@@ -1117,42 +1117,42 @@ pub fn get_tool_categories_metadata() -> Vec<ToolCategoryMeta> {
         ToolCategoryMeta {
             category_id: "localFileRead",
             category_name: "本地文件读取",
-            description: "搜索代码与文件，按行读取文件片段，读取/识别图片到上下文，查看目录树与文件内容树，查询文件大小/行数/修改时间（getContentTree, readFileRange, searchCode, readPicture, recognizeImage, glob, grep, getDirectoryTree, getFileStat 等）；读大文件先用 getContentTree 看结构定位行号，再用 readFileRange 按行读取",
+            description: "搜索代码与文件，按行读取文件片段，读取/识别图片到上下文，查看目录树与文件内容树，查询文件大小/行数/修改时间（localGetContentTree, localReadFileRange, localSearchCode, localReadPicture, localRecognizeImage, localGlob, localGrep, localGetDirectoryTree, localGetFileStat 等）；读大文件先用 localGetContentTree 看结构定位行号，再用 localReadFileRange 按行读取",
             tools: vec![
-                ToolMeta { name: "searchCode", description: "按关键字搜索代码（大小写不敏感子串匹配），每文件返回首条命中的代码片段，最多返回 10 个文件；不确定确切关键字、需要查找代码位置时使用" },
-                ToolMeta { name: "readFileRange", description: "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；读取内容最长 30000 字符，超出自动截断；输出头部含总行数、字节数与内容 hash（编辑文件时把该 hash 作为 editFileByReplace 的 expectedHash）；位置可先用 getContentTree 看结构、或用 grep/searchCode 按关键字定位" },
-                ToolMeta { name: "readPicture", description: "读取本地图片文件并加载到上下文，加载后即可直接看到并分析图片内容" },
-                ToolMeta { name: "recognizeImage", description: "识别图片内容：调用低档多模态模型，提取图片中的全部文字内容（OCR）并给出客观图像描述；需要从图片中读取文字或概括图片内容时使用" },
-                ToolMeta { name: "glob", description: "按 Glob 模式搜索文件（如 **/*.rs）；按文件名或扩展名定位文件时使用，最多返回 200 条" },
-                ToolMeta { name: "grep", description: "递归搜索文件内容，返回 path:line:content 格式，支持正则表达式，最多返回 50 条；按关键字或模式定位代码位置时使用" },
-                ToolMeta { name: "getDirectoryTree", description: "获取指定绝对路径的目录树结构；了解项目或目录布局时使用；输出最长 30000 字符，超出截断" },
-                ToolMeta { name: "getContentTree", description: "提取文件内容树结构（标题/类/函数/方法及所在行号），支持 md、html、rs、ts、js、vue、java、py 等；无需读取全文即可快速了解文件结构，处理大文件时优先使用，可配合 readFileRange 按行号读取；输出最长 30000 字符，超出截断" },
-                ToolMeta { name: "getFileStat", description: "获取文件元信息（大小/文本行数/最后修改时间）；用 readFileRange 按行读取前可用它确认总行数，避免行号越界" },
+                ToolMeta { name: "localSearchCode", description: "按关键字搜索代码（大小写不敏感子串匹配），每文件返回首条命中的代码片段，最多返回 10 个文件；不确定确切关键字、需要查找代码位置时使用" },
+                ToolMeta { name: "localReadFileRange", description: "读取文件内容：不传 startLine/endLine 时读取整个文件；指定行号时读取对应片段（默认 50 行，单次最多 200 行）；读取内容最长 30000 字符，超出自动截断；输出头部含总行数、字节数与内容 hash（编辑文件时把该 hash 作为 localEditFileByReplace 的 expectedHash）；位置可先用 localGetContentTree 看结构、或用 localGrep/localSearchCode 按关键字定位" },
+                ToolMeta { name: "localReadPicture", description: "读取本地图片文件并加载到上下文，加载后即可直接看到并分析图片内容" },
+                ToolMeta { name: "localRecognizeImage", description: "识别图片内容：调用低档多模态模型，提取图片中的全部文字内容（OCR）并给出客观图像描述；需要从图片中读取文字或概括图片内容时使用" },
+                ToolMeta { name: "localGlob", description: "按 Glob 模式搜索文件（如 **/*.rs）；按文件名或扩展名定位文件时使用，最多返回 200 条" },
+                ToolMeta { name: "localGrep", description: "递归搜索文件内容，返回 path:line:content 格式，支持正则表达式，最多返回 50 条；按关键字或模式定位代码位置时使用" },
+                ToolMeta { name: "localGetDirectoryTree", description: "获取指定绝对路径的目录树结构；了解项目或目录布局时使用；输出最长 30000 字符，超出截断" },
+                ToolMeta { name: "localGetContentTree", description: "提取文件内容树结构（标题/类/函数/方法及所在行号），支持 md、html、rs、ts、js、vue、java、py 等；无需读取全文即可快速了解文件结构，处理大文件时优先使用，可配合 localReadFileRange 按行号读取；输出最长 30000 字符，超出截断" },
+                ToolMeta { name: "localGetFileStat", description: "获取文件元信息（大小/文本行数/最后修改时间）；用 localReadFileRange 按行读取前可用它确认总行数，避免行号越界" },
             ],
         },
         ToolCategoryMeta {
             category_id: "localFileWrite",
             category_name: "本地文件写入",
-            description: "创建/覆盖/精确匹配编辑/正则替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（createFile, setFileContent, editFileByReplace, regexReplace, moveFile, copyFile, deleteFile, deleteDirectory 等）；编辑已存在文件必须先 readFileRange 拿到 hash，再用 editFileByReplace 携带 expectedHash 编辑",
+            description: "创建/覆盖/精确匹配编辑/正则替换/移动/复制/删除文件与目录，涉及修改与删除操作，执行前请确认影响范围（localCreateFile, localSetFileContent, localEditFileByReplace, localRegexReplace, localMoveFile, localCopyFile, localDeleteFile, localDeleteDirectory 等）；编辑已存在文件必须先 localReadFileRange 拿到 hash，再用 localEditFileByReplace 携带 expectedHash 编辑",
             tools: vec![
-                ToolMeta { name: "createFile", description: "创建新文件并一次性写入完整内容（仅创建，已存在报错不覆盖；自动创建父目录；内容不超过 64KB），返回路径/行数/字节数/hash；超长内容用占位符骨架（<<<<SECTION_N>>>>）分段，再用 editFileByReplace 按序填充" },
-                ToolMeta { name: "setFileContent", description: "整文件覆盖写入（文件不存在时自动创建，内容不超过 64KB）；新建文件优先用 createFile，局部修改用 editFileByReplace" },
-                ToolMeta { name: "editFileByReplace", description: "精确匹配编辑已存在文件：edits[] 顺序执行、原子落盘；oldString 默认要求唯一匹配（多处报错给行号，全替换设 replaceAll=true）；expectedHash 必填，不匹配即拒绝并返回当前 hash；文件或编辑结果不超过 64KB" },
-                ToolMeta { name: "moveFile", description: "移动或重命名文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
-                ToolMeta { name: "copyFile", description: "复制文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
-                ToolMeta { name: "deleteFile", description: "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；仅限工作空间内的文件" },
-                ToolMeta { name: "deleteDirectory", description: "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部内容；仅限工作空间内的目录" },
+                ToolMeta { name: "localCreateFile", description: "创建新文件并一次性写入完整内容（仅创建，已存在报错不覆盖；自动创建父目录；内容不超过 64KB），返回路径/行数/字节数/hash；超长内容用占位符骨架（<<<<SECTION_N>>>>）分段，再用 localEditFileByReplace 按序填充" },
+                ToolMeta { name: "localSetFileContent", description: "整文件覆盖写入（文件不存在时自动创建，内容不超过 64KB）；新建文件优先用 localCreateFile，局部修改用 localEditFileByReplace" },
+                ToolMeta { name: "localEditFileByReplace", description: "精确匹配编辑已存在文件：edits[] 顺序执行、原子落盘；oldString 默认要求唯一匹配（多处报错给行号，全替换设 replaceAll=true）；expectedHash 必填，不匹配即拒绝并返回当前 hash；文件或编辑结果不超过 64KB" },
+                ToolMeta { name: "localMoveFile", description: "移动或重命名文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
+                ToolMeta { name: "localCopyFile", description: "复制文件（仅文件，不支持目录）；目标已存在时报错不覆盖" },
+                ToolMeta { name: "localDeleteFile", description: "删除指定文件（仅文件，不能删除目录），相对路径按工作空间解析；仅限工作空间内的文件" },
+                ToolMeta { name: "localDeleteDirectory", description: "删除指定目录，默认仅删除空目录，recursive 为 true 时递归删除全部内容；仅限工作空间内的目录" },
             ],
         },
         ToolCategoryMeta {
             category_id: "scriptExecute",
-            category_name: "脚本执行",
-            description: "执行/停止本地终端命令，阻塞等待后台命令完成，查看命令控制台输出（runCommand, waitCurrentCommand, getCurrentConsoleOutput, stopCurrentCommand 等）",
+            category_name: "本地执行",
+            description: "执行/停止本地终端命令，阻塞等待后台命令完成，查看命令控制台输出（localRunCommand, localWaitCommand, localGetConsoleOutput, localStopCommand 等）",
             tools: vec![
-                ToolMeta { name: "runCommand", description: "在本地执行终端命令；需要构建、运行脚本或执行系统命令时使用，输出超长时仅返回尾部 6000 字符。禁止用于文件创建/修改/删除/移动（会被拦截），文件操作请用专用文件工具" },
-                ToolMeta { name: "waitCurrentCommand", description: "阻塞等待后台命令执行完成并返回最终状态与输出；等待后台命令结束时必须使用，不要反复调用 getCurrentConsoleOutput 轮询" },
-                ToolMeta { name: "getCurrentConsoleOutput", description: "获取指定执行器的控制台输出快照；仅需查看一次当前状态与输出时使用" },
-                ToolMeta { name: "stopCurrentCommand", description: "停止正在运行的命令；命令卡死或不再需要时调用" },
+                ToolMeta { name: "localRunCommand", description: "在本地执行终端命令；需要构建、运行脚本或执行系统命令时使用，输出超长时仅返回尾部 6000 字符。禁止用于文件创建/修改/删除/移动（会被拦截），文件操作请用专用文件工具" },
+                ToolMeta { name: "localWaitCommand", description: "阻塞等待后台命令执行完成并返回最终状态与输出；等待后台命令结束时必须使用，不要反复调用 localGetConsoleOutput 轮询" },
+                ToolMeta { name: "localGetConsoleOutput", description: "获取指定执行器的控制台输出快照；仅需查看一次当前状态与输出时使用" },
+                ToolMeta { name: "localStopCommand", description: "停止正在运行的命令；命令卡死或不再需要时调用" },
             ],
         },
         ToolCategoryMeta {

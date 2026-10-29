@@ -47,7 +47,7 @@ struct ShellSessionHolder {
     child: Arc<Mutex<Option<tokio::process::Child>>>,
 }
 
-/// 外部注册的后台命令执行句柄（如 runCommand 工具的执行记录）
+/// 外部注册的后台命令执行句柄（如 localRunCommand 工具的执行记录）
 ///
 /// 通过闭包代理输出/状态查询与停止，与池内原生会话统一按 executor_id 检索，
 /// 使 get_console_output / stop_command 命令无需关心执行由谁发起。

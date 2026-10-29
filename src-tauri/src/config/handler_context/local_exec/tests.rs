@@ -569,7 +569,7 @@ mod tests {
         let current = crab_chatagent::util::file_hash::hash_bytes(b"l1\nl2\nl3\n");
         assert!(err.contains("hash 不匹配"), "unexpected: {}", err);
         assert!(err.contains(&current), "unexpected: {}", err);
-        assert!(err.contains("readFileRange"), "unexpected: {}", err);
+        assert!(err.contains("localReadFileRange"), "unexpected: {}", err);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "l1\nl2\nl3\n");
 
         // 多匹配默认拒绝（replaceAll=false）
@@ -756,7 +756,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // ─── searchCode：path 支持目录与单个文件 ───────────────────
+    // ─── localSearchCode：path 支持目录与单个文件 ───────────────────
 
     #[test]
     fn search_code_in_file_matches_and_skips_non_code_ext() {

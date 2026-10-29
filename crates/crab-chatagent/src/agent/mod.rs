@@ -919,9 +919,9 @@ mod tests {
 
     fn gate_checker(confirm_level: &str) -> HashMapPermissionChecker {
         let mut map = HashMap::new();
-        map.insert("writeRemoteFile".to_string(), ToolPermissionType::Ask);
+        map.insert("remoteWriteFile".to_string(), ToolPermissionType::Ask);
         let mut confirm_levels = HashMap::new();
-        confirm_levels.insert("writeRemoteFile".to_string(), confirm_level.to_string());
+        confirm_levels.insert("remoteWriteFile".to_string(), confirm_level.to_string());
         HashMapPermissionChecker { map, confirm_levels }
     }
 
@@ -931,7 +931,7 @@ mod tests {
         for risk in ["safe", "low", "medium"] {
             let params = serde_json::json!({"riskLevel": risk});
             assert_eq!(
-                checker.decide_with_params("writeRemoteFile", &params),
+                checker.decide_with_params("remoteWriteFile", &params),
                 Some(ToolPermissionType::Run),
                 "risk={risk} 低于 high 门槛应降级为 Run"
             );
@@ -939,7 +939,7 @@ mod tests {
         for risk in ["high", "critical"] {
             let params = serde_json::json!({"riskLevel": risk});
             assert_eq!(
-                checker.decide_with_params("writeRemoteFile", &params),
+                checker.decide_with_params("remoteWriteFile", &params),
                 Some(ToolPermissionType::Ask),
                 "risk={risk} 达到 high 门槛应保持 Ask"
             );
@@ -951,11 +951,11 @@ mod tests {
         let checker = gate_checker("low");
         // 预评估失败/无 enrich：保守保持 Ask
         assert_eq!(
-            checker.decide_with_params("writeRemoteFile", &serde_json::json!({})),
+            checker.decide_with_params("remoteWriteFile", &serde_json::json!({})),
             Some(ToolPermissionType::Ask)
         );
         assert_eq!(
-            checker.decide_with_params("writeRemoteFile", &serde_json::json!({"riskLevel": "unknown"})),
+            checker.decide_with_params("remoteWriteFile", &serde_json::json!({"riskLevel": "unknown"})),
             Some(ToolPermissionType::Ask)
         );
     }
@@ -965,7 +965,7 @@ mod tests {
         let checker = gate_checker("auto");
         let params = serde_json::json!({"riskLevel": "critical"});
         assert_eq!(
-            checker.decide_with_params("writeRemoteFile", &params),
+            checker.decide_with_params("remoteWriteFile", &params),
             Some(ToolPermissionType::Run)
         );
     }
@@ -980,12 +980,12 @@ mod tests {
         );
         // Run 权限的工具不进入门槛判定
         let mut map = HashMap::new();
-        map.insert("writeRemoteFile".to_string(), ToolPermissionType::Run);
+        map.insert("remoteWriteFile".to_string(), ToolPermissionType::Run);
         let mut confirm_levels = HashMap::new();
-        confirm_levels.insert("writeRemoteFile".to_string(), "high".to_string());
+        confirm_levels.insert("remoteWriteFile".to_string(), "high".to_string());
         let checker = HashMapPermissionChecker { map, confirm_levels };
         assert_eq!(
-            checker.decide_with_params("writeRemoteFile", &serde_json::json!({"riskLevel": "critical"})),
+            checker.decide_with_params("remoteWriteFile", &serde_json::json!({"riskLevel": "critical"})),
             Some(ToolPermissionType::Run)
         );
     }

@@ -1965,7 +1965,7 @@ mod tests {
     #[async_trait::async_trait]
     impl FunctionTool for ExecutionLookupTool {
         fn name(&self) -> &str {
-            "getCurrentConsoleOutput"
+            "localGetConsoleOutput"
         }
         fn description(&self) -> &str {
             "查询执行 ID"
@@ -1990,7 +1990,7 @@ mod tests {
     }
 
     fn lookup_answer(ids: &[&str], batch: usize) -> AiAnswer {
-        let mut answer = tools_answer("getCurrentConsoleOutput", "unused");
+        let mut answer = tools_answer("localGetConsoleOutput", "unused");
         if let AiAnswer::Tools(tools) = &mut answer {
             tools.tool_calls = ids
                 .iter()
@@ -1999,7 +1999,7 @@ mod tests {
                     id: format!("call-{}-{}", batch, i),
                     r#type: "function".to_string(),
                     function: crab_chatmodel::entity::ToolCallFunction {
-                        name: "getCurrentConsoleOutput".to_string(),
+                        name: "localGetConsoleOutput".to_string(),
                         arguments: json!({"executorId": id}).to_string(),
                     },
                 })

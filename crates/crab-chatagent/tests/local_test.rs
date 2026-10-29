@@ -7,7 +7,7 @@ use crab_chatmodel::{ChatAiModelConfig, FunctionTool};
 use common::*;
 use serde_json::json;
 
-// ─── getContentTree ───────────────────────────────────────────
+// ─── localGetContentTree ───────────────────────────────────────────
 
 #[tokio::test]
 async fn test_get_content_tree_missing_file_path() {
@@ -23,7 +23,7 @@ async fn test_get_content_tree_success() {
     assert!(result.success);
 }
 
-// ─── getDirectoryTree ─────────────────────────────────────────
+// ─── localGetDirectoryTree ─────────────────────────────────────────
 
 #[tokio::test]
 async fn test_get_directory_tree_default_workspace() {
@@ -77,7 +77,7 @@ async fn test_grep_success() {
     assert!(result.success);
 }
 
-// ─── readFileRange ────────────────────────────────────────────
+// ─── localReadFileRange ────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_read_file_range_missing_file_path() {
@@ -94,7 +94,7 @@ async fn test_read_file_range_without_lines_reads_all() {
     let tool = ReadFileRangeTool::new(Arc::new(MockToolLocalExecHandler));
     let result = tool.execute(json!({"filePath": file.to_string_lossy()})).await;
     assert!(result.success, "unexpected: {}", result.result);
-    // 输出头部带总行数/字节数/hash（hash 即 editFileByReplace 的 expectedHash 来源）
+    // 输出头部带总行数/字节数/hash（hash 即 localEditFileByReplace 的 expectedHash 来源）
     let expected_hash = hash_bytes(b"l1\nl2\nl3\n");
     assert!(result.result.contains("[文件信息] 总行数: 3，字节数: 9，"), "unexpected: {}", result.result);
     assert!(result.result.contains(&format!("hash: {}", expected_hash)), "unexpected: {}", result.result);
@@ -133,7 +133,7 @@ async fn test_read_file_range_start_out_of_range_fails() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-// ─── searchCode ───────────────────────────────────────────────
+// ─── localSearchCode ───────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_search_code_missing_query() {
@@ -149,7 +149,7 @@ async fn test_search_code_success() {
     assert!(result.success);
 }
 
-// ─── setFileContent ───────────────────────────────────────────
+// ─── localSetFileContent ───────────────────────────────────────────
 
 #[tokio::test]
 async fn test_set_file_content_missing_file_path() {
@@ -209,7 +209,7 @@ async fn test_set_file_content_over_limit_rejected() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-// ─── createFile ───────────────────────────────────────────────
+// ─── localCreateFile ───────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_create_file_success_returns_hash() {
@@ -271,7 +271,7 @@ async fn test_create_file_over_limit_rejected() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-// ─── editFileByReplace ────────────────────────────────────────
+// ─── localEditFileByReplace ────────────────────────────────────────
 
 #[tokio::test]
 async fn test_edit_file_by_replace_missing_expected_hash() {
@@ -417,7 +417,7 @@ async fn test_edit_file_by_replace_over_limit_rejected() {
 
 #[tokio::test]
 async fn test_placeholder_skeleton_filled_in_order() {
-    // 占位符骨架流程：createFile 写骨架 → 按编号逐段 editFileByReplace 填充
+    // 占位符骨架流程：localCreateFile 写骨架 → 按编号逐段 localEditFileByReplace 填充
     // （每段用上一次返回的新 hash）→ 完成后 grep "<<<<“ 零结果
     let ws = make_temp_workspace();
     let file = ws.join("skeleton.txt");
@@ -466,7 +466,7 @@ async fn test_placeholder_skeleton_filled_in_order() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-// ─── runCommand ───────────────────────────────────────────────
+// ─── localRunCommand ───────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_run_command_missing_command_content() {
@@ -507,7 +507,7 @@ async fn test_run_command_defaults_working_dir_to_none() {
     assert!(handler.captured_working_dir.lock().unwrap().is_none());
 }
 
-// ─── deleteFile ───────────────────────────────────────────────
+// ─── localDeleteFile ───────────────────────────────────────────────
 
 fn make_temp_workspace() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("axiom-agent-test-{}", uuid::Uuid::new_v4()));
@@ -567,7 +567,7 @@ async fn test_delete_file_empty_path() {
     assert!(!result.success);
 }
 
-// ─── deleteDirectory ────────────────────────────────────────────
+// ─── localDeleteDirectory ────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_delete_directory_empty_dir() {
@@ -653,7 +653,7 @@ async fn test_get_current_console_output_missing_executor_id_fails() {
     }
 }
 
-// ─── waitCurrentCommand ───────────────────────────────────────
+// ─── localWaitCommand ───────────────────────────────────────
 
 #[tokio::test]
 async fn test_wait_current_command_success() {
@@ -679,7 +679,7 @@ async fn test_wait_current_command_unknown_executor_id_fails() {
     assert!(result.result.contains("未找到执行ID"));
 }
 
-// ─── stopCurrentCommand ───────────────────────────────────────
+// ─── localStopCommand ───────────────────────────────────────
 
 #[tokio::test]
 async fn test_stop_current_command_success() {
@@ -700,7 +700,7 @@ async fn test_get_secret_key_list_success() {
     assert!(result.result.contains("描述: mock description"));
 }
 
-// ─── readPicture ──────────────────────────────────────────────
+// ─── localReadPicture ──────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_read_picture_missing_file_path() {
@@ -765,7 +765,7 @@ async fn test_read_picture_missing_file() {
     assert!(result.images.is_empty());
 }
 
-// ─── recognizeImage ──────────────────────────────────────────
+// ─── localRecognizeImage ──────────────────────────────────────────
 
 #[tokio::test]
 async fn test_recognize_image_missing_file_path() {
@@ -809,7 +809,7 @@ async fn test_recognize_image_bad_file() {
     assert!(result.result.contains("读取图片失败"));
 }
 
-// ─── readFileRange 截断提示 ───────────────────────────────────
+// ─── localReadFileRange 截断提示 ───────────────────────────────────
 
 #[tokio::test]
 async fn test_read_file_range_truncation_notice() {
@@ -842,7 +842,7 @@ async fn test_read_file_range_no_truncation_notice_within_limit() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-// ─── moveFile / copyFile ──────────────────────────────────────
+// ─── localMoveFile / localCopyFile ──────────────────────────────────────
 
 #[tokio::test]
 async fn test_move_file_missing_params() {
@@ -877,7 +877,7 @@ async fn test_copy_file_success() {
     assert!(result.success);
 }
 
-// ─── getFileStat ──────────────────────────────────────────────
+// ─── localGetFileStat ──────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_get_file_stat_missing_file_path() {
@@ -896,7 +896,7 @@ async fn test_get_file_stat_success() {
     assert!(result.result.contains("最后修改时间: 2026-08-07 12:00:00"), "unexpected: {}", result.result);
 }
 
-// ─── readPicture URL 拒绝 ─────────────────────────────────────
+// ─── localReadPicture URL 拒绝 ─────────────────────────────────────
 
 #[tokio::test]
 async fn test_read_picture_url_rejected() {

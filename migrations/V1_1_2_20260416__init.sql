@@ -638,7 +638,7 @@ DNS解析故障：自动刷新 DNS 缓存，必要时切换备用 DNS 服务器�
 INSERT OR IGNORE INTO `system_config` (`id`, `config_key`, `config_value`, `config_desc`, `create_time`, `update_time`) VALUES
 ('50', 'agentName', '运维智能体', '内置运维智能体名称', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('51', 'agentRole', 'ops', '内置运维智能体角色', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-('54', 'toolPermissions', '{"execCommand":{"permission":"ask","confirmLevel":"high"},"runCommand":{"permission":"ask","confirmLevel":"high"}}', '工具权限配置(JSON，远程/本地脚本默认每次询问+高门槛)', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+('54', 'toolPermissions', '{"remoteRunCommand":{"permission":"ask","confirmLevel":"high"},"localRunCommand":{"permission":"ask","confirmLevel":"high"}}', '工具权限配置(JSON，远程/本地脚本默认每次询问+高门槛)', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('55', 'toolCategories', '', '工具分类配置(JSON)', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('56', 'wecomConfig', '{"enabled":"false","agentId":"","secret":""}', '企业微信渠道配置', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 ('57', 'feishuConfig', '{"enabled":"false","appId":"","appSecret":"","verificationToken":"","encryptKey":"","receiveIdType":"chat_id","receiveId":""}', '飞书渠道配置', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),

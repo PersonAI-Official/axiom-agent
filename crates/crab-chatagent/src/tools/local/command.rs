@@ -38,11 +38,11 @@ impl RunCommandTool {
 #[async_trait::async_trait]
 impl FunctionTool for RunCommandTool {
     fn name(&self) -> &str {
-        "runCommand"
+        "localRunCommand"
     }
 
     fn description(&self) -> &str {
-        "在本地执行终端命令；需要构建、运行脚本或执行系统命令时使用，输出超长时仅返回尾部 6000 字符。已配置的密钥会以同名环境变量自动注入执行进程（变量名=密钥名称，cmd 用 %名称%、sh 用 $名称 引用），脚本需要密钥时直接引用环境变量，不要把密钥明文写进命令。预知执行时间很长的任务设 asyncRun=true 立即转入后台执行并返回执行ID；未设置时执行超过约10分钟也会自动转后台。命令转入后台后：用 waitCurrentCommand 阻塞等待执行完成，getCurrentConsoleOutput 仅用于查看一次当前输出快照，stopCurrentCommand 停止"
+        "【仅本机】在本地执行终端命令（远程服务器命令用 remoteRunCommand）；需要构建、运行脚本或执行本机系统命令时使用，输出超长时仅返回尾部 6000 字符。已配置的密钥会以同名环境变量自动注入执行进程（变量名=密钥名称，cmd 用 %名称%、sh 用 $名称 引用），脚本需要密钥时直接引用环境变量，不要把密钥明文写进命令。预知执行时间很长的任务设 asyncRun=true 立即转入后台执行并返回执行ID；未设置时执行超过约10分钟也会自动转后台。命令转入后台后：用 localWaitCommand 阻塞等待执行完成，localGetConsoleOutput 仅用于查看一次当前输出快照，localStopCommand 停止"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -69,7 +69,7 @@ impl FunctionTool for RunCommandTool {
                 "asyncRun",
                 "boolean",
                 Some(false),
-                "是否异步执行：true 时命令立即转入后台并返回执行ID（适用于预知执行时间很长的任务），之后用 waitCurrentCommand 阻塞等待执行完成、getCurrentConsoleOutput 查看一次输出快照、stopCurrentCommand 停止；默认 false，前台等待执行完成",
+                "是否异步执行：true 时命令立即转入后台并返回执行ID（适用于预知执行时间很长的任务），之后用 localWaitCommand 阻塞等待执行完成、localGetConsoleOutput 查看一次输出快照、localStopCommand 停止；默认 false，前台等待执行完成",
             ),
         ]
     }
@@ -256,11 +256,11 @@ impl GetCurrentConsoleOutputTool {
 #[async_trait::async_trait]
 impl FunctionTool for GetCurrentConsoleOutputTool {
     fn name(&self) -> &str {
-        "getCurrentConsoleOutput"
+        "localGetConsoleOutput"
     }
 
     fn description(&self) -> &str {
-        "获取指定执行ID的命令控制台输出快照；仅需查看一次后台命令当前状态与输出时使用。等待后台命令执行完成必须使用 waitCurrentCommand 阻塞等待，禁止反复调用本工具轮询"
+        "获取指定执行ID的命令控制台输出快照；仅需查看一次后台命令当前状态与输出时使用。等待后台命令执行完成必须使用 localWaitCommand 阻塞等待，禁止反复调用本工具轮询"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -268,7 +268,7 @@ impl FunctionTool for GetCurrentConsoleOutputTool {
             "executorId",
             "string",
             Some(true),
-            "必须原样使用 runCommand 转入后台执行时返回的执行ID，不得猜测或使用命令内容、输出中的其他字符串",
+            "必须原样使用 localRunCommand 转入后台执行时返回的执行ID，不得猜测或使用命令内容、输出中的其他字符串",
         )]
     }
 
@@ -292,7 +292,7 @@ impl FunctionTool for GetCurrentConsoleOutputTool {
 
 /// 等待后台命令执行完成工具
 ///
-/// 阻塞等待指定执行器的后台命令结束，避免智能体反复轮询 getCurrentConsoleOutput。
+/// 阻塞等待指定执行器的后台命令结束，避免智能体反复轮询 localGetConsoleOutput。
 pub struct WaitCurrentCommandTool {
     handler: Arc<dyn ToolLocalExecHandler>,
 }
@@ -312,11 +312,11 @@ const WAIT_TIMEOUT_DEFAULT_SECS: u64 = 120;
 #[async_trait::async_trait]
 impl FunctionTool for WaitCurrentCommandTool {
     fn name(&self) -> &str {
-        "waitCurrentCommand"
+        "localWaitCommand"
     }
 
     fn description(&self) -> &str {
-        "阻塞等待指定执行ID的后台命令执行完成，返回最终状态与输出；等待后台命令结束时必须使用本工具，不要反复调用 getCurrentConsoleOutput 轮询。到达等待上限仍未完成时返回当前输出快照，可再次调用本工具继续等待"
+        "阻塞等待指定执行ID的后台命令执行完成，返回最终状态与输出；等待后台命令结束时必须使用本工具，不要反复调用 localGetConsoleOutput 轮询。到达等待上限仍未完成时返回当前输出快照，可再次调用本工具继续等待"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -325,7 +325,7 @@ impl FunctionTool for WaitCurrentCommandTool {
                 "executorId",
                 "string",
                 Some(true),
-                "必须原样使用 runCommand 转入后台执行时返回的执行ID，不得猜测或使用命令内容、输出中的其他字符串",
+                "必须原样使用 localRunCommand 转入后台执行时返回的执行ID，不得猜测或使用命令内容、输出中的其他字符串",
             ),
             FunctionToolParam::new(
                 "timeoutSeconds",
@@ -382,7 +382,7 @@ impl StopCurrentCommandTool {
 #[async_trait::async_trait]
 impl FunctionTool for StopCurrentCommandTool {
     fn name(&self) -> &str {
-        "stopCurrentCommand"
+        "localStopCommand"
     }
 
     fn description(&self) -> &str {
@@ -394,7 +394,7 @@ impl FunctionTool for StopCurrentCommandTool {
             "executorId",
             "string",
             Some(true),
-            "命令执行ID（runCommand 转入后台执行时返回）",
+            "命令执行ID（localRunCommand 转入后台执行时返回）",
         )]
     }
 

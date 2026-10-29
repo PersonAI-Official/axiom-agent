@@ -1019,14 +1019,14 @@ async fn local_mutation_below_threshold_executes_directly() {
     let executed2 = executed.clone();
     let res = confirmed_local_mutation(
         &deps,
-        "deleteFile /ws/a.txt",
+        "localDeleteFile /ws/a.txt",
         "delete file /ws/a.txt",
         &local_verdict("safe"),
         move || {
             executed2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         },
-        "deleteFile",
+        "localDeleteFile",
     );
     assert!(res.is_ok());
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
@@ -1056,11 +1056,11 @@ async fn local_mutation_failure_audits_failed() {
 
     let res: Result<(), String> = confirmed_local_mutation(
         &deps,
-        "setFileContent /ws/a.txt",
+        "localSetFileContent /ws/a.txt",
         "write file /ws/a.txt",
         &local_verdict("safe"),
         || Err("写入文件失败: 磁盘已满".to_string()),
-        "setFileContent",
+        "localSetFileContent",
     );
     assert_eq!(res.unwrap_err(), "写入文件失败: 磁盘已满");
 
@@ -1088,21 +1088,21 @@ async fn tool_ask_confirmed_reads_user_config() {
     let (deps, _, _) = test_deps(&dir, &dir, None).await;
 
     // 未配置 → false
-    assert!(!deps.tool_ask_confirmed("execCommand"));
+    assert!(!deps.tool_ask_confirmed("remoteRunCommand"));
 
     // 配置为 ask（前端词表 ask / 旧词表 ASK 均命中）→ true
     deps.system_config_mapper
         .insert(&crab_storage::SystemConfigPo {
             id: "t1".to_string(),
             config_key: "toolPermissions".to_string(),
-            config_value: Some(r#"{"execCommand":"ask"}"#.to_string()),
+            config_value: Some(r#"{"remoteRunCommand":"ask"}"#.to_string()),
             config_desc: None,
             create_time: None,
             update_time: None,
         })
         .await
         .unwrap();
-    assert!(deps.tool_ask_confirmed("execCommand"));
+    assert!(deps.tool_ask_confirmed("remoteRunCommand"));
 
     // 配置为 run → false
     deps.system_config_mapper
@@ -1113,14 +1113,14 @@ async fn tool_ask_confirmed_reads_user_config() {
         .insert(&crab_storage::SystemConfigPo {
             id: "t2".to_string(),
             config_key: "toolPermissions".to_string(),
-            config_value: Some(r#"{"execCommand":"run"}"#.to_string()),
+            config_value: Some(r#"{"remoteRunCommand":"run"}"#.to_string()),
             config_desc: None,
             create_time: None,
             update_time: None,
         })
         .await
         .unwrap();
-    assert!(!deps.tool_ask_confirmed("execCommand"));
+    assert!(!deps.tool_ask_confirmed("remoteRunCommand"));
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1133,12 +1133,12 @@ async fn local_mutation_ask_with_auto_level_auto_executes() {
     let dir = std::env::temp_dir().join(format!("ops-local-{}", uuid::Uuid::new_v4()));
     let (deps, _, audit_mapper) = test_deps(&dir, &dir, None).await;
 
-    // 用户对 deleteFile 配置「每次询问」（裸字符串，无 per-tool confirmLevel）
+    // 用户对 localDeleteFile 配置「每次询问」（裸字符串，无 per-tool confirmLevel）
     deps.system_config_mapper
         .insert(&crab_storage::SystemConfigPo {
             id: "c2".to_string(),
             config_key: "toolPermissions".to_string(),
-            config_value: Some(r#"{"deleteFile":"ask"}"#.to_string()),
+            config_value: Some(r#"{"localDeleteFile":"ask"}"#.to_string()),
             config_desc: None,
             create_time: None,
             update_time: None,
@@ -1151,14 +1151,14 @@ async fn local_mutation_ask_with_auto_level_auto_executes() {
     let executed2 = executed.clone();
     let res = confirmed_local_mutation(
         &deps,
-        "deleteFile /ws/a.txt",
+        "localDeleteFile /ws/a.txt",
         "delete file /ws/a.txt",
         &local_verdict("safe"),
         move || {
             executed2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         },
-        "deleteFile",
+        "localDeleteFile",
     );
     assert!(res.is_ok());
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
@@ -1198,7 +1198,7 @@ async fn script_exec_ask_threshold_gates_confirmation() {
             id: "s1".to_string(),
             config_key: "toolPermissions".to_string(),
             config_value: Some(
-                r#"{"runCommand":{"permission":"ask","confirmLevel":"medium"}}"#.to_string(),
+                r#"{"localRunCommand":{"permission":"ask","confirmLevel":"medium"}}"#.to_string(),
             ),
             config_desc: None,
             create_time: None,
@@ -1212,14 +1212,14 @@ async fn script_exec_ask_threshold_gates_confirmation() {
     let executed_low2 = executed_low.clone();
     let res = confirmed_local_mutation(
         &deps,
-        "runCommand echo hi",
+        "localRunCommand echo hi",
         "执行本地命令",
         &local_verdict("low"),
         move || {
             executed_low2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         },
-        "runCommand",
+        "localRunCommand",
     );
     assert!(res.is_ok());
     assert!(executed_low.load(std::sync::atomic::Ordering::SeqCst));
@@ -1229,14 +1229,14 @@ async fn script_exec_ask_threshold_gates_confirmation() {
     let executed_high2 = executed_high.clone();
     let res: Result<(), String> = confirmed_local_mutation(
         &deps,
-        "runCommand rm -rf /tmp/x",
+        "localRunCommand rm -rf /tmp/x",
         "执行本地命令",
         &local_verdict("high"),
         move || {
             executed_high2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         },
-        "runCommand",
+        "localRunCommand",
     );
     let err = res.unwrap_err();
     assert!(err.contains("需人工确认"), "unexpected: {}", err);
@@ -1258,7 +1258,7 @@ async fn script_exec_ask_threshold_gates_confirmation() {
         .find(|r| r.status == "blocked")
         .expect("应有 blocked 审计");
     assert_eq!(blocked.risk, "high");
-    assert_eq!(blocked.command, "runCommand rm -rf /tmp/x");
+    assert_eq!(blocked.command, "localRunCommand rm -rf /tmp/x");
     assert_eq!(blocked.confirmed_by, None);
     assert!(blocked
         .output
@@ -1282,7 +1282,7 @@ async fn script_exec_run_direct_auto_executes() {
         .insert(&crab_storage::SystemConfigPo {
             id: "s1".to_string(),
             config_key: "toolPermissions".to_string(),
-            config_value: Some(r#"{"runCommand":"run"}"#.to_string()),
+            config_value: Some(r#"{"localRunCommand":"run"}"#.to_string()),
             config_desc: None,
             create_time: None,
             update_time: None,
@@ -1294,14 +1294,14 @@ async fn script_exec_run_direct_auto_executes() {
     let executed2 = executed.clone();
     let res = confirmed_local_mutation(
         &deps,
-        "runCommand rm -rf /tmp/x",
+        "localRunCommand rm -rf /tmp/x",
         "执行本地命令",
         &local_verdict("critical"),
         move || {
             executed2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         },
-        "runCommand",
+        "localRunCommand",
     );
     assert!(res.is_ok());
     assert!(executed.load(std::sync::atomic::Ordering::SeqCst));
@@ -1593,13 +1593,13 @@ async fn upload_remote_file_validates_inputs() {
 fn agent_gate_tools_registers_file_write_tools() {
     // 文件操作工具改造：新工具名注册进 gate 清单，旧工具名移除
     for name in [
-        "createFile",
-        "editFileByReplace",
-        "createRemoteFile",
-        "editRemoteFileByReplace",
-        "setFileContent",
-        "writeRemoteFile",
-        "uploadRemoteFile",
+        "localCreateFile",
+        "localEditFileByReplace",
+        "remoteCreateFile",
+        "remoteEditFileByReplace",
+        "localSetFileContent",
+        "remoteWriteFile",
+        "remoteUploadFile",
     ] {
         assert!(
             AGENT_GATE_TOOLS.contains(&name),
@@ -1618,17 +1618,17 @@ fn agent_gate_tools_registers_file_write_tools() {
 
 #[test]
 fn migrate_tool_permissions_value_rewrites_legacy_keys() {
-    // 旧 key：replaceFileContent → editFileByReplace（值保留）；writeFileRange 残留删除；
+    // 旧 key：replaceFileContent → localEditFileByReplace（值保留）；writeFileRange 残留删除；
     // testConnection 更名为 testServersConnection（值保留）；其余原样
     let v = serde_json::json!({
         "replaceFileContent": {"permission": "ask", "confirmLevel": "high"},
         "writeFileRange": "ask",
         "testConnection": "ask",
-        "deleteFile": "run"
+        "localDeleteFile": "run"
     });
     let migrated = migrate_tool_permissions_value(v);
     assert_eq!(
-        migrated.get("editFileByReplace").unwrap(),
+        migrated.get("localEditFileByReplace").unwrap(),
         &serde_json::json!({"permission": "ask", "confirmLevel": "high"})
     );
     assert!(migrated.get("replaceFileContent").is_none());
@@ -1638,7 +1638,7 @@ fn migrate_tool_permissions_value_rewrites_legacy_keys() {
         &serde_json::json!("ask")
     );
     assert!(migrated.get("testConnection").is_none());
-    assert_eq!(migrated.get("deleteFile").unwrap(), &serde_json::json!("run"));
+    assert_eq!(migrated.get("localDeleteFile").unwrap(), &serde_json::json!("run"));
     // 非对象输入原样返回
     assert_eq!(
         migrate_tool_permissions_value(serde_json::json!("not-an-object")),
@@ -2807,7 +2807,7 @@ async fn observability_query_metrics_uses_the_named_source() {
 // ─── 并发运行上下文隔离（回归：会话绑定白名单被并发运行覆盖） ───────────
 //
 // 线上事故：交互会话 q1 绑定 person-ai-prod 运行中，告警自动排查会话 q2（绑定
-// qa-X86 工作节点）启动并把进程级全局白名单改成 qa-X86，q1 的 execCommand 随即
+// qa-X86 工作节点）启动并把进程级全局白名单改成 qa-X86，q1 的 remoteRunCommand 随即
 // 被「未绑定到当前会话」拒绝，智能体据此向用户报告「会话绑定切回去了」。
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

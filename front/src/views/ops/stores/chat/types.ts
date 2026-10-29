@@ -2,7 +2,7 @@ import type { AskUserInfo, ChatMessage, ExecStatus, FileDownloadInfo, SubAgentRe
 
 // ---- 事件 payload 类型（与 src-tauri ops_handlers.rs 推送点一致） ----
 
-/** ops_command_finished（仅 execCommand 推送；文件类工具结果由后续 TEXT_MESSAGE 总结承担） */
+/** ops_command_finished（仅 remoteRunCommand 推送；文件类工具结果由后续 TEXT_MESSAGE 总结承担） */
 export interface OpsCommandFinishedPayload {
     executorId: string
     /** completed / failed / cancelled */
@@ -17,7 +17,7 @@ export type AguiPayload = Record<string, unknown>
 export interface MsgRef {
     sessionId: string
     messageId: string
-    /** 确认流挂载的工具调用 ID（execCommand/runCommand 合并确认卡时按工具条目路由） */
+    /** 确认流挂载的工具调用 ID（remoteRunCommand/localRunCommand 合并确认卡时按工具条目路由） */
     toolCallId?: string
 }
 
@@ -117,7 +117,7 @@ export function parseFileDownloadResult(result: string): FileDownloadInfo | unde
 export const SUB_AGENT_PAGE_SIZE = 200
 
 /**
- * 从 runCommand 的 result 文本解析后台执行 ID。
+ * 从 localRunCommand 的 result 文本解析后台执行 ID。
  * 兼容中文“执行ID: xxx”与英文 executorId="xxx" 两种格式，
  * 执行 ID 为 UUID（十六进制+连字符），避免把引号、右括号等尾部字符吃进结果。
  */
@@ -128,7 +128,7 @@ export function parseExecutorId(text: string): string | undefined {
 }
 
 /**
- * 从 execCommand 的 TOOL_CALL_END result（受理 VO JSON {executorId,status,message,output}）
+ * 从 remoteRunCommand 的 TOOL_CALL_END result（受理 VO JSON {executorId,status,message,output}）
  * 解析后台执行 ID。非 JSON 或无 executorId 时返回 undefined。
  */
 export function parseExecVoExecutorId(text: string): string | undefined {
@@ -142,7 +142,7 @@ export function parseExecVoExecutorId(text: string): string | undefined {
     }
 }
 
-/** 从 execCommand 的受理 VO JSON 解析受理状态（running/completed/failed/...），非 JSON 返回 undefined */
+/** 从 remoteRunCommand 的受理 VO JSON 解析受理状态（running/completed/failed/...），非 JSON 返回 undefined */
 export function parseExecVoStatus(text: string): string | undefined {
     if (!text) return undefined
     try {
@@ -153,10 +153,13 @@ export function parseExecVoStatus(text: string): string | undefined {
     }
 }
 
-/** 判断 runCommand 结果是否为“转后台仍在运行”（超时或 asyncRun，result 内含拉取/停止提示语） */
+/** 判断 localRunCommand 结果是否为“转后台仍在运行”（超时或 asyncRun，result 内含拉取/停止提示语） */
 export function detectDetachedRunning(toolName: string, text: string): boolean {
-    if (toolName !== 'runCommand') return false
-    return /(仍在运行|getCurrentConsoleOutput|stopCurrentCommand|继续拉取|停止执行)/.test(text)
+    if (toolName !== 'localRunCommand') return false
+    // 提示语里的工具名同时匹配新旧两套（历史结果文本仍是加前缀前的旧名）
+    return /(仍在运行|localGetConsoleOutput|localStopCommand|getCurrentConsoleOutput|stopCurrentCommand|继续拉取|停止执行)/.test(
+        text
+    )
 }
 
 /** 子智能体历史事件时间戳 → ms（无有效时间戳时回退 Date.now） */
@@ -222,7 +225,7 @@ export function isPinnedAskUser(t: ToolCallInfo): boolean {
     return !!t.askUser && !t.askUser.answered
 }
 
-/** runCommand/execCommand 脚本确认流：等待用户确认时固定显示在外面；确认/取消后回落折叠区内 */
+/** localRunCommand/remoteRunCommand 脚本确认流：等待用户确认时固定显示在外面；确认/取消后回落折叠区内 */
 export function isPinnedScriptConfirm(t: ToolCallInfo): boolean {
     return !!(t.command?.messageId && t.confirmPending)
 }

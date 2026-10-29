@@ -648,7 +648,7 @@ pub async fn build_chat_agent_only(
     let mut permissions_map = read_tool_permissions(&data.system_config_mapper).await;
     // 告警分析处理 quest（quest_type='告警分析处理'）：工具权限写死为全部直接执行，
     // 不读用户 toolPermissions 配置（含被用户配为 DENY/ASK 的工具也全部直接执行）。
-    // 唯一例外：本地/远程脚本执行（runCommand/execCommand）危险等级达到告警分析处理
+    // 唯一例外：本地/远程脚本执行（localRunCommand/remoteRunCommand）危险等级达到告警分析处理
     // 流程的拒绝阈值（随自动修复开关分别读 opsAlertFixRejectLevel / opsAlertAnalyzeRejectLevel，
     // 缺省为开启=仅非常危险拒绝、未开启=高危及以上拒绝）时，
     // 由 ops 执行层 should_reject_in_auto_flow 直接拒绝，不进人工确认流。
@@ -1266,7 +1266,7 @@ pub async fn read_tool_permissions(
     let permissions_str = get_config_value(system_config_mapper, "toolPermissions")
         .await
         .unwrap_or_else(|| "{}".into());
-    // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 删除）
+    // 旧工具名 key 迁移（replaceFileContent→localEditFileByReplace，writeFileRange 删除）
     let parsed = crate::config::handler_context::ops_handlers::migrate_tool_permissions_value(
         serde_json::from_str::<serde_json::Value>(&permissions_str).unwrap_or_default(),
     );
@@ -1311,7 +1311,7 @@ pub async fn read_tool_confirm_levels(
     let permissions_str = get_config_value(system_config_mapper, "toolPermissions")
         .await
         .unwrap_or_else(|| "{}".into());
-    // 旧工具名 key 迁移（replaceFileContent→editFileByReplace，writeFileRange 删除）
+    // 旧工具名 key 迁移（replaceFileContent→localEditFileByReplace，writeFileRange 删除）
     let parsed = crate::config::handler_context::ops_handlers::migrate_tool_permissions_value(
         serde_json::from_str::<serde_json::Value>(&permissions_str).unwrap_or_default(),
     );

@@ -1427,7 +1427,7 @@ fn build_analysis_content(
     } else {
         content.push_str(
             "\n## 排查要求\n\
-             1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
+             1. 只允许使用只读工具与只读命令排查（queryMetrics / remoteQueryLogs / remoteReadFile / remoteRunCommand 只读命令）\n\
              2. 输出三部分：① 原因分析（最可能的原因与推断依据）② 关键证据（命令输出摘要）③ 处理建议\n\
              3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
              4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\
@@ -1516,7 +1516,7 @@ fn build_group_analysis_content(
     } else {
         content.push_str(
             "\n## 排查要求\n\
-             1. 只允许使用只读工具与只读命令排查（queryMetrics / queryLogs / readRemoteFile / execCommand 只读命令）\n\
+             1. 只允许使用只读工具与只读命令排查（queryMetrics / remoteQueryLogs / remoteReadFile / remoteRunCommand 只读命令）\n\
              2. 输出一份完整结论，须覆盖上面每一条告警（原因分析 / 关键证据 / 处理建议）\n\
              3. 变更类操作一律不执行，只在建议中给出，由用户手动发起\n\
              4. 全程自动化处理，无人工参与：不得向用户提问或等待确认，信息不足时基于现有数据给出最可能结论\n\

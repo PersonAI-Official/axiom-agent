@@ -97,7 +97,7 @@ export interface ChatResult {
   status: ExecStatus
 }
 
-// 工具调用状态（AGUI TOOL_CALL_* 事件聚合；detached_running = runCommand 超时/异步转后台，可轮询输出）
+// 工具调用状态（AGUI TOOL_CALL_* 事件聚合；detached_running = localRunCommand 超时/异步转后台，可轮询输出）
 export type ToolCallStatus = "running" | "success" | "failed" | "detached_running"
 
 /** askUser 工具提问信息（TOOL_CALL_END.result 解析 + ASK_USER_ANSWERED 回执聚合） */
@@ -121,7 +121,7 @@ export interface ToolPermissionInfo {
   /** 该次运行的 AGUI conversationId（confirm_tool_executions 恢复上下文用，历史回放同样保留） */
   conversationId: string
   toolName: string
-  /** 补充后的工具参数（runCommand 含 commandContent/scriptDesc/riskLevel/riskLevelDesc） */
+  /** 补充后的工具参数（localRunCommand 含 commandContent/scriptDesc/riskLevel/riskLevelDesc） */
   args?: unknown
   /** 格式化后的参数 JSON 字符串（渲染用） */
   argsText?: string
@@ -164,7 +164,7 @@ export interface ToolCallInfo {
   fileDownload?: FileDownloadInfo
   /** 工具权限确认卡片数据（仅需用户确认的工具存在；确认后工具才真正执行） */
   permission?: ToolPermissionInfo
-  /** 后台执行 ID（runCommand 超时/asyncRun 转后台、execCommand 受理 VO，均从 END result 解析；get_console_output/stop_command 轮询用） */
+  /** 后台执行 ID（localRunCommand 超时/asyncRun 转后台、remoteRunCommand 受理 VO，均从 END result 解析；get_console_output/stop_command 轮询用） */
   executorId?: string
   /** 数据源 SQL 确认流信息（execSql 确认卡合并到本工具条目；无 execSql 工具卡时走消息级 command） */
   command?: ChatCommand
@@ -424,11 +424,11 @@ export interface BuiltinScheduleConfig {
   smartAnalysis: boolean
   /** 告警自动处理开关，opsAlertAutoHandle（false 时关闭自动修复） */
   alertAutoHandle: boolean
-  /** 远程脚本执行确认等级（execCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
+  /** 远程脚本执行确认等级（remoteRunCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
   scriptConfirmLevelExec: string
   /** 远程脚本执行权限（ask=每次询问按等级门槛 / run=直接执行自动） */
   scriptConfirmPermissionExec: string
-  /** 本地脚本执行确认等级（runCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
+  /** 本地脚本执行确认等级（localRunCommand，toolPermissions 中 per-tool confirmLevel，未配置回退 opsScriptConfirmLevel） */
   scriptConfirmLevelLocal: string
   /** 本地脚本执行权限（ask=每次询问按等级门槛 / run=直接执行自动） */
   scriptConfirmPermissionLocal: string

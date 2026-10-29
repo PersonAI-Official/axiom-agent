@@ -16,7 +16,10 @@ impl SystemPromptHandler {
             "linux" => "OS: Linux，命令环境 sh".to_string(),
             os => return Some(format!("## 工作环境\n\n- 当前时间用 `getCurrentTime` 获取；OS: {}。", os)),
         };
-        let mut section = format!("## 工作环境\n\n- 当前时间用 `getCurrentTime` 获取；{}。", os_shell);
+        let mut section = format!(
+            "## 工作环境\n\n- 当前时间用 `getCurrentTime` 获取；{}。\n- 工具名即作用域：`local*` 只作用于本机（如 `localRunCommand`、`localReadFileRange`），`remote*` 只作用于会话已绑定的远程服务器（如 `remoteRunCommand`、`remoteReadFile`）；本机命令与文件一律用 `local*`，不要用 `remote*` 处理本机。",
+            os_shell
+        );
         let workspace = self.workspace.as_deref().unwrap_or("").trim();
         if !workspace.is_empty() {
             section.push('\n');
@@ -34,9 +37,9 @@ impl SystemPromptHandler {
         // 监控告警分类仅高级开放：中级下巡检会话没有 queryMetrics/getClusterOverview，
         // 巡检定位与点名工具同步降级为命令级巡检
         let (inspection_goal, inspection_tools) = if self.usage_level.at_least(UsageLevel::Advanced) {
-            ("远程服务端监控分析与指标采集", "queryMetrics、getClusterOverview、execCommand")
+            ("远程服务端监控分析与指标采集", "queryMetrics、getClusterOverview、remoteRunCommand")
         } else {
-            ("远程服务端命令级巡检（健康检查、日志清理等）", "execCommand")
+            ("远程服务端命令级巡检（健康检查、日志清理等）", "remoteRunCommand")
         };
         Some(format!(
             r#"
@@ -69,7 +72,7 @@ impl SystemPromptHandler {
             ""
         };
         Some(format!(
-            "## 当前会话绑定的目标服务器\n\n以下服务器由当前会话上下文直接提供，无需调用服务器资产工具来确认。你【仅能】对这些已绑定服务器发起操作：包括但不限于 execCommand、远程文件读/写/删、日志查询、备份恢复等执行类工具，以及 {}updateServer、removeServer 等资产变更工具；涉及具体服务器目标的操作必须使用下列服务器 ID，未绑定目标会被代码层拦截。若用户需要其他服务器的资产信息，再调用 searchServer 按条件查询；用户明确要求浏览全量清单时调用 pageServer。检索到的服务器信息不代表操作授权。未明确指定目标时，默认在以下全部绑定服务器上执行查询与操作，不再追问选择哪台：\n{}",
+            "## 当前会话绑定的目标服务器\n\n以下服务器由当前会话上下文直接提供，无需调用服务器资产工具来确认。你【仅能】对这些已绑定服务器发起操作：包括但不限于 remoteRunCommand、远程文件读/写/删、日志查询、备份恢复等执行类工具，以及 {}updateServer、removeServer 等资产变更工具；涉及具体服务器目标的操作必须使用下列服务器 ID，未绑定目标会被代码层拦截。若用户需要其他服务器的资产信息，再调用 searchServer 按条件查询；用户明确要求浏览全量清单时调用 pageServer。检索到的服务器信息不代表操作授权。未明确指定目标时，默认在以下全部绑定服务器上执行查询与操作，不再追问选择哪台：\n{}",
             metric_tools,
             servers
         ))

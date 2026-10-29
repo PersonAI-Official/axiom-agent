@@ -413,12 +413,12 @@ impl OpsFileHandler for TauriOpsFileHandler {
         validate_remote_path_any(path)?;
         let (po, is_windows) = self.resolve_target(server_id, path)?;
 
-        // 1. 远端预检：目录直接拒绝（downloadRemoteFile 仅支持单文件），并取大小做上限校验
+        // 1. 远端预检：目录直接拒绝（remoteDownloadFile 仅支持单文件），并取大小做上限校验
         let stat_out = self.exec_readonly(server_id, &path_kind(path, is_windows))?;
         let stat_out = stat_out.trim();
         if stat_out == "DIR" {
             return Err(format!(
-                "远端路径是目录，downloadRemoteFile 仅支持单文件: {path}"
+                "远端路径是目录，remoteDownloadFile 仅支持单文件: {path}"
             ));
         }
         let size: u64 = stat_out
@@ -426,7 +426,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             .map_err(|_| format!("无法获取远程文件大小: {path}"))?;
         if size > DOWNLOAD_MAX_BYTES {
             return Err(format!(
-                "文件大小 {size} 字节超过下载上限 {}MB，超限请用 execCommand 分块处理",
+                "文件大小 {size} 字节超过下载上限 {}MB，超限请用 remoteRunCommand 分块处理",
                 DOWNLOAD_MAX_BYTES / (1024 * 1024)
             ));
         }
@@ -443,7 +443,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let local_path = Self::pick_download_path(&dir, file_name);
 
         // 3. SSH 下载 + 审计（下载将服务器数据落地本机，记入审计）
-        let tool_command = format!("downloadRemoteFile {path}");
+        let tool_command = format!("remoteDownloadFile {path}");
         let started = std::time::Instant::now();
         let result = block_on_async(
             self.deps
@@ -501,18 +501,18 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let size = meta.len();
         if size > UPLOAD_MAX_BYTES {
             return Err(format!(
-                "文件大小 {size} 字节超过上传上限 {}MB，超限请用 execCommand 分块处理",
+                "文件大小 {size} 字节超过上传上限 {}MB，超限请用 remoteRunCommand 分块处理",
                 UPLOAD_MAX_BYTES / (1024 * 1024)
             ));
         }
 
-        // 2. 远端预检：目录直接拒绝（uploadRemoteFile 仅支持单文件）；
+        // 2. 远端预检：目录直接拒绝（remoteUploadFile 仅支持单文件）；
         //    已存在文件须 ≤1MB 备份上限（覆盖前快照原文件，超限拒绝覆盖）
         let stat_out = self.exec_readonly(server_id, &path_kind_or_new(path, is_windows))?;
         let stat_out = stat_out.trim();
         if stat_out == "DIR" {
             return Err(format!(
-                "远端路径是目录，uploadRemoteFile 仅支持单文件: {path}"
+                "远端路径是目录，remoteUploadFile 仅支持单文件: {path}"
             ));
         }
         let exists = stat_out != "NEW";
@@ -522,7 +522,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
                 .map_err(|_| format!("无法获取远程文件大小: {path}"))?;
             if remote_size > REMOTE_BACKUP_MAX_BYTES as u64 {
                 return Err(format!(
-                    "远端文件已存在且大小 {remote_size} 字节超过 1MB 备份上限，不允许覆盖: {path}；请改用其他目标路径或先 deleteRemoteFile"
+                    "远端文件已存在且大小 {remote_size} 字节超过 1MB 备份上限，不允许覆盖: {path}；请改用其他目标路径或先 remoteDeleteFile"
                 ));
             }
 
@@ -557,7 +557,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         // 4. 风险判定 + 执行门（与写工具同款：无人值守流程超限 / 非交互流程命中确认阈值
         //    均写 blocked 审计并拒绝；交互式 agent 的确认由引擎权限卡承担）；
         //    判定串为语义化工具命令（与 enrich_start_args 预评估同串，命中判定缓存）
-        let tool_command = format!("uploadRemoteFile {path}");
+        let tool_command = format!("remoteUploadFile {path}");
         let judged = self.deps.judge_risk(&[server_id.to_string()], &tool_command, intent);
         let verdict = OpsRiskVerdict {
             level: judged.level.clone(),
@@ -591,7 +591,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             });
             return Err(reason);
         }
-        if self.deps.needs_confirm("uploadRemoteFile", &verdict.level) {
+        if self.deps.needs_confirm("remoteUploadFile", &verdict.level) {
             let reason = format!(
                 "操作风险等级为{level}（{explanation}），需人工确认，当前流程无人值守，操作未执行",
                 level = verdict.level,
@@ -660,7 +660,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         validate_remote_path_any(path)?;
         if content.len() > REMOTE_WRITE_MAX_BYTES {
             return Err(format!(
-                "写入内容超过 {}KB 上限，请改用 execCommand",
+                "写入内容超过 {}KB 上限，请改用 remoteRunCommand",
                 REMOTE_WRITE_MAX_BYTES / 1024
             ));
         }
@@ -671,7 +671,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         // 1. 拉取原文件（§4.6 写前快照；拉取失败中止）
         let (exists, old) = self.fetch_remote(server_id, path, is_windows)?;
         if exists && old.len() > REMOTE_BACKUP_MAX_BYTES {
-            return Err("原文件超过 1MB 备份上限，不允许走 writeRemoteFile，请改用 execCommand".to_string());
+            return Err("原文件超过 1MB 备份上限，不允许走 remoteWriteFile，请改用 remoteRunCommand".to_string());
         }
 
         // 2. 备份 + 风险判定 + 确认流 + 写回 + 审计
@@ -682,7 +682,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             intent,
             exists,
             &old,
-            "writeRemoteFile",
+            "remoteWriteFile",
             is_windows,
         )
     }
@@ -697,7 +697,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         validate_remote_path_any(path)?;
         if content.len() > MAX_WRITE_BYTES {
             return Err(format!(
-                "写入内容 {} 字节超出单次写入上限 {} 字节（64KB），已拒绝执行；超长内容请用占位符骨架分段填充（见 createRemoteFile 说明）",
+                "写入内容 {} 字节超出单次写入上限 {} 字节（64KB），已拒绝执行；超长内容请用占位符骨架分段填充（见 remoteCreateFile 说明）",
                 content.len(),
                 MAX_WRITE_BYTES
             ));
@@ -714,7 +714,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         )?;
         if result.exit_code == 0 {
             return Err(format!(
-                "远程文件已存在，createRemoteFile 仅创建新文件、不覆盖: {path}（如需覆盖请用 writeRemoteFile）"
+                "远程文件已存在，remoteCreateFile 仅创建新文件、不覆盖: {path}（如需覆盖请用 remoteWriteFile）"
             ));
         }
 
@@ -726,7 +726,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             intent,
             false,
             "",
-            "createRemoteFile",
+            "remoteCreateFile",
             is_windows,
         )?;
 
@@ -756,7 +756,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         }
         if old.len() > MAX_WRITE_BYTES {
             return Err(format!(
-                "文件大小 {} 字节超出可编辑上限 {} 字节（64KB），不支持 editRemoteFileByReplace，请改用 execCommand",
+                "文件大小 {} 字节超出可编辑上限 {} 字节（64KB），不支持 remoteEditFileByReplace，请改用 remoteRunCommand",
                 old.len(),
                 MAX_WRITE_BYTES
             ));
@@ -766,7 +766,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let current_hash = hash_bytes(old.as_bytes());
         if current_hash != expected_hash {
             return Err(format!(
-                "expectedHash 不匹配：当前文件 hash 为 {current_hash}（期望 {expected_hash}），文件可能已被修改；请重新 readRemoteFile 获取最新 hash 后再编辑"
+                "expectedHash 不匹配：当前文件 hash 为 {current_hash}（期望 {expected_hash}），文件可能已被修改；请重新 remoteReadFile 获取最新 hash 后再编辑"
             ));
         }
 
@@ -777,7 +777,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let (still_exists, fresh) = self.fetch_remote(server_id, path, is_windows)?;
         if !still_exists || hash_bytes(fresh.as_bytes()) != current_hash {
             return Err(
-                "写回前二次校验失败：远程文件在校验后被修改或删除，已中止写入；请重新 readRemoteFile 获取最新 hash 后重试"
+                "写回前二次校验失败：远程文件在校验后被修改或删除，已中止写入；请重新 remoteReadFile 获取最新 hash 后重试"
                     .to_string(),
             );
         }
@@ -790,7 +790,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             intent,
             true,
             &old,
-            "editRemoteFileByReplace",
+            "remoteEditFileByReplace",
             is_windows,
         )?;
 
@@ -813,7 +813,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             return Err(format!("远程文件不存在或不可读: {path}"));
         }
         if old.len() > REMOTE_BACKUP_MAX_BYTES {
-            return Err("原文件超过 1MB 备份上限，不允许走 deleteRemoteFile，请改用 execCommand".to_string());
+            return Err("原文件超过 1MB 备份上限，不允许走 remoteDeleteFile，请改用 remoteRunCommand".to_string());
         }
 
         // 2. 本地备份（备份失败中止删除）
@@ -830,7 +830,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         //    判定串为语义化工具命令（与 enrich_start_args 预评估同串，命中判定缓存），
         //    rm / Remove-Item 命令仅用于执行
         let remote_cmd = remove(path, is_windows);
-        let tool_command = format!("deleteRemoteFile {}", path);
+        let tool_command = format!("remoteDeleteFile {}", path);
         let judged = self.deps.judge_risk(&[server_id.to_string()], &tool_command, intent);
         let verdict = OpsRiskVerdict {
             level: judged.level.clone(),
@@ -843,7 +843,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
         };
 
         // 4. 确认门（非交互流程命中阈值即拒）+ SSH 删除 + 审计
-        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "deleteRemoteFile")
+        confirmed_remote_mutation(&self.deps, &po, &tool_command, intent, &verdict, &remote_cmd, "remoteDeleteFile")
     }
 
     fn regex_replace_remote_file(
@@ -869,7 +869,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             return Err(format!("远程文件不存在或不可读: {path}"));
         }
         if old.len() > REMOTE_BACKUP_MAX_BYTES {
-            return Err("原文件超过 1MB 备份上限，不允许走 regexReplaceRemoteFile，请改用 execCommand".to_string());
+            return Err("原文件超过 1MB 备份上限，不允许走 remoteRegexReplaceFile，请改用 remoteRunCommand".to_string());
         }
 
         // 2. 本地正则替换（replacement 支持 $1/${name} 捕获组）
@@ -880,12 +880,12 @@ impl OpsFileHandler for TauriOpsFileHandler {
         let new = re.replace_all(&old, replacement).into_owned();
         if new.len() > REMOTE_WRITE_MAX_BYTES {
             return Err(format!(
-                "替换后内容超过 {}KB 上限，请改用 execCommand",
+                "替换后内容超过 {}KB 上限，请改用 remoteRunCommand",
                 REMOTE_WRITE_MAX_BYTES / 1024
             ));
         }
 
-        // 3. 备份 + 风险判定 + 确认流 + 写回 + 审计（与 writeRemoteFile 同一执行段）
+        // 3. 备份 + 风险判定 + 确认流 + 写回 + 审计（与 remoteWriteFile 同一执行段）
         self.commit_remote_write(
             server_id,
             path,
@@ -893,7 +893,7 @@ impl OpsFileHandler for TauriOpsFileHandler {
             intent,
             true,
             &old,
-            "regexReplaceRemoteFile",
+            "remoteRegexReplaceFile",
             is_windows,
         )?;
         Ok(count)

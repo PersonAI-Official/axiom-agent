@@ -11,11 +11,11 @@ pub async fn ensure_existing_agent_default_configs(ctx: &AgentInitContext, now: 
         ("wecomConfig", serde_json::json!({"enabled":"false","agentId":"","secret":""}), "企业微信渠道配置"),
         ("feishuConfig", serde_json::json!({"enabled":"false","appId":"","appSecret":"","verificationToken":"","encryptKey":"","receiveIdType":"chat_id","receiveId":""}), "飞书渠道配置"),
         ("weixinConfig", serde_json::json!({"enabled":"false","baseUrl":"https://ilinkai.weixin.qq.com","botToken":"","accountId":"","userId":"","cursor":""}), "微信渠道配置"),
-        // 工具权限默认值：远程脚本（execCommand）/本地脚本（runCommand）默认「每次询问」+ 确认门槛「高」
+        // 工具权限默认值：远程脚本（remoteRunCommand）/本地脚本（localRunCommand）默认「每次询问」+ 确认门槛「高」
         // （仅 toolPermissions 为空时回填，用户已配置的不动）
         ("toolPermissions", serde_json::json!({
-            "execCommand": {"permission": "ask", "confirmLevel": "high"},
-            "runCommand": {"permission": "ask", "confirmLevel": "high"}
+            "remoteRunCommand": {"permission": "ask", "confirmLevel": "high"},
+            "localRunCommand": {"permission": "ask", "confirmLevel": "high"}
         }), "工具权限配置(JSON，远程/本地脚本默认每次询问+高门槛)"),
     ];
 
@@ -107,10 +107,10 @@ mod tests {
         ensure_existing_agent_default_configs(&ctx, "").await;
         let v = ctx.get_system_config("toolPermissions").await.unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&v).unwrap();
-        assert_eq!(parsed["execCommand"]["permission"], "ask");
-        assert_eq!(parsed["execCommand"]["confirmLevel"], "high");
-        assert_eq!(parsed["runCommand"]["permission"], "ask");
-        assert_eq!(parsed["runCommand"]["confirmLevel"], "high");
+        assert_eq!(parsed["remoteRunCommand"]["permission"], "ask");
+        assert_eq!(parsed["remoteRunCommand"]["confirmLevel"], "high");
+        assert_eq!(parsed["localRunCommand"]["permission"], "ask");
+        assert_eq!(parsed["localRunCommand"]["confirmLevel"], "high");
 
         // 2. 用户已自定义（非空）→ 保持不动
         ctx.upsert_system_config("toolPermissions", r#"{"execSql":"no"}"#, "用户配置")
@@ -127,6 +127,6 @@ mod tests {
         ensure_existing_agent_default_configs(&ctx, "").await;
         let v = ctx.get_system_config("toolPermissions").await.unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&v).unwrap();
-        assert_eq!(parsed["runCommand"]["confirmLevel"], "high");
+        assert_eq!(parsed["localRunCommand"]["confirmLevel"], "high");
     }
 }

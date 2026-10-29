@@ -97,12 +97,12 @@ const isContinuation = computed(() => props.showMeta === false)
 const risk = computed(() => (props.message.command ? riskMeta[props.message.command.risk] : null))
 const result = computed(() => props.message.result)
 
-// execCommand/runCommand 工具卡片：结果卡已合并进执行卡片（RunCommandCard），
+// remoteRunCommand/localRunCommand 工具卡片：结果卡已合并进执行卡片（RunCommandCard），
 // 同一消息存在脚本工具卡时不再单独渲染结果卡/执行中提示行，避免重复展示
 const scriptToolCalls = computed(
     () =>
         !!props.message.toolCalls?.some(
-            (t) => t.name === 'runCommand' || t.name === 'execCommand'
+            (t) => t.name === 'localRunCommand' || t.name === 'remoteRunCommand'
         )
 )
 
@@ -459,7 +459,7 @@ const toolStatusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> =
     running: { label: '执行中', tone: 'info' },
     success: { label: '成功', tone: 'ok' },
     failed: { label: '失败', tone: 'danger' },
-    // runCommand 超时/asyncRun 转后台（由 RunCommandCard 展示，此处仅为类型兜底）
+    // localRunCommand 超时/asyncRun 转后台（由 RunCommandCard 展示，此处仅为类型兜底）
     detached_running: { label: '后台运行', tone: 'warn' },
 }
 
@@ -565,7 +565,7 @@ function permArgsObj(tool: ToolCallInfo): Record<string, unknown> | null {
     if (typeof args === 'object') return args as Record<string, unknown>
     return null
 }
-/** 取权限参数中的字符串字段（runCommand：commandContent/scriptDesc/riskLevelDesc；execCommand：command/intent/riskImpact；execSql：sql/intent/database） */
+/** 取权限参数中的字符串字段（localRunCommand：commandContent/scriptDesc/riskLevelDesc；remoteRunCommand：command/intent/riskImpact；execSql：sql/intent/database） */
 function permArg(tool: ToolCallInfo, key: string): string {
     const v = permArgsObj(tool)?.[key]
     return typeof v === 'string' ? v : ''
@@ -579,11 +579,11 @@ function permRiskInfo(tool: ToolCallInfo) {
     const level = permRiskLevel(tool)
     return level ? riskMeta[level] : null
 }
-/** 脚本说明（runCommand 用 scriptDesc；execCommand 用模型生成的 intent 命令意图说明） */
+/** 脚本说明（localRunCommand 用 scriptDesc；remoteRunCommand 用模型生成的 intent 命令意图说明） */
 function permDesc(tool: ToolCallInfo): string {
     return permArg(tool, 'scriptDesc') || permArg(tool, 'intent')
 }
-/** 命令文本（runCommand 用 commandContent；execCommand 用 command；execSql 用 sql） */
+/** 命令文本（localRunCommand 用 commandContent；remoteRunCommand 用 command；execSql 用 sql） */
 function permCommand(tool: ToolCallInfo): string {
     return permArg(tool, 'commandContent') || permArg(tool, 'command') || permArg(tool, 'sql')
 }
@@ -618,19 +618,19 @@ function permContentPreview(tool: ToolCallInfo): { label: string; text: string }
     let label = '内容'
     let text = ''
     switch (tool.permission?.toolName) {
-    case 'writeRemoteFile':
-    case 'createRemoteFile':
-    case 'setFileContent':
-    case 'createFile':
+    case 'remoteWriteFile':
+    case 'remoteCreateFile':
+    case 'localSetFileContent':
+    case 'localCreateFile':
         text = asText(obj.content)
         break
-    case 'editRemoteFileByReplace':
-    case 'editFileByReplace':
+    case 'remoteEditFileByReplace':
+    case 'localEditFileByReplace':
         label = '变更内容'
         text = asText(obj.edits)
         break
-    case 'regexReplaceRemoteFile':
-    case 'regexReplace': {
+    case 'remoteRegexReplaceFile':
+    case 'localRegexReplace': {
         const pattern = asText(obj.pattern)
         const replacement = asText(obj.replacement)
         if (pattern || replacement) {
@@ -908,12 +908,12 @@ async function onRejectTool(tool: ToolCallInfo) {
             <span class="ops-mono-tag" :class="permDecisionToneText(tool)">{{ permDecisionLabel(tool) }}</span>
           </div>
           <div class="tool-body">
-            <!-- 脚本说明（runCommand: scriptDesc；execCommand: intent） -->
+            <!-- 脚本说明（localRunCommand: scriptDesc；remoteRunCommand: intent） -->
             <div v-if="permDesc(tool)" class="tool-section">
               <div class="ops-mono-tag ops-text-faint tool-section-label">脚本说明</div>
               <div class="ask-question">{{ permDesc(tool) }}</div>
             </div>
-            <!-- 命令文本（runCommand: commandContent；execCommand: command；execSql: sql） -->
+            <!-- 命令文本（localRunCommand: commandContent；remoteRunCommand: command；execSql: sql） -->
             <div v-if="permCommand(tool)" class="tool-section">
               <div class="ops-mono-tag ops-text-faint tool-section-label">{{ permContentLabel(tool) }}</div>
               <pre class="ops-mono tool-pre tool-pre--args">{{ permCommand(tool) }}</pre>
@@ -1046,9 +1046,9 @@ async function onRejectTool(tool: ToolCallInfo) {
             </div>
           </div>
         </div>
-        <!-- runCommand / execCommand 专用执行卡片（风险标签/控制台输出/后台轮询与停止） -->
+        <!-- localRunCommand / remoteRunCommand 专用执行卡片（风险标签/控制台输出/后台轮询与停止） -->
         <div
-          v-else-if="tool.name === 'runCommand' || tool.name === 'execCommand'"
+          v-else-if="tool.name === 'localRunCommand' || tool.name === 'remoteRunCommand'"
           class="process-item"
           :style="{ order: itemOrder(`tool:${tool.id}#${idx}`) }"
           :class="{ 'process-item--pinned': isPinnedScriptConfirm(tool) }"

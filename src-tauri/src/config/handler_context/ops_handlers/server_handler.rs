@@ -105,8 +105,8 @@ impl OpsServerHandler for TauriOpsServerHandler {
                     .command
                     .split(' ')
                     .next()
-                    .filter(|t| t.ends_with("File") || t.ends_with("Backup") || *t == "execCommand")
-                    .unwrap_or("execCommand")
+                    .filter(|t| t.ends_with("File") || t.ends_with("Backup") || *t == "remoteRunCommand")
+                    .unwrap_or("remoteRunCommand")
                     .to_string(),
                 intent: r.intent.clone(),
                 result: r.status.clone(),

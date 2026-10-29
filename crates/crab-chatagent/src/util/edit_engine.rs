@@ -1,4 +1,4 @@
-//! 编辑引擎：`editFileByReplace`/`editRemoteFileByReplace` 的纯函数核心
+//! 编辑引擎：`localEditFileByReplace`/`remoteEditFileByReplace` 的纯函数核心
 //!
 //! 输入全文 + edits，输出新全文或结构化错误文案；handler 只做 IO
 //! （读全文、算 hash、写盘），本地与远程复用同一实现。
@@ -45,7 +45,7 @@ pub struct ApplyOutcome {
 pub fn apply_edits(content: &str, edits: &[FileEdit]) -> Result<ApplyOutcome, String> {
     if content.len() > MAX_WRITE_BYTES {
         return Err(format!(
-            "文件过大（{} 字节），超出可编辑上限 {} 字节（64KB）；请用 readFileRange 分段查看后用 runCommand 等方式处理",
+            "文件过大（{} 字节），超出可编辑上限 {} 字节（64KB）；请用 localReadFileRange 分段查看后用 localRunCommand 等方式处理",
             content.len(),
             MAX_WRITE_BYTES
         ));
@@ -151,7 +151,7 @@ fn similar_lines(content: &str, old_string: &str) -> String {
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored.truncate(3);
     if scored.is_empty() {
-        return "（未找到相似行，请用 readFileRange 重新读取确认当前内容）".to_string();
+        return "（未找到相似行，请用 localReadFileRange 重新读取确认当前内容）".to_string();
     }
     scored
         .iter()

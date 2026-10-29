@@ -7,6 +7,7 @@ import { mapExecStatus, formatToolArgs, parseAskUserResult, parseFileDownloadRes
 import type { SubAgentDeps } from './sub_agent'
 import { handleSubAgentEvent } from './sub_agent'
 import type { SessionMetaInput } from './session'
+import { canonicalToolName } from './toolAlias'
 
 /** `ops_quest_created` 事件载荷（后端后台/渠道新建会话时推送；`sessionKind`/`active` 为 task-72 新增可选字段） */
 export interface QuestCreatedPayload {
@@ -87,7 +88,7 @@ export interface EventHandlerDeps {
     setListenersStarted: (v: boolean) => void
 }
 
-// ---- ops_command_finished：execCommand 终态结果（按 executorId 路由） ----
+// ---- ops_command_finished：remoteRunCommand 终态结果（按 executorId 路由） ----
 
 /** 从工具调用参数中提取 SQL 文本（execSql 用 sql；args 可能是对象或 JSON 字符串） */
 export function toolSqlText(tool: ToolCallInfo): string {
@@ -695,7 +696,9 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             if (existTool) {
                 if (existTool.permission?.decision === 'confirmed') {
                     existTool.status = 'running'
-                    const name = typeof payload.toolCallName === 'string' ? payload.toolCallName : ''
+                    const name = canonicalToolName(
+                        typeof payload.toolCallName === 'string' ? payload.toolCallName : ''
+                    )
                     if (name) existTool.name = name
                     if (payload.toolArgs !== undefined) {
                         existTool.args = payload.toolArgs
@@ -707,7 +710,10 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
             // 直接丢弃，避免向新宿主重复 push 同 id 工具卡片
             break
         }
-        const name = typeof payload.toolCallName === 'string' ? payload.toolCallName : ''
+        // 旧名归一（历史/复核事件可能仍带加前缀前的工具名）
+        const name = canonicalToolName(
+            typeof payload.toolCallName === 'string' ? payload.toolCallName : ''
+        )
         const args = payload.toolArgs
         const msg = deps.ensureToolHostMessage(session)
         if (!msg.toolCalls) msg.toolCalls = []
@@ -761,8 +767,8 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                 const fileDownload = parseFileDownloadResult(tool.result)
                 if (fileDownload) tool.fileDownload = fileDownload
             }
-            // runCommand 超时/asyncRun 转后台：解析执行 ID 并标记 detached_running（卡片据此轮询输出）
-            if (tool.name === 'runCommand') {
+            // localRunCommand 超时/asyncRun 转后台：解析执行 ID 并标记 detached_running（卡片据此轮询输出）
+            if (tool.name === 'localRunCommand') {
                 const executorId = parseExecutorId(tool.result)
                 if (executorId) tool.executorId = executorId
                 if (
@@ -773,10 +779,10 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                     tool.status = 'detached_running'
                 }
             }
-            // execCommand：END result 是受理 VO JSON（{executorId,status,message,output}），
+            // remoteRunCommand：END result 是受理 VO JSON（{executorId,status,message,output}），
             // 解析执行 ID 并注册 byExecutorId 路由（ops_command_finished 按 executorId 路由；
             // ops 确认流删除前由 ops_command_pending 注册，现改在 END 时注册）
-            if (tool.name === 'execCommand') {
+            if (tool.name === 'remoteRunCommand') {
                 const executorId = parseExecVoExecutorId(tool.result)
                 if (executorId) {
                     tool.executorId = executorId
@@ -787,7 +793,7 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
                         toolCallId,
                     })
                     // 受理即回执（background=true 或前台超时转后台）：标记后台运行，
-                    // 卡片轮询 getExecOutput 展示实时输出，终态由 ops_command_finished 覆盖
+                    // 卡片轮询 remoteGetExecOutput 展示实时输出，终态由 ops_command_finished 覆盖
                     if (tool.status !== 'failed' && parseExecVoStatus(tool.result) === 'running') {
                         tool.status = 'detached_running'
                     }
@@ -882,7 +888,9 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         } else if (name === 'TOOL_PERMISSION_REQUEST') {
             const toolCallId = typeof value?.toolCallId === 'string' ? value.toolCallId : ''
             if (!toolCallId) break
-            const toolName = typeof value?.toolName === 'string' ? value.toolName : ''
+            const toolName = canonicalToolName(
+                typeof value?.toolName === 'string' ? value.toolName : ''
+            )
             const args = value?.arguments
             // 幂等：重复事件不重复建卡；权限请求先于 TOOL_CALL_START 到达，此处即创建工具条目
             const existing = deps.byToolCallId.get(toolCallId)

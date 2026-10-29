@@ -941,15 +941,15 @@ const ops = {
     getExecOutput(executorId: string) {
         return invokeCommand<OpsExecOutput>('ops_get_exec_output', { executorId })
     },
-    /** 轮询 runCommand 转后台命令的控制台输出（RUNNING/COMPLETED/NOT_FOUND） */
+    /** 轮询 localRunCommand 转后台命令的控制台输出（RUNNING/COMPLETED/NOT_FOUND） */
     getConsoleOutput(executorId: string) {
         return invokeCommand<OpsConsoleOutput>('get_console_output', { executorId })
     },
-    /** 停止后台运行的命令（runCommand 转后台后） */
+    /** 停止后台运行的命令（localRunCommand 转后台后） */
     stopCommand(executorId: string) {
         return invokeCommand<OpsStopCommandResult>('stop_command', { executorId })
     },
-    /** 停止远程后台执行中的命令（execCommand 转后台后，远程发送 SIGTERM） */
+    /** 停止远程后台执行中的命令（remoteRunCommand 转后台后，远程发送 SIGTERM） */
     stopExecCommand(executorId: string) {
         return invokeCommand<OpsStopCommandResult>('ops_stop_exec', { executorId })
     },

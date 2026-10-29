@@ -40,8 +40,8 @@ function settleTool(status: 'success' | 'failed') {
     }
 }
 
-// execCommand（远程执行）与 runCommand（本地脚本执行）共用本卡片，仅标题区分
-const isRemote = computed(() => props.tool.name === 'execCommand')
+// remoteRunCommand（远程执行）与 localRunCommand（本地脚本执行）共用本卡片，仅标题区分
+const isRemote = computed(() => props.tool.name === 'remoteRunCommand')
 
 const statusMeta: Record<ToolCallStatus, { label: string; tone: OpsTone }> = {
     running: { label: '运行中', tone: 'info' },
@@ -100,7 +100,7 @@ const workingDir = computed(() => {
 })
 // asyncRun=true 时命令立即转后台，秒回执行ID
 const isAsyncRun = computed(() => parsedArgs.value?.asyncRun === true)
-// 脚本说明（runCommand 用 scriptDesc；execCommand 用模型生成的 intent 命令意图说明）
+// 脚本说明（localRunCommand 用 scriptDesc；remoteRunCommand 用模型生成的 intent 命令意图说明）
 const scriptDesc = computed(() => {
     const raw = parsedArgs.value?.scriptDesc ?? parsedArgs.value?.intent
     return typeof raw === 'string' && raw.trim() ? raw.trim() : ''
@@ -118,8 +118,8 @@ const riskDesc = computed(() => {
 })
 
 // ---- 控制台输出：轮询结果 > 流式输出 > END result ----
-// execCommand 的 END result 是受理 VO JSON（{executorId,status,message,output}），
-// 提取 output/message 展示，避免把原始 JSON 暴露给用户（仅 execCommand 尝试解析）
+// remoteRunCommand 的 END result 是受理 VO JSON（{executorId,status,message,output}），
+// 提取 output/message 展示，避免把原始 JSON 暴露给用户（仅 remoteRunCommand 尝试解析）
 const resultText = computed(() => {
     const r = props.tool.result
     if (!r) return ''
@@ -133,7 +133,7 @@ const resultText = computed(() => {
     }
     return r
 })
-// 控制台输出优先级：确认流终态结果（ops_command_finished，execCommand 完成/取消） >
+// 控制台输出优先级：确认流终态结果（ops_command_finished，remoteRunCommand 完成/取消） >
 // 轮询覆盖 > 流式输出 > END result
 const consoleText = computed(() => {
     const finalOutput = props.tool.confirmResult?.output
@@ -158,8 +158,8 @@ async function refreshOutput(silent = false) {
         return
     }
     try {
-        // execCommand 走远程执行注册表（status 小写：running/completed/...），
-        // runCommand 走本地 shell 池（RUNNING/COMPLETED/NOT_FOUND）
+        // remoteRunCommand 走远程执行注册表（status 小写：running/completed/...），
+        // localRunCommand 走本地 shell 池（RUNNING/COMPLETED/NOT_FOUND）
         const data = isRemote.value
             ? await opsApi.getExecOutput(executorId)
             : await opsApi.getConsoleOutput(executorId)
@@ -311,7 +311,7 @@ async function copyCommand() {
     <!-- 头部：图标 + 标题 + 异步/风险标签 + 状态 + 耗时 -->
     <div class="rcm-head">
       <Terminal :size="12" class="ops-tone-accent" />
-      <span class="ops-mono rcm-title">{{ isRemote ? '远程命令执行' : '命令执行' }}</span>
+      <span class="ops-mono rcm-title">{{ isRemote ? '远程命令执行' : '本机命令执行' }}</span>
       <span v-if="isAsyncRun" class="ops-mono-tag rcm-async-tag">异步</span>
       <Badge v-if="riskLevel" kind="risk" :value="riskLevel" />
       <span

@@ -108,9 +108,9 @@ axiom运维智能体 是单内置「运维助手」智能体架构的 Tauri v2 �
 |---|---|---|
 | 服务器资产 server | 7 | pageServer / searchServer / getServer / addServer / testServersConnection |
 | 监控告警 monitor | 4 | queryMetrics / getClusterOverview / listAlerts / reportAlert |
-| 远程执行 exec | 3 | execCommand / getExecOutput / stopExec |
-| 远程文件 file | 10 | readRemoteFile / queryLogs / grepRemoteFile / editRemoteFileByReplace / regexReplaceRemoteFile |
-| 远程备份 backup | 3 | listRemoteBackups / restoreRemoteBackup |
+| 远程执行 exec | 3 | remoteRunCommand / remoteGetExecOutput / remoteStopExec |
+| 远程文件 file | 10 | remoteReadFile / remoteQueryLogs / remoteGrepFile / remoteEditFileByReplace / remoteRegexReplaceFile |
+| 远程备份 backup | 3 | remoteListBackups / remoteRestoreBackup |
 | 数据库数据源 database | 14 | listTables / querySlowSql / queryDeadlocks / execSql / killSession |
 
 同会话另挂载通用分类：知识图谱读写、子智能体委派、技能检索、定时任务管理、本地文件/脚本、网络访问、MCP 服务器管理等。
@@ -202,7 +202,7 @@ src-tauri/src/
 1. **会话白名单**：会话绑定目标服务器/数据源 ID 列表，所有带目标 ID 的工具执行前强制校验，越权目标直接拒绝，不进入后续流程。
 2. **五级风险判定**：`OpsCommandRiskJudge` 结合目标主机最近 10 条历史命令上下文，由 low 档模型输出「safe / low / medium / high / critical」等级 + 命令解释 + 影响说明；模型不可用回退保守 high 级。
 3. **执行闸门**：阈值制确认——风险等级 ≥ 配置阈值需人工确认（5 分钟超时自动取消）；无人值守模式下确认等级固定 critical，critical 命令直接拒绝并写 blocked 审计。
-4. **备份先行**：远程文件写/改/删/恢复前自动拉取原内容到本地备份区，备份失败中止操作；支持一键回滚（`restoreRemoteBackup`）。
+4. **备份先行**：远程文件写/改/删/恢复前自动拉取原内容到本地备份区，备份失败中止操作；支持一键回滚（`remoteRestoreBackup`）。
 5. **审计全覆盖**：所有远程执行与文件变更逐台写 `ops_audit_log`；数据源执行另写 `ops_sql_exec_record`；取消/超时写 blocked。
 6. **参数注入防护**：路径/正则等参数服务端校验（禁 `;` `|` 反引号 `$()` 等），serverId 必须为库中资产。
 7. **提示词底线**：四类灾难级操作提示词层一律拒绝，与风险判定形成双保险。

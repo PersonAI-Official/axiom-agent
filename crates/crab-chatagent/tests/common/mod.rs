@@ -78,7 +78,7 @@ fn fs_set_file_content(path: &str, content: &str) -> Result<(), String> {
 fn fs_create_file(path: &str, content: &str) -> Result<WriteOutcome, String> {
     let p = std::path::Path::new(path);
     if p.exists() {
-        return Err(format!("文件已存在，createFile 不覆盖已有文件: {}", path));
+        return Err(format!("文件已存在，localCreateFile 不覆盖已有文件: {}", path));
     }
     if content.len() > MAX_WRITE_BYTES {
         return Err(format!(
@@ -114,7 +114,7 @@ fn fs_edit_file_by_replace(
     let current_hash = file_hash::hash_bytes(content.as_bytes());
     if current_hash != expected_hash {
         return Err(format!(
-            "hash 不匹配：期望 {}，当前 {}；文件可能已被修改，请用 readFileRange 重新读取获取最新 hash 后再编辑",
+            "hash 不匹配：期望 {}，当前 {}；文件可能已被修改，请用 localReadFileRange 重新读取获取最新 hash 后再编辑",
             expected_hash, current_hash
         ));
     }

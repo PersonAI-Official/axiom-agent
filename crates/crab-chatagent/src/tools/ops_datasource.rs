@@ -4,7 +4,7 @@
 //! 提供数据源的查询、新增、连接测试、SQL 执行、表结构/会话/死锁/慢 SQL 排查与指标查询。
 //!
 //! execSql / killSession / setMaxConnections 的风险分级、人工确认流与审计
-//! 全部在 src-tauri 侧 handler 实现内部完成（同 execCommand 的做法），
+//! 全部在 src-tauri 侧 handler 实现内部完成（同 remoteRunCommand 的做法），
 //! 本模块只做参数校验与透传；不透传凭证明文，仅传 datasourceId。
 
 use std::sync::Arc;
@@ -469,7 +469,7 @@ impl FunctionTool for QueryDatasourceMetricsTool {
 /// 执行 SQL 工具
 ///
 /// 风险分级（只读/写/DDL 三档）、人工确认流与审计落库在 src-tauri 侧
-/// handler 实现内部完成（仿 execCommand），本工具只做参数校验与透传。
+/// handler 实现内部完成（仿 remoteRunCommand），本工具只做参数校验与透传。
 pub struct ExecSqlTool {
     handler: Arc<dyn OpsDatasourceHandler>,
 }

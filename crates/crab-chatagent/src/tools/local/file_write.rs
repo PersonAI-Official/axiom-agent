@@ -12,7 +12,7 @@ use super::EXECUTOR_ID;
 /// 写入大小超限的统一报错（含实际上限与当前大小）
 fn size_limit_error(action: &str, actual: usize) -> String {
     format!(
-        "{}内容大小 {} 字节超出单次写入上限 {} 字节（64KB），已拒绝执行；超长内容请用占位符骨架分段填充（见 createFile 说明）",
+        "{}内容大小 {} 字节超出单次写入上限 {} 字节（64KB），已拒绝执行；超长内容请用占位符骨架分段填充（见 localCreateFile 说明）",
         action, actual, MAX_WRITE_BYTES
     )
 }
@@ -45,11 +45,11 @@ impl SetFileContentTool {
 #[async_trait::async_trait]
 impl FunctionTool for SetFileContentTool {
     fn name(&self) -> &str {
-        "setFileContent"
+        "localSetFileContent"
     }
 
     fn description(&self) -> &str {
-        "整文件覆盖写入（文件不存在时自动创建，内容不超过 64KB）；新建文件优先用 createFile，局部修改已有文件用 editFileByReplace"
+        "整文件覆盖写入（文件不存在时自动创建，内容不超过 64KB）；新建文件优先用 localCreateFile，局部修改已有文件用 localEditFileByReplace"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -72,7 +72,7 @@ impl FunctionTool for SetFileContentTool {
 
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         let file_path = arguments["filePath"].as_str()?;
-        enrich_local_risk(&self.handler, format!("setFileContent {}", file_path))
+        enrich_local_risk(&self.handler, format!("localSetFileContent {}", file_path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -130,11 +130,11 @@ impl CreateFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for CreateFileTool {
     fn name(&self) -> &str {
-        "createFile"
+        "localCreateFile"
     }
 
     fn description(&self) -> &str {
-        "创建新文件并一次性写入完整内容（仅创建，文件已存在时报错不覆盖；自动创建父目录；内容不超过 64KB），返回路径/行数/字节数/hash。需要突破单次输出长度限制时：先写入占位符骨架（每段一个 <<<<SECTION_N>>>>，N 从 1 起全局唯一），再按编号用 editFileByReplace 逐段填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，无需重新读取；全部填充后用 grep 搜索 \"<<<<\" 确认无残留占位符（不要读全文确认）；成品文件仍不得超过 64KB"
+        "创建新文件并一次性写入完整内容（仅创建，文件已存在时报错不覆盖；自动创建父目录；内容不超过 64KB），返回路径/行数/字节数/hash。需要突破单次输出长度限制时：先写入占位符骨架（每段一个 <<<<SECTION_N>>>>，N 从 1 起全局唯一），再按编号用 localEditFileByReplace 逐段填充——每段的 expectedHash 直接用上一次编辑返回的新 hash，无需重新读取；全部填充后用 localGrep 搜索 \"<<<<\" 确认无残留占位符（不要读全文确认）；成品文件仍不得超过 64KB"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -157,7 +157,7 @@ impl FunctionTool for CreateFileTool {
 
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         let file_path = arguments["filePath"].as_str()?;
-        enrich_local_risk(&self.handler, format!("createFile {}", file_path))
+        enrich_local_risk(&self.handler, format!("localCreateFile {}", file_path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -188,7 +188,7 @@ impl FunctionTool for CreateFileTool {
         match self.handler.create_file(file_path, content) {
             Ok(w) => FunctionToolResult::success(
                 format!(
-                    "文件已创建: {}，{} 行 / {} 字节，hash: {}（后续编辑请用 editFileByReplace 并携带该 hash 作为 expectedHash）",
+                    "文件已创建: {}，{} 行 / {} 字节，hash: {}（后续编辑请用 localEditFileByReplace 并携带该 hash 作为 expectedHash）",
                     w.path, w.line_count, w.size_bytes, w.hash
                 ),
                 EXECUTOR_ID,
@@ -217,11 +217,11 @@ impl EditFileByReplaceTool {
 #[async_trait::async_trait]
 impl FunctionTool for EditFileByReplaceTool {
     fn name(&self) -> &str {
-        "editFileByReplace"
+        "localEditFileByReplace"
     }
 
     fn description(&self) -> &str {
-        "精确匹配编辑已存在文件：edits[] 顺序执行、原子落盘（任一失败全部不生效）；oldString 逐字符精确匹配、默认要求唯一（多处匹配报错并列出所在行号，确认全替换时设 replaceAll=true）；expectedHash 必填——取最近一次 readFileRange/createFile/editFileByReplace 返回的 hash，不匹配即拒绝并返回当前 hash（此时须重新读取）；hash 是防过期编辑的防呆机制；文件或编辑结果不得超过 64KB；成功返回新 hash，链式编辑可直接复用为下一次的 expectedHash"
+        "精确匹配编辑已存在文件：edits[] 顺序执行、原子落盘（任一失败全部不生效）；oldString 逐字符精确匹配、默认要求唯一（多处匹配报错并列出所在行号，确认全替换时设 replaceAll=true）；expectedHash 必填——取最近一次 localReadFileRange/localCreateFile/localEditFileByReplace 返回的 hash，不匹配即拒绝并返回当前 hash（此时须重新读取）；hash 是防过期编辑的防呆机制；文件或编辑结果不得超过 64KB；成功返回新 hash，链式编辑可直接复用为下一次的 expectedHash"
     }
 
     fn parameters(&self) -> Vec<FunctionToolParam> {
@@ -254,14 +254,14 @@ impl FunctionTool for EditFileByReplaceTool {
                 "expectedHash",
                 "string",
                 Some(true),
-                "文件当前内容的 hash（16 位十六进制，取自最近一次 readFileRange/createFile/editFileByReplace 的返回）；不匹配即拒绝并返回当前 hash",
+                "文件当前内容的 hash（16 位十六进制，取自最近一次 localReadFileRange/localCreateFile/localEditFileByReplace 的返回）；不匹配即拒绝并返回当前 hash",
             ),
         ]
     }
 
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         let path = arguments["filePath"].as_str()?;
-        enrich_local_risk(&self.handler, format!("editFileByReplace {}", path))
+        enrich_local_risk(&self.handler, format!("localEditFileByReplace {}", path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -279,7 +279,7 @@ impl FunctionTool for EditFileByReplaceTool {
             Some(s) if !s.is_empty() => s,
             _ => {
                 return FunctionToolResult::failure(
-                    "Missing required parameter: expectedHash（先用 readFileRange 读取文件获取 hash，再携带该 hash 编辑）",
+                    "Missing required parameter: expectedHash（先用 localReadFileRange 读取文件获取 hash，再携带该 hash 编辑）",
                     EXECUTOR_ID,
                 )
             }
@@ -341,7 +341,7 @@ impl RegexReplaceTool {
 #[async_trait::async_trait]
 impl FunctionTool for RegexReplaceTool {
     fn name(&self) -> &str {
-        "regexReplace"
+        "localRegexReplace"
     }
 
     fn description(&self) -> &str {
@@ -373,7 +373,7 @@ impl FunctionTool for RegexReplaceTool {
 
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         let path = arguments["path"].as_str()?;
-        enrich_local_risk(&self.handler, format!("regexReplace {}", path))
+        enrich_local_risk(&self.handler, format!("localRegexReplace {}", path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -481,7 +481,7 @@ impl DeleteFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for DeleteFileTool {
     fn name(&self) -> &str {
-        "deleteFile"
+        "localDeleteFile"
     }
 
     fn description(&self) -> &str {
@@ -499,7 +499,7 @@ impl FunctionTool for DeleteFileTool {
 
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         let path = arguments["filePath"].as_str()?;
-        enrich_local_risk(&self.handler, format!("deleteFile {}", path))
+        enrich_local_risk(&self.handler, format!("localDeleteFile {}", path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -527,7 +527,7 @@ impl FunctionTool for DeleteFileTool {
         }
         if path.is_dir() {
             return FunctionToolResult::failure(
-                &format!("error: 目标是目录，请使用 deleteDirectory: {}", path.display()),
+                &format!("error: 目标是目录，请使用 localDeleteDirectory: {}", path.display()),
                 EXECUTOR_ID,
             );
         }
@@ -563,7 +563,7 @@ impl DeleteDirectoryTool {
 #[async_trait::async_trait]
 impl FunctionTool for DeleteDirectoryTool {
     fn name(&self) -> &str {
-        "deleteDirectory"
+        "localDeleteDirectory"
     }
 
     fn description(&self) -> &str {
@@ -589,7 +589,7 @@ impl FunctionTool for DeleteDirectoryTool {
 
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         let path = arguments["dirPath"].as_str()?;
-        enrich_local_risk(&self.handler, format!("deleteDirectory {}", path))
+        enrich_local_risk(&self.handler, format!("localDeleteDirectory {}", path))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -617,7 +617,7 @@ impl FunctionTool for DeleteDirectoryTool {
         }
         if !path.is_dir() {
             return FunctionToolResult::failure(
-                &format!("error: 目标不是目录，请使用 deleteFile: {}", path.display()),
+                &format!("error: 目标不是目录，请使用 localDeleteFile: {}", path.display()),
                 EXECUTOR_ID,
             );
         }
@@ -656,7 +656,7 @@ impl MoveFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for MoveFileTool {
     fn name(&self) -> &str {
-        "moveFile"
+        "localMoveFile"
     }
 
     fn description(&self) -> &str {
@@ -683,7 +683,7 @@ impl FunctionTool for MoveFileTool {
     async fn enrich_start_args(&self, arguments: &Value) -> Option<Value> {
         let source = arguments["sourcePath"].as_str()?;
         let target = arguments["targetPath"].as_str().unwrap_or("");
-        enrich_local_risk(&self.handler, format!("moveFile {} -> {}", source, target))
+        enrich_local_risk(&self.handler, format!("localMoveFile {} -> {}", source, target))
     }
 
     async fn execute(&self, arguments: Value) -> FunctionToolResult {
@@ -734,7 +734,7 @@ impl CopyFileTool {
 #[async_trait::async_trait]
 impl FunctionTool for CopyFileTool {
     fn name(&self) -> &str {
-        "copyFile"
+        "localCopyFile"
     }
 
     fn description(&self) -> &str {
