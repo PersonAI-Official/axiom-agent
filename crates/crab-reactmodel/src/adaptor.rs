@@ -77,6 +77,24 @@ impl ChatModelEventAdapter {
                 timestamp: *timestamp,
             },
 
+            ChatModelEvent::ModelRetry {
+                conversation_id,
+                message_id,
+                attempt,
+                max_attempts,
+                delay_secs,
+                reason,
+                timestamp,
+            } => InternalEvent::ModelRetry {
+                conversation_id: conversation_id.clone(),
+                message_id: message_id.clone(),
+                attempt: *attempt,
+                max_attempts: *max_attempts,
+                delay_secs: *delay_secs,
+                reason: reason.clone(),
+                timestamp: *timestamp,
+            },
+
             ChatModelEvent::MessageStarted {
                 conversation_id,
                 message_id,

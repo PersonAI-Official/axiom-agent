@@ -6,6 +6,7 @@ pub mod common;
 pub mod vendor;
 pub mod builder;
 pub mod openai;
+pub mod retry;
 pub mod server_remote;
 pub mod deepseek;
 pub mod doubao;

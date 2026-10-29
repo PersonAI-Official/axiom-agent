@@ -163,7 +163,15 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             }
             break
         }
-        case 'MODEL_RUN_STARTED':
+        case 'MODEL_RUN_STARTED': {
+            // 模型已正常响应：把此前的重试等待提示收尾（与 live 路径口径一致）
+            const convId = strVal(p.conversationId) || session.id
+            const retryMsg = messages.find((m) => m.id === `${convId}:model-retry`)
+            if (retryMsg && !retryMsg.content.includes('已恢复')) {
+                retryMsg.content = `${retryMsg.content.replace(/，\d+ 秒后重试…$/, '')}（已恢复，模型已正常响应）`
+            }
+            break
+        }
             // 记录本次模型运行开始时间，供 REASONING_END / MODEL_RUN_FINISHED 计算输出速度（同 live 路径）
             session.modelRunStartedAt = tsOf(p)
             break
@@ -378,6 +386,25 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
                     argsText: formatToolArgs(args),
                     decision: 'pending',
                     submitted: false,
+                }
+                break
+            }
+            // 模型请求重试等待回放：同一会话复用同一条消息，与 live 路径的稳定 id 一致
+            if (customName === 'MODEL_RETRY_WAIT') {
+                const attempt = typeof value?.attempt === 'number' ? value.attempt : 0
+                const maxAttempts = typeof value?.maxAttempts === 'number' ? value.maxAttempts : 0
+                const delaySecs = typeof value?.delaySecs === 'number' ? value.delaySecs : 0
+                const reason = strVal(value?.reason)
+                const convId = strVal(value?.conversationId) || strVal(p.conversationId) || session.id
+                const retryId = `${convId}:model-retry`
+                const short = reason.length > 200 ? `${reason.slice(0, 200)}…` : reason
+                const text = `模型请求失败（${short}），第 ${attempt}/${maxAttempts} 次自动重试，${delaySecs} 秒后重试…`
+                const existing = messages.find((m) => m.id === retryId)
+                if (existing) {
+                    existing.content = text
+                    existing.ts = tsOf(p)
+                } else {
+                    messages.push({ id: retryId, role: 'agent', content: text, ts: tsOf(p) })
                 }
                 break
             }

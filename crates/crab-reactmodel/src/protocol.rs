@@ -87,6 +87,20 @@ pub enum InternalEvent {
     },
 
     // ─── 模型生命周期事件 (ModelLifecycleEvent) ─────────────
+    /// 模型请求重试等待（429 限流 / 5xx / 网络错误等可重试失败后的自动重试通知）
+    ModelRetry {
+        conversation_id: String,
+        message_id: String,
+        /// 即将进行的重试次数（从 1 开始）
+        attempt: u32,
+        /// 最大重试次数
+        max_attempts: u32,
+        /// 本次重试前等待的秒数
+        delay_secs: u64,
+        /// 上次失败原因
+        reason: String,
+        timestamp: DateTime<Utc>,
+    },
     /// 模型运行开始
     ModelRunStarted {
         conversation_id: String,
@@ -226,6 +240,7 @@ impl InternalEvent {
             Self::ModelRunStarted { .. } => "MODEL_RUN_STARTED",
             Self::ModelRunFinished { .. } => "MODEL_RUN_FINISHED",
             Self::ModelRunError { .. } => "MODEL_RUN_ERROR",
+            Self::ModelRetry { .. } => "MODEL_RETRY_WAIT",
             Self::ModelMessageStarted { .. } => "MODEL_MESSAGE_STARTED",
             Self::ModelMessageDelta { .. } => "MODEL_MESSAGE_DELTA",
             Self::ModelMessageCompleted { .. } => "MODEL_MESSAGE_COMPLETED",
@@ -252,6 +267,7 @@ impl InternalEvent {
             | Self::ModelRunStarted { conversation_id, .. }
             | Self::ModelRunFinished { conversation_id, .. }
             | Self::ModelRunError { conversation_id, .. }
+            | Self::ModelRetry { conversation_id, .. }
             | Self::ModelMessageStarted { conversation_id, .. }
             | Self::ModelMessageDelta { conversation_id, .. }
             | Self::ModelMessageCompleted { conversation_id, .. }
@@ -278,6 +294,7 @@ impl InternalEvent {
             | Self::ModelRunStarted { timestamp, .. }
             | Self::ModelRunFinished { timestamp, .. }
             | Self::ModelRunError { timestamp, .. }
+            | Self::ModelRetry { timestamp, .. }
             | Self::ModelMessageStarted { timestamp, .. }
             | Self::ModelMessageDelta { timestamp, .. }
             | Self::ModelMessageCompleted { timestamp, .. }

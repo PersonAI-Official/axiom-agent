@@ -35,6 +35,20 @@ pub enum ChatModelEvent {
         message: String,
         timestamp: DateTime<Utc>,
     },
+    /// 模型请求重试等待（429 限流 / 5xx / 网络错误等可重试失败后的自动重试通知）
+    ModelRetry {
+        conversation_id: String,
+        message_id: String,
+        /// 即将进行的重试次数（从 1 开始）
+        attempt: u32,
+        /// 最大重试次数
+        max_attempts: u32,
+        /// 本次重试前等待的秒数
+        delay_secs: u64,
+        /// 上次失败原因
+        reason: String,
+        timestamp: DateTime<Utc>,
+    },
 
     // ─── 消息流 ────────────────────────────────────────────
     /// 消息开始
@@ -91,6 +105,7 @@ impl ChatModelEvent {
             Self::RunStarted { .. } => "MODEL_RUN_STARTED",
             Self::RunFinished { .. } => "MODEL_RUN_FINISHED",
             Self::RunError { .. } => "MODEL_RUN_ERROR",
+            Self::ModelRetry { .. } => "MODEL_RETRY_WAIT",
             Self::MessageStarted { .. } => "MODEL_MESSAGE_STARTED",
             Self::MessageDelta { .. } => "MODEL_MESSAGE_DELTA",
             Self::MessageCompleted { .. } => "MODEL_MESSAGE_COMPLETED",
@@ -106,6 +121,7 @@ impl ChatModelEvent {
             Self::RunStarted { conversation_id, .. }
             | Self::RunFinished { conversation_id, .. }
             | Self::RunError { conversation_id, .. }
+            | Self::ModelRetry { conversation_id, .. }
             | Self::MessageStarted { conversation_id, .. }
             | Self::MessageDelta { conversation_id, .. }
             | Self::MessageCompleted { conversation_id, .. }
@@ -121,6 +137,7 @@ impl ChatModelEvent {
             Self::RunStarted { message_id, .. }
             | Self::RunFinished { message_id, .. }
             | Self::RunError { message_id, .. }
+            | Self::ModelRetry { message_id, .. }
             | Self::MessageStarted { message_id, .. }
             | Self::MessageDelta { message_id, .. }
             | Self::MessageCompleted { message_id, .. }

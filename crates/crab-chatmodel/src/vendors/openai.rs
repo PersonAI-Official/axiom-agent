@@ -127,33 +127,67 @@ impl ChatAiModel for OpenChatAiChat {
         let body = self.base.build_base_request_body(false).await;
         let body_str = serde_json::to_string(&body).unwrap_or_default();
 
-        // 3. 发送 POST 请求
-        let response = self
-            .http_client
-            .post(&self.base.llm_url)
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {}", self.base.api_key))
-            .body(body_str.clone())
-            .timeout(Duration::from_secs(120))
-            .send()
-            .await?;
+        // 3. 发送 POST 请求（带自动重试：429 限流 / 5xx / 网络错误最多重试 8 次，
+        //    质数递增等待合计 372 秒；401/403/400 等业务性错误不重试）
+        let response = crate::vendors::retry::send_with_retry(
+            || {
+                let request = self
+                    .http_client
+                    .post(&self.base.llm_url)
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {}", self.base.api_key))
+                    .body(body_str.clone())
+                    .timeout(Duration::from_secs(120));
+                async move {
+                    match request.send().await {
+                        Ok(resp) if resp.status().is_success() => Ok(resp),
+                        Ok(resp) => {
+                            let status = resp.status();
+                            let error_body = resp.text().await.unwrap_or_default();
+                            let error_msg = format!("HTTP {status}: {error_body}");
+                            let code = status.as_u16() as i32;
+                            if crate::vendors::retry::is_retryable_status(status.as_u16()) {
+                                Err(crate::vendors::retry::AttemptError::Retryable { code, message: error_msg })
+                            } else {
+                                Err(crate::vendors::retry::AttemptError::Fatal { code, message: error_msg })
+                            }
+                        }
+                        Err(e) => Err(crate::vendors::retry::AttemptError::Retryable {
+                            code: 0,
+                            message: format!("网络请求失败: {}", crate::core::model::format_error_chain(&e)),
+                        }),
+                    }
+                }
+            },
+            |attempt, delay_secs, reason| {
+                self.base.dispatch_event(&ChatModelEvent::ModelRetry {
+                    conversation_id: conversation_id.to_string(),
+                    message_id: message_id.clone(),
+                    attempt,
+                    max_attempts: crate::vendors::retry::MAX_RETRIES,
+                    delay_secs,
+                    reason: reason.to_string(),
+                    timestamp: Utc::now(),
+                });
+            },
+        )
+        .await;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let error_body = response.text().await.unwrap_or_default();
-            let error_msg = format!("HTTP {status}: {error_body}");
-
-            self.base.dispatch_event(&ChatModelEvent::RunError {
-                conversation_id: conversation_id.to_string(),
-                message_id: message_id.clone(),
-                code: status.as_u16() as i32,
-                message: error_msg.clone(),
-                timestamp: Utc::now(),
-            });
-
-            self.base.write_chat_log(conversation_id, &body, None, Some(&error_msg), (None, None, None)).await;
-            return Err(ChatModelError::Model(error_msg));
-        }
+        let response = match response {
+            Ok(resp) => resp,
+            Err((code, error_msg)) => {
+                // 重试耗尽或不可重试错误：分发 RunError 并写日志
+                self.base.dispatch_event(&ChatModelEvent::RunError {
+                    conversation_id: conversation_id.to_string(),
+                    message_id: message_id.clone(),
+                    code,
+                    message: error_msg.clone(),
+                    timestamp: Utc::now(),
+                });
+                self.base.write_chat_log(conversation_id, &body, None, Some(&error_msg), (None, None, None)).await;
+                return Err(ChatModelError::Model(error_msg));
+            }
+        };
 
         // 4. 解析响应
         let response_body_str = response.text().await?;
@@ -213,33 +247,68 @@ impl ChatAiModel for OpenChatAiChat {
         }
         let body_str = serde_json::to_string(&body).unwrap_or_default();
 
-        // 3. 发送 POST 请求
-        let response = self
-            .http_client
-            .post(&self.base.llm_url)
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {}", self.base.api_key))
-            .header("Accept", "text/event-stream")
-            .body(body_str)
-            .send()
-            .await?;
+        // 3. 发送 POST 请求（带自动重试：仅在开始消费 SSE 流之前重试——
+        //    429 限流 / 5xx / 网络错误最多重试 8 次，质数递增等待合计 372 秒；
+        //    流式读取一旦开始，正文增量已派发给前端，不再重试）
+        let response = crate::vendors::retry::send_with_retry(
+            || {
+                let request = self
+                    .http_client
+                    .post(&self.base.llm_url)
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {}", self.base.api_key))
+                    .header("Accept", "text/event-stream")
+                    .body(body_str.clone());
+                async move {
+                    match request.send().await {
+                        Ok(resp) if resp.status().is_success() => Ok(resp),
+                        Ok(resp) => {
+                            let status = resp.status();
+                            let error_body = resp.text().await.unwrap_or_default();
+                            let error_msg = format!("HTTP {status}: {error_body}");
+                            let code = status.as_u16() as i32;
+                            if crate::vendors::retry::is_retryable_status(status.as_u16()) {
+                                Err(crate::vendors::retry::AttemptError::Retryable { code, message: error_msg })
+                            } else {
+                                Err(crate::vendors::retry::AttemptError::Fatal { code, message: error_msg })
+                            }
+                        }
+                        Err(e) => Err(crate::vendors::retry::AttemptError::Retryable {
+                            code: 0,
+                            message: format!("网络请求失败: {}", crate::core::model::format_error_chain(&e)),
+                        }),
+                    }
+                }
+            },
+            |attempt, delay_secs, reason| {
+                self.base.dispatch_event(&ChatModelEvent::ModelRetry {
+                    conversation_id: conversation_id.to_string(),
+                    message_id: message_id.clone(),
+                    attempt,
+                    max_attempts: crate::vendors::retry::MAX_RETRIES,
+                    delay_secs,
+                    reason: reason.to_string(),
+                    timestamp: Utc::now(),
+                });
+            },
+        )
+        .await;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let error_body = response.text().await.unwrap_or_default();
-            let error_msg = format!("HTTP {status}: {error_body}");
-
-            self.base.dispatch_event(&ChatModelEvent::RunError {
-                conversation_id: conversation_id.to_string(),
-                message_id: message_id.clone(),
-                code: status.as_u16() as i32,
-                message: error_msg.clone(),
-                timestamp: Utc::now(),
-            });
-
-            self.base.write_chat_log(conversation_id, &body, None, Some(&error_msg), (None, None, None)).await;
-            return Err(ChatModelError::Model(error_msg));
-        }
+        let response = match response {
+            Ok(resp) => resp,
+            Err((code, error_msg)) => {
+                // 重试耗尽或不可重试错误：分发 RunError 并写日志
+                self.base.dispatch_event(&ChatModelEvent::RunError {
+                    conversation_id: conversation_id.to_string(),
+                    message_id: message_id.clone(),
+                    code,
+                    message: error_msg.clone(),
+                    timestamp: Utc::now(),
+                });
+                self.base.write_chat_log(conversation_id, &body, None, Some(&error_msg), (None, None, None)).await;
+                return Err(ChatModelError::Model(error_msg));
+            }
+        };
 
         // 4. 解析 SSE 流
         let mut full_content = String::new();

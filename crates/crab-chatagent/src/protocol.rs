@@ -778,6 +778,35 @@ impl ProtocolEventAdaptor<InternalEvent> for InternalToAguiEventAdaptor {
                 }]
             }
 
+            // 模型请求重试等待：以 Custom 事件透传给前端展示失败原因与重试进度
+            InternalEvent::ModelRetry {
+                conversation_id,
+                message_id,
+                attempt,
+                max_attempts,
+                delay_secs,
+                reason,
+                timestamp,
+            } => {
+                let aid = agent_id.clone();
+                let value = serde_json::json!({
+                    "conversationId": conversation_id,
+                    "agentId": aid,
+                    "messageId": message_id,
+                    "attempt": attempt,
+                    "maxAttempts": max_attempts,
+                    "delaySecs": delay_secs,
+                    "reason": reason,
+                });
+                vec![AguiEvent::Custom {
+                    conversation_id: conversation_id.clone(),
+                    agent_id: aid,
+                    timestamp: *timestamp,
+                    name: "MODEL_RETRY_WAIT".to_string(),
+                    value,
+                }]
+            }
+
             // ─── 模型消息事件 ──────────────────────────────────
             InternalEvent::ModelMessageStarted {
                 conversation_id,
