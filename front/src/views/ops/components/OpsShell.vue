@@ -63,6 +63,7 @@ import type { ChatSession } from '../types'
 import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
 import SystemIntroTip from './SystemIntroTip.vue'
 import { attachTableScroll } from '../composables/useTableScroll'
+import { attachWheelRescue } from '@/utils/wheelRescue'
 
 const router = useRouter()
 const route = useRoute()
@@ -426,6 +427,7 @@ let gatewayTimer: ReturnType<typeof setInterval> | undefined
 let unlistenAuthInvalidated: UnlistenFn | undefined
 let unlistenWidgetAnnotate: UnlistenFn | undefined
 let detachTableScroll: (() => void) | undefined
+let detachWheelRescue: (() => void) | undefined
 
 /** 应用重新可见（从后台切回 / 手机发完消息回到桌面）→ 会话列表对账一次 */
 function onVisibilityChange() {
@@ -460,11 +462,14 @@ onMounted(() => {
     void chat.init().catch(() => {})
     // 表格横向滚动：滚轮转横向 + 按住拖拽平移（滚动条样式见 style/ops.scss）
     detachTableScroll = attachTableScroll()
+    // 滚轮兜底：某些区域 wheel 被 preventDefault 却无人滚动（死区），补上最近可滚动祖先的滚动
+    detachWheelRescue = attachWheelRescue()
 })
 onUnmounted(() => {
     unlistenAuthInvalidated?.()
     unlistenWidgetAnnotate?.()
     detachTableScroll?.()
+    detachWheelRescue?.()
     if (gatewayTimer) clearInterval(gatewayTimer)
     document.removeEventListener('click', onDocClick)
     document.removeEventListener('keydown', onGlobalShortcut)

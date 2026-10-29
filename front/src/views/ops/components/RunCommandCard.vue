@@ -537,6 +537,8 @@ async function copyCommand() {
 .rcm-console {
   max-height: 320px;
   overflow-y: auto;
+  /* 滚到边界后不把滚轮交给外层消息流，避免手势被「链」走的观感 */
+  overscroll-behavior: contain;
   border-radius: var(--app-radius-xs);
   border: 1px solid var(--app-line-dark);
   background: var(--app-bg-muted);

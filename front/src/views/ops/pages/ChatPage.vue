@@ -720,10 +720,11 @@ async function ensureSenderTextFresh() {
 }
 
 // ---- 模型选择（远程高质量 + 本地配置，默认自动） ----
-/** 显式选择的对话模型（空/自动选择时不传递，由服务端自动选型） */
+/** 显式选择的对话模型（空/自动选择时不传递，由服务端自动选型；vendor 仅用于前端区分同编码的不同供应商，不落库） */
 interface SelectedModel {
     code: string
     type: 'remote' | 'local'
+    vendor?: string
 }
 
 const modelOptions = ref<ChatModelOption[]>([])
@@ -805,21 +806,35 @@ const modelAvatarColor = (key: string) => {
     return MODEL_AVATAR_COLORS[hash % MODEL_AVATAR_COLORS.length]
 }
 
+// 不同供应商可能存在同一模型编码，选项身份必须含厂商：`${type}::${vendor}::${code}`，
+// 否则同编码模型的 value/key 冲突，选中回显与多模态校验都会解析到第一条同编码模型
+const modelOptionKey = (m: ChatModelOption) => `${m.type}::${m.vendor ?? ''}::${m.code}`
+
+// 按已选模型匹配选项；vendor 未知（旧偏好恢复等场景）时回退为首个「类型+编码」命中项
+const findModelOption = (model: SelectedModel | null | undefined) => {
+    if (!model) return undefined
+    return (
+        modelOptions.value.find(
+            (m) => m.code === model.code && m.type === model.type && (m.vendor ?? '') === (model.vendor ?? ''),
+        ) ?? modelOptions.value.find((m) => m.code === model.code && m.type === model.type)
+    )
+}
+
 // 当前选中模型提示（含厂商，便于确认是哪家服务）
 const selectedModelTitle = computed(() => {
     const model = selectedModel.value
     if (!model) return '自动选择模型'
-    const option = modelOptions.value.find((m) => m.code === model.code && m.type === model.type)
+    const option = findModelOption(model)
     const vendorPrefix = option?.vendor ? `${option.vendor} · ` : ''
     return `当前模型：${vendorPrefix}${model.code}`
 })
 
-// 选择器值：'auto' 或 `${type}::${code}`（code 可能含特殊字符，用 :: 做分隔）
+// 选择器值：'auto' 或 `${type}::${vendor}::${code}`（code 可能含特殊字符，用 :: 做分隔）
 const selectedModelKey = computed({
     get: () => {
         const model = selectedModel.value
         if (!model) return 'auto'
-        return `${model.type}::${model.code}`
+        return `${model.type}::${model.vendor ?? ''}::${model.code}`
     },
     set: (key: string) => {
         const sep = key.indexOf('::')
@@ -827,9 +842,12 @@ const selectedModelKey = computed({
             selectedModel.value = null
         } else {
             const type = key.slice(0, sep) as 'remote' | 'local'
-            const code = key.slice(sep + 2)
-            const option = modelOptions.value.find((m) => m.code === code && m.type === type)
-            selectedModel.value = option ? { code: option.code, type: option.type } : null
+            const rest = key.slice(sep + 2)
+            const vsep = rest.indexOf('::')
+            const vendor = vsep >= 0 ? rest.slice(0, vsep) : ''
+            const code = vsep >= 0 ? rest.slice(vsep + 2) : rest
+            const option = findModelOption({ type, code, vendor: vendor || undefined })
+            selectedModel.value = option ? { code: option.code, type: option.type, vendor: option.vendor } : null
         }
         // 会话级偏好落库：写入 quest_info，恢复/消息路径回退读取；自动选择传 null 置回默认
         void chat.updateModelPreference(selectedModel.value)
@@ -1484,7 +1502,7 @@ async function send(text?: string) {
     // 显式选择非多模态模型时不允许携带图片（后端口径相同，这里提前拦截给出明确提示）
     const model = selectedModel.value
     if (model && files.some((f) => f.isImage)) {
-        const option = modelOptions.value.find((m) => m.code === model.code && m.type === model.type)
+        const option = findModelOption(model)
         if (option && !option.multimodal) {
             ElMessage.warning('当前模型未开启多模态能力，无法处理图片。请在设置中开启多模态或切换至多模态模型。')
             return
@@ -2075,8 +2093,8 @@ onBeforeUnmount(() => {
                   <el-option-group v-for="g in modelGroups" :key="g.key" :label="g.label">
                       <el-option
                           v-for="m in g.models"
-                          :key="`${m.type}-${m.code}`"
-                          :value="`${m.type}::${m.code}`"
+                          :key="modelOptionKey(m)"
+                          :value="modelOptionKey(m)"
                           :label="m.name || m.code"
                       >
                           <div class="model-option">
@@ -3171,6 +3189,15 @@ onBeforeUnmount(() => {
 :global(.model-select-popper .el-select-dropdown) {
   width: 340px;
   max-width: 340px;
+  /* 弹层挂在 body 下，不经过 .message-flow 的滚动链修复：
+     显式限高 + 封闭滚动链，保证选项多时滚轮只在弹层内滚动 */
+  max-height: 320px;
+  overscroll-behavior: contain;
+}
+
+:global(.model-select-popper .el-select-dropdown__wrap) {
+  max-height: 320px;
+  overscroll-behavior: contain;
 }
 
 :global(.model-select-popper.el-popper) {
