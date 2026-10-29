@@ -1223,6 +1223,8 @@ impl OpsResourceCollector {
     async fn collect_java_app(&self, resource: &OpsResourcePo) -> Result<Vec<Sample>, String> {
         let paths = ["/actuator/prometheus", "/actuator/health", "/metrics", "/"];
         let mut last_error = String::new();
+        // 端口上的 HTTP 响应（哪怕是 404）：说明进程存活，只是没开 actuator
+        let mut last_http: Option<(i64, f64)> = None;
         for path in paths {
             let url = self.probe_url(resource, path);
             let started = Instant::now();
@@ -1235,6 +1237,7 @@ impl OpsResourceCollector {
             };
             let status = resp.status().as_u16() as i64;
             if !(200..400).contains(&status) {
+                last_http = Some((status, started.elapsed().as_millis() as f64));
                 last_error = format!("{path} 返回 {status}");
                 continue;
             }
@@ -1255,6 +1258,16 @@ impl OpsResourceCollector {
                 }
             }
             return Ok(samples);
+        }
+        // 所有候选路径都是 4xx/5xx 但拿到了 HTTP 响应：应用存活、端口正常，
+        // 没有 actuator 就只给存活/状态码/耗时三项（避免整条资源长期红点）
+        if let Some((status, latency)) = last_http {
+            return Ok(vec![
+                Sample::new("java_up", 1.0),
+                Sample::new("http_status_code", status as f64),
+                Sample::new("http_latency_ms", latency),
+                Sample::new("probe_up", 1.0),
+            ]);
         }
         Err(format!(
             "Java 应用端口可达，但未发现可采集端点（已尝试 actuator/prometheus、actuator/health、/metrics、/）：{last_error}"

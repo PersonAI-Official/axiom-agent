@@ -516,6 +516,29 @@ const HAPROXY_PROFILE: Profile = Profile {
     ],
 };
 
+// ─────────────────────────── FRP 服务端（内网穿透） ───────────────────────────
+
+const FRPS_PROFILE: Profile = Profile {
+    type_code: "frps",
+    label: "FRP 服务端",
+    kind: "middleware",
+    default_port: 7000,
+    data_plane: DataPlane::Probe,
+    requires_credential: false,
+    address_hint: "10.0.0.20:7000（frps bind_port；容器部署按发布端口填）",
+    params_hint: "bind_port：frps 监听端口（默认 7000）；dashboard 端口可另建通用 HTTP 探活",
+    probe_path: "/",
+    metrics: &[
+        PORT_UP,
+        PORT_PROBE_LATENCY,
+    ],
+    runbook: &[
+        "bind_port 不通：确认 frps 进程/容器存活、bind_port 未被占用、云安全组已放行",
+        "连通耗时升高：链路抖动或 frps 连接数打满，结合 frpc 重连日志判断",
+        "端口映射异常：核对 frps.ini 与 frpc 的 proxy 配置是否一致",
+    ],
+};
+
 // ─────────────────────────── Tomcat / Java 应用 ───────────────────────────
 
 const TOMCAT_PROFILE: Profile = Profile {
@@ -680,12 +703,12 @@ const NGINX_PROFILE: Profile = Profile {
 
 const HOST_APP_PROFILE: Profile = Profile {
     type_code: "host-app",
-    label: "主机应用（观测）",
+    label: "业务应用（观测）",
     kind: "app",
     default_port: 0,
     data_plane: DataPlane::Probe,
     requires_credential: false,
-    address_hint: "自动观测得到 host:port（一般无需手填）",
+    address_hint: "自动观测得到 host:port；容器内应用可能为「容器 IP:端口」（SSH 通道直达）",
     params_hint: "ssh_service：主机进程名（可选）；probe_url：应用健康检查地址",
     probe_path: "/",
     metrics: &[
@@ -843,6 +866,7 @@ pub fn all_profiles() -> &'static [Profile] {
         ETCD_PROFILE,
         MINIO_PROFILE,
         HAPROXY_PROFILE,
+        FRPS_PROFILE,
         MONGODB_PROFILE,
         MYSQL_PROFILE,
         POSTGRESQL_PROFILE,
@@ -945,6 +969,7 @@ mod tests {
             "etcd",
             "minio",
             "haproxy",
+            "frps",
             "mongodb",
             "mysql",
             "postgresql",

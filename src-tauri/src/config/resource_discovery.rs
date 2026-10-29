@@ -70,6 +70,9 @@ const CLASSIFY_RULES: &[(&str, &[&str], &str)] = &[
     ("etcd", &["etcd"], CONFIDENCE_HIGH),
     ("minio", &["minio"], CONFIDENCE_HIGH),
     ("haproxy", &["haproxy"], CONFIDENCE_HIGH),
+    // FRP 服务端：frps / frp-server / 容器名 frp；frpc 由 is_role_noise 后的 token
+    // 规则天然排除（frp 后面跟 c 不是数字后缀）
+    ("frps", &["frps", "frp", "frp-server"], CONFIDENCE_HIGH),
     ("mongodb", &["mongodb", "mongod", "mongo"], CONFIDENCE_HIGH),
     // 常见关系型数据库与 Web 服务器：服务名/容器名如 mysql8 / mariadb / postgres / nginx80v3
     ("mysql", &["mysql", "mariadb", "mysqld"], CONFIDENCE_HIGH),
@@ -171,7 +174,7 @@ pub struct AutoDiscoverOutcome {
 ///
 /// 输入形如 `kafka_exporter :9308` / `java :8080`：端口取自监听端口。
 /// 先复用服务名识别规则（`nginx :80` / `mysqld :3306` …），再补 Java / Sentinel / exporter；
-/// 识别不出来的业务进程归为「主机应用（观测）」`host-app`（中置信度，只进手工弹窗，
+/// 识别不出来的业务进程归为「业务应用（观测）」`host-app`（中置信度，只进手工弹窗，
 /// 不会被自动纳管），而不是直接丢弃。
 fn classify_observed_process(name: &str, port: u16) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
@@ -274,6 +277,273 @@ fn candidate_rank(candidate: &Candidate) -> (u8, u8) {
     };
     let confidence_rank = if candidate.confidence == CONFIDENCE_HIGH { 0 } else { 1 };
     (install_rank, confidence_rank)
+}
+
+// ─────────────────── docker / docker-compose 部署的应用 ───────────────────
+//
+// 服务基线只记录「容器名 + 状态」，拿不到端口，业务应用（尤其 compose 部署的
+// Java 服务）因此永远识别不成候选。这里单独跑一次只读 `docker inspect`，拿到
+// 镜像 / 启动命令 / 端口映射 / 容器 IP，再生成「应用」类候选（中置信度，手工勾选）：
+// - 有宿主机端口映射：地址用 «主机:发布端口»（SSH 直连通道可校验）；
+// - 只暴露在容器网络：地址用 «容器 IP:首个暴露端口»（跳板机可直达容器网段）。
+
+/// 单机容器清单（固定模板，无任何外部拼接）：`name|state|image|entrypoint|cmd|ports|ips|exposed`
+const DOCKER_APP_SCAN_CMD: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; export PATH
+docker ps -q 2>/dev/null | xargs -r docker inspect --format '{{.Name}}|{{.State.Status}}|{{.Config.Image}}|{{join .Config.Entrypoint " "}}|{{join .Config.Cmd " "}}|{{range $p, $c := .NetworkSettings.Ports}}{{$p}}={{if $c}}{{with index $c 0}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}};{{end}}|{{range .NetworkSettings.Networks}}{{.IPAddress}};{{end}}|{{range $p, $c := .Config.ExposedPorts}}{{$p}};{{end}}' 2>/dev/null || true
+"#;
+
+/// 容器端口映射：`container_port` 是容器内端口，`host_port` 为宿主机发布端口（未发布为空），
+/// `host_ip` 为发布绑定的地址（0.0.0.0 / 127.0.0.1 / :: …）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockerPort {
+    pub container_port: u16,
+    pub host_port: Option<u16>,
+    pub host_ip: String,
+}
+
+/// 一个运行中的 docker 容器（compose 部署同样适用）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockerApp {
+    pub name: String,
+    pub image: String,
+    /// entrypoint + cmd 合并文本（识别 Java / frp 隧道客户端用）
+    pub command: String,
+    pub ports: Vec<DockerPort>,
+    /// 容器在 bridge 网络里的 IPv4（多网络取第一个），无则空
+    pub container_ip: String,
+    /// 镜像声明（EXPOSE）的端口，未发布到宿主机时用于推测监听端口
+    pub exposed_ports: Vec<u16>,
+    /// 镜像 / 启动命令里出现 java 标记 → 按 Java 应用候选处理
+    pub java: bool,
+}
+
+/// 解析 `docker inspect` 输出（见 [`DOCKER_APP_SCAN_CMD`]）：只保留 running 容器，
+/// 解析失败的行走 debug 日志丢弃，不影响其它容器。
+pub fn parse_docker_apps(output: &str) -> Vec<DockerApp> {
+    let mut apps = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('|').collect();
+        if cols.len() < 8 {
+            tracing::debug!(line = %line, "[ops] 自动发现：docker inspect 行无法解析");
+            continue;
+        }
+        if cols[1].trim() != "running" {
+            continue;
+        }
+        let name = cols[0].trim().trim_start_matches('/').to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let image = cols[2].trim().to_string();
+        let entry = cols[3].trim();
+        let cmd = cols[4].trim();
+        let mut ports: Vec<DockerPort> = Vec::new();
+        for item in cols[5].split(';') {
+            let Some((proto, published)) = item.split_once('=') else {
+                continue;
+            };
+            let Some(container_port) = parse_port_proto(proto) else {
+                continue;
+            };
+            // published 形如 `0.0.0.0:8081` / `:::8081`（IPv6 通配）/ `127.0.0.1:8082`
+            let (host_ip, host_port) = match published.rsplit_once(':') {
+                Some((ip, port)) => (ip.trim().to_string(), port.trim().parse::<u16>().ok()),
+                None => (String::new(), None),
+            };
+            ports.push(DockerPort {
+                container_port,
+                host_port,
+                host_ip,
+            });
+        }
+        let container_ip = cols[6]
+            .split(';')
+            .map(str::trim)
+            .find(|ip| !ip.is_empty() && ip.parse::<std::net::Ipv4Addr>().is_ok())
+            .unwrap_or("")
+            .to_string();
+        let mut exposed_ports: Vec<u16> = cols[7].split(';').filter_map(parse_port_proto).collect();
+        exposed_ports.sort_unstable();
+        exposed_ports.dedup();
+        let command = format!("{entry} {cmd}").trim().to_string();
+        let probe = format!("{image} {command}").to_lowercase();
+        let java = probe.contains("java") || probe.contains("jdk") || probe.contains("jre");
+        apps.push(DockerApp {
+            name,
+            image,
+            command,
+            ports,
+            container_ip,
+            exposed_ports,
+            java,
+        });
+    }
+    apps
+}
+
+/// `8080/tcp` → 8080
+fn parse_port_proto(text: &str) -> Option<u16> {
+    text.split_once('/')
+        .map(|(port, _)| port)
+        .unwrap_or(text)
+        .trim()
+        .parse::<u16>()
+        .ok()
+}
+
+/// 容器候选的采集地址：优先宿主机发布端口，其次容器网络 IP + 首个暴露端口
+fn docker_app_endpoint(app: &DockerApp, server_host: &str) -> Option<(String, u16)> {
+    // 只绑回环的发布端口：地址必须用 127.0.0.1，SSH 直连通道才跳得过去
+    let published = app
+        .ports
+        .iter()
+        .filter_map(|p| p.host_port.map(|port| (p, port)))
+        .min_by_key(|(_, port)| *port);
+    if let Some((bind, host_port)) = published {
+        let loopback = matches!(
+            bind.host_ip.trim(),
+            "127.0.0.1" | "::1" | "[::1]"
+        );
+        if loopback {
+            return Some(("127.0.0.1".to_string(), host_port));
+        }
+        if !server_host.trim().is_empty() {
+            return Some((server_host.to_string(), host_port));
+        }
+    }
+    let container_port = app
+        .exposed_ports
+        .first()
+        .copied()
+        .or_else(|| app.ports.first().map(|p| p.container_port))?;
+    if app.container_ip.is_empty() {
+        return None;
+    }
+    Some((app.container_ip.clone(), container_port))
+}
+
+/// 容器在 frp 体系里的角色：frpc 只转发不监听，frps 是真正的中转入口
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrpRole {
+    None,
+    Client,
+    Server,
+}
+
+/// 按镜像名 / 启动命令 / 容器名判断 frp 角色（`frps`、`frp-server` → 服务端；
+/// `frpc`、`frp-client` → 客户端）
+pub fn frp_role(app: &DockerApp) -> FrpRole {
+    let probe = format!("{} {} {}", app.name, app.image, app.command).to_lowercase();
+    if probe.contains("frps") || probe.contains("frp-server") || probe.contains("frp_server") {
+        return FrpRole::Server;
+    }
+    if probe.contains("frpc") || probe.contains("frp-client") || probe.contains("frp_client") {
+        return FrpRole::Client;
+    }
+    FrpRole::None
+}
+
+/// 容器清单 → 应用类候选（已识别为中间件的容器交给服务基线候选，避免重复）
+pub fn docker_app_candidates(
+    servers: &[OpsServerPoLite],
+    services: &HashMap<String, Vec<ServiceRow>>,
+    apps: &HashMap<String, Vec<DockerApp>>,
+) -> Vec<Candidate> {
+    let mut items = Vec::new();
+    for server in servers {
+        let Some(list) = apps.get(&server.id) else {
+            continue;
+        };
+        for app in list {
+            // frpc 隧道客户端只是把内网服务转发出去，本身不是可采集的资源；
+            // frps 服务端是真正的中转入口，要继续识别（按 frps 类型出候选）
+            if frp_role(app) == FrpRole::Client {
+                continue;
+            }
+            let Some((address_host, port)) = docker_app_endpoint(app, &server.host) else {
+                continue;
+            };
+            // 容器名能识别成中间件（mysql8 / nginx80v3 / postgres …）时，用容器真实
+            // 发布端口生成高置信度候选，覆盖服务基线里按「默认端口」猜出来的地址
+            let (type_code, confidence) = if frp_role(app) == FrpRole::Server {
+                ("frps", CONFIDENCE_HIGH)
+            } else {
+                match classify_service_name(&app.name) {
+                    Some((known, _, _))
+                        if resource_profile::profile_for(known)
+                            .is_some_and(|p| p.kind != "app") =>
+                    {
+                        (known, CONFIDENCE_HIGH)
+                    }
+                    _ => (
+                        if app.java { "java-app" } else { "host-app" },
+                        CONFIDENCE_MEDIUM,
+                    ),
+                }
+            };
+            let Some(profile) = resource_profile::profile_for(type_code) else {
+                continue;
+            };
+            let published = app.ports.iter().any(|p| p.host_port.is_some());
+            let service_record_id = services
+                .get(&server.id)
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row.install_type != "direct" && row.name == app.name)
+                })
+                .map(|row| row.service_record_id.clone())
+                .unwrap_or_default();
+            items.push(Candidate {
+                server_id: server.id.clone(),
+                server_host: server.host.clone(),
+                type_code,
+                type_label: profile.label,
+                name: app.name.clone(),
+                address: format!("{address_host}:{port}"),
+                install_type: "docker".to_string(),
+                service_record_id,
+                port,
+                confidence,
+                reason: if published {
+                    format!(
+                        "容器部署：docker 容器 {}（镜像 {}）发布端口 {}",
+                        app.name, app.image, port
+                    )
+                } else {
+                    format!(
+                        "容器部署：docker 容器 {}（镜像 {}）仅容器网络监听 {}:{}",
+                        app.name, app.image, address_host, port
+                    )
+                },
+            });
+        }
+    }
+    items.sort_by(|a, b| {
+        a.server_id
+            .cmp(&b.server_id)
+            .then_with(|| a.type_code.cmp(b.type_code))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    items
+}
+
+/// 容器真实端口映射得到的候选优先于服务基线按「默认端口」猜出来的候选：
+/// 同主机同类型（中间件）只保留容器推导的那条；应用类候选是额外增量，直接并入
+fn merge_docker_candidates(base: Vec<Candidate>, docker: Vec<Candidate>) -> Vec<Candidate> {
+    let keys: HashSet<(String, String)> = docker
+        .iter()
+        .map(|item| (item.server_id.clone(), item.type_code.to_string()))
+        .collect();
+    let mut items: Vec<Candidate> = base
+        .into_iter()
+        .filter(|item| !keys.contains(&(item.server_id.clone(), item.type_code.to_string())))
+        .collect();
+    items.extend(docker);
+    items
 }
 
 /// 轻量主机信息（避免为了发现把整张 `ops_server` 行都搬来搬去）
@@ -420,6 +690,48 @@ impl ResourceAutoDiscover {
         Ok(outcome)
     }
 
+    /// 只读扫一遍 docker 容器（含 docker-compose 部署）；无 docker / 无权限 / 超时都
+    /// 只记 debug 日志并返回空，不打断服务基线识别
+    async fn docker_apps(&self, servers: &[OpsServerPoLite]) -> HashMap<String, Vec<DockerApp>> {
+        let mut out: HashMap<String, Vec<DockerApp>> = HashMap::new();
+        for server in servers {
+            let result = tokio::time::timeout(
+                Duration::from_secs(10),
+                self.ssh_pool.exec(&server.id, DOCKER_APP_SCAN_CMD, None),
+            )
+            .await;
+            match result {
+                Ok(Ok(exec)) if exec.exit_code == 0 => {
+                    let apps = parse_docker_apps(&exec.stdout);
+                    tracing::info!(
+                        server = %server.host,
+                        apps = apps.len(),
+                        "[ops] 自动发现：docker 容器应用候选"
+                    );
+                    if !apps.is_empty() {
+                        out.insert(server.id.clone(), apps);
+                    }
+                }
+                Ok(Ok(exec)) => tracing::debug!(
+                    server = %server.host,
+                    exit = exec.exit_code,
+                    stderr = %exec.stderr.trim(),
+                    "[ops] 自动发现：docker 命令不可用，跳过容器应用"
+                ),
+                Ok(Err(e)) => tracing::debug!(
+                    server = %server.host,
+                    error = %e,
+                    "[ops] 自动发现：docker 扫描失败，跳过容器应用"
+                ),
+                Err(_) => tracing::debug!(
+                    server = %server.host,
+                    "[ops] 自动发现：docker 扫描超时，跳过容器应用"
+                ),
+            }
+        }
+        out
+    }
+
     /// 全量候选 + 是否已纳管（手工弹窗用；自动纳管只看未纳管的）
     pub async fn candidates_all(&self) -> Result<Vec<(Candidate, bool)>, String> {
         let servers = self
@@ -453,17 +765,34 @@ impl ResourceAutoDiscover {
                 services.insert(server.id.clone(), rows);
             }
         }
-        // 已纳管的主机 + 类型：服务基线没有端口，同主机同类型视为同一实例
+        // 已纳管的主机 + 类型：服务基线没有端口，同主机同类型视为同一实例；
+        // 应用类（kind=app）按 (类型, 名称) 判断，避免一台主机纳管了 A 应用就把 B 应用也标成已纳管
         let mut managed: HashMap<String, Vec<String>> = HashMap::new();
+        let mut managed_apps: HashMap<String, Vec<(String, String)>> = HashMap::new();
         for server in &lite {
             if let Ok(rows) = self.resource_mapper.select_by_server(&server.id).await {
-                managed.insert(
-                    server.id.clone(),
-                    rows.into_iter().map(|row| row.type_code).collect(),
-                );
+                let mut types = Vec::new();
+                let mut apps = Vec::new();
+                for row in rows {
+                    if resource_profile::profile_for(&row.type_code)
+                        .is_some_and(|p| p.kind == "app")
+                    {
+                        apps.push((row.type_code, row.name));
+                    } else {
+                        types.push(row.type_code);
+                    }
+                }
+                managed.insert(server.id.clone(), types);
+                managed_apps.insert(server.id.clone(), apps);
             }
         }
         let mut items = build_candidates(&lite, &services);
+        // docker / docker-compose 部署的业务容器：应用类候选（中置信度，只进手工弹窗）
+        let docker_apps = self.docker_apps(&lite).await;
+        items = merge_docker_candidates(
+            items,
+            docker_app_candidates(&lite, &services, &docker_apps),
+        );
         let mut observed: Vec<Candidate> = Vec::new();
         // 依赖推断已经观测到的主机监听进程：识别得出的（Sentinel / Java / exporter）
         // 也进入候选，探活成功后自动纳管，不再只停留在「未纳管」列表里
@@ -531,9 +860,18 @@ impl ResourceAutoDiscover {
         Ok(items
             .into_iter()
             .map(|item| {
-                let is_managed = managed
-                    .get(&item.server_id)
-                    .is_some_and(|types| types.iter().any(|t| t == item.type_code));
+                let is_app = resource_profile::profile_for(item.type_code)
+                    .is_some_and(|p| p.kind == "app");
+                let is_managed = if is_app {
+                    managed_apps.get(&item.server_id).is_some_and(|apps| {
+                        apps.iter()
+                            .any(|(type_code, name)| type_code == item.type_code && name == &item.name)
+                    })
+                } else {
+                    managed
+                        .get(&item.server_id)
+                        .is_some_and(|types| types.iter().any(|t| t == item.type_code))
+                };
                 (item, is_managed)
             })
             .collect())
@@ -903,6 +1241,11 @@ mod tests {
         );
         assert_eq!(classify_service_name("nginx80v3").unwrap().0, "nginx");
         assert_eq!(classify_service_name("nginx.service").unwrap().0, "nginx");
+        // FRP 服务端；frpc 客户端不能被当成 frps
+        assert_eq!(classify_service_name("frps").unwrap().0, "frps");
+        assert_eq!(classify_service_name("frps.service").unwrap().0, "frps");
+        assert!(classify_service_name("frpc").is_none());
+        assert_eq!(classify_service_name("frp-server").unwrap().0, "frps");
     }
 
     #[test]
@@ -948,7 +1291,7 @@ mod tests {
             classify_observed_process("node_exporter :9100", 9100),
             Some("exporter")
         );
-        // 未知业务进程 → 主机应用（观测），中置信度手工导入
+        // 未知业务进程 → 业务应用（观测），中置信度手工导入
         assert_eq!(
             classify_observed_process("person-ai-index1 :8081", 8081),
             Some("host-app")
@@ -1043,5 +1386,217 @@ mod tests {
     #[test]
     fn skip_key_format_is_stable() {
         assert_eq!(skip_key("srv-1", "redis", "redis"), "srv-1|redis|redis");
+    }
+
+    /// docker inspect 输出：Java/compose 容器带发布端口、内部容器只有暴露端口、
+    /// 非 running 容器必须被丢弃
+    #[test]
+    fn parse_docker_apps_extracts_ports_java_and_skips_stopped() {
+        let output = concat!(
+            "/person-ai-index1|running|eclipse-temurin:17-jre|/bin/sh -c|java -jar /app/app.jar|8080/tcp=0.0.0.0:8081;8080/tcp=:::8081;|172.17.0.5;|8080/tcp;9090/tcp;|\n",
+            "/person-ai-index2|running|mycorp/index2:1.2|/entrypoint.sh||8080/tcp=127.0.0.1:8082;|172.20.0.3;|8080/tcp;|\n",
+            "/mineru-stcp-visitor|running|python:3.11|python|main.py||172.17.0.6;|8000/tcp;|\n",
+            "/old-job|exited|busybox|sh|||172.17.0.7;|80/tcp;|\n",
+        );
+        let apps = parse_docker_apps(output);
+        assert_eq!(apps.len(), 3, "非 running 容器应被丢弃：{apps:?}");
+        let index1 = &apps[0];
+        assert_eq!(index1.name, "person-ai-index1");
+        assert!(index1.java, "镜像/启动命令含 java 应标记为 Java 应用");
+        assert!(index1.command.contains("java"), "{}", index1.command);
+        assert_eq!(index1.container_ip, "172.17.0.5");
+        assert_eq!(index1.exposed_ports, vec![8080, 9090]);
+        assert_eq!(
+            index1.ports,
+            vec![
+                DockerPort {
+                    container_port: 8080,
+                    host_port: Some(8081),
+                    host_ip: "0.0.0.0".to_string()
+                },
+                DockerPort {
+                    container_port: 8080,
+                    host_port: Some(8081),
+                    host_ip: "::".to_string()
+                }
+            ]
+        );
+        let index2 = &apps[1];
+        assert!(!index2.java);
+        let mineru = &apps[2];
+        assert_eq!(mineru.exposed_ports, vec![8000]);
+        assert!(mineru.ports.is_empty());
+    }
+
+    #[test]
+    fn parse_docker_apps_tolerates_empty_and_broken_output() {
+        assert!(parse_docker_apps("").is_empty());
+        // docker 无权限 / 未安装时命令输出只有错误信息或空行
+        assert!(parse_docker_apps("\n\n__NO_DOCKER__\n").is_empty());
+        // 列数不对的行丢弃，不影响后面的合法行
+        let output = "garbage line\n/ok-app|running|busybox|sh|||80/tcp=0.0.0.0:9000;|172.17.0.8;|80/tcp;\n";
+        let apps = parse_docker_apps(output);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].name, "ok-app");
+    }
+
+    /// docker / compose 部署的应用：有发布端口用「主机:端口」，只有容器网络用
+    /// 「容器 IP:暴露端口」；已识别为中间件（mysql8）的容器不能重复出候选
+    #[test]
+    fn docker_app_candidates_use_published_port_then_container_network() {
+        let servers = vec![server("srv-4", "162.14.101.154")];
+        let mut services = HashMap::new();
+        services.insert(
+            "srv-4".to_string(),
+            vec![
+                row("svc-11", "person-ai-index1", "docker"),
+                row("svc-12", "mineru-stcp-visitor", "docker"),
+                row("svc-13", "mysql8", "docker"),
+            ],
+        );
+        let mut apps = HashMap::new();
+        apps.insert(
+            "srv-4".to_string(),
+            parse_docker_apps(concat!(
+                "/person-ai-index1|running|eclipse-temurin:17-jre|java|-jar app.jar|8080/tcp=0.0.0.0:8081;|172.17.0.5;|8080/tcp;|\n",
+                "/mineru-stcp-visitor|running|python:3.11|python|main.py||172.17.0.6;|8000/tcp;|\n",
+                "/mysql8|running|mysql:8|mysqld||3306/tcp=0.0.0.0:3306;|172.17.0.2;|3306/tcp;|\n",
+            )),
+        );
+        let items = docker_app_candidates(&servers, &services, &apps);
+        assert_eq!(items.len(), 3, "中间件 + 两个应用容器都应有候选：{items:?}");
+        let index1 = items
+            .iter()
+            .find(|item| item.name == "person-ai-index1")
+            .unwrap();
+        assert_eq!(index1.type_code, "java-app");
+        assert_eq!(index1.address, "162.14.101.154:8081");
+        assert_eq!(index1.install_type, "docker");
+        assert_eq!(index1.service_record_id, "svc-11", "应回链服务基线行");
+        assert_eq!(index1.confidence, CONFIDENCE_MEDIUM, "容器应用只做手工导入");
+        assert!(index1.reason.contains("发布端口 8081"), "{}", index1.reason);
+
+        let mineru = items
+            .iter()
+            .find(|item| item.name == "mineru-stcp-visitor")
+            .unwrap();
+        assert_eq!(mineru.type_code, "host-app");
+        assert_eq!(mineru.address, "172.17.0.6:8000");
+        assert!(mineru.reason.contains("仅容器网络"), "{}", mineru.reason);
+
+        let mysql = items.iter().find(|item| item.type_code == "mysql").unwrap();
+        assert_eq!(mysql.address, "162.14.101.154:3306");
+        assert_eq!(mysql.confidence, CONFIDENCE_HIGH, "容器端口映射的中间件应可自动纳管");
+    }
+
+    /// 容器推导的中间件候选覆盖基线默认端口候选（mysql 实际发布在 3346），应用候选保留
+    #[test]
+    fn merge_docker_candidates_overrides_default_port_guess() {
+        let servers = vec![server("srv-6", "162.14.101.154")];
+        let mut services = HashMap::new();
+        services.insert(
+            "srv-6".to_string(),
+            vec![
+                row("svc-21", "mysql8", "docker"),
+                row("svc-22", "person-ai-index1", "docker"),
+            ],
+        );
+        let baseline = build_candidates(&servers, &services);
+        assert_eq!(baseline.len(), 1, "基线只能按默认端口猜出 mysql：{baseline:?}");
+        assert_eq!(baseline[0].address, "162.14.101.154:3306");
+
+        let mut apps = HashMap::new();
+        apps.insert(
+            "srv-6".to_string(),
+            parse_docker_apps(concat!(
+                "/mysql8|running|mysql:8.0.26|mysqld||3306/tcp=0.0.0.0:3346;|172.17.0.2;|3306/tcp;33060/tcp;|\n",
+                "/person-ai-index1|running|person-ai-index-java-node-runtime|java|-jar app.jar|8080/tcp=0.0.0.0:6545;|172.17.0.3;|8080/tcp;|\n",
+            )),
+        );
+        let items = merge_docker_candidates(
+            baseline,
+            docker_app_candidates(&servers, &services, &apps),
+        );
+        let mysql = items.iter().find(|item| item.type_code == "mysql").unwrap();
+        assert_eq!(mysql.address, "162.14.101.154:3346", "应使用容器真实发布端口");
+        assert_eq!(mysql.confidence, CONFIDENCE_HIGH);
+        assert_eq!(
+            items.iter().filter(|item| item.type_code == "mysql").count(),
+            1,
+            "同一主机同类型不能重复"
+        );
+        let app = items.iter().find(|item| item.name == "person-ai-index1").unwrap();
+        assert_eq!(app.type_code, "java-app");
+        assert_eq!(app.address, "162.14.101.154:6545");
+    }
+
+    /// frp 隧道客户端（frpc）只做转发，不应被当成业务应用候选
+    #[test]
+    fn docker_app_candidates_skip_frp_tunnel_containers() {
+        let servers = vec![server("srv-7", "10.0.0.7")];
+        let mut apps = HashMap::new();
+        apps.insert(
+            "srv-7".to_string(),
+            parse_docker_apps(
+                "/mineru-stcp-visitor|running|nginx:1.23.1|/usr/local/bin/frpc|-c /etc/frp/mineru/frpc-visitor.toml||172.17.0.4;|80/tcp;|\n",
+            ),
+        );
+        assert!(docker_app_candidates(&servers, &HashMap::new(), &apps).is_empty());
+    }
+
+    /// 只绑 127.0.0.1 的发布端口：候选地址必须是 127.0.0.1，否则 SSH 通道跳不过去
+    #[test]
+    fn docker_app_endpoint_uses_loopback_for_loopback_binding() {
+        let apps = parse_docker_apps(
+            "/app|running|eclipse-temurin:17|java|-jar app.jar|8080/tcp=127.0.0.1:18081;|172.17.0.4;|8080/tcp;|\n",
+        );
+        let (host, port) = docker_app_endpoint(&apps[0], "162.14.101.154").unwrap();
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(port, 18081);
+    }
+
+    /// frps 服务端要能识别：名字/镜像/命令任一含 frps 即按 frps 出高置信度候选，
+    /// frpc 客户端仍然跳过
+    #[test]
+    fn docker_app_candidates_detect_frps_server() {
+        let servers = vec![server("srv-8", "10.0.0.8")];
+        let mut services = HashMap::new();
+        services.insert("srv-8".to_string(), vec![row("svc-31", "frp", "docker")]);
+        let mut apps = HashMap::new();
+        apps.insert(
+            "srv-8".to_string(),
+            parse_docker_apps(concat!(
+                "/frp|running|snowdreamtech/frps:latest|/usr/bin/frps|-c /etc/frp/frps.ini|7000/tcp=0.0.0.0:7000;|172.17.0.10;|7000/tcp;7500/tcp;8080/tcp;|\n",
+                "/frpc-client|running|snowdreamtech/frpc:latest|/usr/bin/frpc|-c /etc/frp/frpc.ini||172.17.0.11;|\n",
+            )),
+        );
+        let apps_by_server = &apps;
+        let items = docker_app_candidates(&servers, &services, apps_by_server);
+        assert_eq!(items.len(), 1, "只有 frps 应成为候选：{items:?}");
+        let frps = &items[0];
+        assert_eq!(frps.type_code, "frps");
+        assert_eq!(frps.type_label, "FRP 服务端");
+        assert_eq!(frps.address, "10.0.0.8:7000");
+        assert_eq!(frps.confidence, CONFIDENCE_HIGH);
+        assert_eq!(frps.service_record_id, "svc-31");
+        assert!(frps.reason.contains("发布端口 7000"), "{}", frps.reason);
+
+        let app = &parse_docker_apps(
+            "/frp|running|snowdreamtech/frps:latest|/usr/bin/frps|-c /etc/frp/frps.ini||172.17.0.10;|7000/tcp;|\n",
+        )[0];
+        assert_eq!(frp_role(app), FrpRole::Server);
+    }
+
+    #[test]
+    fn docker_app_candidates_skip_container_without_any_endpoint() {
+        let servers = vec![server("srv-5", "10.0.0.50")];
+        let mut apps = HashMap::new();
+        apps.insert(
+            "srv-5".to_string(),
+            parse_docker_apps(
+                "/no-port-app|running|busybox|sh||||172.17.0.9;|\n",
+            ),
+        );
+        assert!(docker_app_candidates(&servers, &HashMap::new(), &apps).is_empty());
     }
 }
