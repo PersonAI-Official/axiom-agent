@@ -60,6 +60,31 @@ const kind = ref<'' | 'middleware' | 'app'>('')
 const typeCode = ref('')
 const status = ref<'' | ResourceStatus>('')
 const onlyProblem = ref(false)
+/** 承载主机筛选（多选）：值为主机 id，空数组 = 全部主机 */
+const hostFilter = ref<string[]>([])
+
+/**
+ * 承载主机筛选选项：主机 id → 名称。
+ *
+ * 只列真正承载了资产的服务器：来源是「资源列表的主机」+「拓扑里 runs_on 边指向的主机」，
+ * 与表格「承载主机」列同源，选中后不会出现没有资产的主机。
+ * 资源列表本身受其它筛选影响，故选项只增不减：切换类型 / 状态时已选主机不会从下拉里消失。
+ */
+const hostOptions = ref<Array<{ id: string; name: string }>>([])
+
+function rememberHosts(entries: Array<{ id?: string | null; name?: string | null }>) {
+    const known = new Map(hostOptions.value.map((item) => [item.id, item.name]))
+    for (const entry of entries) {
+        const id = (entry.id ?? '').trim()
+        if (!id) continue
+        const name = (entry.name ?? '').trim()
+        if (name) known.set(id, name)
+        else if (!known.has(id)) known.set(id, id)
+    }
+    hostOptions.value = [...known]
+        .map(([id, name]) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name))
+}
 
 const detailOpen = ref(false)
 const detailId = ref<string | null>(null)
@@ -103,8 +128,12 @@ function currentFilter(): ResourceFilter {
 const isProblem = (item: ResourceListItem) =>
     item.status === 'offline' || item.status === 'warning' || item.alertCount > 0
 
+/** 目标主机命中：未选主机 = 全部命中（客户端过滤，和「只看有问题的」同一口径） */
+const hostMatched = (serverId: string | undefined) =>
+    !hostFilter.value.length || hostFilter.value.includes(serverId ?? '')
+
 const visibleResources = computed(() =>
-    onlyProblem.value ? resources.value.filter(isProblem) : resources.value
+    resources.value.filter((item) => (!onlyProblem.value || isProblem(item)) && hostMatched(item.serverId))
 )
 
 
@@ -188,6 +217,8 @@ const discoveredRows = computed(() => {
                                 : '主机应用',
                 sub: node.sub,
                 hosts: (hosts.get(node.id) ?? []).join(' / '),
+                /** 多承载主机（K8s 负载跨节点）按 id 保存，供主机筛选精确命中 */
+                hostIds: hostIds.get(node.id) ?? [],
                 deps: depCount.get(node.id) ?? 0,
                 typeCode: manageableTypeCode(node),
                 serverId: hostIds.get(node.id)?.[0] ?? node.serverId ?? '',
@@ -216,6 +247,8 @@ const mergedRows = computed(() => {
     )
     for (const row of discoveredRows.value) {
         if (kw && !`${row.name} ${row.hosts}`.toLowerCase().includes(kw)) continue
+        // 仅观测对象同样按承载主机过滤：多主机负载命中任一选中主机即保留
+        if (hostFilter.value.length && !row.hostIds.some((id) => hostFilter.value.includes(id))) continue
         if (row.address && managedAddresses.has(row.address)) continue
         if (managedNames.has(`${row.hosts.split(' / ')[0] ?? ''}|${row.name.trim()}`)) continue
         rows.push({ key: `d:${row.id}`, type: 'discovered', row })
@@ -236,6 +269,16 @@ async function loadAll(showLoading = true) {
         resources.value = list
         summary.value = stat
         discovered.value = graph
+        // 只把「部署在上面的主机」纳入筛选项：runs_on 边覆盖纳管资源、观测进程与 K8s 负载
+        const carryingHostIds = new Set(
+            graph.edges.filter((edge) => edge.edgeKind === 'runs_on').map((edge) => edge.to)
+        )
+        rememberHosts([
+            ...list.map((item) => ({ id: item.serverId, name: item.serverName })),
+            ...graph.nodes
+                .filter((node) => node.kind === 'server' && carryingHostIds.has(node.id))
+                .map((node) => ({ id: node.id, name: node.name })),
+        ])
     } catch (e) {
         failure(e)
     } finally {
@@ -538,6 +581,19 @@ onBeforeUnmount(() => {
       <el-select v-model="status" class="filter-select" placeholder="状态" @change="loadAll(false)">
         <el-option v-for="opt in statusOptions" :key="opt.key" :label="opt.label" :value="opt.key" />
       </el-select>
+      <el-select
+        v-model="hostFilter"
+        class="filter-select filter-select--host"
+        multiple
+        filterable
+        clearable
+        collapse-tags
+        collapse-tags-tooltip
+        placeholder="承载主机"
+        aria-label="按承载主机筛选"
+      >
+        <el-option v-for="host in hostOptions" :key="host.id" :label="host.name" :value="host.id" />
+      </el-select>
       <label class="filter-check ops-mono-tag">
         <input v-model="onlyProblem" type="checkbox" />
         <span>只看有问题的</span>
@@ -709,7 +765,8 @@ onBeforeUnmount(() => {
 
       <div v-if="loading && !resources.length" class="empty-row">加载中…</div>
       <div v-else-if="!mergedRows.length" class="empty-row">
-        <template v-if="onlyProblem">当前没有异常资产，全部采集正常</template>
+        <template v-if="hostFilter.length">所选承载主机下没有匹配的资产：换个主机，或清除「承载主机」筛选</template>
+        <template v-else-if="onlyProblem">当前没有异常资产，全部采集正常</template>
         <template v-else>
           还没有纳管任何中间件：点「自动发现」从已采集主机的服务基线里导入，或手动「新增资源」
         </template>
@@ -792,6 +849,12 @@ onBeforeUnmount(() => {
 .filter-select {
   flex: 0 0 150px;
   width: 150px;
+}
+
+/* 承载主机名普遍偏长，给多选标签留更宽的位置 */
+.filter-select--host {
+  flex: 0 0 190px;
+  width: 190px;
 }
 
 .filter-check {
