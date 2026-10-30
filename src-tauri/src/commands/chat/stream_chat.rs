@@ -125,9 +125,11 @@ pub async fn handle_stream_chat(
 
 /// 校验 + 并发占位 + spawn 后台任务运行智能体（供 IPC 命令与定时任务触发复用）
 ///
-/// 运行存续期间（含构建窗口）该 quest 的新消息不再报错，而是追加到
-/// `chat_pending_messages` 队列：ReAct 循环在每轮请求模型前排空并插入上下文；
-/// 运行收尾期间到达的消息由后台任务尾部排空，作为新一轮提问续跑。
+/// 运行存续期间（含构建窗口、暂停/挂起等待恢复期间）该 quest 的新消息不再报错，
+/// 而是追加到 `chat_pending_messages` 队列：ReAct 循环在每轮请求模型前排空并插入
+/// 上下文；运行收尾期间到达的消息由后台任务尾部排空，作为新一轮提问续跑；
+/// 暂停（askUser / 权限确认）或挂起（委派）期间到达的消息保存在队列中，
+/// 由恢复续跑的循环入口排空上屏。
 pub async fn run_chat_in_background(
     app: tauri::AppHandle,
     run_data: AgentRunData,
@@ -140,35 +142,41 @@ pub async fn run_chat_in_background(
         return Err(crate::error::AppError::Validation("content不能为空".into()));
     }
 
-    // 并发检查 + stop_flag/消息队列占位在同一锁链内完成，消除 register 前的竞态空窗
+    // 运行态判定 + 入队/占位在同一锁链内完成，消除 register 前的竞态空窗
     // 锁顺序固定为 chat_pending_messages → chat_stop_flags → chat_agent_registry，不得反向获取
+    //
+    // 运行态判定口径：stop_flag 或注册表命中即为「运行/暂停/挂起中」——此时消息入队，
+    // 由当前运行或恢复续跑消费；否则开新运行（并复用遗留队列，其消息由首轮排空上屏）。
+    // 注意不能以「队列是否存在」判定运行态：暂停清理会移除空队列占位，
+    // 而恢复续跑（确认工具 / 回答提问 / 未决重算重建）本身不再登记 stop_flag，
+    // 若仍按旧口径报「智能体正在运行中」，这些长时续跑期间的所有消息都会被拒绝。
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let pending_queue = crab_reactmodel::new_pending_user_message_queue();
+    let pending_queue;
     {
         let mut queues = run_data.chat_pending_messages.lock().await;
-        // 运行存续期间：新消息直接入队，由 ReAct 循环每轮请求前/运行尾部排空消费
-        if let Some(queue) = queues.get(&req.quest_id) {
+        let mut flags = run_data.chat_stop_flags.lock().await;
+        let active = flags.contains_key(&req.quest_id)
+            || run_data.chat_agent_registry.is_running(&req.quest_id).await;
+        if active {
+            let queue = queues
+                .entry(req.quest_id.clone())
+                .or_insert_with(crab_reactmodel::new_pending_user_message_queue)
+                .clone();
             queue.lock().await.push_back(crab_reactmodel::PendingUserMessage {
                 content: req.content.clone(),
                 files: convert_upload_files(req.files.as_ref()),
             });
             tracing::info!(
-                "[chat] 智能体运行中，新消息已入队等待插入上下文: quest_id={}",
+                "[chat] 智能体运行/暂停中，新消息已入队等待插入上下文: quest_id={}",
                 req.quest_id
             );
             return Ok(());
         }
-        let mut flags = run_data.chat_stop_flags.lock().await;
-        if flags.contains_key(&req.quest_id)
-            || run_data.chat_agent_registry.is_running(&req.quest_id).await
-        {
-            // 队列已摘除但运行/暂停态尚未清理完毕（askUser 暂停 / 权限确认等待 / 收尾窗口）
-            return Err(crate::error::AppError::Business(
-                "智能体正在运行中，请等待完成或停止后再试".into(),
-            ));
-        }
         flags.insert(req.quest_id.clone(), stop_flag.clone());
-        queues.insert(req.quest_id.clone(), pending_queue.clone());
+        pending_queue = queues
+            .entry(req.quest_id.clone())
+            .or_insert_with(crab_reactmodel::new_pending_user_message_queue)
+            .clone();
     }
 
     let agent_id = DEFAULT_AGENT_ID.to_string();
@@ -213,10 +221,13 @@ pub async fn run_chat_in_background(
             let mut flags = run_data.chat_stop_flags.lock().await;
             flags.remove(&quest_id);
         }
-        {
-            let mut queues = run_data.chat_pending_messages.lock().await;
-            queues.remove(&quest_id);
-        }
+        // 暂停/挂起态保留队列占位：活跃智能体的 ReAct 循环持有同一队列句柄，
+        // 期间到达的消息先入队，恢复续跑后由循环入口排空；若此处摘除，
+        // 新消息会入队到一个恢复后的循环看不到的新队列里（消息永久滞留）。
+        let paused = match run_data.chat_agent_registry.get(&quest_id).await {
+            Some(agent) => agent.is_awaiting_user_input() || agent.is_suspended(),
+            None => false,
+        };
         // 注销智能体：仅在智能体未等待用户输入时才注销
         // - askUser 暂停：保留在注册表（is_awaiting_user_input=true），
         //   answer_ask_user 会创建新 agent 覆盖旧值（无状态恢复）
@@ -229,9 +240,41 @@ pub async fn run_chat_in_background(
         } else {
             run_data.chat_agent_registry.unregister(&quest_id).await;
         }
+        // 收尾摘队列：注销后再摘，摘除前入队的消息不会被静默丢弃——
+        // 无未消费消息才移除，仍有消息则保留给下一次运行的首轮排空上屏
+        if !paused {
+            detach_pending_queue_if_empty(&run_data, &quest_id).await;
+        }
     });
 
     Ok(())
+}
+
+/// 取该 quest 的运行中追问队列：已存在则复用（暂停/续跑期间沿用同一队列句柄），
+/// 否则创建并登记。恢复续跑（回答提问 / 确认工具 / 未决重算重建）构建智能体时
+/// 必须传入本队列，运行中追加的消息才能被循环入口排空。
+pub(crate) async fn ensure_pending_queue(
+    data: &AgentRunData,
+    quest_id: &str,
+) -> crab_reactmodel::PendingUserMessageQueue {
+    let mut queues = data.chat_pending_messages.lock().await;
+    queues
+        .entry(quest_id.to_string())
+        .or_insert_with(crab_reactmodel::new_pending_user_message_queue)
+        .clone()
+}
+
+/// 恢复续跑收尾时摘除队列占位：仅在无未消费消息且不再暂停/挂起时移除；
+/// 仍有消息时保留，交给下一次续跑/新一轮运行的首轮排空上屏（不静默丢弃）。
+pub(crate) async fn detach_pending_queue_if_empty(data: &AgentRunData, quest_id: &str) {
+    let mut queues = data.chat_pending_messages.lock().await;
+    let empty = match queues.get(quest_id) {
+        Some(queue) => queue.lock().await.is_empty(),
+        None => true,
+    };
+    if empty {
+        queues.remove(quest_id);
+    }
 }
 
 /// 转换前端上传文件为引擎上传文件（图片转 data URL，文本文件透传内容）
@@ -390,21 +433,28 @@ async fn build_and_run_agent(
 
     // 12.5 尾部排空：运行收尾期间（最终回答判定之后、队列占位摘除之前）到达的消息
     // 已无法被循环内消费，逐条作为新一轮提问续跑；
-    // 用户停止 / askUser 暂停 / 挂起退出时丢弃存量（停止语义优先，暂停态由恢复路径接管）
+    // 用户停止时丢弃存量（停止语义优先）；askUser/权限确认暂停、委派挂起时
+    // 保留存量与队列占位，由恢复续跑的循环入口排空（不丢弃用户消息）
     'tail: loop {
-        if chat_agent.is_last_run_stopped_by_user()
-            || chat_agent.is_awaiting_user_input()
-            || chat_agent.is_suspended()
-        {
+        if chat_agent.is_last_run_stopped_by_user() {
             let mut queue = pending_queue.lock().await;
             if !queue.is_empty() {
                 tracing::info!(
-                    "[chat] 运行为停止/暂停/挂起结束，丢弃队列中 {} 条追加消息: quest_id={}",
+                    "[chat] 运行被用户停止，丢弃队列中 {} 条追加消息: quest_id={}",
                     queue.len(),
                     req.quest_id
                 );
                 queue.clear();
             }
+            break 'tail;
+        }
+        if chat_agent.is_awaiting_user_input() || chat_agent.is_suspended() {
+            let queued = pending_queue.lock().await.len();
+            tracing::info!(
+                "[chat] 运行暂停/挂起结束，保留队列中 {} 条追加消息待恢复续跑排空: quest_id={}",
+                queued,
+                req.quest_id
+            );
             break 'tail;
         }
         let next = {
@@ -424,12 +474,15 @@ async fn build_and_run_agent(
                     .await;
             }
             None => {
-                // 判空与摘除占位在同一临界区（与入队路径同序加锁），
-                // 消除"摘除瞬间消息入队被静默丢弃"的竞态；临界区内发现新消息则继续排空
+                // 判空与摘除占位（stop_flag + 队列）在同一临界区（与入队路径同序加锁，
+                // 锁顺序 queues → flags → queue），消除"摘除瞬间消息入队被静默丢弃"的竞态：
+                // 入队路径先看 flags，看到已摘除则按空闲态开新运行而不是插进即将被摘除的队列
                 let mut queues = data.chat_pending_messages.lock().await;
+                let mut flags = data.chat_stop_flags.lock().await;
                 let queue = pending_queue.lock().await;
                 if queue.is_empty() {
                     queues.remove(&req.quest_id);
+                    flags.remove(&req.quest_id);
                     break 'tail;
                 }
             }

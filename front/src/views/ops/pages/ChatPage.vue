@@ -1497,8 +1497,12 @@ async function send(text?: string) {
     const annotations = pendingAnnotations.value.slice()
     if ((!content && files.length === 0 && annotations.length === 0) || sending.value) return
     // 回答中也允许发送：新消息由后端入队，ReAct 循环在下一轮请求前插入上下文继续对话
-    // 同批用户输入（工具权限 / askUser 提问）未全部提交前不允许继续问答（防止打断待确认批次）
-    if (hasPendingInput.value) return
+    // 同批用户输入（工具权限 / askUser 提问）未全部提交前不允许继续问答（防止打断待确认批次）；
+    // 这里给出明确提示，避免 Enter 发送被静默吞掉（用户误以为"发不了消息"）
+    if (hasPendingInput.value) {
+        ElMessage.warning(pendingInputHint.value)
+        return
+    }
     // 显式选择非多模态模型时不允许携带图片（后端口径相同，这里提前拦截给出明确提示）
     const model = selectedModel.value
     if (model && files.some((f) => f.isImage)) {

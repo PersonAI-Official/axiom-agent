@@ -95,6 +95,9 @@ async fn resume_main_agent(
         model: None,
         model_type: None,
     };
+    // 追问队列：重建续跑期间沿用该 quest 已登记的队列（暂停/挂起期间入队的消息
+    // 由重建后的循环入口排空），否则新建登记——续跑期间消息不再被并发检查拒绝
+    let pending_queue = stream_chat::ensure_pending_queue(run_data, quest_id).await;
     let (chat_agent, runtime, _cid) = stream_chat::build_chat_agent_only(
         app.clone(),
         run_data,
@@ -102,7 +105,7 @@ async fn resume_main_agent(
         Some(context_manager),
         Some(conversation_id),
         None,
-        None,
+        Some(pending_queue),
     )
     .await?;
 
@@ -127,6 +130,11 @@ async fn resume_main_agent(
         runtime.trigger_post_maintenance(conversation_id);
     }
 
+    // 暂停/挂起态保留队列占位，供后续恢复续跑排空；否则无未消费消息时摘除
+    let paused = match run_data.chat_agent_registry.get(quest_id).await {
+        Some(agent) => agent.is_awaiting_user_input() || agent.is_suspended(),
+        None => false,
+    };
     // 再次挂起/正常完成均注销（对象销毁）；askUser 暂停保留供有状态恢复
     if let Some(agent) = run_data.chat_agent_registry.get(quest_id).await {
         if !agent.is_awaiting_user_input() {
@@ -134,6 +142,9 @@ async fn resume_main_agent(
         }
     } else {
         run_data.chat_agent_registry.unregister(quest_id).await;
+    }
+    if !paused {
+        stream_chat::detach_pending_queue_if_empty(run_data, quest_id).await;
     }
     Ok(())
 }

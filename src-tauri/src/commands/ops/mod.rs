@@ -659,6 +659,9 @@ pub(crate) async fn resume_ops_agent_quest(
         model: None,
         model_type: None,
     };
+    // 追问队列：续跑期间复用该 quest 的队列占位（运行中追加的消息由循环入口排空），
+    // 否则登记新队列——否则续跑期间发送会被并发检查拒绝（"智能体正在运行中"）
+    let pending_queue = stream_chat::ensure_pending_queue(&run_data, quest_id).await;
     let built = stream_chat::build_chat_agent_only(
         app.clone(),
         &run_data,
@@ -666,13 +669,14 @@ pub(crate) async fn resume_ops_agent_quest(
         Some(context_manager),
         Some(&conversation_id),
         None,
-        None,
+        Some(pending_queue.clone()),
     )
     .await;
     let (chat_agent, runtime, conversation_id) = match built {
         Ok(v) => v,
         Err(e) => {
             run_data.chat_stop_flags.lock().await.remove(quest_id);
+            stream_chat::detach_pending_queue_if_empty(&run_data, quest_id).await;
             return Err(e);
         }
     };
@@ -690,10 +694,12 @@ pub(crate) async fn resume_ops_agent_quest(
         .await;
 
     // 后台运行 + 结束清理（同 run_chat_in_background 尾部语义：
-    // 移除 stop_flag；askUser 暂停保留注册表供恢复，其余注销）
+    // 移除 stop_flag；askUser 暂停保留注册表供恢复，其余注销；
+    // 暂停/挂起保留队列占位供恢复续跑排空，否则无未消费消息时摘除）
     {
         let flags = run_data.chat_stop_flags.clone();
         let registry = run_data.chat_agent_registry.clone();
+        let pending_queues = run_data.chat_pending_messages.clone();
         let qid = quest_id.to_string();
         let content = content.to_string();
         tokio::spawn(async move {
@@ -701,12 +707,26 @@ pub(crate) async fn resume_ops_agent_quest(
                 .run_agent(&chat_agent, &conversation_id, &content, vec![])
                 .await;
             flags.lock().await.remove(&qid);
+            let paused = match registry.get(&qid).await {
+                Some(agent) => agent.is_awaiting_user_input() || agent.is_suspended(),
+                None => false,
+            };
             if let Some(agent) = registry.get(&qid).await {
                 if !agent.is_awaiting_user_input() {
                     registry.unregister(&qid).await;
                 }
             } else {
                 registry.unregister(&qid).await;
+            }
+            if !paused {
+                let mut queues = pending_queues.lock().await;
+                let empty = match queues.get(&qid) {
+                    Some(queue) => queue.lock().await.is_empty(),
+                    None => true,
+                };
+                if empty {
+                    queues.remove(&qid);
+                }
             }
         });
     }

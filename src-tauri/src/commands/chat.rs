@@ -590,6 +590,10 @@ pub async fn answer_ask_user(
             }
         }
 
+        // 追问队列：沿用该 quest 已登记的队列（暂停期间入队的消息由重建后的循环排空），
+        // 否则新建登记——恢复续跑不再是「运行中但拒绝消息」的黑洞
+        let pending_queue = stream_chat::ensure_pending_queue(&run_data, &quest_id).await;
+
         // 冲刷后重载短期记忆（含同步阶段已落库的用户答案 + 冲刷落库的工具结果）
         let fresh_records = run_data
             .short_term_memory_mapper
@@ -611,7 +615,7 @@ pub async fn answer_ask_user(
                 Some(context_manager),
                 Some(&conversation_id),
                 None,
-                None,
+                Some(pending_queue.clone()),
             )
             .await
         };
@@ -669,6 +673,12 @@ pub async fn answer_ask_user(
             let mut flags = run_data.chat_stop_flags.lock().await;
             flags.remove(&quest_id);
         }
+        // 暂停/挂起态（再次等待输入或委派挂起）保留队列占位，供后续恢复续跑排空；
+        // 否则无未消费消息时摘除，仍有消息则留给下一次运行的首轮排空（不静默丢弃）
+        let paused = match run_data.chat_agent_registry.get(&quest_id).await {
+            Some(agent) => agent.is_awaiting_user_input() || agent.is_suspended(),
+            None => false,
+        };
         // 注销智能体：若再次 askUser 暂停则保留（is_awaiting_user_input 返回 true）
         if let Some(agent) = run_data.chat_agent_registry.get(&quest_id).await {
             if !agent.is_awaiting_user_input() {
@@ -676,6 +686,9 @@ pub async fn answer_ask_user(
             }
         } else {
             run_data.chat_agent_registry.unregister(&quest_id).await;
+        }
+        if !paused {
+            stream_chat::detach_pending_queue_if_empty(&run_data, &quest_id).await;
         }
     });
 
@@ -833,16 +846,32 @@ pub async fn confirm_tool_executions(
 
     // 在后台恢复 ReAct 循环
     let registry = state.chat_agent_registry.clone();
+    let pending_queues = state.chat_pending_messages.clone();
     tokio::spawn(async move {
         let result = agent.resume().await;
         tracing::info!(
             "[chat] confirm_tool_executions 恢复完成 result_len={}",
             result.len()
         );
-        // 恢复完成后，若智能体不再等待用户输入则注销
+        // 恢复完成后，若智能体不再等待用户输入则注销；恢复期间/暂停期间入队的消息
+        // 由同一队列句柄在循环入口排空，收尾时仅在无未消费消息且不再暂停时摘除占位
+        let paused = match registry.get(&quest_id).await {
+            Some(a) => a.is_awaiting_user_input() || a.is_suspended(),
+            None => false,
+        };
         if let Some(a) = registry.get(&quest_id).await {
             if !a.is_awaiting_user_input() {
                 registry.unregister(&quest_id).await;
+            }
+        }
+        if !paused {
+            let mut queues = pending_queues.lock().await;
+            let empty = match queues.get(&quest_id) {
+                Some(queue) => queue.lock().await.is_empty(),
+                None => true,
+            };
+            if empty {
+                queues.remove(&quest_id);
             }
         }
     });
