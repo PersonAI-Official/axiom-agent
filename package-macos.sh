@@ -22,8 +22,7 @@
 #      SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" ./package-macos.sh
 #
 #  产物路径（version 取自 src-tauri/tauri.conf.json；实际目录以
-#  cargo metadata 报告的 target_directory 为准，仓库 .cargo/config.toml
-#  将产物池重定向到了仓库外的 ../../.cargo/target/axiom-agent/target）：
+#  cargo metadata 报告的 target_directory 为准，默认即仓库根 target/）：
 #    <target_dir>/aarch64-apple-darwin/release/bundle/dmg/axiom-agent_<v>_aarch64.dmg
 #    <target_dir>/x86_64-apple-darwin/release/bundle/dmg/axiom-agent_<v>_x64.dmg
 #    （各自 bundle/macos/ 下还有同内容的 .app，可直接拷贝使用）
@@ -117,8 +116,8 @@ fi
 # --bundles app,dmg 同时产出 .app 与 .dmg（仅 dmg 时 tauri 会清理 .app）；
 # 该参数会整体覆盖 tauri.conf.json 的 bundle.targets（其中为 Windows 的 nsis），
 # 使脚本不依赖配置文件即可在 macOS 正确打包。
-# .cargo/config.toml 的 target-dir 会把产物重定向到仓库外（macOS/Linux 上
-# src-tauri/target 并不存在），必须以 cargo metadata 报告的位置为准
+# 产物在 workspace 默认的 target/ 下（不是 src-tauri/target），
+# 必须以 cargo metadata 报告的位置为准
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 

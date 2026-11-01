@@ -6,14 +6,7 @@ rustc-wrapper = "sccache"
 # 并行编译任务数（6核12线程，与 src-tauri/.cargo/config.toml 保持一致）
 jobs = 8
 
-# 本项目专属编译产物池：实际位置 ~/.cargo/target/axiom-agent/target
-# 相对路径的基准是本文件所在目录（仓库根），../../ 即 ~；各项目用各自的 <项目名>，
-# 避免同名 crate（crates/crab-chatagent 等）在共享池里互相复用产物，
-# 也避免 dev 运行时的 data/ 与 resources/ 落到同一个目录里串用。
-# 注意：末尾必须保留名为 target 的那一层，src-tauri/src/lib.rs:111 的开发模式判定
-# 依赖「exe 位于 debug/release 且父目录名为 target」，否则 cargo run / cargo test
-# 场景下数据目录会回退到仓库根，直接写进 ./data/。
-target-dir = "../../.cargo/target/axiom-agent/target"
+# 编译产物：使用 Cargo 默认的 target 目录（不再重定向到 ~/.cargo/target 共享池）。
 
 # 使用国内镜像源（科大 + 字节跳动），加速 crates.io 下载
 [source.crates-io]
