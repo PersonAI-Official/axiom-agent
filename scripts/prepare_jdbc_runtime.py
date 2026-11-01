@@ -3,12 +3,12 @@
 Drivers come from Maven Central and are verified against publisher checksum
 sidecars plus the pinned DRIVER_SHA256 hashes. The JRE comes from a mirror
 list (Tsinghua TUNA first so domestic networks work without GitHub access,
-Adoptium GitHub releases as fallback) and is verified against the pinned
-JRE_SHA256 hashes, which are the integrity gate regardless of source. The
-output is resources/runtime/{jre,jdbc}; Tauri bundles that directory as
-application data. Compiling the bridge class needs a local JDK (javac >= 21),
-found via JAVA_HOME, PATH, or common install directories; the bundled runtime
-itself is only a JRE.
+Adoptium GitHub releases as fallback) or the optional AXIOM_JRE_ARCHIVE file,
+and is verified against the pinned JRE_SHA256 hashes, which are the integrity
+gate regardless of source. The output is resources/runtime/{jre,jdbc}; Tauri
+bundles that directory as application data. Compiling the bridge class needs a
+local JDK (javac >= 21), found via JAVA_HOME, PATH, or common install
+directories; the bundled runtime itself is only a JRE.
 """
 from __future__ import annotations
 
@@ -193,8 +193,13 @@ def prepare(target: str) -> None:
         f"https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jre/{arch}/{system}/{archive_name}",
         f"https://github.com/adoptium/temurin21-binaries/releases/download/{JRE_TAG}/{archive_name}",
     ]
-    print(f"Downloading and verifying {archive_name}", flush=True)
-    jre_data = download_first(sources)
+    local_archive = os.environ.get("AXIOM_JRE_ARCHIVE")
+    if local_archive:
+        print(f"Using and verifying {local_archive}", flush=True)
+        jre_data = Path(local_archive).read_bytes()
+    else:
+        print(f"Downloading and verifying {archive_name}", flush=True)
+        jre_data = download_first(sources)
     if hashlib.sha256(jre_data).hexdigest() != JRE_SHA256[target]:
         raise RuntimeError("Pinned Temurin JRE checksum mismatch")
     unpack_jre(jre_data, archive_name, RUNTIME / "jre")
