@@ -112,11 +112,13 @@ def unpack_jre(data: bytes, archive_name: str, target: Path) -> None:
                 archive.extractall(extracted)
         else:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-                for member in archive.getmembers():
-                    path = (extracted / member.name).resolve()
-                    if not path.is_relative_to(extracted.resolve()) or member.issym() or member.islnk():
-                        raise RuntimeError("Unsafe JRE TAR entry")
-                archive.extractall(extracted)
+                try:
+                    # Temurin archives contain legitimate symlinks. The data
+                    # filter accepts links that stay inside the extraction root
+                    # while rejecting traversal paths and special files.
+                    archive.extractall(extracted, filter="data")
+                except tarfile.FilterError as error:
+                    raise RuntimeError(f"Unsafe JRE TAR entry: {error}") from error
         homes = [p.parent.parent for p in extracted.rglob("bin/java*") if p.name in {"java", "java.exe"}]
         if len(homes) != 1:
             raise RuntimeError(f"Expected one JRE home, found {len(homes)}")
