@@ -312,6 +312,8 @@
 |------|------|
 | `get_app_version` / `check_update` / `start_download_update` / `get_update_status` | 版本检查与更新（"关于"面板使用；进度经 `update:status-changed` 事件推送） |
 
+> **无需登录**：版本/下载接口是服务端公开接口（白名单放行 `GET /api/v1/versions/**`），`check_update` 与 `start_download_update` 只依赖 `serverurl`，不再要求 `serverAuthToken`；未登录时启动静默检查即可发现新版本。
+
 > **注**：本地文件操作、本地脚本执行等为智能体工具，由 src-tauri 侧 handler（`src-tauri/src/config/handler_context/`）内部处理，不暴露独立 Tauri 命令。
 
 ## 7. 前端对接设计

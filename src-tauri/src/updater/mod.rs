@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crab_serverapi::version::{os_type, VersionClient};
-use crab_serverapi::{AuthorizedClientContext, ServerApiError};
+use crab_serverapi::ServerApiError;
 use futures_util::StreamExt;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime};
@@ -22,7 +22,8 @@ use crate::error::AppError;
 /// 更新状态变更事件名
 pub const UPDATE_STATUS_EVENT: &str = "update:status-changed";
 
-/// 桌面端产品编码（版本查询按产品隔离；网关/授权请求亦随 `X-Product-Code` 头上报，用于用量来源统计）
+/// 桌面端产品编码（版本查询按产品隔离——版本接口无需登录，产品编码经 `product_code` 查询参数上送；
+/// 网关/授权请求亦随 `X-Product-Code` 头上报，用于用量来源统计）
 pub const PRODUCT_CODE: &str = "axiom-agent";
 
 /// 桌面端产品版本号（与产品编码搭配，随 `X-Product-Version` 头上报，用于用量来源统计；
@@ -147,34 +148,26 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
 }
 
 /// 检查新版本（读取系统配置后委托 `check_remote`）
+///
+/// 版本接口是服务端公开接口（白名单放行 `GET /api/v1/versions/**`），
+/// **未登录（无 `serverAuthToken`）也能检查更新**，只需 `serverurl` 已配置。
 pub async fn check(state: &AppState) -> Result<UpdateStatus, AppError> {
     let server_url = state
         .get_config_value("serverurl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
-    let token = state
-        .get_config_value("serverAuthToken")
-        .await
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
-    check_remote(crate::config::app_config::APP_VERSION, &server_url, &token).await
+    check_remote(crate::config::app_config::APP_VERSION, &server_url).await
 }
 
 /// 检查新版本核心逻辑（与 AppState / Tauri 运行时解耦，便于单元测试直连 mock 服务端）
+///
+/// 走服务端公开版本接口，不携带 `Authorization`，未登录也可调用。
 pub async fn check_remote(
     current_version: &str,
     server_url: &str,
-    token: &str,
 ) -> Result<UpdateStatus, AppError> {
-    let context = AuthorizedClientContext::new()
-        .with_token(token)
-        .with_product_code(PRODUCT_CODE)
-        .with_product_version(PRODUCT_VERSION);
     let client = VersionClient::new(server_url)?;
-    let latest = match client
-        .latest_with_product_code(&context, Some(PRODUCT_CODE))
-        .await
-    {
+    let latest = match client.latest_with_product_code(Some(PRODUCT_CODE)).await {
         Ok(latest) => latest,
         Err(ServerApiError::Business { code: 404, .. }) => return Ok(UpdateStatus::UpToDate),
         Err(e) => return Err(AppError::from(e)),
@@ -210,11 +203,12 @@ pub async fn check_remote(
 }
 
 /// 后台下载更新包到 `{data_dir}/updates/`，过程更新共享状态并推送进度事件
+///
+/// 签名下载地址来自服务端公开接口，未登录也可下载。
 pub async fn download<R: Runtime>(
     shared: Arc<Mutex<UpdateStatus>>,
     data_dir: std::path::PathBuf,
     server_url: String,
-    token: String,
     app_handle: AppHandle<R>,
 ) -> Result<(), AppError> {
     let current = shared.lock().await.clone();
@@ -241,7 +235,6 @@ pub async fn download<R: Runtime>(
         &shared,
         &data_dir,
         &server_url,
-        &token,
         &app_handle,
         &version,
         &version_id,
@@ -265,18 +258,13 @@ async fn do_download<R: Runtime>(
     shared: &Arc<Mutex<UpdateStatus>>,
     data_dir: &std::path::Path,
     server_url: &str,
-    token: &str,
     app_handle: &AppHandle<R>,
     version: &str,
     version_id: &str,
 ) -> Result<(), AppError> {
-    let context = AuthorizedClientContext::new()
-        .with_token(token)
-        .with_product_code(PRODUCT_CODE)
-        .with_product_version(PRODUCT_VERSION);
     let client = VersionClient::new(server_url)?;
     let download_url = client
-        .download(&context, version_id, current_os_type())
+        .download(version_id, current_os_type())
         .await?
         .download_url
         .ok_or_else(|| AppError::Business("服务端未返回下载地址".into()))?;

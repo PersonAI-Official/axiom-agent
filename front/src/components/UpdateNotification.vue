@@ -40,7 +40,8 @@ const progress = ref(0)
 const errorMessage = ref('')
 /// 本次会话内用户已点「稍后」则不再自动弹出
 const dismissed = ref(false)
-/// 启动检查失败（未登录 / 网络异常）时，登录完成进入主界面后补查一次
+/// 启动检查失败（网络异常 / 服务端地址未配置）时，登录完成进入主界面后补查一次
+/// （版本接口无需登录，此处仅作为失败重试时机）
 const startupCheckFailed = ref(false)
 
 let unlisten: UnlistenFn | null = null
@@ -141,7 +142,7 @@ async function silentCheck() {
     }
 }
 
-/// 登录完成（gate → ops 路由切换）后补查一次
+/// 登录完成（gate → ops 路由切换）后补查一次（启动检查失败时的重试时机）
 watch(
     () => route.fullPath,
     (path, oldPath) => {

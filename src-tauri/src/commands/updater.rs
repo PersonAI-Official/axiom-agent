@@ -51,21 +51,17 @@ pub async fn start_download_update(
         }
     }
 
+    // 版本/下载接口是服务端公开接口，未登录也可下载更新
     let server_url = state
         .get_config_value("serverurl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
-    let token = state
-        .get_config_value("serverAuthToken")
-        .await
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
 
     let shared = state.update_status.clone();
     let data_dir = state.data_dir.clone();
     tokio::spawn(async move {
         if let Err(e) =
-            updater::download(shared, data_dir, server_url, token, app_handle).await
+            updater::download(shared, data_dir, server_url, app_handle).await
         {
             tracing::warn!(error = %e, "更新包下载失败");
         }

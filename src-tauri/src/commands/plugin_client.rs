@@ -6,7 +6,7 @@
 //! 签名下载地址为临时地址，点击时实时获取，不缓存带出。
 
 use crab_serverapi::version::{os_type, VersionClient, VersionPackage};
-use crab_serverapi::{AuthorizedClientContext, ServerApiError};
+use crab_serverapi::ServerApiError;
 use serde::Serialize;
 use tauri::State;
 
@@ -33,7 +33,7 @@ pub struct PluginClientPackage {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginClientInfo {
-    /// 服务端是否存在可下载版本（未登录 / 404 / 网络异常时为 false）
+    /// 服务端是否存在可下载版本（404 / 网络异常时为 false；公开接口，未登录不影响）
     pub available: bool,
     /// 版本号（已去 v 前缀）
     pub version: String,
@@ -76,8 +76,8 @@ fn of_package(p: VersionPackage) -> Option<PluginClientPackage> {
 
 /// 检查插件客户端最新版本
 ///
-/// - 未登录（无 token）直接返回 available=false 而不是报错；
-/// - 服务端无该产品版本（404）或网络异常：tracing::warn 后同样返回 available=false，
+/// - 版本接口是服务端公开接口，未登录也能查询（不再依赖 `serverAuthToken`）；
+/// - 服务端无该产品版本（404）或网络异常：tracing::warn 后返回 available=false，
 ///   前端下载区隐藏，不打扰用户。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn plugin_client_check(
@@ -87,18 +87,7 @@ pub async fn plugin_client_check(
         .get_config_value("serverurl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
-    let token = state
-        .get_config_value("serverAuthToken")
-        .await
-        .filter(|t| !t.is_empty());
-    let Some(token) = token else {
-        return Ok(Res::ok(PluginClientInfo::unavailable()));
-    };
 
-    let context = AuthorizedClientContext::new()
-        .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE)
-        .with_product_version(crate::updater::PRODUCT_VERSION);
     let client = match VersionClient::new(&server_url) {
         Ok(client) => client,
         Err(e) => {
@@ -107,7 +96,7 @@ pub async fn plugin_client_check(
         }
     };
     let latest = match client
-        .latest_with_product_code(&context, Some(PLUGIN_CLIENT_PRODUCT_CODE))
+        .latest_with_product_code(Some(PLUGIN_CLIENT_PRODUCT_CODE))
         .await
     {
         Ok(latest) => latest,
@@ -165,19 +154,10 @@ pub async fn plugin_client_download_url(
         .get_config_value("serverurl")
         .await
         .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
-    let token = state
-        .get_config_value("serverAuthToken")
-        .await
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
 
-    let context = AuthorizedClientContext::new()
-        .with_token(&token)
-        .with_product_code(crate::updater::PRODUCT_CODE)
-        .with_product_version(crate::updater::PRODUCT_VERSION);
     let client = VersionClient::new(&server_url)?;
     let download_url = client
-        .download(&context, &version_id, os_type)
+        .download(&version_id, os_type)
         .await?
         .download_url
         .ok_or_else(|| AppError::Business("服务端未返回下载地址".into()))?;

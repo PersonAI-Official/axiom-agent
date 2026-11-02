@@ -6,14 +6,15 @@
 //! 1. compare_versions — 宽松版本号比较
 //! 2. UpdateStatus 序列化 — 与前端 `update:status-changed` 事件的 camelCase 契约
 //! 3. check_remote — 发现新版本 / 已是最新（业务 404、版本不高于当前）/ 缺版本号 /
-//!    当前平台无更新包，并校验鉴权头（Bearer token）与产品编码查询参数
+//!    当前平台无更新包，并校验公开接口契约（无 Authorization 头）与产品编码查询参数
 //! 4. download — 签名地址获取 → 安装包直链下载落盘（文件名契约 / 内容一致 /
 //!    Downloaded 状态 / Downloading 进度上报），以及无更新可下载时拒绝、
 //!    远端下载失败 / 缺下载地址时落 Error 状态
 //! 5. apply — 非 Downloaded 状态拒绝、返回版本与路径、安装包缺失时报错不启动
 //!
-//! 注意：axiom-agent 的版本查询与签名地址请求均携带 `X-Product-Code: axiom-agent`
-//! 请求头，产品编码同时经 `product_code` 查询参数上送，测试按此契约断言。
+//! 注意：服务端白名单放行 `GET /api/v1/versions/**` 与 `POST /api/v1/versions/*/download-count`，
+//! 版本接口是公开接口——axiom-agent 的版本查询与签名地址请求**不携带 Authorization 头**，
+//! 产品编码经 `product_code` 查询参数上送，测试按此契约断言。
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -314,7 +315,7 @@ fn test_update_status_serde_matches_frontend_protocol() {
 // ==================== check_remote（检查更新） ====================
 
 /// 远端版本更高且有当前平台安装包 → UpdateAvailable；
-/// 校验 Bearer token、`product_code` 查询参数与 `X-Product-Code` 请求头
+/// 校验公开接口契约：无 Authorization 头、`product_code` 查询参数上送产品编码
 #[tokio::test]
 async fn test_check_remote_finds_update_available() {
     let server = MockUpdateServer::start(MockConfig {
@@ -325,7 +326,7 @@ async fn test_check_remote_finds_update_available() {
     })
     .await;
 
-    let status = check_remote("1.5.0", &server.base_url, "tok-1").await.unwrap();
+    let status = check_remote("1.5.0", &server.base_url).await.unwrap();
 
     assert!(
         matches!(&status, UpdateStatus::UpdateAvailable { version, version_id, release_date }
@@ -341,8 +342,16 @@ async fn test_check_remote_finds_update_available() {
         "query={}",
         reqs[0].query
     );
-    assert_eq!(reqs[0].authorization.as_deref(), Some("Bearer tok-1"));
-    assert_eq!(reqs[0].product_code.as_deref(), Some("axiom-agent"));
+    assert!(
+        reqs[0].authorization.is_none(),
+        "公开版本接口不应携带 Authorization 头: {:?}",
+        reqs[0].authorization
+    );
+    assert!(
+        reqs[0].product_code.is_none(),
+        "公开版本接口不依赖产品请求头: {:?}",
+        reqs[0].product_code
+    );
 }
 
 /// 服务端业务 404（无可用版本）→ UpToDate
@@ -356,7 +365,7 @@ async fn test_check_remote_up_to_date_on_business_404() {
     })
     .await;
 
-    let status = check_remote("1.5.0", &server.base_url, "tok-1").await.unwrap();
+    let status = check_remote("1.5.0", &server.base_url).await.unwrap();
 
     assert!(matches!(status, UpdateStatus::UpToDate), "实际状态: {status:?}");
 }
@@ -373,7 +382,7 @@ async fn test_check_remote_up_to_date_when_not_newer() {
         })
         .await;
 
-        let status = check_remote("1.5.0", &server.base_url, "tok-1").await.unwrap();
+        let status = check_remote("1.5.0", &server.base_url).await.unwrap();
 
         assert!(matches!(status, UpdateStatus::UpToDate), "remote={remote}, 实际状态: {status:?}");
     }
@@ -390,7 +399,7 @@ async fn test_check_remote_errors_when_version_number_missing() {
     })
     .await;
 
-    let err = check_remote("1.5.0", &server.base_url, "tok-1").await.unwrap_err();
+    let err = check_remote("1.5.0", &server.base_url).await.unwrap_err();
 
     assert!(err.to_string().contains("版本号"), "err={err}");
 }
@@ -406,7 +415,7 @@ async fn test_check_remote_errors_when_no_package_for_current_platform() {
     })
     .await;
 
-    let err = check_remote("1.5.0", &server.base_url, "tok-1").await.unwrap_err();
+    let err = check_remote("1.5.0", &server.base_url).await.unwrap_err();
 
     assert!(err.to_string().contains("暂无更新包"), "err={err}");
 }
@@ -434,7 +443,7 @@ async fn test_download_installer_from_remote() {
     let download_dir = data_dir.clone();
     let server_url = server.base_url.clone();
     let task = tokio::spawn(async move {
-        updater::download(download_shared, download_dir, server_url, "tok-2".into(), handle).await
+        updater::download(download_shared, download_dir, server_url, handle).await
     });
 
     // 下载期间轮询共享状态，观察 Downloading 进度上报
@@ -474,8 +483,16 @@ async fn test_download_installer_from_remote() {
         .iter()
         .find(|r| r.path == "/api/v1/versions/vid-100/download")
         .expect("未请求签名下载地址");
-    assert_eq!(download_req.authorization.as_deref(), Some("Bearer tok-2"));
-    assert_eq!(download_req.product_code.as_deref(), Some("axiom-agent"));
+    assert!(
+        download_req.authorization.is_none(),
+        "公开下载地址接口不应携带 Authorization 头: {:?}",
+        download_req.authorization
+    );
+    assert!(
+        download_req.product_code.is_none(),
+        "公开下载地址接口不依赖产品请求头: {:?}",
+        download_req.product_code
+    );
     assert!(
         download_req.query.contains(&format!("os_type={}", current_os_type())),
         "query={}",
@@ -501,7 +518,6 @@ async fn test_download_rejects_when_no_update_available() {
         shared.clone(),
         data_dir,
         "http://127.0.0.1:1".into(),
-        "tok-3".into(),
         handle,
     )
     .await;
@@ -533,7 +549,6 @@ async fn test_download_sets_error_status_on_file_http_failure() {
         shared.clone(),
         data_dir,
         server.base_url.clone(),
-        "tok-4".into(),
         handle,
     )
     .await;
@@ -565,7 +580,6 @@ async fn test_download_sets_error_status_when_download_url_missing() {
         shared.clone(),
         data_dir,
         server.base_url.clone(),
-        "tok-5".into(),
         handle,
     )
     .await;

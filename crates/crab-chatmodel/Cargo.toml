@@ -23,7 +23,7 @@ uuid = { version = "1", features = ["v4"] }
 # 时间
 chrono = { version = "0.4", features = ["serde"] }
 # 内部依赖
-crab-serverapi = { git = "https://gitee.com/person-ai/person-ai-index-rust-sdk.git", rev = "ddb2f8d4d1de8e8336d97b3df566fe0c7ffed0e9" }
+crab-serverapi = { git = "https://gitee.com/person-ai/person-ai-index-rust-sdk.git", rev = "0801d08a95830287eeca5b194dd475338e26f670" }
 # futures
 futures-util = "0.3"
 
