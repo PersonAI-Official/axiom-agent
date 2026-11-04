@@ -354,6 +354,15 @@ pub fn run_migrations(conn: &crab_storage::Connection) -> crab_storage::Result<(
     // 并给 ops_alert 补齐实体化列（entity_type / entity_id / rule_key，幂等加列）
     migrate_ops_resource(conn)?;
 
+    // SQLite 空间治理：存量库一次性转换 auto_vacuum=INCREMENTAL（新库在
+    // `DbPool::open` 建表前已设置，这里直接跳过）。转换必须在扩展加载之后、
+    // 且与设置 PRAGMA 处于同一条连接；失败或磁盘余量不足只告警，下次启动重试。
+    match crate::config::db_space::ensure_incremental_space(conn) {
+        Ok(true) => app_log("数据库空间回收已启用（auto_vacuum=INCREMENTAL）"),
+        Ok(false) => {}
+        Err(e) => app_log(&format!("数据库空间回收转换失败（不影响启动）：{e}")),
+    }
+
     Ok(())
 }
 
@@ -1765,6 +1774,16 @@ pub fn run() {
             // 3.1.1b 启动数据源指标采集器与聚合器（03-后端模块设计 §4.13 / §4.13b）
             app_state.ops_db_metric_collector.start();
             app_state.db_metric_aggregator.start();
+
+            // 3.1.1b-2 SQLite 空闲页巡检：每 5 分钟最多增量回收 1024 页（≈4 MiB），
+            // 回收指标 / 聚合 / 采集日志按保留期删除后残留的 freelist；
+            // 存量库的一次性 auto_vacuum 转换已在 run_migrations 末尾完成
+            {
+                let maintenance = Arc::new(crate::config::db_space::DbSpaceMaintenance::new(
+                    app_state.db.clone(),
+                ));
+                maintenance.start();
+            }
 
             // 3.1.1c 启动中间件 / 应用采集器（15-设计 §4：协议 / HTTP / SSH 三通道，
             // 周期读 opsResourceCollectIntervalSec，默认 60s；图库不可用时仅拓扑视图降级）

@@ -11,6 +11,7 @@ pub mod db_confirm;
 pub mod db_metric_aggregator;
 pub mod db_metric_collector;
 pub mod db_scan_queries;
+pub mod db_space;
 pub mod db_sql_risk_judge;
 pub mod file_backup;
 pub mod handler_context;

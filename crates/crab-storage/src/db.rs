@@ -60,6 +60,7 @@ impl DbPool {
     /// 异步完成，在此之前异步查询会阻塞等待就绪信号。
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
+        apply_space_pragmas(&conn);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             ready: Arc::new(DbReady::new(false)),
@@ -69,6 +70,7 @@ impl DbPool {
     /// 打开 SQLite 数据库文件，不加载扩展（直接就绪，用于迁移等场景）
     pub fn open_plain(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
+        apply_space_pragmas(&conn);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             ready: Arc::new(DbReady::new(true)),
@@ -227,6 +229,20 @@ impl DbPool {
         })
         .await
         .map_err(|e| StorageError::Other(e.to_string()))?
+    }
+}
+
+/// 打开连接后统一开启增量空间回收（`auto_vacuum=INCREMENTAL`）
+///
+/// - **新库**：此时还没有任何表，PRAGMA 立即写入文件头生效，从建库起
+///   DELETE 产生的空闲页就能被 `incremental_vacuum` 回收；
+/// - **存量库**：非空库的 PRAGMA 只是当前连接的挂起设置（关闭连接即丢失），
+///   真正的格式转换由上层 `db_space::ensure_incremental_space` 在迁移末尾
+///   用**同一条连接**执行 `VACUUM` 完成；
+/// - 失败只告警不阻断启动：库仍按 SQLite 默认 NONE 运行，行为与改动前一致。
+fn apply_space_pragmas(conn: &Connection) {
+    if let Err(error) = crate::space::set_incremental_mode(conn) {
+        tracing::warn!(%error, "设置 auto_vacuum=INCREMENTAL 失败，继续使用 SQLite 默认值");
     }
 }
 

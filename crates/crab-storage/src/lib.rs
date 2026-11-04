@@ -14,11 +14,13 @@ pub mod entity;
 pub mod error;
 pub mod ffi;
 pub mod mapper;
+pub mod space;
 
 // 重新导出常用类型
 pub use db::DbPool;
 pub use error::{Result, StorageError};
 pub use rusqlite::Connection;
+pub use space::SpaceStats;
 
 // 重新导出实体类型
 pub use entity::{

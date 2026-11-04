@@ -45,6 +45,8 @@ chrono = "0.4"
 parking_lot = "0.12"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
+# 磁盘余量探测：存量库 VACUUM 前判断是否有 2 倍库文件的空闲空间（已有传递依赖，不新增 crate）
+fs2 = "0.4"
 url = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"

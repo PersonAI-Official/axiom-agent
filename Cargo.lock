@@ -450,6 +450,7 @@ dependencies = [
  "crab-storage",
  "embed-resource",
  "encoding_rs",
+ "fs2",
  "futures-util",
  "grafeo",
  "image",
