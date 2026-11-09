@@ -234,18 +234,44 @@ impl TauriToolLocalExecHandler {
             p
         });
 
-        let mut process = new_shell_command(command, dir.unwrap_or_else(|| std::path::PathBuf::from(".")));
-
         // 注入当前智能体的密钥为环境变量（变量名=密钥名称），供脚本按名引用；
         // 密钥值仅存在于子进程环境中，不写入日志与输出；无 Tokio 运行时上下文时跳过注入
+        let mut keys = Vec::new();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            if let Ok(keys) = tokio::task::block_in_place(|| {
+            if let Ok(loaded) = tokio::task::block_in_place(|| {
                 handle.block_on(self.secret_key_mapper.list(100))
             }) {
-                for key in keys {
-                    process.env(key.name, key.content);
-                }
+                keys = loaded;
             }
+        }
+
+        // Linux 的图形进程没有终端，sudo 无法交互输入密码。仅处理以 sudo 开头的
+        // 命令；先通过 stdin 验证，再清除 shell 变量并关闭 stdin 后执行原命令。
+        #[cfg(target_os = "linux")]
+        let sudo_password = keys.iter().find(|key| key.name == "SUDO_PASSWORD")
+            .map(|key| key.content.clone())
+            .filter(|password| !password.is_empty() && !password.contains(['\n', '\r']));
+        #[cfg(target_os = "linux")]
+        let use_sudo_password = sudo_password.is_some()
+            && command.trim_start().strip_prefix("sudo").is_some_and(|rest| rest.starts_with(char::is_whitespace))
+            && !command.trim_start().split_whitespace().skip(1).next().is_some_and(|arg| arg == "-n" || arg == "--non-interactive");
+        #[cfg(target_os = "linux")]
+        let shell_command = if use_sudo_password {
+            format!("IFS= read -r AXIOM_SUDO_INPUT || exit 1; printf '%s\\n' \"$AXIOM_SUDO_INPUT\" | sudo -S -p '' -v || exit $?; unset AXIOM_SUDO_INPUT; exec </dev/null;\n{command}\nAXIOM_SUDO_STATUS=$?; exit \"$AXIOM_SUDO_STATUS\"")
+        } else { command.to_string() };
+        #[cfg(not(target_os = "linux"))]
+        let shell_command = command.to_string();
+        let mut process = new_shell_command(&shell_command, dir.unwrap_or_else(|| std::path::PathBuf::from(".")));
+        #[cfg(target_os = "linux")]
+        process.env_remove("SUDO_PASSWORD");
+        for key in keys {
+            #[cfg(target_os = "linux")]
+            if key.name == "SUDO_PASSWORD" { continue; }
+            process.env(key.name, key.content);
+        }
+        #[cfg(target_os = "linux")]
+        if use_sudo_password {
+            process.stdin(std::process::Stdio::piped());
         }
 
         // 注入 bundled 运行时（node/python）到 PATH，使脚本可直接使用 node/python 命令
@@ -256,10 +282,22 @@ impl TauriToolLocalExecHandler {
             }
         }
 
-        let child = match process.spawn() {
+        #[allow(unused_mut)] // Linux 需要写入 sudo stdin
+        let mut child = match process.spawn() {
             Ok(c) => c,
             Err(e) => return Err(format!("命令执行失败: {}", e)),
         };
+        #[cfg(target_os = "linux")]
+        if use_sudo_password {
+            use std::io::Write;
+            if let Some(mut stdin) = child.stdin.take() {
+                if let Err(e) = writeln!(stdin, "{}", sudo_password.as_deref().unwrap_or_default()) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("向 sudo 提供密码失败: {e}"));
+                }
+            }
+        }
 
         let execution_id = uuid::Uuid::new_v4().to_string();
         let execution = Arc::new(CommandExecution {

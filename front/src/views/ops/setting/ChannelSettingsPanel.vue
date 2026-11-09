@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import ChannelDisplayPanel from './ChannelDisplayPanel.vue'
 import WeixinChannelPanel from './WeixinChannelPanel.vue'
 
@@ -39,7 +40,11 @@ const displayPanelRef = ref<any>(null)
 
 const load = async () => {
     await weixinPanelRef.value?.load?.()
-    await displayPanelRef.value?.load?.()
+    try {
+        await displayPanelRef.value?.load?.()
+    } catch (error: any) {
+        ElMessage.error(error?.msg || error?.message || '加载渠道消息展示配置失败')
+    }
 }
 
 const stopPolling = () => {

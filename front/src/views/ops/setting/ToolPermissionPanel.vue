@@ -63,6 +63,8 @@ const getPermission = (toolName: string): string => {
     // 兼容旧词表：allow→run，deny→no
     if (value === 'allow') return 'run'
     if (value === 'deny') return 'no'
+    // 后端对 MCP 管理工具默认 Ask，界面必须展示相同的实际默认值。
+    if (!value && ['addMcpServer', 'updateMcpServer', 'deleteMcpServer'].includes(toolName)) return 'ask'
     return value || 'run'
 }
 

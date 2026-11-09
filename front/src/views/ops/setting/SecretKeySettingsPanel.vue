@@ -253,6 +253,7 @@ watch(() => [props.visible, props.active], async ([visible, active]) => {
                 <div>
                     <div class="section-title">密钥配置</div>
                     <div class="hint">用于维护可在系统内引用的密钥内容，支持新增、编辑基础信息、单独更新内容和删除。</div>
+                    <div class="hint">Linux 本机命令以 sudo 开头时，可新增名称为 SUDO_PASSWORD 的密钥用于验证；不适用于远程服务器和 sudo -n。</div>
                 </div>
                 <div class="panel-actions">
                     <el-button :icon="RefreshRight" :loading="loading" :disabled="loading || saving" @click="loadList(true)">刷新</el-button>

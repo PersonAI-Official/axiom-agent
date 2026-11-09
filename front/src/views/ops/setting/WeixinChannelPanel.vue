@@ -109,7 +109,7 @@ const applyConfig = (res: any, syncEnabled = false) => {
     if (syncEnabled) {
         enabled.value = Boolean(res?.enabled)
     }
-    tokenConfigured.value = Boolean(res?.tokenConfigured)
+    tokenConfigured.value = Boolean(res?.configured ?? res?.tokenConfigured)
     clientRunning.value = Boolean(res?.clientRunning)
     baseUrl.value = String(res?.baseUrl || '')
     accountId.value = String(res?.accountId || '')
@@ -119,9 +119,9 @@ const applyConfig = (res: any, syncEnabled = false) => {
 }
 
 const applyStatus = (res: any) => {
-    qrStatus.value = String(res?.status || (tokenConfigured.value ? 'confirmed' : 'idle'))
+    qrStatus.value = res?.status === 'success' ? 'confirmed' : String(res?.status || (tokenConfigured.value ? 'confirmed' : 'idle'))
     qrcode.value = String(res?.qrcode || '')
-    qrcodeUrl.value = String(res?.qrcodeUrl || '')
+    qrcodeUrl.value = String(res?.qrUrl || res?.qrcodeUrl || '')
     // 绑定状态以配置回读为准，状态轮询只做「升级为已绑定」，避免未启动扫码会话时把已绑定误判为未绑定
     if (res?.tokenConfigured === true) {
         tokenConfigured.value = true

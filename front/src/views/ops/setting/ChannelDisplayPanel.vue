@@ -21,12 +21,15 @@ const $api = apiList as {
 // 两个开关相互独立、互不联动；默认关闭（后端未返回该字段时按 false）
 const showThinkingSummary = ref(false)
 const showToolProgress = ref(false)
+const loaded = ref(false)
 
 /** 进入通道配置页时以后端值为准（严格 `=== true`：缺失 / null / 非布尔一律按 false） */
 const load = async () => {
+    loaded.value = false
     const res = await $api.config.getChannelDisplayConfig()
     showThinkingSummary.value = res?.showThinkingSummary === true
     showToolProgress.value = res?.showToolProgress === true
+    loaded.value = true
 }
 
 /**
@@ -34,10 +37,10 @@ const load = async () => {
  * `false` 是**有效值**（＝关闭），因此这里总是显式上报两个键，交由既有保存流程提交；
  * 「缺失＝不覆盖」是后端对**未传字段**的语义，不影响本载荷。
  */
-const getPayload = () => ({
+const getPayload = () => loaded.value ? ({
     showThinkingSummary: showThinkingSummary.value,
     showToolProgress: showToolProgress.value
-})
+}) : undefined
 
 defineExpose({
     load,
