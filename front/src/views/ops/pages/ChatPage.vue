@@ -1438,16 +1438,29 @@ const selectedDatasourceIds = computed(() => chat.current?.datasourceIds ?? [])
 
 // 刷新目标资源列表（服务器 + 数据源）
 const resourcesRefreshing = ref(false)
-async function refreshResources() {
+async function refreshResources(notify = false) {
     if (resourcesRefreshing.value) return
     resourcesRefreshing.value = true
     try {
         await Promise.all([servers.load(), datasources.load()])
     } catch {
-        // 加载失败静默处理，保持现有列表
+        // 加载失败静默处理，保持现有列表；用户手动点「刷新」时给出提示，
+        // 避免把「刷新失败」误当成「列表已是最新」
+        if (notify) ElMessage.warning('目标资源列表刷新失败，请稍后重试')
     } finally {
         resourcesRefreshing.value = false
     }
+}
+
+/** 进入对话页兜底加载一次：store 为空时（刚启动且没进过服务器/数据源页面）已绑定会话连名称都解析不出来 */
+async function ensureResources() {
+    if (servers.servers.length && datasources.datasources.length) return
+    await refreshResources()
+}
+
+// 展开目标资源下拉即静默刷新：启动后直接新建会话时，列表不能是空的/过期的
+function onResourcesOpen() {
+    void refreshResources()
 }
 
 const selectedServers = computed(() =>
@@ -1719,6 +1732,7 @@ onMounted(() => {
     void chat.init()
     void initSender()
     void loadModelOptions()
+    void ensureResources()
     // 技能变更（技能页安装/导入/删除、对话内智能体工具增删）时刷新输入框 / 候选
     if (isTauri) {
         listen('skills-changed', () => { void refreshTriggerOptions() })
@@ -1828,7 +1842,8 @@ onBeforeUnmount(() => {
             :datasources="datasources.datasources"
             :refreshing="resourcesRefreshing"
             @change="chat.bindTargets"
-            @refresh="refreshResources"
+            @refresh="refreshResources(true)"
+            @open="onResourcesOpen"
           />
         </div>
       </div>

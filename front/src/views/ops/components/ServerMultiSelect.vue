@@ -15,6 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   change: [serverIds: string[], datasourceIds: string[]]
   refresh: []
+  open: []
 }>()
 
 const open = ref(false)
@@ -63,6 +64,16 @@ const filteredDatasources = computed(() => {
     )
 })
 
+/** 展开下拉：通知父组件拉取最新资源列表（组件自身不持有数据源，必须由持有 store 的页面刷新） */
+function toggleOpen() {
+    open.value = !open.value
+    if (open.value) {
+        // 每次展开都拿到最新列表，避免上次的搜索词把新列表过滤成「无匹配资源」
+        kw.value = ''
+        emit('open')
+    }
+}
+
 function toggle(id: string) {
     const set = new Set(props.modelValue)
     if (set.has(id)) set.delete(id)
@@ -103,7 +114,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 <template>
   <div ref="rootRef" class="server-multi-select" @keydown.esc="open = false">
     <!-- 触发按钮 -->
-    <button class="trigger" :class="{ 'trigger--open': open }" :aria-label="selectedCount ? `选择目标资源，已选 ${selectedCount} 项` : '选择目标资源'" :aria-expanded="open" :title="selectedNames || summary" @click="open = !open">
+    <button class="trigger" :class="{ 'trigger--open': open }" :aria-label="selectedCount ? `选择目标资源，已选 ${selectedCount} 项` : '选择目标资源'" :aria-expanded="open" :title="selectedNames || summary" @click="toggleOpen">
       <ServerIcon :size="13" :class="selectedCount ? 'ops-tone-accent' : 'ops-text-faint'" />
       <span class="ops-mono trigger-text">{{ summary }}</span>
       <span v-if="selectedCount" class="count-badge">{{ selectedCount }}</span>
@@ -183,7 +194,9 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
             <span class="resource-status" :class="`resource-status--${d.status}`">{{ d.status === 'warning' ? '在线·告警' : serverStatusMeta[d.status].label }}</span>
             <input type="checkbox" class="sr-only" :checked="datasourceIds.includes(d.id)" @change="toggleDs(d.id)" />
           </label>
-          <div v-if="!filteredServers.length && !filteredDatasources.length" class="empty">无匹配资源</div>
+          <div v-if="!filteredServers.length && !filteredDatasources.length" class="empty">
+            {{ refreshing ? '正在获取最新资源…' : '无匹配资源' }}
+          </div>
         </div>
         <div class="dropdown-foot">
           <span class="ops-mono-tag ops-text-muted">已选 {{ selectedCount }} 项</span>
