@@ -152,7 +152,14 @@ impl ChannelHandler for AgentChannelHandler {
         // 锁顺序固定为 chat_stop_flags → chat_agent_registry，不得反向获取
         {
             let mut flags = self.run_data.chat_stop_flags.lock().await;
-            if flags.contains_key(&quest_id) || self.run_data.chat_agent_registry.is_running(&quest_id).await {
+            // 注册表同时保存运行与暂停实例；暂停需要人工处理，单纯等待不会结束。
+            if let Some(agent) = self.run_data.chat_agent_registry.get(&quest_id).await {
+                if agent.is_awaiting_user_input() {
+                    return Ok(channel_pause_reply(&agent).await.to_string());
+                }
+                return Ok("智能体正在运行中，请等待完成后再试".to_string());
+            }
+            if flags.contains_key(&quest_id) {
                 return Ok("智能体正在运行中，请等待完成后再试".to_string());
             }
             flags.insert(quest_id.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
@@ -224,7 +231,28 @@ impl ChannelHandler for AgentChannelHandler {
             .run_agent(&chat_agent, &conversation_id, &msg.content, vec![])
             .await;
 
-        tracing::info!("[channel] 智能体运行完成 agent_id={}", agent_id);
+        tracing::info!(
+            "[channel] 智能体本轮退出: quest_id={}, agent_id={}, awaiting_user_input={}, suspended={}, result_len={}",
+            quest_id,
+            agent_id,
+            chat_agent.is_awaiting_user_input(),
+            chat_agent.is_suspended(),
+            result.len()
+        );
+
+        // 暂停时引擎可能返回空字符串；明确说明恢复方式，避免渠道显示「（无回复）」。
+        let result = if chat_agent.is_awaiting_user_input() {
+            let notice = channel_pause_reply(&chat_agent).await;
+            if result.trim().is_empty() {
+                notice.to_string()
+            } else {
+                format!("{result}\n\n{notice}")
+            }
+        } else if result.trim().is_empty() && chat_agent.is_suspended() {
+            "任务已挂起，正在等待子任务完成或工具权限确认，请在桌面端的对应渠道会话中查看进度；也可发送 /新会话 开始新对话。".to_string()
+        } else {
+            result
+        };
 
         // 5. 清理 stop_flag（含暂停保留 registry 的情况）
         {
@@ -241,6 +269,15 @@ impl ChannelHandler for AgentChannelHandler {
         }
 
         Ok(result)
+    }
+}
+
+/// 兼容已暂停的旧渠道会话；不把渠道普通追问当作工具执行许可。
+async fn channel_pause_reply(agent: &crab_chatagent::ChatAgent) -> &'static str {
+    if !agent.pending_permission_all_resolved().await {
+        "当前任务正在等待工具权限确认，请在桌面端的对应渠道会话中确认或拒绝；也可发送 /新会话 开始新对话。"
+    } else {
+        "当前任务正在等待回答，请在桌面端的对应渠道会话中提交回答；也可发送 /新会话 开始新对话。"
     }
 }
 

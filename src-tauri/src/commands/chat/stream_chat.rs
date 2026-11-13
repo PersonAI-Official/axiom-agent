@@ -919,10 +919,14 @@ pub async fn build_chat_agent_only(
     // 定时巡检会话（operator='agent-cron'）只做远程服务端监控分析与指标采集，
     // 工具构建时剔除本机工具分类（脚本执行/本地文件读写）
     let cron_inspection = data.ops_handlers.current_operator() == "agent-cron";
-    // 告警联动排查（agent-auto）/ 告警分析处理（agent-report）为无人值守自动化流程：
-    // 全程无人工参与，禁用 askUser 交互工具（避免智能体暂停空等用户回答）
+    // 渠道没有 askUser 卡片提交入口，澄清问题使用普通文本回复，下一条入站按正常对话处理。
+    // 按 quest_id 判断以覆盖渠道初次运行、桌面续跑与委派重建，子智能体沿用同一工具分类。
+    // 告警联动排查（agent-auto）/ 告警分析处理（agent-report）同样禁用 askUser，
+    // 避免智能体暂停空等用户回答。
     let operator = data.ops_handlers.current_operator();
-    let ask_user_disabled = operator == "agent-auto" || operator == "agent-report";
+    let ask_user_disabled = quest_id.starts_with("channel-")
+        || operator == "agent-auto"
+        || operator == "agent-report";
     // 使用等级（system_config 的 usageLevel）：裁剪监控告警/定时任务/技能与 MCP 等工具分类
     let usage_level = crate::config::usage_level::read_usage_level(&data.system_config_mapper).await;
     // 会话记忆范围：当前会话绑定的主机资源（ops_chat_session.server_ids）。
@@ -1081,7 +1085,7 @@ pub async fn build_chat_agent_only(
         .default_visible_tool_names(
             MAIN_AGENT_DEFAULT_VISIBLE_TOOLS
                 .iter()
-                // 无人值守流程 askUser 未注册，常驻可见清单同步剔除（避免解析时告警）
+                // 渠道/无人值守流程 askUser 未注册，常驻可见清单同步剔除
                 .filter(|s| !(ask_user_disabled && **s == "askUser"))
                 .map(|s| s.to_string())
                 .collect(),
