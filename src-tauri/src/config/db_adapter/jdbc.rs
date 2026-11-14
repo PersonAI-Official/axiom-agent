@@ -1,4 +1,4 @@
-//! JDBC bridge for OceanBase, DM8 and Oracle. The helper is a local child process:
+//! JDBC bridge for OceanBase, DM8, KingbaseES and Oracle. The helper is a local child process:
 //! credentials and commands travel over private stdio; it never listens on a port.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -44,6 +44,7 @@ impl DatabaseAdapter for JdbcAdapter {
         match self.db_type {
             DbType::Oceanbase => 2883,
             DbType::Dameng8 => 5236,
+            DbType::Kingbase => 54321,
             DbType::Oracle => 1521,
             _ => 0,
         }
@@ -183,6 +184,7 @@ impl JdbcConnection {
         let driver = runtime.join("jdbc").join(match cfg.db_type {
             DbType::Oceanbase => "oceanbase-client-2.4.18.jar",
             DbType::Dameng8 => "DmJdbcDriver8-8.1.5.45.jar",
+            DbType::Kingbase => "kingbase8-9.0.1.jar",
             DbType::Oracle => "ojdbc11-23.26.3.0.0.jar",
             _ => return Err("JDBC 类型无效".into()),
         });
@@ -242,14 +244,24 @@ impl JdbcConnection {
                 secrets: vec![cfg.credential.clone(), b64(&cfg.credential)],
             }),
         };
-        let identifier = serde_json::from_str::<serde_json::Value>(&cfg.driver_params)
-            .ok()
-            .and_then(|v| {
-                v.get("oracleIdentifier")
-                    .and_then(|s| s.as_str())
-                    .map(str::to_owned)
+        // 每种方言在 driver_params 里各有一个「标识」字段：Oracle 区分 service/sid，
+        // KingbaseES 指定连接后的默认模式（search_path）；其余类型不需要。
+        let (field, fallback) = match cfg.db_type {
+            DbType::Oracle => (Some("oracleIdentifier"), "service"),
+            DbType::Kingbase => (Some("kingbaseSchema"), ""),
+            _ => (None, ""),
+        };
+        let identifier = field
+            .and_then(|name| {
+                serde_json::from_str::<serde_json::Value>(&cfg.driver_params)
+                    .ok()
+                    .and_then(|v| {
+                        v.get(name)
+                            .and_then(|s| s.as_str())
+                            .map(str::to_owned)
+                    })
             })
-            .unwrap_or_else(|| "service".to_string());
+            .unwrap_or_else(|| fallback.to_string());
         let request = format!(
             "CONNECT\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             cfg.db_type.as_str(),
@@ -505,6 +517,10 @@ impl MetricCapability for JdbcMetrics {
                 "threads_running",
             )),
             DbType::Dameng8 => Some(("SELECT COUNT(*) FROM V$SESSIONS", "active_conns")),
+            DbType::Kingbase => Some((
+                "SELECT COUNT(*) FROM pg_stat_activity WHERE state = 'active'",
+                "threads_running",
+            )),
             DbType::Oceanbase if pairs.is_empty() => {
                 Some(("SELECT COUNT(*) FROM GV$OB_PROCESSLIST", "active_conns"))
             }
@@ -514,7 +530,10 @@ impl MetricCapability for JdbcMetrics {
             if let Ok(rows) = conn.query_rows(sql, &[], 1) {
                 if let Some(value) = rows.first().and_then(|r| r.values.first()) {
                     pairs.push((metric.into(), value.to_display_string()));
-                    if matches!(self.db_type, DbType::Dameng8 | DbType::Oceanbase) {
+                    if matches!(
+                        self.db_type,
+                        DbType::Dameng8 | DbType::Kingbase | DbType::Oceanbase
+                    ) {
                         pairs.push(("threads_running".into(), value.to_display_string()));
                     }
                 }

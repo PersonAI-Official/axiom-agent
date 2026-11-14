@@ -248,7 +248,7 @@ impl DatasourceConnectionPool {
             Err(error) => {
                 if matches!(
                     cfg.db_type,
-                    DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle
+                    DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle
                 ) {
                     self.disconnect(&cfg.id).await;
                 }

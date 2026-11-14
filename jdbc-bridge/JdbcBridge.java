@@ -16,6 +16,7 @@ public final class JdbcBridge {
         switch (type) {
             case "oceanbase" -> Class.forName("com.oceanbase.jdbc.Driver");
             case "dameng8" -> Class.forName("dm.jdbc.driver.DmDriver");
+            case "kingbase" -> Class.forName("com.kingbase8.Driver");
             case "oracle" -> Class.forName("oracle.jdbc.OracleDriver");
             default -> throw new IllegalArgumentException("Unsupported JDBC type: " + type);
         }
@@ -51,6 +52,11 @@ public final class JdbcBridge {
                 loadDriver(type);
                 url = "jdbc:dm://" + host + ":" + port;
             }
+            case "kingbase" -> {
+                loadDriver(type);
+                // KingbaseES V8 默认端口 54321；database 为数据库名，模式由 search_path 指定
+                url = "jdbc:kingbase8://" + host + ":" + port + "/" + database;
+            }
             case "oracle" -> {
                 loadDriver(type);
                 boolean sid = identifier.equals("sid");
@@ -73,6 +79,15 @@ public final class JdbcBridge {
                 String schema = database.matches("[A-Za-z_][A-Za-z0-9_]*") ? database
                     : "\"" + database.replace("\"", "\"\"") + "\"";
                 statement.execute("SET SCHEMA " + schema);
+            }
+        }
+        if (type.equals("kingbase") && !identifier.isBlank()) {
+            // 连接后的默认模式（与 DM 的 SET SCHEMA 同理）；仅接受简单标识符或做引号转义
+            try (Statement statement = connection.createStatement()) {
+                statement.setQueryTimeout(10);
+                String schema = identifier.matches("[A-Za-z_][A-Za-z0-9_$]*") ? identifier
+                    : "\"" + identifier.replace("\"", "\"\"") + "\"";
+                statement.execute("SET search_path TO " + schema);
             }
         }
         return "OK\tCONNECT";

@@ -12,6 +12,7 @@
 
 pub mod mariadb;
 pub mod doris;
+pub mod greatdb;
 pub mod jdbc;
 pub mod metadata;
 pub mod mssql;
@@ -37,6 +38,10 @@ pub enum DbType {
     Doris,
     Oceanbase,
     Dameng8,
+    /// 人大金仓 KingbaseES（V8，经 JDBC 桥）
+    Kingbase,
+    /// 万里数据库 GreatDB（MySQL 协议兼容，原生适配器）
+    Greatdb,
     Oracle,
 }
 
@@ -52,6 +57,8 @@ impl DbType {
             DbType::Doris => "doris",
             DbType::Oceanbase => "oceanbase",
             DbType::Dameng8 => "dameng8",
+            DbType::Kingbase => "kingbase",
+            DbType::Greatdb => "greatdb",
             DbType::Oracle => "oracle",
         }
     }
@@ -67,7 +74,9 @@ impl DbType {
             "redis" => Some(DbType::Redis),
             "doris" => Some(DbType::Doris),
             "oceanbase" => Some(DbType::Oceanbase),
-            "dameng8" | "dm8" => Some(DbType::Dameng8),
+            "dameng8" | "dm8" | "dameng" | "dm" => Some(DbType::Dameng8),
+            "kingbase" | "kingbase8" | "kingbasees" | "kb8" => Some(DbType::Kingbase),
+            "greatdb" | "great_db" | "wanli" => Some(DbType::Greatdb),
             "oracle" => Some(DbType::Oracle),
             _ => None,
         }
@@ -311,7 +320,7 @@ impl Default for AdapterRegistry {
     }
 }
 
-/// 构建默认适配器工厂：六种原生适配器 + 三种 JDBC 方言（Redis 不在此列，见函数内注释）
+/// 构建默认适配器工厂：七种原生适配器 + 四种 JDBC 方言（Redis 不在此列，见函数内注释）
 pub fn build_default_registry(resource_dir: &std::path::Path) -> AdapterRegistry {
     let mut registry = AdapterRegistry::new();
     registry.register(Arc::new(mysql::MysqlAdapter::new()));
@@ -323,7 +332,13 @@ pub fn build_default_registry(resource_dir: &std::path::Path) -> AdapterRegistry
     // 这里不再注册 Redis 适配器：新建/采集 redis 数据源会以「未注册类型」失败，
     // 存量行由 migrations/V1_1_8 迁入 ops_resource 后删除。
     registry.register(Arc::new(doris::DorisAdapter::new()));
-    for db_type in [DbType::Oceanbase, DbType::Dameng8, DbType::Oracle] {
+    registry.register(Arc::new(greatdb::GreatdbAdapter::new()));
+    for db_type in [
+        DbType::Oceanbase,
+        DbType::Dameng8,
+        DbType::Kingbase,
+        DbType::Oracle,
+    ] {
         registry.register(Arc::new(jdbc::JdbcAdapter::new(db_type, resource_dir.to_path_buf())));
     }
     registry
@@ -400,6 +415,8 @@ mod tests {
             DbType::Doris,
             DbType::Oceanbase,
             DbType::Dameng8,
+            DbType::Kingbase,
+            DbType::Greatdb,
             DbType::Oracle,
         ] {
             assert_eq!(DbType::from_str(t.as_str()), Some(t));
@@ -440,19 +457,21 @@ mod tests {
         let registry = build_default_registry(std::path::Path::new("."));
         let mut types = registry.supported_types();
         types.sort_by_key(|t| t.as_str());
-        // 六种原生适配器（mysql / mariadb / postgresql / sqlite / mssql / doris）
-        // + 三种 JDBC 方言（oceanbase / dameng8 / oracle）；Redis 已迁至「中间件与应用」，
+        // 七种原生适配器（mysql / mariadb / postgresql / sqlite / mssql / doris / greatdb）
+        // + 四种 JDBC 方言（oceanbase / dameng8 / kingbase / oracle）；Redis 已迁至「中间件与应用」，
         // 不再是数据源类型（见 build_default_registry 注释）
         let names: Vec<&str> = types.iter().map(|t| t.as_str()).collect();
         assert_eq!(
             names,
             vec![
-                "dameng8", "doris", "mariadb", "mssql", "mysql", "oceanbase", "oracle",
-                "postgresql", "sqlite"
+                "dameng8", "doris", "greatdb", "kingbase", "mariadb", "mssql", "mysql",
+                "oceanbase", "oracle", "postgresql", "sqlite"
             ]
         );
         assert!(registry.get_by_str("postgresql").is_ok());
         assert!(registry.get_by_str("oracle").is_ok());
+        assert!(registry.get_by_str("kingbase8").is_ok());
+        assert!(registry.get_by_str("greatdb").is_ok());
         assert!(registry.get_by_str("redis").is_err());
     }
 }

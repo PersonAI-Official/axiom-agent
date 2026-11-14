@@ -1232,7 +1232,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
         // 方言只读 SQL（§10.2）：MySQL 8 用 performance_schema.data_lock_waits 关联阻塞方，
         // 旧版本无该视图时回退 innodb_trx 的 LOCK WAIT 清单；PG 用 pg_stat_activity + pg_blocking_pids
         let rows: Vec<DbRow> = match cfg.db_type {
-            DbType::Mysql | DbType::Mariadb => {
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => {
                 let sql = "SELECT r.trx_mysql_thread_id AS waiting_session, \
                            b.trx_mysql_thread_id AS blocking_session, \
                            r.trx_state AS waiting_state, \
@@ -1398,7 +1398,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
 
         // 方言只读 SQL（§10.2；top_n 已夹紧为整数，直接内联 LIMIT 避免方言占位符差异）
         let sql = match cfg.db_type {
-            DbType::Mysql | DbType::Mariadb => format!(
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => format!(
                 "SELECT DIGEST_TEXT AS sql_text, SCHEMA_NAME AS schema_name, \
                  COUNT_STAR AS exec_count, \
                  SUM_TIMER_WAIT/1000000000 AS total_ms, AVG_TIMER_WAIT/1000000000 AS avg_ms, \
@@ -1505,7 +1505,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
             },
         };
         let display_sql = match cfg.db_type {
-            DbType::Mysql | DbType::Mariadb => {
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => {
                 if kill_query {
                     format!("KILL QUERY {session_id}")
                 } else {
@@ -1545,7 +1545,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
                 let sid = if kill_query
                     && matches!(
                         cfg.db_type,
-                        DbType::Mysql | DbType::Mariadb | DbType::Postgresql
+                        DbType::Mysql | DbType::Mariadb | DbType::Greatdb | DbType::Postgresql
                     ) {
                     format!("query:{}", session_id.trim())
                 } else {
@@ -1612,7 +1612,7 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
         };
         // max_connections 已校验为整数，内联拼接无注入面（不支持参数化 SET/ALTER SYSTEM）
         let (display_sql, message) = match cfg.db_type {
-            DbType::Mysql | DbType::Mariadb => (
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => (
                 format!("SET GLOBAL max_connections = {max_connections}"),
                 format!(
                     "已将运行期最大连接数调整为 {max_connections}（重启后失效，持久化需修改配置文件）"

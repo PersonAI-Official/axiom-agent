@@ -7,6 +7,8 @@ export const DB_TYPES = [
     { value: 'doris', label: 'Apache Doris', port: 9030 },
     { value: 'oceanbase', label: 'OceanBase', port: 2883 },
     { value: 'dameng8', label: '达梦8', port: 5236 },
+    { value: 'kingbase', label: '金仓 KingbaseES', port: 54321 },
+    { value: 'greatdb', label: '万里 GreatDB', port: 3306 },
     { value: 'oracle', label: 'Oracle', port: 1521 },
 ] as const
 
@@ -21,6 +23,7 @@ export function dbActivityLabel(type: string): string {
     switch (type) {
     case 'doris': return '活动查询'
     case 'dameng8': return '会话'
+    case 'kingbase': return '活动会话'
     case 'oracle': return '活动会话'
     case 'oceanbase': return '活动查询／会话'
     default: return 'SQL 执行线程'

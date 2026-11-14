@@ -821,7 +821,7 @@ impl OpsDbMetricCollector {
                 let (collect_result, sqls) = match collect_attempt {
                     Ok(Ok(result)) => result,
                     Ok(Err(e)) => return Err(format!("指标采集任务异常: {e}")),
-                    Err(_) if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) => {
+                    Err(_) if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle) => {
                         let pool = self.datasource_pool.clone();
                         let id = ds.id.clone();
                         tokio::spawn(async move { pool.disconnect(&id).await; });
@@ -843,7 +843,7 @@ impl OpsDbMetricCollector {
                     300,
                 );
                 let mut raw = parse_raw_sample(&pairs);
-                if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+                if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle) {
                     let mut extra = raw.extra_json.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()).unwrap_or_else(|| serde_json::json!({}));
                     if let Some(object) = extra.as_object_mut() {
                         let mut keys = pairs.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>();
@@ -871,7 +871,7 @@ impl OpsDbMetricCollector {
                         || (prev_raw.as_ref().and_then(|p| p.slow_queries_total).is_some() && raw.slow_queries_total.is_some());
                     (apply_counter_diffs(prev_raw.as_ref(), &raw, elapsed_secs), qps_available, slow_available)
                 };
-                if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+                if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle) {
                     if let Some(extra) = raw.extra_json.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
                         let mut extra = extra;
                         if let Some(keys) = extra.get_mut("available_metrics").and_then(|v| v.as_array_mut()) {
@@ -884,7 +884,7 @@ impl OpsDbMetricCollector {
 
                 // 阈值告警（仅完整采集路径判定；探测路径不判定防误报）；
                 // 告警链路仅高级运行，低等级只采集指标供页面展示
-                if alerts_enabled && !matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+                if alerts_enabled && !matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle) {
                     self.check_alerts(ds, &raw, &diffed, &config.thresholds)
                         .await;
                 }

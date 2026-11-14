@@ -16,9 +16,11 @@ pub fn list_tables(cfg: &DatasourceConfig, max_rows: usize) -> (String, Vec<DbVa
     match cfg.db_type {
         DbType::Redis => ("SCAN".into(), vec![DbValue::Text("0".into()), DbValue::Text("COUNT".into()), DbValue::Text(max_rows.to_string())]),
         DbType::Sqlite => ("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name".into(), vec![]),
-        DbType::Mysql | DbType::Mariadb | DbType::Doris => ("SELECT TABLE_NAME, TABLE_COMMENT, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME".into(), vec![DbValue::Text(cfg.database.clone())]),
+        DbType::Mysql | DbType::Mariadb | DbType::Doris | DbType::Greatdb => ("SELECT TABLE_NAME, TABLE_COMMENT, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME".into(), vec![DbValue::Text(cfg.database.clone())]),
         DbType::Oceanbase if !oceanbase_oracle(cfg) => ("SELECT TABLE_NAME, TABLE_COMMENT, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME".into(), vec![DbValue::Text(cfg.database.clone())]),
         DbType::Postgresql => ("SELECT tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY tablename".into(), vec![]),
+        // KingbaseES 与 PG 同源，目录表与 information_schema 均可用；JDBC 占位符为 `?`
+        DbType::Kingbase => ("SELECT tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY tablename".into(), vec![]),
         DbType::Mssql => ("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME".into(), vec![]),
         DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle => ("SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME".into(), vec![]),
     }
@@ -27,9 +29,10 @@ pub fn list_tables(cfg: &DatasourceConfig, max_rows: usize) -> (String, Vec<DbVa
 pub fn columns(cfg: &DatasourceConfig, table: &str) -> (String, Vec<DbValue>) {
     match cfg.db_type {
         DbType::Sqlite => ("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?)".into(), vec![DbValue::Text(table.into())]),
-        DbType::Mysql | DbType::Mariadb | DbType::Doris => ("SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION".into(), vec![DbValue::Text(cfg.database.clone()), DbValue::Text(table.into())]),
+        DbType::Mysql | DbType::Mariadb | DbType::Doris | DbType::Greatdb => ("SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION".into(), vec![DbValue::Text(cfg.database.clone()), DbValue::Text(table.into())]),
         DbType::Oceanbase if !oceanbase_oracle(cfg) => ("SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION".into(), vec![DbValue::Text(cfg.database.clone()), DbValue::Text(table.into())]),
         DbType::Postgresql => ("SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position".into(), vec![DbValue::Text(table.into())]),
+        DbType::Kingbase => ("SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position".into(), vec![DbValue::Text(table.into())]),
         DbType::Mssql => ("SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @p1 ORDER BY ORDINAL_POSITION".into(), vec![DbValue::Text(table.into())]),
         DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle => ("SELECT COLUMN_NAME, DATA_TYPE, NULLABLE AS IS_NULLABLE, DATA_DEFAULT AS COLUMN_DEFAULT FROM USER_TAB_COLUMNS WHERE TABLE_NAME = ? ORDER BY COLUMN_ID".into(), vec![DbValue::Text(table.to_ascii_uppercase())]),
         DbType::Redis => unreachable!(),
@@ -69,5 +72,23 @@ mod tests {
         let doris = config(DbType::Doris, "");
         assert!(list_tables(&doris, 100).0.contains("information_schema"));
         assert_eq!(columns(&doris, "orders").1.len(), 2);
+    }
+
+    #[test]
+    fn greatdb_uses_mysql_protocol_catalog() {
+        let greatdb = config(DbType::Greatdb, "");
+        assert!(list_tables(&greatdb, 100).0.contains("information_schema"));
+        assert_eq!(columns(&greatdb, "orders").1.len(), 2);
+    }
+
+    #[test]
+    fn kingbase_uses_postgres_compatible_catalog_with_jdbc_placeholder() {
+        let kingbase = config(DbType::Kingbase, "");
+        assert!(list_tables(&kingbase, 100).0.contains("pg_tables"));
+        let (sql, args) = columns(&kingbase, "orders");
+        assert!(sql.contains("information_schema.columns"));
+        // JDBC 桥走 PreparedStatement，占位符必须是 ? 而非 $1
+        assert!(sql.contains("table_name = ?") && !sql.contains("$1"));
+        assert_eq!(args, vec![DbValue::Text("orders".into())]);
     }
 }

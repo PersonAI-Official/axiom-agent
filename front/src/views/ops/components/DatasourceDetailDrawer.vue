@@ -76,6 +76,7 @@ function statusLabel(status: string): string {
           </div>
           <div v-if="datasource.dbType === 'oceanbase'"><div class="detail-label">兼容模式</div><div class="detail-value">{{ params.oceanbaseMode === 'oracle' ? 'Oracle' : 'MySQL' }}</div></div>
           <div v-if="datasource.dbType === 'oceanbase'"><div class="detail-label">连接方式</div><div class="detail-value">{{ params.oceanbaseRoute === 'direct' ? '直连' : 'ODP' }}</div></div>
+          <div v-if="datasource.dbType === 'kingbase'"><div class="detail-label">默认模式</div><div class="detail-value">{{ params.kingbaseSchema || '按服务端 search_path' }}</div></div>
           <div>
             <div class="detail-label">SSL 模式</div>
             <div class="detail-value">{{ datasource.sslMode }}</div>

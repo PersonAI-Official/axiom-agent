@@ -39,7 +39,10 @@ const OUTPUT_MAX_LEN: usize = 2000;
 fn validate_connection_settings(po: &OpsDatasourcePo) -> Result<(), AppError> {
     let db_type = DbType::from_str(&po.db_type)
         .ok_or_else(|| AppError::Validation(format!("不支持的数据库类型: {}", po.db_type)))?;
-    if !matches!(db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+    if !matches!(
+        db_type,
+        DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle
+    ) {
         return Ok(());
     }
     if po.host.trim().is_empty() || po.username.trim().is_empty() {
@@ -67,6 +70,7 @@ fn validate_connection_settings(po: &OpsDatasourcePo) -> Result<(), AppError> {
             && matches!(params.get("oceanbaseRoute").and_then(|v| v.as_str()), None | Some("odp") | Some("direct")),
         DbType::Oracle => matches!(params.get("oracleIdentifier"), None | Some(serde_json::Value::String(_)))
             && matches!(params.get("oracleIdentifier").and_then(|v| v.as_str()), None | Some("service") | Some("sid")),
+        DbType::Kingbase => matches!(params.get("kingbaseSchema"), None | Some(serde_json::Value::String(_))),
         _ => true,
     };
     if !valid { return Err(AppError::Validation("数据库模式或连接标识方式无效".into())); }
@@ -635,7 +639,10 @@ pub async fn datasource_add(
     }
 
     // 新数据源接入：确保默认扫描任务存在，并在 5 分钟后触发一次数据库安全巡检
-    if !matches!(adapter.db_type(), DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+    if !matches!(
+        adapter.db_type(),
+        DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle
+    ) {
         state.ops_scan_engine.on_datasource_added(datasource_id.clone());
     }
 
