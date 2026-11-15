@@ -19,8 +19,9 @@ pub fn list_tables(cfg: &DatasourceConfig, max_rows: usize) -> (String, Vec<DbVa
         DbType::Mysql | DbType::Mariadb | DbType::Doris | DbType::Greatdb => ("SELECT TABLE_NAME, TABLE_COMMENT, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME".into(), vec![DbValue::Text(cfg.database.clone())]),
         DbType::Oceanbase if !oceanbase_oracle(cfg) => ("SELECT TABLE_NAME, TABLE_COMMENT, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME".into(), vec![DbValue::Text(cfg.database.clone())]),
         DbType::Postgresql => ("SELECT tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY tablename".into(), vec![]),
-        // KingbaseES 与 PG 同源，目录表与 information_schema 均可用；JDBC 占位符为 `?`
-        DbType::Kingbase => ("SELECT tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY tablename".into(), vec![]),
+        // KingbaseES 与 PG 同源，但表清单必须以当前 schema 为准，且只取普通表：
+        // pg_tables 在不同版本/兼容模式下不一定存在，information_schema 是更稳定的入口。
+        DbType::Kingbase => ("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name".into(), vec![]),
         DbType::Mssql => ("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME".into(), vec![]),
         DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle => ("SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME".into(), vec![]),
     }
@@ -84,9 +85,13 @@ mod tests {
     #[test]
     fn kingbase_uses_postgres_compatible_catalog_with_jdbc_placeholder() {
         let kingbase = config(DbType::Kingbase, "");
-        assert!(list_tables(&kingbase, 100).0.contains("pg_tables"));
+        let (tables_sql, _) = list_tables(&kingbase, 100);
+        assert!(tables_sql.contains("information_schema.tables"));
+        assert!(tables_sql.contains("current_schema()"));
+        assert!(tables_sql.contains("table_type = 'BASE TABLE'"));
         let (sql, args) = columns(&kingbase, "orders");
         assert!(sql.contains("information_schema.columns"));
+        assert!(sql.contains("table_schema = current_schema()"));
         // JDBC 桥走 PreparedStatement，占位符必须是 ? 而非 $1
         assert!(sql.contains("table_name = ?") && !sql.contains("$1"));
         assert_eq!(args, vec![DbValue::Text("orders".into())]);

@@ -70,7 +70,11 @@ fn validate_connection_settings(po: &OpsDatasourcePo) -> Result<(), AppError> {
             && matches!(params.get("oceanbaseRoute").and_then(|v| v.as_str()), None | Some("odp") | Some("direct")),
         DbType::Oracle => matches!(params.get("oracleIdentifier"), None | Some(serde_json::Value::String(_)))
             && matches!(params.get("oracleIdentifier").and_then(|v| v.as_str()), None | Some("service") | Some("sid")),
-        DbType::Kingbase => matches!(params.get("kingbaseSchema"), None | Some(serde_json::Value::String(_))),
+        DbType::Kingbase => match params.get("kingbaseSchema") {
+            None => true,
+            Some(serde_json::Value::String(schema)) => schema.trim().chars().count() <= 128,
+            Some(_) => false,
+        },
         _ => true,
     };
     if !valid { return Err(AppError::Validation("数据库模式或连接标识方式无效".into())); }

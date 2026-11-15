@@ -821,13 +821,25 @@ impl OpsDbMetricCollector {
                 let (collect_result, sqls) = match collect_attempt {
                     Ok(Ok(result)) => result,
                     Ok(Err(e)) => return Err(format!("指标采集任务异常: {e}")),
-                    Err(_) if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle) => {
-                        let pool = self.datasource_pool.clone();
-                        let id = ds.id.clone();
-                        tokio::spawn(async move { pool.disconnect(&id).await; });
-                        (Ok(Vec::new()), Vec::new())
+                    Err(_) => {
+                        if matches!(
+                            cfg.db_type,
+                            DbType::Doris
+                                | DbType::Oceanbase
+                                | DbType::Dameng8
+                                | DbType::Kingbase
+                                | DbType::Oracle
+                        ) {
+                            // JDBC 辅助进程或长连接可能已挂死，断开缓存连接便于下一轮重建
+                            let pool = self.datasource_pool.clone();
+                            let id = ds.id.clone();
+                            tokio::spawn(async move { pool.disconnect(&id).await; });
+                        }
+                        return Err(format!(
+                            "指标采集超时（{}s）",
+                            config.test_timeout_secs
+                        ));
                     }
-                    Err(_) => return Err(format!("指标采集超时（{}s）", config.test_timeout_secs)),
                 };
                 let pairs = collect_result?;
                 if !sqls.is_empty() {

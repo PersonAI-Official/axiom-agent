@@ -1229,54 +1229,67 @@ impl OpsDatasourceHandler for TauriOpsDatasourceHandler {
         }
 
         let started = Instant::now();
-        // 方言只读 SQL（§10.2）：MySQL 8 用 performance_schema.data_lock_waits 关联阻塞方，
-        // 旧版本无该视图时回退 innodb_trx 的 LOCK WAIT 清单；PG 用 pg_stat_activity + pg_blocking_pids
+        // 方言只读 SQL（§10.2）：MySQL 8 用 performance_schema.data_lock_waits 关联阻塞方；
+        // MySQL 5.7 / GreatDB 无该视图，用 information_schema.innodb_lock_waits 关联阻塞/等待事务；
+        // 权限不足时再退到 innodb_trx 的 LOCK WAIT 清单。PG 用 pg_stat_activity + pg_blocking_pids。
         let rows: Vec<DbRow> = match cfg.db_type {
             DbType::Mysql | DbType::Mariadb | DbType::Greatdb => {
-                let sql = "SELECT r.trx_mysql_thread_id AS waiting_session, \
-                           b.trx_mysql_thread_id AS blocking_session, \
-                           r.trx_state AS waiting_state, \
-                           LEFT(r.trx_query, 4096) AS waiting_query, \
-                           LEFT(b.trx_query, 4096) AS blocking_query, \
-                           TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()) AS wait_sec \
-                           FROM performance_schema.data_lock_waits w \
-                           JOIN information_schema.innodb_trx b \
-                             ON b.trx_id = w.blocking_engine_transaction_id \
-                           JOIN information_schema.innodb_trx r \
-                             ON r.trx_id = w.requesting_engine_transaction_id";
-                match block_on_async(ddeps.datasource_pool.exec_sql(
-                    &cfg,
-                    sql,
-                    &[],
-                    META_QUERY_MAX_ROWS,
-                )) {
-                    Ok(outcome) => outcome.rows,
-                    Err(_) => {
-                        // 回退：仅等待方清单（无阻塞方信息）
-                        let fallback = "SELECT trx_mysql_thread_id AS waiting_session, \
-                                        trx_state AS waiting_state, \
-                                        LEFT(trx_query, 4096) AS waiting_query, \
-                                        TIMESTAMPDIFF(SECOND, trx_wait_started, NOW()) AS wait_sec \
-                                        FROM information_schema.innodb_trx \
-                                        WHERE trx_state = 'LOCK WAIT'";
-                        block_on_async(ddeps.datasource_pool.exec_sql(
-                            &cfg,
-                            fallback,
-                            &[],
-                            META_QUERY_MAX_ROWS,
-                        ))
-                        .map(|o| o.rows)
-                        .map_err(|e| {
-                            self.audit_read(
-                                &po,
-                                "queryDeadlocks",
-                                SQL_TYPE_SELECT,
-                                AUDIT_FAILED,
-                                Some(e.clone()),
-                                started.elapsed().as_millis() as i64,
-                            );
-                            format!("查询锁等待失败: {e}")
-                        })?
+                let statements = [
+                    "SELECT r.trx_mysql_thread_id AS waiting_session, \
+                     b.trx_mysql_thread_id AS blocking_session, \
+                     r.trx_state AS waiting_state, \
+                     LEFT(r.trx_query, 4096) AS waiting_query, \
+                     LEFT(b.trx_query, 4096) AS blocking_query, \
+                     TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()) AS wait_sec \
+                     FROM performance_schema.data_lock_waits w \
+                     JOIN information_schema.innodb_trx b \
+                       ON b.trx_id = w.blocking_engine_transaction_id \
+                     JOIN information_schema.innodb_trx r \
+                       ON r.trx_id = w.requesting_engine_transaction_id",
+                    "SELECT r.trx_mysql_thread_id AS waiting_session, \
+                     b.trx_mysql_thread_id AS blocking_session, \
+                     r.trx_state AS waiting_state, \
+                     LEFT(r.trx_query, 4096) AS waiting_query, \
+                     LEFT(b.trx_query, 4096) AS blocking_query, \
+                     TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()) AS wait_sec \
+                     FROM information_schema.innodb_lock_waits w \
+                     JOIN information_schema.innodb_trx b ON b.trx_id = w.blocking_trx_id \
+                     JOIN information_schema.innodb_trx r ON r.trx_id = w.requesting_trx_id",
+                    "SELECT trx_mysql_thread_id AS waiting_session, \
+                     trx_state AS waiting_state, \
+                     LEFT(trx_query, 4096) AS waiting_query, \
+                     TIMESTAMPDIFF(SECOND, trx_wait_started, NOW()) AS wait_sec \
+                     FROM information_schema.innodb_trx \
+                     WHERE trx_state = 'LOCK WAIT'",
+                ];
+                let mut rows = None;
+                let mut last_error = String::new();
+                for sql in statements {
+                    match block_on_async(ddeps.datasource_pool.exec_sql(
+                        &cfg,
+                        sql,
+                        &[],
+                        META_QUERY_MAX_ROWS,
+                    )) {
+                        Ok(outcome) => {
+                            rows = Some(outcome.rows);
+                            break;
+                        }
+                        Err(error) => last_error = error,
+                    }
+                }
+                match rows {
+                    Some(rows) => rows,
+                    None => {
+                        self.audit_read(
+                            &po,
+                            "queryDeadlocks",
+                            SQL_TYPE_SELECT,
+                            AUDIT_FAILED,
+                            Some(last_error.clone()),
+                            started.elapsed().as_millis() as i64,
+                        );
+                        return Err(format!("查询锁等待失败: {last_error}"));
                     }
                 }
             }

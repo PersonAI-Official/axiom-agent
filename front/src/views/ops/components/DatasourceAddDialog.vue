@@ -290,7 +290,7 @@ function onSubmit() {
         <div><label class="ops-mono-tag form-label">连接方式</label><select v-model="oceanbaseRoute" class="ops-input ops-mono form-input form-select" @change="onOceanbaseRouteChange"><option value="odp">ODP（2883）</option><option value="direct">直连（2881）</option></select></div>
       </div>
       <div v-if="isOracle"><label class="ops-mono-tag form-label">连接标识方式</label><select v-model="oracleIdentifier" class="ops-input ops-mono form-input form-select"><option value="service">Service Name</option><option value="sid">SID</option></select></div>
-      <div v-if="isKingbase"><label class="ops-mono-tag form-label">默认模式（选填）</label><input v-model="kingbaseSchema" class="ops-input ops-mono form-input" placeholder="留空则沿用服务端 search_path（如 public）" /></div>
+      <div v-if="isKingbase"><label class="ops-mono-tag form-label">默认模式（选填）</label><input v-model="kingbaseSchema" class="ops-input ops-mono form-input" placeholder="留空则沿用服务端 search_path（如 public，区分大小写）" /></div>
 
       <div v-if="!isSqlite" class="form-grid-2">
         <div>

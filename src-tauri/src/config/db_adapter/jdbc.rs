@@ -478,7 +478,90 @@ mod tests {
         );
         assert!(!error.contains("test-password"));
     }
+
+    struct MetricMock;
+
+    impl DbConnection for MetricMock {
+        fn test_ping(&self) -> Result<u128, String> {
+            Ok(0)
+        }
+
+        fn exec(&self, _sql: &str, _params: &[DbValue]) -> Result<DbExecResult, String> {
+            Err("not used".into())
+        }
+
+        fn query_rows(
+            &self,
+            sql: &str,
+            _params: &[DbValue],
+            _max_rows: usize,
+        ) -> Result<Vec<DbRow>, String> {
+            if sql.contains("sys_catalog.sys_stat_activity") {
+                return Err("relation \"sys_catalog.sys_stat_activity\" does not exist".into());
+            }
+            if sql.contains("pg_catalog.pg_stat_activity") {
+                let value = if sql.contains("state = 'active'") { 7 } else { 42 };
+                return Ok(vec![DbRow {
+                    columns: vec!["count".into()],
+                    values: vec![DbValue::Int(value)],
+                }]);
+            }
+            if sql.contains("max_connections") {
+                return Ok(vec![DbRow {
+                    columns: vec!["current_setting".into()],
+                    values: vec![DbValue::Text("151".into())],
+                }]);
+            }
+            Err(format!("unexpected SQL: {sql}"))
+        }
+
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn kingbase_metrics_fall_back_to_pg_catalog_and_keep_distinct_keys() {
+        let metrics = JdbcMetrics {
+            db_type: DbType::Kingbase,
+        };
+        let conn: Arc<dyn DbConnection> = Arc::new(MetricMock);
+        let pairs = metrics
+            .collect(&conn)
+            .expect("Kingbase metrics should fall back to the pg catalog");
+        let keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
+        assert!(keys.contains(&"active_conns"));
+        assert!(keys.contains(&"threads_running"));
+        assert!(keys.contains(&"max_conns"));
+        assert_eq!(
+            keys.iter().filter(|key| **key == "threads_running").count(),
+            1,
+            "threads_running must not be duplicated"
+        );
+        assert_eq!(
+            pairs
+                .iter()
+                .find(|(key, _)| key.as_str() == "active_conns")
+                .map(|(_, value)| value.as_str()),
+            Some("42")
+        );
+        assert_eq!(
+            pairs
+                .iter()
+                .find(|(key, _)| key.as_str() == "threads_running")
+                .map(|(_, value)| value.as_str()),
+            Some("7")
+        );
+    }
 }
+fn query_scalar_i64(conn: &Arc<dyn DbConnection>, sql: &str) -> Result<i64, String> {
+    let rows = conn.query_rows(sql, &[], 1)?;
+    rows.first()
+        .and_then(|row| row.values.first())
+        .and_then(|value| value.to_display_string().trim().parse::<i64>().ok())
+        .ok_or_else(|| format!("查询结果为空或不是整数: {sql}"))
+}
+
 impl MetricCapability for JdbcMetrics {
     fn collect(&self, conn: &Arc<dyn DbConnection>) -> Result<Vec<(String, String)>, String> {
         let mut pairs = Vec::new();
@@ -511,16 +594,63 @@ impl MetricCapability for JdbcMetrics {
                 }
             }
         }
+        if self.db_type == DbType::Kingbase {
+            // KingbaseES 的系统视图在 sys_catalog（V8/V9 文档均为 sys_stat_activity），
+            // 部分 PG 兼容部署才提供 pg_catalog.pg_stat_activity；逐个探测，避免静默无指标。
+            let mut view = None;
+            for candidate in ["sys_catalog.sys_stat_activity", "pg_catalog.pg_stat_activity"] {
+                let sql = format!("SELECT COUNT(*) FROM {candidate} WHERE datname IS NOT NULL");
+                match query_scalar_i64(conn, &sql) {
+                    Ok(value) => {
+                        pairs.push(("active_conns".into(), value.to_string()));
+                        view = Some(candidate);
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            sql = %sql,
+                            error = %error,
+                            "[db-adapter] Kingbase 会话视图不可用，尝试兼容视图"
+                        );
+                    }
+                }
+            }
+            if let Some(view) = view {
+                let sql = format!(
+                    "SELECT COUNT(*) FROM {view} WHERE state = 'active' AND datname IS NOT NULL"
+                );
+                match query_scalar_i64(conn, &sql) {
+                    Ok(value) => pairs.push(("threads_running".into(), value.to_string())),
+                    Err(error) => tracing::warn!(
+                        sql = %sql,
+                        error = %error,
+                        "[db-adapter] Kingbase 活动会话采集失败"
+                    ),
+                }
+                for sql in [
+                    "SELECT current_setting('max_connections')",
+                    "SELECT setting FROM pg_settings WHERE name = 'max_connections'",
+                ] {
+                    match query_scalar_i64(conn, sql) {
+                        Ok(value) => {
+                            pairs.push(("max_conns".into(), value.to_string()));
+                            break;
+                        }
+                        Err(error) => tracing::debug!(
+                            sql = %sql,
+                            error = %error,
+                            "[db-adapter] Kingbase max_connections 不可用"
+                        ),
+                    }
+                }
+            }
+        }
         let session_sql = match self.db_type {
             DbType::Oracle => Some((
                 "SELECT COUNT(*) FROM V$SESSION WHERE STATUS = 'ACTIVE'",
                 "threads_running",
             )),
             DbType::Dameng8 => Some(("SELECT COUNT(*) FROM V$SESSIONS", "active_conns")),
-            DbType::Kingbase => Some((
-                "SELECT COUNT(*) FROM pg_stat_activity WHERE state = 'active'",
-                "threads_running",
-            )),
             DbType::Oceanbase if pairs.is_empty() => {
                 Some(("SELECT COUNT(*) FROM GV$OB_PROCESSLIST", "active_conns"))
             }
@@ -530,10 +660,7 @@ impl MetricCapability for JdbcMetrics {
             if let Ok(rows) = conn.query_rows(sql, &[], 1) {
                 if let Some(value) = rows.first().and_then(|r| r.values.first()) {
                     pairs.push((metric.into(), value.to_display_string()));
-                    if matches!(
-                        self.db_type,
-                        DbType::Dameng8 | DbType::Kingbase | DbType::Oceanbase
-                    ) {
+                    if matches!(self.db_type, DbType::Dameng8 | DbType::Oceanbase) {
                         pairs.push(("threads_running".into(), value.to_display_string()));
                     }
                 }

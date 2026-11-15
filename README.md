@@ -76,7 +76,7 @@ Axiom Agent 是一个**本地运行的桌面运维智能体**。你用自然语�
 
 ### 5. 数据库数据源运维
 
-- 适配器模式接入 **12 种数据库**：MySQL、MariaDB、PostgreSQL、SQLite、MSSQL、Redis、Doris、万里 GreatDB、OceanBase、达梦 8、人大金仓 KingbaseES、Oracle（后四者经自研 JDBC 桥）；
+- 适配器模式接入 **11 种数据库**：MySQL、MariaDB、PostgreSQL、SQLite、MSSQL、Doris、万里 GreatDB、OceanBase、达梦 8、人大金仓 KingbaseES、Oracle（后四者经自研 JDBC 桥）；
 - 连接池、连接测试、凭证 AES-256-GCM 加密（主密钥 `secret.key` 不落库）；
 - SQL 五级风险判定 + 人工确认 + 全量审计；支持慢 SQL、死锁与锁等待、会话管理、KILL 会话、运行期最大连接数调整；
 - 七大类数据库指标采集、阈值告警与数据库安全巡检。
@@ -153,7 +153,7 @@ Rust 后端 src-tauri/
 | 智能体 | 自研 ReAct 引擎 + 智能体框架（工具调度、上下文管理、四级记忆、知识图谱、子智能体） |
 | 存储 | SQLite（rusqlite bundled）· FTS5 trigram 全文索引 · sqlite-vec 向量索引 |
 | SSH / SFTP | russh / russh-sftp（纯 Rust 异步，无 OpenSSL 依赖） |
-| 数据库 | MySQL / MariaDB / PostgreSQL / SQLite / MSSQL / Redis / Doris / 万里 GreatDB 原生客户端 + 自研 JDBC 桥（OceanBase / 达梦 / 人大金仓 / Oracle） |
+| 数据库 | MySQL / MariaDB / PostgreSQL / SQLite / MSSQL / Doris / 万里 GreatDB 原生客户端 + 自研 JDBC 桥（OceanBase / 达梦 / 人大金仓 / Oracle） |
 | 模型接入 | OpenAI 兼容协议；支持内置供应商目录与自定义地址（Ollama、LM Studio、vLLM 等），或使用远程模型网关 |
 | 打包 | NSIS（Windows）· dmg（macOS，Intel + Apple Silicon）· deb（Linux） |
 

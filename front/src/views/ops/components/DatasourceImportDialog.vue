@@ -69,6 +69,8 @@ function validateRow(r: ImportRow): string | undefined {
             }
             if (r.dbType === 'oracle' && params.oracleIdentifier !== undefined &&
                 params.oracleIdentifier !== 'service' && params.oracleIdentifier !== 'sid') return 'Oracle 连接标识方式无效'
+            if (r.dbType === 'kingbase' && params.kingbaseSchema !== undefined &&
+                typeof params.kingbaseSchema !== 'string') return '金仓默认模式必须是字符串'
         } catch { return 'driverParams 不是合法 JSON' }
     }
     // sqlite 无认证语义；no_auth 无需凭证
