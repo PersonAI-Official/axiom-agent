@@ -7,7 +7,7 @@ import { invokeCommand } from '@/utils/invoke'
  */
 
 /** 数据库类型（与后端 AdapterRegistry 注册一一对应） */
-export type DbType = 'mysql' | 'mariadb' | 'postgresql' | 'sqlite' | 'mssql' | 'doris' | 'oceanbase' | 'dameng8' | 'oracle'
+export type DbType = 'mysql' | 'mariadb' | 'postgresql' | 'sqlite' | 'mssql' | 'doris' | 'oceanbase' | 'dameng8' | 'kingbase' | 'greatdb' | 'oracle'
 
 /** SSL 模式 */
 export type DbSslMode = 'disabled' | 'prefer' | 'require' | 'verify_ca' | 'verify_full'
@@ -16,7 +16,7 @@ export type DbSslMode = 'disabled' | 'prefer' | 'require' | 'verify_ca' | 'verif
 export interface OpsDatasource {
     id: string
     name: string
-    /** mysql / mariadb / postgresql / sqlite / mssql / doris / oceanbase / dameng8 / oracle */
+    /** mysql / mariadb / postgresql / sqlite / mssql / doris / oceanbase / dameng8 / kingbase / greatdb / oracle */
     dbType: DbType | string
     /** 连接地址（sqlite 类型为文件路径） */
     host: string

@@ -12,10 +12,42 @@ public final class JdbcBridge {
     private static String decode(String value) { return new String(DEC.decode(value), StandardCharsets.UTF_8); }
     private static String encode(String value) { return ENC.encodeToString(value.getBytes(StandardCharsets.UTF_8)); }
     private static String safeError(Throwable e) { return encode(e.getClass().getSimpleName() + ": " + e.getMessage()); }
+    private static String quoteIdentifier(String value) {
+        return "\"" + value.replace("\"", "\"\"") + "\"";
+    }
+
+    /** 只转义会破坏 JDBC URL path 的字符，保留中文等非 ASCII 字符原样。 */
+    private static String encodePathSegment(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '%': out.append("%25"); break;
+                case '?': out.append("%3F"); break;
+                case '#': out.append("%23"); break;
+                case '/': out.append("%2F"); break;
+                case ' ': out.append("%20"); break;
+                case '+': out.append("%2B"); break;
+                case '&': out.append("%26"); break;
+                case '=': out.append("%3D"); break;
+                default: out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String hostForUrl(String host) {
+        String trimmed = host.trim();
+        if (trimmed.indexOf(':') >= 0 && !trimmed.startsWith("[")) {
+            return "[" + trimmed + "]";
+        }
+        return trimmed;
+    }
     private static void loadDriver(String type) throws ClassNotFoundException {
         switch (type) {
             case "oceanbase" -> Class.forName("com.oceanbase.jdbc.Driver");
             case "dameng8" -> Class.forName("dm.jdbc.driver.DmDriver");
+            case "kingbase" -> Class.forName("com.kingbase8.Driver");
             case "oracle" -> Class.forName("oracle.jdbc.OracleDriver");
             default -> throw new IllegalArgumentException("Unsupported JDBC type: " + type);
         }
@@ -51,6 +83,11 @@ public final class JdbcBridge {
                 loadDriver(type);
                 url = "jdbc:dm://" + host + ":" + port;
             }
+            case "kingbase" -> {
+                loadDriver(type);
+                // KingbaseES V8 默认端口 54321；database 为数据库名，模式由 search_path 指定
+                url = "jdbc:kingbase8://" + hostForUrl(host) + ":" + port + "/" + encodePathSegment(database);
+            }
             case "oracle" -> {
                 loadDriver(type);
                 boolean sid = identifier.equals("sid");
@@ -73,6 +110,16 @@ public final class JdbcBridge {
                 String schema = database.matches("[A-Za-z_][A-Za-z0-9_]*") ? database
                     : "\"" + database.replace("\"", "\"\"") + "\"";
                 statement.execute("SET SCHEMA " + schema);
+            }
+        }
+        if (type.equals("kingbase") && !identifier.isBlank()) {
+            // 连接后的默认模式；标识符始终按双引号规则转义，避免大小写折叠/关键字问题。
+            // "$user" 是 search_path 的特殊值，保留不转义。
+            String schema = identifier.trim();
+            try (Statement statement = connection.createStatement()) {
+                statement.setQueryTimeout(10);
+                String target = schema.equals("$user") ? "$user" : quoteIdentifier(schema);
+                statement.execute("SET search_path TO " + target);
             }
         }
         return "OK\tCONNECT";

@@ -43,7 +43,7 @@ const importing = ref(false)
 
 const validRows = computed(() => rows.value.filter((r) => !r.error))
 const invalidCount = computed(() => rows.value.filter((r) => r.error).length)
-const isNewType = (type: string) => ['doris', 'oceanbase', 'dameng8', 'oracle'].includes(type)
+const isNewType = (type: string) => ['doris', 'oceanbase', 'dameng8', 'kingbase', 'oracle'].includes(type)
 
 /** 依据当前可编辑字段实时校验（补全凭证后自动转为有效） */
 function validateRow(r: ImportRow): string | undefined {
@@ -69,6 +69,8 @@ function validateRow(r: ImportRow): string | undefined {
             }
             if (r.dbType === 'oracle' && params.oracleIdentifier !== undefined &&
                 params.oracleIdentifier !== 'service' && params.oracleIdentifier !== 'sid') return 'Oracle 连接标识方式无效'
+            if (r.dbType === 'kingbase' && params.kingbaseSchema !== undefined &&
+                typeof params.kingbaseSchema !== 'string') return '金仓默认模式必须是字符串'
         } catch { return 'driverParams 不是合法 JSON' }
     }
     // sqlite 无认证语义；no_auth 无需凭证
@@ -321,19 +323,19 @@ function onSubmit() {
       <div class="import-tip">
         <template v-if="format === 'excel'">
           Excel 首行为列名，必填列为“名称”“数据库类型”和“地址”，也支持 name、dbType、host 等英文列名。数据库类型支持
-          mysql / mariadb / postgresql / sqlite / mssql / doris / oceanbase / dameng8 / oracle；未知类型会报错。
+          mysql / mariadb / postgresql / sqlite / mssql / doris / oceanbase / dameng8 / kingbase / greatdb / oracle；未知类型会报错。
           可选列：端口（按类型默认）、数据库、用户名、
           认证方式（password / ssl_client_cert / no_auth）、凭证、SSL 模式、驱动参数、标签（逗号分隔）和位置。
-          OceanBase 在驱动参数中填写 oceanbaseMode（mysql/oracle）和 oceanbaseRoute（odp/direct）；Oracle 可填写 oracleIdentifier（service/sid）。
+          OceanBase 在驱动参数中填写 oceanbaseMode（mysql/oracle）和 oceanbaseRoute（odp/direct）；Oracle 可填写 oracleIdentifier（service/sid），金仓可填写 kingbaseSchema（默认模式）。
           SQLite 的地址填写文件路径，认证方式使用 no_auth。导入后会自动连接测试，凭证加密存储且不会回显。
         </template>
         <template v-else>
           字段说明：name（名称，必填）、host（连接地址，必填；sqlite 填文件路径）、
-          dbType（mysql / mariadb / postgresql / sqlite / mssql / doris / oceanbase / dameng8 / oracle，必填；未知类型会报错）、
+          dbType（mysql / mariadb / postgresql / sqlite / mssql / doris / oceanbase / dameng8 / kingbase / greatdb / oracle，必填；未知类型会报错）、
           credential（密码或客户端证书，也兼容 password 字段）、
           authType（password / ssl_client_cert / no_auth，默认 password；sqlite 强制 no_auth）、
           port（缺省按类型默认端口）、database（库名）、username、sslMode、
-          driverParams（JSON 字符串；OceanBase 可设 oceanbaseMode: mysql/oracle、oceanbaseRoute: odp/direct；Oracle 可设 oracleIdentifier: service/sid）、tags（标签数组或逗号分隔）、location。
+          driverParams（JSON 字符串；OceanBase 可设 oceanbaseMode: mysql/oracle、oceanbaseRoute: odp/direct；Oracle 可设 oracleIdentifier: service/sid；金仓可设 kingbaseSchema 指定默认模式）、tags（标签数组或逗号分隔）、location。
           导入后会自动连接测试，凭证经 AES-256-GCM 加密存储且不会回显。
         </template>
       </div>

@@ -24,6 +24,7 @@ const step = ref<'select' | 'config'>('select')
 const oceanbaseMode = ref<'mysql' | 'oracle'>('mysql')
 const oceanbaseRoute = ref<'odp' | 'direct'>('odp')
 const oracleIdentifier = ref<'service' | 'sid'>('service')
+const kingbaseSchema = ref('')
 const TYPE_ICONS: Record<string, string> = {
     mysql: 'mysql',
     mariadb: 'mariadb',
@@ -33,6 +34,8 @@ const TYPE_ICONS: Record<string, string> = {
     doris: 'doris',
     oceanbase: 'oceanbase',
     dameng8: 'dm',
+    kingbase: 'kingbase',
+    greatdb: 'greatdb',
     oracle: 'oracle',
 }
 
@@ -68,8 +71,9 @@ const isSqlite = computed(() => form.value.dbType === 'sqlite')
 const isOceanbase = computed(() => form.value.dbType === 'oceanbase')
 const isOracle = computed(() => form.value.dbType === 'oracle')
 const isDameng = computed(() => form.value.dbType === 'dameng8')
+const isKingbase = computed(() => form.value.dbType === 'kingbase')
 const isDoris = computed(() => form.value.dbType === 'doris')
-const isNewType = computed(() => isDoris.value || isOceanbase.value || isDameng.value || isOracle.value)
+const isNewType = computed(() => isDoris.value || isOceanbase.value || isDameng.value || isKingbase.value || isOracle.value)
 const databaseRequired = computed(() => isNewType.value && !isDoris.value)
 const databaseLabel = computed(() => isOracle.value ? (oracleIdentifier.value === 'sid' ? 'SID' : 'Service Name') : isDameng.value || (isOceanbase.value && oceanbaseMode.value === 'oracle') ? '模式（Schema）' : '库名')
 /** no_auth 或 sqlite 时无需账号/凭证 */
@@ -99,6 +103,7 @@ function selectType(type: string) {
         oceanbaseMode.value = 'mysql'
         oceanbaseRoute.value = 'odp'
         oracleIdentifier.value = 'service'
+        kingbaseSchema.value = ''
     }
     form.value.dbType = type
     onDbTypeChange()
@@ -120,6 +125,7 @@ watch(
         oceanbaseMode.value = params.oceanbaseMode === 'oracle' ? 'oracle' : 'mysql'
         oceanbaseRoute.value = params.oceanbaseRoute === 'direct' ? 'direct' : 'odp'
         oracleIdentifier.value = params.oracleIdentifier === 'sid' ? 'sid' : 'service'
+        kingbaseSchema.value = typeof params.kingbaseSchema === 'string' ? params.kingbaseSchema : ''
         form.value = {
             name: d?.name ?? '',
             dbType: d?.dbType ?? 'mysql',
@@ -165,6 +171,11 @@ function onSubmit() {
         params.oceanbaseRoute = oceanbaseRoute.value
     }
     if (isOracle.value) params.oracleIdentifier = oracleIdentifier.value
+    if (isKingbase.value) {
+        const schema = kingbaseSchema.value.trim()
+        if (schema) params.kingbaseSchema = schema
+        else delete params.kingbaseSchema
+    }
     driverParams = Object.keys(params).length ? JSON.stringify(params) : ''
     if (!isSqlite.value && (!Number.isInteger(form.value.port) || form.value.port < 1 || form.value.port > 65535)) {
         ElMessage.warning('端口须为 1–65535 的整数')
@@ -279,6 +290,7 @@ function onSubmit() {
         <div><label class="ops-mono-tag form-label">连接方式</label><select v-model="oceanbaseRoute" class="ops-input ops-mono form-input form-select" @change="onOceanbaseRouteChange"><option value="odp">ODP（2883）</option><option value="direct">直连（2881）</option></select></div>
       </div>
       <div v-if="isOracle"><label class="ops-mono-tag form-label">连接标识方式</label><select v-model="oracleIdentifier" class="ops-input ops-mono form-input form-select"><option value="service">Service Name</option><option value="sid">SID</option></select></div>
+      <div v-if="isKingbase"><label class="ops-mono-tag form-label">默认模式（选填）</label><input v-model="kingbaseSchema" class="ops-input ops-mono form-input" placeholder="留空则沿用服务端 search_path（如 public，区分大小写）" /></div>
 
       <div v-if="!isSqlite" class="form-grid-2">
         <div>

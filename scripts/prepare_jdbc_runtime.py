@@ -1,7 +1,8 @@
 """Prepare the pinned, offline JDBC runtime for one Tauri target.
 
 Drivers come from Maven Central and are verified against publisher checksum
-sidecars plus the pinned DRIVER_SHA256 hashes. The JRE comes from a mirror
+sidecars plus the pinned DRIVER_SHA256 hashes. The pinned set is OceanBase
+Connector/J, DmJdbcDriver8, kingbase8 (KingbaseES) and ojdbc11. The JRE comes from a mirror
 list (Tsinghua TUNA first so domestic networks work without GitHub access,
 Adoptium GitHub releases as fallback) or the optional AXIOM_JRE_ARCHIVE file,
 and is verified against the pinned JRE_SHA256 hashes, which are the integrity
@@ -36,6 +37,7 @@ JRE_TAG = "jdk-21.0.12.1%2B1"
 DRIVERS = {
     "oceanbase-client-2.4.18": "com/oceanbase/oceanbase-client/2.4.18",
     "DmJdbcDriver8-8.1.5.45": "com/dameng/DmJdbcDriver8/8.1.5.45",
+    "kingbase8-9.0.1": "cn/com/kingbase/kingbase8/9.0.1",
     "ojdbc11-23.26.3.0.0": "com/oracle/database/jdbc/ojdbc11/23.26.3.0.0",
 }
 # Maven Central 对国内网络常有间歇性 TLS 重置；阿里云镜像同源同校验文件，
@@ -55,8 +57,12 @@ JRE_SHA256 = {
 DRIVER_SHA256 = {
     "oceanbase-client-2.4.18": "783b1f07de6205548d8caae62dea4d51156fffe6056f8bae172b3475cccf6864",
     "DmJdbcDriver8-8.1.5.45": "551cbdb59142af00841828a8737cbeae29bcb306db8e026686b580ae01b240db",
+    "kingbase8-9.0.1": "662ad6f0646cc3fb9b552c9fff93e09bf9eb12e4a9f33f0dec18a624cb48104c",
     "ojdbc11-23.26.3.0.0": "764cc3f88454d1be117e155d01ed617467b984c9c68f13090dd6083799d2bb8c",
 }
+# kingbase8 JAR 只在 POM / MANIFEST 里声明 Apache-2.0，不含协议全文，
+# 需单独取其 SPDX 全文（三个 jsdelivr/raw 源内容一致，固定 SHA-256 为门禁）。
+APACHE_LICENSE_SHA256 = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
 ARCHES = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}
 SYSTEMS = {"Windows": "windows", "Linux": "linux", "Darwin": "mac"}
 JAVAC_RELEASE = 21
@@ -236,6 +242,17 @@ def prepare(target: str) -> None:
             if hashlib.sha256(license_text).hexdigest() != "c8cfa082f122323774057c2808eb7e796703bde9459fa04ff6f2c9cc25f74eff":
                 raise RuntimeError("OceanBase LGPL license checksum mismatch")
             (jdbc / f"{name}-LICENSE.txt").write_bytes(license_text)
+        if name.startswith("kingbase8") and not license_files:
+            # The kingbase8 JAR declares Apache-2.0 (POM + MANIFEST Bundle-License) but
+            # ships no license text; bundle the Apache-2.0 text from SPDX mirrors.
+            license_text = download_first([
+                "https://cdn.jsdelivr.net/gh/spdx/license-list-data@main/text/Apache-2.0.txt",
+                "https://gcore.jsdelivr.net/gh/spdx/license-list-data@main/text/Apache-2.0.txt",
+                "https://raw.githubusercontent.com/spdx/license-list-data/main/text/Apache-2.0.txt",
+            ])
+            if hashlib.sha256(license_text).hexdigest() != APACHE_LICENSE_SHA256:
+                raise RuntimeError("Apache-2.0 license checksum mismatch")
+            (jdbc / f"{name}-LICENSE.txt").write_bytes(license_text)
     (jdbc / "THIRD-PARTY-NOTICES.txt").write_text("JDBC runtime bundled for offline operation.\n" + "\n".join(notices) + "\nTemurin JRE 21: Eclipse Public License 2.0 and GPLv2 with Classpath Exception; see jre/legal.\n", encoding="utf-8")
 
     with tempfile.TemporaryDirectory() as build:
@@ -271,7 +288,7 @@ def verify(launch: bool = True, system: Optional[str] = None) -> None:
     result = subprocess.run([str(java), "-cp", str(jdbc / "jdbc-bridge.jar"), "JdbcBridge"], input="", capture_output=True, text=True, timeout=20)
     if result.returncode:
         raise RuntimeError("Bundled JDBC bridge failed its offline launch check: " + result.stderr)
-    for name, driver_type in (("oceanbase-client-2.4.18", "oceanbase"), ("DmJdbcDriver8-8.1.5.45", "dameng8"), ("ojdbc11-23.26.3.0.0", "oracle")):
+    for name, driver_type in (("oceanbase-client-2.4.18", "oceanbase"), ("DmJdbcDriver8-8.1.5.45", "dameng8"), ("kingbase8-9.0.1", "kingbase"), ("ojdbc11-23.26.3.0.0", "oracle")):
         classpath = str(jdbc / "jdbc-bridge.jar") + (";" if system == "windows" else ":") + str(jdbc / f"{name}.jar")
         result = subprocess.run([str(java), "-cp", classpath, "JdbcBridge"], input=f"LOAD\t{driver_type}\n", capture_output=True, text=True, timeout=20)
         if result.returncode or not result.stdout.startswith("OK\tLOAD"):

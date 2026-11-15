@@ -1,4 +1,4 @@
-//! JDBC bridge for OceanBase, DM8 and Oracle. The helper is a local child process:
+//! JDBC bridge for OceanBase, DM8, KingbaseES and Oracle. The helper is a local child process:
 //! credentials and commands travel over private stdio; it never listens on a port.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -44,6 +44,7 @@ impl DatabaseAdapter for JdbcAdapter {
         match self.db_type {
             DbType::Oceanbase => 2883,
             DbType::Dameng8 => 5236,
+            DbType::Kingbase => 54321,
             DbType::Oracle => 1521,
             _ => 0,
         }
@@ -183,6 +184,7 @@ impl JdbcConnection {
         let driver = runtime.join("jdbc").join(match cfg.db_type {
             DbType::Oceanbase => "oceanbase-client-2.4.18.jar",
             DbType::Dameng8 => "DmJdbcDriver8-8.1.5.45.jar",
+            DbType::Kingbase => "kingbase8-9.0.1.jar",
             DbType::Oracle => "ojdbc11-23.26.3.0.0.jar",
             _ => return Err("JDBC 类型无效".into()),
         });
@@ -242,14 +244,24 @@ impl JdbcConnection {
                 secrets: vec![cfg.credential.clone(), b64(&cfg.credential)],
             }),
         };
-        let identifier = serde_json::from_str::<serde_json::Value>(&cfg.driver_params)
-            .ok()
-            .and_then(|v| {
-                v.get("oracleIdentifier")
-                    .and_then(|s| s.as_str())
-                    .map(str::to_owned)
+        // 每种方言在 driver_params 里各有一个「标识」字段：Oracle 区分 service/sid，
+        // KingbaseES 指定连接后的默认模式（search_path）；其余类型不需要。
+        let (field, fallback) = match cfg.db_type {
+            DbType::Oracle => (Some("oracleIdentifier"), "service"),
+            DbType::Kingbase => (Some("kingbaseSchema"), ""),
+            _ => (None, ""),
+        };
+        let identifier = field
+            .and_then(|name| {
+                serde_json::from_str::<serde_json::Value>(&cfg.driver_params)
+                    .ok()
+                    .and_then(|v| {
+                        v.get(name)
+                            .and_then(|s| s.as_str())
+                            .map(str::to_owned)
+                    })
             })
-            .unwrap_or_else(|| "service".to_string());
+            .unwrap_or_else(|| fallback.to_string());
         let request = format!(
             "CONNECT\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             cfg.db_type.as_str(),
@@ -466,7 +478,90 @@ mod tests {
         );
         assert!(!error.contains("test-password"));
     }
+
+    struct MetricMock;
+
+    impl DbConnection for MetricMock {
+        fn test_ping(&self) -> Result<u128, String> {
+            Ok(0)
+        }
+
+        fn exec(&self, _sql: &str, _params: &[DbValue]) -> Result<DbExecResult, String> {
+            Err("not used".into())
+        }
+
+        fn query_rows(
+            &self,
+            sql: &str,
+            _params: &[DbValue],
+            _max_rows: usize,
+        ) -> Result<Vec<DbRow>, String> {
+            if sql.contains("sys_catalog.sys_stat_activity") {
+                return Err("relation \"sys_catalog.sys_stat_activity\" does not exist".into());
+            }
+            if sql.contains("pg_catalog.pg_stat_activity") {
+                let value = if sql.contains("state = 'active'") { 7 } else { 42 };
+                return Ok(vec![DbRow {
+                    columns: vec!["count".into()],
+                    values: vec![DbValue::Int(value)],
+                }]);
+            }
+            if sql.contains("max_connections") {
+                return Ok(vec![DbRow {
+                    columns: vec!["current_setting".into()],
+                    values: vec![DbValue::Text("151".into())],
+                }]);
+            }
+            Err(format!("unexpected SQL: {sql}"))
+        }
+
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn kingbase_metrics_fall_back_to_pg_catalog_and_keep_distinct_keys() {
+        let metrics = JdbcMetrics {
+            db_type: DbType::Kingbase,
+        };
+        let conn: Arc<dyn DbConnection> = Arc::new(MetricMock);
+        let pairs = metrics
+            .collect(&conn)
+            .expect("Kingbase metrics should fall back to the pg catalog");
+        let keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
+        assert!(keys.contains(&"active_conns"));
+        assert!(keys.contains(&"threads_running"));
+        assert!(keys.contains(&"max_conns"));
+        assert_eq!(
+            keys.iter().filter(|key| **key == "threads_running").count(),
+            1,
+            "threads_running must not be duplicated"
+        );
+        assert_eq!(
+            pairs
+                .iter()
+                .find(|(key, _)| key.as_str() == "active_conns")
+                .map(|(_, value)| value.as_str()),
+            Some("42")
+        );
+        assert_eq!(
+            pairs
+                .iter()
+                .find(|(key, _)| key.as_str() == "threads_running")
+                .map(|(_, value)| value.as_str()),
+            Some("7")
+        );
+    }
 }
+fn query_scalar_i64(conn: &Arc<dyn DbConnection>, sql: &str) -> Result<i64, String> {
+    let rows = conn.query_rows(sql, &[], 1)?;
+    rows.first()
+        .and_then(|row| row.values.first())
+        .and_then(|value| value.to_display_string().trim().parse::<i64>().ok())
+        .ok_or_else(|| format!("查询结果为空或不是整数: {sql}"))
+}
+
 impl MetricCapability for JdbcMetrics {
     fn collect(&self, conn: &Arc<dyn DbConnection>) -> Result<Vec<(String, String)>, String> {
         let mut pairs = Vec::new();
@@ -495,6 +590,57 @@ impl MetricCapability for JdbcMetrics {
                 if let Some(row) = rows.first() {
                     if row.values.len() > 1 {
                         pairs.push(("max_conns".into(), row.values[1].to_display_string()));
+                    }
+                }
+            }
+        }
+        if self.db_type == DbType::Kingbase {
+            // KingbaseES 的系统视图在 sys_catalog（V8/V9 文档均为 sys_stat_activity），
+            // 部分 PG 兼容部署才提供 pg_catalog.pg_stat_activity；逐个探测，避免静默无指标。
+            let mut view = None;
+            for candidate in ["sys_catalog.sys_stat_activity", "pg_catalog.pg_stat_activity"] {
+                let sql = format!("SELECT COUNT(*) FROM {candidate} WHERE datname IS NOT NULL");
+                match query_scalar_i64(conn, &sql) {
+                    Ok(value) => {
+                        pairs.push(("active_conns".into(), value.to_string()));
+                        view = Some(candidate);
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            sql = %sql,
+                            error = %error,
+                            "[db-adapter] Kingbase 会话视图不可用，尝试兼容视图"
+                        );
+                    }
+                }
+            }
+            if let Some(view) = view {
+                let sql = format!(
+                    "SELECT COUNT(*) FROM {view} WHERE state = 'active' AND datname IS NOT NULL"
+                );
+                match query_scalar_i64(conn, &sql) {
+                    Ok(value) => pairs.push(("threads_running".into(), value.to_string())),
+                    Err(error) => tracing::warn!(
+                        sql = %sql,
+                        error = %error,
+                        "[db-adapter] Kingbase 活动会话采集失败"
+                    ),
+                }
+                for sql in [
+                    "SELECT current_setting('max_connections')",
+                    "SELECT setting FROM pg_settings WHERE name = 'max_connections'",
+                ] {
+                    match query_scalar_i64(conn, sql) {
+                        Ok(value) => {
+                            pairs.push(("max_conns".into(), value.to_string()));
+                            break;
+                        }
+                        Err(error) => tracing::debug!(
+                            sql = %sql,
+                            error = %error,
+                            "[db-adapter] Kingbase max_connections 不可用"
+                        ),
                     }
                 }
             }

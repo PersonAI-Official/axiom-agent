@@ -816,7 +816,7 @@ impl OpsScanEngine {
         server_scope: &str,
     ) -> Result<Vec<DatasourceConfig>, String> {
         let to_cfg = |ds: &OpsDatasourcePo| match to_datasource_config(ds) {
-            Ok(cfg) if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) => None,
+            Ok(cfg) if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle) => None,
             Ok(cfg) => Some(cfg),
             Err(e) => {
                 tracing::warn!(datasource_id = %ds.id, error = %e, "[ops] 数据源配置无效，跳过巡检");
@@ -1016,7 +1016,7 @@ impl OpsScanEngine {
         rules: &[ScanRule],
     ) -> Result<(), String> {
         let datasource_id = cfg.id.as_str();
-        if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Oracle) {
+        if matches!(cfg.db_type, DbType::Doris | DbType::Oceanbase | DbType::Dameng8 | DbType::Kingbase | DbType::Oracle) {
             return Err(format!("{} 方言的安全巡检尚未验证", cfg.db_type));
         }
         let rules: Vec<&ScanRule> = rules.iter().filter(|r| r.probe == RuleProbe::Sql).collect();

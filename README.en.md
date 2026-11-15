@@ -48,7 +48,7 @@ Axiom Agent is a **local-first desktop agent for Linux and Windows server operat
 - **Assets and access** — password, private key or client-plugin (gRPC) access; connection pool and SFTP; groups, dynamic groups, batch connection tests and OS detection.
 - **Scanning and inspection** — 213 read-only rules (150 Linux, 55 Windows, 8 SQL/database checks) covering security baselines, faults, anomalies and malware; schedules, per-rule toggles, findings that disappear automatically when a rescan passes.
 - **Metrics and alerting** — CPU, memory, disk, network, disk I/O, latency/loss, load average, connections and handles; threshold, spike and service-baseline detection; host-offline detection; alerts trigger agent triage and an analysis report; optional auto-remediation within a configured scope and risk ceiling; trend prediction (linear regression + 3σ).
-- **Database operations** — MySQL, MariaDB, PostgreSQL, SQLite, MSSQL, Redis, Doris, OceanBase, Dameng 8 and Oracle (the last three through a bundled JDBC bridge); pooled connections, AES-256-GCM encrypted credentials, five-level SQL risk checks, slow SQL, deadlocks, sessions, KILL, max-connection tuning and database security checks.
+- **Database operations** — MySQL, MariaDB, PostgreSQL, SQLite, MSSQL, Doris, GreatDB, OceanBase, Dameng 8, KingbaseES and Oracle (the last four through a bundled JDBC bridge); pooled connections, AES-256-GCM encrypted credentials, five-level SQL risk checks, slow SQL, deadlocks, sessions, KILL, max-connection tuning and database security checks.
 - **Safety** — `safe / low / medium / high / critical` classification with explanations and impact notes; unattended flows reject anything above their execution ceiling; backups before file changes; audit of every remote command and SQL statement; prompt-level refusal of catastrophic operations.
 - **Reports and notifications** — per-alert analysis reports (Markdown) and daily/weekly/monthly ops reports (Excel) with SLA/MTTR, activity heatmaps and health rankings; desktop, webhook and email notifications; WeCom, Feishu and WeChat channel runtime.
 - **Automation and extensibility** — five-field cron engine, inspection tasks, task templates, skill library (built-in, remote, AI-refined), MCP client (stdio/HTTP), 8 built-in skins plus designer/marketplace, custom dashboards, shortcuts, three usage levels, tray, single instance, auto-update and a headless CLI mode.
@@ -101,7 +101,7 @@ Rust backend src-tauri/
 | Agent | In-house ReAct engine and agent framework (tool scheduling, context management, memory, knowledge graph, sub-agents) |
 | Storage | SQLite (rusqlite bundled) · FTS5 trigram · sqlite-vec |
 | SSH / SFTP | russh / russh-sftp (async, pure Rust, no OpenSSL dependency) |
-| Databases | Native clients for MySQL, MariaDB, PostgreSQL, SQLite, MSSQL, Redis and Doris + bundled JDBC bridge for OceanBase, Dameng and Oracle |
+| Databases | Native clients for MySQL, MariaDB, PostgreSQL, SQLite, MSSQL, Doris and GreatDB + bundled JDBC bridge for OceanBase, Dameng, KingbaseES and Oracle |
 | Models | OpenAI-compatible API; built-in provider catalog or any custom endpoint (Ollama, LM Studio, vLLM …) or the hosted gateway |
 | Packaging | NSIS (Windows) · dmg (macOS, Intel + Apple Silicon) · deb (Linux) |
 
@@ -227,7 +227,7 @@ Install/repair the WebView2 Runtime (built into Windows 11). For the browser moc
 **I cannot see the dashboard / scan / alerts pages.**
 The default usage level is `basic`. Switch to `advanced` under *Settings → Usage level*.
 
-**OceanBase / Dameng / Oracle datasources fail to connect.**
+**OceanBase / Dameng / KingbaseES / Oracle datasources fail to connect.**
 They use the JDBC bridge and need `resources/runtime/{jre,jdbc}`. Run `python scripts/prepare_jdbc_runtime.py --target windows-x64` in development (JDK 21+ required; other targets are listed in the script). Packaging scripts do this automatically.
 
 **macOS says the app cannot be verified.**

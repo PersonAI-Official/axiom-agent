@@ -43,7 +43,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
     match rule_id {
         "db_sec_empty_pw" => match db_type {
             // authentication_string 为空或匿名（空用户名）账号
-            DbType::Mysql | DbType::Mariadb => vec![probe(
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => vec![probe(
                 "main",
                 "SELECT user, host FROM mysql.user \
                  WHERE user = '' OR authentication_string IS NULL OR authentication_string = ''",
@@ -62,7 +62,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
             _ => vec![],
         },
         "db_sec_root_remote" => match db_type {
-            DbType::Mysql | DbType::Mariadb => vec![probe(
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => vec![probe(
                 "main",
                 "SELECT user, host FROM mysql.user \
                  WHERE host NOT IN ('localhost', '127.0.0.1', '::1') \
@@ -91,7 +91,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
         },
         "db_sec_priv_wide" => match db_type {
             // 排除内置/系统账号后，仍持有 SUPER/GRANT 或全局全量 DML+DROP 权限的账号
-            DbType::Mysql | DbType::Mariadb => vec![probe(
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => vec![probe(
                 "main",
                 "SELECT user, host FROM mysql.user \
                  WHERE user NOT IN ('root', 'mysql.sys', 'mysql.session', 'mysql.infoschema', \
@@ -115,7 +115,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
             _ => vec![],
         },
         "db_sec_listen_addr" => match db_type {
-            DbType::Mysql | DbType::Mariadb => vec![probe(
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => vec![probe(
                 "main",
                 "SELECT @@global.bind_address AS bind_address FROM DUAL \
                  WHERE @@global.bind_address IN ('*', '0.0.0.0', '::')",
@@ -132,7 +132,7 @@ pub fn probes_for(rule_id: &str, db_type: DbType) -> Vec<DbScanProbe> {
         },
         "db_sec_large_table" => match db_type {
             // 单表行数 ≥ 1000 万（information_schema 统计为估计值，量级判定足够）
-            DbType::Mysql | DbType::Mariadb => vec![probe(
+            DbType::Mysql | DbType::Mariadb | DbType::Greatdb => vec![probe(
                 "main",
                 "SELECT table_schema, table_name, table_rows \
                  FROM information_schema.tables \
