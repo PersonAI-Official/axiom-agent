@@ -12,6 +12,8 @@ import type {
     LocalProviderFormItem,
     LocalProviderModelFormItem,
 } from '@/api/moudels/config'
+import { useRouter } from 'vue-router'
+import { usePersonAiStore } from '@/views/ops/stores/personAi'
 
 const props = defineProps<{
     form: SettingsForm
@@ -25,11 +27,52 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
 
+const router = useRouter()
+const personAi = usePersonAiStore()
+const personAiEnabled = ref(personAi.enabled)
+const personAiBaseUrl = ref(personAi.baseUrl)
+const personAiSaving = ref(false)
+
+async function savePersonAiProvider() {
+    personAiSaving.value = true
+    try {
+        await personAi.updateProvider({
+            enabled: personAiEnabled.value,
+            baseUrl: personAiBaseUrl.value.trim() || undefined,
+        })
+        ElMessage.success('Person-AI Provider 配置已保存')
+        await loadRemoteModels()
+    } catch (error: any) {
+        ElMessage.error(error?.msg || error?.message || '保存 Person-AI Provider 失败')
+    } finally {
+        personAiSaving.value = false
+    }
+}
+
+function loginPersonAi() {
+    router.push({ path: '/gate', query: { redirect: router.currentRoute.value.fullPath } })
+}
+
+async function logoutPersonAi() {
+    try {
+        await (apiList as any).serverAuth?.logout?.()
+        await personAi.ensureLoaded(true)
+        remoteModels.value = []
+        ElMessage.success('已退出 Person-AI')
+    } catch (error: any) {
+        ElMessage.error(error?.msg || error?.message || '退出 Person-AI 失败')
+    }
+}
+
 // 远程高质量模型列表（只读，来源于服务端）
 const remoteModels = ref<ChatModelOption[]>([])
 const remoteLoading = ref(false)
 
 const loadRemoteModels = async () => {
+    if (!personAi.enabled) {
+        remoteModels.value = []
+        return
+    }
     remoteLoading.value = true
     try {
         const models = await (apiList as any).config?.getChatModels?.()
@@ -42,6 +85,21 @@ const loadRemoteModels = async () => {
         remoteLoading.value = false
     }
 }
+
+watch(
+    () => personAi.enabled,
+    (enabled) => {
+        personAiEnabled.value = enabled
+        if (enabled) void loadRemoteModels()
+        else remoteModels.value = []
+    },
+)
+watch(
+    () => personAi.baseUrl,
+    (value) => {
+        personAiBaseUrl.value = value || 'https://personai.chat/person-ai-index'
+    },
+)
 
 onMounted(() => {
     loadRemoteModels()
@@ -919,21 +977,66 @@ const testEmbedding = async () => {
             </p>
         </section>
 
-        <!-- 远程高质量模型（只读目录） -->
+        <!-- Person-AI Provider：可选云端 Provider，选中后展示其能力 -->
         <section class="model-group">
             <header class="group-head">
                 <div class="group-heading">
-                    <span class="group-kicker">REMOTE MODELS</span>
+                    <span class="group-kicker">PERSON-AI PROVIDER</span>
                     <div class="group-title-row">
-                        <h3 class="group-title">远程高质量模型</h3>
+                        <h3 class="group-title">Person-AI 云端 Provider</h3>
+                        <el-tag :type="personAi.loggedIn ? 'success' : (personAi.enabled ? 'warning' : 'info')" size="small">
+                            {{ personAi.loggedIn ? '已连接' : (personAi.enabled ? '待登录' : '未启用') }}
+                        </el-tag>
+                    </div>
+                </div>
+            </header>
+            <p class="group-desc">
+                选中后，模型网关、皮肤市场、远程技能、通知、反馈、积分、搜索、多媒体、智能体建站与语音能力才会出现；
+                未选中时应用继续使用本地/直连模型，版本检查与安装包下载不受影响。
+            </p>
+            <div class="person-ai-provider-card">
+                <div class="person-ai-field">
+                    <span class="person-ai-label">启用 Person-AI</span>
+                    <el-switch v-model="personAiEnabled" :loading="personAiSaving" @change="savePersonAiProvider" />
+                </div>
+                <div class="person-ai-field person-ai-field--grow">
+                    <span class="person-ai-label">服务地址</span>
+                    <el-input
+                        v-model="personAiBaseUrl"
+                        placeholder="https://personai.chat/person-ai-index"
+                        :disabled="!personAiEnabled"
+                        @change="savePersonAiProvider"
+                    />
+                </div>
+                <div class="person-ai-actions">
+                    <el-button size="small" :loading="personAiSaving" :disabled="!personAiEnabled" @click="savePersonAiProvider">
+                        保存
+                    </el-button>
+                    <el-button v-if="!personAi.loggedIn" size="small" type="primary" :disabled="!personAiEnabled" @click="loginPersonAi">
+                        登录 Person-AI
+                    </el-button>
+                    <el-button v-else size="small" @click="logoutPersonAi">退出登录</el-button>
+                </div>
+            </div>
+            <p v-if="personAi.enabled && !personAi.loggedIn" class="group-note">
+                已选中 Person-AI，但尚未登录；云端功能入口已展示，登录后即可使用。
+            </p>
+        </section>
+
+        <!-- 远程高质量模型（只读目录） -->
+        <section v-if="personAi.enabled" class="model-group">
+            <header class="group-head">
+                <div class="group-heading">
+                    <span class="group-kicker">PERSON-AI MODELS</span>
+                    <div class="group-title-row">
+                        <h3 class="group-title">Person-AI 高质量模型</h3>
                         <span class="count-badge">{{ remoteModels.length }}</span>
                     </div>
                 </div>
                 <span class="group-note-inline">个可用</span>
             </header>
             <p class="group-desc">
-                由服务端托管的远程高质量模型。配置本地提供商后系统默认走本地，远程模型仍可在对话输入框显式选择；
-                未授权或服务端不可用时列表为空。
+                由 Person-AI 服务端托管的高质量模型；模型由服务端按套餐路由，未登录或服务端不可用时列表为空。
             </p>
             <el-table
                 v-loading="remoteLoading"
@@ -1614,6 +1717,41 @@ const testEmbedding = async () => {
         color: var(--app-accent);
         background: rgba(var(--app-accent-rgb), 0.04);
     }
+}
+
+/* ---- Person-AI Provider 卡片 ---- */
+.person-ai-provider-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--app-line);
+    border-radius: var(--app-radius-card);
+    background: rgba(var(--app-text-rgb), 0.02);
+}
+
+.person-ai-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 140px;
+
+    &--grow {
+        flex: 1 1 320px;
+    }
+}
+
+.person-ai-label {
+    font-size: 12px;
+    color: var(--app-text-secondary);
+}
+
+.person-ai-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
 }
 
 /* ---- 远程模型：紧凑索引表 ---- */

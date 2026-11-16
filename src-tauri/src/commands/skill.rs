@@ -43,21 +43,16 @@ pub struct RemoteSkillPageVo {
     pub size: i32,
 }
 
-/// 构建远程技能仓库客户端（仅需 serverurl + serverAuthToken）
+/// 构建远程技能仓库客户端（依赖 Person-AI Provider 登录态）
 async fn build_skill_repo_client(
     state: &State<'_, AppState>,
 ) -> Result<(SkillRepositoryClient, AuthorizedClientContext), AppError> {
-    let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
-    let token = state.get_config_value("serverAuthToken").await.unwrap_or_default();
-    if server_url.trim().is_empty() {
-        return Err(AppError::Business("未配置服务端地址，无法访问远程技能仓库".into()));
-    }
-    if token.trim().is_empty() {
-        return Err(AppError::Business("未登录服务端账号，无法访问远程技能仓库".into()));
-    }
-    let client = SkillRepositoryClient::new(server_url)?;
+    let connection = crate::commands::person_ai::connection(&state.system_config_mapper)
+        .await
+        .ok_or_else(|| AppError::Business("未连接 Person-AI，无法访问远程技能仓库".into()))?;
+    let client = SkillRepositoryClient::new(connection.base_url)?;
     let context = AuthorizedClientContext::new()
-        .with_token(&token)
+        .with_token(&connection.token)
         .with_product_code(crate::updater::PRODUCT_CODE)
         .with_product_version(crate::updater::PRODUCT_VERSION);
     Ok((client, context))

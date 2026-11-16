@@ -35,10 +35,9 @@ pub async fn transcribe_audio_file(
 ) -> Result<Res<String>, AppError> {
     use base64::Engine;
 
-    let server_url = state.get_config_value("serverurl").await
-        .ok_or_else(|| AppError::Validation("服务端基础地址未配置".into()))?;
-    let token = state.get_config_value("serverAuthToken").await
-        .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
+    let connection = crate::commands::person_ai::connection(&state.system_config_mapper)
+        .await
+        .ok_or_else(|| AppError::Business("未连接 Person-AI，无法使用语音转写".into()))?;
 
     let audio = base64::engine::general_purpose::STANDARD
         .decode(audio_base64)
@@ -53,9 +52,9 @@ pub async fn transcribe_audio_file(
         )));
     }
 
-    let client = AudioFileTranscriptionClient::new(server_url)?;
+    let client = AudioFileTranscriptionClient::new(connection.base_url)?;
     let context = AuthorizedClientContext::new()
-        .with_token(&token)
+        .with_token(&connection.token)
         .with_product_code(crate::updater::PRODUCT_CODE)
         .with_product_version(crate::updater::PRODUCT_VERSION);
     let text = client
@@ -142,22 +141,17 @@ fn build_ws_url(server_url: &str, token: &str, client_id: &str) -> Result<String
 pub async fn voice_transcribe_start(state: State<'_, AppState>, app: AppHandle) -> Result<Res<bool>, AppError> {
     stop_voice_session().await;
 
-    let server_url = state.get_config_value("serverurl").await
-        .ok_or_else(|| AppError::Validation("服务端基础地址未配置".into()))?;
-    let token = state.get_config_value("serverAuthToken").await
-        .ok_or_else(|| AppError::Business("客户端授权token不存在，请先登录".into()))?;
-    let client_id = state.get_config_value("serverAuthClientId").await
-        .ok_or_else(|| AppError::Business("客户端授权client_id不存在，请先登录".into()))?;
-    let public_key = state.get_config_value("serverAuthPublicKey").await
-        .ok_or_else(|| AppError::Business("客户端授权public_key不存在，请先登录".into()))?;
+    let connection = crate::commands::person_ai::connection(&state.system_config_mapper)
+        .await
+        .ok_or_else(|| AppError::Business("未连接 Person-AI，无法使用实时语音转写".into()))?;
 
-    let ws_url = build_ws_url(&server_url, &token, &client_id)?;
+    let ws_url = build_ws_url(&connection.base_url, &connection.token, &connection.client_id)?;
     let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url)
         .await
         .map_err(|e| AppError::Business(format!("连接语音转写服务失败: {}", e)))?;
     let (mut sink, mut stream) = ws_stream.split();
 
-    send_payload(&mut sink, &public_key, &serde_json::json!({
+    send_payload(&mut sink, &connection.public_key, &serde_json::json!({
         "type": "start",
         "language": "zh",
         "target_language": null,
@@ -240,7 +234,11 @@ pub async fn voice_transcribe_start(state: State<'_, AppState>, app: AppHandle) 
         }
     });
 
-    *VOICE_SESSION.lock().await = Some(VoiceSession { id: session_id, sink, public_key });
+    *VOICE_SESSION.lock().await = Some(VoiceSession {
+        id: session_id,
+        sink,
+        public_key: connection.public_key.clone(),
+    });
     tracing::info!("[voice] 语音转写会话已开始 session_id={}", session_id);
     Ok(Res::ok(true))
 }

@@ -636,6 +636,29 @@ export async function handleMockCommand<T = unknown>(
         return delay(true as unknown as T)
     case 'get_account_info':
         return delay(mock.mockAccountInfo as unknown as T)
+    case 'get_person_ai_status':
+        return delay({
+            enabled: false,
+            loggedIn: false,
+            baseUrl: 'https://personai.chat/person-ai-index',
+            name: 'Person-AI',
+            clientName: '',
+            capabilities: []
+        } as unknown as T)
+    case 'update_person_ai_provider': {
+        const req = (args?.req || {}) as Record<string, unknown>
+        const enabled = Boolean(req.enabled)
+        return delay({
+            enabled,
+            loggedIn: false,
+            baseUrl: String(req.baseUrl || 'https://personai.chat/person-ai-index'),
+            name: 'Person-AI',
+            clientName: '',
+            capabilities: enabled
+                ? ['modelGateway', 'embedding', 'search', 'multimedia', 'agentSite', 'voice', 'skinMarket', 'remoteSkills', 'serverNotifications', 'feedback', 'credits']
+                : []
+        } as unknown as T)
+    }
 
         // ---- 系统配置 ----
     case 'get_initialized_status':

@@ -2,12 +2,16 @@
 defineOptions({ name: 'OpsCreditsPage' })
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
+import { usePersonAiStore } from '../stores/personAi'
 import { Coin } from '@element-plus/icons-vue'
 import apiList from '@/api/apiList'
 import { openExternalUrl } from '@/utils/tauri'
 import type { CreditsHistoryItem, CreditsQuota, CheckinStatus } from '@/api/moudels/credits'
 
 const $api = apiList as any
+const router = useRouter()
+const personAi = usePersonAiStore()
 
 // 充值获取积分：沿用原有「获取积分」入口的 Web 门户积分页
 const CREDITS_URL = 'https://personai.chat/person-ai-index/user/home/credits'
@@ -126,7 +130,9 @@ const calendarMonthLabel = computed(() => {
     return `${now.getFullYear()}年${now.getMonth() + 1}月`
 })
 
-onMounted(() => {
+onMounted(async () => {
+    await personAi.ensureLoaded()
+    if (!personAi.loggedIn) return
     void loadQuota()
     void loadCheckin()
     void loadHistory()
@@ -176,6 +182,19 @@ const periodQuota = () => quota.value?.membership?.tokenQuota ?? ((quota.value?.
 
 <template>
     <div class="credits-page">
+    <el-alert
+        v-if="!personAi.loggedIn"
+        class="credits-login-alert"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="需要连接 Person-AI"
+        description="积分、签到与消耗记录依赖 Person-AI 账号；登录后即可查看。"
+    >
+        <template #default>
+            <el-button size="small" type="primary" @click="router.push('/gate')">登录 Person-AI</el-button>
+        </template>
+    </el-alert>
         <div class="page-content" v-loading="quotaLoading && checkinLoading">
             <!-- 头部：功能名 + 说明 + 充值获取积分入口（沿用原「获取积分」跳转地址） -->
             <div class="credits-header">

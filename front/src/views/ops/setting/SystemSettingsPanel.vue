@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { QuestionFilled } from '@element-plus/icons-vue'
 import type { SettingsForm } from './useSettingsForm'
+import { usePersonAiStore } from '@/views/ops/stores/personAi'
 
 const props = defineProps<{
     form: SettingsForm
@@ -14,6 +15,7 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
 
+const personAi = usePersonAiStore()
 </script>
 
 <template>
@@ -59,8 +61,8 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
             <el-form-item class="span-2">
                 <template #label>
-                    <span>服务端地址</span>
-                    <el-tooltip content="授权服务根地址或 /api/v1，用于客户端鉴权与回调。" placement="top">
+                    <span>公共服务地址</span>
+                    <el-tooltip content="仅用于版本检查、安装包与插件客户端下载，不需要 Person-AI 登录；不会影响模型与账号连接。" placement="top">
                         <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
                     </el-tooltip>
                 </template>
@@ -120,7 +122,7 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
             </el-form-item>
         </div>
     </section>
-    <section class="section-card">
+    <section v-if="personAi.has('serverNotifications')" class="section-card">
         <div class="section-title">通知配置</div>
         <div class="section-grid">
             <el-form-item class="span-2">

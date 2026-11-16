@@ -5,13 +5,21 @@ import { open } from '@tauri-apps/plugin-dialog'
 import skinApi, { SkinExistsError } from '@/api/moudels/skin'
 import type { SkinInfo, SkinJson } from '@/api/moudels/skin'
 import { useSkinStore } from '@/config/pinia/skin'
+import { usePersonAiStore } from '@/views/ops/stores/personAi'
 import SkinMarketPanel from './SkinMarketPanel.vue'
 import SkinEditorDialog from './SkinEditorDialog.vue'
 import { MagicStick, Upload, ShoppingBag, Check } from '@element-plus/icons-vue'
 
 const skinStore = useSkinStore()
+const personAi = usePersonAiStore()
 
 const view = ref<'installed' | 'market'>('installed')
+watch(
+    () => personAi.enabled,
+    (enabled) => {
+        if (!enabled) view.value = 'installed'
+    },
+)
 const applyingId = ref('')
 const placeholderColors = ref<Record<string, string>>({})
 const editorVisible = ref(false)
@@ -285,7 +293,14 @@ onMounted(async () => {
                         </template>
                     </el-dropdown>
                     <el-button size="small" :icon="Upload" @click="handleImport">本地导入</el-button>
-                    <el-button size="small" :icon="ShoppingBag" @click="view = 'market'">皮肤市场</el-button>
+                    <el-button
+                        v-if="personAi.has('skinMarket')"
+                        size="small"
+                        :icon="ShoppingBag"
+                        :disabled="!personAi.loggedIn"
+                        :title="personAi.loggedIn ? '' : '登录 Person-AI 后可用'"
+                        @click="view = 'market'"
+                    >皮肤市场</el-button>
                     <el-button size="small" type="primary" :loading="aiGenerating" @click="handleAiGenerate">AI 生成皮肤</el-button>
                 </div>
             </div>

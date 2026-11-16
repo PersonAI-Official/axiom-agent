@@ -37,21 +37,15 @@ pub struct NotificationVo {
     pub created_at: Option<String>,
 }
 
-/// 构建通知客户端（仅需 serverurl + serverAuthToken，未就绪时返回 None）
+/// 构建通知客户端（Person-AI Provider 未选中/未登录时返回 None）
 async fn build_notification_client(
     state: &State<'_, AppState>,
 ) -> Option<(NotificationClient, AuthorizedClientContext)> {
-    let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
-    let token = state.get_config_value("serverAuthToken").await.unwrap_or_default();
-    if server_url.trim().is_empty() {
-        tracing::warn!("服务端地址未配置，通知拉取跳过");
+    let Some(connection) = crate::commands::person_ai::connection(&state.system_config_mapper).await else {
+        tracing::debug!("Person-AI 未选中或未登录，通知拉取跳过");
         return None;
-    }
-    if token.trim().is_empty() {
-        tracing::warn!("未登录服务端账号，通知拉取跳过");
-        return None;
-    }
-    let client = match NotificationClient::new(server_url) {
+    };
+    let client = match NotificationClient::new(connection.base_url) {
         Ok(client) => client,
         Err(e) => {
             tracing::warn!(error = %e, "创建通知客户端失败，通知拉取跳过");
@@ -59,7 +53,7 @@ async fn build_notification_client(
         }
     };
     let context = AuthorizedClientContext::new()
-        .with_token(&token)
+        .with_token(&connection.token)
         .with_product_code(crate::updater::PRODUCT_CODE)
         .with_product_version(crate::updater::PRODUCT_VERSION);
     Some((client, context))

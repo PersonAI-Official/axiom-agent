@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import apiList from '@/api/apiList'
 import { ParticlesBg } from '@/components/particles-bg'
 import { openExternalUrl, getSystemId } from '@/utils/tauri'
+import { usePersonAiStore } from '@/views/ops/stores/personAi'
 
 type ClientAuthConfig = {
     configured: boolean
@@ -31,6 +32,7 @@ type ServerAuthSession = {
 const $api = apiList as any
 const route = useRoute()
 const router = useRouter()
+const personAi = usePersonAiStore()
 
 const brandPoints = [
     {
@@ -148,18 +150,18 @@ const appendSystemIdToTarget = (target: string): string => {
 
 const clientAuthStatusText = computed(() => {
     if (authLoading.value) {
-        return '正在读取客户端登录配置...'
+        return '正在读取 Person-AI 连接配置...'
     }
     if (pollingClientSession.value) {
-        return '浏览器登录中，正在轮询客户端会话状态...'
+        return '浏览器登录中，正在轮询 Person-AI 会话状态...'
     }
     if (clientAuthConfig.value.loggedIn) {
-        return '本地后端已保存客户端登录结果，可直接进入系统。'
+        return '本地已保存 Person-AI 登录凭据，正在返回。'
     }
     if (!clientAuthConfig.value.configured) {
-        return '当前未完成客户端登录地址配置，暂时无法进入系统。'
+        return '当前未配置 Person-AI 服务地址，暂时无法登录。'
     }
-    return '请先完成浏览器登录，再进入控制台。'
+    return '请完成浏览器授权；该步骤只影响 Person-AI 云端能力，不影响本地模型与版本更新。'
 })
 
 const missingConfigLabel = computed(() => {
@@ -247,6 +249,7 @@ const pollClientSession = async (sessionId: string) => {
             closeClientAuthWindow()
             pollingClientSession.value = false
             clientSessionId.value = ''
+            await personAi.ensureLoaded(true)
             await loadClientAuthConfig()
 
             if (clientAuthConfig.value.loggedIn) {
@@ -426,15 +429,14 @@ onBeforeUnmount(() => {
                 </div>
             </section>
             <div class="gate-card">
-                <div class="gate-title">需要先完成客户端登录</div>
+                <div class="gate-title">连接 Person-AI</div>
                 <div class="gate-desc">{{ clientAuthStatusText }}</div>
                 <div class="gate-meta">
                     <div class="gate-meta-item">客户端名称：{{ systemName || '加载中...' }}</div>
                     <div class="gate-meta-item">服务端地址：{{ clientAuthConfig.baseUrl || '未配置' }}</div>
                 </div>
                 <div v-if="missingConfigLabel" class="gate-warning">
-                    缺少配置项：{{ missingConfigLabel }}。请先在 Spring Boot 配置文件中补充
-                    `axiom.agent.server-auth.base-url` 或环境变量 `AXIOM_AGENT_SERVER_AUTH_BASE_URL`，其值应指向登录服务根地址或 `/api/v1`。
+                    缺少配置项：{{ missingConfigLabel }}。请先在「设置 → 模型配置 → Person-AI Provider」中填写服务地址，再发起登录。
                 </div>
                 <div class="gate-agreement">
                     <el-checkbox v-model="agreementChecked">我已阅读并同意</el-checkbox>
@@ -447,7 +449,7 @@ onBeforeUnmount(() => {
                         :disabled="!clientAuthConfig.configured || pollingClientSession || !agreementChecked"
                         @click="handleStartClientAuth"
                     >
-                        登录
+                        登录 Person-AI
                     </el-button>
                     <el-button
                         v-if="pollingClientSession && clientSessionId"

@@ -2419,6 +2419,9 @@ pub fn run() {
             commands::server_auth::get_auth_session,
             commands::server_auth::cancel_auth_session,
             commands::server_auth::get_account_info,
+            // Person-AI Provider 状态与能力
+            commands::person_ai::get_person_ai_status,
+            commands::person_ai::update_person_ai_provider,
             // 实时语音转写
             commands::voice::voice_transcribe_start,
             commands::voice::voice_transcribe_send,

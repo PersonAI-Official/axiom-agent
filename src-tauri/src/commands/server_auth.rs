@@ -7,7 +7,7 @@ use crab_serverapi::base::AuthorizedClientContext;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
-const AUTH_CONFIG_KEYS: [&str; 7] = [
+pub(crate) const AUTH_CONFIG_KEYS: [&str; 7] = [
     "serverAuthToken",
     "serverAuthRefreshToken",
     "serverAuthPublicKey",
@@ -158,10 +158,10 @@ pub struct SaveServerAuthResultVo {
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_server_auth_status(state: State<'_, AppState>) -> Result<Res<ServerAuthConfigVo>, AppError> {
-    let base_url = state.get_config_value("serverurl").await;
-    let configured = base_url.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
-    let token = state.get_config_value("serverAuthToken").await;
-    let logged_in = token.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
+    let provider = crate::commands::person_ai::read_config(&state.system_config_mapper).await;
+    let base_url = Some(provider.base_url.clone());
+    let configured = !provider.base_url.trim().is_empty();
+    let logged_in = crate::commands::person_ai::is_logged_in(&state.system_config_mapper).await;
     let client_name = state.get_config_value("serverAuthClientName").await;
     let authorized_client_id = state.get_config_value("serverAuthClientId").await;
     let authorized_client_name = state.get_config_value("serverAuthClientName").await;
@@ -180,12 +180,10 @@ pub async fn get_server_auth_status(state: State<'_, AppState>) -> Result<Res<Se
 pub async fn heartbeat_once(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     let credentials = capture_auth_credentials(&state.system_config_mapper).await;
-    let (Some(url), Some(token), Some(client_id)) = (
-        state.get_config_value("serverurl").await.filter(|v| !v.is_empty()),
-        state.get_config_value("serverAuthToken").await.filter(|v| !v.is_empty()),
-        state.get_config_value("serverAuthClientId").await.filter(|v| !v.is_empty()),
-    ) else { return };
-    let client = match AccountClient::new(&url) {
+    let Some(connection) = crate::commands::person_ai::connection(&state.system_config_mapper).await else {
+        return;
+    };
+    let client = match AccountClient::new(&connection.base_url) {
         Ok(client) => client,
         Err(error) => {
             tracing::warn!("[server_auth] device heartbeat client failed: {error}");
@@ -193,9 +191,9 @@ pub async fn heartbeat_once(app: &tauri::AppHandle) {
         }
     };
     let context = AuthorizedClientContext::new()
-        .with_token(token.clone())
-        .with_client_id(client_id.clone())
-        .with_public_key(state.get_config_value("serverAuthPublicKey").await.unwrap_or_default())
+        .with_token(&connection.token)
+        .with_client_id(&connection.client_id)
+        .with_public_key(&connection.public_key)
         .with_product_code(crate::updater::PRODUCT_CODE)
         .with_product_version(env!("CARGO_PKG_VERSION"));
     match client.heartbeat(&context).await {
@@ -231,19 +229,25 @@ pub async fn get_bootstrap_status(state: State<'_, AppState>) -> Result<Res<Boot
     let system_id = crate::commands::config::resolve_system_id(&state).await;
     let token = state.get_config_value("serverAuthToken").await;
     let has_token = token.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
+    let logged_in = crate::commands::person_ai::is_logged_in(&state.system_config_mapper).await;
     Ok(Res::ok(BootstrapStatusVo {
         system_id,
-        logged_in: has_token,
+        logged_in,
         has_token,
-        token_valid: has_token,
+        token_valid: logged_in,
         expired: false,
     }))
 }
 
 /// 从 system_config 读取 serverurl，构建 LoginClient
 async fn build_login_client(state: &AppState) -> Result<LoginClient, AppError> {
-    let server_url = state.get_config_value("serverurl").await
-        .ok_or_else(|| AppError::Validation("服务端基础地址未配置".into()))?;
+    // Person-AI 登录使用 Provider 自己的服务地址，与公开版本/分发地址解耦。
+    let server_url = crate::commands::person_ai::read_config(&state.system_config_mapper)
+        .await
+        .base_url;
+    if server_url.trim().is_empty() {
+        return Err(AppError::Validation("Person-AI 服务地址未配置".into()));
+    }
     let login_client = LoginClient::new(&server_url)
         .map_err(|e| AppError::Validation(format!("创建登录客户端失败: {}", e)))?;
     Ok(login_client)
@@ -332,12 +336,15 @@ pub async fn save_auth_result(app: tauri::AppHandle, state: State<'_, AppState>,
         req.client_name,
         req.base_url.as_deref().unwrap_or("<none>"),
     );
+    let provider_base_url = req.base_url.clone();
     if let Some(t) = req.token { upsert_sys_config(&state, "serverAuthToken", &t).await?; }
     if let Some(r) = req.refresh_token { upsert_sys_config(&state, "serverAuthRefreshToken", &r).await?; }
     if let Some(p) = req.public_key { upsert_sys_config(&state, "serverAuthPublicKey", &p).await?; }
     if let Some(u) = req.base_url { upsert_sys_config(&state, "serverAuthBaseUrl", &u).await?; }
     if let Some(id) = req.client_id { upsert_sys_config(&state, "serverAuthClientId", &id).await?; }
     if let Some(n) = req.client_name { upsert_sys_config(&state, "serverAuthClientName", &n).await?; }
+    // 登录成功即视为选中 Person-AI Provider，兼容旧版“先登录再配置模型”的流程。
+    crate::commands::person_ai::ensure_enabled(&state.system_config_mapper, provider_base_url).await?;
     state.refresh_config_cache().await;
     tauri::async_runtime::spawn(async move { heartbeat_once(&app).await });
     Ok(Res::ok(true))
@@ -382,8 +389,9 @@ pub async fn refresh_auth_token(state: State<'_, AppState>) -> Result<Res<bool>,
 /// 获取账户信息
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_account_info(state: State<'_, AppState>) -> Result<Res<ServerAuthAccountInfoVo>, AppError> {
-    let base_url = state.get_config_value("serverurl").await
-        .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
+    let base_url = crate::commands::person_ai::read_config(&state.system_config_mapper)
+        .await
+        .base_url;
 
     let token = state.get_config_value("serverAuthToken").await
         .ok_or_else(|| AppError::Business("客户端授权token不存在".into()))?;

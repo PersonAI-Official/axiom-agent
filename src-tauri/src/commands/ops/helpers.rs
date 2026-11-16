@@ -133,7 +133,9 @@ pub async fn generate_quest_title(
 
     // 模型是否已配置：远程模式看服务端标识，本地模式看本地模型目录，直连看 modelName
     let model_configured = match stream_chat::resolve_model_mode(config_mapper, &model_vendor).await {
-        stream_chat::ModelMode::Remote => !model_vendor.is_empty(),
+        stream_chat::ModelMode::Remote => {
+            crate::commands::person_ai::is_logged_in(config_mapper).await
+        }
         stream_chat::ModelMode::Local => {
             !crate::commands::model_config::read_local_models(config_mapper)
                 .await

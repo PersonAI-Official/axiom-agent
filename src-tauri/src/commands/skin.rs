@@ -107,18 +107,13 @@ async fn build_market_client(
     ),
     AppError,
 > {
-    let base_url = state
-        .get_config_value("serverurl")
+    let connection = crate::commands::person_ai::connection(&state.system_config_mapper)
         .await
-        .ok_or_else(|| AppError::Business("服务端基础地址未配置".into()))?;
-    let token = state
-        .get_config_value("serverAuthToken")
-        .await
-        .ok_or_else(|| AppError::Business("客户端授权token不存在".into()))?;
-    let client = crab_serverapi::skin::SkinMarketClient::new(&base_url)
+        .ok_or_else(|| AppError::Business("未连接 Person-AI，无法访问皮肤市场".into()))?;
+    let client = crab_serverapi::skin::SkinMarketClient::new(&connection.base_url)
         .map_err(|e| AppError::Business(format!("创建皮肤市场客户端失败: {}", e)))?;
     let context = crab_serverapi::AuthorizedClientContext::new()
-        .with_token(&token)
+        .with_token(&connection.token)
         .with_product_code(PRODUCT_CODE)
         .with_product_version(PRODUCT_VERSION);
     Ok((client, context))
@@ -472,7 +467,9 @@ pub async fn ai_generate_skin(
 
     // 模型是否已配置：与对话/标题生成同口径——本地供应商目录、远程服务标识或旧直连 modelName
     let model_configured = match resolve_model_mode(&state.system_config_mapper, &model_vendor).await {
-        ModelMode::Remote => !model_vendor.is_empty(),
+        ModelMode::Remote => {
+            crate::commands::person_ai::is_logged_in(&state.system_config_mapper).await
+        }
         ModelMode::Local => true,
         ModelMode::Direct => !model_name.is_empty(),
     };

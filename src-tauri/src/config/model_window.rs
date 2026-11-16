@@ -109,22 +109,13 @@ pub async fn refresh_model_context_window_cache(
 ) {
     refresh_local_context_windows(system_config_mapper, cache).await;
 
-    let server_url = read_config_value(system_config_mapper, "serverurl")
-        .await
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_default();
-    let mut token = read_config_value(system_config_mapper, "serverAuthRemoteKey").await;
-    if token.is_none() {
-        token = read_config_value(system_config_mapper, "serverAuthToken").await;
-    }
-    let token = token.unwrap_or_default();
-    if server_url.is_empty() || token.is_empty() {
+    let Some(connection) = crate::commands::person_ai::connection(system_config_mapper).await else {
         return;
-    }
+    };
 
     let url = format!(
         "{}/api/v1/chat/models",
-        server_url.trim().trim_end_matches('/')
+        connection.base_url.trim().trim_end_matches('/')
     );
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
@@ -138,7 +129,7 @@ pub async fn refresh_model_context_window_cache(
     };
     let resp = match client
         .get(&url)
-        .bearer_auth(&token)
+        .bearer_auth(&connection.token)
         .header("X-Product-Code", crate::updater::PRODUCT_CODE)
         .header("X-Product-Version", crate::updater::PRODUCT_VERSION)
         .query(&[("quality_type", "high")])
@@ -170,15 +161,4 @@ pub async fn refresh_model_context_window_cache(
         .unwrap_or_default();
     update_remote_context_windows(cache, &items);
     tracing::info!("[config] 模型上下文窗口缓存已刷新: 远程 {} 条", items.len());
-}
-
-/// 直读配置值（跳过 AppState 缓存，供启动早期的后台刷新任务使用）
-async fn read_config_value(mapper: &Arc<dyn SystemConfigMapper>, key: &str) -> Option<String> {
-    mapper
-        .select_by_key(key)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|po| po.config_value)
-        .filter(|v| !v.is_empty())
 }
