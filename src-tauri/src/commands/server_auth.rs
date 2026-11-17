@@ -116,6 +116,8 @@ pub struct ServerAuthSessionVo {
     pub client_name: Option<String>,
     pub status: String,
     pub login_url: Option<String>,
+    /// 后端是否已成功拉起系统浏览器；false 时前端需引导用户手动打开登录地址
+    pub browser_opened: bool,
     pub token: Option<String>,
     pub refresh_token: Option<String>,
     pub public_key: Option<String>,
@@ -254,13 +256,18 @@ async fn build_login_client(state: &AppState) -> Result<LoginClient, AppError> {
 }
 
 /// 将 crab-serverapi Session 转换为 VO
-fn session_to_vo(session: &crab_serverapi::auth::Session, login_url: Option<String>) -> ServerAuthSessionVo {
+fn session_to_vo(
+    session: &crab_serverapi::auth::Session,
+    login_url: Option<String>,
+    browser_opened: bool,
+) -> ServerAuthSessionVo {
     ServerAuthSessionVo {
         session_id: session.session_id.clone(),
         client_id: session.client_id.clone(),
         client_name: session.client_name.clone(),
         status: session.status.clone(),
         login_url,
+        browser_opened,
         token: session.token.clone(),
         refresh_token: session.refresh_token.clone(),
         public_key: session.public_key.clone(),
@@ -268,6 +275,11 @@ fn session_to_vo(session: &crab_serverapi::auth::Session, login_url: Option<Stri
     }
 }
 
+/// 发起 Person-AI 网页登录
+///
+/// 与参考实现（person-git-repository-manager）保持一致：**浏览器由后端命令拉起**，
+/// 前端只负责轮询会话结果。前端若自己调 opener 插件，打开失败时既没有反馈、
+/// 也不会让界面退出「等待浏览器授权」。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn create_auth_session(state: State<'_, AppState>) -> Result<Res<ServerAuthSessionVo>, AppError> {
     let login_client = build_login_client(&state).await?;
@@ -292,13 +304,31 @@ pub async fn create_auth_session(state: State<'_, AppState>) -> Result<Res<Serve
         Some(&device_id),
     );
 
-    tracing::info!("[server_auth] create_auth_session session_id={}, login_url={}", session.session_id, login_url);
-    Ok(Res::ok(session_to_vo(&session, Some(login_url))))
+    // 浏览器由后端拉起；失败不阻断会话（前端会拿到 browserOpened=false 并引导手动打开）
+    let browser_opened = match crate::commands::external::open_url_in_default_browser(&login_url) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!("[server_auth] 打开系统浏览器失败: {error}");
+            false
+        }
+    };
+
+    tracing::info!(
+        "[server_auth] create_auth_session session_id={}, browser_opened={}, login_url={}",
+        session.session_id,
+        browser_opened,
+        login_url
+    );
+    Ok(Res::ok(session_to_vo(&session, Some(login_url), browser_opened)))
 }
 
 /// 查询登录会话状态
+///
+/// 授权完成（status=completed）时**由后端完成凭据落库**并刷新 Provider 状态，
+/// 与参考实现一致；前端只拿状态，不再回传 token/公钥（save_auth_result 仅作兼容保留）。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_auth_session(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Res<ServerAuthSessionVo>, AppError> {
@@ -307,8 +337,91 @@ pub async fn get_auth_session(
     let session = login_client.get_session(&session_id).await
         .map_err(|e| AppError::Validation(format!("查询登录会话失败: {}", e)))?;
 
-    tracing::info!("[server_auth] get_auth_session session_id={}, status={}, client_id={:?}", session.session_id, session.status, session.client_id);
-    Ok(Res::ok(session_to_vo(&session, None)))
+    let completed = session.status.eq_ignore_ascii_case("completed");
+    if completed {
+        let base_url = crate::commands::person_ai::read_config(&state.system_config_mapper)
+            .await
+            .base_url;
+        persist_session_credentials(&app, &*state, &session, &base_url).await?;
+    }
+
+    tracing::info!(
+        "[server_auth] get_auth_session session_id={}, status={}, persisted={}",
+        session.session_id,
+        session.status,
+        completed
+    );
+
+    // 凭据已落库：不再把 token/公钥回传给前端
+    let mut vo = session_to_vo(&session, None, false);
+    if completed {
+        vo.token = None;
+        vo.refresh_token = None;
+        vo.public_key = None;
+    }
+    Ok(Res::ok(vo))
+}
+
+/// 把已完成的授权会话写入本地配置（供后续请求与心跳使用）
+async fn persist_session_credentials(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    session: &crab_serverapi::auth::Session,
+    base_url: &str,
+) -> Result<(), AppError> {
+    let token = session
+        .token
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::Business("登录已完成，但服务端未返回 token，请重新登录".into()))?;
+    let public_key = session
+        .public_key
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::Business("登录已完成，但服务端未返回公钥，请重新登录".into()))?;
+    let client_id = session
+        .client_id
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::Business("登录已完成，但服务端未返回 clientId，请重新登录".into()))?;
+
+    upsert_sys_config(state, "serverAuthToken", &token).await?;
+    if let Some(refresh_token) = session
+        .refresh_token
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+    {
+        upsert_sys_config(state, "serverAuthRefreshToken", &refresh_token).await?;
+    }
+    upsert_sys_config(state, "serverAuthPublicKey", &public_key).await?;
+    upsert_sys_config(state, "serverAuthClientId", &client_id).await?;
+    if let Some(client_name) = session
+        .client_name
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+    {
+        upsert_sys_config(state, "serverAuthClientName", &client_name).await?;
+    }
+    if !base_url.trim().is_empty() {
+        upsert_sys_config(state, "serverAuthBaseUrl", base_url).await?;
+    }
+    // 登录成功即视为选中 Person-AI Provider（兼容旧版“先登录再配置模型”的流程）
+    crate::commands::person_ai::ensure_enabled(
+        &state.system_config_mapper,
+        Some(base_url.to_string()),
+    )
+    .await?;
+    state.refresh_config_cache().await;
+
+    tracing::info!(
+        "[server_auth] 登录凭据已落库 session_id={}, client_id={}",
+        session.session_id,
+        client_id
+    );
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move { heartbeat_once(&app_handle).await });
+    Ok(())
 }
 
 /// 取消登录会话
@@ -326,6 +439,9 @@ pub async fn cancel_auth_session(
     Ok(Res::ok(true))
 }
 
+/// 兼容旧版前端：登录结果手动落库。
+///
+/// 现版本由 `get_auth_session` 在授权完成时自动落库，前端不再调用本命令。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn save_auth_result(app: tauri::AppHandle, state: State<'_, AppState>, req: SaveServerAuthResultVo) -> Result<Res<bool>, AppError> {
     tracing::info!("[server_auth] save_auth_result token={}, refresh_token={}, public_key={}, client_id={:?}, client_name={:?}, base_url={}",

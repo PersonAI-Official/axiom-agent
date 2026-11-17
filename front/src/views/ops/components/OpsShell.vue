@@ -62,6 +62,7 @@ import { isMenuPinned, loadPinnedMenu, pinnedMenuKeys, togglePinnedMenuItem } fr
 import { formatFullTime, formatTime } from '../meta'
 import type { ChatSession } from '../types'
 import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
+import { usePersonAiLogin } from '../composables/usePersonAiLogin'
 import SystemIntroTip from './SystemIntroTip.vue'
 import { attachTableScroll } from '../composables/useTableScroll'
 import { attachWheelRescue } from '@/utils/wheelRescue'
@@ -73,6 +74,7 @@ const chat = useOpsChatStore()
 const opsConfig = useOpsConfigStore()
 const skinStore = useSkinStore()
 const personAi = usePersonAiStore()
+const { startLogin: startPersonAiLogin } = usePersonAiLogin()
 // 使用等级初始加载失败（如启动时后端忙）时菜单会一直停留在 basic 裁剪态：
 // 路由变化时重拉（ensureLoaded 成功后短路，无额外开销），失败自动重试
 watch(
@@ -208,6 +210,15 @@ async function refreshAccount() {
         account.value = null
     }
 }
+
+// 网页登录在后台完成时同步刷新用户卡片（用户名 / 积分），无需重启应用
+watch(
+    () => personAi.loggedIn,
+    (loggedIn) => {
+        if (loggedIn) void refreshAccount()
+        else account.value = null
+    },
+)
 
 // ---- Quest 列表操作 ----
 async function newSession() {
@@ -380,6 +391,14 @@ function toggleUserMenu() {
 function openSettings() {
     showUserMenu.value = false
     router.push({ name: 'ops-settings' })
+}
+
+// 未登录时从用户菜单直接发起 Person-AI 网页登录（与设置-模型页共用同一会话）
+async function handleMenuLogin() {
+    showUserMenu.value = false
+    if (await startPersonAiLogin()) {
+        ElMessage.info('已打开浏览器，请完成 Person-AI 授权')
+    }
 }
 
 // 点击用户卡片菜单项：打开图谱记忆页
@@ -776,10 +795,10 @@ onUnmounted(() => {
               <button
                 v-if="personAi.enabled && !personAi.loggedIn"
                 class="dropdown-item"
-                @click="router.push('/gate')"
+                @click="handleMenuLogin"
               >
                 <LogOut :size="15" :stroke-width="1.75" />
-                <span>连接 Person-AI</span>
+                <span>登录 Person-AI</span>
               </button>
               <button v-if="personAi.loggedIn" class="dropdown-item" @click="handleMenuLogout">
                 <LogOut :size="15" :stroke-width="1.75" />

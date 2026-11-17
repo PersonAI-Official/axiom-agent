@@ -17,7 +17,8 @@
         "minWidth": 800,
         "minHeight": 600,
         "decorations": true,
-        "center": true
+        "center": true,
+        "create": false
       }
     ],
     "security": {

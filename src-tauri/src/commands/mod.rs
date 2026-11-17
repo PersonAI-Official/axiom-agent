@@ -8,6 +8,7 @@ pub mod chat;
 pub mod config;
 pub mod credits;
 pub mod datasource;
+pub mod external;
 pub mod feedback;
 pub mod file;
 pub mod mcp;

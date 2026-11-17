@@ -74,7 +74,7 @@ Local SQLite (assets, metrics, audit, memory, knowledge graph, reports)
 
 ```
 Frontend front/ (Vue 3 + TypeScript · Tauri WebView)
-└─ /gate authorization gate → /ops workspace (dashboard / chat / scan / reports / settings …)
+└─ /ops workspace (dashboard / chat / scan / reports / settings …)
       │
       │ Tauri IPC (300 commands · no local HTTP server)
       ▼
@@ -191,7 +191,7 @@ $BIN resume --quest-id <QUEST_ID> --resume-id <RESUME_ID> --answer "confirm"
 
 ## First run
 
-1. **Authorize the device.** The app opens `/gate`; complete device authorization in the browser. The default server is `https://personai.chat/person-ai-index` (model gateway, remote skills, skin marketplace, updates, voice and credits). Change `serverurl` to use a self-hosted backend, then sign in again.
+1. **Authorize the device (optional).** Person-AI is an optional cloud provider; the app starts in local/direct mode. To use it, open *Settings → Models → Person-AI Provider*, enable the provider and click **Log in to Person-AI**; the login page opens directly in your browser and credentials are saved automatically after authorization. The default server is `https://personai.chat/person-ai-index` (model gateway, remote skills, skin marketplace, voice and credits). Change the server address in the same card to use a self-hosted backend, then sign in again.
 2. **Configure models.** In *Settings → Models*, use a local provider (built-in catalog or any OpenAI-compatible endpoint, with high/medium/low tiers) or the hosted gateway. Embeddings can also be hosted or custom. Without a model, chat is unavailable and risk classification conservatively falls back to `high` (manual confirmation).
 3. **Add a server.** *Servers → Add*: address, port, account and password/private key (or a plugin authorization code). A connection test and OS detection run on save. Windows hosts need OpenSSH Server enabled.
 4. **Start chatting.** In *Chat*, pick the target server and describe the problem. Tool calls and risk verdicts are expandable, and risky operations ask for confirmation.

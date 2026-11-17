@@ -12,8 +12,8 @@ import type {
     LocalProviderFormItem,
     LocalProviderModelFormItem,
 } from '@/api/moudels/config'
-import { useRouter } from 'vue-router'
 import { usePersonAiStore } from '@/views/ops/stores/personAi'
+import { usePersonAiLogin } from '@/views/ops/composables/usePersonAiLogin'
 
 const props = defineProps<{
     form: SettingsForm
@@ -27,30 +27,92 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
 
-const router = useRouter()
 const personAi = usePersonAiStore()
+const {
+    starting: personAiLoginStarting,
+    waiting: personAiLoginWaiting,
+    loginUrl: personAiLoginUrl,
+    browserOpened: personAiLoginBrowserOpened,
+    startLogin: startPersonAiLogin,
+    cancelLogin: cancelPersonAiLogin,
+    reopenLoginPage: reopenPersonAiLogin,
+} = usePersonAiLogin()
 const personAiEnabled = ref(personAi.enabled)
 const personAiBaseUrl = ref(personAi.baseUrl)
 const personAiSaving = ref(false)
 
-async function savePersonAiProvider() {
+async function persistPersonAiProvider(successMessage?: string): Promise<boolean> {
     personAiSaving.value = true
     try {
         await personAi.updateProvider({
             enabled: personAiEnabled.value,
             baseUrl: personAiBaseUrl.value.trim() || undefined,
         })
-        ElMessage.success('Person-AI Provider 配置已保存')
-        await loadRemoteModels()
+        if (successMessage) {
+            ElMessage.success(successMessage)
+        }
+        return true
     } catch (error: any) {
         ElMessage.error(error?.msg || error?.message || '保存 Person-AI Provider 失败')
+        return false
     } finally {
         personAiSaving.value = false
     }
 }
 
-function loginPersonAi() {
-    router.push({ path: '/gate', query: { redirect: router.currentRoute.value.fullPath } })
+async function savePersonAiProvider() {
+    if (await persistPersonAiProvider('Person-AI Provider 配置已保存')) {
+        await loadRemoteModels()
+    }
+}
+
+/** 登录按钮：先落库当前服务地址，再直接打开 Person-AI 网页登录 */
+async function loginPersonAi() {
+    if (!personAiEnabled.value || personAiSaving.value) return
+    if (!(await persistPersonAiProvider())) return
+    await startPersonAiLogin()
+}
+
+/**
+ * 写入剪贴板。
+ *
+ * WebView2 里 `navigator.clipboard` 在窗口未聚焦时会直接 rejected，
+ * 因此失败后回退到 textarea + execCommand。
+ */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text)
+            return true
+        }
+    } catch {
+        // 无焦点 / 未授权：继续走兜底方案
+    }
+    try {
+        const textarea = document.createElement('textarea')
+        textarea.value = text
+        textarea.setAttribute('readonly', '')
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const copied = document.execCommand('copy')
+        document.body.removeChild(textarea)
+        return copied
+    } catch {
+        return false
+    }
+}
+
+/** 复制登录链接：系统/安全软件拦截浏览器拉起时的兜底 */
+async function copyPersonAiLoginUrl() {
+    const url = personAiLoginUrl.value
+    if (!url) return
+    if (await copyTextToClipboard(url)) {
+        ElMessage.success('登录链接已复制，请在浏览器中打开')
+    } else {
+        ElMessage.error('复制失败，请手动选中登录链接复制')
+    }
 }
 
 async function logoutPersonAi() {
@@ -98,6 +160,12 @@ watch(
     () => personAi.baseUrl,
     (value) => {
         personAiBaseUrl.value = value || 'https://personai.chat/person-ai-index'
+    },
+)
+watch(
+    () => personAi.loggedIn,
+    (loggedIn) => {
+        if (loggedIn) void loadRemoteModels()
     },
 )
 
@@ -997,28 +1065,61 @@ const testEmbedding = async () => {
             <div class="person-ai-provider-card">
                 <div class="person-ai-field">
                     <span class="person-ai-label">启用 Person-AI</span>
-                    <el-switch v-model="personAiEnabled" :loading="personAiSaving" @change="savePersonAiProvider" />
+                    <el-switch
+                        v-model="personAiEnabled"
+                        :loading="personAiSaving"
+                        :disabled="personAiLoginWaiting"
+                        @change="savePersonAiProvider"
+                    />
                 </div>
                 <div class="person-ai-field person-ai-field--grow">
                     <span class="person-ai-label">服务地址</span>
                     <el-input
                         v-model="personAiBaseUrl"
                         placeholder="https://personai.chat/person-ai-index"
-                        :disabled="!personAiEnabled"
+                        :disabled="!personAiEnabled || personAiLoginWaiting"
                         @change="savePersonAiProvider"
                     />
                 </div>
                 <div class="person-ai-actions">
-                    <el-button size="small" :loading="personAiSaving" :disabled="!personAiEnabled" @click="savePersonAiProvider">
+                    <el-button
+                        size="small"
+                        :loading="personAiSaving"
+                        :disabled="!personAiEnabled || personAiLoginWaiting"
+                        @click="savePersonAiProvider"
+                    >
                         保存
                     </el-button>
-                    <el-button v-if="!personAi.loggedIn" size="small" type="primary" :disabled="!personAiEnabled" @click="loginPersonAi">
-                        登录 Person-AI
-                    </el-button>
+                    <template v-if="!personAi.loggedIn">
+                        <el-button
+                            size="small"
+                            type="primary"
+                            :loading="personAiLoginStarting || personAiLoginWaiting"
+                            :disabled="!personAiEnabled || personAiSaving"
+                            @click="loginPersonAi"
+                        >
+                            {{ personAiLoginWaiting ? '等待浏览器授权' : '登录 Person-AI' }}
+                        </el-button>
+                        <el-button v-if="personAiLoginWaiting" size="small" @click="cancelPersonAiLogin">
+                            取消
+                        </el-button>
+                    </template>
                     <el-button v-else size="small" @click="logoutPersonAi">退出登录</el-button>
                 </div>
             </div>
-            <p v-if="personAi.enabled && !personAi.loggedIn" class="group-note">
+            <p v-if="personAiLoginWaiting" class="person-ai-login-hint">
+                {{
+                    personAiLoginBrowserOpened
+                        ? '已打开系统浏览器登录页，请完成授权。'
+                        : '未能自动打开浏览器，请复制登录链接到浏览器中完成授权。'
+                }}
+                若浏览器没有弹出，可
+                <el-button link type="primary" size="small" @click="reopenPersonAiLogin">重新打开</el-button>
+                或
+                <el-button link type="primary" size="small" @click="copyPersonAiLoginUrl">复制登录链接</el-button>
+                ，成功后当前页面会自动刷新登录状态。
+            </p>
+            <p v-if="personAi.enabled && !personAi.loggedIn && !personAiLoginWaiting" class="group-note">
                 已选中 Person-AI，但尚未登录；云端功能入口已展示，登录后即可使用。
             </p>
         </section>
@@ -1752,6 +1853,13 @@ const testEmbedding = async () => {
     align-items: center;
     gap: 8px;
     margin-left: auto;
+}
+
+.person-ai-login-hint {
+    margin: 10px 0 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--app-text-secondary);
 }
 
 /* ---- 远程模型：紧凑索引表 ---- */

@@ -6,7 +6,7 @@
 use std::fs;
 use std::io::Write as IoWrite;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
@@ -1280,6 +1280,119 @@ fn fit_main_window_to_screen(app: &tauri::App) {
     let _ = window.center();
 }
 
+/// Windows 调试构建的 WebView2 用户数据目录。
+///
+/// dev 可执行文件未签名，直接写 `%LOCALAPPDATA%` 会被安全软件拦截（实测腾讯电脑管家会让
+/// 新建目录/写文件返回“拒绝访问”），WebView2 初始化随之失败。本应用 data 目录是 dev 进程
+/// 确定可写的位置（数据库、日志都在这里），因此把 profile 放在其下。发布构建返回 None，
+/// 沿用 Tauri 默认的 `%LOCALAPPDATA%\<identifier>\EBWebView`。
+pub(crate) fn dev_webview_data_dir() -> Option<std::path::PathBuf> {
+    #[cfg(all(debug_assertions, target_os = "windows"))]
+    {
+        let dir = get_data_root().join("data").join("webview-dev");
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => Some(dir),
+            Err(error) => {
+                app_log(&format!(
+                    "无法创建调试 WebView2 数据目录（{}），回退 Tauri 默认目录",
+                    error
+                ));
+                None
+            }
+        }
+    }
+    #[cfg(not(all(debug_assertions, target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// Tauri 默认 WebView2 profile 路径（仅用于日志与失败提示）
+fn default_webview_profile(app: &tauri::App) -> std::path::PathBuf {
+    app.path()
+        .local_data_dir()
+        .map(|dir| dir.join(&app.config().identifier).join("EBWebView"))
+        .unwrap_or_default()
+}
+
+/// 创建主窗口。
+///
+/// 窗口仍使用 tauri.conf.json 的配置（main 窗口 `create` 设为 false，由这里显式 build），
+/// 目的是在 Windows 调试构建里给 WebView2 指定**可写**的用户数据目录：未签名的 dev 可执行
+/// 文件写 `%LOCALAPPDATA%` 会被安全软件拒绝，WebView2 因此报 0x800700AA（ERROR_BUSY）/
+/// 0x8000FFFF / 拒绝访问，窗口创建失败。dev 改为放到本应用 data 目录下；发布构建不覆盖，
+/// 沿用 Tauri 默认目录。
+///
+/// 返回实际使用的 WebView2 profile 路径（用于失败提示与日志）。
+fn create_main_window(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let window_config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .ok_or("tauri.conf.json 缺少 label=main 的主窗口配置")?
+        .clone();
+
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?;
+    let mut profile = default_webview_profile(app);
+
+    if let Some(user_data_dir) = dev_webview_data_dir() {
+        profile = user_data_dir.join("EBWebView");
+        app_log(&format!("调试构建 WebView2 数据目录: {}", profile.display()));
+        builder = builder.data_directory(user_data_dir);
+    }
+
+    builder.build()?;
+    Ok(profile)
+}
+
+/// 主窗口健康检查：Tauri 把窗口创建消息投递给事件循环后立即返回，WebView2 环境初始化
+/// 失败时只会在运行库里打一条 ERROR（如 0x800700AA ERROR_BUSY），setup 仍会成功，
+/// 进程继续在后台运行成没有窗口的“幽灵实例”——它还占着单实例互斥体和数据库，用户再次
+/// 双击只会被静默挡掉，看起来像“启动没反应”。这里在启动后多轮探测主窗口，只有始终无法
+/// 与运行时窗口通信时才判定创建失败：弹窗说明原因并退出，避免留下后台僵尸进程。
+fn spawn_main_window_health_check(app: tauri::AppHandle, profile: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        // 首次启动/新建 WebView2 profile（或安全软件正在扫描新目录）可能较慢，
+        // 1s × 20 = 20s 的探测窗口足够宽松，避免把“创建慢”误判成失败。
+        const PROBES: usize = 20;
+        let mut last_error = String::from("主窗口未创建");
+        for _ in 0..PROBES {
+            std::thread::sleep(Duration::from_millis(1000));
+            let Some(window) = app.get_webview_window("main") else {
+                return; // 窗口已被正常关闭（退出流程），无需告警
+            };
+            match window.is_visible() {
+                Ok(_) => return, // 运行时窗口存在且可通信
+                Err(error) => last_error = error.to_string(),
+            }
+        }
+
+        let profile = profile.display().to_string();
+        let message = format!(
+            "主窗口创建失败，应用无法显示界面（WebView2 初始化失败）。\n\n\
+             常见原因：另一个 axiom 实例或残留的 msedgewebview2.exe 正在使用 WebView2 用户数据目录：\n\
+             {profile}\n\n\
+             请结束全部 axiom-agent-desktop.exe / msedgewebview2.exe 后重新启动；\n\
+             若仍失败，可重命名上述 EBWebView 目录后重试（会清空页面缓存与登录态，数据库不受影响）。\n\n\
+             错误信息：{last_error}"
+        );
+        app_log(&format!(
+            "主窗口不可用，准备退出：{}",
+            message.replace('\n', " ")
+        ));
+        // 此时没有可用窗口，用阻塞弹窗把原因说明白后再退出
+        let _ = app
+            .dialog()
+            .message(message)
+            .title("axiom运维智能体 启动失败")
+            .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+            .blocking_show();
+        std::process::exit(1);
+    });
+}
+
 // ==================== 应用入口 ====================
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1314,17 +1427,40 @@ pub fn run() {
     }));
     app_log("axiom运维智能体 桌面应用启动中 (Rust 原生后端)...");
 
+    // 调试构建追加 ".dev" 后缀：单实例互斥体与安装版隔离，开发时可与安装版并存。
+    // WebView2 用户数据目录不在这里处理（见 create_main_window：dev 可执行文件未签名，
+    // 写 %LOCALAPPDATA% 会被安全软件拒绝）；发布构建仍用正式 identifier。
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    {
+        context.config_mut().identifier = format!("{}.dev", context.config().identifier);
+    }
+
     let app = tauri::Builder::default()
         // 单实例：必须最先注册，已有实例运行时再次启动只记录参数，不启动第二个进程
-        .plugin(tauri_plugin_single_instance::init(|_app, args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             tracing::info!("[single-instance] 收到二次启动参数: {:?}", args);
+            // 把已有主窗口带到前台：原实现只记日志，用户再次双击时看起来“没反应”。
+            // 主窗口若创建失败（WebView2 未初始化），is_visible 会返回 Err，忽略即可，
+            // 由启动后的主窗口健康检查负责提示并退出。
+            if let Some(window) = app.get_webview_window("main") {
+                if window.is_visible().is_ok() {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // 桌面通知：官方插件（macOS 走 UNUserNotificationCenter，署名=本应用）
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            // 0. 主窗口启动尺寸适配（钳制到屏幕可用区并居中，见函数注释）
+            // 0. 显式创建主窗口（tauri.conf.json 中 main 窗口 create=false）：
+            //    debug 构建给 WebView2 指定可写的数据目录，见 create_main_window 注释
+            let webview_profile = create_main_window(app)?;
+            // 0.1 主窗口启动尺寸适配（钳制到屏幕可用区并居中，见函数注释）
             fit_main_window_to_screen(app);
 
             // 1. 初始化路径（对应 Java RuntimePathUtils.initializeSystemProperties）
@@ -2100,6 +2236,7 @@ pub fn run() {
                 .build(app)?;
 
             app_log("axiom运维智能体 桌面应用启动完成");
+            spawn_main_window_health_check(app.handle().clone(), webview_profile);
 
             Ok(())
         })
@@ -2412,6 +2549,7 @@ pub fn run() {
             commands::server_auth::get_server_auth_status,
             commands::server_auth::get_bootstrap_status,
             commands::server_auth::get_token_status,
+            commands::external::open_external_url,
             commands::server_auth::create_auth_session,
             commands::server_auth::save_auth_result,
             commands::server_auth::logout_server_auth,
@@ -2483,7 +2621,7 @@ pub fn run() {
             commands::notifications::notification_unread,
             commands::notifications::notification_mark_read,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application");
 
     #[allow(unused_variables)]

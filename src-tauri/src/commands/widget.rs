@@ -176,7 +176,7 @@ pub fn open_widget_window(
         h = gh.max(120) as f64;
     }
 
-    WebviewWindowBuilder::new(
+    let mut builder = WebviewWindowBuilder::new(
         app,
         &label,
         WebviewUrl::App("widget-host.html".into()),
@@ -192,8 +192,12 @@ pub fn open_widget_window(
     .initialization_script(&format!(
         "window.__WIDGET_BOOT__ = {};",
         serde_json::json!({ "id": po.id, "name": po.name, "html": po.html })
-    ))
-    .build()?;
+    ));
+    // 与主窗口共用同一个 WebView2 用户数据目录（debug 下为应用 data 目录）
+    if let Some(dir) = crate::dev_webview_data_dir() {
+        builder = builder.data_directory(dir);
+    }
+    builder.build()?;
     Ok(true)
 }
 

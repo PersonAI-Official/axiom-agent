@@ -1,17 +1,22 @@
 <script setup lang="ts">
 defineOptions({ name: 'OpsCreditsPage' })
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { useRouter } from 'vue-router'
 import { usePersonAiStore } from '../stores/personAi'
+import { usePersonAiLogin } from '../composables/usePersonAiLogin'
 import { Coin } from '@element-plus/icons-vue'
 import apiList from '@/api/apiList'
 import { openExternalUrl } from '@/utils/tauri'
 import type { CreditsHistoryItem, CreditsQuota, CheckinStatus } from '@/api/moudels/credits'
 
 const $api = apiList as any
-const router = useRouter()
 const personAi = usePersonAiStore()
+const {
+    starting: personAiLoginStarting,
+    waiting: personAiLoginWaiting,
+    startLogin: startPersonAiLogin,
+    reopenLoginPage: reopenPersonAiLogin,
+} = usePersonAiLogin()
 
 // 充值获取积分：沿用原有「获取积分」入口的 Web 门户积分页
 const CREDITS_URL = 'https://personai.chat/person-ai-index/user/home/credits'
@@ -130,13 +135,25 @@ const calendarMonthLabel = computed(() => {
     return `${now.getFullYear()}年${now.getMonth() + 1}月`
 })
 
-onMounted(async () => {
-    await personAi.ensureLoaded()
-    if (!personAi.loggedIn) return
+const loadAll = () => {
     void loadQuota()
     void loadCheckin()
     void loadHistory()
+}
+
+onMounted(async () => {
+    await personAi.ensureLoaded()
+    if (!personAi.loggedIn) return
+    loadAll()
 })
+
+// 登录在后台轮询完成（用户可能停在积分页等待浏览器授权），登录成功后补齐数据
+watch(
+    () => personAi.loggedIn,
+    (loggedIn) => {
+        if (loggedIn) loadAll()
+    },
+)
 
 // ==================== 展示格式化 ====================
 
@@ -192,7 +209,17 @@ const periodQuota = () => quota.value?.membership?.tokenQuota ?? ((quota.value?.
         description="积分、签到与消耗记录依赖 Person-AI 账号；登录后即可查看。"
     >
         <template #default>
-            <el-button size="small" type="primary" @click="router.push('/gate')">登录 Person-AI</el-button>
+            <el-button
+                size="small"
+                type="primary"
+                :loading="personAiLoginStarting || personAiLoginWaiting"
+                @click="startPersonAiLogin"
+            >
+                {{ personAiLoginWaiting ? '等待浏览器授权' : '登录 Person-AI' }}
+            </el-button>
+            <el-button v-if="personAiLoginWaiting" size="small" @click="reopenPersonAiLogin">
+                重新打开浏览器
+            </el-button>
         </template>
     </el-alert>
         <div class="page-content" v-loading="quotaLoading && checkinLoading">

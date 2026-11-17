@@ -24,8 +24,14 @@ fn compile_plugin_proto() {
             protoc_bin_vendored::protoc_bin_path().expect("protoc-bin-vendored 初始化失败"),
         );
     }
+    // 显式指定 FileDescriptorSet 落盘位置（OUT_DIR，位于仓库 target 内）。
+    // prost-build 在未指定该路径时会用 tempfile 在 %TEMP% 建临时目录，
+    // 本机安全软件会拦截「未签名的自编译程序」写 %LOCALAPPDATA%，
+    // 导致 proto 编译直接 PermissionDenied；指定后整个流程不再触碰系统临时目录。
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR 未设置"));
     tonic_build::configure()
         .build_server(false)
+        .file_descriptor_set_path(out_dir.join("axiom.plugin.v1.bin"))
         .compile_protos(&["proto/axiom.plugin.v1.proto"], &["proto"])
         .expect("axiom.plugin.v1 proto 编译失败");
     println!("cargo:rerun-if-changed=proto/axiom.plugin.v1.proto");

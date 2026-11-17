@@ -17,15 +17,6 @@ const constantRouterMap: RouteRecordRaw[] = [
         name     : 'Layout',
         redirect : '/ops'
     },
-    {
-        path     : '/gate',
-        name     : 'gate',
-        component: () => import('@/views/gate/Index.vue'),
-        meta: {
-            title : '连接 Person-AI',
-            public: true
-        }
-    },
     ...globalRouter,
     {
         path     : '/404',
