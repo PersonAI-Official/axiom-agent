@@ -4,7 +4,7 @@
 //! 本模块按 (rule_id, db_type) 给出**实际只读查询**（SQL 或 Redis 命令）与结果解释：
 //!
 //! - SQL 类探测在 WHERE 中内嵌判定条件，**结果集非空即命中**，行内容即证据明细；
-//! - Redis 走命令模式（`db_adapter/redis.rs`：sql=命令名、args=参数数组），
+//! - Redis 走命令模式（sql=命令名、args=参数数组），
 //!   配置值类判定由 `interpret` 逐探测解释（如 requirepass 为空才命中）；
 //! - 一个规则在一个库类型下可有多条探测，引擎把每条探测的命中明细拼成
 //!   `@@RULE_<id>_<key>@@` 分段，复用 `split_sections` 解析；
@@ -222,7 +222,7 @@ fn format_rows(rows: &[DbRow]) -> String {
         .join("\n")
 }
 
-/// Redis 命令结果为两种形状（`db_adapter/redis.rs` `value_to_rows`）：
+/// Redis 命令结果为两种形状：
 /// 单列 `result` 的扁平数组（CONFIG GET 单键：`[名字, 值]` 交替）与
 /// `key`/`value` 两列的 Map（ACL GETUSER、RESP3 的 CONFIG GET rename-command）
 fn interpret_redis(probe_key: &str, rows: &[DbRow]) -> Option<String> {

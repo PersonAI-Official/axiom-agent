@@ -24,13 +24,12 @@ use super::shared::{OpsAuditEntry, OpsSharedDeps, AUDIT_SUCCESS, LEVEL_HIGH};
 use crate::config::credential_crypto;
 use crate::config::ops_purge::OpsAssetPurge;
 use crate::config::resource_collector::OpsResourceCollector;
-use crate::config::resource_discovery::{seed_rules, ResourceAutoDiscover};
+use crate::config::resource_discovery::seed_rules;
 use crate::config::resource_profile;
 use crate::config::resource_topology::{ResourceTopology, TopologyNode};
 
 /// 资源 / 拓扑工具依赖（app_state 在资源组件构建完成后晚绑定注入）
 pub struct OpsResourceToolDeps {
-    pub db: Arc<crab_storage::DbPool>,
     pub data_dir: std::path::PathBuf,
     pub ops_resource_mapper: Arc<dyn OpsResourceMapper>,
     pub ops_resource_metric_mapper: Arc<dyn OpsResourceMetricMapper>,
@@ -39,7 +38,6 @@ pub struct OpsResourceToolDeps {
     pub ops_alert_mapper: Arc<dyn crab_storage::OpsAlertMapper>,
     pub ops_server_mapper: Arc<dyn crab_storage::OpsServerMapper>,
     pub ops_resource_collector: Arc<OpsResourceCollector>,
-    pub ops_resource_discovery: Arc<ResourceAutoDiscover>,
     /// 资产删除清理器（与页面命令共用同一套派生数据清理语义）
     pub asset_purge: Arc<OpsAssetPurge>,
     pub resource_topology: Option<Arc<ResourceTopology>>,

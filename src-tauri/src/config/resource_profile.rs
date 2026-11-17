@@ -134,9 +134,6 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn pinned(&self) -> impl Iterator<Item = &MetricDef> {
-        self.metrics.iter().filter(|d| d.is_pinned())
-    }
     pub fn diagnostic(&self) -> Option<&MetricDef> {
         self.metrics.iter().find(|d| d.is_diagnostic())
     }
@@ -888,11 +885,6 @@ pub fn profile_for(type_code: &str) -> Option<&'static Profile> {
         .find(|p| p.type_code == type_code.trim().to_lowercase())
 }
 
-/// 中间件类型（页面下拉「中间件」组）
-pub fn middleware_profiles() -> impl Iterator<Item = &'static Profile> {
-    all_profiles().iter().filter(|p| p.kind == "middleware")
-}
-
 /// 状态中文名（页面/后端共用）
 pub fn status_label(status: &str) -> &'static str {
     match status {
@@ -920,11 +912,13 @@ mod tests {
             // 指标体系：key 唯一、最多 4 个首屏核心、必须有 1 个诊断指标
             assert!(profile.metrics.len() >= 2, "{} 指标过少", profile.type_code);
             assert!(
-                profile.pinned().count() <= 4,
+                profile.metrics.iter().filter(|d| d.is_pinned()).count() <= 4,
                 "{} 首屏核心超过 4 个：{:?}",
                 profile.type_code,
                 profile
-                    .pinned()
+                    .metrics
+                    .iter()
+                    .filter(|d| d.is_pinned())
                     .map(|d| d.key)
                     .collect::<Vec<_>>()
             );
