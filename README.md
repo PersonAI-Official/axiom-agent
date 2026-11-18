@@ -7,7 +7,7 @@
 **用一句自然语言，完成一次可审计的服务器运维**
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)](LICENSE)
-![Version](https://img.shields.io/badge/version-1.12.0-2ea44f?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.13.0-2ea44f?style=flat-square)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Vue](https://img.shields.io/badge/Vue-3-42B883?style=flat-square&logo=vue.js&logoColor=white)](https://vuejs.org/)
@@ -26,7 +26,7 @@ Axiom Agent 是一个**本地运行的桌面运维智能体**。你用自然语�
 - **数据本地化**：资产、指标、会话、审计、记忆、知识图谱全部落在本机 SQLite；桌面端不启动任何 HTTP 服务，只走 Tauri IPC。
 - **智能体原生自研**：ReAct 循环、工具调度、上下文管理、四级记忆、向量检索、知识图谱、子智能体全部由 Rust 原生实现，不依赖 LangChain 等 AI 框架；大模型仅作为推理后端经 OpenAI 兼容协议接入。
 
-> **项目状态**：当前版本 **v1.12.0**，处于活跃迭代期。本仓库只包含桌面端；默认云端服务（设备授权、模型网关、远程技能、皮肤市场、版本更新）由项目方提供，**服务端实现不在本仓库内**。若你有自建服务端，可在配置中替换服务端地址。
+> **项目状态**：当前版本 **v1.13.0**，处于活跃迭代期。本仓库只包含桌面端；默认云端服务（设备授权、模型网关、远程技能、皮肤市场、版本更新）由项目方提供，**服务端实现不在本仓库内**。若你有自建服务端，可在配置中替换服务端地址。
 >
 > **已知限制**：单用户桌面应用，暂无 Web 版与多租户；首次使用需完成设备授权；对话上下文会发送到你所选择的模型服务（本地模型或自建网关可避免外发）。
 

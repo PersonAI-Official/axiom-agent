@@ -7,7 +7,7 @@
 **Auditable server operations, driven by natural language**
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)](LICENSE)
-![Version](https://img.shields.io/badge/version-1.12.0-2ea44f?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.13.0-2ea44f?style=flat-square)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Vue](https://img.shields.io/badge/Vue-3-42B883?style=flat-square&logo=vue.js&logoColor=white)](https://vuejs.org/)
@@ -26,7 +26,7 @@ Axiom Agent is a **local-first desktop agent for Linux and Windows server operat
 - **Local data** — assets, metrics, sessions, audit trails, memory and the knowledge graph live in a local SQLite database. The desktop app starts no HTTP server and talks over Tauri IPC only.
 - **Native agent runtime** — the ReAct loop, tool scheduling, context management, memory tiers, vector search, knowledge graph and sub-agents are implemented from scratch in Rust. No LangChain-style AI framework; LLMs are used only as inference backends over an OpenAI-compatible API.
 
-> **Project status**: v1.12.0, under active development. This repository contains the desktop client only. The default hosted services (device authorization, model gateway, remote skills, skin marketplace, updates) are operated by the project maintainers, and the server-side code is **not** part of this repository. A self-hosted backend can be used by pointing `serverurl` at it.
+> **Project status**: v1.13.0, under active development. This repository contains the desktop client only. The default hosted services (device authorization, model gateway, remote skills, skin marketplace, updates) are operated by the project maintainers, and the server-side code is **not** part of this repository. A self-hosted backend can be used by pointing `serverurl` at it.
 >
 > **Known limitations**: single-user desktop app (no web or multi-tenant edition); device authorization is required on first launch; conversation context is sent to whichever model service you configure (use a local model or your own gateway to keep data on-premises).
 
