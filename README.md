@@ -126,7 +126,7 @@ ReAct 循环（crab-reactmodel，全部自研）
 
 ```
 前端 front/（Vue 3 + TypeScript · Tauri WebView）
-└─ /gate 授权门禁 → /ops 运维工作台（仪表盘 / 对话 / 扫描 / 报表 / 设置 …）
+└─ /ops 运维工作台（仪表盘 / 对话 / 扫描 / 报表 / 设置 …）
       │
       │ Tauri IPC（300 个命令 · 无本地 HTTP 服务）
       ▼
@@ -288,8 +288,8 @@ $BIN resume --quest-id <QUEST_ID> --resume-id <RESUME_ID> --answer "确认执行
 
 ## 首次使用
 
-1. **完成设备授权**
-   首次启动进入 `/gate` 门禁页，默认服务端为 `https://personai.chat/person-ai-index`，按引导在浏览器完成设备登录授权。授权用于模型网关、远程技能仓库、皮肤市场、版本更新、语音与积分等云端能力。若使用自建服务端，可在配置中修改 `serverurl` 后重新登录。
+1. **完成设备授权（可选）**
+   应用默认以本地/直连模型进入 `/ops`，Person-AI 是可选云端 Provider。需要云端能力时，在「系统配置 → 模型 → Person-AI 云端 Provider」中启用并点击「登录 Person-AI」，应用会直接在浏览器打开登录页，授权完成后自动回填凭据。默认服务端为 `https://personai.chat/person-ai-index`；授权用于模型网关、远程技能仓库、皮肤市场、语音与积分等云端能力。若使用自建服务端，可在同一卡片修改服务地址后重新登录。
 
 2. **配置模型**
    「系统配置 → 模型」支持两种方式：

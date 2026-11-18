@@ -545,7 +545,6 @@ impl AppState {
             super::handler_context::ops_handlers::TauriOpsResourceHandler::new(
                 ops_shared_deps.clone(),
                 Arc::new(super::handler_context::ops_handlers::OpsResourceToolDeps {
-                    db: db.clone(),
                     data_dir: data_dir.clone(),
                     ops_resource_mapper: ops_resource_mapper.clone(),
                     ops_resource_metric_mapper: ops_resource_metric_mapper.clone(),
@@ -554,7 +553,6 @@ impl AppState {
                     ops_alert_mapper: ops_alert_mapper.clone(),
                     ops_server_mapper: ops_server_mapper.clone(),
                     ops_resource_collector: ops_resource_collector.clone(),
-                    ops_resource_discovery: ops_resource_discovery.clone(),
                     asset_purge: ops_asset_purge.clone(),
                     resource_topology: resource_topology.clone(),
                 }),

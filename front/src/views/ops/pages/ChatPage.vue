@@ -43,6 +43,7 @@ import ServerMultiSelect from '../components/ServerMultiSelect.vue'
 import { useOpsChatStore } from '../stores/chat'
 import { useOpsServersStore } from '../stores/servers'
 import { useOpsDatasourcesStore } from '../stores/datasources'
+import { usePersonAiStore } from '../stores/personAi'
 import { riskMeta, serverStatusMeta } from '../meta'
 import type { QuickTemplate, Server as OpsServer } from '../types'
 import type { ChatMessage as ChatMessageType } from '../types'
@@ -729,6 +730,12 @@ interface SelectedModel {
 
 const modelOptions = ref<ChatModelOption[]>([])
 const modelsLoading = ref(false)
+/** 是否已成功拉取过列表：区分「首次加载失败」与「刷新失败」——后者必须保留旧列表 */
+let modelOptionsLoaded = false
+/** 并发去重：挂载、keep-alive 激活、下拉展开可能在同一时刻各触发一次刷新 */
+let modelOptionsRequest: Promise<void> | null = null
+/** 最近一次成功加载的「模型 key → 展示名」：选中模型被移除后仍用旧名回显，不显示内部 key */
+const modelOptionNames = new Map<string, string>()
 /** 会话级选择：按 sessionId 记忆，切换会话互不影响 */
 const sessionModels = reactive<Record<string, SelectedModel | null>>({})
 
@@ -743,17 +750,35 @@ const selectedModel = computed({
     },
 })
 
-const loadModelOptions = async () => {
-    modelsLoading.value = true
-    try {
-        const res = await configApi.getChatModels()
-        modelOptions.value = Array.isArray(res) ? res : []
-    } catch {
-        // 查询失败时静默降级，选择器仅保留「自动选择」
-        modelOptions.value = []
-    } finally {
-        modelsLoading.value = false
-    }
+/**
+ * 拉取可选模型（远程高质量 + 本地供应商）。
+ *
+ * - 首次加载显示 loading；之后一律静默刷新，不闪加载态、失败保留旧列表
+ * - 失败保留旧列表很重要：远程列表查询失败时后端会降级为空列表，
+ *   直接覆盖会把本地模型一起抹掉，用户会误以为模型配置丢失
+ */
+const loadModelOptions = (silent = false): Promise<void> => {
+    if (modelOptionsRequest) return modelOptionsRequest
+    if (!silent || !modelOptionsLoaded) modelsLoading.value = true
+    const request = (async () => {
+        try {
+            const res = await configApi.getChatModels()
+            const list = Array.isArray(res) ? res : []
+            for (const item of list) {
+                modelOptionNames.set(`${item.type}::${item.vendor ?? ''}::${item.code}`, item.name || item.code)
+            }
+            modelOptions.value = list
+            modelOptionsLoaded = true
+        } catch {
+            // 查询失败时静默降级：从未成功加载过则只剩「自动选择」
+            if (!modelOptionsLoaded) modelOptions.value = []
+        } finally {
+            modelsLoading.value = false
+            modelOptionsRequest = null
+        }
+    })()
+    modelOptionsRequest = request
+    return request
 }
 
 // 按「类型 + 厂商」分组：远程在前、本地在后，各类型内按厂商首次出现顺序排列，
@@ -783,13 +808,19 @@ const modelGroups = computed<ModelGroup[]>(() => {
     return groups
 })
 
-// 下拉展开时若列表为空（挂载时加载失败/服务端暂不可达等瞬时故障），自动重试一次，
-// 避免一次失败后整个会话期间下拉都无数据
+// 下拉每次展开都静默刷新：设置页新增/删除本地供应商、Person-AI 登录/退出都不会重建对话页
+// （本页被 keep-alive 缓存），只按「列表为空才加载」会一直展示旧模型列表
 const handleModelDropdownVisible = (visible: boolean) => {
-    if (visible && !modelOptions.value.length && !modelsLoading.value) {
-        void loadModelOptions()
-    }
+    if (visible) void loadModelOptions(true)
 }
+
+// Person-AI 登录/退出/切换服务地址都会改变远程模型集合：状态一变就静默重拉，
+// 避免下拉和当前选中标题继续引用旧账号的远程模型
+const personAi = usePersonAiStore()
+watch(
+    () => [personAi.enabled, personAi.loggedIn, personAi.baseUrl] as const,
+    () => { void loadModelOptions(true) },
+)
 
 // 计费倍率展示：保留两位小数并去掉多余的 0，如 0.77x / 2.5x
 const formatRate = (rate: number) => `${parseFloat(rate.toFixed(2))}x`
@@ -819,6 +850,21 @@ const findModelOption = (model: SelectedModel | null | undefined) => {
         ) ?? modelOptions.value.find((m) => m.code === model.code && m.type === model.type)
     )
 }
+
+// 已选模型在最新列表里已不存在（退出登录后远程模型消失 / 供应商被删）时的只读回显项：
+// 用最近一次的名称占位，否则 el-select 找不到匹配项会直接显示 `type::vendor::code` 内部 key
+const unavailableSelectedModel = computed<ChatModelOption | null>(() => {
+    const model = selectedModel.value
+    if (!model || !modelOptionsLoaded || findModelOption(model)) return null
+    return {
+        code: model.code,
+        name: modelOptionNames.get(`${model.type}::${model.vendor ?? ''}::${model.code}`) ?? model.code,
+        type: model.type,
+        vendor: model.vendor,
+        contextLength: 0,
+        multimodal: true,
+    }
+})
 
 // 当前选中模型提示（含厂商，便于确认是哪家服务）
 const selectedModelTitle = computed(() => {
@@ -1375,6 +1421,86 @@ const showResponding = computed(() => {
     return true
 })
 
+/** 倒序找指定角色的最后一条消息（阶段判定用，避免每次渲染都复制整个消息数组） */
+function findLastByRole(
+    messages: ChatMessageType[],
+    role: 'user' | 'agent'
+): ChatMessageType | undefined {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === role) return messages[i]
+    }
+    return undefined
+}
+
+/**
+ * 等待阶段的文案：把「在等什么」显式化。
+ *
+ * 指示器出现时本来就什么都没有（思考/正文都还没流起来），只显示「正在回复中」会让
+ * 用户无法分辨是在排队、在准备上下文，还是在等模型首个 token——同一段等待的体感被放大。
+ * 阶段全部由既有 AGUI 事件推导，不额外增加后端事件：
+ * - 上一条用户消息仍在排队（queued）    → 等待上一轮运行结束
+ * - 存在 running/detached_running 工具   → 工具执行中（空窗期）
+ * - MODEL_RUN_STARTED 已到但无输出       → 请求已发出，等模型首字
+ * - 本轮已产出过思考/正文/工具           → 模型已响应，正在整理下一段输出
+ * - 其余                                  → 上下文准备（构建智能体 / 记忆检索）
+ */
+const respondingPhase = computed(() => {
+    const session = chat.current
+    if (!session?.isResponding) return ''
+    if (findLastByRole(session.messages, 'user')?.queued) return '排队中，等待上一轮完成'
+    const lastAgent = findLastByRole(session.messages, 'agent')
+    const runningTool = lastAgent?.toolCalls?.find(
+        (t) => t.status === 'running' || t.status === 'detached_running'
+    )
+    if (runningTool) return `正在执行 ${runningTool.name}`
+    const produced = session.messages.some(
+        (m) => m.role === 'agent' && (!!m.reasoning || !!m.content || !!m.toolCalls?.length)
+    )
+    // modelRunStartedAt：MODEL_RUN_STARTED 置位、MODEL_RUN_FINISHED 清除
+    if (session.modelRunStartedAt) {
+        return produced ? '正在整理回答' : '模型已响应，等待首个输出'
+    }
+    return produced ? '正在继续处理' : '正在准备上下文'
+})
+
+/** 指示器已等待时长（毫秒）：让用户看到时间在走，而不是只有一个不动的圈 */
+const respondingElapsedMs = ref(0)
+let respondingTimer: ReturnType<typeof setInterval> | undefined
+let respondingSince = 0
+
+function stopRespondingTimer() {
+    if (respondingTimer !== undefined) {
+        clearInterval(respondingTimer)
+        respondingTimer = undefined
+    }
+    respondingSince = 0
+    respondingElapsedMs.value = 0
+}
+
+/** 时长文案：10 秒内保留一位小数（0.8s），更长按整秒（12s） */
+const respondingElapsedText = computed(() => {
+    const ms = respondingElapsedMs.value
+    if (!showResponding.value || ms < 200) return ''
+    return ms < 10000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 1000)}s`
+})
+
+// 指示器每次出现都重新计时：空窗期可能多次出现（思考结束→正文开始、
+// 工具执行完→下一段输出），每次展示的都是「本次等待」而非累计时长
+watch(
+    showResponding,
+    (on) => {
+        stopRespondingTimer()
+        if (!on) return
+        respondingSince = Date.now()
+        respondingElapsedMs.value = 0
+        respondingTimer = setInterval(() => {
+            if (!respondingSince) return
+            respondingElapsedMs.value = Date.now() - respondingSince
+        }, 250)
+    },
+    { immediate: true }
+)
+
 // 系统核心功能说明
 const coreFeatures = [
     {
@@ -1726,6 +1852,8 @@ onActivated(() => {
     void scrollToBottom(true)
     // 兜底刷新输入框候选：技能页/MCP 页的增删改可能未经过 skills-changed 事件（如 MCP 连接状态）
     void refreshTriggerOptions()
+    // 设置页改完模型配置返回对话页时本页不会重新挂载（keep-alive），静默刷新一次模型列表
+    void loadModelOptions(true)
 })
 
 onMounted(() => {
@@ -1769,6 +1897,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+    stopRespondingTimer()
     unlistenSkillsChanged?.()
     unlistenSkillsChanged = undefined
     destroySender()
@@ -1931,7 +2060,8 @@ onBeforeUnmount(() => {
           />
         </template>
 
-        <!-- AI 正在回复中（RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止，输出空窗期展示） -->
+        <!-- AI 正在回复中（RUN_STARTED 起到 RUN_FINISHED/RUN_ERROR 止，输出空窗期展示）：
+             阶段文案说明"在等什么"，已等待时长让用户看到时间在走，避免只有一个不动的圈 -->
         <div v-if="showResponding" class="ops-animate-floatIn responding-row">
           <div class="responding-avatar">
             <Bot :size="15" :stroke-width="1.75" />
@@ -1943,6 +2073,8 @@ onBeforeUnmount(() => {
               <span class="responding-dot" />
             </div>
             <span class="ops-mono-tag responding-text">AI 正在回复中…</span>
+            <span v-if="respondingPhase" class="responding-phase">{{ respondingPhase }}</span>
+            <span v-if="respondingElapsedText" class="responding-elapsed">{{ respondingElapsedText }}</span>
           </div>
         </div>
       </div>
@@ -2121,6 +2253,19 @@ onBeforeUnmount(() => {
                               <span class="model-option-name">{{ m.name || m.code }}</span>
                               <span v-if="m.tier" class="model-option-tier" :class="`is-${m.tier}`">{{ tierShortLabel(m.tier) }}</span>
                               <span v-if="m.rate != null" class="model-option-rate">{{ formatRate(m.rate) }}</span>
+                          </div>
+                      </el-option>
+                  </el-option-group>
+                  <el-option-group v-if="unavailableSelectedModel" label="当前选择（已不可用）">
+                      <el-option
+                          :value="selectedModelKey"
+                          :label="unavailableSelectedModel.name"
+                          disabled
+                      >
+                          <div class="model-option">
+                              <span class="model-option-avatar" :style="{ backgroundColor: modelAvatarColor(unavailableSelectedModel.vendor || unavailableSelectedModel.code) }">{{ modelAvatarLetter(unavailableSelectedModel) }}</span>
+                              <span class="model-option-name">{{ unavailableSelectedModel.name }}</span>
+                              <span class="model-option-tier is-unavailable">已不可用</span>
                           </div>
                       </el-option>
                   </el-option-group>
@@ -2736,6 +2881,25 @@ onBeforeUnmount(() => {
   color: var(--app-text-tertiary);
 }
 
+// 等待阶段（准备上下文 / 等模型首字 / 工具执行中）：用弱底片区分"在等什么"
+.responding-phase {
+  padding: 1px 6px;
+  border-radius: var(--app-radius-xs);
+  background: rgba(var(--app-accent-rgb), 0.06);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--app-text-secondary);
+  white-space: nowrap;
+}
+
+// 已等待时长：等宽数字，随秒数变化不抖动
+.responding-elapsed {
+  font-family: var(--app-code-font-family);
+  font-size: 11px;
+  color: var(--app-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
 .empty-chat {
   display: flex;
   height: 100%;
@@ -3313,6 +3477,12 @@ onBeforeUnmount(() => {
 :global(.model-select-popper .model-option-tier.is-low) {
   color: #10b981;
   background: rgba(16, 185, 129, 0.1);
+}
+
+/* 已选模型从最新列表消失（退出登录 / 供应商被删）：只读回显，提示用户重新选择 */
+:global(.model-select-popper .model-option-tier.is-unavailable) {
+  color: var(--app-text-tertiary);
+  background: rgba(var(--app-text-rgb), 0.06);
 }
 
 .send-btn {

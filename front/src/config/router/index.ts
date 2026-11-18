@@ -4,36 +4,18 @@ import {ElNotification} from 'element-plus'
 import NProgress from 'nprogress'
 import 'nprogress/nprogress.css'
 import globalRouter from '@/config/router/moudels/globalRouter'
-import serverAuth from '@/api/moudels/serverAuth'
 import {isTauri, desktopReadyPromise} from '@/utils/tauri'
-import {ensureBootstrapStatus} from '@/utils/bootstrap'
 import {pageAllowed, useOpsConfigStore} from '@/views/ops/stores/config'
+import {usePersonAiStore} from '@/views/ops/stores/personAi'
 
 //设置标题
 document.title = config.APP_NAME
-
-const resolveRouteValue = (value: unknown): string => {
-    if (Array.isArray(value)) {
-        const first = value[0]
-        return first ? String(first) : ''
-    }
-    return value ? String(value) : ''
-}
 
 const constantRouterMap: RouteRecordRaw[] = [
     {
         path     : '/',
         name     : 'Layout',
         redirect : '/ops'
-    },
-    {
-        path     : '/gate',
-        name     : 'gate',
-        component: () => import('@/views/gate/Index.vue'),
-        meta: {
-            title : '登录门禁',
-            public: true
-        }
     },
     ...globalRouter,
     {
@@ -65,7 +47,7 @@ const router = createRouter({
 router.beforeEach(async (to, from, next) => {
     NProgress.start()
     // Tauri 模式下等待后端就绪（backendUrl + systemId）后再处理导航，
-    // 避免后端未启动时调用 serverAuth.getStatus 等 API 触发 401/网络错误
+    // 避免后端未启动时调用 Person-AI 状态等 API 触发 401/网络错误
     if (isTauri) {
         await desktopReadyPromise
     }
@@ -79,39 +61,16 @@ router.beforeEach(async (to, from, next) => {
         return
     }
 
-    const redirectPath = to.fullPath && to.fullPath !== '/gate'
-        ? to.fullPath
-        : '/ops'
-    const currentSystemId = resolveRouteValue(to.query?.systemId)
-
-    let loggedIn = false
-    try {
-        if (isTauri) {
-            // Tauri 模式读引导状态缓存（main.ts 已拉取，缺失时自动补拉一次）
-            const bootstrap = await ensureBootstrapStatus()
-            if (!bootstrap) {
-                throw new Error('读取登录状态失败')
-            }
-            loggedIn = bootstrap.loggedIn
-        } else {
-            const status = await serverAuth.getStatus()
-            loggedIn = Boolean(status?.loggedIn)
-        }
-    } catch (error: any) {
-        ElNotification.error({
-            title  : '登录状态错误',
-            message: error?.msg || error?.message || '读取登录状态失败'
+    // Person-AI 不再是全局门禁：应用默认以本地/直连模式进入。
+    // 只有标注了 requiresPersonAi 的云端页面，才要求用户先选中 Person-AI Provider。
+    const personAi = usePersonAiStore()
+    await personAi.ensureLoaded()
+    if (to.meta?.requiresPersonAi && !personAi.enabled) {
+        ElNotification.warning({
+            title: '需要 Person-AI',
+            message: '请先在「设置 → 模型配置」中启用 Person-AI Provider',
         })
-    }
-
-    if (!loggedIn) {
-        next({
-            path : '/gate',
-            query: {
-                redirect: redirectPath,
-                ...(currentSystemId ? { systemId: currentSystemId } : {})
-            }
-        })
+        next({ name: 'ops-chat' })
         return
     }
 

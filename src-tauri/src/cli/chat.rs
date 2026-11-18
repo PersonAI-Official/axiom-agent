@@ -543,20 +543,9 @@ async fn build_and_run_agent_cli(
     }
     let tool_permissions = raw_tool_permissions(&permissions_map);
 
-    let server_url = get_config_value(&data.system_config_mapper, "serverurl")
-        .await
-        .unwrap_or_default();
-    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken")
-        .await
-        .unwrap_or_default();
-    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId")
-        .await
-        .unwrap_or_default();
-    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey")
-        .await
-        .unwrap_or_default();
+    let person_ai = crate::commands::person_ai::connection(&data.system_config_mapper).await;
 
-    let handler_context = TauriHandlerContextBuilder::new(
+    let mut handler_builder = TauriHandlerContextBuilder::new(
         agent_id.to_string(),
         workspace_id.to_string(),
         quest_id.clone(),
@@ -567,26 +556,32 @@ async fn build_and_run_agent_cli(
     .permission_map(permissions_map.clone())
     .sub_agent_store(data.sub_agent_store.clone())
     .mcp_handler(data.mcp_runtime.clone(), data.mcp_server_mapper.clone())
-    .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone())
-    .search_client(
-        server_url.clone(),
-        server_token.clone(),
-        server_client_id.clone(),
-        server_public_key.clone(),
-    )
+    .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone());
+
+    if let Some(connection) = &person_ai {
+        handler_builder = handler_builder
+            .search_client(
+                connection.base_url.clone(),
+                connection.token.clone(),
+                connection.client_id.clone(),
+                connection.public_key.clone(),
+            )
+            .skill_repo_client(connection.base_url.clone(), connection.token.clone())
+            .multimedia_handler(
+                connection.base_url.clone(),
+                connection.token.clone(),
+                connection.client_id.clone(),
+            )
+            .agent_site_handler(
+                connection.base_url.clone(),
+                connection.token.clone(),
+                connection.client_id.clone(),
+                connection.public_key.clone(),
+            );
+    }
+
+    let handler_context = handler_builder
     .network_handlers(data.secret_key_mapper.clone())
-    .skill_repo_client(server_url.clone(), server_token.clone())
-    .multimedia_handler(
-        server_url.clone(),
-        server_token.clone(),
-        server_client_id.clone(),
-    )
-    .agent_site_handler(
-        server_url,
-        server_token,
-        server_client_id,
-        server_public_key,
-    )
     .resource_dir(data.resource_dir.clone())
     .ops_deps(data.ops_handlers.deps.clone())
     .with_mappers(

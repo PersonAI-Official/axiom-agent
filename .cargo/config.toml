@@ -1,5 +1,15 @@
 # ============ 编译性能优化配置 ============
 
+# Windows：把临时目录定向到仓库内的 target。
+# 本机安全软件（腾讯电脑管家）会拦截「未签名的自编译程序」写 %LOCALAPPDATA%，
+# 导致 build.rs 中的 prost-build 在 %LOCALAPPDATA%\Temp 建临时目录时报「拒绝访问」，
+# proto 编译失败。指向仓库内可写路径即可绕过（`target` 由 cargo 在构建前创建）。
+[env]
+# force = true 必需：TMP/TEMP 在 Windows 用户环境里本来就有值，
+# Cargo 的 [env] 默认不覆盖已存在的环境变量，不写 force 时上面的定向形同虚设。
+TMP = { value = "target", relative = true, force = true }
+TEMP = { value = "target", relative = true, force = true }
+
 [build]
 # 编译缓存：使用 sccache 加速重复编译（需已安装 sccache 并在 PATH 中）
 rustc-wrapper = "sccache"

@@ -36,7 +36,7 @@ pub struct EmbeddingOverrides {
 
 /// 装配嵌入模型配置（运行时与「测试连接」共用同一口径）
 ///
-/// - **远程网关**：地址与授权取自登录配置（`serverurl` / `serverAuthRemoteKey` 等），
+/// - **远程网关**：地址与授权取自已连接的 Person-AI Provider，
 ///   `model_code` 为所选远程模型编码；历史遗留的占位值 `default` 在请求时会被省略，由服务端路由；
 /// - **自定义**：地址/密钥/模型编码取自配置或表单覆盖值。
 pub async fn resolve_embedding_config(
@@ -98,36 +98,19 @@ pub async fn resolve_embedding_config(
         });
     }
 
-    let server_url = get_config_value(system_config_mapper, "serverurl")
-        .await
-        .unwrap_or_default();
-    let remote_key = match get_config_value(system_config_mapper, "serverAuthRemoteKey").await {
-        Some(v) if !v.trim().is_empty() => v,
-        _ => get_config_value(system_config_mapper, "serverAuthToken")
-            .await
-            .unwrap_or_default(),
+    let Some(connection) = crate::commands::person_ai::connection(system_config_mapper).await else {
+        return Err("Person-AI 未连接：请先在「模型配置」中登录 Person-AI".to_string());
     };
-    if server_url.trim().is_empty() || remote_key.trim().is_empty() {
-        return Err("远程网关未授权：请先在「系统设置」中完成服务端登录".to_string());
-    }
 
     Ok(EmbeddingConfig {
         vendor: Some(EMBEDDING_VENDOR_REMOTE.to_string()),
         model_code: Some(model_code),
         api_key: None,
         dimension,
-        custom_url: Some(server_url),
-        remote_server_api_key: Some(remote_key),
-        client_id: Some(
-            get_config_value(system_config_mapper, "serverAuthClientId")
-                .await
-                .unwrap_or_default(),
-        ),
-        public_key: Some(
-            get_config_value(system_config_mapper, "serverAuthPublicKey")
-                .await
-                .unwrap_or_default(),
-        ),
+        custom_url: Some(connection.base_url),
+        remote_server_api_key: Some(connection.token),
+        client_id: Some(connection.client_id),
+        public_key: Some(connection.public_key),
     })
 }
 

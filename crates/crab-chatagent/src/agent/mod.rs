@@ -168,6 +168,17 @@ const BACKGROUND_MEMORY_LIMIT: usize = 5;
 const BACKGROUND_WORKSPACE_LIMIT: usize = 3;
 /// 背景知识检索：单条工作空间片段的字符预算
 const BACKGROUND_SNIPPET_CHAR_BUDGET: usize = 500;
+/// 背景知识检索：整体时间预算（毫秒）
+///
+/// 检索串行执行在模型请求之前，直接计入「发送 → 首个 token」的等待：远程 embedding
+/// 取查询向量 + 长期记忆召回 + 工作空间扫描，任一段变慢都会顶到用户脸上。故设上限，
+/// 超时按「本轮无背景知识」继续（检索本身是增强项，失败在既有实现里同样按空处理）。
+const BACKGROUND_KNOWLEDGE_TIMEOUT_MS: u64 = 1500;
+/// 背景知识检索：查询向量（embedding）单独的时间预算（毫秒）
+///
+/// 向量召回是增强项：超时即降级为纯 FTS 召回（既有实现的失败分支），
+/// 换掉「为了拿一个向量而让首字多等一次跨境往返」。
+const BACKGROUND_EMBED_TIMEOUT_MS: u64 = 600;
 
 /// 主智能体默认常驻可见工具（无需加载即可调用）
 pub const MAIN_AGENT_DEFAULT_VISIBLE_TOOLS: &[&str] = &["askUser"];
@@ -342,17 +353,54 @@ impl ChatAgent {
     /// 并发检索长期记忆（分词 + 向量混合召回）和工作空间内容（语义搜索），
     /// 等待两路全部完成后拼装为一段文本，由 ReAct 循环作为 assistant 消息
     /// 注入到用户问题之前。检索结果均为空时返回空串（循环侧跳过注入）。
+    ///
+    /// 调用点在 `RUN_STARTED` 之前、模型请求之前，属「发送 → 首个 token」的关键路径，
+    /// 因此整体带时间预算：超时按「无背景知识」继续本轮，宁可少一段参考也不让用户空转
+    /// （下一轮检索仍会正常参与）。
     async fn build_background_knowledge(&self, question: &str) -> String {
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(BACKGROUND_KNOWLEDGE_TIMEOUT_MS),
+            self.build_background_knowledge_inner(question),
+        )
+        .await
+        {
+            Ok(text) => text,
+            Err(_) => {
+                debug!(
+                    "背景知识检索超出 {}ms 时间预算，本轮跳过注入（不阻塞首个 token）",
+                    BACKGROUND_KNOWLEDGE_TIMEOUT_MS
+                );
+                String::new()
+            }
+        }
+    }
+
+    /// 背景知识检索实现（受 [`BACKGROUND_KNOWLEDGE_TIMEOUT_MS`] 时间预算约束）
+    async fn build_background_knowledge_inner(&self, question: &str) -> String {
         if question.trim().is_empty() {
             return String::new();
         }
 
-        // 查询向量：长期记忆向量召回使用，embed 失败降级为纯 FTS
+        // 查询向量：长期记忆向量召回使用。生成失败**或超时**都降级为纯 FTS 召回——
+        // 这是一次远程 embedding 往返（网关/自建服务），放在模型请求之前会直接顶到
+        // 用户可见的等待上，故只给它一个短预算；语义召回让位给「先出字」
         let query_embedding = match &self.embedding_provider {
-            Some(provider) => match provider.embed(question).await {
-                Ok(v) => Some(v),
-                Err(e) => {
+            Some(provider) => match tokio::time::timeout(
+                std::time::Duration::from_millis(BACKGROUND_EMBED_TIMEOUT_MS),
+                provider.embed(question),
+            )
+            .await
+            {
+                Ok(Ok(v)) => Some(v),
+                Ok(Err(e)) => {
                     debug!("背景知识检索：查询向量生成失败，降级为纯 FTS: {}", e);
+                    None
+                }
+                Err(_) => {
+                    debug!(
+                        "背景知识检索：查询向量生成超出 {}ms，降级为纯 FTS 召回",
+                        BACKGROUND_EMBED_TIMEOUT_MS
+                    );
                     None
                 }
             },

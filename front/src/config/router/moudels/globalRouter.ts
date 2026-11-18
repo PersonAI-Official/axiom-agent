@@ -165,7 +165,8 @@ export default [
                 name: 'ops-credits',
                 component: () => import('@/views/ops/pages/CreditsPage.vue'),
                 meta: {
-                    title: '我的积分'
+                    title: '我的积分',
+                    requiresPersonAi: true
                 }
             }
         ]

@@ -20,6 +20,8 @@ export type ServerAuthSession = {
     publicKey: string
     expiresAt: string
     loginUrl: string
+    /** 后端是否已成功拉起系统浏览器 */
+    browserOpened?: boolean
 }
 
 export type ServerAuthTokenStatus = {

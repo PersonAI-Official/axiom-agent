@@ -4,12 +4,14 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import apiList from '@/api/apiList'
 import { isToastOwnedDownload, type UpdateStatus } from '@/api/moudels/updater'
+import { usePersonAiStore } from '@/views/ops/stores/personAi'
 
 const emit = defineEmits<{
     (e: 'logout'): void
 }>()
 
 const $api = apiList as any
+const personAi = usePersonAiStore()
 const isLinux = /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)
 const isMacOS = /Macintosh|Mac OS/i.test(navigator.userAgent)
 
@@ -216,9 +218,9 @@ async function promptInstall() {
             <div class="about-footer-info">
                 <p>© 2026 Axiom Agent Open Source Team. Distributed under AGPL v3 License.</p>
             </div>
-            <div class="about-actions">
+            <div v-if="personAi.loggedIn" class="about-actions">
                 <el-button type="danger" plain @click="emit('logout')">
-                    退出登录
+                    退出 Person-AI
                 </el-button>
             </div>
         </div>

@@ -10,6 +10,7 @@
  */
 import notificationApi, { type NotificationItem } from '@/api/moudels/notification'
 import configApi from '@/api/moudels/config'
+import { usePersonAiStore } from '../stores/personAi'
 
 /** 每次加载的各类通知条数上限 */
 export const NOTIFICATION_LOAD_LIMIT = 3
@@ -61,6 +62,8 @@ export interface NotificationGroup {
 
 /** 拉取未读通知并按类别分组（各类最多 NOTIFICATION_LOAD_LIMIT 条，仅返回非空分组） */
 export async function loadNotificationGroups(): Promise<NotificationGroup[]> {
+    const personAi = usePersonAiStore()
+    if (!personAi.canUse('serverNotifications')) return []
     let items: NotificationItem[]
     try {
         items =

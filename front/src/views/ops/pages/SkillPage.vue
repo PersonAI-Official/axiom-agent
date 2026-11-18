@@ -9,6 +9,7 @@ import skillApi from '@/api/moudels/skill'
 import type { SkillListItem, SkillDetail } from '@/api/moudels/skill'
 import { formatFullTime } from '../meta'
 import { parseMetricTime } from '../stores/servers'
+import { usePersonAiStore } from '../stores/personAi'
 
 /** 技能时间（后端 UTC 串）→ 本地完整时间 */
 function fmtTime(v?: string): string {
@@ -24,6 +25,7 @@ const size = ref(20)
 const loading = ref(false)
 const remoteDialogVisible = ref(false)
 const localImportDialogVisible = ref(false)
+const personAi = usePersonAiStore()
 
 async function loadList() {
     loading.value = true
@@ -139,7 +141,13 @@ onMounted(() => {
         <Search :size="14" />
         搜索
       </button>
-      <button class="ops-btn-ghost header-btn" @click="openRemoteDialog">
+      <button
+        v-if="personAi.has('remoteSkills')"
+        class="ops-btn-ghost header-btn"
+        :disabled="!personAi.loggedIn"
+        :title="personAi.loggedIn ? '' : '登录 Person-AI 后可用'"
+        @click="openRemoteDialog"
+      >
         <Download :size="14" />
         远程技能
       </button>

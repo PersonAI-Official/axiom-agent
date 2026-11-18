@@ -97,7 +97,7 @@ const downloadingOs = ref<number | null>(null)
 
 /**
  * 查询插件客户端版本文件：有版本 + 有安装包（Linux/Windows）才展示下载区；
- * 未登录 / 404 / 网络异常等一律视为不可下载，且不弹错误
+ * 版本/分发接口公开，不需要 Person-AI 登录；404 / 网络异常一律视为不可下载，且不弹错误
  */
 async function refreshPluginClient() {
     try {

@@ -4,14 +4,17 @@ import { isTauri, desktopReadyPromise } from '@/utils/tauri'
 import UpdateNotification from '@/components/UpdateNotification.vue'
 import FeedbackWidget from '@/components/FeedbackWidget.vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import { usePersonAiStore } from '@/views/ops/stores/personAi'
 
 // Tauri 模式下后端未就绪时显示旋转等待页；浏览器模式直接就绪
 const ready = ref(!isTauri)
+const personAi = usePersonAiStore()
 onMounted(async () => {
     if (isTauri) {
         await desktopReadyPromise
         ready.value = true
     }
+    await personAi.ensureLoaded()
 })
 </script>
 
@@ -28,8 +31,8 @@ onMounted(async () => {
         </div>
         <!-- 启动自动检查更新 + 左下角更新提示（仅 Tauri 模式生效） -->
         <UpdateNotification />
-        <!-- 右下角反馈入口（聊天式反馈，crab-serverapi FeedbackClient） -->
-        <FeedbackWidget />
+        <!-- 右下角反馈入口：仅 Person-AI 已连接时展示 -->
+        <FeedbackWidget v-if="personAi.loggedIn && personAi.has('feedback')" />
         </div>
     </el-config-provider>
 </template>

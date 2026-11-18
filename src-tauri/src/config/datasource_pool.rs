@@ -211,7 +211,7 @@ impl DatasourceConnectionPool {
     /// SQL 统一执行出口（查询 / 非查询按首关键字分流；风险分级与确认流由命令层负责）
     ///
     /// Redis 数据源不区分流，`sql` 视为命令名、`params` 为参数数组，一律走
-    /// `query_rows` 命令模式（见 `db_adapter/redis.rs` 注释）。
+    /// `query_rows` 命令模式。
     pub async fn exec_sql(
         &self,
         cfg: &DatasourceConfig,

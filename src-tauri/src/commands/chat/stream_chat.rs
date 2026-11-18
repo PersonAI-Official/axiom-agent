@@ -82,6 +82,11 @@ pub async fn resolve_model_mode(
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
     model_vendor: &str,
 ) -> ModelMode {
+    // 用户选中 Person-AI 时，Person-AI 优先作为模型 Provider；
+    // 关闭 Person-AI 后自动回落到本地供应商或旧直连配置。
+    if crate::commands::person_ai::is_enabled(system_config_mapper).await {
+        return ModelMode::Remote;
+    }
     let local_models = model_config::read_local_models(system_config_mapper).await;
     if !local_models.is_empty() {
         return ModelMode::Local;
@@ -92,12 +97,12 @@ pub async fn resolve_model_mode(
     if !local_high_url.is_empty() || !local_url.is_empty() {
         return ModelMode::Local;
     }
-    // 兼容旧数据：useRemoteModel / modelVendor 判定远程或直连
+    // 兼容旧数据：useRemoteModel / modelVendor 判定远程；但只有选中 Person-AI 时才允许 Remote
     let use_remote = match get_config_value(system_config_mapper, "useRemoteModel").await {
         Some(v) => v.eq_ignore_ascii_case("true"),
         None => model_vendor.eq_ignore_ascii_case("server_remote"),
     };
-    if use_remote {
+    if use_remote && crate::commands::person_ai::is_enabled(system_config_mapper).await {
         return ModelMode::Remote;
     }
     ModelMode::Direct
@@ -374,24 +379,15 @@ fn xml_text(xml: &str) -> String {
     output.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
 }
 
-/// 构建并运行 ChatAgent
-async fn build_and_run_agent(
-    app: tauri::AppHandle,
-    data: &AgentRunData,
-    req: &ChatRequest,
-    pending_queue: crab_reactmodel::PendingUserMessageQueue,
-) -> Result<(), String> {
-    let agent_id = DEFAULT_AGENT_ID;
-
-    // 1-8 + 13（runtime）：构建 ChatAgent + Runtime（不执行 initialize_agent）
-    let (chat_agent, runtime, conversation_id) =
-        build_chat_agent_only(app, data, req, None, None, None, Some(pending_queue.clone()))
-            .await?;
-
-    // 9. 构建 EmbeddingModel（用于图谱节点向量生成）
+/// 智能体启动级初始化（图谱固定节点 + 内置技能同步 + 默认配置回填）
+///
+/// 幂等：`agent_init::initialize_agent` 在进程内只真正执行一次。两个调用方：
+/// - 对话页初始化（`ops_agent_ensure`）预热——把技能目录递归读盘/哈希等 I/O 挪到
+///   用户真正发消息之前，不再占用「发送 → 首个 token」这段空窗；
+/// - 每轮运行前兜底（新入口/未预热时）。
+pub async fn warm_up_agent_init(data: &AgentRunData) {
+    // 图谱固定节点的向量生成需要 embedding 模型；不可用时按无向量降级（幂等）
     let embedding_model = build_embedding_model(&data.system_config_mapper).await;
-
-    // 10. 首次启动初始化（图谱 + 内置技能 + 默认配置回填）
     let init_ctx = AgentInitContext {
         app_metadata_mapper: data.app_metadata_mapper.clone(),
         system_config_mapper: data.system_config_mapper.clone(),
@@ -404,6 +400,35 @@ async fn build_and_run_agent(
         resource_dir: data.resource_dir.clone(),
     };
     agent_init::initialize_agent(&init_ctx, embedding_model.as_ref()).await;
+}
+
+/// 构建并运行 ChatAgent
+async fn build_and_run_agent(
+    app: tauri::AppHandle,
+    data: &AgentRunData,
+    req: &ChatRequest,
+    pending_queue: crab_reactmodel::PendingUserMessageQueue,
+) -> Result<(), String> {
+    let agent_id = DEFAULT_AGENT_ID;
+    // 构建 + 启动级初始化的耗时：这段全部发生在首个 token 之前，是「AI 正在回复中」
+    // 长转圈的主要来源之一。落一条 INFO，便于用真实数据回归这类性能问题
+    // （对照：`[chat] 开始运行智能体` 之后才是模型请求/首字阶段）。
+    let build_started_at = std::time::Instant::now();
+
+    // 1-8 + 13（runtime）：构建 ChatAgent + Runtime（不执行 initialize_agent）
+    let (chat_agent, runtime, conversation_id) =
+        build_chat_agent_only(app, data, req, None, None, None, Some(pending_queue.clone()))
+            .await?;
+
+    // 9. 启动级初始化（图谱 + 内置技能 + 默认配置回填）
+    // 幂等且进程内只真正执行一次：对话页初始化时已预热（见 ops_agent_ensure），
+    // 这里是兜底；不再让每次发送都为技能目录递归读盘/哈希付出「首字」时间。
+    warm_up_agent_init(data).await;
+    tracing::info!(
+        quest_id = %req.quest_id,
+        elapsed_ms = %build_started_at.elapsed().as_millis(),
+        "[chat] 智能体构建完成（首个 token 之前的客户端耗时：构建 + 启动级初始化）"
+    );
 
     // 11. 注册到 ChatAgentRegistry（conversation_id 已在 build_chat_agent_only 中生成）
     data.chat_agent_registry
@@ -639,18 +664,10 @@ pub async fn build_chat_agent_only(
     };
 
     // 模型是否已配置：显式选择按所选类型校验；自动按模式判定。
-    // 远程可用 = serverurl + 服务端授权 token（新 server_auth 流程写入）；本地可用 = 本地模型目录已配置；
+    // 远程可用 = Person-AI Provider 已选中且登录凭据完整；本地可用 = 本地模型目录已配置；
     // 直连参考旧 modelName 配置。
-    let server_base_url = get_config_value(&data.system_config_mapper, "serverurl").await.unwrap_or_default();
-    let remote_auth_available = {
-        let url_ok = !server_base_url.is_empty();
-        let mut token = get_config_value(&data.system_config_mapper, "serverAuthRemoteKey").await
-            .filter(|v| !v.is_empty());
-        if token.is_none() {
-            token = get_config_value(&data.system_config_mapper, "serverAuthToken").await.filter(|v| !v.is_empty());
-        }
-        url_ok && token.is_some()
-    };
+    let remote_auth_available =
+        crate::commands::person_ai::is_logged_in(&data.system_config_mapper).await;
     let local_configured = !model_config::read_local_models(&data.system_config_mapper)
         .await
         .is_empty();
@@ -658,7 +675,7 @@ pub async fn build_chat_agent_only(
         Some((_, "remote")) => remote_auth_available,
         Some((_, "local")) => local_configured,
         _ => match resolve_model_mode(&data.system_config_mapper, &model_vendor).await {
-            ModelMode::Remote => remote_auth_available || model_vendor.eq_ignore_ascii_case("server_remote"),
+            ModelMode::Remote => remote_auth_available,
             ModelMode::Local => local_configured,
             ModelMode::Direct => !model_name.is_empty(),
         },
@@ -737,19 +754,8 @@ pub async fn build_chat_agent_only(
         None => uuid::Uuid::new_v4().to_string().replace('-', ""),
     };
 
-    // 读取服务端授权信息（用于 searchWeb）
-    let server_url = get_config_value(&data.system_config_mapper, "serverurl")
-        .await
-        .unwrap_or_default();
-    let server_token = get_config_value(&data.system_config_mapper, "serverAuthToken")
-        .await
-        .unwrap_or_default();
-    let server_client_id = get_config_value(&data.system_config_mapper, "serverAuthClientId")
-        .await
-        .unwrap_or_default();
-    let server_public_key = get_config_value(&data.system_config_mapper, "serverAuthPublicKey")
-        .await
-        .unwrap_or_default();
+    // Person-AI 统一连接：未选中/未登录时为 None，相关云端工具不注册
+    let person_ai = crate::commands::person_ai::connection(&data.system_config_mapper).await;
 
     // 构建 EmbeddingModel（图谱节点写入向量 + 查询向量）
     let embedding_model = build_embedding_model(&data.system_config_mapper)
@@ -759,7 +765,7 @@ pub async fn build_chat_agent_only(
         .clone()
         .map(|m| Arc::new(TauriEmbeddingProvider::new(m)) as Arc<dyn EmbeddingProvider>);
 
-    let handler_context = TauriHandlerContextBuilder::new(
+    let mut handler_builder = TauriHandlerContextBuilder::new(
         agent_id.to_string(),
         workspace_id.to_string(),
         quest_id.clone(),
@@ -772,26 +778,34 @@ pub async fn build_chat_agent_only(
     .sub_agent_store(data.sub_agent_store.clone())
     .schedule_engine(data.schedule_engine.clone())
     .mcp_handler(data.mcp_runtime.clone(), data.mcp_server_mapper.clone())
-    .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone())
-    .search_client(
-        server_url.clone(),
-        server_token.clone(),
-        server_client_id.clone(),
-        server_public_key.clone(),
-    )
+    .mcp_server_config_handler(data.mcp_server_mapper.clone(), data.mcp_runtime.clone());
+
+    // 只有 Person-AI 已连接时才注入其云端能力 Handler；
+    // 未注册的 Handler 会让 searchWeb/generateImage/publishStaticSite 等工具自然消失。
+    if let Some(connection) = &person_ai {
+        handler_builder = handler_builder
+            .search_client(
+                connection.base_url.clone(),
+                connection.token.clone(),
+                connection.client_id.clone(),
+                connection.public_key.clone(),
+            )
+            .skill_repo_client(connection.base_url.clone(), connection.token.clone())
+            .multimedia_handler(
+                connection.base_url.clone(),
+                connection.token.clone(),
+                connection.client_id.clone(),
+            )
+            .agent_site_handler(
+                connection.base_url.clone(),
+                connection.token.clone(),
+                connection.client_id.clone(),
+                connection.public_key.clone(),
+            );
+    }
+
+    let handler_context = handler_builder
     .network_handlers(data.secret_key_mapper.clone())
-    .skill_repo_client(server_url.clone(), server_token.clone())
-    .multimedia_handler(
-        server_url.clone(),
-        server_token.clone(),
-        server_client_id.clone(),
-    )
-    .agent_site_handler(
-        server_url,
-        server_token,
-        server_client_id,
-        server_public_key,
-    )
     .resource_dir(data.resource_dir.clone())
     .ops_deps(data.ops_handlers.deps.clone())
     .app_handle(app.clone())
@@ -1182,35 +1196,53 @@ pub async fn build_chat_ai_model_config(
         }
     }
 
-    // 显式指定了模型编码（remote，或未命中本地模型目录的 local）→ 按显式编码走远程网关
+    // 显式指定了模型编码（remote，或未命中本地模型目录的 local）→ 优先走 Person-AI 网关；
+    // Person-AI 未连接时回退到直连配置，避免“选了远程模型但网关不可用”直接报错。
     if let Some((code, _)) = selected {
         if !code.is_empty() {
-            return build_server_remote_config(system_config_mapper, model_url, code).await;
+            if let Some(config) = build_server_remote_config(system_config_mapper, code).await {
+                return config;
+            }
+            return build_direct_config(system_config_mapper, model_vendor, code, model_url, system_api_key).await;
         }
     }
 
     // 自动选择：远程模式（或本地模式无可用模型）走远程网关；旧直连模式保持直连
     match mode {
         ModelMode::Direct => {
-            let multimodal = get_config_value(system_config_mapper, "modelMultimodal")
-                .await
-                .map(|v| v.eq_ignore_ascii_case("true"))
-                .unwrap_or(false);
-            ChatAiModelConfig {
-                vendor: Some(if model_vendor.is_empty() { "openai".to_string() } else { model_vendor.to_string() }),
-                model_code: Some(model_name.to_string()),
-                api_key: Some(system_api_key.to_string()),
-                model_url: Some(model_url.to_string()),
-                remote_server_api_key: None,
-                client_id: None,
-                public_key: None,
-                multimodal: Some(multimodal),
-            }
+            build_direct_config(system_config_mapper, model_vendor, model_name, model_url, system_api_key).await
         }
         _ => {
             let auto_code = if model_name.is_empty() { crab_chatmodel::AUTO_MODEL_PLACEHOLDER } else { model_name };
-            build_server_remote_config(system_config_mapper, model_url, auto_code).await
+            match build_server_remote_config(system_config_mapper, auto_code).await {
+                Some(config) => config,
+                None => build_direct_config(system_config_mapper, model_vendor, model_name, model_url, system_api_key).await,
+            }
         }
+    }
+}
+
+/// 旧直连配置（兼容未配置 Person-AI 的历史数据）。
+async fn build_direct_config(
+    system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+    model_vendor: &str,
+    model_code: &str,
+    model_url: &str,
+    system_api_key: &str,
+) -> ChatAiModelConfig {
+    let multimodal = get_config_value(system_config_mapper, "modelMultimodal")
+        .await
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    ChatAiModelConfig {
+        vendor: Some(if model_vendor.is_empty() { "openai".to_string() } else { model_vendor.to_string() }),
+        model_code: Some(model_code.to_string()),
+        api_key: Some(system_api_key.to_string()),
+        model_url: Some(model_url.to_string()),
+        remote_server_api_key: None,
+        client_id: None,
+        public_key: None,
+        multimodal: Some(multimodal),
     }
 }
 
@@ -1232,32 +1264,24 @@ async fn build_local_config(item: model_config::LocalModelItem) -> ChatAiModelCo
     }
 }
 
-/// 构建远程网关（server_remote）配置；`model_code` 非显式时（auto/default）由服务端按质量档位选型
+/// 构建远程网关（server_remote）配置；`model_code` 非显式时（auto/default）由服务端按质量档位选型。
+/// 只有选中 Person-AI 且登录凭据完整时才返回配置，否则由调用方回退直连。
 async fn build_server_remote_config(
     system_config_mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
-    model_url: &str,
     model_code: &str,
-) -> ChatAiModelConfig {
-    let remote_key = match get_config_value(system_config_mapper, "serverAuthRemoteKey").await {
-        Some(v) if !v.is_empty() => v,
-        _ => get_config_value(system_config_mapper, "serverAuthToken").await.unwrap_or_default(),
-    };
-    let client_id_val = get_config_value(system_config_mapper, "serverAuthClientId").await.unwrap_or_default();
-    let public_key = get_config_value(system_config_mapper, "serverAuthPublicKey").await.unwrap_or_default();
-    // server_remote 模式下使用 serverurl 作为模型地址（对齐 Java 的 serverAuthBaseUrl）
-    let server_url = get_config_value(system_config_mapper, "serverurl").await.unwrap_or_default();
-    let effective_url = if !model_url.is_empty() { model_url.to_string() } else { server_url };
-    ChatAiModelConfig {
+) -> Option<ChatAiModelConfig> {
+    let connection = crate::commands::person_ai::connection(system_config_mapper).await?;
+    Some(ChatAiModelConfig {
         // 远程请求必须经 ServerRemoteChat 网关，vendor 强制为 server_remote
         vendor: Some("server_remote".to_string()),
         model_code: Some(model_code.to_string()),
         api_key: None,
-        model_url: if effective_url.is_empty() { None } else { Some(effective_url) },
-        remote_server_api_key: if remote_key.is_empty() { None } else { Some(remote_key) },
-        client_id: if client_id_val.is_empty() { None } else { Some(client_id_val) },
-        public_key: if public_key.is_empty() { None } else { Some(public_key) },
+        model_url: Some(connection.base_url),
+        remote_server_api_key: Some(connection.token),
+        client_id: Some(connection.client_id),
+        public_key: Some(connection.public_key),
         multimodal: Some(true),
-    }
+    })
 }
 
 /// 判断上传文件是否为图片（按 MIME 类型或文件名后缀）

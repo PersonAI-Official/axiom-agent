@@ -12,6 +12,8 @@ import type {
     LocalProviderFormItem,
     LocalProviderModelFormItem,
 } from '@/api/moudels/config'
+import { usePersonAiStore } from '@/views/ops/stores/personAi'
+import { usePersonAiLogin } from '@/views/ops/composables/usePersonAiLogin'
 
 const props = defineProps<{
     form: SettingsForm
@@ -25,11 +27,114 @@ const updateForm = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]
     emit('update:form', { [key]: value } as Partial<SettingsForm>)
 }
 
+const personAi = usePersonAiStore()
+const {
+    starting: personAiLoginStarting,
+    waiting: personAiLoginWaiting,
+    loginUrl: personAiLoginUrl,
+    browserOpened: personAiLoginBrowserOpened,
+    startLogin: startPersonAiLogin,
+    cancelLogin: cancelPersonAiLogin,
+    reopenLoginPage: reopenPersonAiLogin,
+} = usePersonAiLogin()
+const personAiEnabled = ref(personAi.enabled)
+const personAiBaseUrl = ref(personAi.baseUrl)
+const personAiSaving = ref(false)
+
+async function persistPersonAiProvider(successMessage?: string): Promise<boolean> {
+    personAiSaving.value = true
+    try {
+        await personAi.updateProvider({
+            enabled: personAiEnabled.value,
+            baseUrl: personAiBaseUrl.value.trim() || undefined,
+        })
+        if (successMessage) {
+            ElMessage.success(successMessage)
+        }
+        return true
+    } catch (error: any) {
+        ElMessage.error(error?.msg || error?.message || '保存 Person-AI Provider 失败')
+        return false
+    } finally {
+        personAiSaving.value = false
+    }
+}
+
+async function savePersonAiProvider() {
+    if (await persistPersonAiProvider('Person-AI Provider 配置已保存')) {
+        await loadRemoteModels()
+    }
+}
+
+/** 登录按钮：先落库当前服务地址，再直接打开 Person-AI 网页登录 */
+async function loginPersonAi() {
+    if (!personAiEnabled.value || personAiSaving.value) return
+    if (!(await persistPersonAiProvider())) return
+    await startPersonAiLogin()
+}
+
+/**
+ * 写入剪贴板。
+ *
+ * WebView2 里 `navigator.clipboard` 在窗口未聚焦时会直接 rejected，
+ * 因此失败后回退到 textarea + execCommand。
+ */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text)
+            return true
+        }
+    } catch {
+        // 无焦点 / 未授权：继续走兜底方案
+    }
+    try {
+        const textarea = document.createElement('textarea')
+        textarea.value = text
+        textarea.setAttribute('readonly', '')
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const copied = document.execCommand('copy')
+        document.body.removeChild(textarea)
+        return copied
+    } catch {
+        return false
+    }
+}
+
+/** 复制登录链接：系统/安全软件拦截浏览器拉起时的兜底 */
+async function copyPersonAiLoginUrl() {
+    const url = personAiLoginUrl.value
+    if (!url) return
+    if (await copyTextToClipboard(url)) {
+        ElMessage.success('登录链接已复制，请在浏览器中打开')
+    } else {
+        ElMessage.error('复制失败，请手动选中登录链接复制')
+    }
+}
+
+async function logoutPersonAi() {
+    try {
+        await (apiList as any).serverAuth?.logout?.()
+        await personAi.ensureLoaded(true)
+        remoteModels.value = []
+        ElMessage.success('已退出 Person-AI')
+    } catch (error: any) {
+        ElMessage.error(error?.msg || error?.message || '退出 Person-AI 失败')
+    }
+}
+
 // 远程高质量模型列表（只读，来源于服务端）
 const remoteModels = ref<ChatModelOption[]>([])
 const remoteLoading = ref(false)
 
 const loadRemoteModels = async () => {
+    if (!personAi.enabled) {
+        remoteModels.value = []
+        return
+    }
     remoteLoading.value = true
     try {
         const models = await (apiList as any).config?.getChatModels?.()
@@ -42,6 +147,27 @@ const loadRemoteModels = async () => {
         remoteLoading.value = false
     }
 }
+
+watch(
+    () => personAi.enabled,
+    (enabled) => {
+        personAiEnabled.value = enabled
+        if (enabled) void loadRemoteModels()
+        else remoteModels.value = []
+    },
+)
+watch(
+    () => personAi.baseUrl,
+    (value) => {
+        personAiBaseUrl.value = value || 'https://personai.chat/person-ai-index'
+    },
+)
+watch(
+    () => personAi.loggedIn,
+    (loggedIn) => {
+        if (loggedIn) void loadRemoteModels()
+    },
+)
 
 onMounted(() => {
     loadRemoteModels()
@@ -919,21 +1045,99 @@ const testEmbedding = async () => {
             </p>
         </section>
 
-        <!-- 远程高质量模型（只读目录） -->
+        <!-- Person-AI Provider：可选云端 Provider，选中后展示其能力 -->
         <section class="model-group">
             <header class="group-head">
                 <div class="group-heading">
-                    <span class="group-kicker">REMOTE MODELS</span>
+                    <span class="group-kicker">PERSON-AI PROVIDER</span>
                     <div class="group-title-row">
-                        <h3 class="group-title">远程高质量模型</h3>
+                        <h3 class="group-title">Person-AI 云端 Provider</h3>
+                        <el-tag :type="personAi.loggedIn ? 'success' : (personAi.enabled ? 'warning' : 'info')" size="small">
+                            {{ personAi.loggedIn ? '已连接' : (personAi.enabled ? '待登录' : '未启用') }}
+                        </el-tag>
+                    </div>
+                </div>
+            </header>
+            <p class="group-desc">
+                选中后，模型网关、皮肤市场、远程技能、通知、反馈、积分、搜索、多媒体、智能体建站与语音能力才会出现；
+                未选中时应用继续使用本地/直连模型，版本检查与安装包下载不受影响。
+            </p>
+            <div class="person-ai-provider-card">
+                <div class="person-ai-field">
+                    <span class="person-ai-label">启用 Person-AI</span>
+                    <el-switch
+                        v-model="personAiEnabled"
+                        :loading="personAiSaving"
+                        :disabled="personAiLoginWaiting"
+                        @change="savePersonAiProvider"
+                    />
+                </div>
+                <div class="person-ai-field person-ai-field--grow">
+                    <span class="person-ai-label">服务地址</span>
+                    <el-input
+                        v-model="personAiBaseUrl"
+                        placeholder="https://personai.chat/person-ai-index"
+                        :disabled="!personAiEnabled || personAiLoginWaiting"
+                        @change="savePersonAiProvider"
+                    />
+                </div>
+                <div class="person-ai-actions">
+                    <el-button
+                        size="small"
+                        :loading="personAiSaving"
+                        :disabled="!personAiEnabled || personAiLoginWaiting"
+                        @click="savePersonAiProvider"
+                    >
+                        保存
+                    </el-button>
+                    <template v-if="!personAi.loggedIn">
+                        <el-button
+                            size="small"
+                            type="primary"
+                            :loading="personAiLoginStarting || personAiLoginWaiting"
+                            :disabled="!personAiEnabled || personAiSaving"
+                            @click="loginPersonAi"
+                        >
+                            {{ personAiLoginWaiting ? '等待浏览器授权' : '登录 Person-AI' }}
+                        </el-button>
+                        <el-button v-if="personAiLoginWaiting" size="small" @click="cancelPersonAiLogin">
+                            取消
+                        </el-button>
+                    </template>
+                    <el-button v-else size="small" @click="logoutPersonAi">退出登录</el-button>
+                </div>
+            </div>
+            <p v-if="personAiLoginWaiting" class="person-ai-login-hint">
+                {{
+                    personAiLoginBrowserOpened
+                        ? '已打开系统浏览器登录页，请完成授权。'
+                        : '未能自动打开浏览器，请复制登录链接到浏览器中完成授权。'
+                }}
+                若浏览器没有弹出，可
+                <el-button link type="primary" size="small" @click="reopenPersonAiLogin">重新打开</el-button>
+                或
+                <el-button link type="primary" size="small" @click="copyPersonAiLoginUrl">复制登录链接</el-button>
+                ，成功后当前页面会自动刷新登录状态。
+            </p>
+            <p v-if="personAi.enabled && !personAi.loggedIn && !personAiLoginWaiting" class="group-note">
+                已选中 Person-AI，但尚未登录；云端功能入口已展示，登录后即可使用。
+            </p>
+        </section>
+
+        <!-- 远程高质量模型（只读目录） -->
+        <section v-if="personAi.enabled" class="model-group">
+            <header class="group-head">
+                <div class="group-heading">
+                    <span class="group-kicker">PERSON-AI MODELS</span>
+                    <div class="group-title-row">
+                        <h3 class="group-title">Person-AI 高质量模型</h3>
                         <span class="count-badge">{{ remoteModels.length }}</span>
                     </div>
                 </div>
                 <span class="group-note-inline">个可用</span>
             </header>
             <p class="group-desc">
-                由服务端托管的远程高质量模型。配置本地提供商后系统默认走本地，远程模型仍可在对话输入框显式选择；
-                未授权或服务端不可用时列表为空。
+                由 Person-AI 服务端托管的高质量模型；模型由服务端按套餐路由，未登录或服务端不可用时列表为空。
             </p>
             <el-table
                 v-loading="remoteLoading"
@@ -1614,6 +1818,48 @@ const testEmbedding = async () => {
         color: var(--app-accent);
         background: rgba(var(--app-accent-rgb), 0.04);
     }
+}
+
+/* ---- Person-AI Provider 卡片 ---- */
+.person-ai-provider-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--app-line);
+    border-radius: var(--app-radius-card);
+    background: rgba(var(--app-text-rgb), 0.02);
+}
+
+.person-ai-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 140px;
+
+    &--grow {
+        flex: 1 1 320px;
+    }
+}
+
+.person-ai-label {
+    font-size: 12px;
+    color: var(--app-text-secondary);
+}
+
+.person-ai-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+}
+
+.person-ai-login-hint {
+    margin: 10px 0 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--app-text-secondary);
 }
 
 /* ---- 远程模型：紧凑索引表 ---- */

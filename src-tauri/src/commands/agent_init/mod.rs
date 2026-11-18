@@ -86,10 +86,32 @@ impl AgentInitContext {
     }
 }
 
+/// 进程内初始化完成标记
+///
+/// 图谱固定节点、内置技能同步、默认配置补全都是**启动级**工作：内置技能同步要递归
+/// 读盘并对每个文件算哈希，图谱要逐节点查库。这些工作幂等，但过去挂在「每次构建智能体」
+/// 上（每条消息都跑一次），把几段纯 I/O 塞进了发送后到首个 token 之间的关键路径，
+/// 用户侧的体感就是「AI 正在回复中」长时间空转。
+/// 这里收敛为「进程内首个调用者执行，其余调用者等待其完成」：
+/// 语义等同于每次启动初始化一次，不改变各步骤的幂等性。
+static INIT_ONCE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
 /// 单运维智能体首次启动初始化入口
 ///
 /// 对应 Java: `ChatAgent` 构造函数中的 initialize 调用
+///
+/// 幂等：进程内只真正执行一次（后续调用直接返回），供「页面预热」与
+/// 「运行前兜底」两个入口共用。
 pub async fn initialize_agent(ctx: &AgentInitContext, embedding_model: Option<&EmbeddingModel>) {
+    INIT_ONCE
+        .get_or_init(|| async move {
+            initialize_agent_inner(ctx, embedding_model).await;
+        })
+        .await;
+}
+
+/// 初始化实现（只由 [`initialize_agent`] 在进程内首个调用时执行一次）
+async fn initialize_agent_inner(ctx: &AgentInitContext, embedding_model: Option<&EmbeddingModel>) {
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     // 1. 生成默认工作空间目录；workspacePath 为空时回填 system_config

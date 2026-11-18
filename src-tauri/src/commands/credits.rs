@@ -2,7 +2,7 @@
 //! 与 `CheckinClient`（每日签到）
 //!
 //! 对应服务端：`modules/usage`（用量统计）、`modules/checkin`（每日签到）。
-//! 均为用户级接口，仅需 serverurl + serverAuthToken（同反馈模块）。
+//! 均为用户级接口，依赖已连接的 Person-AI Provider（同反馈模块）。
 
 use serde::Serialize;
 use tauri::State;
@@ -15,22 +15,17 @@ use crate::config::AppState;
 use crate::error::{AppError, Res};
 use crate::updater::{PRODUCT_CODE, PRODUCT_VERSION};
 
-/// 构建用量与签到客户端（仅需 serverurl + serverAuthToken，与反馈模块一致）
+/// 构建用量与签到客户端（Person-AI Provider 未选中/未登录时返回明确错误）
 async fn build_usage_client(
     state: &State<'_, AppState>,
 ) -> Result<(UsageClient, CheckinClient, AuthorizedClientContext), AppError> {
-    let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
-    let token = state.get_config_value("serverAuthToken").await.unwrap_or_default();
-    if server_url.trim().is_empty() {
-        return Err(AppError::Business("未配置服务端地址，无法查询积分".into()));
-    }
-    if token.trim().is_empty() {
-        return Err(AppError::Business("未登录服务端账号，无法查询积分".into()));
-    }
-    let client = UsageClient::new(server_url.clone())?;
-    let checkin_client = CheckinClient::new(server_url)?;
+    let connection = crate::commands::person_ai::connection(&state.system_config_mapper)
+        .await
+        .ok_or_else(|| AppError::Business("未连接 Person-AI，无法查询积分".into()))?;
+    let client = UsageClient::new(connection.base_url.clone())?;
+    let checkin_client = CheckinClient::new(connection.base_url)?;
     let context = AuthorizedClientContext::new()
-        .with_token(&token)
+        .with_token(&connection.token)
         .with_product_code(PRODUCT_CODE)
         .with_product_version(PRODUCT_VERSION);
     Ok((client, checkin_client, context))

@@ -109,7 +109,9 @@ export async function selectSkillImportFile(): Promise<string | null> {
 /**
  * 打开外部 URL
  *
- * - Tauri 环境：通过 `tauri-plugin-opener` 调用系统默认浏览器打开
+ * - Tauri 环境：优先调用 Rust 命令 `open_external_url`（拉起独立系统进程打开，
+ *   规避 opener 插件在异步线程上 `ShellExecuteExW` 静默失败的问题），
+ *   失败时回退到 `tauri-plugin-opener`
  * - 浏览器环境：使用 `window.open` 打开新标签页
  *
  * @param url 要打开的 URL
@@ -118,6 +120,17 @@ export async function selectSkillImportFile(): Promise<string | null> {
  */
 export async function openExternalUrl(url: string, windowName?: string): Promise<Window | null> {
     if (isTauri) {
+        try {
+            const { invokeRaw } = await import('@/utils/invoke')
+            const res = await invokeRaw<boolean>('open_external_url', { url })
+            if (res?.code !== 200) {
+                throw new Error(res?.msg || '打开系统浏览器失败')
+            }
+            return null
+        } catch (error) {
+            // 旧版后端没有该命令时回退到插件，避免直接不可用
+            console.warn('[openExternalUrl] Rust 命令打开失败，回退到 opener 插件', error)
+        }
         const { openUrl } = await import('@tauri-apps/plugin-opener')
         await openUrl(url)
         return null

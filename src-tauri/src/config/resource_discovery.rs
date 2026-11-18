@@ -888,12 +888,8 @@ impl ResourceAutoDiscover {
         Ok(items)
     }
 
-    /// 候选端口是否可达：直连 TCP / HAProxy 远端统计 / SSH 直连通道（校验远端监听）
-    async fn candidate_reachable(&self, candidate: &Candidate) -> bool {
-        self.candidate_reachable_reason(candidate).await.0
-    }
-
-    /// 同上，同时返回不可达原因（纳管日志里带上，便于用户判断为什么没被自动纳管）
+    /// 候选端口是否可达：直连 TCP / HAProxy 远端统计 / SSH 直连通道（校验远端监听），
+    /// 同时返回不可达原因（纳管日志里带上，便于用户判断为什么没被自动纳管）
     async fn candidate_reachable_reason(&self, candidate: &Candidate) -> (bool, String) {
         if candidate.address.trim().is_empty() {
             return (false, "地址为空".to_string());

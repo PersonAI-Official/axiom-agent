@@ -261,7 +261,7 @@
 | 命令 | 说明 |
 |------|------|
 | `get_server_auth_status` / `get_bootstrap_status` / `get_token_status` | 登录态聚合查询（`get_bootstrap_status` 由 `front/src/utils/bootstrap.ts` 在启动时拉取） |
-| `create_auth_session` / `get_auth_session` / `cancel_auth_session` | 认证会话（/gate 门禁页扫码登录） |
+| `create_auth_session` / `get_auth_session` / `cancel_auth_session` | 认证会话（设置-模型页点击「登录 Person-AI」直接拉起浏览器网页登录，前端后台轮询会话） |
 | `save_auth_result` / `logout_server_auth` / `refresh_auth_token` | 登录结果保存 / 登出 / token 刷新（`refresh_auth_token` 前端未调用） |
 | `get_account_info` | 账户信息 |
 
@@ -357,7 +357,7 @@
 
 ### 7.4 路由与页面
 
-路由（`front/src/config/router/moudels/globalRouter.ts`）：`/gate` 为门禁页（扫码授权），通过后直达 `/ops`（默认重定向 `/ops/dashboard`）。`/ops` 下 14 个子路由：
+路由（`front/src/config/router/moudels/globalRouter.ts`）：应用默认进入 `/ops`（重定向 `/ops/dashboard`），无独立登录门禁页；Person-AI 云端能力在「设置 → 模型」中按需启用并直接打开浏览器登录。`/ops` 下 14 个子路由：
 
 | 页面 | 形态 | Store | 说明 |
 |------|------|-------|------|

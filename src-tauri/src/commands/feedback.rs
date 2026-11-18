@@ -14,21 +14,16 @@ use crab_serverapi::AuthorizedClientContext;
 use crate::config::AppState;
 use crate::error::{AppError, Res};
 
-/// 构建反馈客户端（仅需 serverurl + serverAuthToken，与远程技能仓库一致）
+/// 构建反馈客户端（Person-AI Provider 未选中/未登录时返回明确错误）
 async fn build_feedback_client(
     state: &State<'_, AppState>,
 ) -> Result<(FeedbackClient, AuthorizedClientContext), AppError> {
-    let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
-    let token = state.get_config_value("serverAuthToken").await.unwrap_or_default();
-    if server_url.trim().is_empty() {
-        return Err(AppError::Business("未配置服务端地址，无法使用反馈".into()));
-    }
-    if token.trim().is_empty() {
-        return Err(AppError::Business("未登录服务端账号，无法使用反馈".into()));
-    }
-    let client = FeedbackClient::new(server_url)?;
+    let connection = crate::commands::person_ai::connection(&state.system_config_mapper)
+        .await
+        .ok_or_else(|| AppError::Business("未连接 Person-AI，无法使用反馈".into()))?;
+    let client = FeedbackClient::new(connection.base_url)?;
     let context = AuthorizedClientContext::new()
-        .with_token(&token)
+        .with_token(&connection.token)
         .with_product_code(crate::updater::PRODUCT_CODE)
         .with_product_version(crate::updater::PRODUCT_VERSION);
     Ok((client, context))

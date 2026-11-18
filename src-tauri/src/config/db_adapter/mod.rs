@@ -7,7 +7,7 @@
 //!
 //! 线程模型（§4.2.4 / §12）：同步驱动（mysql / postgres / rusqlite）的连接对象
 //! 以 `StdMutex` 持有，由上层（连接池）在 `spawn_blocking` 中调用；异步驱动
-//! （tiberius / redis）在适配器内部持有独立 tokio Runtime 并收敛为同步
+//! （tiberius）在适配器内部持有独立 tokio Runtime 并收敛为同步
 //! `DbConnection` 接口，对外不感知差异。
 
 pub mod mariadb;
@@ -19,7 +19,6 @@ pub mod mssql;
 pub mod mysql;
 pub mod mysql_metrics;
 pub mod postgres;
-pub mod redis;
 pub mod sqlite;
 
 use std::collections::HashMap;

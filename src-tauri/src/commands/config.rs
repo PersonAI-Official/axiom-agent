@@ -196,7 +196,10 @@ pub async fn get_initialized_status(
     let local_configured = !model_config::read_local_models(&state.system_config_mapper)
         .await
         .is_empty();
-    let use_remote = if local_configured {
+    let person_ai_enabled = crate::commands::person_ai::is_enabled(&state.system_config_mapper).await;
+    let use_remote = if person_ai_enabled {
+        true
+    } else if local_configured {
         false
     } else {
         match state.get_config_value("useRemoteModel").await {
@@ -204,18 +207,10 @@ pub async fn get_initialized_status(
             None => model_vendor.eq_ignore_ascii_case("server_remote"),
         }
     };
-    // 网络授权齐备性：远程对话与嵌入模型（仅走远程网关）均依赖
-    let gateway_ok = {
-        let url_ok = !state.get_config_value("serverurl").await.unwrap_or_default().is_empty();
-        let mut token = state
-            .get_config_value("serverAuthRemoteKey")
-            .await
-            .filter(|v| !v.is_empty());
-        if token.is_none() {
-            token = state.get_config_value("serverAuthToken").await.filter(|v| !v.is_empty());
-        }
-        url_ok && token.is_some()
-    };
+    // 网络授权齐备性：仅当 Person-AI Provider 已选中且登录凭据完整时，远程对话/嵌入才可用
+    let gateway_ok = crate::commands::person_ai::connection(&state.system_config_mapper)
+        .await
+        .is_some();
     // 对话模型：本地供应商/模型目录已配置，或网关授权齐备（远程）
     let model_configured = if use_remote { gateway_ok } else { local_configured };
     // 嵌入模型：远程模式随网关授权；自定义模式按地址与模型编码判断（不依赖网关）
@@ -790,28 +785,16 @@ pub async fn get_chat_models(
 ) -> Result<Res<Vec<serde_json::Value>>, AppError> {
     let mut models: Vec<serde_json::Value> = Vec::new();
 
-    // 1) 远程高质量模型：serverurl + 授权 token 齐备时查询网关。
+    // 1) Person-AI 云端模型：仅当 Provider 已选中且登录凭据完整时查询网关。
     // 不走 SDK 的 ChatModelInfo 反序列化（其结构体会丢弃扩展字段），
     // 直接解析原始 JSON 以读取计费倍率等 SDK 未覆盖的字段。
-    let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
-    let mut token = state
-        .get_config_value("serverAuthRemoteKey")
-        .await
-        .filter(|v| !v.is_empty());
-    if token.is_none() {
-        token = state.get_config_value("serverAuthToken").await.filter(|v| !v.is_empty());
-    }
-    let token = token.unwrap_or_default();
-    tracing::info!(
-        "[config] get_chat_models 入口: server_url_empty={}, token_empty={}",
-        server_url.is_empty(),
-        token.is_empty()
-    );
-    if !server_url.is_empty() && !token.is_empty() {
-        let url = format!("{}/api/v1/chat/models", server_url.trim().trim_end_matches('/'));
+    let person_ai = crate::commands::person_ai::connection(&state.system_config_mapper).await;
+    tracing::info!("[config] get_chat_models 入口: person_ai_ready={}", person_ai.is_some());
+    if let Some(connection) = person_ai {
+        let url = format!("{}/api/v1/chat/models", connection.base_url.trim().trim_end_matches('/'));
         let result = reqwest::Client::new()
             .get(&url)
-            .bearer_auth(&token)
+            .bearer_auth(&connection.token)
             .header("X-Product-Code", crate::updater::PRODUCT_CODE)
             .header("X-Product-Version", crate::updater::PRODUCT_VERSION)
             .query(&[("quality_type", "high")])
@@ -941,28 +924,18 @@ const EMBEDDING_TEST_TEXT: &str = "服务器运维智能体嵌入连通性测试
 pub async fn get_embedding_models(
     state: State<'_, AppState>,
 ) -> Result<Res<Vec<EmbeddingModelOptionVo>>, AppError> {
-    let server_url = state.get_config_value("serverurl").await.unwrap_or_default();
-    let mut token = state
-        .get_config_value("serverAuthRemoteKey")
-        .await
-        .filter(|v| !v.is_empty());
-    if token.is_none() {
-        token = state.get_config_value("serverAuthToken").await.filter(|v| !v.is_empty());
-    }
-    let token = token.unwrap_or_default();
-
-    if server_url.trim().is_empty() || token.is_empty() {
-        tracing::info!("[config] get_embedding_models 跳过：网关地址或授权缺失");
+    let Some(connection) = crate::commands::person_ai::connection(&state.system_config_mapper).await else {
+        tracing::info!("[config] get_embedding_models 跳过：Person-AI 未选中或未登录");
         return Ok(Res::ok(vec![]));
-    }
+    };
 
     let url = format!(
         "{}/api/v1/multimedia/models",
-        server_url.trim().trim_end_matches('/')
+        connection.base_url.trim().trim_end_matches('/')
     );
     let result = reqwest::Client::new()
         .get(&url)
-        .bearer_auth(&token)
+        .bearer_auth(&connection.token)
         .header("X-Product-Code", crate::updater::PRODUCT_CODE)
         .header("X-Product-Version", crate::updater::PRODUCT_VERSION)
         .query(&[("media_type", EMBEDDING_MEDIA_TYPE)])

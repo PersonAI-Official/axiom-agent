@@ -47,6 +47,7 @@ import { useOpsChatStore } from '../stores/chat'
 import { useOpsConfigStore, pageAllowed } from '../stores/config'
 import { parseMetricTime } from '../stores/servers'
 import { useSkinStore } from '@/config/pinia/skin'
+import { usePersonAiStore } from '../stores/personAi'
 import {
     formatShortcut,
     matchesShortcut,
@@ -61,6 +62,7 @@ import { isMenuPinned, loadPinnedMenu, pinnedMenuKeys, togglePinnedMenuItem } fr
 import { formatFullTime, formatTime } from '../meta'
 import type { ChatSession } from '../types'
 import { runWidgetAnnotate } from '../composables/useWidgetAnnotate'
+import { usePersonAiLogin } from '../composables/usePersonAiLogin'
 import SystemIntroTip from './SystemIntroTip.vue'
 import { attachTableScroll } from '../composables/useTableScroll'
 import { attachWheelRescue } from '@/utils/wheelRescue'
@@ -71,6 +73,8 @@ const opsNav = useOpsNavStore()
 const chat = useOpsChatStore()
 const opsConfig = useOpsConfigStore()
 const skinStore = useSkinStore()
+const personAi = usePersonAiStore()
+const { startLogin: startPersonAiLogin } = usePersonAiLogin()
 // 使用等级初始加载失败（如启动时后端忙）时菜单会一直停留在 basic 裁剪态：
 // 路由变化时重拉（ensureLoaded 成功后短路，无额外开销），失败自动重试
 watch(
@@ -118,7 +122,10 @@ const lastSampleText = computed(() =>
 )
 
 // 当前登录用户名与头像首字母
-const userName = computed(() => account.value?.username || '未登录')
+const userName = computed(() => {
+    if (!personAi.enabled) return '本地模式'
+    return account.value?.username || (personAi.loggedIn ? '已登录' : '未登录')
+})
 const userInitial = computed(() => {
     const name = account.value?.username?.trim()
     if (!name) return 'U'
@@ -192,6 +199,10 @@ async function refreshGateway() {
 }
 
 async function refreshAccount() {
+    if (!personAi.loggedIn) {
+        account.value = null
+        return
+    }
     try {
         account.value = await $api.serverAuth.getAccountInfo()
     } catch {
@@ -199,6 +210,15 @@ async function refreshAccount() {
         account.value = null
     }
 }
+
+// 网页登录在后台完成时同步刷新用户卡片（用户名 / 积分），无需重启应用
+watch(
+    () => personAi.loggedIn,
+    (loggedIn) => {
+        if (loggedIn) void refreshAccount()
+        else account.value = null
+    },
+)
 
 // ---- Quest 列表操作 ----
 async function newSession() {
@@ -373,6 +393,14 @@ function openSettings() {
     router.push({ name: 'ops-settings' })
 }
 
+// 未登录时从用户菜单直接发起 Person-AI 网页登录（与设置-模型页共用同一会话）
+async function handleMenuLogin() {
+    showUserMenu.value = false
+    if (await startPersonAiLogin()) {
+        ElMessage.info('已打开浏览器，请完成 Person-AI 授权')
+    }
+}
+
 // 点击用户卡片菜单项：打开图谱记忆页
 function openGraph() {
     showUserMenu.value = false
@@ -407,10 +435,11 @@ function handleMenuLogout() {
 const handleLogoutClientAuth = async () => {
     try {
         await $api.serverAuth.logout()
-        ElMessage.success('已退出客户端授权')
-        await router.replace('/gate')
+        await personAi.ensureLoaded(true)
+        account.value = null
+        ElMessage.success('已退出 Person-AI 登录')
     } catch (error: any) {
-        ElMessage.error(error?.msg || error?.message || '退出客户端授权失败')
+        ElMessage.error(error?.msg || error?.message || '退出 Person-AI 登录失败')
     }
 }
 
@@ -436,8 +465,10 @@ function onVisibilityChange() {
 
 onMounted(() => {
     void listen('server-auth-invalidated', () => {
-        ElMessage.warning('授权已失效，请重新登录')
-        void router.replace('/gate')
+        ElMessage.warning('Person-AI 登录已失效，请重新登录')
+        void personAi.ensureLoaded(true).then(() => {
+            account.value = null
+        })
     }).then((unlisten) => { unlistenAuthInvalidated = unlisten })
     // 桌面独立窗口内的组件批注：选中元素后经全局事件回主窗口，走统一批注流程
     void listen('ops-widget-annotate', (e) => {
@@ -445,7 +476,7 @@ onMounted(() => {
         if (p?.widgetId && p?.selection) void runWidgetAnnotate(p)
     }).then((unlisten) => { unlistenWidgetAnnotate = unlisten })
     refreshGateway()
-    refreshAccount()
+    void personAi.ensureLoaded().then(() => refreshAccount())
     void loadKeyboardShortcuts()
     $api.updater.getAppVersion().then((v) => (appVersion.value = v)).catch(() => {})
     gatewayTimer = setInterval(refreshGateway, 60_000)
@@ -699,18 +730,23 @@ onUnmounted(() => {
             <div class="user-meta">
               <span class="ops-mono user-name">{{ userName }}</span>
               <span class="ops-mono-tag user-status">
-                <CircleDot :size="11" :class="account ? 'ops-tone-ok ops-animate-breathe' : ''" />
-                {{ account ? '已登录' : '未登录' }}
+                <CircleDot :size="11" :class="personAi.loggedIn ? 'ops-tone-ok ops-animate-breathe' : ''" />
+                {{ personAi.loggedIn ? '已登录' : (personAi.enabled ? '待登录' : '本地模式') }}
               </span>
             </div>
             <Settings :size="15" class="user-settings-icon" />
           </div>
           <Transition name="ops-fade">
             <div v-if="showUserMenu" class="user-dropdown">
-              <button class="dropdown-item" @click="openCreditsPage">
+              <button
+                v-if="personAi.has('credits')"
+                class="dropdown-item"
+                :disabled="!personAi.loggedIn"
+                @click="openCreditsPage"
+              >
                 <Coins :size="15" :stroke-width="1.75" />
                 <span>获取积分</span>
-                <span class="dropdown-item-value">{{ creditsText }}</span>
+                <span class="dropdown-item-value">{{ personAi.loggedIn ? creditsText : '登录后可用' }}</span>
               </button>
               <button class="dropdown-item" @click="openGraph">
                 <Network :size="15" :stroke-width="1.75" />
@@ -756,9 +792,17 @@ onUnmounted(() => {
                 <span>设置</span>
                 <span v-if="shortcutHint('settings')" class="shortcut-hint">{{ shortcutHint('settings') }}</span>
               </button>
-              <button class="dropdown-item" @click="handleMenuLogout">
+              <button
+                v-if="personAi.enabled && !personAi.loggedIn"
+                class="dropdown-item"
+                @click="handleMenuLogin"
+              >
                 <LogOut :size="15" :stroke-width="1.75" />
-                <span>退出登录</span>
+                <span>登录 Person-AI</span>
+              </button>
+              <button v-if="personAi.loggedIn" class="dropdown-item" @click="handleMenuLogout">
+                <LogOut :size="15" :stroke-width="1.75" />
+                <span>退出 Person-AI</span>
               </button>
             </div>
           </Transition>
