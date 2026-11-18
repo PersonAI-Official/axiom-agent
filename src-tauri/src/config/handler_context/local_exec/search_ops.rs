@@ -212,9 +212,12 @@ pub(super) fn search_code_in_file(path: &std::path::Path, query: &str, results: 
             return;
         }
         if let Ok(content) = std::fs::read_to_string(path) {
+            // 查询串的大小写归一化只做一次：逐行 `to_lowercase()` 本身已是一次分配，
+            // 再把 query 放进循环里重复归一化，等于每行多一次分配（大工作空间下可观）
+            let needle = query.to_lowercase();
             let lines: Vec<&str> = content.lines().collect();
             for (i, line) in lines.iter().enumerate() {
-                if line.to_lowercase().contains(&query.to_lowercase()) {
+                if line.to_lowercase().contains(&needle) {
                     let start = i.saturating_sub(2);
                     let end = (i + 3).min(lines.len());
                     results.push(CodeSearchResult {

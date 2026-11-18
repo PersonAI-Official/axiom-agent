@@ -10,7 +10,16 @@ use crate::error::{AppError, Res};
 /// 首次进入运维模式时初始化/获取内置运维助手
 #[tauri::command(rename_all = "camelCase")]
 pub async fn ops_agent_ensure(state: State<'_, AppState>) -> Result<Res<OpsAgentInfoVo>, AppError> {
-    Ok(Res::ok(super::helpers::ensure_ops_assistant(&state).await?))
+    let info = super::helpers::ensure_ops_assistant(&state).await?;
+    // 预热智能体启动级初始化（图谱固定节点 / 内置技能同步 / 默认配置补全，
+    // 进程内幂等且只真正跑一次）：对话页初始化即触发，用户真正发消息前这段
+    // 读盘与建表的 I/O 已在后台跑完，不再占用「发送 → 首个 token」的空窗。
+    // 失败不影响本命令返回值（初始化内部逐项告警、各自幂等）。
+    let run_data = state.extract_run_data();
+    tauri::async_runtime::spawn(async move {
+        crate::commands::chat::stream_chat::warm_up_agent_init(&run_data).await;
+    });
+    Ok(Res::ok(info))
 }
 
 /// 运维会话列表（ops_chat_session join quest_info 名称/时间）

@@ -304,9 +304,15 @@ pub async fn create_auth_session(state: State<'_, AppState>) -> Result<Res<Serve
         Some(&device_id),
     );
 
-    // 浏览器由后端拉起；失败不阻断会话（前端会拿到 browserOpened=false 并引导手动打开）
+    // 浏览器由后端拉起；只有 Shell 明确返回成功才算“已打开”。
+    // 回退进程启动成功但无法确认窗口时同样按失败处理（browserOpened=false），
+    // 由前端引导用户复制登录链接手动打开，避免界面停在「等待浏览器授权」却无事发生。
     let browser_opened = match crate::commands::external::open_url_in_default_browser(&login_url) {
-        Ok(()) => true,
+        Ok(crate::commands::external::OpenOutcome::Verified) => true,
+        Ok(crate::commands::external::OpenOutcome::Unverified) => {
+            tracing::warn!("[server_auth] 浏览器打开结果无法确认，改为引导用户手动打开登录链接");
+            false
+        }
         Err(error) => {
             tracing::warn!("[server_auth] 打开系统浏览器失败: {error}");
             false

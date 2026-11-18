@@ -379,24 +379,15 @@ fn xml_text(xml: &str) -> String {
     output.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
 }
 
-/// 构建并运行 ChatAgent
-async fn build_and_run_agent(
-    app: tauri::AppHandle,
-    data: &AgentRunData,
-    req: &ChatRequest,
-    pending_queue: crab_reactmodel::PendingUserMessageQueue,
-) -> Result<(), String> {
-    let agent_id = DEFAULT_AGENT_ID;
-
-    // 1-8 + 13（runtime）：构建 ChatAgent + Runtime（不执行 initialize_agent）
-    let (chat_agent, runtime, conversation_id) =
-        build_chat_agent_only(app, data, req, None, None, None, Some(pending_queue.clone()))
-            .await?;
-
-    // 9. 构建 EmbeddingModel（用于图谱节点向量生成）
+/// 智能体启动级初始化（图谱固定节点 + 内置技能同步 + 默认配置回填）
+///
+/// 幂等：`agent_init::initialize_agent` 在进程内只真正执行一次。两个调用方：
+/// - 对话页初始化（`ops_agent_ensure`）预热——把技能目录递归读盘/哈希等 I/O 挪到
+///   用户真正发消息之前，不再占用「发送 → 首个 token」这段空窗；
+/// - 每轮运行前兜底（新入口/未预热时）。
+pub async fn warm_up_agent_init(data: &AgentRunData) {
+    // 图谱固定节点的向量生成需要 embedding 模型；不可用时按无向量降级（幂等）
     let embedding_model = build_embedding_model(&data.system_config_mapper).await;
-
-    // 10. 首次启动初始化（图谱 + 内置技能 + 默认配置回填）
     let init_ctx = AgentInitContext {
         app_metadata_mapper: data.app_metadata_mapper.clone(),
         system_config_mapper: data.system_config_mapper.clone(),
@@ -409,6 +400,35 @@ async fn build_and_run_agent(
         resource_dir: data.resource_dir.clone(),
     };
     agent_init::initialize_agent(&init_ctx, embedding_model.as_ref()).await;
+}
+
+/// 构建并运行 ChatAgent
+async fn build_and_run_agent(
+    app: tauri::AppHandle,
+    data: &AgentRunData,
+    req: &ChatRequest,
+    pending_queue: crab_reactmodel::PendingUserMessageQueue,
+) -> Result<(), String> {
+    let agent_id = DEFAULT_AGENT_ID;
+    // 构建 + 启动级初始化的耗时：这段全部发生在首个 token 之前，是「AI 正在回复中」
+    // 长转圈的主要来源之一。落一条 INFO，便于用真实数据回归这类性能问题
+    // （对照：`[chat] 开始运行智能体` 之后才是模型请求/首字阶段）。
+    let build_started_at = std::time::Instant::now();
+
+    // 1-8 + 13（runtime）：构建 ChatAgent + Runtime（不执行 initialize_agent）
+    let (chat_agent, runtime, conversation_id) =
+        build_chat_agent_only(app, data, req, None, None, None, Some(pending_queue.clone()))
+            .await?;
+
+    // 9. 启动级初始化（图谱 + 内置技能 + 默认配置回填）
+    // 幂等且进程内只真正执行一次：对话页初始化时已预热（见 ops_agent_ensure），
+    // 这里是兜底；不再让每次发送都为技能目录递归读盘/哈希付出「首字」时间。
+    warm_up_agent_init(data).await;
+    tracing::info!(
+        quest_id = %req.quest_id,
+        elapsed_ms = %build_started_at.elapsed().as_millis(),
+        "[chat] 智能体构建完成（首个 token 之前的客户端耗时：构建 + 启动级初始化）"
+    );
 
     // 11. 注册到 ChatAgentRegistry（conversation_id 已在 build_chat_agent_only 中生成）
     data.chat_agent_registry
