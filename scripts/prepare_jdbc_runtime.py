@@ -3,19 +3,24 @@
 Drivers come from Maven Central and are verified against publisher checksum
 sidecars plus the pinned DRIVER_SHA256 hashes. The pinned set is OceanBase
 Connector/J, DmJdbcDriver8, kingbase8 (KingbaseES) and ojdbc11. The JRE comes from a mirror
-list (Tsinghua TUNA first so domestic networks work without GitHub access,
-Adoptium GitHub releases as fallback) or the optional AXIOM_JRE_ARCHIVE file,
-and is verified against the pinned JRE_SHA256 hashes, which are the integrity
-gate regardless of source. The output is resources/runtime/{jre,jdbc}; Tauri
-bundles that directory as application data. Compiling the bridge class needs a
-local JDK (javac >= 21), found via JAVA_HOME, PATH, or common install
-directories; the bundled runtime itself is only a JRE.
+list (Tsinghua TUNA first; GitHub release proxies next, because TUNA only keeps
+the newest patch release and direct GitHub transfers get reset mid-file on
+domestic networks) or the optional AXIOM_JRE_ARCHIVE file, and is verified
+against the pinned JRE_SHA256 hashes, which are the integrity gate regardless of
+source. Downloads are streamed to a cache under target/ and resumed with HTTP
+Range after a dropped connection, so a 45+ MiB JRE archive only has to be
+fetched once and a flaky link does not discard completed progress. The output
+is resources/runtime/{jre,jdbc}; Tauri bundles that directory as application
+data. Compiling the bridge class needs a local JDK (javac >= 21), found via
+JAVA_HOME, PATH, or common install directories; the bundled runtime itself is
+only a JRE.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import hashlib
+import http.client
 import io
 import os
 from pathlib import Path
@@ -25,6 +30,8 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -32,6 +39,8 @@ from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "resources" / "runtime"
+# 已下载的构件按字节落盘，中断后可从断点续传；target/ 已在 .gitignore 中。
+DOWNLOAD_CACHE = ROOT / "target" / "jdbc-runtime-cache"
 JRE_VERSION = "21.0.12.1_1"
 JRE_TAG = "jdk-21.0.12.1%2B1"
 DRIVERS = {
@@ -68,17 +77,67 @@ SYSTEMS = {"Windows": "windows", "Linux": "linux", "Darwin": "mac"}
 JAVAC_RELEASE = 21
 
 
-def download(url: str, attempts: int = 3) -> bytes:
-    # 单源瞬时 TLS 重置/抖动重试：间歇性网络干扰下避免整次打包作废
-    last_error: OSError | None = None
-    for _ in range(attempts):
+DOWNLOAD_ATTEMPTS = 5
+DOWNLOAD_CHUNK = 1 << 20
+
+
+def fetch_into(url: str, dest: Path, attempts: int = DOWNLOAD_ATTEMPTS) -> None:
+    """Stream url into dest, resuming with HTTP Range after a dropped connection.
+
+    国内到 GitHub 的传输常在数 MB 处被重置（表现为 IncompleteRead 或连接
+    重置）。这里每读 1 MiB 就落盘，失败后按已落盘字节数续传，而不是丢掉
+    整个 45+ MiB 的 JRE 重新下载。源站忽略 Range 时从头重来；最终内容由
+    调用方的固定 SHA-256 校验，续传拼接错误无法通过校验。
+    """
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        offset = dest.stat().st_size if dest.exists() else 0
+        headers = {"User-Agent": "axiom-agent-build"}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "axiom-agent-build"}), timeout=120) as response:
-                return response.read()
-        except OSError as error:
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=120) as response:
+                if offset and response.status != 206:
+                    # 源站不支持断点续传：丢弃残缺文件，从头下载
+                    offset = 0
+                    dest.unlink(missing_ok=True)
+                expected = response.headers.get("Content-Length")
+                expected = int(expected) if expected is not None else None
+                with dest.open("ab") as output:
+                    while True:
+                        try:
+                            chunk = response.read(DOWNLOAD_CHUNK)
+                        except http.client.IncompleteRead as error:
+                            # 保留中断前已读到的字节，下次从文件末尾续传
+                            output.write(error.partial)
+                            raise
+                        if not chunk:
+                            break
+                        output.write(chunk)
+            written = dest.stat().st_size - offset
+            if expected is not None and written != expected:
+                raise http.client.IncompleteRead(b"", expected - written)
+            return
+        except urllib.error.HTTPError as error:
+            # 404/403 等确定性错误重试也没有意义，立即交给下一个源
+            if 400 <= error.code < 500 and error.code not in (408, 429):
+                raise RuntimeError(f"HTTP {error.code} for {url}") from error
             last_error = error
-    assert last_error is not None
-    raise last_error
+        except (OSError, http.client.HTTPException) as error:
+            last_error = error
+        if attempt + 1 < attempts:
+            delay = min(2**attempt, 8)
+            print(f"  interrupted ({last_error}); resuming in {delay}s [{attempt + 1}/{attempts - 1}]", flush=True)
+            time.sleep(delay)
+    raise RuntimeError(f"Download failed after {attempts} attempts: {url}: {last_error}") from last_error
+
+
+def download(url: str, attempts: int = DOWNLOAD_ATTEMPTS) -> bytes:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "download"
+        fetch_into(url, path, attempts)
+        return path.read_bytes()
 
 
 def download_first(urls: list[str]) -> bytes:
@@ -87,7 +146,7 @@ def download_first(urls: list[str]) -> bytes:
     for url in urls:
         try:
             return download(url)
-        except OSError as error:
+        except (OSError, http.client.HTTPException, RuntimeError) as error:
             failures.append(f"{url}: {error}")
     raise RuntimeError("All download sources failed:\n" + "\n".join(failures))
 
@@ -104,6 +163,60 @@ def verified(urls: list[str], algorithm: str) -> bytes:
     if actual != expected:
         raise RuntimeError(f"Checksum mismatch for {urls[0]}: {actual} != {expected}")
     return data
+
+
+def jre_sources(arch: str, system: str, archive_name: str) -> list[str]:
+    """JRE 源顺序：TUNA（只保留最新补丁版）→ GitHub 下载代理 → GitHub 直连。
+
+    固定 SHA-256 是最终门禁，镜像/代理只影响可达性，不影响完整性；直连
+    GitHub 在国内常被中途重置，所以放在最后。
+    """
+    github = f"https://github.com/adoptium/temurin21-binaries/releases/download/{JRE_TAG}/{archive_name}"
+    return [
+        f"https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jre/{arch}/{system}/{archive_name}",
+        f"https://ghfast.top/{github}",
+        f"https://gh-proxy.com/{github}",
+        github,
+    ]
+
+
+def load_jre(target: str, archive_name: str, sources: list[str]) -> bytes:
+    """读取并校验 JRE 归档：先看本地缓存，命中时不必每次打包重下 45 MiB。"""
+    expected = JRE_SHA256[target]
+    local_archive = os.environ.get("AXIOM_JRE_ARCHIVE")
+    if local_archive:
+        print(f"Using and verifying {local_archive}", flush=True)
+        data = Path(local_archive).read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise RuntimeError(f"Pinned Temurin JRE checksum mismatch: {local_archive}")
+        return data
+    cache = DOWNLOAD_CACHE / archive_name
+    if cache.is_file():
+        data = cache.read_bytes()
+        if hashlib.sha256(data).hexdigest() == expected:
+            print(f"Using cached {cache}", flush=True)
+            return data
+        print(f"Discarding cached {archive_name}: checksum mismatch", flush=True)
+        cache.unlink()
+    DOWNLOAD_CACHE.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading and verifying {archive_name}", flush=True)
+    failures = []
+    for url in sources:
+        print(f"  source: {url}", flush=True)
+        try:
+            fetch_into(url, cache)
+        except (OSError, http.client.HTTPException, RuntimeError) as error:
+            failures.append(f"{url}: {error}")
+            # 不同源返回的字节不保证同源，切换前丢掉残缺文件再从头下
+            cache.unlink(missing_ok=True)
+            continue
+        data = cache.read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual == expected:
+            return data
+        failures.append(f"{url}: {actual} != {expected}")
+        cache.unlink(missing_ok=True)
+    raise RuntimeError("All JRE download sources failed:\n" + "\n".join(failures))
 
 
 def unpack_jre(data: bytes, archive_name: str, target: Path) -> None:
@@ -195,19 +308,7 @@ def prepare(target: str) -> None:
     if system not in {"windows", "linux", "mac"} or arch not in {"x64", "aarch64"}:
         raise RuntimeError(f"Unsupported target: {target}")
     archive_name = f"OpenJDK21U-jre_{arch}_{system}_hotspot_{JRE_VERSION}." + ("zip" if system == "windows" else "tar.gz")
-    sources = [
-        f"https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jre/{arch}/{system}/{archive_name}",
-        f"https://github.com/adoptium/temurin21-binaries/releases/download/{JRE_TAG}/{archive_name}",
-    ]
-    local_archive = os.environ.get("AXIOM_JRE_ARCHIVE")
-    if local_archive:
-        print(f"Using and verifying {local_archive}", flush=True)
-        jre_data = Path(local_archive).read_bytes()
-    else:
-        print(f"Downloading and verifying {archive_name}", flush=True)
-        jre_data = download_first(sources)
-    if hashlib.sha256(jre_data).hexdigest() != JRE_SHA256[target]:
-        raise RuntimeError("Pinned Temurin JRE checksum mismatch")
+    jre_data = load_jre(target, archive_name, jre_sources(arch, system, archive_name))
     unpack_jre(jre_data, archive_name, RUNTIME / "jre")
 
     jdbc = RUNTIME / "jdbc"
