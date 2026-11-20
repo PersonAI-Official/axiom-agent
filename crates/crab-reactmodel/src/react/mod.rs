@@ -226,7 +226,7 @@ const MAX_ASYNC_TOOL_EXECUTION_MILLIS: u64 = 10 * 60 * 1000;
 const MAX_DELEGATE_EXECUTION_MILLIS: u64 = 30 * 60 * 1000;
 /// 循环内压缩上下文的最小消息条数门槛（低于此数量压缩纯属开销）
 const COMPRESS_MIN_RECORDS: usize = 20;
-/// 死循环检测：连续相同工具 + 相同参数的判定次数
+/// 死循环检测：同参重复调用 / 同一工具连续失败的判定次数
 const LOOP_DETECTION_REPEATS: usize = 5;
 /// 死循环检测：相邻两次相同调用的最大时间间隔
 const LOOP_DETECTION_INTERVAL: Duration = Duration::from_secs(5);

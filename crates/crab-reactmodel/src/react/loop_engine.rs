@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use tracing::{error, info, warn};
 
@@ -124,7 +124,8 @@ impl ReactFunctionCallText {
         let mut current_ai_answer = initial_answer;
         let mut latest_reasoning = None;
         let mut empty_answer_seen = false;
-        // 本轮运行内按工具计数，参数变化和模型响应耗时均不能绕过失败循环检测。
+        // 本轮运行内按「同一工具连续失败」计数：参数变化、模型耗时都不清零，
+        // 但中间出现其它工具调用（或该工具自身成功）即重新开始计数。
         let mut failure_detector = ToolFailureDetector::default();
 
         loop {
@@ -661,28 +662,39 @@ impl ReactFunctionCallText {
 
 // ─── 辅助函数 ────────────────────────────────────────────────
 
-/// 同一工具连续失败 5 次即停止本轮运行；该工具成功后清零。
-/// 每条结果分别计数，覆盖同一批次和跨批次不断更换无效参数的调用。
+/// 同一工具**连续**失败 5 次即停止本轮运行。
+///
+/// 「连续」按工具结果顺序判定：中途出现任何其它工具的调用（无论成功还是失败），
+/// 或者该工具自身成功，都立即清零并从该处重新开始计数。因此「失败 → 换个工具试
+/// → 再失败」这类换参数/换工具的正常试探不会被误判为死循环；只有模型在同一条
+/// 工具上连续撞墙（含同一批次内连续多次失败）才停止。
 #[derive(Default)]
 struct ToolFailureDetector {
-    failures: HashMap<String, usize>,
+    /// 最近一次失败的工具名与它当前连续失败的次数
+    last_failed: Option<(String, usize)>,
 }
 
 impl ToolFailureDetector {
     fn record(&mut self, results: &[ToolRunResultExecutionRequest]) -> ReactResult<()> {
         for result in results {
+            // 任一次成功都中断连续链条（含该工具自身成功）
             if result.success() {
-                self.failures.remove(&result.tool_name);
+                self.last_failed = None;
                 continue;
             }
-            let count = self.failures.entry(result.tool_name.clone()).or_default();
-            *count += 1;
-            if *count >= super::LOOP_DETECTION_REPEATS {
+            let count = match self.last_failed.take() {
+                // 与上一次失败是同一工具：连续计数 +1
+                Some((name, count)) if name == result.tool_name => count + 1,
+                // 换了工具（或首次失败）：重新开始计数
+                _ => 1,
+            };
+            if count >= super::LOOP_DETECTION_REPEATS {
                 return Err(super::ReactModelError::LoopDetected(format!(
-                    "工具 {} 已连续失败 {} 次，即使更换参数也不再重试，已主动停止执行。请根据工具错误检查参数和前置条件。",
+                    "工具 {} 已连续失败 {} 次（其间没有调用其它工具），即使更换参数也不再重试，已主动停止执行。请根据工具错误检查参数和前置条件。",
                     result.tool_name, count
                 )));
             }
+            self.last_failed = Some((result.tool_name.clone(), count));
         }
         Ok(())
     }
@@ -2128,34 +2140,124 @@ mod tests {
         assert_eq!(fixture.executed.lock().unwrap().len(), 10);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn interleaved_other_tool_calls_reset_failure_loop_detection() {
+        // 同一工具累计失败 6 次，但每次失败之后都夹着其它工具的成功调用：
+        // 连续链条反复被打断，不应判定死循环，运行应正常结束。
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut script = Vec::new();
+        for (i, id) in ["a", "b", "c", "d", "e", "f"].iter().enumerate() {
+            script.push(Ok(lookup_answer(&[id], i)));
+            script.push(Ok(tools_answer("localHealthyTool", &format!("healthy-{}", i))));
+        }
+        let model = MockReactModel::with_script(script);
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(30)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![ToolCategory {
+                category_id: "test".to_string(),
+                name: "test".to_string(),
+                desc: String::new(),
+                load_notice: None,
+                tools: vec![
+                    ToolDefinition::new(Arc::new(ExecutionLookupTool {
+                        executed: executed.clone(),
+                    })),
+                    ToolDefinition::new(Arc::new(RecordingTool {
+                        tool_name: "localHealthyTool".to_string(),
+                        result: "ok".to_string(),
+                        executed: executed.clone(),
+                    })),
+                ],
+            }])
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .event_dispatcher(recording_dispatcher(events.clone()))
+            .build()
+            .await
+            .expect("构建引擎失败");
+
+        let result = engine.run_react("查询命令输出", Vec::new()).await;
+        assert!(
+            result.is_ok(),
+            "中间有其它工具调用不应判定死循环, result={:?}",
+            result
+        );
+        assert_eq!(executed.lock().unwrap().len(), 12, "12 次调用都应执行");
+        let types = event_types(&events);
+        assert!(
+            !types.contains(&"RUN_ERROR".to_string()),
+            "不应派发 run_error, events={:?}",
+            types
+        );
+        assert!(
+            types.contains(&"RUN_FINISHED".to_string()),
+            "运行应正常结束, events={:?}",
+            types
+        );
+    }
+
     #[test]
-    fn failure_detector_tracks_tools_independently_and_resets_on_success() {
-        let mut detector = ToolFailureDetector::default();
+    fn failure_detector_counts_only_consecutive_failures_of_same_tool() {
         let failed =
             |tool: &str| ToolRunResultExecutionRequest::new("call", tool, json!({}), "失败", false);
+        let ok =
+            |tool: &str| ToolRunResultExecutionRequest::new("call", tool, json!({}), "成功", true);
+
+        // 同一工具跨批次连续 5 次失败 → 触发
+        let mut detector = ToolFailureDetector::default();
         for _ in 0..4 {
             detector.record(&[failed("lookup")]).unwrap();
-            detector
-                .record(&[ToolRunResultExecutionRequest::new(
-                    "call",
-                    "other",
-                    json!({}),
-                    "成功",
-                    true,
-                )])
-                .unwrap();
         }
-        assert!(detector.record(&[failed("lookup")]).is_err());
-        detector
-            .record(&[ToolRunResultExecutionRequest::new(
-                "call",
-                "lookup",
-                json!({}),
-                "成功",
-                true,
-            )])
-            .unwrap();
-        assert!(detector.record(&[failed("lookup")]).is_ok());
+        let message = detector
+            .record(&[failed("lookup")])
+            .expect_err("同一工具连续失败 5 次应判定死循环")
+            .to_string();
+        assert!(
+            message.contains("lookup") && message.contains("连续失败 5 次"),
+            "message={}",
+            message
+        );
+
+        // 同一批次内连续 5 次失败同样触发
+        let mut detector = ToolFailureDetector::default();
+        let batch: Vec<_> = (0..5).map(|_| failed("lookup")).collect();
+        assert!(detector.record(&batch).is_err());
+
+        // 中间夹杂其它工具（无论成功还是失败）都重新开始计数：
+        // 累计 6 轮各 1 次失败，但从未连续超过 1 次，不应触发。
+        let mut detector = ToolFailureDetector::default();
+        for _ in 0..6 {
+            detector.record(&[failed("lookup"), ok("other")]).unwrap();
+            detector.record(&[failed("lookup"), failed("other")]).unwrap();
+        }
+
+        // 该工具自身成功后清零
+        let mut detector = ToolFailureDetector::default();
+        for _ in 0..4 {
+            detector.record(&[failed("lookup")]).unwrap();
+        }
+        detector.record(&[ok("lookup")]).unwrap();
+        for _ in 0..4 {
+            detector.record(&[failed("lookup")]).unwrap();
+        }
+        assert!(
+            detector.record(&[failed("lookup")]).is_err(),
+            "成功后重新累计到连续 5 次应触发"
+        );
+
+        // 换工具时从新工具重新计数：a 失败 1 次后换 b，b 需连续 5 次才触发
+        let mut detector = ToolFailureDetector::default();
+        detector.record(&[failed("a"), failed("b")]).unwrap();
+        for _ in 0..3 {
+            detector.record(&[failed("b")]).unwrap();
+        }
+        assert!(
+            detector.record(&[failed("b")]).is_err(),
+            "换工具后应重新从 1 累加到 5"
+        );
     }
 
     #[test]
