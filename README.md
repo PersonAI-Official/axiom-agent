@@ -431,6 +431,15 @@ Rust 依赖较多，首次编译耗时属正常；`target/` 会占用数 GB 空�
 
 感谢这些开源项目让本项目成为可能：[Tauri](https://tauri.app/)、[Vue](https://vuejs.org/)、[Element Plus](https://element-plus.org/)、[Vite](https://vite.dev/)、[russh](https://github.com/Eugeny/russh)、[sqlite-vec](https://github.com/asg017/sqlite-vec)、[cppjieba](https://github.com/yanyiwu/cppjieba)、[Mermaid](https://mermaid.js.org/)、[Shiki](https://shiki.style/)、[KaTeX](https://katex.org/)。
 
+## 捐赠者
+
+感谢每一位支持本项目的朋友！捐赠时请记得写上备注，方便将您列入下方的捐赠者名单中。
+
+<img src="docs/images/wechat-pay.png" alt="微信支付" width="240" />
+
+| 捐赠者 | 金额 |
+| --- | --- |
+
 ---
 
 如果这个项目对你有帮助，欢迎 Star ⭐、提交 Issue，或在 Issue 中分享你的使用体验。

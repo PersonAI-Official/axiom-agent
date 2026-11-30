@@ -277,6 +277,15 @@ You may use, modify and distribute the project freely. If you run a modified ver
 
 Built on [Tauri](https://tauri.app/), [Vue](https://vuejs.org/), [Element Plus](https://element-plus.org/), [Vite](https://vite.dev/), [russh](https://github.com/Eugeny/russh), [sqlite-vec](https://github.com/asg017/sqlite-vec), [cppjieba](https://github.com/yanyiwu/cppjieba), [Mermaid](https://mermaid.js.org/), [Shiki](https://shiki.style/) and [KaTeX](https://katex.org/).
 
+## Donors
+
+Thank you to everyone who supports this project! Please remember to leave a note when donating so we can list you in the donor table below.
+
+<img src="docs/images/wechat-pay.png" alt="WeChat Pay" width="240" />
+
+| Donor | Amount |
+| --- | --- |
+
 ---
 
 If this project helps you, a star ⭐ or an issue with your feedback is appreciated.
