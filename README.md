@@ -436,6 +436,7 @@ Rust 依赖较多，首次编译耗时属正常；`target/` 会占用数 GB 空�
 感谢每一位支持本项目的朋友！捐赠时请记得写上备注，方便将您列入下方的捐赠者名单中。
 
 <img src="docs/images/wechat-pay.png" alt="微信支付" width="240" />
+<img src="docs/images/paypal-pay.jpg" alt="PayPal" width="240" />
 
 | 捐赠者 | 金额 |
 | --- | --- |

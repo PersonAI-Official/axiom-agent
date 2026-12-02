@@ -282,6 +282,7 @@ Built on [Tauri](https://tauri.app/), [Vue](https://vuejs.org/), [Element Plus](
 Thank you to everyone who supports this project! Please remember to leave a note when donating so we can list you in the donor table below.
 
 <img src="docs/images/wechat-pay.png" alt="WeChat Pay" width="240" />
+<img src="docs/images/paypal-pay.jpg" alt="PayPal" width="240" />
 
 | Donor | Amount |
 | --- | --- |
