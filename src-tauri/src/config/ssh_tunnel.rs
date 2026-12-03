@@ -64,6 +64,8 @@ pub(crate) async fn spawn_forwarder(
         .port();
     // 先开一条通道做「远端可达性」校验：TCP 探活只看本地监听端口，
     // 若不预开通道，远端端口拒绝时也会被误判成 probe_up=1
+    // 同时占一个通道配额，与 exec / SFTP 共用 sshd 单连接 MaxSessions 预算
+    let first_slot = holder.acquire_channel_slot().await?;
     let first_channel = holder
         .handle
         .channel_open_direct_tcpip(remote_host.clone(), remote_port as u32, "127.0.0.1", 0)
@@ -78,7 +80,7 @@ pub(crate) async fn spawn_forwarder(
         })?;
     let (tx, mut rx) = oneshot::channel();
     let task = tokio::spawn(async move {
-        let mut prefetched = Some(first_channel);
+        let mut prefetched = Some((first_channel, first_slot));
         loop {
             tokio::select! {
                 _ = &mut rx => break,
@@ -89,22 +91,33 @@ pub(crate) async fn spawn_forwarder(
                     let prefetched = prefetched.take();
                     tokio::spawn(async move {
                         // 每条本地连接配一个 direct-tcpip 通道（首条复用预开通道）
-                        let channel = match prefetched {
-                            Some(channel) => channel,
-                            None => match holder
-                                .handle
-                                .channel_open_direct_tcpip(host, remote_port as u32, "127.0.0.1", 0)
-                                .await
-                            {
-                                Ok(channel) => channel,
-                                Err(e) => {
-                                    tracing::debug!(error = %e, "[ops] SSH 通道打开失败");
-                                    return;
+                        let (channel, slot) = match prefetched {
+                            Some(pair) => pair,
+                            None => {
+                                let slot = match holder.acquire_channel_slot().await {
+                                    Ok(slot) => slot,
+                                    Err(e) => {
+                                        tracing::debug!(error = %e, "[ops] SSH 通道配额不足");
+                                        return;
+                                    }
+                                };
+                                match holder
+                                    .handle
+                                    .channel_open_direct_tcpip(host, remote_port as u32, "127.0.0.1", 0)
+                                    .await
+                                {
+                                    Ok(channel) => (channel, slot),
+                                    Err(e) => {
+                                        tracing::debug!(error = %e, "[ops] SSH 通道打开失败");
+                                        return;
+                                    }
                                 }
-                            },
+                            }
                         };
                         let mut stream = channel.into_stream();
                         let _ = tokio::io::copy_bidirectional(&mut local, &mut stream).await;
+                        // 转发结束才归还通道配额
+                        drop(slot);
                     });
                 }
             }

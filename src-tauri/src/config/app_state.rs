@@ -400,6 +400,8 @@ impl AppState {
             data_dir.join("known_hosts"),
             data_dir.clone(),
         ));
+        // 空闲 SSH 会话统一回收（每 60 秒扫描，超过空闲阈值的显式 disconnect）
+        ssh_connection_pool.spawn_idle_sweeper();
 
         // 迁移旧版明文服务器凭证为密文（一次性，幂等）
         {
