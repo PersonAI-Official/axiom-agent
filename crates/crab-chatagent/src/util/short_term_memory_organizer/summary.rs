@@ -196,6 +196,7 @@ mod tests {
             quest_id: String::new(),
             upload_file_list: Vec::new(),
             original_message: None,
+            image_dimensions: Vec::new(),
         }
     }
 

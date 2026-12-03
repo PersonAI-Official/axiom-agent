@@ -85,4 +85,15 @@ pub(crate) struct CompressibleRecord {
     pub upload_file_list: Vec<String>,
     /// 原始消息对象；为 None 时表示记录来自无法解析的 JSON，直接保留原字符串
     pub original_message: Option<AiMessage>,
+    /// 多模态消息中每张图片解析出的像素尺寸（按出现顺序）；None 表示无法解析
+    /// （`http(s)://` 外链 / 截断 / 非位图格式），估算时按保底预留 1500 计
+    pub image_dimensions: Vec<Option<(u32, u32)>>,
+}
+
+impl CompressibleRecord {
+    /// 记录的估算 token 数 = 文本内容估算 + 图片像素 token
+    pub(crate) fn estimated_tokens(&self, claude_family: bool) -> usize {
+        super::config::estimate_tokens(&self.content)
+            + super::image_tokens::image_tokens_for(&self.image_dimensions, claude_family)
+    }
 }

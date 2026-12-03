@@ -27,6 +27,26 @@ impl ShortTermMemoryOrganizer {
         }
     }
 
+    /// 从 `AiMessage` 中提取全部图片的像素尺寸（按出现顺序）
+    ///
+    /// 仅 data URL / 裸 base64 可从头部解析；`http(s)://` 外链与解析失败均为 `None`
+    /// （估算时按保底预留计）。
+    pub(super) fn extract_image_dimensions(message: &AiMessage) -> Vec<Option<(u32, u32)>> {
+        match message {
+            AiMessage::UserList(list) => list
+                .content
+                .iter()
+                .filter_map(|item| match item {
+                    UserMessageItem::Image { image_url } => {
+                        Some(super::image_tokens::parse_image_dimensions(&image_url.url))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// 设置 `AiMessage` 的文本内容
     pub(super) fn set_message_text_content(message: &mut AiMessage, content: &str) {
         match message {

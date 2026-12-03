@@ -989,4 +989,141 @@ mod tests {
             "短结果不应包含占位符"
         );
     }
+
+    // ─── 图片像素 token 估算 ────────────────────────────
+
+    /// 构造最小合法 PNG 头（仅头部字段，不校验 CRC）并编码为 data URL
+    fn png_data_url(width: u32, height: u32) -> String {
+        let mut b = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        b.extend_from_slice(&13u32.to_be_bytes());
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&width.to_be_bytes());
+        b.extend_from_slice(&height.to_be_bytes());
+        b.extend_from_slice(&[8, 6, 0, 0, 0]);
+        b.extend_from_slice(&0u32.to_be_bytes());
+        use base64::Engine;
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&b)
+        )
+    }
+
+    fn make_image_message_with_url(
+        cid: &str,
+        text: &str,
+        url: &str,
+        offset_seconds: i64,
+    ) -> ContextRecord {
+        let msg = AiMessage::UserList(UserMessageList {
+            role: "user".into(),
+            content: vec![
+                UserMessageItem::Text {
+                    text: text.to_string(),
+                },
+                UserMessageItem::Image {
+                    image_url: crab_chatmodel::entity::UserMessageImageUrl {
+                        url: url.to_string(),
+                    },
+                },
+            ],
+        });
+        ContextRecord {
+            conversation_id: cid.to_string(),
+            role: "user".to_string(),
+            content: serde_json::to_string(&msg).unwrap(),
+            create_time: chrono::Utc::now() + Duration::seconds(offset_seconds),
+        }
+    }
+
+    #[test]
+    fn test_image_dimensions_parsed_into_record() {
+        let organizer = ShortTermMemoryOrganizer::new(default_config());
+        let record = organizer.context_record_to_compressible(&make_image_message_with_url(
+            "ctx-1",
+            "看图",
+            &png_data_url(800, 600),
+            0,
+        ));
+        assert_eq!(record.image_dimensions, vec![Some((800, 600))]);
+    }
+
+    #[test]
+    fn test_image_tokens_counted_in_estimated_tokens() {
+        let organizer = ShortTermMemoryOrganizer::new(default_config());
+        let with_image = organizer.context_record_to_compressible(&make_image_message_with_url(
+            "ctx-1",
+            "看图",
+            &png_data_url(800, 600),
+            0,
+        ));
+        let text_only =
+            organizer.context_record_to_compressible(&make_user_message("ctx-1", "看图", 0));
+        let text_est = super::super::config::estimate_tokens(&text_only.content);
+        // 通用系：⌈800/32⌉×⌈600/32⌉×1.2 = 25×19×1.2 = 570
+        assert_eq!(with_image.estimated_tokens(false), text_est + 570);
+        // Claude 系：⌈800/28⌉×⌈600/28⌉ = 29×22 = 638
+        assert_eq!(with_image.estimated_tokens(true), text_est + 638);
+    }
+
+    #[test]
+    fn test_unresolvable_image_counts_fallback() {
+        let organizer = ShortTermMemoryOrganizer::new(default_config());
+        let record = organizer.context_record_to_compressible(&make_image_message_with_url(
+            "ctx-1",
+            "看图",
+            "http://127.0.0.1:8080/uploads/a.png",
+            0,
+        ));
+        assert_eq!(record.image_dimensions, vec![None]);
+        let text_only =
+            organizer.context_record_to_compressible(&make_user_message("ctx-1", "看图", 0));
+        let text_est = super::super::config::estimate_tokens(&text_only.content);
+        assert_eq!(record.estimated_tokens(false), text_est + 1500);
+    }
+
+    #[test]
+    fn test_degraded_historical_image_cleared_from_estimate() {
+        let organizer = ShortTermMemoryOrganizer::new(default_config());
+        let mut input = Vec::new();
+        // 4 个历史会话：ctx-1 超出保留窗口（keep=3，rank 1 ≤ keep_start=1 → 图片降级）
+        input.push(organizer.context_record_to_compressible(&make_image_message_with_url(
+            "ctx-1",
+            "老图",
+            &png_data_url(800, 600),
+            0,
+        )));
+        input.push(organizer.context_record_to_compressible(&make_assistant_message(
+            "ctx-1", "老答", 1,
+        )));
+        for i in 2..=4 {
+            let cid = format!("ctx-{i}");
+            input.push(organizer.context_record_to_compressible(&make_user_message(
+                &cid,
+                &format!("问题{i}"),
+                i * 2,
+            )));
+            input.push(organizer.context_record_to_compressible(&make_assistant_message(
+                &cid,
+                &format!("回答{i}"),
+                i * 2 + 1,
+            )));
+        }
+
+        let out = organizer.compress_records("ctx-5", input, false, None, None);
+        let degraded = out
+            .iter()
+            .find(|r| r.conversation_id == "ctx-1" && r.role == "user")
+            .expect("应保留 ctx-1 的 user 记录");
+        assert!(
+            degraded.content.contains("已省略 1 张历史图片"),
+            "超出保留窗口的图片应被降级: {}",
+            degraded.content
+        );
+        assert!(
+            degraded.image_dimensions.is_empty(),
+            "降级后像素 token 应清零"
+        );
+        let text_est = super::super::config::estimate_tokens(&degraded.content);
+        assert_eq!(degraded.estimated_tokens(false), text_est);
+    }
 }

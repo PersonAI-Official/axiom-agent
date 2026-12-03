@@ -137,6 +137,10 @@ impl ShortTermMemoryOrganizer {
             .as_ref()
             .map(Self::extract_text_content)
             .unwrap_or_default();
+        let image_dimensions = parsed
+            .as_ref()
+            .map(Self::extract_image_dimensions)
+            .unwrap_or_default();
         CompressibleRecord {
             role: record.role.clone(),
             content: text_content,
@@ -150,6 +154,7 @@ impl ShortTermMemoryOrganizer {
             quest_id: String::new(),
             upload_file_list: Vec::new(),
             original_message: parsed,
+            image_dimensions,
         }
     }
 
@@ -193,6 +198,7 @@ impl ShortTermMemoryOrganizer {
             quest_id: String::new(),
             upload_file_list: record.upload_file_list.clone(),
             original_message: None,
+            image_dimensions: Vec::new(),
         }
     }
 
@@ -207,6 +213,10 @@ impl ShortTermMemoryOrganizer {
             .as_ref()
             .map(Self::extract_text_content)
             .unwrap_or_else(|| record.content.clone());
+        let image_dimensions = original_message
+            .as_ref()
+            .map(Self::extract_image_dimensions)
+            .unwrap_or_default();
         CompressibleRecord {
             role: record.role.clone(),
             content: text_content,
@@ -220,6 +230,7 @@ impl ShortTermMemoryOrganizer {
             quest_id: record.quest_id.clone(),
             upload_file_list: Vec::new(),
             original_message,
+            image_dimensions,
         }
     }
 

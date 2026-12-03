@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use crab_chatmodel::context::{CompressRequest, CompressResult, ContextCompressor};
 use crab_chatmodel::entity::AiMessage;
 
-use super::config::estimate_tokens;
 use super::record::{CompressibleRecord, ShortMemoryRecord};
+use super::image_tokens::is_claude_family_model;
 
 /// 循环内摘要记录的内容前缀
 ///
@@ -48,6 +48,8 @@ impl ShortTermMemoryOrganizer {
         // 压缩预算 = 真实上下文窗口 × 触发占比（真实窗口由实际上报模型解析，
         // 自动选型时为网关路由结果；解析失败回退保守默认窗口）
         let budget = self.config.compress_budget(last_call_model);
+        // 图片像素 token 的模型家族口径：按最近一次调用上报的模型编码判定
+        let claude_family = is_claude_family_model(last_call_model);
 
         // 按会话分组排序："最近" 有确定语义（会话按最早记录时间排序，会话内按时间排序）
         let ordered_sessions = self.group_and_order_sessions(current_conversation_id, records);
@@ -77,6 +79,7 @@ impl ShortTermMemoryOrganizer {
                     session_records,
                     last_call_input_token,
                     budget,
+                    claude_family,
                 );
             }
 
@@ -99,8 +102,8 @@ impl ShortTermMemoryOrganizer {
                     self.truncate_auxiliary_records(&mut session_records);
                 }
 
-                // 仅最近 keep_recent_session_count 个会话保留图片，更早会话的图片降级为文本占位，
-                // 避免 base64 图片长期驻留上下文且不计入长度统计
+                // 仅最近 keep_recent_session_count 个会话保留图片，更早会话的图片降级为文本
+                // 占位（图片像素 token 同步清零，避免已移除的图片继续计入估算）
                 if session_rank <= keep_start {
                     self.degrade_image_records(&mut session_records);
                 }
@@ -110,7 +113,7 @@ impl ShortTermMemoryOrganizer {
         }
 
         // 限制总长度（含当前会话，D6：当前会话超限同样截断，尾部优先）
-        self.limit_total_length(merged, budget)
+        self.limit_total_length(merged, budget, claude_family)
     }
 
     /// 按会话分组排序
@@ -277,7 +280,7 @@ impl ShortTermMemoryOrganizer {
         }
     }
 
-    /// 把多模态消息中的图片项替换为文本占位，并同步更新提取的文本内容
+    /// 把多模态消息中的图片项替换为文本占位，并同步更新提取的文本内容与图片尺寸
     fn degrade_image_records(&self, records: &mut [CompressibleRecord]) {
         for record in records.iter_mut() {
             let removed = match &mut record.original_message {
@@ -304,6 +307,8 @@ impl ShortTermMemoryOrganizer {
                 record
                     .content
                     .push_str(&format!("[已省略 {} 张历史图片]", removed));
+                // 图片项已移除，像素 token 同步归零（占位文本走文本估算，避免双计）
+                record.image_dimensions.clear();
             }
         }
     }
@@ -320,8 +325,10 @@ impl ShortTermMemoryOrganizer {
         records: Vec<CompressibleRecord>,
         last_call_input_token: Option<i64>,
         budget: usize,
+        claude_family: bool,
     ) -> Vec<CompressibleRecord> {
-        let total_length: usize = records.iter().map(|r| estimate_tokens(&r.content)).sum();
+        let total_length: usize =
+            records.iter().map(|r| r.estimated_tokens(claude_family)).sum();
         // 真实口径优先：最近一次调用的 prompt_tokens 含系统提示词与工具定义开销，
         // 估算口径只覆盖消息内容；任一超预算即触发摘要，避免真实上下文先撑爆而估算尚未触发
         let real_exceeds = last_call_input_token
@@ -385,6 +392,7 @@ impl ShortTermMemoryOrganizer {
         &self,
         records: Vec<CompressibleRecord>,
         budget: usize,
+        claude_family: bool,
     ) -> Vec<CompressibleRecord> {
         let blocks = self.split_into_interaction_blocks(&records);
         let mut result: Vec<CompressibleRecord> = Vec::new();
@@ -392,7 +400,8 @@ impl ShortTermMemoryOrganizer {
         let mut kept_recent_count = 0;
 
         for block in blocks.into_iter().rev() {
-            let block_length: usize = block.iter().map(|r| estimate_tokens(&r.content)).sum();
+            let block_length: usize =
+                block.iter().map(|r| r.estimated_tokens(claude_family)).sum();
             let must_keep = kept_recent_count < self.config.min_recent_original_record_count;
 
             if must_keep || total_length + block_length <= budget {
