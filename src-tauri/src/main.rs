@@ -1,6 +1,12 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// Linux 构建使用 mimalloc 替代 glibc ptmalloc2；仅本二进制生效，
+// Windows/macOS 构建不包含该依赖，保持系统分配器不变。
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use clap::Parser;
 use axiom_agent_desktop_lib::cli::{Cli, Commands};
 

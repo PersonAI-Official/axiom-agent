@@ -124,7 +124,13 @@ webview2-com = "0.38"
 core-foundation = "0.10"
 core-graphics = "0.24"
 
+# 静态 musl 构建需 local-dynamic TLS：mimalloc 上游对静态 musl 的建议做法（issue #644），
+# libmimalloc-sys 不会自动识别 musl，因此显式开启该 feature。
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
+mimalloc = "0.1.52"
 zbus = "5"
 serde_repr = "0.1"
 
