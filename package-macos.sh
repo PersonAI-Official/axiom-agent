@@ -15,8 +15,8 @@
 #    - sccache（brew install sccache；NO_SCCACHE=1 可跳过）
 #
 #  分发签名（可选）：
-#    默认不签名：产物本机可直接运行，但拷贝到其他 Mac 时首次打开
-#    会被 Gatekeeper 拦截，需在「系统设置 → 隐私与安全性」放行。
+#    默认使用 ad-hoc 签名，不做公证；下载后首次打开仍可能需要
+#    在「系统设置 → 隐私与安全性」放行。
 #    正式分发时注入签名身份（同时设置 APPLE_ID / APPLE_PASSWORD /
 #    APPLE_TEAM_ID 可触发自动公证 notarize）：
 #      SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" ./package-macos.sh
@@ -105,7 +105,7 @@ fi
 
 # ---------- 可选签名身份 ----------
 # 经 --config 注入 bundle.macOS.signingIdentity（tauri-bundler 读取该配置签名 .app/.dmg）；
-# 不设置时 tauri 跳过签名。
+# 不设置时沿用 tauri.macos.conf.json 中的 ad-hoc 签名身份 "-"。
 EXTRA_CONFIG=()
 if [[ -n "${SIGNING_IDENTITY:-}" ]]; then
     EXTRA_CONFIG=(--config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"${SIGNING_IDENTITY}\"}}}")

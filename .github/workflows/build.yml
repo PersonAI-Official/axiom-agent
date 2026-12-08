@@ -87,7 +87,17 @@ jobs:
         run: npm run build --prefix front
       - name: Build desktop installers
         run: |
-          node front/node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
+          signing_args=()
+          if [[ "$RUNNER_OS" != "macOS" ]]; then
+            signing_args+=(--no-sign)
+          fi
+          node front/node_modules/@tauri-apps/cli/tauri.js build --ci "${signing_args[@]}" --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
+      - name: Verify macOS ad-hoc signature
+        if: runner.os == 'macOS'
+        run: |
+          app='target/${{ matrix.target }}/release/bundle/macos/axiom-agent.app'
+          codesign --verify --deep --strict "$app"
+          codesign --display --verbose=4 "$app" 2>&1 | grep -Fx 'Signature=adhoc'
       - name: Collect desktop installers
         run: python scripts/ci_desktop.py collect '${{ matrix.name }}'
       - uses: actions/upload-artifact@v4

@@ -270,7 +270,7 @@ yarn dev:mock
 - 三个脚本都会调用 `python scripts/prepare_jdbc_runtime.py` 准备 JDBC 运行时：需要本机 **JDK 21+**，脚本会固定下载并校验 JRE 与驱动，打包产物内置 JRE，目标机无需安装 Java。JRE 归档流式落盘到 `target/jdbc-runtime-cache/`，断线后按已下载字节续传、命中缓存则不再重下（TUNA 只保留最新补丁版，固定版本走 GitHub 下载代理，最终仍由源码内的 SHA-256 校验）。
 - Windows 安装包使用 `src-tauri/tauri.conf.json` 里固定的 Certum 代码签名证书；签名前需启动 **SimplySign Desktop 并登录**，否则 signtool 拿不到私钥（报 `No certificates were found that met all the given criteria`）。只在本机试用可执行 `set NO_SIGN=1 && package.bat` 跳过签名，产物未签名、不可用于正式分发。
 - Windows 只构建 NSIS 安装包：`src-tauri/tauri.windows.conf.json` 把 `bundle.targets` 限定为 `nsis`（与上表产物一致）。MSI 走 WiX，需要 Windows Installer 的 ICE 验证；在装有安全软件、light.exe 无法写 `%TEMP%` 的机器上会失败，确需 MSI 时单独执行 `tauri bundle --bundles msi`。
-- macOS 默认不签名；跨机器分发会被 Gatekeeper 拦截。正式分发可设置 `SIGNING_IDENTITY`（配合 `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` 自动公证），详见 `package-macos.sh` 头部说明。
+- macOS 默认使用 ad-hoc 签名，不做公证；下载后首次运行仍可能需要在「隐私与安全性」中放行。正式分发可设置 `SIGNING_IDENTITY`（配合 `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` 自动公证），详见 `package-macos.sh` 头部说明。
 
 ### 6. 命令行模式（可选）
 

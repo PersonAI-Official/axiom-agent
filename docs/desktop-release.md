@@ -30,4 +30,6 @@ Windows 使用 GitHub 的 Windows Server 2022 托管 runner 构建面向 Windows
 
 安装包保留为 Actions artifact 14 天，同时作为附件上传 GitHub Release。Release 与 Tron 一致标记为 prerelease，并自动生成说明。发布使用内置 `GITHUB_TOKEN` 的 `contents: write` 权限，无需额外 Token。
 
-CI 显式使用 Tauri `--no-sign`，不依赖本机 Certum 证书或 Apple 凭据。macOS 包未经签名及公证，Windows 包未经签名；需要正式签名分发时，应接入 CI 可用的证书与凭据，再移除该参数。
+macOS 通过 `tauri.macos.conf.json` 的 `signingIdentity: "-"` 对 `.app` 做 ad-hoc 签名，CI 不传 `--no-sign`，并在打包后校验签名完整性及 ad-hoc 类型。此签名无需 Apple 证书，不做公证；下载后首次运行仍可能需要在「隐私与安全性」中放行。正式分发可接入 Developer ID 证书与公证凭据。
+
+Windows 和 Linux 保持 `--no-sign`。Windows 安装包未经签名，不依赖本机 Certum 证书；需要正式签名时，应接入 CI 可用的证书与凭据，再移除 Windows 的该参数。
