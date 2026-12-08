@@ -111,12 +111,12 @@ export default ({command, mode}) => {
                 resolvers: [ElementPlusResolver({importStyle: 'css'})],
             }),
             // 增加下面的配置项,这样在运行时就能检查eslint规范
-            eslintPlugin({
+            ...(process.env.AXIOM_SKIP_LINT === '1' ? [] : [eslintPlugin({
                 include: ['src/**/*.js', 'src/**/*.vue', 'src/**/*.ts'],    // 指定需要检查的文件
                 exclude: ['node_modules/**', 'dist/**'],    // 指定不需要检查的文件
                 fix: true,    // 是否自动修复
                 cache: false    // 是否启用缓存
-            }),
+            })]),
             createSvgIconsPlugin({
                 // 指定需要缓存的图标文件夹
                 iconDirs: [path.resolve(process.cwd(), 'src/assets/svg')],

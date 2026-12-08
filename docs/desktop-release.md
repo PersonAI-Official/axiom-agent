@@ -1,0 +1,33 @@
+# 桌面安装包发布
+
+`.github/workflows/build.yml` 只在推送 tag 时运行，不运行 lint、类型检查或测试，也不依赖其他 CI。前端打包设置 `AXIOM_SKIP_LINT=1`，跳过 Vite 中的 ESLint 自动修复。
+
+```mermaid
+flowchart LR
+    T[推送 tag] --> M[macOS Apple Silicon · dmg]
+    T --> W[Windows x64 · exe]
+    T --> L[Linux x64 · AppImage / deb / rpm]
+    M --> R[全部成功：收集安装包并生成 SHA256SUMS]
+    W --> R
+    L --> R
+    R --> D[创建草稿并上传附件]
+    D --> P[公开 GitHub Release]
+```
+
+任一平台失败，Actions 会取消同一矩阵中的其他任务，并跳过 Release。每种安装包都必须存在且非空；缺包、重名或上传失败会中止发布。上传全部成功后才公开 Release；上传失败可能保留未公开的草稿，重跑发布前需删除该草稿。
+
+tag 必须与根 `Cargo.toml`、`src-tauri/Cargo.toml`、`front/package.json`、`front/package-lock.json` 中的版本完全一致，例如 `1.13.0`，不加 `v`。tag 不符时直接失败，不会修改源码版本。
+
+| 平台 | 构建环境 | Rust 目标 | 安装包 |
+| --- | --- | --- | --- |
+| macOS Apple Silicon | `macos-latest` | `aarch64-apple-darwin` | `.dmg` |
+| Windows 11 x64 | `windows-2022` | `x86_64-pc-windows-msvc` | NSIS `.exe` |
+| Linux x64 | `ubuntu-24.04` | `x86_64-unknown-linux-gnu` | `.AppImage`、`.deb`、`.rpm` |
+
+Windows 使用 GitHub 的 Windows Server 2022 托管 runner 构建面向 Windows x64 的安装包；Windows 11 上的安装与运行需要单独验收。Linux 安装包以 Ubuntu 24.04 的系统库为基线。
+
+工具链与 Tron 一致，使用 Node 24、Rust 1.95.0、sccache 和 Cargo 缓存。前端沿用现有锁文件，以 `npm ci --legacy-peer-deps` 安装；当前 Shiki 4 与 Markdown 组件声明的 Shiki 3 peer 范围存在冲突，普通 `npm ci` 无法通过。额外安装 Python 3.13、JDK 21，调用现有脚本准备带校验的 JRE 和 JDBC 驱动。macOS 和 Linux 只携带 JRE/JDBC，不把仓库中的 Windows Node/Python/uv 可执行文件装进去；这些平台的 MCP Node/Python/uv 沿用系统运行时。
+
+安装包保留为 Actions artifact 14 天，同时作为附件上传 GitHub Release。Release 与 Tron 一致标记为 prerelease，并自动生成说明。发布使用内置 `GITHUB_TOKEN` 的 `contents: write` 权限，无需额外 Token。
+
+CI 显式使用 Tauri `--no-sign`，不依赖本机 Certum 证书或 Apple 凭据。macOS 包未经签名及公证，Windows 包未经签名；需要正式签名分发时，应接入 CI 可用的证书与凭据，再移除该参数。

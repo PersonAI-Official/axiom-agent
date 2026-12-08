@@ -258,6 +258,8 @@ yarn dev:mock
 
 ### 5. 打包安装包
 
+推送版本 tag 后，GitHub Actions 会并行构建 macOS Apple Silicon、Windows x64、Linux x64 安装包，全部成功后自动发布 GitHub Release。流程与版本要求见 [桌面安装包发布](docs/desktop-release.md)。
+
 | 平台 | 命令 | 产物 |
 | --- | --- | --- |
 | Windows | `package.bat` | `target/release/bundle/nsis/*.exe`（NSIS 安装包） |

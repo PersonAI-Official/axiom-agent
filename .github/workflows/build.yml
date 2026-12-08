@@ -1,0 +1,124 @@
+name: Build packages
+
+on:
+  push:
+    tags: ['*']
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux-x64
+            target: x86_64-unknown-linux-gnu
+            runtime: linux-x64
+            bundles: appimage,deb,rpm
+          - os: windows-2022
+            name: windows-x64
+            target: x86_64-pc-windows-msvc
+            runtime: windows-x64
+            bundles: nsis
+          - os: macos-latest
+            name: macos-arm64
+            target: aarch64-apple-darwin
+            runtime: mac-aarch64
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      AXIOM_SKIP_LINT: '1'
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check tag matches package versions
+        run: python scripts/ci_desktop.py version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+          targets: ${{ matrix.target }}
+      - name: Configure Windows paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force | Out-Null
+          git config --system core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config --global core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CARGO_HOME=C:\c" >> $env:GITHUB_ENV
+          "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> $env:GITHUB_ENV
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: target/jdbc-runtime-cache
+          key: jdbc-${{ matrix.runtime }}-${{ hashFiles('scripts/prepare_jdbc_runtime.py') }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl wget file pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf clang mold rpm xz-utils libfuse2t64
+      - name: Install frontend dependencies
+        # The existing lockfile uses legacy peer resolution (including Shiki 4).
+        run: npm ci --legacy-peer-deps --prefix front
+      - name: Prepare offline JDBC runtime
+        run: python scripts/prepare_jdbc_runtime.py --target '${{ matrix.runtime }}'
+      - name: Build frontend
+        run: npm run build --prefix front
+      - name: Build desktop installers
+        run: |
+          node front/node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
+      - name: Collect desktop installers
+        run: python scripts/ci_desktop.py collect '${{ matrix.name }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axiom-desktop-${{ matrix.name }}
+          path: output/${{ matrix.name }}/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: axiom-desktop-*
+          path: artifacts
+      - name: Prepare release files
+        run: python scripts/ci_desktop.py release
+      - name: Publish release with installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease --title "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --draft=false
