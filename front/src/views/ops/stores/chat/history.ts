@@ -171,11 +171,11 @@ export function replayHistory(session: ChatSession, events: AguiPayload[], dbCon
             if (retryMsg && !retryMsg.content.includes('已恢复')) {
                 retryMsg.content = `${retryMsg.content.replace(/，\d+ 秒后重试…$/, '')}（已恢复，模型已正常响应）`
             }
-            break
-        }
-            // 记录本次模型运行开始时间，供 REASONING_END / MODEL_RUN_FINISHED 计算输出速度（同 live 路径）
+            // 记录本次模型运行开始时间，供 REASONING_END / MODEL_RUN_FINISHED 计算输出速度（同 live 路径）。
+            // 必须写在 break 之前：否则回放时输出速度恒为 undefined（历史会话里看不到 tok/s）
             session.modelRunStartedAt = tsOf(p)
             break
+        }
         case 'MODEL_RUN_FINISHED':
             // 不在运维对话页渲染，仅提取 token 消耗（无推理输出的模型不发 REASONING_END，在此兜底）
             captureTokenUsage(p, session, tsOf(p))

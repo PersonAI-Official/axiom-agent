@@ -356,8 +356,12 @@ function eventTs(payload: AguiPayload): number {
     return Date.now()
 }
 
-/** 从事件 payload 提取 token 消耗并记录到会话（REASONING_END 顶层字段 / MODEL_RUN_FINISHED result 内） */
-export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts: number = Date.now()) {
+/** 从事件 payload 提取 token 消耗并记录到会话（REASONING_END 顶层字段 / MODEL_RUN_FINISHED result 内）
+ *
+ * `ts` 必须传**事件时间戳**（与服务端 MODEL_RUN_STARTED 同一时钟口径，见 eventTs）。混用本地接收时间
+ * 会把客户端时钟偏差与 IPC 送达延迟算进分母，导致输出速度偏大/偏小甚至丢失，故不提供默认值。
+ */
+export function captureTokenUsage(payload: AguiPayload, session: ChatSession, ts: number) {
     const result = payload.result as Record<string, unknown> | undefined
     const inputToken = payload.inputToken ?? result?.inputToken
     if (typeof inputToken !== 'number' || inputToken <= 0) return
@@ -833,7 +837,9 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         break
     }
     case 'REASONING_END': {
-        captureTokenUsage(payload, session)
+        // 与 MODEL_RUN_STARTED 同用事件时间戳（服务端时钟口径）：混用本地 Date.now() 会让系统时钟偏差
+        // 直接污染分母（偏差为负时速度全丢），也把 IPC 送达延迟计入耗时
+        captureTokenUsage(payload, session, eventTs(payload))
         // 先刷新节流队列：快消息的 REASONING_MESSAGE_CHUNK 与 END 同帧到达，
         // 不 flush 的话队列里的思考增量会在 END 兜底填充后才追加，造成思考内容重复
         deps.chunkThrottle.flush()
@@ -983,7 +989,8 @@ export function onAguiEvent(payload: AguiPayload, deps: EventHandlerDeps) {
         break
     case 'MODEL_RUN_FINISHED':
         // 不在运维对话页渲染，仅提取 token 消耗（无推理输出的模型不会发 REASONING_END，在此兜底）
-        captureTokenUsage(payload, session)
+        // 结束时间同样用事件时间戳，与 MODEL_RUN_STARTED 保持同一时钟口径
+        captureTokenUsage(payload, session, eventTs(payload))
         delete session.modelRunStartedAt
         break
     default:
