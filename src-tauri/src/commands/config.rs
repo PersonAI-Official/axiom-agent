@@ -773,9 +773,12 @@ pub async fn update_embedding_config(
 ///
 /// 返回远程高质量模型（直连网关 `GET /api/v1/chat/models?quality_type=high`，仅需 Bearer Token）
 /// + 用户本地供应商的全部模型（高/中/低档均可显式选择）。
-/// 每项结构 `{code, name, contextLength, multimodal, type, vendor?, rate?, tier?}`（type: `remote` / `local`）。
+/// 每项结构 `{code, name, contextLength, multimodal, type, vendor?, providerCode?, rate?, tier?}`
+/// （type: `remote` / `local`）。
 /// - `vendor`：远程模型为服务端下发的厂商目录展示名（`provider_name`，缺省回退编码）；
 ///   本地模型为供应商显示名。
+/// - `providerCode`：仅远程模型携带（服务端 `provider_code`），与 `code` 组成网关
+///   `provider_code/model_code` 厂商限定编码，用于跨厂商同编码模型的精确路由。
 /// - `rate` 为服务端下发的计费倍率，仅远程模型可能有。
 /// - `tier` 为本地模型档位，仅本地模型携带。
 /// 远程查询失败时降级为空列表并告警，不影响本地模型展示。
@@ -842,6 +845,11 @@ pub async fn get_chat_models(
                                     .or_else(|| item.get("provider_code"))
                                     .and_then(|v| v.as_str())
                                     .filter(|v| !v.is_empty());
+                                // 厂商编码：与 model_code 组成网关限定编码（跨厂商同编码精确路由）
+                                let provider_code = item
+                                    .get("provider_code")
+                                    .and_then(|v| v.as_str())
+                                    .filter(|v| !v.is_empty());
                                 // 计费倍率：服务端字段 model_coefficient（兼容数字与字符串形式）；无则不下发
                                 let rate = item
                                     .get("model_coefficient")
@@ -859,6 +867,9 @@ pub async fn get_chat_models(
                                 });
                                 if let Some(v) = vendor {
                                     model["vendor"] = serde_json::json!(v);
+                                }
+                                if let Some(v) = provider_code {
+                                    model["providerCode"] = serde_json::json!(v);
                                 }
                                 if let Some(r) = rate {
                                     model["rate"] = serde_json::json!(r);

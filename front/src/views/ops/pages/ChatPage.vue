@@ -721,11 +721,17 @@ async function ensureSenderTextFresh() {
 }
 
 // ---- 模型选择（远程高质量 + 本地配置，默认自动） ----
-/** 显式选择的对话模型（空/自动选择时不传递，由服务端自动选型；vendor 仅用于前端区分同编码的不同供应商，不落库） */
+/**
+ * 显式选择的对话模型（空/自动选择时不传递，由服务端自动选型）。
+ * - vendor：仅前端分组/回显（服务端厂商展示名），不落库；
+ * - providerCode：仅远程模型（服务端 provider_code），发送与落库时拼成
+ *   `provider_code/model_code` 厂商限定编码，跨厂商同编码模型按所选厂商精确路由。
+ */
 interface SelectedModel {
     code: string
     type: 'remote' | 'local'
     vendor?: string
+    providerCode?: string
 }
 
 const modelOptions = ref<ChatModelOption[]>([])
@@ -861,6 +867,7 @@ const unavailableSelectedModel = computed<ChatModelOption | null>(() => {
         name: modelOptionNames.get(`${model.type}::${model.vendor ?? ''}::${model.code}`) ?? model.code,
         type: model.type,
         vendor: model.vendor,
+        providerCode: model.providerCode,
         contextLength: 0,
         multimodal: true,
     }
@@ -893,7 +900,9 @@ const selectedModelKey = computed({
             const vendor = vsep >= 0 ? rest.slice(0, vsep) : ''
             const code = vsep >= 0 ? rest.slice(vsep + 2) : rest
             const option = findModelOption({ type, code, vendor: vendor || undefined })
-            selectedModel.value = option ? { code: option.code, type: option.type, vendor: option.vendor } : null
+            selectedModel.value = option
+                ? { code: option.code, type: option.type, vendor: option.vendor, providerCode: option.providerCode }
+                : null
         }
         // 会话级偏好落库：写入 quest_info，恢复/消息路径回退读取；自动选择传 null 置回默认
         void chat.updateModelPreference(selectedModel.value)

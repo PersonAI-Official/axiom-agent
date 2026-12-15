@@ -34,6 +34,23 @@ import type { SubAgentDeps } from './sub_agent'
 
 const $api = apiList as { ops: typeof opsApi; datasource: typeof datasourceApi }
 
+/** 显式选择的模型（vendor 仅前端分组展示；providerCode 仅远程模型携带，用于网关厂商限定编码） */
+export interface ModelSelection {
+    code: string
+    type: 'remote' | 'local'
+    vendor?: string
+    providerCode?: string
+}
+
+/**
+ * 网关识别的模型编码：远程模型携带厂商限定（`provider_code/model_code`），
+ * 使跨厂商同编码模型按所选厂商精确路由；本地模型与无厂商编码的旧偏好原样使用。
+ */
+function gatewayModelCode(model: ModelSelection | null | undefined): string | null {
+    if (!model?.code) return null
+    return model.type === 'remote' && model.providerCode ? `${model.providerCode}/${model.code}` : model.code
+}
+
 // 对话运维：ops_chat_send 驱动真实后端，AGUI + ops_db_command_* 事件流渲染
 export const useOpsChatStore = defineStore('opsChat', () => {
     const sessions = ref<ChatSession[]>([])
@@ -697,11 +714,11 @@ export const useOpsChatStore = defineStore('opsChat', () => {
      * 会话模型偏好落库（写入 quest_info，供消息队列/无状态恢复路径回退读取；
      * 自动选择传 null 置回默认）。落库失败不影响本次发送。
      */
-    async function updateModelPreference(model: { code: string; type: 'remote' | 'local' } | null) {
+    async function updateModelPreference(model: ModelSelection | null) {
         const session = current.value
         if (!session) return
         try {
-            await $api.ops.questModelUpdate(session.id, model?.code ?? null, model?.type ?? null)
+            await $api.ops.questModelUpdate(session.id, gatewayModelCode(model), model?.type ?? null)
         } catch {
             // 偏好落库失败静默，下次选择时重试
         }
@@ -730,7 +747,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
         text: string,
         files?: ChatUploadFile[],
         attachments?: ChatAttachment[],
-        model?: { code: string; type: 'remote' | 'local' } | null,
+        model?: ModelSelection | null,
         annotations?: ChatAnnotation[]
     ) {
         await init()
@@ -760,7 +777,7 @@ export const useOpsChatStore = defineStore('opsChat', () => {
                 // 评论随 content 拼接发送（落库/回放/模型上下文自包含，回放时拆解恢复）
                 composeAnnotatedContent(text, annotations ?? []),
                 files,
-                model?.code ?? null,
+                gatewayModelCode(model),
                 model?.type ?? null
             )
         } catch (e) {

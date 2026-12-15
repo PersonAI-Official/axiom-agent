@@ -83,19 +83,36 @@ pub async fn refresh_local_context_windows(
 }
 
 /// 从远程模型列表原始 JSON 提取窗口并整体替换缓存的 remote 部分
-/// （item 结构见 `get_chat_models`：`model_code` / `context_length`）
+/// （item 结构见 `get_chat_models`：`model_code` / `provider_code` / `context_length`）。
+/// 裸编码与 `provider_code/model_code` 限定编码各登记一次：显式选型可能按厂商限定编码
+/// 发起请求（见 `get_chat_models` 的 `providerCode`），压缩预算按请求编码解析窗口时
+/// 两种形式都要能命中，否则会回退保守默认窗口、提前触发压缩。
 pub fn update_remote_context_windows(
     cache: &SharedModelContextWindowCache,
     items: &[serde_json::Value],
 ) {
-    let remote: BTreeMap<String, usize> = items
-        .iter()
-        .filter_map(|item| {
-            let code = item.get("model_code")?.as_str()?.trim().to_lowercase();
-            let length = item.get("context_length")?.as_i64()?;
-            (length > 0 && !code.is_empty()).then_some((code, length as usize))
-        })
-        .collect();
+    let mut remote: BTreeMap<String, usize> = BTreeMap::new();
+    for item in items {
+        let (Some(code), Some(length)) = (
+            item.get("model_code").and_then(|v| v.as_str()).map(str::trim),
+            item.get("context_length").and_then(|v| v.as_i64()),
+        ) else {
+            continue;
+        };
+        if code.is_empty() || length <= 0 {
+            continue;
+        }
+        let code = code.to_lowercase();
+        remote.insert(code.clone(), length as usize);
+        let provider = item
+            .get("provider_code")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        if let Some(provider) = provider {
+            remote.insert(format!("{}/{}", provider.to_lowercase(), code), length as usize);
+        }
+    }
     if let Ok(mut guard) = cache.write() {
         guard.remote = remote;
     }
@@ -161,4 +178,75 @@ pub async fn refresh_model_context_window_cache(
         .unwrap_or_default();
     update_remote_context_windows(cache, &items);
     tracing::info!("[config] 模型上下文窗口缓存已刷新: 远程 {} 条", items.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 远程模型窗口同时按裸编码与 `provider_code/model_code` 登记：
+    /// 显式选型携带厂商限定编码时压缩预算仍能命中真实窗口。
+    #[test]
+    fn indexes_remote_window_by_bare_and_provider_qualified_code() {
+        let cache: SharedModelContextWindowCache =
+            Arc::new(RwLock::new(ModelContextWindowCache::default()));
+        update_remote_context_windows(
+            &cache,
+            &[json!({
+                "model_code": "DeepSeek/DeepSeek-V4.1-Flash-1017",
+                "provider_code": "Alibaba_Token_Plan",
+                "context_length": 1048576
+            })],
+        );
+
+        let guard = cache.read().unwrap();
+        assert_eq!(
+            guard.remote.get("deepseek/deepseek-v4.1-flash-1017"),
+            Some(&1048576usize)
+        );
+        assert_eq!(
+            guard
+                .remote
+                .get("alibaba_token_plan/deepseek/deepseek-v4.1-flash-1017"),
+            Some(&1048576usize)
+        );
+    }
+
+    /// 无厂商编码的条目只登记裸编码，不产生 "/" 前缀键。
+    #[test]
+    fn skips_qualified_key_when_provider_code_absent() {
+        let cache: SharedModelContextWindowCache =
+            Arc::new(RwLock::new(ModelContextWindowCache::default()));
+        update_remote_context_windows(
+            &cache,
+            &[json!({ "model_code": "glm-5.3-flash", "context_length": 1310720 })],
+        );
+
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.remote.get("glm-5.3-flash"), Some(&1310720usize));
+        assert_eq!(guard.remote.len(), 1);
+    }
+
+    /// 解析器按请求编码（厂商限定）精确取窗口，大小写不敏感。
+    #[test]
+    fn resolver_reads_qualified_remote_window() {
+        let cache: SharedModelContextWindowCache =
+            Arc::new(RwLock::new(ModelContextWindowCache::default()));
+        update_remote_context_windows(
+            &cache,
+            &[json!({
+                "model_code": "deepseek-v4.1-flash",
+                "provider_code": "qianfan_plan",
+                "context_length": 1048576
+            })],
+        );
+
+        let resolver = CachedModelContextWindowResolver::new(cache);
+        assert_eq!(
+            resolver.resolve(Some("Qianfan_Plan/DeepSeek-V4.1-Flash")),
+            Some(1048576)
+        );
+        assert_eq!(resolver.resolve(Some("deepseek-v4.1-flash")), Some(1048576));
+    }
 }

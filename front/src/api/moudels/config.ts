@@ -22,6 +22,8 @@ export interface ChatModelOption {
     type: 'remote' | 'local'
     /** 厂商展示名：远程为服务端下发（缺展示名回退编码），本地按接入地址识别；无法识别时不携带 */
     vendor?: string
+    /** 厂商编码（仅远程模型，服务端 provider_code）：与 code 组成网关限定编码，用于跨厂商同编码精确路由 */
+    providerCode?: string
     /** 计费倍率（仅远程模型由服务端下发，如 0.77 表示 0.77x） */
     rate?: number
     /** 本地模型档位（high/middle/low；远程模型不携带） */

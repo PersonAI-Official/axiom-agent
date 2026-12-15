@@ -38,7 +38,7 @@
 | `get_config_list` | 全量列出配置，敏感值掩码 |
 | `update_model_config` / `update_embedding_config` | 模型 / 嵌入模型专用写入口（含自定义模型列表、来源 `embeddingVendor`、自定义地址与密钥） |
 | `test_local_model` / `check_env_keys` | 本地模型连通性测试 / 环境变量 Key 检查 |
-| `get_chat_models` / `get_embedding_vendors` / `get_embedding_models` | 对话可选模型 / 嵌入厂商 / 远程启用中的嵌入模型列表（`GET /api/v1/multimedia/models?media_type=6`） |
+| `get_chat_models` / `get_embedding_vendors` / `get_embedding_models` | 对话可选模型 / 嵌入厂商 / 远程启用中的嵌入模型列表（`GET /api/v1/multimedia/models?media_type=6`）；远程模型项携带 `providerCode`（服务端 `provider_code`），供前端拼厂商限定编码 |
 | `test_embedding_config` | 嵌入模型连通性测试（返回向量即成功，并校验维度与向量表一致） |
 
 ### 6.4 记忆图谱（2 个，commands/memory.rs，lib.rs:2311-2312）
@@ -190,6 +190,8 @@
 | `ops_chat_send` | 发送消息（驱动运维智能体，`agui-event` 流式回推） |
 | `ops_chat_stop` | 停止当前会话执行 |
 | `ops_get_exec_output` / `ops_stop_exec` | 后台命令输出/退出码补拉 / 停止后台命令 |
+
+> `ops_chat_send` / `update_quest_model` 的 `modelCode`：远程模型由前端拼成 `provider_code/model_code`（取 `get_chat_models` 的 `providerCode`），服务端据此精确路由跨厂商同编码模型；本地模型为裸编码。落库的会话偏好同口径，消息队列/无状态恢复路径直接回放。
 
 > `ops_chat_confirm` / `ops_chat_cancel` 已从后端移除；命令/SQL 确认分别复用通用对话的 `answer_ask_user` / `confirm_tool_executions`（6.2）与数据源 `datasource_sql_confirm` / `datasource_sql_cancel`（6.27）。
 
