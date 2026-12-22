@@ -281,6 +281,7 @@ impl SubAgentChatHandlerImpl {
         let agent_option = ChatAgentOption {
             agent_id: format!("{}_{}", self.chat_agent_option.agent_id, self.sub_agent_id),
             react_max_iterations: 20,
+            loop_detection: self.chat_agent_option.loop_detection.clone(),
             workspace: self.chat_agent_option.workspace.clone(),
             data_dir: self.chat_agent_option.data_dir.clone(),
             agent_base_url: self.chat_agent_option.agent_base_url.clone(),

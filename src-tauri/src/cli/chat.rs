@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use crab_chatagent::tools::{SessionMemoryScope, build_tool_categories, ToolBuildContext};
 use crab_chatagent::{
-    AguiEvent, AguiEventHandler, ChatAgentOptionBuilder, ChatAgentRuntime, HandlerContext,
+    AguiEvent, AguiEventHandler, ChatAgentOption, ChatAgentOptionBuilder, ChatAgentRuntime, HandlerContext,
     PersonAgentEngineBuilder,
 };
 use crab_reactmodel::ToolPermissionType;
@@ -15,7 +15,7 @@ use crab_reactmodel::ToolPermissionType;
 use crate::commands::agent_init::{self, build_embedding_model, AgentInitContext};
 use crate::commands::chat::stream_chat::{
     build_chat_ai_model_config, get_config_value, raw_tool_permissions, read_tool_permissions,
-    resolve_model_mode, ModelMode, ModelTier, OBS_SOURCE_WRITE_TOOLS,
+    read_loop_detection_config, resolve_model_mode, ModelMode, ModelTier, OBS_SOURCE_WRITE_TOOLS,
 };
 use crate::commands::chat::ChatRequest;
 use crate::config::handler_context::TauriHandlerContextBuilder;
@@ -716,6 +716,12 @@ async fn build_and_run_agent_cli(
     if let Some(v) = read_usize_cfg(&sys_config_mapper, "sessionShortSize").await {
         option_builder = option_builder.session_short_size(v);
     }
+    let loop_detection = read_loop_detection_config(
+        &sys_config_mapper,
+        ChatAgentOption::default().loop_detection,
+    )
+    .await;
+    option_builder = option_builder.loop_detection(loop_detection);
     let chat_agent_option = option_builder
         .build()
         .map_err(|e| format!("构建智能体配置失败: {}", e))?;

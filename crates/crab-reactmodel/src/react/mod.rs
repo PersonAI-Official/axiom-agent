@@ -6,7 +6,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -215,6 +214,8 @@ pub struct ReactFunctionCallText {
     pending_user_messages: crate::entity::PendingUserMessageQueue,
     /// 死循环检测器（连续相同工具 + 相同参数的重复调用跟踪）
     loop_detector: Mutex<LoopDetector>,
+    /// 死循环检测配置（阈值、相邻间隔、豁免/重置工具）
+    loop_detection: LoopDetectionConfig,
 }
 
 /// 内部常量
@@ -226,10 +227,78 @@ const MAX_ASYNC_TOOL_EXECUTION_MILLIS: u64 = 10 * 60 * 1000;
 const MAX_DELEGATE_EXECUTION_MILLIS: u64 = 30 * 60 * 1000;
 /// 循环内压缩上下文的最小消息条数门槛（低于此数量压缩纯属开销）
 const COMPRESS_MIN_RECORDS: usize = 20;
-/// 死循环检测：同参重复调用 / 同一工具连续失败的判定次数
-const LOOP_DETECTION_REPEATS: usize = 5;
-/// 死循环检测：相邻两次相同调用的最大时间间隔
-const LOOP_DETECTION_INTERVAL: Duration = Duration::from_secs(5);
+/// 死循环检测配置
+///
+/// 同时适用于 `ReactFunctionCallTextBuilder` 与 `ChatAgentOption`。阈值字段为 0
+/// 表示关闭对应能力；非 0 时必须 >= 2。提醒阈值与终止阈值同时开启时要求前者小于后者。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopDetectionConfig {
+    /// 相同工具调用（同参数批次）连续达到该次数时向模型注入提醒；0 关闭
+    pub repeat_warn_after: usize,
+    /// 相同工具调用（同参数批次）连续达到该次数时主动终止；0 关闭
+    pub repeat_stop_after: usize,
+    /// 相邻两次相同调用的最大间隔（毫秒），超过则视为新一轮重新计数；0 表示不限制
+    pub repeat_max_interval_ms: u64,
+    /// 同一工具连续失败达到该次数时向模型注入提醒；0 关闭
+    pub failure_warn_after: usize,
+    /// 同一工具连续失败达到该次数时主动终止；0 关闭
+    pub failure_stop_after: usize,
+    /// 对重复链透明的工具名（既不计数也不重置），用于待办等记录类工具
+    pub ignore_tools: Vec<String>,
+    /// 成功调用后重置重复链且自身不参与重复计数的工具名（失败调用照常计数）
+    pub restart_tools: Vec<String>,
+}
+
+impl Default for LoopDetectionConfig {
+    fn default() -> Self {
+        Self {
+            repeat_warn_after: 3,
+            repeat_stop_after: 5,
+            repeat_max_interval_ms: 5_000,
+            failure_warn_after: 3,
+            failure_stop_after: 5,
+            ignore_tools: Vec::new(),
+            restart_tools: Vec::new(),
+        }
+    }
+}
+
+impl LoopDetectionConfig {
+    /// 校验配置；非法值在构建/加载期直接报错，避免静默改变行为。
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("repeat_warn_after", self.repeat_warn_after),
+            ("repeat_stop_after", self.repeat_stop_after),
+            ("failure_warn_after", self.failure_warn_after),
+            ("failure_stop_after", self.failure_stop_after),
+        ] {
+            if value == 1 {
+                return Err(format!(
+                    "loop_detection.{name} 不能为 1（0 表示关闭，非 0 时必须 >= 2）"
+                ));
+            }
+        }
+        if self.repeat_warn_after > 0
+            && self.repeat_stop_after > 0
+            && self.repeat_warn_after >= self.repeat_stop_after
+        {
+            return Err(format!(
+                "loop_detection.repeat_warn_after ({}) 必须小于 repeat_stop_after ({})",
+                self.repeat_warn_after, self.repeat_stop_after
+            ));
+        }
+        if self.failure_warn_after > 0
+            && self.failure_stop_after > 0
+            && self.failure_warn_after >= self.failure_stop_after
+        {
+            return Err(format!(
+                "loop_detection.failure_warn_after ({}) 必须小于 failure_stop_after ({})",
+                self.failure_warn_after, self.failure_stop_after
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// 死循环检测器状态
 ///
@@ -245,46 +314,114 @@ struct LoopDetector {
 }
 
 impl LoopDetector {
-    /// 记录一批工具调用并判定是否死循环
+    /// 清空重复链（新一轮运行、续跑、人类追加消息或 restart_tools 成功后）。
+    fn reset(&mut self) {
+        self.last_signature = None;
+        self.repeat_count = 0;
+        self.last_called_at = None;
+    }
+
+    /// 记录一批工具调用并判定重复状态。
     ///
-    /// 签名与上一批相同且相邻间隔小于阈值时累加连续计数；
-    /// 达到判定次数且间隔满足条件时返回死循环描述，否则重置/维持计数。
+    /// - `ignore_tools` 从签名中过滤（透明，不影响链）；
+    /// - 相同签名且相邻间隔小于阈值时累加计数，超过间隔阈值则视为新一轮；
+    /// - 达到 `repeat_stop_after` 返回 `Err`（主动终止）；
+    /// - 恰好达到 `repeat_warn_after` 返回 `Ok(Some(提醒文本))`（不终止）。
     fn record(
         &mut self,
         signature: Vec<(String, serde_json::Value)>,
         now: std::time::Instant,
-    ) -> Result<(), String> {
+        config: &LoopDetectionConfig,
+    ) -> Result<Option<String>, String> {
+        if config.repeat_stop_after == 0 && config.repeat_warn_after == 0 {
+            return Ok(None);
+        }
+        // 记录类工具对重复链透明：过滤后再比较，穿插这些调用不会打断/遮蔽循环。
+        let signature: Vec<(String, serde_json::Value)> = signature
+            .into_iter()
+            .filter(|(name, _)| {
+                !config
+                    .ignore_tools
+                    .iter()
+                    .any(|ignored| ignored.trim() == name.trim())
+            })
+            .collect();
+        if signature.is_empty() {
+            return Ok(None);
+        }
+
         let same_as_last = self
             .last_signature
             .as_ref()
             .map(|last| *last == signature)
             .unwrap_or(false);
-
+        let mut elapsed = std::time::Duration::ZERO;
         if same_as_last {
-            let elapsed = self
+            elapsed = self
                 .last_called_at
                 .map(|t| now.duration_since(t))
                 .unwrap_or_default();
-            self.repeat_count += 1;
-            self.last_called_at = Some(now);
-            if self.repeat_count >= LOOP_DETECTION_REPEATS
-                && elapsed < LOOP_DETECTION_INTERVAL
-            {
-                let (tool_name, _) = &signature[0];
-                return Err(format!(
-                    "工具 {} 已使用相同参数连续调用 {} 次（相邻间隔 {}ms，阈值 {}ms），判定 LLM 陷入死循环，已主动停止执行",
-                    tool_name,
-                    self.repeat_count,
-                    elapsed.as_millis(),
-                    LOOP_DETECTION_INTERVAL.as_millis()
-                ));
+            let within_interval = config.repeat_max_interval_ms == 0
+                || elapsed < std::time::Duration::from_millis(config.repeat_max_interval_ms);
+            if within_interval {
+                self.repeat_count += 1;
+            } else {
+                // 慢速重复（如合法轮询）视为新一轮，避免陈旧计数误触发。
+                self.repeat_count = 1;
             }
+            self.last_called_at = Some(now);
         } else {
             self.repeat_count = 1;
-            self.last_signature = Some(signature);
+            self.last_signature = Some(signature.clone());
             self.last_called_at = Some(now);
         }
-        Ok(())
+
+        let (tool_name, _) = &signature[0];
+        if config.repeat_stop_after > 0 && self.repeat_count >= config.repeat_stop_after {
+            let interval_note = if config.repeat_max_interval_ms > 0 {
+                format!(
+                    "相邻间隔 {}ms，阈值 {}ms",
+                    elapsed.as_millis(),
+                    config.repeat_max_interval_ms
+                )
+            } else {
+                format!("相邻间隔 {}ms，未设置间隔阈值", elapsed.as_millis())
+            };
+            return Err(format!(
+                "工具 {} 已使用相同参数连续调用 {} 次（{}），判定 LLM 陷入死循环，已主动停止执行",
+                tool_name, self.repeat_count, interval_note
+            ));
+        }
+        if config.repeat_warn_after > 0 && self.repeat_count == config.repeat_warn_after {
+            let stop_hint = if config.repeat_stop_after > 0 {
+                format!("，继续重复将在第 {} 次主动停止执行", config.repeat_stop_after)
+            } else {
+                String::new()
+            };
+            return Ok(Some(format!(
+                "检测到重复工具调用：工具 {} 已使用相同参数连续调用 {} 次{}。请先分析上一次工具结果；若任务尚未完成，请尝试不同的方法或参数，或检查前置条件，不要重复完全相同的调用。",
+                tool_name, self.repeat_count, stop_hint
+            )));
+        }
+        Ok(None)
+    }
+
+    /// 工具结果返回后调用：命中 `restart_tools` 的成功调用会重置重复链并返回 `true`。
+    fn note_results(
+        &mut self,
+        results: &[crate::entity::ToolRunResultExecutionRequest],
+        restart_tools: &[String],
+    ) -> bool {
+        let should_restart = results.iter().any(|result| {
+            result.success()
+                && restart_tools
+                    .iter()
+                    .any(|tool| tool.trim() == result.tool_name.trim())
+        });
+        if should_restart {
+            self.reset();
+        }
+        should_restart
     }
 }
 
@@ -313,6 +450,7 @@ impl ReactFunctionCallText {
         default_visible_tool_names: Vec<String>,
         dynamic_system_prompt_provider: Option<DynamicSystemPromptProvider>,
         pending_user_messages: Option<crate::entity::PendingUserMessageQueue>,
+        loop_detection: LoopDetectionConfig,
     ) -> ReactResult<Self> {
         if max_time == 0 {
             return Err(ReactModelError::InvalidArgument("max_time 必须大于 0".to_string()));
@@ -325,6 +463,9 @@ impl ReactFunctionCallText {
         }
         if conversation_id.is_empty() {
             return Err(ReactModelError::InvalidArgument("conversation_id 不能为空".to_string()));
+        }
+        if let Err(message) = loop_detection.validate() {
+            return Err(ReactModelError::InvalidArgument(message));
         }
 
         // 配置模型
@@ -414,6 +555,7 @@ impl ReactFunctionCallText {
             pending_user_messages: pending_user_messages
                 .unwrap_or_else(crate::entity::new_pending_user_message_queue),
             loop_detector: Mutex::new(LoopDetector::default()),
+            loop_detection,
         })
     }
 
@@ -658,7 +800,7 @@ impl ReactFunctionCallText {
         self.suspended.store(false, Ordering::Relaxed);
         self.reset_cancel_token();
         self.clear_pending_permission_tool_calls().await;
-        *self.loop_detector.lock().await = LoopDetector::default();
+        self.loop_detector.lock().await.reset();
         // 重建后的执行器丢失已加载分类工具，先从上下文历史恢复再发起请求
         self.restore_loaded_tool_categories().await;
 
@@ -686,6 +828,8 @@ impl ReactFunctionCallText {
         self.external_stop_requested.store(false, Ordering::Relaxed);
         self.suspended.store(false, Ordering::Relaxed);
         self.reset_cancel_token();
+        // 用户/确认交互是新的上下文起点，重新开始重复与失败计数
+        self.loop_detector.lock().await.reset();
         // 无状态重建续跑时已加载分类工具丢失，先从上下文历史恢复
         self.restore_loaded_tool_categories().await;
 

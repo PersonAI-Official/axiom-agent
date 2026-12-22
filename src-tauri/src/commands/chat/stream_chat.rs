@@ -21,7 +21,7 @@ use crate::config::{AgentRunData, AppState, DEFAULT_AGENT_ID, DEFAULT_WORKSPACE_
 use crab_chatagent::handler::EmbeddingProvider;
 use crab_chatagent::tools::{SessionMemoryScope, build_tool_categories, ToolBuildContext};
 use crab_chatagent::{
-    AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOptionBuilder, ChatAgentRuntime,
+    AguiEvent, AguiEventHandler, ChatAgent, ChatAgentOption, ChatAgentOptionBuilder, ChatAgentRuntime,
     HandlerContext, PersonAgentEngineBuilder, MAIN_AGENT_DEFAULT_VISIBLE_TOOLS,
 };
 use crab_chatmodel::ChatAiModelConfig;
@@ -1085,6 +1085,13 @@ pub async fn build_chat_agent_only(
         option_builder = option_builder.short_term_summary_enabled(enabled);
         tracing::info!("短期记忆摘要层配置: enabled={}", enabled);
     }
+    // 死循环检测配置：在智能体默认值上按 system_config 可选覆盖
+    let loop_detection = read_loop_detection_config(
+        &data.system_config_mapper,
+        ChatAgentOption::default().loop_detection,
+    )
+    .await;
+    option_builder = option_builder.loop_detection(loop_detection);
     let chat_agent_option = option_builder
         .build()
         .map_err(|e| format!("构建智能体配置失败: {}", e))?;
@@ -1427,6 +1434,55 @@ pub async fn get_config_value(
         .ok()
         .flatten()
         .and_then(|po| po.config_value)
+}
+
+/// 读取死循环检测配置：在传入的默认值（含智能体默认豁免工具）上按 system_config 覆盖。
+///
+/// 支持的键：`loopRepeatWarnAfter` / `loopRepeatStopAfter` / `loopRepeatIntervalMs` /
+/// `loopFailureWarnAfter` / `loopFailureStopAfter`（数值，0 表示关闭对应检测）、
+/// `loopIgnoreTools` / `loopRestartTools`（逗号或空白分隔的工具名列表）。
+/// 非法阈值不在此处静默回退，统一由 `ChatAgentOptionBuilder::build` 校验报错。
+pub async fn read_loop_detection_config(
+    mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+    mut config: crab_reactmodel::LoopDetectionConfig,
+) -> crab_reactmodel::LoopDetectionConfig {
+    async fn read_usize(
+        mapper: &Arc<dyn crab_storage::SystemConfigMapper>,
+        key: &str,
+    ) -> Option<usize> {
+        get_config_value(mapper, key)
+            .await
+            .and_then(|value| value.trim().parse::<usize>().ok())
+    }
+    if let Some(v) = read_usize(mapper, "loopRepeatWarnAfter").await {
+        config.repeat_warn_after = v;
+    }
+    if let Some(v) = read_usize(mapper, "loopRepeatStopAfter").await {
+        config.repeat_stop_after = v;
+    }
+    if let Some(v) = read_usize(mapper, "loopRepeatIntervalMs").await {
+        config.repeat_max_interval_ms = v as u64;
+    }
+    if let Some(v) = read_usize(mapper, "loopFailureWarnAfter").await {
+        config.failure_warn_after = v;
+    }
+    if let Some(v) = read_usize(mapper, "loopFailureStopAfter").await {
+        config.failure_stop_after = v;
+    }
+    fn split_tools(raw: &str) -> Vec<String> {
+        raw.split(|c: char| c == ',' || c.is_whitespace())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(ToString::to_string)
+            .collect()
+    }
+    if let Some(v) = get_config_value(mapper, "loopIgnoreTools").await {
+        config.ignore_tools = split_tools(&v);
+    }
+    if let Some(v) = get_config_value(mapper, "loopRestartTools").await {
+        config.restart_tools = split_tools(&v);
+    }
+    config
 }
 
 #[cfg(test)]

@@ -9,7 +9,8 @@ use crate::tools::{ToolCategory, ToolDefinition, ToolPermissionChecker};
 use super::loop_engine::new_uuid;
 use super::{
     DelegateCompletionHandler, DelegateValidator, DynamicSystemPromptProvider,
-    ReactFunctionCallText, ReactModel, ReactModelError, ReactResult, ToolResolver,
+    LoopDetectionConfig, ReactFunctionCallText, ReactModel, ReactModelError, ReactResult,
+    ToolResolver,
 };
 
 // ─── ReactFunctionCallSupport ───────────────────────────────
@@ -103,6 +104,8 @@ pub struct ReactFunctionCallTextBuilder {
     dynamic_system_prompt_provider: Option<DynamicSystemPromptProvider>,
     /// 运行中追加发送的用户消息队列（可选；为空时执行器自建空队列）
     pending_user_messages: Option<crate::entity::PendingUserMessageQueue>,
+    /// 死循环检测配置（阈值、相邻间隔、豁免/重置工具）
+    loop_detection: LoopDetectionConfig,
 }
 
 impl ReactFunctionCallTextBuilder {
@@ -128,6 +131,7 @@ impl ReactFunctionCallTextBuilder {
             default_visible_tool_names: Vec::new(),
             dynamic_system_prompt_provider: None,
             pending_user_messages: None,
+            loop_detection: LoopDetectionConfig::default(),
         }
     }
 
@@ -151,6 +155,12 @@ impl ReactFunctionCallTextBuilder {
 
     pub fn max_time(mut self, max_time: usize) -> Self {
         self.max_time = max_time;
+        self
+    }
+
+    /// 设置死循环检测配置（默认值见 [`LoopDetectionConfig`]）
+    pub fn loop_detection(mut self, loop_detection: LoopDetectionConfig) -> Self {
+        self.loop_detection = loop_detection;
         self
     }
 
@@ -311,6 +321,7 @@ impl ReactFunctionCallTextBuilder {
             self.default_visible_tool_names,
             self.dynamic_system_prompt_provider,
             self.pending_user_messages,
+            self.loop_detection,
         )
         .await
     }

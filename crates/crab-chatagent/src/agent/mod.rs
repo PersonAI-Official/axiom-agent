@@ -513,6 +513,7 @@ impl ChatAgent {
         // 5. 构建 ReAct 执行器
         let mut react_builder = ReactFunctionCallTextBuilder::new()
             .max_time(self.chat_agent_option.react_max_iterations)
+            .loop_detection(self.chat_agent_option.loop_detection.clone())
             .system_prompt(self.build_system_prompt(Some(question)))
             .ai_model(model)
             .tool_categories(self.tool_categories.clone())
@@ -641,6 +642,7 @@ impl ChatAgent {
         // 5. 构建 ReAct 执行器
         let mut react_builder = ReactFunctionCallTextBuilder::new()
             .max_time(self.chat_agent_option.react_max_iterations)
+            .loop_detection(self.chat_agent_option.loop_detection.clone())
             .system_prompt(self.build_system_prompt(None))
             .ai_model(model)
             .tool_categories(self.tool_categories.clone())

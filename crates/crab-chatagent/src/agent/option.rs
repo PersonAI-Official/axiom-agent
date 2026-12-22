@@ -29,6 +29,8 @@ impl SubAgentTypeEnum {
 
 use std::sync::Arc;
 
+use crab_reactmodel::LoopDetectionConfig;
+
 use crate::usage::UsageLevel;
 use crate::util::{FixedModelContextWindowResolver, ModelContextWindowResolver};
 
@@ -39,6 +41,8 @@ use crate::util::{FixedModelContextWindowResolver, ModelContextWindowResolver};
 pub struct ChatAgentOption {
     /// ReAct 最大迭代次数
     pub react_max_iterations: usize,
+    /// 死循环检测配置（阈值、相邻间隔、豁免/重置工具）
+    pub loop_detection: LoopDetectionConfig,
     /// 会话历史窗口原始记录最小值
     pub session_min_ori_window_size: usize,
     /// 短期记忆会话个数
@@ -73,6 +77,7 @@ impl Default for ChatAgentOption {
     fn default() -> Self {
         Self {
             react_max_iterations: 50,
+            loop_detection: default_loop_detection_config(),
             session_min_ori_window_size: 3,
             session_short_size: 12,
             context_window_resolver: Arc::new(FixedModelContextWindowResolver(
@@ -91,6 +96,27 @@ impl Default for ChatAgentOption {
     }
 }
 
+/// 智能体默认死循环检测配置。
+///
+/// - `ignore_tools`：待办等记录类工具对重复链透明，穿插调用不会遮蔽或打断重复检测；
+/// - `restart_tools`：阻塞等待/查看后台输出/询问用户等成功调用会重置重复链
+///   （失败调用照常计数），避免合法等待被误判。
+pub fn default_loop_detection_config() -> LoopDetectionConfig {
+    LoopDetectionConfig {
+        ignore_tools: vec![
+            "addTodoItem".to_string(),
+            "updateTodoItem".to_string(),
+            "completeTodoItem".to_string(),
+        ],
+        restart_tools: vec![
+            "localWaitCommand".to_string(),
+            "remoteGetExecOutput".to_string(),
+            "askUser".to_string(),
+        ],
+        ..Default::default()
+    }
+}
+
 /// 智能体运行配置构建器
 pub struct ChatAgentOptionBuilder {
     option: ChatAgentOption,
@@ -105,6 +131,12 @@ impl ChatAgentOptionBuilder {
 
     pub fn react_max_iterations(mut self, v: usize) -> Self {
         self.option.react_max_iterations = v;
+        self
+    }
+
+    /// 设置死循环检测配置（阈值、相邻间隔、豁免/重置工具）
+    pub fn loop_detection(mut self, v: LoopDetectionConfig) -> Self {
+        self.option.loop_detection = v;
         self
     }
 
@@ -183,6 +215,9 @@ impl ChatAgentOptionBuilder {
         }
         if self.option.agent_apikey.is_empty() {
             return Err("agent_apikey 不能为空".to_string());
+        }
+        if let Err(message) = self.option.loop_detection.validate() {
+            return Err(message);
         }
         Ok(self.option)
     }

@@ -27,7 +27,7 @@ pub use entity::{
 pub use event::{EventDispatcher, EventListener, InternalEventDispatcher, InternalEventListener};
 pub use protocol::{InternalEvent, ToolLogStreamType};
 pub use prompt::ReactFunctionCallTextPrompt;
-pub use react::{DelegateCompletion, DelegateCompletionHandler, DelegateValidator, DynamicSystemPromptProvider, ReactFunctionCallText, ReactFunctionCallTextBuilder, ReactModel, execute_tool_action};
+pub use react::{DelegateCompletion, DelegateCompletionHandler, DelegateValidator, DynamicSystemPromptProvider, LoopDetectionConfig, ReactFunctionCallText, ReactFunctionCallTextBuilder, ReactModel, execute_tool_action};
 pub use tools::{
     LoadToolCategoryToolsTool, ToolCallAction, ToolCategory, ToolDefinition,
     ToolPermissionChecker, ToolPermissionType,

@@ -156,6 +156,7 @@ impl ReactFunctionCallText {
                             // 在执行刚生成的工具前先消费新输入，避免旧计划先落地；
                             // 下一轮模型将基于追加消息重新判断是否仍需调用这些工具。
                             if self.drain_pending_user_messages().await {
+                                failure_detector = ToolFailureDetector::default();
                                 next_prompt = Some(
                                     "用户在工具执行前补充了新的指令。请优先处理最新消息，并重新判断后续操作。"
                                         .to_string(),
@@ -163,9 +164,8 @@ impl ReactFunctionCallText {
                             } else {
                                 // 死循环检测：连续相同工具 + 相同参数 + 相邻间隔小于阈值，
                                 // 判定 LLM 陷入死循环，主动停止并报错
-                                if let Err(e) = self.check_loop_detection(&tool_call_actions).await {
-                                    return Err(e);
-                                }
+                                let repeat_warning =
+                                    self.check_loop_detection(&tool_call_actions).await?;
 
                                 // 添加助手工具调用消息到上下文
                                 let cm = self.ai_model.context_manager().await;
@@ -185,7 +185,26 @@ impl ReactFunctionCallText {
                                 {
                                     break;
                                 }
-                                failure_detector.record(&results)?;
+                                let failure_warning =
+                                    failure_detector.record(&results, &self.loop_detection)?;
+                                // 成功调用 restart_tools 会重置重复链；该步的重复提醒随之作废
+                                let restarted = self.note_loop_results(&results).await;
+                                let mut warnings: Vec<String> = Vec::new();
+                                if !restarted {
+                                    if let Some(warning) = repeat_warning {
+                                        warnings.push(warning);
+                                    }
+                                }
+                                if let Some(warning) = failure_warning {
+                                    warnings.push(warning);
+                                }
+                                if !warnings.is_empty() {
+                                    let warning_text = warnings.join("\n");
+                                    next_prompt = Some(match next_prompt.take() {
+                                        Some(existing) => format!("{existing}\n{warning_text}"),
+                                        None => warning_text,
+                                    });
+                                }
                             }
                         }
                         Err(e) => {
@@ -420,6 +439,8 @@ impl ReactFunctionCallText {
                 QuestionStartExecutionRequest::new(msg.content, msg.files),
             ));
         }
+        // 新一轮人类输入开启新的重复/失败链
+        self.loop_detector.lock().await.reset();
         true
     }
 
@@ -496,7 +517,10 @@ impl ReactFunctionCallText {
     /// 且相邻间隔小于阈值时累加连续计数，达到阈值判定 LLM 陷入死循环，
     /// 返回 `LoopDetected` 错误主动停止循环（由统一错误路径派发 run_error）；
     /// 签名变化或相邻间隔超过阈值时重新计数。
-    async fn check_loop_detection(&self, actions: &[ToolCallAction]) -> ReactResult<()> {
+    async fn check_loop_detection(
+        &self,
+        actions: &[ToolCallAction],
+    ) -> ReactResult<Option<String>> {
         let signature: Vec<(String, Value)> = actions
             .iter()
             .map(|a| (a.tool_name.clone(), a.tool_params.clone()))
@@ -505,8 +529,16 @@ impl ReactFunctionCallText {
         self.loop_detector
             .lock()
             .await
-            .record(signature, now)
+            .record(signature, now, &self.loop_detection)
             .map_err(super::ReactModelError::LoopDetected)
+    }
+
+    /// 工具结果返回后更新重复链；返回是否命中 restart_tools 成功调用并重置。
+    async fn note_loop_results(&self, results: &[ToolRunResultExecutionRequest]) -> bool {
+        self.loop_detector
+            .lock()
+            .await
+            .note_results(results, &self.loop_detection.restart_tools)
     }
 
     /// 处理工具调用响应
@@ -675,11 +707,20 @@ struct ToolFailureDetector {
 }
 
 impl ToolFailureDetector {
-    fn record(&mut self, results: &[ToolRunResultExecutionRequest]) -> ReactResult<()> {
+    fn record(
+        &mut self,
+        results: &[ToolRunResultExecutionRequest],
+        config: &super::LoopDetectionConfig,
+    ) -> ReactResult<Option<String>> {
+        if config.failure_stop_after == 0 && config.failure_warn_after == 0 {
+            return Ok(None);
+        }
+        let mut warning: Option<String> = None;
         for result in results {
             // 任一次成功都中断连续链条（含该工具自身成功）
             if result.success() {
                 self.last_failed = None;
+                warning = None;
                 continue;
             }
             let count = match self.last_failed.take() {
@@ -688,15 +729,29 @@ impl ToolFailureDetector {
                 // 换了工具（或首次失败）：重新开始计数
                 _ => 1,
             };
-            if count >= super::LOOP_DETECTION_REPEATS {
+            if config.failure_stop_after > 0 && count >= config.failure_stop_after {
                 return Err(super::ReactModelError::LoopDetected(format!(
                     "工具 {} 已连续失败 {} 次（其间没有调用其它工具），即使更换参数也不再重试，已主动停止执行。请根据工具错误检查参数和前置条件。",
                     result.tool_name, count
                 )));
             }
+            if config.failure_warn_after > 0
+                && count == config.failure_warn_after
+                && warning.is_none()
+            {
+                let stop_hint = if config.failure_stop_after > 0 {
+                    format!("，继续失败将在第 {} 次主动停止执行", config.failure_stop_after)
+                } else {
+                    String::new()
+                };
+                warning = Some(format!(
+                    "检测到工具连续失败：工具 {} 已连续失败 {} 次（其间没有调用其它工具）{}。请根据工具错误检查参数与前置条件，或更换工具/方法，不要继续重试相同工具。",
+                    result.tool_name, count, stop_hint
+                ));
+            }
             self.last_failed = Some((result.tool_name.clone(), count));
         }
-        Ok(())
+        Ok(warning)
     }
 }
 
@@ -2205,14 +2260,21 @@ mod tests {
             |tool: &str| ToolRunResultExecutionRequest::new("call", tool, json!({}), "失败", false);
         let ok =
             |tool: &str| ToolRunResultExecutionRequest::new("call", tool, json!({}), "成功", true);
+        let config = super::super::LoopDetectionConfig::default();
 
-        // 同一工具跨批次连续 5 次失败 → 触发
+        // 同一工具跨批次连续失败：第 3 次提醒，第 5 次终止
         let mut detector = ToolFailureDetector::default();
-        for _ in 0..4 {
-            detector.record(&[failed("lookup")]).unwrap();
+        for _ in 0..2 {
+            assert!(detector.record(&[failed("lookup")], &config).unwrap().is_none());
         }
+        let warning = detector
+            .record(&[failed("lookup")], &config)
+            .unwrap()
+            .expect("同一工具连续失败 3 次应提醒");
+        assert!(warning.contains("lookup"), "warning={}", warning);
+        assert!(detector.record(&[failed("lookup")], &config).unwrap().is_none());
         let message = detector
-            .record(&[failed("lookup")])
+            .record(&[failed("lookup")], &config)
             .expect_err("同一工具连续失败 5 次应判定死循环")
             .to_string();
         assert!(
@@ -2224,95 +2286,208 @@ mod tests {
         // 同一批次内连续 5 次失败同样触发
         let mut detector = ToolFailureDetector::default();
         let batch: Vec<_> = (0..5).map(|_| failed("lookup")).collect();
-        assert!(detector.record(&batch).is_err());
+        assert!(detector.record(&batch, &config).is_err());
+
+        // 批内后续成功会打断连续链，之前累计的提醒也不再返回
+        let mut detector = ToolFailureDetector::default();
+        let batch = vec![
+            failed("lookup"),
+            failed("lookup"),
+            failed("lookup"),
+            ok("lookup"),
+        ];
+        assert!(detector.record(&batch, &config).unwrap().is_none());
 
         // 中间夹杂其它工具（无论成功还是失败）都重新开始计数：
         // 累计 6 轮各 1 次失败，但从未连续超过 1 次，不应触发。
         let mut detector = ToolFailureDetector::default();
         for _ in 0..6 {
-            detector.record(&[failed("lookup"), ok("other")]).unwrap();
-            detector.record(&[failed("lookup"), failed("other")]).unwrap();
+            detector.record(&[failed("lookup"), ok("other")], &config).unwrap();
+            detector.record(&[failed("lookup"), failed("other")], &config).unwrap();
         }
 
         // 该工具自身成功后清零
         let mut detector = ToolFailureDetector::default();
         for _ in 0..4 {
-            detector.record(&[failed("lookup")]).unwrap();
+            detector.record(&[failed("lookup")], &config).unwrap();
         }
-        detector.record(&[ok("lookup")]).unwrap();
+        detector.record(&[ok("lookup")], &config).unwrap();
         for _ in 0..4 {
-            detector.record(&[failed("lookup")]).unwrap();
+            detector.record(&[failed("lookup")], &config).unwrap();
         }
         assert!(
-            detector.record(&[failed("lookup")]).is_err(),
+            detector.record(&[failed("lookup")], &config).is_err(),
             "成功后重新累计到连续 5 次应触发"
         );
 
         // 换工具时从新工具重新计数：a 失败 1 次后换 b，b 需连续 5 次才触发
         let mut detector = ToolFailureDetector::default();
-        detector.record(&[failed("a"), failed("b")]).unwrap();
+        detector.record(&[failed("a"), failed("b")], &config).unwrap();
         for _ in 0..3 {
-            detector.record(&[failed("b")]).unwrap();
+            detector.record(&[failed("b")], &config).unwrap();
         }
         assert!(
-            detector.record(&[failed("b")]).is_err(),
+            detector.record(&[failed("b")], &config).is_err(),
             "换工具后应重新从 1 累加到 5"
         );
+
+        // 关闭失败检测后不提醒也不终止
+        let disabled = super::super::LoopDetectionConfig {
+            failure_warn_after: 0,
+            failure_stop_after: 0,
+            ..Default::default()
+        };
+        let mut detector = ToolFailureDetector::default();
+        for _ in 0..9 {
+            assert!(detector.record(&[failed("lookup")], &disabled).unwrap().is_none());
+        }
     }
 
     #[test]
     fn loop_detector_triggers_after_five_identical_fast_calls() {
+        let config = super::super::LoopDetectionConfig::default();
         let mut detector = super::super::LoopDetector::default();
         let signature = vec![("normalTool".to_string(), json!({"q": "x"}))];
         let start = std::time::Instant::now();
 
-        // 前 4 次相同快速调用不触发，第 5 次触发
+        // 第 3 次提醒但不终止，第 5 次触发终止
         for i in 0..4 {
-            assert!(
-                detector.record(signature.clone(), start + std::time::Duration::from_secs(i)).is_ok(),
-                "第 {} 次相同快速调用不应触发",
-                i + 1
-            );
+            let outcome = detector
+                .record(signature.clone(), start + std::time::Duration::from_secs(i), &config)
+                .unwrap_or_else(|e| panic!("第 {} 次相同快速调用不应触发终止: {}", i + 1, e));
+            if i == 2 {
+                let warning = outcome.expect("第 3 次相同快速调用应提醒");
+                assert!(
+                    warning.contains("normalTool") && warning.contains("重复工具调用"),
+                    "warning={}",
+                    warning
+                );
+            } else {
+                assert!(outcome.is_none(), "第 {} 次调用不应提醒", i + 1);
+            }
         }
         let err = detector
-            .record(signature, start + std::time::Duration::from_secs(4))
+            .record(signature, start + std::time::Duration::from_secs(4), &config)
             .expect_err("第 5 次相同快速调用应判定死循环");
         assert!(err.contains("normalTool"), "错误信息应包含工具名: {}", err);
     }
 
     #[test]
     fn loop_detector_resets_on_param_change() {
+        let config = super::super::LoopDetectionConfig::default();
         let mut detector = super::super::LoopDetector::default();
         let start = std::time::Instant::now();
 
-        // 每种签名最多连续 4 次（阈值 5）：未达阈值不触发，验证签名变化后计数重置
+        // 每种签名最多连续 4 次（终止阈值 5）：未达终止阈值不报错，验证签名变化后计数重置
         for i in 0..4 {
-            assert!(detector.record(vec![("t".to_string(), json!({"q": "a"}))], start + std::time::Duration::from_secs(i)).is_ok());
+            assert!(detector.record(vec![("t".to_string(), json!({"q": "a"}))], start + std::time::Duration::from_secs(i), &config).is_ok());
         }
         // 参数变化：重新计数
         for i in 0..4 {
-            assert!(detector.record(vec![("t".to_string(), json!({"q": "b"}))], start + std::time::Duration::from_secs(4 + i)).is_ok());
+            assert!(detector.record(vec![("t".to_string(), json!({"q": "b"}))], start + std::time::Duration::from_secs(4 + i), &config).is_ok());
         }
         // 工具名变化：重新计数
         for i in 0..4 {
-            assert!(detector.record(vec![("u".to_string(), json!({"q": "b"}))], start + std::time::Duration::from_secs(8 + i)).is_ok());
+            assert!(detector.record(vec![("u".to_string(), json!({"q": "b"}))], start + std::time::Duration::from_secs(8 + i), &config).is_ok());
         }
     }
 
     #[test]
     fn loop_detector_allows_slow_repeats() {
+        let config = super::super::LoopDetectionConfig::default();
         let mut detector = super::super::LoopDetector::default();
         let signature = vec![("normalTool".to_string(), json!({}))];
         let start = std::time::Instant::now();
 
-        // 相邻间隔 >= 5s：即使连续 6 次也不判定死循环，计数保持重置语义
+        // 相邻间隔 >= 5s：每次都开启新一轮，不会累计到提醒/终止阈值
         for i in 0..6 {
-            assert!(
-                detector.record(signature.clone(), start + std::time::Duration::from_secs(i * 6)).is_ok(),
-                "间隔超过阈值的第 {} 次调用不应触发",
-                i + 1
-            );
+            let outcome = detector
+                .record(signature.clone(), start + std::time::Duration::from_secs(i * 6), &config)
+                .unwrap_or_else(|e| panic!("间隔超过阈值的第 {} 次调用不应触发: {}", i + 1, e));
+            assert!(outcome.is_none(), "慢速重复不应提醒");
         }
+    }
+
+    #[test]
+    fn loop_detector_ignores_bookkeeping_tools_transparently() {
+        let config = super::super::LoopDetectionConfig {
+            ignore_tools: vec!["todoTool".to_string()],
+            ..Default::default()
+        };
+        let mut detector = super::super::LoopDetector::default();
+        let tracked = vec![("readTool".to_string(), json!({"p": "a"}))];
+        let ignored = vec![("todoTool".to_string(), json!({"x": 1}))];
+        let start = std::time::Instant::now();
+
+        detector.record(tracked.clone(), start, &config).unwrap();
+        // 记录类工具透明：既不计数也不打断重复链
+        assert!(detector.record(ignored.clone(), start + std::time::Duration::from_secs(1), &config).unwrap().is_none());
+        assert!(detector.record(tracked.clone(), start + std::time::Duration::from_secs(2), &config).unwrap().is_none());
+        let warning = detector
+            .record(tracked.clone(), start + std::time::Duration::from_secs(3), &config)
+            .unwrap()
+            .expect("第 3 次受跟踪调用应提醒");
+        assert!(warning.contains("readTool"), "warning={}", warning);
+
+        // 仅由忽略工具组成的批次完全透明
+        let mut detector = super::super::LoopDetector::default();
+        for _ in 0..6 {
+            assert!(detector.record(ignored.clone(), start, &config).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn loop_detector_restart_tools_reset_chain_only_on_success() {
+        let config = super::super::LoopDetectionConfig {
+            restart_tools: vec!["waitTool".to_string()],
+            ..Default::default()
+        };
+        let tracked = vec![("readTool".to_string(), json!({"p": "a"}))];
+        let start = std::time::Instant::now();
+        let success_wait = ToolRunResultExecutionRequest::new("call", "waitTool", json!({}), "ok", true);
+        let failed_wait = ToolRunResultExecutionRequest::new("call", "waitTool", json!({}), "err", false);
+
+        let mut detector = super::super::LoopDetector::default();
+        detector.record(tracked.clone(), start, &config).unwrap();
+        detector.record(tracked.clone(), start + std::time::Duration::from_secs(1), &config).unwrap();
+        // 成功调用 restart 工具：重置重复链
+        assert!(detector.note_results(&[success_wait], &config.restart_tools));
+        // 重置后从 1 重新计数：两次不提醒
+        assert!(detector.record(tracked.clone(), start + std::time::Duration::from_secs(2), &config).unwrap().is_none());
+        assert!(detector.record(tracked.clone(), start + std::time::Duration::from_secs(3), &config).unwrap().is_none());
+
+        // 失败的 restart 工具调用不重置：继续累计到第 3 次时提醒
+        let mut detector = super::super::LoopDetector::default();
+        detector.record(tracked.clone(), start, &config).unwrap();
+        detector.record(tracked.clone(), start + std::time::Duration::from_secs(1), &config).unwrap();
+        assert!(!detector.note_results(&[failed_wait], &config.restart_tools));
+        let warning = detector
+            .record(tracked.clone(), start + std::time::Duration::from_secs(2), &config)
+            .unwrap()
+            .expect("失败调用不应重置重复链");
+        assert!(warning.contains("readTool"), "warning={}", warning);
+    }
+
+    #[test]
+    fn loop_config_rejects_inconsistent_thresholds() {
+        let mut config = super::super::LoopDetectionConfig::default();
+        config.repeat_warn_after = 5;
+        config.repeat_stop_after = 5;
+        assert!(config.validate().is_err(), "提醒阈值必须小于终止阈值");
+
+        let mut config = super::super::LoopDetectionConfig::default();
+        config.failure_warn_after = 1;
+        assert!(config.validate().is_err(), "非 0 阈值必须 >= 2");
+
+        // 0 表示关闭；提醒开启且终止关闭时允许
+        let config = super::super::LoopDetectionConfig {
+            repeat_warn_after: 3,
+            repeat_stop_after: 0,
+            failure_warn_after: 0,
+            failure_stop_after: 0,
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2362,6 +2537,101 @@ mod tests {
             executed.lock().unwrap().len(),
             4,
             "第 5 次相同调用不应再执行"
+        );
+        let contents = context_contents(&engine).await;
+        assert_eq!(
+            contents
+                .iter()
+                .filter(|text| text.contains("检测到重复工具调用"))
+                .count(),
+            1,
+            "第 3 次重复应注入一次提醒并进入上下文: {:?}",
+            contents
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn configured_ignore_and_restart_tools_allow_legitimate_repeats() {
+        let final_text = || {
+            AiAnswer::Text(crab_chatmodel::AiTextAnswer {
+                content: "完成".to_string(),
+                reasoning_content: None,
+                input_token: None,
+                output_token: None,
+                cached_input_token: None,
+                finish_reason: None,
+                model: None,
+            })
+        };
+
+        // ignore_tools：重复记录类工具自身不计数、不提醒、不终止
+        let model = MockReactModel::with_script(vec![
+            Ok(tools_answer("bookkeepingTool", "call-1")),
+            Ok(tools_answer("bookkeepingTool", "call-2")),
+            Ok(tools_answer("bookkeepingTool", "call-3")),
+            Ok(tools_answer("bookkeepingTool", "call-4")),
+            Ok(tools_answer("bookkeepingTool", "call-5")),
+            Ok(tools_answer("bookkeepingTool", "call-6")),
+            Ok(final_text()),
+        ]);
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(20)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(&["bookkeepingTool"], executed.clone())])
+            .loop_detection(super::super::LoopDetectionConfig {
+                ignore_tools: vec!["bookkeepingTool".to_string()],
+                ..Default::default()
+            })
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .build()
+            .await
+            .expect("构建引擎失败");
+        let result = engine.run_react("测试问题", Vec::new()).await;
+        assert!(result.is_ok(), "忽略工具不应触发死循环检测: {:?}", result);
+        assert_eq!(executed.lock().unwrap().len(), 6);
+        let contents = context_contents(&engine).await;
+        assert!(
+            !contents.iter().any(|text| text.contains("检测到重复工具调用")),
+            "忽略工具不应提醒: {:?}",
+            contents
+        );
+
+        // restart_tools：每次成功调用都重置重复链，自身不累计也不产生提醒
+        let model = MockReactModel::with_script(vec![
+            Ok(tools_answer("waitTool", "call-1")),
+            Ok(tools_answer("waitTool", "call-2")),
+            Ok(tools_answer("waitTool", "call-3")),
+            Ok(tools_answer("waitTool", "call-4")),
+            Ok(tools_answer("waitTool", "call-5")),
+            Ok(tools_answer("waitTool", "call-6")),
+            Ok(final_text()),
+        ]);
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let engine = ReactFunctionCallTextBuilder::new()
+            .max_time(20)
+            .system_prompt("test prompt")
+            .ai_model(Arc::new(model))
+            .tool_categories(vec![recording_category(&["waitTool"], executed.clone())])
+            .loop_detection(super::super::LoopDetectionConfig {
+                restart_tools: vec!["waitTool".to_string()],
+                ..Default::default()
+            })
+            .conversation_id("conv-test")
+            .agent_id("agent-test")
+            .build()
+            .await
+            .expect("构建引擎失败");
+        let result = engine.run_react("测试问题", Vec::new()).await;
+        assert!(result.is_ok(), "重启类工具不应触发死循环检测: {:?}", result);
+        assert_eq!(executed.lock().unwrap().len(), 6);
+        let contents = context_contents(&engine).await;
+        assert!(
+            !contents.iter().any(|text| text.contains("检测到重复工具调用")),
+            "重启类工具不应产生重复提醒: {:?}",
+            contents
         );
     }
 

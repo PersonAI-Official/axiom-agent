@@ -227,6 +227,13 @@ export type SettingsForm = {
     systemId: string
     baseUrl: string
     reactMaxIterations: number
+    loopRepeatWarnAfter: number
+    loopRepeatStopAfter: number
+    loopRepeatIntervalMs: number
+    loopFailureWarnAfter: number
+    loopFailureStopAfter: number
+    loopIgnoreTools: string
+    loopRestartTools: string
     sessionMinOriWindowSize: number
     sessionShortSize: number
     serverUrl: string
@@ -295,6 +302,13 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
         systemId: '',
         baseUrl: '',
         reactMaxIterations: 100,
+        loopRepeatWarnAfter: 3,
+        loopRepeatStopAfter: 5,
+        loopRepeatIntervalMs: 5000,
+        loopFailureWarnAfter: 3,
+        loopFailureStopAfter: 5,
+        loopIgnoreTools: 'addTodoItem,updateTodoItem,completeTodoItem',
+        loopRestartTools: 'localWaitCommand,remoteGetExecOutput,askUser',
         sessionMinOriWindowSize: 3,
         sessionShortSize: 12,
         serverUrl: '',
@@ -358,6 +372,13 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
             res.forEach((item: any) => {
                 configMap[item.configKey] = item.configValue
             })
+            const readNumberOr = (key: string, fallback: number) => {
+                const raw = configMap[key]
+                if (raw === undefined || raw === null || raw === '') return fallback
+                const parsed = Number(raw)
+                return Number.isFinite(parsed) ? parsed : fallback
+            }
+            const readTextOr = (key: string, fallback: string) => configMap[key] !== undefined ? configMap[key] : fallback
             // 供应商配置优先；新键不存在（或为空串）时把历史本地高档模型列表折算为供应商，
             // 保证老用户升级后模型不丢失（档位记为 high）。
             const hasProvidersKey = Object.prototype.hasOwnProperty.call(configMap, 'localModelProviders')
@@ -386,6 +407,13 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 systemId: configMap['systemId'] || '',
                 baseUrl: configMap['baseUrl'] || '',
                 reactMaxIterations: Number(configMap['reactMaxIterations']) || 100,
+                loopRepeatWarnAfter: readNumberOr('loopRepeatWarnAfter', 3),
+                loopRepeatStopAfter: readNumberOr('loopRepeatStopAfter', 5),
+                loopRepeatIntervalMs: readNumberOr('loopRepeatIntervalMs', 5000),
+                loopFailureWarnAfter: readNumberOr('loopFailureWarnAfter', 3),
+                loopFailureStopAfter: readNumberOr('loopFailureStopAfter', 5),
+                loopIgnoreTools: readTextOr('loopIgnoreTools', 'addTodoItem,updateTodoItem,completeTodoItem'),
+                loopRestartTools: readTextOr('loopRestartTools', 'localWaitCommand,remoteGetExecOutput,askUser'),
                 sessionMinOriWindowSize: Number(configMap['sessionMinOriWindowSize']) || 3,
                 sessionShortSize: Number(configMap['sessionShortSize']) || 12,
                 // 后端运行时读取兼容键 serverurl；同时兼容历史错误写入的 serverUrl。
@@ -489,6 +517,24 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 }
             }
             if (currentTab === 'system') {
+                const thresholdPairs = [
+                    { warn: settingsForm.value.loopRepeatWarnAfter, stop: settingsForm.value.loopRepeatStopAfter, label: '重复调用' },
+                    { warn: settingsForm.value.loopFailureWarnAfter, stop: settingsForm.value.loopFailureStopAfter, label: '连续失败' },
+                ]
+                for (const { warn, stop, label } of thresholdPairs) {
+                    if ((warn !== 0 && (!Number.isInteger(warn) || warn < 2)) || (stop !== 0 && (!Number.isInteger(stop) || stop < 2))) {
+                        ElMessage.warning(`${label}提醒/终止次数必须为 0（关闭）或 >= 2 的整数`)
+                        return
+                    }
+                    if (warn > 0 && stop > 0 && warn >= stop) {
+                        ElMessage.warning(`${label}提醒次数必须小于终止次数`)
+                        return
+                    }
+                }
+                if (!Number.isInteger(settingsForm.value.loopRepeatIntervalMs) || settingsForm.value.loopRepeatIntervalMs < 0) {
+                    ElMessage.warning('相同调用间隔阈值必须为不小于 0 的整数（毫秒）')
+                    return
+                }
                 if (!settingsForm.value.sessionMinOriWindowSize || settingsForm.value.sessionMinOriWindowSize < 1) {
                     ElMessage.warning('会话历史窗口原始记录最小值必须大于 0')
                     return
@@ -620,6 +666,13 @@ export const useSettingsForm = (options: UseSettingsFormOptions) => {
                 await $api.config.updateSystemConfig({
                     baseUrl: settingsForm.value.baseUrl,
                     reactMaxIterations: settingsForm.value.reactMaxIterations,
+                    loopRepeatWarnAfter: settingsForm.value.loopRepeatWarnAfter,
+                    loopRepeatStopAfter: settingsForm.value.loopRepeatStopAfter,
+                    loopRepeatIntervalMs: settingsForm.value.loopRepeatIntervalMs,
+                    loopFailureWarnAfter: settingsForm.value.loopFailureWarnAfter,
+                    loopFailureStopAfter: settingsForm.value.loopFailureStopAfter,
+                    loopIgnoreTools: settingsForm.value.loopIgnoreTools,
+                    loopRestartTools: settingsForm.value.loopRestartTools,
                     sessionMinOriWindowSize: settingsForm.value.sessionMinOriWindowSize,
                     sessionShortSize: settingsForm.value.sessionShortSize,
                     serverUrl: settingsForm.value.serverUrl,
