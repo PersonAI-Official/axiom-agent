@@ -236,7 +236,9 @@
   animation: ops-breathe 2.2s ease-in-out infinite;
 }
 .ops-root .ops-animate-floatIn {
-  animation: ops-floatIn 0.4s ease-out both;
+  /* 不保留 fill（both）结束态：残留的 transform 会让消息行成为 fixed 后代的包含块，
+     导致 el-image-viewer 等全屏浮层被限制在消息行内。结束后回到基础样式即可。 */
+  animation: ops-floatIn 0.4s ease-out;
 }
 .ops-root .ops-animate-spin {
   animation: ops-spin 1s linear infinite;

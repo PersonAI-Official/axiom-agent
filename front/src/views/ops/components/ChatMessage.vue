@@ -1313,6 +1313,7 @@ async function onRejectTool(tool: ToolCallInfo) {
       :url-list="[previewUrl]"
       :initial-index="0"
       hide-on-click-modal
+      teleported
       @close="previewVisible = false"
     />
   </div>
