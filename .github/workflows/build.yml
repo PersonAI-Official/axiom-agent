@@ -3,6 +3,7 @@ name: Build packages
 on:
   push:
     tags: ['*']
+    branches: ['release/**']
   workflow_dispatch:
     inputs:
       tag:
@@ -151,5 +152,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh release create "$RELEASE_TAG" release/* --draft --prerelease --title "$RELEASE_TAG" --verify-tag --generate-notes
-          gh release edit "$RELEASE_TAG" --draft=false
+          tag="${RELEASE_TAG#release/}"
+          gh release create "$tag" release/* --draft --prerelease --title "$tag" --verify-tag --generate-notes
+          gh release edit "$tag" --draft=false

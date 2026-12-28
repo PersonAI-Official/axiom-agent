@@ -1,6 +1,6 @@
 # 桌面安装包发布
 
-`.github/workflows/build.yml` 在推送 tag 或手动触发（`workflow_dispatch`，输入要重建的 tag 名）时运行，不运行 lint、类型检查或测试，也不依赖其他 CI。前端打包设置 `AXIOM_SKIP_LINT=1`，跳过 Vite 中的 ESLint 自动修复。
+`.github/workflows/build.yml` 在推送 tag、推送 `release/<版本>` 分支或手动触发（`workflow_dispatch`，输入要重建的 tag 名）时运行，不运行 lint、类型检查或测试，也不依赖其他 CI。前端打包设置 `AXIOM_SKIP_LINT=1`，跳过 Vite 中的 ESLint 自动修复。
 
 ```mermaid
 flowchart LR
@@ -14,7 +14,7 @@ flowchart LR
 
 矩阵关闭了 fail-fast：任一平台失败不会取消其他平台，便于一次看到全部结果，但只有启用平台全部成功才会进入 Release。Linux 与 macOS 的安装包必须存在且非空；Windows 任务当前暂时禁用，若其产物不存在则跳过，存在时照常纳入发布。缺包、重名或上传失败会中止发布。上传全部成功后才公开 Release；上传失败可能保留未公开的草稿，重跑发布前需删除该草稿。
 
-构建使用的 tag（推送时的 `GITHUB_REF_NAME`，手动触发时为输入的 `tag`）必须与根 `Cargo.toml`、`src-tauri/Cargo.toml`、`front/package.json`、`front/package-lock.json` 中的版本完全一致，例如 `1.14.0`，不加 `v`。tag 不符时直接失败，不会修改源码版本。
+构建使用的 tag（推送 tag 时的 `GITHUB_REF_NAME`；推 `release/<版本>` 分支时去掉 `release/` 前缀；手动触发时为输入的 `tag`）必须与根 `Cargo.toml`、`src-tauri/Cargo.toml`、`front/package.json`、`front/package-lock.json` 中的版本完全一致，例如 `1.14.0`，不加 `v`。tag 不符时直接失败，不会修改源码版本。发布时 `--verify-tag` 仍要求远端存在同名 tag，因此推 `release/<版本>` 分支可以在不移动 tag 的前提下重建。
 
 | 平台 | 构建环境 | Rust 目标 | 安装包 |
 | --- | --- | --- | --- |
