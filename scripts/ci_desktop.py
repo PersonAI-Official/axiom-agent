@@ -30,7 +30,7 @@ def check_version():
         "npm lockfile": lock["version"],
         "npm root package": lock["packages"][""]["version"],
     }
-    tag = os.environ["GITHUB_REF_NAME"]
+    tag = os.environ.get("RELEASE_TAG") or os.environ["GITHUB_REF_NAME"]
     if any(version != tag for version in versions.values()):
         raise RuntimeError(f"Tag {tag!r} must exactly match package versions: {versions}")
     print(f"Packaging version {tag}")

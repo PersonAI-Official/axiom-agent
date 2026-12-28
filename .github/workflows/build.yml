@@ -3,12 +3,20 @@ name: Build packages
 on:
   push:
     tags: ['*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build and publish (must match package versions)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   desktop:
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     strategy:
       fail-fast: false
       matrix:
@@ -18,11 +26,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             runtime: linux-x64
             bundles: appimage,deb,rpm
-          - os: windows-2022
-            name: windows-x64
-            target: x86_64-pc-windows-msvc
-            runtime: windows-x64
-            bundles: nsis
+          # Windows build is temporarily disabled.
+          # - os: windows-2022
+          #   name: windows-x64
+          #   target: x86_64-pc-windows-msvc
+          #   runtime: windows-x64
+          #   bundles: nsis
           - os: macos-latest
             name: macos-arm64
             target: aarch64-apple-darwin
@@ -124,6 +133,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -141,5 +152,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease --title "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          gh release create "$RELEASE_TAG" release/* --draft --prerelease --title "$RELEASE_TAG" --verify-tag --generate-notes
+          gh release edit "$RELEASE_TAG" --draft=false
