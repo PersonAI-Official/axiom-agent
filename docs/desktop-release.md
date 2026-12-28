@@ -22,7 +22,7 @@ flowchart LR
 | Windows 11 x64（暂时禁用） | `windows-2022` | `x86_64-pc-windows-msvc` | NSIS `.exe` |
 | Linux x64 | `ubuntu-24.04` | `x86_64-unknown-linux-gnu` | `.AppImage`、`.deb`、`.rpm` |
 
-Windows 任务在 `build.yml` 的矩阵中暂时注释停用，恢复构建时取消注释并重新启用对应平台即可；其发布校验已支持有/无 Windows 产物两种情况。Linux 安装包以 Ubuntu 24.04 的系统库为基线。
+Windows 任务在 `build.yml` 的矩阵中暂时注释停用，恢复构建时取消注释并重新启用对应平台即可；其发布校验已支持有/无 Windows 产物两种情况。Linux 安装包以 Ubuntu 24.04 的系统库为基线。macOS 固定使用 `macos-15`（arm64）：`macos-latest` 当前对应 macOS 26，曾两次因托管 arm64 runner 容量不足在 15 分钟后取不到机器而失败。
 
 工具链与 Tron 一致，使用 Node 24、Rust 1.95.0、sccache 和 Cargo 缓存。前端沿用现有锁文件，以 `npm ci --legacy-peer-deps` 安装；当前 Shiki 4 与 Markdown 组件声明的 Shiki 3 peer 范围存在冲突，普通 `npm ci` 无法通过。额外安装 Python 3.13、JDK 21，调用现有脚本准备带校验的 JRE 和 JDBC 驱动。macOS 和 Linux 只携带 JRE/JDBC，不把仓库中的 Windows Node/Python/uv 可执行文件装进去；这些平台的 MCP Node/Python/uv 沿用系统运行时。
 
@@ -32,4 +32,6 @@ macOS 通过 `tauri.macos.conf.json` 的 `signingIdentity: "-"` 对 `.app` 做 a
 
 Windows 和 Linux 保持 `--no-sign`。Windows 安装包未经签名，不依赖本机 Certum 证书；需要正式签名时，应接入 CI 可用的证书与凭据，再移除 Windows 的该参数。
 
-Linux 打包执行 `linuxdeploy` 时设置 `NO_STRIP=true`。`tauri-bundler 2.9.4` 使用的 linuxdeploy 自带 binutils 2.35，其 `strip` 无法处理 Ubuntu 24.04 产物中的新 ELF 特性，跳过 strip 可避免 `failed to run linuxdeploy`。CI 同时传入 `--verbose`，失败时保留 linuxdeploy 的完整输出；并在打包失败后输出磁盘与工具缓存信息用于排查。
+`libsimple` 与 `vec` 在 `resources/` 下同时保存了各平台的本地库。此前各平台会把全部平台的 `.so`/`.dll`/`.dylib` 一起打进安装包；Linux AppImage 里混入 Android 的 `libsimple.so` 与 `vec0.so` 后，linuxdeploy 扫描 AppDir 时对它们执行 `ldd` 得到退出码 1，抛出 `Failed to run ldd: exited with code 1`，表现为 `failed to run linuxdeploy`。现在 `tauri.linux.conf.json`、`tauri.macos.conf.json`、`tauri.windows.conf.json` 只为当前平台保留对应的 `libsimple` 库、`vec0` 库和词典，其余平台目录用 `null` 排除。
+
+CI 传入 `--verbose`，失败时保留 linuxdeploy 的完整输出（非 verbose 模式下 bundler 只报 `failed to run linuxdeploy`，看不到真正错误）；并在打包失败后输出磁盘与工具缓存信息用于排查。

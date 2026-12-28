@@ -1,6 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["nsis"]
+    "targets": ["nsis"],
+    "resources": {
+      "../resources/libsimple/": null,
+      "../resources/libsimple/dict/": "resources/libsimple/dict/",
+      "../resources/libsimple/libsimple-windows-x64/": "resources/libsimple/libsimple-windows-x64/",
+      "../resources/vec/": null,
+      "../resources/vec/sqlite-vec-0.1.7-alpha.8-loadable-windows-x86_64/": "resources/vec/sqlite-vec-0.1.7-alpha.8-loadable-windows-x86_64/"
+    }
   }
 }

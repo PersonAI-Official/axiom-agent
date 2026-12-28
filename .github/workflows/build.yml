@@ -99,11 +99,6 @@ jobs:
           if [[ "$RUNNER_OS" != "macOS" ]]; then
             signing_args+=(--no-sign)
           fi
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            # linuxdeploy from tauri-bundler 2.9.4 ships binutils 2.35, whose strip
-            # cannot process newer ELF outputs from Ubuntu 24.04. Skip stripping.
-            export NO_STRIP=true
-          fi
           node front/node_modules/@tauri-apps/cli/tauri.js build --ci --verbose "${signing_args[@]}" --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
       - name: Show bundling diagnostics
         if: failure()
