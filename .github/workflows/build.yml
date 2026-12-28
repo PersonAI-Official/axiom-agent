@@ -15,8 +15,6 @@ permissions:
 
 jobs:
   desktop:
-    env:
-      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +43,7 @@ jobs:
     env:
       AXIOM_SKIP_LINT: '1'
       APPIMAGE_EXTRACT_AND_RUN: '1'
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
