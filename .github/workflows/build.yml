@@ -99,6 +99,14 @@ jobs:
           if [[ "$RUNNER_OS" != "macOS" ]]; then
             signing_args+=(--no-sign)
           fi
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            # linuxdeploy runs ldd on every ELF in the AppDir. The bundled JRE's libs
+            # have RPATH=$ORIGIN and need libjvm.so from lib/server, so expose the
+            # AppDir JRE directories while bundling (cargo build runs before this
+            # directory exists, so the build itself is unaffected).
+            jre_dir="$PWD/target/${{ matrix.target }}/release/bundle/appimage/axiom-agent.AppDir/usr/lib/axiom-agent/resources/runtime/jre"
+            export LD_LIBRARY_PATH="$jre_dir/lib:$jre_dir/lib/server${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
           node front/node_modules/@tauri-apps/cli/tauri.js build --ci --verbose "${signing_args[@]}" --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
       - name: Show bundling diagnostics
         if: failure()

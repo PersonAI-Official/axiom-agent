@@ -34,4 +34,6 @@ Windows 和 Linux 保持 `--no-sign`。Windows 安装包未经签名，不依赖
 
 `libsimple` 与 `vec` 在 `resources/` 下同时保存了各平台的本地库。此前各平台会把全部平台的 `.so`/`.dll`/`.dylib` 一起打进安装包；Linux AppImage 里混入 Android 的 `libsimple.so` 与 `vec0.so` 后，linuxdeploy 扫描 AppDir 时对它们执行 `ldd` 得到退出码 1，抛出 `Failed to run ldd: exited with code 1`，表现为 `failed to run linuxdeploy`。现在 `tauri.linux.conf.json`、`tauri.macos.conf.json`、`tauri.windows.conf.json` 只为当前平台保留对应的 `libsimple` 库、`vec0` 库和词典，其余平台目录用 `null` 排除。
 
+内置的 JRE 原生库 `RPATH` 为 `$ORIGIN`，却依赖位于 `lib/server` 的 `libjvm.so`；平时由 java 启动器设置库路径，但 linuxdeploy 会直接对 AppDir 内每个 ELF 执行 `ldd`，因此报 `Could not find dependency: libjvm.so`。Linux 打包步骤现在把 AppDir 内 JRE 的 `lib` 与 `lib/server` 加入 `LD_LIBRARY_PATH`（编译发生在 AppDir 创建之前，不受影响），使 `ldd` 能解析这些库。
+
 CI 传入 `--verbose`，失败时保留 linuxdeploy 的完整输出（非 verbose 模式下 bundler 只报 `failed to run linuxdeploy`，看不到真正错误）；并在打包失败后输出磁盘与工具缓存信息用于排查。
