@@ -16,6 +16,9 @@ PACKAGES = {
     "windows-x64": ("x86_64-pc-windows-msvc", ("nsis/*.exe",)),
     "macos-arm64": ("aarch64-apple-darwin", ("dmg/*.dmg",)),
 }
+# The Windows job is temporarily disabled in build.yml; allow a release without it.
+# If a Windows artifact is present (manual run with the job re-enabled), it is included.
+OPTIONAL_PLATFORMS = {"windows-x64"}
 
 
 def check_version():
@@ -67,6 +70,9 @@ def prepare_release():
     destination.mkdir(exist_ok=False)
     for platform, (_, patterns) in PACKAGES.items():
         source = ROOT / "artifacts" / f"axiom-desktop-{platform}"
+        if platform in OPTIONAL_PLATFORMS and not source.is_dir():
+            print(f"Skipping {platform}: no artifact directory")
+            continue
         copy_installers(source, [Path(pattern).name for pattern in patterns], destination)
     checksums = []
     for file in sorted(destination.iterdir()):
