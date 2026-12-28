@@ -10,7 +10,7 @@ permissions:
 jobs:
   desktop:
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
@@ -91,7 +91,18 @@ jobs:
           if [[ "$RUNNER_OS" != "macOS" ]]; then
             signing_args+=(--no-sign)
           fi
-          node front/node_modules/@tauri-apps/cli/tauri.js build --ci "${signing_args[@]}" --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            # linuxdeploy from tauri-bundler 2.9.4 ships binutils 2.35, whose strip
+            # cannot process newer ELF outputs from Ubuntu 24.04. Skip stripping.
+            export NO_STRIP=true
+          fi
+          node front/node_modules/@tauri-apps/cli/tauri.js build --ci --verbose "${signing_args[@]}" --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
+      - name: Show bundling diagnostics
+        if: failure()
+        run: |
+          df -h || true
+          du -sh target resources front/node_modules 2>/dev/null || true
+          ls -la ~/.cache/tauri 2>/dev/null || true
       - name: Verify macOS ad-hoc signature
         if: runner.os == 'macOS'
         run: |
