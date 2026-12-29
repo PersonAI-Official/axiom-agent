@@ -3,6 +3,12 @@ name: Build packages
 on:
   push:
     tags: ['*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build and publish (must match package versions)'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -10,7 +16,7 @@ permissions:
 jobs:
   desktop:
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
@@ -18,12 +24,13 @@ jobs:
             target: x86_64-unknown-linux-gnu
             runtime: linux-x64
             bundles: appimage,deb,rpm
-          - os: windows-2022
-            name: windows-x64
-            target: x86_64-pc-windows-msvc
-            runtime: windows-x64
-            bundles: nsis
-          - os: macos-latest
+          # Windows build is temporarily disabled.
+          # - os: windows-2022
+          #   name: windows-x64
+          #   target: x86_64-pc-windows-msvc
+          #   runtime: windows-x64
+          #   bundles: nsis
+          - os: macos-15
             name: macos-arm64
             target: aarch64-apple-darwin
             runtime: mac-aarch64
@@ -36,6 +43,7 @@ jobs:
     env:
       AXIOM_SKIP_LINT: '1'
       APPIMAGE_EXTRACT_AND_RUN: '1'
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -91,7 +99,21 @@ jobs:
           if [[ "$RUNNER_OS" != "macOS" ]]; then
             signing_args+=(--no-sign)
           fi
-          node front/node_modules/@tauri-apps/cli/tauri.js build --ci "${signing_args[@]}" --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            # linuxdeploy runs ldd on every ELF in the AppDir. The bundled JRE's libs
+            # have RPATH=$ORIGIN and need libjvm.so from lib/server, so expose the
+            # AppDir JRE directories while bundling (cargo build runs before this
+            # directory exists, so the build itself is unaffected).
+            jre_dir="$PWD/target/${{ matrix.target }}/release/bundle/appimage/axiom-agent.AppDir/usr/lib/axiom-agent/resources/runtime/jre"
+            export LD_LIBRARY_PATH="$jre_dir/lib:$jre_dir/lib/server${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
+          node front/node_modules/@tauri-apps/cli/tauri.js build --ci --verbose "${signing_args[@]}" --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"build":{"beforeBuildCommand":""}}' -- --locked
+      - name: Show bundling diagnostics
+        if: failure()
+        run: |
+          df -h || true
+          du -sh target resources front/node_modules 2>/dev/null || true
+          ls -la ~/.cache/tauri 2>/dev/null || true
       - name: Verify macOS ad-hoc signature
         if: runner.os == 'macOS'
         run: |
@@ -113,6 +135,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -130,5 +154,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease --title "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          gh release create "$RELEASE_TAG" release/* --draft --prerelease --title "$RELEASE_TAG" --verify-tag --generate-notes
+          gh release edit "$RELEASE_TAG" --draft=false

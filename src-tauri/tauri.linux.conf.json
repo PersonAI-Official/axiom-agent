@@ -4,7 +4,12 @@
     "resources": {
       "../resources/runtime/": null,
       "../resources/runtime/jre/": "resources/runtime/jre/",
-      "../resources/runtime/jdbc/": "resources/runtime/jdbc/"
+      "../resources/runtime/jdbc/": "resources/runtime/jdbc/",
+      "../resources/libsimple/": null,
+      "../resources/libsimple/dict/": "resources/libsimple/dict/",
+      "../resources/libsimple/libsimple-linux-ubuntu-latest/": "resources/libsimple/libsimple-linux-ubuntu-latest/",
+      "../resources/vec/": null,
+      "../resources/vec/sqlite-vec-0.1.7-alpha.8-loadable-linux-x86_64/": "resources/vec/sqlite-vec-0.1.7-alpha.8-loadable-linux-x86_64/"
     }
   }
 }

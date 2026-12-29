@@ -8,7 +8,12 @@
     "resources": {
       "../resources/runtime/": null,
       "../resources/runtime/jre/": "resources/runtime/jre/",
-      "../resources/runtime/jdbc/": "resources/runtime/jdbc/"
+      "../resources/runtime/jdbc/": "resources/runtime/jdbc/",
+      "../resources/libsimple/": null,
+      "../resources/libsimple/dict/": "resources/libsimple/dict/",
+      "../resources/libsimple/libsimple-osx-arm64/": "resources/libsimple/libsimple-osx-arm64/",
+      "../resources/vec/": null,
+      "../resources/vec/sqlite-vec-0.1.7-loadable-macos-aarch64/": "resources/vec/sqlite-vec-0.1.7-loadable-macos-aarch64/"
     }
   }
 }
