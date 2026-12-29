@@ -513,7 +513,7 @@ async function saveProbeUrl(url: string | null) {
 </script>
 
 <template>
-  <div @click="menuId = null">
+  <div class="servers-page" @click="menuId = null">
     <PageHeader
       eyebrow="// assets"
       title="服务器管理"
@@ -920,7 +920,20 @@ async function saveProbeUrl(url: string | null) {
 }
 
 .table-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 220px;
   overflow: hidden;
+}
+
+/* 纵向滚动条放在表格数据区内部（表头吸顶、表格底部统计固定），页面本身不再整页滚动 */
+.table-card .table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .asset-table {
@@ -929,6 +942,10 @@ async function saveProbeUrl(url: string | null) {
   border-collapse: collapse;
 
   th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--app-white);
     border-bottom: 1px solid var(--app-line-dark);
     padding: 12px 16px;
     text-align: left;
@@ -948,6 +965,10 @@ async function saveProbeUrl(url: string | null) {
 
 .th-right {
   text-align: right !important;
+}
+
+.asset-table thead th.th-right {
+  z-index: 3;
 }
 
 .td-right {
@@ -1123,6 +1144,8 @@ async function saveProbeUrl(url: string | null) {
 
 .server-layout {
   display: flex;
+  flex: 1;
+  min-height: 0;
   gap: 16px;
   align-items: flex-start;
 }
@@ -1209,7 +1232,28 @@ async function saveProbeUrl(url: string | null) {
 
 .server-main {
   flex: 1;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   min-width: 0;
+}
+
+.server-main > .filter-bar {
+  flex-shrink: 0;
+}
+
+/* 页面容器占满可用高度，让表格卡片吃掉剩余空间并在内部纵向滚动 */
+.servers-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.servers-page > :deep(.ops-page-header),
+.servers-page > .stat-grid {
+  flex-shrink: 0;
 }
 
 /* ---------- 执行结果抽屉 ---------- */

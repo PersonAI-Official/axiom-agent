@@ -28,6 +28,7 @@
    显式声明高度后会切换成常驻滚动条，始终可拖拽 */
 .ops-root .table-scroll::-webkit-scrollbar {
   height: 10px;
+  width: 10px;
 }
 
 .ops-root .table-scroll::-webkit-scrollbar-track {

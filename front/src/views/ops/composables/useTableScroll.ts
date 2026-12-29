@@ -35,6 +35,8 @@ export function attachTableScroll(): () => void {
         if (!e.shiftKey) {
             // 普通滚轮：手动把纵向滚动转发给页面（表格容器会吞掉滚轮，见文件头说明）
             if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+            // 表格自身有纵向溢出时交给浏览器默认滚动（在数据区内部滚动，不带动整页）
+            if (table.scrollHeight > table.clientHeight + 1) return
             if (!page || page.scrollHeight <= page.clientHeight + 1) return
             page.scrollTop += e.deltaY
             e.preventDefault()
